@@ -607,7 +607,8 @@ public:
                                ConstFieldView enthalpy, ConstFieldView gamma,
                                ConstFaceFluxView flux, RevisionToken generation,
                                MixtureTransportFaces &mixture,
-                               bool reference_limiter = false) noexcept {
+                               bool reference_limiter = false,
+                               bool donor_only = false) noexcept {
     if (!common_transport() || species.size != ns_ - 1 || !species.data ||
         (reference_limiter && !implicit_transport()))
       return invalid();
@@ -651,7 +652,7 @@ public:
         mixture, immersed_, policy);
     if(status && transport_bounds_active_)
       status=constrain_mixture_bounds(kernels,as_const(transport_bound_view(enthalpy)),
-          gamma,flux,workspace,immersed_);
+          gamma,flux,workspace,immersed_,donor_only);
     return status;
   }
   ProductTcrHistory tcr_history;

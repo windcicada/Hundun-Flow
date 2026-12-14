@@ -26,7 +26,7 @@ enum class ColdHistoryRevision : std::uint8_t {
 // stochastic field must opt into recovery to read one of those histories.
 enum class EsfHistoryMode : std::uint8_t {
   untagged = 0, standard = 1, strict = 2, strict_carrier = 3, strict_pdf_start = 4,
-  strict_pdf_match = 5
+  strict_pdf_match = 5, strict_pdf_donor = 6
 };
 
 // Semantic history contract, independent of Git/build/partition identity.

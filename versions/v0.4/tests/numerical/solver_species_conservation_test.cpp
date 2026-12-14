@@ -825,6 +825,41 @@ bool test_mixture_bound_repair(MPI_Comm comm=MPI_COMM_SELF) {
   std::cout<<"mixture_bound initial_min="<<double(*std::min_element(raw.begin(),raw.end()))
       <<" repaired_min="<<double(*std::min_element(repaired.begin(),repaired.end()))
       <<" mass_error="<<double(mass_error)<<" affine_error="<<affine_error<<'\n';
+  using detail::advance_transport_bound;
+  using detail::requires_upwind_bound;
+  passed &= expect(advance_transport_bound(0,false)==1 && advance_transport_bound(1,false)==1 &&
+      advance_transport_bound(0,true)==1 && advance_transport_bound(1,true)==2 &&
+      advance_transport_bound(2,true)==2 && !requires_upwind_bound(0,2,2,true) &&
+      requires_upwind_bound(1,0,1,false) && requires_upwind_bound(-1,1,0,false),
+      "legacy repair and two-stage donor escalation");
+  // A checkerboard puts exactly one marked cell on each x/y face, including
+  // the periodic seam. Reverse y flow to exercise the opposite donor.
+  for(int level : {1,2}) {
+    ++mask.view.revision;
+    for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x)
+      mask.view.unchecked({x,y,z},0)=(x+y+fixture.patch.begin.x+fixture.patch.begin.y)%2 ? level : 0;
+    status=halo.begin(140,{&mask.view,1},ticket);
+    if(status)status=halo.finish(ticket,{&mask.view,1});
+    if(!expect(bool(status),"directional bound mask exchanges"))return false;
+    for(auto face:{extra.x,extra.y})
+      for(int z=0;z<face.extents.z;++z)for(int y=0;y<face.extents.y;++y)for(int x=0;x<face.extents.x;++x) {
+        face.unchecked({x,y,z})=.125-1e-6;
+        if(face.axis==CartesianAxis::y)mass.y.unchecked({x,y,z})=-1.;
+      }
+    status=detail::constrain_mixture_bounds(fixture.equations.kernels(),as_const(mask.view),
+        as_const(gamma.view),as_const(mass),extra,nullptr,true);
+    if(!gather())return false;
+    bool paired=bool(status);
+    for(int y=0;y<4;++y)for(int x=0;x<4;++x) {
+      const auto i=4*tile(x,y);
+      const bool marked=(x+y)%2!=0;
+      paired &= close(conductance[i+1],marked || level==2 ? .5 : .125) &&
+                close(conductance[i+3],!marked || level==2 ? .5 : .125) &&
+                conductance[i+1]==conductance[4*tile(x+1,y)] &&
+                conductance[i+3]==conductance[4*tile(x,y+1)+2];
+    }
+    passed &= expect(paired,"paired faces retain incoming conductance until escalation");
+  }
   return passed;
 }
 

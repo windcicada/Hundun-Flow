@@ -1894,6 +1894,7 @@ constexpr std::array<const char*, 16> development_keys{{
     "HF_P5_THERMO", "HF_P6_MOMENTUM", "HF_P6_NORM", "HF_P6_FLUX"}};
 
 constexpr PlanFingerprint kPdfMatch = UINT64_C(1) << (development_keys.size() + 1);
+constexpr PlanFingerprint kPdfDonor = UINT64_C(1) << (development_keys.size() + 2);
 
 PlanFingerprint development_options() noexcept {
   // Reserve zero for invalid input, including when every rank is invalid.
@@ -1909,6 +1910,10 @@ PlanFingerprint development_options() noexcept {
   if (const char* match = std::getenv("HF_P8_MATCH")) {
     if (match[0] != '1' || match[1] != '\0' || !detail::pdf_start_step()) return 0;
     options |= kPdfMatch;
+  }
+  if (const char* donor = std::getenv("HF_P8_DONOR")) {
+    if (donor[0] != '1' || donor[1] != '\0' || !(options & kPdfMatch)) return 0;
+    options |= kPdfDonor;
   }
   return options;
 }
@@ -3904,7 +3909,9 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     if (options & kPdfMatch) {
       if (!candidate->esf.common_transport() || !candidate->esf.implicit_transport())
         return {StatusCode::invalid_plan, kProductInput};
-      candidate->esf_history_mode = detail::EsfHistoryMode::strict_pdf_match;
+      candidate->esf_history_mode = (options & kPdfDonor)
+          ? detail::EsfHistoryMode::strict_pdf_donor
+          : detail::EsfHistoryMode::strict_pdf_match;
     } else {
       candidate->esf_history_mode = detail::EsfHistoryMode::strict_pdf_start;
     }
@@ -3915,6 +3922,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
                    static_cast<unsigned long long>(start_step));
     if (options & kPdfMatch)
       std::fprintf(stderr, "HF_P8_MATCH=1 start_temperature=specific_volume limiter=transported_enthalpy\n");
+    if (options & kPdfDonor)
+      std::fprintf(stderr, "HF_P8_DONOR=1 first_bound=outflow repeated_bound=all\n");
     std::fprintf(stderr, "development_options_v1 esf_history=%u",
                  static_cast<unsigned>(candidate->esf_history_mode));
     for (std::size_t i = 0; i < development_keys.size(); ++i)
@@ -5913,6 +5922,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       value = detail::product_mix(value, candidate->pdf_start_step);
       if (candidate->development_mask & kPdfMatch)
         value = detail::product_mix(value, UINT64_C(0x7064666d61746369));
+      if (candidate->development_mask & kPdfDonor)
+        value = detail::product_mix(value, UINT64_C(0x706466646f6e6f72));
     }
     value = detail::product_mix(value, candidate_lineage);
     value = detail::product_mix(value, immersed ? 1U : 0U);
@@ -10374,6 +10385,7 @@ Status ProductDriver::Impl::execute_attempt(
       if(!s)return s;
       const double reference_time=product.cold_stopping ? product.cold_stopping->reference_time : step.dt;
       for(std::size_t c=0;c<=ns;++c)reference_scale[c]=std::max(1e-15,reference_scale[c])/reference_time;
+      const bool donor_only=(product.development_mask & kPdfDonor)!=0;
       product.esf.reset_transport_bounds();
       for(unsigned bound_round=0;;++bound_round) {
         if(bound_round==32)return Status{StatusCode::rejected_step,10233};
@@ -10402,7 +10414,7 @@ Status ProductDriver::Impl::execute_attempt(
             for(std::size_t a=0;a<ns;++a)query_species[a]=as_const(alias(current,mapping.data[a],fields.reaction_conserved[a]));
             s=product.esf.prepare_mixture_faces(product.equations.kernels(),product.thermodynamics,
                 {query_species.data(),ns},as_const(alias(current,ns+1,fields.enthalpy)),gamma,accepted_flux,
-                step.generation,mixture,(product.development_mask & kPdfMatch) != 0);
+                step.generation,mixture,(product.development_mask & kPdfMatch) != 0,donor_only);
             context.mixture_transport=&mixture;
           }
           s=product.reductions.consensus(s);if(!s)return s;
@@ -10415,7 +10427,7 @@ Status ProductDriver::Impl::execute_attempt(
               if(strict_esf && product.esf.common_transport()) {
                 auto mask=product.esf.transport_bound_view(as_const(variation));
                 mask.field=fields.krylov_vectors;
-                double local_bad[2]{};std::size_t flat{};
+                double local_bad[3]{};std::size_t flat{};
                 for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x,++flat) {
                   if(!fluid(flat))continue;
                   const Int3 cell{x,y,z};std::array<double,UINT8_MAX> tuple{};
@@ -10425,16 +10437,22 @@ Status ProductDriver::Impl::execute_attempt(
                       if(!std::isfinite(tuple[a]))s={StatusCode::numerical_failure,10230};
                     ++local_bad[0];
                     if(mask.unchecked(cell,0)==0)++local_bad[1];
-                    mask.unchecked(cell,0)=1;
+                    auto& mark=mask.unchecked(cell,0);
+                    const double next=detail::advance_transport_bound(mark,donor_only);
+                    if(mark==1 && next==2)++local_bad[2];
+                    mark=next;
                   }
                 }
-                double global_bad[2]{};
-                s=product.reductions.checked_sum({local_bad,2},{global_bad,2},s);if(!s)return s;
+                double global_bad[3]{};
+                const std::size_t counts=donor_only ? 3 : 2;
+                s=product.reductions.checked_sum({local_bad,counts},{global_bad,counts},s);if(!s)return s;
                 if(global_bad[0]>0) {
                   // The candidate and every equation source retain the same
                   // accepted history. Exchange only a decision mask; both MPI
                   // owners subsequently raise the same shared face coefficient.
-                  if(global_bad[1]==0)return Status{StatusCode::rejected_step,10233};
+                  // Continue only when at least one face mask can advance.
+                  if(global_bad[1]==0 && global_bad[2]==0)
+                    return Status{StatusCode::rejected_step,10233};
                   // Halo revision zero is reserved; equal hash inputs can
                   // produce it on the first accepted-state generation.
                   mask.revision=std::max<std::uint64_t>(1,
@@ -10447,6 +10465,9 @@ Status ProductDriver::Impl::execute_attempt(
                   int rank{};MPI_Comm_rank(communicator,&rank);
                   if(rank==0)std::fprintf(stdout,"esf_transport_bound field=%zu round=%u sweep=%u cells=%.0f added=%.0f step_committed=0\n",
                       field,bound_round+1,sweep+1,global_bad[0],global_bad[1]);
+                  if(rank==0 && donor_only)
+                    std::fprintf(stdout,"esf_transport_escalation field=%zu round=%u sweep=%u promoted=%.0f\n",
+                        field,bound_round+1,sweep+1,global_bad[2]);
                   repeat_transport=true;break;
                 }
               }
