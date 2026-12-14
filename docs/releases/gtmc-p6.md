@@ -47,7 +47,7 @@ Each advance took one attempt. The continuous outer counts were 13, 15 and 15.
 
 | Acceptance check | Observed | Limit |
 |---|---:|---:|
-| Terminal mass, energy and species norms, maxima | 3.506e-8, 1.285e-7, 5.501e-15 | each < 1e-4 |
+| Terminal momentum, energy and species norms, maxima | 3.506e-8, 1.285e-7, 5.501e-15 | each < 1e-4 |
 | Relative species and element budget errors, 44 checks | ≤ 6.488e-14 | each < 1e-6 |
 | Relative mass and energy errors | ≤ 9.642e-16, ≤ 2.913e-8 | each < 1e-6 |
 | Same-partition restart field and face-flux differences | 0, 0 | each < 1e-11 |
