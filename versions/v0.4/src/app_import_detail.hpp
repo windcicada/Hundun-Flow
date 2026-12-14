@@ -8,5 +8,6 @@ namespace hundun::v04::detail {
 int import_pdf_transfer(const char* case_root, const char* transfer,
                         const char* output, bool legacy_report = false,
                         unsigned expected_version = 0,
-                        bool initialize_model_history = false);
+                        bool initialize_model_history = false,
+                        bool rebuild_patch_flux = false);
 }

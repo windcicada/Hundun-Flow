@@ -4,6 +4,10 @@
 find_program(HUNDUN_V04_PYTHON_EXECUTABLE
   NAMES python3.6 python3
   REQUIRED)
+add_test(NAME v04_hot_report
+  COMMAND "${HUNDUN_V04_PYTHON_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/hot_report_test.py")
+set_tests_properties(v04_hot_report PROPERTIES TIMEOUT 30)
 add_test(NAME v04_input_catalog
   COMMAND "${HUNDUN_V04_PYTHON_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/integration/input_test.py"

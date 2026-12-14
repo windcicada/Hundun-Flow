@@ -11,8 +11,20 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
+#include <cstdlib>
+#include <cstring>
 
 namespace hundun::v04::detail {
+
+// One solve only. Never reuse coefficients across calls or in a dense
+// terminal residual. The diagonal retains the original long-double order.
+struct FluxStencilRow {
+  long double diagonal{};
+  std::array<double,6> dm{};
+  double mass{},pairing{};
+  unsigned char incoming{},recheck{};
+};
 
 struct StatisticalFluxReport {
   unsigned iterations{};
@@ -50,7 +62,9 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
     FieldView iterate, FieldView next, HaloEngine& halo, StageId stage,
     ReductionEngine& reductions, CloseGhosts&& close_ghosts,
     StatisticalFluxReport& report, ConstFieldView candidate={},
-    bool audit_only=false, const IbmEquationInterfacePlan* immersed=nullptr) noexcept {
+    bool audit_only=false, const IbmEquationInterfacePlan* immersed=nullptr,
+    HaloEngine* adjacent_halo=nullptr, Span<std::uint64_t> line_storage={},
+    Span<FluxStencilRow> coefficients={}) noexcept {
   constexpr std::uint32_t invalid = 10231U, unconverged = 10232U;
   constexpr double tolerance = 32 * std::numeric_limits<double>::epsilon();
   report = {};
@@ -156,50 +170,256 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
   for (int z=0;z<cells.z;++z) for (int y=0;y<cells.y;++y)
     for (int x=0;x<cells.x;++x) for (unsigned s=0;s<nc;++s)
       iterate.unchecked({x,y,z},s)=(candidate.base ? candidate : seed).unchecked({x,y,z},s);
+  // Interior Jacobi rows have immutable coefficients and six face neighbours.
+  // A bitwise unchanged stencil reproduces the previous update exactly.
+  // Partition and physical boundaries always consume fresh ghost values.
+  std::unique_ptr<unsigned char[]> changed;
+  if (!audit_only && std::getenv("HF_P1_SPARSE"))
+    changed.reset(new(std::nothrow) unsigned char[count]);
+  // Vote in the existing sparse-mode reduction. A missing adjacent
+  // plan forces the wide route. Any opt-out retains ordinary control.
+  const char* option=std::getenv("HF_P5_EXCHANGE");
+  const bool requested=option && std::strcmp(option,"1")==0;
+  const double modes[]{changed ? 1.0 : 0.0,
+      !adjacent_halo || adjacent_halo==&halo ? 2.0 : (requested ? 0.0 : 1.0)};
+  double agreed[2]{};
+  status=reductions.checked_max({modes,2},{agreed,2});
+  if(!status)return status;
+  const double global_sparse=agreed[0];
+  const bool allow_narrow=global_sparse!=0 && agreed[1]<2;
+  const bool checked_exchange=allow_narrow && agreed[1]==0;
+  struct NarrowEpoch {
+    HaloEngine* plan{};
+    ~NarrowEpoch() {
+      // The wide terminal check alone certifies the accepted ghosts.
+      if(plan)plan->close_prepared_epoch(false,plan->lowest_failing_rank());
+    }
+  } epoch;
+  const std::size_t plane=std::size_t(cells.x)*cells.y;
+  // Track eight independent scalar stencils in one byte. For larger
+  // mechanisms or scratch views without a face layer, keep the row path.
+  const bool components=changed && nc<=8 && std::getenv("HF_P2_COMPONENTS") &&
+      valid_cell_view(as_const(next),cells,0,nc,1);
+  const std::size_t pitch=std::size_t(cells.x)+2, slab=pitch*(cells.y+2);
+  std::unique_ptr<unsigned char[]> flags;
+  if(components)flags.reset(new(std::nothrow) unsigned char[slab*(cells.z+2)]{});
+  // In component mode the old per-cell byte is available as the next
+  // dirty mask. Never overwrite a neighbour mask within a Jacobi sweep.
+  const bool staged=flags && std::getenv("HF_P3_REMAP");
+  const auto index=[&](Int3 c) {
+    return (c.z+1)*slab+(c.y+1)*pitch+c.x+1;
+  };
+  const auto differs=[](double a,double b) {
+    return std::memcmp(&a,&b,sizeof a)!=0;
+  };
+  // One word per local x-line. Keep the previous change set immutable
+  // while expanding it by one Jacobi stencil. A zero bit is safe only
+  // after including changes received or imposed at all six faces.
+  using Bits=std::uint64_t;
+  const std::size_t lines=std::size_t(cells.y)*cells.z;
+  // First sweep is always dense; every previous word is overwritten
+  // on commit and pending_lines is regenerated before any sparse read.
+  auto* const previous=staged && cells.x<=64 && line_storage.size>=2*lines
+      ? line_storage.data : nullptr;
+  auto* const pending_lines=previous ? previous+lines : nullptr;
+  auto* const frozen=previous && !audit_only && coefficients.size>=count
+      ? coefficients.data : nullptr;
+  const Bits valid_x=cells.x>=64 ? ~Bits{} : (Bits{1}<<cells.x)-1;
+  const auto lowest=[](Bits word) -> unsigned {
+#if defined(__GNUC__) || defined(__clang__)
+    return static_cast<unsigned>(__builtin_ctzll(word));
+#else
+    unsigned shift=0;while (!(word&1)) { word>>=1; ++shift; }return shift;
+#endif
+  };
+  const auto refresh=[&](HaloEngine& plan) {
+    Status result;
+    if(checked_exchange && &plan==adjacent_halo) {
+      result=plan.exchange_prepared_checked(stage,{&iterate,1});
+    } else {
+      HaloTicket ticket;
+      result=plan.begin(stage,{&iterate,1},{},ticket);
+      if(result)result=plan.finish(ticket,{&iterate,1});
+    }
+    if(result)result=close_ghosts(iterate);
+    // Certify entry together with the first wide boundary closure.
+    if(result && checked_exchange && !epoch.plan) {
+      result=adjacent_halo->enter_prepared_epoch();
+      if(result)epoch.plan=adjacent_halo;
+    }
+    return reductions.consensus(result);
+  };
   for (unsigned iteration=0;iteration<128;++iteration) {
     ++iterate.revision;
-    HaloTicket ticket;
-    status=halo.begin(stage,{&iterate,1},{},ticket);
-    if (status) status=halo.finish(ticket,{&iterate,1});
-    if (status) status=close_ghosts(iterate);
-    status=reductions.consensus(status);
+    const bool narrow=allow_narrow && iteration!=0;
+    status=refresh(narrow ? *adjacent_halo : halo);
     if (!status) return status;
+    if(previous && iteration) {
+      for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y) {
+        const auto k=std::size_t(z)*cells.y+y;
+        const Bits center=previous[k];
+        Bits near=center | (center>>1) | (center<<1);
+        if(y)near|=previous[k-1];
+        if(y+1<cells.y)near|=previous[k+1];
+        if(z)near|=previous[k-cells.y];
+        if(z+1<cells.z)near|=previous[k+cells.y];
+        pending_lines[k]=near&valid_x;
+      }
+    }
+    // Compare actual received and closed face values. Store the previous
+    // trace in the otherwise unused scratch ghosts, never in accepted data.
+    if(flags) {
+      // The y and z traces have contiguous x segments. In a sparse
+      // tail most complete segments compare equal. Neither round nor
+      // compare as floating-point values; signed zero also matters.
+      if(previous) {
+        for(int a=1;a<3;++a)for(int side=0;side<2;++side) {
+          const int depth=a==1 ? cells.y : cells.z;
+          const int width=a==1 ? cells.z : cells.y;
+          const int g=side ? depth : -1;
+          const int b=side ? depth-1 : 0;
+          for(int u=0;u<width;++u) {
+            const Int3 first=a==1 ? Int3{0,g,u} : Int3{0,u,g};
+            const auto row=a==1 ? std::size_t(u)*cells.y+b : std::size_t(b)*cells.y+u;
+            auto* mask=flags.get()+index(first);
+            std::memset(mask,0,std::size_t(cells.x));
+            for(unsigned s=0;s<nc;++s) {
+              const auto* now=&iterate.unchecked(first,s);
+              auto* last=&next.unchecked(first,s);
+              const auto bytes=std::size_t(cells.x)*sizeof(double);
+              if(!iteration) {
+                std::memcpy(last,now,bytes);
+                continue;
+              }
+              if(std::memcmp(last,now,bytes)==0)continue;
+              Bits touched{};
+              for(int x=0;x<cells.x;++x)if(differs(now[x],last[x])) {
+                mask[x]|=1U<<s;
+                touched|=Bits{1}<<x;
+                last[x]=now[x];
+              }
+              pending_lines[row]|=touched;
+            }
+          }
+        }
+      }
+      for(int a=0;a<(previous ? 1 : 3);++a) {
+        const int n[]{cells.x,cells.y,cells.z};
+        for(int side=0;side<2;++side)
+          for(int v=0;v<n[(a+2)%3];++v)
+            for(int u=0;u<n[(a+1)%3];++u) {
+              int pos[3]{};
+              pos[a]=side ? n[a] : -1; pos[(a+1)%3]=u; pos[(a+2)%3]=v;
+              const Int3 g{pos[0],pos[1],pos[2]};
+              unsigned mask=0;
+              for(unsigned s=0;s<nc;++s) {
+                auto& last=next.unchecked(g,s);
+                const double now=iterate.unchecked(g,s);
+                if(!iteration || differs(now,last))mask|=1U<<s;
+                last=now;
+              }
+              flags[index(g)]=static_cast<unsigned char>(mask);
+              if(mask && previous && iteration) {
+                pos[a]=side ? n[a]-1 : 0;
+                pending_lines[std::size_t(pos[2])*cells.y+pos[1]] |= Bits{1}<<pos[0];
+              }
+            }
+      }
+    }
+    // Repeat the complete residual evaluation on the same halo before
+    // accepting. A skipped row never supplies a terminal residual.
+    const auto current_view=as_const(iterate);
+    bool sparse=iteration!=0 && global_sparse!=0;
+    for (;;) {
     double maximum[4]{};
     i=0;
     for (int z=0;z<cells.z && local;++z) for (int y=0;y<cells.y && local;++y)
-      for (int x=0;x<cells.x;++x,++i) {
+    {
+      const auto row=std::size_t(z)*cells.y+y;
+      const bool selective=sparse && previous;
+      Bits todo=selective ? pending_lines[row] : 0;
+      for (int x=0;selective ? todo!=0 : x<cells.x;++x) {
+        if (selective) { x=int(lowest(todo)); todo&=todo-1; }
+        i=row*cells.x+x;
         const Int3 c{x,y,z};
+        if(staged)changed[i]=0;
+        unsigned pending=~0U;
+        if(sparse && flags) {
+          const auto j=index(c);
+          pending=flags[j] | flags[j-1] | flags[j+1] | flags[j-pitch] |
+              flags[j+pitch] | flags[j-slab] | flags[j+slab];
+          if(!pending)continue;
+          if(frozen && active(i)) {
+            // The owner remains a dependency, including at physical
+            // boundaries. A changed downstream value cannot affect the
+            // upwind RHS. Discard it only for a certified fixed point.
+            const auto in=frozen[i].incoming;
+            unsigned needed=flags[j] | frozen[i].recheck;
+            if(in&1) needed|=flags[j-1];
+            if(in&2) needed|=flags[j+1];
+            if(in&4) needed|=flags[j-pitch];
+            if(in&8) needed|=flags[j+pitch];
+            if(in&16)needed|=flags[j-slab];
+            if(in&32)needed|=flags[j+slab];
+            pending&=needed;
+            if(!pending)continue;
+          }
+        } else if (sparse && changed && x && y && z && x+1<cells.x && y+1<cells.y && z+1<cells.z &&
+            !(changed[i] | changed[i-1] | changed[i+1] |
+              changed[i-cells.x] | changed[i+cells.x] |
+              changed[i-plane] | changed[i+plane])) continue;
         if (!active(i)) {
-          for (unsigned s=0;s<nc;++s) next.unchecked(c,s)=seed.unchecked(c,s);
+          for (unsigned s=0;s<nc;++s) {
+            const double v=seed.unchecked(c,s);
+            next.unchecked(c,s)=v;
+            if(staged && differs(v,iterate.unchecked(c,s)))changed[i]|=1U<<s;
+          }
           continue;
         }
-        const double mn=accepted_density.unchecked(c,0)*cell_volume(kernels,c);
-        const double ms=frozen_density_carrier_mass(frozen_flux,c,mn,a0);
-        const double mf=frozen_density_carrier_mass(final_flux,c,mn,a0);
-        std::array<double,6> dm{};
-        std::array<Int3,6> neighbours{};
-        long double diagonal=mf, net{};
-        for (unsigned f=0;f<6;++f) {
-          const unsigned a=f/2;
-          const int sign=f%2 ? 1 : -1;
-          Int3 face=c, neighbour=c;
-          auto axis=[&](Int3& p)->int& {return a==0 ? p.x : a==1 ? p.y : p.z;};
-          if (sign>0) ++axis(face);
-          axis(neighbour)+=sign;
-          neighbours[f]=neighbour;
-          dm[f]=sign*(final[a].unchecked(face)-base[a].unchecked(face))/a0;
-          diagonal+=std::max(dm[f],0.);
-          net+=dm[f];
+        FluxStencilRow temporary;
+        auto& coefficients_row=frozen ? frozen[i] : temporary;
+        if(!sparse || !frozen) {
+          const double mn=accepted_density.unchecked(c,0)*cell_volume(kernels,c);
+          const double ms=frozen_density_carrier_mass(frozen_flux,c,mn,a0);
+          const double mf=frozen_density_carrier_mass(final_flux,c,mn,a0);
+          long double diagonal=mf, net{};
+          unsigned incoming{};
+          for(unsigned f=0;f<6;++f) {
+            const unsigned a=f/2;
+            const int sign=f%2 ? 1 : -1;
+            Int3 face=c;
+            if(sign>0)++(a==0 ? face.x : a==1 ? face.y : face.z);
+            const double delta=sign*(final[a].unchecked(face)-base[a].unchecked(face))/a0;
+            coefficients_row.dm[f]=delta;
+            diagonal+=std::max(delta,0.);
+            net+=delta;
+            if(delta<0)incoming|=1U<<f;
+          }
+          coefficients_row.diagonal=diagonal;
+          coefficients_row.mass=ms;
+          coefficients_row.pairing=double(std::abs(mf-ms+net)/(mf+ms));
+          coefficients_row.incoming=static_cast<unsigned char>(incoming);
+          coefficients_row.recheck=0xff;
         }
-        maximum[2]=std::max(maximum[2],double(std::abs(mf-ms+net)/(mf+ms)));
+        const auto& dm=coefficients_row.dm;
+        const double ms=coefficients_row.mass;
+        const long double diagonal=coefficients_row.diagonal;
+        maximum[2]=std::max(maximum[2],coefficients_row.pairing);
+        const Int3 neighbours[]={{x-1,y,z},{x+1,y,z},{x,y-1,z},{x,y+1,z},{x,y,z-1},{x,y,z+1}};
         long double sum{};
         for (unsigned s=0;s<nc;++s) {
-          auto scalar=as_const(iterate);
+          // A skipped component has the same prior update in next.
+          if(sparse && flags && !(pending & (1U<<s)))continue;
+          auto scalar=current_view;
           scalar.base+=s*scalar.component_stride; scalar.components=1;
           long double rhs=static_cast<long double>(ms)*seed.unchecked(c,s);
-          for (unsigned f=0;f<6;++f) if (dm[f]<0)
-            rhs-=static_cast<long double>(dm[f])*
-                scalar_upwind_donor(boundary,scalar,neighbours[f],velocity);
+          for (unsigned f=0;f<6;++f) if (dm[f]<0) {
+            const auto d=neighbours[f];
+            const bool internal=previous && x && x+1<cells.x && y && y+1<cells.y && z && z+1<cells.z;
+            const double donor=internal ? scalar.unchecked(d,0) :
+                scalar_upwind_donor(boundary,scalar,d,velocity);
+            rhs-=static_cast<long double>(dm[f])*donor;
+          }
           const long double lhs=diagonal*iterate.unchecked(c,s);
           const long double residual=std::abs(lhs-rhs), scale=std::abs(lhs)+std::abs(rhs);
           const long double quantization=.5L*diagonal*std::numeric_limits<double>::denorm_min();
@@ -209,26 +429,113 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
             local={StatusCode::rejected_step,invalid}; break;
           }
           next.unchecked(c,s)=q;
+          if(staged && differs(q,iterate.unchecked(c,s)))changed[i]|=1U<<s;
+          // This certificate lives only until the next update of this
+          // component. No owner or inflow change means identical operands.
+          // A half-tolerance bound leaves ample margin for rounding; use
+          // the original path unconditionally for borderline values.
+          if(frozen) {
+            const unsigned bit=1U<<s;
+            if(!differs(q,iterate.unchecked(c,s)) && residual<=.5L*tolerance*scale)
+              coefficients_row.recheck&=~bit;
+            else coefficients_row.recheck|=bit;
+          }
+          // Once this sweep must continue, further ratios are immaterial.
+          // Every accepted state is still checked with the full operator.
+          if(sparse && flags && maximum[1]>tolerance)continue;
           maximum[0]=std::max(maximum[0],scale==0 ? 0. : double(residual/scale));
           maximum[1]=std::max(maximum[1],scale==0 ? 0. :
               double(std::max(0.L,residual-quantization)/scale));
           if (s+1<nc) sum+=iterate.unchecked(c,s);
         }
-        maximum[3]=std::max(maximum[3],double(std::abs(sum-1)));
+        if(!sparse || !flags)maximum[3]=std::max(maximum[3],double(std::abs(sum-1)));
       }
+    }
     double global[4]{};
     status=reductions.checked_max({maximum,4},{global,4},local);
     if (!status) return status;
     report={iteration,global[0],global[1],global[2],global[3]};
     if (audit_only) return {};
     if (report.convergence_residual<=tolerance) {
+      if (sparse) {
+        // Check every row again after restoring the full halo. Confirm
+        // that the traces consumed by the sparse sweep have not moved.
+        if(narrow) {
+          status=refresh(halo);
+          if(!status)return status;
+          if(flags) {
+            const int n[]{cells.x,cells.y,cells.z};
+            for(int a=0;a<3;++a)for(int side=0;side<2;++side)
+              for(int v=0;v<n[(a+2)%3];++v)for(int u=0;u<n[(a+1)%3];++u) {
+                int pos[3]{};
+                pos[a]=side ? n[a] : -1;
+                pos[(a+1)%3]=u; pos[(a+2)%3]=v;
+                const Int3 g{pos[0],pos[1],pos[2]};
+                for(unsigned s=0;s<nc;++s)
+                  if(differs(iterate.unchecked(g,s),next.unchecked(g,s)))
+                    local={StatusCode::numerical_failure,17857};
+              }
+          }
+          status=reductions.consensus(local);
+          if(!status)return status;
+        }
+        sparse=false;
+        continue;
+      }
       if (report.composition_closure>2e-12 || report.mass_pairing_residual>tolerance)
         return {StatusCode::rejected_step,invalid};
       return {};
     }
-    for (int z=0;z<cells.z;++z) for (int y=0;y<cells.y;++y)
-      for (int x=0;x<cells.x;++x) for (unsigned s=0;s<nc;++s)
-        iterate.unchecked({x,y,z},s)=next.unchecked({x,y,z},s);
+    if(previous) {
+      for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y) {
+        const auto row=std::size_t(z)*cells.y+y;
+        Bits todo=sparse ? pending_lines[row] : valid_x;
+        Bits dirty_line{};
+        while(todo) {
+          const int x=int(lowest(todo));
+          todo&=todo-1;
+          const auto k=row*cells.x+x;
+          const Int3 c{x,y,z};
+          unsigned mask=changed[k];
+          // All previous dirty cells are in todo. Untouched cells have
+          // zero flags already, including on the first empty line.
+          flags[index(c)]=changed[k];
+          if(mask)dirty_line|=Bits{1}<<x;
+          while(mask) {
+            const auto component=lowest(mask);
+            iterate.unchecked(c,component)=next.unchecked(c,component);
+            mask&=mask-1;
+          }
+        }
+        previous[row]=dirty_line;
+      }
+    } else if(staged) {
+      std::size_t k{};
+      for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)
+        for(int x=0;x<cells.x;++x,++k) {
+          const Int3 c{x,y,z};
+          unsigned dirty=changed[k];
+          flags[index(c)]=changed[k];
+          while(dirty) {
+            unsigned s=0; for(unsigned bit=dirty;!(bit&1U);bit>>=1U)++s;
+            iterate.unchecked(c,s)=next.unchecked(c,s);
+            dirty&=dirty-1;
+          }
+        }
+    } else for (int z=0;z<cells.z;++z) for (int y=0;y<cells.y;++y)
+      for (int x=0;x<cells.x;++x) {
+        unsigned dirty=0;
+        for (unsigned s=0;s<nc;++s) {
+          auto& q=iterate.unchecked({x,y,z},s);
+          const double update=next.unchecked({x,y,z},s);
+          if(changed && differs(q,update))dirty|=flags ? (1U<<s) : 1U;
+          q=update;
+        }
+        if(flags)flags[index({x,y,z})]=static_cast<unsigned char>(dirty);
+        else if(changed)changed[(std::size_t(z)*cells.y+y)*cells.x+x]=static_cast<unsigned char>(dirty);
+      }
+    break;
+    }
   }
   return {StatusCode::rejected_step,unconverged};
 }

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -1084,6 +1085,18 @@ Status compute_true_residual(const LinearOperator& linear_operator,
     return applied.status;
   }
   Status pending = applied.status;
+  // The infinity norm is a max over precisely the values written here.
+  // Preserve the checked collective, revision and failure path.
+  const char* fuse=std::getenv("HF_P6_NORM");
+  if (maximum_norm && fuse && fuse[0]=='1' && !fuse[1]) {
+    double scale{},global{};
+    const Status formed=form_bicgstab_intermediate(
+        residual,rhs,as_const(operator_output),1.,scale);
+    pending=revise(workspace,residual_slot,residual,merge_status(pending,formed));
+    const auto checked=reductions.checked_max({&scale,1U},{&global,1U},pending);
+    if(checked)norm=global;
+    return checked;
+  }
   const Status formed = axpby(residual, 1.0, rhs, -1.0,
                               as_const(operator_output));
   pending = revise(workspace, residual_slot, residual,
@@ -2672,6 +2685,7 @@ LinearSolveResult solve_bicgstab(const LinearOperator& linear_operator,
       preconditioner_apply_lifecycle ==
       LinearPreconditionerApplyLifecycle::prepared_batch;
   const bool recurrence=invocation.control.bounded_recurrence;
+  const bool reuse_scale=std::getenv("HF_P3_LINEAR")!=nullptr;
   LinearSolveResult result;
   const Int3 shape = invocation.rhs.interior;
   FieldView x = workspace.vector(0U, shape);
@@ -2890,9 +2904,11 @@ LinearSolveResult solve_bicgstab(const LinearOperator& linear_operator,
         workspace, 4U, s,
         form_bicgstab_intermediate(s, as_const(r), as_const(v), alpha,
                                    s_local_scale));
+    // Both update kernels already check finiteness and compute the local
+    // infinity norm as they write. Keep the original collective on failure.
     double s_norm = 0.0;
     status = recurrence ? status : invocation.control.maximum_norm
-                 ? global_norm(reductions, as_const(s), status, s_norm, true)
+                 ? (reuse_scale && status ? reductions.checked_max({&s_local_scale,1U},{&s_norm,1U},status) : global_norm(reductions, as_const(s), status, s_norm, true))
                  : status
                  ? global_norm_from_local_scale(reductions, as_const(s),
                                                 s_local_scale, {}, s_norm)
@@ -3011,7 +3027,7 @@ LinearSolveResult solve_bicgstab(const LinearOperator& linear_operator,
     ++result.iterations;
     double recursive = 0.0;
     status = invocation.control.maximum_norm
-                 ? global_norm(reductions, as_const(r), status, recursive, true)
+                 ? (reuse_scale && status ? reductions.checked_max({&r_local_scale,1U},{&recursive,1U},status) : global_norm(reductions, as_const(r), status, recursive, true))
                  : status
                  ? global_norm_from_local_scale(reductions, as_const(r),
                                                 r_local_scale, {}, recursive)

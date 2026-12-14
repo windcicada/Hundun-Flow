@@ -3084,6 +3084,8 @@ struct CompiledCasePlan::Impl {
   HaloEngine momentum_limiter_halo;
   HaloEngine krylov_halo;
   HaloEngine esf_transport_halo;
+  HaloEngine flux_iteration_halo;
+  bool use_flux_iteration_halo{};
   HaloEngine mg_halo;
   std::vector<HaloEngine> coarse_halos;
   std::vector<HaloEngine*> coarse_halo_pointers;
@@ -3501,6 +3503,7 @@ DriverResourceReport ProductDriver::Impl::resource_snapshot() const noexcept {
   halo(product.momentum_limiter_halo);
   halo(product.krylov_halo);
   halo(product.esf_transport_halo);
+  if (product.use_flux_iteration_halo) halo(product.flux_iteration_halo);
   halo(product.mg_halo);
   for (const HaloEngine& engine : product.coarse_halos) halo(engine);
   const auto donor = [&](const std::optional<RemoteDonorExchangePlan>& plan) {
@@ -3614,6 +3617,12 @@ Span<const ProductFreezePhase> CompiledCasePlan::freeze_order() const noexcept {
              ? Span<const ProductFreezePhase>{}
              : Span<const ProductFreezePhase>{implementation_->phases.data(),
                                               implementation_->phases.size()};
+}
+Span<const std::int32_t> CompiledCasePlan::inlet_patch_indices(
+    unsigned face) const noexcept {
+  if (!implementation_ || face >= 6U) return {};
+  const auto& indices = implementation_->patch_inlets.face_patch[face];
+  return {indices.data(), indices.size()};
 }
 const FieldSchema* CompiledCasePlan::field_schema() const noexcept {
   return implementation_ == nullptr ? nullptr : &implementation_->schema;
@@ -4982,12 +4991,30 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     const HaloFieldSpec field{candidate->fields.esf_mean,ghosts,candidate->fields.esf_components};
     status=candidate->esf_transport_halo.reserve(communicator,candidate->patch,
         {&field,1},candidate->boundary.halo_topology());
+    // Jacobi's upwind donor uses only the adjacent trace. Retain the
+    // wide transport plan for initialization, terminal audit and output.
+    int narrow=std::getenv("HF_P4_FACE") && ghosts>1 ? 1 : 0;
+    if (status && MPI_Allreduce(MPI_IN_PLACE,&narrow,1,MPI_INT,MPI_MIN,communicator)!=MPI_SUCCESS)
+      status=Status{StatusCode::mpi_failure,kProductCollective};
+    if (status && narrow) {
+      const HaloFieldSpec adjacent{field.field,1U,field.components};
+      status=candidate->flux_iteration_halo.reserve(communicator,candidate->patch,
+          {&adjacent,1},candidate->boundary.halo_topology());
+      candidate->use_flux_iteration_halo=bool(status);
+    }
     if (status) status=product_local_stage(communicator,[&] {
       const auto stats=candidate->esf_transport_halo.plan_stats();
       const auto limit=model.mesh.limits.max_memory_bytes_per_rank;
-      std::size_t doubles{},bytes{};
+      std::size_t doubles{},bytes{},extra{};
+      if (candidate->use_flux_iteration_halo) {
+        const auto small=candidate->flux_iteration_halo.plan_stats();
+        if (!detail::product_checked_add(small.send_capacity_doubles,
+                                        small.receive_capacity_doubles,extra))
+          return Status{StatusCode::allocation_failure,kProductAllocation};
+      }
       if (!detail::product_checked_add(stats.send_capacity_doubles,
               stats.receive_capacity_doubles,doubles) ||
+          !detail::product_checked_add(doubles,extra,doubles) ||
           !detail::product_checked_add(doubles,candidate->layout.total_doubles(),doubles) ||
           !detail::product_checked_add(candidate->spray.owned_bytes(),
               candidate->esf.owned_bytes(),bytes) ||
@@ -6027,7 +6054,7 @@ Status ProductDriver::create(MPI_Comm communicator, CompiledCasePlan&& plan,
       const auto primary_count = 3U + product.fields.scalars.size() +
                                  product.fields.esf_fields.size() +
                                  (product.fields.esf_fields.empty() ? 0U : 2U) +
-                                 (product.esf.deterministic() ? 1U : 0U);
+                                 (product.esf.restart_carrier() ? 1U : 0U);
       candidate->restart_fields.resize(primary_count);
       candidate->restart_previous_fields.resize(primary_count);
       candidate->restart_expected_fields.resize(primary_count);
@@ -6063,7 +6090,7 @@ Status ProductDriver::create(MPI_Comm communicator, CompiledCasePlan&& plan,
         candidate->restart_expected_fields[esf_slot++] = {
             RestartFieldRole::stochastic_auxiliary, product.fields.esf_auxiliary,
             product.fields.esf_components};
-      if (product.esf.deterministic())
+      if (product.esf.restart_carrier())
         candidate->restart_expected_fields[esf_slot++] = {
             RestartFieldRole::carrier_density, product.fields.rho, 1U};
       candidate->restart_expected_rate_fields[0U] = {
@@ -8394,6 +8421,7 @@ Status ProductDriver::initialize_restart(
 #endif
   if (!status) return status;
   double local_mass = 0.0;
+  double carrier_checks[2]{};
   const auto evaluate_level =
       [&](const std::vector<RestartImageField>& fields,
           double reference_pressure,
@@ -8422,14 +8450,47 @@ Status ProductDriver::initialize_restart(
                   level_velocity.values[cell * 3U],
                   level_velocity.values[cell * 3U + 1U],
                   level_velocity.values[cell * 3U + 2U]};
+              if (product.esf.enabled()) {
+                level_status = product.esf.validate_restart_cell(
+                    fields, 3U + product.fields.scalars.size(), cell,
+                    {runtime.species_values.data(),
+                     runtime.species_values.size()},
+                    level_enthalpy.values[cell],
+                    reference_pressure + level_pressure.values[cell],
+                    product.reaction, product.thermodynamics,
+                    {image.step, image.controller_state, 1});
+                if (!level_status)
+                  break;
+              }
+              const bool fluid = !product.topology.has_value() ||
+                  product.topology->region().data[cell] != 0U;
+              // Restore physical T on the same thermodynamic branch used
+              // by evaluate_dual_state_cell. The independently conserved h
+              // can differ by ulps from the mean of the shifted tuples.
+              // Keep h, the carrier and the stored transport cache intact.
+              double physical_h = level_enthalpy.values[cell];
+              double hint = 300.0;
+              if (exact_history && fluid && product.esf.restart_carrier() &&
+                  !product.esf.deterministic()) {
+                const std::size_t first = 3U + product.fields.scalars.size();
+                const std::size_t n = product.fields.esf_fields.size();
+                const std::size_t width = product.fields.esf_components;
+                long double average = 0;
+                // Same summation order and rounding as dual_state_moments.
+                for (std::size_t f = 0; f < n; ++f)
+                  average += static_cast<long double>(
+                      fields[first + f].values[cell * width + width - 1U]) / n;
+                physical_h = static_cast<double>(average);
+                hint = std::numeric_limits<double>::quiet_NaN();
+              }
               ThermoState thermo;
               level_status =
                   product.thermodynamics.evaluate_from_reference_pressure(
                       reference_pressure, level_pressure.values[cell],
-                      level_enthalpy.values[cell],
+                      physical_h,
                       {runtime.species_values.data(),
                        runtime.species_values.size()},
-                      value, thermo, 300.0);
+                      value, thermo, hint);
               MolecularTransportState transport;
               if (level_status)
                 level_status = product.transport.evaluate(
@@ -8447,20 +8508,6 @@ Status ProductDriver::initialize_restart(
                                   kProductInput};
                 break;
               }
-              if (product.esf.enabled()) {
-                level_status = product.esf.validate_restart_cell(
-                    fields, 3U + product.fields.scalars.size(), cell,
-                    {runtime.species_values.data(),
-                     runtime.species_values.size()},
-                    level_enthalpy.values[cell],
-                    reference_pressure + level_pressure.values[cell],
-                    product.reaction, product.thermodynamics,
-                    {image.step, image.controller_state, 1});
-                if (!level_status)
-                  break;
-              }
-              const bool fluid = !product.topology.has_value() ||
-                  product.topology->region().data[cell] != 0U;
               double density = thermo.rho;
               double psi = thermo.drho_dp_hY, chi = thermo.drho_dh_pY;
               if (fluid && product.esf.implicit_transport() &&
@@ -8478,7 +8525,7 @@ Status ProductDriver::initialize_restart(
                 psi = selected.density_pressure_derivative;
                 chi = selected.density_enthalpy_derivative;
               }
-              if (product.esf.deterministic()) {
+              if (product.esf.restart_carrier()) {
                 // Pressure correction advances the carrier density. EOS
                 // reconstruction is mathematically redundant but can lose
                 // its last bits and change the next frozen transport row.
@@ -8486,10 +8533,20 @@ Status ProductDriver::initialize_restart(
                 const auto& stored=fields.back();
                 const double restored=stored.values[cell];
                 const bool reconstruct_carrier=method_recovery && !complete_source_history;
+                // The producer checks ESF against the terminal auxiliary EOS,
+                // normalized by the pressure-corrected density. The deterministic
+                // split has its own fixed-temperature pressure update contract.
+                const bool statistical=!product.esf.deterministic();
+                const double gap=std::abs(restored-density)/(statistical ? restored : density);
+                if(statistical && !reconstruct_carrier && fluid) {
+                  auto& peak=carrier_checks[accumulate_mass ? 0 : 1];
+                  peak=std::max(peak,gap);
+                }
                 if(stored.role!=RestartFieldRole::carrier_density || stored.components!=1 ||
                     !std::isfinite(restored) || restored<=0 ||
-                    (!reconstruct_carrier && fluid &&
-                     std::abs(restored-density)>detail::kColdEosRoundoff*density)) {
+                    (!reconstruct_carrier && fluid && (!std::isfinite(gap) ||
+                     (statistical ? gap>=128*std::numeric_limits<double>::epsilon() :
+                      std::abs(restored-density)>detail::kColdEosRoundoff*density)))) {
                   level_status={StatusCode::numerical_failure,kProductInput};break;
                 }
                 // A foreign primitive-state import explicitly constructs its
@@ -8523,6 +8580,13 @@ Status ProductDriver::initialize_restart(
                             restored_previous_thermo, false);
   status = product.reductions.consensus(status);
   if (!status) return status;
+  if(product.esf.restart_carrier() && !product.esf.deterministic() && exact_history) {
+    double peak[2]{};
+    status=product.reductions.checked_max({carrier_checks,2},{peak,2});
+    if(!status)return status;
+    int report_rank{};MPI_Comm_rank(runtime.communicator,&report_rank);
+    if(report_rank==0)std::fprintf(stdout,"restart_carrier current_EOS=%.17g previous_EOS=%.17g\n",peak[0],peak[1]);
+  }
   double global_mass = 0.0;
   status = product.reductions.checked_sum({&local_mass, 1U},
                                           {&global_mass, 1U});
@@ -8943,6 +9007,8 @@ Status ProductDriver::Impl::execute_attempt(
   CompiledCasePlan::Impl& product = *plan.implementation_;
   const bool cold_method = product.summary.coupling == CouplingKind::outer_corrected;
   const bool dual_esf = cold_method && product.esf.implicit_transport();
+  const bool strict_esf = dual_esf && !product.esf.deterministic() &&
+      std::getenv("HF_P1_TEST") != nullptr;
   const bool fixed_eos = product.thermodynamics.fixed_pressure_pa()>0;
   product.esf_energy_ledger.discard_attempt();
   effective_bdf = step.bdf;
@@ -9979,6 +10045,13 @@ Status ProductDriver::Impl::execute_attempt(
     };
     FieldView mean,old,iterate,diagonal,rhs,residual,variation,linear_rhs,increment,backup;
     auto s=runtime_write_view(fields.esf_mean,mean);
+    auto* const cached_diffusion=product.esf.diffusion_cache();
+    if(s && cached_diffusion) {
+      // One frozen material per attempt. Rebuild all state-dependent
+      // mixture terms and the immersed and physical boundary data below.
+      s=cached_diffusion->prepare(product.equations.kernels(),gamma);
+      if(s)gamma=cached_diffusion->material();
+    }
     if(s && dual_esf)s=esf_energy_ledger.initialize(cells,nf,step.generation,product.equations.enthalpy());
     if(s && dual_esf && product.esf.common_transport())
       s=esf_composition_ledger.initialize(product.reaction.gas_identity(),mapping,
@@ -10047,6 +10120,7 @@ Status ProductDriver::Impl::execute_attempt(
         if (!fluid(i)) continue;
         std::array<double, UINT8_MAX> tuple{};
         for (std::size_t c=0;c<ns+1;++c) tuple[c]=frame.unchecked(cell,c);
+        if(!strict_esf) {
         // checkmass: clip independent transported coordinates, then close N2.
         long double independent_sum=0.;
         for(std::size_t c=0;c<ns+1;++c)if(c!=product.reaction.dependent_index()) {
@@ -10054,6 +10128,7 @@ Status ProductDriver::Impl::execute_attempt(
           tuple[c]=std::max(0.,tuple[c]);independent_sum+=tuple[c];
         }
         tuple[product.reaction.dependent_index()]=static_cast<double>(1.-independent_sum);
+        }
         if (!detail::close_statistical_composition({tuple.data(),ns+1},
                                                   product.reaction.dependent_index())) {
           int rank{};MPI_Comm_rank(communicator,&rank);
@@ -10131,6 +10206,9 @@ Status ProductDriver::Impl::execute_attempt(
     copy_tuple(as_const(old),mean);
     for(std::size_t field=product.esf.deterministic() ? 1 : 0;field<=nf;++field) {
       closing_field=field;closing_sweep=0;
+      // One workspace pair per component. The mean and stochastic source
+      // remain fixed across bound retries of this realization only.
+      std::array<bool,UINT8_MAX> source_ready{};
       auto current=field==0 ? mean : iterate;
       const auto accepted=field==0 ? as_const(old) : accepted_fields[field-1];
       std::array<double,UINT8_MAX> local_scale{},reference_scale{};
@@ -10146,7 +10224,9 @@ Status ProductDriver::Impl::execute_attempt(
       const double reference_time=product.cold_stopping ? product.cold_stopping->reference_time : step.dt;
       for(std::size_t c=0;c<=ns;++c)reference_scale[c]=std::max(1e-15,reference_scale[c])/reference_time;
       product.esf.reset_transport_bounds();
-      {
+      for(unsigned bound_round=0;;++bound_round) {
+        if(bound_round==32)return Status{StatusCode::rejected_step,10233};
+        bool repeat_transport=false;
         if(field) {
           s=runtime_write_view(fields.esf_iter,current);
           s=product.reductions.consensus(s);if(!s)return s;
@@ -10177,9 +10257,48 @@ Status ProductDriver::Impl::execute_attempt(
           s=product.reductions.consensus(s);if(!s)return s;
           detail::StatisticalFaceBasis face_basis;
           context.statistical_face_basis=product.esf.common_transport() ? &face_basis : nullptr;
+          context.scalar_diffusion_faces=cached_diffusion;
           for(std::size_t c=0;c<=ns;++c) {
             const bool heat=c==ns;
             if(heat) {
+              if(strict_esf && product.esf.common_transport()) {
+                auto mask=product.esf.transport_bound_view(as_const(variation));
+                mask.field=fields.krylov_vectors;
+                double local_bad[2]{};std::size_t flat{};
+                for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x,++flat) {
+                  if(!fluid(flat))continue;
+                  const Int3 cell{x,y,z};std::array<double,UINT8_MAX> tuple{};
+                  for(std::size_t a=0;a<=ns;++a)tuple[a]=current.unchecked(cell,a);
+                  if(!detail::close_statistical_composition({tuple.data(),ns+1},product.reaction.dependent_index())) {
+                    for(std::size_t a=0;a<=ns;++a)
+                      if(!std::isfinite(tuple[a]))s={StatusCode::numerical_failure,10230};
+                    ++local_bad[0];
+                    if(mask.unchecked(cell,0)==0)++local_bad[1];
+                    mask.unchecked(cell,0)=1;
+                  }
+                }
+                double global_bad[2]{};
+                s=product.reductions.checked_sum({local_bad,2},{global_bad,2},s);if(!s)return s;
+                if(global_bad[0]>0) {
+                  // The candidate and every equation source retain the same
+                  // accepted history. Exchange only a decision mask; both MPI
+                  // owners subsequently raise the same shared face coefficient.
+                  if(global_bad[1]==0)return Status{StatusCode::rejected_step,10233};
+                  // Halo revision zero is reserved; equal hash inputs can
+                  // produce it on the first accepted-state generation.
+                  mask.revision=std::max<std::uint64_t>(1,
+                      detail::product_mix(step.generation,1+field*64+bound_round));
+                  HaloTicket mask_ticket;
+                  s=product.krylov_halo.begin(140,{&mask,1},mask_ticket);
+                  if(s)s=product.krylov_halo.finish(mask_ticket,{&mask,1});
+                  if(!s)return s;
+                  product.esf.activate_transport_bounds();
+                  int rank{};MPI_Comm_rank(communicator,&rank);
+                  if(rank==0)std::fprintf(stdout,"esf_transport_bound field=%zu round=%u sweep=%u cells=%.0f added=%.0f step_committed=0\n",
+                      field,bound_round+1,sweep+1,global_bad[0],global_bad[1]);
+                  repeat_transport=true;break;
+                }
+              }
               s=close_frame(current);if(!s)return s;
             }
             const FieldId quantity=heat ? fields.enthalpy : fields.reaction_conserved[c];
@@ -10202,7 +10321,7 @@ Status ProductDriver::Impl::execute_attempt(
             s=runtime_write_view(fields.esf_transport_sources[c],source);
             if(s)s=runtime_write_view(fields.esf_transport_sinks[c],sink);
             std::size_t i{};
-            if(s)for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x,++i) {
+            if(s && !source_ready[c])for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x,++i) {
               const Int3 cell{x,y,z};esf::detail::IemSource mixing;
               if(field && fluid(i) && esf::detail::iem_source(
                   detail::cell_volume(product.equations.kernels(),cell),cache.unchecked(cell,2),
@@ -10214,6 +10333,7 @@ Status ProductDriver::Impl::execute_attempt(
                   (heat && fluid(i) ? product.esf.pressure_source(i) : 0.);
               sink.unchecked(cell,0)=mixing.implicit_sink_density;
             }
+            source_ready[c]=cached_diffusion!=nullptr;
             s=product.reductions.consensus(s);if(!s)return s;
             EquationContributionView contribution;
             contribution.explicit_source_density=as_const(source);
@@ -10244,12 +10364,12 @@ Status ProductDriver::Impl::execute_attempt(
                 step.generation,product.geometry.fingerprint(),workspace.fingerprint(),
                 detail::product_mix(detail::product_mix(UINT64_C(0x53544154494d5031),step.generation),1+sweep)};
             pc.reset_identity(identity);
-            const double tolerance=product.esf.deterministic()
+            const double tolerance=strict_esf ? 1e-11 : product.esf.deterministic()
                 ? (product.cold_stopping ? (heat ? product.cold_stopping->enthalpy : product.cold_stopping->species) : 1e-6)
                 : 1e-4;
-            const unsigned maximum_iterations=product.esf.deterministic() ? 50 : 10;
+            const unsigned maximum_iterations=strict_esf ? 100 : product.esf.deterministic() ? 50 : 10;
             detail::ScalarCorrectionRuntime runtime{rows,pc,product.krylov_halo,workspace,product.reductions,
-                identity,{tolerance*reference_scale[c],0.,maximum_iterations,maximum_iterations+1,0,true,true,true},&pdf_work};
+                identity,{tolerance*reference_scale[c],0.,maximum_iterations,maximum_iterations+1,0,true,true,true},&pdf_work,product.esf.stencil_storage()};
             detail::FrozenScalarProblem problem{product.equations.kernels(),product.boundary,
                 heat ? BoundaryStage::enthalpy : BoundaryStage::scalar,
                 heat ? product.schemes.enthalpy() : product.schemes.species(),
@@ -10262,6 +10382,7 @@ Status ProductDriver::Impl::execute_attempt(
             if(product.esf.deterministic() && solved.final_true_residual>tolerance*reference_scale[c])
               return Status{StatusCode::numerical_failure,10232};
           }
+          if(repeat_transport)break;
           pdf_face_reuses+=face_basis.reuses;
           context.statistical_face_basis=nullptr;
           s=close_frame(current);if(!s)return s;
@@ -10314,6 +10435,8 @@ Status ProductDriver::Impl::execute_attempt(
             s=product.reductions.consensus(s);if(!s)return s;
           }
         }
+        if(repeat_transport)continue;
+        break;
       }
       if(field==0) {
         mean=current;
@@ -12736,7 +12859,7 @@ Status ProductDriver::Impl::execute_attempt(
       report.cold.midpoint_passive=!passive_trial.empty();
       report.cold.stopping = product.cold_stopping;
       report.cold.reference_outer_iterations = product.reference_outer_iterations;
-      report.cold.pdf_before_flow = dual_esf;
+      report.cold.pdf_before_flow = dual_esf && !strict_esf;
       report.cold.midpoint_enthalpy = product.midpoint_enthalpy;
       report.cold.pressure_iccg = !dual_esf && product.piso.pressure_algorithm() == LinearAlgorithm::pcg;
       // Prerequisite failure can leave the equation histories unbound. Keep
@@ -12744,6 +12867,15 @@ Status ProductDriver::Impl::execute_attempt(
       if (!status) return status;
       const bool reference_stopping = product.cold_stopping.has_value();
       double reference_momentum_scale=0.;
+      bool checked_momentum=false;
+      if (dual_esf) {
+        const char* flag=std::getenv("HF_P6_MOMENTUM");
+        const double opt_out=flag && flag[0]=='1' && !flag[1] ? 0. : 1.;
+        double any_opt_out{};
+        status=product.reductions.checked_max({&opt_out,1},{&any_opt_out,1});
+        if(!status)return status;
+        checked_momentum=any_opt_out==0.;
+      }
       // CN exits before PISO candidate evaluation. Its preallocated rho/T
       // buffers are dormant here; alias them as h_mid/T_mid without extending
       // persistent fields, Restart storage or the resource budget.
@@ -12817,7 +12949,7 @@ Status ProductDriver::Impl::execute_attempt(
         context.box=full_box;context.mass_flux=flux;context.face_flux=flux.revision;
         context.face_flux_authority=flux.certificate.authority();context.face_flux_storage=flux.certificate.storage();
         context.face_flux_revision_domain=flux.certificate.revision_domain();
-        if(dual_esf) {
+        if(report.cold.pdf_before_flow) {
           context.scope=EquationAssemblyScope::momentum_predictor;
           context.provisional_mass_flux=true;
         }
@@ -12875,7 +13007,7 @@ Status ProductDriver::Impl::execute_attempt(
           s=product.reductions.checked_max({&local_scale,1},{&scalar_scale,1});if(!s)return s;
           scalar_scale=std::max(1e-15,scalar_scale)/(product.cold_stopping ? product.cold_stopping->reference_time : step.dt);
           bool converged=false;
-          for(unsigned sweep=0;sweep<(dual_esf ? 2U : 64U);++sweep) {
+          for(unsigned sweep=0;sweep<(report.cold.pdf_before_flow ? 2U : 64U);++sweep) {
             EquationAssemblyCertificate certificate;
             const auto assembly_begin=MPI_Wtime();
             s=assemble(certificate);
@@ -12892,7 +13024,7 @@ Status ProductDriver::Impl::execute_attempt(
                   std::max({1.,std::abs(old),std::abs(value)});
               if(!std::isfinite(value) || !std::isfinite(r) || !std::isfinite(scale) || scale<=0)
                 s={StatusCode::numerical_failure,17874};
-              maximum[0]=std::max(maximum[0],std::abs(r)/(dual_esf ? scalar_scale : scale));
+              maximum[0]=std::max(maximum[0],std::abs(r)/(report.cold.pdf_before_flow ? scalar_scale : scale));
               maximum[1]=std::max(maximum[1],std::abs(r));
               sums[0]+=volume*r;sums[1]+=volume*scale;
             }
@@ -12900,8 +13032,8 @@ Status ProductDriver::Impl::execute_attempt(
             s=product.reductions.checked_max({maximum,2},{global,2},s);
             if(s)s=product.reductions.checked_sum({sums,2},{balance,2});
             if(!s)return s;
-            if((dual_esf && (sweep==1 || global[0]<1e-3)) ||
-               (!dual_esf && global[0]<128*std::numeric_limits<double>::epsilon())) {
+            if((report.cold.pdf_before_flow && (sweep==1 || global[0]<1e-3)) ||
+               (!report.cold.pdf_before_flow && global[0]<128*std::numeric_limits<double>::epsilon())) {
               report.cold.passive_residual=std::max(report.cold.passive_residual,global[0]);
               const double defect=std::abs(balance[0])/std::max(balance[1],1e-300);
               report.cold.passive_balance_defect=std::max(report.cold.passive_balance_defect,defect);
@@ -12910,13 +13042,13 @@ Status ProductDriver::Impl::execute_attempt(
                   unsigned(spec.field),sweep,global[0],global[1],defect);
               converged=true;break;
             }
-            auto& scalar_workspace=dual_esf ? product.transport_krylov_workspace : equation_workspace;
+            auto& scalar_workspace=report.cold.pdf_before_flow ? product.transport_krylov_workspace : equation_workspace;
             const LinearIdentity identity{detail::product_mix(product.equations.scalars().fingerprint(),q+1),
                 step.generation,product.geometry.fingerprint(),scalar_workspace.fingerprint(),
                 detail::product_mix(step.generation,UINT64_C(0x50415353495645)+sweep)};
             passive_factor->reset_identity(identity);
             detail::ScalarCorrectionRuntime runtime{passive_rows,*passive_factor,product.krylov_halo,
-                scalar_workspace,product.reductions,identity,dual_esf
+                scalar_workspace,product.reductions,identity,report.cold.pdf_before_flow
                     ? LinearSolveControl{1e-3*scalar_scale,0.,20,21,0,true,true,true} : equation_solve,&passive_work};
             detail::FrozenScalarProblem problem{product.equations.kernels(),product.boundary,BoundaryStage::scalar,
                 product.schemes.passive_scalar(),as_const(trial_velocity),context,state.density,scalar,trial,false};
@@ -13165,10 +13297,108 @@ Status ProductDriver::Impl::execute_attempt(
             std::numeric_limits<double>::epsilon()));
       };
       std::vector<double> species_residual_limits;
-      bool conservative_energy_requested{};
+      bool conservative_energy_requested{strict_esf};
       // Physical composition follows the complete random-field transport
       // and reactor state. Field0 remains REFERENCE's frozen noise-reduced
       // pressure anchor; pressure work shifts h0 and physical h together.
+      const auto correct_esf_for_flux=[&](ConstFaceFluxView target_flux,bool audit,
+                                         double& residual) -> Status {
+        FieldView iterate,next;
+        auto local=runtime_write_view(product.fields.esf_iter,iterate);
+        if(local)local=runtime_write_view(product.fields.esf_old,next);
+        local=product.reductions.consensus(local);if(!local)return local;
+        iterate.field=product.fields.esf_mean;
+        if(!audit) {
+          std::size_t i{};
+          for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x,++i)
+            mixture_energy_residual[i]=trial_enthalpy.unchecked({x,y,z},0)-
+                esf_mean_anchor.unchecked({x,y,z},product.fields.esf_components-1);
+        }
+        std::array<FieldView,UINT8_MAX> mean_scalars{};
+        std::size_t si{},pi{};
+        for(std::size_t j=0;j<product.fields.scalars.size();++j)
+          mean_scalars[j]=product.fields.scalar_roles[j]==TransportedScalarRole::species
+              ? species_trial[si++] : passive_trial[pi++];
+        const auto density=product.spray.enabled() ? as_const(post_rho) : rho_history.accepted;
+        const auto close=[&](FieldView frame) {
+          return close_esf_boundaries({&frame,1},{},trial_enthalpy,
+              {mean_scalars.data(),product.fields.scalars.size()},density,
+              as_const(trial_velocity),attempt_pressure_reference);
+        };
+        residual=0;
+        local=esf_energy_ledger.start_correction();
+        if(esf_composition_ledger.active()) {
+          esf_composition_ledger.start_pressure();
+          const auto active=product.ibm_equations ? product.ibm_equations->cell_activity() : Span<const std::uint8_t>{};
+          esf_composition_ledger.add_total(detail::CompositionBalanceLedger::pressure,
+              detail::CompositionBalanceLedger::flux_sum(product.equations.kernels(),target_flux,active)-
+              detail::CompositionBalanceLedger::flux_sum(product.equations.kernels(),accepted_flux,active));
+        }
+        local=product.reductions.consensus(local);if(!local)return local;
+        const auto heat_component=product.fields.esf_components-1;
+        // The field solves close their own physical and MPI ghosts. Their
+        // equal mean supplies the anchor trace for the energy flux difference.
+        for(int z=-1;z<=cells.z;++z)for(int y=-1;y<=cells.y;++y)for(int x=-1;x<=cells.x;++x)
+          if(int(x<0 || x>=cells.x)+int(y<0 || y>=cells.y)+int(z<0 || z>=cells.z)==1)
+            esf_mean_anchor.unchecked({x,y,z},heat_component)=0;
+        for(std::size_t f=0;f<product.fields.esf_fields.size();++f) {
+          ConstFieldView seed;
+          local=product.esf.correction_seed(f,product.fields.esf_mean,
+              {step.accepted_step,step.generation,1},seed);
+          local=product.reductions.consensus(local);if(!local)return local;
+          detail::StatisticalFluxReport solved;
+          local=detail::correct_statistical_flux(product.equations.kernels(),density,seed,
+              accepted_flux,target_flux,step.dt,
+              product.topology ? product.topology->region() : Span<const std::uint8_t>{},
+              false,product.boundary,as_const(trial_velocity),iterate,next,
+              product.esf_transport_halo,178,product.reductions,close,solved,
+              as_const(esf_trial[f]),audit,
+              product.ibm_equations ? &*product.ibm_equations : nullptr,
+              product.use_flux_iteration_halo ? &product.flux_iteration_halo : nullptr,
+              product.esf.line_storage(),product.esf.flux_stencil());
+          if(!local) {
+            if(solved.failure_reason) {
+              int rank{};MPI_Comm_rank(communicator,&rank);
+              const auto c=solved.failure_cell;
+              std::fprintf(stderr,"esf_flux_input field=%zu rank=%d reason=%u global=%d,%d,%d values=%.17g,%.17g,%.17g\n",
+                  f,rank,solved.failure_reason,c.x+product.patch.begin.x,c.y+product.patch.begin.y,c.z+product.patch.begin.z,
+                  solved.failure_values[0],solved.failure_values[1],solved.failure_values[2]);
+            }
+            return local;
+          }
+          auto h=as_const(iterate);h.base+=heat_component*h.component_stride;h.components=1;h.field=product.fields.enthalpy;
+          local=esf_energy_ledger.add_pressure(product.boundary,h,as_const(trial_velocity),accepted_flux,target_flux);
+          if(local && esf_composition_ledger.active()) {
+            const auto mapping=product.reaction.species_indices();
+            const auto active=product.ibm_equations ? product.ibm_equations->cell_activity() : Span<const std::uint8_t>{};
+            for(std::size_t c=0;c<mapping.size;++c) {
+              auto q=as_const(iterate);q.base+=mapping.data[c]*q.component_stride;q.components=1;
+              esf_composition_ledger.add_pressure(c,detail::CompositionBalanceLedger::pressure_sum(
+                  product.equations.kernels(),product.boundary,q,as_const(trial_velocity),
+                  accepted_flux,target_flux,active));
+            }
+          }
+          local=product.reductions.consensus(local);if(!local)return local;
+          for(int z=-1;z<=cells.z;++z)for(int y=-1;y<=cells.y;++y)for(int x=-1;x<=cells.x;++x)
+            if(int(x<0 || x>=cells.x)+int(y<0 || y>=cells.y)+int(z<0 || z>=cells.z)==1)
+              esf_mean_anchor.unchecked({x,y,z},heat_component)+=h.unchecked({x,y,z},0)/product.fields.esf_fields.size();
+          residual=std::max(residual,solved.convergence_residual);
+          if(solved.composition_closure>2e-12 ||
+              solved.mass_pairing_residual>detail::ScalarMassRemap::tolerance)
+            return {StatusCode::numerical_failure,17855};
+          if(!audit) {
+            local=copy_interior(as_const(iterate),esf_trial[f]);
+            local=product.reductions.consensus(local);if(!local)return local;
+            report.cold.species_iterations+=solved.iterations;
+          }
+        }
+        if(!audit) {
+          update_esf_mean(mixture_energy_residual.data());
+          std::fill(mixture_energy_residual.begin(),mixture_energy_residual.end(),0.);
+          ++report.cold.species_solve_calls;
+        }
+        return {};
+      };
       // PDF transport/mixing/chemistry is complete before the flow sweeps.
       // Bind the frozen transport ledger and close its mean boundary trace once.
       // Flow pressure corrections never re-solve the random fields.
@@ -13262,7 +13492,7 @@ Status ProductDriver::Impl::execute_attempt(
       };
       // Each scalar solve uses the same accepted history and current flux.
       const auto solve_cold_scalars = [&](unsigned cold_outer) -> Status {
-        if(dual_esf) {
+        if(dual_esf && !strict_esf) {
           // input.F90 disables the ordinary h equation when PDF is enabled.
           // Its thermochemical state was advanced once by fieldpdf before iter.
           auto refreshed=prepare_mixture_faces(as_const(provisional_flux));
@@ -13564,9 +13794,38 @@ Status ProductDriver::Impl::execute_attempt(
 
         }
 
+        if(strict_esf) {
+          const double begin=MPI_Wtime();
+          status=correct_esf_for_flux(as_const(provisional_flux),false,cold_Y);
+          if(!status)return status;
+          // Publishing the ensemble mean changes owned scalar values. C1
+          // exchanges U/rho/p/h/T only; exchange Y here before its physical
+          // boundary closure and the coupled energy/material assembly.
+          halo_count=0;
+          halo_views[halo_count++]=trial_enthalpy;
+          append_scalar_halo_views(product.fields,species_trial,passive_trial,halo_views,halo_count);
+          status=exchange(product.stage_halos[1U],15U,halo_count,status);
+          if(!status)return status;
+          for(std::size_t j=0;j<species_trial.size();++j) {
+            species_history[j].trial=as_const(species_trial[j]);
+            species_accepted[j]=as_const(species_trial[j]);
+          }
+          equation_state.independent_species={species_history.data(),species_history.size()};
+          double seconds=MPI_Wtime()-begin,maximum_seconds{};
+          MPI_Allreduce(&seconds,&maximum_seconds,1,MPI_DOUBLE,MPI_MAX,communicator);
+          if(rank==0)std::fprintf(stdout,
+              "cold_esf_flux outer=%u residual=%.17g seconds=%.17g physical_mean=ensemble density=field0 step_committed=0\n",
+              cold_outer,cold_Y,maximum_seconds);
+        }
         if(!species_trial.empty()) {
           status=refresh_scalar_thermodynamics();
           if(!status)return status;
+        }
+        // Use the transported ensemble h for the first pressure predictor.
+        // Apply full conservative h corrections after mass remapping.
+        if(strict_esf && cold_outer==0) {
+          ++report.cold.enthalpy_retained_calls;
+          return {};
         }
         const double energy_begin = MPI_Wtime();
         status = assemble_pressure_energy_residual_from_flux(
@@ -13666,7 +13925,7 @@ Status ProductDriver::Impl::execute_attempt(
                 // refresh_scalar_thermodynamics. Energy assembly reads that
                 // same state without changing rho, h or composition. Reuse
                 // its EOS result; the species-free branch has no such refresh.
-                if (energy_pass == 0 && species_trial.empty()) {
+                if (energy_pass == 0 && (strict_esf || species_trial.empty())) {
                   for (std::size_t isp = 0; isp < species_trial.size(); ++isp)
                     species_values[isp] = species_trial[isp].unchecked(c, 0);
                   CoupledThermoState refreshed_thermo;
@@ -13750,7 +14009,10 @@ Status ProductDriver::Impl::execute_attempt(
                                   0x434f4c4448454e31ULL + energy_pass};
           detail::ColdPressureOperator hop(hrows, cells, product.krylov_halo,
                                            identity);
-          detail::ColdPressureDilu hpc(hrows, cells, identity);
+          const bool compact_h=dual_esf && detail::cold_flow_reuse();
+          if (compact_h) hop.prepare_frozen_stencil(product.esf.stencil_storage());
+          detail::ColdPressureDilu hpc(hrows, cells, identity, false,
+              compact_h ? product.esf.pressure_sweeps() : nullptr);
           status = hpc.prepare();
           status = product.reductions.consensus(status);
           if (!status)
@@ -13790,8 +14052,9 @@ Status ProductDriver::Impl::execute_attempt(
                         {x + product.patch.begin.x, y + product.patch.begin.y,
                          z + product.patch.begin.z}))
                   continue;
-                double next_h = trial_enthalpy.unchecked(c,0)+
-                    pressure_correction.unchecked(c, 0);
+                const double h_base=trial_enthalpy.unchecked(c,0);
+                double dh=pressure_correction.unchecked(c, 0);
+                double next_h=h_base+dh;
                 hstats[0] = std::max(hstats[0],
                     std::abs(next_h-trial_enthalpy.unchecked(c,0)));
                 trial_enthalpy.unchecked(c, 0) = next_h;
@@ -13799,6 +14062,7 @@ Status ProductDriver::Impl::execute_attempt(
                   species_values[isp] = species_trial[isp].unchecked(c, 0);
                 CoupledThermoState thermo;
                 double absolute_pressure{};
+                for(unsigned backtrack=0; ;++backtrack) {
                 status = evaluate_selected_density(c,
                     trial_density.unchecked(c, 0), next_h,
                     {species_values.data(), species_values.size()},
@@ -13807,6 +14071,11 @@ Status ProductDriver::Impl::execute_attempt(
                      trial_velocity.unchecked(c, 2)},
                     absolute_pressure, thermo,
                     trial_temperature.unchecked(c, 0));
+                if(status || !strict_esf || status.detail!=10216 || backtrack==16)break;
+                dh*=0.5;
+                next_h=h_base+dh;
+                trial_enthalpy.unchecked(c,0)=next_h;
+                }
                 if (!status)
                   break;
                 // Keep an EOS-compatible pressure only while resolving a
@@ -13925,14 +14194,14 @@ Status ProductDriver::Impl::execute_attempt(
         return status;
       };
       double previous_energy_screen=std::numeric_limits<double>::infinity();
-      const auto outer_limit = product.reference_outer_iterations != 0U
+      const auto outer_limit = strict_esf && !product.reference_outer_iterations ? ColdCouplingReport::maximum_outer_iterations : product.reference_outer_iterations != 0U
           ? product.reference_outer_iterations : dual_esf ? 2U : ColdCouplingReport::maximum_outer_iterations;
       for (unsigned cold_outer = 0; cold_outer < outer_limit; ++cold_outer) {
         report.cold.outer_iterations = cold_outer + 1U;
         const double outer_begin = MPI_Wtime();
         phase_timer.phase(1);
         status=solve_cold_scalars(cold_outer);
-        if(status && dual_esf)status=solve_cold_passives(as_const(provisional_flux));
+        if(status && dual_esf && !strict_esf)status=solve_cold_passives(as_const(provisional_flux));
         if (!status) return status;
         if (status) {
           phase_timer.phase(2);
@@ -14024,9 +14293,25 @@ Status ProductDriver::Impl::execute_attempt(
                                     0x434f4c444d4f4d31ULL + component};
             detail::ColdPressureOperator op(rows[component], cells,
                                             product.krylov_halo, identity);
-            detail::ColdPressureDilu pc(rows[component], cells, identity);
+            const bool compact_u=dual_esf && detail::cold_flow_reuse();
+            detail::ColdPressureDilu pc(rows[component], cells, identity, false,
+                compact_u ? product.esf.pressure_sweeps() : nullptr,checked_momentum);
             const double solve_begin = MPI_Wtime();
+            if (compact_u) op.prepare_frozen_stencil(product.esf.stencil_storage());
             probe_status = pc.prepare();
+            struct MomentumExchange {
+              HaloEngine* plan{};
+              ~MomentumExchange() {
+                if(plan)plan->close_prepared_epoch(false,plan->lowest_failing_rank());
+              }
+            } exchange;
+            if (probe_status && checked_momentum) {
+              probe_status=product.krylov_halo.enter_prepared_epoch();
+              if(probe_status) {
+                exchange.plan=&product.krylov_halo;
+                op.use_checked_halo();
+              }
+            }
             probe_status = product.reductions.consensus(probe_status);
             if (!probe_status)
               return probe_status;
@@ -14061,7 +14346,7 @@ Status ProductDriver::Impl::execute_attempt(
             }
             // The selected Krylov solver owns its true-residual evaluations.
             // The independent terminal audit checks the final coupled state.
-            const double momentum_tolerance=product.esf.deterministic()
+            const double momentum_tolerance=strict_esf ? (reference_stopping ? 1e-7 : 1e-13) : product.esf.deterministic()
                 ? (product.cold_stopping ? product.cold_stopping->momentum : 1e-6) : 1e-4;
             const auto momentum_control=dual_esf
                 ? LinearSolveControl{momentum_tolerance*reference_momentum_scale,0.,product.esf.deterministic() ? 100U : 50U,product.esf.deterministic() ? 101U : 51U,0,true,true,true}
@@ -14206,12 +14491,13 @@ Status ProductDriver::Impl::execute_attempt(
               pressure_control.maximum_norm=true;
               pressure_control.accept_iteration_limit=true;
               pressure_control.bounded_recurrence=true;
-            } else pressure_control={1e-4*scale,0.,500,501,0,true,true,true};
+            } else pressure_control={(strict_esf ? 1e-14 : 1e-4)*scale,0.,500,501,0,true,true,true};
           }
           double original_l2_limit = 1.;
           detail::ColdPressureOperator op(use_iccg ? scaled_rows : rows, cells,
               product.krylov_halo, identity, use_iccg ? LinearOperatorClass::spd : LinearOperatorClass::nonsymmetric);
-          detail::ColdPressureDilu dilu(rows, cells, identity);
+          detail::ColdPressureDilu dilu(rows, cells, identity, false,
+              dual_esf ? product.esf.pressure_sweeps() : nullptr);
           detail::VolumeScaledPreconditioner mg(pressure_mg,
               product.equations.kernels(), pressure_energy_e_p);
           double local_ratio{};
@@ -14227,6 +14513,7 @@ Status ProductDriver::Impl::execute_attempt(
           const bool use_mg = !dual_esf && !use_iccg && global_ratio > 0.5;
           phase_timer.phase(6);
           const double setup_begin = MPI_Wtime();
+          if (probe_status && dual_esf && !use_iccg) op.prepare_frozen_stencil(product.esf.stencil_storage());
           if (probe_status && use_iccg) {
             probe_status=product.reductions.consensus(iccg && scaled_rows.size()==rows.size() &&
                 iccg_parent.size()==rows.size() && iccg_grounded.size()==rows.size()
@@ -14834,7 +15121,7 @@ Status ProductDriver::Impl::execute_attempt(
         // not R_E alone. Its pre-correction energy residual can stagnate until
         // the terminal audit requests full conservative h/Y rows. Every mixture
         // must reach that audit; using this guess as its gate creates a cycle.
-        if (dual_esf ? cold_outer + 1U == outer_limit :
+        if (dual_esf ? (strict_esf ? (cold_outer+1==outer_limit || (!product.reference_outer_iterations && cold_outer>=2 && energy_screen<cold_energy_tolerance)) : cold_outer + 1U == outer_limit) :
             ((product.reference_outer_iterations != 0U && cold_outer + 1U == outer_limit) ||
              product.reaction.interval_enabled() || !mixture_energy_residual.empty() ||
              predicted_energy < energy_audit_target())) {
@@ -14845,6 +15132,31 @@ Status ProductDriver::Impl::execute_attempt(
                 "closure=candidate final_audit=required step_committed=0\n",
                 cold_outer, cold_E, cold_Y);
 
+          if(strict_esf) {
+            // Pressure has just changed phi. Close the physical random
+            // fields against this endpoint before the read-only audit;
+            // local trace-species residuals retain their original target.
+            const double endpoint_begin=MPI_Wtime();double endpoint_residual{};
+            status=correct_esf_for_flux(as_const(provisional_flux),false,endpoint_residual);
+            if(!status)return status;
+            ++report.cold.species_endpoint_solve_calls;
+            halo_count=0;halo_views[halo_count++]=trial_enthalpy;
+            append_scalar_halo_views(product.fields,species_trial,passive_trial,halo_views,halo_count);
+            status=exchange(product.stage_halos[1U],15U,halo_count,status);
+            if(!status)return status;
+            for(std::size_t j=0;j<species_trial.size();++j) {
+              species_history[j].trial=as_const(species_trial[j]);
+              species_accepted[j]=as_const(species_trial[j]);
+            }
+            equation_state.independent_species={species_history.data(),species_history.size()};
+            status=refresh_scalar_thermodynamics();
+            if(!status)return status;
+            double elapsed=MPI_Wtime()-endpoint_begin,maximum{};
+            MPI_Allreduce(&elapsed,&maximum,1,MPI_DOUBLE,MPI_MAX,communicator);
+            if(outer_rank==0)std::fprintf(stdout,
+                "cold_esf_endpoint outer=%u residual=%.17g seconds=%.17g field0=frozen history=accepted step_committed=0\n",
+                cold_outer,endpoint_residual,maximum);
+          }
           bool audit_negative = false;
 #if defined(HUNDUN_V04_ENABLE_TEST_ACCESS)
           audit_negative = std::getenv("HUNDUN_COLD_AUDIT_NEGATIVE") != nullptr;
@@ -15046,6 +15358,12 @@ Status ProductDriver::Impl::execute_attempt(
               std::fprintf(stdout, "cold_terminal_momentum_reject outer=%u residual=%.17g tolerance=%.17g seconds=%.17g energy_species_audit=skipped step_committed=0\n",
                   cold_outer, momentum_gate_residual, momentum_gate_tolerance, maximum_elapsed);
             continue;
+          }
+          if(strict_esf) {
+            double statistical_residual{};
+            status=correct_esf_for_flux(as_const(provisional_flux),true,statistical_residual);
+            if(!status)return status;
+            final_local[2]=reference_local[2]=statistical_residual;
           }
           {
             EquationAssemblyContext cold_energy_context;
@@ -15473,7 +15791,7 @@ Status ProductDriver::Impl::execute_attempt(
           }
           if (dual_esf && (final_global[4]!=0 || final_global[5]!=0))
             return {StatusCode::numerical_failure,17819};
-          if ((!dual_esf && !final_converged) ||
+          if (strict_esf ? !final_converged : (!dual_esf && !final_converged) ||
               (product.reference_outer_iterations != 0U && cold_outer + 1U < outer_limit))
             continue;
 
@@ -15483,7 +15801,7 @@ Status ProductDriver::Impl::execute_attempt(
           // equation gate and this global balance as the acceptance criteria.
           // Every eligible outer state is audited: a previous solve target
           // can be stricter than needed for its new, actual global balance.
-          if (!dual_esf && product.reaction.enabled() &&
+          if ((!dual_esf || strict_esf) && product.reaction.enabled() &&
               product.equations.enthalpy().conservative_total_energy()) {
             DriverConservationReport candidate_balance;
             detail::ProductBoundaryBalanceHistory candidate_history;
@@ -15903,7 +16221,7 @@ Status ProductDriver::Impl::execute_attempt(
                   species.name.c_str(),species.advective_conversion,species.density_update,
                   species.transport_equation_residual,species.unexplained_defect);
               if(product.esf.deterministic() ? !Ledger::split_admissible(species) :
-                  (!dual_esf && !Ledger::admissible(species)))
+                  ((!dual_esf || strict_esf) && !Ledger::admissible(species)))
                 status={StatusCode::numerical_failure,17861};
             }
             if(status)for(const auto& element:conservation.element_balance) {
@@ -15913,7 +16231,7 @@ Status ProductDriver::Impl::execute_attempt(
                   element.storage_roundoff_bound,int(element.roundoff_applied),
                   static_cast<unsigned long long>(conservation.composition_revision));
               if(product.esf.deterministic() ? !Ledger::split_admissible(element) :
-                  (!dual_esf && !Ledger::admissible(element)))
+                  ((!dual_esf || strict_esf) && !Ledger::admissible(element)))
                 status={StatusCode::numerical_failure,17861};
             }
             status=product.reductions.consensus(status);if(!status)return status;
@@ -16081,7 +16399,7 @@ Status ProductDriver::Impl::execute_attempt(
               {esf_trial.data(),product.fields.esf_fields.size()},
               {passive_trial.data(),passive_trial.size()});
           status=product.reductions.consensus(status);
-          if(status && !dual_esf)status=solve_cold_passives(cold_final_flux);
+          if(status && (!dual_esf || strict_esf))status=solve_cold_passives(cold_final_flux);
           status=product.reductions.consensus(status);
           if(!status)return status;
           phase_timer.phase(9);
@@ -22978,7 +23296,7 @@ Status ProductDriver::committed_restart_snapshot(RestartSnapshot& out) noexcept 
     status = append(RestartFieldRole::stochastic_auxiliary,
                     product.fields.esf_auxiliary, StateRole::accepted_n,
                     runtime.restart_fields, index);
-  if (status && product.esf.deterministic())
+  if (status && product.esf.restart_carrier())
     status = append(RestartFieldRole::carrier_density, product.fields.rho,
                     StateRole::accepted_n, runtime.restart_fields, index);
   index = 0U;
@@ -23019,7 +23337,7 @@ Status ProductDriver::committed_restart_snapshot(RestartSnapshot& out) noexcept 
     status = append(RestartFieldRole::stochastic_auxiliary,
                     product.fields.esf_auxiliary, StateRole::accepted_n_minus_one,
                     runtime.restart_previous_fields, index);
-  if (status && product.esf.deterministic())
+  if (status && product.esf.restart_carrier())
     status = append(RestartFieldRole::carrier_density, product.fields.rho,
                     StateRole::accepted_n_minus_one, runtime.restart_previous_fields, index);
   index = 0U;

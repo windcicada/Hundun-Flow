@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat:
 // windcicada | Year.M: 2026.09
 #pragma once
+#include <cstdlib>
 
 #include <algorithm>
 #include <array>
@@ -18,6 +19,11 @@
 #include "solver_mass_source_detail.hpp"
 
 namespace hundun::v04::detail {
+inline bool cold_flow_reuse() noexcept {
+  const char* v=std::getenv("HF_P5_FLOW");
+  return v && v[0]=='1' && !v[1];
+}
+
 
 // REFERENCE cold-flow row operators, adapted to Hundun field views and linear
 // interfaces. Momentum and ordinary h use CN; mass and PDF scalars use BE.
@@ -414,8 +420,90 @@ class VolumeScaledPreconditioner final : public LinearPreconditioner {
   FieldView scratch_;
 };
 
-class ColdPressureOperator final : public LinearOperator {
+// Optional index for a single frozen solve. Each x-run has 1..63 rows
+// of the same kind: identity, six real coefficients, or a boundary stencil.
+// Never touch a zero-coefficient neighbour (its ghost may be undefined).
+class ColdStencilRuns {
  public:
+  void prepare(const std::vector<ColdPressureRow>& rows, Int3 cells,
+               Span<std::uint8_t> scratch) noexcept {
+    runs_=nullptr;
+    if (!scratch.data || scratch.size<rows.size()) return;
+    if (cells.x <= 0 || cells.y <= 0 || cells.z <= 0 ||
+        rows.size() != std::size_t(cells.x)*cells.y*cells.z) return;
+    runs_=scratch.data;
+    auto* next=scratch.data;
+    for (std::size_t offset=0;offset<rows.size();offset+=cells.x) {
+      unsigned code=0, length=0;
+      for (int x=0;x<cells.x;++x) {
+        const auto& r=rows[offset+x];
+        const auto& a=r.neighbour;
+        const unsigned mask=unsigned(a[0]!=0) | (unsigned(a[1]!=0)<<1) |
+            (unsigned(a[2]!=0)<<2) | (unsigned(a[3]!=0)<<3) |
+            (unsigned(a[4]!=0)<<4) | (unsigned(a[5]!=0)<<5);
+        const unsigned kind=mask==63 ? 64 : mask==0 && r.diagonal==1. ? 128 : 0;
+        if (length && (kind!=code || length==63)) {
+          *next++=static_cast<std::uint8_t>(code|length);
+          length=0;
+        }
+        code=kind;
+        ++length;
+      }
+      *next++=static_cast<std::uint8_t>(code|length);
+    }
+  }
+  bool available() const noexcept { return bool(runs_); }
+  void apply(const std::vector<ColdPressureRow>& rows, Int3 cells,
+             FieldView input, FieldView output) const noexcept {
+    const auto sy=std::ptrdiff_t(input.stride_y), sz=std::ptrdiff_t(input.stride_z);
+    const auto* run=runs_;
+    const auto* row=rows.data();
+    for (int z=0;z<cells.z;++z) for (int y=0;y<cells.y;++y,row+=cells.x) {
+      const auto* in=&input.unchecked({0,y,z},0);
+      auto* out=&output.unchecked({0,y,z},0);
+      for (int x=0;x<cells.x;) {
+        const auto code=*run++;
+        const int end=x+(code&63);
+        if (code&128) {
+          for (;x<end;++x) out[x]=in[x];
+        } else if (code&64) {
+          for (;x<end;++x) {
+            const auto& a=row[x].neighbour;
+            double v=row[x].diagonal*in[x];
+            v-=a[0]*in[x-1]; v-=a[1]*in[x+1];
+            v-=a[2]*in[x-sy];v-=a[3]*in[x+sy];
+            v-=a[4]*in[x-sz];v-=a[5]*in[x+sz];
+            out[x]=v;
+          }
+        } else {
+          for (;x<end;++x) {
+            const auto& a=row[x].neighbour;
+            double v=row[x].diagonal*in[x];
+            if(a[0]!=0)v-=a[0]*in[x-1];
+            if(a[1]!=0)v-=a[1]*in[x+1];
+            if(a[2]!=0)v-=a[2]*in[x-sy];
+            if(a[3]!=0)v-=a[3]*in[x+sy];
+            if(a[4]!=0)v-=a[4]*in[x-sz];
+            if(a[5]!=0)v-=a[5]*in[x+sz];
+            out[x]=v;
+          }
+        }
+      }
+    }
+  }
+ private:
+  const std::uint8_t* runs_{};
+};
+
+class ColdPressureOperator final : public LinearOperator {
+  ColdStencilRuns runs_;
+  bool checked_halo_{};
+ public:
+  // Caller owns the epoch and its collective entry agreement.
+  void use_checked_halo() noexcept { checked_halo_=true; }
+  void prepare_frozen_stencil(Span<std::uint8_t> scratch) noexcept {
+    runs_.prepare(rows_,cells_,scratch);
+  }
   ColdPressureOperator(const std::vector<ColdPressureRow>& rows, Int3 cells,
                        HaloEngine& halo, LinearIdentity identity,
                        LinearOperatorClass kind = LinearOperatorClass::nonsymmetric)
@@ -436,13 +524,22 @@ class ColdPressureOperator final : public LinearOperator {
  private:
   Status evaluate(FieldView input, FieldView output, bool include_rhs) const noexcept {
     failure_ = {};
-    HaloTicket ticket;
-    auto status = halo_.begin(140U, {&input, 1U}, ticket);
-    if (status) status = halo_.finish(ticket, {&input, 1U});
+    Status status;
+    if (checked_halo_) {
+      status = halo_.exchange_prepared_checked(140U, {&input, 1U});
+    } else {
+      HaloTicket ticket;
+      status = halo_.begin(140U, {&input, 1U}, ticket);
+      if (status) status = halo_.finish(ticket, {&input, 1U});
+    }
     if (!status) {
       failure_ = {status, LinearOperatorStatusScope::collective,
                   halo_.lowest_failing_rank()};
       return status;
+    }
+    if (!include_rhs && runs_.available()) {
+      runs_.apply(rows_,cells_,input,output);
+      return {};
     }
     std::size_t i{};
     for (int z = 0; z < cells_.z; ++z)
@@ -483,20 +580,41 @@ class ColdPressureOperator final : public LinearOperator {
 // compress and volume normalization make the C++ pressure rows nonsymmetric.
 class ColdPressureDilu final : public LinearPreconditioner {
  public:
+  // Each sweep streams exactly one half row. Storage belongs to the caller.
+  struct Sweep { double x, y, z, inv; };
+  static_assert(2*sizeof(Sweep)==sizeof(ColdPressureRow));
   void reset_identity(LinearIdentity identity) noexcept { identity_=identity; }
   std::uint64_t owned_payload_bytes() const noexcept {
     return inverse_.capacity()*sizeof(double)+matrix_.capacity()*sizeof(ColdPressureRow);
   }
   ColdPressureDilu(const std::vector<ColdPressureRow>& rows, Int3 cells,
-                   LinearIdentity identity,bool reuse_matrix=false)
+                   LinearIdentity identity,bool reuse_matrix=false,
+                   std::vector<Sweep>* directional=nullptr, bool direct=false)
       : rows_(rows),
         cells_(cells),
         identity_(identity),
-        inverse_(rows.size()),matrix_(reuse_matrix ? rows.size() : 0) {}
+        inverse_(direct && directional && !reuse_matrix ? 0 : rows.size()),matrix_(reuse_matrix && !directional ? rows.size() : 0),
+        packed_(directional),reuse_packed_(directional && reuse_matrix),
+        direct_(direct && directional && !reuse_matrix) {}
   bool reused_last_prepare() const noexcept {return reused_;}
   Status prepare() {
     reused_=false;
-    if(valid_ && matrix_.size()==rows_.size()) {
+    if(packed_ && packed_->size()!=2*rows_.size())
+      return {StatusCode::invalid_plan,17803};
+    if(valid_ && reuse_packed_) {
+      bool same=true;
+      for(std::size_t i=0;i<rows_.size() && same;++i) {
+        const auto& a=(*packed_)[i];
+        const auto& b=(*packed_)[rows_.size()+i];
+        const auto& q=rows_[i];
+        same=q.diagonal==inverse_[i] &&
+             q.neighbour[0]==a.x && q.neighbour[1]==b.x &&
+             q.neighbour[2]==a.y && q.neighbour[3]==b.y &&
+             q.neighbour[4]==a.z && q.neighbour[5]==b.z;
+      }
+      if(same){reused_=true;return {};}
+    }
+    if(valid_ && !packed_ && matrix_.size()==rows_.size()) {
       bool same=true;
       for(std::size_t i=0;i<rows_.size() && same;++i) {
         same=rows_[i].diagonal==matrix_[i].diagonal;
@@ -505,6 +623,28 @@ class ColdPressureDilu final : public LinearPreconditioner {
       if(same){reused_=true;return {};}
     }
     valid_=false;
+    if (direct_) {
+      // One-shot factors. All dependencies are earlier lower entries.
+      // Failed preparations are never applied. A retry rewrites the prefix.
+      const std::size_t sy=cells_.x, sz=sy*cells_.y;
+      auto* lower=packed_->data();
+      auto* upper=lower+rows_.size();
+      std::size_t i=0;
+      for(int z=0;z<cells_.z;++z) for(int y=0;y<cells_.y;++y)
+        for(int x=0;x<cells_.x;++x,++i) {
+          const auto& a=rows_[i].neighbour;
+          double d=rows_[i].diagonal;
+          if(x) d-=a[0]*upper[i-1].x*lower[i-1].inv;
+          if(y) d-=a[2]*upper[i-sy].y*lower[i-sy].inv;
+          if(z) d-=a[4]*upper[i-sz].z*lower[i-sz].inv;
+          if(!std::isfinite(d) || d<=0)
+            return {StatusCode::numerical_failure,17803};
+          const double inv=1/d;
+          lower[i]={a[0],a[2],a[4],inv};
+          upper[i]={a[1],a[3],a[5],inv};
+        }
+      return {};
+    }
     const std::size_t stride[]{1, std::size_t(cells_.x),
                                std::size_t(cells_.x) * cells_.y};
     std::size_t i{};
@@ -522,6 +662,17 @@ class ColdPressureDilu final : public LinearPreconditioner {
             return {StatusCode::numerical_failure, 17803};
           inverse_[i] = 1 / diagonal;
         }
+    if(packed_) {
+      // Preserve the original diagonal for the exact reuse test. A new
+      // factorization overwrites inverse_ in forward dependency order.
+      for(std::size_t k=0;k<rows_.size();++k) {
+        const auto& a=rows_[k].neighbour;
+        (*packed_)[k]={a[0],a[2],a[4],inverse_[k]};
+        (*packed_)[rows_.size()+k]={a[1],a[3],a[5],inverse_[k]};
+        inverse_[k]=rows_[k].diagonal;
+      }
+      valid_=reuse_packed_;
+    }
     if(!matrix_.empty()){std::copy(rows_.begin(),rows_.end(),matrix_.begin());valid_=true;}
     return {};
   }
@@ -531,6 +682,39 @@ class ColdPressureDilu final : public LinearPreconditioner {
   }
   Status apply(ConstFieldView input, FieldView output,
                std::uint32_t) noexcept override {
+    if(packed_) {
+      // Carry the adjacent x value in a register. The order of the three
+      // additions, local boundary treatment and pivot divisions is unchanged.
+      const auto sy=static_cast<std::ptrdiff_t>(output.stride_y);
+      const auto sz=static_cast<std::ptrdiff_t>(output.stride_z);
+      const Sweep* a=packed_->data();
+      for(int z=0;z<cells_.z;++z)for(int y=0;y<cells_.y;++y) {
+        auto* out=&output.unchecked({0,y,z},0);
+        const auto* in=&input.unchecked({0,y,z},0);
+        double carry{};
+        for(int x=0;x<cells_.x;++x,++a) {
+          double v=in[x];
+          if(x)v+=a->x*carry;
+          if(y)v+=a->y*out[x-sy];
+          if(z)v+=a->z*out[x-sz];
+          out[x]=carry=v*a->inv;
+        }
+      }
+      a=packed_->data()+packed_->size();
+      for(int z=cells_.z-1;z>=0;--z)for(int y=cells_.y-1;y>=0;--y) {
+        auto* out=&output.unchecked({0,y,z},0);
+        double carry{};
+        for(int x=cells_.x-1;x>=0;--x) {
+          --a;
+          double v{};
+          if(x+1<cells_.x)v+=a->x*carry;
+          if(y+1<cells_.y)v+=a->y*out[x+sy];
+          if(z+1<cells_.z)v+=a->z*out[x+sz];
+          out[x]=carry=out[x]+v*a->inv;
+        }
+      }
+      return {};
+    }
     std::size_t i{};
     for (int z = 0; z < cells_.z; ++z)
       for (int y = 0; y < cells_.y; ++y)
@@ -566,6 +750,9 @@ class ColdPressureDilu final : public LinearPreconditioner {
   LinearIdentity identity_;
   std::vector<double> inverse_;
   std::vector<ColdPressureRow> matrix_;
+  std::vector<Sweep>* packed_{};
+  bool reuse_packed_{};
+  bool direct_{};
   bool valid_{},reused_{};
 };
 
@@ -580,7 +767,8 @@ struct ColdMomentumClosureReport {
 };
 // Reuse the authoritative Hundun pressure, stress, IBM and fixed-face residual.
 // Replace its BDF/convection splitting with a frozen advective CN matrix.
-inline Status close_cold_momentum_rows(
+template <bool ReuseGeometry>
+inline Status close_cold_momentum_rows_impl(
     const CartesianKernelPlan& kernels, MeshPatch patch, Int3 global_cells,
     const EBTopology* topology, const BoundaryPlan& boundary,
     const EquationStateView& state, const EquationAssemblyContext& context,
@@ -627,6 +815,7 @@ inline Status close_cold_momentum_rows(
         const Int3 nb[] = {{x - 1, y, z}, {x + 1, y, z}, {x, y - 1, z},
                            {x, y + 1, z}, {x, y, z - 1}, {x, y, z + 1}};
         std::array<ColdTransportFace, 6> faces;
+        unsigned cut_mask{}, boundary_mask{};
         double div{}, outgoing{}, diffusion_sum{};
         for (unsigned f = 0; f < 6; ++f) {
           unsigned a = f / 2;
@@ -648,7 +837,15 @@ inline Status close_cold_momentum_rows(
           diffusion_sum += diffusion;
           div += (f % 2 ? 1 : -1) * flux / volume;
           outgoing += std::max((f % 2 ? 1 : -1) * flux, 0.0);
-          if (!fluid(nb[f])) ++report.cut_links;
+          if (!fluid(nb[f])) {
+            ++report.cut_links;
+            if constexpr (ReuseGeometry) cut_mask |= 1U << f;
+          }
+          if constexpr (ReuseGeometry) {
+            // upper is the same Cartesian face used in boundary elimination.
+            const int g = coord(upper, a) + coord(patch.begin, a);
+            if (g == 0 || g == coord(global_cells, a)) boundary_mask |= 1U << f;
+          }
         }
         ColdPressureRow base;
         if (!assemble_cold_transport_row(volume, faces, 0, base))
@@ -723,8 +920,16 @@ inline Status close_cold_momentum_rows(
           // action, retaining the full physical momentum-source RHS.
           const double mass_rate = mass_source_rate(state.mass_source,c);
           spatial.diagonal += mass_rate;
-          for (unsigned f = 0; f < 6; ++f)
-            if (!fluid(nb[f])) spatial.neighbour[f] = 0;
+          if constexpr (ReuseGeometry) {
+            // Cut links affect the off-diagonals only, after assembling the
+            // diagonal. Use exactly the topology decision counted above.
+            if (cut_mask)
+              for (unsigned f = 0; f < 6; ++f)
+                if (cut_mask & (1U << f)) spatial.neighbour[f] = 0;
+          } else {
+            for (unsigned f = 0; f < 6; ++f)
+              if (!fluid(nb[f])) spatial.neighbour[f] = 0;
+          }
           double action = spatial.diagonal * value;
           for (unsigned f = 0; f < 6; ++f)
             if (spatial.neighbour[f])
@@ -734,12 +939,17 @@ inline Status close_cold_momentum_rows(
               reference.residual.unchecked(c, component) / volume - unsteady -
               value * (div - mass_rate) + convection_correction;
           spatial.rhs = action - advective_residual;
-          for (unsigned f = 0; f < 6; ++f) {
+          const unsigned face_count = ReuseGeometry && !boundary_mask ? 0U : 6U;
+          for (unsigned f = 0; f < face_count; ++f) {
             unsigned a = f / 2;
-            Int3 face = f % 2 ? nb[f] : c;
-            int global_face = coord(face, a) + coord(patch.begin, a);
-            if (global_face != 0 && global_face != coord(global_cells, a))
-              continue;
+            if constexpr (ReuseGeometry) {
+              if (!(boundary_mask & (1U << f))) continue;
+            } else {
+              Int3 face = f % 2 ? nb[f] : c;
+              int global_face = coord(face, a) + coord(patch.begin, a);
+              if (global_face != 0 && global_face != coord(global_cells, a))
+                continue;
+            }
             const BoundaryFacePlan* rule{};
             auto status = boundary.face(static_cast<CartesianFace>(f), rule);
             if (!status || !rule) return {StatusCode::invalid_plan, 17811};
@@ -788,6 +998,23 @@ inline Status close_cold_momentum_rows(
         }
       }
   return {};
+}
+
+inline Status close_cold_momentum_rows(
+    const CartesianKernelPlan& kernels, MeshPatch patch, Int3 global_cells,
+    const EBTopology* topology, const BoundaryPlan& boundary,
+    const EquationStateView& state, const EquationAssemblyContext& context,
+    const EquationSystemView& reference,
+    std::array<std::vector<ColdPressureRow>, 3>& rows,
+    ColdMomentumClosureReport& report, ConvectionScheme reference_convection,
+    bool reference_momentum_tvd) {
+  // P5 momentum: select once per closure, never inside a cell loop.
+  const char* const mode = std::getenv("HF_P5_FLOW");
+  const auto close_rows = mode && mode[0] == '1' && mode[1] == '\0'
+      ? close_cold_momentum_rows_impl<true> : close_cold_momentum_rows_impl<false>;
+  return close_rows(kernels, patch, global_cells, topology, boundary, state,
+                    context, reference, rows, report, reference_convection,
+                    reference_momentum_tvd);
 }
 
 inline constexpr double kColdEosRoundoff =
@@ -971,6 +1198,8 @@ inline bool assemble_midpoint_cold_grid(
     return false;
   rows.resize(std::size_t(cells.x) * cells.y * cells.z);
   if (saved_faces) saved_faces->resize(rows.size());
+  const bool share_interior=saved_faces && cold_flow_reuse();
+  const std::size_t pitches[]{1U,std::size_t(cells.x),std::size_t(cells.x)*cells.y};
   const auto index = [](Int3 c, unsigned axis) {
     return axis == 0 ? c.x : axis == 1 ? c.y : c.z;
   };
@@ -1017,6 +1246,14 @@ inline bool assemble_midpoint_cold_grid(
               const Int3 lo = shift(cell, a, side == 0 ? -1 : 0),
                          hi = shift(lo, a, 1), face = hi;
               auto& f = faces[2 * a + side];
+              // Both adjacent rows see the same globally oriented midpoint
+              // flux. Only the already assembled, local fluid neighbour can
+              // own it. Keep all cut, patch and exterior paths independent.
+              if (share_interior && !side && index(cell,a)>0 && fluid(lo)) {
+                f=(*saved_faces)[ordinal-pitches[a]][2*a+1];
+                density_divergence += -1 * f.density_flux;
+                continue;
+              }
               const double distance =
                   centre_coordinate(kernels, axis, index(hi, a)) -
                   centre_coordinate(kernels, axis, index(lo, a));

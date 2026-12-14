@@ -762,6 +762,12 @@ void pack_section(const FieldView& view, HaloFieldSpec spec, Face face,
        component_index < spec.components; ++component_index) {
     if (face == Face::xm || face == Face::xp) {
       const std::int32_t start = face == Face::xm ? 0 : nx - width;
+      if (width == 1) {
+        for (std::int32_t z=0; z<nz; ++z)
+          for (std::int32_t y=0; y<ny; ++y)
+            output[cursor++]=view.unchecked({start,y,z},component_index);
+        continue;
+      }
       for (std::int32_t z = 0; z < nz; ++z) {
         for (std::int32_t y = 0; y < ny; ++y) {
           for (std::int32_t offset = 0; offset < width; ++offset) {
@@ -774,20 +780,18 @@ void pack_section(const FieldView& view, HaloFieldSpec spec, Face face,
       const std::int32_t start = face == Face::ym ? 0 : ny - width;
       for (std::int32_t z = 0; z < nz; ++z) {
         for (std::int32_t offset = 0; offset < width; ++offset) {
-          for (std::int32_t x = 0; x < nx; ++x) {
-            output[cursor++] =
-                view.unchecked(Int3{x, start + offset, z}, component_index);
-          }
+          std::memcpy(output + cursor, &view.unchecked(Int3{0, start + offset, z}, component_index),
+                      sizeof(double) * static_cast<std::size_t>(nx));
+          cursor += static_cast<std::size_t>(nx);
         }
       }
     } else {
       const std::int32_t start = face == Face::zm ? 0 : nz - width;
       for (std::int32_t offset = 0; offset < width; ++offset) {
         for (std::int32_t y = 0; y < ny; ++y) {
-          for (std::int32_t x = 0; x < nx; ++x) {
-            output[cursor++] =
-                view.unchecked(Int3{x, y, start + offset}, component_index);
-          }
+          std::memcpy(output + cursor, &view.unchecked(Int3{0, y, start + offset}, component_index),
+                      sizeof(double) * static_cast<std::size_t>(nx));
+          cursor += static_cast<std::size_t>(nx);
         }
       }
     }
@@ -805,6 +809,12 @@ void unpack_section(FieldView view, HaloFieldSpec spec, Face face,
        component_index < spec.components; ++component_index) {
     if (face == Face::xm || face == Face::xp) {
       const std::int32_t start = face == Face::xm ? -width : nx;
+      if (width == 1) {
+        for (std::int32_t z=0; z<nz; ++z)
+          for (std::int32_t y=0; y<ny; ++y)
+            view.unchecked({start,y,z},component_index)=input[cursor++];
+        continue;
+      }
       for (std::int32_t z = 0; z < nz; ++z) {
         for (std::int32_t y = 0; y < ny; ++y) {
           for (std::int32_t offset = 0; offset < width; ++offset) {
@@ -817,20 +827,18 @@ void unpack_section(FieldView view, HaloFieldSpec spec, Face face,
       const std::int32_t start = face == Face::ym ? -width : ny;
       for (std::int32_t z = 0; z < nz; ++z) {
         for (std::int32_t offset = 0; offset < width; ++offset) {
-          for (std::int32_t x = 0; x < nx; ++x) {
-            view.unchecked(Int3{x, start + offset, z}, component_index) =
-                input[cursor++];
-          }
+          std::memcpy(&view.unchecked(Int3{0, start + offset, z}, component_index), input + cursor,
+                      sizeof(double) * static_cast<std::size_t>(nx));
+          cursor += static_cast<std::size_t>(nx);
         }
       }
     } else {
       const std::int32_t start = face == Face::zm ? -width : nz;
       for (std::int32_t offset = 0; offset < width; ++offset) {
         for (std::int32_t y = 0; y < ny; ++y) {
-          for (std::int32_t x = 0; x < nx; ++x) {
-            view.unchecked(Int3{x, y, start + offset}, component_index) =
-                input[cursor++];
-          }
+          std::memcpy(&view.unchecked(Int3{0, y, start + offset}, component_index), input + cursor,
+                      sizeof(double) * static_cast<std::size_t>(nx));
+          cursor += static_cast<std::size_t>(nx);
         }
       }
     }
@@ -866,6 +874,22 @@ void cancel_and_drain(HaloImplData& implementation) noexcept {
                     implementation.requests.data(),
                     implementation.statuses.data());
   implementation.requests_active = false;
+}
+
+// Recover all persistent requests together, including peers whose local
+// operation completed. Never publish a partial receive or replace the
+// original failure with the status of the recovery itself.
+Status check_prepared_transport(HaloImplData& state, Status local) noexcept {
+  const auto result = collective_status(state, local);
+  if (result) return result;
+  const int failing = state.lowest_failing_rank;
+  cancel_and_drain(state);
+  const auto restored = recreate_requests(state);
+  if (!collective_status(state, restored)) state.poisoned = true;
+  finish_exchange_state(state);
+  state.prepared_exchange_views_valid = false;
+  state.lowest_failing_rank = failing;
+  return result;
 }
 
 void release_data(HaloImplData& implementation) noexcept {
@@ -1401,10 +1425,26 @@ Status HaloEngine::enter_prepared_epoch() noexcept {
   return {};
 }
 
+Status HaloEngine::exchange_prepared_checked(StageId stage,
+                                              Span<FieldView> fields) noexcept {
+  HaloTicket ticket;
+  Status deferred;
+  const auto started = begin_prepared_impl(
+      stage, {fields.data, fields.size}, deferred, ticket, true);
+  if (!started) return started;
+  return finish_prepared_impl(ticket, fields, deferred, true);
+}
+
 Status HaloEngine::begin_prepared(StageId stage,
                                   Span<const FieldView> fields,
                                   Status& deferred,
                                   HaloTicket& ticket) noexcept {
+  return begin_prepared_impl(stage, fields, deferred, ticket, false);
+}
+
+Status HaloEngine::begin_prepared_impl(StageId stage,
+    Span<const FieldView> fields, Status& deferred, HaloTicket& ticket,
+    bool checked) noexcept {
   if (implementation_ == nullptr) {
     return {StatusCode::invalid_plan, detail::halo_detail_state};
   }
@@ -1444,17 +1484,28 @@ Status HaloEngine::begin_prepared(StageId stage,
         {StatusCode::mpi_failure, detail::halo_detail_start_failure},
         deferred);
   }
+  // The fixed schedule posts matching requests even on a validation or
+  // injected error. Those failures are deferred until all peers have waited.
+  // A real MPI_Startall failure must be resolved before anyone waits.
+  Status posted;
   if (!implementation.requests.empty()) {
     implementation.requests_active = true;
     if (MPI_Startall(static_cast<int>(implementation.requests.size()),
                      implementation.requests.data()) != MPI_SUCCESS) {
-      cancel_and_drain(implementation);
-      implementation.poisoned = true;
-      implementation.exchange_active = false;
-      implementation.prepared_exchange_views_valid = false;
-      ticket = HaloTicket{};
-      return {StatusCode::mpi_failure, detail::halo_detail_start_failure};
+      posted = {StatusCode::mpi_failure, detail::halo_detail_start_failure};
+      if (!checked) {
+        cancel_and_drain(implementation);
+        implementation.poisoned = true;
+        implementation.exchange_active = false;
+        implementation.prepared_exchange_views_valid = false;
+        ticket = HaloTicket{};
+        return posted;
+      }
     }
+  }
+  if (checked) {
+    const auto agreed = check_prepared_transport(implementation, posted);
+    if (!agreed) return agreed;
   }
   implementation.counters.messages_started += implementation.chunks.size();
   if (views_valid) {
@@ -1476,6 +1527,11 @@ Status HaloEngine::begin_prepared(StageId stage,
 Status HaloEngine::finish_prepared(HaloTicket& ticket,
                                    Span<FieldView> fields,
                                    Status& deferred) noexcept {
+  return finish_prepared_impl(ticket, fields, deferred, false);
+}
+
+Status HaloEngine::finish_prepared_impl(HaloTicket& ticket,
+    Span<FieldView> fields, Status& deferred, bool checked) noexcept {
   if (implementation_ == nullptr) {
     return {StatusCode::invalid_plan, detail::halo_detail_state};
   }
@@ -1505,20 +1561,33 @@ Status HaloEngine::finish_prepared(HaloTicket& ticket,
     if (MPI_Waitall(static_cast<int>(implementation.requests.size()),
                     implementation.requests.data(),
                     implementation.statuses.data()) != MPI_SUCCESS) {
-      cancel_and_drain(implementation);
-      implementation.poisoned = true;
-      finish_exchange_state(implementation);
-      implementation.prepared_exchange_views_valid = false;
-      ticket = HaloTicket{};
-      return {StatusCode::mpi_failure,
-              detail::halo_detail_completion_failure};
+      const Status failed{StatusCode::mpi_failure,
+                          detail::halo_detail_completion_failure};
+      if (!checked) {
+        cancel_and_drain(implementation);
+        implementation.poisoned = true;
+        finish_exchange_state(implementation);
+        implementation.prepared_exchange_views_valid = false;
+        ticket = HaloTicket{};
+        return failed;
+      }
+      // Leave requests active for collective cancellation and drain.
+      deferred = failed;
+    } else {
+      implementation.requests_active = false;
     }
-    implementation.requests_active = false;
   }
   if (injected(FailurePoint::unpack, implementation.rank)) {
     retain_deferred(
         {StatusCode::invalid_plan, detail::halo_detail_unpack_failure},
         deferred);
+  }
+  if (checked) {
+    const auto agreed = check_prepared_transport(implementation, deferred);
+    if (!agreed) {
+      ticket = HaloTicket{};
+      return agreed;
+    }
   }
   if (views_valid) {
     copy_local_peers(implementation);

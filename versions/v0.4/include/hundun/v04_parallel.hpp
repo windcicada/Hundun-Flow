@@ -185,6 +185,10 @@ class HaloEngine {
                         Status& deferred, HaloTicket& ticket) noexcept;
   Status finish_prepared(HaloTicket& ticket, Span<FieldView> fields,
                          Status& deferred) noexcept;
+  // Blocking pair for an already entered, collectively certified epoch.
+  // Check actual starts before waiting and all errors before unpacking.
+  // On failure the owner must close the epoch without publishing.
+  Status exchange_prepared_checked(StageId stage, Span<FieldView> fields) noexcept;
   void close_prepared_epoch(bool publish,
                             int lowest_failing_rank = -1) noexcept;
   Status validate_contract(MPI_Comm communicator, const MeshPatch& patch,
@@ -202,6 +206,10 @@ class HaloEngine {
   HaloRuntimeCounters runtime_counters() const noexcept;
 
  private:
+  Status begin_prepared_impl(StageId, Span<const FieldView>, Status&,
+                             HaloTicket&, bool checked) noexcept;
+  Status finish_prepared_impl(HaloTicket&, Span<FieldView>, Status&,
+                              bool checked) noexcept;
   struct Impl;
   void release() noexcept;
   Impl* implementation_{};

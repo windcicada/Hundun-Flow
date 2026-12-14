@@ -50,12 +50,13 @@ def hashes(root):
     return {str(path.relative_to(root)):hashlib.sha256(path.read_bytes()).hexdigest()
             for path in root.rglob('*') if path.is_file()}
 
-def run(source,label,ranks,success=True,native=False,failure='reconstruct status=1/24106',version=1,initialize=False):
+def run(source,label,ranks,success=True,native=False,failure='reconstruct status=1/24106',version=1,initialize=False,rebuild=False):
     output=work.with_name(work.name+'-'+label)
     if output.exists():shutil.rmtree(output)
     before=hashes(source)
     command=([application,'import',source,'--output',output,'--format','pdf-transfer-v%d'%version,'--case',work]
              if native else [binary,work,source,output])
+    if rebuild:command+=['--rebuild-patch-flux']
     if initialize:command+=['--model-history','initialize']
     with (work/(label+'.log')).open('w') as log:
         result=subprocess.run(list(map(str,[mpi,'--oversubscribe','--bind-to','none','-n',ranks]+command)),stdout=log,stderr=log)
@@ -156,6 +157,35 @@ generation=resumed/'Restart'/(resumed/'Restart/current').read_text().strip()
 manifest=(generation/'manifest.bin').read_bytes()
 header=struct.unpack_from('<8sIIiiiQQQdddQQI',manifest)
 assert header[12]==18 and abs(header[9]-.00101)<1e-16
+# A current-state transfer has zero inlet-cell speed. Strict mode must reject
+# it, even when the case has patch labels. Recovery is explicitly requested.
+saved_case=(work/'case.json').read_bytes()
+patch_case=json.loads(saved_case)
+inlet=patch_case['boundaries']['x_min']
+inlet.update(flow_kind='mass_flow_inlet',thermal_kind='none',temperature=temperature,
+             pressure=100000.,direction=[1.,0.,0.],mass_flow_rate=0.003)
+for item in inlet['scalars']:
+    item.update(kind='dirichlet',value=.232 if item['stable_name']=='O2' else 0.)
+labels=[0]*512
+for z in range(8):
+    for y in range(7):  # last strip closed
+        labels[8*y+64*z]=1 if y<4 else 2
+(work/'labels.d').write_bytes(struct.pack('<512i',*labels))
+patch_case['patch_inlets']=dict(labels_file='labels.d',patches=[
+    dict(label=i,face='x_min',immersed=False,boundary=dict(inlet,mass_flow_rate=rate))
+    for i,rate in [(1,.001),(2,.002)]])
+(work/'case.json').write_text(json.dumps(patch_case))
+run(equilibrium,'patch-strict',2,False,failure='inlet_flux status=1/24117')
+for n in (1,4):
+    key='patch-rebuild-'+str(n)
+    _,info=run(equilibrium,key,n,rebuild=True)
+    assert info['patch_flux_history']=='prescribed_external_reconstruction'
+    assert info['native_mass_kg']==equilibrium_audit['native_mass_kg'] or math.isclose(
+        info['native_mass_kg'],equilibrium_audit['native_mass_kg'],rel_tol=1.e-12)
+    log=(work/(key+'.log')).read_text()
+    assert 'external_patches=2' in log and 'inlet_flux status=0/0' in log
+(work/'case.json').write_bytes(saved_case)
+run(equilibrium,'no-patches',2,False,failure='patch_recovery status=1/24118',rebuild=True)
 # CLI admission preserves an existing checkpoint and both input directories.
 for label,destination,extra in (
     ('existing',seed,[]),

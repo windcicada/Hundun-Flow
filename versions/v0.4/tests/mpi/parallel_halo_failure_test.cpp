@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <string_view>
 #include <vector>
@@ -225,6 +226,82 @@ bool run_failure_case(const FailureCase& scenario, int rank, int size) {
                        engine.ghost_revision(kField) == kRevision,
                    rank, "successful recovery republishes the exact certificate");
   passed &= verify_recovered_x_ghosts(field, rank, size);
+  if (!all_true(passed)) return false;
+
+  // Repeat every fault in a checked epoch on the very same periodic
+  // engine. Modify the failed payload so stale messages cannot pass the
+  // subsequent exact trace check. All ranks take the same MPI branches.
+  const auto enter = [&]() {
+    const auto entered = engine.enter_prepared_epoch();
+    if (all_true(static_cast<bool>(entered))) return true;
+    if (entered) engine.close_prepared_epoch(false);
+    return expect(false, rank, "checked epoch entered on all ranks");
+  };
+  const auto shift_interior = [&](double delta) {
+    for (int z = 0; z < kInterior.z; ++z)
+      for (int y = 0; y < kInterior.y; ++y)
+        for (int x = 0; x < kInterior.x; ++x)
+          field.view.unchecked({x, y, z}, 0U) += delta;
+  };
+  shift_interior(0.25);
+  reset_ghosts(field, sentinel);
+  const auto before_failure = field.storage;
+  ++views[0].revision;
+  if (!enter()) return false;
+  passed &= expect(engine.ghost_revision(kField) == 0U, rank,
+                   "checked epoch invalidates the preceding certificate");
+  const auto unpacked = engine.runtime_counters().bytes_unpacked;
+  detail::set_halo_failure_for_test(scenario.point, failing_rank);
+  const Status rejected = engine.exchange_prepared_checked(
+      178U, Span<FieldView>{views.data(), views.size()});
+  detail::clear_halo_failure_for_test();
+  const int selected = engine.lowest_failing_rank();
+  engine.close_prepared_epoch(false, selected);
+  passed &= expect(identical_status(rejected), rank,
+                   "checked failure propagates to every rank");
+  passed &= expect(rejected.code == scenario.status_code &&
+                       rejected.detail == scenario.detail_code,
+                   rank, scenario.name);
+  passed &= expect(selected == failing_rank &&
+                       engine.lowest_failing_rank() == failing_rank, rank,
+                   "checked failure retains the originating rank");
+  passed &= expect(engine.ready() && !engine.active() &&
+                       engine.ghost_revision(kField) == 0U, rank,
+                   "checked failure leaves an idle uncertified engine");
+  passed &= expect(engine.runtime_counters().bytes_unpacked == unpacked &&
+                       std::memcmp(field.storage.data(), before_failure.data(),
+                                   before_failure.size() * sizeof(double)) == 0,
+                   rank, "checked failure publishes no local or remote data");
+  if (!all_true(passed)) return false;
+
+  shift_interior(-0.25);
+  if (!enter()) return false;
+  for (int sweep = 0; sweep < 2; ++sweep) {
+    reset_ghosts(field, sentinel - sweep);
+    ++views[0].revision;
+    const auto before = engine.runtime_counters();
+    const Status recovered = engine.exchange_prepared_checked(
+        178U, Span<FieldView>{views.data(), views.size()});
+    const auto after = engine.runtime_counters();
+    if (!all_true(static_cast<bool>(recovered))) {
+      engine.close_prepared_epoch(false, engine.lowest_failing_rank());
+      return expect(false, rank, "checked exchange recovered on the same engine");
+    }
+    passed &= expect(after.control_consensus_calls ==
+                         before.control_consensus_calls + 2U &&
+                         after.begin_calls == before.begin_calls + 1U &&
+                         after.finish_calls == before.finish_calls + 1U, rank,
+                     "a checked pair uses exactly two control collectives");
+    passed &= expect(!engine.active() && engine.ghost_revision(kField) == 0U,
+                     rank, "the certificate remains pending before epoch close");
+    passed &= verify_recovered_x_ghosts(field, rank, size);
+  }
+  const bool publish = all_true(passed);
+  engine.close_prepared_epoch(publish);
+  passed &= expect(engine.ready() && !engine.active() &&
+                       engine.lowest_failing_rank() == -1 &&
+                       engine.ghost_revision(kField) == views[0].revision,
+                   rank, "epoch close certifies the latest recovered trace");
   return all_true(passed);
 }
 

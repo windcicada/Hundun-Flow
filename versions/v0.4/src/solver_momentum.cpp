@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 
@@ -256,6 +257,7 @@ Int3 axis_offset(Int3 value, std::size_t axis, std::int32_t offset) noexcept {
   return value;
 }
 
+template <bool Reuse>
 std::array<double, 3> face_cross_traction(
     const CartesianKernelPlan& kernels, ConstFieldView gradient,
     ConstFieldView viscosity, std::size_t axis, Int3 face) noexcept {
@@ -274,32 +276,44 @@ std::array<double, 3> face_cross_traction(
         : detail::metric_interpolate_face<false>(kernels, axis, normal,
               gradient.unchecked(left, c), gradient.unchecked(face, c));
   };
-  const double divergence = interpolate_gradient(0U) +
-                            interpolate_gradient(4U) + interpolate_gradient(8U);
+  const std::array<double, 3> trace{interpolate_gradient(0U),
+      interpolate_gradient(4U), interpolate_gradient(8U)};
+  const double divergence = trace[0] + trace[1] + trace[2];
   std::array<double, 3> result;
   for (std::uint8_t c = 0; c < 3; ++c) {
-    const double transpose = interpolate_gradient(3U * axis + c);
+    const double transpose = Reuse && axis == c
+        ? trace[c] : interpolate_gradient(3U * axis + c);
     result[c] = mu_face * (transpose - (axis == c ? (2.0 / 3.0) * divergence : 0.0));
   }
   return result;
 }
 
+// Reset for each x line and for each pass, including partial tiles.
+struct MomentumXFace {
+  std::array<double, 3> traction{};
+  double area{};
+  bool valid{};
+};
+
+template <bool Reuse>
 std::array<double, 3> cross_stress_cell_integrals(
     const CartesianKernelPlan& kernels, ConstFieldView gradient,
-    ConstFieldView viscosity, Int3 cell) noexcept {
+    ConstFieldView viscosity, Int3 cell, MomentumXFace& previous) noexcept {
   // Share material and trace interpolation across the three components,
   // retaining each component's original axis accumulation order.
   std::array<double, 3> integral{};
   for (std::size_t axis = 0U; axis < 3U; ++axis) {
     const Int3 plus = axis_offset(cell, axis, 1);
+    const bool shared = Reuse && axis == 0U && previous.valid;
     const auto plus_traction =
-        face_cross_traction(kernels, gradient, viscosity, axis, plus);
-    const auto minus_traction =
-        face_cross_traction(kernels, gradient, viscosity, axis, cell);
+        face_cross_traction<Reuse>(kernels, gradient, viscosity, axis, plus);
+    const auto minus_traction = shared ? previous.traction :
+        face_cross_traction<Reuse>(kernels, gradient, viscosity, axis, cell);
     const double plus_area = detail::face_area(kernels,
         static_cast<CartesianAxis>(axis), plus);
-    const double minus_area = detail::face_area(kernels,
-        static_cast<CartesianAxis>(axis), cell);
+    const double minus_area = shared ? previous.area :
+        detail::face_area(kernels, static_cast<CartesianAxis>(axis), cell);
+    if (Reuse && axis == 0U) previous = {plus_traction, plus_area, true};
     for (std::uint8_t c = 0; c < 3; ++c)
       integral[c] += plus_traction[c] * plus_area - minus_traction[c] * minus_area;
   }
@@ -854,6 +868,9 @@ Status assemble_momentum_impl(
 
   const Int3 end{box.begin.x + box.cells.x, box.begin.y + box.cells.y,
                  box.begin.z + box.cells.z};
+  // P5 momentum: all reused values are local to this assembly.
+  const char* const flow_mode = std::getenv("HF_P5_FLOW");
+  const bool reuse_faces = flow_mode && flow_mode[0] == '1' && flow_mode[1] == '\0';
   // Full fail-before-write preflight. Only the six face-neighbour slabs are
   // consumed; corner and edge ghost values are deliberately not required.
   const auto valid_face_cell = [&](Int3 cell) noexcept {
@@ -886,6 +903,7 @@ Status assemble_momentum_impl(
   }
   for (std::int32_t z = box.begin.z; z < end.z; ++z) {
     for (std::int32_t y = box.begin.y; y < end.y; ++y) {
+      MomentumXFace previous_x{};
       for (std::int32_t x = box.begin.x; x < end.x; ++x) {
         const Int3 cell{x, y, z};
         const double rho = state.density.trial.unchecked(cell, 0U);
@@ -902,20 +920,35 @@ Status assemble_momentum_impl(
             diffusion <= 0.0) {
           return {StatusCode::numerical_failure, kMomentumNumerical};
         }
-        const double pressure_probe = derivative_component(
-            *plan.kernels_, state.pressure_perturbation.trial, cell, 0U,
-            0U);
-        if (!std::isfinite(pressure_probe) ||
-            !std::isfinite(derivative_component(
-                *plan.kernels_, state.pressure_perturbation.trial, cell, 0U,
-                1U)) ||
-            !std::isfinite(derivative_component(
-                *plan.kernels_, state.pressure_perturbation.trial, cell, 0U,
-                2U))) {
-          return {StatusCode::numerical_failure, kMomentumNumerical};
+        std::array<double, 3> checked_gradient{};
+        if (reuse_faces) {
+          // Preserve short-circuit failure order and the independent post-
+          // convection assembly. No preflight writes to equation outputs.
+          for (unsigned a = 0; a < 3; ++a) {
+            checked_gradient[a] = derivative_component(
+                *plan.kernels_, state.pressure_perturbation.trial, cell, 0U, a);
+            if (!std::isfinite(checked_gradient[a]))
+              return {StatusCode::numerical_failure, kMomentumNumerical};
+          }
+        } else {
+          const double pressure_probe = derivative_component(
+              *plan.kernels_, state.pressure_perturbation.trial, cell, 0U,
+              0U);
+          if (!std::isfinite(pressure_probe) ||
+              !std::isfinite(derivative_component(
+                  *plan.kernels_, state.pressure_perturbation.trial, cell, 0U,
+                  1U)) ||
+              !std::isfinite(derivative_component(
+                  *plan.kernels_, state.pressure_perturbation.trial, cell, 0U,
+                  2U))) {
+            return {StatusCode::numerical_failure, kMomentumNumerical};
+          }
         }
-        const auto cross_integrals = cross_stress_cell_integrals(
-            *plan.kernels_, velocity_gradient, material.effective_viscosity, cell);
+        const auto cross_integrals = reuse_faces
+            ? cross_stress_cell_integrals<true>(*plan.kernels_, velocity_gradient,
+                  material.effective_viscosity, cell, previous_x)
+            : cross_stress_cell_integrals<false>(*plan.kernels_, velocity_gradient,
+                  material.effective_viscosity, cell, previous_x);
         for (std::uint8_t component = 0U; component < 3U; ++component) {
           if (!std::isfinite(state.velocity.trial.unchecked(cell, component)) ||
               !std::isfinite(
@@ -945,9 +978,9 @@ Status assemble_momentum_impl(
                   state.velocity.accepted.unchecked(cell, component) +
               context.bdf.a2 * rho_nm1 *
                   state.velocity.previous.unchecked(cell, component);
-          const double pressure = derivative_component(
-              *plan.kernels_, state.pressure_perturbation.trial, cell, 0U,
-              component);
+          const double pressure = reuse_faces ? checked_gradient[component] :
+              derivative_component(*plan.kernels_, state.pressure_perturbation.trial,
+                                   cell, 0U, component);
           const double laplacian = detail::negative_diffusion_operator(
               diffusion_faces, state.velocity.trial, cell, component);
           const double cross_integral = cross_integrals[component];
@@ -1012,6 +1045,7 @@ Status assemble_momentum_impl(
 
   for (std::int32_t z = box.begin.z; z < end.z; ++z) {
     for (std::int32_t y = box.begin.y; y < end.y; ++y) {
+      MomentumXFace previous_x{};
       for (std::int32_t x = box.begin.x; x < end.x; ++x) {
         const Int3 cell{x, y, z};
         const double rho = state.density.trial.unchecked(cell, 0U);
@@ -1027,8 +1061,11 @@ Status assemble_momentum_impl(
             linear && context.scope == EquationAssemblyScope::momentum_predictor
                 ? outgoing_mass_coefficient(context.mass_flux, cell)
                 : 0.0;
-        const auto cross_integrals = cross_stress_cell_integrals(
-            *plan.kernels_, velocity_gradient, material.effective_viscosity, cell);
+        const auto cross_integrals = reuse_faces
+            ? cross_stress_cell_integrals<true>(*plan.kernels_, velocity_gradient,
+                  material.effective_viscosity, cell, previous_x)
+            : cross_stress_cell_integrals<false>(*plan.kernels_, velocity_gradient,
+                  material.effective_viscosity, cell, previous_x);
         for (std::uint8_t component = 0U; component < 3U; ++component) {
           const double velocity =
               state.velocity.trial.unchecked(cell, component);

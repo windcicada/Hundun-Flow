@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include <cstring>
 #include "core_reaction_detail.hpp"
 #include "core_chem_batch_detail.hpp"
 #include "core_tcr_history_detail.hpp"
@@ -10,6 +11,8 @@
 #include "solver_heat_boundary_detail.hpp"
 #include "solver_ibm_scalar_transport_detail.hpp"
 #include "solver_cold.hpp"
+#include "solver_esf_flux_detail.hpp"
+#include "solver_diffusion_faces_detail.hpp"
 #include "solver_mass_source_detail.hpp"
 #include "solver_mixture_bound_detail.hpp"
 #include "field_view_interval_detail.hpp"
@@ -37,7 +40,9 @@ public:
       physical_boundary_[face]=model.boundaries[face].flow_kind!=BoundaryKind::periodic;
     spec_ = model.reaction.esf.value_or(EsfSpec{});
     if(deterministic_)spec_.fields=1;
-    frozen_chemistry_carrier_=model.time.scheme==TimeScheme::cn_be &&
+    restart_carrier_=deterministic_ || (model.solver.coupling==CouplingKind::outer_corrected &&
+        std::getenv("HF_P1_TEST") && std::getenv("HF_P2_CARRIER"));
+    frozen_chemistry_carrier_=(!std::getenv("HF_P1_TEST") || deterministic_) && model.time.scheme==TimeScheme::cn_be &&
         model.solver.coupling==CouplingKind::outer_corrected;
     chemistry_screen_=model.reaction.representation==ReactionSpec::Representation::direct_cantera;
     const auto& gas_names=gas.gas_identity().species_names;
@@ -96,12 +101,40 @@ public:
         reactants_.push_back(index);
       }
     }
+    // workspace_ is not constructed yet. Use the same mode check as
+    // implicit_transport() when budgeting both optional workspaces.
+    const bool implicit = spec_.tcr.mode != TcrMode::experimental || dynamic_tcr();
+    const bool outer_statistical = implicit && !deterministic_ &&
+        model.solver.coupling == CouplingKind::outer_corrected;
+    const bool compact = outer_statistical && std::getenv("HF_P3_LINEAR");
+    const bool reuse_diffusion = outer_statistical && common_transport_ &&
+        std::getenv("HF_P3_PDF");
+    // Only the frozen ideal-gas provider permits reusing a PH inversion at
+    // another pressure. Keep native and provider thermal states independent.
+    const char* const mode=std::getenv("HF_P5_THERMO");
+    if (outer_statistical && gas.gas_query() && mode && mode[0]=='1' && !mode[1]) {
+      const auto view=gas.gas_query()->ideal_gas_nasa7();
+      thermal_reuse_=view.species && view.species_count==ns_ &&
+          view.composition_fingerprint==gas.gas_identity().composition_fingerprint;
+    }
+    // Row structure is rebuilt for each immutable sequential solve.
+    const bool indexed=implicit && std::getenv("HF_P4_STENCIL");
+    const bool line_masks=implicit && cells.x<=64 && stride_<=8 &&
+        std::getenv("HF_P4_LINES") && std::getenv("HF_P3_REMAP") &&
+        std::getenv("HF_P2_COMPONENTS") && std::getenv("HF_P1_SPARSE");
+    const std::size_t words=line_masks ? 2*std::size_t(cells.y)*cells.z : 0U;
+    const char* stencil_flag=std::getenv("HF_P6_FLUX");
+    const bool frozen_rows=line_masks && stencil_flag && stencil_flag[0]=='1' && !stencil_flag[1];
     const std::size_t per_cell =
+        (frozen_rows ? sizeof(FluxStencilRow) : 0U) +
+        (thermal_reuse_ ? (spec_.fields+1)*sizeof(ThermalEntry) : 0U) +
+        (indexed ? sizeof(std::uint8_t) : 0U) +
+        (compact ? 2*sizeof(ColdPressureDilu::Sweep) : 0) +
         sizeof(double) * (4 * spec_.fields * stride_ + spec_.fields + 5 + (ns_+1) + (deterministic_ ? 1 : 0)) +
         spec_.fields*sizeof(portable::GasSample) +
         (spec_.fields+1)*(sizeof(portable::GasSample)+(ns_+2)*sizeof(double)) +
         (deterministic_ ? (spec_.fields+1)*sizeof(ThermoState) : 0) +
-        (spec_.tcr.mode!=TcrMode::experimental || dynamic_tcr() ? 2*sizeof(ColdPressureRow)+sizeof(double) : 0) +
+        (implicit ? 2*sizeof(ColdPressureRow)+sizeof(double) : 0) +
         (dyn711() ? 2*(sizeof(tcr::detail::Dyn711RateState)*ns_+40+40*ns_)+
              8*(2*ns_+3)+ns_+2 : dynamic_tcr() ? 32 * (5*ns_+3) + 48 :
          tcr ? 2 * (sizeof(tcr::detail::History) +
@@ -110,19 +143,34 @@ public:
 
     const std::size_t thermal_count = common_transport_ ?
         std::size_t(cells.x + 4) * (cells.y + 4) * (cells.z + 4) : 0;
-    const std::size_t face_count = common_transport_ ?
-        std::size_t(cells.x + 1) * cells.y * cells.z +
-        std::size_t(cells.y + 1) * cells.x * cells.z +
-        std::size_t(cells.z + 1) * cells.x * cells.y : 0;
-    const auto extra_bytes = (2*thermal_count + face_count +
+    std::size_t face_bytes{};
+    if (common_transport_) {
+      const auto layout = FaceFluxStorage::workspace_bytes(cells, 1U, face_bytes);
+      if (!layout) return layout;
+    }
+    std::size_t diffusion_bytes{};
+    if (reuse_diffusion) {
+      diffusion_bytes = face_bytes;
+      // ScalarDiffusionFaces owns a one-layer material field and one
+      // aligned face workspace. Thermal coordinates have two layers.
+      const auto material_count = (std::size_t(cells.x) + 2U) *
+          (std::size_t(cells.y) + 2U) * (std::size_t(cells.z) + 2U);
+      if (diffusion_bytes > SIZE_MAX - sizeof(ScalarDiffusionFaces) ||
+          material_count > (SIZE_MAX - diffusion_bytes - sizeof(ScalarDiffusionFaces)) / sizeof(double))
+        return {StatusCode::allocation_failure, 10215};
+      diffusion_bytes += sizeof(ScalarDiffusionFaces) + material_count * sizeof(double);
+    }
+    const auto extra_bytes = words*sizeof(std::uint64_t) + (2*thermal_count +
         2*spec_.fields*stride_ + 6*spec_.fields + 1 + stride_) * sizeof(double) +
         (common_transport_ ? (ns_ - 1) * sizeof(ConstFieldView) : 0) +
         (dyn711() ? ns_*(sizeof(double)+sizeof(std::uint8_t)) : 0);
     const auto maximum_bytes = model.mesh.limits.max_memory_bytes_per_rank;
     if (count_ > SIZE_MAX / per_cell || extra_bytes > maximum_bytes ||
-        count_ * per_cell > maximum_bytes - extra_bytes)
+        face_bytes > maximum_bytes - extra_bytes ||
+        diffusion_bytes > maximum_bytes - extra_bytes - face_bytes ||
+        count_ * per_cell > maximum_bytes - extra_bytes - face_bytes - diffusion_bytes)
       return {StatusCode::allocation_failure, 10215};
-    chemistry_budget_=maximum_bytes-count_*per_cell-extra_bytes;
+    chemistry_budget_=maximum_bytes-count_*per_cell-extra_bytes-face_bytes-diffusion_bytes;
     if (common_transport_) {
       const auto allocated = FaceFluxStorage::allocate_workspace(cells, 1, mixture_storage_);
       if (!allocated) return allocated;
@@ -182,7 +230,22 @@ public:
     workspace_ = std::make_unique<esf::detail::Workspace>(ns_, spec_.fields, deterministic_);
     if (implicit_transport()) {
       transport_rows_.resize(count_);
-      transport_pc_=std::make_unique<ColdPressureDilu>(transport_rows_,cells_,LinearIdentity{},true);
+      if(indexed)stencil_storage_.resize(count_);
+      if(words)line_storage_.resize(words);
+      if(frozen_rows)flux_stencil_.resize(count_);
+      if (compact) {
+        // Replace the PDF matrix copy in the same space. Only the pressure
+        // factors are additional. Both are retained across outer sweeps.
+        pdf_sweeps_.resize(2*count_);
+        pressure_sweeps_.resize(2*count_);
+      }
+      if (reuse_diffusion) {
+        diffusion_cache_=std::make_unique<ScalarDiffusionFaces>();
+        const auto allocated=diffusion_cache_->allocate(cells_);
+        if(!allocated)return allocated;
+      }
+      transport_pc_=std::make_unique<ColdPressureDilu>(
+          transport_rows_,cells_,LinearIdentity{},true,compact ? &pdf_sweeps_ : nullptr);
     }
     rates_.resize(count_ * spec_.fields * stride_);
     reactor_density_.resize(count_ * spec_.fields);
@@ -192,6 +255,7 @@ public:
     query_samples_.resize(count_*(spec_.fields+1));
     query_native_.resize(deterministic_ ? query_samples_.size() : 0);
     query_keys_.resize(query_samples_.size()*(ns_+2));
+    thermal_entries_.resize(thermal_reuse_ ? query_samples_.size() : 0);
     gradients_.resize(3 * rates_.size());
     scratch_.resize(3 * count_);
     mass_divergence_.resize(count_);
@@ -279,7 +343,7 @@ public:
                                const ProductReactionSources &gas,
                                const ThermodynamicsPlan &thermo,
                                portable::Revision revision) noexcept {
-    if (fields.size() != start + spec_.fields + 2 + (deterministic_ ? 1U : 0U) ||
+    if (fields.size() != start + spec_.fields + 2 + (restart_carrier() ? 1U : 0U) ||
         mean_species.size != ns_ - 1)
       return invalid();
     std::fill(means_.begin(), means_.end(), 0.0);
@@ -325,6 +389,7 @@ public:
     if (!enabled())
       return 0;
     std::uint64_t bytes =
+        thermal_entries_.capacity()*sizeof(ThermalEntry) +
         sizeof(*this) + pasr_fraction_.capacity()*sizeof(double) + query_native_.capacity()*sizeof(ThermoState) + query_samples_.capacity()*sizeof(portable::GasSample) + query_keys_.capacity()*sizeof(double) + (chemistry_batch_ ? chemistry_batch_->owned_bytes() : 0) + reactor_samples_.capacity()*sizeof(portable::GasSample) + immersed_bytes_ + workspace_->owned_bytes() +
         mixture_storage_.counters().aligned_payload_bytes +
         molecular_transport_cache_.capacity()*sizeof(double) +
@@ -334,6 +399,11 @@ public:
         mixing_groups_.capacity()*sizeof(tcr::detail::MixingGroup) +
         spec_.tcr.fuel.capacity() + spec_.tcr.mixture_fraction.capacity() + noble_.capacity() + 2 +
         transport_rows_.capacity()*sizeof(ColdPressureRow) +
+        stencil_storage_.capacity()*sizeof(std::uint8_t) +
+        line_storage_.capacity()*sizeof(std::uint64_t) +
+        flux_stencil_.capacity()*sizeof(FluxStencilRow) +
+        (pdf_sweeps_.capacity()+pressure_sweeps_.capacity())*sizeof(ColdPressureDilu::Sweep) +
+        (diffusion_cache_ ? sizeof(ScalarDiffusionFaces)+diffusion_cache_->owned_payload_bytes() : 0) +
         (transport_pc_ ? sizeof(ColdPressureDilu)+transport_pc_->owned_payload_bytes() : 0) +
         reactants_.capacity() * sizeof(std::size_t) +
         passive_schmidt_.capacity() * sizeof(std::array<double, 2>) +
@@ -352,11 +422,29 @@ public:
     return bytes + wiener_.capacity()*sizeof(std::array<double,3>);
   }
   bool enabled() const noexcept { return bool(workspace_); }
+  // A pressure-corrected carrier can differ from an EOS reconstruction
+  // by a few ulps. Preserve the actual density at both history levels.
+  bool restart_carrier() const noexcept {
+    return deterministic_ || (restart_carrier_ && implicit_transport());
+  }
   bool deterministic() const noexcept { return deterministic_; }
   bool dyn711() const noexcept { return spec_.tcr.model==TcrModel::dyn711_v1; }
   bool dynamic_tcr() const noexcept { return dynamic_tcr_model(spec_.tcr.model); }
   bool implicit_transport() const noexcept { return enabled() && (spec_.tcr.mode!=TcrMode::experimental || dynamic_tcr()); }
   std::vector<ColdPressureRow>& transport_rows() noexcept { return transport_rows_; }
+  Span<std::uint8_t> stencil_storage() noexcept {
+    return {stencil_storage_.data(),stencil_storage_.size()};
+  }
+  Span<FluxStencilRow> flux_stencil() noexcept {
+    return {flux_stencil_.data(),flux_stencil_.size()};
+  }
+  Span<std::uint64_t> line_storage() noexcept {
+    return {line_storage_.data(),line_storage_.size()};
+  }
+  ScalarDiffusionFaces* diffusion_cache() noexcept { return diffusion_cache_.get(); }
+  std::vector<ColdPressureDilu::Sweep>* pressure_sweeps() noexcept {
+    return pressure_sweeps_.empty() ? nullptr : &pressure_sweeps_;
+  }
   ColdPressureDilu& transport_preconditioner() noexcept { return *transport_pc_; }
   double mixing_cd() const noexcept { return 2/c_z_; }
   double mixing_cd(std::size_t cell,std::size_t component) const noexcept {
@@ -1626,13 +1714,14 @@ public:
     return {};
   }
   Status report_queries(MPI_Comm communicator) noexcept {
-    unsigned long long local[2]{query_calls_,query_hits_},global[2]{};
-    if (MPI_Reduce(local,global,2,MPI_UNSIGNED_LONG_LONG,MPI_SUM,0,communicator)!=MPI_SUCCESS)
+    unsigned long long local[3]{query_calls_,query_hits_,pressure_reuses_},global[3]{};
+    if (MPI_Reduce(local,global,3,MPI_UNSIGNED_LONG_LONG,MPI_SUM,0,communicator)!=MPI_SUCCESS)
       return {StatusCode::mpi_failure,10237};
     int rank{};
     if (MPI_Comm_rank(communicator,&rank)!=MPI_SUCCESS) return {StatusCode::mpi_failure,10237};
     if(rank==0)std::fprintf(stdout,"thermo_queries calls=%llu cache_hits=%llu state=physical_and_auxiliary native_eos=%d\n",global[0],global[1],int(native_eos_compatible_));
-    query_calls_=query_hits_=0;
+    if(rank==0 && thermal_reuse_)std::fprintf(stdout,"thermo_pressure_reuses calls=%llu\n",global[2]);
+    pressure_reuses_=query_calls_=query_hits_=0;
     return {};
   }
   void discard() noexcept {
@@ -1690,8 +1779,14 @@ public:
 private:
   PlanFingerprint molecular_transport_identity_{};
   std::vector<double> molecular_transport_cache_;
-  bool deterministic_{};
-  bool native_eos_compatible_{};
+  bool deterministic_{},restart_carrier_{};
+  bool native_eos_compatible_{},thermal_reuse_{};
+  struct ThermalEntry {
+    PlanFingerprint plan{};
+    double temperature{},cp{},psi{};
+  };
+  std::vector<ThermalEntry> thermal_entries_;
+  std::uint64_t pressure_reuses_{};
   std::vector<double> pasr_fraction_;
   bool noise_allowed(Int3 cell) const noexcept {
     const int position[]{cell.x+begin_.x,cell.y+begin_.y,cell.z+begin_.z};
@@ -1780,6 +1875,51 @@ private:
         ++query_hits_;sample=saved;if(native_state)*native_state=query_native_[cache_slot];return {};
       }
     }
+    // A pressure-only miss may reuse the two independently checked
+    // inversion results. Never extrapolate a density, scale a rate or
+    // reuse a different field, caloric model, composition or enthalpy.
+    if (key && thermal_reuse_ && !native_state && pressure>0 && std::isfinite(pressure)) {
+      auto& saved=query_samples_[cache_slot];
+      const auto& t=thermal_entries_[cache_slot];
+      if (saved.density_kg_per_m3>0 && saved.revision==revision &&
+          saved.composition_fingerprint==gas.gas_identity().composition_fingerprint &&
+          t.plan && t.plan==thermo.fingerprint() &&
+          std::memcmp(key+1,row,stride_*sizeof(double))==0 &&
+          portable::same_gas_identity(gas.gas_identity(),gas.gas_query()->gas_identity())) {
+        // Same operations as ThermodynamicsPlan::complete_pressure_state.
+        const double rho=pressure*t.psi;
+        const double chi=pressure*(-t.psi/(t.temperature*t.cp));
+        portable::GasQuery q{revision,saved.composition_fingerprint,
+            portable::GasStateCoordinates::pressure_temperature,pressure,
+            row[ns_],saved.temperature_k,row,ns_};
+        portable::GasQueryOutput result{
+            {},diffusion_.data(),enthalpies_.data(),query_rates_.data(),ns_};
+        const auto close=[](double a,double b) {
+          return std::isfinite(a) && std::isfinite(b) &&
+              std::abs(a-b)<=1e-8*std::max({1.,std::abs(a),std::abs(b)});
+        };
+        const auto& v=result.sample;
+        // Re-query the provider at the new pressure. The same PT state
+        // must reproduce the accepted PH solution exactly (including h).
+        // Any uncertainty falls through to the original double inversion.
+        if (rho>0 && std::isfinite(rho) && chi<0 && std::isfinite(chi) &&
+            gas.gas_query()->query_thermo(q,result)==portable::Status::success &&
+            result.capacity==ns_ && result.diffusivities_m2_per_s==diffusion_.data() &&
+            result.species_enthalpies_j_per_kg==enthalpies_.data() &&
+            result.net_mass_rates_kg_per_m3_s==query_rates_.data() &&
+            v.revision==revision && v.composition_fingerprint==q.composition_fingerprint &&
+            v.temperature_k==saved.temperature_k && v.cp_j_per_kg_k==saved.cp_j_per_kg_k &&
+            v.enthalpy_j_per_kg==saved.enthalpy_j_per_kg &&
+            std::abs(v.enthalpy_j_per_kg-row[ns_])<=1e-10*std::max(1.,std::abs(row[ns_])) &&
+            close(v.pressure_pa,pressure) && close(v.density_kg_per_m3,rho) &&
+            close(v.temperature_k,t.temperature) && close(v.cp_j_per_kg_k,t.cp)) {
+          key[0]=pressure;
+          sample=saved=v;
+          ++pressure_reuses_;
+          return {};
+        }
+      }
+    }
     if(key && native_eos_compatible_ && pressure>0 && std::isfinite(pressure)) {
       // The certified native ideal-gas thermal state depends only on h/Y.
       // Pressure corrections need the same arithmetic as the native pressure
@@ -1864,6 +2004,8 @@ private:
     if(key) {
       key[0]=pressure;std::copy_n(row,stride_,key+1);query_samples_[cache_slot]=v;
       if(deterministic_)query_native_[cache_slot]=native;
+      if(thermal_reuse_)thermal_entries_[cache_slot]={
+          thermo.fingerprint(),native.temperature,native.cp,native.drho_dp_hY};
     }
     return {};
   }
@@ -1943,6 +2085,11 @@ private:
   std::unique_ptr<esf::detail::Workspace> workspace_;
   std::vector<ColdPressureRow> transport_rows_;
   std::unique_ptr<ColdPressureDilu> transport_pc_;
+  std::vector<ColdPressureDilu::Sweep> pdf_sweeps_,pressure_sweeps_;
+  std::vector<std::uint8_t> stencil_storage_;
+  std::vector<std::uint64_t> line_storage_;
+  std::vector<FluxStencilRow> flux_stencil_;
+  std::unique_ptr<ScalarDiffusionFaces> diffusion_cache_;
   std::vector<double> rates_, gradients_, scratch_, mass_divergence_, tuple_,
       means_, noise_bounds_, noise_, reactor_density_, transport_carrier_density_;
   ConstFieldView transport_density_authority_{};

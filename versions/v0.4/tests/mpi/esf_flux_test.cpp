@@ -49,11 +49,14 @@ bool run(int mode, bool immersed=false) {
     return q[s]+(s==3 && shifted ? 2000000*a-1000000*b+500000*(1-a-b) : 0);
   };
   auto seed=make_field(200,cells,4,0,1,2000);
-  auto iterate=make_field(201,cells,4,1,1,2001);
+  auto iterate=make_field(201,cells,4,2,1,2001);
   auto next=make_field(202,cells,4,0,1,2002);
-  HaloEngine halo;
-  const HaloFieldSpec halo_spec{201,1,4};
+  auto padded=make_field(204,cells,4,1,1,2004);
+  HaloEngine halo,adjacent;
+  const HaloFieldSpec halo_spec{201,2,4}, one{201,1,4};
+  std::vector<std::uint64_t> masks(2U*cells.y*cells.z,~std::uint64_t{});
   auto status=halo.reserve(MPI_COMM_WORLD,patch,{&halo_spec,1},boundary.halo_topology());
+  if(status)status=adjacent.reserve(MPI_COMM_WORLD,patch,{&one,1},boundary.halo_topology());
   FaceFluxStorage storage; FaceFluxView frozen,final;
   if(status) status=FaceFluxStorage::allocate_workspace(cells,2,storage);
   if(status) status=storage.workspace_view(0,81,frozen);
@@ -154,6 +157,35 @@ bool run(int mode, bool immersed=false) {
       if(direction==0 || periodic)passed &= std::abs(inventory[1]-inventory[0])<1e-12L*std::max(1.L,std::abs(inventory[0]));
     }
     const auto solved=iterate.storage;
+    // Poison the coefficient scratch: no dependency on a prior call,
+    // component, direction, or the previous correction's density is legal.
+    std::vector<detail::FluxStencilRow> coefficients(count);
+    for(auto& q:coefficients) {
+      q.mass=q.pairing=q.diagonal=std::numeric_limits<double>::quiet_NaN();
+      q.dm.fill(std::numeric_limits<double>::quiet_NaN());
+      q.incoming=q.recheck=0xff;
+    }
+    const auto prior=adjacent.runtime_counters();
+    // Compare the component-mask scratch path to the no-ghost reference.
+    // Poison the trace first to catch accidental use before initialization.
+    std::fill(padded.storage.begin(),padded.storage.end(),std::numeric_limits<double>::quiet_NaN());
+    detail::StatisticalFluxReport masked;
+    status=detail::correct_statistical_flux(kernels,as_const(density),
+        as_const(seed.view),as_const(frozen),as_const(final),dt,{active.data(),active.size()},field==5,
+        boundary,as_const(velocity),iterate.view,padded.view,halo,178,
+        reductions,close,masked,{},false,nullptr,&adjacent,{masks.data(),masks.size()},
+        {coefficients.data(),coefficients.size()});
+    if(std::getenv("HF_P1_SPARSE") && report.iterations>0) {
+      const auto after=adjacent.runtime_counters();
+      passed &= after.begin_calls-prior.begin_calls==report.iterations &&
+                after.finish_calls-prior.finish_calls==report.iterations;
+    }
+    passed &= status && masked.iterations==report.iterations &&
+        masked.convergence_residual==report.convergence_residual &&
+        masked.composition_closure==report.composition_closure &&
+        masked.mass_pairing_residual==report.mass_pairing_residual &&
+        std::memcmp(iterate.storage.data(),solved.data(),solved.size()*sizeof(double))==0 &&
+        seed.storage==immutable;
     for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x)
       for(unsigned s=0;s<4;++s)iterate.view.unchecked({x,y,z},s)=-91.;
     status=correct();

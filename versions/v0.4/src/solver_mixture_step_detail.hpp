@@ -36,6 +36,7 @@ struct ScalarCorrectionRuntime {
   LinearIdentity identity;
   LinearSolveControl control;
   ScalarWork* work{};
+  Span<std::uint8_t> stencil{};
 };
 
 inline Status report_scalar_work(const char* module,const ScalarWork& work,MPI_Comm comm) noexcept {
@@ -161,6 +162,7 @@ LinearSolveResult correct_scalar(const FrozenScalarProblem& p,
   const LinearSolveInvocation invocation{as_const(storage.rhs),storage.increment,
       runtime.identity,runtime.control};
   clock=MPI_Wtime();
+  op.prepare_frozen_stencil(runtime.stencil);
   result=runtime.control.maximum_norm
       ? solve_bicgstab(op,runtime.preconditioner,invocation,runtime.workspace,runtime.reductions)
       : solve_fgmres(op,runtime.preconditioner,invocation,runtime.workspace,runtime.reductions);

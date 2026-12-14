@@ -473,6 +473,114 @@ Status fill(const Header &h, const RestartExpected &e,
   }
   return {};
 }
+// Current-state transfers contain cell velocities, not the prescribed
+// boundary-face mass flux. Only the opt-in bridge may rebuild that history.
+// Use the compiled labels and the same rho*A*direction capacity as the solver.
+using FaceMap = std::array<std::vector<std::int32_t>, 6>;
+Status recover_patch_flux(MPI_Comm comm, const ValidatedModel& model,
+                          const CartesianGeometryPlan& geometry,
+                          const FaceMap& maps, const Block& block,
+                          RestartImage& image, int rank) {
+  if (!model.patch_inlets) return invalid(24118);
+  const auto& patches = model.patch_inlets->patches;
+  const auto n = patches.size();
+  if (n == 0 || n > 256) return invalid(24118);
+  struct Entry { double* flux; int patch; double capacity; };
+  std::vector<Entry> entries;
+  std::array<double, 256> capacity{}, total{}, check{}, actual{};
+  std::array<double, 6> before{}, original{};
+  const auto ready = local_stage(comm, [&]() -> Status {
+    const auto& c = image.patch.cells;
+    const auto& b = image.patch.begin;
+    const auto& g = image.global_cells;
+    const int cells[]{c.x,c.y,c.z}, begin[]{b.x,b.y,b.z}, global[]{g.x,g.y,g.z};
+    for (unsigned face=0; face<6; ++face) {
+      if (maps[face].empty()) continue;
+      const auto a = face/2;
+      const bool high = face%2;
+      if (high ? begin[a]+cells[a] != global[a] : begin[a] != 0) continue;
+      const auto inner = a==0 ? 1 : 0, outer = a==2 ? 1 : 2;
+      if (maps[face].size() != std::size_t(cells[inner])*cells[outer])
+        return invalid(24118);
+      for (int v=0; v<cells[outer]; ++v) {
+        for (int u=0; u<cells[inner]; ++u) {
+          const int id = maps[face][std::size_t(v)*cells[inner]+u];
+          int q[3]{};
+          q[a] = high ? cells[a] : 0;
+          q[inner] = u;
+          q[outer] = v;
+          const auto i = q[0] + std::size_t(c.x+(a==0)) *
+                                  (q[1]+std::size_t(c.y+(a==1))*q[2]);
+          if (i>=image.final_mass_flux[a].size()) return invalid(24118);
+          auto& flux = image.final_mass_flux[a][i];
+          if (!std::isfinite(flux)) return invalid(24118);
+          before[face] += high ? -flux : flux;
+          if (id<0) {
+            entries.push_back({&flux,-1,0});
+            continue;
+          }
+          if (std::size_t(id)>=n || patches[id].immersed || patches[id].face!=face)
+            return invalid(24118);
+          if (high) --q[a];
+          const Int3 owner{q[0]+b.x,q[1]+b.y,q[2]+b.z};
+          const auto j = block.offset(owner);
+          if (!block.fluid[j]) return invalid(24118);
+          const auto& dir = patches[id].boundary.direction;
+          const double normal = a==0 ? dir.x : a==1 ? dir.y : dir.z;
+          const auto area = a==0 ? geometry.y().widths().data[owner.y]*geometry.z().widths().data[owner.z] :
+                            a==1 ? geometry.x().widths().data[owner.x]*geometry.z().widths().data[owner.z] :
+                                   geometry.x().widths().data[owner.x]*geometry.y().widths().data[owner.y];
+          const double w = block.density[j]*area*(high ? -normal : normal);
+          if (!(w>0) || !std::isfinite(w)) return invalid(24118);
+          capacity[id] += w;
+          entries.push_back({&flux,id,w});
+        }
+      }
+    }
+    return {};
+  });
+  if (!ready) return ready;
+  if (MPI_Allreduce(capacity.data(),total.data(),int(n),MPI_DOUBLE,MPI_SUM,comm)!=MPI_SUCCESS ||
+      MPI_Allreduce(before.data(),original.data(),6,MPI_DOUBLE,MPI_SUM,comm)!=MPI_SUCCESS)
+    return {StatusCode::mpi_failure,kCollective};
+  unsigned external=0;
+  for (std::size_t i=0; i<n; ++i) {
+    if (patches[i].immersed) continue;
+    ++external;
+    if (!(total[i]>0) || !std::isfinite(total[i])) return invalid(24118);
+  }
+  if (!external) return invalid(24118);
+  for (auto& e : entries) {
+    if (e.patch<0) {
+      *e.flux=0;
+      continue;
+    }
+    const auto& p=patches[e.patch];
+    const double inward=p.boundary.mass_flow_rate*e.capacity/total[e.patch];
+    *e.flux = p.face%2 ? -inward : inward;
+    check[e.patch] += inward;
+  }
+  if (MPI_Allreduce(check.data(),actual.data(),int(n),MPI_DOUBLE,MPI_SUM,comm)!=MPI_SUCCESS)
+    return {StatusCode::mpi_failure,kCollective};
+  double max_error=0;
+  for (std::size_t i=0; i<n; ++i) {
+    if (patches[i].immersed) continue;
+    const auto target=patches[i].boundary.mass_flow_rate;
+    const auto error=std::abs(actual[i]-target)/target;
+    if (!std::isfinite(error) || error>1e-6) return invalid(24118);
+    max_error=std::max(max_error,error);
+  }
+  if (rank==0) {
+    for (unsigned face=0; face<6; ++face)
+      if (!maps[face].empty())
+        std::cout << "PATCH_RECOVERY face=" << face << " original_kg_s="
+                  << std::setprecision(16) << original[face] << " prescribed_kg_s="
+                  << model.boundaries[face].mass_flow_rate << " max_relative_error="
+                  << max_error << " external_patches=" << external << std::endl;
+  }
+  return {};
+}
+
 Status validate_imported_inlet_flux(MPI_Comm communicator,
                                     const ValidatedModel& model,
                                     const RestartImage& image) noexcept {
@@ -556,7 +664,8 @@ Status exact_physical_fields(const RestartImage &image,
   return {};
 }
 int run(const char *case_root, const char *transfer, const char *output,
-        int rank, bool legacy_report, unsigned expected_version, bool initialize_model_history) {
+        int rank, bool legacy_report, unsigned expected_version, bool initialize_model_history,
+        bool rebuild_patch_flux) {
   const auto comm = MPI_COMM_WORLD;
   auto stage = [&](const char *name, Status s) {
     s = consensus(comm, s);
@@ -701,6 +810,7 @@ int run(const char *case_root, const char *transfer, const char *output,
          << ",\"thermodynamic_pressure_pa\":";
     if (thermo.fixed_pressure_pa()>0) file << thermo.fixed_pressure_pa();
     else file << "null";
+    if (rebuild_patch_flux) file << ",\"patch_flux_history\":\"prescribed_external_reconstruction\"";
     file << ",\"mechanical_pressure\":\"flow.f64 component 3 = reference + pi\""
          << ",\"energy_definition\":\"rho*(mean_h+kinetic)-p_eos\""
          << ",\"source_step\":" << h.step << ",\"source_time_s\":" << h.time
@@ -738,6 +848,16 @@ int run(const char *case_root, const char *transfer, const char *output,
   CompiledCasePlan plan;
   ProductDriver driver;
   s = ProductCompiler::compile(comm, model, case_root, plan);
+  FaceMap maps;
+  if (s && rebuild_patch_flux) {
+    s = local_stage(comm, [&]() -> Status {
+      for (unsigned face=0; face<6; ++face) {
+        const auto labels=plan.inlet_patch_indices(face);
+        if (labels.size) maps[face].assign(labels.data,labels.data+labels.size);
+      }
+      return {};
+    });
+  }
   if (s)
     s = ProductDriver::create(comm, std::move(plan), driver);
   if (!stage("product", s))
@@ -773,6 +893,9 @@ int run(const char *case_root, const char *transfer, const char *output,
     return {};
   });
   if (!stage("image", s))
+    return 6;
+  if (rebuild_patch_flux &&
+      !stage("patch_recovery",recover_patch_flux(comm,model,geometry,maps,b,image,rank)))
     return 6;
   // A transfer's cell velocity is the candidate face-flux history. A native
   // restart continues that history, so reject an inlet whose imported flux
@@ -850,11 +973,12 @@ int run(const char *case_root, const char *transfer, const char *output,
 
 namespace hundun::v04::detail {
 int import_pdf_transfer(const char* case_root, const char* transfer,
-                        const char* output, bool legacy_report, unsigned expected_version, bool initialize_model_history) {
+                        const char* output, bool legacy_report, unsigned expected_version, bool initialize_model_history,
+                        bool rebuild_patch_flux) {
   int rank=0;
   if (MPI_Comm_rank(MPI_COMM_WORLD,&rank)!=MPI_SUCCESS) return 2;
   try {
-    return run(case_root,transfer,output,rank,legacy_report,expected_version,initialize_model_history);
+    return run(case_root,transfer,output,rank,legacy_report,expected_version,initialize_model_history,rebuild_patch_flux);
   } catch (const std::exception& error) {
     std::cerr << "rank=" << rank << " exception=" << error.what() << std::endl;
     MPI_Abort(MPI_COMM_WORLD,11);
