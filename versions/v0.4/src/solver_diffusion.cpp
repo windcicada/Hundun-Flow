@@ -2618,7 +2618,8 @@ Status prepare_cartesian_mixture_face(
   const auto a = static_cast<unsigned>(axis);
   if (plan.fingerprint() == 0U || a > 2U ||
       (flat != MixtureFlatStencilPolicy::ignore_roundoff &&
-       flat != MixtureFlatStencilPolicy::upwind_constraint) ||
+       flat != MixtureFlatStencilPolicy::upwind_constraint &&
+       flat != MixtureFlatStencilPolicy::gradient_ratio) ||
       (independent.size && independent.data == nullptr) ||
       !std::isfinite(mass_rate) || !std::isfinite(physical_diffusion) ||
       physical_diffusion < 0.0)
@@ -2652,36 +2653,38 @@ Status prepare_cartesian_mixture_face(
     const auto begin=sample.begin()+(lower ? 0 : 1);
     for(auto value=begin;value!=begin+3;++value)
       if(!std::isfinite(*value)) return false;
-    const auto bounds=std::minmax_element(begin,begin+3);
-    const double roundoff=128.0*std::numeric_limits<double>::epsilon()*
-        std::max(reference_scale,
-            std::max(std::abs(*bounds.first),std::abs(*bounds.second)));
-    // Species use the unit composition scale, shared with the coupled row
-    // solve. Sub-resolution traces otherwise modulate every bulk scalar's
-    // diffusion while their own updates are already at the FP64 floor.
-    // A constant coordinate contributes no transport restriction. Resolve
-    // PH roundoff before forming gradient ratios shared by all species;
-    // otherwise a uniform temperature can toggle O(|mass_rate|) diffusion.
-    if (*bounds.second-*bounds.first<=roundoff) {
-      // An implicit solve couples even a locally constant coordinate to its
-      // neighbours. Retain the VLS ratio=0 upwind constraint in this policy;
-      // otherwise central off-diagonals can propagate negative trace species.
-      if (flat == MixtureFlatStencilPolicy::upwind_constraint)
+    const double upstream_difference=lower ? sample[1]-sample[0] : sample[3]-sample[2];
+    if (flat != MixtureFlatStencilPolicy::gradient_ratio) {
+      const auto bounds=std::minmax_element(begin,begin+3);
+      const double roundoff=128.0*std::numeric_limits<double>::epsilon()*
+          std::max(reference_scale,
+              std::max(std::abs(*bounds.first),std::abs(*bounds.second)));
+      // Species use the unit composition scale, shared with the coupled row
+      // solve. Sub-resolution traces otherwise modulate every bulk scalar's
+      // diffusion while their own updates are already at the FP64 floor.
+      // A constant coordinate contributes no transport restriction. Resolve
+      // PH roundoff before forming gradient ratios shared by all species;
+      // otherwise a uniform temperature can toggle O(|mass_rate|) diffusion.
+      if (*bounds.second-*bounds.first<=roundoff) {
+        // An implicit solve couples even a locally constant coordinate to its
+        // neighbours. Retain the VLS ratio=0 upwind constraint in this policy;
+        // otherwise central off-diagonals can propagate negative trace species.
+        if (flat == MixtureFlatStencilPolicy::upwind_constraint)
+          conductance=std::max(conductance,
+              (lower ? 1.0-weight : weight)*std::abs(mass_rate));
+        return true;
+      }
+      // Either slope can be FP64-flat while the other is resolved. Dividing
+      // a one-ULP upstream difference by a small middle difference also makes
+      // a noisy shared coefficient, which acts on every bulk scalar. Both
+      // zero-slope limits are upwind; apply the same coordinate resolution
+      // band used above before forming either gradient of the ratio.
+      if (std::abs(sample[2]-sample[1])<=roundoff ||
+          std::abs(upstream_difference)<=roundoff) {
         conductance=std::max(conductance,
             (lower ? 1.0-weight : weight)*std::abs(mass_rate));
-      return true;
-    }
-    // Either slope can be FP64-flat while the other is resolved. Dividing
-    // a one-ULP upstream difference by a small middle difference also makes
-    // a noisy shared coefficient, which acts on every bulk scalar. Both
-    // zero-slope limits are upwind; apply the same coordinate resolution
-    // band used above before forming either gradient of the ratio.
-    const double upstream_difference=lower ? sample[1]-sample[0] : sample[3]-sample[2];
-    if (std::abs(sample[2]-sample[1])<=roundoff ||
-        std::abs(upstream_difference)<=roundoff) {
-      conductance=std::max(conductance,
-          (lower ? 1.0-weight : weight)*std::abs(mass_rate));
-      return true;
+        return true;
+      }
     }
     const double middle = (sample[2]-sample[1])/distance[1];
     const double upstream = upstream_difference/(lower ? distance[0] : distance[2]);
@@ -2732,7 +2735,8 @@ Status prepare_cartesian_mixture_transport(
   const auto cells = plan.cells();
   if (plan.fingerprint() == 0U || linearization == 0U ||
       (flat != MixtureFlatStencilPolicy::ignore_roundoff &&
-       flat != MixtureFlatStencilPolicy::upwind_constraint) ||
+       flat != MixtureFlatStencilPolicy::upwind_constraint &&
+       flat != MixtureFlatStencilPolicy::gradient_ratio) ||
       !detail::valid_flux_view(flux,cells,flux.revision) ||
       !detail::valid_flux_view(workspace,cells) ||
       !detail::valid_cell_view(mass_diffusivity,cells,0U,1U,1U) ||

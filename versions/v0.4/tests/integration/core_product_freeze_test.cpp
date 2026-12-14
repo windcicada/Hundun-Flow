@@ -498,7 +498,8 @@ bool test_method_history_identity() {
         detail::ColdHistoryRevision::pressure_coupled,
         ConvectiveCflDefinition::directional_max, 0U, false, false, mode);
   };
-  static_assert(signature(Mode::strict_pdf_start) != signature(Mode::strict_carrier) &&
+  static_assert(signature(Mode::strict_pdf_match) != signature(Mode::strict_pdf_start) &&
+                signature(Mode::strict_pdf_start) != signature(Mode::strict_carrier) &&
                 signature(Mode::untagged) != signature(Mode::standard) &&
                 signature(Mode::untagged) != signature(Mode::strict) &&
                 signature(Mode::untagged) != signature(Mode::strict_carrier) &&
@@ -509,12 +510,22 @@ bool test_method_history_identity() {
   detail::PdfStartState pdf;
   ThermoState field{};
   field.rho = 1.; field.drho_dp_hY = 2.; field.drho_dh_pY = -4.;
+  field.temperature = 300.;
   pdf.add(field);
   field.rho = 2.; field.drho_dp_hY = 4.; field.drho_dh_pY = -8.;
+  field.temperature = 900.;
   pdf.add(field);
-  if (!expect(pdf.finish() && pdf.rho == 4./3. && pdf.psi == 8./3. &&
+  detail::PdfStartState nonfinite;
+  field.temperature = std::numeric_limits<double>::infinity();
+  nonfinite.add(field);
+  if (!expect(pdf.finish() && pdf.temperature == 500. && !nonfinite.finish() &&
+              pdf.rho == 4./3. && pdf.psi == 8./3. &&
               pdf.chi == -16./3. && !detail::PdfStartState{}.finish() &&
               detail::pdf_start_momentum(1.,3.,1.,5.,-1.,7.) == 2. &&
+              detail::pdf_symmetry_face(0,11,true,false) &&
+              detail::pdf_symmetry_face(11,11,false,true) &&
+              !detail::pdf_symmetry_face(11,11,true,false) &&
+              !detail::pdf_symmetry_face(4,11,true,true) &&
               detail::pdf_start_step(nullptr) == 0 &&
               detail::pdf_start_step("32000") == 32000 &&
               detail::pdf_start_step("0") == UINT64_MAX &&

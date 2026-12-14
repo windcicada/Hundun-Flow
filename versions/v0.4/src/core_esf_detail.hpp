@@ -606,38 +606,49 @@ public:
                                Span<const ConstFieldView> species,
                                ConstFieldView enthalpy, ConstFieldView gamma,
                                ConstFaceFluxView flux, RevisionToken generation,
-                               MixtureTransportFaces &mixture) noexcept {
-    if (!common_transport() || species.size != ns_ - 1 || !species.data)
+                               MixtureTransportFaces &mixture,
+                               bool reference_limiter = false) noexcept {
+    if (!common_transport() || species.size != ns_ - 1 || !species.data ||
+        (reference_limiter && !implicit_transport()))
       return invalid();
-    const std::size_t nx = std::size_t(cells_.x) + 4;
-    const std::size_t ny = std::size_t(cells_.y) + 4;
-    auto thermal = scratch_view(enthalpy, 1);
-    thermal.base = thermal_coordinate_.data() + 2 + 2 * nx + 2 * nx * ny;
-    thermal.ghosts = {2, 2, 2};
-    thermal.stride_y = nx; thermal.stride_z = nx * ny;
-    thermal.component_stride = thermal_coordinate_.size();
-    thermal.storage_identity = reinterpret_cast<std::uintptr_t>(thermal_coordinate_.data());
-    // Each stochastic field and the mean use their own h/Y coordinates,
-    // with the same compiled reference and Cartesian face stencil.
-    for (int z = -2; z < cells_.z + 2; ++z)
-      for (int y = -2; y < cells_.y + 2; ++y)
-        for (int x = -2; x < cells_.x + 2; ++x) {
-          if (int(x < 0 || x >= cells_.x) + int(y < 0 || y >= cells_.y) +
-              int(z < 0 || z >= cells_.z) > 1) continue;
-          const Int3 c{x, y, z};
-          for (std::size_t s = 0; s < species.size; ++s)
-            independent_[s] = species.data[s].unchecked(c, 0);
-          const auto status = thermo.transport_enthalpy_coordinate_from_h(
-              enthalpy.unchecked(c, 0), {independent_.data(), independent_.size()},
-              thermal.unchecked(c, 0));
-          if (!status) return status;
-        }
+    // The reference PDF scheme limits transported enthalpy directly.
+    // The usual material coordinate subtracts a composition-dependent
+    // offset, so its upstream and centre gradients can have different signs.
+    ConstFieldView coordinate = enthalpy;
+    auto policy = MixtureFlatStencilPolicy::gradient_ratio;
+    if (!reference_limiter) {
+      const std::size_t nx = std::size_t(cells_.x) + 4;
+      const std::size_t ny = std::size_t(cells_.y) + 4;
+      auto thermal = scratch_view(enthalpy, 1);
+      thermal.base = thermal_coordinate_.data() + 2 + 2 * nx + 2 * nx * ny;
+      thermal.ghosts = {2, 2, 2};
+      thermal.stride_y = nx; thermal.stride_z = nx * ny;
+      thermal.component_stride = thermal_coordinate_.size();
+      thermal.storage_identity = reinterpret_cast<std::uintptr_t>(thermal_coordinate_.data());
+      // Each stochastic field and the mean use their own h/Y coordinates,
+      // with the same compiled reference and Cartesian face stencil.
+      for (int z = -2; z < cells_.z + 2; ++z)
+        for (int y = -2; y < cells_.y + 2; ++y)
+          for (int x = -2; x < cells_.x + 2; ++x) {
+            if (int(x < 0 || x >= cells_.x) + int(y < 0 || y >= cells_.y) +
+                int(z < 0 || z >= cells_.z) > 1) continue;
+            const Int3 c{x, y, z};
+            for (std::size_t s = 0; s < species.size; ++s)
+              independent_[s] = species.data[s].unchecked(c, 0);
+            const auto status = thermo.transport_enthalpy_coordinate_from_h(
+                enthalpy.unchecked(c, 0), {independent_.data(), independent_.size()},
+                thermal.unchecked(c, 0));
+            if (!status) return status;
+          }
+      coordinate = as_const(thermal);
+      policy = implicit_transport() ? MixtureFlatStencilPolicy::upwind_constraint
+                                    : MixtureFlatStencilPolicy::ignore_roundoff;
+    }
     FaceFluxView workspace;
     auto status = mixture_storage_.workspace_view(0, generation, workspace);
     if (status) status = prepare_cartesian_mixture_transport(kernels,
-        species, as_const(thermal), gamma, flux, workspace, generation,
-        mixture, immersed_, implicit_transport() ? MixtureFlatStencilPolicy::upwind_constraint
-                                                : MixtureFlatStencilPolicy::ignore_roundoff);
+        species, coordinate, gamma, flux, workspace, generation,
+        mixture, immersed_, policy);
     if(status && transport_bounds_active_)
       status=constrain_mixture_bounds(kernels,as_const(transport_bound_view(enthalpy)),
           gamma,flux,workspace,immersed_);

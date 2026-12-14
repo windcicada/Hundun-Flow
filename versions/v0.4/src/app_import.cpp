@@ -114,7 +114,8 @@ struct Header {
   std::vector<std::size_t> independent, passive_mapping;
   std::vector<std::string> passive_names;
   unsigned version{};
-  bool pdf_start{};
+  bool pdf_start{}, pdf_match{};
+  std::array<bool,6> symmetry{};
 };
 Status invalid(unsigned detail = 24104) {
   return {StatusCode::invalid_case, detail};
@@ -308,20 +309,26 @@ Status reconstruct(const Header &h, const ThermodynamicsPlan &thermo,
     } else {
       b.density[i] = state.rho;
     }
+    double material_cp = state.cp, material_t = state.temperature;
+    if (h.pdf_match && b.fluid[i]) {
+      material_t = startup.temperature;
+      status = startup.transport_cp(thermo, {independent.data(), independent.size()}, material_cp);
+      if (!status) return status;
+    }
     MolecularTransportState molecular;
-    status = transport.evaluate(state.temperature, {independent.data(), independent.size()}, molecular);
+    status = transport.evaluate(material_t, {independent.data(), independent.size()}, molecular);
     if (!status)
       return status;
     double conductivity = 0, gamma = 0;
     if (transport.has_effective_enthalpy_transport()) {
       status = transport.effective_enthalpy_transport(
-          molecular.viscosity, molecular.viscosity, state.cp, conductivity,
+          molecular.viscosity, molecular.viscosity, material_cp, conductivity,
           gamma);
     } else {
       // Mean-only transports use the molecular mixture conductivity at the
       // prescribed quiescent start, where the SGS contribution vanishes.
       conductivity = molecular.conductivity;
-      gamma = conductivity / state.cp;
+      gamma = conductivity / material_cp;
     }
     if (!status)
       return status;
@@ -336,6 +343,8 @@ double flux(const Header &h, const CartesianGeometryPlan &g, const Block &b,
             Int3 f, unsigned a) {
   const int index = a == 0 ? f.x : a == 1 ? f.y : f.z;
   const int limit = a == 0 ? h.cells.x : a == 1 ? h.cells.y : h.cells.z;
+  if (detail::pdf_symmetry_face(index, limit, h.symmetry[2*a], h.symmetry[2*a+1]))
+    return 0.;
   Int3 l = f, r = f;
   if (a == 0)
     --l.x;
@@ -719,6 +728,8 @@ int run(const char *case_root, const char *transfer, const char *output,
                auto status=read_header(transfer,h);
                const auto step = detail::pdf_start_step();
                h.pdf_start = step != 0;
+               // The plan compiler validates the value and rank agreement.
+               h.pdf_match = std::getenv("HF_P8_MATCH") != nullptr;
                if (h.pdf_start && (step == UINT64_MAX || h.step != step ||
                                    h.nf < 2 || initialize_model_history)) return invalid();
                if(status && expected_version && h.version!=expected_version) return invalid();
@@ -775,6 +786,17 @@ int run(const char *case_root, const char *transfer, const char *output,
     s = invalid();
   if (!stage("geometry", s))
     return 4;
+  // A copied cell momentum does not satisfy the symmetry face condition.
+  // Preserve the cell velocities and impose zero normal mass flux at the face.
+  if (h.pdf_match)
+    for (unsigned f = 0; f < 6; ++f)
+      h.symmetry[f] = model.boundaries[f].flow_kind == BoundaryKind::symmetry;
+  // Agree on the startup temperature and limiter on every rank before
+  // reconstructing transport caches or publishing the import audit.
+  CompiledCasePlan plan;
+  s = ProductCompiler::compile(comm, model, case_root, plan);
+  if (!stage("plan", s))
+    return 6;
   Block b;
   if (!stage("read", local_stage(comm, [&] {
                return read_block(transfer, h, patch, b);
@@ -838,6 +860,9 @@ int run(const char *case_root, const char *transfer, const char *output,
     else file << "null";
     if (h.pdf_start)
       file << ",\"carrier\":\"mean_specific_volume\",\"internal_flux\":\"interpolate_rho_and_velocity\"";
+    if (h.pdf_match)
+      file << ",\"transport_temperature\":\"specific_volume_weighted\",\"limiter\":\"transported_enthalpy\""
+           << ",\"symmetry_mass_flux\":\"zero\"";
     if (rebuild_patch_flux) file << ",\"patch_flux_history\":\"prescribed_external_reconstruction\"";
     file << ",\"mechanical_pressure\":\"flow.f64 component 3 = reference + pi\""
          << ",\"energy_definition\":\"rho*(mean_h+kinetic)-p_eos\""
@@ -874,9 +899,7 @@ int run(const char *case_root, const char *transfer, const char *output,
   }
   if (!stage("audit", s))
     return 5;
-  CompiledCasePlan plan;
   ProductDriver driver;
-  s = ProductCompiler::compile(comm, model, case_root, plan);
   FaceMap maps;
   if (s && rebuild_patch_flux) {
     s = local_stage(comm, [&]() -> Status {

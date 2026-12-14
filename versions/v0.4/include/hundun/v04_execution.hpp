@@ -513,7 +513,10 @@ struct MixtureFaceTransport {
 };
 enum class MixtureFlatStencilPolicy : std::uint8_t {
   ignore_roundoff,
-  upwind_constraint
+  upwind_constraint,
+  // Use the regularized gradient ratio directly, even on trace species.
+  // Two zero gradients give the upwind constraint.
+  gradient_ratio
 };
 Status prepare_cartesian_mixture_face(
     const CartesianKernelPlan& plan, Span<const ConstFieldView> independent,

@@ -908,6 +908,30 @@ bool test_mixture_face_closure() {
         amplitude<1e-14 ? 0.0 : .5-1e-6),
         "resolved species extrema limit flux; composition roundoff is neutral");
   }
+  // With a composition trace below the usual unit-scale roundoff band,
+  // both the independent and complementary gradients still have ratio 1.
+  // The reference policy only regularizes the gradient denominator.
+  for (double direction : {1.,-1.}) {
+    for(int z=-2;z<cells.z+2;++z)for(int y=-2;y<cells.y+2;++y)
+      for(int x=-2;x<cells.x+2;++x) {
+        first.view.unchecked({x,y,z},0)=std::ldexp(4.+x,-50);
+        thermal.view.unchecked({x,y,z},0)=100.*x;
+      }
+    const auto trace=as_const(first.view);
+    const auto check_reference=[&](double expected) {
+      const auto status=prepare_cartesian_mixture_face(fixture.equations.kernels(),
+          {&trace,1},as_const(thermal.view),CartesianAxis::x,{3,3,3},
+          direction,1e-6,smooth,true,MixtureFlatStencilPolicy::gradient_ratio);
+      return bool(status) && close(smooth.diffusion,expected);
+    };
+    passed &= expect(check_reference(1e-6),"reference trace keeps a resolved gradient ratio");
+    // The same trace with a total enthalpy extremum constrains all scalars.
+    thermal.view.unchecked({direction>0 ? 1 : 4,3,3},0)=direction>0 ? 500. : 0.;
+    passed &= expect(check_reference(.5),"reference total enthalpy limits every species");
+    thermal.view.unchecked({direction>0 ? 1 : 4,3,3},0)=direction>0 ? 100. : 400.;
+    for(int x=1;x<=4;++x)first.view.unchecked({x,3,3},0)=0.;
+    passed &= expect(check_reference(.5),"reference constant scalar enforces upwind");
+  }
   // The native mean-reactor plateau: an upstream gradient is resolved,
   // while the two face-adjacent compositions differ by at most one ULP.
   // All signs must give the zero-middle-gradient upwind limit, so the

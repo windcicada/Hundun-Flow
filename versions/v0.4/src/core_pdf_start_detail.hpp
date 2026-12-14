@@ -36,11 +36,13 @@ inline std::uint64_t pdf_start_step() noexcept {
 struct PdfStartState {
   double volume{}, pressure{}, enthalpy{};
   double rho{}, psi{}, chi{};
+  double temperature_volume{}, temperature{};
   std::size_t count{};
 
   void add(const ThermoState& field) noexcept {
     const double v = 1. / field.rho;
     volume += v;
+    temperature_volume += field.temperature / field.rho;
     pressure += field.drho_dp_hY * v * v;
     enthalpy += field.drho_dh_pY * v * v;
     ++count;
@@ -49,12 +51,29 @@ struct PdfStartState {
   bool finish() noexcept {
     if (!count || !(volume > 0.) || !std::isfinite(volume)) return false;
     rho = static_cast<double>(count) / volume;
+    temperature = (rho / static_cast<double>(count)) * temperature_volume;
     psi = (rho / volume) * pressure;
     chi = (rho / volume) * enthalpy;
-    return rho > 0. && psi > 0. && chi < 0. &&
+    return temperature > 0. && std::isfinite(temperature) &&
+           rho > 0. && psi > 0. && chi < 0. &&
            std::isfinite(rho) && std::isfinite(psi) && std::isfinite(chi);
   }
+
+  // This temperature is volume-weighted over the physical fields. Evaluate
+  // transport properties at that temperature and the conserved composition,
+  // keeping the transported enthalpy and the PDF density derivatives intact.
+  Status transport_cp(const ThermodynamicsPlan& thermo,
+                      Span<const double> independent, double& cp) const noexcept {
+    double h{}, gas_constant{};
+    return thermo.mixture_enthalpy(temperature, independent, h, cp, gas_constant);
+  }
 };
+
+// Only an actual domain plane can be a symmetry boundary. Patch-local
+// endpoints in the MPI interior must retain the shared interpolated flux.
+inline bool pdf_symmetry_face(int index, int extent, bool low, bool high) noexcept {
+  return (index == 0 && low) || (index == extent && high);
+}
 
 inline double pdf_start_momentum(double dl, double dr, double left_rho,
                                  double right_rho, double left_velocity,

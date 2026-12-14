@@ -1893,6 +1893,8 @@ constexpr std::array<const char*, 16> development_keys{{
     "HF_P4_FACE", "HF_P4_STENCIL", "HF_P5_EXCHANGE", "HF_P5_FLOW",
     "HF_P5_THERMO", "HF_P6_MOMENTUM", "HF_P6_NORM", "HF_P6_FLUX"}};
 
+constexpr PlanFingerprint kPdfMatch = UINT64_C(1) << (development_keys.size() + 1);
+
 PlanFingerprint development_options() noexcept {
   // Reserve zero for invalid input, including when every rank is invalid.
   PlanFingerprint options = UINT64_C(1) << development_keys.size();
@@ -1901,6 +1903,12 @@ PlanFingerprint development_options() noexcept {
     if (!value) continue;
     if (value[0] != '1' || value[1] != '\0') return 0;
     options |= UINT64_C(1) << i;
+  }
+  // Keep the original switch mask and reserve its next free bit. This
+  // changes neither the plan nor the log format when the profile is unset.
+  if (const char* match = std::getenv("HF_P8_MATCH")) {
+    if (match[0] != '1' || match[1] != '\0' || !detail::pdf_start_step()) return 0;
+    options |= kPdfMatch;
   }
   return options;
 }
@@ -3893,12 +3901,20 @@ Status ProductCompiler::compile(MPI_Comm communicator,
         model.reaction.esf->tcr.mode != TcrMode::off ||
         fixed_pressure || model.spray)
       return {StatusCode::invalid_plan, kProductInput};
-    candidate->esf_history_mode = detail::EsfHistoryMode::strict_pdf_start;
+    if (options & kPdfMatch) {
+      if (!candidate->esf.common_transport() || !candidate->esf.implicit_transport())
+        return {StatusCode::invalid_plan, kProductInput};
+      candidate->esf_history_mode = detail::EsfHistoryMode::strict_pdf_match;
+    } else {
+      candidate->esf_history_mode = detail::EsfHistoryMode::strict_pdf_start;
+    }
   }
   if (status && option_rank == 0) {
     if (start_step)
       std::fprintf(stderr, "pdf_start_v1 step=%llu carrier=mean_specific_volume flux=separate_interpolation\n",
                    static_cast<unsigned long long>(start_step));
+    if (options & kPdfMatch)
+      std::fprintf(stderr, "HF_P8_MATCH=1 start_temperature=specific_volume limiter=transported_enthalpy\n");
     std::fprintf(stderr, "development_options_v1 esf_history=%u",
                  static_cast<unsigned>(candidate->esf_history_mode));
     for (std::size_t i = 0; i < development_keys.size(); ++i)
@@ -5895,6 +5911,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     if (candidate->pdf_start_step) {
       value = detail::product_mix(value, UINT64_C(0x7064667374617274));
       value = detail::product_mix(value, candidate->pdf_start_step);
+      if (candidate->development_mask & kPdfMatch)
+        value = detail::product_mix(value, UINT64_C(0x7064666d61746369));
     }
     value = detail::product_mix(value, candidate_lineage);
     value = detail::product_mix(value, immersed ? 1U : 0U);
@@ -8366,6 +8384,32 @@ Status ProductDriver::initialize_restart(
       for (double value : face)
         if (status && !std::isfinite(value))
           status = {StatusCode::numerical_failure, kProductInput};
+  // Neither method recovery nor exact continuation may silently repair
+  // a nonzero prescribed symmetry flux in the matched history.
+  if (status && (product.development_mask & kPdfMatch)) {
+    const auto begin = product.patch.begin, global = product.geometry.global_cells();
+    const int offset[]{begin.x, begin.y, begin.z}, extent[]{global.x, global.y, global.z};
+    const int size[]{cells.x, cells.y, cells.z};
+    for (unsigned a = 0; a < 3; ++a) {
+      const bool low = product.boundary_specs[2*a].flow_kind == BoundaryKind::symmetry;
+      const bool high = product.boundary_specs[2*a+1].flow_kind == BoundaryKind::symmetry;
+      for (int side = 0; side < 2; ++side) {
+        const int at = side * size[a];
+        if (!detail::pdf_symmetry_face(offset[a]+at, extent[a], low, high)) continue;
+        int point[3]{};
+        point[a] = at;
+        const unsigned u = (a+1)%3, v = (a+2)%3;
+        for (point[v] = 0; point[v] < size[v]; ++point[v])
+          for (point[u] = 0; point[u] < size[u]; ++point[u]) {
+            const auto i = point[0] + std::size_t(cells.x+(a==0)) *
+                (point[1] + std::size_t(cells.y+(a==1))*point[2]);
+            if (image.final_mass_flux[a][i] != 0. ||
+                (complete_source_history && image.previous_mass_flux[a][i] != 0.))
+              status = {StatusCode::invalid_plan, kProductInput};
+          }
+      }
+    }
+  }
   // One rank may have rejected a local field or a changed method flag.
   // All spray ranks must agree before entering restore collectives.
   if (product.spray.enabled())
@@ -8584,10 +8628,19 @@ Status ProductDriver::initialize_restart(
                       {runtime.species_values.data(),
                        runtime.species_values.size()},
                       value, thermo, hint);
+              if (!level_status) break;
+              // Only the imported layer uses a specific-volume temperature
+              // for transport. Keep its PDF h, rho and derivatives independent.
+              const bool matched = start_layer && (product.development_mask & kPdfMatch);
+              const double material_t = matched ? startup.temperature : thermo.temperature;
+              double material_cp = thermo.cp;
+              if (matched)
+                level_status = startup.transport_cp(product.thermodynamics,
+                    {runtime.species_values.data(), runtime.species_values.size()}, material_cp);
               MolecularTransportState transport;
               if (level_status)
                 level_status = product.transport.evaluate(
-                    thermo.temperature,
+                    material_t,
                     {runtime.species_values.data(),
                      runtime.species_values.size()},
                     transport);
@@ -8652,9 +8705,9 @@ Status ProductDriver::initialize_restart(
                 if(!reconstruct_carrier)density=restored;
               }
               states[cell] = {
-                  density, thermo.temperature, transport.viscosity,
-                  transport.conductivity, thermo.cp, psi,
-                  chi, transport.conductivity / thermo.cp};
+                  density, material_t, transport.viscosity,
+                  transport.conductivity, material_cp, psi,
+                  chi, transport.conductivity / material_cp};
               if (accumulate_mass &&
                   (!product.topology.has_value() ||
                    product.topology->region().data[cell] != 0U)) {
@@ -10349,7 +10402,7 @@ Status ProductDriver::Impl::execute_attempt(
             for(std::size_t a=0;a<ns;++a)query_species[a]=as_const(alias(current,mapping.data[a],fields.reaction_conserved[a]));
             s=product.esf.prepare_mixture_faces(product.equations.kernels(),product.thermodynamics,
                 {query_species.data(),ns},as_const(alias(current,ns+1,fields.enthalpy)),gamma,accepted_flux,
-                step.generation,mixture);
+                step.generation,mixture,(product.development_mask & kPdfMatch) != 0);
             context.mixture_transport=&mixture;
           }
           s=product.reductions.consensus(s);if(!s)return s;
