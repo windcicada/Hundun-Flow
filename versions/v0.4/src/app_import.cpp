@@ -3,6 +3,7 @@
 // Current-state PDF bridge. Missing temporal histories are explicitly rebuilt.
 #include "hundun/v04_app.hpp"
 #include "app_import_detail.hpp"
+#include "core_pdf_start_detail.hpp"
 #include "app_reaction_detail.hpp"
 #include "core_tcr_dyn711_history_detail.hpp"
 #include "core_tcr_dynamic_history_detail.hpp"
@@ -113,6 +114,7 @@ struct Header {
   std::vector<std::size_t> independent, passive_mapping;
   std::vector<std::string> passive_names;
   unsigned version{};
+  bool pdf_start{};
 };
 Status invalid(unsigned detail = 24104) {
   return {StatusCode::invalid_case, detail};
@@ -267,6 +269,7 @@ Status reconstruct(const Header &h, const ThermodynamicsPlan &thermo,
     if (thermo.eos_pressure(p) <= 0 || !std::isfinite(b.reference_density[i]) ||
         b.reference_density[i] <= 0)
       return invalid(24106);
+    detail::PdfStartState startup;
     for (auto &pdf : b.pdf) {
       double *row = pdf.data() + i * stride;
       if (!b.fluid[i]) {
@@ -281,6 +284,14 @@ Status reconstruct(const Header &h, const ThermodynamicsPlan &thermo,
       }
       if (std::abs(sum - 1) > 2e-12 || !std::isfinite(row[h.ns]))
         return invalid(24107);
+      if (h.pdf_start && b.fluid[i]) {
+        for (std::size_t s = 0; s < independent.size(); ++s)
+          independent[s] = row[h.independent[s]];
+        ThermoState material;
+        status = thermo.evaluate(p, row[h.ns], {independent.data(), independent.size()}, {}, material);
+        if (!status) return status;
+        startup.add(material);
+      }
       for (std::size_t c = 0; c < stride; ++c)
         b.mean[i * stride + c] += row[c] / h.nf;
     }
@@ -291,7 +302,12 @@ Status reconstruct(const Header &h, const ThermodynamicsPlan &thermo,
     status = thermo.evaluate(p, row[h.ns], {independent.data(), independent.size()}, {}, state);
     if (!status)
       return status;
-    b.density[i] = state.rho;
+    if (h.pdf_start && b.fluid[i]) {
+      if (!startup.finish()) return invalid(24106);
+      b.density[i] = startup.rho;
+    } else {
+      b.density[i] = state.rho;
+    }
     MolecularTransportState molecular;
     status = transport.evaluate(state.temperature, {independent.data(), independent.size()}, molecular);
     if (!status)
@@ -343,7 +359,13 @@ double flux(const Header &h, const CartesianGeometryPlan &g, const Block &b,
     const double dl =
         metric.faces().data[index] - metric.centres().data[index - 1];
     const double dr = metric.centres().data[index] - metric.faces().data[index];
-    m = (dr * momentum(l) + dl * momentum(r)) / (dl + dr);
+    if (h.pdf_start) {
+      const auto il = b.offset(l), ir = b.offset(r);
+      m = detail::pdf_start_momentum(dl, dr, b.density[il], b.density[ir],
+                                     b.flow[4 * il + a], b.flow[4 * ir + a]);
+    } else {
+      m = (dr * momentum(l) + dl * momentum(r)) / (dl + dr);
+    }
   }
   return m * (a == 0   ? g.y().widths().data[f.y] * g.z().widths().data[f.z]
               : a == 1 ? g.x().widths().data[f.x] * g.z().widths().data[f.z]
@@ -695,6 +717,10 @@ int run(const char *case_root, const char *transfer, const char *output,
   if (!stage("header",
              local_stage(comm, [&] {
                auto status=read_header(transfer,h);
+               const auto step = detail::pdf_start_step();
+               h.pdf_start = step != 0;
+               if (h.pdf_start && (step == UINT64_MAX || h.step != step ||
+                                   h.nf < 2 || initialize_model_history)) return invalid();
                if(status && expected_version && h.version!=expected_version) return invalid();
                return status;
              })))
@@ -758,7 +784,7 @@ int run(const char *case_root, const char *transfer, const char *output,
                return reconstruct(h, thermo, transport_plan, b);
              })))
     return 5;
-  // Quantify canonical native mean EOS relative to the REFERENCE startup PDF EOS.
+  // Quantify the selected native carrier relative to the supplied reference density.
   std::array<double, 6> audit{};
   for (int z = 0; z < patch.cells.z; ++z)
     for (int y = 0; y < patch.cells.y; ++y)
@@ -810,6 +836,8 @@ int run(const char *case_root, const char *transfer, const char *output,
          << ",\"thermodynamic_pressure_pa\":";
     if (thermo.fixed_pressure_pa()>0) file << thermo.fixed_pressure_pa();
     else file << "null";
+    if (h.pdf_start)
+      file << ",\"carrier\":\"mean_specific_volume\",\"internal_flux\":\"interpolate_rho_and_velocity\"";
     if (rebuild_patch_flux) file << ",\"patch_flux_history\":\"prescribed_external_reconstruction\"";
     file << ",\"mechanical_pressure\":\"flow.f64 component 3 = reference + pi\""
          << ",\"energy_definition\":\"rho*(mean_h+kinetic)-p_eos\""
@@ -838,8 +866,9 @@ int run(const char *case_root, const char *transfer, const char *output,
     for(std::size_t i=0;i<h.passive_mapping.size();++i)
       file << (i ? "," : "") << std::quoted(h.passive_names[h.passive_mapping[i]]);
     file << "]"
-         << ",\"scope\":\"fixed PDF p/h/Y, canonical native mean EOS versus "
-            "REFERENCE startup harmonic PDF EOS\"}\n";
+         << ",\"scope\":\"fixed PDF p/h/Y, "
+         << (h.pdf_start ? "native harmonic PDF EOS" : "canonical native mean EOS")
+         << " versus REFERENCE startup harmonic PDF EOS\"}\n";
     if (!file)
       s = invalid(24111);
   }

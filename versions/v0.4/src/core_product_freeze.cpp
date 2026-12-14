@@ -3145,6 +3145,7 @@ struct CompiledCasePlan::Impl {
   PlanFingerprint fingerprint{};
   PlanFingerprint schema_fingerprint{};
   PlanFingerprint development_mask{};
+  std::uint64_t pdf_start_step{};
   detail::EsfHistoryMode esf_history_mode{detail::EsfHistoryMode::untagged};
   PlanFingerprint legacy_mg_schema_fingerprint{};
   PlanFingerprint legacy_mg_fingerprint{};
@@ -3790,13 +3791,16 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     return {StatusCode::invalid_plan, kProductInput};
   }
   const auto options = development_options();
-  const auto agreement = collective_semantic(communicator, options);
+  const auto start_step = detail::pdf_start_step();
+  auto agreement = collective_semantic(communicator, options);
+  if (agreement)
+    agreement = collective_semantic(communicator, start_step + UINT64_C(1));
   int option_rank{};
   if (MPI_Comm_rank(communicator, &option_rank) != MPI_SUCCESS)
     return {StatusCode::mpi_failure, kProductCollective};
   if (!agreement) {
     if (option_rank == 0)
-      std::fprintf(stderr, "development_options_v1 rejected: use identical unset/1 switches on all ranks\n");
+      std::fprintf(stderr, "development_options_v1 rejected: check identical unset/1 switches and optional positive PDF start step on all ranks\n");
     return agreement;
   }
   const bool cold_model = model.time.scheme == TimeScheme::cn_be;
@@ -3859,6 +3863,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   status = product_local_stage(communicator, [&] {
     candidate.reset(new CompiledCasePlan::Impl);
     candidate->development_mask = options;
+    candidate->pdf_start_step = start_step;
     candidate->boundary_specs = model.boundaries;
     return candidate->reaction.configure(model, coupling, case_root);
   });
@@ -3882,7 +3887,18 @@ Status ProductCompiler::compile(MPI_Comm communicator,
         : std::getenv("HF_P2_CARRIER") ? detail::EsfHistoryMode::strict_carrier
                                       : detail::EsfHistoryMode::strict;
   }
+  if (status && start_step) {
+    if (candidate->esf_history_mode != detail::EsfHistoryMode::strict_carrier ||
+        !candidate->esf.restart_carrier() || !model.reaction.esf ||
+        model.reaction.esf->tcr.mode != TcrMode::off ||
+        fixed_pressure || model.spray)
+      return {StatusCode::invalid_plan, kProductInput};
+    candidate->esf_history_mode = detail::EsfHistoryMode::strict_pdf_start;
+  }
   if (status && option_rank == 0) {
+    if (start_step)
+      std::fprintf(stderr, "pdf_start_v1 step=%llu carrier=mean_specific_volume flux=separate_interpolation\n",
+                   static_cast<unsigned long long>(start_step));
     std::fprintf(stderr, "development_options_v1 esf_history=%u",
                  static_cast<unsigned>(candidate->esf_history_mode));
     for (std::size_t i = 0; i < development_keys.size(); ++i)
@@ -5876,6 +5892,10 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     value = detail::product_mix(value, piso);
     value = detail::product_mix(value, candidate->turbulence.fingerprint());
     value = detail::product_mix(value, schema);
+    if (candidate->pdf_start_step) {
+      value = detail::product_mix(value, UINT64_C(0x7064667374617274));
+      value = detail::product_mix(value, candidate->pdf_start_step);
+    }
     value = detail::product_mix(value, candidate_lineage);
     value = detail::product_mix(value, immersed ? 1U : 0U);
     if (immersed)
@@ -6047,7 +6067,8 @@ Status ProductDriver::create(MPI_Comm communicator, CompiledCasePlan&& plan,
       communicator, out.implementation_ != nullptr ||
                             plan.implementation_ == nullptr ||
                             !plan.summary().sealed ||
-                            plan.implementation_->development_mask != development_options()
+                            plan.implementation_->development_mask != development_options() ||
+                            plan.implementation_->pdf_start_step != detail::pdf_start_step()
                         ? Status{StatusCode::invalid_plan, kProductInput}
                         : Status{});
   if (!status) return status;
@@ -7364,6 +7385,7 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
   CompiledCasePlan::Impl& product = *runtime.plan.implementation_;
   Status status =
       !runtime.initialized && product.development_mask == development_options() &&
+              !product.pdf_start_step && !detail::pdf_start_step() &&
               std::isfinite(initial.pressure_reference) &&
               initial.pressure_reference > 0.0 &&
               std::isfinite(initial.temperature) &&
@@ -8230,6 +8252,10 @@ Status ProductDriver::initialize_restart(
           ? product.transport_source_schema : product.schema_fingerprint);
   Status status =
       !runtime.initialized && product.development_mask == development_options() &&
+              product.pdf_start_step == detail::pdf_start_step() &&
+              (!product.pdf_start_step ||
+               (current_identity && (exact_history ? image.step > product.pdf_start_step
+                   : image.source_format_version == 1U && image.step == product.pdf_start_step))) &&
               (product.transport_source_plan == 0U || !method_recovery || known_method_identity) &&
               (history_policy == RestartHistoryPolicy::require_compatible ||
                history_policy == RestartHistoryPolicy::rebuild_method_history ||
@@ -8512,6 +8538,13 @@ Status ProductDriver::initialize_restart(
                   level_velocity.values[cell * 3U],
                   level_velocity.values[cell * 3U + 1U],
                   level_velocity.values[cell * 3U + 2U]};
+              const bool fluid = !product.topology.has_value() ||
+                  product.topology->region().data[cell] != 0U;
+              // This layer can be current on import or previous on the
+              // very first exact restart. Never infer it from an EOS gap.
+              const bool start_layer = fluid && product.pdf_start_step &&
+                  image.step - (accumulate_mass ? 0U : 1U) == product.pdf_start_step;
+              detail::PdfStartState startup;
               if (product.esf.enabled()) {
                 level_status = product.esf.validate_restart_cell(
                     fields, 3U + product.fields.scalars.size(), cell,
@@ -8520,12 +8553,10 @@ Status ProductDriver::initialize_restart(
                     level_enthalpy.values[cell],
                     reference_pressure + level_pressure.values[cell],
                     product.reaction, product.thermodynamics,
-                    {image.step, image.controller_state, 1});
+                    {image.step, image.controller_state, 1}, start_layer ? &startup : nullptr);
                 if (!level_status)
                   break;
               }
-              const bool fluid = !product.topology.has_value() ||
-                  product.topology->region().data[cell] != 0U;
               // Restore physical T on the same thermodynamic branch used
               // by evaluate_dual_state_cell. The independently conserved h
               // can differ by ulps from the mean of the shifted tuples.
@@ -8587,6 +8618,11 @@ Status ProductDriver::initialize_restart(
                 psi = selected.density_pressure_derivative;
                 chi = selected.density_enthalpy_derivative;
               }
+              if (start_layer) {
+                density = startup.rho;
+                psi = startup.psi;
+                chi = startup.chi;
+              }
               if (product.esf.restart_carrier()) {
                 // Pressure correction advances the carrier density. EOS
                 // reconstruction is mathematically redundant but can lose
@@ -8594,7 +8630,7 @@ Status ProductDriver::initialize_restart(
                 // Validate the stored state against EOS, then retain it.
                 const auto& stored=fields.back();
                 const double restored=stored.values[cell];
-                const bool reconstruct_carrier=method_recovery && !complete_source_history;
+                const bool reconstruct_carrier=method_recovery && !complete_source_history && !start_layer;
                 // The producer checks ESF against the terminal auxiliary EOS,
                 // normalized by the pressure-corrected density. The deterministic
                 // split has its own fixed-temperature pressure update contract.
@@ -22822,7 +22858,8 @@ Status ProductDriver::advance(LocalTimeLimits limits,
   // Library callers can change the environment between accepted steps.
   // Reject drift collectively before a solver reads a changed kernel flag.
   Status status = product_collective_status(implementation_->communicator,
-      implementation_->plan.implementation_->development_mask == development_options()
+      implementation_->plan.implementation_->development_mask == development_options() &&
+      implementation_->plan.implementation_->pdf_start_step == detail::pdf_start_step()
           ? Status{} : Status{StatusCode::invalid_plan, kProductInput});
   if (status)
     status = implementation_->time.propose(implementation_->communicator, limits,

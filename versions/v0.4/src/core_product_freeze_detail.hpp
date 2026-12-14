@@ -25,7 +25,7 @@ enum class ColdHistoryRevision : std::uint8_t {
 // Untagged histories predate explicit transport selection. A CN/BE
 // stochastic field must opt into recovery to read one of those histories.
 enum class EsfHistoryMode : std::uint8_t {
-  untagged = 0, standard = 1, strict = 2, strict_carrier = 3
+  untagged = 0, standard = 1, strict = 2, strict_carrier = 3, strict_pdf_start = 4
 };
 
 // Semantic history contract, independent of Git/build/partition identity.

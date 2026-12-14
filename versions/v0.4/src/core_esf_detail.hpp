@@ -18,6 +18,8 @@
 #include "field_view_interval_detail.hpp"
 #include "core_gas_thermo_detail.hpp"
 
+#include "core_pdf_start_detail.hpp"
+
 namespace hundun::v04::detail {
 // Persistent fields live in native StateLayers; typed TCR histories are staged
 // alongside them.
@@ -342,7 +344,8 @@ public:
                                double pressure,
                                const ProductReactionSources &gas,
                                const ThermodynamicsPlan &thermo,
-                               portable::Revision revision) noexcept {
+                               portable::Revision revision,
+                               PdfStartState* startup = nullptr) noexcept {
     if (fields.size() != start + spec_.fields + 2 + (restart_carrier() ? 1U : 0U) ||
         mean_species.size != ns_ - 1)
       return invalid();
@@ -355,9 +358,12 @@ public:
         return invalid();
       const double *row = field.values.data() + cell * stride_;
       portable::GasSample sample;
-      auto status = query(gas, thermo, row, pressure, revision, sample);
+      ThermoState material;
+      auto status = query(gas, thermo, row, pressure, revision, sample, false,
+                          SIZE_MAX, startup ? &material : nullptr);
       if (!status)
         return status;
+      if (startup) startup->add(material);
       for (std::size_t c = 0; c < stride_; ++c)
         means_[c] += row[c] / spec_.fields;
     }
@@ -383,6 +389,10 @@ public:
     if (auxiliary.role!=RestartFieldRole::stochastic_auxiliary ||
         auxiliary.components!=stride_ || auxiliary.values.size()!=count_*stride_)
       return invalid();
+    if (startup && (!startup->finish() ||
+        !std::equal(means_.begin(), means_.begin() + stride_,
+                    auxiliary.values.data() + cell * stride_)))
+      return numerical();
     return query_auxiliary(gas,thermo,auxiliary.values.data()+cell*stride_,pressure,revision);
   }
   std::uint64_t owned_bytes() const noexcept {

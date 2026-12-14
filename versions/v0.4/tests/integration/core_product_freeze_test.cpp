@@ -5,6 +5,7 @@
 #include "hundun/v04_app.hpp"
 
 #include "core_product_freeze_detail.hpp"
+#include "core_pdf_start_detail.hpp"
 #include "solver_cold.hpp"
 #include "../support/product_fixture.hpp"
 #include "../support/piso_fixture.hpp"
@@ -497,13 +498,31 @@ bool test_method_history_identity() {
         detail::ColdHistoryRevision::pressure_coupled,
         ConvectiveCflDefinition::directional_max, 0U, false, false, mode);
   };
-  static_assert(signature(Mode::untagged) != signature(Mode::standard) &&
+  static_assert(signature(Mode::strict_pdf_start) != signature(Mode::strict_carrier) &&
+                signature(Mode::untagged) != signature(Mode::standard) &&
                 signature(Mode::untagged) != signature(Mode::strict) &&
                 signature(Mode::untagged) != signature(Mode::strict_carrier) &&
                 signature(Mode::standard) != signature(Mode::strict) &&
                 signature(Mode::standard) != signature(Mode::strict_carrier) &&
                 signature(Mode::strict) != signature(Mode::strict_carrier),
                 "restart must identify the ESF transport and carrier treatment");
+  detail::PdfStartState pdf;
+  ThermoState field{};
+  field.rho = 1.; field.drho_dp_hY = 2.; field.drho_dh_pY = -4.;
+  pdf.add(field);
+  field.rho = 2.; field.drho_dp_hY = 4.; field.drho_dh_pY = -8.;
+  pdf.add(field);
+  if (!expect(pdf.finish() && pdf.rho == 4./3. && pdf.psi == 8./3. &&
+              pdf.chi == -16./3. && !detail::PdfStartState{}.finish() &&
+              detail::pdf_start_momentum(1.,3.,1.,5.,-1.,7.) == 2. &&
+              detail::pdf_start_step(nullptr) == 0 &&
+              detail::pdf_start_step("32000") == 32000 &&
+              detail::pdf_start_step("0") == UINT64_MAX &&
+              detail::pdf_start_step("012") == UINT64_MAX &&
+              detail::pdf_start_step("1.2") == UINT64_MAX &&
+              detail::pdf_start_step("18446744073709551616") == UINT64_MAX,
+              "PDF start uses a signed step, harmonic density and separate interpolation"))
+    return false;
   return expect(ordinary_cn != ordinary_be && quadratic == UINT64_C(98744320109196643) &&
                     fluid == UINT64_C(2172767200665140607) &&
                     mach == UINT64_C(16011690793152888057) && cold != mach &&
