@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -69,6 +70,44 @@ bool collective(bool passed) {
   int local = passed ? 1 : 0, global = 0;
   MPI_Allreduce(&local, &global, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
   return global != 0;
+}
+
+bool development_switch_contract(int rank) {
+  const auto model = test::product_model({8, 8, 8});
+  const char* const key = "HF_P1_TEST";
+  const char* const previous = std::getenv(key);
+  const bool present = previous != nullptr;
+  const std::string saved = present ? previous : "";
+  int size{};
+  MPI_Comm_size(MPI_COMM_WORLD, &size);
+  const auto set = [&](const char* value) {
+    return collective((value ? setenv(key, value, 1) : unsetenv(key)) == 0);
+  };
+  const auto rejected = [&] {
+    CompiledCasePlan plan;
+    const auto status = ProductCompiler::compile(MPI_COMM_WORLD, model, {}, plan);
+    return collective(status.code == StatusCode::invalid_plan && plan.fingerprint() == 0U);
+  };
+  bool passed = set("0") && rejected() && set("") && rejected() &&
+                set("1x") && rejected();
+  if (size > 1)
+    passed = passed && set(rank == 0 ? "1" : nullptr) && rejected() &&
+             set(rank == 0 ? "1" : "invalid") && rejected();
+  CompiledCasePlan plan;
+  passed = passed && set(nullptr) &&
+           collective(bool(ProductCompiler::compile(MPI_COMM_WORLD, model, {}, plan)));
+  if (passed && set(rank == 0 ? "1" : nullptr)) {
+    ProductDriver changed;
+    const auto status = ProductDriver::create(MPI_COMM_WORLD, std::move(plan), changed);
+    passed = collective(status.code == StatusCode::invalid_plan);
+  } else {
+    passed = false;
+  }
+  const bool restored = set(present ? saved.c_str() : nullptr);
+  if (rank == 0)
+    std::cout << "development switch contract "
+              << (passed && restored ? "PASS" : "FAIL") << '\n';
+  return passed && restored;
 }
 
 bool restored_esf_bound(const std::filesystem::path& root, int rank) {
@@ -190,6 +229,7 @@ int main(int argc, char** argv) {
   MPI_Bcast(&id, 1, MPI_INT, 0, MPI_COMM_WORLD);
   const auto root = std::filesystem::temp_directory_path() /
                     ("hundun-restart-storage-test-" + std::to_string(id));
+  const bool switches = development_switch_contract(rank);
   bool passed = true;
   const auto agree = [&] {
     int local = passed ? 1 : 0, global = 0;
@@ -300,6 +340,7 @@ int main(int argc, char** argv) {
   }
   agree();
   if (passed) passed = restored_esf_bound(root / "esf-bound", rank);
+  passed = passed && switches;
   MPI_Barrier(MPI_COMM_WORLD);
   if (rank == 0) {
     std::error_code error;

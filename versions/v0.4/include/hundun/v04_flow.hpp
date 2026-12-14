@@ -2630,6 +2630,13 @@ struct ColdCouplingReport {
   bool pdf_before_flow{};
   bool midpoint_enthalpy{};
   bool pressure_iccg{};
+  // Legacy compatibility fields hold the stopping metric, which can be Linf.
+  // The two explicit norms below use unscaled original fluid rows.
+  LinearAlgorithm pressure_algorithm_used{LinearAlgorithm::bicgstab};
+  bool pressure_stop_maximum{};
+  double pressure_residual_linf{};
+  double pressure_residual_l2{};
+  std::uint64_t pressure_residual_cells{};
   double pressure_original_l2{};
   double pressure_original_l2_limit{};
   std::uint32_t momentum_solve_calls{};

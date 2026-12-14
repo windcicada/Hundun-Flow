@@ -44,6 +44,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <new>
@@ -1883,6 +1884,27 @@ Status product_local_stage(MPI_Comm communicator, LocalWork&& work) noexcept {
   return product_collective_status(communicator, local);
 }
 
+// The early development kernels interpret "0" as present, whereas later
+// kernels test for exactly "1". Reject ambiguous values at the public plan
+// boundary, before any rank can choose a different communication schedule.
+constexpr std::array<const char*, 16> development_keys{{
+    "HF_P1_TEST", "HF_P1_SPARSE", "HF_P2_COMPONENTS", "HF_P2_CARRIER",
+    "HF_P3_LINEAR", "HF_P3_PDF", "HF_P3_REMAP", "HF_P4_LINES",
+    "HF_P4_FACE", "HF_P4_STENCIL", "HF_P5_EXCHANGE", "HF_P5_FLOW",
+    "HF_P5_THERMO", "HF_P6_MOMENTUM", "HF_P6_NORM", "HF_P6_FLUX"}};
+
+PlanFingerprint development_options() noexcept {
+  // Reserve zero for invalid input, including when every rank is invalid.
+  PlanFingerprint options = UINT64_C(1) << development_keys.size();
+  for (std::size_t i = 0; i < development_keys.size(); ++i) {
+    const char* value = std::getenv(development_keys[i]);
+    if (!value) continue;
+    if (value[0] != '1' || value[1] != '\0') return 0;
+    options |= UINT64_C(1) << i;
+  }
+  return options;
+}
+
 Status collective_semantic(MPI_Comm communicator,
   PlanFingerprint fingerprint) noexcept {
   PlanFingerprint minimum = 0U;
@@ -3122,6 +3144,8 @@ struct CompiledCasePlan::Impl {
   ProductFields fields;
   PlanFingerprint fingerprint{};
   PlanFingerprint schema_fingerprint{};
+  PlanFingerprint development_mask{};
+  detail::EsfHistoryMode esf_history_mode{detail::EsfHistoryMode::untagged};
   PlanFingerprint legacy_mg_schema_fingerprint{};
   PlanFingerprint legacy_mg_fingerprint{};
   PlanFingerprint legacy_mg_boundary_fingerprint{};
@@ -3747,7 +3771,8 @@ Status ProductCompiler::compile_transport_restart(MPI_Comm communicator,
       from.esf.enabled(), from.esf.tcr_history.enabled(), from.spray.enabled(),
       !from.patch_inlets.patches.empty(), from.unity_lewis_enthalpy,
       detail::ColdHistoryRevision::pressure_coupled, from.time.spec().convective_cfl_definition,
-      from.reference_outer_iterations, from.midpoint_enthalpy, from.summary.passive_workspace_bytes != 0U);
+      from.reference_outer_iterations, from.midpoint_enthalpy,
+      from.summary.passive_workspace_bytes != 0U, from.esf_history_mode);
   out = std::move(candidate);
   return {};
 } catch (const std::bad_alloc&) {
@@ -3763,6 +3788,16 @@ Status ProductCompiler::compile(MPI_Comm communicator,
                                 ProductCouplingBindings coupling) noexcept try {
   if (communicator == MPI_COMM_NULL) {
     return {StatusCode::invalid_plan, kProductInput};
+  }
+  const auto options = development_options();
+  const auto agreement = collective_semantic(communicator, options);
+  int option_rank{};
+  if (MPI_Comm_rank(communicator, &option_rank) != MPI_SUCCESS)
+    return {StatusCode::mpi_failure, kProductCollective};
+  if (!agreement) {
+    if (option_rank == 0)
+      std::fprintf(stderr, "development_options_v1 rejected: use identical unset/1 switches on all ranks\n");
+    return agreement;
   }
   const bool cold_model = model.time.scheme == TimeScheme::cn_be;
   const bool fixed_pressure = model.thermophysics.fixed_pressure_pa > 0;
@@ -3823,6 +3858,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   std::unique_ptr<CompiledCasePlan::Impl> candidate;
   status = product_local_stage(communicator, [&] {
     candidate.reset(new CompiledCasePlan::Impl);
+    candidate->development_mask = options;
     candidate->boundary_specs = model.boundaries;
     return candidate->reaction.configure(model, coupling, case_root);
   });
@@ -3840,6 +3876,20 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     });
   if (status)
     candidate->unity_lewis_enthalpy = candidate->esf.enabled() || cold_perry;
+  if (status && cold_model && candidate->esf.enabled() && !candidate->esf.deterministic()) {
+    candidate->esf_history_mode = !std::getenv("HF_P1_TEST")
+        ? detail::EsfHistoryMode::standard
+        : std::getenv("HF_P2_CARRIER") ? detail::EsfHistoryMode::strict_carrier
+                                      : detail::EsfHistoryMode::strict;
+  }
+  if (status && option_rank == 0) {
+    std::fprintf(stderr, "development_options_v1 esf_history=%u",
+                 static_cast<unsigned>(candidate->esf_history_mode));
+    for (std::size_t i = 0; i < development_keys.size(); ++i)
+      std::fprintf(stderr, " %s=%u", development_keys[i],
+                   static_cast<unsigned>((options >> i) & 1U));
+    std::fputc('\n', stderr);
+  }
   // Original input.d disables ordinary h whenever PDF transport is active.
   // A mean composition/reactor is the single-field branch of that transport;
   // keep its h and species on the same BE layer (formation-h covariance).
@@ -5996,7 +6046,8 @@ Status ProductDriver::create(MPI_Comm communicator, CompiledCasePlan&& plan,
   Status status = product_collective_status(
       communicator, out.implementation_ != nullptr ||
                             plan.implementation_ == nullptr ||
-                            !plan.summary().sealed
+                            !plan.summary().sealed ||
+                            plan.implementation_->development_mask != development_options()
                         ? Status{StatusCode::invalid_plan, kProductInput}
                         : Status{});
   if (!status) return status;
@@ -7270,7 +7321,10 @@ Status ProductDriver::restart_expected(
       product.esf.enabled(), product.esf.tcr_history.enabled(),
       product.spray.enabled(), !product.patch_inlets.patches.empty(),
       product.time.spec().scheme == TimeScheme::cn_be && product.unity_lewis_enthalpy,
-      detail::ColdHistoryRevision::pressure_coupled, product.time.spec().convective_cfl_definition, product.reference_outer_iterations, product.midpoint_enthalpy, product.summary.passive_workspace_bytes != 0U);
+      detail::ColdHistoryRevision::pressure_coupled,
+      product.time.spec().convective_cfl_definition, product.reference_outer_iterations,
+      product.midpoint_enthalpy, product.summary.passive_workspace_bytes != 0U,
+      product.esf_history_mode);
   if (history_policy == RestartHistoryPolicy::rebuild_method_history) {
     out.compatible_method_schema = product.transport_source_schema;
     out.compatible_method_plan = product.transport_source_plan != 0U
@@ -7309,7 +7363,8 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
   ProductDriver::Impl& runtime = *implementation_;
   CompiledCasePlan::Impl& product = *runtime.plan.implementation_;
   Status status =
-      !runtime.initialized && std::isfinite(initial.pressure_reference) &&
+      !runtime.initialized && product.development_mask == development_options() &&
+              std::isfinite(initial.pressure_reference) &&
               initial.pressure_reference > 0.0 &&
               std::isfinite(initial.temperature) &&
               std::isfinite(initial.velocity.x) &&
@@ -8144,7 +8199,10 @@ Status ProductDriver::initialize_restart(
           product.esf.enabled(), product.esf.tcr_history.enabled(),
           product.spray.enabled(), !product.patch_inlets.patches.empty(),
       product.time.spec().scheme == TimeScheme::cn_be && product.unity_lewis_enthalpy,
-      detail::ColdHistoryRevision::pressure_coupled, product.time.spec().convective_cfl_definition, product.reference_outer_iterations, product.midpoint_enthalpy, product.summary.passive_workspace_bytes != 0U));
+      detail::ColdHistoryRevision::pressure_coupled,
+      product.time.spec().convective_cfl_definition, product.reference_outer_iterations,
+      product.midpoint_enthalpy, product.summary.passive_workspace_bytes != 0U,
+      product.esf_history_mode));
   const bool current_identity = image.plan == runtime.plan.fingerprint() &&
                                 image.schema == product.schema_fingerprint;
   const bool chemistry_refinement = history_policy == RestartHistoryPolicy::refine_chemistry;
@@ -8171,7 +8229,7 @@ Status ProductDriver::initialize_restart(
       image.schema == (product.transport_source_plan != 0U
           ? product.transport_source_schema : product.schema_fingerprint);
   Status status =
-      !runtime.initialized &&
+      !runtime.initialized && product.development_mask == development_options() &&
               (product.transport_source_plan == 0U || !method_recovery || known_method_identity) &&
               (history_policy == RestartHistoryPolicy::require_compatible ||
                history_policy == RestartHistoryPolicy::rebuild_method_history ||
@@ -8282,6 +8340,10 @@ Status ProductDriver::initialize_restart(
       for (double value : face)
         if (status && !std::isfinite(value))
           status = {StatusCode::numerical_failure, kProductInput};
+  // One rank may have rejected a local field or a changed method flag.
+  // All spray ranks must agree before entering restore collectives.
+  if (product.spray.enabled())
+    status = product_collective_status(runtime.communicator, status);
   if (status) {
     if (product.spray.enabled()) {
       status = product.spray.stage_restore(image);
@@ -14725,6 +14787,7 @@ Status ProductDriver::Impl::execute_attempt(
             probe_status = cold_boundary.fill_ghosts(dp);
           probe_status = product.reductions.consensus(probe_status);
           const double audit_begin = MPI_Wtime();
+          detail::PressureResidualSquares pressure_rows;
           double update_audit[4]{};
           double audit[6]{}; // max matrix residual, conservative continuity,
                              // parity, relative residual, max dp, integrated
@@ -14803,6 +14866,7 @@ Status ProductDriver::Impl::execute_attempt(
                                double(!std::isfinite(new_p) || (!fixed_eos && new_p <= 0) ||
                                       !std::isfinite(new_rho) || new_rho <= 0));
                   update_audit[3] += physical_continuity * volume;
+                  pressure_rows.add(residual);
                   audit[0] = std::max(audit[0], std::abs(residual));
                   audit[1] = std::max(audit[1], std::abs(continuity));
                   audit[2] = std::max(
@@ -14820,10 +14884,27 @@ Status ProductDriver::Impl::execute_attempt(
           MPI_Allreduce(update_audit + 3, global_update + 3, 1, MPI_DOUBLE,
                         MPI_SUM, communicator);
           double global_audit[6]{};
-          MPI_Allreduce(audit, global_audit, 5, MPI_DOUBLE, MPI_MAX,
-                        communicator);
-          MPI_Allreduce(audit + 5, global_audit + 5, 1, MPI_DOUBLE, MPI_SUM,
-                        communicator);
+          if (MPI_Allreduce(audit, global_audit, 5, MPI_DOUBLE, MPI_MAX,
+                            communicator) != MPI_SUCCESS)
+            return {StatusCode::mpi_failure, kProductCollective};
+          // Reuse the integral reduction. Do not alter the stopping norm,
+          // preconditioned system, or the independent continuity checks.
+          const double sums[]{audit[5], pressure_rows.relative_to(global_audit[0]),
+                              static_cast<double>(pressure_rows.count),
+                              pressure_rows.valid ? 0. : 1.};
+          double totals[4]{};
+          if (MPI_Allreduce(sums, totals, 4, MPI_DOUBLE, MPI_SUM,
+                            communicator) != MPI_SUCCESS)
+            return {StatusCode::mpi_failure, kProductCollective};
+          global_audit[5] = totals[0];
+          report.cold.pressure_algorithm_used = dual_esf
+              ? LinearAlgorithm::bicgstab : product.piso.pressure_algorithm();
+          report.cold.pressure_stop_maximum = !use_iccg && pressure_control.maximum_norm;
+          report.cold.pressure_residual_cells = static_cast<std::uint64_t>(totals[2]);
+          report.cold.pressure_residual_linf = global_audit[0];
+          report.cold.pressure_residual_l2 = global_audit[0] * std::sqrt(totals[1]);
+          if (totals[3] != 0. || !std::isfinite(report.cold.pressure_residual_l2))
+            return {StatusCode::numerical_failure, 17816};
           const double audit_time = MPI_Wtime() - audit_begin;
           double times[] = {assembly, setup, solve_time, audit_time,
               solved.operator_nanoseconds * 1e-9, solved.preconditioner_nanoseconds * 1e-9,
@@ -22738,9 +22819,14 @@ Status ProductDriver::advance(LocalTimeLimits limits,
   const DriverResourceReport resources_before =
       implementation_->resource_snapshot();
   StepTime proposal;
-  Status status =
-      implementation_->time.propose(implementation_->communicator, limits,
-                                    proposal, &candidate.initial_time_proposal);
+  // Library callers can change the environment between accepted steps.
+  // Reject drift collectively before a solver reads a changed kernel flag.
+  Status status = product_collective_status(implementation_->communicator,
+      implementation_->plan.implementation_->development_mask == development_options()
+          ? Status{} : Status{StatusCode::invalid_plan, kProductInput});
+  if (status)
+    status = implementation_->time.propose(implementation_->communicator, limits,
+                                            proposal, &candidate.initial_time_proposal);
   if (!status) {
     // No numerical attempt took place. Publish the rejected proposal outcome
     // instead of leaving a reused report describing the previous success.
@@ -23435,7 +23521,10 @@ Status ProductDriver::committed_restart_snapshot(RestartSnapshot& out) noexcept 
           product.esf.enabled(), product.esf.tcr_history.enabled(),
           product.spray.enabled(), !product.patch_inlets.patches.empty(),
       product.time.spec().scheme == TimeScheme::cn_be && product.unity_lewis_enthalpy,
-      detail::ColdHistoryRevision::pressure_coupled, product.time.spec().convective_cfl_definition, product.reference_outer_iterations, product.midpoint_enthalpy, product.summary.passive_workspace_bytes != 0U)};
+      detail::ColdHistoryRevision::pressure_coupled,
+      product.time.spec().convective_cfl_definition, product.reference_outer_iterations,
+      product.midpoint_enthalpy, product.summary.passive_workspace_bytes != 0U,
+      product.esf_history_mode)};
   out.cell_records = product.spray.enabled()
                          ? product.spray.history.snapshot()
                          : product.esf.tcr_history.snapshot();

@@ -89,6 +89,36 @@ struct ColdPressureRow {
   double rhs{};
 };
 
+// Sum squares relative to a running maximum. A second reduction can then
+// combine ranks at the common global maximum without squaring dimensional
+// residuals or dividing by zero on ranks with no contributing rows.
+struct PressureResidualSquares {
+  double scale{}, squares{};
+  std::uint64_t count{};
+  bool valid{true};
+
+  void add(double residual) noexcept {
+    ++count;
+    const double magnitude = std::abs(residual);
+    if (!std::isfinite(magnitude)) {
+      valid = false;
+    } else if (magnitude > scale) {
+      const double ratio = scale / magnitude;
+      squares = 1. + squares * ratio * ratio;
+      scale = magnitude;
+    } else if (magnitude > 0.) {
+      const double ratio = magnitude / scale;
+      squares += ratio * ratio;
+    }
+  }
+
+  double relative_to(double global_maximum) const noexcept {
+    if (scale == 0.) return 0.;
+    const double ratio = scale / global_maximum;
+    return squares * ratio * ratio;
+  }
+};
+
 // Full row residual evaluated together with its RHS, after halo exchange.
 inline double cold_row_residual(const ColdPressureRow& row, double value,
     const std::array<double,6>& neighbours) noexcept {

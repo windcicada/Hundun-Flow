@@ -3272,6 +3272,22 @@ bool test_cold_row_residual_precision() {
   std::array<double,6> neighbours{};
   bool pass=expect(detail::cold_row_residual(row,1-small,neighbours)==expected,
       "complete row retains the low product bits in its residual");
+  detail::PressureResidualSquares left, right, empty;
+  left.add(-3.);
+  left.add(0.);
+  right.add(4.);
+  const double scale = std::max(left.scale,right.scale);
+  pass &= expect(scale == 4. && left.count + right.count == 3 &&
+                 scale * std::sqrt(left.relative_to(scale) + right.relative_to(scale)) == 5. &&
+                 empty.relative_to(0.) == 0., "pressure Linf and L2 across ranks differ");
+  for (const double value : {1e-240,1e240}) {
+    detail::PressureResidualSquares large;
+    large.add(-value);
+    large.add(value);
+    pass &= expect(large.relative_to(value)==2., "scale pressure squares before reducing");
+  }
+  empty.add(std::numeric_limits<double>::infinity());
+  pass &= expect(!empty.valid, "reject a nonfinite pressure residual");
   // Cancellation may also occur between spatial neighbour products.
   row.diagonal=1; row.rhs=0; row.neighbour[0]=1+small;
   neighbours[0]=1-small;

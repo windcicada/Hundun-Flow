@@ -86,7 +86,18 @@ with tempfile.TemporaryDirectory(prefix='hf-iccg-') as tmp:
         if iccg: assert 'kind=iccg' in text and 'spd_admitted=1' in text
         monitor = json.loads((root/name/'monitor.jsonl').read_text().splitlines()[-1])
         # Monitor wraps its payload in the stable output envelope.
-        assert 'pressure_iccg' in json.dumps(monitor)
+        obs = monitor['payload']
+        assert obs['pressure_iccg'] == iccg
+        assert obs['pressure_residual_cells'] > 0
+        assert 0 <= obs['pressure_residual_linf'] <= obs['pressure_residual_l2']
+        assert obs['pressure_stop_value'] == cold['pressure_original_l2']
+        assert obs['pressure_stop_limit'] == cold['pressure_original_l2_limit']
+        if iccg:
+            assert obs['pressure_stop_norm'] == 'l2'
+            assert obs['pressure_algorithm_used'] == 'iccg'
+        assert obs['advance_ranks'] == n and obs['field_bits'] == 64
+        assert 0 <= obs['advance_rank0_s'] <= obs['seconds']
+        assert 0 <= obs['advance_mean_s'] <= obs['seconds'] * (1 + 1e-12)
         return row
     write()
     assert 'pressure_algorithm=pcg_iccg_spd' in call(2, ['check', case])

@@ -490,6 +490,20 @@ bool test_method_history_identity() {
   constexpr auto ordinary_cn = detail::product_method_history_signature(
       TimeScheme::cn_be,false,false,false,false,false,false,false,
       detail::ColdHistoryRevision::pressure_coupled,ConvectiveCflDefinition::outgoing_sum,0U,true);
+  using Mode = detail::EsfHistoryMode;
+  constexpr auto signature = [](Mode mode) {
+    return detail::product_method_history_signature(
+        TimeScheme::cn_be, true, true, true, false, false, true, true,
+        detail::ColdHistoryRevision::pressure_coupled,
+        ConvectiveCflDefinition::directional_max, 0U, false, false, mode);
+  };
+  static_assert(signature(Mode::untagged) != signature(Mode::standard) &&
+                signature(Mode::untagged) != signature(Mode::strict) &&
+                signature(Mode::untagged) != signature(Mode::strict_carrier) &&
+                signature(Mode::standard) != signature(Mode::strict) &&
+                signature(Mode::standard) != signature(Mode::strict_carrier) &&
+                signature(Mode::strict) != signature(Mode::strict_carrier),
+                "restart must identify the ESF transport and carrier treatment");
   return expect(ordinary_cn != ordinary_be && quadratic == UINT64_C(98744320109196643) &&
                     fluid == UINT64_C(2172767200665140607) &&
                     mach == UINT64_C(16011690793152888057) && cold != mach &&

@@ -653,9 +653,11 @@ static Status run_application(MPI_Comm communicator,
     return {StatusCode::invalid_plan, kApplicationInput};
   if (options.steps > UINT64_MAX - starting_step)
     return {StatusCode::invalid_case, kApplicationInput};
+  int ranks{};
+  if (MPI_Comm_size(communicator, &ranks) != MPI_SUCCESS || ranks <= 0)
+    return {StatusCode::mpi_failure, kApplicationInput};
   const std::uint64_t target_step = starting_step + options.steps;
   if (rank==0) {
-    int ranks{}; MPI_Comm_size(communicator,&ranks);
     std::fprintf(stdout,"RUN ranks=%d case=%llu product=%llu mode=%s steps=%llu until=%.17g "
         "monitor_interval=%llu output_interval=%llu restart_interval=%llu\n",
         ranks,(unsigned long long)model.fingerprint,(unsigned long long)product_fingerprint,
@@ -947,13 +949,42 @@ static Status run_application(MPI_Comm communicator,
         status = {StatusCode::mpi_failure, kApplicationInput};
         break;
       }
+      // Same timed interval for both clocks. Sampling and monitor I/O occur
+      // after the step, outside the measured interval.
+      const double rank_times[]{rank == 0 ? local_nanoseconds * 1e-9 : 0.,
+                                local_nanoseconds * 1e-9};
+      double elapsed[2]{};
+      if (MPI_Allreduce(rank_times, elapsed, 2, MPI_DOUBLE, MPI_SUM,
+                        communicator) != MPI_SUCCESS) {
+        status = {StatusCode::mpi_failure, kApplicationInput};
+        break;
+      }
       std::string monitor_text;
       status = detail::output_collective_stage(communicator, [&] {
         local_allocation_checkpoint(report.failure_phase, rank);
         output_path = options.run_directory / "monitor.jsonl";
         std::ostringstream payload;
+        const auto& cold = step.piso.cold;
+        const bool measured = cold.pressure_residual_cells != 0;
+        const auto algorithm = cold.pressure_algorithm_used;
         payload << std::setprecision(17)
             << "{\"dt\":" << step.proposal.dt
+            << ",\"advance_clock\":\"cfl_through_attempts_v1\""
+            << ",\"advance_ranks\":" << ranks
+            << ",\"advance_rank0_s\":" << elapsed[0]
+            << ",\"advance_mean_s\":" << elapsed[1] / ranks
+            << ",\"field_bits\":" << 8 * sizeof(double)
+            << ",\"pressure_algorithm_used\":\""
+            << (!measured ? "unavailable" : algorithm == LinearAlgorithm::pcg ? "iccg"
+                : algorithm == LinearAlgorithm::fgmres ? "fgmres" : "bicgstab") << '"'
+            << ",\"pressure_stop_norm\":\""
+            << (!measured ? "unavailable" : cold.pressure_stop_maximum ? "linf" : "l2") << '"'
+            << ",\"pressure_stop_value\":" << cold.pressure_original_l2
+            << ",\"pressure_stop_limit\":" << cold.pressure_original_l2_limit
+            << ",\"pressure_recursive_residual\":" << cold.final_pressure.recursive_residual
+            << ",\"pressure_residual_cells\":" << cold.pressure_residual_cells
+            << ",\"pressure_residual_linf\":" << cold.pressure_residual_linf
+            << ",\"pressure_residual_l2\":" << cold.pressure_residual_l2
             << ",\"seconds\":" << maximum_nanoseconds*1e-9
             << ",\"timing_scope\":\"max_rank_advance\",\"cfl_definition\":\""
             << cfl_definition_name(model.time.convective_cfl_definition) << '"'

@@ -22,6 +22,12 @@ enum class ColdHistoryRevision : std::uint8_t {
   pressure_coupled
 };
 
+// Untagged histories predate explicit transport selection. A CN/BE
+// stochastic field must opt into recovery to read one of those histories.
+enum class EsfHistoryMode : std::uint8_t {
+  untagged = 0, standard = 1, strict = 2, strict_carrier = 3
+};
+
 // Semantic history contract, independent of Git/build/partition identity.
 // Bump the affected component when its stored state, rate, flux or time
 // interpretation changes. Model/BC/transport parameters remain bound by plan.
@@ -37,7 +43,8 @@ product_method_history_signature(TimeScheme scheme, bool transported_scalars,
                                      ConvectiveCflDefinition::outgoing_sum,
                                  std::uint32_t reference_outer_iterations = 0U,
                                  bool midpoint_enthalpy = false,
-                                 bool midpoint_passive = false) noexcept {
+                                 bool midpoint_passive = false,
+                                 EsfHistoryMode esf_mode = EsfHistoryMode::untagged) noexcept {
   std::uint64_t hash = UINT64_C(1469598103934665603);
   const std::string_view method = scheme == TimeScheme::cn_be
       ? "hundun-cold-history-v1;CN-midpoint-momentum-BE-mass-energy-species-v1;"
@@ -101,6 +108,14 @@ product_method_history_signature(TimeScheme scheme, bool transported_scalars,
       hash ^= static_cast<unsigned char>(byte);
       hash *= UINT64_C(1099511628211);
     }
+  if (esf && scheme == TimeScheme::cn_be && esf_mode != EsfHistoryMode::untagged) {
+    for (char byte : std::string_view(";esf-transport-carrier-v1;")) {
+      hash ^= static_cast<unsigned char>(byte);
+      hash *= UINT64_C(1099511628211);
+    }
+    hash ^= static_cast<std::uint8_t>(esf_mode);
+    hash *= UINT64_C(1099511628211);
+  }
   if (esf && scheme != TimeScheme::cn_be)
     for (char byte : std::string_view(";esf-frozen-molar-batch-window-v1")) {
       hash ^= static_cast<unsigned char>(byte);
