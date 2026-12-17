@@ -367,9 +367,45 @@ struct ColdGridReport {
   double constant_error{}, signed_inlet_mass{};
 };
 
+// The pressure gradient response is independent of the CN weighting of
+// density advection. Keep the two discretizations explicit: midpoint fixes
+// dp at the physical face, full_step fixes it at the exterior cell centre.
+enum class ColdProjection { midpoint, full_step };
+
+inline Status fill_cold_pressure_ghosts(
+    const PressureCorrectionBoundaryPlan& boundary, FieldView correction,
+    ColdProjection projection) noexcept {
+  auto status = boundary.fill_ghosts(correction);
+  if (!status || projection == ColdProjection::midpoint) return status;
+  const Int3 cells = boundary.certificate().local_cells;
+  const int size[]{cells.x, cells.y, cells.z};
+  for (unsigned a = 0; a < 3; ++a) {
+    for (int high = 0; high < 2; ++high) {
+      int c[3]{};
+      c[a] = high ? size[a] : 0;
+      PressureCorrectionFaceRule rule;
+      status = boundary.face_rule(static_cast<CartesianAxis>(a),
+                                  {c[0], c[1], c[2]}, rule);
+      if (!status) return status;
+      // A local edge can be an MPI interface or periodic wrap. The
+      // physical face rule is uniform over each Cartesian boundary.
+      if (!rule.is_nonperiodic_boundary() ||
+          rule.kind != PressureCorrectionFaceKind::homogeneous_dirichlet)
+        continue;
+      c[a] = high ? size[a] : -1;
+      const unsigned b = (a + 1) % 3, d = (a + 2) % 3;
+      for (c[d] = 0; c[d] < size[d]; ++c[d])
+        for (c[b] = 0; c[b] < size[b]; ++c[b])
+          correction.unchecked({c[0], c[1], c[2]}, 0) = 0.0;
+    }
+  }
+  return {};
+}
+
 inline Status eliminate_cold_boundaries(
     const PressureCorrectionBoundaryPlan& boundary, Int3 cells,
-    std::vector<ColdPressureRow>& rows) {
+    std::vector<ColdPressureRow>& rows,
+    ColdProjection projection = ColdProjection::midpoint) {
   std::size_t i{};
   for (int z = 0; z < cells.z; ++z)
     for (int y = 0; y < cells.y; ++y)
@@ -397,9 +433,12 @@ inline Status eliminate_cold_boundaries(
             if (rule.kind == PressureCorrectionFaceKind::homogeneous_neumann)
               rows[i].diagonal -= coefficient;
             else if (rule.kind ==
-                     PressureCorrectionFaceKind::homogeneous_dirichlet)
-              rows[i].diagonal += coefficient;
-            else
+                     PressureCorrectionFaceKind::homogeneous_dirichlet) {
+              // dp_ghost = -dp_owner doubles the face term. For a prescribed
+              // zero exterior increment only the exterior column vanishes.
+              if (projection == ColdProjection::midpoint)
+                rows[i].diagonal += coefficient;
+            } else
               return {StatusCode::invalid_plan, 17801};
             rows[i].neighbour[2 * a + side] = 0;
           }
@@ -1217,8 +1256,11 @@ inline bool assemble_midpoint_cold_grid(
     std::vector<ColdPressureRow>& rows, ColdGridReport& report,
     std::vector<std::array<ColdPressureFace, 6>>* saved_faces = nullptr,
     ConservativeMassSourceView mass_source = {}, RevisionToken time = 0,
-    bool fixed_pressure = false) {
+    bool fixed_pressure = false,
+    ColdProjection projection = ColdProjection::midpoint) {
   const auto cells = patch.cells;
+  const bool full_step = projection == ColdProjection::full_step;
+  const double projection_dt = full_step ? dt : 0.5 * dt;
   if (!valid_cell_view(rho, cells, 0, 1, 1) ||
       !valid_cell_view(old_rho, cells, 0, 1, 1) ||
       !valid_cell_view(velocity, cells, 0, 3, 1) ||
@@ -1292,7 +1334,7 @@ inline bool assemble_midpoint_cold_grid(
                    face_coordinate(kernels, axis, index(face, a))) /
                   distance;
               const double area = face_area(kernels, axis, face);
-              f.projection = .5 * dt * area / distance;
+              f.projection = projection_dt * area / distance;
               f.solid_neighbour = !fluid(side == 0 ? lo : hi);
               if (f.solid_neighbour) {
                 ++report.cut_faces;
@@ -1320,7 +1362,11 @@ inline bool assemble_midpoint_cold_grid(
                   // its density has zero pressure-correction response.
                   const Int3 exterior = global_face == 0 ? lo : hi;
                   const auto ul = midpoint_velocity(lo), uh = midpoint_velocity(hi);
-                  f.mass_flux = midpoint_rho(exterior) * area *
+                  const double density = full_step
+                      ? f.owner_lower_weight * midpoint_rho(lo) +
+                            (1 - f.owner_lower_weight) * midpoint_rho(hi)
+                      : midpoint_rho(exterior);
+                  f.mass_flux = density * area *
                       (f.owner_lower_weight * ul[a] +
                        (1 - f.owner_lower_weight) * uh[a]);
                   continue;
@@ -1369,12 +1415,14 @@ inline bool assemble_midpoint_cold_grid(
               // The midpoint mass flux responds with dt/2 to an endpoint
               // pressure change, matching f.projection in the correction.
               const double face_gradient = gradient(lo, hi);
-              const double lower_gradient = fluid(before)
-                  ? gradient(before, hi) : face_gradient;
-              const double upper_gradient = fluid(after)
-                  ? gradient(lo, after) : face_gradient;
-              f.mass_flux += 0.5 * dt * area *
-                  (0.5 * (lower_gradient + upper_gradient) - face_gradient);
+              if (!full_step) {
+                const double lower_gradient = fluid(before)
+                    ? gradient(before, hi) : face_gradient;
+                const double upper_gradient = fluid(after)
+                    ? gradient(lo, after) : face_gradient;
+                f.mass_flux += 0.5 * dt * area *
+                    (0.5 * (lower_gradient + upper_gradient) - face_gradient);
+              }
               // The upwind pressure gradient has the same material
               // authority as mixture transport. A missing fluid donor uses
               // full upwind diffusion; solid placeholder pressure contributes

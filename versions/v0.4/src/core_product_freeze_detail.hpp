@@ -26,7 +26,8 @@ enum class ColdHistoryRevision : std::uint8_t {
 // stochastic field must opt into recovery to read one of those histories.
 enum class EsfHistoryMode : std::uint8_t {
   untagged = 0, standard = 1, strict = 2, strict_carrier = 3, strict_pdf_start = 4,
-  strict_pdf_match = 5, strict_pdf_donor = 6
+  strict_pdf_match = 5, strict_pdf_donor = 6, strict_pdf_projection = 7,
+  strict_pasr = 8
 };
 
 // Semantic history contract, independent of Git/build/partition identity.
@@ -118,7 +119,7 @@ product_method_history_signature(TimeScheme scheme, bool transported_scalars,
     hash *= UINT64_C(1099511628211);
   }
   if (esf && scheme != TimeScheme::cn_be)
-    for (char byte : std::string_view(";esf-frozen-molar-batch-window-v1")) {
+    for (char byte : std::string_view(";esf-frozen-configured-batch-window-v2")) {
       hash ^= static_cast<unsigned char>(byte);
       hash *= UINT64_C(1099511628211);
     }

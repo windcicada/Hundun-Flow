@@ -811,8 +811,10 @@ Status adopt_native_flux(const CartesianGeometryPlan& geometry,
   return {};
 }
 
+// Compare like-for-like restart records. Output snapshots also contain
+// reconstructed rho and T, with no corresponding source history slots.
 double compare_fields(const RestartImage& expected,
-                      const CommittedOutputSnapshot& actual) noexcept {
+                      const RestartSnapshot& actual) noexcept {
   if (!same_patch(expected.patch, actual.patch) ||
       expected.fields.size() != actual.fields.size)
     return std::numeric_limits<double>::infinity();
@@ -822,7 +824,8 @@ double compare_fields(const RestartImage& expected,
        ++field_index) {
     const RestartImageField& left = expected.fields[field_index];
     const ConstFieldView right = actual.fields.data[field_index].values;
-    if (left.field != right.field || left.components != right.components)
+    if (left.role != actual.fields.data[field_index].role ||
+        left.field != right.field || left.components != right.components)
       return std::numeric_limits<double>::infinity();
     for (std::int32_t z = 0; z < cells.z; ++z)
       for (std::int32_t y = 0; y < cells.y; ++y)
@@ -832,11 +835,12 @@ double compare_fields(const RestartImage& expected,
                   (static_cast<std::size_t>(y) +
                    static_cast<std::size_t>(cells.y) * z);
           for (std::uint8_t component = 0U; component < left.components;
-               ++component)
-            error = std::max(
-                error,
-                std::abs(left.values[cell * left.components + component] -
-                         right.unchecked({x, y, z}, component)));
+               ++component) {
+            const double delta = left.values[cell * left.components + component] -
+                                 right.unchecked({x, y, z}, component);
+            if (!std::isfinite(delta)) return std::numeric_limits<double>::infinity();
+            error = std::max(error, std::abs(delta));
+          }
         }
   }
   return error;
@@ -1301,10 +1305,10 @@ int run(MPI_Comm communicator, const Options& options, int rank) {
   if (status) status = driver.committed_output_snapshot(first_output);
   if (status && !output_activity_matches(first_output, source))
     status = {StatusCode::invalid_case, kTopologyMismatch};
-  if (status && compare_fields(image, first_output) != 0.0)
-    status = {StatusCode::invalid_plan, kReadback};
   RestartSnapshot committed;
   if (status) status = driver.committed_restart_snapshot(committed);
+  if (status && compare_fields(image, committed) != 0.0)
+    status = {StatusCode::invalid_plan, kReadback};
   if (status)
     status = local_stage(communicator, [&] {
       return adopt_native_flux(geometry, committed, image, audit);
@@ -1405,7 +1409,7 @@ int run(MPI_Comm communicator, const Options& options, int rank) {
   }
 
   if (status) {
-    audit.field_readback_max = compare_fields(image, output);
+    audit.field_readback_max = compare_fields(image, readback_snapshot);
     audit.flux_readback_max = compare_flux(image, readback_snapshot);
     if (!std::isfinite(audit.field_readback_max) ||
         !std::isfinite(audit.flux_readback_max))

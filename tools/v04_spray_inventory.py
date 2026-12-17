@@ -86,7 +86,8 @@ def decode(data, shape, rank):
         if kind == "retained":
             counts[bin_kind+"_positive"] += 1
         parcels.append(dict(source_sha256=digest, source_rank=rank, source_ordinal=ordinal,
-                            kind=kind, coast_cell=cell, source_bin=bin_kind,
+                            # Keep the existing key for inventories already in use.
+                            kind=kind, reference_cell=cell, coast_cell=cell, source_bin=bin_kind,
                             position_m=xyz, velocity_m_per_s=uvw,
                             droplet_diameter_m=diameter*1e-6, multiplicity=number,
                             temperature_k=temperature, legacy_state=list(history)))

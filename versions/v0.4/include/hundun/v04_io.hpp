@@ -84,7 +84,11 @@ class IoServicePlan {
   PlanFingerprint fingerprint() const noexcept { return fingerprint_; }
 
  private:
-  static constexpr std::size_t kMaximumSnapshotFields = 64U;
+  // Output includes rho/T and derived diagnostics that do not occupy
+  // primary restart slots. Reserve the full scalar catalog independently
+  // of the 64-entry restart directory.
+  static constexpr std::size_t kMaximumSnapshotFields =
+      5U + 64U + 4U + 6U;  // U/pi/h/rho/T, transported, SGS, ESF
   static constexpr std::size_t kMaximumServices = 5U;
   std::array<SnapshotFieldSpec, kMaximumSnapshotFields> snapshot_fields_{};
   std::array<RuntimeServiceCapacity, kMaximumServices> services_{};

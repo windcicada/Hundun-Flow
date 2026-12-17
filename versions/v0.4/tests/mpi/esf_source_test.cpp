@@ -102,7 +102,9 @@ bool run(unsigned nf,bool frozen=false) {
           trial_views[f].unchecked(c,j)=(accepted_views[f].unchecked(c,j)+factor*targets[j])/(1+factor);
       }
     }
-    return esf.finish_implicit_transport(reaction,thermo,{trial_views.data(),nf},as_const(pi.view),pressure,0,dt,4,generation);
+    return esf.finish_implicit_transport(
+        fixture.kernels, as_const(cache.view), reaction, thermo,
+        {trial_views.data(), nf}, as_const(pi.view), pressure, 0, dt, 4, generation);
   };
   auto corrected=owned(830,cells,3,1,9),next=owned(831,cells,3,0,9);
   HaloEngine correction_halo;

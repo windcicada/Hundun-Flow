@@ -2,6 +2,8 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "hundun/v04_flow.hpp"
+#include "../../src/solver_cold.hpp"
+#include "../../src/solver_outer_acceleration.hpp"
 
 #include <mpi.h>
 
@@ -241,6 +243,36 @@ bool run_test() {
                            as_const(correction.view), CartesianAxis::x,
                            {patch.cells.x, 1, 1})),
                    "stale authority fails closed without partial ghost writes");
+  PressureCorrectionBoundaryPlan outlet;
+  if (!PressureCorrectionBoundaryPlan::compile(geometry, patch, boundary, outlet))
+    return false;
+  const auto cells = patch.cells;
+  for (const auto projection : {detail::ColdProjection::midpoint,
+                                detail::ColdProjection::full_step}) {
+    const bool full = projection == detail::ColdProjection::full_step;
+    const double response = full ? 6.0 : 3.0;
+    const auto high = static_cast<std::size_t>(cells.x - 1);
+    std::vector<detail::ColdPressureRow> rows(
+        static_cast<std::size_t>(cells.x) * cells.y * cells.z);
+    for (auto& row : rows) row.diagonal = 4.0;
+    rows[high].diagonal += response;
+    rows[high].neighbour[1] = response;
+    rows[0].diagonal += response;
+    rows[0].neighbour[0] = response;
+    passed &= expect(detail::eliminate_cold_boundaries(outlet, cells, rows, projection) &&
+                         rows[0].diagonal == 4.0 && rows[0].neighbour[0] == 0.0 &&
+                         rows[high].diagonal == 10.0 && rows[high].neighbour[1] == 0.0,
+                     "wall cancels the projection and outlet contributes it once");
+    passed &= expect(static_cast<bool>(detail::fill_cold_pressure_ghosts(
+                         outlet, correction.view, projection)),
+                     "cold projection fills the selected outlet continuation");
+    const auto ghost = correction.view.unchecked({cells.x, 1, 1}, 0);
+    passed &= expect(ghost == (full ? 0.0 : -x_max_owner) &&
+                         response * (x_max_owner - ghost) == 6.0 * x_max_owner &&
+                         correction.view.unchecked({-1, 1, 1}, 0) == x_min_owner &&
+                         correction.view.unchecked({1, 1, -1}, 0) == -4.0,
+                     "outlet flux follows the eliminated diagonal, wall and wrap stay intact");
+  }
   return passed;
 }
 
@@ -365,6 +397,10 @@ bool run_decomposition_test(int rank, int size) {
       const double owner_value = correction.view.unchecked(owner, 0U);
       correction.view.unchecked(ghost, 0U) = -100.0 - rank;
       const double ghost_value = correction.view.unchecked(ghost, 0U);
+      local &= expect(detail::fill_cold_pressure_ghosts(
+                          authority, correction.view, detail::ColdProjection::full_step) &&
+                          correction.view.unchecked(ghost, 0U) == ghost_value,
+                      "full-step projection keeps exchanged pressure increments");
       local &= expect(authority.fill_ghosts(correction.view) &&
                           close(correction.view.unchecked(ghost, 0U),
                                 ghost_value) &&
@@ -416,6 +452,42 @@ bool run_decomposition_test(int rank, int size) {
   return global_value != 0;
 }
 
+bool test_outer_history() {
+  using A = detail::OuterAcceleration;
+  A::History h{};
+  h.inverse_scale.fill(1.);
+  A::Gram gram{};
+  A::State g{};
+  // G(x)=1+x/2. The affine update should recover 2 and retain the
+  // independent mass-flux relation F=3-rho after one secant.
+  g[0] = 1.; g[5] = 2.;
+  A::observe(h, 0, g, gram);
+  h.input[0] = 1.; g[0] = 1.5; g[5] = 1.5;
+  A::observe(h, 1, g, gram);
+  const auto x = A::predict(h, 1, A::solve(gram, 1));
+  if (!expect(std::abs(x[0]-2.) < 1.e-9 && x[0]+x[5] == 3.,
+              "outer acceleration preserves the flux/density constraint")) return false;
+  for (unsigned j = 2; j < 2*A::depth; ++j) {
+    gram = {};
+    A::observe(h, j, g, gram);
+    const auto guess = A::predict(h, j, A::solve(gram, j));
+    if (!expect(std::isfinite(guess[0]) && std::abs(guess[0]+guess[5]-3.) < 1.e-13,
+                "dependent secants and ring rollover")) return false;
+  }
+  // For D=diag(1,1e-6), fitting both directions and scaling the
+  // ill-conditioned fit would discard almost all of the first correction.
+  gram = {};
+  gram[0] = 1.;
+  gram[A::depth - 1] = 1.;
+  gram[A::depth + 1] = 1.e-12;
+  gram[2*A::depth - 1] = 1.e-8;
+  const auto selected = A::solve(gram, 2);
+  if (!expect(selected[0] > .99 && selected[1] == 0., "bounded secant selection"))
+    return false;
+  gram[0] = std::numeric_limits<double>::quiet_NaN();
+  return expect(A::solve(gram, 2) == A::Weights{}, "nonfinite history fallback");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -424,7 +496,7 @@ int main(int argc, char** argv) {
   int size = 1;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &size);
-  bool passed = run_test();
+  bool passed = run_test() && test_outer_history();
   passed = run_decomposition_test(rank, size) && passed;
   MPI_Finalize();
   return passed ? 0 : 1;

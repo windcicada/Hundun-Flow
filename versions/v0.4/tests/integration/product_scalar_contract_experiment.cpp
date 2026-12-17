@@ -671,7 +671,7 @@ bool capacity_contract() {
     for (bool mixed : {false, true})
       for (auto coupling : {CouplingKind::piso, CouplingKind::simple})
       for (auto algorithm : {LinearAlgorithm::fgmres, LinearAlgorithm::bicgstab}) {
-        if (mixed && passives == 61U) continue; // 64-field I/O directory: U/pi/h + 61 scalars.
+        if (mixed && passives == 61U) continue; // Restart directory: U/pi/h + 61 scalars.
         auto m = model(mixed, 1e-6);
         m.solver.coupling = coupling;
         m.time.control = TimeControlKind::adaptive_flow;

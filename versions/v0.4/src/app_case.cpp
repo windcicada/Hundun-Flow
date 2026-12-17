@@ -855,19 +855,20 @@ bool parse_schemes_object(yyjson_val* value, SchemeSpec& out) noexcept {
 
 bool parse_time_object(yyjson_val* value, TimeControlSpec& out) noexcept {
   if (!yyjson_is_obj(value)) return false;
-  const std::set<std::string_view> required{
+  constexpr std::array<std::string_view, 15U> required{
       "control", "scheme", "initial_dt", "minimum_dt", "maximum_dt",
       "convective_cfl", "viscous_cfl", "thermal_cfl", "species_cfl", "acoustic_cfl",
       "maximum_growth", "retry_factor", "maximum_retries", "minimum_bdf_ratio", "maximum_bdf_ratio"};
-  std::set<std::string_view> seen;
-  std::size_t index, count; yyjson_val *key, *entry;
-  yyjson_obj_foreach(value,index,count,key,entry) {
-    const std::string_view name{yyjson_get_str(key),yyjson_get_len(key)};
-    if (!seen.insert(name).second ||
-        (!required.count(name) && name != "convective_cfl_margin" &&
-         name != "convective_cfl_definition")) return false;
+  // This noexcept parser must also work during allocation-failure recovery.
+  // Once every required key is present the size excludes any duplicates or
+  // unknown keys, including duplicates of the optional CFL settings.
+  for (const auto name : required) {
+    if (!yyjson_obj_getn(value, name.data(), name.size())) return false;
   }
-  for (auto name : required) if (!seen.count(name)) return false;
+  const auto expected = required.size() +
+      (yyjson_obj_get(value, "convective_cfl_margin") ? 1U : 0U) +
+      (yyjson_obj_get(value, "convective_cfl_definition") ? 1U : 0U);
+  if (yyjson_obj_size(value) != expected) return false;
   out.convective_cfl_margin = 0.0;
   if (auto* band = yyjson_obj_get(value,"convective_cfl_margin"))
     if (!finite_real(band,out.convective_cfl_margin)) return false;

@@ -7,7 +7,8 @@ import math
 from pathlib import Path
 import struct
 import sys
-import xml.etree.ElementTree as ET
+
+from visit_piece import read_piece
 
 
 def product(values):
@@ -52,37 +53,34 @@ def main(run, case):
         header = struct.unpack_from('<8sIIiiiQQQdddQQI', (generation / 'manifest.bin').read_bytes())
         assert header[0] == b'H4MANI01' and header[1] == 5 and header[2] == ranks
         final_step, pressure_reference = header[12], header[11]
-        for path in sorted((root / 'Visit').glob('*.vti')):
-            step = int(path.name.split('-')[1])
+        assert final_step == (2 if segment == 'fresh' else 4)
+        paths = {root / 'Visit' / 's{}r{}.vtk'.format(step, rank)
+                 for step in (final_step - 1, final_step) for rank in range(ranks)}
+        assert set((root / 'Visit').glob('*.vtk')) == paths
+        for path in sorted(paths):
+            step = int(path.stem[1:].split('r')[0])
             key = '{}:{}'.format(segment, step)
             occupied = coverage.setdefault(key, set())
-            data = path.read_bytes()
-            split = data.index(b'<AppendedData')
-            tree = ET.fromstring(data[:split] + b'</VTKFile>')
-            piece = tree.find('./ImageData/Piece')
-            extent = list(map(int, piece.attrib['Extent'].split()))
-            begin = extent[::2]
-            counts = [extent[a+1]-extent[a] for a in (0, 2, 4)]
-            n = product(counts)
-            base = data.index(b'_', data.index(b'>', split)) + 1
-            fields = {}
-            for node in piece.find('CellData'):
-                offset = base + int(node.attrib['offset'])
-                length, = struct.unpack_from('<Q', data, offset)
-                components = int(node.attrib['NumberOfComponents'])
-                assert node.attrib['type'] == 'Float64' and length == n*components*8
-                values = struct.unpack_from('<{}d'.format(n*components), data, offset+8)
-                assert all(math.isfinite(value) for value in values)
-                fields[node.attrib['Name']] = values
-            assert set(fields) == set(names) | {'U', 'pi', 'h', 'A'}
-            for cell in range(n):
-                local = (cell % counts[0], (cell // counts[0]) % counts[1], cell // (counts[0]*counts[1]))
-                global_cell = tuple(b+i for b, i in zip(begin, local))
+            reference, xyz, fields = read_piece(path)
+            if step == final_step:
+                assert reference == pressure_reference
+            assert set(fields) == set(names) | {
+                'Velocity', 'PressureGauge', 'Pressure', 'Enthalpy',
+                'Density', 'Temperature', 'A', 'vtkGhostType'}
+            assert all(len(sample) == (3 if name == 'Velocity' else 1)
+                       for name, samples in fields.items() for sample in samples)
+            for cell, center in enumerate(xyz):
+                if fields['vtkGhostType'][cell][0]:
+                    continue
+                indices = [(x-lo)/dx - .5 for x, lo, dx in zip(center, lower, spacing)]
+                global_cell = tuple(round(v) for v in indices)
+                assert all(0 <= i < n and abs(i-v) < 1e-10
+                           for i, n, v in zip(global_cell, shape, indices))
                 assert global_cell not in occupied
                 occupied.add(global_cell)
-                center = [lo+(i+.5)*dx for lo, i, dx in zip(lower, global_cell, spacing)]
+                assert fields['Pressure'][cell][0] == reference + fields['PressureGauge'][cell][0]
                 solid = all(lo < x < hi for x, (lo, hi) in zip(center, box))
-                values = [fields[name][cell] for name in names]
+                values = [fields[name][cell][0] for name in names]
                 assert all(v >= 0 for v in values)
                 if solid:
                     assert values == [0., 0., 0., 0.]
@@ -93,8 +91,8 @@ def main(run, case):
                 expected_k = (nu / delta)**2 / cs**(8/3)
                 errors['kinetic_energy'] = max(errors['kinetic_energy'], abs(k-expected_k)/max(1e-300, k, expected_k))
                 if step == final_step:
-                    temperature = 298.15+(fields['h'][cell]-1e5*fields['A'][cell])/1000
-                    rho = (pressure_reference+fields['pi'][cell])*28/(8314.46261815324*temperature)
+                    temperature = 298.15+(fields['Enthalpy'][cell][0]-1e5*fields['A'][cell][0])/1000
+                    rho = (pressure_reference+fields['PressureGauge'][cell][0])*28/(8314.46261815324*temperature)
                     mu = 1e-5*math.sqrt(temperature/300)
                     strain = nu/(cs*delta)**2
                     expected_specific = (nu+mu/rho)*strain**2

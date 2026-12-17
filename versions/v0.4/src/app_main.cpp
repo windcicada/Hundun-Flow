@@ -285,10 +285,23 @@ int main(int argc, char* argv[]) {
     if (status && rank == 0) {
       const bool reference_pdf=report.summary.reaction_mode==hundun::v04::ReactionMode::esf_tpdf &&
           report.summary.time_scheme==hundun::v04::TimeScheme::cn_be;
-      if(reference_pdf)std::cout << "SOLVE_CONTROL actual=bicgstab_dilu norm=max_residual_density/rnorm "
-          "momentum=50,1e-4 pressure=500,1e-4 passive=20,1e-3 pdf=10,1e-4 "
-          "pdf_sweeps=2 cap=publish_candidate chemistry_rtol=0 chemistry_atol_kmol_kg=1e-10 "
-          "chemistry=frozen_T_rho_molar batch=distributed window=reference_branch balance=observe configured_pressure_options=inactive_in_pdf_flow\n";
+      if (reference_pdf || report.summary.split_pasr) {
+        const bool strict = report.summary.conservative_pdf;
+        const bool fixed = report.summary.fixed_thermodynamic_pressure > 0;
+        const bool accurate = strict || fixed;
+        const char* const pressure_limit = report.summary.split_pasr
+            ? (strict ? "min(configured,1e-14)" : "configured")
+            : fixed ? "min(configured,1e-15)"
+            : strict ? "1e-14" : "min(configured,1e-4)";
+        std::cout << "SOLVE_CONTROL actual=bicgstab_dilu norm=max_residual_density/rnorm"
+                  << " balance=" << (strict ? "conservative_remap" : "split")
+                  << " pressure_limit=" << pressure_limit
+                  << " pdf_iterations=" << (accurate ? 100 : report.summary.split_pasr ? 50 : 10)
+                  << " pdf_sweeps=2 batch=distributed";
+        if (reference_pdf)
+          std::cout << " chemistry_rtol=0 chemistry_atol_kmol_kg=1e-10 chemistry=frozen_T_rho_molar";
+        std::cout << '\n';
+      }
       std::cout << "VALID case=" << report.case_model
                 << " product=" << report.product
                 << " time_scheme="
@@ -326,6 +339,7 @@ int main(int argc, char* argv[]) {
                 << " thermodynamic_pressure_pa=" << report.summary.fixed_thermodynamic_pressure
                 << " chemistry="
                 << (report.summary.reaction_mode == hundun::v04::ReactionMode::none ? "none"
+                    : report.summary.split_pasr ? "pasr_transport_then_interval"
                     : report.summary.interval_chemistry ? "transport_then_interval"
                     : report.summary.reaction_mode == hundun::v04::ReactionMode::esf_tpdf ? "esf_transport_then_interval"
                     : report.summary.reaction_mode == hundun::v04::ReactionMode::pasr_algebraic_v1

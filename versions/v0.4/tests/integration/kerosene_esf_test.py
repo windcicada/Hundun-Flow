@@ -37,6 +37,25 @@ with tempfile.TemporaryDirectory(prefix='ke-') as folder:
   assert denied.returncode!=0 and 'allocation failure' in denied.stdout,denied.stdout
   model['mesh']['limits']['max_memory_bytes_per_rank']=admitted_budget
  (case/'case.json').write_text(json.dumps(model))
+ # The generic gas fixture uses a one-second reference interval. With
+ # the conservative pressure projection this requests a true residual
+ # far below one ULP of its initial RHS. Check the uncommitted failure
+ # separately. Preserve dimensional M and h stopping criteria by
+ # rescaling each together with its time basis. The conservative ESF
+ # composition residual is already dimensionless and uses no time scale.
+ if fields==2:
+  denied=subprocess.run([launcher,'-n','1',program,'run',str(case),'--output',str(root/'floor'),
+      '--steps','1','--output-interval','0','--restart-interval','1',
+      '--initial-state','100000,1200,0,0,0,.001,.05,.005,.01,.2,.02'],
+      stdout=subprocess.PIPE,stderr=subprocess.STDOUT,universal_newlines=True,timeout=60)
+  assert denied.returncode!=0 and 'detail=17816' in denied.stdout,denied.stdout[-3000:]
+  assert 'committed_step=0' in denied.stdout and not (root/'floor/Restart/current').exists()
+ stop=model['solver']['cold_stopping']
+ interval=model['time']['initial_dt']
+ for name in ('momentum','enthalpy'):
+  stop[name]*=interval/stop['reference_time']
+ stop['reference_time']=interval
+ (case/'case.json').write_text(json.dumps(model))
  seed=root/'seed'
  run(1,case,seed,1,'--initial-state','100000,1200,0,0,0,.001,.05,.005,.01,.2,.02')
  manifest=next((seed/'Restart').glob('generation-*/manifest.bin'))

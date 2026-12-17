@@ -65,8 +65,13 @@ public:
         config.mechanism = {case_root / r.mechanism_file, r.mechanism_sha256,
                             r.phase};
         config.chemistry = {r.relative_tolerance, r.absolute_tolerance,
-                            int(r.maximum_internal_steps),r.mode==ReactionMode::esf_tpdf};
-        if(split_pasr_)config.chemistry.frozen_material_interval=true;
+                            int(r.maximum_internal_steps),
+                            r.mode == ReactionMode::esf_tpdf &&
+                                model.time.scheme == TimeScheme::cn_be};
+        // Only the reference CN schedule overrides the case tolerances.
+        // BE still advances the frozen material interval for ESF.
+        if (split_pasr_ || r.mode == ReactionMode::esf_tpdf)
+          config.chemistry.frozen_material_interval = true;
         if(config.chemistry.molar_reference_controls) {
           config.chemistry.frozen_material_interval=true;
           config.chemistry.relative_tolerance=0.;

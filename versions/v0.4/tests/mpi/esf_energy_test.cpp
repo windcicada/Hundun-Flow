@@ -130,6 +130,7 @@ bool run(unsigned fields,std::vector<double>& composition,std::vector<double>& t
       const auto i=std::size_t((z*n.y+y)*n.x+x)*spec.components;const int gx=x+start.patch.begin.x;
       if(spec.role==RestartFieldRole::velocity){field.values[i]=speed;field.values[i+1]=normal_speed(y+start.patch.begin.y+.5);}
       if(spec.role==RestartFieldRole::pressure_absolute)field.values[i]=pressure;
+      if(spec.role==RestartFieldRole::carrier_density)field.values[i]=rho;
       if(spec.role==RestartFieldRole::enthalpy)field.values[i]=formation*mean_a(gx)+cp*temperature;
       if(spec.role==RestartFieldRole::independent_species)field.values[i]=independent==0 ? mean_a(gx) : species_b(mean_a(gx),y+start.patch.begin.y);
       if(spec.role==RestartFieldRole::stochastic_field) {

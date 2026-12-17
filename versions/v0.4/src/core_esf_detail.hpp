@@ -12,6 +12,7 @@
 #include "solver_ibm_scalar_transport_detail.hpp"
 #include "solver_cold.hpp"
 #include "solver_esf_flux_detail.hpp"
+#include "solver_outer_acceleration.hpp"
 #include "solver_diffusion_faces_detail.hpp"
 #include "solver_mass_source_detail.hpp"
 #include "solver_mixture_bound_detail.hpp"
@@ -44,7 +45,7 @@ public:
     if(deterministic_)spec_.fields=1;
     restart_carrier_=deterministic_ || (model.solver.coupling==CouplingKind::outer_corrected &&
         std::getenv("HF_P1_TEST") && std::getenv("HF_P2_CARRIER"));
-    frozen_chemistry_carrier_=(!std::getenv("HF_P1_TEST") || deterministic_) && model.time.scheme==TimeScheme::cn_be &&
+    frozen_chemistry_carrier_=!std::getenv("HF_P1_TEST") && model.time.scheme==TimeScheme::cn_be &&
         model.solver.coupling==CouplingKind::outer_corrected;
     chemistry_screen_=model.reaction.representation==ReactionSpec::Representation::direct_cantera;
     const auto& gas_names=gas.gas_identity().species_names;
@@ -127,7 +128,9 @@ public:
     const std::size_t words=line_masks ? 2*std::size_t(cells.y)*cells.z : 0U;
     const char* stencil_flag=std::getenv("HF_P6_FLUX");
     const bool frozen_rows=line_masks && stencil_flag && stencil_flag[0]=='1' && !stencil_flag[1];
+    const bool accelerated=implicit && std::getenv("HF_P8_PROJECTION");
     const std::size_t per_cell =
+        (accelerated ? sizeof(OuterAcceleration::History) : 0U) +
         (frozen_rows ? sizeof(FluxStencilRow) : 0U) +
         (thermal_reuse_ ? (spec_.fields+1)*sizeof(ThermalEntry) : 0U) +
         (indexed ? sizeof(std::uint8_t) : 0U) +
@@ -235,6 +238,7 @@ public:
       if(indexed)stencil_storage_.resize(count_);
       if(words)line_storage_.resize(words);
       if(frozen_rows)flux_stencil_.resize(count_);
+      if(accelerated)outer_history_.resize(count_);
       if (compact) {
         // Replace the PDF matrix copy in the same space. Only the pressure
         // factors are additional. Both are retained across outer sweeps.
@@ -412,6 +416,7 @@ public:
         stencil_storage_.capacity()*sizeof(std::uint8_t) +
         line_storage_.capacity()*sizeof(std::uint64_t) +
         flux_stencil_.capacity()*sizeof(FluxStencilRow) +
+        outer_history_.capacity()*sizeof(OuterAcceleration::History) +
         (pdf_sweeps_.capacity()+pressure_sweeps_.capacity())*sizeof(ColdPressureDilu::Sweep) +
         (diffusion_cache_ ? sizeof(ScalarDiffusionFaces)+diffusion_cache_->owned_payload_bytes() : 0) +
         (transport_pc_ ? sizeof(ColdPressureDilu)+transport_pc_->owned_payload_bytes() : 0) +
@@ -444,6 +449,9 @@ public:
   std::vector<ColdPressureRow>& transport_rows() noexcept { return transport_rows_; }
   Span<std::uint8_t> stencil_storage() noexcept {
     return {stencil_storage_.data(),stencil_storage_.size()};
+  }
+  Span<OuterAcceleration::History> outer_history() noexcept {
+    return {outer_history_.data(),outer_history_.size()};
   }
   Span<FluxStencilRow> flux_stencil() noexcept {
     return {flux_stencil_.data(),flux_stencil_.size()};
@@ -1386,8 +1394,11 @@ public:
           const bool tcr=dynamic_tcr();
           const double lower=tcr ? 800. : 600.;
           const double fuel_limit=(tcr || !chemistry_screen_) ? 0. : 1e-16*gas.gas_identity().molecular_weights_kg_per_kmol[chemistry_fuel_];
-          const bool hot=deterministic_ || !chemistry_screen_ || (sample.temperature_k>=lower &&
-              sample.temperature_k<2800. && row[chemistry_fuel_]>fuel_limit);
+          // A zero PaSR fraction gives the unreacted state exactly. Its
+          // post-transport PH sample is already available for the ledger.
+          const bool hot = deterministic_ ? pasr_fraction_[index] > 0.0
+              : !chemistry_screen_ || (sample.temperature_k >= lower &&
+                  sample.temperature_k < 2800. && row[chemistry_fuel_] > fuel_limit);
           batch.add(pressure,row[ns_],row,hot,&sample);
         };
         std::array<double,UINT8_MAX> row{},raw{};
@@ -2111,6 +2122,7 @@ private:
   std::vector<std::uint8_t> stencil_storage_;
   std::vector<std::uint64_t> line_storage_;
   std::vector<FluxStencilRow> flux_stencil_;
+  std::vector<OuterAcceleration::History> outer_history_;
   std::unique_ptr<ScalarDiffusionFaces> diffusion_cache_;
   std::vector<double> rates_, gradients_, scratch_, mass_divergence_, tuple_,
       means_, noise_bounds_, noise_, reactor_density_, transport_carrier_density_;

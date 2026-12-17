@@ -1895,6 +1895,7 @@ constexpr std::array<const char*, 16> development_keys{{
 
 constexpr PlanFingerprint kPdfMatch = UINT64_C(1) << (development_keys.size() + 1);
 constexpr PlanFingerprint kPdfDonor = UINT64_C(1) << (development_keys.size() + 2);
+constexpr PlanFingerprint kPdfProjection = UINT64_C(1) << (development_keys.size() + 3);
 
 PlanFingerprint development_options() noexcept {
   // Reserve zero for invalid input, including when every rank is invalid.
@@ -1914,6 +1915,11 @@ PlanFingerprint development_options() noexcept {
   if (const char* donor = std::getenv("HF_P8_DONOR")) {
     if (donor[0] != '1' || donor[1] != '\0' || !(options & kPdfMatch)) return 0;
     options |= kPdfDonor;
+  }
+  if (const char* projection = std::getenv("HF_P8_PROJECTION")) {
+    if (projection[0] != '1' || projection[1] != '\0' || !(options & kPdfDonor))
+      return 0;
+    options |= kPdfProjection;
   }
   return options;
 }
@@ -3894,6 +3900,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     });
   if (status)
     candidate->unity_lewis_enthalpy = candidate->esf.enabled() || cold_perry;
+  if (status && cold_model && candidate->esf.deterministic() && std::getenv("HF_P1_TEST"))
+    candidate->esf_history_mode = detail::EsfHistoryMode::strict_pasr;
   if (status && cold_model && candidate->esf.enabled() && !candidate->esf.deterministic()) {
     candidate->esf_history_mode = !std::getenv("HF_P1_TEST")
         ? detail::EsfHistoryMode::standard
@@ -3909,9 +3917,18 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     if (options & kPdfMatch) {
       if (!candidate->esf.common_transport() || !candidate->esf.implicit_transport())
         return {StatusCode::invalid_plan, kProductInput};
-      candidate->esf_history_mode = (options & kPdfDonor)
-          ? detail::EsfHistoryMode::strict_pdf_donor
-          : detail::EsfHistoryMode::strict_pdf_match;
+      if (options & kPdfProjection) {
+        for (const auto& face : model.boundaries)
+          if (face.flow_kind == BoundaryKind::nscbc_outlet ||
+              face.flow_kind == BoundaryKind::static_state_inlet ||
+              face.flow_kind == BoundaryKind::total_state_inlet)
+            return {StatusCode::invalid_plan, kProductInput};
+        candidate->esf_history_mode = detail::EsfHistoryMode::strict_pdf_projection;
+      } else {
+        candidate->esf_history_mode = (options & kPdfDonor)
+            ? detail::EsfHistoryMode::strict_pdf_donor
+            : detail::EsfHistoryMode::strict_pdf_match;
+      }
     } else {
       candidate->esf_history_mode = detail::EsfHistoryMode::strict_pdf_start;
     }
@@ -3924,6 +3941,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       std::fprintf(stderr, "HF_P8_MATCH=1 start_temperature=specific_volume limiter=transported_enthalpy\n");
     if (options & kPdfDonor)
       std::fprintf(stderr, "HF_P8_DONOR=1 first_bound=outflow repeated_bound=all\n");
+    if (options & kPdfProjection)
+      std::fprintf(stderr, "HF_P8_PROJECTION=1 projection=full_step pressure_smoothing=0 outlet_dp=zero_ghost outer_acceleration=anderson\n");
     std::fprintf(stderr, "development_options_v1 esf_history=%u",
                  static_cast<unsigned>(candidate->esf_history_mode));
     for (std::size_t i = 0; i < development_keys.size(); ++i)
@@ -5306,6 +5325,9 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     status = detail::ScalarMassRemap::reduction_requirement(
         {candidate->fields.scalar_roles.data(), candidate->fields.scalar_roles.size()},
         scalar_reduction_capacity);
+  if (status && (candidate->development_mask & kPdfProjection))
+    scalar_reduction_capacity = std::max(scalar_reduction_capacity,
+        detail::OuterAcceleration::Gram{}.size());
   status = product_collective_status(communicator, status);
   if (status)
     status = ReductionEngine::compile(
@@ -5924,6 +5946,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
         value = detail::product_mix(value, UINT64_C(0x7064666d61746369));
       if (candidate->development_mask & kPdfDonor)
         value = detail::product_mix(value, UINT64_C(0x706466646f6e6f72));
+      if (candidate->development_mask & kPdfProjection)
+        value = detail::product_mix(value, UINT64_C(0x70646670726f6a31));
     }
     value = detail::product_mix(value, candidate_lineage);
     value = detail::product_mix(value, immersed ? 1U : 0U);
@@ -6018,8 +6042,12 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   candidate->summary.breakup_model = !model.spray ? "none" :
       model.spray->breakup == SprayBreakupModel::stochastic_sgs ? "stochastic_sgs" :
       model.spray->breakup == SprayBreakupModel::tab ? "tab" : "none";
-    candidate->summary.interval_chemistry = candidate->reaction.interval_enabled();
-    candidate->summary.reaction_model = candidate->reaction.reaction_model();
+  candidate->summary.interval_chemistry = candidate->reaction.interval_enabled();
+  candidate->summary.split_pasr = candidate->esf.deterministic();
+  candidate->summary.conservative_pdf = cold_model && candidate->esf.implicit_transport() &&
+      candidate->esf_history_mode != detail::EsfHistoryMode::standard &&
+      candidate->esf_history_mode != detail::EsfHistoryMode::untagged;
+  candidate->summary.reaction_model = candidate->reaction.reaction_model();
   candidate->summary.reaction_workspace_bytes = candidate->reaction.interval_workspace_bytes();
   candidate->summary.interval_source_relative_tolerance = candidate->reaction.interval_response_tolerance();
   candidate->summary.interval_source_absolute_tolerance = candidate->reaction.interval_response_absolute_tolerance();
@@ -9169,8 +9197,7 @@ Status ProductDriver::Impl::execute_attempt(
   CompiledCasePlan::Impl& product = *plan.implementation_;
   const bool cold_method = product.summary.coupling == CouplingKind::outer_corrected;
   const bool dual_esf = cold_method && product.esf.implicit_transport();
-  const bool strict_esf = dual_esf && !product.esf.deterministic() &&
-      std::getenv("HF_P1_TEST") != nullptr;
+  const bool strict_esf = product.summary.conservative_pdf;
   const bool fixed_eos = product.thermodynamics.fixed_pressure_pa()>0;
   product.esf_energy_ledger.discard_attempt();
   effective_bdf = step.bdf;
@@ -10536,10 +10563,25 @@ Status ProductDriver::Impl::execute_attempt(
                 step.generation,product.geometry.fingerprint(),workspace.fingerprint(),
                 detail::product_mix(detail::product_mix(UINT64_C(0x53544154494d5031),step.generation),1+sweep)};
             pc.reset_identity(identity);
-            const double tolerance=strict_esf ? 1e-11 : product.esf.deterministic()
-                ? (product.cold_stopping ? (heat ? product.cold_stopping->enthalpy : product.cold_stopping->species) : 1e-6)
-                : 1e-4;
-            const unsigned maximum_iterations=strict_esf ? 100 : product.esf.deterministic() ? 50 : 10;
+            // Outside the dual-state CN schedule no subsequent outer
+            // iteration can recover a missed PDF increment. A loose
+            // inventory-scaled cutoff here can suppress *all* mixing and
+            // wall heat transfer before the chemistry call.
+            const bool accurate_transport = strict_esf || !dual_esf || fixed_eos;
+            // For deterministic conservative PaSR the second sweep uses
+            // a common thermal limiter. An inexact first h solve on a
+            // flat temperature stencil can toggle the upwind condition
+            // for every species across partitions. Resolve that stencil
+            // inside its existing 128-epsilon flatness band.
+            const double tolerance = strict_esf && product.esf.deterministic() ? 1e-14 :
+                accurate_transport
+                ? (dual_esf && !fixed_eos && product.cold_stopping ? 1e-11 : 1e-13)
+                : product.esf.deterministic()
+                    ? (product.cold_stopping ? (heat ? product.cold_stopping->enthalpy
+                                                      : product.cold_stopping->species) : 1e-6)
+                    : 1e-4;
+            const unsigned maximum_iterations = accurate_transport ? 100 :
+                product.esf.deterministic() ? 50 : 10;
             detail::ScalarCorrectionRuntime runtime{rows,pc,product.krylov_halo,workspace,product.reductions,
                 identity,{tolerance*reference_scale[c],0.,maximum_iterations,maximum_iterations+1,0,true,true,true},&pdf_work,product.esf.stencil_storage()};
             detail::FrozenScalarProblem problem{product.equations.kernels(),product.boundary,
@@ -10551,7 +10593,8 @@ Status ProductDriver::Impl::execute_attempt(
             pdf_caps+=solved.termination==LinearTermination::maximum_iterations;
             pdf_maximum=std::max(pdf_maximum,solved.final_true_residual/reference_scale[c]);
             s=solved.status;if(!s)return s;
-            if(product.esf.deterministic() && solved.final_true_residual>tolerance*reference_scale[c])
+            if ((product.esf.deterministic() || accurate_transport) &&
+                !(solved.final_true_residual <= tolerance * reference_scale[c]))
               return Status{StatusCode::numerical_failure,10232};
           }
           if(repeat_transport)break;
@@ -10625,6 +10668,8 @@ Status ProductDriver::Impl::execute_attempt(
     double pdf_local[2]{MPI_Wtime()-pdf_solve_begin,pdf_maximum},pdf_global[2]{};
     s=product.reductions.checked_max({pdf_local,2},{pdf_global,2});if(!s)return s;
     int pdf_rank{};MPI_Comm_rank(communicator,&pdf_rank);
+    if (pdf_rank == 0 && product.esf.deterministic())
+      std::fprintf(stdout, "reaction_schedule source=pasr_transport_then_interval fields=1\n");
     if(pdf_rank==0)std::fprintf(stdout,"transport_basis face_reuses=%llu\n",pdf_face_reuses);
     if(pdf_rank==0)std::fprintf(stdout,"esf_transport_control calls=%u iterations=%u capped=%u maximum_residual=%.17g seconds=%.17g solver=bicgstab_dilu sweeps=2\n",
         pdf_calls,pdf_iterations,pdf_caps,pdf_global[1],pdf_global[0]);
@@ -13461,6 +13506,16 @@ Status ProductDriver::Impl::execute_attempt(
       const double cold_energy_audit_tolerance = reference_stopping
           ? product.cold_stopping->enthalpy : 1e-10;
       double cold_energy_tolerance = cold_energy_audit_tolerance;
+      // The full-step predictor may cross the local energy tolerance while
+      // pressure work is still evolving. Avoid skipping h and paying for an
+      // extra endpoint remap at that point. This only delays the candidate
+      // audit. Both the equation and the global balance must still pass.
+      constexpr double energy_balance_limit = 1e-6;
+      const auto predictor_tolerance = [&]() {
+        return product.development_mask & kPdfProjection
+            ? std::min(cold_energy_tolerance, energy_balance_limit)
+            : cold_energy_tolerance;
+      };
       const auto energy_audit_target = [&] {
         // Retain useful oversolving for partition agreement, while allowing
         // an actual global-balance recheck at FP64-scale local residuals.
@@ -14064,13 +14119,13 @@ Status ProductDriver::Impl::execute_attempt(
         // the discrete EOS plateau can move h to a worse adjacent FP64 value.
         // Momentum/pressure and the final independent audit still follow.
         const bool retain_converged_energy = conservative_energy_requested &&
-            (reference_stopping ? cold_reference_E : cold_E) < cold_energy_tolerance;
+            (reference_stopping ? cold_reference_E : cold_E) < predictor_tolerance();
         if (retain_converged_energy) ++report.cold.enthalpy_retained_calls;
         if (retain_converged_energy && rank==0)
           std::fprintf(stdout,
               "cold_enthalpy_retained outer=%u residual=%.17g tolerance=%.17g energy_row=full_conservative final_audit=required step_committed=0\n",
               cold_outer,reference_stopping ? cold_reference_E : cold_E,
-              cold_energy_tolerance);
+              predictor_tolerance());
         std::vector<double> thermal_pressure_base;
         thermal_pressure_base.reserve(std::size_t(cells.x) * cells.y *
                                       cells.z);
@@ -14372,6 +14427,19 @@ Status ProductDriver::Impl::execute_attempt(
         report.cold.outer_iterations = cold_outer + 1U;
         const double outer_begin = MPI_Wtime();
         phase_timer.phase(1);
+        if ((product.development_mask & kPdfProjection) && cold_outer) {
+          double gain{};
+          status = detail::extrapolate_outer(cold_outer, product.esf.outer_history(),
+              trial_density, trial_enthalpy, trial_velocity, provisional_flux,
+              as_const(esf_mean_anchor), as_const(heat_capacity), as_const(trial_temperature),
+              product.reductions, gain);
+          if (!status) return status;
+          int rank{};
+          MPI_Comm_rank(communicator, &rank);
+          if (rank == 0)
+            std::fprintf(stdout, "cold_outer_predictor outer=%u weight_l1=%.9g step_committed=0\n",
+                         cold_outer, gain);
+        }
         status=solve_cold_scalars(cold_outer);
         if(status && dual_esf && !strict_esf)status=solve_cold_passives(as_const(provisional_flux));
         if (!status) return status;
@@ -14518,11 +14586,22 @@ Status ProductDriver::Impl::execute_attempt(
             }
             // The selected Krylov solver owns its true-residual evaluations.
             // The independent terminal audit checks the final coupled state.
-            const double momentum_tolerance=strict_esf ? (reference_stopping ? 1e-7 : 1e-13) : product.esf.deterministic()
+            // Keep partition errors from the pressure and momentum solves
+            // below the next step's chemistry and mixing perturbations.
+            const double momentum_tolerance = fixed_eos ? 1.e-14 :
+                strict_esf && product.esf.deterministic() ? 1.e-13 :
+                strict_esf ? (reference_stopping ? std::min(1e-7, product.cold_stopping->momentum) : 1e-13) :
+                product.esf.deterministic()
                 ? (product.cold_stopping ? product.cold_stopping->momentum : 1e-6) : 1e-4;
-            const auto momentum_control=dual_esf
+            auto momentum_control=dual_esf
                 ? LinearSolveControl{momentum_tolerance*reference_momentum_scale,0.,product.esf.deterministic() ? 100U : 50U,product.esf.deterministic() ? 101U : 51U,0,true,true,true}
                 : equation_solve;
+            // A quiescent fixed-p0 seed has no accepted rho*u scale until
+            // the first corrector. The assembled source is already nonzero.
+            // Anchor just that solve to its own RHS, then use the measured
+            // corrector momentum as for all other quiescent starts.
+            if (dual_esf && fixed_eos && quiescent_reference_pending)
+              momentum_control.relative_tolerance = momentum_tolerance;
             const LinearSolveInvocation momentum_call{as_const(pressure_rhs),pressure_correction,
                 identity,momentum_control};
             auto solved=dual_esf
@@ -14532,7 +14611,7 @@ Status ProductDriver::Impl::execute_attempt(
             report.cold.momentum_iterations += solved.iterations;
             report.cold.final_momentum[component] = solved;
             probe_status = solved.status;
-            if(probe_status && product.esf.deterministic() &&
+            if(probe_status && (product.esf.deterministic() || fixed_eos) &&
                 solved.final_true_residual>solved.true_residual_limit)
               probe_status={StatusCode::numerical_failure,17816};
             const double elapsed = MPI_Wtime() - solve_begin;
@@ -14606,6 +14685,9 @@ Status ProductDriver::Impl::execute_attempt(
           if (product.ibm_equations)
             probe_status = product.ibm_equations->validate_interface_flux(
                 as_const(provisional_flux));
+          const bool full_step = (product.development_mask & kPdfProjection) != 0;
+          const auto projection = full_step ? detail::ColdProjection::full_step
+                                            : detail::ColdProjection::midpoint;
           if (probe_status &&
               !detail::assemble_midpoint_cold_grid(
                   product.equations.kernels(), product.patch,
@@ -14616,7 +14698,7 @@ Status ProductDriver::Impl::execute_attempt(
                   velocity_history.accepted, as_const(trial_pressure),
                   attempt_pressure_reference, step.dt,
                   as_const(provisional_flux), rows, observed, &faces,
-                  coupled_mass_source,step.generation,fixed_eos))
+                  coupled_mass_source, step.generation, fixed_eos, projection))
             probe_status = {StatusCode::invalid_plan, 17778};
           PressureCorrectionBoundaryPlan cold_boundary;
           if (probe_status)
@@ -14625,7 +14707,7 @@ Status ProductDriver::Impl::execute_attempt(
                 cold_boundary);
           if (probe_status)
             probe_status =
-                detail::eliminate_cold_boundaries(cold_boundary, cells, rows);
+                detail::eliminate_cold_boundaries(cold_boundary, cells, rows, projection);
           const double assembly = MPI_Wtime() - begin;
           const auto matrix_revision = detail::product_mix(
               detail::product_mix(UINT64_C(1469598103934665603),
@@ -14658,12 +14740,25 @@ Status ProductDriver::Impl::execute_attempt(
               // 1e-4 can silently skip a real thermal expansion correction.
               pressure_control.absolute_tolerance=std::max(pressure_control.absolute_tolerance,
                   pressure_control.relative_tolerance*scale);
+              if (strict_esf)
+                pressure_control.absolute_tolerance =
+                    std::min(pressure_control.absolute_tolerance, 1.e-14 * scale);
               pressure_control.relative_tolerance=0.;
               pressure_control.restart=0;
               pressure_control.maximum_norm=true;
               pressure_control.accept_iteration_limit=true;
               pressure_control.bounded_recurrence=true;
-            } else pressure_control={(strict_esf ? 1e-14 : 1e-4)*scale,0.,500,501,0,true,true,true};
+            } else {
+              // A short reference time can make 1e-4*rho/t_ref larger
+              // than the entire expansion or evaporation source. Honour
+              // the tighter configured pressure tolerance in split PDF
+              // runs. Keep the conservative remap's original stricter gate.
+              const double specified = std::max(pressure_control.absolute_tolerance,
+                                                pressure_control.relative_tolerance * scale);
+              const double limit = fixed_eos ? std::min(1e-15 * scale, specified) :
+                  strict_esf ? 1e-14 * scale : std::min(1e-4 * scale, specified);
+              pressure_control = {limit, 0., 500, 501, 0, true, true, true};
+            }
           }
           double original_l2_limit = 1.;
           detail::ColdPressureOperator op(use_iccg ? scaled_rows : rows, cells,
@@ -14763,7 +14858,7 @@ Status ProductDriver::Impl::execute_attempt(
                     if (fluid) {
                       diagonal += coefficient;
                       if (exterior && product.boundary_specs[f].flow_kind == BoundaryKind::pressure_outlet)
-                        diagonal += 2.0*face.projection;
+                        diagonal += (full_step ? 1.0 : 2.0) * face.projection;
                     }
                     if(f/2 == 0) x_coefficient.unchecked(at) = coefficient;
                     else if(f/2 == 1) y_coefficient.unchecked(at) = coefficient;
@@ -14883,9 +14978,9 @@ Status ProductDriver::Impl::execute_attempt(
               solved.final_convergence_metric,solved.convergence_limit,solved.true_residual_limit);
 
           probe_status = solved.status;
-          if(probe_status && product.esf.deterministic() &&
-              solved.final_true_residual>solved.true_residual_limit)
-            probe_status={StatusCode::numerical_failure,17816};
+          if (probe_status && dual_esf &&
+              !(solved.final_true_residual <= solved.true_residual_limit))
+            probe_status = {StatusCode::numerical_failure, 17816};
           FieldView dp = pressure_correction;
           dp.field = product.fields.krylov_vectors;
           HaloTicket ticket;
@@ -14894,7 +14989,7 @@ Status ProductDriver::Impl::execute_attempt(
           if (probe_status)
             probe_status = product.krylov_halo.finish(ticket, {&dp, 1U});
           if (probe_status)
-            probe_status = cold_boundary.fill_ghosts(dp);
+            probe_status = detail::fill_cold_pressure_ghosts(cold_boundary, dp, projection);
           probe_status = product.reductions.consensus(probe_status);
           const double audit_begin = MPI_Wtime();
           detail::PressureResidualSquares pressure_rows;
@@ -15106,9 +15201,8 @@ Status ProductDriver::Impl::execute_attempt(
                                             trial_pressure.unchecked(c, 0);
                   const double correction = pressure_correction.unchecked(c, 0);
                   for (unsigned a = 0; a < 3; ++a) {
-                    const double du =
-                        -2 * step.dt /
-                        (rho + rho_history.accepted.unchecked(c, 0)) *
+                    const double du = (full_step ? -step.dt / rho
+                        : -2 * step.dt / (rho + rho_history.accepted.unchecked(c, 0))) *
                         gradient.unchecked(c, a);
                     const double value = trial_velocity.unchecked(c, a) + du;
                     local_update[0] = std::max(
@@ -15312,7 +15406,7 @@ Status ProductDriver::Impl::execute_attempt(
         // not R_E alone. Its pre-correction energy residual can stagnate until
         // the terminal audit requests full conservative h/Y rows. Every mixture
         // must reach that audit; using this guess as its gate creates a cycle.
-        if (dual_esf ? (strict_esf ? (cold_outer+1==outer_limit || (!product.reference_outer_iterations && cold_outer>=2 && energy_screen<cold_energy_tolerance)) : cold_outer + 1U == outer_limit) :
+        if (dual_esf ? (strict_esf ? (cold_outer+1==outer_limit || (!product.reference_outer_iterations && cold_outer>=2 && energy_screen<predictor_tolerance())) : cold_outer + 1U == outer_limit) :
             ((product.reference_outer_iterations != 0U && cold_outer + 1U == outer_limit) ||
              product.reaction.interval_enabled() || !mixture_energy_residual.empty() ||
              predicted_energy < energy_audit_target())) {
@@ -16032,11 +16126,11 @@ Status ProductDriver::Impl::execute_attempt(
             if (outer_rank==0) std::fprintf(stdout,
                 "reacting_energy_balance outer=%u relative=%.17g limit=1e-6 step_committed=0\n",
                 cold_outer,relative);
-            if (relative>=1e-6) {
+            if (relative>=energy_balance_limit) {
               const double residual=reference_stopping
                   ? report.cold.reference_residual[1] : final_global[1];
               cold_energy_tolerance=std::min(.5*cold_energy_tolerance,
-                                             .25*residual*(1e-6/relative));
+                                             .25*residual*(energy_balance_limit/relative));
               conservative_energy_requested=true;
               continue;
             }
@@ -16411,7 +16505,7 @@ Status ProductDriver::Impl::execute_attempt(
                   "split_species_balance species=%s advective=%.17g density_update=%.17g transport_residual=%.17g unexplained=%.17g step_committed=0\n",
                   species.name.c_str(),species.advective_conversion,species.density_update,
                   species.transport_equation_residual,species.unexplained_defect);
-              if(product.esf.deterministic() ? !Ledger::split_admissible(species) :
+              if(product.esf.deterministic() && !strict_esf ? !Ledger::split_admissible(species) :
                   ((!dual_esf || strict_esf) && !Ledger::admissible(species)))
                 status={StatusCode::numerical_failure,17861};
             }
@@ -16421,7 +16515,7 @@ Status ProductDriver::Impl::execute_attempt(
                   element.name.c_str(),element.defect,element.relative_defect,
                   element.storage_roundoff_bound,int(element.roundoff_applied),
                   static_cast<unsigned long long>(conservation.composition_revision));
-              if(product.esf.deterministic() ? !Ledger::split_admissible(element) :
+              if(product.esf.deterministic() && !strict_esf ? !Ledger::split_admissible(element) :
                   ((!dual_esf || strict_esf) && !Ledger::admissible(element)))
                 status={StatusCode::numerical_failure,17861};
             }

@@ -17,14 +17,18 @@ public:
   const portable::GasIdentity& gas_identity() const noexcept override {return provider_.gas_identity();}
   void reset(std::size_t species, portable::Revision revision,double time,double dt) {
     ns_=species;revision_=revision;time_=time;dt_=dt;cursor_=0;
+    ready_ = false;
     input_.clear();hot_.clear();output_.clear();samples_.clear();
   }
   void add(double p,double h,const double* y,bool hot,const portable::GasSample* sample=nullptr) {
+    ready_ = false;
     if((hot_.size()+1)*(ns_+2)*sizeof(double)>budget_/4)throw std::bad_alloc();
     input_.push_back(p);input_.push_back(h);
     input_.insert(input_.end(),y,y+ns_);hot_.push_back(hot);samples_.push_back(sample ? *sample : portable::GasSample{});
   }
   Status execute(MPI_Comm comm) noexcept {
+    ready_ = false;
+    cursor_ = 0;
     int rank{},size{};MPI_Comm_rank(comm,&rank);MPI_Comm_size(comm,&size);
     const auto begin=MPI_Wtime();
     int bad=0;std::size_t selected=0;unsigned long long steps=0;
@@ -69,11 +73,18 @@ public:
     if(MPI_Alltoallv(send.data(),counts.data(),displacements.data(),MPI_DOUBLE,recv.data(),received.data(),offsets.data(),MPI_DOUBLE,comm)!=MPI_SUCCESS)return failure();
     for(int r=0;r<size;++r){counts[r]/=iw;received[r]/=iw;displacements[r]/=iw;offsets[r]/=iw;}
     const auto integration_begin=MPI_Wtime();
-    for(int i=0;i<number;++i)if(!evaluate(recv.data()+i*iw,dt_,result.data()+i*ow,steps))bad=1;
+    // A failed local provider may no longer be usable. Stop calling it
+    // immediately, but still participate in the collective rejection below.
+    for (int i = 0; i < number; ++i) {
+      if (!evaluate(recv.data()+i*iw, dt_, result.data()+i*ow, steps)) {
+        bad = 1;
+        break;
+      }
+    }
     const double integration=MPI_Wtime()-integration_begin;
     // Non-reacting cells retain their exact composition and enthalpy. A zero
     // interval still obtains a thermodynamically closed sample for the ledger.
-    for(std::size_t i=0;i<hot_.size();++i)if(!hot_[i]) {
+    for(std::size_t i=0;!bad && i<hot_.size();++i)if(!hot_[i]) {
       if(samples_[i].density_kg_per_m3>0) {
         double* data=output_.data()+i*ow;const auto& s=samples_[i];
         std::copy_n(input_.data()+i*iw+2,ns_,data);std::fill_n(data+ns_,ns_,0.);
@@ -91,9 +102,11 @@ public:
     MPI_Reduce(local_times,sum,2,MPI_DOUBLE,MPI_SUM,0,comm);
     unsigned long long global_steps=0;MPI_Reduce(&steps,&global_steps,1,MPI_UNSIGNED_LONG_LONG,MPI_SUM,0,comm);
     if(rank==0)std::fprintf(stdout,"chemistry_batch tasks=%llu internal_steps=%llu integration_max=%.9g integration_mean=%.9g total_max=%.9g ranks=%d\n",total,global_steps,maximum[0],sum[0]/size,maximum[1],size);
+    ready_ = true;
     return {};
   }
   portable::Status advance_gas(const portable::GasAdvanceQuery& q,portable::GasAdvanceOutput& out) noexcept override {
+    if (!ready_) return portable::Status::stale_revision;
     if(!q.state.mass_fractions || q.state.coordinates!=portable::GasStateCoordinates::pressure_enthalpy || q.state.composition_fingerprint!=gas_identity().composition_fingerprint || cursor_>=hot_.size() || q.state.revision!=revision_ || q.start_time_s!=time_ || q.duration_s!=dt_ || q.state.species_count!=ns_ || out.capacity<ns_ || !out.final_mass_fractions || !out.integrated_species_density_delta_kg_per_m3)return portable::Status::invalid_input;
     const double* input=input_.data()+cursor_*(ns_+2);
     if(q.state.pressure_pa!=input[0] || q.state.enthalpy_j_per_kg!=input[1] || !std::equal(input+2,input+2+ns_,q.state.mass_fractions))return portable::Status::stale_revision;
@@ -125,6 +138,7 @@ private:
   }
   static Status failure() noexcept {return {StatusCode::numerical_failure,10242};}
   portable::GasAdvanceProvider& provider_;
+  bool ready_{};
   std::size_t budget_{},ns_{},cursor_{};portable::Revision revision_{};double time_{},dt_{};
   std::vector<portable::GasSample> samples_;
   std::vector<double> input_,output_;std::vector<bool> hot_;

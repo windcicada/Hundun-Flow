@@ -83,6 +83,8 @@ struct PlanSummary {
   double interval_source_relative_tolerance{};
   double interval_source_absolute_tolerance{};
   bool conservative_total_energy{};
+  bool split_pasr{};
+  bool conservative_pdf{};
 };
 
 class CompiledCasePlan {

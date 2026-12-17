@@ -28,7 +28,8 @@ if(HUNDUN_ENABLE_REACTING_CANTERA)
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/pasr_distribution_test.py"
       "$<TARGET_FILE:hundun>" "${MPIEXEC_EXECUTABLE}" "${MPIEXEC_NUMPROC_FLAG}"
       "${MPIEXEC_PREFLAGS}" "${MPIEXEC_POSTFLAGS}")
-  set_tests_properties(v04_pasr_distribution PROPERTIES TIMEOUT 180 PROCESSORS 4 RUN_SERIAL TRUE)
+  set_tests_properties(v04_pasr_distribution PROPERTIES TIMEOUT 180 PROCESSORS 4 RUN_SERIAL TRUE
+    ENVIRONMENT "HF_P1_TEST=1")
 endif()
 
 add_executable(v04_models_tcr_dynamic_test unit/models_tcr_dynamic_test.cpp)
@@ -1408,13 +1409,15 @@ if(HUNDUN_ENABLE_REACTING_CANTERA)
     "${CMAKE_CURRENT_SOURCE_DIR}/integration/kerosene_esf_test.py"
     "$<TARGET_FILE:hundun>" "$<TARGET_FILE:v04_kerosene_esf_test>" "${MPIEXEC_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/v04_evidence_validate.py")
-  set_tests_properties(v04_kerosene_esf PROPERTIES PROCESSORS 4 TIMEOUT 120)
+  set_tests_properties(v04_kerosene_esf PROPERTIES PROCESSORS 4 TIMEOUT 120
+    ENVIRONMENT "HF_P1_TEST=1;HF_P2_CARRIER=1")
   foreach(esf_fields IN ITEMS 8 16)
     add_test(NAME v04_kerosene_esf_${esf_fields} COMMAND "${HUNDUN_V04_PYTHON_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/kerosene_esf_test.py"
       "$<TARGET_FILE:hundun>" "$<TARGET_FILE:v04_kerosene_esf_test>" "${MPIEXEC_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/v04_evidence_validate.py" "${esf_fields}")
-    set_tests_properties(v04_kerosene_esf_${esf_fields} PROPERTIES PROCESSORS 4 TIMEOUT 240)
+    set_tests_properties(v04_kerosene_esf_${esf_fields} PROPERTIES PROCESSORS 4 TIMEOUT 240
+      ENVIRONMENT "HF_P1_TEST=1;HF_P2_CARRIER=1")
   endforeach()
 endif()
 
@@ -2378,7 +2381,7 @@ if(HUNDUN_ENABLE_REACTING_CANTERA)
         "$<TARGET_FILE:v04_esf_cn_test>"
         "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/reacting-cantera-esf")
     set_tests_properties(v04_esf_cn_heat_mpi_${rank_count}
-      PROPERTIES TIMEOUT 120 PROCESSORS ${rank_count} RUN_SERIAL TRUE)
+      PROPERTIES ENVIRONMENT "HF_P1_TEST=1" TIMEOUT 120 PROCESSORS ${rank_count} RUN_SERIAL TRUE)
     add_test(NAME v04_pasr_cn_restart_mpi_${rank_count}
       COMMAND "${MPIEXEC_EXECUTABLE}" "${MPIEXEC_NUMPROC_FLAG}" "${rank_count}"
         "$<TARGET_FILE:v04_esf_cn_test>"
@@ -2561,7 +2564,7 @@ if(HUNDUN_ENABLE_REACTING_CANTERA)
       "${MPIEXEC_EXECUTABLE}" "${MPIEXEC_NUMPROC_FLAG}"
       "${CMAKE_CURRENT_BINARY_DIR}/composition-cli"
       "${hundun_repository_root}/tools/v04_evidence_validate.py")
-  set_tests_properties(v04_composition_balance_cli PROPERTIES TIMEOUT 90 PROCESSORS 4 RUN_SERIAL TRUE)
+  set_tests_properties(v04_composition_balance_cli PROPERTIES ENVIRONMENT "HF_P1_TEST=1;HF_P2_CARRIER=1" TIMEOUT 90 PROCESSORS 4 RUN_SERIAL TRUE)
 endif()
 foreach(coupled_case IN LISTS coupled_cli_cases)
   set(coupled_initial_state "101325,300,0,0,0,0.25")
@@ -2702,12 +2705,12 @@ foreach(rank_count IN ITEMS 1 2 4)
     COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${rank_count}
       "$<TARGET_FILE:v04_esf_energy_test>" --pressure-flux)
   set_tests_properties(v04_esf_energy_flux_mpi_${rank_count} PROPERTIES
-    PROCESSORS ${rank_count} RUN_SERIAL TRUE TIMEOUT 120)
+    ENVIRONMENT "HF_P1_TEST=1" PROCESSORS ${rank_count} RUN_SERIAL TRUE TIMEOUT 120)
   add_test(NAME v04_esf_energy_trace_mpi_${rank_count}
     COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${rank_count}
       "$<TARGET_FILE:v04_esf_energy_test>" --trace)
   set_tests_properties(v04_esf_energy_trace_mpi_${rank_count} PROPERTIES
-    PROCESSORS ${rank_count} RUN_SERIAL TRUE TIMEOUT 120)
+    ENVIRONMENT "HF_P1_TEST=1" PROCESSORS ${rank_count} RUN_SERIAL TRUE TIMEOUT 120)
 endforeach()
 add_executable(v04_esf_flux_test mpi/esf_flux_test.cpp)
 target_link_libraries(v04_esf_flux_test PRIVATE hundun_v04_core MPI::MPI_C)
@@ -2739,6 +2742,10 @@ foreach(rank_count IN ITEMS 1 2 4)
         "$<TARGET_FILE:v04_esf_implicit_test>" "--${pressure_mode}")
     set_tests_properties(v04_esf_${pressure_mode}_mpi_${rank_count}
       PROPERTIES PROCESSORS "${rank_count}" TIMEOUT 120 RUN_SERIAL TRUE)
+    if(pressure_mode STREQUAL "reacting-cn")
+      set_tests_properties(v04_esf_${pressure_mode}_mpi_${rank_count}
+        PROPERTIES ENVIRONMENT "HF_P1_TEST=1")
+    endif()
   endforeach()
 endforeach()
 add_executable(v04_statistical_roundoff_test unit/statistical_roundoff_test.cpp)

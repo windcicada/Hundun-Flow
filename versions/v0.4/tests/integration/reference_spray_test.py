@@ -42,7 +42,8 @@ assert report["counts"] == dict(slots=4, retired=1, indexed=3, positive=2,
                                dummy_positive=0, pending_children=2, positive_children=1,
                                zero_inventory_children=1)
 assert [(p["kind"], p["source_ordinal"]) for p in parcels] == [("retained", 4), ("retained", 2), ("daughter", 1)]
-assert all(p["reference_cell"] == 14 for p in parcels[1:])
+assert [p["reference_cell"] for p in parcels] == [1, 14, 14]
+assert all(p["coast_cell"] == p["reference_cell"] for p in parcels)
 assert math.isclose(parcels[0]["droplet_diameter_m"], 30e-6, rel_tol=1e-15)
 assert parcels[1]["multiplicity"] == 2 and parcels[2]["multiplicity"] == 2
 assert parcels[1]["legacy_state"] == list(struct.unpack("<22f", rows[11][88:176]))
@@ -82,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix="hf-spray-") as temp:
     assert inventory["counts"] == report["counts"]
     assert math.isclose(inventory["liquid_volume_m3"], expected_volume, rel_tol=1e-15)
     saved = (root/"out/parcels.jsonl").read_bytes()
-    assert len(saved.splitlines()) == 3
+    assert [json.loads(row)["reference_cell"] for row in saved.splitlines()] == [1, 14, 14]
     assert run(root/"out").returncode != 0
     assert (root/"out/parcels.jsonl").read_bytes() == saved
     assert run(root/"missing", 2).returncode != 0

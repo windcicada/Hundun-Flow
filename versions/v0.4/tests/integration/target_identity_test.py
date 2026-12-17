@@ -17,6 +17,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='hundun-identity-') as directory:
         root = Path(directory)
         (root / 'versions/v0.4/src').mkdir(parents=True)
+        (root / 'VERSION').write_text('0.4.0\n')
         (root / 'versions/v0.4/src/model.cpp').write_text('int model;\n')
         (root / 'versions/v0.4/CMakeLists.txt').write_text('# product inputs\n')
         (root / 'core.c').write_text('int value;\n')
@@ -58,6 +59,10 @@ add_custom_target(identity_only ALL)
         (root / 'versions/v0.4/src/model.cpp').write_text('int model = 1;\n')
         configure()
         assert (build / 'collected').read_text() != content, 'real product input omitted'
+        content = (build / 'collected').read_text()
+        (root / 'VERSION').write_text('0.4.1\n')
+        configure()
+        assert (build / 'collected').read_text() != content, 'release version omitted'
 
         time.sleep(1.1)  # Makefile timestamp comparisons may have one-second resolution.
         (root / 'runner.cpp').write_text('int main() { return 0; }\n')

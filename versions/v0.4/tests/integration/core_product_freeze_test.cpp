@@ -338,6 +338,22 @@ bool test_cn_pressure_checkerboard() {
     const auto i = (std::size_t(3)*cells.y+3)*cells.x+2;
     passed &= mode == 0 ? (faces[i][1].mass_flux > 0.0 && rows[i].rhs < 0.0)
                        : (faces[i][1].mass_flux == 0.0 && rows[i].rhs == 0.0);
+
+    // With smoothing disabled both test patterns give zero predicted
+    // flux. Only the pressure projection doubles, never the EOS term.
+    const auto midpoint = rows[i];
+    const auto midpoint_face = faces[i][1];
+    passed &= detail::assemble_midpoint_cold_grid(fixture.equations.kernels(),
+        fixture.patch, fixture.geometry.global_cells(), nullptr, fixture.boundary,
+        as_const(rho.view), as_const(rho.view), as_const(u.view), as_const(u.view),
+        as_const(p.view), 100000.0, 0.01, as_const(fixture.trial_flux), rows, observed,
+        &faces, {}, 0, false, detail::ColdProjection::full_step);
+    passed &= faces[i][1].mass_flux == 0.0 && rows[i].rhs == 0.0 &&
+              faces[i][1].projection == 2.0 * midpoint_face.projection &&
+              rows[i].neighbour[1] == 2.0 * midpoint.neighbour[1];
+    const double eos = 1.0 / (100000.0 + p.view.unchecked({2,3,3}, 0)) / 0.01;
+    passed &= std::abs(rows[i].diagonal - (2.0 * midpoint.diagonal - eos)) <
+              1.e-13 * midpoint.diagonal;
   }
   return expect(passed, "CN face pressure coupling damps checkerboard and preserves constant pressure");
 }

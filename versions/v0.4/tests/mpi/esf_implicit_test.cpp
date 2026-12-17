@@ -64,7 +64,28 @@ class Gas final : public portable::GasQueryProvider, public portable::GasAdvance
   bool pressure_case{}, pressure_history{}, reacting{};
   Row expected_mean{};
   static constexpr double pressure_amplitude=1e-5;
-  unsigned fields{},local_nx{},begin_x{},calls{};
+  unsigned fields{},calls{};
+  // Receive order for this all-fluid fixture: each source rank enumerates
+  // cell-major (x fastest), field-minor tasks. Stripe the concatenated list.
+  std::vector<std::array<unsigned,2>> chemistry_order;
+  bool map_tasks(int x0, Int3 cells) {
+    int rank{},ranks{};
+    MPI_Comm_rank(MPI_COMM_WORLD,&rank);
+    MPI_Comm_size(MPI_COMM_WORLD,&ranks);
+    const int local[]{x0,cells.x,cells.x*cells.y*cells.z};
+    std::vector<int> counts(3*ranks);
+    if(MPI_Allgather(local,3,MPI_INT,counts.data(),3,MPI_INT,MPI_COMM_WORLD)!=MPI_SUCCESS)
+      return false;
+    unsigned index=0;
+    for(int i=0;i<ranks;++i) {
+      for(int cell=0;cell<counts[3*i+2];++cell) {
+        const auto gx=unsigned(counts[3*i]+cell%counts[3*i+1]);
+        for(unsigned f=0;f<fields;++f,++index)
+          if(index%unsigned(ranks)==unsigned(rank))chemistry_order.push_back({f,gx});
+      }
+    }
+    return !chemistry_order.empty();
+  }
   double implicit_error{},legacy_error{},matrix_error{},tuple_error{};
   double split_gap{},mean_gap{},history_gap{};
   explicit Gas(unsigned n):fields(n) {
@@ -90,16 +111,9 @@ class Gas final : public portable::GasQueryProvider, public portable::GasAdvance
     return portable::Status::success;
   }
   portable::Status advance_gas(const portable::GasAdvanceQuery& q,portable::GasAdvanceOutput& out) noexcept override {
-    const unsigned f=calls%fields,x=(calls/fields)%local_nx+begin_x;
-    ++calls;
-    // Chemistry tasks are striped across MPI ranks. Match the independent
-    // global oracle rather than assuming execution stays on the cell owner.
-    double implicit_delta=std::abs(q.state.mass_fractions[0]-implicit[f][x]);
-    double legacy_delta=std::abs(q.state.mass_fractions[0]-legacy[f][x]);
-    if(fields==1)for(int j=0;j<nx;++j) {
-      implicit_delta=std::min(implicit_delta,std::abs(q.state.mass_fractions[0]-implicit[0][j]));
-      legacy_delta=std::min(legacy_delta,std::abs(q.state.mass_fractions[0]-legacy[0][j]));
-    }
+    const auto [f,x]=chemistry_order[calls++%chemistry_order.size()];
+    const double implicit_delta=std::abs(q.state.mass_fractions[0]-implicit[f][x]);
+    const double legacy_delta=std::abs(q.state.mass_fractions[0]-legacy[f][x]);
     implicit_error=std::max(implicit_error,implicit_delta);
     legacy_error=std::max(legacy_error,legacy_delta);
     tuple_error=std::max({tuple_error,std::abs(q.state.mass_fractions[0]+q.state.mass_fractions[1]-.7),
@@ -293,7 +307,8 @@ bool run(unsigned fields,bool require_implicit,bool pressure_case=false,bool pre
   RestartImage start;start.global_cells=expected.global_cells;start.patch=expected.target_patch;
   start.plan=expected.plan;start.schema=expected.schema;start.geometry=expected.geometry;
   start.dt=dt;start.step=4;start.controller_state=1;start.pressure_reference=pressure;start.backward_euler_recovery=true;
-  const auto n=start.patch.cells;gas.local_nx=n.x;gas.begin_x=start.patch.begin.x;
+  const auto n=start.patch.cells;
+  if(!gas.map_tasks(start.patch.begin.x,n))return false;
   if(!gas.reference(model.reaction.esf ? model.reaction.esf->seed : 0,start.step))return false;
   unsigned independent=0,field_index=0;
   for(std::size_t f=0;f<expected.fields.size;++f) {
@@ -380,7 +395,7 @@ bool run(unsigned fields,bool require_implicit,bool pressure_case=false,bool pre
   }
   double errors[]{gas.implicit_error,gas.legacy_error,gas.matrix_error,gas.tuple_error};
   MPI_Allreduce(MPI_IN_PLACE,errors,4,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
-  const unsigned batch=fields*unsigned(n.x*n.y*n.z);
+  const unsigned batch=unsigned(gas.chemistry_order.size());
   // Pressure-dependent outer candidates may repeat chemistry from the same
   // accepted state. Every complete evaluation is checked by the callback.
   const unsigned evaluations=gas.calls/batch;
@@ -388,7 +403,11 @@ bool run(unsigned fields,bool require_implicit,bool pressure_case=false,bool pre
   MPI_Allreduce(MPI_IN_PLACE,&minimum,1,MPI_UNSIGNED,MPI_MIN,MPI_COMM_WORLD);
   MPI_Allreduce(MPI_IN_PLACE,&maximum,1,MPI_UNSIGNED,MPI_MAX,MPI_COMM_WORLD);
   int okay=status && report.accepted && (fields!=1 || report.piso.cold.outer_iterations==2) && gas.calls%batch==0 && minimum==maximum &&
-      ((pressure_case || reacting) ? evaluations>=1 : evaluations==1) && mean_error<2e-12 && stored_rate_error<2e-12 &&
+      // Zero PaSR mixing fraction bypasses the ODE. The independently
+      // solved mean and checkpointed rates below must still agree.
+      (fields==1 && !reacting ? evaluations==0 :
+       (pressure_case || reacting) ? evaluations>=1 : evaluations==1) &&
+      mean_error<2e-12 && stored_rate_error<2e-12 &&
       errors[require_implicit ? 0 : 1]<2e-12 && errors[3]<2e-12;
   MPI_Allreduce(MPI_IN_PLACE,&okay,1,MPI_INT,MPI_MIN,MPI_COMM_WORLD);
   int rank{};MPI_Comm_rank(MPI_COMM_WORLD,&rank);

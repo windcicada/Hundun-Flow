@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Spatial PaSR sources and native recovery agree on 1/2/4 MPI ranks."""
-import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -11,6 +11,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+
+from visit_piece import read_piece
 
 binary, launcher = sys.argv[1:3]
 rank_flag = sys.argv[3] if len(sys.argv) > 3 else '-n'
@@ -23,42 +25,13 @@ def call(ranks, args):
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             universal_newlines=True, timeout=60)
     assert result.returncode == 0, result.stdout[-10000:]
+    return result.stdout
 
 
 def frame(root, step):
     owned = {}
     for path in (root/'Visit').glob('s%dr*.vtk' % step):
-        stream = io.BytesIO(path.read_bytes())
-        def line():
-            return stream.readline().decode().strip()
-        assert line() == '# vtk DataFile Version 3.0'
-        line()
-        assert line() == 'BINARY' and line() == 'DATASET STRUCTURED_GRID'
-        assert line().startswith('DIMENSIONS ')
-        words = line().split()
-        assert words[0] == 'POINTS' and words[2] == 'double'
-        count = int(words[1])
-        xyz = list(struct.iter_unpack('>3d', stream.read(count*24)))
-        assert line() == '' and line() == 'POINT_DATA '+str(count)
-        fields = {}
-        while stream.tell() < len(stream.getbuffer()):
-            words = line().split()
-            if not words:
-                continue
-            if words[0] == 'FIELD':
-                name, width, points, dtype = line().split()
-                assert int(points) == count
-            elif words[0] == 'VECTORS':
-                _, name, dtype = words
-                width = 3
-            else:
-                _, name, dtype, width = words
-                assert line() == 'LOOKUP_TABLE default'
-            width = int(width)
-            code = 'd' if dtype == 'double' else 'B'
-            fields[name] = list(struct.iter_unpack('>'+code*width,
-                stream.read(count*width*struct.calcsize(code))))
-            assert line() == ''
+        _, xyz, fields = read_piece(path)
         for i, point in enumerate(xyz):
             if fields['vtkGhostType'][i][0]:
                 continue
@@ -99,6 +72,8 @@ with tempfile.TemporaryDirectory(prefix='hundun-pasr-distribution-') as director
     model['reaction'].update(model='auto', ensemble={'fields': 1},
                              mixing={'c_z': 1., 'turbulent_schmidt': .7})
     (case/'case.json').write_text(json.dumps(model))
+    control = call(1, ['check', case, '--dry-plan'])
+    assert 'balance=conservative_remap pressure_limit=min(configured,1e-14)' in control, control
     thermo = (case/'thermophysics.d').read_text()
     properties = []
     for name in ('A', 'B'):
@@ -152,4 +127,14 @@ with tempfile.TemporaryDirectory(prefix='hundun-pasr-distribution-') as director
         call(ranks, ['run', case, '--restart', source/'Restart', '--output', output,
                       '--steps', '1', '--output-interval', '1', '--restart-interval', '0'])
     compare(frame(reference, 20), frame(resumed, 20))
+    # Do not continue the conservative PaSR history in a split run.
+    env = dict(os.environ)
+    del env['HF_P1_TEST']
+    reject = subprocess.run([launcher, rank_flag, '1'] + pre_flags + [binary] + post_flags +
+                            ['run', str(case), '--restart', str(work/'r1'/'Restart'),
+                             '--steps', '1', '--output', str(work/'split')],
+                            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            universal_newlines=True, timeout=60)
+    assert reject.returncode != 0 and 'detail=10213' in reject.stdout, reject.stdout[-2000:]
+    assert 'termination_phase=initialize committed_step=0' in reject.stdout and 'attempts=0' in reject.stdout
 print('PASS: spatial real-Cantera PaSR fields, budgets and 2-to-4 recovery')

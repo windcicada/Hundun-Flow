@@ -161,7 +161,11 @@ def main():
         seed = root / 'p1'
         text = native(1, 'run', pasr, '--output', seed, *reaction_options,
                       '--initial-state', '101325,300,0,0,0,0.25', '--restart-interval', '1')
-        assert 'source=frozen_pasr' in text
+        # CN/BE PaSR uses the deterministic one-tuple transport/reactor
+        # path. Its chemistry shares the ESF timing slot, with no noise.
+        assert 'chemistry=pasr_transport_then_interval ' in native(1, 'check', pasr)
+        assert text.count('source=pasr_transport_then_interval fields=1') == 1
+        assert 'esf_transport_control ' in text and 'source=frozen_pasr' not in text
         evidence(seed, 'cn_be', 'outer_corrected')
         manifests = list((seed / 'Restart').glob('generation-*/manifest.bin'))
         assert len(manifests) == 1
@@ -196,7 +200,7 @@ def main():
                 native(1, 'run', case, '--output', seed, *reaction_options,
                        '--initial-state', '101325,300,0,0,0,0.25', '--restart-interval', '1')
                 evidence(seed, 'cn_be', 'outer_corrected')
-                timed = {'reaction_sources', 'mean_reaction'} if mode == 'finite_rate_mean' else {'reaction_sources'}
+                timed = {'reaction_sources', 'mean_reaction'} if mode == 'finite_rate_mean' else {'esf_reaction'}
                 check_timing(seed/'monitor.jsonl', timed)
                 manifests = list((seed / 'Restart').glob('generation-*/manifest.bin'))
                 assert len(manifests) == 1

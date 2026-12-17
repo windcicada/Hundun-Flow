@@ -36,7 +36,24 @@ int main(int argc,char** argv){
   }
   if(size>1 && rank==1)assert(provider.calls>0);
   batch.reset(2,revision,1.,.1);assert(batch.execute(MPI_COMM_WORLD));
-  batch.reset(2,revision,1.,.1);double y[]{.5,.5};if(rank==0)batch.add(1e5,100.,y,true);
-  provider.fail=rank==0;assert(!batch.execute(MPI_COMM_WORLD));
+  batch.reset(2,revision,1.,.1);
+  double y[]{.5,.5}, end[2]{}, delta[2]{};
+  portable::GasAdvanceQuery q{{revision,7,portable::GasStateCoordinates::pressure_enthalpy,
+                              1e5,100.,0,y,2},1.,.1};
+  portable::GasAdvanceOutput out{{},end,delta,2};
+  for (int i=0; i<3; ++i) batch.add(1e5,100.,y,true);
+  batch.add(1e5,100.,y,false);
+  assert(batch.advance_gas(q,out)==portable::Status::stale_revision);
+  const auto calls = provider.calls;
+  provider.fail=rank==0;
+  assert(!batch.execute(MPI_COMM_WORLD));
+  assert(rank!=0 || provider.calls==calls+1);
+  assert(batch.advance_gas(q,out)==portable::Status::stale_revision);
+  provider.fail=false;
+  assert(batch.execute(MPI_COMM_WORLD));
+  for (int i=0; i<4; ++i) {
+    assert(batch.advance_gas(q,out)==portable::Status::success);
+    assert(std::abs(end[0]-(i<3 ? .45 : .5))<1.e-15);
+  }
   MPI_Finalize();
 }

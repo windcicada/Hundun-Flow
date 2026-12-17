@@ -92,9 +92,8 @@ bool run() {
             fs::is_regular_file(root / "run" / "screen.log") &&
             fs::is_regular_file(root / "run" / "monitor.jsonl") &&
             fs::is_regular_file(root / "run" / "evidence.jsonl") &&
-            fs::is_regular_file(
-                root / "run" / "Visit" /
-                "step-00000000000000000002.visit") &&
+            fs::is_regular_file(root / "run" / "Visit" / "solution.visit") &&
+            fs::is_regular_file(root / "run" / "Visit" / "s2r0.vtk") &&
             fs::exists(root / "run" / "Restart" / "current");
   {
     std::ifstream monitor(root / "run" / "monitor.jsonl", std::ios::binary);
@@ -124,9 +123,8 @@ bool run() {
             resumed_report.product == report.product &&
             resumed_report.accepted_steps == 4U &&
             resumed_report.final_time > run_report.final_time &&
-            fs::is_regular_file(
-                root / "run-resumed" / "Visit" /
-                "step-00000000000000000004.visit");
+            fs::is_regular_file(root / "run-resumed" / "Visit" / "solution.visit") &&
+            fs::is_regular_file(root / "run-resumed" / "Visit" / "s4r0.vtk");
   {
     std::ifstream evidence(root / "run-resumed" / "evidence.jsonl",
                            std::ios::binary);
@@ -144,6 +142,7 @@ bool run() {
     ApplicationRunOptions diagnostics = run_options;
     diagnostics.run_directory = root / "run-diagnostics";
     diagnostics.output_interval = diagnostics.restart_interval = 0U;
+    diagnostics.monitor_interval = 0U;
     diagnostics.diagnostics_interval = 1U;
     ApplicationRunReport diagnostic_report;
     passed &= static_cast<bool>(ApplicationService::run(
@@ -252,6 +251,7 @@ bool run() {
   ApplicationRunOptions benchmark_options = run_options;
   benchmark_options.run_directory = root / "run-no-serialized-output";
   benchmark_options.steps = 2U;
+  benchmark_options.monitor_interval = 0U;
   benchmark_options.output_interval = 0U;
   benchmark_options.restart_interval = 0U;
   ApplicationRunReport benchmark_report;

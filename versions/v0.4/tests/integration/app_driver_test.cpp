@@ -487,12 +487,13 @@ bool run_initialized_product() {
   status = driver.committed_output_snapshot(snapshot);
   if (!status || !snapshot.committed || snapshot.step != 0U ||
       snapshot.time != initial.start_time || snapshot.plan == 0U ||
-      snapshot.schema == 0U || snapshot.fields.size != 3U) {
+      snapshot.schema == 0U || snapshot.fields.size != 5U) {
     return false;
   }
   bool saw_velocity = false;
   bool saw_pressure = false;
   bool saw_enthalpy = false;
+  bool saw_rho = false, saw_temperature = false;
   for (std::size_t index = 0U; index < snapshot.fields.size; ++index) {
     const SnapshotFieldView& field = snapshot.fields.data[index];
     if (field.values.base == nullptr || field.accepted_revision == 0U)
@@ -511,9 +512,16 @@ bool run_initialized_product() {
     } else if (field.stable_name == "h") {
       saw_enthalpy = field.values.components == 1U &&
                      std::isfinite(field.values.unchecked({0, 0, 0}, 0U));
+    } else if (field.stable_name == "rho") {
+      const double value = field.values.unchecked({0, 0, 0}, 0U);
+      saw_rho = field.values.components == 1U && std::isfinite(value) && value > 0.0;
+    } else if (field.stable_name == "T") {
+      saw_temperature = field.values.components == 1U &&
+          std::abs(field.values.unchecked({0, 0, 0}, 0U) - initial.temperature) < 1.e-10;
     }
   }
-  if (!saw_velocity || !saw_pressure || !saw_enthalpy) return false;
+  if (!saw_velocity || !saw_pressure || !saw_enthalpy || !saw_rho || !saw_temperature)
+    return false;
 
   RestartSnapshot restart;
   status = driver.committed_restart_snapshot(restart);
