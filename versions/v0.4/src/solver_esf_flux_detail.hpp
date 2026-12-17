@@ -155,6 +155,7 @@ struct StatisticalFluxReport {
   unsigned failure_reason{}; // 1 carrier mass, 2 solid face, 3 tuple, 4 closure, 5 inlet authority
   Int3 failure_cell{};
   std::array<double,3> failure_values{};
+  double predictor_update{}; // max(|delta Y|, |delta h| / (1 MJ/kg))
 };
 
 // A complete [Y_1,...,Y_N,h] tuple uses one pressure-flux correction matrix:
@@ -183,9 +184,15 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
     StatisticalFluxReport& report, ConstFieldView candidate={},
     bool audit_only=false, const IbmEquationInterfacePlan* immersed=nullptr,
     HaloEngine* adjacent_halo=nullptr, Span<std::uint64_t> line_storage={},
-    Span<FluxStencilRow> coefficients={}, bool local_sweeps=false) noexcept {
+    Span<FluxStencilRow> coefficients={}, bool local_sweeps=false,
+    bool intermediate=false) noexcept {
   constexpr std::uint32_t invalid = 10231U, unconverged = 10232U;
   constexpr double tolerance = 32 * std::numeric_limits<double>::epsilon();
+  // A provisional flow iterate may use a bounded absolute update in
+  // physical units. Endpoint remaps and audits always use the original
+  // componentwise relative test, even for a trace species near zero.
+  const bool predict = intermediate && local_sweeps && !audit_only && !signed_auxiliary;
+  constexpr double update_limit = 1.e-12;
   report = {};
   const auto cells = seed.interior;
   const auto nc = seed.components;
@@ -284,11 +291,13 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
         local={StatusCode::rejected_step,invalid};
       }
     }
-  auto status=reductions.consensus(local);
-  if (!status) return status;
-  for (int z=0;z<cells.z;++z) for (int y=0;y<cells.y;++y)
-    for (int x=0;x<cells.x;++x) for (unsigned s=0;s<nc;++s)
-      iterate.unchecked({x,y,z},s)=(candidate.base ? candidate : seed).unchecked({x,y,z},s);
+  // Reuse the mode vote for preflight on provisional solves. No access
+  // to candidate storage before all ranks have confirmed valid inputs.
+  Status status;
+  if (!predict) {
+    status=reductions.consensus(local);
+    if (!status) return status;
+  }
   // Interior Jacobi rows have immutable coefficients and six face neighbours.
   // A bitwise unchanged stencil reproduces the previous update exactly.
   // Partition and physical boundaries always consume fresh ghost values.
@@ -302,8 +311,11 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
   const double modes[]{changed ? 1.0 : 0.0,
       !adjacent_halo || adjacent_halo==&halo ? 2.0 : (requested ? 0.0 : 1.0)};
   double agreed[2]{};
-  status=reductions.checked_max({modes,2},{agreed,2});
+  status=reductions.checked_max({modes,2},{agreed,2},local);
   if(!status)return status;
+  for (int z=0;z<cells.z;++z) for (int y=0;y<cells.y;++y)
+    for (int x=0;x<cells.x;++x) for (unsigned s=0;s<nc;++s)
+      iterate.unchecked({x,y,z},s)=(candidate.base ? candidate : seed).unchecked({x,y,z},s);
   const double global_sparse=agreed[0];
   const bool allow_narrow=global_sparse!=0 && agreed[1]<2;
   const bool checked_exchange=allow_narrow && agreed[1]==0;
@@ -455,7 +467,7 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
     const auto current_view=as_const(iterate);
     bool sparse=iteration!=0 && global_sparse!=0;
     for (;;) {
-    double maximum[4]{};
+    double maximum[5]{};
     i=0;
     for (int z=0;z<cells.z && local;++z) for (int y=0;y<cells.y && local;++y)
     {
@@ -566,6 +578,10 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
           }
           // Once this sweep must continue, further ratios are immaterial.
           // Every accepted state is still checked with the full operator.
+          if (predict) {
+            const double delta = std::abs(q - iterate.unchecked(c,s));
+            maximum[4] = std::max(maximum[4], s+1==nc ? delta * 1.e-6 : delta);
+          }
           if(sparse && flags && maximum[1]>tolerance)continue;
           maximum[0]=std::max(maximum[0],scale==0 ? 0. : double(residual/scale));
           maximum[1]=std::max(maximum[1],scale==0 ? 0. :
@@ -575,12 +591,18 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
         if(!sparse || !flags)maximum[3]=std::max(maximum[3],double(std::abs(sum-1)));
       }
     }
-    double global[4]{};
-    status=reductions.checked_max({maximum,4},{global,4},local);
+    double global[5]{};
+    const std::size_t width = predict ? 5U : 4U;
+    status=reductions.checked_max({maximum,width},{global,width},local);
     if (!status) return status;
     report={iteration,global[0],global[1],global[2],global[3]};
     if (audit_only) return {};
-    if (report.convergence_residual<=tolerance) {
+    report.predictor_update = global[4];
+    // A sparse indication still goes through the wide halo and a dense
+    // sweep. The same composition closure and paired mass limits apply.
+    const bool small_update = predict && global[4] <= update_limit &&
+        (sparse || report.composition_closure <= 2.e-12);
+    if (report.convergence_residual<=tolerance || small_update) {
       if (sparse) {
         // Check every row again after restoring the full halo. Confirm
         // that the traces consumed by the sparse sweep have not moved.

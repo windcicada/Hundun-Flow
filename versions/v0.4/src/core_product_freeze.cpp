@@ -9533,7 +9533,8 @@ Status ProductDriver::Impl::execute_attempt(
                                         Span<FieldView> mean_scalars,
                                         ConstFieldView density,
                                         ConstFieldView boundary_velocity={},
-                                        double boundary_pressure=std::numeric_limits<double>::quiet_NaN()) noexcept {
+                                        double boundary_pressure=std::numeric_limits<double>::quiet_NaN(),
+                                        bool restore_mean=true) noexcept {
     bool physical = false;
     for (const auto &b : product.boundary_specs)
       physical |= b.flow_kind != BoundaryKind::periodic;
@@ -9619,7 +9620,7 @@ Status ProductDriver::Impl::execute_attempt(
     if (closed && cache.base)
       closed = apply_physical_zero_gradient(product.boundary, {&cache, 1});
     // The caller's remaining native stages consume mean boundary targets.
-    if (closed)
+    if (closed && restore_mean)
       closed = resolve(as_const(mean_h), {mean_species.data(), ns});
     return closed;
   };
@@ -13556,6 +13557,13 @@ Status ProductDriver::Impl::execute_attempt(
       // extra endpoint remap at that point. This only delays the candidate
       // audit. Both the equation and the global balance must still pass.
       constexpr double energy_balance_limit = 1e-6;
+      // Only the opt-in full projection with local ESF sweeps uses this
+      // predictor. No change to the transported fields or restart history.
+      const bool coupled_predictor = strict_esf && reference_stopping && product.reaction.enabled() &&
+          (product.development_mask & kPdfProjection) &&
+          (product.development_mask & kLocalFlux) &&
+          product.equations.enthalpy().conservative_total_energy();
+      double last_balance_scale = 0.;
       const auto predictor_tolerance = [&]() {
         return product.development_mask & kPdfProjection
             ? std::min(cold_energy_tolerance, energy_balance_limit)
@@ -13573,8 +13581,10 @@ Status ProductDriver::Impl::execute_attempt(
       // Physical composition follows the complete random-field transport
       // and reactor state. Field0 remains REFERENCE's frozen noise-reduced
       // pressure anchor; pressure work shifts h0 and physical h together.
+      double predictor_update{};
       const auto correct_esf_for_flux=[&](ConstFaceFluxView target_flux,bool audit,
-                                         double& residual) -> Status {
+                                         double& residual,bool intermediate=false) -> Status {
+        predictor_update=0.;
         FieldView iterate,next;
         auto local=runtime_write_view(product.fields.esf_iter,iterate);
         if(local)local=runtime_write_view(product.fields.esf_old,next);
@@ -13595,11 +13605,15 @@ Status ProductDriver::Impl::execute_attempt(
         const auto close=[&](FieldView frame) {
           return close_esf_boundaries({&frame,1},{},trial_enthalpy,
               {mean_scalars.data(),product.fields.scalars.size()},density,
-              as_const(trial_velocity),attempt_pressure_reference);
+              as_const(trial_velocity),attempt_pressure_reference,!intermediate);
         };
         residual=0;
         local=esf_energy_ledger.start_correction();
-        if(esf_composition_ledger.active()) {
+        // The composition balance is consumed only after the endpoint
+        // and its audit. Both rebuild the pressure sums from all fields.
+        // The enthalpy ledger above is needed on every predictor.
+        const bool collect_composition = !intermediate && esf_composition_ledger.active();
+        if(collect_composition) {
           esf_composition_ledger.start_pressure();
           const auto active=product.ibm_equations ? product.ibm_equations->cell_activity() : Span<const std::uint8_t>{};
           esf_composition_ledger.add_total(detail::CompositionBalanceLedger::pressure,
@@ -13628,7 +13642,8 @@ Status ProductDriver::Impl::execute_attempt(
               product.ibm_equations ? &*product.ibm_equations : nullptr,
               product.use_flux_iteration_halo ? &product.flux_iteration_halo : nullptr,
               product.esf.line_storage(),product.esf.flux_stencil(),
-              (product.development_mask & kLocalFlux)!=0);
+              (product.development_mask & kLocalFlux)!=0,intermediate);
+          predictor_update=std::max(predictor_update,solved.predictor_update);
           if(!local) {
             if(solved.failure_reason) {
               int rank{};MPI_Comm_rank(communicator,&rank);
@@ -13641,7 +13656,7 @@ Status ProductDriver::Impl::execute_attempt(
           }
           auto h=as_const(iterate);h.base+=heat_component*h.component_stride;h.components=1;h.field=product.fields.enthalpy;
           local=esf_energy_ledger.add_pressure(product.boundary,h,as_const(trial_velocity),accepted_flux,target_flux);
-          if(local && esf_composition_ledger.active()) {
+          if(local && collect_composition) {
             const auto mapping=product.reaction.species_indices();
             const auto active=product.ibm_equations ? product.ibm_equations->cell_activity() : Span<const std::uint8_t>{};
             for(std::size_t c=0;c<mapping.size;++c) {
@@ -13664,6 +13679,16 @@ Status ProductDriver::Impl::execute_attempt(
             local=product.reductions.consensus(local);if(!local)return local;
             report.cold.species_iterations+=solved.iterations;
           }
+        }
+        // Each provisional halo closure needs its own physical Y and h.
+        // The native mean targets are unused during the field sweeps.
+        // Restore them once, at the same pre-publication mean as before.
+        if (intermediate) {
+          local=close_esf_boundaries({},{},trial_enthalpy,
+              {mean_scalars.data(),product.fields.scalars.size()},density,
+              as_const(trial_velocity),attempt_pressure_reference);
+          local=product.reductions.consensus(local);
+          if(!local)return local;
         }
         if(!audit) {
           update_esf_mean(mixture_energy_residual.data());
@@ -14069,7 +14094,7 @@ Status ProductDriver::Impl::execute_attempt(
 
         if(strict_esf) {
           const double begin=MPI_Wtime();
-          status=correct_esf_for_flux(as_const(provisional_flux),false,cold_Y);
+          status=correct_esf_for_flux(as_const(provisional_flux),false,cold_Y,coupled_predictor);
           if(!status)return status;
           // Publishing the ensemble mean changes owned scalar values. C1
           // exchanges U/rho/p/h/T only; exchange Y here before its physical
@@ -14089,6 +14114,9 @@ Status ProductDriver::Impl::execute_attempt(
           if(rank==0)std::fprintf(stdout,
               "cold_esf_flux outer=%u residual=%.17g seconds=%.17g physical_mean=ensemble density=field0 step_committed=0\n",
               cold_outer,cold_Y,maximum_seconds);
+          if (coupled_predictor && rank==0)
+            std::fprintf(stdout,"esf_flux_predictor outer=%u scaled_update=%.17g step_committed=0\n",
+                         cold_outer,predictor_update);
         }
         if(!species_trial.empty()) {
           status=refresh_scalar_thermodynamics();
@@ -14164,7 +14192,16 @@ Status ProductDriver::Impl::execute_attempt(
         // meets that row's original tolerance. An extra Newton correction at
         // the discrete EOS plateau can move h to a worse adjacent FP64 value.
         // Momentum/pressure and the final independent audit still follow.
+        // A small local row can coexist with an appreciable signed energy
+        // defect. Keep the h correction on the first candidate and while
+        // the integrated residual exceeds the previous endpoint budget.
+        // At the FP64 plateau an extra Newton update is counterproductive.
+        const bool energy_ready = !coupled_predictor ||
+            cold_reference_E <= 64 * std::numeric_limits<double>::epsilon() ||
+            (last_balance_scale > 0. &&
+             std::abs(energy_global[0]) < last_balance_scale * energy_balance_limit);
         const bool retain_converged_energy = conservative_energy_requested &&
+            energy_ready &&
             (reference_stopping ? cold_reference_E : cold_E) < predictor_tolerance();
         if (retain_converged_energy) ++report.cold.enthalpy_retained_calls;
         if (retain_converged_energy && rank==0)
@@ -14198,7 +14235,8 @@ Status ProductDriver::Impl::execute_attempt(
                 // refresh_scalar_thermodynamics. Energy assembly reads that
                 // same state without changing rho, h or composition. Reuse
                 // its EOS result; the species-free branch has no such refresh.
-                if (energy_pass == 0 && (strict_esf || species_trial.empty())) {
+                if (energy_pass == 0 && ((strict_esf && !coupled_predictor) ||
+                                         species_trial.empty())) {
                   for (std::size_t isp = 0; isp < species_trial.size(); ++isp)
                     species_values[isp] = species_trial[isp].unchecked(c, 0);
                   CoupledThermoState refreshed_thermo;
@@ -16057,7 +16095,10 @@ Status ProductDriver::Impl::execute_attempt(
           }
           const bool equations_converged = reference_stopping
               ? report.cold.reference_residual[0] < product.cold_stopping->momentum &&
-                report.cold.reference_residual[1] < energy_audit_target() &&
+                // Only the configured equation tolerance and the fresh
+                // global energy balance below can accept this endpoint.
+                report.cold.reference_residual[1] <
+                    (coupled_predictor ? cold_energy_audit_tolerance : energy_audit_target()) &&
                 report.cold.reference_residual[2] < product.cold_stopping->species
               : final_global[0] < 1e-10 && final_global[1] < energy_audit_target() &&
                 final_global[2] < 128 * std::numeric_limits<double>::epsilon();
@@ -16174,11 +16215,22 @@ Status ProductDriver::Impl::execute_attempt(
             if (outer_rank==0) std::fprintf(stdout,
                 "reacting_energy_balance outer=%u relative=%.17g limit=1e-6 step_committed=0\n",
                 cold_outer,relative);
+            if (!std::isfinite(relative) || !std::isfinite(scale))
+              return {StatusCode::numerical_failure,17817};
             if (relative>=energy_balance_limit) {
               const double residual=reference_stopping
                   ? report.cold.reference_residual[1] : final_global[1];
-              cold_energy_tolerance=std::min(.5*cold_energy_tolerance,
-                                             .25*residual*(energy_balance_limit/relative));
+              if (coupled_predictor) {
+                // Scale the next local screen by the measured shortfall.
+                // This schedules a check, never a substitute for the balance.
+                last_balance_scale = scale;
+                cold_energy_tolerance = std::max(std::numeric_limits<double>::epsilon(),
+                    std::min(.5 * predictor_tolerance(),
+                             residual * (energy_balance_limit / relative)));
+              } else {
+                cold_energy_tolerance=std::min(.5*cold_energy_tolerance,
+                                               .25*residual*(energy_balance_limit/relative));
+              }
               conservative_energy_requested=true;
               continue;
             }
