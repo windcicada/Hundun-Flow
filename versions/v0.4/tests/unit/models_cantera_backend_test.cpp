@@ -303,6 +303,48 @@ void test_frozen_material_solution() {
   HUNDUN_CHECK(d[0]==-123. && h[0]==-123. && rates[0]==-123.);
   const auto full_sample=sample.sample;
   HUNDUN_CHECK(gas->query_thermo(q,sample)==portable::Status::success);
+  {
+    const auto original=sample.sample;
+    auto pt=q;
+    pt.coordinates=portable::GasStateCoordinates::pressure_temperature;
+    pt.temperature_k=original.temperature_k;
+    portable::GasSample replay;
+    portable::GasQueryOutput direct{{},d,h,rates,2};
+    for (double first : {1.,.4,0.}) {
+      double fixed_y[]{first,1.-first};
+      pt.mass_fractions=fixed_y;
+      pt.pressure_pa=q.pressure_pa;
+      HUNDUN_CHECK(gas->query_thermo(pt,direct)==portable::Status::success);
+      const auto same_state=direct.sample;
+      for (double p : {1., 81273.4, 101325., 6675438.25}) {
+        pt.pressure_pa=p;
+        HUNDUN_CHECK(gas->try_thermo_pressure(pt,same_state,replay));
+        HUNDUN_CHECK(gas->query_thermo(pt,direct)==portable::Status::success);
+        HUNDUN_CHECK(replay.revision==direct.sample.revision &&
+                     replay.composition_fingerprint==direct.sample.composition_fingerprint);
+        HUNDUN_CHECK(replay.pressure_pa==direct.sample.pressure_pa &&
+                     replay.density_kg_per_m3==direct.sample.density_kg_per_m3);
+        HUNDUN_CHECK(replay.temperature_k==direct.sample.temperature_k &&
+                     replay.cp_j_per_kg_k==direct.sample.cp_j_per_kg_k &&
+                     replay.enthalpy_j_per_kg==direct.sample.enthalpy_j_per_kg &&
+                     replay.viscosity_pa_s==0. && replay.conductivity_w_per_m_k==0.);
+      }
+    }
+    pt.mass_fractions=y;
+    const double before=replay.pressure_pa;
+    HUNDUN_CHECK(!gas->try_thermo_pressure(q,original,replay));
+    auto bad=pt; bad.pressure_pa=0.;
+    HUNDUN_CHECK(!gas->try_thermo_pressure(bad,original,replay));
+    bad=pt; bad.temperature_k+=.01;
+    HUNDUN_CHECK(!gas->try_thermo_pressure(bad,original,replay));
+    bad=pt; ++bad.revision.input_revision;
+    HUNDUN_CHECK(!gas->try_thermo_pressure(bad,original,replay));
+    bad=pt; bad.composition_fingerprint^=1;
+    HUNDUN_CHECK(!gas->try_thermo_pressure(bad,original,replay));
+    bad=pt; bad.species_count=1;
+    HUNDUN_CHECK(!gas->try_thermo_pressure(bad,original,replay));
+    HUNDUN_CHECK(replay.pressure_pa==before);
+  }
   HUNDUN_CHECK(sample.sample.pressure_pa==full_sample.pressure_pa);
   HUNDUN_CHECK(sample.sample.temperature_k==full_sample.temperature_k);
   HUNDUN_CHECK(sample.sample.density_kg_per_m3==full_sample.density_kg_per_m3);

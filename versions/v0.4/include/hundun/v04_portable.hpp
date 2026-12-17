@@ -132,6 +132,12 @@ public:
   virtual Status query_thermo(const GasQuery& q, GasQueryOutput& out) noexcept {
     return query_sample(q,out);
   }
+  // Optional PT resample for a pressure change only. The caller certifies
+  // that the previous sample came from this same provider, revision and
+  // byte-identical Y. Never returns rates, transport or species outputs.
+  // False means unavailable and leaves 'out' untouched. Use query_thermo.
+  virtual bool try_thermo_pressure(const GasQuery&, const GasSample&,
+                                   GasSample&) noexcept { return false; }
 };
 
 struct GasAdvanceQuery {

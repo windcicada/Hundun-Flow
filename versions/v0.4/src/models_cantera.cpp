@@ -593,6 +593,44 @@ portable::Status CanteraBackend::query_sample(const portable::GasQuery &q,portab
 portable::Status CanteraBackend::query_thermo(const portable::GasQuery &q,portable::GasQueryOutput &out) noexcept {
   return query_impl(q,out,false,false);
 }
+bool CanteraBackend::try_thermo_pressure(const portable::GasQuery& q,
+                                          const portable::GasSample& previous,
+                                          portable::GasSample& out) noexcept {
+  if (impl_->pool_lifetime.expired()) return false;
+  const auto model = ideal_gas_nasa7();
+  if (!model.species || !q.mass_fractions || q.species_count != model.species_count ||
+      q.coordinates != portable::GasStateCoordinates::pressure_temperature ||
+      q.composition_fingerprint != model.composition_fingerprint ||
+      previous.composition_fingerprint != q.composition_fingerprint ||
+      q.revision.algorithm_version != 1 || previous.revision != q.revision ||
+      !std::isfinite(q.pressure_pa) || q.pressure_pa <= 0 ||
+      !std::isfinite(q.temperature_k) || q.temperature_k != previous.temperature_k ||
+      q.temperature_k < model.minimum_temperature_k ||
+      q.temperature_k > model.maximum_temperature_k ||
+      !std::isfinite(previous.cp_j_per_kg_k) || previous.cp_j_per_kg_k <= 0 ||
+      !std::isfinite(previous.enthalpy_j_per_kg)) return false;
+
+  // Match setMassFractions_NoNorm, setPressure and pressure() separately.
+  // Scaling the old density by a pressure ratio changes their rounding.
+  double reciprocal = 0., sum = 0.;
+  for (std::size_t i=0; i<q.species_count; ++i) {
+    const double y = q.mass_fractions[i];
+    if (!std::isfinite(y) || y < 0. || y > 1.) return false;
+    sum += y;
+    reciprocal += y * (1. / model.species[i].molecular_weight_kg_per_kmol);
+  }
+  if (std::abs(sum - 1.) > 1e-12 * q.species_count) return false;
+  const double weight = 1. / reciprocal;
+  const double r = model.gas_constant_j_per_kmol_k;
+  const double rho = q.pressure_pa * weight / (q.temperature_k * r);
+  const double p = r * (rho / weight) * q.temperature_k;
+  if (!std::isfinite(rho) || rho <= 0. || !std::isfinite(p) || p <= 0. ||
+      std::abs(p - q.pressure_pa) > 1e-12 * std::max(1., q.pressure_pa))
+    return false;
+  out = {q.revision, q.composition_fingerprint, p, q.temperature_k, rho,
+         previous.enthalpy_j_per_kg, previous.cp_j_per_kg_k, 0., 0.};
+  return true;
+}
 portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
     portable::GasQueryOutput &out,bool complete,bool transport) noexcept {
   out.sample = {};

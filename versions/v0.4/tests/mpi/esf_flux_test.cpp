@@ -9,6 +9,68 @@
 using namespace hundun::v04;
 using namespace hundun::v04::test;
 
+// Propagate a one-component change along an analytic upwind chain.
+// The first/last X bit and both signed directions of every axis are live.
+bool check_local_chains() {
+  constexpr unsigned scalar=6;
+  constexpr unsigned char mask=1U<<scalar;
+  using Bits=std::uint64_t;
+  for (int axis=0;axis<3;++axis) for (int dir:{-1,1}) {
+    const Int3 n{64,7,6};
+    const int length=axis==0 ? n.x : axis==1 ? n.y : n.z;
+    const auto lines=std::size_t(n.y)*n.z;
+    const auto count=lines*n.x;
+    auto seed=make_field(200,n,8,0,1,2000);
+    auto state=make_field(201,n,8,1,1,2001);
+    auto scratch=make_field(202,n,8,1,1,2002);
+    std::vector<unsigned char> changes(count), flags(std::size_t(n.x+2)*(n.y+2)*(n.z+2));
+    std::vector<Bits> dirty(lines),queue(lines,~Bits{});
+    std::vector<detail::FluxStencilRow> rows(count);
+    const auto at=[&](int i) {
+      Int3 c{63,2,3};
+      (axis==0 ? c.x : axis==1 ? c.y : c.z)=dir>0 ? i : length-1-i;
+      return c;
+    };
+    const auto line=[&](Int3 c){return std::size_t(c.z)*n.y+c.y;};
+    const auto index=[&](Int3 c){return line(c)*n.x+c.x;};
+    const auto flag=[&](Int3 c){return (std::size_t(c.z+1)*(n.y+2)+c.y+1)*(n.x+2)+c.x+1;};
+    const int outgoing=2*axis+(dir>0 ? 1 : 0);
+    for(int i=0;i<length;++i) {
+      const auto c=at(i);
+      auto& row=rows[index(c)];
+      row.mass=1.;
+      row.diagonal=2.;
+      if (i>0) {
+        row.dm[outgoing^1]=-1.;
+        row.incoming=1U<<(outgoing^1);
+      }
+      if(i+1<length) row.dm[outgoing]=1.;
+      seed.view.unchecked(c,scalar)=0.;
+      state.view.unchecked(c,scalar)=scratch.view.unchecked(c,scalar)=i ? 0. : 1.;
+      state.view.unchecked(c,7)=scratch.view.unchecked(c,7)=-123.;
+    }
+    const auto head=at(0);
+    dirty[line(head)]|=Bits{1}<<head.x;
+    flags[flag(head)]=changes[index(head)]=mask;
+    const detail::LocalFluxSweep sweep{rows.data(),as_const(seed.view),state.view,scratch.view,
+        {},changes.data(),flags.data(),dirty.data(),queue.data(),false};
+    if(!sweep.run(2))return false;
+    for(int i=0;i<length;++i) {
+      const auto c=at(i);
+      const double reference=std::ldexp(1.,-i);
+      if((dirty[line(c)] & (Bits{1}<<c.x))==0 || flags[flag(c)]!=mask ||
+         state.view.unchecked(c,scalar)!=reference || scratch.view.unchecked(c,scalar)!=reference ||
+         state.view.unchecked(c,7)!=-123. || scratch.view.unchecked(c,7)!=-123.)
+        return false;
+    }
+    // A rejected update can never be reported as a converged proposal.
+    seed.view.unchecked(at(1),scalar)=std::numeric_limits<double>::quiet_NaN();
+    changes[index(head)]=mask;
+    if(sweep.run(1))return false;
+  }
+  return true;
+}
+
 bool run(int mode, bool immersed=false) {
   const bool periodic=std::abs(mode)==2;
   const int direction=mode==0 ? 0 : mode>0 ? 1 : -1;
@@ -186,6 +248,37 @@ bool run(int mode, bool immersed=false) {
         masked.mass_pairing_residual==report.mass_pairing_residual &&
         std::memcmp(iterate.storage.data(),solved.data(),solved.size()*sizeof(double))==0 &&
         seed.storage==immutable;
+    if(std::getenv("HF_P9_LOCAL")) {
+      std::fill(masks.begin(),masks.end(),~std::uint64_t{});
+      std::fill(padded.storage.begin(),padded.storage.end(),std::numeric_limits<double>::quiet_NaN());
+      for(auto& row:coefficients) {
+        row.dm.fill(std::numeric_limits<double>::quiet_NaN());
+        row.mass=row.diagonal=std::numeric_limits<double>::quiet_NaN();
+        row.incoming=row.recheck=0xff;
+      }
+      const auto block_solve=[&](std::size_t words) {
+        return detail::correct_statistical_flux(kernels,as_const(density),
+            as_const(seed.view),as_const(frozen),as_const(final),dt,{active.data(),active.size()},field==5,
+            boundary,as_const(velocity),iterate.view,padded.view,halo,178,
+            reductions,close,masked,{},false,nullptr,&adjacent,{masks.data(),words},
+            {coefficients.data(),coefficients.size()},true);
+      };
+      status=block_solve(masks.size());
+      constexpr double bound=32*std::numeric_limits<double>::epsilon();
+      passed &= status && masked.convergence_residual<=bound &&
+                masked.composition_closure<=2e-12 && masked.mass_pairing_residual<=bound &&
+                seed.storage==immutable;
+      for(std::size_t i=0;i<solved.size();++i)
+        passed &= std::isfinite(solved[i]) ?
+            std::abs(iterate.storage[i]-solved[i])<=1e-12*std::max(1.,std::abs(solved[i])) :
+            std::memcmp(&iterate.storage[i],&solved[i],sizeof(double))==0;
+      // Missing scratch on a single rank must reject on all ranks before
+      // selecting a different sequence of updates on that rank.
+      if(field==0 && !shifted) {
+        status=block_solve(rank ? masks.size() : 0);
+        passed &= !status && status.code==StatusCode::invalid_plan && seed.storage==immutable;
+      }
+    }
     for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x)
       for(unsigned s=0;s<4;++s)iterate.view.unchecked({x,y,z},s)=-91.;
     status=correct();
@@ -294,7 +387,7 @@ bool native_storage() {
 }
 int main(int argc,char**argv) {
   MPI_Init(&argc,&argv);
-  bool passed=true;
+  bool passed=check_local_chains();
   for(int direction:{0,1,-1,2,-2})passed=run(direction) && passed;
   passed=run(0,true) && passed;passed=run(2,true) && passed;
   passed=native_storage() && passed;

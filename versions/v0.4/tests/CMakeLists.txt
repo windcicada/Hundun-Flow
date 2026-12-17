@@ -2721,6 +2721,12 @@ foreach(rank_count IN ITEMS 1 2 4)
       "$<TARGET_FILE:v04_esf_flux_test>")
   set_tests_properties(v04_esf_flux_mpi_${rank_count} PROPERTIES
     PROCESSORS ${rank_count} RUN_SERIAL TRUE TIMEOUT 120)
+  add_test(NAME v04_esf_local_mpi_${rank_count}
+    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${rank_count}
+      "$<TARGET_FILE:v04_esf_flux_test>")
+  set_tests_properties(v04_esf_local_mpi_${rank_count} PROPERTIES
+    PROCESSORS ${rank_count} RUN_SERIAL TRUE TIMEOUT 120
+    ENVIRONMENT "HF_P1_TEST=1;HF_P1_SPARSE=1;HF_P2_COMPONENTS=1;HF_P2_CARRIER=1;HF_P3_REMAP=1;HF_P4_LINES=1;HF_P5_EXCHANGE=1;HF_P6_FLUX=1;HF_P9_LOCAL=1")
 endforeach()
 add_executable(v04_esf_source_test mpi/esf_source_test.cpp)
 target_link_libraries(v04_esf_source_test PRIVATE hundun_v04_core MPI::MPI_C)

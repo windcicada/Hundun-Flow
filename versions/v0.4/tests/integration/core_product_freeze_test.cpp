@@ -514,6 +514,11 @@ bool test_method_history_identity() {
         detail::ColdHistoryRevision::pressure_coupled,
         ConvectiveCflDefinition::directional_max, 0U, false, false, mode);
   };
+  static_assert(signature(Mode::strict_pdf_local) != signature(Mode::strict_pdf_projection) &&
+                signature(Mode::strict_pdf_local) != signature(Mode::strict_local) &&
+                signature(Mode::strict_local) != signature(Mode::strict_carrier) &&
+                signature(Mode::strict_pdf_projection) != signature(Mode::strict_pdf_donor),
+                "restart must retain the pressure and statistical remap profile");
   static_assert(signature(Mode::strict_pdf_match) != signature(Mode::strict_pdf_start) &&
                 signature(Mode::strict_pdf_start) != signature(Mode::strict_carrier) &&
                 signature(Mode::untagged) != signature(Mode::standard) &&

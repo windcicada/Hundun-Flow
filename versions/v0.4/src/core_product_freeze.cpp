@@ -1896,6 +1896,7 @@ constexpr std::array<const char*, 16> development_keys{{
 constexpr PlanFingerprint kPdfMatch = UINT64_C(1) << (development_keys.size() + 1);
 constexpr PlanFingerprint kPdfDonor = UINT64_C(1) << (development_keys.size() + 2);
 constexpr PlanFingerprint kPdfProjection = UINT64_C(1) << (development_keys.size() + 3);
+constexpr PlanFingerprint kLocalFlux = UINT64_C(1) << (development_keys.size() + 4);
 
 PlanFingerprint development_options() noexcept {
   // Reserve zero for invalid input, including when every rank is invalid.
@@ -1920,6 +1921,15 @@ PlanFingerprint development_options() noexcept {
     if (projection[0] != '1' || projection[1] != '\0' || !(options & kPdfDonor))
       return 0;
     options |= kPdfProjection;
+  }
+  if (const char* local = std::getenv("HF_P9_LOCAL")) {
+    if (local[0] != '1' || local[1] != '\0' ||
+        !std::getenv("HF_P1_TEST") || !std::getenv("HF_P2_CARRIER") ||
+        !std::getenv("HF_P1_SPARSE") || !std::getenv("HF_P2_COMPONENTS") ||
+        !std::getenv("HF_P3_REMAP") || !std::getenv("HF_P4_LINES") ||
+        !std::getenv("HF_P6_FLUX") ||
+        (detail::pdf_start_step() && !(options & kPdfProjection))) return 0;
+    options |= kLocalFlux;
   }
   return options;
 }
@@ -3894,9 +3904,12 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       communicator, model.mesh, {}, candidate->geometry, candidate->patch);
   if (status)
     status = product_local_stage(communicator, [&] {
-      return candidate->esf.configure(model, candidate->reaction,
-                                      candidate->patch,
-                                      candidate->geometry.global_cells());
+      auto configured = candidate->esf.configure(model, candidate->reaction,
+                                                  candidate->patch,
+                                                  candidate->geometry.global_cells());
+      if (configured && (options & kLocalFlux) && !candidate->esf.flux_stencil().size)
+        return Status{StatusCode::invalid_plan, kProductInput};
+      return configured;
     });
   if (status)
     candidate->unity_lewis_enthalpy = candidate->esf.enabled() || cold_perry;
@@ -3933,6 +3946,18 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       candidate->esf_history_mode = detail::EsfHistoryMode::strict_pdf_start;
     }
   }
+  if (status && (options & kLocalFlux)) {
+    using Mode = detail::EsfHistoryMode;
+    if (!model.reaction.esf || model.reaction.esf->tcr.mode != TcrMode::off ||
+        model.time.scheme != TimeScheme::cn_be || !candidate->esf.implicit_transport() ||
+        model.spray || !candidate->esf.restart_carrier())
+      return {StatusCode::invalid_plan, kProductInput};
+    if (candidate->esf_history_mode == Mode::strict_pdf_projection)
+      candidate->esf_history_mode = Mode::strict_pdf_local;
+    else if (candidate->esf_history_mode == Mode::strict_carrier)
+      candidate->esf_history_mode = Mode::strict_local;
+    else return {StatusCode::invalid_plan, kProductInput};
+  }
   if (status && option_rank == 0) {
     if (start_step)
       std::fprintf(stderr, "pdf_start_v1 step=%llu carrier=mean_specific_volume flux=separate_interpolation\n",
@@ -3943,6 +3968,10 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       std::fprintf(stderr, "HF_P8_DONOR=1 first_bound=outflow repeated_bound=all\n");
     if (options & kPdfProjection)
       std::fprintf(stderr, "HF_P8_PROJECTION=1 projection=full_step pressure_smoothing=0 outlet_dp=zero_ghost outer_acceleration=anderson\n");
+    if (options & kLocalFlux)
+      std::fprintf(stderr, "HF_P9_LOCAL=1 first_iteration=%u passes=%u mpi_trace=%s terminal=wide_dense\n",
+                   detail::LocalFluxSweep::start, detail::LocalFluxSweep::passes,
+                   detail::LocalFluxSweep::held_mpi ? "held" : "fresh");
     std::fprintf(stderr, "development_options_v1 esf_history=%u",
                  static_cast<unsigned>(candidate->esf_history_mode));
     for (std::size_t i = 0; i < development_keys.size(); ++i)
@@ -5949,6 +5978,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       if (candidate->development_mask & kPdfProjection)
         value = detail::product_mix(value, UINT64_C(0x70646670726f6a31));
     }
+    if (candidate->development_mask & kLocalFlux)
+      value = detail::product_mix(value, UINT64_C(0x6573666c6f636131));
     value = detail::product_mix(value, candidate_lineage);
     value = detail::product_mix(value, immersed ? 1U : 0U);
     if (immersed)
@@ -11734,10 +11765,24 @@ Status ProductDriver::Impl::execute_attempt(
       if(evaluated)out.pressure={out.rho,out.drho_dp_hY,out.drho_dh_pY};
       return evaluated;
     }
-    CoupledThermoState base,candidate;
-    auto evaluated=evaluate_selected_reference(c,pressure_reference,trial_pressure.unchecked(c,0),h,y,velocity,base,hint);
+    CoupledThermoState candidate;
+    double psi{};
+    Status evaluated;
+    if ((product.development_mask & kLocalFlux) &&
+        (!product.topology || product.topology->is_fluid_global(
+            {c.x+product.patch.begin.x,c.y+product.patch.begin.y,c.z+product.patch.begin.z}))) {
+      evaluated=product.esf.evaluate_pressure_field(c,as_const(esf_auxiliary),
+          product.thermodynamics.eos_pressure(pressure_reference+trial_pressure.unchecked(c,0)),
+          h-esf_mean_anchor.unchecked(c,product.fields.esf_components-1), product.reaction,
+          product.thermodynamics,{step.accepted_step,step.generation,1},psi);
+    } else {
+      CoupledThermoState base;
+      evaluated=evaluate_selected_reference(c,pressure_reference,trial_pressure.unchecked(c,0),
+                                            h,y,velocity,base,hint);
+      if(evaluated)psi=base.pressure.drho_dp_hY;
+    }
     if(!evaluated)return evaluated;
-    const double target=rho/base.pressure.drho_dp_hY;
+    const double target=rho/psi;
     if(!std::isfinite(rho) || rho<=0 || !std::isfinite(target) || target<=0)
       return Status{StatusCode::numerical_failure,17854};
     evaluated=evaluate_selected_reference(c,target,0,h,y,velocity,candidate,hint);
@@ -13582,7 +13627,8 @@ Status ProductDriver::Impl::execute_attempt(
               as_const(esf_trial[f]),audit,
               product.ibm_equations ? &*product.ibm_equations : nullptr,
               product.use_flux_iteration_halo ? &product.flux_iteration_halo : nullptr,
-              product.esf.line_storage(),product.esf.flux_stencil());
+              product.esf.line_storage(),product.esf.flux_stencil(),
+              (product.development_mask & kLocalFlux)!=0);
           if(!local) {
             if(solved.failure_reason) {
               int rank{};MPI_Comm_rank(communicator,&rank);

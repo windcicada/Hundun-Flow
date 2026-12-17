@@ -27,7 +27,7 @@ enum class ColdHistoryRevision : std::uint8_t {
 enum class EsfHistoryMode : std::uint8_t {
   untagged = 0, standard = 1, strict = 2, strict_carrier = 3, strict_pdf_start = 4,
   strict_pdf_match = 5, strict_pdf_donor = 6, strict_pdf_projection = 7,
-  strict_pasr = 8
+  strict_pasr = 8, strict_local = 9, strict_pdf_local = 10
 };
 
 // Semantic history contract, independent of Git/build/partition identity.

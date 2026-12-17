@@ -26,6 +26,125 @@ struct FluxStencilRow {
   unsigned char incoming{},recheck{};
 };
 
+// Relax local upwind dependencies using the already assembled pressure
+// correction. These are only proposals for the next global iteration.
+// Physical donors always wait for the full boundary relation. MPI donors
+// can use the last exchanged value until the next global iteration.
+// A local sweep never tests convergence or certifies a terminal residual.
+struct LocalFluxSweep {
+  static constexpr unsigned start=3, passes=6;
+  static constexpr bool held_mpi=true;
+  using Bits = std::uint64_t;
+  const FluxStencilRow* rows;
+  ConstFieldView seed;
+  FieldView state, scratch;
+  Span<const std::uint8_t> activity;
+  unsigned char *changes, *flags;
+  Bits *dirty, *queue;
+  bool signed_auxiliary;
+  unsigned wait=63U;
+
+  static unsigned wait_mask(const BoundaryPlan& boundary) noexcept {
+    if (!held_mpi) return 63U;
+    unsigned mask=0;
+    for (unsigned f=0;f<6;++f) {
+      const BoundaryFacePlan* face=nullptr;
+      if (!boundary.face(static_cast<CartesianFace>(f),face) || !face ||
+          (face->local_owner && !face->periodic)) mask |= 1U<<f;
+    }
+    return mask;
+  }
+
+  static unsigned select(Bits bits, bool descending) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+    return descending ? 63U-unsigned(__builtin_clzll(bits)) : unsigned(__builtin_ctzll(bits));
+#else
+    unsigned bit = descending ? 63U : 0U;
+    while (!(bits & (Bits{1} << bit))) bit = descending ? bit-1 : bit+1;
+    return bit;
+#endif
+  }
+
+  static unsigned external(Int3 c, Int3 n) noexcept {
+    return unsigned(c.x==0) | (unsigned(c.x+1==n.x)<<1) |
+        (unsigned(c.y==0)<<2) | (unsigned(c.y+1==n.y)<<3) |
+        (unsigned(c.z==0)<<4) | (unsigned(c.z+1==n.z)<<5);
+  }
+
+  // Preserve the frozen row arithmetic, including the ordering and extended
+  // precision of the six incoming terms. Propagate even a signed zero change.
+  bool update(Int3 c, std::size_t line, unsigned inflow, unsigned mask) const noexcept {
+    const Int3 n = seed.interior;
+    const auto i = line*n.x+c.x;
+    if (activity.size && !activity.data[i]) return true;
+    const auto& a = rows[i];
+    if (!(a.incoming & inflow) || (a.incoming & external(c,n) & wait)) return true;
+    const Int3 donor[]={{c.x-1,c.y,c.z},{c.x+1,c.y,c.z},{c.x,c.y-1,c.z},
+                        {c.x,c.y+1,c.z},{c.x,c.y,c.z-1},{c.x,c.y,c.z+1}};
+    unsigned changed{};
+    while (mask) {
+      const auto s = select(mask,false);
+      mask &= mask-1;
+      long double rhs = static_cast<long double>(a.mass)*seed.unchecked(c,s);
+      for (unsigned f=0; f<6; ++f) if (a.dm[f]<0.)
+        rhs -= static_cast<long double>(a.dm[f])*state.unchecked(donor[f],s);
+      const auto q = double(rhs/a.diagonal);
+      if (!std::isfinite(q) || !std::isfinite(double(std::abs(a.diagonal*state.unchecked(c,s))+std::abs(rhs))) ||
+          (!signed_auxiliary && s+1<seed.components && (q<0. || q>1.))) return false;
+      if (std::memcmp(&q,&state.unchecked(c,s),sizeof q)) {
+        changed |= 1U<<s;
+        state.unchecked(c,s)=scratch.unchecked(c,s)=q;
+      }
+    }
+    if (changed) {
+      // queue/changes are consumed locally. dirty/flags keep the union for
+      // the next Jacobi sweep, even if a later update cancels this change.
+      const auto j = (std::size_t(c.z+1)*(n.y+2)+c.y+1)*(n.x+2)+c.x+1;
+      flags[j] |= static_cast<unsigned char>(changed);
+      changes[i] |= static_cast<unsigned char>(changed);
+      dirty[line] |= Bits{1}<<c.x;
+      queue[line] |= Bits{1}<<c.x;
+    }
+    return true;
+  }
+
+  bool run(unsigned count) const noexcept {
+    const auto n = seed.interior;
+    const std::size_t lines = std::size_t(n.y)*n.z;
+    std::copy_n(dirty,lines,queue);
+    // Visit each cell at most once per pass. Reversed dependencies and
+    // cycles may leave pending bits; the regular sweep owns those too.
+    for (unsigned pass=0; pass<count; ++pass) {
+      const bool descending = pass%2;
+      for (std::size_t l=0; l<lines; ++l) {
+        const auto row = descending ? lines-1-l : l;
+        if (!queue[row]) continue;
+        const int z = int(row/n.y), y = int(row%n.y);
+        Bits left=~Bits{};
+        while (const Bits pending = queue[row]&left) {
+          const int x = int(select(pending,descending));
+          const Bits bit = Bits{1}<<x;
+          left = descending ? bit-1 : ~(bit | (bit-1));
+          queue[row] ^= bit;
+          const auto i = row*n.x+x;
+          const unsigned mask = changes[i];
+          changes[i]=0;
+          if (!mask || (activity.size && !activity.data[i])) continue;
+          const auto& dm = rows[i].dm;
+          if ((x && dm[0]>0. && !update({x-1,y,z},row,2,mask)) ||
+              (x+1<n.x && dm[1]>0. && !update({x+1,y,z},row,1,mask)) ||
+              (y && dm[2]>0. && !update({x,y-1,z},row-1,8,mask)) ||
+              (y+1<n.y && dm[3]>0. && !update({x,y+1,z},row+1,4,mask)) ||
+              (z && dm[4]>0. && !update({x,y,z-1},row-n.y,32,mask)) ||
+              (z+1<n.z && dm[5]>0. && !update({x,y,z+1},row+n.y,16,mask)))
+            return false;
+        }
+      }
+    }
+    return true;
+  }
+};
+
 struct StatisticalFluxReport {
   unsigned iterations{};
   double residual{};
@@ -64,7 +183,7 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
     StatisticalFluxReport& report, ConstFieldView candidate={},
     bool audit_only=false, const IbmEquationInterfacePlan* immersed=nullptr,
     HaloEngine* adjacent_halo=nullptr, Span<std::uint64_t> line_storage={},
-    Span<FluxStencilRow> coefficients={}) noexcept {
+    Span<FluxStencilRow> coefficients={}, bool local_sweeps=false) noexcept {
   constexpr std::uint32_t invalid = 10231U, unconverged = 10232U;
   constexpr double tolerance = 32 * std::numeric_limits<double>::epsilon();
   report = {};
@@ -224,6 +343,11 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
   auto* const pending_lines=previous ? previous+lines : nullptr;
   auto* const frozen=previous && !audit_only && coefficients.size>=count
       ? coefficients.data : nullptr;
+  // Never fall back to a different update order on allocation failure.
+  // The next halo consensus conveys this failure to every participant.
+  if(local_sweeps && !audit_only && !frozen)
+    local={StatusCode::invalid_plan,invalid};
+  const unsigned wait = local_sweeps ? LocalFluxSweep::wait_mask(boundary) : 63U;
   const Bits valid_x=cells.x>=64 ? ~Bits{} : (Bits{1}<<cells.x)-1;
   const auto lowest=[](Bits word) -> unsigned {
 #if defined(__GNUC__) || defined(__clang__)
@@ -247,7 +371,7 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
       result=adjacent_halo->enter_prepared_epoch();
       if(result)epoch.plan=adjacent_halo;
     }
-    return reductions.consensus(result);
+    return reductions.consensus(result ? local : result);
   };
   for (unsigned iteration=0;iteration<128;++iteration) {
     ++iterate.revision;
@@ -508,6 +632,12 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
           }
         }
         previous[row]=dirty_line;
+      }
+      if(local_sweeps && iteration>=LocalFluxSweep::start && iteration+1<128) {
+        const LocalFluxSweep sweep{frozen,seed,iterate,next,activity,changed.get(),flags.get(),
+                                   previous,pending_lines,signed_auxiliary,wait};
+        if(!sweep.run(LocalFluxSweep::passes))
+          local={StatusCode::rejected_step,invalid};
       }
     } else if(staged) {
       std::size_t k{};

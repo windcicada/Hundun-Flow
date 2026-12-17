@@ -107,6 +107,8 @@ public:
                              portable::GasQueryOutput &) noexcept override;
   portable::Status query_sample(const portable::GasQuery &,portable::GasQueryOutput &) noexcept override;
   portable::Status query_thermo(const portable::GasQuery &,portable::GasQueryOutput &) noexcept override;
+  bool try_thermo_pressure(const portable::GasQuery&, const portable::GasSample&,
+                           portable::GasSample&) noexcept override;
   const combustion::ChemistryIdentity &closure_identity() const noexcept;
   portable::Status advance_gas(const portable::GasAdvanceQuery &,
                                portable::GasAdvanceOutput &) noexcept override;

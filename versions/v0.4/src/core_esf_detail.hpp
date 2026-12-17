@@ -119,6 +119,7 @@ public:
       const auto view=gas.gas_query()->ideal_gas_nasa7();
       thermal_reuse_=view.species && view.species_count==ns_ &&
           view.composition_fingerprint==gas.gas_identity().composition_fingerprint;
+      pressure_sample_=thermal_reuse_ && std::getenv("HF_P9_LOCAL");
     }
     // Row structure is rebuilt for each immutable sequential solve.
     const bool indexed=implicit && std::getenv("HF_P4_STENCIL");
@@ -1644,6 +1645,28 @@ public:
   // This read-only closure also serves accepted/restarted states. The caller
   // supplies their revision; proposal-seed access has its separate lifetime
   // checks. Evaluate into scratch first: an EOS failure preserves outputs.
+  // A density root first needs only field zero's pressure derivative.
+  // Use its ordinary normalization, revision, EOS and cache slot. All
+  // physical fields are still validated at the resulting pressure.
+  Status evaluate_pressure_field(Int3 cell, ConstFieldView auxiliary, double pressure,
+      double delta_h, const ProductReactionSources& gas, const ThermodynamicsPlan& thermo,
+      portable::Revision revision, double& psi) noexcept {
+    if (!implicit_transport() || gas.fingerprint()!=gas_fingerprint_ ||
+        revision.algorithm_version!=1 || revision.input_revision==0 ||
+        !std::isfinite(pressure) || pressure<=0 || !std::isfinite(delta_h) ||
+        cell.x<0 || cell.x>=cells_.x || cell.y<0 || cell.y>=cells_.y ||
+        cell.z<0 || cell.z>=cells_.z || !valid_cell_view(auxiliary,cells_,0,stride_,0))
+      return invalid();
+    std::array<double,UINT8_MAX> row{};
+    for (std::size_t j=0; j<stride_; ++j)
+      row[j]=auxiliary.unchecked(cell,j)+(j==ns_ ? delta_h : 0.);
+    esf::detail::AuxiliaryPressureState state;
+    const auto index=(std::size_t(cell.z)*cells_.y+cell.y)*cells_.x+cell.x;
+    auto status=query_auxiliary(gas,thermo,row.data(),pressure,revision,&state,
+                                nullptr,count_*spec_.fields+index);
+    if (status) psi=state.density_pressure_derivative;
+    return status;
+  }
   Status evaluate_dual_state_cell(Int3 cell, Span<const FieldView> fields,
       ConstFieldView auxiliary, double pressure, double delta_h, Real3 velocity,
       const ProductReactionSources& gas, const ThermodynamicsPlan& thermo,
@@ -1814,6 +1837,7 @@ private:
   std::vector<double> molecular_transport_cache_;
   bool deterministic_{},restart_carrier_{};
   bool native_eos_compatible_{},thermal_reuse_{};
+  bool pressure_sample_{};
   struct ThermalEntry {
     PlanFingerprint plan{};
     double temperature{},cp{},psi{};
@@ -1932,11 +1956,12 @@ private:
               std::abs(a-b)<=1e-8*std::max({1.,std::abs(a),std::abs(b)});
         };
         const auto& v=result.sample;
-        // Re-query the provider at the new pressure. The same PT state
-        // must reproduce the accepted PH solution exactly (including h).
-        // Any uncertainty falls through to the original double inversion.
+        // Ask the provider for the same PT state at the new pressure.
+        // A pressure-only operation is optional. Both paths must reproduce
+        // the accepted PH solution exactly before refreshing the cache.
         if (rho>0 && std::isfinite(rho) && chi<0 && std::isfinite(chi) &&
-            gas.gas_query()->query_thermo(q,result)==portable::Status::success &&
+            ((pressure_sample_ && gas.gas_query()->try_thermo_pressure(q,saved,result.sample)) ||
+             gas.gas_query()->query_thermo(q,result)==portable::Status::success) &&
             result.capacity==ns_ && result.diffusivities_m2_per_s==diffusion_.data() &&
             result.species_enthalpies_j_per_kg==enthalpies_.data() &&
             result.net_mass_rates_kg_per_m3_s==query_rates_.data() &&
