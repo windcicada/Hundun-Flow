@@ -647,6 +647,63 @@ class ColdPressureOperator final : public LinearOperator {
 // Rank-local DILU: REFERENCE uses a local incomplete-factorization pressure
 // preconditioner. Retain opposite-direction coefficient products here since
 // compress and volume normalization make the C++ pressure rows nonsymmetric.
+// A block DILU drops couplings at rank cuts. In a nominally one-dimensional
+// flow those local sweeps can manufacture a small transverse velocity
+// gradient. The nonlinear SGS clock in dyn711 can distinguish even that
+// perturbation. Use the same pointwise scaling on all ranks when the
+// assembled operator admits a strong bound on ||I - D^{-1} A||_inf.
+// The matrix, original residual and Krylov stopping test do not change.
+class ColdDiagonalScaling final : public LinearPreconditioner {
+ public:
+  ColdDiagonalScaling(const std::vector<ColdPressureRow>& rows,
+                      Int3 cells, LinearIdentity identity) noexcept
+      : rows_(rows), cells_(cells), identity_(identity) {}
+
+  static bool admitted(double global_ratio) noexcept {
+    return global_ratio >= 0.0 && global_ratio <= 0.5;
+  }
+
+  static Status maximum_ratio(const std::vector<ColdPressureRow>& rows,
+                              double& ratio) noexcept {
+    double maximum{};
+    for (const auto& row : rows) {
+      if (!(row.diagonal > 0.0) || !std::isfinite(row.diagonal))
+        return {StatusCode::numerical_failure, 17803};
+      double sum{};
+      for (double value : row.neighbour) sum += std::abs(value);
+      const double current = sum / row.diagonal;
+      if (!std::isfinite(current))
+        return {StatusCode::numerical_failure, 17803};
+      maximum = std::max(maximum, current);
+    }
+    ratio = maximum;
+    return {};
+  }
+
+  LinearPreconditionerCertificate certificate() const noexcept override {
+    return {identity_, UINT64_C(0x434f4c4444494147),
+            LinearPreconditionerClass::fixed_general};
+  }
+
+  Status apply(ConstFieldView input, FieldView output,
+               std::uint32_t) noexcept override {
+    if (rows_.size() != std::size_t(cells_.x) * cells_.y * cells_.z)
+      return {StatusCode::invalid_plan, 17803};
+    std::size_t i{};
+    for (int z = 0; z < cells_.z; ++z)
+      for (int y = 0; y < cells_.y; ++y)
+        for (int x = 0; x < cells_.x; ++x, ++i)
+          output.unchecked({x, y, z}, 0) =
+              input.unchecked({x, y, z}, 0) / rows_[i].diagonal;
+    return {};
+  }
+
+ private:
+  const std::vector<ColdPressureRow>& rows_;
+  Int3 cells_;
+  LinearIdentity identity_;
+};
+
 class ColdPressureDilu final : public LinearPreconditioner {
  public:
   // Each sweep streams exactly one half row. Storage belongs to the caller.

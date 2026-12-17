@@ -37,6 +37,7 @@ struct ScalarCorrectionRuntime {
   LinearSolveControl control;
   ScalarWork* work{};
   Span<std::uint8_t> stencil{};
+  bool prefer_diagonal{};
 };
 
 inline Status report_scalar_work(const char* module,const ScalarWork& work,MPI_Comm comm) noexcept {
@@ -143,10 +144,22 @@ LinearSolveResult correct_scalar(const FrozenScalarProblem& p,
   if(runtime.work)runtime.work->closure+=MPI_Wtime()-clock;
   clock=MPI_Wtime();
   // Row closure already divides the integrated equation by cell volume.
-  status=runtime.preconditioner.prepare();
+  bool use_diagonal = false;
+  if (runtime.prefer_diagonal) {
+    double local{}, global{};
+    status = ColdDiagonalScaling::maximum_ratio(runtime.rows, local);
+    status = runtime.reductions.checked_max({&local, 1}, {&global, 1}, status);
+    use_diagonal = status && ColdDiagonalScaling::admitted(global);
+  }
+  ColdDiagonalScaling diagonal(runtime.rows, cells, runtime.identity);
+  LinearPreconditioner& pc = use_diagonal
+      ? static_cast<LinearPreconditioner&>(diagonal)
+      : static_cast<LinearPreconditioner&>(runtime.preconditioner);
+  if (status && !use_diagonal) status=runtime.preconditioner.prepare();
   if(runtime.work) {
     runtime.work->factor+=MPI_Wtime()-clock;
-    runtime.work->factor_reuses+=runtime.preconditioner.reused_last_prepare();
+    runtime.work->factor_reuses+=!use_diagonal && runtime.preconditioner.reused_last_prepare();
+    runtime.work->reductions+=runtime.prefer_diagonal;
   }
   status=runtime.reductions.consensus(status);
   if(!status) {
@@ -164,8 +177,8 @@ LinearSolveResult correct_scalar(const FrozenScalarProblem& p,
   clock=MPI_Wtime();
   op.prepare_frozen_stencil(runtime.stencil);
   result=runtime.control.maximum_norm
-      ? solve_bicgstab(op,runtime.preconditioner,invocation,runtime.workspace,runtime.reductions)
-      : solve_fgmres(op,runtime.preconditioner,invocation,runtime.workspace,runtime.reductions);
+      ? solve_bicgstab(op,pc,invocation,runtime.workspace,runtime.reductions)
+      : solve_fgmres(op,pc,invocation,runtime.workspace,runtime.reductions);
   if(runtime.work) {
     runtime.work->solve+=MPI_Wtime()-clock;
     runtime.work->operators+=result.operator_applies;

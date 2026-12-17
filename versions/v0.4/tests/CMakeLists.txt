@@ -2515,6 +2515,7 @@ if(HUNDUN_ENABLE_REACTING_CANTERA)
         "$<TARGET_FILE:v04_kerosene_esf_test>" "${dyn_fields}" ${dyn_history_options})
     set_tests_properties(v04_dyn711_${dyn_fields}_cli PROPERTIES TIMEOUT 300 PROCESSORS 4 RUN_SERIAL TRUE)
   endforeach()
+  set_tests_properties(v04_dyn711_16_cli PROPERTIES PROCESSORS 8)
   add_executable(v04_history_current_test integration/history_current_test.cpp)
   target_link_libraries(v04_history_current_test PRIVATE hundun_v04_core MPI::MPI_C)
   add_test(NAME v04_dyn711_remix_cli

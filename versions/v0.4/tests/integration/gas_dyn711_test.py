@@ -144,6 +144,17 @@ call(args, work/'compare.log')
 comparison = (work/'compare.log').read_text()
 assert 'dyn711_history clocks=restored' in comparison and 'passed=1' in comparison
 assert not uniform or roundoff_applications>0
+all_axes = None
+if not cold and fields == 16:
+    # Include a decomposition cutting the streamwise direction as well.
+    # Preserve the original two- and four-rank comparison above.
+    eight = run('all_axes', 8, 1, seed)
+    assert 'cn_pressure_preconditioner kind=diagonal ' in (work/'all_axes.log').read_text()
+    call([mpi, '--oversubscribe', '--bind-to', 'none', '-n', 4, compare,
+          work, two/'Restart', eight/'Restart', '--reference-linear'],
+         work/'all_axes_compare.log')
+    all_axes = (work/'all_axes_compare.log').read_text()
+    assert 'dyn711_history clocks=restored' in all_axes and 'passed=1' in all_axes
 current_history=None
 if not cold and len(sys.argv)>8:
     migrated=work.with_name(work.name+'m')
@@ -169,7 +180,8 @@ report = dict(fields=fields, steps=1 if cold else 9, source_ranks=2,
     uniform=uniform, roundoff_applications=roundoff_applications,
     mass_defect=max_mass, energy_defect=max_energy, element_defect=max_element,
     binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
-    comparison=comparison, current_history=current_history, passed=True)
+    comparison=comparison, all_axes_comparison=all_axes,
+    current_history=current_history, passed=True)
 (work/'result.json').write_text(json.dumps(report,indent=2)+'\n')
 print('dyn711 fields=%d cold_remix=%s mass=%.5g energy=%.5g elements=%.5g passed=1' %
       (fields,cold,max_mass,max_energy,max_element))

@@ -128,7 +128,45 @@ bool close(double actual, double expected) {
              1.0e-13 * std::max(1.0, std::abs(expected));
 }
 
+bool check_point_scaling() {
+  using Scaling = detail::ColdDiagonalScaling;
+  const Int3 cells{3, 2, 2};
+  std::vector<detail::ColdPressureRow> rows(12);
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    rows[i].diagonal = 4.0 + i;
+    rows[i].neighbour[0] = -0.25 * rows[i].diagonal;
+    rows[i].neighbour[3] = 0.25 * rows[i].diagonal;
+  }
+  double ratio{};
+  if (!Scaling::maximum_ratio(rows, ratio) || ratio != 0.5 ||
+      !Scaling::admitted(ratio) || Scaling::admitted(-1.0) ||
+      Scaling::admitted(NAN)) return false;
+  auto input = make_field(cells);
+  auto output = make_field(cells);
+  Scaling diagonal(rows, cells, {});
+  if (!diagonal.apply(as_const(input.view), output.view, 0)) return false;
+  std::size_t i{};
+  for (int z = 0; z < cells.z; ++z)
+    for (int y = 0; y < cells.y; ++y)
+      for (int x = 0; x < cells.x; ++x, ++i)
+        if (output.view.unchecked({x, y, z}, 0) !=
+            input.view.unchecked({x, y, z}, 0) / rows[i].diagonal)
+          return false;
+  if (output.view.unchecked({-1, 0, 0}, 0) != -777.0) return false;
+  rows.back().neighbour[5] = 1.0;
+  if (!Scaling::maximum_ratio(rows, ratio) || Scaling::admitted(ratio))
+    return false;
+  rows.back().diagonal = 0.0;
+  if (Scaling::maximum_ratio(rows, ratio)) return false;
+  rows.back().diagonal = 4.0;
+  rows.back().neighbour[5] = INFINITY;
+  if (Scaling::maximum_ratio(rows, ratio)) return false;
+  rows.pop_back();
+  return !diagonal.apply(as_const(input.view), output.view, 0);
+}
+
 bool run_test() {
+  if (!expect(check_point_scaling(), "diagonal scaling and admission")) return false;
   CartesianGeometryPlan geometry;
   MeshPatch patch;
   bool passed = expect(

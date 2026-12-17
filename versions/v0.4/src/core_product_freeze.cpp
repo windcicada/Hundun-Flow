@@ -10583,7 +10583,7 @@ Status ProductDriver::Impl::execute_attempt(
             const unsigned maximum_iterations = accurate_transport ? 100 :
                 product.esf.deterministic() ? 50 : 10;
             detail::ScalarCorrectionRuntime runtime{rows,pc,product.krylov_halo,workspace,product.reductions,
-                identity,{tolerance*reference_scale[c],0.,maximum_iterations,maximum_iterations+1,0,true,true,true},&pdf_work,product.esf.stencil_storage()};
+                identity,{tolerance*reference_scale[c],0.,maximum_iterations,maximum_iterations+1,0,true,true,true},&pdf_work,product.esf.stencil_storage(),product.esf.dyn711()};
             detail::FrozenScalarProblem problem{product.equations.kernels(),product.boundary,
                 heat ? BoundaryStage::enthalpy : BoundaryStage::scalar,
                 heat ? product.schemes.enthalpy() : product.schemes.species(),
@@ -14768,15 +14768,15 @@ Status ProductDriver::Impl::execute_attempt(
           detail::VolumeScaledPreconditioner mg(pressure_mg,
               product.equations.kernels(), pressure_energy_e_p);
           double local_ratio{};
-          for (const auto& row : rows) {
-            double sum{};
-            for (const double coefficient : row.neighbour) sum += std::abs(coefficient);
-            local_ratio = std::max(local_ratio, sum / row.diagonal);
-          }
+          if (probe_status) probe_status =
+              detail::ColdDiagonalScaling::maximum_ratio(rows, local_ratio);
           double global_ratio{};
           probe_status = product.reductions.consensus(probe_status);
           if (probe_status) probe_status = product.reductions.checked_max(
               {&local_ratio, 1U}, {&global_ratio, 1U});
+          const bool use_diagonal = dual_esf && product.esf.dyn711() &&
+              !use_iccg && detail::ColdDiagonalScaling::admitted(global_ratio);
+          detail::ColdDiagonalScaling diagonal_pc(rows, cells, identity);
           const bool use_mg = !dual_esf && !use_iccg && global_ratio > 0.5;
           phase_timer.phase(6);
           const double setup_begin = MPI_Wtime();
@@ -14900,7 +14900,7 @@ Status ProductDriver::Impl::execute_attempt(
               probe_status = pressure_mg.update_coefficients(identity, numeric,
                   coefficients, &pressure_mg_counters);
             }
-          } else if (probe_status) probe_status = dilu.prepare();
+          } else if (probe_status && !use_diagonal) probe_status = dilu.prepare();
           const double setup = MPI_Wtime() - setup_begin;
           probe_status = product.reductions.consensus(probe_status);
           int rank{};
@@ -14911,10 +14911,12 @@ Status ProductDriver::Impl::execute_attempt(
                            unsigned(probe_status.code), probe_status.detail);
             return probe_status;
           }
-          LinearPreconditioner& pc = use_iccg ? static_cast<LinearPreconditioner&>(*iccg)
+          LinearPreconditioner& pc = use_diagonal
+              ? static_cast<LinearPreconditioner&>(diagonal_pc)
+              : use_iccg ? static_cast<LinearPreconditioner&>(*iccg)
               : use_mg ? static_cast<LinearPreconditioner&>(mg) : static_cast<LinearPreconditioner&>(dilu);
           if (rank == 0) std::fprintf(stdout, "cn_pressure_preconditioner kind=%s face_diagonal_ratio=%.17g spd_admitted=%d grounding_exchanges=%u\n",
-              use_iccg ? "iccg" : use_mg ? "multigrid" : "dilu", global_ratio,
+              use_diagonal ? "diagonal" : use_iccg ? "iccg" : use_mg ? "multigrid" : "dilu", global_ratio,
               int(iccg_admission.spd),iccg_admission.grounding_exchanges);
           if (pressure_mg_profiling) {
             // Diagnostic identity of the actual distributed matrix and RHS.

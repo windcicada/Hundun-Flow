@@ -235,6 +235,7 @@ public:
       if(spec.tcr.model==TcrModel::dyn711_v1) {
         string("dyn711-v1;rate-window-8-evaluate-9;cphi-1-2-9;mass-filter;local-sgs-times-v1");
         string("resolved-sgs-k-limit-v1");
+        string("dyn711-pressure-pdf-point-scaling-half-bound-v1");
         string("physical-mean-psr-ph;single-interval-conservative-remix;terminal-statistics-v1;bilger-cn-v1");
         string(spec.tcr.fuel);string(spec.tcr.mixture_fraction);
         std::uint64_t bits;std::memcpy(&bits,&spec.tcr.oxidizer_oxygen_mass_fraction,8);integer(bits);
