@@ -932,22 +932,23 @@ Status ThermodynamicsPlan::evaluate_thermal_impl(
       }
       if (residual > 0.0) {
         upper = temperature;
+        high_h = evaluated_h;
+        high_cp = cp;
+        high_r = gas;
       } else {
         lower = temperature;
+        low_h = evaluated_h;
+        low_cp = cp;
+        low_r = gas;
       }
       if (diagnostic != nullptr) {
         diagnostic->lower_temperature = lower;
         diagnostic->upper_temperature = upper;
       }
       if (std::nextafter(lower, upper) == upper) {
-        double hl = 0.0, cpl = 0.0, rl = 0.0;
-        double hu = 0.0, cpu = 0.0, ru = 0.0;
-        status = mixture_properties(lower, independent_mass_fractions,
-                                    dependent, hl, cpl, rl);
-        if (status)
-          status = mixture_properties(upper, independent_mass_fractions,
-                                      dependent, hu, cpu, ru);
-        if (!status) return status;
+        // The active endpoints already hold these exact evaluations.
+        const double hl = low_h, cpl = low_cp, rl = low_r;
+        const double hu = high_h, cpu = high_cp, ru = high_r;
         // Do not cross a polynomial branch jump or accept an out-of-range h.
         // For a smooth monotone bracket, its h width is at most cp*dT plus
         // endpoint evaluation errors (and the rounded subtraction error).

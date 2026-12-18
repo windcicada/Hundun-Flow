@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "mesh_partition_detail.hpp"
+
 #include "hundun/v04_mesh.hpp"
 
 #include "mesh_focus_detail.hpp"
@@ -146,18 +148,6 @@ GridChoice choose_grid(Int3 cells, std::int32_t ranks) noexcept {
   return best;
 }
 
-void split_axis(std::int32_t global, std::int32_t partitions,
-                std::int32_t coordinate, std::int32_t& begin,
-                std::int32_t& count) noexcept {
-  const std::int32_t quotient = global / partitions;
-  const std::int32_t remainder = global % partitions;
-  count = quotient + (coordinate < remainder ? 1 : 0);
-  const std::int64_t wide_begin =
-      static_cast<std::int64_t>(coordinate) * quotient +
-      std::min(coordinate, remainder);
-  begin = static_cast<std::int32_t>(wide_begin);
-}
-
 }  // namespace
 
 namespace detail {
@@ -167,15 +157,13 @@ std::uint64_t maximum_patch_cells(Int3 global_cells,
   if (!valid_cells(global_cells) || !valid_cells(process_grid)) {
     return 0U;
   }
-  const std::uint64_t x = static_cast<std::uint64_t>(
-      global_cells.x / process_grid.x +
-      (global_cells.x % process_grid.x != 0 ? 1 : 0));
-  const std::uint64_t y = static_cast<std::uint64_t>(
-      global_cells.y / process_grid.y +
-      (global_cells.y % process_grid.y != 0 ? 1 : 0));
-  const std::uint64_t z = static_cast<std::uint64_t>(
-      global_cells.z / process_grid.z +
-      (global_cells.z % process_grid.z != 0 ? 1 : 0));
+  const auto x = static_cast<std::uint64_t>(
+      partition::max_width(0, global_cells.x, process_grid.x));
+  const auto y = static_cast<std::uint64_t>(
+      partition::max_width(1, global_cells.y, process_grid.y));
+  const auto z = static_cast<std::uint64_t>(
+      partition::max_width(2, global_cells.z, process_grid.z));
+  if (!x || !y || !z) return 0U;
   if (x > std::numeric_limits<std::uint64_t>::max() / y ||
       x * y > std::numeric_limits<std::uint64_t>::max() / z) {
     return 0U;
@@ -202,7 +190,7 @@ Status make_mesh_patch(std::int32_t rank, std::int32_t rank_count,
   for (int axis = 0; axis < 3; ++axis) {
     std::int32_t begin = 0;
     std::int32_t count = 0;
-    split_axis(component(global_cells, axis), component(choice.grid, axis),
+    partition::split(axis, component(global_cells, axis), component(choice.grid, axis),
                component(candidate.process_coord, axis), begin, count);
     set_component(candidate.begin, axis, begin);
     set_component(candidate.cells, axis, count);

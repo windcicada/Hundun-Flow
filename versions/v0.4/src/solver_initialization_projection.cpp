@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "mesh_partition_detail.hpp"
+
 #include "hundun/v04_initialization.hpp"
 
 #include "field_view_interval_detail.hpp"
@@ -1226,14 +1228,6 @@ Status compile_components_scalable(Implementation &impl) {
     });
     if (!local) return local;
 
-    const auto owner_axis = [](std::int32_t index, std::int32_t extent,
-                               std::int32_t partitions) noexcept {
-      const std::int32_t quotient = extent / partitions;
-      const std::int32_t remainder = extent % partitions;
-      const std::int32_t threshold = (quotient + 1) * remainder;
-      return index < threshold ? index / (quotient + 1)
-                               : remainder + (index - threshold) / quotient;
-    };
     const auto owner_rank = [&](std::uint64_t gid) noexcept {
       const std::uint64_t xy = static_cast<std::uint64_t>(global.x) * global.y;
       const std::int32_t z = static_cast<std::int32_t>(gid / xy);
@@ -1242,9 +1236,9 @@ Status compile_components_scalable(Implementation &impl) {
       const std::int32_t x = static_cast<std::int32_t>(
           gid - static_cast<std::uint64_t>(y) * global.x);
       return rank_from_coord(
-          {owner_axis(x, global.x, impl.patch.process_grid.x),
-           owner_axis(y, global.y, impl.patch.process_grid.y),
-           owner_axis(z, global.z, impl.patch.process_grid.z)});
+          {partition::owner(0, x, global.x, impl.patch.process_grid.x),
+           partition::owner(1, y, global.y, impl.patch.process_grid.y),
+           partition::owner(2, z, global.z, impl.patch.process_grid.z)});
     };
 
     std::uint64_t local_owned_components = 0U;

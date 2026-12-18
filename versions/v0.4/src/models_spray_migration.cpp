@@ -2,6 +2,8 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat:
 // windcicada | Year.M: 2026.09
 
+#include "mesh_partition_detail.hpp"
+
 #include "mesh_focus_detail.hpp"
 #include "models_spray_migration_detail.hpp"
 
@@ -99,14 +101,6 @@ bool valid(const ParcelMigrationValue &value) noexcept {
          std::isfinite(value.tab_deformation) &&
          std::isfinite(value.tab_deformation_rate_per_s) && valid_sgs_state(value.sgs);
 }
-int owner_coordinate(int index, int cells, int partitions) noexcept {
-  const int ordinary = cells / partitions;
-  const int extra = cells % partitions;
-  const std::int64_t extended = static_cast<std::int64_t>(ordinary + 1) * extra;
-  return index < extended
-             ? index / (ordinary + 1)
-             : extra + static_cast<int>((index - extended) / ordinary);
-}
 } // namespace
 
 Status ParcelMigrationPlan::configure(MPI_Comm communicator, Int3 cells,
@@ -196,12 +190,12 @@ int ParcelMigrationPlan::owner(std::uint64_t cell) const noexcept {
   const std::uint64_t z = cell / static_cast<std::uint64_t>(global_cells_.y);
   if (z >= static_cast<std::uint64_t>(global_cells_.z))
     return -1;
-  return owner_coordinate(static_cast<int>(x), global_cells_.x,
+  return partition::owner(0, static_cast<int>(x), global_cells_.x,
                           process_grid_.x) +
          process_grid_.x *
-             (owner_coordinate(static_cast<int>(y), global_cells_.y,
+             (partition::owner(1, static_cast<int>(y), global_cells_.y,
                                process_grid_.y) +
-              process_grid_.y * owner_coordinate(static_cast<int>(z),
+              process_grid_.y * partition::owner(2, static_cast<int>(z),
                                                  global_cells_.z,
                                                  process_grid_.z));
 }
@@ -478,7 +472,7 @@ Status CartesianParcelLocationProvider::locate(
     if (!std::isfinite(coordinate) || coordinate < 0 || coordinate >= counts[d])
       return invalid(MigrationDetail::location_unavailable);
     cell[d] = static_cast<int>(std::floor(coordinate));
-    owner_cell[d] = owner_coordinate(cell[d], counts[d], partitions[d]);
+    owner_cell[d] = partition::owner(static_cast<int>(d), cell[d], counts[d], partitions[d]);
   }
   ParcelLocation result;
   result.revision = revision;

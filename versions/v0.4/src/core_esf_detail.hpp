@@ -1781,6 +1781,34 @@ public:
     out=candidate;
     return {};
   }
+  // Only collect statistics during a complete outer solve. Endpoint audits
+  // and chemistry have different query populations and are excluded here.
+  void begin_ph_report() noexcept {
+    ph_ = {};
+    ph_.active = true;
+  }
+  Status end_ph_report(MPI_Comm comm, int rank, unsigned outer,
+                       double before_h, double after_h) noexcept {
+    ph_.active = false;
+    int size{};
+    const unsigned long long counts[]{ph_.calls, ph_.iterations, ph_.fallbacks};
+    unsigned long long total[3]{};
+    const double times[]{before_h, after_h};
+    double sum[2]{};
+    const double peaks[]{before_h, after_h, ph_.max_delta_k};
+    double peak[3]{};
+    if (MPI_Comm_size(comm, &size) != MPI_SUCCESS ||
+        MPI_Reduce(counts, total, 3, MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0, comm) != MPI_SUCCESS ||
+        MPI_Reduce(times, sum, 2, MPI_DOUBLE, MPI_SUM, 0, comm) != MPI_SUCCESS ||
+        MPI_Reduce(peaks, peak, 3, MPI_DOUBLE, MPI_MAX, 0, comm) != MPI_SUCCESS)
+      return {StatusCode::mpi_failure, 10237};
+    if (!rank)
+      std::fprintf(stdout, "esf_ph_outer outer=%u hinted=%llu iterations=%llu "
+          "fallbacks=%llu max_delta_K=%.17g pre_mean_s=%.9g pre_max_s=%.9g "
+          "post_mean_s=%.9g post_max_s=%.9g\n", outer, total[0], total[1],
+          total[2], peak[2], sum[0] / size, peak[0], sum[1] / size, peak[1]);
+    return {};
+  }
   Status report_queries(MPI_Comm communicator) noexcept {
     unsigned long long local[3]{query_calls_,query_hits_,pressure_reuses_},global[3]{};
     if (MPI_Reduce(local,global,3,MPI_UNSIGNED_LONG_LONG,MPI_SUM,0,communicator)!=MPI_SUCCESS)
@@ -1856,6 +1884,11 @@ private:
   };
   std::vector<ThermalEntry> thermal_entries_;
   std::uint64_t pressure_reuses_{};
+  struct PhReport {
+    bool active{};
+    std::uint64_t calls{}, iterations{}, fallbacks{};
+    double max_delta_k{};
+  } ph_;
   std::vector<double> pasr_fraction_;
   bool noise_allowed(Int3 cell) const noexcept {
     const int position[]{cell.x+begin_.x,cell.y+begin_.y,cell.z+begin_.z};
@@ -2027,9 +2060,17 @@ private:
     for (std::size_t s = 0; s < mapping.size; ++s)
       independent_[s] = row[mapping.data[s]];
     ThermoState native;
-    if (!thermo.evaluate(pressure, row[ns_],
-                         {independent_.data(), independent_.size()}, {},
-                         native))
+    // Keep the provider's PH solution unchanged. For a fresh ESF thermal
+    // query use its temperature only to start the independent Newton solve.
+    // No hint is carried between cells, revisions or restart generations.
+    const bool hint_native = key && pressure_sample_ && !native_state &&
+                             !deterministic_ && !native_eos_compatible_;
+    const auto invert = [&](double hint, ThermoInversionDiagnostic* diagnostic = nullptr) {
+      return thermo.evaluate(pressure, row[ns_],
+                             {independent_.data(), independent_.size()}, {},
+                             native, hint, diagnostic);
+    };
+    if (!hint_native && !invert(0.0))
       return numerical();
     portable::GasQuery request{revision,
                                gas.gas_identity().composition_fingerprint,
@@ -2061,13 +2102,28 @@ private:
              std::abs(a - b) <= 1e-8 * std::max({1., std::abs(a), std::abs(b)});
     };
     const auto &v = output.sample;
+    const auto agrees = [&]() {
+      return close(v.temperature_k, native.temperature) &&
+             close(v.density_kg_per_m3, native.rho) &&
+             close(v.cp_j_per_kg_k, native.cp);
+    };
+    if (hint_native) {
+      ThermoInversionDiagnostic diagnostic;
+      const bool ok = invert(v.temperature_k, ph_.active ? &diagnostic : nullptr) && agrees();
+      if (!ok && !invert(0.0)) return numerical();
+      if (ph_.active) {
+        ++ph_.calls;
+        ph_.iterations += diagnostic.iterations;
+        ph_.fallbacks += !ok;
+        ph_.max_delta_k = std::max(ph_.max_delta_k,
+                                   std::abs(v.temperature_k - native.temperature));
+      }
+    }
     if (v.revision != revision ||
         v.composition_fingerprint != request.composition_fingerprint ||
         !close(v.pressure_pa, pressure) ||
         !close(v.enthalpy_j_per_kg, row[ns_]) ||
-        !close(v.temperature_k, native.temperature) ||
-        !close(v.density_kg_per_m3, native.rho) ||
-        !close(v.cp_j_per_kg_k, native.cp) || !(v.cp_j_per_kg_k > 0))
+        !agrees() || !(v.cp_j_per_kg_k > 0))
       return numerical();
     sample = v;
     if(native_state)*native_state=native;

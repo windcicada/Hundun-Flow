@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "mesh_partition_detail.hpp"
+
 #include "hundun/v04_ibm.hpp"
 
 #include <mpi.h>
@@ -95,15 +97,6 @@ bool same(Int3 left, Int3 right) noexcept {
   return left.x == right.x && left.y == right.y && left.z == right.z;
 }
 
-void split_axis(std::int32_t global, std::int32_t partitions,
-                std::int32_t coordinate, std::int32_t& begin,
-                std::int32_t& cells) noexcept {
-  const std::int32_t quotient = global / partitions;
-  const std::int32_t remainder = global % partitions;
-  cells = quotient + (coordinate < remainder ? 1 : 0);
-  begin = coordinate * quotient + std::min(coordinate, remainder);
-}
-
 bool valid_patch(Int3 global, const MeshPatch& patch, int rank,
                  int size) noexcept {
   if (size <= 0 || patch.process_grid.x <= 0 ||
@@ -130,11 +123,11 @@ bool valid_patch(Int3 global, const MeshPatch& patch, int rank,
   if (expected_rank != rank) return false;
   Int3 expected_begin{};
   Int3 expected_cells{};
-  split_axis(global.x, patch.process_grid.x, patch.process_coord.x,
+  partition::split(0, global.x, patch.process_grid.x, patch.process_coord.x,
              expected_begin.x, expected_cells.x);
-  split_axis(global.y, patch.process_grid.y, patch.process_coord.y,
+  partition::split(1, global.y, patch.process_grid.y, patch.process_coord.y,
              expected_begin.y, expected_cells.y);
-  split_axis(global.z, patch.process_grid.z, patch.process_coord.z,
+  partition::split(2, global.z, patch.process_grid.z, patch.process_coord.z,
              expected_begin.z, expected_cells.z);
   return same(patch.begin, expected_begin) && same(patch.cells, expected_cells);
 }

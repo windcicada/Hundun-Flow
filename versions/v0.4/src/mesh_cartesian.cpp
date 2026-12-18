@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "mesh_partition_detail.hpp"
+
 #include "hundun/v04_mesh.hpp"
 
 #include "mesh_focus_detail.hpp"
@@ -492,10 +494,23 @@ Status CartesianGeometryCompiler::compile(
     return decomposition_consensus;
   }
 
+  // Layout affects message routing but not the physical mesh fingerprint.
+  // Reject inconsistent launch options before constructing any halo plans.
+  Hash64 routing;
+  for (const auto& a : partition::layout().axes) {
+    routing.integer(static_cast<std::uint64_t>(a.faces.size()));
+    for (const auto face : a.faces) routing.integer(face);
+  }
+  std::uint64_t root_layout = routing.finish();
+  if (MPI_Bcast(&root_layout, 1, MPI_UINT64_T, 0, communicator) != MPI_SUCCESS)
+    return {StatusCode::mpi_failure, kGeometryCollective};
+
   const std::uint64_t maximum_local =
       detail::maximum_patch_cells(global_cells, candidate_patch.process_grid);
   local_status = {};
-  if (maximum_local == 0U ||
+  if (root_layout != routing.finish()) {
+    local_status = {StatusCode::invalid_plan, kGeometryWire};
+  } else if (maximum_local == 0U ||
       (budget.bytes_per_owned_cell_upper_bound != 0U &&
        maximum_local >
            (std::numeric_limits<std::uint64_t>::max() -

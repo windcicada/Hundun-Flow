@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "mesh_partition_detail.hpp"
+
 #include "mesh_focus_detail.hpp"
 #include "models_exchange_owner_detail.hpp"
 #include <algorithm>
@@ -73,11 +75,6 @@ bool same_budget(const ExchangeSegment &a, const ExchangeSegment &b) noexcept {
              b.delta.thermochemical_enthalpy_delta_j &&
          a.delta.kinetic_energy_delta_j == b.delta.kinetic_energy_delta_j &&
          a.delta.thermal_exchange_to_gas_j == b.delta.thermal_exchange_to_gas_j;
-}
-int owner_axis(int i, int cells, int parts) noexcept {
-  const int base = cells / parts, extra = cells % parts;
-  const std::int64_t extended = std::int64_t(base + 1) * extra;
-  return i < extended ? i / (base + 1) : extra + int((i - extended) / base);
 }
 } // namespace
 NativeStatus OwnerExchangeRoutingPlan::configure(
@@ -174,9 +171,9 @@ int OwnerExchangeRoutingPlan::owner(std::uint64_t id) const noexcept {
   id /= std::uint64_t(global_.y);
   if (id >= std::uint64_t(global_.z))
     return -1;
-  return owner_axis(x, global_.x, grid_.x) +
-         grid_.x * (owner_axis(y, global_.y, grid_.y) +
-                    grid_.y * owner_axis(int(id), global_.z, grid_.z));
+  return partition::owner(0, x, global_.x, grid_.x) +
+         grid_.x * (partition::owner(1, y, global_.y, grid_.y) +
+                    grid_.y * partition::owner(2, int(id), global_.z, grid_.z));
 }
 int OwnerExchangeRoutingPlan::auditor(const ExchangeSegment &s) const noexcept {
   // Only bucket selection is hashed; the complete integer tuple is compared.

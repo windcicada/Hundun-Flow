@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "mesh_partition_detail.hpp"
+
 #include "hundun/v04_ibm.hpp"
 
 #include <mpi.h>
@@ -133,15 +135,6 @@ bool checked_multiply(std::uint64_t left, std::uint64_t right,
   return true;
 }
 
-void split_axis(std::int32_t global, std::int32_t partitions,
-                std::int32_t coordinate, std::int32_t& begin,
-                std::int32_t& cells) noexcept {
-  const std::int32_t quotient = global / partitions;
-  const std::int32_t remainder = global % partitions;
-  cells = quotient + (coordinate < remainder ? 1 : 0);
-  begin = coordinate * quotient + std::min(coordinate, remainder);
-}
-
 bool valid_patch(Int3 global, const MeshPatch& patch, int rank,
                  int size) noexcept {
   if (patch.process_grid.x <= 0 || patch.process_grid.y <= 0 ||
@@ -168,11 +161,11 @@ bool valid_patch(Int3 global, const MeshPatch& patch, int rank,
   }
   Int3 begin{};
   Int3 cells{};
-  split_axis(global.x, patch.process_grid.x, patch.process_coord.x, begin.x,
+  partition::split(0, global.x, patch.process_grid.x, patch.process_coord.x, begin.x,
              cells.x);
-  split_axis(global.y, patch.process_grid.y, patch.process_coord.y, begin.y,
+  partition::split(1, global.y, patch.process_grid.y, patch.process_coord.y, begin.y,
              cells.y);
-  split_axis(global.z, patch.process_grid.z, patch.process_coord.z, begin.z,
+  partition::split(2, global.z, patch.process_grid.z, patch.process_coord.z, begin.z,
              cells.z);
   return patch.begin.x == begin.x && patch.begin.y == begin.y &&
          patch.begin.z == begin.z && patch.cells.x == cells.x &&
@@ -273,7 +266,7 @@ bool exchange_buffer_elements(const MeshPatch& patch, Int3 global, int axis,
     return true;
   }
   Int3 count{};
-  const bool narrow = global_extent / process_extent < h;
+  const bool narrow = partition::min_width(axis, global_extent, process_extent) < h;
   if (axis == 0) {
     count = {narrow ? 1 : h, patch.cells.y, patch.cells.z};
   } else if (axis == 1) {
@@ -318,7 +311,7 @@ Status exchange_axis(MPI_Comm communicator, const MeshPatch& patch,
   // data can be forwarded across more than one neighboring rank.  The branch
   // is collective because every rank derives it from the same global shape
   // and process grid.
-  if (global_extent / process_extent < h) {
+  if (partition::min_width(axis, global_extent, process_extent) < h) {
     if (axis == 0) {
       begin.y = h;
       begin.z = h;

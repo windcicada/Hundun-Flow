@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "mesh_partition_detail.hpp"
+
 #include "hundun/v04_ibm.hpp"
 
 #include <mpi.h>
@@ -199,15 +201,6 @@ bool checked_multiply(std::uint64_t left, std::uint64_t right,
   return true;
 }
 
-void split_axis(std::int32_t global, std::int32_t partitions,
-                std::int32_t coordinate, std::int32_t& begin,
-                std::int32_t& cells) noexcept {
-  const std::int32_t quotient = global / partitions;
-  const std::int32_t remainder = global % partitions;
-  cells = quotient + (coordinate < remainder ? 1 : 0);
-  begin = coordinate * quotient + std::min(coordinate, remainder);
-}
-
 bool valid_patch(Int3 global, const MeshPatch& patch, int rank,
                  int size) noexcept {
   if (size <= 0 || patch.process_grid.x <= 0 ||
@@ -248,11 +241,11 @@ bool valid_patch(Int3 global, const MeshPatch& patch, int rank,
   }
   Int3 expected_begin{};
   Int3 expected_cells{};
-  split_axis(global.x, patch.process_grid.x, patch.process_coord.x,
+  partition::split(0, global.x, patch.process_grid.x, patch.process_coord.x,
              expected_begin.x, expected_cells.x);
-  split_axis(global.y, patch.process_grid.y, patch.process_coord.y,
+  partition::split(1, global.y, patch.process_grid.y, patch.process_coord.y,
              expected_begin.y, expected_cells.y);
-  split_axis(global.z, patch.process_grid.z, patch.process_coord.z,
+  partition::split(2, global.z, patch.process_grid.z, patch.process_coord.z,
              expected_begin.z, expected_cells.z);
   return same(patch.begin, expected_begin) &&
          same(patch.cells, expected_cells);
@@ -315,21 +308,11 @@ bool offset_index(std::int32_t base, int offset,
   return true;
 }
 
-int owner_coordinate(std::int32_t global, std::int32_t partitions,
-                     std::int32_t index) noexcept {
-  const std::int32_t quotient = global / partitions;
-  const std::int32_t remainder = global % partitions;
-  const std::int32_t long_end = (quotient + 1) * remainder;
-  if (index < long_end) {
-    return index / (quotient + 1);
-  }
-  return remainder + (index - long_end) / quotient;
-}
 
 int owner_rank(Int3 index, Int3 global, Int3 process_grid) noexcept {
-  const int x = owner_coordinate(global.x, process_grid.x, index.x);
-  const int y = owner_coordinate(global.y, process_grid.y, index.y);
-  const int z = owner_coordinate(global.z, process_grid.z, index.z);
+  const int x = partition::owner(0, index.x, global.x, process_grid.x);
+  const int y = partition::owner(1, index.y, global.y, process_grid.y);
+  const int z = partition::owner(2, index.z, global.z, process_grid.z);
   return x + process_grid.x * (y + process_grid.y * z);
 }
 

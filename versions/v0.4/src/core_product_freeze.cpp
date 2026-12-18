@@ -13815,7 +13815,10 @@ Status ProductDriver::Impl::execute_attempt(
         }
         status=product.reductions.consensus(status);if(!status)return status;
       }
+      const bool report_ph = dual_esf && (product.development_mask & kLocalFlux);
+      double before_h{}, after_h{};
       const auto refresh_scalar_thermodynamics=[&]() -> Status {
+          const double refresh_begin = report_ph ? MPI_Wtime() : 0.;
           // Refresh the density-authoritative EOS for the coupled h/Y
           // guess before assembling the conservative energy equation.
           for (int z = 0; z < cells.z && status; ++z)
@@ -13859,6 +13862,7 @@ Status ProductDriver::Impl::execute_attempt(
                 enthalpy_diffusivity.unchecked(c, 0) =
                     conductivity.unchecked(c, 0) / therm.cp;
               }
+          if (report_ph) before_h += MPI_Wtime() - refresh_begin;
           status = product.reductions.consensus(status);
           if (!status)
             return status;
@@ -14434,6 +14438,7 @@ Status ProductDriver::Impl::execute_attempt(
           status = hsolve.status;
           if (!status)
             return status;
+          const double post_begin = report_ph ? MPI_Wtime() : 0.;
           double hstats[5]{};
           for (int z = 0; z < cells.z && status; ++z)
             for (int y = 0; y < cells.y && status; ++y)
@@ -14500,6 +14505,7 @@ Status ProductDriver::Impl::execute_attempt(
                 enthalpy_diffusivity.unchecked(c, 0) =
                     conductivity.unchecked(c, 0) / thermo.cp;
               }
+          if (report_ph) after_h += MPI_Wtime() - post_begin;
           status = product.reductions.consensus(status);
           if (!status)
             return status;
@@ -14591,6 +14597,10 @@ Status ProductDriver::Impl::execute_attempt(
       for (unsigned cold_outer = 0; cold_outer < outer_limit; ++cold_outer) {
         report.cold.outer_iterations = cold_outer + 1U;
         const double outer_begin = MPI_Wtime();
+        if (report_ph) {
+          product.esf.begin_ph_report();
+          before_h = after_h = 0.;
+        }
         phase_timer.phase(1);
         if ((product.development_mask & kPdfProjection) && cold_outer) {
           double gain{};
@@ -15554,6 +15564,11 @@ Status ProductDriver::Impl::execute_attempt(
                       MPI_MAX, communicator);
         int outer_rank{};
         MPI_Comm_rank(communicator, &outer_rank);
+        if (report_ph) {
+          const auto ph = product.esf.end_ph_report(
+              communicator, outer_rank, cold_outer, before_h, after_h);
+          if (!ph) return ph;
+        }
         if (outer_rank == 0)
           std::fprintf(
               stdout,

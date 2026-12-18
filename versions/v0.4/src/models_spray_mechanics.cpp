@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "mesh_partition_detail.hpp"
+
 #include "models_spray_mechanics_detail.hpp"
 
 #include "mesh_focus_detail.hpp"
@@ -119,18 +121,6 @@ bool valid_patch(Int3 global, const MeshPatch& patch) noexcept {
          patch.process_coord.z == authoritative.process_coord.z;
 }
 
-std::int32_t owner_coordinate(std::int32_t global_index,
-                              std::int32_t global_cells,
-                              std::int32_t partitions) noexcept {
-  const std::int64_t quotient = global_cells / partitions;
-  const std::int64_t remainder = global_cells % partitions;
-  const std::int64_t wider_end = (quotient + 1) * remainder;
-  if (global_index < wider_end) {
-    return static_cast<std::int32_t>(global_index / (quotient + 1));
-  }
-  return static_cast<std::int32_t>(
-      remainder + (global_index - wider_end) / quotient);
-}
 
 bool global_cell_id(Int3 index, Int3 cells, std::uint64_t& out) noexcept {
   if (index.x < 0 || index.y < 0 || index.z < 0 || index.x >= cells.x ||
@@ -427,12 +417,9 @@ build_parcel_grid_coupling_stencil(const CartesianGeometryPlan &geometry,
             result.entry_count >= result.entries.size()) {
           return stencil_failure(ParcelGridStencilStatus::invalid_input);
         }
-        const std::int32_t owner_x = owner_coordinate(
-            index.x, cells.x, patch.process_grid.x);
-        const std::int32_t owner_y = owner_coordinate(
-            index.y, cells.y, patch.process_grid.y);
-        const std::int32_t owner_z = owner_coordinate(
-            index.z, cells.z, patch.process_grid.z);
+        const std::int32_t owner_x = partition::owner(0, index.x, cells.x, patch.process_grid.x);
+        const std::int32_t owner_y = partition::owner(1, index.y, cells.y, patch.process_grid.y);
+        const std::int32_t owner_z = partition::owner(2, index.z, cells.z, patch.process_grid.z);
         const std::int64_t owner =
             owner_x + static_cast<std::int64_t>(patch.process_grid.x) *
                           (owner_y +

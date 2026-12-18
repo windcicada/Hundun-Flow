@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "mesh_partition_detail.hpp"
+
 #include "hundun/v04_ibm.hpp"
 
 #include "field_view_interval_detail.hpp"
@@ -182,19 +184,11 @@ Int3 decode(GlobalCellId id, Int3 global, bool& valid) noexcept {
           static_cast<std::int32_t>(z)};
 }
 
-std::int32_t owner_coordinate(std::int32_t index, std::int32_t global,
-                              std::int32_t partitions) noexcept {
-  const std::int32_t base = global / partitions;
-  const std::int32_t remainder = global % partitions;
-  const std::int32_t wide_end = (base + 1) * remainder;
-  return index < wide_end ? index / (base + 1)
-                          : remainder + (index - wide_end) / base;
-}
 
 int owner_rank(Int3 global_index, Int3 global, Int3 grid) noexcept {
-  const Int3 owner{owner_coordinate(global_index.x, global.x, grid.x),
-                   owner_coordinate(global_index.y, global.y, grid.y),
-                   owner_coordinate(global_index.z, global.z, grid.z)};
+  const Int3 owner{partition::owner(0, global_index.x, global.x, grid.x),
+                   partition::owner(1, global_index.y, global.y, grid.y),
+                   partition::owner(2, global_index.z, global.z, grid.z)};
   return owner.x + grid.x * (owner.y + grid.y * owner.z);
 }
 
