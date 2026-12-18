@@ -987,7 +987,7 @@ Status prepare_solve(LinearAlgorithm algorithm,
                      LinearPreconditionerStatusScope* status_scope = nullptr,
                      LinearPreconditionerBatchTicket* batch_ticket = nullptr,
                      LinearPreconditionerApplyLifecycle* apply_lifecycle =
-                         nullptr)
+                         nullptr, bool zero_start=false)
     noexcept {
   const LinearOperatorCertificate op = linear_operator.certificate();
   const LinearPreconditionerCertificate pc = preconditioner.certificate();
@@ -1000,8 +1000,14 @@ Status prepare_solve(LinearAlgorithm algorithm,
   const Status local_valid = validate_common(
       algorithm, linear_operator, preconditioner, invocation, workspace,
       reductions);
-  const PlanFingerprint contract = solve_contract_fingerprint(
+  auto contract = solve_contract_fingerprint(
       algorithm, op, pc, invocation, workspace.requirements());
+  // The zero start omits a collective matrix application. Agree before
+  // entering either sequence, with no extra reduction.
+  if(zero_start) {
+    contract=mix_contract(contract,UINT64_C(0x5a45524f53544152));
+    if(!contract) contract=1;
+  }
   // Agree on the callback contract before entering cold prepare.  This keeps
   // lifecycle mismatches and invalid values ahead of every callback while
   // retaining the existing two solve-preparation collectives.
@@ -2667,6 +2673,14 @@ LinearSolveResult solve_bicgstab(const LinearOperator& linear_operator,
                                  SolverWorkspace& workspace,
                                  ReductionEngine& reductions,
                                  ResourceCounters* resources) noexcept {
+  return detail::solve_bicgstab_impl(linear_operator,preconditioner,invocation,
+                                     workspace,reductions,resources,false);
+}
+
+LinearSolveResult detail::solve_bicgstab_impl(
+    const LinearOperator& linear_operator, LinearPreconditioner& preconditioner,
+    const LinearSolveInvocation& invocation, SolverWorkspace& workspace,
+    ReductionEngine& reductions, ResourceCounters* resources,bool zero_start) noexcept {
   const std::uint64_t initial_calls = reductions.counters().calls;
   LinearPreconditionerStatusScope preconditioner_status_scope{
       LinearPreconditionerStatusScope::rank_local};
@@ -2676,7 +2690,7 @@ LinearSolveResult solve_bicgstab(const LinearOperator& linear_operator,
   const Status prepared = prepare_solve(
       LinearAlgorithm::bicgstab, linear_operator, preconditioner, invocation,
       workspace, reductions, &preconditioner_status_scope, &batch_ticket,
-      &preconditioner_apply_lifecycle);
+      &preconditioner_apply_lifecycle,zero_start);
   if (!prepared) {
     return invalid_result(prepared, LinearTermination::invalid_plan,
                           reductions, initial_calls);
@@ -2744,15 +2758,26 @@ LinearSolveResult solve_bicgstab(const LinearOperator& linear_operator,
     update_reduction_count(result, reductions, initial_calls);
     return result;
   }
-  status = revise(workspace, 0U, x, copy_field(invocation.solution, x));
+  if (zero_start) {
+    // For the homogeneous correction matrix A*0 is exactly zero. The
+    // checked RHS norm is also the true initial residual norm. All later
+    // residuals, including the terminal one, still use the full operator.
+    fill_field(x,0.);
+    status=revise(workspace,0U,x);
+    status=revise(workspace,1U,r,merge_status(status,copy_field(invocation.rhs,r)));
+    result.initial_true_residual=rhs_norm;
+  } else {
+    status=revise(workspace,0U,x,copy_field(invocation.solution,x));
+  }
   status = reductions.consensus(status);
   if (!status) {
     return finish_failure(result, status, LinearTermination::invalid_plan,
                           resources, reductions, initial_calls);
   }
-  status = compute_true_residual(linear_operator, invocation.rhs, x, r, 1U,
-                                 ax, 9U, workspace, reductions, result,
-                                 result.initial_true_residual, invocation.control.maximum_norm);
+  if (!zero_start)
+    status = compute_true_residual(linear_operator, invocation.rhs, x, r, 1U,
+                                   ax, 9U, workspace, reductions, result,
+                                   result.initial_true_residual, invocation.control.maximum_norm);
   if (!status) {
     return finish_failure(result, status, LinearTermination::operator_failure,
                           resources, reductions, initial_calls);

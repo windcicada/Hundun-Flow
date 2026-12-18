@@ -10300,7 +10300,10 @@ Status ProductDriver::Impl::execute_attempt(
     auto& workspace=product.transport_krylov_workspace;
     const double pdf_solve_begin=MPI_Wtime();
     unsigned pdf_calls=0,pdf_iterations=0,pdf_caps=0;
-    unsigned long long pdf_face_reuses{};
+    unsigned long long pdf_face_reuses{},pdf_interior_reuses{};
+    // Index storage is shared with other equations. Its validity ends with
+    // this PDF transport call, even if a DILU factor survives the step.
+    detail::ColdStencilRuns pdf_stencil;
     detail::ScalarWork pdf_work;
     double pdf_maximum=0.;
     auto& pc=product.esf.transport_preconditioner();
@@ -10509,6 +10512,7 @@ Status ProductDriver::Impl::execute_attempt(
           }
           s=product.reductions.consensus(s);if(!s)return s;
           detail::StatisticalFaceBasis face_basis;
+          if(reuse_retry) face_basis.bind_frozen_rows(rows.data(),equation.diagonal.base);
           context.statistical_face_basis=product.esf.common_transport() ? &face_basis : nullptr;
           context.scalar_diffusion_faces=cached_diffusion;
           for(std::size_t c=0;c<=ns;++c) {
@@ -10680,6 +10684,8 @@ Status ProductDriver::Impl::execute_attempt(
                 heat ? product.schemes.enthalpy() : product.schemes.species(),
                 velocity_history.accepted,context,state.density,scalar,q};
             if(reuse_retry) {
+              runtime.checked_exchange=true;
+              runtime.previous_stencil=&pdf_stencil;
               const auto slot=sweep*(ns+1)+c;
               runtime.retry_increment={retry_values.data()+slot*rows.size(),rows.size()};
               runtime.use_retry_increment=retry_ready[sweep][c];
@@ -10701,15 +10707,16 @@ Status ProductDriver::Impl::execute_attempt(
             retry_ready[sweep][c]=true;
             ++pdf_calls;pdf_iterations+=solved.iterations;
             pdf_caps+=solved.termination==LinearTermination::maximum_iterations;
+            pdf_interior_reuses+=face_basis.reuse_interior(rows.data());
             pdf_maximum=std::max(pdf_maximum,solved.final_true_residual/reference_scale[c]);
             s=solved.status;if(!s)return s;
             if ((product.esf.deterministic() || accurate_transport) &&
                 !(solved.final_true_residual <= tolerance * reference_scale[c]))
               return Status{StatusCode::numerical_failure,10232};
           }
-          if(repeat_transport)break;
           pdf_face_reuses+=face_basis.reuses;
           context.statistical_face_basis=nullptr;
+          if(repeat_transport)break;
           s=close_frame(current);if(!s)return s;
           if(dual_esf && field>0 && sweep==1) {
             if(esf_composition_ledger.active()) {
@@ -10783,7 +10790,9 @@ Status ProductDriver::Impl::execute_attempt(
     if(pdf_rank==0 && reuse_retry)std::fprintf(stdout,
         "esf_retry_work face_extensions=%u guesses=%u iterations=%u zero_iterations=%u patches=%u patch_converged=%u\n",
         retry_faces,retry_guesses,retry_iterations,retry_exact,patch_calls,patch_zeros);
-    if(pdf_rank==0)std::fprintf(stdout,"transport_basis face_reuses=%llu\n",pdf_face_reuses);
+    if(pdf_rank==0)std::fprintf(stdout,
+        "transport_basis face_reuses=%llu interior_reuses=%llu scope=rank0_all_sweeps\n",
+        pdf_face_reuses,pdf_interior_reuses);
     if(pdf_rank==0)std::fprintf(stdout,"esf_transport_control calls=%u iterations=%u capped=%u maximum_residual=%.17g seconds=%.17g solver=bicgstab_dilu sweeps=2\n",
         pdf_calls,pdf_iterations,pdf_caps,pdf_global[1],pdf_global[0]);
     if(product.summary.coupling==CouplingKind::outer_corrected) {
@@ -14743,18 +14752,10 @@ Status ProductDriver::Impl::execute_attempt(
             const double solve_begin = MPI_Wtime();
             if (compact_u) op.prepare_frozen_stencil(product.esf.stencil_storage());
             probe_status = pc.prepare();
-            struct MomentumExchange {
-              HaloEngine* plan{};
-              ~MomentumExchange() {
-                if(plan)plan->close_prepared_epoch(false,plan->lowest_failing_rank());
-              }
-            } exchange;
+            detail::ColdKrylovExchange exchange;
             if (probe_status && checked_momentum) {
-              probe_status=product.krylov_halo.enter_prepared_epoch();
-              if(probe_status) {
-                exchange.plan=&product.krylov_halo;
-                op.use_checked_halo();
-              }
+              probe_status=exchange.enter(product.krylov_halo);
+              if(probe_status) op.use_checked_halo();
             }
             probe_status = product.reductions.consensus(probe_status);
             if (!probe_status)
@@ -14967,8 +14968,10 @@ Status ProductDriver::Impl::execute_attempt(
           double original_l2_limit = 1.;
           detail::ColdPressureOperator op(use_iccg ? scaled_rows : rows, cells,
               product.krylov_halo, identity, use_iccg ? LinearOperatorClass::spd : LinearOperatorClass::nonsymmetric);
+          const bool checked_pressure=dual_esf && strict_esf && !use_iccg &&
+              (product.development_mask & kLocalFlux);
           detail::ColdPressureDilu dilu(rows, cells, identity, false,
-              dual_esf ? product.esf.pressure_sweeps() : nullptr);
+              dual_esf ? product.esf.pressure_sweeps() : nullptr,checked_pressure);
           detail::VolumeScaledPreconditioner mg(pressure_mg,
               product.equations.kernels(), pressure_energy_e_p);
           double local_ratio{};
@@ -15105,6 +15108,11 @@ Status ProductDriver::Impl::execute_attempt(
                   coefficients, &pressure_mg_counters);
             }
           } else if (probe_status && !use_diagonal) probe_status = dilu.prepare();
+          detail::ColdKrylovExchange pressure_exchange;
+          if (probe_status && checked_pressure) {
+            probe_status=pressure_exchange.enter(product.krylov_halo);
+            if(probe_status) op.use_checked_halo();
+          }
           const double setup = MPI_Wtime() - setup_begin;
           probe_status = product.reductions.consensus(probe_status);
           int rank{};
@@ -15164,12 +15172,14 @@ Status ProductDriver::Impl::execute_attempt(
               as_const(pressure_rhs), pressure_correction, identity,
               pressure_control,dual_esf ? nullptr : use_iccg ? static_cast<LinearConvergenceAudit*>(&iccg_audit) : &continuity_audit};
           const auto solved = dual_esf
-              ? solve_bicgstab(op,pc,pressure_call,pressure_workspace,product.reductions)
+              ? detail::solve_bicgstab_impl(op,pc,pressure_call,pressure_workspace,
+                  product.reductions,nullptr,checked_pressure)
               : use_iccg
               ? solve_pcg(op,pc,pressure_call,product.krylov_workspace,product.reductions)
               : product.piso.pressure_algorithm() == LinearAlgorithm::fgmres
                   ? solve_fgmres(op, pc, pressure_call, product.krylov_workspace, product.reductions)
                   : solve_bicgstab(op, pc, pressure_call, product.krylov_workspace, product.reductions);
+          pressure_exchange.close();
           const double solve_time = MPI_Wtime() - solve_begin;
           phase_timer.phase(8);
           ++report.cold.pressure_solve_calls;

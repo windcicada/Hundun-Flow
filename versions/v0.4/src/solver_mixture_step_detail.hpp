@@ -63,12 +63,16 @@ struct RetryPatch {
     }
   }
   Status predict(FieldView delta,Int3 n,const std::vector<ColdPressureRow>& rows,
-                 HaloEngine& halo) const noexcept {
+                 HaloEngine& halo,bool checked=false) const noexcept {
     // Four block sweeps. Empty ranks still supply their neighbours.
     for(unsigned pass=0;pass<4;++pass) {
-      HaloTicket ticket;
-      auto status=halo.begin(140,{&delta,1},ticket);
-      if(status)status=halo.finish(ticket,{&delta,1});
+      Status status;
+      if(checked) status=halo.exchange_prepared_checked(140,{&delta,1});
+      else {
+        HaloTicket ticket;
+        status=halo.begin(140,{&delta,1},ticket);
+        if(status)status=halo.finish(ticket,{&delta,1});
+      }
       if(!status)return status;
       for(std::size_t p=0;p<2*sites.size();++p) {
         const auto c=sites[p<sites.size() ? p : 2*sites.size()-1-p];
@@ -100,6 +104,8 @@ struct ScalarCorrectionRuntime {
   bool use_retry_increment{};
   const RetryPatch* patch{};
   FieldId patch_field{};
+  bool checked_exchange{};
+  ColdStencilRuns* previous_stencil{};
 };
 
 inline Status report_scalar_work(const char* module,const ScalarWork& work,MPI_Comm comm) noexcept {
@@ -220,6 +226,8 @@ LinearSolveResult correct_scalar(const FrozenScalarProblem& p,
       ? static_cast<LinearPreconditioner&>(diagonal)
       : static_cast<LinearPreconditioner&>(runtime.preconditioner);
   if (status && !use_diagonal) status=runtime.preconditioner.prepare();
+  ColdKrylovExchange exchange;
+  if(status && runtime.checked_exchange) status=exchange.enter(runtime.halo);
   if(runtime.work) {
     runtime.work->factor+=MPI_Wtime()-clock;
     runtime.work->factor_reuses+=!use_diagonal && runtime.preconditioner.reused_last_prepare();
@@ -237,22 +245,29 @@ LinearSolveResult correct_scalar(const FrozenScalarProblem& p,
         ? runtime.retry_increment.data[i] : 0.;
   }
   ColdPressureOperator op(runtime.rows,cells,runtime.halo,runtime.identity);
+  if(runtime.checked_exchange) op.use_checked_halo();
   const LinearSolveInvocation invocation{as_const(storage.rhs),storage.increment,
       runtime.identity,runtime.control};
   clock=MPI_Wtime();
   if(runtime.patch) {
     auto guess=storage.increment;
     guess.field=runtime.patch_field;
-    status=runtime.patch->predict(guess,cells,runtime.rows,runtime.halo);
+    status=runtime.patch->predict(guess,cells,runtime.rows,runtime.halo,runtime.checked_exchange);
     if(!status) {
       rollback();result.status=status;result.termination=LinearTermination::operator_failure;
       result.lowest_failing_rank=runtime.halo.lowest_failing_rank();return result;
     }
   }
-  op.prepare_frozen_stencil(runtime.stencil);
+  // Only exact DILU matches certify all seven coefficients. A diagonal
+  // solve breaks the association with the previous factor and run index.
+  if(use_diagonal && runtime.previous_stencil) *runtime.previous_stencil={};
+  op.prepare_frozen_stencil(runtime.stencil,use_diagonal ? nullptr : runtime.previous_stencil,
+                            !use_diagonal && runtime.preconditioner.reused_last_prepare());
   result=runtime.control.maximum_norm
-      ? solve_bicgstab(op,pc,invocation,runtime.workspace,runtime.reductions)
+      ? solve_bicgstab_impl(op,pc,invocation,runtime.workspace,runtime.reductions,
+          nullptr,runtime.checked_exchange && !runtime.use_retry_increment && !runtime.patch)
       : solve_fgmres(op,pc,invocation,runtime.workspace,runtime.reductions);
+  exchange.close();
   if(runtime.work) {
     runtime.work->solve+=MPI_Wtime()-clock;
     runtime.work->operators+=result.operator_applies;

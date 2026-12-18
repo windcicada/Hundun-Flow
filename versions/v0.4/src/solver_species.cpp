@@ -418,6 +418,10 @@ Status assemble_transport(
     return {StatusCode::invalid_plan,kScalarAssembly};
   const auto face_key=detail::StatisticalFaceBasis::identify(context,diffusivity,system);
   const bool reuse_faces=basis && basis->take(face_key);
+  bool same_diagonal=reuse_faces && basis->compare_diagonal(system.diagonal.base);
+  // Common-face species already include physical diffusion. Only enthalpy
+  // needs the separate prescribed-heat correction below.
+  const bool finish_species=basis && mixture && !statistical_enthalpy;
   detail::EquationContributionSelection descriptors{};
   if (!detail::select_equation_contributions(
           all_descriptors, context.contribution_stage,
@@ -633,6 +637,7 @@ Status assemble_transport(
         if(!active(cell)) {
           system.diagonal.unchecked(cell,0U)=1.0;
           system.rhs.unchecked(cell,0U)=scalar.trial.unchecked(cell,0U);
+          if(finish_species) system.residual.unchecked(cell,0U)=0.0;
           continue;
         }
         const double rho_trial = state.density.trial.unchecked(cell, 0U);
@@ -709,59 +714,68 @@ Status assemble_transport(
             !std::isfinite(non_diffusive)) {
           return {StatusCode::numerical_failure, kScalarNumerical};
         }
+        if(same_diagonal && system.diagonal.unchecked(cell,0U)!=diagonal)
+          same_diagonal=false;
         system.diagonal.unchecked(cell, 0U) = diagonal;
-        system.rhs.unchecked(cell, 0U) = non_diffusive;
+        if(finish_species) {
+          const double rhs=diagonal*q_trial-non_diffusive;
+          if(!std::isfinite(rhs)) return {StatusCode::numerical_failure,kScalarNumerical};
+          system.residual.unchecked(cell,0U)=non_diffusive;
+          system.rhs.unchecked(cell,0U)=rhs;
+        } else system.rhs.unchecked(cell, 0U) = non_diffusive;
       }
     }
   }
 
-  KernelInvocation diffusion_call = invocation;
-  diffusion_call.required_face_flux_revision = 0U;
-  if (mixture) {
-    // Physical diffusion is already in rhs. The remaining rate workspace
-    // carries only an optional prescribed-heat boundary correction.
-    for (int z=box.begin.z; z<end.z; ++z)
-      for (int y=box.begin.y; y<end.y; ++y)
-        for (int x=box.begin.x; x<end.x; ++x)
-          system.residual.unchecked({x,y,z},0U)=0.0;
-  } else {
-    evaluated = cartesian_diffusion(kernels, diffusivity, diffusion_call);
-  }
-  if (!evaluated) {
-    return evaluated;
-  }
-  if(context.immersed_interface!=nullptr && mixture==nullptr) {
-    evaluated=detail::IbmScalarTransport::diffusion(*context.immersed_interface,
-        spatial,diffusivity,box,system.residual);
-    if(!evaluated) return evaluated;
-  }
-  if (statistical_enthalpy) {
-    evaluated=detail::apply_heat_flux_boundary(*statistical_enthalpy,kernels,
-        scalar.trial,diffusivity,box,system.residual,context.immersed_interface
-            ? context.immersed_interface->cell_activity() : Span<const std::uint8_t>{});
-    if(!evaluated) return evaluated;
-  }
-  for (std::int32_t z = box.begin.z; z < end.z; ++z) {
-    for (std::int32_t y = box.begin.y; y < end.y; ++y) {
-      for (std::int32_t x = box.begin.x; x < end.x; ++x) {
-        const Int3 cell{x, y, z};
-        if(!active(cell)) {
-          system.residual.unchecked(cell,0U)=0.0;
-          continue;
+  if(!finish_species) {
+    KernelInvocation diffusion_call = invocation;
+    diffusion_call.required_face_flux_revision = 0U;
+    if (mixture) {
+      // Physical diffusion is already in rhs. The remaining rate workspace
+      // carries only an optional prescribed-heat boundary correction.
+      for (int z=box.begin.z; z<end.z; ++z)
+        for (int y=box.begin.y; y<end.y; ++y)
+          for (int x=box.begin.x; x<end.x; ++x)
+            system.residual.unchecked({x,y,z},0U)=0.0;
+    } else {
+      evaluated = cartesian_diffusion(kernels, diffusivity, diffusion_call);
+    }
+    if (!evaluated) {
+      return evaluated;
+    }
+    if(context.immersed_interface!=nullptr && mixture==nullptr) {
+      evaluated=detail::IbmScalarTransport::diffusion(*context.immersed_interface,
+          spatial,diffusivity,box,system.residual);
+      if(!evaluated) return evaluated;
+    }
+    if (statistical_enthalpy) {
+      evaluated=detail::apply_heat_flux_boundary(*statistical_enthalpy,kernels,
+          scalar.trial,diffusivity,box,system.residual,context.immersed_interface
+              ? context.immersed_interface->cell_activity() : Span<const std::uint8_t>{});
+      if(!evaluated) return evaluated;
+    }
+    for (std::int32_t z = box.begin.z; z < end.z; ++z) {
+      for (std::int32_t y = box.begin.y; y < end.y; ++y) {
+        for (std::int32_t x = box.begin.x; x < end.x; ++x) {
+          const Int3 cell{x, y, z};
+          if(!active(cell)) {
+            system.residual.unchecked(cell,0U)=0.0;
+            continue;
+          }
+          const double volume = detail::cell_volume(kernels, cell);
+          const double residual =
+              system.rhs.unchecked(cell, 0U) -
+              system.residual.unchecked(cell, 0U) * (density_units ? 1.0 : volume);
+          const double rhs =
+              system.diagonal.unchecked(cell, 0U) *
+                  scalar.trial.unchecked(cell, 0U) -
+              residual;
+          if (!std::isfinite(residual) || !std::isfinite(rhs)) {
+            return {StatusCode::numerical_failure, kScalarNumerical};
+          }
+          system.residual.unchecked(cell, 0U) = residual;
+          system.rhs.unchecked(cell, 0U) = rhs;
         }
-        const double volume = detail::cell_volume(kernels, cell);
-        const double residual =
-            system.rhs.unchecked(cell, 0U) -
-            system.residual.unchecked(cell, 0U) * (density_units ? 1.0 : volume);
-        const double rhs =
-            system.diagonal.unchecked(cell, 0U) *
-                scalar.trial.unchecked(cell, 0U) -
-            residual;
-        if (!std::isfinite(residual) || !std::isfinite(rhs)) {
-          return {StatusCode::numerical_failure, kScalarNumerical};
-        }
-        system.residual.unchecked(cell, 0U) = residual;
-        system.rhs.unchecked(cell, 0U) = rhs;
       }
     }
   }
@@ -828,7 +842,7 @@ Status assemble_transport(
     // The residual path has already restored every inactive cell row and
     // validated the IBM binding during transport. Its face workspace is
     // borrowed unchanged; only a fresh matrix assembly constrains cut links.
-    if(!retain_diagonal) {
+    if(!retain_diagonal && !reuse_faces) {
       evaluated=detail::IbmScalarTransport::constrain_rows(
           *context.immersed_interface,scalar.trial,box,system);
       if(!evaluated) return evaluated;
@@ -851,7 +865,7 @@ Status assemble_transport(
     if (std::isfinite(bound) && bound<std::numeric_limits<double>::max()/8.0L)
       detail::SpeciesPreflightAccess::publish(*frozen,frozen_binding);
   }
-  if(basis)basis->publish(face_key);
+  if(basis)basis->publish(face_key,same_diagonal);
   return {};
 }
 

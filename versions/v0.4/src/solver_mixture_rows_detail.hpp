@@ -3,8 +3,13 @@
 #pragma once
 #include "solver_cold.hpp"
 #include "solver_equation_detail.hpp"
+#include "solver_statistical_detail.hpp"
 
 namespace hundun::v04::detail {
+
+inline bool frozen_interior(Int3 n,int x,int y,int z) noexcept {
+  return x>0 && y>0 && z>0 && x+1<n.x && y+1<n.y && z+1<n.z;
+}
 
 // Complete correction matrix for an assembled scalar equation with frozen
 // material, flux and common central/VLS face coefficients. Independent
@@ -20,7 +25,8 @@ inline Status close_mixture_scalar_rows(
     ConstFieldView boundary_velocity, const EquationAssemblyContext& context,
     const EquationSystemView& reference,
     const EquationAssemblyCertificate& certificate,
-    FieldView boundary_variation, Span<ColdPressureRow> rows) noexcept {
+    FieldView boundary_variation, Span<ColdPressureRow> rows,
+    bool keep_frozen_interior=false) noexcept {
   constexpr std::uint32_t invalid=17860, numerical=17861;
   const auto cells=kernels.cells();
   const auto count=std::size_t(cells.x)*cells.y*cells.z;
@@ -62,12 +68,20 @@ inline Status close_mixture_scalar_rows(
       context.mass_flux.x,context.mass_flux.y,context.mass_flux.z};
   std::size_t index{};
   for (int z=0;z<cells.z;++z) for (int y=0;y<cells.y;++y) for (int x=0;x<cells.x;++x,++index) {
-    auto& row=rows.data[index]; row={};
+    auto& row=rows.data[index];
     if (activity.size && activity.data[index]==0) {
-      row.diagonal=1.; continue;
+      row={}; row.diagonal=1.; continue;
     }
     const Int3 cell{x,y,z};
     const double volume=cell_volume(kernels,cell);
+    // Physical boundary variations depend on the component. Reclose the
+    // entire outer layer, including partition faces, on every correction.
+    if(keep_frozen_interior && frozen_interior(cells,x,y,z)) {
+      row.rhs=-reference.residual.unchecked(cell,0)/volume;
+      if(!std::isfinite(row.rhs)) return {StatusCode::numerical_failure,numerical};
+      continue;
+    }
+    row={};
     row.diagonal=reference.diagonal.unchecked(cell,0)/volume;
     row.rhs=-reference.residual.unchecked(cell,0)/volume;
     const int coordinate[3]{x,y,z},extent[3]{cells.x,cells.y,cells.z};
@@ -148,8 +162,10 @@ inline Status close_frozen_density_scalar_rows(
         !std::isfinite(scalar.unchecked(c,0)))
       return {StatusCode::invalid_plan,invalid};
   }
+  const auto* basis=context.statistical_face_basis;
+  const bool keep=basis && basis->reuse_interior(rows.data);
   auto status=close_mixture_scalar_rows(kernels,boundary,stage,field,scheme,
-      velocity,context,reference,certificate,variation,rows);
+      velocity,context,reference,certificate,variation,rows,keep);
   if (!status) return status;
   const auto activity=context.immersed_interface
       ? context.immersed_interface->cell_activity() : Span<const std::uint8_t>{};
@@ -162,7 +178,8 @@ inline Status close_frozen_density_scalar_rows(
         flux.y.unchecked({x,y+1,z})-flux.y.unchecked(c)+
         flux.z.unchecked({x,y,z+1})-flux.z.unchecked(c))/cell_volume(kernels,c);
     auto& row=rows.data[index];
-    row.diagonal-=divergence;
+    // Retained rows already include the frozen divergence exactly once.
+    if(!keep || !frozen_interior(cells,x,y,z)) row.diagonal-=divergence;
     row.rhs+=scalar.unchecked(c,0)*divergence;
     if (!std::isfinite(row.diagonal) || row.diagonal<=0 || !std::isfinite(row.rhs))
       return {StatusCode::numerical_failure,numerical};

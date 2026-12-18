@@ -1080,6 +1080,14 @@ LinearSolveResult solve_fgmres(
     ReductionEngine& reductions,
     ResourceCounters* resources = nullptr,
     FgmresRecoveryObservation* recovery_observation = nullptr) noexcept;
+namespace detail {
+// Internal correction systems with validated homogeneous stencils may
+// explicitly start at zero. Ordinary callers always supply an initial guess.
+LinearSolveResult solve_bicgstab_impl(
+    const LinearOperator&, LinearPreconditioner&, const LinearSolveInvocation&,
+    SolverWorkspace&, ReductionEngine&, ResourceCounters*, bool zero_start) noexcept;
+}
+
 LinearSolveResult solve_bicgstab(
     const LinearOperator& linear_operator,
     LinearPreconditioner& preconditioner,

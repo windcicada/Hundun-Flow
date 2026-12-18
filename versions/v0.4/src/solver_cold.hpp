@@ -564,14 +564,41 @@ class ColdStencilRuns {
   const std::uint8_t* runs_{};
 };
 
+// A prepared Krylov exchange still checks start and completion collectively.
+// Enter locally before the solver's setup consensus. Leave before any
+// ordinary halo operation, including the independent pressure flux audit.
+class ColdKrylovExchange {
+ public:
+  ColdKrylovExchange() = default;
+  ColdKrylovExchange(const ColdKrylovExchange&) = delete;
+  ColdKrylovExchange& operator=(const ColdKrylovExchange&) = delete;
+  Status enter(HaloEngine& halo) noexcept {
+    const auto status=halo.enter_prepared_epoch();
+    if(status) plan_=&halo;
+    return status;
+  }
+  void close() noexcept {
+    if(plan_) plan_->close_prepared_epoch(false,plan_->lowest_failing_rank());
+    plan_=nullptr;
+  }
+  ~ColdKrylovExchange() { close(); }
+ private:
+  HaloEngine* plan_{};
+};
+
 class ColdPressureOperator final : public LinearOperator {
   ColdStencilRuns runs_;
   bool checked_halo_{};
  public:
   // Caller owns the epoch and its collective entry agreement.
   void use_checked_halo() noexcept { checked_halo_=true; }
-  void prepare_frozen_stencil(Span<std::uint8_t> scratch) noexcept {
-    runs_.prepare(rows_,cells_,scratch);
+  void prepare_frozen_stencil(Span<std::uint8_t> scratch,
+                              ColdStencilRuns* previous=nullptr,bool same=false) noexcept {
+    if(previous && same && previous->available()) runs_=*previous;
+    else {
+      runs_.prepare(rows_,cells_,scratch);
+      if(previous) *previous=runs_;
+    }
   }
   ColdPressureOperator(const std::vector<ColdPressureRow>& rows, Int3 cells,
                        HaloEngine& halo, LinearIdentity identity,

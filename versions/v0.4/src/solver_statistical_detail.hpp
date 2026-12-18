@@ -57,10 +57,10 @@ inline bool close_statistical_composition(Span<double> fractions,
   return true;
 }
 
-// A basis lives for one frozen field sweep. Only geometry/material face
-// conductances are shared; source diagonals, boundary rows, RHS and residuals
-// are independently assembled for every component. The enclosing scheduler
-// owns these output faces and resets the basis before any unrelated write.
+// One frozen sweep owns the faces and, when explicitly bound, the same
+// integrated diagonal and closed rows through consecutive corrections.
+// Recompute every source diagonal and residual. A changed diagonal or face
+// basis forces full closure. Every retry starts with a new basis.
 class StatisticalFaceBasis {
  public:
   using Key=std::array<std::uint64_t,25>;
@@ -81,17 +81,34 @@ class StatisticalFaceBasis {
       c.mixture_transport ? c.mixture_transport->linearization : 0,
       c.mixture_transport ? c.mixture_transport->face_flux : 0};
   }
+  void bind_frozen_rows(const void* rows,const void* diagonal) noexcept {
+    ready_=same_diagonal_=false;
+    rows_=rows;
+    diagonal_=diagonal;
+  }
+  bool compare_diagonal(const void* diagonal) const noexcept {
+    return rows_ && diagonal_==diagonal;
+  }
+  bool reuse_interior(const void* rows) const noexcept {
+    return ready_ && same_diagonal_ && rows_==rows;
+  }
   bool take(const Key& key) noexcept {
     const bool reuse=ready_ && key==key_;
     ready_=false;
     if(reuse)++reuses;
     return reuse;
   }
-  void publish(const Key& key) noexcept {key_=key;ready_=true;}
+  void publish(const Key& key,bool same_diagonal=false) noexcept {
+    key_=key;
+    same_diagonal_=same_diagonal;
+    ready_=true;
+  }
   unsigned long long reuses{};
  private:
   Key key_{};
-  bool ready_{};
+  const void* rows_{};
+  const void* diagonal_{};
+  bool ready_{},same_diagonal_{};
 };
 
 // A component solve can temporarily leave the composition simplex while the
