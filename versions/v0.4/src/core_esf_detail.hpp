@@ -123,6 +123,7 @@ public:
     }
     // Row structure is rebuilt for each immutable sequential solve.
     const bool indexed=implicit && std::getenv("HF_P4_STENCIL");
+    const bool compact_matrix=compact && indexed && std::getenv("HF_P9_LOCAL");
     const bool line_masks=implicit && cells.x<=64 && stride_<=8 &&
         std::getenv("HF_P4_LINES") && std::getenv("HF_P3_REMAP") &&
         std::getenv("HF_P2_COMPONENTS") && std::getenv("HF_P1_SPARSE");
@@ -135,6 +136,7 @@ public:
         (frozen_rows ? sizeof(FluxStencilRow) : 0U) +
         (thermal_reuse_ ? (spec_.fields+1)*sizeof(ThermalEntry) : 0U) +
         (indexed ? sizeof(std::uint8_t) : 0U) +
+        (compact_matrix ? sizeof(ColdStencilCoefficients) : 0U) +
         (compact ? 2*sizeof(ColdPressureDilu::Sweep) : 0) +
         sizeof(double) * (4 * spec_.fields * stride_ + spec_.fields + 5 + (ns_+1) + (deterministic_ ? 1 : 0)) +
         spec_.fields*sizeof(portable::GasSample) +
@@ -237,6 +239,7 @@ public:
     if (implicit_transport()) {
       transport_rows_.resize(count_);
       if(indexed)stencil_storage_.resize(count_);
+      if(compact_matrix)coefficient_storage_.resize(count_);
       if(words)line_storage_.resize(words);
       if(frozen_rows)flux_stencil_.resize(count_);
       if(accelerated)outer_history_.resize(count_);
@@ -415,6 +418,7 @@ public:
         spec_.tcr.fuel.capacity() + spec_.tcr.mixture_fraction.capacity() + noble_.capacity() + 2 +
         transport_rows_.capacity()*sizeof(ColdPressureRow) +
         stencil_storage_.capacity()*sizeof(std::uint8_t) +
+        coefficient_storage_.capacity()*sizeof(ColdStencilCoefficients) +
         line_storage_.capacity()*sizeof(std::uint64_t) +
         flux_stencil_.capacity()*sizeof(FluxStencilRow) +
         outer_history_.capacity()*sizeof(OuterAcceleration::History) +
@@ -448,6 +452,9 @@ public:
   bool dynamic_tcr() const noexcept { return dynamic_tcr_model(spec_.tcr.model); }
   bool implicit_transport() const noexcept { return enabled() && (spec_.tcr.mode!=TcrMode::experimental || dynamic_tcr()); }
   std::vector<ColdPressureRow>& transport_rows() noexcept { return transport_rows_; }
+  Span<ColdStencilCoefficients> coefficient_storage() noexcept {
+    return {coefficient_storage_.data(),coefficient_storage_.size()};
+  }
   Span<std::uint8_t> stencil_storage() noexcept {
     return {stencil_storage_.data(),stencil_storage_.size()};
   }
@@ -2213,6 +2220,7 @@ private:
   std::unique_ptr<ColdPressureDilu> transport_pc_;
   std::vector<ColdPressureDilu::Sweep> pdf_sweeps_,pressure_sweeps_;
   std::vector<std::uint8_t> stencil_storage_;
+  std::vector<ColdStencilCoefficients> coefficient_storage_;
   std::vector<std::uint64_t> line_storage_;
   std::vector<FluxStencilRow> flux_stencil_;
   std::vector<OuterAcceleration::History> outer_history_;

@@ -489,19 +489,32 @@ class VolumeScaledPreconditioner final : public LinearPreconditioner {
   FieldView scratch_;
 };
 
+// Stream the coefficients consumed by SpMV without the RHS or unit rows.
+// Keep the assembled matrix intact for factor checks and the final audit.
+struct ColdStencilCoefficients {
+  std::array<double,6> neighbour;
+  double diagonal;
+};
+
 // Optional index for a single frozen solve. Each x-run has 1..63 rows
 // of the same kind: identity, six real coefficients, or a boundary stencil.
 // Never touch a zero-coefficient neighbour (its ghost may be undefined).
 class ColdStencilRuns {
  public:
   void prepare(const std::vector<ColdPressureRow>& rows, Int3 cells,
-               Span<std::uint8_t> scratch) noexcept {
+               Span<std::uint8_t> scratch,
+               Span<ColdStencilCoefficients> compact={}) noexcept {
+    coefficients_=nullptr;
     runs_=nullptr;
+    sparse_={};
     if (!scratch.data || scratch.size<rows.size()) return;
     if (cells.x <= 0 || cells.y <= 0 || cells.z <= 0 ||
         rows.size() != std::size_t(cells.x)*cells.y*cells.z) return;
     runs_=scratch.data;
     auto* next=scratch.data;
+    if(compact.size>=rows.size()) coefficients_=compact.data;
+    auto* dst=compact.data;
+    std::size_t units{};
     for (std::size_t offset=0;offset<rows.size();offset+=cells.x) {
       unsigned code=0, length=0;
       for (int x=0;x<cells.x;++x) {
@@ -511,43 +524,57 @@ class ColdStencilRuns {
             (unsigned(a[2]!=0)<<2) | (unsigned(a[3]!=0)<<3) |
             (unsigned(a[4]!=0)<<4) | (unsigned(a[5]!=0)<<5);
         const unsigned kind=mask==63 ? 64 : mask==0 && r.diagonal==1. ? 128 : 0;
+        if(coefficients_ && kind!=128) *dst++={a,r.diagonal};
         if (length && (kind!=code || length==63)) {
           *next++=static_cast<std::uint8_t>(code|length);
+          if(code==128) units+=length;
           length=0;
         }
         code=kind;
         ++length;
       }
       *next++=static_cast<std::uint8_t>(code|length);
+      if(code==128) units+=length;
     }
+    // Dense ranks keep the branch-free sweep. On sparse partitions,
+    // read the same byte stream backwards for the upper triangle.
+    if(units>rows.size()/8)
+      sparse_={runs_,static_cast<std::size_t>(next-runs_)};
   }
+  Span<const std::uint8_t> sparse_runs() const noexcept { return sparse_; }
   bool available() const noexcept { return bool(runs_); }
   void apply(const std::vector<ColdPressureRow>& rows, Int3 cells,
              FieldView input, FieldView output) const noexcept {
+    if(coefficients_) apply_rows<true>(coefficients_,cells,input,output);
+    else apply_rows<false>(rows.data(),cells,input,output);
+  }
+ private:
+  template<bool Compact,class Row>
+  void apply_rows(const Row* row,Int3 cells,FieldView input,FieldView output) const noexcept {
     const auto sy=std::ptrdiff_t(input.stride_y), sz=std::ptrdiff_t(input.stride_z);
     const auto* run=runs_;
-    const auto* row=rows.data();
-    for (int z=0;z<cells.z;++z) for (int y=0;y<cells.y;++y,row+=cells.x) {
+    for (int z=0;z<cells.z;++z) for (int y=0;y<cells.y;++y) {
       const auto* in=&input.unchecked({0,y,z},0);
       auto* out=&output.unchecked({0,y,z},0);
       for (int x=0;x<cells.x;) {
         const auto code=*run++;
         const int end=x+(code&63);
         if (code&128) {
+          if constexpr (!Compact) row+=end-x;
           for (;x<end;++x) out[x]=in[x];
         } else if (code&64) {
-          for (;x<end;++x) {
-            const auto& a=row[x].neighbour;
-            double v=row[x].diagonal*in[x];
+          for (;x<end;++x,++row) {
+            const auto& a=row->neighbour;
+            double v=row->diagonal*in[x];
             v-=a[0]*in[x-1]; v-=a[1]*in[x+1];
             v-=a[2]*in[x-sy];v-=a[3]*in[x+sy];
             v-=a[4]*in[x-sz];v-=a[5]*in[x+sz];
             out[x]=v;
           }
         } else {
-          for (;x<end;++x) {
-            const auto& a=row[x].neighbour;
-            double v=row[x].diagonal*in[x];
+          for (;x<end;++x,++row) {
+            const auto& a=row->neighbour;
+            double v=row->diagonal*in[x];
             if(a[0]!=0)v-=a[0]*in[x-1];
             if(a[1]!=0)v-=a[1]*in[x+1];
             if(a[2]!=0)v-=a[2]*in[x-sy];
@@ -560,8 +587,9 @@ class ColdStencilRuns {
       }
     }
   }
- private:
+  const ColdStencilCoefficients* coefficients_{};
   const std::uint8_t* runs_{};
+  Span<const std::uint8_t> sparse_{};
 };
 
 // A prepared Krylov exchange still checks start and completion collectively.
@@ -592,11 +620,13 @@ class ColdPressureOperator final : public LinearOperator {
  public:
   // Caller owns the epoch and its collective entry agreement.
   void use_checked_halo() noexcept { checked_halo_=true; }
+  Span<const std::uint8_t> sparse_runs() const noexcept { return runs_.sparse_runs(); }
   void prepare_frozen_stencil(Span<std::uint8_t> scratch,
-                              ColdStencilRuns* previous=nullptr,bool same=false) noexcept {
+                              ColdStencilRuns* previous=nullptr,bool same=false,
+                              Span<ColdStencilCoefficients> compact={}) noexcept {
     if(previous && same && previous->available()) runs_=*previous;
     else {
-      runs_.prepare(rows_,cells_,scratch);
+      runs_.prepare(rows_,cells_,scratch,compact);
       if(previous) *previous=runs_;
     }
   }
@@ -750,7 +780,13 @@ class ColdPressureDilu final : public LinearPreconditioner {
         packed_(directional),reuse_packed_(directional && reuse_matrix),
         direct_(direct && directional && !reuse_matrix) {}
   bool reused_last_prepare() const noexcept {return reused_;}
+  // Borrow the matching operator's index only for this solve. The factor
+  // cache can survive a step, but the shared index cannot.
+  void bind_stencil(const ColdPressureOperator& op) noexcept {
+    sparse_=op.sparse_runs();
+  }
   Status prepare() {
+    sparse_={};
     reused_=false;
     if(packed_ && packed_->size()!=2*rows_.size())
       return {StatusCode::invalid_plan,17803};
@@ -835,6 +871,7 @@ class ColdPressureDilu final : public LinearPreconditioner {
   }
   Status apply(ConstFieldView input, FieldView output,
                std::uint32_t) noexcept override {
+    if(packed_ && sparse_.data) return apply_sparse(input,output);
     if(packed_) {
       // Carry the adjacent x value in a register. The order of the three
       // additions, local boundary treatment and pivot divisions is unchanged.
@@ -898,12 +935,70 @@ class ColdPressureDilu final : public LinearPreconditioner {
   }
 
  private:
+  Status apply_sparse(ConstFieldView input,FieldView output) const noexcept {
+    // Only an exact unit diagonal with six zero neighbours has code 128.
+    // The forward sweep copies its input and the backward update is zero.
+    // Preserve the bordering x carry even for a one-sided neighbouring row.
+    const auto sy=static_cast<std::ptrdiff_t>(output.stride_y);
+    const auto sz=static_cast<std::ptrdiff_t>(output.stride_z);
+    const Sweep* a=packed_->data();
+    auto* run=sparse_.data;
+    for(int z=0;z<cells_.z;++z) for(int y=0;y<cells_.y;++y,a+=cells_.x) {
+      auto* out=&output.unchecked({0,y,z},0);
+      const auto* in=&input.unchecked({0,y,z},0);
+      double carry{};
+      for(int x=0;x<cells_.x;) {
+        const auto code=*run++;
+        int end=x+(code&63);
+        if(code&128) {
+          for(;x<end;++x) out[x]=in[x]+0.;
+          carry=out[end-1];
+          continue;
+        }
+        while(end<cells_.x && !(*run&128)) end+=*run++&63;
+        for(;x<end;++x) {
+          double v=in[x];
+          if(x)v+=a[x].x*carry;
+          if(y)v+=a[x].y*out[x-sy];
+          if(z)v+=a[x].z*out[x-sz];
+          out[x]=carry=v*a[x].inv;
+        }
+      }
+    }
+    a=packed_->data()+packed_->size();
+    run=sparse_.data+sparse_.size;
+    for(int z=cells_.z-1;z>=0;--z) for(int y=cells_.y-1;y>=0;--y) {
+      a-=cells_.x;
+      auto* out=&output.unchecked({0,y,z},0);
+      double carry{};
+      for(int x=cells_.x;x>0;) {
+        const auto code=*--run;
+        int start=x-(code&63);
+        if(code&128) {
+          x=start;
+          carry=out[x];
+          continue;
+        }
+        while(start>0 && !(run[-1]&128)) start-=*--run&63;
+        while(x>start) {
+          --x;
+          double v{};
+          if(x+1<cells_.x)v+=a[x].x*carry;
+          if(y+1<cells_.y)v+=a[x].y*out[x+sy];
+          if(z+1<cells_.z)v+=a[x].z*out[x+sz];
+          out[x]=carry=out[x]+v*a[x].inv;
+        }
+      }
+    }
+    return {};
+  }
   const std::vector<ColdPressureRow>& rows_;
   Int3 cells_;
   LinearIdentity identity_;
   std::vector<double> inverse_;
   std::vector<ColdPressureRow> matrix_;
   std::vector<Sweep>* packed_{};
+  Span<const std::uint8_t> sparse_{};
   bool reuse_packed_{};
   bool direct_{};
   bool valid_{},reused_{};

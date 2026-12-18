@@ -10686,6 +10686,7 @@ Status ProductDriver::Impl::execute_attempt(
             if(reuse_retry) {
               runtime.checked_exchange=true;
               runtime.previous_stencil=&pdf_stencil;
+              runtime.coefficients=product.esf.coefficient_storage();
               const auto slot=sweep*(ns+1)+c;
               runtime.retry_increment={retry_values.data()+slot*rows.size(),rows.size()};
               runtime.use_retry_increment=retry_ready[sweep][c];
@@ -14987,7 +14988,10 @@ Status ProductDriver::Impl::execute_attempt(
           const bool use_mg = !dual_esf && !use_iccg && global_ratio > 0.5;
           phase_timer.phase(6);
           const double setup_begin = MPI_Wtime();
-          if (probe_status && dual_esf && !use_iccg) op.prepare_frozen_stencil(product.esf.stencil_storage());
+          if (probe_status && dual_esf && !use_iccg)
+            op.prepare_frozen_stencil(product.esf.stencil_storage(),nullptr,false,
+                checked_pressure ? product.esf.coefficient_storage() :
+                                   Span<detail::ColdStencilCoefficients>{});
           if (probe_status && use_iccg) {
             probe_status=product.reductions.consensus(iccg && scaled_rows.size()==rows.size() &&
                 iccg_parent.size()==rows.size() && iccg_grounded.size()==rows.size()
@@ -15110,6 +15114,7 @@ Status ProductDriver::Impl::execute_attempt(
           } else if (probe_status && !use_diagonal) probe_status = dilu.prepare();
           detail::ColdKrylovExchange pressure_exchange;
           if (probe_status && checked_pressure) {
+            if(!use_diagonal) dilu.bind_stencil(op);
             probe_status=pressure_exchange.enter(product.krylov_halo);
             if(probe_status) op.use_checked_halo();
           }

@@ -106,6 +106,7 @@ struct ScalarCorrectionRuntime {
   FieldId patch_field{};
   bool checked_exchange{};
   ColdStencilRuns* previous_stencil{};
+  Span<ColdStencilCoefficients> coefficients{};
 };
 
 inline Status report_scalar_work(const char* module,const ScalarWork& work,MPI_Comm comm) noexcept {
@@ -262,7 +263,9 @@ LinearSolveResult correct_scalar(const FrozenScalarProblem& p,
   // solve breaks the association with the previous factor and run index.
   if(use_diagonal && runtime.previous_stencil) *runtime.previous_stencil={};
   op.prepare_frozen_stencil(runtime.stencil,use_diagonal ? nullptr : runtime.previous_stencil,
-                            !use_diagonal && runtime.preconditioner.reused_last_prepare());
+                            !use_diagonal && runtime.preconditioner.reused_last_prepare(),
+                            runtime.coefficients);
+  if(runtime.checked_exchange && !use_diagonal) runtime.preconditioner.bind_stencil(op);
   result=runtime.control.maximum_norm
       ? solve_bicgstab_impl(op,pc,invocation,runtime.workspace,runtime.reductions,
           nullptr,runtime.checked_exchange && !runtime.use_retry_increment && !runtime.patch)
