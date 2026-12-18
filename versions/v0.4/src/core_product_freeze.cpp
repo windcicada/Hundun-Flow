@@ -10424,12 +10424,36 @@ Status ProductDriver::Impl::execute_attempt(
       }
       return exchange_frame(frame,closed);
     };
+    // Same-field bound retries only. Never carry a guess into another
+    // realization or step. The modified operator still drives the initial
+    // and final true residuals, with the original absolute tolerances.
+    const auto retry_mask=kPdfMatch|kPdfDonor|kPdfProjection|kLocalFlux;
+    const bool reuse_retry=strict_esf && product.esf.common_transport() &&
+        (product.development_mask & retry_mask)==retry_mask;
+    std::vector<double> retry_values;
+    detail::RetryPatch retry_patch;
+    unsigned patch_calls{},patch_zeros{};
+    unsigned retry_faces{},retry_guesses{},retry_iterations{},retry_exact{};
+    if(reuse_retry) {
+      const auto slots=2*(ns+1);
+      if(rows.size()>retry_values.max_size()/slots)s={StatusCode::allocation_failure,10232};
+      else try {
+        retry_values.resize(slots*rows.size());
+        retry_patch.allocate(cells,rows.size());
+      }
+      catch(const std::bad_alloc&) {s={StatusCode::allocation_failure,10232};}
+      s=product.reductions.consensus(s);if(!s)return s;
+    }
     copy_tuple(as_const(old),mean);
     for(std::size_t field=product.esf.deterministic() ? 1 : 0;field<=nf;++field) {
       closing_field=field;closing_sweep=0;
       // One workspace pair per component. The mean and stochastic source
       // remain fixed across bound retries of this realization only.
       std::array<bool,UINT8_MAX> source_ready{};
+      std::array<std::array<bool,UINT8_MAX>,2> retry_ready{};
+      MixtureTransportFaces mixture;
+      bool first_faces_valid=false,patch_active=false;
+      std::fill(retry_patch.previous.begin(),retry_patch.previous.end(),0);
       auto current=field==0 ? mean : iterate;
       const auto accepted=field==0 ? as_const(old) : accepted_fields[field-1];
       std::array<double,UINT8_MAX> local_scale{},reference_scale{};
@@ -10458,7 +10482,6 @@ Status ProductDriver::Impl::execute_attempt(
         s=close_frame(current);if(!s)return s;
         for(unsigned sweep=0;sweep<2;++sweep) {
           closing_sweep=sweep+1;
-          MixtureTransportFaces mixture;
           EquationAssemblyContext context;
           context.dt=step.dt;context.bdf={1/step.dt,-1/step.dt,0,1};context.time=step.generation;
           context.geometry=product.geometry.topology_revision();context.boundary=product.boundary.revision();
@@ -10471,9 +10494,17 @@ Status ProductDriver::Impl::execute_attempt(
           context.immersed_interface=product.ibm_equations ? &*product.ibm_equations : nullptr;
           if(product.esf.common_transport()) {
             for(std::size_t a=0;a<ns;++a)query_species[a]=as_const(alias(current,mapping.data[a],fields.reaction_conserved[a]));
-            s=product.esf.prepare_mixture_faces(product.equations.kernels(),product.thermodynamics,
-                {query_species.data(),ns},as_const(alias(current,ns+1,fields.enthalpy)),gamma,accepted_flux,
-                step.generation,mixture,(product.development_mask & kPdfMatch) != 0,donor_only);
+            const auto h=as_const(alias(current,ns+1,fields.enthalpy));
+            if(first_faces_valid && sweep==0) {
+              s=product.esf.extend_mixture_bounds(product.equations.kernels(),h,gamma,accepted_flux,mixture);
+              ++retry_faces;
+            } else {
+              s=product.esf.prepare_mixture_faces(product.equations.kernels(),product.thermodynamics,
+                  {query_species.data(),ns},h,gamma,accepted_flux,
+                  step.generation,mixture,(product.development_mask & kPdfMatch) != 0,donor_only);
+            }
+            // Sweep two replaces the common workspace with a new linearization.
+            first_faces_valid=reuse_retry && sweep==0;
             context.mixture_transport=&mixture;
           }
           s=product.reductions.consensus(s);if(!s)return s;
@@ -10487,6 +10518,7 @@ Status ProductDriver::Impl::execute_attempt(
                 auto mask=product.esf.transport_bound_view(as_const(variation));
                 mask.field=fields.krylov_vectors;
                 double local_bad[3]{};std::size_t flat{};
+                std::array<double,UINT8_MAX> invalid_species{};
                 for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x,++flat) {
                   if(!fluid(flat))continue;
                   const Int3 cell{x,y,z};std::array<double,UINT8_MAX> tuple{};
@@ -10494,6 +10526,15 @@ Status ProductDriver::Impl::execute_attempt(
                   if(!detail::close_statistical_composition({tuple.data(),ns+1},product.reaction.dependent_index())) {
                     for(std::size_t a=0;a<=ns;++a)
                       if(!std::isfinite(tuple[a]))s={StatusCode::numerical_failure,10230};
+                    if(reuse_retry) {
+                      long double sum{};
+                      for(std::size_t a=0;a<ns;++a) {
+                        const auto q=tuple[mapping.data[a]];
+                        if(q<0 || q>1)invalid_species[a]=1;
+                        sum+=q;
+                      }
+                      if(sum>1)invalid_species[ns]=1;
+                    }
                     ++local_bad[0];
                     if(mask.unchecked(cell,0)==0)++local_bad[1];
                     auto& mark=mask.unchecked(cell,0);
@@ -10512,6 +10553,17 @@ Status ProductDriver::Impl::execute_attempt(
                   // Continue only when at least one face mask can advance.
                   if(global_bad[1]==0 && global_bad[2]==0)
                     return Status{StatusCode::rejected_step,10233};
+                  // An inadmissible trace species can pass the linear residual
+                  // test without moving. Restart that component from zero on
+                  // every rank. Excess independent sum couples all species.
+                  if(reuse_retry) {
+                    std::array<double,UINT8_MAX> rejected{};
+                    s=product.reductions.checked_max({invalid_species.data(),ns+1},{rejected.data(),ns+1});
+                    if(!s)return s;
+                    for(std::size_t a=0;a<ns;++a)
+                      if(rejected[a] || rejected[ns])
+                        retry_ready[sweep][a]=false;
+                  }
                   // Halo revision zero is reserved; equal hash inputs can
                   // produce it on the first accepted-state generation.
                   mask.revision=std::max<std::uint64_t>(1,
@@ -10520,6 +10572,13 @@ Status ProductDriver::Impl::execute_attempt(
                   s=product.krylov_halo.begin(140,{&mask,1},mask_ticket);
                   if(s)s=product.krylov_halo.finish(mask_ticket,{&mask,1});
                   if(!s)return s;
+                  if(reuse_retry) {
+                    // One radius-four diamond contains 129 rows. Limit
+                    // the eight local passes to at most one grid of work.
+                    const auto n=product.geometry.global_cells();
+                    patch_active=global_bad[0]*129.*8.<=double(n.x)*n.y*n.z;
+                    retry_patch.track(as_const(mask),cells,patch_active);
+                  }
                   product.esf.activate_transport_bounds();
                   int rank{};MPI_Comm_rank(communicator,&rank);
                   if(rank==0)std::fprintf(stdout,"esf_transport_bound field=%zu round=%u sweep=%u cells=%.0f added=%.0f step_committed=0\n",
@@ -10620,7 +10679,26 @@ Status ProductDriver::Impl::execute_attempt(
                 heat ? BoundaryStage::enthalpy : BoundaryStage::scalar,
                 heat ? product.schemes.enthalpy() : product.schemes.species(),
                 velocity_history.accepted,context,state.density,scalar,q};
+            if(reuse_retry) {
+              const auto slot=sweep*(ns+1)+c;
+              runtime.retry_increment={retry_values.data()+slot*rows.size(),rows.size()};
+              runtime.use_retry_increment=retry_ready[sweep][c];
+              if(runtime.use_retry_increment && sweep==0 && patch_active) {
+                runtime.patch=&retry_patch;
+                runtime.patch_field=fields.krylov_vectors;
+              }
+            }
             const auto solved=detail::correct_frozen_scalar(problem,storage,runtime,assemble,refresh);
+            if(runtime.use_retry_increment) {
+              if(runtime.patch) {
+                ++patch_calls;
+                patch_zeros+=solved.iterations==0;
+              }
+              ++retry_guesses;
+              retry_iterations+=solved.iterations;
+              retry_exact+=solved.iterations==0;
+            }
+            retry_ready[sweep][c]=true;
             ++pdf_calls;pdf_iterations+=solved.iterations;
             pdf_caps+=solved.termination==LinearTermination::maximum_iterations;
             pdf_maximum=std::max(pdf_maximum,solved.final_true_residual/reference_scale[c]);
@@ -10702,6 +10780,9 @@ Status ProductDriver::Impl::execute_attempt(
     int pdf_rank{};MPI_Comm_rank(communicator,&pdf_rank);
     if (pdf_rank == 0 && product.esf.deterministic())
       std::fprintf(stdout, "reaction_schedule source=pasr_transport_then_interval fields=1\n");
+    if(pdf_rank==0 && reuse_retry)std::fprintf(stdout,
+        "esf_retry_work face_extensions=%u guesses=%u iterations=%u zero_iterations=%u patches=%u patch_converged=%u\n",
+        retry_faces,retry_guesses,retry_iterations,retry_exact,patch_calls,patch_zeros);
     if(pdf_rank==0)std::fprintf(stdout,"transport_basis face_reuses=%llu\n",pdf_face_reuses);
     if(pdf_rank==0)std::fprintf(stdout,"esf_transport_control calls=%u iterations=%u capped=%u maximum_residual=%.17g seconds=%.17g solver=bicgstab_dilu sweeps=2\n",
         pdf_calls,pdf_iterations,pdf_caps,pdf_global[1],pdf_global[0]);

@@ -664,6 +664,18 @@ public:
           gamma,flux,workspace,immersed_,donor_only);
     return status;
   }
+  // A first-sweep retry restores the identical accepted tuple. Its marks
+  // only grow, so max(old, upwind - physical) is idempotent on old faces.
+  Status extend_mixture_bounds(const CartesianKernelPlan &kernels,
+      ConstFieldView enthalpy, ConstFieldView gamma, ConstFaceFluxView flux,
+      const MixtureTransportFaces &mixture) noexcept {
+    if(!transport_bounds_active_ || mixture.face_flux!=flux.revision)return invalid();
+    FaceFluxView workspace;
+    auto status=mixture_storage_.workspace_view(0,mixture.linearization,workspace);
+    if(!status)return status;
+    return constrain_mixture_bounds(kernels,as_const(transport_bound_view(enthalpy)),
+        gamma,flux,workspace,immersed_,true);
+  }
   ProductTcrHistory tcr_history;
   double offset(std::size_t f, std::size_t s) const noexcept {
     return spec_.initial_species_offsets.empty()
