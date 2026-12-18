@@ -13874,7 +13874,9 @@ Status ProductDriver::Impl::execute_attempt(
         return {};
       };
       // Each scalar solve uses the same accepted history and current flux.
-      const auto solve_cold_scalars = [&](unsigned cold_outer) -> Status {
+      bool defer_enthalpy = false;
+      bool endpoint_attempted = false;
+      const auto solve_cold_scalars = [&](unsigned cold_outer, bool endpoint) -> Status {
         if(dual_esf && !strict_esf) {
           // input.F90 disables the ordinary h equation when PDF is enabled.
           // Its thermochemical state was advanced once by fieldpdf before iter.
@@ -13885,13 +13887,17 @@ Status ProductDriver::Impl::execute_attempt(
         int rank{};
         MPI_Comm_rank(communicator,&rank);
         EquationAssemblyContext cold_energy_context;
-        if (product.reaction.interval_enabled()) {
+        if (!endpoint && product.reaction.interval_enabled()) {
           status=product.reaction.clear_interval(product.layers,cells,cold_outer==0U);
           status=product.reductions.consensus(status);
           if (!status) return status;
         }
-        status=prepare_mixture_faces(as_const(provisional_flux));
-        if (!status) return status;
+        // The final remap has already bound the species and scalar halos.
+        // Keep this sweep's transport coefficients for the independent audit.
+        if (!endpoint) {
+          status=prepare_mixture_faces(as_const(provisional_flux));
+          if (!status) return status;
+        }
         cold_energy_context.mixture_transport=&mixture_faces;
         cold_energy_context.dt = step.dt;
         cold_energy_context.time = step.generation;
@@ -14177,7 +14183,7 @@ Status ProductDriver::Impl::execute_attempt(
 
         }
 
-        if(strict_esf) {
+        if(strict_esf && !endpoint) {
           const double begin=MPI_Wtime();
           status=correct_esf_for_flux(as_const(provisional_flux),false,cold_Y,coupled_predictor);
           if(!status)return status;
@@ -14203,7 +14209,7 @@ Status ProductDriver::Impl::execute_attempt(
             std::fprintf(stdout,"esf_flux_predictor outer=%u scaled_update=%.17g step_committed=0\n",
                          cold_outer,predictor_update);
         }
-        if(!species_trial.empty()) {
+        if(!endpoint && !species_trial.empty()) {
           status=refresh_scalar_thermodynamics();
           if(!status)return status;
         }
@@ -14273,6 +14279,23 @@ Status ProductDriver::Impl::execute_attempt(
         cold_E = energy_global[4];
         if (reference_stopping)
           cold_reference_E = energy_global[1] / report.cold.enthalpy_reference_scale;
+        if (coupled_predictor && rank == 0)
+          std::fprintf(stdout, "coupled_energy_input outer=%u reference_E=%.17g "
+              "integral_W=%.17g screen=%.17g endpoint=%d step_committed=0\n",
+              cold_outer, cold_reference_E, energy_global[0], predictor_tolerance(),
+              int(endpoint));
+        // The projection changes the flux used to remap the random fields.
+        // Near convergence spend this sweep's one h solve on that remapped
+        // state. Keep density and face flux fixed and update p from the EOS.
+        // The screen only schedules work. If the independent terminal checks
+        // reject it, resume the ordinary ordering on all subsequent sweeps.
+        if (coupled_predictor && !endpoint_attempted && !fixed_eos &&
+            !product.midpoint_enthalpy && !product.reference_outer_iterations &&
+            cold_outer >= 2 && cold_reference_E <
+                std::min(.1 * cold_energy_audit_tolerance, 10. * energy_balance_limit)) {
+          defer_enthalpy = endpoint_attempted = true;
+          return {};
+        }
         // Once the full energy row is requested, retain a state which already
         // meets that row's original tolerance. An extra Newton correction at
         // the discrete EOS plateau can move h to a worse adjacent FP64 value.
@@ -14285,7 +14308,7 @@ Status ProductDriver::Impl::execute_attempt(
             cold_reference_E <= 64 * std::numeric_limits<double>::epsilon() ||
             (last_balance_scale > 0. &&
              std::abs(energy_global[0]) < last_balance_scale * energy_balance_limit);
-        const bool retain_converged_energy = conservative_energy_requested &&
+        const bool retain_converged_energy = !endpoint && conservative_energy_requested &&
             energy_ready &&
             (reference_stopping ? cold_reference_E : cold_E) < predictor_tolerance();
         if (retain_converged_energy) ++report.cold.enthalpy_retained_calls;
@@ -14505,7 +14528,7 @@ Status ProductDriver::Impl::execute_attempt(
                 enthalpy_diffusivity.unchecked(c, 0) =
                     conductivity.unchecked(c, 0) / thermo.cp;
               }
-          if (report_ph) after_h += MPI_Wtime() - post_begin;
+          if (report_ph && !endpoint) after_h += MPI_Wtime() - post_begin;
           status = product.reductions.consensus(status);
           if (!status)
             return status;
@@ -14522,11 +14545,12 @@ Status ProductDriver::Impl::execute_attempt(
                          "cold_enthalpy_EOS pass=%u iterations=%u "
                          "final_linear=%.17g total_s=%.17g dh_max=%.17g "
                          "EOS_density_gap=%.17g energy_before_h_scaled=%.17g "
-                         "energy_row=%s final_energy_audit=required step_committed=0\n",
+                         "energy_row=%s final_energy_audit=required endpoint=%d step_committed=0\n",
                          energy_pass, hsolve.iterations,
                          hsolve.final_true_residual, hglobal[4], hglobal[0],
                          hglobal[1], energy_global[4],
-                         conservative_energy_requested ? "full_conservative" : "temperature_guess");
+                         conservative_energy_requested ? "full_conservative" : "temperature_guess",
+                         int(endpoint));
         }
         double thermal_final[4]{};
         std::size_t thermal_index{};
@@ -14579,9 +14603,9 @@ Status ProductDriver::Impl::execute_attempt(
               stdout,
               "cold_thermal_final mass_defect=%.17g continuity_rho_dt=%.17g "
               "thermal_dp_max=%.17g invalid_state=%g "
-              "momentum_recorrection=pending step_committed=0\n",
+              "momentum_recorrection=%s step_committed=0\n",
               thermal_global[0], thermal_global[1], thermal_global[2],
-              thermal_global[3]);
+              thermal_global[3], endpoint ? "audit" : "pending");
         if (thermal_global[3] != 0 ||
             // At fixed p0, h/Y changes density; the following pressure
             // projection restores continuity before the terminal audit.
@@ -14604,10 +14628,14 @@ Status ProductDriver::Impl::execute_attempt(
         phase_timer.phase(1);
         if ((product.development_mask & kPdfProjection) && cold_outer) {
           double gain{};
+          // Nearly parallel increments can require large coefficients even
+          // when the extrapolated state change is small. Bound that change
+          // independently in the predictor before writing any field.
+          const double weight_limit = coupled_predictor ? 16. : 4.;
           status = detail::extrapolate_outer(cold_outer, product.esf.outer_history(),
               trial_density, trial_enthalpy, trial_velocity, provisional_flux,
               as_const(esf_mean_anchor), as_const(heat_capacity), as_const(trial_temperature),
-              product.reductions, gain);
+              product.reductions, gain, weight_limit);
           if (!status) return status;
           int rank{};
           MPI_Comm_rank(communicator, &rank);
@@ -14615,7 +14643,8 @@ Status ProductDriver::Impl::execute_attempt(
             std::fprintf(stdout, "cold_outer_predictor outer=%u weight_l1=%.9g step_committed=0\n",
                          cold_outer, gain);
         }
-        status=solve_cold_scalars(cold_outer);
+        defer_enthalpy = false;
+        status=solve_cold_scalars(cold_outer, false);
         if(status && dual_esf && !strict_esf)status=solve_cold_passives(as_const(provisional_flux));
         if (!status) return status;
         if (status) {
@@ -15588,7 +15617,7 @@ Status ProductDriver::Impl::execute_attempt(
         // not R_E alone. Its pre-correction energy residual can stagnate until
         // the terminal audit requests full conservative h/Y rows. Every mixture
         // must reach that audit; using this guess as its gate creates a cycle.
-        if (dual_esf ? (strict_esf ? (cold_outer+1==outer_limit || (!product.reference_outer_iterations && cold_outer>=2 && energy_screen<predictor_tolerance())) : cold_outer + 1U == outer_limit) :
+        if (dual_esf ? (strict_esf ? (defer_enthalpy || cold_outer+1==outer_limit || (!product.reference_outer_iterations && cold_outer>=2 && energy_screen<predictor_tolerance())) : cold_outer + 1U == outer_limit) :
             ((product.reference_outer_iterations != 0U && cold_outer + 1U == outer_limit) ||
              product.reaction.interval_enabled() || !mixture_energy_residual.empty() ||
              predicted_energy < energy_audit_target())) {
@@ -15623,6 +15652,10 @@ Status ProductDriver::Impl::execute_attempt(
             if(outer_rank==0)std::fprintf(stdout,
                 "cold_esf_endpoint outer=%u residual=%.17g seconds=%.17g field0=frozen history=accepted step_committed=0\n",
                 cold_outer,endpoint_residual,maximum);
+            if (defer_enthalpy) {
+              status = solve_cold_scalars(cold_outer, true);
+              if (!status) return status;
+            }
           }
           bool audit_negative = false;
 #if defined(HUNDUN_V04_ENABLE_TEST_ACCESS)

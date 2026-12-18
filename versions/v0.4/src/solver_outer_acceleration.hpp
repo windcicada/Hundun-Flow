@@ -54,7 +54,7 @@ struct OuterAcceleration {
     }
   }
 
-  static Weights fit(Gram a, unsigned n) noexcept {
+  static Weights fit(Gram a, unsigned n, double limit) noexcept {
     Weights scale{}, b{};
     for (unsigned j = 0; j < n; ++j) {
       const double diag = a[j * depth + j];
@@ -92,11 +92,11 @@ struct OuterAcceleration {
       total += std::abs(b[j]);
     }
     if (!std::isfinite(total)) return {};
-    if (total > 4.) for (auto& v : b) v *= 4. / total;
+    if (total > limit) for (auto& v : b) v *= limit / total;
     return b;
   }
 
-  static Weights solve(const Gram& a, unsigned iteration) noexcept {
+  static Weights solve(const Gram& a, unsigned iteration, double limit = 4.) noexcept {
     // Nearly parallel corrections can produce huge unconstrained
     // coefficients. Applying the same bound to a shorter history can
     // remove more of the residual. Compare ||f||^2 - ||f+D*b||^2 after
@@ -104,7 +104,7 @@ struct OuterAcceleration {
     Weights best{};
     double improvement{};
     for (unsigned n = std::min(iteration, depth - 1); n > 0; --n) {
-      const auto b = fit(a, n);
+      const auto b = fit(a, n, limit);
       double score{};
       for (unsigned i = 0; i < n; ++i) {
         double v = 2. * a[i * depth + depth - 1] - a[i * depth + i] * b[i];
@@ -143,7 +143,7 @@ inline Status extrapolate_outer(
     unsigned outer, Span<OuterAcceleration::History> storage, FieldView rho,
     FieldView h, FieldView velocity, FaceFluxView flux, ConstFieldView anchor,
     ConstFieldView cp, ConstFieldView temperature, ReductionEngine& reductions,
-    double& gain) noexcept {
+    double& gain, double weight_limit = 4.) noexcept {
   using A = OuterAcceleration;
   gain = 0.;
   if (outer == 0) return {};
@@ -179,7 +179,7 @@ inline Status extrapolate_outer(
   if (!iteration) return {};
   status = reductions.checked_sum({local.data(),local.size()},{global.data(),global.size()});
   if (!status) return status;
-  const auto weights = A::solve(global,iteration);
+  const auto weights = A::solve(global, iteration, weight_limit);
   for (const auto w : weights) gain += std::abs(w);
   if (gain == 0.) return {};
   // Reject an unsafe extrapolation on every rank before writing any field.
