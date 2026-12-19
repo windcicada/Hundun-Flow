@@ -120,6 +120,8 @@ public:
       thermal_reuse_=view.species && view.species_count==ns_ &&
           view.composition_fingerprint==gas.gas_identity().composition_fingerprint;
       pressure_sample_=thermal_reuse_ && std::getenv("HF_P9_LOCAL");
+      native_trial_=pressure_sample_ &&
+          native_nasa7_compatible(model.thermophysics,gas.gas_identity(),view);
     }
     // Row structure is rebuilt for each immutable sequential solve.
     const bool indexed=implicit && std::getenv("HF_P4_STENCIL");
@@ -1676,7 +1678,7 @@ public:
         cell.x<0 || cell.x>=cells_.x || cell.y<0 || cell.y>=cells_.y ||
         cell.z<0 || cell.z>=cells_.z || !valid_cell_view(auxiliary,cells_,0,stride_,0))
       return invalid();
-    std::array<double,UINT8_MAX> row{};
+    std::array<double,UINT8_MAX> row;
     for (std::size_t j=0; j<stride_; ++j)
       row[j]=auxiliary.unchecked(cell,j)+(j==ns_ ? delta_h : 0.);
     esf::detail::AuxiliaryPressureState state;
@@ -1689,7 +1691,8 @@ public:
   Status evaluate_dual_state_cell(Int3 cell, Span<const FieldView> fields,
       ConstFieldView auxiliary, double pressure, double delta_h, Real3 velocity,
       const ProductReactionSources& gas, const ThermodynamicsPlan& thermo,
-      portable::Revision revision, Span<double> physical_mean, DualState& out) noexcept {
+      portable::Revision revision, Span<double> physical_mean, DualState& out,
+      bool pressure_trial=false) noexcept {
     if (!std::isfinite(pressure)) return invalid();
     pressure=thermo.eos_pressure(pressure);
     if (!implicit_transport() || gas.fingerprint()!=gas_fingerprint_ ||
@@ -1704,7 +1707,7 @@ public:
     if (field_view_overlaps_storage(auxiliary,physical_mean.data,stride_)) return invalid();
     for (std::size_t f=0;f<fields.size;++f)
       if (field_view_overlaps_storage(fields.data[f],physical_mean.data,stride_)) return invalid();
-    std::array<double,UINT8_MAX> raw_auxiliary{};
+    std::array<double,UINT8_MAX> raw_auxiliary;
     auto& densities = field_densities_;
     for (std::size_t c=0;c<stride_;++c)
       raw_auxiliary[c]=auxiliary.unchecked(cell,c)+(c==ns_ ? delta_h : 0.);
@@ -1720,7 +1723,8 @@ public:
         tuple_[f*stride_+c]=fields.data[f].unchecked(cell,c)+(c==ns_ ? delta_h : 0.);
       portable::GasSample sample;
       status=query(gas,thermo,tuple_.data()+f*stride_,pressure,revision,sample,false,cell_index*spec_.fields+f,
-                   deterministic_ ? &physical_native : nullptr);
+                   deterministic_ ? &physical_native : nullptr,
+                   pressure_trial && native_trial_ ? auxiliary_temperature : 0.);
       if (!status) return status;
       densities[f]=sample.density_kg_per_m3;
     }
@@ -1747,7 +1751,9 @@ public:
                                   velocity,candidate.physical);
     if (!status) return status;
     candidate.pressure=pressure_state;
-    candidate.statistical_density=moments.statistical_density_kg_per_m3;
+    // The two intermediate pressure refreshes consume only the physical
+    // mean and auxiliary pressure closure. Do not expose a trial statistic.
+    if (!pressure_trial) candidate.statistical_density=moments.statistical_density_kg_per_m3;
     candidate.physical_enthalpy=means_[ns_];
     candidate.auxiliary_enthalpy=raw_auxiliary[ns_];
     candidate.auxiliary_temperature=auxiliary_temperature;
@@ -1777,7 +1783,7 @@ public:
       for (std::size_t g=0;g<f;++g)
         if (field_views_overlap(fields.data[f],fields.data[g])) return invalid();
     }
-    std::array<double,UINT8_MAX> mean{};
+    std::array<double,UINT8_MAX> mean;
     DualState candidate;
     auto status=evaluate_dual_state_cell(cell,{fields.data,fields.size},as_const(auxiliary),
         pressure,delta_h,velocity,gas,thermo,revision,{mean.data(),stride_},candidate);
@@ -1798,22 +1804,22 @@ public:
                        double before_h, double after_h) noexcept {
     ph_.active = false;
     int size{};
-    const unsigned long long counts[]{ph_.calls, ph_.iterations, ph_.fallbacks};
-    unsigned long long total[3]{};
+    const unsigned long long counts[]{ph_.calls, ph_.iterations, ph_.fallbacks, ph_.trial_densities};
+    unsigned long long total[4]{};
     const double times[]{before_h, after_h};
     double sum[2]{};
     const double peaks[]{before_h, after_h, ph_.max_delta_k};
     double peak[3]{};
     if (MPI_Comm_size(comm, &size) != MPI_SUCCESS ||
-        MPI_Reduce(counts, total, 3, MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0, comm) != MPI_SUCCESS ||
+        MPI_Reduce(counts, total, 4, MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0, comm) != MPI_SUCCESS ||
         MPI_Reduce(times, sum, 2, MPI_DOUBLE, MPI_SUM, 0, comm) != MPI_SUCCESS ||
         MPI_Reduce(peaks, peak, 3, MPI_DOUBLE, MPI_MAX, 0, comm) != MPI_SUCCESS)
       return {StatusCode::mpi_failure, 10237};
     if (!rank)
       std::fprintf(stdout, "esf_ph_outer outer=%u hinted=%llu iterations=%llu "
           "fallbacks=%llu max_delta_K=%.17g pre_mean_s=%.9g pre_max_s=%.9g "
-          "post_mean_s=%.9g post_max_s=%.9g\n", outer, total[0], total[1],
-          total[2], peak[2], sum[0] / size, peak[0], sum[1] / size, peak[1]);
+          "post_mean_s=%.9g post_max_s=%.9g trial_densities=%llu\n", outer, total[0], total[1],
+          total[2], peak[2], sum[0] / size, peak[0], sum[1] / size, peak[1], total[3]);
     return {};
   }
   Status report_queries(MPI_Comm communicator) noexcept {
@@ -1884,7 +1890,7 @@ private:
   std::vector<double> molecular_transport_cache_;
   bool deterministic_{},restart_carrier_{};
   bool native_eos_compatible_{},thermal_reuse_{};
-  bool pressure_sample_{};
+  bool pressure_sample_{},native_trial_{};
   struct ThermalEntry {
     PlanFingerprint plan{};
     double temperature{},cp{},psi{};
@@ -1893,7 +1899,7 @@ private:
   std::uint64_t pressure_reuses_{};
   struct PhReport {
     bool active{};
-    std::uint64_t calls{}, iterations{}, fallbacks{};
+    std::uint64_t calls{}, iterations{}, fallbacks{}, trial_densities{};
     double max_delta_k{};
   } ph_;
   std::vector<double> pasr_fraction_;
@@ -1939,7 +1945,7 @@ private:
       const ThermodynamicsPlan& thermo,const double* row,double pressure,
       portable::Revision revision, esf::detail::AuxiliaryPressureState* output=nullptr,
       double* temperature=nullptr,std::size_t cache_slot=SIZE_MAX) noexcept {
-    std::array<double,UINT8_MAX> normalized{};
+    std::array<double,UINT8_MAX> normalized;
     const auto coordinates=esf::detail::auxiliary_eos_coordinates(
         {revision,gas.chemistry_identity().fingerprint,1,ns_,row},revision,normalized.data(),ns_);
     if(coordinates.status!=portable::Status::success)return numerical();
@@ -1959,7 +1965,7 @@ private:
                const ThermodynamicsPlan &thermo, const double *row,
                double pressure, portable::Revision revision,
                portable::GasSample &sample,bool rates=false,std::size_t cache_slot=SIZE_MAX,
-               ThermoState* native_state=nullptr) noexcept {
+               ThermoState* native_state=nullptr,double trial_temperature=0.) noexcept {
     pressure=thermo.eos_pressure(pressure);
     ++query_calls_;
     double* key=cache_slot<query_samples_.size() && !rates ? query_keys_.data()+cache_slot*(ns_+2) : nullptr;
@@ -2077,6 +2083,19 @@ private:
                              {independent_.data(), independent_.size()}, {},
                              native, hint, diagnostic);
     };
+    // Only the physical tuples in an intermediate pressure trial can
+    // take this path. Validate each shifted h/Y with the certified NASA7
+    // model. The temporary density is used only for the moments preflight.
+    // Never populate a provider slot with it. In particular, publication,
+    // terminal checks and snapshots must still request the full closure.
+    // The auxiliary temperature is only a same-cell starting point.
+    // A failed trial inversion falls through to the full provider path.
+    if (trial_temperature>0 && hint_native && invert(trial_temperature) &&
+        portable::same_gas_identity(gas.gas_identity(),gas.gas_query()->gas_identity())) {
+      sample.density_kg_per_m3=native.rho;
+      if (ph_.active) ++ph_.trial_densities;
+      return {};
+    }
     if (!hint_native && !invert(0.0))
       return numerical();
     portable::GasQuery request{revision,

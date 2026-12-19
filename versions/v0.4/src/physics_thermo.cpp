@@ -479,8 +479,12 @@ std::size_t ThermodynamicsPlan::mixture_reference(
   return reference;
 }
 
+// The caller fixes the reference species once per composition. With
+// reuse_gas the input gas_constant is from this same inversion's low end.
+template <bool reuse_gas>
 Status ThermodynamicsPlan::mixture_properties(
-    double temperature, Span<const double> independent_mass_fractions,
+    double temperature, std::size_t reference,
+    Span<const double> independent_mass_fractions,
     double dependent, double& enthalpy, double& cp,
     double& gas_constant) const noexcept {
   if (!finite(temperature) || temperature < minimum_temperature_ ||
@@ -513,7 +517,6 @@ Status ThermodynamicsPlan::mixture_properties(
   // An affine sum preserves a common property exactly as composition changes.
   // Anchor at the largest fraction so a trace balance species cannot dominate
   // cancellation. Extended intermediates retain contrast near pure endpoints.
-  const auto reference = mixture_reference(independent_mass_fractions, dependent);
   const auto base = properties(reference);
   // Binary mixtures need one affine term. Keep extended intermediates while
   // bypassing the generic species/component accumulation and its workspace.
@@ -528,7 +531,8 @@ Status ThermodynamicsPlan::mixture_properties(
       return static_cast<double>(base[component] + weight *
           (static_cast<long double>(value[component]) - base[component]));
     };
-    const double mixed_h = mix(0), mixed_cp = mix(1), mixed_r = mix(2);
+    const double mixed_h = mix(0), mixed_cp = mix(1);
+    const double mixed_r = reuse_gas ? gas_constant : mix(2);
     if (!finite(mixed_h) || !finite(mixed_cp) || !finite(mixed_r) ||
         mixed_r <= 0.0 || mixed_cp <= mixed_r)
       return {StatusCode::numerical_failure, kThermoRange};
@@ -541,7 +545,7 @@ Status ThermodynamicsPlan::mixture_properties(
   const auto add = [&](std::size_t species, double weight) {
     if (species == reference || weight == 0) return;
     const auto value = properties(species);
-    for (unsigned c = 0; c < 3; ++c)
+    for (unsigned c = 0; c < (reuse_gas ? 2U : 3U); ++c)
       delta[c] += weight * (static_cast<long double>(value[c]) - base[c]);
   };
   for (std::size_t i = 0; i < independent_mass_fractions.size; ++i)
@@ -549,7 +553,7 @@ Status ThermodynamicsPlan::mixture_properties(
   add(dependent_species_, dependent);
   const double mixture_h = static_cast<double>(base[0] + delta[0]);
   const double mixture_cp = static_cast<double>(base[1] + delta[1]);
-  const double mixture_r = static_cast<double>(base[2] + delta[2]);
+  const double mixture_r = reuse_gas ? gas_constant : static_cast<double>(base[2] + delta[2]);
   if (!finite(mixture_h) || !finite(mixture_cp) || !finite(mixture_r) ||
       mixture_r <= 0.0 || mixture_cp <= mixture_r) {
     return {StatusCode::numerical_failure, kThermoRange};
@@ -644,8 +648,9 @@ Status ThermodynamicsPlan::mixture_enthalpy(
   double candidate_h = 0.0;
   double candidate_cp = 0.0;
   double candidate_r = 0.0;
-  const Status evaluated = mixture_properties(
-      temperature, independent_mass_fractions, dependent, candidate_h,
+  const auto reference = mixture_reference(independent_mass_fractions, dependent);
+  const Status evaluated = mixture_properties<false>(
+      temperature, reference, independent_mass_fractions, dependent, candidate_h,
       candidate_cp, candidate_r);
   if (!evaluated) {
     return evaluated;
@@ -851,17 +856,18 @@ Status ThermodynamicsPlan::evaluate_thermal_impl(
 
   double low_h = 0.0;
   double low_cp = 0.0;
-  double low_r = 0.0;
   double high_h = 0.0;
   double high_cp = 0.0;
-  double high_r = 0.0;
-  Status status = mixture_properties(
-      minimum_temperature_, independent_mass_fractions, dependent, low_h,
-      low_cp, low_r);
+  // R(Y) is independent of the bracket and the Newton temperature.
+  const auto reference = mixture_reference(independent_mass_fractions, dependent);
+  double gas = 0.0;
+  Status status = mixture_properties<false>(
+      minimum_temperature_, reference, independent_mass_fractions, dependent,
+      low_h, low_cp, gas);
   if (status) {
-    status = mixture_properties(maximum_temperature_,
-                                independent_mass_fractions, dependent, high_h,
-                                high_cp, high_r);
+    status = mixture_properties<true>(
+        maximum_temperature_, reference, independent_mass_fractions, dependent,
+        high_h, high_cp, gas);
   }
   if (diagnostic != nullptr) {
     diagnostic->minimum_enthalpy = low_h;
@@ -879,20 +885,17 @@ Status ThermodynamicsPlan::evaluate_thermal_impl(
   double temperature = 0.0;
   double evaluated_h = 0.0;
   double cp = 0.0;
-  double gas = 0.0;
   bool converged = false;
   bool representation_limited = false;
   if (h == low_h) {
     temperature = lower;
     evaluated_h = low_h;
     cp = low_cp;
-    gas = low_r;
     converged = true;
   } else if (h == high_h) {
     temperature = upper;
     evaluated_h = high_h;
     cp = high_cp;
-    gas = high_r;
     converged = true;
   } else {
     temperature =
@@ -907,8 +910,9 @@ Status ThermodynamicsPlan::evaluate_thermal_impl(
     for (std::uint32_t iteration = 0U; iteration < maximum_iterations_;
          ++iteration) {
       if (diagnostic != nullptr) diagnostic->iterations = iteration + 1U;
-      status = mixture_properties(temperature, independent_mass_fractions,
-                                  dependent, evaluated_h, cp, gas);
+      status = mixture_properties<true>(
+          temperature, reference, independent_mass_fractions, dependent,
+          evaluated_h, cp, gas);
       if (!status) {
         return status;
       }
@@ -934,12 +938,10 @@ Status ThermodynamicsPlan::evaluate_thermal_impl(
         upper = temperature;
         high_h = evaluated_h;
         high_cp = cp;
-        high_r = gas;
       } else {
         lower = temperature;
         low_h = evaluated_h;
         low_cp = cp;
-        low_r = gas;
       }
       if (diagnostic != nullptr) {
         diagnostic->lower_temperature = lower;
@@ -947,8 +949,8 @@ Status ThermodynamicsPlan::evaluate_thermal_impl(
       }
       if (std::nextafter(lower, upper) == upper) {
         // The active endpoints already hold these exact evaluations.
-        const double hl = low_h, cpl = low_cp, rl = low_r;
-        const double hu = high_h, cpu = high_cp, ru = high_r;
+        const double hl = low_h, cpl = low_cp;
+        const double hu = high_h, cpu = high_cp;
         // Do not cross a polynomial branch jump or accept an out-of-range h.
         // For a smooth monotone bracket, its h width is at most cp*dT plus
         // endpoint evaluation errors (and the rounded subtraction error).
@@ -963,7 +965,6 @@ Status ThermodynamicsPlan::evaluate_thermal_impl(
         temperature = use_lower ? lower : upper;
         evaluated_h = use_lower ? hl : hu;
         cp = use_lower ? cpl : cpu;
-        gas = use_lower ? rl : ru;
         representation_limited = true;
         converged = finite(bound) && hl <= h && h <= hu &&
                     hu - hl <= bound && std::abs(evaluated_h - h) <= bound;

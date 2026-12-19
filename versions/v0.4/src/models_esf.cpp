@@ -165,18 +165,28 @@ DualStateReport dual_state_moments(const DualStateRequest& q,
     mean=static_cast<double>(average);variance=static_cast<double>(spread);
     return std::isfinite(mean) && std::isfinite(variance);
   };
+  // Stage the product-sized tuples so a failed preflight (including
+  // overflow in the enthalpy variance) leaves both outputs untouched.
+  // Larger standalone requests keep the allocation-free second pass.
+  std::array<double,UINT8_MAX> means,variances;
+  const bool stage=stride<=means.size();
   double gap=0;
-  // Complete arithmetic preflight also covers very large enthalpy variance.
   for (std::size_t c=0;c<stride;++c) {
     double mean,variance;
     if (!moments(c,mean,variance)) return report;
+    if (stage) { means[c]=mean; variances[c]=variance; }
     const double difference=mean-b.values[c];
     if (!std::isfinite(difference)) return report;
     if (c<ns) gap=std::max(gap,std::abs(difference));
     else report.enthalpy_mean_gap_j_per_kg=difference;
   }
-  for (std::size_t c=0;c<stride;++c)
-    moments(c,out.physical_mean[c],out.physical_variance[c]);
+  if (stage) {
+    std::copy_n(means.data(),stride,out.physical_mean);
+    std::copy_n(variances.data(),stride,out.physical_variance);
+  } else {
+    for (std::size_t c=0;c<stride;++c)
+      moments(c,out.physical_mean[c],out.physical_variance[c]);
+  }
   report.revision=a.revision;
   report.composition_fingerprint=a.composition_fingerprint;
   report.statistical_density_kg_per_m3=density;

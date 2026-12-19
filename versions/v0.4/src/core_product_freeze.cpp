@@ -11817,19 +11817,20 @@ Status ProductDriver::Impl::execute_attempt(
   }
   struct CoupledThermoState : ThermoState { PressureThermoState pressure; };
   const auto evaluate_selected_reference=[&](Int3 c,double reference,double pi,double h,
-      Span<const double> y,Real3 velocity,CoupledThermoState& out,double hint) {
+      Span<const double> y,Real3 velocity,CoupledThermoState& out,double hint,
+      bool pressure_trial=false) {
     const bool fluid=!product.topology || product.topology->is_fluid_global(
         {c.x+product.patch.begin.x,c.y+product.patch.begin.y,c.z+product.patch.begin.z});
     CoupledThermoState candidate;
     Status evaluated;
     if(dual_esf && fluid) {
-      std::array<double,UINT8_MAX> mean{};
+      std::array<double,UINT8_MAX> mean;
       detail::ProductEsf::DualState selected;
       evaluated=product.esf.evaluate_dual_state_cell(c,
           {esf_trial.data(),product.fields.esf_fields.size()},as_const(esf_auxiliary),
           product.thermodynamics.eos_pressure(reference+pi),h-esf_mean_anchor.unchecked(c,product.fields.esf_components-1),velocity,
           product.reaction,product.thermodynamics,{step.accepted_step,step.generation,1},
-          {mean.data(),product.fields.esf_components},selected);
+          {mean.data(),product.fields.esf_components},selected,pressure_trial);
       if(evaluated) {
         const auto mapping=product.reaction.species_indices();
         for(std::size_t j=0;j<mapping.size;++j)
@@ -11847,10 +11848,11 @@ Status ProductDriver::Impl::execute_attempt(
     return evaluated;
   };
   const auto evaluate_selected_density=[&](Int3 c,double rho,double h,
-      Span<const double> y,Real3 velocity,double& p,CoupledThermoState& out,double hint) {
+      Span<const double> y,Real3 velocity,double& p,CoupledThermoState& out,double hint,
+      bool pressure_trial=false) {
     if(fixed_eos) {
       p=pressure_reference+trial_pressure.unchecked(c,0);
-      return evaluate_selected_reference(c,pressure_reference,trial_pressure.unchecked(c,0),h,y,velocity,out,hint);
+      return evaluate_selected_reference(c,pressure_reference,trial_pressure.unchecked(c,0),h,y,velocity,out,hint,pressure_trial);
     }
     if(!dual_esf) {
       const auto evaluated=product.thermodynamics.evaluate_from_density(rho,h,y,velocity,p,out,hint);
@@ -11877,7 +11879,7 @@ Status ProductDriver::Impl::execute_attempt(
     const double target=rho/psi;
     if(!std::isfinite(rho) || rho<=0 || !std::isfinite(target) || target<=0)
       return Status{StatusCode::numerical_failure,17854};
-    evaluated=evaluate_selected_reference(c,target,0,h,y,velocity,candidate,hint);
+    evaluated=evaluate_selected_reference(c,target,0,h,y,velocity,candidate,hint,pressure_trial);
     if(evaluated){p=target;out=candidate;}
     return evaluated;
   };
@@ -13827,7 +13829,7 @@ Status ProductDriver::Impl::execute_attempt(
       }
       const bool report_ph = dual_esf && (product.development_mask & kLocalFlux);
       double before_h{}, after_h{};
-      const auto refresh_scalar_thermodynamics=[&]() -> Status {
+      const auto refresh_scalar_thermodynamics=[&](bool pressure_trial=false) -> Status {
           const double refresh_begin = report_ph ? MPI_Wtime() : 0.;
           // Refresh the density-authoritative EOS for the coupled h/Y
           // guess before assembling the conservative energy equation.
@@ -13852,7 +13854,7 @@ Status ProductDriver::Impl::execute_attempt(
                      trial_velocity.unchecked(c, 1),
                      trial_velocity.unchecked(c, 2)},
                     absolute_pressure, therm,
-                    trial_temperature.unchecked(c, 0));
+                    trial_temperature.unchecked(c, 0), pressure_trial);
                 if (!status)
                   break;
                 // Keep an EOS-compatible pressure only while resolving a
@@ -13891,7 +13893,7 @@ Status ProductDriver::Impl::execute_attempt(
           // input.F90 disables the ordinary h equation when PDF is enabled.
           // Its thermochemical state was advanced once by fieldpdf before iter.
           auto refreshed=prepare_mixture_faces(as_const(provisional_flux));
-          if(refreshed)refreshed=refresh_scalar_thermodynamics();
+          if(refreshed)refreshed=refresh_scalar_thermodynamics(!endpoint);
           return refreshed;
         }
         int rank{};
@@ -14220,7 +14222,7 @@ Status ProductDriver::Impl::execute_attempt(
                          cold_outer,predictor_update);
         }
         if(!endpoint && !species_trial.empty()) {
-          status=refresh_scalar_thermodynamics();
+          status=refresh_scalar_thermodynamics(/*pressure_trial=*/true);
           if(!status)return status;
         }
         // Use the transported ensemble h for the first pressure predictor.
@@ -14500,7 +14502,7 @@ Status ProductDriver::Impl::execute_attempt(
                      trial_velocity.unchecked(c, 1),
                      trial_velocity.unchecked(c, 2)},
                     absolute_pressure, thermo,
-                    trial_temperature.unchecked(c, 0));
+                    trial_temperature.unchecked(c, 0), /*pressure_trial=*/!endpoint);
                 if(status || !strict_esf || status.detail!=10216 || backtrack==16)break;
                 dh*=0.5;
                 next_h=h_base+dh;

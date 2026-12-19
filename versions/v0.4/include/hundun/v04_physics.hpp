@@ -236,7 +236,8 @@ class ThermodynamicsPlan {
                      double& dependent) const noexcept;
   std::size_t mixture_reference(Span<const double> independent_mass_fractions,
                                 double dependent) const noexcept;
-  Status mixture_properties(double temperature,
+  template <bool reuse_gas>
+  Status mixture_properties(double temperature, std::size_t reference,
                             Span<const double> independent_mass_fractions,
                             double dependent, double& enthalpy, double& cp,
                             double& gas_constant) const noexcept;

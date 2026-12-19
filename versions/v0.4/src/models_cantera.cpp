@@ -252,9 +252,10 @@ double solve_pressure_enthalpy(Cantera::ThermoPhase& thermo,double target,double
   thermo.setState_HP(target,pressure,1e-12);
   const double tolerance=1e-10*std::max(1.,std::abs(target));
   for(unsigned correction=0;correction<4;++correction) {
-    const double residual=target-thermo.enthalpy_mass();
+    const double enthalpy=thermo.enthalpy_mass();
+    const double residual=target-enthalpy;
     if(std::isfinite(residual) && std::abs(residual)<=tolerance)
-      return thermo.enthalpy_mass();
+      return enthalpy;
     const double cp=thermo.cp_mass();
     const double temperature=thermo.temperature()+residual/cp;
     if(!std::isfinite(cp) || cp<=0 || !std::isfinite(temperature) || temperature<=0)
