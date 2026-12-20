@@ -10512,7 +10512,7 @@ Status ProductDriver::Impl::execute_attempt(
           }
           s=product.reductions.consensus(s);if(!s)return s;
           detail::StatisticalFaceBasis face_basis;
-          if(reuse_retry) face_basis.bind_frozen_rows(rows.data(),equation.diagonal.base);
+          if(reuse_retry) face_basis.bind_frozen_rows(rows.data(),equation.diagonal.base,linear_rhs);
           context.statistical_face_basis=product.esf.common_transport() ? &face_basis : nullptr;
           context.scalar_diffusion_faces=cached_diffusion;
           for(std::size_t c=0;c<=ns;++c) {

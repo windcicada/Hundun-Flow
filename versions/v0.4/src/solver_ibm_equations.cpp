@@ -295,7 +295,7 @@ Status validate_bound(const IbmEquationInterfacePlan& plan,
 // invariant while visiting each boundary row once; no hot-path allocation.
 template<class Evaluate>
 Status replace_cut_scalar_rows(Span<const ImmersedLink> links, Int3 cells,
-    KernelBox box, FieldView rate, Evaluate evaluate) noexcept {
+    KernelBox box, FieldView rate, Evaluate evaluate, FieldView scratch={}) noexcept {
   for(bool write : {false,true}) {
     std::size_t begin=0U,previous=0U; bool first=true;
     while(begin<links.size) {
@@ -316,9 +316,16 @@ Status replace_cut_scalar_rows(Span<const ImmersedLink> links, Int3 cells,
       if(c.x>=box.begin.x && c.x<box.begin.x+box.cells.x &&
          c.y>=box.begin.y && c.y<box.begin.y+box.cells.y &&
          c.z>=box.begin.z && c.z<box.begin.z+box.cells.z) {
-        double value=0.0; const Status status=evaluate(c,cut,value);
-        if(!status) return status;
-        if(write) rate.unchecked(c,0U)=value;
+        // Validate the full cut list before publishing any rate. The
+        // frozen scalar path supplies disjoint, per-solve staging space.
+        if (write && scratch.base) {
+          rate.unchecked(c,0U)=scratch.unchecked(c,0U);
+        } else {
+          double value=0.0; const Status status=evaluate(c,cut,value);
+          if(!status) return status;
+          if(write) rate.unchecked(c,0U)=value;
+          else if(scratch.base) scratch.unchecked(c,0U)=value;
+        }
       }
       begin=end;
     }
@@ -2595,16 +2602,18 @@ Status detail::IbmScalarTransport::transport(const IbmEquationInterfacePlan& pla
 Status detail::IbmScalarTransport::transport(const IbmEquationInterfacePlan& plan,
     Field field,ConstFieldView q,ConstFieldView gamma,
     ConstFaceFluxView flux,KernelBox box,FieldView rate,
-    const MixtureTransportFaces& mixture) noexcept {
+    const MixtureTransportFaces& mixture,const ScalarDiffusionFaces* cached,
+    FieldView cut_scratch) noexcept {
   if (!gamma.base) return {StatusCode::invalid_plan,kIbmEquationApply};
   return convection_impl(plan,field,ConvectionScheme::central2,q,flux,box,rate,
-                         &mixture,gamma);
+                         &mixture,gamma,cached,cut_scratch);
 }
 
 Status detail::IbmScalarTransport::convection_impl(const IbmEquationInterfacePlan& plan,
     Field field,ConvectionScheme scheme,ConstFieldView q,
     ConstFaceFluxView flux,KernelBox box,FieldView rate,
-    const MixtureTransportFaces* mixture,ConstFieldView physical) noexcept {
+    const MixtureTransportFaces* mixture,ConstFieldView physical,
+    const ScalarDiffusionFaces* cached,FieldView cut_scratch) noexcept {
   Status status=validate_bound(plan,plan.kernels_,plan.topology_,plan.boundary_,plan.metric_);
   if(!status) return status;
   const auto& kernels=*plan.kernels_; const Int3 cells=kernels.cells();
@@ -2615,6 +2624,19 @@ Status detail::IbmScalarTransport::convection_impl(const IbmEquationInterfacePla
      detail::cell_face_views_overlap(rate,flux.x) ||
      detail::cell_face_views_overlap(rate,flux.y) ||
      detail::cell_face_views_overlap(rate,flux.z))
+    return {StatusCode::invalid_plan,kIbmEquationApply};
+  if (cached && !cached->matches(kernels,physical))
+    return {StatusCode::invalid_plan,kIbmEquationApply};
+  if (cut_scratch.base && (!mixture || !physical.base ||
+      !detail::valid_cell_view(cut_scratch,cells,0U,1U) ||
+      detail::field_views_overlap(cut_scratch,rate) || detail::field_views_overlap(q,cut_scratch) ||
+      detail::field_views_overlap(physical,cut_scratch) ||
+      detail::cell_face_views_overlap(as_const(cut_scratch),flux.x) ||
+      detail::cell_face_views_overlap(as_const(cut_scratch),flux.y) ||
+      detail::cell_face_views_overlap(as_const(cut_scratch),flux.z) ||
+      detail::cell_face_views_overlap(as_const(cut_scratch),mixture->x) ||
+      detail::cell_face_views_overlap(as_const(cut_scratch),mixture->y) ||
+      detail::cell_face_views_overlap(as_const(cut_scratch),mixture->z)))
     return {StatusCode::invalid_plan,kIbmEquationApply};
   if (physical.base && (!detail::valid_cell_view(physical,cells,0U,1U,1U) ||
       detail::field_views_overlap(physical,rate)))
@@ -2661,7 +2683,7 @@ Status detail::IbmScalarTransport::convection_impl(const IbmEquationInterfacePla
               face_q-=plan.prescribed_independent_species_[begin+s];
           }
         }
-      } else {
+      } else if (!physical.base) {
         face_q=detail::precise_scalar_convection_face(kernels,scheme,q,axis,face,mass);
       }
       long double transported=mass*face_q;
@@ -2669,7 +2691,8 @@ Status detail::IbmScalarTransport::convection_impl(const IbmEquationInterfacePla
         auto lower=face;
         (d/2==0 ? lower.x : d/2==1 ? lower.y : lower.z)--;
         const std::array<ConstFaceFieldView,3> extra{mixture->x,mixture->y,mixture->z};
-        const double D=detail::positive_transmissibility(kernels,physical,axis,face)+
+        const double D=(cached ? cached->face(d/2,face)
+                               : detail::positive_transmissibility(kernels,physical,axis,face))+
             extra[d/2].unchecked(face);
         const int normal=d/2==0 ? face.x : d/2==1 ? face.y : face.z;
         const double weight=detail::interpolate_face(kernels,axis,normal,1.0,0.0);
@@ -2691,7 +2714,7 @@ Status detail::IbmScalarTransport::convection_impl(const IbmEquationInterfacePla
     value=static_cast<double>(sum/detail::cell_volume(kernels,c));
     return std::isfinite(value) ? Status{} : Status{StatusCode::numerical_failure,kIbmEquationNumerical};
   };
-  return replace_cut_scalar_rows(links,cells,box,rate,physical_row);
+  return replace_cut_scalar_rows(links,cells,box,rate,physical_row,cut_scratch);
 }
 
 Status detail::IbmScalarTransport::constrain_flux(const IbmEquationInterfacePlan& plan,

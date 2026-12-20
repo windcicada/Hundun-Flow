@@ -2609,7 +2609,9 @@ double detail::sampled_convection_direction(const CartesianKernelPlan& plan,
   return plan.geometry_kind()==GeometryKind::uniform ? metric(std::true_type{}) : metric(std::false_type{});
 }
 
-Status prepare_cartesian_mixture_face(
+// The full transport builder checks the scalar views once for the entire
+// face grid. A standalone face request must validate its own views.
+static Status mixture_face_impl(bool checked_views,
     const CartesianKernelPlan& plan, Span<const ConstFieldView> independent,
     ConstFieldView thermal_coordinate, CartesianAxis axis, Int3 face,
     double mass_rate, double physical_diffusion, MixtureFaceTransport& out,
@@ -2629,12 +2631,14 @@ Status prepare_cartesian_mixture_face(
   for (unsigned d = 0; d < 3; ++d)
     if (coordinate[d] < 0 || coordinate[d] >= extent[d] + (a == d))
       return {StatusCode::invalid_plan, kTransportKernel};
-  for (std::size_t s = 0; s < independent.size; ++s)
-    if (!detail::valid_cell_view(independent.data[s],cells,0U,1U,2U))
+  if (!checked_views) {
+    for (std::size_t s = 0; s < independent.size; ++s)
+      if (!detail::valid_cell_view(independent.data[s],cells,0U,1U,2U))
+        return {StatusCode::invalid_plan, kTransportKernel};
+    if (thermal_coordinate.base &&
+        !detail::valid_cell_view(thermal_coordinate,cells,0U,1U,2U))
       return {StatusCode::invalid_plan, kTransportKernel};
-  if (thermal_coordinate.base &&
-      !detail::valid_cell_view(thermal_coordinate,cells,0U,1U,2U))
-    return {StatusCode::invalid_plan, kTransportKernel};
+  }
   const int normal = coordinate[a];
   const double weight = detail::interpolate_face(plan,axis,normal,1.0,0.0);
   std::array<double,3> distance{};
@@ -2726,6 +2730,15 @@ Status prepare_cartesian_mixture_face(
   return {};
 }
 
+Status prepare_cartesian_mixture_face(
+    const CartesianKernelPlan& plan, Span<const ConstFieldView> independent,
+    ConstFieldView thermal_coordinate, CartesianAxis axis, Int3 face,
+    double mass_rate, double physical_diffusion, MixtureFaceTransport& out,
+    bool allow_upwind, MixtureFlatStencilPolicy flat) noexcept {
+  return mixture_face_impl(false,plan,independent,thermal_coordinate,axis,face,
+                           mass_rate,physical_diffusion,out,allow_upwind,flat);
+}
+
 Status prepare_cartesian_mixture_transport(
     const CartesianKernelPlan& plan, Span<const ConstFieldView> independent,
     ConstFieldView thermal_coordinate, ConstFieldView mass_diffusivity,
@@ -2803,7 +2816,7 @@ Status prepare_cartesian_mixture_transport(
             continue;
           }
           MixtureFaceTransport transport;
-          const auto status = prepare_cartesian_mixture_face(plan,independent,
+          const auto status = mixture_face_impl(true,plan,independent,
               thermal_coordinate,axis,face,mass_rate,physical,transport,true,flat);
           if (!status) return status;
           output[a].unchecked(face) = transport.extra_diffusion;

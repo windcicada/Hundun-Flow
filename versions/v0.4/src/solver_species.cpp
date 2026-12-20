@@ -344,6 +344,14 @@ Status validate_species_composition(const SpeciesEquationPlan& plan,
       return {StatusCode::invalid_plan, kScalarAssembly};
     }
   }
+  // Frozen statistical transport binds both histories to the same scalar
+  // plane. Check all descriptors above, then read an identical plane once.
+  bool shared_history=statistical;
+  for (std::size_t j=0;shared_history && j<state.independent_species.size;++j) {
+    const auto& h=state.independent_species.data[j];
+    shared_history=h.accepted.base==h.previous.base &&
+        h.accepted.stride_y==h.previous.stride_y && h.accepted.stride_z==h.previous.stride_z;
+  }
   // Accepted histories always satisfy the N-1 composition contract. A
   // statistical component correction may temporarily cross the simplex;
   // its enclosing tuple transaction owns the complete candidate audit.
@@ -358,20 +366,19 @@ Status validate_species_composition(const SpeciesEquationPlan& plan,
         double previous_sum = 0.0;
         for (std::size_t independent = 0U;
              independent < state.independent_species.size; ++independent) {
-          const PrimitiveHistory history =
-              state.independent_species.data[independent];
+          const auto& history = state.independent_species.data[independent];
           const double trial = history.trial.unchecked(cell, 0U);
           const double accepted = history.accepted.unchecked(cell, 0U);
-          const double previous = history.previous.unchecked(cell, 0U);
+          const double previous = shared_history ? accepted : history.previous.unchecked(cell, 0U);
           if (!std::isfinite(trial) || !std::isfinite(accepted) ||
               !std::isfinite(previous) || (!statistical && (trial < 0.0 || trial > 1.0)) ||
               accepted < 0.0 || accepted > 1.0 || previous < 0.0 ||
               previous > 1.0) {
             return {StatusCode::numerical_failure, kScalarComposition};
           }
-          trial_sum += trial;
+          if (!statistical) trial_sum += trial;
           accepted_sum += accepted;
-          previous_sum += previous;
+          if (!shared_history) previous_sum += previous;
         }
         if ((!statistical && trial_sum > 1.0) || accepted_sum > 1.0 ||
             previous_sum > 1.0) {
@@ -620,7 +627,7 @@ Status assemble_transport(
     evaluated = mixture
         ? detail::IbmScalarTransport::transport(*context.immersed_interface,
               field,spatial,diffusivity,context.mass_flux,box,
-              system.residual,*mixture)
+              system.residual,*mixture,cached,basis ? basis->cut_scratch() : FieldView{})
         : detail::IbmScalarTransport::convection(*context.immersed_interface,
               field,convection,spatial,context.mass_flux,box,
               system.residual);

@@ -26,6 +26,28 @@ struct FluxStencilRow {
   unsigned char incoming{},recheck{};
 };
 
+// Inflow geometry is common to every component in a cell. Keep the
+// original face order for the extended-precision sum. Only the calling
+// sweep can certify that all the donors are cells or exchanged ghosts.
+struct FluxDonors {
+  struct Entry { const double* value; double dm; };
+  Entry entries[6];
+  unsigned count{};
+
+  void prepare(const FluxStencilRow& row, const double* center,
+               std::ptrdiff_t sy, std::ptrdiff_t sz) noexcept {
+    const std::ptrdiff_t offsets[]{-1,1,-sy,sy,-sz,sz};
+    for (unsigned f=0;f<6;++f)
+      if (row.incoming & (1U<<f))
+        entries[count++]={center+offsets[f],row.dm[f]};
+  }
+  long double apply(long double rhs, std::size_t offset) const noexcept {
+    for (unsigned j=0;j<count;++j)
+      rhs-=static_cast<long double>(entries[j].dm)*entries[j].value[offset];
+    return rhs;
+  }
+};
+
 // Relax local upwind dependencies using the already assembled pressure
 // correction. These are only proposals for the next global iteration.
 // Physical donors always wait for the full boundary relation. MPI donors
@@ -79,15 +101,14 @@ struct LocalFluxSweep {
     if (activity.size && !activity.data[i]) return true;
     const auto& a = rows[i];
     if (!(a.incoming & inflow) || (a.incoming & external(c,n) & wait)) return true;
-    const Int3 donor[]={{c.x-1,c.y,c.z},{c.x+1,c.y,c.z},{c.x,c.y-1,c.z},
-                        {c.x,c.y+1,c.z},{c.x,c.y,c.z-1},{c.x,c.y,c.z+1}};
+    FluxDonors donors;
+    donors.prepare(a,&state.unchecked(c,0),state.stride_y,state.stride_z);
     unsigned changed{};
     while (mask) {
       const auto s = select(mask,false);
       mask &= mask-1;
       long double rhs = static_cast<long double>(a.mass)*seed.unchecked(c,s);
-      for (unsigned f=0; f<6; ++f) if (a.dm[f]<0.)
-        rhs -= static_cast<long double>(a.dm[f])*state.unchecked(donor[f],s);
+      rhs=donors.apply(rhs,s*state.component_stride);
       const auto q = double(rhs/a.diagonal);
       if (!std::isfinite(q) || !std::isfinite(double(std::abs(a.diagonal*state.unchecked(c,s))+std::abs(rhs))) ||
           (!signed_auxiliary && s+1<seed.components && (q<0. || q>1.))) return false;
@@ -541,20 +562,29 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
         const double ms=coefficients_row.mass;
         const long double diagonal=coefficients_row.diagonal;
         maximum[2]=std::max(maximum[2],coefficients_row.pairing);
-        const Int3 neighbours[]={{x-1,y,z},{x+1,y,z},{x,y-1,z},{x,y+1,z},{x,y,z-1},{x,y,z+1}};
+        const auto physical=coefficients_row.incoming & LocalFluxSweep::external(c,cells) & wait;
+        FluxDonors donors;
+        if (!physical)
+          donors.prepare(coefficients_row,&iterate.unchecked(c,0),iterate.stride_y,iterate.stride_z);
         long double sum{};
         for (unsigned s=0;s<nc;++s) {
           // A skipped component has the same prior update in next.
           if(sparse && flags && !(pending & (1U<<s)))continue;
-          auto scalar=current_view;
-          scalar.base+=s*scalar.component_stride; scalar.components=1;
           long double rhs=static_cast<long double>(ms)*seed.unchecked(c,s);
-          for (unsigned f=0;f<6;++f) if (dm[f]<0) {
-            const auto d=neighbours[f];
-            const bool internal=previous && x && x+1<cells.x && y && y+1<cells.y && z && z+1<cells.z;
-            const double donor=internal ? scalar.unchecked(d,0) :
-                scalar_upwind_donor(boundary,scalar,d,velocity);
-            rhs-=static_cast<long double>(dm[f])*donor;
+          if (!physical) {
+            rhs=donors.apply(rhs,s*iterate.component_stride);
+          } else {
+            // Preserve the physical ghost relation, including conditional
+            // outlet backflow. All other faces use actual cell values.
+            auto scalar=current_view;
+            scalar.base+=s*scalar.component_stride; scalar.components=1;
+            const Int3 neighbours[]={{x-1,y,z},{x+1,y,z},{x,y-1,z},{x,y+1,z},{x,y,z-1},{x,y,z+1}};
+            for (unsigned f=0;f<6;++f) if (dm[f]<0) {
+              const auto d=neighbours[f];
+              const double donor=(physical & (1U<<f))
+                  ? scalar_upwind_donor(boundary,scalar,d,velocity) : scalar.unchecked(d,0);
+              rhs-=static_cast<long double>(dm[f])*donor;
+            }
           }
           const long double lhs=diagonal*iterate.unchecked(c,s);
           const long double residual=std::abs(lhs-rhs), scale=std::abs(lhs)+std::abs(rhs);
@@ -583,9 +613,11 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
             maximum[4] = std::max(maximum[4], s+1==nc ? delta * 1.e-6 : delta);
           }
           if(sparse && flags && maximum[1]>tolerance)continue;
-          maximum[0]=std::max(maximum[0],scale==0 ? 0. : double(residual/scale));
-          maximum[1]=std::max(maximum[1],scale==0 ? 0. :
-              double(std::max(0.L,residual-quantization)/scale));
+          const auto adjusted=std::max(0.L,residual-quantization);
+          const double ratio=scale==0 ? 0. : double(residual/scale);
+          maximum[0]=std::max(maximum[0],ratio);
+          maximum[1]=std::max(maximum[1],adjusted==residual || scale==0
+              ? ratio : double(adjusted/scale));
           if (s+1<nc) sum+=iterate.unchecked(c,s);
         }
         if(!sparse || !flags)maximum[3]=std::max(maximum[3],double(std::abs(sum-1)));
@@ -637,6 +669,19 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
         const auto row=std::size_t(z)*cells.y+y;
         Bits todo=sparse ? pending_lines[row] : valid_x;
         Bits dirty_line{};
+        // A dense sweep wrote every interior component, including solid
+        // rows. Copy complete contiguous x-lines without touching halos.
+        if (!sparse) {
+          const auto* masks=changed.get()+row*cells.x;
+          std::memcpy(flags.get()+index({0,y,z}),masks,cells.x);
+          for (int x=0;x<cells.x;++x)
+            dirty_line|=Bits(masks[x]!=0)<<x;
+          if (dirty_line) for (unsigned s=0;s<nc;++s)
+            std::memcpy(&iterate.unchecked({0,y,z},s),&next.unchecked({0,y,z},s),
+                        cells.x*sizeof(double));
+          previous[row]=dirty_line;
+          continue;
+        }
         while(todo) {
           const int x=int(lowest(todo));
           todo&=todo-1;

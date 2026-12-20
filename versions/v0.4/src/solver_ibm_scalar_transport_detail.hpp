@@ -17,7 +17,8 @@ class IbmScalarTransport {
       const MixtureTransportFaces* mixture=nullptr) noexcept;
   static Status transport(const IbmEquationInterfacePlan& plan,Field field,
       ConstFieldView q,ConstFieldView gamma,ConstFaceFluxView flux,
-      KernelBox box,FieldView rate,const MixtureTransportFaces& mixture) noexcept;
+      KernelBox box,FieldView rate,const MixtureTransportFaces& mixture,
+      const ScalarDiffusionFaces* cached=nullptr,FieldView cut_scratch={}) noexcept;
   static Status convection(const IbmEquationInterfacePlan& plan,std::size_t species,
       ConvectionScheme scheme,ConstFieldView q,ConstFaceFluxView flux,
       KernelBox box,FieldView rate,
@@ -41,6 +42,7 @@ class IbmScalarTransport {
   static Status convection_impl(const IbmEquationInterfacePlan& plan,Field field,
       ConvectionScheme scheme,ConstFieldView q,ConstFaceFluxView flux,
       KernelBox box,FieldView rate,const MixtureTransportFaces* mixture,
-      ConstFieldView physical) noexcept;
+      ConstFieldView physical,const ScalarDiffusionFaces* cached=nullptr,
+      FieldView cut_scratch={}) noexcept;
 };
 } // namespace hundun::v04::detail

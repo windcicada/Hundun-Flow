@@ -81,11 +81,15 @@ class StatisticalFaceBasis {
       c.mixture_transport ? c.mixture_transport->linearization : 0,
       c.mixture_transport ? c.mixture_transport->face_flux : 0};
   }
-  void bind_frozen_rows(const void* rows,const void* diagonal) noexcept {
+  // Before row closure the independent linear RHS is idle and may stage
+  // cut-cell residuals. The solve overwrites it on every scalar correction.
+  void bind_frozen_rows(const void* rows,const void* diagonal,FieldView cut_scratch) noexcept {
+    cut_scratch_=cut_scratch;
     ready_=same_diagonal_=false;
     rows_=rows;
     diagonal_=diagonal;
   }
+  FieldView cut_scratch() const noexcept { return cut_scratch_; }
   bool compare_diagonal(const void* diagonal) const noexcept {
     return rows_ && diagonal_==diagonal;
   }
@@ -108,6 +112,7 @@ class StatisticalFaceBasis {
   Key key_{};
   const void* rows_{};
   const void* diagonal_{};
+  FieldView cut_scratch_{};
   bool ready_{},same_diagonal_{};
 };
 
