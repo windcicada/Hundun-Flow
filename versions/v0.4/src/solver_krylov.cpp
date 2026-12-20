@@ -399,6 +399,36 @@ Status add_scaled(FieldView destination, double scale,
   return {};
 }
 
+// On the first bounded iteration the shadow residual and direction
+// are both r. Accumulate the same ordered, compensated local dot while
+// r is hot. An unusable dot still takes the ordinary checked dot path.
+Status seed_bicgstab(ConstFieldView residual, FieldView shadow,
+                     FieldView direction, double& rho) noexcept {
+  double sum = 0.0;
+  double correction = 0.0;
+  for (std::int32_t z = 0; z < residual.interior.z; ++z) {
+    for (std::int32_t y = 0; y < residual.interior.y; ++y) {
+      for (std::int32_t x = 0; x < residual.interior.x; ++x) {
+        const Int3 cell{x, y, z};
+        const double value = residual.unchecked(cell, 0U);
+        if (!std::isfinite(value)) {
+          return {StatusCode::numerical_failure, kLinearSolveNonFinite};
+        }
+        shadow.unchecked(cell, 0U) = value;
+        direction.unchecked(cell, 0U) = value;
+        const double product = value * value;
+        const double next = sum + product;
+        // Both operands are non-negative.
+        correction += sum >= product ? (sum - next) + product
+                                     : (product - next) + sum;
+        sum = next;
+      }
+    }
+  }
+  rho = sum + correction;
+  return {};
+}
+
 Status update_bicgstab_search_direction(FieldView direction,
                                         ConstFieldView residual,
                                         ConstFieldView image, double beta,
@@ -426,7 +456,8 @@ Status update_bicgstab_search_direction(FieldView direction,
 }
 
 Status update_bicgstab_solution_residual(
-    FieldView solution, ConstFieldView first_correction,
+    ConstFieldView previous, FieldView solution,
+    ConstFieldView first_correction,
     ConstFieldView second_correction, FieldView residual,
     ConstFieldView intermediate_residual, ConstFieldView image, double alpha,
     double omega, double* produced_local_scale = nullptr,
@@ -444,7 +475,7 @@ Status update_bicgstab_solution_residual(
       for (std::int32_t x = 0; x < solution.interior.x; ++x) {
         const Int3 cell{x, y, z};
         const double solution_intermediate =
-            solution.unchecked(cell, 0U) +
+            previous.unchecked(cell, 0U) +
             alpha * first_correction.unchecked(cell, 0U);
         if (!std::isfinite(solution_intermediate)) {
           return {StatusCode::numerical_failure, kLinearSolveNonFinite};
@@ -2762,9 +2793,9 @@ LinearSolveResult detail::solve_bicgstab_impl(
     // For the homogeneous correction matrix A*0 is exactly zero. The
     // checked RHS norm is also the true initial residual norm. All later
     // residuals, including the terminal one, still use the full operator.
-    fill_field(x,0.);
-    status=revise(workspace,0U,x);
-    status=revise(workspace,1U,r,merge_status(status,copy_field(invocation.rhs,r)));
+    status = reset_to_zero_initial_guess(invocation.rhs, x, r);
+    status = revise(workspace, 0U, x, status);
+    status = revise(workspace, 1U, r, status);
     result.initial_true_residual=rhs_norm;
   } else {
     status=revise(workspace,0U,x,copy_field(invocation.solution,x));
@@ -2809,19 +2840,31 @@ LinearSolveResult detail::solve_bicgstab_impl(
           initial_calls);
     }
   }
-  status = revise(workspace, 2U, r_hat, copy_field(as_const(r), r_hat));
+  double cached_rho_local = 0.0;
+  status = revise(workspace, 2U, r_hat,
+                  recurrence ? seed_bicgstab(as_const(r), r_hat, p, cached_rho_local)
+                             : copy_field(as_const(r), r_hat));
   status = reductions.consensus(status);
   if (!status) {
     return finish_failure(result, status, LinearTermination::non_finite,
                           resources, reductions, initial_calls);
   }
 
-  FieldView best=workspace.vector(10U,shape);
-  double best_norm=result.initial_true_residual;
-  if(invocation.control.accept_iteration_limit)copy_field(as_const(x),best);
-  const auto retain_best=[&](double norm) {
-    if(invocation.control.accept_iteration_limit && norm<best_norm) {
-      best_norm=norm;copy_field(as_const(x),best);
+  // Bounded solves only change x in the full update. Pin the best
+  // iterate by view and write the next update to the other slot if
+  // needed. The audited path can also change x at the half step.
+  std::uint8_t x_slot = 0U;
+  FieldView best = recurrence ? x : workspace.vector(10U, shape);
+  double best_norm = result.initial_true_residual;
+  if (!recurrence && invocation.control.accept_iteration_limit)
+    copy_field(as_const(x), best);
+  const auto retain_best = [&](double norm) {
+    if (invocation.control.accept_iteration_limit && norm < best_norm) {
+      best_norm = norm;
+      if (recurrence)
+        best = x;
+      else
+        copy_field(as_const(x), best);
     }
   };
   const auto capped_result = [&]() {
@@ -2842,8 +2885,7 @@ LinearSolveResult detail::solve_bicgstab_impl(
   double rho_previous = 1.0;
   double alpha = 1.0;
   double omega = 1.0;
-  double cached_rho_local = 0.0;
-  bool cached_rho_available = false;
+  bool cached_rho_available = recurrence && std::isfinite(cached_rho_local);
   bool fresh = true;
   while (result.iterations < invocation.control.maximum_iterations) {
     double rho = 0.0;
@@ -2871,7 +2913,8 @@ LinearSolveResult detail::solve_bicgstab_impl(
           LinearTermination::breakdown, resources, reductions, initial_calls);
     }
     if (fresh) {
-      status = revise(workspace, 3U, p, copy_field(as_const(r), p));
+      status = revise(workspace, 3U, p,
+                      recurrence ? Status{} : copy_field(as_const(r), p));
     } else {
       if (omega == 0.0 || !std::isfinite(omega)) {
         return finish_failure(
@@ -2927,10 +2970,10 @@ LinearSolveResult detail::solve_bicgstab_impl(
     double s_local_scale = 0.0;
     status = revise(
         workspace, 4U, s,
-        form_bicgstab_intermediate(s, as_const(r), as_const(v), alpha,
-                                   s_local_scale));
-    // Both update kernels already check finiteness and compute the local
-    // infinity norm as they write. Keep the original collective on failure.
+        recurrence ? axpby(s, 1.0, as_const(r), -alpha, as_const(v))
+                   : form_bicgstab_intermediate(s, as_const(r), as_const(v),
+                                                alpha, s_local_scale));
+    // Only the non-bounded path needs an intermediate norm.
     double s_norm = 0.0;
     status = recurrence ? status : invocation.control.maximum_norm
                  ? (reuse_scale && status ? reductions.checked_max({&s_local_scale,1U},{&s_norm,1U},status) : global_norm(reductions, as_const(s), status, s_norm, true))
@@ -3043,11 +3086,16 @@ LinearSolveResult detail::solve_bicgstab_impl(
     double produced_rho_local = 0.0;
     bool produced_rho_available = false;
     const ConstFieldView rho_left = as_const(r_hat);
+    const ConstFieldView previous = as_const(x);
+    if (recurrence && best.base == x.base) {
+      x_slot = x_slot == 0U ? 10U : 0U;
+      x = workspace.vector(x_slot, shape);
+    }
     status = update_bicgstab_solution_residual(
-        x, as_const(p_hat), as_const(s_hat), r, as_const(s), as_const(t),
+        previous, x, as_const(p_hat), as_const(s_hat), r, as_const(s), as_const(t),
         alpha, omega, &r_local_scale, &rho_left, &produced_rho_local,
         &produced_rho_available);
-    status = revise(workspace, 0U, x, status);
+    status = revise(workspace, x_slot, x, status);
     status = revise(workspace, 1U, r, status);
     ++result.iterations;
     double recursive = 0.0;

@@ -1515,6 +1515,36 @@ bool test_breakdown_maxiter_and_stale_identity(MPI_Comm communicator,
       recurrence.recursive_residual<1e-13 && recurrence.final_true_residual<1e-13,
       rank,"finite-volume recurrence handles a zero second image and reports true residual");
 
+  // With A = tridiag(1,1,2), b = e0 and x0 = 0 the first iterate is
+  // e0 - e1/6. The second residual grows from 5/6 to 5/6 + 15/588.
+  // A capped solve must still publish the first iterate and its true norm.
+  fill_system(fixture, 1.0, 1.0, 2.0);
+  for (int cell = 0; cell < fixture.local.cells; ++cell) {
+    fixture.rhs.view.unchecked({cell, 0, 0}, 0U) =
+        fixture.local.begin + cell == 0 ? 1.0 : 0.0;
+  }
+  TridiagonalOperator growing(communicator, fixture.local, fixture.expected,
+                              1.0, 1.0, 2.0, false);
+  auto cap = control(2U);
+  cap.maximum_norm = true;
+  cap.accept_iteration_limit = true;
+  cap.bounded_recurrence = true;
+  const auto retained = solve_bicgstab(growing, fixed, invocation(fixture, cap),
+                                       fixture.workspace, fixture.reductions);
+  bool first_iterate = true;
+  for (int cell = 0; cell < fixture.local.cells; ++cell) {
+    const int global = fixture.local.begin + cell;
+    const double expected = global == 0 ? 1.0 : global == 1 ? -1.0 / 6.0 : 0.0;
+    first_iterate &= std::abs(fixture.solution.view.unchecked({cell, 0, 0}, 0U) -
+                              expected) < 1e-13;
+  }
+  passed &= expect(retained.status && retained.iterations == 2U &&
+                       retained.termination == LinearTermination::maximum_iterations &&
+                       first_iterate &&
+                       std::abs(retained.recursive_residual - 5.0 / 6.0) < 1e-13 &&
+                       std::abs(retained.final_true_residual - 5.0 / 6.0) < 1e-13,
+                   rank, "bounded BiCGStab retains the earlier minimum at the cap");
+
   const LinearIdentity live = fixture.expected;
   fixture.expected.fingerprint += 1U;
   const std::uint32_t calls_before_stale = regular.calls();
