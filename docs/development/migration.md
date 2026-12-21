@@ -5,6 +5,35 @@ Use the [naming rules](naming-and-style.md) for new implementation names.
 clients. The [field dictionary](VARIABLES.md) separates the preferred
 quantity name from its storage and output identifiers.
 
+## Mode transition gates
+
+COAST is the target default for supported new cases. Select it only after
+matching the input state, equation criteria and work, an independent step,
+a continuous three-step window and an exact native restart. Check the
+implicit choice against explicit COAST across the CLI, public service,
+case configuration, run identity and checkpoint. Keep existing cases and
+archives on their recorded semantics. Require a validated conversion for
+a change of mode. Reject ambiguous histories. Never silently fall back.
+
+Use each case's own precision, convergence and iteration controls. Report
+strict balances separately without driving more iterations or rejecting
+a reference step on extra criteria. Preserve the strict acceptance gates.
+
+## PDF ownership
+
+* `advance_pdf` in `solver_pdf_detail.hpp` owns strict prepare, pressure
+  work, implicit solution or explicit mean capture, and finish. The step
+  supplies the assembly callbacks, including its bound retry loop.
+* `physics_pdf_recovery_detail.hpp` handles regular fluid thermodynamics
+  and the saved moment. The reference overload in
+  `solver_pdf_reference_detail.hpp` orders the supplied equation solves
+  and exposes pre-reset scaling and post-transport composition closure.
+  `solver_pdf_linear_detail.hpp` takes one assembled system and a caller
+  providing global sums, maxima and correction halo exchange.
+* Independent assembly, exceptional thermodynamic states, breakdown
+  policies, chemistry, coupling and restart selection still require
+  verification. Checkpoint encoding and the public ABI remain unchanged.
+
 ## Step ownership
 
 The public `ApplicationService::run` passes the default strict plan to

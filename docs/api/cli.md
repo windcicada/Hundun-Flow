@@ -15,10 +15,11 @@ hundun run <case-dir> --output <run-dir> --steps <N>
 
 `case-dir` 包含 `case.json` 及其直接引用的数据文件。`validate` 不推进时间步；`init-case` 创建模板。旧式 `hundun case.json`、`--validate` 和 `--print-resolved` 不属于当前 CLI。
 
-The CLI selector defaults to `strict`. The reserved `coast` choice returns
-an unavailable-plan error before creating output or advancing the case.
-The compatibility algorithm is under verification. Leave the selector
-unset for the supported strict solver. These two options are CLI controls.
+This release still runs `strict` by default in the CLI and public service.
+Specify `--solver-mode strict` for conservation regressions. A request for
+the full `coast` plan returns detail 10511 before output or trial creation.
+Its PDF kernels support stage comparisons. The [mode transition gates](../development/migration.md)
+govern the future default for supported new cases.
 Existing case, run and restart schemas are unchanged.
 
 `--trace-stages` adds root-local `STAGE` records on stdout. For a restart,
@@ -27,6 +28,10 @@ trial, the decision, the last available CN/BE coupling report and the
 accumulated driver stage timings. The trial lists the **accepted** step
 and time, the proposed dt and requested BDF coefficients. The decision
 lists the effective order. The restart counts are local to rank zero.
+Implicit transport adds one `pdf_equation` row per solve. The target step,
+sequence, round and sweep start at one. Field zero is auxiliary. Component
+indices start at zero, with `heat=1` identifying enthalpy. Divide `residual`
+by `scale` for the normalized final true residual. `limit` is absolute.
 Use a separate run for timing. See the [field dictionary](../development/VARIABLES.md).
 
 均匀初场使用 Pa、K、m/s；q 按冻结标量目录排列。初场和 restart 互斥。方法恢复必须显式同时给出 restart，不能与存储迁移混用，见[Restart](../user-guide/restart.md)。

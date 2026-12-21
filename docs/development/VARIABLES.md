@@ -5,6 +5,21 @@ This first set covers the low-Mach, implicit Eulerian stochastic field
 Keep the actual field names, roles and file identifiers at the
 [compatibility boundary](migration.md).
 
+## Reference PDF stage
+
+| Quantity | Units | Evaluation |
+| --- | --- | --- |
+| Specific moles | kmol/kg | Single precision per physical field. Convert with the matching molecular weight. |
+| Specific enthalpy | J/kg | Signed last component, excluded from species positivity operations. |
+| Absolute pressure | Pa | Use the recovered physical value for enthalpy inversion. |
+| Carrier density | kg/m^3 | Invert each field in double precision. Store each density in single precision before taking the harmonic mean. |
+| Temperature | K | Multiply the mean of field temperature divided by field density by the carrier density. |
+| Saved moment | scalar units | Sum the physical fields in order and average before refreshing the inlet. Clamp species means at zero. |
+| Residual scale | density times scalar per second | Use incoming field zero and current density on all owned locations before copying the saved moment into auxiliary current and history. |
+
+The reference stopping error uses the updated Krylov residual and its
+equation scale. Strict transport checks the final true residual.
+
 ## How to identify one value
 
 * A step from `n` to `n+1` reads `StateRole::accepted_n` and, when required,
