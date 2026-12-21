@@ -63,6 +63,71 @@ def table(path):
     return header, rows
 
 
+def continuous_phase(gas, source, join):
+    """Keep the input immutable. Resolve only explicit NASA7 high-branch joins."""
+    changes = {}
+    for sp in gas.species():
+        if not isinstance(sp.thermo, ct.NasaPoly2):
+            raise ValueError(f"{sp.name}: need NASA7")
+        t, *coeff = map(float, sp.thermo.coeffs)
+        high, low = coeff[:7], coeff[7:]
+
+        def properties(a):
+            return (sum(a[i]*t**i for i in range(5)),
+                    sum(a[i]*t**i/(i+1) for i in range(5)) + a[5]/t,
+                    a[0]*math.log(t) + sum(a[i]*t**i/i for i in range(1, 5)) + a[6])
+
+        left, right = properties(low), properties(high)
+        gaps = [abs(a-b)/max(1., abs(a), abs(b)) for a, b in zip(left, right)]
+        if max(gaps[:2]) <= 1.e-6:
+            continue
+        if max(gaps) > 1.e-4:
+            raise ValueError(f"{sp.name}: large thermodynamic gap, review original mechanism")
+        revised = high.copy()
+        revised[0] += left[0]-right[0]
+        _, h, entropy = properties(revised)
+        revised[5] += t*(left[1]-h)
+        revised[6] += left[2]-entropy
+        changes[sp.name] = dict(split_K=t, old_high=high, new_high=revised,
+                                relative_gap_cp_h_s=gaps)
+    if not changes:
+        return gas, source, changes
+    if not join:
+        raise ValueError(f"NASA7 discontinuity for {list(changes)}. Review source or explicitly "
+                         "select --join-nasa7 to create a derived phase")
+    # Replace the specific scalar tokens. Other bytes (including the full
+    # kinetic scheme, NO spelling, units and timestamps) remain unchanged.
+    import yaml
+    text = source.decode("utf-8")
+    doc = yaml.compose(text, Loader=yaml.BaseLoader)
+    def mapping(node):
+        return {k.value: v for k, v in node.value}
+    edits = []
+    for sp in mapping(doc)["species"].value:
+        block = mapping(sp)
+        name = block["name"].value
+        if name not in changes:
+            continue
+        data = mapping(block["thermo"])["data"].value
+        if len(data)!=2 or len(data[1].value)!=7:
+            raise ValueError(f"{name}: need two local NASA7 coefficient rows")
+        for i in (0, 5, 6):
+            node = data[1].value[i]
+            if float(node.value) != changes[name]["old_high"][i]:
+                raise ValueError(f"{name}: inconsistent YAML coefficient")
+            edits.append((node.start_mark.index, node.end_mark.index, repr(changes[name]["new_high"][i])))
+    for begin, end, value in sorted(edits, reverse=True):
+        text = text[:begin]+value+text[end:]
+    phase = ct.Solution(yaml=text, name=gas.name, transport_model=None)
+    if phase.species_names != gas.species_names or phase.reaction_equations()!=gas.reaction_equations():
+        raise ValueError("derived phase identity mismatch")
+    for n, record in changes.items():
+        if list(phase.species(n).thermo.coeffs[1:8]) != record["new_high"]:
+            raise ValueError(f"{n}: unsupported NASA7 source layout")
+    phase.case_sensitive_species_names = True
+    return phase, text.encode(), changes
+
+
 def thermo(gas, header, rows):
     missing = set(gas.species_names) - rows.keys()
     if missing:
@@ -205,6 +270,8 @@ def prepare(args):
     if (gas.name != args.phase or gas.thermo_model != "ideal-gas" or gas.n_species < 2
             or gas.n_phases != 1 or gas.n_reactions < 1):
         raise ValueError("a named reacting multicomponent ideal-gas phase is required")
+    original_sha = digest(source)
+    gas, source, joins = continuous_phase(gas, source, args.join_nasa7)
     mix = unique([(k, float(v)) for k, v in (p.split("=", 1) for p in args.fuel.split(","))])
     spec = dict(basis=args.basis, composition=mix)
     fuel = stream(gas, spec)
@@ -245,7 +312,8 @@ def prepare(args):
         (stage / "thermophysics.d").write_bytes(text.encode())
         (stage / "case.json").write_bytes(case.encode())
         stage.rename(target)
-    report.update(case_sha256=digest(case.encode()), mechanism_sha256=digest(source),
+    report.update(original_mechanism_sha256=original_sha, nasa7_high_joins=joins,
+                  case_sha256=digest(case.encode()), mechanism_sha256=digest(source),
                   thermophysics_sha256=digest(text.encode()), phase=gas.name, species=gas.species_names,
                   closure=args.closure, fuel_mass=fuel, fuels=reaction["fuels"],
                   rates_requested=reaction.get("rates", "direct_cantera"),
@@ -268,6 +336,8 @@ def main():
     parser.add_argument("--patch", type=int, action="append", required=True)
     parser.add_argument("--tracker", help="explicit replacement of a dynamic TCR tracking scalar")
     parser.add_argument("--rates", choices=("generated",))
+    parser.add_argument("--join-nasa7", action="store_true",
+                        help="derive a separate NASA7 phase with explicit cp, h and entropy joins")
     parser.add_argument("--mass-tolerances", action="store_true",
                         help="use case Y tolerances instead of the CN molar reference controls")
     mode = parser.add_mutually_exclusive_group()
