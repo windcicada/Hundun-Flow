@@ -400,6 +400,8 @@ static bool set_fuel(Face& face, const std::vector<TransportedScalarSpec>& scala
 template<class Model>
 static bool resolve_fuels(Model& model) {
   const auto& reaction = model.reaction;
+  if (reaction.mass_tolerances && (reaction.fuels.empty() ||
+      reaction.mode!=ReactionMode::esf_tpdf || model.time.scheme!=TimeScheme::cn_be)) return false;
   if (reaction.fuels.empty() && !reaction.generated_rates && !reaction.unscreened)
     return true;
   if (reaction.representation != ReactionSpec::Representation::direct_cantera ||

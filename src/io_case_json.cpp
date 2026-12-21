@@ -771,12 +771,16 @@ bool parse_reaction(yyjson_val* value, ReactionSpec& out) {
     auto* streams = yyjson_obj_get(value, "fuels");
     out.generated_rates = yyjson_obj_get(value, "rates") != nullptr;
     out.unscreened = yyjson_obj_get(value, "screen") != nullptr;
+    out.mass_tolerances = yyjson_obj_get(solver, "tolerance_basis") != nullptr;
     if (yyjson_obj_size(value) != keys + (streams != nullptr) + out.generated_rates +
                                     out.unscreened || !file ||
         (out.generated_rates && !equals(string_value(value, "rates"), "generated")) ||
         (out.unscreened && !equals(string_value(value, "screen"), "none")) ||
         (streams && !parse_fuels(streams, out.fuels)) ||
-        !object_has_exact_keys(solver, {"relative_tolerance", "absolute_tolerance", "maximum_internal_steps"}) ||
+        (out.mass_tolerances
+          ? (!object_has_exact_keys(solver, {"relative_tolerance", "absolute_tolerance", "maximum_internal_steps", "tolerance_basis"}) ||
+             !equals(string_value(solver,"tolerance_basis"),"mass_fraction"))
+          : !object_has_exact_keys(solver, {"relative_tolerance", "absolute_tolerance", "maximum_internal_steps"})) ||
         !finite_real(yyjson_obj_get(solver, "relative_tolerance"), out.relative_tolerance) ||
         !finite_real(yyjson_obj_get(solver, "absolute_tolerance"), out.absolute_tolerance) ||
         !parse_uint32(yyjson_obj_get(solver, "maximum_internal_steps"), out.maximum_internal_steps)) return false;

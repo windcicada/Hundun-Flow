@@ -62,8 +62,21 @@ struct FuelMap {
   static bool endpoints(const ValidatedModel& model, const portable::GasIdentity& gas,
                         std::size_t& fuel) {
     if (!model.patch_inlets) return false;
-    bool oxidizer=false;
+    bool oxidizer=false,marker=false;
     const auto& names=gas.species_names;
+    std::vector<bool> transported(names.size());
+    for (const auto& scalar:model.transported_scalars) {
+      if (scalar.role==TransportedScalarRole::passive_scalar) {
+        if (scalar.stable_name!="Z") return false;
+        marker=true;
+        continue;
+      }
+      auto it=std::find(names.begin(),names.end(),scalar.stable_name);
+      if (it==names.end()) return false;
+      transported[it-names.begin()]=true;
+    }
+    if (!marker || std::count(transported.begin(),transported.end(),false)!=1) return false;
+    const auto closure=static_cast<std::size_t>(std::find(transported.begin(),transported.end(),false)-transported.begin());
     for (const auto& patch:model.patch_inlets->patches) {
       const auto& bc=patch.boundary;
       if (bc.flow_kind!=BoundaryKind::mass_flow_inlet && bc.flow_kind!=BoundaryKind::velocity_inlet)
@@ -81,9 +94,11 @@ struct FuelMap {
         sum+=scalar.value;
         demand+=scalar.value*beta(gas,k);
       }
-      if (count+1!=names.size()) return false;
+      if (count+1!=names.size() || sum>1.) return false;
+      demand+=(1.-sum)*beta(gas,closure);
+      if (sum==0.) pure=closure;
       if (z==0. && demand<0.) { oxidizer=true; continue; }
-      if (z!=1. || sum!=1. || pure==SIZE_MAX || demand<=0. ||
+      if (z!=1. || pure==SIZE_MAX || demand<=0. ||
           (fuel!=SIZE_MAX && fuel!=pure)) return false;
       fuel=pure;
     }

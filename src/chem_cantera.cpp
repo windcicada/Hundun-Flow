@@ -860,7 +860,9 @@ CanteraBackend::advance_gas(const portable::GasAdvanceQuery &r,
         } else if(impl_->controls.fixed_material_interval) {
           integration_started=true;
           w.molar->integrate(r.duration_s,impl_->controls.maximum_internal_steps-total_steps,
-              relative_tolerance,absolute_tolerance,impl_->controls.molar_reference_controls,w.advance_fractions);
+              relative_tolerance,absolute_tolerance,
+              impl_->controls.molar_reference_controls && !impl_->controls.mass_tolerances,
+              w.advance_fractions);
           count=w.molar->steps();
         } else {
           // Independent cell intervals share storage, not reactor volume history.
@@ -992,7 +994,8 @@ CanteraBackend::advance_gas(const portable::GasAdvanceQuery &r,
     }
   };
   if(impl_->controls.molar_reference_controls) {
-    const auto status=attempt(0.,impl_->controls.absolute_tolerance);
+    const auto status=attempt(impl_->controls.mass_tolerances ? impl_->controls.relative_tolerance : 0.,
+                              impl_->controls.absolute_tolerance);
     out.internal_step_count=total_steps;
     if(status!=portable::Status::success)std::fprintf(stderr,"chemistry_reference_failure status=%u steps=%u\n",unsigned(status),total_steps);
     return status;

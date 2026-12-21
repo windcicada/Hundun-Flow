@@ -139,6 +139,9 @@ void run(const std::filesystem::path& root,int rank) {
   if (auto error=fuels.bind(model,direct.gas_identity(),SIZE_MAX,true,false)) throw std::runtime_error(error);
   if (!rank) fuels.describe(direct.gas_identity(),true);
   require(!fuels.reference.empty(),"missing fuel reference");
+  if (!rank) std::cout<<"CONTROL basis="<<(r.mass_tolerances ? "mass_fraction" : "reference_molar")
+      <<" rtol="<<(r.mass_tolerances ? r.relative_tolerance : 0.)
+      <<" atol="<<(r.mass_tolerances ? r.absolute_tolerance : 1.e-10)<<'\n';
   const auto reference=batch(direct,fuels,model,"direct",rank);
   r.generated_rates=true;
   auto rates=load_rates(MPI_COMM_WORLD,root,r.mechanism_file,r.phase,r.mechanism_sha256);
@@ -146,11 +149,24 @@ void run(const std::filesystem::path& root,int rank) {
   check(fast.configure(model,{},root,rates),"generated gas");
   const auto result=batch(fast,fuels,model,"generated",rank);
   require(result.size()==reference.size(),"size");
+  const auto ns=direct.gas_identity().species_names.size();
+  const auto rows=3*3*3*r.esf->fields; const auto first=std::size_t(rows)*ns;
+  double maxima[6]{};
   double worst=0;
+  std::size_t at=0;
   for (std::size_t i=0;i<result.size();++i) {
     require(std::isfinite(reference[i]) && std::isfinite(result[i]),"nonfinite response");
-    worst=std::max(worst,std::abs(result[i]-reference[i])/(1.+std::abs(reference[i])));
+    const auto c=i<first ? 0 : (i-first)%(2*ns+3);
+    const auto group=i<first ? 0 : c<ns ? 1 : c<2*ns ? 2 : 3+c-2*ns;
+    const double error=std::abs(result[i]-reference[i]);
+    maxima[group]=std::max(maxima[group],error);
+    if (error/(1.+std::abs(reference[i]))>worst) {
+      worst=error/(1.+std::abs(reference[i]));
+      at=i;
+    }
   }
+  std::fprintf(stdout,"GAS_ERROR rank=%d rate=%g y=%g delta=%g T=%g rho=%g h=%g worst_i=%zu ref=%.16g fast=%.16g\n",
+      rank,maxima[0],maxima[1],maxima[2],maxima[3],maxima[4],maxima[5],at,reference[at],result[at]);
   MPI_Allreduce(MPI_IN_PLACE,&worst,1,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
   if (!rank) std::cout<<"GAS_COMPARE max_scaled_error="<<worst<<'\n';
   require(worst<1.e-8,"gas response difference");

@@ -228,6 +228,10 @@ def prepare(args):
     reaction.update(mechanism_file="mechanism.yaml", mechanism_sha256=digest(source), phase=args.phase)
     if args.rates:
         reaction["rates"] = args.rates
+    if args.mass_tolerances:
+        if deck["time"]["scheme"] != "cn_be":
+            raise ValueError("--mass-tolerances selects the ESF CN tolerance basis")
+        reaction["chemistry_solver"]["tolerance_basis"] = "mass_fraction"
     reaction["fuels"] = [dict(spec, patch=p, combustibles=active, minimum_kmol_per_kg=args.minimum_kmol_per_kg,
                               bilger_reference=(i == 0)) for i, p in enumerate(sorted(args.patch))]
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -264,6 +268,8 @@ def main():
     parser.add_argument("--patch", type=int, action="append", required=True)
     parser.add_argument("--tracker", help="explicit replacement of a dynamic TCR tracking scalar")
     parser.add_argument("--rates", choices=("generated",))
+    parser.add_argument("--mass-tolerances", action="store_true",
+                        help="use case Y tolerances instead of the CN molar reference controls")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--transport-file", type=Path, help="use transport rows by species from this native table")
     mode.add_argument("--constant-transport", type=float, nargs=2, metavar=("MU", "K"),

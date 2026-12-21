@@ -688,6 +688,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
       hash.text(r.mechanism_sha256); hash.text(r.phase);
       hash.real(r.analytic_rate_s); hash.real(r.analytic_cp_j_per_kg_k);
       hash.real(r.relative_tolerance); hash.real(r.absolute_tolerance);
+      if (r.mass_tolerances) hash.text("ESF-mass-fraction-tolerances");
       hash.integer(r.maximum_internal_steps); hash.real(r.mixing_c_z);
       hash.real(r.turbulent_schmidt);
       if (!r.fuels.empty() || r.generated_rates || r.unscreened) {

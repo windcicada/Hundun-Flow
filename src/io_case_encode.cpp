@@ -85,7 +85,7 @@ class WireWriter {
 };
 
 static bool write_fuels(WireWriter& writer, const ReactionSpec& reaction) {
-  writer.byte(reaction.generated_rates ? 1U : 0U);
+  writer.byte((reaction.generated_rates ? 1U : 0U) | (reaction.mass_tolerances ? 2U : 0U));
   writer.byte(reaction.unscreened ? 1U : 0U);
   writer.u16(static_cast<std::uint16_t>(reaction.fuels.size()));
   for (const auto& stream : reaction.fuels) {

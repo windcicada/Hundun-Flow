@@ -78,7 +78,8 @@ public:
         // BE still advances the frozen material interval for ESF.
         if (split_pasr_ || r.mode == ReactionMode::esf_tpdf)
           config.chemistry.fixed_material_interval = true;
-        if(config.chemistry.molar_reference_controls) {
+        config.chemistry.mass_tolerances=r.mass_tolerances;
+        if(config.chemistry.molar_reference_controls && !r.mass_tolerances) {
           config.chemistry.fixed_material_interval=true;
           config.chemistry.relative_tolerance=0.;
           config.chemistry.absolute_tolerance=1e-10;
@@ -205,6 +206,7 @@ public:
         integer(c);
     };
     string(gas.mechanism_sha256);
+    if (model.reaction.mass_tolerances) string("case-mass-tolerances");
 #if defined(HUNDUN_REACTING_CANTERA)
     if (rates) {
       string("generated-concentration-rates");

@@ -188,6 +188,7 @@ struct ReactionSpec {
   std::vector<FuelStream> fuels;
   bool generated_rates{};
   bool unscreened{};
+  bool mass_tolerances{}; // Explicit ESF CN error control in Y, independent of closure.
 };
 
 struct SprayInjectionSpec {

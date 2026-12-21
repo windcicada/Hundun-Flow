@@ -28,6 +28,7 @@ struct ChemistrySolverConfig final {
   // COAST split: integrate Y/W at the interval-start temperature and density.
   // Without molar_reference_controls, transform configured Y tolerances to Y/W.
   bool fixed_material_interval{};
+  bool mass_tolerances{}; // Keep the material closure but apply case tolerances in Y.
 };
 // Validated phase-order rates for a fixed-temperature material interval.
 // The shared library is immutable. Each workspace owns its coefficient table.

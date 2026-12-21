@@ -185,11 +185,12 @@ class WireReader {
 static bool read_fuels(WireReader& reader, ReactionSpec& reaction) {
   std::uint8_t generated{}, unscreened{};
   std::uint16_t count{};
-  if (!reader.byte(generated) || generated > 1U ||
+  if (!reader.byte(generated) || generated > 3U ||
       !reader.byte(unscreened) || unscreened > 1U ||
       !reader.u16(count) || count > kMaxFuelStreams ||
       (count == 0U && !unscreened)) return false;
-  reaction.generated_rates = generated != 0U;
+  reaction.generated_rates = (generated & 1U)!=0;
+  reaction.mass_tolerances = (generated & 2U)!=0;
   reaction.unscreened = unscreened != 0U;
   reaction.fuels.resize(count);
   for (auto& stream : reaction.fuels) {
