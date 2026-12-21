@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "data_case_ids.hpp"
+#include "data_feed_detail.hpp"
 #include "io_case_files_detail.hpp"
 #include "io_case_json_detail.hpp"
 #include "app_spray_detail.hpp"
@@ -687,27 +688,10 @@ Status compile_on_root(const fs::path& case_root, int rank,
       if (r.mass_tolerances) hash.text("ESF-mass-fraction-tolerances");
       hash.integer(r.maximum_internal_steps); hash.real(r.mixing_c_z);
       hash.real(r.turbulent_schmidt);
-      if (!r.fuels.empty() || r.generated_rates || r.unscreened) {
-        hash.text("gas-streams");
-        hash.integer(static_cast<std::uint8_t>(r.generated_rates));
-        hash.integer(static_cast<std::uint8_t>(r.unscreened));
-        hash.integer(r.fuels.size());
-        for (const auto& feed : r.fuels) {
-          hash.text(feed.basis);
-          hash.text(feed.face);
-          hash.integer(feed.patch);
-          hash.integer(static_cast<std::uint8_t>(feed.bilger_reference));
-          if (!feed.minimum_kmol_per_kg) return invalid_case(detail_json_value);
-          hash.real(*feed.minimum_kmol_per_kg);
-          hash.integer(feed.composition.size());
-          for (const auto& [name, amount] : feed.composition) {
-            hash.text(name);
-            hash.real(amount);
-          }
-          hash.integer(feed.combustibles.size());
-          for (const auto& name : feed.combustibles) hash.text(name);
-        }
-      }
+      if (!hundun::detail::feed_identity(r,
+            [&](const auto& x){hash.text(x);},
+            [&](auto x){hash.integer(x);},
+            [&](double x){hash.real(x);})) return invalid_case(detail_json_value);
       if (r.esf) {
         const auto& e = *r.esf;
         hash.integer(e.fields); hash.integer(e.seed);

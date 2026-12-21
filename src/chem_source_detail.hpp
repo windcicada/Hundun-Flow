@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "chem_control_detail.hpp"
+#include "data_feed_detail.hpp"
 #include "data_response.hpp"
 #include "data_striped_batch.hpp"
 #include "product.hpp"
@@ -206,6 +207,12 @@ public:
         integer(c);
     };
     string(gas.mechanism_sha256);
+    if (!feed_identity(model.reaction,string,integer,[&](double x) {
+      if (x==0.) x=0.;
+      std::uint64_t bits{};
+      std::memcpy(&bits,&x,sizeof(bits));
+      integer(bits);
+    })) return invalid();
     if (model.reaction.mass_tolerances) string("case-mass-tolerances");
 #if defined(HUNDUN_REACTING_CANTERA)
     if (rates) {

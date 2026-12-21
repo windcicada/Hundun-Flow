@@ -45,4 +45,32 @@ inline bool feed_mass(const FuelStream& stream,
   return true;
 }
 
+// Share stream identity across the case archive and model-owned histories.
+// No bytes are added to legacy inputs without an explicit selection.
+template<class Text,class Integer,class Real>
+inline bool feed_identity(const ReactionSpec& r,Text text,Integer integer,Real real) {
+  if (!r.fuels.empty() || r.generated_rates || r.unscreened) {
+    text("gas-streams");
+    integer(static_cast<std::uint8_t>(r.generated_rates));
+    integer(static_cast<std::uint8_t>(r.unscreened));
+    integer(r.fuels.size());
+    for (const auto& feed : r.fuels) {
+      text(feed.basis);
+      text(feed.face);
+      integer(feed.patch);
+      integer(static_cast<std::uint8_t>(feed.bilger_reference));
+      if (!feed.minimum_kmol_per_kg) return false;
+      real(*feed.minimum_kmol_per_kg);
+      integer(feed.composition.size());
+      for (const auto& [name, amount] : feed.composition) {
+        text(name);
+        real(amount);
+      }
+      integer(feed.combustibles.size());
+      for (const auto& name : feed.combustibles) text(name);
+    }
+  }
+  return true;
+}
+
 }  // namespace hundun::detail

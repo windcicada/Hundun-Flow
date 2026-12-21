@@ -80,7 +80,11 @@ Row batch(ProductReactionSources& provider,const ValidatedModel& model,
       {model.transported_scalars.data(),model.transported_scalars.size()},thermo),"thermodynamics");
   const auto& fuel=esf.fuels();
   require(!fuel.reference.empty(),"missing fuel reference");
-  if (!rank) esf.describe_fuel(gas);
+  if (!rank) {
+    esf.describe_fuel(gas);
+    std::cout<<"GAS_PLAN backend="<<name<<" identity="<<provider.fingerprint()
+             <<" closure="<<gas.species_names.at(provider.dependent_index())<<'\n';
+  }
   const portable::Revision rev{0,1,1};
   constexpr double p=100000.;
   const double dt=model.time.initial_dt;
