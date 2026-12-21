@@ -15,6 +15,7 @@
 #include "core_product_freeze_detail.hpp"
 #include "core_reaction_detail.hpp"
 #include "core_spray_detail.hpp"
+#include "core_step_detail.hpp"
 #include "core_patch_inlets_detail.hpp"
 #include "field_view_interval_detail.hpp"
 #include "hundun/v04_app.hpp"
@@ -3364,9 +3365,11 @@ struct ProductDriver::Impl {
             {boundary_normal_gradients.data(),
              boundary_normal_gradients.size()}};
   }
-  Status execute_attempt(const StepTime& step,
-                         PisoAttemptReport& report,
-                         PreparedAttemptFinish& prepared) noexcept;
+  Status try_step(const StepTime& step,
+                  PisoAttemptReport& report,
+                  PreparedAttemptFinish& prepared) noexcept;
+  void commit_step(PreparedAttemptFinish& attempt, PreparedTimeFinish& clock) noexcept;
+  void discard_step(PreparedAttemptFinish& attempt) noexcept;
   void clear_pending_attempt_side_state() noexcept;
   void discard_pending_attempt_side_state() noexcept;
   void finalize_pending_force_cache() noexcept;
@@ -3832,10 +3835,10 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       std::fprintf(stderr, "development_options_v1 rejected: check identical unset/1 switches and optional positive PDF start step on all ranks\n");
     return agreement;
   }
-  const bool cold_model = model.time.scheme == TimeScheme::cn_be;
+  const bool use_cn_be = model.time.scheme == TimeScheme::cn_be;
   const bool fixed_pressure = model.thermophysics.fixed_pressure_pa > 0;
   const auto schedule = effective_coupling(model.time.scheme, model.solver.coupling);
-  const bool cold_perry = cold_model && !model.thermophysics.species.empty() &&
+  const bool cold_perry = use_cn_be && !model.thermophysics.species.empty() &&
       reference_mixture_transport(model.thermophysics.species.front().transport_law);
   const bool incompatible_lewis = cold_perry && std::any_of(
       model.transported_scalars.begin(), model.transported_scalars.end(),
@@ -3858,7 +3861,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       model.reaction.esf && (model.reaction.esf->tcr.mode == TcrMode::off ||
                             model.reaction.esf->tcr.mode == TcrMode::shadow ||
                             dynamic_tcr_model(model.reaction.esf->tcr.model));
-  const bool unsupported_cold = cold_model &&
+  const bool unsupported_cold = use_cn_be &&
       ((model.reaction.mode != ReactionMode::none &&
         model.reaction.mode != ReactionMode::finite_rate_mean &&
         model.reaction.mode != ReactionMode::pasr_algebraic_v1 && !implicit_esf) ||
@@ -3872,15 +3875,15 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   Status status = product_collective_status(
       communicator, model.fingerprint == 0U || out.implementation_ != nullptr ||
                         model.time.scheme == TimeScheme::variable_bdf2 ||
-                        (!cold_model && (schedule == CouplingKind::outer_corrected ||
+                        (!use_cn_be && (schedule == CouplingKind::outer_corrected ||
                                         model.solver.pressure.algorithm == LinearAlgorithm::pcg)) ||
                         unsupported_cold || incompatible_lewis ||
-                        (fixed_pressure && (!cold_model ||
+                        (fixed_pressure && (!use_cn_be ||
                          model.pressure_reference != PressureReferenceKind::boundary_absolute)) ||
                         (model.solver.reference_outer_iterations > 64U ||
-                         (model.solver.reference_outer_iterations != 0U && !cold_model)) ||
+                         (model.solver.reference_outer_iterations != 0U && !use_cn_be)) ||
                         (model.solver.cold_stopping &&
-                         (!cold_model || !model.solver.cold_stopping->valid()))
+                         (!use_cn_be || !model.solver.cold_stopping->valid()))
                         ? Status{StatusCode::invalid_plan, kProductInput}
                         : Status{});
   if (!status) return status;
@@ -3913,9 +3916,9 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     });
   if (status)
     candidate->unity_lewis_enthalpy = candidate->esf.enabled() || cold_perry;
-  if (status && cold_model && candidate->esf.deterministic() && std::getenv("HF_P1_TEST"))
+  if (status && use_cn_be && candidate->esf.deterministic() && std::getenv("HF_P1_TEST"))
     candidate->esf_history_mode = detail::EsfHistoryMode::strict_pasr;
-  if (status && cold_model && candidate->esf.enabled() && !candidate->esf.deterministic()) {
+  if (status && use_cn_be && candidate->esf.enabled() && !candidate->esf.deterministic()) {
     candidate->esf_history_mode = !std::getenv("HF_P1_TEST")
         ? detail::EsfHistoryMode::standard
         : std::getenv("HF_P2_CARRIER") ? detail::EsfHistoryMode::strict_carrier
@@ -3982,7 +3985,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   // Original input.d disables ordinary h whenever PDF transport is active.
   // A mean composition/reactor is the single-field branch of that transport;
   // keep its h and species on the same BE layer (formation-h covariance).
-  candidate->midpoint_enthalpy = cold_model &&
+  candidate->midpoint_enthalpy = use_cn_be &&
       model.reaction.mode == ReactionMode::none && !model.spray &&
       std::none_of(model.transported_scalars.begin(),model.transported_scalars.end(),
           [](const auto& scalar){return scalar.role == TransportedScalarRole::species;});
@@ -4660,7 +4663,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
             sizeof(detail::ColdPressureRow)+sizeof(std::size_t)+sizeof(std::uint8_t)+sizeof(double),
             candidate->summary.iccg_workspace_bytes))
       return Status{StatusCode::allocation_failure,kProductAllocation};
-    if (status && cold_model && std::find(candidate->fields.scalar_roles.begin(),
+    if (status && use_cn_be && std::find(candidate->fields.scalar_roles.begin(),
         candidate->fields.scalar_roles.end(),TransportedScalarRole::passive_scalar)!=candidate->fields.scalar_roles.end() &&
         !detail::product_checked_multiply(local_cells,sizeof(detail::ColdPressureRow)+sizeof(double),
             candidate->summary.passive_workspace_bytes))
@@ -4753,7 +4756,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
         source.stage = 2U; // current exchange is excluded from stored EX2 rates
         if (status)
           status = candidate->contributions.register_contribution(source);
-        if (cold_model)
+        if (use_cn_be)
           for (std::size_t s=0;s<candidate->fields.coupled_species_sources.size() && status;++s) {
             source.conserved_quantity=candidate->fields.reaction_conserved[s];
             source.explicit_source=candidate->fields.coupled_species_sources[s];
@@ -4863,9 +4866,9 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     // CN/BE mean, PaSR and stochastic chemistry share the conservative energy row already
     // used by cold flow: h - p/rho + |U|^2/2. Its kinetic storage/flux matches
     // the accepted velocity even during strong heat-driven acceleration.
-    equation_spec.conservative_total_energy = (!candidate->spray.enabled() || cold_model) &&
+    equation_spec.conservative_total_energy = (!candidate->spray.enabled() || use_cn_be) &&
         (!candidate->reaction.enabled() || candidate->reaction.interval_enabled() ||
-         (cold_model && (candidate->reaction.mixing_enabled() || candidate->esf.implicit_transport())));
+         (use_cn_be && (candidate->reaction.mixing_enabled() || candidate->esf.implicit_transport())));
     equation_spec.density = candidate->fields.rho;
     equation_spec.velocity = candidate->fields.velocity;
     equation_spec.pressure_perturbation = candidate->fields.pressure;
@@ -6075,7 +6078,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       model.spray->breakup == SprayBreakupModel::tab ? "tab" : "none";
   candidate->summary.interval_chemistry = candidate->reaction.interval_enabled();
   candidate->summary.split_pasr = candidate->esf.deterministic();
-  candidate->summary.conservative_pdf = cold_model && candidate->esf.implicit_transport() &&
+  candidate->summary.conservative_pdf = use_cn_be && candidate->esf.implicit_transport() &&
       candidate->esf_history_mode != detail::EsfHistoryMode::standard &&
       candidate->esf_history_mode != detail::EsfHistoryMode::untagged;
   candidate->summary.reaction_model = candidate->reaction.reaction_model();
@@ -9222,7 +9225,7 @@ Status ProductDriver::initialize_restart(
   return {StatusCode::invalid_plan, kProductInput};
 }
 
-Status ProductDriver::Impl::execute_attempt(
+Status ProductDriver::Impl::try_step(
     const StepTime& step, PisoAttemptReport& report,
     PreparedAttemptFinish& prepared) noexcept {
   CompiledCasePlan::Impl& product = *plan.implementation_;
@@ -9520,9 +9523,9 @@ Status ProductDriver::Impl::execute_attempt(
     if(status)status=apply_boundary_ghosts(BoundaryStage::momentum,product.boundary,{&accepted[0],1},boundary_values);
     status = product.reductions.consensus(status);
     if (!status) {
-      const auto preparation = transaction.collective_prepare(communicator, status, prepared);
+      status = detail::review_attempt(communicator, transaction, status, prepared);
       finish_stage_timings();
-      return preparation ? prepared.outcome() : preparation;
+      return status;
     }
   }
   // Reuse the native scalar/thermal boundary relations for each stochastic
@@ -9925,10 +9928,9 @@ Status ProductDriver::Impl::execute_attempt(
       });
     status = product.reductions.consensus(status);
     if (!status) {
-      const Status prepare_status =
-          transaction.collective_prepare(communicator, status, prepared);
+      status = detail::review_attempt(communicator, transaction, status, prepared);
       finish_stage_timings();
-      return prepare_status ? prepared.outcome() : prepare_status;
+      return status;
     }
   }
   ConservativeMassSourceView coupled_mass_source;
@@ -17403,14 +17405,7 @@ Status ProductDriver::Impl::execute_attempt(
             const auto query_status=product.esf.report_queries(communicator);
             if(status)status=query_status;
           }
-          const auto prepare_status =
-              transaction.collective_prepare(communicator, status, prepared);
-          if (!prepare_status)
-            status = prepare_status;
-          else if (prepared.decision() == AttemptFinishDecision::reject)
-            status = prepared.outcome();
-          else
-            status = {};
+          status = detail::review_attempt(communicator, transaction, status, prepared);
           if (outer_rank == 0)
             std::fprintf(
                 stdout,
@@ -17437,12 +17432,7 @@ Status ProductDriver::Impl::execute_attempt(
     resources.linear_iterations = cold_iterations > UINT64_MAX - resources.linear_iterations
         ? UINT64_MAX : resources.linear_iterations + cold_iterations;
     if (!prepared.valid()) {
-      const auto preparation =
-          transaction.collective_prepare(communicator, status, prepared);
-      if (!preparation)
-        status = preparation;
-      else if (prepared.decision() == AttemptFinishDecision::reject)
-        status = prepared.outcome();
+      status = detail::review_attempt(communicator, transaction, status, prepared);
     }
     finish_stage_timings();
     return status;
@@ -23098,14 +23088,7 @@ Status ProductDriver::Impl::execute_attempt(
     pending_pressure_reference = {
         attempt_pressure_reference, terminal.pressure_reference,
         terminal.audit_state};
-  const Status prepare_status =
-      transaction.collective_prepare(communicator, status, prepared);
-  if (!prepare_status)
-    status = prepare_status;
-  else if (prepared.decision() == AttemptFinishDecision::reject)
-    status = prepared.outcome();
-  else
-    status = {};
+  status = detail::review_attempt(communicator, transaction, status, prepared);
   finish_stage_timings();
   return status;
 }
@@ -23244,6 +23227,21 @@ Status ProductDriver::set_cell_trace_window(const DriverCellTraceWindow& window)
   return {};
 }
 
+// Only a reviewed, matching pair of certificates reaches this no-fail boundary.
+void ProductDriver::Impl::commit_step(PreparedAttemptFinish& attempt,
+                                      PreparedTimeFinish& clock) noexcept {
+  transaction.commit_accept(attempt);
+  time.commit_accept(clock);
+  finalize_pending_force_cache();
+  commit_pending_attempt_side_state();
+}
+
+void ProductDriver::Impl::discard_step(PreparedAttemptFinish& attempt) noexcept {
+  transaction.commit_reject(attempt);
+  finalize_pending_force_cache();
+  discard_pending_attempt_side_state();
+}
+
 Status ProductDriver::advance(LocalTimeLimits limits,
                               DriverStepReport& report,
                               DriverAttemptObserver observer) noexcept {
@@ -23301,8 +23299,7 @@ Status ProductDriver::advance(LocalTimeLimits limits,
     PisoAttemptReport attempt_report;
     PreparedAttemptFinish prepared_attempt;
     const Status attempt_status =
-        implementation_->execute_attempt(proposal, attempt_report,
-                                         prepared_attempt);
+        implementation_->try_step(proposal, attempt_report, prepared_attempt);
     implementation_->accumulate_stage_timings(candidate);
     last_attempt_status = attempt_status;
     if (!attempt_status)
@@ -23318,61 +23315,11 @@ Status ProductDriver::advance(LocalTimeLimits limits,
         implementation_->predictor_diagnostics;
     candidate.pressure_energy_globalization =
         implementation_->pressure_energy_globalization;
-    auto& perf = candidate.pressure_energy_performance;
-    const auto& observed = candidate.pressure_energy_globalization;
-    const auto& work = observed.work;
-    perf.candidate.baseline_evaluations += work.baseline_evaluations;
-    perf.candidate.extrapolation_evaluations += work.extrapolation_evaluations;
-    perf.candidate.ladder_evaluations += work.ladder_evaluations;
-    perf.candidate.incomplete_evaluations += work.incomplete_evaluations;
-    perf.candidate.rejected_extrapolations += work.rejected_extrapolations;
-    perf.candidate.local_evaluation_nanoseconds += work.local_evaluation_nanoseconds;
-    for (std::size_t i = 0U; i < work.local_phase_nanoseconds.size(); ++i)
-      perf.candidate.local_phase_nanoseconds[i] += work.local_phase_nanoseconds[i];
-    for (std::size_t i = 0U; i < 3U; ++i)
-      perf.solve_nanoseconds[i] += observed.local_solve_nanoseconds[i];
-    for (std::size_t i = 0U; i < observed.solve_observation_count; ++i) {
-      const auto& solve = observed.solve_observations[i];
-      const auto kind = static_cast<std::size_t>(solve.kind);
-      perf.calls_by_kind[kind] += solve.invoked ? 1U : 0U;
-      for (std::size_t phase = 0U; phase < 3U; ++phase)
-        perf.nanoseconds_by_kind[kind][phase] += solve.local_nanoseconds[phase];
-      if (perf.loop_count == perf.loops.size()) { ++perf.dropped_loops; continue; }
-      auto& loop = perf.loops[perf.loop_count++];
-      loop.attempt = candidate.attempts;
-      loop.scalar_coupling_sweep = scalar_sweep;
-      loop.target_species_evaluated = implementation_->scalar_remap_report.target_species_evaluated;
-      loop.provisional_species_guess =
-          implementation_->scalar_remap_report.provisional_target_species;
-      loop.accelerated_species_guess =
-          implementation_->scalar_remap_report.accelerated_coupling_guess;
-      loop.initial_species_residual = implementation_->scalar_remap_report.initial_species_residual;
-      loop.scalar_remap_iterations = implementation_->scalar_remap_report.iterations;
-      loop.dt = proposal.dt;
-      loop.attempt_status = attempt_status;
-      loop.solve = solve;
-      if (solve.refinement == 0U && solve.corrector >= 1U && solve.corrector <= attempt_report.pressure_solve_calls)
-        loop.linear = attempt_report.pressure[solve.corrector - 1U];
-      for (std::size_t j = 0U; j < attempt_report.pressure_energy_refinement_solve_calls; ++j)
-        if (attempt_report.pressure_energy_refinement[j].ordinal == solve.refinement && solve.refinement != 0U)
-          loop.linear = attempt_report.pressure_energy_refinement[j].solve;
-      for (std::size_t j = 0U; j < observed.trajectory_count; ++j)
-        if (observed.trajectory[j].corrector == solve.corrector &&
-            observed.trajectory[j].refinement_iteration == solve.refinement)
-          loop.globalization = observed.trajectory[j];
-    }
-    for (std::size_t i = 0U; i < 3U; ++i)
-      perf.final_audit_nanoseconds[i] += implementation_->final_audit_nanoseconds[i];
-    const auto add_krylov = [&](const LinearSolveResult& solve) {
-      const std::array<std::uint64_t, 5U> ns{solve.operator_nanoseconds,
-          solve.preconditioner_nanoseconds, solve.arnoldi_dot_nanoseconds,
-          solve.arnoldi_reduce_nanoseconds, solve.arnoldi_update_nanoseconds};
-      for (std::size_t i = 0U; i < ns.size(); ++i) perf.krylov_nanoseconds[i] += ns[i];
-    };
-    for (std::size_t i = 0U; i < attempt_report.pressure_solve_calls; ++i)
-      add_krylov(attempt_report.pressure[i]);
-    for (std::size_t i = 0U; i < attempt_report.pressure_energy_refinement_solve_calls; ++i)
-      add_krylov(attempt_report.pressure_energy_refinement[i].solve);
+    const auto& remap_work = implementation_->scalar_remap_report;
+    detail::record_work(candidate, attempt_status, scalar_sweep,
+        {remap_work.target_species_evaluated, remap_work.provisional_target_species,
+         remap_work.accelerated_coupling_guess, remap_work.initial_species_residual,
+         remap_work.iterations}, implementation_->final_audit_nanoseconds);
     candidate.momentum_predictor_limiter =
         implementation_->momentum_predictor_limiter;
     candidate.momentum_predictor_solve =
@@ -23413,9 +23360,7 @@ Status ProductDriver::advance(LocalTimeLimits limits,
             implementation_->scalar_remap_report.initial_species_residual);
       implementation_->species_coupling_forcing.observe(
           implementation_->scalar_remap_report.initial_species_residual);
-      implementation_->transaction.commit_reject(prepared_attempt);
-      implementation_->finalize_pending_force_cache();
-      implementation_->discard_pending_attempt_side_state();
+      implementation_->discard_step(prepared_attempt);
       continue;
     }
     if (!attempt_status) {
@@ -23442,18 +23387,13 @@ Status ProductDriver::advance(LocalTimeLimits limits,
       report = candidate;
       return attempt_status;
     }
-    const AttemptFinishDecision attempt_decision =
-        prepared_attempt.decision();
-
     StepTime next;
     PreparedTimeFinish prepared_time;
-    const Status time_prepare = implementation_->time.prepare_finish(
-        implementation_->communicator, proposal, attempt_status,
-        prepared_time);
+    const auto review = detail::review_step(implementation_->communicator,
+        implementation_->time, proposal, attempt_status, prepared_attempt, prepared_time);
+    const Status time_prepare = review.status;
     if (!time_prepare) {
-      implementation_->transaction.commit_reject(prepared_attempt);
-      implementation_->finalize_pending_force_cache();
-      implementation_->discard_pending_attempt_side_state();
+      implementation_->discard_step(prepared_attempt);
       candidate.resources = resource_difference(
           implementation_->resource_snapshot(), resources_before);
       candidate.resources.predictor_blocking_collectives =
@@ -23467,23 +23407,8 @@ Status ProductDriver::advance(LocalTimeLimits limits,
       return candidate.completion.outcome;
     }
 
-    if (prepared_time.decision() == TimeFinishDecision::accept) {
-      const bool consistent_accept =
-          attempt_status && attempt_decision == AttemptFinishDecision::accept;
-      assert(consistent_accept);
-      if (!consistent_accept) {
-        implementation_->transaction.commit_reject(prepared_attempt);
-        implementation_->finalize_pending_force_cache();
-        implementation_->discard_pending_attempt_side_state();
-        candidate.completion.outcome = candidate.completion.stop_reason =
-            Status{StatusCode::invalid_plan, kProductBinding};
-        report = candidate;
-        return candidate.completion.outcome;
-      }
-      implementation_->transaction.commit_accept(prepared_attempt);
-      implementation_->time.commit_accept(prepared_time);
-      implementation_->finalize_pending_force_cache();
-      implementation_->commit_pending_attempt_side_state();
+    if (review.action == detail::StepAction::accept) {
+      implementation_->commit_step(prepared_attempt, prepared_time);
       candidate.piso = attempt_report;
       candidate.accepted_step = implementation_->time.accepted_step();
       candidate.accepted_time = implementation_->time.time();
@@ -23496,10 +23421,8 @@ Status ProductDriver::advance(LocalTimeLimits limits,
       return {};
     }
 
-    implementation_->transaction.commit_reject(prepared_attempt);
-    implementation_->finalize_pending_force_cache();
-    implementation_->discard_pending_attempt_side_state();
-    if (prepared_time.decision() == TimeFinishDecision::fatal) {
+    implementation_->discard_step(prepared_attempt);
+    if (review.action == detail::StepAction::fatal) {
       const Status finish = prepared_time.outcome();
       // The attempt transaction and every attempt-local side cache have
       // already been rolled back.  Retire the fatal time proposal as the
@@ -23519,11 +23442,8 @@ Status ProductDriver::advance(LocalTimeLimits limits,
       return candidate.completion.outcome;
     }
 
-    const bool consistent_retry =
-        !attempt_status && attempt_decision == AttemptFinishDecision::reject &&
-        prepared_time.decision() == TimeFinishDecision::retry;
-    assert(consistent_retry);
-    if (!consistent_retry) {
+    assert(review.action == detail::StepAction::retry);
+    if (review.action != detail::StepAction::retry) {
       candidate.completion.outcome = candidate.completion.stop_reason =
           Status{StatusCode::invalid_plan, kProductBinding};
       report = candidate;

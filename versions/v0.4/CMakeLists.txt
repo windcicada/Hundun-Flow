@@ -293,6 +293,7 @@ set(hundun_v04_core_sources
   src/core_resource_contract.cpp
   src/core_revision.cpp
   src/core_status.cpp
+  src/core_step.cpp
   src/core_transaction.cpp
   src/mesh_cartesian.cpp
   src/mesh_decomposition.cpp
