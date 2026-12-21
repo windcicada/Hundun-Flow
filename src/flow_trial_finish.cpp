@@ -603,7 +603,7 @@ Status ProductDriver::Impl::Trial::finish_pressure() {
   // scratch. Reassemble on the final thermodynamic/velocity/transport state,
   // while a failure can still reject the entire uncommitted time step.
   if (status) run.attempt_stage = 64U;
-  detail::LocalPhaseTimer<3U> final_audit_timer(final_audit_nanoseconds);
+  detail::LocalPhaseTimer<3U> final_audit_timer(run.final_audit_nanoseconds);
   if (status)
     status = runtime_write_view(product.fields.momentum_diagonal,
                                 momentum_diagonal);
