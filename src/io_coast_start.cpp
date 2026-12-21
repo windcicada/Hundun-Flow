@@ -133,7 +133,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     out.log.screen_file=input.screen_file;
     out.log.performance_monitor=input.performance_monitor;
     out.log.debug_info=input.debug_mode && input.rank_info;
-    out.log.inlet_target=double(bc.air_rate)+bc.fuel_rate;
+    out.log.patches=bc.flows;
   });
   if (!resume) {
     if (!prepare_coast_scalars(a) || !recover_coast_chemistry(a,model))

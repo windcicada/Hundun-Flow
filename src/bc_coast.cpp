@@ -220,6 +220,7 @@ void wall(Dictionary& dict, bool immersed) {
 }
 
 struct Patches {
+  std::vector<CoastPatchFlow> flows;
   std::vector<Inlet> air;
   Inlet fuel;
   int outlet{};
@@ -258,6 +259,7 @@ Patches read_patches(const std::filesystem::path& path, const ReactingModel& mod
     check(labels.insert(label).second, "duplicate geometry selection");
     dict.expect("selector.marker", "any");
     if (kind == "outlet") {
+      patches.flows.push_back({name,kind,0.f});
       check(!immersed && !patches.outlet, "unsupported outlet selection");
       dict.expect("type", "legacypressureoutlet");
       dict.expect("targetmarker", "-6");
@@ -285,6 +287,7 @@ Patches read_patches(const std::filesystem::path& path, const ReactingModel& mod
       b.radius = dict.pair("selector.radiusrange");
       b.axial = dict.pair("selector.axialrange");
       b.rate = dict.fixed("massflowrate");
+      patches.flows.push_back({name,kind,b.rate});
       b.state[1] = dict.velocity();
       b.state[temp] = dict.fixed("t");
       b.state[pressure] = dict.fixed("p");
@@ -458,6 +461,7 @@ CoastBoundary read_coast_boundary(CoastBlock& a, const CoastMesh& mesh,
   const auto count = float(patches.air.size());
   check(a.minimum(count) == a.maximum(count), "inconsistent patch counts");
   CoastBoundary bc;
+  bc.flows=std::move(patches.flows);
   const auto& first = patches.air.front();
   bc.initial = first.state;
   const float speed = first.state[1];

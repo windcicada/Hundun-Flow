@@ -154,7 +154,7 @@ Status expand_run_arguments(MPI_Comm comm,int argc,char** argv,
           tokens={"run",c.input.string(),"--output",c.root.string(),"--steps",
                   std::to_string(c.lstep),"--restart-interval","0","--solver-mode","coast"};
         } catch (const std::exception& e) {
-          std::fprintf(stderr,"COAST input: %s\\n",e.what());
+          std::fprintf(stderr,"COAST input: %s\n",e.what());
           return {StatusCode::invalid_case,kRunInput};
         }
       } else {

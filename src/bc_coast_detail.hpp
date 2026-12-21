@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "io_coast_screen_detail.hpp"
 #include <array>
 #include <filesystem>
 
@@ -13,6 +14,7 @@ struct CoastMesh;
 struct ReactingModel;
 
 struct CoastBoundary {
+  std::vector<CoastPatchFlow> flows;
   int air_faces{}, fuel_cells{}, outlet_faces{};
   float air_rate{}, fuel_rate{}, fuel_speed{}, reference_speed{}, sound_speed{};
   // State slots 0..45 followed by temperature [K], pressure [Pa] and density.

@@ -59,7 +59,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     log.cap=input.time_step_cap_enabled ? input.time_step_max : 0.f;
     log.growth=input.time_step_growth_limit;
     archive.start=MPI_Wtime();
-    if (!a.rank) std::printf("ARCHIVE startup_s=%.6f\\n",archive.start-start);
+    if (!a.rank) std::printf("ARCHIVE startup_s=%.6f\n",archive.start-start);
   }
   report.accepted_steps=c.step;
   report.final_time=c.time;
