@@ -166,4 +166,22 @@ PdfResult solve_pdf(const PdfRow* rows, float* x, int nx, int ny, int nz,
   return result;
 }
 
+// The transport equations select this stateless solver by equation role.
+// Its compact rows have one overlap layer. Rebuild the local factors on
+// each solve. Pressure uses a separate volume-scaled projection operator.
+struct TransportSolver {
+  unsigned id;
+  const char* name;
+  const char* preconditioner;
+
+  template<class Comm>
+  PdfResult solve(const PdfRow* rows, float* x, int nx, int ny, int nz,
+                  float scale, float tol, unsigned cap, float small, Comm& comm,
+                  bool allow_best=false) const {
+    return solve_pdf(rows,x,nx,ny,nz,scale,tol,cap,small,comm,allow_best);
+  }
+};
+
+inline constexpr TransportSolver kBicgstab{1U,"bicgstab","dilu"};
+
 } // namespace hundun::v04::detail

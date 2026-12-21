@@ -273,6 +273,7 @@ set(hundun_v04_core_sources
   src/common_terminal_audit.c
   src/app_case.cpp
   src/app_driver.cpp
+  src/app_coast.cpp
   src/app_run.cpp
   src/app_import.cpp
   src/app_failure_report.cpp
@@ -374,7 +375,21 @@ set(hundun_v04_core_sources
   src/solver_thermophysical_rates.cpp
   "${hundun_v04_yyjson_root}/yyjson.c")
 
+set(HUNDUN_DVODE_LIBRARY "" CACHE FILEPATH "DVODE object or library with its linear algebra dependencies")
+set(HUNDUN_GFORTRAN_LIBRARY "" CACHE FILEPATH "GNU Fortran runtime for DVODE and random state")
+if(HUNDUN_DVODE_LIBRARY)
+  if(NOT HUNDUN_GFORTRAN_LIBRARY)
+    message(FATAL_ERROR "COAST JL4 requires HUNDUN_GFORTRAN_LIBRARY")
+  endif()
+  set_source_files_properties(src/app_coast.cpp PROPERTIES
+    COMPILE_DEFINITIONS HUNDUN_COAST_RUNTIME=1
+    COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math")
+endif()
+
 function(hundun_v04_configure_core target_name)
+  if(HUNDUN_DVODE_LIBRARY)
+    target_link_libraries(${target_name} PRIVATE "${HUNDUN_DVODE_LIBRARY}" "${HUNDUN_GFORTRAN_LIBRARY}" m)
+  endif()
   target_include_directories(${target_name} PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
   target_include_directories(${target_name} PRIVATE

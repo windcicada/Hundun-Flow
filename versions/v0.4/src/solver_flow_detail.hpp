@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#pragma once
+
+#include "solver_flow_grid_detail.hpp"
+#include "solver_projection_detail.hpp"
+#include "solver_velocity_detail.hpp"
+#include "solver_vreman_detail.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
+
+namespace hundun::v04::detail {
+
+struct FlowSweep {
+  // U, V, W, mixture fraction and pressure increment, in execution order.
+  std::array<PdfResult,5> equation{};
+};
+
+// Compact rows and trial vectors share one halo. The transported fields
+// retain two layers for the face limiter and the pressure gradient.
+struct FlowWork {
+  PdfLayout box;
+  std::vector<PdfRow> rows;
+  std::vector<float> x, volume;
+  std::vector<int> fluid;
+  std::vector<unsigned char> inlet, regular;
+
+  template<class View>
+  explicit FlowWork(View& a)
+      : box{a.nx,a.ny,a.nz}, rows(box.compact()), x(rows.size()),
+        volume(rows.size()), fluid(rows.size()), inlet(a.n), regular(a.n) {
+    const auto* vol = a.f("ajc");
+    const auto* flag = a.i("imbflag");
+    std::copy_n(a.i("inlet"),a.n,inlet.data());
+    box.each(1,[&](const int*,int p,int q) {
+      volume[q] = vol[p];
+      fluid[q] = flag[p];
+    });
+    auto g = flow_grid(a);
+    if (*a.f("alpha")!=0.f)
+      for (int p=0; p<a.n; ++p) regular[p] = g.regular(p);
+  }
+
+  int compact(int p) const {
+    const int sx = box.nx+4, sz = sx*(box.ny+4);
+    return p%sx-1+(box.nx+2)*(p%sz/sx-1+(box.ny+2)*(p/sz-1));
+  }
+
+  template<class View>
+  PdfResult solve(View& a, int c) {
+    const bool pressure = c==3;
+    auto* trial = a.f("f")+c*a.n;
+    box.each(1,[&](const int*,int p,int q) { x[q] = pressure ? 0.f : trial[p]; });
+    const float scale = a.f("rnorm")[c], tol = a.f("tol")[c];
+    const unsigned cap = a.i("icycl")[c];
+    auto& comm = a.linear();
+    auto result = pressure
+        ? solve_projection(SolverMode::coast,rows.data(),x.data(),volume.data(),fluid.data(),
+                           box.nx,box.ny,box.nz,scale,tol,cap,a.small,comm)
+        : kBicgstab.solve(rows.data(),x.data(),box.nx,box.ny,box.nz,scale,tol,cap,a.small,comm);
+    if (result.valid) {
+      if (pressure) std::fill_n(trial,a.n,0.f);
+      box.each(0,[&](const int*,int p,int q) { trial[p] = x[q]; });
+    }
+    return result;
+  }
+};
+
+template<class View>
+bool flow_transport(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSweep& sweep) {
+  using Field = MomentumState::Field;
+  const auto vector = [&](const float* u) -> Field { return {u,u+a.n,u+2*a.n}; };
+  auto* f = a.f("f");
+  const auto* old = a.f("fold");
+  PdfGrid grid{{a.nx,a.ny,a.nz},{{
+      {a.f("w1"),a.f("gi"),a.f("x"),{a.f("b11"),a.f("b12"),a.f("b13")}},
+      {a.f("w2"),a.f("gj"),a.f("y"),{a.f("b21"),a.f("b22"),a.f("b23")}},
+      {a.f("w3"),a.f("gk"),a.f("z"),{a.f("b31"),a.f("b32"),a.f("b33")}}
+    }},a.f("ajc"),a.f("rho"),a.f("visc"),a.f("gam_sgs"),
+    a.f("imbflag_real"),a.i("imbmark"),work.inlet.data(),nullptr,
+    vector(f),{a.f("dpdx"),a.f("dpdy"),a.f("dpdz")}};
+  const float eps = *a.f("uround");
+  const int widths[] = {a.ny+4,a.nz+4,a.nx+4};
+  const auto exchange = [&](float* values) { exchange_inner(a,values); };
+  for (int j=0; j<4; ++j) {
+    const int c = j==3 ? 4 : j;
+    const bool limited = kTvd.selected(a.i("tvd")[c]);
+    auto patch = [&](int side,int u,int v,int slot) {
+      const int p = u+1+(v+1)*widths[side/2];
+      const int mark = bc.marker[side][p];
+      const bool imposed = mark==-1 || (c<3 && (mark==-5 || mark==-50));
+      const int index = p*bc.fields+(c<3 ? slot : c);
+      return PdfBoundary{mark,imposed ? bc.data[side][index] : 0.f,true};
+    };
+    if (c<3) {
+      const MomentumState state{
+        grid,{a.f("xv"),a.f("yv"),a.f("zv")},vector(a.f("fbar")),vector(old),
+        vector(a.f("fstat")),{a.f("imbnormx"),a.f("imbnormy"),a.f("imbnormz")},
+        a.f("imb_wall_dist"),a.f("rhobar"),a.dt,a.small,eps,limited,
+        *a.i("ibm_wall_function_enabled")!=0,
+        *a.i("ibm_wall_damping_enabled") ? *a.f("ibm_wall_damping_target_cfl") : 0.f,
+        *a.f("ibm_wall_damping_max_multiplier")};
+      const auto emit = [&](int p,const PdfRow&,const PdfRow&,const PdfRow&,
+                            const PdfRow& row,float,MomentumState::Vector) {
+        work.rows[work.compact(p)] = row;
+      };
+      if (!state.assemble(SolverMode::coast,c,patch,exchange,emit)) return false;
+    } else {
+      grid.density = a.f("rhobar");
+      const auto emit = [&](int,int q,const PdfRow&,const PdfRow&,const PdfRow& row) {
+        work.rows[q] = row;
+      };
+      if (!assemble_scalar(SolverMode::coast,grid,a.dt,a.f("gam"),f+c*a.n,old+c*a.n,
+                           limited,a.small,eps,patch,exchange,emit)) return false;
+    }
+    auto& result = sweep.equation[j];
+    result = work.solve(a,c);
+    if (!result.valid || !bc.apply(c,f+c*a.n,{f,f+a.n,f+2*a.n},[&](float* x) { a.exchange(x); }))
+      return false;
+  }
+  return true;
+}
+
+// Each face is visited once in this partition, including the two sides of
+// an MPI interface. A prescribed immersed inlet supplies its own mass flux.
+template<class View>
+bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSweep& sweep) {
+  using Grid = CorrectionGrid;
+  const auto g = flow_grid(a);
+  auto* f = a.f("f");
+  auto* dp = f+3*a.n;
+  auto* old = a.f("fold");
+  auto* centered = a.f("rhobar");
+  auto* gamma = a.f("gam");
+  // After centering, reinstate the external inlet density before
+  // applying the pressure increment to this layer. The face prediction
+  // still uses the midpoint density computed at sweep entry.
+  bc.faces([&](int face,int i,int,int q,int mark) {
+    if (mark==-1) a.f("rho")[q]=bc.data[face][bc.fields*i+bc.fields-1];
+  });
+  std::fill_n(gamma,a.n,a.dt);
+  const Grid::Views vertex{a.f("xv"),a.f("yv"),a.f("zv")};
+  const Grid::Views current{f,f+a.n,f+2*a.n}, past{old,old+a.n,old+2*a.n};
+  const float alpha = *a.f("alpha");
+  float* flux[] = {a.f("gi"),a.f("gj"),a.f("gk")};
+  float* sensitivity[] = {a.f("fi"),a.f("fj"),a.f("fk")};
+  const Grid::Views mass{flux[0],flux[1],flux[2]};
+  const Grid::Views derivative{sensitivity[0],sensitivity[1],sensitivity[2]};
+  const auto* inlet = a.f("start_gj");
+  auto faces = [&](int p,const Grid::Marks& marks,const auto& pos,auto apply) {
+    for (int d=0; d<3; ++d) {
+      const int s = g.stride[d];
+      auto face = [&](int b,int mark,bool low) {
+        const float supply = d==1 && work.inlet[b] && !g.flag[b-s] ? inlet[b] : 0.f;
+        apply(d,b,mark,low,supply);
+      };
+      if (pos[d]==0) face(p,marks[2*d],true);
+      face(p+s,marks[2*d+1],false);
+    }
+  };
+  flow_each(a,[&](int p,const Grid::Marks& marks,const auto& pos) {
+    faces(p,marks,pos,[&](int d,int b,int mark,bool low,float supply) {
+      const int left = b-g.stride[d];
+      if (mark!=-100 && !Grid::outlet(mark)) gamma[low ? left : b] = 0.f;
+      auto q = g.predict(d,left,vertex,past,current,centered);
+      q = g.boundary(q,d,left,mark,supply);
+      q.mass = g.smooth(d,left,mark,low,q.mass,work.regular.data(),alpha);
+      flux[d][b] = g.boundary(q,d,left,mark,supply).mass;
+      sensitivity[d][b] = q.sensitivity;
+    });
+  });
+
+  flow_each(a,[&](int p,const Grid::Marks& marks,const auto&) {
+    auto row = g.project(p,mass);
+    g.compress(row,p,marks,derivative);
+    row.rhs -= g.rate[p];
+    g.external(row,p,marks,mass);
+    g.immersed(row,p,marks);
+    work.rows[work.compact(p)] = row;
+  });
+  auto& result = sweep.equation[4];
+  result = work.solve(a,3);
+  if (!result.valid) return false;
+  a.exchange(dp);
+  bc.faces([&](int,int,int p,int q,int mark) { correction_patch(dp,p,q-p,mark); });
+
+  auto* density = a.f("rho");
+  auto* rate = a.f("drhodt");
+  auto* pressure = a.f("p");
+  flow_each(a,[&](int p,const Grid::Marks& marks,const auto& pos) {
+    const auto update = g.correct(p,dp,marks,current,.5f);
+    for (int d=0; d<3; ++d) f[p+d*a.n] = update.velocity[d];
+    density[p] = update.density;
+    rate[p] = update.rate;
+    faces(p,marks,pos,[&](int d,int b,int mark,bool,float supply) {
+      const float value = g.corrected_flux(d,b,mark,flux[d][b],dp);
+      flux[d][b] = g.boundary({value,0.f},d,b-g.stride[d],mark,supply).mass;
+    });
+  });
+  // The density update extends one layer beyond the velocity solve.
+  // Use the local pressure increment, including physical patch values.
+  work.box.each(1,[&](const int* pos,int p,int) {
+    if (pos[0]>=0 && pos[0]<a.nx && pos[1]>=0 && pos[1]<a.ny &&
+        pos[2]>=0 && pos[2]<a.nz) return;
+    if (g.flag[p]!=1) return;
+    const float change=.5f*g.derivative[p]*dp[p];
+    density[p]+=change;
+    rate[p]+=change/g.dt;
+  });
+  for (int p=0; p<a.n; ++p) pressure[p] += dp[p];
+  for (int c=0; c<3; ++c) {
+    if (!bc.apply(c,f+c*a.n,{f,f+a.n,f+2*a.n},[&](float* v) { a.exchange(v); },true))
+      return false;
+  }
+  bc.edges(density);
+  a.exchange(pressure);
+  return true;
+}
+
+// Advance the compressible PDF branch after chemistry. The caller owns
+// step-start history, geometry, inlet forcing, viscosity and the initial
+// pressure gradient. Use trial storage and discard it on failure. The
+// pressure work rate is committed only after the final correction.
+template<class View>
+bool advance_flow(View& a, int itnum, float entry_limit, std::vector<FlowSweep>& log) {
+  log.clear();
+  if (itnum<=0 || !(a.dt>0 && entry_limit>0) ||
+      *a.i("ibm_sharp_wall_gc2") || *a.i("ibm_sharp_wall_g1")) return false;
+  const auto* cap = a.i("icycl");
+  if (cap[5]!=0) return false;
+  auto* tvd = a.i("tvd");
+  if (!kTvd.supports(tvd[3]) || !kTvd.supports(tvd[4])) return false;
+  for (int c=0; c<5; ++c) if (cap[c]<=0) return false;
+  const auto bc = predictor_boundary(a);
+  if (bc.fields!=49 || a.low("fsth")!=1 || a.n!=bc.box.cells()) return false;
+  FlowWork work(a);
+  auto* f = a.f("f");
+  auto* bar = a.f("fbar");
+  const auto* old = a.f("fold");
+  const auto* flag = a.i("imbflag");
+  const auto* derivative = a.f("drhodp");
+  const auto* density = a.f("rho");
+  const auto* previous = a.f("rhold");
+  auto* centered = a.f("rhobar");
+  const auto midpoint = [&](int components) {
+    for (int p=0; p<components*a.n; ++p) bar[p] = .5f*(old[p]+f[p]);
+  };
+  const auto limit = [&](float mach) {
+    limit_predictor(work.box,flag,derivative,f,f+a.n,f+2*a.n,mach);
+  };
+  log.reserve(itnum);
+  // The configured outer count is independent of the five inner stopping
+  // tests. The second and subsequent sweeps use the corrected flow state.
+  for (int iter=0; iter<itnum; ++iter) {
+    for (int p=0; p<a.n; ++p) centered[p] = centered_density(density[p],previous[p]);
+    midpoint(6);
+    if (iter>0 && (!pressure_gradient(a) || !refresh_vreman(a))) return false;
+    limit(iter==0 ? entry_limit : .5f);
+    float peak = 0.f;
+    work.box.each(0,[&](const int*,int p,int) {
+      if (!flag[p]) return;
+      const float u=f[p], v=f[p+a.n], w=f[p+2*a.n];
+      peak = std::max(peak,std::sqrt(u*u+v*v+w*w)*std::sqrt(derivative[p]));
+    });
+    // This switch is local to the partition in the compressible branch.
+    tvd[0] = tvd[1] = tvd[2] = peak>.6f ? kTvd.flag : 0;
+    log.emplace_back();
+    if (!flow_transport(a,work,bc,log.back())) return false;
+    limit(.5f);
+    midpoint(3);
+    if (!flow_project(a,work,bc,log.back())) return false;
+  }
+
+  auto* rate = a.f("dpdt");
+  const auto* pressure = a.f("p");
+  const auto* previous_pressure = a.f("pold");
+  const auto* sgs = a.f("gam_sgs");
+  const auto* visc = a.f("visc");
+  auto* gamma = a.f("gam");
+  for (int p=0; p<a.n; ++p) {
+    rate[p] = pressure_rate(rate[p],pressure[p],previous_pressure[p],a.dt,true);
+    gamma[p] = sgs[p]+visc[p];
+  }
+  if (a.has("ma_max")) *a.f("ma_max") = .5f;
+  return true;
+}
+
+}  // namespace hundun::v04::detail

@@ -89,7 +89,7 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
                           low ? 0.f : grid.distance(i-s,s),grid.distance(i,s),
                           high ? 0.f : grid.distance(i+s,s),gamma[i],gamma[i+s],
                           grid.open(i),grid.open(i+s),grid.open(i+2*s)};
-          g[i] = pdf_face(f,components,time.small,time.epsilon,[&](int c,int offset) {
+          g[i] = kTvd.face(f,components,time.small,time.epsilon,[&](int c,int offset) {
             return scalars[base+c].value[i+offset*s];
           });
         };
@@ -147,7 +147,7 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
       pdf_time(rows[q],grid,time,p,scalar.history[p],rates[pos[0]],target);
       trace.row(index++,p,x[q],spatial,a,rows[q]);
     });
-    const auto result = solve_pdf(rows.data(),x.data(),box.nx,box.ny,box.nz,
+    const auto result = kBicgstab.solve(rows.data(),x.data(),box.nx,box.ny,box.nz,
         scalar.scale,scalar.tolerance,scalar.limit,time.small,comm,e.field == 0);
     trace.end(result);
     if (!result.valid) return false;

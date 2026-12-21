@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#include "app_driver_detail.hpp"
+#include <cstdio>
+
+#ifdef HUNDUN_COAST_RUNTIME
+#include "io_coast_detail.hpp"
+#include "solver_reacting_detail.hpp"
+#include "solver_predict_detail.hpp"
+#include "solver_noise_detail.hpp"
+#include "solver_flow_detail.hpp"
+#include <iomanip>
+#include <type_traits>
+
+namespace hundun::v04::detail {
+namespace {
+
+extern "C" std::remove_pointer_t<JlVode::Entry> dvode_;
+
+// libgfortran.so.5 rank-one descriptor for RANDOM_SEED. Only the root
+// consumes that stream. The checkpoint stores its post-draw state.
+struct Seed {
+  int* data;
+  std::int64_t offset=-1;
+  std::uint64_t length=4;
+  std::int32_t version=0;
+  std::int8_t rank=1, type=1;
+  std::int16_t attribute=0;
+  std::int64_t span=4, stride=1, first=1, last=8;
+};
+extern "C" void _gfortran_random_seed_i4(int*,Seed*,Seed*);
+extern "C" void _gfortran_random_r4(float*);
+
+bool sample(CoastBlock& a) {
+  auto* x=a.f("xrand");
+  if (!a.rank) {
+    Seed seed{a.i("random")};
+    _gfortran_random_seed_i4(nullptr,&seed,nullptr);
+    for (int i=0;i<4;i+=2) for (int j=0;j<3;++j) {
+      float z;
+      _gfortran_random_r4(&z);
+      x[i+4*j]=z>=.5f ? 1.f : -1.f;
+      x[i+4*j+1]=-x[i+4*j];
+    }
+    _gfortran_random_seed_i4(nullptr,nullptr,&seed);
+  }
+  return MPI_Barrier(a.comm)==MPI_SUCCESS &&
+         MPI_Bcast(x,12,MPI_FLOAT,0,a.comm)==MPI_SUCCESS;
+}
+
+using Path=std::filesystem::path;
+struct Control {
+  int step{}, sweeps{};
+  float time{};
+};
+
+void read_case(CoastBlock& a, const ApplicationRunOptions& options,
+               Control& c, ReactingModel& model) {
+  const auto& root=options.case_root;
+  std::ifstream config(root/"coast.in");
+  std::string kind;
+  float rate{},temp{},pressure{};
+  int size{},seeds{};
+  MPI_Comm_size(a.comm,&size);
+  _gfortran_random_seed_i4(&seeds,nullptr,nullptr);
+  if (!(config>>kind>>a.blocks_x>>a.blocks_z>>c.step>>c.time>>c.sweeps>>rate>>temp>>pressure)
+      || kind!="coast-jl4-iem" || a.blocks_x<=0 || a.blocks_z<=0
+      || a.blocks_x*std::int64_t(a.blocks_z)!=size || seeds!=8 || c.sweeps<1
+      || !(rate>0 && temp>0 && pressure>0) || options.initial_state ||
+      !options.restart_source_case.empty() || options.end_time!=0 ||
+      options.restart_history_policy!=RestartHistoryPolicy::require_compatible ||
+      options.restart_storage_compatibility!=RestartStorageCompatibility::strict)
+    throw std::runtime_error("unsupported COAST case or run controls");
+  const bool resume=!options.restart_directory.empty();
+  const auto& source=resume ? options.restart_directory : root;
+  if (resume) {
+    std::ifstream restart(source/"coast.restart");
+    int x{},z{},sweeps{};
+    std::string id;
+    if (!(restart>>id>>x>>z>>c.step>>c.time>>sweeps) || id!=kind ||
+        x!=a.blocks_x || z!=a.blocks_z || sweeps!=c.sweeps)
+      throw std::runtime_error("incompatible COAST checkpoint");
+  }
+  if (c.step<0 || options.steps>std::uint64_t(INT32_MAX-c.step) || !(c.time>=0))
+    throw std::runtime_error("time range");
+  a.load(root/("grid"+a.suffix()),false);
+  a.load(source/("state"+std::to_string(c.step)+a.suffix()),true);
+  a.prepare(root);
+  if (*a.i("istep")!=c.step) throw std::runtime_error("checkpoint step mismatch");
+  *a.i("niter")=c.sweeps;
+  *a.arrays["inlet_rate"].allocate<float>(1)=rate;
+  *a.arrays["inlet_temp"].allocate<float>(1)=temp;
+  *a.arrays["inlet_pressure"].allocate<float>(1)=pressure;
+  auto& m=model.reactor.mechanism;
+  std::ifstream rates(root/"rates.txt");
+  for (int i=0;i<7;++i) {
+    auto& row=m.species[i];
+    rates>>m.weight[i]>>row.weight>>row.split;
+    for (auto& x:row.low) rates>>x;
+    for (auto& x:row.high) rates>>x;
+    if (m.weight[i]!=a.d("wm")[i]) throw std::runtime_error("species order");
+    model.reactor.formation[i]=a.d("enth_fg")[i];
+  }
+  for (auto& r:m.reaction) rates>>r.a>>r.b>>r.ta;
+  model.thermal.minimum_temperature=273.15f;
+  std::ifstream table(root/"tables");
+  table>>model.thermal.gas_constant;
+  for (auto& row:model.thermal.table) {
+    double w,s;
+    table>>row.split>>w;
+    for (auto& x:row.high) table>>x;
+    table>>s;
+    for (auto& x:row.low) table>>x;
+    table>>s;
+  }
+  model.reference_pressure=pressure;
+  model.solver={dvode_,1e-8,{},5000};
+  // DVODE initializes its tolerances on entry. Its backing array in a
+  // cold mesh image has no defined value.
+  model.solver.absolute.fill(1.e-14);
+  model.mixing={*a.f("pdf_mix_cd_value"),comb::PdfMath::vector};
+  model.epsilon=*a.f("uround");
+  if (!rates || !table || !model.mixing.supported()) throw std::runtime_error("JL4/IEM data");
+}
+
+bool checkpoint(CoastBlock& a,const Path& dir,const Control& c) {
+  const auto path=dir/("state"+std::to_string(c.step)+a.suffix());
+  bool ok=true;
+  try { a.write(path); } catch (...) { ok=false; }
+  if (a.minimum(ok)==0.f) return false;
+  if (!a.rank) {
+    std::ofstream commit(dir/"coast.pending");
+    commit<<"coast-jl4-iem "<<a.blocks_x<<' '<<a.blocks_z<<' '<<c.step<<' '
+          <<std::setprecision(9)<<c.time<<' '<<c.sweeps<<'\n';
+    commit.close();
+    std::error_code error;
+    if (commit) std::filesystem::rename(dir/"coast.pending",dir/"coast.restart",error);
+    ok=commit && !error;
+  }
+  return a.minimum(ok)!=0.f;
+}
+
+}  // namespace
+
+Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
+                 ApplicationRunReport& report,bool trace) {
+  CoastBlock a(comm);
+  Control c;
+  ReactingModel model{};
+  bool valid=true;
+  report.failure_phase=options.restart_directory.empty() ?
+      ApplicationFailurePhase::initialize : ApplicationFailurePhase::restart_load;
+  try { read_case(a,options,c,model); }
+  catch (const std::exception& e) {
+    std::fprintf(stderr,"COAST rank=%d input=%s\n",a.rank,e.what());
+    valid=false;
+  }
+  if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10511U};
+  if (!a.rank) {
+    std::error_code error;
+    valid=std::filesystem::create_directories(options.run_directory,error);
+    std::printf("RUN solver_mode=coast step=%d time=%.10g outer=%d restart=%d\n",
+                c.step,c.time,c.sweeps,int(!options.restart_directory.empty()));
+  }
+  if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10512U};
+  report.accepted_steps=c.step;
+  report.final_time=c.time;
+  for (std::uint64_t k=0;k<options.steps;++k) {
+    report.failure_phase=ApplicationFailurePhase::advance;
+    ReactingWork work{};
+    std::vector<FlowSweep> flow;
+    MPI_Barrier(comm);
+    const double begin=MPI_Wtime();
+    std::copy_n(a.f("gj"),a.n,a.f("start_gj"));
+    if (!prepare_flow(a,a.d("wm"),model.thermal)) return {StatusCode::invalid_plan,10513U};
+    if (!sample(a) || !stochastic_source(a)) return {StatusCode::invalid_plan,10514U};
+    const double pdf=MPI_Wtime();
+    model.reactor.dt=a.dt;
+    if (!a.rank && trace) {
+      std::printf("PREP dt=%.12g norm=%.10g %.10g %.10g %.10g sign=",a.dt,
+                  a.f("rnorm")[0],a.f("rnorm")[3],a.f("rnorm")[4],a.f("rnorm")[6]);
+      for (int i=0;i<12;++i) std::printf("%c",a.f("xrand")[i]>0 ? '+' : '-');
+      std::puts("");
+    }
+    if (!advance_reacting(a,model,work)) {
+      if (!a.rank || work.status)
+        std::fprintf(stderr,"COAST rank=%d pdf=%lld/%lld active=%lld vode=%d defect=%.9g\n",
+                    a.rank,work.solves,work.iterations,work.active,work.status,work.defect);
+      return {StatusCode::invalid_plan,10515U};
+    }
+    const double motion=MPI_Wtime();
+    if (!advance_flow(a,c.sweeps,*a.f("ma_max"),flow)) return {StatusCode::invalid_plan,10516U};
+    c.time+=a.dt;
+    *a.i("istep")=++c.step;
+    *a.f("dtim")=a.dt;
+    MPI_Barrier(comm);
+    const double end=MPI_Wtime();
+    double seconds[]={pdf-begin,motion-pdf,end-motion,end-begin};
+    MPI_Allreduce(MPI_IN_PLACE,seconds,4,MPI_DOUBLE,MPI_MAX,comm);
+    long long counts[]={work.active,work.steps,work.evaluations,work.jacobians,work.limited};
+    MPI_Allreduce(MPI_IN_PLACE,counts,5,MPI_LONG_LONG_INT,MPI_SUM,comm);
+    if (!a.rank) {
+      unsigned it=0;
+      for (std::size_t i=0;i<flow.size();++i) {
+        int slot=0;
+        for (auto& r:flow[i].equation) {
+          it+=r.iterations;
+          if (trace) std::printf("FLOW step=%d sweep=%zu slot=%d it=%u initial=%.9g err=%.9g\n",
+                                  c.step,i+1,slot,r.iterations,r.initial,r.error);
+          ++slot;
+        }
+      }
+      std::printf("COAST step=%d t=%.10g dt=%.10g pdf=%lld/%lld defect=%.9g "
+                  "active=%lld vode=%lld rhs=%lld jac=%lld limited=%lld flow=%zu/%u "
+                  "prepare_s=%.6f reacting_s=%.6f flow_s=%.6f total_s=%.6f\n",
+                  c.step,c.time,a.dt,work.solves,work.iterations,work.defect,
+                  counts[0],counts[1],counts[2],counts[3],counts[4],
+                  5*flow.size(),it,seconds[0],seconds[1],seconds[2],seconds[3]);
+      std::fflush(stdout);
+    }
+    report.accepted_steps=c.step;
+    report.final_time=c.time;
+    if (options.restart_interval && ((k+1)%options.restart_interval==0 || k+1==options.steps)) {
+      report.failure_phase=ApplicationFailurePhase::restart;
+      if (!checkpoint(a,options.run_directory,c)) return {StatusCode::invalid_case,10517U};
+    }
+  }
+  return {};
+}
+}  // namespace hundun::v04::detail
+#else
+namespace hundun::v04::detail {
+Status run_coast(MPI_Comm comm,const ApplicationRunOptions&,ApplicationRunReport&,bool) {
+  int rank=0;
+  MPI_Comm_rank(comm,&rank);
+  if (!rank) std::fprintf(stderr,"solver_mode=coast requires DVODE and GNU Fortran runtime\n");
+  return {StatusCode::invalid_plan,10511U};
+}
+}  // namespace hundun::v04::detail
+#endif

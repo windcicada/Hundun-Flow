@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#pragma once
+
+#include "solver_block_detail.hpp"
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <string>
+#include <variant>
+
+namespace hundun::v04::detail {
+
+// Named arrays on a structured partition. Descriptors retain lower bounds
+// from the import. All offsets used by the kernels are zero-based.
+struct BlockArray {
+  std::array<int,8> shape{};
+  std::variant<std::vector<int>,std::vector<float>,std::vector<double>> values;
+
+  template<class T>
+  T* allocate(std::size_t count) {
+    if (!count || count>std::size_t(INT32_MAX)) throw std::runtime_error("array size");
+    shape={int(sizeof(T)),1,1,int(count)};
+    return values.emplace<std::vector<T>>(count).data();
+  }
+  template<class T> T* get(std::size_t minimum=1) {
+    auto& v=std::get<std::vector<T>>(values);
+    if (v.size()<minimum) throw std::runtime_error("incomplete state");
+    return v.data();
+  }
+};
+
+struct CoastBlock : BlockExchange {
+  using Path=std::filesystem::path;
+  std::map<std::string,BlockArray> arrays;
+  std::vector<std::string> saved;
+  int sy{},sz{},n{};
+  float dt{},small{};
+
+  explicit CoastBlock(MPI_Comm group) : BlockExchange{group,0,0,0,0,0,0} {
+    MPI_Comm_rank(group,&rank);
+  }
+  std::string suffix() const {
+    auto s=std::to_string(rank);
+    return "."+std::string(s.size()<3 ? 3-s.size() : 0,'0')+s+".bin";
+  }
+
+  bool has(const std::string& key) const { return arrays.count(key)!=0; }
+  int low(const std::string& key) const { return arrays.at(key).shape[2]; }
+  int high(const std::string& key) const { return arrays.at(key).shape[3]; }
+  float* f(const std::string& key) { return arrays.at(key).get<float>(); }
+  double* d(const std::string& key) { return arrays.at(key).get<double>(); }
+  int* i(const std::string& key) { return arrays.at(key).get<int>(); }
+  template<class Visit> void each(Visit visit) const {
+    for (int z=0; z<nz; ++z)
+      for (int y=0; y<ny; ++y)
+        for (int x=0; x<nx; ++x)
+          visit(x+2+(y+2)*sy+(z+2)*sz,x,y,z);
+  }
+  BlockExchange& linear() { return *this; }
+  void exchange(float* x, int depth=2, bool edges=false) {
+    transfer(x,2,depth,edges);
+  }
+
+  static bool integer(const std::string& key) {
+    for (auto k : {"l","m","n","nvp","nvt","nvma","nfo","jo","ko","imbflag","imbmark",
+                   "ibs","ibn","ibw","ibe","ibl","ibr","tvd","icycl","bilger_format",
+                   "istep","niter","random","ibm_wall_function_enabled",
+                   "ibm_wall_damping_enabled","ibm_sharp_wall_gc2","ibm_sharp_wall_g1"})
+      if (key==k) return true;
+    return false;
+  }
+
+  void load(const Path& path, bool state) {
+    static_assert(sizeof(int)==4 && sizeof(double)==8 && sizeof(float)==4);
+    std::ifstream in(path,std::ios::binary);
+    if (!in) throw std::runtime_error("cannot open "+path.string());
+    auto remaining=std::filesystem::file_size(path);
+    while (remaining>0) {
+      char name[48]{};
+      std::array<int,8> shape{};
+      in.read(name,sizeof name);
+      in.read(reinterpret_cast<char*>(shape.data()),sizeof shape);
+      if (!in || name[47] || !name[0] || shape[1]<1 || shape[1]>3 ||
+          (shape[0]!=4 && shape[0]!=8) || remaining<80 || arrays.size()>256)
+        throw std::runtime_error("array header");
+      remaining-=80;
+      std::size_t count=1;
+      for (int axis=0; axis<shape[1]; ++axis) {
+        auto size=std::int64_t(shape[3+2*axis])-shape[2+2*axis]+1;
+        if (size<1 || count>std::size_t(INT32_MAX)/size)
+          throw std::runtime_error("array extent");
+        count*=size;
+      }
+      const auto bytes=count*shape[0];
+      if (remaining<bytes || has(name)) throw std::runtime_error("invalid array");
+      auto& array=arrays[name];
+      void* ptr;
+      if (shape[0]==8) ptr=array.allocate<double>(count);
+      else if (integer(name)) ptr=array.allocate<int>(count);
+      else ptr=array.allocate<float>(count);
+      in.read(static_cast<char*>(ptr),bytes);
+      if (!in) throw std::runtime_error("short state");
+      array.shape=shape;
+      remaining-=bytes;
+      if (state) saved.emplace_back(name);
+    }
+  }
+
+  void write(const Path& path) const {
+    std::ofstream out(path,std::ios::binary|std::ios::trunc);
+    for (const auto& key : saved) {
+      const auto& a=arrays.at(key);
+      char name[48]{};
+      std::memcpy(name,key.data(),key.size());
+      out.write(name,sizeof name);
+      out.write(reinterpret_cast<const char*>(a.shape.data()),sizeof a.shape);
+      std::visit([&](const auto& v){
+        out.write(reinterpret_cast<const char*>(v.data()),sizeof(v[0])*v.size());
+      },a.values);
+    }
+    out.close();
+    if (!out) throw std::runtime_error("checkpoint write");
+  }
+
+  void prepare(const Path& root) {
+    nx=*i("l")-1; ny=*i("m")-1; nz=*i("n")-1;
+    if (nx<2 || ny<2 || nz<2 || nx>100000 || ny>100000 || nz>100000 ||
+        (nx+4LL)*(ny+4LL)*(nz+4LL)>INT32_MAX/49)
+      throw std::runtime_error("block extents");
+    sy=nx+4; sz=sy*(ny+4); n=sz*(nz+4);
+    dt=*f("dtim");small=*f("small");
+    for (auto key : {"x","y","z","xv","yv","zv","w1","w2","w3","ajc","cs",
+                     "b11","b12","b13","b21","b22","b23","b31","b32","b33",
+                     "imbflag_real","imbnormx","imbnormy","imbnormz","imb_wall_dist",
+                     "gi","gj","gk","rho","p","temp","drhodp","drhodt","dpdt","q","eps"})
+      arrays.at(key).get<float>(n);
+    for (auto key : {"imbflag","imbmark"}) arrays.at(key).get<int>(n);
+    for (auto key : {"field_density","field_temperature","field_hdot"})
+      arrays.at(key).get<float>(5*n);
+    arrays.at("f").get<float>(46*n);
+    arrays.at("fsc").get<float>(8*n);
+    arrays.at("fstat").get<float>(6*n);
+    arrays.at("rdot").get<double>(8*n);
+    arrays.at("xrand").get<float>(12);
+    if (!rank) arrays.at("random").get<int>(8);
+    for (auto key : {"rnorm","tol"}) arrays.at(key).get<float>(46);
+    for (auto key : {"icycl","tvd"}) arrays.at(key).get<int>(46);
+    for (int d=0; d<6; ++d) {
+      const int area[]={(ny+4)*(nz+4),(nz+4)*(nx+4),sz};
+      const char* mask[]={"ibs","ibn","ibw","ibe","ibl","ibr"};
+      const char* patch[]={"fsth","fnth","fwst","fest","flft","frht"};
+      arrays.at(mask[d]).get<int>(area[d/2]);
+      arrays.at(patch[d]).get<float>(49*area[d/2]);
+    }
+    for (auto key : {"rhold","pold","rhobar","gam","visc","gam_sgs","fi","fj",
+                     "fk","start_gj","dpdx","dpdy","dpdz","dfdx","dfdy","dfdz"})
+      arrays[key].allocate<float>(n);
+    arrays["fold"].allocate<float>(46*n);
+    arrays["fbar"].allocate<float>(46*n);
+    arrays["stochastic_source"].allocate<float>(40*n);
+    auto* ring=arrays["inlet"].allocate<int>(n);
+    std::ifstream in(root/("inlet."+std::to_string(rank)));
+    int p;
+    while (in>>p) {
+      if (p<0 || p>=n || ring[p] || !i("imbflag")[p]) throw std::runtime_error("inlet mask");
+      ring[p]=1;
+    }
+    if (!in.eof()) throw std::runtime_error("missing inlet mask");
+  }
+};
+
+}  // namespace hundun::v04::detail

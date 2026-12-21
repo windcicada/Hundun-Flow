@@ -56,7 +56,6 @@ constexpr std::uint32_t kApplicationTemplate = 10503U;
 constexpr std::uint32_t kApplicationAmbiguousInitialState = 10505U;
 constexpr std::uint32_t kApplicationControlMismatch = 10506U;
 constexpr std::uint32_t kApplicationDiagnostics = 10508U;
-constexpr std::uint32_t kUnavailableSolver = 10511U;
 
 void local_allocation_checkpoint(ApplicationFailurePhase phase, int rank) {
 #if defined(HUNDUN_V04_ENABLE_TEST_ACCESS)
@@ -550,13 +549,6 @@ static Status run_application(MPI_Comm communicator,
     return {StatusCode::mpi_failure, kApplicationControlMismatch};
   if (minimum != maximum)
     return {StatusCode::invalid_case, kApplicationControlMismatch};
-  // Gate before directory creation, restart loading and any state mutation.
-  if (run.mode != detail::SolverMode::strict) {
-    if (rank == 0)
-      std::fprintf(stderr, "solver_mode=coast unavailable: coupled advancement and restart "
-                           "are unverified. No step executed.\n");
-    return {StatusCode::invalid_plan, kUnavailableSolver};
-  }
   if (status)
     status = detail::output_collective_status(
         communicator,
@@ -567,6 +559,8 @@ static Status run_application(MPI_Comm communicator,
         ApplicationService::validate_run_directories(options.restart_source_case,
             options.run_directory, options.source_root));
   if (!status) return status;
+  if (run.mode == detail::SolverMode::coast)
+    return detail::run_coast(communicator, options, report, run.trace_stages);
   report.failure_phase = ApplicationFailurePhase::case_compile;
   ValidatedModel model;
   if (status)

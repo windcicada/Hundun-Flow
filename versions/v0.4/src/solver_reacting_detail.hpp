@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#pragma once
+
+#include "chem_reactor_detail.hpp"
+#include "chem_vode_detail.hpp"
+#include "solver_pdf_transport_detail.hpp"
+#include "solver_velocity_detail.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
+
+namespace hundun::v04::detail {
+
+// Compressible JL4, four physical fields and one noise-reduction field.
+// Transport weights, kinetic weights and thermal tables are distinct inputs.
+struct ReactingModel {
+  JlReactor reactor;
+  JlVode solver;
+  PdfState<7,4>::Recovery thermal;
+  double reference_pressure;
+  comb::PdfIem mixing;
+  float epsilon;
+};
+
+// Linear counts are common to the ranks. Chemistry and limits are local.
+struct ReactingWork {
+  long long solves, iterations, active, steps, evaluations, jacobians, limited;
+  float defect; // global pre-closure mass defect after transport
+  int status;   // local integrator failure, zero on success
+};
+
+struct ReactingTrace : PdfTrace {
+  ReactingWork& work;
+  void end(PdfResult r) const {
+    ++work.solves;
+    work.iterations += r.iterations;
+  }
+};
+
+struct ReactingFields {
+  using Cell = PdfState<7,4>;
+  std::array<float*,40> scalar;
+  float *temperature, *density, *heat; // [cell][auxiliary,physical...]
+  const float* pressure;
+  const int* flag;
+
+  void load(int p, Cell::Scalar& auxiliary, Cell::Ensemble& fields) const {
+    for (int j=0; j<8; ++j) {
+      auxiliary[j] = scalar[j][p];
+      for (int i=0; i<4; ++i) fields[i][j] = scalar[8*(i+1)+j][p];
+    }
+  }
+
+  // The reactor uses the incoming field properties with transported moles.
+  // The auxiliary increment precedes the second physical mass closure.
+  bool react(int p, bool eligible, const ReactingModel& model,
+             ReactingWork& work, std::array<double,8>& source) const {
+    Cell::Scalar auxiliary;
+    Cell::Ensemble fields;
+    load(p,auxiliary,fields);
+    work.defect = std::max(work.defect,Cell::close(fields,model.reactor.mechanism.weight,6));
+    std::array<float,5> t, rho, release;
+    std::copy_n(temperature+5*p,5,t.begin());
+    std::copy_n(density+5*p,5,rho.begin());
+    std::copy_n(heat+5*p,5,release.begin());
+    auto integrate = [&](std::size_t, const Cell::Reactor&, const JlRates& rates,
+                         Cell::Moles& moles, double dt) {
+      JlVode::Work stats{};
+      ++work.active;
+      if (!model.solver.advance(rates,moles,dt,stats)) {
+        work.status = stats.status;
+        return false;
+      }
+      work.steps += stats.steps;
+      work.evaluations += stats.evaluations;
+      work.jacobians += stats.jacobians;
+      return true;
+    };
+    if (!model.reactor.advance<4>(SolverMode::coast,auxiliary,fields,t,rho,
+                                  release,pressure[p],eligible,integrate,source)) return false;
+    std::copy(release.begin(),release.end(),heat+5*p);
+    for (int j=0; j<7; ++j) {
+      scalar[j][p] = auxiliary[j];
+      for (int i=0; i<4; ++i) scalar[8*(i+1)+j][p] = fields[i][j];
+    }
+    return true;
+  }
+
+  // Take the moments before any temperature floor modifies the enthalpies.
+  bool refresh(int p, const ReactingModel& model, Cell::Thermal& state,
+               float* mean, float* variance) const {
+    Cell::Scalar auxiliary;
+    Cell::Ensemble fields;
+    load(p,auxiliary,fields);
+    if (!Cell::refresh(model.thermal,auxiliary,fields,pressure[p],
+                       model.reference_pressure,flag[p]==1,state)) return false;
+    for (int j=0; j<8; ++j) {
+      const float m = state.carrier.mean[j];
+      mean[8*p+j] = m;
+      if (variance) {
+        float square = 0.f;
+        for (int i=1; i<=4; ++i) {
+          const float x = scalar[8*i+j][p];
+          square += x*x;
+        }
+        variance[8*p+j] = std::max(0.f,.25f*square-m*m);
+      }
+    }
+    if (state.limited) {
+      scalar[7][p] = auxiliary[7];
+      for (int i=0; i<4; ++i) scalar[8*(i+1)+7][p] = fields[i][7];
+    }
+    std::copy_n(state.temperature.begin(),5,temperature+5*p);
+    std::copy_n(state.density.begin(),5,density+5*p);
+    if (flag[p]!=1) std::fill_n(heat+5*p,5,0.f);
+    return true;
+  }
+};
+
+// Bilger's numerator uses specific mole numbers in JL4 order. Preserve
+// the order of the elemental sums and the signed, unclipped result.
+struct ReactingStreams {
+  float carbon, hydrogen, oxygen;
+
+  float denominator() const { return 2.f*carbon+.5f*hydrogen+oxygen; }
+
+  float fraction(const float* x) const {
+    const float c = x[0]+x[2]+x[3];
+    const float h = 4.f*x[0]+2.f*x[4]+2.f*x[5];
+    const float o = 2.f*x[1]+2.f*x[2]+x[3]+x[4];
+    return ((2.f*c+.5f*h)+(oxygen-o))/denominator();
+  }
+};
+
+// Trial storage is component-major for f and fold. Eight PDF components
+// per field follow the six flow slots. Boundary values have a separate
+// leading dimension. The predictor has formed the incoming residual scales,
+// restored field zero and computed the stochastic forcing for this step.
+// The caller checks array lengths and agrees on all controls across ranks.
+// Discard the trial on failure. No chemistry is performed on halo copies.
+template<class View>
+bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work) {
+  work = {};
+  const PdfLayout box{a.nx,a.ny,a.nz};
+  const ReactingStreams streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")};
+  if (model.reactor.dt!=double(a.dt) || !model.solver.solve ||
+      !*a.i("bilger_format") || !(streams.denominator()>0.f)) return false;
+  float* f = a.f("f");
+  const auto n = a.n;
+  const auto* old = a.f("fold");
+  const auto* noise = a.f("stochastic_source");
+  const auto* tol = a.f("tol");
+  const auto* scale = a.f("rnorm");
+  const auto* limit = a.i("icycl");
+  const auto* tvd = a.i("tvd");
+  const auto* marked = a.i("inlet");
+  const std::vector<unsigned char> inlet(marked,marked+n);
+  const PdfGrid grid{{a.nx,a.ny,a.nz},{{
+      {a.f("w1"),a.f("gi"),a.f("x"),{a.f("b11"),a.f("b12"),a.f("b13")}},
+      {a.f("w2"),a.f("gj"),a.f("y"),{a.f("b21"),a.f("b22"),a.f("b23")}},
+      {a.f("w3"),a.f("gk"),a.f("z"),{a.f("b31"),a.f("b32"),a.f("b33")}}}},
+      a.f("ajc"),a.f("rho"),a.f("visc"),a.f("gam_sgs"),a.f("imbflag_real"),
+      a.i("imbmark"),inlet.data(),a.f("dpdt"),{f,f+n,f+2*n},
+      {a.f("dpdx"),a.f("dpdy"),a.f("dpdz")}};
+  const PredictorBoundary bc{box,{a.f("x"),a.f("y"),a.f("z")},a.i("imbflag"),
+      {a.i("ibs"),a.i("ibn"),a.i("ibw"),a.i("ibe"),a.i("ibl"),a.i("ibr")},
+      {a.f("fsth"),a.f("fnth"),a.f("fwst"),a.f("fest"),a.f("flft"),a.f("frht")},
+      a.high("fsth")-a.low("fsth")+1};
+  const int width[] = {a.ny+4,a.nz+4,a.nx+4};
+  auto patch = [&](int d, int u, int v, int slot) {
+    const int i = u+1+(v+1)*width[d/2];
+    const int mark = bc.marker[d][i];
+    return PdfBoundary{mark,mark==-1 ? bc.data[d][bc.fields*i+6+slot] : 0.f,true};
+  };
+  ReactingFields fields{{},a.f("field_temperature"),a.f("field_density"),
+                        a.f("field_hdot"),a.f("p"),bc.fluid};
+  std::vector<PdfScalar> state;
+  state.reserve(fields.scalar.size());
+  for (int i=0; i<40; ++i) {
+    const int j = 6+i;
+    if (!kTvd.selected(tvd[j]) || limit[j]<=0) return false;
+    fields.scalar[i] = f+j*n;
+    state.push_back({fields.scalar[i],old+j*n,noise+i*n,scale[j],tol[j],unsigned(limit[j])});
+  }
+  const PdfTime time{a.dt,a.small,model.epsilon,model.mixing};
+  if (!advance_pdf(SolverMode::coast,grid,time,4,7,state,patch,a.linear(),
+                   ReactingTrace{{},work})) return false;
+
+  using Cell = ReactingFields::Cell;
+  auto* rates = a.has("rdot") ? a.d("rdot") : nullptr;
+  auto* previous = a.has("prev_rdot") ? a.f("prev_rdot") : nullptr;
+  if (rates) std::fill_n(rates,8*n,0.);
+  if (previous) std::fill_n(previous,8*n,0.f);
+  bool failed = false;
+  box.each(0,[&](const int*, int p, int) {
+    if (failed) return;
+    const bool eligible = Cell::allowed(fields.flag,p,a.sy,a.sz);
+    std::array<double,8> source{};
+    if (!fields.react(p,eligible,model,work,source)) {
+      failed = true;
+      return;
+    }
+    for (int j=0; j<8; ++j) {
+      if (rates) rates[8*p+j] = source[j];
+      if (previous) previous[8*p+j] = float(source[j]);
+    }
+  });
+  if (a.maximum(failed ? 1.f : 0.f)>0.f) return false;
+  work.defect = a.maximum(work.defect);
+
+  // Physical faces first, then two overlap layers and the physical edges.
+  // The pressure outlet now copies its owner; during the implicit solve it
+  // retained the existing ghost as a neighbor.
+  for (int j=0; j<40; ++j) {
+    auto* x = fields.scalar[j];
+    bc.faces([&](int side, int i, int p, int q, int mark) {
+      if (mark==-1) x[q] = bc.data[side][bc.fields*i+6+j];
+      else if (mark==-2 || mark==-5 || mark==-6) x[q] = x[p];
+    });
+    a.exchange(x,2);
+    bc.edges(x);
+  }
+
+  auto* mean = a.f("fsc");
+  auto* variance = a.has("fsc2") ? a.f("fsc2") : nullptr;
+  auto* heat = a.has("heat_fg") ? a.f("heat_fg") : nullptr;
+  auto* temp = a.f("temp");
+  auto* rho = a.f("rho");
+  auto* drhodp = a.f("drhodp");
+  box.each(1,[&](const int* pos, int p, int) {
+    if (failed) return;
+    Cell::Thermal u{};
+    if (!fields.refresh(p,model,u,mean,variance)) {
+      failed = true;
+      return;
+    }
+    if (u.limited && pos[0]>=0 && pos[0]<box.nx && pos[1]>=0 &&
+        pos[1]<box.ny && pos[2]>=0 && pos[2]<box.nz) work.limited += u.limited;
+    temp[p] = u.carrier.temperature;
+    rho[p] = u.carrier.density;
+    drhodp[p] = u.drhodp;
+    if (heat) {
+      float sum = 0.f;
+      for (int i=1; i<=4; ++i) sum += fields.heat[5*p+i];
+      heat[p] = .25f*sum; // signed physical-field average
+    }
+  });
+  if (a.maximum(failed ? 1.f : 0.f)>0.f) return false;
+  std::vector<float> component(n);
+  for (int j=0; j<8; ++j) {
+    for (auto* x : {mean,variance}) {
+      if (!x) continue;
+      for (int p=0; p<n; ++p) component[p] = x[8*p+j];
+      a.exchange(component.data(),2);
+      for (int p=0; p<n; ++p) x[8*p+j] = component[p];
+    }
+  }
+  a.exchange(drhodp,1);
+  a.exchange(rho,1);
+  a.exchange(temp,1);
+  if (heat) a.exchange(heat,1);
+  bc.edges(temp);
+  bc.edges(rho);
+  a.exchange(rho,2);
+  a.exchange(temp,1);
+
+  // Time-center the harmonic density before selecting the auxiliary density.
+  // Keep its pressure derivative and the temperature of the physical fields.
+  auto* rhobar = a.f("rhobar");
+  const auto* rhold = a.f("rhold");
+  auto* drhodt = a.f("drhodt");
+  auto* total = a.has("sumn") ? a.f("sumn") : nullptr;
+  for (int p=0; p<n; ++p) {
+    Cell::Thermal state_at_p{};
+    state_at_p.carrier.density = rho[p];
+    state_at_p.density[0] = fields.density[5*p];
+    const auto history = Cell::history(state_at_p,rhold[p],a.dt);
+    rhobar[p] = history.rhobar;
+    rho[p] = history.rho;
+    drhodt[p] = history.drhodt;
+    if (total) {
+      float sum = 0.f;
+      for (int j=0; j<7; ++j) sum += mean[8*p+j];
+      total[p] = sum;
+    }
+    f[4*n+p] = streams.fraction(mean+8*p);
+  }
+  a.exchange(drhodp,1);
+  return true;
+}
+
+}  // namespace hundun::v04::detail

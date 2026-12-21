@@ -59,7 +59,7 @@ void scalar_faces(const PdfGrid& grid, const PdfLayout& box, float* gamma,
                         left ? 0.f : grid.distance(i-s,s),grid.distance(i,s),
                         right ? 0.f : grid.distance(i+s,s),gamma[i],gamma[i+s],
                         grid.open(i),grid.open(i+s),grid.open(i+2*s)};
-        face[d][i] = pdf_face(f,1,small,epsilon,[&](int,int offset) {
+        face[d][i] = kTvd.face(f,1,small,epsilon,[&](int,int offset) {
           return value[i+offset*s];
         });
       };

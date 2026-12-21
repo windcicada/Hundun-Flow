@@ -108,24 +108,27 @@ struct PredictorBoundary {
 
   // Caller supplies the current component in x. U and V must already be
   // updated in u when finishing W, which also sets their outlet ghosts.
+  // After projection the velocity mask precedes the entire boundary pass.
+  // Its edge and corner values must survive into the next sweep.
   template<class Exchange>
-  bool apply(int c, float* x, Velocity u, Exchange exchange) const {
+  bool apply(int c, float* x, Velocity u, Exchange exchange, bool projected=false) const {
     if (c<0 || c>=fields || c==3 || c>4) return false;
     const bool velocity = c<3;
     std::vector<unsigned char> open;
-    if (velocity) {
-      u[c] = x;
+    if (velocity) u[c] = x;
+    if (velocity && (!projected || c==0)) {
       open.resize(box.cells());
       faces([&](int, int, int p, int q, int mark) {
         open[q] = fluid[p] && CorrectionGrid::open_patch(mark);
       });
     }
     auto mask = [&] {
-      if (!velocity) return;
+      if (open.empty()) return;
       for (int p=0; p<box.cells(); ++p)
         if (!fluid[p] && !open[p]) {
-          x[p] = 0.f;
-          if (c==2) u[0][p] = u[1][p] = 0.f;
+          if (c==2 || projected) {
+            for (auto* v : u) v[p] = 0.f;
+          } else x[p] = 0.f;
         }
     };
     bool supported = true;
@@ -143,7 +146,7 @@ struct PredictorBoundary {
     exchange(x);
     faces(update);
     edges(x);
-    mask();
+    if (!projected) mask();
     return supported;
   }
 };

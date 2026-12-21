@@ -12,6 +12,8 @@ struct RunPlan {
   bool trace_stages{};
 };
 
+Status run_coast(MPI_Comm, const ApplicationRunOptions&, ApplicationRunReport&, bool);
+
 Status run_plan(MPI_Comm communicator, const ApplicationRunOptions& options,
                 const RunPlan& plan, ApplicationRunReport& report) noexcept;
 

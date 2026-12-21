@@ -52,7 +52,7 @@ struct CorrectionGrid {
     const PdfFace face{weight[d][a],flux,metric[d][a],volume[a],
         edge && low ? 0.f : spacing(a-s,s),spacing(a,s),
         edge && !low ? 0.f : spacing(a+s,s),0.f,0.f,flag[a],flag[a+s],flag[a+2*s]};
-    return face.metric*pdf_face(face,1,small,epsilon,[&](int,int offset) {
+    return face.metric*kTvd.face(face,1,small,epsilon,[&](int,int offset) {
       return pressure[a+offset*s];
     });
   }

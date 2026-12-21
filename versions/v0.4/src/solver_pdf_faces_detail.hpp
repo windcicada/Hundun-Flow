@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace hundun::v04::detail {
 
@@ -55,5 +56,24 @@ float pdf_face(const PdfFace& f, int components, float small, float uround, Read
   }
   return gamma;
 }
+
+// COAST stores an equation's TVD switch as a logical, independently of
+// the diagnostic ID. Zero keeps the centered interpolation. Recompute the
+// limiter on each sweep from the current scalar and the two halo layers.
+struct TvdScheme {
+  unsigned id;
+  const char* name;
+  int flag;
+
+  constexpr bool selected(int value) const noexcept { return value==flag; }
+  constexpr bool supports(int value) const noexcept { return value==0 || selected(value); }
+
+  template<class Read>
+  float face(const PdfFace& f, int components, float small, float epsilon, Read&& q) const {
+    return pdf_face(f,components,small,epsilon,std::forward<Read>(q));
+  }
+};
+
+inline constexpr TvdScheme kTvd{1U,"tvd",1};
 
 }  // namespace hundun::v04::detail
