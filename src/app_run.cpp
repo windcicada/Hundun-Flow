@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Year.M: 2026.09
 #include "app.hpp"
+#include "io_coast_case_detail.hpp"
+#include <cstdio>
 #include "io_output_detail.hpp"
 #include "yyjson.h"
 
@@ -132,9 +134,33 @@ Status expand_run_arguments(MPI_Comm comm,int argc,char** argv,
         } else overrides.emplace_back(argv[i]);
       }
     }
-    if(configured) {
-      auto result=run_tokens(file,case_root,tokens);
-      if(!result)return result;
+    const auto root=std::filesystem::path(case_root);
+    const bool direct_file=argc==2 && (std::filesystem::path(argv[1]).filename()=="input.d" ||
+                                         std::filesystem::path(argv[1]).extension()==".json");
+    auto input=direct_file ? std::filesystem::path(argv[1]) : root;
+    const bool request=direct_file || argc==1 || (argc>=3 && std::string_view(argv[1])=="run");
+    if (request && std::filesystem::is_directory(input)) {
+      if (std::filesystem::is_regular_file(input/"input.d")) input/="input.d";
+      else if (!std::filesystem::exists(input/"coast.in") &&
+               std::filesystem::is_regular_file(input/"case.json")) input/="case.json";
+    }
+    const bool physical=request && (input.filename()=="input.d" ||
+        (input.extension()==".json" && detail::is_coast_json(input)));
+    if(configured || physical) {
+      if (physical) {
+        if (configured && argc!=1) return {StatusCode::invalid_case,kRunInput};
+        try {
+          const auto c=detail::read_coast_input(input);
+          tokens={"run",c.input.string(),"--output",c.root.string(),"--steps",
+                  std::to_string(c.lstep),"--restart-interval","0","--solver-mode","coast"};
+        } catch (const std::exception& e) {
+          std::fprintf(stderr,"COAST input: %s\\n",e.what());
+          return {StatusCode::invalid_case,kRunInput};
+        }
+      } else {
+        auto result=run_tokens(file,case_root,tokens);
+        if(!result)return result;
+      }
       // A CLI key replaces its matching run.json key. Cross-key conflicts
       // (for example fresh initial state plus Restart) remain explicit errors.
       std::set<std::string> flags;

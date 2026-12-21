@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
 #pragma once
+#include "io_coast_screen_detail.hpp"
 
 #include "flow_grid_detail.hpp"
 #include "flow_projection_detail.hpp"
@@ -130,7 +131,8 @@ bool flow_transport(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSw
 // Each face is visited once in this partition, including the two sides of
 // an MPI interface. A prescribed immersed inlet supplies its own mass flux.
 template<class View>
-bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSweep& sweep) {
+bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSweep& sweep,
+                  CoastCpu* cpu=nullptr) {
   using Grid = CorrectionGrid;
   const auto g = flow_grid(a);
   auto* f = a.f("f");
@@ -185,7 +187,9 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
     work.rows[work.compact(p)] = row;
   });
   auto& result = sweep.equation[4];
+  const auto pressure_tick=cpu ? CoastCpu::now() : 0.;
   result = work.solve(a,3);
+  if (cpu) cpu->pressure.record(pressure_tick);
   if (!result.valid) return false;
   a.exchange(dp);
   bc.faces([&](int,int,int p,int q,int mark) { correction_patch(dp,p,q-p,mark); });
@@ -228,7 +232,8 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
 // pressure gradient. Use trial storage and discard it on failure. The
 // pressure work rate is committed only after the final correction.
 template<class View>
-bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log) {
+bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
+                  CoastCpu* cpu=nullptr, float tvd_mach=.6f) {
   log.clear();
   if (itnum<=0 || !(a.dt>0) ||
       *a.i("ibm_sharp_wall_gc2") || *a.i("ibm_sharp_wall_g1")) return false;
@@ -268,13 +273,17 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log) {
       peak = std::max(peak,std::sqrt(u*u+v*v+w*w)*std::sqrt(derivative[p]));
     });
     // This switch is local to the partition in the compressible branch.
-    tvd[0] = tvd[1] = tvd[2] = peak>.6f ? kTvd.flag : 0;
+    tvd[0] = tvd[1] = tvd[2] = peak>tvd_mach ? kTvd.flag : 0;
     log.back().peak_mach=peak;
     log.back().velocity_tvd=tvd[0]!=0;
+    auto tick=cpu ? CoastCpu::now() : 0.;
     if (!flow_transport(a,work,bc,log.back())) return false;
+    if (cpu) cpu->momentum.record(tick);
     mask();
     midpoint(3);
-    if (!flow_project(a,work,bc,log.back())) return false;
+    if (cpu) tick=CoastCpu::now();
+    if (!flow_project(a,work,bc,log.back(),cpu)) return false;
+    if (cpu) cpu->continuity.record(tick);
   }
 
   auto* rate = a.f("dpdt");

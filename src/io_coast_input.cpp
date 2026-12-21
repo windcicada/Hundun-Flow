@@ -12,6 +12,20 @@ namespace hundun::detail {
 extern "C" std::remove_pointer_t<JlVode::Entry> dvode_;
 using Path=std::filesystem::path;
 
+void read_coast_manifest(CoastBlock& a,Path source,CaseConfig& c) {
+    Path manifest=source/"coast.restart";
+    if (std::filesystem::is_regular_file(source)) {
+      manifest=source;
+      source=manifest.parent_path();
+    }
+    std::ifstream restart(manifest);
+    int x{},z{},sweeps{};
+    std::string id;
+    if (!(restart>>id>>x>>z>>c.step>>c.time>>sweeps) || id!="coast-jl4-iem" ||
+        x!=a.blocks_x || z!=a.blocks_z || sweeps!=c.sweeps)
+      throw std::runtime_error("incompatible COAST checkpoint");
+}
+
 void read_coast_case(CoastBlock& a, const ApplicationRunOptions& options,
                CaseConfig& c, ReactingModel& model) {
   const auto& root=options.case_root;
@@ -32,17 +46,8 @@ void read_coast_case(CoastBlock& a, const ApplicationRunOptions& options,
   const bool resume=!options.restart_directory.empty();
   auto source=resume ? options.restart_directory : root;
   if (resume) {
-    Path manifest=source/"coast.restart";
-    if (std::filesystem::is_regular_file(source)) {
-      manifest=source;
-      source=manifest.parent_path();
-    }
-    std::ifstream restart(manifest);
-    int x{},z{},sweeps{};
-    std::string id;
-    if (!(restart>>id>>x>>z>>c.step>>c.time>>sweeps) || id!=kind ||
-        x!=a.blocks_x || z!=a.blocks_z || sweeps!=c.sweeps)
-      throw std::runtime_error("incompatible COAST checkpoint");
+    read_coast_manifest(a,source,c);
+    if (std::filesystem::is_regular_file(source)) source=source.parent_path();
   }
   if (c.step<0 || options.steps>std::uint64_t(INT32_MAX-c.step) || !(c.time>=0))
     throw std::runtime_error("time range");

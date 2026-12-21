@@ -1,0 +1,656 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#include "io_coast_case_detail.hpp"
+#include "yyjson.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <fstream>
+#include <limits>
+#include <locale>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace hundun::detail {
+namespace {
+namespace fs = std::filesystem;
+using Path = fs::path;
+using Words = std::vector<std::string>;
+
+void require(bool ok, const std::string& message) {
+  if (!ok) throw std::runtime_error(message);
+}
+
+std::string lower(std::string text) {
+  for (char& ch : text) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+  return text;
+}
+
+enum class Kind { record, text, logical, number };
+
+struct Value {
+  std::string at, text;
+  Kind kind{Kind::record};
+
+  template<class T> T as() const {
+    if constexpr (std::is_same_v<T,std::string>) {
+      require((kind==Kind::record || kind==Kind::text) &&
+              text.find('\0')==std::string::npos, at+" needs a string");
+      return text;
+    } else if constexpr (std::is_same_v<T,bool>) {
+      const auto word = lower(text);
+      if (kind==Kind::record || kind==Kind::logical) {
+        if (word=="true" || word==".true." || word=="t" || word=="on") return true;
+        if (word=="false" || word==".false." || word=="f" || word=="off") return false;
+      }
+      throw std::runtime_error(at+" needs a logical value");
+    } else {
+      require(kind==Kind::record || kind==Kind::number,at+" needs a number");
+      auto token = text;
+      if constexpr (std::is_floating_point_v<T>)
+        for (char& ch : token) if (ch=='D' || ch=='d') ch='e';
+      std::istringstream in(token);
+      in.imbue(std::locale::classic());
+      T value{};
+      char extra{};
+      require(bool(in>>value) && !(in>>extra) && std::isfinite(value),
+              at+" invalid number "+text);
+      return value;
+    }
+  }
+};
+
+// Every main-deck field is consumed once, regardless of its source syntax.
+struct Values {
+  std::map<std::string,Value> items;
+
+  void add(const std::string& key, const Value& value) {
+    require(items.emplace(key,value).second,value.at+" duplicate "+key);
+  }
+
+  template<class T> T get(const std::string& key) {
+    auto entry = items.extract(key);
+    require(!entry.empty(),"missing "+key);
+    return entry.mapped().as<T>();
+  }
+
+  void done() const {
+    if (!items.empty()) throw std::runtime_error(items.begin()->second.at+
+                                               " unsupported "+items.begin()->first);
+  }
+};
+
+// This deck uses scalar records, scalar namelist assignments and quoted paths.
+// Keep slash-prefixed directory records separate from slash comments.
+Words split(const std::string& line, const std::string& at, bool directory=false) {
+  Words words;
+  auto i = line.find_first_not_of(" \t\r");
+  if (i==std::string::npos ||
+      ((line[i]=='C' || line[i]=='c') &&
+       (i+1==line.size() || std::string(" \t.=-").find(line[i+1])!=std::string::npos)))
+    return {};
+  while (i<line.size()) {
+    const char ch = line[i];
+    if (ch=='!' || ch=='#') break;
+    if (ch=='/' && !directory) {
+      if (line.find_first_not_of(" \t\r",i+1)==std::string::npos ||
+          (i==0 && line.size()==1)) words.emplace_back("/");
+      break;
+    }
+    if (ch==',' || std::isspace(static_cast<unsigned char>(ch))) { ++i; continue; }
+    if (ch=='=') { words.emplace_back("="); ++i; continue; }
+    if (ch=='\'' || ch=='"') {
+      const auto end = line.find(ch,i+1);
+      require(end!=std::string::npos,at+" unterminated quote");
+      words.push_back(line.substr(i+1,end-i-1));
+      i=end+1;
+    } else {
+      const auto end = line.find_first_of(directory ? " \t\r,=!#" : " \t\r,=!#/",i);
+      words.push_back(line.substr(i,end-i));
+      i=end;
+    }
+  }
+  return words;
+}
+
+struct Records {
+  std::ifstream file;
+  std::string name, at;
+  unsigned line{};
+  explicit Records(const Path& path) : file(path), name(path.string()) {
+    require(bool(file),"cannot open "+name);
+  }
+
+  Words next(bool directory=false) {
+    std::string raw;
+    while (std::getline(file,raw)) {
+      at=name+":"+std::to_string(++line);
+      auto words=split(raw,at,directory);
+      if (!words.empty()) return words;
+    }
+    require(file.eof(),name+" read error");
+    return {};
+  }
+
+  // Parse the named suffix of input.d or a companion namelist.
+  void named(Values& values, bool models=false) {
+    std::string group;
+    for (;;) {
+      const auto words=next();
+      if (words.empty()) break;
+      std::size_t i=0;
+      if (words[0].front()=='&') {
+        require(group.empty() && words[0].size()>1,at+" bad namelist");
+        group=lower(words[0].substr(1));
+        ++i;
+      }
+      while (i<words.size()) {
+        if (words[i]=="/") {
+          require(!group.empty() && i+1==words.size(),at+" unexpected terminator");
+          group.clear();
+          break;
+        }
+        const auto key=lower(words[i++]);
+        if (group.empty()) require(models,at+" key outside namelist");
+        else require(i<words.size() && words[i++]=="=",at+" expected '='");
+        require(i<words.size() && words[i]!="/",at+" missing "+key);
+        values.add((group.empty() ? "models" : group)+"."+key,{at+" "+key,words[i++]});
+        if (group.empty()) require(i==words.size(),at+" extra model data");
+      }
+    }
+    require(group.empty(),name+" unterminated "+group);
+  }
+};
+
+Values read_deck(const Path& path) {
+  Records rows(path);
+  Values values;
+  auto row=[&](const std::string& names, bool directory=false) {
+    const auto words=rows.next(directory);
+    std::istringstream keys(names);
+    std::size_t i=0;
+    for (std::string key; keys>>key; ++i) {
+      require(i<words.size(),rows.at+" missing "+key);
+      values.add("input."+key,{rows.at+" "+key,words[i]});
+    }
+    require(i==words.size(),rows.at+" extra data in "+names);
+  };
+  row("load_bal");
+  row("geodir",true);
+  row("resdir",true);
+  row("statdir",true);
+  row("form");
+  row("read_restart write_restart");
+  row("restart_regrid_replace_mesh");
+  row("lstep");
+  row("stepsave");
+  row("stepplot");
+  row("sgs_viscosity");
+  row("dyn_restart_stress");
+  row("cs0");
+  row("turbstat turbread statistics_start_step");
+  row("reserved");
+  row("itnum");
+  row("tlast");
+  row("nskip");
+  row("cflmin cflmax cfl_ok");
+  row("texec");
+  row("rhoair rhojet visco pressure");
+  for (const std::string name : {"u","v","w","dp","z","h"})
+    row(name+"_cycles "+name+"_tol");
+  row("fuel");
+  row("mechanism");
+  row("co2_content h2_content");
+  row("burn chemkin_format solver");
+  row("pdf");
+  row("fields");
+  row("read_pdf write_pdf");
+  row("noise_reduction");
+  row("pdf_cycles pdf_tol");
+  row("species_output");
+  row("read_heat_release_rate");
+  row("radiate");
+  row("ignite");
+  row("phase_averaging restart_phase_averaging");
+  row("frequency start_time");
+  row("compressible");
+  row("sigma length");
+  row("mixing cd_mode cd");
+  rows.named(values,true);
+  return values;
+}
+
+using Document = std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)>;
+
+Document read_document(const Path& path) {
+  yyjson_read_err error{};
+  // Parse numeric lexemes directly into the same precision as the .d fields.
+  Document doc(yyjson_read_file(path.string().c_str(),YYJSON_READ_NUMBER_AS_RAW,
+                                 nullptr,&error),yyjson_doc_free);
+  if (!doc) throw std::runtime_error(path.string()+" byte "+std::to_string(error.pos)+
+                                      " "+(error.msg ? error.msg : "invalid JSON"));
+  require(yyjson_is_obj(yyjson_doc_get_root(doc.get())),path.string()+" expected JSON object");
+  return doc;
+}
+
+bool release_case(yyjson_val* root) {
+  return yyjson_obj_get(root,"paths") && yyjson_obj_get(root,"combustion") &&
+         yyjson_obj_get(root,"resources") && yyjson_obj_get(root,"chemistry");
+}
+
+std::string json_string(yyjson_val* value) {
+  require(yyjson_is_str(value),"expected JSON string");
+  std::string text(yyjson_get_str(value),yyjson_get_len(value));
+  require(text.find('\0')==std::string::npos,"embedded NUL in JSON string");
+  return text;
+}
+
+Values read_json(const Path& path) {
+  const auto doc=read_document(path);
+  auto* root=yyjson_doc_get_root(doc.get());
+  if (release_case(root))
+    throw std::runtime_error("COAST release JSON uses registry and restart controls "
+                             "outside the supported JL4/IEM input schema");
+  require(yyjson_equals_str(yyjson_obj_get(root,"format"),"coast-jl4-iem"),
+          "expected JSON format coast-jl4-iem");
+  std::set<std::string> groups{"format","input","output_control","time_control",
+                               "flow_control","debug_control","models"};
+  Values values;
+  std::size_t i,n;
+  yyjson_val *section,*object;
+  yyjson_obj_foreach(root,i,n,section,object) {
+    const auto name=json_string(section);
+    require(groups.erase(name)==1,"unknown or repeated JSON group "+name);
+    if (name=="format") continue;
+    require(yyjson_is_obj(object),name+" needs an object");
+    std::size_t j,m;
+    yyjson_val *key,*item;
+    yyjson_obj_foreach(object,j,m,key,item) {
+      const auto id=name+"."+json_string(key);
+      if (yyjson_is_str(item)) values.add(id,{id,json_string(item),Kind::text});
+      else if (yyjson_is_bool(item))
+        values.add(id,{id,yyjson_get_bool(item) ? "true" : "false",Kind::logical});
+      else if (yyjson_is_raw(item))
+        values.add(id,{id,std::string(yyjson_get_raw(item),yyjson_get_len(item)),Kind::number});
+      else throw std::runtime_error("expected JSON scalar at "+id);
+    }
+  }
+  if (!groups.empty()) throw std::runtime_error("missing JSON group "+*groups.begin());
+  return values;
+}
+
+Path relative_path(std::string text, const std::string& key, bool deck_directory=false) {
+  if (deck_directory && !text.empty() && text.front()=='/') text.erase(0,1);
+  if (!text.empty() && text.back()=='/') text.pop_back();
+  Path path(text);
+  require(!text.empty() && !path.has_root_path() && text.find('\\')==std::string::npos &&
+          text.find(':')==std::string::npos,key+" needs a case-relative path");
+  for (const auto& part : path) require(part!="..",key+" escapes the case root");
+  return path.lexically_normal();
+}
+
+void read_primary(Values& v, CoastCase& c) {
+  const auto dir=[&](const std::string& key) {
+    return relative_path(v.get<std::string>("input."+key),key,!c.json);
+  };
+  const auto geo=dir("geodir"), res=dir("resdir");
+  c.stats_out=dir("statdir");
+  // The supported runtime names its files Decomp/config, Restart/restart.*.
+  // statdir is the statistics directory, not a second flow restart path.
+  require(geo=="Decomp" && res=="Restart" && c.stats_out=="Restart",
+          "only the native Decomp and Restart layout is supported");
+  c.decomp=c.root/geo;
+  c.restart=c.root/res;
+  c.restart_out=res;
+  c.load_bal=v.get<bool>("input.load_bal");
+  c.form=v.get<bool>("input.form");
+  c.read_restart=v.get<bool>("input.read_restart");
+  c.write_restart=v.get<bool>("input.write_restart");
+  c.restart_regrid_replace_mesh=v.get<bool>("input.restart_regrid_replace_mesh");
+  c.lstep=v.get<int>("input.lstep");
+  c.stepsave=v.get<int>("input.stepsave");
+  c.stepplot=v.get<int>("input.stepplot");
+  c.sgs_viscosity=v.get<std::string>("input.sgs_viscosity");
+  c.dyn_restart_stress=v.get<bool>("input.dyn_restart_stress");
+  c.cs0=v.get<float>("input.cs0");
+  c.turbstat=v.get<bool>("input.turbstat");
+  c.turbread=v.get<bool>("input.turbread");
+  c.statistics_start_step=v.get<int>("input.statistics_start_step");
+  require(!v.get<bool>("input.reserved"),"reserved input switch is enabled");
+  c.itnum=v.get<int>("input.itnum");
+  c.tlast=v.get<float>("input.tlast");
+  c.nskip=v.get<int>("input.nskip");
+  c.cflmin=v.get<float>("input.cflmin");
+  c.cflmax=v.get<float>("input.cflmax");
+  c.cfl_ok=v.get<float>("input.cfl_ok");
+  c.texec=v.get<float>("input.texec");
+  c.rhoair=v.get<float>("input.rhoair");
+  c.rhojet=v.get<float>("input.rhojet");
+  c.visco=v.get<float>("input.visco");
+  c.pressure=v.get<float>("input.pressure");
+  std::size_t slot=0;
+  for (const std::string name : {"u","v","w","dp","z","h","pdf"}) {
+    c.icycl[slot]=v.get<int>("input."+name+"_cycles");
+    c.tol[slot]=v.get<float>("input."+name+"_tol");
+    require(c.icycl[slot]>0 && c.tol[slot]>0,"invalid iterations or tolerance for "+name);
+    ++slot;
+  }
+  c.fuel_name=v.get<std::string>("input.fuel");
+  c.mechanism=v.get<std::string>("input.mechanism");
+  c.co2_content=v.get<float>("input.co2_content");
+  c.h2_content=v.get<float>("input.h2_content");
+  c.burn=v.get<bool>("input.burn");
+  c.chemkin_format=v.get<bool>("input.chemkin_format");
+  c.solver=v.get<std::string>("input.solver");
+  c.pdf=v.get<bool>("input.pdf");
+  c.fields=v.get<int>("input.fields");
+  c.read_pdf=v.get<bool>("input.read_pdf");
+  c.write_pdf=v.get<bool>("input.write_pdf");
+  c.noise_reduction=v.get<bool>("input.noise_reduction");
+  c.species_output=v.get<std::string>("input.species_output");
+  c.read_heat_release_rate=v.get<bool>("input.read_heat_release_rate");
+  c.radiate=v.get<bool>("input.radiate");
+  c.ignite=v.get<bool>("input.ignite");
+  c.phase_averaging=v.get<bool>("input.phase_averaging");
+  c.restart_phase_averaging=v.get<bool>("input.restart_phase_averaging");
+  c.frequency=v.get<float>("input.frequency");
+  c.start_time=v.get<float>("input.start_time");
+  c.compressible=v.get<bool>("input.compressible");
+  c.sigma=v.get<float>("input.sigma");
+  c.length=v.get<float>("input.length");
+  c.mixing=lower(v.get<std::string>("input.mixing"));
+  c.cd_mode=lower(v.get<std::string>("input.cd_mode"));
+  c.cd=v.get<float>("input.cd");
+
+  require(c.read_restart && c.read_pdf && !c.load_bal && !c.restart_regrid_replace_mesh &&
+          c.form,"expected a formatted, aligned flow and PDF restart without remapping");
+  require(c.lstep>0 && c.itnum>0 && c.stepsave>0 && c.stepplot>0 && c.tlast>0,
+          "invalid lstep, itnum, stepsave, stepplot or tlast");
+  require(c.cflmin>=0 && c.cflmin<=c.cfl_ok && c.cfl_ok<=c.cflmax && c.cfl_ok>0,
+          "invalid CFL interval or target");
+  require(c.sgs_viscosity=="vreman" && c.cs0>0 && !c.dyn_restart_stress && c.compressible,
+          "only compressible Vreman flow is supported");
+  require(c.pressure>0 && c.visco>0 && c.rhoair>0 && c.rhojet>0 && c.length>0,
+          "invalid reference state or boundary length");
+  require(c.fuel_name=="methane" && c.mechanism=="jl4" && c.burn && c.chemkin_format &&
+          c.solver=="vode" && c.co2_content==0 && c.h2_content==0,
+          "expected methane JL4, CHEMKIN and VODE without CO2 or H2 blending");
+  require(c.pdf && c.fields==4 && c.noise_reduction && c.mixing=="iem" &&
+          c.cd_mode=="manual" && c.cd>0,"expected four paired PDF fields and manual IEM");
+  require(!c.turbstat && !c.turbread && c.statistics_start_step>=0 && !c.phase_averaging &&
+          !c.restart_phase_averaging,"unsupported statistics or phase averaging");
+  require(!c.read_heat_release_rate && !c.radiate && !c.ignite &&
+          c.species_output=="mass_fraction","unsupported heat, ignition or species output controls");
+  c.fuel=c.root/"Fuels"/c.fuel_name/c.mechanism;
+}
+
+void read_controls(Values& v, CoastCase& c) {
+  c.rank_info=v.get<bool>("output_control.rank_info");
+  c.parallel_info=v.get<bool>("output_control.parallel_info");
+  auto output=[&](const std::string& key, const std::string& fallback) {
+    auto path=v.get<std::string>("output_control."+key);
+    return relative_path(path.empty() ? fallback : path,key);
+  };
+  c.log_dir=output("log_dir","Log");
+  c.info_dir=output("info_dir","Info");
+  c.screen_file=output("screen_file","Log/screen");
+  c.time_step_cap_enabled=v.get<bool>("time_control.time_step_cap_enabled");
+  c.time_step_max=v.get<float>("time_control.time_step_max");
+  c.time_step_growth_limit=std::clamp(v.get<float>("time_control.time_step_growth_limit"),
+                                      1.f,10.f);
+  if (c.time_step_max<=0.f) {
+    c.time_step_cap_enabled=false;
+    c.time_step_max=-1.f;
+  }
+  c.mach_velocity_limit_enabled=v.get<bool>("flow_control.mach_velocity_limit_enabled");
+  c.mach_velocity_limit=v.get<float>("flow_control.mach_velocity_limit");
+  c.high_mach_tvd_threshold=v.get<float>("flow_control.high_mach_tvd_threshold");
+  c.debug_mode=v.get<bool>("debug_control.debug_mode");
+  c.debug_hooks=v.get<bool>("debug_control.debug_hooks");
+  c.debug_io=v.get<bool>("debug_control.debug_io");
+  c.debug_boundary=v.get<bool>("debug_control.debug_boundary");
+  c.debug_ibm=v.get<bool>("debug_control.debug_ibm");
+  c.debug_spray=v.get<bool>("debug_control.debug_spray");
+}
+
+void read_models(Values& v, CoastCase& c) {
+  c.performance_monitor=v.get<bool>("models.performance_monitor");
+  c.acceleration=v.get<std::string>("models.chemistry_acceleration");
+  c.integrator=v.get<std::string>("models.chemistry_integrator");
+  c.rhs_backend=v.get<std::string>("models.chemistry_rhs_backend");
+  c.jacobian_backend=v.get<std::string>("models.chemistry_jacobian_backend");
+  c.dvode_mf=v.get<int>("models.chemistry_dvode_mf");
+  c.dvode_fallback_mf22=v.get<bool>("models.chemistry_dvode_fallback_mf22");
+  c.ode_detail_report_frequency=v.get<int>("models.chemistry_ode_detail_report_frequency");
+  c.vode_initial_step_fraction=v.get<double>("models.chemistry_vode_initial_step_fraction");
+  c.vode_max_internal_steps=v.get<int>("models.chemistry_vode_max_internal_steps");
+  c.pressure_solver_backend=v.get<std::string>("models.pressure_solver_backend");
+  c.pressure_solver_fallback=v.get<std::string>("models.pressure_solver_fallback");
+  c.pressure_solver_report_frequency=v.get<int>("models.pressure_solver_report_frequency");
+  require(c.acceleration=="off" && c.integrator=="dvode" && c.rhs_backend=="coast_legacy" &&
+          c.jacobian_backend=="internal_finite_difference" && c.dvode_mf==22 &&
+          c.vode_initial_step_fraction==0. && c.vode_max_internal_steps==0,
+          "unsupported chemistry backend or DVODE controls");
+  require(c.pressure_solver_backend=="legacy_iccg" && c.pressure_solver_fallback=="none",
+          "unsupported pressure backend or fallback");
+
+  // None of these modes may silently change the active solver.
+  for (const std::string key : {"tcr_chemistry_progress_cap_model","tcr_root_transport",
+       "tcr_root_scientific_gate","tcr_root_source_control","tcr_root_spatial_transport",
+       "tcr_root_restart_readback_check","tcr_root_operator_budget","chemistry_spatial_gate",
+       "chemistry_initial_guess_enabled","chemistry_cache_low_activity_bypass",
+       "pressure_hypre_cache_enabled"}) {
+    require(!v.get<bool>("models."+key),"unsupported enabled control "+key);
+    c.inactive[key]=false;
+  }
+  for (const std::string key : {"tcr_pasr_tau_c_mode","tcr_pasr_tau_m_mode",
+       "chemistry_initial_guess_mode","pressure_multigrid_kind","pressure_hypre_struct_solver"})
+    c.inactive[key]=v.get<std::string>("models."+key);
+  for (const std::string key : {"tcr_chemistry_progress_cap_report_frequency",
+       "chemistry_cache_size","chemistry_cache_report_frequency",
+       "chemistry_initial_guess_report_frequency"})
+    c.inactive[key]=v.get<int>("models."+key);
+  for (const std::string key : {"tcr_chemistry_progress_cap_strength",
+       "tcr_chemistry_progress_cap_lambda_min","tcr_pasr_lambda_min","tcr_pasr_lambda_max",
+       "tcr_root_z_value","chemistry_cache_tolerance","chemistry_cache_species_tolerance",
+       "chemistry_cache_density_tolerance","chemistry_cache_dt_tolerance",
+       "chemistry_cache_min_temperature","chemistry_cache_low_activity_temperature",
+       "chemistry_cache_mass_tolerance","chemistry_cache_negative_tolerance",
+       "chemistry_cache_max_delta","chemistry_initial_guess_vode_step_fraction",
+       "chemistry_initial_guess_temperature_delta_limit",
+       "chemistry_initial_guess_species_delta_limit","chemistry_initial_guess_mass_tolerance",
+       "chemistry_initial_guess_negative_tolerance"})
+    c.inactive[key]=v.get<double>("models."+key);
+  c.inactive["chemistry_initial_guess_fallback_to_detail_on_reject"]=
+      v.get<bool>("models.chemistry_initial_guess_fallback_to_detail_on_reject");
+}
+
+void read_topology(CoastCase& c) {
+  Records identity(c.runtime/"mesh_identity.txt");
+  require(identity.next()==Words{"COAST_RUNTIME_MESH_IDENTITY","1"},
+          "unsupported runtime mesh identity");
+  std::set<std::string> seen;
+  for (;;) {
+    const auto words=identity.next();
+    if (words.empty() || words[0]=="source_identity_begin") break;
+    const auto& key=words[0];
+    if (key!="ranks" && key!="rank_count" && key!="grid" && key!="aligned_factors" &&
+        key!="nonmatching_interfaces") continue;
+    require(seen.insert(key).second,identity.at+" repeated "+key);
+    const bool triple=key=="grid" || key=="aligned_factors";
+    require(words.size()==(triple ? 4U : 2U),identity.at+" invalid "+key);
+    if (key=="nonmatching_interfaces") {
+      require(!Value{identity.at,words[1]}.as<bool>(),identity.at+" nonmatching mesh");
+      continue;
+    }
+    auto number=[&](std::size_t i) {
+      const int n=Value{identity.at,words[i]}.as<int>();
+      require(n>0,identity.at+" invalid "+key);
+      return n;
+    };
+    if (!triple) {
+      const int ranks=number(1);
+      require(!c.ranks || c.ranks==ranks,identity.at+" inconsistent rank counts");
+      c.ranks=ranks;
+    } else if (key=="grid") {
+      c.grid={number(1),number(2),number(3)};
+    } else {
+      c.blocks_x=number(1);
+      require(number(2)==1,identity.at+" unsupported y decomposition");
+      c.blocks_z=number(3);
+    }
+  }
+  require(c.ranks>0 && seen.count("grid") && seen.count("nonmatching_interfaces") &&
+          static_cast<long long>(c.blocks_x)*c.blocks_z==c.ranks,
+          identity.name+" missing or inconsistent aligned decomposition");
+  Records config(c.decomp/"config");
+  const auto words=config.next();
+  require(words.size()>=6 && words[0]=="Globals:" && words[2]==":" &&
+          Value{config.at,words[1]}.as<int>()==c.ranks,config.name+" invalid global rank count");
+  for (std::size_t i=0; i<c.grid.size(); ++i)
+    require(Value{config.at,words[3+i]}.as<int>()==1LL+c.grid[i],
+            config.at+" global vertex counts disagree with cell grid");
+}
+
+void read_mesh_controls(CoastCase& c) {
+  Values v;
+  Records(c.ibm).named(v);
+  require(!v.get<bool>("mesh_control.enabled") && !v.get<bool>("mesh_regrid.enabled") &&
+          !v.get<bool>("mesh5_auto_refine.enabled"),"mesh generation or regridding is enabled");
+  require(v.get<std::string>("mesh_runtime.mesh_source")=="runtime_conformal" &&
+          !v.get<bool>("mesh_runtime.allow_run_from_decomp"),"expected runtime_conformal mesh");
+  require(v.get<bool>("ibm_control.enabled") && !v.get<bool>("ibm_control.solid_model") &&
+          !v.get<bool>("ibm_control.spray_mesh") && v.get<bool>("ibm_control.orthogonality") &&
+          v.get<bool>("ibm_control.read_mesh_cache") && !v.get<bool>("ibm_control.write_mesh_cache") &&
+          !v.get<bool>("ibm_control.fix_holes"),"unsupported IBM mesh options");
+  c.normal_mode=v.get<int>("ibm_control.normal_mode");
+  c.wall_damping=v.get<bool>("ibm_control.wall_damping");
+  c.wall_target_cfl=v.get<float>("ibm_control.wall_target_cfl");
+  c.wall_max_multiplier=v.get<float>("ibm_control.wall_max_multiplier");
+  c.geometry=c.root/relative_path(v.get<std::string>("ibm_control.geometry"),"geometry");
+  require(c.normal_mode==1 && !c.wall_damping,"unsupported IBM normal mode or wall damping");
+  // Generation settings describe the original geometry. The active grid and
+  // rank count come from the runtime identity and are checked against Decomp.
+  for (const auto& [key,value] : v.items) c.mesh_options.emplace(key,value.text);
+}
+
+void read_companions(CoastCase& c) {
+  c.runtime=c.root/"runtime_mesh";
+  c.boundary=c.root/"boundary_conditions.d";
+  c.ibm=c.root/"ibm_mesh.d";
+  c.vtk=c.root/"vtk_output.d";
+  read_topology(c);
+  read_mesh_controls(c);
+  // The corresponding readers own boundary selectors, VTK field names,
+  // CHEMKIN data and rank-local restart records.
+  require(fs::is_directory(c.restart),"missing "+c.restart.string());
+  for (const auto& file : {c.boundary,c.vtk,c.fuel/"chemistry.d",c.fuel/"therm.d",
+                           c.fuel/"linkfile.d"})
+    require(fs::is_regular_file(file),"missing "+file.string());
+
+  Records seeds(c.root/"rng_seed.d");
+  std::size_t count=0;
+  for (;;) {
+    const auto words=seeds.next();
+    if (words.empty()) break;
+    for (const auto& word : words) {
+      require(count<c.seed.size(),seeds.at+" excess seed values");
+      c.seed[count++]=Value{seeds.at,word}.as<int>();
+    }
+  }
+  require(count==c.seed.size(),seeds.name+" incomplete random seed");
+
+  Records probe(c.root/"probe.d");
+  const auto row=probe.next();
+  require(probe.line==4 && row.size()==2,probe.name+" expected probe controls in record 4");
+  c.probe=Value{probe.at,row[0]}.as<bool>();
+  c.probe_step=Value{probe.at,row[1]}.as<int>();
+  require(!c.probe,probe.at+" active probes unsupported");
+  if (fs::exists(c.root/"spark.d")) {
+    Records spark(c.root/"spark.d");
+    const auto enable=spark.next();
+    require(spark.line==4 && enable.size()==1,spark.name+" expected spark switch in record 4");
+    c.spark=Value{spark.at,enable[0]}.as<bool>();
+    require(!c.spark,spark.at+" active sparks unsupported");
+  }
+  if (fs::exists(c.root/"hot_seed.d")) {
+    Records hot(c.root/"hot_seed.d");
+    require(hot.next()==Words{"COAST_HOT_SEED_V1"},hot.name+" unsupported header");
+    const auto enable=hot.next();
+    require(enable.size()==1,hot.name+" missing hot seed switch");
+    c.hot_seed=Value{hot.at,enable[0]}.as<bool>();
+    require(!c.hot_seed,hot.at+" active hot seed unsupported");
+  }
+  if (fs::exists(c.root/"outlet_relaxation.d")) {
+    Values v;
+    Records(c.root/"outlet_relaxation.d").named(v);
+    c.outlet_relaxation=v.get<bool>("outlet_relaxation.enabled");
+    c.y_start=v.get<float>("outlet_relaxation.y_start");
+    c.y_full=v.get<float>("outlet_relaxation.y_full");
+    c.strength=v.get<float>("outlet_relaxation.strength");
+    v.done();
+    require(!c.outlet_relaxation,"active outlet relaxation unsupported");
+  }
+  require(!fs::exists(c.root/"spray.d"),"spray.d is unsupported on the JL4/IEM path");
+}
+
+}  // namespace
+
+int CoastCase::target_step(int initial_step) const {
+  require(initial_step>=0 && lstep>0 && lstep<=std::numeric_limits<int>::max()-initial_step,
+          "invalid restart step or lstep overflow");
+  return initial_step+lstep;
+}
+
+int CoastCase::cycles(int slot) const {
+  require(slot>=0 && slot<46,"invalid transport slot");
+  if (pdf && slot==5) return 0;
+  return icycl[std::size_t(std::min(slot,6))];
+}
+
+float CoastCase::tolerance(int slot) const {
+  require(slot>=0 && slot<46,"invalid transport slot");
+  return tol[std::size_t(std::min(slot,6))];
+}
+
+bool is_coast_json(const Path& file) {
+  const auto doc=read_document(file);
+  auto* root=yyjson_doc_get_root(doc.get());
+  return release_case(root) || yyjson_equals_str(yyjson_obj_get(root,"format"),"coast-jl4-iem");
+}
+
+CoastCase read_coast_input(const Path& input) {
+  CoastCase c;
+  c.input=fs::absolute(input.empty() ? Path(".") : input).lexically_normal();
+  if (fs::is_directory(c.input)) {
+    if (fs::exists(c.input/"input.d")) c.input/="input.d";
+    else {
+      require(fs::exists(c.input/"case.json") && !fs::exists(c.input/"coast.in"),
+              c.input.string()+" specify input.d, case.json or coast.in explicitly");
+      c.input/="case.json";
+    }
+  }
+  c.json=c.input.extension()==".json";
+  c.root=c.input.parent_path();
+  require(c.json || c.input.filename()=="input.d","expected input.d or a COAST JSON file");
+  try {
+    auto values=c.json ? read_json(c.input) : read_deck(c.input);
+    read_primary(values,c);
+    read_controls(values,c);
+    read_models(values,c);
+    values.done();
+    read_companions(c);
+  } catch (const std::runtime_error& error) {
+    throw std::runtime_error(c.input.string()+" "+error.what());
+  }
+  return c;
+}
+
+}  // namespace hundun::detail

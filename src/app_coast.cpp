@@ -5,7 +5,7 @@
 #include <cstdio>
 
 #ifdef HUNDUN_COAST_RUNTIME
-#include "app_step_detail.hpp"
+#include "app_archive_detail.hpp"
 
 namespace hundun::detail {
 Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
@@ -16,7 +16,15 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   bool valid=true;
   report.failure_phase=options.restart_directory.empty() ?
       ApplicationFailurePhase::initialize : ApplicationFailurePhase::restart_load;
-  try { read_coast_case(a,options,c,model); }
+  CoastArchive archive;
+  CoastStepLog log;
+  const auto& input=archive.input;
+  const bool original=!std::filesystem::exists(options.case_root/"coast.in");
+  const double start=MPI_Wtime();
+  try {
+    if (original) open_coast_archive(a,options,c,model,archive);
+    else read_coast_case(a,options,c,model);
+  }
   catch (const std::exception& e) {
     std::fprintf(stderr,"COAST rank=%d input=%s\n",a.rank,e.what());
     valid=false;
@@ -35,6 +43,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   if (!a.rank) {
     std::error_code error;
     valid=std::filesystem::create_directories(options.run_directory,error);
+    if (!error && original && std::filesystem::is_directory(options.run_directory)) valid=true;
     std::printf("SCHEME advection=%s solver=%s pc=%s pressure=cg\n",
                 kTvd.name,kBicgstab.name,kBicgstab.preconditioner);
     std::printf("PDF matrix=per_sweep rhs=8 factor=shared halo=batched moments=%d thermal=%d\n",
@@ -43,19 +52,36 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
                 c.step,c.time,c.sweeps,int(!options.restart_directory.empty()));
   }
   if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10512U};
+  if (original) {
+    if (!archive.screen.open(a,archive.log,c.step)) return {StatusCode::invalid_case,10512U};
+    log.screen=&archive.screen;
+    log.tvd_mach=input.high_mach_tvd_threshold;
+    log.cap=input.time_step_cap_enabled ? input.time_step_max : 0.f;
+    log.growth=input.time_step_growth_limit;
+    archive.start=MPI_Wtime();
+    if (!a.rank) std::printf("ARCHIVE startup_s=%.6f\\n",archive.start-start);
+  }
   report.accepted_steps=c.step;
   report.final_time=c.time;
   for (std::uint64_t k=0;k<options.steps;++k) {
     report.failure_phase=ApplicationFailurePhase::advance;
-    const Status status=advance_step(a,c,model,trace,timer);
+    const Status status=advance_step(a,c,model,trace,timer,log);
     if (!status) return status;
     report.accepted_steps=c.step;
     report.final_time=c.time;
-    if (options.restart_interval && ((k+1)%options.restart_interval==0 || k+1==options.steps)) {
+    bool done=k+1==options.steps;
+    if (original) {
+      done=done || c.time>=input.tlast || a.maximum(float(MPI_Wtime()-archive.start))>=3600.f*input.texec;
+      timer.phase(4U);
+      report.failure_phase=ApplicationFailurePhase::restart;
+      if (!save_coast_archive(a,c,archive,log,done)) return {StatusCode::invalid_case,10517U};
+    }
+    if (options.restart_interval && ((k+1)%options.restart_interval==0 || done)) {
       timer.phase(6U);
       report.failure_phase=ApplicationFailurePhase::restart;
       if (!checkpoint(a,options.run_directory,c)) return {StatusCode::invalid_case,10517U};
     }
+    if (done) break;
   }
   return {};
 }

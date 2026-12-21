@@ -4,6 +4,7 @@
 #pragma once
 
 #include "app_driver_detail.hpp"
+#include "io_coast_screen_detail.hpp"
 #include "io_coast_detail.hpp"
 #include "pdf_reaction_detail.hpp"
 #include "flow_step_detail.hpp"
@@ -15,10 +16,19 @@ struct CaseConfig {
   float time{};
 };
 
+struct CoastStepLog {
+  CoastScreen* screen{};
+  std::vector<FlowSweep> flow;
+  std::vector<PdfResult> rows;
+  float dt_before{}, tvd_mach{.6f}, cap{}, growth{};
+};
+
 int random_seed_length();
+void seed_pdf(CoastBlock&,std::array<int,8>);
+void read_coast_manifest(CoastBlock&,std::filesystem::path,CaseConfig&);
 bool sample_pdf(CoastBlock&);
 void read_coast_case(CoastBlock&,const ApplicationRunOptions&,CaseConfig&,ReactingModel&);
 bool checkpoint(CoastBlock&,const std::filesystem::path&,const CaseConfig&);
-Status advance_step(CoastBlock&,CaseConfig&,ReactingModel&,bool,LocalPhaseTimer<9U>&);
+Status advance_step(CoastBlock&,CaseConfig&,ReactingModel&,bool,LocalPhaseTimer<9U>&,CoastStepLog&);
 
 }  // namespace hundun::detail

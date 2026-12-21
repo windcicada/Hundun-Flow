@@ -56,6 +56,8 @@ set(hundun_coast
   src/thermo_coast.cpp
   src/bc_coast.cpp
   src/io_coast_init.cpp
+  src/io_coast_start.cpp
+  src/io_coast_save.cpp
   src/io_coast_input.cpp
   src/pdf_noise.cpp)
 
@@ -130,6 +132,7 @@ set(hundun_solver_sources
   src/app_case.cpp
   src/app_driver.cpp
   ${hundun_coast}
+  src/io_coast_case.cpp
   src/app_run.cpp
   src/app_import.cpp
   src/app_failure_report.cpp

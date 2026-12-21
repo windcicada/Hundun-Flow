@@ -10,14 +10,22 @@
 namespace hundun::detail {
 
 Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
-                    bool trace,LocalPhaseTimer<9U>& timer) {
+                    bool trace,LocalPhaseTimer<9U>& timer, CoastStepLog& log) {
   const MPI_Comm comm=a.comm;
   ReactingWork work{};
-  std::vector<FlowSweep> flow;
+  auto& flow=log.flow;
+  auto* cpu=log.screen && !a.rank ? &log.screen->cpu : nullptr;
+  log.dt_before=a.dt;
+  log.rows.clear();
+  if (cpu) log.rows.reserve(80);
+  auto tick=cpu ? CoastCpu::now() : 0.;
   timer.phase(2U);
   const double begin=MPI_Wtime();
   std::copy_n(a.f("gj"),a.n,a.f("start_gj"));
   if (!prepare_flow(a,a.d("wm"),model.thermal)) return {StatusCode::invalid_plan,10513U};
+  if (log.cap>0.f) a.dt=std::min({a.dt,log.cap,log.dt_before*log.growth});
+  if (cpu) cpu->boundary.record(tick);
+  if (log.screen) log.screen->capture_inlet(a);
   if (!sample_pdf(a) || !stochastic_source(a)) return {StatusCode::invalid_plan,10514U};
   const double pdf=MPI_Wtime();
   model.reactor.dt=a.dt;
@@ -27,14 +35,20 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
     for (int i=0;i<12;++i) std::printf("%c",a.f("xrand")[i]>0 ? '+' : '-');
     std::puts("");
   }
-  if (!advance_reacting(a,model,work)) {
+  if (cpu) tick=CoastCpu::now();
+  if (!advance_reacting(a,model,work,cpu ? &log.rows : nullptr)) {
     if (!a.rank || work.status)
       std::fprintf(stderr,"COAST rank=%d pdf=%lld/%lld active=%lld vode=%d defect=%.9g\n",
                   a.rank,work.solves,work.iterations,work.active,work.status,work.defect);
     return {StatusCode::invalid_plan,10515U};
   }
   const double motion=MPI_Wtime();
-  if (!advance_flow(a,c.sweeps,flow)) return {StatusCode::invalid_plan,10516U};
+  if (cpu) {
+    cpu->pdf.record(tick);
+    tick=CoastCpu::now();
+  }
+  if (!advance_flow(a,c.sweeps,flow,cpu,log.tvd_mach)) return {StatusCode::invalid_plan,10516U};
+  if (cpu) cpu->flow.record(tick);
   // The legacy screen also checks the primitive solution at step end.
   // Sample the original cell values here, without clipping or rescaling.
   float extrema[]={0,0,0,0,0};

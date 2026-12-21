@@ -66,7 +66,7 @@ struct CoastBlock : BlockExchange {
   }
 
   static bool integer(const std::string& key) {
-    for (auto k : {"l","m","n","nvp","nvt","nvma","nfo","jo","ko","imbflag","imbmark",
+    for (auto k : {"l","m","n","nvp","nvt","nvma","nfo","jo","ko","imbflag","imbmark","imb_geom_source",
                    "ibs","ibn","ibw","ibe","ibl","ibr","tvd","icycl","bilger_format",
                    "istep","niter","random","ibm_wall_function_enabled",
                    "ibm_wall_damping_enabled","ibm_sharp_wall_gc2","ibm_sharp_wall_g1"})
@@ -175,6 +175,10 @@ struct CoastBlock : BlockExchange {
     arrays["fold"].allocate<float>(46*n);
     arrays["fbar"].allocate<float>(46*n);
     arrays["stochastic_source"].allocate<float>(40*n);
+    if (has("inlet")) {
+      arrays.at("inlet").get<int>(n);
+      return;
+    }
     auto* ring=arrays["inlet"].allocate<int>(n);
     std::ifstream in(root/("inlet."+std::to_string(rank)));
     int p;

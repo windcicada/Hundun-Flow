@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#pragma once
+
+#include <array>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <variant>
+
+namespace hundun::detail {
+
+struct CoastCase {
+  // Absolute input paths. Only the restart reader supplies step, time and dt.
+  std::filesystem::path input, root, runtime, decomp, restart, fuel, boundary, ibm, vtk, geometry;
+  bool json{};
+  int ranks{}, blocks_x{}, blocks_z{};
+  std::array<int,3> grid{};
+  std::array<int,8> seed{};
+
+  // Paths relative to the caller's output root. Restart input may be read-only.
+  std::filesystem::path restart_out, stats_out, log_dir, info_dir, screen_file;
+  bool read_restart{}, write_restart{}, read_pdf{}, write_pdf{};
+  bool rank_info{}, parallel_info{}, performance_monitor{}, debug_mode{};
+  bool debug_hooks{}, debug_io{}, debug_boundary{}, debug_ibm{}, debug_spray{};
+  bool turbstat{}, turbread{}, phase_averaging{}, restart_phase_averaging{};
+  int statistics_start_step{}, nskip{}, probe_step{};
+  float frequency{}, start_time{};
+  bool probe{}, spark{}, hot_seed{}, outlet_relaxation{};
+  float y_start{}, y_full{}, strength{};
+
+  // lstep counts additional accepted steps. tlast in seconds, texec in hours.
+  int lstep{}, itnum{}, stepsave{}, stepplot{};
+  float tlast{}, texec{}, cflmin{}, cflmax{}, cfl_ok{};
+  bool time_step_cap_enabled{};
+  float time_step_max{}, time_step_growth_limit{};
+  // Imported for reporting only. No artificial Mach clipping on this path.
+  bool mach_velocity_limit_enabled{};
+  float mach_velocity_limit{}, high_mach_tvd_threshold{};
+
+  // SI units. Retain the original six transport controls and PDF control.
+  float pressure{}, rhoair{}, rhojet{}, visco{}, sigma{}, length{}, cs0{};
+  std::array<int,7> icycl{};
+  std::array<float,7> tol{};
+  std::string sgs_viscosity, pressure_solver_backend, pressure_solver_fallback;
+  int pressure_solver_report_frequency{};
+  bool form{}, load_bal{}, restart_regrid_replace_mesh{}, dyn_restart_stress{};
+  bool compressible{}, burn{}, chemkin_format{}, pdf{}, noise_reduction{};
+  bool read_heat_release_rate{}, radiate{}, ignite{};
+  int fields{}, normal_mode{};
+  bool wall_damping{};
+  float wall_target_cfl{}, wall_max_multiplier{};
+  std::string fuel_name, mechanism, solver, species_output, mixing, cd_mode;
+  float co2_content{}, h2_content{}, cd{};
+  std::string acceleration, integrator, rhs_backend, jacobian_backend;
+  int dvode_mf{}, vode_max_internal_steps{}, ode_detail_report_frequency{};
+  bool dvode_fallback_mf22{};
+  double vode_initial_step_fraction{};
+
+  // Inactive model tuning and mesh-generation records kept for input audits.
+  std::map<std::string,std::variant<bool,int,double,std::string>> inactive;
+  std::map<std::string,std::string> mesh_options;
+
+  int target_step(int initial_step) const;
+  bool save_due(int step, bool stop) const { return stop || step%stepsave==0; }
+  bool plot_due(int step, bool stop) const { return stop || step%stepplot==0; }
+  // Zero-based slots u,v,w,dp,Z,h, then the auxiliary and physical PDF fields.
+  int cycles(int slot) const;
+  float tolerance(int slot) const;
+};
+
+// Both calls are rank local. The caller agrees on success and run controls
+// before any collective mesh operation. Input errors include a field or record.
+bool is_coast_json(const std::filesystem::path& file);
+CoastCase read_coast_input(const std::filesystem::path& input);
+
+}  // namespace hundun::detail

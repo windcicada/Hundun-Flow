@@ -40,7 +40,9 @@ struct PdfPatches {
 struct PdfCounts : PdfRowTrace {
   long long& solves;
   long long& iterations;
+  std::vector<PdfResult>* results{};
   void end(PdfResult r) const {
+    if (results) results->push_back(r);
     ++solves;
     iterations += r.iterations;
   }

@@ -26,6 +26,14 @@ int random_seed_length() {
   return n;
 }
 
+void seed_pdf(CoastBlock& a, std::array<int,8> input) {
+  Seed start{input.data()}, saved{a.i("random")};
+  _gfortran_random_seed_i4(nullptr,&start,nullptr);
+  float sample{};
+  _gfortran_random_r4(&sample);
+  _gfortran_random_seed_i4(nullptr,nullptr,&saved);
+}
+
 bool sample_pdf(CoastBlock& a) {
   auto* x=a.f("xrand");
   if (!a.rank) {

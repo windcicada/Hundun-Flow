@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "app_driver_detail.hpp"
+#include "io_coast_case_detail.hpp"
 #include "app_control_detail.hpp"
 #include "pdf_trace_detail.hpp"
 #include "app_evidence_detail.hpp"
@@ -1523,6 +1524,11 @@ detail::SolverMode detail::case_mode(const std::filesystem::path& root) noexcept
   // selects its reader even if the runtime is unavailable or unreadable.
   try {
     std::error_code ec;
+    if (root.filename()=="input.d" || std::filesystem::exists(root/"input.d",ec))
+      return SolverMode::coast;
+    const auto json=root.extension()==".json" ? root : root/"case.json";
+    if (std::filesystem::is_regular_file(json,ec) && is_coast_json(json))
+      return SolverMode::coast;
     const bool marker=std::filesystem::exists(root/"coast.in",ec);
     return marker || ec ? SolverMode::coast : SolverMode::strict;
   } catch (...) {

@@ -135,7 +135,8 @@ struct ReactingStreams {
 // The caller checks array lengths and agrees on all controls across ranks.
 // Discard the trial on failure. No chemistry is performed on halo copies.
 template<class View>
-bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work) {
+bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
+                      std::vector<PdfResult>* results=nullptr) {
   work = {};
   const PdfLayout box{a.nx,a.ny,a.nz};
   const ReactingStreams streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")};
@@ -175,7 +176,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work) {
   }
   const PdfTime time{a.dt,a.small,model.epsilon,model.mixing};
   if (!advance_pdf(SolverMode::coast,grid,time,4,7,state,patch,a.linear(),
-                   PdfCounts{{},work.solves,work.iterations})) return false;
+                   PdfCounts{{},work.solves,work.iterations,results})) return false;
 
   using Cell = ReactingFields::Cell;
   auto* rates = a.has("rdot") ? a.d("rdot") : nullptr;
