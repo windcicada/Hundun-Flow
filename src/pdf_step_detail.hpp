@@ -2,6 +2,7 @@
 #pragma once
 #include <cstring>
 #include "pdf_mix_registry_detail.hpp"
+#include "pdf_schedule_detail.hpp"
 #include "chem_source_detail.hpp"
 #include "chem_batch_detail.hpp"
 #include "pdf_mix_tcr_detail.hpp"
@@ -1434,13 +1435,12 @@ public:
           if(cached)sample=*cached;else status=query(gas,thermo,row,pressure,revision,sample);
           if(!status){batch_bad=1;return;}
           const bool tcr=dynamic_tcr();
-          const double lower=tcr ? 800. : 600.;
           const double fuel_limit=(tcr || !chemistry_screen_) ? 0. : 1e-16*gas.gas_identity().molecular_weights_kg_per_kmol[chemistry_fuel_];
           // A zero PaSR fraction gives the unreacted state exactly. Its
           // post-transport PH sample is already available for the ledger.
           const bool hot = deterministic_ ? pasr_fraction_[index] > 0.0
-              : !chemistry_screen_ || (sample.temperature_k >= lower &&
-                  sample.temperature_k < 2800. && row[chemistry_fuel_] > fuel_limit);
+              : !chemistry_screen_ || (pdf_reaction_temperature(sample.temperature_k) &&
+                  row[chemistry_fuel_] > fuel_limit);
           batch.add(pressure,row[ns_],row,hot,&sample);
         };
         std::array<double,UINT8_MAX> row{},raw{};

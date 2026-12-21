@@ -68,4 +68,9 @@ float close_pdf(std::array<float,Species+1>& values,
   return std::abs(1.f-float(sum));
 }
 
+// Screen the incoming field temperature in kelvin, without clipping it.
+inline constexpr bool pdf_reaction_temperature(double t) noexcept {
+  return t >= 600. && t < 3200.;
+}
+
 }  // namespace hundun::detail

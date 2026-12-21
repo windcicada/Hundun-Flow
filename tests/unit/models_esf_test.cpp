@@ -238,7 +238,9 @@ bool pdf_state_test() {
   const auto r=input(600.f,eligible);
   if (!r.active || r.moles!=State::Moles{.5,.5} || r.density!=1.5 ||
       r.temperature!=600. || r.pressure!=1024. || wall_eligible ||
-      input(600.f,wall_eligible).active || input(2800.f,true).active) return false;
+      input(600.f,wall_eligible).active || input(std::nextafter(600.f,0.f),true).active ||
+      !input(2800.f,true).active || !input(std::nextafter(3200.f,0.f),true).active ||
+      input(3200.f,true).active) return false;
 
   // Carry the unclosed reaction increment into field zero. Only the
   // physical ensemble receives the second nitrogen balance.
@@ -471,7 +473,7 @@ bool jl_reactor_test() {
   State::Ensemble fields{initial,initial};
   auto aux = initial;
   std::array<double,8> source{};
-  std::array<float,3> heat{9,8,7}, temp{900,600,800}, rho{1,1000,1000};
+  std::array<float,3> heat{9,8,7}, temp{900,600,3000}, rho{1,1000,1000};
   unsigned calls = 0;
   auto integrate = [&](std::size_t slot, const State::Reactor&, const JlRates& rates,
                        State::Moles& y, double dt) {

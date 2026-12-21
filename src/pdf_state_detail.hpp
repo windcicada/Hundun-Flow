@@ -54,7 +54,7 @@ struct PdfState {
     Reactor r{{}, temperature, density, pressure, false};
     for (std::size_t j=0; j<Species; ++j)
       r.moles[j] = std::max(double(field[j]),0.);
-    r.active = eligible && temperature>=600.f && temperature<2800.f &&
+    r.active = eligible && pdf_reaction_temperature(temperature) &&
                fuel<Species && r.moles[fuel]>double(1.e-16f);
     return r;
   }
