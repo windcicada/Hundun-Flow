@@ -28,3 +28,8 @@ CONTRIBUTING.md export-ignore
 /tools/624cf_geometry_audit.cpp -export-ignore
 /tools/check_architecture.py -export-ignore
 /tools/check_model_consistency.py -export-ignore
+/tools/gas_case.py -export-ignore
+/tools/gas_codegen.py -export-ignore
+/tools/gas_cache.py -export-ignore
+/examples/gas -export-ignore
+/docs/gas.md -export-ignore
