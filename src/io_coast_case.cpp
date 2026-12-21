@@ -2,7 +2,9 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
 #include "io_coast_case_detail.hpp"
+#include "chem_coast_detail.hpp"
 #include "yyjson.h"
+#include "io_release_detail.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -256,6 +258,11 @@ Document read_document(const Path& path) {
   return doc;
 }
 
+bool coupled_case(yyjson_val* root) {
+  const auto solver=yyjson_obj_get(root,"solver");
+  return yyjson_equals_str(yyjson_obj_get(solver,"coupling"),"coast");
+}
+
 bool release_case(yyjson_val* root) {
   return yyjson_obj_get(root,"paths") && yyjson_obj_get(root,"combustion") &&
          yyjson_obj_get(root,"resources") && yyjson_obj_get(root,"chemistry");
@@ -289,16 +296,56 @@ void read_feed(yyjson_val* object, CoastFuel& feed) {
   }
 }
 
+// The structured SI schema selects the coupled algorithm explicitly.
+// Only translate ownership of keys here. read_primary, read_controls and
+// read_models remain the sole readers of physical values and defaults.
+bool physical_key(const std::string& section,const std::string& name) {
+  static const std::map<std::string,std::set<std::string>> fields{
+    {"mesh",{"load_bal","geodir"}},
+    {"flow",{"compressible","rhoair","rhojet","visco","pressure","sigma","length"}},
+    {"solver",{"itnum"}},
+    {"time",{"lstep","tlast","texec","cflmin","cflmax","cfl_ok"}},
+    {"turbulence",{"sgs_viscosity","dyn_restart_stress","cs0"}},
+    {"thermophysics",{"fuel","mechanism","co2_content","h2_content","chemkin_format"}},
+    {"reaction",{"burn","solver","pdf","fields","noise_reduction","species_output",
+                 "radiate","ignite","mixing","cd_mode","cd"}},
+    {"restart",{"resdir","statdir","form","read_restart","write_restart","restart_regrid_replace_mesh",
+                "stepsave","stepplot","turbstat","turbread","statistics_start_step","reserved",
+                "nskip","read_pdf","write_pdf","read_heat_release_rate","phase_averaging",
+                "restart_phase_averaging","frequency","start_time"}},
+    {"schemes",{"u_cycles","u_tol","v_cycles","v_tol","w_cycles","w_tol","dp_cycles",
+                "dp_tol","z_cycles","z_tol","h_cycles","h_tol","pdf_cycles","pdf_tol"}}
+  };
+  const auto it=fields.find(section);
+  if (it==fields.end()) return false;
+  require(it->second.count(name)!=0,"unsupported physical setting "+section+"."+name);
+  return true;
+}
+
 Values read_json(const Path& path, CoastCase& c) {
   const auto doc=read_document(path);
   auto* root=yyjson_doc_get_root(doc.get());
   if (release_case(root))
-    throw std::runtime_error("COAST release JSON uses registry and restart controls "
-                             "outside the supported JL4/IEM input schema");
-  require(yyjson_equals_str(yyjson_obj_get(root,"format"),"coast-jl4-iem"),
-          "expected JSON format coast-jl4-iem");
-  std::set<std::string> groups{"format","input","output_control","time_control",
-                               "flow_control","debug_control","models"};
+    throw std::runtime_error(release::diagnostic(release::read(root,path)));
+  require(!case_input::has_duplicate_keys(root,0),"duplicate or deep JSON keys");
+  const bool coupled=coupled_case(root);
+  std::set<std::string> groups{"output_control","time_control","flow_control","debug_control","models"};
+  if (coupled) {
+    groups.insert({"schema_version","units","mesh","flow","solver","time","turbulence",
+                   "thermophysics","reaction","restart","boundaries","schemes"});
+    auto* version=yyjson_obj_get(root,"schema_version");
+    require(yyjson_is_raw(version) && std::string(yyjson_get_raw(version),yyjson_get_len(version))=="1" &&
+            yyjson_equals_str(yyjson_obj_get(root,"units"),"SI"),"expected schema_version 1 and SI");
+    require(yyjson_equals_str(yyjson_obj_get(yyjson_obj_get(root,"mesh"),"kind"),"partitioned"),
+            "coast coupling requires a partitioned structured grid");
+    auto* bc=yyjson_obj_get(root,"boundaries");
+    require(yyjson_obj_size(bc)==1 && yyjson_equals_str(yyjson_obj_get(bc,"data_file"),"boundary_conditions.d"),
+            "expected boundaries.data_file boundary_conditions.d");
+  } else {
+    require(yyjson_equals_str(yyjson_obj_get(root,"format"),"coast-jl4-iem"),
+            "expected an explicit solver.coupling or a known case format");
+    groups.insert({"format","input"});
+  }
   for (const char* optional : {"fuel","chemistry"})
     if (yyjson_obj_get(root,optional)) groups.insert(optional);
   Values values;
@@ -307,14 +354,21 @@ Values read_json(const Path& path, CoastCase& c) {
   yyjson_obj_foreach(root,i,n,section,object) {
     const auto name=json_string(section);
     require(groups.erase(name)==1,"unknown or repeated JSON group "+name);
-    if (name=="format") continue;
+    if (name=="format" || name=="units" || name=="schema_version" || name=="boundaries") continue;
     if (name=="fuel") {
       read_feed(object,c.feed);
       continue;
     }
     if (name=="chemistry") {
-      require(yyjson_is_obj(object) && yyjson_obj_size(object)==1,
-              "JL4 chemistry accepts backend only; input.mechanism selects the linked mechanism");
+      auto* order=yyjson_obj_get(object,"species");
+      require(yyjson_is_obj(object) && yyjson_obj_size(object)==(order ? 2U : 1U),
+              "linked chemistry requires backend and optional species order");
+      if (order) {
+        require(yyjson_is_arr(order) && yyjson_arr_size(order)>0,"expected chemistry.species list");
+        std::size_t k,count;
+        yyjson_val* entry;
+        yyjson_arr_foreach(order,k,count,entry) c.species.push_back(json_string(entry));
+      }
       c.backend=json_string(yyjson_obj_get(object,"backend"));
       require(c.backend!="kinetix",
               "JL4 KinetiX unavailable: specified orders and low-concentration extension unverified");
@@ -325,7 +379,10 @@ Values read_json(const Path& path, CoastCase& c) {
     std::size_t j,m;
     yyjson_val *key,*item;
     yyjson_obj_foreach(object,j,m,key,item) {
-      const auto id=name+"."+json_string(key);
+      const auto label=json_string(key);
+      auto id=name+"."+label;
+      if (coupled && (id=="solver.coupling" || id=="mesh.kind")) continue;
+      if (coupled && physical_key(name,label)) id="input."+label;
       if (yyjson_is_str(item)) values.add(id,{id,json_string(item),Kind::text});
       else if (yyjson_is_bool(item))
         values.add(id,{id,yyjson_get_bool(item) ? "true" : "false",Kind::logical});
@@ -436,7 +493,7 @@ void read_primary(Values& v, CoastCase& c) {
           c.solver=="vode" && c.co2_content==0 && c.h2_content==0,
           "expected methane/jl4 linked VODE files with legacy co2_content and h2_content zero; "
           "specify CH4/H2 in fuel.composition or the immersed boundary");
-  require(c.pdf && c.fields==4 && c.noise_reduction && c.mixing=="iem" &&
+  require(c.pdf && c.fields==JlSpecies::fields && c.noise_reduction && c.mixing=="iem" &&
           c.cd_mode=="manual" && c.cd>0,"expected four paired PDF fields and manual IEM");
   require(!c.turbstat && !c.turbread && c.statistics_start_step>=0 && !c.phase_averaging &&
           !c.restart_phase_averaging,"unsupported statistics or phase averaging");
@@ -667,20 +724,20 @@ int CoastCase::target_step(int initial_step) const {
 }
 
 int CoastCase::cycles(int slot) const {
-  require(slot>=0 && slot<46,"invalid transport slot");
+  require(slot>=0 && slot<PdfPlan::flow+(fields+1)*JlSpecies::components,"invalid transport slot");
   if (pdf && slot==5) return 0;
   return icycl[std::size_t(std::min(slot,6))];
 }
 
 float CoastCase::tolerance(int slot) const {
-  require(slot>=0 && slot<46,"invalid transport slot");
+  require(slot>=0 && slot<PdfPlan::flow+(fields+1)*JlSpecies::components,"invalid transport slot");
   return tol[std::size_t(std::min(slot,6))];
 }
 
 bool is_coast_json(const Path& file) {
   const auto doc=read_document(file);
   auto* root=yyjson_doc_get_root(doc.get());
-  return release_case(root) || yyjson_equals_str(yyjson_obj_get(root,"format"),"coast-jl4-iem");
+  return coupled_case(root) || release_case(root) || yyjson_equals_str(yyjson_obj_get(root,"format"),"coast-jl4-iem");
 }
 
 CoastCase read_coast_input(const Path& input) {
