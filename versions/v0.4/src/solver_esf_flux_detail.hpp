@@ -52,8 +52,17 @@ struct FluxDonors {
     }
   }
   long double apply(long double rhs, std::size_t offset) const noexcept {
-    for (unsigned j=0;j<count;++j)
-      rhs-=static_cast<long double>(entries[j].dm)*entries[j].value[offset];
+    // Interior 3D rows commonly have three or four inflow faces. Keep
+    // their subtraction order and the same extended intermediates.
+    if (count==3 || count==4) {
+      for (unsigned j=0;j<3;++j)
+        rhs-=static_cast<long double>(entries[j].dm)*entries[j].value[offset];
+      if (count==4)
+        rhs-=static_cast<long double>(entries[3].dm)*entries[3].value[offset];
+    } else {
+      for (unsigned j=0;j<count;++j)
+        rhs-=static_cast<long double>(entries[j].dm)*entries[j].value[offset];
+    }
     return rhs;
   }
 };
@@ -75,6 +84,9 @@ struct LocalFluxSweep {
   Bits *dirty, *queue;
   bool signed_auxiliary;
   unsigned wait=63U;
+  // Optional, padded like flags. Valid only while seed, rows and all
+  // received ghosts stay fixed during this invocation of run().
+  unsigned char* fixed{};
 
   static unsigned wait_mask(const BoundaryPlan& boundary) noexcept {
     if (!held_mpi) return 63U;
@@ -111,6 +123,13 @@ struct LocalFluxSweep {
     if (activity.size && !activity.data[i]) return true;
     const auto& a = rows[i];
     if (!(a.incoming & inflow) || (a.incoming & external(c,n) & wait)) return true;
+    const auto pitch=std::size_t(n.x)+2, slab=pitch*(n.y+2);
+    const auto j=(c.z+1)*slab+(c.y+1)*pitch+c.x+1;
+    if (fixed) {
+      mask &= ~fixed[j];
+      if (!mask) return true;
+    }
+    unsigned reusable=mask;
     FluxDonors donors;
     donors.prepare(a,&state.unchecked(c,0),state.stride_y,state.stride_z);
     unsigned changed{};
@@ -124,13 +143,29 @@ struct LocalFluxSweep {
           (!signed_auxiliary && s+1<seed.components && (q<0. || q>1.))) return false;
       if (std::memcmp(&q,&state.unchecked(c,s),sizeof q)) {
         changed |= 1U<<s;
+        // On a repeat the old value in the scale check would be q.
+        // If it would overflow, leave that later check to the caller.
+        if (fixed && !std::isfinite(double(std::abs(a.diagonal*q)+std::abs(rhs))))
+          reusable &= ~(1U<<s);
         state.unchecked(c,s)=scratch.unchecked(c,s)=q;
       }
     }
+    // The same input bits now reproduce the stored q and pass all checks.
+    if (fixed) fixed[j] |= static_cast<unsigned char>(reusable);
     if (changed) {
+      if (fixed) {
+        // Invalidate at the write, before any other donor can trigger
+        // that row. The padding absorbs stores across partition faces.
+        const auto keep=static_cast<unsigned char>(~changed);
+        if (a.dm[0]>0.) fixed[j-1] &= keep;
+        if (a.dm[1]>0.) fixed[j+1] &= keep;
+        if (a.dm[2]>0.) fixed[j-pitch] &= keep;
+        if (a.dm[3]>0.) fixed[j+pitch] &= keep;
+        if (a.dm[4]>0.) fixed[j-slab] &= keep;
+        if (a.dm[5]>0.) fixed[j+slab] &= keep;
+      }
       // queue/changes are consumed locally. dirty/flags keep the union for
       // the next Jacobi sweep, even if a later update cancels this change.
-      const auto j = (std::size_t(c.z+1)*(n.y+2)+c.y+1)*(n.x+2)+c.x+1;
       flags[j] |= static_cast<unsigned char>(changed);
       changes[i] |= static_cast<unsigned char>(changed);
       dirty[line] |= Bits{1}<<c.x;
@@ -142,6 +177,7 @@ struct LocalFluxSweep {
   bool run(unsigned count) const noexcept {
     const auto n = seed.interior;
     const std::size_t lines = std::size_t(n.y)*n.z;
+    if (fixed) std::memset(fixed,0,(std::size_t(n.x)+2)*(n.y+2)*(n.z+2));
     std::copy_n(dirty,lines,queue);
     // Visit each cell at most once per pass. Reversed dependencies and
     // cycles may leave pending bits; the regular sweep owns those too.
@@ -718,8 +754,13 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
         previous[row]=dirty_line;
       }
       if(local_sweeps && iteration>=LocalFluxSweep::start && iteration+1<128) {
+        // Only the first, heavily populated batch justifies clearing a
+        // full mask. Allocation failure simply evaluates every request.
+        std::unique_ptr<unsigned char[]> fixed;
+        if (iteration==LocalFluxSweep::start)
+          fixed.reset(new(std::nothrow) unsigned char[slab*(cells.z+2)]);
         const LocalFluxSweep sweep{frozen,seed,iterate,next,activity,changed.get(),flags.get(),
-                                   previous,pending_lines,signed_auxiliary,wait};
+                                   previous,pending_lines,signed_auxiliary,wait,fixed.get()};
         if(!sweep.run(LocalFluxSweep::passes))
           local={StatusCode::rejected_step,invalid};
       }

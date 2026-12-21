@@ -71,6 +71,32 @@ bool check_local_chains() {
   return true;
 }
 
+// 0 -> 1 <- 2 <- 3. Two donors first produce the same value at 1.
+// Updating 2 from 3 must revoke that result before the reverse pass.
+bool check_repeated_donors() {
+  const Int3 n{4,1,1};
+  auto seed=make_field(200,n,3,0,1,2000);
+  auto state=make_field(201,n,3,1,1,2001);
+  auto scratch=make_field(202,n,3,1,1,2002);
+  std::array<detail::FluxStencilRow,4> rows{};
+  for (int x=0;x<4;++x) {
+    rows[x].mass=1.; rows[x].diagonal=2.;
+    seed.view.unchecked({x,0,0},0)=0.;
+    state.view.unchecked({x,0,0},0)=x==0 ? .5 : x==3 ? 1. : 0.;
+  }
+  rows[0].dm[1]=1.;
+  rows[1].dm[0]=rows[1].dm[1]=-1.; rows[1].incoming=3;
+  rows[2].dm[0]=1.; rows[2].dm[1]=-1.; rows[2].incoming=2;
+  rows[3].dm[0]=1.;
+  unsigned char changes[]{1,0,1,1}, flags[54]{}, fixed[54];
+  std::fill_n(fixed,54,0xff);
+  std::uint64_t dirty=13,queue{};
+  const detail::LocalFluxSweep sweep{rows.data(),as_const(seed.view),state.view,
+      scratch.view,{},changes,flags,&dirty,&queue,false,63U,fixed};
+  return sweep.run(2) && state.view.unchecked({1,0,0},0)==.5 &&
+      scratch.view.unchecked({1,0,0},0)==.5 && flags[26]==1 && dirty==15;
+}
+
 bool run(int mode, bool immersed=false) {
   const bool periodic=std::abs(mode)==2;
   const int direction=mode==0 ? 0 : mode>0 ? 1 : -1;
@@ -387,7 +413,7 @@ bool native_storage() {
 }
 int main(int argc,char**argv) {
   MPI_Init(&argc,&argv);
-  bool passed=check_local_chains();
+  bool passed=check_local_chains() && check_repeated_donors();
   for(int direction:{0,1,-1,2,-2})passed=run(direction) && passed;
   passed=run(0,true) && passed;passed=run(2,true) && passed;
   passed=native_storage() && passed;
