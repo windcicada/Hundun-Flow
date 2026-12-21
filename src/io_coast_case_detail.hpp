@@ -49,7 +49,7 @@ struct CoastCase {
   bool compressible{}, burn{}, chemkin_format{}, pdf{}, noise_reduction{};
   bool read_heat_release_rate{}, radiate{}, ignite{};
   int fields{}, normal_mode{};
-  bool wall_damping{};
+  bool wall_damping{}, export_decomp{}, validate_decomp_export{}, require_mesh_manifest_match{};
   float wall_target_cfl{}, wall_max_multiplier{};
   std::string fuel_name, mechanism, solver, species_output, mixing, cd_mode;
   float co2_content{}, h2_content{}, cd{};
@@ -63,8 +63,8 @@ struct CoastCase {
   std::map<std::string,std::string> mesh_options;
 
   int target_step(int initial_step) const;
-  bool save_due(int step, bool stop) const { return stop || step%stepsave==0; }
-  bool plot_due(int step, bool stop) const { return stop || step%stepplot==0; }
+  bool save_due(int step, bool stop) const { return stop || (stepsave>0 && step%stepsave==0); }
+  bool plot_due(int step, bool stop) const { return stop || (stepplot>0 && step%stepplot==0); }
   // Zero-based slots u,v,w,dp,Z,h, then the auxiliary and physical PDF fields.
   int cycles(int slot) const;
   float tolerance(int slot) const;

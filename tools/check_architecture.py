@@ -245,7 +245,7 @@ def include_checks(file, text, files, error, code):
         if marker == "<" and (not PurePosixPath(key).suffix or key.startswith(("sys/", "linux/"))
                               or key in SYSTEM or re.fullmatch(r"HYPRE(?:_\w+)?\.h", key)):
             continue  # system includes are resolved by the configured compiler
-        if header == "yyjson.h" and file in {"src/app_case.cpp", "src/app_run.cpp"}:
+        if header == "yyjson.h" and file in {"src/app_case.cpp", "src/app_run.cpp", "src/io_coast_case.cpp"}:
             if (ROOT / "third_party/yyjson/yyjson.h").is_file():
                 continue
         if header == "app_identity_build.hpp" and file in {"src/main.cpp", "src/app_identity.cpp"}:

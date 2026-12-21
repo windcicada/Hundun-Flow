@@ -47,8 +47,8 @@ struct Value {
     } else if constexpr (std::is_same_v<T,bool>) {
       const auto word = lower(text);
       if (kind==Kind::record || kind==Kind::logical) {
-        if (word=="true" || word==".true." || word=="t" || word=="on") return true;
-        if (word=="false" || word==".false." || word=="f" || word=="off") return false;
+        if (word=="true" || word==".true." || word=="t" || word==".t." || word=="on") return true;
+        if (word=="false" || word==".false." || word=="f" || word==".f." || word=="off") return false;
       }
       throw std::runtime_error(at+" needs a logical value");
     } else {
@@ -100,8 +100,9 @@ Words split(const std::string& line, const std::string& at, bool directory=false
     const char ch = line[i];
     if (ch=='!' || ch=='#') break;
     if (ch=='/' && !directory) {
-      if (line.find_first_not_of(" \t\r",i+1)==std::string::npos ||
-          (i==0 && line.size()==1)) words.emplace_back("/");
+      const auto tail=line.find_first_not_of(" \t\r",i+1);
+      if (tail==std::string::npos || line[tail]=='!' || line[tail]=='#')
+        words.emplace_back("/");
       break;
     }
     if (ch==',' || std::isspace(static_cast<unsigned char>(ch))) { ++i; continue; }
@@ -139,6 +140,16 @@ struct Records {
     return {};
   }
 
+  Words fourth() {
+    std::string raw;
+    while (line<4) {
+      require(bool(std::getline(file,raw)),name+" missing record 4");
+      ++line;
+    }
+    at=name+":4";
+    return split(raw,at);
+  }
+
   // Parse the named suffix of input.d or a companion namelist.
   void named(Values& values, bool models=false) {
     std::string group;
@@ -146,7 +157,7 @@ struct Records {
       const auto words=next();
       if (words.empty()) break;
       std::size_t i=0;
-      if (words[0].front()=='&') {
+      if (!words[0].empty() && words[0].front()=='&') {
         require(group.empty() && words[0].size()>1,at+" bad namelist");
         group=lower(words[0].substr(1));
         ++i;
@@ -173,7 +184,8 @@ Values read_deck(const Path& path) {
   Records rows(path);
   Values values;
   auto row=[&](const std::string& names, bool directory=false) {
-    const auto words=rows.next(directory);
+    auto words=rows.next(directory);
+    if (!directory && !words.empty() && words.back()=="/") words.pop_back();
     std::istringstream keys(names);
     std::size_t i=0;
     for (std::string key; keys>>key; ++i) {
@@ -530,6 +542,9 @@ void read_mesh_controls(CoastCase& c) {
           !v.get<bool>("ibm_control.spray_mesh") && v.get<bool>("ibm_control.orthogonality") &&
           v.get<bool>("ibm_control.read_mesh_cache") && !v.get<bool>("ibm_control.write_mesh_cache") &&
           !v.get<bool>("ibm_control.fix_holes"),"unsupported IBM mesh options");
+  c.export_decomp=v.get<bool>("mesh_runtime.export_decomp");
+  c.validate_decomp_export=v.get<bool>("mesh_runtime.validate_decomp_export");
+  c.require_mesh_manifest_match=v.get<bool>("mesh_runtime.require_mesh_manifest_match");
   c.normal_mode=v.get<int>("ibm_control.normal_mode");
   c.wall_damping=v.get<bool>("ibm_control.wall_damping");
   c.wall_target_cfl=v.get<float>("ibm_control.wall_target_cfl");
@@ -568,15 +583,15 @@ void read_companions(CoastCase& c) {
   require(count==c.seed.size(),seeds.name+" incomplete random seed");
 
   Records probe(c.root/"probe.d");
-  const auto row=probe.next();
-  require(probe.line==4 && row.size()==2,probe.name+" expected probe controls in record 4");
+  const auto row=probe.fourth();
+  require(row.size()==2,probe.name+" expected probe controls in record 4");
   c.probe=Value{probe.at,row[0]}.as<bool>();
   c.probe_step=Value{probe.at,row[1]}.as<int>();
   require(!c.probe,probe.at+" active probes unsupported");
   if (fs::exists(c.root/"spark.d")) {
     Records spark(c.root/"spark.d");
-    const auto enable=spark.next();
-    require(spark.line==4 && enable.size()==1,spark.name+" expected spark switch in record 4");
+    const auto enable=spark.fourth();
+    require(enable.size()==1,spark.name+" expected spark switch in record 4");
     c.spark=Value{spark.at,enable[0]}.as<bool>();
     require(!c.spark,spark.at+" active sparks unsupported");
   }

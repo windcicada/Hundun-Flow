@@ -26,7 +26,7 @@ void local(CoastBlock& a, Fn fn) {
 void controls(CoastBlock& a,const CoastCase& input) {
   a.blocks_x=input.blocks_x;
   a.blocks_z=input.blocks_z;
-  auto scalar=[&](auto name,auto value) {
+  auto scalar=[&](const char* name,auto value) {
     *a.arrays[name].allocate<decltype(value)>(1)=value;
   };
   scalar("small",1.e-30f);
