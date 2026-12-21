@@ -2,10 +2,10 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat:
 // windcicada | Year.M: 2026.09
 
-#include "../../src/core_spray_gas_detail.hpp"
+#include "../../src/spray_gas_detail.hpp"
 #include "../../src/mesh_focus_detail.hpp"
-#include "../../src/models_exchange_owner_detail.hpp"
-#include "../../src/models_spray_migration_detail.hpp"
+#include "../../src/spray_exchange_owner_detail.hpp"
+#include "../../src/spray_migration_detail.hpp"
 
 #include <cmath>
 #include <cstdlib>

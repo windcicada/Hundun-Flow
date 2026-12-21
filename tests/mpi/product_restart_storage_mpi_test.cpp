@@ -12,7 +12,7 @@
 #include <iostream>
 #include <string>
 
-#include "../../src/models_chemistry_adapter_detail.hpp"
+#include "../../src/chem_adapter_detail.hpp"
 #include "../support/product_fixture.hpp"
 #include "app.hpp"
 

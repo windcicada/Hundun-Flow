@@ -23,9 +23,9 @@
 
 #include "flow.hpp"
 #include "../support/ibm_force_fixture.hpp"
-#include "../../src/solver_schur_pc_detail.hpp"
-#include "../../src/solver_schur_rho_detail.hpp"
-#include "../../src/solver_schur_seed_detail.hpp"
+#include "../../src/linsys_schur_pc_detail.hpp"
+#include "../../src/linsys_schur_rho_detail.hpp"
+#include "../../src/linsys_schur_seed_detail.hpp"
 
 namespace allocation_observer {
 

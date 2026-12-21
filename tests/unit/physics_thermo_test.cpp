@@ -3,8 +3,8 @@
 
 #include "physics.hpp"
 
-#include "../../src/physics_input_detail.hpp"
-#include "../../src/core_gas_thermo_detail.hpp"
+#include "../../src/thermo_input_detail.hpp"
+#include "../../src/thermo_gas_detail.hpp"
 
 #include <array>
 #include <atomic>

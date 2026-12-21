@@ -2,9 +2,9 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Year.M: 2026.09
 #include "../support/candidate_boundary_fixture.hpp"
 #include "../support/product_fixture.hpp"
-#include "../../src/solver_equation_detail.hpp"
-#include "../../src/core_esf_detail.hpp"
-#include "../../src/solver_esf_flux_detail.hpp"
+#include "../../src/linsys_equation_detail.hpp"
+#include "../../src/pdf_step_detail.hpp"
+#include "../../src/pdf_flux_detail.hpp"
 #include <iomanip>
 #include <iostream>
 

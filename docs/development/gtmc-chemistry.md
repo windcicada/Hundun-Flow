@@ -22,7 +22,7 @@ No case data, reaction tables or external integrator binaries are included.
    interval. The reference evaluates them on each call. The paired build
    uses the glibc two-lane exponential on x86-64. Other math libraries have
    no bitwise guarantee from this check.
-4. The [DVODE adapter](../../src/chem_vode_detail.hpp)
+4. The [DVODE adapter](../../src/chem_dvode_detail.hpp)
    uses an externally supplied double precision backend, a fresh initial
    state, MF 22, ITOL 2, relative tolerance 1e-8, seven absolute tolerances
    of 1e-14 and a 5000-step limit. Serialize sessions within each process.
@@ -34,7 +34,7 @@ No case data, reaction tables or external integrator binaries are included.
    step for the source, then close nitrogen in the four physical fields.
    Heat release is a diagnostic. Signed enthalpy has no additional chemical
    source.
-6. The [thermal update](../../src/physics_pdf_state_detail.hpp)
+6. The [thermal update](../../src/pdf_state_detail.hpp)
    saves the moments before inversion, recovers the five field states,
    and forms the harmonic density from the four physical fields. Use this
    density for the pressure derivative and the centered density. With noise

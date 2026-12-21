@@ -156,12 +156,12 @@ def compare_equations(probe, output, data, rows, reference):
 
 def compare_native(args, output, data, rows, reference):
     repo = Path(__file__).resolve().parents[1]
-    source = repo / "src/models_esf.cpp"
+    source = repo / "src/pdf_ensemble.cpp"
     driver = repo / "tools/iem.cpp"
     executable = output / "native"
     command = [args.native_compiler, "-std=c++20", "-O2", "-ffunction-sections",
                "-fdata-sections", "-I" + str(repo / "include"),
-               "-I" + str(source.parent), str(driver), str(source),
+               "-I" + str(source.parent), str(driver), str(source), str(source.parent / "pdf_mix_iem.cpp"),
                "-Wl,--gc-sections", "-o", str(executable)]
     subprocess.check_call(command)
     run = [str(executable), str(args.c_z), str(args.schmidt)]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Year.M: 2026.09
-#include "core_esf_energy_detail.hpp"
+#include "pdf_energy_detail.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <limits>

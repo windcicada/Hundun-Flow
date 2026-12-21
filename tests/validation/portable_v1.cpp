@@ -4,12 +4,12 @@
 
 // Small, prescribed-state model cases. No product driver or coupled flow.
 // One invocation selects exactly one manifest configuration; no --all mode.
-#include "models_chemistry_adapter_detail.hpp"
-#include "models_esf_detail.hpp"
-#include "models_spray_breakup_detail.hpp"
-#include "models_spray_mechanics_detail.hpp"
-#include "models_spray_transfer_detail.hpp"
-#include "models_tcr_detail.hpp"
+#include "chem_adapter_detail.hpp"
+#include "pdf_ensemble_detail.hpp"
+#include "breakup_parcel_detail.hpp"
+#include "spray_mechanics_detail.hpp"
+#include "evap_transfer_detail.hpp"
+#include "pdf_mix_tcr_detail.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>

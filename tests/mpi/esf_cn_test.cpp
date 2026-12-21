@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "app.hpp"
-#include "../../src/core_product_freeze_detail.hpp"
+#include "../../src/data_product_detail.hpp"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>

@@ -3,7 +3,7 @@
 
 #include "linear.hpp"
 
-#include "solver_krylov_test_detail.hpp"
+#include "linsys_krylov_test_detail.hpp"
 
 #include <algorithm>
 #include <array>

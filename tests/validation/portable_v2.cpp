@@ -6,10 +6,10 @@
 // One MPI invocation selects one manifest configuration. Do not run before
 // P1--P8 are frozen and the coordinator opens the V2 execution gate.
 #include "mesh_focus_detail.hpp"
-#include "models_chemistry_adapter_detail.hpp"
-#include "models_portable_composition_detail.hpp"
-#include "models_spray_film_bridge_detail.hpp"
-#include "models_spray_parcel_detail.hpp"
+#include "chem_adapter_detail.hpp"
+#include "chem_portable_composition_detail.hpp"
+#include "spray_film_bridge_detail.hpp"
+#include "spray_parcel_detail.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>

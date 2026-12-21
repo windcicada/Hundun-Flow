@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "solver_block_detail.hpp"
+#include "mpi_block_detail.hpp"
 #include <cstdint>
 #include <cstring>
 #include <filesystem>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "status.hpp"
-#include "core_chem_batch_detail.hpp"
+#include "chem_batch_detail.hpp"
 #undef NDEBUG
 #include <cassert>
 #include <cmath>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Year.M: 2026.09
 #include "cantera.hpp"
-#include "models_spray_properties_detail.hpp"
+#include "spray_properties_detail.hpp"
 #include "../support/chemistry_test_support.hpp"
 #include <array>
 #include <iomanip>

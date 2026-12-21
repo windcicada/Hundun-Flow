@@ -4,8 +4,8 @@
 #include "io.hpp"
 
 #include "../support/piso_fixture.hpp"
-#include "core_spray_history_detail.hpp"
-#include "core_tcr_history_detail.hpp"
+#include "spray_history_detail.hpp"
+#include "pdf_mix_tcr_detail.hpp"
 #include "io_restart_detail.hpp"
 
 #include <mpi.h>

@@ -4,8 +4,8 @@
 #include "linear.hpp"
 #include "mesh.hpp"
 #include "parallel.hpp"
-#include "parallel_halo_detail.hpp"
-#include "solver_mg_detail.hpp"
+#include "mpi_halo_detail.hpp"
+#include "linsys_mg_detail.hpp"
 
 #include <mpi.h>
 

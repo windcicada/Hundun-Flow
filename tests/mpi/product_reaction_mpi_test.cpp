@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "../../src/models_chemistry_adapter_detail.hpp"
-#include "../../src/models_esf_detail.hpp"
-#include "../../src/core_product_freeze_detail.hpp"
+#include "../../src/chem_adapter_detail.hpp"
+#include "../../src/pdf_ensemble_detail.hpp"
+#include "../../src/data_product_detail.hpp"
 #include "../support/product_fixture.hpp"
 #include "../support/dense_solve.hpp"
 #include "app.hpp"

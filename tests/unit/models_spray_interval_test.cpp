@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // THICK_EX interval, actual inventory exchange and adaptive event checks.
-#include "models_spray_events_detail.hpp"
+#include "spray_events_detail.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iomanip>

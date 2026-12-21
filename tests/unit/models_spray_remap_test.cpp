@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "models_spray_remap_detail.hpp"
+#include "spray_remap_detail.hpp"
 #include <cmath>
 #include <cstdlib>
 #include <iostream>

@@ -3,8 +3,8 @@
 
 #include "boundary.hpp"
 #include "execution.hpp"
-#include "../../src/solver_species_guess_detail.hpp"
-#include "../../src/solver_cartesian_detail.hpp"
+#include "../../src/flow_species_guess_detail.hpp"
+#include "../../src/discrete_cartesian_detail.hpp"
 
 #include <mpi.h>
 

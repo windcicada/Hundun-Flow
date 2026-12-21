@@ -4,8 +4,8 @@
 #pragma once
 
 #include "chem_rates_detail.hpp"
-#include "physics_pdf_state_detail.hpp"
-#include "solver_mode_detail.hpp"
+#include "pdf_state_detail.hpp"
+#include "app_mode_detail.hpp"
 
 namespace hundun::detail {
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_focus_detail.hpp"
-#include "models_chemistry_adapter_detail.hpp"
-#include "models_portable_composition_detail.hpp"
+#include "chem_adapter_detail.hpp"
+#include "chem_portable_composition_detail.hpp"
 #include <cmath>
 #include <iostream>
 #include <mpi.h>

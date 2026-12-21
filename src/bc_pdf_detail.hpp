@@ -2,7 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 #pragma once
 
-#include "solver_pdf_linear_detail.hpp"
+#include "linsys_bicgstab_detail.hpp"
 
 #include <array>
 #include <cmath>

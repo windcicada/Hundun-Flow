@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "core_spray_advance_detail.hpp"
-#include "models_chemistry_adapter_detail.hpp"
+#include "spray_advance_detail.hpp"
+#include "chem_adapter_detail.hpp"
 #include <climits>
 #include <cstdlib>
 #include <iostream>

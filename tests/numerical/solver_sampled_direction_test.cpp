@@ -2,7 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat:
 // windcicada | Year.M: 2026.09
 
-#include "../../src/solver_conservative_energy_detail.hpp"
+#include "../../src/flow_conservative_energy_detail.hpp"
 #include "boundary.hpp"
 #include "execution.hpp"
 #include <array>

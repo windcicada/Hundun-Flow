@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "models_spray_events_detail.hpp"
+#include "spray_events_detail.hpp"
 #include <cmath>
 #include <iostream>
 using namespace hundun::spray;

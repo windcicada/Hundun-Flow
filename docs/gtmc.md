@@ -1857,7 +1857,7 @@ COAST精度口径也继续核查：d5/input.d中动量、压力和PDF标量线�
 
 正式接线的下一步入口已定位：TimeScheme在case.hpp，JSON解析/
 验证和MPI序列化在app_case.cpp，系数控制器在bc_time.cpp；方法签名、
-已知历史迁移和执行路线在core_product_freeze.cpp。时间方法必须
+已知历史迁移和执行路线在app_product.cpp。时间方法必须
 明确表示CN动量/BE质量焓组分，并处理原检查点的已知方法迁移。
 本次仅完成正式组分缓存接入，未将TimeScheme新增值或候选外循环
 提前暴露为默认运行方式。当前main生产库与相关9项测试通过，原始
@@ -1879,7 +1879,7 @@ CN/BE正式入口与历史身份准备（hm / hn）：
 - 完整GTMC输入由MPI 4核验（hm-case.log）：旧BDF2模型指纹
   4347713954497669876，新CN/BE模型17922884020484000797，其迁移
   指纹精确等于旧值。原case保持原样，方法变更副本位于check/hm。
-- 方法历史签名移至已有core_product_freeze_detail.hpp，由三个正式
+- 方法历史签名移至已有data_product_detail.hpp，由三个正式
   重启/快照调用点传入TimeScheme。新方法签名98744320109196643
   与已验证hf/hj检查点一致，旧方法签名字节保持原值。
   专项测试先失败（hn-red.log）再通过，产品冻结与MPI 1/2/4共4项
@@ -1985,7 +1985,7 @@ ThermophysicalRateInput 新增 IbmThermalRateClosure。历史重建和末态
 先复现存储值/证书错误（hy-red.log），修复后相关两项通过。随后
 产品冻结、MPI 1/2/4、IBM 方程接口、热物性耦合共 6 项通过，12.23 s
 （hy-suite.log）。矩阵/输运公式继续使用上阶段 hv 已按 COAST
-Fortran 独立对照的原生 solver_cold.hpp，当前阶段改变执行接线。
+Fortran 独立对照的原生 flow_cold.hpp，当前阶段改变执行接线。
 
 hy 可执行文件仅链接 libhundun_solver.a，去掉 hw-core.o 和 fy-rates.o
 两个替代对象。128 ranks、core 绑定、原 dt=9.7088612375381536e-8：
@@ -2050,7 +2050,7 @@ rtime/residual 的量纲和精度影响，再决定优化；末态门槛保持�
 每个动量分量在 FGMRES 前后各额外执行一次 A*x；7 轮共42次。这些
 结果只写初始/最终诊断，FGMRES 自身已有真实残差检查，独立耦合末态
 审核继续保留。另删除每轮6量整场快照及变化量扫描。源码的数据流
-检查、solver_krylov.cpp 的真实残差入口与 COAST cgstab 的残差初始化
+检查、linsys_krylov.cpp 的真实残差入口与 COAST cgstab 的残差初始化
 顺序构成判断依据；并非移除求解器收敛或末态物理审核。
 
 ia 用 main 核心库从 hs20007 原 dt 续算两步，8.88188/8.84044 s；

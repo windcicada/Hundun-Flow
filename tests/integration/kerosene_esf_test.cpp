@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Small native 624CF gas fixture: full histories and absolute face-flux audit.
 #include "app.hpp"
-#include "../../src/models_tcr_dynamic_detail.hpp"
-#include "../../src/core_tcr_dyn711_history_detail.hpp"
+#include "../../src/pdf_mix_tcr_detail.hpp"
 #include <mpi.h>
 #include <algorithm>
 #include <cmath>

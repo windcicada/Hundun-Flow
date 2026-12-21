@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "../../src/solver_iccg.hpp"
+#include "../../src/linsys_iccg.hpp"
 #include <iostream>
 using namespace hundun;
 namespace {

@@ -38,11 +38,12 @@ if(HUNDUN_ENABLE_HYPRE)
 endif()
 
 # The standalone chemistry backend uses the same model files as the solver.
-set(hundun_combustion src/models_combustion.cpp)
-set(hundun_fields src/models_esf.cpp)
-set(hundun_adapter src/models_chemistry_adapter.cpp)
-set(hundun_liquid src/models_spray_properties.cpp)
-set(hundun_entry src/app_main.cpp)
+set(hundun_combustion src/chem_combustion.cpp)
+set(hundun_iem src/pdf_mix_iem.cpp)
+set(hundun_fields src/pdf_ensemble.cpp ${hundun_iem})
+set(hundun_adapter src/chem_adapter.cpp)
+set(hundun_liquid src/spray_properties.cpp)
+set(hundun_entry src/main.cpp)
 set(hundun_observer tools/thin_domain_runner.cpp)
 set(hundun_coast src/app_coast.cpp)
 
@@ -52,7 +53,7 @@ if(HUNDUN_BUILD_PORTABLE_CANTERA OR HUNDUN_ENABLE_REACTING_CANTERA)
   # The portable option retains the standalone backend. Product linkage is
   # explicit through HUNDUN_ENABLE_REACTING_CANTERA; case admission is separate.
   add_library(hundun_portable_cantera STATIC EXCLUDE_FROM_ALL
-    src/models_cantera.cpp ${hundun_combustion} ${hundun_adapter}
+    src/chem_cantera.cpp ${hundun_combustion} ${hundun_adapter}
     ${hundun_liquid} ${hundun_fields})
   target_include_directories(hundun_portable_cantera PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -77,7 +78,7 @@ if(HUNDUN_DVODE_LIBRARY)
     message(STATUS "COAST ${component}: ${library}")
   endforeach()
   set(hundun_coast_options "-ffp-contract=off;-fno-fast-math")
-  set_source_files_properties(${hundun_coast} PROPERTIES
+  set_source_files_properties(${hundun_coast} ${hundun_iem} PROPERTIES
     COMPILE_DEFINITIONS HUNDUN_COAST_RUNTIME=1
     COMPILE_OPTIONS "${hundun_coast_options}")
 elseif(HUNDUN_GFORTRAN_LIBRARY)
@@ -113,7 +114,7 @@ if(HUNDUN_ENABLE_ASAN OR HUNDUN_ENABLE_UBSAN)
 endif()
 
 set(hundun_solver_sources
-  src/common_terminal_audit.c
+  src/data_terminal_audit.c
   src/app_case.cpp
   src/app_driver.cpp
   ${hundun_coast}
@@ -122,23 +123,23 @@ set(hundun_solver_sources
   src/app_failure_report.cpp
   src/app_evidence_detail.cpp
   src/app_identity.cpp
-  src/app_mpi_runtime.cpp
+  src/mpi_runtime.cpp
   src/bc_apply.cpp
   src/bc_compile.cpp
   src/bc_nscbc.cpp
   src/bc_thermo.cpp
   src/bc_time.cpp
-  src/core_arena.cpp
-  src/core_execution_graph.cpp
-  src/core_field_registry.cpp
-  src/core_product_freeze.cpp
-  src/core_spray_advance.cpp
-  src/core_spray.cpp
-  src/core_resource_contract.cpp
-  src/core_revision.cpp
-  src/core_status.cpp
-  src/core_step.cpp
-  src/core_transaction.cpp
+  src/data_arena.cpp
+  src/data_execution_graph.cpp
+  src/data_field_registry.cpp
+  src/app_product.cpp
+  src/spray_advance.cpp
+  src/spray_state.cpp
+  src/data_resource_contract.cpp
+  src/data_revision.cpp
+  src/data_status.cpp
+  src/app_advance.cpp
+  src/data_transaction.cpp
   src/mesh_cartesian.cpp
   src/mesh_decomposition.cpp
   src/mesh_focus.cpp
@@ -150,42 +151,40 @@ set(hundun_solver_sources
   src/mesh_stl_scan.cpp
   ${hundun_combustion}
   ${hundun_fields}
-  src/models_tcr.cpp
-  src/models_tcr_dynamic.cpp
-  src/models_tcr_dyn711.cpp
-  src/core_tcr_dynamic.cpp
+  src/pdf_mix_registry.cpp
+  src/pdf_mix_tcr.cpp
   ${hundun_adapter}
-  src/models_exchange_batch.cpp
-  src/models_exchange_routing.cpp
-  src/models_exchange_owner.cpp
-  src/models_portable_composition.cpp
-  src/models_spray.cpp
-  src/models_spray_breakup.cpp
-  src/models_spray_sgs.cpp
-  src/models_spray_sgs_step.cpp
-  src/models_spray_remap.cpp
-  src/models_spray_mechanics.cpp
-  src/models_spray_migration.cpp
-  src/models_spray_parcel.cpp
-  src/models_spray_source.cpp
-  src/models_spray_transaction.cpp
-  src/models_spray_transfer.cpp
+  src/spray_exchange_batch.cpp
+  src/spray_exchange_routing.cpp
+  src/spray_exchange_owner.cpp
+  src/chem_portable_composition.cpp
+  src/spray_step.cpp
+  src/breakup_parcel.cpp
+  src/spray_sgs.cpp
+  src/spray_sgs_step.cpp
+  src/spray_remap.cpp
+  src/spray_mechanics.cpp
+  src/spray_migration.cpp
+  src/spray_parcel.cpp
+  src/spray_source.cpp
+  src/spray_transaction.cpp
+  src/evap_transfer.cpp
   ${hundun_liquid}
-  src/models_spray_film_bridge.cpp
-  src/models_spray_events.cpp
-  src/parallel_cpu.cpp
-  src/parallel_halo.cpp
-  src/parallel_ibm_donor.cpp
-  src/physics_contribution.cpp
-  src/physics_derived.cpp
-  src/physics_input.cpp
-  src/physics_thermo.cpp
-  src/physics_transport.cpp
-  src/physics_vreman.cpp
-  src/physics_wale.cpp
-  src/physics_smag.cpp
-  src/physics_sgs.cpp
-  src/physics_wall_function.cpp
+  src/spray_film_bridge.cpp
+  src/spray_events.cpp
+  src/mpi_cpu.cpp
+  src/mpi_halo.cpp
+  src/mpi_ibm_donor.cpp
+  src/data_contribution.cpp
+  src/data_derived.cpp
+  src/thermo_input.cpp
+  src/thermo_state.cpp
+  src/thermo_transport.cpp
+  src/turb_vreman.cpp
+  src/turb_wale.cpp
+  src/turb_smag.cpp
+  src/turb_sgs.cpp
+  src/turb_wall_function.cpp
   src/io_service_plan.cpp
   src/io_restart.cpp
   src/io_visit.cpp
@@ -193,29 +192,29 @@ set(hundun_solver_sources
   src/io_screen.cpp
   src/io_monitor.cpp
   src/io_evidence.cpp
-  src/solver_cartesian.cpp
-  src/solver_candidate_boundary.cpp
-  src/solver_diffusion.cpp
-  src/solver_enthalpy.cpp
-  src/solver_equations.cpp
-  src/solver_face_flux.cpp
-  src/solver_hypre.cpp
-  src/solver_ibm_force.cpp
-  src/solver_ibm_equations.cpp
-  src/solver_ibm_pressure.cpp
-  src/solver_initialization_projection.cpp
-  src/solver_krylov.cpp
-  src/solver_linear_state.cpp
-  src/solver_mg.cpp
-  src/solver_mg_workspace.cpp
-  src/solver_momentum.cpp
-  src/solver_piso.cpp
-  src/solver_pressure.cpp
-  src/solver_pressure_energy.cpp
-  src/solver_reduction.cpp
-  src/solver_species.cpp
-  src/solver_thermophysical_predictor.cpp
-  src/solver_thermophysical_rates.cpp
+  src/discrete_cartesian.cpp
+  src/bc_candidate.cpp
+  src/discrete_diffusion.cpp
+  src/flow_enthalpy.cpp
+  src/flow_equations.cpp
+  src/flow_face_flux.cpp
+  src/linsys_hypre.cpp
+  src/flow_ibm_force.cpp
+  src/flow_ibm_equations.cpp
+  src/flow_ibm_pressure.cpp
+  src/flow_initialization.cpp
+  src/linsys_krylov.cpp
+  src/linsys_state.cpp
+  src/linsys_mg.cpp
+  src/linsys_mg_workspace.cpp
+  src/flow_momentum.cpp
+  src/flow_piso.cpp
+  src/flow_pressure.cpp
+  src/flow_pressure_energy.cpp
+  src/mpi_reduce.cpp
+  src/flow_species.cpp
+  src/thermo_predictor.cpp
+  src/thermo_rates.cpp
   "${hundun_yyjson_root}/yyjson.c")
 
 add_library(hundun_solver STATIC ${hundun_solver_sources})

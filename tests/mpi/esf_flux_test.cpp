@@ -2,7 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 #include "../support/candidate_boundary_fixture.hpp"
 #include "../support/dense_solve.hpp"
-#include "../../src/solver_esf_flux_detail.hpp"
+#include "../../src/pdf_flux_detail.hpp"
 #include <iostream>
 #include <limits>
 

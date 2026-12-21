@@ -2,7 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "parallel.hpp"
-#include "parallel_halo_detail.hpp"
+#include "mpi_halo_detail.hpp"
 
 #include <mpi.h>
 

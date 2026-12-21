@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "../../src/core_composition_balance_detail.hpp"
+#include "../../src/data_composition_balance_detail.hpp"
 #include "../support/chemistry_test_support.hpp"
 #include <mpi.h>
 #include <limits>

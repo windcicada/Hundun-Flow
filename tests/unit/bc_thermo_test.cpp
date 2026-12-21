@@ -4,7 +4,7 @@
 #include "boundary.hpp"
 #include "physics.hpp"
 #include "execution.hpp"
-#include "../../src/solver_equation_detail.hpp"
+#include "../../src/linsys_equation_detail.hpp"
 
 #include <mpi.h>
 

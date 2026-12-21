@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "../../src/solver_cartesian_detail.hpp"
+#include "../../src/discrete_cartesian_detail.hpp"
 #include <iostream>
 #include <iomanip>
 int main() {

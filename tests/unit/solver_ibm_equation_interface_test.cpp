@@ -4,9 +4,9 @@
 #include "../support/ibm_force_fixture.hpp"
 #include "../support/product_fixture.hpp"
 #include "../support/turbulence_fixture.hpp"
-#include "../../src/solver_ibm_scalar_transport_detail.hpp"
-#include "../../src/solver_equation_detail.hpp"
-#include "../../src/solver_esf_flux_detail.hpp"
+#include "../../src/flow_ibm_scalar_transport_detail.hpp"
+#include "../../src/linsys_equation_detail.hpp"
+#include "../../src/pdf_flux_detail.hpp"
 
 #include <mpi.h>
 

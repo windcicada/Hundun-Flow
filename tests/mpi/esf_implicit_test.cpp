@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "../support/product_fixture.hpp"
 #include "app.hpp"
-#include "../../src/models_esf_detail.hpp"
+#include "../../src/pdf_ensemble_detail.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>

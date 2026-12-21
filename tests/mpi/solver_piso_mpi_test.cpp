@@ -4,8 +4,8 @@
 #include "../support/ibm_force_fixture.hpp"
 #include "../support/candidate_boundary_fixture.hpp"
 #include "../support/piso_fixture.hpp"
-#include "parallel_halo_detail.hpp"
-#include "solver_piso_detail.hpp"
+#include "mpi_halo_detail.hpp"
+#include "flow_piso_detail.hpp"
 
 #include <mpi.h>
 

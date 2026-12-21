@@ -2,9 +2,9 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "flow.hpp"
-#include "core_conservation_detail.hpp"
-#include "solver_statistical_detail.hpp"
-#include "solver_cold.hpp"
+#include "data_conservation_detail.hpp"
+#include "flow_statistical_detail.hpp"
+#include "flow_cold.hpp"
 
 #include <algorithm>
 #include <array>

@@ -4,8 +4,8 @@
 
 #pragma once
 #include "app.hpp"
-#include "solver_mode_detail.hpp"
-#include "local_timing_detail.hpp"
+#include "app_mode_detail.hpp"
+#include "app_timing_detail.hpp"
 
 namespace hundun::detail {
 struct RunPlan {

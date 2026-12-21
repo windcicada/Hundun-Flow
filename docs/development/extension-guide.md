@@ -41,9 +41,9 @@ The legacy `auto` selector and an omitted model use the same ensemble
 rules. A single field selects PaSR. The TCR shadow and active modes
 keep their existing paths.
 
-[comb::kIem](../../src/comb_mixing_detail.hpp) owns the
+[comb::kIem](../../src/pdf_mix_registry.cpp) owns the
 diagnostic name `iem`, ID 1 and the case selector. Each rank binds it
-once during [ESF setup](../../src/core_esf_detail.hpp)
+once during [ESF setup](../../src/pdf_step_detail.hpp)
 using the decoded reaction, paired physical fields and positive `c_z`.
 The model stores `cd = 2 / c_z`. It has no history or separate MPI
 exchange. Case, wire and restart identity still use the original
@@ -51,10 +51,10 @@ reaction, ensemble and mixing parameters. Preserve field order, seed,
 step index and transport caches in the caller.
 
 For each physical species or enthalpy equation the
-[transport caller](../../src/core_product_freeze.cpp)
+[transport caller](../../src/app_product.cpp)
 passes the scalar mean, local cell volume V (m³), and molecular and
 turbulent dynamic viscosities (Pa s) to `mixing_source`. The registered
-model calls [iem_source](../../src/models_esf.cpp) with
+model calls [iem_source](../../src/pdf_mix_iem.cpp) with
 unit control. The implicit sink coefficient is
 `0.5 cd (mu + mu_t) / V^(2/3)` in kg/(m³ s). The explicit source is
 this coefficient times the mean mass fraction or specific enthalpy
@@ -88,13 +88,13 @@ restart from the solver records separately.
 **TAB breakup.** `spray.breakup = tab` maps to `SprayBreakupModel::tab`.
 The legacy boolean `spray.tab_breakup` remains an alternative input.
 Check [spray validation](../../src/app_spray_detail.hpp) and
-[parcel dispatch](../../src/core_spray_advance.cpp).
-The [event providers](../../src/models_spray_events.cpp)
-use [evaluate_tab_breakup](../../src/models_spray.cpp)
-and [generate_tab_representative_children](../../src/models_spray_breakup.cpp).
+[parcel dispatch](../../src/spray_advance.cpp).
+The [event providers](../../src/spray_events.cpp)
+use [evaluate_tab_breakup](../../src/spray_step.cpp)
+and [generate_tab_representative_children](../../src/breakup_parcel.cpp).
 Keep parent identity, deformation, deformation rate and breakup ordinal
-consistent through [migration](../../src/models_spray_migration.cpp)
-and [recovery](../../src/core_spray_history_detail.hpp).
+consistent through [migration](../../src/spray_migration.cpp)
+and [recovery](../../src/spray_history_detail.hpp).
 [models_spray_breakup](../../tests/unit/models_spray_breakup_test.cpp)
 checks child momentum, surface and deformation energy, and reproducibility
 on retry. A change to the event path also needs a parcel replay.
@@ -102,11 +102,11 @@ on retry. A change to the event path also needs a parcel replay.
 **Thick exchange.** `spray.evaporation = thick_exchange` selects
 `spray::EvaporationModel::thick_exchange`. Omission retains
 `abramzon_sirignano`. Check the optional evaporation wire record and the
-runtime model label. [Spray setup](../../src/core_spray.cpp)
-requires transport data for the [film bridge](../../src/models_spray_film_bridge.cpp).
+runtime model label. [Spray setup](../../src/spray_state.cpp)
+requires transport data for the [film bridge](../../src/spray_film_bridge.cpp).
 Parcel dispatch chooses `FixedThickParcelIntervalProvider::advance`,
 which samples liquid properties and gas film conditions before calling
-[evaluate_thick_exchange](../../src/models_spray_transfer.cpp).
+[evaluate_thick_exchange](../../src/evap_transfer.cpp).
 The trial parcel owns mass per droplet and temperature. Apply multiplicity
 once when accumulating gas exchange. Keep vapor species, momentum and
 absolute enthalpy consistent with the liquid loss.
@@ -119,7 +119,7 @@ unchanged input parcel.
 **Vreman.** `turbulence.model = vreman` selects `TurbulenceKind::vreman`.
 The [physics specification](../../include/physics.hpp)
 defaults to 0.07. The JSON `turbulence.coefficient` key is reserved
-for Smagorinsky. [TurbulencePlan::update](../../src/physics_vreman.cpp)
+for Smagorinsky. [TurbulencePlan::update](../../src/turb_vreman.cpp)
 calls `vreman_kinematic_viscosity` with the velocity-major gradient
 and three filter widths. The result is kinematic viscosity in m²/s.
 Check the density conversion before reusing it in momentum or scalar
@@ -131,10 +131,10 @@ checks zero viscosity in rank-one shear and an anisotropic diagonal case.
 **TVD2.** `schemes.species = tvd2` selects `ConvectionScheme::tvd2`.
 Momentum, enthalpy and passive scalar selections are independent input
 keys. Check limiter and common transport requirements when sharing a
-stencil. [cartesian_convection](../../src/solver_diffusion.cpp)
+stencil. [cartesian_convection](../../src/discrete_diffusion.cpp)
 calls `cartesian_provisional_convection` with signed face mass fluxes.
 Invalidate donor choices when the flux or stencil changes. Keep boundary
-fallbacks, halo reach and [IBM corrections](../../src/solver_ibm_equations.cpp)
+fallbacks, halo reach and [IBM corrections](../../src/flow_ibm_equations.cpp)
 consistent. [solver_conservation](../../tests/numerical/solver_conservation_test.cpp)
 compares point and field divergences and checks donor bounds. If the
 boundary path changes, also run
@@ -142,10 +142,10 @@ boundary path changes, also run
 for the integrated inlet balance.
 
 **BiCGStab.** `solver.pressure_linear.algorithm = bicgstab` selects
-`LinearAlgorithm::bicgstab` for the configurable [pressure path](../../src/solver_piso.cpp).
+`LinearAlgorithm::bicgstab` for the configurable [pressure path](../../src/flow_piso.cpp).
 The dual ESF driver also calls `detail::solve_bicgstab_impl` directly.
 Read `pressure_algorithm_used` to identify the effective algorithm.
-[solve_bicgstab](../../src/solver_krylov.cpp) takes the
+[solve_bicgstab](../../src/linsys_krylov.cpp) takes the
 operator, fixed preconditioner, invocation, workspace and reductions.
 Keep preconditioner selection separate. Rebuild factors when their
 matrix assumptions change. Retain the original equation norm, iteration

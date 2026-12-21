@@ -38,7 +38,7 @@ run.
     count keeps a rank with zero local source links semantically bound.
   - `prescribed_face_flux` exposes only exact fixed-flux lookup.  A sealed cut
     face returns false and the output argument is left unchanged.
-- `src/solver_ibm_equations.cpp`
+- `src/flow_ibm_equations.cpp`
   - `compile_sources` resolves stable global links, sorts them, rejects
     duplicates/unknown links/non-finite state, and verifies that `phi` points
     from solid to fluid for the link orientation.
@@ -54,12 +54,12 @@ run.
 ### One reconstruction/correction seam
 
 - `include/execution.hpp` and
-  `src/solver_diffusion.cpp`
+  `src/discrete_diffusion.cpp`
   - `reconstruct_cartesian_convection_face` dispatches to the exact existing
     `reconstructed_face` templates for central2, limited-central2, and TVD2.
     No limiter or metric formula is copied into IBM code.
 - `include/ibm.hpp` and
-  `src/solver_ibm_equations.cpp`
+  `src/flow_ibm_equations.cpp`
   - `add_source_convection_correction` and
     `add_source_first_order_upwind_correction` add the sparse difference
 
@@ -75,13 +75,13 @@ run.
 
 ### High-order equation assembly
 
-- `src/solver_momentum.cpp`, symbol
+- `src/flow_momentum.cpp`, symbol
   `assemble_momentum_impl`: applies the common correction to all three U
   components immediately after Cartesian convection.
-- `src/solver_enthalpy.cpp`, symbol
+- `src/flow_enthalpy.cpp`, symbol
   `assemble_enthalpy_impl`: applies it to h before convection scratch is copied
   into the fused enthalpy residual.
-- `src/solver_species.cpp`, symbols `assemble_transport` and
+- `src/flow_species.cpp`, symbols `assemble_transport` and
   `assemble_species_impl`: passes the independent-species index to the common
   correction.  Passive scalars deliberately remain unchanged because the
   GTMC inlet contract provides no passive-scalar state.
@@ -91,22 +91,22 @@ run.
 
 ### Low-order predictors, limiter, and source-side interface physics
 
-- `src/solver_thermophysical_predictor.cpp`, symbols
+- `src/thermo_predictor.cpp`, symbols
   `predict_high_local`, `predict_low_from_accepted_rate`, and
   `predict_low_local_donor`: applies the same sparse h/Y correction to the
   high-order rates, accepted-rate BDF fallback, and limited local-donor
   fallback.  Predictor certificates include the source fingerprint, and both
   accepted and previous fluxes are checked against the same interface plan.
 - `include/execution.hpp` and
-  `src/solver_face_flux.cpp`: the test-only
+  `src/flow_face_flux.cpp`: the test-only
   `constrain_pending_face_flux_for_test` helper lets a fixture publish a real
   committed source-bearing flux without exposing pending writer internals in
   the production API.
-- `src/solver_momentum.cpp`: first-order source corrections make
+- `src/flow_momentum.cpp`: first-order source corrections make
   fixed U identical in the high/low pair; the limiter counts prescribed flux
   in CFL but leaves its anti-diffusive and MG graph edge cut.  The assembly and
   limiter certificates reject a mismatched or omitted inlet authority.
-- `src/solver_ibm_equations.cpp`, symbols
+- `src/flow_ibm_equations.cpp`, symbols
   `constrain_momentum`, `correct_velocity_gradient`,
   `correct_zero_normal_diffusion`, and `inlet_viscous_work_input`: source links
   use prescribed U rather than stationary-wall U, do not enable a wall
@@ -126,7 +126,7 @@ byte by `h_in` succeeded, and
 data.  Therefore an unsealed post-freeze overwrite was not a valid fix.
 
 - `include/execution.hpp` and
-  `src/solver_diffusion.cpp`
+  `src/discrete_diffusion.cpp`
   - `FrozenConvectionFixedFace` and the trailing
     `FrozenConvectionFaceField::{fixed_faces,fixed_face_authority}` describe a
     borrowed, sorted sparse fixed-face schedule.  Empty schedules retain the
@@ -142,13 +142,13 @@ data.  Therefore an unsealed post-freeze overwrite was not a valid fix.
     replays the same `+0`; fixed faces are differentiable constants, not
     semismooth/generalized faces.
 - `include/ibm.hpp` and
-  `src/solver_ibm_equations.cpp`
+  `src/flow_ibm_equations.cpp`
   - `freeze_source_convection_faces` performs ordinary freeze, sparse inlet
     value replacement, reseal, and exact source validation as one member API.
   - `validate_frozen_source_face_values` requires the exact IBM plan-owned
     schedule and bitwise h/U/Y/K value, so a finite but forged fixed byte is
     rejected before an operator binds it.
-- `src/solver_pressure_energy.cpp`
+- `src/flow_pressure_energy.cpp`
   - `PressureEnergyEnthalpyOperator::bind` requires that validation when a
     local source exists.  Generic and compiled E_h now obtain fixed `+0`
     directly from the common frozen-face machinery instead of independent
@@ -161,7 +161,7 @@ data.  Therefore an unsealed post-freeze overwrite was not a valid fix.
     `has_inlet_sources()`.  GTMC partitions may own fuel links on only some
     ranks; exact interface identity remains in the rank-local binding revision,
     while case-wide inlet semantics come from `equation_semantics`.
-- `src/core_product_freeze.cpp`, symbol
+- `src/app_product.cpp`, symbol
   `assemble_pressure_energy_residual`: source-owning ranks call the IBM freeze
   member; other ranks retain the ordinary freeze.  The following consensus is
   common to both branches, and neither branch itself performs a collective.

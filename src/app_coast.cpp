@@ -6,10 +6,11 @@
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "io_coast_detail.hpp"
-#include "solver_reacting_detail.hpp"
-#include "solver_predict_detail.hpp"
-#include "solver_noise_detail.hpp"
-#include "solver_flow_detail.hpp"
+#include "pdf_mix_registry_detail.hpp"
+#include "pdf_reaction_detail.hpp"
+#include "flow_predict_detail.hpp"
+#include "pdf_noise_detail.hpp"
+#include "flow_step_detail.hpp"
 #include <iomanip>
 #include <type_traits>
 
@@ -124,7 +125,8 @@ void read_case(CoastBlock& a, const ApplicationRunOptions& options,
   // DVODE initializes its tolerances on entry. Its backing array in a
   // cold mesh image has no defined value.
   model.solver.absolute.fill(1.e-14);
-  model.mixing={*a.f("pdf_mix_cd_value"),comb::PdfMath::vector};
+  const auto iem=comb::Iem{*a.f("pdf_mix_cd_value")};
+  model.mixing=iem.transport(comb::PdfMath::vector);
   model.epsilon=*a.f("uround");
   if (!rates || !table || !model.mixing.supported()) throw std::runtime_error("JL4/IEM data");
 }

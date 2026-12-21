@@ -80,7 +80,7 @@ These short windows are regression evidence. No speedup is claimed.
 
 ## Independent assembly at step 32003
 
-The [block stage](../../src/solver_pdf_transport_detail.hpp)
+The [block stage](../../src/pdf_transport_detail.hpp)
 in `e668093` takes one incoming set of current and history values. Its
 inputs include ghost layers, transport properties, mass fluxes, stochastic
 forcing, pressure derivatives and inlet geometry. A separate observer

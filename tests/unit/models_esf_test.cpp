@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat:
 // windcicada | Year.M: 2026.09
-#include "comb_mixing_detail.hpp"
+#include "pdf_mix_registry_detail.hpp"
 #include "chem_reactor_detail.hpp"
-#include "chem_vode_detail.hpp"
-#include "physics_pdf_recovery_detail.hpp"
-#include "physics_pdf_state_detail.hpp"
-#include "solver_coupling_detail.hpp"
-#include "solver_pdf_linear_detail.hpp"
-#include "solver_pdf_reference_detail.hpp"
-#include "solver_pdf_transport_detail.hpp"
-#include "models_esf_detail.hpp"
+#include "chem_dvode_detail.hpp"
+#include "pdf_recovery_detail.hpp"
+#include "pdf_state_detail.hpp"
+#include "flow_coupling_detail.hpp"
+#include "linsys_bicgstab_detail.hpp"
+#include "pdf_schedule_detail.hpp"
+#include "pdf_transport_detail.hpp"
+#include "pdf_ensemble_detail.hpp"
 #include <cmath>
 #include <iostream>
 #include <limits>

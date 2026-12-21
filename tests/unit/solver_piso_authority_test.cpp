@@ -5,7 +5,7 @@
 #define HUNDUN_ENABLE_TEST_ACCESS 1
 #endif
 #include "flow.hpp"
-#include "../../src/solver_piso_detail.hpp"
+#include "../../src/flow_piso_detail.hpp"
 #include "../support/candidate_boundary_fixture.hpp"
 #include "../support/ibm_force_fixture.hpp"
 

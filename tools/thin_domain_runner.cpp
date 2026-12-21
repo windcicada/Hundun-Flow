@@ -41,7 +41,7 @@ extern "C" void hundun_observe_step(std::uint64_t, int)
 #include "case.hpp"
 #include "mpi_runtime.hpp"
 #include "physics.hpp"
-#include "local_timing_detail.hpp"
+#include "app_timing_detail.hpp"
 #include "io_output_detail.hpp"
 
 namespace {

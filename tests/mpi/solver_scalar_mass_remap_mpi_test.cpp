@@ -2,7 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "../support/candidate_boundary_fixture.hpp"
-#include "../../src/solver_scalar_mass_remap_detail.hpp"
+#include "../../src/flow_scalar_mass_remap_detail.hpp"
 #include "../support/dense_solve.hpp"
 
 #include <mpi.h>

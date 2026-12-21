@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
-#include "models_spray_sgs_step_detail.hpp"
-#include "core_spray_history_detail.hpp"
+#include "spray_sgs_step_detail.hpp"
+#include "spray_history_detail.hpp"
 #include <cmath>
 #include <iostream>
 #include <limits>

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
-#include "core_spray_events_detail.hpp"
-#include "core_spray_gas_detail.hpp"
-#include "models_spray_mechanics_detail.hpp"
+#include "spray_step_events_detail.hpp"
+#include "spray_gas_detail.hpp"
+#include "spray_mechanics_detail.hpp"
 
 #include <mpi.h>
 

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
-#include "core_spray_history_detail.hpp"
-#include "core_tcr_history_detail.hpp"
-#include "models_spray_parcel_detail.hpp"
+#include "spray_history_detail.hpp"
+#include "pdf_mix_tcr_detail.hpp"
+#include "spray_parcel_detail.hpp"
 
 #include <cmath>
 #include <cstddef>

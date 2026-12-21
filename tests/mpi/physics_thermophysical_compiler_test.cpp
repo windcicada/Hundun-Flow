@@ -3,7 +3,7 @@
 
 #include "physics.hpp"
 
-#include "physics_input_detail.hpp"
+#include "thermo_input_detail.hpp"
 
 #include <mpi.h>
 

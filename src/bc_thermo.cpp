@@ -3,7 +3,7 @@
 
 #include "boundary.hpp"
 
-#include "field_view_interval_detail.hpp"
+#include "data_view_interval_detail.hpp"
 
 #include "physics.hpp"
 

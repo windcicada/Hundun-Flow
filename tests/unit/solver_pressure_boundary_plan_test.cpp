@@ -2,8 +2,8 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "flow.hpp"
-#include "../../src/solver_cold.hpp"
-#include "../../src/solver_outer_acceleration.hpp"
+#include "../../src/flow_cold.hpp"
+#include "../../src/flow_outer_acceleration.hpp"
 
 #include <mpi.h>
 

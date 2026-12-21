@@ -76,7 +76,7 @@ no independent restart payload for that quantity.
 | δṁ, `d_mdot` | Target minus accepted face rate in kg/s | ESF correction applies outward sign (low −, high +). Dividing by the temporal coefficient `a0` gives a mass in kg | —, recompute per correction |
 | Rₕ, Rᵢ | Signed nonadvective RHS per volume, W/m³ for h and kg/(m³ s) for dimensionless scalars | `evaluate_thermophysical_rates` builds `rhs_nonadv_h` and `rhs_nonadv_<stable_name>` for the next predictor | `enthalpy_nonadvective_rate`, `scalar_nonadvective_rate` in `accepted_rate_fields` and `previous_rate_fields` |
 
-[Species enthalpy](../../src/physics_thermo.cpp) includes
+[Species enthalpy](../../src/thermo_state.cpp) includes
 the NASA7 integration constant (coefficient index 5) scaled by the
 species gas constant. Keep the same reference across transport and
 chemistry. Reconstruct the previous mechanical pressure using its own
@@ -87,7 +87,7 @@ path sets this work to zero.
 
 ## Quantities that share a cell but differ in meaning
 
-[`ProductEsf`](../../src/core_esf_detail.hpp) evaluates
+[`ProductEsf`](../../src/pdf_step_detail.hpp) evaluates
 the following positive densities in kg/m³. The optional output snapshot
 derives them from accepted tuples. They have no separate restart fields.
 
@@ -97,7 +97,7 @@ derives them from accepted tuples. They have no separate restart fields.
 | `rho_pdf` | Reciprocal of the arithmetic mean of the specific volumes 1/ρᶠ | `rho_pdf_mean` / `DensityStatistical` |
 | `rho_aux` | Set M = Σ max(Yᵢ⁰, 0) > 0. Query the EOS at max(Yᵢ⁰, 0)/M and h⁰/M, then divide the returned density by M | `rho_field0` / `DensityField0` |
 
-The [auxiliary query](../../src/models_esf.cpp) leaves the
+The [auxiliary query](../../src/pdf_ensemble.cpp) leaves the
 signed tuple intact. `T_field0` / `TemperatureField0` is the query
 temperature in K. `h_field0` / `EnthalpyField0` and `Y_field0` /
 `MassFractionsField0` expose the original auxiliary coordinates.

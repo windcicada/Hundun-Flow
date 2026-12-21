@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "models_tcr_dynamic_detail.hpp"
-#include "core_tcr_dynamic_history_detail.hpp"
+#include "pdf_mix_tcr_detail.hpp"
 #include <cmath>
 #include <iostream>
 using namespace hundun;

@@ -71,7 +71,7 @@ faces and resets the block DILU factor at every sweep. The 80 solves
 therefore use ten matrix assemblies. The actual iteration count depends
 on the input state.
 
-The [block exchange](../../src/solver_block_detail.hpp)
+The [block exchange](../../src/mpi_block_detail.hpp)
 packs ready channels at the same halo depth. It preserves face and edge
 order. The three TVD face arrays travel together. After chemistry the
 driver exchanges the field components, then the moments and thermal
@@ -98,8 +98,8 @@ output comprises state files and the run log. JSON-driver visualization,
 transfer, stop-time and prescribed startup options do not apply.
 
 The step starts in [app_coast.cpp](../../src/app_coast.cpp).
-The [TVD face scheme](../../src/solver_pdf_faces_detail.hpp)
-and [BiCGStab with DILU](../../src/solver_pdf_linear_detail.hpp)
+The [TVD face scheme](../../src/discrete_tvd_detail.hpp)
+and [BiCGStab with DILU](../../src/linsys_bicgstab_detail.hpp)
 handle transport. Pressure uses a volume-scaled CG iteration. Global
 residuals and iteration caps belong to each equation. The outer count
 comes from the case. The trace reports the actual sweeps in order U, V,

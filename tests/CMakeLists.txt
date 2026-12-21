@@ -4,3 +4,11 @@ add_executable(pdf_group_test unit/pdf_group_test.cpp)
 target_include_directories(pdf_group_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(pdf_group_test PRIVATE hundun_solver)
 add_test(NAME pdf_group COMMAND pdf_group_test)
+
+# Only the model math and its own trial state. No legacy driver regression.
+foreach(model IN ITEMS tcr tcr_dynamic tcr_dyn711)
+  add_executable(${model}_test unit/models_${model}_test.cpp)
+  target_include_directories(${model}_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+  target_link_libraries(${model}_test PRIVATE hundun_solver)
+  add_test(NAME ${model} COMMAND ${model}_test)
+endforeach()

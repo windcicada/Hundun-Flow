@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "models_tcr_dyn711_detail.hpp"
-#include "core_tcr_dyn711_history_detail.hpp"
-#include "core_tcr_history_detail.hpp"
+#include "pdf_mix_tcr_detail.hpp"
 #include <cmath>
 #include <iostream>
 #include <limits>

@@ -3,8 +3,8 @@
 
 #include "app.hpp"
 
-#include "core_product_freeze_detail.hpp"
-#include "solver_cartesian_detail.hpp"
+#include "data_product_detail.hpp"
+#include "discrete_cartesian_detail.hpp"
 
 #include "../support/product_fixture.hpp"
 

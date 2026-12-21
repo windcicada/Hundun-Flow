@@ -2,7 +2,7 @@
 // Offline SI mass/enthalpy table adapter. The JSONL orchestrator retains
 // source identity and history, validates the whole result, then publishes it.
 #include "cantera.hpp"
-#include "models_spray_remap_detail.hpp"
+#include "spray_remap_detail.hpp"
 #include <iomanip>
 #include <iostream>
 #include <sstream>

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "cantera.hpp"
-#include "models_chemistry_adapter_detail.hpp"
-#include "models_esf_detail.hpp"
-#include "models_spray_properties_detail.hpp"
+#include "chem_adapter_detail.hpp"
+#include "pdf_ensemble_detail.hpp"
+#include "spray_properties_detail.hpp"
 
 #include "../support/chemistry_test_support.hpp"
 

@@ -139,7 +139,7 @@ G2 ICCG 前置：PCG 增加与 FGMRES／BiCGStab 共用的原方程收敛审核�
 不完全 Cholesky 和生产入口仍属于接续工作。
 
 
-G0/G2 ICCG 参考组件：`solver_iccg.hpp` 增加逐行体积缩放和块局部
+G0/G2 ICCG 参考组件：`linsys_iccg.hpp` 增加逐行体积缩放和块局部
 不完全 Cholesky。分解使用三个低向系数的平方；回代显式取下三角的
 转置，正枢轴形成 SPD 预条件器。矩阵 SPD 仍由独立准入负责。
 原始 `cgsol.F90` 保持字节一致，外围程序提供单进程 MPI、周期 halo
@@ -896,7 +896,7 @@ check/z1（传输）；原始算例、源检查点和 PDF 包保持原样。
 
 128 进程 `hundun check` 返回 invalid_case/15906。逐条边界核对
 排除了外边界温度／热类型／标量数值差异，命中的是内部入口
-label=703741800、y_min、Z=1：core_patch_inlets_detail.hpp 当前
+label=703741800、y_min、Z=1：bc_patch_inlets_detail.hpp 当前
 对 immersed patch 仅准入 species；IbmInterfaceInletState 和相应
 字段枚举也只承载物种、焓、速度及动能。因而后续修复需要贯通
 被动标量的内部入口状态、矩阵／通量与原方程审核，再恢复实场检查。

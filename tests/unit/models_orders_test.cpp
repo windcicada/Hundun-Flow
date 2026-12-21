@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "cantera.hpp"
-#include "models_roundoff_detail.hpp"
+#include "chem_roundoff_detail.hpp"
 #include "../support/chemistry_test_support.hpp"
 #include <algorithm>
 #include <cmath>

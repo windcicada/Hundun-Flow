@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "../../src/solver_statistical_detail.hpp"
+#include "../../src/flow_statistical_detail.hpp"
 #include <cstring>
 #include <iostream>
 

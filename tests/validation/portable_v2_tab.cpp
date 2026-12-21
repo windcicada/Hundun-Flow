@@ -6,8 +6,8 @@
 // One invocation selects one registered N/ranks configuration. Execution is
 // gated by the coordinator after all implementation packages are gathered.
 #include "mesh_focus_detail.hpp"
-#include "models_chemistry_adapter_detail.hpp"
-#include "models_portable_composition_detail.hpp"
+#include "chem_adapter_detail.hpp"
+#include "chem_portable_composition_detail.hpp"
 #include <cmath>
 #include <cstdint>
 #include <iomanip>

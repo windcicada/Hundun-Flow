@@ -192,7 +192,7 @@ def pack(args):
         with tarfile.open(str(stage/'source.tar.gz')) as archive:
             for member in archive.getmembers():
                 name = member.name
-                if member.isfile() and name != 'src/app_main.cpp' and (name in ('VERSION','CMakeLists.txt','CMakeLists.txt') or
+                if member.isfile() and name != 'src/main.cpp' and (name in ('VERSION','CMakeLists.txt','CMakeLists.txt') or
                     any(name.startswith(prefix) for prefix in
                         ('include/','src/','cmake/','third_party/yyjson/'))):
                     source_hashes[name] = hashlib.sha256(archive.extractfile(member).read()).hexdigest()
@@ -204,7 +204,7 @@ def pack(args):
         app_manifest = (build/'generated/hundun.build-manifest.txt').read_text()
         entry = re.search(r'^entry_sha256=(.+)$',app_manifest,re.M)
         with tarfile.open(str(stage/'source.tar.gz')) as archive:
-            app_sha = hashlib.sha256(archive.extractfile('src/app_main.cpp').read()).hexdigest()
+            app_sha = hashlib.sha256(archive.extractfile('src/main.cpp').read()).hexdigest()
         require(entry and entry.group(1) == app_sha, 'archived application entry differs from the build manifest')
         require(expected and expected.group(1) == source_digest,
                 'archived core differs from the compiled source manifest')

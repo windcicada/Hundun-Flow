@@ -2,7 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "app.hpp"
-#include "core_product_freeze_detail.hpp"
+#include "data_product_detail.hpp"
 #include <mpi.h>
 #include <iomanip>
 #include <iostream>

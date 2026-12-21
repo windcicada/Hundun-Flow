@@ -4,11 +4,11 @@
 #include "case.hpp"
 
 #include "app_case_detail.hpp"
-#include "app_reaction_detail.hpp"
+#include "chem_control_detail.hpp"
 #include "app_spray_detail.hpp"
-#include "comb_mixing_detail.hpp"
+#include "pdf_mix_registry_detail.hpp"
 #include "mesh_stl_scan_detail.hpp"
-#include "physics_input_detail.hpp"
+#include "thermo_input_detail.hpp"
 #include "yyjson.h"
 
 #include <mpi.h>

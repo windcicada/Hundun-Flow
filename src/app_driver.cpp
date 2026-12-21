@@ -23,13 +23,13 @@
 
 #include "app_driver_detail.hpp"
 #include "app_control_detail.hpp"
-#include "solver_pdf_trace_detail.hpp"
+#include "pdf_trace_detail.hpp"
 #include "app_evidence_detail.hpp"
 #include "app_identity_detail.hpp"
 #include "app.hpp"
 #include "case.hpp"
 #include "io_output_detail.hpp"
-#include "local_timing_detail.hpp"
+#include "app_timing_detail.hpp"
 
 namespace hundun {
 #if defined(HUNDUN_ENABLE_TEST_ACCESS)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Year.M: 2026.09
-#include "../../src/solver_iccg.hpp"
+#include "../../src/linsys_iccg.hpp"
 #include <array>
 #include <iostream>
 #include <vector>

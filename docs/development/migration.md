@@ -34,17 +34,17 @@ physical boundaries, positivity checks and stability requirements.
 
 ## PDF ownership
 
-* `advance_pdf` in `solver_pdf_detail.hpp` owns strict prepare, pressure
+* `advance_pdf` in `pdf_advance_detail.hpp` owns strict prepare, pressure
   work, implicit solution or explicit mean capture, and finish. The step
   supplies the assembly callbacks, including its bound retry loop.
-* `physics_pdf_recovery_detail.hpp` handles regular fluid thermodynamics
+* `pdf_recovery_detail.hpp` handles regular fluid thermodynamics
   and the saved moment. The reference overload in
-  `solver_pdf_reference_detail.hpp` orders the supplied equation solves
+  `pdf_schedule_detail.hpp` orders the supplied equation solves
   and exposes pre-reset scaling and post-transport composition closure.
-  `solver_pdf_linear_detail.hpp` takes one assembled system and a caller
+  `linsys_bicgstab_detail.hpp` takes one assembled system and a caller
   providing global sums, maxima and correction halo exchange.
 * The `SolverMode::coast` overload in
-  [solver_pdf_transport_detail.hpp](../../src/solver_pdf_transport_detail.hpp)
+  [pdf_transport_detail.hpp](../../src/pdf_transport_detail.hpp)
   runs independent compressible IEM transport on a structured block. Supply
   one step-start state, pressure work inputs, stochastic forcing, patch
   data and solver controls. Each field gets two sweeps. Each sweep shares
@@ -84,11 +84,11 @@ local names expire with the extraction. No public wrapper is needed.
 | --- | --- | --- | --- |
 | `cold_model` in plan construction | `use_cn_be` | Exactly `model.time.scheme == TimeScheme::cn_be`. Reaction and thermodynamics are separate choices | `product_cn_time` and reacting step replay |
 | `execute_attempt` | `ProductDriver::Impl::try_step` | One proposal, including numerical checks and trial data. Keep the same equation order | Compare first-attempt residuals, field updates and solve counts |
-| Inlined transaction and time decisions | `review_attempt`, `review_step` in [core_step.cpp](../../src/core_step.cpp) | Prepare collective decisions before changing accepted state | Check acceptance, retry, conflict and fatal handling against the original decisions |
+| Inlined transaction and time decisions | `review_attempt`, `review_step` in [app_advance.cpp](../../src/app_advance.cpp) | Prepare collective decisions before changing accepted state | Check acceptance, retry, conflict and fatal handling against the original decisions |
 | Inline driver report updates | `record_work` | Preserve attempt and sweep accounting separately from the decision | Compare work counts and diagnostics with tracing off |
 | Inline acceptance and rollback | `commit_step`, `discard_step` | Rotate accepted history once on success. Discard trial side state before retry or fatal time handling | Continuous run and native restart, including face flux and transport cache |
 
-The [existing driver](../../src/core_product_freeze.cpp)
+The [existing driver](../../src/app_product.cpp)
 still contains strict plan construction and numerical work. Further
 extraction of its retry loop must preserve the original field order,
 pass order, failure sites, reduction sequence and workspace lifetime when

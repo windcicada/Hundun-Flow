@@ -25,18 +25,18 @@ class Example(NamedTuple):
 
 # These are coverage witnesses. Only the product headers define existing enum values.
 EXAMPLES = (
-    Example("ReactionMode", "esf_tpdf", "models_esf", "iem_source",
-            "comb_mixing_detail", "models_esf"),
-    Example("SprayBreakupModel", "tab", "models_spray_breakup",
-            "generate_tab_representative_children", "models_spray_events", "models_spray_breakup"),
-    Example("EvaporationModel", "thick_exchange", "models_spray_transfer",
-            "evaluate_thick_exchange", "models_spray_events", "models_spray_thick"),
-    Example("TurbulenceKind", "vreman", "physics_vreman", "vreman_kinematic_viscosity",
-            "physics_vreman", "physics_vreman"),
-    Example("ConvectionScheme", "tvd2", "solver_diffusion", "cartesian_provisional_convection",
-            "solver_enthalpy", "solver_conservation", "numerical"),
-    Example("LinearAlgorithm", "bicgstab", "solver_krylov", "solve_bicgstab",
-            "solver_piso", "solver_krylov_mpi", "mpi"),
+    Example("ReactionMode", "esf_tpdf", "pdf_mix_iem", "iem_source",
+            "pdf_mix_iem", "models_esf"),
+    Example("SprayBreakupModel", "tab", "breakup_parcel",
+            "generate_tab_representative_children", "spray_events", "models_spray_breakup"),
+    Example("EvaporationModel", "thick_exchange", "evap_transfer",
+            "evaluate_thick_exchange", "spray_events", "models_spray_thick"),
+    Example("TurbulenceKind", "vreman", "turb_vreman", "vreman_kinematic_viscosity",
+            "turb_vreman", "physics_vreman"),
+    Example("ConvectionScheme", "tvd2", "discrete_diffusion", "cartesian_provisional_convection",
+            "flow_enthalpy", "solver_conservation", "numerical"),
+    Example("LinearAlgorithm", "bicgstab", "linsys_krylov", "solve_bicgstab",
+            "flow_piso", "solver_krylov_mpi", "mpi"),
 )
 
 
@@ -79,12 +79,12 @@ def mixing_entries(text):
 
 
 def check_mixing(base, case, guide, inputs):
-    path = PRODUCT / "src/comb_mixing_detail.hpp"
+    path = PRODUCT / "src/pdf_mix_registry.cpp"
     entries = mixing_entries(read(path))
     require("iem" in entries, "missing IEM registration")
     for name, prior in mixing_entries(source_at(base, path)).items():
         require(entries.get(name) == prior, f"review mixing identity for {name}")
-    setup = read(PRODUCT / "src/core_esf_detail.hpp")
+    setup = read(PRODUCT / "src/pdf_step_detail.hpp")
     test = read(PRODUCT / "tests/unit/models_esf_test.cpp")
     for name, item in entries.items():
         token = "comb::" + item["entry"]
@@ -98,7 +98,7 @@ def check_mixing(base, case, guide, inputs):
                 "writer.byte(static_cast<std::uint8_t>(e.tcr.mode)", "e.tcr.mode = static_cast<TcrMode>",
                 "hash.integer(static_cast<std::uint8_t>(e.tcr.mode))"):
         require(key in case, f"review mixing wire and restart mapping for {key}")
-    driver = read(PRODUCT / "src/core_product_freeze.cpp")
+    driver = read(PRODUCT / "src/app_product.cpp")
     require("iem_->source(" in setup and "mixing_model name=" in setup and
             ".record_mixing_batch()" in driver and ".mixing_source(" in driver,
             "missing IEM source dispatch or batch record")
@@ -168,7 +168,7 @@ def check(base, log):
         for target in (file, call, unit):
             count = len(re.findall(r"\b" + kernel + r"\s*\(", read(target)))
             require(count >= (2 if target == file == call else 1), f"{target}: missing {kernel}")
-        selector = "" + test + ("_1" if suite == "mpi" else "")
+        selector = test + ("_1" if suite == "mpi" else "")
         require(kernel in guide and f"[{selector}]" in guide, f"example missing {selector}")
         if log is not None:
             results = re.findall(r"\b" + selector + r"\s+\.+\s+(\S+)", log)

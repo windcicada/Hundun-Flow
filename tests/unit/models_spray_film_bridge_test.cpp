@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "models_chemistry_adapter_detail.hpp"
-#include "models_spray_film_bridge_detail.hpp"
+#include "chem_adapter_detail.hpp"
+#include "spray_film_bridge_detail.hpp"
 #include <cmath>
 #include <iostream>
 using namespace hundun;

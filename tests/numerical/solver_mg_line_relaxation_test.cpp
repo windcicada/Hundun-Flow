@@ -3,7 +3,7 @@
 
 #include "linear.hpp"
 #include "parallel.hpp"
-#include "solver_mg_detail.hpp"
+#include "linsys_mg_detail.hpp"
 
 #include <mpi.h>
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "../../src/core_striped_batch.hpp"
+#include "../../src/data_striped_batch.hpp"
 #include <iostream>
 using namespace hundun;
 int main(int argc, char **argv) {

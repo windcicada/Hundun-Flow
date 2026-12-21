@@ -3,7 +3,7 @@
 
 #include "linear.hpp"
 
-#include "solver_hypre_detail.hpp"
+#include "linsys_hypre_detail.hpp"
 
 #include <mpi.h>
 

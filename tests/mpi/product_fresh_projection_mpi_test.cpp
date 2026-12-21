@@ -4,7 +4,7 @@
 #include "app.hpp"
 
 #include "../support/product_fixture.hpp"
-#include "core_product_freeze_detail.hpp"
+#include "data_product_detail.hpp"
 
 #include <mpi.h>
 
