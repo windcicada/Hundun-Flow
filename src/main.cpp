@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "app.hpp"
+#include "chem_gas_detail.hpp"
 #include "mpi_runtime.hpp"
 #include "app_driver_detail.hpp"
 #include "app_import_detail.hpp"
@@ -99,6 +100,7 @@ void usage(int rank) {
     std::cerr << "usage:\n"
               << "  hundun                         # case.json + run.json\n"
               << "  hundun run <case-dir> --config <run.json> [overrides]\n"
+              << "  hundun gas <case.json> [--cache <dir>] [--prepare] [--read-only] [--restart <result.json>]\n"
               << "  hundun --version\n"
               << "  hundun status <run-dir>\n"
               << "  hundun restart-info <restart-dir> [--metadata-only]\n"
@@ -237,7 +239,9 @@ int main(int argc, char* argv[]) {
   argument_pointers.push_back(nullptr);
   argc=static_cast<int>(arguments.size());argv=argument_pointers.data();
   int result = 2;
-  if (argc == 2 && std::string_view{argv[1]} == "--version") {
+  if (argc>=3 && std::string_view{argv[1]}=="gas") {
+    result=hundun::detail::run_gas(MPI_COMM_WORLD,argc,argv);
+  } else if (argc == 2 && std::string_view{argv[1]} == "--version") {
     if (rank == 0) std::cout << "HUNDUN-FLOW " << hundun::detail::product_version << "\n";
     result = 0;
   } else if (argc >= 3 && std::string_view{argv[1]} == "import") {

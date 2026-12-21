@@ -92,7 +92,7 @@ if(HUNDUN_DVODE_LIBRARY)
     message(STATUS "COAST ${component}: ${library}")
   endforeach()
   set(hundun_coast_options "-ffp-contract=off;-fno-fast-math")
-  set_source_files_properties(${hundun_coast} ${hundun_iem} PROPERTIES
+  set_source_files_properties(${hundun_coast} ${hundun_iem} src/chem_gas_reactor.cpp PROPERTIES
     COMPILE_DEFINITIONS HUNDUN_COAST_RUNTIME=1
     COMPILE_OPTIONS "${hundun_coast_options}")
 elseif(HUNDUN_GFORTRAN_LIBRARY)
@@ -138,6 +138,9 @@ set(hundun_solver_sources
   src/io_case_files.cpp
   src/io_case_json.cpp
   src/app_driver.cpp
+  src/app_gas.cpp
+  src/chem_gas.cpp
+  src/chem_gas_reactor.cpp
   ${hundun_coast}
   src/io_coast_case.cpp
   src/app_run.cpp
@@ -336,7 +339,7 @@ target_link_libraries(hundun_solver PUBLIC
   hundun_build_options
   MPI::MPI_C)
 target_link_libraries(hundun_solver PRIVATE
-  Threads::Threads)
+  Threads::Threads ${CMAKE_DL_LIBS})
 if(HUNDUN_ENABLE_REACTING_CANTERA)
   target_compile_definitions(hundun_solver PRIVATE HUNDUN_REACTING_CANTERA=1)
   target_link_libraries(hundun_solver PRIVATE hundun_portable_cantera)
@@ -396,6 +399,12 @@ add_custom_target(tools DEPENDS ${hundun_tools})
 string(REPLACE ";" "\n" tool_names "${hundun_tools}")
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/tools.list" CONTENT "${tool_names}\n")
 install(TARGETS hundun RUNTIME DESTINATION bin COMPONENT runtime)
+set(hundun_gas_tools tools/gas_case.py tools/gas_cache.py tools/gas_codegen.py)
+foreach(script IN LISTS hundun_gas_tools)
+  get_filename_component(filename "${script}" NAME)
+  configure_file("${script}" "gas/${filename}" COPYONLY)
+endforeach()
+install(FILES ${hundun_gas_tools} DESTINATION share/hundun/gas COMPONENT runtime)
 install(TARGETS ${hundun_tools} RUNTIME DESTINATION bin COMPONENT tools)
 
 if(HUNDUN_BUILD_TESTS)

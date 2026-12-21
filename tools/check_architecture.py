@@ -20,7 +20,7 @@ PRODUCT = Path(".")
 DOMAINS = ("app data mesh bc discrete flow linsys thermo chem turb pdf spray "
            "evap breakup mpi io supersonic").split()
 STEM = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
-SYSTEM = set(("mpi.h assert.h ctype.h dirent.h dlfcn.h errno.h execinfo.h fcntl.h "
+SYSTEM = set(("mpi.h spawn.h assert.h ctype.h dirent.h dlfcn.h errno.h execinfo.h fcntl.h "
               "float.h inttypes.h limits.h math.h pthread.h sched.h signal.h "
               "stdarg.h stdbool.h stddef.h stdint.h stdio.h stdlib.h string.h "
               "time.h unistd.h").split())

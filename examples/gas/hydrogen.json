@@ -1,0 +1,27 @@
+{
+  "chemistry": {
+    "mechanism": "h2o2.yaml",
+    "phase": "ohmech",
+    "backend": "auto"
+  },
+  "fuel": {
+    "basis": "mole",
+    "composition": {
+      "H2": 1
+    }
+  },
+  "oxidizer": {
+    "basis": "mole",
+    "composition": {
+      "O2": 1,
+      "N2": 3.76
+    }
+  },
+  "reactor": {
+    "temperature": 1500,
+    "pressure": 101325,
+    "phi": 1,
+    "dt": 0.000001,
+    "steps": 3
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "chemistry": {
+    "mechanism": "gri30.yaml",
+    "phase": "gri30",
+    "backend": "auto"
+  },
+  "fuel": {
+    "basis": "mole",
+    "composition": {
+      "CH4": 0.8,
+      "H2": 0.2
+    }
+  },
+  "oxidizer": {
+    "basis": "mole",
+    "composition": {
+      "O2": 1,
+      "N2": 3.76
+    }
+  },
+  "reactor": {
+    "temperature": 1500,
+    "pressure": 101325,
+    "phi": 1,
+    "dt": 0.000001,
+    "steps": 3
+  }
+}

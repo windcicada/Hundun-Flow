@@ -1,0 +1,341 @@
+# SPDX-License-Identifier: Apache-2.0
+# Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+"""Emit an ideal-gas C++ kernel from a resolved Cantera phase and verify its ABI.
+
+All array indices follow the phase order. Only numerical data enter the generated
+source. The host owns name mapping, fuel choice, integration and cache policy.
+"""
+import ctypes
+import math
+
+
+def _number(x):
+    x = float(x)
+    if not math.isfinite(x):
+        raise ValueError("non-finite mechanism coefficient")
+    return repr(x)
+
+
+def _row(items):
+    return "{" + ",".join(items) + "}"
+
+
+def _numbers(values):
+    return _row(map(_number, values))
+
+
+def _nasa(species, weight, reference):
+    import cantera as ct
+
+    thermo = species.thermo
+    if not isinstance(thermo, ct.NasaPoly2):
+        raise ValueError(f"{species.name}: expected NASA7, got {type(thermo).__name__}")
+    if weight <= 0 or thermo.reference_pressure != reference:
+        raise ValueError(f"{species.name}: invalid mass or inconsistent reference pressure")
+    # Cantera NasaPoly2 packs the high-temperature fit first.
+    mid, *poly = thermo.coeffs
+    if len(poly) != 14 or not (thermo.min_temp <= mid <= thermo.max_temp):
+        raise ValueError(f"{species.name}: unsupported NASA7 split")
+    return _row((_number(weight), _number(mid), _numbers(poly[7:]), _numbers(poly[:7])))
+
+
+def _arrhenius(rate, gas_constant):
+    # Cantera exposes A in m, kmol and s at the *actual* reaction order.
+    return _numbers((rate.pre_exponential_factor, rate.temperature_exponent,
+                     rate.activation_energy / gas_constant))
+
+
+def _reaction(reaction, index, terms, gas_constant):
+    def span(values):
+        first = len(terms)
+        for name, value in values.items():
+            if name not in index:
+                raise ValueError(f"undeclared species {name}")
+            if value != 0:
+                terms.append(_row((str(index[name]), _number(value))))
+        return _row((str(first), str(len(terms))))
+
+    rate = reaction.rate
+    third = reaction.third_body
+    bath = {}
+    if third is not None:
+        # Includes explicit collision partners (default efficiency zero).
+        # Sum the nonnegative weights directly, including unlisted species.
+        eff = third.efficiencies
+        bath = {s: eff.get(s, third.default_efficiency) for s in index}
+        if any(v < 0 for v in bath.values()):
+            raise ValueError("negative third-body efficiency")
+
+    low = "{}"
+    troe = "{}"
+    if rate.type == "Arrhenius":
+        kind = "third" if third is not None else "plain"
+        high = _arrhenius(rate, gas_constant)
+    elif rate.type == "falloff" and third is not None:
+        high = _arrhenius(rate.high_rate, gas_constant)
+        low = _arrhenius(rate.low_rate, gas_constant)
+        if rate.high_rate.pre_exponential_factor <= 0 or rate.low_rate.pre_exponential_factor <= 0:
+            raise ValueError("falloff requires positive low- and high-pressure rates")
+        if rate.sub_type == "Lindemann":
+            kind = "lindemann"
+        elif rate.sub_type == "Troe":
+            kind = "troe"
+            coeffs = list(rate.falloff_coeffs)
+            if len(coeffs) not in (3, 4) or min(coeffs[1:3]) <= 0:
+                raise ValueError("unsupported Troe coefficients")
+            troe = _numbers(coeffs)
+        else:
+            raise ValueError(f"unsupported falloff type {rate.sub_type}")
+    else:
+        raise ValueError(f"unsupported rate {reaction.reaction_type}")
+
+    # The forward kinetic orders need not be the stoichiometric coefficients.
+    # Negative-order continuation is specific to the native COAST mechanism.
+    if reaction.orders and reaction.reversible:
+        raise ValueError("reversible reaction with explicit orders")
+    forward = dict(reaction.reactants)
+    forward.update(reaction.orders)
+    if any(v < 0 for v in forward.values()):
+        raise ValueError("negative order needs an explicit low-concentration policy")
+    net = dict(reaction.products)
+    for name, coefficient in reaction.reactants.items():
+        net[name] = net.get(name, 0.0) - coefficient
+    return _row(("Kind::" + kind, "true" if reaction.reversible else "false",
+                 span(forward), span(reaction.products), span(net), span(bath),
+                 high, low, troe))
+
+
+def generate(gas):
+    """Return one translation unit in resolved SI units, without linking Cantera."""
+    import cantera as ct
+
+    if gas.thermo_model != "ideal-gas" or gas.n_phases != 1 or not gas.n_reactions:
+        raise ValueError("expected one reacting ideal-gas phase")
+    if not (gas.max_temp > gas.min_temp > 0 and gas.reference_pressure > 0):
+        raise ValueError("empty NASA7 interval or invalid reference pressure")
+    index = {name: i for i, name in enumerate(gas.species_names)}
+    if len(index) != gas.n_species or gas.n_total_species != gas.n_species:
+        raise ValueError("ambiguous phase species layout")
+    species = [_nasa(s, w, gas.reference_pressure)
+               for s, w in zip(gas.species(), gas.molecular_weights)]
+    terms = []
+    reactions = []
+    # Preserve the original order and every duplicate as a separate channel.
+    for i, r in enumerate(gas.reactions()):
+        try:
+            if gas.multiplier(i) != 1:
+                raise ValueError("non-unit reaction multiplier")
+            reactions.append(_reaction(r, index, terms, ct.gas_constant))
+        except (ValueError, AttributeError) as exc:
+            raise ValueError(f"reaction {i+1} ({r.equation}): {exc}") from exc
+    if not terms or len(reactions) != gas.n_reactions:
+        raise ValueError("incomplete reaction table")
+    data = [
+        "constexpr double kR=" + _number(ct.gas_constant) + ";",
+        "constexpr double kP0=" + _number(gas.reference_pressure) + ";",
+        "constexpr double kMin=" + _number(gas.min_temp) + ";",
+        "constexpr double kMax=" + _number(gas.max_temp) + ";",
+        "constexpr Species kSpecies[]={\n" + ",\n".join(species) + "};",
+        "constexpr Term kTerms[]={\n" + ",\n".join(terms) + "};",
+        "constexpr Reaction kReactions[]={\n" + ",\n".join(reactions) + "};",
+    ]
+    return _KERNEL.replace("/* tables */", "\n".join(data))
+
+
+_KERNEL = r"""// SPDX-License-Identifier: Apache-2.0
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+
+namespace {
+struct Species { double weight, mid, low[7], high[7]; };
+struct Term { int species; double value; };
+struct Span { int begin, end; };
+struct Arrhenius { double a, b, theta; };
+enum class Kind { plain, third, lindemann, troe };
+struct Reaction {
+  Kind kind;
+  bool reversible;
+  Span forward, reverse, net, bath;
+  Arrhenius high, low;
+  double troe[4];
+};
+/* tables */
+constexpr int kCount = std::size(kSpecies);
+
+double weighted_sum(Span range, const double* values) {
+  double sum = 0.;
+  for (int j=range.begin;j<range.end;++j)
+    sum += kTerms[j].value * values[kTerms[j].species];
+  return sum;
+}
+
+double mass_action(Span range, const double* c) {
+  double value = 1.;
+  for (int j=range.begin;j<range.end;++j) {
+    const auto [k,n] = kTerms[j];
+    value *= n==1. ? c[k] : (n==2. ? c[k]*c[k] : std::pow(c[k],n));
+  }
+  return value;
+}
+
+double rate(const Reaction& rxn, const double* c, double t, double log_t) {
+  const auto arr = [=](Arrhenius p) {
+    return p.a * std::exp(p.b * log_t - p.theta / t);
+  };
+  const double high = arr(rxn.high);
+  if (rxn.kind==Kind::plain) return high;
+  const double bath = weighted_sum(rxn.bath,c);
+  if (rxn.kind==Kind::third) return high * bath;
+  if (bath==0.) return 0.;
+  const double pr = arr(rxn.low) * bath / high;
+  const double base = high * (pr / (1. + pr));
+  if (rxn.kind==Kind::lindemann) return base;
+  const auto [a,t3,t1,t2] = rxn.troe;
+  const double fc = (1.-a)*std::exp(-t/t3) + a*std::exp(-t/t1)
+                  + (t2==0. ? 0. : std::exp(-t2/t));
+  const double f = std::log10(std::max(fc,1.e-300));
+  const double x = std::log10(std::max(pr,1.e-300)) - 0.4 - 0.67*f;
+  const double z = x / (0.75 - 1.27*f - 0.14*x);
+  return base * std::pow(10.,f/(1.+z*z));
+}
+
+// Inputs are K, Pa and nonnegative mass fractions. Species arrays are in phase
+// order. cp and h are mass-specific, wdot and progress rates use kmol/m3/s.
+int evaluate(double t, double p, const double* y, double* wdot, double* cp, double* h,
+             double* forward, double* reverse) {
+  if (!y || !wdot || !cp || !h || !(t>=kMin && t<=kMax) || !(p>0.) ||
+      !std::isfinite(p)) return 1;
+  const double rt = kR*t;
+  const double log_t = std::log(t);
+  const double log_c0 = std::log(kP0 / rt);
+  const double t2=t*t, t3=t2*t, t4=t2*t2;
+  double c[kCount], potential[kCount], sum=0.;
+  for (int i=0;i<kCount;++i) {
+    if (!(y[i]>=0.)) return 2;
+    const auto& s = kSpecies[i];
+    c[i] = y[i] / s.weight;
+    sum += c[i];
+    const auto* a = t<=s.mid ? s.low : s.high;
+    const double b=a[1]*t, d=a[2]*t2, e=a[3]*t3, f=a[4]*t4;
+    const double h_rt = a[0]+b/2.+d/3.+e/4.+f/5.+a[5]/t;
+    const double s_r = a[0]*log_t+b+d/2.+e/3.+f/4.+a[6];
+    potential[i] = h_rt - s_r - log_c0;
+    cp[i] = kR * (a[0]+b+d+e+f) / s.weight;
+    h[i] = rt * h_rt / s.weight;
+    if (!std::isfinite(cp[i]) || !std::isfinite(h[i])) return 3;
+    wdot[i] = 0.;
+  }
+  if (!(sum>0.) || !std::isfinite(sum)) return 2;
+  for (double& ci:c) ci = (ci/sum)*(p/rt);
+
+  int j=0;
+  for (const auto& rxn:kReactions) {
+    const double k = rate(rxn,c,t,log_t);
+    const double qf = k * mass_action(rxn.forward,c);
+    double qr = 0.;
+    if (rxn.reversible) {
+      const double inv_kc = std::min(std::exp(weighted_sum(rxn.net,potential)),1.e300);
+      qr = k * inv_kc * mass_action(rxn.reverse,c);
+    }
+    if (!std::isfinite(qf) || !std::isfinite(qr)) return 4;
+    if (forward) forward[j]=qf;
+    if (reverse) reverse[j]=qr;
+    ++j;
+    for (int m=rxn.net.begin;m<rxn.net.end;++m)
+      wdot[kTerms[m].species] += kTerms[m].value * (qf - qr);
+  }
+  for (int i=0;i<kCount;++i) if (!std::isfinite(wdot[i])) return 4;
+  return 0;
+}
+} // namespace
+
+extern "C" int hf_gas(double t, double p, const double* y,
+                      double* wdot, double* cp, double* h) {
+  return evaluate(t,p,y,wdot,cp,h,nullptr,nullptr);
+}
+
+// Used once during validation to distinguish weak or cancelling channels.
+extern "C" int hf_progress(double t, double p, const double* y,
+                           double* forward, double* reverse) {
+  double w[kCount], cp[kCount], h[kCount];
+  if (!forward || !reverse) return 1;
+  return evaluate(t,p,y,w,cp,h,forward,reverse);
+}
+"""
+
+
+def _states(gas):
+    """Exercise both NASA branches, pressure dependence and zero concentrations."""
+    import numpy as np
+
+    i = np.arange(1, gas.n_species + 1)
+    low, high = gas.min_temp, gas.max_temp
+    for j, (f, p) in enumerate(((0.04, 2.e4), (0.2, 1.e5), (0.42, 2.e6),
+                                 (0.7, 1.e4), (0.93, 5.e6))):
+        # Every species has a nonzero concentration, including radicals.
+        y = 10.**(-((i*(j+3)+i*i) % 23) / 6.)
+        yield low + f*(high-low), p, y / y.sum()
+    names = set(gas.species_names)
+    for fuel in ("H2", "CH4"):
+        if {fuel, "O2"} <= names:
+            y = np.zeros(gas.n_species)
+            y[gas.species_index(fuel)] = 0.1
+            y[gas.species_index("O2")] = 0.9
+            yield low + 0.37*(high-low), 101325., y
+
+
+def check(gas, lib):
+    """Validate the actual shared object against its source phase before publication."""
+    import cantera as ct
+    import numpy as np
+
+    vector = np.ctypeslib.ndpointer(dtype=np.float64, ndim=1, flags="C_CONTIGUOUS")
+    for fn, outputs in ((lib.hf_gas, 3), (lib.hf_progress, 2)):
+        fn.argtypes = [ctypes.c_double, ctypes.c_double] + [vector] * (1 + outputs)
+        fn.restype = ctypes.c_int
+    w, cp, h = (np.empty(gas.n_species) for _ in range(3))
+    qf, qr = (np.empty(gas.n_reactions) for _ in range(2))
+    errors = {}
+    count = 0
+    active = False
+    state = gas.state
+    try:
+        for t, p, y in _states(gas):
+            count += 1
+            gas.TPY = t, p, y
+            status = lib.hf_gas(t, p, y, w, cp, h)
+            if not status:
+                status = lib.hf_progress(t, p, y, qf, qr)
+            if status:
+                raise ValueError(f"gas kernel status {status} at {t:g} K, {p:g} Pa")
+            if np.any(w != 0):
+                active = True
+            # Scale near cancellation by gross production, not the largest
+            # species in the phase. Compare each forward/reverse channel too.
+            gross = np.abs(gas.creation_rates) + np.abs(gas.destruction_rates)
+            scale = ct.gas_constant / gas.molecular_weights
+            for name, actual, ref, floor in (
+                ("cp", cp, gas.standard_cp_R * scale, scale),
+                ("h", h, gas.standard_enthalpies_RT * t * scale, t * scale),
+                ("wdot", w, gas.net_production_rates, gross),
+                ("forward", qf, gas.forward_rates_of_progress, 0.),
+                ("reverse", qr, gas.reverse_rates_of_progress, 0.),
+            ):
+                denom = np.maximum(np.maximum(np.abs(ref), floor), 1.e-260)
+                rel = np.abs(actual-ref) / denom
+                i = int(np.argmax(rel))
+                err = float(rel[i])
+                if not math.isfinite(err) or err > 1.e-9:
+                    where = (f"reaction {i+1}" if name in ("forward", "reverse")
+                             else gas.species_names[i])
+                    raise ValueError(f"{name} {where} at {t:g} K, {p:g} Pa: "
+                                     f"computed {actual[i]}, Cantera {ref[i]}, scaled error {err}")
+                errors[name] = max(errors.get(name, 0.), err)
+    finally:
+        gas.state = state
+    if not active or not np.any(cp > 0) or not np.any(h != 0):
+        raise ValueError("gas check did not exercise a reacting, nonzero thermal state")
+    return {"states": count, "n_species": gas.n_species, "n_reactions": gas.n_reactions,
+            "max_scaled_error": max(errors.values()), "errors": errors}
