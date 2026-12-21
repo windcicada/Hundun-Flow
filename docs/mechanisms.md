@@ -71,7 +71,7 @@ python3 -B tests/integration/gas_chemistry_test.py bin/hundun
 ## 3　缓存、能力和机理转换
 
 - [缓存](../tools/gas_cache.py)按输入和引用文件内容、解析后的相与物种、单位、精度、生成器、编译器选项和目标平台区分。编译采用基准指令集。燃料配比独立于库，求解器物种排列由双向映射处理。缓存目录归当前用户所有，组及其他用户无写权限。各进程须能读取同一路径。可用 `--cache` 指定目录，`--read-only` 根据已验证的编译记录加载，缺失时停止。
-- 生成时持有文件锁，临时目录中的库通过逐反应正逆进度、净源和热物性对照后整目录发布。保留源码和 manifest.json。各进程加载前核对库摘要和接口。当前 YAML 的 `auto` 与 `generated` 使用本项目的[生成器](../tools/gas_codegen.py)。可分别指定 rate_backend 和 thermo_backend。两项均须有明确支持。此生成器尚未接入 KinetiX 或输运物性。
+- 生成时持有文件锁，临时目录中的库通过逐反应正逆进度、净源和热物性对照后整目录发布。保留源码和 manifest.json。各进程加载前核对库摘要和接口。当前 YAML 的 `auto` 与 `generated` 使用本项目的[生成器](../tools/gas_codegen.py)。可分别指定 rate_backend 和 thermo_backend。两项均须有明确支持。本节的恒压反应器沿用项目生成器。结构分区的定温定密度积分另可启用 [KinetiX](#kinetix)。
 - 支持单相理想气体、NASA7、Arrhenius、第三体、Lindemann、Troe、重复反应和受支持的指定级数。热力学和反应率用双精度。比热、焓分别为 J/(kg·K)、J/kg，反应率为 kmol/(m³·s)。未覆盖的速率类型或负级数延拓会报错，不能通过删减反应继续。
 - [CHEMKIN 转换](../tools/gas_convert.py)在新目录中保留输入摘要、输出摘要、相名、物种和逐反应信息。附加输运文件只供转换和存档。专用 JL4 的链接文件及低浓度处理仍沿用原读入路径。
 
@@ -137,7 +137,44 @@ mpirun -np 128 ./hundun run "$CASE" --output run --steps 3 --output-interval 3 -
 mpirun -np 128 ./hundun run "$CASE" --output next --steps 1 --restart run/coast.32002 --output-interval 0 --restart-interval 0 --trace-stages
 ```
 
-`gas.in` 依次填写同目录机理文件名、文件 SHA-256、相名、闭合物种和速率后端。用 `direct` 从同一初场作 Cantera 对照，`generated` 在初次运行时生成速率库，后续按标识读取缓存。运行记录中的 `GAS_PHASE`、`GAS_RATES` 和 `FUEL` 给出实际绑定。两种后端均使用目标相 NASA7、混合物黏度和定温定密度 CVODE 化学子步。比摩尔数绝对容差为 10⁻¹⁰ kmol/kg，相对容差为零。统计中的 `rhs=-1 jac=-1` 表示未采集。此路径沿用 COAST 的标量输运和微混合模型。
+<a id="kinetix"></a>
+
+### 独立选择速率与热物性
+
+`gas.in` 的前四列依次为同目录机理文件名、文件 SHA-256、相名和闭合物种。第五列指定反应速率，第六列可省略，默认使用 `source_nasa7`。下表给出从同一份分区模板分别启动的组合。
+
+| 第五、六列 | 化学源 | 物种焓和定压比热 |
+| --- | --- | --- |
+| `direct source_nasa7` | Cantera | Cantera |
+| `generated source_nasa7` | 项目生成器 | Cantera |
+| `kinetix source_nasa7` | KinetiX | Cantera |
+| `generated kinetix` | 项目生成器 | KinetiX |
+| `kinetix kinetix` | KinetiX | KinetiX |
+
+首次使用时，另安装 Python 包 `ruamel.yaml`，准备 [KinetiX 源码](https://github.com/bogdandanciu/KinetiX/tree/55720d30bafd0096d86b22683fbbe88c8b9ab798)。沿用上例中的机理、缓存和 MPI 设置，换用独立输出目录。
+
+```sh
+git -c core.autocrlf=false clone https://github.com/bogdandanciu/KinetiX.git KinetiX
+git -C KinetiX -c core.autocrlf=false checkout --detach 55720d30bafd0096d86b22683fbbe88c8b9ab798
+export HUNDUN_KINETIX="$PWD/KinetiX"
+printf 'gri30.yaml %s gri30 N2 kinetix kinetix\n' "$sha" > "$CASE/gas.in"
+mpirun -np 128 ./hundun run "$CASE" --output run-kx --steps 3 --output-interval 3 --restart-interval 2
+mpirun -np 128 ./hundun run "$CASE" --output next-kx --steps 1 --restart run-kx/coast.32002 --output-interval 0 --restart-interval 0 --trace-stages
+```
+
+- [生成与校验](../tools/gas_accel.py)读取固定版本的许可证和 Python 源码。首次由一个进程生成共享库，校验物种排列、单位和所选函数与 Cantera 的差异后发布。缓存命中时仍需可读的源码及同一编译器环境。原生检查点绑定机理、所选计算方式、生成标识及库摘要。切换后端作对照时从共同的原始模板分别启动。
+- [速率与热物性接口](../tools/gas_kinetix.py)按机理物种名恢复顺序。定温化学积分复用速率常数，每次改变试算组分都重新求浓度相关项。温度相同时复用物种性质，组分改变时重新求混合物性质。状态方程、焓反演、黏度和混合平均输运仍使用 Cantera。仅加速热物性也要求生成器能解析完整机理。指定的后端不可用时程序报错。原 JL4 的指定级数、低浓度延拓和两套分子量仍走专用实现。
+- `GAS_PHASE`、`GAS_RATES` 和 `FUEL` 给出实际绑定。沿用 COAST 标量输运和微混合模型以及定温定密度 CVODE 化学子步。比摩尔数绝对容差为 10⁻¹⁰ kmol/kg，相对容差为零。`rhs=-1 jac=-1` 表示未采集。
+
+### 痕量组分与随机增量
+
+第七列可选 `shared` 或 `molar`，指定时需写全前六列。五列、六列输入及原 COAST 路径保持场内共用系数的 `shared` 规则。该规则按同一单元、同一随机场中所有组分和焓的最严约束缩放随机增量。某个痕量组分恰为零且试算增量为负时，整个场的随机增量都可能被置零。因此速率只相差舍入量也可能在多步计算中引起局部差异。比较后端时两边必须使用同一规则。
+
+`molar` 是供变物种算例单独对照的数值选项，例如 `gri30.yaml <sha256> gri30 N2 kinetix kinetix molar`。对低于积分绝对分辨尺度 $\epsilon=10^{-10}$ kmol/kg 的物种，若负向试算 $x+\Delta x$ 低于下界 $L$，求共同系数时用 $(\epsilon-L)/|\Delta x|$ 约束。所有分量仍先乘共同系数，再将该物种可能的剩余越界单独限至下界。焓、其他组分和所有上界仍用原约束。积分容差、反应激活、状态值和物性计算均未改动。
+
+该处理会改变随机源，单个受影响组分的局部增量修正量至多约为 $\epsilon$。后续质量分数闭合不能保证这项修正逐元素守恒。该选项保留为敏感性对照。程序输出 `PDF_NOISE`，并将选择和分辨尺度纳入原生恢复校验，禁止与原规则混用存档。
+
+### 初场、输出和检查点
 
 - 初场按名称匹配 CH4、O2、CO2、CO、H2O、H2 和 N2。按源分子量换算质量分数，按目标分子量重建比摩尔数。新增物种初值为零。保留非入口物理场温度和压力，用目标相重新求焓和密度。辅助场由物理场均值初始化，入口按新物性保持原质量流量。缺少任一源物种时停止。无碳的氢氧机理不能继承这份甲烷初场。
 - `Visit/<step>/solution.visit` 汇集各 VTK 分区，`fields.csv` 记录量纲，`partitions.csv` 记录时刻、步长和范围。统计流体区时同时筛选 `07_Owned=1` 和 `07_IBM_cell_type=1`。物种均值、方差、焓和区间释热取物理随机场。`05_Mixture_fraction` 取流动外迭代后的独立输运标量。由输出组分反算的 Bilger 值对应组分更新阶段，两者可有局部差异。原始数值保留小幅越界。
