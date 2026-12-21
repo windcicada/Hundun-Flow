@@ -1,0 +1,120 @@
+# Compatibility and migration ledger
+
+Use the [naming rules](naming-and-style.md) for new implementation names.
+[Public API compatibility](public-api-compatibility.md) governs existing
+clients. The [field dictionary](VARIABLES.md) separates the preferred
+quantity name from its storage and output identifiers.
+
+## Step ownership
+
+The public `ApplicationService::run` passes the default strict plan to
+`detail::run_plan`. The CLI builds the same plan once and includes the
+mode and trace setting in the existing rank agreement. The
+[CLI controls](../api/cli.md) have no persisted identifiers. A request
+for the reserved COAST path stops at plan validation with detail 10511.
+Keep the selector independent of the equation set and restart policy.
+
+The public call sequence remains `ProductCompiler::compile`,
+`ProductDriver::create`, `initialize` or `initialize_restart`, then
+`ProductDriver::advance`. The following changes are private. The old
+local names expire with the extraction. No public wrapper is needed.
+
+| Previous location or name | Current owner | Meaning to preserve | Verification |
+| --- | --- | --- | --- |
+| `cold_model` in plan construction | `use_cn_be` | Exactly `model.time.scheme == TimeScheme::cn_be`. Reaction and thermodynamics are separate choices | `v04_product_cn_time` and reacting step replay |
+| `execute_attempt` | `ProductDriver::Impl::try_step` | One proposal, including numerical checks and trial data. Keep the same equation order | Compare first-attempt residuals, field updates and solve counts |
+| Inlined transaction and time decisions | `review_attempt`, `review_step` in [core_step.cpp](../../versions/v0.4/src/core_step.cpp) | Prepare collective decisions before changing accepted state | Check acceptance, retry, conflict and fatal handling against the original decisions |
+| Inline driver report updates | `record_work` | Preserve attempt and sweep accounting separately from the decision | Compare work counts and diagnostics with tracing off |
+| Inline acceptance and rollback | `commit_step`, `discard_step` | Rotate accepted history once on success. Discard trial side state before retry or fatal time handling | Continuous run and native restart, including face flux and transport cache |
+
+The [existing driver](../../versions/v0.4/src/core_product_freeze.cpp)
+still contains plan construction and numerical work. Splitting the
+PDF solve into `advance_pdf` is pending. Keep the original field order,
+pass order, failure sites, reduction sequence and workspace lifetime when
+moving it. Verify each rejected pass and the work already performed
+before comparing the final mean.
+
+## Public boundaries retained
+
+All rows below remain supported under their existing conditions. No
+removal date is scheduled. Keep old entry points through a documented
+replacement, client rebuild and applicable readback or continuation
+test. Any incompatible change needs explicit versioning and migration.
+
+| Existing identifier | Target or retained boundary | Required check before replacement |
+| --- | --- | --- |
+| `versions/v0.4`, `include/hundun/v04_*.hpp`, `hundun::v04` | Retain include paths, declarations and namespace. Extract private implementation by responsibility. Keep forwarding headers if public paths move | Compile a client against the old includes. Compare symbols, layout, calling convention and exceptions separately before promising binary compatibility |
+| `CompiledCasePlan::freeze_order()`, `FieldRegistry::freeze(FieldSchema&)` | Retain plan phase inspection and field schema sealing as distinct operations | `v04_core_product_freeze`, field schema fingerprint and phase ordering |
+| `ProductDriver::advance`, `committed_output_snapshot`, `committed_sgs_output_snapshot`, `committed_restart_snapshot` | Keep signatures, report semantics, collective participation and borrowed lifetimes | Rebuild clients. Consume snapshots before the next initialization, advance, same-kind snapshot or owner destruction |
+| `hundun_v04_core`, `hundun_v04_test_core`, `hundun_v04_build_options`, `hundun`, `v04_pdf_import` | Retain build targets. Explicitly add implementation sources to the [build list](../../versions/v0.4/CMakeLists.txt) | Build affected production and test targets and link the original clients |
+| `flow.model`, `time.scheme`, `solver.coupling`, `reaction.ensemble`, `transported_scalars[].stable_name` | Preserve case schema, defaults, units and scalar identity. Keep equation selection independent of solver control | Re-read the same case, compare resolved settings across ranks and check the executed branch |
+| `HUNDUN_PDF_TRANSFER` 1 and 2 | [Transfer reader](../../versions/v0.4/src/app_import.cpp) retains current-state import and named passive scalars in version 2 | `v04_pdf_pressure_import_cli`, compare pressure reference, absolute pressure, field order and rebuilt flux |
+| `H4MANI01`, `H4RANK01`, `RestartFieldRole` | Keep [native format](../../versions/v0.4/src/io_restart.cpp), role order, units, field widths and method signature | `v04_io_restart_mpi_4`, `v04_product_restart_method_history`, native continuation from own checkpoint |
+| VTK field aliases, evidence keys and diagnostic units | Keep the dictionary mappings and reader contracts. Put optional traces outside persisted state | `v04_esf_output_cli`, `v04_evidence_workflow`, compare output-enabled and quiet checkpoints |
+
+A C++ type alias alone cannot preserve an exported symbol or object
+layout. Rebuild all consumers when a layout changes. Keep the versioned
+directory move in a separate mechanical commit.
+
+## Historical option map
+
+These are the existing inputs for the [GTMC reference run](../releases/gtmc-p10k.md).
+The middle column gives the owning decision for a future migration.
+No new input aliases are defined by this table. All listed Boolean
+switches were set to `1` in that run. Unset retains the ordinary choice.
+An enabled capability still depends on the case, backend and available
+workspace. Check actual calls before declaring a route active.
+
+| Historical key | Decision to preserve | Verification |
+| --- | --- | --- |
+| `HF_P1_TEST`, `HF_P2_CARRIER` | ESF method selection and distinct carrier persistence | Compare method identity and both density layers |
+| `HF_P1_SPARSE`, `HF_P2_COMPONENTS`, `HF_P3_REMAP`, `HF_P4_LINES` | Changed rows, component masks, staged remap and line masks | Compare changed components and terminal dense audit |
+| `HF_P3_LINEAR`, `HF_P3_PDF`, `HF_P4_STENCIL` | Compact linear workspace, common PDF diffusion reuse and indexed stencil | Compare assembly, reuse, solve counts and original residuals |
+| `HF_P4_FACE`, `HF_P5_EXCHANGE` | Adjacent face layer and checked exchanges | Check partition consistency and wide terminal exchange |
+| `HF_P5_FLOW`, `HF_P5_THERMO` | Flow row operations and eligible ideal-gas thermal reuse | Compare momentum rows, material and EOS queries |
+| `HF_P6_MOMENTUM`, `HF_P6_NORM`, `HF_P6_FLUX` | Checked momentum path, fused residual norm, stored flux stencil | Compare iterations, residuals and face rates |
+| `HF_P8_PDF_START_STEP` | Positive imported step, 32000 here. Unset disables special PDF startup | Inspect initial material and matched previous layer on first continuation |
+| `HF_P8_MATCH`, `HF_P8_DONOR`, `HF_P8_PROJECTION` | Specific-volume start temperature and h limiter, bound repair, full-step projection in dependency order | Compare per-pass bounds, boundary rows and plan identity |
+| `HF_P9_LOCAL` | Local ESF correction sweeps with full terminal audit | `v04_esf_local_mpi_2` and step replay |
+| `HF_P10_CUTS` | Per-axis global cut faces, unset for regular decomposition | Reuse the [partition specification](../releases/gtmc-p10b.md#reproduction) and check ownership |
+
+The gate in `development_options()` accepts unset or `1` for the
+Boolean keys. Match requires the start step, donor requires match,
+and projection requires donor. Local sweeps require the test, carrier,
+sparse, component, remap, line and flux switches, plus projection when
+the start step is set. Check the separate plan constraints and
+`mesh_partition_detail.hpp` for partition parsing. The combined reference
+uses `EsfHistoryMode::strict_pdf_local` (10). That history identifier
+cannot select a solver mode.
+
+Some algorithms still read these inputs directly. Migrate one decision at
+a time to plan construction. Translate once, reject conflicting spellings
+by name, compare the resolved choice across MPI ranks and record its
+source, default and active value. Retain the historical key until the
+same case and restart exercise its replacement.
+
+## Recovery decisions
+
+* V1 carries the current layer. V6 also carries fixed-width model records
+  but lacks the previous time layer. Preserve the reader's
+  `backward_euler_recovery` indication and use the required recovery step.
+  Do not treat synthesized history as measured input.
+* V2 carries temporal history without a method signature. V3 adds that
+  signature. V4 and V5 also carry fixed- and variable-width model records,
+  respectively. Complete time layers alone cannot establish method
+  compatibility.
+* Keep `RestartStorageCompatibility::strict` and
+  `RestartHistoryPolicy::require_compatible` as the API defaults.
+  Apply only a supported explicit recovery policy to a mismatched history.
+  Preserve source metadata. Changing rate, flux, model state or time
+  semantics requires a corresponding compatibility decision.
+* For an exact restart compare continuous and resumed accepted fields,
+  both face histories, each transport component, metadata and diagnostics.
+  Compare cumulative quantities over a common interval. The
+  [published GTMC window](../releases/gtmc-p10k.md) is an example with
+  exact field and face readback. It covers the strict path only.
+
+The test names are [CTest selectors](../../versions/v0.4/tests/CMakeLists.txt),
+some conditional on the configured backend. Use `ctest --test-dir BUILD -N`
+to check availability and run the affected selection. A missing test
+provides no evidence for that contract.
