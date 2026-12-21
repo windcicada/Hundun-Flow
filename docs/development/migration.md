@@ -88,7 +88,7 @@ local names expire with the extraction. No public wrapper is needed.
 | Inline driver report updates | `record_work` | Preserve attempt and sweep accounting separately from the decision | Compare work counts and diagnostics with tracing off |
 | Inline acceptance and rollback | `commit_step`, `discard_step` | Rotate accepted history once on success. Discard trial side state before retry or fatal time handling | Continuous run and native restart, including face flux and transport cache |
 
-The [existing driver](../../src/app_product.cpp)
+The [existing driver](../../src/app_trial.cpp)
 still contains strict plan construction and numerical work. Further
 extraction of its retry loop must preserve the original field order,
 pass order, failure sites, reduction sequence and workspace lifetime when

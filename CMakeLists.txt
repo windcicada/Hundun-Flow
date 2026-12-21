@@ -132,7 +132,53 @@ set(hundun_solver_sources
   src/data_arena.cpp
   src/data_execution_graph.cpp
   src/data_field_registry.cpp
-  src/app_product.cpp
+  src/app_init_driver.cpp
+  src/app_init_fields.cpp
+  src/app_init_restart.cpp
+  src/app_init_state.cpp
+  src/app_init_velocity.cpp
+  src/app_trial.cpp
+  src/bc_plan.cpp
+  src/bc_trial.cpp
+  src/data_plan_build.cpp
+  src/data_plan_fields.cpp
+  src/data_plan_graph.cpp
+  src/data_plan_memory.cpp
+  src/data_plan_options.cpp
+  src/data_plan_restart.cpp
+  src/data_plan_view.cpp
+  src/data_trial_fields.cpp
+  src/data_trial_observation.cpp
+  src/data_trial_pressure.cpp
+  src/data_trial_state.cpp
+  src/data_trial_timing.cpp
+  src/data_trial_views.cpp
+  src/flow_cn_balance.cpp
+  src/flow_cn_mixture.cpp
+  src/flow_cn_momentum.cpp
+  src/flow_cn_passive.cpp
+  src/flow_cn_pressure.cpp
+  src/flow_cn_rates.cpp
+  src/flow_cn_scalars.cpp
+  src/flow_cn_step.cpp
+  src/flow_trial_candidate.cpp
+  src/flow_trial_correct.cpp
+  src/flow_trial_direction.cpp
+  src/flow_trial_finish.cpp
+  src/flow_trial_linear.cpp
+  src/flow_trial_momentum.cpp
+  src/flow_trial_observation.cpp
+  src/flow_trial_publish.cpp
+  src/flow_trial_residual.cpp
+  src/flow_trial_search.cpp
+  src/flow_trial_sources.cpp
+  src/io_trial_snapshot.cpp
+  src/pdf_cn_flux.cpp
+  src/pdf_trial_step.cpp
+  src/pdf_trial_transport.cpp
+  src/thermo_trial.cpp
+  src/thermo_trial_failure.cpp
+  src/thermo_trial_predict.cpp
   src/spray_advance.cpp
   src/spray_state.cpp
   src/data_resource_contract.cpp

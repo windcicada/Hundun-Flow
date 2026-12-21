@@ -161,7 +161,7 @@ data.  Therefore an unsealed post-freeze overwrite was not a valid fix.
     `has_inlet_sources()`.  GTMC partitions may own fuel links on only some
     ranks; exact interface identity remains in the rank-local binding revision,
     while case-wide inlet semantics come from `equation_semantics`.
-- `src/app_product.cpp`, symbol
+- `src/app_trial.cpp`, symbol
   `assemble_pressure_energy_residual`: source-owning ranks call the IBM freeze
   member; other ranks retain the ordinary freeze.  The following consensus is
   common to both branches, and neither branch itself performs a collective.

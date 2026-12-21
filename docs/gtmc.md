@@ -1857,7 +1857,7 @@ COAST精度口径也继续核查：d5/input.d中动量、压力和PDF标量线�
 
 正式接线的下一步入口已定位：TimeScheme在case.hpp，JSON解析/
 验证和MPI序列化在app_case.cpp，系数控制器在bc_time.cpp；方法签名、
-已知历史迁移和执行路线在app_product.cpp。时间方法必须
+已知历史迁移和执行路线在app_trial.cpp。时间方法必须
 明确表示CN动量/BE质量焓组分，并处理原检查点的已知方法迁移。
 本次仅完成正式组分缓存接入，未将TimeScheme新增值或候选外循环
 提前暴露为默认运行方式。当前main生产库与相关9项测试通过，原始

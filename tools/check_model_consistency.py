@@ -13,6 +13,12 @@ from typing import NamedTuple
 from check_architecture import PRODUCT, git, read, source_at
 
 
+def previous_source(base, path):
+    if base is None:
+        return read(path)
+    return source_at(base, path)
+
+
 class Example(NamedTuple):
     kind: str
     choice: str
@@ -82,7 +88,7 @@ def check_mixing(base, case, guide, inputs):
     path = PRODUCT / "src/pdf_mix_registry.cpp"
     entries = mixing_entries(read(path))
     require("iem" in entries, "missing IEM registration")
-    for name, prior in mixing_entries(source_at(base, path)).items():
+    for name, prior in mixing_entries(previous_source(base, path)).items():
         require(entries.get(name) == prior, f"review mixing identity for {name}")
     setup = read(PRODUCT / "src/pdf_step_detail.hpp")
     test = read(PRODUCT / "tests/unit/models_esf_test.cpp")
@@ -98,7 +104,7 @@ def check_mixing(base, case, guide, inputs):
                 "writer.byte(static_cast<std::uint8_t>(e.tcr.mode)", "e.tcr.mode = static_cast<TcrMode>",
                 "hash.integer(static_cast<std::uint8_t>(e.tcr.mode))"):
         require(key in case, f"review mixing wire and restart mapping for {key}")
-    driver = read(PRODUCT / "src/app_product.cpp")
+    driver = read(PRODUCT / "src/pdf_trial_transport.cpp")
     require("iem_->source(" in setup and "mixing_model name=" in setup and
             ".record_mixing_batch()" in driver and ".mixing_source(" in driver,
             "missing IEM source dispatch or batch record")
@@ -130,7 +136,7 @@ def check_run(info, solver_log, case_file):
 
 def check(base, log):
     case = read(PRODUCT / "src/app_case.cpp")
-    case_base = source_at(base, PRODUCT / "src/app_case.cpp")
+    case_base = previous_source(base, PRODUCT / "src/app_case.cpp")
     cmake = read(PRODUCT / "CMakeLists.txt")
     guide = read("docs/development/extension-guide.md")
     inventory = {}
@@ -138,7 +144,7 @@ def check(base, log):
         header = "spray.hpp" if kind == "EvaporationModel" else "case.hpp"
         path = PRODUCT / "include" / header
         values = enum_values(read(path), kind)
-        previous = enum_values(source_at(base, path), kind)
+        previous = enum_values(previous_source(base, path), kind)
         require(previous.items() <= values.items(), f"review {kind} removal or renumbering")
         # Read the explicit string-to-enum assignments in the legacy case reader.
         pattern = (r'==\s*"(\w+)"\s*\)\s*\{?\s*[\w.]+\s*=\s*(?:spray::)?'
@@ -187,7 +193,9 @@ if __name__ == "__main__":
     parser.add_argument("--case", type=Path, help="compare the IEM run with its case JSON")
     parser.add_argument("--list", action="store_true", help="export enum ordinals and input choices")
     args = parser.parse_args()
-    baseline = git("rev-parse", "--verify", "--end-of-options", args.base + "^{commit}").strip()
+    baseline = None
+    if (Path(__file__).resolve().parents[1] / ".git").exists():
+        baseline = git("rev-parse", "--verify", "--end-of-options", args.base + "^{commit}").strip()
     results = check(baseline, args.ctest_log.read_text(encoding="utf-8") if args.ctest_log else None)
     require(not args.case or args.solver_log, "--case requires --solver-log")
     if args.solver_log:

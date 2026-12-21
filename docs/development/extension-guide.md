@@ -51,7 +51,7 @@ reaction, ensemble and mixing parameters. Preserve field order, seed,
 step index and transport caches in the caller.
 
 For each physical species or enthalpy equation the
-[transport caller](../../src/app_product.cpp)
+[transport caller](../../src/app_trial.cpp)
 passes the scalar mean, local cell volume V (m³), and molecular and
 turbulent dynamic viscosities (Pa s) to `mixing_source`. The registered
 model calls [iem_source](../../src/pdf_mix_iem.cpp) with
