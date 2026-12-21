@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import sys
+import struct
 
 import cantera as ct
 from gas_cache import dependencies, digest, get_kernel, identity, locate
@@ -82,8 +83,8 @@ def prepare(args):
     t, p, phi, dt, steps = (scalar(reac[k], k) for k in
                            ("temperature", "pressure", "phi", "dt", "steps"))
     if not (gas.min_temp <= t <= gas.max_temp and p > 0 and phi > 0 and
-            type(steps) is int and 0 < steps <= 1000000):
-        raise ValueError("reactor temperature, pressure, equivalence ratio or steps out of range")
+            (dt > 0 or args.prepare) and type(steps) is int and 0 < steps <= 1000000):
+        raise ValueError("reactor temperature, pressure, equivalence ratio, dt or steps out of range")
     lib = get_kernel(gas, files, args.cache, args.read_only)
     if any(digest(path.read_bytes()) != value for path, value in files.items()):
         raise ValueError("mechanism changed during generation")
@@ -109,6 +110,9 @@ def prepare(args):
         y = [scalar(old["y"][s], s) for s in names]
         if abs(sum(y)-1) > 2e-12 or not gas.min_temp <= t <= gas.max_temp:
             raise ValueError("invalid checkpoint composition or temperature")
+        raw = tag.encode() + struct.pack(f"=i{2 + len(y)}d", elapsed, t, p, *y)
+        if old.get("state_sha256") != digest(raw):
+            raise ValueError("gas checkpoint payload mismatch")
         gas.set_unnormalized_mass_fractions([old["y"][s] for s in gas.species_names])
         gas.TP = t, p
     else:

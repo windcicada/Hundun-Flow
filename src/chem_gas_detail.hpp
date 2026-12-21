@@ -17,7 +17,7 @@ struct GasState {
 };
 
 struct GasWork {
-  int steps{},calls{},jacobians{};
+  long long steps{},calls{},jacobians{},retries{};
 };
 
 struct GasKernel {

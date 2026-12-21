@@ -110,7 +110,7 @@ void unused_jacobian() noexcept {}
 #endif
 }  // namespace
 
-GasWork advance_gas(const GasKernel& gas, GasState& state, double dt) {
+static GasWork integrate(const GasKernel& gas, GasState& state, double dt, double atol) {
   if (!(std::isfinite(dt) && dt>=0.)) throw std::invalid_argument("invalid gas duration");
   check_state(gas,state);
   Reactor reactor(gas,state);
@@ -126,7 +126,7 @@ GasWork advance_gas(const GasKernel& gas, GasState& state, double dt) {
   std::vector<double> work(lrw);
   std::vector<int> iwork(liw);
   constexpr double kSpeciesTolerance=1.e-18;
-  std::vector<double> absolute(count,kSpeciesTolerance);
+  std::vector<double> absolute(count,atol);
   absolute.back()=1.e-8;  // K
   double relative=1.e-10, time=0., user=0.;
   int tolerance=2, task=4, status=1, options=1, method=22, index=0;
@@ -152,8 +152,18 @@ GasWork advance_gas(const GasKernel& gas, GasState& state, double dt) {
     throw std::runtime_error("gas DVODE failed, ISTATE="+std::to_string(status));
   const double final_t=trial.back();
   trial.pop_back();
-  if (!chemistry::detail::bound_chemistry_roundoff(trial,kSpeciesTolerance))
-    throw std::runtime_error("gas endpoint exceeds species roundoff budget");
+  if (!chemistry::detail::bound_chemistry_roundoff(trial,kSpeciesTolerance)) {
+    // Trace intermediates can be exhausted during ignition. Reject that
+    // endpoint and repeat from the untouched state with tighter error control.
+    if (atol<kSpeciesTolerance)
+      throw std::runtime_error("gas endpoint exceeds species roundoff budget after refinement");
+    auto retry=integrate(gas,state,dt,1.e-20);
+    retry.steps+=iwork[10];
+    retry.calls+=iwork[11];
+    retry.jacobians+=iwork[12];
+    ++retry.retries;
+    return retry;
+  }
   GasState accepted{final_t,state.p,std::move(trial)};
   check_state(gas,accepted);
   reactor.y=accepted.y;
@@ -161,5 +171,9 @@ GasWork advance_gas(const GasKernel& gas, GasState& state, double dt) {
   state=std::move(accepted);
   return {iwork[10],iwork[11],iwork[12]};
 #endif
+}
+
+GasWork advance_gas(const GasKernel& gas, GasState& state, double dt) {
+  return integrate(gas,state,dt,1.e-18);
 }
 }  // namespace hundun::detail

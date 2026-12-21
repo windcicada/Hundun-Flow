@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
 #include "chem_gas_detail.hpp"
+#include "app_identity_detail.hpp"
 #include "io_case_json_detail.hpp"
 
 #include <algorithm>
@@ -125,7 +126,7 @@ struct Trial {
   double enthalpy{},energy_error{},element_error{},mass_error{},load_s{},advance_s{};
   int step{};
 
-  void run(Node root) {
+  void initialize(Node root) {
     const double start=MPI_Wtime();
     gas.weights=values(root,"weights");
     gas.gas_constant=number(field(root,"gas_constant"));
@@ -146,16 +147,24 @@ struct Trial {
     compare(rates,values(root,"wdot"),"wdot");
     compare(cp,values(root,"cp"),"cp");
     compare(h,values(root,"h"),"h");
+    load_s=MPI_Wtime()-start;
+  }
+
+  void run(Node root) {
+    std::size_t i,n;
+    Node v;
+    Vector rates,cp,h;
+    gas.evaluate(state.t,state.p,state.y,rates,cp,h);
     const auto dt=number(field(root,"dt"));
     const int steps=yyjson_get_bool(field(root,"prepare")) ? 0 : int(number(field(root,"steps")));
     const auto initial=state.y;
     const auto h0=dot(h,initial);
     const double begin=MPI_Wtime();
-    load_s=begin-start;
     step=int(number(field(root,"step")));
     for (int k=0;k<steps;++k) {
       const auto w=advance_gas(gas,state,dt);
       work.steps+=w.steps; work.calls+=w.calls; work.jacobians+=w.jacobians;
+      work.retries+=w.retries;
       ++step;
     }
     advance_s=MPI_Wtime()-begin;
@@ -189,6 +198,15 @@ void report(Node root,const Trial& a,int ranks,double startup) {
   yyjson_mut_obj_add_str(d,out,"backend","generated");
   yyjson_mut_obj_add_int(d,out,"ranks",ranks);
   yyjson_mut_obj_add_int(d,out,"step",a.step);
+  // Bind the exact floating-point payload to this inlet, phase and species layout.
+  std::string payload=text(field(root,"identity"));
+  payload.append(reinterpret_cast<const char*>(&a.step),sizeof(a.step));
+  for (double x:{a.state.t,a.state.p}) payload.append(reinterpret_cast<const char*>(&x),sizeof(x));
+  payload.append(reinterpret_cast<const char*>(a.state.y.data()),a.state.y.size()*sizeof(double));
+  RuntimeSha256Digest checksum{};
+  if (!runtime_sha256_bytes({reinterpret_cast<const std::uint8_t*>(payload.data()),payload.size()},checksum))
+    throw std::runtime_error("cannot identify reactor state");
+  yyjson_mut_obj_add_str(d,out,"state_sha256",checksum.data());
   yyjson_mut_obj_add_real(d,out,"t",a.state.t);
   yyjson_mut_obj_add_real(d,out,"p",a.state.p);
   yyjson_mut_obj_add_real(d,out,"h_J_kg",a.enthalpy);
@@ -200,6 +218,7 @@ void report(Node root,const Trial& a,int ranks,double startup) {
   yyjson_mut_obj_add_real(d,out,"advance_s",a.advance_s);
   yyjson_mut_obj_add_int(d,out,"dvode_steps",a.work.steps);
   yyjson_mut_obj_add_int(d,out,"rhs",a.work.calls);
+  yyjson_mut_obj_add_int(d,out,"retries",a.work.retries);
   yyjson_mut_obj_add_int(d,out,"jacobians",a.work.jacobians);
   auto* y=yyjson_mut_obj_add_obj(d,out,"y");
   for (std::size_t j=0;j<a.state.y.size();++j)
@@ -230,6 +249,14 @@ int run_gas(MPI_Comm comm,int argc,char** argv) {
   int failed=0;
   try {
     if (!doc) throw std::runtime_error("invalid gas metadata");
+    trial.initialize(yyjson_doc_get_root(doc.get()));
+  } catch (const std::exception& e) {
+    failed=1;
+    std::cerr<<"gas rank "<<rank<<": "<<e.what()<<'\n';
+  }
+  MPI_Allreduce(MPI_IN_PLACE,&failed,1,MPI_INT,MPI_MAX,comm);
+  if (failed) return 1;
+  try {
     trial.run(yyjson_doc_get_root(doc.get()));
   } catch (const std::exception& e) {
     failed=1;
