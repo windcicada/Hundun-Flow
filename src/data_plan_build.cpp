@@ -183,7 +183,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       if (!configured) return configured;
       configured = candidate->esf.configure(model, candidate->reaction, candidate->patch,
           candidate->geometry.global_cells(), candidate->spray.vapor_index(), option_rank==0);
-      if (configured && option_rank==0 && candidate->esf.enabled())
+      if (configured && option_rank==0 && !candidate->esf.fuels().components.empty())
         candidate->esf.describe_fuel(candidate->reaction.gas_identity());
       if (configured && (options & kLocalFlux) && !candidate->esf.flux_stencil().size)
         return Status{StatusCode::invalid_plan, kProductInput};

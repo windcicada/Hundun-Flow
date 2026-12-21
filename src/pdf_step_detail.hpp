@@ -36,8 +36,8 @@ public:
                    const ProductReactionSources &gas, MeshPatch patch,
                    Int3 global_cells, std::size_t vapor=SIZE_MAX, bool report=true) {
     deterministic_ = split_pasr(model);
-    if (!model.reaction.esf && !deterministic_)
-      return {};
+    const bool mean_only=!model.reaction.esf && !deterministic_;
+    if (mean_only && model.reaction.fuels.empty()) return {};
     const auto cells = patch.cells;
     begin_ = patch.begin;
     global_cells_ = global_cells;
@@ -49,13 +49,16 @@ public:
         std::getenv("HF_P1_TEST") && std::getenv("HF_P2_CARRIER"));
     fixed_chemistry_carrier_=!std::getenv("HF_P1_TEST") && model.time.scheme==TimeScheme::cn_be &&
         model.solver.coupling==CouplingKind::outer_corrected;
-    chemistry_screen_=!deterministic_ && !model.reaction.unscreened &&
+    chemistry_screen_=!mean_only && !deterministic_ && !model.reaction.unscreened &&
         model.reaction.representation==ReactionSpec::Representation::direct_cantera;
     if (const auto* error=fuels_.bind(model,gas.gas_identity(),vapor,
                                      chemistry_screen_ || dyn711(),dynamic_tcr())) {
       if (report) std::fprintf(stderr,"reaction.fuels: %s\n",error);
       return invalid();
     }
+    // Mean equations also publish the accepted chemical fuel balance.
+    // They do not allocate stochastic fields or use ESF reaction screening.
+    if (mean_only) return {};
     cells_ = cells;
     ns_ = gas.gas_identity().species_names.size();
     gas_fingerprint_=gas.fingerprint();
@@ -411,7 +414,7 @@ public:
   }
   std::uint64_t owned_bytes() const noexcept {
     if (!enabled())
-      return 0;
+      return fuels_.bytes();
     std::uint64_t bytes =
         fuels_.bytes() + thermal_entries_.capacity()*sizeof(ThermalEntry) +
         sizeof(*this) + pasr_fraction_.capacity()*sizeof(double) + query_native_.capacity()*sizeof(ThermoState) + query_samples_.capacity()*sizeof(portable::GasSample) + query_keys_.capacity()*sizeof(double) + (chemistry_batch_ ? chemistry_batch_->owned_bytes() : 0) + reactor_samples_.capacity()*sizeof(portable::GasSample) + immersed_bytes_ + workspace_->owned_bytes() +

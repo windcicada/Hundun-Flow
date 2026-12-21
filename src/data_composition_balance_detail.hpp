@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Year.M: 2026.09
 #pragma once
 #include "app.hpp"
+#include "chem_fuel_detail.hpp"
 #include "portable.hpp"
 #include "linsys_equation_detail.hpp"
 #include "bc_scalar_detail.hpp"
@@ -135,7 +136,8 @@ class CompositionBalanceLedger {
       }
     return sum;
   }
-  Status finish(ReductionEngine& reductions, DriverConservationReport& out) {
+  Status finish(ReductionEngine& reductions, DriverConservationReport& out,
+                const FuelMap* fuel=nullptr) {
     Status local;
     if (!active()) local=invalid();
     for (const auto s : mapping_)
@@ -183,6 +185,7 @@ class CompositionBalanceLedger {
       for(unsigned t=0;t<term_count;++t)global[s][t]=reduced[s*width+t];
       bounds[s]=reduced[s*width+term_count];
       report(species[s],global[s],bounds[s]);
+      species[s].fuel_component=fuel && fuel->contains(s);
     }
     for (std::size_t e=0;e<ne;++e) {
       Row element{};

@@ -131,10 +131,14 @@ struct FuelMap {
       } else if (liquid_fuel) {
         // A separate or mixed gas injection still needs an explicit list.
         if (model.patch_inlets)
-          for (const auto& patch:model.patch_inlets->patches)
-            for (const auto& scalar:patch.boundary.scalars)
+          for (const auto& patch:model.patch_inlets->patches) {
+            const auto& bc=patch.boundary;
+            if (bc.flow_kind!=BoundaryKind::mass_flow_inlet && bc.flow_kind!=BoundaryKind::velocity_inlet)
+              continue;
+            for (const auto& scalar:bc.scalars)
               if (scalar.stable_name=="Z" && scalar.kind==ScalarBoundaryKind::dirichlet &&
                   scalar.value>0.) return "declare the gas and liquid streams in reaction.fuels";
+          }
         k=vapor;
         origin="evaporation";
       } else {

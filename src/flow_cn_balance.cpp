@@ -336,7 +336,7 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
       }
     }
     status=product.reductions.consensus(status);if(!status)return status;
-    status=mean_ledger.finish(product.reductions,run.conservation);
+    status=mean_ledger.finish(product.reductions,run.conservation,&product.esf.fuels());
     if(!status)return status;
   }
   if(esf_composition_ledger.active()) {
@@ -367,9 +367,7 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
         esf_composition_ledger.add(c,Ledger::density_update,density_rate*current_mean/fields);
       }
     }
-    status=esf_composition_ledger.finish(product.reductions,run.conservation);
-    if (status) for (const auto& c:product.esf.fuels().components)
-      run.conservation.species_balance[c.index].fuel_component=true;
+    status=esf_composition_ledger.finish(product.reductions,run.conservation,&product.esf.fuels());
     if(status)for(const auto& species:run.conservation.species_balance) {
       if(outer_rank==0)std::fprintf(stdout,
           "esf_species_balance species=%s defect_kg_s=%.17g relative=%.17g limit=1e-6 storage_roundoff_bound=%.17g roundoff_applied=%d revision=%llu step_committed=0\n",
