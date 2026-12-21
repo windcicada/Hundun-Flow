@@ -10,7 +10,7 @@
 
 ### COAST 数值算法基线
 
-- For a solver change, start with [step state](docs/development/VARIABLES.md), the [migration ledger](docs/development/migration.md) and [model examples](docs/development/extension-guide.md). Follow the [targeted checks](docs/development/contributing.md) before release. Develop the COAST path first. Keep strict available for explicit conservation and restart regressions. Until a case passes the [mode transition gates](docs/development/migration.md), preserve its existing runtime choice. Reject unsupported modes before a step and never silently change algorithms.
+- For a solver change, start with [step state](docs/development/VARIABLES.md), the [migration ledger](docs/development/migration.md) and [model examples](docs/development/extension-guide.md). Follow the [targeted checks](docs/development/contributing.md) before release. Use the running COAST Fortran case as the sole numerical and timing baseline. Retain historical strict code and evidence, but do not run strict regressions, cross-version checkpoint comparisons or three-way benchmarks. Check the independent COAST step first, then its continuous window and its own restart. Retain the observed velocity limits through parity and timing. Remove artificial clamps in a separate change after that baseline is sealed. Until a case passes the [mode transition gates](docs/development/migration.md), preserve its existing runtime choice. Reject unsupported modes before a step and never silently change algorithms.
 
 - Hundun-Flow 优先采用 COAST 的成熟方法，以 Hundun 风格的 C++ 实现，继承已验证有效的修正和优化；COAST 源码作为只读参考。
 - 每项迁移先固定 COAST 的版本、编译配置及算例实际运行后端，再对齐方程系数、IBM、物性、边界条件、时间推进、耦合顺序、线性求解和收敛判据。逐模块记录对应关系及验收状态。

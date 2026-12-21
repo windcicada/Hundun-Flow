@@ -15,9 +15,13 @@ case configuration, run identity and checkpoint. Keep existing cases and
 archives on their recorded semantics. Require a validated conversion for
 a change of mode. Reject ambiguous histories. Never silently fall back.
 
-Use each case's own precision, convergence and iteration controls. Report
-strict balances separately without driving more iterations or rejecting
-a reference step on extra criteria. Preserve the strict acceptance gates.
+Use each case's own precision, convergence and iteration controls. Compare directly
+to the actual Fortran run. Check physical validity, conservation, work,
+the final decision and all restart history on the COAST path. Archive the
+legacy strict evidence without running it as a regression gate. Separate
+controlled iteration studies from production inputs. Record the matched
+timing baseline before removing temporary internal speed limits. Preserve
+physical boundaries, positivity checks and stability requirements.
 
 ## PDF ownership
 

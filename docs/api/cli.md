@@ -16,7 +16,7 @@ hundun run <case-dir> --output <run-dir> --steps <N>
 `case-dir` 包含 `case.json` 及其直接引用的数据文件。`validate` 不推进时间步；`init-case` 创建模板。旧式 `hundun case.json`、`--validate` 和 `--print-resolved` 不属于当前 CLI。
 
 This release still runs `strict` by default in the CLI and public service.
-Specify `--solver-mode strict` for conservation regressions. A request for
+Legacy strict records are historical. A request for
 the full `coast` plan returns detail 10511 before output or trial creation.
 Its PDF kernels support stage comparisons. The [mode transition gates](../development/migration.md)
 govern the future default for supported new cases.

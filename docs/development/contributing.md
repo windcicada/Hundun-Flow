@@ -35,6 +35,11 @@ describes declaration order. Verify the wire and archive mapping separately.
 The six witnesses check source references and test presence. They cannot
 establish which path a production call actually took.
 
+For COAST integration use a targeted build and the explicit COAST run.
+Check the independent step, then the continuous case and its own restart
+against Fortran. Omit unrelated model suites and legacy strict runs.
+Use instrumentation separately from timing.
+
 For a review covering all six examples, build their test targets first.
 Save the output from the configured build directory and check it as follows.
 
