@@ -154,7 +154,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
       if (!save_coast_archive(a,c,archive,log,writes.done())) return {StatusCode::invalid_case,10517U};
     }
     if (variable && writes.visit) {
-      timer.phase(5U);
+      timer.phase(4U);
       report.failure_phase=ApplicationFailurePhase::visit;
       if (!gas_visit(a,c,options.run_directory,model.reference_pressure))
         return {StatusCode::invalid_case,10517U};
