@@ -553,7 +553,7 @@ static Status run_application(MPI_Comm communicator,
   // Gate before directory creation, restart loading and any state mutation.
   if (run.mode != detail::SolverMode::strict) {
     if (rank == 0)
-      std::fprintf(stderr, "solver_mode=coast unavailable: step history and PDF order "
+      std::fprintf(stderr, "solver_mode=coast unavailable: coupled advancement and restart "
                            "are unverified. No step executed.\n");
     return {StatusCode::invalid_plan, kUnavailableSolver};
   }

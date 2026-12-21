@@ -3,6 +3,7 @@
 #pragma once
 #include "hundun/v04_case.hpp"
 #include "models_esf_detail.hpp"
+#include "comb_pdf_detail.hpp"
 
 #include <cmath>
 #include <optional>
@@ -16,6 +17,10 @@ struct Iem {
     const double cd = 2 / c_z;
     if (!std::isfinite(cd)) return {};
     return Iem{cd};
+  }
+
+  PdfIem transport(PdfMath math = PdfMath::scalar) const noexcept {
+    return {static_cast<float>(cd),math};
   }
 
   portable::Status source(double volume, double molecular, double turbulent,

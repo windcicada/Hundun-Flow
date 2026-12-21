@@ -30,9 +30,20 @@ a reference step on extra criteria. Preserve the strict acceptance gates.
   and exposes pre-reset scaling and post-transport composition closure.
   `solver_pdf_linear_detail.hpp` takes one assembled system and a caller
   providing global sums, maxima and correction halo exchange.
-* Independent assembly, exceptional thermodynamic states, breakdown
-  policies, chemistry, coupling and restart selection still require
-  verification. Checkpoint encoding and the public ABI remain unchanged.
+* The `SolverMode::coast` overload in
+  [solver_pdf_transport_detail.hpp](../../versions/v0.4/src/solver_pdf_transport_detail.hpp)
+  runs independent compressible IEM transport on a structured block. Supply
+  one step-start state, pressure work inputs, stochastic forcing, patch
+  data and solver controls. Each field gets two sweeps. Each sweep shares
+  the limited face diffusivity across species and enthalpy. Only owned
+  values are updated. The auxiliary solution drives all physical IEM rows.
+* The registered IEM exposes `transport(math)`. Select the CPU math backend
+  explicitly when matching vectorized single-precision powers. The scalar
+  path can differ in the low bits. Unknown patches fail collectively.
+  See `pdf_transport_test` in the ESF test for a complete block example.
+* This stage does not advance chemistry, pressure coupling or the full
+  time history. Checkpoint encoding and the public ABI remain unchanged.
+  Verify these stages and the input adapter before enabling coupled runs.
 
 ## Step ownership
 
@@ -57,8 +68,8 @@ local names expire with the extraction. No public wrapper is needed.
 | Inline acceptance and rollback | `commit_step`, `discard_step` | Rotate accepted history once on success. Discard trial side state before retry or fatal time handling | Continuous run and native restart, including face flux and transport cache |
 
 The [existing driver](../../versions/v0.4/src/core_product_freeze.cpp)
-still contains plan construction and numerical work. Splitting the
-PDF solve into `advance_pdf` is pending. Keep the original field order,
+still contains strict plan construction and numerical work. Further
+extraction of its retry loop must preserve the original field order,
 pass order, failure sites, reduction sequence and workspace lifetime when
 moving it. Verify each rejected pass and the work already performed
 before comparing the final mean.

@@ -5,6 +5,7 @@
 #include "physics_pdf_recovery_detail.hpp"
 #include "solver_pdf_linear_detail.hpp"
 #include "solver_pdf_reference_detail.hpp"
+#include "solver_pdf_transport_detail.hpp"
 #include "models_esf_detail.hpp"
 #include <cmath>
 #include <iostream>
@@ -23,6 +24,8 @@ bool registered_iem() {
   spec.esf->fields = 4;
   const auto model = comb::kIem.bind(spec);
   if (!model || model->cd != 2 || comb::kIem.id != 1) return false;
+  const auto matrix = model->transport(comb::PdfMath::vector);
+  if (matrix.cd != 2.f || matrix.supported() != comb::pdf_vector_math) return false;
 
   // One implicit source update, V = rho = dt = mu + mu_t = 1 in SI.
   // Each fluctuation halves, preserving both species means and mean h.
@@ -108,6 +111,71 @@ bool pdf_linear_test() {
          auxiliary.error == std::min(initial/2.f,capped.error);
 }
 
+bool pdf_transport_test() {
+  using namespace hundun::v04::detail;
+  const PdfTime time{1.f,1.e-30f,std::numeric_limits<float>::epsilon(),{2.f}};
+  // Only the last component has a local extremum. It sets the shared limiter.
+  const PdfFace face{.25f,8.f,2.f,1.f,1.f,1.f,1.f,.125f,.25f};
+  auto q=[](int c,int i) { return float(c==7 && i==-1 ? 1 : i); };
+  if (pdf_face(face,7,time.small,time.epsilon,q)!=.21875f ||
+      pdf_face(face,8,time.small,time.epsilon,q)!=3.f) return false;
+
+  // One cell with two halo layers. Unit time and IEM coefficients; the
+  // retained pressure outlet has unit conductance and fixed ghost values.
+  const PdfLayout box{1,1,1};
+  const int p=box.cell(0,0,0);
+  float one[125], zero[125]{}, half[125], metric[125], xyz[3][125], fluid[125];
+  int marker[125]{};
+  unsigned char inlet[125]{};
+  box.each(2,[&](const int* pos,int i,int) {
+    fluid[i]=one[i]=1.f; half[i]=.5f; metric[i]=.70f;
+    for (int d=0; d<3; ++d) xyz[d][i]=float(pos[d]);
+  });
+  PdfGrid g{{1,1,1},{},one,one,one,zero,fluid,marker,inlet,one,
+            {one,one,one},{one,one,one}};
+  for (int d=0; d<3; ++d) {
+    g.axis[d]={half,zero,xyz[d],{zero,zero,zero}};
+    g.axis[d].metric[d]=metric;
+  }
+  if (g.work(p,2.f)!=6.f) return false;
+  fluid[p-1]=0.f;
+  if (g.work(p,2.f)!=2.f) return false; // Both pressure terms are masked.
+  fluid[p-1]=1.f;
+  const float past[]={.25f,-8.f,.25f,-2.f,1.f,-5.f};
+  float history[6][125]{}, value[6][125]{};
+  std::vector<PdfScalar> scalars;
+  for (int c=0; c<6; ++c) {
+    history[c][p]=past[c];
+    value[c][p+1]=c%2 ? 0.f : .75f;
+    scalars.push_back({value[c],history[c],zero,1.f,1.e-6f,4});
+  }
+  struct Local : LocalPdf { void exchange(float*) { ++halos; } } comm;
+  auto patch=[](int face,int,int,int) { return PdfBoundary{face==1 ? -6 : -5}; };
+  if (advance_pdf(SolverMode::strict,g,time,2,1,scalars,patch,comm) || comm.halos)
+    return false;
+  struct Trace : PdfTrace {
+    int* checked;
+    float link;
+    void row(int,int,float,const PdfRow&,const PdfRow& a,const PdfRow&) {
+      if (a.center==link && a.xp==link && (link || a.rhs==0.f)) ++*checked;
+    }
+  };
+  // Both passes use the same history. Physical fields relax to the solved
+  // auxiliary species and h. An immersed inlet clears only the spatial row.
+  const float expected[][6]={{.5f,-2.f,.5f,0.f,.75f,-1.f},
+                             {.25f,-8.f,.25f,-5.f,.625f,-6.5f}};
+  for (int owner=0; owner<2; ++owner) {
+    inlet[p]=static_cast<unsigned char>(owner);
+    int checked=0;
+    if (!advance_pdf(SolverMode::coast,g,time,2,1,scalars,patch,comm,
+                     Trace{{},&checked,1.f-owner}) || checked!=12) return false;
+    for (int c=0; c<6; ++c)
+      if (!near(value[c][p],expected[owner][c],1.e-6) || history[c][p]!=past[c])
+        return false;
+  }
+  return true;
+}
+
 bool pdf_inputs() {
   using namespace hundun::v04::detail;
   using Model = PdfRecovery<2,2>;
@@ -142,6 +210,7 @@ bool pdf_inputs() {
 }
 
 int main() {
+  if (!pdf_transport_test()) return 35;
   if (!pdf_inputs() || !pdf_linear_test()) return 34;
   if (!registered_iem()) return 33;
   // Molecular diffusion drives noise with zero SGS viscosity. The limiting
