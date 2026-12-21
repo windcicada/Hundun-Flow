@@ -4,10 +4,9 @@
 
 #pragma once
 #include "hundun/v04_app.hpp"
+#include "solver_mode_detail.hpp"
 
 namespace hundun::v04::detail {
-enum class SolverMode { strict, coast };
-
 struct RunPlan {
   SolverMode mode{SolverMode::strict};
   bool trace_stages{};
