@@ -77,6 +77,21 @@ bool prepare_coast_scalars(CoastBlock& a) {
   }
   if (!a.minimum(valid ? 1.f : 0.f)) return false;
 
+  // For a new blended inlet, the old physical archive can still carry a
+  // pure CH4 stream. Prescribe just its inlet owners before halo exchange
+  // and moment recovery. Otherwise the first auxiliary reset and the
+  // stochastic gradients on neighboring ranks would see the old fuel.
+  // Native continuation already holds its own accepted, signed history.
+  if (a.has("inlet_blend")) {
+    const auto* fuel=a.f("inlet_blend");
+    const auto* inlet=a.i("inlet");
+    a.each([&](int p,int,int,int) {
+      if (!inlet[p]) return;
+      f[4*n+p]=1.f;
+      f[5*n+p]=fuel[7];
+      for (int slot=14;slot<46;++slot) f[slot*n+p]=fuel[(slot-14)%8];
+    });
+  }
   // Pressure is absolute. Only the processor interfaces need refreshing.
   a.exchange(pressure,2);
   std::fill_n(f+6*n,8*n,0.f);
