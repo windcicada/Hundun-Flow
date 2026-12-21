@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 步首 | [prepare_flow](../src/flow_predict_detail.hpp) | 保存速度等流动槽、绝压和密度。更新压力梯度、入口、分子黏度、Vreman 黏度、扩散系数和步长。先计算残差尺度，再保存 PDF 历史并用前一时刻的物理场均值重置场 0 的当前层和步首层 |
 | 随机源 | [advance_step](../src/app_step.cpp)、[抽样](../src/pdf_noise.cpp) | 应用启用的步长上限和增长约束。根进程抽取 6 个随机数，广播三方向共 12 个成对符号，构造物理场随机源 |
-| PDF 输运 | [次序](../src/pdf_schedule_detail.hpp)、[装配和求解](../src/pdf_transport_detail.hpp) | 场 0 先完成两遍。场 1 至 4 依次各做两遍，每遍按组分次序解 7 个比摩尔数和 1 个比焓。共 80 次标量求解，包括氮气。生产分组路径共装配 10 组共享隐式行 |
+| PDF 输运 | [次序](../src/pdf_schedule_detail.hpp)、[装配和求解](../src/pdf_transport_detail.hpp) | 场 0 先完成两遍，然后依次处理各物理场。按物种表及焓位置生成方程，每八列成组装配，余列分别装配并沿用该遍的预条件。原七物种、四物理场配置共 80 次求解、10 组共享隐式行 |
 | 闭合与反应 | [场反应](../src/pdf_reaction_detail.hpp)、[反应器](../src/chem_reactor_detail.hpp) | 完成全部输运后闭合物理场。用输运后的组分和进入本步反应时已有的逐场温度、密度做化学积分。将物理场平均增量加到辅助场，再次闭合物理场 |
 | 物性 | [状态更新](../src/pdf_state_detail.hpp)、[热力学反演](../src/pdf_recovery_detail.hpp) | 步内先取物理场矩，再反演五场。首次读取物理档时只反演四个物理场，在必要的焓修复后取矩。载体密度的降噪与时间导数见[变量表](variables.md) |
 | 流动外迭代 | [advance_flow](../src/flow_step_detail.hpp) | 按输入执行 `itnum` 轮。各轮重建居中密度和中点场，第二轮起更新压力梯度和 Vreman 黏度。依次输运三个速度分量和混合分数，求一次压力修正，更新速度、压力、密度和面通量。流动部分共 `5 × itnum` 次线性求解 |

@@ -18,9 +18,34 @@ mpirun -np "$NP" ./hundun input.d
 | --- | --- |
 | 原始 `input.d` | 按位置、控制组、具名选项和配套文件读取。无参数启动时在当前工作目录查找。步数 `lstep` 在档案步号上累加。 |
 | 对应 JSON | 以 `format="coast-jl4-iem"` 声明配置，按 `input`、`output_control`、`time_control`、`flow_control`、`debug_control`、`models` 分组。仍使用同一套辅助文件。可执行 `./hundun run case.json --output ../run --steps 3 --trace-stages`，生产推进沿用原 MPI 作业。 |
-| COAST 发布包 JSON | 识别发布结构。当前直读仅覆盖同一物理组合，ARM2、单随机场、TCR 等其他组合未通过这里的验收。 |
-| 已有 Hundun JSON | 保留 [CaseCompiler](../src/app_case.cpp) 处理的配置和原有运行语义，单独管理。 |
+| Hundun 结构分区 JSON | 使用 SI 单位、分区网格和明确的 COAST 耦合选择，与原例共用主控制、物理档、时间推进及输出。见下文。 |
+| COAST 发布包 JSON | [预检](../src/io_release_detail.hpp)检查资源、边界文件、机理目录、控制量及每个原始分区的首记录。可用环境变量 `HUNDUN_COAST_DATA` 指定同时含注册表和燃料的安装目录。当前仅输出诊断，尚未启用发布模型推进。 |
+| 既有其他 Hundun JSON | 保留 [CaseCompiler](../src/app_case.cpp) 原有模型和恢复语义。与结构网格求解器共用时间循环，候选求解与历史提交仍在各自模块内。 |
 | 已有分区二进制集 | 保留 [coast.in 格式](development/coast-run.md)，可复现实验室已保存的步首。 |
+
+## 分区输入及求解顺序
+
+原有物理档可直接由 input.d 启动。若已有等价的专用 JSON，可用[转换工具](../tools/case_partition.py)写出独立的 Hundun 输入。两个 JSON 存放于原算例目录以保持资源相对路径。运行时只读所选的主输入和它的配套文件。
+
+~~~sh
+python3 tools/case_partition.py EXEC/linked.json EXEC/case.json
+mpirun -np "$NP" ./hundun run EXEC/case.json --output run --steps 3 --restart-interval 1 --trace-stages
+~~~
+
+该结构分区配置要求 schema_version 为 1，units 为 SI，mesh.kind 为 partitioned，solver.coupling 为 coast。原主输入的控制项分列在 mesh、flow、solver、time、turbulence、thermophysics、reaction、restart 和 schemes 中。boundaries.data_file 指定 boundary_conditions.d。物理模型按实际输入和链接文件核对。未给出已核验的热化学、流动或边界条件时，程序在步首前报告缺项。
+
+可选的 chemistry.species 给出完整的输运物种排列。下面的示例仅调整求解次序，物理场数保持不变。
+
+~~~json
+{
+  "chemistry": {
+    "backend": "native",
+    "species": ["N2", "H2O", "O2", "H2", "CO", "CH4", "CO2"]
+  }
+}
+~~~
+
+[布局](../src/data_species_detail.hpp)由已核验的相和场数形成。启动摘要 PLAN 输出实际次序和方程数。视图同时映射当前值、时间历史、噪声、尺度、停止条件及入口。化学、监视、物理档和 VisIt 保持原相的物种顺序。新排列绑定原生重启身份，恢复时使用相同排列。保留原始次序时，原生档沿用原身份规则。时钟来自存档的已接受时间层。
 
 ## 求解与输出
 

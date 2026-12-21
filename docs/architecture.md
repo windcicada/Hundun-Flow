@@ -12,6 +12,14 @@
 | 通用算例 | [CaseCompiler](../src/app_case.cpp) 组织输入和跨进程传播。[计算计划](../src/data_plan_build.cpp) 配置物理模型和工作区。[执行图](../src/data_plan_graph.cpp) 约束读写顺序。候选、历史恢复和状态提交分别由对应的流动与数据模块负责。 |
 | 线性代数 | 结构网格分区交换由 [BlockExchange](../src/mpi_block_detail.hpp) 负责。通用求解器分开 [Krylov 调度](../src/linsys_krylov.cpp)、[矩阵作用](../src/linsys_mg_apply.cpp)、[多重网格周期](../src/linsys_mg_cycle.cpp) 和各算法。 |
 
+## 时间循环与状态所有者
+
+[run_window](../src/app_driver_detail.hpp) 维护推进窗口、已接受步号、终止和检查点触发条件。[结构分区](../src/app_coast.cpp) 与 [既有候选推进](../src/app_driver.cpp) 在同一循环中提供各自的单步操作。物理档按启动后的步数触发原生检查点，既有候选推进按绝对步号触发。两者均先提交成功步，再观察输出。数值试算、内部历史轮换、MPI 数据结构和输出服务仍有各自的实现。
+
+[结构分区 SI 输入](coast.md) 与原例共用控制解析、布局、读档及推进。分区二进制集通过不同的状态读入器汇入同一个求解阶段。物种映射与[气相库](mechanisms.md)共用逆排列校验，JL4 的两套分子量、反应级数及定温定密度积分保留在原生实现。通用气相库的恒压积分未用于替换这段反应子步。
+
+[稳定编号](../src/data_case_ids.hpp)负责外部编码、反向解析和有效性检查。调整内部枚举时保留已发布的编号和保留位，使用 [登记检查](../tools/check_model_consistency.py) 核对新增项。
+
 ## 修改前后的核对顺序
 
 1. 从[源码索引](files.md)找入口，在[变量字典](variables.md)核对单位、时层、字段布局及写入者。追踪模型从配置到运行时、归档和重启的完整路径。
