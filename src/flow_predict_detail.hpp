@@ -73,7 +73,7 @@ bool refresh_viscosity(View& a, const double* weight) {
   return low>0.f && std::isfinite(peak);
 }
 
-// Pure methane through a plane immersed inlet normal to +y. The static
+// Linked JL4 fuel through a plane immersed inlet normal to +y. The static
 // external patch tables and the owner mask are supplied by the mesh view.
 // Density is imposed on the current and midpoint levels only. The saved
 // species moment is still the one from the preceding accepted step.
@@ -83,14 +83,26 @@ bool update_inlet(View& a, const double* weight, const PdfRecovery<7,4>& model) 
   const float temp = *a.f("inlet_temp");
   const float pressure = *a.f("inlet_pressure");
   if (!(rate>0.f && pressure>0.f && temp>0.f && weight[0]>0. && model.gas_constant>0.)) return false;
-  const double mole = 1./weight[0];
-  const double t = temp;
-  const auto& fuel = model.table[0];
-  const auto& c = t>fuel.split ? fuel.high : fuel.low;
-  double h = t*(c[4]*mole)/5.;
-  for (int j=4; j>0; --j) h = (c[j-1]*mole/double(j)+h)*t;
-  const float enth = float(model.gas_constant*(h+c[5]*mole));
-  const float den = float(double(pressure)/(model.gas_constant*t*mole));
+  // The physical-deck reader has already evaluated a blend from the NASA
+  // table at inlet T,p. Old methane-only partition inputs carry T and p.
+  const auto* blend = a.has("inlet_blend") ? a.f("inlet_blend") : nullptr;
+  std::array<float,7> composition{};
+  float enth, den;
+  if (blend) {
+    std::copy_n(blend,7,composition.begin());
+    enth=blend[7];
+    den=blend[8];
+  } else {
+    const double mole = 1./weight[0];
+    composition[0]=float(mole);
+    const double t = temp;
+    const auto& fuel = model.table[0];
+    const auto& c = t>fuel.split ? fuel.high : fuel.low;
+    double h = t*(c[4]*mole)/5.;
+    for (int j=4; j>0; --j) h = (c[j-1]*mole/double(j)+h)*t;
+    enth = float(model.gas_constant*(h+c[5]*mole));
+    den = float(double(pressure)/(model.gas_constant*t*mole));
+  }
   const auto* owner = a.i("inlet");
   const auto g = flow_grid(a);
   float capacity = 0.f;
@@ -121,14 +133,14 @@ bool update_inlet(View& a, const double* weight, const PdfRecovery<7,4>& model) 
       mid[cell] = previous_field[cell] = f[cell] = value;
     };
     set(0,0.f); set(1,velocity); set(2,0.f);
-    set(4,0.f); set(5,enth);
+    set(4,blend ? 1.f : 0.f); set(5,enth);
     pnow[p] = pold[p] = pressure;
     rho[p] = bar[p] = den;
     temperature[p] = temp;
     for (int j=0; j<5; ++j) {
       field_t[5*p+j] = temp;
       field_rho[5*p+j] = den;
-      for (int k=0; k<7; ++k) set(6+8*j+k,k ? 0.f : float(mole));
+      for (int k=0; k<7; ++k) set(6+8*j+k,composition[k]);
       set(13+8*j,enth);
     }
   });

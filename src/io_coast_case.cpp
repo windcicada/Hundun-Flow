@@ -268,7 +268,28 @@ std::string json_string(yyjson_val* value) {
   return text;
 }
 
-Values read_json(const Path& path) {
+void read_feed(yyjson_val* object, CoastFuel& feed) {
+  require(yyjson_is_obj(object) && yyjson_obj_size(object)==2,
+          "fuel requires basis and composition");
+  feed.basis=json_string(yyjson_obj_get(object,"basis"));
+  require(feed.basis=="mole" || feed.basis=="mass","fuel.basis must be mole or mass");
+  auto* composition=yyjson_obj_get(object,"composition");
+  require(yyjson_is_obj(composition) && yyjson_obj_size(composition)>0,
+          "fuel.composition must be a nonempty species map");
+  std::size_t i,n;
+  yyjson_val *key,*item;
+  yyjson_obj_foreach(composition,i,n,key,item) {
+    const auto name=json_string(key);
+    const auto id="fuel.composition."+name;
+    require(name=="CH4" || name=="H2",id+" is not a supported JL4 inlet fuel");
+    require(yyjson_is_raw(item),id+" requires a numeric amount");
+    const auto x=Value{id,std::string(yyjson_get_raw(item),yyjson_get_len(item)),
+                       Kind::number}.as<double>();
+    require(x>=0. && feed.composition.emplace(name,x).second,id+" negative or duplicate");
+  }
+}
+
+Values read_json(const Path& path, CoastCase& c) {
   const auto doc=read_document(path);
   auto* root=yyjson_doc_get_root(doc.get());
   if (release_case(root))
@@ -278,6 +299,8 @@ Values read_json(const Path& path) {
           "expected JSON format coast-jl4-iem");
   std::set<std::string> groups{"format","input","output_control","time_control",
                                "flow_control","debug_control","models"};
+  for (const char* optional : {"fuel","chemistry"})
+    if (yyjson_obj_get(root,optional)) groups.insert(optional);
   Values values;
   std::size_t i,n;
   yyjson_val *section,*object;
@@ -285,6 +308,19 @@ Values read_json(const Path& path) {
     const auto name=json_string(section);
     require(groups.erase(name)==1,"unknown or repeated JSON group "+name);
     if (name=="format") continue;
+    if (name=="fuel") {
+      read_feed(object,c.feed);
+      continue;
+    }
+    if (name=="chemistry") {
+      require(yyjson_is_obj(object) && yyjson_obj_size(object)==1,
+              "JL4 chemistry accepts backend only; input.mechanism selects the linked mechanism");
+      c.backend=json_string(yyjson_obj_get(object,"backend"));
+      require(c.backend!="kinetix",
+              "JL4 KinetiX unavailable: specified orders and low-concentration extension unverified");
+      require(c.backend=="auto" || c.backend=="native","expected chemistry.backend auto or native");
+      continue;
+    }
     require(yyjson_is_obj(object),name+" needs an object");
     std::size_t j,m;
     yyjson_val *key,*item;
@@ -398,7 +434,8 @@ void read_primary(Values& v, CoastCase& c) {
           "invalid reference state or boundary length");
   require(c.fuel_name=="methane" && c.mechanism=="jl4" && c.burn && c.chemkin_format &&
           c.solver=="vode" && c.co2_content==0 && c.h2_content==0,
-          "expected methane JL4, CHEMKIN and VODE without CO2 or H2 blending");
+          "expected methane/jl4 linked VODE files with legacy co2_content and h2_content zero; "
+          "specify CH4/H2 in fuel.composition or the immersed boundary");
   require(c.pdf && c.fields==4 && c.noise_reduction && c.mixing=="iem" &&
           c.cd_mode=="manual" && c.cd>0,"expected four paired PDF fields and manual IEM");
   require(!c.turbstat && !c.turbread && c.statistics_start_step>=0 && !c.phase_averaging &&
@@ -661,11 +698,17 @@ CoastCase read_coast_input(const Path& input) {
   c.root=c.input.parent_path();
   require(c.json || c.input.filename()=="input.d","expected input.d or a COAST JSON file");
   try {
-    auto values=c.json ? read_json(c.input) : read_deck(c.input);
+    auto values=c.json ? read_json(c.input,c) : read_deck(c.input);
     read_primary(values,c);
     read_controls(values,c);
     read_models(values,c);
     values.done();
+    if (!c.feed.composition.empty()) {
+      values.parameters<<"fuel.basis="<<c.feed.basis<<'\n';
+      for (const auto& part:c.feed.composition)
+        values.parameters<<"fuel.composition."<<part.first<<'='<<part.second<<'\n';
+    }
+    if (c.backend!="native") values.parameters<<"chemistry.backend="<<c.backend<<'\n';
     c.parameters=values.parameters.str();
     read_companions(c);
   } catch (const std::runtime_error& error) {

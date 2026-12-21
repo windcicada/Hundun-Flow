@@ -2,6 +2,8 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
 #include "bc_coast_detail.hpp"
+#include "chem_coast_detail.hpp"
+#include "io_coast_case_detail.hpp"
 #include "io_coast_detail.hpp"
 #include "io_coast_mesh_detail.hpp"
 #include "pdf_reaction_detail.hpp"
@@ -142,14 +144,42 @@ struct Inlet {
   std::vector<int> selected;
 };
 
+// A JSON feed may replace the original CH4 template. Once a custom blend
+// is present on the patch, reject a second potentially conflicting source.
+std::array<float,7> fuel_volume(Dictionary& dict, const CoastFuel& feed, const double* weight) {
+  std::array<float,7> volume{};
+  for (int j : {JlSpecies::ch4,JlSpecies::h2}) {
+    const auto key=j==JlSpecies::ch4 ? "composition.ch4" : "composition.h2";
+    if (dict.data.count(key)) volume[j]=number(dict.word(key));
+  }
+  if (feed.composition.empty()) return volume;
+  check(volume[JlSpecies::ch4]>0.f && volume[JlSpecies::h2]==0.f,
+        "fuel.composition requires an unblended CH4 patch template");
+  std::array<double,7> moles{};
+  double sum=0.;
+  for (int j : {JlSpecies::ch4,JlSpecies::h2}) {
+    const auto part=feed.composition.find(JlSpecies::names[j]);
+    if (part==feed.composition.end()) continue;
+    moles[j]=feed.basis=="mass" ? part->second/weight[j] : part->second;
+    check(part->second==0. || moles[j]>0.,"fuel amount outside supported precision");
+    sum+=moles[j];
+  }
+  check(std::isfinite(sum) && sum>0.,"empty or invalid fuel composition");
+  for (int j : {JlSpecies::ch4,JlSpecies::h2}) {
+    volume[j]=float(moles[j]/sum);
+    check(moles[j]==0. || volume[j]>0.f,"fuel fraction outside supported precision");
+  }
+  return volume;
+}
+
 // In this profile transport weights and the NASA enthalpy table belong
 // to the flow model. Kinetic weights are deliberately independent.
 void composition(Inlet& patch, Dictionary& dict, bool immersed,
-                 const ReactingModel& model, const double* weight) {
+                 const ReactingModel& model, const double* weight, const CoastFuel& feed) {
   dict.expect("composition", "volumefraction");
   dict.expect("composition.normalize", "true");
   std::array<float, 7> volume{};
-  if (immersed) volume[0] = number(dict.word("composition.ch4"));
+  if (immersed) volume = fuel_volume(dict,feed,weight);
   else {
     volume[1] = number(dict.word("composition.o2"));
     volume[6] = number(dict.word("composition.n2"));
@@ -170,6 +200,7 @@ void composition(Inlet& patch, Dictionary& dict, bool immersed,
   double moles = 0.;
   for (int j = 0; j < 7; ++j) {
     const double q = double(volume[j] / total) / molar_mass;
+    check(volume[j]==0.f || float(q)>0.f,"composition lost during mole conversion");
     const auto& c = t > table[j].split ? table[j].high : table[j].low;
     for (int k = 0; k < 6; ++k) coeff[k] += c[k] * q;
     for (int s = 0; s <= 4; ++s) patch.state[6 + 8 * s + j] = float(q);
@@ -227,7 +258,7 @@ struct Patches {
 };
 
 Patches read_patches(const std::filesystem::path& path, const ReactingModel& model,
-                     const double* weight) {
+                     const double* weight, const CoastFuel& feed) {
   auto in = tokens(path);
   Patches patches;
   std::set<int> labels;
@@ -293,7 +324,7 @@ Patches read_patches(const std::filesystem::path& path, const ReactingModel& mod
       b.state[pressure] = dict.fixed("p");
       check(b.rate > 0.f && b.state[1] > 0.f && b.state[temp] > 0.f && b.state[pressure] > 0.f &&
             b.radius[1] > b.radius[0] && b.axial[1] >= b.axial[0], "invalid inlet");
-      composition(b, dict, immersed, model, weight);
+      composition(b, dict, immersed, model, weight, feed);
       if (immersed) {
         check(!patches.fuel.label && !patches.air.empty(), "expected air before one fuel patch");
         dict.expect("selector.patchinterfacemode", "planarowner");
@@ -446,12 +477,25 @@ void sync_error(const CoastBlock& a, const std::exception_ptr& error) {
 
 CoastBoundary read_coast_boundary(CoastBlock& a, const CoastMesh& mesh,
                                   const std::filesystem::path& config,
-                                  const ReactingModel& model, float cs0) {
+                                  const ReactingModel& model, float cs0,
+                                  const CoastFuel& feed) {
   Patches patches;
   std::exception_ptr error;
   int outlets = 0;
   try {
-    patches = read_patches(config, model, a.d("wm"));
+    patches = read_patches(config, model, a.d("wm"), feed);
+    if (patches.fuel.state[6+JlSpecies::h2]>0.f) {
+      const float oxygen=patches.air.front().state[6+JlSpecies::o2];
+      for (const auto& air : patches.air)
+        check(oxygen>0.f && air.state[6+JlSpecies::o2]==oxygen,
+              "a blended fuel needs a single oxidizer composition for Bilger Z");
+      // The legacy F_C1, F_H1 and F_O2 metadata are all 0.1 for the paired
+      // methane archive. Blends instead use their actual inlet atom moles.
+      const auto* fuel=patches.fuel.state.data()+6;
+      *a.f("f_c1")=fuel[JlSpecies::ch4];
+      *a.f("f_h1")=4.f*fuel[JlSpecies::ch4]+2.f*fuel[JlSpecies::h2];
+      *a.f("f_o2")=2.f*oxygen;
+    }
     allocate_boundary(a, cs0);
     outlets = select_patches(a, mesh, patches);
   } catch (...) {
@@ -476,9 +520,11 @@ CoastBoundary read_coast_boundary(CoastBlock& a, const CoastMesh& mesh,
   for (auto& inlet : patches.air) {
     bc.air_faces += impose_rate(a, inlet);
     bc.air_rate += inlet.rate;
+    bc.oxygen_rate+=double(inlet.rate)*inlet.state[6+JlSpecies::o2];
     for (int index : inlet.selected)
       std::copy(inlet.state.begin(), inlet.state.end(), west + 49 * index);
   }
+  check(bc.oxygen_rate>0. && std::isfinite(bc.oxygen_rate), "missing inlet oxygen");
   bc.fuel_cells = impose_rate(a, patches.fuel);
   bc.fuel = patches.fuel.state;
   bc.fuel_speed = patches.fuel.speed;

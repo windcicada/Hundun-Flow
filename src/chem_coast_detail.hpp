@@ -3,9 +3,17 @@
 
 #pragma once
 
+#include <array>
 #include <filesystem>
 
 namespace hundun::detail {
+
+// The linked JL4 kernels have a fixed order. All external names are checked
+// against this order, including the transport and kinetic molecular weights.
+struct JlSpecies {
+  enum : int { ch4, o2, co2, co, h2o, h2, n2 };
+  static constexpr std::array<const char*,7> names{"CH4","O2","CO2","CO","H2O","H2","N2"};
+};
 
 struct CoastBlock;
 struct ReactingModel;

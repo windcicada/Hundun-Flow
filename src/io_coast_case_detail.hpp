@@ -11,6 +11,12 @@
 
 namespace hundun::detail {
 
+// A separate stream override keeps the original mechanism directory names.
+struct CoastFuel {
+  std::string basis;
+  std::map<std::string,double> composition;
+};
+
 struct CoastCase {
   // Absolute input paths. Only the restart reader supplies step, time and dt.
   std::filesystem::path input, root, runtime, decomp, restart, fuel, boundary, ibm, vtk, geometry;
@@ -53,6 +59,8 @@ struct CoastCase {
   bool wall_damping{}, export_decomp{}, validate_decomp_export{}, require_mesh_manifest_match{};
   float wall_target_cfl{}, wall_max_multiplier{};
   std::string fuel_name, mechanism, solver, species_output, mixing, cd_mode;
+  CoastFuel feed;
+  std::string backend{"native"};
   float co2_content{}, h2_content{}, cd{};
   std::string acceleration, integrator, rhs_backend, jacobian_backend;
   int dvode_mf{}, vode_max_internal_steps{}, ode_detail_report_frequency{};

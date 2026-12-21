@@ -10,12 +10,14 @@
 namespace hundun::detail {
 
 struct CoastBlock;
+struct CoastFuel;
 struct CoastMesh;
 struct ReactingModel;
 
 struct CoastBoundary {
   std::vector<CoastPatchFlow> flows;
   int air_faces{}, fuel_cells{}, outlet_faces{};
+  double oxygen_rate{};  // Prescribed O2 uptake from the air patches [kmol/s].
   float air_rate{}, fuel_rate{}, fuel_speed{}, reference_speed{}, sound_speed{};
   // State slots 0..45 followed by temperature [K], pressure [Pa] and density.
   std::array<float, 49> initial{}, fuel{};
@@ -25,7 +27,8 @@ struct CoastBoundary {
 // static boundary tables, cell selection and reference time before restart.
 CoastBoundary read_coast_boundary(CoastBlock& a, const CoastMesh& mesh,
                                   const std::filesystem::path& config,
-                                  const ReactingModel& model, float cs0);
+                                  const ReactingModel& model, float cs0,
+                                  const CoastFuel& feed);
 
 // Collective. Once after importing a Fortran restart and reconstructing rho.
 // A native checkpoint already has its accepted velocities and face fluxes.

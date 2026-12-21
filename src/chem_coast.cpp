@@ -29,7 +29,7 @@ namespace {
 
 using Path = std::filesystem::path;
 constexpr const char* elements[] = {"C","H","O","N"};
-constexpr const char* species[] = {"CH4","O2","CO2","CO","H2O","H2","N2"};
+constexpr auto& species = JlSpecies::names;
 constexpr int atoms[7][4] = {
     {1,4,0,0},{0,0,2,0},{1,0,2,0},{1,0,1,0},{0,2,1,0},{0,2,0,0},{0,0,0,2}};
 

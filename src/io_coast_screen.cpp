@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 #include "io_coast_screen_detail.hpp"
+#include "chem_coast_detail.hpp"
 #include "io_coast_detail.hpp"
 #include "flow_step_detail.hpp"
 
@@ -71,7 +72,7 @@ void append_log(std::ofstream& stream, const fs::path& path, int initial, bool t
 }
 
 struct Budget {
-  enum Quantity { mass, outlet, owner_mass, net, fluid, signed_rate, absolute_rate, nq };
+  enum Quantity { mass, outlet, owner_mass, net, fluid, signed_rate, absolute_rate, fuel_loss, nq };
   enum Flux { inlet, fuel_in, fuel_out, immersed, power, nf };
   std::array<double,nq> sums{};
   std::array<float,nf> flows{};
@@ -96,6 +97,12 @@ Budget sample(CoastBlock& a, float immersed) {
   auto& loc=b.sample;
   const auto* rho=a.f("rho"), *vol=a.f("ajc"), *mask=a.f("imbflag_real");
   const auto* rdot=a.d("rdot"), *wm=a.d("wm");
+  const auto* blend=a.has("inlet_blend") ? a.f("inlet_blend") : nullptr;
+  const bool carbon=!blend || blend[JlSpecies::ch4]>0.f;
+  const auto fuel_mass=[&](const auto* x) {
+    const auto ch4=carbon ? x[JlSpecies::ch4]*float(wm[JlSpecies::ch4]) : 0.f;
+    return blend ? ch4+x[JlSpecies::h2]*float(wm[JlSpecies::h2]) : ch4;
+  };
   const auto* derivative=a.f("drhodp"), *rate=a.f("drhodt");
   const auto* t=a.f("temp"), *press=a.f("p"), *f=a.f("f"), *mean=a.f("fsc");
   const auto* heat=a.has("heat_fg") ? a.f("heat_fg") : nullptr;
@@ -142,8 +149,14 @@ Budget sample(CoastBlock& a, float immersed) {
     flows[B::power]+=q*std::abs(vol[p]);
     const float u=f[p],v=f[p+a.n],w=f[p+2*a.n];
     const float mach=std::sqrt(u*u+v*v+w*w)*std::sqrt(derivative[p]);
-    const float values[]={u,v,w,mach,press[p],t[p],mean[8*p]*float(wm[0]),
-                          mean[8*p+1]*float(wm[1]),progress(rdot+8*p),q};
+    const auto* source=rdot+8*p;
+    // Use net disappearance of injected species for H2-containing blends.
+    // JL4 can also form H2, so retain negative local consumption.
+    const float cdot=blend ? -float(source[JlSpecies::h2]+(carbon ? source[JlSpecies::ch4] : 0.))
+                            : progress(source);
+    if (blend) sums[B::fuel_loss]-=mass*fuel_mass(source);
+    const float values[]={u,v,w,mach,press[p],t[p],fuel_mass(mean+8*p),
+                          mean[8*p+1]*float(wm[1]),cdot,q};
     for (int k=0;k<fields;++k) {
       const float value=values[k];
       if (!std::isfinite(value)) { b.valid=false; continue; }
@@ -169,10 +182,11 @@ Budget sample(CoastBlock& a, float immersed) {
       else sums[B::outlet]-=double(inward);
     }
     if (in) {
-      float fuel=bc.data[side][bc.fields*i+6];
-      if (std::abs(fuel)<=1.e-30f) fuel=mean[8*q];
+      const auto* prescribed=bc.data[side]+bc.fields*i+6;
+      float fuel=blend ? fuel_mass(prescribed) : prescribed[0];
+      if (std::abs(fuel)<=1.e-30f) fuel=blend ? fuel_mass(mean+8*q) : mean[8*q];
       flows[B::fuel_in]+=inward*fuel;
-    } else flows[B::fuel_out]-=inward*mean[8*q];
+    } else flows[B::fuel_out]-=inward*(blend ? fuel_mass(mean+8*q) : mean[8*q]);
   });
   for (double v:sums) b.valid=b.valid && std::isfinite(v);
   for (float v:flows) b.valid=b.valid && std::isfinite(v);
@@ -405,7 +419,10 @@ bool CoastScreen::open(CoastBlock& a, const CoastLogOptions& options, int initia
       char host[MPI_MAX_PROCESSOR_NAME]{};
       int length{};
       MPI_Get_processor_name(host,&length);
-      info<<" jfuel= 1 CH4\n  --- Output for domain number : MYDOM = "<<a.rank
+      if (a.has("inlet_blend"))
+        info<<(a.f("inlet_blend")[JlSpecies::ch4]>0.f ? " jfuel= 1 CH4 6 H2" : " jfuel= 6 H2");
+      else info<<" jfuel= 1 CH4";
+      info<<"\n  --- Output for domain number : MYDOM = "<<a.rank
           <<"\n                               : RANK  = "<<a.rank
           <<"\n                               : HOST  = "<<std::string(host,length)
           <<"\n nseed= 8 seed=";
@@ -428,7 +445,7 @@ void CoastScreen::capture_inlet(CoastBlock& a) {
   inlet_=0.f;
   a.each([&](int p,int,int,int) {
     if (!owner[p]) return;
-    // The supported pure-methane IBM patch is normal to +y.
+    // The supported IBM fuel patch is normal to +y.
     const float width=.5f*g.spacing(p-1,2);
     const float depth=.5f*g.spacing(p-a.sz,2*a.sz);
     const float u=f[p],v=f[p+a.n],w=f[p+2*a.n];
@@ -452,7 +469,8 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
     ok=false;
   }
   if (!a.minimum(ok ? 1.f : 0.f)) return false;
-  if (MPI_Reduce(local.sums.data(),global.sums.data(),Budget::nq,MPI_DOUBLE,MPI_SUM,0,a.comm)!=MPI_SUCCESS ||
+  const int quantities=a.has("inlet_blend") ? Budget::nq : Budget::fuel_loss;
+  if (MPI_Reduce(local.sums.data(),global.sums.data(),quantities,MPI_DOUBLE,MPI_SUM,0,a.comm)!=MPI_SUCCESS ||
       MPI_Reduce(local.flows.data(),global.flows.data(),Budget::nf,MPI_FLOAT,MPI_SUM,0,a.comm)!=MPI_SUCCESS ||
       MPI_Reduce(&local.owners,&global.owners,1,MPI_INT,MPI_SUM,0,a.comm)!=MPI_SUCCESS ||
       MPI_Gather(local.sample.data(),locations+2,MPI_FLOAT,extrema_.data(),locations+2,
@@ -464,7 +482,8 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
     const auto* cou=a.f("cou");
     const auto* diff=a.f("diffnum");
     const float cfl=std::max({cou[0],cou[1],cou[2]});
-    const Totals t=totals(global,float(a.d("wm")[0]));
+    const bool blend=a.has("inlet_blend");
+    const Totals t=totals(global,blend ? 1.f : float(a.d("wm")[0]));
     const double interval=previous_>=0 ? double(step-previous_)*double(a.dt) : 0.;
     if (!pressure.valid || !std::isfinite(pressure.error) || !std::isfinite(cfl) ||
         !cpu.pdf.count || !cpu.flow.count || !cpu.continuity.count ||
@@ -485,6 +504,10 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
       print_cpu(summary,cpu);
       print_load(summary,extrema_,ranks_);
       print_fluxes(summary,options_,t);
+      if (blend)
+        line(summary,"COAST FUEL species=%s net_consumption_kg_s=%20.12E c_dot=net_kmol_kg_s",
+             a.f("inlet_blend")[JlSpecies::ch4]>0.f ? "CH4+H2" : "H2",
+             global.sums[Budget::fuel_loss]);
       line(summary," heat_power[W] %12.4E  p_res(nv=4) %10.6f",
            global.flows[Budget::power],pressure.error);
       line(summary," 压力后端 %18s  iter %5u  res %10.3E",

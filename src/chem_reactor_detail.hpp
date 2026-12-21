@@ -15,6 +15,9 @@ struct JlReactor {
   JlMechanism mechanism;
   std::array<double,7> formation;  // J/kmol
   double dt;
+  // A one-component fuel repeats its species index. For blends either
+  // injected reactant can activate integration at the original mole floor.
+  std::array<std::size_t,2> fuel{0,0};
 
   template<std::size_t Fields, class Integrator>
   bool advance(SolverMode mode, typename PdfState<7,Fields>::Scalar& auxiliary,
@@ -28,8 +31,9 @@ struct JlReactor {
     auto trial = fields;
     auto release = heat;
     for (std::size_t i=0; i<Fields && eligible; ++i) {
+      const auto reactant = fields[i][fuel[1]]>fields[i][fuel[0]] ? fuel[1] : fuel[0];
       const auto input = State::input(fields[i],temperature[i+1],density[i+1],
-                                      pressure,eligible,0);
+                                      pressure,eligible,reactant);
       release[i+1] = 0.f;
       if (!input.active) continue;
       if (!(input.density>0 && std::isfinite(input.density))) return false;

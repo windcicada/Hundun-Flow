@@ -7,6 +7,7 @@
 #include "chem_coast_detail.hpp"
 #include "io_coast_init_detail.hpp"
 #include "io_coast_mesh_detail.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -145,14 +146,30 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     if (resume) read_coast_manifest(a,options.restart_directory,c);
   });
   const auto mesh=read_coast_mesh(a,input.runtime,input.decomp,input.restart);
-  const auto bc=read_coast_boundary(a,mesh,input.boundary,model,input.cs0);
+  const auto bc=read_coast_boundary(a,mesh,input.boundary,model,input.cs0,input.feed);
+  const auto* q=bc.fuel.data()+6;
+  for (int j : {JlSpecies::ch4,JlSpecies::h2})
+    if (a.minimum(q[j])!=a.maximum(q[j]))
+      throw std::runtime_error("inconsistent JL4 inlet composition across partitions");
   local(a,[&] {
-    out.layout={{a.nx,a.ny,a.nz},input.fields,{"CH4","O2","CO2","CO","H2O","H2","N2"}};
+    if (q[JlSpecies::h2]>0.f) {
+      // Bind the actual inlet mole numbers, enthalpy and density into the
+      // block signature before loading a native checkpoint. No extra key
+      // on the paired methane path, including imported partition datasets.
+      auto* blend=a.arrays["inlet_blend"].allocate<float>(9);
+      std::copy_n(q,7,blend);
+      blend[7]=bc.fuel[5];
+      blend[8]=bc.fuel[48];
+      model.reactor.fuel[0]=q[JlSpecies::ch4]>0.f ? JlSpecies::ch4 : JlSpecies::h2;
+      model.reactor.fuel[1]=JlSpecies::h2;
+    }
+    out.layout={{a.nx,a.ny,a.nz},input.fields,
+                std::vector<std::string>(JlSpecies::names.begin(),JlSpecies::names.end())};
     out.visit=read_coast_visit(input.vtk,out.layout.species);
     c.identity=block_id(a,input);
     if (resume) {
       if (c.expected_case!=c.identity)
-        throw std::runtime_error("partition, controls or mechanism mismatch");
+        throw std::runtime_error("partition, controls, fuel or mechanism mismatch");
       auto root=options.restart_directory;
       if (std::filesystem::is_regular_file(root)) root=root.parent_path();
       a.load(root/("state"+std::to_string(c.step)+a.suffix()),true);
@@ -190,7 +207,25 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
       throw std::runtime_error("initial PDF ghost closure or thermal recovery");
     init_coast_flux(a,bc);
   }
-  if (!a.rank)
+  if (!a.rank) {
+    const auto* w=a.d("wm");
+    const double moles=double(q[JlSpecies::ch4])+q[JlSpecies::h2];
+    const double oxygen=2.*q[JlSpecies::ch4]+.5*q[JlSpecies::h2];
+    const double phi=bc.fuel_rate*oxygen/bc.oxygen_rate;
+    const bool blended=q[JlSpecies::h2]>0.f;
+    std::printf("CHEMISTRY mechanism=jl4 requested=%s backend=native "
+                "reason=linked_orders_low_concentration_and_dual_weights "
+                "species=CH4,O2,CO2,CO,H2O,H2,N2\n",input.backend.c_str());
+    std::printf("FUEL source=%s basis=%s X_CH4=%.10g X_H2=%.10g Y_CH4=%.10g Y_H2=%.10g "
+                "kg_s=%.10g T_K=%.9g rho_kg_m3=%.9g h_J_kg=%.10g phi=%.9g "
+                "bilger=%s activation=%s\n",
+                input.feed.composition.empty() ? "patch" : "json",
+                input.feed.composition.empty() ? "mole" : input.feed.basis.c_str(),
+                q[JlSpecies::ch4]/moles,q[JlSpecies::h2]/moles,
+                q[JlSpecies::ch4]*w[JlSpecies::ch4],q[JlSpecies::h2]*w[JlSpecies::h2],
+                bc.fuel_rate,bc.fuel[46],bc.fuel[48],bc.fuel[5],phi,
+                blended ? "inlet" : "legacy",
+                !blended ? "CH4" : (q[JlSpecies::ch4]>0.f ? "CH4_or_H2" : "H2"));
     std::printf("ARCHIVE format=%s restore=%s grid=%dx%dx%d air=%d fuel=%d outlet=%d "
                 "fuel_speed=%.9g reference_s=%.9g cd=%.9g itnum=%d steps=%llu "
                 "restart=%d/%d save=%d plot=%d mach_clip=off\n",
@@ -199,6 +234,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
                 bc.fuel_speed,*a.f("rtime"),input.cd,c.sweeps,
                 static_cast<unsigned long long>(options.steps),input.write_restart,input.write_pdf,
                 input.stepsave,input.stepplot);
+  }
 }
 }  // namespace hundun::detail
 #endif
