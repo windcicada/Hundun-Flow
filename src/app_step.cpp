@@ -3,53 +3,96 @@
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "app_step_detail.hpp"
+#include "app_advance_detail.hpp"
 #include "flow_predict_detail.hpp"
 #include "pdf_noise_detail.hpp"
 #include <cstdio>
 
 namespace hundun::detail {
 
+namespace {
+// The partitioned algorithm works in place and terminates on failure.
+// All three deck readers and the imported blocks supply these same views.
+struct PartitionTrial {
+  CoastBlock& a;
+  CaseConfig& c;
+  ReactingModel& model;
+  CoastStepLog& log;
+  bool trace;
+  CoastCpu* cpu;
+  ReactingWork work{};
+  Status status{};
+  double tick{},pdf{},motion{};
+
+  bool fail(std::uint32_t code) {
+    status={StatusCode::invalid_plan,code};
+    return false;
+  }
+
+  bool begin_fields() {
+    std::copy_n(a.f("gj"),a.n,a.f("start_gj"));
+    if (!prepare_flow(a,a.d("wm"),model.thermal,model.gas)) return fail(10513U);
+    if (log.growth>1.f && a.dt>log.dt_before) a.dt=std::min(a.dt,log.dt_before*log.growth);
+    if (log.cap>0.f) a.dt=std::min(a.dt,log.cap);
+    if (cpu) cpu->boundary.record(tick);
+    if (log.screen) log.screen->capture_inlet(a);
+    return true;
+  }
+
+  bool prepare_sources() {
+    if (!sample_pdf(a) || !stochastic_source(a)) return fail(10514U);
+    pdf=MPI_Wtime();
+    model.reactor.dt=a.dt;
+    if (trace) {
+      std::printf("PREP dt=%.12g norm=%.10g %.10g %.10g %.10g sign=",a.dt,
+                  a.f("rnorm")[0],a.f("rnorm")[3],a.f("rnorm")[4],a.f("rnorm")[6]);
+      for (int i=0;i<3*a.pdf.fields;++i) std::printf("%c",a.f("xrand")[i]>0 ? '+' : '-');
+      std::puts("");
+    }
+    return true;
+  }
+
+  bool solve_material() {
+    if (cpu) tick=CoastCpu::now();
+    if (!advance_reacting(a,model,work,cpu ? &log.rows : nullptr,cpu)) {
+      if (!a.rank || work.status)
+        std::fprintf(stderr,"COAST rank=%d pdf=%lld/%lld active=%lld vode=%d defect=%.9g\n",
+                    a.rank,work.solves,work.iterations,work.active,work.status,work.defect);
+      return fail(10515U);
+    }
+    motion=MPI_Wtime();
+    if (cpu) {
+      cpu->pdf.record(tick);
+      tick=CoastCpu::now();
+    }
+    return true;
+  }
+
+  Status solve_flow() {
+    if (!advance_flow(a,c.sweeps,log.flow,cpu,log.tvd_mach))
+      return {StatusCode::invalid_plan,10516U};
+    if (cpu) cpu->flow.record(tick);
+    return {};
+  }
+};
+}  // namespace
+
 Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
                     bool trace,LocalPhaseTimer<9U>& timer, CoastStepLog& log) {
   const MPI_Comm comm=a.comm;
-  ReactingWork work{};
   auto& flow=log.flow;
   auto* cpu=log.screen && !a.rank ? &log.screen->cpu : nullptr;
+  PartitionTrial trial{a,c,model,log,trace && !a.rank,cpu};
   log.dt_before=a.dt;
   log.rows.clear();
   if (cpu) log.rows.reserve(a.pdf.equations);
-  auto tick=cpu ? CoastCpu::now() : 0.;
+  trial.tick=cpu ? CoastCpu::now() : 0.;
   timer.phase(2U);
   const double begin=MPI_Wtime();
-  std::copy_n(a.f("gj"),a.n,a.f("start_gj"));
-  if (!prepare_flow(a,a.d("wm"),model.thermal,model.gas)) return {StatusCode::invalid_plan,10513U};
-  if (log.growth>1.f && a.dt>log.dt_before) a.dt=std::min(a.dt,log.dt_before*log.growth);
-  if (log.cap>0.f) a.dt=std::min(a.dt,log.cap);
-  if (cpu) cpu->boundary.record(tick);
-  if (log.screen) log.screen->capture_inlet(a);
-  if (!sample_pdf(a) || !stochastic_source(a)) return {StatusCode::invalid_plan,10514U};
-  const double pdf=MPI_Wtime();
-  model.reactor.dt=a.dt;
-  if (!a.rank && trace) {
-    std::printf("PREP dt=%.12g norm=%.10g %.10g %.10g %.10g sign=",a.dt,
-                a.f("rnorm")[0],a.f("rnorm")[3],a.f("rnorm")[4],a.f("rnorm")[6]);
-    for (int i=0;i<3*a.pdf.fields;++i) std::printf("%c",a.f("xrand")[i]>0 ? '+' : '-');
-    std::puts("");
-  }
-  if (cpu) tick=CoastCpu::now();
-  if (!advance_reacting(a,model,work,cpu ? &log.rows : nullptr,cpu)) {
-    if (!a.rank || work.status)
-      std::fprintf(stderr,"COAST rank=%d pdf=%lld/%lld active=%lld vode=%d defect=%.9g\n",
-                  a.rank,work.solves,work.iterations,work.active,work.status,work.defect);
-    return {StatusCode::invalid_plan,10515U};
-  }
-  const double motion=MPI_Wtime();
-  if (cpu) {
-    cpu->pdf.record(tick);
-    tick=CoastCpu::now();
-  }
-  if (!advance_flow(a,c.sweeps,flow,cpu,log.tvd_mach)) return {StatusCode::invalid_plan,10516U};
-  if (cpu) cpu->flow.record(tick);
+  const auto result=advance_equations(trial,trial.trace);
+  if (!result) return result;
+  const auto& work=trial.work;
+  const double pdf=trial.pdf,motion=trial.motion;
   // The legacy screen also checks the primitive solution at step end.
   // Sample the original cell values here, without clipping or rescaling.
   float extrema[]={0,0,0,0,0};
@@ -72,6 +115,7 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
   c.time+=a.dt;
   *a.i("istep")=++c.step;
   *a.f("dtim")=a.dt;
+  if (model.gas) *a.f("gas_time")=c.time;
   MPI_Barrier(comm);
   const double end=MPI_Wtime();
   if (model.gas) model.gas->diagnostics(a,c.step);

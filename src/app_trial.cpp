@@ -37,19 +37,24 @@ Status convective_cfl_acceptance_status(TimeControlKind control,
 Status ProductDriver::Impl::try_step(
     const StepTime& step, PisoAttemptReport& report,
     PreparedAttemptFinish& prepared) noexcept {
-  // Only the original early exits stop the sequence. Other failures still
-  // visit their collective gates before the attempt is reviewed.
-  Trial trial{*this, step, report, prepared};
-  if (!trial.begin_fields()) return trial.status;
-  if (!trial.prepare_sources()) return trial.status;
-  trial.advance_fields();
-  trial.predict_thermo();
-  if (!trial.refresh_thermo()) return trial.status;
-  trial.predict_momentum();
-  trial.prepare_coupling();
-  if (trial.cold_method) return trial.advance_cn();
-  trial.correct_pressure();
-  return trial.finish_pressure();
+  // Candidate storage can be discarded and retried; the material and
+  // pressure closures depend on the selected product algorithm.
+  struct Attempt : Trial {
+    bool solve_material() {
+      advance_fields();
+      predict_thermo();
+      return refresh_thermo();
+    }
+    Status solve_flow() {
+      predict_momentum();
+      prepare_coupling();
+      if (cold_method) return advance_cn();
+      correct_pressure();
+      return finish_pressure();
+    }
+  };
+  Attempt trial{{*this,step,report,prepared}};
+  return detail::advance_equations(trial);
 }
 
 namespace {

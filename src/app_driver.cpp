@@ -727,8 +727,6 @@ static Status run_application(MPI_Comm communicator,
 
   report.case_model = model.fingerprint;
   report.product = product_fingerprint;
-  report.accepted_steps = starting_step;
-  report.final_time = run_start.previous_time;
   SharedResourceCommunicator shared_resources;
   report.failure_phase = ApplicationFailurePhase::resources;
   status = detail::output_collective_status(
@@ -737,8 +735,10 @@ static Status run_application(MPI_Comm communicator,
                           &shared_resources.value) == MPI_SUCCESS
           ? Status{}
           : Status{StatusCode::mpi_failure, kApplicationInput});
-  if (status) status=detail::run_window(options,report,
-      [&](detail::RunWindow& window,std::uint64_t step_index) -> Status {
+  DriverStepReport step;
+  std::uint64_t local_nanoseconds{},maximum_nanoseconds{};
+  std::array<int,2> requests{};
+  const auto advance=[&](detail::StepStamp& stamp) -> Status {
     report.failure_phase = ApplicationFailurePhase::time_control;
     timing.phase(1U);
     if (options.observe_mg_cost) {
@@ -749,7 +749,7 @@ static Status run_application(MPI_Comm communicator,
         "solving", report.accepted_steps, report.final_time);
     if (!status) return status;
     const auto begin = std::chrono::steady_clock::now();
-    DriverStepReport step;
+    step={};
     LocalTimeLimits time_limits = options.time_limits;
     status = driver.constrain_convective_time_limit(time_limits);
     if (status) {
@@ -771,12 +771,12 @@ static Status run_application(MPI_Comm communicator,
     report.initial_time_proposal = step.initial_time_proposal;
     // Commit is authoritative even if a later resource collective or writer
     // fails.  Never report an accepted step as a failed numerical attempt.
-    if (step.accepted) window.commit(step.accepted_step,step.accepted_time);
+    stamp={step.accepted_step,step.accepted_time,step.accepted};
     const auto end = std::chrono::steady_clock::now();
-    const auto local_nanoseconds = static_cast<std::uint64_t>(
+    local_nanoseconds = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin)
             .count());
-    std::uint64_t maximum_nanoseconds = 0U;
+    maximum_nanoseconds = 0U;
     if (MPI_Allreduce(&local_nanoseconds, &maximum_nanoseconds, 1,
                       MPI_UINT64_T, MPI_MAX, communicator) != MPI_SUCCESS)
       status = {StatusCode::mpi_failure, kApplicationInput};
@@ -883,22 +883,18 @@ static Status run_application(MPI_Comm communicator,
     report.predictor_low_order_halo_exchanges +=
         step.thermophysical_predictor.low_order_halo_exchanges;
 
-    std::array<int,2> requests{};
-    status = detail::application_requests(communicator,rank,options.run_directory,requests);
-    if (!status) return status;
-    const bool stopping=requests[0]!=0;
-    const bool last=window.last();
-    const bool output = requests[1] || (options.output_interval != 0U &&
-        (step.accepted_step % options.output_interval == 0U ||
-         last || stopping));
-    const bool restart = stopping || window.checkpoint(step.accepted_step,last);
-    const bool monitor = options.monitor_interval != 0U &&
-        (step.accepted_step % options.monitor_interval == 0U ||
-         last || stopping);
-    const bool diagnostics =
-        options.diagnostics_interval != 0U &&
-        (step.accepted_step % options.diagnostics_interval == 0U ||
-         last);
+    return {};
+  };
+  const auto poll=[&](detail::WriteRequest& request) -> Status {
+    requests={};
+    status=detail::application_requests(communicator,rank,options.run_directory,requests);
+    if (status) request={requests[0]!=0,requests[1]!=0,requests[0]!=0};
+    return status;
+  };
+  const auto publish=[&](const detail::WriteSchedule& writes) -> Status {
+    const auto step_index=writes.index;
+    const bool last=writes.last,stopping=writes.stopping,output=writes.visit;
+    const bool restart=writes.restart,monitor=writes.monitor,diagnostics=writes.diagnostics;
     if (output || restart) {
       status = detail::application_status(communicator,rank,options.run_directory,
           "writing",step.accepted_step,step.accepted_time);
@@ -1493,9 +1489,10 @@ static Status run_application(MPI_Comm communicator,
           stopping ? "stopped" : last ? "completed" : "ready",
           step.accepted_step,step.accepted_time);
     timing.phase(3U);
-    window.stop=stopping;
     return status;
-  });
+  };
+  if (status) status=detail::run_window(options,report,detail::IntervalOrigin::absolute,
+                                         advance,poll,publish);
   const Status shared_close_status =
       detail::output_collective_status(communicator, shared_resources.close());
   if (status && !shared_close_status) {
@@ -1511,8 +1508,8 @@ static Status run_application(MPI_Comm communicator,
   CommittedOutputSnapshot final_snapshot;
   status = driver.committed_output_snapshot(final_snapshot);
   if (!status) return status;
-  report.accepted_steps = final_snapshot.step;
-  report.final_time = final_snapshot.time;
+  if (report.accepted_steps!=final_snapshot.step || report.final_time!=final_snapshot.time)
+    return {StatusCode::invalid_plan,kApplicationControlMismatch};
   report.failure_phase = ApplicationFailurePhase::none;
   (void)rank;
   return {};

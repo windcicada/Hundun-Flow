@@ -117,14 +117,22 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   }
   report.accepted_steps=c.step;
   report.final_time=c.time;
-  return run_window(options,report,[&](RunWindow& window,std::uint64_t k) -> Status {
+  const auto advance=[&](StepStamp& stamp) -> Status {
     report.failure_phase=ApplicationFailurePhase::advance;
     const Status status=advance_step(a,c,model,trace,timer,log);
-    if (!status) return status;
-    window.commit(c.step,c.time);
-    bool done=window.last();
+    if (status) stamp={static_cast<std::uint64_t>(c.step),c.time,true};
+    return status;
+  };
+  const auto poll=[&](WriteRequest& request) -> Status {
+    if (original) {
+      const bool stop=c.time>input.tlast ||
+          (input.texec>0 && MPI_Wtime()-archive.start>=3600.*input.texec);
+      request.stop=a.maximum(stop ? 1.f : 0.f)>0;
+    }
+    return {};
+  };
+  const auto publish=[&](const WriteSchedule& writes) -> Status {
     if (variable) {
-      *a.f("gas_time")=c.time;
       // The same inventory as a committed checkpoint, without a second
       // full write. Include both time levels and the post-draw stream.
       if (trace) {
@@ -139,27 +147,24 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
       }
     }
     if (original) {
-      const bool stop=c.time>input.tlast ||
-          (input.texec>0 && MPI_Wtime()-archive.start>=3600.*input.texec);
-      done=done || a.maximum(stop ? 1.f : 0.f)>0;
       timer.phase(4U);
       report.failure_phase=ApplicationFailurePhase::restart;
-      if (!save_coast_archive(a,c,archive,log,done)) return {StatusCode::invalid_case,10517U};
+      if (!save_coast_archive(a,c,archive,log,writes.done())) return {StatusCode::invalid_case,10517U};
     }
-    if (variable && options.output_interval && (done || (k+1)%options.output_interval==0)) {
+    if (variable && writes.visit) {
       timer.phase(5U);
       report.failure_phase=ApplicationFailurePhase::visit;
       if (!gas_visit(a,c,options.run_directory,model.reference_pressure))
         return {StatusCode::invalid_case,10517U};
     }
-    if (window.checkpoint(k+1,done)) {
+    if (writes.restart) {
       timer.phase(6U);
       report.failure_phase=ApplicationFailurePhase::restart;
       if (!checkpoint(a,options.run_directory,c)) return {StatusCode::invalid_case,10517U};
     }
-    window.stop=done;
     return {};
-  });
+  };
+  return run_window(options,report,IntervalOrigin::start,advance,poll,publish);
 }
 }  // namespace hundun::detail
 #else

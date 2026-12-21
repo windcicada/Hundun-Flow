@@ -13,34 +13,75 @@ struct RunPlan {
   bool trace_stages{};
 };
 
-// The numerical driver owns each trial and its histories. Advance the
-// public clock only for accepted states, before any output observes them.
+// Algorithms rotate their own histories. One accepted stamp crosses the
+// boundary into the run clock, irrespective of how many trials were needed.
+struct StepStamp {
+  std::uint64_t step{};
+  double time{};
+  bool accepted{};
+};
+
+struct WriteRequest {
+  bool stop{}, visit{}, restart{};
+};
+
+struct WriteSchedule {
+  std::uint64_t index{};
+  bool last{}, stopping{}, visit{}, restart{}, monitor{}, diagnostics{};
+  bool done() const noexcept { return last || stopping; }
+};
+
+enum class IntervalOrigin { start, absolute };
+
 struct RunWindow {
   const ApplicationRunOptions& options;
   ApplicationRunReport& report;
   std::uint64_t first;
-  bool stop{};
+  IntervalOrigin origin;
 
-  void commit(std::uint64_t step,double time) {
-    report.accepted_steps=step;
-    report.final_time=time;
-  }
-  bool last() const {
+  bool last() const noexcept {
     return report.accepted_steps-first>=options.steps ||
            (options.end_time>0 && report.final_time>=options.end_time);
   }
-  bool checkpoint(std::uint64_t index,bool final) const {
-    return options.restart_interval && (final || index%options.restart_interval==0);
+
+  // Partition snapshots count from invocation. Existing product snapshots
+  // retain their absolute step cadence, including after a restart.
+  WriteSchedule schedule(WriteRequest request) const noexcept {
+    const auto count=report.accepted_steps-first;
+    const auto ordinal=origin==IntervalOrigin::start ? count : report.accepted_steps;
+    const bool final=last();
+    const auto due=[&](std::uint64_t every,bool on_stop=true) {
+      return every && (final || (on_stop && request.stop) || ordinal%every==0);
+    };
+    return {count-1,final,request.stop,request.visit || due(options.output_interval),
+            request.restart || due(options.restart_interval),due(options.monitor_interval),
+            due(options.diagnostics_interval,false)};
   }
 };
 
-template<class Advance>
+template<class Advance,class Poll,class Publish>
 Status run_window(const ApplicationRunOptions& options,ApplicationRunReport& report,
-                  Advance advance) {
-  RunWindow window{options,report,report.accepted_steps};
-  for (std::uint64_t index=0;index<options.steps && !window.stop && !window.last();++index) {
-    const auto status=advance(window,index);
+                  IntervalOrigin origin,Advance advance,Poll poll,Publish publish) {
+  const RunWindow window{options,report,report.accepted_steps,origin};
+  while (!window.last()) {
+    StepStamp next{};
+    auto status=advance(next);
+    // A later observer or resource failure must not roll back the public
+    // clock of a step that the numerical driver already committed.
+    if (next.accepted) {
+      if (next.step<=report.accepted_steps || next.step-report.accepted_steps!=1)
+        return {StatusCode::invalid_plan,10506U};
+      report.accepted_steps=next.step;
+      report.final_time=next.time;
+    }
     if (!status) return status;
+    if (!next.accepted) return {StatusCode::invalid_plan,10506U};
+    WriteRequest request{};
+    status=poll(request);
+    if (!status) return status;
+    const auto writes=window.schedule(request);
+    status=publish(writes);
+    if (!status || writes.done()) return status;
   }
   return {};
 }
