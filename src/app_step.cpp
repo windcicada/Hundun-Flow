@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#ifdef HUNDUN_COAST_RUNTIME
+#include "app_step_detail.hpp"
+#include "flow_predict_detail.hpp"
+#include "pdf_noise_detail.hpp"
+#include <cstdio>
+
+namespace hundun::detail {
+
+Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
+                    bool trace,LocalPhaseTimer<9U>& timer) {
+  const MPI_Comm comm=a.comm;
+  ReactingWork work{};
+  std::vector<FlowSweep> flow;
+  timer.phase(2U);
+  const double begin=MPI_Wtime();
+  std::copy_n(a.f("gj"),a.n,a.f("start_gj"));
+  if (!prepare_flow(a,a.d("wm"),model.thermal)) return {StatusCode::invalid_plan,10513U};
+  if (!sample_pdf(a) || !stochastic_source(a)) return {StatusCode::invalid_plan,10514U};
+  const double pdf=MPI_Wtime();
+  model.reactor.dt=a.dt;
+  if (!a.rank && trace) {
+    std::printf("PREP dt=%.12g norm=%.10g %.10g %.10g %.10g sign=",a.dt,
+                a.f("rnorm")[0],a.f("rnorm")[3],a.f("rnorm")[4],a.f("rnorm")[6]);
+    for (int i=0;i<12;++i) std::printf("%c",a.f("xrand")[i]>0 ? '+' : '-');
+    std::puts("");
+  }
+  if (!advance_reacting(a,model,work)) {
+    if (!a.rank || work.status)
+      std::fprintf(stderr,"COAST rank=%d pdf=%lld/%lld active=%lld vode=%d defect=%.9g\n",
+                  a.rank,work.solves,work.iterations,work.active,work.status,work.defect);
+    return {StatusCode::invalid_plan,10515U};
+  }
+  const double motion=MPI_Wtime();
+  if (!advance_flow(a,c.sweeps,flow)) return {StatusCode::invalid_plan,10516U};
+  // The legacy screen also checks the primitive solution at step end.
+  // Sample the original cell values here, without clipping or rescaling.
+  float extrema[]={0,0,0,0,0};
+  const auto* derivative=a.f("drhodp");
+  const auto *rho=a.f("rho"), *t=a.f("temp"), *p=a.f("p"), *f=a.f("f");
+  const auto* flag=a.i("imbflag");
+  a.each([&](int j,int,int,int) {
+    if (flag[j]!=1) return;
+    const float u=f[j],v=f[j+a.n],w=f[j+2*a.n];
+    const float speed2=u*u+v*v+w*w;
+    if (!(rho[j]>0 && p[j]>0 && t[j]>0 && std::isfinite(rho[j]+p[j]+t[j]+speed2)))
+      extrema[0]=1.f;
+    extrema[1]=std::max(extrema[1],t[j]);
+    extrema[2]=std::max(extrema[2],p[j]);
+    extrema[3]=std::max(extrema[3],speed2);
+    extrema[4]=std::max(extrema[4],std::sqrt(speed2)*std::sqrt(derivative[j]));
+  });
+  MPI_Allreduce(MPI_IN_PLACE,extrema,5,MPI_FLOAT,MPI_MAX,comm);
+  if (extrema[0]!=0.f) return {StatusCode::invalid_plan,10518U};
+  c.time+=a.dt;
+  *a.i("istep")=++c.step;
+  *a.f("dtim")=a.dt;
+  MPI_Barrier(comm);
+  const double end=MPI_Wtime();
+  timer.phase(3U);
+  double seconds[]={pdf-begin,motion-pdf,end-motion,end-begin};
+  MPI_Allreduce(MPI_IN_PLACE,seconds,4,MPI_DOUBLE,MPI_MAX,comm);
+  long long counts[]={work.active,work.steps,work.evaluations,work.jacobians,work.limited};
+  MPI_Allreduce(MPI_IN_PLACE,counts,5,MPI_LONG_LONG_INT,MPI_SUM,comm);
+  if (trace) {
+    for (std::size_t i=0;i<flow.size();++i) {
+      const float peak=a.maximum(flow[i].peak_mach);
+      const int switched=int(a.sum(flow[i].velocity_tvd ? 1.f : 0.f));
+      if (!a.rank)
+        std::printf("SWEEP step=%d outer=%zu entry_mach=%.9g tvd_ranks=%d\n",
+                    c.step,i+1,peak,switched);
+    }
+  }
+  if (!a.rank) {
+    unsigned it=0;
+    for (std::size_t i=0;i<flow.size();++i) {
+      int slot=0;
+      for (auto& r:flow[i].equation) {
+        it+=r.iterations;
+        if (trace) std::printf("FLOW step=%d sweep=%zu slot=%d it=%u initial=%.9g err=%.9g\n",
+                                c.step,i+1,slot,r.iterations,r.initial,r.error);
+        ++slot;
+      }
+    }
+    std::printf("EXTREMA step=%d T_K=%.9g p_Pa=%.9g speed_m_s=%.9g mach=%.9g\n",
+                c.step,extrema[1],extrema[2],std::sqrt(extrema[3]),extrema[4]);
+    std::printf("COAST step=%d t=%.10g dt=%.10g pdf=%lld/%lld defect=%.9g "
+                "active=%lld vode=%lld rhs=%lld jac=%lld limited=%lld flow=%zu/%u "
+                "prepare_s=%.6f reacting_s=%.6f flow_s=%.6f total_s=%.6f\n",
+                c.step,c.time,a.dt,work.solves,work.iterations,work.defect,
+                counts[0],counts[1],counts[2],counts[3],counts[4],
+                5*flow.size(),it,seconds[0],seconds[1],seconds[2],seconds[3]);
+    std::fflush(stdout);
+  }
+  return {};
+}
+
+}  // namespace hundun::detail
+#endif

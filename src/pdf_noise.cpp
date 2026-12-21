@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#ifdef HUNDUN_COAST_RUNTIME
+#include "app_step_detail.hpp"
+
+namespace hundun::detail {
+
+// libgfortran.so.5 rank-one descriptor for RANDOM_SEED. Only the root
+// consumes that stream. The checkpoint stores its post-draw state.
+struct Seed {
+  int* data;
+  std::int64_t offset=-1;
+  std::uint64_t length=4;
+  std::int32_t version=0;
+  std::int8_t rank=1, type=1;
+  std::int16_t attribute=0;
+  std::int64_t span=4, stride=1, first=1, last=8;
+};
+extern "C" void _gfortran_random_seed_i4(int*,Seed*,Seed*);
+extern "C" void _gfortran_random_r4(float*);
+
+int random_seed_length() {
+  int n=0;
+  _gfortran_random_seed_i4(&n,nullptr,nullptr);
+  return n;
+}
+
+bool sample_pdf(CoastBlock& a) {
+  auto* x=a.f("xrand");
+  if (!a.rank) {
+    Seed seed{a.i("random")};
+    _gfortran_random_seed_i4(nullptr,&seed,nullptr);
+    for (int i=0;i<4;i+=2) for (int j=0;j<3;++j) {
+      float z;
+      _gfortran_random_r4(&z);
+      x[i+4*j]=z>=.5f ? 1.f : -1.f;
+      x[i+4*j+1]=-x[i+4*j];
+    }
+    _gfortran_random_seed_i4(nullptr,nullptr,&seed);
+  }
+  return MPI_Barrier(a.comm)==MPI_SUCCESS &&
+         MPI_Bcast(x,12,MPI_FLOAT,0,a.comm)==MPI_SUCCESS;
+}
+
+}  // namespace hundun::detail
+#endif

@@ -45,7 +45,11 @@ set(hundun_adapter src/chem_adapter.cpp)
 set(hundun_liquid src/spray_properties.cpp)
 set(hundun_entry src/main.cpp)
 set(hundun_observer tools/thin_domain_runner.cpp)
-set(hundun_coast src/app_coast.cpp)
+set(hundun_coast
+  src/app_coast.cpp
+  src/app_step.cpp
+  src/io_coast_input.cpp
+  src/pdf_noise.cpp)
 
 if(HUNDUN_BUILD_PORTABLE_CANTERA OR HUNDUN_ENABLE_REACTING_CANTERA)
   include("${hundun_repository_root}/cmake/HundunPortableCantera.cmake")
