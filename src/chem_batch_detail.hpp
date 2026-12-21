@@ -15,10 +15,16 @@ class ChemistryBatch final : public portable::GasAdvanceProvider {
 public:
   explicit ChemistryBatch(portable::GasAdvanceProvider& provider,std::size_t budget=SIZE_MAX):provider_(provider),budget_(budget) {}
   const portable::GasIdentity& gas_identity() const noexcept override {return provider_.gas_identity();}
-  void reset(std::size_t species, portable::Revision revision,double time,double dt) {
+  void reset(std::size_t species, portable::Revision revision,double time,double dt,
+             std::size_t expected=0) {
     ns_=species;revision_=revision;time_=time;dt_=dt;cursor_=0;
     ready_ = false;
     input_.clear();hot_.clear();output_.clear();samples_.clear();
+    if (expected && expected<=budget_/((3*ns_+12)*sizeof(double)+sizeof(portable::GasSample)+1)) {
+      input_.reserve(expected*(ns_+2));
+      hot_.reserve(expected);
+      samples_.reserve(expected);
+    }
   }
   void add(double p,double h,const double* y,bool hot,const portable::GasSample* sample=nullptr) {
     ready_ = false;

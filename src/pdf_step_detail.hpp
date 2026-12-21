@@ -1421,7 +1421,7 @@ public:
     try {
       if(!chemistry_batch_)chemistry_batch_=std::make_unique<ChemistryBatch>(*gas.gas_advance(),chemistry_budget_);
       auto& batch=*chemistry_batch_;
-      batch.reset(ns_,revision,time,dt);
+      batch.reset(ns_,revision,time,dt,count_*(spec_.fields+std::size_t(dynamic_tcr())));
       std::size_t index=0;
       for(int z=0;z<cells_.z;++z)for(int y=0;y<cells_.y;++y)for(int x=0;x<cells_.x;++x,++index) {
         if(!active(index))continue;

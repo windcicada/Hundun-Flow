@@ -5,6 +5,8 @@
 #include "chem_fuel_detail.hpp"
 #include "chem_gas_detail.hpp"
 #include "chem_source_detail.hpp"
+#include "linsys_equation_detail.hpp"
+#include "pdf_step_detail.hpp"
 #include <chrono>
 #include <cstdlib>
 #include <iomanip>
@@ -61,11 +63,22 @@ void check_streams(ValidatedModel model,const portable::GasIdentity& gas) {
   std::cout<<"FUEL_CHECK legacy=CH4 hydrogen_only=H2 tracked=CH4 blend=H2,CH4 diluent=N2 z_f="<<z<<'\n';
 }
 using Row=std::vector<double>;
-Row batch(ProductReactionSources& provider,const FuelMap& fuel,const ValidatedModel& model,
+Row batch(ProductReactionSources& provider,const ValidatedModel& model,
           const char* name,int rank) {
   const auto& gas=provider.gas_identity();
   const auto ns=gas.species_names.size(),o=index(gas,"O2"),n=index(gas,"N2");
   const auto fields=model.reaction.esf->fields;
+  ProductEsf esf;
+  int ranks=0;
+  MPI_Comm_size(MPI_COMM_WORLD,&ranks);
+  const MeshPatch patch{{3*rank,0,0},{3,3,3},{ranks,1,1},{rank,0,0}};
+  check(esf.configure(model,provider,patch,{3*ranks,3,3}),"PDF plan");
+  ThermodynamicsPlan thermo;
+  check(ThermodynamicsPlan::compile(model.thermophysics,
+      {model.transported_scalars.data(),model.transported_scalars.size()},thermo),"thermodynamics");
+  const auto& fuel=esf.fuels();
+  require(!fuel.reference.empty(),"missing fuel reference");
+  if (!rank) esf.describe_fuel(gas);
   const portable::Revision rev{0,1,1};
   constexpr double p=100000.;
   const double dt=model.time.initial_dt;
@@ -90,8 +103,10 @@ Row batch(ProductReactionSources& provider,const FuelMap& fuel,const ValidatedMo
     result.insert(result.end(),wdot.begin(),wdot.end());
   }
   require(selected>0 && selected<count,"activation coverage");
+  result.reserve(count*(3*ns+3));
+  Row viscosity(count);
   double start=MPI_Wtime();
-  work.reset(ns,rev,0.,dt);
+  work.reset(ns,rev,0.,dt,count);
   for (unsigned i=0;i<count;++i) {
     const auto* y=state.data()+i*ns;
     work.add(p,h[i],y,fuel.active(y),&samples[i]);
@@ -113,6 +128,7 @@ Row batch(ProductReactionSources& provider,const FuelMap& fuel,const ValidatedMo
     require(std::abs(sum-1.)<2e-12,"species closure");
     result.insert(result.end(),out.begin(),out.end());
     result.insert(result.end(),delta.begin(),delta.end());
+    viscosity[i]=a.final_sample.viscosity_pa_s;
     result.push_back(a.final_sample.temperature_k);
     result.push_back(a.final_sample.density_kg_per_m3);
     result.push_back(a.final_sample.enthalpy_j_per_kg);
@@ -120,6 +136,47 @@ Row batch(ProductReactionSources& provider,const FuelMap& fuel,const ValidatedMo
   require(max_delta>0.,"zero chemical response");
   if (!rank) std::cout<<"GAS_BLOCK backend="<<name<<" per_rank="<<count<<" selected="<<selected
       <<" dt="<<dt<<" max_delta_y="<<max_delta<<" local_s="<<MPI_Wtime()-start<<'\n';
+  // Rebuild the native field layout outside the timed batch. The block
+  // has no unresolved eddy viscosity and starts from the four-field mean.
+  const auto cells=count/fields;
+  const auto stride=ns+1;
+  std::vector<RestartImageField> image(fields+2);
+  for (unsigned f=0;f<fields;++f) {
+    image[f].role=RestartFieldRole::stochastic_field;
+    image[f].components=static_cast<std::uint8_t>(stride);
+    image[f].values.resize(cells*stride);
+  }
+  auto& cache=image[fields];
+  cache.role=RestartFieldRole::stochastic_transport;
+  cache.components=4;
+  cache.values.resize(cells*4);
+  auto& aux=image[fields+1];
+  aux.role=RestartFieldRole::stochastic_auxiliary;
+  aux.components=static_cast<std::uint8_t>(stride);
+  aux.values.resize(cells*stride);
+  const auto mapping=provider.species_indices();
+  require(mapping.size==ns-1,"species layout");
+  Row mean(ns-1);
+  for (unsigned cell=0;cell<cells;++cell) {
+    std::fill(mean.begin(),mean.end(),0.);
+    double mean_h=0.;
+    for (unsigned f=0;f<fields;++f) {
+      auto i=cell*fields+f;
+      auto row=image[f].values.data()+cell*stride;
+      const auto state_out=result.data()+count*ns+i*(2*ns+3);
+      std::copy_n(state_out,ns,row);
+      row[ns]=state_out[2*ns+2];
+      for (std::size_t s=0;s<mapping.size;++s) mean[s]+=state_out[mapping.data[s]]/fields;
+      mean_h+=row[ns]/fields;
+      for (std::size_t k=0;k<stride;++k) aux.values[cell*stride+k]+=row[k]/fields;
+      cache.values[4*cell+2]+=viscosity[i]/fields;
+    }
+    cache.values[4*cell]=cache.values[4*cell+2]/model.transported_scalars.front().molecular_schmidt;
+    check(esf.validate_restart_cell(image,0,cell,{mean.data(),mean.size()},mean_h,
+        p,provider,thermo,rev),"native material restore");
+  }
+  if (!rank) std::cout<<"GAS_FIELDS backend="<<name<<" species="<<ns<<" fields="<<fields
+      <<" stride="<<stride<<" validated_cells_per_rank="<<cells<<'\n';
   return result;
 }
 void run(const std::filesystem::path& root,int rank) {
@@ -135,19 +192,15 @@ void run(const std::filesystem::path& root,int rank) {
     check_streams(model,direct.gas_identity());
     return;
   }
-  FuelMap fuels;
-  if (auto error=fuels.bind(model,direct.gas_identity(),SIZE_MAX,true,false)) throw std::runtime_error(error);
-  if (!rank) fuels.describe(direct.gas_identity(),true);
-  require(!fuels.reference.empty(),"missing fuel reference");
   if (!rank) std::cout<<"CONTROL basis="<<(r.mass_tolerances ? "mass_fraction" : "reference_molar")
       <<" rtol="<<(r.mass_tolerances ? r.relative_tolerance : 0.)
       <<" atol="<<(r.mass_tolerances ? r.absolute_tolerance : 1.e-10)<<'\n';
-  const auto reference=batch(direct,fuels,model,"direct",rank);
+  const auto reference=batch(direct,model,"direct",rank);
   r.generated_rates=true;
   auto rates=load_rates(MPI_COMM_WORLD,root,r.mechanism_file,r.phase,r.mechanism_sha256);
   ProductReactionSources generated_gas;
   check(generated_gas.configure(model,{},root,rates),"generated gas");
-  const auto result=batch(generated_gas,fuels,model,"generated",rank);
+  const auto result=batch(generated_gas,model,"generated",rank);
   require(result.size()==reference.size(),"size");
   const auto ns=direct.gas_identity().species_names.size();
   const auto rows=3*3*3*r.esf->fields; const auto first=std::size_t(rows)*ns;

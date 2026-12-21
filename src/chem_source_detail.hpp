@@ -356,7 +356,10 @@ public:
     return advance_provider_;
   }
   const portable::GasIdentity &gas_identity() const noexcept {
-    return identity_;
+    // A plan-owned Cantera runtime exposes one immutable phase to both
+    // PH queries and the batch provider. External providers still have
+    // to match the independent snapshot taken during configuration.
+    return owned_provider_ && cantera_representation_ ? owned_provider_->gas_identity() : identity_;
   }
   const combustion::ChemistryIdentity &chemistry_identity() const noexcept {
     return closure_;

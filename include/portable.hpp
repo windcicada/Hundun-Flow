@@ -52,6 +52,7 @@ struct GasIdentity {
 };
 inline bool same_gas_identity(const GasIdentity &a,
                               const GasIdentity &b) noexcept {
+  if (&a == &b) return true;
   return a.mechanism_sha256 == b.mechanism_sha256 && a.phase == b.phase &&
          a.species_names == b.species_names &&
          a.element_names == b.element_names &&
