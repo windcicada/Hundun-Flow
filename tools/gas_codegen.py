@@ -180,25 +180,61 @@ double mass_action(Span range, const double* c) {
   return value;
 }
 
-double rate(const Reaction& rxn, const double* c, double t, double log_t) {
+// Each reaction owns [high, low, log10(Fcent), 1/Kc]. Collider
+// efficiencies, reduced pressure and the Troe broadening still depend on c.
+void coefficients(const Reaction& rxn, double t, double log_t,
+                  const double* potential, double* a) {
   const auto arr = [=](Arrhenius p) {
     return p.a * std::exp(p.b * log_t - p.theta / t);
   };
-  const double high = arr(rxn.high);
+  a[0] = arr(rxn.high);
+  a[1] = (rxn.kind==Kind::lindemann || rxn.kind==Kind::troe) ? arr(rxn.low) : 0.;
+  a[2] = 0.;
+  if (rxn.kind==Kind::troe) {
+    const auto [alpha,t3,t1,t2] = rxn.troe;
+    const double fc = (1.-alpha)*std::exp(-t/t3) + alpha*std::exp(-t/t1)
+                    + (t2==0. ? 0. : std::exp(-t2/t));
+    a[2] = std::log10(std::max(fc,1.e-300));
+  }
+  a[3] = rxn.reversible ? std::min(std::exp(weighted_sum(rxn.net,potential)),1.e300) : 0.;
+}
+
+double rate(const Reaction& rxn, const double* c, const double* a) {
+  const double high = a[0];
   if (rxn.kind==Kind::plain) return high;
   const double bath = weighted_sum(rxn.bath,c);
   if (rxn.kind==Kind::third) return high * bath;
   if (bath==0.) return 0.;
-  const double pr = arr(rxn.low) * bath / high;
+  const double pr = a[1] * bath / high;
   const double base = high * (pr / (1. + pr));
   if (rxn.kind==Kind::lindemann) return base;
-  const auto [a,t3,t1,t2] = rxn.troe;
-  const double fc = (1.-a)*std::exp(-t/t3) + a*std::exp(-t/t1)
-                  + (t2==0. ? 0. : std::exp(-t2/t));
-  const double f = std::log10(std::max(fc,1.e-300));
+  const double f = a[2];
   const double x = std::log10(std::max(pr,1.e-300)) - 0.4 - 0.67*f;
   const double z = x / (0.75 - 1.27*f - 0.14*x);
   return base * std::pow(10.,f/(1.+z*z));
+}
+
+int production(const double* c, double* wdot, const double* cached,
+               double t=0., double log_t=0., const double* potential=nullptr,
+               double* forward=nullptr, double* reverse=nullptr) {
+  std::fill_n(wdot,kCount,0.);
+  int j=0;
+  for (const auto& rxn:kReactions) {
+    double local[4];
+    if (!cached) coefficients(rxn,t,log_t,potential,local);
+    const double* a = cached ? cached+4*j : local;
+    const double k = rate(rxn,c,a);
+    const double qf = k * mass_action(rxn.forward,c);
+    const double qr = rxn.reversible ? k*a[3]*mass_action(rxn.reverse,c) : 0.;
+    if (!std::isfinite(qf) || !std::isfinite(qr)) return 4;
+    if (forward) forward[j]=qf;
+    if (reverse) reverse[j]=qr;
+    ++j;
+    for (int m=rxn.net.begin;m<rxn.net.end;++m)
+      wdot[kTerms[m].species] += kTerms[m].value * (qf - qr);
+  }
+  for (int i=0;i<kCount;++i) if (!std::isfinite(wdot[i])) return 4;
+  return 0;
 }
 
 // Inputs are K, Pa and nonnegative mass fractions. Species arrays are in phase
@@ -225,31 +261,33 @@ int evaluate(double t, double p, const double* y, double* wdot, double* cp, doub
     cp[i] = kR * (a[0]+b+d+e+f) / s.weight;
     h[i] = rt * h_rt / s.weight;
     if (!std::isfinite(cp[i]) || !std::isfinite(h[i])) return 3;
-    wdot[i] = 0.;
   }
   if (!(sum>0.) || !std::isfinite(sum)) return 2;
   for (double& ci:c) ci = (ci/sum)*(p/rt);
 
-  int j=0;
-  for (const auto& rxn:kReactions) {
-    const double k = rate(rxn,c,t,log_t);
-    const double qf = k * mass_action(rxn.forward,c);
-    double qr = 0.;
-    if (rxn.reversible) {
-      const double inv_kc = std::min(std::exp(weighted_sum(rxn.net,potential)),1.e300);
-      qr = k * inv_kc * mass_action(rxn.reverse,c);
-    }
-    if (!std::isfinite(qf) || !std::isfinite(qr)) return 4;
-    if (forward) forward[j]=qf;
-    if (reverse) reverse[j]=qr;
-    ++j;
-    for (int m=rxn.net.begin;m<rxn.net.end;++m)
-      wdot[kTerms[m].species] += kTerms[m].value * (qf - qr);
-  }
-  for (int i=0;i<kCount;++i) if (!std::isfinite(wdot[i])) return 4;
-  return 0;
+  return production(c,wdot,nullptr,t,log_t,potential,forward,reverse);
 }
 } // namespace
+
+// The coupled solver supplies its effective standard Gibbs functions
+// (including its own NASA7 enthalpy convention) minus log(p0/RT).
+extern "C" int hf_coefficients(double t, const double* potential, double* work) {
+  if (!potential || !work || !(t>0.) || !std::isfinite(t)) return 1;
+  const double log_t = std::log(t);
+  for (const auto& rxn:kReactions) {
+    coefficients(rxn,t,log_t,potential,work);
+    for (int i=0;i<4;++i) if (!std::isfinite(work[i])) return 4;
+    work+=4;
+  }
+  return 0;
+}
+
+// Direct concentration coordinates (kmol/m3), including signed Newton trials.
+// No recomputation of density or normalization at the material substep.
+extern "C" int hf_production(const double* work, const double* c, double* wdot) {
+  if (!work || !c || !wdot) return 1;
+  return production(c,wdot,work);
+}
 
 extern "C" int hf_gas(double t, double p, const double* y,
                       double* wdot, double* cp, double* h) {
@@ -295,7 +333,11 @@ def check(gas, lib):
     for fn, outputs in ((lib.hf_gas, 3), (lib.hf_progress, 2)):
         fn.argtypes = [ctypes.c_double, ctypes.c_double] + [vector] * (1 + outputs)
         fn.restype = ctypes.c_int
-    w, cp, h = (np.empty(gas.n_species) for _ in range(3))
+    lib.hf_coefficients.argtypes = [ctypes.c_double, vector, vector]
+    lib.hf_production.argtypes = [vector, vector, vector]
+    lib.hf_coefficients.restype = lib.hf_production.restype = ctypes.c_int
+    work = np.empty(4*gas.n_reactions)
+    w, cp, h, material = (np.empty(gas.n_species) for _ in range(4))
     qf, qr = (np.empty(gas.n_reactions) for _ in range(2))
     errors = {}
     count = 0
@@ -308,6 +350,11 @@ def check(gas, lib):
             status = lib.hf_gas(t, p, y, w, cp, h)
             if not status:
                 status = lib.hf_progress(t, p, y, qf, qr)
+            if not status:
+                mu = gas.standard_gibbs_RT - math.log(p/(ct.gas_constant*t))
+                status = lib.hf_coefficients(t, mu, work)
+            if not status:
+                status = lib.hf_production(work, gas.concentrations, material)
             if status:
                 raise ValueError(f"gas kernel status {status} at {t:g} K, {p:g} Pa")
             if np.any(w != 0):
@@ -320,6 +367,7 @@ def check(gas, lib):
                 ("cp", cp, gas.standard_cp_R * scale, scale),
                 ("h", h, gas.standard_enthalpies_RT * t * scale, t * scale),
                 ("wdot", w, gas.net_production_rates, gross),
+                ("material", material, gas.net_production_rates, gross),
                 ("forward", qf, gas.forward_rates_of_progress, 0.),
                 ("reverse", qr, gas.reverse_rates_of_progress, 0.),
             ):

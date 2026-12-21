@@ -132,6 +132,26 @@ def prepare(args):
                          for e in gas.element_names]}
 
 
+def prepare_rates(args):
+    """The product solver owns the streams, material state and integration."""
+    if args.restart or args.prepare:
+        raise ValueError("the coupled solver owns restart and step preparation")
+    path = args.case.resolve(strict=True)
+    phase, expected = args.rates
+    files = dependencies(path)
+    if not phase or expected != files[path]:
+        raise ValueError("mismatched product mechanism")
+    gas = ct.Solution(str(path), phase, transport_model=None)
+    if (gas.name != phase or "hundun-chemistry" in gas.input_data or
+            any("hundun-order-regularization" in r.input_data for r in gas.reactions())):
+        raise ValueError("generated rates require the unmodified gas-phase rate laws")
+    lib = get_kernel(gas, files, args.cache, args.read_only)
+    if any(digest(file.read_bytes()) != sha for file, sha in files.items()):
+        raise ValueError("mechanism changed during generation")
+    return {**lib, "phase": phase, "mechanism_sha256": expected, "names": gas.species_names,
+            "weights": gas.molecular_weights.tolist(), "n_reactions": gas.n_reactions}
+
+
 def main():
     parser = argparse.ArgumentParser(prog="hundun gas")
     parser.add_argument("case", type=Path)
@@ -140,10 +160,11 @@ def main():
     parser.add_argument("--cache", type=Path, default=Path(os.environ.get(
         "HUNDUN_GAS_CACHE", "~/.cache/hundun/gas")))
     parser.add_argument("--restart", type=Path)
+    parser.add_argument("--rates", nargs=2, metavar=("PHASE", "SHA256"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         with contextlib.redirect_stdout(sys.stderr):
-            result = prepare(args)
+            result = prepare_rates(args) if args.rates else prepare(args)
         print(json.dumps(result, allow_nan=False))
     except Exception as exc:
         sys.exit(f"gas: {exc}")

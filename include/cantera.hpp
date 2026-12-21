@@ -29,6 +29,19 @@ struct ChemistrySolverConfig final {
   // Without molar_reference_controls, transform configured Y tolerances to Y/W.
   bool fixed_material_interval{};
 };
+// Validated phase-order rates for a fixed-temperature material interval.
+// The shared library is immutable. Each workspace owns its coefficient table.
+struct MaterialRates final {
+  using Prepare = int (*)(double, const double*, double*);
+  using Evaluate = int (*)(const double*, const double*, double*);
+  std::shared_ptr<void> library;
+  Prepare prepare{};
+  Evaluate evaluate{};
+  std::string phase, mechanism_sha256, key, binary_sha256;
+  std::vector<std::string> species;
+  std::vector<double> molecular_weights;
+  std::size_t reactions{};
+};
 struct CanteraBackendConfig final {
   CanteraMechanismConfig mechanism;
   ChemistrySolverConfig chemistry;
@@ -38,6 +51,8 @@ struct CanteraBackendConfig final {
   // thermodynamic admission interval with the same source polynomials.
   double minimum_temperature{};
   double maximum_temperature{};
+  std::shared_ptr<const MaterialRates> rates;
+  std::size_t dependent{static_cast<std::size_t>(-1)};
 };
 
 // Runtime/pool construction may throw. Each backend owns one exclusive lane;

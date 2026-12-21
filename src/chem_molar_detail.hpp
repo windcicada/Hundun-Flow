@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include "cantera.hpp"
 #include "cantera/kinetics/Kinetics.h"
 #include "cantera/numerics/FuncEval.h"
 #include "cantera/numerics/Integrator.h"
@@ -7,17 +8,26 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 namespace hundun::chemistry::detail {
 // REFERENCE chemsol/ydot: T and rho belong to the beginning of the interval.
 // Only the specific mole numbers evolve. The caller closes the final PH state.
 class MolarReactor final : public Cantera::FuncEval {
 public:
-  MolarReactor(Cantera::ThermoPhase& phase, Cantera::Kinetics& kinetics)
+  MolarReactor(Cantera::ThermoPhase& phase, Cantera::Kinetics& kinetics,
+               const std::shared_ptr<const MaterialRates>& rates={})
       : phase_(phase), kinetics_(kinetics), solver_(Cantera::newIntegrator("CVODE")),
         initial_(phase.nSpecies()), fractions_(phase.nSpecies()), weights_(phase.molecularWeights()), tolerances_(phase.nSpecies()) {
-    jl4_=phase.name()=="jl4";
-    for(std::size_t i=0;i<neq();++i)signed_.push_back(phase.speciesName(i)=="CH4" || phase.speciesName(i)=="H2");
+    rates_=rates;
+    if (rates_) {
+      coefficients_.resize(4*rates_->reactions);
+      potential_.resize(neq());
+    } else if (phase.name()=="jl4") {
+      jl4_=true;
+      for(std::size_t i=0;i<neq();++i)
+        signed_.push_back(phase.speciesName(i)=="CH4" || phase.speciesName(i)=="H2");
+    }
     solver_->setMethod(Cantera::BDF_Method);
     solver_->setLinearSolverType("DENSE");
     solver_->setTolerances(0.,1e-10);
@@ -37,6 +47,7 @@ public:
       relative_=relative;absolute_=absolute;reference_=molar_reference;
     }
     temperature_=phase_.temperature();density_=phase_.density();
+    if (rates_) prepare();
     phase_.getMassFractions(fractions_.data());
     for(std::size_t i=0;i<neq();++i)initial_[i]=fractions_[i]/weights_[i];
     solver_->setMaxSteps(max_steps);
@@ -45,17 +56,51 @@ public:
     solver_->integrate(duration);
     for(std::size_t i=0;i<neq();++i)output[i]=solver_->solution(i)*weights_[i];
   }
+  // Complete thermochemical queries use the same generated rate definition.
+  void production(double* output) {
+    if (!rates_) {
+      kinetics_.getNetProductionRates(output);
+      return;
+    }
+    prepare();
+    phase_.getConcentrations(fractions_.data());
+    evaluate(output);
+  }
   long steps() const {return solver_->solverStats()["steps"].asInt();}
   std::size_t neq() const override {return initial_.size();}
   void getState(double* y) override {std::copy(initial_.begin(),initial_.end(),y);}
   void eval(double,double* y,double* rates,double*) override {
-    for(std::size_t i=0;i<neq();++i)fractions_[i]=jl4_ && !signed_[i] ? std::max(0.,y[i]*weights_[i]) : y[i]*weights_[i];
-    phase_.setMassFractions_NoNorm(fractions_.data());
-    phase_.setState_TD(temperature_,density_);
-    kinetics_.getNetProductionRates(rates);
+    if (rates_) {
+      // Unknowns are kmol/kg. The interval density is fixed even when
+      // the total number of moles changes during a Newton trial.
+      for (std::size_t i=0;i<neq();++i) fractions_[i]=density_*y[i];
+      evaluate(rates);
+    } else {
+      for(std::size_t i=0;i<neq();++i)
+        fractions_[i]=jl4_ && !signed_[i] ? std::max(0.,y[i]*weights_[i]) : y[i]*weights_[i];
+      phase_.setMassFractions_NoNorm(fractions_.data());
+      phase_.setState_TD(temperature_,density_);
+      kinetics_.getNetProductionRates(rates);
+    }
     for(std::size_t i=0;i<neq();++i)rates[i]/=density_;
   }
 private:
+  void prepare() {
+    // Use the host's continuous NASA7 law, including its enthalpy offset.
+    // For an ideal gas, mu0/RT - log(p/RT) is independent of pressure.
+    const double t=phase_.temperature();
+    phase_.getGibbs_RT_ref(potential_.data());
+    const double log_c=std::log(phase_.refPressure()/(Cantera::GasConstant*t));
+    for (auto& mu:potential_) mu-=log_c;
+    if (rates_->prepare(t,potential_.data(),coefficients_.data()))
+      throw std::runtime_error("generated rate constants are not finite");
+  }
+  void evaluate(double* output) const {
+    if (rates_->evaluate(coefficients_.data(),fractions_.data(),output))
+      throw std::runtime_error("generated material rate evaluation failed");
+  }
+  std::shared_ptr<const MaterialRates> rates_;
+  std::vector<double> coefficients_,potential_;
   Cantera::ThermoPhase& phase_;
   Cantera::Kinetics& kinetics_;
   std::unique_ptr<Cantera::Integrator> solver_;

@@ -218,6 +218,7 @@ struct Workspace final {
   std::vector<double> advance_fractions, advance_delta;
   bool reference_tolerances_initialized{};
   std::vector<double> reference_tolerances;
+  std::size_t dependent{Cantera::npos};
 };
 
 void continue_enthalpy(Cantera::ThermoPhase& thermo) {
@@ -300,7 +301,9 @@ double solve_pressure_enthalpy(Cantera::ThermoPhase& thermo,double target,double
 }
 
 Workspace make_workspace(const std::filesystem::path &mechanism,
-                         const std::string &phase, bool continuous_enthalpy) {
+                         const std::string &phase, bool continuous_enthalpy,
+                         const std::shared_ptr<const MaterialRates>& rates,
+                         std::size_t dependent) {
   Workspace result;
   result.solution =
       Cantera::newSolution(mechanism.string(), phase, "mixture-averaged");
@@ -310,7 +313,8 @@ Workspace make_workspace(const std::filesystem::path &mechanism,
   result.kinetics = result.solution->kinetics();
   result.kerosene = detail::kerosene_material(result.solution);
   result.transport = result.solution->transport();
-  result.molar=std::make_unique<detail::MolarReactor>(*result.thermo,*result.kinetics);
+  result.molar=std::make_unique<detail::MolarReactor>(*result.thermo,*result.kinetics,rates);
+  result.dependent=rates ? dependent : result.thermo->speciesIndex("N2");
   result.reactor = std::make_shared<Cantera::IdealGasConstPressureReactor>(
       result.solution, false);
   result.network = std::make_unique<Cantera::ReactorNet>(result.reactor);
@@ -329,6 +333,8 @@ struct CanteraBackendRuntime::Impl final {
   std::string sha256;
   std::string phase;
   std::string_view reaction_model;
+  std::shared_ptr<const MaterialRates> rates;
+  std::size_t dependent{Cantera::npos};
   bool continuous_enthalpy{};
   double minimum_temperature{}, maximum_temperature{};
   CompositionIdentity composition;
@@ -376,6 +382,19 @@ CanteraBackendRuntime::CanteraBackendRuntime(const CanteraBackendConfig &config)
   detail::install_order_rates(probe);
   const auto kerosene = detail::kerosene_material(probe);
   impl_->reaction_model = kerosene ? detail::KeroseneMaterial::model : "mechanism_defined_v1";
+  if (config.rates) {
+    const auto& rates=*config.rates;
+    if (!rates.library || !rates.prepare || !rates.evaluate || kerosene ||
+        !config.chemistry.fixed_material_interval || config.dependent>=rates.species.size() ||
+        rates.phase!=impl_->phase || rates.mechanism_sha256!=impl_->sha256 ||
+        rates.reactions!=probe->kinetics()->nReactions() ||
+        rates.species!=config.species_names ||
+        rates.molecular_weights!=probe->thermo()->molecularWeights())
+      throw std::invalid_argument("generated rates do not match the material reactor");
+    impl_->rates=config.rates;
+    impl_->dependent=config.dependent;
+    impl_->reaction_model="generated_material_cvode";
+  }
   impl_->composition = chemistry::composition(*probe->thermo());
   if (probe->thermo()->type() != "ideal-gas")
     throw std::invalid_argument(
@@ -479,6 +498,8 @@ bool CanteraBackendRuntime::matches(const CanteraBackendConfig &config) const {
       config.mechanism.sha256 != impl_->sha256 ||
       config.mechanism.phase != impl_->phase ||
       config.continuous_enthalpy != impl_->continuous_enthalpy ||
+      config.rates!=impl_->rates || (config.rates &&
+          (config.dependent!=impl_->dependent || !config.chemistry.fixed_material_interval)) ||
       config.minimum_temperature != impl_->minimum_temperature ||
       config.maximum_temperature != impl_->maximum_temperature ||
       config.species_names.size() != impl_->composition.species.size()) {
@@ -505,7 +526,8 @@ CanteraWorkspacePool::CanteraWorkspacePool(
   for (std::size_t index = 0; index < workspace_count; ++index) {
     impl_->workspaces.push_back(
         make_workspace(runtime->impl_->mechanism, runtime->impl_->phase,
-                       runtime->impl_->continuous_enthalpy));
+                       runtime->impl_->continuous_enthalpy,
+                       runtime->impl_->rates,runtime->impl_->dependent));
   }
 }
 
@@ -717,7 +739,7 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
     w.transport->getMixDiffCoeffs(w.query_diffusion.data());
     thermo.getPartialMolarEnthalpies(w.query_enthalpies.data());
     if (w.kerosene) w.kerosene->molar_rates(thermo, w.query_rates.data());
-    else w.kinetics->getNetProductionRates(w.query_rates.data());
+    else w.molar->production(w.query_rates.data());
     for (std::size_t i = 0; i < n; ++i) {
       const auto mw = composition().species[i].molecular_weight_kg_per_kmol;
       // Cantera molar units are kmol: J/kmol -> J/kg and kmol/m3/s -> kg/m3/s.
@@ -880,8 +902,8 @@ CanteraBackend::advance_gas(const portable::GasAdvanceQuery &r,
             1e-8 * std::max(1., std::abs(r.state.enthalpy_j_per_kg))) {
           return portable::Status::conservation_failure;
         }
-        if(impl_->controls.molar_reference_controls && w.thermo->speciesIndex("N2")!=Cantera::npos) {
-          const auto dependent=w.thermo->speciesIndex("N2");
+        if(impl_->controls.molar_reference_controls && w.dependent!=Cantera::npos) {
+          const auto dependent=w.dependent;
           long double sum=0.;
           for(std::size_t i=0;i<n;++i)if(i!=dependent) {
             if(!std::isfinite(w.advance_fractions[i]))return portable::Status::provider_failure;
@@ -1073,7 +1095,7 @@ CanteraBackend::integrate(const ChemistryIntervalRequest &request) {
   }
 
   auto &workspace = impl_->pool->workspaces[impl_->lane];
-  if (workspace.kerosene) {
+  if (workspace.kerosene || impl_->runtime->impl_->rates) {
     // Both public chemistry interfaces share the PH/Y retry and conservation
     // transaction. Legacy callers keep their existing request/report types.
     auto result = failure(ChemistryStatus::integration_failure);

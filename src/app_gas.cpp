@@ -2,6 +2,10 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
 #include "chem_gas_detail.hpp"
+#if defined(HUNDUN_REACTING_CANTERA)
+#include "cantera.hpp"
+#include <dlfcn.h>
+#endif
 #include "app_identity_detail.hpp"
 #include "io_case_json_detail.hpp"
 
@@ -77,6 +81,16 @@ std::string prepare(int argc,char** argv) {
   if (error || !WIFEXITED(status) || WEXITSTATUS(status)!=0 || wire.empty() || wire.size()>limit)
     throw std::runtime_error("gas preparation failed before integration");
   return wire;
+}
+
+bool broadcast_metadata(MPI_Comm comm,std::string& wire) {
+  int count=static_cast<int>(wire.size());
+  if (MPI_Bcast(&count,1,MPI_INT,0,comm)!=MPI_SUCCESS || !count) return false;
+  int failed=0;
+  try { wire.resize(count); } catch (...) { failed=1; }
+  if (MPI_Allreduce(MPI_IN_PLACE,&failed,1,MPI_INT,MPI_MAX,comm)!=MPI_SUCCESS || failed)
+    return false;
+  return MPI_Bcast(wire.data(),count,MPI_CHAR,0,comm)==MPI_SUCCESS;
 }
 
 Node field(Node obj,const char* key) {
@@ -229,6 +243,58 @@ void report(Node root,const Trial& a,int ranks,double startup) {
 }
 } // namespace
 
+#if defined(HUNDUN_REACTING_CANTERA)
+std::shared_ptr<const chemistry::MaterialRates> load_rates(
+    MPI_Comm comm,const Path& directory,const Path& mechanism,
+    const std::string& phase,const std::string& sha) {
+  int rank{};
+  if (MPI_Comm_rank(comm,&rank)!=MPI_SUCCESS) return {};
+  std::string wire;
+  if (!rank) try {
+    std::string path=std::filesystem::canonical(directory/mechanism).string();
+    std::string option="--rates",name=phase,digest=sha;
+    char* args[]={nullptr,nullptr,path.data(),option.data(),name.data(),digest.data()};
+    wire=prepare(6,args);
+  } catch (const std::exception& e) {std::cerr<<"gas rates: "<<e.what()<<'\n';}
+  if (!broadcast_metadata(comm,wire)) return {};
+  std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(
+      yyjson_read(wire.data(),wire.size(),0),yyjson_doc_free);
+  if (!doc) throw std::runtime_error("invalid rate metadata");
+  auto* root=yyjson_doc_get_root(doc.get());
+  auto rates=std::make_shared<chemistry::MaterialRates>();
+  rates->key=text(field(root,"key"));
+  rates->binary_sha256=text(field(root,"sha256"));
+  rates->phase=text(field(root,"phase"));
+  rates->mechanism_sha256=text(field(root,"mechanism_sha256"));
+  rates->reactions=yyjson_get_uint(field(root,"n_reactions"));
+  GasKernel gas;
+  gas.weights=values(root,"weights");
+  std::size_t i,n;
+  Node v;
+  yyjson_arr_foreach(field(root,"names"),i,n,v) gas.names.push_back(text(v));
+  gas.to_phase.resize(gas.names.size());
+  std::iota(gas.to_phase.begin(),gas.to_phase.end(),0U);
+  gas.load(text(field(root,"path")),rates->binary_sha256,rates->key);
+  rates->species=std::move(gas.names);
+  rates->molecular_weights=std::move(gas.weights);
+  rates->library=std::move(gas.library);
+  rates->prepare=reinterpret_cast<chemistry::MaterialRates::Prepare>(
+      dlsym(rates->library.get(),"hf_coefficients"));
+  rates->evaluate=reinterpret_cast<chemistry::MaterialRates::Evaluate>(
+      dlsym(rates->library.get(),"hf_production"));
+  if (!rates->prepare || !rates->evaluate || rates->phase!=phase ||
+      rates->mechanism_sha256!=sha || !rates->reactions)
+    throw std::runtime_error("incompatible material rate library");
+  if (!rank) std::fprintf(stdout,
+      "GAS_RATES backend=generated integrator=cvode constraint=fixed_T_rho thermo=cantera_continuous_nasa7 "
+      "phase=%s species=%zu reactions=%zu key=%s sha256=%s cache=%s build_s=%.6g cache_s=%.6g\n",
+      phase.c_str(),rates->species.size(),rates->reactions,rates->key.c_str(),
+      rates->binary_sha256.c_str(),text(field(root,"cache")).c_str(),
+      number(field(root,"build_s")),number(field(root,"cache_s")));
+  return rates;
+}
+#endif
+
 int run_gas(MPI_Comm comm,int argc,char** argv) {
   int rank{},ranks{};
   MPI_Comm_rank(comm,&rank);
@@ -237,11 +303,7 @@ int run_gas(MPI_Comm comm,int argc,char** argv) {
   const double start=MPI_Wtime();
   if (!rank) try {wire=prepare(argc,argv);}
   catch (const std::exception& e) {std::cerr<<"gas: "<<e.what()<<'\n';}
-  int count=static_cast<int>(wire.size());
-  MPI_Bcast(&count,1,MPI_INT,0,comm);
-  if (!count) return 1;
-  wire.resize(count);
-  MPI_Bcast(wire.data(),count,MPI_CHAR,0,comm);
+  if (!broadcast_metadata(comm,wire)) return 1;
   const double startup=MPI_Wtime()-start;
   std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(
       yyjson_read(wire.data(),wire.size(),0),yyjson_doc_free);

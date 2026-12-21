@@ -5,9 +5,12 @@
 
 #include <mpi.h>
 #include <cstddef>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
+
+namespace hundun::chemistry { struct MaterialRates; }
 
 namespace hundun::detail {
 
@@ -37,4 +40,9 @@ struct GasKernel {
 
 GasWork advance_gas(const GasKernel& gas,GasState& state,double dt);
 int run_gas(MPI_Comm comm,int argc,char** argv);
+
+// The caller agrees on the selected backend before this collective.
+std::shared_ptr<const chemistry::MaterialRates> load_rates(
+    MPI_Comm comm,const std::filesystem::path& root,const std::filesystem::path& mechanism,
+    const std::string& phase,const std::string& sha);
 }  // namespace hundun::detail

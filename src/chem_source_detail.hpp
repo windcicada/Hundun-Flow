@@ -15,6 +15,8 @@
 #include <memory>
 #include <vector>
 
+namespace hundun::chemistry { struct MaterialRates; }
+
 namespace hundun::detail {
 // Mean-rate sources enter the conservative species equations and accepted
 // nonadvective history; the common driver owns their time-step transaction.
@@ -22,8 +24,12 @@ class ProductReactionSources {
 public:
   Status configure(const ValidatedModel &model,
                    ProductCouplingBindings bindings,
-                   const std::filesystem::path &case_root) {
-    if (!valid_reaction_spec(model.reaction))
+                   const std::filesystem::path &case_root,
+                   const std::shared_ptr<const chemistry::MaterialRates>& rates={}) {
+    if (!valid_reaction_spec(model.reaction) || model.reaction.generated_rates!=bool(rates) ||
+        (rates && (bindings.gas_query || bindings.gas_advance || bindings.chemistry_identity ||
+          model.reaction.representation!=ReactionSpec::Representation::direct_cantera ||
+          (model.reaction.mode!=ReactionMode::esf_tpdf && !split_pasr(model)))))
       return invalid();
     fold_provider_ = bindings.tcr_fold;
     fold_identity_ = fold_provider_ ? fold_provider_->fingerprint() : 0;
@@ -79,6 +85,21 @@ public:
         }
         for (const auto &species : model.thermophysics.species)
           config.species_names.push_back(species.stable_name);
+        if (rates) {
+          config.rates=rates;
+          for (std::size_t i=0;i<config.species_names.size();++i) {
+            const auto found=std::any_of(model.transported_scalars.begin(),
+                model.transported_scalars.end(),[&](const auto& scalar) {
+                  return scalar.role==TransportedScalarRole::species &&
+                      scalar.stable_name==config.species_names[i];
+                });
+            if (!found) {
+              if (config.dependent!=SIZE_MAX) return invalid();
+              config.dependent=i;
+            }
+          }
+          if (config.dependent==SIZE_MAX) return invalid();
+        }
         cantera_runtime_ =
             std::make_shared<chemistry::CanteraBackendRuntime>(config);
         cantera_pool_ = std::make_unique<chemistry::CanteraWorkspacePool>(
@@ -184,6 +205,14 @@ public:
         integer(c);
     };
     string(gas.mechanism_sha256);
+#if defined(HUNDUN_REACTING_CANTERA)
+    if (rates) {
+      string("generated-concentration-rates");
+      string(rates->key);
+      string(rates->binary_sha256);
+      integer(dependent_);
+    }
+#endif
     string(gas.phase);
     string(gas.enthalpy_reference);
     if (!gas.thermodynamic_model.empty()) string(gas.thermodynamic_model);

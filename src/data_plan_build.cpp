@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "data_driver_detail.hpp"
+#include "chem_gas_detail.hpp"
 #include "pdf_mix_registry_detail.hpp"
 #include "bc_identity_detail.hpp"
 #include "flow_piso_detail.hpp"
@@ -131,13 +132,44 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   g_candidate_storage_published.store(false, std::memory_order_release);
   g_candidate_storage_diagnostic = {};
 #endif
+  std::shared_ptr<const chemistry::MaterialRates> rates;
+  status=collective_semantic(communicator,model.reaction.generated_rates ? 2U : 1U);
+  if (!status) return status;
+  if (model.reaction.generated_rates) {
+#if defined(HUNDUN_REACTING_CANTERA)
+    const auto& r=model.reaction;
+    status=product_collective_status(communicator,
+        (!detail::valid_reaction_spec(r) || r.representation!=ReactionSpec::Representation::direct_cantera ||
+         (r.mode!=ReactionMode::esf_tpdf && !detail::split_pasr(model)) ||
+         coupling.gas_query || coupling.gas_advance || coupling.chemistry_identity)
+        ? Status{StatusCode::invalid_plan,kProductInput} : Status{});
+    if (!status) return status;
+    try {
+      rates=detail::load_rates(communicator,case_root,r.mechanism_file,r.phase,r.mechanism_sha256);
+      if (!rates) status={StatusCode::invalid_plan,kProductInput};
+    } catch (const std::bad_alloc&) {
+      status={StatusCode::allocation_failure,kProductAllocation};
+    } catch (const std::exception& e) {
+      std::fprintf(stderr,"rate library rank %d: %s\n",option_rank,e.what());
+      status={StatusCode::invalid_plan,kProductInput};
+    } catch (...) {
+      status={StatusCode::invalid_plan,kProductInput};
+    }
+    status=product_collective_status(communicator,status);
+    if (!status) return status;
+#else
+    if (!option_rank)
+      std::fprintf(stderr,"generated material rates require HUNDUN_ENABLE_REACTING_CANTERA\n");
+    return {StatusCode::invalid_plan,kProductInput};
+#endif
+  }
   std::unique_ptr<CompiledCasePlan::Impl> candidate;
   status = product_local_stage(communicator, [&] {
     candidate.reset(new CompiledCasePlan::Impl);
     candidate->development_mask = options;
     candidate->pdf_start_step = start_step;
     candidate->boundary_specs = model.boundaries;
-    return candidate->reaction.configure(model, coupling, case_root);
+    return candidate->reaction.configure(model, coupling, case_root, rates);
   });
   if (!status) return status;
   status = collective_semantic(communicator, candidate->reaction.enabled()
@@ -147,9 +179,12 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       communicator, model.mesh, {}, candidate->geometry, candidate->patch);
   if (status)
     status = product_local_stage(communicator, [&] {
-      auto configured = candidate->esf.configure(model, candidate->reaction,
-                                                  candidate->patch,
-                                                  candidate->geometry.global_cells());
+      auto configured = candidate->spray.bind_asset(model, case_root, candidate->reaction);
+      if (!configured) return configured;
+      configured = candidate->esf.configure(model, candidate->reaction, candidate->patch,
+          candidate->geometry.global_cells(), candidate->spray.vapor_index(), option_rank==0);
+      if (configured && option_rank==0 && candidate->esf.enabled())
+        candidate->esf.describe_fuel(candidate->reaction.gas_identity());
       if (configured && (options & kLocalFlux) && !candidate->esf.flux_stencil().size)
         return Status{StatusCode::invalid_plan, kProductInput};
       return configured;
@@ -404,7 +439,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       if (MPI_Comm_rank(communicator, &rank) != MPI_SUCCESS)
         return Status{StatusCode::mpi_failure, kProductCollective};
       return candidate->spray.configure_local(
-          model, case_root, candidate->reaction, candidate->geometry,
+          model, candidate->reaction, candidate->geometry,
           candidate->patch, rank, candidate->esf.tcr_history.snapshot(),
           candidate->surface ? &*candidate->surface : nullptr,
           candidate->topology ? &*candidate->topology : nullptr,
