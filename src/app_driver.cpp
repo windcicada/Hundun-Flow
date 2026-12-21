@@ -1177,6 +1177,14 @@ static Status run_application(MPI_Comm communicator,
                   << ",\"after_parcel_exchange\":" << (balance.composition_after_parcel_exchange ? "true" : "false")
                   << ",\"species_units\":\"kg,kg/s\",\"element_units\":\"kmol(atoms),kmol(atoms)/s\""
                   << ",\"roundoff_rule\":\"fp64-local-storage-v1\"";
+          double consumed=0.;
+          bool has_fuel=false;
+          for (const auto& row:balance.species_balance) if (row.fuel_component) {
+            consumed-=row.chemistry_source;
+            has_fuel=true;
+          }
+          if (!std::isfinite(consumed)) return Status{StatusCode::invalid_plan,kApplicationDiagnostics};
+          if (has_fuel) payload << ",\"net_fuel_consumption_kg_s\":" << consumed;
           for(unsigned group=0;group<2;++group) {
             payload << (group ? ",\"elements\":[" : ",\"species\":[");
             bool first=true;
@@ -1197,6 +1205,8 @@ static Status run_application(MPI_Comm communicator,
                 if(!std::isfinite(entry.second))return Status{StatusCode::invalid_plan,kApplicationDiagnostics};
                 payload << ",\"" << entry.first << "\":" << entry.second;
               }
+              if (row.fuel_component)
+                payload << ",\"net_consumption_kg_s\":" << -row.chemistry_source;
               payload << ",\"roundoff_applied\":" << (row.roundoff_applied ? "true" : "false") << '}';
             }
             payload << ']';

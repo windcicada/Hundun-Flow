@@ -368,6 +368,8 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
       }
     }
     status=esf_composition_ledger.finish(product.reductions,run.conservation);
+    if (status) for (const auto& c:product.esf.fuels().components)
+      run.conservation.species_balance[c.index].fuel_component=true;
     if(status)for(const auto& species:run.conservation.species_balance) {
       if(outer_rank==0)std::fprintf(stdout,
           "esf_species_balance species=%s defect_kg_s=%.17g relative=%.17g limit=1e-6 storage_roundoff_bound=%.17g roundoff_applied=%d revision=%llu step_committed=0\n",

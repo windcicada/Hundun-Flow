@@ -544,6 +544,7 @@ struct DriverCompositionBalance {
   double advective_conversion{}, density_update{}, transport_equation_residual{};
   double unexplained_defect{}; // Physical defect minus the independently frozen split terms.
   bool roundoff_applied{};
+  bool fuel_component{}; // Included once in net fuel consumption.
 };
 
 struct DriverConservationReport {

@@ -15,8 +15,21 @@ Status ProductSpray::agree(Status local) const noexcept {
     return {StatusCode::mpi_failure, 10341};
   return {static_cast<StatusCode>(words[0]), words[1]};
 }
+Status ProductSpray::bind_asset(const ValidatedModel& model,
+                                const std::filesystem::path& root,
+                                const ProductReactionSources& reaction) {
+  if (!model.spray) return {};
+  if (!reaction.gas_query()) return invalid();
+  auto loaded = spray::detail::load_liquid_asset(root / model.spray->liquid_file,
+                                                 model.spray->liquid_fingerprint,
+                                                 reaction.gas_identity());
+  if (!loaded.available)
+    return invalid();
+  asset_ = std::move(loaded.asset);
+  return {};
+}
+
 Status ProductSpray::configure_local(const ValidatedModel &model,
-                                     const std::filesystem::path &root,
                                      const ProductReactionSources &reaction,
                                      const CartesianGeometryPlan &geometry,
                                      MeshPatch patch, int rank,
@@ -77,12 +90,8 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
             13 * sizeof(double));
   if (local_bytes_ > maximum_bytes_)
     return {StatusCode::allocation_failure, 10342};
-  auto loaded = spray::detail::load_liquid_asset(root / spec_.liquid_file,
-                                                 spec_.liquid_fingerprint,
-                                                 reaction.gas_identity());
-  if (!loaded.available)
+  if (vapor_index()>=ns || asset_.content_fingerprint!=spec_.liquid_fingerprint)
     return invalid();
-  asset_ = std::move(loaded.asset);
   geometry_ = &geometry;
   patch_ = patch;
   rank_ = rank;

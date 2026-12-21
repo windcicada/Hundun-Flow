@@ -4,6 +4,7 @@
 #include "pdf_mix_registry_detail.hpp"
 #include "pdf_schedule_detail.hpp"
 #include "chem_source_detail.hpp"
+#include "chem_fuel_detail.hpp"
 #include "chem_batch_detail.hpp"
 #include "pdf_mix_tcr_detail.hpp"
 #include "ibm.hpp"
@@ -33,7 +34,7 @@ public:
   static constexpr StageId transport_source_stage=178U;
   Status configure(const ValidatedModel &model,
                    const ProductReactionSources &gas, MeshPatch patch,
-                   Int3 global_cells) {
+                   Int3 global_cells, std::size_t vapor=SIZE_MAX, bool report=true) {
     deterministic_ = split_pasr(model);
     if (!model.reaction.esf && !deterministic_)
       return {};
@@ -48,12 +49,13 @@ public:
         std::getenv("HF_P1_TEST") && std::getenv("HF_P2_CARRIER"));
     fixed_chemistry_carrier_=!std::getenv("HF_P1_TEST") && model.time.scheme==TimeScheme::cn_be &&
         model.solver.coupling==CouplingKind::outer_corrected;
-    chemistry_screen_=model.reaction.representation==ReactionSpec::Representation::direct_cantera;
-    const auto& gas_names=gas.gas_identity().species_names;
-    const auto fuel_name=spec_.tcr.mode!=TcrMode::off ? spec_.tcr.fuel :
-        (std::find(gas_names.begin(),gas_names.end(),"CH4")!=gas_names.end() ? "CH4" : "C12H23");
-    chemistry_fuel_=std::find(gas_names.begin(),gas_names.end(),fuel_name)-gas_names.begin();
-    chemistry_screen_=chemistry_screen_ && chemistry_fuel_<gas_names.size();
+    chemistry_screen_=!deterministic_ && !model.reaction.unscreened &&
+        model.reaction.representation==ReactionSpec::Representation::direct_cantera;
+    if (const auto* error=fuels_.bind(model,gas.gas_identity(),vapor,
+                                     chemistry_screen_ || dyn711(),dynamic_tcr())) {
+      if (report) std::fprintf(stderr,"reaction.fuels: %s\n",error);
+      return invalid();
+    }
     cells_ = cells;
     ns_ = gas.gas_identity().species_names.size();
     gas_fingerprint_=gas.fingerprint();
@@ -208,28 +210,20 @@ public:
       mixing_groups_.assign(ns_+1,tcr::detail::MixingGroup::radical);
       for(std::size_t s=0;s<ns_;++s) {
         if(names[s]=="H2O" || names[s]=="CO2")mixing_groups_[s]=tcr::detail::MixingGroup::product;
-        else if(names[s]=="O2" || s==fuel_)mixing_groups_[s]=tcr::detail::MixingGroup::reactant;
+        else if(names[s]=="O2" || fuels_.contains(s) || s==fuel_)mixing_groups_[s]=tcr::detail::MixingGroup::reactant;
       }
       mixing_groups_[ns_]=tcr::detail::MixingGroup::product;
       if(dyn711()) {
         const auto &identity=gas.gas_identity();
-        const auto ne=identity.element_names.size();
-        mixture_weights_.assign(ns_,0.);noble_.assign(ns_,0);
-        for(std::size_t q=0;q<ns_;++q) {
-          for(std::size_t e=0;e<ne;++e) {
-            const auto &element=identity.element_names[e];
-            const double factor=element=="C" ? 2 : element=="H" ? .5 : element=="O" ? -1 : 0;
-            mixture_weights_[q]+=factor*identity.element_counts[q*ne+e]/
-                identity.molecular_weights_kg_per_kmol[q];
-          }
+        noble_.assign(ns_,0);
+        for(std::size_t q=0;q<ns_;++q)
           noble_[q]=names[q]=="N2" || names[q]=="H2O" || names[q]=="CO2";
-        }
         mixture_offset_=2*spec_.tcr.oxidizer_oxygen_mass_fraction/
             identity.molecular_weights_kg_per_kmol[dynamic_groups_[1]];
-        const double scale=mixture_weights_[fuel_]+mixture_offset_;
-        if(!std::isfinite(scale) || scale<=0)return invalid();
-        for(double &v:mixture_weights_)v/=scale;
-        mixture_offset_/=scale;
+        if (!fuels_.bilger(identity,mixture_weights_,mixture_offset_)) {
+          if (report) std::fprintf(stderr,"reaction.fuels: specify one valid bilger_reference for dyn711\n");
+          return invalid();
+        }
         mixture_scalar_=SIZE_MAX;std::size_t passive{};
         for(const auto &scalar:model.transported_scalars)
           if(scalar.role==TransportedScalarRole::passive_scalar) {
@@ -411,11 +405,15 @@ public:
       return numerical();
     return query_auxiliary(gas,thermo,auxiliary.values.data()+cell*stride_,pressure,revision);
   }
+  const FuelMap& fuels() const noexcept { return fuels_; }
+  void describe_fuel(const portable::GasIdentity& gas) const {
+    fuels_.describe(gas,chemistry_screen_);
+  }
   std::uint64_t owned_bytes() const noexcept {
     if (!enabled())
       return 0;
     std::uint64_t bytes =
-        thermal_entries_.capacity()*sizeof(ThermalEntry) +
+        fuels_.bytes() + thermal_entries_.capacity()*sizeof(ThermalEntry) +
         sizeof(*this) + pasr_fraction_.capacity()*sizeof(double) + query_native_.capacity()*sizeof(ThermoState) + query_samples_.capacity()*sizeof(portable::GasSample) + query_keys_.capacity()*sizeof(double) + (chemistry_batch_ ? chemistry_batch_->owned_bytes() : 0) + reactor_samples_.capacity()*sizeof(portable::GasSample) + immersed_bytes_ + workspace_->owned_bytes() +
         mixture_storage_.counters().aligned_payload_bytes +
         molecular_transport_cache_.capacity()*sizeof(double) +
@@ -1434,13 +1432,11 @@ public:
           Status status;
           if(cached)sample=*cached;else status=query(gas,thermo,row,pressure,revision,sample);
           if(!status){batch_bad=1;return;}
-          const bool tcr=dynamic_tcr();
-          const double fuel_limit=(tcr || !chemistry_screen_) ? 0. : 1e-16*gas.gas_identity().molecular_weights_kg_per_kmol[chemistry_fuel_];
           // A zero PaSR fraction gives the unreacted state exactly. Its
           // post-transport PH sample is already available for the ledger.
           const bool hot = deterministic_ ? pasr_fraction_[index] > 0.0
               : !chemistry_screen_ || (pdf_reaction_temperature(sample.temperature_k) &&
-                  row[chemistry_fuel_] > fuel_limit);
+                  fuels_.active(row));
           batch.add(pressure,row[ns_],row,hot,&sample);
         };
         std::array<double,UINT8_MAX> row{},raw{};
@@ -2259,7 +2255,7 @@ private:
   std::size_t chemistry_budget_{};
   std::unique_ptr<ChemistryBatch> chemistry_batch_;
   bool chemistry_screen_{},fixed_chemistry_carrier_{};
-  std::size_t chemistry_fuel_{};
+  FuelMap fuels_;
   std::unique_ptr<esf::detail::Workspace> workspace_;
   std::vector<ColdPressureRow> transport_rows_;
   std::unique_ptr<ColdPressureDilu> transport_pc_;

@@ -9,7 +9,12 @@ namespace hundun::detail {
 // participant. Neither this owner nor the portable models commit gas fields.
 class ProductSpray {
 public:
-  Status configure_local(const ValidatedModel &, const std::filesystem::path &,
+  Status bind_asset(const ValidatedModel&, const std::filesystem::path&,
+                    const ProductReactionSources&);
+  std::size_t vapor_index() const noexcept {
+    return asset_.vapor_species_name.empty() ? SIZE_MAX : asset_.vapor_species_index;
+  }
+  Status configure_local(const ValidatedModel &,
                          const ProductReactionSources &,
                          const CartesianGeometryPlan &, MeshPatch, int rank,
                          RestartCellRecordsView tcr,
