@@ -5,6 +5,7 @@
 #include "app_step_detail.hpp"
 #include "chem_coast_detail.hpp"
 #include "pdf_mix_registry_detail.hpp"
+#include <cmath>
 #include <iomanip>
 #include <type_traits>
 
@@ -22,7 +23,7 @@ void read_coast_manifest(CoastBlock& a,Path source,CaseConfig& c) {
     std::ifstream restart(manifest);
     int x{},z{},sweeps{};
     std::string id;
-    if (!(restart>>id>>x>>z>>c.step>>c.time>>sweeps) || id!="coast-jl4-iem" ||
+    if (!(restart>>id>>x>>z>>c.step>>c.time>>sweeps) || id!=a.restart_kind() ||
         x!=a.blocks_x || z!=a.blocks_z || sweeps!=c.sweeps)
       throw std::runtime_error("incompatible COAST checkpoint");
     if (restart>>std::ws && !restart.eof()) {
@@ -33,6 +34,12 @@ void read_coast_manifest(CoastBlock& a,Path source,CaseConfig& c) {
           throw std::runtime_error("invalid native partition inventory");
         if (r==a.rank) { c.expected_case=grid; c.expected_state=state; }
       }
+    }
+    if (a.variable_gas) {
+      restart>>std::ws;
+      if (!c.expected_case || !c.expected_state || !restart.eof() || c.step<0 ||
+          !std::isfinite(c.time) || c.time<0.f)
+        throw std::runtime_error("invalid material checkpoint clock or partition inventory");
     }
 }
 
@@ -123,7 +130,10 @@ bool checkpoint(CoastBlock& a,const Path& dir,const CaseConfig& c) {
   if (!a.minimum(ok)) return false;
   try {
     if (fs::exists(dir/name)) ok=false;
-    else a.write(staging/name);
+    else {
+      if (a.variable_gas) *a.f("gas_time")=c.time;
+      a.write(staging/name);
+    }
   } catch (...) { ok=false; }
   if (!a.minimum(ok)) return false;
   if (c.identity) {
@@ -138,7 +148,7 @@ bool checkpoint(CoastBlock& a,const Path& dir,const CaseConfig& c) {
   if (!a.minimum(ok)) return false;
   if (!a.rank) try {
     std::ofstream commit(staging/"record");
-    commit<<"coast-jl4-iem "<<a.blocks_x<<' '<<a.blocks_z<<' '<<c.step<<' '
+    commit<<a.restart_kind()<<' '<<a.blocks_x<<' '<<a.blocks_z<<' '<<c.step<<' '
           <<std::setprecision(9)<<c.time<<' '<<c.sweeps<<'\n';
     if (c.identity) for (int r=0;r<size;++r)
       commit<<r<<' '<<meta[2*r]<<' '<<meta[2*r+1]<<'\n';

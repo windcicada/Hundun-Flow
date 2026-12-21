@@ -6,6 +6,7 @@
 #include "pdf_recovery_detail.hpp"
 #include "chem_coast_detail.hpp"
 #include "turb_vreman_detail.hpp"
+#include "pdf_gas_detail.hpp"
 
 namespace hundun::detail {
 
@@ -87,15 +88,16 @@ bool update_inlet(View& a, const double* weight, const PdfRecovery<JlSpecies::co
   // The physical-deck reader has already evaluated a blend from the NASA
   // table at inlet T,p. Old methane-only partition inputs carry T and p.
   const auto* blend = a.has("inlet_blend") ? a.f("inlet_blend") : nullptr;
-  std::array<float,7> composition{};
+  std::array<float,JlSpecies::count> methane{};
+  const float* composition=blend ? blend : methane.data();
   float enth, den;
   if (blend) {
-    std::copy_n(blend,7,composition.begin());
-    enth=blend[7];
-    den=blend[8];
+    enth=blend[a.pdf.species];
+    den=blend[a.pdf.species+1];
   } else {
     const double mole = 1./weight[0];
-    composition[0]=float(mole);
+    if (a.pdf.species!=JlSpecies::count) return false;
+    methane[0]=float(mole);
     const double t = temp;
     const auto& fuel = model.table[0];
     const auto& c = t>fuel.split ? fuel.high : fuel.low;
@@ -214,14 +216,16 @@ void residual_scales(View& a) {
 }
 
 template<class View>
-bool prepare_flow(View& a, const double* weight, const PdfRecovery<JlSpecies::count,JlSpecies::fields>& thermo) {
+bool prepare_flow(View& a, const double* weight, const PdfRecovery<JlSpecies::count,JlSpecies::fields>& thermo,
+                  PdfGas* phase=nullptr) {
   auto *f = a.f("f"), *previous_field = a.f("fold"), *mid = a.f("fbar");
   std::copy_n(f,6*a.n,previous_field);
   for (int p=0; p<6*a.n; ++p) mid[p] = .5f*(previous_field[p]+f[p]);
   std::copy_n(a.f("p"),a.n,a.f("pold"));
   std::copy_n(a.f("rho"),a.n,a.f("rhold"));
   if (!pressure_gradient(a) || !update_inlet(a,weight,thermo) ||
-      !refresh_viscosity(a,weight) || !refresh_vreman(a)) return false;
+      !(phase ? phase->viscosity(a) : refresh_viscosity(a,weight)) ||
+      !refresh_vreman(a)) return false;
   auto *gam = a.f("gam"), *eddy = a.f("gam_sgs"), *mu = a.f("visc");
   for (int p=0; p<a.n; ++p) gam[p] = eddy[p]+mu[p];
   exchange_inner(a,gam);

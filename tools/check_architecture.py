@@ -253,7 +253,7 @@ def include_checks(file, text, files, error, code):
             if "src/app_identity_build.hpp.in" in files and "generated/app_identity_build.hpp" in identity:
                 continue
         if key.startswith("cantera/") and file in {
-                "src/chem_cantera.cpp", "src/chem_kerosene_cantera_detail.hpp",
+                "src/chem_cantera.cpp", "src/chem_phase.cpp", "src/chem_kerosene_cantera_detail.hpp",
                 "src/chem_molar_detail.hpp", "src/chem_orders_detail.hpp"}:
             continue  # external Cantera package
         candidates = (posixpath.normpath(posixpath.join(str(path.parent), key)),

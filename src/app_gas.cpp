@@ -286,7 +286,7 @@ std::shared_ptr<const chemistry::MaterialRates> load_rates(
       rates->mechanism_sha256!=sha || !rates->reactions)
     throw std::runtime_error("incompatible material rate library");
   if (!rank) std::fprintf(stdout,
-      "GAS_RATES backend=generated integrator=cvode constraint=fixed_T_rho thermo=cantera_continuous_nasa7 "
+      "GAS_RATES backend=generated integrator=cvode constraint=fixed_T_rho thermo=host_phase "
       "phase=%s species=%zu reactions=%zu key=%s sha256=%s cache=%s build_s=%.6g cache_s=%.6g\n",
       phase.c_str(),rates->species.size(),rates->reactions,rates->key.c_str(),
       rates->binary_sha256.c_str(),text(field(root,"cache")).c_str(),

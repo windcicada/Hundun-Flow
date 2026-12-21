@@ -8,6 +8,7 @@
 #include "chem_coast_detail.hpp"
 #include "chem_dvode_detail.hpp"
 #include "pdf_transport_detail.hpp"
+#include "pdf_gas_detail.hpp"
 #include "flow_velocity_detail.hpp"
 
 #include <algorithm>
@@ -26,6 +27,7 @@ struct ReactingModel {
   double reference_pressure;
   comb::PdfIem mixing;
   float epsilon;
+  PdfGas* gas{};
 };
 
 // Linear counts are common to the ranks. Chemistry and limits are local.
@@ -37,7 +39,7 @@ struct ReactingWork {
 
 struct ReactingFields {
   using Cell = PdfState<JlSpecies::count,JlSpecies::fields>;
-  std::array<float*,JlSpecies::slots> scalar;
+  std::vector<float*> scalar;
   float *temperature, *density, *heat; // [cell][auxiliary,physical...]
   const float* pressure;
   const int* flag;
@@ -170,7 +172,8 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
                          plan.mapping(),plan.components};
   ReactingFields fields{{},a.f("field_temperature"),a.f("field_density"),
                         a.f("field_hdot"),a.f("p"),bc.fluid};
-  if (std::size_t(plan.scalars)!=fields.scalar.size()) return false;
+  if (!model.gas && plan.scalars!=JlSpecies::slots) return false;
+  fields.scalar.resize(plan.scalars);
   const auto offset=std::size_t(plan.flow)*n;
   const PdfColumns data{f+offset,previous_field+offset,noise,scale+plan.flow,tol+plan.flow,
                         limit+plan.flow,tvd+plan.flow,int(n)};
@@ -194,11 +197,14 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   box.each(0,[&](const int*, int p, int) {
     if (failed) return;
     const bool eligible = Cell::allowed(fields.flag,p,a.sy,a.sz);
-    std::array<double,8> source{};
-    if (!fields.react(p,eligible,model,work,source)) {
+    std::array<double,JlSpecies::components> linked{};
+    const bool ok=model.gas ? model.gas->react(p,eligible,fields,a.dt,work) :
+                              fields.react(p,eligible,model,work,linked);
+    if (!ok) {
       failed = true;
       return;
     }
+    const auto* source=model.gas ? model.gas->source().data() : linked.data();
     for (int j=0; j<plan.components; ++j) {
       if (rates) rates[plan.components*p+j] = source[j];
       if (previous) previous[plan.components*p+j] = float(source[j]);
@@ -232,16 +238,23 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   auto* drhodp = a.f("drhodp");
   box.each(1,[&](const int* pos, int p, int) {
     if (failed) return;
-    Cell::Thermal u{};
-    if (!fields.refresh(p,model,u,mean,variance)) {
-      failed = true;
-      return;
+    if (model.gas) {
+      if (!model.gas->refresh(p,fields,mean,variance,temp[p],rho[p],drhodp[p])) {
+        failed=true;
+        return;
+      }
+    } else {
+      Cell::Thermal u{};
+      if (!fields.refresh(p,model,u,mean,variance)) {
+        failed = true;
+        return;
+      }
+      if (u.limited && pos[0]>=0 && pos[0]<box.nx && pos[1]>=0 &&
+          pos[1]<box.ny && pos[2]<box.nz && pos[2]>=0) work.limited += u.limited;
+      temp[p] = u.carrier.temperature;
+      rho[p] = u.carrier.density;
+      drhodp[p] = u.drhodp;
     }
-    if (u.limited && pos[0]>=0 && pos[0]<box.nx && pos[1]>=0 &&
-        pos[1]<box.ny && pos[2]>=0 && pos[2]<box.nz) work.limited += u.limited;
-    temp[p] = u.carrier.temperature;
-    rho[p] = u.carrier.density;
-    drhodp[p] = u.drhodp;
     if (heat) {
       float sum = 0.f;
       for (int i=1; i<=plan.fields; ++i) sum += fields.heat[plan.groups*p+i];
@@ -281,7 +294,8 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
       for (int j=0; j<plan.species; ++j) sum += mean[plan.components*p+j];
       total[p] = sum;
     }
-    f[4*n+p] = streams.fraction(mean+plan.components*p);
+    f[4*n+p] = model.gas ? model.gas->fraction(mean+plan.components*p) :
+                            streams.fraction(mean+plan.components*p);
   }
   a.exchange(drhodp,1);
   return true;

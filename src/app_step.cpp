@@ -22,7 +22,7 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
   timer.phase(2U);
   const double begin=MPI_Wtime();
   std::copy_n(a.f("gj"),a.n,a.f("start_gj"));
-  if (!prepare_flow(a,a.d("wm"),model.thermal)) return {StatusCode::invalid_plan,10513U};
+  if (!prepare_flow(a,a.d("wm"),model.thermal,model.gas)) return {StatusCode::invalid_plan,10513U};
   if (log.growth>1.f && a.dt>log.dt_before) a.dt=std::min(a.dt,log.dt_before*log.growth);
   if (log.cap>0.f) a.dt=std::min(a.dt,log.cap);
   if (cpu) cpu->boundary.record(tick);
@@ -74,6 +74,7 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
   *a.f("dtim")=a.dt;
   MPI_Barrier(comm);
   const double end=MPI_Wtime();
+  if (model.gas) model.gas->diagnostics(a,c.step);
   timer.phase(3U);
   double seconds[]={pdf-begin,motion-pdf,end-motion,end-begin};
   MPI_Allreduce(MPI_IN_PLACE,seconds,4,MPI_DOUBLE,MPI_MAX,comm);
@@ -102,10 +103,10 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
     std::printf("EXTREMA step=%d T_K=%.9g p_Pa=%.9g speed_m_s=%.9g mach=%.9g\n",
                 c.step,extrema[1],extrema[2],std::sqrt(extrema[3]),extrema[4]);
     std::printf("COAST step=%d t=%.10g dt=%.10g pdf=%lld/%lld defect=%.9g "
-                "active=%lld vode=%lld rhs=%lld jac=%lld limited=%lld flow=%zu/%u "
+                "active=%lld %s=%lld rhs=%lld jac=%lld limited=%lld flow=%zu/%u "
                 "prepare_s=%.6f reacting_s=%.6f flow_s=%.6f total_s=%.6f\n",
                 c.step,c.time,a.dt,work.solves,work.iterations,work.defect,
-                counts[0],counts[1],counts[2],counts[3],counts[4],
+                counts[0],model.gas?"cvode":"vode",counts[1],model.gas?-1LL:counts[2],model.gas?-1LL:counts[3],counts[4],
                 5*flow.size(),it,seconds[0],seconds[1],seconds[2],seconds[3]);
     std::fflush(stdout);
   }

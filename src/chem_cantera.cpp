@@ -843,7 +843,7 @@ CanteraBackend::advance_gas(const portable::GasAdvanceQuery &r,
                                     w.query_enthalpies.data(),
                                     w.query_rates.data(),
                                     n};
-    auto status = query_impl(r.state, sample, false);
+    auto status = query_impl(r.state, sample, false, r.transport);
     if (status != portable::Status::success)
       return status;
     const double initial_rho = sample.sample.density_kg_per_m3;
@@ -962,7 +962,7 @@ CanteraBackend::advance_gas(const portable::GasAdvanceQuery &r,
       }
       auto final_query = r.state;
       final_query.mass_fractions = w.advance_fractions.data();
-      status = query_impl(final_query, sample, false);
+      status = query_impl(final_query, sample, false, r.transport);
       if (status != portable::Status::success)
         return status;
       std::copy(w.advance_fractions.begin(), w.advance_fractions.end(),

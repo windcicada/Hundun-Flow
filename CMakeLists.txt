@@ -48,6 +48,9 @@ set(hundun_entry src/main.cpp)
 set(hundun_observer tools/thin_domain_runner.cpp)
 set(hundun_coast
   src/app_coast.cpp
+  src/chem_phase.cpp
+  src/data_remap.cpp
+  src/pdf_gas.cpp
   src/app_step.cpp
   src/io_coast_restart.cpp
   src/io_coast_mesh.cpp
@@ -343,7 +346,7 @@ target_link_libraries(hundun_solver PRIVATE
   Threads::Threads ${CMAKE_DL_LIBS})
 if(HUNDUN_ENABLE_REACTING_CANTERA)
   target_compile_definitions(hundun_solver PRIVATE HUNDUN_REACTING_CANTERA=1)
-  target_link_libraries(hundun_solver PRIVATE hundun_portable_cantera)
+  target_link_libraries(hundun_solver PRIVATE hundun_portable_cantera hundun_third_party_cantera)
 endif()
 if(HUNDUN_ENABLE_HYPRE)
   target_compile_definitions(hundun_solver PRIVATE

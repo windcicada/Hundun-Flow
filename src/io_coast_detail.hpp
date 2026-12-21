@@ -39,6 +39,10 @@ struct CoastBlock : BlockExchange {
   std::map<std::string,BlockArray> arrays;
   std::vector<std::string> saved;
   PdfPlan pdf;
+  bool variable_gas{};
+  const char* restart_kind() const noexcept {
+    return variable_gas ? "coast-gas-iem" : "coast-jl4-iem";
+  }
   int sy{},sz{},n{};
   float dt{},small{};
 

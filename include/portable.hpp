@@ -144,6 +144,7 @@ public:
 struct GasAdvanceQuery {
   GasQuery state{}; // PH coordinates, full composition, revision-bound
   double start_time_s{}, duration_s{};
+  bool transport{true}; // viscosity and conductivity of the returned sample
 };
 struct GasAdvanceOutput {
   GasSample final_sample{};

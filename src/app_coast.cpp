@@ -6,6 +6,8 @@
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "app_archive_detail.hpp"
+#include "data_remap_detail.hpp"
+#include "io_gas_detail.hpp"
 
 namespace hundun::detail {
 Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
@@ -20,9 +22,23 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   CoastStepLog log;
   const auto& input=archive.input;
   const bool original=!std::filesystem::exists(options.case_root/"coast.in");
+  PdfGas gas;
+  const auto material=options.case_root/"gas.in";
+  const bool variable=std::filesystem::is_regular_file(material);
+  std::string file,sha,phase,closure,backend;
   const double start=MPI_Wtime();
   try {
-    if (original) open_coast_archive(a,options,c,model,archive);
+    if (variable) {
+      std::ifstream spec(material);
+      std::string extra;
+      if (original || !(spec>>file>>sha>>phase>>closure>>backend) || spec>>extra ||
+          std::filesystem::path(file).filename()!=file || sha.size()!=64 ||
+          (backend!="generated" && backend!="direct"))
+        throw std::runtime_error("gas.in requires coast.in and file sha256 phase closure generated|direct");
+      auto first=options;
+      first.restart_directory.clear();
+      read_coast_case(a,first,c,model);
+    } else if (original) open_coast_archive(a,options,c,model,archive);
     else read_coast_case(a,options,c,model);
   }
   catch (const std::exception& e) {
@@ -30,6 +46,36 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     valid=false;
   }
   if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10511U};
+  if (a.minimum(variable)!=a.maximum(variable)) return {StatusCode::invalid_case,10511U};
+  if (variable) {
+    case_input::Hash64 hash;
+    for (const auto* token:{&file,&sha,&phase,&closure,&backend}) hash.text(*token);
+    const unsigned long long id=hash.finish();
+    unsigned long long lo{},hi{};
+    MPI_Allreduce(&id,&lo,1,MPI_UNSIGNED_LONG_LONG,MPI_MIN,comm);
+    MPI_Allreduce(&id,&hi,1,MPI_UNSIGNED_LONG_LONG,MPI_MAX,comm);
+    if (lo!=hi) return {StatusCode::invalid_case,10511U};
+    try {
+      gas.phase.open(comm,options.case_root,file,sha,phase,closure,backend=="generated",a.pdf.fields);
+      remap_gas(a,model,gas.phase,!options.restart_directory.empty());
+    } catch (const std::exception& e) {
+      std::fprintf(stderr,"COAST rank=%d material=%s\n",a.rank,e.what());
+      valid=false;
+    }
+    if (!a.minimum(valid)) return {StatusCode::invalid_case,10511U};
+    try {
+      sync_gas(a,gas.phase);
+      gas_history(a,c,options.restart_directory,gas.phase.fingerprint());
+      gas.bind(a);
+      model.gas=&gas;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr,"COAST rank=%d history=%s\n",a.rank,e.what());
+      valid=false;
+    }
+    if (!a.minimum(valid)) return {StatusCode::invalid_case,10511U};
+    if (!a.rank) std::printf("GAS_PHASE phase=%s sha256=%s closure=%s rates=%s startup_s=%.6f\n",
+        phase.c_str(),sha.c_str(),closure.c_str(),backend.c_str(),MPI_Wtime()-start);
+  }
   // These values determine the communication schedule across blocks.
   const int channels=(a.has("fsc2") ? 1 : 0) | (a.has("heat_fg") ? 2 : 0);
   const int controls[]={a.blocks_x,a.blocks_z,c.step,c.sweeps,channels,a.pdf.fields,a.pdf.species};
@@ -84,6 +130,12 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
       timer.phase(4U);
       report.failure_phase=ApplicationFailurePhase::restart;
       if (!save_coast_archive(a,c,archive,log,done)) return {StatusCode::invalid_case,10517U};
+    }
+    if (variable && options.output_interval && (done || (k+1)%options.output_interval==0)) {
+      timer.phase(5U);
+      report.failure_phase=ApplicationFailurePhase::visit;
+      if (!gas_visit(a,c,options.run_directory,model.reference_pressure))
+        return {StatusCode::invalid_case,10517U};
     }
     if (window.checkpoint(k+1,done)) {
       timer.phase(6U);
