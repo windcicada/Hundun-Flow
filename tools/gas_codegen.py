@@ -121,6 +121,53 @@ def _reaction(reaction, index, terms, gas_constant):
                  high, low, troe))
 
 
+def _material(gas, index, grouped):
+    """Specialize fixed stoichiometry. Only gas concentrations vary in this loop."""
+    def action(i, side, orders, direction):
+        simple = (1 <= sum(side.values()) <= 3 and side == orders and
+                  all(float(n).is_integer() for n in side.values()))
+        if not simple:
+            return f"mass_action(kReactions[{i}].{direction},false,c)"
+        a = [f"c[{index[s]}]" for s, n in side.items() for _ in range(int(n))]
+        if len(a) == 1:
+            return a[0]
+        if len(a) == 2:
+            # For a repeated factor, the signed trial must count twice.
+            negative = f"({a[0]}<0. && {a[1]}<0.)"
+        else:
+            negative = "(" + "+".join(f"({x}<0.)" for x in a) + ">=2)"
+        return f"({negative} ? 0. : {'*'.join(a)})"
+
+    lines = ["double total=0.;", "for(int i=0;i<kCount;++i) total+=c[i];",
+             f"double progress[{gas.n_reactions}];"]
+    for i, reaction in enumerate(gas.reactions()):
+        high = f"work[{4*i}]"
+        third = reaction.third_body
+        if third is None:
+            k = high
+        elif reaction.rate.type == "Arrhenius":
+            default = third.default_efficiency
+            terms = [f"({_number(v-default)})*c[{index[s]}]"
+                     for s, v in third.efficiencies.items() if s in index and v != default]
+            correction = "+".join(terms) or "0."
+            k = f"{high}*({_number(default)}*total+({correction}))"
+        else:
+            k = f"rate(kReactions[{i}],c,work+{4*i},total)"
+        forward = action(i, reaction.reactants, {**reaction.reactants, **reaction.orders}, "forward")
+        reverse = action(i, reaction.products, reaction.products, "reverse")
+        qr = f"k*work[{4*i+3}]*{reverse}" if reaction.reversible else "0."
+        lines.append(f"{{ const double k={k}; progress[{i}]=k*{forward}-{qr}; }}")
+    # Sum into one register per species in the original channel order. No
+    # random writes to the source vector or species lookups per reactor.
+    for j, entries in enumerate(grouped):
+        lines.append("{ double v=0.;")
+        for i, weight in entries:
+            lines.append(f"  v+=({_number(weight)})*progress[{i}];")
+        lines.append(f"  wdot[{j}]=v; }}")
+    lines += ["for(int i=0;i<kCount;++i) if (!std::isfinite(wdot[i])) return 4;", "return 0;"]
+    return "\n  ".join(lines)
+
+
 def generate(gas):
     """Return one translation unit in resolved SI units, without linking Cantera."""
     import cantera as ct
@@ -150,6 +197,7 @@ def generate(gas):
     # concentration operator. In particular 2A is two additions, and
     # A+B=>A+C contributes to each side before cancellation.
     scatter = []
+    grouped = [[] for _ in index]
     for sign in (1, -1):
         blocks = [[], [], [], []]
         for i, r in enumerate(gas.reactions()):
@@ -160,10 +208,12 @@ def generate(gas):
             for name, number in side.items():
                 block = int(total) - 1 if simple else 3
                 factor = sign if simple else sign * number
-                term = _row((str(i), str(index[name]), _number(factor)))
+                term = (i, index[name], factor)
                 blocks[block].extend([term] * (int(number) if simple else 1))
         for block in blocks:
-            scatter.extend(block)
+            for i, j, factor in block:
+                scatter.append(_row((str(i), str(j), _number(factor))))
+                grouped[j].append((i, factor))
     data = [
         "constexpr Entry kScatter[]={\n" + ",\n".join(scatter) + "};",
         "constexpr double kR=" + _number(ct.gas_constant) + ";",
@@ -174,7 +224,8 @@ def generate(gas):
         "constexpr Term kTerms[]={\n" + ",\n".join(terms) + "};",
         "constexpr Reaction kReactions[]={\n" + ",\n".join(reactions) + "};",
     ]
-    return _KERNEL.replace("/* tables */", "\n".join(data))
+    code = _KERNEL.replace("/* tables */", "\n".join(data))
+    return code.replace("/* material */", _material(gas, index, grouped))
 
 
 _KERNEL = r"""// SPDX-License-Identifier: Apache-2.0
@@ -340,7 +391,7 @@ extern "C" int hf_material(double t, const double* delta, double* work) {
 // No recomputation of density or normalization at the material substep.
 extern "C" int hf_production(const double* work, const double* c, double* wdot) {
   if (!work || !c || !wdot) return 1;
-  return production(c,wdot,work);
+  /* material */
 }
 
 extern "C" int hf_gas(double t, double p, const double* y,
