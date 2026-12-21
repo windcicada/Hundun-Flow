@@ -14,9 +14,9 @@ struct CoastBlock;
 
 struct CoastVisit {
   // The vector precedes its three components, rho, p, T, the IBM marker,
-  // seven mass fractions in mechanism order and the signed heat release.
+  // mass fractions in mechanism order and the signed heat release.
   // An empty name disables that channel. Ghost arrays are always present.
-  std::array<std::string, 16> names;
+  std::vector<std::string> names;
 };
 
 // Read the explicit field selection before stepping, on every rank.

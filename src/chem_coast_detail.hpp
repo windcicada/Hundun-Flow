@@ -5,6 +5,7 @@
 
 #include <array>
 #include <filesystem>
+#include "data_species_detail.hpp"
 
 namespace hundun::detail {
 
@@ -13,7 +14,18 @@ namespace hundun::detail {
 struct JlSpecies {
   enum : int { ch4, o2, co2, co, h2o, h2, n2 };
   static constexpr std::array<const char*,7> names{"CH4","O2","CO2","CO","H2O","H2","N2"};
+  static constexpr int count=int(names.size()), fields=4;
+  static constexpr int components=count+1, groups=fields+1;
+  static constexpr int slots=groups*components;
+  static constexpr int patch=PdfPlan::flow+slots+3;
 };
+
+// Only the linked legacy kernel uses the four-field archive convention.
+inline void bind_jl(PdfPlan& plan,int fields,const std::vector<std::string>& order={}) {
+  plan.bind({JlSpecies::names.begin(),JlSpecies::names.end()},fields,order);
+  if (plan.fields!=JlSpecies::fields || std::size_t(plan.species)!=JlSpecies::names.size())
+    throw std::runtime_error("incompatible linked JL4 state and field layout");
+}
 
 struct CoastBlock;
 struct ReactingModel;

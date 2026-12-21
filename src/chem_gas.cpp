@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
 #include "chem_gas_detail.hpp"
+#include "data_species_detail.hpp"
 #include "app_identity_detail.hpp"
 #include <algorithm>
 #include <cmath>
@@ -28,12 +29,7 @@ void GasKernel::load(const std::string& path,const std::string& sha,const std::s
   const auto n=names.size();
   if (!n || to_phase.size()!=n || weights.size()!=n)
     throw std::runtime_error("gas layout mismatch");
-  from_phase.assign(n,n);
-  for (std::size_t i=0;i<n;++i) {
-    auto j=to_phase[i];
-    if (j>=n || from_phase[j]!=n) throw std::runtime_error("invalid species permutation");
-    from_phase[j]=i;
-  }
+  from_phase=inverse_species(to_phase);
   scratch.resize(4*n);
 }
 

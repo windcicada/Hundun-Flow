@@ -4,6 +4,7 @@
 #pragma once
 
 #include "io_coast_screen_detail.hpp"
+#include "chem_coast_detail.hpp"
 #include <array>
 #include <filesystem>
 
@@ -19,8 +20,8 @@ struct CoastBoundary {
   int air_faces{}, fuel_cells{}, outlet_faces{};
   double oxygen_rate{};  // Prescribed O2 uptake from the air patches [kmol/s].
   float air_rate{}, fuel_rate{}, fuel_speed{}, reference_speed{}, sound_speed{};
-  // State slots 0..45 followed by temperature [K], pressure [Pa] and density.
-  std::array<float, 49> initial{}, fuel{};
+  // Flow and scalar slots followed by temperature [K], pressure [Pa] and density.
+  std::array<float, JlSpecies::patch> initial{}, fuel{};
 };
 
 // Collective. Call after read_coast_mesh and thermal setup. Constructs the

@@ -17,23 +17,23 @@
 namespace hundun::detail {
 
 void seed_coast_thermal(CoastBlock& a, const CoastBoundary& bc) {
-  if (a.n<=0 || a.n>INT32_MAX/49) throw std::runtime_error("COAST state dimensions");
+  if (a.n<=0 || a.n>INT32_MAX/a.pdf.patch_width()) throw std::runtime_error("COAST state dimensions");
   const auto* inlet=a.arrays.at("inlet").get<int>(a.n);
   auto field=[&](const char* key, int count) {
     return a.has(key) ? a.arrays.at(key).get<float>(count) : a.arrays[key].allocate<float>(count);
   };
   auto* t=field("temp",a.n);
   auto* rho=field("rho",a.n);
-  auto* tf=field("field_temperature",5*a.n);
-  auto* rf=field("field_density",5*a.n);
+  auto* tf=field("field_temperature",a.pdf.groups*a.n);
+  auto* rf=field("field_density",a.pdf.groups*a.n);
   for (int p=0;p<a.n;++p) {
     const auto& state=inlet[p] ? bc.fuel : bc.initial;
-    t[p]=state[46];
-    rho[p]=state[48];
+    t[p]=state[a.pdf.flow+a.pdf.scalars];
+    rho[p]=state[a.pdf.patch_width()-1];
     if (!(t[p]>0 && rho[p]>0 && std::isfinite(t[p]) && std::isfinite(rho[p])))
       throw std::runtime_error("COAST initial inlet thermodynamics");
-    std::fill_n(tf+5*p,5,t[p]);
-    std::fill_n(rf+5*p,5,rho[p]);
+    std::fill_n(tf+a.pdf.groups*p,a.pdf.groups,t[p]);
+    std::fill_n(rf+a.pdf.groups*p,a.pdf.groups,rho[p]);
   }
 }
 
@@ -46,9 +46,9 @@ bool prepare_coast_scalars(CoastBlock& a) {
   bool valid=true;
   try {
     if (a.nx<2 || a.ny<2 || a.nz<2 || a.nx>100000 || a.ny>100000 || a.nz>100000 ||
-        (a.nx+4LL)*(a.ny+4LL)*(a.nz+4LL)>INT32_MAX/49 || n!=box.cells())
+        (a.nx+4LL)*(a.ny+4LL)*(a.nz+4LL)>INT32_MAX/a.pdf.patch_width() || n!=box.cells())
       throw std::runtime_error("COAST scalar dimensions");
-    f=a.arrays.at("f").get<float>(47*n);
+    f=a.arrays.at("f").get<float>(a.pdf.state_width()*n);
     pressure=a.arrays.at("p").get<float>(n);
     const char* masks[]={"ibs","ibn","ibw","ibe","ibl","ibr"};
     const char* tables[]={"fsth","fnth","fwst","fest","flft","frht"};
@@ -57,7 +57,7 @@ bool prepare_coast_scalars(CoastBlock& a) {
     bc.coordinate={a.arrays.at("x").get<float>(n),a.arrays.at("y").get<float>(n),
                    a.arrays.at("z").get<float>(n)};
     bc.fluid=a.arrays.at("imbflag").get<int>(n);
-    bc.fields=49;
+    bc.fields=a.pdf.patch_width();
     for (int side=0;side<6;++side) {
       const int area=n/size[side/2];
       bc.marker[side]=a.arrays.at(masks[side]).get<int>(area);
@@ -66,7 +66,9 @@ bool prepare_coast_scalars(CoastBlock& a) {
       // start_pdf takes the scalar boundary data from physical field one.
       for (int i=0;i<area;++i) {
         auto* row=values+i*bc.fields;
-        for (int slot : {6,22,30,38}) std::copy_n(row+14,8,row+slot);
+        for (int field=0;field<a.pdf.groups;++field)
+          if (field!=1) std::copy_n(row+a.pdf.first_physical(),a.pdf.components,
+                                    row+a.pdf.flow+field*a.pdf.components);
       }
     }
     bc.faces([&](int,int,int,int,int mark) {
@@ -89,14 +91,14 @@ bool prepare_coast_scalars(CoastBlock& a) {
       if (!inlet[p]) return;
       f[4*n+p]=1.f;
       f[5*n+p]=fuel[7];
-      for (int slot=14;slot<46;++slot) f[slot*n+p]=fuel[(slot-14)%8];
+      for (int slot=a.pdf.first_physical();slot<a.pdf.flow+a.pdf.scalars;++slot) f[slot*n+p]=fuel[(slot-a.pdf.first_physical())%a.pdf.components];
     });
   }
   // Pressure is absolute. Only the processor interfaces need refreshing.
   a.exchange(pressure,2);
-  std::fill_n(f+6*n,8*n,0.f);
-  std::fill_n(f+46*n,n,0.f);
-  for (int slot=14;slot<46;++slot) {
+  std::fill_n(f+a.pdf.flow*n,a.pdf.components*n,0.f);
+  std::fill_n(f+(a.pdf.flow+a.pdf.scalars)*n,n,0.f);
+  for (int slot=a.pdf.first_physical();slot<a.pdf.flow+a.pdf.scalars;++slot) {
     auto* scalar=f+slot*n;
     auto face=[&](int side,int i,int p,int q,int mark) {
       if (mark==-1) scalar[q]=bc.data[side][bc.fields*i+slot];

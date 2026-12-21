@@ -17,7 +17,7 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
   auto* cpu=log.screen && !a.rank ? &log.screen->cpu : nullptr;
   log.dt_before=a.dt;
   log.rows.clear();
-  if (cpu) log.rows.reserve(80);
+  if (cpu) log.rows.reserve(a.pdf.equations);
   auto tick=cpu ? CoastCpu::now() : 0.;
   timer.phase(2U);
   const double begin=MPI_Wtime();
@@ -33,7 +33,7 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
   if (!a.rank && trace) {
     std::printf("PREP dt=%.12g norm=%.10g %.10g %.10g %.10g sign=",a.dt,
                 a.f("rnorm")[0],a.f("rnorm")[3],a.f("rnorm")[4],a.f("rnorm")[6]);
-    for (int i=0;i<12;++i) std::printf("%c",a.f("xrand")[i]>0 ? '+' : '-');
+    for (int i=0;i<3*a.pdf.fields;++i) std::printf("%c",a.f("xrand")[i]>0 ? '+' : '-');
     std::puts("");
   }
   if (cpu) tick=CoastCpu::now();

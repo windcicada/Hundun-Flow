@@ -33,7 +33,7 @@ bool save_restart(CoastBlock& a,const CaseConfig& c,const CoastArchive& files) {
     auto identity="mesh_identity."+std::to_string(a.rank+1000).substr(1);
     fs::copy_file(input.restart/identity,staging/identity);
     write_coast_restart(coast_restart_files(staging,a.rank),files.layout,{c.step,c.time,a.dt},
-                        a.f("f"),47*a.n,a.f("p"),a.n,{input.write_restart,input.write_pdf});
+                        a.f("f"),a.pdf.state_width()*a.n,a.f("p"),a.n,{input.write_restart,input.write_pdf});
   })) return false;
   return publish(a,[&] {
     if (a.rank) return;

@@ -8,6 +8,7 @@
 #include <map>
 #include <string>
 #include <variant>
+#include <vector>
 
 namespace hundun::detail {
 
@@ -60,6 +61,7 @@ struct CoastCase {
   float wall_target_cfl{}, wall_max_multiplier{};
   std::string fuel_name, mechanism, solver, species_output, mixing, cd_mode;
   CoastFuel feed;
+  std::vector<std::string> species;
   std::string backend{"native"};
   float co2_content{}, h2_content{}, cd{};
   std::string acceleration, integrator, rhs_backend, jacobian_backend;

@@ -35,20 +35,21 @@ void seed_pdf(CoastBlock& a, std::array<int,8> input) {
 }
 
 bool sample_pdf(CoastBlock& a) {
+  const int fields=a.pdf.fields;
   auto* x=a.f("xrand");
   if (!a.rank) {
     Seed seed{a.i("random")};
     _gfortran_random_seed_i4(nullptr,&seed,nullptr);
-    for (int i=0;i<4;i+=2) for (int j=0;j<3;++j) {
+    for (int i=0;i<fields;i+=2) for (int j=0;j<3;++j) {
       float z;
       _gfortran_random_r4(&z);
-      x[i+4*j]=z>=.5f ? 1.f : -1.f;
-      x[i+4*j+1]=-x[i+4*j];
+      x[i+fields*j]=z>=.5f ? 1.f : -1.f;
+      x[i+fields*j+1]=-x[i+fields*j];
     }
     _gfortran_random_seed_i4(nullptr,nullptr,&seed);
   }
   return MPI_Barrier(a.comm)==MPI_SUCCESS &&
-         MPI_Bcast(x,12,MPI_FLOAT,0,a.comm)==MPI_SUCCESS;
+         MPI_Bcast(x,3*fields,MPI_FLOAT,0,a.comm)==MPI_SUCCESS;
 }
 
 }  // namespace hundun::detail

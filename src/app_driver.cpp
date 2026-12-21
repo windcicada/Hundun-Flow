@@ -699,7 +699,6 @@ static Status run_application(MPI_Comm communicator,
   int ranks{};
   if (MPI_Comm_size(communicator, &ranks) != MPI_SUCCESS || ranks <= 0)
     return {StatusCode::mpi_failure, kApplicationInput};
-  const std::uint64_t target_step = starting_step + options.steps;
   if (rank==0) {
     if (run.trace_stages) {
       const auto& esf = model.reaction.esf;
@@ -738,9 +737,8 @@ static Status run_application(MPI_Comm communicator,
                           &shared_resources.value) == MPI_SUCCESS
           ? Status{}
           : Status{StatusCode::mpi_failure, kApplicationInput});
-  for (std::uint64_t step_index = 0U;
-       step_index < options.steps && status &&
-       (options.end_time == 0 || report.final_time < options.end_time); ++step_index) {
+  if (status) status=detail::run_window(options,report,
+      [&](detail::RunWindow& window,std::uint64_t step_index) -> Status {
     report.failure_phase = ApplicationFailurePhase::time_control;
     timing.phase(1U);
     if (options.observe_mg_cost) {
@@ -749,7 +747,7 @@ static Status run_application(MPI_Comm communicator,
     }
     status = detail::application_status(communicator, rank, options.run_directory,
         "solving", report.accepted_steps, report.final_time);
-    if (!status) break;
+    if (!status) return status;
     const auto begin = std::chrono::steady_clock::now();
     DriverStepReport step;
     LocalTimeLimits time_limits = options.time_limits;
@@ -773,10 +771,7 @@ static Status run_application(MPI_Comm communicator,
     report.initial_time_proposal = step.initial_time_proposal;
     // Commit is authoritative even if a later resource collective or writer
     // fails.  Never report an accepted step as a failed numerical attempt.
-    if (step.accepted) {
-      report.accepted_steps = step.accepted_step;
-      report.final_time = step.accepted_time;
-    }
+    if (step.accepted) window.commit(step.accepted_step,step.accepted_time);
     const auto end = std::chrono::steady_clock::now();
     const auto local_nanoseconds = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin)
@@ -803,7 +798,7 @@ static Status run_application(MPI_Comm communicator,
       report.thermophysical_predictor = step.thermophysical_predictor;
       report.pressure_energy_globalization =
           step.pressure_energy_globalization;
-      break;
+      return status;
     }
     if (options.observe_mg_cost) {
       const auto view = driver.pressure_mg_profile();
@@ -890,16 +885,13 @@ static Status run_application(MPI_Comm communicator,
 
     std::array<int,2> requests{};
     status = detail::application_requests(communicator,rank,options.run_directory,requests);
-    if (!status) break;
+    if (!status) return status;
     const bool stopping=requests[0]!=0;
-    const bool last=step.accepted_step == target_step ||
-        (options.end_time > 0 && step.accepted_time >= options.end_time);
+    const bool last=window.last();
     const bool output = requests[1] || (options.output_interval != 0U &&
         (step.accepted_step % options.output_interval == 0U ||
          last || stopping));
-    const bool restart = stopping || (options.restart_interval != 0U &&
-        (step.accepted_step % options.restart_interval == 0U ||
-         last));
+    const bool restart = stopping || window.checkpoint(step.accepted_step,last);
     const bool monitor = options.monitor_interval != 0U &&
         (step.accepted_step % options.monitor_interval == 0U ||
          last || stopping);
@@ -910,7 +902,7 @@ static Status run_application(MPI_Comm communicator,
     if (output || restart) {
       status = detail::application_status(communicator,rank,options.run_directory,
           "writing",step.accepted_step,step.accepted_time);
-      if (!status) break;
+      if (!status) return status;
     }
     CommittedOutputSnapshot snapshot;
     fs::path output_path;
@@ -987,7 +979,7 @@ static Status run_application(MPI_Comm communicator,
                         static_cast<int>(maximum_phases.size()), MPI_UINT64_T,
                         MPI_MAX, communicator) != MPI_SUCCESS) {
         status = {StatusCode::mpi_failure, kApplicationInput};
-        break;
+        return status;
       }
       // Existing communication counters measure named operations only. They
       // overlap module/phase wall times and intentionally have no MPI total.
@@ -1003,7 +995,7 @@ static Status run_application(MPI_Comm communicator,
                         static_cast<int>(maximum_modules.size()), MPI_UINT64_T,
                         MPI_MAX, communicator) != MPI_SUCCESS) {
         status = {StatusCode::mpi_failure, kApplicationInput};
-        break;
+        return status;
       }
       // Same timed interval for both clocks. Sampling and monitor I/O occur
       // after the step, outside the measured interval.
@@ -1013,7 +1005,7 @@ static Status run_application(MPI_Comm communicator,
       if (MPI_Allreduce(rank_times, elapsed, 2, MPI_DOUBLE, MPI_SUM,
                         communicator) != MPI_SUCCESS) {
         status = {StatusCode::mpi_failure, kApplicationInput};
-        break;
+        return status;
       }
       std::string monitor_text;
       status = detail::output_collective_stage(communicator, [&] {
@@ -1244,20 +1236,20 @@ static Status run_application(MPI_Comm communicator,
         local_allocation_checkpoint(report.failure_phase, rank);
         return Status{};
       });
-      if (!status) break;
+      if (!status) return status;
       DriverResourceReport evidence_resources;
       status = collect_evidence_resources(communicator, step.resources,
                                           evidence_resources);
-      if (!status) break;
+      if (!status) return status;
       std::uint64_t maximum_rank_rss = 0U;
       std::uint64_t maximum_node_rss = 0U;
       status = collect_peak_rss(communicator, shared_resources.value,
                                 maximum_rank_rss, maximum_node_rss);
-      if (!status) break;
+      if (!status) return status;
       std::array<StageTimingRecord, kDriverTimedStageCapacity>
           evidence_stages{};
       status = collect_stage_timings(communicator, step, evidence_stages);
-      if (!status) break;
+      if (!status) return status;
       timing.phase(8U);
       RuntimeEvidenceRecord evidence;
       evidence.build = build_identity;
@@ -1297,7 +1289,7 @@ static Status run_application(MPI_Comm communicator,
       if (evidence_resources.mg_blocking_collectives >
           UINT64_MAX - evidence_resources.reduction_collectives) {
         status = {StatusCode::invalid_plan, kApplicationInput};
-        break;
+        return status;
       }
       evidence.blocking_collectives =
           evidence_resources.reduction_collectives +
@@ -1305,7 +1297,7 @@ static Status run_application(MPI_Comm communicator,
       if (evidence_resources.predictor_blocking_collectives >
           UINT64_MAX - evidence.blocking_collectives) {
         status = {StatusCode::invalid_plan, kApplicationInput};
-        break;
+        return status;
       }
       evidence.blocking_collectives +=
           evidence_resources.predictor_blocking_collectives;
@@ -1317,11 +1309,11 @@ static Status run_application(MPI_Comm communicator,
             evidence_resources.ibm_control_collectives}) {
         if (calls > UINT64_MAX - evidence.blocking_collectives) {
           status = {StatusCode::invalid_plan, kApplicationInput};
-          break;
+          return status;
         }
         evidence.blocking_collectives += calls;
       }
-      if (!status) break;
+      if (!status) return status;
       evidence.reduction_nanoseconds =
           evidence_resources.reduction_nanoseconds;
       evidence.linear_iterations = evidence_resources.linear_iterations;
@@ -1403,7 +1395,7 @@ static Status run_application(MPI_Comm communicator,
       status = detail::runtime_committed_cfl(
           communicator, step.piso.committed_convective_cfl,
           evidence.committed_convective_cfl);
-      if (!status) break;
+      if (!status) return status;
       evidence.momentum_predictor = step.momentum_predictor_solve.components;
       evidence.momentum_predictor_solve_calls =
           step.momentum_predictor_solve.solve_calls;
@@ -1435,7 +1427,7 @@ static Status run_application(MPI_Comm communicator,
         status = detail::runtime_advective_cfl(
             communicator, step.momentum_predictor_limiter.advective_cfl,
             evidence.momentum_advective_cfl);
-      if (!status) break;
+      if (!status) return status;
       evidence.predictor_theta = step.thermophysical_predictor.theta;
       evidence.predictor_mass_flux_scale =
           step.thermophysical_predictor.mass_flux_scale;
@@ -1491,8 +1483,9 @@ static Status run_application(MPI_Comm communicator,
           stopping ? "stopped" : last ? "completed" : "ready",
           step.accepted_step,step.accepted_time);
     timing.phase(3U);
-    if (stopping) break;
-  }
+    window.stop=stopping;
+    return status;
+  });
   const Status shared_close_status =
       detail::output_collective_status(communicator, shared_resources.close());
   if (status && !shared_close_status) {

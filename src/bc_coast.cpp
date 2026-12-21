@@ -25,11 +25,11 @@
 namespace hundun::detail {
 namespace {
 
-using State = std::array<float, 49>;
+using State = decltype(CoastBoundary::initial);
 using Words = std::vector<std::string>;
 using Values = std::array<float, 2>;
 using Coords = std::array<const float*, 3>;
-constexpr int temp = 46, pressure = 47, density = 48;
+constexpr int temp = JlSpecies::patch-3, pressure = temp+1, density = temp+2;
 
 void check(bool valid, const std::string& message) {
   if (!valid) throw std::runtime_error("COAST boundary: " + message);
@@ -194,16 +194,16 @@ void composition(Inlet& patch, Dictionary& dict, bool immersed,
   const double gas = model.thermal.gas_constant;
   const double t = patch.state[temp];
   double molar_mass = 0.;
-  for (int j = 0; j < 7; ++j) molar_mass += double(volume[j] / total) * weight[j];
+  for (int j = 0; j < JlSpecies::count; ++j) molar_mass += double(volume[j] / total) * weight[j];
   check(molar_mass > 0. && gas > 0., "invalid thermal data");
   std::array<double, 6> coeff{};
   double moles = 0.;
-  for (int j = 0; j < 7; ++j) {
+  for (int j = 0; j < JlSpecies::count; ++j) {
     const double q = double(volume[j] / total) / molar_mass;
     check(volume[j]==0.f || float(q)>0.f,"composition lost during mole conversion");
     const auto& c = t > table[j].split ? table[j].high : table[j].low;
     for (int k = 0; k < 6; ++k) coeff[k] += c[k] * q;
-    for (int s = 0; s <= 4; ++s) patch.state[6 + 8 * s + j] = float(q);
+    for (int s = 0; s < JlSpecies::groups; ++s) patch.state[PdfPlan::flow + JlSpecies::components * s + j] = float(q);
     moles += q;
   }
   double h = t * coeff[4] / 5., cp = coeff[4];
@@ -213,7 +213,7 @@ void composition(Inlet& patch, Dictionary& dict, bool immersed,
   }
   const float enthalpy = float(gas * (h + coeff[5]));
   patch.state[5] = enthalpy;
-  for (int s = 0; s <= 4; ++s) patch.state[13 + 8 * s] = enthalpy;
+  for (int s = 0; s < JlSpecies::groups; ++s) patch.state[PdfPlan::flow + JlSpecies::components * s + JlSpecies::count] = enthalpy;
   cp *= gas;
   const float gamma = float(cp / (cp - gas * moles));
   patch.sound = float(std::sqrt(gamma * (gas * moles) * t));
@@ -380,8 +380,8 @@ void allocate_boundary(CoastBlock& a, float cs0) {
   for (int side = 0; side < 6; ++side) {
     const int nj = n[(side / 2 + 1) % 3], nk = n[(side / 2 + 2) % 3];
     auto& array = a.arrays[faces[side]];
-    array.allocate<float>(49 * nj * nk);
-    array.shape = {4, 3, 1, 49, 1, nj, 1, nk};
+    array.allocate<float>(JlSpecies::patch * nj * nk);
+    array.shape = {4, 3, 1, JlSpecies::patch, 1, nj, 1, nk};
   }
 }
 
@@ -522,7 +522,7 @@ CoastBoundary read_coast_boundary(CoastBlock& a, const CoastMesh& mesh,
     bc.air_rate += inlet.rate;
     bc.oxygen_rate+=double(inlet.rate)*inlet.state[6+JlSpecies::o2];
     for (int index : inlet.selected)
-      std::copy(inlet.state.begin(), inlet.state.end(), west + 49 * index);
+      std::copy(inlet.state.begin(), inlet.state.end(), west + JlSpecies::patch * index);
   }
   check(bc.oxygen_rate>0. && std::isfinite(bc.oxygen_rate), "missing inlet oxygen");
   bc.fuel_cells = impose_rate(a, patches.fuel);

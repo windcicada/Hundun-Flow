@@ -31,37 +31,37 @@ struct Recovery {
 
   bool restore(CoastBlock& a, const ReactingModel& model) {
     if (a.nx<2 || a.ny<2 || a.nz<2 || a.nx>100000 || a.ny>100000 || a.nz>100000 ||
-        (a.nx+4LL)*(a.ny+4LL)*(a.nz+4LL)>INT32_MAX/49) return false;
+        (a.nx+4LL)*(a.ny+4LL)*(a.nz+4LL)>INT32_MAX/a.pdf.patch_width()) return false;
     const PdfLayout box{a.nx,a.ny,a.nz};
     const int n=a.n;
     if (n!=box.cells() || a.sy!=a.nx+4 || a.sz!=a.sy*(a.ny+4)) return false;
-    auto* f=a.arrays.at("f").get<float>(46*n);
+    auto* f=a.arrays.at("f").get<float>((a.pdf.flow+a.pdf.scalars)*n);
     const auto* pressure=a.arrays.at("p").get<float>(n);
     const auto* flag=a.arrays.at("imbflag").get<int>(n);
     // Slot zero and the outer halo retain the inlet initialization.
-    temperature=a.arrays.at("field_temperature").get<float>(5*n);
-    density=a.arrays.at("field_density").get<float>(5*n);
-    initial(a,"field_hdot",5*n);
+    temperature=a.arrays.at("field_temperature").get<float>(a.pdf.groups*n);
+    density=a.arrays.at("field_density").get<float>(a.pdf.groups*n);
+    initial(a,"field_hdot",a.pdf.groups*n);
     rho=a.arrays.at("rho").get<float>(n);
     temp=a.arrays.at("temp").get<float>(n);
     derivative=initial(a,"drhodp",n);
     previous=initial(a,"rhold",n);
     centered=initial(a,"rhobar",n);
-    mean=initial(a,"fsc",8*n);
-    if (a.has("fsc2")) variance=initial(a,"fsc2",8*n);
+    mean=initial(a,"fsc",a.pdf.components*n);
+    if (a.has("fsc2")) variance=initial(a,"fsc2",a.pdf.components*n);
     if (a.has("heat_fg")) heat=initial(a,"heat_fg",n);
 
     // start_pdf restores slots 1..4 only. prepare_flow reads fsc after
     // computing the first residual scales with slot zero still empty.
-    using Cell=PdfState<7,4>;
+    using Cell=ReactingFields::Cell;
     bool valid=true;
     box.each(1,[&](const int*,int p,int) {
       if (!valid) return;
       Cell::Scalar auxiliary{};
       Cell::Ensemble fields;
-      for (int i=0;i<4;++i)
-        for (int j=0;j<8;++j)
-          fields[i][j]=f[(14+8*i+j)*n+p];
+      for (int i=0;i<a.pdf.fields;++i)
+        for (int j=0;j<a.pdf.components;++j)
+          fields[i][j]=f[(a.pdf.first_physical()+a.pdf.components*i+j)*n+p];
 
       Cell::Thermal state{};
       // CalcTemperature(1) skips the auxiliary field and precedes moment.
@@ -71,25 +71,25 @@ struct Recovery {
         valid=false;
         return;
       }
-      for (int i=0;i<4;++i) {
-        temperature[5*p+i+1]=state.temperature[i+1];
-        density[5*p+i+1]=state.density[i+1];
-        if (state.limited) f[(21+8*i)*n+p]=fields[i][7];
+      for (int i=0;i<a.pdf.fields;++i) {
+        temperature[a.pdf.groups*p+i+1]=state.temperature[i+1];
+        density[a.pdf.groups*p+i+1]=state.density[i+1];
+        if (state.limited) f[(a.pdf.first_physical()+a.pdf.species+a.pdf.components*i)*n+p]=fields[i][a.pdf.species];
       }
       temp[p]=state.carrier.temperature;
       rho[p]=state.carrier.density;
       derivative[p]=state.drhodp;
-      for (int j=0;j<8;++j) {
+      for (int j=0;j<a.pdf.components;++j) {
         const float m=state.carrier.mean[j];
         if (!std::isfinite(m)) {
           valid=false;
           return;
         }
-        mean[8*p+j]=m;
+        mean[a.pdf.components*p+j]=m;
         if (variance) {
           float square=0.f;
           for (const auto& field : fields) square+=field[j]*field[j];
-          variance[8*p+j]=std::max(.25f*square-m*m,0.f);
+          variance[a.pdf.components*p+j]=std::max(square/float(a.pdf.fields)-m*m,0.f);
         }
       }
     });
@@ -102,11 +102,11 @@ struct Recovery {
     comm.exchange(thermal,heat ? 4 : 3,2,1);
     std::copy_n(rho,a.n,previous);
     std::copy_n(rho,a.n,centered);
-    std::array<float*,16> channels{};
+    std::array<float*,2*JlSpecies::components> channels{};
     int count=0;
     for (auto* values : {mean,variance})
-      if (values) for (int j=0;j<8;++j) channels[count++]=values+j;
-    comm.exchange(channels.data(),count,2,2,false,8);
+      if (values) for (int j=0;j<a.pdf.components;++j) channels[count++]=values+j;
+    comm.exchange(channels.data(),count,2,2,false,a.pdf.components);
   }
 };
 

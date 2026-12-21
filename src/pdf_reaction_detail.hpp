@@ -5,6 +5,7 @@
 #include "io_coast_screen_detail.hpp"
 
 #include "chem_reactor_detail.hpp"
+#include "chem_coast_detail.hpp"
 #include "chem_dvode_detail.hpp"
 #include "pdf_transport_detail.hpp"
 #include "flow_velocity_detail.hpp"
@@ -21,7 +22,7 @@ namespace hundun::detail {
 struct ReactingModel {
   JlReactor reactor;
   JlVode solver;
-  PdfState<7,4>::Recovery thermal;
+  PdfState<JlSpecies::count,JlSpecies::fields>::Recovery thermal;
   double reference_pressure;
   comb::PdfIem mixing;
   float epsilon;
@@ -35,8 +36,8 @@ struct ReactingWork {
 };
 
 struct ReactingFields {
-  using Cell = PdfState<7,4>;
-  std::array<float*,40> scalar;
+  using Cell = PdfState<JlSpecies::count,JlSpecies::fields>;
+  std::array<float*,JlSpecies::slots> scalar;
   float *temperature, *density, *heat; // [cell][auxiliary,physical...]
   const float* pressure;
   const int* flag;
@@ -55,7 +56,7 @@ struct ReactingFields {
     Cell::Scalar auxiliary;
     Cell::Ensemble fields;
     load(p,auxiliary,fields);
-    work.defect = std::max(work.defect,Cell::close(fields,model.reactor.mechanism.weight,6));
+    work.defect = std::max(work.defect,Cell::close(fields,model.reactor.mechanism.weight,JlSpecies::n2));
     std::array<float,5> t, rho, release;
     std::copy_n(temperature+5*p,5,t.begin());
     std::copy_n(density+5*p,5,rho.begin());
@@ -73,7 +74,7 @@ struct ReactingFields {
       work.jacobians += stats.jacobians;
       return true;
     };
-    if (!model.reactor.advance<4>(SolverMode::coast,auxiliary,fields,t,rho,
+    if (!model.reactor.advance<JlSpecies::fields>(SolverMode::coast,auxiliary,fields,t,rho,
                                   release,pressure[p],eligible,integrate,source)) return false;
     std::copy(release.begin(),release.end(),heat+5*p);
     for (int j=0; j<7; ++j) {
@@ -164,21 +165,26 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
       {a.i("ibs"),a.i("ibn"),a.i("ibw"),a.i("ibe"),a.i("ibl"),a.i("ibr")},
       {a.f("fsth"),a.f("fnth"),a.f("fwst"),a.f("fest"),a.f("flft"),a.f("frht")},
       a.high("fsth")-a.low("fsth")+1};
-  const PdfPatches patch{{a.ny+4,a.nz+4,a.nx+4},bc.marker,bc.data,bc.fields};
+  const auto& plan=a.pdf;
+  const PdfPatches patch{{a.ny+4,a.nz+4,a.nx+4},bc.marker,bc.data,bc.fields,
+                         plan.mapping(),plan.components};
   ReactingFields fields{{},a.f("field_temperature"),a.f("field_density"),
                         a.f("field_hdot"),a.f("p"),bc.fluid};
   std::vector<PdfScalar> state;
-  state.reserve(fields.scalar.size());
-  for (int i=0; i<40; ++i) {
-    const int j = 6+i;
+  if (std::size_t(plan.scalars)!=fields.scalar.size()) return false;
+  state.reserve(plan.scalars);
+  // Permute the views once. Archive, chemistry and halo storage stay in
+  // phase order. The patch reader and residual register use the same map.
+  for (int i=0; i<plan.scalars; ++i) {
+    const int slot=plan.slot(i), j=plan.flow+slot;
     if (!kTvd.selected(tvd[j]) || limit[j]<=0) return false;
-    fields.scalar[i] = f+j*n;
-    state.push_back({fields.scalar[i],previous_field+j*n,noise+i*n,scale[j],tol[j],unsigned(limit[j])});
+    fields.scalar[slot]=f+j*n;
+    state.push_back({fields.scalar[slot],previous_field+j*n,noise+slot*n,scale[j],tol[j],unsigned(limit[j])});
   }
   const PdfTime time{a.dt,a.small,model.epsilon,model.mixing};
   auto tick=cpu ? CoastCpu::now() : 0.;
-  if (!advance_pdf(SolverMode::coast,grid,time,4,7,state,patch,a.linear(),
-                   PdfCounts{{},work.solves,work.iterations,results})) return false;
+  if (!advance_pdf(SolverMode::coast,grid,time,plan.fields,plan.species,state,patch,a.linear(),
+                   PdfCounts{{},work.solves,work.iterations,results,plan.mapping(),plan.components})) return false;
 
   if (cpu) {
     cpu->scalar.record(tick);
@@ -187,8 +193,8 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   using Cell = ReactingFields::Cell;
   auto* rates = a.has("rdot") ? a.d("rdot") : nullptr;
   auto* previous = a.has("prev_rdot") ? a.f("prev_rdot") : nullptr;
-  if (rates) std::fill_n(rates,8*n,0.);
-  if (previous) std::fill_n(previous,8*n,0.f);
+  if (rates) std::fill_n(rates,plan.components*n,0.);
+  if (previous) std::fill_n(previous,plan.components*n,0.f);
   bool failed = false;
   box.each(0,[&](const int*, int p, int) {
     if (failed) return;
@@ -198,9 +204,9 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
       failed = true;
       return;
     }
-    for (int j=0; j<8; ++j) {
-      if (rates) rates[8*p+j] = source[j];
-      if (previous) previous[8*p+j] = float(source[j]);
+    for (int j=0; j<plan.components; ++j) {
+      if (rates) rates[plan.components*p+j] = source[j];
+      if (previous) previous[plan.components*p+j] = float(source[j]);
     }
   });
   if (a.maximum(failed ? 1.f : 0.f)>0.f) return false;
@@ -210,7 +216,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   // Physical faces first, then two overlap layers and the physical edges.
   // The pressure outlet now copies its owner; during the implicit solve it
   // retained the existing ghost as a neighbor.
-  for (int j=0; j<40; ++j) {
+  for (int j=0; j<plan.scalars; ++j) {
     auto* x = fields.scalar[j];
     bc.faces([&](int side, int i, int p, int q, int mark) {
       if (mark==-1) x[q] = bc.data[side][bc.fields*i+6+j];
@@ -219,8 +225,8 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   }
   auto& comm = a.linear();
   // Keep each tuple together and bound the size of a neighbor message.
-  for (int base=0; base<40; base+=8)
-    comm.exchange(fields.scalar.data()+base,8,2,2);
+  for (int base=0; base<plan.scalars; base+=plan.components)
+    comm.exchange(fields.scalar.data()+base,plan.components,2,2);
   for (auto* x : fields.scalar) bc.edges(x);
 
   auto* mean = a.f("fsc");
@@ -243,17 +249,17 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
     drhodp[p] = u.drhodp;
     if (heat) {
       float sum = 0.f;
-      for (int i=1; i<=4; ++i) sum += fields.heat[5*p+i];
-      heat[p] = .25f*sum; // signed physical-field average
+      for (int i=1; i<=plan.fields; ++i) sum += fields.heat[plan.groups*p+i];
+      heat[p] = sum/float(plan.fields); // signed physical-field average
     }
   });
   if (a.maximum(failed ? 1.f : 0.f)>0.f) return false;
-  // The moments have cell-major storage, eight scalars per cell.
-  std::array<float*,16> moments{};
-  int count=0;
+  // Moment arrays are cell-major, in mechanism order.
+  std::vector<float*> moments;
+  moments.reserve(2*plan.components);
   for (auto* data : {mean,variance})
-    if (data) for (int j=0; j<8; ++j) moments[count++]=data+j;
-  comm.exchange(moments.data(),count,2,2,false,8);
+    if (data) for (int j=0; j<plan.components; ++j) moments.push_back(data+j);
+  comm.exchange(moments.data(),int(moments.size()),2,2,false,plan.components);
   float* thermal[] = {drhodp,rho,temp,heat};
   comm.exchange(thermal,heat ? 4 : 3,2,1);
   bc.edges(temp);
@@ -270,17 +276,17 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   for (int p=0; p<n; ++p) {
     Cell::Thermal state_at_p{};
     state_at_p.carrier.density = rho[p];
-    state_at_p.density[0] = fields.density[5*p];
+    state_at_p.density[0] = fields.density[plan.groups*p];
     const auto history = Cell::history(state_at_p,rhold[p],a.dt);
     rhobar[p] = history.rhobar;
     rho[p] = history.rho;
     drhodt[p] = history.drhodt;
     if (total) {
       float sum = 0.f;
-      for (int j=0; j<7; ++j) sum += mean[8*p+j];
+      for (int j=0; j<plan.species; ++j) sum += mean[plan.components*p+j];
       total[p] = sum;
     }
-    f[4*n+p] = streams.fraction(mean+8*p);
+    f[4*n+p] = streams.fraction(mean+plan.components*p);
   }
   a.exchange(drhodp,1);
   return true;

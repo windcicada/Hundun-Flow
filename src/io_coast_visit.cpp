@@ -76,12 +76,14 @@ void publish(const Path& path, bool index, Write write) {
 }
 
 // The first three planes serve as coordinate and velocity scratch space.
-// Only the remaining twelve need the one-layer output exchange.
-enum Plane { u, v, w, density, pressure, temperature, marker, fraction, heat = fraction + 7 };
-using Planes = std::array<float*, heat + 1>;
+// All scalar planes after the velocity need one overlap layer.
+enum Plane { u, v, w, density, pressure, temperature, marker, fraction };
+using Planes = std::vector<float*>;
 
 void prepare(CoastBlock& a, std::vector<float>& data, Planes& field) {
   const int n = a.n;
+  const int heat=fraction+a.pdf.species;
+  field.resize(heat+1);
   data.resize(field.size() * n);
   for (std::size_t d = 0; d < field.size(); ++d) field[d] = data.data() + d * n;
   std::copy_n(a.f("rho"), n, field[density]);
@@ -94,14 +96,14 @@ void prepare(CoastBlock& a, std::vector<float>& data, Planes& field) {
   const float* hdot = a.f("field_hdot");
   for (int p = 0; p < n; ++p) {
     field[marker][p] = flag[p] == 1.f ? 1.f : 0.f;
-    for (int j = 0; j < 7; ++j)
-      field[fraction + j][p] = mean[8 * p + j] * static_cast<float>(mass[j]);
+    for (int j = 0; j < a.pdf.species; ++j)
+      field[fraction + j][p] = mean[a.pdf.components * p + j] * static_cast<float>(mass[j]);
     if (release) {
       field[heat][p] = release[p];
     } else {
       float sum = 0.f;
-      for (int s = 1; s <= 4; ++s) sum += hdot[5 * p + s];
-      field[heat][p] = .25f * sum;
+      for (int s = 1; s <= a.pdf.fields; ++s) sum += hdot[a.pdf.groups * p + s];
+      field[heat][p] = sum / float(a.pdf.fields);
     }
   }
 }
@@ -175,11 +177,11 @@ class Grid {
 }  // namespace
 
 CoastVisit read_coast_visit(const Path& config, const std::vector<std::string>& species) {
-  if (species.size() != 7)
-    throw std::invalid_argument("COAST VisIt requires the seven-species block layout");
+  if (species.empty()) throw std::invalid_argument("missing VisIt species binding");
   CoastVisit fields{{"01_Velocity", "01_Velocity_U", "01_Velocity_V", "01_Velocity_W",
                      "02_Density", "02_Static_pressure", "02_Temperature", "07_IBM_cell_type"}};
-  fields.names[heat + 1] = "04_Heat_release_rate";
+  fields.names.resize(fraction+species.size()+2);
+  fields.names.back() = "04_Heat_release_rate";
   for (std::size_t j = 0; j < species.size(); ++j) {
     const auto& s = species[j];
     if (s.empty() || s.size() > 12 || s.find_first_of(" \t\r\n#!,") != std::string::npos)
@@ -228,10 +230,11 @@ void write_coast_visit_block(const Path& directory, CoastBlock& a, const CoastVi
   std::vector<float> data;
   std::exception_ptr error;
   Path path;
-  constexpr int channels = heat + 1 - density;
+  const int heat=fraction+a.pdf.species;
+  const int channels=heat+1-density;
   try {
     path = directory / domain(step, a.rank);
-    if (*a.i("istep") != step || !std::isfinite(reference_pressure_pa) ||
+    if (fields.names.size()!=std::size_t(heat+2) || *a.i("istep") != step || !std::isfinite(reference_pressure_pa) ||
         reference_pressure_pa <= 0.f)
       throw std::invalid_argument("invalid COAST VisIt step or reference pressure");
     prepare(a, data, field);

@@ -37,12 +37,11 @@ inline CorrectionGrid::Vector noise_gradient(const CorrectionGrid& g, int p,
           di*(xz/det)-dj*(yz/det)+dk*(zz/det)};
 }
 
-// One auxiliary field and four stochastic fields. Each carries seven
-// species followed by enthalpy. Random signs are supplied by the step
+// Random signs are supplied by the step
 // controller, with the field index varying fastest in each direction.
 template<class View>
 bool stochastic_source(View& a) {
-  constexpr int fields=4, components=8, main_fields=6;
+  const int fields=a.pdf.fields, components=a.pdf.components, main_fields=a.pdf.flow;
   if (!(a.dt>0.f) || (a.has("ibm_sharp_wall_g1") && *a.i("ibm_sharp_wall_g1")))
     return false;
   const auto g = flow_grid(a);
@@ -57,7 +56,7 @@ bool stochastic_source(View& a) {
 
   // Physical cells adjacent to external patches participate in the
   // extrema. The boundary mask is applied after the common limiter.
-  std::array<float,fields*components> low{}, high{};
+  std::vector<float> low(fields*components), high(fields*components);
   for (int c=0; c<fields*components; ++c) {
     const auto* value = state+(components+c)*a.n;
     float lo = std::numeric_limits<float>::max(), hi = -lo;

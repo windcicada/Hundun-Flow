@@ -35,6 +35,10 @@ std::uint64_t block_id(const CoastBlock& a,const CoastCase& input) {
   Signature id;
   id.bytes(&a.rank,sizeof(a.rank));
   for (const auto& field:a.arrays) id.record(a,field.first);
+  if (a.pdf.reordered) {
+    id.text("transport.species");
+    for (const auto& name:a.pdf.names) id.text(name);
+  }
   for (auto file:{"chemistry.d","linkfile.d","therm.d"}) {
     std::ifstream source(input.fuel/file,std::ios::binary);
     if (!source) throw std::runtime_error("cannot identify mechanism");
@@ -73,12 +77,13 @@ void controls(CoastBlock& a,const CoastCase& input) {
   scalar("ibm_wall_damping_enabled",int(input.wall_damping));
   for (auto key:{"ibm_wall_function_enabled","ibm_sharp_wall_gc2","ibm_sharp_wall_g1"})
     scalar(key,0);
-  auto* tvd=a.arrays["tvd"].allocate<int>(49);
-  std::fill(tvd+3,tvd+49,1);
-  auto* cap=a.arrays["icycl"].allocate<int>(46);
-  auto* tolerance=a.arrays["tol"].allocate<float>(46);
-  a.arrays["rnorm"].allocate<float>(46);
-  for (int i=0;i<46;++i) {
+  const int width=a.pdf.flow+a.pdf.scalars;
+  auto* tvd=a.arrays["tvd"].allocate<int>(a.pdf.patch_width());
+  std::fill(tvd+3,tvd+a.pdf.patch_width(),1);
+  auto* cap=a.arrays["icycl"].allocate<int>(width);
+  auto* tolerance=a.arrays["tol"].allocate<float>(width);
+  a.arrays["rnorm"].allocate<float>(width);
+  for (int i=0;i<width;++i) {
     cap[i]=input.cycles(i);
     tolerance[i]=input.tolerance(i);
   }
@@ -97,15 +102,15 @@ void allocate_state(CoastBlock& a) {
     a.saved.emplace_back(key);
   }
   field("dtim",1);
-  field("f",47*a.n);
-  field("fsc",8*a.n);
+  field("f",a.pdf.state_width()*a.n);
+  field("fsc",a.pdf.components*a.n);
   field("fstat",10*a.n);
   for (auto key:{"rho","p","temp","dpdt","drhodt","drhodp","gi","gj","gk","q","eps"})
     field(key,a.n);
-  for (auto key:{"field_density","field_temperature","field_hdot"}) field(key,5*a.n);
-  a.arrays["rdot"].allocate<double>(8*a.n);
+  for (auto key:{"field_density","field_temperature","field_hdot"}) field(key,a.pdf.groups*a.n);
+  a.arrays["rdot"].allocate<double>(a.pdf.components*a.n);
   a.saved.emplace_back("rdot");
-  field("xrand",12);
+  field("xrand",3*a.pdf.fields);
   if (!a.rank) {
     a.arrays["random"].allocate<int>(8);
     a.saved.emplace_back("random");
@@ -136,9 +141,10 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
   MPI_Comm_size(a.comm,&ranks);
   local(a,[&] {
     input=read_coast_input(options.case_root);
-    if (input.ranks!=ranks || input.fields!=4 || random_seed_length()!=8 ||
+    if (input.ranks!=ranks || random_seed_length()!=8 ||
         options.initial_state || options.end_time!=0 || !options.restart_source_case.empty())
       throw std::runtime_error("unsupported partition, clock or random fields");
+    bind_jl(a.pdf,input.fields,input.species);
     controls(a,input);
     if (!read_coast_chemistry(a,model,input.fuel,input.pressure))
       throw std::runtime_error("mechanism initialization");
@@ -159,7 +165,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
       auto* blend=a.arrays["inlet_blend"].allocate<float>(9);
       std::copy_n(q,7,blend);
       blend[7]=bc.fuel[5];
-      blend[8]=bc.fuel[48];
+      blend[8]=bc.fuel[a.pdf.patch_width()-1];
       model.reactor.fuel[0]=q[JlSpecies::ch4]>0.f ? JlSpecies::ch4 : JlSpecies::h2;
       model.reactor.fuel[1]=JlSpecies::h2;
     }
@@ -180,7 +186,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     } else {
       allocate_state(a);
       const auto clock=read_coast_restart(coast_restart_files(input.restart,a.rank),out.layout,
-                                         a.f("f"),47*a.n,a.f("p"),a.n);
+                                         a.f("f"),a.pdf.state_width()*a.n,a.f("p"),a.n);
       *a.i("istep")=c.step=clock.step;
       *a.i("niter")=c.sweeps;
       *a.f("dtim")=clock.dt_s;
@@ -223,7 +229,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
                 input.feed.composition.empty() ? "mole" : input.feed.basis.c_str(),
                 q[JlSpecies::ch4]/moles,q[JlSpecies::h2]/moles,
                 q[JlSpecies::ch4]*w[JlSpecies::ch4],q[JlSpecies::h2]*w[JlSpecies::h2],
-                bc.fuel_rate,bc.fuel[46],bc.fuel[48],bc.fuel[5],phi,
+                bc.fuel_rate,bc.fuel[a.pdf.flow+a.pdf.scalars],bc.fuel[a.pdf.patch_width()-1],bc.fuel[5],phi,
                 blended ? "inlet" : "legacy",
                 !blended ? "CH4" : (q[JlSpecies::ch4]>0.f ? "CH4_or_H2" : "H2"));
     std::printf("ARCHIVE format=%s restore=%s grid=%dx%dx%d air=%d fuel=%d outlet=%d "

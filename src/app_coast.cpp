@@ -32,7 +32,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10511U};
   // These values determine the communication schedule across blocks.
   const int channels=(a.has("fsc2") ? 1 : 0) | (a.has("heat_fg") ? 2 : 0);
-  const int controls[]={a.blocks_x,a.blocks_z,c.step,c.sweeps,channels};
+  const int controls[]={a.blocks_x,a.blocks_z,c.step,c.sweeps,channels,a.pdf.fields,a.pdf.species};
   constexpr int count=sizeof(controls)/sizeof(controls[0]);
   int low[count],high[count];
   MPI_Allreduce(controls,low,count,MPI_INT,MPI_MIN,comm);
@@ -40,14 +40,21 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   if (!std::equal(low,low+count,high) || a.minimum(c.time)!=a.maximum(c.time) ||
       a.minimum(a.dt)!=a.maximum(a.dt))
     return {StatusCode::invalid_case,10511U};
+  auto order=a.pdf.order;
+  if (MPI_Bcast(order.data(),a.pdf.components,MPI_INT,0,comm)!=MPI_SUCCESS ||
+      !a.minimum(order==a.pdf.order ? 1.f : 0.f)) return {StatusCode::invalid_case,10511U};
   if (!a.rank) {
     std::error_code error;
     valid=std::filesystem::create_directories(options.run_directory,error);
     if (!error && original && std::filesystem::is_directory(options.run_directory)) valid=true;
     std::printf("SCHEME advection=%s solver=%s pc=%s pressure=cg\n",
                 kTvd.name,kBicgstab.name,kBicgstab.preconditioner);
-    std::printf("PDF matrix=per_sweep rhs=8 factor=shared halo=batched moments=%d thermal=%d\n",
-                a.has("fsc2") ? 16 : 8,a.has("heat_fg") ? 4 : 3);
+    std::printf("PDF matrix=per_sweep rhs=%d factor=shared halo=batched moments=%d thermal=%d\n",
+                a.pdf.components,a.pdf.components*(1+int(a.has("fsc2"))),a.has("heat_fg") ? 4 : 3);
+    std::printf("PLAN fields=%d auxiliary=1 species=%d passes=%d equations=%d order=",
+                a.pdf.fields,a.pdf.species,a.pdf.passes,a.pdf.equations);
+    for (const auto& name:a.pdf.names) std::printf("%s,",name.c_str());
+    std::puts("h");
     std::printf("RUN solver_mode=coast step=%d time=%.10g outer=%d restart=%d\n",
                 c.step,c.time,c.sweeps,int(!options.restart_directory.empty()));
   }
@@ -64,13 +71,12 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   }
   report.accepted_steps=c.step;
   report.final_time=c.time;
-  for (std::uint64_t k=0;k<options.steps;++k) {
+  return run_window(options,report,[&](RunWindow& window,std::uint64_t k) -> Status {
     report.failure_phase=ApplicationFailurePhase::advance;
     const Status status=advance_step(a,c,model,trace,timer,log);
     if (!status) return status;
-    report.accepted_steps=c.step;
-    report.final_time=c.time;
-    bool done=k+1==options.steps;
+    window.commit(c.step,c.time);
+    bool done=window.last();
     if (original) {
       const bool stop=c.time>input.tlast ||
           (input.texec>0 && MPI_Wtime()-archive.start>=3600.*input.texec);
@@ -79,14 +85,14 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
       report.failure_phase=ApplicationFailurePhase::restart;
       if (!save_coast_archive(a,c,archive,log,done)) return {StatusCode::invalid_case,10517U};
     }
-    if (options.restart_interval && ((k+1)%options.restart_interval==0 || done)) {
+    if (window.checkpoint(k+1,done)) {
       timer.phase(6U);
       report.failure_phase=ApplicationFailurePhase::restart;
       if (!checkpoint(a,options.run_directory,c)) return {StatusCode::invalid_case,10517U};
     }
-    if (done) break;
-  }
-  return {};
+    window.stop=done;
+    return {};
+  });
 }
 }  // namespace hundun::detail
 #else

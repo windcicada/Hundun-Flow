@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mpi_block_detail.hpp"
+#include "data_species_detail.hpp"
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -37,6 +38,7 @@ struct CoastBlock : BlockExchange {
   using Path=std::filesystem::path;
   std::map<std::string,BlockArray> arrays;
   std::vector<std::string> saved;
+  PdfPlan pdf;
   int sy{},sz{},n{};
   float dt{},small{};
 
@@ -129,7 +131,7 @@ struct CoastBlock : BlockExchange {
   void prepare(const Path& root) {
     nx=*i("l")-1; ny=*i("m")-1; nz=*i("n")-1;
     if (nx<2 || ny<2 || nz<2 || nx>100000 || ny>100000 || nz>100000 ||
-        (nx+4LL)*(ny+4LL)*(nz+4LL)>INT32_MAX/49)
+        (nx+4LL)*(ny+4LL)*(nz+4LL)>INT32_MAX/pdf.patch_width())
       throw std::runtime_error("block extents");
     sy=nx+4; sz=sy*(ny+4); n=sz*(nz+4);
     dt=*f("dtim");small=*f("small");
@@ -140,10 +142,10 @@ struct CoastBlock : BlockExchange {
       arrays.at(key).get<float>(n);
     for (auto key : {"imbflag","imbmark"}) arrays.at(key).get<int>(n);
     for (auto key : {"field_density","field_temperature","field_hdot"})
-      arrays.at(key).get<float>(5*n);
-    arrays.at("f").get<float>(47*n);
-    arrays.at("wm").get<double>(7);
-    arrays.at("enth_fg").get<double>(7);
+      arrays.at(key).get<float>(pdf.groups*n);
+    arrays.at("f").get<float>(pdf.state_width()*n);
+    arrays.at("wm").get<double>(pdf.species);
+    arrays.at("enth_fg").get<double>(pdf.species);
     // An imported ma_max value may be retained as inactive legacy metadata.
     for (auto key : {"rtime","pdf_mix_cd_value","alpha","uround",
                      "f_c1","f_h1","f_o2","cfl_ok","cflmin","cflmax",
@@ -152,29 +154,29 @@ struct CoastBlock : BlockExchange {
     for (auto key : {"istep","niter","bilger_format","ibm_sharp_wall_gc2",
                      "ibm_sharp_wall_g1","ibm_wall_function_enabled","ibm_wall_damping_enabled"})
       arrays.at(key).get<int>();
-    arrays.at("fsc").get<float>(8*n);
-    if (has("fsc2")) arrays.at("fsc2").get<float>(8*n);
+    arrays.at("fsc").get<float>(pdf.components*n);
+    if (has("fsc2")) arrays.at("fsc2").get<float>(pdf.components*n);
     if (has("heat_fg")) arrays.at("heat_fg").get<float>(n);
     arrays.at("fstat").get<float>(6*n);
-    arrays.at("rdot").get<double>(8*n);
-    arrays.at("xrand").get<float>(12);
+    arrays.at("rdot").get<double>(pdf.components*n);
+    arrays.at("xrand").get<float>(3*pdf.fields);
     if (!rank) arrays.at("random").get<int>(8);
-    for (auto key : {"rnorm","tol"}) arrays.at(key).get<float>(46);
-    for (auto key : {"icycl","tvd"}) arrays.at(key).get<int>(46);
+    for (auto key : {"rnorm","tol"}) arrays.at(key).get<float>(pdf.flow+pdf.scalars);
+    for (auto key : {"icycl","tvd"}) arrays.at(key).get<int>(pdf.flow+pdf.scalars);
     for (int d=0; d<6; ++d) {
       const int area[]={(ny+4)*(nz+4),(nz+4)*(nx+4),sz};
       const char* mask[]={"ibs","ibn","ibw","ibe","ibl","ibr"};
       const char* patch[]={"fsth","fnth","fwst","fest","flft","frht"};
       arrays.at(mask[d]).get<int>(area[d/2]);
-      arrays.at(patch[d]).get<float>(49*area[d/2]);
-      if (low(patch[d])!=1 || high(patch[d])!=49) throw std::runtime_error("patch width");
+      arrays.at(patch[d]).get<float>(pdf.patch_width()*area[d/2]);
+      if (low(patch[d])!=1 || high(patch[d])!=pdf.patch_width()) throw std::runtime_error("patch width");
     }
     for (auto key : {"rhold","pold","rhobar","gam","visc","gam_sgs","fi","fj",
                      "fk","start_gj","dpdx","dpdy","dpdz","dfdx","dfdy","dfdz"})
       arrays[key].allocate<float>(n);
-    arrays["fold"].allocate<float>(46*n);
-    arrays["fbar"].allocate<float>(46*n);
-    arrays["stochastic_source"].allocate<float>(40*n);
+    arrays["fold"].allocate<float>((pdf.flow+pdf.scalars)*n);
+    arrays["fbar"].allocate<float>((pdf.flow+pdf.scalars)*n);
+    arrays["stochastic_source"].allocate<float>(pdf.scalars*n);
     if (has("inlet")) {
       arrays.at("inlet").get<int>(n);
       return;

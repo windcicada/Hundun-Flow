@@ -84,9 +84,9 @@ struct Budget {
 // The validated branch uses JL4 specific mole numbers in the order
 // CH4, O2, CO2, CO, H2O, H2, N2. Evaluate the progress rate in FP32.
 float progress(const double* rate) {
-  float product = float(rate[2])+float(rate[3]);
-  product += float(rate[4])/2.f;
-  return .5f*(product/2.f-float(rate[0]));
+  float product = float(rate[JlSpecies::co2])+float(rate[JlSpecies::co]);
+  product += float(rate[JlSpecies::h2o])/2.f;
+  return .5f*(product/2.f-float(rate[JlSpecies::ch4]));
 }
 
 Budget sample(CoastBlock& a, float immersed) {
@@ -143,20 +143,20 @@ Budget sample(CoastBlock& a, float immersed) {
     float q{};
     if (heat) q=heat[p];
     else {
-      for (int j=1;j<=4;++j) q+=hdot[5*p+j];
-      q*=.25f;
+      for (int j=1;j<=a.pdf.fields;++j) q+=hdot[a.pdf.groups*p+j];
+      q/=float(a.pdf.fields);
     }
     flows[B::power]+=q*std::abs(vol[p]);
     const float u=f[p],v=f[p+a.n],w=f[p+2*a.n];
     const float mach=std::sqrt(u*u+v*v+w*w)*std::sqrt(derivative[p]);
-    const auto* source=rdot+8*p;
+    const auto* source=rdot+a.pdf.components*p;
     // Use net disappearance of injected species for H2-containing blends.
     // JL4 can also form H2, so retain negative local consumption.
     const float cdot=blend ? -float(source[JlSpecies::h2]+(carbon ? source[JlSpecies::ch4] : 0.))
                             : progress(source);
     if (blend) sums[B::fuel_loss]-=mass*fuel_mass(source);
-    const float values[]={u,v,w,mach,press[p],t[p],fuel_mass(mean+8*p),
-                          mean[8*p+1]*float(wm[1]),cdot,q};
+    const float values[]={u,v,w,mach,press[p],t[p],fuel_mass(mean+a.pdf.components*p),
+                          mean[a.pdf.components*p+JlSpecies::o2]*float(wm[JlSpecies::o2]),cdot,q};
     for (int k=0;k<fields;++k) {
       const float value=values[k];
       if (!std::isfinite(value)) { b.valid=false; continue; }
@@ -183,10 +183,10 @@ Budget sample(CoastBlock& a, float immersed) {
     }
     if (in) {
       const auto* prescribed=bc.data[side]+bc.fields*i+6;
-      float fuel=blend ? fuel_mass(prescribed) : prescribed[0];
-      if (std::abs(fuel)<=1.e-30f) fuel=blend ? fuel_mass(mean+8*q) : mean[8*q];
+      float fuel=blend ? fuel_mass(prescribed) : prescribed[JlSpecies::ch4];
+      if (std::abs(fuel)<=1.e-30f) fuel=blend ? fuel_mass(mean+a.pdf.components*q) : mean[a.pdf.components*q+JlSpecies::ch4];
       flows[B::fuel_in]+=inward*fuel;
-    } else flows[B::fuel_out]-=inward*(blend ? fuel_mass(mean+8*q) : mean[8*q]);
+    } else flows[B::fuel_out]-=inward*(blend ? fuel_mass(mean+a.pdf.components*q) : mean[a.pdf.components*q+JlSpecies::ch4]);
   });
   for (double v:sums) b.valid=b.valid && std::isfinite(v);
   for (float v:flows) b.valid=b.valid && std::isfinite(v);
@@ -228,21 +228,23 @@ void print_load(std::ostream& out, const std::vector<float>& all, int ranks) {
   }
 }
 
-void print_equations(std::ostream& out, const std::vector<FlowSweep>& flow,
+void print_equations(std::ostream& out, const PdfPlan& plan, const std::vector<FlowSweep>& flow,
                      const std::vector<PdfResult>& pdf) {
   if (!pdf.empty()) {
-    if (pdf.size()!=80) throw std::runtime_error("incomplete JL4 PDF history");
+    if (pdf.size()!=std::size_t(plan.equations)) throw std::runtime_error("incomplete PDF history");
+    const auto width=std::size_t(plan.components);
     out<<"Field=  1\n";
     // Field zero advances twice before field one. The original printout
     // reads field one's residual register after its second pass.
-    for (int j=0;j<8;++j) {
-      const auto& row=pdf[24+j];
-      line(out," nv=%12d  ncycl in cgstab =%12u  error= %16.8E",15+j,row.iterations,row.error);
+    for (int j=0;j<plan.components;++j) {
+      const auto& row=pdf[(2*plan.passes-1)*width+j];
+      line(out," nv=%12d  ncycl in cgstab =%12u  error= %16.8E",1+plan.first_physical()+j,row.iterations,row.error);
     }
     for (std::size_t row=0;row<pdf.size();++row) {
       const auto& r=pdf[row];
       line(out,"COAST PDF field=%zu pass=%zu nv=%zu iterations=%u initial=%.9E error=%.9E",
-           row/16,1+(row/8)%2,7+8*(row/16)+row%8,r.iterations,r.initial,r.error);
+           row/width/plan.passes,1+(row/width)%plan.passes,
+           plan.flow+1+width*(row/width/plan.passes)+row%width,r.iterations,r.initial,r.error);
     }
   }
   constexpr int nv[]={1,2,3,5,4};
@@ -483,7 +485,7 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
     const auto* diff=a.f("diffnum");
     const float cfl=std::max({cou[0],cou[1],cou[2]});
     const bool blend=a.has("inlet_blend");
-    const Totals t=totals(global,blend ? 1.f : float(a.d("wm")[0]));
+    const Totals t=totals(global,blend ? 1.f : float(a.d("wm")[JlSpecies::ch4]));
     const double interval=previous_>=0 ? double(step-previous_)*double(a.dt) : 0.;
     if (!pressure.valid || !std::isfinite(pressure.error) || !std::isfinite(cfl) ||
         !cpu.pdf.count || !cpu.flow.count || !cpu.continuity.count ||
@@ -491,7 +493,7 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
       throw std::runtime_error("incomplete solver diagnostics or CPU samples");
     std::ostringstream summary, timing;
     if (options_.screen_enabled) {
-      print_equations(summary,flow,pdf);
+      print_equations(summary,a.pdf,flow,pdf);
       print_balance(summary,global,t,options_,step,time,interval,mass_,owner_mass_);
       summary<<std::string(88,'=')<<"\n STEP SUMMARY\n"<<std::string(88,'-')
              <<"\n      istep       time[s]       dt[us]       cpu[s]\n";

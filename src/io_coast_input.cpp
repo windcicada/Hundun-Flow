@@ -3,6 +3,7 @@
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "app_step_detail.hpp"
+#include "chem_coast_detail.hpp"
 #include "pdf_mix_registry_detail.hpp"
 #include <iomanip>
 #include <type_traits>
@@ -63,6 +64,7 @@ void read_coast_case(CoastBlock& a, const ApplicationRunOptions& options,
     throw std::runtime_error("time range");
   a.load(root/("grid"+a.suffix()),false);
   a.load(source/("state"+std::to_string(c.step)+a.suffix()),true);
+  bind_jl(a.pdf,JlSpecies::fields);
   a.prepare(root);
   if (*a.i("istep")!=c.step) throw std::runtime_error("checkpoint step mismatch");
   *a.i("niter")=c.sweeps;

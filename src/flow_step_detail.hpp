@@ -243,7 +243,7 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
   if (!kTvd.supports(tvd[3]) || !kTvd.supports(tvd[4])) return false;
   for (int c=0; c<5; ++c) if (cap[c]<=0) return false;
   const auto bc = predictor_boundary(a);
-  if (bc.fields!=49 || a.low("fsth")!=1 || a.n!=bc.box.cells()) return false;
+  if (bc.fields!=a.pdf.patch_width() || a.low("fsth")!=1 || a.n!=bc.box.cells()) return false;
   FlowWork work(a);
   auto* f = a.f("f");
   auto* bar = a.f("fbar");

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "pdf_recovery_detail.hpp"
+#include "chem_coast_detail.hpp"
 #include "turb_vreman_detail.hpp"
 
 namespace hundun::detail {
@@ -62,7 +63,7 @@ bool refresh_viscosity(View& a, const double* weight) {
   auto* visc = a.f("visc");
   float peak = 0.f, low = std::numeric_limits<float>::max();
   a.each([&](int p,int,int,int) {
-    const float v = model(temp[p],mean+8*p);
+    const float v = model(temp[p],mean+a.pdf.components*p);
     visc[p] = v;
     peak = std::max(peak,v);
     low = std::isfinite(v) ? std::min(low,v) : -1.f;
@@ -78,7 +79,7 @@ bool refresh_viscosity(View& a, const double* weight) {
 // Density is imposed on the current and midpoint levels only. The saved
 // species moment is still the one from the preceding accepted step.
 template<class View>
-bool update_inlet(View& a, const double* weight, const PdfRecovery<7,4>& model) {
+bool update_inlet(View& a, const double* weight, const PdfRecovery<JlSpecies::count,JlSpecies::fields>& model) {
   const float rate = *a.f("inlet_rate");
   const float temp = *a.f("inlet_temp");
   const float pressure = *a.f("inlet_pressure");
@@ -137,11 +138,12 @@ bool update_inlet(View& a, const double* weight, const PdfRecovery<7,4>& model) 
     pnow[p] = pold[p] = pressure;
     rho[p] = bar[p] = den;
     temperature[p] = temp;
-    for (int j=0; j<5; ++j) {
-      field_t[5*p+j] = temp;
-      field_rho[5*p+j] = den;
-      for (int k=0; k<7; ++k) set(6+8*j+k,composition[k]);
-      set(13+8*j,enth);
+    for (int j=0; j<a.pdf.groups; ++j) {
+      field_t[a.pdf.groups*p+j] = temp;
+      field_rho[a.pdf.groups*p+j] = den;
+      const int offset=a.pdf.flow+a.pdf.components*j;
+      for (int k=0; k<a.pdf.species; ++k) set(offset+k,composition[k]);
+      set(offset+a.pdf.species,enth);
     }
   });
   return true;
@@ -190,7 +192,7 @@ void residual_scales(View& a) {
   auto* scale = a.f("rnorm");
   const auto *rho = a.f("rho"), *f = a.f("f");
   const float time = *a.f("rtime");
-  for (int j=0; j<46; ++j) {
+  for (int j=0; j<a.pdf.flow+a.pdf.scalars; ++j) {
     float norm = a.small;
     if (j==3) {
       a.each([&](int p,int,int,int) { norm += rho[p]*rho[p]; });
@@ -208,11 +210,11 @@ void residual_scales(View& a) {
   }
   const float speed = scale[0]+scale[1]+scale[2];
   scale[0] = scale[1] = scale[2] = speed;
-  for (int j=0; j<46; ++j) scale[j] = std::sqrt(scale[j])/time;
+  for (int j=0; j<a.pdf.flow+a.pdf.scalars; ++j) scale[j] = std::sqrt(scale[j])/time;
 }
 
 template<class View>
-bool prepare_flow(View& a, const double* weight, const PdfRecovery<7,4>& thermo) {
+bool prepare_flow(View& a, const double* weight, const PdfRecovery<JlSpecies::count,JlSpecies::fields>& thermo) {
   auto *f = a.f("f"), *previous_field = a.f("fold"), *mid = a.f("fbar");
   std::copy_n(f,6*a.n,previous_field);
   for (int p=0; p<6*a.n; ++p) mid[p] = .5f*(previous_field[p]+f[p]);
@@ -225,13 +227,14 @@ bool prepare_flow(View& a, const double* weight, const PdfRecovery<7,4>& thermo)
   exchange_inner(a,gam);
   if (!flow_timestep(a)) return false;
   residual_scales(a);
-  std::copy_n(f+6*a.n,40*a.n,previous_field+6*a.n);
+  std::copy_n(f+a.pdf.flow*a.n,a.pdf.scalars*a.n,previous_field+a.pdf.flow*a.n);
   for (int p=0; p<a.n; ++p) gam[p] = eddy[p]/.7f+mu[p]/.7f;
   exchange_inner(a,gam);
   const PdfLayout box{a.nx,a.ny,a.nz};
   const auto* saved = a.f("fsc");
   box.each(1,[&](const int*,int p,int) {
-    for (int i=0; i<8; ++i) previous_field[(6+i)*a.n+p] = f[(6+i)*a.n+p] = saved[8*p+i];
+    for (int i=0; i<a.pdf.components; ++i)
+      previous_field[(a.pdf.flow+i)*a.n+p] = f[(a.pdf.flow+i)*a.n+p] = saved[a.pdf.components*p+i];
   });
   return true;
 }
