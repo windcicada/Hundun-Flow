@@ -115,6 +115,101 @@ bool pdf_linear_test() {
          auxiliary.error == std::min(initial/2.f,capped.error);
 }
 
+bool pdf_group_test() {
+  using namespace hundun::v04::detail;
+  // A converged first component cannot seed DILU. A later converged
+  // component must leave an already built factor available to its peers.
+  PdfWorkspace work;
+  LocalPdf comm;
+  std::array<PdfRow,3*plane> rows{};
+  std::array<float,3*plane> x{};
+  auto diagonal = [&](float pivot,float rhs,float answer,unsigned checks) {
+    for (int q=first; q<first+count; ++q) {
+      rows[q].center=pivot;
+      rows[q].rhs=rhs;
+    }
+    const unsigned before=comm.maxima;
+    const auto r=kBicgstab.solve(rows.data(),x.data(),count,1,1,1.f,1.e-6f,4,
+                                 1.e-30f,comm,false,&work);
+    if (!r.valid || comm.maxima-before!=checks+r.iterations) return false;
+    for (int q=first; q<first+count; ++q)
+      if (x[q]!=answer) return false;
+    return true;
+  };
+  if (!diagonal(2,0,0,1) || work.factored() ||
+      !diagonal(2,4,2,2) || !work.factored() ||
+      !diagonal(2,4,2,1) || !work.factored() ||
+      !diagonal(2,-6,-3,1)) return false;
+  work.reset();
+  if (work.factored() || !diagonal(4,4,1,2) || !work.factored()) return false;
+
+  // Compare the same two sweeps with a general patch callback and with
+  // the fixed IEM patch table. Keep both incoming halo layers in the check.
+  constexpr int side=3, span=side+4, cells=span*span*span, slots=40;
+  const PdfLayout box{side,side,side};
+  float one[cells], zero[cells]{}, half[cells], metric[cells], cross[cells];
+  float xyz[3][cells], fluid[cells];
+  int marker[cells]{};
+  unsigned char inlet[cells]{};
+  box.each(2,[&](const int* pos,int p,int) {
+    one[p]=fluid[p]=1.f;
+    half[p]=.5f;
+    metric[p]=.70f;
+    cross[p]=.03125f;
+    for (int d=0; d<3; ++d) xyz[d][p]=float(pos[d]);
+  });
+  fluid[box.cell(1,0,0)]=0.f;
+  inlet[box.cell(1,1,1)]=1;
+  PdfGrid g{{side,side,side},{},one,one,one,zero,fluid,marker,inlet,one,
+            {one,one,one},{one,one,one}};
+  for (int d=0; d<3; ++d) {
+    g.axis[d]={half,zero,xyz[d],{zero,zero,zero}};
+    g.axis[d].metric[d]=metric;
+  }
+  g.axis[0].metric[1]=cross;
+  const PdfTime time{.125f,1.e-30f,std::numeric_limits<float>::epsilon(),{2.f}};
+  PdfPatches patches{{span,span,span},{},{},6+slots};
+  int marks[6][span*span];
+  float prescribed[span*span*(6+slots)]{};
+  for (int d=0; d<6; ++d) {
+    for (int& mark : marks[d]) mark=d==0 ? -1 : d==1 ? -6 : -5;
+    patches.marker[d]=marks[d];
+    patches.data[d]=prescribed;
+  }
+  using Values = std::array<std::array<float,cells>,slots>;
+  Values plain{}, history{}, noise{};
+  for (int j=0; j<slots; ++j) {
+    for (int i=0; i<span*span; ++i) prescribed[i*(6+slots)+6+j]=.0625f*(j+1);
+    for (int p=0; p<cells; ++p) {
+      plain[j][p]=.03125f*(p%11+j);
+      history[j][p]=.0625f*(1+j+p%7);
+      noise[j][p]=.015625f*(j-20);
+    }
+  }
+  auto grouped=plain;
+  struct Local : LocalPdf {
+    int batches{}, channels{};
+    void exchange(float*) { ++halos; }
+    void exchange(float* const*, int n, int halo, int depth) {
+      ++batches;
+      channels+=halo==2 && depth==1 ? n : -100;
+    }
+  } single, batch;
+  auto run = [&](Values& value,auto patch,Local& link,long long& iterations) {
+    std::vector<PdfScalar> scalars;
+    for (int j=0; j<slots; ++j)
+      scalars.push_back({value[j].data(),history[j].data(),noise[j].data(),1.f,1.e-5f,20});
+    long long solves=0;
+    return advance_pdf(SolverMode::coast,g,time,4,7,scalars,patch,link,
+                       PdfCounts{{},solves,iterations}) && solves==80;
+  };
+  const auto separate=[&](int d,int u,int v,int j) { return patches(d,u,v,j); };
+  long long a=0,b=0;
+  return run(plain,separate,single,a) && run(grouped,patches,batch,b) &&
+         a>0 && a==b && plain==grouped && single.halos==batch.halos+40 &&
+         batch.batches==11 && batch.channels==31 && batch.maxima<single.maxima;
+}
+
 bool pdf_transport_test() {
   using namespace hundun::v04::detail;
   const PdfTime time{1.f,1.e-30f,std::numeric_limits<float>::epsilon(),{2.f}};
@@ -157,7 +252,7 @@ bool pdf_transport_test() {
   auto patch=[](int face,int,int,int) { return PdfBoundary{face==1 ? -6 : -5}; };
   if (advance_pdf(SolverMode::strict,g,time,2,1,scalars,patch,comm) || comm.halos)
     return false;
-  struct Trace : PdfTrace {
+  struct Trace : PdfRowTrace {
     int* checked;
     float link;
     void row(int,int,float,const PdfRow&,const PdfRow& a,const PdfRow&) {
@@ -499,6 +594,7 @@ bool jl_reactor_test() {
 }
 
 int main() {
+  if (!pdf_group_test()) return 43;
   if (!jl_reactor_test()) return 38;
   if (!momentum_scalar_test()) return 39;
   if (!pressure_projection_test()) return 40;

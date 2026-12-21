@@ -58,6 +58,28 @@ The public repository does not distribute the private mesh, initial
 state or mechanism files. This profile consumes a converted initial
 checkpoint. It cannot read arbitrary Fortran restart directories.
 
+## IEM transport and partition exchange
+
+The structured GTMC driver prints `PDF matrix=per_sweep rhs=8
+factor=shared halo=batched` and the numbers of moment and thermal
+channels. The auxiliary field completes both sweeps before the four
+physical fields use its final values. Within one field and sweep the
+seven species and enthalpy share the same implicit coefficients. Each
+equation keeps its own right hand side, incoming halo, initial guess,
+residual scale, stopping test and solution. The driver rebuilds the TVD
+faces and resets the block DILU factor at every sweep. The 80 solves
+therefore use ten matrix assemblies. The actual iteration count depends
+on the input state.
+
+The [block exchange](../../versions/v0.4/src/solver_block_detail.hpp)
+packs ready channels at the same halo depth. It preserves face and edge
+order. The three TVD face arrays travel together. After chemistry the
+driver exchanges the field components, then the moments and thermal
+arrays at their respective update points. BiCGStab still exchanges each
+equation's vectors independently. Optional `fsc2` and `heat_fg` arrays
+must have sufficient storage and be present on the same set of ranks
+as the other channels if enabled.
+
 ## Advance and resume
 
 ```sh

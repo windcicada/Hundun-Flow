@@ -41,6 +41,15 @@ physical boundaries, positivity checks and stability requirements.
   data and solver controls. Each field gets two sweeps. Each sweep shares
   the limited face diffusivity across species and enthalpy. Only owned
   values are updated. The auxiliary solution drives all physical IEM rows.
+* Only the structured seven-species IEM path with fixed patch markers
+  and solve counters groups right hand sides. Prescribed inlet values,
+  pressure work, stochastic forcing and history remain component specific.
+  A general boundary callback or row trace uses independent assembly.
+  Revisit this grouping before adding component-dependent diffusivities,
+  boundary types or implicit sources. See `pdf_group_test` in the
+  [ESF tests](../../versions/v0.4/tests/unit/models_esf_test.cpp).
+  The matrix, DILU factor and halo buffers are transient. Rebuild them
+  after restart. The checkpoint keys and field layout are unchanged.
 * The registered IEM exposes `transport(math)`. Select the CPU math backend
   explicitly when matching vectorized single-precision powers. The scalar
   path can differ in the low bits. Unknown patches fail collectively.

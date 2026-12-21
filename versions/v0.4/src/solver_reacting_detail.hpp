@@ -33,14 +33,6 @@ struct ReactingWork {
   int status;   // local integrator failure, zero on success
 };
 
-struct ReactingTrace : PdfTrace {
-  ReactingWork& work;
-  void end(PdfResult r) const {
-    ++work.solves;
-    work.iterations += r.iterations;
-  }
-};
-
 struct ReactingFields {
   using Cell = PdfState<7,4>;
   std::array<float*,40> scalar;
@@ -170,12 +162,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work) {
       {a.i("ibs"),a.i("ibn"),a.i("ibw"),a.i("ibe"),a.i("ibl"),a.i("ibr")},
       {a.f("fsth"),a.f("fnth"),a.f("fwst"),a.f("fest"),a.f("flft"),a.f("frht")},
       a.high("fsth")-a.low("fsth")+1};
-  const int width[] = {a.ny+4,a.nz+4,a.nx+4};
-  auto patch = [&](int d, int u, int v, int slot) {
-    const int i = u+1+(v+1)*width[d/2];
-    const int mark = bc.marker[d][i];
-    return PdfBoundary{mark,mark==-1 ? bc.data[d][bc.fields*i+6+slot] : 0.f,true};
-  };
+  const PdfPatches patch{{a.ny+4,a.nz+4,a.nx+4},bc.marker,bc.data,bc.fields};
   ReactingFields fields{{},a.f("field_temperature"),a.f("field_density"),
                         a.f("field_hdot"),a.f("p"),bc.fluid};
   std::vector<PdfScalar> state;
@@ -188,7 +175,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work) {
   }
   const PdfTime time{a.dt,a.small,model.epsilon,model.mixing};
   if (!advance_pdf(SolverMode::coast,grid,time,4,7,state,patch,a.linear(),
-                   ReactingTrace{{},work})) return false;
+                   PdfCounts{{},work.solves,work.iterations})) return false;
 
   using Cell = ReactingFields::Cell;
   auto* rates = a.has("rdot") ? a.d("rdot") : nullptr;
@@ -221,9 +208,12 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work) {
       if (mark==-1) x[q] = bc.data[side][bc.fields*i+6+j];
       else if (mark==-2 || mark==-5 || mark==-6) x[q] = x[p];
     });
-    a.exchange(x,2);
-    bc.edges(x);
   }
+  auto& comm = a.linear();
+  // Keep each tuple together and bound the size of a neighbor message.
+  for (int base=0; base<40; base+=8)
+    comm.exchange(fields.scalar.data()+base,8,2,2);
+  for (auto* x : fields.scalar) bc.edges(x);
 
   auto* mean = a.f("fsc");
   auto* variance = a.has("fsc2") ? a.f("fsc2") : nullptr;
@@ -250,19 +240,14 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work) {
     }
   });
   if (a.maximum(failed ? 1.f : 0.f)>0.f) return false;
-  std::vector<float> component(n);
-  for (int j=0; j<8; ++j) {
-    for (auto* x : {mean,variance}) {
-      if (!x) continue;
-      for (int p=0; p<n; ++p) component[p] = x[8*p+j];
-      a.exchange(component.data(),2);
-      for (int p=0; p<n; ++p) x[8*p+j] = component[p];
-    }
-  }
-  a.exchange(drhodp,1);
-  a.exchange(rho,1);
-  a.exchange(temp,1);
-  if (heat) a.exchange(heat,1);
+  // The moments have cell-major storage, eight scalars per cell.
+  std::array<float*,16> moments{};
+  int count=0;
+  for (auto* data : {mean,variance})
+    if (data) for (int j=0; j<8; ++j) moments[count++]=data+j;
+  comm.exchange(moments.data(),count,2,2,false,8);
+  float* thermal[] = {drhodp,rho,temp,heat};
+  comm.exchange(thermal,heat ? 4 : 3,2,1);
   bc.edges(temp);
   bc.edges(rho);
   a.exchange(rho,2);

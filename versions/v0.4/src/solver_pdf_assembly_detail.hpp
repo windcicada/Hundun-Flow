@@ -78,25 +78,33 @@ PdfBoundary pdf_patch(Boundary& patch, int face, const int* pos, int slot) {
   return patch(face,pos[(d+1)%3],pos[(d+2)%3],slot);
 }
 
-inline float pdf_cross(const PdfGrid& grid, const float* gamma,
-                       const float* x, int d, int p) {
+template<std::size_t N>
+inline std::array<float,N> pdf_cross(const PdfGrid& grid, const float* gamma,
+                                     const std::array<const float*,N>& values, int d, int p) {
   const auto& a = grid.axis[d];
   const int s = grid.stride(d);
   const float w = a.weight[p];
   const float g = w*gamma[p]+(1.f-w)*gamma[p+s];
-  float flux = 0.f;
+  std::array<float,N> flux{};
   for (int t=0; t<3; ++t) {
     if (t == d) continue;
     const int r = grid.stride(t);
-    const float slope = .25f*(x[p+r]+x[p+s+r]-x[p-r]-x[p+s-r]);
-    flux += a.metric[t][p]*g*slope;
+    const float weight = a.metric[t][p]*g;
+    for (std::size_t j=0; j<N; ++j) {
+      const auto* x = values[j];
+      const float slope = .25f*(x[p+r]+x[p+s+r]-x[p-r]-x[p+s-r]);
+      flux[j] += weight*slope;
+    }
   }
   return flux;
 }
 
+// One stencil, independent non-orthogonal corrections in component order.
+template<std::size_t N>
 inline PdfRow pdf_spatial(const PdfGrid& grid, const float* gamma,
                           const std::array<const float*,3>& faces,
-                          const float* x, int p) {
+                          const std::array<const float*,N>& values, int p,
+                          std::array<float,N>& rhs) {
   PdfRow a{};
   float* link[] = {&a.xm,&a.xp,&a.ym,&a.yp,&a.zm,&a.zp};
   for (int d=0; d<3; ++d) {
@@ -105,10 +113,20 @@ inline PdfRow pdf_spatial(const PdfGrid& grid, const float* gamma,
     const auto diffusion = [&](int i) { return dir.metric[d][i]*faces[d][i]; };
     *link[2*d] = (diffusion(p-s)+dir.weight[p-s]*dir.flux[p])/grid.volume[p];
     *link[2*d+1] = (diffusion(p)-(1.f-dir.weight[p])*dir.flux[p+s])/grid.volume[p];
-    a.rhs += (pdf_cross(grid,gamma,x,d,p)-pdf_cross(grid,gamma,x,d,p-s))/grid.volume[p];
+    const auto hi = pdf_cross(grid,gamma,values,d,p);
+    const auto lo = pdf_cross(grid,gamma,values,d,p-s);
+    for (std::size_t j=0; j<N; ++j) rhs[j] += (hi[j]-lo[j])/grid.volume[p];
   }
   a.center = a.xp+a.xm+a.yp+a.ym+a.zp+a.zm;
+  a.rhs = rhs[0];
   return a;
+}
+
+inline PdfRow pdf_spatial(const PdfGrid& grid, const float* gamma,
+                          const std::array<const float*,3>& faces,
+                          const float* x, int p) {
+  std::array<float,1> rhs{};
+  return pdf_spatial(grid,gamma,faces,std::array<const float*,1>{x},p,rhs);
 }
 
 inline void pdf_time(PdfRow& row, const PdfGrid& grid, const PdfTime& time,

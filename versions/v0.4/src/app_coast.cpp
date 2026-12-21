@@ -166,11 +166,13 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   }
   if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10511U};
   // These values determine the communication schedule across blocks.
-  int controls[]={a.blocks_x,a.blocks_z,c.step,c.sweeps};
-  int low[4],high[4];
-  MPI_Allreduce(controls,low,4,MPI_INT,MPI_MIN,comm);
-  MPI_Allreduce(controls,high,4,MPI_INT,MPI_MAX,comm);
-  if (!std::equal(low,low+4,high) || a.minimum(c.time)!=a.maximum(c.time) ||
+  const int channels=(a.has("fsc2") ? 1 : 0) | (a.has("heat_fg") ? 2 : 0);
+  const int controls[]={a.blocks_x,a.blocks_z,c.step,c.sweeps,channels};
+  constexpr int count=sizeof(controls)/sizeof(controls[0]);
+  int low[count],high[count];
+  MPI_Allreduce(controls,low,count,MPI_INT,MPI_MIN,comm);
+  MPI_Allreduce(controls,high,count,MPI_INT,MPI_MAX,comm);
+  if (!std::equal(low,low+count,high) || a.minimum(c.time)!=a.maximum(c.time) ||
       a.minimum(a.dt)!=a.maximum(a.dt))
     return {StatusCode::invalid_case,10511U};
   if (!a.rank) {
@@ -178,6 +180,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     valid=std::filesystem::create_directories(options.run_directory,error);
     std::printf("SCHEME advection=%s solver=%s pc=%s pressure=cg\n",
                 kTvd.name,kBicgstab.name,kBicgstab.preconditioner);
+    std::printf("PDF matrix=per_sweep rhs=8 factor=shared halo=batched moments=%d thermal=%d\n",
+                a.has("fsc2") ? 16 : 8,a.has("heat_fg") ? 4 : 3);
     std::printf("RUN solver_mode=coast step=%d time=%.10g outer=%d restart=%d\n",
                 c.step,c.time,c.sweeps,int(!options.restart_directory.empty()));
   }

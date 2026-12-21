@@ -153,6 +153,8 @@ struct CoastBlock : BlockExchange {
                      "ibm_sharp_wall_g1","ibm_wall_function_enabled","ibm_wall_damping_enabled"})
       arrays.at(key).get<int>();
     arrays.at("fsc").get<float>(8*n);
+    if (has("fsc2")) arrays.at("fsc2").get<float>(8*n);
+    if (has("heat_fg")) arrays.at("heat_fg").get<float>(n);
     arrays.at("fstat").get<float>(6*n);
     arrays.at("rdot").get<double>(8*n);
     arrays.at("xrand").get<float>(12);

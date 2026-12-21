@@ -18,8 +18,10 @@ struct PdfBoundary {
 // Close one owned scalar row after spatial sources and before time and IEM.
 // The caller supplies faces in xm,xp,ym,yp,zm,zp order. Zero the exterior
 // ghost diffusivity before spatial assembly, after constructing TVD faces.
+template<class Inlet>
 [[nodiscard]] inline bool pdf_boundary(PdfRow& row, bool fluid,
-                                       const std::array<PdfBoundary,6>& faces) noexcept {
+                                      const std::array<PdfBoundary,6>& faces,
+                                      Inlet inlet) noexcept {
   PdfRow a = row;
   float* const link[] = {&a.xm, &a.xp, &a.ym, &a.yp, &a.zm, &a.zp};
 
@@ -32,6 +34,7 @@ struct PdfBoundary {
         continue;
       case -1:
         if (!std::isfinite(face.value)) return false;
+        if (!inlet(d,*link[d])) return false;
         a.rhs += *link[d]*face.value;
         break;
       case -2: // Zero-gradient outlet.
@@ -56,6 +59,11 @@ struct PdfBoundary {
   }
   row = a;
   return true;
+}
+
+[[nodiscard]] inline bool pdf_boundary(PdfRow& row, bool fluid,
+                                       const std::array<PdfBoundary,6>& faces) noexcept {
+  return pdf_boundary(row,fluid,faces,[](int,float){ return true; });
 }
 
 } // namespace hundun::v04::detail

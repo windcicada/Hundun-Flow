@@ -8,16 +8,42 @@
 #include "solver_pdf_reference_detail.hpp"
 
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 namespace hundun::v04::detail {
 
-struct PdfTrace {
+struct PdfRowTrace {
   void begin(PdfEquation) const {}
   void face(int,int,float) const {}
   void row(int,int,float,const PdfRow&,const PdfRow&,const PdfRow&) const {}
   void end(PdfResult) const {}
   void solution(int,float) const {}
+};
+
+// The structured IEM driver has a common patch type for all components.
+// Only prescribed values depend on the scalar. A general callback cannot
+// make this guarantee and retains independent row assembly and tracing.
+struct PdfPatches {
+  std::array<int,3> width;
+  std::array<const int*,6> marker;
+  std::array<const float*,6> data;
+  int fields;
+
+  PdfBoundary operator()(int d, int u, int v, int slot) const {
+    const int i = u+1+(v+1)*width[d/2];
+    const int mark = marker[d][i];
+    return {mark,mark==-1 ? data[d][fields*i+6+slot] : 0.f,true};
+  }
+};
+
+struct PdfCounts : PdfRowTrace {
+  long long& solves;
+  long long& iterations;
+  void end(PdfResult r) const {
+    ++solves;
+    iterations += r.iterations;
+  }
 };
 
 // The mesh has two layers for the limiter. The linear solver and the
@@ -47,7 +73,7 @@ struct PdfLayout {
 // Pass trial storage. Discard it on failure. The caller validates lengths,
 // non-aliasing and collective agreement on the layout and controls before
 // entry. Domain exchanges operate on compact, x-fast, single-halo buffers.
-template<class Boundary, class Comm, class Trace = PdfTrace>
+template<class Boundary, class Comm, class Trace = PdfRowTrace>
 bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
                  int fields, int species, std::vector<PdfScalar>& scalars,
                  Boundary patch, Comm& comm, Trace trace = {}) {
@@ -61,6 +87,12 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     return false;
   const PdfLayout box{n[0],n[1],n[2]};
   const int components = species+1;
+  constexpr bool shared = std::is_same_v<Boundary,PdfPatches> && std::is_same_v<Trace,PdfCounts>;
+  constexpr int width = shared ? 8 : 1;
+  if (shared && components!=width) return false;
+  PdfWorkspace workspace;
+  std::array<std::vector<float>,width-1> sources;
+  for (auto& b : sources) b.resize(box.compact());
   std::vector<float> gamma(box.cells()), x(box.compact());
   std::array<std::vector<float>,3> face;
   for (auto& a : face) a.resize(box.cells());
@@ -72,10 +104,25 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     box.each(1,[&](const int*,int p,int q) { a[p] = x[q]; });
   };
 
-  auto sweep = [&](int base) {
+  auto diffusivity = [&]() {
     for (int p=0; p<box.cells(); ++p)
       gamma[p] = grid.turbulent[p]/.70f+grid.molecular[p]/.70f;
-    exchange(gamma.data());
+    if constexpr (shared) {
+      float* values[] = {gamma.data()};
+      comm.exchange(values,1,2,1);
+    } else exchange(gamma.data());
+  };
+  // The two-halo coefficient field is immutable during all PDF solves.
+  // TVD reads the unmasked physical ghosts. Cross diffusion reads the
+  // masked copy prepared after the first three face calculations.
+  std::vector<float> unmasked;
+  if constexpr (shared) {
+    diffusivity();
+    unmasked=gamma;
+  }
+  auto sweep = [&](int base, bool first) {
+    if constexpr (!shared) diffusivity();
+    const float* diffus = shared ? unmasked.data() : gamma.data();
     for (int d=0; d<3; ++d) {
       const int s = grid.stride(d);
       const auto& a = grid.axis[d];
@@ -87,7 +134,7 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
           const bool high = j == n[d]-1 && pdf_patch(patch,2*d+1,pos,base).marker != -100;
           const PdfFace f{a.weight[i],a.flux[i+s],a.metric[d][i],grid.volume[i],
                           low ? 0.f : grid.distance(i-s,s),grid.distance(i,s),
-                          high ? 0.f : grid.distance(i+s,s),gamma[i],gamma[i+s],
+                          high ? 0.f : grid.distance(i+s,s),diffus[i],diffus[i+s],
                           grid.open(i),grid.open(i+s),grid.open(i+2*s)};
           g[i] = kTvd.face(f,components,time.small,time.epsilon,[&](int c,int offset) {
             return scalars[base+c].value[i+offset*s];
@@ -96,11 +143,18 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
         if (pos[d] == 0) build(p-s,-1);
         build(p,pos[d]);
       });
-      exchange(g.data());
-      box.each(0,[&](const int* pos,int p,int) {
-        if (pos[d] == 0) trace.face(d,p-s,g[p-s]);
-        trace.face(d,p,g[p]);
-      });
+      if constexpr (!shared) {
+        exchange(g.data());
+        box.each(0,[&](const int* pos,int p,int) {
+          if (pos[d] == 0) trace.face(d,p-s,g[p-s]);
+          trace.face(d,p,g[p]);
+        });
+      }
+    }
+    if constexpr (shared) {
+      float* planes[] = {face[0].data(),face[1].data(),face[2].data()};
+      comm.exchange(planes,3,2,1);
+      if (!first) return;
     }
     // Physical ghost diffusivity is cleared only after the three TVD passes.
     box.each(0,[&](const int* pos,int p,int) {
@@ -113,21 +167,22 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     });
   };
 
-  return advance_pdf(fields,species,[&](PdfEquation e) {
-    const int base = int(e.field)*components;
-    const int slot = base+int(e.component);
-    const auto& scalar = scalars[slot];
-    trace.begin(e);
-    if (e.component == 0) sweep(base);
-    const float* target = e.field ? scalars[e.component].value : nullptr;
-    box.each(1,[&](const int*,int p,int q) { x[q] = scalar.value[p]; });
-    int index = 0;
+  // Assemble the eight sources before the first solution is written.
+  // Each one reads only its own scalar, history, prescribed value, noise
+  // and (for the physical fields) the finished auxiliary field.
+  auto assemble = [&](PdfEquation e,int slot) {
+    std::array<const float*,width> values;
+    for (int j=0; j<width; ++j) values[j]=scalars[slot+j].value;
+    int index=0;
     box.each(0,[&](const int* pos,int p,int q) {
+      std::array<float,width> rhs{};
       const PdfRow spatial = pdf_spatial(grid,gamma.data(),
-          {face[0].data(),face[1].data(),face[2].data()},scalar.value,p);
-      auto a = spatial;
-      if (e.field) a.rhs += scalar.noise[p];
-      if (e.heat) a.rhs = grid.work(p,a.rhs);
+          {face[0].data(),face[1].data(),face[2].data()},values,p,rhs);
+      if (e.field)
+        for (int j=0; j<width; ++j) rhs[j]+=scalars[slot+j].noise[p];
+      if (shared || e.heat) rhs.back()=grid.work(p,rhs.back());
+      auto a=spatial;
+      a.rhs=rhs[0];
       std::array<PdfBoundary,6> bc{};
       for (int d=0; d<3; ++d) {
         if (pos[d] == 0) bc[2*d] = pdf_patch(patch,2*d,pos,slot);
@@ -135,25 +190,61 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
         bc[2*d].fluid = grid.open(p-grid.stride(d));
         bc[2*d+1].fluid = grid.open(p+grid.stride(d));
       }
-      // Let the solver's first global reduction propagate any unsupported
-      // boundary, so no rank leaves its peers in an exchange.
-      if (!pdf_boundary(a,grid.open(p),bc))
-        a.center = std::numeric_limits<float>::quiet_NaN();
-      else if (grid.inlet && grid.inlet[p] && grid.open(p))
-        a = {}; // Prescribed surface owner: only time and mixing remain.
-      rows[q] = a;
-      if (target && pos[0] == 0)
+      const auto inlet = [&](int face,float link) {
+        for (int j=1; j<width; ++j) {
+          const float value=pdf_patch(patch,face,pos,slot+j).value;
+          if (!std::isfinite(value)) return false;
+          rhs[j]+=link*value;
+        }
+        return true;
+      };
+      // A nonfinite diagonal propagates through the first global check.
+      if (!pdf_boundary(a,grid.open(p),bc,inlet))
+        a.center=std::numeric_limits<float>::quiet_NaN();
+      else if (!grid.open(p) || (grid.inlet && grid.inlet[p])) {
+        if (grid.open(p)) a={}; // Surface owner. Solids keep a unit pivot.
+        rhs.fill(0.f);
+      }
+      rows[q]=a;
+      if (e.field && pos[0]==0)
         time.mixing.rates(box.nx,grid.volume+p,grid.molecular+p,grid.turbulent+p,rates.data());
-      pdf_time(rows[q],grid,time,p,scalar.history[p],rates[pos[0]],target);
+      for (int j=0; j<width; ++j) {
+        const auto* target=e.field ? scalars[e.component+j].value : nullptr;
+        auto row=a;
+        if (j) row.rhs=rhs[j];
+        pdf_time(row,grid,time,p,scalars[slot+j].history[p],rates[pos[0]],target);
+        if (!j) rows[q]=row;
+        else sources[j-1][q]=row.rhs;
+      }
       trace.row(index++,p,x[q],spatial,a,rows[q]);
     });
+  };
+
+  return advance_pdf(fields,species,[&](PdfEquation e) {
+    const int base = int(e.field)*components;
+    const int slot = base+int(e.component);
+    const auto& scalar = scalars[slot];
+    trace.begin(e);
+    if (e.component == 0) {
+      workspace.reset();
+      sweep(base,e.field==0 && e.sweep==0);
+    }
+    // Keep the incoming overlap, including during the second sweep.
+    box.each(1,[&](const int*,int p,int q) { x[q] = scalar.value[p]; });
+    if constexpr (shared) {
+      if (e.component) {
+        const auto& b=sources[e.component-1];
+        box.each(0,[&](const int*,int,int q) { rows[q].rhs=b[q]; });
+      } else assemble(e,slot);
+    } else assemble(e,slot);
     const auto result = kBicgstab.solve(rows.data(),x.data(),box.nx,box.ny,box.nz,
-        scalar.scale,scalar.tolerance,scalar.limit,time.small,comm,e.field == 0);
+        scalar.scale,scalar.tolerance,scalar.limit,time.small,comm,e.field == 0,
+        shared ? &workspace : nullptr);
     trace.end(result);
     if (!result.valid) return false;
     // Only the owned solution changes. The next sweep sees it, while the
     // old field and its incoming overlaps retain their step-start values.
-    index = 0;
+    int index = 0;
     box.each(0,[&](const int*,int p,int q) {
       scalar.value[p] = x[q];
       trace.solution(index++,x[q]);

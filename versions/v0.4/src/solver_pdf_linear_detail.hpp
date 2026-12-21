@@ -21,6 +21,18 @@ struct PdfResult {
   bool valid;
 };
 
+// One workspace per block. All ranks reset it together before the matrix,
+// partition or sweep changes. Only the right hand side and the initial
+// solution may vary within a group. No Krylov state survives a solve.
+struct PdfWorkspace {
+  std::unique_ptr<float[]> data;
+  std::size_t cells{}, width{}, plane{};
+  bool valid{};
+
+  void reset() noexcept { valid = false; }
+  bool factored() const noexcept { return valid; }
+};
+
 // Single precision BiCGStab with a block-local incomplete factorization.
 // All ranks supply identical scale, tol, cap and small. The caller provides
 // current x halos. Only preconditioned corrections exchange halos here.
@@ -28,7 +40,7 @@ struct PdfResult {
 template<class Comm>
 PdfResult solve_pdf(const PdfRow* rows, float* x, int nx, int ny, int nz,
                     float scale, float tol, unsigned cap, float small, Comm& comm,
-                    bool allow_best = false) {
+                    bool allow_best = false, PdfWorkspace* shared = nullptr) {
   constexpr float failure = std::numeric_limits<float>::infinity();
   const std::size_t sy = nx > 0 ? std::size_t(nx)+2 : 0;
   const std::size_t height = ny > 0 ? std::size_t(ny)+2 : 0;
@@ -39,7 +51,17 @@ PdfResult solve_pdf(const PdfRow* rows, float* x, int nx, int ny, int nz,
       small >= 0 && std::isfinite(small);
   const std::size_t sz = sy*height;
   const std::size_t n = ready ? sz*depth : 0;
-  std::unique_ptr<float[]> work(n ? new(std::nothrow) float[8*n]() : nullptr);
+  PdfWorkspace local;
+  auto& work = shared ? *shared : local;
+  const bool reuse = work.factored();
+  work.reset(); // Only a successful solve can publish a valid factor.
+  const bool same = work.data && work.cells == n && work.width == sy && work.plane == sz;
+  if (n && !same && !reuse) {
+    work.data.reset(new(std::nothrow) float[8*n]);
+    work.cells = n;
+    work.width = sy;
+    work.plane = sz;
+  }
 
   const auto each = [&](auto visit) {
     for (std::size_t k=1; k+1<depth; ++k)
@@ -48,9 +70,11 @@ PdfResult solve_pdf(const PdfRow* rows, float* x, int nx, int ny, int nz,
           visit(k*sz+j*sy+i);
   };
   // Fold local setup and non-finite residual failures into the first max.
-  float* r = work.get();
-  float peak = work ? 0.f : failure;
-  if (work) each([&](std::size_t q) {
+  // A shape change without a collective reset must fail here, before any
+  // rank can skip the factor check while a peer tries to enter it.
+  float* r = n && (!reuse || same) ? work.data.get() : nullptr;
+  float peak = r ? 0.f : failure;
+  if (r) each([&](std::size_t q) {
     const auto& a = rows[q];
     r[q] = a.zp*x[q+sz] + a.zm*x[q-sz] + a.xp*x[q+1] + a.xm*x[q-1]
          + a.yp*x[q+sy] + a.ym*x[q-sy] - a.center*x[q] + a.rhs;
@@ -62,6 +86,7 @@ PdfResult solve_pdf(const PdfRow* rows, float* x, int nx, int ny, int nz,
   result.error = initial/scale;
   if (!std::isfinite(result.error)) return result;
   if (result.error < tol) {
+    work.valid = reuse;
     result.valid = true;
     return result;
   }
@@ -73,10 +98,13 @@ PdfResult solve_pdf(const PdfRow* rows, float* x, int nx, int ny, int nz,
   float* s = v+n;
   float* t = s+n;
   float* best = t+n;
+  if (!reuse) std::fill_n(d,n,0.f);
   float bad = 0;
   each([&](std::size_t q) {
     shadow[q] = r[q];
     best[q] = x[q];
+    p[q] = v[q] = 0.f;
+    if (reuse) return;
     const auto& a = rows[q];
     // The zero diagonal halo excludes off-rank couplings from the factors.
     float pivot = a.center;
@@ -86,7 +114,7 @@ PdfResult solve_pdf(const PdfRow* rows, float* x, int nx, int ny, int nz,
     if (pivot > 0) d[q] = 1.f/pivot;
     if (!(d[q] > 0) || !std::isfinite(d[q]+small)) bad = 1;
   });
-  if (comm.maximum(bad) != 0) return result;
+  if (!reuse && comm.maximum(bad) != 0) return result;
 
   const auto dot = [&](const float* a, const float* b) {
     float value = 0;
@@ -162,13 +190,14 @@ PdfResult solve_pdf(const PdfRow* rows, float* x, int nx, int ny, int nz,
     each([&](std::size_t q) { x[q] = best[q]; });
     result.error = minimum/scale;
   }
+  work.valid = true;
   result.valid = true;
   return result;
 }
 
 // The transport equations select this stateless solver by equation role.
-// Its compact rows have one overlap layer. Rebuild the local factors on
-// each solve. Pressure uses a separate volume-scaled projection operator.
+// Its compact rows have one overlap layer. Without a caller workspace each
+// solve is independent. Pressure uses a separate volume-scaled operator.
 struct TransportSolver {
   unsigned id;
   const char* name;
@@ -177,8 +206,8 @@ struct TransportSolver {
   template<class Comm>
   PdfResult solve(const PdfRow* rows, float* x, int nx, int ny, int nz,
                   float scale, float tol, unsigned cap, float small, Comm& comm,
-                  bool allow_best=false) const {
-    return solve_pdf(rows,x,nx,ny,nz,scale,tol,cap,small,comm,allow_best);
+                  bool allow_best=false, PdfWorkspace* shared=nullptr) const {
+    return solve_pdf(rows,x,nx,ny,nz,scale,tol,cap,small,comm,allow_best,shared);
   }
 };
 
