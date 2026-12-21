@@ -130,6 +130,13 @@ endif()
 set(hundun_solver_sources
   src/data_terminal_audit.c
   src/app_case.cpp
+  src/data_case_hash.cpp
+  src/data_case_validation.cpp
+  src/io_case_compile.cpp
+  src/io_case_decode.cpp
+  src/io_case_encode.cpp
+  src/io_case_files.cpp
+  src/io_case_json.cpp
   src/app_driver.cpp
   ${hundun_coast}
   src/io_coast_case.cpp

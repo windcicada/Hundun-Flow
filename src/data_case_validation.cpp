@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
+
+#include "io_case_detail.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <set>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace hundun::case_input {
+
+bool thermophysics_compatible_with_reference_axes(
+    const ThermophysicalSpec& thermophysics, bool reference_axes) noexcept {
+  return reference_axes ||
+         std::none_of(
+             thermophysics.species.begin(), thermophysics.species.end(),
+             [](const SpeciesThermophysicalSpec& species) {
+               return species.transport_law == TransportLaw::nasa_air;
+             });
+}
+
+// Early input dialects used a vendor namespace before the format name.
+bool format_name(std::string_view value, std::string_view name) noexcept {
+  if (value==name) return true;
+  if (value.size()<=name.size()+1) return false;
+  const auto prefix=value.size()-name.size()-1;
+  return value[prefix]=='_' && value.substr(prefix+1)==name &&
+      std::all_of(value.begin(),value.begin()+prefix,[](unsigned char c) {
+        return (c>='a' && c<='z') || (c>='A' && c<='Z');
+      });
+}
+
+bool ordered_domain(const Real3& lower, const Real3& upper) noexcept {
+  return lower.x < upper.x && lower.y < upper.y && lower.z < upper.z &&
+         std::isfinite(upper.x - lower.x) &&
+         std::isfinite(upper.y - lower.y) &&
+         std::isfinite(upper.z - lower.z);
+}
+
+bool componentwise_at_least(const Real3& value,
+                            const Real3& minimum) noexcept {
+  return value.x >= minimum.x && value.y >= minimum.y &&
+         value.z >= minimum.z;
+}
+
+bool componentwise_at_most(const Real3& value,
+                           const Real3& maximum) noexcept {
+  return value.x <= maximum.x && value.y <= maximum.y &&
+         value.z <= maximum.z;
+}
+
+bool same_real3(const Real3& left, const Real3& right) noexcept {
+  return left.x == right.x && left.y == right.y && left.z == right.z;
+}
+
+bool focus_less(const FocusRegionSpec& left,
+                const FocusRegionSpec& right) noexcept {
+  const std::array<double, 9U> lhs{left.lower.x, left.lower.y, left.lower.z,
+                                  left.upper.x, left.upper.y, left.upper.z,
+                                  left.target_spacing.x,
+                                  left.target_spacing.y,
+                                  left.target_spacing.z};
+  const std::array<double, 9U> rhs{right.lower.x, right.lower.y, right.lower.z,
+                                  right.upper.x, right.upper.y, right.upper.z,
+                                  right.target_spacing.x,
+                                  right.target_spacing.y,
+                                  right.target_spacing.z};
+  return std::lexicographical_compare(lhs.begin(), lhs.end(), rhs.begin(),
+                                      rhs.end());
+}
+
+bool same_focus(const FocusRegionSpec& left,
+                const FocusRegionSpec& right) noexcept {
+  return same_real3(left.lower, right.lower) &&
+         same_real3(left.upper, right.upper) &&
+         same_real3(left.target_spacing, right.target_spacing);
+}
+
+bool exact_cell_count_within_limit(const CartesianMeshSpec& mesh) noexcept {
+  if (!mesh.has_exact_cells) {
+    return true;
+  }
+  if (mesh.exact_cells.x <= 0 || mesh.exact_cells.y <= 0 ||
+      mesh.exact_cells.z <= 0) {
+    return false;
+  }
+  const auto x = static_cast<std::uint64_t>(mesh.exact_cells.x);
+  const auto y = static_cast<std::uint64_t>(mesh.exact_cells.y);
+  const auto z = static_cast<std::uint64_t>(mesh.exact_cells.z);
+  if (x == 0U || y == 0U || z == 0U ||
+      x > std::numeric_limits<std::uint64_t>::max() / y) {
+    return false;
+  }
+  const std::uint64_t xy = x * y;
+  return xy <= std::numeric_limits<std::uint64_t>::max() / z &&
+         xy * z <= mesh.limits.max_global_cells;
+}
+
+bool valid_canonical_mesh(const CartesianMeshSpec& mesh) noexcept {
+  if (!ordered_domain(mesh.lower, mesh.upper) ||
+      mesh.minimum_spacing.x <= 0.0 || mesh.minimum_spacing.y <= 0.0 ||
+      mesh.minimum_spacing.z <= 0.0 ||
+      !std::isfinite(mesh.max_growth_ratio) ||
+      mesh.max_growth_ratio < 1.0 || mesh.limits.max_global_cells == 0U ||
+      mesh.limits.max_memory_bytes_per_rank == 0U ||
+      !exact_cell_count_within_limit(mesh) ||
+      mesh.focus_regions.size() > detail::kMaxFocusRegions) {
+    return false;
+  }
+  if (mesh.kind == GeometryKind::uniform) {
+    if (!mesh.axes_file.empty() ||
+        std::any_of(mesh.runtime_faces.begin(),
+                    mesh.runtime_faces.end(),
+                    [](const auto& axis) { return !axis.empty(); }) ||
+        !mesh.has_exact_cells || mesh.has_base_spacing ||
+        !mesh.focus_regions.empty() || mesh.max_growth_ratio != 1.0) {
+      return false;
+    }
+    const Real3 widths{
+        (mesh.upper.x - mesh.lower.x) /
+            static_cast<double>(mesh.exact_cells.x),
+        (mesh.upper.y - mesh.lower.y) /
+            static_cast<double>(mesh.exact_cells.y),
+        (mesh.upper.z - mesh.lower.z) /
+            static_cast<double>(mesh.exact_cells.z)};
+    return std::isfinite(widths.x) && std::isfinite(widths.y) &&
+           std::isfinite(widths.z) &&
+           componentwise_at_most(mesh.minimum_spacing, widths);
+  }
+  if ((mesh.kind != GeometryKind::tensor_stretched &&
+       mesh.kind != GeometryKind::runtime_axes_v1) ||
+      !mesh.has_base_spacing ||
+      !componentwise_at_least(mesh.base_spacing, mesh.minimum_spacing)) {
+    return false;
+  }
+  for (const FocusRegionSpec& focus : mesh.focus_regions) {
+    if (!ordered_domain(focus.lower, focus.upper) ||
+        !componentwise_at_least(focus.lower, mesh.lower) ||
+        !componentwise_at_most(focus.upper, mesh.upper) ||
+        focus.target_spacing.x <= 0.0 || focus.target_spacing.y <= 0.0 ||
+        focus.target_spacing.z <= 0.0 ||
+        !componentwise_at_least(focus.target_spacing,
+                                mesh.minimum_spacing) ||
+        !componentwise_at_most(focus.target_spacing, mesh.base_spacing)) {
+      return false;
+    }
+  }
+  if (!std::is_sorted(mesh.focus_regions.begin(), mesh.focus_regions.end(),
+                      focus_less) ||
+      std::adjacent_find(mesh.focus_regions.begin(),
+                         mesh.focus_regions.end(), same_focus) !=
+          mesh.focus_regions.end()) {
+    return false;
+  }
+  if (mesh.kind == GeometryKind::tensor_stretched) {
+    return mesh.axes_file.empty() &&
+           std::all_of(mesh.runtime_faces.begin(),
+                       mesh.runtime_faces.end(),
+                       [](const auto& axis) { return axis.empty(); });
+  }
+  if (mesh.axes_file.empty() || !mesh.has_exact_cells) {
+    return false;
+  }
+  const std::array<std::int32_t, 3U> cells{
+      mesh.exact_cells.x, mesh.exact_cells.y, mesh.exact_cells.z};
+  const std::array<double, 3U> lower{mesh.lower.x, mesh.lower.y, mesh.lower.z};
+  const std::array<double, 3U> upper{mesh.upper.x, mesh.upper.y, mesh.upper.z};
+  std::uint64_t face_count = 0U;
+  for (std::size_t axis = 0U; axis < mesh.runtime_faces.size(); ++axis) {
+    const auto& faces = mesh.runtime_faces[axis];
+    if (cells[axis] <= 0 ||
+        faces.size() != static_cast<std::size_t>(cells[axis]) + 1U ||
+        faces.front() != lower[axis] || faces.back() != upper[axis] ||
+        faces.size() > std::numeric_limits<std::uint64_t>::max() - face_count) {
+      return false;
+    }
+    face_count += static_cast<std::uint64_t>(faces.size());
+    double previous = 0.0;
+    for (std::size_t index = 0U; index < faces.size(); ++index) {
+      const double coordinate = faces[index];
+      if (!std::isfinite(coordinate) ||
+          coordinate != static_cast<double>(static_cast<float>(coordinate)) ||
+          (index != 0U && !(previous < coordinate))) {
+        return false;
+      }
+      previous = coordinate;
+    }
+  }
+  return face_count <= mesh.limits.max_memory_bytes_per_rank / sizeof(double);
+}
+
+bool valid_name(std::string_view value) noexcept {
+  if (value.empty() || value.size() > kMaxStableNameBytes) {
+    return false;
+  }
+  for (const unsigned char character : value) {
+    if (!(std::isalnum(character) != 0 || character == '_' ||
+          character == '-')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool valid_boundary(const BoundaryFaceSpec& face) {
+  const auto finite3 = [](Real3 value) noexcept {
+    return std::isfinite(value.x) && std::isfinite(value.y) &&
+           std::isfinite(value.z);
+  };
+  if (static_cast<std::uint8_t>(face.flow_kind) >
+          static_cast<std::uint8_t>(BoundaryKind::zero_gradient_mass_outlet) ||
+      static_cast<std::uint8_t>(face.thermal_kind) >
+          static_cast<std::uint8_t>(BoundaryKind::heat_flux_wall) ||
+      !finite3(face.velocity) || !finite3(face.direction) ||
+      !finite3(face.backflow_velocity) ||
+      !std::isfinite(face.mass_flow_rate) || !std::isfinite(face.pressure) ||
+      !std::isfinite(face.temperature) ||
+      !std::isfinite(face.total_pressure) ||
+      !std::isfinite(face.total_temperature) ||
+      !std::isfinite(face.backflow_temperature) ||
+      !std::isfinite(face.heat_flux) || !std::isfinite(face.relaxation) ||
+      !std::isfinite(face.mach_limit) || face.relaxation < 0.0 ||
+      face.mach_limit <= 0.0 || face.mach_limit >= 1.0 ||
+      face.scalars.size() > kMaxScalarsPerFace) {
+    return false;
+  }
+  std::unordered_set<std::string_view> names;
+  names.reserve(face.scalars.size());
+  for (const ScalarBoundarySpec& scalar : face.scalars) {
+    if (!valid_name(scalar.stable_name) || !std::isfinite(scalar.value) ||
+        !std::isfinite(scalar.backflow_value) ||
+        static_cast<std::uint8_t>(scalar.kind) >
+            static_cast<std::uint8_t>(ScalarBoundaryKind::convective) ||
+        static_cast<std::uint8_t>(scalar.backflow_kind) >
+            static_cast<std::uint8_t>(ScalarBoundaryKind::convective) ||
+        !names.insert(scalar.stable_name).second) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool valid_transported_scalars(
+    const std::vector<TransportedScalarSpec>& scalars) {
+  if (scalars.size() > kMaxTransportedScalars) {
+    return false;
+  }
+  std::unordered_set<std::string_view> names;
+  names.reserve(scalars.size());
+  for (const TransportedScalarSpec& scalar : scalars) {
+    if (!valid_name(scalar.stable_name) || scalar.stable_name == "U" ||
+        scalar.stable_name == "pi" || scalar.stable_name == "h" ||
+        static_cast<std::uint8_t>(scalar.role) >
+            static_cast<std::uint8_t>(
+                TransportedScalarRole::passive_scalar) ||
+        !std::isfinite(scalar.molecular_schmidt) ||
+        !(scalar.molecular_schmidt > 0.0) ||
+        !std::isfinite(scalar.turbulent_schmidt) ||
+        !(scalar.turbulent_schmidt > 0.0) ||
+        !names.insert(scalar.stable_name).second) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool valid_schemes(const SchemeSpec& schemes) noexcept {
+  return static_cast<std::uint8_t>(schemes.momentum) <=
+             static_cast<std::uint8_t>(ConvectionScheme::tvd2) &&
+         static_cast<std::uint8_t>(schemes.enthalpy) <=
+             static_cast<std::uint8_t>(ConvectionScheme::tvd2) &&
+         static_cast<std::uint8_t>(schemes.species) <=
+             static_cast<std::uint8_t>(ConvectionScheme::tvd2) &&
+         static_cast<std::uint8_t>(schemes.passive_scalar) <=
+             static_cast<std::uint8_t>(ConvectionScheme::tvd2) &&
+         schemes.diffusion == DiffusionScheme::central2 &&
+         std::isfinite(schemes.limiter) && schemes.limiter >= 0.0 &&
+         schemes.limiter <= 1.0;
+}
+
+bool valid_solver(const SolverSpec& solver) noexcept {
+  const PressureLinearSolverSpec& pressure = solver.pressure;
+  const SolverToleranceSpec& terminal = solver.terminal;
+  const bool finite = std::isfinite(pressure.absolute_tolerance) &&
+                      std::isfinite(pressure.relative_tolerance) &&
+                      std::isfinite(terminal.eos) &&
+                      std::isfinite(terminal.continuity) &&
+                      std::isfinite(terminal.closed_mass) &&
+                      std::isfinite(terminal.gauge);
+  const bool valid_algorithm = pressure.algorithm == LinearAlgorithm::fgmres ||
+                               pressure.algorithm == LinearAlgorithm::bicgstab ||
+                               pressure.algorithm == LinearAlgorithm::pcg;
+  const bool valid_scaling =
+      pressure.mg_correction_scaling ==
+          MgCorrectionScaling::residual_minimizing ||
+      pressure.mg_correction_scaling == MgCorrectionScaling::unit_linear;
+  const bool valid_pair =
+      (pressure.algorithm == LinearAlgorithm::fgmres &&
+       pressure.mg_correction_scaling ==
+           MgCorrectionScaling::residual_minimizing) ||
+      ((pressure.algorithm == LinearAlgorithm::bicgstab || pressure.algorithm == LinearAlgorithm::pcg) &&
+       pressure.mg_correction_scaling == MgCorrectionScaling::unit_linear);
+  const bool valid_restart =
+      pressure.algorithm == LinearAlgorithm::fgmres
+          ? pressure.krylov_restart >= 2U && pressure.krylov_restart <= 64U
+          : pressure.krylov_restart == 0U;
+  const bool valid_coupling = solver.coupling == CouplingKind::piso ||
+                              solver.coupling == CouplingKind::simple ||
+                              solver.coupling == CouplingKind::outer_corrected;
+  return solver.reference_outer_iterations <= 64U &&
+         (!solver.cold_stopping || solver.cold_stopping->valid()) &&
+         finite && valid_coupling && valid_algorithm && valid_scaling &&
+         valid_pair && valid_restart && pressure.absolute_tolerance > 0.0 &&
+         pressure.absolute_tolerance < 1.0 &&
+         pressure.relative_tolerance > 0.0 &&
+         pressure.relative_tolerance < 1.0 &&
+         pressure.maximum_iterations > 0U &&
+         pressure.maximum_iterations <= 1000000U &&
+         pressure.true_residual_interval > 0U &&
+         pressure.true_residual_interval <= pressure.maximum_iterations &&
+         terminal.eos > 0.0 && terminal.eos < 1.0 &&
+         terminal.continuity > 0.0 && terminal.continuity < 1.0 &&
+         terminal.closed_mass > 0.0 && terminal.closed_mass < 1.0 &&
+         terminal.gauge > 0.0 && terminal.gauge < 1.0 &&
+         pressure.relative_tolerance <=
+             std::min(terminal.continuity, terminal.gauge);
+}
+
+bool valid_time(const TimeControlSpec& time) noexcept {
+  const bool finite_values =
+      std::isfinite(time.initial_dt) && std::isfinite(time.minimum_dt) &&
+      std::isfinite(time.maximum_dt) &&
+      std::isfinite(time.convective_cfl) &&
+      std::isfinite(time.convective_cfl_margin) &&
+      std::isfinite(time.convective_cfl_limit()) &&
+      std::isfinite(time.viscous_cfl) && std::isfinite(time.thermal_cfl) &&
+      std::isfinite(time.species_cfl) && std::isfinite(time.acoustic_cfl) &&
+      std::isfinite(time.maximum_growth) &&
+      std::isfinite(time.retry_factor) &&
+      std::isfinite(time.minimum_bdf_ratio) &&
+      std::isfinite(time.maximum_bdf_ratio);
+  return valid_cfl_definition(time.convective_cfl_definition) && finite_values && time.initial_dt > 0.0 && time.minimum_dt > 0.0 &&
+         time.maximum_dt >= time.minimum_dt &&
+         time.initial_dt >= time.minimum_dt &&
+         time.initial_dt <= time.maximum_dt && time.convective_cfl > 0.0 &&
+         time.convective_cfl_margin >= 0.0 &&
+         time.convective_cfl_margin < time.convective_cfl &&
+         time.viscous_cfl > 0.0 && time.thermal_cfl > 0.0 &&
+         time.species_cfl > 0.0 && time.acoustic_cfl > 0.0 &&
+         time.maximum_growth >= 1.0 && time.retry_factor > 0.0 &&
+         time.retry_factor < 1.0 && time.maximum_retries > 0U &&
+         time.minimum_bdf_ratio > 0.0 &&
+         time.maximum_bdf_ratio >= time.minimum_bdf_ratio &&
+         static_cast<std::uint8_t>(time.control) <=
+             static_cast<std::uint8_t>(TimeControlKind::adaptive_acoustic) &&
+         static_cast<std::uint8_t>(time.scheme) <=
+             static_cast<std::uint8_t>(TimeScheme::cn_be);
+}
+
+bool valid_direct_name(std::string_view text, std::string_view extension,
+                       fs::path& out) {
+  if (text.empty() || text.size() > detail::kMaxRelativePathBytes ||
+      text.find('\\') != std::string_view::npos ||
+      text.find('\0') != std::string_view::npos) {
+    return false;
+  }
+  fs::path candidate{std::string(text)};
+  if (candidate.is_absolute() || candidate.has_root_path() ||
+      !candidate.parent_path().empty() || candidate.filename() != candidate ||
+      candidate == "." || candidate == ".." ||
+      candidate.extension().generic_string() != extension) {
+    return false;
+  }
+  out = std::move(candidate);
+  return true;
+}
+
+bool valid_patch_inlets(const ValidatedModel& model) {
+  if (!model.patch_inlets) return true;
+  const PatchInletsSpec& inlets = *model.patch_inlets;
+  fs::path path;
+  if (!model.mesh.has_exact_cells ||
+      !valid_direct_name(inlets.labels_file.generic_string(), ".d", path) ||
+      inlets.labels_fingerprint == 0U ||
+      inlets.patches.empty() || inlets.patches.size() > 256U)
+    return false;
+  std::set<std::int32_t> labels;
+  for (const PatchInletSpec& patch : inlets.patches) {
+    const BoundaryFaceSpec& inlet = patch.boundary;
+    if (patch.label <= 0 || !labels.insert(patch.label).second ||
+        patch.face >= 6U || !valid_boundary(inlet) ||
+        inlet.flow_kind != BoundaryKind::mass_flow_inlet ||
+        !(inlet.mass_flow_rate > 0.0) || !(inlet.temperature > 0.0) ||
+        inlet.allow_backflow ||
+        (patch.immersed && !model.immersed_boundary) ||
+        (!patch.immersed &&
+         model.boundaries[patch.face].flow_kind !=
+             BoundaryKind::mass_flow_inlet) ||
+        inlet.scalars.size() != model.transported_scalars.size())
+      return false;
+    const double normal_component = patch.face < 2U ? inlet.direction.x :
+        (patch.face < 4U ? inlet.direction.y : inlet.direction.z);
+    if (!((patch.face % 2U == 0U ? normal_component : -normal_component) > 0.0))
+      return false;
+    double species_sum = 0.0;
+    for (const auto& catalog : model.transported_scalars) {
+      const auto found = std::find_if(inlet.scalars.begin(), inlet.scalars.end(),
+          [&](const ScalarBoundarySpec& scalar) {
+            return scalar.stable_name == catalog.stable_name;
+          });
+      if (found == inlet.scalars.end() ||
+          found->kind != ScalarBoundaryKind::dirichlet)
+        return false;
+      if (catalog.role == TransportedScalarRole::species) {
+        if (found->value < 0.0 || found->value > 1.0) return false;
+        species_sum += found->value;
+      }
+    }
+    if (species_sum > 1.0) return false;
+  }
+  return true;
+}
+
+bool unique_reference_paths(const ValidatedModel& model) {
+  try {
+    std::set<std::string> paths;
+    const auto insert = [&](const fs::path& path) {
+      const std::string name = path.generic_string();
+      return !name.empty() && paths.insert(name).second;
+    };
+    if (!insert(model.thermophysics.data_file)) {
+      return false;
+    }
+    if (model.mesh.kind == GeometryKind::runtime_axes_v1 &&
+        !insert(model.mesh.axes_file)) {
+      return false;
+    }
+    if (model.patch_inlets && !insert(model.patch_inlets->labels_file))
+      return false;
+    if (model.immersed_boundary && model.immersed_boundary->marker_file &&
+        !insert(*model.immersed_boundary->marker_file))
+      return false;
+    for (const fs::path& path : model.data_files) {
+      if (!insert(path)) {
+        return false;
+      }
+    }
+    return (!model.spray || insert(model.spray->liquid_file)) &&
+           (model.reaction.representation !=
+                ReactionSpec::Representation::direct_cantera ||
+            insert(model.reaction.mechanism_file)) &&
+           (!model.immersed_boundary.has_value() ||
+            insert(model.immersed_boundary->stl_file));
+  } catch (...) {
+    return false;
+  }
+}
+
+}  // namespace hundun::case_input

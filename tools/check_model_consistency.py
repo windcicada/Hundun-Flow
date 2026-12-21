@@ -109,11 +109,17 @@ def check_mixing(base, case, guide, inputs):
                 token + ".bind(" in setup and token + ".bind(" in test and
                 token + ".name" in setup and token + ".id" in setup and
                 token in guide, f"incomplete registration for {name}")
-    for key in ("writer.real(r.mixing_c_z)", "reader.real(r.mixing_c_z)", "hash.real(r.mixing_c_z)",
-                "writer.u32(e.fields)", "reader.u32(e.fields)", "hash.integer(e.fields)",
-                "writer.byte(static_cast<std::uint8_t>(e.tcr.mode)", "e.tcr.mode = static_cast<TcrMode>",
-                "hash.integer(static_cast<std::uint8_t>(e.tcr.mode))"):
-        require(key in case, f"review mixing wire and restart mapping for {key}")
+    for file, keys in {
+        "io_case_encode.cpp": ("writer.real(r.mixing_c_z)", "writer.u32(e.fields)",
+                               "writer.byte(static_cast<std::uint8_t>(e.tcr.mode)"),
+        "io_case_decode.cpp": ("reader.real(r.mixing_c_z)", "reader.u32(e.fields)",
+                               "e.tcr.mode = static_cast<TcrMode>"),
+        "io_case_compile.cpp": ("hash.real(r.mixing_c_z)", "hash.integer(e.fields)",
+                                "hash.integer(static_cast<std::uint8_t>(e.tcr.mode))"),
+    }.items():
+        data = read("src/" + file)
+        for key in keys:
+            require(key in data, f"src/{file}: review mixing wire and restart mapping for {key}")
     driver = read(PRODUCT / "src/pdf_trial_transport.cpp")
     require("iem_->source(" in setup and "mixing_model name=" in setup and
             ".record_mixing_batch()" in driver and ".mixing_source(" in driver,
@@ -174,9 +180,10 @@ def check_history(case):
         require(f"tcr_history.{label}(" in setup and
                 f"ProductTcrHistory::{label}(" in implementation,
                 f"src/pdf_step_detail.hpp: bind history for {label}")
-    for key in ("comb::tcr_by_name(", "comb::tcr_entry(", "comb::tcr_by_tag("):
-        require(key in case, "src/app_case.cpp: missing TCR mapping " + key)
+    require("comb::tcr_by_name(" in case, "src/io_case_json.cpp: missing TCR name lookup")
     for file, keys in {
+        "io_case_encode.cpp": ("comb::tcr_entry(",),
+        "io_case_decode.cpp": ("comb::tcr_by_tag(",),
         "app_init_restart.cpp": ("tcr_history.stage_restore(", "tcr_history.stage_restore_records("),
         "data_plan_restart.cpp": ("tcr_history.snapshot()",),
         "pdf_mix_tcr.cpp": ("ProductTcrHistory::stage_restore_records(", "ProductTcrHistory::commit("),
@@ -190,9 +197,14 @@ def check_history(case):
 
 
 def check(base, log):
-    case = read(PRODUCT / "src/app_case.cpp")
-    case_base = previous_source(base, PRODUCT / "src/app_case.cpp")
+    parser = PRODUCT / "src/io_case_json.cpp"
+    case = read(parser)
+    case_base = case if base is None else source_at(base, parser)
+    if not case_base:
+        case_base = previous_source(base, PRODUCT / "src/app_case.cpp")
     cmake = read(PRODUCT / "CMakeLists.txt")
+    for unit in ("io_case_json", "io_case_encode", "io_case_decode", "io_case_compile"):
+        require(f"src/{unit}.cpp" in cmake, f"build src/{unit}.cpp")
     guide = read("docs/development/extension-guide.md")
     inventory = {}
     for kind, choice, source, kernel, caller, test, suite in EXAMPLES:
@@ -201,7 +213,7 @@ def check(base, log):
         values = enum_values(read(path), kind)
         previous = enum_values(previous_source(base, path), kind)
         require(previous.items() <= values.items(), f"review {kind} removal or renumbering")
-        # Read the explicit string-to-enum assignments in the legacy case reader.
+        # Read the explicit string-to-enum assignments in the JSON reader.
         pattern = (r'==\s*"(\w+)"\s*\)\s*\{?\s*[\w.]+\s*=\s*(?:spray::)?'
                    + kind + r"::(\w+)\s*;")
         selections = re.findall(pattern, re.sub(r"//[^\n]*", "", case))

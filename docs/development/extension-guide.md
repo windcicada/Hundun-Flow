@@ -10,7 +10,9 @@ Physical validation needs separate evidence.
 
 1. Start with the closest example below. Trace the case key through
    [case types](../../include/case.hpp),
-   [parsing, wire encoding and fingerprinting](../../src/app_case.cpp)
+   [parsing](../../src/io_case_json.cpp), [wire encoding](../../src/io_case_encode.cpp),
+   [decoding](../../src/io_case_decode.cpp), [fingerprinting](../../src/io_case_compile.cpp),
+   [MPI distribution](../../src/app_case.cpp)
    and the caller that selects the kernel. Record its units, defaults,
    prerequisites, supported equations, output, failure status and restart
    identity. Check [field definitions](VARIABLES.md) and

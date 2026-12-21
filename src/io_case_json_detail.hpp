@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
+
+#pragma once
+
+#include "io_case_detail.hpp"
+#include "yyjson.h"
+#include <initializer_list>
+#include <optional>
+
+namespace hundun::case_input {
+
+bool has_duplicate_keys(yyjson_val* value, std::size_t depth);
+
+bool object_has_exact_keys(yyjson_val* object,
+                           std::initializer_list<std::string_view> required);
+
+bool root_has_case_keys(yyjson_val* root);
+
+bool parse_immersed_fluid_side(std::string_view value,
+                               ImmersedFluidSide& out) noexcept;
+
+bool parse_ibm_reconstruction_policy(
+    std::string_view value, IbmReconstructionPolicy& out) noexcept;
+
+std::optional<std::string_view> string_value(yyjson_val* object,
+                                             std::string_view key);
+
+bool equals(std::optional<std::string_view> value,
+            std::string_view expected) noexcept;
+
+bool parse_geometry(std::string_view value, GeometryKind& out) noexcept;
+
+bool parse_turbulence(std::string_view value, TurbulenceKind& out) noexcept;
+
+bool parse_pressure_reference(std::string_view value,
+                              PressureReferenceKind& out) noexcept;
+
+bool parse_transported_scalar_role(std::string_view value,
+                                   TransportedScalarRole& out) noexcept;
+
+bool parse_boundary_face(yyjson_val* value, BoundaryFaceSpec& out);
+
+bool parse_solver_controls(yyjson_val* value, SolverSpec& out) noexcept;
+
+bool parse_schemes_object(yyjson_val* value, SchemeSpec& out) noexcept;
+
+bool parse_time_object(yyjson_val* value, TimeControlSpec& out) noexcept;
+
+bool parse_spray(yyjson_val *value, SpraySpec &s);
+
+bool parse_reaction(yyjson_val* value, ReactionSpec& out);
+
+bool finite_real(yyjson_val* value, double& out) noexcept;
+
+bool parse_real3(yyjson_val* value, Real3& out) noexcept;
+
+bool parse_positive_real3(yyjson_val* value, Real3& out) noexcept;
+
+bool parse_optional_positive_real3(yyjson_val* value, bool& present,
+                                   Real3& out) noexcept;
+
+bool parse_optional_cells(yyjson_val* value, bool& present,
+                          Int3& out) noexcept;
+
+bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out);
+
+}  // namespace hundun::case_input
