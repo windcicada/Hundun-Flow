@@ -75,7 +75,7 @@ bool flow_transport(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSw
   using Field = MomentumState::Field;
   const auto vector = [&](const float* u) -> Field { return {u,u+a.n,u+2*a.n}; };
   auto* f = a.f("f");
-  const auto* old = a.f("fold");
+  const auto* previous_field = a.f("fold");
   PdfGrid grid{{a.nx,a.ny,a.nz},{{
       {a.f("w1"),a.f("gi"),a.f("x"),{a.f("b11"),a.f("b12"),a.f("b13")}},
       {a.f("w2"),a.f("gj"),a.f("y"),{a.f("b21"),a.f("b22"),a.f("b23")}},
@@ -98,7 +98,7 @@ bool flow_transport(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSw
     };
     if (c<3) {
       const MomentumState state{
-        grid,{a.f("xv"),a.f("yv"),a.f("zv")},vector(a.f("fbar")),vector(old),
+        grid,{a.f("xv"),a.f("yv"),a.f("zv")},vector(a.f("fbar")),vector(previous_field),
         vector(a.f("fstat")),{a.f("imbnormx"),a.f("imbnormy"),a.f("imbnormz")},
         a.f("imb_wall_dist"),a.f("rhobar"),a.dt,a.small,eps,limited,
         *a.i("ibm_wall_function_enabled")!=0,
@@ -114,7 +114,7 @@ bool flow_transport(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSw
       const auto emit = [&](int,int q,const PdfRow&,const PdfRow&,const PdfRow& row) {
         work.rows[q] = row;
       };
-      if (!assemble_scalar(SolverMode::coast,grid,a.dt,a.f("gam"),f+c*a.n,old+c*a.n,
+      if (!assemble_scalar(SolverMode::coast,grid,a.dt,a.f("gam"),f+c*a.n,previous_field+c*a.n,
                            limited,a.small,eps,patch,exchange,emit)) return false;
     }
     auto& result = sweep.equation[j];
@@ -133,7 +133,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   const auto g = flow_grid(a);
   auto* f = a.f("f");
   auto* dp = f+3*a.n;
-  auto* old = a.f("fold");
+  auto* previous_field = a.f("fold");
   auto* centered = a.f("rhobar");
   auto* gamma = a.f("gam");
   // After centering, reinstate the external inlet density before
@@ -144,7 +144,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   });
   std::fill_n(gamma,a.n,a.dt);
   const Grid::Views vertex{a.f("xv"),a.f("yv"),a.f("zv")};
-  const Grid::Views current{f,f+a.n,f+2*a.n}, past{old,old+a.n,old+2*a.n};
+  const Grid::Views current{f,f+a.n,f+2*a.n}, past{previous_field,previous_field+a.n,previous_field+2*a.n};
   const float alpha = *a.f("alpha");
   float* flux[] = {a.f("gi"),a.f("gj"),a.f("gk")};
   float* sensitivity[] = {a.f("fi"),a.f("fj"),a.f("fk")};
@@ -240,14 +240,14 @@ bool advance_flow(View& a, int itnum, float entry_limit, std::vector<FlowSweep>&
   FlowWork work(a);
   auto* f = a.f("f");
   auto* bar = a.f("fbar");
-  const auto* old = a.f("fold");
+  const auto* previous_field = a.f("fold");
   const auto* flag = a.i("imbflag");
   const auto* derivative = a.f("drhodp");
   const auto* density = a.f("rho");
   const auto* previous = a.f("rhold");
   auto* centered = a.f("rhobar");
   const auto midpoint = [&](int components) {
-    for (int p=0; p<components*a.n; ++p) bar[p] = .5f*(old[p]+f[p]);
+    for (int p=0; p<components*a.n; ++p) bar[p] = .5f*(previous_field[p]+f[p]);
   };
   const auto limit = [&](float mach) {
     limit_predictor(work.box,flag,derivative,f,f+a.n,f+2*a.n,mach);

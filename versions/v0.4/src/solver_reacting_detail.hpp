@@ -151,7 +151,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work) {
       !*a.i("bilger_format") || !(streams.denominator()>0.f)) return false;
   float* f = a.f("f");
   const auto n = a.n;
-  const auto* old = a.f("fold");
+  const auto* previous_field = a.f("fold");
   const auto* noise = a.f("stochastic_source");
   const auto* tol = a.f("tol");
   const auto* scale = a.f("rnorm");
@@ -184,7 +184,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work) {
     const int j = 6+i;
     if (!kTvd.selected(tvd[j]) || limit[j]<=0) return false;
     fields.scalar[i] = f+j*n;
-    state.push_back({fields.scalar[i],old+j*n,noise+i*n,scale[j],tol[j],unsigned(limit[j])});
+    state.push_back({fields.scalar[i],previous_field+j*n,noise+i*n,scale[j],tol[j],unsigned(limit[j])});
   }
   const PdfTime time{a.dt,a.small,model.epsilon,model.mixing};
   if (!advance_pdf(SolverMode::coast,grid,time,4,7,state,patch,a.linear(),

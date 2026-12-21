@@ -104,7 +104,7 @@ bool update_inlet(View& a, const double* weight, const PdfRecovery<7,4>& model) 
   if (!(capacity>0.f)) return false;
   const float velocity = rate/capacity;
   auto* imposed = a.f("start_gj");
-  auto *f = a.f("f"), *old = a.f("fold"), *mid = a.f("fbar");
+  auto *f = a.f("f"), *previous_field = a.f("fold"), *mid = a.f("fbar");
   auto *rho = a.f("rho"), *bar = a.f("rhobar"), *temperature = a.f("temp");
   auto *pnow = a.f("p"), *pold = a.f("pold");
   auto *field_t = a.f("field_temperature"), *field_rho = a.f("field_density");
@@ -118,7 +118,7 @@ bool update_inlet(View& a, const double* weight, const PdfRecovery<7,4>& model) 
     }
     const auto set = [&](int i,float value) {
       const int cell = p+i*a.n;
-      mid[cell] = old[cell] = f[cell] = value;
+      mid[cell] = previous_field[cell] = f[cell] = value;
     };
     set(0,0.f); set(1,velocity); set(2,0.f);
     set(4,0.f); set(5,enth);
@@ -201,9 +201,9 @@ void residual_scales(View& a) {
 
 template<class View>
 bool prepare_flow(View& a, const double* weight, const PdfRecovery<7,4>& thermo) {
-  auto *f = a.f("f"), *old = a.f("fold"), *mid = a.f("fbar");
-  std::copy_n(f,6*a.n,old);
-  for (int p=0; p<6*a.n; ++p) mid[p] = .5f*(old[p]+f[p]);
+  auto *f = a.f("f"), *previous_field = a.f("fold"), *mid = a.f("fbar");
+  std::copy_n(f,6*a.n,previous_field);
+  for (int p=0; p<6*a.n; ++p) mid[p] = .5f*(previous_field[p]+f[p]);
   std::copy_n(a.f("p"),a.n,a.f("pold"));
   std::copy_n(a.f("rho"),a.n,a.f("rhold"));
   if (!pressure_gradient(a) || !update_inlet(a,weight,thermo) ||
@@ -213,13 +213,13 @@ bool prepare_flow(View& a, const double* weight, const PdfRecovery<7,4>& thermo)
   exchange_inner(a,gam);
   if (!flow_timestep(a)) return false;
   residual_scales(a);
-  std::copy_n(f+6*a.n,40*a.n,old+6*a.n);
+  std::copy_n(f+6*a.n,40*a.n,previous_field+6*a.n);
   for (int p=0; p<a.n; ++p) gam[p] = eddy[p]/.7f+mu[p]/.7f;
   exchange_inner(a,gam);
   const PdfLayout box{a.nx,a.ny,a.nz};
   const auto* saved = a.f("fsc");
   box.each(1,[&](const int*,int p,int) {
-    for (int i=0; i<8; ++i) old[(6+i)*a.n+p] = f[(6+i)*a.n+p] = saved[8*p+i];
+    for (int i=0; i<8; ++i) previous_field[(6+i)*a.n+p] = f[(6+i)*a.n+p] = saved[8*p+i];
   });
   return true;
 }
