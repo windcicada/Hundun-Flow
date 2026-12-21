@@ -2,7 +2,10 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat:
 // windcicada | Year.M: 2026.09
 #include "comb_mixing_detail.hpp"
+#include "chem_reactor_detail.hpp"
+#include "chem_vode_detail.hpp"
 #include "physics_pdf_recovery_detail.hpp"
+#include "physics_pdf_state_detail.hpp"
 #include "solver_pdf_linear_detail.hpp"
 #include "solver_pdf_reference_detail.hpp"
 #include "solver_pdf_transport_detail.hpp"
@@ -209,7 +212,124 @@ bool pdf_inputs() {
   }) && calls==80;
 }
 
+bool pdf_state_test() {
+  using State = hundun::v04::detail::PdfState<2,4>;
+  State::Recovery model{};
+  model.gas_constant=1.;
+  model.minimum_temperature=200.;
+  for (auto& row : model.table) {
+    row.split=1000.;
+    row.low={1.,0.,0.,0.,0.,-1024.};
+    row.high=row.low;
+  }
+  const State::Ensemble before{{{.5f,.5f,-512.f},{.5f,.5f,0.f},
+                                {.5f,.5f,-512.f},{.5f,.5f,0.f}}};
+  // The stored temperature activates the reactor. Inverting the freshly
+  // transported enthalpy here would instead give 512 K.
+  std::array<int,3*plane> flags;
+  flags.fill(1);
+  const bool eligible=State::allowed(flags.data(),first,pitch,plane);
+  flags[first-plane]=0;
+  const bool wall_eligible=State::allowed(flags.data(),first,pitch,plane);
+  auto input=[&](float t,bool use) {
+    return State::input(before[0],t,1.5f,1024.f,use,0);
+  };
+  const auto r=input(600.f,eligible);
+  if (!r.active || r.moles!=State::Moles{.5,.5} || r.density!=1.5 ||
+      r.temperature!=600. || r.pressure!=1024. || wall_eligible ||
+      input(600.f,wall_eligible).active || input(2800.f,true).active) return false;
+
+  // Carry the unclosed reaction increment into field zero. Only the
+  // physical ensemble receives the second nitrogen balance.
+  auto fields=before;
+  fields[0]={.25f,.625f,-512.f};
+  State::Scalar aux{.5625f,.46875f,1024.f};
+  if (State::increment(aux,before,fields)!=State::Moles{-.0625,.03125} ||
+      aux!=State::Scalar{.5f,.5f,1024.f} || State::close(fields,{1.,1.},1)!=.125f ||
+      fields[0]!=State::Scalar{.25f,.75f,-512.f}) return false;
+  State::Thermal out{};
+  if (!State::refresh(model,aux,fields,1024.,2048.,true,out) || out.limited ||
+      out.temperature!=std::array<float,5>{2048,512,1024,512,1024} ||
+      out.density!=std::array<float,5>{.5f,2,1,2,1} ||
+      out.carrier.mean!=State::Scalar{.4375f,.5625f,-256.f} ||
+      out.carrier.temperature!=(4.f/3.f)*640.f ||
+      out.carrier.density!=4.f/3.f || out.drhodp!=(4.f/3.f)/1024.f) return false;
+  const auto h=State::history(out,1.f,.25f);
+  if (h.rhobar!=.5f*(1.f+4.f/3.f) || h.rho!=.5f || h.drhodt!=-2.f)
+    return false;
+
+  // Only a failed inversion rewrites signed h. Its mean was saved earlier.
+  fields[0][2]=-1000.f;
+  if (!State::refresh(model,aux,fields,0.,1024.,true,out) || out.limited!=1 ||
+      fields[0][2]!=-824.f || out.temperature[1]!=200.f ||
+      out.density[1]!=1024.f/200.f || out.carrier.mean[2]!=-378.f) return false;
+  return State::refresh(model,aux,fields,1024.,2048.,false,out) &&
+         out.drhodp==0 && out.temperature[0]==300.f && out.temperature[4]==300.f;
+}
+
+bool jl_reactor_test() {
+  using namespace hundun::v04::detail;
+  using State = PdfState<7,2>;
+  // Unit weights and unit cgs density. Only CH4 + H2O -> CO + 3 H2
+  // is enabled, giving an extent of 1/32 over the trial interval.
+  JlReactor reactor{};
+  reactor.dt = .5;
+  reactor.mechanism.weight.fill(1.);
+  for (auto& species : reactor.mechanism.species) species.weight = 1.;
+  reactor.mechanism.reaction[1].a = 1.;
+  reactor.formation[0] = 8.;
+  JlVode solver{};
+  solver.relative = 1.e-6;
+  solver.absolute.fill(1.e-10);
+  solver.max_steps = 8;
+  // Drive the actual rate callback with one Euler step, without a DVODE library.
+  solver.solve = [](JlVode::Rhs rhs, int* n, double* y, double* t, double* end,
+                    int*, double*, double*, int*, int* status, int*, double*,
+                    int*, int* iw, int*, void (*)(), int* method, double* r, int* i) {
+    if (*n!=7 || *method!=22 || iw[5]!=8) return;
+    double dy[7];
+    rhs(n,t,y,dy,r,i);
+    for (int j=0; j<7; ++j) y[j] += *end*dy[j];
+    y[0] -= 0x1p-28;  // visible in heat release, lost in float field storage
+    *t = *end;
+    *status = 2;
+    iw[10] = iw[11] = 1;
+  };
+
+  const State::Scalar initial{.25f,0,0,0,.25f,0,.5f,-32.f};
+  State::Ensemble fields{initial,initial};
+  auto aux = initial;
+  std::array<double,8> source{};
+  std::array<float,3> heat{9,8,7}, temp{900,600,800}, rho{1,1000,1000};
+  unsigned calls = 0;
+  auto integrate = [&](std::size_t slot, const State::Reactor&, const JlRates& rates,
+                       State::Moles& y, double dt) {
+    ++calls;
+    JlVode::Work work{};
+    return solver.advance(rates,y,dt,work) && work.steps==1 &&
+           work.evaluations==1 && slot!=2;
+  };
+  auto advance = [&] {
+    return reactor.advance<2>(SolverMode::coast,aux,fields,temp,rho,heat,
+                              1024.f,true,integrate,source);
+  };
+  // Failure in field two must also discard the successful first trial.
+  if (advance() || calls!=2 || fields!=State::Ensemble{initial,initial} ||
+      aux!=initial || heat!=std::array<float,3>{9,8,7} || source!=std::array<double,8>{})
+    return false;
+  temp[2] = 500;
+  calls = 0;
+  // Only field one reacts. The auxiliary mean precedes nitrogen closure.
+  return advance() && calls==1 && fields[1]==initial &&
+         fields[0]==State::Scalar{.21875f,0,0,.03125f,.21875f,.09375f,.4375f,-32.f} &&
+         source==std::array<double,8>{-.03125,0,0,.03125,-.03125,.09375,0,0} &&
+         aux==State::Scalar{.234375f,0,0,.015625f,.234375f,.046875f,.5f,-32.f} &&
+         heat==std::array<float,3>{9,float(500.+16000.*0x1p-28),0};
+}
+
 int main() {
+  if (!jl_reactor_test()) return 38;
+  if (!pdf_state_test()) return 36;
   if (!pdf_transport_test()) return 35;
   if (!pdf_inputs() || !pdf_linear_test()) return 34;
   if (!registered_iem()) return 33;
