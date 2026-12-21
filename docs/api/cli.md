@@ -15,14 +15,14 @@ hundun run <case-dir> --output <run-dir> --steps <N>
 
 `case-dir` 包含 `case.json` 及其直接引用的数据文件。`validate` 不推进时间步；`init-case` 创建模板。旧式 `hundun case.json`、`--validate` 和 `--print-resolved` 不属于当前 CLI。
 
-This release still runs `strict` by default in the CLI and public service.
-Legacy strict records are historical. A request for
-the full `coast` plan returns detail 10511 before output or trial creation.
-Its PDF kernels support stage comparisons. The [mode transition gates](../development/migration.md)
-govern the future default for supported new cases.
-Existing case, run and restart schemas are unchanged.
+A structured JL4 case with `coast.in` selects the COAST driver in both
+`run` and `ApplicationService::run`. Existing JSON cases keep their original
+driver. Explicit `--solver-mode coast` requires that case format, DVODE and
+a compatible GNU Fortran runtime. Missing support fails before advance.
+See [the block format and restart controls](../development/coast-run.md).
+`validate` and `init-case` still apply to JSON cases.
 
-`--trace-stages` adds root-local `STAGE` records on stdout. For a restart,
+For the JSON driver, `--trace-stages` adds root-local `STAGE` records on stdout. For a restart,
 inspect the image before initialization, then the resolved plan, every
 trial, the decision, the last available CN/BE coupling report and the
 accumulated driver stage timings. The trial lists the **accepted** step

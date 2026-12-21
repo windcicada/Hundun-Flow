@@ -560,7 +560,7 @@ static Status run_application(MPI_Comm communicator,
             options.run_directory, options.source_root));
   if (!status) return status;
   if (run.mode == detail::SolverMode::coast)
-    return detail::run_coast(communicator, options, report, run.trace_stages);
+    return detail::run_coast(communicator, options, report, run.trace_stages, timing);
   report.failure_phase = ApplicationFailurePhase::case_compile;
   ValidatedModel model;
   if (status)
@@ -1518,10 +1518,22 @@ static Status run_application(MPI_Comm communicator,
   return {StatusCode::invalid_case, kApplicationInput};
 }
 
+detail::SolverMode detail::case_mode(const std::filesystem::path& root) noexcept {
+  // Legacy JSON cases retain their recorded semantics. A COAST marker
+  // selects its reader even if the runtime is unavailable or unreadable.
+  try {
+    std::error_code ec;
+    const bool marker=std::filesystem::exists(root/"coast.in",ec);
+    return marker || ec ? SolverMode::coast : SolverMode::strict;
+  } catch (...) {
+    return SolverMode::coast;
+  }
+}
+
 Status ApplicationService::run(MPI_Comm communicator,
                                const ApplicationRunOptions& options,
                                ApplicationRunReport& report) noexcept {
-  return detail::run_plan(communicator, options, {}, report);
+  return detail::run_plan(communicator, options, {detail::case_mode(options.case_root)}, report);
 }
 
 Status detail::run_plan(MPI_Comm communicator, const ApplicationRunOptions& options,

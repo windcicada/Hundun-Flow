@@ -5,8 +5,8 @@ refresh](gtmc-chemistry.md) into the first outer sweep of step 32003.
 The paired run uses 128 ranks and a controlled 13-sweep input. The
 production input requests two sweeps. Neither count is a stopping rule
 in these kernels. This is a stage comparison with a private mesh adapter.
-The application still rejects an unavailable full COAST step before trial.
-The existing strict driver, defaults and checkpoint format are unchanged.
+This first-sweep record predates [the coupled application](coast-run.md).
+Its paired inputs are unnecessary for the independent block driver.
 
 ## Entry and field ownership
 

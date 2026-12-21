@@ -483,6 +483,7 @@ int main(int argc, char* argv[]) {
       result = 2;
     } else {
       ApplicationRunReport report;
+      if (!saw_mode) plan.mode=hundun::v04::detail::case_mode(options.case_root);
       const Status status =
           hundun::v04::detail::run_plan(MPI_COMM_WORLD, options, plan, report);
       if (rank == 0) {
@@ -505,7 +506,10 @@ int main(int argc, char* argv[]) {
                     << "_ns=" << report.local_phase_nanoseconds[i];
         std::cout << '\n';
       }
-      if (status && rank == 0) {
+      if (status && rank == 0 && plan.mode == SolverMode::coast) {
+        std::cout << "COMPLETED steps=" << report.accepted_steps
+                  << " solver_mode=coast time=" << report.final_time << '\n';
+      } else if (status && rank == 0) {
         std::cout
             << "COMPLETED steps=" << report.accepted_steps
             << " restart_storage_migrated=" << report.restart_storage_migrated

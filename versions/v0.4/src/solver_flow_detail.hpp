@@ -18,6 +18,8 @@ namespace hundun::v04::detail {
 struct FlowSweep {
   // U, V, W, mixture fraction and pressure increment, in execution order.
   std::array<PdfResult,5> equation{};
+  int entry_clips{}, projection_clips{};
+  bool velocity_tvd{};
 };
 
 // Compact rows and trial vectors share one halo. The transported fields
@@ -250,7 +252,7 @@ bool advance_flow(View& a, int itnum, float entry_limit, std::vector<FlowSweep>&
     for (int p=0; p<components*a.n; ++p) bar[p] = .5f*(previous_field[p]+f[p]);
   };
   const auto limit = [&](float mach) {
-    limit_predictor(work.box,flag,derivative,f,f+a.n,f+2*a.n,mach);
+    return limit_predictor(work.box,flag,derivative,f,f+a.n,f+2*a.n,mach);
   };
   log.reserve(itnum);
   // The configured outer count is independent of the five inner stopping
@@ -259,7 +261,8 @@ bool advance_flow(View& a, int itnum, float entry_limit, std::vector<FlowSweep>&
     for (int p=0; p<a.n; ++p) centered[p] = centered_density(density[p],previous[p]);
     midpoint(6);
     if (iter>0 && (!pressure_gradient(a) || !refresh_vreman(a))) return false;
-    limit(iter==0 ? entry_limit : .5f);
+    log.emplace_back();
+    log.back().entry_clips=limit(iter==0 ? entry_limit : .5f);
     float peak = 0.f;
     work.box.each(0,[&](const int*,int p,int) {
       if (!flag[p]) return;
@@ -268,9 +271,9 @@ bool advance_flow(View& a, int itnum, float entry_limit, std::vector<FlowSweep>&
     });
     // This switch is local to the partition in the compressible branch.
     tvd[0] = tvd[1] = tvd[2] = peak>.6f ? kTvd.flag : 0;
-    log.emplace_back();
+    log.back().velocity_tvd=tvd[0]!=0;
     if (!flow_transport(a,work,bc,log.back())) return false;
-    limit(.5f);
+    log.back().projection_clips=limit(.5f);
     midpoint(3);
     if (!flow_project(a,work,bc,log.back())) return false;
   }

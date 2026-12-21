@@ -141,7 +141,16 @@ struct CoastBlock : BlockExchange {
     for (auto key : {"imbflag","imbmark"}) arrays.at(key).get<int>(n);
     for (auto key : {"field_density","field_temperature","field_hdot"})
       arrays.at(key).get<float>(5*n);
-    arrays.at("f").get<float>(46*n);
+    arrays.at("f").get<float>(47*n);
+    arrays.at("wm").get<double>(7);
+    arrays.at("enth_fg").get<double>(7);
+    for (auto key : {"ma_max","rtime","pdf_mix_cd_value","alpha","uround",
+                     "f_c1","f_h1","f_o2","cfl_ok","cflmin","cflmax",
+                     "ibm_wall_damping_target_cfl","ibm_wall_damping_max_multiplier"})
+      arrays.at(key).get<float>();
+    for (auto key : {"istep","niter","bilger_format","ibm_sharp_wall_gc2",
+                     "ibm_sharp_wall_g1","ibm_wall_function_enabled","ibm_wall_damping_enabled"})
+      arrays.at(key).get<int>();
     arrays.at("fsc").get<float>(8*n);
     arrays.at("fstat").get<float>(6*n);
     arrays.at("rdot").get<double>(8*n);
@@ -155,6 +164,7 @@ struct CoastBlock : BlockExchange {
       const char* patch[]={"fsth","fnth","fwst","fest","flft","frht"};
       arrays.at(mask[d]).get<int>(area[d/2]);
       arrays.at(patch[d]).get<float>(49*area[d/2]);
+      if (low(patch[d])!=1 || high(patch[d])!=49) throw std::runtime_error("patch width");
     }
     for (auto key : {"rhold","pold","rhobar","gam","visc","gam_sgs","fi","fj",
                      "fk","start_gj","dpdx","dpdy","dpdz","dfdx","dfdy","dfdz"})

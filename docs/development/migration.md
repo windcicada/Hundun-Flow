@@ -45,20 +45,19 @@ physical boundaries, positivity checks and stability requirements.
   explicitly when matching vectorized single-precision powers. The scalar
   path can differ in the low bits. Unknown patches fail collectively.
   See `pdf_transport_test` in the ESF test for a complete block example.
-* This stage does not advance chemistry, pressure coupling or the full
-  time history. Checkpoint encoding and the public ABI remain unchanged.
-  Verify these stages and the input adapter before enabling coupled runs.
+* The block driver calls `advance_reacting` to follow the PDF solve with
+  chemistry and property recovery. `advance_flow` owns the outer loop
+  and commits the pressure work once, after the final correction.
 
 ## Step ownership
 
-The public `ApplicationService::run` passes the default strict plan to
-`detail::run_plan`. The CLI builds the same plan once and includes the
-mode and trace setting in the existing rank agreement. The
-[CLI controls](../api/cli.md) have no persisted identifiers. A request
-for the reserved COAST path stops at plan validation with detail 10511.
-Keep the selector independent of the equation set and restart policy.
+The CLI and `ApplicationService::run` use the same case selector.
+A [structured COAST case](coast-run.md) declares `coast.in` and has its
+own native state. Existing JSON cases and archives keep their original
+semantics. Mode and tracing participate in the rank agreement. Keep the
+two checkpoint families separate.
 
-The public call sequence remains `ProductCompiler::compile`,
+For the JSON driver the public call sequence remains `ProductCompiler::compile`,
 `ProductDriver::create`, `initialize` or `initialize_restart`, then
 `ProductDriver::advance`. The following changes are private. The old
 local names expire with the extraction. No public wrapper is needed.
