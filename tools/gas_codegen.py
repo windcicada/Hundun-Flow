@@ -138,8 +138,7 @@ def _material(gas, index, grouped):
             negative = "(" + "+".join(f"({x}<0.)" for x in a) + ">=2)"
         return f"({negative} ? 0. : {'*'.join(a)})"
 
-    lines = ["double total=0.;", "for(int i=0;i<kCount;++i) total+=c[i];",
-             f"double progress[{gas.n_reactions}];"]
+    lines = [f"double progress[{gas.n_reactions}];"]
     for i, reaction in enumerate(gas.reactions()):
         high = f"work[{4*i}]"
         third = reaction.third_body
@@ -389,7 +388,7 @@ extern "C" int hf_material(double t, const double* delta, double* work) {
 
 // Direct concentration coordinates (kmol/m3), including signed Newton trials.
 // No recomputation of density or normalization at the material substep.
-extern "C" int hf_production(const double* work, const double* c, double* wdot) {
+extern "C" int hf_material_source(const double* work, const double* c, double total, double* wdot) {
   if (!work || !c || !wdot) return 1;
   /* material */
 }
@@ -439,8 +438,8 @@ def check(gas, lib):
         fn.argtypes = [ctypes.c_double, ctypes.c_double] + [vector] * (1 + outputs)
         fn.restype = ctypes.c_int
     lib.hf_material.argtypes = [ctypes.c_double, vector, vector]
-    lib.hf_production.argtypes = [vector, vector, vector]
-    lib.hf_material.restype = lib.hf_production.restype = ctypes.c_int
+    lib.hf_material_source.argtypes = [vector, vector, ctypes.c_double, vector]
+    lib.hf_material.restype = lib.hf_material_source.restype = ctypes.c_int
     work = np.empty(4*gas.n_reactions)
     w, cp, h, material = (np.empty(gas.n_species) for _ in range(4))
     qf, qr = (np.empty(gas.n_reactions) for _ in range(2))
@@ -460,7 +459,7 @@ def check(gas, lib):
                 delta = gas.delta_standard_gibbs/(ct.gas_constant*t) - dn*math.log(p/(ct.gas_constant*t))
                 status = lib.hf_material(t, np.ascontiguousarray(delta), work)
             if not status:
-                status = lib.hf_production(work, gas.concentrations, material)
+                status = lib.hf_material_source(work, gas.concentrations, gas.density_mole, material)
             if status:
                 raise ValueError(f"gas kernel status {status} at {t:g} K, {p:g} Pa")
             if np.any(w != 0):

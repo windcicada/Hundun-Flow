@@ -281,7 +281,7 @@ std::shared_ptr<const chemistry::MaterialRates> load_rates(
   rates->prepare=reinterpret_cast<chemistry::MaterialRates::Prepare>(
       dlsym(rates->library.get(),"hf_material"));
   rates->evaluate=reinterpret_cast<chemistry::MaterialRates::Evaluate>(
-      dlsym(rates->library.get(),"hf_production"));
+      dlsym(rates->library.get(),"hf_material_source"));
   if (!rates->prepare || !rates->evaluate || rates->phase!=phase ||
       rates->mechanism_sha256!=sha || !rates->reactions)
     throw std::runtime_error("incompatible material rate library");

@@ -34,7 +34,7 @@ struct ChemistrySolverConfig final {
 // The shared library is immutable. Each workspace owns its coefficient table.
 struct MaterialRates final {
   using Prepare = int (*)(double, const double*, double*);
-  using Evaluate = int (*)(const double*, const double*, double*);
+  using Evaluate = int (*)(const double*, const double*, double, double*);
   std::shared_ptr<void> library;
   Prepare prepare{};
   Evaluate evaluate{};

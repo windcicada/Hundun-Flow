@@ -73,7 +73,7 @@ public:
     }
     prepare();
     phase_.getConcentrations(fractions_.data());
-    evaluate(output);
+    evaluate(phase_.molarDensity(),output);
   }
   long steps() const {return solver_->solverStats()["steps"].asInt();}
   std::size_t neq() const override {return initial_.size();}
@@ -84,9 +84,15 @@ public:
       // the total number of moles changes during a Newton trial.
       // Preserve the host phase's Y -> specific moles roundoff. The
       // finite-difference Jacobian is sensitive to trace concentrations.
-      for (std::size_t i=0;i<neq();++i)
-        fractions_[i]=((y[i]*weights_[i])*inverse_[i])*density_;
-      evaluate(rates);
+      // Third bodies use rho / mean molecular weight. Summing the
+      // already scaled concentrations changes finite-difference trials.
+      double total=0.;
+      for (std::size_t i=0;i<neq();++i) {
+        const double molar=(y[i]*weights_[i])*inverse_[i];
+        total+=molar;
+        fractions_[i]=molar*density_;
+      }
+      evaluate(density_/(1./total),rates);
     } else {
       for(std::size_t i=0;i<neq();++i)
         fractions_[i]=!signed_.empty() && !signed_[i] ? std::max(0.,y[i]*weights_[i]) : y[i]*weights_[i];
@@ -109,8 +115,8 @@ private:
     if (rates_->prepare(t,delta_.data(),coefficients_.data()))
       throw std::runtime_error("generated rate constants are not finite");
   }
-  void evaluate(double* output) const {
-    if (rates_->evaluate(coefficients_.data(),fractions_.data(),output))
+  void evaluate(double total,double* output) const {
+    if (rates_->evaluate(coefficients_.data(),fractions_.data(),total,output))
       throw std::runtime_error("generated material rate evaluation failed");
   }
   std::shared_ptr<const MaterialRates> rates_;
