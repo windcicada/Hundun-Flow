@@ -70,7 +70,7 @@ struct PdfRecovery {
     return true;
   }
 
- private:
+  // Shared by the per-field refresh and the ensemble recovery.
   bool invert(const Scalar& field, double pressure, float& density,
               float& temperature) const noexcept {
     std::array<double,Species> q{};
