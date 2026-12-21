@@ -8,27 +8,13 @@
 
 namespace hundun::v04::detail {
 
-// The final predictor limit follows all component exchanges. Do not
-// exchange again: the face predictor sees the original halo velocities.
-inline int limit_predictor(const PdfLayout& box, const int* fluid, const float* drhodp,
-                           float* u, float* v, float* w, float limit) {
-  int clipped = 0;
-  box.each(0,[&](const int*, int p, int) {
-    if (!fluid[p]) {
-      u[p] = v[p] = w[p] = 0.f;
-      return;
-    }
-    const float speed = std::sqrt(u[p]*u[p]+v[p]*v[p]+w[p]*w[p]);
-    const float mach = speed*std::sqrt(drhodp[p]);
-    if (mach>limit) {
-      const float ratio = limit/mach;
-      u[p] *= ratio;
-      v[p] *= ratio;
-      w[p] *= ratio;
-      ++clipped;
-    }
+// Preserve fluid velocities and halos. Only immersed solid cells have
+// a prescribed zero velocity here. Physical patches retain their own laws.
+inline void mask_velocity(const PdfLayout& box, const int* fluid,
+                          float* u, float* v, float* w) {
+  box.each(0,[&](const int*,int p,int) {
+    if (!fluid[p]) u[p]=v[p]=w[p]=0.f;
   });
-  return clipped;
 }
 
 // Compressible predictor on the two-halo transport layout. Each marker

@@ -381,7 +381,7 @@ bool predictor_test() {
   const PdfLayout box{1,1,1};
   const int p=box.cell(0,0,0);
   int fluid[125]{}, internal[25], inlet[25], outlet[25];
-  float xyz[3][125], patch[125]{}, u[125]{}, v[125]{}, w[125]{}, z[125]{}, drdp[125]{};
+  float xyz[3][125], patch[125]{}, u[125]{}, v[125]{}, w[125]{}, z[125]{};
   box.each(2,[&](const int* pos,int i,int) {
     for (int d=0; d<3; ++d) xyz[d][i]=float(pos[d]);
   });
@@ -392,40 +392,40 @@ bool predictor_test() {
     {internal,internal,inlet,outlet,internal,internal},{patch,patch,patch,patch,patch,patch},5};
   const PredictorBoundary::Velocity vel{u,v,w};
   fluid[p]=1;
-  u[p]=3.f; v[p]=4.f; w[p+1]=1.f; drdp[p]=.0625f;
+  u[p]=3.f; v[p]=4.f; w[p+1]=1.f;
   patch[6*5+2]=2.f; patch[6*5+4]=.25f; z[p]=.5f;
   auto exchange=[](float*) {};
   // Only W refreshes all three outlet ghosts. The IBM mask keeps open
-  // ghosts but clears the adjacent solid. Limiting leaves halos alone.
+  // ghosts but clears the adjacent solid. Masking leaves halos alone.
   if (!bc.apply(1,v,vel,exchange) || v[p+5]!=0.f ||
       !bc.apply(2,w,vel,exchange) || w[p+1]!=0.f || w[p-5]!=2.f ||
       v[p+5]!=4.f || u[p+5]!=3.f) return false;
   v[p]=-4.f;
   if (!bc.apply(2,w,vel,exchange) || v[p+5]!=0.f || !std::signbit(v[p+5])) return false;
+  mask_velocity(box,fluid,u,v,w);
   return bc.apply(4,z,vel,exchange) && z[p-5]==.25f && z[p+5]==.5f &&
-         limit_predictor(box,fluid,drdp,u,v,w,.5f)==1 &&
-         u[p]==1.2f && v[p]==-1.6f && v[p+5]==0.f && u[p+5]==3.f;
+         u[p]==3.f && v[p]==-4.f && v[p+5]==0.f && u[p+5]==3.f;
 }
 
 bool sweep_test() {
   using namespace hundun::v04::detail;
   constexpr int p=62;
   int fluid[125]{};
-  float rho[125]{}, old[125]{}, dp[125]{}, mid[125]{}, v[3][125]{}, bar[3][125]{};
-  fluid[p]=1; rho[p]=3; old[p]=1; dp[p]=.25f; v[0][p]=4;
-  const CouplingState state{{1,1,1},fluid,rho,old,dp,mid,
+  float rho[125]{}, old[125]{}, mid[125]{}, v[3][125]{}, bar[3][125]{};
+  fluid[p]=1; rho[p]=3; old[p]=1; v[0][p]=4;
+  const CouplingState state{{1,1,1},fluid,rho,old,mid,
     {v[0],v[1],v[2]},{bar[0],bar[1],bar[2]},{old,old,old}};
   int sequence=0;
   auto predict=[&](int field) {
     sequence=10*sequence+field+1;
-    if (field==0 && v[0][p]!=2) return false;
+    if (field==0 && v[0][p]!=4) return false;
     return mid[p]==2 && bar[0][p]==2.5f;
   };
-  auto project=[&] { return sequence==1235 && v[0][p]==1; };
+  auto project=[&] { return sequence==1235 && v[0][p]==4; };
   auto correct=[&] { rho[p]=5; v[0][p]=2; return true; };
-  if (!state.advance(SolverMode::coast,1.f,.5f,predict,project,correct)) return false;
+  if (!state.advance(SolverMode::coast,predict,project,correct)) return false;
 
-  if (v[0][p]!=1 || mid[p]!=3) return false;
+  if (v[0][p]!=2 || mid[p]!=3) return false;
   // One pressure cell with a non-unit volume, zero exterior increments.
   struct Local : LocalPdf { void exchange(float*) { ++halos; } } comm;
   PdfRow rows[27]{};

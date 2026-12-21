@@ -87,8 +87,6 @@ different starting steps. Replaying each interval reproduced both ledgers.
 The legacy import separately reconstructs the auxiliary field and history,
 so the native restart result does not establish lossless legacy conversion.
 
-The next pairing starts at momentum, pressure, enthalpy and flux
-correction. The upstream source inputs and reaction load distribution also
-remain to be integrated. The complete COAST mode stays unavailable before
-a trial, and existing strict runs and checkpoints keep their semantics.
-The [mode transition gates](migration.md) remain in force.
+The [first flow sweep](gtmc-coupling.md) and the [coupled run](coast-run.md)
+supersede this stage-only entry. The strict results above belong to the
+historical revision and archive format.

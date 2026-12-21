@@ -144,7 +144,8 @@ struct CoastBlock : BlockExchange {
     arrays.at("f").get<float>(47*n);
     arrays.at("wm").get<double>(7);
     arrays.at("enth_fg").get<double>(7);
-    for (auto key : {"ma_max","rtime","pdf_mix_cd_value","alpha","uround",
+    // An imported ma_max value may be retained as inactive legacy metadata.
+    for (auto key : {"rtime","pdf_mix_cd_value","alpha","uround",
                      "f_c1","f_h1","f_o2","cfl_ok","cflmin","cflmax",
                      "ibm_wall_damping_target_cfl","ibm_wall_damping_max_multiplier"})
       arrays.at(key).get<float>();

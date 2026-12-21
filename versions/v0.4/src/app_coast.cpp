@@ -208,7 +208,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
       return {StatusCode::invalid_plan,10515U};
     }
     const double motion=MPI_Wtime();
-    if (!advance_flow(a,c.sweeps,*a.f("ma_max"),flow)) return {StatusCode::invalid_plan,10516U};
+    if (!advance_flow(a,c.sweeps,flow)) return {StatusCode::invalid_plan,10516U};
     // The legacy screen also checks the primitive solution at step end.
     // Sample the original cell values here, without clipping or rescaling.
     float extrema[]={0,0,0,0,0};
@@ -240,11 +240,11 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     MPI_Allreduce(MPI_IN_PLACE,counts,5,MPI_LONG_LONG_INT,MPI_SUM,comm);
     if (trace) {
       for (std::size_t i=0;i<flow.size();++i) {
-        int hits[]={flow[i].entry_clips,flow[i].projection_clips,int(flow[i].velocity_tvd)};
-        MPI_Allreduce(MPI_IN_PLACE,hits,3,MPI_INT,MPI_SUM,comm);
+        const float peak=a.maximum(flow[i].peak_mach);
+        const int switched=int(a.sum(flow[i].velocity_tvd ? 1.f : 0.f));
         if (!a.rank)
-          std::printf("SWEEP step=%d outer=%zu entry_clips=%d projection_clips=%d tvd_ranks=%d\n",
-                      c.step,i+1,hits[0],hits[1],hits[2]);
+          std::printf("SWEEP step=%d outer=%zu entry_mach=%.9g tvd_ranks=%d\n",
+                      c.step,i+1,peak,switched);
       }
     }
     if (!a.rank) {

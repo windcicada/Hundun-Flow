@@ -18,7 +18,7 @@ namespace hundun::v04::detail {
 struct FlowSweep {
   // U, V, W, mixture fraction and pressure increment, in execution order.
   std::array<PdfResult,5> equation{};
-  int entry_clips{}, projection_clips{};
+  float peak_mach{};
   bool velocity_tvd{};
 };
 
@@ -228,9 +228,9 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
 // pressure gradient. Use trial storage and discard it on failure. The
 // pressure work rate is committed only after the final correction.
 template<class View>
-bool advance_flow(View& a, int itnum, float entry_limit, std::vector<FlowSweep>& log) {
+bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log) {
   log.clear();
-  if (itnum<=0 || !(a.dt>0 && entry_limit>0) ||
+  if (itnum<=0 || !(a.dt>0) ||
       *a.i("ibm_sharp_wall_gc2") || *a.i("ibm_sharp_wall_g1")) return false;
   const auto* cap = a.i("icycl");
   if (cap[5]!=0) return false;
@@ -251,9 +251,7 @@ bool advance_flow(View& a, int itnum, float entry_limit, std::vector<FlowSweep>&
   const auto midpoint = [&](int components) {
     for (int p=0; p<components*a.n; ++p) bar[p] = .5f*(previous_field[p]+f[p]);
   };
-  const auto limit = [&](float mach) {
-    return limit_predictor(work.box,flag,derivative,f,f+a.n,f+2*a.n,mach);
-  };
+  const auto mask = [&] { mask_velocity(work.box,flag,f,f+a.n,f+2*a.n); };
   log.reserve(itnum);
   // The configured outer count is independent of the five inner stopping
   // tests. The second and subsequent sweeps use the corrected flow state.
@@ -262,7 +260,7 @@ bool advance_flow(View& a, int itnum, float entry_limit, std::vector<FlowSweep>&
     midpoint(6);
     if (iter>0 && (!pressure_gradient(a) || !refresh_vreman(a))) return false;
     log.emplace_back();
-    log.back().entry_clips=limit(iter==0 ? entry_limit : .5f);
+    mask();
     float peak = 0.f;
     work.box.each(0,[&](const int*,int p,int) {
       if (!flag[p]) return;
@@ -271,9 +269,10 @@ bool advance_flow(View& a, int itnum, float entry_limit, std::vector<FlowSweep>&
     });
     // This switch is local to the partition in the compressible branch.
     tvd[0] = tvd[1] = tvd[2] = peak>.6f ? kTvd.flag : 0;
+    log.back().peak_mach=peak;
     log.back().velocity_tvd=tvd[0]!=0;
     if (!flow_transport(a,work,bc,log.back())) return false;
-    log.back().projection_clips=limit(.5f);
+    mask();
     midpoint(3);
     if (!flow_project(a,work,bc,log.back())) return false;
   }
@@ -288,7 +287,6 @@ bool advance_flow(View& a, int itnum, float entry_limit, std::vector<FlowSweep>&
     rate[p] = pressure_rate(rate[p],pressure[p],previous_pressure[p],a.dt,true);
     gamma[p] = sgs[p]+visc[p];
   }
-  if (a.has("ma_max")) *a.f("ma_max") = .5f;
   return true;
 }
 

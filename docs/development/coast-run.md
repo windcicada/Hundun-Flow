@@ -13,6 +13,17 @@ Build the normal `hundun` target with the CMake file paths
 The application does not link the reference flow solver. MPI rank order,
 floating point contraction and the chemistry backend matter for replay.
 
+## Internal speed and physical boundaries
+
+The current driver preserves transported fluid velocities, including after
+projection. The immersed solid mask and the external inlet and outlet
+laws still apply. An imported `ma_max` value is inactive metadata. The
+local Mach threshold of 0.60 selects a TVD scheme. It does not modify
+velocities. Density correction uses a relaxation factor of 0.5.
+Temperature recovery, species closure and the CFL check remain active.
+The [matched reference](../releases/gtmc-coast-parity.md) at `5788997`
+retains the original internal clipping for reproducibility.
+
 ## Input
 
 Use a separate case directory. Its `coast.in` contains one whitespace
