@@ -33,3 +33,4 @@ CONTRIBUTING.md export-ignore
 /tools/gas_cache.py -export-ignore
 /examples/gas -export-ignore
 /docs/gas.md -export-ignore
+/tools/gas_convert.py -export-ignore
