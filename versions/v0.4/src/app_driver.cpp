@@ -55,6 +55,7 @@ constexpr std::uint32_t kApplicationTemplate = 10503U;
 constexpr std::uint32_t kApplicationAmbiguousInitialState = 10505U;
 constexpr std::uint32_t kApplicationControlMismatch = 10506U;
 constexpr std::uint32_t kApplicationDiagnostics = 10508U;
+constexpr std::uint32_t kUnavailableSolver = 10511U;
 
 void local_allocation_checkpoint(ApplicationFailurePhase phase, int rank) {
 #if defined(HUNDUN_V04_ENABLE_TEST_ACCESS)
@@ -452,7 +453,44 @@ Status ApplicationService::validate_run_directories(
   return {StatusCode::invalid_case, kApplicationPath};
 }
 
+static void trace_restart(const RestartImage& image) noexcept {
+  std::fprintf(stdout,
+      "STAGE restart rank=0 accepted=%llu time_s=%.17g dt_prev_s=%.17g format=%u "
+      "history_missing=%d fields=%zu,%zu rates=%zu,%zu p_ref_Pa=%.17g,%.17g "
+      "flux_values=%zu,%zu,%zu previous_flux_values=%zu,%zu,%zu\n",
+      static_cast<unsigned long long>(image.step), image.time, image.dt,
+      image.source_format_version, int(image.backward_euler_recovery),
+      image.fields.size(), image.previous_fields.size(), image.accepted_rate_fields.size(),
+      image.previous_rate_fields.size(), image.pressure_reference, image.previous_pressure_reference,
+      image.final_mass_flux[0].size(), image.final_mass_flux[1].size(), image.final_mass_flux[2].size(),
+      image.previous_mass_flux[0].size(), image.previous_mass_flux[1].size(),
+      image.previous_mass_flux[2].size());
+}
+
+static void trace_step(const DriverStepReport& step, Status status) noexcept {
+  const auto& flow = step.piso.cold;
+  std::fprintf(stdout,
+      "STAGE decision rank=0 accepted=%d step=%llu time_s=%.17g attempts=%u "
+      "effective_order=%u stop=%u driver_error=%u run_error=%u\n",
+      int(step.accepted), static_cast<unsigned long long>(step.accepted_step),
+      step.accepted_time, step.attempts, unsigned(step.effective_bdf.order),
+      step.completion.stop_reason.detail, step.completion.outcome.detail, status.detail);
+  if (flow.active)
+    std::fprintf(stdout,
+        "STAGE coupling rank=0 scope=last_attempt outer=%u momentum=%u pressure=%u "
+        "enthalpy=%u pressure_norm=%s pressure_metric=%.17g pressure_limit=%.17g\n",
+        flow.outer_iterations, flow.momentum_solve_calls, flow.pressure_solve_calls,
+        flow.enthalpy_solve_calls, flow.pressure_stop_maximum ? "linf" : "l2",
+        flow.pressure_original_l2, flow.pressure_original_l2_limit);
+  for (std::size_t i = 0; i < step.stage_timing_count; ++i) {
+    const auto& sample = step.stage_timings[i];
+    std::fprintf(stdout, "STAGE timing rank=0 scope=advance stage=%u local_ns=%llu\n",
+        unsigned(sample.stage), static_cast<unsigned long long>(sample.nanoseconds));
+  }
+}
+
 static Status run_application(MPI_Comm communicator,
+                              const detail::RunPlan& run,
                               const ApplicationRunOptions& options,
                               ApplicationRunReport& report,
                               detail::LocalPhaseTimer<9U>& timing) noexcept
@@ -493,14 +531,15 @@ static Status run_application(MPI_Comm communicator,
   // Check once before filesystem/product work; do not add hot halo checks.
   std::uint64_t end_time_bits{};
   std::memcpy(&end_time_bits,&options.end_time,sizeof(end_time_bits));
-  const std::array<std::uint64_t, 13U> control{{
+  const std::array<std::uint64_t, 15U> control{{
       options.steps, options.output_interval, options.restart_interval,
       options.restart_directory.empty() ? 0U : 1U,
       static_cast<std::uint64_t>(options.restart_storage_compatibility),
       static_cast<std::uint64_t>(options.restart_history_policy),
       options.initial_state.has_value() ? 1U : 0U,
       options.diagnostics_interval, options.restart_source_case.empty() ? 0U : 1U,
-      options.observe_mg_cost ? 1U : 0U, options.monitor_interval, end_time_bits, static_cast<std::uint64_t>(options.visit_format)}};
+      options.observe_mg_cost ? 1U : 0U, options.monitor_interval, end_time_bits, static_cast<std::uint64_t>(options.visit_format),
+      static_cast<std::uint64_t>(run.mode), run.trace_stages ? 1U : 0U}};
   auto minimum = control, maximum = control;
   const int min_status = MPI_Allreduce(MPI_IN_PLACE, minimum.data(),
       static_cast<int>(minimum.size()), MPI_UINT64_T, MPI_MIN, communicator);
@@ -510,6 +549,13 @@ static Status run_application(MPI_Comm communicator,
     return {StatusCode::mpi_failure, kApplicationControlMismatch};
   if (minimum != maximum)
     return {StatusCode::invalid_case, kApplicationControlMismatch};
+  // Gate before directory creation, restart loading and any state mutation.
+  if (run.mode != detail::SolverMode::strict) {
+    if (rank == 0)
+      std::fprintf(stderr, "solver_mode=coast unavailable: step history and PDF order "
+                           "are unverified. No step executed.\n");
+    return {StatusCode::invalid_plan, kUnavailableSolver};
+  }
   if (status)
     status = detail::output_collective_status(
         communicator,
@@ -571,6 +617,7 @@ static Status run_application(MPI_Comm communicator,
       status = RestartReader::load(communicator, options.restart_directory,
                                    expected, image);
     if (status) {
+      if (run.trace_stages && rank == 0) trace_restart(image);
       starting_step = image.step;
       run_start.kind = RuntimeRunStartKind::restart;
       run_start.previous_step = image.step;
@@ -658,6 +705,17 @@ static Status run_application(MPI_Comm communicator,
     return {StatusCode::mpi_failure, kApplicationInput};
   const std::uint64_t target_step = starting_step + options.steps;
   if (rank==0) {
+    if (run.trace_stages) {
+      const auto& esf = model.reaction.esf;
+      std::fprintf(stdout,
+          "STAGE plan rank=0 solver_mode=strict case=%llu product=%llu ranks=%d "
+          "scheme=%u history_policy=%u recovery=%d fields=%u seed=%llu\n",
+          static_cast<unsigned long long>(model.fingerprint),
+          static_cast<unsigned long long>(product_fingerprint), ranks,
+          unsigned(model.time.scheme), unsigned(options.restart_history_policy),
+          int(restart_backward_euler_recovery), esf ? unsigned(esf->fields) : 0U,
+          esf ? static_cast<unsigned long long>(esf->seed) : 0ULL);
+    }
     std::fprintf(stdout,"RUN ranks=%d case=%llu product=%llu mode=%s steps=%llu until=%.17g "
         "monitor_interval=%llu output_interval=%llu restart_interval=%llu\n",
         ranks,(unsigned long long)model.fingerprint,(unsigned long long)product_fingerprint,
@@ -703,7 +761,7 @@ static Status run_application(MPI_Comm communicator,
     if (status) {
       report.failure_phase = ApplicationFailurePhase::advance;
       timing.phase(2U);
-      detail::ApplicationAttemptObserver observation{&options.run_directory,rank,{}};
+      detail::ApplicationAttemptObserver observation{&options.run_directory, rank, {}, run.trace_stages};
       status = driver.advance(time_limits, step,
           {&observation,detail::ApplicationAttemptObserver::observe});
       const auto observed=detail::output_collective_status(communicator,observation.status);
@@ -730,6 +788,7 @@ static Status run_application(MPI_Comm communicator,
     if (MPI_Allreduce(&local_nanoseconds, &maximum_nanoseconds, 1,
                       MPI_UINT64_T, MPI_MAX, communicator) != MPI_SUCCESS)
       status = {StatusCode::mpi_failure, kApplicationInput};
+    if (run.trace_stages && rank == 0) trace_step(step, status);
     if (!status) {
       report.failed_stage = step.failed_stage;
       report.attempts = step.attempts;
@@ -1466,11 +1525,16 @@ static Status run_application(MPI_Comm communicator,
 Status ApplicationService::run(MPI_Comm communicator,
                                const ApplicationRunOptions& options,
                                ApplicationRunReport& report) noexcept {
+  return detail::run_plan(communicator, options, {}, report);
+}
+
+Status detail::run_plan(MPI_Comm communicator, const ApplicationRunOptions& options,
+                        const RunPlan& plan, ApplicationRunReport& report) noexcept {
   // One entry/exit owner for the public report, including setup and catches.
   report = {};
   report.failure_phase = ApplicationFailurePhase::input;
   detail::LocalPhaseTimer<9U> timing(report.local_phase_nanoseconds);
-  const Status outcome = run_application(communicator, options, report, timing);
+  const Status outcome = run_application(communicator, plan, options, report, timing);
   report.failure = outcome;
   if (outcome) report.failure_phase = ApplicationFailurePhase::none;
   timing.stop();

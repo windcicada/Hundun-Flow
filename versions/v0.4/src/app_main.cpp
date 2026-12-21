@@ -3,6 +3,7 @@
 
 #include "hundun/v04_app.hpp"
 #include "hundun/v04_mpi_runtime.hpp"
+#include "app_driver_detail.hpp"
 #include "app_import_detail.hpp"
 #include "app_identity_build.hpp"
 
@@ -28,6 +29,7 @@ using hundun::v04::ApplicationRunReport;
 using hundun::v04::ApplicationService;
 using hundun::v04::CaseValidationReport;
 using hundun::v04::RestartStorageCompatibility;
+using hundun::v04::detail::SolverMode;
 using hundun::v04::Status;
 using hundun::v04::StatusCode;
 
@@ -106,7 +108,7 @@ void usage(int rank) {
               << "  hundun check <case-dir> [--dry-plan]\n"
               << "  hundun run <case-dir> --output <run-dir> --steps <N>"
                  " [--restart <restart-dir>] [--output-interval <N>]"
-                 " [--restart-interval <N>]"
+                 " [--restart-interval <N>] [--solver-mode strict|coast] [--trace-stages]"
                  " [--visit-format legacy|xml] [--until <time>] [--monitor-interval <N>] [--diagnostics-interval <N>] [--max-dt <seconds>] [--observe-mg-cost]"
                  " [--initial-state p,T,Ux,Uy,Uz[,q...]]"
                  " [--restart-method-recovery] [--restart-source-case <case-dir>]"
@@ -395,9 +397,16 @@ int main(int argc, char* argv[]) {
     bool parsed = true;
     bool saw_output = false;
     bool saw_steps = false;
+    bool saw_mode = false;
+    hundun::v04::detail::RunPlan plan;
     std::array<double, 69U> initial_values{};
     for (int index = 3; index < argc && parsed;) {
       const std::string_view flag{argv[index++]};
+      if (flag == "--trace-stages") {
+        parsed = !plan.trace_stages;
+        plan.trace_stages = true;
+        continue;
+      }
       if (flag == "--observe-mg-cost") {
         parsed = !options.observe_mg_cost;
         options.observe_mg_cost = true;
@@ -418,6 +427,11 @@ int main(int argc, char* argv[]) {
       if (flag == "--output" && !saw_output) {
         options.run_directory = std::string{value};
         saw_output = true;
+      } else if (flag == "--solver-mode" && !saw_mode) {
+        saw_mode = true;
+        if (value == "strict") plan.mode = SolverMode::strict;
+        else if (value == "coast") plan.mode = SolverMode::coast;
+        else parsed = false;
       } else if (flag == "--steps" && !saw_steps) {
         parsed = positive_integer(value, options.steps);
         saw_steps = true;
@@ -470,7 +484,7 @@ int main(int argc, char* argv[]) {
     } else {
       ApplicationRunReport report;
       const Status status =
-          ApplicationService::run(MPI_COMM_WORLD, options, report);
+          hundun::v04::detail::run_plan(MPI_COMM_WORLD, options, plan, report);
       if (rank == 0) {
         if (report.io_failure.valid)
           std::cerr << "IO_FAILURE rank=" << report.io_failure.rank

@@ -5,6 +5,7 @@
 #include "io_output_detail.hpp"
 #include "hundun/v04_app.hpp"
 #include <chrono>
+#include <cstdio>
 #include <iomanip>
 #include <sstream>
 
@@ -91,9 +92,21 @@ struct ApplicationAttemptObserver {
   const std::filesystem::path* directory{};
   int rank{};
   Status status{};
+  bool trace_stages{};
   static void observe(void* context, const DriverAttemptProgress& progress) noexcept {
     auto& self=*static_cast<ApplicationAttemptObserver*>(context);
     if (self.rank!=0 || !self.status) return;
+    if (self.trace_stages) {
+      const auto& step = progress.proposal;
+      std::fprintf(stdout,
+          "STAGE trial rank=0 accepted=%llu time_s=%.17g dt_s=%.17g attempt=%u sweep=%u "
+          "generation=%llu origin=%u order=%u bdf=%.17g,%.17g,%.17g previous_error=%u\n",
+          static_cast<unsigned long long>(step.accepted_step), step.time, step.dt,
+          progress.attempt, progress.coupling_sweep,
+          static_cast<unsigned long long>(step.generation), unsigned(step.origin),
+          unsigned(step.bdf.order), step.bdf.a0, step.bdf.a1, step.bdf.a2,
+          progress.previous_failure.failure.detail);
+    }
     self.status=application_status_local(*self.directory,
         progress.previous_failure.attempt ? "retrying" : "solving",
         progress.proposal.accepted_step,progress.proposal.time,&progress);
