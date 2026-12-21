@@ -455,7 +455,10 @@ public:
     return deterministic_ || (restart_carrier_ && implicit_transport());
   }
   bool deterministic() const noexcept { return deterministic_; }
-  bool dyn711() const noexcept { return spec_.tcr.model==TcrModel::dyn711_v1; }
+  bool dyn711() const noexcept {
+    const auto* entry=comb::tcr_entry(spec_.tcr.model);
+    return entry && entry->history==comb::MixingHistory::window;
+  }
   bool dynamic_tcr() const noexcept { return dynamic_tcr_model(spec_.tcr.model); }
   bool implicit_transport() const noexcept { return enabled() && (spec_.tcr.mode!=TcrMode::experimental || dynamic_tcr()); }
   std::vector<ColdPressureRow>& transport_rows() noexcept { return transport_rows_; }

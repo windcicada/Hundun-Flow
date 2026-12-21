@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat:
 // windcicada | Year.M: 2026.09
 #include "pdf_transport_detail.hpp"
+#include "pdf_mix_registry_detail.hpp"
 #include <cstdio>
 
 namespace {
@@ -119,6 +120,9 @@ bool pdf_group_test() {
 }
 
 int main() {
+  for (const auto& e : hundun::comb::kTcr)
+    if (hundun::comb::tcr_by_name(e.name)!=&e || hundun::comb::tcr_by_tag(e.tag)!=&e ||
+        hundun::comb::tcr_entry(e.model)!=&e) return 2;
   if (!pdf_group_test()) return 43;
   std::puts("pass pdf_group_test");
   return 0;

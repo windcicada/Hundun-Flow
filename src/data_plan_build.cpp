@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "data_driver_detail.hpp"
+#include "pdf_mix_registry_detail.hpp"
 #include "bc_identity_detail.hpp"
 #include "flow_piso_detail.hpp"
 
@@ -2305,9 +2306,11 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   if(model.reaction.esf) {
     const auto &tcr=model.reaction.esf->tcr;
     candidate->summary.tcr_mode=tcr.mode;
-    if(tcr.mode!=TcrMode::off)candidate->summary.tcr_model=
-        tcr.model==TcrModel::dyn711_v1 ? "dyn711_v1" :
-        tcr.model==TcrModel::cdphyso_dynamic_v1 ? "cdphyso_dynamic_v1" : "reactant_root_v1";
+    if (tcr.mode!=TcrMode::off) {
+      const auto* entry=comb::tcr_entry(tcr.model);
+      if (!entry) return {StatusCode::invalid_plan, 10519U};
+      candidate->summary.tcr_model=entry->name;
+    }
   }
   candidate->summary.evaporation_model = !model.spray ? "none" :
       model.spray->evaporation == spray::EvaporationModel::thick_exchange

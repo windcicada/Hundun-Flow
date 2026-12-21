@@ -946,12 +946,14 @@ bool parse_esf(yyjson_val* value, EsfSpec& out) {
   else return false;
   if (yyjson_obj_get(tcr, "model")) {
     const auto model = string_value(tcr, "model"), fuel = string_value(tcr, "fuel");
-    const bool dyn711=model=="dyn711_v1";
+    const auto* entry=model ? comb::tcr_by_name(*model) : nullptr;
+    if (!entry || entry->history==comb::MixingHistory::root) return false;
+    const bool dyn711=entry->history==comb::MixingHistory::window;
     if (!(dyn711 ? object_has_exact_keys(tcr, {"mode", "model", "fuel", "weak_rate_threshold", "mixture_fraction", "oxidizer_oxygen_mass_fraction"})
                   : object_has_exact_keys(tcr, {"mode", "model", "fuel", "weak_rate_threshold"}))) return false;
-    if ((!dyn711 && model != "cdphyso_dynamic_v1") || !fuel ||
+    if (!fuel ||
         !finite_real(yyjson_obj_get(tcr, "weak_rate_threshold"), out.tcr.weak_rate_threshold)) return false;
-    out.tcr.model = dyn711 ? TcrModel::dyn711_v1 : TcrModel::cdphyso_dynamic_v1;
+    out.tcr.model = entry->model;
     out.tcr.fuel = std::string(*fuel);
     if(dyn711) {
       const auto mixture=string_value(tcr,"mixture_fraction");
@@ -2606,9 +2608,8 @@ Status serialize_model(const ValidatedModel& model,
         writer.u32(e.fields); writer.u64(e.seed);
         writer.u32(static_cast<std::uint32_t>(e.initial_species_offsets.size()));
         for (double v : e.initial_species_offsets) writer.real(v);
-        writer.byte(static_cast<std::uint8_t>(e.tcr.mode) |
-                    (e.tcr.model == TcrModel::cdphyso_dynamic_v1 ? 0x10 :
-                     e.tcr.model == TcrModel::dyn711_v1 ? 0x20 : 0));
+        const auto* model=comb::tcr_entry(e.tcr.model);
+        writer.byte(static_cast<std::uint8_t>(e.tcr.mode) | (model ? model->tag : 0x30));
         writer.u32(static_cast<std::uint32_t>(e.tcr.reactants.size()));
         for (const auto& name : e.tcr.reactants)
           if (!writer.text(name)) return invalid_case(detail_wire);
@@ -2910,9 +2911,9 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         e.initial_species_offsets.resize(count);
         for (double& v : e.initial_species_offsets) if (!reader.real(v)) return invalid_case(detail_wire);
         if (!reader.byte(tcr_mode) || !reader.u32(count) || count > 255) return invalid_case(detail_wire);
-        if((tcr_mode & 0x30)==0x30)return invalid_case(detail_wire);
-        e.tcr.model = (tcr_mode & 0x20) ? TcrModel::dyn711_v1 :
-            (tcr_mode & 0x10) ? TcrModel::cdphyso_dynamic_v1 : TcrModel::reactant_root_v1;
+        const auto* entry=comb::tcr_by_tag(tcr_mode & 0x30);
+        if (!entry) return invalid_case(detail_wire);
+        e.tcr.model=entry->model;
         e.tcr.mode = static_cast<TcrMode>(tcr_mode & ~0x30);
         e.tcr.reactants.resize(count);
         for (auto& name : e.tcr.reactants) if (!reader.text(name)) return invalid_case(detail_wire);

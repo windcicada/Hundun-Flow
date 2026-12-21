@@ -16,7 +16,17 @@ from check_architecture import PRODUCT, git, read, source_at
 def previous_source(base, path):
     if base is None:
         return read(path)
-    return source_at(base, path)
+    old = source_at(base, path)
+    if old:
+        return old
+    # Follow the pre-migration public headers for an older comparison base.
+    # Search only the historical tree, never grant naming exceptions in HEAD.
+    name = 'comb_mixing_detail.hpp' if path.name == 'pdf_mix_registry.cpp' else path.name
+    files = git("ls-tree", "-r", "--name-only", base).splitlines()
+    hits = [Path(f) for f in files if re.search(r"/" + path.parent.name +
+            r"/(?:[^/]+/)*(?:v[0-9]+_)?" + re.escape(name) + r"$", f)]
+    require(len(hits) == 1, f"cannot identify prior declaration {name}")
+    return source_at(base, hits[0])
 
 
 class Example(NamedTuple):
@@ -134,6 +144,51 @@ def check_run(info, solver_log, case_file):
     return len(rows)
 
 
+def histories(entries, values):
+    rows = re.findall(r'\{TcrModel::(\w+),\s*"(\w+)",\s*(0x[0-9a-fA-F]+),\s*MixingHistory::(\w+)\}', entries)
+    require(len(rows) == len(values) and {r[0] for r in rows} == set(values),
+            "src/pdf_mix_registry_detail.hpp: register every TcrModel with its recovery policy")
+    # Ordinals and tags are independent archive formats, fixed for existing records.
+    tags = {"reactant_root_v1": (0, 0, "root"), "cdphyso_dynamic_v1": (1, 16, "rates"),
+            "dyn711_v1": (2, 32, "window")}
+    for key, label, tag, policy in rows:
+        require(key == label and tags.get(key) == (values[key], int(tag, 16), policy),
+                f"src/pdf_mix_registry_detail.hpp: review identity and history of {key}")
+    return rows
+
+
+def check_history(case):
+    values = enum_values(read("include/case.hpp"), "TcrModel")
+    entries = read("src/pdf_mix_registry_detail.hpp")
+    rows = histories(entries, values)
+    for example in (entries.replace("MixingHistory::root", "missing"),
+                    entries.replace("0x20,", "0x10,")):
+        try:
+            histories(example, values)
+        except SystemExit:
+            continue
+        raise RuntimeError("missing history or duplicate archive tag accepted")
+    setup = read("src/pdf_step_detail.hpp")
+    implementation = read("src/pdf_mix_tcr.cpp")
+    for label in ("configure", "configure_dynamic", "configure_dyn711"):
+        require(f"tcr_history.{label}(" in setup and
+                f"ProductTcrHistory::{label}(" in implementation,
+                f"src/pdf_step_detail.hpp: bind history for {label}")
+    for key in ("comb::tcr_by_name(", "comb::tcr_entry(", "comb::tcr_by_tag("):
+        require(key in case, "src/app_case.cpp: missing TCR mapping " + key)
+    for file, keys in {
+        "app_init_restart.cpp": ("tcr_history.stage_restore(", "tcr_history.stage_restore_records("),
+        "data_plan_restart.cpp": ("tcr_history.snapshot()",),
+        "pdf_mix_tcr.cpp": ("ProductTcrHistory::stage_restore_records(", "ProductTcrHistory::commit("),
+        "data_plan_build.cpp": ("comb::tcr_entry(", "summary.tcr_model=entry->name"),
+        "flow_step_detail.hpp": ("kBicgstab.solve(", "kTvd.selected("),
+        "pdf_transport_detail.hpp": ("kBicgstab.solve(", "kTvd.face("),
+    }.items():
+        for key in keys:
+            require(key in read("src/" + file), f"src/{file}: missing binding {key}")
+    return dict(ordinal=values, history=rows)
+
+
 def check(base, log):
     case = read(PRODUCT / "src/app_case.cpp")
     case_base = previous_source(base, PRODUCT / "src/app_case.cpp")
@@ -182,6 +237,7 @@ def check(base, log):
         inventory[kind] = dict(ordinal=values, inputs=lookup, kernel=kernel, test=selector)
     reaction = inventory["ReactionMode"]
     reaction["mixing"] = check_mixing(base, case, guide, reaction["inputs"])
+    inventory["TcrModel"] = check_history(case)
     return inventory
 
 

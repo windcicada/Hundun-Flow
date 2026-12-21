@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <optional>
+#include <string_view>
 
 namespace hundun::comb {
 struct Iem {
@@ -34,4 +35,32 @@ template<class Model> struct MixingEntry {
 };
 
 extern const MixingEntry<Iem> kIem;
+
+// The wire tag occupies bits 4 and 5 in the ensemble control byte. Root
+// history uses the reactants form of the input, without an explicit model.
+enum class MixingHistory { root, rates, window };
+struct TcrEntry {
+  TcrModel model;
+  const char* name;
+  std::uint8_t tag;
+  MixingHistory history;
+};
+inline constexpr TcrEntry kTcr[] = {
+    {TcrModel::reactant_root_v1, "reactant_root_v1", 0x00, MixingHistory::root},
+    {TcrModel::cdphyso_dynamic_v1, "cdphyso_dynamic_v1", 0x10, MixingHistory::rates},
+    {TcrModel::dyn711_v1, "dyn711_v1", 0x20, MixingHistory::window},
+};
+
+constexpr const TcrEntry* tcr_by_tag(unsigned tag) noexcept {
+  for (const auto& entry : kTcr) if (entry.tag==tag) return &entry;
+  return nullptr;
+}
+constexpr const TcrEntry* tcr_by_name(std::string_view name) noexcept {
+  for (const auto& entry : kTcr) if (entry.name==name) return &entry;
+  return nullptr;
+}
+constexpr const TcrEntry* tcr_entry(TcrModel model) noexcept {
+  for (const auto& entry : kTcr) if (entry.model==model) return &entry;
+  return nullptr;
+}
 } // namespace hundun::comb
