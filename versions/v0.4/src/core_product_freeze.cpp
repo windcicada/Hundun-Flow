@@ -10618,12 +10618,12 @@ Status ProductDriver::Impl::try_step(
             s=runtime_write_view(fields.esf_transport_sources[c],source);
             if(s)s=runtime_write_view(fields.esf_transport_sinks[c],sink);
             std::size_t i{};
+            if(s && field && !source_ready[c])product.esf.record_mixing_batch();
             if(s && !source_ready[c])for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x,++i) {
               const Int3 cell{x,y,z};esf::detail::IemSource mixing;
-              if(field && fluid(i) && esf::detail::iem_source(
+              if(field && fluid(i) && product.esf.mixing_source(i,component,
                   detail::cell_volume(product.equations.kernels(),cell),cache.unchecked(cell,2),
-                  cache.unchecked(cell,3),product.esf.mixing_cd(i,component),
-                  product.esf.mixing_control(i,component),mean.unchecked(cell,component),mixing)
+                  cache.unchecked(cell,3),mean.unchecked(cell,component),mixing)
                       !=portable::Status::success) {s={StatusCode::numerical_failure,10232};break;}
               source.unchecked(cell,0)=mixing.explicit_source_density+
                   (field && fluid(i) ? product.esf.frozen_noise_source(i,field-1,component) : 0.)+
@@ -10748,8 +10748,8 @@ Status ProductDriver::Impl::try_step(
                         static_cast<long double>(accepted_flux.y.unchecked({x,y+1,z}))-accepted_flux.y.unchecked(cell)+
                         static_cast<long double>(accepted_flux.z.unchecked({x,y,z+1}))-accepted_flux.z.unchecked(cell);
                     esf::detail::IemSource mixing;
-                    if(esf::detail::iem_source(volume,cache.unchecked(cell,2),cache.unchecked(cell,3),
-                        product.esf.mixing_cd(i,mapping.data[c]),product.esf.mixing_control(i,mapping.data[c]),
+                    if(product.esf.mixing_source(i,mapping.data[c],volume,
+                        cache.unchecked(cell,2),cache.unchecked(cell,3),
                         mean.unchecked(cell,mapping.data[c]),mixing)!=portable::Status::success) {
                       s={StatusCode::numerical_failure,10232};break;
                     }
@@ -10823,8 +10823,8 @@ Status ProductDriver::Impl::try_step(
           }
           esf::detail::IemSource mixing;
           const auto volume=detail::cell_volume(product.equations.kernels(),cell);
-          if(esf::detail::iem_source(volume,cache.unchecked(cell,2),cache.unchecked(cell,3),
-              product.esf.mixing_cd(i,component),product.esf.mixing_control(i,component),0.,mixing)!=portable::Status::success) {
+          if(product.esf.mixing_source(i,component,volume,cache.unchecked(cell,2),
+              cache.unchecked(cell,3),0.,mixing)!=portable::Status::success) {
             s={StatusCode::numerical_failure,10232};break;
           }
           const long double exchange=mixing.implicit_sink_density*

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
-"""Audit the existing model examples, independent of the solver's dispatch."""
+"""Audit model registrations and six examples. Optionally verify IEM dispatch."""
 
 import argparse
 import json
+import math
 import re
 from pathlib import Path
 from typing import NamedTuple
@@ -25,7 +26,7 @@ class Example(NamedTuple):
 # These are coverage witnesses. Only the product headers define existing enum values.
 EXAMPLES = (
     Example("ReactionMode", "esf_tpdf", "models_esf", "iem_source",
-            "core_product_freeze", "models_esf"),
+            "comb_mixing_detail", "models_esf"),
     Example("SprayBreakupModel", "tab", "models_spray_breakup",
             "generate_tab_representative_children", "models_spray_events", "models_spray_breakup"),
     Example("EvaporationModel", "thick_exchange", "models_spray_transfer",
@@ -63,6 +64,70 @@ def enum_values(text, kind):
     return values
 
 
+def mixing_entries(text):
+    text = re.sub(r"//[^\n]*", "", text)
+    pattern = (r'MixingEntry<(\w+)>\s+(\w+)\s*\{\s*(\d+)U?,\s*"(\w+)",\s*'
+               r'ReactionMode::(\w+),\s*TcrMode::(\w+),\s*"(\w+)"\s*};')
+    entries = re.findall(pattern, text)
+    require(len(entries) == text.count("MixingEntry<"), "review mixing entry syntax")
+    for col in (1, 2, 3, 6):
+        require(len({row[col] for row in entries}) == len(entries), "duplicate mixing entry")
+    require(len({row[4:6] for row in entries}) == len(entries), "duplicate mixing selector")
+    return {name: dict(model=model, entry=entry, id=int(number), reaction=reaction,
+                       control=control, key=key)
+            for model, entry, number, name, reaction, control, key in entries}
+
+
+def check_mixing(base, case, guide, inputs):
+    path = PRODUCT / "src/comb_mixing_detail.hpp"
+    entries = mixing_entries(read(path))
+    require("iem" in entries, "missing IEM registration")
+    for name, prior in mixing_entries(source_at(base, path)).items():
+        require(entries.get(name) == prior, f"review mixing identity for {name}")
+    setup = read(PRODUCT / "src/core_esf_detail.hpp")
+    test = read(PRODUCT / "tests/unit/models_esf_test.cpp")
+    for name, item in entries.items():
+        token = "comb::" + item["entry"]
+        require(item["reaction"] in inputs.values() and
+                token + ".control_key" in case and token + ".control;" in case and
+                token + ".bind(" in setup and token + ".bind(" in test and
+                token + ".name" in setup and token + ".id" in setup and
+                token in guide, f"incomplete registration for {name}")
+    for key in ("writer.real(r.mixing_c_z)", "reader.real(r.mixing_c_z)", "hash.real(r.mixing_c_z)",
+                "writer.u32(e.fields)", "reader.u32(e.fields)", "hash.integer(e.fields)",
+                "writer.byte(static_cast<std::uint8_t>(e.tcr.mode)", "e.tcr.mode = static_cast<TcrMode>",
+                "hash.integer(static_cast<std::uint8_t>(e.tcr.mode))"):
+        require(key in case, f"review mixing wire and restart mapping for {key}")
+    driver = read(PRODUCT / "src/core_product_freeze.cpp")
+    require("iem_->source(" in setup and "mixing_model name=" in setup and
+            ".record_mixing_batch()" in driver and ".mixing_source(" in driver,
+            "missing IEM source dispatch or batch record")
+    return entries
+
+
+def check_run(info, solver_log, case_file):
+    item = info["mixing"]["iem"]
+    rows = re.findall(r"mixing_model name=(\w+) id=(\d+) cd=(\S+) fields=(\d+) "
+                      r"source_batches=(\d+) rank=0\b", solver_log.read_text(encoding="utf-8"))
+    require(rows, "missing rank-zero mixing summary")
+    if case_file:
+        reaction = json.loads(case_file.read_text(encoding="utf-8-sig"))["reaction"]
+        ensemble = reaction["ensemble"]
+        key = ensemble.get("tcr", {}).get("mode", "off")
+        require(info["inputs"].get(reaction.get("model", "auto")) == item["reaction"] and
+                key == item["key"], "case does not select IEM")
+        c_z = reaction.get("mixing", {}).get("c_z", 1.)
+        require(math.isfinite(c_z) and c_z > 0, "invalid case mixing constant")
+    for name, number, cd, fields, batches in rows:
+        require(name == "iem" and int(number) == item["id"] and int(batches) > 0 and
+                math.isfinite(float(cd)) and float(cd) > 0 and
+                int(fields) >= 2 and int(fields) % 2 == 0, "check IEM selection and source batches")
+        if case_file:
+            require(int(fields) == ensemble["fields"] and float(cd) == 2 / c_z,
+                    "IEM summary differs from input")
+    return len(rows)
+
+
 def check(base, log):
     case = read(PRODUCT / "src/app_case.cpp")
     case_base = source_at(base, PRODUCT / "src/app_case.cpp")
@@ -87,7 +152,7 @@ def check(base, log):
         if kind == "ReactionMode":
             explicit.remove("none")
             require("mode{ReactionMode::none}" in read(path) and
-                    "mode{TcrMode::off}" in read(path) and '*mode == "off"' in case,
+                    "mode{TcrMode::off}" in read(path),
                     "check reaction omission and IEM selection")
         require(set(lookup.values()) == explicit, f"{kind} parser coverage {lookup}")
         require(all(lookup.get(key) == key for key in explicit), f"{kind} canonical names")
@@ -95,10 +160,11 @@ def check(base, log):
         for entry in values.keys() - previous.keys():
             require(f"{kind}::{entry}" in guide, f"document {kind}::{entry} before migration")
         file = PRODUCT / "src" / (source + ".cpp")
-        call = PRODUCT / "src" / (caller + ".cpp")
+        call = PRODUCT / "src" / (caller + (".hpp" if caller.endswith("_detail") else ".cpp"))
         unit = PRODUCT / "tests" / suite / (test + "_test.cpp")
         for target in {file, call}:
-            require(target.relative_to(PRODUCT).as_posix() in cmake, f"build {target}")
+            if target.suffix == ".cpp":
+                require(target.relative_to(PRODUCT).as_posix() in cmake, f"build {target}")
         for target in (file, call, unit):
             count = len(re.findall(r"\b" + kernel + r"\s*\(", read(target)))
             require(count >= (2 if target == file == call else 1), f"{target}: missing {kernel}")
@@ -108,6 +174,8 @@ def check(base, log):
             results = re.findall(r"\b" + selector + r"\s+\.+\s+(\S+)", log)
             require(results == ["Passed"], f"require one passing CTest result for {selector}")
         inventory[kind] = dict(ordinal=values, inputs=lookup, kernel=kernel, test=selector)
+    reaction = inventory["ReactionMode"]
+    reaction["mixing"] = check_mixing(base, case, guide, reaction["inputs"])
     return inventory
 
 
@@ -115,11 +183,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True)
     parser.add_argument("--ctest-log", type=Path, help="output from the six focused CTest cases")
+    parser.add_argument("--solver-log", type=Path, help="IEM run with rank-zero source counts")
+    parser.add_argument("--case", type=Path, help="compare the IEM run with its case JSON")
     parser.add_argument("--list", action="store_true", help="export enum ordinals and input choices")
     args = parser.parse_args()
     baseline = git("rev-parse", "--verify", "--end-of-options", args.base + "^{commit}").strip()
     results = check(baseline, args.ctest_log.read_text(encoding="utf-8") if args.ctest_log else None)
+    require(not args.case or args.solver_log, "--case requires --solver-log")
+    if args.solver_log:
+        results["ReactionMode"]["iem_records"] = check_run(
+            results["ReactionMode"], args.solver_log, args.case)
     if args.list:
         print(json.dumps(results, indent=2))
     else:
-        print(len(results), "paths checked", "with CTest log" if args.ctest_log else "(static only)")
+        print(len(results), "paths checked", "with CTest log" if args.ctest_log else "without CTest")
+        if args.solver_log:
+            print(results["ReactionMode"]["iem_records"], "IEM records checked",
+                  "against input" if args.case else "against registry")

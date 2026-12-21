@@ -1,11 +1,10 @@
 # Extending the solver
 
 These six examples trace existing paths through the solver and tests.
-The case reader, plan builders,
-dispatch sites and restart code still share responsibility for selection.
-There is no common model registry yet. The tests below are starting points
-for changes. Their presence alone establishes neither runtime coverage nor
-physical validation.
+IEM uses a typed registration. The other five examples retain their
+existing selectors, plan builders and dispatch sites. Use focused tests
+to check the implementation and runtime records to confirm dispatch.
+Physical validation needs separate evidence.
 
 ## Before changing a model
 
@@ -36,22 +35,53 @@ physical validation.
 **IEM.** For a four-field example select `reaction.model = esf_tpdf`,
 `reaction.ensemble.fields = 4`, `reaction.ensemble.tcr.mode = off`
 and `reaction.mixing.c_z = 1`. Include the mixing block's
-`turbulent_schmidt` and the ensemble seed. A single field is routed
-to PaSR by `parse_reaction`. IEM has no separate case enum.
+`turbulent_schmidt` and the ensemble seed. Omitted TCR control selects
+`off`. Omitting the whole mixing block gives dimensionless `c_z = 1`.
+The legacy `auto` selector and an omitted model use the same ensemble
+rules. A single field selects PaSR. The TCR shadow and active modes
+keep their existing paths.
 
-[ESF setup](../../versions/v0.4/src/core_esf_detail.hpp) supplies
-`mixing_cd` (2 divided by `c_z`) and `mixing_control`. For physical
-fields the [transport caller](../../versions/v0.4/src/core_product_freeze.cpp)
-uses [iem_source](../../versions/v0.4/src/models_esf.cpp) to compute
-the implicit sink coefficient from cell volume and molecular and turbulent
-dynamic viscosities. The explicit source is that coefficient times the
-scalar mean. The auxiliary field is excluded from the physical mean.
-Keep stochastic and pressure terms separate. The kernel has no history
-of its own. Preserve field order, seed, step index and transport caches
-in the caller. [v04_models_esf](../../versions/v0.4/tests/unit/models_esf_test.cpp)
-checks both coefficients, including zero mixing. For a change to the
-coupled step also compare the mean and variance before chemistry with
-identical increments, then check species, element and energy balances.
+[comb::kIem](../../versions/v0.4/src/comb_mixing_detail.hpp) owns the
+diagnostic name `iem`, ID 1 and the case selector. Each rank binds it
+once during [ESF setup](../../versions/v0.4/src/core_esf_detail.hpp)
+using the decoded reaction, paired physical fields and positive `c_z`.
+The model stores `cd = 2 / c_z`. It has no history or separate MPI
+exchange. Case, wire and restart identity still use the original
+reaction, ensemble and mixing parameters. Preserve field order, seed,
+step index and transport caches in the caller.
+
+For each physical species or enthalpy equation the
+[transport caller](../../versions/v0.4/src/core_product_freeze.cpp)
+passes the scalar mean, local cell volume V (m³), and molecular and
+turbulent dynamic viscosities (Pa s) to `mixing_source`. The registered
+model calls [iem_source](../../versions/v0.4/src/models_esf.cpp) with
+unit control. The implicit sink coefficient is
+`0.5 cd (mu + mu_t) / V^(2/3)` in kg/(m³ s). The explicit source is
+this coefficient times the mean mass fraction or specific enthalpy
+(J/kg) of the physical fields. The auxiliary field is excluded.
+The caller handles a failed source evaluation through the existing
+attempt status. Stochastic and pressure terms remain separate.
+
+[v04_models_esf](../../versions/v0.4/tests/unit/models_esf_test.cpp)
+checks the binding, both source coefficients, species sums and means.
+For its isolated implicit update the fluctuation halves and the variance
+falls to one quarter. For coupled steps also compare pre-chemistry means
+and variances with identical increments and review element and energy balances.
+
+Run the following from the repository root with the accepted Git revision,
+the input case and the solver's standard output.
+
+```sh
+python -B tools/check_model_consistency.py --base BASE --case case.json --solver-log run.log --list
+```
+
+The `mixing_model` line reports rank zero's selected name, ID, coefficient,
+field count and `source_batches` per transport preparation. One batch
+starts a fresh physical field and scalar source loop. Cached reuse,
+auxiliary assembly and budget checks are excluded. This count does
+not measure linear solves or global cell visits. The checker compares
+the input and registration with this summary. Verify acceptance and
+restart from the solver records separately.
 
 ## Spray
 

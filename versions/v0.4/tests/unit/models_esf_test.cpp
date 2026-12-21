@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat:
 // windcicada | Year.M: 2026.09
+#include "comb_mixing_detail.hpp"
 #include "models_esf_detail.hpp"
 #include <cmath>
 #include <iostream>
@@ -12,7 +13,45 @@ bool near(double actual, double expected, double absolute = 1e-14,
          std::abs(actual - expected) <=
              absolute + relative * std::abs(expected);
 }
+bool registered_iem() {
+  ReactionSpec spec;
+  spec.mode = ReactionMode::esf_tpdf;
+  spec.esf.emplace();
+  spec.esf->fields = 4;
+  const auto model = comb::kIem.bind(spec);
+  if (!model || model->cd != 2 || comb::kIem.id != 1) return false;
+
+  // One implicit source update, V = rho = dt = mu + mu_t = 1 in SI.
+  // Each fluctuation halves, preserving both species means and mean h.
+  constexpr std::array<double,3> mean{.5,.5,1.};
+  std::array<double,3> sum{}, before{}, after{};
+  for (double y : {.125,.375,.625,.875}) {
+    std::array<double,3> q{y,1-y,8*y-3};
+    for (std::size_t c=0; c<q.size(); ++c) {
+      esf::detail::IemSource source;
+      if (model->source(1,.25,.75,mean[c],source) != portable::Status::success)
+        return false;
+      before[c] += (q[c]-mean[c])*(q[c]-mean[c]);
+      q[c] = (q[c]+source.explicit_source_density)/(1+source.implicit_sink_density);
+      after[c] += (q[c]-mean[c])*(q[c]-mean[c]);
+      sum[c] += q[c];
+    }
+    if (!near(q[0]+q[1],1)) return false;
+  }
+  for (std::size_t c=0; c<mean.size(); ++c)
+    if (!near(sum[c]/4,mean[c]) || !near(after[c],before[c]/4)) return false;
+
+  spec.mixing_c_z = .5;
+  const auto stronger = comb::kIem.bind(spec);
+  if (!stronger || stronger->cd != 4) return false;
+  spec.esf->tcr.mode = TcrMode::shadow;
+  if (comb::kIem.bind(spec)) return false;
+  spec.esf->tcr.mode = TcrMode::experimental;
+  return !comb::kIem.bind(spec);
+}
+
 int main() {
+  if (!registered_iem()) return 33;
   // Molecular diffusion drives noise with zero SGS viscosity. The limiting
   // species scales the complete Y/Y/h tuple by one common factor.
   std::array<double,3> noise_values{.2,.8,100},noise_lower{0,0,0},noise_upper{1,1,200};

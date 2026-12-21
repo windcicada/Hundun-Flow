@@ -6,6 +6,7 @@
 #include "app_case_detail.hpp"
 #include "app_reaction_detail.hpp"
 #include "app_spray_detail.hpp"
+#include "comb_mixing_detail.hpp"
 #include "mesh_stl_scan_detail.hpp"
 #include "physics_input_detail.hpp"
 #include "yyjson.h"
@@ -934,7 +935,10 @@ bool parse_esf(yyjson_val* value, EsfSpec& out) {
   if (!tcr) return valid_uncontrolled();
   const auto mode = string_value(tcr, "mode");
   if (!mode) return false;
-  if (*mode == "off") return object_has_exact_keys(tcr, {"mode"}) && valid_uncontrolled();
+  if (*mode == comb::kIem.control_key) {
+    out.tcr.mode = comb::kIem.control;
+    return object_has_exact_keys(tcr, {"mode"}) && valid_uncontrolled();
+  }
   if (out.fields == 1) return false;
   if (*mode == "shadow") out.tcr.mode = TcrMode::shadow;
   else if (*mode == "experimental") out.tcr.mode = TcrMode::experimental;

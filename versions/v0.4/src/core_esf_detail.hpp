@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include <cstring>
+#include "comb_mixing_detail.hpp"
 #include "core_reaction_detail.hpp"
 #include "core_chem_batch_detail.hpp"
 #include "core_tcr_history_detail.hpp"
@@ -61,6 +62,11 @@ public:
     stride_ = ns_ + 1;
     count_ = std::size_t(cells.x) * cells.y * cells.z;
     c_z_ = model.reaction.mixing_c_z;
+    iem_.reset();
+    if (!deterministic_ && spec_.tcr.mode == comb::kIem.control) {
+      iem_ = comb::kIem.bind(model.reaction);
+      if (!iem_) return invalid();
+    }
     sc_t_ = model.reaction.turbulent_schmidt;
     for (const auto &scalar : model.transported_scalars)
       if (scalar.role == TransportedScalarRole::passive_scalar)
@@ -474,7 +480,7 @@ public:
     return pressure_sweeps_.empty() ? nullptr : &pressure_sweeps_;
   }
   ColdPressureDilu& transport_preconditioner() noexcept { return *transport_pc_; }
-  double mixing_cd() const noexcept { return 2/c_z_; }
+  double mixing_cd() const noexcept { return iem_ ? iem_->cd : 2/c_z_; }
   double mixing_cd(std::size_t cell,std::size_t component) const noexcept {
     if(!dynamic_tcr() || spec_.tcr.mode==TcrMode::shadow)return mixing_cd();
     if(dyn711())return tcr_history.dyn711()->cphi(cell);
@@ -487,6 +493,17 @@ public:
     if(dyn711())return tcr_history.dyn711()->accepted(cell,component==ns_ ? fuel_ : component).effective;
     const auto species=component==ns_ ? product_species_ : component;
     return tcr_history.dynamic()->accepted(cell)[5*species+3];
+  }
+  // Called by the serial batch owner before the physical source loop.
+  void record_mixing_batch() noexcept {
+    if (iem_) ++mixing_batches_;
+  }
+  portable::Status mixing_source(std::size_t cell, std::size_t component,
+      double volume, double molecular, double turbulent, double mean,
+      esf::detail::IemSource& out) const noexcept {
+    if (iem_) return iem_->source(volume, molecular, turbulent, mean, out);
+    return esf::detail::iem_source(volume, molecular, turbulent,
+        mixing_cd(cell,component), mixing_control(cell,component), mean, out);
   }
   Status configure_dynamic_exchange(MPI_Comm comm,const CartesianGeometryPlan &geometry,
       MeshPatch patch,std::uint64_t maximum_bytes) {
@@ -969,6 +986,7 @@ public:
     transport_ready_ = false;
     transport_pending_ = false;
     correction_seed_ready_ = false;
+    mixing_batches_ = 0;
     unsigned invalid_input = accepted.size != spec_.fields || trial.size != spec_.fields ||
         sources.size != ns_ - 1 || mean_species.size != ns_ - 1 || !(dt > 0) ||
         !std::isfinite(dt) || !std::isfinite(1/dt) || cache.components!=4 ||
@@ -1203,7 +1221,7 @@ public:
           // TCR control is applied once by Workspace::advance below.
           if (esf::detail::iem_source(cell_volume(kernels,cell),
                   cache.unchecked(cell,2),cache.unchecked(cell,3),
-                  2/c_z_,1,0,mixing)!=portable::Status::success ||
+                  mixing_cd(),1,0,mixing)!=portable::Status::success ||
               !(mixing.implicit_sink_density>0)) return numerical();
           request.mixing_time_s = density/(2*mixing.implicit_sink_density);
           // The frozen, tuple-limited stochastic RHS is included above.
@@ -1830,6 +1848,10 @@ public:
     if (MPI_Comm_rank(communicator,&rank)!=MPI_SUCCESS) return {StatusCode::mpi_failure,10237};
     if(rank==0)std::fprintf(stdout,"thermo_queries calls=%llu cache_hits=%llu state=physical_and_auxiliary native_eos=%d\n",global[0],global[1],int(native_eos_compatible_));
     if(rank==0 && thermal_reuse_)std::fprintf(stdout,"thermo_pressure_reuses calls=%llu\n",global[2]);
+    if(rank==0 && iem_)
+      std::fprintf(stdout,"mixing_model name=%s id=%u cd=%.17g fields=%u source_batches=%llu rank=0\n",
+          comb::kIem.name, comb::kIem.id, iem_->cd, unsigned(spec_.fields),
+          static_cast<unsigned long long>(mixing_batches_));
     pressure_reuses_=query_calls_=query_hits_=0;
     return {};
   }
@@ -2208,6 +2230,8 @@ private:
   std::vector<std::uint8_t> noble_;
   double mixture_offset_{};
   EsfSpec spec_;
+  std::optional<comb::Iem> iem_;
+  std::uint64_t mixing_batches_{};
   Int3 cells_{}, begin_{}, global_cells_{};
   std::size_t ns_{}, stride_{}, count_{};
   PlanFingerprint gas_fingerprint_{};
