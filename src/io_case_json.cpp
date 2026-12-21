@@ -684,6 +684,62 @@ bool parse_spray(yyjson_val *value, SpraySpec &s) {
   return detail::valid_spray_spec(s);
 }
 
+static bool parse_fuels(yyjson_val* values, std::vector<FuelStream>& out) {
+  if (!yyjson_is_arr(values) || yyjson_arr_size(values) == 0U ||
+      yyjson_arr_size(values) > kMaxFuelStreams) return false;
+  for (std::size_t i = 0; i < yyjson_arr_size(values); ++i) {
+    auto* item = yyjson_arr_get(values, i);
+    auto* mix = yyjson_obj_get(item, "composition");
+    auto* fuels = yyjson_obj_get(item, "combustibles");
+    auto* patch = yyjson_obj_get(item, "patch");
+    auto* face = yyjson_obj_get(item, "face");
+    auto* reference = yyjson_obj_get(item, "bilger_reference");
+    const auto basis = string_value(item, "basis");
+    FuelStream stream;
+    if (yyjson_obj_size(item) != 4U + (patch != nullptr) + (face != nullptr) +
+                                 (reference != nullptr) ||
+        !basis || (*basis != "mass" && *basis != "mole") ||
+        !yyjson_is_obj(mix) || yyjson_obj_size(mix) > kMaxTransportedScalars + 1U ||
+        !yyjson_is_arr(fuels) || yyjson_arr_size(fuels) == 0U ||
+        yyjson_arr_size(fuels) > yyjson_obj_size(mix) ||
+        !finite_real(yyjson_obj_get(item, "minimum_kmol_per_kg"),
+                     stream.minimum_kmol_per_kg.emplace()) ||
+        *stream.minimum_kmol_per_kg < 0. || (face && patch)) return false;
+    stream.basis = *basis;
+    if (face) {
+      const auto name = string_value(item, "face");
+      if (!name || name->empty()) return false;
+      stream.face = *name;
+    }
+    if (patch) {
+      std::uint32_t label{};
+      if (!parse_uint32(patch, label) || !label || label > INT32_MAX) return false;
+      stream.patch = static_cast<std::int32_t>(label);
+    }
+    if (reference) {
+      if (!yyjson_is_bool(reference)) return false;
+      stream.bilger_reference = yyjson_get_bool(reference);
+    }
+    std::size_t j{}, n{};
+    yyjson_val *key{}, *value{};
+    yyjson_obj_foreach(mix, j, n, key, value) {
+      double amount{};
+      if (!finite_real(value, amount) || amount < 0.) return false;
+      stream.composition.emplace_back(
+          std::string(yyjson_get_str(key), yyjson_get_len(key)), amount);
+    }
+    yyjson_arr_foreach(fuels, j, n, value) {
+      if (!yyjson_is_str(value)) return false;
+      stream.combustibles.emplace_back(yyjson_get_str(value), yyjson_get_len(value));
+    }
+    // Object and set order are not part of the run identity.
+    std::sort(stream.composition.begin(), stream.composition.end());
+    std::sort(stream.combustibles.begin(), stream.combustibles.end());
+    out.push_back(std::move(stream));
+  }
+  return true;
+}
+
 bool parse_reaction(yyjson_val* value, ReactionSpec& out) {
   const auto model = string_value(value, "model");
   const auto representation = string_value(value, "representation");
@@ -712,7 +768,14 @@ bool parse_reaction(yyjson_val* value, ReactionSpec& out) {
     out.representation = ReactionSpec::Representation::direct_cantera;
     const auto file = string_value(value, "mechanism_file");
     auto* solver = yyjson_obj_get(value, "chemistry_solver");
-    if (yyjson_obj_size(value) != keys || !file ||
+    auto* streams = yyjson_obj_get(value, "fuels");
+    out.generated_rates = yyjson_obj_get(value, "rates") != nullptr;
+    out.unscreened = yyjson_obj_get(value, "screen") != nullptr;
+    if (yyjson_obj_size(value) != keys + (streams != nullptr) + out.generated_rates +
+                                    out.unscreened || !file ||
+        (out.generated_rates && !equals(string_value(value, "rates"), "generated")) ||
+        (out.unscreened && !equals(string_value(value, "screen"), "none")) ||
+        (streams && !parse_fuels(streams, out.fuels)) ||
         !object_has_exact_keys(solver, {"relative_tolerance", "absolute_tolerance", "maximum_internal_steps"}) ||
         !finite_real(yyjson_obj_get(solver, "relative_tolerance"), out.relative_tolerance) ||
         !finite_real(yyjson_obj_get(solver, "absolute_tolerance"), out.absolute_tolerance) ||

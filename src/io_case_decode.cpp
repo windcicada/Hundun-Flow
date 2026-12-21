@@ -182,6 +182,35 @@ class WireReader {
   std::size_t position_{};
 };
 
+static bool read_fuels(WireReader& reader, ReactionSpec& reaction) {
+  std::uint8_t generated{}, unscreened{};
+  std::uint16_t count{};
+  if (!reader.byte(generated) || generated > 1U ||
+      !reader.byte(unscreened) || unscreened > 1U ||
+      !reader.u16(count) || count > kMaxFuelStreams ||
+      (count == 0U && !unscreened)) return false;
+  reaction.generated_rates = generated != 0U;
+  reaction.unscreened = unscreened != 0U;
+  reaction.fuels.resize(count);
+  for (auto& stream : reaction.fuels) {
+    std::uint8_t reference{};
+    std::uint16_t n{};
+    if (!reader.text(stream.basis) || !reader.text(stream.face) ||
+        !reader.i32(stream.patch) || !reader.byte(reference) || reference > 1U ||
+        !reader.real(stream.minimum_kmol_per_kg.emplace()) ||
+        !reader.u16(n) || n == 0U || n > kMaxTransportedScalars + 1U) return false;
+    stream.bilger_reference = reference != 0U;
+    stream.composition.resize(n);
+    for (auto& [name, amount] : stream.composition)
+      if (!reader.text(name) || !reader.real(amount)) return false;
+    if (!reader.u16(n) || n == 0U || n > stream.composition.size()) return false;
+    stream.combustibles.resize(n);
+    for (auto& name : stream.combustibles)
+      if (!reader.text(name)) return false;
+  }
+  return true;
+}
+
 bool read_transported_scalars(
     WireReader& reader,
     std::vector<TransportedScalarSpec>& scalars) {
@@ -382,6 +411,9 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
     auto fluid_side = ImmersedFluidSide::outside;
     auto reconstruction_policy = IbmReconstructionPolicy::strict_quadratic;
     if (!reader.byte(version)) return invalid_case(detail_wire);
+    if (version == kFuelWireVersion &&
+        (!read_fuels(reader, model.reaction) || !reader.byte(version)))
+      return invalid_case(detail_wire);
     std::uint32_t reference_outer_iterations{};
     if (version == kReferenceOuterWireVersion &&
         (!reader.u32(reference_outer_iterations) || reference_outer_iterations == 0U ||
@@ -658,7 +690,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
           model.legacy_time_fingerprint == model.fingerprint)) ||
         !read_cold_stopping(reader, model) ||
         (cfl_band_wire && !read_cfl_band(reader, model.time)) ||
-        !unique_reference_paths(model) ||
+        !valid_fuels(model) || !unique_reference_paths(model) ||
         model.data_files.size() + (model.spray ? 1U : 0U) +
                 (model.patch_inlets ? 1U : 0U) +
                 (model.immersed_boundary && model.immersed_boundary->marker_file ? 1U : 0U) +

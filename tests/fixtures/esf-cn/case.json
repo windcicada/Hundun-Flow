@@ -297,6 +297,7 @@
   "reaction": {
     "model": "esf_tpdf",
     "representation": "direct_cantera",
+    "screen": "none",
     "mechanism_file": "mechanism.yaml",
     "mechanism_sha256": "b0037fc6285e4ff17d100414ee6cc81c86d27a7b690b9b12a2c002b14ab61ccd",
     "phase": "synthetic-gas",

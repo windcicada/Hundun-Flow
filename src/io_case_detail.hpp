@@ -19,6 +19,8 @@ inline constexpr std::size_t kMaxScalarsPerFace = 64U;
 
 inline constexpr std::size_t kMaxTransportedScalars = 64U;
 
+inline constexpr std::size_t kMaxFuelStreams = 256U + 6U;
+
 inline constexpr std::size_t kMaxStableNameBytes = 255U;
 
 enum Detail : std::uint32_t {
@@ -78,6 +80,10 @@ bool valid_time(const TimeControlSpec& time) noexcept;
 
 bool valid_direct_name(std::string_view text, std::string_view extension,
                        fs::path& out);
+
+bool bind_fuels(ValidatedModel& model);
+
+bool valid_fuels(const ValidatedModel& model);
 
 bool valid_patch_inlets(const ValidatedModel& model);
 

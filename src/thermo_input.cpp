@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "data_case_ids.hpp"
+#include "data_case_name_detail.hpp"
 #include "physics.hpp"
 
 #include "thermo_input_detail.hpp"
@@ -62,18 +63,7 @@ Status invalid(std::uint32_t detail) noexcept {
 }
 
 bool valid_name(std::string_view value) noexcept {
-  if (value.empty() || value.size() > kMaximumNameBytes) {
-    return false;
-  }
-  for (const unsigned char character : value) {
-    if (!((character >= 'a' && character <= 'z') ||
-          (character >= 'A' && character <= 'Z') ||
-          (character >= '0' && character <= '9') || character == '_' ||
-          character == '-')) {
-      return false;
-    }
-  }
-  return true;
+  return hundun::detail::scalar_name(value, kMaximumNameBytes);
 }
 
 bool finite_positive(double value) noexcept {

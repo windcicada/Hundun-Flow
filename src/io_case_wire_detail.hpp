@@ -45,4 +45,6 @@ inline constexpr std::uint8_t kCflDefinitionWireVersion = 23U;
 
 inline constexpr std::uint8_t kReferenceOuterWireVersion = 24U;
 
+inline constexpr std::uint8_t kFuelWireVersion = 25U;
+
 }  // namespace hundun::case_input

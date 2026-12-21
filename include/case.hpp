@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace hundun {
@@ -155,6 +156,18 @@ struct EsfSpec {
   TcrSpec tcr;
 };
 
+// A fuel stream includes its diluents. Only the explicitly named
+// combustibles participate in activation and net fuel consumption.
+struct FuelStream {
+  std::string basis; // mass or mole
+  std::vector<std::pair<std::string, double>> composition;
+  std::vector<std::string> combustibles;
+  std::string face;
+  std::int32_t patch{};
+  std::optional<double> minimum_kmol_per_kg;
+  bool bilger_reference{};
+};
+
 struct ReactionSpec {
   ReactionMode mode{ReactionMode::none};
   std::string mechanism_sha256;
@@ -172,6 +185,9 @@ struct ReactionSpec {
   double mixing_c_z{1.0};
   double turbulent_schmidt{0.7};
   std::optional<EsfSpec> esf;
+  std::vector<FuelStream> fuels;
+  bool generated_rates{};
+  bool unscreened{};
 };
 
 struct SprayInjectionSpec {

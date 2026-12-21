@@ -690,6 +690,27 @@ Status compile_on_root(const fs::path& case_root, int rank,
       hash.real(r.relative_tolerance); hash.real(r.absolute_tolerance);
       hash.integer(r.maximum_internal_steps); hash.real(r.mixing_c_z);
       hash.real(r.turbulent_schmidt);
+      if (!r.fuels.empty() || r.generated_rates || r.unscreened) {
+        hash.text("gas-streams");
+        hash.integer(static_cast<std::uint8_t>(r.generated_rates));
+        hash.integer(static_cast<std::uint8_t>(r.unscreened));
+        hash.integer(r.fuels.size());
+        for (const auto& feed : r.fuels) {
+          hash.text(feed.basis);
+          hash.text(feed.face);
+          hash.integer(feed.patch);
+          hash.integer(static_cast<std::uint8_t>(feed.bilger_reference));
+          if (!feed.minimum_kmol_per_kg) return invalid_case(detail_json_value);
+          hash.real(*feed.minimum_kmol_per_kg);
+          hash.integer(feed.composition.size());
+          for (const auto& [name, amount] : feed.composition) {
+            hash.text(name);
+            hash.real(amount);
+          }
+          hash.integer(feed.combustibles.size());
+          for (const auto& name : feed.combustibles) hash.text(name);
+        }
+      }
       if (r.esf) {
         const auto& e = *r.esf;
         hash.integer(e.fields); hash.integer(e.seed);
@@ -783,10 +804,12 @@ Status compile_on_root(const fs::path& case_root, int rank,
     }
 
     if (yyjson_val* input = yyjson_obj_get(root, "patch_inlets")) {
-      model.patch_inlets.emplace();
+      if (!parse_patch_inlets(input, model.patch_inlets.emplace()) ||
+          !model.mesh.has_exact_cells) return invalid_case(detail_json_value);
+    }
+    if (!bind_fuels(model)) return invalid_case(detail_json_value);
+    if (model.patch_inlets) {
       PatchInletsSpec& inlets = *model.patch_inlets;
-      if (!parse_patch_inlets(input, inlets) || !model.mesh.has_exact_cells)
-        return invalid_case(detail_json_value);
       UniqueFd descriptor;
       struct stat metadata {};
       fs::path relative;

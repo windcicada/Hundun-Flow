@@ -84,6 +84,27 @@ class WireWriter {
   std::vector<std::uint8_t> bytes_;
 };
 
+static bool write_fuels(WireWriter& writer, const ReactionSpec& reaction) {
+  writer.byte(reaction.generated_rates ? 1U : 0U);
+  writer.byte(reaction.unscreened ? 1U : 0U);
+  writer.u16(static_cast<std::uint16_t>(reaction.fuels.size()));
+  for (const auto& stream : reaction.fuels) {
+    if (!writer.text(stream.basis) || !writer.text(stream.face)) return false;
+    writer.i32(stream.patch);
+    writer.byte(stream.bilger_reference ? 1U : 0U);
+    writer.real(*stream.minimum_kmol_per_kg);
+    writer.u16(static_cast<std::uint16_t>(stream.composition.size()));
+    for (const auto& [name, amount] : stream.composition) {
+      if (!writer.text(name)) return false;
+      writer.real(amount);
+    }
+    writer.u16(static_cast<std::uint16_t>(stream.combustibles.size()));
+    for (const auto& name : stream.combustibles)
+      if (!writer.text(name)) return false;
+  }
+  return true;
+}
+
 void write_boundary(WireWriter& writer, const BoundaryFaceSpec& face) {
   writer.choice(face.flow_kind);
   writer.choice(face.thermal_kind);
@@ -229,7 +250,7 @@ Status serialize_model(const ValidatedModel& model,
     }
     if ((model.thermophysics.fixed_pressure_pa > 0 &&
          model.pressure_reference != PressureReferenceKind::boundary_absolute) ||
-        !detail::valid_reaction_spec(model.reaction) ||
+        !detail::valid_reaction_spec(model.reaction) || !valid_fuels(model) ||
         (model.spray && !detail::valid_spray_spec(*model.spray)) ||
         !valid_canonical_mesh(model.mesh) ||
         !case_id::known(model.pressure_reference) ||
@@ -293,6 +314,11 @@ Status serialize_model(const ValidatedModel& model,
         model.solver.pressure.mg_correction_scaling !=
             MgCorrectionScaling::residual_minimizing;
     WireWriter writer;
+    if (!model.reaction.fuels.empty() || model.reaction.generated_rates ||
+        model.reaction.unscreened) {
+      writer.byte(kFuelWireVersion);
+      if (!write_fuels(writer, model.reaction)) return invalid_case(detail_wire);
+    }
     if (model.solver.reference_outer_iterations != 0U) {
       writer.byte(kReferenceOuterWireVersion);
       writer.u32(model.solver.reference_outer_iterations);

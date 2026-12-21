@@ -2,11 +2,12 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "data_case_ids.hpp"
+#include "data_case_name_detail.hpp"
 #include "io_case_detail.hpp"
+#include "data_feed_detail.hpp"
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -201,16 +203,7 @@ bool valid_canonical_mesh(const CartesianMeshSpec& mesh) noexcept {
 }
 
 bool valid_name(std::string_view value) noexcept {
-  if (value.empty() || value.size() > kMaxStableNameBytes) {
-    return false;
-  }
-  for (const unsigned char character : value) {
-    if (!(std::isalnum(character) != 0 || character == '_' ||
-          character == '-')) {
-      return false;
-    }
-  }
-  return true;
+  return hundun::detail::scalar_name(value, kMaxStableNameBytes);
 }
 
 bool valid_boundary(const BoundaryFaceSpec& face) {
@@ -367,6 +360,94 @@ bool valid_direct_name(std::string_view text, std::string_view extension,
   out = std::move(candidate);
   return true;
 }
+
+// Root compilation fills missing species values. Wire validation must instead
+// require a complete, already resolved boundary on every receiving rank.
+template<class Face>
+static bool set_fuel(Face& face, const std::vector<TransportedScalarSpec>& scalars,
+                     const std::vector<std::string>& names,
+                     const std::vector<double>& mass) {
+  switch (face.flow_kind) {
+    case BoundaryKind::velocity_inlet:
+    case BoundaryKind::mass_flow_inlet:
+    case BoundaryKind::static_state_inlet:
+    case BoundaryKind::total_state_inlet:
+    case BoundaryKind::nscbc_inlet: break;
+    default: return false;
+  }
+  std::size_t count{};
+  for (const auto& scalar : scalars) {
+    if (scalar.role != TransportedScalarRole::species) continue;
+    ++count;
+    const auto& name = scalar.stable_name;
+    const auto pos = std::find(names.begin(), names.end(), name);
+    if (pos == names.end()) return false;
+    const double y = mass[static_cast<std::size_t>(pos - names.begin())];
+    auto found = std::find_if(face.scalars.begin(), face.scalars.end(),
+        [&](const auto& s) { return s.stable_name == name; });
+    if (found == face.scalars.end()) {
+      if constexpr (std::is_const_v<Face>) return false;
+      else face.scalars.push_back({name, ScalarBoundaryKind::dirichlet, y});
+    } else {
+      if (found->kind != ScalarBoundaryKind::dirichlet ||
+          std::abs(found->value - y) > 1.e-12 * y) return false;
+      if constexpr (!std::is_const_v<Face>) found->value = y;
+    }
+  }
+  return count + 1U == names.size() && valid_boundary(face);
+}
+
+template<class Model>
+static bool resolve_fuels(Model& model) {
+  const auto& reaction = model.reaction;
+  if (reaction.fuels.empty() && !reaction.generated_rates && !reaction.unscreened)
+    return true;
+  if (reaction.representation != ReactionSpec::Representation::direct_cantera ||
+      reaction.mode == ReactionMode::none || reaction.fuels.size() > kMaxFuelStreams)
+    return false;
+  if (reaction.unscreened)
+    return reaction.fuels.empty() && reaction.esf &&
+           !dynamic_tcr_model(reaction.esf->tcr.model);
+  if (reaction.fuels.empty()) return false;
+
+  std::vector<std::string> names;
+  std::vector<double> weights, mass;
+  for (const auto& s : model.thermophysics.species) {
+    names.push_back(s.stable_name);
+    weights.push_back(s.molecular_weight);
+  }
+  constexpr std::array<std::string_view, 6U> faces{
+      "x_min", "x_max", "y_min", "y_max", "z_min", "z_max"};
+  std::set<std::string_view> bound_faces;
+  std::set<std::int32_t> bound_patches;
+  bool has_reference = false;
+  for (const auto& stream : reaction.fuels) {
+    if ((stream.bilger_reference && has_reference) ||
+        !stream.minimum_kmol_per_kg || !std::isfinite(*stream.minimum_kmol_per_kg) ||
+        *stream.minimum_kmol_per_kg < 0. || stream.patch < 0 ||
+        !detail::feed_mass(stream, names, weights, mass)) return false;
+    has_reference |= stream.bilger_reference;
+    if (!stream.face.empty()) {
+      const auto it = std::find(faces.begin(), faces.end(), stream.face);
+      if (stream.patch || it == faces.end() || !bound_faces.insert(stream.face).second ||
+          !set_fuel(model.boundaries[static_cast<std::size_t>(it - faces.begin())],
+                    model.transported_scalars, names, mass)) return false;
+    } else if (stream.patch) {
+      if (!model.patch_inlets || !bound_patches.insert(stream.patch).second)
+        return false;
+      auto& patches = model.patch_inlets->patches;
+      const auto it = std::find_if(patches.begin(), patches.end(),
+          [&](const PatchInletSpec& p) { return p.label == stream.patch; });
+      if (it == patches.end() ||
+          !set_fuel(it->boundary, model.transported_scalars, names, mass)) return false;
+    }
+  }
+  return true;
+}
+
+bool bind_fuels(ValidatedModel& model) { return resolve_fuels(model); }
+
+bool valid_fuels(const ValidatedModel& model) { return resolve_fuels(model); }
 
 bool valid_patch_inlets(const ValidatedModel& model) {
   if (!model.patch_inlets) return true;

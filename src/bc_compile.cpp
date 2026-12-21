@@ -2,9 +2,9 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "data_case_ids.hpp"
+#include "data_case_name_detail.hpp"
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -111,16 +111,7 @@ bool valid_scalar_kind(ScalarBoundaryKind kind) noexcept {
 }
 
 bool valid_stable_name(std::string_view value) noexcept {
-  if (value.empty() || value.size() > kMaxStableNameBytes) {
-    return false;
-  }
-  for (const unsigned char character : value) {
-    if (std::isalnum(character) == 0 && character != '_' &&
-        character != '-') {
-      return false;
-    }
-  }
-  return true;
+  return hundun::detail::scalar_name(value, kMaxStableNameBytes);
 }
 
 bool valid_scalar_catalog(const ValidatedModel& model) noexcept {
