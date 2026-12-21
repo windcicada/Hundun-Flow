@@ -85,8 +85,8 @@ public:
         }
         for (const auto &species : model.thermophysics.species)
           config.species_names.push_back(species.stable_name);
-        if (rates) {
-          config.rates=rates;
+        config.rates=rates;
+        if (config.chemistry.fixed_material_interval) {
           for (std::size_t i=0;i<config.species_names.size();++i) {
             const auto found=std::any_of(model.transported_scalars.begin(),
                 model.transported_scalars.end(),[&](const auto& scalar) {

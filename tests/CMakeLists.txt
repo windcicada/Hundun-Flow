@@ -12,3 +12,11 @@ foreach(model IN ITEMS tcr tcr_dynamic tcr_dyn711)
   target_link_libraries(${model}_test PRIVATE hundun_solver)
   add_test(NAME ${model} COMMAND ${model}_test)
 endforeach()
+
+# Supplied GTMC input, invoked explicitly without a legacy driver regression.
+if(HUNDUN_ENABLE_REACTING_CANTERA)
+  add_executable(gas_fields_test integration/gas_fields.cpp)
+  target_compile_definitions(gas_fields_test PRIVATE HUNDUN_REACTING_CANTERA=1)
+  target_include_directories(gas_fields_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+  target_link_libraries(gas_fields_test PRIVATE hundun_solver hundun_portable_cantera)
+endif()

@@ -309,12 +309,13 @@ Workspace make_workspace(const std::filesystem::path &mechanism,
       Cantera::newSolution(mechanism.string(), phase, "mixture-averaged");
   result.thermo = result.solution->thermo();
   if (continuous_enthalpy) continue_enthalpy(*result.thermo);
+  const auto trials=detail::jl4_trials(*result.solution);
   detail::install_order_rates(result.solution);
   result.kinetics = result.solution->kinetics();
   result.kerosene = detail::kerosene_material(result.solution);
   result.transport = result.solution->transport();
-  result.molar=std::make_unique<detail::MolarReactor>(*result.thermo,*result.kinetics,rates);
-  result.dependent=rates ? dependent : result.thermo->speciesIndex("N2");
+  result.molar=std::make_unique<detail::MolarReactor>(*result.thermo,*result.kinetics,rates,trials);
+  result.dependent=dependent;
   result.reactor = std::make_shared<Cantera::IdealGasConstPressureReactor>(
       result.solution, false);
   result.network = std::make_unique<Cantera::ReactorNet>(result.reactor);
@@ -392,9 +393,14 @@ CanteraBackendRuntime::CanteraBackendRuntime(const CanteraBackendConfig &config)
         rates.molecular_weights!=probe->thermo()->molecularWeights())
       throw std::invalid_argument("generated rates do not match the material reactor");
     impl_->rates=config.rates;
-    impl_->dependent=config.dependent;
     impl_->reaction_model="generated_material_cvode";
   }
+  if (config.dependent!=Cantera::npos && config.dependent>=probe->thermo()->nSpecies())
+    throw std::invalid_argument("invalid material closure species");
+  // A standalone caller can omit the product's transported-scalar mapping.
+  impl_->dependent=config.dependent;
+  if (config.chemistry.molar_reference_controls && config.dependent==Cantera::npos)
+    impl_->dependent=probe->thermo()->speciesIndex("N2");
   impl_->composition = chemistry::composition(*probe->thermo());
   if (probe->thermo()->type() != "ideal-gas")
     throw std::invalid_argument(
@@ -498,8 +504,8 @@ bool CanteraBackendRuntime::matches(const CanteraBackendConfig &config) const {
       config.mechanism.sha256 != impl_->sha256 ||
       config.mechanism.phase != impl_->phase ||
       config.continuous_enthalpy != impl_->continuous_enthalpy ||
-      config.rates!=impl_->rates || (config.rates &&
-          (config.dependent!=impl_->dependent || !config.chemistry.fixed_material_interval)) ||
+      config.rates!=impl_->rates || (config.rates && !config.chemistry.fixed_material_interval) ||
+      (config.dependent!=Cantera::npos && config.dependent!=impl_->dependent) ||
       config.minimum_temperature != impl_->minimum_temperature ||
       config.maximum_temperature != impl_->maximum_temperature ||
       config.species_names.size() != impl_->composition.species.size()) {

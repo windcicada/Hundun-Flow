@@ -56,6 +56,18 @@ def _reaction(reaction, index, terms, gas_constant):
                 terms.append(_row((str(index[name]), _number(value))))
         return _row((str(first), str(len(terms))))
 
+    def action(stoich, powers):
+        # Match Cantera's choice of specialized and general stoichiometry.
+        # Expand repeated factors so a negative trial of 2A counts twice.
+        simple = (len(stoich) <= 3 and powers == stoich and sum(stoich.values()) <= 3
+                  and all(float(x).is_integer() for x in stoich.values()))
+        if not simple:
+            return span(powers), "false"
+        first = len(terms)
+        for name, count in stoich.items():
+            terms.extend([_row((str(index[name]), "1."))] * int(count))
+        return _row((str(first), str(len(terms)))), "true"
+
     rate = reaction.rate
     third = reaction.third_body
     bath = {}
@@ -102,7 +114,8 @@ def _reaction(reaction, index, terms, gas_constant):
     for name, coefficient in reaction.reactants.items():
         net[name] = net.get(name, 0.0) - coefficient
     return _row(("Kind::" + kind, "true" if reaction.reversible else "false",
-                 span(forward), span(reaction.products), span(net), span(bath),
+                 *action(reaction.reactants, forward), *action(reaction.products, reaction.products),
+                 span(net), span(bath),
                  high, low, troe))
 
 
@@ -157,7 +170,11 @@ enum class Kind { plain, third, lindemann, troe };
 struct Reaction {
   Kind kind;
   bool reversible;
-  Span forward, reverse, net, bath;
+  Span forward;
+  bool simple_forward;
+  Span reverse;
+  bool simple_reverse;
+  Span net, bath;
   Arrhenius high, low;
   double troe[4];
 };
@@ -171,11 +188,24 @@ double weighted_sum(Span range, const double* values) {
   return sum;
 }
 
-double mass_action(Span range, const double* c) {
-  double value = 1.;
+double mass_action(Span range, bool simple, const double* c) {
+  // Signed Newton iterates follow Cantera 3.2 StoichManager, including
+  // repeated factors. No clamp is applied to the state or the integrator.
+  if (simple) {
+    double value=1.;
+    int negative=0;
+    for (int j=range.begin;j<range.end;++j) {
+      const double x=c[kTerms[j].species];
+      negative+=x<0.;
+      value*=x;
+    }
+    return negative>1 ? 0. : value;
+  }
+  double value=1.;
   for (int j=range.begin;j<range.end;++j) {
     const auto [k,n] = kTerms[j];
-    value *= n==1. ? c[k] : (n==2. ? c[k]*c[k] : std::pow(c[k],n));
+    if (c[k]<=0.) return 0.;
+    value*=std::pow(c[k],n);
   }
   return value;
 }
@@ -224,8 +254,8 @@ int production(const double* c, double* wdot, const double* cached,
     if (!cached) coefficients(rxn,t,log_t,potential,local);
     const double* a = cached ? cached+4*j : local;
     const double k = rate(rxn,c,a);
-    const double qf = k * mass_action(rxn.forward,c);
-    const double qr = rxn.reversible ? k*a[3]*mass_action(rxn.reverse,c) : 0.;
+    const double qf = k * mass_action(rxn.forward,rxn.simple_forward,c);
+    const double qr = rxn.reversible ? k*a[3]*mass_action(rxn.reverse,rxn.simple_reverse,c) : 0.;
     if (!std::isfinite(qf) || !std::isfinite(qr)) return 4;
     if (forward) forward[j]=qf;
     if (reverse) reverse[j]=qr;

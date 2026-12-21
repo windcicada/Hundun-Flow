@@ -79,6 +79,48 @@ private:
   double negative_floor_, fractional_floor_;
 };
 
+// Only the linked JL4 law uses signed fuel trials and suppresses the other
+// negative trial concentrations. Identify it before installing order rates;
+// neither the phase label nor the presence of methane selects this policy.
+inline std::vector<bool> jl4_trials(Cantera::Solution& solution) {
+  auto& phase=*solution.thermo();
+  auto& kinetics=*solution.kinetics();
+  if (phase.nSpecies()!=7 || kinetics.nReactions()!=5 ||
+      phase.speciesIndex("N2")==Cantera::npos) return {};
+  struct Channel {
+    Cantera::Composition reactants, products, powers;
+    bool reversible;
+  };
+  const Channel channels[]={
+    {{{"CH4",1},{"O2",.5}},{{"CO",1},{"H2",2}},{{"CH4",.5},{"O2",1.25}},false},
+    {{{"CH4",1},{"H2O",1}},{{"CO",1},{"H2",3}},{},false},
+    {{{"H2",1},{"O2",.5}},{{"H2O",1}},{{"H2",.25},{"O2",1.5}},false},
+    {{{"H2O",1},{"O2",1},{"H2",1}},{{"H2",2},{"O2",1.5}},
+        {{"H2",-.75},{"O2",1},{"H2O",1}},false},
+    {{{"CO",1},{"H2O",1}},{{"CO2",1},{"H2",1}},{},true}
+  };
+  unsigned matched=0;
+  for (std::size_t i=0;i<5;++i) {
+    const auto rxn=kinetics.reaction(i);
+    if (rxn->rate()->type()!="Arrhenius" || rxn->thirdBody()) return {};
+    auto orders=rxn->reactants;
+    for (const auto& [name,power]:rxn->orders) orders[name]=power;
+    for (unsigned j=0;j<5;++j) {
+      const auto& c=channels[j];
+      if (rxn->reactants==c.reactants && rxn->products==c.products &&
+          orders==(c.powers.empty() ? c.reactants : c.powers) &&
+          rxn->reversible==c.reversible &&
+          rxn->input.hasKey("hundun-order-regularization")==(!c.powers.empty()))
+        matched|=1u<<j;
+    }
+  }
+  if (matched!=31u) return {};
+  std::vector<bool> trials(phase.nSpecies());
+  trials.at(phase.speciesIndex("CH4"))=true;
+  trials.at(phase.speciesIndex("H2"))=true;
+  return trials;
+}
+
 // The opt-in law lives in the hashed mechanism asset. It applies to explicitly
 // tagged irreversible Arrhenius reactions and keeps original SI rate constants.
 // Selected concentration powers move into the rate evaluator; their external

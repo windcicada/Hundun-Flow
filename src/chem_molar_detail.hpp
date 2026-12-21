@@ -16,17 +16,16 @@ namespace hundun::chemistry::detail {
 class MolarReactor final : public Cantera::FuncEval {
 public:
   MolarReactor(Cantera::ThermoPhase& phase, Cantera::Kinetics& kinetics,
-               const std::shared_ptr<const MaterialRates>& rates={})
+               const std::shared_ptr<const MaterialRates>& rates,
+               const std::vector<bool>& trials)
       : phase_(phase), kinetics_(kinetics), solver_(Cantera::newIntegrator("CVODE")),
         initial_(phase.nSpecies()), fractions_(phase.nSpecies()), weights_(phase.molecularWeights()), tolerances_(phase.nSpecies()) {
     rates_=rates;
     if (rates_) {
       coefficients_.resize(4*rates_->reactions);
       potential_.resize(neq());
-    } else if (phase.name()=="jl4") {
-      jl4_=true;
-      for(std::size_t i=0;i<neq();++i)
-        signed_.push_back(phase.speciesName(i)=="CH4" || phase.speciesName(i)=="H2");
+    } else {
+      signed_=trials;
     }
     solver_->setMethod(Cantera::BDF_Method);
     solver_->setLinearSolverType("DENSE");
@@ -77,7 +76,7 @@ public:
       evaluate(rates);
     } else {
       for(std::size_t i=0;i<neq();++i)
-        fractions_[i]=jl4_ && !signed_[i] ? std::max(0.,y[i]*weights_[i]) : y[i]*weights_[i];
+        fractions_[i]=!signed_.empty() && !signed_[i] ? std::max(0.,y[i]*weights_[i]) : y[i]*weights_[i];
       phase_.setMassFractions_NoNorm(fractions_.data());
       phase_.setState_TD(temperature_,density_);
       kinetics_.getNetProductionRates(rates);
@@ -108,7 +107,7 @@ private:
   double relative_{-1.},absolute_{-1.};
   bool reference_{};
   double temperature_{},density_{};
-  bool initialized_{},jl4_{};
+  bool initialized_{};
   std::vector<bool> signed_;
 };
 }
