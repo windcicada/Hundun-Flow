@@ -33,7 +33,7 @@
 | 调用方 | 松弛目标与状态 | 可检查的响应 |
 | --- | --- | --- |
 | [通用 ESF 输运](../src/pdf_trial_transport.cpp) | 逐物理场使用当前传入的均值质量分数或有符号比焓，以双精度计算混合源。IEM 自身无历史，调用方管理场、种子、步号和输运缓存 | 固定体积、黏度和目标，`c_z` 减半时 β 与非零显式源均加倍。查看 `mixing_model` 的名称、编号、`cd`、场数和 `source_batches`。后者计新建物理源项的批次，不能当作求解次数 |
-| [COAST PDF 输运](../src/pdf_transport_detail.hpp) | 单精度 `PdfIem::rates` 使用已经完成两遍输运的辅助场作为目标。物理场各解七个比摩尔数和一个比焓。辅助场不承受同类松弛 | 同一场的右端和随机源保持独立。检查辅助场先行、分组和逐分量求解结果、逐场组分与焓、总迭代数 |
+| [COAST PDF 输运](../src/pdf_transport_detail.hpp) | 单精度 `PdfIem::rates` 使用已经完成两遍输运的辅助场作为目标。每个物理场求解全部物种的比摩尔数和一个比焓。原 JL4 例含七个物种。辅助场不承受同类松弛 | 同一场的右端和随机源保持独立。检查辅助场先行、分组和逐分量求解结果、逐场组分与焓、总迭代数 |
 
 ### TCR
 
@@ -54,7 +54,8 @@
 [机理读取](../src/chem_coast.cpp)核对 `chemistry.d`、`linkfile.d`、`therm.d`，物种依次为 CH4、O2、CO2、CO、H2O、H2、N2。热力学使用 NASA7 高低温系数。输运分子量按元素质量和分子式计算，用于组分闭合及质量分数转换。计算反应速率时，先用输运分子量把比摩尔数转换为质量分数，再用机理链接文件中的分子量把质量浓度转换为摩尔浓度。原例的这条路径不使用通用 Cantera 配置。
 
 - [反应准入](../src/pdf_state_detail.hpp)要求中心及轴向六邻均为流体，逐场温度满足 [600 K ≤ T < 3200 K](../src/pdf_schedule_detail.hpp)，原例甲烷比摩尔数超过单精度常量 `1.e-16f`。含氢配方对注入的任一燃料组分采用相同门槛。逐场积分后再形成平均源，辅助场只接收平均增量。
-- [通用随机场](../src/pdf_step_detail.hpp)启用化学筛选时，普通场和动态 TCR 共用上述温度范围，燃料判据各自保留。温度范围只决定是否启动化学积分，不截断场温度。
+- [通用随机场](../src/pdf_step_detail.hpp)启用化学筛选时，普通场和动态 TCR 共用上述温度范围，按[入口燃料表](../src/chem_fuel_detail.hpp)中各可燃物的独立阈值筛选，TCR 跟踪标量由模型配置另选。温度范围只决定是否启动化学积分，不截断场温度。
+- 通用 CN 均值与 ESF 组分收支按机理顺序记录。已指定燃料的组分行提供 `net_consumption_kg_s`，总量 `net_fuel_consumption_kg_s` 为指定组分化学源的负和，净生成为负消耗。燃料流中的惰性组分参与 Bilger 参考端组成。喷雾蒸发单列，不计入气相反应消耗。
 - [速率核](../src/chem_rates_detail.hpp)保留各反应指定级数和可逆水煤气变换。甲烷半次幂、氢气四分之一次幂在低于 10⁻¹⁴ mol/cm³ 时作带符号延拓。氢气负 0.75 次幂单独使用 10⁻¹² mol/cm³ 下限。
 - [DVODE](../src/chem_dvode_detail.hpp)在一次反应区间内保持入口温度和密度，以双精度积分七个方程，`MF=22`，相对容差 10⁻⁸，逐分量绝对容差 10⁻¹⁴，内部步数上限 5000。同一进程串行调用。只有返回状态 2 且达到请求时长才写回积分结果。核对 `active`、`vode`、`rhs`、`jac` 及[场平均源和放热率](variables.md)。
 
@@ -71,6 +72,6 @@
 ## 改动后的检查
 
 1. 从[架构检查入口](../tools/check_architecture.py)和[模型检查](../tools/check_model_consistency.py)核对命名、构建、登记唯一性及选项传播。新增有状态模型要声明保存、重建或丢弃哪些量，并落实相应的写入、恢复与提交。新增可视化量要登记单位、掩码和输出开关。
-2. 对照[测试清单](../tests/CMakeLists.txt)和[构建入口](../Makefile)选择已启用的专项。[pdf_group](../tests/unit/pdf_group_test.cpp)在固定非正交块上比较分组和逐分量路径，要求 80 次求解、相同迭代数、两层重叠区在内的数组一致，并检查分批通信和分解复用。该专项的通信计数只适用于测试替身。三种 TCR 数学与历史检查见[反应物根](../tests/unit/models_tcr_test.cpp)、[动态系数](../tests/unit/models_tcr_dynamic_test.cpp)和[动态窗口](../tests/unit/models_tcr_dyn711_test.cpp)。
+2. 对照[测试清单](../tests/CMakeLists.txt)和[构建入口](../Makefile)选择已启用的专项。[pdf_group](../tests/unit/pdf_group_test.cpp)在固定非正交块上比较分组和逐分量路径，按物理场数和物种数检查两遍求解次数（原 JL4 例为 80 次）、相同迭代数、两层重叠区在内的数组一致，并检查分批通信和分解复用。该专项的通信计数只适用于测试替身。三种 TCR 数学与历史检查见[反应物根](../tests/unit/models_tcr_test.cpp)、[动态系数](../tests/unit/models_tcr_dynamic_test.cpp)和[动态窗口](../tests/unit/models_tcr_dyn711_test.cpp)。
 3. 既有的 [IEM](../tests/unit/models_esf_test.cpp)、[TAB](../tests/unit/models_spray_breakup_test.cpp)、[厚膜](../tests/unit/models_spray_thick_test.cpp)、[Vreman](../tests/unit/physics_vreman_test.cpp)、[面散度](../tests/numerical/solver_conservation_test.cpp)和[非对称线性系统](../tests/mpi/solver_krylov_mpi_test.cpp)源码可用于查阅判别量。源码存在不能证明当前构建已运行这些检查。
 4. 记录实际运行选择、数值响应及未覆盖项。涉及历史时，从同一已接受时刻比较连续与恢复后的状态、随机增量和下一步响应。COAST 原档与原生检查点分别验证。模型调用、数值有效性和物理验证的证据分别报告。
