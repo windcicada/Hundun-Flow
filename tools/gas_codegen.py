@@ -71,13 +71,15 @@ def _reaction(reaction, index, terms, gas_constant):
     rate = reaction.rate
     third = reaction.third_body
     bath = {}
+    default = 0.
     if third is not None:
-        # Includes explicit collision partners (default efficiency zero).
-        # Sum the nonnegative weights directly, including unlisted species.
+        # Cantera uses the common molar density plus sparse exceptions.
+        # Explicit collision partners have zero default efficiency.
+        default = third.default_efficiency
         eff = third.efficiencies
-        bath = {s: eff.get(s, third.default_efficiency) for s in index}
-        if any(v < 0 for v in bath.values()):
+        if default < 0 or any(v < 0 for v in eff.values()):
             raise ValueError("negative third-body efficiency")
+        bath = {s: v - default for s, v in eff.items() if s in index}
 
     low = "{}"
     troe = "{}"
@@ -115,7 +117,7 @@ def _reaction(reaction, index, terms, gas_constant):
         net[name] = net.get(name, 0.0) - coefficient
     return _row(("Kind::" + kind, "true" if reaction.reversible else "false",
                  *action(reaction.reactants, forward), *action(reaction.products, reaction.products),
-                 span(net), span(bath),
+                 span(net), span(bath), _number(default),
                  high, low, troe))
 
 
@@ -175,6 +177,7 @@ struct Reaction {
   Span reverse;
   bool simple_reverse;
   Span net, bath;
+  double default_efficiency;
   Arrhenius high, low;
   double troe[4];
 };
@@ -215,7 +218,7 @@ double mass_action(Span range, bool simple, const double* c) {
 void coefficients(const Reaction& rxn, double t, double log_t,
                   const double* potential, double* a) {
   const auto arr = [=](Arrhenius p) {
-    return p.a * std::exp(p.b * log_t - p.theta / t);
+    return p.a * std::exp(p.b * log_t - p.theta * (1./t));
   };
   a[0] = arr(rxn.high);
   a[1] = (rxn.kind==Kind::lindemann || rxn.kind==Kind::troe) ? arr(rxn.low) : 0.;
@@ -229,10 +232,10 @@ void coefficients(const Reaction& rxn, double t, double log_t,
   a[3] = rxn.reversible ? std::min(std::exp(weighted_sum(rxn.net,potential)),1.e300) : 0.;
 }
 
-double rate(const Reaction& rxn, const double* c, const double* a) {
+double rate(const Reaction& rxn, const double* c, const double* a, double total) {
   const double high = a[0];
   if (rxn.kind==Kind::plain) return high;
-  const double bath = weighted_sum(rxn.bath,c);
+  const double bath = rxn.default_efficiency*total + weighted_sum(rxn.bath,c);
   if (rxn.kind==Kind::third) return high * bath;
   if (bath==0.) return 0.;
   const double pr = a[1] * bath / high;
@@ -248,12 +251,14 @@ int production(const double* c, double* wdot, const double* cached,
                double t=0., double log_t=0., const double* potential=nullptr,
                double* forward=nullptr, double* reverse=nullptr) {
   std::fill_n(wdot,kCount,0.);
+  double total=0.;
+  for (int i=0;i<kCount;++i) total+=c[i];
   int j=0;
   for (const auto& rxn:kReactions) {
     double local[4];
     if (!cached) coefficients(rxn,t,log_t,potential,local);
     const double* a = cached ? cached+4*j : local;
-    const double k = rate(rxn,c,a);
+    const double k = rate(rxn,c,a,total);
     const double qf = k * mass_action(rxn.forward,rxn.simple_forward,c);
     const double qr = rxn.reversible ? k*a[3]*mass_action(rxn.reverse,rxn.simple_reverse,c) : 0.;
     if (!std::isfinite(qf) || !std::isfinite(qr)) return 4;

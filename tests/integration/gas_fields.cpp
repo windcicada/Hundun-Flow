@@ -145,9 +145,9 @@ void run(const std::filesystem::path& root,int rank) {
   const auto reference=batch(direct,fuels,model,"direct",rank);
   r.generated_rates=true;
   auto rates=load_rates(MPI_COMM_WORLD,root,r.mechanism_file,r.phase,r.mechanism_sha256);
-  ProductReactionSources fast;
-  check(fast.configure(model,{},root,rates),"generated gas");
-  const auto result=batch(fast,fuels,model,"generated",rank);
+  ProductReactionSources generated_gas;
+  check(generated_gas.configure(model,{},root,rates),"generated gas");
+  const auto result=batch(generated_gas,fuels,model,"generated",rank);
   require(result.size()==reference.size(),"size");
   const auto ns=direct.gas_identity().species_names.size();
   const auto rows=3*3*3*r.esf->fields; const auto first=std::size_t(rows)*ns;
@@ -165,7 +165,7 @@ void run(const std::filesystem::path& root,int rank) {
       at=i;
     }
   }
-  std::fprintf(stdout,"GAS_ERROR rank=%d rate=%g y=%g delta=%g T=%g rho=%g h=%g worst_i=%zu ref=%.16g fast=%.16g\n",
+  std::fprintf(stdout,"GAS_ERROR rank=%d rate=%g y=%g delta=%g T=%g rho=%g h=%g worst_i=%zu ref=%.16g generated=%.16g\n",
       rank,maxima[0],maxima[1],maxima[2],maxima[3],maxima[4],maxima[5],at,reference[at],result[at]);
   MPI_Allreduce(MPI_IN_PLACE,&worst,1,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
   if (!rank) std::cout<<"GAS_COMPARE max_scaled_error="<<worst<<'\n';
