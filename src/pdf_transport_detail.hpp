@@ -4,6 +4,7 @@
 #pragma once
 
 #include "app_mode_detail.hpp"
+#include "data_species_detail.hpp"
 #include "pdf_assembly_detail.hpp"
 #include "pdf_schedule_detail.hpp"
 
@@ -285,6 +286,35 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     });
     return true;
   });
+}
+
+// Storage is always in phase order. Only the lightweight solve descriptors
+// change order, including for a closure species transported by COAST.
+struct PdfColumns {
+  float* value;
+  const float *history, *noise, *scale, *tolerance;
+  const int *limit, *scheme;
+  int cells;
+};
+
+template<class Comm>
+bool transport_fields(const PdfPlan& plan,const PdfGrid& grid,const PdfTime& time,
+                      const PdfColumns& data,PdfPatches patch,Comm& comm,
+                      long long& solves,long long& iterations,
+                      std::vector<PdfResult>* results=nullptr) {
+  std::vector<PdfScalar> state;
+  state.reserve(plan.scalars);
+  for (int i=0;i<plan.scalars;++i) {
+    const int j=plan.slot(i);
+    const auto offset=std::size_t(j)*data.cells;
+    if (!kTvd.selected(data.scheme[j]) || data.limit[j]<=0) return false;
+    state.push_back({data.value+offset,data.history+offset,data.noise+offset,
+                     data.scale[j],data.tolerance[j],unsigned(data.limit[j])});
+  }
+  patch.order=plan.mapping();
+  patch.components=plan.components;
+  return advance_pdf(SolverMode::coast,grid,time,plan.fields,plan.species,state,patch,comm,
+      PdfCounts{{},solves,iterations,results,patch.order,patch.components});
 }
 
 }  // namespace hundun::detail

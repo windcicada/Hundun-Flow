@@ -7,6 +7,8 @@
 #include "chem_source_detail.hpp"
 #include "linsys_equation_detail.hpp"
 #include "pdf_step_detail.hpp"
+#include "gas_fields_transport.hpp"
+#include "gas_fields_io.hpp"
 #include <chrono>
 #include <cstdlib>
 #include <iomanip>
@@ -88,6 +90,7 @@ Row batch(ProductReactionSources& provider,const ValidatedModel& model,
   std::vector<portable::GasSample> samples(count);
   std::size_t selected{};
   double max_delta=0;
+  const bool transport=std::getenv("HUNDUN_TEST_TRANSPORT");
   for (unsigned i=0;i<count;++i) {
     auto* y=state.data()+i*ns;
     const double f=i%7 ? .018+.002*((i+rank)%8) : 0.;
@@ -103,6 +106,21 @@ Row batch(ProductReactionSources& provider,const ValidatedModel& model,
     result.insert(result.end(),wdot.begin(),wdot.end());
   }
   require(selected>0 && selected<count,"activation coverage");
+  if (transport) {
+    gas_fields_transport(patch,model,provider,state,h,samples);
+    result.clear();
+    selected=0;
+    for (unsigned i=0;i<count;++i) {
+      const auto* y=state.data()+i*ns;
+      selected+=fuel.active(y);
+      portable::GasQuery q{rev,gas.composition_fingerprint,
+          portable::GasStateCoordinates::pressure_enthalpy,p,h[i],0,y,ns};
+      portable::GasQueryOutput a{{},d.data(),sp.data(),wdot.data(),ns};
+      require(provider.gas_query()->query_gas(q,a)==portable::Status::success,"transported PH");
+      samples[i]=a.sample;
+      result.insert(result.end(),wdot.begin(),wdot.end());
+    }
+  }
   result.reserve(count*(3*ns+3));
   Row viscosity(count);
   double start=MPI_Wtime();
@@ -158,21 +176,24 @@ Row batch(ProductReactionSources& provider,const ValidatedModel& model,
   require(mapping.size==ns-1,"species layout");
   Row mean(ns-1);
   for (unsigned cell=0;cell<cells;++cell) {
-    std::fill(mean.begin(),mean.end(),0.);
-    double mean_h=0.;
     for (unsigned f=0;f<fields;++f) {
       auto i=cell*fields+f;
       auto row=image[f].values.data()+cell*stride;
       const auto state_out=result.data()+count*ns+i*(2*ns+3);
       std::copy_n(state_out,ns,row);
       row[ns]=state_out[2*ns+2];
-      for (std::size_t s=0;s<mapping.size;++s) mean[s]+=state_out[mapping.data[s]]/fields;
-      mean_h+=row[ns]/fields;
       for (std::size_t k=0;k<stride;++k) aux.values[cell*stride+k]+=row[k]/fields;
       cache.values[4*cell+2]+=viscosity[i]/fields;
     }
     cache.values[4*cell]=cache.values[4*cell+2]/model.transported_scalars.front().molecular_schmidt;
-    check(esf.validate_restart_cell(image,0,cell,{mean.data(),mean.size()},mean_h,
+  }
+  if (const char* dir=std::getenv("HUNDUN_TEST_RESTART"))
+    gas_fields_io(std::filesystem::path(dir)/(std::to_string(model.fingerprint)+"-"+name),
+                  patch,{3*ranks,3,3},model,provider,image,p,dt);
+  for (unsigned cell=0;cell<cells;++cell) {
+    const double* accepted=aux.values.data()+cell*stride;
+    for (std::size_t s=0;s<mapping.size;++s) mean[s]=accepted[mapping.data[s]];
+    check(esf.validate_restart_cell(image,0,cell,{mean.data(),mean.size()},accepted[ns],
         p,provider,thermo,rev),"native material restore");
   }
   if (!rank) std::cout<<"GAS_FIELDS backend="<<name<<" species="<<ns<<" fields="<<fields

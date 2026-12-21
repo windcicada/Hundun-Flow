@@ -170,21 +170,16 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
                          plan.mapping(),plan.components};
   ReactingFields fields{{},a.f("field_temperature"),a.f("field_density"),
                         a.f("field_hdot"),a.f("p"),bc.fluid};
-  std::vector<PdfScalar> state;
   if (std::size_t(plan.scalars)!=fields.scalar.size()) return false;
-  state.reserve(plan.scalars);
-  // Permute the views once. Archive, chemistry and halo storage stay in
-  // phase order. The patch reader and residual register use the same map.
-  for (int i=0; i<plan.scalars; ++i) {
-    const int slot=plan.slot(i), j=plan.flow+slot;
-    if (!kTvd.selected(tvd[j]) || limit[j]<=0) return false;
-    fields.scalar[slot]=f+j*n;
-    state.push_back({fields.scalar[slot],previous_field+j*n,noise+slot*n,scale[j],tol[j],unsigned(limit[j])});
-  }
+  const auto offset=std::size_t(plan.flow)*n;
+  const PdfColumns data{f+offset,previous_field+offset,noise,scale+plan.flow,tol+plan.flow,
+                        limit+plan.flow,tvd+plan.flow,int(n)};
+  for (int j=0;j<plan.scalars;++j)
+    fields.scalar[j]=data.value+std::size_t(j)*n;
   const PdfTime time{a.dt,a.small,model.epsilon,model.mixing};
   auto tick=cpu ? CoastCpu::now() : 0.;
-  if (!advance_pdf(SolverMode::coast,grid,time,plan.fields,plan.species,state,patch,a.linear(),
-                   PdfCounts{{},work.solves,work.iterations,results,plan.mapping(),plan.components})) return false;
+  if (!transport_fields(plan,grid,time,data,patch,a.linear(),work.solves,work.iterations,results))
+    return false;
 
   if (cpu) {
     cpu->scalar.record(tick);
