@@ -397,6 +397,14 @@
   },
   "reaction": {
     "model": "esf_tpdf",
+    "fuels": [
+      {
+        "basis": "mass",
+        "composition": {"CH4": 1.0},
+        "combustibles": ["CH4"],
+        "minimum_kmol_per_kg": 0.0
+      }
+    ],
     "representation": "direct_cantera",
     "mechanism_file": "mechanism.yaml",
     "mechanism_sha256": "a1ca61b0b97847c59ea59e2c0373451c0d1c4cb6a46d3ddde21f7a1d64c05fa1",
