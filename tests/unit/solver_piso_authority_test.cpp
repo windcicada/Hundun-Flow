@@ -330,7 +330,7 @@ bool initialize_flux_history(Int3 cells, CommittedFluxHistory& history) {
   FieldSchema schema;
   if (!registry.declare_field("piso.authority_flux_history", 1U, 0U,
                               history.dependency) ||
-      !registry.freeze(schema)) {
+      !registry.bind_plan(schema)) {
     return false;
   }
   const std::array requests{ArenaFieldRequest{
@@ -531,7 +531,7 @@ bool make_fixture(Fixture& out, bool open_boundary = false,
   const std::array<FieldId, 8U> declared{0U, 1U, 2U, 3U,
                                          4U, 5U, 6U, 7U};
   if (!out.contributions.configure({declared.data(), declared.size()}) ||
-      !out.contributions.freeze()) {
+      !out.contributions.bind_plan()) {
     return false;
   }
   EquationPlanSpec equations;
@@ -1258,11 +1258,11 @@ bool test_coupler_lifecycle_and_mutations() {
       make_field(correction_field, cells, 1U, 1U, 1813U, 2813U);
   OwnedField pressure_energy_response =
       make_field(92U, cells, 1U, 0U, 1814U, 2814U);
-  OwnedFaceField frozen_h_x =
+  OwnedFaceField fixed_h_x =
       make_face(CartesianAxis::x, cells, 2815U);
-  OwnedFaceField frozen_h_y =
+  OwnedFaceField fixed_h_y =
       make_face(CartesianAxis::y, cells, 2816U);
-  OwnedFaceField frozen_h_z =
+  OwnedFaceField fixed_h_z =
       make_face(CartesianAxis::z, cells, 2817U);
   fill(pressure_energy_temporal, 0.0);
   fill(pressure_energy_direction, 0.0);
@@ -1275,11 +1275,11 @@ bool test_coupler_lifecycle_and_mutations() {
       }
     }
   }
-  PressureEnergyFrozenFaceEnthalpy frozen_h{
-      as_const(frozen_h_x.view), as_const(frozen_h_y.view),
-      as_const(frozen_h_z.view), 1815U, 1816U, 0U};
-  frozen_h.local_binding =
-      pressure_energy_frozen_face_enthalpy_local_binding(frozen_h);
+  PressureEnergyFixedFaceEnthalpy fixed_h{
+      as_const(fixed_h_x.view), as_const(fixed_h_y.view),
+      as_const(fixed_h_z.view), 1815U, 1816U, 0U};
+  fixed_h.local_binding =
+      pressure_energy_fixed_face_enthalpy_local_binding(fixed_h);
   PressureEnergyPressureFluxBinding pressure_energy_binding;
   pressure_energy_binding.geometry = &fixture.geometry;
   pressure_energy_binding.boundary = &fixture.boundary;
@@ -1294,7 +1294,7 @@ bool test_coupler_lifecycle_and_mutations() {
   pressure_energy_binding.y_pressure_coefficient = as_const(ay.view);
   pressure_energy_binding.z_pressure_coefficient = as_const(az.view);
   pressure_energy_binding.target_flux = pressure_energy_target_flux;
-  pressure_energy_binding.frozen_face_enthalpy = frozen_h;
+  pressure_energy_binding.fixed_face_enthalpy = fixed_h;
   PisoCartesianPressureWorkLinearization pressure_work_linearization;
   passed &= expect(
       static_cast<bool>(coupler.inspect_cartesian_pressure_work_linearization(
@@ -1466,11 +1466,11 @@ bool test_coupler_lifecycle_and_mutations() {
   fill(thermal_conductivity, 2.0);
   fill(enthalpy_diffusivity, 0.002);
   fill(delta_temperature, 0.0);
-  OwnedFaceField exact_frozen_h_x =
+  OwnedFaceField exact_fixed_h_x =
       make_face(CartesianAxis::x, cells, 2827U);
-  OwnedFaceField exact_frozen_h_y =
+  OwnedFaceField exact_fixed_h_y =
       make_face(CartesianAxis::y, cells, 2827U);
-  OwnedFaceField exact_frozen_h_z =
+  OwnedFaceField exact_fixed_h_z =
       make_face(CartesianAxis::z, cells, 2827U);
   OwnedFaceField directional_h_x =
       make_face(CartesianAxis::x, cells, 2830U);
@@ -1478,17 +1478,17 @@ bool test_coupler_lifecycle_and_mutations() {
       make_face(CartesianAxis::y, cells, 2830U);
   OwnedFaceField directional_h_z =
       make_face(CartesianAxis::z, cells, 2830U);
-  const FrozenConvectionContext exact_convection_context{
+  const ConvectionJacobianContext exact_convection_context{
       1930U, fixture.boundary.revision()};
-  FrozenConvectionFaceField exact_frozen_h;
+  ConvectionJacobianFaceField exact_fixed_h;
   passed &= expect(
-      static_cast<bool>(freeze_cartesian_target_convection_faces(
+      static_cast<bool>(capture_cartesian_target_convection_faces(
           fixture.kernels, fixture.schemes.enthalpy(),
           pressure_energy_target_flux, as_const(target_enthalpy.view), 0U,
           exact_convection_context,
-          {exact_frozen_h_x.view, exact_frozen_h_y.view,
-           exact_frozen_h_z.view},
-          exact_frozen_h)),
+          {exact_fixed_h_x.view, exact_fixed_h_y.view,
+           exact_fixed_h_z.view},
+          exact_fixed_h)),
       "exact Cartesian E_h freezes the same target flux and enthalpy layer");
   PressureEnergyEnthalpyBinding exact_enthalpy_binding;
   exact_enthalpy_binding.geometry = &fixture.geometry;
@@ -1521,13 +1521,13 @@ bool test_coupler_lifecycle_and_mutations() {
       as_const(enthalpy_diffusivity.view);
   exact_enthalpy_binding.target_flux = pressure_energy_target_flux;
   exact_enthalpy_binding.convection_context = exact_convection_context;
-  exact_enthalpy_binding.frozen_face_enthalpy = exact_frozen_h;
+  exact_enthalpy_binding.fixed_face_enthalpy = exact_fixed_h;
   exact_enthalpy_binding.workspace = {
       delta_temperature.view,
       {directional_h_x.view, directional_h_y.view, directional_h_z.view}};
   exact_enthalpy_binding.identity = pressure_energy_binding.identity;
   exact_enthalpy_binding.linearization_policy =
-      FrozenConvectionLinearizationPolicy::semismooth_generalized_zero_slope;
+      ConvectionJacobianLinearizationPolicy::semismooth_generalized_zero_slope;
   PressureEnergyEnthalpyOperator exact_enthalpy_operator;
   PressureEnergyEnthalpyCertificate exact_enthalpy_certificate;
   passed &= expect(
@@ -1544,7 +1544,7 @@ bool test_coupler_lifecycle_and_mutations() {
           exact_block_authority)) &&
           exact_block_authority.valid() &&
           exact_block_authority.scope() == PressureEnergySchurBlockScope::
-                                               exact_cartesian_frozen_spatial,
+                                               exact_cartesian_fixed_spatial,
       "real complete E_p and E_h operators issue exact Cartesian authority");
 
   PressureEnergyPressureFluxBinding flux_only_binding =
@@ -1615,7 +1615,7 @@ bool test_coupler_lifecycle_and_mutations() {
           exact_schur_binding, exact_schur, exact_schur_certificate)) &&
           exact_schur_certificate.valid() &&
           exact_schur_certificate.jacobian_scope ==
-              PressureEnergyJacobianScope::exact_cartesian_frozen_spatial &&
+              PressureEnergyJacobianScope::exact_cartesian_fixed_spatial &&
           !exact_schur_certificate.full_nonlinear_jacobian,
       "Schur derives exact Cartesian scope only from real typed operators");
   PressureEnergySchurBinding foreign_component_binding = exact_schur_binding;
@@ -2049,7 +2049,7 @@ bool test_coupler_lifecycle_and_mutations() {
       as_const(probe_az.view);
   probe_energy_pressure_binding.target_flux =
       probe_pressure_energy_target_flux;
-  probe_energy_pressure_binding.frozen_face_enthalpy = frozen_h;
+  probe_energy_pressure_binding.fixed_face_enthalpy = fixed_h;
   probe_energy_pressure_binding.identity = pressure_energy_binding.identity;
   probe_energy_pressure_binding.pressure_work = probe_pressure_work;
   PressureEnergyPressureFluxOperator probe_energy_pressure_operator;
@@ -3291,7 +3291,7 @@ bool test_coupler_lifecycle_and_mutations() {
   passed &= expect(
       static_cast<bool>(transaction_registry.declare_field(
           "piso.final_state", 1U, 0U, transaction_dependency)) &&
-          static_cast<bool>(transaction_registry.freeze(transaction_schema)),
+          static_cast<bool>(transaction_registry.bind_plan(transaction_schema)),
       "PISO final-state transaction schema freezes");
   const std::array transaction_requests{ArenaFieldRequest{
       transaction_dependency, {1, 1, 1}, {0U},
@@ -4505,7 +4505,7 @@ bool test_open_boundary_terminal_authority() {
   passed &= expect(
       static_cast<bool>(registry.declare_field("open.final", 1U, 0U,
                                                dependency)) &&
-          static_cast<bool>(registry.freeze(schema)),
+          static_cast<bool>(registry.bind_plan(schema)),
       "open-boundary transaction schema freezes");
   const std::array requests{ArenaFieldRequest{
       dependency, {1, 1, 1}, {0U}, FieldLifetime::state_layer}};
@@ -4582,13 +4582,13 @@ bool test_open_boundary_terminal_authority() {
           terminal_pressure)) &&
           terminal_pressure.corrector == 2U,
       "open-boundary C2 pressure system assembles for real affine correction");
-  PisoFrozenMomentumStageAuthority open_frozen;
+  PisoFixedMomentumStageAuthority open_fixed;
   passed &= expect(
-      static_cast<bool>(coupler.make_frozen_momentum_stage_authority(
-          boundary_c2_certificate, terminal_pressure, open_frozen)) &&
-          open_frozen.valid() &&
-          open_frozen.scope() ==
-              PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm,
+      static_cast<bool>(coupler.make_fixed_momentum_stage_authority(
+          boundary_c2_certificate, terminal_pressure, open_fixed)) &&
+          open_fixed.valid() &&
+          open_fixed.scope() ==
+              PisoFixedMomentumStageScope::cartesian_open_boundary_ibm,
       "boundary-absolute corrector issues open/IBM frozen-momentum authority");
   OwnedField open_raw_dp = make_field(
       correction_field, cells, 1U, 1U, 3060U, 4060U);
@@ -4609,10 +4609,10 @@ bool test_open_boundary_terminal_authority() {
            open_candidate_halo_fields.size()},
           fixture.boundary.halo_topology())),
       "open candidate pressure-correction halo reserves independently");
-  PisoFrozenMomentumPressureStageCertificate open_pressure_stage;
+  PisoFixedMomentumPressureStageCertificate open_pressure_stage;
   passed &= expect(
-      static_cast<bool>(coupler.form_frozen_momentum_scaled_pressure(
-          open_frozen, as_const(open_raw_dp.view), open_candidate_halo, 1.0,
+      static_cast<bool>(coupler.form_fixed_momentum_scaled_pressure(
+          open_fixed, as_const(open_raw_dp.view), open_candidate_halo, 1.0,
           open_scaled_dp.view, open_pressure_stage)),
       "open candidate scales the owned pressure direction");
   std::array<FieldView, 1U> open_candidate_halo_views{open_scaled_dp.view};
@@ -4626,11 +4626,11 @@ bool test_open_boundary_terminal_authority() {
         open_candidate_ticket,
         {open_candidate_halo_views.data(), open_candidate_halo_views.size()});
   open_scaled_dp.view = open_candidate_halo_views[0U];
-  PisoFrozenMomentumVelocityStageCertificate open_velocity_stage;
+  PisoFixedMomentumVelocityStageCertificate open_velocity_stage;
   const Status open_velocity_status =
       open_candidate_exchange
-          ? coupler.stage_frozen_momentum_velocity(
-                open_frozen, open_pressure_stage, open_candidate_halo,
+          ? coupler.stage_fixed_momentum_velocity(
+                open_fixed, open_pressure_stage, open_candidate_halo,
                 open_scaled_dp.view, open_candidate_velocity.view,
                 open_velocity_stage)
           : open_candidate_exchange;
@@ -4741,11 +4741,11 @@ bool test_open_boundary_terminal_authority() {
               0U, 3065U, open_mechanical_flux)),
       "open candidate mechanical-flux scratch allocates");
   fill_face_flux(open_mechanical_flux, 123.0);
-  PisoFrozenMomentumFluxStageCertificate open_flux_stage;
+  PisoFixedMomentumFluxStageCertificate open_flux_stage;
   const Status open_flux_status =
       open_velocity_status
-          ? coupler.stage_frozen_momentum_flux(
-                open_frozen, open_velocity_stage,
+          ? coupler.stage_fixed_momentum_flux(
+                open_fixed, open_velocity_stage,
                 as_const(open_candidate_density.view), open_mechanical_flux,
                 open_flux_stage)
           : open_velocity_status;
@@ -4790,7 +4790,7 @@ bool test_open_boundary_terminal_authority() {
           open_finalizer_reductions)),
       "open boundary finalizer reductions compile");
   PressureEnergyCandidateBoundaryFinalizeInput open_finalize_input;
-  open_finalize_input.authority = open_frozen;
+  open_finalize_input.authority = open_fixed;
   open_finalize_input.pressure_stage = open_pressure_stage;
   open_finalize_input.velocity_stage = open_velocity_stage;
   open_finalize_input.flux_stage = open_flux_stage;
@@ -4909,11 +4909,11 @@ bool test_open_boundary_terminal_authority() {
           MPI_COMM_SELF, ReductionMode::mpi_allreduce, 1U,
           final_boundary_gate_reductions)),
       "open final-boundary certificate gate reductions compile");
-  PisoFrozenMomentumExactCandidateInput missing_final_boundary_input;
-  PisoFrozenMomentumExactCandidateCertificate missing_final_boundary_output;
+  PisoFixedMomentumExactCandidateInput missing_final_boundary_input;
+  PisoFixedMomentumExactCandidateCertificate missing_final_boundary_output;
   passed &= expect(
-      coupler.certify_frozen_momentum_exact_baseline(
-                 open_frozen, open_pressure_stage, open_velocity_stage,
+      coupler.certify_fixed_momentum_exact_baseline(
+                 open_fixed, open_pressure_stage, open_velocity_stage,
                  open_flux_stage, missing_final_boundary_input,
                  final_boundary_gate_reductions,
                  missing_final_boundary_output)
@@ -4923,13 +4923,13 @@ bool test_open_boundary_terminal_authority() {
   FinalBoundaryFluxCertificate foreign_final_boundary =
       FinalBoundaryFluxCertificateTestAccess::make_foreign(
           &mutation_coupler, as_const(open_mechanical_flux));
-  PisoFrozenMomentumExactCandidateInput foreign_final_boundary_input;
+  PisoFixedMomentumExactCandidateInput foreign_final_boundary_input;
   foreign_final_boundary_input.final_boundary_flux = foreign_final_boundary;
-  PisoFrozenMomentumExactCandidateCertificate foreign_final_boundary_output;
+  PisoFixedMomentumExactCandidateCertificate foreign_final_boundary_output;
   passed &= expect(
       foreign_final_boundary.valid() &&
-          coupler.certify_frozen_momentum_exact_baseline(
-                     open_frozen, open_pressure_stage, open_velocity_stage,
+          coupler.certify_fixed_momentum_exact_baseline(
+                     open_fixed, open_pressure_stage, open_velocity_stage,
                      open_flux_stage, foreign_final_boundary_input,
                      final_boundary_gate_reductions,
                      foreign_final_boundary_output)
@@ -4941,9 +4941,9 @@ bool test_open_boundary_terminal_authority() {
   ++open_scaled_dp.view.revision;
   ++open_candidate_velocity.view.revision;
   ++open_mechanical_flux.revision;
-  PisoFrozenMomentumPressureStageCertificate backflow_pressure_stage;
-  Status backflow_status = coupler.form_frozen_momentum_scaled_pressure(
-      open_frozen, as_const(open_raw_dp.view), open_candidate_halo, 1.0,
+  PisoFixedMomentumPressureStageCertificate backflow_pressure_stage;
+  Status backflow_status = coupler.form_fixed_momentum_scaled_pressure(
+      open_fixed, as_const(open_raw_dp.view), open_candidate_halo, 1.0,
       open_scaled_dp.view, backflow_pressure_stage);
   std::array<FieldView, 1U> backflow_halo_views{open_scaled_dp.view};
   HaloTicket backflow_halo_ticket;
@@ -4957,16 +4957,16 @@ bool test_open_boundary_terminal_authority() {
         backflow_halo_ticket,
         {backflow_halo_views.data(), backflow_halo_views.size()});
   open_scaled_dp.view = backflow_halo_views[0U];
-  PisoFrozenMomentumVelocityStageCertificate backflow_velocity_stage;
+  PisoFixedMomentumVelocityStageCertificate backflow_velocity_stage;
   if (backflow_status)
-    backflow_status = coupler.stage_frozen_momentum_velocity(
-        open_frozen, backflow_pressure_stage, open_candidate_halo,
+    backflow_status = coupler.stage_fixed_momentum_velocity(
+        open_fixed, backflow_pressure_stage, open_candidate_halo,
         open_scaled_dp.view, open_candidate_velocity.view,
         backflow_velocity_stage);
-  PisoFrozenMomentumFluxStageCertificate backflow_flux_stage;
+  PisoFixedMomentumFluxStageCertificate backflow_flux_stage;
   if (backflow_status)
-    backflow_status = coupler.stage_frozen_momentum_flux(
-        open_frozen, backflow_velocity_stage,
+    backflow_status = coupler.stage_fixed_momentum_flux(
+        open_fixed, backflow_velocity_stage,
         as_const(open_candidate_density.view), open_mechanical_flux,
         backflow_flux_stage);
   std::array<FieldView, 5U> backflow_state_views{{
@@ -5015,9 +5015,9 @@ bool test_open_boundary_terminal_authority() {
                               rejected_backflow_sentinel),
       "first inward pressure-outlet face rejects collectively when backflow is disabled and zero-writes final flux");
   fill(open_raw_dp, 2.0);
-  PisoFrozenMomentumStageAuthority post_backflow_replay;
+  PisoFixedMomentumStageAuthority post_backflow_replay;
   passed &= expect(
-      static_cast<bool>(coupler.make_frozen_momentum_stage_authority(
+      static_cast<bool>(coupler.make_fixed_momentum_stage_authority(
           boundary_c2_certificate, terminal_pressure,
           post_backflow_replay)) &&
           post_backflow_replay.valid(),
@@ -5201,9 +5201,9 @@ constexpr RevisionToken kFullRefreshPressureReferenceRevision = 9102U;
 constexpr FieldId kFullRefreshCorrectionField = 90U;
 constexpr FieldId kFullRefreshEnthalpyDirectionField = 93U;
 constexpr FieldId kFullRefreshTemperatureDirectionField = 94U;
-constexpr FieldId kFrozenCandidateCorrectionField = 200U;
-constexpr FieldId kFrozenCandidateVelocityField = 201U;
-constexpr FieldId kFrozenCandidateDensityField = 202U;
+constexpr FieldId kFixedCandidateCorrectionField = 200U;
+constexpr FieldId kFixedCandidateVelocityField = 201U;
+constexpr FieldId kFixedCandidateDensityField = 202U;
 
 double full_refresh_phase(std::int32_t index, std::int32_t extent, bool face) {
   constexpr double two_pi = 6.283185307179586476925286766559;
@@ -5263,7 +5263,7 @@ FaceFieldView full_refresh_face(FaceFluxView flux, CartesianAxis axis) {
              : (axis == CartesianAxis::y ? flux.y : flux.z);
 }
 
-ConstFaceFieldView full_refresh_face(const FrozenConvectionFaceField& flux,
+ConstFaceFieldView full_refresh_face(const ConvectionJacobianFaceField& flux,
                                      CartesianAxis axis) {
   return axis == CartesianAxis::x
              ? flux.x
@@ -5878,7 +5878,7 @@ bool build_full_refresh_sample(const Fixture& fixture, const PisoPlan& piso,
   return true;
 }
 
-struct FrozenExactScratch {
+struct ExactStateScratch {
   OwnedField scaled_pressure;
   OwnedField scaled_enthalpy;
   OwnedField pressure;
@@ -5890,9 +5890,9 @@ struct FrozenExactScratch {
   FaceFluxStorage flux_storage;
   FaceFluxView flux{};
   HaloEngine correction_halo;
-  PisoFrozenMomentumPressureStageCertificate pressure_stage{};
-  PisoFrozenMomentumVelocityStageCertificate velocity_stage{};
-  PisoFrozenMomentumFluxStageCertificate flux_stage{};
+  PisoFixedMomentumPressureStageCertificate pressure_stage{};
+  PisoFixedMomentumVelocityStageCertificate velocity_stage{};
+  PisoFixedMomentumFluxStageCertificate flux_stage{};
   PisoExactThermodynamicCandidateView thermodynamic{};
 };
 
@@ -5907,15 +5907,15 @@ PressureReferenceCertificate full_refresh_pressure_reference(
           PressureReferenceKind::closed_mass};
 }
 
-bool stage_frozen_exact_scratch(
+bool stage_fixed_exact_scratch(
     const Fixture& fixture, FullRefreshSample& sample,
-    const PisoFrozenMomentumStageAuthority& authority,
+    const PisoFixedMomentumStageAuthority& authority,
     ConstFieldView raw_pressure_direction,
     ConstFieldView raw_enthalpy_direction, double alpha, RevisionToken seed,
-    FrozenExactScratch& scratch) {
+    ExactStateScratch& scratch) {
   const Int3 cells = fixture.patch.cells;
   scratch.scaled_pressure = make_field(
-      kFrozenCandidateCorrectionField, cells, 1U, 1U, seed + 1U,
+      kFixedCandidateCorrectionField, cells, 1U, 1U, seed + 1U,
       seed + 101U);
   scratch.scaled_enthalpy =
       make_field(207U, cells, 1U, 0U, seed + 2U, seed + 102U);
@@ -5923,14 +5923,14 @@ bool stage_frozen_exact_scratch(
       make_field(208U, cells, 1U, 0U, seed + 3U, seed + 103U);
   scratch.enthalpy =
       make_field(203U, cells, 1U, 0U, seed + 4U, seed + 104U);
-  scratch.density = make_field(kFrozenCandidateDensityField, cells, 1U, 1U,
+  scratch.density = make_field(kFixedCandidateDensityField, cells, 1U, 1U,
                                seed + 5U, seed + 105U);
   scratch.temperature =
       make_field(204U, cells, 1U, 0U, seed + 6U, seed + 106U);
   scratch.compressibility = make_field(
       sample.pressure_compressibility.view.field, cells, 1U, 0U,
       seed + 10U, seed + 110U);
-  scratch.velocity = make_field(kFrozenCandidateVelocityField, cells, 3U, 1U,
+  scratch.velocity = make_field(kFixedCandidateVelocityField, cells, 3U, 1U,
                                 seed + 7U, seed + 107U);
   const std::array<HaloFieldSpec, 1U> correction_spec{{
       {scratch.scaled_pressure.view.field, 1U, 1U}}};
@@ -5969,7 +5969,7 @@ bool stage_frozen_exact_scratch(
         scratch.temperature.view.unchecked(cell, 0U) =
             sample.temperature.view.unchecked(cell, 0U);
       }
-  if (!sample.coupler.form_frozen_momentum_scaled_pressure(
+  if (!sample.coupler.form_fixed_momentum_scaled_pressure(
           authority, raw_pressure_direction, scratch.correction_halo, alpha,
           scratch.scaled_pressure.view, scratch.pressure_stage)) {
     return false;
@@ -5982,19 +5982,19 @@ bool stage_frozen_exact_scratch(
     status = scratch.correction_halo.finish(
         ticket, {halo_fields.data(), halo_fields.size()});
   scratch.scaled_pressure.view = halo_fields[0U];
-  return status && sample.coupler.stage_frozen_momentum_velocity(
+  return status && sample.coupler.stage_fixed_momentum_velocity(
                        authority, scratch.pressure_stage,
                        scratch.correction_halo,
                        as_const(scratch.scaled_pressure.view),
                        scratch.velocity.view, scratch.velocity_stage);
 }
 
-bool prepare_frozen_exact_thermodynamics(
+bool prepare_fixed_exact_thermodynamics(
     const Fixture& fixture, FullRefreshSample& sample,
-    const PisoFrozenMomentumStageAuthority& authority,
+    const PisoFixedMomentumStageAuthority& authority,
     const PressureReferenceCertificate& predecessor,
     double absolute_pressure_reference, PlanFingerprint closure_token,
-    FrozenExactScratch& scratch, ReductionEngine& reductions) {
+    ExactStateScratch& scratch, ReductionEngine& reductions) {
   PisoExactEosClosureIdentity closure;
   closure.thermodynamics = predecessor.thermodynamics;
   closure.pressure_reference = predecessor.pressure_reference;
@@ -6079,14 +6079,14 @@ bool prepare_frozen_exact_thermodynamics(
             sample.pressure.view.unchecked(cell, 0U) +
             scratch.scaled_pressure.view.unchecked(cell, 0U) - shift;
       }
-  return static_cast<bool>(sample.coupler.stage_frozen_momentum_flux(
+  return static_cast<bool>(sample.coupler.stage_fixed_momentum_flux(
       authority, scratch.velocity_stage,
       as_const(scratch.density.view), scratch.flux, scratch.flux_stage));
 }
 
-PisoFrozenMomentumExactCandidateInput frozen_exact_input(
+PisoFixedMomentumExactCandidateInput fixed_exact_input(
     FullRefreshSample& sample, ConstFieldView raw_enthalpy_direction,
-    const FrozenExactScratch& scratch) {
+    const ExactStateScratch& scratch) {
   return {raw_enthalpy_direction,
           as_const(scratch.scaled_pressure.view),
           as_const(scratch.scaled_enthalpy.view),
@@ -6102,8 +6102,8 @@ struct RefinementAuthoritySample {
   OwnedField raw_pressure_direction;
   OwnedField raw_enthalpy_direction;
   FullRefreshSample state;
-  FrozenExactScratch baseline;
-  FrozenExactScratch selected;
+  ExactStateScratch baseline;
+  ExactStateScratch selected;
   FaceFluxStorage provisional_flux_storage;
   FaceFluxView provisional_flux{};
   PisoStateCorrectionCertificate correction{};
@@ -6112,8 +6112,8 @@ struct RefinementAuthoritySample {
 };
 
 bool select_refinement_exact_candidate(
-    const PisoFrozenMomentumExactCandidateCertificate& exact_baseline,
-    const PisoFrozenMomentumExactCandidateCertificate& exact_selected,
+    const PisoFixedMomentumExactCandidateCertificate& exact_baseline,
+    const PisoFixedMomentumExactCandidateCertificate& exact_selected,
     RevisionToken seed,
     PressureEnergyGlobalizationSelectionCertificate& selection) {
   PressureEnergyGlobalizationSample baseline_sample;
@@ -6194,52 +6194,52 @@ bool build_refinement_authority_sample(
   }
   const PressureReferenceCertificate initial_reference =
       full_refresh_pressure_reference(fixture, state_seed);
-  PisoFrozenMomentumStageAuthority c1_stage;
-  if (!sample.state.coupler.make_frozen_momentum_stage_authority(
+  PisoFixedMomentumStageAuthority c1_stage;
+  if (!sample.state.coupler.make_fixed_momentum_stage_authority(
           sample.state.intermediate, sample.state.pressure_certificate,
           c1_stage) ||
       c1_stage.corrector() != 1U) {
     return fail("C1 frozen-momentum authority");
   }
-  FrozenExactScratch c1_baseline;
-  FrozenExactScratch c1_selected;
-  if (!stage_frozen_exact_scratch(
+  ExactStateScratch c1_baseline;
+  ExactStateScratch c1_selected;
+  if (!stage_fixed_exact_scratch(
           fixture, sample.state, c1_stage,
           as_const(sample.raw_pressure_direction.view),
           as_const(sample.raw_enthalpy_direction.view), 0.0, seed + 300U,
           c1_baseline) ||
-      !prepare_frozen_exact_thermodynamics(
+      !prepare_fixed_exact_thermodynamics(
           fixture, sample.state, c1_stage, initial_reference,
           kFullRefreshPressureReference, seed + 400U, c1_baseline,
           reductions)) {
     return fail("exact C1 baseline staging");
   }
-  PisoFrozenMomentumExactCandidateCertificate c1_exact_baseline;
-  if (!sample.state.coupler.certify_frozen_momentum_exact_baseline(
+  PisoFixedMomentumExactCandidateCertificate c1_exact_baseline;
+  if (!sample.state.coupler.certify_fixed_momentum_exact_baseline(
           c1_stage, c1_baseline.pressure_stage, c1_baseline.velocity_stage,
           c1_baseline.flux_stage,
-          frozen_exact_input(sample.state,
+          fixed_exact_input(sample.state,
                              as_const(sample.raw_enthalpy_direction.view),
                              c1_baseline),
           reductions, c1_exact_baseline)) {
     return fail("exact C1 baseline certification");
   }
-  if (!stage_frozen_exact_scratch(
+  if (!stage_fixed_exact_scratch(
           fixture, sample.state, c1_stage,
           as_const(sample.raw_pressure_direction.view),
           as_const(sample.raw_enthalpy_direction.view), 0.5, seed + 500U,
           c1_selected) ||
-      !prepare_frozen_exact_thermodynamics(
+      !prepare_fixed_exact_thermodynamics(
           fixture, sample.state, c1_stage, initial_reference,
           kFullRefreshPressureReference, seed + 600U, c1_selected,
           reductions)) {
     return fail("selected exact C1 staging");
   }
-  PisoFrozenMomentumExactCandidateCertificate c1_exact_selected;
-  if (!sample.state.coupler.certify_frozen_momentum_exact_candidate(
+  PisoFixedMomentumExactCandidateCertificate c1_exact_selected;
+  if (!sample.state.coupler.certify_fixed_momentum_exact_candidate(
           c1_stage, c1_exact_baseline, c1_selected.pressure_stage,
           c1_selected.velocity_stage, c1_selected.flux_stage,
-          frozen_exact_input(sample.state,
+          fixed_exact_input(sample.state,
                              as_const(sample.raw_enthalpy_direction.view),
                              c1_selected),
           reductions, c1_exact_selected)) {
@@ -6253,7 +6253,7 @@ bool build_refinement_authority_sample(
     return fail("selected exact C1 publication preflight");
   }
   PisoStateCorrectionCertificate c1_correction;
-  if (!sample.state.coupler.commit_frozen_momentum_coupled_trial_state(
+  if (!sample.state.coupler.commit_fixed_momentum_coupled_trial_state(
           c1_stage, c1_exact_selected, c1_selection,
           {sample.state.velocity.view, sample.state.pressure.view,
            sample.state.enthalpy.view, sample.state.density.view,
@@ -6301,54 +6301,54 @@ bool build_refinement_authority_sample(
           sample.state.pressure_certificate)) {
     return fail("C2 pressure assembly");
   }
-  PisoFrozenMomentumStageAuthority stage;
-  if (!sample.state.coupler.make_frozen_momentum_stage_authority(
+  PisoFixedMomentumStageAuthority stage;
+  if (!sample.state.coupler.make_fixed_momentum_stage_authority(
           sample.state.intermediate, sample.state.pressure_certificate,
           stage) ||
       stage.corrector() != 2U) {
     return fail("C2 frozen-momentum authority");
   }
 
-  if (!stage_frozen_exact_scratch(
+  if (!stage_fixed_exact_scratch(
           fixture, sample.state, stage,
           as_const(sample.raw_pressure_direction.view),
           as_const(sample.raw_enthalpy_direction.view), 0.0, seed + 400U,
           sample.baseline) ||
-      !prepare_frozen_exact_thermodynamics(
+      !prepare_fixed_exact_thermodynamics(
           fixture, sample.state, stage,
           c1_correction.output_pressure_reference,
           c1_selected.thermodynamic.closed_gauge.next_pressure_reference,
           seed + 1200U, sample.baseline, reductions)) {
     return fail("exact C2 baseline staging");
   }
-  PisoFrozenMomentumExactCandidateCertificate exact_baseline;
-  if (!sample.state.coupler.certify_frozen_momentum_exact_baseline(
+  PisoFixedMomentumExactCandidateCertificate exact_baseline;
+  if (!sample.state.coupler.certify_fixed_momentum_exact_baseline(
           stage, sample.baseline.pressure_stage,
           sample.baseline.velocity_stage, sample.baseline.flux_stage,
-          frozen_exact_input(sample.state,
+          fixed_exact_input(sample.state,
                              as_const(sample.raw_enthalpy_direction.view),
                              sample.baseline),
           reductions, exact_baseline)) {
     return fail("exact C2 baseline certification");
   }
 
-  if (!stage_frozen_exact_scratch(
+  if (!stage_fixed_exact_scratch(
           fixture, sample.state, stage,
           as_const(sample.raw_pressure_direction.view),
           as_const(sample.raw_enthalpy_direction.view), 0.5, seed + 600U,
           sample.selected) ||
-      !prepare_frozen_exact_thermodynamics(
+      !prepare_fixed_exact_thermodynamics(
           fixture, sample.state, stage,
           c1_correction.output_pressure_reference,
           c1_selected.thermodynamic.closed_gauge.next_pressure_reference,
           seed + 1400U, sample.selected, reductions)) {
     return fail("selected exact C2 staging");
   }
-  PisoFrozenMomentumExactCandidateCertificate exact_selected;
-  if (!sample.state.coupler.certify_frozen_momentum_exact_candidate(
+  PisoFixedMomentumExactCandidateCertificate exact_selected;
+  if (!sample.state.coupler.certify_fixed_momentum_exact_candidate(
           stage, exact_baseline, sample.selected.pressure_stage,
           sample.selected.velocity_stage, sample.selected.flux_stage,
-          frozen_exact_input(sample.state,
+          fixed_exact_input(sample.state,
                              as_const(sample.raw_enthalpy_direction.view),
                              sample.selected),
           reductions, exact_selected)) {
@@ -6366,7 +6366,7 @@ bool build_refinement_authority_sample(
       !sample.provisional_flux_storage.workspace_view(
           0U, seed + 1600U, sample.provisional_flux) ||
       !sample.state.coupler
-           .commit_frozen_momentum_coupled_refinement_trial_state(
+           .commit_fixed_momentum_coupled_refinement_trial_state(
                stage, exact_selected, selection,
                {sample.state.velocity.view, sample.state.pressure.view,
                 sample.state.enthalpy.view, sample.state.density.view,
@@ -6682,7 +6682,7 @@ bool test_pressure_energy_refinement_authority() {
   return passed;
 }
 
-bool test_frozen_momentum_candidate_alpha_zero_exact() {
+bool test_fixed_momentum_candidate_alpha_zero_exact() {
   Fixture fixture;
   bool passed = expect(make_fixture(fixture, false, true),
                        "candidate-stage periodic fixture compiles");
@@ -6718,13 +6718,13 @@ bool test_frozen_momentum_candidate_alpha_zero_exact() {
                    "candidate-stage baseline refreshes and assembles pressure");
   if (!passed) return false;
 
-  OwnedField scaled_dp = make_field(kFrozenCandidateCorrectionField, cells, 1U, 1U,
+  OwnedField scaled_dp = make_field(kFixedCandidateCorrectionField, cells, 1U, 1U,
                                     11350U, 12350U);
   OwnedField candidate_velocity =
-      make_field(kFrozenCandidateVelocityField, cells, 3U, 0U, 11351U,
+      make_field(kFixedCandidateVelocityField, cells, 3U, 0U, 11351U,
                  12351U);
   OwnedField candidate_density =
-      make_field(kFrozenCandidateDensityField, cells, 1U, 1U, 11353U,
+      make_field(kFixedCandidateDensityField, cells, 1U, 1U, 11353U,
                  12353U);
   fill(scaled_dp, -17.0);
   fill(candidate_velocity, -19.0);
@@ -6761,21 +6761,21 @@ bool test_frozen_momentum_candidate_alpha_zero_exact() {
   if (!passed) return false;
   fill_face_flux(candidate_flux, -23.0);
 
-  PisoFrozenMomentumStageAuthority stage;
-  PisoFrozenMomentumPressureStageCertificate pressure_stage;
-  PisoFrozenMomentumVelocityStageCertificate velocity_stage;
-  PisoFrozenMomentumFluxStageCertificate flux_stage;
+  PisoFixedMomentumStageAuthority stage;
+  PisoFixedMomentumPressureStageCertificate pressure_stage;
+  PisoFixedMomentumVelocityStageCertificate velocity_stage;
+  PisoFixedMomentumFluxStageCertificate flux_stage;
   passed &= expect(
-      static_cast<bool>(baseline.coupler.make_frozen_momentum_stage_authority(
+      static_cast<bool>(baseline.coupler.make_fixed_momentum_stage_authority(
           baseline.intermediate, baseline.pressure_certificate, stage)) &&
           stage.valid() &&
           stage.scope() ==
-              PisoFrozenMomentumStageScope::cartesian_periodic &&
+              PisoFixedMomentumStageScope::cartesian_periodic &&
           stage.corrector() == 1U,
       "current C1 intermediate and pressure issue Cartesian frozen-momentum authority");
   passed &= expect(
       scaled_dp.view.revision == 11350U &&
-      static_cast<bool>(baseline.coupler.form_frozen_momentum_scaled_pressure(
+      static_cast<bool>(baseline.coupler.form_fixed_momentum_scaled_pressure(
           stage, as_const(raw_dp.view), candidate_correction_halo, 0.0,
           scaled_dp.view,
           pressure_stage)) &&
@@ -6784,10 +6784,10 @@ bool test_frozen_momentum_candidate_alpha_zero_exact() {
           pressure_stage.canonical_lineage() != 0U &&
           pressure_stage.scratch_binding() != 0U,
       "alpha-zero pressure stage writes owned scaled correction only");
-  PisoFrozenMomentumVelocityStageCertificate stale_ghost_rejected;
+  PisoFixedMomentumVelocityStageCertificate stale_ghost_rejected;
   passed &= expect(
       baseline.coupler
-              .stage_frozen_momentum_velocity(
+              .stage_fixed_momentum_velocity(
                   stage, pressure_stage, candidate_correction_halo,
                   as_const(scaled_dp.view),
                   candidate_velocity.view, stale_ghost_rejected)
@@ -6806,17 +6806,17 @@ bool test_frozen_momentum_candidate_alpha_zero_exact() {
   scaled_dp.view = correction_halo_fields[0U];
   passed &= expect(static_cast<bool>(correction_halo_status),
                    "candidate scaled correction halo completes");
-  PisoFrozenMomentumPressureStageCertificate reused_revision_rejected;
+  PisoFixedMomentumPressureStageCertificate reused_revision_rejected;
   passed &= expect(
       baseline.coupler
-                  .form_frozen_momentum_scaled_pressure(
+                  .form_fixed_momentum_scaled_pressure(
                       stage, as_const(raw_dp.view), candidate_correction_halo,
                       0.0, scaled_dp.view, reused_revision_rejected)
                   .code == StatusCode::invalid_plan &&
           !reused_revision_rejected.valid(),
       "candidate pressure stage preserves caller revision and rejects an already-exchanged write revision");
   passed &= expect(
-      static_cast<bool>(baseline.coupler.stage_frozen_momentum_velocity(
+      static_cast<bool>(baseline.coupler.stage_fixed_momentum_velocity(
           stage, pressure_stage, candidate_correction_halo,
           as_const(scaled_dp.view),
           candidate_velocity.view, velocity_stage)) &&
@@ -6825,7 +6825,7 @@ bool test_frozen_momentum_candidate_alpha_zero_exact() {
           velocity_stage.scratch_binding() != 0U,
       "halo-complete alpha-zero velocity stage issues bound canonical provenance");
   const Status flux_stage_status =
-      baseline.coupler.stage_frozen_momentum_flux(
+      baseline.coupler.stage_fixed_momentum_flux(
           stage, velocity_stage, as_const(candidate_density.view),
           candidate_flux, flux_stage);
   if (!flux_stage_status)
@@ -6869,11 +6869,11 @@ bool test_frozen_momentum_candidate_alpha_zero_exact() {
   }
 
   ConstFaceFluxView still_current;
-  PisoFrozenMomentumStageAuthority replay;
+  PisoFixedMomentumStageAuthority replay;
   passed &= expect(
       static_cast<bool>(baseline.coupler.inspect_intermediate_flux(
           baseline.intermediate, still_current)) &&
-          static_cast<bool>(baseline.coupler.make_frozen_momentum_stage_authority(
+          static_cast<bool>(baseline.coupler.make_fixed_momentum_stage_authority(
               baseline.intermediate, baseline.pressure_certificate, replay)) &&
           replay.valid(),
       "candidate staging leaves current intermediate and pressure authority reusable");
@@ -6881,7 +6881,7 @@ bool test_frozen_momentum_candidate_alpha_zero_exact() {
   return passed;
 }
 
-bool test_frozen_momentum_candidate_c1_c2_mapping() {
+bool test_fixed_momentum_candidate_c1_c2_mapping() {
   Fixture fixture;
   bool passed = expect(make_fixture(fixture, false, true),
                        "candidate mapping periodic fixture compiles");
@@ -6917,19 +6917,19 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
                    "candidate mapping C1 baseline closes");
   if (!passed) return false;
 
-  PisoFrozenMomentumStageAuthority c1_stage;
+  PisoFixedMomentumStageAuthority c1_stage;
   passed &= expect(
-      static_cast<bool>(c1.coupler.make_frozen_momentum_stage_authority(
+      static_cast<bool>(c1.coupler.make_fixed_momentum_stage_authority(
           c1.intermediate, c1.pressure_certificate, c1_stage)),
       "candidate mapping C1 authority issues");
-  OwnedField scaled_dp = make_field(kFrozenCandidateCorrectionField, cells,
+  OwnedField scaled_dp = make_field(kFixedCandidateCorrectionField, cells,
                                     1U, 1U,
                                     11540U, 12540U);
   OwnedField candidate_velocity =
-      make_field(kFrozenCandidateVelocityField, cells, 3U, 1U, 11541U,
+      make_field(kFixedCandidateVelocityField, cells, 3U, 1U, 11541U,
                  12541U);
   OwnedField candidate_density =
-      make_field(kFrozenCandidateDensityField, cells, 1U, 1U, 11542U,
+      make_field(kFixedCandidateDensityField, cells, 1U, 1U, 11542U,
                  12542U);
   FaceFluxStorage candidate_flux_storage;
   FaceFluxView candidate_flux;
@@ -6953,9 +6953,9 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
       "candidate mapping scratch and two independent halos allocate");
   if (!passed) return false;
 
-  const std::vector<double> frozen_density_bytes = c1.density.bytes;
-  const std::vector<double> frozen_h_by_a_bytes = c1.h_by_a.bytes;
-  const std::vector<double> frozen_base_flux =
+  const std::vector<double> fixed_density_bytes = c1.density.bytes;
+  const std::vector<double> fixed_h_by_a_bytes = c1.h_by_a.bytes;
+  const std::vector<double> fixed_base_flux =
       face_flux_values(c1.intermediate_flux);
   std::array<PlanFingerprint, 3U> state_lineages{};
   std::array<PlanFingerprint, 3U> flux_lineages{};
@@ -7085,19 +7085,19 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
     fill(scaled_dp, -777.0);
     fill(candidate_velocity, -888.0);
     fill_face_flux(candidate_flux, -999.0);
-    PisoFrozenMomentumPressureStageCertificate pressure_stage;
-    PisoFrozenMomentumVelocityStageCertificate velocity_stage;
-    PisoFrozenMomentumFluxStageCertificate flux_stage;
+    PisoFixedMomentumPressureStageCertificate pressure_stage;
+    PisoFixedMomentumVelocityStageCertificate velocity_stage;
+    PisoFixedMomentumFluxStageCertificate flux_stage;
     passed &= expect(
-        static_cast<bool>(c1.coupler.form_frozen_momentum_scaled_pressure(
+        static_cast<bool>(c1.coupler.form_fixed_momentum_scaled_pressure(
             c1_stage, as_const(raw_dp.view), candidate_halo, selected.alpha,
             scaled_dp.view, pressure_stage)),
         "C1 candidate forms deterministic owned scaled pressure");
     if (case_index == 0U) {
-      PisoFrozenMomentumVelocityStageCertificate skipped;
+      PisoFixedMomentumVelocityStageCertificate skipped;
       passed &= expect(
           c1.coupler
-                  .stage_frozen_momentum_velocity(
+                  .stage_fixed_momentum_velocity(
                       c1_stage, pressure_stage, candidate_halo,
                       as_const(scaled_dp.view), candidate_velocity.view, skipped)
                   .code == StatusCode::invalid_plan &&
@@ -7105,10 +7105,10 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
           "C1 velocity rejects skipped candidate correction halo");
       passed &= expect(static_cast<bool>(exchange_scaled(foreign_halo, 317U)),
                        "foreign candidate halo exchanges the scaled field");
-      PisoFrozenMomentumVelocityStageCertificate foreign;
+      PisoFixedMomentumVelocityStageCertificate foreign;
       passed &= expect(
           c1.coupler
-                  .stage_frozen_momentum_velocity(
+                  .stage_fixed_momentum_velocity(
                       c1_stage, pressure_stage, foreign_halo,
                       as_const(scaled_dp.view), candidate_velocity.view, foreign)
                   .code == StatusCode::invalid_plan &&
@@ -7118,11 +7118,11 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
     passed &= expect(static_cast<bool>(exchange_scaled(candidate_halo, 316U)),
                      "bound C1 candidate correction halo exchanges");
     passed &= expect(
-        static_cast<bool>(c1.coupler.stage_frozen_momentum_velocity(
+        static_cast<bool>(c1.coupler.stage_fixed_momentum_velocity(
             c1_stage, pressure_stage, candidate_halo,
             as_const(scaled_dp.view), candidate_velocity.view,
             velocity_stage)) &&
-            static_cast<bool>(c1.coupler.stage_frozen_momentum_flux(
+            static_cast<bool>(c1.coupler.stage_fixed_momentum_flux(
                 c1_stage, velocity_stage, as_const(candidate_density.view),
                 candidate_flux, flux_stage)),
         "C1 pressure/density candidate stages velocity and total flux");
@@ -7172,16 +7172,16 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
                      "C1 dp-only/rho-only/mixed mapping matches independent oracle");
 
     if (case_index == 0U) {
-      const PisoFrozenMomentumVelocityStageCertificate stale_velocity =
+      const PisoFixedMomentumVelocityStageCertificate stale_velocity =
           velocity_stage;
       ++scaled_dp.view.revision;
       passed &= expect(
           static_cast<bool>(exchange_scaled(candidate_halo, 318U)),
           "candidate correction halo can advance to a newer ghost revision");
-      PisoFrozenMomentumFluxStageCertificate stale_halo_rejected;
+      PisoFixedMomentumFluxStageCertificate stale_halo_rejected;
       passed &= expect(
           c1.coupler
-                  .stage_frozen_momentum_flux(
+                  .stage_fixed_momentum_flux(
                       c1_stage, stale_velocity,
                       as_const(candidate_density.view), candidate_flux,
                       stale_halo_rejected)
@@ -7193,9 +7193,9 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
     if (case_index == 2U) {
       const double corner = candidate_density.view.unchecked({-1, -1, -1}, 0U);
       candidate_density.view.unchecked({-1, -1, -1}, 0U) = 12345.0;
-      PisoFrozenMomentumFluxStageCertificate corner_replay;
+      PisoFixedMomentumFluxStageCertificate corner_replay;
       passed &= expect(
-          static_cast<bool>(c1.coupler.stage_frozen_momentum_flux(
+          static_cast<bool>(c1.coupler.stage_fixed_momentum_flux(
               c1_stage, velocity_stage, as_const(candidate_density.view),
               candidate_flux, corner_replay)) &&
               corner_replay.canonical_lineage() ==
@@ -7205,9 +7205,9 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
       const double pressure_corner =
           scaled_dp.view.unchecked({-1, -1, -1}, 0U);
       scaled_dp.view.unchecked({-1, -1, -1}, 0U) = -54321.0;
-      PisoFrozenMomentumFluxStageCertificate pressure_corner_replay;
+      PisoFixedMomentumFluxStageCertificate pressure_corner_replay;
       passed &= expect(
-          static_cast<bool>(c1.coupler.stage_frozen_momentum_flux(
+          static_cast<bool>(c1.coupler.stage_fixed_momentum_flux(
               c1_stage, velocity_stage, as_const(candidate_density.view),
               candidate_flux, pressure_corner_replay)) &&
               pressure_corner_replay.canonical_lineage() ==
@@ -7216,10 +7216,10 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
       scaled_dp.view.unchecked({-1, -1, -1}, 0U) = pressure_corner;
       const double face_ghost = scaled_dp.view.unchecked({-1, 0, 0}, 0U);
       scaled_dp.view.unchecked({-1, 0, 0}, 0U) = face_ghost + 1.0;
-      PisoFrozenMomentumFluxStageCertificate face_ghost_rejected;
+      PisoFixedMomentumFluxStageCertificate face_ghost_rejected;
       passed &= expect(
           c1.coupler
-                  .stage_frozen_momentum_flux(
+                  .stage_fixed_momentum_flux(
                       c1_stage, velocity_stage,
                       as_const(candidate_density.view), candidate_flux,
                       face_ghost_rejected)
@@ -7237,23 +7237,23 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
                        flux_lineages[1U] != flux_lineages[2U],
                    "each C1 alpha/state candidate has unique canonical provenance");
   ConstFaceFluxView still_current;
-  PisoFrozenMomentumStageAuthority still_current_stage;
-  passed &= expect(c1.density.bytes == frozen_density_bytes &&
-                       c1.h_by_a.bytes == frozen_h_by_a_bytes &&
+  PisoFixedMomentumStageAuthority still_current_stage;
+  passed &= expect(c1.density.bytes == fixed_density_bytes &&
+                       c1.h_by_a.bytes == fixed_h_by_a_bytes &&
                        face_flux_values(c1.intermediate_flux) ==
-                           frozen_base_flux &&
+                           fixed_base_flux &&
                        static_cast<bool>(c1.coupler.inspect_intermediate_flux(
                            c1.intermediate, still_current)) &&
                        static_cast<bool>(
-                           c1.coupler.make_frozen_momentum_stage_authority(
+                           c1.coupler.make_fixed_momentum_stage_authority(
                                c1.intermediate, c1.pressure_certificate,
                                still_current_stage)),
                    "repeated C1 staging consumes no live state/intermediate/pressure authority");
 
-  PisoFrozenMomentumPressureStageCertificate live_halo_rejected;
+  PisoFixedMomentumPressureStageCertificate live_halo_rejected;
   passed &= expect(
       c1.coupler
-              .form_frozen_momentum_scaled_pressure(
+              .form_fixed_momentum_scaled_pressure(
                   c1_stage, as_const(raw_dp.view), c1.correction_halo, 0.5,
                   scaled_dp.view, live_halo_rejected)
               .code == StatusCode::invalid_plan &&
@@ -7290,19 +7290,19 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
                        {c2.pressure_diagonal.view, c2.pressure_rhs.view},
                        c2.pressure_certificate)),
                    "candidate mapping C2 pressure authority assembles");
-  PisoFrozenMomentumStageAuthority c2_stage;
+  PisoFixedMomentumStageAuthority c2_stage;
   passed &= expect(
-      static_cast<bool>(c2.coupler.make_frozen_momentum_stage_authority(
+      static_cast<bool>(c2.coupler.make_fixed_momentum_stage_authority(
           c2.intermediate, c2.pressure_certificate, c2_stage)) &&
           c2_stage.corrector() == 2U,
       "C2 issues its own frozen-momentum authority");
 
-  OwnedField c2_scaled = make_field(kFrozenCandidateCorrectionField, cells,
+  OwnedField c2_scaled = make_field(kFixedCandidateCorrectionField, cells,
                                     1U, 1U,
                                     11650U, 12650U);
-  OwnedField c2_velocity = make_field(kFrozenCandidateVelocityField, cells,
+  OwnedField c2_velocity = make_field(kFixedCandidateVelocityField, cells,
                                       3U, 1U, 11651U, 12651U);
-  OwnedField c2_density = make_field(kFrozenCandidateDensityField, cells, 1U,
+  OwnedField c2_density = make_field(kFixedCandidateDensityField, cells, 1U,
                                      1U, 11652U, 12652U);
   FaceFluxStorage c2_flux_storage;
   FaceFluxView c2_flux;
@@ -7331,11 +7331,11 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
         c2_density.view.unchecked(cell, 0U) =
             c2.density.view.unchecked(wrapped, 0U) * density_factor(wrapped);
       }
-  PisoFrozenMomentumPressureStageCertificate c2_pressure_stage;
-  PisoFrozenMomentumVelocityStageCertificate c2_velocity_stage;
-  PisoFrozenMomentumFluxStageCertificate c2_flux_stage;
+  PisoFixedMomentumPressureStageCertificate c2_pressure_stage;
+  PisoFixedMomentumVelocityStageCertificate c2_velocity_stage;
+  PisoFixedMomentumFluxStageCertificate c2_flux_stage;
   passed &= expect(
-      static_cast<bool>(c2.coupler.form_frozen_momentum_scaled_pressure(
+      static_cast<bool>(c2.coupler.form_fixed_momentum_scaled_pressure(
           c2_stage, as_const(raw_dp.view), c2_halo, 1.0,
           c2_scaled.view, c2_pressure_stage)),
       "C2 forms zero pressure direction with nonzero density direction");
@@ -7350,11 +7350,11 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
   c2_scaled.view = c2_halo_views[0U];
   passed &= expect(
       static_cast<bool>(c2_halo_status) &&
-          static_cast<bool>(c2.coupler.stage_frozen_momentum_velocity(
+          static_cast<bool>(c2.coupler.stage_fixed_momentum_velocity(
               c2_stage, c2_pressure_stage, c2_halo,
               as_const(c2_scaled.view), c2_velocity.view,
               c2_velocity_stage)) &&
-          static_cast<bool>(c2.coupler.stage_frozen_momentum_flux(
+          static_cast<bool>(c2.coupler.stage_fixed_momentum_flux(
               c2_stage, c2_velocity_stage, as_const(c2_density.view), c2_flux,
               c2_flux_stage)),
       "C2 stages density-refreshed total flux from explicit offset");
@@ -7396,10 +7396,10 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
   passed &= expect(c2_density_response > 1.0e-8 && c2_oracle_error < 2.0e-12,
                    "C2 explicit Phi0-Q(rho0) offset preserves nonzero exact density sensitivity");
 
-  PisoFrozenMomentumPressureStageCertificate foreign_authority_rejected;
+  PisoFixedMomentumPressureStageCertificate foreign_authority_rejected;
   passed &= expect(
       c1.coupler
-              .form_frozen_momentum_scaled_pressure(
+              .form_fixed_momentum_scaled_pressure(
                   c2_stage, as_const(raw_dp.view), candidate_halo, 0.5,
                   scaled_dp.view, foreign_authority_rejected)
               .code == StatusCode::invalid_plan &&
@@ -7412,10 +7412,10 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
       make_field(181U, cells, 1U, 0U, 11661U, 12661U);
   (void)c1.coupler.assemble_pressure_system(
       {}, {poison_diagonal.view, poison_rhs.view}, discarded);
-  PisoFrozenMomentumPressureStageCertificate stale_rejected;
+  PisoFixedMomentumPressureStageCertificate stale_rejected;
   passed &= expect(
       c1.coupler
-              .form_frozen_momentum_scaled_pressure(
+              .form_fixed_momentum_scaled_pressure(
                   c1_stage, as_const(raw_dp.view), candidate_halo, 0.5,
                   scaled_dp.view, stale_rejected)
               .code == StatusCode::invalid_plan &&
@@ -7424,7 +7424,7 @@ bool test_frozen_momentum_candidate_c1_c2_mapping() {
   return passed;
 }
 
-bool test_frozen_momentum_exact_publication_authority() {
+bool test_fixed_momentum_exact_publication_authority() {
   Fixture fixture;
   bool passed = expect(make_fixture(fixture, false, true),
                        "frozen exact publication periodic fixture compiles");
@@ -7470,9 +7470,9 @@ bool test_frozen_momentum_exact_publication_authority() {
                        sample_seed, false, sample),
                    "frozen exact publication base refreshes");
   if (!passed) return false;
-  PisoFrozenMomentumStageAuthority authority;
+  PisoFixedMomentumStageAuthority authority;
   passed &= expect(
-      static_cast<bool>(sample.coupler.make_frozen_momentum_stage_authority(
+      static_cast<bool>(sample.coupler.make_fixed_momentum_stage_authority(
           sample.intermediate, sample.pressure_certificate, authority)),
       "frozen exact publication stage authority issues");
   ReductionEngine reductions;
@@ -7484,22 +7484,22 @@ bool test_frozen_momentum_exact_publication_authority() {
   const PressureReferenceCertificate predecessor =
       full_refresh_pressure_reference(fixture, sample_seed);
 
-  FrozenExactScratch baseline_scratch;
+  ExactStateScratch baseline_scratch;
   passed &= expect(
-      stage_frozen_exact_scratch(
+      stage_fixed_exact_scratch(
           fixture, sample, authority, as_const(raw_dp.view),
           as_const(raw_dh.view), 0.0, 11800U, baseline_scratch) &&
-          prepare_frozen_exact_thermodynamics(
+          prepare_fixed_exact_thermodynamics(
               fixture, sample, authority, predecessor,
               kFullRefreshPressureReference,
               11850U, baseline_scratch, reductions),
       "alpha-zero full exact state stages and closes its gauge");
-  PisoFrozenMomentumExactCandidateCertificate exact_baseline;
+  PisoFixedMomentumExactCandidateCertificate exact_baseline;
   passed &= expect(
-      static_cast<bool>(sample.coupler.certify_frozen_momentum_exact_baseline(
+      static_cast<bool>(sample.coupler.certify_fixed_momentum_exact_baseline(
           authority, baseline_scratch.pressure_stage,
           baseline_scratch.velocity_stage, baseline_scratch.flux_stage,
-          frozen_exact_input(sample, as_const(raw_dh.view), baseline_scratch),
+          fixed_exact_input(sample, as_const(raw_dh.view), baseline_scratch),
           reductions, exact_baseline)) &&
           exact_baseline.valid() && exact_baseline.alpha() == 0.0 &&
           exact_baseline.baseline_state_provenance() ==
@@ -7508,14 +7508,14 @@ bool test_frozen_momentum_exact_publication_authority() {
               exact_baseline.candidate_mass_flux_provenance() &&
           exact_baseline.base_state_provenance() != 0U,
       "alpha-zero exact certificate is the canonical selector baseline");
-  PisoFrozenMomentumExactCandidateInput closed_without_compressibility =
-      frozen_exact_input(sample, as_const(raw_dh.view), baseline_scratch);
+  PisoFixedMomentumExactCandidateInput closed_without_compressibility =
+      fixed_exact_input(sample, as_const(raw_dh.view), baseline_scratch);
   closed_without_compressibility.thermodynamic.pressure_compressibility = {};
-  PisoFrozenMomentumExactCandidateCertificate cleared_closed_baseline =
+  PisoFixedMomentumExactCandidateCertificate cleared_closed_baseline =
       exact_baseline;
   passed &= expect(
       sample.coupler
-                  .certify_frozen_momentum_exact_baseline(
+                  .certify_fixed_momentum_exact_baseline(
                       authority, baseline_scratch.pressure_stage,
                       baseline_scratch.velocity_stage,
                       baseline_scratch.flux_stage,
@@ -7528,13 +7528,13 @@ bool test_frozen_momentum_exact_publication_authority() {
       baseline_scratch.temperature.view.unchecked({0, 0, 0}, 0U);
   baseline_scratch.temperature.view.unchecked({0, 0, 0}, 0U) =
       baseline_temperature + 1.0;
-  PisoFrozenMomentumExactCandidateCertificate reused_exact_baseline =
+  PisoFixedMomentumExactCandidateCertificate reused_exact_baseline =
       exact_baseline;
   passed &= expect(
-      !sample.coupler.certify_frozen_momentum_exact_baseline(
+      !sample.coupler.certify_fixed_momentum_exact_baseline(
           authority, baseline_scratch.pressure_stage,
           baseline_scratch.velocity_stage, baseline_scratch.flux_stage,
-          frozen_exact_input(sample, as_const(raw_dh.view), baseline_scratch),
+          fixed_exact_input(sample, as_const(raw_dh.view), baseline_scratch),
           reductions, reused_exact_baseline) &&
           !reused_exact_baseline.valid(),
       "exact baseline rejects a positive but non-base temperature and clears a reused output certificate");
@@ -7548,7 +7548,7 @@ bool test_frozen_momentum_exact_publication_authority() {
   PressureEnergyStationaryCertificate nonbaseline_stationary;
   passed &= expect(
       sample.coupler
-                  .certify_frozen_momentum_stationary(
+                  .certify_fixed_momentum_stationary(
                       authority, exact_baseline, 0.0, 0.0, reductions,
                       nonbaseline_stationary)
                   .code == StatusCode::invalid_plan &&
@@ -7558,7 +7558,7 @@ bool test_frozen_momentum_exact_publication_authority() {
       stationary_velocity;
   PressureEnergyStationaryCertificate stationary;
   const Status stationary_status =
-      sample.coupler.certify_frozen_momentum_stationary(
+      sample.coupler.certify_fixed_momentum_stationary(
           authority, exact_baseline, 0.0, 0.0, reductions, stationary);
   passed &= expect(
       static_cast<bool>(stationary_status) &&
@@ -7566,7 +7566,7 @@ bool test_frozen_momentum_exact_publication_authority() {
       "zero direction and terminal residuals issue typed stationary authority");
   PressureEnergyStationaryCertificate reused_stationary = stationary;
   passed &= expect(
-      !sample.coupler.certify_frozen_momentum_stationary(
+      !sample.coupler.certify_fixed_momentum_stationary(
           authority, exact_baseline, -1.0, 0.0, reductions,
           reused_stationary) &&
           !reused_stationary.valid(),
@@ -7581,7 +7581,7 @@ bool test_frozen_momentum_exact_publication_authority() {
   PisoStateCorrectionCertificate rejected_alpha_zero;
   passed &= expect(
       sample.coupler
-                  .commit_frozen_momentum_coupled_trial_state(
+                  .commit_fixed_momentum_coupled_trial_state(
                       authority, exact_baseline,
                       PressureEnergyGlobalizationSelectionCertificate{},
                       {sample.velocity.view, sample.pressure.view,
@@ -7598,22 +7598,22 @@ bool test_frozen_momentum_exact_publication_authority() {
           face_flux_values(as_const(sample.c1_trial_flux)) == output_before,
       "alpha-zero exact stage cannot publish without stationary authority");
 
-  FrozenExactScratch selected_scratch;
+  ExactStateScratch selected_scratch;
   passed &= expect(
-      stage_frozen_exact_scratch(
+      stage_fixed_exact_scratch(
           fixture, sample, authority, as_const(raw_dp.view),
           as_const(raw_dh.view), 0.5, 11900U, selected_scratch) &&
-          prepare_frozen_exact_thermodynamics(
+          prepare_fixed_exact_thermodynamics(
               fixture, sample, authority, predecessor,
               kFullRefreshPressureReference,
               11950U, selected_scratch, reductions),
       "half-step full exact state stages and closes its gauge");
-  PisoFrozenMomentumExactCandidateCertificate exact_selected;
+  PisoFixedMomentumExactCandidateCertificate exact_selected;
   passed &= expect(
-      static_cast<bool>(sample.coupler.certify_frozen_momentum_exact_candidate(
+      static_cast<bool>(sample.coupler.certify_fixed_momentum_exact_candidate(
           authority, exact_baseline, selected_scratch.pressure_stage,
           selected_scratch.velocity_stage, selected_scratch.flux_stage,
-          frozen_exact_input(sample, as_const(raw_dh.view), selected_scratch),
+          fixed_exact_input(sample, as_const(raw_dh.view), selected_scratch),
           reductions, exact_selected)) &&
           exact_selected.valid() && exact_selected.alpha() == 0.5 &&
           exact_selected.correction_direction() ==
@@ -7632,26 +7632,26 @@ bool test_frozen_momentum_exact_publication_authority() {
         for (std::uint8_t component = 0U; component < 3U; ++component)
           foreign_base_velocity.view.unchecked({x, y, z}, component) =
               sample.velocity.view.unchecked({x, y, z}, component);
-  PisoFrozenMomentumExactCandidateInput foreign_base_input =
-      frozen_exact_input(sample, as_const(raw_dh.view), selected_scratch);
+  PisoFixedMomentumExactCandidateInput foreign_base_input =
+      fixed_exact_input(sample, as_const(raw_dh.view), selected_scratch);
   foreign_base_input.base_state.velocity = foreign_base_velocity.view;
-  PisoFrozenMomentumExactCandidateCertificate foreign_base_rejected =
+  PisoFixedMomentumExactCandidateCertificate foreign_base_rejected =
       exact_selected;
   passed &= expect(
-      !sample.coupler.certify_frozen_momentum_exact_candidate(
+      !sample.coupler.certify_fixed_momentum_exact_candidate(
           authority, exact_baseline, selected_scratch.pressure_stage,
           selected_scratch.velocity_stage, selected_scratch.flux_stage,
           foreign_base_input, reductions, foreign_base_rejected) &&
           !foreign_base_rejected.valid(),
       "selected exact candidate rejects a numeric-equal foreign base identity and clears reused output");
-  PisoFrozenMomentumExactCandidateCertificate reused_exact_candidate =
+  PisoFixedMomentumExactCandidateCertificate reused_exact_candidate =
       exact_selected;
   passed &= expect(
-      !sample.coupler.certify_frozen_momentum_exact_candidate(
-          authority, PisoFrozenMomentumExactCandidateCertificate{},
+      !sample.coupler.certify_fixed_momentum_exact_candidate(
+          authority, PisoFixedMomentumExactCandidateCertificate{},
           selected_scratch.pressure_stage, selected_scratch.velocity_stage,
           selected_scratch.flux_stage,
-          frozen_exact_input(sample, as_const(raw_dh.view), selected_scratch),
+          fixed_exact_input(sample, as_const(raw_dh.view), selected_scratch),
           reductions, reused_exact_candidate) &&
           !reused_exact_candidate.valid(),
       "selected exact failure clears a reused candidate certificate and preserves the prior current replay");
@@ -7699,7 +7699,7 @@ bool test_frozen_momentum_exact_publication_authority() {
   raw_dh.view.unchecked(probe, 0U) = raw_h_before + 1.0;
   PisoStateCorrectionCertificate raw_h_rejected;
   const Status raw_h_status =
-      sample.coupler.commit_frozen_momentum_coupled_trial_state(
+      sample.coupler.commit_fixed_momentum_coupled_trial_state(
           authority, exact_selected, selection,
           {sample.velocity.view, sample.pressure.view, sample.enthalpy.view,
            sample.density.view, sample.temperature.view},
@@ -7717,7 +7717,7 @@ bool test_frozen_momentum_exact_publication_authority() {
   PisoStateCorrectionCertificate raw_as_scaled_rejected;
   passed &= expect(
       sample.coupler
-                  .commit_frozen_momentum_coupled_trial_state(
+                  .commit_fixed_momentum_coupled_trial_state(
                       authority, exact_selected, selection,
                       {sample.velocity.view, sample.pressure.view,
                        sample.enthalpy.view, sample.density.view,
@@ -7732,19 +7732,19 @@ bool test_frozen_momentum_exact_publication_authority() {
   selected_scratch.scaled_pressure.view.unchecked(probe, 0U) =
       scaled_p_before;
 
-  const PisoFrozenMomentumExactCandidateCertificate old_exact = exact_selected;
+  const PisoFixedMomentumExactCandidateCertificate old_exact = exact_selected;
   passed &= expect(
-      prepare_frozen_exact_thermodynamics(
+      prepare_fixed_exact_thermodynamics(
           fixture, sample, authority, predecessor,
           kFullRefreshPressureReference,
           11951U, selected_scratch, reductions),
       "same numeric candidate refreshes a distinct EOS scratch closure");
-  PisoFrozenMomentumExactCandidateCertificate replay_exact;
+  PisoFixedMomentumExactCandidateCertificate replay_exact;
   passed &= expect(
-      static_cast<bool>(sample.coupler.certify_frozen_momentum_exact_candidate(
+      static_cast<bool>(sample.coupler.certify_fixed_momentum_exact_candidate(
           authority, exact_baseline, selected_scratch.pressure_stage,
           selected_scratch.velocity_stage, selected_scratch.flux_stage,
-          frozen_exact_input(sample, as_const(raw_dh.view), selected_scratch),
+          fixed_exact_input(sample, as_const(raw_dh.view), selected_scratch),
           reductions, replay_exact)) &&
           replay_exact.correction_direction() ==
               old_exact.correction_direction() &&
@@ -7758,7 +7758,7 @@ bool test_frozen_momentum_exact_publication_authority() {
   PisoStateCorrectionCertificate stale_exact_rejected;
   passed &= expect(
       sample.coupler
-                  .commit_frozen_momentum_coupled_trial_state(
+                  .commit_fixed_momentum_coupled_trial_state(
                       authority, old_exact, selection,
                       {sample.velocity.view, sample.pressure.view,
                        sample.enthalpy.view, sample.density.view,
@@ -7772,12 +7772,12 @@ bool test_frozen_momentum_exact_publication_authority() {
 
   const double material_before = sample.viscosity.view.unchecked(probe, 0U);
   sample.viscosity.view.unchecked(probe, 0U) = material_before * 1.125;
-  PisoFrozenMomentumExactCandidateCertificate material_replay;
+  PisoFixedMomentumExactCandidateCertificate material_replay;
   passed &= expect(
-      static_cast<bool>(sample.coupler.certify_frozen_momentum_exact_candidate(
+      static_cast<bool>(sample.coupler.certify_fixed_momentum_exact_candidate(
           authority, exact_baseline, selected_scratch.pressure_stage,
           selected_scratch.velocity_stage, selected_scratch.flux_stage,
-          frozen_exact_input(sample, as_const(raw_dh.view), selected_scratch),
+          fixed_exact_input(sample, as_const(raw_dh.view), selected_scratch),
           reductions, material_replay)) &&
           material_replay.candidate_state_provenance() ==
               replay_exact.candidate_state_provenance() &&
@@ -7801,7 +7801,7 @@ bool test_frozen_momentum_exact_publication_authority() {
             face_flux_values(as_const(sample.c1_trial_flux));
         PisoStateCorrectionCertificate rejected;
         const Status rejected_status =
-            sample.coupler.commit_frozen_momentum_coupled_trial_state(
+            sample.coupler.commit_fixed_momentum_coupled_trial_state(
                 authority, material_replay, selection,
                 {sample.velocity.view, sample.pressure.view,
                  sample.enthalpy.view, sample.density.view,
@@ -7850,7 +7850,7 @@ bool test_frozen_momentum_exact_publication_authority() {
     return true;
   };
   passed &= expect(
-      static_cast<bool>(sample.coupler.commit_frozen_momentum_coupled_trial_state(
+      static_cast<bool>(sample.coupler.commit_fixed_momentum_coupled_trial_state(
           authority, material_replay, selection,
           {sample.velocity.view, sample.pressure.view, sample.enthalpy.view,
            sample.density.view, sample.temperature.view},
@@ -7874,17 +7874,17 @@ bool test_frozen_momentum_exact_publication_authority() {
       "selected replay atomically publishes p/h/rho/T/U/flux and records scaled-dp revision");
   PisoStateCorrectionCertificate reused_commit = committed;
   passed &= expect(
-      !sample.coupler.commit_frozen_momentum_coupled_trial_state(
+      !sample.coupler.commit_fixed_momentum_coupled_trial_state(
           authority, material_replay, selection,
           {sample.velocity.view, sample.pressure.view, sample.enthalpy.view,
            sample.density.view, sample.temperature.view},
           sample.c1_trial_flux, reductions, reused_commit) &&
           !reused_commit.valid(),
       "failed commit after authority consumption clears a reused correction certificate");
-  PisoFrozenMomentumStageAuthority consumed;
+  PisoFixedMomentumStageAuthority consumed;
   passed &= expect(
       sample.coupler
-                  .make_frozen_momentum_stage_authority(
+                  .make_fixed_momentum_stage_authority(
                       sample.intermediate, sample.pressure_certificate,
                       consumed)
                   .code == StatusCode::invalid_plan &&
@@ -7893,7 +7893,7 @@ bool test_frozen_momentum_exact_publication_authority() {
   return passed;
 }
 
-bool test_frozen_momentum_stationary_pending_lineage() {
+bool test_fixed_momentum_stationary_pending_lineage() {
   Fixture fixture;
   bool passed = expect(make_fixture(fixture, false, true),
                        "stationary pending periodic fixture compiles");
@@ -7932,38 +7932,38 @@ bool test_frozen_momentum_stationary_pending_lineage() {
                    "stationary pending reductions compile");
   if (!passed) return false;
 
-  PisoFrozenMomentumStageAuthority c1_authority;
+  PisoFixedMomentumStageAuthority c1_authority;
   passed &= expect(
-      static_cast<bool>(sample.coupler.make_frozen_momentum_stage_authority(
+      static_cast<bool>(sample.coupler.make_fixed_momentum_stage_authority(
           sample.intermediate, sample.pressure_certificate, c1_authority)),
       "stationary pending C1 stage authority issues");
-  FrozenExactScratch c1_scratch;
+  ExactStateScratch c1_scratch;
   const PressureReferenceCertificate c1_predecessor =
       full_refresh_pressure_reference(fixture, sample_seed);
   passed &= expect(
-      stage_frozen_exact_scratch(
+      stage_fixed_exact_scratch(
           fixture, sample, c1_authority, as_const(raw_dp.view),
           as_const(raw_dh.view), 0.0, 12100U, c1_scratch) &&
-          prepare_frozen_exact_thermodynamics(
+          prepare_fixed_exact_thermodynamics(
               fixture, sample, c1_authority, c1_predecessor,
               kFullRefreshPressureReference,
               12150U, c1_scratch, reductions),
       "stationary pending C1 exact baseline stages");
-  PisoFrozenMomentumExactCandidateCertificate c1_exact;
+  PisoFixedMomentumExactCandidateCertificate c1_exact;
   PressureEnergyStationaryCertificate c1_stationary;
   passed &= expect(
-      static_cast<bool>(sample.coupler.certify_frozen_momentum_exact_baseline(
+      static_cast<bool>(sample.coupler.certify_fixed_momentum_exact_baseline(
           c1_authority, c1_scratch.pressure_stage,
           c1_scratch.velocity_stage, c1_scratch.flux_stage,
-          frozen_exact_input(sample, as_const(raw_dh.view), c1_scratch),
+          fixed_exact_input(sample, as_const(raw_dh.view), c1_scratch),
           reductions, c1_exact)) &&
-          static_cast<bool>(sample.coupler.certify_frozen_momentum_stationary(
+          static_cast<bool>(sample.coupler.certify_fixed_momentum_stationary(
               c1_authority, c1_exact, 0.0, 0.0, reductions,
               c1_stationary)),
       "stationary pending C1 exact baseline reaches typed terminal gate");
   PisoStateCorrectionCertificate corrected_one;
   passed &= expect(
-      static_cast<bool>(sample.coupler.commit_frozen_momentum_stationary_trial_state(
+      static_cast<bool>(sample.coupler.commit_fixed_momentum_stationary_trial_state(
           c1_authority, c1_exact, c1_stationary,
           {sample.velocity.view, sample.pressure.view, sample.enthalpy.view,
            sample.density.view, sample.temperature.view},
@@ -8009,32 +8009,32 @@ bool test_frozen_momentum_stationary_pending_lineage() {
                        sample.pressure_certificate)) &&
                        sample.pressure_certificate.corrector == 2U,
                    "stationary pending C2 pressure authority assembles");
-  PisoFrozenMomentumStageAuthority c2_authority;
+  PisoFixedMomentumStageAuthority c2_authority;
   passed &= expect(
-      static_cast<bool>(sample.coupler.make_frozen_momentum_stage_authority(
+      static_cast<bool>(sample.coupler.make_fixed_momentum_stage_authority(
           sample.intermediate, sample.pressure_certificate, c2_authority)) &&
           c2_authority.corrector() == 2U,
       "stationary pending C2 stage authority issues");
-  FrozenExactScratch c2_scratch;
+  ExactStateScratch c2_scratch;
   passed &= expect(
-      stage_frozen_exact_scratch(
+      stage_fixed_exact_scratch(
           fixture, sample, c2_authority, as_const(raw_dp.view),
           as_const(raw_dh.view), 0.0, 12200U, c2_scratch) &&
-          prepare_frozen_exact_thermodynamics(
+          prepare_fixed_exact_thermodynamics(
               fixture, sample, c2_authority,
               corrected_one.output_pressure_reference,
               c1_scratch.thermodynamic.closed_gauge.next_pressure_reference,
               12250U, c2_scratch, reductions),
       "stationary pending C2 exact baseline stages from corrected C1 flux");
-  PisoFrozenMomentumExactCandidateCertificate c2_exact;
+  PisoFixedMomentumExactCandidateCertificate c2_exact;
   PressureEnergyStationaryCertificate c2_stationary;
   passed &= expect(
-      static_cast<bool>(sample.coupler.certify_frozen_momentum_exact_baseline(
+      static_cast<bool>(sample.coupler.certify_fixed_momentum_exact_baseline(
           c2_authority, c2_scratch.pressure_stage,
           c2_scratch.velocity_stage, c2_scratch.flux_stage,
-          frozen_exact_input(sample, as_const(raw_dh.view), c2_scratch),
+          fixed_exact_input(sample, as_const(raw_dh.view), c2_scratch),
           reductions, c2_exact)) &&
-          static_cast<bool>(sample.coupler.certify_frozen_momentum_stationary(
+          static_cast<bool>(sample.coupler.certify_fixed_momentum_stationary(
               c2_authority, c2_exact, 0.0, 0.0, reductions,
               c2_stationary)),
       "stationary pending C2 exact baseline reaches typed terminal gate");
@@ -8044,7 +8044,7 @@ bool test_frozen_momentum_stationary_pending_lineage() {
   FieldId dependency = 0U;
   passed &= expect(static_cast<bool>(registry.declare_field(
                        "frozen.pending", 1U, 0U, dependency)) &&
-                       static_cast<bool>(registry.freeze(schema)),
+                       static_cast<bool>(registry.bind_plan(schema)),
                    "stationary pending transaction schema freezes");
   const std::array requests{ArenaFieldRequest{
       dependency, {1, 1, 1}, {0U}, FieldLifetime::state_layer}};
@@ -8073,7 +8073,7 @@ bool test_frozen_momentum_stationary_pending_lineage() {
       "stationary pending C2 acquires opaque final-flux payload");
   PisoStateCorrectionCertificate corrected_two = corrected_one;
   passed &= expect(
-      !sample.coupler.commit_frozen_momentum_stationary_pending_state(
+      !sample.coupler.commit_fixed_momentum_stationary_pending_state(
           c2_authority, c2_exact, PressureEnergyStationaryCertificate{},
           {sample.velocity.view, sample.pressure.view, sample.enthalpy.view,
            sample.density.view, sample.temperature.view},
@@ -8081,7 +8081,7 @@ bool test_frozen_momentum_stationary_pending_lineage() {
           !corrected_two.valid(),
       "failed C2 pending entry clears a reused correction while preserving stage authority");
   passed &= expect(
-      static_cast<bool>(sample.coupler.commit_frozen_momentum_stationary_pending_state(
+      static_cast<bool>(sample.coupler.commit_fixed_momentum_stationary_pending_state(
           c2_authority, c2_exact, c2_stationary,
           {sample.velocity.view, sample.pressure.view, sample.enthalpy.view,
            sample.density.view, sample.temperature.view},
@@ -8100,7 +8100,7 @@ bool test_frozen_momentum_stationary_pending_lineage() {
   const PisoStateCorrectionCertificate published_two = corrected_two;
   corrected_two = published_two;
   passed &= expect(
-      !sample.coupler.commit_frozen_momentum_stationary_pending_state(
+      !sample.coupler.commit_fixed_momentum_stationary_pending_state(
           c2_authority, c2_exact, PressureEnergyStationaryCertificate{},
           {sample.velocity.view, sample.pressure.view, sample.enthalpy.view,
            sample.density.view, sample.temperature.view},
@@ -8209,7 +8209,7 @@ struct FullRefreshMissingResponse {
 FullRefreshMissingResponse full_refresh_missing_response(
     const Fixture& fixture, const FullRefreshSample& baseline,
     ConstFieldView state_direction, bool pressure_direction,
-    const FrozenConvectionFaceField& frozen_enthalpy,
+    const ConvectionJacobianFaceField& fixed_enthalpy,
     StorageIdentity storage_seed) {
   const Int3 cells = fixture.patch.cells;
   FullRefreshMissingResponse response{
@@ -8287,7 +8287,7 @@ FullRefreshMissingResponse full_refresh_missing_response(
                   : (axis == CartesianAxis::y ? as_const(response.y.view)
                                               : as_const(response.z.view));
           const ConstFaceFieldView h_face =
-              full_refresh_face(frozen_enthalpy, axis);
+              full_refresh_face(fixed_enthalpy, axis);
           continuity += missing.unchecked(plus) - missing.unchecked(cell);
           energy += h_face.unchecked(plus) * missing.unchecked(plus) -
                     h_face.unchecked(cell) * missing.unchecked(cell);
@@ -8394,19 +8394,19 @@ bool test_c1_full_refresh_four_block_sensitivity_red() {
           2.0e-15 * static_cast<double>(post_gauge_scale),
       "pressure direction satisfies the closed-gauge weighted zero mean");
 
-  OwnedFaceField frozen_x = make_face(CartesianAxis::x, cells, 10310U);
-  OwnedFaceField frozen_y = make_face(CartesianAxis::y, cells, 10310U);
-  OwnedFaceField frozen_z = make_face(CartesianAxis::z, cells, 10310U);
-  const FrozenConvectionContext convection_context{
+  OwnedFaceField fixed_x = make_face(CartesianAxis::x, cells, 10310U);
+  OwnedFaceField fixed_y = make_face(CartesianAxis::y, cells, 10310U);
+  OwnedFaceField fixed_z = make_face(CartesianAxis::z, cells, 10310U);
+  const ConvectionJacobianContext convection_context{
       fixture.equations.semantic_fingerprint(), fixture.boundary.revision()};
-  FrozenConvectionFaceField frozen_enthalpy;
+  ConvectionJacobianFaceField fixed_enthalpy;
   passed &= expect(
-      static_cast<bool>(freeze_cartesian_target_convection_faces(
+      static_cast<bool>(capture_cartesian_target_convection_faces(
           fixture.kernels, fixture.schemes.enthalpy(),
           baseline.intermediate_flux, as_const(baseline.enthalpy.view), 0U,
-          convection_context, {frozen_x.view, frozen_y.view, frozen_z.view},
-          frozen_enthalpy)) &&
-          frozen_enthalpy.valid(),
+          convection_context, {fixed_x.view, fixed_y.view, fixed_z.view},
+          fixed_enthalpy)) &&
+          fixed_enthalpy.valid(),
       "baseline target enthalpy faces freeze from the real C1 flux");
   if (!passed)
     return false;
@@ -8456,16 +8456,16 @@ bool test_c1_full_refresh_four_block_sensitivity_red() {
               as_const(baseline.predictor_velocity.view), pressure_work)) &&
           pressure_work.valid(),
       "baseline C1 issues exact Cartesian pressure-work authority");
-  PressureEnergyFrozenFaceEnthalpy pressure_energy_frozen{
-      frozen_enthalpy.x,
-      frozen_enthalpy.y,
-      frozen_enthalpy.z,
-      frozen_enthalpy.revision,
-      frozen_enthalpy.reconstruction,
+  PressureEnergyFixedFaceEnthalpy pressure_energy_fixed{
+      fixed_enthalpy.x,
+      fixed_enthalpy.y,
+      fixed_enthalpy.z,
+      fixed_enthalpy.revision,
+      fixed_enthalpy.reconstruction,
       0U};
-  pressure_energy_frozen.local_binding =
-      pressure_energy_frozen_face_enthalpy_local_binding(
-          pressure_energy_frozen);
+  pressure_energy_fixed.local_binding =
+      pressure_energy_fixed_face_enthalpy_local_binding(
+          pressure_energy_fixed);
   PressureEnergyPressureFluxBinding ep_binding;
   ep_binding.geometry = &fixture.geometry;
   ep_binding.boundary = &fixture.boundary;
@@ -8479,7 +8479,7 @@ bool test_c1_full_refresh_four_block_sensitivity_red() {
   ep_binding.y_pressure_coefficient = as_const(baseline.pressure_y.view);
   ep_binding.z_pressure_coefficient = as_const(baseline.pressure_z.view);
   ep_binding.target_flux = baseline.intermediate_flux;
-  ep_binding.frozen_face_enthalpy = pressure_energy_frozen;
+  ep_binding.fixed_face_enthalpy = pressure_energy_fixed;
   ep_binding.identity = identity;
   ep_binding.pressure_work = pressure_work;
   PressureEnergyPressureFluxOperator ep_operator;
@@ -8533,13 +8533,13 @@ bool test_c1_full_refresh_four_block_sensitivity_red() {
       as_const(baseline.enthalpy_diffusivity.view);
   eh_binding.target_flux = baseline.intermediate_flux;
   eh_binding.convection_context = convection_context;
-  eh_binding.frozen_face_enthalpy = frozen_enthalpy;
+  eh_binding.fixed_face_enthalpy = fixed_enthalpy;
   eh_binding.workspace = {
       delta_temperature.view,
       {directional_x.view, directional_y.view, directional_z.view}};
   eh_binding.identity = identity;
   eh_binding.linearization_policy =
-      FrozenConvectionLinearizationPolicy::semismooth_generalized_zero_slope;
+      ConvectionJacobianLinearizationPolicy::semismooth_generalized_zero_slope;
   PressureEnergyEnthalpyOperator eh_operator;
   PressureEnergyEnthalpyCertificate eh_certificate;
   const Status eh_bind = PressureEnergyEnthalpyOperator::bind(
@@ -8562,9 +8562,9 @@ bool test_c1_full_refresh_four_block_sensitivity_red() {
   const std::vector<double> ep = full_refresh_cells(as_const(ep_response.view));
   const std::vector<double> eh = full_refresh_cells(as_const(eh_response.view));
   const FullRefreshMissingResponse missing_p = full_refresh_missing_response(
-      fixture, baseline, as_const(dp.view), true, frozen_enthalpy, 10401U);
+      fixture, baseline, as_const(dp.view), true, fixed_enthalpy, 10401U);
   const FullRefreshMissingResponse missing_h = full_refresh_missing_response(
-      fixture, baseline, as_const(dh.view), false, frozen_enthalpy, 10411U);
+      fixture, baseline, as_const(dh.view), false, fixed_enthalpy, 10411U);
   std::cout << "full-refresh missing norms C_p/C_h/E_p/E_h="
             << full_refresh_norm(missing_p.continuity) << '/'
             << full_refresh_norm(missing_h.continuity) << '/'
@@ -8862,9 +8862,9 @@ bool test_candidate_boundary_compiler_fixture() {
   CandidateBoundaryScratch multispecies_positive;
   CandidateBoundaryScratch multispecies_positive_replay;
   CandidateBoundaryScratch multispecies_backflow;
-  PisoFrozenMomentumExactCandidateCertificate multispecies_exact_baseline;
-  PisoFrozenMomentumExactCandidateCertificate multispecies_exact_positive;
-  PisoFrozenMomentumExactCandidateCertificate
+  PisoFixedMomentumExactCandidateCertificate multispecies_exact_baseline;
+  PisoFixedMomentumExactCandidateCertificate multispecies_exact_positive;
+  PisoFixedMomentumExactCandidateCertificate
       multispecies_exact_positive_replay;
   const bool multispecies_initialized =
       multispecies_fixture.initialize(MPI_COMM_SELF, multispecies_spec);
@@ -8963,7 +8963,7 @@ bool test_candidate_boundary_compiler_fixture() {
   const Status multispecies_baseline_status =
       multispecies_baseline_staged
           ? multispecies_fixture.coupler
-                .certify_frozen_momentum_exact_baseline(
+                .certify_fixed_momentum_exact_baseline(
                     multispecies_fixture.authority,
                     multispecies_baseline.pressure_stage,
                     multispecies_baseline.velocity_stage,
@@ -8979,7 +8979,7 @@ bool test_candidate_boundary_compiler_fixture() {
   const Status multispecies_positive_status =
       multispecies_positive_staged
           ? multispecies_fixture.coupler
-                .certify_frozen_momentum_exact_candidate(
+                .certify_fixed_momentum_exact_candidate(
                     multispecies_fixture.authority,
                     multispecies_exact_baseline,
                     multispecies_positive.pressure_stage,
@@ -8996,7 +8996,7 @@ bool test_candidate_boundary_compiler_fixture() {
   const Status multispecies_positive_replay_status =
       multispecies_positive_replay_staged
           ? multispecies_fixture.coupler
-                .certify_frozen_momentum_exact_candidate(
+                .certify_fixed_momentum_exact_candidate(
                     multispecies_fixture.authority,
                     multispecies_exact_baseline,
                     multispecies_positive_replay.pressure_stage,
@@ -9016,11 +9016,11 @@ bool test_candidate_boundary_compiler_fixture() {
     const double original = poisoned;
     poisoned = std::nextafter(original,
                               std::numeric_limits<double>::infinity());
-    PisoFrozenMomentumExactCandidateCertificate reused_after_poison =
+    PisoFixedMomentumExactCandidateCertificate reused_after_poison =
         multispecies_exact_positive_replay;
     const Status poisoned_status =
         multispecies_fixture.coupler
-            .certify_frozen_momentum_exact_candidate(
+            .certify_fixed_momentum_exact_candidate(
                 multispecies_fixture.authority,
                 multispecies_exact_baseline,
                 multispecies_positive_replay.pressure_stage,
@@ -9330,21 +9330,21 @@ bool test_candidate_boundary_compiler_fixture() {
             !foreign_geometry_finalizer.ready(),
         "real IBM finalizer rejects a foreign same-shape interface geometry authority");
 
-    PisoFrozenMomentumExactCandidateCertificate ibm_exact_baseline;
+    PisoFixedMomentumExactCandidateCertificate ibm_exact_baseline;
     const Status ibm_baseline_status =
-        ibm_fixture.coupler.certify_frozen_momentum_exact_baseline(
+        ibm_fixture.coupler.certify_fixed_momentum_exact_baseline(
             ibm_fixture.authority, ibm_baseline.pressure_stage,
             ibm_baseline.velocity_stage, ibm_baseline.flux_stage,
             ibm_fixture.exact_input(ibm_baseline), ibm_fixture.reductions,
             ibm_exact_baseline);
     CandidateBoundaryScratch ibm_selected;
-    PisoFrozenMomentumExactCandidateCertificate ibm_exact_selected;
+    PisoFixedMomentumExactCandidateCertificate ibm_exact_selected;
     const bool ibm_selected_staged =
         ibm_baseline_status &&
         ibm_fixture.stage(0.5, 16.0, 0.0, 27800U, ibm_selected);
     const Status ibm_selected_status =
         ibm_selected_staged
-            ? ibm_fixture.coupler.certify_frozen_momentum_exact_candidate(
+            ? ibm_fixture.coupler.certify_fixed_momentum_exact_candidate(
                   ibm_fixture.authority, ibm_exact_baseline,
                   ibm_selected.pressure_stage, ibm_selected.velocity_stage,
                   ibm_selected.flux_stage,
@@ -9406,7 +9406,7 @@ bool test_candidate_boundary_compiler_fixture() {
                   0U, 34000U, ibm_committed_flux)) &&
               static_cast<bool>(
                   ibm_fixture.coupler
-                      .commit_frozen_momentum_coupled_trial_state(
+                      .commit_fixed_momentum_coupled_trial_state(
                           ibm_fixture.authority, ibm_exact_selected,
                           ibm_selection,
                           {ibm_fixture.velocity.view,
@@ -9424,9 +9424,9 @@ bool test_candidate_boundary_compiler_fixture() {
   }
 
   if (staged) {
-    PisoFrozenMomentumExactCandidateCertificate exact_baseline;
+    PisoFixedMomentumExactCandidateCertificate exact_baseline;
     const Status exact_baseline_status =
-        fixture.coupler.certify_frozen_momentum_exact_baseline(
+        fixture.coupler.certify_fixed_momentum_exact_baseline(
             fixture.authority, baseline.pressure_stage,
             baseline.velocity_stage, baseline.flux_stage,
             fixture.exact_input(baseline), fixture.reductions,
@@ -9440,15 +9440,15 @@ bool test_candidate_boundary_compiler_fixture() {
             exact_baseline.valid() && exact_baseline.alpha() == 0.0,
         "open exact baseline consumes the independently issued final-boundary certificate");
 
-    PisoFrozenMomentumExactCandidateInput open_with_compressibility =
+    PisoFixedMomentumExactCandidateInput open_with_compressibility =
         fixture.exact_input(baseline);
     open_with_compressibility.thermodynamic.pressure_compressibility =
         as_const(baseline.pressure_compressibility.view);
-    PisoFrozenMomentumExactCandidateCertificate cleared_open_baseline =
+    PisoFixedMomentumExactCandidateCertificate cleared_open_baseline =
         exact_baseline;
     passed &= expect(
         fixture.coupler
-                    .certify_frozen_momentum_exact_baseline(
+                    .certify_fixed_momentum_exact_baseline(
                         fixture.authority, baseline.pressure_stage,
                         baseline.velocity_stage, baseline.flux_stage,
                         open_with_compressibility, fixture.reductions,
@@ -9458,13 +9458,13 @@ bool test_candidate_boundary_compiler_fixture() {
         "boundary-absolute exact baseline rejects foreign closed-gauge pressure-compressibility authority and clears a reused certificate");
 
     CandidateBoundaryScratch selected;
-    PisoFrozenMomentumExactCandidateCertificate exact_selected;
+    PisoFixedMomentumExactCandidateCertificate exact_selected;
     const bool selected_staged =
         fixture.stage(0.5, 16.0, 4.0, 28000U, selected);
     Status exact_selected_status{StatusCode::invalid_plan, 0U};
     if (selected_staged)
       exact_selected_status =
-          fixture.coupler.certify_frozen_momentum_exact_candidate(
+          fixture.coupler.certify_fixed_momentum_exact_candidate(
               fixture.authority, exact_baseline, selected.pressure_stage,
               selected.velocity_stage, selected.flux_stage,
               fixture.exact_input(selected), fixture.reductions,
@@ -9530,7 +9530,7 @@ bool test_candidate_boundary_compiler_fixture() {
             static_cast<bool>(commit_storage.workspace_view(
                 0U, 31000U, committed_flux)) &&
             static_cast<bool>(
-                fixture.coupler.commit_frozen_momentum_coupled_trial_state(
+                fixture.coupler.commit_fixed_momentum_coupled_trial_state(
                     fixture.authority, exact_selected, selection,
                     {fixture.velocity.view, fixture.pressure.view,
                      fixture.enthalpy.view, fixture.density.view,
@@ -9553,11 +9553,11 @@ int main(int argc, char** argv) {
   bool passed = test_production_pressure_mg_policy();
   passed &= test_exactly_two_compile_authority();
   passed &= test_coupler_lifecycle_and_mutations();
-  passed &= test_frozen_momentum_candidate_alpha_zero_exact();
-  passed &= test_frozen_momentum_candidate_c1_c2_mapping();
-  passed &= test_frozen_momentum_exact_publication_authority();
+  passed &= test_fixed_momentum_candidate_alpha_zero_exact();
+  passed &= test_fixed_momentum_candidate_c1_c2_mapping();
+  passed &= test_fixed_momentum_exact_publication_authority();
   passed &= test_pressure_energy_refinement_authority();
-  passed &= test_frozen_momentum_stationary_pending_lineage();
+  passed &= test_fixed_momentum_stationary_pending_lineage();
   passed &= test_c1_full_refresh_four_block_sensitivity_red();
   passed &= test_open_boundary_terminal_authority();
   passed &= test_candidate_boundary_compiler_fixture();

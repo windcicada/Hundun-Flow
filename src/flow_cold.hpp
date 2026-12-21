@@ -621,7 +621,7 @@ class ColdPressureOperator final : public LinearOperator {
   // Caller owns the epoch and its collective entry agreement.
   void use_checked_halo() noexcept { checked_halo_=true; }
   Span<const std::uint8_t> sparse_runs() const noexcept { return runs_.sparse_runs(); }
-  void prepare_frozen_stencil(Span<std::uint8_t> scratch,
+  void prepare_fixed_stencil(Span<std::uint8_t> scratch,
                               ColdStencilRuns* previous=nullptr,bool same=false,
                               Span<ColdStencilCoefficients> compact={}) noexcept {
     if(previous && same && previous->available()) runs_=*previous;

@@ -98,8 +98,8 @@ InterfaceFace interface_face(const ImmersedLink& link) noexcept {
   return result;
 }
 
-bool source_face_less(const FrozenConvectionFixedFace& left,
-                      const FrozenConvectionFixedFace& right) noexcept {
+bool source_face_less(const ConvectionBoundaryFace& left,
+                      const ConvectionBoundaryFace& right) noexcept {
   if (left.axis != right.axis)
     return static_cast<std::uint8_t>(left.axis) <
            static_cast<std::uint8_t>(right.axis);
@@ -213,14 +213,14 @@ ConstFaceFieldView select(ConstFaceFluxView flux,
              : (axis == CartesianAxis::y ? flux.y : flux.z);
 }
 
-FaceFieldView select(FrozenConvectionFaceOutput values,
+FaceFieldView select(ConvectionJacobianFaceOutput values,
                      CartesianAxis axis) noexcept {
   return axis == CartesianAxis::x
              ? values.x
              : (axis == CartesianAxis::y ? values.y : values.z);
 }
 
-bool valid_source_face_values(FrozenConvectionFaceOutput values,
+bool valid_source_face_values(ConvectionJacobianFaceOutput values,
                               Int3 cells) noexcept {
   const auto valid = [&](FaceFieldView view, CartesianAxis axis) noexcept {
     Int3 expected = cells;
@@ -1139,9 +1139,9 @@ Status IbmEquationInterfacePlan::compile_sources(
                 source_face_less);
       for (std::size_t index = 1U;
            index < candidate.prescribed_source_faces_.size(); ++index) {
-        const FrozenConvectionFixedFace& prior =
+        const ConvectionBoundaryFace& prior =
             candidate.prescribed_source_faces_[index - 1U];
-        const FrozenConvectionFixedFace& current =
+        const ConvectionBoundaryFace& current =
             candidate.prescribed_source_faces_[index];
         if (prior.axis == current.axis && prior.index.x == current.index.x &&
             prior.index.y == current.index.y &&
@@ -1340,7 +1340,7 @@ bool IbmEquationInterfacePlan::prescribed_face_flux(
   // for fixed-state convection. Reject misses in logarithmic time before
   // visiting source payloads; mass-only plans retain their legacy path.
   if (inlet_state_bound_) {
-    const FrozenConvectionFixedFace key{axis, face};
+    const ConvectionBoundaryFace key{axis, face};
     const auto found = std::lower_bound(prescribed_source_faces_.begin(),
         prescribed_source_faces_.end(), key, source_face_less);
     if (found == prescribed_source_faces_.end() || found->axis != axis ||
@@ -1365,7 +1365,7 @@ bool IbmEquationInterfacePlan::prescribed_face_flux(
 Status IbmEquationInterfacePlan::override_source_face_values(
     IbmInterfaceInletField field,
     IbmInterfaceInletEvaluation evaluation,
-    FrozenConvectionFaceOutput values) const noexcept {
+    ConvectionJacobianFaceOutput values) const noexcept {
   const Status bound =
       validate_bound(*this, kernels_, topology_, boundary_, metric_);
   if (!bound) return bound;
@@ -1452,13 +1452,13 @@ Status IbmEquationInterfacePlan::override_source_face_values(
   return {};
 }
 
-Status IbmEquationInterfacePlan::freeze_source_convection_faces(
+Status IbmEquationInterfacePlan::capture_source_convection_faces(
     IbmInterfaceInletField field, ConvectionScheme scheme,
     ConstFaceFluxView target_flux, ConstFieldView transported,
-    std::uint8_t component, FrozenConvectionContext context,
-    FrozenConvectionFaceOutput output,
-    FrozenConvectionFaceField& frozen) const noexcept {
-  frozen = {};
+    std::uint8_t component, ConvectionJacobianContext context,
+    ConvectionJacobianFaceOutput output,
+    ConvectionJacobianFaceField& bound_state) const noexcept {
+  bound_state = {};
   const Status bound =
       validate_bound(*this, kernels_, topology_, boundary_, metric_);
   if (!bound) return bound;
@@ -1476,9 +1476,9 @@ Status IbmEquationInterfacePlan::freeze_source_convection_faces(
   }
   Status status = validate_interface_flux(target_flux);
   if (status) {
-    status = freeze_cartesian_target_convection_faces(
+    status = capture_cartesian_target_convection_faces(
         *kernels_, scheme, target_flux, transported, component, context,
-        output, frozen);
+        output, bound_state);
   }
   if (status) {
     status = override_source_face_values(
@@ -1488,16 +1488,16 @@ Status IbmEquationInterfacePlan::freeze_source_convection_faces(
     status = seal_fixed_cartesian_target_convection_faces(
         *kernels_, scheme, target_flux, transported, component, context,
         {prescribed_source_faces_.data(), prescribed_source_faces_.size()},
-        fingerprint_, frozen);
+        fingerprint_, bound_state);
   }
-  if (status) status = validate_frozen_source_face_values(field, frozen);
-  if (!status) frozen = {};
+  if (status) status = validate_fixed_source_face_values(field, bound_state);
+  if (!status) bound_state = {};
   return status;
 }
 
-Status IbmEquationInterfacePlan::validate_frozen_source_face_values(
+Status IbmEquationInterfacePlan::validate_fixed_source_face_values(
     IbmInterfaceInletField field,
-    const FrozenConvectionFaceField& frozen) const noexcept {
+    const ConvectionJacobianFaceField& bound_state) const noexcept {
   const Status bound =
       validate_bound(*this, kernels_, topology_, boundary_, metric_);
   if (!bound) return bound;
@@ -1529,13 +1529,13 @@ Status IbmEquationInterfacePlan::validate_frozen_source_face_values(
            view.axis == axis && same_index(view.extents, expected) &&
            view.storage_identity != 0U && view.revision_domain != 0U;
   };
-  if (!has_inlet_sources() || !valid_field || !frozen.valid() ||
-      !valid_face(frozen.x, CartesianAxis::x) ||
-      !valid_face(frozen.y, CartesianAxis::y) ||
-      !valid_face(frozen.z, CartesianAxis::z) ||
-      frozen.fixed_face_authority != fingerprint_ ||
-      frozen.fixed_faces.data != prescribed_source_faces_.data() ||
-      frozen.fixed_faces.size != prescribed_source_faces_.size() ||
+  if (!has_inlet_sources() || !valid_field || !bound_state.valid() ||
+      !valid_face(bound_state.x, CartesianAxis::x) ||
+      !valid_face(bound_state.y, CartesianAxis::y) ||
+      !valid_face(bound_state.z, CartesianAxis::z) ||
+      bound_state.fixed_face_authority != fingerprint_ ||
+      bound_state.fixed_faces.data != prescribed_source_faces_.data() ||
+      bound_state.fixed_faces.size != prescribed_source_faces_.size() ||
       prescribed_source_faces_.size() !=
           prescribed_interface_fluxes_.size()) {
     return {StatusCode::invalid_plan, kIbmEquationApply};
@@ -1583,8 +1583,8 @@ Status IbmEquationInterfacePlan::validate_frozen_source_face_values(
         interface_face(links.data[source.topology_link]);
     const ConstFaceFieldView values =
         face.axis == CartesianAxis::x
-            ? frozen.x
-            : (face.axis == CartesianAxis::y ? frozen.y : frozen.z);
+            ? bound_state.x
+            : (face.axis == CartesianAxis::y ? bound_state.y : bound_state.z);
     const double actual = values.unchecked(face.index);
     if (!std::isfinite(expected) || !std::isfinite(actual) ||
         double_bits(actual) != double_bits(expected)) {

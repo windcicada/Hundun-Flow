@@ -213,7 +213,7 @@ bool make_plans(MPI_Comm communicator, CartesianGeometryPlan& geometry,
                      rank, "x-inlet/y-MPI boundary plan compiles");
   }
   if (passed) {
-    passed &= expect(static_cast<bool>(registry.freeze(schema)), rank,
+    passed &= expect(static_cast<bool>(registry.bind_plan(schema)), rank,
                      "authority field schema freezes");
   }
   if (passed) {

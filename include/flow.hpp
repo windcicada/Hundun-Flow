@@ -18,7 +18,7 @@
 
 namespace hundun {
 
-namespace detail { class MixtureEnthalpyDiffusion; class MixtureEnthalpyConvection; class PressureEnergyCoupledSchur; class StatisticalEnthalpy; class StatisticalFaceBasis; class SpeciesCompositionBatch; class SpeciesFrozenValidation; class ScalarDiffusionFaces; }
+namespace detail { class MixtureEnthalpyDiffusion; class MixtureEnthalpyConvection; class PressureEnergyCoupledSchur; class StatisticalEnthalpy; class StatisticalFaceBasis; class SpeciesCompositionBatch; class SpeciesFixedValidation; class ScalarDiffusionFaces; }
 
 class IbmEquationInterfacePlan;
 class EBTopology;
@@ -1299,7 +1299,7 @@ class SpeciesEquationPlan {
       const EquationMaterialView&, Span<const EquationContributionView>,
       const EquationAssemblyContext&, EquationSystemView,
       EquationAssemblyCertificate&, bool, bool, bool, bool, bool,
-      const detail::SpeciesCompositionBatch*, detail::SpeciesFrozenValidation*) noexcept;
+      const detail::SpeciesCompositionBatch*, detail::SpeciesFixedValidation*) noexcept;
   friend Status evaluate_thermophysical_rates(
       const EquationPlanSet&, const ThermophysicalRateInput&,
       ThermophysicalRateOutput, ThermophysicalRateCertificate&) noexcept;
@@ -1611,7 +1611,7 @@ struct PressureEnergyGlobalizationSample {
 
 enum class PressureEnergyGlobalizationScope : std::uint8_t {
   invalid,
-  frozen_momentum_continuity_energy_globalization,
+  fixed_momentum_continuity_energy_globalization,
 };
 
 // This certificate signs only globalization of one frozen-momentum
@@ -1929,8 +1929,8 @@ struct PressureEnergyEnthalpyCompiledWorkspace {
   // Interior-only immutable factor produced at bind time.
   FieldView local_diagonal{};
   // Exact temperature-space conductance on every Cartesian face.
-  FrozenConvectionFaceOutput thermal_conductance{};
-  FrozenConvectionBranchOutput directional_branches{};
+  ConvectionJacobianFaceOutput thermal_conductance{};
+  ConvectionJacobianBranchOutput directional_branches{};
   // Transactional cell output: a failed finite audit never publishes a
   // partially evaluated caller output.
   FieldView response_stage{};
@@ -1938,7 +1938,7 @@ struct PressureEnergyEnthalpyCompiledWorkspace {
 
 struct PressureEnergyEnthalpyWorkspace {
   FieldView delta_temperature{};
-  FrozenConvectionFaceOutput directional_enthalpy{};
+  ConvectionJacobianFaceOutput directional_enthalpy{};
   // An entirely empty value selects the certified generic fallback.  A
   // partially populated value is an invalid binding: silently mixing compiled
   // and generic factors would weaken revision identity.
@@ -1960,13 +1960,13 @@ struct PressureEnergyEnthalpyBinding {
   ConstFieldView thermal_conductivity{};
   ConstFieldView enthalpy_diffusivity{};
   ConstFaceFluxView target_flux{};
-  FrozenConvectionContext convection_context{};
-  FrozenConvectionFaceField frozen_face_enthalpy{};
+  ConvectionJacobianContext convection_context{};
+  ConvectionJacobianFaceField fixed_face_enthalpy{};
   PressureEnergyEnthalpyWorkspace workspace{};
   PressureContinuityActivityView activity{};
   LinearIdentity identity{};
-  FrozenConvectionLinearizationPolicy linearization_policy{
-      FrozenConvectionLinearizationPolicy::semismooth_generalized_zero_slope};
+  ConvectionJacobianLinearizationPolicy linearization_policy{
+      ConvectionJacobianLinearizationPolicy::semismooth_generalized_zero_slope};
   // Optional prescribed IBM inlet authority.  Its target h is part of the
   // nonlinear residual, but the frozen-state directional face value is zero.
   const IbmEquationInterfacePlan* immersed_interface{};
@@ -1991,9 +1991,9 @@ struct PressureEnergyEnthalpyCertificate {
   RevisionToken thermal_conductivity{};
   RevisionToken enthalpy_diffusivity{};
   RevisionToken target_flux{};
-  RevisionToken frozen_face_enthalpy{};
-  PlanFingerprint frozen_reconstruction{};
-  PlanFingerprint frozen_local_binding{};
+  RevisionToken fixed_face_enthalpy{};
+  PlanFingerprint fixed_reconstruction{};
+  PlanFingerprint fixed_local_binding{};
   PlanFingerprint directional_reconstruction{};
   PlanFingerprint directional_branch_authority{};
   PlanFingerprint geometry_fingerprint{};
@@ -2015,8 +2015,8 @@ struct PressureEnergyEnthalpyCertificate {
   std::size_t active_cells{};
   std::size_t inactive_cells{};
   std::uint64_t generalized_face_count{};
-  FrozenConvectionLinearizationPolicy linearization_policy{
-      FrozenConvectionLinearizationPolicy::classical_active_branch};
+  ConvectionJacobianLinearizationPolicy linearization_policy{
+      ConvectionJacobianLinearizationPolicy::classical_active_branch};
   bool exact_cartesian_spatial_response{};
   bool exact_temperature_space_conduction{};
   bool ibm_spatial_derivative{};
@@ -2134,10 +2134,10 @@ class PressureEnergyEnthalpyOperator final : public LinearOperator {
   bool unity_lewis_total_enthalpy_{};
   ConstFieldView enthalpy_diffusivity_{};
   ConstFaceFluxView target_flux_{};
-  FrozenConvectionContext convection_context_{};
-  FrozenConvectionFaceField frozen_face_enthalpy_{};
+  ConvectionJacobianContext convection_context_{};
+  ConvectionJacobianFaceField fixed_face_enthalpy_{};
   PressureEnergyEnthalpyWorkspace workspace_{};
-  FrozenConvectionBranchPlan compiled_directional_branches_{};
+  ConvectionJacobianBranchPlan compiled_directional_branches_{};
   ConstFieldView compiled_local_diagonal_{};
   ConstFaceFieldView thermal_conductance_x_{};
   ConstFaceFieldView thermal_conductance_y_{};
@@ -2159,7 +2159,7 @@ class PressureEnergyPressureFluxOperator;
 
 enum class PressureEnergySchurBlockScope : std::uint8_t {
   invalid,
-  exact_cartesian_frozen_spatial,
+  exact_cartesian_fixed_spatial,
   ibm_cartesian_spatial_quasi_newton,
   ibm_double_diagonal_quasi_newton,
   generic_algebraic_quasi_newton,
@@ -2337,7 +2337,7 @@ class PressureEnergySharedPressureInputCertificate {
 };
 
 enum class PressureEnergyJacobianScope : std::uint8_t {
-  exact_cartesian_frozen_spatial,
+  exact_cartesian_fixed_spatial,
   ibm_cartesian_spatial_quasi_newton,
   ibm_double_diagonal_quasi_newton,
   generic_algebraic_quasi_newton,
@@ -2392,7 +2392,7 @@ struct PressureEnergyJacobianCertificate {
              maximum_scaled_abs_c_h >= minimum_scaled_abs_c_h)) &&
            (jacobian_scope ==
                 PressureEnergyJacobianScope::
-                    exact_cartesian_frozen_spatial ||
+                    exact_cartesian_fixed_spatial ||
             jacobian_scope == PressureEnergyJacobianScope::
                                   ibm_cartesian_spatial_quasi_newton ||
             jacobian_scope == PressureEnergyJacobianScope::
@@ -3404,7 +3404,7 @@ double pressure_correction_mass_flux_response(
 // producer's collective semantic fingerprint for that complete choice.
 // revision names the exact numeric target on this rank and may therefore be
 // rank-local; it is never a collective contract token.
-struct PressureEnergyFrozenFaceEnthalpy {
+struct PressureEnergyFixedFaceEnthalpy {
   ConstFaceFieldView x{};
   ConstFaceFieldView y{};
   ConstFaceFieldView z{};
@@ -3416,8 +3416,8 @@ struct PressureEnergyFrozenFaceEnthalpy {
   PlanFingerprint local_binding{};
 };
 
-PlanFingerprint pressure_energy_frozen_face_enthalpy_local_binding(
-    const PressureEnergyFrozenFaceEnthalpy& frozen) noexcept;
+PlanFingerprint pressure_energy_fixed_face_enthalpy_local_binding(
+    const PressureEnergyFixedFaceEnthalpy& bound_state) noexcept;
 
 class PressureVelocityCoupler;
 
@@ -3471,7 +3471,7 @@ struct PressureEnergyPressureFluxBinding {
   // The exact target flux whose sign and limiter active set produced h_f.
   // Intermediate PISO flux deliberately carries no final-flux certificate.
   ConstFaceFluxView target_flux{};
-  PressureEnergyFrozenFaceEnthalpy frozen_face_enthalpy{};
+  PressureEnergyFixedFaceEnthalpy fixed_face_enthalpy{};
   PressureContinuityActivityView activity{};
   LinearIdentity identity{};
   // Appended after the legacy aggregate prefix so flux-only producers remain
@@ -3488,13 +3488,13 @@ struct PressureEnergyPressureFluxCertificate {
   RevisionToken target_flux_identity{};
   RevisionToken target_flux_revision{};
   RevisionToken temporal_diagonal{};
-  RevisionToken frozen_face_enthalpy{};
-  PlanFingerprint frozen_face_enthalpy_local_binding{};
+  RevisionToken fixed_face_enthalpy{};
+  PlanFingerprint fixed_face_enthalpy_local_binding{};
   RevisionToken geometry{};
   RevisionToken numeric_boundary{};
   PlanFingerprint pressure_boundary_semantic{};
   PlanFingerprint pressure_boundary_rank_local_layout{};
-  PlanFingerprint frozen_reconstruction{};
+  PlanFingerprint fixed_reconstruction{};
   PlanFingerprint activity_local_fingerprint{};
   PlanFingerprint activity_collective_fingerprint{};
   std::size_t active_cells{};
@@ -3504,7 +3504,7 @@ struct PressureEnergyPressureFluxCertificate {
   RevisionToken pressure_work_linearization{};
   bool conservative_face_response{};
   bool exact_piso_flux_jump{};
-  bool frozen_target_enthalpy{};
+  bool fixed_target_enthalpy{};
   bool full_cartesian_pressure_work{};
   bool flux_only_quasi_newton{};
   bool allocation_free_apply{};
@@ -3524,11 +3524,11 @@ struct PressureEnergyPressureFluxCertificate {
            binding_revision != 0U && pressure_system != 0U &&
            intermediate_dependency != 0U && pressure_face_coefficients != 0U &&
            target_flux_identity != 0U && target_flux_revision != 0U &&
-           temporal_diagonal != 0U && frozen_face_enthalpy != 0U &&
-           frozen_face_enthalpy_local_binding != 0U && geometry != 0U &&
+           temporal_diagonal != 0U && fixed_face_enthalpy != 0U &&
+           fixed_face_enthalpy_local_binding != 0U && geometry != 0U &&
            numeric_boundary != 0U && pressure_boundary_semantic != 0U &&
            pressure_boundary_rank_local_layout != 0U &&
-           frozen_reconstruction != 0U &&
+           fixed_reconstruction != 0U &&
            active_cells + inactive_cells ==
                static_cast<std::size_t>(linear.local_shape.x) *
                    static_cast<std::size_t>(linear.local_shape.y) *
@@ -3546,7 +3546,7 @@ struct PressureEnergyPressureFluxCertificate {
              pressure_work_linearization == 0U &&
              !full_cartesian_pressure_work && flux_only_quasi_newton)) &&
            conservative_face_response && exact_piso_flux_jump &&
-           frozen_target_enthalpy && allocation_free_apply &&
+           fixed_target_enthalpy && allocation_free_apply &&
            thermophysical_boundary_semantics != 0U &&
            thermophysical_boundary_target != 0U &&
            thermophysical_boundary_rank_local_binding != 0U &&
@@ -3617,7 +3617,7 @@ class PressureEnergyPressureFluxOperator final : public LinearOperator {
   ConstFaceFieldView y_pressure_coefficient_{};
   ConstFaceFieldView z_pressure_coefficient_{};
   ConstFaceFluxView target_flux_{};
-  PressureEnergyFrozenFaceEnthalpy frozen_face_enthalpy_{};
+  PressureEnergyFixedFaceEnthalpy fixed_face_enthalpy_{};
   PressureContinuityActivityView activity_{};
   PisoCartesianPressureWorkLinearization pressure_work_{};
   PressureEnergyPressureFluxCertificate certificate_{};
@@ -3629,20 +3629,20 @@ class PressureEnergyPressureFluxOperator final : public LinearOperator {
 // flux.  The first production scope is deliberately Cartesian: immersed
 // interfaces and physical fixed-flux faces must use their own compatible
 // candidate closure before they can acquire this authority.
-enum class PisoFrozenMomentumStageScope : std::uint8_t {
+enum class PisoFixedMomentumStageScope : std::uint8_t {
   invalid,
   cartesian_periodic,
   cartesian_open_boundary_ibm,
 };
 
-class PisoFrozenMomentumStageAuthority {
+class PisoFixedMomentumStageAuthority {
  public:
-  PisoFrozenMomentumStageAuthority() noexcept = default;
+  PisoFixedMomentumStageAuthority() noexcept = default;
   bool valid() const noexcept {
     return issuer_ != nullptr &&
-           (scope_ == PisoFrozenMomentumStageScope::cartesian_periodic ||
+           (scope_ == PisoFixedMomentumStageScope::cartesian_periodic ||
             scope_ ==
-                PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm) &&
+                PisoFixedMomentumStageScope::cartesian_open_boundary_ibm) &&
            intermediate_.valid() && pressure_.valid() &&
            pressure_.intermediate == intermediate_.dependency &&
            (corrector_ == 1U || corrector_ == 2U) &&
@@ -3650,7 +3650,7 @@ class PisoFrozenMomentumStageAuthority {
            corrector_ == pressure_.corrector && baseline_ != 0U &&
            canonical_lineage_ != 0U;
   }
-  PisoFrozenMomentumStageScope scope() const noexcept { return scope_; }
+  PisoFixedMomentumStageScope scope() const noexcept { return scope_; }
   std::uint8_t corrector() const noexcept { return corrector_; }
   PlanFingerprint canonical_lineage() const noexcept {
     return canonical_lineage_;
@@ -3663,16 +3663,16 @@ class PisoFrozenMomentumStageAuthority {
   PressureCorrectionCertificate pressure_{};
   RevisionToken baseline_{};
   PlanFingerprint canonical_lineage_{};
-  PisoFrozenMomentumStageScope scope_{PisoFrozenMomentumStageScope::invalid};
+  PisoFixedMomentumStageScope scope_{PisoFixedMomentumStageScope::invalid};
   std::uint8_t corrector_{};
 };
 
 // The scaled correction is intentionally a separate stage.  It writes owned
 // cells only; callers must complete the registered correction halo before the
 // velocity stage may consume its ghosts.
-class PisoFrozenMomentumPressureStageCertificate {
+class PisoFixedMomentumPressureStageCertificate {
  public:
-  PisoFrozenMomentumPressureStageCertificate() noexcept = default;
+  PisoFixedMomentumPressureStageCertificate() noexcept = default;
   bool valid() const noexcept {
     return issuer_ != nullptr && stage_lineage_ != 0U &&
            pressure_direction_.valid() && scaled_pressure_correction_.valid() &&
@@ -3713,9 +3713,9 @@ class PisoFrozenMomentumPressureStageCertificate {
   std::uint8_t corrector_{};
 };
 
-class PisoFrozenMomentumVelocityStageCertificate {
+class PisoFixedMomentumVelocityStageCertificate {
  public:
-  PisoFrozenMomentumVelocityStageCertificate() noexcept = default;
+  PisoFixedMomentumVelocityStageCertificate() noexcept = default;
   bool valid() const noexcept {
     return issuer_ != nullptr && stage_lineage_ != 0U &&
            pressure_stage_lineage_ != 0U &&
@@ -3760,9 +3760,9 @@ class PisoFrozenMomentumVelocityStageCertificate {
   std::uint8_t corrector_{};
 };
 
-class PisoFrozenMomentumFluxStageCertificate {
+class PisoFixedMomentumFluxStageCertificate {
  public:
-  PisoFrozenMomentumFluxStageCertificate() noexcept = default;
+  PisoFixedMomentumFluxStageCertificate() noexcept = default;
   bool valid() const noexcept {
     return issuer_ != nullptr && stage_lineage_ != 0U &&
            velocity_lineage_ != 0U && candidate_density_.valid() &&
@@ -3773,8 +3773,8 @@ class PisoFrozenMomentumFluxStageCertificate {
            alpha_ >= 0.0 && alpha_ <= kPressureEnergyAitkenMaximumAlpha &&
            canonical_lineage_ != 0U &&
            scratch_binding_ != 0U &&
-           (scope_ == PisoFrozenMomentumStageScope::cartesian_periodic ||
-            (scope_ == PisoFrozenMomentumStageScope::
+           (scope_ == PisoFixedMomentumStageScope::cartesian_periodic ||
+            (scope_ == PisoFixedMomentumStageScope::
                            cartesian_open_boundary_ibm &&
              nonphysical_flux_provenance_ != 0U &&
              pressure_outlet_provisional_provenance_ != 0U &&
@@ -3793,7 +3793,7 @@ class PisoFrozenMomentumFluxStageCertificate {
   PlanFingerprint pressure_outlet_provisional_provenance() const noexcept {
     return pressure_outlet_provisional_provenance_;
   }
-  PisoFrozenMomentumStageScope scope() const noexcept { return scope_; }
+  PisoFixedMomentumStageScope scope() const noexcept { return scope_; }
 
  private:
   friend class PressureEnergyCandidateBoundaryFinalizer;
@@ -3816,8 +3816,8 @@ class PisoFrozenMomentumFluxStageCertificate {
   PlanFingerprint mechanical_flux_numeric_{};
   PlanFingerprint canonical_lineage_{};
   PlanFingerprint scratch_binding_{};
-  PisoFrozenMomentumStageScope scope_{
-      PisoFrozenMomentumStageScope::invalid};
+  PisoFixedMomentumStageScope scope_{
+      PisoFixedMomentumStageScope::invalid};
   std::uint8_t corrector_{};
 };
 
@@ -3831,7 +3831,7 @@ class FinalBoundaryFluxCertificate {
   bool valid() const noexcept {
     return issuer_ != nullptr && coupler_ != nullptr &&
            scope_ ==
-               PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm &&
+               PisoFixedMomentumStageScope::cartesian_open_boundary_ibm &&
            stage_lineage_ != 0U && velocity_lineage_ != 0U &&
            mechanical_flux_lineage_ != 0U &&
            nonphysical_flux_provenance_ != 0U &&
@@ -3908,8 +3908,8 @@ class FinalBoundaryFluxCertificate {
 #endif
   const PressureEnergyCandidateBoundaryFinalizer* issuer_{};
   const PressureVelocityCoupler* coupler_{};
-  PisoFrozenMomentumStageScope scope_{
-      PisoFrozenMomentumStageScope::invalid};
+  PisoFixedMomentumStageScope scope_{
+      PisoFixedMomentumStageScope::invalid};
   PlanFingerprint stage_lineage_{};
   PlanFingerprint velocity_lineage_{};
   PlanFingerprint mechanical_flux_lineage_{};
@@ -3960,10 +3960,10 @@ class FinalBoundaryFluxCertificate {
 };
 
 struct PressureEnergyCandidateBoundaryFinalizeInput {
-  PisoFrozenMomentumStageAuthority authority{};
-  PisoFrozenMomentumPressureStageCertificate pressure_stage{};
-  PisoFrozenMomentumVelocityStageCertificate velocity_stage{};
-  PisoFrozenMomentumFluxStageCertificate flux_stage{};
+  PisoFixedMomentumStageAuthority authority{};
+  PisoFixedMomentumPressureStageCertificate pressure_stage{};
+  PisoFixedMomentumVelocityStageCertificate velocity_stage{};
+  PisoFixedMomentumFluxStageCertificate flux_stage{};
   PressureReferenceCertificate pressure_reference{};
   double absolute_pressure_reference{};
   ConstFieldView pressure_perturbation{};
@@ -4068,7 +4068,7 @@ class FinalBoundaryFluxCertificateTestAccess {
 };
 #endif
 
-struct PisoFrozenMomentumExactCandidateInput {
+struct PisoFixedMomentumExactCandidateInput {
   ConstFieldView raw_enthalpy_direction{};
   ConstFieldView scaled_pressure_correction{};
   ConstFieldView scaled_enthalpy_correction{};
@@ -4084,19 +4084,19 @@ struct PisoFrozenMomentumExactCandidateInput {
 // Complete non-consuming binding of one staged pressure/enthalpy/EOS state.
 // It is suitable for globalization sampling, but deliberately grants no
 // publication authority without a matching selection certificate.
-class PisoFrozenMomentumExactCandidateCertificate {
+class PisoFixedMomentumExactCandidateCertificate {
  public:
-  PisoFrozenMomentumExactCandidateCertificate() noexcept = default;
+  PisoFixedMomentumExactCandidateCertificate() noexcept = default;
   bool valid() const noexcept {
     return issuer_ != nullptr && stage_lineage_ != 0U &&
            pressure_lineage_ != 0U && velocity_lineage_ != 0U &&
            flux_lineage_ != 0U && pressure_stage_.valid() &&
            velocity_stage_.valid() && flux_stage_.valid() &&
            ((flux_stage_.scope() ==
-                 PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm &&
+                 PisoFixedMomentumStageScope::cartesian_open_boundary_ibm &&
              final_boundary_flux_.valid()) ||
             (flux_stage_.scope() ==
-                 PisoFrozenMomentumStageScope::cartesian_periodic &&
+                 PisoFixedMomentumStageScope::cartesian_periodic &&
              !final_boundary_flux_.valid())) &&
            exact_lineage_ != 0U &&
            scratch_binding_ != 0U &&
@@ -4155,9 +4155,9 @@ class PisoFrozenMomentumExactCandidateCertificate {
   PlanFingerprint pressure_lineage_{};
   PlanFingerprint velocity_lineage_{};
   PlanFingerprint flux_lineage_{};
-  PisoFrozenMomentumPressureStageCertificate pressure_stage_{};
-  PisoFrozenMomentumVelocityStageCertificate velocity_stage_{};
-  PisoFrozenMomentumFluxStageCertificate flux_stage_{};
+  PisoFixedMomentumPressureStageCertificate pressure_stage_{};
+  PisoFixedMomentumVelocityStageCertificate velocity_stage_{};
+  PisoFixedMomentumFluxStageCertificate flux_stage_{};
   FinalBoundaryFluxCertificate final_boundary_flux_{};
   PisoFieldRevisionIdentity base_velocity_{};
   PisoFieldRevisionIdentity base_pressure_{};
@@ -4281,87 +4281,87 @@ class PressureVelocityCoupler {
       const PressureCorrectionInput& input,
       PressureCorrectionSystemView system,
       PressureCorrectionCertificate& certificate) noexcept;
-  Status make_frozen_momentum_stage_authority(
+  Status make_fixed_momentum_stage_authority(
       const PisoIntermediateCertificate& intermediate,
       const PressureCorrectionCertificate& pressure,
-      PisoFrozenMomentumStageAuthority& authority) const noexcept;
-  Status form_frozen_momentum_scaled_pressure(
-      const PisoFrozenMomentumStageAuthority& authority,
+      PisoFixedMomentumStageAuthority& authority) const noexcept;
+  Status form_fixed_momentum_scaled_pressure(
+      const PisoFixedMomentumStageAuthority& authority,
       ConstFieldView pressure_direction,
       const HaloEngine& candidate_correction_halo,
       double alpha, FieldView& scaled_pressure_correction,
-      PisoFrozenMomentumPressureStageCertificate& certificate) const noexcept;
-  Status stage_frozen_momentum_velocity(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumPressureStageCertificate& pressure_stage,
+      PisoFixedMomentumPressureStageCertificate& certificate) const noexcept;
+  Status stage_fixed_momentum_velocity(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumPressureStageCertificate& pressure_stage,
       const HaloEngine& candidate_correction_halo,
       ConstFieldView scaled_pressure_correction, FieldView candidate_velocity,
-      PisoFrozenMomentumVelocityStageCertificate& certificate) const noexcept;
-  Status stage_frozen_momentum_velocity(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumPressureStageCertificate& pressure_stage,
+      PisoFixedMomentumVelocityStageCertificate& certificate) const noexcept;
+  Status stage_fixed_momentum_velocity(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumPressureStageCertificate& pressure_stage,
       const HaloEngine& candidate_correction_halo,
       FieldView& scaled_pressure_correction, FieldView candidate_velocity,
-      PisoFrozenMomentumVelocityStageCertificate& certificate) const noexcept;
-  Status stage_frozen_momentum_flux(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumVelocityStageCertificate& velocity,
+      PisoFixedMomentumVelocityStageCertificate& certificate) const noexcept;
+  Status stage_fixed_momentum_flux(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumVelocityStageCertificate& velocity,
       ConstFieldView candidate_density, FaceFluxView candidate_flux,
-      PisoFrozenMomentumFluxStageCertificate& certificate) const noexcept;
-  Status certify_frozen_momentum_exact_baseline(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumPressureStageCertificate& pressure_stage,
-      const PisoFrozenMomentumVelocityStageCertificate& velocity_stage,
-      const PisoFrozenMomentumFluxStageCertificate& flux_stage,
-      PisoFrozenMomentumExactCandidateInput input,
+      PisoFixedMomentumFluxStageCertificate& certificate) const noexcept;
+  Status certify_fixed_momentum_exact_baseline(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumPressureStageCertificate& pressure_stage,
+      const PisoFixedMomentumVelocityStageCertificate& velocity_stage,
+      const PisoFixedMomentumFluxStageCertificate& flux_stage,
+      PisoFixedMomentumExactCandidateInput input,
       ReductionEngine& reductions,
-      PisoFrozenMomentumExactCandidateCertificate& certificate) const noexcept;
-  Status certify_frozen_momentum_exact_candidate(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumExactCandidateCertificate& baseline,
-      const PisoFrozenMomentumPressureStageCertificate& pressure_stage,
-      const PisoFrozenMomentumVelocityStageCertificate& velocity_stage,
-      const PisoFrozenMomentumFluxStageCertificate& flux_stage,
-      PisoFrozenMomentumExactCandidateInput input, ReductionEngine& reductions,
-      PisoFrozenMomentumExactCandidateCertificate& certificate) const noexcept;
-  Status certify_frozen_momentum_stationary(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumExactCandidateCertificate& baseline,
+      PisoFixedMomentumExactCandidateCertificate& certificate) const noexcept;
+  Status certify_fixed_momentum_exact_candidate(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumExactCandidateCertificate& baseline,
+      const PisoFixedMomentumPressureStageCertificate& pressure_stage,
+      const PisoFixedMomentumVelocityStageCertificate& velocity_stage,
+      const PisoFixedMomentumFluxStageCertificate& flux_stage,
+      PisoFixedMomentumExactCandidateInput input, ReductionEngine& reductions,
+      PisoFixedMomentumExactCandidateCertificate& certificate) const noexcept;
+  Status certify_fixed_momentum_stationary(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumExactCandidateCertificate& baseline,
       double global_normalized_continuity,
       double global_normalized_energy, ReductionEngine& reductions,
       PressureEnergyStationaryCertificate& certificate) const noexcept;
-  Status commit_frozen_momentum_coupled_trial_state(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumExactCandidateCertificate& candidate,
+  Status commit_fixed_momentum_coupled_trial_state(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumExactCandidateCertificate& candidate,
       const PressureEnergyGlobalizationSelectionCertificate& selection,
       PisoCoupledStateView state, FaceFluxView trial_flux,
       ReductionEngine& reductions,
       PisoStateCorrectionCertificate& certificate) noexcept;
-  Status commit_frozen_momentum_coupled_pending_state(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumExactCandidateCertificate& candidate,
+  Status commit_fixed_momentum_coupled_pending_state(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumExactCandidateCertificate& candidate,
       const PressureEnergyGlobalizationSelectionCertificate& selection,
       PisoCoupledStateView state, PendingFaceFluxView& pending_flux,
       ReductionEngine& reductions,
       PisoStateCorrectionCertificate& certificate) noexcept;
-  Status commit_frozen_momentum_coupled_refinement_trial_state(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumExactCandidateCertificate& candidate,
+  Status commit_fixed_momentum_coupled_refinement_trial_state(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumExactCandidateCertificate& candidate,
       const PressureEnergyGlobalizationSelectionCertificate& selection,
       PisoCoupledStateView state, FaceFluxView trial_flux,
       std::uint8_t refinement_iteration, ReductionEngine& reductions,
       PisoStateCorrectionCertificate& correction,
       PisoPressureEnergyRefinementStateCertificate& refinement) noexcept;
-  Status commit_frozen_momentum_stationary_trial_state(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumExactCandidateCertificate& baseline,
+  Status commit_fixed_momentum_stationary_trial_state(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumExactCandidateCertificate& baseline,
       const PressureEnergyStationaryCertificate& stationary,
       PisoCoupledStateView state, FaceFluxView trial_flux,
       ReductionEngine& reductions,
       PisoStateCorrectionCertificate& certificate) noexcept;
-  Status commit_frozen_momentum_stationary_pending_state(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumExactCandidateCertificate& baseline,
+  Status commit_fixed_momentum_stationary_pending_state(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumExactCandidateCertificate& baseline,
       const PressureEnergyStationaryCertificate& stationary,
       PisoCoupledStateView state, PendingFaceFluxView& pending_flux,
       ReductionEngine& reductions,
@@ -4450,7 +4450,7 @@ class PressureVelocityCoupler {
   PlanFingerprint fingerprint() const noexcept;
   std::uintptr_t workspace_storage_address() const noexcept;
 #if defined(HUNDUN_ENABLE_TEST_ACCESS)
-  void set_frozen_stationary_tolerances_for_test(
+  void set_fixed_stationary_tolerances_for_test(
       double continuity_tolerance, double energy_tolerance) noexcept;
 #endif
 
@@ -4458,7 +4458,7 @@ class PressureVelocityCoupler {
   friend class PressureEnergyCandidateBoundaryFinalizer;
   friend class PressureEnergyPressureFluxOperator;
   Status candidate_local_mass_storage(
-      const PisoFrozenMomentumStageAuthority& authority,
+      const PisoFixedMomentumStageAuthority& authority,
       ConstFieldView density, double& local_rate) const noexcept;
   enum class StateCorrectionContract : std::uint8_t {
     pressure_unsealed,
@@ -4483,14 +4483,14 @@ class PressureVelocityCoupler {
       ConstFieldView sealed_rhs,
       ReductionEngine& reductions,
       LinearConvergenceAuditResult& result) noexcept;
-  Status stage_frozen_momentum_velocity_impl(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumPressureStageCertificate& pressure_stage,
+  Status stage_fixed_momentum_velocity_impl(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumPressureStageCertificate& pressure_stage,
       const HaloEngine& candidate_correction_halo,
       ConstFieldView scaled_pressure_correction,
       FieldView* mutable_scaled_pressure_correction,
       FieldView candidate_velocity,
-      PisoFrozenMomentumVelocityStageCertificate& certificate) const noexcept;
+      PisoFixedMomentumVelocityStageCertificate& certificate) const noexcept;
   Status correct_state_impl(
       const PressureCorrectionCertificate& pressure,
       FieldView correction,
@@ -4511,23 +4511,23 @@ class PressureVelocityCoupler {
       std::uint8_t corrector,
       ReductionEngine& reductions,
       PisoStateCorrectionCertificate& certificate) noexcept;
-  Status commit_frozen_momentum_exact_state_impl(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumExactCandidateCertificate& candidate,
+  Status commit_fixed_momentum_exact_state_impl(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumExactCandidateCertificate& candidate,
       const PressureEnergyGlobalizationSelectionCertificate* selection,
       const PressureEnergyStationaryCertificate* stationary,
       PisoCoupledStateView state,
       FaceFluxView output_flux, std::uint8_t corrector,
       ReductionEngine& reductions,
       PisoStateCorrectionCertificate& certificate) noexcept;
-  Status certify_frozen_momentum_exact_candidate_impl(
-      const PisoFrozenMomentumStageAuthority& authority,
-      const PisoFrozenMomentumExactCandidateCertificate* baseline,
-      const PisoFrozenMomentumPressureStageCertificate& pressure_stage,
-      const PisoFrozenMomentumVelocityStageCertificate& velocity_stage,
-      const PisoFrozenMomentumFluxStageCertificate& flux_stage,
-      PisoFrozenMomentumExactCandidateInput input, ReductionEngine& reductions,
-      PisoFrozenMomentumExactCandidateCertificate& certificate) const noexcept;
+  Status certify_fixed_momentum_exact_candidate_impl(
+      const PisoFixedMomentumStageAuthority& authority,
+      const PisoFixedMomentumExactCandidateCertificate* baseline,
+      const PisoFixedMomentumPressureStageCertificate& pressure_stage,
+      const PisoFixedMomentumVelocityStageCertificate& velocity_stage,
+      const PisoFixedMomentumFluxStageCertificate& flux_stage,
+      PisoFixedMomentumExactCandidateInput input, ReductionEngine& reductions,
+      PisoFixedMomentumExactCandidateCertificate& certificate) const noexcept;
   Status refresh_impl(
       const PisoPressureEnergyRefinementStateCertificate* refinement,
       const PisoIntermediateInput& input, const PisoCoupledStateView* state,

@@ -4005,12 +4005,12 @@ int main(int argc, char** argv) {
     passed &= expect(same_u64(plan.fingerprint(), MPI_COMM_WORLD), rank,
                      "semantic product fingerprint is rank invariant");
     passed &= valid_candidate_storage_lineage(plan, rank);
-    const Span<const ProductFreezePhase> order = plan.freeze_order();
-    passed &= expect(order.size == test::kFreezeOrder.size(), rank,
+    const Span<const ProductPlanPhase> order = plan.binding_order();
+    passed &= expect(order.size == test::kBindingOrder.size(), rank,
                      "every rank records all phases");
     for (std::size_t index = 0U;
-         index < order.size && index < test::kFreezeOrder.size(); ++index) {
-      passed &= expect(order.data[index] == test::kFreezeOrder[index], rank,
+         index < order.size && index < test::kBindingOrder.size(); ++index) {
+      passed &= expect(order.data[index] == test::kBindingOrder[index], rank,
                        "freeze order is rank invariant");
     }
     const PlanSummary summary = plan.summary();
@@ -4028,8 +4028,8 @@ int main(int argc, char** argv) {
                          !summary.exact_numeric_certified &&
                          !summary.preconditioner_setup_certified,
                      rank, "all ranks seal the same lifecycle state");
-    const FrozenExecutionGraph* graph = plan.execution_graph();
-    const FrozenStage* predictor_stage =
+    const ExecutionPlanGraph* graph = plan.execution_graph();
+    const ExecutionStage* predictor_stage =
         graph == nullptr ? nullptr : graph->stage(10U);
     passed &= expect(predictor_stage != nullptr &&
                          predictor_stage->resources.linear_iterations == 128U,

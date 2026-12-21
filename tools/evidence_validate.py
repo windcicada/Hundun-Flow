@@ -96,7 +96,7 @@ REQUIRED_GATE_CHECKS = {
     ),
 }
 
-FROZEN_STAGE_IDS = (10, 12, 15, 20, 30, 40, 45, 50, 60, 70)
+EXECUTION_STAGE_IDS = (10, 12, 15, 20, 30, 40, 45, 50, 60, 70)
 UINT8_MAX = (1 << 8) - 1
 UINT16_MAX = (1 << 16) - 1
 UINT32_MAX = (1 << 32) - 1
@@ -497,7 +497,7 @@ def validate_v3_predictor_invariants(record: Dict[str, Any],
         raise EvidenceError(f"{prefix} has invalid predictor values")
 
     if not limited:
-        valid_fast_collectives = (
+        valid_compact_collectives = (
             predictor["blocking_collectives"] > 1
             if record["temporal_method_fallback"]
             else predictor["blocking_collectives"] == 1)
@@ -508,7 +508,7 @@ def validate_v3_predictor_invariants(record: Dict[str, Any],
             predictor["low_order_halo_exchanges"] == 0 and
             predictor["low_order_transport_passes"] == 0 and
             predictor["limiting_rank"] == -1 and constraint == "none" and
-            low_state == "none" and valid_fast_collectives)
+            low_state == "none" and valid_compact_collectives)
     else:
         donor_transport = low_state in (
             "bdf_local_donor_flux",
@@ -2210,7 +2210,7 @@ def validate_runtime(path: Path, run_start_manifest: Path = None) -> None:
                         not values[0] <= values[1] <= values[2]):
                     raise EvidenceError(f"line {line_number}: invalid stage timing")
                 ids.add(stage["id"])
-            if tuple(sorted(ids)) != FROZEN_STAGE_IDS:
+            if tuple(sorted(ids)) != EXECUTION_STAGE_IDS:
                 raise EvidenceError(f"line {line_number}: stage set is not frozen")
             for counter in (
                     "launcher_ns", "max_rank_step_ns", "max_rank_rss_bytes",
@@ -2641,7 +2641,7 @@ def self_test() -> None:
             "startup": False, "retry": False,
             "restart_recovery": False, "statistics_eligible": False,
             "stages": [{"id": stage, "min_ns": 1, "mean_ns": 1,
-                        "max_ns": 1} for stage in FROZEN_STAGE_IDS],
+                        "max_ns": 1} for stage in EXECUTION_STAGE_IDS],
             "pressure_solve_contract": "continuity_energy_coupled",
             "terminal_physical_audit": {
                 "present": True, "final_flux_revision": 17,
@@ -2761,11 +2761,11 @@ def self_test() -> None:
         # Preserve the historical V4 global-theta oracle, including its
         # formerly legal full-collapse value.  V5 deliberately rejects that
         # state under the common-face AFC contract.
-        frozen_v4_theta_zero = json.loads(json.dumps(runtime_v4))
-        frozen_v4_theta_zero["momentum_predictor_limiter"].update({
+        theta_zero_record = json.loads(json.dumps(runtime_v4))
+        theta_zero_record["momentum_predictor_limiter"].update({
             "limited": True, "theta": 0.0, "activations": 1,
         })
-        runtime_path.write_text(json.dumps(frozen_v4_theta_zero) + "\n",
+        runtime_path.write_text(json.dumps(theta_zero_record) + "\n",
                                 encoding="utf-8")
         validate_runtime(runtime_path)
 
@@ -3298,23 +3298,23 @@ def self_test() -> None:
             thirteen_refinements_v8,
             "V8 refinement prefix above the twelve-solve bound accepted")
 
-        frozen_six_refinements_v6 = json.loads(json.dumps(
+        six_refinement_record = json.loads(json.dumps(
             twelve_refinements_v8))
-        frozen_six_refinements_v6["schema"] = V6_RUNTIME_SCHEMA
-        frozen_six_refinements_v6["candidate_identity"] = \
+        six_refinement_record["schema"] = V6_RUNTIME_SCHEMA
+        six_refinement_record["candidate_identity"] = \
             make_candidate_identity("4" * 64, V6_RUNTIME_SCHEMA)
-        frozen_six_refinements_v6[
+        six_refinement_record[
             "pressure_energy_refinement_solve_calls"] = 6
-        frozen_six_refinements_v6["pressure_energy_refinement"] = \
-            frozen_six_refinements_v6[
+        six_refinement_record["pressure_energy_refinement"] = \
+            six_refinement_record[
                 "pressure_energy_refinement"][:6]
         for field in V8_COUPLING_FIELDS:
-            frozen_six_refinements_v6.pop(field)
-        runtime_path.write_text(json.dumps(frozen_six_refinements_v6) + "\n",
+            six_refinement_record.pop(field)
+        runtime_path.write_text(json.dumps(six_refinement_record) + "\n",
                                 encoding="utf-8")
         validate_runtime(runtime_path)
         seventh_refinement_v6 = json.loads(json.dumps(
-            frozen_six_refinements_v6))
+            six_refinement_record))
         seventh_refinement_v6[
             "pressure_energy_refinement_solve_calls"] = 7
         seventh_refinement_v6["pressure_energy_refinement"].append(dict(
@@ -3325,7 +3325,7 @@ def self_test() -> None:
             "frozen V6 refinement prefix above six accepted")
 
         relabelled_v6_as_v8 = json.loads(json.dumps(
-            frozen_six_refinements_v6))
+            six_refinement_record))
         relabelled_v6_as_v8["schema"] = RUNTIME_SCHEMA
         reject_runtime(
             relabelled_v6_as_v8,

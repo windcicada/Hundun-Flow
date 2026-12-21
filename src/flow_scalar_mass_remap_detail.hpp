@@ -340,7 +340,7 @@ class ScalarMassRemap {
   // Capture that mass after frozen-density transport (a0=1/dt). Chemistry
   // added to this transported state shares M_star in its extensive ledger.
   // EOS/statistical densities retain separate identities in the scheduler.
-  Status capture_frozen_density(const CartesianKernelPlan& kernels,
+  Status capture_fixed_density(const CartesianKernelPlan& kernels,
                  ConstFieldView density, Span<const FieldView> scalars,
                  ConstFaceFluxView flux, double a0,
                  Span<const std::uint8_t> activity={}) noexcept {
@@ -351,7 +351,7 @@ class ScalarMassRemap {
   Status capture_basis(const CartesianKernelPlan& kernels, ConstFieldView density,
                  Span<const FieldView> scalars, ConstFaceFluxView flux,
                  double a0, Span<const std::uint8_t> activity,
-                 bool frozen_density) noexcept {
+                 bool fixed_density) noexcept {
     if (!std::isfinite(a0) || a0 <= 0.0 ||
         kernels.fingerprint()==0 || kernels.cells().x!=cells_.x ||
         kernels.cells().y!=cells_.y || kernels.cells().z!=cells_.z ||
@@ -374,8 +374,8 @@ class ScalarMassRemap {
             return {StatusCode::rejected_step,kInvalid};
     const auto mass_at=[&](Int3 c,std::size_t i) noexcept {
       const double accepted=density.unchecked(c,0)*cell_volume(kernels,c);
-      if (!frozen_density || (activity.size && activity.data[i]==0)) return accepted;
-      return frozen_density_carrier_mass(flux,c,accepted,a0);
+      if (!fixed_density || (activity.size && activity.data[i]==0)) return accepted;
+      return fixed_density_carrier_mass(flux,c,accepted,a0);
     };
     // Preserve the last complete basis on a local failure. The caller agrees
     // capture status across ranks before using the next collective solve.
@@ -635,7 +635,7 @@ class ScalarMassRemap {
         !equations.enthalpy().unity_lewis_total_enthalpy();
     const unsigned passive_iterations=report.iterations;
     std::fill(target_species_validation_.begin(),target_species_validation_.end(),
-              SpeciesFrozenValidation{});
+              SpeciesFixedValidation{});
     for(unsigned iteration=0U;iteration<128U;++iteration) {
       for(auto& v:views_) ++v.revision;
       HaloTicket ticket;
@@ -1000,7 +1000,7 @@ class ScalarMassRemap {
   std::vector<double> mass_, quantity_, next_;
   std::vector<double> bounds_local_, bounds_global_;
   std::vector<double> target_species_diagonal_;
-  std::vector<SpeciesFrozenValidation> target_species_validation_;
+  std::vector<SpeciesFixedValidation> target_species_validation_;
   std::vector<std::unique_ptr<ScalarDiffusionFaces>> target_diffusion_faces_;
   SpeciesCouplingSolver target_solver_{SpeciesCouplingSolver::diagonal};
   std::vector<std::vector<ColdPressureRow>> target_species_rows_;

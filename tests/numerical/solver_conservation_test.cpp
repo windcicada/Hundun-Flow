@@ -599,7 +599,7 @@ bool make_transaction_fixture(TransactionFixture& fixture) {
       static_cast<bool>(registry.declare_field("state", 1U, 0U,
                                                fixture.state)),
       "transaction state field declares");
-  passed &= expect(static_cast<bool>(registry.freeze(schema)),
+  passed &= expect(static_cast<bool>(registry.bind_plan(schema)),
                    "transaction field schema freezes");
   const std::array requests{
       ArenaFieldRequest{fixture.state, {2, 1, 1}, {0U},
@@ -1024,7 +1024,7 @@ bool make_lifetime_fixture(LifetimeFixture& fixture) {
   FieldRegistry registry;
   FieldSchema schema;
   if (!registry.declare_field("lifetime_state", 1U, 0U, fixture.state) ||
-      !registry.freeze(schema)) {
+      !registry.bind_plan(schema)) {
     return false;
   }
   const std::array requests{
@@ -1702,12 +1702,12 @@ bool test_convection_revision_and_hot_counters(
   return passed;
 }
 
-bool test_frozen_target_convection_faces(const CartesianKernelPlan& plan,
+bool test_fixed_target_convection_faces(const CartesianKernelPlan& plan,
                                          FaceFluxStorage& storage,
                                          FaceFluxView target_flux) {
-  FaceFluxView frozen_storage;
+  FaceFluxView fixed_storage;
   bool passed = expect(
-      static_cast<bool>(storage.workspace_view(1U, 18U, frozen_storage)),
+      static_cast<bool>(storage.workspace_view(1U, 18U, fixed_storage)),
       "a disjoint preallocated face replica is available for frozen states");
   OwnedField enthalpy = make_field(95U, kCells, 1U, 2U, 195U);
   OwnedField convection = make_field(96U, kCells, 1U, 0U, 196U);
@@ -1741,20 +1741,20 @@ bool test_frozen_target_convection_faces(const CartesianKernelPlan& plan,
       ConvectionScheme::central2, ConvectionScheme::limited_central2,
       ConvectionScheme::tvd2};
   for (ConvectionScheme scheme : schemes) {
-    fill_faces(frozen_storage, -991.0);
-    FrozenConvectionFaceField frozen;
+    fill_faces(fixed_storage, -991.0);
+    ConvectionJacobianFaceField bound_state;
     std::size_t allocations = std::numeric_limits<std::size_t>::max();
-    Status frozen_status;
+    Status fixed_status;
     {
       allocation_observer::Guard guard;
-      frozen_status = freeze_cartesian_target_convection_faces(
+      fixed_status = capture_cartesian_target_convection_faces(
           plan, scheme, as_const(target_flux), as_const(enthalpy.view), 0U,
           {UINT64_C(0x8f86d9f314a2c571), 219U},
-          {frozen_storage.x, frozen_storage.y, frozen_storage.z}, frozen);
+          {fixed_storage.x, fixed_storage.y, fixed_storage.z}, bound_state);
       allocations =
           allocation_observer::count.load(std::memory_order_relaxed);
     }
-    passed &= expect(static_cast<bool>(frozen_status) && frozen.valid() &&
+    passed &= expect(static_cast<bool>(fixed_status) && bound_state.valid() &&
                          allocations == 0U,
                      "target convection freezes one exact allocation-free face state");
 
@@ -1772,17 +1772,17 @@ bool test_frozen_target_convection_faces(const CartesianKernelPlan& plan,
           const Int3 cell{x, y, z};
           const double reconstructed =
               target_flux.x.unchecked({x + 1, y, z}) *
-                  frozen.x.unchecked({x + 1, y, z}) -
+                  bound_state.x.unchecked({x + 1, y, z}) -
               target_flux.x.unchecked({x, y, z}) *
-                  frozen.x.unchecked({x, y, z}) +
+                  bound_state.x.unchecked({x, y, z}) +
               target_flux.y.unchecked({x, y + 1, z}) *
-                  frozen.y.unchecked({x, y + 1, z}) -
+                  bound_state.y.unchecked({x, y + 1, z}) -
               target_flux.y.unchecked({x, y, z}) *
-                  frozen.y.unchecked({x, y, z}) +
+                  bound_state.y.unchecked({x, y, z}) +
               target_flux.z.unchecked({x, y, z + 1}) *
-                  frozen.z.unchecked({x, y, z + 1}) -
+                  bound_state.z.unchecked({x, y, z + 1}) -
               target_flux.z.unchecked({x, y, z}) *
-                  frozen.z.unchecked({x, y, z});
+                  bound_state.z.unchecked({x, y, z});
           passed &= expect(
               close(reconstructed,
                     convection.view.unchecked(cell, 0U), reconstructed),
@@ -1792,46 +1792,46 @@ bool test_frozen_target_convection_faces(const CartesianKernelPlan& plan,
     }
   }
 
-  fill_faces(frozen_storage, 817.0);
-  const std::uint64_t before = face_checksum(as_const(frozen_storage));
+  fill_faces(fixed_storage, 817.0);
+  const std::uint64_t before = face_checksum(as_const(fixed_storage));
   const double saved = enthalpy.view.unchecked({0, 0, 0}, 0U);
   enthalpy.view.unchecked({0, 0, 0}, 0U) =
       std::numeric_limits<double>::quiet_NaN();
-  FrozenConvectionFaceField rejected;
-  const Status rejected_status = freeze_cartesian_target_convection_faces(
+  ConvectionJacobianFaceField rejected;
+  const Status rejected_status = capture_cartesian_target_convection_faces(
       plan, ConvectionScheme::limited_central2, as_const(target_flux),
       as_const(enthalpy.view), 0U,
       {UINT64_C(0x8f86d9f314a2c571), 219U},
-      {frozen_storage.x, frozen_storage.y, frozen_storage.z}, rejected);
+      {fixed_storage.x, fixed_storage.y, fixed_storage.z}, rejected);
   passed &= expect(rejected_status.code == StatusCode::numerical_failure &&
                        !rejected.valid() &&
-                       face_checksum(as_const(frozen_storage)) == before,
+                       face_checksum(as_const(fixed_storage)) == before,
                    "non-finite frozen reconstruction rejects atomically");
   enthalpy.view.unchecked({0, 0, 0}, 0U) = saved;
   return passed;
 }
 
-bool test_frozen_target_convection_directional_derivative(
+bool test_fixed_target_convection_directional_derivative(
     const CartesianKernelPlan& plan, ConstFaceFluxView target_flux) {
-  FaceFluxStorage frozen_owner;
+  FaceFluxStorage fixed_owner;
   FaceFluxStorage derivative_owner;
   FaceFluxStorage plus_owner;
   FaceFluxStorage minus_owner;
-  FaceFluxView frozen_faces;
+  FaceFluxView fixed_faces;
   FaceFluxView derivative_faces;
   FaceFluxView plus_faces;
   FaceFluxView minus_faces;
   bool passed = expect(
       static_cast<bool>(FaceFluxStorage::allocate_workspace(
-          kCells, 1U, frozen_owner)) &&
+          kCells, 1U, fixed_owner)) &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
               kCells, 1U, derivative_owner)) &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
               kCells, 1U, plus_owner)) &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
               kCells, 1U, minus_owner)) &&
-          static_cast<bool>(frozen_owner.workspace_view(0U, 301U,
-                                                        frozen_faces)) &&
+          static_cast<bool>(fixed_owner.workspace_view(0U, 301U,
+                                                        fixed_faces)) &&
           static_cast<bool>(derivative_owner.workspace_view(
               0U, 302U, derivative_faces)) &&
           static_cast<bool>(plus_owner.workspace_view(0U, 303U,
@@ -1889,39 +1889,39 @@ bool test_frozen_target_convection_directional_derivative(
     }
   }
 
-  const FrozenConvectionContext context{
+  const ConvectionJacobianContext context{
       UINT64_C(0x8f86d9f314a2c571), 501U};
   const std::array<ConvectionScheme, 3U> schemes{
       ConvectionScheme::central2, ConvectionScheme::limited_central2,
       ConvectionScheme::tvd2};
   for (ConvectionScheme scheme : schemes) {
-    FrozenConvectionFaceField frozen;
+    ConvectionJacobianFaceField bound_state;
     passed &= expect(
-        static_cast<bool>(freeze_cartesian_target_convection_faces(
+        static_cast<bool>(capture_cartesian_target_convection_faces(
             plan, scheme, target_flux, as_const(target.view), 0U, context,
-            {frozen_faces.x, frozen_faces.y, frozen_faces.z}, frozen)),
+            {fixed_faces.x, fixed_faces.y, fixed_faces.z}, bound_state)),
         "smooth target reconstruction freezes before differentiation");
 
-    FrozenConvectionFaceDirectionalDerivative derivative;
+    ConvectionJacobianFaceDirectionalDerivative derivative;
     std::size_t allocations = std::numeric_limits<std::size_t>::max();
     Status differentiated;
     {
       allocation_observer::Guard guard;
       differentiated =
-          differentiate_frozen_cartesian_target_convection_faces(
+          differentiate_fixed_cartesian_target_convection_faces(
               plan, scheme, target_flux, as_const(target.view), 0U, context,
-              FrozenConvectionLinearizationPolicy::classical_active_branch,
-              frozen, as_const(variation.view), 0U,
+              ConvectionJacobianLinearizationPolicy::classical_active_branch,
+              bound_state, as_const(variation.view), 0U,
               {derivative_faces.x, derivative_faces.y, derivative_faces.z},
               derivative);
       allocations =
           allocation_observer::count.load(std::memory_order_relaxed);
     }
     passed &= expect(static_cast<bool>(differentiated) && derivative.valid() &&
-                         derivative.reconstruction != frozen.reconstruction &&
+                         derivative.reconstruction != bound_state.reconstruction &&
                          derivative.branch_authority != 0U &&
                          derivative.policy ==
-                             FrozenConvectionLinearizationPolicy::
+                             ConvectionJacobianLinearizationPolicy::
                                  classical_active_branch &&
                          derivative.classical_everywhere &&
                          derivative.generalized_face_count == 0U &&
@@ -1935,19 +1935,19 @@ bool test_frozen_target_convection_directional_derivative(
                face.extents.z;
       };
       std::vector<std::uint16_t> encoded(
-          count(frozen.x) + count(frozen.y) + count(frozen.z), 0U);
-      FrozenConvectionBranchPlan branches;
+          count(bound_state.x) + count(bound_state.y) + count(bound_state.z), 0U);
+      ConvectionJacobianBranchPlan branches;
       Status compiled, validated, applied;
       {
         allocation_observer::Guard guard;
-        compiled = compile_frozen_limited_convection_branches(
+        compiled = compile_fixed_limited_convection_branches(
             plan, scheme, target_flux, as_const(target.view), 0U, context,
-            FrozenConvectionLinearizationPolicy::classical_active_branch,
-            frozen, {{encoded.data(), encoded.size()}}, branches);
-        validated = validate_frozen_limited_convection_branches(
-            plan, target_flux, as_const(target.view), 0U, context, frozen,
+            ConvectionJacobianLinearizationPolicy::classical_active_branch,
+            bound_state, {{encoded.data(), encoded.size()}}, branches);
+        validated = validate_fixed_limited_convection_branches(
+            plan, target_flux, as_const(target.view), 0U, context, bound_state,
             branches);
-        applied = apply_frozen_limited_convection_branches(
+        applied = apply_fixed_limited_convection_branches(
             plan, branches, as_const(variation.view), 0U,
             {derivative_faces.x, derivative_faces.y, derivative_faces.z});
         allocations = allocation_observer::count.load(std::memory_order_relaxed);
@@ -1960,35 +1960,35 @@ bool test_frozen_target_convection_directional_derivative(
                        "LC2/TVD2 cached branches preserve every directional bit");
       auto wrong_scheme = branches;
       wrong_scheme.tvd_donor = !wrong_scheme.tvd_donor;
-      passed &= expect(!validate_frozen_limited_convection_branches(
+      passed &= expect(!validate_fixed_limited_convection_branches(
                            plan, target_flux, as_const(target.view), 0U,
-                           context, frozen, wrong_scheme),
+                           context, bound_state, wrong_scheme),
                        "compiled limiter authority rejects scheme mutation");
       if (scheme == ConvectionScheme::tvd2)
-        passed &= expect(!apply_frozen_limited_central2_branches(
+        passed &= expect(!apply_fixed_limited_central2_branches(
                              plan, branches, as_const(variation.view), 0U,
                              {derivative_faces.x, derivative_faces.y,
                               derivative_faces.z}),
                          "legacy LC2 entry point rejects a TVD branch plan");
     }
 
-    FrozenConvectionFaceField plus_frozen;
-    FrozenConvectionFaceField minus_frozen;
+    ConvectionJacobianFaceField plus_fixed;
+    ConvectionJacobianFaceField minus_fixed;
     passed &= expect(
-        static_cast<bool>(freeze_cartesian_target_convection_faces(
+        static_cast<bool>(capture_cartesian_target_convection_faces(
             plan, scheme, target_flux, as_const(plus.view), 0U,
             {context.collective_semantics, 502U},
-            {plus_faces.x, plus_faces.y, plus_faces.z}, plus_frozen)) &&
-            static_cast<bool>(freeze_cartesian_target_convection_faces(
+            {plus_faces.x, plus_faces.y, plus_faces.z}, plus_fixed)) &&
+            static_cast<bool>(capture_cartesian_target_convection_faces(
                 plan, scheme, target_flux, as_const(minus.view), 0U,
                 {context.collective_semantics, 503U},
-                {minus_faces.x, minus_faces.y, minus_faces.z}, minus_frozen)),
+                {minus_faces.x, minus_faces.y, minus_faces.z}, minus_fixed)),
         "centered-FD reference evaluates exact target reconstruction twice");
-    passed &= expect(plus_frozen.reconstruction == frozen.reconstruction &&
-                         minus_frozen.reconstruction ==
-                             frozen.reconstruction &&
-                         plus_frozen.revision != frozen.revision &&
-                         plus_frozen.local_binding != frozen.local_binding,
+    passed &= expect(plus_fixed.reconstruction == bound_state.reconstruction &&
+                         minus_fixed.reconstruction ==
+                             bound_state.reconstruction &&
+                         plus_fixed.revision != bound_state.revision &&
+                         plus_fixed.local_binding != bound_state.local_binding,
                      "collective reconstruction identity excludes exact "
                      "rank-local target and storage revisions");
 
@@ -2010,18 +2010,18 @@ bool test_frozen_target_convection_directional_derivative(
       return axis_passed;
     };
     passed &= expect(
-        compare_axis(derivative.x, plus_frozen.x, minus_frozen.x) &&
-            compare_axis(derivative.y, plus_frozen.y, minus_frozen.y) &&
-            compare_axis(derivative.z, plus_frozen.z, minus_frozen.z),
+        compare_axis(derivative.x, plus_fixed.x, minus_fixed.x) &&
+            compare_axis(derivative.y, plus_fixed.y, minus_fixed.y) &&
+            compare_axis(derivative.z, plus_fixed.z, minus_fixed.z),
         "central2/limited-central2/TVD2 frozen branch derivative matches "
         "centered FD for positive and negative face flux");
-    FrozenConvectionFaceDirectionalDerivative plus_derivative;
+    ConvectionJacobianFaceDirectionalDerivative plus_derivative;
     passed &= expect(
-        static_cast<bool>(differentiate_frozen_cartesian_target_convection_faces(
+        static_cast<bool>(differentiate_fixed_cartesian_target_convection_faces(
             plan, scheme, target_flux, as_const(plus.view), 0U,
             {context.collective_semantics, 502U},
-            FrozenConvectionLinearizationPolicy::classical_active_branch,
-            plus_frozen, as_const(variation.view), 0U,
+            ConvectionJacobianLinearizationPolicy::classical_active_branch,
+            plus_fixed, as_const(variation.view), 0U,
             {derivative_faces.x, derivative_faces.y, derivative_faces.z},
             plus_derivative)) &&
             plus_derivative.reconstruction == derivative.reconstruction &&
@@ -2031,9 +2031,9 @@ bool test_frozen_target_convection_directional_derivative(
         "exact target/closure/view identity stays rank-local to branch and "
         "storage authority");
     if (scheme != ConvectionScheme::central2) {
-      FrozenConvectionFaceField nonlinear_direction;
+      ConvectionJacobianFaceField nonlinear_direction;
       passed &= expect(
-          static_cast<bool>(freeze_cartesian_target_convection_faces(
+          static_cast<bool>(capture_cartesian_target_convection_faces(
               plan, scheme, target_flux, as_const(variation.view), 0U,
               {context.collective_semantics, 504U},
               {plus_faces.x, plus_faces.y, plus_faces.z},
@@ -2066,24 +2066,24 @@ bool test_frozen_target_convection_directional_derivative(
   return passed;
 }
 
-bool test_frozen_direction_analytic_branches(
+bool test_fixed_direction_analytic_branches(
     const CartesianKernelPlan& plan) {
   FaceFluxStorage flux_owner;
-  FaceFluxStorage frozen_owner;
+  FaceFluxStorage fixed_owner;
   FaceFluxStorage derivative_owner;
   FaceFluxView flux;
-  FaceFluxView frozen_faces;
+  FaceFluxView fixed_faces;
   FaceFluxView derivative_faces;
   bool passed = expect(
       static_cast<bool>(FaceFluxStorage::allocate_workspace(
           kCells, 1U, flux_owner)) &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
-              kCells, 1U, frozen_owner)) &&
+              kCells, 1U, fixed_owner)) &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
               kCells, 1U, derivative_owner)) &&
           static_cast<bool>(flux_owner.workspace_view(0U, 551U, flux)) &&
-          static_cast<bool>(frozen_owner.workspace_view(0U, 552U,
-                                                        frozen_faces)) &&
+          static_cast<bool>(fixed_owner.workspace_view(0U, 552U,
+                                                        fixed_faces)) &&
           static_cast<bool>(derivative_owner.workspace_view(
               0U, 553U, derivative_faces)),
       "analytic branch oracle owns disjoint face storage");
@@ -2129,22 +2129,22 @@ bool test_frozen_direction_analytic_branches(
       }
     }
   }
-  const FrozenConvectionContext context{
+  const ConvectionJacobianContext context{
       UINT64_C(0x9b715cf2a80634de), 753U};
-  FrozenConvectionFaceField frozen;
+  ConvectionJacobianFaceField bound_state;
   passed &= expect(
-      static_cast<bool>(freeze_cartesian_target_convection_faces(
+      static_cast<bool>(capture_cartesian_target_convection_faces(
           plan, ConvectionScheme::tvd2, as_const(flux),
           as_const(target.view), 0U, context,
-          {frozen_faces.x, frozen_faces.y, frozen_faces.z}, frozen)),
+          {fixed_faces.x, fixed_faces.y, fixed_faces.z}, bound_state)),
       "analytic target branch field freezes exactly");
-  FrozenConvectionFaceDirectionalDerivative derivative;
+  ConvectionJacobianFaceDirectionalDerivative derivative;
   passed &= expect(
-      static_cast<bool>(differentiate_frozen_cartesian_target_convection_faces(
+      static_cast<bool>(differentiate_fixed_cartesian_target_convection_faces(
           plan, ConvectionScheme::tvd2, as_const(flux),
           as_const(target.view), 0U, context,
-          FrozenConvectionLinearizationPolicy::classical_active_branch,
-          frozen, as_const(variation.view), 0U,
+          ConvectionJacobianLinearizationPolicy::classical_active_branch,
+          bound_state, as_const(variation.view), 0U,
           {derivative_faces.x, derivative_faces.y, derivative_faces.z},
           derivative)) &&
           derivative.valid() && derivative.classical_everywhere,
@@ -2183,14 +2183,14 @@ bool test_frozen_direction_analytic_branches(
       "independent oracle covers zero/centred/left-delta/right-delta across "
       "three axes, both donors, and boundary ghosts");
 
-  FrozenConvectionFaceDirectionalDerivative semismooth_on_smooth;
+  ConvectionJacobianFaceDirectionalDerivative semismooth_on_smooth;
   passed &= expect(
-      static_cast<bool>(differentiate_frozen_cartesian_target_convection_faces(
+      static_cast<bool>(differentiate_fixed_cartesian_target_convection_faces(
           plan, ConvectionScheme::tvd2, as_const(flux),
           as_const(target.view), 0U, context,
-          FrozenConvectionLinearizationPolicy::
+          ConvectionJacobianLinearizationPolicy::
               semismooth_generalized_zero_slope,
-          frozen, as_const(variation.view), 0U,
+          bound_state, as_const(variation.view), 0U,
           {derivative_faces.x, derivative_faces.y, derivative_faces.z},
           semismooth_on_smooth)) &&
           semismooth_on_smooth.classical_everywhere &&
@@ -2199,20 +2199,20 @@ bool test_frozen_direction_analytic_branches(
       "linearization policy changes collective semantics even when all "
       "faces are classical");
 
-  FrozenConvectionFaceField limited_frozen;
+  ConvectionJacobianFaceField limited_fixed;
   passed &= expect(
-      static_cast<bool>(freeze_cartesian_target_convection_faces(
+      static_cast<bool>(capture_cartesian_target_convection_faces(
           plan, ConvectionScheme::limited_central2, as_const(flux),
           as_const(target.view), 0U, context,
-          {frozen_faces.x, frozen_faces.y, frozen_faces.z}, limited_frozen)),
+          {fixed_faces.x, fixed_faces.y, fixed_faces.z}, limited_fixed)),
       "mixed limited-central target branches freeze");
-  FrozenConvectionFaceDirectionalDerivative limited_derivative;
+  ConvectionJacobianFaceDirectionalDerivative limited_derivative;
   passed &= expect(
-      static_cast<bool>(differentiate_frozen_cartesian_target_convection_faces(
+      static_cast<bool>(differentiate_fixed_cartesian_target_convection_faces(
           plan, ConvectionScheme::limited_central2, as_const(flux),
           as_const(target.view), 0U, context,
-          FrozenConvectionLinearizationPolicy::classical_active_branch,
-          limited_frozen, as_const(variation.view), 0U,
+          ConvectionJacobianLinearizationPolicy::classical_active_branch,
+          limited_fixed, as_const(variation.view), 0U,
           {derivative_faces.x, derivative_faces.y, derivative_faces.z},
           limited_derivative)),
       "mixed limited-central target branches differentiate");
@@ -2236,21 +2236,21 @@ bool test_constant_semismooth_and_zero_limiter(
     const CartesianKernelPlan& classical_plan,
     const CartesianKernelPlan& zero_limiter_plan) {
   FaceFluxStorage flux_owner;
-  FaceFluxStorage frozen_owner;
+  FaceFluxStorage fixed_owner;
   FaceFluxStorage derivative_owner;
   FaceFluxView flux;
-  FaceFluxView frozen_faces;
+  FaceFluxView fixed_faces;
   FaceFluxView derivative_faces;
   bool passed = expect(
       static_cast<bool>(FaceFluxStorage::allocate_workspace(
           kCells, 1U, flux_owner)) &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
-              kCells, 1U, frozen_owner)) &&
+              kCells, 1U, fixed_owner)) &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
               kCells, 1U, derivative_owner)) &&
           static_cast<bool>(flux_owner.workspace_view(0U, 561U, flux)) &&
-          static_cast<bool>(frozen_owner.workspace_view(0U, 562U,
-                                                        frozen_faces)) &&
+          static_cast<bool>(fixed_owner.workspace_view(0U, 562U,
+                                                        fixed_faces)) &&
           static_cast<bool>(derivative_owner.workspace_view(
               0U, 563U, derivative_faces)),
       "constant-policy tests own disjoint face storage");
@@ -2279,14 +2279,14 @@ bool test_constant_semismooth_and_zero_limiter(
       }
     }
   }
-  const FrozenConvectionContext context{
+  const ConvectionJacobianContext context{
       UINT64_C(0x36a19df807c254be), 763U};
   const std::uint64_t face_count =
       static_cast<std::uint64_t>(kCells.x + 1) * kCells.y * kCells.z +
       static_cast<std::uint64_t>(kCells.x) * (kCells.y + 1) * kCells.z +
       static_cast<std::uint64_t>(kCells.x) * kCells.y * (kCells.z + 1);
   const auto analytic_faces = [&](ConvectionScheme scheme,
-                                  const FrozenConvectionFaceDirectionalDerivative&
+                                  const ConvectionJacobianFaceDirectionalDerivative&
                                       derivative) {
     bool correct = true;
     const auto check_axis = [&](ConstFaceFieldView actual,
@@ -2329,22 +2329,22 @@ bool test_constant_semismooth_and_zero_limiter(
   const std::array<ConvectionScheme, 2U> schemes{
       ConvectionScheme::limited_central2, ConvectionScheme::tvd2};
   for (ConvectionScheme scheme : schemes) {
-    FrozenConvectionFaceField frozen;
+    ConvectionJacobianFaceField bound_state;
     passed &= expect(
-        static_cast<bool>(freeze_cartesian_target_convection_faces(
+        static_cast<bool>(capture_cartesian_target_convection_faces(
             classical_plan, scheme, as_const(flux), as_const(target.view), 0U,
-            context, {frozen_faces.x, frozen_faces.y, frozen_faces.z},
-            frozen)),
+            context, {fixed_faces.x, fixed_faces.y, fixed_faces.z},
+            bound_state)),
         "constant target freezes under nonzero limiter");
     fill_faces(derivative_faces, 919.0);
     const std::uint64_t before = face_checksum(as_const(derivative_faces));
-    FrozenConvectionFaceDirectionalDerivative classical_rejected;
+    ConvectionJacobianFaceDirectionalDerivative classical_rejected;
     const Status classical_status =
-        differentiate_frozen_cartesian_target_convection_faces(
+        differentiate_fixed_cartesian_target_convection_faces(
             classical_plan, scheme, as_const(flux), as_const(target.view), 0U,
             context,
-            FrozenConvectionLinearizationPolicy::classical_active_branch,
-            frozen, as_const(variation.view), 0U,
+            ConvectionJacobianLinearizationPolicy::classical_active_branch,
+            bound_state, as_const(variation.view), 0U,
             {derivative_faces.x, derivative_faces.y, derivative_faces.z},
             classical_rejected);
     passed &= expect(classical_status.code == StatusCode::numerical_failure &&
@@ -2352,14 +2352,14 @@ bool test_constant_semismooth_and_zero_limiter(
                          face_checksum(as_const(derivative_faces)) == before,
                      "classical constant limiter kink fails before writes");
 
-    FrozenConvectionFaceDirectionalDerivative generalized;
+    ConvectionJacobianFaceDirectionalDerivative generalized;
     passed &= expect(
-        static_cast<bool>(differentiate_frozen_cartesian_target_convection_faces(
+        static_cast<bool>(differentiate_fixed_cartesian_target_convection_faces(
             classical_plan, scheme, as_const(flux), as_const(target.view), 0U,
             context,
-            FrozenConvectionLinearizationPolicy::
+            ConvectionJacobianLinearizationPolicy::
                 semismooth_generalized_zero_slope,
-            frozen, as_const(variation.view), 0U,
+            bound_state, as_const(variation.view), 0U,
             {derivative_faces.x, derivative_faces.y, derivative_faces.z},
             generalized)) &&
             generalized.valid() && !generalized.classical_everywhere &&
@@ -2367,20 +2367,20 @@ bool test_constant_semismooth_and_zero_limiter(
             analytic_faces(scheme, generalized),
         "semismooth constant field uses zero slope on every face");
 
-    FrozenConvectionFaceField zero_frozen;
+    ConvectionJacobianFaceField zero_fixed;
     passed &= expect(
-        static_cast<bool>(freeze_cartesian_target_convection_faces(
+        static_cast<bool>(capture_cartesian_target_convection_faces(
             zero_limiter_plan, scheme, as_const(flux), as_const(target.view),
             0U, context,
-            {frozen_faces.x, frozen_faces.y, frozen_faces.z}, zero_frozen)),
+            {fixed_faces.x, fixed_faces.y, fixed_faces.z}, zero_fixed)),
         "constant target freezes under limiter zero");
-    FrozenConvectionFaceDirectionalDerivative zero_derivative;
+    ConvectionJacobianFaceDirectionalDerivative zero_derivative;
     passed &= expect(
-        static_cast<bool>(differentiate_frozen_cartesian_target_convection_faces(
+        static_cast<bool>(differentiate_fixed_cartesian_target_convection_faces(
             zero_limiter_plan, scheme, as_const(flux), as_const(target.view),
             0U, context,
-            FrozenConvectionLinearizationPolicy::classical_active_branch,
-            zero_frozen, as_const(variation.view), 0U,
+            ConvectionJacobianLinearizationPolicy::classical_active_branch,
+            zero_fixed, as_const(variation.view), 0U,
             {derivative_faces.x, derivative_faces.y, derivative_faces.z},
             zero_derivative)) &&
             zero_derivative.valid() && zero_derivative.classical_everywhere &&
@@ -2393,21 +2393,21 @@ bool test_constant_semismooth_and_zero_limiter(
 
 bool test_subnormal_same_sign_limiter(const CartesianKernelPlan& plan) {
   FaceFluxStorage flux_owner;
-  FaceFluxStorage frozen_owner;
+  FaceFluxStorage fixed_owner;
   FaceFluxStorage derivative_owner;
   FaceFluxView flux;
-  FaceFluxView frozen_faces;
+  FaceFluxView fixed_faces;
   FaceFluxView derivative_faces;
   bool passed = expect(
       static_cast<bool>(FaceFluxStorage::allocate_workspace(
           kCells, 1U, flux_owner)) &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
-              kCells, 1U, frozen_owner)) &&
+              kCells, 1U, fixed_owner)) &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
               kCells, 1U, derivative_owner)) &&
           static_cast<bool>(flux_owner.workspace_view(0U, 571U, flux)) &&
-          static_cast<bool>(frozen_owner.workspace_view(0U, 572U,
-                                                        frozen_faces)) &&
+          static_cast<bool>(fixed_owner.workspace_view(0U, 572U,
+                                                        fixed_faces)) &&
           static_cast<bool>(derivative_owner.workspace_view(
               0U, 573U, derivative_faces)),
       "subnormal limiter test owns disjoint face storage");
@@ -2429,31 +2429,31 @@ bool test_subnormal_same_sign_limiter(const CartesianKernelPlan& plan) {
       }
     }
   }
-  const FrozenConvectionContext context{
+  const ConvectionJacobianContext context{
       UINT64_C(0x7ca15e2904b863df), 773U};
-  FrozenConvectionFaceField frozen;
+  ConvectionJacobianFaceField bound_state;
   passed &= expect(
-      static_cast<bool>(freeze_cartesian_target_convection_faces(
+      static_cast<bool>(capture_cartesian_target_convection_faces(
           plan, ConvectionScheme::tvd2, as_const(flux),
           as_const(target.view), 0U, context,
-          {frozen_faces.x, frozen_faces.y, frozen_faces.z}, frozen)),
+          {fixed_faces.x, fixed_faces.y, fixed_faces.z}, bound_state)),
       "same-sign subnormal TVD target freezes");
   const Int3 selected_face{1, 1, 1};
   const double target_left = target.view.unchecked({0, 1, 1}, 0U);
   const double target_right = target.view.unchecked({1, 1, 1}, 0U);
   const double target_oracle = 0.5 * (target_left + target_right);
-  passed &= expect(bits(frozen.x.unchecked(selected_face)) ==
+  passed &= expect(bits(bound_state.x.unchecked(selected_face)) ==
                        bits(target_oracle) &&
                        bits(target_oracle) != bits(target_left),
                    "production minmod preserves same-sign subnormal slope");
 
-  FrozenConvectionFaceDirectionalDerivative derivative;
+  ConvectionJacobianFaceDirectionalDerivative derivative;
   const Status derivative_status =
-      differentiate_frozen_cartesian_target_convection_faces(
+      differentiate_fixed_cartesian_target_convection_faces(
           plan, ConvectionScheme::tvd2, as_const(flux),
           as_const(target.view), 0U, context,
-          FrozenConvectionLinearizationPolicy::classical_active_branch,
-          frozen, as_const(variation.view), 0U,
+          ConvectionJacobianLinearizationPolicy::classical_active_branch,
+          bound_state, as_const(variation.view), 0U,
           {derivative_faces.x, derivative_faces.y, derivative_faces.z},
           derivative);
   const bool derivative_available =
@@ -2481,22 +2481,22 @@ bool test_subnormal_same_sign_limiter(const CartesianKernelPlan& plan) {
 
 bool test_stretched_direction_oracle(const KernelFixture& fixture) {
   FaceFluxStorage flux_owner;
-  FaceFluxStorage frozen_owner;
+  FaceFluxStorage fixed_owner;
   FaceFluxStorage derivative_owner;
   FaceFluxView flux;
-  FaceFluxView frozen_faces;
+  FaceFluxView fixed_faces;
   FaceFluxView derivative_faces;
   bool passed = expect(
       fixture.geometry.kind() == GeometryKind::tensor_stretched &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
               kCells, 1U, flux_owner)) &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
-              kCells, 1U, frozen_owner)) &&
+              kCells, 1U, fixed_owner)) &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
               kCells, 1U, derivative_owner)) &&
           static_cast<bool>(flux_owner.workspace_view(0U, 581U, flux)) &&
-          static_cast<bool>(frozen_owner.workspace_view(0U, 582U,
-                                                        frozen_faces)) &&
+          static_cast<bool>(fixed_owner.workspace_view(0U, 582U,
+                                                        fixed_faces)) &&
           static_cast<bool>(derivative_owner.workspace_view(
               0U, 583U, derivative_faces)),
       "stretched oracle owns a tensor metric and disjoint face storage");
@@ -2525,22 +2525,22 @@ bool test_stretched_direction_oracle(const KernelFixture& fixture) {
       }
     }
   }
-  const FrozenConvectionContext context{
+  const ConvectionJacobianContext context{
       UINT64_C(0x51e29ab8047c63df), 783U};
-  FrozenConvectionFaceField frozen;
+  ConvectionJacobianFaceField bound_state;
   passed &= expect(
-      static_cast<bool>(freeze_cartesian_target_convection_faces(
+      static_cast<bool>(capture_cartesian_target_convection_faces(
           fixture.kernels, ConvectionScheme::central2, as_const(flux),
           as_const(target.view), 0U, context,
-          {frozen_faces.x, frozen_faces.y, frozen_faces.z}, frozen)),
+          {fixed_faces.x, fixed_faces.y, fixed_faces.z}, bound_state)),
       "stretched central target freezes");
-  FrozenConvectionFaceDirectionalDerivative derivative;
+  ConvectionJacobianFaceDirectionalDerivative derivative;
   passed &= expect(
-      static_cast<bool>(differentiate_frozen_cartesian_target_convection_faces(
+      static_cast<bool>(differentiate_fixed_cartesian_target_convection_faces(
           fixture.kernels, ConvectionScheme::central2, as_const(flux),
           as_const(target.view), 0U, context,
-          FrozenConvectionLinearizationPolicy::classical_active_branch,
-          frozen, as_const(variation.view), 0U,
+          ConvectionJacobianLinearizationPolicy::classical_active_branch,
+          bound_state, as_const(variation.view), 0U,
           {derivative_faces.x, derivative_faces.y, derivative_faces.z},
           derivative)) &&
           derivative.classical_everywhere,
@@ -2579,19 +2579,19 @@ bool test_stretched_direction_oracle(const KernelFixture& fixture) {
   return passed;
 }
 
-bool test_frozen_target_direction_fail_closed(
+bool test_fixed_target_direction_fail_closed(
     const CartesianKernelPlan& plan, FaceFluxView target_flux) {
-  FaceFluxStorage frozen_owner;
+  FaceFluxStorage fixed_owner;
   FaceFluxStorage derivative_owner;
-  FaceFluxView frozen_faces;
+  FaceFluxView fixed_faces;
   FaceFluxView derivative_faces;
   bool passed = expect(
       static_cast<bool>(FaceFluxStorage::allocate_workspace(
-          kCells, 1U, frozen_owner)) &&
+          kCells, 1U, fixed_owner)) &&
           static_cast<bool>(FaceFluxStorage::allocate_workspace(
               kCells, 1U, derivative_owner)) &&
-          static_cast<bool>(frozen_owner.workspace_view(0U, 601U,
-                                                        frozen_faces)) &&
+          static_cast<bool>(fixed_owner.workspace_view(0U, 601U,
+                                                        fixed_faces)) &&
           static_cast<bool>(derivative_owner.workspace_view(
               0U, 602U, derivative_faces)),
       "failure tests own disjoint frozen and derivative face storage");
@@ -2616,35 +2616,35 @@ bool test_frozen_target_direction_fail_closed(
       }
     }
   }
-  const FrozenConvectionContext context{
+  const ConvectionJacobianContext context{
       UINT64_C(0xd204e5a6713cb98f), 703U};
-  FrozenConvectionFaceField frozen;
+  ConvectionJacobianFaceField bound_state;
   passed &= expect(
-      static_cast<bool>(freeze_cartesian_target_convection_faces(
+      static_cast<bool>(capture_cartesian_target_convection_faces(
           plan, ConvectionScheme::limited_central2, as_const(target_flux),
           as_const(target.view), 0U, context,
-          {frozen_faces.x, frozen_faces.y, frozen_faces.z}, frozen)),
+          {fixed_faces.x, fixed_faces.y, fixed_faces.z}, bound_state)),
       "smooth limited target freezes for failure-path tests");
 
   fill_faces(derivative_faces, 811.0);
   const std::uint64_t untouched = face_checksum(as_const(derivative_faces));
   const auto rejected_without_write =
-      [&](const FrozenConvectionFaceField& authority,
+      [&](const ConvectionJacobianFaceField& authority,
           ConstFieldView direction,
-          FrozenConvectionFaceOutput output) {
-        FrozenConvectionFaceDirectionalDerivative rejected;
+          ConvectionJacobianFaceOutput output) {
+        ConvectionJacobianFaceDirectionalDerivative rejected;
         const Status status =
-            differentiate_frozen_cartesian_target_convection_faces(
+            differentiate_fixed_cartesian_target_convection_faces(
                 plan, ConvectionScheme::limited_central2,
                 as_const(target_flux), as_const(target.view), 0U, context,
-                FrozenConvectionLinearizationPolicy::classical_active_branch,
+                ConvectionJacobianLinearizationPolicy::classical_active_branch,
                 authority, direction, 0U, output, rejected);
         return status.code == StatusCode::invalid_plan && !rejected.valid() &&
                face_checksum(as_const(derivative_faces)) == untouched;
       };
-  FrozenConvectionFaceField stale_revision = frozen;
+  ConvectionJacobianFaceField stale_revision = bound_state;
   ++stale_revision.revision;
-  FrozenConvectionFaceField stale_local = frozen;
+  ConvectionJacobianFaceField stale_local = bound_state;
   ++stale_local.local_binding;
   passed &= expect(
       rejected_without_write(
@@ -2656,38 +2656,38 @@ bool test_frozen_target_direction_fail_closed(
                derivative_faces.z}),
       "stale frozen revision/local binding fail closed");
 
-  const double saved_frozen_byte = frozen_faces.z.unchecked(
-      {frozen_faces.z.extents.x - 1, frozen_faces.z.extents.y - 1,
-       frozen_faces.z.extents.z - 1});
-  frozen_faces.z.unchecked(
-      {frozen_faces.z.extents.x - 1, frozen_faces.z.extents.y - 1,
-       frozen_faces.z.extents.z - 1}) = saved_frozen_byte + 0.25;
+  const double saved_fixed_byte = fixed_faces.z.unchecked(
+      {fixed_faces.z.extents.x - 1, fixed_faces.z.extents.y - 1,
+       fixed_faces.z.extents.z - 1});
+  fixed_faces.z.unchecked(
+      {fixed_faces.z.extents.x - 1, fixed_faces.z.extents.y - 1,
+       fixed_faces.z.extents.z - 1}) = saved_fixed_byte + 0.25;
   passed &= expect(
       rejected_without_write(
-          frozen, as_const(variation.view),
+          bound_state, as_const(variation.view),
           {derivative_faces.x, derivative_faces.y, derivative_faces.z}),
       "raw frozen face-byte mutation fails numeric sealing");
-  frozen_faces.z.unchecked(
-      {frozen_faces.z.extents.x - 1, frozen_faces.z.extents.y - 1,
-       frozen_faces.z.extents.z - 1}) = saved_frozen_byte;
+  fixed_faces.z.unchecked(
+      {fixed_faces.z.extents.x - 1, fixed_faces.z.extents.y - 1,
+       fixed_faces.z.extents.z - 1}) = saved_fixed_byte;
 
   const std::vector<double> saved_target_bytes = target.allocation;
   for (double& value : target.allocation) value += 0.375;
   passed &= expect(
       rejected_without_write(
-          frozen, as_const(variation.view),
+          bound_state, as_const(variation.view),
           {derivative_faces.x, derivative_faces.y, derivative_faces.z}),
       "same-branch raw target shift fails frozen numeric comparison");
   std::copy(saved_target_bytes.begin(), saved_target_bytes.end(),
             target.allocation.begin());
 
   const std::uint64_t flux_before = face_checksum(as_const(target_flux));
-  FrozenConvectionFaceDirectionalDerivative alias_rejected;
+  ConvectionJacobianFaceDirectionalDerivative alias_rejected;
   const Status alias_status =
-      differentiate_frozen_cartesian_target_convection_faces(
+      differentiate_fixed_cartesian_target_convection_faces(
           plan, ConvectionScheme::limited_central2, as_const(target_flux),
           as_const(target.view), 0U, context,
-          FrozenConvectionLinearizationPolicy::classical_active_branch, frozen,
+          ConvectionJacobianLinearizationPolicy::classical_active_branch, bound_state,
           as_const(variation.view), 0U,
           {target_flux.x, target_flux.y, target_flux.z}, alias_rejected);
   passed &= expect(alias_status.code == StatusCode::invalid_plan &&
@@ -2698,12 +2698,12 @@ bool test_frozen_target_direction_fail_closed(
   const double saved_nan = variation.view.unchecked({0, 0, -2}, 0U);
   variation.view.unchecked({0, 0, -2}, 0U) =
       std::numeric_limits<double>::quiet_NaN();
-  FrozenConvectionFaceDirectionalDerivative nonfinite_rejected;
+  ConvectionJacobianFaceDirectionalDerivative nonfinite_rejected;
   const Status nonfinite_status =
-      differentiate_frozen_cartesian_target_convection_faces(
+      differentiate_fixed_cartesian_target_convection_faces(
           plan, ConvectionScheme::limited_central2, as_const(target_flux),
           as_const(target.view), 0U, context,
-          FrozenConvectionLinearizationPolicy::classical_active_branch, frozen,
+          ConvectionJacobianLinearizationPolicy::classical_active_branch, bound_state,
           as_const(variation.view), 0U,
           {derivative_faces.x, derivative_faces.y, derivative_faces.z},
           nonfinite_rejected);
@@ -2725,20 +2725,20 @@ bool test_frozen_target_direction_fail_closed(
     }
   }
   ++target.view.revision;
-  FrozenConvectionFaceField tied_frozen;
+  ConvectionJacobianFaceField tied_fixed;
   passed &= expect(
-      static_cast<bool>(freeze_cartesian_target_convection_faces(
+      static_cast<bool>(capture_cartesian_target_convection_faces(
           plan, ConvectionScheme::limited_central2, as_const(target_flux),
           as_const(target.view), 0U, context,
-          {frozen_faces.x, frozen_faces.y, frozen_faces.z}, tied_frozen)),
+          {fixed_faces.x, fixed_faces.y, fixed_faces.z}, tied_fixed)),
       "finite limiter-tie target still has an exact nonlinear reconstruction");
-  FrozenConvectionFaceDirectionalDerivative tie_rejected;
+  ConvectionJacobianFaceDirectionalDerivative tie_rejected;
   const Status tie_status =
-      differentiate_frozen_cartesian_target_convection_faces(
+      differentiate_fixed_cartesian_target_convection_faces(
           plan, ConvectionScheme::limited_central2, as_const(target_flux),
           as_const(target.view), 0U, context,
-          FrozenConvectionLinearizationPolicy::classical_active_branch,
-          tied_frozen,
+          ConvectionJacobianLinearizationPolicy::classical_active_branch,
+          tied_fixed,
           as_const(variation.view), 0U,
           {derivative_faces.x, derivative_faces.y, derivative_faces.z},
           tie_rejected);
@@ -2746,14 +2746,14 @@ bool test_frozen_target_direction_fail_closed(
                        !tie_rejected.valid() &&
                        face_checksum(as_const(derivative_faces)) == untouched,
                    "limiter active-branch tie has no fabricated Jacobian");
-  FrozenConvectionFaceDirectionalDerivative tie_generalized;
+  ConvectionJacobianFaceDirectionalDerivative tie_generalized;
   const Status tie_generalized_status =
-      differentiate_frozen_cartesian_target_convection_faces(
+      differentiate_fixed_cartesian_target_convection_faces(
           plan, ConvectionScheme::limited_central2, as_const(target_flux),
           as_const(target.view), 0U, context,
-          FrozenConvectionLinearizationPolicy::
+          ConvectionJacobianLinearizationPolicy::
               semismooth_generalized_zero_slope,
-          tied_frozen, as_const(variation.view), 0U,
+          tied_fixed, as_const(variation.view), 0U,
           {derivative_faces.x, derivative_faces.y, derivative_faces.z},
           tie_generalized);
   const double tie_oracle =
@@ -2764,7 +2764,7 @@ bool test_frozen_target_direction_fail_closed(
           tie_generalized.valid() && !tie_generalized.classical_everywhere &&
           tie_generalized.generalized_face_count > 0U &&
           tie_generalized.policy ==
-              FrozenConvectionLinearizationPolicy::
+              ConvectionJacobianLinearizationPolicy::
                   semismooth_generalized_zero_slope &&
           close(derivative_faces.x.unchecked({0, 0, 0}), tie_oracle,
                 tie_oracle),
@@ -2783,20 +2783,20 @@ bool test_frozen_target_direction_fail_closed(
     }
   }
   ++target.view.revision;
-  FrozenConvectionFaceField kinked_frozen;
+  ConvectionJacobianFaceField kinked_fixed;
   passed &= expect(
-      static_cast<bool>(freeze_cartesian_target_convection_faces(
+      static_cast<bool>(capture_cartesian_target_convection_faces(
           plan, ConvectionScheme::tvd2, as_const(target_flux),
           as_const(target.view), 0U, context,
-          {frozen_faces.x, frozen_faces.y, frozen_faces.z}, kinked_frozen)),
+          {fixed_faces.x, fixed_faces.y, fixed_faces.z}, kinked_fixed)),
       "finite zero-slope kink still has an exact nonlinear reconstruction");
-  FrozenConvectionFaceDirectionalDerivative kink_rejected;
+  ConvectionJacobianFaceDirectionalDerivative kink_rejected;
   const Status kink_status =
-      differentiate_frozen_cartesian_target_convection_faces(
+      differentiate_fixed_cartesian_target_convection_faces(
           plan, ConvectionScheme::tvd2, as_const(target_flux),
           as_const(target.view), 0U, context,
-          FrozenConvectionLinearizationPolicy::classical_active_branch,
-          kinked_frozen,
+          ConvectionJacobianLinearizationPolicy::classical_active_branch,
+          kinked_fixed,
           as_const(variation.view), 0U,
           {derivative_faces.x, derivative_faces.y, derivative_faces.z},
           kink_rejected);
@@ -2804,14 +2804,14 @@ bool test_frozen_target_direction_fail_closed(
                        !kink_rejected.valid() &&
                        face_checksum(as_const(derivative_faces)) == untouched,
                    "zero-slope minmod kink fails closed before writes");
-  FrozenConvectionFaceDirectionalDerivative kink_generalized;
+  ConvectionJacobianFaceDirectionalDerivative kink_generalized;
   const Status kink_generalized_status =
-      differentiate_frozen_cartesian_target_convection_faces(
+      differentiate_fixed_cartesian_target_convection_faces(
           plan, ConvectionScheme::tvd2, as_const(target_flux),
           as_const(target.view), 0U, context,
-          FrozenConvectionLinearizationPolicy::
+          ConvectionJacobianLinearizationPolicy::
               semismooth_generalized_zero_slope,
-          kinked_frozen, as_const(variation.view), 0U,
+          kinked_fixed, as_const(variation.view), 0U,
           {derivative_faces.x, derivative_faces.y, derivative_faces.z},
           kink_generalized);
   const double kink_oracle =
@@ -2851,18 +2851,18 @@ int main(int argc, char** argv) {
     passed &= test_alias_mutations(fixture.kernels, raw_flux);
     passed &= test_convection_revision_and_hot_counters(fixture.kernels,
                                                         raw_flux);
-    passed &= test_frozen_target_convection_faces(fixture.kernels, storage,
+    passed &= test_fixed_target_convection_faces(fixture.kernels, storage,
                                                    raw_flux);
-    passed &= test_frozen_target_convection_directional_derivative(
+    passed &= test_fixed_target_convection_directional_derivative(
         fixture.kernels, as_const(raw_flux));
-    passed &= test_frozen_target_convection_directional_derivative(
+    passed &= test_fixed_target_convection_directional_derivative(
         stretched_fixture.kernels, as_const(raw_flux));
-    passed &= test_frozen_direction_analytic_branches(fixture.kernels);
+    passed &= test_fixed_direction_analytic_branches(fixture.kernels);
     passed &= test_constant_semismooth_and_zero_limiter(
         fixture.kernels, zero_limiter_fixture.kernels);
     passed &= test_subnormal_same_sign_limiter(fixture.kernels);
     passed &= test_stretched_direction_oracle(stretched_fixture);
-    passed &= test_frozen_target_direction_fail_closed(fixture.kernels,
+    passed &= test_fixed_target_direction_fail_closed(fixture.kernels,
                                                        raw_flux);
     passed &= test_final_flux_authority(fixture.kernels);
     passed &= test_final_flux_lifetime_fail_closed(fixture.kernels);

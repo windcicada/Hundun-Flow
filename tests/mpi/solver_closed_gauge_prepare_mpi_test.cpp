@@ -152,7 +152,7 @@ bool make_fixture(MPI_Comm world, Fixture& out) {
   const std::array<FieldId, 8U> fields{0U, 1U, 2U, 3U,
                                       4U, 5U, 6U, 7U};
   if (!out.contributions.configure({fields.data(), fields.size()}) ||
-      !out.contributions.freeze()) {
+      !out.contributions.bind_plan()) {
     return false;
   }
   EquationPlanSpec plan;

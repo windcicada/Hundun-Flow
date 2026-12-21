@@ -82,7 +82,7 @@ MgSolveProfile pressure_mg_solve_delta(const MgApplyProfile& before,
 
 }  // namespace
 
-Status ProductDriver::Impl::Trial::solve_pressure_energy(std::uint8_t corrector, std::uint8_t refinement_iteration, const PisoIntermediateCertificate& intermediate, const PressureCorrectionCertificate& pressure, ConstFaceFluxView target_flux, const FrozenConvectionFaceField& frozen_enthalpy, LinearIdentity identity, MgCoefficientIdentity coefficients, const LinearSolveControl& solve_control, PressureEnergyJacobianObservation& jacobian_observation) {
+Status ProductDriver::Impl::Trial::solve_pressure_energy(std::uint8_t corrector, std::uint8_t refinement_iteration, const PisoIntermediateCertificate& intermediate, const PressureCorrectionCertificate& pressure, ConstFaceFluxView target_flux, const ConvectionJacobianFaceField& fixed_enthalpy, LinearIdentity identity, MgCoefficientIdentity coefficients, const LinearSolveControl& solve_control, PressureEnergyJacobianObservation& jacobian_observation) {
   struct CaptureSolve {
     PressureEnergyGlobalizationAttemptReport& attempt;
     PressureEnergySolveObservation value;
@@ -137,11 +137,11 @@ Status ProductDriver::Impl::Trial::solve_pressure_energy(std::uint8_t corrector,
   PressureEnergySchurBlockAuthority schur_block_authority;
   PressureEnergySchurOperator schur_operator;
   PressureEnergyJacobianCertificate jacobian_certificate;
-  PressureEnergyFrozenFaceEnthalpy pressure_energy_enthalpy{
-      frozen_enthalpy.x, frozen_enthalpy.y, frozen_enthalpy.z,
-      frozen_enthalpy.revision, frozen_enthalpy.reconstruction, 0U};
+  PressureEnergyFixedFaceEnthalpy pressure_energy_enthalpy{
+      fixed_enthalpy.x, fixed_enthalpy.y, fixed_enthalpy.z,
+      fixed_enthalpy.revision, fixed_enthalpy.reconstruction, 0U};
   pressure_energy_enthalpy.local_binding =
-      pressure_energy_frozen_face_enthalpy_local_binding(
+      pressure_energy_fixed_face_enthalpy_local_binding(
           pressure_energy_enthalpy);
   PressureEnergyEnthalpyBinding energy_enthalpy_binding;
   energy_enthalpy_binding.geometry = &product.geometry;
@@ -187,7 +187,7 @@ Status ProductDriver::Impl::Trial::solve_pressure_energy(std::uint8_t corrector,
   energy_enthalpy_binding.convection_context = {
       product.equations.semantic_fingerprint(),
       product.boundary.revision()};
-  energy_enthalpy_binding.frozen_face_enthalpy = frozen_enthalpy;
+  energy_enthalpy_binding.fixed_face_enthalpy = fixed_enthalpy;
   energy_enthalpy_binding.workspace = {
       pressure_energy_delta_temperature,
       {energy_directional_x_enthalpy,
@@ -214,7 +214,7 @@ Status ProductDriver::Impl::Trial::solve_pressure_energy(std::uint8_t corrector,
       pressure_energy_continuity_activity;
   energy_enthalpy_binding.identity = identity;
   energy_enthalpy_binding.linearization_policy =
-      FrozenConvectionLinearizationPolicy::
+      ConvectionJacobianLinearizationPolicy::
           semismooth_generalized_zero_slope;
   // C1 and C2 are both admitted by the same exact continuity/energy
   // merit. A pressure-only SIMPLE C1 direction is not a descent
@@ -254,7 +254,7 @@ Status ProductDriver::Impl::Trial::solve_pressure_energy(std::uint8_t corrector,
   pressure_flux_binding.z_pressure_coefficient =
       as_const(z_coefficient);
   pressure_flux_binding.target_flux = target_flux;
-  pressure_flux_binding.frozen_face_enthalpy =
+  pressure_flux_binding.fixed_face_enthalpy =
       pressure_energy_enthalpy;
   pressure_flux_binding.activity =
       pressure_energy_continuity_activity;
@@ -337,7 +337,7 @@ Status ProductDriver::Impl::Trial::solve_pressure_energy(std::uint8_t corrector,
             ? PressureEnergyJacobianScope::
                   ibm_cartesian_spatial_quasi_newton
             : PressureEnergyJacobianScope::
-                  exact_cartesian_frozen_spatial;
+                  exact_cartesian_fixed_spatial;
     if (!jacobian_certificate.valid() ||
         jacobian_certificate.jacobian_scope != expected_scope ||
         jacobian_certificate.full_nonlinear_jacobian)
@@ -374,8 +374,8 @@ Status ProductDriver::Impl::Trial::solve_pressure_energy(std::uint8_t corrector,
     rho_schur.a0 = run.effective_bdf.a0;
     rho_schur.coeff = {as_const(x_coefficient), as_const(y_coefficient),
                        as_const(z_coefficient)};
-    rho_schur.hface = {frozen_enthalpy.x, frozen_enthalpy.y,
-                       frozen_enthalpy.z};
+    rho_schur.hface = {fixed_enthalpy.x, fixed_enthalpy.y,
+                       fixed_enthalpy.z};
     rho_schur.cert = schur_operator.certificate();
     rho_schur.pressure_pair = &schur_operator;
     rho_schur.reductions = &product.reductions;

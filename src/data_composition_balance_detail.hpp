@@ -86,7 +86,7 @@ class CompositionBalanceLedger {
     }
     return std::abs(row.unexplained_defect)<=row.storage_roundoff_bound+1e-6*scale;
   }
-  void freeze_transport(std::size_t independent, long double value) noexcept {
+  void hold_transport(std::size_t independent, long double value) noexcept {
     add(independent, transport, value / fields_);
     ++transport_counts_[mapping_[independent]];
   }

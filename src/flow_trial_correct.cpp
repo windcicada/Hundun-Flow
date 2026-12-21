@@ -165,7 +165,7 @@ void ProductDriver::Impl::Trial::correct_pressure() {
   if (status)
     status = solve_pressure_energy(
         1U, 0U, intermediate_one, pressure_one, pressure_energy_target_flux,
-        pressure_energy_frozen_enthalpy, identity_one, coefficient_one,
+        pressure_energy_fixed_enthalpy, identity_one, coefficient_one,
         pressure_inexact_control(nullptr, 0.0, false), jacobian_one);
 #if defined(HUNDUN_ENABLE_TEST_ACCESS)
   if (status) observe_pressure_energy_candidate_globalization(1U);
@@ -246,7 +246,7 @@ void ProductDriver::Impl::Trial::correct_pressure() {
     // no-fail state/flux copy boundary.  Everything below a successful call
     // is therefore scalar assignment or a prevalidated direct material copy.
     if (status && candidate_loop_one.stationary.valid())
-      status = product.coupler.commit_frozen_momentum_stationary_trial_state(
+      status = product.coupler.commit_fixed_momentum_stationary_trial_state(
           candidate_loop_one.authority,
           candidate_loop_one.replay.exact_certificate,
           candidate_loop_one.stationary,
@@ -254,7 +254,7 @@ void ProductDriver::Impl::Trial::correct_pressure() {
            trial_temperature},
           provisional_flux, product.reductions, corrected_one);
     else if (status)
-      status = product.coupler.commit_frozen_momentum_coupled_trial_state(
+      status = product.coupler.commit_fixed_momentum_coupled_trial_state(
           candidate_loop_one.authority,
           candidate_loop_one.replay.exact_certificate,
           candidate_loop_one.selection,
@@ -387,7 +387,7 @@ void ProductDriver::Impl::Trial::correct_pressure() {
   if (status)
     status = solve_pressure_energy(
         2U, 0U, intermediate_two, pressure_two, pressure_energy_target_flux,
-        pressure_energy_frozen_enthalpy, identity_two, coefficient_two,
+        pressure_energy_fixed_enthalpy, identity_two, coefficient_two,
         // Both mandatory PISO correctors are inexact nonlinear directions.
         // Exact C2 replay below either accepts the five gates or enters a
         // residual-aware refinement; it never accepts this linear norm alone.
@@ -475,7 +475,7 @@ void ProductDriver::Impl::Trial::correct_pressure() {
     PisoPressureEnergyRefinementStateCertificate refinement_state;
     if (status)
       status = product.coupler
-                   .commit_frozen_momentum_coupled_refinement_trial_state(
+                   .commit_fixed_momentum_coupled_refinement_trial_state(
                        candidate_loop_two.authority,
                        candidate_loop_two.replay.exact_certificate,
                        candidate_loop_two.selection,
@@ -585,7 +585,7 @@ void ProductDriver::Impl::Trial::correct_pressure() {
     if (status)
       status = solve_pressure_energy(
           2U, refinement_iteration, refined_intermediate, refined_pressure,
-          pressure_energy_target_flux, pressure_energy_frozen_enthalpy,
+          pressure_energy_target_flux, pressure_energy_fixed_enthalpy,
           refinement_identity, refinement_coefficient,
           refinement_solve_control, refinement_jacobian);
     if (solve_epoch.solve_calls() != 0U) {
@@ -673,7 +673,7 @@ void ProductDriver::Impl::Trial::correct_pressure() {
     // collective gate and copied all five fields plus the pending flux.
     if (status && candidate_loop_two.stationary.valid())
       status =
-          product.coupler.commit_frozen_momentum_stationary_pending_state(
+          product.coupler.commit_fixed_momentum_stationary_pending_state(
               candidate_loop_two.authority,
               candidate_loop_two.replay.exact_certificate,
               candidate_loop_two.stationary,
@@ -681,7 +681,7 @@ void ProductDriver::Impl::Trial::correct_pressure() {
                trial_temperature},
               run.pending_flux, product.reductions, corrected_two);
     else if (status)
-      status = product.coupler.commit_frozen_momentum_coupled_pending_state(
+      status = product.coupler.commit_fixed_momentum_coupled_pending_state(
           candidate_loop_two.authority,
           candidate_loop_two.replay.exact_certificate,
           candidate_loop_two.selection,

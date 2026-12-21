@@ -19,7 +19,7 @@
 
 namespace hundun {
 
-enum class ProductFreezePhase : std::uint8_t {
+enum class ProductPlanPhase : std::uint8_t {
   geometry_and_decomposition,
   capability_registration,
   logical_analysis,
@@ -98,13 +98,13 @@ class CompiledCasePlan {
 
   PlanFingerprint fingerprint() const noexcept;
   PlanSummary summary() const noexcept;
-  Span<const ProductFreezePhase> freeze_order() const noexcept;
+  Span<const ProductPlanPhase> binding_order() const noexcept;
   // Local face cells in boundary-span order. Negative entries are closed.
   // An empty span means the face has no external patch partition.
   Span<const std::int32_t> inlet_patch_indices(unsigned face) const noexcept;
   const FieldSchema* field_schema() const noexcept;
   const ArenaLayout* arena_layout() const noexcept;
-  const FrozenExecutionGraph* execution_graph() const noexcept;
+  const ExecutionPlanGraph* execution_graph() const noexcept;
   const IoServicePlan* io_services() const noexcept;
   const ContributionPlan* contribution_plan() const noexcept;
   const CpuExecutionPlan* cpu_execution_plan() const noexcept;

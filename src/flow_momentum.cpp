@@ -1437,9 +1437,9 @@ Status limit_momentum_predictor_correction(
         static_cast<CartesianAxis>(axis), coordinate == extent);
     return relations.physical[face_index(selected)];
   };
-  const auto frozen_face = [](const FrozenConvectionFaceField& frozen,
+  const auto fixed_face = [](const ConvectionJacobianFaceField& bound_state,
                               std::size_t axis) noexcept {
-    return axis == 0U ? frozen.x : (axis == 1U ? frozen.y : frozen.z);
+    return axis == 0U ? bound_state.x : (axis == 1U ? bound_state.y : bound_state.z);
   };
   const auto alpha_face = [&](std::size_t axis) noexcept {
     return axis == 0U ? common_alpha.x
@@ -1449,7 +1449,7 @@ Status limit_momentum_predictor_correction(
     return cell.x >= 0 && cell.y >= 0 && cell.z >= 0 &&
            cell.x < cells.x && cell.y < cells.y && cell.z < cells.z;
   };
-  const auto anti_diffusive_flux = [&](const FrozenConvectionFaceField& frozen,
+  const auto anti_diffusive_flux = [&](const ConvectionJacobianFaceField& bound_state,
                                        std::size_t axis, Int3 face,
                                        std::uint8_t component) noexcept {
     const auto selected_axis = static_cast<CartesianAxis>(axis);
@@ -1463,7 +1463,7 @@ Status limit_momentum_predictor_correction(
     // to limit.  Physical outflow has an interior donor and is budgeted
     // against its one adjacent fluid cell below.
     if (physical_face(axis, face) && !inside(donor)) return 0.0;
-    const double high = frozen_face(frozen, axis).unchecked(face);
+    const double high = fixed_face(bound_state, axis).unchecked(face);
     const double low = velocity.unchecked(donor, component);
     return mass * (high - low);
   };
@@ -1644,19 +1644,19 @@ Status limit_momentum_predictor_correction(
   constexpr StageId kLimiterHaloStage = 33U;
   constexpr std::uint8_t kNeighbourSumCacheComponent = 2U;
   const RevisionToken base_workspace_revision = cell_workspace.revision;
-  std::array<FrozenConvectionFaceField, 3U> frozen_components{};
+  std::array<ConvectionJacobianFaceField, 3U> fixed_components{};
   for (std::uint8_t component = 0U; component < 3U; ++component) {
     if (local_status) {
-      const FrozenConvectionContext context{plan.fingerprint(),
+      const ConvectionJacobianContext context{plan.fingerprint(),
                                             assembly.state};
-      const FrozenConvectionFaceOutput output{
+      const ConvectionJacobianFaceOutput output{
           face_workspace[component].x, face_workspace[component].y,
           face_workspace[component].z};
-      local_status = freeze_cartesian_target_convection_faces(
+      local_status = capture_cartesian_target_convection_faces(
           kernels, plan.convection_, mass_flux, velocity, component,
-          context, output, frozen_components[component]);
+          context, output, fixed_components[component]);
     }
-    const FrozenConvectionFaceField& frozen = frozen_components[component];
+    const ConvectionJacobianFaceField& bound_state = fixed_components[component];
 
     if (local_status) {
       for (std::int32_t z = 0; z < cells.z && local_status; ++z) {
@@ -1700,9 +1700,9 @@ Status limit_momentum_predictor_correction(
             for (std::size_t axis = 0U; axis < 3U; ++axis) {
               const Int3 plus = offset(cell, axis, 1);
               const double minus_flux = anti_diffusive_flux(
-                  frozen, axis, cell, component);
+                  bound_state, axis, cell, component);
               const double plus_flux = anti_diffusive_flux(
-                  frozen, axis, plus, component);
+                  bound_state, axis, plus, component);
               delta += plus_flux - minus_flux;
               const double contributions[2U]{minus_flux, -plus_flux};
               for (double value : contributions) {
@@ -1895,7 +1895,7 @@ Status limit_momentum_predictor_correction(
           for (std::int32_t x = 0; x < extents.x && local_status; ++x) {
             const Int3 face{x, y, z};
             const double correction = anti_diffusive_flux(
-                frozen, axis, face, component);
+                bound_state, axis, face, component);
             if (!std::isfinite(correction)) {
               local_status = {StatusCode::numerical_failure,
                               kMomentumNumerical};
@@ -2089,7 +2089,7 @@ Status limit_momentum_predictor_correction(
     }
   }
   for (std::uint8_t component = 0U; component < 3U; ++component) {
-    const FrozenConvectionFaceField& frozen = frozen_components[component];
+    const ConvectionJacobianFaceField& bound_state = fixed_components[component];
     for (std::size_t axis = 0U; axis < 3U && local_status; ++axis) {
       Int3 extents = cells;
       if (axis == 0U)
@@ -2104,7 +2104,7 @@ Status limit_momentum_predictor_correction(
           for (std::int32_t x = 0; x < extents.x; ++x) {
             const Int3 face{x, y, z};
             const double correction = anti_diffusive_flux(
-                frozen, axis, face, component);
+                bound_state, axis, face, component);
             const double alpha = common.unchecked(face);
             if (!std::isfinite(correction) || !std::isfinite(alpha) ||
                 alpha < 0.0 || alpha > 1.0) {

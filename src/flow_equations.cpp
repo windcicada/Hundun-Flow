@@ -195,7 +195,7 @@ Status local_plan_status(
   if (schemes.fingerprint() == 0U || geometry.fingerprint() == 0U ||
       geometry.topology_revision() == 0U ||
       boundary.semantic_fingerprint() == 0U ||
-      boundary.local_layout_fingerprint() == 0U || !contributions.frozen() ||
+      boundary.local_layout_fingerprint() == 0U || !contributions.bound_state() ||
       contributions.fingerprint() == 0U ||
       thermodynamics.fingerprint() == 0U || transport.fingerprint() == 0U ||
       local_cells == 0U ||

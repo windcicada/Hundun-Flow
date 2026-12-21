@@ -66,9 +66,9 @@ struct CandidateBoundaryScratch {
   FaceFluxView mechanical_flux{};
   FaceFluxStorage final_storage;
   FaceFluxView final_flux{};
-  PisoFrozenMomentumPressureStageCertificate pressure_stage{};
-  PisoFrozenMomentumVelocityStageCertificate velocity_stage{};
-  PisoFrozenMomentumFluxStageCertificate flux_stage{};
+  PisoFixedMomentumPressureStageCertificate pressure_stage{};
+  PisoFixedMomentumVelocityStageCertificate velocity_stage{};
+  PisoFixedMomentumFluxStageCertificate flux_stage{};
   BoundaryThermophysicalGhostCertificate boundary_thermophysics{};
   ConstFieldView thermophysical_pressure_alias{};
   ConstFieldView thermophysical_enthalpy_alias{};
@@ -265,7 +265,7 @@ class CandidateBoundaryFixture {
       declared.push_back(9U);
     }
     if (!contributions.configure({declared.data(), declared.size()}) ||
-        !contributions.freeze())
+        !contributions.bind_plan())
       return false;
     const std::array<ScalarEquationSpec, 2U> scalar_equations{{
         {8U, TransportedScalarRole::species, 1.0, 1.0},
@@ -654,7 +654,7 @@ class CandidateBoundaryFixture {
         pressure_certificate);
     if (!diagnostic_status)
       return false;
-    diagnostic_status = coupler.make_frozen_momentum_stage_authority(
+    diagnostic_status = coupler.make_fixed_momentum_stage_authority(
         intermediate, pressure_certificate, authority);
     if (!diagnostic_status)
       return false;
@@ -739,7 +739,7 @@ class CandidateBoundaryFixture {
         boundary.halo_topology());
     if (!diagnostic_status)
       return false;
-    diagnostic_status = coupler.form_frozen_momentum_scaled_pressure(
+    diagnostic_status = coupler.form_fixed_momentum_scaled_pressure(
         authority, as_const(scratch.raw_pressure.view),
         scratch.correction_halo, alpha, scratch.scaled_pressure.view,
         scratch.pressure_stage);
@@ -760,7 +760,7 @@ class CandidateBoundaryFixture {
     if (!diagnostic_status)
       return false;
     diagnostic_step = 103U;
-    diagnostic_status = coupler.stage_frozen_momentum_velocity(
+    diagnostic_status = coupler.stage_fixed_momentum_velocity(
         authority, scratch.pressure_stage, scratch.correction_halo,
         scratch.scaled_pressure.view, scratch.velocity.view,
         scratch.velocity_stage);
@@ -982,7 +982,7 @@ class CandidateBoundaryFixture {
       diagnostic_status = scratch.mechanical_storage.workspace_view(
           0U, seed + 33U, scratch.mechanical_flux);
     if (diagnostic_status)
-      diagnostic_status = coupler.stage_frozen_momentum_flux(
+      diagnostic_status = coupler.stage_fixed_momentum_flux(
           authority, scratch.velocity_stage, as_const(scratch.density.view),
           scratch.mechanical_flux, scratch.flux_stage);
     if (diagnostic_status)
@@ -1062,7 +1062,7 @@ class CandidateBoundaryFixture {
     return true;
   }
 
-  PisoFrozenMomentumExactCandidateInput exact_input(
+  PisoFixedMomentumExactCandidateInput exact_input(
       const CandidateBoundaryScratch& scratch) const noexcept {
     return {as_const(scratch.raw_enthalpy.view),
             as_const(scratch.scaled_pressure.view),
@@ -1232,7 +1232,7 @@ class CandidateBoundaryFixture {
   FaceFluxView trial_flux{};
   PisoIntermediateCertificate intermediate{};
   PressureCorrectionCertificate pressure_certificate{};
-  PisoFrozenMomentumStageAuthority authority{};
+  PisoFixedMomentumStageAuthority authority{};
   BoundaryThermophysicalGhostCertificate base_boundary_thermophysics{};
   PressureReferenceCertificate pressure_reference{};
 
@@ -1388,7 +1388,7 @@ class CandidateBoundaryFixture {
     FieldSchema schema;
     if (!registry.declare_field("candidate.boundary.history", 1U, 0U,
                                 history_dependency) ||
-        !registry.freeze(schema))
+        !registry.bind_plan(schema))
       return false;
     const std::array requests{ArenaFieldRequest{
         history_dependency, {1, 1, 1}, {0U},

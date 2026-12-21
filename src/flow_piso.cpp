@@ -398,7 +398,7 @@ bool entirely_periodic(const BoundaryPlan& boundary) noexcept {
   return true;
 }
 
-bool supported_frozen_open_boundary(const BoundaryPlan& boundary) noexcept {
+bool supported_fixed_open_boundary(const BoundaryPlan& boundary) noexcept {
   for (std::size_t index = 0U; index < 6U; ++index) {
     const BoundaryFacePlan* face = nullptr;
     if (!boundary.face(static_cast<CartesianFace>(index), face) ||
@@ -726,7 +726,7 @@ bool refinement_state_flux_alias_free(PisoCoupledStateView state,
   return true;
 }
 
-std::uint64_t frozen_exact_candidate_state_local_provenance(
+std::uint64_t fixed_exact_candidate_state_local_provenance(
     ConstFieldView pressure, ConstFieldView enthalpy, ConstFieldView density,
     ConstFieldView temperature, ConstFieldView velocity, Int3 cells,
     const PisoExactThermodynamicCandidateView& thermodynamic) noexcept {
@@ -745,7 +745,7 @@ std::uint64_t frozen_exact_candidate_state_local_provenance(
   return mix_candidate_field_values(hash, velocity, cells, 3U, 0);
 }
 
-std::uint64_t frozen_exact_base_state_local_provenance(
+std::uint64_t fixed_exact_base_state_local_provenance(
     ConstFieldView pressure, ConstFieldView enthalpy, ConstFieldView density,
     ConstFieldView temperature, ConstFieldView velocity, Int3 cells,
     double absolute_pressure_reference) noexcept {
@@ -1249,7 +1249,7 @@ FinalBoundaryFluxCertificateTestAccess::make_foreign(
           std::uintptr_t{1U});
   candidate.coupler_ = claimed_coupler;
   candidate.scope_ =
-      PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm;
+      PisoFixedMomentumStageScope::cartesian_open_boundary_ibm;
   candidate.stage_lineage_ = 1U;
   candidate.velocity_lineage_ = 1U;
   candidate.mechanical_flux_lineage_ = 1U;
@@ -1845,27 +1845,27 @@ struct PressureVelocityCoupler::Impl {
   SealedPressureCorrectionAuthority sealed{};
   PredecessorPressureApplication predecessor_c1{};
   CorrectedPendingAuthority corrected_pending{};
-  std::unique_ptr<double[]> frozen_candidate_density_storage{};
-  std::unique_ptr<double[]> frozen_candidate_face_aux_storage{};
+  std::unique_ptr<double[]> fixed_candidate_density_storage{};
+  std::unique_ptr<double[]> fixed_candidate_face_aux_storage{};
   mutable std::unique_ptr<std::uint64_t[]>
-      frozen_candidate_collective_hashes{};
-  mutable std::unique_ptr<double[]> frozen_candidate_composition_values{};
+      fixed_candidate_collective_hashes{};
+  mutable std::unique_ptr<double[]> fixed_candidate_composition_values{};
   std::unique_ptr<FieldId[]> independent_species_semantic_fields{};
   std::size_t independent_species_count{};
   bool has_pressure_outlet_boundary{};
-  FieldView frozen_candidate_density{};
-  FaceFluxView frozen_candidate_face_aux{};
+  FieldView fixed_candidate_density{};
+  FaceFluxView fixed_candidate_face_aux{};
   // C1 leaves its BDF face-history offset in face_aux. A fresh SIMPLE C2
   // consumes it once before this storage becomes a candidate flux offset.
   // Pressure-only refinements never consume the storage as time history.
   BdfCoefficients c1_temporal_bdf{};
   RevisionToken c1_temporal_time{};
-  BdfCoefficients frozen_candidate_bdf{};
-  RevisionToken frozen_candidate_baseline{};
-  PlanFingerprint frozen_candidate_numeric{};
-  bool frozen_candidate_cartesian{};
-  mutable PlanFingerprint current_frozen_exact_lineage{};
-  mutable PlanFingerprint current_frozen_exact_scratch{};
+  BdfCoefficients fixed_candidate_bdf{};
+  RevisionToken fixed_candidate_baseline{};
+  PlanFingerprint fixed_candidate_numeric{};
+  bool fixed_candidate_cartesian{};
+  mutable PlanFingerprint current_fixed_exact_lineage{};
+  mutable PlanFingerprint current_fixed_exact_scratch{};
 
   // The finalizer prescribes p/T/Y/U on an active backflow branch. Its mass
   // flux is fixed, not a pressure-Dirichlet flux response. Keep the linear
@@ -1907,7 +1907,7 @@ struct PressureVelocityCoupler::Impl {
           const BoundaryIndexSpan& span = spans.data[j];
           if (span.stage == BoundaryStage::scalar && span.face == face &&
               span.field == independent_species_semantic_fields[s]) {
-            frozen_candidate_composition_values[s] =
+            fixed_candidate_composition_values[s] =
                 boundary->scalar_backflow_targets().data[span.parameter];
             found = true;
             break;
@@ -1917,7 +1917,7 @@ struct PressureVelocityCoupler::Impl {
       }
       const auto p = plan->flow_parameter;
       const double temperature = boundary->backflow_temperature_targets().data[p];
-      const Span<const double> composition{frozen_candidate_composition_values.get(),
+      const Span<const double> composition{fixed_candidate_composition_values.get(),
                                            independent_species_count};
       double h = 0.0, cp = 0.0, gas = 0.0;
       Status status = thermodynamics_plan->mixture_enthalpy(temperature, composition, h, cp, gas);
@@ -1963,7 +1963,7 @@ struct PressureVelocityCoupler::Impl {
     if (communicator == MPI_COMM_NULL || size <= 0 || entries == nullptr ||
         provenances == nullptr || entry_count == 0U ||
         entry_count > kCandidateProvenanceBatchCapacity ||
-        !frozen_candidate_collective_hashes) {
+        !fixed_candidate_collective_hashes) {
       return {StatusCode::invalid_plan, kPisoCoupler};
     }
     for (std::size_t entry = 0U; entry < entry_count; ++entry)
@@ -1994,7 +1994,7 @@ struct PressureVelocityCoupler::Impl {
     const int batch_count = static_cast<int>(payload_count);
     const int gather_result = MPI_Allgather(
         local_payload.data(), batch_count, MPI_UINT64_T,
-        frozen_candidate_collective_hashes.get(), batch_count, MPI_UINT64_T,
+        fixed_candidate_collective_hashes.get(), batch_count, MPI_UINT64_T,
         communicator);
     const int local_failure = gather_result == MPI_SUCCESS ? 0 : 1;
     int global_failure = 0;
@@ -2010,14 +2010,14 @@ struct PressureVelocityCoupler::Impl {
         const std::size_t rank_offset =
             static_cast<std::size_t>(rank_index) * payload_count;
         const std::size_t entry_offset = payload_stride * entry;
-        std::uint64_t rank_local = frozen_candidate_collective_hashes[
+        std::uint64_t rank_local = fixed_candidate_collective_hashes[
             rank_offset + entry_offset];
         if (entries[entry].dependency !=
             kCandidateProvenanceNoDependency) {
           rank_local = hash_mix(
               rank_local, provenances[entries[entry].dependency]);
           rank_local = hash_mix(
-              rank_local, frozen_candidate_collective_hashes[
+              rank_local, fixed_candidate_collective_hashes[
                               rank_offset + entry_offset + 1U]);
         }
         collective = hash_mix(collective, rank_local);
@@ -2034,26 +2034,26 @@ struct PressureVelocityCoupler::Impl {
     return collective_candidate_provenance_batch(&entry, 1U, &provenance);
   }
 
-  PlanFingerprint frozen_candidate_numeric_fingerprint() const noexcept {
-    if (!current.valid() || frozen_candidate_baseline == 0U ||
-        !detail::valid_bdf_coefficients(frozen_candidate_bdf))
+  PlanFingerprint fixed_candidate_numeric_fingerprint() const noexcept {
+    if (!current.valid() || fixed_candidate_baseline == 0U ||
+        !detail::valid_bdf_coefficients(fixed_candidate_bdf))
       return 0U;
     std::uint64_t hash =
         hash_mix(kFnvOffset, UINT64_C(0x76303466726f7a63));
     hash = hash_mix(hash, fingerprint);
     hash = hash_mix(hash, current.dependency);
     hash = hash_mix(hash, current.corrector);
-    hash = hash_mix(hash, double_bits(frozen_candidate_bdf.a0));
-    hash = hash_mix(hash, double_bits(frozen_candidate_bdf.a1));
-    hash = hash_mix(hash, double_bits(frozen_candidate_bdf.a2));
-    hash = hash_mix(hash, frozen_candidate_bdf.order);
+    hash = hash_mix(hash, double_bits(fixed_candidate_bdf.a0));
+    hash = hash_mix(hash, double_bits(fixed_candidate_bdf.a1));
+    hash = hash_mix(hash, double_bits(fixed_candidate_bdf.a2));
+    hash = hash_mix(hash, fixed_candidate_bdf.order);
 #if defined(HUNDUN_ENABLE_TEST_ACCESS)
     // Keep the diagnostic core's byte-exact mutation detector.  Production
     // fields are mutated only through revision-issuing authorities, so the
     // complete binding below provides the same frozen-candidate guard without
     // rescanning these large arrays at every consumer boundary.
     hash = mix_candidate_field_values(
-        hash, as_const(frozen_candidate_density), cells, 1U, 1);
+        hash, as_const(fixed_candidate_density), cells, 1U, 1);
     hash = mix_candidate_field_values(hash, as_const(workspace.h_by_a), cells,
                                       3U, 1);
     hash = mix_candidate_field_values(hash, as_const(workspace.r_au), cells,
@@ -2070,10 +2070,10 @@ struct PressureVelocityCoupler::Impl {
     }
     hash = mix_candidate_flux_values(hash, as_const(workspace.phi_h_by_a));
     hash = mix_candidate_flux_values(
-        hash, as_const(frozen_candidate_face_aux));
+        hash, as_const(fixed_candidate_face_aux));
 #else
     hash = mix_complete_view_identity(
-        hash, as_const(frozen_candidate_density));
+        hash, as_const(fixed_candidate_density));
     hash = mix_complete_view_identity(hash, as_const(workspace.h_by_a));
     hash = mix_complete_view_identity(hash, as_const(workspace.r_au));
     if (current.corrector == 1U) {
@@ -2087,7 +2087,7 @@ struct PressureVelocityCoupler::Impl {
     hash = mix_candidate_flux_binding(
         hash, as_const(workspace.phi_h_by_a));
     hash = mix_candidate_flux_binding(
-        hash, as_const(frozen_candidate_face_aux));
+        hash, as_const(fixed_candidate_face_aux));
 #endif
     if (immersed_interface != nullptr ||
         candidate_pressure_correction_donors != nullptr) {
@@ -2327,33 +2327,33 @@ Status PressureVelocityCoupler::bind(
   if (candidate == nullptr) {
     return {StatusCode::allocation_failure, kPisoCoupler};
   }
-  const std::size_t frozen_nx = static_cast<std::size_t>(cells.x + 2);
-  const std::size_t frozen_ny = static_cast<std::size_t>(cells.y + 2);
-  const std::size_t frozen_nz = static_cast<std::size_t>(cells.z + 2);
-  const std::size_t frozen_density_count = frozen_nx * frozen_ny * frozen_nz;
-  const std::size_t frozen_face_count = x_face_count + y_face_count +
+  const std::size_t fixed_nx = static_cast<std::size_t>(cells.x + 2);
+  const std::size_t fixed_ny = static_cast<std::size_t>(cells.y + 2);
+  const std::size_t fixed_nz = static_cast<std::size_t>(cells.z + 2);
+  const std::size_t fixed_density_count = fixed_nx * fixed_ny * fixed_nz;
+  const std::size_t fixed_face_count = x_face_count + y_face_count +
                                         z_face_count;
-  candidate->frozen_candidate_density_storage.reset(
-      new (std::nothrow) double[frozen_density_count]);
-  candidate->frozen_candidate_face_aux_storage.reset(
-      new (std::nothrow) double[frozen_face_count]);
-  candidate->frozen_candidate_collective_hashes.reset(
+  candidate->fixed_candidate_density_storage.reset(
+      new (std::nothrow) double[fixed_density_count]);
+  candidate->fixed_candidate_face_aux_storage.reset(
+      new (std::nothrow) double[fixed_face_count]);
+  candidate->fixed_candidate_collective_hashes.reset(
       new (std::nothrow) std::uint64_t[
           static_cast<std::size_t>(communicator_size) *
           2U * Impl::kCandidateProvenanceBatchCapacity]);
   candidate->independent_species_count =
       services.thermodynamics->independent_species_count();
   if (candidate->independent_species_count != 0U) {
-    candidate->frozen_candidate_composition_values.reset(
+    candidate->fixed_candidate_composition_values.reset(
         new (std::nothrow) double[candidate->independent_species_count]);
     candidate->independent_species_semantic_fields.reset(
         new (std::nothrow) FieldId[candidate->independent_species_count]);
   }
-  if (!candidate->frozen_candidate_density_storage ||
-      !candidate->frozen_candidate_face_aux_storage ||
-      !candidate->frozen_candidate_collective_hashes ||
+  if (!candidate->fixed_candidate_density_storage ||
+      !candidate->fixed_candidate_face_aux_storage ||
+      !candidate->fixed_candidate_collective_hashes ||
       (candidate->independent_species_count != 0U &&
-       (!candidate->frozen_candidate_composition_values ||
+       (!candidate->fixed_candidate_composition_values ||
         !candidate->independent_species_semantic_fields))) {
     delete candidate;
     return {StatusCode::allocation_failure, kPisoCoupler};
@@ -2384,62 +2384,62 @@ Status PressureVelocityCoupler::bind(
     delete candidate;
     return {StatusCode::invalid_plan, kPisoCoupler};
   }
-  double* const frozen_density_base =
-      candidate->frozen_candidate_density_storage.get();
-  const StorageIdentity frozen_density_storage =
-      reinterpret_cast<std::uintptr_t>(frozen_density_base) == 0U
+  double* const fixed_density_base =
+      candidate->fixed_candidate_density_storage.get();
+  const StorageIdentity fixed_density_storage =
+      reinterpret_cast<std::uintptr_t>(fixed_density_base) == 0U
           ? StorageIdentity{1U}
           : static_cast<StorageIdentity>(
-                reinterpret_cast<std::uintptr_t>(frozen_density_base));
-  candidate->frozen_candidate_density = {
-      frozen_density_base + 1U + frozen_nx + frozen_nx * frozen_ny,
+                reinterpret_cast<std::uintptr_t>(fixed_density_base));
+  candidate->fixed_candidate_density = {
+      fixed_density_base + 1U + fixed_nx + fixed_nx * fixed_ny,
       cells,
       {1, 1, 1},
       1U,
-      frozen_nx,
-      frozen_nx * frozen_ny,
-      frozen_density_count,
+      fixed_nx,
+      fixed_nx * fixed_ny,
+      fixed_density_count,
       0U,
       services.density_field,
       1U,
-      frozen_density_storage,
-      static_cast<RevisionDomainIdentity>(frozen_density_storage ^
+      fixed_density_storage,
+      static_cast<RevisionDomainIdentity>(fixed_density_storage ^
                                           UINT64_C(0x66726f7a656e7268))};
-  if (candidate->frozen_candidate_density.revision_domain == 0U)
-    candidate->frozen_candidate_density.revision_domain = 1U;
-  double* const frozen_face_base =
-      candidate->frozen_candidate_face_aux_storage.get();
-  const StorageIdentity frozen_face_storage =
-      reinterpret_cast<std::uintptr_t>(frozen_face_base) == 0U
+  if (candidate->fixed_candidate_density.revision_domain == 0U)
+    candidate->fixed_candidate_density.revision_domain = 1U;
+  double* const fixed_face_base =
+      candidate->fixed_candidate_face_aux_storage.get();
+  const StorageIdentity fixed_face_storage =
+      reinterpret_cast<std::uintptr_t>(fixed_face_base) == 0U
           ? StorageIdentity{1U}
           : static_cast<StorageIdentity>(
-                reinterpret_cast<std::uintptr_t>(frozen_face_base));
-  RevisionDomainIdentity frozen_face_domain =
-      static_cast<RevisionDomainIdentity>(frozen_face_storage ^
+                reinterpret_cast<std::uintptr_t>(fixed_face_base));
+  RevisionDomainIdentity fixed_face_domain =
+      static_cast<RevisionDomainIdentity>(fixed_face_storage ^
                                           UINT64_C(0x66726f7a656e6661));
-  if (frozen_face_domain == 0U) frozen_face_domain = 1U;
-  candidate->frozen_candidate_face_aux = {
-      {frozen_face_base,
+  if (fixed_face_domain == 0U) fixed_face_domain = 1U;
+  candidate->fixed_candidate_face_aux = {
+      {fixed_face_base,
        {cells.x + 1, cells.y, cells.z},
        static_cast<std::size_t>(cells.x + 1),
        static_cast<std::size_t>(cells.x + 1) * cells.y,
        CartesianAxis::x,
-       frozen_face_storage,
-       frozen_face_domain},
-      {frozen_face_base + x_face_count,
+       fixed_face_storage,
+       fixed_face_domain},
+      {fixed_face_base + x_face_count,
        {cells.x, cells.y + 1, cells.z},
        static_cast<std::size_t>(cells.x),
        static_cast<std::size_t>(cells.x) * (cells.y + 1),
        CartesianAxis::y,
-       frozen_face_storage,
-       frozen_face_domain},
-      {frozen_face_base + x_face_count + y_face_count,
+       fixed_face_storage,
+       fixed_face_domain},
+      {fixed_face_base + x_face_count + y_face_count,
        {cells.x, cells.y, cells.z + 1},
        static_cast<std::size_t>(cells.x),
        static_cast<std::size_t>(cells.x) * cells.y,
        CartesianAxis::z,
-       frozen_face_storage,
-       frozen_face_domain},
+       fixed_face_storage,
+       fixed_face_domain},
       1U,
       {}};
   candidate->kernels = &equations.kernels();
@@ -2576,12 +2576,12 @@ Status PressureVelocityCoupler::refresh_impl(
   impl.current_corrected_c1 = {};
   impl.sealed = {};
   impl.corrected_pending = {};
-  impl.frozen_candidate_bdf = {};
-  impl.frozen_candidate_baseline = 0U;
-  impl.frozen_candidate_numeric = 0U;
-  impl.current_frozen_exact_lineage = 0U;
-  impl.current_frozen_exact_scratch = 0U;
-  impl.frozen_candidate_cartesian = false;
+  impl.fixed_candidate_bdf = {};
+  impl.fixed_candidate_baseline = 0U;
+  impl.fixed_candidate_numeric = 0U;
+  impl.current_fixed_exact_lineage = 0U;
+  impl.current_fixed_exact_scratch = 0U;
+  impl.fixed_candidate_cartesian = false;
   Status local = prerequisite;
   PisoIntermediateCertificate corrector_one_authorization{};
   PisoStateCorrectionCertificate corrected_c1_authorization{};
@@ -3159,9 +3159,9 @@ Status PressureVelocityCoupler::refresh_impl(
     const FaceFieldView output_faces[]{impl.workspace.phi_h_by_a.x,
                                        impl.workspace.phi_h_by_a.y,
                                        impl.workspace.phi_h_by_a.z};
-    const FaceFieldView auxiliary_faces[]{impl.frozen_candidate_face_aux.x,
-                                          impl.frozen_candidate_face_aux.y,
-                                          impl.frozen_candidate_face_aux.z};
+    const FaceFieldView auxiliary_faces[]{impl.fixed_candidate_face_aux.x,
+                                          impl.fixed_candidate_face_aux.y,
+                                          impl.fixed_candidate_face_aux.z};
     const ConstFaceFieldView coefficient_faces[]{
         as_const(impl.workspace.x_pressure_coefficient),
         as_const(impl.workspace.y_pressure_coefficient),
@@ -3353,9 +3353,9 @@ Status PressureVelocityCoupler::refresh_impl(
     // density response must not be lost by a byte-copy base.  Freeze the
     // explicit offset Phi0-Q(rho0), with Q=A I(rho HbyA), so replay can
     // refresh Q(rho_alpha) while preserving the exact C1 base at alpha zero.
-    const FaceFieldView auxiliary_faces[]{impl.frozen_candidate_face_aux.x,
-                                          impl.frozen_candidate_face_aux.y,
-                                          impl.frozen_candidate_face_aux.z};
+    const FaceFieldView auxiliary_faces[]{impl.fixed_candidate_face_aux.x,
+                                          impl.fixed_candidate_face_aux.y,
+                                          impl.fixed_candidate_face_aux.z};
     for (std::uint8_t axis_index = 0U; axis_index < 3U && status;
          ++axis_index) {
       const auto axis = static_cast<CartesianAxis>(axis_index);
@@ -3594,23 +3594,23 @@ Status PressureVelocityCoupler::refresh_impl(
             static_cast<unsigned>(y < 0 || y >= cells.y) +
             static_cast<unsigned>(z < 0 || z >= cells.z);
         if (outside > 1U) continue;
-        impl.frozen_candidate_density.unchecked({x, y, z}, 0U) =
+        impl.fixed_candidate_density.unchecked({x, y, z}, 0U) =
             density_with_ghosts.unchecked({x, y, z}, 0U);
       }
-  RevisionToken frozen_revision = hash_mix(
+  RevisionToken fixed_revision = hash_mix(
       hash_mix(candidate.dependency, input.density.revision),
       density_ghost_revision);
-  if (frozen_revision == 0U) frozen_revision = 1U;
-  impl.frozen_candidate_density.revision = frozen_revision;
-  impl.frozen_candidate_face_aux.revision =
-      hash_mix(frozen_revision, candidate.phi_h_by_a);
-  if (impl.frozen_candidate_face_aux.revision == 0U)
-    impl.frozen_candidate_face_aux.revision = 1U;
-  impl.frozen_candidate_bdf = input.bdf;
-  impl.frozen_candidate_baseline =
+  if (fixed_revision == 0U) fixed_revision = 1U;
+  impl.fixed_candidate_density.revision = fixed_revision;
+  impl.fixed_candidate_face_aux.revision =
+      hash_mix(fixed_revision, candidate.phi_h_by_a);
+  if (impl.fixed_candidate_face_aux.revision == 0U)
+    impl.fixed_candidate_face_aux.revision = 1U;
+  impl.fixed_candidate_bdf = input.bdf;
+  impl.fixed_candidate_baseline =
       hash_mix(candidate.dependency, UINT64_C(0x66726f7a656e6261));
-  if (impl.frozen_candidate_baseline == 0U)
-    impl.frozen_candidate_baseline = 1U;
+  if (impl.fixed_candidate_baseline == 0U)
+    impl.fixed_candidate_baseline = 1U;
   const bool empty_activity =
       impl.continuity_activity.cells.data == nullptr &&
       impl.continuity_activity.cells.size == 0U &&
@@ -3663,20 +3663,20 @@ Status PressureVelocityCoupler::refresh_impl(
       impl.candidate_pressure_correction_donor_fingerprint ==
           impl.candidate_pressure_correction_donors->fingerprint() &&
       complete_activity;
-  impl.frozen_candidate_cartesian =
+  impl.fixed_candidate_cartesian =
       periodic_candidate_scope || open_candidate_scope ||
       open_ibm_candidate_scope;
-  impl.frozen_candidate_numeric =
-      impl.frozen_candidate_numeric_fingerprint();
-  if (impl.frozen_candidate_numeric == 0U) {
-    impl.frozen_candidate_baseline = 0U;
-    impl.frozen_candidate_cartesian = false;
+  impl.fixed_candidate_numeric =
+      impl.fixed_candidate_numeric_fingerprint();
+  if (impl.fixed_candidate_numeric == 0U) {
+    impl.fixed_candidate_baseline = 0U;
+    impl.fixed_candidate_cartesian = false;
     return {StatusCode::invalid_plan, kPisoCoupler};
   }
-  impl.frozen_candidate_baseline = hash_mix(
-      impl.frozen_candidate_baseline, impl.frozen_candidate_numeric);
-  if (impl.frozen_candidate_baseline == 0U)
-    impl.frozen_candidate_baseline = 1U;
+  impl.fixed_candidate_baseline = hash_mix(
+      impl.fixed_candidate_baseline, impl.fixed_candidate_numeric);
+  if (impl.fixed_candidate_baseline == 0U)
+    impl.fixed_candidate_baseline = 1U;
   certificate = candidate;
   return {};
 }
@@ -3975,10 +3975,10 @@ Status PressureVelocityCoupler::assemble_pressure_system(
   return {};
 }
 
-Status PressureVelocityCoupler::make_frozen_momentum_stage_authority(
+Status PressureVelocityCoupler::make_fixed_momentum_stage_authority(
     const PisoIntermediateCertificate& intermediate,
     const PressureCorrectionCertificate& pressure,
-    PisoFrozenMomentumStageAuthority& authority) const noexcept {
+    PisoFixedMomentumStageAuthority& authority) const noexcept {
   authority = {};
   if (implementation_ == nullptr) {
     return {StatusCode::invalid_plan, kPisoCoupler};
@@ -3986,18 +3986,18 @@ Status PressureVelocityCoupler::make_frozen_momentum_stage_authority(
   const Impl& impl = *implementation_;
   const bool periodic_scope = entirely_periodic(*impl.boundary);
   const bool supported_scope =
-      periodic_scope || supported_frozen_open_boundary(*impl.boundary);
+      periodic_scope || supported_fixed_open_boundary(*impl.boundary);
   Status local;
-  if (!supported_scope || !impl.frozen_candidate_cartesian ||
-      impl.frozen_candidate_baseline == 0U ||
-      impl.frozen_candidate_numeric == 0U || !impl.current.valid() ||
+  if (!supported_scope || !impl.fixed_candidate_cartesian ||
+      impl.fixed_candidate_baseline == 0U ||
+      impl.fixed_candidate_numeric == 0U || !impl.current.valid() ||
       !impl.current_pressure_work.valid() || !intermediate.valid() ||
       !pressure.valid() ||
       !same_intermediate_certificate(intermediate, impl.current) ||
       !same_pressure_certificate(pressure, impl.current_pressure_work) ||
       pressure.intermediate != intermediate.dependency ||
-      impl.frozen_candidate_numeric_fingerprint() !=
-          impl.frozen_candidate_numeric) {
+      impl.fixed_candidate_numeric_fingerprint() !=
+          impl.fixed_candidate_numeric) {
     local = {StatusCode::invalid_plan, kPisoCoupler};
   }
   int lowest = -1;
@@ -4005,24 +4005,24 @@ Status PressureVelocityCoupler::make_frozen_momentum_stage_authority(
       impl.communicator, local, impl.rank, impl.size, lowest);
   if (!consensus) return consensus;
 
-  PisoFrozenMomentumStageAuthority candidate;
+  PisoFixedMomentumStageAuthority candidate;
   candidate.issuer_ = this;
   candidate.intermediate_ = intermediate;
   candidate.pressure_ = pressure;
-  candidate.baseline_ = impl.frozen_candidate_baseline;
+  candidate.baseline_ = impl.fixed_candidate_baseline;
   candidate.scope_ = periodic_scope
-                         ? PisoFrozenMomentumStageScope::cartesian_periodic
-                         : PisoFrozenMomentumStageScope::
+                         ? PisoFixedMomentumStageScope::cartesian_periodic
+                         : PisoFixedMomentumStageScope::
                                cartesian_open_boundary_ibm;
   candidate.corrector_ = intermediate.corrector;
   std::uint64_t lineage =
       hash_mix(kFnvOffset, UINT64_C(0x76303466726f7a61));
   lineage = hash_mix(lineage, intermediate.dependency);
   lineage = hash_mix(lineage, pressure.state);
-  lineage = hash_mix(lineage, impl.frozen_candidate_baseline);
-  lineage = hash_mix(lineage, impl.frozen_candidate_numeric);
+  lineage = hash_mix(lineage, impl.fixed_candidate_baseline);
+  lineage = hash_mix(lineage, impl.fixed_candidate_numeric);
   if (candidate.scope_ ==
-          PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm ||
+          PisoFixedMomentumStageScope::cartesian_open_boundary_ibm ||
       impl.immersed_interface != nullptr) {
     lineage = hash_mix(lineage, static_cast<std::uint8_t>(candidate.scope_));
     lineage = hash_mix(
@@ -4055,12 +4055,12 @@ Status PressureVelocityCoupler::make_frozen_momentum_stage_authority(
   return {};
 }
 
-Status PressureVelocityCoupler::form_frozen_momentum_scaled_pressure(
-    const PisoFrozenMomentumStageAuthority& authority,
+Status PressureVelocityCoupler::form_fixed_momentum_scaled_pressure(
+    const PisoFixedMomentumStageAuthority& authority,
     ConstFieldView pressure_direction,
     const HaloEngine& candidate_correction_halo,
     double alpha, FieldView& scaled_pressure_correction,
-    PisoFrozenMomentumPressureStageCertificate& certificate) const noexcept {
+    PisoFixedMomentumPressureStageCertificate& certificate) const noexcept {
   certificate = {};
   if (implementation_ == nullptr) {
     return {StatusCode::invalid_plan, kPisoCoupler};
@@ -4073,10 +4073,10 @@ Status PressureVelocityCoupler::form_frozen_momentum_scaled_pressure(
       same_intermediate_certificate(authority.intermediate_, impl.current) &&
       same_pressure_certificate(authority.pressure_,
                                 impl.current_pressure_work) &&
-      authority.baseline_ == impl.frozen_candidate_baseline &&
-      authority.canonical_lineage_ != 0U && impl.frozen_candidate_cartesian &&
-      impl.frozen_candidate_numeric_fingerprint() ==
-          impl.frozen_candidate_numeric;
+      authority.baseline_ == impl.fixed_candidate_baseline &&
+      authority.canonical_lineage_ != 0U && impl.fixed_candidate_cartesian &&
+      impl.fixed_candidate_numeric_fingerprint() ==
+          impl.fixed_candidate_numeric;
   const std::array<HaloFieldSpec, 1U> candidate_halo_contract{{
       {scaled_pressure_correction.field, 1U, 1U}}};
   const bool valid_views =
@@ -4159,7 +4159,7 @@ Status PressureVelocityCoupler::form_frozen_momentum_scaled_pressure(
   scratch = hash_mix(scratch,
                      candidate_correction_halo.instance_identity());
 
-  PisoFrozenMomentumPressureStageCertificate candidate;
+  PisoFixedMomentumPressureStageCertificate candidate;
   candidate.issuer_ = this;
   candidate.stage_lineage_ = authority.canonical_lineage_;
   candidate.pressure_direction_ =
@@ -4186,37 +4186,37 @@ Status PressureVelocityCoupler::form_frozen_momentum_scaled_pressure(
   return {};
 }
 
-Status PressureVelocityCoupler::stage_frozen_momentum_velocity(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumPressureStageCertificate& pressure_stage,
+Status PressureVelocityCoupler::stage_fixed_momentum_velocity(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumPressureStageCertificate& pressure_stage,
     const HaloEngine& candidate_correction_halo,
     ConstFieldView scaled_pressure_correction, FieldView candidate_velocity,
-    PisoFrozenMomentumVelocityStageCertificate& certificate) const noexcept {
-  return stage_frozen_momentum_velocity_impl(
+    PisoFixedMomentumVelocityStageCertificate& certificate) const noexcept {
+  return stage_fixed_momentum_velocity_impl(
       authority, pressure_stage, candidate_correction_halo,
       scaled_pressure_correction, nullptr, candidate_velocity, certificate);
 }
 
-Status PressureVelocityCoupler::stage_frozen_momentum_velocity(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumPressureStageCertificate& pressure_stage,
+Status PressureVelocityCoupler::stage_fixed_momentum_velocity(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumPressureStageCertificate& pressure_stage,
     const HaloEngine& candidate_correction_halo,
     FieldView& scaled_pressure_correction, FieldView candidate_velocity,
-    PisoFrozenMomentumVelocityStageCertificate& certificate) const noexcept {
-  return stage_frozen_momentum_velocity_impl(
+    PisoFixedMomentumVelocityStageCertificate& certificate) const noexcept {
+  return stage_fixed_momentum_velocity_impl(
       authority, pressure_stage, candidate_correction_halo,
       as_const(scaled_pressure_correction), &scaled_pressure_correction,
       candidate_velocity, certificate);
 }
 
-Status PressureVelocityCoupler::stage_frozen_momentum_velocity_impl(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumPressureStageCertificate& pressure_stage,
+Status PressureVelocityCoupler::stage_fixed_momentum_velocity_impl(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumPressureStageCertificate& pressure_stage,
     const HaloEngine& candidate_correction_halo,
     ConstFieldView scaled_pressure_correction,
     FieldView* mutable_scaled_pressure_correction,
     FieldView candidate_velocity,
-    PisoFrozenMomentumVelocityStageCertificate& certificate) const noexcept {
+    PisoFixedMomentumVelocityStageCertificate& certificate) const noexcept {
   certificate = {};
   if (implementation_ == nullptr) {
     return {StatusCode::invalid_plan, kPisoCoupler};
@@ -4250,13 +4250,13 @@ Status PressureVelocityCoupler::stage_frozen_momentum_velocity_impl(
       same_intermediate_certificate(authority.intermediate_, impl.current) &&
       same_pressure_certificate(authority.pressure_,
                                 impl.current_pressure_work) &&
-      authority.baseline_ == impl.frozen_candidate_baseline &&
-      impl.frozen_candidate_cartesian &&
-      impl.frozen_candidate_numeric_fingerprint() ==
-          impl.frozen_candidate_numeric;
+      authority.baseline_ == impl.fixed_candidate_baseline &&
+      impl.fixed_candidate_cartesian &&
+      impl.fixed_candidate_numeric_fingerprint() ==
+          impl.fixed_candidate_numeric;
   const bool open_scope =
       authority.scope_ ==
-      PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm;
+      PisoFixedMomentumStageScope::cartesian_open_boundary_ibm;
   const bool ibm_scope = impl.immersed_interface != nullptr;
   const std::array<HaloFieldSpec, 1U> candidate_halo_contract{{
       {scaled_pressure_correction.field, 1U, 1U}}};
@@ -4469,7 +4469,7 @@ Status PressureVelocityCoupler::stage_frozen_momentum_velocity_impl(
   scratch =
       mix_complete_view_identity(scratch, as_const(candidate_velocity));
 
-  PisoFrozenMomentumVelocityStageCertificate candidate;
+  PisoFixedMomentumVelocityStageCertificate candidate;
   candidate.issuer_ = this;
   candidate.stage_lineage_ = authority.canonical_lineage_;
   candidate.pressure_stage_lineage_ = pressure_stage.canonical_lineage_;
@@ -4513,7 +4513,7 @@ Status PressureVelocityCoupler::stage_frozen_momentum_velocity_impl(
 }
 
 Status PressureVelocityCoupler::candidate_local_mass_storage(
-    const PisoFrozenMomentumStageAuthority& authority,
+    const PisoFixedMomentumStageAuthority& authority,
     ConstFieldView density, double& local_rate) const noexcept {
   local_rate = 0.0;
   if (implementation_ == nullptr)
@@ -4523,8 +4523,8 @@ Status PressureVelocityCoupler::candidate_local_mass_storage(
   if (!authority.valid() || authority.issuer_ != this ||
       !same_intermediate_certificate(authority.intermediate_, impl.current) ||
       !same_pressure_certificate(authority.pressure_, impl.current_pressure_work) ||
-      authority.baseline_ != impl.frozen_candidate_baseline ||
-      !same_bdf_coefficients(input.bdf, impl.frozen_candidate_bdf) ||
+      authority.baseline_ != impl.fixed_candidate_baseline ||
+      !same_bdf_coefficients(input.bdf, impl.fixed_candidate_bdf) ||
       !detail::valid_cell_view(density, impl.cells, 0U, 1U, 0U) ||
       !detail::valid_cell_view(input.density_accepted, impl.cells, 0U, 1U, 0U) ||
       (input.bdf.order == 2U &&
@@ -4553,11 +4553,11 @@ Status PressureVelocityCoupler::candidate_local_mass_storage(
       : Status{StatusCode::numerical_failure, kPisoNumerical};
 }
 
-Status PressureVelocityCoupler::stage_frozen_momentum_flux(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumVelocityStageCertificate& velocity,
+Status PressureVelocityCoupler::stage_fixed_momentum_flux(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumVelocityStageCertificate& velocity,
     ConstFieldView candidate_density, FaceFluxView candidate_flux,
-    PisoFrozenMomentumFluxStageCertificate& certificate) const noexcept {
+    PisoFixedMomentumFluxStageCertificate& certificate) const noexcept {
   certificate = {};
   if (implementation_ == nullptr) {
     return {StatusCode::invalid_plan, kPisoCoupler};
@@ -4570,13 +4570,13 @@ Status PressureVelocityCoupler::stage_frozen_momentum_flux(
       same_intermediate_certificate(authority.intermediate_, impl.current) &&
       same_pressure_certificate(authority.pressure_,
                                 impl.current_pressure_work) &&
-      authority.baseline_ == impl.frozen_candidate_baseline &&
+      authority.baseline_ == impl.fixed_candidate_baseline &&
       authority.canonical_lineage_ == velocity.stage_lineage_ &&
       velocity.valid() && velocity.issuer_ == this &&
       velocity.corrector_ == authority.corrector_ &&
-      impl.frozen_candidate_cartesian &&
-      impl.frozen_candidate_numeric_fingerprint() ==
-          impl.frozen_candidate_numeric;
+      impl.fixed_candidate_cartesian &&
+      impl.fixed_candidate_numeric_fingerprint() ==
+          impl.fixed_candidate_numeric;
   const ConstFaceFluxView flux_read = as_const(candidate_flux);
   const std::array<HaloFieldSpec, 1U> candidate_halo_contract{{
       {velocity.scaled_pressure_correction_view_.field, 1U, 1U}}};
@@ -4622,7 +4622,7 @@ Status PressureVelocityCoupler::stage_frozen_momentum_flux(
   std::uint64_t replay = hash_mix(
       velocity.pressure_stage_lineage_, UINT64_C(0x76656c6f63697479));
   if (authority.scope_ ==
-          PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm ||
+          PisoFixedMomentumStageScope::cartesian_open_boundary_ibm ||
       impl.immersed_interface != nullptr) {
     replay = hash_mix(
         replay, impl.candidate_pressure_correction_donor_fingerprint);
@@ -4663,7 +4663,7 @@ Status PressureVelocityCoupler::stage_frozen_momentum_flux(
           }
           if (velocity.alpha_ == 0.0 &&
               double_bits(value) !=
-                  double_bits(impl.frozen_candidate_density.unchecked(
+                  double_bits(impl.fixed_candidate_density.unchecked(
                       {x, y, z}, 0U))) {
             local = {StatusCode::invalid_plan, kPisoCoupler};
             break;
@@ -4684,12 +4684,12 @@ Status PressureVelocityCoupler::stage_frozen_momentum_flux(
       as_const(impl.workspace.phi_h_by_a.y),
       as_const(impl.workspace.phi_h_by_a.z)};
   const std::array<ConstFaceFieldView, 3U> auxiliaries{
-      as_const(impl.frozen_candidate_face_aux.x),
-      as_const(impl.frozen_candidate_face_aux.y),
-      as_const(impl.frozen_candidate_face_aux.z)};
+      as_const(impl.fixed_candidate_face_aux.x),
+      as_const(impl.fixed_candidate_face_aux.y),
+      as_const(impl.fixed_candidate_face_aux.z)};
   const bool open_scope =
       authority.scope_ ==
-      PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm;
+      PisoFixedMomentumStageScope::cartesian_open_boundary_ibm;
   for (std::uint8_t axis_index = 0U; axis_index < 3U && local;
        ++axis_index) {
     const CartesianAxis axis = axes[axis_index];
@@ -4762,10 +4762,10 @@ Status PressureVelocityCoupler::stage_frozen_momentum_flux(
                     impl.workspace.r_au.unchecked(left, component),
                 candidate_density.unchecked(face, 0U) *
                     impl.workspace.r_au.unchecked(face, component));
-            q += impl.frozen_candidate_bdf.a0 * rho_r_au *
+            q += impl.fixed_candidate_bdf.a0 * rho_r_au *
                  auxiliaries[axis_index].unchecked(face);
             const ConstFieldView predictor_density =
-                as_const(impl.frozen_candidate_density);
+                as_const(impl.fixed_candidate_density);
             const double predictor_coefficient = face_pressure_coefficient(
                 *impl.kernels, predictor_density,
                 as_const(impl.workspace.r_au), *impl.geometry, impl.patch,
@@ -4925,7 +4925,7 @@ Status PressureVelocityCoupler::stage_frozen_momentum_flux(
   mechanical_flux_numeric = mix_candidate_flux_values(
       mechanical_flux_numeric, as_const(candidate_flux));
 
-  PisoFrozenMomentumFluxStageCertificate candidate;
+  PisoFixedMomentumFluxStageCertificate candidate;
   candidate.issuer_ = this;
   candidate.stage_lineage_ = authority.canonical_lineage_;
   candidate.velocity_lineage_ = velocity.canonical_lineage_;
@@ -4966,39 +4966,39 @@ Status PressureVelocityCoupler::stage_frozen_momentum_flux(
   return {};
 }
 
-Status PressureVelocityCoupler::certify_frozen_momentum_exact_baseline(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumPressureStageCertificate& pressure_stage,
-    const PisoFrozenMomentumVelocityStageCertificate& velocity_stage,
-    const PisoFrozenMomentumFluxStageCertificate& flux_stage,
-    PisoFrozenMomentumExactCandidateInput input, ReductionEngine& reductions,
-    PisoFrozenMomentumExactCandidateCertificate& certificate) const noexcept {
-  return certify_frozen_momentum_exact_candidate_impl(
+Status PressureVelocityCoupler::certify_fixed_momentum_exact_baseline(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumPressureStageCertificate& pressure_stage,
+    const PisoFixedMomentumVelocityStageCertificate& velocity_stage,
+    const PisoFixedMomentumFluxStageCertificate& flux_stage,
+    PisoFixedMomentumExactCandidateInput input, ReductionEngine& reductions,
+    PisoFixedMomentumExactCandidateCertificate& certificate) const noexcept {
+  return certify_fixed_momentum_exact_candidate_impl(
       authority, nullptr, pressure_stage, velocity_stage, flux_stage, input,
       reductions, certificate);
 }
 
-Status PressureVelocityCoupler::certify_frozen_momentum_exact_candidate(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumExactCandidateCertificate& baseline,
-    const PisoFrozenMomentumPressureStageCertificate& pressure_stage,
-    const PisoFrozenMomentumVelocityStageCertificate& velocity_stage,
-    const PisoFrozenMomentumFluxStageCertificate& flux_stage,
-    PisoFrozenMomentumExactCandidateInput input, ReductionEngine& reductions,
-    PisoFrozenMomentumExactCandidateCertificate& certificate) const noexcept {
-  return certify_frozen_momentum_exact_candidate_impl(
+Status PressureVelocityCoupler::certify_fixed_momentum_exact_candidate(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumExactCandidateCertificate& baseline,
+    const PisoFixedMomentumPressureStageCertificate& pressure_stage,
+    const PisoFixedMomentumVelocityStageCertificate& velocity_stage,
+    const PisoFixedMomentumFluxStageCertificate& flux_stage,
+    PisoFixedMomentumExactCandidateInput input, ReductionEngine& reductions,
+    PisoFixedMomentumExactCandidateCertificate& certificate) const noexcept {
+  return certify_fixed_momentum_exact_candidate_impl(
       authority, &baseline, pressure_stage, velocity_stage, flux_stage, input,
       reductions, certificate);
 }
 
-Status PressureVelocityCoupler::certify_frozen_momentum_exact_candidate_impl(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumExactCandidateCertificate* baseline,
-    const PisoFrozenMomentumPressureStageCertificate& pressure_stage,
-    const PisoFrozenMomentumVelocityStageCertificate& velocity_stage,
-    const PisoFrozenMomentumFluxStageCertificate& flux_stage,
-    PisoFrozenMomentumExactCandidateInput input, ReductionEngine& reductions,
-    PisoFrozenMomentumExactCandidateCertificate& certificate) const noexcept {
+Status PressureVelocityCoupler::certify_fixed_momentum_exact_candidate_impl(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumExactCandidateCertificate* baseline,
+    const PisoFixedMomentumPressureStageCertificate& pressure_stage,
+    const PisoFixedMomentumVelocityStageCertificate& velocity_stage,
+    const PisoFixedMomentumFluxStageCertificate& flux_stage,
+    PisoFixedMomentumExactCandidateInput input, ReductionEngine& reductions,
+    PisoFixedMomentumExactCandidateCertificate& certificate) const noexcept {
   certificate = {};
   if (implementation_ == nullptr) {
     return {StatusCode::invalid_plan, kPisoCoupler};
@@ -5007,7 +5007,7 @@ Status PressureVelocityCoupler::certify_frozen_momentum_exact_candidate_impl(
   const Int3 cells = impl.cells;
   const bool open_scope =
       authority.scope_ ==
-      PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm;
+      PisoFixedMomentumStageScope::cartesian_open_boundary_ibm;
   bool independent_species_valid =
       impl.thermodynamics_plan != nullptr &&
       input.independent_species.size == impl.independent_species_count &&
@@ -5272,7 +5272,7 @@ Status PressureVelocityCoupler::certify_frozen_momentum_exact_candidate_impl(
   std::uint64_t velocity_replay = hash_mix(
       pressure_stage.canonical_lineage_, UINT64_C(0x76656c6f63697479));
   if (authority.scope_ ==
-          PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm ||
+          PisoFixedMomentumStageScope::cartesian_open_boundary_ibm ||
       impl.immersed_interface != nullptr) {
     velocity_replay = hash_mix(
         velocity_replay,
@@ -5345,10 +5345,10 @@ Status PressureVelocityCoupler::certify_frozen_momentum_exact_candidate_impl(
       same_intermediate_certificate(authority.intermediate_, impl.current) &&
       same_pressure_certificate(authority.pressure_,
                                 impl.current_pressure_work) &&
-      authority.baseline_ == impl.frozen_candidate_baseline &&
-      impl.frozen_candidate_cartesian &&
-      impl.frozen_candidate_numeric_fingerprint() ==
-          impl.frozen_candidate_numeric &&
+      authority.baseline_ == impl.fixed_candidate_baseline &&
+      impl.fixed_candidate_cartesian &&
+      impl.fixed_candidate_numeric_fingerprint() ==
+          impl.fixed_candidate_numeric &&
       matching_halo_authority &&
       (pressure_replay == 0U ? PlanFingerprint{1U} : pressure_replay) ==
           pressure_stage.canonical_lineage_ &&
@@ -5595,7 +5595,7 @@ Status PressureVelocityCoupler::certify_frozen_momentum_exact_candidate_impl(
         if (!open_scope) {
           for (std::size_t species = 0U;
                species < input.independent_species.size; ++species)
-            impl.frozen_candidate_composition_values[species] =
+            impl.fixed_candidate_composition_values[species] =
                 input.independent_species.data[species].unchecked(cell, 0U);
           const Real3 selected_velocity{
               candidate_velocity.unchecked(cell, 0U),
@@ -5606,7 +5606,7 @@ Status PressureVelocityCoupler::certify_frozen_momentum_exact_candidate_impl(
               impl.thermodynamics_plan->evaluate_from_reference_pressure(
                   next_absolute_pressure_reference, selected_pressure,
                   selected_enthalpy,
-                  {impl.frozen_candidate_composition_values.get(),
+                  {impl.fixed_candidate_composition_values.get(),
                    impl.independent_species_count},
                   selected_velocity, replayed_thermo,
                   selected_temperature);
@@ -5705,14 +5705,14 @@ Status PressureVelocityCoupler::certify_frozen_momentum_exact_candidate_impl(
   if (!status) return status;
 
   const std::uint64_t local_base_state =
-      frozen_exact_base_state_local_provenance(
+      fixed_exact_base_state_local_provenance(
           base_pressure, base_enthalpy, base_density, base_temperature,
           base_velocity, cells, impl.current_absolute_pressure_reference);
 
   local_direction = mix_candidate_field_values(
       local_direction, raw_enthalpy_direction, cells, 1U, 0);
 
-  std::uint64_t local_state = frozen_exact_candidate_state_local_provenance(
+  std::uint64_t local_state = fixed_exact_candidate_state_local_provenance(
       candidate_pressure, thermodynamic_candidate.enthalpy,
       thermodynamic_candidate.density,
       thermodynamic_candidate.temperature, candidate_velocity, cells,
@@ -5822,7 +5822,7 @@ Status PressureVelocityCoupler::certify_frozen_momentum_exact_candidate_impl(
     scratch = hash_mix(scratch,
                        input.final_boundary_flux.scratch_binding_);
 
-  PisoFrozenMomentumExactCandidateCertificate issued;
+  PisoFixedMomentumExactCandidateCertificate issued;
   issued.issuer_ = this;
   issued.stage_lineage_ = authority.canonical_lineage_;
   issued.pressure_lineage_ = pressure_stage.canonical_lineage_;
@@ -5884,15 +5884,15 @@ Status PressureVelocityCoupler::certify_frozen_momentum_exact_candidate_impl(
       issued.valid() ? Status{}
                      : Status{StatusCode::invalid_plan, kPisoCoupler});
   if (!issuance) return issuance;
-  impl.current_frozen_exact_lineage = issued.exact_lineage_;
-  impl.current_frozen_exact_scratch = issued.scratch_binding_;
+  impl.current_fixed_exact_lineage = issued.exact_lineage_;
+  impl.current_fixed_exact_scratch = issued.scratch_binding_;
   certificate = issued;
   return {};
 }
 
-Status PressureVelocityCoupler::certify_frozen_momentum_stationary(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumExactCandidateCertificate& baseline,
+Status PressureVelocityCoupler::certify_fixed_momentum_stationary(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumExactCandidateCertificate& baseline,
     double global_normalized_continuity, double global_normalized_energy,
     ReductionEngine& reductions,
     PressureEnergyStationaryCertificate& certificate) const noexcept {
@@ -5913,15 +5913,15 @@ Status PressureVelocityCoupler::certify_frozen_momentum_stationary(
           baseline.candidate_state_provenance_ &&
       baseline.baseline_mass_flux_provenance_ ==
           baseline.candidate_mass_flux_provenance_ && impl.current.valid() &&
-      baseline.exact_lineage_ == impl.current_frozen_exact_lineage &&
-      baseline.scratch_binding_ == impl.current_frozen_exact_scratch &&
+      baseline.exact_lineage_ == impl.current_fixed_exact_lineage &&
+      baseline.scratch_binding_ == impl.current_fixed_exact_scratch &&
       impl.current_pressure_work.valid() &&
       same_intermediate_certificate(authority.intermediate_, impl.current) &&
       same_pressure_certificate(authority.pressure_,
                                 impl.current_pressure_work) &&
-      authority.baseline_ == impl.frozen_candidate_baseline &&
-      impl.frozen_candidate_numeric_fingerprint() ==
-          impl.frozen_candidate_numeric;
+      authority.baseline_ == impl.fixed_candidate_baseline &&
+      impl.fixed_candidate_numeric_fingerprint() ==
+          impl.fixed_candidate_numeric;
   if (local &&
       (!current || !std::isfinite(global_normalized_continuity) ||
        global_normalized_continuity < 0.0 ||
@@ -5965,7 +5965,7 @@ Status PressureVelocityCoupler::certify_frozen_momentum_stationary(
               baseline.base_pressure_view_.unchecked(cell, 0U);
           const double candidate_absolute_pressure =
               (baseline.flux_stage_.scope_ ==
-                       PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm
+                       PisoFixedMomentumStageScope::cartesian_open_boundary_ibm
                    ? impl.current_absolute_pressure_reference
                    : baseline.thermodynamic_candidate_.closed_gauge
                          .next_pressure_reference) +
@@ -6021,7 +6021,7 @@ Status PressureVelocityCoupler::certify_frozen_momentum_stationary(
   }
 
   if (baseline.flux_stage_.scope_ ==
-      PisoFrozenMomentumStageScope::cartesian_periodic) {
+      PisoFixedMomentumStageScope::cartesian_periodic) {
     const std::array<ConstFaceFieldView, 3U> stationary_candidate_faces{
         baseline.candidate_flux_view_.x, baseline.candidate_flux_view_.y,
         baseline.candidate_flux_view_.z};
@@ -6049,7 +6049,7 @@ Status PressureVelocityCoupler::certify_frozen_momentum_stationary(
   if (!status) return status;
 
   const std::uint64_t local_base_state =
-      frozen_exact_base_state_local_provenance(
+      fixed_exact_base_state_local_provenance(
           baseline.base_pressure_view_, baseline.base_enthalpy_view_,
           baseline.base_density_view_, baseline.base_temperature_view_,
           baseline.base_velocity_view_, cells,
@@ -6071,7 +6071,7 @@ Status PressureVelocityCoupler::certify_frozen_momentum_stationary(
   status = impl.collective_candidate_provenance(
       local_direction, UINT64_C(0x7068646972676c62), replay_direction);
   if (!status) return status;
-  std::uint64_t local_state = frozen_exact_candidate_state_local_provenance(
+  std::uint64_t local_state = fixed_exact_candidate_state_local_provenance(
       baseline.candidate_pressure_view_,
       baseline.thermodynamic_candidate_.enthalpy,
       baseline.thermodynamic_candidate_.density,
@@ -6136,9 +6136,9 @@ Status PressureVelocityCoupler::certify_frozen_momentum_stationary(
   return {};
 }
 
-Status PressureVelocityCoupler::commit_frozen_momentum_exact_state_impl(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumExactCandidateCertificate& exact,
+Status PressureVelocityCoupler::commit_fixed_momentum_exact_state_impl(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumExactCandidateCertificate& exact,
     const PressureEnergyGlobalizationSelectionCertificate* selection,
     const PressureEnergyStationaryCertificate* stationary,
     PisoCoupledStateView state, FaceFluxView output_flux,
@@ -6225,16 +6225,16 @@ Status PressureVelocityCoupler::commit_frozen_momentum_exact_state_impl(
       exact.issuer_ == this && exact.stage_lineage_ == authority.canonical_lineage_ &&
       exact.corrector_ == corrector && authority.corrector_ == corrector &&
       exact.target_time_ == authority.pressure_.time && impl.current.valid() &&
-      exact.exact_lineage_ == impl.current_frozen_exact_lineage &&
-      exact.scratch_binding_ == impl.current_frozen_exact_scratch &&
+      exact.exact_lineage_ == impl.current_fixed_exact_lineage &&
+      exact.scratch_binding_ == impl.current_fixed_exact_scratch &&
       impl.current_pressure_work.valid() &&
       same_intermediate_certificate(authority.intermediate_, impl.current) &&
       same_pressure_certificate(authority.pressure_,
                                 impl.current_pressure_work) &&
-      authority.baseline_ == impl.frozen_candidate_baseline &&
-      impl.frozen_candidate_cartesian &&
-      impl.frozen_candidate_numeric_fingerprint() ==
-          impl.frozen_candidate_numeric;
+      authority.baseline_ == impl.fixed_candidate_baseline &&
+      impl.fixed_candidate_cartesian &&
+      impl.fixed_candidate_numeric_fingerprint() ==
+          impl.fixed_candidate_numeric;
   const bool selected =
       selected_publication && !stationary_publication && selection->valid() &&
       exact.alpha_ > 0.0 && selection->alpha == exact.alpha_ &&
@@ -6290,11 +6290,11 @@ Status PressureVelocityCoupler::commit_frozen_momentum_exact_state_impl(
     local = {StatusCode::invalid_plan, kPisoCoupler};
   }
 
-  const PisoFrozenMomentumPressureStageCertificate& pressure_stage =
+  const PisoFixedMomentumPressureStageCertificate& pressure_stage =
       exact.pressure_stage_;
-  const PisoFrozenMomentumVelocityStageCertificate& velocity_stage =
+  const PisoFixedMomentumVelocityStageCertificate& velocity_stage =
       exact.velocity_stage_;
-  const PisoFrozenMomentumFluxStageCertificate& flux_stage = exact.flux_stage_;
+  const PisoFixedMomentumFluxStageCertificate& flux_stage = exact.flux_stage_;
   std::uint64_t direction_numeric =
       hash_mix(kFnvOffset, UINT64_C(0x76303466726f7a64));
   if (local)
@@ -6311,7 +6311,7 @@ Status PressureVelocityCoupler::commit_frozen_momentum_exact_state_impl(
   std::uint64_t velocity_replay = hash_mix(
       pressure_stage.canonical_lineage_, UINT64_C(0x76656c6f63697479));
   if (authority.scope_ ==
-          PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm ||
+          PisoFixedMomentumStageScope::cartesian_open_boundary_ibm ||
       impl.immersed_interface != nullptr) {
     velocity_replay = hash_mix(
         velocity_replay,
@@ -6340,7 +6340,7 @@ Status PressureVelocityCoupler::commit_frozen_momentum_exact_state_impl(
     flux_replay = mix_candidate_field_values(
         flux_replay, thermodynamic.density, cells, 1U, 1);
     if (authority.scope_ ==
-        PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm) {
+        PisoFixedMomentumStageScope::cartesian_open_boundary_ibm) {
       flux_replay = hash_mix(
           flux_replay, flux_stage.nonphysical_flux_provenance_);
       flux_replay = hash_mix(
@@ -6582,7 +6582,7 @@ Status PressureVelocityCoupler::commit_frozen_momentum_exact_state_impl(
   if (!status) return status;
 
   const std::uint64_t local_base_state =
-      frozen_exact_base_state_local_provenance(
+      fixed_exact_base_state_local_provenance(
           base_pressure, base_enthalpy, base_density, base_temperature,
           base_velocity, cells, impl.current_absolute_pressure_reference);
   PlanFingerprint replay_base_state = 0U;
@@ -6602,7 +6602,7 @@ Status PressureVelocityCoupler::commit_frozen_momentum_exact_state_impl(
   status = impl.collective_candidate_provenance(
       local_direction, UINT64_C(0x7068646972676c62), replay_direction);
   if (!status) return status;
-  std::uint64_t local_state = frozen_exact_candidate_state_local_provenance(
+  std::uint64_t local_state = fixed_exact_candidate_state_local_provenance(
       exact.candidate_pressure_view_, thermodynamic.enthalpy,
       thermodynamic.density, thermodynamic.temperature,
       exact.candidate_velocity_view_, cells, thermodynamic);
@@ -6730,9 +6730,9 @@ Status PressureVelocityCoupler::commit_frozen_momentum_exact_state_impl(
   return {};
 }
 
-Status PressureVelocityCoupler::commit_frozen_momentum_coupled_trial_state(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumExactCandidateCertificate& candidate,
+Status PressureVelocityCoupler::commit_fixed_momentum_coupled_trial_state(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumExactCandidateCertificate& candidate,
     const PressureEnergyGlobalizationSelectionCertificate& selection,
     PisoCoupledStateView state, FaceFluxView trial_flux,
     ReductionEngine& reductions,
@@ -6740,15 +6740,15 @@ Status PressureVelocityCoupler::commit_frozen_momentum_coupled_trial_state(
   certificate = {};
   if (authority.corrector() != 1U)
     return {StatusCode::invalid_plan, kPisoCoupler};
-  return commit_frozen_momentum_exact_state_impl(
+  return commit_fixed_momentum_exact_state_impl(
       authority, candidate, &selection, nullptr, state, trial_flux, 1U,
       reductions, certificate);
 }
 
 Status PressureVelocityCoupler::
-    commit_frozen_momentum_coupled_refinement_trial_state(
-        const PisoFrozenMomentumStageAuthority& authority,
-        const PisoFrozenMomentumExactCandidateCertificate& candidate,
+    commit_fixed_momentum_coupled_refinement_trial_state(
+        const PisoFixedMomentumStageAuthority& authority,
+        const PisoFixedMomentumExactCandidateCertificate& candidate,
         const PressureEnergyGlobalizationSelectionCertificate& selection,
         PisoCoupledStateView state, FaceFluxView trial_flux,
         std::uint8_t refinement_iteration, ReductionEngine& reductions,
@@ -6795,7 +6795,7 @@ Status PressureVelocityCoupler::
   impl.refinement_authority = {};
   impl.refinement_predecessor = {};
   PisoStateCorrectionCertificate committed;
-  Status status = commit_frozen_momentum_exact_state_impl(
+  Status status = commit_fixed_momentum_exact_state_impl(
       authority, candidate, &selection, nullptr, state, trial_flux, 2U,
       reductions, committed);
   if (!status) return status;
@@ -6859,9 +6859,9 @@ Status PressureVelocityCoupler::
   return {};
 }
 
-Status PressureVelocityCoupler::commit_frozen_momentum_stationary_trial_state(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumExactCandidateCertificate& baseline,
+Status PressureVelocityCoupler::commit_fixed_momentum_stationary_trial_state(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumExactCandidateCertificate& baseline,
     const PressureEnergyStationaryCertificate& stationary,
     PisoCoupledStateView state, FaceFluxView trial_flux,
     ReductionEngine& reductions,
@@ -6869,14 +6869,14 @@ Status PressureVelocityCoupler::commit_frozen_momentum_stationary_trial_state(
   certificate = {};
   if (authority.corrector() != 1U)
     return {StatusCode::invalid_plan, kPisoCoupler};
-  return commit_frozen_momentum_exact_state_impl(
+  return commit_fixed_momentum_exact_state_impl(
       authority, baseline, nullptr, &stationary, state, trial_flux, 1U,
       reductions, certificate);
 }
 
-Status PressureVelocityCoupler::commit_frozen_momentum_coupled_pending_state(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumExactCandidateCertificate& candidate,
+Status PressureVelocityCoupler::commit_fixed_momentum_coupled_pending_state(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumExactCandidateCertificate& candidate,
     const PressureEnergyGlobalizationSelectionCertificate& selection,
     PisoCoupledStateView state, PendingFaceFluxView& pending_flux,
     ReductionEngine& reductions,
@@ -6898,7 +6898,7 @@ Status PressureVelocityCoupler::commit_frozen_momentum_coupled_pending_state(
   }
   FaceFluxView output{pending_flux.x_, pending_flux.y_, pending_flux.z_,
                       pending_flux.revision_, {}};
-  const Status status = commit_frozen_momentum_exact_state_impl(
+  const Status status = commit_fixed_momentum_exact_state_impl(
       authority, candidate, &selection, nullptr, state, output, 2U,
       reductions, certificate);
   if (status) {
@@ -6923,9 +6923,9 @@ Status PressureVelocityCoupler::commit_frozen_momentum_coupled_pending_state(
   return status;
 }
 
-Status PressureVelocityCoupler::commit_frozen_momentum_stationary_pending_state(
-    const PisoFrozenMomentumStageAuthority& authority,
-    const PisoFrozenMomentumExactCandidateCertificate& baseline,
+Status PressureVelocityCoupler::commit_fixed_momentum_stationary_pending_state(
+    const PisoFixedMomentumStageAuthority& authority,
+    const PisoFixedMomentumExactCandidateCertificate& baseline,
     const PressureEnergyStationaryCertificate& stationary,
     PisoCoupledStateView state, PendingFaceFluxView& pending_flux,
     ReductionEngine& reductions,
@@ -6947,7 +6947,7 @@ Status PressureVelocityCoupler::commit_frozen_momentum_stationary_pending_state(
   }
   FaceFluxView output{pending_flux.x_, pending_flux.y_, pending_flux.z_,
                       pending_flux.revision_, {}};
-  const Status status = commit_frozen_momentum_exact_state_impl(
+  const Status status = commit_fixed_momentum_exact_state_impl(
       authority, baseline, nullptr, &stationary, state, output, 2U,
       reductions, certificate);
   if (status) {
@@ -8091,7 +8091,7 @@ Status PressureVelocityCoupler::correct_exact_coupled_state_impl(
             exact_candidate.temperature.unchecked(cell, 0U);
         for (std::size_t species = 0U;
              species < exact_candidate.independent_species.size; ++species) {
-          impl.frozen_candidate_composition_values[species] =
+          impl.fixed_candidate_composition_values[species] =
               exact_candidate.independent_species.data[species].unchecked(
                   cell, 0U);
         }
@@ -8116,7 +8116,7 @@ Status PressureVelocityCoupler::correct_exact_coupled_state_impl(
             impl.thermodynamics_plan->evaluate_from_reference_pressure(
                 next_absolute_pressure_reference, represented_pressure,
                 candidate_enthalpy,
-                {impl.frozen_candidate_composition_values.get(),
+                {impl.fixed_candidate_composition_values.get(),
                  impl.independent_species_count},
                 replay_velocity, replayed_thermo, candidate_temperature);
         const double density_scale =
@@ -8691,7 +8691,7 @@ Status PressureVelocityCoupler::audit_pending_final(
       input.boundary_closure_residual >= 0.0 &&
       std::isfinite(input.energy_residual) && input.energy_residual >= 0.0 &&
       std::isfinite(input.step_dt) && input.step_dt > 0.0 &&
-      same_bdf_coefficients(input.bdf, impl.frozen_candidate_bdf) &&
+      same_bdf_coefficients(input.bdf, impl.fixed_candidate_bdf) &&
       detail::bdf_matches_time_step(input.bdf, input.step_dt) &&
       std::isfinite(input.convective_cfl_limit) &&
       input.convective_cfl_limit > 0.0 && valid_cfl_definition(input.convective_cfl_definition) &&
@@ -10597,7 +10597,7 @@ Status PisoPressureSolveEpoch::record_stationary(
       epoch_rank_ == coupler.implementation_->rank &&
       epoch_size_ == coupler.implementation_->size &&
       stationary.exact_lineage_ ==
-          coupler.implementation_->current_frozen_exact_lineage &&
+          coupler.implementation_->current_fixed_exact_lineage &&
       same_pressure_certificate(
           pressure, coupler.implementation_->current_pressure_work);
   if (!current)
@@ -10746,7 +10746,7 @@ std::uintptr_t PressureVelocityCoupler::workspace_storage_address() const
 }
 
 #if defined(HUNDUN_ENABLE_TEST_ACCESS)
-void PressureVelocityCoupler::set_frozen_stationary_tolerances_for_test(
+void PressureVelocityCoupler::set_fixed_stationary_tolerances_for_test(
     double continuity_tolerance, double energy_tolerance) noexcept {
   if (implementation_ == nullptr) return;
   implementation_->continuity_tolerance = continuity_tolerance;

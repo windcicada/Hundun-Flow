@@ -9,7 +9,7 @@ namespace hundun::detail {
 
 // Only physical boundary relations can depend on the scalar. MPI and
 // periodic faces use the same frozen matrix coefficients as interior rows.
-inline bool frozen_interior(Int3 n,int x,int y,int z,unsigned physical) noexcept {
+inline bool fixed_interior(Int3 n,int x,int y,int z,unsigned physical) noexcept {
   return !(((physical & 1U) && x==0) || ((physical & 2U) && x+1==n.x) ||
            ((physical & 4U) && y==0) || ((physical & 8U) && y+1==n.y) ||
            ((physical & 16U) && z==0) || ((physical & 32U) && z+1==n.z));
@@ -30,7 +30,7 @@ inline Status close_mixture_scalar_rows(
     const EquationSystemView& reference,
     const EquationAssemblyCertificate& certificate,
     FieldView boundary_variation, Span<ColdPressureRow> rows,
-    bool keep_frozen_interior=false,unsigned physical=63U) noexcept {
+    bool keep_fixed_interior=false,unsigned physical=63U) noexcept {
   constexpr std::uint32_t invalid=17860, numerical=17861;
   const auto cells=kernels.cells();
   const auto count=std::size_t(cells.x)*cells.y*cells.z;
@@ -78,7 +78,7 @@ inline Status close_mixture_scalar_rows(
     }
     const Int3 cell{x,y,z};
     const double volume=cell_volume(kernels,cell);
-    if(keep_frozen_interior && frozen_interior(cells,x,y,z,physical)) {
+    if(keep_fixed_interior && fixed_interior(cells,x,y,z,physical)) {
       row.rhs=-reference.residual.unchecked(cell,0)/volume;
       if(!std::isfinite(row.rhs)) return {StatusCode::numerical_failure,numerical};
       continue;
@@ -133,7 +133,7 @@ inline Status close_mixture_scalar_rows(
 // from the six neighbour coefficients, followed by step(rho) and mixer.
 // The ordinary conservative equation remains the reference assembly;
 // this closure applies the explicit change of equation and its derivative.
-inline Status close_frozen_density_scalar_rows(
+inline Status close_fixed_density_scalar_rows(
     const CartesianKernelPlan& kernels, const BoundaryPlan& boundary,
     BoundaryStage stage, FieldId field, ConvectionScheme scheme,
     ConstFieldView velocity, const EquationAssemblyContext& context,
@@ -187,7 +187,7 @@ inline Status close_frozen_density_scalar_rows(
         flux.z.unchecked({x,y,z+1})-flux.z.unchecked(c))/cell_volume(kernels,c);
     auto& row=rows.data[index];
     // Retained rows already include the frozen divergence exactly once.
-    if(!keep || !frozen_interior(cells,x,y,z,physical)) row.diagonal-=divergence;
+    if(!keep || !fixed_interior(cells,x,y,z,physical)) row.diagonal-=divergence;
     row.rhs+=scalar.unchecked(c,0)*divergence;
     if (!std::isfinite(row.diagonal) || row.diagonal<=0 || !std::isfinite(row.rhs))
       return {StatusCode::numerical_failure,numerical};

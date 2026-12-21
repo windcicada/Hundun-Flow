@@ -249,7 +249,7 @@ bool make_fixture(std::int32_t n, Fixture &out, bool stretched = false,
     if (!out.contributions.register_contribution(source))
       return false;
   }
-  if (!out.contributions.freeze())
+  if (!out.contributions.bind_plan())
     return false;
   EquationPlanSpec spec;
   spec.density = 0U;
@@ -285,7 +285,7 @@ bool make_final_flux(const CartesianKernelPlan& kernels, Int3 cells,
   FieldSchema schema;
   if (!registry.declare_field("flux_dependency", 1U, 0U,
                               fixture.dependency) ||
-      !registry.freeze(schema)) {
+      !registry.bind_plan(schema)) {
     return false;
   }
   const std::array requests{ArenaFieldRequest{

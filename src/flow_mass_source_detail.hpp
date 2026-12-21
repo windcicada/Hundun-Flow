@@ -5,7 +5,7 @@
 namespace hundun::detail {
 // Equivalent conservative mass of the frozen-density advective scalar row.
 // Callers validate views/a0 before entry and validate the resulting mass.
-inline double frozen_density_carrier_mass(ConstFaceFluxView flux, Int3 c,
+inline double fixed_density_carrier_mass(ConstFaceFluxView flux, Int3 c,
                                           double accepted_mass,
                                           double a0) noexcept {
   const long double net=(static_cast<long double>(flux.x.unchecked({c.x+1,c.y,c.z}))-flux.x.unchecked(c))+

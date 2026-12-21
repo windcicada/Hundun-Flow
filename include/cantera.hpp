@@ -27,7 +27,7 @@ struct ChemistrySolverConfig final {
   bool molar_reference_controls{};
   // COAST split: integrate Y/W at the interval-start temperature and density.
   // Without molar_reference_controls, transform configured Y tolerances to Y/W.
-  bool frozen_material_interval{};
+  bool fixed_material_interval{};
 };
 struct CanteraBackendConfig final {
   CanteraMechanismConfig mechanism;

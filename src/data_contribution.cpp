@@ -105,7 +105,7 @@ PlanFingerprint contribution_fingerprint(
 Status EffectiveViscosityAuthority::claim(
     FieldId output, StageId stage,
     ContributionRegistry& registry) noexcept {
-  if (claimed_ || registry.frozen_ || registry.declared_fields_.empty() ||
+  if (claimed_ || registry.bound_state_ || registry.declared_fields_.empty() ||
       !contains(registry.declared_fields_, output) ||
       registry.effective_viscosity_claimed_ ||
       output_is_claimed(registry.contributions_, output)) {
@@ -123,7 +123,7 @@ Status EffectiveViscosityAuthority::claim(
 Status ContributionRegistry::configure(
     Span<const FieldId> declared_fields,
     ContributionAdmission admission) noexcept {
-  if (frozen_ || !declared_fields_.empty() || !contributions_.empty() ||
+  if (bound_state_ || !declared_fields_.empty() || !contributions_.empty() ||
       !reads_.empty() || next_ordinal_ != 0U || plan_.valid()) {
     return {StatusCode::invalid_plan, 1U};
   }
@@ -152,7 +152,7 @@ Status ContributionRegistry::configure(
 
 Status ContributionRegistry::register_contribution(
     const ContributionSpec& spec) noexcept {
-  if (frozen_ || declared_fields_.empty()) {
+  if (bound_state_ || declared_fields_.empty()) {
     return {StatusCode::invalid_plan, 4U};
   }
   PlanFingerprint admitted = 0U;
@@ -252,8 +252,8 @@ Status ContributionRegistry::register_contribution(
   return {};
 }
 
-Status ContributionRegistry::freeze() noexcept {
-  if (frozen_ || declared_fields_.empty()) {
+Status ContributionRegistry::bind_plan() noexcept {
+  if (bound_state_ || declared_fields_.empty()) {
     return {StatusCode::invalid_plan, 14U};
   }
   try {
@@ -286,7 +286,7 @@ Status ContributionRegistry::freeze() noexcept {
     plan_.fingerprint_ = candidate_fingerprint;
     contributions_.clear();
     reads_.clear();
-    frozen_ = true;
+    bound_state_ = true;
   } catch (...) {
     return {StatusCode::allocation_failure, 0U};
   }

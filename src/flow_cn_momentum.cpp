@@ -10,7 +10,7 @@ using plan_detail::kCoupledStateC1Stage;
 Status ProductDriver::Impl::Trial::solve_cn_momentum(CnSweep& cn) {
   cn.phase_timer.phase(2);
   const double reference_begin = MPI_Wtime();
-  cold_freeze_sgs = false;
+  cold_hold_sgs = false;
   std::vector<double> endpoint_velocity;
   endpoint_velocity.reserve(std::size_t(cells.x) * cells.y * cells.z *
                             3);
@@ -34,7 +34,7 @@ Status ProductDriver::Impl::Trial::solve_cn_momentum(CnSweep& cn) {
     return status;
 
   const double state_refresh_time = MPI_Wtime() - reference_begin;
-  cold_freeze_sgs = true;
+  cold_hold_sgs = true;
   Status probe_status =
       history(product.fields.rho, equation_state.density);
   if (probe_status)
@@ -101,7 +101,7 @@ Status ProductDriver::Impl::Trial::solve_cn_momentum(CnSweep& cn) {
     detail::ColdPressureDilu pc(rows[component], cells, identity, false,
         compact_u ? product.esf.pressure_sweeps() : nullptr,cn.checked_momentum);
     const double solve_begin = MPI_Wtime();
-    if (compact_u) op.prepare_frozen_stencil(product.esf.stencil_storage());
+    if (compact_u) op.prepare_fixed_stencil(product.esf.stencil_storage());
     probe_status = pc.prepare();
     detail::ColdKrylovExchange exchange;
     if (probe_status && cn.checked_momentum) {

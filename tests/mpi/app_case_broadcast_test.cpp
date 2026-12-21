@@ -376,7 +376,7 @@ int main(int argc, char** argv) {
   hundun::detail::set_file_open_observer_for_test(nullptr);
 
   if (rank == 0 && !passed) {
-    std::cerr << "v04 app case broadcast failed for " << size << " ranks\n";
+    std::cerr << "app case broadcast failed for " << size << " ranks\n";
   }
   MPI_Finalize();
   return passed ? 0 : 1;

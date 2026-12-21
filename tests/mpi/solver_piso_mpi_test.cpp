@@ -800,7 +800,7 @@ bool test_post_halo_thermophysical_revalidation_collective(
   return all_true(passed, world);
 }
 
-bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
+bool test_fixed_momentum_candidate_collective(MPI_Comm world, int rank) {
   int size = 0;
   MPI_Comm_size(world, &size);
   PeriodicPisoFixture fixture;
@@ -919,8 +919,8 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
                    "distributed frozen-candidate pressure system assembles");
   if (!all_true(passed, world)) return false;
 
-  PisoFrozenMomentumStageAuthority authority;
-  status = fixture.coupler.make_frozen_momentum_stage_authority(
+  PisoFixedMomentumStageAuthority authority;
+  status = fixture.coupler.make_fixed_momentum_stage_authority(
       intermediate, pressure, authority);
   passed &= expect(static_cast<bool>(status) && authority.valid(), rank,
                    "distributed frozen-candidate authority freezes same-target state");
@@ -985,17 +985,17 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
       rank, "distributed candidate flux scratch allocates");
   if (!all_true(passed, world)) return false;
 
-  PisoFrozenMomentumPressureStageCertificate pressure_stage;
-  status = fixture.coupler.form_frozen_momentum_scaled_pressure(
+  PisoFixedMomentumPressureStageCertificate pressure_stage;
+  status = fixture.coupler.form_fixed_momentum_scaled_pressure(
       authority, as_const(raw_dp.view), candidate_halo, 0.5, scaled_dp.view,
       pressure_stage);
   passed &= expect(static_cast<bool>(status) && pressure_stage.valid() &&
                        scaled_dp.view.revision == 7388U,
                    rank,
                    "distributed form preserves caller-issued write revision");
-  PisoFrozenMomentumVelocityStageCertificate skipped;
+  PisoFixedMomentumVelocityStageCertificate skipped;
   const Status skipped_status =
-      fixture.coupler.stage_frozen_momentum_velocity(
+      fixture.coupler.stage_fixed_momentum_velocity(
           authority, pressure_stage, candidate_halo, as_const(scaled_dp.view),
           candidate_velocity.view, skipped);
   passed &= expect(skipped_status.code == StatusCode::invalid_plan &&
@@ -1012,9 +1012,9 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
     status = foreign_halo.finish(
         foreign_ticket, {foreign_fields.data(), foreign_fields.size()});
   scaled_dp.view = foreign_fields[0U];
-  PisoFrozenMomentumVelocityStageCertificate foreign;
+  PisoFixedMomentumVelocityStageCertificate foreign;
   const Status foreign_status =
-      fixture.coupler.stage_frozen_momentum_velocity(
+      fixture.coupler.stage_fixed_momentum_velocity(
           authority, pressure_stage, foreign_halo, as_const(scaled_dp.view),
           candidate_velocity.view, foreign);
   passed &= expect(static_cast<bool>(status) &&
@@ -1032,16 +1032,16 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
     status = candidate_halo.finish(
         candidate_ticket, {candidate_fields.data(), candidate_fields.size()});
   scaled_dp.view = candidate_fields[0U];
-  PisoFrozenMomentumVelocityStageCertificate velocity_stage;
+  PisoFixedMomentumVelocityStageCertificate velocity_stage;
   if (status)
-    status = fixture.coupler.stage_frozen_momentum_velocity(
+    status = fixture.coupler.stage_fixed_momentum_velocity(
         authority, pressure_stage, candidate_halo, as_const(scaled_dp.view),
         candidate_velocity.view, velocity_stage);
   passed &= expect(static_cast<bool>(status) && velocity_stage.valid(), rank,
                    "distributed bound halo stages candidate velocity");
-  PisoFrozenMomentumPressureStageCertificate live_halo_rejected;
+  PisoFixedMomentumPressureStageCertificate live_halo_rejected;
   const Status live_halo_status =
-      fixture.coupler.form_frozen_momentum_scaled_pressure(
+      fixture.coupler.form_fixed_momentum_scaled_pressure(
           authority, as_const(raw_dp.view), fixture.correction_halo, 0.5,
           scaled_dp.view, live_halo_rejected);
   passed &= expect(live_halo_status.code == StatusCode::invalid_plan &&
@@ -1051,8 +1051,8 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
 
   if (rank == size - 1)
     candidate_density.view.unchecked({0, 0, 0}, 0U) = -1.0;
-  PisoFrozenMomentumFluxStageCertificate bad_flux;
-  const Status bad_status = fixture.coupler.stage_frozen_momentum_flux(
+  PisoFixedMomentumFluxStageCertificate bad_flux;
+  const Status bad_status = fixture.coupler.stage_fixed_momentum_flux(
       authority, velocity_stage, as_const(candidate_density.view),
       candidate_flux, bad_flux);
   const std::array<std::uint64_t, 2U> local_status{
@@ -1071,13 +1071,13 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
       "one-rank nonpositive candidate fails identically with no flux certificate");
   candidate_density.view.unchecked({0, 0, 0}, 0U) =
       fixture.density.view.unchecked({0, 0, 0}, 0U);
-  PisoFrozenMomentumFluxStageCertificate recovered_flux;
-  status = fixture.coupler.stage_frozen_momentum_flux(
+  PisoFixedMomentumFluxStageCertificate recovered_flux;
+  status = fixture.coupler.stage_fixed_momentum_flux(
       authority, velocity_stage, as_const(candidate_density.view),
       candidate_flux, recovered_flux);
-  PisoFrozenMomentumStageAuthority replay;
+  PisoFixedMomentumStageAuthority replay;
   const Status replay_status =
-      fixture.coupler.make_frozen_momentum_stage_authority(
+      fixture.coupler.make_fixed_momentum_stage_authority(
           intermediate, pressure, replay);
   passed &= expect(static_cast<bool>(status) && recovered_flux.valid() &&
                        static_cast<bool>(replay_status) && replay.valid(),
@@ -1085,9 +1085,9 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
                    "collective candidate failure consumes no current pressure/intermediate authority");
   const RevisionToken current_revision = scaled_dp.view.revision;
   ++scaled_dp.view.revision;
-  PisoFrozenMomentumVelocityStageCertificate stale_revision;
+  PisoFixedMomentumVelocityStageCertificate stale_revision;
   const Status stale_status =
-      fixture.coupler.stage_frozen_momentum_velocity(
+      fixture.coupler.stage_fixed_momentum_velocity(
           authority, pressure_stage, candidate_halo, as_const(scaled_dp.view),
           candidate_velocity.view, stale_revision);
   scaled_dp.view.revision = current_revision;
@@ -1101,8 +1101,8 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
   ++candidate_density.view.revision;
   ++candidate_flux.revision;
   restore_candidate_density();
-  PisoFrozenMomentumPressureStageCertificate baseline_pressure_stage;
-  status = fixture.coupler.form_frozen_momentum_scaled_pressure(
+  PisoFixedMomentumPressureStageCertificate baseline_pressure_stage;
+  status = fixture.coupler.form_fixed_momentum_scaled_pressure(
       authority, as_const(raw_dp.view), candidate_halo, 0.0, scaled_dp.view,
       baseline_pressure_stage);
   std::array<FieldView, 1U> baseline_halo_fields{scaled_dp.view};
@@ -1116,15 +1116,15 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
         baseline_halo_ticket,
         {baseline_halo_fields.data(), baseline_halo_fields.size()});
   scaled_dp.view = baseline_halo_fields[0U];
-  PisoFrozenMomentumVelocityStageCertificate baseline_velocity_stage;
+  PisoFixedMomentumVelocityStageCertificate baseline_velocity_stage;
   if (status)
-    status = fixture.coupler.stage_frozen_momentum_velocity(
+    status = fixture.coupler.stage_fixed_momentum_velocity(
         authority, baseline_pressure_stage, candidate_halo,
         as_const(scaled_dp.view), candidate_velocity.view,
         baseline_velocity_stage);
-  PisoFrozenMomentumFluxStageCertificate baseline_flux_stage;
+  PisoFixedMomentumFluxStageCertificate baseline_flux_stage;
   if (status)
-    status = fixture.coupler.stage_frozen_momentum_flux(
+    status = fixture.coupler.stage_fixed_momentum_flux(
         authority, baseline_velocity_stage, as_const(candidate_density.view),
         candidate_flux, baseline_flux_stage);
   passed &= expect(static_cast<bool>(status) &&
@@ -1202,7 +1202,7 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
   const PisoCoupledStateView baseline_state{
       fixture.velocity.view, base_pressure.view, base_enthalpy.view,
       fixture.density.view, base_temperature.view};
-  PisoFrozenMomentumExactCandidateInput baseline_exact_input{
+  PisoFixedMomentumExactCandidateInput baseline_exact_input{
       as_const(raw_dh.view),
       as_const(scaled_dp.view),
       as_const(scaled_dh.view),
@@ -1213,9 +1213,9 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
       as_const(candidate_flux),
       {},
       {raw_species_views.data(), raw_species_views.size()}};
-  PisoFrozenMomentumExactCandidateCertificate exact_baseline;
+  PisoFixedMomentumExactCandidateCertificate exact_baseline;
   if (status)
-    status = fixture.coupler.certify_frozen_momentum_exact_baseline(
+    status = fixture.coupler.certify_fixed_momentum_exact_baseline(
         authority, baseline_pressure_stage, baseline_velocity_stage,
         baseline_flux_stage, baseline_exact_input,
         stationary_reductions, exact_baseline);
@@ -1231,12 +1231,12 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
   const std::array<ConstFieldView, 2U> replay_raw_views{{
       as_const(replay_raw_species[0U].view),
       as_const(replay_raw_species[1U].view)}};
-  PisoFrozenMomentumExactCandidateInput replay_input = baseline_exact_input;
+  PisoFixedMomentumExactCandidateInput replay_input = baseline_exact_input;
   replay_input.independent_species =
       {replay_raw_views.data(), replay_raw_views.size()};
-  PisoFrozenMomentumExactCandidateCertificate replayed_baseline;
+  PisoFixedMomentumExactCandidateCertificate replayed_baseline;
   Status replayed_status =
-      fixture.coupler.certify_frozen_momentum_exact_baseline(
+      fixture.coupler.certify_fixed_momentum_exact_baseline(
           authority, baseline_pressure_stage, baseline_velocity_stage,
           baseline_flux_stage, replay_input, stationary_reductions,
           replayed_baseline);
@@ -1252,16 +1252,16 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
       "same physical periodic composition replays canonical provenance across distinct scratch IDs while retaining a distinct binding");
   if (!all_true(passed, world)) return false;
 
-  const auto rejects_exact = [&](PisoFrozenMomentumExactCandidateInput input) {
-    PisoFrozenMomentumExactCandidateCertificate rejected = exact_baseline;
+  const auto rejects_exact = [&](PisoFixedMomentumExactCandidateInput input) {
+    PisoFixedMomentumExactCandidateCertificate rejected = exact_baseline;
     const Status rejected_status =
-        fixture.coupler.certify_frozen_momentum_exact_baseline(
+        fixture.coupler.certify_fixed_momentum_exact_baseline(
             authority, baseline_pressure_stage, baseline_velocity_stage,
             baseline_flux_stage, input, stationary_reductions, rejected);
     return rejected_status.code == StatusCode::invalid_plan &&
            !rejected.valid();
   };
-  PisoFrozenMomentumExactCandidateInput poisoned_input = baseline_exact_input;
+  PisoFixedMomentumExactCandidateInput poisoned_input = baseline_exact_input;
   if (rank == size - 1) {
     poisoned_input.independent_species =
         {raw_species_views.data(), raw_species_views.size() - 1U};
@@ -1338,11 +1338,11 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
   if (!all_true(passed, world)) return false;
 
   if (size > 1) {
-    fixture.coupler.set_frozen_stationary_tolerances_for_test(
+    fixture.coupler.set_fixed_stationary_tolerances_for_test(
         rank == size - 1 ? 2.0e-10 : 1.0e-10, 1.0e-10);
     PressureEnergyStationaryCertificate mismatched_stationary;
     const Status mismatch_status =
-        fixture.coupler.certify_frozen_momentum_stationary(
+        fixture.coupler.certify_fixed_momentum_stationary(
             authority, replayed_baseline, 0.0, 0.0, stationary_reductions,
             mismatched_stationary);
     const std::array<std::uint64_t, 2U> local_mismatch{
@@ -1360,14 +1360,14 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
         rank,
         "rank-local stationary tolerance mismatch fails the shared consensus contract");
   }
-  fixture.coupler.set_frozen_stationary_tolerances_for_test(1.0e-10,
+  fixture.coupler.set_fixed_stationary_tolerances_for_test(1.0e-10,
                                                              1.0e-10);
   ReductionEngine restored_reductions;
   status = ReductionEngine::compile(world, ReductionMode::mpi_allreduce, 7U,
                                     restored_reductions);
   PressureEnergyStationaryCertificate stationary;
   if (status)
-    status = fixture.coupler.certify_frozen_momentum_stationary(
+    status = fixture.coupler.certify_fixed_momentum_stationary(
         authority, replayed_baseline, 0.0, 0.0, restored_reductions,
         stationary);
   passed &= expect(static_cast<bool>(status) && stationary.valid(), rank,
@@ -1405,9 +1405,9 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
       {positive_correction_contract.data(),
        positive_correction_contract.size()},
       fixture.boundary.halo_topology());
-  PisoFrozenMomentumPressureStageCertificate positive_pressure_stage;
+  PisoFixedMomentumPressureStageCertificate positive_pressure_stage;
   if (status)
-    status = fixture.coupler.form_frozen_momentum_scaled_pressure(
+    status = fixture.coupler.form_fixed_momentum_scaled_pressure(
         authority, as_const(raw_dp.view), positive_correction_halo, 0.25,
         positive_scaled_dp.view, positive_pressure_stage);
   std::array<FieldView, 1U> positive_correction_fields{
@@ -1423,9 +1423,9 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
         positive_correction_ticket,
         {positive_correction_fields.data(), positive_correction_fields.size()});
   positive_scaled_dp.view = positive_correction_fields[0U];
-  PisoFrozenMomentumVelocityStageCertificate positive_velocity_stage;
+  PisoFixedMomentumVelocityStageCertificate positive_velocity_stage;
   if (status)
-    status = fixture.coupler.stage_frozen_momentum_velocity(
+    status = fixture.coupler.stage_fixed_momentum_velocity(
         authority, positive_pressure_stage, positive_correction_halo,
         as_const(positive_scaled_dp.view), positive_velocity.view,
         positive_velocity_stage);
@@ -1512,12 +1512,12 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
   if (status)
     status = positive_flux_storage.workspace_view(0U, 7511U,
                                                   positive_flux);
-  PisoFrozenMomentumFluxStageCertificate positive_flux_stage;
+  PisoFixedMomentumFluxStageCertificate positive_flux_stage;
   if (status)
-    status = fixture.coupler.stage_frozen_momentum_flux(
+    status = fixture.coupler.stage_fixed_momentum_flux(
         authority, positive_velocity_stage, as_const(positive_density.view),
         positive_flux, positive_flux_stage);
-  const PisoFrozenMomentumExactCandidateInput positive_input{
+  const PisoFixedMomentumExactCandidateInput positive_input{
       as_const(raw_dh.view),
       as_const(positive_scaled_dp.view),
       as_const(positive_scaled_dh.view),
@@ -1534,12 +1534,12 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
     raw_species[1U].view.unchecked(poison_cell, 0U) =
         std::nextafter(positive_species_before,
                        std::numeric_limits<double>::infinity());
-  PisoFrozenMomentumExactCandidateCertificate rejected_positive =
+  PisoFixedMomentumExactCandidateCertificate rejected_positive =
       replayed_baseline;
   Status rejected_positive_status = status;
   if (rejected_positive_status)
     rejected_positive_status =
-        fixture.coupler.certify_frozen_momentum_exact_candidate(
+        fixture.coupler.certify_fixed_momentum_exact_candidate(
             authority, replayed_baseline, positive_pressure_stage,
             positive_velocity_stage, positive_flux_stage, positive_input,
             restored_reductions, rejected_positive);
@@ -1548,9 +1548,9 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
                    rank,
                    "one-rank positive-alpha periodic composition mutation rejects collectively and clears a reused certificate");
   raw_species[1U].view.unchecked(poison_cell, 0U) = positive_species_before;
-  PisoFrozenMomentumExactCandidateCertificate positive_exact;
+  PisoFixedMomentumExactCandidateCertificate positive_exact;
   if (status)
-    status = fixture.coupler.certify_frozen_momentum_exact_candidate(
+    status = fixture.coupler.certify_fixed_momentum_exact_candidate(
         authority, replayed_baseline, positive_pressure_stage,
         positive_velocity_stage, positive_flux_stage, positive_input,
         restored_reductions, positive_exact);
@@ -1579,7 +1579,7 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
         field == 8U || field == 9U ? FieldLifetime::state_layer
                                    : FieldLifetime::step_scratch};
   }
-  if (status) status = publication_registry.freeze(publication_schema);
+  if (status) status = publication_registry.bind_plan(publication_schema);
   ArenaLayout publication_layout;
   StateLayers publication_layers;
   AttemptTransaction publication_transaction;
@@ -1622,22 +1622,22 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
       thermodynamic;
   publication_thermodynamic.independent_species = {
       publication_species_views.data(), publication_species_views.size()};
-  PisoFrozenMomentumExactCandidateInput publication_baseline_input =
+  PisoFixedMomentumExactCandidateInput publication_baseline_input =
       replay_input;
   publication_baseline_input.thermodynamic = publication_thermodynamic;
-  PisoFrozenMomentumExactCandidateCertificate publication_baseline;
-  status = fixture.coupler.certify_frozen_momentum_exact_baseline(
+  PisoFixedMomentumExactCandidateCertificate publication_baseline;
+  status = fixture.coupler.certify_fixed_momentum_exact_baseline(
       authority, baseline_pressure_stage, baseline_velocity_stage,
       baseline_flux_stage, publication_baseline_input, restored_reductions,
       publication_baseline);
   PressureEnergyStationaryCertificate publication_stationary;
   if (status)
-    status = fixture.coupler.certify_frozen_momentum_stationary(
+    status = fixture.coupler.certify_fixed_momentum_stationary(
         authority, publication_baseline, 0.0, 0.0, restored_reductions,
         publication_stationary);
   PisoStateCorrectionCertificate corrected_one;
   if (status)
-    status = fixture.coupler.commit_frozen_momentum_stationary_trial_state(
+    status = fixture.coupler.commit_fixed_momentum_stationary_trial_state(
         authority, publication_baseline, publication_stationary,
         baseline_state, fixture.trial_flux, restored_reductions,
         corrected_one);
@@ -1690,9 +1690,9 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
   if (status)
     status = fixture.coupler.assemble_pressure_system(
         c2_pressure_input, {diagonal.view, rhs.view}, c2_pressure);
-  PisoFrozenMomentumStageAuthority c2_authority;
+  PisoFixedMomentumStageAuthority c2_authority;
   if (status)
-    status = fixture.coupler.make_frozen_momentum_stage_authority(
+    status = fixture.coupler.make_fixed_momentum_stage_authority(
         c2_intermediate, c2_pressure, c2_authority);
   passed &= expect(static_cast<bool>(status) && c2_authority.valid() &&
                        c2_authority.corrector() == 2U,
@@ -1716,8 +1716,8 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
         candidate_temperature.view.unchecked({x, y, z}, 0U) =
             base_temperature.view.unchecked({x, y, z}, 0U);
   restore_candidate_density();
-  PisoFrozenMomentumPressureStageCertificate c2_pressure_stage;
-  status = fixture.coupler.form_frozen_momentum_scaled_pressure(
+  PisoFixedMomentumPressureStageCertificate c2_pressure_stage;
+  status = fixture.coupler.form_fixed_momentum_scaled_pressure(
       c2_authority, as_const(raw_dp.view), candidate_halo, 0.0,
       scaled_dp.view, c2_pressure_stage);
   std::array<FieldView, 1U> c2_halo_fields{scaled_dp.view};
@@ -1731,15 +1731,15 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
         c2_halo_ticket,
         {c2_halo_fields.data(), c2_halo_fields.size()});
   scaled_dp.view = c2_halo_fields[0U];
-  PisoFrozenMomentumVelocityStageCertificate c2_velocity_stage;
+  PisoFixedMomentumVelocityStageCertificate c2_velocity_stage;
   if (status)
-    status = fixture.coupler.stage_frozen_momentum_velocity(
+    status = fixture.coupler.stage_fixed_momentum_velocity(
         c2_authority, c2_pressure_stage, candidate_halo,
         as_const(scaled_dp.view), candidate_velocity.view,
         c2_velocity_stage);
-  PisoFrozenMomentumFluxStageCertificate c2_flux_stage;
+  PisoFixedMomentumFluxStageCertificate c2_flux_stage;
   if (status)
-    status = fixture.coupler.stage_frozen_momentum_flux(
+    status = fixture.coupler.stage_fixed_momentum_flux(
         c2_authority, c2_velocity_stage, as_const(candidate_density.view),
         candidate_flux, c2_flux_stage);
 
@@ -1785,7 +1785,7 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
               scaled_dp.view.unchecked({x, y, z}, 0U) -
               c2_thermodynamic.closed_gauge.shift;
   }
-  const PisoFrozenMomentumExactCandidateInput c2_exact_input{
+  const PisoFixedMomentumExactCandidateInput c2_exact_input{
       as_const(raw_dh.view),
       as_const(scaled_dp.view),
       as_const(scaled_dh.view),
@@ -1796,14 +1796,14 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
       as_const(candidate_flux),
       {},
       {replay_raw_views.data(), replay_raw_views.size()}};
-  PisoFrozenMomentumExactCandidateCertificate c2_exact;
+  PisoFixedMomentumExactCandidateCertificate c2_exact;
   if (status)
-    status = fixture.coupler.certify_frozen_momentum_exact_baseline(
+    status = fixture.coupler.certify_fixed_momentum_exact_baseline(
         c2_authority, c2_pressure_stage, c2_velocity_stage, c2_flux_stage,
         c2_exact_input, restored_reductions, c2_exact);
   PressureEnergyStationaryCertificate c2_stationary;
   if (status)
-    status = fixture.coupler.certify_frozen_momentum_stationary(
+    status = fixture.coupler.certify_fixed_momentum_stationary(
         c2_authority, c2_exact, 0.0, 0.0, restored_reductions,
         c2_stationary);
   PendingFaceFluxView pending;
@@ -1812,7 +1812,7 @@ bool test_frozen_momentum_candidate_collective(MPI_Comm world, int rank) {
         publication_transaction, publication_flux_storage, pending);
   PisoStateCorrectionCertificate corrected_two;
   if (status)
-    status = fixture.coupler.commit_frozen_momentum_stationary_pending_state(
+    status = fixture.coupler.commit_fixed_momentum_stationary_pending_state(
         c2_authority, c2_exact, c2_stationary, baseline_state, pending,
         restored_reductions, corrected_two);
   passed &= expect(static_cast<bool>(status) && corrected_two.valid() &&
@@ -3174,7 +3174,7 @@ bool test_full_distributed_piso(MPI_Comm world, int rank) {
   const bool schema_ok =
       transaction_registry.declare_field("piso.final_state", 1U, 0U,
                                          dependency) &&
-      transaction_registry.freeze(transaction_schema);
+      transaction_registry.bind_plan(transaction_schema);
   const std::array requests{ArenaFieldRequest{
       dependency, {1, 1, 1}, {0U}, FieldLifetime::state_layer}};
   ArenaLayout layout;
@@ -3483,9 +3483,9 @@ bool test_candidate_boundary_finalizer_collective(MPI_Comm world, int rank) {
       rank, "distributed real-chain velocity-inlet finalizer succeeds");
   if (!all_true(passed, world)) return false;
 
-  PisoFrozenMomentumExactCandidateCertificate multispecies_exact_baseline;
+  PisoFixedMomentumExactCandidateCertificate multispecies_exact_baseline;
   const Status multispecies_exact_status =
-      fixture.coupler.certify_frozen_momentum_exact_baseline(
+      fixture.coupler.certify_fixed_momentum_exact_baseline(
           fixture.authority, baseline.pressure_stage,
           baseline.velocity_stage, baseline.flux_stage,
           fixture.exact_input(baseline), fixture.reductions,
@@ -3614,10 +3614,10 @@ bool test_candidate_boundary_finalizer_collective(MPI_Comm world, int rank) {
     baseline.independent_species[0U].view.unchecked(poison_cell, 0U) =
         std::nextafter(species_before,
                        std::numeric_limits<double>::infinity());
-  PisoFrozenMomentumExactCandidateCertificate poisoned_exact =
+  PisoFixedMomentumExactCandidateCertificate poisoned_exact =
       multispecies_exact_baseline;
   const Status exact_species_rejected =
-      fixture.coupler.certify_frozen_momentum_exact_baseline(
+      fixture.coupler.certify_fixed_momentum_exact_baseline(
           fixture.authority, baseline.pressure_stage,
           baseline.velocity_stage, baseline.flux_stage,
           fixture.exact_input(baseline), fixture.reductions,
@@ -3760,21 +3760,21 @@ bool test_candidate_boundary_finalizer_collective(MPI_Comm world, int rank) {
       rank, "failed IBM finalizer probe preserves replay authority");
   if (!all_true(passed, world)) return false;
 
-  PisoFrozenMomentumExactCandidateCertificate exact_baseline;
-  Status status = fixture.coupler.certify_frozen_momentum_exact_baseline(
+  PisoFixedMomentumExactCandidateCertificate exact_baseline;
+  Status status = fixture.coupler.certify_fixed_momentum_exact_baseline(
       fixture.authority, baseline.pressure_stage, baseline.velocity_stage,
       baseline.flux_stage, fixture.exact_input(baseline),
       fixture.reductions, exact_baseline);
   passed &= expect(static_cast<bool>(status) && exact_baseline.valid(), rank,
                    "distributed open exact baseline certifies");
   CandidateBoundaryScratch selected;
-  PisoFrozenMomentumExactCandidateCertificate exact_selected;
+  PisoFixedMomentumExactCandidateCertificate exact_selected;
   if (status)
     status = fixture.stage(0.5, 16.0, 4.0, 18000U, selected)
                  ? Status{}
                  : fixture.diagnostic_status;
   if (status)
-    status = fixture.coupler.certify_frozen_momentum_exact_candidate(
+    status = fixture.coupler.certify_fixed_momentum_exact_candidate(
         fixture.authority, exact_baseline, selected.pressure_stage,
         selected.velocity_stage, selected.flux_stage,
         fixture.exact_input(selected), fixture.reductions, exact_selected);
@@ -3841,7 +3841,7 @@ bool test_candidate_boundary_finalizer_collective(MPI_Comm world, int rank) {
         selected_velocity_before + 0.25;
   PisoStateCorrectionCertificate rejected_commit;
   const Status commit_rejected =
-      fixture.coupler.commit_frozen_momentum_coupled_trial_state(
+      fixture.coupler.commit_fixed_momentum_coupled_trial_state(
           fixture.authority, exact_selected, selection,
           {fixture.velocity.view, fixture.pressure.view,
            fixture.enthalpy.view, fixture.density.view,
@@ -3862,7 +3862,7 @@ bool test_candidate_boundary_finalizer_collective(MPI_Comm world, int rank) {
       selected_velocity_before;
   PisoStateCorrectionCertificate committed;
   const Status commit_status =
-      fixture.coupler.commit_frozen_momentum_coupled_trial_state(
+      fixture.coupler.commit_fixed_momentum_coupled_trial_state(
           fixture.authority, exact_selected, selection,
           {fixture.velocity.view, fixture.pressure.view,
            fixture.enthalpy.view, fixture.density.view,
@@ -3899,14 +3899,14 @@ int main(int argc, char** argv) {
   const bool post_halo =
       test_post_halo_thermophysical_revalidation_collective(MPI_COMM_WORLD,
                                                             rank);
-  const bool frozen_candidate =
-      test_frozen_momentum_candidate_collective(MPI_COMM_WORLD, rank);
+  const bool fixed_candidate =
+      test_fixed_momentum_candidate_collective(MPI_COMM_WORLD, rank);
   const bool candidate_boundary =
       test_candidate_boundary_finalizer_collective(MPI_COMM_WORLD, rank);
   const bool full_piso = test_full_distributed_piso(MPI_COMM_WORLD, rank);
   const bool passed =
       normalized_history && pressure_fraction && exact_eos_transaction &&
-      negative_density && post_halo && frozen_candidate &&
+      negative_density && post_halo && fixed_candidate &&
       candidate_boundary && full_piso && c2_applied_candidate;
   if (!passed && rank == 0) {
     std::cerr << "solver-piso-mpi summary normalized/history="
@@ -3914,7 +3914,7 @@ int main(int argc, char** argv) {
               << pressure_fraction << " exact-eos=" << exact_eos_transaction
               << " negative-density=" << negative_density
               << " post-halo=" << post_halo
-              << " frozen-candidate=" << frozen_candidate
+              << " frozen-candidate=" << fixed_candidate
               << " candidate-boundary=" << candidate_boundary
               << " full-piso=" << full_piso
               << " c2-applied=" << c2_applied_candidate << '\n';

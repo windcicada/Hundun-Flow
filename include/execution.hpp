@@ -576,7 +576,7 @@ Status cartesian_provisional_convection(
 // authority rather than by the Cartesian cell reconstruction.  Entries are
 // stored in x/y/z traversal order (axis, z, y, x); the borrowed schedule must
 // outlive every frozen/compiled derivative certificate that references it.
-struct FrozenConvectionFixedFace {
+struct ConvectionBoundaryFace {
   CartesianAxis axis{};
   Int3 index{};
 };
@@ -586,7 +586,7 @@ struct FrozenConvectionFixedFace {
 // token; revision seals the exact numeric target and may be rank-local.
 // local_binding additionally seals the rank-local input and output storage
 // identities used to produce these bytes.
-struct FrozenConvectionFaceField {
+struct ConvectionJacobianFaceField {
   ConstFaceFieldView x{};
   ConstFaceFieldView y{};
   ConstFaceFieldView z{};
@@ -594,7 +594,7 @@ struct FrozenConvectionFaceField {
   PlanFingerprint reconstruction{};
   PlanFingerprint local_binding{};
   bool exact_target_reconstruction{};
-  Span<const FrozenConvectionFixedFace> fixed_faces{};
+  Span<const ConvectionBoundaryFace> fixed_faces{};
   // Rank-local authority for the fixed values and schedule.  It deliberately
   // does not enter the collective reconstruction fingerprint.
   PlanFingerprint fixed_face_authority{};
@@ -608,7 +608,7 @@ struct FrozenConvectionFaceField {
   }
 };
 
-struct FrozenConvectionContext {
+struct ConvectionJacobianContext {
   // Rank-invariant authority of the equation/scheme/boundary family.
   PlanFingerprint collective_semantics{};
   // Exact numeric closure revision for the current target state; this may be
@@ -616,13 +616,13 @@ struct FrozenConvectionContext {
   RevisionToken closure{};
 };
 
-struct FrozenConvectionFaceOutput {
+struct ConvectionJacobianFaceOutput {
   FaceFieldView x{};
   FaceFieldView y{};
   FaceFieldView z{};
 };
 
-enum class FrozenConvectionLinearizationPolicy : std::uint8_t {
+enum class ConvectionJacobianLinearizationPolicy : std::uint8_t {
   classical_active_branch,
   semismooth_generalized_zero_slope
 };
@@ -632,11 +632,11 @@ enum class FrozenConvectionLinearizationPolicy : std::uint8_t {
 // TVD donor/branch and a semismooth-generalized bit. It is metadata, not a
 // transported FP32 field;
 // all numerical values and arithmetic remain FP64.
-struct FrozenConvectionBranchOutput {
+struct ConvectionJacobianBranchOutput {
   Span<std::uint16_t> values{};
 };
 
-struct FrozenConvectionBranchPlan {
+struct ConvectionJacobianBranchPlan {
   Span<const std::uint16_t> values{};
   Int3 cells{};
   PlanFingerprint kernels{};
@@ -644,8 +644,8 @@ struct FrozenConvectionBranchPlan {
   PlanFingerprint reconstruction{};
   PlanFingerprint branch_authority{};
   PlanFingerprint local_binding{};
-  FrozenConvectionLinearizationPolicy policy{
-      FrozenConvectionLinearizationPolicy::classical_active_branch};
+  ConvectionJacobianLinearizationPolicy policy{
+      ConvectionJacobianLinearizationPolicy::classical_active_branch};
   std::uint64_t generalized_face_count{};
   bool classical_everywhere{};
   // False preserves the legacy LC2 aggregate; true certifies a TVD donor.
@@ -657,9 +657,9 @@ struct FrozenConvectionBranchPlan {
            reconstruction != 0U &&
            branch_authority != 0U && local_binding != 0U &&
            classical_everywhere == (generalized_face_count == 0U) &&
-           (policy == FrozenConvectionLinearizationPolicy::classical_active_branch
+           (policy == ConvectionJacobianLinearizationPolicy::classical_active_branch
                 ? classical_everywhere
-                : policy == FrozenConvectionLinearizationPolicy::
+                : policy == ConvectionJacobianLinearizationPolicy::
                                 semismooth_generalized_zero_slope);
   }
 };
@@ -667,61 +667,61 @@ struct FrozenConvectionBranchPlan {
 // Optimized LC2/TVD2 route. Compilation bitwise-checks the frozen nonlinear
 // face field before publishing any branch byte. Central2 retains its generic
 // derivative path. The explicit LC2 entry points below remain compatible.
-Status compile_frozen_limited_convection_branches(
+Status compile_fixed_limited_convection_branches(
     const CartesianKernelPlan& plan, ConvectionScheme scheme,
     ConstFaceFluxView target_flux, ConstFieldView target,
-    std::uint8_t target_component, FrozenConvectionContext context,
-    FrozenConvectionLinearizationPolicy policy,
-    const FrozenConvectionFaceField& frozen,
-    FrozenConvectionBranchOutput output,
-    FrozenConvectionBranchPlan& branches) noexcept;
+    std::uint8_t target_component, ConvectionJacobianContext context,
+    ConvectionJacobianLinearizationPolicy policy,
+    const ConvectionJacobianFaceField& bound_state,
+    ConvectionJacobianBranchOutput output,
+    ConvectionJacobianBranchPlan& branches) noexcept;
 
-Status validate_frozen_limited_convection_branches(
+Status validate_fixed_limited_convection_branches(
     const CartesianKernelPlan& plan, ConstFaceFluxView target_flux,
     ConstFieldView target, std::uint8_t target_component,
-    FrozenConvectionContext context,
-    const FrozenConvectionFaceField& frozen,
-    const FrozenConvectionBranchPlan& branches) noexcept;
+    ConvectionJacobianContext context,
+    const ConvectionJacobianFaceField& bound_state,
+    const ConvectionJacobianBranchPlan& branches) noexcept;
 
-Status apply_frozen_limited_convection_branches(
+Status apply_fixed_limited_convection_branches(
     const CartesianKernelPlan& plan,
-    const FrozenConvectionBranchPlan& branches, ConstFieldView variation,
+    const ConvectionJacobianBranchPlan& branches, ConstFieldView variation,
     std::uint8_t variation_component,
-    FrozenConvectionFaceOutput output) noexcept;
+    ConvectionJacobianFaceOutput output) noexcept;
 
-Status compile_frozen_limited_central2_branches(
+Status compile_fixed_limited_central2_branches(
     const CartesianKernelPlan& plan, ConstFaceFluxView target_flux,
     ConstFieldView target, std::uint8_t target_component,
-    FrozenConvectionContext context,
-    FrozenConvectionLinearizationPolicy policy,
-    const FrozenConvectionFaceField& frozen,
-    FrozenConvectionBranchOutput output,
-    FrozenConvectionBranchPlan& branches) noexcept;
+    ConvectionJacobianContext context,
+    ConvectionJacobianLinearizationPolicy policy,
+    const ConvectionJacobianFaceField& bound_state,
+    ConvectionJacobianBranchOutput output,
+    ConvectionJacobianBranchPlan& branches) noexcept;
 
-Status validate_frozen_limited_central2_branches(
+Status validate_fixed_limited_central2_branches(
     const CartesianKernelPlan& plan, ConstFaceFluxView target_flux,
     ConstFieldView target, std::uint8_t target_component,
-    FrozenConvectionContext context,
-    const FrozenConvectionFaceField& frozen,
-    const FrozenConvectionBranchPlan& branches) noexcept;
+    ConvectionJacobianContext context,
+    const ConvectionJacobianFaceField& bound_state,
+    const ConvectionJacobianBranchPlan& branches) noexcept;
 
 // Applies the original FP64 directional_limited_slope_values arithmetic in
 // its original order while consuming the already-certified branch selection.
-Status apply_frozen_limited_central2_branches(
+Status apply_fixed_limited_central2_branches(
     const CartesianKernelPlan& plan,
-    const FrozenConvectionBranchPlan& branches, ConstFieldView variation,
+    const ConvectionJacobianBranchPlan& branches, ConstFieldView variation,
     std::uint8_t variation_component,
-    FrozenConvectionFaceOutput output) noexcept;
+    ConvectionJacobianFaceOutput output) noexcept;
 
 // Two-pass and allocation-free: all face values are preflighted before any
 // output byte is changed.  The input flux must be an uncommitted target-layer
 // view, matching cartesian_target_convection semantics.
-Status freeze_cartesian_target_convection_faces(
+Status capture_cartesian_target_convection_faces(
     const CartesianKernelPlan& plan, ConvectionScheme scheme,
     ConstFaceFluxView target_flux, ConstFieldView transported,
-    std::uint8_t component, FrozenConvectionContext context,
-    FrozenConvectionFaceOutput output,
-    FrozenConvectionFaceField& frozen) noexcept;
+    std::uint8_t component, ConvectionJacobianContext context,
+    ConvectionJacobianFaceOutput output,
+    ConvectionJacobianFaceField& bound_state) noexcept;
 
 // Reseals an already-frozen field after its listed sparse values were replaced
 // by a fixed-state authority.  Every non-listed byte is rechecked against the
@@ -730,10 +730,10 @@ Status freeze_cartesian_target_convection_faces(
 Status seal_fixed_cartesian_target_convection_faces(
     const CartesianKernelPlan& plan, ConvectionScheme scheme,
     ConstFaceFluxView target_flux, ConstFieldView transported,
-    std::uint8_t component, FrozenConvectionContext context,
-    Span<const FrozenConvectionFixedFace> fixed_faces,
+    std::uint8_t component, ConvectionJacobianContext context,
+    Span<const ConvectionBoundaryFace> fixed_faces,
     PlanFingerprint fixed_face_authority,
-    FrozenConvectionFaceField& frozen) noexcept;
+    ConvectionJacobianFaceField& bound_state) noexcept;
 
 // Directional face values obtained by applying one explicit linearization
 // policy to a FrozenConvectionFaceField and a cell-centred variation.
@@ -742,7 +742,7 @@ Status seal_fixed_cartesian_target_convection_faces(
 // rank-local.  This certificate intentionally makes no blanket "exact"
 // claim: classical_everywhere identifies the ordinary derivative case, while
 // generalized_face_count records semismooth generalized faces.
-struct FrozenConvectionFaceDirectionalDerivative {
+struct ConvectionJacobianFaceDirectionalDerivative {
   ConstFaceFieldView x{};
   ConstFaceFieldView y{};
   ConstFaceFieldView z{};
@@ -750,8 +750,8 @@ struct FrozenConvectionFaceDirectionalDerivative {
   PlanFingerprint reconstruction{};
   PlanFingerprint branch_authority{};
   PlanFingerprint local_binding{};
-  FrozenConvectionLinearizationPolicy policy{
-      FrozenConvectionLinearizationPolicy::classical_active_branch};
+  ConvectionJacobianLinearizationPolicy policy{
+      ConvectionJacobianLinearizationPolicy::classical_active_branch};
   std::uint64_t generalized_face_count{};
   bool classical_everywhere{};
 
@@ -761,9 +761,9 @@ struct FrozenConvectionFaceDirectionalDerivative {
            branch_authority != 0U && local_binding != 0U &&
            classical_everywhere == (generalized_face_count == 0U) &&
            (policy ==
-                FrozenConvectionLinearizationPolicy::classical_active_branch
+                ConvectionJacobianLinearizationPolicy::classical_active_branch
                 ? classical_everywhere
-                : policy == FrozenConvectionLinearizationPolicy::
+                : policy == ConvectionJacobianLinearizationPolicy::
                                 semismooth_generalized_zero_slope);
   }
 };
@@ -776,14 +776,14 @@ struct FrozenConvectionFaceDirectionalDerivative {
 // Krylov hot path that cannot afford branch discovery on every application
 // must introduce separately owned, pre-registered branch-mask storage rather
 // than weakening this numeric comparison.
-Status differentiate_frozen_cartesian_target_convection_faces(
+Status differentiate_fixed_cartesian_target_convection_faces(
     const CartesianKernelPlan& plan, ConvectionScheme scheme,
     ConstFaceFluxView target_flux, ConstFieldView target,
-    std::uint8_t target_component, FrozenConvectionContext context,
-    FrozenConvectionLinearizationPolicy policy,
-    const FrozenConvectionFaceField& frozen, ConstFieldView variation,
-    std::uint8_t variation_component, FrozenConvectionFaceOutput output,
-    FrozenConvectionFaceDirectionalDerivative& derivative) noexcept;
+    std::uint8_t target_component, ConvectionJacobianContext context,
+    ConvectionJacobianLinearizationPolicy policy,
+    const ConvectionJacobianFaceField& bound_state, ConstFieldView variation,
+    std::uint8_t variation_component, ConvectionJacobianFaceOutput output,
+    ConvectionJacobianFaceDirectionalDerivative& derivative) noexcept;
 
 struct ConvectionPointDiagnostic {
   double divergence{};
@@ -903,7 +903,7 @@ Status add_resource_counters(ResourceCounters& counters,
 Status validate_resource_counters(const ResourceContract& contract,
                                   const ResourceCounters& counters) noexcept;
 
-struct FrozenStage {
+struct ExecutionStage {
   StageId id{};
   StageKind kind{StageKind::compute};
   std::uint32_t registration_ordinal{};
@@ -939,15 +939,15 @@ struct GraphEdge {
   }
 };
 
-class FrozenExecutionGraph {
+class ExecutionPlanGraph {
  public:
-  FrozenExecutionGraph() noexcept = default;
-  FrozenExecutionGraph(const FrozenExecutionGraph&) = delete;
-  FrozenExecutionGraph& operator=(const FrozenExecutionGraph&) = delete;
-  FrozenExecutionGraph(FrozenExecutionGraph&&) noexcept = default;
-  FrozenExecutionGraph& operator=(FrozenExecutionGraph&&) noexcept = default;
+  ExecutionPlanGraph() noexcept = default;
+  ExecutionPlanGraph(const ExecutionPlanGraph&) = delete;
+  ExecutionPlanGraph& operator=(const ExecutionPlanGraph&) = delete;
+  ExecutionPlanGraph(ExecutionPlanGraph&&) noexcept = default;
+  ExecutionPlanGraph& operator=(ExecutionPlanGraph&&) noexcept = default;
 
-  Span<const FrozenStage> stages() const noexcept {
+  Span<const ExecutionStage> stages() const noexcept {
     return {stages_.data(), stages_.size()};
   }
   Span<const GraphNode> nodes() const noexcept {
@@ -961,13 +961,13 @@ class FrozenExecutionGraph {
   Span<const FieldAccessSpec> ghosts(StageId stage) const noexcept;
   Span<const std::uint8_t> ghost_widths(StageId stage) const noexcept;
   Span<const FieldAccessSpec> invalidations(StageId stage) const noexcept;
-  const FrozenStage* stage(StageId id) const noexcept;
+  const ExecutionStage* stage(StageId id) const noexcept;
   const ResourceContract& resources() const noexcept { return resources_; }
   PlanFingerprint fingerprint() const noexcept { return fingerprint_; }
 
  private:
   friend class ExecutionGraphCompiler;
-  std::vector<FrozenStage> stages_;
+  std::vector<ExecutionStage> stages_;
   std::vector<GraphNode> nodes_;
   std::vector<GraphEdge> edges_;
   std::vector<FieldAccessSpec> reads_;
@@ -990,11 +990,11 @@ class ExecutionGraphCompiler {
 
   Status configure(Span<const GraphFieldSpec> fields) noexcept;
   Status register_stage(const StageSpec& stage) noexcept;
-  Status freeze(FrozenExecutionGraph& out) noexcept;
+  Status bind_plan(ExecutionPlanGraph& out) noexcept;
 #ifdef HUNDUN_ENABLE_TEST_ACCESS
-  Status freeze_for_test(FrozenExecutionGraph& out) noexcept;
+  Status bind_for_test(ExecutionPlanGraph& out) noexcept;
 #endif
-  bool frozen() const noexcept { return frozen_; }
+  bool bound_state() const noexcept { return bound_state_; }
 
  private:
   struct OwnedStageSpec {
@@ -1017,7 +1017,7 @@ class ExecutionGraphCompiler {
   std::vector<GraphFieldSpec> fields_;
   std::vector<OwnedStageSpec> stages_;
   bool configured_{};
-  bool frozen_{};
+  bool bound_state_{};
 };
 
 struct ExecutionCounters {

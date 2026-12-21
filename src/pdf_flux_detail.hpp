@@ -243,7 +243,7 @@ struct StatisticalFluxReport {
 template<class CloseGhosts>
 Status correct_statistical_flux(const CartesianKernelPlan& kernels,
     ConstFieldView accepted_density, ConstFieldView seed,
-    ConstFaceFluxView frozen_flux, ConstFaceFluxView final_flux, double dt,
+    ConstFaceFluxView fixed_flux, ConstFaceFluxView final_flux, double dt,
     Span<const std::uint8_t> activity, bool signed_auxiliary,
     const BoundaryPlan& boundary, ConstFieldView velocity,
     FieldView iterate, FieldView next, HaloEngine& halo, StageId stage,
@@ -282,7 +282,7 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
       (candidate.base && (!valid_cell_view(candidate,cells,0,nc,0) ||
           field_views_overlap(candidate,iterate) || field_views_overlap(candidate,next))) ||
       (audit_only && !candidate.base) ||
-      !valid_flux_view(frozen_flux, cells, frozen_flux.revision) ||
+      !valid_flux_view(fixed_flux, cells, fixed_flux.revision) ||
       !valid_flux_view(final_flux, cells, final_flux.revision) ||
       (activity.size && (activity.size != count || !activity.data)))
     local = {StatusCode::invalid_plan, invalid};
@@ -290,16 +290,16 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
   if(local && immersed) {
     if(immersed_activity.size!=count || !immersed_activity.data || activity.size!=count)
       local={StatusCode::invalid_plan,invalid};
-    if(local)local=immersed->validate_interface_flux(frozen_flux);
+    if(local)local=immersed->validate_interface_flux(fixed_flux);
     if(local)local=immersed->validate_interface_flux(final_flux);
     if(!local)report.failure_reason=5;
   }
   const auto active = [&](std::size_t i) { return !activity.size || activity.data[i]; };
-  const std::array<ConstFaceFieldView,3> base{frozen_flux.x,frozen_flux.y,frozen_flux.z};
+  const std::array<ConstFaceFieldView,3> base{fixed_flux.x,fixed_flux.y,fixed_flux.z};
   const std::array<ConstFaceFieldView,3> final{final_flux.x,final_flux.y,final_flux.z};
   // Arena identity is shared by disjoint fields. Actual storage intervals
   // establish aliasing, including immutable face and density inputs.
-  for (auto flux : {frozen_flux, final_flux})
+  for (auto flux : {fixed_flux, final_flux})
     for (auto face : {flux.x,flux.y,flux.z})
       if (cell_face_views_overlap(iterate,face) || cell_face_views_overlap(next,face))
         local={StatusCode::invalid_plan,invalid};
@@ -329,7 +329,7 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
     row.recheck=0xff;
   };
   // Complete local preflight precedes candidate publication and any halo.
-  for (auto flux : {frozen_flux, final_flux})
+  for (auto flux : {fixed_flux, final_flux})
     for (auto face : {flux.x,flux.y,flux.z})
       for (int z=0;z<face.extents.z && local;++z)
         for (int y=0;y<face.extents.y && local;++y)
@@ -345,8 +345,8 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
         local={StatusCode::invalid_plan,invalid};break;
       }
       const double mn=accepted_density.unchecked(c,0)*cell_volume(kernels,c);
-      const double ms=active(i) ? frozen_density_carrier_mass(frozen_flux,c,mn,a0) : mn;
-      const double mf=active(i) ? frozen_density_carrier_mass(final_flux,c,mn,a0) : mn;
+      const double ms=active(i) ? fixed_density_carrier_mass(fixed_flux,c,mn,a0) : mn;
+      const double mf=active(i) ? fixed_density_carrier_mass(final_flux,c,mn,a0) : mn;
       if (!(mn>0) || !(ms>0) || !(mf>0) || !std::isfinite(mn+ms+mf)) {
         report.failure_reason=1;report.failure_cell=c;report.failure_values={mn,ms,mf};
         local={StatusCode::rejected_step,invalid}; break;
@@ -448,11 +448,11 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
   auto* const previous=staged && cells.x<=64 && line_storage.size>=2*lines
       ? line_storage.data : nullptr;
   auto* const pending_lines=previous ? previous+lines : nullptr;
-  auto* const frozen=previous && !audit_only && coefficients.size>=count
+  auto* const bound_state=previous && !audit_only && coefficients.size>=count
       ? coefficients.data : nullptr;
   // Never fall back to a different update order on allocation failure.
   // The next halo consensus conveys this failure to every participant.
-  if(local_sweeps && !audit_only && !frozen)
+  if(local_sweeps && !audit_only && !bound_state)
     local={StatusCode::invalid_plan,invalid};
   const unsigned wait = local_sweeps ? LocalFluxSweep::wait_mask(boundary) : 63U;
   const Bits valid_x=cells.x>=64 ? ~Bits{} : (Bits{1}<<cells.x)-1;
@@ -573,12 +573,12 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
           pending=flags[j] | flags[j-1] | flags[j+1] | flags[j-pitch] |
               flags[j+pitch] | flags[j-slab] | flags[j+slab];
           if(!pending)continue;
-          if(frozen && active(i)) {
+          if(bound_state && active(i)) {
             // The owner remains a dependency, including at physical
             // boundaries. A changed downstream value cannot affect the
             // upwind RHS. Discard it only for a certified fixed point.
-            const auto in=frozen[i].incoming;
-            unsigned needed=flags[j] | frozen[i].recheck;
+            const auto in=bound_state[i].incoming;
+            unsigned needed=flags[j] | bound_state[i].recheck;
             if(in&1) needed|=flags[j-1];
             if(in&2) needed|=flags[j+1];
             if(in&4) needed|=flags[j-pitch];
@@ -601,12 +601,12 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
           continue;
         }
         FluxStencilRow temporary;
-        auto& coefficients_row=frozen ? frozen[i] : temporary;
+        auto& coefficients_row=bound_state ? bound_state[i] : temporary;
         const bool prepared=iteration==0 && preassemble;
-        if(!frozen || (!sparse && !prepared)) {
+        if(!bound_state || (!sparse && !prepared)) {
           const double mn=accepted_density.unchecked(c,0)*cell_volume(kernels,c);
-          const double ms=frozen_density_carrier_mass(frozen_flux,c,mn,a0);
-          const double mf=frozen_density_carrier_mass(final_flux,c,mn,a0);
+          const double ms=fixed_density_carrier_mass(fixed_flux,c,mn,a0);
+          const double mf=fixed_density_carrier_mass(final_flux,c,mn,a0);
           assemble(c,ms,mf,coefficients_row);
         }
         const auto& dm=coefficients_row.dm;
@@ -653,7 +653,7 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
           // component. No owner or inflow change means identical operands.
           // A half-tolerance bound leaves ample margin for rounding; use
           // the original path unconditionally for borderline values.
-          if(frozen) {
+          if(bound_state) {
             const unsigned bit=1U<<s;
             if(!modified && residual<=.5L*tolerance*scale)
               coefficients_row.recheck&=~bit;
@@ -759,7 +759,7 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
         std::unique_ptr<unsigned char[]> fixed;
         if (iteration==LocalFluxSweep::start)
           fixed.reset(new(std::nothrow) unsigned char[slab*(cells.z+2)]);
-        const LocalFluxSweep sweep{frozen,seed,iterate,next,activity,changed.get(),flags.get(),
+        const LocalFluxSweep sweep{bound_state,seed,iterate,next,activity,changed.get(),flags.get(),
                                    previous,pending_lines,signed_auxiliary,wait,fixed.get()};
         if(!sweep.run(LocalFluxSweep::passes))
           local={StatusCode::rejected_step,invalid};

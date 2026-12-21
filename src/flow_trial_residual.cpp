@@ -136,31 +136,31 @@ Status ProductDriver::Impl::Trial::assemble_pressure_energy_residual(const PisoI
     inspected = assemble_pressure_energy_residual_from_flux(
         pressure_energy_target_flux,
         EquationAssemblyScope::target_coupled);
-  FrozenConvectionFaceField frozen;
+  ConvectionJacobianFaceField bound_state;
   if (inspected) {
     const auto scheme = product.equations.thermophysical_predictor()
                             .enthalpy_convection();
-    const FrozenConvectionContext context{
+    const ConvectionJacobianContext context{
         product.equations.semantic_fingerprint(),
         product.boundary.revision()};
-    const FrozenConvectionFaceOutput output{
-        energy_frozen_x_enthalpy, energy_frozen_y_enthalpy,
-        energy_frozen_z_enthalpy};
+    const ConvectionJacobianFaceOutput output{
+        energy_fixed_x_enthalpy, energy_fixed_y_enthalpy,
+        energy_fixed_z_enthalpy};
     if (product.ibm_equations.has_value() &&
         product.ibm_equations->has_inlet_sources())
-      inspected = product.ibm_equations->freeze_source_convection_faces(
+      inspected = product.ibm_equations->capture_source_convection_faces(
           {IbmInterfaceInletFieldKind::enthalpy, 0U}, scheme,
           pressure_energy_target_flux, as_const(trial_enthalpy), 0U,
-          context, output, frozen);
+          context, output, bound_state);
     else
-      inspected = freeze_cartesian_target_convection_faces(
+      inspected = capture_cartesian_target_convection_faces(
           product.equations.kernels(), scheme,
           pressure_energy_target_flux, as_const(trial_enthalpy), 0U,
-          context, output, frozen);
+          context, output, bound_state);
   }
   inspected = product.reductions.consensus(inspected);
   if (inspected) {
-    pressure_energy_frozen_enthalpy = frozen;
+    pressure_energy_fixed_enthalpy = bound_state;
   }
   return inspected;
 }

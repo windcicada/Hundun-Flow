@@ -30,10 +30,10 @@ PlanSummary CompiledCasePlan::summary() const noexcept {
   return implementation_ == nullptr ? PlanSummary{} : implementation_->summary;
 }
 
-Span<const ProductFreezePhase> CompiledCasePlan::freeze_order() const noexcept {
+Span<const ProductPlanPhase> CompiledCasePlan::binding_order() const noexcept {
   return implementation_ == nullptr
-             ? Span<const ProductFreezePhase>{}
-             : Span<const ProductFreezePhase>{implementation_->phases.data(),
+             ? Span<const ProductPlanPhase>{}
+             : Span<const ProductPlanPhase>{implementation_->phases.data(),
                                               implementation_->phases.size()};
 }
 
@@ -52,7 +52,7 @@ const ArenaLayout* CompiledCasePlan::arena_layout() const noexcept {
   return implementation_ == nullptr ? nullptr : &implementation_->layout;
 }
 
-const FrozenExecutionGraph* CompiledCasePlan::execution_graph() const noexcept {
+const ExecutionPlanGraph* CompiledCasePlan::execution_graph() const noexcept {
   return implementation_ == nullptr ? nullptr : &implementation_->graph;
 }
 

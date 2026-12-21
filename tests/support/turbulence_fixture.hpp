@@ -85,7 +85,7 @@ struct TurbulenceFixture {
     if (!contributions.configure({fields.data(), fields.size()}) ||
         !TurbulencePlan::compile(communicator, spec, geometry, patch, 2U,
                                  41U, contributions, plan) ||
-        !contributions.freeze()) {
+        !contributions.bind_plan()) {
       return false;
     }
     density = make_turbulence_field(0U, patch.cells, 101U, 201U);

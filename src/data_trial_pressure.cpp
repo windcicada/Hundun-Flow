@@ -254,7 +254,7 @@ void ProductDriver::Impl::Trial::prepare_coupling() {
       boundary_thermo_workspace.data
           ? boundary_thermo_workspace.data + boundary_workspace_half : nullptr,
       boundary_thermo_workspace.size - boundary_workspace_half};
-  cold_freeze_sgs = false;
+  cold_hold_sgs = false;
 
   if (status)
     status = runtime_write_view(product.fields.pressure_diagonal,
@@ -374,9 +374,9 @@ void ProductDriver::Impl::Trial::prepare_coupling() {
         energy_assembly_z_coefficient);
   if (status)
     status = make_pressure_face_views(
-        product.energy_frozen_enthalpy_face_storage, cells,
-        energy_frozen_x_enthalpy, energy_frozen_y_enthalpy,
-        energy_frozen_z_enthalpy);
+        product.energy_fixed_enthalpy_face_storage, cells,
+        energy_fixed_x_enthalpy, energy_fixed_y_enthalpy,
+        energy_fixed_z_enthalpy);
   if (status)
     status = make_pressure_face_views(
         product.energy_directional_enthalpy_face_storage, cells,

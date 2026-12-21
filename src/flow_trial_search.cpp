@@ -102,17 +102,17 @@ Status ProductDriver::Impl::Trial::run_pressure_energy_candidate_loop(std::uint8
   loop.maximum_pressure_direction = global_direction[0U];
   loop.maximum_enthalpy_direction = global_direction[1U];
 
-  PisoFrozenMomentumStageAuthority frozen;
+  PisoFixedMomentumStageAuthority bound_state;
   candidate_status =
-      product.coupler.make_frozen_momentum_stage_authority(
-          intermediate, pressure, frozen);
+      product.coupler.make_fixed_momentum_stage_authority(
+          intermediate, pressure, bound_state);
   if (!candidate_status)
     return Status{candidate_status.code,
                   kProductPressureEnergy + 101U};
-  loop.authority = frozen;
+  loop.authority = bound_state;
   const auto tracked_evaluate =
       [&](double alpha, std::size_t ordinal,
-          const PisoFrozenMomentumExactCandidateCertificate*
+          const PisoFixedMomentumExactCandidateCertificate*
               exact_baseline,
           PressureEnergyCandidateArtifacts& artifacts) {
         auto& total = run.pressure_energy_globalization.work;
@@ -128,7 +128,7 @@ Status ProductDriver::Impl::Trial::run_pressure_energy_candidate_loop(std::uint8
         const auto begin = std::chrono::steady_clock::now();
         const auto before_phases = current.local_phase_nanoseconds;
         const Status result = evaluate_pressure_energy_candidate(
-            corrector, frozen, pressure, exact_baseline, loop.direction,
+            corrector, bound_state, pressure, exact_baseline, loop.direction,
             alpha, ordinal, baseline_flux, artifacts);
         for (std::size_t i = 0U; i < before_phases.size(); ++i)
           total.local_phase_nanoseconds[i] +=
@@ -286,8 +286,8 @@ Status ProductDriver::Impl::Trial::run_pressure_energy_candidate_loop(std::uint8
   // still proves that the alpha-zero scaled corrections are exactly
   // zero and binds the complete exact baseline residual/state/flux.
   if (baseline_terminal_compatible) {
-    candidate_status = product.coupler.certify_frozen_momentum_stationary(
-        frozen, loop.exact_baseline,
+    candidate_status = product.coupler.certify_fixed_momentum_stationary(
+        bound_state, loop.exact_baseline,
         baseline.global_normalized_continuity,
         baseline.global_normalized_energy, product.reductions,
         loop.stationary);
@@ -312,7 +312,7 @@ Status ProductDriver::Impl::Trial::run_pressure_energy_candidate_loop(std::uint8
         [&](const PressureEnergyCandidateArtifacts& artifacts,
             const PressureEnergyGlobalizationSample& sample,
             double alpha) noexcept {
-          const PisoFrozenMomentumExactCandidateCertificate& exact =
+          const PisoFixedMomentumExactCandidateCertificate& exact =
               artifacts.exact_certificate;
           return exact.valid() && exact.alpha() == alpha &&
                  exact.corrector() == corrector &&
@@ -545,7 +545,7 @@ Status ProductDriver::Impl::Trial::run_pressure_energy_candidate_loop(std::uint8
   loop.replay_valid = static_cast<bool>(candidate_status);
   const DriverResourceReport candidate_resource_after =
       run.resource_snapshot();
-  const FrozenStage* const candidate_stage =
+  const ExecutionStage* const candidate_stage =
       product.graph.stage(corrector == 1U ? 40U : 50U);
   const bool monotonic_candidate_resources =
       candidate_resource_after.structured_messages >=

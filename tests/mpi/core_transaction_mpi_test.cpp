@@ -77,7 +77,7 @@ bool make_layers(StateLayers& layers, FieldId& field) {
   FieldRegistry registry;
   FieldSchema schema;
   if (!registry.declare_field("state", 1U, 1U, field) ||
-      !registry.freeze(schema)) {
+      !registry.bind_plan(schema)) {
     return false;
   }
   const std::array requests{
@@ -579,7 +579,7 @@ int main(int argc, char** argv) {
   passed &= test_rank_local_final_flux_preflight_is_atomic(rank);
   passed = all_true(passed);
   if (rank == 0 && !passed) {
-    std::cerr << "v04 core transaction MPI test failed for " << size
+    std::cerr << "core transaction MPI test failed for " << size
               << " ranks\n";
   }
   MPI_Finalize();

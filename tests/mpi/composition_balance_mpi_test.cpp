@@ -27,7 +27,7 @@ int main(int argc,char** argv) {
     add(0,Ledger::chemistry,-2);add(1,Ledger::chemistry,18);
     total(Ledger::transport,2);
     for(unsigned f=0;f<2;++f) {
-      ledger.freeze_transport(0,.5/ranks);ledger.freeze_transport(1,.25/ranks);
+      ledger.hold_transport(0,.5/ranks);ledger.hold_transport(1,.25/ranks);
     }
     ledger.start_pressure();ledger.add_pressure(0,9);ledger.add_pressure(1,9);
     ledger.start_pressure();total(Ledger::pressure,.25);
@@ -71,7 +71,7 @@ int main(int argc,char** argv) {
     quiet.add_storage(0,1./ranks,rho,rho,.232,.232);
     quiet.add_storage(1,1./ranks,rho,rho,0,0);
     for(unsigned f=0;f<2;++f) {
-      quiet.freeze_transport(0,2e-16/ranks);quiet.freeze_transport(1,0);
+      quiet.hold_transport(0,2e-16/ranks);quiet.hold_transport(1,0);
       quiet.add_pressure(0,0);quiet.add_pressure(1,0);
     }
     HUNDUN_CHECK(quiet.finish(reductions,report));
@@ -95,7 +95,7 @@ int main(int argc,char** argv) {
       const double value=term==Ledger::temporal ? 1. : term==Ledger::density_update ? .5 : .25;
       split.add(0,term,value/ranks);split.add_total(term,value/ranks);
     }
-    split.freeze_transport(0,0);split.freeze_transport(1,0);
+    split.hold_transport(0,0);split.hold_transport(1,0);
     split.add_pressure(0,0);split.add_pressure(1,0);
     HUNDUN_CHECK(split.finish(reductions,report));
     HUNDUN_CHECK_NEAR(report.species_balance[0].defect,1.,1e-14);

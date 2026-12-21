@@ -214,7 +214,7 @@ bool test_full_step_is_selected_first() {
          expect(certificate.valid(), "selection returns a typed certificate") &&
          expect(certificate.scope ==
                     PressureEnergyGlobalizationScope::
-                        frozen_momentum_continuity_energy_globalization &&
+                        fixed_momentum_continuity_energy_globalization &&
                     certificate.corrector == 1U &&
                     certificate.target_time == baseline.target_time &&
                     certificate.correction_direction ==
@@ -270,7 +270,7 @@ bool test_safeguarded_extrapolation_is_distinct_and_fail_closed() {
   return passed;
 }
 
-bool test_evaluated_prefix_selects_without_requiring_the_frozen_tail() {
+bool test_evaluated_prefix_selects_without_requiring_the_fixed_tail() {
   const auto baseline = make_baseline(2U);
   auto candidates = make_candidates(baseline);
   candidates[0U].global_normalized_continuity = 1.1;
@@ -518,7 +518,7 @@ bool test_last_ladder_point_and_no_full_newton_claim() {
   return passed;
 }
 
-bool test_joint_l2_policy_has_distinct_frozen_provenance() {
+bool test_joint_l2_policy_has_distinct_fixed_provenance() {
   // Frozen from the original f5e0fcd L-infinity policy.  Keep this literal:
   // it is the mutation oracle proving that a merit-policy change cannot reuse
   // the prior schema identity.
@@ -590,7 +590,7 @@ int main(int argc, char** argv) {
   bool passed = test_full_step_is_selected_first();
   passed &= test_gtmc_converged_energy_does_not_block_continuity_descent();
   passed &= test_safeguarded_extrapolation_is_distinct_and_fail_closed();
-  passed &= test_evaluated_prefix_selects_without_requiring_the_frozen_tail();
+  passed &= test_evaluated_prefix_selects_without_requiring_the_fixed_tail();
   passed &= test_non_decreasing_full_step_is_rejected_before_c2_half_step();
   passed &= test_armijo_envelope_is_stricter_than_any_decrease();
   passed &= test_coupled_merit_accepts_physical_residual_exchange();
@@ -599,7 +599,7 @@ int main(int argc, char** argv) {
   passed &= test_positivity_alone_does_not_authorize_a_step();
   passed &= test_nonfinite_and_inadmissible_candidates_are_skipped();
   passed &= test_last_ladder_point_and_no_full_newton_claim();
-  passed &= test_joint_l2_policy_has_distinct_frozen_provenance();
+  passed &= test_joint_l2_policy_has_distinct_fixed_provenance();
   passed &= test_selection_is_allocation_free_and_rank_independent();
   const int local = passed ? 1 : 0;
   int global = 0;

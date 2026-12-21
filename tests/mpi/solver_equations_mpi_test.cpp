@@ -168,7 +168,7 @@ bool make_dependencies(MPI_Comm communicator, Dependencies& out,
   const std::array<FieldId, 8U> fields{0U, 1U, 2U, 3U,
                                       4U, 5U, 6U, 7U};
   return out.contributions.configure({fields.data(), fields.size()}) &&
-         out.contributions.freeze();
+         out.contributions.bind_plan();
 }
 
 bool make_dependencies(
@@ -1619,22 +1619,22 @@ bool test_conservative_momentum_predictor_limiter(MPI_Comm world, int rank) {
       rank,
       "limited partition-face pairs have the decomposition-invariant RHS oracle and are conservative, bounded, spatially local, and direction preserving");
   fill(velocity, 0.0);
-  const std::vector<double> fast_path_rhs = rhs.bytes;
+  const std::vector<double> direct_path_rhs = rhs.bytes;
   const LinearReductionCounters counters_before = reductions.counters();
-  MomentumPredictorLimiterReport fast_path_report;
-  const Status fast_path_status = limit_momentum_predictor_correction(
+  MomentumPredictorLimiterReport direct_path_report;
+  const Status direct_path_status = limit_momentum_predictor_correction(
       world, plan.momentum(), dependencies.boundary,
       dependencies.patch, assembly, as_const(velocity.view),
       as_const(density.view), limiter_step_dt, limiter_cfl_limit, flux, {},
       limiter_system, limiter_workspace, limiter_halo, reductions,
-      fast_path_report);
+      direct_path_report);
   const LinearReductionCounters counters_after = reductions.counters();
   passed &= expect(
-      static_cast<bool>(fast_path_status) && !fast_path_report.limited &&
-          fast_path_report.activations == 0U &&
-          !fast_path_report.correction_metrics_applicable &&
-          fast_path_report.active_correction_faces == 0U &&
-          fast_path_report.theta == 1.0 && rhs.bytes == fast_path_rhs &&
+      static_cast<bool>(direct_path_status) && !direct_path_report.limited &&
+          direct_path_report.activations == 0U &&
+          !direct_path_report.correction_metrics_applicable &&
+          direct_path_report.active_correction_faces == 0U &&
+          direct_path_report.theta == 1.0 && rhs.bytes == direct_path_rhs &&
           counters_after.calls == counters_before.calls + 3U &&
           counters_after.blocking_operations ==
               counters_before.blocking_operations + 3U,
@@ -2227,7 +2227,7 @@ bool test_piso_intermediate_halo_oracle(MPI_Comm world, int rank) {
       static_cast<bool>(flux_registry.declare_field(
           "distributed.piso_flux_history", 1U, 0U, flux_dependency)) &&
           flux_dependency == 0U &&
-          static_cast<bool>(flux_registry.freeze(flux_schema)) &&
+          static_cast<bool>(flux_registry.bind_plan(flux_schema)) &&
           static_cast<bool>(ArenaLayout::compile(
               flux_schema,
               {flux_requests.data(), flux_requests.size()}, flux_layout)) &&

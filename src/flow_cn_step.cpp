@@ -51,8 +51,8 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
 
   // This branch returns before the PISO enthalpy reconstruction. Its
   // preallocated face workspace holds the common scalar conductance.
-  cn.mixture_workspace = {energy_frozen_x_enthalpy,
-      energy_frozen_y_enthalpy,energy_frozen_z_enthalpy,step.generation};
+  cn.mixture_workspace = {energy_fixed_x_enthalpy,
+      energy_fixed_y_enthalpy,energy_fixed_z_enthalpy,step.generation};
 
   cn.mixture_species = std::vector<ConstFieldView>(run.species_trial.size());
   cn.mixture_energy_residual = std::vector<double>(run.species_trial.empty() ? 0U :
@@ -461,7 +461,7 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
       for(unsigned refinement_pass=0; refinement_pass<2; ++refinement_pass) {
         double refinement_local[2]{}; // represented velocity change, speed
         const double reference_begin = MPI_Wtime();
-        cold_freeze_sgs = false;
+        cold_hold_sgs = false;
         std::vector<double> endpoint_velocity;
         endpoint_velocity.reserve(std::size_t(cells.x) * cells.y * cells.z *
                                   3);
@@ -484,7 +484,7 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
         if (!status)
           return status;
 
-        cold_freeze_sgs = true;
+        cold_hold_sgs = true;
         Status probe_status =
             history(product.fields.rho, equation_state.density);
         if (probe_status)

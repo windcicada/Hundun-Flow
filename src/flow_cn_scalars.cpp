@@ -560,7 +560,7 @@ Status ProductDriver::Impl::Trial::solve_cold_scalars(CnSweep& cn, unsigned cold
     detail::ColdPressureOperator hop(hrows, cells, product.krylov_halo,
                                      identity);
     const bool compact_h=dual_esf && detail::cold_flow_reuse();
-    if (compact_h) hop.prepare_frozen_stencil(product.esf.stencil_storage());
+    if (compact_h) hop.prepare_fixed_stencil(product.esf.stencil_storage());
     detail::ColdPressureDilu hpc(hrows, cells, identity, false,
         compact_h ? product.esf.pressure_sweeps() : nullptr);
     status = hpc.prepare();

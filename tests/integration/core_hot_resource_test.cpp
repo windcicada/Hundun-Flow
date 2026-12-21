@@ -102,12 +102,12 @@ bool expect(bool condition, const char* description) {
   return condition;
 }
 
-ResourceCounters observe_contract(const FrozenExecutionGraph& graph) noexcept {
+ResourceCounters observe_contract(const ExecutionPlanGraph& graph) noexcept {
   ResourceCounters counters;
   counters.peak_workspace_bytes = graph.resources().max_live_workspace_bytes;
-  const Span<const FrozenStage> stages = graph.stages();
+  const Span<const ExecutionStage> stages = graph.stages();
   for (std::size_t index = 0U; index < stages.size; ++index) {
-    const FrozenStage& stage = stages.data[index];
+    const ExecutionStage& stage = stages.data[index];
     ResourceCounters increment;
     increment.merged_halo_messages = stage.resources.merged_halo_messages;
     increment.merged_halo_bytes = stage.resources.merged_halo_bytes;
@@ -130,13 +130,13 @@ bool run() {
       MPI_COMM_SELF, test::product_model({18, 12, 8}), {}, plan);
   if (!expect(static_cast<bool>(status), "resource fixture freezes"))
     return false;
-  const FrozenExecutionGraph* graph = plan.execution_graph();
+  const ExecutionPlanGraph* graph = plan.execution_graph();
   if (!expect(graph != nullptr, "sealed graph is available")) return false;
   const std::uintptr_t state = plan.state_storage_address();
   const std::uintptr_t krylov = plan.krylov_storage_address();
   const std::uintptr_t mg = plan.mg_storage_address();
-  const FrozenStage* first_corrector = graph->stage(40U);
-  const FrozenStage* final_corrector = graph->stage(50U);
+  const ExecutionStage* first_corrector = graph->stage(40U);
+  const ExecutionStage* final_corrector = graph->stage(50U);
   bool passed = true;
   passed &= expect(first_corrector != nullptr && final_corrector != nullptr &&
                        first_corrector->resources.cache_publishes == 0U &&

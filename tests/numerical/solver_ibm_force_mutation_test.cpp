@@ -141,7 +141,7 @@ bool test_force_cache_rollback_and_commit() {
   FieldId dependency = 0U;
   passed &= expect(registry.declare_field("force.dependency", 1U, 0U,
                                          dependency) &&
-                       registry.freeze(schema),
+                       registry.bind_plan(schema),
                    "force cache transaction schema freezes");
   const std::array requests{ArenaFieldRequest{
       dependency, {1, 1, 1}, {0U}, FieldLifetime::state_layer}};

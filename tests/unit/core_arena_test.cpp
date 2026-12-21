@@ -79,7 +79,7 @@ bool make_schema(FieldSchema& schema, FieldId& velocity, FieldId& pressure,
                        registry.declare_field("operator_workspace", 2U, 0U,
                                               workspace)),
                    "workspace field declaration succeeds");
-  passed &= expect(static_cast<bool>(registry.freeze(schema)),
+  passed &= expect(static_cast<bool>(registry.bind_plan(schema)),
                    "synthetic schema freezes");
   return passed;
 }

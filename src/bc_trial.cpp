@@ -264,7 +264,7 @@ Status ProductDriver::Impl::Trial::refresh_coupled_state(StageId halo_stage, Bou
   if (refreshed)
     refreshed = runtime_write_view(product.fields.effective_viscosity,
                                    effective_viscosity);
-  if (refreshed && !cold_freeze_sgs) {
+  if (refreshed && !cold_hold_sgs) {
     const TurbulenceUpdateInput turbulence_input{
         as_const(trial_density), as_const(molecular_viscosity), {},
         velocity_gradient.revision, as_const(velocity_gradient)};

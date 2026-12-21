@@ -213,7 +213,7 @@ struct Workspace final {
   std::shared_ptr<Cantera::Reactor> reactor;
   std::unique_ptr<Cantera::ReactorNet> network;
   std::unique_ptr<detail::KeroseneMaterial> kerosene;
-  std::unique_ptr<detail::FrozenMolar> molar;
+  std::unique_ptr<detail::MolarReactor> molar;
   std::vector<double> query_diffusion, query_enthalpies, query_rates;
   std::vector<double> advance_fractions, advance_delta;
   bool reference_tolerances_initialized{};
@@ -310,7 +310,7 @@ Workspace make_workspace(const std::filesystem::path &mechanism,
   result.kinetics = result.solution->kinetics();
   result.kerosene = detail::kerosene_material(result.solution);
   result.transport = result.solution->transport();
-  result.molar=std::make_unique<detail::FrozenMolar>(*result.thermo,*result.kinetics);
+  result.molar=std::make_unique<detail::MolarReactor>(*result.thermo,*result.kinetics);
   result.reactor = std::make_shared<Cantera::IdealGasConstPressureReactor>(
       result.solution, false);
   result.network = std::make_unique<Cantera::ReactorNet>(result.reactor);
@@ -829,7 +829,7 @@ CanteraBackend::advance_gas(const portable::GasAdvanceQuery &r,
               absolute_tolerance, impl_->controls.maximum_internal_steps - total_steps,
               w.advance_fractions,impl_->controls.molar_reference_controls);
           count = w.kerosene->steps();
-        } else if(impl_->controls.frozen_material_interval) {
+        } else if(impl_->controls.fixed_material_interval) {
           integration_started=true;
           w.molar->integrate(r.duration_s,impl_->controls.maximum_internal_steps-total_steps,
               relative_tolerance,absolute_tolerance,impl_->controls.molar_reference_controls,w.advance_fractions);
@@ -876,7 +876,7 @@ CanteraBackend::advance_gas(const portable::GasAdvanceQuery &r,
         // A frozen-T reactor intentionally carries sensible/formation imbalance
         // until the final PH closure below. Only the coupled thermal reactor
         // must already conserve enthalpy at this intermediate boundary.
-        if (!impl_->controls.molar_reference_controls && !impl_->controls.frozen_material_interval && !w.kerosene && std::abs(w.thermo->enthalpy_mass() - r.state.enthalpy_j_per_kg) >
+        if (!impl_->controls.molar_reference_controls && !impl_->controls.fixed_material_interval && !w.kerosene && std::abs(w.thermo->enthalpy_mass() - r.state.enthalpy_j_per_kg) >
             1e-8 * std::max(1., std::abs(r.state.enthalpy_j_per_kg))) {
           return portable::Status::conservation_failure;
         }
@@ -952,7 +952,7 @@ CanteraBackend::advance_gas(const portable::GasAdvanceQuery &r,
       if (integration_started && !steps_recorded) {
         try {
           const auto count = w.kerosene ? w.kerosene->steps() :
-              (impl_->controls.frozen_material_interval ? w.molar->steps() : w.network->solverStats()["steps"].asInt());
+              (impl_->controls.fixed_material_interval ? w.molar->steps() : w.network->solverStats()["steps"].asInt());
           if (count < 0) total_steps = impl_->controls.maximum_internal_steps;
           else total_steps += static_cast<unsigned>(count);
         } catch (...) {

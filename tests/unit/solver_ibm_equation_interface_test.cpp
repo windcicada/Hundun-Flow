@@ -599,7 +599,7 @@ bool test_prescribed_interface_mass_flux() {
   OwnedFace x_values = make_face(CartesianAxis::x, cells, 212U);
   OwnedFace y_values = make_face(CartesianAxis::y, cells, 212U);
   OwnedFace z_values = make_face(CartesianAxis::z, cells, 212U);
-  const FrozenConvectionFaceOutput face_values{
+  const ConvectionJacobianFaceOutput face_values{
       x_values.view, y_values.view, z_values.view};
   const auto source_value = [&]() {
     const ImmersedLink& link = links.data[source_index];
@@ -740,40 +740,40 @@ bool test_prescribed_interface_mass_flux() {
   // same fixed-face authority must survive the generic and compiled paths.
   passed &= expect(interface.constrain_interface_flux(flux),
                    "source-aware frozen face starts from authoritative phi");
-  OwnedFace frozen_x = make_face(CartesianAxis::x, cells, 213U);
-  OwnedFace frozen_y = make_face(CartesianAxis::y, cells, 213U);
-  OwnedFace frozen_z = make_face(CartesianAxis::z, cells, 213U);
-  const FrozenConvectionFaceOutput frozen_output{
-      frozen_x.view, frozen_y.view, frozen_z.view};
+  OwnedFace fixed_x = make_face(CartesianAxis::x, cells, 213U);
+  OwnedFace fixed_y = make_face(CartesianAxis::y, cells, 213U);
+  OwnedFace fixed_z = make_face(CartesianAxis::z, cells, 213U);
+  const ConvectionJacobianFaceOutput fixed_output{
+      fixed_x.view, fixed_y.view, fixed_z.view};
   OwnedFace direction_x = make_face(CartesianAxis::x, cells, 214U);
   OwnedFace direction_y = make_face(CartesianAxis::y, cells, 214U);
   OwnedFace direction_z = make_face(CartesianAxis::z, cells, 214U);
-  const FrozenConvectionFaceOutput directional_output{
+  const ConvectionJacobianFaceOutput directional_output{
       direction_x.view, direction_y.view, direction_z.view};
-  const FrozenConvectionContext frozen_context{91001U, 91002U};
-  FrozenConvectionFaceField frozen;
-  FrozenConvectionFaceDirectionalDerivative ordinary_derivative;
-  passed &= expect(freeze_cartesian_target_convection_faces(
+  const ConvectionJacobianContext fixed_context{91001U, 91002U};
+  ConvectionJacobianFaceField bound_state;
+  ConvectionJacobianFaceDirectionalDerivative ordinary_derivative;
+  passed &= expect(capture_cartesian_target_convection_faces(
                        kernels, ConvectionScheme::limited_central2,
                        as_const(flux), as_const(transported.view), 0U,
-                       frozen_context, frozen_output, frozen) &&
+                       fixed_context, fixed_output, bound_state) &&
                        interface.override_source_face_values(
                            {IbmInterfaceInletFieldKind::enthalpy, 0U},
-                           IbmInterfaceInletEvaluation::value, frozen_output),
+                           IbmInterfaceInletEvaluation::value, fixed_output),
                    "legacy freeze can be followed by an unsafe source overwrite");
-  passed &= expect(differentiate_frozen_cartesian_target_convection_faces(
+  passed &= expect(differentiate_fixed_cartesian_target_convection_faces(
                        kernels, ConvectionScheme::limited_central2,
                        as_const(flux), as_const(transported.view), 0U,
-                       frozen_context,
-                       FrozenConvectionLinearizationPolicy::
+                       fixed_context,
+                       ConvectionJacobianLinearizationPolicy::
                            semismooth_generalized_zero_slope,
-                       frozen, as_const(transported.view), 0U,
+                       bound_state, as_const(transported.view), 0U,
                        directional_output, ordinary_derivative)
                            .code == StatusCode::invalid_plan,
                    "ordinary certificate rejects overwritten source h as stale");
-  const auto frozen_source_value = [&]() {
-    return select(FaceFluxView{frozen_output.x, frozen_output.y,
-                               frozen_output.z, 24U, {}},
+  const auto fixed_source_value = [&]() {
+    return select(FaceFluxView{fixed_output.x, fixed_output.y,
+                               fixed_output.z, 24U, {}},
                   source_link.direction)
         .unchecked(face_index(source_link));
   };
@@ -784,94 +784,94 @@ bool test_prescribed_interface_mass_flux() {
         .unchecked(face_index(source_link));
   };
   for (ConvectionScheme scheme : schemes_to_test) {
-    FrozenConvectionFaceDirectionalDerivative derivative;
-    passed &= expect(interface.freeze_source_convection_faces(
+    ConvectionJacobianFaceDirectionalDerivative derivative;
+    passed &= expect(interface.capture_source_convection_faces(
                          {IbmInterfaceInletFieldKind::enthalpy, 0U}, scheme,
                          as_const(flux), as_const(transported.view), 0U,
-                         frozen_context, frozen_output, frozen) &&
-                         frozen.fixed_faces.size == 1U &&
-                         frozen.fixed_face_authority ==
+                         fixed_context, fixed_output, bound_state) &&
+                         bound_state.fixed_faces.size == 1U &&
+                         bound_state.fixed_face_authority ==
                              interface.fingerprint() &&
-                         frozen_source_value() == 450000.0 &&
-                         interface.validate_frozen_source_face_values(
+                         fixed_source_value() == 450000.0 &&
+                         interface.validate_fixed_source_face_values(
                              {IbmInterfaceInletFieldKind::enthalpy, 0U},
-                             frozen) &&
-                         differentiate_frozen_cartesian_target_convection_faces(
+                             bound_state) &&
+                         differentiate_fixed_cartesian_target_convection_faces(
                              kernels, scheme, as_const(flux),
-                             as_const(transported.view), 0U, frozen_context,
-                             FrozenConvectionLinearizationPolicy::
+                             as_const(transported.view), 0U, fixed_context,
+                             ConvectionJacobianLinearizationPolicy::
                                  semismooth_generalized_zero_slope,
-                             frozen, as_const(transported.view), 0U,
+                             bound_state, as_const(transported.view), 0U,
                              directional_output, derivative) &&
                          directional_source_value() == 0.0 &&
                          !std::signbit(directional_source_value()),
                      "all generic E_h schemes freeze h_in and return fixed +0");
   }
-  passed &= expect(interface.freeze_source_convection_faces(
+  passed &= expect(interface.capture_source_convection_faces(
                        {IbmInterfaceInletFieldKind::enthalpy, 0U},
                        ConvectionScheme::limited_central2, as_const(flux),
-                       as_const(transported.view), 0U, frozen_context,
-                       frozen_output, frozen),
+                       as_const(transported.view), 0U, fixed_context,
+                       fixed_output, bound_state),
                    "limited E_h source face refreezes for compiled replay");
-  const std::size_t branch_count = frozen_x.values.size() +
-                                   frozen_y.values.size() +
-                                   frozen_z.values.size();
+  const std::size_t branch_count = fixed_x.values.size() +
+                                   fixed_y.values.size() +
+                                   fixed_z.values.size();
   std::vector<std::uint16_t> branch_storage(branch_count);
-  FrozenConvectionBranchPlan branches;
+  ConvectionJacobianBranchPlan branches;
   for (ConvectionScheme scheme : {ConvectionScheme::limited_central2,
                                   ConvectionScheme::tvd2}) {
-    passed &= expect(interface.freeze_source_convection_faces(
+    passed &= expect(interface.capture_source_convection_faces(
                          {IbmInterfaceInletFieldKind::enthalpy, 0U}, scheme,
                          as_const(flux), as_const(transported.view), 0U,
-                         frozen_context, frozen_output, frozen) &&
-                         compile_frozen_limited_convection_branches(
+                         fixed_context, fixed_output, bound_state) &&
+                         compile_fixed_limited_convection_branches(
                              kernels, scheme, as_const(flux),
-                             as_const(transported.view), 0U, frozen_context,
-                             FrozenConvectionLinearizationPolicy::
+                             as_const(transported.view), 0U, fixed_context,
+                             ConvectionJacobianLinearizationPolicy::
                                  semismooth_generalized_zero_slope,
-                             frozen,
+                             bound_state,
                              {{branch_storage.data(), branch_storage.size()}},
                              branches) &&
-                         validate_frozen_limited_convection_branches(
+                         validate_fixed_limited_convection_branches(
                              kernels, as_const(flux), as_const(transported.view),
-                             0U, frozen_context, frozen, branches) &&
-                         apply_frozen_limited_convection_branches(
+                             0U, fixed_context, bound_state, branches) &&
+                         apply_fixed_limited_convection_branches(
                              kernels, branches, as_const(transported.view), 0U,
                              directional_output) &&
                          directional_source_value() == 0.0 &&
                          !std::signbit(directional_source_value()),
                      "LC2/TVD2 cache preserves prescribed inlet derivative +0");
   }
-  passed &= expect(interface.freeze_source_convection_faces(
+  passed &= expect(interface.capture_source_convection_faces(
                        {IbmInterfaceInletFieldKind::enthalpy, 0U},
                        ConvectionScheme::limited_central2, as_const(flux),
-                       as_const(transported.view), 0U, frozen_context,
-                       frozen_output, frozen),
+                       as_const(transported.view), 0U, fixed_context,
+                       fixed_output, bound_state),
                    "legacy LC2 entry point keeps its original scheme");
-  passed &= expect(compile_frozen_limited_central2_branches(
+  passed &= expect(compile_fixed_limited_central2_branches(
                        kernels, as_const(flux), as_const(transported.view), 0U,
-                       frozen_context,
-                       FrozenConvectionLinearizationPolicy::
+                       fixed_context,
+                       ConvectionJacobianLinearizationPolicy::
                            semismooth_generalized_zero_slope,
-                       frozen,
+                       bound_state,
                        {{branch_storage.data(), branch_storage.size()}},
                        branches) &&
-                       apply_frozen_limited_central2_branches(
+                       apply_fixed_limited_central2_branches(
                            kernels, branches, as_const(transported.view), 0U,
                            directional_output) &&
                        directional_source_value() == 0.0 &&
                        !std::signbit(directional_source_value()),
                    "compiled E_h replays the same canonical fixed-source +0");
-  const double certified_source_value = frozen_source_value();
-  select(FaceFluxView{frozen_output.x, frozen_output.y, frozen_output.z, 24U,
+  const double certified_source_value = fixed_source_value();
+  select(FaceFluxView{fixed_output.x, fixed_output.y, fixed_output.z, 24U,
                       {}},
          source_link.direction)
       .unchecked(face_index(source_link)) = certified_source_value + 1.0;
-  passed &= expect(interface.validate_frozen_source_face_values(
-                       {IbmInterfaceInletFieldKind::enthalpy, 0U}, frozen)
+  passed &= expect(interface.validate_fixed_source_face_values(
+                       {IbmInterfaceInletFieldKind::enthalpy, 0U}, bound_state)
                            .code == StatusCode::invalid_plan,
                    "tampered frozen h_in is rejected by source authority");
-  select(FaceFluxView{frozen_output.x, frozen_output.y, frozen_output.z, 24U,
+  select(FaceFluxView{fixed_output.x, fixed_output.y, fixed_output.z, 24U,
                       {}},
          source_link.direction)
       .unchecked(face_index(source_link)) = certified_source_value;
@@ -909,7 +909,7 @@ bool test_prescribed_interface_mass_flux() {
         spec.effective_viscosity, spec.pressure_compressibility, spec.velocity_gradient};
     passed &= expect(ThermodynamicsPlan::compile(model.thermophysics, {}, thermo) &&
         TransportPlan::compile(model.thermophysics, thermo, transport) &&
-        contributions.configure({fields.data(), fields.size()}) && contributions.freeze() &&
+        contributions.configure({fields.data(), fields.size()}) && contributions.bind_plan() &&
         EquationPlanSet::compile(MPI_COMM_SELF, schemes, fixture.geometry, fixture.patch,
             physical_boundary, contributions, thermo, transport, spec, equations),
         "source-bearing momentum equation plans compile");
@@ -2127,7 +2127,7 @@ bool run() {
     const bool compiled = ThermodynamicsPlan::compile(model.thermophysics, {}, thermodynamics) &&
         TransportPlan::compile(model.thermophysics, thermodynamics, transport) &&
         contributions.configure({declared.data(), declared.size()}) &&
-        contributions.freeze() && EquationPlanSet::compile(
+        contributions.bind_plan() && EquationPlanSet::compile(
             MPI_COMM_SELF, schemes, fixture.geometry, fixture.patch,
             physical_boundary, contributions, thermodynamics, transport, spec, equations);
     if (!expect(compiled, "accepted IBM rate equation plans compile")) return false;

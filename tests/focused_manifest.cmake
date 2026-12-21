@@ -2,7 +2,7 @@
 # Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 # Release-gate correctness manifest.  Keep this list explicit: adding a test
-# requires a candidate-identity change and cannot silently broaden a frozen
+# requires a candidate-identity change and cannot silently broaden a bound_state
 # selector.  Small-grid timings are intentionally absent; core_hot_resource is
 # a lifecycle/allocation contract, not a performance acceptance test.
 set(HUNDUN_FOCUSED_TESTS
@@ -128,11 +128,11 @@ set(HUNDUN_FOCUSED_TESTS
   mesh_ibm_plan_2
   mesh_ibm_plan_4
   core_execution_graph
-  core_product_freeze
+  product_plan
   core_hot_resource
-  core_product_freeze_mpi_1
-  core_product_freeze_mpi_2
-  core_product_freeze_mpi_4
+  product_plan_mpi_1
+  product_plan_mpi_2
+  product_plan_mpi_4
   core_product_localized_immersed_compile_mpi_2
   core_product_localized_immersed_compile_mpi_4
   core_product_localized_immersed_bind_fail_close_mpi_2
@@ -272,7 +272,7 @@ set(HUNDUN_FOCUSED_SANITIZER_TESTS
   mesh_ibm_plan_1
   mesh_ibm_plan_2
   app_driver
-  core_product_freeze
+  product_plan
   core_product_localized_immersed_compile_mpi_2
   core_product_localized_immersed_bind_fail_close_mpi_2
   core_candidate_globalization_red_mpi_1

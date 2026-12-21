@@ -71,7 +71,7 @@ bool test_decomposition_and_cache(int rank, int size) {
   AttemptTransaction transaction;
   FinalForceCache cache;
   passed &= expect(registry.declare_field("force.mpi", 1U, 0U, dependency) &&
-                       registry.freeze(schema) &&
+                       registry.bind_plan(schema) &&
                        ArenaLayout::compile(
                            schema, {requests.data(), requests.size()}, layout) &&
                        StateLayers::allocate(layout, layers) &&

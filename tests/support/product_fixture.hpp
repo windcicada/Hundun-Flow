@@ -77,16 +77,16 @@ inline ValidatedModel product_model(Int3 cells = {17, 11, 7}) {
   return model;
 }
 
-inline constexpr std::array<ProductFreezePhase, 10U> kFreezeOrder{{
-    ProductFreezePhase::geometry_and_decomposition,
-    ProductFreezePhase::capability_registration,
-    ProductFreezePhase::logical_analysis,
-    ProductFreezePhase::schema_and_allocation,
-    ProductFreezePhase::plan_instantiation,
-    ProductFreezePhase::numeric_capacity,
-    ProductFreezePhase::communication_binding,
-    ProductFreezePhase::view_and_graph_binding,
-    ProductFreezePhase::validation,
-    ProductFreezePhase::sealed}};
+inline constexpr std::array<ProductPlanPhase, 10U> kBindingOrder{{
+    ProductPlanPhase::geometry_and_decomposition,
+    ProductPlanPhase::capability_registration,
+    ProductPlanPhase::logical_analysis,
+    ProductPlanPhase::schema_and_allocation,
+    ProductPlanPhase::plan_instantiation,
+    ProductPlanPhase::numeric_capacity,
+    ProductPlanPhase::communication_binding,
+    ProductPlanPhase::view_and_graph_binding,
+    ProductPlanPhase::validation,
+    ProductPlanPhase::sealed}};
 
 }  // namespace hundun::test

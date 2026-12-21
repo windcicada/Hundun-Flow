@@ -83,7 +83,7 @@ class StatisticalFaceBasis {
   }
   // Before row closure the independent linear RHS is idle and may stage
   // cut-cell residuals. The solve overwrites it on every scalar correction.
-  void bind_frozen_rows(const void* rows,const void* diagonal,FieldView cut_scratch) noexcept {
+  void bind_fixed_rows(const void* rows,const void* diagonal,FieldView cut_scratch) noexcept {
     cut_scratch_=cut_scratch;
     ready_=same_diagonal_=false;
     rows_=rows;

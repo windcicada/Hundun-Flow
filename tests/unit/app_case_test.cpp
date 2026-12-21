@@ -2380,7 +2380,7 @@ bool test_field_registry() {
                        StatusCode::invalid_plan,
                    "unsupported ghost width is rejected");
   FieldSchema schema;
-  passed &= expect(static_cast<bool>(registry.freeze(schema)) &&
+  passed &= expect(static_cast<bool>(registry.bind_plan(schema)) &&
                        schema.size() == 2U && schema[0].id == 0U &&
                        schema[0].stable_name == "alpha" &&
                        schema[0].components == 1U &&

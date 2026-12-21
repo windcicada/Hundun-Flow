@@ -123,7 +123,7 @@ Status ProductDriver::Impl::Trial::solve_cn_pressure(CnSweep& cn, unsigned cold_
   cn.phase_timer.phase(6);
   const double setup_begin = MPI_Wtime();
   if (probe_status && dual_esf && !use_iccg)
-    op.prepare_frozen_stencil(product.esf.stencil_storage(),nullptr,false,
+    op.prepare_fixed_stencil(product.esf.stencil_storage(),nullptr,false,
         checked_pressure ? product.esf.coefficient_storage() :
                            Span<detail::ColdStencilCoefficients>{});
   if (probe_status && use_iccg) {

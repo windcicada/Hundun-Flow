@@ -435,7 +435,7 @@ Status validate_record(const IoServicePlan& services,
                  record.thermophysical_predictor_calls == 2U
            : record.requested_bdf_order == record.bdf_order &&
                  record.thermophysical_predictor_calls == 1U);
-  const bool valid_fast_predictor_collectives =
+  const bool valid_compact_predictor_collectives =
       record.temporal_method_fallback
           ? record.predictor_blocking_collectives > 1U
           : record.predictor_blocking_collectives == 1U;
@@ -519,7 +519,7 @@ Status validate_record(const IoServicePlan& services,
                  record.predictor_high_margin == 0.0 &&
                  record.predictor_low_order_substeps == 0U &&
                  record.predictor_low_order_halo_exchanges == 0U &&
-                 valid_fast_predictor_collectives &&
+                 valid_compact_predictor_collectives &&
                  record.predictor_low_order_transport_passes == 0U &&
                  record.predictor_limiting_rank == -1 &&
                  record.predictor_constraint == 0U &&

@@ -202,8 +202,8 @@ void hash_access(std::uint64_t& hash, FieldAccessSpec access) noexcept {
 
 }  // namespace
 
-const FrozenStage* FrozenExecutionGraph::stage(StageId id) const noexcept {
-  for (const FrozenStage& selected : stages_) {
+const ExecutionStage* ExecutionPlanGraph::stage(StageId id) const noexcept {
+  for (const ExecutionStage& selected : stages_) {
     if (selected.id == id) {
       return &selected;
     }
@@ -211,9 +211,9 @@ const FrozenStage* FrozenExecutionGraph::stage(StageId id) const noexcept {
   return nullptr;
 }
 
-Span<const FieldAccessSpec> FrozenExecutionGraph::reads(
+Span<const FieldAccessSpec> ExecutionPlanGraph::reads(
     StageId stage_id) const noexcept {
-  const FrozenStage* const selected = stage(stage_id);
+  const ExecutionStage* const selected = stage(stage_id);
   if (selected == nullptr) {
     return {};
   }
@@ -224,9 +224,9 @@ Span<const FieldAccessSpec> FrozenExecutionGraph::reads(
              : Span<const FieldAccessSpec>{reads_.data() + begin, count};
 }
 
-Span<const FieldAccessSpec> FrozenExecutionGraph::writes(
+Span<const FieldAccessSpec> ExecutionPlanGraph::writes(
     StageId stage_id) const noexcept {
-  const FrozenStage* const selected = stage(stage_id);
+  const ExecutionStage* const selected = stage(stage_id);
   if (selected == nullptr) {
     return {};
   }
@@ -238,9 +238,9 @@ Span<const FieldAccessSpec> FrozenExecutionGraph::writes(
              : Span<const FieldAccessSpec>{writes_.data() + begin, count};
 }
 
-Span<const FieldAccessSpec> FrozenExecutionGraph::ghosts(
+Span<const FieldAccessSpec> ExecutionPlanGraph::ghosts(
     StageId stage_id) const noexcept {
-  const FrozenStage* const selected = stage(stage_id);
+  const ExecutionStage* const selected = stage(stage_id);
   if (selected == nullptr) {
     return {};
   }
@@ -252,9 +252,9 @@ Span<const FieldAccessSpec> FrozenExecutionGraph::ghosts(
              : Span<const FieldAccessSpec>{ghosts_.data() + begin, count};
 }
 
-Span<const std::uint8_t> FrozenExecutionGraph::ghost_widths(
+Span<const std::uint8_t> ExecutionPlanGraph::ghost_widths(
     StageId stage_id) const noexcept {
-  const FrozenStage* const selected = stage(stage_id);
+  const ExecutionStage* const selected = stage(stage_id);
   if (selected == nullptr) {
     return {};
   }
@@ -266,9 +266,9 @@ Span<const std::uint8_t> FrozenExecutionGraph::ghost_widths(
              : Span<const std::uint8_t>{ghost_widths_.data() + begin, count};
 }
 
-Span<const FieldAccessSpec> FrozenExecutionGraph::invalidations(
+Span<const FieldAccessSpec> ExecutionPlanGraph::invalidations(
     StageId stage_id) const noexcept {
-  const FrozenStage* const selected = stage(stage_id);
+  const ExecutionStage* const selected = stage(stage_id);
   if (selected == nullptr) {
     return {};
   }
@@ -283,7 +283,7 @@ Span<const FieldAccessSpec> FrozenExecutionGraph::invalidations(
 
 Status ExecutionGraphCompiler::configure(
     Span<const GraphFieldSpec> fields) noexcept {
-  if (configured_ || frozen_ || !span_shape_valid(fields.data, fields.size) ||
+  if (configured_ || bound_state_ || !span_shape_valid(fields.data, fields.size) ||
       fields.size == 0U) {
     return {StatusCode::invalid_plan, kGraphConfigure};
   }
@@ -313,7 +313,7 @@ Status ExecutionGraphCompiler::configure(
 
 Status ExecutionGraphCompiler::register_stage(
     const StageSpec& stage) noexcept {
-  if (!configured_ || frozen_ || stage.id == 0U ||
+  if (!configured_ || bound_state_ || stage.id == 0U ||
       !valid_enum(stage.kind, StageKind::commit) ||
       !span_shape_valid(stage.reads.data, stage.reads.size) ||
       !span_shape_valid(stage.writes.data, stage.writes.size) ||
@@ -443,15 +443,15 @@ Status ExecutionGraphCompiler::register_stage(
   }
 }
 
-Status ExecutionGraphCompiler::freeze(
-    FrozenExecutionGraph& out) noexcept {
-  if (!configured_ || frozen_ || stages_.empty() ||
+Status ExecutionGraphCompiler::bind_plan(
+    ExecutionPlanGraph& out) noexcept {
+  if (!configured_ || bound_state_ || stages_.empty() ||
       out.fingerprint_ != 0U || !out.stages_.empty() ||
       !out.nodes_.empty() || !out.edges_.empty()) {
     return {StatusCode::invalid_plan, kGraphConfigure};
   }
   try {
-    FrozenExecutionGraph candidate;
+    ExecutionPlanGraph candidate;
     std::vector<FieldState> states;
     states.reserve(fields_.size());
     for (const GraphFieldSpec& field : fields_) {
@@ -619,33 +619,33 @@ Status ExecutionGraphCompiler::freeze(
               std::numeric_limits<std::uint16_t>::max()) {
         return {StatusCode::invalid_plan, kGraphOverflow};
       }
-      FrozenStage frozen;
-      frozen.id = registered.id;
-      frozen.kind = registered.kind;
-      frozen.registration_ordinal = static_cast<std::uint32_t>(ordinal);
-      frozen.node_begin = node_begin;
-      frozen.node_count = static_cast<std::uint16_t>(
+      ExecutionStage bound_state;
+      bound_state.id = registered.id;
+      bound_state.kind = registered.kind;
+      bound_state.registration_ordinal = static_cast<std::uint32_t>(ordinal);
+      bound_state.node_begin = node_begin;
+      bound_state.node_count = static_cast<std::uint16_t>(
           candidate.nodes_.size() - node_begin);
-      frozen.read_begin = static_cast<std::uint32_t>(candidate.reads_.size());
-      frozen.read_count = static_cast<std::uint16_t>(registered.reads.size());
-      frozen.write_begin =
+      bound_state.read_begin = static_cast<std::uint32_t>(candidate.reads_.size());
+      bound_state.read_count = static_cast<std::uint16_t>(registered.reads.size());
+      bound_state.write_begin =
           static_cast<std::uint32_t>(candidate.writes_.size());
-      frozen.write_count =
+      bound_state.write_count =
           static_cast<std::uint16_t>(registered.writes.size());
-      frozen.ghost_begin =
+      bound_state.ghost_begin =
           static_cast<std::uint32_t>(candidate.ghosts_.size());
-      frozen.ghost_count =
+      bound_state.ghost_count =
           static_cast<std::uint16_t>(registered.ghosts.size());
-      frozen.invalidation_begin =
+      bound_state.invalidation_begin =
           static_cast<std::uint32_t>(candidate.invalidations_.size());
-      frozen.invalidation_count =
+      bound_state.invalidation_count =
           static_cast<std::uint16_t>(registered.invalidates.size());
-      frozen.workspace_offset = workspace_offset;
-      frozen.workspace_bytes = registered.workspace_bytes;
-      frozen.workspace_alignment = registered.workspace_alignment;
-      frozen.workspace_live_through = registered.workspace_live_through;
-      frozen.resources = registered.resources;
-      frozen.collective_consensus = registered.collective_consensus;
+      bound_state.workspace_offset = workspace_offset;
+      bound_state.workspace_bytes = registered.workspace_bytes;
+      bound_state.workspace_alignment = registered.workspace_alignment;
+      bound_state.workspace_live_through = registered.workspace_live_through;
+      bound_state.resources = registered.resources;
+      bound_state.collective_consensus = registered.collective_consensus;
       candidate.reads_.insert(candidate.reads_.end(), registered.reads.begin(),
                               registered.reads.end());
       candidate.writes_.insert(candidate.writes_.end(),
@@ -660,7 +660,7 @@ Status ExecutionGraphCompiler::freeze(
       candidate.invalidations_.insert(candidate.invalidations_.end(),
                                       registered.invalidates.begin(),
                                       registered.invalidates.end());
-      candidate.stages_.push_back(frozen);
+      candidate.stages_.push_back(bound_state);
       if (!checked_u64_add(resources.merged_halo_messages,
                            registered.resources.merged_halo_messages) ||
           !checked_u64_add(resources.merged_halo_bytes,
@@ -695,7 +695,7 @@ Status ExecutionGraphCompiler::freeze(
     }
     hash = hash_mix(hash, UINT64_C(0x737461676573));
     hash = hash_mix(hash, candidate.stages_.size());
-    for (const FrozenStage& stage : candidate.stages_) {
+    for (const ExecutionStage& stage : candidate.stages_) {
       hash = hash_mix(hash, stage.id);
       hash = hash_mix(hash, static_cast<std::uint8_t>(stage.kind));
       hash = hash_mix(hash, stage.registration_ordinal);
@@ -769,7 +769,7 @@ Status ExecutionGraphCompiler::freeze(
     hash = hash_mix(hash, resources.stage_wall_nanoseconds);
     candidate.fingerprint_ = hash == 0U ? 1U : hash;
     out = std::move(candidate);
-    frozen_ = true;
+    bound_state_ = true;
     return {};
   } catch (const std::bad_alloc&) {
     return {StatusCode::allocation_failure, 0U};
@@ -779,9 +779,9 @@ Status ExecutionGraphCompiler::freeze(
 }
 
 #ifdef HUNDUN_ENABLE_TEST_ACCESS
-Status ExecutionGraphCompiler::freeze_for_test(
-    FrozenExecutionGraph& out) noexcept {
-  return freeze(out);
+Status ExecutionGraphCompiler::bind_for_test(
+    ExecutionPlanGraph& out) noexcept {
+  return bind_plan(out);
 }
 #endif
 

@@ -71,9 +71,9 @@ public:
         // Only the reference CN schedule overrides the case tolerances.
         // BE still advances the frozen material interval for ESF.
         if (split_pasr_ || r.mode == ReactionMode::esf_tpdf)
-          config.chemistry.frozen_material_interval = true;
+          config.chemistry.fixed_material_interval = true;
         if(config.chemistry.molar_reference_controls) {
-          config.chemistry.frozen_material_interval=true;
+          config.chemistry.fixed_material_interval=true;
           config.chemistry.relative_tolerance=0.;
           config.chemistry.absolute_tolerance=1e-10;
         }

@@ -55,9 +55,9 @@ bool same_contribution(const CompiledContribution& left,
          left.registration_ordinal == right.registration_ordinal;
 }
 
-bool same_frozen_registry(const ContributionRegistry& left,
+bool same_fixed_registry(const ContributionRegistry& left,
                           const ContributionRegistry& right) {
-  if (!left.frozen() || !right.frozen() ||
+  if (!left.bound_state() || !right.bound_state() ||
       left.fingerprint() != right.fingerprint() ||
       left.contributions().size != right.contributions().size ||
       left.reads().size != right.reads().size) {
@@ -103,7 +103,7 @@ bool test_effective_viscosity_authority() {
                    "a second authority instance cannot claim the registry");
   passed &= expect(registry.plan() == nullptr,
                    "mutable registration does not expose a runtime plan");
-  passed &= expect(static_cast<bool>(registry.freeze()) &&
+  passed &= expect(static_cast<bool>(registry.bind_plan()) &&
                        registry.fingerprint() != 0U,
                    "mu_eff authority participates in production freeze");
   const ContributionPlan* plan = registry.plan();
@@ -292,7 +292,7 @@ bool test_registration_validation() {
   passed &= expect(registry.contributions().size == 1U &&
                        registry.reads().size == valid_reads.size(),
                    "rejected registrations publish no partial state");
-  passed &= expect(static_cast<bool>(registry.freeze()),
+  passed &= expect(static_cast<bool>(registry.bind_plan()),
                    "the valid survivor freezes");
   passed &= expect(registry.contributions().size == 1U &&
                        !registry.contributions().data[0].
@@ -385,10 +385,10 @@ bool populate_ordered_registry(ContributionRegistry& registry,
           contribution(3U, 7U, {reads_c.data(), reads_c.size()}, 11U))) {
     return false;
   }
-  return static_cast<bool>(registry.freeze());
+  return static_cast<bool>(registry.bind_plan());
 }
 
-bool test_deterministic_freeze_and_fingerprint() {
+bool test_deterministic_binding_and_fingerprint() {
   bool passed = true;
   ContributionRegistry first;
   ContributionRegistry replay;
@@ -396,7 +396,7 @@ bool test_deterministic_freeze_and_fingerprint() {
                    "the reference contribution registry freezes");
   passed &= expect(populate_ordered_registry(replay, true),
                    "the replay contribution registry freezes");
-  passed &= expect(same_frozen_registry(first, replay),
+  passed &= expect(same_fixed_registry(first, replay),
                    "declared-field input order cannot affect the frozen plan");
   passed &= expect(first.fingerprint() != 0U,
                    "a frozen contribution registry has an identity");
@@ -425,23 +425,23 @@ bool test_deterministic_freeze_and_fingerprint() {
                      "contribution");
   }
 
-  const PlanFingerprint frozen_fingerprint = first.fingerprint();
-  const std::size_t frozen_contributions = first.contributions().size;
-  const std::size_t frozen_reads = first.reads().size;
+  const PlanFingerprint fixed_fingerprint = first.fingerprint();
+  const std::size_t fixed_contributions = first.contributions().size;
+  const std::size_t fixed_reads = first.reads().size;
   const std::array<FieldId, 1U> late_reads{0U};
   passed &= expect(!first.register_contribution(
                        contribution(1U, 9U,
                                     {late_reads.data(), late_reads.size()},
                                     2U)) &&
-                       !first.freeze(),
+                       !first.bind_plan(),
                    "registration and a second freeze are rejected after "
                    "production freeze");
   const std::array<FieldId, 1U> late_catalog{0U};
   passed &= expect(!first.configure({late_catalog.data(), late_catalog.size()}),
                    "the declared-field catalog is immutable after freeze");
-  passed &= expect(first.fingerprint() == frozen_fingerprint &&
-                       first.contributions().size == frozen_contributions &&
-                       first.reads().size == frozen_reads,
+  passed &= expect(first.fingerprint() == fixed_fingerprint &&
+                       first.contributions().size == fixed_contributions &&
+                       first.reads().size == fixed_reads,
                    "post-freeze rejection preserves the frozen plan");
 
   ContributionRegistry changed_units;
@@ -474,7 +474,7 @@ bool test_product_source_admission() {
   passed &= expect(!reacting.register_contribution(mismatched) && reacting.contributions().size == 0U,
                    "wrong mechanism/model authority leaves the source plan unchanged");
   passed &= expect(static_cast<bool>(reacting.register_contribution(spec)) &&
-                       static_cast<bool>(reacting.freeze()),
+                       static_cast<bool>(reacting.bind_plan()),
                    "authorized chemistry is published as a chemistry contribution");
   if (reacting.plan() == nullptr || reacting.contributions().size != 1U) return false;
   passed &= expect(reacting.contributions().data[0].capability == ContributionCapability::chemistry &&
@@ -485,7 +485,7 @@ bool test_product_source_admission() {
   spec.source_identity = 0U;
   passed &= expect(static_cast<bool>(inert.configure({fields.data(), fields.size()})) &&
                        static_cast<bool>(inert.register_contribution(spec)) &&
-                       static_cast<bool>(inert.freeze()) &&
+                       static_cast<bool>(inert.bind_plan()) &&
                        reacting.fingerprint() != inert.fingerprint(),
                    "identical field wiring cannot disguise chemistry as an inert plan");
   return passed;
@@ -501,6 +501,6 @@ int main() {
   passed &= test_configuration_is_fail_closed_and_transactional();
   passed &= test_registration_validation();
   passed &= test_single_writers();
-  passed &= test_deterministic_freeze_and_fingerprint();
+  passed &= test_deterministic_binding_and_fingerprint();
   return passed ? 0 : 1;
 }

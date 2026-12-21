@@ -275,7 +275,7 @@ void test_neutral_gas_query_and_closure_bridge() {
   HUNDUN_CHECK(film_result.film.vapor_diffusivity_m2_per_s > 0);
 }
 
-void test_frozen_material_solution() {
+void test_fixed_material_solution() {
   using namespace hundun;
   auto c=config();c.chemistry={0.,1e-10,5000,true,true};
   auto runtime=std::make_shared<chemistry::CanteraBackendRuntime>(c);
@@ -357,11 +357,11 @@ void test_frozen_material_solution() {
   HUNDUN_CHECK(sample.sample.conductivity_w_per_m_k==full_sample.conductivity_w_per_m_k);
 }
 
-void test_interval_call_order(bool reference=false,bool frozen=false) {
+void test_interval_call_order(bool reference=false,bool bound_state=false) {
   using namespace hundun;
   auto c = config();
-  if(reference)c.chemistry={0.,1e-10,5000,true,frozen};
-  else c.chemistry.frozen_material_interval=frozen;
+  if(reference)c.chemistry={0.,1e-10,5000,true,bound_state};
+  else c.chemistry.fixed_material_interval=bound_state;
   auto runtime = std::make_shared<chemistry::CanteraBackendRuntime>(c);
   chemistry::CanteraWorkspacePool pool(runtime, 1);
   auto gas = chemistry::make_cantera_backend(c, pool);
@@ -729,7 +729,7 @@ int main(int argc, char **argv) {
   return hundun::test::run([&] {
     HUNDUN_CHECK(argc == 3);
     mechanism_path = argv[1];
-    test_frozen_material_solution();
+    test_fixed_material_solution();
     test_interval_call_order();
     test_interval_call_order(true);
     test_interval_call_order(true,true);

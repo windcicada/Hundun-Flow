@@ -220,7 +220,7 @@ bool make_fixture(std::int32_t cells_per_axis, Fixture& out) {
           kSecondStage, kSecondSource, {reads.data(), reads.size()})) ||
       !out.contributions.register_contribution(contribution(
           kFirstStage, kFirstSource, {reads.data(), reads.size()})) ||
-      !out.contributions.freeze()) {
+      !out.contributions.bind_plan()) {
     return false;
   }
 
@@ -291,7 +291,7 @@ bool test_wrong_equation_source_units_reject_at_compile() {
                TransportPlan::compile(thermo, thermodynamics, transport) &&
                contributions.configure({declared.data(), declared.size()}) &&
                contributions.register_contribution(wrong) &&
-               contributions.freeze();
+               contributions.bind_plan();
   if (!ready) {
     return expect(false, "wrong-unit compile fixture prepares");
   }
@@ -330,7 +330,7 @@ bool make_zero_final_flux(const CartesianKernelPlan& kernels, Int3 cells,
   FieldSchema schema;
   if (!registry.declare_field("flux_dependency", 1U, 0U,
                               fixture.dependency) ||
-      !registry.freeze(schema)) {
+      !registry.bind_plan(schema)) {
     return false;
   }
   const std::array requests{ArenaFieldRequest{

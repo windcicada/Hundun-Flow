@@ -248,7 +248,7 @@ Status TurbulencePlan::compile(MPI_Comm communicator,
               !std::isfinite(spec.turbulent_prandtl) ||
               !(spec.turbulent_prandtl > 0.0) ||
               !std::isfinite(spec.turbulent_schmidt) ||
-              !(spec.turbulent_schmidt > 0.0) || contributions.frozen_ ||
+              !(spec.turbulent_schmidt > 0.0) || contributions.bound_state_ ||
               contributions.declared_fields_.empty() || !declared ||
               contributions.effective_viscosity_claimed_ ||
               contribution_output_conflict(contributions,

@@ -1655,15 +1655,15 @@ bool test_method_recovery_mass_target() {
   passed &= expect(local && backward_euler_coefficients(first_recovery.effective_bdf, first_recovery.proposal.dt) &&
       backward_euler_coefficients(second_recovery.effective_bdf, second_recovery.proposal.dt) && rebuilt.closed_mass_target() == saved.closed_mass_target,
       "method recovery retains BE coefficients and the physical mass target");
-  RestartSnapshot new_method;
-  if (local) local = rebuilt.committed_restart_snapshot(new_method);
-  const auto new_method_root = directory / "rebuilt-method";
-  if (local) local = RestartWriter::write(MPI_COMM_SELF, new_method_root, new_method);
-  RestartImage new_method_image;
-  if (local) local = RestartReader::load(MPI_COMM_SELF, new_method_root, expected, new_method_image);
+  RestartSnapshot rebuilt_method;
+  if (local) local = rebuilt.committed_restart_snapshot(rebuilt_method);
+  const auto rebuilt_method_root = directory / "rebuilt-method";
+  if (local) local = RestartWriter::write(MPI_COMM_SELF, rebuilt_method_root, rebuilt_method);
+  RestartImage rebuilt_method_image;
+  if (local) local = RestartReader::load(MPI_COMM_SELF, rebuilt_method_root, expected, rebuilt_method_image);
   ProductDriver exact_after_recovery;
   if (local) local = create(exact_after_recovery);
-  if (local) local = exact_after_recovery.initialize_restart(new_method_image);
+  if (local) local = exact_after_recovery.initialize_restart(rebuilt_method_image);
   std::vector<double> published_new_rates, exact_new_rates;
   passed &= expect(local && capture_rates(rebuilt, published_new_rates) &&
       capture_rates(exact_after_recovery, exact_new_rates) && published_new_rates == exact_new_rates,

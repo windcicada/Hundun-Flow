@@ -195,7 +195,7 @@ class SpeciesCompositionBatch {
 // may change; density/history/source/flux/material and the retained diagonal
 // remain owned and immutable by the caller. Never carry this across a solve,
 // outer correction or retry. The assembler alone can publish a validation.
-class SpeciesFrozenValidation {
+class SpeciesFixedValidation {
  public:
   std::uint64_t validation_passes() const noexcept { return passes_; }
  private:
@@ -216,7 +216,7 @@ Status assemble_species_coupling_rows(const SpeciesEquationPlan& plan,
     EquationSystemView system,
     Span<const EquationContributionView> sources = {},
     const SpeciesCompositionBatch* composition = nullptr,
-    SpeciesFrozenValidation* frozen = nullptr) noexcept;
+    SpeciesFixedValidation* bound_state = nullptr) noexcept;
 
 // Re-evaluate the current species equation using system.diagonal prepared by
 // assemble_species_coupling_rows. The private caller holds density, material,
@@ -228,6 +228,6 @@ Status assemble_species_coupling_residual(const SpeciesEquationPlan& plan,
     EquationSystemView system,
     Span<const EquationContributionView> sources = {},
     const SpeciesCompositionBatch* composition = nullptr,
-    SpeciesFrozenValidation* frozen = nullptr) noexcept;
+    SpeciesFixedValidation* bound_state = nullptr) noexcept;
 
 } // namespace hundun::detail

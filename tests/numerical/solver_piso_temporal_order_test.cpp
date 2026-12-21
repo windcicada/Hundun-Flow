@@ -95,7 +95,7 @@ bool initialize_flux_history(Int3 cells, CommittedFluxHistory& history) {
   FieldSchema schema;
   if (!registry.declare_field("piso.temporal_flux_history", 1U, 0U,
                               history.dependency) ||
-      !registry.freeze(schema)) {
+      !registry.bind_plan(schema)) {
     return false;
   }
   const std::array requests{ArenaFieldRequest{

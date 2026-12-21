@@ -256,7 +256,7 @@ bool test_workspace_requirement_contracts() {
   passed &= expect(
       static_cast<bool>(register_linear_workspace(
           maximum_registry, "maximum_linear", maximum, maximum_ids)) &&
-          static_cast<bool>(maximum_registry.freeze(maximum_schema)) &&
+          static_cast<bool>(maximum_registry.bind_plan(maximum_schema)) &&
           maximum_schema[maximum_ids.vector_bundle].components ==
               std::numeric_limits<std::uint8_t>::max() - 1U,
       "the field registry preserves all recycle components");
@@ -295,7 +295,7 @@ bool test_runtime_lifetime_views() {
                                                    persistent)) &&
           static_cast<bool>(registry.declare_field("scratch", 1U, 0U,
                                                    scratch)) &&
-          static_cast<bool>(registry.freeze(schema)),
+          static_cast<bool>(registry.bind_plan(schema)),
       "runtime lifetime schema freezes");
   if (!passed) {
     return false;
@@ -565,7 +565,7 @@ bool make_workspace_fixture(WorkspaceFixture& fixture) {
   if (!registry.declare_field("linear_anchor", 1U, 0U, fixture.anchor) ||
       !register_linear_workspace(registry, "pressure_linear",
                                  fixture.requirements, fixture.ids) ||
-      !registry.freeze(fixture.schema)) {
+      !registry.bind_plan(fixture.schema)) {
     return false;
   }
   LinearWorkspaceFieldIds late;

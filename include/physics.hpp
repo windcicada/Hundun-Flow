@@ -735,22 +735,22 @@ class ContributionRegistry {
   Status configure(Span<const FieldId> declared_fields,
                    ContributionAdmission admission = {}) noexcept;
   Status register_contribution(const ContributionSpec& spec) noexcept;
-  Status freeze() noexcept;
+  Status bind_plan() noexcept;
   Span<const CompiledContribution> contributions() const noexcept {
-    return frozen_ ? plan_.contributions()
+    return bound_state_ ? plan_.contributions()
                    : Span<const CompiledContribution>{contributions_.data(),
                                                       contributions_.size()};
   }
   Span<const FieldId> reads() const noexcept {
-    return frozen_ ? plan_.reads()
+    return bound_state_ ? plan_.reads()
                    : Span<const FieldId>{reads_.data(), reads_.size()};
   }
-  bool frozen() const noexcept { return frozen_; }
+  bool bound_state() const noexcept { return bound_state_; }
   PlanFingerprint fingerprint() const noexcept {
-    return frozen_ ? plan_.fingerprint() : 0U;
+    return bound_state_ ? plan_.fingerprint() : 0U;
   }
   const ContributionPlan* plan() const noexcept {
-    return frozen_ ? &plan_ : nullptr;
+    return bound_state_ ? &plan_ : nullptr;
   }
 
  private:
@@ -762,7 +762,7 @@ class ContributionRegistry {
   ContributionAdmission admission_{};
   std::uint32_t next_ordinal_{};
   ContributionPlan plan_;
-  bool frozen_{};
+  bool bound_state_{};
   bool effective_viscosity_claimed_{};
   FieldId effective_viscosity_output_{};
   StageId effective_viscosity_stage_{};

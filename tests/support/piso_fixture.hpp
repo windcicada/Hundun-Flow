@@ -252,7 +252,7 @@ class PeriodicPisoFixture {
       declared.push_back(9U);
     }
     if (!contributions.configure({declared.data(), declared.size()}) ||
-        !contributions.freeze()) {
+        !contributions.bind_plan()) {
       return false;
     }
     const std::array<ScalarEquationSpec, 2U> scalar_equations{{
@@ -354,7 +354,7 @@ class PeriodicPisoFixture {
     FieldSchema schema;
     if (!registry.declare_field("piso.fixture_flux_history", 1U, 0U,
                                 flux_history_dependency) ||
-        !registry.freeze(schema)) {
+        !registry.bind_plan(schema)) {
       return false;
     }
     const std::array requests{ArenaFieldRequest{

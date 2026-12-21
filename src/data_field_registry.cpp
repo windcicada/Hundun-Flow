@@ -25,13 +25,13 @@ FieldRegistry::FieldRegistry(const FieldRegistry& other) {
   // destructors then own partial capacity even when a string copy fails.
   fields_ = other.fields_;
   names_ = other.names_;
-  frozen_ = other.frozen_;
+  bound_state_ = other.bound_state_;
 }
 
 Status FieldRegistry::declare_field(std::string_view stable_name,
                                     std::uint8_t components,
                                     std::uint8_t ghost_width, FieldId& out) {
-  if (frozen_ || stable_name.empty() || components == 0U ||
+  if (bound_state_ || stable_name.empty() || components == 0U ||
       ghost_width > kMaxGhostWidth ||
       fields_.size() > std::numeric_limits<FieldId>::max()) {
     return {StatusCode::invalid_plan, 1};
@@ -64,7 +64,7 @@ Status FieldRegistry::require_field(std::string_view stable_name,
                                     std::uint8_t components,
                                     std::uint8_t minimum_ghost_width,
                                     FieldId& out) {
-  if (frozen_ || stable_name.empty() || components == 0U ||
+  if (bound_state_ || stable_name.empty() || components == 0U ||
       minimum_ghost_width > kMaxGhostWidth) {
     return {StatusCode::invalid_plan, 1};
   }
@@ -84,8 +84,8 @@ Status FieldRegistry::require_field(std::string_view stable_name,
   return declare_field(stable_name, components, minimum_ghost_width, out);
 }
 
-Status FieldRegistry::freeze(FieldSchema& out) {
-  if (frozen_) {
+Status FieldRegistry::bind_plan(FieldSchema& out) {
+  if (bound_state_) {
     return {StatusCode::invalid_plan, 3};
   }
   try {
@@ -95,7 +95,7 @@ Status FieldRegistry::freeze(FieldSchema& out) {
   } catch (...) {
     return {StatusCode::allocation_failure, 0};
   }
-  frozen_ = true;
+  bound_state_ = true;
   return {};
 }
 
@@ -111,7 +111,7 @@ PlanFingerprint FieldRegistry::fingerprint() const noexcept {
       hash = hash_mix(hash, character);
     }
   }
-  hash = hash_mix(hash, frozen_ ? 1U : 0U);
+  hash = hash_mix(hash, bound_state_ ? 1U : 0U);
   return hash == 0U ? 1U : hash;
 }
 

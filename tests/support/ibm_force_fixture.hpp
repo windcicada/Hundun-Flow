@@ -85,7 +85,7 @@ class CommittedFluxFixture {
   bool initialize(Int3 cells) {
     FieldId dependency = 0U;
     if (!registry_.declare_field("force.final", 1U, 0U, dependency) ||
-        !registry_.freeze(schema_)) {
+        !registry_.bind_plan(schema_)) {
       return false;
     }
     dependency_ = dependency;

@@ -26,15 +26,15 @@
 namespace hundun {
 namespace detail {
 struct SpeciesPreflightAccess {
-  static bool matches(const SpeciesFrozenValidation& value,
+  static bool matches(const SpeciesFixedValidation& value,
                       PlanFingerprint binding) noexcept {
     return binding && value.binding_==binding;
   }
-  static void publish(SpeciesFrozenValidation& value,
+  static void publish(SpeciesFixedValidation& value,
                       PlanFingerprint binding) noexcept {
     value.binding_=binding;
   }
-  static void begin(SpeciesFrozenValidation& value) noexcept {
+  static void begin(SpeciesFixedValidation& value) noexcept {
     value.binding_=0; ++value.passes_;
   }
 };
@@ -238,7 +238,7 @@ RevisionToken scalar_state_revision(const EquationStateView& state,
 // composition batch checks the changing q at every iterate; only its trial
 // revision is omitted here. Layout, all other histories and numeric epochs
 // remain part of the key, even when fields reuse the same backing allocation.
-PlanFingerprint frozen_species_binding(PlanFingerprint plan,
+PlanFingerprint fixed_species_binding(PlanFingerprint plan,
     PrimitiveHistory scalar, const EquationStateView& state,
     ConstFieldView diffusivity, Span<const EquationContributionView> sources,
     const EquationAssemblyContext& context, EquationSystemView system) noexcept {
@@ -403,7 +403,7 @@ Status assemble_transport(
     const IbmInterfaceInletField* inlet_field, bool density_units=false,
     bool retain_diagonal=false,
     const EnthalpyEquationPlan* statistical_enthalpy=nullptr,
-    detail::SpeciesFrozenValidation* frozen=nullptr) noexcept {
+    detail::SpeciesFixedValidation* bound_state=nullptr) noexcept {
   const auto* mixture = (spec.role == TransportedScalarRole::species || statistical_enthalpy)
       ? context.mixture_transport : nullptr;
   const auto* cached=context.scalar_diffusion_faces;
@@ -457,10 +457,10 @@ Status assemble_transport(
       detail::output_aliases_flux(system, true, context.mass_flux)) {
     return {StatusCode::invalid_plan, kScalarAssembly};
   }
-  const auto frozen_binding=frozen ? frozen_species_binding(fingerprint,scalar,
+  const auto fixed_binding=bound_state ? fixed_species_binding(fingerprint,scalar,
       state,diffusivity,contributions,context,system) : 0;
-  const bool reuse_preflight=retain_diagonal && frozen &&
-      detail::SpeciesPreflightAccess::matches(*frozen,frozen_binding);
+  const bool reuse_preflight=retain_diagonal && bound_state &&
+      detail::SpeciesPreflightAccess::matches(*bound_state,fixed_binding);
   if (!reuse_preflight && !detail::finite_face_flux(context.mass_flux,box))
     return {StatusCode::invalid_plan,kScalarAssembly};
   if (context.scalar_midpoint &&
@@ -496,8 +496,8 @@ Status assemble_transport(
     }
   }
 
-  if (frozen && !reuse_preflight) detail::SpeciesPreflightAccess::begin(*frozen);
-  const bool capture_preflight=frozen_binding && !retain_diagonal;
+  if (bound_state && !reuse_preflight) detail::SpeciesPreflightAccess::begin(*bound_state);
+  const bool capture_preflight=fixed_binding && !retain_diagonal;
   double density_jump_bound{}, accepted_density_bound{}, source_bound{}, sink_bound{}, volume_bound{};
   // The per-cell pass below validates every quantity needed by the kernels
   // and assembly before any caller-owned output is modified.
@@ -870,7 +870,7 @@ Status assemble_transport(
         (static_cast<long double>(density_jump_bound)+accepted_density_bound)+
         source_bound+sink_bound)*std::max(1.0,volume_bound);
     if (std::isfinite(bound) && bound<std::numeric_limits<double>::max()/8.0L)
-      detail::SpeciesPreflightAccess::publish(*frozen,frozen_binding);
+      detail::SpeciesPreflightAccess::publish(*bound_state,fixed_binding);
   }
   if(basis)basis->publish(face_key,same_diagonal);
   return {};
@@ -1047,7 +1047,7 @@ Status assemble_species_impl(
     EquationAssemblyCertificate& certificate, bool allow_partial,
     bool initial_guess, bool density_units, bool retain_diagonal,
     bool statistical, const detail::SpeciesCompositionBatch* composition,
-    detail::SpeciesFrozenValidation* frozen) noexcept {
+    detail::SpeciesFixedValidation* bound_state) noexcept {
   if (plan.kernels_ == nullptr ||
       (statistical && (initial_guess || density_units || retain_diagonal ||
                        allow_partial || context.reaction_endpoint.base)) ||
@@ -1100,7 +1100,7 @@ Status assemble_species_impl(
       state.independent_species.data[species],
       state, plan.unity_lewis_total_enthalpy_ ? material.enthalpy_diffusivity : material.scalar_mass_diffusivity.data[species], contributions,
       context, system, certificate, allow_partial, &inlet_field, density_units, retain_diagonal,
-      nullptr, shared_composition ? frozen : nullptr);
+      nullptr, shared_composition ? bound_state : nullptr);
 }
 
 Status assemble_species_impl(const SpeciesEquationPlan& plan, std::size_t species,
@@ -1300,7 +1300,7 @@ Status detail::assemble_species_coupling_rows(const SpeciesEquationPlan& plan,
     const EquationMaterialView& material, const EquationAssemblyContext& context,
     EquationSystemView system, Span<const EquationContributionView> sources,
     const detail::SpeciesCompositionBatch* composition,
-    detail::SpeciesFrozenValidation* frozen) noexcept {
+    detail::SpeciesFixedValidation* bound_state) noexcept {
   if(context.contribution_stage==0U ||
       !detail::full_equation_box(resolved_box(context.box,plan.cells()),plan.cells()) ||
       (context.scope!=EquationAssemblyScope::momentum_predictor &&
@@ -1308,7 +1308,7 @@ Status detail::assemble_species_coupling_rows(const SpeciesEquationPlan& plan,
     return {StatusCode::invalid_plan,kScalarAssembly};
   EquationAssemblyCertificate local_certificate;
   return assemble_species_impl(plan,species,state,material,sources,context,system,
-      local_certificate,false,context.scope==EquationAssemblyScope::momentum_predictor,true,false,false,composition,frozen);
+      local_certificate,false,context.scope==EquationAssemblyScope::momentum_predictor,true,false,false,composition,bound_state);
 }
 
 Status detail::assemble_species_coupling_residual(const SpeciesEquationPlan& plan,
@@ -1316,7 +1316,7 @@ Status detail::assemble_species_coupling_residual(const SpeciesEquationPlan& pla
     const EquationMaterialView& material, const EquationAssemblyContext& context,
     EquationSystemView system, Span<const EquationContributionView> sources,
     const detail::SpeciesCompositionBatch* composition,
-    detail::SpeciesFrozenValidation* frozen) noexcept {
+    detail::SpeciesFixedValidation* bound_state) noexcept {
   if (context.contribution_stage == 0U ||
       !detail::full_equation_box(resolved_box(context.box, plan.cells()), plan.cells()) ||
       (context.scope != EquationAssemblyScope::momentum_predictor &&
@@ -1325,7 +1325,7 @@ Status detail::assemble_species_coupling_residual(const SpeciesEquationPlan& pla
   EquationAssemblyCertificate certificate;
   return assemble_species_impl(plan, species, state, material, sources, context,
       system, certificate, false,
-      context.scope == EquationAssemblyScope::momentum_predictor, true,true,false,composition,frozen);
+      context.scope == EquationAssemblyScope::momentum_predictor, true,true,false,composition,bound_state);
 }
 
 Status assemble_species(

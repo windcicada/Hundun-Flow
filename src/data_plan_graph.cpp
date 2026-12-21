@@ -24,7 +24,7 @@ Status compile_graph(const ProductFields &fields, std::uint8_t ghosts,
                      RemoteDonorExchangeStats force_donors,
                      RemoteDonorExchangeStats spray_donors,
                      RemoteDonorExchangeStats esf_donors,
-                     FrozenExecutionGraph &graph) {
+                     ExecutionPlanGraph &graph) {
   std::size_t default_workspace = 0U;
   std::size_t momentum_workspace = 0U;
   std::size_t predictor_halo_bytes = 0U;
@@ -887,7 +887,7 @@ Status compile_graph(const ProductFields &fields, std::uint8_t ghosts,
     stage.collective_consensus = true;
     status = compiler.register_stage(stage);
   }
-  return status ? compiler.freeze(graph) : status;
+  return status ? compiler.bind_plan(graph) : status;
 }
 
 }  // namespace plan_detail

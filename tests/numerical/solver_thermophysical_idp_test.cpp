@@ -244,7 +244,7 @@ bool make_fixture(Fixture& out, MPI_Comm communicator = MPI_COMM_SELF,
       kDensity, kVelocity, kPressure, kEnthalpy, kTemperature, kSpecies,
       kPassive, kEffectiveViscosity, kCompressibility, kVelocityGradient};
   if (!out.contributions.configure({declared.data(), declared.size()}) ||
-      !out.contributions.freeze()) {
+      !out.contributions.bind_plan()) {
     return false;
   }
   const std::array<ScalarEquationSpec, 2U> scalars{{
@@ -465,7 +465,7 @@ bool make_flux_history(Int3 cells, FluxHistory& result) {
   FieldSchema schema;
   if (!registry.declare_field("idp.flux_dependency", 1U, 0U,
                               result.dependency) ||
-      !registry.freeze(schema)) {
+      !registry.bind_plan(schema)) {
     return false;
   }
   const std::array requests{ArenaFieldRequest{
@@ -1211,7 +1211,7 @@ bool test_bdf_accepted_rate_homotopy(Fixture& fixture,
   return passed;
 }
 
-bool test_fast_path_bit_identity(Fixture& fixture,
+bool test_direct_path_bit_identity(Fixture& fixture,
                                  ConstFaceFluxView accepted_flux,
                                  ConstFaceFluxView previous_flux,
                                  std::uintptr_t exchange_plan) {
@@ -2912,7 +2912,7 @@ int main(int argc, char** argv) {
     if (passed) {
       const std::uintptr_t exchange_plan =
           static_cast<std::uintptr_t>(0x1d7002U);
-      passed &= test_fast_path_bit_identity(fixture, accepted_flux,
+      passed &= test_direct_path_bit_identity(fixture, accepted_flux,
                                             previous_flux, exchange_plan);
       passed &= test_inactive_limited_bundle(fixture, accepted_flux,
                                              previous_flux, exchange_plan);

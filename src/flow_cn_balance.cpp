@@ -329,7 +329,7 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
       if(status) {
         const ConstFaceFluxView flux{as_const(x_coefficient),as_const(y_coefficient),
             as_const(z_coefficient),cold_final_flux.revision};
-        mean_ledger.freeze_transport(j,Ledger::flux_sum(
+        mean_ledger.hold_transport(j,Ledger::flux_sum(
             product.equations.kernels(),flux,pressure_energy_activity.cells));
         // Pressure transport is already included in the final flux.
         mean_ledger.add_pressure(j,0);

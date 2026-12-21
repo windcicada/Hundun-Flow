@@ -693,7 +693,7 @@ bool test_cold_perry_diffusion_contract(bool reference_stopping, bool static_out
   return passed;
 }
 
-bool test_freeze() {
+bool test_binding() {
   ValidatedModel model = test::product_model();
   model.solver.pressure = {1.0e-8, 2.0e-7, 333U, 7U, 16U};
   model.solver.terminal = {3.0e-6, 4.0e-6, 5.0e-6, 6.0e-6};
@@ -708,13 +708,13 @@ bool test_freeze() {
   passed &= expect(static_cast<bool>(status), "complete product freezes");
   if (!status) return false;
   const PlanSummary summary = plan.summary();
-  const Span<const ProductFreezePhase> order = plan.freeze_order();
+  const Span<const ProductPlanPhase> order = plan.binding_order();
   passed &= expect(plan.fingerprint() != 0U, "sealed fingerprint is valid");
-  passed &= expect(order.size == test::kFreezeOrder.size(),
+  passed &= expect(order.size == test::kBindingOrder.size(),
                    "freeze order records every phase");
   for (std::size_t index = 0U;
-       index < order.size && index < test::kFreezeOrder.size(); ++index) {
-    passed &= expect(order.data[index] == test::kFreezeOrder[index],
+       index < order.size && index < test::kBindingOrder.size(); ++index) {
+    passed &= expect(order.data[index] == test::kBindingOrder[index],
                      "freeze phase order is exact");
   }
   passed &= expect(summary.global_cells.x == 17 &&
@@ -783,7 +783,7 @@ bool test_freeze() {
         }
         return false;
       };
-  const FrozenExecutionGraph& graph = *plan.execution_graph();
+  const ExecutionPlanGraph& graph = *plan.execution_graph();
   passed &= expect(
       found_pressure_correction &&
           contains_pressure_correction(graph.reads(40U)) &&
@@ -857,8 +857,8 @@ bool test_freeze() {
       if (accesses.data[index] == expected) return true;
     return false;
   };
-  const FrozenStage* c1 = graph.stage(40U);
-  const FrozenStage* c2 = graph.stage(50U);
+  const ExecutionStage* c1 = graph.stage(40U);
+  const ExecutionStage* c2 = graph.stage(50U);
   passed &= expect(c1 != nullptr && c2 != nullptr &&
                        c1->resources.numeric_refills == 3U &&
                        c1->resources.linear_iterations == 400U &&
@@ -1006,12 +1006,12 @@ bool test_live_thermal_halo_resource_contract() {
   const Status status =
       ProductCompiler::compile(MPI_COMM_SELF, test::product_model(cells), {},
                                plan);
-  const FrozenExecutionGraph* graph = plan.execution_graph();
-  const FrozenStage* stage20 = graph == nullptr ? nullptr : graph->stage(20U);
-  const FrozenStage* stage40 = graph == nullptr ? nullptr : graph->stage(40U);
-  const FrozenStage* stage45 = graph == nullptr ? nullptr : graph->stage(45U);
-  const FrozenStage* stage50 = graph == nullptr ? nullptr : graph->stage(50U);
-  const FrozenStage* stage60 = graph == nullptr ? nullptr : graph->stage(60U);
+  const ExecutionPlanGraph* graph = plan.execution_graph();
+  const ExecutionStage* momentum_stage = graph == nullptr ? nullptr : graph->stage(20U);
+  const ExecutionStage* pressure_stage = graph == nullptr ? nullptr : graph->stage(40U);
+  const ExecutionStage* contribution_stage = graph == nullptr ? nullptr : graph->stage(45U);
+  const ExecutionStage* correction_stage = graph == nullptr ? nullptr : graph->stage(50U);
+  const ExecutionStage* force_stage = graph == nullptr ? nullptr : graph->stage(60U);
 
   std::size_t thermal_bytes = 0U;
   std::size_t turbulence_bytes = 0U;
@@ -1034,9 +1034,9 @@ bool test_live_thermal_halo_resource_contract() {
       detail::product_halo_bytes(cells, 7U, 1U,
                                  candidate_finalizer_bytes) &&
       detail::product_halo_bytes(cells, 15U, 2U, force_bytes);
-  if (!expect(status && graph != nullptr && stage20 != nullptr &&
-                  stage40 != nullptr && stage45 != nullptr &&
-                  stage50 != nullptr && stage60 != nullptr && sized,
+  if (!expect(status && graph != nullptr && momentum_stage != nullptr &&
+                  pressure_stage != nullptr && contribution_stage != nullptr &&
+                  correction_stage != nullptr && force_stage != nullptr && sized,
               "thermal resource-contract fixture freezes"))
     return false;
 
@@ -1051,40 +1051,40 @@ bool test_live_thermal_halo_resource_contract() {
       candidate_bytes_per_evaluation / sizeof(double);
   const std::uint64_t thermal_messages =
       thermal_bytes / sizeof(double);
-  const std::uint64_t stage40_bytes =
+  const std::uint64_t pressure_stage_bytes =
       pressure_bytes +
       candidate_evaluations * candidate_bytes_per_evaluation + thermal_bytes;
-  const std::uint64_t stage40_messages =
+  const std::uint64_t pressure_stage_messages =
       6U + candidate_evaluations * candidate_messages_per_evaluation +
       thermal_messages;
   const std::uint64_t refinement_exchanges =
       static_cast<std::uint64_t>(kPressureEnergyRefinementCapacity);
 
   return expect(
-      stage20->resources.merged_halo_bytes ==
+      momentum_stage->resources.merged_halo_bytes ==
               turbulence_bytes + thermal_bytes &&
-          stage20->resources.merged_halo_messages ==
+          momentum_stage->resources.merged_halo_messages ==
               6U + thermal_messages &&
-          stage40->resources.merged_halo_bytes == stage40_bytes &&
-          stage40->resources.merged_halo_messages == stage40_messages &&
-          stage45->resources.merged_halo_bytes == 2U * thermal_bytes &&
-          stage45->resources.merged_halo_messages ==
+          pressure_stage->resources.merged_halo_bytes == pressure_stage_bytes &&
+          pressure_stage->resources.merged_halo_messages == pressure_stage_messages &&
+          contribution_stage->resources.merged_halo_bytes == 2U * thermal_bytes &&
+          contribution_stage->resources.merged_halo_messages ==
               2U * thermal_messages &&
-          stage50->resources.merged_halo_bytes ==
-              stage40_bytes +
+          correction_stage->resources.merged_halo_bytes ==
+              pressure_stage_bytes +
                   refinement_exchanges *
                       (candidate_evaluations *
                            candidate_bytes_per_evaluation +
                        thermal_bytes) &&
-          stage50->resources.merged_halo_messages ==
-              stage40_messages +
+          correction_stage->resources.merged_halo_messages ==
+              pressure_stage_messages +
                   refinement_exchanges *
                       (candidate_evaluations *
                            candidate_messages_per_evaluation +
                        thermal_messages) &&
-          stage60->resources.merged_halo_bytes ==
+          force_stage->resources.merged_halo_bytes ==
               force_bytes + thermal_bytes &&
-          stage60->resources.merged_halo_messages ==
+          force_stage->resources.merged_halo_messages ==
               6U + thermal_messages,
       "every live and refinement-candidate halo is present in its stage seal");
 }
@@ -1742,7 +1742,7 @@ int main(int argc, char** argv) {
                       test_cold_perry_diffusion_contract(false) &&
                       test_cold_perry_diffusion_contract(true) &&
                       test_cold_perry_diffusion_contract(false, true) &&
-                      test_freeze() &&
+                      test_binding() &&
                       test_live_thermal_halo_resource_contract() &&
                       test_pressure_energy_restart_schema() &&
                       test_pressure_energy_candidate_storage_lineage() &&

@@ -54,7 +54,7 @@ struct CompiledCasePlan::Impl {
   FieldSchema schema;
   ArenaLayout layout;
   StateLayers layers;
-  FrozenExecutionGraph graph;
+  ExecutionPlanGraph graph;
   IoServicePlan io;
   LinearWorkspaceRequirements krylov_requirements{};
   LinearWorkspaceRequirements auxiliary_krylov_requirements{};
@@ -97,7 +97,7 @@ struct CompiledCasePlan::Impl {
   // and directional delta-h_f values are simultaneously live inside a
   // Schur action and therefore require disjoint cold storage.
   std::vector<double> energy_assembly_face_storage;
-  std::vector<double> energy_frozen_enthalpy_face_storage;
+  std::vector<double> energy_fixed_enthalpy_face_storage;
   std::vector<double> energy_directional_enthalpy_face_storage;
   // Cold-compiled E_h factors.  The two cell spans hold the immutable local
   // diagonal and the transactional response staging field.  Limiter branch
@@ -110,7 +110,7 @@ struct CompiledCasePlan::Impl {
   std::vector<std::uint8_t> pressure_mg_z_activity;
   PlanFingerprint pressure_mg_activity_fingerprint{};
   PlanFingerprint pressure_mg_activity_collective{};
-  std::array<ProductFreezePhase, 10U> phases{};
+  std::array<ProductPlanPhase, 10U> phases{};
   PlanSummary summary{};
   plan_detail::ProductFields fields;
   PlanFingerprint fingerprint{};

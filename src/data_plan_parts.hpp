@@ -196,7 +196,7 @@ Status compile_graph(const ProductFields &fields, std::uint8_t ghosts,
                      RemoteDonorExchangeStats force_donors,
                      RemoteDonorExchangeStats spray_donors,
                      RemoteDonorExchangeStats esf_donors,
-                     FrozenExecutionGraph &graph);
+                     ExecutionPlanGraph &graph);
 
 Status product_collective_status(MPI_Comm communicator, Status local) noexcept;
 // The early development kernels interpret "0" as present, whereas later
@@ -223,7 +223,7 @@ const FieldDescriptor* find_descriptor(const FieldSchema& schema,
 Status reserve_stage_halo(MPI_Comm communicator, const MeshPatch& patch,
                           HaloTopology topology,
                           const FieldSchema& schema,
-                          const FrozenExecutionGraph& graph, StageId stage_id,
+                          const ExecutionPlanGraph& graph, StageId stage_id,
                           HaloEngine& out) noexcept;
 
 Status make_pressure_face_views(std::vector<double>& storage, Int3 cells,

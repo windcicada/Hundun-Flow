@@ -11,9 +11,9 @@
 namespace hundun::chemistry::detail {
 // REFERENCE chemsol/ydot: T and rho belong to the beginning of the interval.
 // Only the specific mole numbers evolve. The caller closes the final PH state.
-class FrozenMolar final : public Cantera::FuncEval {
+class MolarReactor final : public Cantera::FuncEval {
 public:
-  FrozenMolar(Cantera::ThermoPhase& phase, Cantera::Kinetics& kinetics)
+  MolarReactor(Cantera::ThermoPhase& phase, Cantera::Kinetics& kinetics)
       : phase_(phase), kinetics_(kinetics), solver_(Cantera::newIntegrator("CVODE")),
         initial_(phase.nSpecies()), fractions_(phase.nSpecies()), weights_(phase.molecularWeights()), tolerances_(phase.nSpecies()) {
     jl4_=phase.name()=="jl4";

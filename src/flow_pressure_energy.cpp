@@ -169,7 +169,7 @@ Status certify_pressure_energy_globalization_selection(
   PressureEnergyGlobalizationSelectionCertificate selected_certificate;
   selected_certificate.energy_merit_weight = baseline.energy_merit_weight;
   selected_certificate.scope = PressureEnergyGlobalizationScope::
-      frozen_momentum_continuity_energy_globalization;
+      fixed_momentum_continuity_energy_globalization;
   selected_certificate.alpha = selected.alpha;
   selected_certificate.baseline_normalized_continuity =
       baseline.global_normalized_continuity;
@@ -503,7 +503,7 @@ PlanFingerprint enthalpy_collective_fingerprint(
   hash = hash_mix(hash, binding.geometry->fingerprint());
   hash = hash_mix(hash, binding.boundary->semantic_fingerprint());
   hash = hash_mix(hash, binding.convection_context.collective_semantics);
-  hash = hash_mix(hash, binding.frozen_face_enthalpy.reconstruction);
+  hash = hash_mix(hash, binding.fixed_face_enthalpy.reconstruction);
   hash = hash_mix(hash, binding.target_flux.revision != 0U);
   const ConstFieldView fields[]{binding.assembled_diagonal,
                                 binding.target_enthalpy,
@@ -549,8 +549,8 @@ RevisionToken enthalpy_binding_revision(
   hash = hash_mix(hash, binding.boundary->revision());
   hash = hash_mix(hash, binding.boundary->local_layout_fingerprint());
   hash = hash_mix(hash, binding.convection_context.closure);
-  hash = hash_mix(hash, binding.frozen_face_enthalpy.revision);
-  hash = hash_mix(hash, binding.frozen_face_enthalpy.local_binding);
+  hash = hash_mix(hash, binding.fixed_face_enthalpy.revision);
+  hash = hash_mix(hash, binding.fixed_face_enthalpy.local_binding);
   hash = hash_mix(hash, binding.target_flux.revision);
   hash = hash_mix(hash, binding.services.halo->instance_identity());
   hash = hash_mix(hash, binding.services.halo_stage);
@@ -590,9 +590,9 @@ RevisionToken enthalpy_binding_revision(
       binding.target_flux.x,
       binding.target_flux.y,
       binding.target_flux.z,
-      binding.frozen_face_enthalpy.x,
-      binding.frozen_face_enthalpy.y,
-      binding.frozen_face_enthalpy.z,
+      binding.fixed_face_enthalpy.x,
+      binding.fixed_face_enthalpy.y,
+      binding.fixed_face_enthalpy.z,
       as_const(binding.workspace.directional_enthalpy.x),
       as_const(binding.workspace.directional_enthalpy.y),
       as_const(binding.workspace.directional_enthalpy.z)};
@@ -625,8 +625,8 @@ PlanFingerprint pressure_flux_collective_fingerprint(
   hash = hash_mix(hash, binding.intermediate.dependency != 0U);
   hash = mix_collective_view(hash, binding.temporal_diagonal);
   hash = hash_mix(hash, binding.target_flux.revision != 0U);
-  hash = hash_mix(hash, binding.frozen_face_enthalpy.revision != 0U);
-  hash = hash_mix(hash, binding.frozen_face_enthalpy.reconstruction);
+  hash = hash_mix(hash, binding.fixed_face_enthalpy.revision != 0U);
+  hash = hash_mix(hash, binding.fixed_face_enthalpy.reconstruction);
   hash = hash_mix(hash, binding.pressure.geometry);
   hash = hash_mix(hash, binding.pressure.numeric_boundary);
   hash = hash_mix(
@@ -665,14 +665,14 @@ RevisionToken pressure_flux_binding_revision(
   hash = hash_mix(
       hash, reinterpret_cast<std::uintptr_t>(binding.temporal_diagonal.base));
   hash = hash_mix(hash, binding.target_flux.revision);
-  hash = hash_mix(hash, binding.frozen_face_enthalpy.revision);
-  hash = hash_mix(hash, binding.frozen_face_enthalpy.local_binding);
+  hash = hash_mix(hash, binding.fixed_face_enthalpy.revision);
+  hash = hash_mix(hash, binding.fixed_face_enthalpy.local_binding);
   const ConstFaceFieldView faces[]{
       binding.x_pressure_coefficient, binding.y_pressure_coefficient,
       binding.z_pressure_coefficient, binding.target_flux.x,
       binding.target_flux.y,          binding.target_flux.z,
-      binding.frozen_face_enthalpy.x, binding.frozen_face_enthalpy.y,
-      binding.frozen_face_enthalpy.z};
+      binding.fixed_face_enthalpy.x, binding.fixed_face_enthalpy.y,
+      binding.fixed_face_enthalpy.z};
   for (ConstFaceFieldView face : faces) hash = mix_local_face(hash, face);
   return nonzero_hash(hash);
 }
@@ -789,7 +789,7 @@ bool valid_compiled_enthalpy_workspace(
 
 PlanFingerprint compiled_enthalpy_local_binding(
     const PressureEnergyEnthalpyBinding& binding,
-    const FrozenConvectionBranchPlan& branches) noexcept {
+    const ConvectionJacobianBranchPlan& branches) noexcept {
   std::uint64_t hash = hash_mix(kFnvOffset, kPressureEnergyEnthalpySchema);
   hash = hash_mix(hash, binding.conservative_total_energy);
   if (binding.conservative_total_energy)
@@ -815,7 +815,7 @@ PlanFingerprint compiled_enthalpy_local_binding(
 
 RevisionToken compiled_enthalpy_numeric_revision(
     const PressureEnergyEnthalpyBinding& binding,
-    const FrozenConvectionBranchPlan& branches) noexcept {
+    const ConvectionJacobianBranchPlan& branches) noexcept {
   std::uint64_t hash = compiled_enthalpy_local_binding(binding, branches);
   hash = hash_mix(hash, binding.assembled_diagonal.revision);
   hash = hash_mix(hash, binding.target_enthalpy.revision);
@@ -969,7 +969,7 @@ bool PressureEnergyGlobalizationSelectionCertificate::valid() const noexcept {
       (1.0 - kPressureEnergyGlobalizationArmijoCoefficient * alpha) *
       baseline_merit;
   if (scope != PressureEnergyGlobalizationScope::
-                   frozen_momentum_continuity_energy_globalization ||
+                   fixed_momentum_continuity_energy_globalization ||
       (corrector != 1U && corrector != 2U) || target_time == 0U ||
       correction_direction == 0U || baseline_state_provenance == 0U ||
       baseline_mass_flux_provenance == 0U ||
@@ -1027,14 +1027,14 @@ bool PressureEnergyGlobalizationSelectionCertificate::valid() const noexcept {
   return selection_provenance == expected_provenance;
 }
 
-PlanFingerprint pressure_energy_frozen_face_enthalpy_local_binding(
-    const PressureEnergyFrozenFaceEnthalpy& frozen) noexcept {
+PlanFingerprint pressure_energy_fixed_face_enthalpy_local_binding(
+    const PressureEnergyFixedFaceEnthalpy& bound_state) noexcept {
   std::uint64_t hash = hash_mix(kFnvOffset, kPressureEnergyPressureFluxSchema);
-  hash = hash_mix(hash, frozen.revision);
-  hash = hash_mix(hash, frozen.reconstruction);
-  hash = mix_local_face(hash, frozen.x);
-  hash = mix_local_face(hash, frozen.y);
-  hash = mix_local_face(hash, frozen.z);
+  hash = hash_mix(hash, bound_state.revision);
+  hash = hash_mix(hash, bound_state.reconstruction);
+  hash = mix_local_face(hash, bound_state.x);
+  hash = mix_local_face(hash, bound_state.y);
+  hash = mix_local_face(hash, bound_state.z);
   return nonzero_hash(hash);
 }
 
@@ -1063,7 +1063,7 @@ bool PressureEnergySchurBlockAuthority::valid() const noexcept {
        (activity_collective_fingerprint_ == 0U));
   if (!components) return false;
   return scope_ ==
-             PressureEnergySchurBlockScope::exact_cartesian_frozen_spatial
+             PressureEnergySchurBlockScope::exact_cartesian_fixed_spatial
              ? activity_local_fingerprint_ == 0U &&
                    activity_collective_fingerprint_ == 0U
          : scope_ == PressureEnergySchurBlockScope::
@@ -1089,7 +1089,7 @@ bool PressureEnergySchurBlockAuthority::matches_operators(
     return false;
   }
   if (scope_ ==
-      PressureEnergySchurBlockScope::exact_cartesian_frozen_spatial) {
+      PressureEnergySchurBlockScope::exact_cartesian_fixed_spatial) {
     return energy_pressure == energy_pressure_operator_ &&
            energy_enthalpy == energy_enthalpy_operator_ &&
            static_cast<const PressureEnergyPressureFluxOperator*>(
@@ -1143,7 +1143,7 @@ Status PressureEnergySchurBlockAuthority::exact_cartesian(
   }
   PressureEnergySchurBlockAuthority candidate;
   candidate.scope_ =
-      PressureEnergySchurBlockScope::exact_cartesian_frozen_spatial;
+      PressureEnergySchurBlockScope::exact_cartesian_fixed_spatial;
   candidate.energy_pressure_operator_ = &energy_pressure_operator;
   candidate.energy_enthalpy_operator_ = &energy_enthalpy_operator;
   candidate.energy_pressure_ = energy_pressure.linear;
@@ -1479,7 +1479,7 @@ Status PressureEnergyPressureFluxOperator::bind(
           {halo_fields.data(), halo_fields.size()},
           binding.boundary == nullptr ? HaloTopology{}
                                       : binding.boundary->halo_topology()));
-  const PressureEnergyFrozenFaceEnthalpy frozen = binding.frozen_face_enthalpy;
+  const PressureEnergyFixedFaceEnthalpy bound_state = binding.fixed_face_enthalpy;
   const bool views_valid =
       valid_identity(binding.identity) &&
       valid_scalar_view(binding.temporal_diagonal, cells) &&
@@ -1492,13 +1492,13 @@ Status PressureEnergyPressureFluxOperator::bind(
       detail::valid_flux_view(binding.target_flux, cells,
                               binding.target_flux.revision) &&
       !binding.target_flux.certificate.valid() &&
-      valid_face_view(frozen.x, CartesianAxis::x, cells) &&
-      valid_face_view(frozen.y, CartesianAxis::y, cells) &&
-      valid_face_view(frozen.z, CartesianAxis::z, cells) &&
-      frozen.revision != 0U && frozen.reconstruction != 0U &&
-      frozen.local_binding != 0U &&
-      frozen.local_binding ==
-          pressure_energy_frozen_face_enthalpy_local_binding(frozen) &&
+      valid_face_view(bound_state.x, CartesianAxis::x, cells) &&
+      valid_face_view(bound_state.y, CartesianAxis::y, cells) &&
+      valid_face_view(bound_state.z, CartesianAxis::z, cells) &&
+      bound_state.revision != 0U && bound_state.reconstruction != 0U &&
+      bound_state.local_binding != 0U &&
+      bound_state.local_binding ==
+          pressure_energy_fixed_face_enthalpy_local_binding(bound_state) &&
       valid_pressure_flux_activity(binding.activity, cells) &&
       (!exact_pressure_work ||
        (binding.activity.cells.size == 0U &&
@@ -1517,9 +1517,9 @@ Status PressureEnergyPressureFluxOperator::bind(
                                    binding.target_flux.x,
                                    binding.target_flux.y,
                                    binding.target_flux.z,
-                                   frozen.x,
-                                   frozen.y,
-                                   frozen.z};
+                                   bound_state.x,
+                                   bound_state.y,
+                                   bound_state.z};
   bool aliases = false;
   for (ConstFaceFieldView face : faces) {
     aliases = aliases ||
@@ -1578,7 +1578,7 @@ Status PressureEnergyPressureFluxOperator::bind(
         select_face(binding.target_flux.x, binding.target_flux.y,
                     binding.target_flux.z, axis);
     const ConstFaceFieldView enthalpy =
-        select_face(frozen.x, frozen.y, frozen.z, axis);
+        select_face(bound_state.x, bound_state.y, bound_state.z, axis);
     for (std::int32_t z = 0; z < coefficient.extents.z; ++z) {
       for (std::int32_t y = 0; y < coefficient.extents.y; ++y) {
         for (std::int32_t x = 0; x < coefficient.extents.x; ++x) {
@@ -1608,7 +1608,7 @@ Status PressureEnergyPressureFluxOperator::bind(
   candidate.y_pressure_coefficient_ = binding.y_pressure_coefficient;
   candidate.z_pressure_coefficient_ = binding.z_pressure_coefficient;
   candidate.target_flux_ = binding.target_flux;
-  candidate.frozen_face_enthalpy_ = frozen;
+  candidate.fixed_face_enthalpy_ = bound_state;
   candidate.activity_ = binding.activity;
   candidate.pressure_work_ = pressure_work;
   candidate.certificate_.linear = {
@@ -1631,16 +1631,16 @@ Status PressureEnergyPressureFluxOperator::bind(
   candidate.certificate_.target_flux_identity = binding.intermediate.phi_h_by_a;
   candidate.certificate_.target_flux_revision = binding.target_flux.revision;
   candidate.certificate_.temporal_diagonal = binding.temporal_diagonal.revision;
-  candidate.certificate_.frozen_face_enthalpy = frozen.revision;
-  candidate.certificate_.frozen_face_enthalpy_local_binding =
-      frozen.local_binding;
+  candidate.certificate_.fixed_face_enthalpy = bound_state.revision;
+  candidate.certificate_.fixed_face_enthalpy_local_binding =
+      bound_state.local_binding;
   candidate.certificate_.geometry = binding.pressure.geometry;
   candidate.certificate_.numeric_boundary = binding.pressure.numeric_boundary;
   candidate.certificate_.pressure_boundary_semantic =
       candidate.pressure_boundary_.certificate().semantic;
   candidate.certificate_.pressure_boundary_rank_local_layout =
       candidate.pressure_boundary_.certificate().rank_local_layout;
-  candidate.certificate_.frozen_reconstruction = frozen.reconstruction;
+  candidate.certificate_.fixed_reconstruction = bound_state.reconstruction;
   candidate.certificate_.activity_local_fingerprint =
       binding.activity.local_fingerprint;
   candidate.certificate_.activity_collective_fingerprint =
@@ -1655,7 +1655,7 @@ Status PressureEnergyPressureFluxOperator::bind(
       exact_pressure_work ? pressure_work.authority_ : 0U;
   candidate.certificate_.conservative_face_response = true;
   candidate.certificate_.exact_piso_flux_jump = true;
-  candidate.certificate_.frozen_target_enthalpy = true;
+  candidate.certificate_.fixed_target_enthalpy = true;
   candidate.certificate_.full_cartesian_pressure_work = exact_pressure_work;
   candidate.certificate_.flux_only_quasi_newton = !exact_pressure_work;
   candidate.certificate_.allocation_free_apply = true;
@@ -1688,8 +1688,8 @@ Status PressureEnergyPressureFluxOperator::validate_apply_views(
       x_pressure_coefficient_, y_pressure_coefficient_,
       z_pressure_coefficient_, target_flux_.x,
       target_flux_.y,          target_flux_.z,
-      frozen_face_enthalpy_.x, frozen_face_enthalpy_.y,
-      frozen_face_enthalpy_.z};
+      fixed_face_enthalpy_.x, fixed_face_enthalpy_.y,
+      fixed_face_enthalpy_.z};
   for (ConstFaceFieldView face : faces) {
     aliases = aliases ||
               detail::cell_face_views_overlap(as_const(input), face) ||
@@ -1819,8 +1819,8 @@ Status PressureEnergyPressureFluxOperator::apply_after_exchange(
           select_face(x_pressure_coefficient_, y_pressure_coefficient_,
                       z_pressure_coefficient_, axis);
       const ConstFaceFieldView enthalpy =
-          select_face(frozen_face_enthalpy_.x, frozen_face_enthalpy_.y,
-                      frozen_face_enthalpy_.z, axis);
+          select_face(fixed_face_enthalpy_.x, fixed_face_enthalpy_.y,
+                      fixed_face_enthalpy_.z, axis);
       Int3 plus = cell;
       Int3 minus_left = cell;
       bool minus_is_local_interior = false;
@@ -2128,7 +2128,7 @@ Status select_pressure_energy_globalization(
   PressureEnergyGlobalizationSelectionCertificate selected_certificate;
   selected_certificate.energy_merit_weight = baseline.energy_merit_weight;
   selected_certificate.scope = PressureEnergyGlobalizationScope::
-      frozen_momentum_continuity_energy_globalization;
+      fixed_momentum_continuity_energy_globalization;
   selected_certificate.alpha = selected->alpha;
   selected_certificate.baseline_normalized_continuity =
       baseline.global_normalized_continuity;
@@ -2355,8 +2355,8 @@ bool PressureEnergyEnthalpyCertificate::valid() const noexcept {
          target_enthalpy != 0U && density_enthalpy_derivative != 0U &&
          heat_capacity != 0U && thermal_conductivity != 0U &&
          enthalpy_diffusivity != 0U && target_flux != 0U &&
-         frozen_face_enthalpy != 0U && frozen_reconstruction != 0U &&
-         frozen_local_binding != 0U && directional_reconstruction != 0U &&
+         fixed_face_enthalpy != 0U && fixed_reconstruction != 0U &&
+         fixed_local_binding != 0U && directional_reconstruction != 0U &&
          directional_branch_authority != 0U && kernels != 0U &&
          geometry_fingerprint != 0U && boundary_semantics != 0U &&
          boundary_rank_local_layout != 0U && halo_stage != 0U &&
@@ -2374,9 +2374,9 @@ bool PressureEnergyEnthalpyCertificate::valid() const noexcept {
           (activity_collective_fingerprint == 0U)) &&
          ((inlet_sources == 0U) == !fixed_inlet_source_variation) &&
          ((linearization_policy ==
-               FrozenConvectionLinearizationPolicy::classical_active_branch &&
+               ConvectionJacobianLinearizationPolicy::classical_active_branch &&
            generalized_face_count == 0U) ||
-          linearization_policy == FrozenConvectionLinearizationPolicy::
+          linearization_policy == ConvectionJacobianLinearizationPolicy::
                                       semismooth_generalized_zero_slope) &&
          detail::valid_bdf_coefficients(authority.bdf) &&
          exact_cartesian_spatial_response &&
@@ -2407,8 +2407,8 @@ Status PressureEnergyEnthalpyOperator::bind(
                             static_cast<std::uint8_t>(ConvectionScheme::tvd2);
   const bool valid_policy =
       binding.linearization_policy ==
-          FrozenConvectionLinearizationPolicy::classical_active_branch ||
-      binding.linearization_policy == FrozenConvectionLinearizationPolicy::
+          ConvectionJacobianLinearizationPolicy::classical_active_branch ||
+      binding.linearization_policy == ConvectionJacobianLinearizationPolicy::
                                           semismooth_generalized_zero_slope;
   const bool pointers_valid =
       binding.geometry != nullptr && binding.kernels != nullptr &&
@@ -2468,12 +2468,12 @@ Status PressureEnergyEnthalpyOperator::bind(
       detail::valid_flux_view(binding.target_flux, cells,
                               binding.target_flux.revision) &&
       !binding.target_flux.certificate.valid() &&
-      binding.frozen_face_enthalpy.valid() &&
-      valid_face_view(binding.frozen_face_enthalpy.x, CartesianAxis::x,
+      binding.fixed_face_enthalpy.valid() &&
+      valid_face_view(binding.fixed_face_enthalpy.x, CartesianAxis::x,
                       cells) &&
-      valid_face_view(binding.frozen_face_enthalpy.y, CartesianAxis::y,
+      valid_face_view(binding.fixed_face_enthalpy.y, CartesianAxis::y,
                       cells) &&
-      valid_face_view(binding.frozen_face_enthalpy.z, CartesianAxis::z,
+      valid_face_view(binding.fixed_face_enthalpy.z, CartesianAxis::z,
                       cells) &&
       valid_face_view(as_const(binding.workspace.directional_enthalpy.x),
                       CartesianAxis::x, cells) &&
@@ -2507,9 +2507,9 @@ Status PressureEnergyEnthalpyOperator::bind(
         inlet_sources->validate_interface_flux(binding.target_flux);
     if (!source_flux) return source_flux;
     const Status source_enthalpy =
-        inlet_sources->validate_frozen_source_face_values(
+        inlet_sources->validate_fixed_source_face_values(
             {IbmInterfaceInletFieldKind::enthalpy, 0U},
-            binding.frozen_face_enthalpy);
+            binding.fixed_face_enthalpy);
     if (!source_enthalpy) return source_enthalpy;
   }
 
@@ -2526,9 +2526,9 @@ Status PressureEnergyEnthalpyOperator::bind(
       binding.target_flux.x,
       binding.target_flux.y,
       binding.target_flux.z,
-      binding.frozen_face_enthalpy.x,
-      binding.frozen_face_enthalpy.y,
-      binding.frozen_face_enthalpy.z,
+      binding.fixed_face_enthalpy.x,
+      binding.fixed_face_enthalpy.y,
+      binding.fixed_face_enthalpy.z,
       as_const(binding.workspace.directional_enthalpy.x),
       as_const(binding.workspace.directional_enthalpy.y),
       as_const(binding.workspace.directional_enthalpy.z)};
@@ -2651,12 +2651,12 @@ Status PressureEnergyEnthalpyOperator::bind(
     return {StatusCode::rejected_step, kPressureEnergyEnthalpyBinding};
   }
 
-  FrozenConvectionFaceDirectionalDerivative directional;
+  ConvectionJacobianFaceDirectionalDerivative directional;
   Status directional_status =
-      differentiate_frozen_cartesian_target_convection_faces(
+      differentiate_fixed_cartesian_target_convection_faces(
           *binding.kernels, binding.convection, binding.target_flux,
           binding.target_enthalpy, 0U, binding.convection_context,
-          binding.linearization_policy, binding.frozen_face_enthalpy,
+          binding.linearization_policy, binding.fixed_face_enthalpy,
           binding.target_enthalpy, 0U, binding.workspace.directional_enthalpy,
           directional);
   if (!directional_status)
@@ -2665,13 +2665,13 @@ Status PressureEnergyEnthalpyOperator::bind(
     return {StatusCode::invalid_plan, kPressureEnergyEnthalpyBinding};
   }
 
-  FrozenConvectionBranchPlan compiled_branches;
+  ConvectionJacobianBranchPlan compiled_branches;
   if (compiled_present) {
-    const Status compiled_status = compile_frozen_limited_convection_branches(
+    const Status compiled_status = compile_fixed_limited_convection_branches(
         *binding.kernels, binding.convection, binding.target_flux,
         binding.target_enthalpy, 0U,
         binding.convection_context, binding.linearization_policy,
-        binding.frozen_face_enthalpy,
+        binding.fixed_face_enthalpy,
         binding.workspace.compiled.directional_branches, compiled_branches);
     if (!compiled_status) return compiled_status;
     if (!compiled_branches.valid() ||
@@ -2745,7 +2745,7 @@ Status PressureEnergyEnthalpyOperator::bind(
   candidate.enthalpy_diffusivity_ = binding.enthalpy_diffusivity;
   candidate.target_flux_ = binding.target_flux;
   candidate.convection_context_ = binding.convection_context;
-  candidate.frozen_face_enthalpy_ = binding.frozen_face_enthalpy;
+  candidate.fixed_face_enthalpy_ = binding.fixed_face_enthalpy;
   candidate.workspace_ = binding.workspace;
   if (compiled_present) {
     candidate.compiled_directional_branches_ = compiled_branches;
@@ -2777,12 +2777,12 @@ Status PressureEnergyEnthalpyOperator::bind(
   candidate.certificate_.enthalpy_diffusivity =
       binding.enthalpy_diffusivity.revision;
   candidate.certificate_.target_flux = binding.target_flux.revision;
-  candidate.certificate_.frozen_face_enthalpy =
-      binding.frozen_face_enthalpy.revision;
-  candidate.certificate_.frozen_reconstruction =
-      binding.frozen_face_enthalpy.reconstruction;
-  candidate.certificate_.frozen_local_binding =
-      binding.frozen_face_enthalpy.local_binding;
+  candidate.certificate_.fixed_face_enthalpy =
+      binding.fixed_face_enthalpy.revision;
+  candidate.certificate_.fixed_reconstruction =
+      binding.fixed_face_enthalpy.reconstruction;
+  candidate.certificate_.fixed_local_binding =
+      binding.fixed_face_enthalpy.local_binding;
   candidate.certificate_.directional_reconstruction =
       directional.reconstruction;
   candidate.certificate_.directional_branch_authority =
@@ -2874,7 +2874,7 @@ Status PressureEnergyEnthalpyOperator::validate_compiled_snapshot()
   current_binding.enthalpy_diffusivity = enthalpy_diffusivity_;
   current_binding.target_flux = target_flux_;
   current_binding.convection_context = convection_context_;
-  current_binding.frozen_face_enthalpy = frozen_face_enthalpy_;
+  current_binding.fixed_face_enthalpy = fixed_face_enthalpy_;
   current_binding.workspace = workspace_;
   current_binding.activity = activity_;
   current_binding.identity = certificate_.linear.identity;
@@ -2888,9 +2888,9 @@ Status PressureEnergyEnthalpyOperator::validate_compiled_snapshot()
     return {StatusCode::invalid_plan, kPressureEnergyEnthalpyApply};
   }
 
-  Status status = validate_frozen_limited_convection_branches(
+  Status status = validate_fixed_limited_convection_branches(
       *kernels_, target_flux_, target_enthalpy_, 0U, convection_context_,
-      frozen_face_enthalpy_, compiled_directional_branches_);
+      fixed_face_enthalpy_, compiled_directional_branches_);
   if (!status) return status;
 
   const Int3 cells = certificate_.linear.local_shape;
@@ -3044,9 +3044,9 @@ Status PressureEnergyEnthalpyOperator::apply_impl(
       target_flux_.x,
       target_flux_.y,
       target_flux_.z,
-      frozen_face_enthalpy_.x,
-      frozen_face_enthalpy_.y,
-      frozen_face_enthalpy_.z,
+      fixed_face_enthalpy_.x,
+      fixed_face_enthalpy_.y,
+      fixed_face_enthalpy_.z,
       as_const(workspace_.directional_enthalpy.x),
       as_const(workspace_.directional_enthalpy.y),
       as_const(workspace_.directional_enthalpy.z)};
@@ -3100,7 +3100,7 @@ Status PressureEnergyEnthalpyOperator::apply_impl(
   current_binding.enthalpy_diffusivity = enthalpy_diffusivity_;
   current_binding.target_flux = target_flux_;
   current_binding.convection_context = convection_context_;
-  current_binding.frozen_face_enthalpy = frozen_face_enthalpy_;
+  current_binding.fixed_face_enthalpy = fixed_face_enthalpy_;
   current_binding.workspace = workspace_;
   current_binding.activity = activity_;
   current_binding.identity = certificate_.linear.identity;
@@ -3146,11 +3146,11 @@ Status PressureEnergyEnthalpyOperator::apply_impl(
       thermal_conductivity_.revision == certificate_.thermal_conductivity &&
       enthalpy_diffusivity_.revision == certificate_.enthalpy_diffusivity &&
       target_flux_.revision == certificate_.target_flux &&
-      frozen_face_enthalpy_.revision == certificate_.frozen_face_enthalpy &&
-      frozen_face_enthalpy_.reconstruction ==
-          certificate_.frozen_reconstruction &&
-      frozen_face_enthalpy_.local_binding ==
-          certificate_.frozen_local_binding &&
+      fixed_face_enthalpy_.revision == certificate_.fixed_face_enthalpy &&
+      fixed_face_enthalpy_.reconstruction ==
+          certificate_.fixed_reconstruction &&
+      fixed_face_enthalpy_.local_binding ==
+          certificate_.fixed_local_binding &&
       workspace_.delta_temperature.field ==
           certificate_.temperature_variation_field &&
       workspace_.delta_temperature.revision ==
@@ -3266,16 +3266,16 @@ Status PressureEnergyEnthalpyOperator::apply_impl(
     return status;
   }
 
-  FrozenConvectionFaceDirectionalDerivative directional;
+  ConvectionJacobianFaceDirectionalDerivative directional;
   if (certificate_.compiled_factored_apply) {
-    status = apply_frozen_limited_convection_branches(
+    status = apply_fixed_limited_convection_branches(
         *kernels_, compiled_directional_branches_, as_const(input), 0U,
         workspace_.directional_enthalpy);
   } else {
-    status = differentiate_frozen_cartesian_target_convection_faces(
+    status = differentiate_fixed_cartesian_target_convection_faces(
         *kernels_, convection_, target_flux_, target_enthalpy_, 0U,
         convection_context_, certificate_.linearization_policy,
-        frozen_face_enthalpy_, as_const(input), 0U,
+        fixed_face_enthalpy_, as_const(input), 0U,
         workspace_.directional_enthalpy, directional);
   }
   if (!status) {
@@ -3544,7 +3544,7 @@ Status PressureEnergySchurOperator::bind(
           binding.energy_pressure);
   if (typed_energy_pressure != nullptr &&
       (block_authority.scope_ ==
-           PressureEnergySchurBlockScope::exact_cartesian_frozen_spatial ||
+           PressureEnergySchurBlockScope::exact_cartesian_fixed_spatial ||
        block_authority.scope_ ==
            PressureEnergySchurBlockScope::total_energy_spatial_quasi_newton)) {
     const auto* typed_continuity =
@@ -3595,9 +3595,9 @@ Status PressureEnergySchurOperator::bind(
   }
   candidate.certificate_.sign_class = PressureEnergySchurSignClass::general;
   if (block_authority.scope_ ==
-      PressureEnergySchurBlockScope::exact_cartesian_frozen_spatial) {
+      PressureEnergySchurBlockScope::exact_cartesian_fixed_spatial) {
     candidate.certificate_.jacobian_scope =
-        PressureEnergyJacobianScope::exact_cartesian_frozen_spatial;
+        PressureEnergyJacobianScope::exact_cartesian_fixed_spatial;
   } else if (block_authority.scope_ ==
              PressureEnergySchurBlockScope::
                  ibm_cartesian_spatial_quasi_newton) {

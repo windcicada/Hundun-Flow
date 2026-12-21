@@ -297,7 +297,7 @@ bool make_production_fixture(std::int32_t n, ProductionFixture& out,
       if (!checked(out.contributions.register_contribution(source),"interval source registration")) return false;
     }
   }
-  if (!checked(out.contributions.freeze(),"scalar contribution freeze")) return false;
+  if (!checked(out.contributions.bind_plan(),"scalar contribution freeze")) return false;
 
   const std::array<ScalarEquationSpec, 2U> scalar_specs{{
       {kSpecies, TransportedScalarRole::species, 0.5, 2.0},
@@ -343,7 +343,7 @@ bool make_linear_final_flux(const CartesianKernelPlan& kernels, Int3 cells,
   FieldSchema schema;
   if (!registry.declare_field("flux_dependency", 1U, 0U,
                               fixture.dependency) ||
-      !registry.freeze(schema)) {
+      !registry.bind_plan(schema)) {
     return false;
   }
   const std::array requests{ArenaFieldRequest{
@@ -436,7 +436,7 @@ bool check_scalar_correction_rows(const ProductionFixture& fixture,
   };
   EquationAssemblyCertificate certificate;
   auto status=assemble(certificate);
-  if (status && specific) status=detail::close_frozen_density_scalar_rows(fixture.equations.kernels(),
+  if (status && specific) status=detail::close_fixed_density_scalar_rows(fixture.equations.kernels(),
       fixture.boundary,boundary_stage,q.field,
       context.mixture_transport ? ConvectionScheme::tvd2 : ConvectionScheme::central2,
       state.velocity.trial,context,state.density,q,system,certificate,variation.view,{rows.data(),rows.size()});
@@ -462,7 +462,7 @@ bool check_scalar_correction_rows(const ProductionFixture& fixture,
     auto changing_density=state.density;
     changing_density.accepted=as_const(other_density.view);
     const auto before=rows[0].diagonal;
-    const auto rejected=detail::close_frozen_density_scalar_rows(fixture.equations.kernels(),
+    const auto rejected=detail::close_fixed_density_scalar_rows(fixture.equations.kernels(),
         fixture.boundary,boundary_stage,q.field,ConvectionScheme::central2,
         state.velocity.trial,context,changing_density,q,system,certificate,variation.view,{rows.data(),rows.size()});
     if (!expect(rejected.code==StatusCode::invalid_plan && rows[0].diagonal==before,
@@ -550,7 +550,7 @@ bool check_scalar_correction_rows(const ProductionFixture& fixture,
   return expect(error/scale<1e-11,"complete scalar matrix differentiates the public residual with frozen history");
 }
 
-bool test_frozen_scalar_rows() {
+bool test_fixed_scalar_rows() {
   ProductionFixture fixture;
   if (!make_production_fixture(8,fixture,false,0)) return false;
   const auto cells=fixture.patch.cells;
@@ -1738,9 +1738,9 @@ bool test_ibm_species_matrix(bool passive = false, bool periodic = false) {
     detail::ScalarDiffusionFaces cached;
     status=cached.allocate(cells);
     if(status)status=cached.prepare(fixture.equations.kernels(),d);
-    const auto frozen=cached.material();
+    const auto bound_state=cached.material();
     auto cached_material=material;
-    cached_material.scalar_mass_diffusivity={&frozen,1};
+    cached_material.scalar_mass_diffusivity={&bound_state,1};
     mixture_context.scalar_diffusion_faces=&cached;
     fill_field(diagonal,7.0);fill_field(rhs,8.0);fill_field(residual,9.0);
     if(status)status=detail::assemble_species_coupling_rows(fixture.equations.species(),0,
@@ -2586,13 +2586,13 @@ bool test_production_species_and_passive_assembly() {
       residual.bytes==expected_residual && ax.bytes==expected_x &&
       ay.bytes==expected_y && az.bytes==expected_z,
       "batched validation preserves all assembled coefficients bitwise");
-  detail::SpeciesFrozenValidation frozen;
+  detail::SpeciesFixedValidation bound_state;
   passed &= expect(bool(detail::assemble_species_coupling_rows(
-      fixture.equations.species(),0,state,material,context,system,{},&batch,&frozen)),
+      fixture.equations.species(),0,state,material,context,system,{},&batch,&bound_state)),
       "frozen scalar validation starts from complete physical rows");
   passed &= expect(bool(detail::assemble_species_coupling_residual(
-      fixture.equations.species(),0,state,material,context,system,{},&batch,&frozen)) &&
-      frozen.validation_passes()==1 && diagonal.bytes==expected_diagonal &&
+      fixture.equations.species(),0,state,material,context,system,{},&batch,&bound_state)) &&
+      bound_state.validation_passes()==1 && diagonal.bytes==expected_diagonal &&
       rhs.bytes==expected_rhs && residual.bytes==expected_residual,
       "frozen scalar residual reuses one full validation without changing arithmetic");
   // The iterate changes while accepted/previous history remains frozen.
@@ -2602,20 +2602,20 @@ bool test_production_species_and_passive_assembly() {
   iterate_history.trial=as_const(iterate.view);
   auto iterate_state=state;
   iterate_state.independent_species={&iterate_history,1};
-  detail::SpeciesFrozenValidation iterate_frozen;
+  detail::SpeciesFixedValidation iterate_fixed;
   passed &= expect(bool(batch.prepare(fixture.equations.species(),iterate_state,box)) &&
       bool(detail::assemble_species_coupling_rows(fixture.equations.species(),0,
-          iterate_state,material,context,system,{},&batch,&iterate_frozen)),
+          iterate_state,material,context,system,{},&batch,&iterate_fixed)),
       "changing-iterate validation freezes its original inputs");
   for(double value:{0.25,1e-280,0.0,1.0}) {
     fill_field(iterate,value);++iterate_history.trial.revision;
     passed &= expect(bool(batch.prepare(fixture.equations.species(),iterate_state,box)) &&
         bool(detail::assemble_species_coupling_residual(fixture.equations.species(),0,
-            iterate_state,material,context,system,{},&batch,&iterate_frozen)),
+            iterate_state,material,context,system,{},&batch,&iterate_fixed)),
         "fresh composition proof permits a changed bounded iterate");
     const auto cached_diagonal=diagonal.bytes,cached_rhs=rhs.bytes,cached_residual=residual.bytes;
     passed &= expect(bool(detail::assemble_species_coupling_residual(fixture.equations.species(),0,
-        iterate_state,material,context,system)) && iterate_frozen.validation_passes()==1 &&
+        iterate_state,material,context,system)) && iterate_fixed.validation_passes()==1 &&
         diagonal.bytes==cached_diagonal && rhs.bytes==cached_rhs && residual.bytes==cached_residual,
         "frozen-input reuse preserves zero, trace and pure-species residuals bitwise");
   }
@@ -2625,7 +2625,7 @@ bool test_production_species_and_passive_assembly() {
     auto changed_context=context;auto changed_material=material;
     auto changed_diffusivities=diffusivities;
     auto changed_system=system;
-    detail::SpeciesFrozenValidation bound;
+    detail::SpeciesFixedValidation bound;
     passed &= expect(bool(batch.prepare(fixture.equations.species(),changed,box)) &&
         bool(detail::assemble_species_coupling_rows(fixture.equations.species(),0,
             changed,changed_material,changed_context,changed_system,{},&batch,&bound)),
@@ -2656,21 +2656,21 @@ bool test_production_species_and_passive_assembly() {
   const double saved_density=rho.view.unchecked(last_density,0);
   rho.view.unchecked(last_density,0)=-1;reset_outputs();
   passed &= expect(detail::assemble_species_coupling_residual(fixture.equations.species(),0,
-      bad_density_state,material,context,system,{},&batch,&iterate_frozen).code==StatusCode::numerical_failure &&
-      iterate_frozen.validation_passes()==2 && output_is(diagonal,rhs,residual,91) && faces_are(ax,ay,az,91),
+      bad_density_state,material,context,system,{},&batch,&iterate_fixed).code==StatusCode::numerical_failure &&
+      iterate_fixed.validation_passes()==2 && output_is(diagonal,rhs,residual,91) && faces_are(ax,ay,az,91),
       "changed frozen density invalidates reuse and fails before writes");
   rho.view.unchecked(last_density,0)=saved_density;
   // No reusable range proof is admitted close to floating-point overflow.
   const auto saved_density_bytes=rho.bytes;
   fill_field(rho,1e8);
   auto extreme=context;extreme.dt=1e-300;extreme.bdf={1e300,-1e300,0,1};
-  detail::SpeciesFrozenValidation extreme_frozen;
+  detail::SpeciesFixedValidation extreme_fixed;
   passed &= expect(bool(batch.prepare(fixture.equations.species(),state,box)) &&
       bool(detail::assemble_species_coupling_rows(fixture.equations.species(),0,
-          state,material,extreme,system,{},&batch,&extreme_frozen)) &&
+          state,material,extreme,system,{},&batch,&extreme_fixed)) &&
       bool(detail::assemble_species_coupling_residual(fixture.equations.species(),0,
-          state,material,extreme,system,{},&batch,&extreme_frozen)) &&
-      extreme_frozen.validation_passes()==2,
+          state,material,extreme,system,{},&batch,&extreme_fixed)) &&
+      extreme_fixed.validation_passes()==2,
       "overflow-sensitive storage retains complete per-iterate validation");
   rho.bytes=saved_density_bytes;
   passed &= expect(bool(batch.prepare(fixture.equations.species(),state,box)),
@@ -2775,7 +2775,7 @@ bool test_statistical_thermal_operator() {
   auto status=ledger.initialize(cells,2,715,fixture.equations.enthalpy());
   for(double coefficient:{.01,.03}) {
     for(auto& f:extra)std::fill(f.bytes.begin(),f.bytes.end(),coefficient);
-    if(status)status=ledger.freeze(kernels,as_const(total.view),as_const(gamma.view),old_flux,&mixture,nullptr);
+    if(status)status=ledger.bind_plan(kernels,as_const(total.view),as_const(gamma.view),old_flux,&mixture,nullptr);
   }
   if(!expect(bool(status),"statistical thermal operator freezes both field coefficients"))return false;
   MixtureTransportFaces selected;
@@ -2807,7 +2807,7 @@ bool test_statistical_thermal_operator() {
       "next attempt reuses allocation and awaits its own complete frozen fields");
   for(double coefficient:{.04,.08}) {
     for(auto& f:extra)std::fill(f.bytes.begin(),f.bytes.end(),coefficient);
-    if(status)status=ledger.freeze(kernels,as_const(total.view),as_const(gamma.view),old_flux,&mixture,nullptr);
+    if(status)status=ledger.bind_plan(kernels,as_const(total.view),as_const(gamma.view),old_flux,&mixture,nullptr);
   }
   new_mass[0].view.unchecked(face)=.04;
   if(status)status=ledger.correction_mixture(kernels,fixture.boundary,old_flux,new_flux,output,723,selected);
@@ -2901,7 +2901,7 @@ bool test_mixture_flux_ledger() {
 
 }  // namespace
 
-bool test_implicit_mixture_solve(MPI_Comm comm, bool frozen=false, bool heat=false) {
+bool test_implicit_mixture_solve(MPI_Comm comm, bool bound_state=false, bool heat=false) {
   constexpr int global_n=9;
   constexpr double dt=.1,rho_value=1.,mu=.1;
   const double mean=heat ? 1e5 : .5,amplitude=heat ? 2e4 : .1;
@@ -2964,10 +2964,10 @@ bool test_implicit_mixture_solve(MPI_Comm comm, bool frozen=false, bool heat=fal
     FinalFluxFixture flux_owner;
     ConstFaceFluxView flux;
     if (!make_linear_final_flux(fixture.equations.kernels(),cells,flux_owner,flux,false,false,speed,
-                               frozen ? speed : 0)) {
+                               bound_state ? speed : 0)) {
       std::cerr<<"IEM solve final flux\n";return false;
     }
-    if (frozen) {
+    if (bound_state) {
       KernelInvocation call{{},{&mass_divergence.view,1},{{0,0,0},cells},0,0,1,flux.revision};
       status=cartesian_face_divergence(fixture.equations.kernels(),flux,call);
       if (!status) return false;
@@ -2977,7 +2977,7 @@ bool test_implicit_mixture_solve(MPI_Comm comm, bool frozen=false, bool heat=fal
       velocity.view.unchecked({x,y,z},0)=speed;
     for (double sign : {-1.,1.}) {
       for (int z=-2;z<cells.z+2;++z) for (int y=-2;y<cells.y+2;++y) for (int x=-2;x<cells.x+2;++x) {
-        const double value=mean+sign*amplitude*(frozen ? 1. : std::cos(kdx*(x+fixture.patch.begin.x+.5)));
+        const double value=mean+sign*amplitude*(bound_state ? 1. : std::cos(kdx*(x+fixture.patch.begin.x+.5)));
         q.view.unchecked({x,y,z},0)=old.view.unchecked({x,y,z},0)=value;
       }
       PrimitiveHistory species{as_const(q.view),as_const(old.view),as_const(old.view)};
@@ -3007,7 +3007,7 @@ bool test_implicit_mixture_solve(MPI_Comm comm, bool frozen=false, bool heat=fal
           return detail::StatisticalEnthalpy::assemble(fixture.equations.enthalpy(),state,
               diffusivity,{&mixing,1},context,system,certificate);
         }
-        if (frozen) return detail::StatisticalSpecies::assemble(fixture.equations.species(),0,
+        if (bound_state) return detail::StatisticalSpecies::assemble(fixture.equations.species(),0,
             state,material,{&mixing,1},context,system,certificate);
         return assemble_species(fixture.equations.species(),0,state,material,{&mixing,1},context,system,certificate);
       };
@@ -3015,8 +3015,8 @@ bool test_implicit_mixture_solve(MPI_Comm comm, bool frozen=false, bool heat=fal
       detail::ColdPressureOperator op(rows,cells,halo,identity);
       detail::ColdPressureDilu pc(rows,cells,identity,true);
       for (int sweep=0;sweep<2;++sweep) {
-        if(frozen) {
-          detail::FrozenScalarProblem problem{fixture.equations.kernels(),fixture.boundary,
+        if(bound_state) {
+          detail::ScalarRowProblem problem{fixture.equations.kernels(),fixture.boundary,
               boundary_stage,ConvectionScheme::central2,as_const(velocity.view),
               context,state.density,species,q.view};
           detail::ScalarCorrectionStorage storage{system,variation.view,linear_rhs.view,
@@ -3045,7 +3045,7 @@ bool test_implicit_mixture_solve(MPI_Comm comm, bool frozen=false, bool heat=fal
             if (heat) {
               const auto units=mixing.units;
               mixing.units.si_exponents={1,-3,-1,0,0,0,0};
-              const auto rejected=detail::correct_frozen_scalar(problem,storage,runtime,assemble,refresh);
+              const auto rejected=detail::correct_fixed_scalar(problem,storage,runtime,assemble,refresh);
               mixing.units=units;
               int valid=!rejected.status && rejected.status.code==StatusCode::invalid_plan &&
                   q.bytes==saved && old.bytes==accepted && q.view.revision==revision;
@@ -3054,7 +3054,7 @@ bool test_implicit_mixture_solve(MPI_Comm comm, bool frozen=false, bool heat=fal
             }
             for(int phase:{0,1}) {
               fail_phase=phase;
-              const auto failed=detail::correct_frozen_scalar(problem,storage,runtime,assemble,refresh);
+              const auto failed=detail::correct_fixed_scalar(problem,storage,runtime,assemble,refresh);
               int okay=!failed.status && q.bytes==saved && old.bytes==accepted &&
                   q.view.revision==revision && species.trial.revision==revision &&
                   failed.lowest_failing_rank==ranks-1 && failed.status.detail==19101U+phase;
@@ -3063,7 +3063,7 @@ bool test_implicit_mixture_solve(MPI_Comm comm, bool frozen=false, bool heat=fal
             }
             fail_phase=-1;
             runtime.control.maximum_iterations=1;
-            const auto exhausted=detail::correct_frozen_scalar(problem,storage,runtime,assemble,refresh);
+            const auto exhausted=detail::correct_fixed_scalar(problem,storage,runtime,assemble,refresh);
             runtime.control.maximum_iterations=400;
             int rolled_back=!exhausted.status &&
                 exhausted.termination==LinearTermination::maximum_iterations &&
@@ -3075,14 +3075,14 @@ bool test_implicit_mixture_solve(MPI_Comm comm, bool frozen=false, bool heat=fal
             // Aliasing the accepted state is rejected before assembly.
             const auto history=species.accepted;species.accepted=as_const(q.view);
             fail_phase=-1;
-            const auto aliased=detail::correct_frozen_scalar(problem,storage,runtime,assemble,refresh);
+            const auto aliased=detail::correct_fixed_scalar(problem,storage,runtime,assemble,refresh);
             species.accepted=history;
             int okay=!aliased.status && q.bytes==saved && old.bytes==accepted;
             MPI_Allreduce(MPI_IN_PLACE,&okay,1,MPI_INT,MPI_MIN,comm);
             if(!okay) return false;
           }
           fail_phase=-1;
-          const auto solved=detail::correct_frozen_scalar(problem,storage,runtime,assemble,refresh);
+          const auto solved=detail::correct_fixed_scalar(problem,storage,runtime,assemble,refresh);
           if(!solved.status) {std::cerr<<"frozen correction status="<<unsigned(solved.status.code)
               <<'/'<<solved.status.detail<<'\n';return false;}
           iterations+=solved.iterations;
@@ -3126,7 +3126,7 @@ bool test_implicit_mixture_solve(MPI_Comm comm, bool frozen=false, bool heat=fal
         const double b=dt*speed*std::sin(kdx)/dx;
         for (int z=0;z<cells.z;++z) for (int y=0;y<cells.y;++y) for (int x=0;x<cells.x;++x) {
           const double theta=kdx*(x+fixture.patch.begin.x+.5);
-          const double expected=mean+sign*amplitude*(frozen
+          const double expected=mean+sign*amplitude*(bound_state
               ? 1/(1+dt*terms.implicit_sink_density/rho_value)
               : (a*std::cos(theta)+b*std::sin(theta))/(a*a+b*b));
           errors[0]=std::max(errors[0],std::abs(q.view.unchecked({x,y,z},0)-expected)/scale);
@@ -3139,17 +3139,17 @@ bool test_implicit_mixture_solve(MPI_Comm comm, bool frozen=false, bool heat=fal
       for (int z=0;z<cells.z;++z) for (int y=0;y<cells.y;++y) for (int x=0;x<cells.x;++x) {
         const Int3 cell{x,y,z};
         errors[1]=std::max(errors[1],std::abs(residual.view.unchecked(cell,0)/detail::cell_volume(fixture.equations.kernels(),cell)-
-            (frozen ? q.view.unchecked(cell,0)*mass_divergence.view.unchecked(cell,0) : 0))/scale);
+            (bound_state ? q.view.unchecked(cell,0)*mass_divergence.view.unchecked(cell,0) : 0))/scale);
         sum+=q.view.unchecked(cell,0)-mean;
       }
       MPI_Allreduce(MPI_IN_PLACE,&sum,1,MPI_DOUBLE,MPI_SUM,comm);
-      const double expected_mean_offset=frozen ? sign*amplitude/(1+dt*terms.implicit_sink_density/rho_value) : 0;
+      const double expected_mean_offset=bound_state ? sign*amplitude/(1+dt*terms.implicit_sink_density/rho_value) : 0;
       errors[2]=std::max(errors[2],std::abs(sum/(global_n*global_n*global_n)-expected_mean_offset)/scale);
     }
   }
   MPI_Allreduce(MPI_IN_PLACE,errors,3,MPI_DOUBLE,MPI_MAX,comm);
   int rank{};MPI_Comm_rank(comm,&rank);
-  if (rank==0)std::cout<<"IEM implicit transport frozen="<<frozen<<" enthalpy="<<heat<<" solution="<<errors[0]<<" residual="<<errors[1]
+  if (rank==0)std::cout<<"IEM implicit transport frozen="<<bound_state<<" enthalpy="<<heat<<" solution="<<errors[0]<<" residual="<<errors[1]
       <<" mean="<<errors[2]<<" iterations="<<iterations<<'\n';
   return errors[0]<1e-11 && errors[1]<1e-10 && errors[2]<1e-12;
 }
@@ -3494,7 +3494,7 @@ int main(int argc, char** argv) {
   passed &= test_species_storage_increment();
   passed &= test_mixture_equation_faces();
   passed &= test_mixture_material_floor();
-  passed &= test_frozen_scalar_rows();
+  passed &= test_fixed_scalar_rows();
   passed &= test_passive_midpoint();
   passed &= test_inlet_scalar_material();
   passed &= test_ibm_species_matrix();

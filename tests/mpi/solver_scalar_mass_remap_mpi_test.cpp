@@ -120,7 +120,7 @@ bool history_contract() {
   return passed;
 }
 
-bool frozen_transport_pairing() {
+bool fixed_transport_pairing() {
   CandidateBoundaryFixture fixture;
   CandidateBoundaryFixtureSpec spec;
   spec.multispecies=true; spec.cells_per_axis=9;
@@ -173,20 +173,20 @@ bool frozen_transport_pairing() {
     }
     // Each stochastic realization keeps its own conservative transported
     // inventory while sharing the same pressure-driven mass correction.
-    status=remap.capture_frozen_density(fixture.kernels,as_const(fixture.density.view),
+    status=remap.capture_fixed_density(fixture.kernels,as_const(fixture.density.view),
         {scalars.data(),2},as_const(base),a0);
     if(!status)return false;
     const auto bytes=remap.owned_payload_bytes();
     const Int3 last{cells.x-1,cells.y-1,cells.z-1};
     const double saved=scalars[1].unchecked(last,0);
     scalars[1].unchecked(last,0)=std::numeric_limits<double>::quiet_NaN();
-    const auto invalid=remap.capture_frozen_density(fixture.kernels,as_const(fixture.density.view),
+    const auto invalid=remap.capture_fixed_density(fixture.kernels,as_const(fixture.density.view),
         {scalars.data(),2},as_const(base),a0*2);
     scalars[1].unchecked(last,0)=saved;
     passed &= invalid.code==StatusCode::rejected_step && remap.owned_payload_bytes()==bytes;
     const double rho_before=fixture.density.view.unchecked(last,0);
     fixture.density.view.unchecked(last,0)=-1;
-    const auto negative=remap.capture_frozen_density(fixture.kernels,as_const(fixture.density.view),
+    const auto negative=remap.capture_fixed_density(fixture.kernels,as_const(fixture.density.view),
         {scalars.data(),2},as_const(base),a0*2);
     fixture.density.view.unchecked(last,0)=rho_before;
     passed &= negative.code==StatusCode::rejected_step;
@@ -425,7 +425,7 @@ bool target_species_budget() {
 
 int main(int argc, char** argv) {
   if (MPI_Init(&argc,&argv) != MPI_SUCCESS) return 2;
-  int local=(run() && coupling_forcing_replay() && history_contract() && frozen_transport_pairing() && target_species_budget()) ? 1 : 0, global=0;
+  int local=(run() && coupling_forcing_replay() && history_contract() && fixed_transport_pairing() && target_species_budget()) ? 1 : 0, global=0;
   MPI_Allreduce(&local,&global,1,MPI_INT,MPI_MIN,MPI_COMM_WORLD);
   MPI_Finalize();
   return global ? 0 : 1;

@@ -1298,7 +1298,7 @@ int main(int argc, char **argv) {
     if (okay) {
       // Match the linear initial guess of native restore. Restart transports
       // the physical state; pressure warm-start efficacy has its own same-state
-      // solver regression in core_product_freeze_mpi_test.
+      // solver regression in product_plan_mpi_test.
       detail::suppress_pressure_correction_warm_start_once_for_test();
       status = driver.advance({1, 1, 1, 1, 1}, report);
       if (status)

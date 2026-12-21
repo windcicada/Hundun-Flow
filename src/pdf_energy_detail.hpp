@@ -34,7 +34,7 @@ class StatisticalEnergyLedger {
   }
   void discard_attempt() noexcept {
     bank_ = {}; enthalpy_ = nullptr; generation_ = 0;
-    fields_ = frozen_fields_ = corrected_fields_ = 0; ready_ = false;
+    fields_ = fixed_fields_ = corrected_fields_ = 0; ready_ = false;
   }
   Status initialize(Int3 cells,std::size_t fields,RevisionToken generation,
       const EnthalpyEquationPlan& enthalpy) noexcept {
@@ -44,14 +44,14 @@ class StatisticalEnergyLedger {
     for(unsigned b=0;b<5 && status;++b)status=storage_.workspace_view(b,generation,bank_[b]);
     if(!status)return status;
     cells_=cells;fields_=fields;generation_=generation;enthalpy_=&enthalpy;
-    frozen_fields_=corrected_fields_=0;ready_=false;
+    fixed_fields_=corrected_fields_=0;ready_=false;
     visit([&](unsigned a,Int3 f){for(unsigned b=0;b<5;++b)face(b,a).unchecked(f)=0;});
     return {};
   }
-  Status freeze(const CartesianKernelPlan& kernels,ConstFieldView h,
+  Status bind_plan(const CartesianKernelPlan& kernels,ConstFieldView h,
       ConstFieldView gamma,ConstFaceFluxView flux,const MixtureTransportFaces* mixture,
       const IbmEquationInterfacePlan* ibm) noexcept {
-    if(!generation_ || frozen_fields_>=fields_)return invalid();
+    if(!generation_ || fixed_fields_>=fields_)return invalid();
     const MixtureTransportFaces centered{as_const(bank_[3].x),as_const(bank_[3].y),as_const(bank_[3].z),flux.revision,generation_};
     auto status=export_flux(kernels,h,gamma,flux,mixture ? *mixture : centered,ibm);
     if(!status)return status;
@@ -61,7 +61,7 @@ class StatisticalEnergyLedger {
       face(0,a).unchecked(f)+=face(2,a).unchecked(f)/fields_;
       face(4,a).unchecked(f)+=extra[a].unchecked(f)/fields_;
     });
-    ++frozen_fields_;return {};
+    ++fixed_fields_;return {};
   }
   // A common pressure-work increment inherits the mean frozen field operator
   // and the same upwind pressure-flux increment. A limiter evaluated on total
@@ -71,7 +71,7 @@ class StatisticalEnergyLedger {
       const BoundaryPlan& boundary,ConstFaceFluxView old_flux,
       ConstFaceFluxView flux,FaceFluxView output,RevisionToken linearization,
       MixtureTransportFaces& out) const noexcept {
-    if(!generation_ || frozen_fields_!=fields_ || !linearization ||
+    if(!generation_ || fixed_fields_!=fields_ || !linearization ||
         !valid_flux_view(old_flux,cells_,old_flux.revision) ||
         !valid_flux_view(flux,cells_,flux.revision) || !valid_flux_view(output,cells_))return invalid();
     const std::array<ConstFaceFieldView,3> saved{as_const(bank_[4].x),as_const(bank_[4].y),as_const(bank_[4].z)};
@@ -107,7 +107,7 @@ class StatisticalEnergyLedger {
     return {};
   }
   Status start_correction() noexcept {
-    if(frozen_fields_!=fields_ || !generation_)return invalid();
+    if(fixed_fields_!=fields_ || !generation_)return invalid();
     corrected_fields_=0;ready_=false;
     visit([&](unsigned a,Int3 f){face(1,a).unchecked(f)=face(0,a).unchecked(f);});
     return {};
@@ -205,7 +205,7 @@ class StatisticalEnergyLedger {
   FaceFluxStorage storage_;
   std::array<FaceFluxView,5> bank_{};
   Int3 cells_{};
-  std::size_t fields_{},frozen_fields_{},corrected_fields_{};
+  std::size_t fields_{},fixed_fields_{},corrected_fields_{};
   RevisionToken generation_{};
   bool ready_{};
 };

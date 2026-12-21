@@ -11,7 +11,7 @@
 using namespace hundun;
 using namespace hundun::test;
 
-bool run(unsigned nf,bool frozen=false) {
+bool run(unsigned nf,bool bound_state=false) {
   CandidateBoundaryFixture fixture;
   CandidateBoundaryFixtureSpec spec;spec.cells_per_axis=9;
   if(!fixture.initialize(MPI_COMM_WORLD,spec))return false;
@@ -21,7 +21,7 @@ bool run(unsigned nf,bool frozen=false) {
   const double base_h=cp*(300-298.15)+30000;
   chemistry::detail::AnalyticIsomerBackend gas(2,false,cp);
   auto model=product_model(fixture.geometry.global_cells());
-  if(frozen){model.time.scheme=TimeScheme::cn_be;model.solver.coupling=CouplingKind::outer_corrected;}
+  if(bound_state){model.time.scheme=TimeScheme::cn_be;model.solver.coupling=CouplingKind::outer_corrected;}
   model.schemes.species=model.schemes.enthalpy=ConvectionScheme::central2;
   const auto air=model.thermophysics.species.front();
   model.thermophysics.species.assign(2,air);
@@ -130,10 +130,10 @@ bool run(unsigned nf,bool frozen=false) {
     for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x,++i) {
       const Int3 c{x,y,z};const int gx=x+fixture.patch.begin.x;
       const double remapped=rho-dt*(mass_flux(gx+1)-mass_flux(gx))/fixture.cell_volume(c);
-      const double basis=frozen ? rho : remapped;
+      const double basis=bound_state ? rho : remapped;
       const double delta=.3*std::expm1(-2*dt),expected=basis*delta/dt;
       error=std::max(error,std::abs(source.view.unchecked(c,0)-expected)/std::max(1.,std::abs(expected)));
-      gap=std::max(gap,std::abs(source.view.unchecked(c,0)-(frozen ? remapped : rho)*delta/dt));
+      gap=std::max(gap,std::abs(source.view.unchecked(c,0)-(bound_state ? remapped : rho)*delta/dt));
       passed &= std::abs(aux.view.unchecked(c,0)-(.3+delta))<2e-14;
       if(attempt==0)first.push_back(source.view.unchecked(c,0));
       else passed &= first[i]==source.view.unchecked(c,0);
@@ -189,7 +189,7 @@ bool run(unsigned nf,bool frozen=false) {
   const double saved_face=flux.x.unchecked({1,0,0});
   flux.x.unchecked({1,0,0})=1e6;
   const auto invalid_carrier=prepare(11);
-  passed &= frozen ? bool(invalid_carrier) : invalid_carrier.code==StatusCode::numerical_failure;
+  passed &= bound_state ? bool(invalid_carrier) : invalid_carrier.code==StatusCode::numerical_failure;
   ConstFieldView stale_seed;
   passed &= !esf.correction_seed(0,830,{4,10,1},stale_seed);
   flux.x.unchecked({1,0,0})=saved_face;
@@ -341,7 +341,7 @@ bool run(unsigned nf,bool frozen=false) {
     std::vector<FieldId> ids(nf+2);
     for(unsigned f=0;f<nf+2;++f)
       if(!registry.declare_field("dual"+std::to_string(f),3,0,ids[f]))return false;
-    if(!registry.freeze(schema))return false;
+    if(!registry.bind_plan(schema))return false;
     std::vector<ArenaFieldRequest> requests;
     for(auto id:ids)requests.push_back({id,cells,{0},FieldLifetime::state_layer});
     ArenaLayout layout;StateLayers layers;

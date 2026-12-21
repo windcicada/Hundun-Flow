@@ -29,9 +29,9 @@ const FieldDescriptor* find_descriptor(const FieldSchema& schema,
 Status reserve_stage_halo(MPI_Comm communicator, const MeshPatch& patch,
                           HaloTopology topology,
                           const FieldSchema& schema,
-                          const FrozenExecutionGraph& graph, StageId stage_id,
+                          const ExecutionPlanGraph& graph, StageId stage_id,
                           HaloEngine& out) noexcept {
-  const FrozenStage* stage = graph.stage(stage_id);
+  const ExecutionStage* stage = graph.stage(stage_id);
   const Span<const FieldAccessSpec> ghosts = graph.ghosts(stage_id);
   const Span<const std::uint8_t> widths = graph.ghost_widths(stage_id);
   std::vector<HaloFieldSpec> fields;

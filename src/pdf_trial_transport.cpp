@@ -282,7 +282,7 @@ Status ProductDriver::Impl::Trial::solve_esf_transport() {
         }
         s=product.reductions.consensus(s);if(!s)return s;
         detail::StatisticalFaceBasis face_basis;
-        if(reuse_retry) face_basis.bind_frozen_rows(rows.data(),equation.diagonal.base,linear_rhs);
+        if(reuse_retry) face_basis.bind_fixed_rows(rows.data(),equation.diagonal.base,linear_rhs);
         context.statistical_face_basis=product.esf.common_transport() ? &face_basis : nullptr;
         context.scalar_diffusion_faces=cached_diffusion;
         for(std::size_t c=0;c<=ns;++c) {
@@ -393,7 +393,7 @@ Status ProductDriver::Impl::Trial::solve_esf_transport() {
                 cache.unchecked(cell,3),mean.unchecked(cell,component),mixing)
                     !=portable::Status::success) {s={StatusCode::numerical_failure,10232};break;}
             source.unchecked(cell,0)=mixing.explicit_source_density+
-                (field && fluid(i) ? product.esf.frozen_noise_source(i,field-1,component) : 0.)+
+                (field && fluid(i) ? product.esf.fixed_noise_source(i,field-1,component) : 0.)+
                 (heat && fluid(i) ? product.esf.pressure_source(i) : 0.);
             sink.unchecked(cell,0)=mixing.implicit_sink_density;
           }
@@ -449,7 +449,7 @@ Status ProductDriver::Impl::Trial::solve_esf_transport() {
               product.esf.deterministic() ? 50 : 10;
           detail::ScalarCorrectionRuntime runtime{rows,pc,product.krylov_halo,workspace,product.reductions,
               identity,{tolerance*reference_scale[c],0.,maximum_iterations,maximum_iterations+1,0,true,true,true},&pdf_work,product.esf.stencil_storage(),product.esf.dyn711()};
-          detail::FrozenScalarProblem problem{product.equations.kernels(),product.boundary,
+          detail::ScalarRowProblem problem{product.equations.kernels(),product.boundary,
               heat ? BoundaryStage::enthalpy : BoundaryStage::scalar,
               heat ? product.schemes.enthalpy() : product.schemes.species(),
               velocity_history.accepted,context,state.density,scalar,q};
@@ -465,7 +465,7 @@ Status ProductDriver::Impl::Trial::solve_esf_transport() {
               runtime.patch_field=fields.krylov_vectors;
             }
           }
-          const auto solved=detail::correct_frozen_scalar(problem,storage,runtime,assemble,refresh);
+          const auto solved=detail::correct_fixed_scalar(problem,storage,runtime,assemble,refresh);
           if(runtime.use_retry_increment) {
             if(runtime.patch) {
               ++patch_calls;
@@ -525,18 +525,18 @@ Status ProductDriver::Impl::Trial::solve_esf_transport() {
                     s={StatusCode::numerical_failure,10232};break;
                   }
                   const long double source=mixing.explicit_source_density-mixing.implicit_sink_density*q+
-                      product.esf.frozen_noise_source(i,field-1,mapping.data[c]);
+                      product.esf.fixed_noise_source(i,field-1,mapping.data[c]);
                   transport_sum+=scalar_div;advective_sum+=q*mass_div;
                   equation_sum+=volume*(density.unchecked(cell,0)*(q-old_q)/step.dt-source)+scalar_div-q*mass_div;
                 }
-                esf_composition_ledger.freeze_transport(c,transport_sum);
+                esf_composition_ledger.hold_transport(c,transport_sum);
                 esf_composition_ledger.add(c,Ledger::advective,advective_sum/nf);
                 esf_composition_ledger.add(c,Ledger::transport_residual,equation_sum/nf);
               }
             }
             s=product.reductions.consensus(s);if(!s)return s;
           }
-          s=esf_energy_ledger.freeze(product.equations.kernels(),
+          s=esf_energy_ledger.bind_plan(product.equations.kernels(),
               as_const(alias(current,ns+1,fields.enthalpy)),gamma,accepted_flux,
               context.mixture_transport,product.ibm_equations ? &*product.ibm_equations : nullptr);
           s=product.reductions.consensus(s);if(!s)return s;
@@ -589,7 +589,7 @@ Status ProductDriver::Impl::Trial::solve_esf_transport() {
         if(!fluid(i))continue;
         long double noise{},physical_mean{};
         for(std::size_t f=0;f<nf;++f) {
-          noise+=product.esf.frozen_noise_source(i,f,component)/static_cast<long double>(nf);
+          noise+=product.esf.fixed_noise_source(i,f,component)/static_cast<long double>(nf);
           physical_mean+=esf_trial[f].unchecked(cell,component)/static_cast<long double>(nf);
         }
         esf::detail::IemSource mixing;

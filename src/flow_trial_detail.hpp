@@ -40,10 +40,10 @@ struct ProductDriver::Impl::Trial {
 
   struct PressureEnergyCandidateArtifacts {
     PressureEnergyGlobalizationSample sample{};
-    PisoFrozenMomentumPressureStageCertificate pressure_stage{};
-    PisoFrozenMomentumVelocityStageCertificate velocity_stage{};
-    PisoFrozenMomentumFluxStageCertificate flux_stage{};
-    PisoFrozenMomentumExactCandidateCertificate exact_certificate{};
+    PisoFixedMomentumPressureStageCertificate pressure_stage{};
+    PisoFixedMomentumVelocityStageCertificate velocity_stage{};
+    PisoFixedMomentumFluxStageCertificate flux_stage{};
+    PisoFixedMomentumExactCandidateCertificate exact_certificate{};
     BoundaryThermophysicalGhostCertificate boundary_thermophysics{};
     FinalBoundaryFluxCertificate final_boundary{};
     EquationAssemblyCertificate energy{};
@@ -72,8 +72,8 @@ struct ProductDriver::Impl::Trial {
 #endif
 
   struct PressureEnergyCandidateLoopResult {
-    PisoFrozenMomentumStageAuthority authority{};
-    PisoFrozenMomentumExactCandidateCertificate exact_baseline{};
+    PisoFixedMomentumStageAuthority authority{};
+    PisoFixedMomentumExactCandidateCertificate exact_baseline{};
     PressureEnergyCandidateArtifacts replay{};
     PressureEnergyGlobalizationSelectionCertificate selection{};
     PressureEnergyStationaryCertificate stationary{};
@@ -239,7 +239,7 @@ struct ProductDriver::Impl::Trial {
   // prepare_coupling
   Span<double> boundary_close_workspace{};
   Span<double> boundary_refresh_workspace{};
-  bool cold_freeze_sgs{};
+  bool cold_hold_sgs{};
   FieldView pressure_diagonal{};
   FieldView pressure_rhs{};
   FieldView pressure_correction{};
@@ -273,9 +273,9 @@ struct ProductDriver::Impl::Trial {
   FaceFieldView energy_assembly_x_coefficient{};
   FaceFieldView energy_assembly_y_coefficient{};
   FaceFieldView energy_assembly_z_coefficient{};
-  FaceFieldView energy_frozen_x_enthalpy{};
-  FaceFieldView energy_frozen_y_enthalpy{};
-  FaceFieldView energy_frozen_z_enthalpy{};
+  FaceFieldView energy_fixed_x_enthalpy{};
+  FaceFieldView energy_fixed_y_enthalpy{};
+  FaceFieldView energy_fixed_z_enthalpy{};
   FaceFieldView energy_directional_x_enthalpy{};
   FaceFieldView energy_directional_y_enthalpy{};
   FaceFieldView energy_directional_z_enthalpy{};
@@ -284,7 +284,7 @@ struct ProductDriver::Impl::Trial {
   PressureEnergyCellActivity pressure_energy_activity{};
   PressureContinuityActivityView pressure_energy_continuity_activity{};
   ConstFaceFluxView pressure_energy_target_flux{};
-  FrozenConvectionFaceField pressure_energy_frozen_enthalpy{};
+  ConvectionJacobianFaceField pressure_energy_fixed_enthalpy{};
   PisoPressureSolveEpoch solve_epoch{};
 
   // correct_pressure
@@ -352,7 +352,7 @@ struct ProductDriver::Impl::Trial {
   Status form_pressure_energy_blocks();
 
   // flow_trial_linear
-  Status solve_pressure_energy(std::uint8_t corrector, std::uint8_t refinement_iteration, const PisoIntermediateCertificate& intermediate, const PressureCorrectionCertificate& pressure, ConstFaceFluxView target_flux, const FrozenConvectionFaceField& frozen_enthalpy, LinearIdentity identity, MgCoefficientIdentity coefficients, const LinearSolveControl& solve_control, PressureEnergyJacobianObservation& jacobian_observation);
+  Status solve_pressure_energy(std::uint8_t corrector, std::uint8_t refinement_iteration, const PisoIntermediateCertificate& intermediate, const PressureCorrectionCertificate& pressure, ConstFaceFluxView target_flux, const ConvectionJacobianFaceField& fixed_enthalpy, LinearIdentity identity, MgCoefficientIdentity coefficients, const LinearSolveControl& solve_control, PressureEnergyJacobianObservation& jacobian_observation);
 
   // flow_trial_direction
   ConstFieldView semantic_field(ConstFieldView view, FieldId field) noexcept;
@@ -363,7 +363,7 @@ struct ProductDriver::Impl::Trial {
   Status preflight_pressure_energy_candidate();
 
   // flow_trial_candidate
-  Status evaluate_pressure_energy_candidate(std::uint8_t corrector, const PisoFrozenMomentumStageAuthority& frozen, const PressureCorrectionCertificate& pressure, const PisoFrozenMomentumExactCandidateCertificate* exact_baseline, PlanFingerprint direction, double alpha, std::size_t ordinal, ConstFaceFluxView baseline_flux, PressureEnergyCandidateArtifacts& artifacts);
+  Status evaluate_pressure_energy_candidate(std::uint8_t corrector, const PisoFixedMomentumStageAuthority& bound_state, const PressureCorrectionCertificate& pressure, const PisoFixedMomentumExactCandidateCertificate* exact_baseline, PlanFingerprint direction, double alpha, std::size_t ordinal, ConstFaceFluxView baseline_flux, PressureEnergyCandidateArtifacts& artifacts);
 
   // flow_trial_search
   bool pressure_energy_loop_merit(const PressureEnergyCandidateLoopResult& loop, double& merit) noexcept;

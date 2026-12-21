@@ -30,11 +30,11 @@ constexpr std::uint32_t kTransportKernel = 921U;
 constexpr std::uint32_t kTransportNumerical = 922U;
 constexpr std::uint32_t kTransportNondifferentiable = 923U;
 constexpr std::int32_t kXBlock = 16;
-constexpr std::uint64_t kFrozenConvectionSchema =
+constexpr std::uint64_t kConvectionJacobianSchema =
     UINT64_C(0x7630346672636f6e);
-constexpr std::uint64_t kFrozenConvectionDerivativeSchema =
+constexpr std::uint64_t kConvectionJacobianDerivativeSchema =
     UINT64_C(0x7630346672646572);
-constexpr std::uint64_t kFrozenConvectionFixedFaceSchema =
+constexpr std::uint64_t kConvectionBoundaryFaceSchema =
     UINT64_C(0x7630346669786564);
 constexpr std::uint64_t kFnvOffset = UINT64_C(1469598103934665603);
 constexpr std::uint64_t kFnvPrime = UINT64_C(1099511628211);
@@ -416,7 +416,7 @@ inline DirectionalFaceEvaluation reconstructed_face_direction(
     const CartesianKernelPlan& plan, Target target,
     std::uint8_t target_component, Variation variation,
     std::uint8_t variation_component, Int3 face,
-    double mass_rate, FrozenConvectionLinearizationPolicy policy) noexcept {
+    double mass_rate, ConvectionJacobianLinearizationPolicy policy) noexcept {
   const FaceBranchSelection selection = select_face_branches<
       Uniform, Axis, Scheme>(plan, target, target_component, face, mass_rate);
   const std::int32_t normal = axis_index<Axis>(face);
@@ -430,7 +430,7 @@ inline DirectionalFaceEvaluation reconstructed_face_direction(
             selection.code, true, false};
   }
   if (!selection.differentiable) {
-    if (policy != FrozenConvectionLinearizationPolicy::
+    if (policy != ConvectionJacobianLinearizationPolicy::
                       semismooth_generalized_zero_slope) {
       return {std::numeric_limits<double>::quiet_NaN(), selection.code, false,
               false};
@@ -498,7 +498,7 @@ bool same_shape(Int3 left, Int3 right) noexcept {
 }
 
 template <class T>
-bool valid_frozen_output(BasicFaceFieldView<T> view, CartesianAxis axis,
+bool valid_fixed_output(BasicFaceFieldView<T> view, CartesianAxis axis,
                          Int3 cells) noexcept {
   detail::FieldStorageInterval interval;
   return detail::face_storage_interval(view, interval) && view.axis == axis &&
@@ -533,8 +533,8 @@ std::uint64_t mix_field_view(std::uint64_t hash,
   return hash_mix(hash, view.replica);
 }
 
-bool fixed_face_less(const FrozenConvectionFixedFace& left,
-                     const FrozenConvectionFixedFace& right) noexcept {
+bool fixed_face_less(const ConvectionBoundaryFace& left,
+                     const ConvectionBoundaryFace& right) noexcept {
   const auto left_axis = static_cast<std::uint8_t>(left.axis);
   const auto right_axis = static_cast<std::uint8_t>(right.axis);
   if (left_axis != right_axis) return left_axis < right_axis;
@@ -544,14 +544,14 @@ bool fixed_face_less(const FrozenConvectionFixedFace& left,
 }
 
 bool valid_fixed_face_schedule(
-    Span<const FrozenConvectionFixedFace> fixed_faces,
+    Span<const ConvectionBoundaryFace> fixed_faces,
     PlanFingerprint authority, Int3 cells) noexcept {
   if ((fixed_faces.size == 0U) != (authority == 0U) ||
       (fixed_faces.size != 0U && fixed_faces.data == nullptr)) {
     return false;
   }
   for (std::size_t index = 0U; index < fixed_faces.size; ++index) {
-    const FrozenConvectionFixedFace& fixed = fixed_faces.data[index];
+    const ConvectionBoundaryFace& fixed = fixed_faces.data[index];
     const auto axis = static_cast<std::uint8_t>(fixed.axis);
     if (axis > static_cast<std::uint8_t>(CartesianAxis::z)) return false;
     const Int3 extents = expected_face_extents(cells, fixed.axis);
@@ -567,10 +567,10 @@ bool valid_fixed_face_schedule(
 }
 
 template <std::size_t Axis>
-bool consume_fixed_face(Span<const FrozenConvectionFixedFace> fixed_faces,
+bool consume_fixed_face(Span<const ConvectionBoundaryFace> fixed_faces,
                         std::size_t& next, Int3 face) noexcept {
   if (next >= fixed_faces.size) return false;
-  const FrozenConvectionFixedFace& fixed = fixed_faces.data[next];
+  const ConvectionBoundaryFace& fixed = fixed_faces.data[next];
   if (static_cast<std::uint8_t>(fixed.axis) != Axis ||
       fixed.index.x != face.x || fixed.index.y != face.y ||
       fixed.index.z != face.z) {
@@ -581,7 +581,7 @@ bool consume_fixed_face(Span<const FrozenConvectionFixedFace> fixed_faces,
 }
 
 template <bool Uniform, std::size_t Axis, ConvectionScheme Scheme>
-bool preflight_frozen_axis(const CartesianKernelPlan& plan,
+bool preflight_fixed_axis(const CartesianKernelPlan& plan,
                            ConstFaceFluxView flux,
                            ConstFieldView transported,
                            std::uint8_t component,
@@ -601,7 +601,7 @@ bool preflight_frozen_axis(const CartesianKernelPlan& plan,
 }
 
 template <bool Uniform, std::size_t Axis, ConvectionScheme Scheme>
-void commit_frozen_axis(const CartesianKernelPlan& plan,
+void commit_fixed_axis(const CartesianKernelPlan& plan,
                         ConstFaceFluxView flux,
                         ConstFieldView transported,
                         std::uint8_t component,
@@ -619,46 +619,46 @@ void commit_frozen_axis(const CartesianKernelPlan& plan,
 }
 
 template <bool Uniform, ConvectionScheme Scheme>
-bool preflight_frozen_faces(const CartesianKernelPlan& plan,
+bool preflight_fixed_faces(const CartesianKernelPlan& plan,
                             ConstFaceFluxView flux,
                             ConstFieldView transported,
                             std::uint8_t component,
-                            FrozenConvectionFaceOutput output) noexcept {
-  return preflight_frozen_axis<Uniform, 0U, Scheme>(
+                            ConvectionJacobianFaceOutput output) noexcept {
+  return preflight_fixed_axis<Uniform, 0U, Scheme>(
              plan, flux, transported, component, output.x) &&
-         preflight_frozen_axis<Uniform, 1U, Scheme>(
+         preflight_fixed_axis<Uniform, 1U, Scheme>(
              plan, flux, transported, component, output.y) &&
-         preflight_frozen_axis<Uniform, 2U, Scheme>(
+         preflight_fixed_axis<Uniform, 2U, Scheme>(
              plan, flux, transported, component, output.z);
 }
 
 template <bool Uniform, ConvectionScheme Scheme>
-void commit_frozen_faces(const CartesianKernelPlan& plan,
+void commit_fixed_faces(const CartesianKernelPlan& plan,
                          ConstFaceFluxView flux,
                          ConstFieldView transported,
                          std::uint8_t component,
-                         FrozenConvectionFaceOutput output) noexcept {
-  commit_frozen_axis<Uniform, 0U, Scheme>(plan, flux, transported, component,
+                         ConvectionJacobianFaceOutput output) noexcept {
+  commit_fixed_axis<Uniform, 0U, Scheme>(plan, flux, transported, component,
                                           output.x);
-  commit_frozen_axis<Uniform, 1U, Scheme>(plan, flux, transported, component,
+  commit_fixed_axis<Uniform, 1U, Scheme>(plan, flux, transported, component,
                                           output.y);
-  commit_frozen_axis<Uniform, 2U, Scheme>(plan, flux, transported, component,
+  commit_fixed_axis<Uniform, 2U, Scheme>(plan, flux, transported, component,
                                           output.z);
 }
 
 template <bool Uniform, std::size_t Axis, ConvectionScheme Scheme>
-bool validate_resealed_frozen_axis(
+bool validate_resealed_fixed_axis(
     const CartesianKernelPlan& plan, ConstFaceFluxView flux,
     ConstFieldView transported, std::uint8_t component,
-    ConstFaceFieldView frozen,
-    Span<const FrozenConvectionFixedFace> fixed_faces,
+    ConstFaceFieldView bound_state,
+    Span<const ConvectionBoundaryFace> fixed_faces,
     std::size_t& next_fixed) noexcept {
-  for (std::int32_t z = 0; z < frozen.extents.z; ++z) {
-    for (std::int32_t y = 0; y < frozen.extents.y; ++y) {
-      for (std::int32_t x = 0; x < frozen.extents.x; ++x) {
+  for (std::int32_t z = 0; z < bound_state.extents.z; ++z) {
+    for (std::int32_t y = 0; y < bound_state.extents.y; ++y) {
+      for (std::int32_t x = 0; x < bound_state.extents.x; ++x) {
         const Int3 face{x, y, z};
         const double rate = face_rate<Axis>(flux, face);
-        const double value = frozen.unchecked(face);
+        const double value = bound_state.unchecked(face);
         if (!std::isfinite(rate) || !std::isfinite(value)) return false;
         if (consume_fixed_face<Axis>(fixed_faces, next_fixed, face)) continue;
         const double expected = reconstructed_face<Uniform, Axis, Scheme>(
@@ -672,62 +672,62 @@ bool validate_resealed_frozen_axis(
 }
 
 template <bool Uniform, ConvectionScheme Scheme>
-bool validate_resealed_frozen_faces(
+bool validate_resealed_fixed_faces(
     const CartesianKernelPlan& plan, ConstFaceFluxView flux,
     ConstFieldView transported, std::uint8_t component,
-    const FrozenConvectionFaceField& frozen,
-    Span<const FrozenConvectionFixedFace> fixed_faces) noexcept {
+    const ConvectionJacobianFaceField& bound_state,
+    Span<const ConvectionBoundaryFace> fixed_faces) noexcept {
   std::size_t next_fixed = 0U;
-  const bool valid = validate_resealed_frozen_axis<Uniform, 0U, Scheme>(
-                         plan, flux, transported, component, frozen.x,
+  const bool valid = validate_resealed_fixed_axis<Uniform, 0U, Scheme>(
+                         plan, flux, transported, component, bound_state.x,
                          fixed_faces, next_fixed) &&
-                     validate_resealed_frozen_axis<Uniform, 1U, Scheme>(
-                         plan, flux, transported, component, frozen.y,
+                     validate_resealed_fixed_axis<Uniform, 1U, Scheme>(
+                         plan, flux, transported, component, bound_state.y,
                          fixed_faces, next_fixed) &&
-                     validate_resealed_frozen_axis<Uniform, 2U, Scheme>(
-                         plan, flux, transported, component, frozen.z,
+                     validate_resealed_fixed_axis<Uniform, 2U, Scheme>(
+                         plan, flux, transported, component, bound_state.z,
                          fixed_faces, next_fixed);
   return valid && next_fixed == fixed_faces.size;
 }
 
 template <ConvectionScheme Scheme>
-bool dispatch_frozen_preflight(const CartesianKernelPlan& plan,
+bool dispatch_fixed_preflight(const CartesianKernelPlan& plan,
                                ConstFaceFluxView flux,
                                ConstFieldView transported,
                                std::uint8_t component,
-                               FrozenConvectionFaceOutput output) noexcept {
+                               ConvectionJacobianFaceOutput output) noexcept {
   return plan.geometry_kind() == GeometryKind::uniform
-             ? preflight_frozen_faces<true, Scheme>(
+             ? preflight_fixed_faces<true, Scheme>(
                    plan, flux, transported, component, output)
-             : preflight_frozen_faces<false, Scheme>(
+             : preflight_fixed_faces<false, Scheme>(
                    plan, flux, transported, component, output);
 }
 
 template <ConvectionScheme Scheme>
-void dispatch_frozen_commit(const CartesianKernelPlan& plan,
+void dispatch_fixed_commit(const CartesianKernelPlan& plan,
                             ConstFaceFluxView flux,
                             ConstFieldView transported,
                             std::uint8_t component,
-                            FrozenConvectionFaceOutput output) noexcept {
+                            ConvectionJacobianFaceOutput output) noexcept {
   if (plan.geometry_kind() == GeometryKind::uniform) {
-    commit_frozen_faces<true, Scheme>(plan, flux, transported, component,
+    commit_fixed_faces<true, Scheme>(plan, flux, transported, component,
                                       output);
   } else {
-    commit_frozen_faces<false, Scheme>(plan, flux, transported, component,
+    commit_fixed_faces<false, Scheme>(plan, flux, transported, component,
                                        output);
   }
 }
 
-std::uint64_t frozen_reconstruction_identity(
-    ConvectionScheme scheme, FrozenConvectionContext context) noexcept {
-  std::uint64_t reconstruction = hash_mix(kFnvOffset, kFrozenConvectionSchema);
+std::uint64_t fixed_reconstruction_identity(
+    ConvectionScheme scheme, ConvectionJacobianContext context) noexcept {
+  std::uint64_t reconstruction = hash_mix(kFnvOffset, kConvectionJacobianSchema);
   reconstruction = hash_mix(reconstruction, context.collective_semantics);
   reconstruction = hash_mix(reconstruction, static_cast<std::uint8_t>(scheme));
   return nonzero_hash(reconstruction);
 }
 
-std::uint64_t frozen_revision_identity(
-    std::uint64_t reconstruction, FrozenConvectionContext context,
+std::uint64_t fixed_revision_identity(
+    std::uint64_t reconstruction, ConvectionJacobianContext context,
     ConstFaceFluxView target_flux, ConstFieldView transported,
     std::uint8_t component) noexcept {
   std::uint64_t revision = hash_mix(kFnvOffset, reconstruction);
@@ -740,7 +740,7 @@ std::uint64_t frozen_revision_identity(
 }
 
 template <class OutputFace>
-std::uint64_t frozen_local_binding_identity(
+std::uint64_t fixed_local_binding_identity(
     std::uint64_t revision, std::uint64_t reconstruction,
     const CartesianKernelPlan& plan, ConstFaceFluxView target_flux,
     ConstFieldView transported,
@@ -757,18 +757,18 @@ std::uint64_t frozen_local_binding_identity(
   return nonzero_hash(local);
 }
 
-std::uint64_t fixed_frozen_revision_identity(
+std::uint64_t fixed_target_revision_identity(
     std::uint64_t ordinary_revision,
-    Span<const FrozenConvectionFixedFace> fixed_faces,
+    Span<const ConvectionBoundaryFace> fixed_faces,
     PlanFingerprint fixed_face_authority) noexcept {
   if (fixed_faces.size == 0U) return ordinary_revision;
   std::uint64_t revision =
-      hash_mix(kFnvOffset, kFrozenConvectionFixedFaceSchema);
+      hash_mix(kFnvOffset, kConvectionBoundaryFaceSchema);
   revision = hash_mix(revision, ordinary_revision);
   revision = hash_mix(revision, fixed_face_authority);
   revision = hash_mix(revision, fixed_faces.size);
   for (std::size_t index = 0U; index < fixed_faces.size; ++index) {
-    const FrozenConvectionFixedFace& fixed = fixed_faces.data[index];
+    const ConvectionBoundaryFace& fixed = fixed_faces.data[index];
     revision = hash_mix(revision, static_cast<std::uint8_t>(fixed.axis));
     revision = hash_mix(revision, static_cast<std::uint32_t>(fixed.index.x));
     revision = hash_mix(revision, static_cast<std::uint32_t>(fixed.index.y));
@@ -777,12 +777,12 @@ std::uint64_t fixed_frozen_revision_identity(
   return nonzero_hash(revision);
 }
 
-std::uint64_t fixed_frozen_local_binding_identity(
+std::uint64_t fixed_target_local_binding_identity(
     std::uint64_t ordinary_local, std::uint64_t fixed_revision,
-    Span<const FrozenConvectionFixedFace> fixed_faces,
+    Span<const ConvectionBoundaryFace> fixed_faces,
     PlanFingerprint fixed_face_authority) noexcept {
   if (fixed_faces.size == 0U) return ordinary_local;
-  std::uint64_t local = hash_mix(kFnvOffset, kFrozenConvectionFixedFaceSchema);
+  std::uint64_t local = hash_mix(kFnvOffset, kConvectionBoundaryFaceSchema);
   local = hash_mix(local, ordinary_local);
   local = hash_mix(local, fixed_revision);
   local = hash_mix(local, fixed_face_authority);
@@ -793,40 +793,40 @@ std::uint64_t fixed_frozen_local_binding_identity(
 }
 
 template <class OutputFace>
-void expected_frozen_identities(
+void expected_fixed_identities(
     const CartesianKernelPlan& plan, ConvectionScheme scheme,
     ConstFaceFluxView target_flux, ConstFieldView transported,
-    std::uint8_t component, FrozenConvectionContext context,
+    std::uint8_t component, ConvectionJacobianContext context,
     const std::array<OutputFace, 3U>& output_faces,
-    Span<const FrozenConvectionFixedFace> fixed_faces,
+    Span<const ConvectionBoundaryFace> fixed_faces,
     PlanFingerprint fixed_face_authority, std::uint64_t& reconstruction,
     std::uint64_t& revision, std::uint64_t& local) noexcept {
-  reconstruction = frozen_reconstruction_identity(scheme, context);
-  const std::uint64_t ordinary_revision = frozen_revision_identity(
+  reconstruction = fixed_reconstruction_identity(scheme, context);
+  const std::uint64_t ordinary_revision = fixed_revision_identity(
       reconstruction, context, target_flux, transported, component);
-  const std::uint64_t ordinary_local = frozen_local_binding_identity(
+  const std::uint64_t ordinary_local = fixed_local_binding_identity(
       ordinary_revision, reconstruction, plan, target_flux, transported,
       output_faces);
-  revision = fixed_frozen_revision_identity(
+  revision = fixed_target_revision_identity(
       ordinary_revision, fixed_faces, fixed_face_authority);
-  local = fixed_frozen_local_binding_identity(
+  local = fixed_target_local_binding_identity(
       ordinary_local, revision, fixed_faces, fixed_face_authority);
 }
 
 bool valid_linearization_policy(
-    FrozenConvectionLinearizationPolicy policy) noexcept {
+    ConvectionJacobianLinearizationPolicy policy) noexcept {
   return policy ==
-             FrozenConvectionLinearizationPolicy::classical_active_branch ||
-         policy == FrozenConvectionLinearizationPolicy::
+             ConvectionJacobianLinearizationPolicy::classical_active_branch ||
+         policy == ConvectionJacobianLinearizationPolicy::
                        semismooth_generalized_zero_slope;
 }
 
 std::uint64_t directional_reconstruction_identity(
-    std::uint64_t frozen_reconstruction,
-    FrozenConvectionLinearizationPolicy policy) noexcept {
+    std::uint64_t fixed_reconstruction,
+    ConvectionJacobianLinearizationPolicy policy) noexcept {
   std::uint64_t identity =
-      hash_mix(kFnvOffset, kFrozenConvectionDerivativeSchema);
-  identity = hash_mix(identity, frozen_reconstruction);
+      hash_mix(kFnvOffset, kConvectionJacobianDerivativeSchema);
+  identity = hash_mix(identity, fixed_reconstruction);
   identity = hash_mix(identity, static_cast<std::uint8_t>(policy));
   return nonzero_hash(identity);
 }
@@ -850,8 +850,8 @@ void preflight_direction_axis(
     const CartesianKernelPlan& plan, ConstFaceFluxView flux,
     ConstFieldView target, std::uint8_t target_component,
     ConstFieldView variation, std::uint8_t variation_component,
-    FrozenConvectionLinearizationPolicy policy, ConstFaceFieldView frozen,
-    Span<const FrozenConvectionFixedFace> fixed_faces,
+    ConvectionJacobianLinearizationPolicy policy, ConstFaceFieldView bound_state,
+    Span<const ConvectionBoundaryFace> fixed_faces,
     FaceFieldView output, DirectionalPreflightState& state) noexcept {
   state.branch_hash = hash_mix(state.branch_hash, Axis);
   for (std::int32_t z = 0; z < output.extents.z; ++z) {
@@ -861,7 +861,7 @@ void preflight_direction_axis(
         const double rate = face_rate<Axis>(flux, face);
         const bool fixed = consume_fixed_face<Axis>(
             fixed_faces, state.next_fixed_face, face);
-        if (!std::isfinite(rate) || !std::isfinite(frozen.unchecked(face))) {
+        if (!std::isfinite(rate) || !std::isfinite(bound_state.unchecked(face))) {
           state.result = DirectionalPreflight::nonfinite;
           return;
         }
@@ -881,7 +881,7 @@ void preflight_direction_axis(
           state.result = DirectionalPreflight::nonfinite;
           return;
         }
-        if (!same_bits(target_value, frozen.unchecked(face))) {
+        if (!same_bits(target_value, bound_state.unchecked(face))) {
           state.result = DirectionalPreflight::stale_numeric;
           return;
         }
@@ -916,8 +916,8 @@ void commit_direction_axis(const CartesianKernelPlan& plan,
                            std::uint8_t target_component,
                            ConstFieldView variation,
                            std::uint8_t variation_component,
-                           FrozenConvectionLinearizationPolicy policy,
-                           Span<const FrozenConvectionFixedFace> fixed_faces,
+                           ConvectionJacobianLinearizationPolicy policy,
+                           Span<const ConvectionBoundaryFace> fixed_faces,
                            std::size_t& next_fixed,
                            FaceFieldView output) noexcept {
   for (std::int32_t z = 0; z < output.extents.z; ++z) {
@@ -944,21 +944,21 @@ void preflight_direction_faces(
     const CartesianKernelPlan& plan, ConstFaceFluxView flux,
     ConstFieldView target, std::uint8_t target_component,
     ConstFieldView variation, std::uint8_t variation_component,
-    FrozenConvectionLinearizationPolicy policy,
-    const FrozenConvectionFaceField& frozen,
-    FrozenConvectionFaceOutput output,
+    ConvectionJacobianLinearizationPolicy policy,
+    const ConvectionJacobianFaceField& bound_state,
+    ConvectionJacobianFaceOutput output,
     DirectionalPreflightState& state) noexcept {
   preflight_direction_axis<Uniform, 0U, Scheme>(
       plan, flux, target, target_component, variation, variation_component,
-      policy, frozen.x, frozen.fixed_faces, output.x, state);
+      policy, bound_state.x, bound_state.fixed_faces, output.x, state);
   if (state.result == DirectionalPreflight::success)
     preflight_direction_axis<Uniform, 1U, Scheme>(
         plan, flux, target, target_component, variation, variation_component,
-        policy, frozen.y, frozen.fixed_faces, output.y, state);
+        policy, bound_state.y, bound_state.fixed_faces, output.y, state);
   if (state.result == DirectionalPreflight::success)
     preflight_direction_axis<Uniform, 2U, Scheme>(
         plan, flux, target, target_component, variation, variation_component,
-        policy, frozen.z, frozen.fixed_faces, output.z, state);
+        policy, bound_state.z, bound_state.fixed_faces, output.z, state);
 }
 
 template <bool Uniform, ConvectionScheme Scheme>
@@ -967,9 +967,9 @@ void commit_direction_faces(const CartesianKernelPlan& plan,
                             std::uint8_t target_component,
                             ConstFieldView variation,
                             std::uint8_t variation_component,
-                            FrozenConvectionLinearizationPolicy policy,
-                            Span<const FrozenConvectionFixedFace> fixed_faces,
-                            FrozenConvectionFaceOutput output) noexcept {
+                            ConvectionJacobianLinearizationPolicy policy,
+                            Span<const ConvectionBoundaryFace> fixed_faces,
+                            ConvectionJacobianFaceOutput output) noexcept {
   std::size_t next_fixed = 0U;
   commit_direction_axis<Uniform, 0U, Scheme>(
       plan, flux, target, target_component, variation, variation_component,
@@ -987,17 +987,17 @@ void dispatch_direction_preflight(
     const CartesianKernelPlan& plan, ConstFaceFluxView flux,
     ConstFieldView target, std::uint8_t target_component,
     ConstFieldView variation, std::uint8_t variation_component,
-    FrozenConvectionLinearizationPolicy policy,
-    const FrozenConvectionFaceField& frozen, FrozenConvectionFaceOutput output,
+    ConvectionJacobianLinearizationPolicy policy,
+    const ConvectionJacobianFaceField& bound_state, ConvectionJacobianFaceOutput output,
     DirectionalPreflightState& state) noexcept {
   if (plan.geometry_kind() == GeometryKind::uniform) {
     preflight_direction_faces<true, Scheme>(
         plan, flux, target, target_component, variation, variation_component,
-        policy, frozen, output, state);
+        policy, bound_state, output, state);
   } else {
     preflight_direction_faces<false, Scheme>(
         plan, flux, target, target_component, variation, variation_component,
-        policy, frozen, output, state);
+        policy, bound_state, output, state);
   }
 }
 
@@ -1006,17 +1006,17 @@ void dispatch_direction_commit(
     const CartesianKernelPlan& plan, ConstFaceFluxView flux,
     ConstFieldView target, std::uint8_t target_component,
     ConstFieldView variation, std::uint8_t variation_component,
-    FrozenConvectionLinearizationPolicy policy,
-    const FrozenConvectionFaceField& frozen,
-    FrozenConvectionFaceOutput output) noexcept {
+    ConvectionJacobianLinearizationPolicy policy,
+    const ConvectionJacobianFaceField& bound_state,
+    ConvectionJacobianFaceOutput output) noexcept {
   if (plan.geometry_kind() == GeometryKind::uniform) {
     commit_direction_faces<true, Scheme>(
         plan, flux, target, target_component, variation, variation_component,
-        policy, frozen.fixed_faces, output);
+        policy, bound_state.fixed_faces, output);
   } else {
     commit_direction_faces<false, Scheme>(
         plan, flux, target, target_component, variation, variation_component,
-        policy, frozen.fixed_faces, output);
+        policy, bound_state.fixed_faces, output);
   }
 }
 
@@ -1056,19 +1056,19 @@ template <bool Uniform, std::size_t Axis, bool Commit, ConvectionScheme Scheme>
 void compile_limited_branch_axis(
     const CartesianKernelPlan& plan, ConstFaceFluxView flux,
     ConstFieldView target, std::uint8_t target_component,
-    FrozenConvectionLinearizationPolicy policy, ConstFaceFieldView frozen,
-    Span<const FrozenConvectionFixedFace> fixed_faces,
+    ConvectionJacobianLinearizationPolicy policy, ConstFaceFieldView bound_state,
+    Span<const ConvectionBoundaryFace> fixed_faces,
     std::uint16_t* output_values,
     DirectionalPreflightState& state) noexcept {
   state.branch_hash = hash_mix(state.branch_hash, Axis);
-  for (std::int32_t z = 0; z < frozen.extents.z; ++z) {
-    for (std::int32_t y = 0; y < frozen.extents.y; ++y) {
-      for (std::int32_t x = 0; x < frozen.extents.x; ++x) {
+  for (std::int32_t z = 0; z < bound_state.extents.z; ++z) {
+    for (std::int32_t y = 0; y < bound_state.extents.y; ++y) {
+      for (std::int32_t x = 0; x < bound_state.extents.x; ++x) {
         const Int3 face{x, y, z};
         const double rate = face_rate<Axis>(flux, face);
         const bool fixed = consume_fixed_face<Axis>(
             fixed_faces, state.next_fixed_face, face);
-        if (!std::isfinite(rate) || !std::isfinite(frozen.unchecked(face))) {
+        if (!std::isfinite(rate) || !std::isfinite(bound_state.unchecked(face))) {
           state.result = DirectionalPreflight::nonfinite;
           return;
         }
@@ -1093,12 +1093,12 @@ void compile_limited_branch_axis(
           state.result = DirectionalPreflight::nonfinite;
           return;
         }
-        if (!same_bits(target_value, frozen.unchecked(face))) {
+        if (!same_bits(target_value, bound_state.unchecked(face))) {
           state.result = DirectionalPreflight::stale_numeric;
           return;
         }
         if (generalized &&
-            policy != FrozenConvectionLinearizationPolicy::
+            policy != ConvectionJacobianLinearizationPolicy::
                           semismooth_generalized_zero_slope) {
           state.result = DirectionalPreflight::nondifferentiable;
           return;
@@ -1134,44 +1134,44 @@ template <bool Uniform, bool Commit, ConvectionScheme Scheme>
 void compile_limited_branch_faces_for_scheme(
     const CartesianKernelPlan& plan, ConstFaceFluxView flux,
     ConstFieldView target, std::uint8_t target_component,
-    FrozenConvectionLinearizationPolicy policy,
-    const FrozenConvectionFaceField& frozen,
+    ConvectionJacobianLinearizationPolicy policy,
+    const ConvectionJacobianFaceField& bound_state,
     std::uint16_t* output_values,
     DirectionalPreflightState& state) noexcept {
   compile_limited_branch_axis<Uniform, 0U, Commit, Scheme>(
-      plan, flux, target, target_component, policy, frozen.x,
-      frozen.fixed_faces, output_values, state);
+      plan, flux, target, target_component, policy, bound_state.x,
+      bound_state.fixed_faces, output_values, state);
   if (state.result == DirectionalPreflight::success)
     compile_limited_branch_axis<Uniform, 1U, Commit, Scheme>(
-        plan, flux, target, target_component, policy, frozen.y,
-        frozen.fixed_faces, output_values, state);
+        plan, flux, target, target_component, policy, bound_state.y,
+        bound_state.fixed_faces, output_values, state);
   if (state.result == DirectionalPreflight::success)
     compile_limited_branch_axis<Uniform, 2U, Commit, Scheme>(
-        plan, flux, target, target_component, policy, frozen.z,
-        frozen.fixed_faces, output_values, state);
+        plan, flux, target, target_component, policy, bound_state.z,
+        bound_state.fixed_faces, output_values, state);
 }
 
 template <bool Uniform, bool Commit>
 void compile_limited_branch_faces(
     const CartesianKernelPlan& plan, ConvectionScheme scheme,
     ConstFaceFluxView flux, ConstFieldView target, std::uint8_t target_component,
-    FrozenConvectionLinearizationPolicy policy,
-    const FrozenConvectionFaceField& frozen, std::uint16_t* output_values,
+    ConvectionJacobianLinearizationPolicy policy,
+    const ConvectionJacobianFaceField& bound_state, std::uint16_t* output_values,
     DirectionalPreflightState& state) noexcept {
   if (scheme == ConvectionScheme::tvd2)
     compile_limited_branch_faces_for_scheme<Uniform, Commit,
                                             ConvectionScheme::tvd2>(
-        plan, flux, target, target_component, policy, frozen, output_values, state);
+        plan, flux, target, target_component, policy, bound_state, output_values, state);
   else
     compile_limited_branch_faces_for_scheme<Uniform, Commit,
                                             ConvectionScheme::limited_central2>(
-        plan, flux, target, target_component, policy, frozen, output_values, state);
+        plan, flux, target, target_component, policy, bound_state, output_values, state);
 }
 
 template <bool Uniform, std::size_t Axis, ConvectionScheme Scheme>
 bool apply_limited_branch_axis(
     const CartesianKernelPlan& plan,
-    const FrozenConvectionBranchPlan& branches, ConstFieldView variation,
+    const ConvectionJacobianBranchPlan& branches, ConstFieldView variation,
     std::uint8_t variation_component, FaceFieldView output) noexcept {
   for (std::int32_t z = 0; z < output.extents.z; ++z) {
     for (std::int32_t y = 0; y < output.extents.y; ++y) {
@@ -1204,7 +1204,7 @@ bool apply_limited_branch_axis(
           const Int3 donor = left_donor ? offset_axis<Axis>(face, -1) : face;
           double value = variation.unchecked(donor, variation_component);
           if (generalized) {
-            if (branches.policy != FrozenConvectionLinearizationPolicy::
+            if (branches.policy != ConvectionJacobianLinearizationPolicy::
                                        semismooth_generalized_zero_slope)
               return false;
           } else {
@@ -1248,7 +1248,7 @@ bool apply_limited_branch_axis(
         const double v_right = variation.unchecked(right, variation_component);
         double value = 0.0;
         if (generalized) {
-          if (branches.policy != FrozenConvectionLinearizationPolicy::
+          if (branches.policy != ConvectionJacobianLinearizationPolicy::
                                      semismooth_generalized_zero_slope ||
               left_branch != LimitedSlopeBranch::nondifferentiable &&
                   right_branch != LimitedSlopeBranch::nondifferentiable) {
@@ -1295,14 +1295,14 @@ template <bool Uniform, std::size_t Axis, ConvectionScheme Scheme>
 bool verify_limited_branch_axis(
     const CartesianKernelPlan& plan, ConstFaceFluxView flux,
     ConstFieldView target, std::uint8_t target_component,
-    FrozenConvectionLinearizationPolicy policy,
-    const FrozenConvectionBranchPlan& branches,
-    ConstFaceFieldView frozen,
-    Span<const FrozenConvectionFixedFace> fixed_faces,
+    ConvectionJacobianLinearizationPolicy policy,
+    const ConvectionJacobianBranchPlan& branches,
+    ConstFaceFieldView bound_state,
+    Span<const ConvectionBoundaryFace> fixed_faces,
     std::size_t& next_fixed) noexcept {
-  for (std::int32_t z = 0; z < frozen.extents.z; ++z) {
-    for (std::int32_t y = 0; y < frozen.extents.y; ++y) {
-      for (std::int32_t x = 0; x < frozen.extents.x; ++x) {
+  for (std::int32_t z = 0; z < bound_state.extents.z; ++z) {
+    for (std::int32_t y = 0; y < bound_state.extents.y; ++y) {
+      for (std::int32_t x = 0; x < bound_state.extents.x; ++x) {
         const Int3 face{x, y, z};
         const bool fixed = consume_fixed_face<Axis>(
             fixed_faces, next_fixed, face);
@@ -1320,7 +1320,7 @@ bool verify_limited_branch_axis(
                 plan, target, target_component, face, rate);
         const bool generalized = !selection.differentiable;
         if (generalized &&
-            policy != FrozenConvectionLinearizationPolicy::
+            policy != ConvectionJacobianLinearizationPolicy::
                           semismooth_generalized_zero_slope) {
           return false;
         }
@@ -1340,26 +1340,26 @@ template <bool Uniform, ConvectionScheme Scheme>
 bool verify_limited_branch_faces(
     const CartesianKernelPlan& plan, ConstFaceFluxView flux,
     ConstFieldView target, std::uint8_t target_component,
-    const FrozenConvectionFaceField& frozen,
-    const FrozenConvectionBranchPlan& branches) noexcept {
+    const ConvectionJacobianFaceField& bound_state,
+    const ConvectionJacobianBranchPlan& branches) noexcept {
   std::size_t next_fixed = 0U;
   return verify_limited_branch_axis<Uniform, 0U, Scheme>(
              plan, flux, target, target_component, branches.policy, branches,
-             frozen.x, frozen.fixed_faces, next_fixed) &&
+             bound_state.x, bound_state.fixed_faces, next_fixed) &&
          verify_limited_branch_axis<Uniform, 1U, Scheme>(
              plan, flux, target, target_component, branches.policy, branches,
-             frozen.y, frozen.fixed_faces, next_fixed) &&
+             bound_state.y, bound_state.fixed_faces, next_fixed) &&
          verify_limited_branch_axis<Uniform, 2U, Scheme>(
              plan, flux, target, target_component, branches.policy, branches,
-             frozen.z, frozen.fixed_faces, next_fixed) &&
-         next_fixed == frozen.fixed_faces.size;
+             bound_state.z, bound_state.fixed_faces, next_fixed) &&
+         next_fixed == bound_state.fixed_faces.size;
 }
 
 template <bool Uniform, ConvectionScheme Scheme>
 bool apply_limited_branch_faces(
     const CartesianKernelPlan& plan,
-    const FrozenConvectionBranchPlan& branches, ConstFieldView variation,
-    std::uint8_t variation_component, FrozenConvectionFaceOutput output) noexcept {
+    const ConvectionJacobianBranchPlan& branches, ConstFieldView variation,
+    std::uint8_t variation_component, ConvectionJacobianFaceOutput output) noexcept {
   return apply_limited_branch_axis<Uniform, 0U, Scheme>(
              plan, branches, variation, variation_component, output.x) &&
          apply_limited_branch_axis<Uniform, 1U, Scheme>(
@@ -1743,12 +1743,12 @@ Status diagnose_convection_geometry(const CartesianKernelPlan& plan,
 
 }  // namespace
 
-Status freeze_cartesian_target_convection_faces(
+Status capture_cartesian_target_convection_faces(
     const CartesianKernelPlan& plan, ConvectionScheme scheme,
     ConstFaceFluxView target_flux, ConstFieldView transported,
-    std::uint8_t component, FrozenConvectionContext context,
-    FrozenConvectionFaceOutput output,
-    FrozenConvectionFaceField& frozen) noexcept {
+    std::uint8_t component, ConvectionJacobianContext context,
+    ConvectionJacobianFaceOutput output,
+    ConvectionJacobianFaceField& bound_state) noexcept {
   const Int3 cells = plan.cells();
   const std::uint8_t required_ghost_width =
       scheme == ConvectionScheme::central2 ? 1U : 2U;
@@ -1776,9 +1776,9 @@ Status freeze_cartesian_target_convection_faces(
                                required_ghost_width) ||
       !detail::valid_flux_view(target_flux, cells, target_flux.revision) ||
       target_flux.certificate.valid() ||
-      !valid_frozen_output(output.x, CartesianAxis::x, cells) ||
-      !valid_frozen_output(output.y, CartesianAxis::y, cells) ||
-      !valid_frozen_output(output.z, CartesianAxis::z, cells) ||
+      !valid_fixed_output(output.x, CartesianAxis::x, cells) ||
+      !valid_fixed_output(output.y, CartesianAxis::y, cells) ||
+      !valid_fixed_output(output.z, CartesianAxis::z, cells) ||
       output.x.storage_identity != output.y.storage_identity ||
       output.x.storage_identity != output.z.storage_identity ||
       output.x.revision_domain != output.y.revision_domain ||
@@ -1789,16 +1789,16 @@ Status freeze_cartesian_target_convection_faces(
   bool finite = false;
   switch (scheme) {
     case ConvectionScheme::central2:
-      finite = dispatch_frozen_preflight<ConvectionScheme::central2>(
+      finite = dispatch_fixed_preflight<ConvectionScheme::central2>(
           plan, target_flux, transported, component, output);
       break;
     case ConvectionScheme::limited_central2:
       finite =
-          dispatch_frozen_preflight<ConvectionScheme::limited_central2>(
+          dispatch_fixed_preflight<ConvectionScheme::limited_central2>(
               plan, target_flux, transported, component, output);
       break;
     case ConvectionScheme::tvd2:
-      finite = dispatch_frozen_preflight<ConvectionScheme::tvd2>(
+      finite = dispatch_fixed_preflight<ConvectionScheme::tvd2>(
           plan, target_flux, transported, component, output);
       break;
   }
@@ -1806,45 +1806,45 @@ Status freeze_cartesian_target_convection_faces(
 
   switch (scheme) {
     case ConvectionScheme::central2:
-      dispatch_frozen_commit<ConvectionScheme::central2>(
+      dispatch_fixed_commit<ConvectionScheme::central2>(
           plan, target_flux, transported, component, output);
       break;
     case ConvectionScheme::limited_central2:
-      dispatch_frozen_commit<ConvectionScheme::limited_central2>(
+      dispatch_fixed_commit<ConvectionScheme::limited_central2>(
           plan, target_flux, transported, component, output);
       break;
     case ConvectionScheme::tvd2:
-      dispatch_frozen_commit<ConvectionScheme::tvd2>(
+      dispatch_fixed_commit<ConvectionScheme::tvd2>(
           plan, target_flux, transported, component, output);
       break;
   }
 
   const std::uint64_t reconstruction =
-      frozen_reconstruction_identity(scheme, context);
-  const std::uint64_t revision = frozen_revision_identity(
+      fixed_reconstruction_identity(scheme, context);
+  const std::uint64_t revision = fixed_revision_identity(
       reconstruction, context, target_flux, transported, component);
   const std::array<FaceFieldView, 3U> local_output_faces{
       output.x, output.y, output.z};
-  const std::uint64_t local = frozen_local_binding_identity(
+  const std::uint64_t local = fixed_local_binding_identity(
       revision, reconstruction, plan, target_flux, transported,
       local_output_faces);
 
-  FrozenConvectionFaceField candidate{
+  ConvectionJacobianFaceField candidate{
       as_const(output.x), as_const(output.y), as_const(output.z), revision,
       reconstruction, local, true};
-  frozen = candidate;
+  bound_state = candidate;
   return {};
 }
 
 Status seal_fixed_cartesian_target_convection_faces(
     const CartesianKernelPlan& plan, ConvectionScheme scheme,
     ConstFaceFluxView target_flux, ConstFieldView transported,
-    std::uint8_t component, FrozenConvectionContext context,
-    Span<const FrozenConvectionFixedFace> fixed_faces,
+    std::uint8_t component, ConvectionJacobianContext context,
+    Span<const ConvectionBoundaryFace> fixed_faces,
     PlanFingerprint fixed_face_authority,
-    FrozenConvectionFaceField& frozen) noexcept {
-  const FrozenConvectionFaceField ordinary = frozen;
-  frozen = {};
+    ConvectionJacobianFaceField& bound_state) noexcept {
+  const ConvectionJacobianFaceField ordinary = bound_state;
+  bound_state = {};
   const Int3 cells = plan.cells();
   const bool valid_scheme =
       static_cast<std::uint8_t>(scheme) <=
@@ -1861,9 +1861,9 @@ Status seal_fixed_cartesian_target_convection_faces(
       target_flux.certificate.valid() || !ordinary.valid() ||
       ordinary.fixed_faces.size != 0U ||
       ordinary.fixed_face_authority != 0U ||
-      !valid_frozen_output(ordinary.x, CartesianAxis::x, cells) ||
-      !valid_frozen_output(ordinary.y, CartesianAxis::y, cells) ||
-      !valid_frozen_output(ordinary.z, CartesianAxis::z, cells)) {
+      !valid_fixed_output(ordinary.x, CartesianAxis::x, cells) ||
+      !valid_fixed_output(ordinary.y, CartesianAxis::y, cells) ||
+      !valid_fixed_output(ordinary.z, CartesianAxis::z, cells)) {
     return {StatusCode::invalid_plan, kTransportKernel};
   }
   const std::array<ConstFaceFieldView, 3U> output_faces{
@@ -1871,7 +1871,7 @@ Status seal_fixed_cartesian_target_convection_faces(
   std::uint64_t expected_reconstruction = 0U;
   std::uint64_t expected_revision = 0U;
   std::uint64_t expected_local = 0U;
-  expected_frozen_identities(
+  expected_fixed_identities(
       plan, scheme, target_flux, transported, component, context, output_faces,
       {}, 0U, expected_reconstruction, expected_revision, expected_local);
   if (ordinary.reconstruction != expected_reconstruction ||
@@ -1886,11 +1886,11 @@ Status seal_fixed_cartesian_target_convection_faces(
     case ConvectionScheme::central2:
       exact_nonfixed =
           plan.geometry_kind() == GeometryKind::uniform
-              ? validate_resealed_frozen_faces<
+              ? validate_resealed_fixed_faces<
                     true, ConvectionScheme::central2>(
                     plan, target_flux, transported, component, ordinary,
                     fixed_faces)
-              : validate_resealed_frozen_faces<
+              : validate_resealed_fixed_faces<
                     false, ConvectionScheme::central2>(
                     plan, target_flux, transported, component, ordinary,
                     fixed_faces);
@@ -1898,11 +1898,11 @@ Status seal_fixed_cartesian_target_convection_faces(
     case ConvectionScheme::limited_central2:
       exact_nonfixed =
           plan.geometry_kind() == GeometryKind::uniform
-              ? validate_resealed_frozen_faces<
+              ? validate_resealed_fixed_faces<
                     true, ConvectionScheme::limited_central2>(
                     plan, target_flux, transported, component, ordinary,
                     fixed_faces)
-              : validate_resealed_frozen_faces<
+              : validate_resealed_fixed_faces<
                     false, ConvectionScheme::limited_central2>(
                     plan, target_flux, transported, component, ordinary,
                     fixed_faces);
@@ -1910,10 +1910,10 @@ Status seal_fixed_cartesian_target_convection_faces(
     case ConvectionScheme::tvd2:
       exact_nonfixed =
           plan.geometry_kind() == GeometryKind::uniform
-              ? validate_resealed_frozen_faces<true, ConvectionScheme::tvd2>(
+              ? validate_resealed_fixed_faces<true, ConvectionScheme::tvd2>(
                     plan, target_flux, transported, component, ordinary,
                     fixed_faces)
-              : validate_resealed_frozen_faces<false, ConvectionScheme::tvd2>(
+              : validate_resealed_fixed_faces<false, ConvectionScheme::tvd2>(
                     plan, target_flux, transported, component, ordinary,
                     fixed_faces);
       break;
@@ -1921,27 +1921,27 @@ Status seal_fixed_cartesian_target_convection_faces(
   if (!exact_nonfixed)
     return {StatusCode::invalid_plan, kTransportKernel};
 
-  FrozenConvectionFaceField candidate = ordinary;
+  ConvectionJacobianFaceField candidate = ordinary;
   candidate.fixed_faces = fixed_faces;
   candidate.fixed_face_authority = fixed_face_authority;
-  expected_frozen_identities(
+  expected_fixed_identities(
       plan, scheme, target_flux, transported, component, context, output_faces,
       fixed_faces, fixed_face_authority, candidate.reconstruction,
       candidate.revision, candidate.local_binding);
   if (!candidate.valid())
     return {StatusCode::invalid_plan, kTransportKernel};
-  frozen = candidate;
+  bound_state = candidate;
   return {};
 }
 
-Status differentiate_frozen_cartesian_target_convection_faces(
+Status differentiate_fixed_cartesian_target_convection_faces(
     const CartesianKernelPlan& plan, ConvectionScheme scheme,
     ConstFaceFluxView target_flux, ConstFieldView target,
-    std::uint8_t target_component, FrozenConvectionContext context,
-    FrozenConvectionLinearizationPolicy policy,
-    const FrozenConvectionFaceField& frozen, ConstFieldView variation,
-    std::uint8_t variation_component, FrozenConvectionFaceOutput output,
-    FrozenConvectionFaceDirectionalDerivative& derivative) noexcept {
+    std::uint8_t target_component, ConvectionJacobianContext context,
+    ConvectionJacobianLinearizationPolicy policy,
+    const ConvectionJacobianFaceField& bound_state, ConstFieldView variation,
+    std::uint8_t variation_component, ConvectionJacobianFaceOutput output,
+    ConvectionJacobianFaceDirectionalDerivative& derivative) noexcept {
   const Int3 cells = plan.cells();
   const bool valid_scheme =
       static_cast<std::uint8_t>(scheme) <=
@@ -1950,7 +1950,7 @@ Status differentiate_frozen_cartesian_target_convection_faces(
       scheme == ConvectionScheme::central2 ? 1U : 2U;
   const ConstFaceFieldView flux_faces[]{target_flux.x, target_flux.y,
                                        target_flux.z};
-  const ConstFaceFieldView frozen_faces[]{frozen.x, frozen.y, frozen.z};
+  const ConstFaceFieldView fixed_faces[]{bound_state.x, bound_state.y, bound_state.z};
   const FaceFieldView output_faces[]{output.x, output.y, output.z};
   bool aliases = false;
   for (std::size_t axis = 0U; axis < 3U; ++axis) {
@@ -1962,7 +1962,7 @@ Status differentiate_frozen_cartesian_target_convection_faces(
       aliases = aliases || detail::face_views_overlap(
                                output_faces[axis], flux_faces[input_axis]) ||
                 detail::face_views_overlap(output_faces[axis],
-                                           frozen_faces[input_axis]);
+                                           fixed_faces[input_axis]);
     }
     for (std::size_t prior = 0U; prior < axis; ++prior)
       aliases = aliases || detail::face_views_overlap(
@@ -1976,67 +1976,67 @@ Status differentiate_frozen_cartesian_target_convection_faces(
       !detail::valid_cell_view(variation, cells, variation_component, 1U,
                                required_ghost_width) ||
       !detail::valid_flux_view(target_flux, cells, target_flux.revision) ||
-      target_flux.certificate.valid() || !frozen.valid() ||
-      !valid_frozen_output(frozen.x, CartesianAxis::x, cells) ||
-      !valid_frozen_output(frozen.y, CartesianAxis::y, cells) ||
-      !valid_frozen_output(frozen.z, CartesianAxis::z, cells) ||
-      frozen.x.storage_identity != frozen.y.storage_identity ||
-      frozen.x.storage_identity != frozen.z.storage_identity ||
-      frozen.x.revision_domain != frozen.y.revision_domain ||
-      frozen.x.revision_domain != frozen.z.revision_domain ||
-      !valid_frozen_output(output.x, CartesianAxis::x, cells) ||
-      !valid_frozen_output(output.y, CartesianAxis::y, cells) ||
-      !valid_frozen_output(output.z, CartesianAxis::z, cells) ||
+      target_flux.certificate.valid() || !bound_state.valid() ||
+      !valid_fixed_output(bound_state.x, CartesianAxis::x, cells) ||
+      !valid_fixed_output(bound_state.y, CartesianAxis::y, cells) ||
+      !valid_fixed_output(bound_state.z, CartesianAxis::z, cells) ||
+      bound_state.x.storage_identity != bound_state.y.storage_identity ||
+      bound_state.x.storage_identity != bound_state.z.storage_identity ||
+      bound_state.x.revision_domain != bound_state.y.revision_domain ||
+      bound_state.x.revision_domain != bound_state.z.revision_domain ||
+      !valid_fixed_output(output.x, CartesianAxis::x, cells) ||
+      !valid_fixed_output(output.y, CartesianAxis::y, cells) ||
+      !valid_fixed_output(output.z, CartesianAxis::z, cells) ||
       output.x.storage_identity != output.y.storage_identity ||
       output.x.storage_identity != output.z.storage_identity ||
       output.x.revision_domain != output.y.revision_domain ||
       output.x.revision_domain != output.z.revision_domain || aliases ||
-      !valid_fixed_face_schedule(frozen.fixed_faces,
-                                 frozen.fixed_face_authority, cells)) {
+      !valid_fixed_face_schedule(bound_state.fixed_faces,
+                                 bound_state.fixed_face_authority, cells)) {
     return {StatusCode::invalid_plan, kTransportKernel};
   }
 
-  std::uint64_t frozen_reconstruction = 0U;
-  std::uint64_t frozen_revision = 0U;
-  std::uint64_t frozen_local = 0U;
-  const std::array<ConstFaceFieldView, 3U> frozen_output_faces{
-      frozen.x, frozen.y, frozen.z};
-  expected_frozen_identities(
+  std::uint64_t fixed_reconstruction = 0U;
+  std::uint64_t fixed_revision = 0U;
+  std::uint64_t fixed_local = 0U;
+  const std::array<ConstFaceFieldView, 3U> fixed_output_faces{
+      bound_state.x, bound_state.y, bound_state.z};
+  expected_fixed_identities(
       plan, scheme, target_flux, target, target_component, context,
-      frozen_output_faces, frozen.fixed_faces, frozen.fixed_face_authority,
-      frozen_reconstruction, frozen_revision, frozen_local);
-  if (frozen.revision != frozen_revision ||
-      frozen.reconstruction != frozen_reconstruction ||
-      frozen.local_binding != frozen_local ||
-      !frozen.exact_target_reconstruction) {
+      fixed_output_faces, bound_state.fixed_faces, bound_state.fixed_face_authority,
+      fixed_reconstruction, fixed_revision, fixed_local);
+  if (bound_state.revision != fixed_revision ||
+      bound_state.reconstruction != fixed_reconstruction ||
+      bound_state.local_binding != fixed_local ||
+      !bound_state.exact_target_reconstruction) {
     return {StatusCode::invalid_plan, kTransportKernel};
   }
 
   const std::uint64_t reconstruction =
-      directional_reconstruction_identity(frozen_reconstruction, policy);
+      directional_reconstruction_identity(fixed_reconstruction, policy);
   DirectionalPreflightState preflight;
   preflight.branch_hash = hash_mix(kFnvOffset, reconstruction);
-  preflight.branch_hash = hash_mix(preflight.branch_hash, frozen_revision);
+  preflight.branch_hash = hash_mix(preflight.branch_hash, fixed_revision);
   switch (scheme) {
     case ConvectionScheme::central2:
       dispatch_direction_preflight<ConvectionScheme::central2>(
           plan, target_flux, target, target_component, variation,
-          variation_component, policy, frozen, output, preflight);
+          variation_component, policy, bound_state, output, preflight);
       break;
     case ConvectionScheme::limited_central2:
       dispatch_direction_preflight<
           ConvectionScheme::limited_central2>(
           plan, target_flux, target, target_component, variation,
-          variation_component, policy, frozen, output, preflight);
+          variation_component, policy, bound_state, output, preflight);
       break;
     case ConvectionScheme::tvd2:
       dispatch_direction_preflight<ConvectionScheme::tvd2>(
           plan, target_flux, target, target_component, variation,
-          variation_component, policy, frozen, output, preflight);
+          variation_component, policy, bound_state, output, preflight);
       break;
   }
   if (preflight.result == DirectionalPreflight::success &&
-      preflight.next_fixed_face != frozen.fixed_faces.size) {
+      preflight.next_fixed_face != bound_state.fixed_faces.size) {
     preflight.result = DirectionalPreflight::stale_numeric;
   }
   if (preflight.result == DirectionalPreflight::stale_numeric) {
@@ -2053,26 +2053,26 @@ Status differentiate_frozen_cartesian_target_convection_faces(
     case ConvectionScheme::central2:
       dispatch_direction_commit<ConvectionScheme::central2>(
           plan, target_flux, target, target_component, variation,
-          variation_component, policy, frozen, output);
+          variation_component, policy, bound_state, output);
       break;
     case ConvectionScheme::limited_central2:
       dispatch_direction_commit<ConvectionScheme::limited_central2>(
           plan, target_flux, target, target_component, variation,
-          variation_component, policy, frozen, output);
+          variation_component, policy, bound_state, output);
       break;
     case ConvectionScheme::tvd2:
       dispatch_direction_commit<ConvectionScheme::tvd2>(
           plan, target_flux, target, target_component, variation,
-          variation_component, policy, frozen, output);
+          variation_component, policy, bound_state, output);
       break;
   }
 
   const std::uint64_t branch_authority =
       nonzero_hash(preflight.branch_hash);
   std::uint64_t derivative_revision =
-      hash_mix(kFnvOffset, kFrozenConvectionDerivativeSchema);
+      hash_mix(kFnvOffset, kConvectionJacobianDerivativeSchema);
   derivative_revision = hash_mix(derivative_revision, reconstruction);
-  derivative_revision = hash_mix(derivative_revision, frozen_revision);
+  derivative_revision = hash_mix(derivative_revision, fixed_revision);
   derivative_revision = hash_mix(derivative_revision, variation.field);
   derivative_revision = hash_mix(derivative_revision, variation.revision);
   derivative_revision = hash_mix(derivative_revision, variation_component);
@@ -2087,7 +2087,7 @@ Status differentiate_frozen_cartesian_target_convection_faces(
   local = mix_field_view(local, variation);
   for (ConstFaceFieldView face : flux_faces)
     local = mix_face_view(local, face);
-  for (ConstFaceFieldView face : frozen_faces)
+  for (ConstFaceFieldView face : fixed_faces)
     local = mix_face_view(local, face);
   for (FaceFieldView face : output_faces)
     local = mix_face_view(local, face);
@@ -2101,73 +2101,73 @@ Status differentiate_frozen_cartesian_target_convection_faces(
   return {};
 }
 
-Status compile_frozen_limited_convection_branches(
+Status compile_fixed_limited_convection_branches(
     const CartesianKernelPlan& plan, ConvectionScheme scheme,
     ConstFaceFluxView target_flux,
     ConstFieldView target, std::uint8_t target_component,
-    FrozenConvectionContext context,
-    FrozenConvectionLinearizationPolicy policy,
-    const FrozenConvectionFaceField& frozen,
-    FrozenConvectionBranchOutput output,
-    FrozenConvectionBranchPlan& branches) noexcept {
+    ConvectionJacobianContext context,
+    ConvectionJacobianLinearizationPolicy policy,
+    const ConvectionJacobianFaceField& bound_state,
+    ConvectionJacobianBranchOutput output,
+    ConvectionJacobianBranchPlan& branches) noexcept {
   branches = {};
   const Int3 cells = plan.cells();
   const ConstFaceFieldView flux_faces[]{target_flux.x, target_flux.y,
                                        target_flux.z};
-  const ConstFaceFieldView frozen_faces[]{frozen.x, frozen.y, frozen.z};
+  const ConstFaceFieldView fixed_faces[]{bound_state.x, bound_state.y, bound_state.z};
   if ((scheme != ConvectionScheme::limited_central2 &&
        scheme != ConvectionScheme::tvd2) || plan.fingerprint() == 0U || !valid_linearization_policy(policy) ||
       context.collective_semantics == 0U || context.closure == 0U ||
       !detail::valid_cell_view(target, cells, target_component, 1U, 2U) ||
       !detail::valid_flux_view(target_flux, cells, target_flux.revision) ||
-      target_flux.certificate.valid() || !frozen.valid() ||
-      !valid_frozen_output(frozen.x, CartesianAxis::x, cells) ||
-      !valid_frozen_output(frozen.y, CartesianAxis::y, cells) ||
-      !valid_frozen_output(frozen.z, CartesianAxis::z, cells) ||
-      frozen.x.storage_identity != frozen.y.storage_identity ||
-      frozen.x.storage_identity != frozen.z.storage_identity ||
-      frozen.x.revision_domain != frozen.y.revision_domain ||
-      frozen.x.revision_domain != frozen.z.revision_domain ||
-      !valid_fixed_face_schedule(frozen.fixed_faces,
-                                 frozen.fixed_face_authority, cells) ||
+      target_flux.certificate.valid() || !bound_state.valid() ||
+      !valid_fixed_output(bound_state.x, CartesianAxis::x, cells) ||
+      !valid_fixed_output(bound_state.y, CartesianAxis::y, cells) ||
+      !valid_fixed_output(bound_state.z, CartesianAxis::z, cells) ||
+      bound_state.x.storage_identity != bound_state.y.storage_identity ||
+      bound_state.x.storage_identity != bound_state.z.storage_identity ||
+      bound_state.x.revision_domain != bound_state.y.revision_domain ||
+      bound_state.x.revision_domain != bound_state.z.revision_domain ||
+      !valid_fixed_face_schedule(bound_state.fixed_faces,
+                                 bound_state.fixed_face_authority, cells) ||
       output.values.data == nullptr ||
       output.values.size != compiled_branch_count(cells)) {
     return {StatusCode::invalid_plan, kTransportKernel};
   }
 
-  std::uint64_t frozen_reconstruction = 0U;
-  std::uint64_t frozen_revision = 0U;
-  std::uint64_t frozen_local = 0U;
-  const std::array<ConstFaceFieldView, 3U> frozen_output_faces{
-      frozen.x, frozen.y, frozen.z};
-  expected_frozen_identities(
+  std::uint64_t fixed_reconstruction = 0U;
+  std::uint64_t fixed_revision = 0U;
+  std::uint64_t fixed_local = 0U;
+  const std::array<ConstFaceFieldView, 3U> fixed_output_faces{
+      bound_state.x, bound_state.y, bound_state.z};
+  expected_fixed_identities(
       plan, scheme, target_flux, target,
-      target_component, context, frozen_output_faces, frozen.fixed_faces,
-      frozen.fixed_face_authority, frozen_reconstruction, frozen_revision,
-      frozen_local);
-  if (frozen.revision != frozen_revision ||
-      frozen.reconstruction != frozen_reconstruction ||
-      frozen.local_binding != frozen_local ||
-      !frozen.exact_target_reconstruction) {
+      target_component, context, fixed_output_faces, bound_state.fixed_faces,
+      bound_state.fixed_face_authority, fixed_reconstruction, fixed_revision,
+      fixed_local);
+  if (bound_state.revision != fixed_revision ||
+      bound_state.reconstruction != fixed_reconstruction ||
+      bound_state.local_binding != fixed_local ||
+      !bound_state.exact_target_reconstruction) {
     return {StatusCode::invalid_plan, kTransportKernel};
   }
 
   const std::uint64_t reconstruction =
-      directional_reconstruction_identity(frozen_reconstruction, policy);
+      directional_reconstruction_identity(fixed_reconstruction, policy);
   DirectionalPreflightState preflight;
   preflight.branch_hash = hash_mix(kFnvOffset, reconstruction);
-  preflight.branch_hash = hash_mix(preflight.branch_hash, frozen_revision);
+  preflight.branch_hash = hash_mix(preflight.branch_hash, fixed_revision);
   if (plan.geometry_kind() == GeometryKind::uniform) {
     compile_limited_branch_faces<true, false>(
-        plan, scheme, target_flux, target, target_component, policy, frozen, nullptr,
+        plan, scheme, target_flux, target, target_component, policy, bound_state, nullptr,
         preflight);
   } else {
     compile_limited_branch_faces<false, false>(
-        plan, scheme, target_flux, target, target_component, policy, frozen, nullptr,
+        plan, scheme, target_flux, target, target_component, policy, bound_state, nullptr,
         preflight);
   }
   if (preflight.result == DirectionalPreflight::success &&
-      preflight.next_fixed_face != frozen.fixed_faces.size) {
+      preflight.next_fixed_face != bound_state.fixed_faces.size) {
     preflight.result = DirectionalPreflight::stale_numeric;
   }
   if (preflight.result == DirectionalPreflight::stale_numeric)
@@ -2179,18 +2179,18 @@ Status compile_frozen_limited_convection_branches(
 
   DirectionalPreflightState commit;
   commit.branch_hash = hash_mix(kFnvOffset, reconstruction);
-  commit.branch_hash = hash_mix(commit.branch_hash, frozen_revision);
+  commit.branch_hash = hash_mix(commit.branch_hash, fixed_revision);
   if (plan.geometry_kind() == GeometryKind::uniform) {
     compile_limited_branch_faces<true, true>(
-        plan, scheme, target_flux, target, target_component, policy, frozen,
+        plan, scheme, target_flux, target, target_component, policy, bound_state,
         output.values.data, commit);
   } else {
     compile_limited_branch_faces<false, true>(
-        plan, scheme, target_flux, target, target_component, policy, frozen,
+        plan, scheme, target_flux, target, target_component, policy, bound_state,
         output.values.data, commit);
   }
   if (commit.result == DirectionalPreflight::success &&
-      commit.next_fixed_face != frozen.fixed_faces.size) {
+      commit.next_fixed_face != bound_state.fixed_faces.size) {
     commit.result = DirectionalPreflight::stale_numeric;
   }
   if (commit.result != DirectionalPreflight::success ||
@@ -2201,9 +2201,9 @@ Status compile_frozen_limited_convection_branches(
 
   const std::uint64_t branch_authority = nonzero_hash(preflight.branch_hash);
   std::uint64_t revision =
-      hash_mix(kFnvOffset, kFrozenConvectionDerivativeSchema);
+      hash_mix(kFnvOffset, kConvectionJacobianDerivativeSchema);
   revision = hash_mix(revision, reconstruction);
-  revision = hash_mix(revision, frozen_revision);
+  revision = hash_mix(revision, fixed_revision);
   revision = hash_mix(revision, target.field);
   revision = hash_mix(revision, target.revision);
   revision = nonzero_hash(revision);
@@ -2215,14 +2215,14 @@ Status compile_frozen_limited_convection_branches(
   local = hash_mix(local, plan.fingerprint());
   local = mix_field_view(local, target);
   for (ConstFaceFieldView face : flux_faces) local = mix_face_view(local, face);
-  for (ConstFaceFieldView face : frozen_faces)
+  for (ConstFaceFieldView face : fixed_faces)
     local = mix_face_view(local, face);
   local = hash_mix(local,
                    reinterpret_cast<std::uintptr_t>(output.values.data));
   local = hash_mix(local, output.values.size);
   local = nonzero_hash(local);
 
-  FrozenConvectionBranchPlan candidate{
+  ConvectionJacobianBranchPlan candidate{
       {output.values.data, output.values.size},
       cells,
       plan.fingerprint(),
@@ -2240,12 +2240,12 @@ Status compile_frozen_limited_convection_branches(
   return {};
 }
 
-Status validate_frozen_limited_convection_branches(
+Status validate_fixed_limited_convection_branches(
     const CartesianKernelPlan& plan, ConstFaceFluxView target_flux,
     ConstFieldView target, std::uint8_t target_component,
-    FrozenConvectionContext context,
-    const FrozenConvectionFaceField& frozen,
-    const FrozenConvectionBranchPlan& branches) noexcept {
+    ConvectionJacobianContext context,
+    const ConvectionJacobianFaceField& bound_state,
+    const ConvectionJacobianBranchPlan& branches) noexcept {
   const ConvectionScheme scheme = branches.tvd_donor
       ? ConvectionScheme::tvd2 : ConvectionScheme::limited_central2;
   const Int3 cells = plan.cells();
@@ -2254,43 +2254,43 @@ Status validate_frozen_limited_convection_branches(
       branches.values.size != compiled_branch_count(cells) ||
       !detail::valid_cell_view(target, cells, target_component, 1U, 2U) ||
       !detail::valid_flux_view(target_flux, cells, target_flux.revision) ||
-      target_flux.certificate.valid() || !frozen.valid() ||
-      !valid_fixed_face_schedule(frozen.fixed_faces,
-                                 frozen.fixed_face_authority, cells)) {
+      target_flux.certificate.valid() || !bound_state.valid() ||
+      !valid_fixed_face_schedule(bound_state.fixed_faces,
+                                 bound_state.fixed_face_authority, cells)) {
     return {StatusCode::invalid_plan, kTransportKernel};
   }
-  std::uint64_t frozen_reconstruction = 0U;
-  std::uint64_t frozen_revision = 0U;
-  std::uint64_t frozen_local = 0U;
-  const std::array<ConstFaceFieldView, 3U> frozen_output_faces{
-      frozen.x, frozen.y, frozen.z};
-  expected_frozen_identities(
+  std::uint64_t fixed_reconstruction = 0U;
+  std::uint64_t fixed_revision = 0U;
+  std::uint64_t fixed_local = 0U;
+  const std::array<ConstFaceFieldView, 3U> fixed_output_faces{
+      bound_state.x, bound_state.y, bound_state.z};
+  expected_fixed_identities(
       plan, scheme, target_flux, target,
-      target_component, context, frozen_output_faces, frozen.fixed_faces,
-      frozen.fixed_face_authority, frozen_reconstruction, frozen_revision,
-      frozen_local);
-  if (frozen.revision != frozen_revision ||
-      frozen.reconstruction != frozen_reconstruction ||
-      frozen.local_binding != frozen_local ||
-      !frozen.exact_target_reconstruction) {
+      target_component, context, fixed_output_faces, bound_state.fixed_faces,
+      bound_state.fixed_face_authority, fixed_reconstruction, fixed_revision,
+      fixed_local);
+  if (bound_state.revision != fixed_revision ||
+      bound_state.reconstruction != fixed_reconstruction ||
+      bound_state.local_binding != fixed_local ||
+      !bound_state.exact_target_reconstruction) {
     return {StatusCode::invalid_plan, kTransportKernel};
   }
   const std::uint64_t reconstruction = directional_reconstruction_identity(
-      frozen_reconstruction, branches.policy);
+      fixed_reconstruction, branches.policy);
   DirectionalPreflightState preflight;
   preflight.branch_hash = hash_mix(kFnvOffset, reconstruction);
-  preflight.branch_hash = hash_mix(preflight.branch_hash, frozen_revision);
+  preflight.branch_hash = hash_mix(preflight.branch_hash, fixed_revision);
   if (plan.geometry_kind() == GeometryKind::uniform) {
     compile_limited_branch_faces<true, false>(
-        plan, scheme, target_flux, target, target_component, branches.policy, frozen,
+        plan, scheme, target_flux, target, target_component, branches.policy, bound_state,
         nullptr, preflight);
   } else {
     compile_limited_branch_faces<false, false>(
-        plan, scheme, target_flux, target, target_component, branches.policy, frozen,
+        plan, scheme, target_flux, target, target_component, branches.policy, bound_state,
         nullptr, preflight);
   }
   if (preflight.result == DirectionalPreflight::success &&
-      preflight.next_fixed_face != frozen.fixed_faces.size) {
+      preflight.next_fixed_face != bound_state.fixed_faces.size) {
     preflight.result = DirectionalPreflight::stale_numeric;
   }
   if (preflight.result == DirectionalPreflight::stale_numeric)
@@ -2301,15 +2301,15 @@ Status validate_frozen_limited_convection_branches(
     return {StatusCode::numerical_failure, kTransportNumerical};
   const std::uint64_t branch_authority = nonzero_hash(preflight.branch_hash);
   std::uint64_t revision =
-      hash_mix(kFnvOffset, kFrozenConvectionDerivativeSchema);
+      hash_mix(kFnvOffset, kConvectionJacobianDerivativeSchema);
   revision = hash_mix(revision, reconstruction);
-  revision = hash_mix(revision, frozen_revision);
+  revision = hash_mix(revision, fixed_revision);
   revision = hash_mix(revision, target.field);
   revision = hash_mix(revision, target.revision);
   revision = nonzero_hash(revision);
   const ConstFaceFieldView flux_faces[]{target_flux.x, target_flux.y,
                                        target_flux.z};
-  const ConstFaceFieldView frozen_faces[]{frozen.x, frozen.y, frozen.z};
+  const ConstFaceFieldView fixed_faces[]{bound_state.x, bound_state.y, bound_state.z};
   std::uint64_t local = hash_mix(kFnvOffset, revision);
   local = hash_mix(local, reconstruction);
   local = hash_mix(local, branch_authority);
@@ -2318,7 +2318,7 @@ Status validate_frozen_limited_convection_branches(
   local = hash_mix(local, plan.fingerprint());
   local = mix_field_view(local, target);
   for (ConstFaceFieldView face : flux_faces) local = mix_face_view(local, face);
-  for (ConstFaceFieldView face : frozen_faces)
+  for (ConstFaceFieldView face : fixed_faces)
     local = mix_face_view(local, face);
   local = hash_mix(local,
                    reinterpret_cast<std::uintptr_t>(branches.values.data));
@@ -2339,23 +2339,23 @@ Status validate_frozen_limited_convection_branches(
   const bool verified = tvd
       ? (uniform
           ? verify_limited_branch_faces<true, ConvectionScheme::tvd2>(
-                plan, target_flux, target, target_component, frozen, branches)
+                plan, target_flux, target, target_component, bound_state, branches)
           : verify_limited_branch_faces<false, ConvectionScheme::tvd2>(
-                plan, target_flux, target, target_component, frozen, branches))
+                plan, target_flux, target, target_component, bound_state, branches))
       : (uniform
           ? verify_limited_branch_faces<true, ConvectionScheme::limited_central2>(
-                plan, target_flux, target, target_component, frozen, branches)
+                plan, target_flux, target, target_component, bound_state, branches)
           : verify_limited_branch_faces<false, ConvectionScheme::limited_central2>(
-                plan, target_flux, target, target_component, frozen, branches));
+                plan, target_flux, target, target_component, bound_state, branches));
   return verified ? Status{}
                   : Status{StatusCode::invalid_plan, kTransportKernel};
 }
 
-Status apply_frozen_limited_convection_branches(
+Status apply_fixed_limited_convection_branches(
     const CartesianKernelPlan& plan,
-    const FrozenConvectionBranchPlan& branches, ConstFieldView variation,
+    const ConvectionJacobianBranchPlan& branches, ConstFieldView variation,
     std::uint8_t variation_component,
-    FrozenConvectionFaceOutput output) noexcept {
+    ConvectionJacobianFaceOutput output) noexcept {
   const Int3 cells = plan.cells();
   const FaceFieldView outputs[]{output.x, output.y, output.z};
   bool aliases = false;
@@ -2369,9 +2369,9 @@ Status apply_frozen_limited_convection_branches(
       branches.kernels != plan.fingerprint() ||
       branches.values.size != compiled_branch_count(cells) ||
       !detail::valid_cell_view(variation, cells, variation_component, 1U, 2U) ||
-      !valid_frozen_output(output.x, CartesianAxis::x, cells) ||
-      !valid_frozen_output(output.y, CartesianAxis::y, cells) ||
-      !valid_frozen_output(output.z, CartesianAxis::z, cells) || aliases) {
+      !valid_fixed_output(output.x, CartesianAxis::x, cells) ||
+      !valid_fixed_output(output.y, CartesianAxis::y, cells) ||
+      !valid_fixed_output(output.z, CartesianAxis::z, cells) || aliases) {
     return {StatusCode::invalid_plan, kTransportKernel};
   }
   const bool uniform = plan.geometry_kind() == GeometryKind::uniform;
@@ -2391,39 +2391,39 @@ Status apply_frozen_limited_convection_branches(
                 : Status{StatusCode::numerical_failure, kTransportNumerical};
 }
 
-Status compile_frozen_limited_central2_branches(
+Status compile_fixed_limited_central2_branches(
     const CartesianKernelPlan& plan, ConstFaceFluxView target_flux,
     ConstFieldView target, std::uint8_t target_component,
-    FrozenConvectionContext context,
-    FrozenConvectionLinearizationPolicy policy,
-    const FrozenConvectionFaceField& frozen,
-    FrozenConvectionBranchOutput output,
-    FrozenConvectionBranchPlan& branches) noexcept {
-  return compile_frozen_limited_convection_branches(
+    ConvectionJacobianContext context,
+    ConvectionJacobianLinearizationPolicy policy,
+    const ConvectionJacobianFaceField& bound_state,
+    ConvectionJacobianBranchOutput output,
+    ConvectionJacobianBranchPlan& branches) noexcept {
+  return compile_fixed_limited_convection_branches(
       plan, ConvectionScheme::limited_central2, target_flux, target,
-      target_component, context, policy, frozen, output, branches);
+      target_component, context, policy, bound_state, output, branches);
 }
 
-Status validate_frozen_limited_central2_branches(
+Status validate_fixed_limited_central2_branches(
     const CartesianKernelPlan& plan, ConstFaceFluxView target_flux,
     ConstFieldView target, std::uint8_t target_component,
-    FrozenConvectionContext context,
-    const FrozenConvectionFaceField& frozen,
-    const FrozenConvectionBranchPlan& branches) noexcept {
+    ConvectionJacobianContext context,
+    const ConvectionJacobianFaceField& bound_state,
+    const ConvectionJacobianBranchPlan& branches) noexcept {
   if (branches.tvd_donor)
     return {StatusCode::invalid_plan, kTransportKernel};
-  return validate_frozen_limited_convection_branches(
-      plan, target_flux, target, target_component, context, frozen, branches);
+  return validate_fixed_limited_convection_branches(
+      plan, target_flux, target, target_component, context, bound_state, branches);
 }
 
-Status apply_frozen_limited_central2_branches(
+Status apply_fixed_limited_central2_branches(
     const CartesianKernelPlan& plan,
-    const FrozenConvectionBranchPlan& branches, ConstFieldView variation,
+    const ConvectionJacobianBranchPlan& branches, ConstFieldView variation,
     std::uint8_t variation_component,
-    FrozenConvectionFaceOutput output) noexcept {
+    ConvectionJacobianFaceOutput output) noexcept {
   if (branches.tvd_donor)
     return {StatusCode::invalid_plan, kTransportKernel};
-  return apply_frozen_limited_convection_branches(
+  return apply_fixed_limited_convection_branches(
       plan, branches, variation, variation_component, output);
 }
 
@@ -2590,7 +2590,7 @@ double detail::sampled_convection_direction(const CartesianKernelPlan& plan,
     const auto direction=[&](auto axis_tag) noexcept {
       const auto reconstruct=[&](auto scheme_tag) noexcept {
         return reconstructed_face_direction<decltype(uniform)::value,
-            decltype(axis_tag)::value,decltype(scheme_tag)::value>(plan,field,0U,variation,0U,face,mass_rate,FrozenConvectionLinearizationPolicy::semismooth_generalized_zero_slope).value;
+            decltype(axis_tag)::value,decltype(scheme_tag)::value>(plan,field,0U,variation,0U,face,mass_rate,ConvectionJacobianLinearizationPolicy::semismooth_generalized_zero_slope).value;
       };
       switch(scheme) {
         case ConvectionScheme::central2: return reconstruct(std::integral_constant<ConvectionScheme,ConvectionScheme::central2>{});

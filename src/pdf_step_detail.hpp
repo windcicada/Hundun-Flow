@@ -45,7 +45,7 @@ public:
     if(deterministic_)spec_.fields=1;
     restart_carrier_=deterministic_ || (model.solver.coupling==CouplingKind::outer_corrected &&
         std::getenv("HF_P1_TEST") && std::getenv("HF_P2_CARRIER"));
-    frozen_chemistry_carrier_=!std::getenv("HF_P1_TEST") && model.time.scheme==TimeScheme::cn_be &&
+    fixed_chemistry_carrier_=!std::getenv("HF_P1_TEST") && model.time.scheme==TimeScheme::cn_be &&
         model.solver.coupling==CouplingKind::outer_corrected;
     chemistry_screen_=model.reaction.representation==ReactionSpec::Representation::direct_cantera;
     const auto& gas_names=gas.gas_identity().species_names;
@@ -136,11 +136,11 @@ public:
         std::getenv("HF_P2_COMPONENTS") && std::getenv("HF_P1_SPARSE");
     const std::size_t words=line_masks ? 2*std::size_t(cells.y)*cells.z : 0U;
     const char* stencil_flag=std::getenv("HF_P6_FLUX");
-    const bool frozen_rows=line_masks && stencil_flag && stencil_flag[0]=='1' && !stencil_flag[1];
+    const bool fixed_rows=line_masks && stencil_flag && stencil_flag[0]=='1' && !stencil_flag[1];
     const bool accelerated=implicit && std::getenv("HF_P8_PROJECTION");
     const std::size_t per_cell =
         (accelerated ? sizeof(OuterAcceleration::History) : 0U) +
-        (frozen_rows ? sizeof(FluxStencilRow) : 0U) +
+        (fixed_rows ? sizeof(FluxStencilRow) : 0U) +
         (thermal_reuse_ ? (spec_.fields+1)*sizeof(ThermalEntry) : 0U) +
         (indexed ? sizeof(std::uint8_t) : 0U) +
         (compact_matrix ? sizeof(ColdStencilCoefficients) : 0U) +
@@ -248,7 +248,7 @@ public:
       if(indexed)stencil_storage_.resize(count_);
       if(compact_matrix)coefficient_storage_.resize(count_);
       if(words)line_storage_.resize(words);
-      if(frozen_rows)flux_stencil_.resize(count_);
+      if(fixed_rows)flux_stencil_.resize(count_);
       if(accelerated)outer_history_.resize(count_);
       if (compact) {
         // Replace the PDF matrix copy in the same space. Only the pressure
@@ -586,7 +586,7 @@ public:
         oh<ns_ ? component(auxiliary,oh) : zero};
     return dynamic_plan_->finish(*tcr_history.dyn711(),means,coordinates,density,activity);
   }
-  double frozen_noise_source(std::size_t cell,std::size_t field,std::size_t component) const noexcept {
+  double fixed_noise_source(std::size_t cell,std::size_t field,std::size_t component) const noexcept {
     return rates_[slot(cell,field,component)];
   }
   double pressure_source(std::size_t cell) const noexcept { return mass_divergence_[cell]; }
@@ -1006,8 +1006,8 @@ public:
       for(int x=0;x<cells_.x;++x,++carrier_cell) {
         const Int3 c{x,y,z};
         const double accepted=rho.unchecked(c,0),volume=cell_volume(kernels,c);
-        const double carrier=implicit_transport() && !frozen_chemistry_carrier_ && active(carrier_cell)
-            ? frozen_density_carrier_mass(flux,c,accepted*volume,1/dt)/volume : accepted;
+        const double carrier=implicit_transport() && !fixed_chemistry_carrier_ && active(carrier_cell)
+            ? fixed_density_carrier_mass(flux,c,accepted*volume,1/dt)/volume : accepted;
         if(!std::isfinite(accepted) || accepted<=0 || !std::isfinite(carrier) || carrier<=0)
           invalid_input=1;
         transport_carrier_density_[carrier_cell]=carrier;
@@ -2255,7 +2255,7 @@ private:
   std::uint64_t query_calls_{},query_hits_{};
   std::size_t chemistry_budget_{};
   std::unique_ptr<ChemistryBatch> chemistry_batch_;
-  bool chemistry_screen_{},frozen_chemistry_carrier_{};
+  bool chemistry_screen_{},fixed_chemistry_carrier_{};
   std::size_t chemistry_fuel_{};
   std::unique_ptr<esf::detail::Workspace> workspace_;
   std::vector<ColdPressureRow> transport_rows_;

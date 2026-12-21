@@ -411,7 +411,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     });
   if (!status)
     return status;
-  candidate->phases[0U] = ProductFreezePhase::geometry_and_decomposition;
+  candidate->phases[0U] = ProductPlanPhase::geometry_and_decomposition;
   std::size_t local_cells = 0U;
   std::size_t maximum_cells_per_rank = 0U;
   status = product_local_stage(communicator, [&]() -> Status {
@@ -658,7 +658,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
 
   if (!status)
     return status;
-  candidate->phases[1U] = ProductFreezePhase::capability_registration;
+  candidate->phases[1U] = ProductPlanPhase::capability_registration;
   std::array<std::int32_t, 3U> maximum_patch{
       candidate->patch.cells.x, candidate->patch.cells.y, candidate->patch.cells.z};
   int restart_ranks = 0;
@@ -858,9 +858,9 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       status = detail::validate_product_capabilities(registered_capabilities,
                                                      immersed);
     if (!status) return status;
-    candidate->phases[2U] = ProductFreezePhase::logical_analysis;
+    candidate->phases[2U] = ProductPlanPhase::logical_analysis;
     FieldRegistry schema_registry = registry;
-    status = schema_registry.freeze(candidate->schema);
+    status = schema_registry.bind_plan(candidate->schema);
     std::vector<ArenaFieldRequest> requests;
     try {
       requests.reserve(candidate->schema.size());
@@ -934,7 +934,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     if (!status) {
       return status;
     }
-    candidate->phases[3U] = ProductFreezePhase::schema_and_allocation;
+    candidate->phases[3U] = ProductPlanPhase::schema_and_allocation;
     return status;
   });
   if (!status) return status;
@@ -1082,7 +1082,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   std::vector<ScalarEquationSpec> scalar_specs;
   if (status)
     status = product_local_stage(communicator, [&]() -> Status {
-      status = candidate->contributions.freeze();
+      status = candidate->contributions.bind_plan();
       if (!status) return status;
       for (std::size_t index = 0U; index < candidate->fields.scalars.size();
            ++index) {
@@ -1162,7 +1162,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   if (!status) {
     return status;
   }
-  candidate->phases[4U] = ProductFreezePhase::plan_instantiation;
+  candidate->phases[4U] = ProductPlanPhase::plan_instantiation;
   status = product_local_stage(communicator, [&]() -> Status {
     std::size_t face_doubles = 0U;
     std::size_t compiled_enthalpy_cell_doubles = 0U;
@@ -1176,7 +1176,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     try {
       candidate->pressure_face_storage.assign(face_doubles, 0.0);
       candidate->energy_assembly_face_storage.assign(face_doubles, 0.0);
-      candidate->energy_frozen_enthalpy_face_storage.assign(face_doubles, 0.0);
+      candidate->energy_fixed_enthalpy_face_storage.assign(face_doubles, 0.0);
       candidate->energy_directional_enthalpy_face_storage.assign(face_doubles,
                                                                  0.0);
       candidate->energy_compiled_enthalpy_cell_storage.assign(
@@ -1197,7 +1197,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     if (!status) {
       return status;
     }
-    candidate->phases[5U] = ProductFreezePhase::numeric_capacity;
+    candidate->phases[5U] = ProductPlanPhase::numeric_capacity;
     return status;
   });
   if (!status) return status;
@@ -1454,7 +1454,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   if (!status) {
     return status;
   }
-  candidate->phases[6U] = ProductFreezePhase::communication_binding;
+  candidate->phases[6U] = ProductPlanPhase::communication_binding;
   FieldView krylov_vectors;
   FieldView krylov_scalars;
   FieldView mg_arena;
@@ -1512,9 +1512,9 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   FaceFieldView x_energy_assembly;
   FaceFieldView y_energy_assembly;
   FaceFieldView z_energy_assembly;
-  FaceFieldView x_energy_frozen;
-  FaceFieldView y_energy_frozen;
-  FaceFieldView z_energy_frozen;
+  FaceFieldView x_energy_fixed;
+  FaceFieldView y_energy_fixed;
+  FaceFieldView z_energy_fixed;
   FaceFieldView x_energy_directional;
   FaceFieldView y_energy_directional;
   FaceFieldView z_energy_directional;
@@ -1524,9 +1524,9 @@ Status ProductCompiler::compile(MPI_Comm communicator,
         x_energy_assembly, y_energy_assembly, z_energy_assembly);
   if (status)
     status = make_pressure_face_views(
-        candidate->energy_frozen_enthalpy_face_storage,
-        candidate->patch.cells, x_energy_frozen, y_energy_frozen,
-        z_energy_frozen);
+        candidate->energy_fixed_enthalpy_face_storage,
+        candidate->patch.cells, x_energy_fixed, y_energy_fixed,
+        z_energy_fixed);
   if (status)
     status = make_pressure_face_views(
         candidate->energy_directional_enthalpy_face_storage,
@@ -1535,7 +1535,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   if (status) {
     const std::array<StorageIdentity, 4U> identities{{
         x_pressure.storage_identity, x_energy_assembly.storage_identity,
-        x_energy_frozen.storage_identity,
+        x_energy_fixed.storage_identity,
         x_energy_directional.storage_identity}};
     const bool coherent_axes =
         x_pressure.storage_identity == y_pressure.storage_identity &&
@@ -1544,8 +1544,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
             y_energy_assembly.storage_identity &&
         x_energy_assembly.storage_identity ==
             z_energy_assembly.storage_identity &&
-        x_energy_frozen.storage_identity == y_energy_frozen.storage_identity &&
-        x_energy_frozen.storage_identity == z_energy_frozen.storage_identity &&
+        x_energy_fixed.storage_identity == y_energy_fixed.storage_identity &&
+        x_energy_fixed.storage_identity == z_energy_fixed.storage_identity &&
         x_energy_directional.storage_identity ==
             y_energy_directional.storage_identity &&
         x_energy_directional.storage_identity ==
@@ -1891,7 +1891,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     }
     candidate->state_address =
         reinterpret_cast<std::uintptr_t>(state_probe.base);
-    candidate->phases[7U] = ProductFreezePhase::view_and_graph_binding;
+    candidate->phases[7U] = ProductPlanPhase::view_and_graph_binding;
     const FaceFluxStorageCounters workspace_flux_capacity =
         candidate->phi_workspace.counters();
     const FaceFluxStorageCounters final_flux_capacity =
@@ -2185,8 +2185,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     storage_diagnostic.field_storage_capacity = candidate->layers.counters();
     storage_diagnostic.arena_doubles = candidate->layout.total_doubles();
     storage_diagnostic.execution_graph = candidate->graph.fingerprint();
-    const FrozenStage* const corrector_one_stage = candidate->graph.stage(40U);
-    const FrozenStage* const corrector_two_stage = candidate->graph.stage(50U);
+    const ExecutionStage* const corrector_one_stage = candidate->graph.stage(40U);
+    const ExecutionStage* const corrector_two_stage = candidate->graph.stage(50U);
     if (corrector_one_stage == nullptr || corrector_two_stage == nullptr)
       return {StatusCode::invalid_plan, kProductBinding};
     storage_diagnostic.corrector_one_resource_contract =
@@ -2287,8 +2287,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   status = candidate->reaction.prepare_distribution(communicator,
       std::size_t(candidate->patch.cells.x)*candidate->patch.cells.y*candidate->patch.cells.z);
   if(!status)return status;
-  candidate->phases[8U] = ProductFreezePhase::validation;
-  candidate->phases[9U] = ProductFreezePhase::sealed;
+  candidate->phases[8U] = ProductPlanPhase::validation;
+  candidate->phases[9U] = ProductPlanPhase::sealed;
   candidate->summary.unity_lewis_enthalpy = candidate->unity_lewis_enthalpy;
   candidate->summary.midpoint_enthalpy = candidate->midpoint_enthalpy;
   candidate->summary.pressure_algorithm = model.solver.pressure.algorithm;

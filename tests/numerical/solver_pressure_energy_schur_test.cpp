@@ -470,15 +470,15 @@ bool make_enthalpy_spatial_fixture(EnthalpySpatialFixture& out,
                        out.boundary.halo_topology()));
 }
 
-bool prepare_frozen_enthalpy(const EnthalpySpatialFixture& fixture,
+bool prepare_fixed_enthalpy(const EnthalpySpatialFixture& fixture,
                              ConstFaceFluxView target_flux,
                              ConstFieldView target,
-                             FrozenConvectionFaceOutput output,
-                             FrozenConvectionContext context,
-                             FrozenConvectionFaceField& frozen) {
-  return static_cast<bool>(freeze_cartesian_target_convection_faces(
+                             ConvectionJacobianFaceOutput output,
+                             ConvectionJacobianContext context,
+                             ConvectionJacobianFaceField& bound_state) {
+  return static_cast<bool>(capture_cartesian_target_convection_faces(
       fixture.kernels, fixture.schemes.enthalpy(), target_flux, target, 0U,
-      context, output, frozen));
+      context, output, bound_state));
 }
 
 bool make_pressure_flux_fixture(PressureFluxBoundary kind,
@@ -588,15 +588,15 @@ PressureEnergyPressureFluxBinding pressure_flux_binding(
   binding.y_pressure_coefficient = as_const(coefficient.y);
   binding.z_pressure_coefficient = as_const(coefficient.z);
   binding.target_flux = flux_view(target, 8221U);
-  binding.frozen_face_enthalpy = {as_const(enthalpy.x),
+  binding.fixed_face_enthalpy = {as_const(enthalpy.x),
                                   as_const(enthalpy.y),
                                   as_const(enthalpy.z),
                                   8222U,
                                   8223U,
                                   0U};
-  binding.frozen_face_enthalpy.local_binding =
-      pressure_energy_frozen_face_enthalpy_local_binding(
-          binding.frozen_face_enthalpy);
+  binding.fixed_face_enthalpy.local_binding =
+      pressure_energy_fixed_face_enthalpy_local_binding(
+          binding.fixed_face_enthalpy);
   binding.activity = activity;
   binding.identity = identity;
   return binding;
@@ -1242,12 +1242,12 @@ bool test_total_energy_spatial_temporal_response() {
         u.view.unchecked({x,y,z},0U)=1000.0;
   OwnedFaces phi = face_bundle(cells, 9796U, 9797U, 0.0);
   const auto flux = flux_view(phi, 9798U);
-  OwnedFaces frozen_store = face_bundle(cells, 9799U, 9800U);
+  OwnedFaces fixed_store = face_bundle(cells, 9799U, 9800U);
   OwnedFaces directional = face_bundle(cells, 9801U, 9802U);
-  const FrozenConvectionContext context{9803U,fixture.boundary.revision()};
-  FrozenConvectionFaceField frozen;
-  if (!prepare_frozen_enthalpy(fixture,flux,as_const(h.view),
-      {frozen_store.x,frozen_store.y,frozen_store.z},context,frozen)) return false;
+  const ConvectionJacobianContext context{9803U,fixture.boundary.revision()};
+  ConvectionJacobianFaceField bound_state;
+  if (!prepare_fixed_enthalpy(fixture,flux,as_const(h.view),
+      {fixed_store.x,fixed_store.y,fixed_store.z},context,bound_state)) return false;
   PressureEnergyEnthalpyBinding binding;
   binding.geometry=&fixture.geometry; binding.kernels=&fixture.kernels;
   binding.boundary=&fixture.boundary; binding.patch=fixture.patch;
@@ -1262,7 +1262,7 @@ bool test_total_energy_spatial_temporal_response() {
   binding.thermal_conductivity=as_const(lambda.view);
   binding.enthalpy_diffusivity=as_const(proxy.view);
   binding.target_flux=flux; binding.convection_context=context;
-  binding.frozen_face_enthalpy=frozen;
+  binding.fixed_face_enthalpy=bound_state;
   binding.workspace={delta_t.view,{directional.x,directional.y,directional.z}};
   binding.identity={9810U,9811U,9812U,9813U,9814U};
   binding.boundary_velocity=as_const(u.view);
@@ -1366,15 +1366,15 @@ bool test_enthalpy_spatial_target_contract_binds(bool unity_lewis = false) {
       for (std::int32_t x = 0; x < target_flux.z.extents.x; ++x)
         target_flux.z.unchecked({x, y, z}) = (z & 1) == 0 ? 0.04 : -0.06;
   const ConstFaceFluxView flux = flux_view(target_flux, 8718U);
-  OwnedFaces frozen_storage = face_bundle(cells, 8719U, 8720U);
+  OwnedFaces fixed_storage = face_bundle(cells, 8719U, 8720U);
   OwnedFaces directional_storage = face_bundle(cells, 8721U, 8722U);
-  const FrozenConvectionContext convection_context{8723U,
+  const ConvectionJacobianContext convection_context{8723U,
                                                    fixture.boundary.revision()};
-  FrozenConvectionFaceField frozen;
-  passed &= expect(prepare_frozen_enthalpy(
+  ConvectionJacobianFaceField bound_state;
+  passed &= expect(prepare_fixed_enthalpy(
                        fixture, flux, as_const(target.view),
-                       {frozen_storage.x, frozen_storage.y, frozen_storage.z},
-                       convection_context, frozen),
+                       {fixed_storage.x, fixed_storage.y, fixed_storage.z},
+                       convection_context, bound_state),
                    "target enthalpy reconstruction freezes exactly");
   if (!passed)
     return false;
@@ -1404,13 +1404,13 @@ bool test_enthalpy_spatial_target_contract_binds(bool unity_lewis = false) {
   binding.enthalpy_diffusivity = as_const(lambda_over_cp.view);
   binding.target_flux = flux;
   binding.convection_context = convection_context;
-  binding.frozen_face_enthalpy = frozen;
+  binding.fixed_face_enthalpy = bound_state;
   binding.workspace = {
       delta_temperature.view,
       {directional_storage.x, directional_storage.y, directional_storage.z}};
   binding.identity = {8730U, 8731U, 8732U, 8733U, 8734U};
   binding.linearization_policy =
-      FrozenConvectionLinearizationPolicy::semismooth_generalized_zero_slope;
+      ConvectionJacobianLinearizationPolicy::semismooth_generalized_zero_slope;
 
   PressureEnergyEnthalpyOperator operation;
   PressureEnergyEnthalpyCertificate certificate;
@@ -1441,7 +1441,7 @@ bool test_enthalpy_spatial_target_contract_binds(bool unity_lewis = false) {
               directional_storage.x.revision_domain &&
           certificate.halo_instance == fixture.halo.instance_identity() &&
           certificate.linearization_policy ==
-              FrozenConvectionLinearizationPolicy::
+              ConvectionJacobianLinearizationPolicy::
                   semismooth_generalized_zero_slope,
       "frozen-spatial E_h binds target, material, branch and "
       "boundary authorities");
@@ -1511,18 +1511,18 @@ bool test_enthalpy_spatial_target_contract_binds(bool unity_lewis = false) {
     return false;
   OwnedFaces zero_flux_storage = face_bundle(cells, 8970U, 8971U, 0.0);
   const ConstFaceFluxView zero_flux = flux_view(zero_flux_storage, 8972U);
-  OwnedFaces zero_flux_frozen_storage = face_bundle(cells, 8973U, 8974U);
+  OwnedFaces zero_flux_fixed_storage = face_bundle(cells, 8973U, 8974U);
   OwnedFaces zero_flux_directional_storage = face_bundle(cells, 8975U, 8976U);
-  FrozenConvectionFaceField zero_flux_frozen;
-  passed &= expect(prepare_frozen_enthalpy(
+  ConvectionJacobianFaceField zero_flux_fixed;
+  passed &= expect(prepare_fixed_enthalpy(
                        fixture, zero_flux, as_const(target.view),
-                       {zero_flux_frozen_storage.x, zero_flux_frozen_storage.y,
-                        zero_flux_frozen_storage.z},
-                       convection_context, zero_flux_frozen),
+                       {zero_flux_fixed_storage.x, zero_flux_fixed_storage.y,
+                        zero_flux_fixed_storage.z},
+                       convection_context, zero_flux_fixed),
                    "conduction-only oracle freezes a zero target flux");
   PressureEnergyEnthalpyBinding conduction_binding = binding;
   conduction_binding.target_flux = zero_flux;
-  conduction_binding.frozen_face_enthalpy = zero_flux_frozen;
+  conduction_binding.fixed_face_enthalpy = zero_flux_fixed;
   conduction_binding.workspace.directional_enthalpy = {
       zero_flux_directional_storage.x, zero_flux_directional_storage.y,
       zero_flux_directional_storage.z};
@@ -1574,15 +1574,15 @@ bool test_enthalpy_spatial_target_contract_binds(bool unity_lewis = false) {
   }
   OwnedFaces plus_faces = face_bundle(cells, 8747U, 8748U);
   OwnedFaces minus_faces = face_bundle(cells, 8749U, 8750U);
-  FrozenConvectionFaceField plus_frozen;
-  FrozenConvectionFaceField minus_frozen;
+  ConvectionJacobianFaceField plus_fixed;
+  ConvectionJacobianFaceField minus_fixed;
   passed &= expect(
-      prepare_frozen_enthalpy(fixture, flux, as_const(plus_h.view),
+      prepare_fixed_enthalpy(fixture, flux, as_const(plus_h.view),
                               {plus_faces.x, plus_faces.y, plus_faces.z},
-                              convection_context, plus_frozen) &&
-          prepare_frozen_enthalpy(fixture, flux, as_const(minus_h.view),
+                              convection_context, plus_fixed) &&
+          prepare_fixed_enthalpy(fixture, flux, as_const(minus_h.view),
                                   {minus_faces.x, minus_faces.y, minus_faces.z},
-                                  convection_context, minus_frozen),
+                                  convection_context, minus_fixed),
       "finite-difference oracle reconstructs both nonlinear residuals");
   if (!passed)
     return false;
@@ -1640,9 +1640,9 @@ bool test_enthalpy_spatial_target_contract_binds(bool unity_lewis = false) {
           const ConstFaceFieldView rate =
               selected_face(flux.x, flux.y, flux.z, axis);
           const ConstFaceFieldView plus_value =
-              selected_face(plus_frozen.x, plus_frozen.y, plus_frozen.z, axis);
+              selected_face(plus_fixed.x, plus_fixed.y, plus_fixed.z, axis);
           const ConstFaceFieldView minus_value = selected_face(
-              minus_frozen.x, minus_frozen.y, minus_frozen.z, axis);
+              minus_fixed.x, minus_fixed.y, minus_fixed.z, axis);
           plus_convection +=
               rate.unchecked(plus_face) * plus_value.unchecked(plus_face) -
               rate.unchecked(cell) * plus_value.unchecked(cell);
@@ -1907,15 +1907,15 @@ bool test_enthalpy_spatial_periodic_mpi_and_inactive_interfaces() {
   fill_axis_flux(target_flux.y, CartesianAxis::y);
   fill_axis_flux(target_flux.z, CartesianAxis::z);
   const ConstFaceFluxView flux = flux_view(target_flux, 8820U);
-  OwnedFaces frozen_storage = face_bundle(cells, 8821U, 8822U);
+  OwnedFaces fixed_storage = face_bundle(cells, 8821U, 8822U);
   OwnedFaces directional_storage = face_bundle(cells, 8823U, 8824U);
-  const FrozenConvectionContext convection_context{8825U,
+  const ConvectionJacobianContext convection_context{8825U,
                                                    fixture.boundary.revision()};
-  FrozenConvectionFaceField frozen;
-  passed &= expect(prepare_frozen_enthalpy(
+  ConvectionJacobianFaceField bound_state;
+  passed &= expect(prepare_fixed_enthalpy(
                        fixture, flux, as_const(target.view),
-                       {frozen_storage.x, frozen_storage.y, frozen_storage.z},
-                       convection_context, frozen),
+                       {fixed_storage.x, fixed_storage.y, fixed_storage.z},
+                       convection_context, bound_state),
                    "periodic target reconstruction freezes");
   if (!passed)
     return false;
@@ -1967,7 +1967,7 @@ bool test_enthalpy_spatial_periodic_mpi_and_inactive_interfaces() {
   binding.enthalpy_diffusivity = as_const(lambda_over_cp.view);
   binding.target_flux = flux;
   binding.convection_context = convection_context;
-  binding.frozen_face_enthalpy = frozen;
+  binding.fixed_face_enthalpy = bound_state;
   binding.workspace = {
       delta_temperature.view,
       {directional_storage.x, directional_storage.y, directional_storage.z}};
@@ -1976,7 +1976,7 @@ bool test_enthalpy_spatial_periodic_mpi_and_inactive_interfaces() {
                       static_cast<RevisionToken>(8843U + rank),
                       static_cast<PlanFingerprint>(8844U + rank)};
   binding.linearization_policy =
-      FrozenConvectionLinearizationPolicy::semismooth_generalized_zero_slope;
+      ConvectionJacobianLinearizationPolicy::semismooth_generalized_zero_slope;
   PressureEnergyEnthalpyOperator operation;
   PressureEnergyEnthalpyCertificate certificate;
   const Status bind_status =
@@ -2045,11 +2045,11 @@ bool test_enthalpy_spatial_periodic_mpi_and_inactive_interfaces() {
       pressure_intermediate.thermophysical_boundary_collective_lineage;
   pressure_certificate.thermophysical_boundary_rank_local_lineage =
       pressure_intermediate.thermophysical_boundary_rank_local_lineage;
-  PressureEnergyFrozenFaceEnthalpy pressure_frozen_enthalpy{
-      frozen.x, frozen.y, frozen.z, frozen.revision, frozen.reconstruction, 0U};
-  pressure_frozen_enthalpy.local_binding =
-      pressure_energy_frozen_face_enthalpy_local_binding(
-          pressure_frozen_enthalpy);
+  PressureEnergyFixedFaceEnthalpy pressure_fixed_enthalpy{
+      bound_state.x, bound_state.y, bound_state.z, bound_state.revision, bound_state.reconstruction, 0U};
+  pressure_fixed_enthalpy.local_binding =
+      pressure_energy_fixed_face_enthalpy_local_binding(
+          pressure_fixed_enthalpy);
   PressureEnergyPressureFluxBinding energy_pressure_binding;
   energy_pressure_binding.geometry = &fixture.geometry;
   energy_pressure_binding.boundary = &fixture.boundary;
@@ -2067,7 +2067,7 @@ bool test_enthalpy_spatial_periodic_mpi_and_inactive_interfaces() {
   energy_pressure_binding.z_pressure_coefficient =
       as_const(pressure_coefficients.z);
   energy_pressure_binding.target_flux = flux;
-  energy_pressure_binding.frozen_face_enthalpy = pressure_frozen_enthalpy;
+  energy_pressure_binding.fixed_face_enthalpy = pressure_fixed_enthalpy;
   energy_pressure_binding.activity = activity;
   energy_pressure_binding.identity = binding.identity;
   PressureEnergyPressureFluxOperator energy_pressure;
@@ -2327,7 +2327,7 @@ bool test_enthalpy_semismooth_limiter_certificate(ConvectionScheme scheme,
                    "constant limiter material ghosts close");
   OwnedFaces flux_storage = face_bundle(cells, 8915U, 8916U, 0.125);
   const ConstFaceFluxView flux = flux_view(flux_storage, 8917U);
-  OwnedFaces frozen_storage = face_bundle(cells, 8918U, 8919U);
+  OwnedFaces fixed_storage = face_bundle(cells, 8918U, 8919U);
   OwnedFaces directional_storage = face_bundle(cells, 8920U, 8921U);
   OwnedFaces compiled_conductance = face_bundle(cells, 8938U, 8939U);
   OwnedField compiled_local = shaped_field(46U, 8940U, 8941U, cells, 0.0);
@@ -2342,12 +2342,12 @@ bool test_enthalpy_semismooth_limiter_certificate(ConvectionScheme scheme,
       face_values(as_const(flux_storage.y)) +
       face_values(as_const(flux_storage.z));
   std::vector<std::uint16_t> compiled_branches(branch_count, UINT16_C(0));
-  const FrozenConvectionContext context{8922U, fixture.boundary.revision()};
-  FrozenConvectionFaceField frozen;
-  passed &= expect(prepare_frozen_enthalpy(
+  const ConvectionJacobianContext context{8922U, fixture.boundary.revision()};
+  ConvectionJacobianFaceField bound_state;
+  passed &= expect(prepare_fixed_enthalpy(
                        fixture, flux, as_const(target.view),
-                       {frozen_storage.x, frozen_storage.y, frozen_storage.z},
-                       context, frozen),
+                       {fixed_storage.x, fixed_storage.y, fixed_storage.z},
+                       context, bound_state),
                    "constant target freezes at limiter kinks");
   if (!passed)
     return false;
@@ -2371,7 +2371,7 @@ bool test_enthalpy_semismooth_limiter_certificate(ConvectionScheme scheme,
   binding.enthalpy_diffusivity = as_const(diffusivity.view);
   binding.target_flux = flux;
   binding.convection_context = context;
-  binding.frozen_face_enthalpy = frozen;
+  binding.fixed_face_enthalpy = bound_state;
   binding.workspace = {
       delta_temperature.view,
       {directional_storage.x, directional_storage.y, directional_storage.z},
@@ -2382,7 +2382,7 @@ bool test_enthalpy_semismooth_limiter_certificate(ConvectionScheme scheme,
        compiled_response.view}};
   binding.identity = {8929U, 8930U, 8931U, 8932U, 8933U};
   binding.linearization_policy =
-      FrozenConvectionLinearizationPolicy::semismooth_generalized_zero_slope;
+      ConvectionJacobianLinearizationPolicy::semismooth_generalized_zero_slope;
   PressureEnergyEnthalpyOperator semismooth;
   PressureEnergyEnthalpyCertificate semismooth_certificate;
   passed &= expect(
@@ -2394,13 +2394,13 @@ bool test_enthalpy_semismooth_limiter_certificate(ConvectionScheme scheme,
           semismooth_certificate.compiled_local_binding != 0U &&
           semismooth_certificate.generalized_face_count > 0U &&
           semismooth_certificate.linearization_policy ==
-              FrozenConvectionLinearizationPolicy::
+              ConvectionJacobianLinearizationPolicy::
                   semismooth_generalized_zero_slope,
       "semismooth zero-slope policy certifies every encountered limiter kink");
 
   PressureEnergyEnthalpyBinding classical_binding = binding;
   classical_binding.linearization_policy =
-      FrozenConvectionLinearizationPolicy::classical_active_branch;
+      ConvectionJacobianLinearizationPolicy::classical_active_branch;
   PressureEnergyEnthalpyOperator classical;
   PressureEnergyEnthalpyCertificate classical_certificate;
   const Status classical_status = PressureEnergyEnthalpyOperator::bind(
@@ -2937,8 +2937,8 @@ bool test_boundary_constant_h_and_directional_derivative() {
              "pressure-flux E_p rejects foreign and aliased Krylov views");
   auto stale = derivative_binding;
   ++stale.pressure.geometry;
-  auto foreign_frozen = derivative_binding;
-  foreign_frozen.frozen_face_enthalpy.x = as_const(unit_h.x);
+  auto foreign_fixed = derivative_binding;
+  foreign_fixed.fixed_face_enthalpy.x = as_const(unit_h.x);
   auto foreign_thermophysical_local = derivative_binding;
   ++foreign_thermophysical_local.pressure
         .thermophysical_boundary_rank_local_binding;
@@ -2952,7 +2952,7 @@ bool test_boundary_constant_h_and_directional_derivative() {
                                                       rejected_certificate)
                          .code == StatusCode::invalid_plan &&
                  PressureEnergyPressureFluxOperator::bind(
-                     foreign_frozen, rejected, rejected_certificate)
+                     foreign_fixed, rejected, rejected_certificate)
                          .code == StatusCode::invalid_plan &&
                  PressureEnergyPressureFluxOperator::bind(
                      foreign_thermophysical_local, rejected,
@@ -2971,7 +2971,7 @@ bool test_boundary_constant_h_and_directional_derivative() {
 // Analytic oracle for one frozen Cartesian target layer.  This deliberately
 // does not refresh EOS, transport, boundary coefficients, HbyA, rAU, or phi;
 // it must never be cited as a full-refresh/nonlinear Jacobian certificate.
-bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_case=false, MPI_Comm communicator=MPI_COMM_SELF) {
+bool test_analytic_fixed_target_cartesian_four_block_fd_certificate(bool ibm_case=false, MPI_Comm communicator=MPI_COMM_SELF) {
   EnthalpySpatialFixture fixture;
   bool passed = expect(
       make_enthalpy_spatial_fixture(fixture, communicator, true, true,
@@ -3022,7 +3022,7 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
               thermophysical, thermodynamics, transport)) &&
           static_cast<bool>(contributions.configure(
               {declared.data(), declared.size()})) &&
-          static_cast<bool>(contributions.freeze()) &&
+          static_cast<bool>(contributions.bind_plan()) &&
           static_cast<bool>(EquationPlanSet::compile(
               communicator, fixture.schemes, fixture.geometry,
               fixture.patch, fixture.boundary, contributions, thermodynamics,
@@ -3226,7 +3226,7 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
       static_cast<bool>(history_registry.declare_field(
           "full_block_fd_flux_history", 1U, 0U, history_dependency)) &&
           history_dependency == 0U &&
-          static_cast<bool>(history_registry.freeze(history_schema)) &&
+          static_cast<bool>(history_registry.bind_plan(history_schema)) &&
           static_cast<bool>(ArenaLayout::compile(
               history_schema,
               {history_requests.data(), history_requests.size()},
@@ -3386,11 +3386,11 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
                    "analytic frozen-target inspects the same frozen mass flux");
   if (!passed) return false;
 
-  OwnedFaces frozen_enthalpy_storage =
+  OwnedFaces fixed_enthalpy_storage =
       face_bundle(cells, 10212U, 11212U);
   OwnedFaces directional_enthalpy_storage =
       face_bundle(cells, 10213U, 11213U);
-  OwnedFaces prepared_frozen_enthalpy_storage =
+  OwnedFaces prepared_fixed_enthalpy_storage =
       face_bundle(cells, 10218U, 11218U);
   OwnedFaces prepared_directional_enthalpy_storage =
       face_bundle(cells, 10219U, 11219U);
@@ -3410,27 +3410,27 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
       face_value_count(target_flux.z);
   std::vector<std::uint16_t> compiled_enthalpy_branches(
       compiled_enthalpy_branch_count, UINT16_C(0));
-  const FrozenConvectionContext convection_context{
+  const ConvectionJacobianContext convection_context{
       equations.enthalpy().fingerprint(), fixture.boundary.revision()};
-  FrozenConvectionFaceField frozen_enthalpy;
-  passed &= expect(static_cast<bool>(freeze_cartesian_target_convection_faces(
+  ConvectionJacobianFaceField fixed_enthalpy;
+  passed &= expect(static_cast<bool>(capture_cartesian_target_convection_faces(
                        equations.kernels(), ConvectionScheme::central2,
                        target_flux, as_const(target_enthalpy.view), 0U,
                        convection_context,
-                       {frozen_enthalpy_storage.x,
-                        frozen_enthalpy_storage.y,
-                        frozen_enthalpy_storage.z},
-                       frozen_enthalpy)),
+                       {fixed_enthalpy_storage.x,
+                        fixed_enthalpy_storage.y,
+                        fixed_enthalpy_storage.z},
+                       fixed_enthalpy)),
                    "analytic frozen-target freezes enthalpy reconstruction");
-  FrozenConvectionFaceField prepared_frozen_enthalpy;
-  passed &= expect(static_cast<bool>(freeze_cartesian_target_convection_faces(
+  ConvectionJacobianFaceField prepared_fixed_enthalpy;
+  passed &= expect(static_cast<bool>(capture_cartesian_target_convection_faces(
                        equations.kernels(),
                        ConvectionScheme::limited_central2, target_flux,
                        as_const(target_enthalpy.view), 0U, convection_context,
-                       {prepared_frozen_enthalpy_storage.x,
-                        prepared_frozen_enthalpy_storage.y,
-                        prepared_frozen_enthalpy_storage.z},
-                       prepared_frozen_enthalpy)),
+                       {prepared_fixed_enthalpy_storage.x,
+                        prepared_fixed_enthalpy_storage.y,
+                        prepared_fixed_enthalpy_storage.z},
+                       prepared_fixed_enthalpy)),
                    "prepared Schur freezes the production limited target");
   if (!passed) return false;
 
@@ -3459,27 +3459,27 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
     left = wrap_cell(left);
     right = wrap_cell(right);
   };
-  double largest_frozen_face_error = 0.0;
+  double largest_fixed_face_error = 0.0;
   for (CartesianAxis axis :
        {CartesianAxis::x, CartesianAxis::y, CartesianAxis::z}) {
-    const ConstFaceFieldView frozen = select_const_face(
-        frozen_enthalpy.x, frozen_enthalpy.y, frozen_enthalpy.z, axis);
-    for (std::int32_t z = 0; z < frozen.extents.z; ++z)
-      for (std::int32_t y = 0; y < frozen.extents.y; ++y)
-        for (std::int32_t x = 0; x < frozen.extents.x; ++x) {
+    const ConstFaceFieldView bound_state = select_const_face(
+        fixed_enthalpy.x, fixed_enthalpy.y, fixed_enthalpy.z, axis);
+    for (std::int32_t z = 0; z < bound_state.extents.z; ++z)
+      for (std::int32_t y = 0; y < bound_state.extents.y; ++y)
+        for (std::int32_t x = 0; x < bound_state.extents.x; ++x) {
           Int3 left;
           Int3 right;
           face_cells(axis, {x, y, z}, left, right);
           const double independent_central =
               0.5 * (target_enthalpy.view.unchecked(left, 0U) +
                      target_enthalpy.view.unchecked(right, 0U));
-          largest_frozen_face_error =
-              std::max(largest_frozen_face_error,
-                       std::abs(frozen.unchecked({x, y, z}) -
+          largest_fixed_face_error =
+              std::max(largest_fixed_face_error,
+                       std::abs(bound_state.unchecked({x, y, z}) -
                                 independent_central));
         }
   }
-  passed &= expect(largest_frozen_face_error < 1.0e-12,
+  passed &= expect(largest_fixed_face_error < 1.0e-12,
                    "analytic frozen-target oracle verifies central target "
                    "face enthalpy");
 
@@ -3521,12 +3521,12 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
             bdf.a0 * volume * rho + diffusion_proxy;
       }
 
-  PressureEnergyFrozenFaceEnthalpy pressure_frozen_enthalpy{
-      frozen_enthalpy.x, frozen_enthalpy.y, frozen_enthalpy.z,
-      frozen_enthalpy.revision, frozen_enthalpy.reconstruction, 0U};
-  pressure_frozen_enthalpy.local_binding =
-      pressure_energy_frozen_face_enthalpy_local_binding(
-          pressure_frozen_enthalpy);
+  PressureEnergyFixedFaceEnthalpy pressure_fixed_enthalpy{
+      fixed_enthalpy.x, fixed_enthalpy.y, fixed_enthalpy.z,
+      fixed_enthalpy.revision, fixed_enthalpy.reconstruction, 0U};
+  pressure_fixed_enthalpy.local_binding =
+      pressure_energy_fixed_face_enthalpy_local_binding(
+          pressure_fixed_enthalpy);
   PisoCartesianPressureWorkLinearization pressure_work;
   passed &= expect(
       static_cast<bool>(coupler.inspect_cartesian_pressure_work_linearization(
@@ -3553,7 +3553,7 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
   energy_pressure_binding.z_pressure_coefficient =
       as_const(pressure_coefficient.z);
   energy_pressure_binding.target_flux = target_flux;
-  energy_pressure_binding.frozen_face_enthalpy = pressure_frozen_enthalpy;
+  energy_pressure_binding.fixed_face_enthalpy = pressure_fixed_enthalpy;
   energy_pressure_binding.identity = block_identity;
   energy_pressure_binding.pressure_work = pressure_work;
   PressureEnergyPressureFluxOperator energy_pressure;
@@ -3566,17 +3566,17 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
           !energy_pressure_certificate.flux_only_quasi_newton,
       "analytic frozen-target binds the complete Cartesian E_p operator");
 
-  PressureEnergyFrozenFaceEnthalpy prepared_pressure_frozen_enthalpy{
-      prepared_frozen_enthalpy.x, prepared_frozen_enthalpy.y,
-      prepared_frozen_enthalpy.z, prepared_frozen_enthalpy.revision,
-      prepared_frozen_enthalpy.reconstruction, 0U};
-  prepared_pressure_frozen_enthalpy.local_binding =
-      pressure_energy_frozen_face_enthalpy_local_binding(
-          prepared_pressure_frozen_enthalpy);
+  PressureEnergyFixedFaceEnthalpy prepared_pressure_fixed_enthalpy{
+      prepared_fixed_enthalpy.x, prepared_fixed_enthalpy.y,
+      prepared_fixed_enthalpy.z, prepared_fixed_enthalpy.revision,
+      prepared_fixed_enthalpy.reconstruction, 0U};
+  prepared_pressure_fixed_enthalpy.local_binding =
+      pressure_energy_fixed_face_enthalpy_local_binding(
+          prepared_pressure_fixed_enthalpy);
   PressureEnergyPressureFluxBinding prepared_energy_pressure_binding =
       energy_pressure_binding;
-  prepared_energy_pressure_binding.frozen_face_enthalpy =
-      prepared_pressure_frozen_enthalpy;
+  prepared_energy_pressure_binding.fixed_face_enthalpy =
+      prepared_pressure_fixed_enthalpy;
   PressureEnergyPressureFluxOperator prepared_energy_pressure;
   PressureEnergyPressureFluxCertificate prepared_energy_pressure_certificate;
   passed &= expect(
@@ -3628,14 +3628,14 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
       as_const(enthalpy_diffusivity.view);
   energy_enthalpy_binding.target_flux = target_flux;
   energy_enthalpy_binding.convection_context = convection_context;
-  energy_enthalpy_binding.frozen_face_enthalpy = frozen_enthalpy;
+  energy_enthalpy_binding.fixed_face_enthalpy = fixed_enthalpy;
   energy_enthalpy_binding.workspace = {
       delta_temperature.view,
       {directional_enthalpy_storage.x, directional_enthalpy_storage.y,
        directional_enthalpy_storage.z}};
   energy_enthalpy_binding.identity = block_identity;
   energy_enthalpy_binding.linearization_policy =
-      FrozenConvectionLinearizationPolicy::semismooth_generalized_zero_slope;
+      ConvectionJacobianLinearizationPolicy::semismooth_generalized_zero_slope;
   PressureEnergyEnthalpyOperator energy_enthalpy;
   PressureEnergyEnthalpyCertificate energy_enthalpy_certificate;
   passed &= expect(
@@ -3650,8 +3650,8 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
       energy_enthalpy_binding;
   prepared_energy_enthalpy_binding.convection =
       ConvectionScheme::limited_central2;
-  prepared_energy_enthalpy_binding.frozen_face_enthalpy =
-      prepared_frozen_enthalpy;
+  prepared_energy_enthalpy_binding.fixed_face_enthalpy =
+      prepared_fixed_enthalpy;
   prepared_energy_enthalpy_binding.workspace = {
       delta_temperature.view,
       {prepared_directional_enthalpy_storage.x,
@@ -3704,7 +3704,7 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
       static_cast<bool>(PressureEnergySchurBlockAuthority::exact_cartesian(
           energy_pressure, energy_enthalpy, block_authority)) &&
           block_authority.scope() == PressureEnergySchurBlockScope::
-                                           exact_cartesian_frozen_spatial,
+                                           exact_cartesian_fixed_spatial,
       "analytic frozen-target derives typed Cartesian block authority");
   schur_binding.block_authority = block_authority;
   PressureEnergySchurOperator schur;
@@ -3714,7 +3714,7 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
           schur_binding, schur, jacobian)) &&
           jacobian.valid() &&
           jacobian.jacobian_scope == PressureEnergyJacobianScope::
-                                           exact_cartesian_frozen_spatial &&
+                                           exact_cartesian_fixed_spatial &&
           jacobian.exact_algebraic_schur &&
           !jacobian.full_nonlinear_jacobian &&
           jacobian.shared_pressure.valid() &&
@@ -4382,8 +4382,8 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
   // a full Newton method: the omitted density-advection response must remain
   // visible and must never be certified as an exact full nonlinear Jacobian.
   constexpr double scope_epsilon = 1.0e-3;
-  const auto frozen_plus = residual(scope_epsilon, scope_epsilon);
-  const auto frozen_minus = residual(-scope_epsilon, -scope_epsilon);
+  const auto fixed_plus = residual(scope_epsilon, scope_epsilon);
+  const auto fixed_minus = residual(-scope_epsilon, -scope_epsilon);
   const auto refreshed_plus = residual(scope_epsilon, scope_epsilon, true);
   const auto refreshed_minus = residual(-scope_epsilon, -scope_epsilon, true);
   double omitted_continuity = 0.0;
@@ -4391,11 +4391,11 @@ bool test_analytic_frozen_target_cartesian_four_block_fd_certificate(bool ibm_ca
   for (std::size_t cell = 0U; cell < local_cells; ++cell) {
     omitted_continuity = std::max(omitted_continuity, std::abs(
         (refreshed_plus.continuity[cell] - refreshed_minus.continuity[cell] -
-         frozen_plus.continuity[cell] + frozen_minus.continuity[cell]) /
+         fixed_plus.continuity[cell] + fixed_minus.continuity[cell]) /
         (2.0 * scope_epsilon)));
     omitted_energy = std::max(omitted_energy, std::abs(
         (refreshed_plus.energy[cell] - refreshed_minus.energy[cell] -
-         frozen_plus.energy[cell] + frozen_minus.energy[cell]) /
+         fixed_plus.energy[cell] + fixed_minus.energy[cell]) /
         (2.0 * scope_epsilon)));
   }
   std::cout << "density-advection-outside-frozen-Jacobian C=" << omitted_continuity
@@ -5012,7 +5012,7 @@ bool test_masked_solid_rows_rhs_sign_and_stale_components() {
   return passed;
 }
 
-bool test_thermodynamic_tangent_and_frozen_mutations() {
+bool test_thermodynamic_tangent_and_fixed_mutations() {
   constexpr double pressure = 101325.0;
   constexpr double temperature = 300.0;
   constexpr double gas_constant = 287.05;
@@ -5039,9 +5039,9 @@ bool test_thermodynamic_tangent_and_frozen_mutations() {
 
   constexpr double delta_pressure = 250.0;
   constexpr double a0 = 250.0;
-  const double frozen_h_energy_defect =
+  const double fixed_h_energy_defect =
       a0 * jacobian.dq_dp_hY * delta_pressure;
-  passed &= expect(std::abs(frozen_h_energy_defect) > 1.0e4,
+  passed &= expect(std::abs(fixed_h_energy_defect) > 1.0e4,
                    "frozen-h pressure correction leaves target energy RED");
 
   const double rho_star = state.rho;
@@ -5347,7 +5347,7 @@ bool test_collective_identity_is_decomposition_independent() {
   // production.  Their exact values belong to binding_revision/local_binding,
   // while collective identity may only certify their non-zero presence.
   binding_b.target_flux.revision = 8616U;
-  binding_b.frozen_face_enthalpy.revision = 8617U;
+  binding_b.fixed_face_enthalpy.revision = 8617U;
   binding_b.intermediate.plan = 8618U;
   binding_b.pressure.plan = binding_b.intermediate.plan;
   ++binding_b.intermediate
@@ -5358,9 +5358,9 @@ bool test_collective_identity_is_decomposition_independent() {
   ++binding_b.intermediate.thermophysical_boundary_rank_local_lineage;
   binding_b.pressure.thermophysical_boundary_rank_local_lineage =
       binding_b.intermediate.thermophysical_boundary_rank_local_lineage;
-  binding_b.frozen_face_enthalpy.local_binding =
-      pressure_energy_frozen_face_enthalpy_local_binding(
-          binding_b.frozen_face_enthalpy);
+  binding_b.fixed_face_enthalpy.local_binding =
+      pressure_energy_fixed_face_enthalpy_local_binding(
+          binding_b.fixed_face_enthalpy);
   PressureEnergyPressureFluxOperator operator_a;
   PressureEnergyPressureFluxOperator operator_b;
   PressureEnergyPressureFluxCertificate certificate_a;
@@ -5373,8 +5373,8 @@ bool test_collective_identity_is_decomposition_independent() {
           certificate_a.linear.collective_fingerprint ==
               certificate_b.linear.collective_fingerprint &&
           certificate_a.binding_revision != certificate_b.binding_revision &&
-          certificate_a.frozen_face_enthalpy_local_binding !=
-              certificate_b.frozen_face_enthalpy_local_binding &&
+          certificate_a.fixed_face_enthalpy_local_binding !=
+              certificate_b.fixed_face_enthalpy_local_binding &&
           certificate_a.linear.identity.numeric !=
               certificate_b.linear.identity.numeric &&
           certificate_a.linear.identity.workspace !=
@@ -5415,11 +5415,11 @@ int main(int argc, char** argv) {
   passed &= test_boundary_constant_h_and_directional_derivative();
   passed &= test_periodic_and_ibm_pressure_flux_semantics();
   passed &=
-      test_analytic_frozen_target_cartesian_four_block_fd_certificate();
-  passed &= test_analytic_frozen_target_cartesian_four_block_fd_certificate(true);
-  if(ranks>1) passed &= test_analytic_frozen_target_cartesian_four_block_fd_certificate(true,MPI_COMM_WORLD);
+      test_analytic_fixed_target_cartesian_four_block_fd_certificate();
+  passed &= test_analytic_fixed_target_cartesian_four_block_fd_certificate(true);
+  if(ranks>1) passed &= test_analytic_fixed_target_cartesian_four_block_fd_certificate(true,MPI_COMM_WORLD);
   passed &= test_masked_solid_rows_rhs_sign_and_stale_components();
-  passed &= test_thermodynamic_tangent_and_frozen_mutations();
+  passed &= test_thermodynamic_tangent_and_fixed_mutations();
   passed &= test_pressure_rate_modal_oracle();
   passed &= test_target_time_temporal_closed_loop();
   passed &= test_collective_identity_is_decomposition_independent();

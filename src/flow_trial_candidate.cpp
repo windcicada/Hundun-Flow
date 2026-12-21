@@ -50,7 +50,7 @@ std::uint64_t product_ulp_distance(double left, double right) noexcept {
 
 }  // namespace
 
-Status ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate(std::uint8_t corrector, const PisoFrozenMomentumStageAuthority& frozen, const PressureCorrectionCertificate& pressure, const PisoFrozenMomentumExactCandidateCertificate* exact_baseline, PlanFingerprint direction, double alpha, std::size_t ordinal, ConstFaceFluxView baseline_flux, PressureEnergyCandidateArtifacts& artifacts) {
+Status ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate(std::uint8_t corrector, const PisoFixedMomentumStageAuthority& bound_state, const PressureCorrectionCertificate& pressure, const PisoFixedMomentumExactCandidateCertificate* exact_baseline, PlanFingerprint direction, double alpha, std::size_t ordinal, ConstFaceFluxView baseline_flux, PressureEnergyCandidateArtifacts& artifacts) {
   detail::LocalPhaseTimer<8U> candidate_timer(
       run.pressure_energy_globalization.last_loop_work
           .local_phase_nanoseconds);
@@ -86,8 +86,8 @@ Status ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate(std::uint8
   const StageId state_stage =
       corrector == 1U ? kCandidateStateC1Stage
                       : kCandidateStateC2Stage;
-  evaluated = product.coupler.form_frozen_momentum_scaled_pressure(
-      frozen, as_const(pressure_correction),
+  evaluated = product.coupler.form_fixed_momentum_scaled_pressure(
+      bound_state, as_const(pressure_correction),
       product.candidate_correction_halo, alpha,
       pressure_energy_candidate_pressure_correction,
       artifacts.pressure_stage);
@@ -101,8 +101,8 @@ Status ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate(std::uint8
     return Status{evaluated.code,
                   kProductPressureEnergy + 203U};
   pressure_energy_candidate_pressure_correction = run.halo_views[0U];
-  evaluated = product.coupler.stage_frozen_momentum_velocity(
-      frozen, artifacts.pressure_stage,
+  evaluated = product.coupler.stage_fixed_momentum_velocity(
+      bound_state, artifacts.pressure_stage,
       product.candidate_correction_halo,
       pressure_energy_candidate_pressure_correction,
       pressure_energy_candidate_velocity, artifacts.velocity_stage);
@@ -993,8 +993,8 @@ Status ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate(std::uint8
   // the density snapshot captured by refresh() and publishes any
   // mismatch collectively before forming a face flux.  Do not repeat
   // the same full-field scan and consensus here.
-  evaluated = product.coupler.stage_frozen_momentum_flux(
-      frozen, artifacts.velocity_stage,
+  evaluated = product.coupler.stage_fixed_momentum_flux(
+      bound_state, artifacts.velocity_stage,
       as_const(pressure_energy_candidate_density),
       candidate_flux, artifacts.flux_stage);
   if (!evaluated)
@@ -1019,7 +1019,7 @@ Status ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate(std::uint8
         as_const(pressure_energy_candidate_enthalpy);
     semantic_enthalpy.field = product.fields.enthalpy;
     const PressureEnergyCandidateBoundaryFinalizeInput finalizer_input{
-        frozen,
+        bound_state,
         artifacts.pressure_stage,
         artifacts.velocity_stage,
         artifacts.flux_stage,
@@ -1077,7 +1077,7 @@ Status ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate(std::uint8
 #endif
   }
   candidate_timer.phase(5U);
-  const PisoFrozenMomentumExactCandidateInput exact_input{
+  const PisoFixedMomentumExactCandidateInput exact_input{
       as_const(enthalpy_correction),
       as_const(pressure_energy_candidate_pressure_correction),
       as_const(pressure_energy_delta_temperature),
@@ -1094,16 +1094,16 @@ Status ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate(std::uint8
     if (exact_baseline != nullptr)
       return Status{StatusCode::invalid_plan,
                     kProductPressureEnergy};
-    evaluated = product.coupler.certify_frozen_momentum_exact_baseline(
-        frozen, artifacts.pressure_stage, artifacts.velocity_stage,
+    evaluated = product.coupler.certify_fixed_momentum_exact_baseline(
+        bound_state, artifacts.pressure_stage, artifacts.velocity_stage,
         artifacts.flux_stage, exact_input, product.reductions,
         artifacts.exact_certificate);
   } else {
     if (exact_baseline == nullptr || !exact_baseline->valid())
       return Status{StatusCode::invalid_plan,
                     kProductPressureEnergy};
-    evaluated = product.coupler.certify_frozen_momentum_exact_candidate(
-        frozen, *exact_baseline, artifacts.pressure_stage,
+    evaluated = product.coupler.certify_fixed_momentum_exact_candidate(
+        bound_state, *exact_baseline, artifacts.pressure_stage,
         artifacts.velocity_stage, artifacts.flux_stage, exact_input,
         product.reductions, artifacts.exact_certificate);
   }

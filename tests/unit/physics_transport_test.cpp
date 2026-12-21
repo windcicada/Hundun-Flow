@@ -705,7 +705,7 @@ bool make_gradient_fixture(Int3 cells, GradientFixture& fixture) {
   FieldRegistry registry;
   if (!registry.declare_field("velocity", 3U, 1U, fixture.velocity) ||
       !registry.declare_field("pressure", 1U, 1U, fixture.pressure) ||
-      !registry.freeze(fixture.schema)) {
+      !registry.bind_plan(fixture.schema)) {
     return false;
   }
   const std::array requests{

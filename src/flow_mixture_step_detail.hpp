@@ -5,7 +5,7 @@
 #include <cstdio>
 
 namespace hundun::detail {
-struct FrozenScalarProblem {
+struct ScalarRowProblem {
   const CartesianKernelPlan& kernels;
   const BoundaryPlan& boundary;
   BoundaryStage boundary_stage;
@@ -17,7 +17,7 @@ struct FrozenScalarProblem {
   FieldView& trial;
   // ESF uses the frozen-density advective form; passive transport uses
   // the conservative density history and divergence form.
-  bool frozen_density{true};
+  bool fixed_density{true};
 };
 struct ScalarCorrectionStorage {
   EquationSystemView equation;
@@ -128,7 +128,7 @@ inline Status report_scalar_work(const char* module,const ScalarWork& work,MPI_C
 // previous histories stay fixed across repeated corrections. Scratch and the
 // DILU factor storage are prepared once by the enclosing compiled scheduler.
 template<class Assemble,class Refresh>
-LinearSolveResult correct_scalar(const FrozenScalarProblem& p,
+LinearSolveResult correct_scalar(const ScalarRowProblem& p,
     const ScalarCorrectionStorage& storage, ScalarCorrectionRuntime& runtime,
     Assemble&& assemble, Refresh&& refresh,
     const EquationAssemblyCertificate* assembled=nullptr) noexcept {
@@ -199,7 +199,7 @@ LinearSolveResult correct_scalar(const FrozenScalarProblem& p,
   if(runtime.work)runtime.work->assembly+=MPI_Wtime()-clock;
   clock=MPI_Wtime();
   if(status) {
-    if(p.frozen_density) status=close_frozen_density_scalar_rows(p.kernels,p.boundary,
+    if(p.fixed_density) status=close_fixed_density_scalar_rows(p.kernels,p.boundary,
         p.boundary_stage,q.field,p.scheme,p.boundary_velocity,p.context,p.density,
         p.scalar.trial,storage.equation,certificate,storage.boundary_variation,
         {runtime.rows.data(),runtime.rows.size()});
@@ -262,7 +262,7 @@ LinearSolveResult correct_scalar(const FrozenScalarProblem& p,
   // Only exact DILU matches certify all seven coefficients. A diagonal
   // solve breaks the association with the previous factor and run index.
   if(use_diagonal && runtime.previous_stencil) *runtime.previous_stencil={};
-  op.prepare_frozen_stencil(runtime.stencil,use_diagonal ? nullptr : runtime.previous_stencil,
+  op.prepare_fixed_stencil(runtime.stencil,use_diagonal ? nullptr : runtime.previous_stencil,
                             !use_diagonal && runtime.preconditioner.reused_last_prepare(),
                             runtime.coefficients);
   if(runtime.checked_exchange && !use_diagonal) runtime.preconditioner.bind_stencil(op);
@@ -311,7 +311,7 @@ LinearSolveResult correct_scalar(const FrozenScalarProblem& p,
   return result;
 }
 template<class Assemble,class Refresh>
-LinearSolveResult correct_frozen_scalar(const FrozenScalarProblem& p,
+LinearSolveResult correct_fixed_scalar(const ScalarRowProblem& p,
     const ScalarCorrectionStorage& storage, ScalarCorrectionRuntime& runtime,
     Assemble&& assemble, Refresh&& refresh) noexcept {
   return correct_scalar(p,storage,runtime,std::forward<Assemble>(assemble),

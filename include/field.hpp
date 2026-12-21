@@ -50,13 +50,13 @@ class FieldRegistry {
                        std::uint8_t ghost_width, FieldId& out);
   Status require_field(std::string_view stable_name, std::uint8_t components,
                        std::uint8_t minimum_ghost_width, FieldId& out);
-  Status freeze(FieldSchema& out);
+  Status bind_plan(FieldSchema& out);
   PlanFingerprint fingerprint() const noexcept;
 
  private:
   std::vector<FieldDescriptor> fields_;
   std::unordered_set<std::string> names_;
-  bool frozen_{};
+  bool bound_state_{};
 };
 
 }  // namespace hundun

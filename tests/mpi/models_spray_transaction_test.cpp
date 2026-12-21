@@ -28,7 +28,7 @@ int main(int argc, char** argv) {
   StateLayers layers;
   ArenaLayout layout;
   Status status = registry.declare_field("mass", 1U, 0U, mass);
-  if (status) status = registry.freeze(schema);
+  if (status) status = registry.bind_plan(schema);
   const ArenaFieldRequest request{mass, {1, 1, 1}, {0U}, FieldLifetime::state_layer};
   if (status) status = ArenaLayout::compile(schema, {&request, 1U}, layout);
   if (status) status = StateLayers::allocate(layout, layers);

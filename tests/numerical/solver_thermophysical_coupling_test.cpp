@@ -220,7 +220,7 @@ bool make_fixture(std::int32_t n, PressureReferenceKind pressure_reference,
       kEnthalpy,         kTemperature,   kSpecies,
       kEffectiveViscosity, kCompressibility, kVelocityGradient};
   if (!out.contributions.configure({declared.data(), declared.size()}) ||
-      !out.contributions.freeze()) {
+      !out.contributions.bind_plan()) {
     return false;
   }
   const std::array<ScalarEquationSpec, 1U> scalars{{
@@ -262,7 +262,7 @@ bool make_flux_history(Int3 cells, FluxHistoryFixture& fixture) {
   FieldSchema schema;
   if (!registry.declare_field("flux_dependency", 1U, 0U,
                               fixture.dependency) ||
-      !registry.freeze(schema)) {
+      !registry.bind_plan(schema)) {
     return false;
   }
   const std::array requests{ArenaFieldRequest{

@@ -145,16 +145,16 @@ bool run(int mode, bool immersed=false) {
   std::vector<std::uint64_t> masks(2U*cells.y*cells.z,~std::uint64_t{});
   auto status=halo.reserve(MPI_COMM_WORLD,patch,{&halo_spec,1},boundary.halo_topology());
   if(status)status=adjacent.reserve(MPI_COMM_WORLD,patch,{&one,1},boundary.halo_topology());
-  FaceFluxStorage storage; FaceFluxView frozen,final;
+  FaceFluxStorage storage; FaceFluxView bound_state,final;
   if(status) status=FaceFluxStorage::allocate_workspace(cells,2,storage);
-  if(status) status=storage.workspace_view(0,81,frozen);
+  if(status) status=storage.workspace_view(0,81,bound_state);
   if(status) status=storage.workspace_view(1,82,final);
   if(!status)return false;
-  for(auto flux:{frozen,final})for(auto f:{flux.x,flux.y,flux.z})
+  for(auto flux:{bound_state,final})for(auto f:{flux.x,flux.y,flux.z})
     for(int z=0;z<f.extents.z;++z)for(int y=0;y<f.extents.y;++y)for(int x=0;x<f.extents.x;++x)
       f.unchecked({x,y,z})=0;
   for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<=cells.x;++x) {
-    frozen.x.unchecked({x,y,z})=fs(x+patch.begin.x);
+    bound_state.x.unchecked({x,y,z})=fs(x+patch.begin.x);
     final.x.unchecked({x,y,z})=ff(x+patch.begin.x);
   }
   for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x)
@@ -194,7 +194,7 @@ bool run(int mode, bool immersed=false) {
     detail::StatisticalFluxReport report;
     const auto correct=[&](ConstFieldView initial=ConstFieldView{}) {
       return detail::correct_statistical_flux(kernels,as_const(density),
-          as_const(seed.view),as_const(frozen),as_const(final),dt,{active.data(),active.size()},field==5,
+          as_const(seed.view),as_const(bound_state),as_const(final),dt,{active.data(),active.size()},field==5,
           boundary,as_const(velocity),iterate.view,next.view,halo,178,
           reductions,close,report,initial,false);
     };
@@ -259,7 +259,7 @@ bool run(int mode, bool immersed=false) {
     std::fill(padded.storage.begin(),padded.storage.end(),std::numeric_limits<double>::quiet_NaN());
     detail::StatisticalFluxReport masked;
     status=detail::correct_statistical_flux(kernels,as_const(density),
-        as_const(seed.view),as_const(frozen),as_const(final),dt,{active.data(),active.size()},field==5,
+        as_const(seed.view),as_const(bound_state),as_const(final),dt,{active.data(),active.size()},field==5,
         boundary,as_const(velocity),iterate.view,padded.view,halo,178,
         reductions,close,masked,{},false,nullptr,&adjacent,{masks.data(),masks.size()},
         {coefficients.data(),coefficients.size()});
@@ -284,7 +284,7 @@ bool run(int mode, bool immersed=false) {
       }
       const auto block_solve=[&](std::size_t words) {
         return detail::correct_statistical_flux(kernels,as_const(density),
-            as_const(seed.view),as_const(frozen),as_const(final),dt,{active.data(),active.size()},field==5,
+            as_const(seed.view),as_const(bound_state),as_const(final),dt,{active.data(),active.size()},field==5,
             boundary,as_const(velocity),iterate.view,padded.view,halo,178,
             reductions,close,masked,{},false,nullptr,&adjacent,{masks.data(),words},
             {coefficients.data(),coefficients.size()},true);
@@ -315,7 +315,7 @@ bool run(int mode, bool immersed=false) {
       for(unsigned s=0;s<4;++s)candidate.view.unchecked({x,y,z},s)=iterate.view.unchecked({x,y,z},s);
     const auto audit=[&](ConstFieldView submitted) {
       return detail::correct_statistical_flux(kernels,as_const(density),
-          as_const(seed.view),as_const(frozen),as_const(final),dt,{active.data(),active.size()},field==5,
+          as_const(seed.view),as_const(bound_state),as_const(final),dt,{active.data(),active.size()},field==5,
           boundary,as_const(velocity),iterate.view,next.view,halo,178,
           reductions,close,report,submitted,true);
     };
@@ -375,7 +375,7 @@ bool native_storage() {
   std::array<FieldId,3> ids{};
   for(unsigned i=0;i<3;++i)
     if(!registry.declare_field("tuple"+std::to_string(i),4,1,ids[i]))return false;
-  if(!registry.freeze(schema))return false;
+  if(!registry.bind_plan(schema))return false;
   const auto cells=fixture.patch.cells;
   std::array<ArenaFieldRequest,3> requests;
   for(unsigned i=0;i<3;++i)requests[i]={ids[i],cells,{0},FieldLifetime::state_layer};

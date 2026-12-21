@@ -56,8 +56,8 @@ Status ProductDriver::Impl::Trial::solve_cold_passives(CnSweep& cn, ConstFaceFlu
   context.wall_treatment=product.ibm_equations ? &product.turbulence : nullptr;
   auto spatial=pressure_energy_candidate_density;
   ScalarMidpointView scalar_midpoint;
-  FaceFluxView limiter_workspace{energy_frozen_x_enthalpy,energy_frozen_y_enthalpy,
-      energy_frozen_z_enthalpy,step.generation};
+  FaceFluxView limiter_workspace{energy_fixed_x_enthalpy,energy_fixed_y_enthalpy,
+      energy_fixed_z_enthalpy,step.generation};
   MixtureTransportFaces limiter;
   const auto refresh_all=[&]() {
     std::size_t count{};
@@ -149,7 +149,7 @@ Status ProductDriver::Impl::Trial::solve_cold_passives(CnSweep& cn, ConstFaceFlu
       detail::ScalarCorrectionRuntime runtime{run.passive_rows,*run.passive_factor,product.krylov_halo,
           scalar_workspace,product.reductions,identity,report.cold.pdf_before_flow
               ? LinearSolveControl{1e-3*scalar_scale,0.,20,21,0,true,true,true} : cn.equation_solve,&passive_work};
-      detail::FrozenScalarProblem problem{product.equations.kernels(),product.boundary,BoundaryStage::scalar,
+      detail::ScalarRowProblem problem{product.equations.kernels(),product.boundary,BoundaryStage::scalar,
           product.schemes.passive_scalar(),as_const(trial_velocity),context,state.density,scalar,trial,false};
       const auto solved=detail::correct_scalar(problem,storage,runtime,assemble,refresh,&certificate);
       ++report.cold.passive_solve_calls;report.cold.passive_iterations+=solved.iterations;

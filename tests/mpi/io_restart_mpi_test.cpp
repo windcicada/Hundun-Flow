@@ -241,7 +241,7 @@ struct Fixture {
     FieldSchema schema;
     FieldId dummy = 0U;
     if (!registry.declare_field("restart_dummy", 1U, 0U, dummy) ||
-        !registry.freeze(schema))
+        !registry.bind_plan(schema))
       return false;
     const std::array requests{
         ArenaFieldRequest{dummy, patch.cells, {0U}, FieldLifetime::state_layer}};

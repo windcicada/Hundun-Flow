@@ -730,20 +730,20 @@ class IbmEquationInterfacePlan {
   Status override_source_face_values(
       IbmInterfaceInletField field,
       IbmInterfaceInletEvaluation evaluation,
-      FrozenConvectionFaceOutput values) const noexcept;
+      ConvectionJacobianFaceOutput values) const noexcept;
   // Freeze the Cartesian target reconstruction, replace prescribed source
   // links by the fixed inlet state, and reseal that sparse ownership into the
   // numeric certificate.  The resulting E_h face derivative is exactly +0 on
   // every listed source in both generic and compiled paths.
-  Status freeze_source_convection_faces(
+  Status capture_source_convection_faces(
       IbmInterfaceInletField field, ConvectionScheme scheme,
       ConstFaceFluxView target_flux, ConstFieldView transported,
-      std::uint8_t component, FrozenConvectionContext context,
-      FrozenConvectionFaceOutput output,
-      FrozenConvectionFaceField& frozen) const noexcept;
-  Status validate_frozen_source_face_values(
+      std::uint8_t component, ConvectionJacobianContext context,
+      ConvectionJacobianFaceOutput output,
+      ConvectionJacobianFaceField& bound_state) const noexcept;
+  Status validate_fixed_source_face_values(
       IbmInterfaceInletField field,
-      const FrozenConvectionFaceField& frozen) const noexcept;
+      const ConvectionJacobianFaceField& bound_state) const noexcept;
   // Returns true only for an exact prescribed source face.  phi is assigned
   // only on success; sealed immersed faces remain absent from this authority.
   bool prescribed_face_flux(CartesianAxis axis, Int3 face,
@@ -884,7 +884,7 @@ class IbmEquationInterfacePlan {
   std::vector<WallLinearization> wall_linearization_;
   std::vector<std::uint8_t> scalar_blocked_faces_;
   std::vector<PrescribedInterfaceFlux> prescribed_interface_fluxes_;
-  std::vector<FrozenConvectionFixedFace> prescribed_source_faces_;
+  std::vector<ConvectionBoundaryFace> prescribed_source_faces_;
   std::vector<double> prescribed_independent_species_;
   std::size_t independent_species_count_{};
   std::vector<double> prescribed_passive_scalars_;

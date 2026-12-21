@@ -1377,7 +1377,7 @@ Status PressureEnergyCandidateBoundaryFinalizer::finalize(
   const bool stage_chain =
       authority.valid() && authority.issuer_ == impl.coupler &&
       authority.scope_ ==
-          PisoFrozenMomentumStageScope::cartesian_open_boundary_ibm &&
+          PisoFixedMomentumStageScope::cartesian_open_boundary_ibm &&
       pressure.valid() && pressure.issuer_ == impl.coupler &&
       velocity.valid() && velocity.issuer_ == impl.coupler && flux.valid() &&
       flux.issuer_ == impl.coupler &&
