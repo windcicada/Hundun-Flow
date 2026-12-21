@@ -10,6 +10,8 @@
 
 ### COAST 数值算法基线
 
+- For a solver change, start with [step state](docs/development/VARIABLES.md), the [migration ledger](docs/development/migration.md) and [model examples](docs/development/extension-guide.md). Follow the [targeted checks](docs/development/contributing.md) before release. Keep the strict default and make unsupported modes fail before a step.
+
 - Hundun-Flow 优先采用 COAST 的成熟方法，以 Hundun 风格的 C++ 实现，继承已验证有效的修正和优化；COAST 源码作为只读参考。
 - 每项迁移先固定 COAST 的版本、编译配置及算例实际运行后端，再对齐方程系数、IBM、物性、边界条件、时间推进、耦合顺序、线性求解和收敛判据。逐模块记录对应关系及验收状态。
 - 替代算法成为默认配置须提供同网格、同场、同时间步、同硬件的完整方法对照，统一原方程残差与物理精度标准，并证明确切收益；收益相当时采用 COAST 方法。
