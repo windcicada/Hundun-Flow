@@ -2,6 +2,9 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat:
 // windcicada | Year.M: 2026.09
 #include "comb_mixing_detail.hpp"
+#include "physics_pdf_recovery_detail.hpp"
+#include "solver_pdf_linear_detail.hpp"
+#include "solver_pdf_reference_detail.hpp"
 #include "models_esf_detail.hpp"
 #include <cmath>
 #include <iostream>
@@ -50,7 +53,96 @@ bool registered_iem() {
   return !comb::kIem.bind(spec);
 }
 
+namespace {
+// Four nonuniform rows in x. Single-cell periodic y and z exercise all
+// seven stencil entries, with zero Dirichlet corrections at either x face.
+constexpr int count = 4, pitch = count+2, plane = 3*pitch;
+constexpr int first = plane+pitch+1;
+struct LocalPdf {
+  unsigned sums{}, maxima{}, halos{};
+  float sum(float value) { ++sums; return value; }
+  float maximum(float value) { ++maxima; return value; }
+  void exchange(float* v) {
+    ++halos;
+    for (int i=first; i<first+count; ++i) {
+      v[i-pitch] = v[i+pitch] = v[i];
+      v[i-plane] = v[i+plane] = v[i];
+    }
+  }
+};
+} // namespace
+
+bool pdf_linear_test() {
+  using namespace hundun::v04::detail;
+  constexpr std::array<float,count> answer{.5f,1.25f,-.75f,1.5f};
+  std::array<PdfRow,3*plane> a{};
+  std::array<float,3*plane> x{};
+  float initial = 0;
+  for (int j=0; j<count; ++j) {
+    auto& row = a[first+j];
+    row = {5.f+.5f*j, .5f+.125f*j, 1.f-.125f*j, .125f, .25f, .375f, .5f, 0.f};
+    row.rhs = (row.center-1.25f)*answer[j];
+    if (j) row.rhs -= row.xm*answer[j-1];
+    if (j+1<count) row.rhs -= row.xp*answer[j+1];
+    initial = std::max(initial,std::abs(row.rhs));
+  }
+  LocalPdf comm;
+  auto result = solve_pdf(a.data(),x.data(),count,1,1,2.f,1.e-6f,20,1.e-30f,comm);
+  if (!result.valid || result.initial != initial || result.error > 1.e-6f ||
+      result.iterations < 2 || comm.sums != 4*result.iterations ||
+      comm.halos != 2*result.iterations || comm.maxima != 2+result.iterations) return false;
+  for (int j=0; j<count; ++j)
+    if (std::abs(x[first+j]-answer[j]) > 2.e-6f) return false;
+  for (int j=0; j<count; ++j) x[first+j] = answer[j];
+  comm.exchange(x.data());
+  const unsigned before = comm.halos;
+  result = solve_pdf(a.data(),x.data(),count,1,1,2.f,1.e-6f,20,1.e-30f,comm);
+  if (!result.valid || result.iterations || result.initial || result.error ||
+      comm.halos != before) return false;
+  x.fill(0.f);
+  const auto capped = solve_pdf(a.data(),x.data(),count,1,1,2.f,1.e-6f,1,1.e-30f,comm);
+  if (capped.valid || capped.iterations != 1 || !(capped.error > 1.e-6f)) return false;
+  x.fill(0.f);
+  const auto auxiliary = solve_pdf(a.data(),x.data(),count,1,1,2.f,1.e-6f,1,1.e-30f,comm,true);
+  return auxiliary.valid && auxiliary.iterations == 1 &&
+         auxiliary.error == std::min(initial/2.f,capped.error);
+}
+
+bool pdf_inputs() {
+  using namespace hundun::v04::detail;
+  using Model = PdfRecovery<2,2>;
+  Model model{};
+  model.gas_constant=1.;
+  model.minimum_temperature=200.;
+  for (auto& row : model.table) {
+    row.split=400.;
+    row.low={1.,0.,0.,0.,0.,-500.};
+    row.high=row.low;
+  }
+  Model::Ensemble input{{{.5f,.5f,-200.f},{-.25f,1.f,100.f}}};
+  Model::Carrier material;
+  if (!model.recover(input,600.,material) || material.density!=4.f/3.f ||
+      material.temperature!=500.f || material.mean!=Model::Scalar{.125f,.75f,-50.f})
+    return false;
+  Model::Scalar current{1.f,0.f,-40.f}, history{};
+  PdfScale scale{1.e-30f};
+  scale.add(2.f,current[2]);
+  model.reset_auxiliary(material.mean,current,history);
+  if (scale.finish(.5f)!=160.f || current!=material.mean || history!=current)
+    return false;
+  std::array<double,2> weights{1.,2.};
+  if (close_pdf(current,weights,1)!=.625f ||
+      current!=Model::Scalar{.125f,.4375f,-50.f}) return false;
+  unsigned calls=0;
+  return advance_pdf(std::size_t{4},std::size_t{7},[&](PdfEquation entry) {
+    const unsigned slot=calls++;
+    return entry.field==slot/16 && entry.sweep==slot/8%2 &&
+           entry.component==slot%8 && entry.heat==(slot%8==7);
+  }) && calls==80;
+}
+
 int main() {
+  if (!pdf_inputs() || !pdf_linear_test()) return 34;
   if (!registered_iem()) return 33;
   // Molecular diffusion drives noise with zero SGS viscosity. The limiting
   // species scales the complete Y/Y/h tuple by one common factor.
