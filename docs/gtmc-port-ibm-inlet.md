@@ -91,9 +91,9 @@ run.
 
 ### Low-order predictors, limiter, and source-side interface physics
 
-- `src/thermo_predictor.cpp`, symbols
-  `predict_high_local`, `predict_low_from_accepted_rate`, and
-  `predict_low_local_donor`: applies the same sparse h/Y correction to the
+- `predict_high_local` in `src/thermo_predict_high.cpp`, `from_accepted_rate`
+  in `src/thermo_predict_low.cpp` and `from_local_donor` in
+  `src/thermo_predict_donor.cpp` apply the same sparse h/Y correction to the
   high-order rates, accepted-rate BDF fallback, and limited local-donor
   fallback.  Predictor certificates include the source fingerprint, and both
   accepted and previous fluxes are checked against the same interface plan.

@@ -313,6 +313,13 @@ set(hundun_solver_sources
   src/mpi_reduce.cpp
   src/flow_species.cpp
   src/thermo_predictor.cpp
+  src/thermo_predict_audit.cpp
+  src/thermo_predict_checks.cpp
+  src/thermo_predict_donor.cpp
+  src/thermo_predict_high.cpp
+  src/thermo_predict_limit.cpp
+  src/thermo_predict_low.cpp
+  src/thermo_reference.cpp
   src/thermo_rates.cpp
   "${hundun_yyjson_root}/yyjson.c")
 
