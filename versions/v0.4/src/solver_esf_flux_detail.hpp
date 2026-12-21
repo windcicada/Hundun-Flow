@@ -26,6 +26,15 @@ struct FluxStencilRow {
   unsigned char incoming{},recheck{};
 };
 
+// Call with a nonempty face, component or cell mask.
+inline unsigned lowest_flux_bit(std::uint64_t word) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+  return static_cast<unsigned>(__builtin_ctzll(word));
+#else
+  unsigned shift=0;while (!(word&1)) { word>>=1; ++shift; }return shift;
+#endif
+}
+
 // Inflow geometry is common to every component in a cell. Keep the
 // original face order for the extended-precision sum. Only the calling
 // sweep can certify that all the donors are cells or exchanged ghosts.
@@ -37,9 +46,10 @@ struct FluxDonors {
   void prepare(const FluxStencilRow& row, const double* center,
                std::ptrdiff_t sy, std::ptrdiff_t sz) noexcept {
     const std::ptrdiff_t offsets[]{-1,1,-sy,sy,-sz,sz};
-    for (unsigned f=0;f<6;++f)
-      if (row.incoming & (1U<<f))
-        entries[count++]={center+offsets[f],row.dm[f]};
+    for (unsigned bits=row.incoming & 63U;bits;bits&=bits-1) {
+      const auto f=lowest_flux_bit(bits);
+      entries[count++]={center+offsets[f],row.dm[f]};
+    }
   }
   long double apply(long double rhs, std::size_t offset) const noexcept {
     for (unsigned j=0;j<count;++j)
@@ -257,6 +267,31 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
     for (auto face : {flux.x,flux.y,flux.z})
       if (cell_face_views_overlap(iterate,face) || cell_face_views_overlap(next,face))
         local={StatusCode::invalid_plan,invalid};
+  // Build first-sweep rows while both carrier masses and all adjacent
+  // fluxes are hot. Only the coefficient scratch is written in preflight.
+  // Audits and dense rechecks assemble independently from the face fields.
+  const bool preassemble=local_sweeps && !audit_only && coefficients.data &&
+      coefficients.size>=count;
+  const auto assemble=[&](Int3 c,double ms,double mf,FluxStencilRow& row) {
+    long double diagonal=mf, net{};
+    unsigned incoming{};
+    for(unsigned f=0;f<6;++f) {
+      const unsigned a=f/2;
+      const int sign=f%2 ? 1 : -1;
+      Int3 face=c;
+      if(sign>0)++(a==0 ? face.x : a==1 ? face.y : face.z);
+      const double delta=sign*(final[a].unchecked(face)-base[a].unchecked(face))/a0;
+      row.dm[f]=delta;
+      diagonal+=std::max(delta,0.);
+      net+=delta;
+      if(delta<0)incoming|=1U<<f;
+    }
+    row.diagonal=diagonal;
+    row.mass=ms;
+    row.pairing=double(std::abs(mf-ms+net)/(mf+ms));
+    row.incoming=static_cast<unsigned char>(incoming);
+    row.recheck=0xff;
+  };
   // Complete local preflight precedes candidate publication and any halo.
   for (auto flux : {frozen_flux, final_flux})
     for (auto face : {flux.x,flux.y,flux.z})
@@ -280,6 +315,7 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
         report.failure_reason=1;report.failure_cell=c;report.failure_values={mn,ms,mf};
         local={StatusCode::rejected_step,invalid}; break;
       }
+      if (preassemble && active(i)) assemble(c,ms,mf,coefficients.data[i]);
       if (!active(i)) {
         for (unsigned f=0;f<6;++f) {
           const unsigned axis=f/2; Int3 face=c;
@@ -334,9 +370,11 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
   double agreed[2]{};
   status=reductions.checked_max({modes,2},{agreed,2},local);
   if(!status)return status;
-  for (int z=0;z<cells.z;++z) for (int y=0;y<cells.y;++y)
-    for (int x=0;x<cells.x;++x) for (unsigned s=0;s<nc;++s)
-      iterate.unchecked({x,y,z},s)=(candidate.base ? candidate : seed).unchecked({x,y,z},s);
+  const auto initial=candidate.base ? candidate : seed;
+  for (unsigned s=0;s<nc;++s) for (int z=0;z<cells.z;++z)
+    for (int y=0;y<cells.y;++y)
+      std::memcpy(&iterate.unchecked({0,y,z},s),&initial.unchecked({0,y,z},s),
+                  cells.x*sizeof(double));
   const double global_sparse=agreed[0];
   const bool allow_narrow=global_sparse!=0 && agreed[1]<2;
   const bool checked_exchange=allow_narrow && agreed[1]==0;
@@ -382,13 +420,6 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
     local={StatusCode::invalid_plan,invalid};
   const unsigned wait = local_sweeps ? LocalFluxSweep::wait_mask(boundary) : 63U;
   const Bits valid_x=cells.x>=64 ? ~Bits{} : (Bits{1}<<cells.x)-1;
-  const auto lowest=[](Bits word) -> unsigned {
-#if defined(__GNUC__) || defined(__clang__)
-    return static_cast<unsigned>(__builtin_ctzll(word));
-#else
-    unsigned shift=0;while (!(word&1)) { word>>=1; ++shift; }return shift;
-#endif
-  };
   const auto refresh=[&](HaloEngine& plan) {
     Status result;
     if(checked_exchange && &plan==adjacent_halo) {
@@ -496,7 +527,7 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
       const bool selective=sparse && previous;
       Bits todo=selective ? pending_lines[row] : 0;
       for (int x=0;selective ? todo!=0 : x<cells.x;++x) {
-        if (selective) { x=int(lowest(todo)); todo&=todo-1; }
+        if (selective) { x=int(lowest_flux_bit(todo)); todo&=todo-1; }
         i=row*cells.x+x;
         const Int3 c{x,y,z};
         if(staged)changed[i]=0;
@@ -535,28 +566,12 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
         }
         FluxStencilRow temporary;
         auto& coefficients_row=frozen ? frozen[i] : temporary;
-        if(!sparse || !frozen) {
+        const bool prepared=iteration==0 && preassemble;
+        if(!frozen || (!sparse && !prepared)) {
           const double mn=accepted_density.unchecked(c,0)*cell_volume(kernels,c);
           const double ms=frozen_density_carrier_mass(frozen_flux,c,mn,a0);
           const double mf=frozen_density_carrier_mass(final_flux,c,mn,a0);
-          long double diagonal=mf, net{};
-          unsigned incoming{};
-          for(unsigned f=0;f<6;++f) {
-            const unsigned a=f/2;
-            const int sign=f%2 ? 1 : -1;
-            Int3 face=c;
-            if(sign>0)++(a==0 ? face.x : a==1 ? face.y : face.z);
-            const double delta=sign*(final[a].unchecked(face)-base[a].unchecked(face))/a0;
-            coefficients_row.dm[f]=delta;
-            diagonal+=std::max(delta,0.);
-            net+=delta;
-            if(delta<0)incoming|=1U<<f;
-          }
-          coefficients_row.diagonal=diagonal;
-          coefficients_row.mass=ms;
-          coefficients_row.pairing=double(std::abs(mf-ms+net)/(mf+ms));
-          coefficients_row.incoming=static_cast<unsigned char>(incoming);
-          coefficients_row.recheck=0xff;
+          assemble(c,ms,mf,coefficients_row);
         }
         const auto& dm=coefficients_row.dm;
         const double ms=coefficients_row.mass;
@@ -567,9 +582,10 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
         if (!physical)
           donors.prepare(coefficients_row,&iterate.unchecked(c,0),iterate.stride_y,iterate.stride_z);
         long double sum{};
-        for (unsigned s=0;s<nc;++s) {
-          // A skipped component has the same prior update in next.
-          if(sparse && flags && !(pending & (1U<<s)))continue;
+        // Unchanged components retain their previous update in next.
+        const bool masked=sparse && flags;
+        for (unsigned s=0;masked ? pending!=0 : s<nc;++s) {
+          if (masked) { s=lowest_flux_bit(pending); pending&=pending-1; }
           long double rhs=static_cast<long double>(ms)*seed.unchecked(c,s);
           if (!physical) {
             rhs=donors.apply(rhs,s*iterate.component_stride);
@@ -595,14 +611,15 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
             local={StatusCode::rejected_step,invalid}; break;
           }
           next.unchecked(c,s)=q;
-          if(staged && differs(q,iterate.unchecked(c,s)))changed[i]|=1U<<s;
+          const bool modified=differs(q,iterate.unchecked(c,s));
+          if(staged && modified)changed[i]|=1U<<s;
           // This certificate lives only until the next update of this
           // component. No owner or inflow change means identical operands.
           // A half-tolerance bound leaves ample margin for rounding; use
           // the original path unconditionally for borderline values.
           if(frozen) {
             const unsigned bit=1U<<s;
-            if(!differs(q,iterate.unchecked(c,s)) && residual<=.5L*tolerance*scale)
+            if(!modified && residual<=.5L*tolerance*scale)
               coefficients_row.recheck&=~bit;
             else coefficients_row.recheck|=bit;
           }
@@ -683,7 +700,7 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
           continue;
         }
         while(todo) {
-          const int x=int(lowest(todo));
+          const int x=int(lowest_flux_bit(todo));
           todo&=todo-1;
           const auto k=row*cells.x+x;
           const Int3 c{x,y,z};
@@ -693,7 +710,7 @@ Status correct_statistical_flux(const CartesianKernelPlan& kernels,
           flags[index(c)]=changed[k];
           if(mask)dirty_line|=Bits{1}<<x;
           while(mask) {
-            const auto component=lowest(mask);
+            const auto component=lowest_flux_bit(mask);
             iterate.unchecked(c,component)=next.unchecked(c,component);
             mask&=mask-1;
           }

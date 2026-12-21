@@ -301,12 +301,8 @@ Status ThermodynamicsPlan::compile(
     candidate.species_enthalpy_maximum_.resize(count);
     candidate.species_cp_minimum_.resize(count);
     candidate.species_cp_maximum_.resize(count);
-    for (std::vector<double>& coefficients : candidate.nasa_low_) {
-      coefficients.resize(count);
-    }
-    for (std::vector<double>& coefficients : candidate.nasa_high_) {
-      coefficients.resize(count);
-    }
+    candidate.nasa_low_.resize(count);
+    candidate.nasa_high_.resize(count);
     candidate.independent_to_species_.reserve(independent_count);
     for (std::size_t catalog = 0U; catalog < scalar_catalog.size; ++catalog) {
       if (scalar_catalog.data[catalog].role == TransportedScalarRole::species) {
@@ -372,9 +368,9 @@ Status ThermodynamicsPlan::compile(
       hash.text(source.stable_name);
       hash.real(source.molecular_weight);
       hash.real(source.temperature_switch);
+      candidate.nasa_low_[species] = low;
+      candidate.nasa_high_[species] = high;
       for (std::size_t coefficient = 0U; coefficient < 7U; ++coefficient) {
-        candidate.nasa_low_[coefficient][species] = low[coefficient];
-        candidate.nasa_high_[coefficient][species] = high[coefficient];
         hash.real(low[coefficient]);
         hash.real(high[coefficient]);
       }
@@ -493,75 +489,76 @@ Status ThermodynamicsPlan::mixture_properties(
       dependent_species_ >= inverse_molecular_weight_.size()) {
     return {StatusCode::numerical_failure, kThermoRange};
   }
-  const auto properties = [&](std::size_t species) {
-    // The immutable inversion brackets use the same species polynomial
-    // values on every query. Preserve the affine mixture sum below while
-    // avoiding repeated endpoint polynomial evaluation during PH inversion.
-    if (temperature == minimum_temperature_)
-      return std::array<double, 3>{species_enthalpy_minimum_[species],
-          species_cp_minimum_[species], universal_gas_constant_ * inverse_molecular_weight_[species]};
-    if (temperature == maximum_temperature_)
-      return std::array<double, 3>{species_enthalpy_maximum_[species],
-          species_cp_maximum_[species], universal_gas_constant_ * inverse_molecular_weight_[species]};
-    const bool low = temperature <= temperature_switch_[species];
-    std::array<double, 7U> coefficients{};
-    for (std::size_t index = 0U; index < 7U; ++index) {
-      coefficients[index] =
-          (low ? nasa_low_[index] : nasa_high_[index])[species];
+  // Select the cached bracket or the Newton evaluator once per mixture.
+  const auto accumulate = [&](const auto& properties) -> Status {
+    // An affine sum preserves a common property exactly as composition changes.
+    // Anchor at the largest fraction so a trace balance species cannot dominate
+    // cancellation. Extended intermediates retain contrast near pure endpoints.
+    const auto base = properties(reference);
+    // Binary mixtures need one affine term. Keep extended intermediates while
+    // bypassing the generic species/component accumulation and its workspace.
+    if (independent_mass_fractions.size == 1U) {
+      const bool reference_is_balance = reference == dependent_species_;
+      const auto other = reference_is_balance ? independent_to_species_[0]
+                                              : dependent_species_;
+      const double weight = reference_is_balance
+                                ? independent_mass_fractions.data[0] : dependent;
+      const auto value = weight == 0.0 ? base : properties(other);
+      const auto mix = [&](unsigned component) noexcept {
+        return static_cast<double>(base[component] + weight *
+            (static_cast<long double>(value[component]) - base[component]));
+      };
+      const double mixed_h = mix(0), mixed_cp = mix(1);
+      const double mixed_r = reuse_gas ? gas_constant : mix(2);
+      if (!finite(mixed_h) || !finite(mixed_cp) || !finite(mixed_r) ||
+          mixed_r <= 0.0 || mixed_cp <= mixed_r)
+        return {StatusCode::numerical_failure, kThermoRange};
+      enthalpy = mixed_h;
+      cp = mixed_cp;
+      gas_constant = mixed_r;
+      return {};
     }
-    return std::array<double, 3>{
-        species_h(universal_gas_constant_, temperature, inverse_molecular_weight_[species], coefficients),
-        species_cp(universal_gas_constant_, temperature, inverse_molecular_weight_[species], coefficients),
-        universal_gas_constant_ * inverse_molecular_weight_[species]};
-  };
-  // An affine sum preserves a common property exactly as composition changes.
-  // Anchor at the largest fraction so a trace balance species cannot dominate
-  // cancellation. Extended intermediates retain contrast near pure endpoints.
-  const auto base = properties(reference);
-  // Binary mixtures need one affine term. Keep extended intermediates while
-  // bypassing the generic species/component accumulation and its workspace.
-  if (independent_mass_fractions.size == 1U) {
-    const bool reference_is_balance = reference == dependent_species_;
-    const auto other = reference_is_balance ? independent_to_species_[0]
-                                            : dependent_species_;
-    const double weight = reference_is_balance
-                              ? independent_mass_fractions.data[0] : dependent;
-    const auto value = weight == 0.0 ? base : properties(other);
-    const auto mix = [&](unsigned component) noexcept {
-      return static_cast<double>(base[component] + weight *
-          (static_cast<long double>(value[component]) - base[component]));
-    };
-    const double mixed_h = mix(0), mixed_cp = mix(1);
-    const double mixed_r = reuse_gas ? gas_constant : mix(2);
-    if (!finite(mixed_h) || !finite(mixed_cp) || !finite(mixed_r) ||
-        mixed_r <= 0.0 || mixed_cp <= mixed_r)
+    std::array<long double, 3> delta{};
+    // Visit the balance species last, in the same order as the scalar catalog.
+    const auto count = independent_mass_fractions.size;
+    for (std::size_t i = 0; i <= count; ++i) {
+      const auto species = i == count ? dependent_species_ : independent_to_species_[i];
+      const double weight = i == count ? dependent : independent_mass_fractions.data[i];
+      if (species == reference || weight == 0.0) continue;
+      const auto value = properties(species);
+      for (unsigned c = 0; c < (reuse_gas ? 2U : 3U); ++c)
+        delta[c] += weight * (static_cast<long double>(value[c]) - base[c]);
+    }
+    const double mixture_h = static_cast<double>(base[0] + delta[0]);
+    const double mixture_cp = static_cast<double>(base[1] + delta[1]);
+    const double mixture_r = reuse_gas ? gas_constant : static_cast<double>(base[2] + delta[2]);
+    if (!finite(mixture_h) || !finite(mixture_cp) || !finite(mixture_r) ||
+        mixture_r <= 0.0 || mixture_cp <= mixture_r) {
       return {StatusCode::numerical_failure, kThermoRange};
-    enthalpy = mixed_h;
-    cp = mixed_cp;
-    gas_constant = mixed_r;
+    }
+    enthalpy = mixture_h;
+    cp = mixture_cp;
+    gas_constant = mixture_r;
     return {};
-  }
-  std::array<long double, 3> delta{};
-  const auto add = [&](std::size_t species, double weight) {
-    if (species == reference || weight == 0) return;
-    const auto value = properties(species);
-    for (unsigned c = 0; c < (reuse_gas ? 2U : 3U); ++c)
-      delta[c] += weight * (static_cast<long double>(value[c]) - base[c]);
   };
-  for (std::size_t i = 0; i < independent_mass_fractions.size; ++i)
-    add(independent_to_species_[i], independent_mass_fractions.data[i]);
-  add(dependent_species_, dependent);
-  const double mixture_h = static_cast<double>(base[0] + delta[0]);
-  const double mixture_cp = static_cast<double>(base[1] + delta[1]);
-  const double mixture_r = reuse_gas ? gas_constant : static_cast<double>(base[2] + delta[2]);
-  if (!finite(mixture_h) || !finite(mixture_cp) || !finite(mixture_r) ||
-      mixture_r <= 0.0 || mixture_cp <= mixture_r) {
-    return {StatusCode::numerical_failure, kThermoRange};
+  if (temperature == minimum_temperature_ || temperature == maximum_temperature_) {
+    const bool lower = temperature == minimum_temperature_;
+    const auto& h = lower ? species_enthalpy_minimum_ : species_enthalpy_maximum_;
+    const auto& heat = lower ? species_cp_minimum_ : species_cp_maximum_;
+    return accumulate([&](std::size_t species) {
+      return std::array<double, 3>{h[species], heat[species],
+          universal_gas_constant_ * inverse_molecular_weight_[species]};
+    });
   }
-  enthalpy = mixture_h;
-  cp = mixture_cp;
-  gas_constant = mixture_r;
-  return {};
+  return accumulate([&](std::size_t species) {
+    const auto& coefficients = temperature <= temperature_switch_[species]
+        ? nasa_low_[species] : nasa_high_[species];
+    const double inverse = inverse_molecular_weight_[species];
+    return std::array<double, 3>{
+        species_h(universal_gas_constant_, temperature, inverse, coefficients),
+        species_cp(universal_gas_constant_, temperature, inverse, coefficients),
+        universal_gas_constant_ * inverse};
+  });
 }
 
 Status ThermodynamicsPlan::transport_enthalpy_coordinate(
@@ -582,10 +579,8 @@ Status ThermodynamicsPlan::transport_enthalpy_coordinate(
     return {StatusCode::numerical_failure, kThermoRange};
   const auto sensible = [&](std::size_t species) {
     const bool low = temperature <= temperature_switch_[species];
-    std::array<double, 7U> coefficients{};
-    for (std::size_t k = 0; k < 7U; ++k)
-      coefficients[k] = (low ? nasa_low_[k] : nasa_high_[k])[species];
-    coefficients[5U] -= nasa_low_[5U][species];
+    auto coefficients = low ? nasa_low_[species] : nasa_high_[species];
+    coefficients[5U] -= nasa_low_[species][5U];
     return species_h(universal_gas_constant_, temperature,
                      inverse_molecular_weight_[species], coefficients);
   };
@@ -620,7 +615,7 @@ Status ThermodynamicsPlan::transport_enthalpy_coordinate_from_h(
   }
   if (!finite(dependent)) return {StatusCode::numerical_failure, kThermoComposition};
   const auto offset = [&](std::size_t s) noexcept {
-    return universal_gas_constant_ * inverse_molecular_weight_[s] * nasa_low_[5U][s];
+    return universal_gas_constant_ * inverse_molecular_weight_[s] * nasa_low_[s][5U];
   };
   const auto reference = mixture_reference(independent_mass_fractions, dependent);
   const double base = offset(reference);
@@ -671,9 +666,7 @@ Status ThermodynamicsPlan::independent_species_enthalpy_difference(
     return {StatusCode::numerical_failure, kThermoRange};
   const auto enthalpy = [&](std::size_t species) noexcept {
     const bool low = temperature <= temperature_switch_[species];
-    std::array<double, 7U> coefficients{};
-    for (std::size_t index = 0U; index < coefficients.size(); ++index)
-      coefficients[index] = (low ? nasa_low_[index] : nasa_high_[index])[species];
+    const auto& coefficients = low ? nasa_low_[species] : nasa_high_[species];
     return species_h(universal_gas_constant_, temperature,
                      inverse_molecular_weight_[species], coefficients);
   };
@@ -695,11 +688,11 @@ double ThermodynamicsPlan::enthalpy_evaluation_error(
   double magnitude = 0.0;
   const auto add_species = [&](std::size_t species, double fraction) {
     const auto& a = temperature <= temperature_switch_[species]
-                        ? nasa_low_ : nasa_high_;
+                        ? nasa_low_[species] : nasa_high_[species];
     double power = temperature;
-    double terms = std::abs(a[5U][species]);
+    double terms = std::abs(a[5U]);
     for (std::size_t k = 0U; k < 5U; ++k) {
-      terms += std::abs(a[k][species]) * power / static_cast<double>(k + 1U);
+      terms += std::abs(a[k]) * power / static_cast<double>(k + 1U);
       power *= temperature;
     }
     magnitude += fraction * universal_gas_constant_ *
@@ -789,12 +782,12 @@ Status ThermodynamicsPlan::evaluate_thermal_impl(
   if (kernel_ == ThermodynamicsKernel::constant_cp) {
     const auto reference = mixture_reference(independent_mass_fractions, dependent);
     const double reference_gas = universal_gas_constant_ * inverse_molecular_weight_[reference];
-    const double reference_cp = reference_gas * nasa_low_[0U][reference];
+    const double reference_cp = reference_gas * nasa_low_[reference][0U];
     long double cp_delta = 0, gas_delta = 0;
     const auto add = [&](std::size_t species, double fraction) {
       if (species == reference || fraction == 0) return;
       const double species_gas = universal_gas_constant_ * inverse_molecular_weight_[species];
-      const double species_cp = species_gas * nasa_low_[0U][species];
+      const double species_cp = species_gas * nasa_low_[species][0U];
       gas_delta += fraction * (static_cast<long double>(species_gas) - reference_gas);
       cp_delta += fraction * (static_cast<long double>(species_cp) - reference_cp);
     };

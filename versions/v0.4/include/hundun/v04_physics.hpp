@@ -246,8 +246,9 @@ class ThermodynamicsPlan {
       double dependent) const noexcept;
 
   std::vector<double> inverse_molecular_weight_;
-  std::array<std::vector<double>, 7U> nasa_low_;
-  std::array<std::vector<double>, 7U> nasa_high_;
+  // A thermal query consumes one complete polynomial at a time.
+  std::vector<std::array<double, 7U>> nasa_low_;
+  std::vector<std::array<double, 7U>> nasa_high_;
   std::vector<double> temperature_switch_;
   std::vector<double> species_enthalpy_minimum_;
   std::vector<double> species_enthalpy_maximum_;
