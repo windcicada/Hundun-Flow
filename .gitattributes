@@ -5,6 +5,9 @@ CONTRIBUTING.md export-ignore
 .gitignore export-ignore
 /docs/* export-ignore
 /docs/run.md -export-ignore
+/docs/build.md -export-ignore
+/docs/development -export-ignore
+/docs/development/* -export-ignore
 /docs/accept.md -export-ignore
 /docs/images -export-ignore
 /docs/images/* export-ignore

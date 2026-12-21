@@ -42,6 +42,34 @@ def historical(word):
     return bool(HISTORY.search(parts))
 
 
+def check_tree():
+    errors = []
+    cmake = read("CMakeLists.txt")
+    for top in ("src", "include"):
+        for path in sorted((ROOT / top).rglob("*")):
+            if not path.is_file():
+                continue
+            name = path.relative_to(ROOT).as_posix()
+            if path.parent != ROOT/top:
+                errors.append(f"{name}:1: flatten product paths under {top}")
+            if path.suffix in {".cpp",".c"} and cmake.count(name) != 1:
+                errors.append(f"{name}:1: register one implementation in CMakeLists.txt")
+            for number,line in enumerate(read(path).splitlines(),1):
+                if re.search(r'\bhundun::v[0-9]+\b|\bversions/v[0-9]+/',line):
+                    errors.append(f"{name}:{number}: use the root declaration and namespace")
+                inc = re.match(r'^\s*#\s*include\s*"([^"]+)"',line)
+                if not inc:
+                    continue
+                header=inc.group(1)
+                if top=="src" and (header in {"yyjson.h", "app_identity_build.hpp"} or header.startswith("cantera/")):
+                    continue
+                if not (ROOT/"include"/header).is_file() and not (top=="src" and (ROOT/"src"/header).is_file()):
+                    errors.append(f"{name}:{number}: check ownership of {header}")
+    if errors:
+        raise SystemExit("\n".join(errors))
+    print("Full product layout and headers verified")
+
+
 def check(base):
     files = git("diff", "--name-only", "-z", base, "--").split("\0")
     files += git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
@@ -90,5 +118,9 @@ def check(base):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True, help="accepted revision before the changes")
-    check(git("rev-parse", "--verify", "--end-of-options",
-              parser.parse_args().base + "^{commit}").strip())
+    args = parser.parse_args()
+    check_tree()
+    if (ROOT / ".git").exists():
+        check(git("rev-parse", "--verify", "--end-of-options", args.base + "^{commit}").strip())
+    elif not (ROOT / ".git_archival.txt").is_file():
+        raise SystemExit("expected a checkout or a source archive")

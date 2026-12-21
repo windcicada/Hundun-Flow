@@ -12,7 +12,7 @@ Vreman LES、有限速率化学、ESF/TPDF 和拉格朗日喷雾按算例显式�
 ```sh
 HUNDUN_CANTERA_ROOT=/path/to/cantera cmake --preset release
 cmake --build --preset release -j 2
-export PATH="$PWD/b3/.:$PATH"
+export PATH="$PWD/build/release:$PATH"
 hundun --version
 ```
 
