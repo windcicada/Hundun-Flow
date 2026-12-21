@@ -2,6 +2,7 @@
 #pragma once
 #include "cantera.hpp"
 #include "cantera/kinetics/Kinetics.h"
+#include "cantera/kinetics/Reaction.h"
 #include "cantera/numerics/FuncEval.h"
 #include "cantera/numerics/Integrator.h"
 #include "cantera/thermo/ThermoPhase.h"
@@ -24,6 +25,15 @@ public:
     if (rates_) {
       coefficients_.resize(4*rates_->reactions);
       potential_.resize(neq());
+      delta_.resize(rates_->reactions);
+      dn_.resize(rates_->reactions);
+      for (std::size_t i=0;i<dn_.size();++i) {
+        const auto r=kinetics_.reaction(i);
+        for (const auto& v:r->products) dn_[i]+=v.second;
+        for (const auto& v:r->reactants) dn_[i]-=v.second;
+      }
+      inverse_.resize(neq());
+      for (std::size_t i=0;i<neq();++i) inverse_[i]=1./weights_[i];
     } else {
       signed_=trials;
     }
@@ -72,7 +82,10 @@ public:
     if (rates_) {
       // Unknowns are kmol/kg. The interval density is fixed even when
       // the total number of moles changes during a Newton trial.
-      for (std::size_t i=0;i<neq();++i) fractions_[i]=density_*y[i];
+      // Preserve the host phase's Y -> specific moles roundoff. The
+      // finite-difference Jacobian is sensitive to trace concentrations.
+      for (std::size_t i=0;i<neq();++i)
+        fractions_[i]=((y[i]*weights_[i])*inverse_[i])*density_;
       evaluate(rates);
     } else {
       for(std::size_t i=0;i<neq();++i)
@@ -88,10 +101,12 @@ private:
     // Use the host's continuous NASA7 law, including its enthalpy offset.
     // For an ideal gas, mu0/RT - log(p/RT) is independent of pressure.
     const double t=phase_.temperature();
-    phase_.getGibbs_RT_ref(potential_.data());
-    const double log_c=std::log(phase_.refPressure()/(Cantera::GasConstant*t));
-    for (auto& mu:potential_) mu-=log_c;
-    if (rates_->prepare(t,potential_.data(),coefficients_.data()))
+    phase_.getStandardChemPotentials(potential_.data());
+    kinetics_.getRevReactionDelta(potential_.data(),delta_.data());
+    const double inverse_rt=1./phase_.RT();
+    const double log_c=std::log(phase_.standardConcentration());
+    for (std::size_t i=0;i<delta_.size();++i) delta_[i]=delta_[i]*inverse_rt-dn_[i]*log_c;
+    if (rates_->prepare(t,delta_.data(),coefficients_.data()))
       throw std::runtime_error("generated rate constants are not finite");
   }
   void evaluate(double* output) const {
@@ -99,7 +114,7 @@ private:
       throw std::runtime_error("generated material rate evaluation failed");
   }
   std::shared_ptr<const MaterialRates> rates_;
-  std::vector<double> coefficients_,potential_;
+  std::vector<double> coefficients_,potential_,inverse_,delta_,dn_;
   Cantera::ThermoPhase& phase_;
   Cantera::Kinetics& kinetics_;
   std::unique_ptr<Cantera::Integrator> solver_;

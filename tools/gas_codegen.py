@@ -146,7 +146,26 @@ def generate(gas):
             raise ValueError(f"reaction {i+1} ({r.equation}): {exc}") from exc
     if not terms or len(reactions) != gas.n_reactions:
         raise ValueError("incomplete reaction table")
+    # Assemble the products and reactants in the same order as the
+    # concentration operator. In particular 2A is two additions, and
+    # A+B=>A+C contributes to each side before cancellation.
+    scatter = []
+    for sign in (1, -1):
+        blocks = [[], [], [], []]
+        for i, r in enumerate(gas.reactions()):
+            side = r.products if sign > 0 else r.reactants
+            total = sum(side.values())
+            simple = (1 <= total <= 3 and all(float(x).is_integer() for x in side.values())
+                      and (sign > 0 or {**side, **r.orders} == side))
+            for name, number in side.items():
+                block = int(total) - 1 if simple else 3
+                factor = sign if simple else sign * number
+                term = _row((str(i), str(index[name]), _number(factor)))
+                blocks[block].extend([term] * (int(number) if simple else 1))
+        for block in blocks:
+            scatter.extend(block)
     data = [
+        "constexpr Entry kScatter[]={\n" + ",\n".join(scatter) + "};",
         "constexpr double kR=" + _number(ct.gas_constant) + ";",
         "constexpr double kP0=" + _number(gas.reference_pressure) + ";",
         "constexpr double kMin=" + _number(gas.min_temp) + ";",
@@ -166,6 +185,7 @@ _KERNEL = r"""// SPDX-License-Identifier: Apache-2.0
 namespace {
 struct Species { double weight, mid, low[7], high[7]; };
 struct Term { int species; double value; };
+struct Entry { int channel, species; double weight; };
 struct Span { int begin, end; };
 struct Arrhenius { double a, b, theta; };
 enum class Kind { plain, third, lindemann, troe };
@@ -216,7 +236,7 @@ double mass_action(Span range, bool simple, const double* c) {
 // Each reaction owns [high, low, log10(Fcent), 1/Kc]. Collider
 // efficiencies, reduced pressure and the Troe broadening still depend on c.
 void coefficients(const Reaction& rxn, double t, double log_t,
-                  const double* potential, double* a) {
+                  const double* potential, double* a, const double* delta=nullptr) {
   const auto arr = [=](Arrhenius p) {
     return p.a * std::exp(p.b * log_t - p.theta * (1./t));
   };
@@ -225,11 +245,11 @@ void coefficients(const Reaction& rxn, double t, double log_t,
   a[2] = 0.;
   if (rxn.kind==Kind::troe) {
     const auto [alpha,t3,t1,t2] = rxn.troe;
-    const double fc = (1.-alpha)*std::exp(-t/t3) + alpha*std::exp(-t/t1)
+    const double fc = (1.-alpha)*std::exp(-t*(1./t3)) + alpha*std::exp(-t*(1./t1))
                     + (t2==0. ? 0. : std::exp(-t2/t));
     a[2] = std::log10(std::max(fc,1.e-300));
   }
-  a[3] = rxn.reversible ? std::min(std::exp(weighted_sum(rxn.net,potential)),1.e300) : 0.;
+  a[3] = rxn.reversible ? std::min(std::exp(delta ? *delta : weighted_sum(rxn.net,potential)),1.e300) : 0.;
 }
 
 double rate(const Reaction& rxn, const double* c, const double* a, double total) {
@@ -238,13 +258,12 @@ double rate(const Reaction& rxn, const double* c, const double* a, double total)
   const double bath = rxn.default_efficiency*total + weighted_sum(rxn.bath,c);
   if (rxn.kind==Kind::third) return high * bath;
   if (bath==0.) return 0.;
-  const double pr = a[1] * bath / high;
-  const double base = high * (pr / (1. + pr));
-  if (rxn.kind==Kind::lindemann) return base;
+  const double pr = a[1] * bath / (high+1.e-300);
+  if (rxn.kind==Kind::lindemann) return (pr*(1./(1.+pr)))*high;
   const double f = a[2];
-  const double x = std::log10(std::max(pr,1.e-300)) - 0.4 - 0.67*f;
+  const double x = std::log10(std::max(pr,1.e-300)) + (-0.4 - 0.67*f);
   const double z = x / (0.75 - 1.27*f - 0.14*x);
-  return base * std::pow(10.,f/(1.+z*z));
+  return (pr*(std::pow(10.,f/(1.+z*z))/(1.+pr)))*high;
 }
 
 int production(const double* c, double* wdot, const double* cached,
@@ -253,6 +272,7 @@ int production(const double* c, double* wdot, const double* cached,
   std::fill_n(wdot,kCount,0.);
   double total=0.;
   for (int i=0;i<kCount;++i) total+=c[i];
+  double progress[std::size(kReactions)];
   int j=0;
   for (const auto& rxn:kReactions) {
     double local[4];
@@ -264,10 +284,9 @@ int production(const double* c, double* wdot, const double* cached,
     if (!std::isfinite(qf) || !std::isfinite(qr)) return 4;
     if (forward) forward[j]=qf;
     if (reverse) reverse[j]=qr;
-    ++j;
-    for (int m=rxn.net.begin;m<rxn.net.end;++m)
-      wdot[kTerms[m].species] += kTerms[m].value * (qf - qr);
+    progress[j++]=qf-qr;
   }
+  for (const auto& e:kScatter) wdot[e.species]+=e.weight*progress[e.channel];
   for (int i=0;i<kCount;++i) if (!std::isfinite(wdot[i])) return 4;
   return 0;
 }
@@ -304,13 +323,13 @@ int evaluate(double t, double p, const double* y, double* wdot, double* cp, doub
 }
 } // namespace
 
-// The coupled solver supplies its effective standard Gibbs functions
-// (including its own NASA7 enthalpy convention) minus log(p0/RT).
-extern "C" int hf_coefficients(double t, const double* potential, double* work) {
-  if (!potential || !work || !(t>0.) || !std::isfinite(t)) return 1;
-  const double log_t = std::log(t);
+// The material driver supplies dimensionless reaction potentials computed
+// from the exact standard state used by the host pressure-enthalpy closure.
+extern "C" int hf_material(double t, const double* delta, double* work) {
+  if (!delta || !work || !(t>0.) || !std::isfinite(t)) return 1;
+  const double log_t=std::log(t);
   for (const auto& rxn:kReactions) {
-    coefficients(rxn,t,log_t,potential,work);
+    coefficients(rxn,t,log_t,nullptr,work,delta++);
     for (int i=0;i<4;++i) if (!std::isfinite(work[i])) return 4;
     work+=4;
   }
@@ -368,9 +387,9 @@ def check(gas, lib):
     for fn, outputs in ((lib.hf_gas, 3), (lib.hf_progress, 2)):
         fn.argtypes = [ctypes.c_double, ctypes.c_double] + [vector] * (1 + outputs)
         fn.restype = ctypes.c_int
-    lib.hf_coefficients.argtypes = [ctypes.c_double, vector, vector]
+    lib.hf_material.argtypes = [ctypes.c_double, vector, vector]
     lib.hf_production.argtypes = [vector, vector, vector]
-    lib.hf_coefficients.restype = lib.hf_production.restype = ctypes.c_int
+    lib.hf_material.restype = lib.hf_production.restype = ctypes.c_int
     work = np.empty(4*gas.n_reactions)
     w, cp, h, material = (np.empty(gas.n_species) for _ in range(4))
     qf, qr = (np.empty(gas.n_reactions) for _ in range(2))
@@ -386,8 +405,9 @@ def check(gas, lib):
             if not status:
                 status = lib.hf_progress(t, p, y, qf, qr)
             if not status:
-                mu = gas.standard_gibbs_RT - math.log(p/(ct.gas_constant*t))
-                status = lib.hf_coefficients(t, mu, work)
+                dn = (gas.product_stoich_coeffs - gas.reactant_stoich_coeffs).sum(axis=0)
+                delta = gas.delta_standard_gibbs/(ct.gas_constant*t) - dn*math.log(p/(ct.gas_constant*t))
+                status = lib.hf_material(t, np.ascontiguousarray(delta), work)
             if not status:
                 status = lib.hf_production(work, gas.concentrations, material)
             if status:

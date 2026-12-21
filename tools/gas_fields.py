@@ -75,7 +75,7 @@ def thermo(gas, header, rows):
     outside = []
     for species, weight in zip(gas.species(), gas.molecular_weights):
         name, fit = species.name, species.thermo
-        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,255}", name):
+        if len(name) > 255 or not re.fullmatch(r"(?:[a-zA-Z0-9_-]|[(][a-zA-Z0-9_-]+[)])+", name):
             raise ValueError(f"unsupported native species name {name!r}")
         if not isinstance(fit, ct.NasaPoly2) or fit.reference_pressure != gas.reference_pressure:
             raise ValueError(f"{name}: need two NASA7 ranges with a common reference pressure")

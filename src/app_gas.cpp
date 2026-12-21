@@ -279,7 +279,7 @@ std::shared_ptr<const chemistry::MaterialRates> load_rates(
   rates->molecular_weights=std::move(gas.weights);
   rates->library=std::move(gas.library);
   rates->prepare=reinterpret_cast<chemistry::MaterialRates::Prepare>(
-      dlsym(rates->library.get(),"hf_coefficients"));
+      dlsym(rates->library.get(),"hf_material"));
   rates->evaluate=reinterpret_cast<chemistry::MaterialRates::Evaluate>(
       dlsym(rates->library.get(),"hf_production"));
   if (!rates->prepare || !rates->evaluate || rates->phase!=phase ||
