@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -94,12 +95,6 @@ bool finite(Real3 value) noexcept {
   return finite(value.x) && finite(value.y) && finite(value.z);
 }
 
-bool valid_flow_kind(BoundaryKind kind) noexcept {
-  return (kind >= BoundaryKind::velocity_inlet &&
-          kind <= BoundaryKind::periodic) ||
-         kind == BoundaryKind::zero_gradient_mass_outlet;
-}
-
 bool valid_thermal_kind(BoundaryKind kind) noexcept {
   return kind == BoundaryKind::none ||
          kind == BoundaryKind::adiabatic_wall ||
@@ -107,9 +102,12 @@ bool valid_thermal_kind(BoundaryKind kind) noexcept {
          kind == BoundaryKind::heat_flux_wall;
 }
 
+bool valid_flow_kind(BoundaryKind kind) noexcept {
+  return case_id::known(kind) && !valid_thermal_kind(kind);
+}
+
 bool valid_scalar_kind(ScalarBoundaryKind kind) noexcept {
-  return static_cast<std::uint8_t>(kind) <=
-         static_cast<std::uint8_t>(ScalarBoundaryKind::convective);
+  return case_id::known(kind);
 }
 
 bool valid_stable_name(std::string_view value) noexcept {
@@ -134,8 +132,7 @@ bool valid_scalar_catalog(const ValidatedModel& model) noexcept {
     const TransportedScalarSpec& scalar = model.transported_scalars[index];
     if (!valid_stable_name(scalar.stable_name) || scalar.stable_name == "U" ||
         scalar.stable_name == "pi" || scalar.stable_name == "h" ||
-        static_cast<std::uint8_t>(scalar.role) >
-            static_cast<std::uint8_t>(TransportedScalarRole::passive_scalar)) {
+        !case_id::known(scalar.role)) {
       return false;
     }
     for (std::size_t prior = 0U; prior < index; ++prior) {
@@ -195,8 +192,7 @@ bool impermeable_boundary(BoundaryKind kind) noexcept {
 }
 
 bool valid_convection(ConvectionScheme scheme) noexcept {
-  return static_cast<std::uint8_t>(scheme) <=
-         static_cast<std::uint8_t>(ConvectionScheme::tvd2);
+  return case_id::known(scheme);
 }
 
 bool flow_wall(BoundaryKind kind) noexcept {
@@ -417,8 +413,7 @@ Status validate_model(const ValidatedModel& model) noexcept {
       !finite(model.schemes.limiter) || model.schemes.limiter < 0.0 ||
       model.schemes.limiter > 1.0 ||
       !valid_scalar_catalog(model) ||
-      static_cast<std::uint8_t>(model.pressure_reference) >
-          static_cast<std::uint8_t>(PressureReferenceKind::closed_mass)) {
+      !case_id::known(model.pressure_reference)) {
     return {StatusCode::invalid_plan, kBoundaryScheme};
   }
   bool has_pressure_authority = false;
@@ -1029,21 +1024,21 @@ std::uint64_t semantic_hash(const ValidatedModel& model,
   hash = hash_mix(hash, velocity);
   hash = hash_mix(hash, pressure);
   hash = hash_mix(hash, enthalpy);
-  hash = hash_mix(hash, static_cast<std::uint8_t>(model.pressure_reference));
+  hash = hash_mix(hash, case_id::encode(model.pressure_reference));
   hash = hash_mix(hash, model.transported_scalars.size());
   for (const TransportedScalarSpec& scalar : model.transported_scalars) {
     hash_text(hash, scalar.stable_name);
-    hash = hash_mix(hash, static_cast<std::uint8_t>(scalar.role));
+    hash = hash_mix(hash, case_id::encode(scalar.role));
   }
-  hash = hash_mix(hash, static_cast<std::uint8_t>(model.schemes.momentum));
-  hash = hash_mix(hash, static_cast<std::uint8_t>(model.schemes.enthalpy));
-  hash = hash_mix(hash, static_cast<std::uint8_t>(model.schemes.species));
+  hash = hash_mix(hash, case_id::encode(model.schemes.momentum));
+  hash = hash_mix(hash, case_id::encode(model.schemes.enthalpy));
+  hash = hash_mix(hash, case_id::encode(model.schemes.species));
   hash =
-      hash_mix(hash, static_cast<std::uint8_t>(model.schemes.passive_scalar));
-  hash = hash_mix(hash, static_cast<std::uint8_t>(model.schemes.diffusion));
+      hash_mix(hash, case_id::encode(model.schemes.passive_scalar));
+  hash = hash_mix(hash, case_id::encode(model.schemes.diffusion));
   hash = hash_mix(hash, double_bits(model.schemes.limiter));
-  hash = hash_mix(hash, static_cast<std::uint8_t>(model.time.control));
-  hash = hash_mix(hash, static_cast<std::uint8_t>(model.time.scheme));
+  hash = hash_mix(hash, case_id::encode(model.time.control));
+  hash = hash_mix(hash, case_id::encode(model.time.scheme));
   hash = hash_mix(hash, double_bits(model.time.initial_dt));
   hash = hash_mix(hash, double_bits(model.time.minimum_dt));
   hash = hash_mix(hash, double_bits(model.time.maximum_dt));
@@ -1062,8 +1057,8 @@ std::uint64_t semantic_hash(const ValidatedModel& model,
     hash = hash_mix(hash, double_bits(model.time.convective_cfl_margin));
   }
   for (const BoundaryFaceSpec& face : model.boundaries) {
-    hash = hash_mix(hash, static_cast<std::uint8_t>(face.flow_kind));
-    hash = hash_mix(hash, static_cast<std::uint8_t>(face.thermal_kind));
+    hash = hash_mix(hash, case_id::encode(face.flow_kind));
+    hash = hash_mix(hash, case_id::encode(face.thermal_kind));
     hash_real3(hash, face.velocity);
     hash_real3(hash, face.direction);
     hash_real3(hash, face.backflow_velocity);
@@ -1080,9 +1075,9 @@ std::uint64_t semantic_hash(const ValidatedModel& model,
     hash = hash_mix(hash, face.scalars.size());
     for (const ScalarBoundarySpec& scalar : face.scalars) {
       hash_text(hash, scalar.stable_name);
-      hash = hash_mix(hash, static_cast<std::uint8_t>(scalar.kind));
+      hash = hash_mix(hash, case_id::encode(scalar.kind));
       hash = hash_mix(hash, double_bits(scalar.value));
-      hash = hash_mix(hash, static_cast<std::uint8_t>(scalar.backflow_kind));
+      hash = hash_mix(hash, case_id::encode(scalar.backflow_kind));
       hash = hash_mix(hash, double_bits(scalar.backflow_value));
     }
   }
@@ -1352,7 +1347,7 @@ Status BoundaryCompiler::compile(MPI_Comm communicator,
     boundary_candidate.local_layout_fingerprint_ =
         boundary_build.local_layout_fingerprint;
     scheme_candidate.fingerprint_ = hash_mix(
-        semantic, static_cast<std::uint8_t>(model.schemes.momentum));
+        semantic, case_id::encode(model.schemes.momentum));
     if (scheme_candidate.fingerprint_ == 0U) {
       scheme_candidate.fingerprint_ = 1U;
     }

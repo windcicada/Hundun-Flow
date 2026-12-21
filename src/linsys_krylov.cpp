@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "linsys_krylov_detail.hpp"
+
+namespace hundun::case_id {
+// Preconditioner capabilities enter the collective contract, not case input.
+template<> struct Table<LinearPreconditionerClass> {
+  static constexpr Entry<LinearPreconditionerClass> entries[] = {
+      {LinearPreconditionerClass::fixed_spd, 0},
+      {LinearPreconditionerClass::fixed_general, 1},
+      {LinearPreconditionerClass::flexible, 2},
+  };
+};
+}  // namespace hundun::case_id
 
 namespace hundun::krylov {
 
@@ -77,7 +89,7 @@ PlanFingerprint solve_contract_fingerprint(
     const LinearSolveInvocation& invocation,
     const LinearWorkspaceRequirements& workspace) noexcept {
   std::uint64_t hash = UINT64_C(1469598103934665603);
-  hash = mix_contract(hash, static_cast<std::uint64_t>(algorithm));
+  hash = mix_contract(hash, case_id::encode(algorithm));
   hash = mix_contract(hash, invocation.expected_identity.symbolic);
   hash = mix_contract(hash, invocation.expected_identity.hierarchy);
   hash = mix_contract(hash, invocation.expected_identity.numeric != 0U);
@@ -87,7 +99,7 @@ PlanFingerprint solve_contract_fingerprint(
   hash = mix_contract(hash, preconditioner.collective_fingerprint);
   hash = mix_contract(hash, static_cast<std::uint64_t>(op.operator_class));
   hash = mix_contract(
-      hash, static_cast<std::uint64_t>(preconditioner.preconditioner_class));
+      hash, case_id::encode(preconditioner.preconditioner_class));
   hash = mix_contract(
       hash, static_cast<std::uint64_t>(preconditioner.status_scope));
   hash = mix_contract(
@@ -233,7 +245,8 @@ Status validate_common(LinearAlgorithm algorithm,
   const FieldView workspace_vector = workspace.vector(
       0U, requirements.maximum_shape);
   const LinearSolveControl control = invocation.control;
-  if (!valid_scalar_view(invocation.rhs) ||
+  if (!case_id::known(algorithm) || !case_id::known(pc.preconditioner_class) ||
+      !valid_scalar_view(invocation.rhs) ||
       !valid_scalar_view(invocation.solution) ||
       !same_shape(invocation.rhs.interior, invocation.solution.interior) ||
       views_overlap(invocation.rhs, invocation.solution) ||

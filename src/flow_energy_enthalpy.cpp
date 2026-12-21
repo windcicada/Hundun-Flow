@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "flow.hpp"
 #include "ibm.hpp"
 
@@ -242,8 +243,7 @@ Status PressureEnergyEnthalpyOperator::bind(
   if (halo_fields[1U].field < halo_fields[0U].field) {
     std::swap(halo_fields[0U], halo_fields[1U]);
   }
-  const bool valid_scheme = static_cast<std::uint8_t>(binding.convection) <=
-                            static_cast<std::uint8_t>(ConvectionScheme::tvd2);
+  const bool valid_scheme = case_id::known(binding.convection);
   const bool valid_policy =
       binding.linearization_policy ==
           ConvectionJacobianLinearizationPolicy::classical_active_branch ||

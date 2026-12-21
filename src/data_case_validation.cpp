@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "io_case_detail.hpp"
 
 #include <algorithm>
@@ -217,10 +218,9 @@ bool valid_boundary(const BoundaryFaceSpec& face) {
     return std::isfinite(value.x) && std::isfinite(value.y) &&
            std::isfinite(value.z);
   };
-  if (static_cast<std::uint8_t>(face.flow_kind) >
-          static_cast<std::uint8_t>(BoundaryKind::zero_gradient_mass_outlet) ||
-      static_cast<std::uint8_t>(face.thermal_kind) >
-          static_cast<std::uint8_t>(BoundaryKind::heat_flux_wall) ||
+  if (!case_id::known(face.flow_kind) ||
+      !case_id::known(face.thermal_kind) ||
+      face.thermal_kind == BoundaryKind::zero_gradient_mass_outlet ||
       !finite3(face.velocity) || !finite3(face.direction) ||
       !finite3(face.backflow_velocity) ||
       !std::isfinite(face.mass_flow_rate) || !std::isfinite(face.pressure) ||
@@ -239,10 +239,8 @@ bool valid_boundary(const BoundaryFaceSpec& face) {
   for (const ScalarBoundarySpec& scalar : face.scalars) {
     if (!valid_name(scalar.stable_name) || !std::isfinite(scalar.value) ||
         !std::isfinite(scalar.backflow_value) ||
-        static_cast<std::uint8_t>(scalar.kind) >
-            static_cast<std::uint8_t>(ScalarBoundaryKind::convective) ||
-        static_cast<std::uint8_t>(scalar.backflow_kind) >
-            static_cast<std::uint8_t>(ScalarBoundaryKind::convective) ||
+        !case_id::known(scalar.kind) ||
+        !case_id::known(scalar.backflow_kind) ||
         !names.insert(scalar.stable_name).second) {
       return false;
     }
@@ -260,9 +258,7 @@ bool valid_transported_scalars(
   for (const TransportedScalarSpec& scalar : scalars) {
     if (!valid_name(scalar.stable_name) || scalar.stable_name == "U" ||
         scalar.stable_name == "pi" || scalar.stable_name == "h" ||
-        static_cast<std::uint8_t>(scalar.role) >
-            static_cast<std::uint8_t>(
-                TransportedScalarRole::passive_scalar) ||
+        !case_id::known(scalar.role) ||
         !std::isfinite(scalar.molecular_schmidt) ||
         !(scalar.molecular_schmidt > 0.0) ||
         !std::isfinite(scalar.turbulent_schmidt) ||
@@ -275,15 +271,11 @@ bool valid_transported_scalars(
 }
 
 bool valid_schemes(const SchemeSpec& schemes) noexcept {
-  return static_cast<std::uint8_t>(schemes.momentum) <=
-             static_cast<std::uint8_t>(ConvectionScheme::tvd2) &&
-         static_cast<std::uint8_t>(schemes.enthalpy) <=
-             static_cast<std::uint8_t>(ConvectionScheme::tvd2) &&
-         static_cast<std::uint8_t>(schemes.species) <=
-             static_cast<std::uint8_t>(ConvectionScheme::tvd2) &&
-         static_cast<std::uint8_t>(schemes.passive_scalar) <=
-             static_cast<std::uint8_t>(ConvectionScheme::tvd2) &&
-         schemes.diffusion == DiffusionScheme::central2 &&
+  return case_id::known(schemes.momentum) &&
+         case_id::known(schemes.enthalpy) &&
+         case_id::known(schemes.species) &&
+         case_id::known(schemes.passive_scalar) &&
+         case_id::known(schemes.diffusion) &&
          std::isfinite(schemes.limiter) && schemes.limiter >= 0.0 &&
          schemes.limiter <= 1.0;
 }
@@ -297,13 +289,8 @@ bool valid_solver(const SolverSpec& solver) noexcept {
                       std::isfinite(terminal.continuity) &&
                       std::isfinite(terminal.closed_mass) &&
                       std::isfinite(terminal.gauge);
-  const bool valid_algorithm = pressure.algorithm == LinearAlgorithm::fgmres ||
-                               pressure.algorithm == LinearAlgorithm::bicgstab ||
-                               pressure.algorithm == LinearAlgorithm::pcg;
-  const bool valid_scaling =
-      pressure.mg_correction_scaling ==
-          MgCorrectionScaling::residual_minimizing ||
-      pressure.mg_correction_scaling == MgCorrectionScaling::unit_linear;
+  const bool valid_algorithm = case_id::known(pressure.algorithm);
+  const bool valid_scaling = case_id::known(pressure.mg_correction_scaling);
   const bool valid_pair =
       (pressure.algorithm == LinearAlgorithm::fgmres &&
        pressure.mg_correction_scaling ==
@@ -314,9 +301,7 @@ bool valid_solver(const SolverSpec& solver) noexcept {
       pressure.algorithm == LinearAlgorithm::fgmres
           ? pressure.krylov_restart >= 2U && pressure.krylov_restart <= 64U
           : pressure.krylov_restart == 0U;
-  const bool valid_coupling = solver.coupling == CouplingKind::piso ||
-                              solver.coupling == CouplingKind::simple ||
-                              solver.coupling == CouplingKind::outer_corrected;
+  const bool valid_coupling = case_id::known(solver.coupling);
   return solver.reference_outer_iterations <= 64U &&
          (!solver.cold_stopping || solver.cold_stopping->valid()) &&
          finite && valid_coupling && valid_algorithm && valid_scaling &&
@@ -361,10 +346,8 @@ bool valid_time(const TimeControlSpec& time) noexcept {
          time.retry_factor < 1.0 && time.maximum_retries > 0U &&
          time.minimum_bdf_ratio > 0.0 &&
          time.maximum_bdf_ratio >= time.minimum_bdf_ratio &&
-         static_cast<std::uint8_t>(time.control) <=
-             static_cast<std::uint8_t>(TimeControlKind::adaptive_acoustic) &&
-         static_cast<std::uint8_t>(time.scheme) <=
-             static_cast<std::uint8_t>(TimeScheme::cn_be);
+         case_id::known(time.control) &&
+         case_id::known(time.scheme);
 }
 
 bool valid_direct_name(std::string_view text, std::string_view extension,

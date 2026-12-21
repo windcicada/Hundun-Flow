@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "boundary.hpp"
 
 #include <mpi.h>
@@ -197,11 +198,9 @@ bool decode_step_wire(const std::array<std::uint64_t, 10U>& wire,
 Status TimeSchemePlan::compile(const TimeControlSpec& spec,
                                TimeSchemePlan& out) noexcept {
   const bool valid_control =
-      static_cast<std::uint8_t>(spec.control) <=
-      static_cast<std::uint8_t>(TimeControlKind::adaptive_acoustic);
+      case_id::known(spec.control);
   const bool valid_scheme =
-      static_cast<std::uint8_t>(spec.scheme) <=
-      static_cast<std::uint8_t>(TimeScheme::cn_be);
+      case_id::known(spec.scheme);
   if (!valid_cfl_definition(spec.convective_cfl_definition) ||
       !valid_control || !valid_scheme || !finite_positive(spec.initial_dt) ||
       !finite_positive(spec.minimum_dt) ||
@@ -229,8 +228,8 @@ Status TimeSchemePlan::compile(const TimeControlSpec& spec,
   TimeSchemePlan candidate;
   candidate.spec_ = spec;
   std::uint64_t hash = UINT64_C(1469598103934665603);
-  hash = hash_mix(hash, static_cast<std::uint8_t>(spec.control));
-  hash = hash_mix(hash, static_cast<std::uint8_t>(spec.scheme));
+  hash = hash_mix(hash, case_id::encode(spec.control));
+  hash = hash_mix(hash, case_id::encode(spec.scheme));
   hash = hash_mix(hash, double_bits(spec.initial_dt));
   hash = hash_mix(hash, double_bits(spec.minimum_dt));
   hash = hash_mix(hash, double_bits(spec.maximum_dt));
@@ -250,7 +249,7 @@ Status TimeSchemePlan::compile(const TimeControlSpec& spec,
   }
   if (spec.convective_cfl_definition != ConvectiveCflDefinition::outgoing_sum) {
     hash = hash_mix(hash, UINT64_C(0x43464c4445463031));
-    hash = hash_mix(hash, static_cast<std::uint8_t>(spec.convective_cfl_definition));
+    hash = hash_mix(hash, case_id::encode(spec.convective_cfl_definition));
   }
   candidate.fingerprint_ = hash == 0U ? 1U : hash;
   out = candidate;

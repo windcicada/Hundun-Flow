@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "io_case_files_detail.hpp"
 #include "io_case_json_detail.hpp"
 #include "app_spray_detail.hpp"
@@ -504,10 +505,10 @@ Status compile_on_root(const fs::path& case_root, int rank,
       hash.integer(static_cast<std::uint64_t>(axes_source.size()));
       hash.bytes(axes_source.data(), axes_source.size());
     }
-    hash.integer(static_cast<std::uint8_t>(model.turbulence));
+    hash.integer(case_id::encode(model.turbulence));
     if (model.turbulence == TurbulenceKind::smagorinsky)
       hash.real(model.smagorinsky_coefficient);
-    hash.integer(static_cast<std::uint8_t>(model.pressure_reference));
+    hash.integer(case_id::encode(model.pressure_reference));
     hash_transported_scalars(hash, model.transported_scalars);
     for (const BoundaryFaceSpec& face :
          fingerprint_boundaries ? *fingerprint_boundaries : model.boundaries) {
@@ -673,9 +674,8 @@ Status compile_on_root(const fs::path& case_root, int rank,
       model.immersed_boundary =
           ImmersedBoundarySpec{std::move(relative), immersed_fluid_side,
                                immersed_reconstruction_policy};
-      hash.integer(static_cast<std::uint8_t>(immersed_fluid_side));
-      hash.integer(
-          static_cast<std::uint8_t>(immersed_reconstruction_policy));
+      hash.integer(case_id::encode(immersed_fluid_side));
+      hash.integer(case_id::encode(immersed_reconstruction_policy));
     } else {
       hash.text("no-immersed-boundary");
     }
@@ -683,8 +683,8 @@ Status compile_on_root(const fs::path& case_root, int rank,
     if (model.reaction.mode != ReactionMode::none) {
       const auto& r = fingerprint_reaction ? *fingerprint_reaction : model.reaction;
       hash.text("reaction-case-v1");
-      hash.integer(static_cast<std::uint8_t>(r.mode));
-      hash.integer(static_cast<std::uint8_t>(r.representation));
+      hash.integer(case_id::encode(r.mode));
+      hash.integer(case_id::encode(r.representation));
       hash.text(r.mechanism_sha256); hash.text(r.phase);
       hash.real(r.analytic_rate_s); hash.real(r.analytic_cp_j_per_kg_k);
       hash.real(r.relative_tolerance); hash.real(r.absolute_tolerance);
@@ -695,7 +695,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
         hash.integer(e.fields); hash.integer(e.seed);
         hash.integer(e.initial_species_offsets.size());
         for (double v : e.initial_species_offsets) hash.real(v);
-        hash.integer(static_cast<std::uint8_t>(e.tcr.mode));
+        hash.integer(case_id::encode(e.tcr.mode));
         if (dynamic_tcr_model(e.tcr.model)) {
           hash.text(e.tcr.model==TcrModel::dyn711_v1 ? "dyn711_v1" : "cdphyso_dynamic_v1");
           hash.text(e.tcr.fuel);

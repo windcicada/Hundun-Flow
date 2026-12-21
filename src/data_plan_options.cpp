@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "data_driver_detail.hpp"
 
 namespace hundun {
@@ -22,7 +23,7 @@ Status reduce_ibm_reconstruction_audit(
     MPI_Comm communicator, const IbmReconstructionAudit& local,
     IbmReconstructionAudit& global) noexcept {
   if (!local.valid ||
-      local.policy > IbmReconstructionPolicy::adaptive_order ||
+      !case_id::known(local.policy) ||
       local.standard_reach == 0U ||
       local.group_count != local.quadratic_groups + local.linear_groups) {
     return {StatusCode::invalid_plan, kProductCollective};
@@ -44,7 +45,7 @@ Status reduce_ibm_reconstruction_audit(
     return {StatusCode::mpi_failure, kProductCollective};
   }
   std::array<unsigned int, 2U> identity{{
-      static_cast<unsigned int>(local.policy),
+      case_id::encode(local.policy),
       static_cast<unsigned int>(local.standard_reach),
   }};
   std::array<unsigned int, 2U> minimum = identity;

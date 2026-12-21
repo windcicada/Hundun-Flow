@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "mesh_partition_detail.hpp"
 
 #include "mesh.hpp"
@@ -197,7 +198,7 @@ Status broadcast_geometry_metadata(GeometryKind& kind, Real3& lower,
                                    Real3& upper, int rank,
                                    MPI_Comm communicator) noexcept {
   std::uint8_t wire_kind =
-      rank == 0 ? static_cast<std::uint8_t>(kind) : std::uint8_t{0U};
+      rank == 0 ? case_id::encode(kind) : std::uint8_t{0U};
   std::array<double, 6U> bounds{};
   if (rank == 0) {
     bounds = {lower.x, lower.y, lower.z, upper.x, upper.y, upper.z};
@@ -207,15 +208,15 @@ Status broadcast_geometry_metadata(GeometryKind& kind, Real3& lower,
                 communicator) != MPI_SUCCESS) {
     return {StatusCode::mpi_failure, kGeometryCollective};
   }
-  if (wire_kind >
-          static_cast<std::uint8_t>(GeometryKind::runtime_axes_v1) ||
+  GeometryKind decoded{};
+  if (!case_id::decode(wire_kind, decoded) ||
       !std::all_of(bounds.begin(), bounds.end(),
                    [](double value) { return std::isfinite(value); }) ||
       !(bounds[0] < bounds[3]) || !(bounds[1] < bounds[4]) ||
       !(bounds[2] < bounds[5])) {
     return {StatusCode::invalid_plan, kGeometryWire};
   }
-  kind = static_cast<GeometryKind>(wire_kind);
+  kind = decoded;
   lower = {bounds[0], bounds[1], bounds[2]};
   upper = {bounds[3], bounds[4], bounds[5]};
   return {};

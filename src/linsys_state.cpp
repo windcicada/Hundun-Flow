@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "linear.hpp"
 
 #include "data_view_interval_detail.hpp"
@@ -36,9 +37,7 @@ bool valid_backend(LinearBackend backend) noexcept {
 }
 
 bool valid_algorithm(LinearAlgorithm algorithm) noexcept {
-  return algorithm == LinearAlgorithm::pcg ||
-         algorithm == LinearAlgorithm::fgmres ||
-         algorithm == LinearAlgorithm::bicgstab;
+  return case_id::known(algorithm);
 }
 
 bool valid_reduction(ReductionMode mode) noexcept {
@@ -566,7 +565,7 @@ Status make_linear_workspace_requirements(
     return {StatusCode::invalid_plan, kLinearWorkspace};
   }
   std::uint64_t hash = detail::kLinearFnvOffset;
-  hash = detail::linear_hash_mix(hash, static_cast<std::uint64_t>(algorithm));
+  hash = detail::linear_hash_mix(hash, case_id::encode(algorithm));
   hash = detail::linear_hash_mix(hash,
                                  static_cast<std::uint64_t>(maximum_shape.x));
   hash = detail::linear_hash_mix(hash,

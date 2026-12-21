@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "data_case_hash_detail.hpp"
 
 #include <cstdint>
@@ -15,7 +16,7 @@ void hash_real3(Hash64& hash, const Real3& value) noexcept {
 }
 
 void hash_mesh(Hash64& hash, const CartesianMeshSpec& mesh) noexcept {
-  hash.integer(static_cast<std::uint8_t>(mesh.kind));
+  hash.integer(case_id::encode(mesh.kind));
   hash_real3(hash, mesh.lower);
   hash_real3(hash, mesh.upper);
   hash.integer(static_cast<std::uint8_t>(mesh.has_exact_cells ? 1U : 0U));
@@ -55,15 +56,15 @@ void hash_transported_scalars(
   hash.integer(static_cast<std::uint16_t>(scalars.size()));
   for (const TransportedScalarSpec& scalar : scalars) {
     hash.text(scalar.stable_name);
-    hash.integer(static_cast<std::uint8_t>(scalar.role));
+    hash.integer(case_id::encode(scalar.role));
     hash.real(scalar.molecular_schmidt);
     hash.real(scalar.turbulent_schmidt);
   }
 }
 
 void hash_boundary(Hash64& hash, const BoundaryFaceSpec& face) noexcept {
-  hash.integer(static_cast<std::uint8_t>(face.flow_kind));
-  hash.integer(static_cast<std::uint8_t>(face.thermal_kind));
+  hash.integer(case_id::encode(face.flow_kind));
+  hash.integer(case_id::encode(face.thermal_kind));
   hash_real3(hash, face.velocity);
   hash_real3(hash, face.direction);
   hash_real3(hash, face.backflow_velocity);
@@ -80,19 +81,19 @@ void hash_boundary(Hash64& hash, const BoundaryFaceSpec& face) noexcept {
   hash.integer(static_cast<std::uint16_t>(face.scalars.size()));
   for (const ScalarBoundarySpec& scalar : face.scalars) {
     hash.text(scalar.stable_name);
-    hash.integer(static_cast<std::uint8_t>(scalar.kind));
+    hash.integer(case_id::encode(scalar.kind));
     hash.real(scalar.value);
-    hash.integer(static_cast<std::uint8_t>(scalar.backflow_kind));
+    hash.integer(case_id::encode(scalar.backflow_kind));
     hash.real(scalar.backflow_value);
   }
 }
 
 void hash_schemes(Hash64& hash, const SchemeSpec& value) noexcept {
-  hash.integer(static_cast<std::uint8_t>(value.momentum));
-  hash.integer(static_cast<std::uint8_t>(value.enthalpy));
-  hash.integer(static_cast<std::uint8_t>(value.species));
-  hash.integer(static_cast<std::uint8_t>(value.passive_scalar));
-  hash.integer(static_cast<std::uint8_t>(value.diffusion));
+  hash.integer(case_id::encode(value.momentum));
+  hash.integer(case_id::encode(value.enthalpy));
+  hash.integer(case_id::encode(value.species));
+  hash.integer(case_id::encode(value.passive_scalar));
+  hash.integer(case_id::encode(value.diffusion));
   hash.real(value.limiter);
 }
 
@@ -105,9 +106,8 @@ void hash_solver(Hash64& hash, const SolverSpec& value) noexcept {
   if (value.pressure.algorithm != LinearAlgorithm::fgmres ||
       value.pressure.mg_correction_scaling !=
           MgCorrectionScaling::residual_minimizing) {
-    hash.integer(static_cast<std::uint8_t>(value.pressure.algorithm));
-    hash.integer(
-        static_cast<std::uint8_t>(value.pressure.mg_correction_scaling));
+    hash.integer(case_id::encode(value.pressure.algorithm));
+    hash.integer(case_id::encode(value.pressure.mg_correction_scaling));
   }
   hash.real(value.terminal.eos);
   hash.real(value.terminal.continuity);
@@ -118,10 +118,10 @@ void hash_solver(Hash64& hash, const SolverSpec& value) noexcept {
 void hash_time(Hash64& hash, const TimeControlSpec& value) noexcept {
   if (value.convective_cfl_definition != ConvectiveCflDefinition::outgoing_sum) {
     hash.integer(UINT64_C(0x43464c4445463031));
-    hash.integer(static_cast<std::uint8_t>(value.convective_cfl_definition));
+    hash.integer(case_id::encode(value.convective_cfl_definition));
   }
-  hash.integer(static_cast<std::uint8_t>(value.control));
-  hash.integer(static_cast<std::uint8_t>(value.scheme));
+  hash.integer(case_id::encode(value.control));
+  hash.integer(case_id::encode(value.scheme));
   hash.real(value.initial_dt);
   hash.real(value.minimum_dt);
   hash.real(value.maximum_dt);

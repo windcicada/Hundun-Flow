@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "flow.hpp"
 #include "ibm.hpp"
 
@@ -74,8 +75,7 @@ MgBoundaryKind mg_boundary_kind(PressureCorrectionFaceKind kind) noexcept {
 }
 
 bool valid_pressure_algorithm(LinearAlgorithm algorithm) noexcept {
-  return algorithm == LinearAlgorithm::fgmres ||
-         algorithm == LinearAlgorithm::bicgstab || algorithm == LinearAlgorithm::pcg;
+  return case_id::known(algorithm);
 }
 
 PlanFingerprint spec_fingerprint(PlanFingerprint semantics,
@@ -91,7 +91,7 @@ PlanFingerprint spec_fingerprint(PlanFingerprint semantics,
   hash = hash_mix(hash, predictor);
   hash = hash_mix(hash, pressure_reference);
   if (spec.coupling != CouplingKind::piso)
-    hash = hash_mix(hash, static_cast<std::uint8_t>(spec.coupling));
+    hash = hash_mix(hash, case_id::encode(spec.coupling));
   hash = hash_mix(hash, spec.pressure_correctors);
   hash = hash_mix(hash, spec.pressure_stage);
   hash = hash_mix(hash, spec.final_flux_slot);
@@ -99,10 +99,10 @@ PlanFingerprint spec_fingerprint(PlanFingerprint semantics,
   // implementation hard-coded this value, so omitted-default plans must keep
   // their fingerprint byte-for-byte stable while explicit BiCGStab remains
   // distinguishable below.
-  hash = hash_mix(hash, static_cast<std::uint8_t>(spec.pressure_algorithm));
+  hash = hash_mix(hash, case_id::encode(spec.pressure_algorithm));
   if (spec.mg_correction_scaling != MgCorrectionScaling::residual_minimizing) {
     hash =
-        hash_mix(hash, static_cast<std::uint8_t>(spec.mg_correction_scaling));
+        hash_mix(hash, case_id::encode(spec.mg_correction_scaling));
   }
   hash = hash_mix(hash, double_bits(spec.pressure_solve.absolute_tolerance));
   hash = hash_mix(hash, double_bits(spec.pressure_solve.relative_tolerance));

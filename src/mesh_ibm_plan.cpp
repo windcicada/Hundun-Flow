@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "mesh_partition_detail.hpp"
 
 #include "ibm.hpp"
@@ -259,7 +260,7 @@ bool valid_stencil_limits(QuadraticStencilLimits limits) noexcept {
          limits.minimum_normal_bands >= 3U &&
          std::isfinite(limits.condition_limit) &&
          limits.condition_limit >= 1.0 && limits.condition_limit <= 1.0e8 &&
-         limits.policy <= IbmReconstructionPolicy::adaptive_order &&
+         case_id::known(limits.policy) &&
          limits.minimum_linear_donors >= 4U &&
          limits.minimum_linear_donors <= limits.maximum_donors &&
          limits.minimum_linear_normal_bands >= 2U &&
@@ -545,7 +546,7 @@ PlanFingerprint shared_compile_contract(
   hash.integer(limits.stencil.maximum_reach);
   hash.integer(limits.stencil.minimum_normal_bands);
   hash.real(limits.stencil.condition_limit);
-  hash.integer(static_cast<std::uint8_t>(limits.stencil.policy));
+  hash.integer(case_id::encode(limits.stencil.policy));
   hash.integer(limits.stencil.minimum_linear_donors);
   hash.integer(limits.stencil.minimum_linear_normal_bands);
   hash.integer(limits.stencil.standard_reach);
@@ -1474,7 +1475,7 @@ void QuadraticStencilPlan::refresh_fingerprint() noexcept {
   hash.integer(static_cast<std::uint64_t>(weights_.size()));
   hash.integer(maximum_halo_reach_);
   hash.integer(audit_.valid ? 1U : 0U);
-  hash.integer(static_cast<std::uint8_t>(audit_.policy));
+  hash.integer(case_id::encode(audit_.policy));
   hash.integer(audit_.standard_reach);
   hash.integer(audit_.group_count);
   hash.integer(audit_.quadratic_groups);

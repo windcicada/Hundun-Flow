@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "data_case_ids.hpp"
 #include "spray_advance_detail.hpp"
 #include <climits>
 #include <cmath>
@@ -56,8 +57,8 @@ Status ProductParcelAdvance::configure(MPI_Comm comm,
   std::memcpy(controls, &spec.maximum_substep_s, 8);
   std::memcpy(controls + 1, &spec.minimum_substep_s, 8);
   std::memcpy(controls + 2, &spec.relative_tolerance, 8);
-  controls[3] = static_cast<std::uint8_t>(spec.breakup);
-  controls[4] = static_cast<std::uint8_t>(spec.evaporation);
+  controls[3] = case_id::encode(spec.breakup);
+  controls[4] = case_id::encode(spec.evaporation);
   controls[5] = spec.seed;
   if (MPI_Allreduce(controls, minima, 6, MPI_UINT64_T, MPI_MIN, comm_) !=
           MPI_SUCCESS ||

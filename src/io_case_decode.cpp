@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "io_case_wire_detail.hpp"
 #include "chem_control_detail.hpp"
 #include "app_spray_detail.hpp"
@@ -90,6 +91,12 @@ class WireReader {
     }
     out = bytes_[position_++];
     return true;
+  }
+
+  template<class T> bool choice(T& out) noexcept {
+    static_assert(case_id::round_trips<T>(), "invalid case mapping");
+    std::uint8_t code{};
+    return byte(code) && case_id::decode(code, out);
   }
 
   bool u16(std::uint16_t& out) noexcept {
@@ -185,29 +192,21 @@ bool read_transported_scalars(
   scalars.reserve(count);
   for (std::uint16_t index = 0U; index < count; ++index) {
     TransportedScalarSpec scalar;
-    std::uint8_t role = 0U;
-    if (!reader.text(scalar.stable_name) || !reader.byte(role) ||
-        role > static_cast<std::uint8_t>(
-                   TransportedScalarRole::passive_scalar) ||
+    if (!reader.text(scalar.stable_name) || !reader.choice(scalar.role) ||
         !reader.real(scalar.molecular_schmidt) ||
         !reader.real(scalar.turbulent_schmidt)) {
       return false;
     }
-    scalar.role = static_cast<TransportedScalarRole>(role);
     scalars.push_back(std::move(scalar));
   }
   return valid_transported_scalars(scalars);
 }
 
 bool read_boundary(WireReader& reader, BoundaryFaceSpec& face) {
-  std::uint8_t flow = 0U;
-  std::uint8_t thermal = 0U;
   std::uint8_t allow_backflow = 0U;
   std::uint16_t scalar_count = 0U;
-  if (!reader.byte(flow) ||
-      flow > static_cast<std::uint8_t>(BoundaryKind::zero_gradient_mass_outlet) ||
-      !reader.byte(thermal) ||
-      thermal > static_cast<std::uint8_t>(BoundaryKind::heat_flux_wall) ||
+  if (!reader.choice(face.flow_kind) ||
+      !reader.choice(face.thermal_kind) ||
       !reader.real3(face.velocity) || !reader.real3(face.direction) ||
       !reader.real3(face.backflow_velocity) ||
       !reader.real(face.mass_flow_rate) || !reader.real(face.pressure) ||
@@ -219,25 +218,15 @@ bool read_boundary(WireReader& reader, BoundaryFaceSpec& face) {
       !reader.u16(scalar_count) || scalar_count > kMaxScalarsPerFace) {
     return false;
   }
-  face.flow_kind = static_cast<BoundaryKind>(flow);
-  face.thermal_kind = static_cast<BoundaryKind>(thermal);
   face.allow_backflow = allow_backflow != 0U;
   face.scalars.reserve(scalar_count);
   for (std::uint16_t index = 0U; index < scalar_count; ++index) {
     ScalarBoundarySpec scalar;
-    std::uint8_t kind = 0U;
-    std::uint8_t backflow_kind = 0U;
-    if (!reader.text(scalar.stable_name) || !reader.byte(kind) ||
-        kind > static_cast<std::uint8_t>(ScalarBoundaryKind::convective) ||
-        !reader.real(scalar.value) || !reader.byte(backflow_kind) ||
-        backflow_kind >
-            static_cast<std::uint8_t>(ScalarBoundaryKind::convective) ||
+    if (!reader.text(scalar.stable_name) || !reader.choice(scalar.kind) ||
+        !reader.real(scalar.value) || !reader.choice(scalar.backflow_kind) ||
         !reader.real(scalar.backflow_value)) {
       return false;
     }
-    scalar.kind = static_cast<ScalarBoundaryKind>(kind);
-    scalar.backflow_kind =
-        static_cast<ScalarBoundaryKind>(backflow_kind);
     face.scalars.push_back(std::move(scalar));
   }
   return valid_boundary(face);
@@ -287,22 +276,13 @@ bool read_cfl_band(WireReader& reader, TimeControlSpec& time) noexcept {
 
 bool read_solver(WireReader &reader, SolverSpec &value,
                  bool extended) noexcept {
-  std::uint8_t algorithm = 0U;
-  std::uint8_t scaling = 0U;
   return reader.real(value.pressure.absolute_tolerance) &&
          reader.real(value.pressure.relative_tolerance) &&
          reader.u32(value.pressure.maximum_iterations) &&
          reader.u32(value.pressure.true_residual_interval) &&
          (!extended ||
-          (reader.byte(algorithm) &&
-           algorithm <= static_cast<std::uint8_t>(LinearAlgorithm::bicgstab) &&
-           reader.byte(scaling) &&
-           scaling <=
-               static_cast<std::uint8_t>(MgCorrectionScaling::unit_linear) &&
-           (value.pressure.algorithm = static_cast<LinearAlgorithm>(algorithm),
-            value.pressure.mg_correction_scaling =
-                static_cast<MgCorrectionScaling>(scaling),
-            true))) &&
+          (reader.choice(value.pressure.algorithm) &&
+           reader.choice(value.pressure.mg_correction_scaling))) &&
          reader.u32(value.pressure.krylov_restart) &&
          reader.real(value.terminal.eos) &&
          reader.real(value.terminal.continuity) &&
@@ -311,30 +291,10 @@ bool read_solver(WireReader &reader, SolverSpec &value,
 }
 
 bool read_schemes(WireReader& reader, SchemeSpec& value) noexcept {
-  std::uint8_t momentum = 0U;
-  std::uint8_t enthalpy = 0U;
-  std::uint8_t species = 0U;
-  std::uint8_t passive = 0U;
-  std::uint8_t diffusion = 0U;
-  if (!reader.byte(momentum) ||
-      momentum > static_cast<std::uint8_t>(ConvectionScheme::tvd2) ||
-      !reader.byte(enthalpy) ||
-      enthalpy > static_cast<std::uint8_t>(ConvectionScheme::tvd2) ||
-      !reader.byte(species) ||
-      species > static_cast<std::uint8_t>(ConvectionScheme::tvd2) ||
-      !reader.byte(passive) ||
-      passive > static_cast<std::uint8_t>(ConvectionScheme::tvd2) ||
-      !reader.byte(diffusion) ||
-      diffusion != static_cast<std::uint8_t>(DiffusionScheme::central2) ||
-      !reader.real(value.limiter)) {
-    return false;
-  }
-  value.momentum = static_cast<ConvectionScheme>(momentum);
-  value.enthalpy = static_cast<ConvectionScheme>(enthalpy);
-  value.species = static_cast<ConvectionScheme>(species);
-  value.passive_scalar = static_cast<ConvectionScheme>(passive);
-  value.diffusion = static_cast<DiffusionScheme>(diffusion);
-  return valid_schemes(value);
+  return reader.choice(value.momentum) && reader.choice(value.enthalpy) &&
+         reader.choice(value.species) && reader.choice(value.passive_scalar) &&
+         reader.choice(value.diffusion) && reader.real(value.limiter) &&
+         valid_schemes(value);
 }
 
 bool read_thermophysics(WireReader& reader, std::uint8_t wire_version,
@@ -357,7 +317,6 @@ bool read_thermophysics(WireReader& reader, std::uint8_t wire_version,
   value.species.reserve(species_count);
   for (std::uint16_t index = 0U; index < species_count; ++index) {
     SpeciesThermophysicalSpec species;
-    std::uint8_t law = 0U;
     if (!reader.text(species.stable_name) ||
         !reader.real(species.molecular_weight) ||
         !reader.real(species.temperature_switch)) {
@@ -373,10 +332,8 @@ bool read_thermophysics(WireReader& reader, std::uint8_t wire_version,
         return false;
       }
     }
-    if (!reader.byte(law) ||
-        law > static_cast<std::uint8_t>(TransportLaw::kerosene_vapor) ||
-        !transport_law_wire_compatible(wire_version,
-                                       static_cast<TransportLaw>(law)) ||
+    if (!reader.choice(species.transport_law) ||
+        !transport_law_wire_compatible(wire_version, species.transport_law) ||
         !reader.real(species.viscosity_reference) ||
         !reader.real(species.transport_reference_temperature) ||
         !reader.real(species.sutherland_temperature) ||
@@ -384,7 +341,6 @@ bool read_thermophysics(WireReader& reader, std::uint8_t wire_version,
         !reader.real(species.conductivity)) {
       return false;
     }
-    species.transport_law = static_cast<TransportLaw>(law);
     if (species.transport_law == TransportLaw::perry &&
         (!reader.real(species.critical_temperature) || !reader.real(species.critical_pressure)))
       return false;
@@ -396,12 +352,8 @@ bool read_thermophysics(WireReader& reader, std::uint8_t wire_version,
 bool read_time(WireReader& reader, TimeControlSpec& value) noexcept {
   // The base wire predates the optional tagged CFL band extension.
   value.convective_cfl_margin = 0.0;
-  std::uint8_t control = 0U;
-  std::uint8_t scheme = 0U;
-  if (!reader.byte(control) ||
-      control > static_cast<std::uint8_t>(TimeControlKind::adaptive_acoustic) ||
-      !reader.byte(scheme) ||
-      scheme > static_cast<std::uint8_t>(TimeScheme::cn_be) ||
+  if (!reader.choice(value.control) ||
+      !reader.choice(value.scheme) ||
       !reader.real(value.initial_dt) || !reader.real(value.minimum_dt) ||
       !reader.real(value.maximum_dt) || !reader.real(value.convective_cfl) ||
       !reader.real(value.viscous_cfl) || !reader.real(value.thermal_cfl) ||
@@ -412,8 +364,6 @@ bool read_time(WireReader& reader, TimeControlSpec& value) noexcept {
       !reader.real(value.maximum_bdf_ratio)) {
     return false;
   }
-  value.control = static_cast<TimeControlKind>(control);
-  value.scheme = static_cast<TimeScheme>(scheme);
   return valid_time(value);
 }
 
@@ -422,31 +372,32 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
   try {
     WireReader reader(bytes);
     std::uint8_t version = 0U;
-    std::uint8_t geometry = 0U;
-    std::uint8_t turbulence = 0U;
+    ValidatedModel model;
     std::uint8_t pressure_reference = 0U;
     std::uint8_t has_exact_cells = 0U;
     std::uint8_t has_base_spacing = 0U;
     std::uint16_t focus_count = 0U;
     std::uint16_t data_count = 0U;
     std::uint8_t has_stl = 0U;
-    std::uint8_t fluid_side = 0U;
-    std::uint8_t reconstruction_policy = 0U;
+    auto fluid_side = ImmersedFluidSide::outside;
+    auto reconstruction_policy = IbmReconstructionPolicy::strict_quadratic;
     if (!reader.byte(version)) return invalid_case(detail_wire);
     std::uint32_t reference_outer_iterations{};
     if (version == kReferenceOuterWireVersion &&
         (!reader.u32(reference_outer_iterations) || reference_outer_iterations == 0U ||
          reference_outer_iterations > 64U || !reader.byte(version)))
       return invalid_case(detail_wire);
-    std::uint8_t cfl_definition=0;
-    if (version==kCflDefinitionWireVersion &&
-        (!reader.byte(cfl_definition) || cfl_definition!=1 || !reader.byte(version)))
-      return invalid_case(detail_wire);
+    auto& cfl_definition = model.time.convective_cfl_definition;
+    cfl_definition = ConvectiveCflDefinition::outgoing_sum;
+    if (version == kCflDefinitionWireVersion &&
+        (!reader.choice(cfl_definition) ||
+         cfl_definition != ConvectiveCflDefinition::directional_max ||
+         !reader.byte(version))) return invalid_case(detail_wire);
     const bool evaporation_wire = version == kSprayEvaporationWireVersion;
-    std::uint8_t evaporation = 0;
+    auto evaporation = spray::EvaporationModel::abramzon_sirignano;
     if (evaporation_wire &&
-        (!reader.byte(evaporation) ||
-         evaporation != static_cast<std::uint8_t>(spray::EvaporationModel::thick_exchange) ||
+        (!reader.choice(evaporation) ||
+         evaporation != spray::EvaporationModel::thick_exchange ||
          !reader.byte(version))) return invalid_case(detail_wire);
     const bool smagorinsky_wire = version == kSmagorinskyWireVersion;
     double smagorinsky_coefficient = 0.17;
@@ -472,32 +423,19 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
          version != kReferenceAxesPressureAlgorithmWireVersion &&
          version != kReferenceAxesSimpleWireVersion &&
          version != kReferenceAxesSimplePressureAlgorithmWireVersion) ||
-        !reader.byte(geometry) ||
-        geometry >
-            static_cast<std::uint8_t>(GeometryKind::runtime_axes_v1) ||
-        (reference_axes_wire(version) !=
-         (geometry == static_cast<std::uint8_t>(
-                          GeometryKind::runtime_axes_v1))) ||
-        !reader.byte(turbulence) ||
-        turbulence >
-            static_cast<std::uint8_t>(TurbulenceKind::smagorinsky) ||
+        !reader.choice(model.mesh.kind) ||
+        (reference_axes_wire(version) != (model.mesh.kind == GeometryKind::runtime_axes_v1)) ||
+        !reader.choice(model.turbulence) ||
         !reader.byte(pressure_reference) ||
-        (pressure_reference & ~0x10) >
-            static_cast<std::uint8_t>(PressureReferenceKind::closed_mass)) {
+        !case_id::decode(pressure_reference & ~0x10, model.pressure_reference)) {
       return invalid_case(detail_wire);
     }
 
-    ValidatedModel model;
-    model.time.convective_cfl_definition=static_cast<ConvectiveCflDefinition>(cfl_definition);
     model.solver.coupling = simple_wire(version) ? CouplingKind::simple
                                                   : CouplingKind::piso;
-    model.mesh.kind = static_cast<GeometryKind>(geometry);
-    model.turbulence = static_cast<TurbulenceKind>(turbulence);
     if (smagorinsky_wire != (model.turbulence == TurbulenceKind::smagorinsky))
       return invalid_case(detail_wire);
     model.smagorinsky_coefficient = smagorinsky_coefficient;
-    model.pressure_reference =
-        static_cast<PressureReferenceKind>(pressure_reference & ~0x10);
     if ((pressure_reference & 0x10) &&
         (!reader.real(model.thermophysics.fixed_pressure_pa) ||
          !std::isfinite(model.thermophysics.fixed_pressure_pa) ||
@@ -604,15 +542,11 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         !read_time(reader, model.time) ||
         !read_thermophysics(reader, version, model.thermophysics) ||
         !reader.u16(data_count) || data_count > detail::kMaxReferencedFiles ||
-        !reader.byte(has_stl) || has_stl > 1U || !reader.byte(fluid_side) ||
-        fluid_side > static_cast<std::uint8_t>(ImmersedFluidSide::inside) ||
-        ((version != kLegacyWireVersion &&
-          version != kLegacyPressureAlgorithmWireVersion) &&
-         (!reader.byte(reconstruction_policy) ||
-          reconstruction_policy > static_cast<std::uint8_t>(
-                                      IbmReconstructionPolicy::adaptive_order))) ||
-        (has_stl == 0U && fluid_side != 0U) ||
-        (has_stl == 0U && reconstruction_policy != 0U) ||
+        !reader.byte(has_stl) || has_stl > 1U || !reader.choice(fluid_side) ||
+        (version != kLegacyWireVersion && version != kLegacyPressureAlgorithmWireVersion &&
+         !reader.choice(reconstruction_policy)) ||
+        (has_stl == 0U && fluid_side != ImmersedFluidSide::outside) ||
+        (has_stl == 0U && reconstruction_policy != IbmReconstructionPolicy::strict_quadratic) ||
         static_cast<std::size_t>(data_count) +
                 (has_stl != 0U ? 1U : 0U) +
                 (reference_axes_wire(version) ? 2U : 1U) >
@@ -641,21 +575,17 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         return invalid_case(detail_wire);
       }
       model.immersed_boundary = ImmersedBoundarySpec{
-          std::move(parsed), static_cast<ImmersedFluidSide>(fluid_side),
-          static_cast<IbmReconstructionPolicy>(reconstruction_policy)};
+          std::move(parsed), fluid_side, reconstruction_policy};
     }
     if (has_reaction) {
       auto& r = model.reaction;
-      std::uint8_t mode{}, representation{};
       std::string mechanism_file;
-      if (!reader.byte(mode) || !reader.byte(representation) ||
+      if (!reader.choice(r.mode) || !reader.choice(r.representation) ||
           !reader.text(r.mechanism_sha256) || !reader.text(r.phase) || !reader.text(mechanism_file) ||
           !reader.real(r.analytic_rate_s) || !reader.real(r.analytic_cp_j_per_kg_k) ||
           !reader.real(r.relative_tolerance) || !reader.real(r.absolute_tolerance) ||
           !reader.u32(r.maximum_internal_steps) || !reader.real(r.mixing_c_z) ||
           !reader.real(r.turbulent_schmidt)) return invalid_case(detail_wire);
-      r.mode = static_cast<ReactionMode>(mode);
-      r.representation = static_cast<ReactionSpec::Representation>(representation);
       r.mechanism_file = std::move(mechanism_file);
       if (r.mode == ReactionMode::esf_tpdf) {
         r.esf.emplace(); auto& e = *r.esf;
@@ -667,7 +597,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         const auto* entry=comb::tcr_by_tag(tcr_mode & 0x30);
         if (!entry) return invalid_case(detail_wire);
         e.tcr.model=entry->model;
-        e.tcr.mode = static_cast<TcrMode>(tcr_mode & ~0x30);
+        if (!case_id::decode(tcr_mode & ~0x30, e.tcr.mode)) return invalid_case(detail_wire);
         e.tcr.reactants.resize(count);
         for (auto& name : e.tcr.reactants) if (!reader.text(name)) return invalid_case(detail_wire);
         if (!reader.u32(count) || count > 255) return invalid_case(detail_wire);
@@ -690,7 +620,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
       model.spray.emplace();
       if (!detail::read_spray(reader, *model.spray))
         return invalid_case(detail_wire);
-      model.spray->evaporation = static_cast<spray::EvaporationModel>(evaporation);
+      model.spray->evaporation = evaporation;
     }
     if (patch_wire) {
       std::uint8_t marker_geometry = 0U;

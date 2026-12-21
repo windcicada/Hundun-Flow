@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "physics.hpp"
 
 #include "data_view_interval_detail.hpp"
@@ -1173,8 +1174,7 @@ Status ThermodynamicsPlan::evaluate_from_density(
 Status ClosedMassPlan::compile(PressureReferenceKind authority,
                                const ThermophysicalSpec& spec,
                                ClosedMassPlan& out) noexcept {
-  if (static_cast<std::uint8_t>(authority) >
-          static_cast<std::uint8_t>(PressureReferenceKind::closed_mass) ||
+  if (!case_id::known(authority) ||
       !finite(spec.closed_mass_relative_tolerance) ||
       spec.closed_mass_relative_tolerance <= 0.0 ||
       spec.closed_mass_relative_tolerance >= 1.0 ||

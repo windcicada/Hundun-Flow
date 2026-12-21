@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "ibm.hpp"
 
 #include "mesh_ibm_qr_detail.hpp"
@@ -279,7 +280,7 @@ bool valid_limits(QuadraticStencilLimits limits) noexcept {
          std::isfinite(limits.condition_limit) &&
          limits.condition_limit >= 1.0 &&
          limits.condition_limit <= kHardConditionLimit &&
-         limits.policy <= IbmReconstructionPolicy::adaptive_order &&
+         case_id::known(limits.policy) &&
          limits.minimum_linear_donors >= kHardMinimumLinearDonors &&
          limits.minimum_linear_donors <= limits.maximum_donors &&
          limits.minimum_linear_normal_bands >=

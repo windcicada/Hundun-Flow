@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "physics.hpp"
 
 #include "thermo_input_detail.hpp"
@@ -546,7 +547,7 @@ PlanFingerprint fingerprint_spec(const ThermophysicalSpec& spec) {
       for (const double coefficient : species.nasa7_high) {
         hash.real(coefficient);
       }
-      hash.integer(static_cast<std::uint64_t>(species.transport_law));
+      hash.integer(static_cast<std::uint64_t>(case_id::encode(species.transport_law)));
       hash.real(species.viscosity_reference);
       hash.real(species.transport_reference_temperature);
       hash.real(species.sutherland_temperature);
@@ -573,9 +574,7 @@ PlanFingerprint fingerprint_scalar_catalog(
     for (std::size_t index = 0U; index < catalog.size; ++index) {
       const TransportedScalarSpec& scalar = catalog.data[index];
       if (!valid_name(scalar.stable_name) ||
-          static_cast<std::uint8_t>(scalar.role) >
-              static_cast<std::uint8_t>(
-                  TransportedScalarRole::passive_scalar) ||
+          !case_id::known(scalar.role) ||
           !std::isfinite(scalar.molecular_schmidt) ||
           !(scalar.molecular_schmidt > 0.0) ||
           !std::isfinite(scalar.turbulent_schmidt) ||

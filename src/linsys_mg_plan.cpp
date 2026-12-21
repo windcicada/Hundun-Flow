@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "linsys_mg_plan_detail.hpp"
 
 namespace hundun::mg {
@@ -83,8 +84,7 @@ bool valid_operator_class(MgOperatorClass operator_class) noexcept {
 }
 
 bool valid_correction_scaling(MgCorrectionScaling scaling) noexcept {
-  return scaling == MgCorrectionScaling::residual_minimizing ||
-         scaling == MgCorrectionScaling::unit_linear;
+  return case_id::known(scaling);
 }
 
 bool valid_smoother_configuration(const NativeCartesianMgSpec& spec) noexcept {
@@ -308,7 +308,7 @@ PlanFingerprint structural_contract(const NativeCartesianMgSpec& spec,
   hash = mix(hash, static_cast<std::uint64_t>(spec.operator_class));
   if (spec.correction_scaling != MgCorrectionScaling::residual_minimizing) {
       hash = mix(hash, UINT64_C(0x6d675f756e69745f));
-      hash = mix(hash, static_cast<std::uint64_t>(spec.correction_scaling));
+      hash = mix(hash, case_id::encode(spec.correction_scaling));
   }
   hash = mix(hash, static_cast<std::uint64_t>(spec.policy.point_smoother));
   hash = mix(hash, static_cast<std::uint64_t>(spec.policy.cycle));
@@ -352,7 +352,7 @@ PlanFingerprint public_symbolic_fingerprint(
   hash = mix(hash, static_cast<std::uint64_t>(spec.operator_class));
   if (spec.correction_scaling != MgCorrectionScaling::residual_minimizing) {
     hash = mix(hash, UINT64_C(0x6d675f756e69745f));
-    hash = mix(hash, static_cast<std::uint64_t>(spec.correction_scaling));
+    hash = mix(hash, case_id::encode(spec.correction_scaling));
   }
   hash = mix(hash, static_cast<std::uint64_t>(spec.policy.point_smoother));
   hash = mix(hash, static_cast<std::uint64_t>(spec.policy.cycle));

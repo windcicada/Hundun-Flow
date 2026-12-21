@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "execution.hpp"
 
 #include "case.hpp"
@@ -722,7 +723,7 @@ std::uint64_t fixed_reconstruction_identity(
     ConvectionScheme scheme, ConvectionJacobianContext context) noexcept {
   std::uint64_t reconstruction = hash_mix(kFnvOffset, kConvectionJacobianSchema);
   reconstruction = hash_mix(reconstruction, context.collective_semantics);
-  reconstruction = hash_mix(reconstruction, static_cast<std::uint8_t>(scheme));
+  reconstruction = hash_mix(reconstruction, case_id::encode(scheme));
   return nonzero_hash(reconstruction);
 }
 
@@ -1753,8 +1754,7 @@ Status capture_cartesian_target_convection_faces(
   const std::uint8_t required_ghost_width =
       scheme == ConvectionScheme::central2 ? 1U : 2U;
   const bool valid_scheme =
-      static_cast<std::uint8_t>(scheme) <=
-      static_cast<std::uint8_t>(ConvectionScheme::tvd2);
+      case_id::known(scheme);
   const ConstFaceFieldView flux_faces[]{target_flux.x, target_flux.y,
                                        target_flux.z};
   const FaceFieldView output_faces[]{output.x, output.y, output.z};
@@ -1847,8 +1847,7 @@ Status seal_fixed_cartesian_target_convection_faces(
   bound_state = {};
   const Int3 cells = plan.cells();
   const bool valid_scheme =
-      static_cast<std::uint8_t>(scheme) <=
-      static_cast<std::uint8_t>(ConvectionScheme::tvd2);
+      case_id::known(scheme);
   const std::uint8_t required_ghost_width =
       scheme == ConvectionScheme::central2 ? 1U : 2U;
   if (plan.fingerprint() == 0U || !valid_scheme ||
@@ -1944,8 +1943,7 @@ Status differentiate_fixed_cartesian_target_convection_faces(
     ConvectionJacobianFaceDirectionalDerivative& derivative) noexcept {
   const Int3 cells = plan.cells();
   const bool valid_scheme =
-      static_cast<std::uint8_t>(scheme) <=
-      static_cast<std::uint8_t>(ConvectionScheme::tvd2);
+      case_id::known(scheme);
   const std::uint8_t required_ghost_width =
       scheme == ConvectionScheme::central2 ? 1U : 2U;
   const ConstFaceFieldView flux_faces[]{target_flux.x, target_flux.y,
@@ -2434,8 +2432,7 @@ Status cartesian_provisional_convection(
       scheme == ConvectionScheme::central2 ? 1U : 2U;
   if (!valid_transport_invocation(plan, invocation, required_ghost_width,
                                   true) ||
-      static_cast<std::uint8_t>(scheme) >
-          static_cast<std::uint8_t>(ConvectionScheme::tvd2) ||
+      !case_id::known(scheme) ||
       !detail::valid_flux_view(flux, plan.cells(),
                                invocation.required_face_flux_revision) ||
       detail::component_ranges_overlap(
@@ -3011,8 +3008,7 @@ Status reconstruct_cartesian_convection_face(
     return false;
   }();
   if (plan.fingerprint() == 0U ||
-      static_cast<std::uint8_t>(scheme) >
-          static_cast<std::uint8_t>(ConvectionScheme::tvd2) ||
+      !case_id::known(scheme) ||
       !valid_face || !std::isfinite(mass_rate) ||
       !detail::valid_cell_view(transported, cells, component, 1U,
                                required_ghost_width))
@@ -3097,8 +3093,7 @@ Status diagnose_cartesian_convection_point(
       scheme == ConvectionScheme::central2 ? 1U : 2U;
   const Int3 cells = plan.cells();
   if (plan.fingerprint() == 0U ||
-      static_cast<std::uint8_t>(scheme) >
-          static_cast<std::uint8_t>(ConvectionScheme::tvd2) ||
+      !case_id::known(scheme) ||
       component >= transported.components || cell.x < 0 || cell.y < 0 ||
       cell.z < 0 || cell.x >= cells.x || cell.y >= cells.y ||
       cell.z >= cells.z ||

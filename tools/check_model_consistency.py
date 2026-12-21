@@ -80,6 +80,49 @@ def enum_values(text, kind):
     return values
 
 
+def case_ids(text):
+    tables = {}
+    for kind, body in re.findall(r"struct Table<([\w:]+)>\s*\{(.*?)\n};", text, re.S):
+        rows = re.findall(r"\{" + kind + r"::(\w+),\s*(\d+)\}", body)
+        values = {name: int(code) for name, code in rows}
+        require(kind not in tables and len(rows) == len(values) > 0 and
+                len(set(values.values())) == len(rows) and max(values.values()) < 255,
+                f"duplicate, missing or reserved case ID in {kind}")
+        tables[kind] = values
+    return tables
+
+
+def check_case_ids(base):
+    sources = [PRODUCT / "src" / name for name in ("data_case_ids.hpp", "linsys_krylov.cpp")]
+    codes = case_ids("\n".join(read(path) for path in sources))
+    previous = case_ids("\n".join(source_at(base, path) for path in sources)) if base else codes
+    headers = [PRODUCT / "include" / name for name in ("case.hpp", "spray.hpp", "linear.hpp")]
+    now = [read(path) for path in headers]
+    old = [previous_source(base, path) for path in headers]
+    # Face indices are geometrical. The TCR tag has its own recovery registry.
+    types = set(re.findall(r"enum class (\w+)", now[0])) - {"CartesianFace", "TcrModel"}
+    types.update(("EvaporationModel", "LinearPreconditionerClass"))
+    require(set(previous) <= set(codes) and
+            {kind.split("::")[-1] for kind in codes} == types, "incomplete case ID registry")
+    for kind, values in codes.items():
+        name = kind.split("::")[-1]
+        header = {"EvaporationModel": 1, "LinearPreconditionerClass": 2}.get(name, 0)
+        require(set(values) == set(enum_values(now[header], name)),
+                f"register every {kind} choice")
+        # Before the first table the external code was the original ordinal.
+        prior = previous.get(kind)
+        if not previous and re.search(r"\benum class " + name + r"\b", old[header]):
+            prior = enum_values(old[header], name)
+        require(not prior or prior.items() <= values.items(), f"changed case ID for {kind}")
+
+    lookup = "|".join(map(re.escape, codes))
+    ordinal = re.compile(r"(?:<=|>=|>|(?<!\w)<)\s*(?:static_cast<[^>]+>\(\s*)?(?:" + lookup + r")::")
+    for path in (PRODUCT / "src").glob("*.*pp"):
+        match = ordinal.search(re.sub(r"//[^\n]*|/\*.*?\*/", "", read(path), flags=re.S))
+        require(not match, f"{path}: replace enum limit with a registered choice")
+    return codes
+
+
 def mixing_entries(text):
     text = re.sub(r"//[^\n]*", "", text)
     pattern = (r'MixingEntry<(\w+)>\s+(\w+)\s*\{\s*(\d+)U?,\s*"(\w+)",\s*'
@@ -111,11 +154,11 @@ def check_mixing(base, case, guide, inputs):
                 token in guide, f"incomplete registration for {name}")
     for file, keys in {
         "io_case_encode.cpp": ("writer.real(r.mixing_c_z)", "writer.u32(e.fields)",
-                               "writer.byte(static_cast<std::uint8_t>(e.tcr.mode)"),
+                               "writer.choice(e.tcr.mode, entry->tag)"),
         "io_case_decode.cpp": ("reader.real(r.mixing_c_z)", "reader.u32(e.fields)",
-                               "e.tcr.mode = static_cast<TcrMode>"),
+                               "case_id::decode(tcr_mode & ~0x30, e.tcr.mode)"),
         "io_case_compile.cpp": ("hash.real(r.mixing_c_z)", "hash.integer(e.fields)",
-                                "hash.integer(static_cast<std::uint8_t>(e.tcr.mode))"),
+                                "hash.integer(case_id::encode(e.tcr.mode))"),
     }.items():
         data = read("src/" + file)
         for key in keys:
@@ -250,6 +293,7 @@ def check(base, log):
     reaction = inventory["ReactionMode"]
     reaction["mixing"] = check_mixing(base, case, guide, reaction["inputs"])
     inventory["TcrModel"] = check_history(case)
+    inventory["case_ids"] = check_case_ids(base)
     return inventory
 
 

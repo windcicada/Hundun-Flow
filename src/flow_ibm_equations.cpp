@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "discrete_diffusion_faces_detail.hpp"
 #include "ibm.hpp"
 #include "flow.hpp"
@@ -1622,8 +1623,7 @@ Status IbmEquationInterfacePlan::add_source_convection_correction_impl(
     box = {{0, 0, 0}, cells};
   if (!detail::valid_kernel_box(box, cells) || !std::isfinite(scale) ||
       (scheme != nullptr &&
-       static_cast<std::uint8_t>(*scheme) >
-           static_cast<std::uint8_t>(ConvectionScheme::tvd2)))
+       !case_id::known(*scheme)))
     return {StatusCode::invalid_plan, kIbmEquationApply};
 
   const std::uint8_t transported_component =
@@ -2618,7 +2618,7 @@ Status detail::IbmScalarTransport::convection_impl(const IbmEquationInterfacePla
   if(!status) return status;
   const auto& kernels=*plan.kernels_; const Int3 cells=kernels.cells();
   if(!detail::valid_kernel_box(box,cells) ||
-     static_cast<unsigned>(scheme)>static_cast<unsigned>(ConvectionScheme::tvd2) ||
+     !case_id::known(scheme) ||
      !detail::valid_cell_view(q,cells,0U,1U,scheme==ConvectionScheme::central2 ? 1U : 2U) ||
      !detail::valid_cell_view(rate,cells,0U,1U) || detail::field_views_overlap(q,rate) ||
      detail::cell_face_views_overlap(rate,flux.x) ||

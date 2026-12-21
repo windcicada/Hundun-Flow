@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "io_case_wire_detail.hpp"
 #include "chem_control_detail.hpp"
 #include "app_spray_detail.hpp"
@@ -20,6 +21,13 @@ namespace hundun::case_input {
 class WireWriter {
  public:
   void byte(std::uint8_t value) { bytes_.push_back(value); }
+
+  template<class T> void choice(T value, std::uint8_t flags = 0U) {
+    static_assert(case_id::round_trips<T>(), "invalid case mapping");
+    const auto code = case_id::encode(value);
+    if (code == case_id::unknown) valid_ = false;
+    byte(code | flags);
+  }
 
   void u16(std::uint16_t value) {
     byte(static_cast<std::uint8_t>(value & 0xffU));
@@ -66,15 +74,19 @@ class WireWriter {
     return bytes_.size() <= detail::kMaxWireBytes;
   }
 
-  std::vector<std::uint8_t> take() && { return std::move(bytes_); }
+  std::vector<std::uint8_t> take() && {
+    if (!valid_) return {};
+    return std::move(bytes_);
+  }
 
  private:
+  bool valid_{true};
   std::vector<std::uint8_t> bytes_;
 };
 
 void write_boundary(WireWriter& writer, const BoundaryFaceSpec& face) {
-  writer.byte(static_cast<std::uint8_t>(face.flow_kind));
-  writer.byte(static_cast<std::uint8_t>(face.thermal_kind));
+  writer.choice(face.flow_kind);
+  writer.choice(face.thermal_kind);
   writer.real3(face.velocity);
   writer.real3(face.direction);
   writer.real3(face.backflow_velocity);
@@ -91,9 +103,9 @@ void write_boundary(WireWriter& writer, const BoundaryFaceSpec& face) {
   writer.u16(static_cast<std::uint16_t>(face.scalars.size()));
   for (const ScalarBoundarySpec& scalar : face.scalars) {
     static_cast<void>(writer.text(scalar.stable_name));
-    writer.byte(static_cast<std::uint8_t>(scalar.kind));
+    writer.choice(scalar.kind);
     writer.real(scalar.value);
-    writer.byte(static_cast<std::uint8_t>(scalar.backflow_kind));
+    writer.choice(scalar.backflow_kind);
     writer.real(scalar.backflow_value);
   }
 }
@@ -104,7 +116,7 @@ void write_transported_scalars(
   writer.u16(static_cast<std::uint16_t>(scalars.size()));
   for (const TransportedScalarSpec& scalar : scalars) {
     static_cast<void>(writer.text(scalar.stable_name));
-    writer.byte(static_cast<std::uint8_t>(scalar.role));
+    writer.choice(scalar.role);
     writer.real(scalar.molecular_schmidt);
     writer.real(scalar.turbulent_schmidt);
   }
@@ -128,9 +140,8 @@ void write_solver(WireWriter &writer, const SolverSpec &value, bool extended) {
   writer.u32(value.pressure.maximum_iterations);
   writer.u32(value.pressure.true_residual_interval);
   if (extended) {
-    writer.byte(static_cast<std::uint8_t>(value.pressure.algorithm));
-    writer.byte(
-        static_cast<std::uint8_t>(value.pressure.mg_correction_scaling));
+    writer.choice(value.pressure.algorithm);
+    writer.choice(value.pressure.mg_correction_scaling);
   }
   writer.u32(value.pressure.krylov_restart);
   writer.real(value.terminal.eos);
@@ -140,17 +151,17 @@ void write_solver(WireWriter &writer, const SolverSpec &value, bool extended) {
 }
 
 void write_schemes(WireWriter& writer, const SchemeSpec& value) {
-  writer.byte(static_cast<std::uint8_t>(value.momentum));
-  writer.byte(static_cast<std::uint8_t>(value.enthalpy));
-  writer.byte(static_cast<std::uint8_t>(value.species));
-  writer.byte(static_cast<std::uint8_t>(value.passive_scalar));
-  writer.byte(static_cast<std::uint8_t>(value.diffusion));
+  writer.choice(value.momentum);
+  writer.choice(value.enthalpy);
+  writer.choice(value.species);
+  writer.choice(value.passive_scalar);
+  writer.choice(value.diffusion);
   writer.real(value.limiter);
 }
 
 void write_time(WireWriter& writer, const TimeControlSpec& value) {
-  writer.byte(static_cast<std::uint8_t>(value.control));
-  writer.byte(static_cast<std::uint8_t>(value.scheme));
+  writer.choice(value.control);
+  writer.choice(value.scheme);
   writer.real(value.initial_dt);
   writer.real(value.minimum_dt);
   writer.real(value.maximum_dt);
@@ -187,7 +198,7 @@ void write_thermophysics(WireWriter& writer,
     for (const double coefficient : species.nasa7_high) {
       writer.real(coefficient);
     }
-    writer.byte(static_cast<std::uint8_t>(species.transport_law));
+    writer.choice(species.transport_law);
     writer.real(species.viscosity_reference);
     writer.real(species.transport_reference_temperature);
     writer.real(species.sutherland_temperature);
@@ -221,8 +232,7 @@ Status serialize_model(const ValidatedModel& model,
         !detail::valid_reaction_spec(model.reaction) ||
         (model.spray && !detail::valid_spray_spec(*model.spray)) ||
         !valid_canonical_mesh(model.mesh) ||
-        static_cast<std::uint8_t>(model.pressure_reference) >
-            static_cast<std::uint8_t>(PressureReferenceKind::closed_mass) ||
+        !case_id::known(model.pressure_reference) ||
         !valid_solver(model.solver) || !valid_schemes(model.schemes) ||
         !valid_time(model.time) ||
         (model.solver.coupling == CouplingKind::outer_corrected &&
@@ -252,8 +262,7 @@ Status serialize_model(const ValidatedModel& model,
             detail::kMaxReferencedFiles ||
         model.data_files.size() > std::numeric_limits<std::uint16_t>::max() ||
         (model.immersed_boundary.has_value() &&
-         model.immersed_boundary->reconstruction_policy >
-             IbmReconstructionPolicy::adaptive_order) ||
+         !case_id::known(model.immersed_boundary->reconstruction_policy)) ||
         !unique_reference_paths(model)) {
       return invalid_case(detail_wire);
     }
@@ -290,11 +299,11 @@ Status serialize_model(const ValidatedModel& model,
     }
     if (model.time.convective_cfl_definition != ConvectiveCflDefinition::outgoing_sum) {
       writer.byte(kCflDefinitionWireVersion);
-      writer.byte(static_cast<std::uint8_t>(model.time.convective_cfl_definition));
+      writer.choice(model.time.convective_cfl_definition);
     }
     if (model.spray && model.spray->evaporation != spray::EvaporationModel::abramzon_sirignano) {
       writer.byte(kSprayEvaporationWireVersion);
-      writer.byte(static_cast<std::uint8_t>(model.spray->evaporation));
+      writer.choice(model.spray->evaporation);
     }
     if (model.turbulence == TurbulenceKind::smagorinsky) {
       if (!std::isfinite(model.smagorinsky_coefficient) || model.smagorinsky_coefficient < 0.0)
@@ -322,10 +331,10 @@ Status serialize_model(const ValidatedModel& model,
                                           : kSimpleWireVersion)
                        : (extended_solver ? kPressureAlgorithmWireVersion
                                           : kWireVersion))));
-    writer.byte(static_cast<std::uint8_t>(model.mesh.kind));
-    writer.byte(static_cast<std::uint8_t>(model.turbulence));
-    writer.byte(static_cast<std::uint8_t>(model.pressure_reference) |
-        (model.thermophysics.fixed_pressure_pa > 0 ? 0x10 : 0));
+    writer.choice(model.mesh.kind);
+    writer.choice(model.turbulence);
+    writer.choice(model.pressure_reference,
+                  model.thermophysics.fixed_pressure_pa > 0 ? 0x10 : 0);
     if (model.thermophysics.fixed_pressure_pa > 0) writer.real(model.thermophysics.fixed_pressure_pa);
     writer.real3(model.mesh.lower);
     writer.real3(model.mesh.upper);
@@ -370,14 +379,10 @@ Status serialize_model(const ValidatedModel& model,
     write_thermophysics(writer, model.thermophysics);
     writer.u16(static_cast<std::uint16_t>(model.data_files.size()));
     writer.byte(model.immersed_boundary.has_value() ? 1U : 0U);
-    writer.byte(model.immersed_boundary.has_value()
-                    ? static_cast<std::uint8_t>(
-                          model.immersed_boundary->fluid_side)
-                    : 0U);
-    writer.byte(model.immersed_boundary.has_value()
-                    ? static_cast<std::uint8_t>(
-                          model.immersed_boundary->reconstruction_policy)
-                    : 0U);
+    writer.choice(model.immersed_boundary ? model.immersed_boundary->fluid_side
+                                         : ImmersedFluidSide::outside);
+    writer.choice(model.immersed_boundary ? model.immersed_boundary->reconstruction_policy
+                                         : IbmReconstructionPolicy::strict_quadratic);
     for (const fs::path& path : model.data_files) {
       if (!writer.text(path.generic_string())) {
         return invalid_case(detail_wire);
@@ -389,8 +394,8 @@ Status serialize_model(const ValidatedModel& model,
     }
     if (model.reaction.mode != ReactionMode::none) {
       const auto& r = model.reaction;
-      writer.byte(static_cast<std::uint8_t>(r.mode));
-      writer.byte(static_cast<std::uint8_t>(r.representation));
+      writer.choice(r.mode);
+      writer.choice(r.representation);
       if (!writer.text(r.mechanism_sha256) || !writer.text(r.phase) ||
           !writer.text(r.mechanism_file.generic_string())) return invalid_case(detail_wire);
       writer.real(r.analytic_rate_s); writer.real(r.analytic_cp_j_per_kg_k);
@@ -402,8 +407,9 @@ Status serialize_model(const ValidatedModel& model,
         writer.u32(e.fields); writer.u64(e.seed);
         writer.u32(static_cast<std::uint32_t>(e.initial_species_offsets.size()));
         for (double v : e.initial_species_offsets) writer.real(v);
-        const auto* model=comb::tcr_entry(e.tcr.model);
-        writer.byte(static_cast<std::uint8_t>(e.tcr.mode) | (model ? model->tag : 0x30));
+        const auto* entry = comb::tcr_entry(e.tcr.model);
+        if (!entry) return invalid_case(detail_wire);
+        writer.choice(e.tcr.mode, entry->tag);
         writer.u32(static_cast<std::uint32_t>(e.tcr.reactants.size()));
         for (const auto& name : e.tcr.reactants)
           if (!writer.text(name)) return invalid_case(detail_wire);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "data_case_ids.hpp"
 #include "mesh_partition_detail.hpp"
 
 #include "ibm.hpp"
@@ -140,7 +141,7 @@ bool valid_stencil_limits(QuadraticStencilLimits limits) noexcept {
          limits.minimum_normal_bands >= 3U &&
          std::isfinite(limits.condition_limit) &&
          limits.condition_limit >= 1.0 && limits.condition_limit <= 1.0e8 &&
-         limits.policy <= IbmReconstructionPolicy::adaptive_order &&
+         case_id::known(limits.policy) &&
          limits.minimum_linear_donors >= 4U &&
          limits.minimum_linear_donors <= limits.maximum_donors &&
          limits.minimum_linear_normal_bands >= 2U &&
@@ -533,7 +534,7 @@ PlanFingerprint compile_contract(const CartesianGeometryPlan& geometry,
   hash.integer(limits.stencil.maximum_reach);
   hash.integer(limits.stencil.minimum_normal_bands);
   hash.real(limits.stencil.condition_limit);
-  hash.integer(static_cast<std::uint8_t>(limits.stencil.policy));
+  hash.integer(case_id::encode(limits.stencil.policy));
   hash.integer(limits.stencil.minimum_linear_donors);
   hash.integer(limits.stencil.minimum_linear_normal_bands);
   hash.integer(limits.stencil.standard_reach);
