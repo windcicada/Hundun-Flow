@@ -70,8 +70,9 @@ physical boundaries, positivity checks and stability requirements.
 ## Step ownership
 
 The CLI and `ApplicationService::run` use the same case selector.
-A [structured COAST case](coast-run.md) declares `coast.in` and has its
-own native state. Existing JSON cases and archives keep their original
+The [structured COAST reader](../coast.md) accepts an original deck, its
+matching JL4 JSON or an imported [partition set](coast-run.md).
+Existing general JSON cases and archives keep their original
 semantics. Mode and tracing participate in the rank agreement. Keep the
 two checkpoint families separate.
 

@@ -1,0 +1,73 @@
+# 离散格式与求解流程
+
+从[运行入口](../src/app_run.cpp)辨认求解路径，再核对方程、离散、线性后端和停止条件。COAST 原例支持的配置由[原例解析与检查](../src/io_coast_case.cpp)限定。通用算例由[模型校验](../src/data_case_validation.cpp)和[计算计划](../src/data_plan_build.cpp)共同决定可执行组合。相近的算法名在不同路径上有各自的单位、精度和停止条件。
+
+## COAST 的一个时间步
+
+本节对应可压缩分支的七组分、四物理场、一个降噪辅助场。原例 `input.d` 或相应的 JSON 经[原例初始化](../src/io_coast_start.cpp)设置 `itnum`、`icycl`、`tol`、步长控制及物理参数。已转换的 `coast.in` 由[分区入口](../src/io_coast_input.cpp)加载。两种起点都要核实场值及历史，分区输入验证不能覆盖原档读取。
+
+| 阶段 | 执行位置 | 每步工作与依赖 |
+| --- | --- | --- |
+| 步首 | [prepare_flow](../src/flow_predict_detail.hpp) | 保存速度等流动槽、绝压和密度。更新压力梯度、入口、分子黏度、Vreman 黏度、扩散系数和步长。先计算残差尺度，再保存 PDF 历史并用前一时刻的物理场均值重置场 0 的当前层和步首层 |
+| 随机源 | [advance_step](../src/app_step.cpp)、[抽样](../src/pdf_noise.cpp) | 应用启用的步长上限和增长约束。根进程抽取 6 个随机数，广播三方向共 12 个成对符号，构造物理场随机源 |
+| PDF 输运 | [次序](../src/pdf_schedule_detail.hpp)、[装配和求解](../src/pdf_transport_detail.hpp) | 场 0 先完成两遍。场 1 至 4 依次各做两遍，每遍按组分次序解 7 个比摩尔数和 1 个比焓。共 80 次标量求解，包括氮气。生产分组路径共装配 10 组共享隐式行 |
+| 闭合与反应 | [场反应](../src/pdf_reaction_detail.hpp)、[反应器](../src/chem_reactor_detail.hpp) | 完成全部输运后闭合物理场。用输运后的组分和进入本步反应时已有的逐场温度、密度做化学积分。将物理场平均增量加到辅助场，再次闭合物理场 |
+| 物性 | [状态更新](../src/pdf_state_detail.hpp)、[热力学反演](../src/pdf_recovery_detail.hpp) | 步内先取物理场矩，再反演五场。首次读取物理档时只反演四个物理场，在必要的焓修复后取矩。载体密度的降噪与时间导数见[变量表](variables.md) |
+| 流动外迭代 | [advance_flow](../src/flow_step_detail.hpp) | 按输入执行 `itnum` 轮。各轮重建居中密度和中点场，第二轮起更新压力梯度和 Vreman 黏度。依次输运三个速度分量和混合分数，求一次压力修正，更新速度、压力、密度和面通量。流动部分共 `5 × itnum` 次线性求解 |
+| 步末 | [流动提交](../src/flow_step_detail.hpp)、[步末检查](../src/app_step.cpp) | 末轮后计算 `dpdt=(p−pold)/dt`，供下步使用。检查流体单元密度、温度、绝压为正及速度等数值有限，更新步号和时间 |
+
+[逐场反演](../src/pdf_recovery_detail.hpp)从 300 K 开始，采用双精度 Newton 迭代，温度增量绝对值不超过 0.01 K 时收敛，至多 200 次。反演失败时，[热力学修复](../src/pdf_state_detail.hpp)只对可用的有限状态按温度下限重算密度和焓，原例下限取单精度 273.15 K。修复失败会中止该步。每轮外迭代开始时用当前载体密度与步首密度重新居中。
+
+原例的 `itnum` 控制外迭代，线性求解各自判停。PDF 激活时，流动焓槽 5 的迭代上限为零。PDF 槽 6 至 45 各自采用控制数组的第 7 项。外迭代不重做四场输运、反应和热力学反演，流动求解次数和线性迭代次数应分开计数。
+
+### 与 COAST Fortran 例程的对应关系
+
+下表按原程序的调用职责索引。原例入口按当前支持的网格、边界、燃料和物理开关组装这些步骤。原程序同一文件中的其他条件分支仍需逐项核实。
+
+| Fortran 源程序或例程 | C++ 入口 | 对应范围 |
+| --- | --- | --- |
+| `start_read.F90`、`start_pdf.F90`、`CalcTemperature(1)`、`moment` | [流动和 PDF 记录](../src/io_coast_restart.cpp)、[初始边界](../src/io_coast_init.cpp)、[物性恢复](../src/thermo_coast.cpp) | 分区普通流动和物理场档。原生检查点走独立恢复路径 |
+| `geom.F90`、`wt.F90`、`module_coast_boundary_apply.F90` | [网格](../src/io_coast_mesh.cpp)、[边界](../src/bc_coast.cpp) | 当前结构网格的几何量、标签、入口和浸入边界 |
+| `app/coast_legacy_driver.F90` 中的 `inlet_profile_update`、`viscos`、`gamma_vreman`、`courant`、`ewt`、`ewt_pdf` | [步首处理](../src/flow_predict_detail.hpp)、[位于主步内的控制](../src/app_step.cpp) | 入口、黏度、步长和各方程尺度 |
+| `fieldpdf.F90` 中的 `stochastic`、`gam_tvd`、`condif`、`source_pdf`、`mixer`、`cgstab` | [随机源](../src/pdf_noise.cpp)、[PDF 输运](../src/pdf_transport_detail.hpp)、[IEM](../src/pdf_mix_iem.cpp) | 成对随机增量、面扩散、混合源和标量求解 |
+| `checkmass`、`reactor`、`moment`、`CalcTemperature`、`coast_pdf_density_time_state` | [反应和物性](../src/pdf_reaction_detail.hpp)、[时层](../src/pdf_state_detail.hpp) | 物理场闭合、JL4、取矩、热力学与降噪 |
+| `solve_transport_bicgstab`、`gvctr`、`press`、`compress`、`solve_pressure_cg`、`update` | [流动外迭代](../src/flow_step_detail.hpp)、[压力投影](../src/flow_projection_detail.hpp) | 三个速度和混合分数、预测面通量、压力方程、状态与通量修正 |
+| `coast_screen_record_solver`、`coast_stage_output_schedule`、`finish.F90` | [日志](../src/io_coast_screen.cpp)、[运行驱动](../src/app_coast.cpp)、[物理档](../src/io_coast_restart.cpp) | 步末诊断、输出节奏和普通重启布局 |
+
+### 通量、限制器与组分闭合
+
+- [TVD 登记](../src/discrete_tvd_detail.hpp)中 `kTvd` 的诊断编号为 1。开关 0 保留中心插值，1 选择 TVD。每轮在分区内计算流体单元的最大 `速率 × √(drhodp)`。超过 `high_mach_tvd_threshold` 时，该分区三个速度分量同时启用 TVD。该判据只选择格式，当前路径没有对应的人工速度截断。
+- PDF 的面扩散系数从两侧插值得到，流固交界用流体侧值。当有向通量与体积乘积为正且偏移 0、1、2 均为流体时，外侧斜率用偏移 −1，否则用 +2。对同场八个分量逐项计算 `1−clamp(2r,0,1)`，其中 r 为外侧斜率与带符号小量保护的中心斜率之比。面系数取已有扩散与各分量限制项的最大值。[装配](../src/pdf_assembly_detail.hpp)将压力功放在满足邻接和边界条件的焓右端。
+- 限制器需要两层邻区，紧凑线性系统使用一层。生产路径将相同隐式行的右端分组，按场、按遍重置分解缓存。每个分量保留自己的初值、步首值、源、残差尺度与判停。更新自有单元时保留步首传入的重叠区。分区通信见[邻层交换](../src/mpi_block_detail.hpp)。
+- [组分闭合](../src/pdf_schedule_detail.hpp)对物理场七个比摩尔数取非负值，按顺序以双精度累加其与输运分子量的乘积。氮气按其余六组分的质量余量回算，余量保留符号。闭合不截断比焓。日志 `defect` 为首次修正氮气前质量分数和偏离 1 的最大绝对值。域质量收支需另看[收支定义](variables.md)。
+
+### 残差及停止条件
+
+[残差尺度](../src/flow_predict_detail.hpp)在步首形成一次，整个时间步沿用。对标量 q，先在自有单元及各分区取 `B(q)=max(small,max((ρq)²))`。标量尺度为 `√B(q)/rtime`。三个速度分量共用 `√(B(u)+B(v)+B(w))/rtime`。压力修正尺度为 `√(Σ分区(small+Σ单元ρ²)/Σ分区N自有)/rtime`。输入的参考时间 `rtime` 与当前步长 `dt` 分别使用。
+
+| 方程 | 线性算法与监测值 | 达到上限仍超差时的处理 |
+| --- | --- | --- |
+| PDF、动量和混合分数 | [BiCGStab 与 DILU](../src/linsys_bicgstab_detail.hpp)。`initial` 为初始残差绝对值的全局最大值，`error` 为当前全局峰值除以相应尺度 | 仅辅助场允许取残差最小的迭代解，报告最小归一化残差。物理场、速度及混合分数返回无效 |
+| 压力修正 | [体积加权 CG](../src/flow_projection_detail.hpp)，分区内不完全分解。原例要求 `legacy_iccg`，备用后端为 `none`。初始值取未乘体积的右端峰值，迭代时用 `max(abs(r/(V+small)))/scale` | 取残差最小的迭代解，日志保留最后一次归一化残差。`p_res` 不能直接当作对写回解重新计算的真实残差 |
+
+迭代循环在 `error > tol` 且次数小于对应上限时继续。非法分解、除零和非有限结果有独立失败分支。压力和辅助场到限后可能返回有效解，排查时应同时看迭代数、残差及域收支。
+
+### 工作量与计时
+
+`COAST` 行中 `pdf`、`flow` 的两个数依次表示求解次数和迭代总数。`active`、`vode`、`rhs`、`jac`、`limited` 分别累计活跃反应器、积分步、右端评价、雅可比评价和热力学修复次数。启用跟踪后，`PREP`、`SWEEP`、`FLOW` 可定位初始尺度、切换格式的分区数和每轮流动方程首末残差。
+
+`total_s` 从步首保存工作数组之前计至步末同步屏障之后。准备、反应和流动三段及总时长分别取进程最大值。分段最大值可能来自不同进程，不能直接相加代替总时长。原例日志、检查点和可视化写出另计。对比程序时须对齐步首、步长、物理与迭代参数、精度、分区与绑定、输出开关和计时边界。
+
+## 通用算例
+
+[声明](../include/case.hpp)给出类型和结构体初值。[JSON 解析](../src/io_case_json.cpp)决定哪些项必须显式提供。输入能解析后仍需检查[计划支持范围](../src/data_plan_build.cpp)。
+
+| 输入 | 适用范围与实际调用 |
+| --- | --- |
+| `schemes.momentum`、`enthalpy`、`species`、`passive_scalar` | 各自选择 `central2`、`limited_central2` 或 `tvd2`，`limiter` 在 [0,1] 内。扩散 `diffusion` 仅支持 `central2`。沿[焓输运](../src/flow_enthalpy.cpp)可追到[笛卡尔面对流](../src/discrete_diffusion.cpp)。通用 `tvd2` 与 COAST 的 `tvd` 分开登记 |
+| `time.scheme` | `backward_euler` 使用后向欧拉。`cn_be` 使用中点动量和后向欧拉质量、组分及总能量，见[外迭代驱动](../src/flow_cn_step.cpp)。`variable_bdf2` 有枚举和解析，当前产品计划拒绝该组合 |
+| 耦合与停止 | `cn_be` 将历史 `piso` 调度名归为 `outer_corrected`，要求边界绝压参考。仅此时间分支接受 `cold_stopping` 和非零 `reference_outer_iterations`。指定 1 至 64 轮时按该轮数执行，零表示由残差控制。其他分支按可用的 PISO 或 SIMPLE 调度执行 |
+| `solver.pressure_linear.algorithm` | [通用 PISO 压力核](../src/flow_piso.cpp)分派至 [FGMRES](../src/linsys_fgmres.cpp) 或 [BiCGStab](../src/linsys_bicgstab.cpp)。[CN/BE 压力核](../src/flow_cn_pressure.cpp)在 `dual_esf` 分支调用 BiCGStab，其余分支支持上述两种算法及 [PCG](../src/linsys_pcg.cpp)。PCG 对应日志中的 ICCG |
+| 线性及终态检查 | 未提供算法名时采用 FGMRES。解析器为 FGMRES 设置 `residual_minimizing`，要求 `krylov_restart` 在 2 至 64 之间，为 BiCGStab、PCG 设置 `unit_linear`，要求零重启长度。线性绝对与相对容差、最大迭代数、真实残差复核间隔与 `terminal_tolerances` 分开设置。后者包括状态方程、连续性、闭域质量和压力基准，按适用条件检查，见[收敛判定](../src/flow_piso_convergence.cpp)和[结果提交](../src/flow_piso_publish.cpp) |
+
+新增离散格式或线性算法时，按[模型登记与检查](models.md)核实声明、输入、序列化、执行分支和异常路径。对比同一输入时同时检查通量或残差的数值响应以及实际后端标识。

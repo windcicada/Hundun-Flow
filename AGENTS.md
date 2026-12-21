@@ -10,6 +10,8 @@
 
 ### Source and data contracts
 
+- Start with the [source map](docs/files.md), [module boundaries](docs/architecture.md), [model registry](docs/models.md), [schemes](docs/schemes.md) and [continuation semantics](docs/restart.md). Run `python3 -B tools/check_architecture.py --base HEAD` and verify the affected runtime path. Keep original Fortran input, paired JSON, imported partition datasets and native checkpoints distinct.
+
 - Use one flat source tree in the repository root. Product code lives in src and declarations in include. Use the hundun namespace. Follow [naming rules](docs/development/naming-and-style.md). No version directories, forwarding headers or aliases for retired C++ interfaces.
 - Retain case keys, physical meanings, wire formats, restart history, VisIt associations and runtime defaults. Keep changes to numerical behavior separate from structural moves. Verify original case input, native partition input and visualization readback separately.
 - Register production units in the root CMake manifest. Check ownership, model IDs, capabilities, required fields and restart policy before adding a model.

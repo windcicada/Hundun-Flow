@@ -24,7 +24,9 @@ Temperature recovery, species closure and the CFL check remain active.
 The [matched reference](../releases/gtmc-coast-parity.md) at `5788997`
 retains the original internal clipping for reproducibility.
 
-## Input
+## Imported partition input
+
+For an original Fortran working directory, follow the [physical input and direct restart path](../coast.md).
 
 Use a separate case directory. Its `coast.in` contains one whitespace
 separated record in this order.

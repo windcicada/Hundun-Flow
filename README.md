@@ -12,6 +12,8 @@ The name comes from the “Western Mountains” chapter of *Shan Hai Jing* (*Cla
 
 ## Software architecture
 
+[Source map](docs/files.md) · [Execution paths](docs/architecture.md) · [Model selection](docs/models.md) · [Variables](docs/variables.md) · [Schemes](docs/schemes.md)
+
 The implementation has a flat source layout with modules grouped by responsibility. Public headers reside in `include`, and implementations reside in `src`. The root `VERSION` file defines the product version.
 
 | Layer / source prefix | Responsibility | Interface boundary |
@@ -92,6 +94,9 @@ Liquid-property conventions and evaporation details are given in [liquid propert
 | Agent-assisted development | Named interfaces, case checks, contribution rules, and run evidence give coding agents the same verifiable numerical contracts used in manual development. |
 
 ## Build and run
+
+For this source tree see [build and deployment](docs/build.md),
+[original COAST cases](docs/coast.md) and [continuation](docs/restart.md).
 
 ### Packaged runtime
 

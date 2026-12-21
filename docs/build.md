@@ -1,5 +1,7 @@
 # 编译、部署与检查
 
+[程序结构](architecture.md) · [源码索引](files.md) · [原始算例启动](coast.md) · [重启与写出](restart.md)
+
 Linux 构建需要 CMake 3.21 及以上、C 编译器、C++17 编译器、MPI 3 的 C 接口和线程库。日常入口使用 GNU Make。请从 Git 工作树或含已展开 `.git_archival.txt` 的源码包构建，以便记录源代码身份。
 
 ## 常用命令

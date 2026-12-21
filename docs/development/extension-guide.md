@@ -53,7 +53,7 @@ reaction, ensemble and mixing parameters. Preserve field order, seed,
 step index and transport caches in the caller.
 
 For each physical species or enthalpy equation the
-[transport caller](../../src/app_trial.cpp)
+[transport caller](../../src/pdf_trial_transport.cpp)
 passes the scalar mean, local cell volume V (m³), and molecular and
 turbulent dynamic viscosities (Pa s) to `mixing_source`. The registered
 model calls [iem_source](../../src/pdf_mix_iem.cpp) with
@@ -157,13 +157,13 @@ Use the two-rank variant for changes to distributed reductions.
 
 ## Focused checks
 
-From the configured build directory, select the affected test by its
-exact name. For example, after building the corresponding targets run
+The example source files above document the response to check. The
+[active manifest](../../tests/CMakeLists.txt) builds the PDF group and
+the three TCR cases. From a configured test build use
 
 ```sh
-ctest --output-on-failure -R '^models_esf$'
+ctest --output-on-failure --no-tests=error -R '^(pdf_group|tcr|tcr_dynamic|tcr_dyn711)$'
 ```
 
-For a change to step order or recovery, follow the
-[solver acceptance rules](../alg.md) after the focused check. Keep
-structural changes separate from numerical changes.
+For changes to step order or recovery follow the [physical input path](../coast.md)
+and [restart checks](../restart.md). Keep structural changes separate from numerical changes.
