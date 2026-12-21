@@ -23,6 +23,7 @@
 
 #include "app_driver_detail.hpp"
 #include "app_control_detail.hpp"
+#include "solver_pdf_trace_detail.hpp"
 #include "app_evidence_detail.hpp"
 #include "app_identity_detail.hpp"
 #include "hundun/v04_app.hpp"
@@ -762,6 +763,7 @@ static Status run_application(MPI_Comm communicator,
       report.failure_phase = ApplicationFailurePhase::advance;
       timing.phase(2U);
       detail::ApplicationAttemptObserver observation{&options.run_directory, rank, {}, run.trace_stages};
+      const detail::PdfTrace pdf_trace(run.trace_stages && rank == 0);
       status = driver.advance(time_limits, step,
           {&observation,detail::ApplicationAttemptObserver::observe});
       const auto observed=detail::output_collective_status(communicator,observation.status);

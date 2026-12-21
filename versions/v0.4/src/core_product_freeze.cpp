@@ -24,6 +24,7 @@
 #include "local_timing_detail.hpp"
 #include "solver_cartesian_detail.hpp"
 #include "solver_pdf_detail.hpp"
+#include "solver_pdf_trace_detail.hpp"
 #include "solver_cold.hpp"
 #include "solver_iccg.hpp"
 #include "solver_mixture_step_detail.hpp"
@@ -10710,6 +10711,10 @@ Status ProductDriver::Impl::try_step(
             }
             retry_ready[sweep][c]=true;
             ++pdf_calls;pdf_iterations+=solved.iterations;
+            detail::PdfTrace::equation(step.accepted_step+1U, pdf_calls, field,
+                bound_round+1, sweep+1, component, heat, solved.iterations,
+                runtime.use_retry_increment, runtime.patch!=nullptr,
+                solved.final_true_residual, reference_scale[c], tolerance*reference_scale[c]);
             pdf_caps+=solved.termination==LinearTermination::maximum_iterations;
             pdf_interior_reuses+=face_basis.reuse_interior(rows.data());
             pdf_maximum=std::max(pdf_maximum,solved.final_true_residual/reference_scale[c]);
