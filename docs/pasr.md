@@ -113,6 +113,6 @@ SGS 热输运刷新按单元复用完全相同 T/Y 与输运模型身份对应�
 两步对照通过，全部保存场、历史率和面通量逐位一致；这项等价复用
 不改变方法指纹，也不代表完整 COAST 性能验收已经通过。
 
-回归入口：`v04_reaction_selection` 覆盖默认/显式分派、非法输入、偶数多场
-身份及跨输入拼写续算；`v04_pasr_pure` 覆盖真实 Cantera 纯组分初算与恢复；
-`v04_models_combustion` 覆盖时间尺度及反应分数极限。
+回归入口：`reaction_selection` 覆盖默认/显式分派、非法输入、偶数多场
+身份及跨输入拼写续算；`pasr_pure` 覆盖真实 Cantera 纯组分初算与恢复；
+`models_combustion` 覆盖时间尺度及反应分数极限。

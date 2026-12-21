@@ -41,7 +41,7 @@ COAST maxima. `coast.mean_seconds` always retains the historical master clock.
 The matched denominator appears under `comparability.coast_mean_seconds`.
 A single valid window cannot establish a sustained speedup or physical accuracy.
 
-The [synthetic fixture](../versions/v0.4/tests/integration/hot_report_test.py)
+The [synthetic fixture](../tests/integration/hot_report_test.py)
 in `ReportTest.pair` generates a minimal `paired-hot-v1` JSON example. Supply
 full-precision measurements, including warmup, using the following structure.
 
@@ -95,7 +95,7 @@ The development bridge accepts an explicit option for a current-state transfer
 whose cell velocities do not represent the prescribed external mass-flow faces.
 
 ```sh
-mpiexec -n 4 v04_pdf_import CASE TRANSFER NEW_RESTART --rebuild-patch-flux
+mpiexec -n 4 pdf_import CASE TRANSFER NEW_RESTART --rebuild-patch-flux
 ```
 
 Use an isolated writable transfer copy. The legacy bridge writes its audit to

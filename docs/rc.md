@@ -77,7 +77,7 @@ ESF 的物理组分／元素账本，128 进程实场收支通过；同起点新
 
 60 个状态覆盖 1/5 bar、300/800/1200/1800/2300 K，以及 H2 质量分数
 0、1e-16、1e-12、1e-8、1e-4、0.03。C++ 驱动链接当前正式构建的
-`libhundun_v04_core.a` 与 `libhundun_v04_portable_cantera.a`，使用
+`libhundun_solver.a` 与 `libhundun_portable_cantera.a`，使用
 真实后端查询和连续焓配置。
 
 | H2 质量分数 | 净质量生成率 L∞ 最大相对差异 |
@@ -174,14 +174,14 @@ python3 tools/iem.py --source check/im --output check/im
 通量在上风极限先消去下游系数，保留原有组成检查。完整三组分
 算子通过零浓度、共同通量、单元闭合检查。
 
-原生测试 `v04_esf_mixture_mpi_1/2/4` 使用三种惰性同分异构组分，
+原生测试 `esf_mixture_mpi_1/2/4` 使用三种惰性同分异构组分，
 空间模板为 `(0,.6,.4)`、`(.2,.7,.1)`、`(.5,.5,0)` 的正浓度仿射
 变换 `Y'=0.001+0.997Y`。2 场和 4 场均完成整步；化学接口收到的
 输运更新与 COAST 公共面系数参考最大差异 2.775558e-17。单独恢复
 逐组分重构后，同一正浓度测试再次在随机场组成检查处失败，证据
 为 `check/im/old.log` 与 `old.json`。
 
-原始零浓度模板保留为 `v04_esf_mixture_test --zero` 诊断入口。
+原始零浓度模板保留为 `esf_mixture_test --zero` 诊断入口。
 其随机场准备已通过，后续 BE/PISO 均值预测器在阶段 10 记录
 `985 / high_quantity_bdf`，组成余量约 -1.74094e-4。公共输运向
 均值预测、校正和完整残差的接线列为接续工作，零浓度整步验收
@@ -212,7 +212,7 @@ IBM 壁旁行使用完整流体侧对流—扩散通量。切面采用规定入�
 固体占位组成从 0.5 改为 0.8 后结果一致。六个方向的切面入口
 通量均与规定的质量流率乘入口质量分数一致。
 
-`v04_esf_zero_mpi_1/2/4` 将原始零浓度模板纳入回归，覆盖 2 场
+`esf_zero_mpi_1/2/4` 将原始零浓度模板纳入回归，覆盖 2 场
 和 4 场的完整原生时间步。与正浓度模板共同检查组成、温度、
 化学入口及最终随机场更新；化学入口最大差异 2.775558e-17，
 选定单元的最终更新与解析值一致。本轮 19 项相关测试通过，
@@ -269,7 +269,7 @@ bash check/jam.sh python3 tools/iem.py --source check/im --output check/iq --nat
 模型入口检查体积、黏度、控制量和结果的有限性，支持带焓参考的
 有符号热变量，失败时保留调用方输出。
 
-`v04_solver_species_conservation_test --iem` 将这些项通过现有
+`solver_species_conservation_test --iem` 将这些项通过现有
 `ContributionRegistry` 注册到生产组分方程，并调用
 `assemble_species`。空间均匀测试保留正的分子与湍流扩散，按
 完整六面矩阵消去均匀邻接项后，与 COAST `step/mixer` 逐项比较。
@@ -295,7 +295,7 @@ bash check/jam.sh python3 tools/iem.py --source check/im --output check/iq --nat
 证据清单位于 `check/ix/evidence.json`。使用新目录的复现入口：
 
 ```bash
-bash check/jam.sh python3 tools/iem.py --source check/im --output check/iw --equation-probe b3/versions/v0.4/tests/v04_solver_species_conservation_test
+bash check/jam.sh python3 tools/iem.py --source check/im --output check/iw --equation-probe b3/tests/solver_species_conservation_test
 ```
 
 ## GTMC 参考运行状态更新
@@ -347,8 +347,8 @@ Restart 目录现有 128 份流场、128 份随机场和 128 份网格身份
 复现命令：
 
 ```bash
-bash check/jam.sh cmake --build b3 --target v04_solver_species_conservation_test -j 4
-bash check/jam.sh ctest --test-dir b3 -R 'v04_(solver_species_conservation|iem_transport_mpi_[124])$' --output-on-failure -j 1
+bash check/jam.sh cmake --build b3 --target solver_species_conservation_test -j 4
+bash check/jam.sh ctest --test-dir b3 -R '(solver_species_conservation|iem_transport_mpi_[124])$' --output-on-failure -j 1
 ```
 
 ## GTMC 第 32000 步 Restart 载荷审核
@@ -776,7 +776,7 @@ GTMC 实场迁移续算及完整精度与效率验收继续推进。
 为 `bash check/ev/run.sh`。CN/BE 专项入口当前在编译检查返回
 `2/10201`：高效外迭代分支的准入集合包含平均有限速率与 PaSR，
 ESF 接入仍是下一阶段任务。相应反例为
-`v04_esf_implicit_test --pressure-cn`，记录在 `check/ev/cn-red.log`。
+`esf_implicit_test --pressure-cn`，记录在 `check/ev/cn-red.log`。
 后续先核对该分支的源项注册、历史刷新、完整残差和收支，再进入
 GTMC 原时间步实场续算。
 
@@ -989,7 +989,7 @@ GTMC 下一步将已审核的完整 PDF 与均值状态填入原生恢复入口�
 JANAF 分子量，并在固定 p/h 下执行完整组成的非负归一化；最大修正
 为 7.17216e-8。原始检查点与 `check/j4` 算例资产保持原有身份。
 
-`tools/v04_pdf_import.cpp` 接入正式物性、IBM、ProductDriver 和原生
+`tools/pdf_import.cpp` 接入正式物性、IBM、ProductDriver 和原生
 Restart。128 进程完成完整场导入、V1 写盘、读回及再次恢复；速度、
 压力、均值组成/焓和四个随机场的内点逐值一致。入口通量与派生输运
 缓存由原生恢复入口处理；V1 明确承载当前状态，首步执行方法历史恢复。
@@ -2003,8 +2003,8 @@ ESF/IEM、Vreman、双状态压力耦合沿用当前生产配置。
 8.2484561403362022e-9 m/s。比较结果为跨分区原 dt 的单步验收，
 后续物理组分／元素整步账本及长期推进按 A 阶段继续开展。
 
-实场输入已成为正式 `v04_models_cantera_pairs` 回归，资产位于
-`versions/v0.4/tests/fixtures/jl4-pairs`。测试覆盖 60 对真实输入、
+实场输入已成为正式 `models_cantera_pairs` 回归，资产位于
+`tests/fixtures/jl4-pairs`。测试覆盖 60 对真实输入、
 相对于 1e-12 容差的细化误差、逆序处理及独立工作区。组成闭合
 检查采用生产后端与 ESF 的既定 2e-12；最初测试写入的 1e-12
 条件经调用约定核对后统一为该值，记录保留在 `pairs-closure-*.log`。
@@ -2057,13 +2057,13 @@ kmol(atoms)/s，组分采用 kg 和 kg/s。归一化尺度为该行各时间率�
 分别审核 `base`、`one`、`two` 的原始记录形成缺失报告、起点视图
 错误、修正通过三个可检查状态。
 
-新增 `v04_composition_balance_mpi_[124]` 完成带真实原子计数的
+新增 `composition_balance_mpi_[124]` 完成带真实原子计数的
 三组分／两元素测试，覆盖化学元素闭合、余组分构造、压力候选
 替换、字段缺失及单进程异常下的集体原子回退。3 项通过，1.44 s。
-新增 `v04_composition_balance_cli` 使用正式入口完成 1/2/4 进程
+新增 `composition_balance_cli` 使用正式入口完成 1/2/4 进程
 推进、2→4 进程原生续算和独立报告校验；物理项按既有 max(1,|a|,|b|)
 的 1e-9 对照口径比较，存量接续与本步收支另行检查。该项通过，
-9.09 s；既有 `v04_coupled_restart_cli_esf-cn` 通过，5.12 s。
+9.09 s；既有 `coupled_restart_cli_esf-cn` 通过，5.12 s。
 
 小算例在本轮修改前后同一起点推进一步，31104 个当前场、历史、
 变化率及面通量值逐位相同，原有诊断项也逐项相同。额外的三步
@@ -2214,7 +2214,7 @@ FP64 的温度、饱和压力、沸点、液相比热和潜热逐项归一化差
 逐位相消，小温差继续由 log1p 保持精度。该数值边界与非法压力、
 温度、零区间、压力敏感性及比热导数一起进入正式回归。
 
-新增核测试直接链接正式 `hundun_v04_core`。新增核、既有喷雾物性
+新增核测试直接链接正式 `hundun_solver`。新增核、既有喷雾物性
 和 THICK_EX 三项检查通过；正式程序构建完成。来源、外围驱动、
 逐项结果与覆盖范围见 `check/hj/reference.json`、`compare.json`
 及 `evidence.json`。密度候选选择保持待决，气液共同守恒交换方案
@@ -2744,7 +2744,7 @@ Vreman 和两场 ESF，以相反的微小 H2 初始偏移验证随机场历史�
 1e-11 kg/s 绝对门槛。横向通量接近零时，旧逐轴相对度量
 约为 2，其原始记录保存在 `check/jh/compare.log`；正式检查
 分别报告字段与有单位的通量误差。回归入口为
-`v04_kerosene_esf`，证据见 `check/jh/evidence.json`。
+`kerosene_esf`，证据见 `check/jh/evidence.json`。
 
 ## JI：624CF 第 30500 步快照与网格接入条件（2026-09-15）
 
@@ -2802,7 +2802,7 @@ HG 的液体密度采用科学计数法系数，JN 完成首项正式物性接�
 新增检查先在原程序复现公共查询缺口，随后通过原始系数数值、
 201 个温度点的正值与单调性、有效域、资产读取、字段位置及
 材料身份检查。既有物性、相变和气膜查询一并通过，共四项定向
-检查。入口为 `v04_models_spray_density`，证据在 `check/jn`。
+检查。入口为 `models_spray_density`，证据在 `check/jn`。
 624CF 第 30500 步实际颗粒温度范围为 351.2167–593.5547 K；
 原生颗粒的质量／直径及共同能量交换接线继续单独验收。
 
@@ -3115,7 +3115,7 @@ GTMC 双状态燃烧与原生恢复接线、THICK_EX／煤油物性工作、
   当前物理边界 `p/T/Y` 密度及指定速度重建 `rho*U*A`，该值共同
   进入连续性 RHS 和最终面通量。质量入口继续按指定流量运行，
   静压出口继续携带压力校正后的通量。
-- 新增 `v04_ibm_open_mpi_1/2/4`，每个进程数覆盖六个入口方向、
+- 新增 `ibm_open_mpi_1/2/4`，每个进程数覆盖六个入口方向、
   表面内／外流体、速度／质量入口，共 24 个 IBM 组合及两个
   全流体对照。全部 78 个组合各推进两步，按解析开口面积、入口
   EOS 或指定流量、固体速度、质量与总能量收支进行审核。
@@ -3131,7 +3131,7 @@ GTMC 双状态燃烧与原生恢复接线、THICK_EX／煤油物性工作、
 保留各阶段记录与原日志哈希。共享压力／输运矩阵及产品编译的
 两项附加回归也通过，用时 1.80 s，记录为 `check/s4/matrix.log`。
 正式程序完成重新构建及启动检查。完整日志为 `check/s4/guard.log`，
-可重复入口为 `ctest --test-dir b3 -R '^v04_ibm_open_mpi_[124]$' -V`
+可重复入口为 `ctest --test-dir b3 -R '^ibm_open_mpi_[124]$' -V`
 （在正式构建环境中执行）。下一节点为实际 624CF 原生算例编译、
 网格细化审核与气相／随机场／颗粒的守恒映射。
 
@@ -3283,8 +3283,8 @@ SHA256 为 `9c9bb653853b214ebad6dcac1f1fa9c2312b193a660735cd44fb68fd235cc9ed`。
 启用原生煤油四步反应，Cantera 承担热物性与积分器服务。
 这里的证据覆盖短时四步反应、真实物性与颗粒耦合；真实燃烧
 长时轨迹与精度沿 GTMC 及 624CF 验收集推进。
-复现入口为 `v04_spray_thick_cli`，单滴与时间细化入口为
-`v04_models_spray_interval`，原始输入、日志及结果保存在 `check/s10*`。
+复现入口为 `spray_thick_cli`，单滴与时间细化入口为
+`models_spray_interval`，原始输入、日志及结果保存在 `check/s10*`。
 
 当前 THICK_EX 采用已有 Schiller–Naumann 阻力、隐式速度更新
 及端点平均轨迹；624CF 的参考为 Yuen–Chen 加变形修正、隐式
@@ -3318,8 +3318,8 @@ IBM 测试覆盖三个坐标方向、两种流向与周期接口，源项按
 定向算子与 MPI 检查、BE/PISO 煤油喷雾 1→2→4 进程续算、
 CN/BE ESF 原生续算通过。喷雾测试按调用清理各自生成目录，
 运行证据与检查点按本次测试重新生成。入口包括
-`v04_solver_mass_exchange`、`v04_solver_species_conservation`、
-`v04_spray_thick_cli` 和 `v04_coupled_restart_cli_esf-cn`，
+`solver_mass_exchange`、`solver_species_conservation`、
+`spray_thick_cli` 和 `coupled_restart_cli_esf-cn`，
 定向日志与证据保存在 `check/s11`。
 
 本阶段覆盖质量源的离散行和审核接线。CN/BE 喷雾生产入口
@@ -3401,7 +3401,7 @@ IEM `c_z=0.25`、TCR off。执行三步单进程推进、同一检查点的
   场的最大归一化差为 `1.767e-16`，面通量最大绝对差为
   `8.674e-19 kg/s`；颗粒与喷射器记录及其长度、身份逐字节一致。
 
-正式入口 `v04_spray_thick_esf_cli` 与既有 BE/PISO 喷雾、平均场
+正式入口 `spray_thick_esf_cli` 与既有 BE/PISO 喷雾、平均场
 CN/BE 喷雾、CN/BE ESF 恢复共四项回归通过。冻结程序 SHA256 为
 `44b77608f98789a23502aedaf3192629d016558f73225750e1042f35b53898dd`，
 输入、日志、完整比较和结果保存在 `check/s13`。
@@ -3426,8 +3426,8 @@ CN/BE 喷雾、CN/BE ESF 恢复共四项回归通过。冻结程序 SHA256 为
 随机场均值；field0 密度、物理方程及 `1e-6` 门槛均沿用原定义。
 修正后的首步氧元素相对收支差为 `2.466490e-8`。
 
-`v04_spray_thick_esf_cli`、`v04_spray_thick_ibm_cli` 和
-`v04_composition_balance_cli` 三项回归通过。IBM 第 4 步两份
+`spray_thick_esf_cli`、`spray_thick_ibm_cli` 和
+`composition_balance_cli` 三项回归通过。IBM 第 4 步两份
 检查点共比较 402,944 个数值，最大场归一化差为 `1.482363e-15`，
 面通量最大绝对差为 `4.547475e-22 kg/s`；四个液滴均完成反射，
 颗粒及喷射器记录逐字节一致。
@@ -3447,7 +3447,7 @@ S14 的综合测试使用 `turbulence=none`。本阶段增加显式 Vreman
 该合成组合用于选定 SGS 的接线验收，624CF 实场模型选择和
 几何映射继续按各自决策及出口推进。
 
-新增 `v04_spray_thick_sgs_cli` 同时执行新算三步、同一起点的
+新增 `spray_thick_sgs_cli` 同时执行新算三步、同一起点的
 1/2 进程第 4 步比较、2→4 进程第 5 步恢复及原生云图输出。
 独立读取六个时刻的十份 VTI 分区文件，按全局单元身份重组，
 覆盖 23,714 个正涡黏度样本和 384 个固体样本。固体的四个 SGS
@@ -3481,14 +3481,14 @@ Vreman 综合入口与 S14 IBM 回归共两项检查通过。程序 SHA256 为
 子滴记录的第十个字段 `DAU_P_CELL` 在 `module_spray.F90` 中
 声明为 REAL，读取后按精确整数单元号解释。
 
-新工具 `tools/v04_spray_inventory.py` 核对完整 Fortran 记录标记、
+新工具 `tools/spray_inventory.py` 核对完整 Fortran 记录标记、
 固定字段宽度、索引单调性、槽位唯一性及索引／退役表的完整分配。
 位置和速度按米、米每秒输出，直径转换成米，温度和颗粒权重保持。
 每条有效记录携带源文件 SHA256、分区、槽位或子滴序号，保留全部
 22 个 PART 历史值或 10 个子滴原值，供后续选定模型恢复。
 
 ```bash
-python3 tools/v04_spray_inventory.py check/ji/case/Restart \
+python3 tools/spray_inventory.py check/ji/case/Restart \
   --shape 58 51 111 --ranks 128 --output check/s16
 ```
 
@@ -3517,7 +3517,7 @@ IBM 单元归属在几何映射阶段确定。质量、动量和能量审核将�
 输出为 `parcels.jsonl` 与 `inventory.json`；两次实际转换的载荷
 逐字节一致，SHA256 为
 `8c5d61bc5fa5be0610a13c5d4d5f3142c770835265207306e9b13efecd2d8a73`。
-`v04_coast_spray_inventory` 通过，覆盖正直径退役槽、零库存槽、
+`coast_spray_inventory` 通过，覆盖正直径退役槽、零库存槽、
 内部／halo 索引、微米换算、REAL 子滴单元号、原始历史、七种
 损坏记录和输出保留。该阶段交付可复用的实际状态解码入口；
 目标网格归属、破碎历史接入、原生 Restart 和气液共同守恒续算
@@ -3552,13 +3552,13 @@ SGS 项使用耗散率、表面张力和 Csb。Kolmogorov 长度作为诊断量�
 `1e-11`。相同输入重建的参考数据与仓库测试资产逐字节一致。
 
 ```bash
-python3 tools/v04_sgs_breakup_reference.py check/s17 --output check/s17r
+python3 tools/sgs_breakup_reference.py check/s17 --output check/s17r
 ```
 
 边界检查覆盖临界直径、零相对速度、零耗散、七种非法输入和
 分位数两端。CDF 上端点接近 1 时，采用已知的小子滴下端点
 保留其可表示直径；这消除了由大子滴直径舍入为 1 引起的小滴
-归零。`v04_models_spray_sgs`、既有破碎与 THICK_EX 核三项
+归零。`models_spray_sgs`、既有破碎与 THICK_EX 核三项
 检查通过，正式程序构建及 Vreman／IBM／ESF 喷雾能力检查通过。
 S16 的 50,516 个有效母滴五项原始历史均通过有限值、非负值及
 Poisson 倍率范围检查；历史的物理尺度随下述接线定义处理。
@@ -3696,8 +3696,8 @@ Vreman／IBM／ESF／THICK_EX 能力检查通过。源码、程序和
 质量与目标密度重建直径。常量、三次多项式和煤油热容均经过
 全区间正值检查，其中多项式极值采用解析导数求根。
 
-`tools/v04_spray_remap.py` 读取 S16 SI 清单，重建源质量／焓，
-调用链接正式核心与真实 Cantera 材料身份的 `v04_spray_remap`。
+`tools/spray_remap.py` 读取 S16 SI 清单，重建源质量／焓，
+调用链接正式核心与真实 Cantera 材料身份的 `spray_remap`。
 目标热力学查询全部使用原生 C++ 接口。源与目标文件 SHA、
 材料指纹、逐颗粒及全局守恒检查进入报告；完整转换通过后一次
 发布目录。原始记录完整保存，覆盖 retained、daughter 和 halo。
@@ -3724,7 +3724,7 @@ S21 的范围对应 S16 筛选后的实际正库存记录。
 
 两次全量转换的颗粒文件逐字节相同，SHA-256 为
 `539e28032054de700af2e982ff16e763314ada628356797ab78f8471ca8d7abc`。
-`v04_models_spray_remap` 和 `v04_spray_remap_cli` 两项检查通过，
+`models_spray_remap` 和 `spray_remap_cli` 两项检查通过，
 覆盖解析反演、热容内部极值、材料域、真实源密度反例、完整源
 记录保留、重复输出、六类发布异常和四类原生命令异常。定向
 测试耗时约 0.14 秒。正式程序构建和 Vreman／IBM／ESF／THICK_EX
@@ -3733,11 +3733,11 @@ S21 的范围对应 S16 筛选后的实际正库存记录。
 复现命令如下；源资产和两次转换的证据冻结于 `check/s21`。
 
 ```sh
-bash check/jam.sh /usr/bin/python3 tools/v04_spray_remap.py \
+bash check/jam.sh /usr/bin/python3 tools/spray_remap.py \
   --inventory check/s16/parcels.jsonl \
   --inventory-sha 8c5d61bc5fa5be0610a13c5d4d5f3142c770835265207306e9b13efecd2d8a73 \
   --source-gas check/hm/gas.json --gas check/s19/gas.yaml \
-  --liquid check/s19/liquid.asset --native b3/versions/v0.4/v04_spray_remap \
+  --liquid check/s19/liquid.asset --native b3/spray_remap \
   --output check/s21/new
 ```
 
@@ -3771,7 +3771,7 @@ Fortran 记录，PDF 每分区 `1+2+2×2×7=31` 个记录；解析使用
 `compressible=false`，第 45 行给定 `PRESSR=790216.58 Pa`。
 `fieldpdf.F90:448–488` 的辅助场 EOS 在该模式下读取固定
 `PRESSR`；检查点 `p` 承担机械压力角色。当前原生
-`v04_pdf_import::reconstruct` 把导入 `p` 同时用于正绝对压力
+`pdf_import::reconstruct` 把导入 `p` 同时用于正绝对压力
 准入及 EOS，实际 624CF 因而需要明确接入这两种压力的分工。
 
 建议保留源低马赫设置，将固定热力学压力与机械压力分别用于
@@ -3830,7 +3830,7 @@ Release／ThinLTO 及固定 Cantera 包。
 
 ## S25：624CF 源单元体积与 IBM 扫描坐标审核（2026-09-16）
 
-为守恒映射补齐源单元几何量，新增 `tools/v04_grid_inventory.py`。
+为守恒映射补齐源单元几何量，新增 `tools/grid_inventory.py`。
 工具按实际 `input.F90` 的坐标顺序读取冻结分区：内部单元
 `i=2:l,j=2:m,k=2:n` 使用八个顶点，中心为八顶点均值。
 分别计算源 `geom.F90` 的中心 Jacobian 和三线性单元的
@@ -3880,8 +3880,8 @@ j 行的峰谷差，独立于 j=1 的边界和 halo 更新。
 保护；两组验证通过。复现需要 Python 3.8+ 与 NumPy：
 
 ```sh
-python3 versions/v0.4/tests/integration/grid_inventory_test.py
-python3 tools/v04_grid_inventory.py --case check/ji/case \
+python3 tests/integration/grid_inventory_test.py
+python3 tools/grid_inventory.py --case check/ji/case \
   --manifest check/ji/before.json --output check/s25/recheck.json
 ```
 
@@ -3901,7 +3901,7 @@ python3 tools/v04_grid_inventory.py --case check/ji/case \
 个内部单元中心也与第 30500 步冻结网格的 FP32 重建逐位相同。
 两期相同的静态标记因而用于该冻结场的源库存审核。
 
-`tools/v04_vtk_mask.py` 读取原二进制大端 FP32 VTK，保留内部
+`tools/vtk_mask.py` 读取原二进制大端 FP32 VTK，保留内部
 单元标记及其坐标哈希，区分完整存储与内部区域。ghost 层含插值
 标记，内部标记严格为 0/1。工具核对两期坐标和标记、输入读取
 前后身份，并在全部分区成功后发布带清单的完整资产。
@@ -3928,7 +3928,7 @@ TCR；原生气相初始化随对应生产接线落实。
 Z 扫描几何处理沿用户最新指示执行。
 
 正式提取器再次完成全部 128 个分区，两次提取标记逐字节相同。
-`v04_vtk_mask_cli` 通过，覆盖内部索引、ghost 隔离、两期状态
+`vtk_mask_cli` 通过，覆盖内部索引、ghost 隔离、两期状态
 变化、非有限坐标、截断输入和完整资产发布，并覆盖 Python
 普通与优化运行模式。流动求解器继续复用 S24 的适用证据。
 
@@ -3937,7 +3937,7 @@ Z 扫描几何处理沿用户最新指示执行。
 样本对照、库存、运行与测试记录。完整工作目录为 `check/s26`。
 
 ```sh
-python3 tools/v04_vtk_mask.py --visit /path/to/Visit \
+python3 tools/vtk_mask.py --visit /path/to/Visit \
   --steps 30000 31000 --ranks 128 --dims 58 51 111 --output mask.tgz
 ```
 
@@ -3959,7 +3959,7 @@ SGS 破碎核。`none`、`tab` 为另外两个选项；既有 `tab_breakup`
 
 7 项输入／MPI 定向检查通过，覆盖变密度 eps/rho 插值、旧采样
 绑定失效、实际子滴生成、热段零分配、MPI 迁移与重复候选一致性。
-新增 `v04_spray_thick_breakup_cli` 以煤油四步、CN/BE、2 场 ESF、
+新增 `spray_thick_breakup_cli` 以煤油四步、CN/BE、2 场 ESF、
 IBM、Vreman、THICK_EX 和 SGS 模型完成 1/2/4 进程新算／恢复。
 同一步原生字段、通量及颗粒历史沿既有比较门槛通过，完整颗粒
 记录逐字节一致。组合检查耗时 21.01 秒；已有核证据继续复用。
@@ -3976,14 +3976,14 @@ SGS 暴露时间。[数据](rc-sgs-run.json.gz)
 模型定义、参考区别及适用范围见 [动态 TCR](tcr.md)。
 
 煤油四步反应／2 场 ESF／IBM／THICK_EX／SGS 破碎组合通过
-`v04_spray_thick_tcr_cli`，包含 1/2/4 进程推进和恢复。
+`spray_thick_tcr_cli`，包含 1/2/4 进程推进和恢复。
 模型历史与颗粒记录逐字节一致，流场最大归一化差异
 `4.4256888868151705e-18`，质量通量绝对差异
 `5.2939559203393771e-23 kg/s`。数据见 [运行记录](rc-tcr-run.json.gz)。
 
 GTMC JL4／4 场 ESF／Vreman／动态 TCR 采用原 dt
 `6.5569904281136158e-7 s`、质量流量入口和静压出口，
-通过 `v04_jl4_tcr_cli` 的 1/2 进程五步新算／恢复。
+通过 `jl4_tcr_cli` 的 1/2 进程五步新算／恢复。
 TCR κ 最大差异约 `1.76e-12`，动态 Cd 与离散状态一致；
 浮点历史按流场相同的 `1e-11` 标准比较。
 数据见 [JL4 记录](rc-jl4-tcr.json.gz)。代数／历史事务和输入广播检查通过。
@@ -3993,7 +3993,7 @@ SGS 记录版本的全分区统一选择和化学接口的 FP64 压力舍入比�
 低通量、极小 dt 的功率收支舍入适配记录为后续数值维护项；
 本次 GTMC 检查沿用实场原 dt 与实际边界类型。
 
-624CF 原网格处理工具 `tools/v04_grid_inventory.py` 默认沿 Z 扫描，
+624CF 原网格处理工具 `tools/grid_inventory.py` 默认沿 Z 扫描，
 `--scan-axis` 显式选择方向，报告登记方向及对应横向漂移。
 小型仿射网格检查覆盖 Z/Y 方向、体积与输入身份。
 当前历史源库存继续保留其原始标记。压力分工接线接续本节点开展。

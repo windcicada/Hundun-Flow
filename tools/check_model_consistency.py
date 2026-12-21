@@ -135,8 +135,8 @@ def check(base, log):
     guide = read("docs/development/extension-guide.md")
     inventory = {}
     for kind, choice, source, kernel, caller, test, suite in EXAMPLES:
-        header = "v04_spray.hpp" if kind == "EvaporationModel" else "v04_case.hpp"
-        path = PRODUCT / "include/hundun" / header
+        header = "spray.hpp" if kind == "EvaporationModel" else "case.hpp"
+        path = PRODUCT / "include" / header
         values = enum_values(read(path), kind)
         previous = enum_values(source_at(base, path), kind)
         require(previous.items() <= values.items(), f"review {kind} removal or renumbering")
@@ -168,7 +168,7 @@ def check(base, log):
         for target in (file, call, unit):
             count = len(re.findall(r"\b" + kernel + r"\s*\(", read(target)))
             require(count >= (2 if target == file == call else 1), f"{target}: missing {kernel}")
-        selector = "v04_" + test + ("_1" if suite == "mpi" else "")
+        selector = "" + test + ("_1" if suite == "mpi" else "")
         require(kernel in guide and f"[{selector}]" in guide, f"example missing {selector}")
         if log is not None:
             results = re.findall(r"\b" + selector + r"\s+\.+\s+(\S+)", log)

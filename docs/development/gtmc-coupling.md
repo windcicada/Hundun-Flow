@@ -10,7 +10,7 @@ Its paired inputs are unnecessary for the independent block driver.
 
 ## Entry and field ownership
 
-The [coupling entry](../../versions/v0.4/src/solver_coupling_detail.hpp)
+The [coupling entry](../../src/solver_coupling_detail.hpp)
 operates on trial fields with two halo layers. Callers supply the mesh,
 partition exchange, old state, inlet supply, velocity, pressure gradients,
 viscosities, controls and reference scales. Every transport callback
@@ -19,28 +19,28 @@ component boundary treatment before the next callback. Pressure and
 flux correction use the new predictor. Each comparison snapshot stays
 outside the solver, including all reference matrices and solutions.
 
-1. The [density history](../../versions/v0.4/src/physics_pdf_state_detail.hpp)
+1. The [density history](../../src/physics_pdf_state_detail.hpp)
    initially centers the harmonic ensemble density. The pressure derivative
    uses this ensemble state. At sweep entry, recenter with field zero and
    the old density. Form velocity midpoints before limiting the velocity.
-2. [Momentum](../../versions/v0.4/src/solver_momentum_detail.hpp)
+2. [Momentum](../../src/solver_momentum_detail.hpp)
    uses molecular and turbulent viscosity, pressure gradient, transposed
    stress, external patches and immersed walls, then the centered time
-   term. The [velocity boundary operator](../../versions/v0.4/src/solver_velocity_detail.hpp)
+   term. The [velocity boundary operator](../../src/solver_velocity_detail.hpp)
    updates all three Cartesian outlet components after W. Exchange the
    predictor before the last pre-projection Mach limit.
-3. The fourth transport solve advances [mixture fraction](../../versions/v0.4/src/solver_scalar_detail.hpp).
+3. The fourth transport solve advances [mixture fraction](../../src/solver_scalar_detail.hpp).
    The reference disables the bulk enthalpy solve in this PDF branch.
    Carry auxiliary, physical, ensemble and bulk enthalpies through the
    sweep. Preserve the incoming pressure rate until the final outer exit.
-4. [Pressure assembly](../../versions/v0.4/src/solver_correction_detail.hpp)
+4. [Pressure assembly](../../src/solver_correction_detail.hpp)
    starts with predicted mass fluxes and face sensitivities. Accumulate
    compression, subtract the density rate and apply external and immersed
    boundaries in order. On the negative x link the paired executable divides
    the convective contribution by volume before adding dissipation.
    Its pressure outlet retains mass flux but clears the sensitivity at a
    nonfluid neighbor. These choices are specific to the observed operator.
-5. [Projection](../../versions/v0.4/src/solver_projection_detail.hpp)
+5. [Projection](../../src/solver_projection_detail.hpp)
    uses a volume-scaled matrix, a local incomplete factorization and CG.
    Keep the original RHS scale for diagnostics. Exchange the solution
    and apply the increment boundary values. Correct mass fluxes, pressure,
@@ -78,7 +78,7 @@ outside the solver, including all reference matrices and solutions.
   Accounting for this initial interface term in diagnostics alone left
   each peak below 2.17e-5. The accepted fields and stopping rule are
   unchanged. Mixture and pressure peaks were 7.82372e-4 and 5.80811e-5.
-- [Focused tests](../../versions/v0.4/tests/unit/models_esf_test.cpp)
+- [Focused tests](../../tests/unit/models_esf_test.cpp)
   cover sequencing, boundary projection, unequal volume, source signs,
   predictor limiting, a pressure solve and pressure-rate timing.
 - Explicit strict mode passed all 44 species and element checks over three

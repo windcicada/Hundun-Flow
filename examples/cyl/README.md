@@ -12,14 +12,14 @@
 
 ```sh
 cmake --build build --target hundun -j8
-mpiexec --bind-to core -n 128 build/versions/v0.4/hundun run examples/cyl \
+mpiexec --bind-to core -n 128 build/hundun run examples/cyl \
   --output /tmp/cyl --steps 1000 --output-interval 100 --restart-interval 100
 ```
 
 从该新算例检查点继续：
 
 ```sh
-mpiexec --bind-to core -n 128 build/versions/v0.4/hundun run examples/cyl \
+mpiexec --bind-to core -n 128 build/hundun run examples/cyl \
   --restart /tmp/cyl/Restart --output /tmp/cyl2 --steps 1000 \
   --output-interval 100 --restart-interval 100
 ```

@@ -29,7 +29,7 @@ cp /home/wyf/code_dev/src.TCR.dyn711/courant.F90 check/gc/courant.F90
 gfortran -O2 -Jcheck/gc/f4 tools/gas_cfl.f90 check/gc/courant.F90 -o check/gc/f4/probe
 gfortran -O2 -fdefault-real-8 -Jcheck/gc/f8 tools/gas_cfl.f90 check/gc/courant.F90 -o check/gc/f8/probe
 python3 tools/gas_cfl.py --float check/gc/f4/probe --double check/gc/f8/probe \
-  --hundun b3/versions/v0.4/tests/v04_gas_cfl_probe --runner 'bash check/jam.sh' \
+  --hundun b3/tests/gas_cfl_probe --runner 'bash check/jam.sh' \
   --source check/gc/courant.F90 --output docs/gas-cfl.json
 ```
 
@@ -74,7 +74,7 @@ cp /home/wyf/code_dev/src.TCR.dyn711/step.F90 check/gt/step.F90
 gfortran -O2 -Jcheck/gt/f4 tools/gas_time.f90 check/gt/cmod.F90 check/gt/step.F90 -o check/gt/f4/probe
 gfortran -O2 -fdefault-real-8 -Jcheck/gt/f8 tools/gas_time.f90 check/gt/cmod.F90 check/gt/step.F90 -o check/gt/f8/probe
 python3 tools/gas_time.py --float check/gt/f4/probe --double check/gt/f8/probe \
-  --hundun b3/versions/v0.4/tests/v04_gas_time_probe --runner 'bash check/jam.sh' \
+  --hundun b3/tests/gas_time_probe --runner 'bash check/jam.sh' \
   --cmod check/gt/cmod.F90 --step check/gt/step.F90 --output docs/gas-time.json
 ```
 
@@ -110,7 +110,7 @@ G1 普通焓 CN 生产接线：普通单流体的 `cn_be` 使用焓／温度中�
 使用该状态。实际策略写入 check、监看、证据及 Restart 方法签名。
 旧方法历史由显式恢复／迁移入口识别，新方法按自身身份原生续算。
 
-原生周期热扩散检查 `v04_product_cn_heat_time` 采用三个 dt，弱温度
+原生周期热扩散检查 `product_cn_heat_time` 采用三个 dt，弱温度
 扰动的一阶傅里叶幅值分离线性时间误差与热膨胀二阶谐波。观测时间阶
 为 2.00034、2.00010；离散 CN 放大因子与实算幅值差异为
 3.05e-14、9.36e-15、1.44e-14 K。能量缺陷绝对值范围为
@@ -168,7 +168,7 @@ mkdir -p check/gi
 cp /home/wyf/code_dev/src.TCR.dyn711/cgsol.F90 check/gi/cgsol.F90
 mpifort -O2 -cpp -Jcheck/gi tools/gas_iccg.f90 check/gi/cgsol.F90 -o check/gi/ref
 python3 tools/gas_iccg.py --reference check/gi/ref \
-  --hundun b3/versions/v0.4/tests/v04_gas_iccg_probe --runner 'bash check/jam.sh' \
+  --hundun b3/tests/gas_iccg_probe --runner 'bash check/jam.sh' \
   --source check/gi/cgsol.F90 --output docs/gas-iccg.json
 ```
 
@@ -242,7 +242,7 @@ gfortran -O2 -fcheck=all -Jcheck/gd tools/gas_tcr.f90 check/gd/statistics.F90 -o
 gfortran -O2 -fcheck=all -fdefault-real-8 -fdefault-double-8 -Jcheck/gd \
   tools/gas_tcr.f90 check/gd/statistics.F90 -o check/gd/ref8
 python3 tools/gas_tcr.py --float check/gd/ref4 --double check/gd/ref8 \
-  --hundun b3/versions/v0.4/tests/v04_gas_tcr_probe --runner 'bash check/jam.sh' \
+  --hundun b3/tests/gas_tcr_probe --runner 'bash check/jam.sh' \
   --source check/gd/statistics.F90 --output docs/gas-tcr.json
 ```
 
@@ -324,7 +324,7 @@ G2 被动标量生产接线：原 CN/BE 输入在 ProductCompiler 返回 10201�
 审核完成后使用。最终原方程残差先除单元体积再以局部 rho/dt 标度
 归一化，收支按体积积分，门槛均为 128 epsilon。
 
-`v04_gas_passive_cli` 使用两个有符号仿射关联示踪量，检查入口输运、
+`gas_passive_cli` 使用两个有符号仿射关联示踪量，检查入口输运、
 温差驱动的变化密度、周期面、真实 VTK 值、2→4 进程恢复以及证据
 篡改。仿射误差 2.22e-16，连续/恢复最大归一化差异 1.54e-11；
 原方程残差 1.84e-15，收支缺陷 1.75e-16。IBM 用满足周期供体范围
@@ -392,7 +392,7 @@ G2/G3 被动标量 CN 生产接线：中点存储复用已完成热收支审核�
 
 ```sh
 python3 tools/vls.py --dyn711 --coast /home/wyf/code_dev/src.TCR.dyn711 \
-  --native b3/versions/v0.4/tests/v04_solver_species_conservation_test \
+  --native b3/tests/solver_species_conservation_test \
   --runner 'bash /home/wyf/code_dev/flow/check/jam.sh' --output check/gv
 ```
 
@@ -533,7 +533,7 @@ SGS 计算与输运系数保持原实现。新增规则登记到方法身份
 元素缺陷最大 3.543e-10，保持原门槛。零热释放检查采用 1100 K
 O2/N2、入口 O2=0.23／初态 0.232 及成对 ±1e-4 的 O2 波动，
 一个原 dt 后各随机场完全相同；质量、能量和元素审核通过。
-证据汇总为 gas-native.json；可复现入口为 CTest 的 v04_dyn711_*_cli。
+证据汇总为 gas-native.json；可复现入口为 CTest 的 dyn711_*_cli。
 该节点覆盖小规模原生生产接线和跨分区恢复；热释放分支长期轨迹、
 真实 GTMC 动态续算、BE 调度扩展和完整专项出口继续逐项推进。
 
@@ -618,7 +618,7 @@ TCR 内部通信继续由所属模块壁钟承载，后续按 I1 扩展细分范
 约 0.309 s，TCR 统计约 0.00069 s。这些数值用于计时接线检查，
 实场性能验收继续按既定统一条件开展。
 
-额外选取的 v04_species_terminal_refinement 在第二步的第 64 次
+额外选取的 species_terminal_refinement 在第二步的第 64 次
 外迭代触发 17837。独立构建已提交基线 2362f67 后复现相同结果：
 E=8.1439440162779271e-9、Y=8.1775844727605651e-14、反应
 输入残差=2.8923774308455583e-8；三者与新增计时程序完全相同。
@@ -689,7 +689,7 @@ TemperatureField0、EnthalpyField0 和 MassFractionsField0 六组数据。
 SGS 输出复用原工作区；静态 IBM 固体格采用零占位。模型时间推进、
 接受历史与方法身份沿用原定义。
 
-`v04_esf_output_cli` 采用真实 JL4／4 场 ESF／动态 TCR 的 512 格用例：
+`esf_output_cli` 采用真实 JL4／4 场 ESF／动态 TCR 的 512 格用例：
 2 进程两步新算，4 进程续算；独立 1／2／4 进程读取器直接从 Restart
 的随机场和 field0 重建物性，对照输出值。最大归一化差异为
 2.682e-15；两类物理密度的差异约 2.52e-8 kg/m³，确认其独立分工。
@@ -699,7 +699,7 @@ SGS 输出复用原工作区；静态 IBM 固体格采用零占位。模型时�
 输出对应原生检查点逐字节一致。二进制载荷按全局坐标逐值比较，
 包括新增的七分量 field0 组分数组和分区重叠点。既有 dyn711 8 场
 第 9 步检查点由当前程序直接读取，输出重建差异为 2.055e-16。
-`v04_spray_fixed_tcr_cli` 完成固定 p0／IBM／煤油 ESF／THICK_EX／
+`spray_fixed_tcr_cli` 完成固定 p0／IBM／煤油 ESF／THICK_EX／
 SGS 破碎的输出与 1／2／4 进程恢复检查。
 
 现有 I/O 综合检查定位到一条历史 JSON 字符串：073a5e9 已增加 CFL
@@ -721,13 +721,13 @@ check/gas-state-final-test.log（2/2）。本节点覆盖输出目录、状态�
 假设 N2 位于末尾，按连续前缀读取独立组分。实际资产首先在 case
 阶段触发 24110，源例程和资产保持原序。
 
-`v04_pdf_import` 现通过物种名称构建独立组分映射，统一用于
+`pdf_import` 现通过物种名称构建独立组分映射，统一用于
 热物性、输运物性和原生字段填充；PDF 保持完整源物种顺序。
 机械压力按 `p_ref+pi` 保存，固定压力 EOS 使用 p0，参考／原生
 能量采用同一 `rho*(mean_h+K)-p_eos` 定义。报告同时记录压力模型、
 p0、机械压力基准、组分顺序、源时间及显式历史重建方式。
 
-`v04_pdf_pressure_import_cli` 采用真实煤油热物性、2 场 ESF、
+`pdf_pressure_import_cli` 采用真实煤油热物性、2 场 ESF、
 p0=790216.58 Pa 和 512 格。2／4 进程转换涵盖机械压力
 −17942736 至 −17935736 Pa，原生压力和独立组分逐值读回一致。
 正／负机械压力两组具有相同 h/Y，其固定 p0 质量与能量库存一致；
@@ -767,7 +767,7 @@ CFL 窗口均为 0.20／0.30、目标 0.25。源 SGS 名称分别为 Vreman
 资产、边界及历史绑定各自保留明确状态。数值按文本十进制记录，
 源 REAL 舍入由完整构建精度清单覆盖。
 
-`v04_input_catalog` 的 7 项检查覆盖当前布局、派生旧版布局、可选
+`input_catalog` 的 7 项检查覆盖当前布局、派生旧版布局、可选
 记录、统计回退、行级来源、固定 p0／非对称 CFL、扩展保留和错误
 准入。实际两例的读取器哈希准入及关键值另有实场检查。证据为
 gas-input.json、check/gas-input-test.log（1/1）与 check/ig.json、
@@ -788,7 +788,7 @@ SEED/import.json。报告含质量、能量、压力分工及历史重建身份�
 空流体库存按 24113 返回，避免生成失去物理意义的归一化报告。
 独立兼容工具继续使用 TRANSFER/native.json。
 
-扩展 v04_pdf_pressure_import_cli 覆盖正式入口的 1／2／4 进程，
+扩展 pdf_pressure_import_cli 覆盖正式入口的 1／2／4 进程，
 固定 p0 的带符号机械压力、具名煤油物种、耦合 EOS，以及 2→4
 进程第 17→18 步恢复。源传输文件逐字节哈希保持一致；已有输出、
 源路径、源内输出、算例路径及重复／未知选项共六类准入检查通过。

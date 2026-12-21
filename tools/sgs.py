@@ -90,12 +90,12 @@ end program
 '''
 
 CPP = r'''
-#include "hundun/v04_physics.hpp"
+#include "physics.hpp"
 #include <cmath>
 #include <iostream>
 #include <iomanip>
 int main() {
-  using namespace hundun::v04;
+  using namespace hundun;
   for(int sample=1;sample<=32;++sample) {
     double dx,dy,dz,rho,cs,nu;VelocityGradient g;
     std::cin>>dx>>dy>>dz>>rho>>cs;
@@ -149,7 +149,7 @@ def main():
           '-ffree-line-length-none','driver.f90','gamma.f90','-o','coast']
     cxx = wrapper + ['env','OMPI_CXX=clang++','mpicxx','-std=c++17','-stdlib=libstdc++',
           '-D_GLIBCXX_USE_CXX11_ABI=1','-O3','-flto=thin','-fuse-ld=lld','-ffp-contract=off',
-          '-I',str(repo/'versions/v0.4/include'),str(out/'probe.cpp'),str(library),'-o',str(out/'hundun')]
+          '-I',str(repo/'include'),str(out/'probe.cpp'),str(library),'-o',str(out/'hundun')]
     with (out/'build.log').open('w') as log:
         subprocess.check_call(fc,cwd=str(out),stdout=log,stderr=subprocess.STDOUT)
         subprocess.check_call(cxx,cwd=str(repo),stdout=log,stderr=subprocess.STDOUT)

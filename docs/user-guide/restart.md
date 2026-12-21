@@ -41,4 +41,4 @@ hundun run /path/to/case --restart /path/to/old-run/Restart \
 
 `--restart-storage-compatibility mg-bundle-ghost-v1` 处理已登记的 MG 外层 ghost 布局，采用对应来源身份及存储布局检查，独立于主动方法恢复和化学精度细化策略。
 
-签名组件、迁移表及链式回归见[方法历史合同](../verification/v04-method-history-contract.md)；文件提交规则见[Restart 格式](../api/restart-schema.md)。
+签名组件、迁移表及链式回归见[方法历史合同](../verification/method-history-contract.md)；文件提交规则见[Restart 格式](../api/restart-schema.md)。

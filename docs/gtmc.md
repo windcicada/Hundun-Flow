@@ -1269,8 +1269,8 @@ COAST 参考的连续性模块为 0.239 CPU s/call，最后一次 ICCG 为
 非均匀网格二次项的 COAST 最大误差为 3.26541e-4，Hundun 为
 1.24345e-14。COAST 对线性及交叉项的误差为 6.66e-15。该对照针对
 内部梯度，Fortran IBM 钩子在此夹具中为空；IBM 的二次重构另由
-`v04_solver_ibm_equation_interface` 验证。它与已有制造解二阶收敛
-检查 `v04_solver_manufactured_cartesian` 本次均通过（2/2）。
+`solver_ibm_equation_interface` 验证。它与已有制造解二阶收敛
+检查 `solver_manufactured_cartesian` 本次均通过（2/2）。
 
 原 COAST 压力场梯度钩子还会按 IBM marker 改写差分。
 `screen.statistics` 显示本参考的 `sharp_wall_g1=F`，因此 G1 法向
@@ -1855,7 +1855,7 @@ COAST精度口径也继续核查：d5/input.d中动量、压力和PDF标量线�
 目前没有据此改动Hundun终态阈值，也没有把尚未实测的rtime当作
 运行结果。候选9.27 s仍高于COAST完整统计平均5.6042 s。
 
-正式接线的下一步入口已定位：TimeScheme在v04_case.hpp，JSON解析/
+正式接线的下一步入口已定位：TimeScheme在case.hpp，JSON解析/
 验证和MPI序列化在app_case.cpp，系数控制器在bc_time.cpp；方法签名、
 已知历史迁移和执行路线在core_product_freeze.cpp。时间方法必须
 明确表示CN动量/BE质量焓组分，并处理原检查点的已知方法迁移。
@@ -1987,7 +1987,7 @@ ThermophysicalRateInput 新增 IbmThermalRateClosure。历史重建和末态
 （hy-suite.log）。矩阵/输运公式继续使用上阶段 hv 已按 COAST
 Fortran 独立对照的原生 solver_cold.hpp，当前阶段改变执行接线。
 
-hy 可执行文件仅链接 libhundun_v04_core.a，去掉 hw-core.o 和 fy-rates.o
+hy 可执行文件仅链接 libhundun_solver.a，去掉 hw-core.o 和 fy-rates.o
 两个替代对象。128 ranks、core 绑定、原 dt=9.7088612375381536e-8：
 从 hs20007 精确重启到 20008，9.15464 s；与 hw20008 的状态、率、
 面通量逐项差均为零（hy-compare.log）。从新产出的 hy20008 精确
@@ -2033,7 +2033,7 @@ COAST 参考仍为5.60421345 s/step，动量约0.529 s/call、压力约
 主要继续调查动量装配/状态刷新与外循环停止条件，先对齐 COAST
 rtime/residual 的量纲和精度影响，再决定优化；末态门槛保持现值。
 
-尚待继续完成的产品和性能工作：tools/v04_evidence_validate.py 的
+尚待继续完成的产品和性能工作：tools/evidence_validate.py 的
 离线 V8 校验当前仍拒绝 CN_BE（hz-validator-red.log），需要明确
 方法专属日志模式并增加校验/反例。CLI 的多步原 dt 上限入口也需
 接到已验证的 ApplicationRunOptions.time_limits；当前原 dt 正式
@@ -2208,7 +2208,7 @@ V9 的不可变候选身份摘要绑定对应 evidence schema；实际 outer/cal
   使用零迭代样本，随后使用两次组分迭代的有效样本验证拒收条件。
 - `if-app-suite.log`：IO、应用驱动、MPI 运行层 3/3 通过；最终
   `if-checked.log` 的产品、MPI 1/2/4、配置、IO、应用驱动、运行层 8/8 通过。
-- `tools/v04_evidence_validate.py self-test`：V1–V8 既有自测与新增 V9
+- `tools/evidence_validate.py self-test`：V1–V8 既有自测与新增 V9
   正例/负例通过；包含 schema 重标、身份错配、缺失依赖组分尺度、
   超限残差、求解未收敛、固体非零、伪造旧求解和遗漏迭代资源等反例。
 - `if-final-validation.log`：真实 `il/evidence.jsonl` 连同 `ik` 输入
@@ -2429,7 +2429,7 @@ MPI 1/2/4 与应用集成测试为 4/4（`jb-test.log`）。
 正式命令从 `iz/Restart` step 20020 续算到 `jc/Restart` step 20060：
 
 ```sh
-mpiexec --bind-to core -n 128 build/versions/v0.4/hundun run \
+mpiexec --bind-to core -n 128 build/hundun run \
   /home/wyf/code_dev/check/it --restart /home/wyf/code_dev/check/iz/Restart \
   --output /home/wyf/code_dev/check/jc --steps 40 --output-interval 0 \
   --restart-interval 40 --diagnostics-interval 1 --max-dt 9.7088612375381536e-8

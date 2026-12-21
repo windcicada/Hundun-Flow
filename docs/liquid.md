@@ -69,25 +69,25 @@ A–S 的独立热通量积分沿用其交换增量误差控制。
 方程同时接收气液焓与动能交换。候选收支和最终收支使用同一步
 交换账本，颗粒历史与流场完成共同提交。
 
-原生验证入口为 `v04_spray_thick_cli` 和 `v04_spray_thick_cn_cli`，
+原生验证入口为 `spray_thick_cli` 和 `spray_thick_cn_cli`，
 覆盖 1→2→4 进程续算及同一检查点的 1/2 进程库存比较。
 煤油机理资产通过 `hundun-chemistry` 指定
 `kerosene_4_step_v1/frozen_material`，Cantera 提供热物性与积分器。
-CN/BE＋ESF 的双随机场喷雾入口由 `v04_spray_thick_esf_cli` 验证。
+CN/BE＋ESF 的双随机场喷雾入口由 `spray_thick_esf_cli` 验证。
 每个随机场先接收同一保守交换，再完成输运、IEM 与化学；field0
 承载降噪密度，随机场均值承载物理组分和焓。总能量方程同时消费
 颗粒与统计输运贡献，两个账本分别记录。验证覆盖逐组分相间
 库存、元素收支、完整场及颗粒记录的跨进程恢复。
-`v04_spray_thick_ibm_cli` 覆盖静态立方体 IBM、双随机场、四步反应
+`spray_thick_ibm_cli` 覆盖静态立方体 IBM、双随机场、四步反应
 和 THICK_EX 的共同推进，核对撞壁反射、流体侧颗粒位置及
 1→2→4 进程续算。组分库存直接从实际随机场以扩展精度累计，
 field0 继续提供压力耦合密度；守恒审核沿用原有阈值。
-`v04_spray_thick_sgs_cli` 在该组合中启用 Vreman，逐分区读取
+`spray_thick_sgs_cli` 在该组合中启用 Vreman，逐分区读取
 涡黏度、SGS 动能及两种耗散率，核对流体响应、固体零值和
 同一步的跨进程输出。验证记录同时包含相间能量及组分／元素收支。
 624CF 几何映射及实场验证继续按开发记录推进。
 
-COAST 喷雾检查点的 SI 解码入口为 `tools/v04_spray_inventory.py`。
+COAST 喷雾检查点的 SI 解码入口为 `tools/spray_inventory.py`。
 它按原生索引表区分当前槽和退役槽，分别保留有效液滴与待加入
 子滴，将微米直径转换为米，并输出带来源身份和原始模型历史的
 `parcels.jsonl`。完整记录及源文件哈希进入 `inventory.json`，
@@ -98,7 +98,7 @@ COAST 喷雾检查点的 SI 解码入口为 `tools/v04_spray_inventory.py`。
 本次事件的随机数，返回破碎速率、候选历史及互补体积的子滴
 直径比。调用方负责事件身份、子滴共同提交和气液账本。20 点
 子滴分布与完整 COAST 例程的参考入口为
-`tools/v04_sgs_breakup_reference.py`；生产接线及耗散率定义见开发记录。
+`tools/sgs_breakup_reference.py`；生产接线及耗散率定义见开发记录。
 
 SGS 破碎的双子滴候选采用互补体积和相同母滴权重，复用公共
 质量、动量、平移动能和绝对焓审核。子滴身份支持复算及迁移

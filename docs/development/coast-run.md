@@ -44,7 +44,7 @@ The input adapter supplies the following files.
   time increment and the root random stream. Each named block is a
   zero-padded 48-byte key, eight native int32 values (element width, array
   rank and three inclusive bound pairs), then contiguous Fortran-order data.
-  See [array roles and dimensions](../../versions/v0.4/src/io_coast_detail.hpp).
+  See [array roles and dimensions](../../src/io_coast_detail.hpp).
   The states use float32 storage and float64 rates. Geometry and state keys
   must be disjoint. The two halo layers participate in the next step.
 * `rates.txt` has seven rows of transport weight, kinetic weight, split
@@ -71,7 +71,7 @@ faces and resets the block DILU factor at every sweep. The 80 solves
 therefore use ten matrix assemblies. The actual iteration count depends
 on the input state.
 
-The [block exchange](../../versions/v0.4/src/solver_block_detail.hpp)
+The [block exchange](../../src/solver_block_detail.hpp)
 packs ready channels at the same halo depth. It preserves face and edge
 order. The three TVD face arrays travel together. After chemistry the
 driver exchanges the field components, then the moments and thermal
@@ -97,9 +97,9 @@ partitioning. No automatic mesh or model migration is supported.
 output comprises state files and the run log. JSON-driver visualization,
 transfer, stop-time and prescribed startup options do not apply.
 
-The step starts in [app_coast.cpp](../../versions/v0.4/src/app_coast.cpp).
-The [TVD face scheme](../../versions/v0.4/src/solver_pdf_faces_detail.hpp)
-and [BiCGStab with DILU](../../versions/v0.4/src/solver_pdf_linear_detail.hpp)
+The step starts in [app_coast.cpp](../../src/app_coast.cpp).
+The [TVD face scheme](../../src/solver_pdf_faces_detail.hpp)
+and [BiCGStab with DILU](../../src/solver_pdf_linear_detail.hpp)
 handle transport. Pressure uses a volume-scaled CG iteration. Global
 residuals and iteration caps belong to each equation. The outer count
 comes from the case. The trace reports the actual sweeps in order U, V,

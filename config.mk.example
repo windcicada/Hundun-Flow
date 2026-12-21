@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copy to config.mk. Use absolute paths to shared software on compute nodes.
+# CC = clang
+# CXX = clang++
+# MPICC = mpicc
+# CFLAGS =
+# CXXFLAGS = -ffp-contract=off -fno-fast-math
+# CMAKE_ARGS = -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG"
+
+# The COAST JL4 path requires both, built for this toolchain and MPI environment.
+# HUNDUN_DVODE_LIBRARY = $(HOME)/opt/coast/lib/dvode.o
+# HUNDUN_GFORTRAN_LIBRARY = $(HOME)/opt/coast/lib/libgfortran.so.5
+
+# HUNDUN_ENABLE_REACTING_CANTERA = ON
+# HUNDUN_CANTERA_PACKAGE_ROOT = $(HOME)/opt/cantera
+# HUNDUN_BUILD_PORTABLE_CANTERA = ON
+# HUNDUN_ENABLE_HYPRE = ON
+# CMAKE_ARGS += -DHYPRE_DIR=$(HOME)/opt/hypre/lib/cmake/HYPRE
+# PREFIX = $(HOME)/opt/hundun
+# EXEDIR = ../EXEC
+# EXE = hundun

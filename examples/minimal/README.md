@@ -5,8 +5,8 @@
 在仓库根目录执行：
 
 ```sh
-mpirun -n 1 build/versions/v0.4/hundun validate examples/minimal
-mpirun -n 1 build/versions/v0.4/hundun run examples/minimal \
+mpirun -n 1 build/hundun validate examples/minimal
+mpirun -n 1 build/hundun run examples/minimal \
   --output /tmp/hf-run --steps 10 --output-interval 10 --restart-interval 10
 ```
 

@@ -52,7 +52,7 @@ schema.
 
 ## HUNDUN program changes
 
-### `versions/v0.4/include/hundun/v04_ibm.hpp`
+### `include/ibm.hpp`
 
 Symbols changed:
 
@@ -67,7 +67,7 @@ the existing solver without adding mutable setters or fabricating an
 `ImmersedSurfacePlan`.  No STL compiler API or existing public call signature
 was changed.
 
-### `versions/v0.4/src/mesh_ibm_import.cpp`
+### `src/mesh_ibm_import.cpp`
 
 Symbol added: `ImportedIbmCompiler::compile`.
 
@@ -151,15 +151,15 @@ The fix is the coordinate-band retention in step 6 above.  It exposes existing
 valid marker cells to the unchanged reconstruction compiler; it does not add a
 rank fallback, change the 32-donor limit, widen reach, or alter the marker.
 
-### `versions/v0.4/CMakeLists.txt`
+### `CMakeLists.txt`
 
-Change: added `src/mesh_ibm_import.cpp` to `hundun_v04_core_sources`.
+Change: added `src/mesh_ibm_import.cpp` to `hundun_solver_sources`.
 
 Reason: compile and link the new explicit geometry mode into both the product
 core and the test core.  Source ordering and all existing targets remain
 unchanged otherwise.
 
-### `versions/v0.4/tests/mpi/mesh_ibm_import_mpi_test.cpp`
+### `tests/mpi/mesh_ibm_import_mpi_test.cpp`
 
 New focused MPI fixture covers:
 
@@ -180,9 +180,9 @@ New focused MPI fixture covers:
   quadrature;
 - collective, atomic rejection when rank zero supplies a marker byte `2`.
 
-### `versions/v0.4/tests/CMakeLists.txt`
+### `tests/CMakeLists.txt`
 
-Change: added `v04_mesh_ibm_import_mpi_test` and registered 1-rank and 2-rank
+Change: added `mesh_ibm_import_mpi_test` and registered 1-rank and 2-rank
 CTest cases.
 
 Reason: exercise both serial ownership and a decomposed marker without adding
@@ -194,16 +194,16 @@ Core build:
 
 ```text
 cmake --build /tmp/hundun-gtmc.Itnz3O/build-ibm-source-face \
-  --target hundun_v04_core -j2
-[100%] Built target hundun_v04_core
+  --target hundun_solver -j2
+[100%] Built target hundun_solver
 ```
 
 Focused imported-marker tests:
 
 ```text
-ctest --output-on-failure -R '^v04_mesh_ibm_import_mpi_[12]$'
-v04_mesh_ibm_import_mpi_1  Passed  0.83 sec
-v04_mesh_ibm_import_mpi_2  Passed  0.62 sec
+ctest --output-on-failure -R '^mesh_ibm_import_mpi_[12]$'
+mesh_ibm_import_mpi_1  Passed  0.83 sec
+mesh_ibm_import_mpi_2  Passed  0.62 sec
 100% tests passed, 0 tests failed out of 2
 ```
 
@@ -214,7 +214,7 @@ all 250 fuel owners, and total inlet area `50.625 mm^2`.
 Real-case marker-only dry-plan after the two diagnosed reconstruction fixes:
 
 ```text
-mpiexec -n 16 build/gtmc-tests/versions/v0.4/hundun \
+mpiexec -n 16 build/gtmc-tests/hundun \
   validate /tmp/hundun-gtmc.Itnz3O/case-exact-marker-probe --dry-plan
 VALID case=9228097579569678706 product=14320855744224918633 \
   global=153x247x151 local=77x62x76 fields=57 arena_doubles=68334704 \

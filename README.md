@@ -12,7 +12,7 @@ The name comes from the “Western Mountains” chapter of *Shan Hai Jing* (*Cla
 
 ## Software architecture
 
-The implementation has a flat source layout with modules grouped by responsibility. Public headers reside in `versions/v0.4/include/hundun`, and implementations reside in `versions/v0.4/src`. The directory name retains the implementation lineage; the root `VERSION` file defines the product version.
+The implementation has a flat source layout with modules grouped by responsibility. Public headers reside in `include`, and implementations reside in `src`. The root `VERSION` file defines the product version.
 
 | Layer / source prefix | Responsibility | Interface boundary |
 | --- | --- | --- |
@@ -112,7 +112,7 @@ Run from the repository root:
 ```sh
 HUNDUN_CANTERA_ROOT=/path/to/cantera cmake --preset release
 cmake --build --preset release -j 2
-export PATH="$PWD/b3/versions/v0.4:$PATH"
+export PATH="$PWD/build/release:$PATH"
 hundun --version
 ```
 

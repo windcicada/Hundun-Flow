@@ -1,4 +1,7 @@
 /build/
+/bin/
+/config.mk
+/CMakeUserPresets.json
 /build-*/
 /b3/
 /output/

@@ -5,7 +5,7 @@
 #include <iomanip>
 #include <iostream>
 #include <string>
-using namespace hundun::v04;
+using namespace hundun;
 int main(int argc,char** argv) {
   if(argc!=3)return 1;
   const double cz=std::stod(argv[1]),schmidt=std::stod(argv[2]);

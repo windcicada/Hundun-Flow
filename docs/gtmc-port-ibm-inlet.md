@@ -26,7 +26,7 @@ run.
 
 ### Stable source authority and state
 
-- `versions/v0.4/include/hundun/v04_ibm.hpp`
+- `include/ibm.hpp`
   - `IbmInterfaceMassFluxSource` is the compatible flux-only binding.
   - `IbmInterfaceInletState` binds one stable `global_link` to exact `phi`, U,
     h, and all independent species.
@@ -38,7 +38,7 @@ run.
     count keeps a rank with zero local source links semantically bound.
   - `prescribed_face_flux` exposes only exact fixed-flux lookup.  A sealed cut
     face returns false and the output argument is left unchanged.
-- `versions/v0.4/src/solver_ibm_equations.cpp`
+- `src/solver_ibm_equations.cpp`
   - `compile_sources` resolves stable global links, sorts them, rejects
     duplicates/unknown links/non-finite state, and verifies that `phi` points
     from solid to fluid for the link orientation.
@@ -53,13 +53,13 @@ run.
 
 ### One reconstruction/correction seam
 
-- `versions/v0.4/include/hundun/v04_execution.hpp` and
-  `versions/v0.4/src/solver_diffusion.cpp`
+- `include/execution.hpp` and
+  `src/solver_diffusion.cpp`
   - `reconstruct_cartesian_convection_face` dispatches to the exact existing
     `reconstructed_face` templates for central2, limited-central2, and TVD2.
     No limiter or metric formula is copied into IBM code.
-- `versions/v0.4/include/hundun/v04_ibm.hpp` and
-  `versions/v0.4/src/solver_ibm_equations.cpp`
+- `include/ibm.hpp` and
+  `src/solver_ibm_equations.cpp`
   - `add_source_convection_correction` and
     `add_source_first_order_upwind_correction` add the sparse difference
 
@@ -75,13 +75,13 @@ run.
 
 ### High-order equation assembly
 
-- `versions/v0.4/src/solver_momentum.cpp`, symbol
+- `src/solver_momentum.cpp`, symbol
   `assemble_momentum_impl`: applies the common correction to all three U
   components immediately after Cartesian convection.
-- `versions/v0.4/src/solver_enthalpy.cpp`, symbol
+- `src/solver_enthalpy.cpp`, symbol
   `assemble_enthalpy_impl`: applies it to h before convection scratch is copied
   into the fused enthalpy residual.
-- `versions/v0.4/src/solver_species.cpp`, symbols `assemble_transport` and
+- `src/solver_species.cpp`, symbols `assemble_transport` and
   `assemble_species_impl`: passes the independent-species index to the common
   correction.  Passive scalars deliberately remain unchanged because the
   GTMC inlet contract provides no passive-scalar state.
@@ -91,22 +91,22 @@ run.
 
 ### Low-order predictors, limiter, and source-side interface physics
 
-- `versions/v0.4/src/solver_thermophysical_predictor.cpp`, symbols
+- `src/solver_thermophysical_predictor.cpp`, symbols
   `predict_high_local`, `predict_low_from_accepted_rate`, and
   `predict_low_local_donor`: applies the same sparse h/Y correction to the
   high-order rates, accepted-rate BDF fallback, and limited local-donor
   fallback.  Predictor certificates include the source fingerprint, and both
   accepted and previous fluxes are checked against the same interface plan.
-- `versions/v0.4/include/hundun/v04_execution.hpp` and
-  `versions/v0.4/src/solver_face_flux.cpp`: the test-only
+- `include/execution.hpp` and
+  `src/solver_face_flux.cpp`: the test-only
   `constrain_pending_face_flux_for_test` helper lets a fixture publish a real
   committed source-bearing flux without exposing pending writer internals in
   the production API.
-- `versions/v0.4/src/solver_momentum.cpp`: first-order source corrections make
+- `src/solver_momentum.cpp`: first-order source corrections make
   fixed U identical in the high/low pair; the limiter counts prescribed flux
   in CFL but leaves its anti-diffusive and MG graph edge cut.  The assembly and
   limiter certificates reject a mismatched or omitted inlet authority.
-- `versions/v0.4/src/solver_ibm_equations.cpp`, symbols
+- `src/solver_ibm_equations.cpp`, symbols
   `constrain_momentum`, `correct_velocity_gradient`,
   `correct_zero_normal_diffusion`, and `inlet_viscous_work_input`: source links
   use prescribed U rather than stationary-wall U, do not enable a wall
@@ -125,8 +125,8 @@ byte by `h_in` succeeded, and
 `invalid_plan` because its bitwise reconstruction check saw stale numeric
 data.  Therefore an unsealed post-freeze overwrite was not a valid fix.
 
-- `versions/v0.4/include/hundun/v04_execution.hpp` and
-  `versions/v0.4/src/solver_diffusion.cpp`
+- `include/execution.hpp` and
+  `src/solver_diffusion.cpp`
   - `FrozenConvectionFixedFace` and the trailing
     `FrozenConvectionFaceField::{fixed_faces,fixed_face_authority}` describe a
     borrowed, sorted sparse fixed-face schedule.  Empty schedules retain the
@@ -141,14 +141,14 @@ data.  Therefore an unsealed post-freeze overwrite was not a valid fix.
     limited-central2 path records a dedicated fixed-branch sentinel and
     replays the same `+0`; fixed faces are differentiable constants, not
     semismooth/generalized faces.
-- `versions/v0.4/include/hundun/v04_ibm.hpp` and
-  `versions/v0.4/src/solver_ibm_equations.cpp`
+- `include/ibm.hpp` and
+  `src/solver_ibm_equations.cpp`
   - `freeze_source_convection_faces` performs ordinary freeze, sparse inlet
     value replacement, reseal, and exact source validation as one member API.
   - `validate_frozen_source_face_values` requires the exact IBM plan-owned
     schedule and bitwise h/U/Y/K value, so a finite but forged fixed byte is
     rejected before an operator binds it.
-- `versions/v0.4/src/solver_pressure_energy.cpp`
+- `src/solver_pressure_energy.cpp`
   - `PressureEnergyEnthalpyOperator::bind` requires that validation when a
     local source exists.  Generic and compiled E_h now obtain fixed `+0`
     directly from the common frozen-face machinery instead of independent
@@ -161,14 +161,14 @@ data.  Therefore an unsealed post-freeze overwrite was not a valid fix.
     `has_inlet_sources()`.  GTMC partitions may own fuel links on only some
     ranks; exact interface identity remains in the rank-local binding revision,
     while case-wide inlet semantics come from `equation_semantics`.
-- `versions/v0.4/src/core_product_freeze.cpp`, symbol
+- `src/core_product_freeze.cpp`, symbol
   `assemble_pressure_energy_residual`: source-owning ranks call the IBM freeze
   member; other ranks retain the ordinary freeze.  The following consensus is
   common to both branches, and neither branch itself performs a collective.
 
 ### Focused tests
 
-- `versions/v0.4/tests/unit/solver_ibm_equation_interface_test.cpp`, symbol
+- `tests/unit/solver_ibm_equation_interface_test.cpp`, symbol
   `test_prescribed_interface_mass_flux`
   - exact source `phi` and canonical `+0` sealed links;
   - failure on missing source flux or non-zero sealed flux;
@@ -184,11 +184,11 @@ data.  Therefore an unsealed post-freeze overwrite was not a valid fix.
   - source-bearing momentum assembly/FCT/CFL and inlet
     velocity-gradient/viscous-work/zero-diffusion policies;
   - the pre-existing no-source IBM regression still runs afterward.
-- `versions/v0.4/tests/numerical/solver_thermophysical_idp_test.cpp`, symbol
+- `tests/numerical/solver_thermophysical_idp_test.cpp`, symbol
   `test_prescribed_ibm_source_predictor`: publishes an authoritative source
   flux and checks the analytic high-order rho/h/Y result, then forces the
   accepted-rate BDF low route and checks the same source state there.
-- `versions/v0.4/tests/numerical/solver_pressure_energy_schur_test.cpp` remains
+- `tests/numerical/solver_pressure_energy_schur_test.cpp` remains
   the no-source regression for generic/compiled frozen convection and the
   pressure-energy/Schur contracts.  Source-specific frozen generic/compiled
   assertions live in the IBM interface fixture above.
@@ -207,23 +207,23 @@ RelWithDebInfo.  The project still enabled its configured IPO/LTO policy.
 Commands and results:
 
 ```text
-cmake --build . --target hundun_v04_test_core -j2
+cmake --build . --target hundun_test_core -j2
 PASS (complete core static library)
 
-cmake --build . --target v04_solver_ibm_equation_interface_test -j2
+cmake --build . --target solver_ibm_equation_interface_test -j2
 PASS (target built)
 
-./versions/v0.4/tests/v04_solver_ibm_equation_interface_test
+./tests/solver_ibm_equation_interface_test
 PASS; accepted-IBM-thermal-rate-mismatch=0,
 IBM-donor-thermal-Jv-error=2.49793e-09,
 IBM-solid-material-fluid-response=4.54747e-13
 
-cmake --build . --target v04_solver_thermophysical_idp_test -j2
-./versions/v0.4/tests/v04_solver_thermophysical_idp_test
+cmake --build . --target solver_thermophysical_idp_test -j2
+./tests/solver_thermophysical_idp_test
 PASS; source_bundle_oracle alpha=0.504881 expected=0.504881
 
-cmake --build . --target v04_solver_pressure_energy_schur_test -j2
-./versions/v0.4/tests/v04_solver_pressure_energy_schur_test
+cmake --build . --target solver_pressure_energy_schur_test -j2
+./tests/solver_pressure_energy_schur_test
 PASS; frozen-target p/h/mixed finite-difference and recovery diagnostics pass
 
 git diff --check

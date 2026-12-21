@@ -16,32 +16,32 @@ No case data, reaction tables or external integrator binaries are included.
    The activation interval is 600 K inclusive to 2800 K exclusive. The
    methane threshold uses the promoted single-precision value of 1e-16
    kmol/kg. Negative reactor inputs are clipped to zero.
-3. [JL4 rates](../../versions/v0.4/src/chem_rates_detail.hpp) use separate
+3. [JL4 rates](../../src/chem_rates_detail.hpp) use separate
    transport and kinetics molecular weights. At constant temperature and
    density the C++ implementation computes the rate constants once per
    interval. The reference evaluates them on each call. The paired build
    uses the glibc two-lane exponential on x86-64. Other math libraries have
    no bitwise guarantee from this check.
-4. The [DVODE adapter](../../versions/v0.4/src/chem_vode_detail.hpp)
+4. The [DVODE adapter](../../src/chem_vode_detail.hpp)
    uses an externally supplied double precision backend, a fresh initial
    state, MF 22, ITOL 2, relative tolerance 1e-8, seven absolute tolerances
    of 1e-14 and a 5000-step limit. Serialize sessions within each process.
    The paired library and reference executable are separate builds.
-5. The [reaction update](../../versions/v0.4/src/chem_reactor_detail.hpp)
+5. The [reaction update](../../src/chem_reactor_detail.hpp)
    evaluates volumetric heat release from the double precision composition
    change. It rounds the integrated species to field storage before
    accumulating the auxiliary increment. Divide that increment by the time
    step for the source, then close nitrogen in the four physical fields.
    Heat release is a diagnostic. Signed enthalpy has no additional chemical
    source.
-6. The [thermal update](../../versions/v0.4/src/physics_pdf_state_detail.hpp)
+6. The [thermal update](../../src/physics_pdf_state_detail.hpp)
    saves the moments before inversion, recovers the five field states,
    and forms the harmonic density from the four physical fields. Use this
    density for the pressure derivative and the centered density. With noise
    reduction, field zero then supplies the transport density and its time
    derivative. The caller owns exchanges, boundary treatment and zeroing
    heat release in solids. Temperature limiting was exercised in the
-   [focused test](../../versions/v0.4/tests/unit/models_esf_test.cpp) only.
+   [focused test](../../tests/unit/models_esf_test.cpp) only.
 
 ## Step 32003
 

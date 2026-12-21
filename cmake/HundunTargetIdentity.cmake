@@ -3,15 +3,15 @@
 
 # Recurse only through source directories. A recursive CMakeLists.txt glob
 # from the repository root also matches nested build/compiler-probe files.
-function(hundun_v04_identity_inputs root output)
+function(hundun_identity_inputs root output)
   file(GLOB_RECURSE inputs CONFIGURE_DEPENDS
-    "${root}/versions/v0.4/include/*"
-    "${root}/versions/v0.4/src/*"
+    "${root}/include/*"
+    "${root}/src/*"
     "${root}/cmake/*"
     "${root}/third_party/yyjson/*")
   # Internal test drivers are absent from product source archives.
   list(FILTER inputs EXCLUDE REGEX "/cmake/tests/")
-  list(APPEND inputs "${root}/VERSION" "${root}/CMakeLists.txt" "${root}/versions/v0.4/CMakeLists.txt")
+  list(APPEND inputs "${root}/VERSION" "${root}/CMakeLists.txt")
   set(${output} "${inputs}" PARENT_SCOPE)
 endfunction()
 

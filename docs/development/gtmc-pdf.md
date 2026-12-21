@@ -80,7 +80,7 @@ These short windows are regression evidence. No speedup is claimed.
 
 ## Independent assembly at step 32003
 
-The [block stage](../../versions/v0.4/src/solver_pdf_transport_detail.hpp)
+The [block stage](../../src/solver_pdf_transport_detail.hpp)
 in `e668093` takes one incoming set of current and history values. Its
 inputs include ghost layers, transport properties, mass fluxes, stochastic
 forcing, pressure derivatives and inlet geometry. A separate observer
@@ -127,7 +127,7 @@ Complete chemistry, coupled advancement and restart remain unverified
 for this mode. No step speed ratio is inferred.
 
 For a small executable example see `pdf_transport_test` in
-[the ESF unit tests](../../versions/v0.4/tests/unit/models_esf_test.cpp).
+[the ESF unit tests](../../tests/unit/models_esf_test.cpp).
 
 ### Regression on the assembly revision
 

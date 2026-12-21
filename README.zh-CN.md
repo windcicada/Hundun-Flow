@@ -12,7 +12,7 @@ HUNDUN-FLOW 面向湍流燃烧数值模拟研究，采用 C++17 和 MPI 开发�
 
 ## 程序架构
 
-源码采用扁平布局，按职责划分模块。公共头文件位于 `versions/v0.4/include/hundun`，实现位于 `versions/v0.4/src`。目录名称沿用实现历史，产品版本由根目录的 `VERSION` 定义。
+源码采用扁平布局，按职责划分模块。公共头文件位于 `include`，实现位于 `src`。产品版本由根目录的 `VERSION` 定义。
 
 | 层次／源码前缀 | 主要职责 | 接口边界 |
 | --- | --- | --- |
@@ -112,7 +112,7 @@ $$
 ```sh
 HUNDUN_CANTERA_ROOT=/path/to/cantera cmake --preset release
 cmake --build --preset release -j 2
-export PATH="$PWD/b3/versions/v0.4:$PATH"
+export PATH="$PWD/build/release:$PATH"
 hundun --version
 ```
 

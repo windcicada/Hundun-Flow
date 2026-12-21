@@ -7,12 +7,12 @@ Vreman LES、有限速率化学、ESF/TPDF 和拉格朗日喷雾按算例显式�
 ## 源码构建
 
 准备 CMake 3.21+、Ninja、Clang 15、lld、libstdc++ ABI1、MPI 3+ 和
-固定 Cantera 3.2 SDK。`VERSION` 提供产品版本，`versions/v0.4` 为实现目录。
+固定 Cantera 3.2 SDK。`VERSION` 提供产品版本，`.` 为实现目录。
 
 ```sh
 HUNDUN_CANTERA_ROOT=/path/to/cantera cmake --preset release
 cmake --build --preset release -j 2
-export PATH="$PWD/b3/versions/v0.4:$PATH"
+export PATH="$PWD/b3/.:$PATH"
 hundun --version
 ```
 

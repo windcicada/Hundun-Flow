@@ -35,7 +35,7 @@ Jacobian 的 Cantera/CVODES 后端。各工作区持有独立浓度缓存。
 随后按处理后的组分增量继续审核质量与元素，焓坐标经公共物性接口
 闭合。正常组分状态保持原值。
 
-验证入口为 `v04_models_orders`、`v04_orders_input` 和
-`v04_models_cantera_backend`。解析用例覆盖浓度单位、普通幂律区间、
+验证入口为 `models_orders`、`orders_input` 和
+`models_cantera_backend`。解析用例覆盖浓度单位、普通幂律区间、
 低浓度区间、零浓度、积分解析解、两个半步及工作区复用。GTMC 的
 JL4 逐状态对照和原生运行记录见 [算例接入记录](rc.md)。

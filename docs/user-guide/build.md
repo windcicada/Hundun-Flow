@@ -3,10 +3,10 @@
 ```sh
 cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release -DHUNDUN_BUILD_TESTS=OFF
 cmake --build build/release -j 2 --target hundun
-build/release/versions/v0.4/hundun --version
+build/release/hundun --version
 ```
 
-也可使用 `cmake --preset release` 和 `cmake --build --preset release -j 2`。仓库只构建当前实现；旧脚本的 `HUNDUN_SOURCE_VERSION=v0.4` 仍可用，其他值明确拒绝。
+也可使用 `cmake --preset release` 和 `cmake --build --preset release -j 2`。根目录直接构建当前实现。部署方法见[编译与安装](../build.md)。
 
 | 选项 | 默认 | 用途 |
 | --- | --- | --- |

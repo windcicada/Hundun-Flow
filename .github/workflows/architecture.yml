@@ -1,0 +1,16 @@
+name: Source architecture
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check source layout and registrations
+        run: |
+          python3 tools/check_architecture.py --base HEAD
+          cmake -P cmake/tests/current_source_layout_test.cmake

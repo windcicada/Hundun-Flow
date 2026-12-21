@@ -299,7 +299,7 @@ VLS 例程对照、公共 IBM 系数检查和热边界扩展。以上结果属�
 
 ```bash
 python3 tools/vls.py --coast /home/wyf/code_dev/Coast_software \
-  --native build/versions/v0.4/tests/v04_solver_species_conservation_test \
+  --native build/tests/solver_species_conservation_test \
   --output check
 ```
 
@@ -986,7 +986,7 @@ EOS、连续性残差最大分别为 `1.7922e-16`、`1.7204e-16`，
 压力合同、时间阶和预测器次数对应；原 V8/V9 的组合字段保持兼容。
 `check/oc-ev-final.log` 验证正确身份和错误时间/调度组合的审计行为。
 
-原生 CLI 回归 `v04_app_algorithm_cli` 通过（`check/oc-cli.log`），
+原生 CLI 回归 `app_algorithm_cli` 通过（`check/oc-cli.log`），
 实际执行默认算例生成、旧输入与新输入的身份比较、CN/BE 的 1→4
 进程续算、BE–PISO/BE–SIMPLE 新算及错误组合检查；每份运行记录
 均经完整证据校验。独立记录 `check/oc1`、`check/oc4`、`check/ob2`、
@@ -1760,7 +1760,7 @@ Hundun 系数默认值为 `0.17`。系数进入算例和 SGS 语义指纹，MPI
 分发采用带系数的 V21 外层封装，旧模型沿用原数据布局和指纹输入。
 `hundun check` 输出实际 `sgs` 名称和 `smagorinsky_coefficient`。
 跨进程续算保存原系数身份；改变系数后的旧检查点按身份差异检查。
-原生组合用例见 `versions/v0.4/tests/fixtures/smag`。
+原生组合用例见 `tests/fixtures/smag`。
 
 `tools/sgs.py` 编译逐字相同的完整 COAST 原例程，测试驱动提供
 单进程内部模板、坐标和仿射速度场。墙面分支设置显式测试护栏，
@@ -1771,7 +1771,7 @@ Hundun 系数默认值为 `0.17`。系数进入算例和 SGS 语义指纹，MPI
 
 ```bash
 python3 tools/sgs.py --coast /path/to/Coast_software \
-  --library b3/versions/v0.4/libhundun_v04_core.a --output check/sgs
+  --library b3/libhundun_solver.a --output check/sgs
 ```
 
 正式编译环境通过可选 `--wrapper check/jam.sh` 提供；输出目录采用

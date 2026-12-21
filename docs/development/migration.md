@@ -5,6 +5,15 @@ Use the [naming rules](naming-and-style.md) for new implementation names.
 clients. The [field dictionary](VARIABLES.md) separates the preferred
 quantity name from its storage and output identifiers.
 
+## Root source layout
+
+Include the public headers directly by file name and use the root
+`hundun` namespace. Rebuild clients against the current headers.
+No old C++ namespace, forwarding header or binary interface is provided.
+Existing case keys, restart field numbers, protocol hashes, output schemas
+and physical units are unchanged. Source identifiers and archive signatures
+have different lifecycles.
+
 ## Mode transition gates
 
 COAST is the target default for supported new cases. Select it only after
@@ -35,7 +44,7 @@ physical boundaries, positivity checks and stability requirements.
   `solver_pdf_linear_detail.hpp` takes one assembled system and a caller
   providing global sums, maxima and correction halo exchange.
 * The `SolverMode::coast` overload in
-  [solver_pdf_transport_detail.hpp](../../versions/v0.4/src/solver_pdf_transport_detail.hpp)
+  [solver_pdf_transport_detail.hpp](../../src/solver_pdf_transport_detail.hpp)
   runs independent compressible IEM transport on a structured block. Supply
   one step-start state, pressure work inputs, stochastic forcing, patch
   data and solver controls. Each field gets two sweeps. Each sweep shares
@@ -47,7 +56,7 @@ physical boundaries, positivity checks and stability requirements.
   A general boundary callback or row trace uses independent assembly.
   Revisit this grouping before adding component-dependent diffusivities,
   boundary types or implicit sources. See `pdf_group_test` in the
-  [ESF tests](../../versions/v0.4/tests/unit/models_esf_test.cpp).
+  [PDF transport test](../../tests/unit/pdf_group_test.cpp).
   The matrix, DILU factor and halo buffers are transient. Rebuild them
   after restart. The checkpoint keys and field layout are unchanged.
 * The registered IEM exposes `transport(math)`. Select the CPU math backend
@@ -73,13 +82,13 @@ local names expire with the extraction. No public wrapper is needed.
 
 | Previous location or name | Current owner | Meaning to preserve | Verification |
 | --- | --- | --- | --- |
-| `cold_model` in plan construction | `use_cn_be` | Exactly `model.time.scheme == TimeScheme::cn_be`. Reaction and thermodynamics are separate choices | `v04_product_cn_time` and reacting step replay |
+| `cold_model` in plan construction | `use_cn_be` | Exactly `model.time.scheme == TimeScheme::cn_be`. Reaction and thermodynamics are separate choices | `product_cn_time` and reacting step replay |
 | `execute_attempt` | `ProductDriver::Impl::try_step` | One proposal, including numerical checks and trial data. Keep the same equation order | Compare first-attempt residuals, field updates and solve counts |
-| Inlined transaction and time decisions | `review_attempt`, `review_step` in [core_step.cpp](../../versions/v0.4/src/core_step.cpp) | Prepare collective decisions before changing accepted state | Check acceptance, retry, conflict and fatal handling against the original decisions |
+| Inlined transaction and time decisions | `review_attempt`, `review_step` in [core_step.cpp](../../src/core_step.cpp) | Prepare collective decisions before changing accepted state | Check acceptance, retry, conflict and fatal handling against the original decisions |
 | Inline driver report updates | `record_work` | Preserve attempt and sweep accounting separately from the decision | Compare work counts and diagnostics with tracing off |
 | Inline acceptance and rollback | `commit_step`, `discard_step` | Rotate accepted history once on success. Discard trial side state before retry or fatal time handling | Continuous run and native restart, including face flux and transport cache |
 
-The [existing driver](../../versions/v0.4/src/core_product_freeze.cpp)
+The [existing driver](../../src/core_product_freeze.cpp)
 still contains strict plan construction and numerical work. Further
 extraction of its retry loop must preserve the original field order,
 pass order, failure sites, reduction sequence and workspace lifetime when
@@ -95,14 +104,14 @@ test. Any incompatible change needs explicit versioning and migration.
 
 | Existing identifier | Target or retained boundary | Required check before replacement |
 | --- | --- | --- |
-| `versions/v0.4`, `include/hundun/v04_*.hpp`, `hundun::v04` | Retain include paths, declarations and namespace. Extract private implementation by responsibility. Keep forwarding headers if public paths move | Compile a client against the old includes. Compare symbols, layout, calling convention and exceptions separately before promising binary compatibility |
-| `CompiledCasePlan::freeze_order()`, `FieldRegistry::freeze(FieldSchema&)` | Retain plan phase inspection and field schema sealing as distinct operations | `v04_core_product_freeze`, field schema fingerprint and phase ordering |
+| `.`, `include/*.hpp`, `hundun` | Retain include paths, declarations and namespace. Extract private implementation by responsibility. Keep forwarding headers if public paths move | Compile a client against the old includes. Compare symbols, layout, calling convention and exceptions separately before promising binary compatibility |
+| `CompiledCasePlan::freeze_order()`, `FieldRegistry::freeze(FieldSchema&)` | Retain plan phase inspection and field schema sealing as distinct operations | `core_product_freeze`, field schema fingerprint and phase ordering |
 | `ProductDriver::advance`, `committed_output_snapshot`, `committed_sgs_output_snapshot`, `committed_restart_snapshot` | Keep signatures, report semantics, collective participation and borrowed lifetimes | Rebuild clients. Consume snapshots before the next initialization, advance, same-kind snapshot or owner destruction |
-| `hundun_v04_core`, `hundun_v04_test_core`, `hundun_v04_build_options`, `hundun`, `v04_pdf_import` | Retain build targets. Explicitly add implementation sources to the [build list](../../versions/v0.4/CMakeLists.txt) | Build affected production and test targets and link the original clients |
+| `hundun_solver`, `hundun_test_core`, `hundun_build_options`, `hundun`, `pdf_import` | Retain build targets. Explicitly add implementation sources to the [build list](../../CMakeLists.txt) | Build affected production and test targets and link the original clients |
 | `flow.model`, `time.scheme`, `solver.coupling`, `reaction.ensemble`, `transported_scalars[].stable_name` | Preserve case schema, defaults, units and scalar identity. Keep equation selection independent of solver control | Re-read the same case, compare resolved settings across ranks and check the executed branch |
-| `HUNDUN_PDF_TRANSFER` 1 and 2 | [Transfer reader](../../versions/v0.4/src/app_import.cpp) retains current-state import and named passive scalars in version 2 | `v04_pdf_pressure_import_cli`, compare pressure reference, absolute pressure, field order and rebuilt flux |
-| `H4MANI01`, `H4RANK01`, `RestartFieldRole` | Keep [native format](../../versions/v0.4/src/io_restart.cpp), role order, units, field widths and method signature | `v04_io_restart_mpi_4`, `v04_product_restart_method_history`, native continuation from own checkpoint |
-| VTK field aliases, evidence keys and diagnostic units | Keep the dictionary mappings and reader contracts. Put optional traces outside persisted state | `v04_esf_output_cli`, `v04_evidence_workflow`, compare output-enabled and quiet checkpoints |
+| `HUNDUN_PDF_TRANSFER` 1 and 2 | [Transfer reader](../../src/app_import.cpp) retains current-state import and named passive scalars in version 2 | `pdf_pressure_import_cli`, compare pressure reference, absolute pressure, field order and rebuilt flux |
+| `H4MANI01`, `H4RANK01`, `RestartFieldRole` | Keep [native format](../../src/io_restart.cpp), role order, units, field widths and method signature | `io_restart_mpi_4`, `product_restart_method_history`, native continuation from own checkpoint |
+| VTK field aliases, evidence keys and diagnostic units | Keep the dictionary mappings and reader contracts. Put optional traces outside persisted state | `esf_output_cli`, `evidence_workflow`, compare output-enabled and quiet checkpoints |
 
 A C++ type alias alone cannot preserve an exported symbol or object
 layout. Rebuild all consumers when a layout changes. Keep the versioned
@@ -127,7 +136,7 @@ workspace. Check actual calls before declaring a route active.
 | `HF_P6_MOMENTUM`, `HF_P6_NORM`, `HF_P6_FLUX` | Checked momentum path, fused residual norm, stored flux stencil | Compare iterations, residuals and face rates |
 | `HF_P8_PDF_START_STEP` | Positive imported step, 32000 here. Unset disables special PDF startup | Inspect initial material and matched previous layer on first continuation |
 | `HF_P8_MATCH`, `HF_P8_DONOR`, `HF_P8_PROJECTION` | Specific-volume start temperature and h limiter, bound repair, full-step projection in dependency order | Compare per-pass bounds, boundary rows and plan identity |
-| `HF_P9_LOCAL` | Local ESF correction sweeps with full terminal audit | `v04_esf_local_mpi_2` and step replay |
+| `HF_P9_LOCAL` | Local ESF correction sweeps with full terminal audit | `esf_local_mpi_2` and step replay |
 | `HF_P10_CUTS` | Per-axis global cut faces, unset for regular decomposition | Reuse the [partition specification](../releases/gtmc-p10b.md#reproduction) and check ownership |
 
 The gate in `development_options()` accepts unset or `1` for the
@@ -166,7 +175,7 @@ same case and restart exercise its replacement.
   [published GTMC window](../releases/gtmc-p10k.md) is an example with
   exact field and face readback. It covers the strict path only.
 
-The test names are [CTest selectors](../../versions/v0.4/tests/CMakeLists.txt),
+The test names are [CTest selectors](../../tests/CMakeLists.txt),
 some conditional on the configured backend. Use `ctest --test-dir BUILD -N`
 to check availability and run the affected selection. A missing test
 provides no evidence for that contract.

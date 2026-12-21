@@ -40,4 +40,4 @@ Use a separate run for timing. See the [field dictionary](../development/VARIABL
 
 `--diagnostics-interval N` 独立输出已提交步的 `diagnostics.jsonl`，默认 0（关闭）；非零时按全局步号取样，并包含本次运行的最后一步。不需要启用 Visit，详见[诊断输出](../user-guide/diagnostics.md)。
 
-圆柱专用 `v04_thin_domain_runner` 使用自己的 `--spec`、`--case-root`、`--run-root`、`--restart-root`、`--visit-interval` 参数，不应与普通应用参数混用。
+圆柱专用 `thin_domain_runner` 使用自己的 `--spec`、`--case-root`、`--run-root`、`--restart-root`、`--visit-interval` 参数，不应与普通应用参数混用。

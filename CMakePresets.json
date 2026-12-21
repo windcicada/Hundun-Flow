@@ -24,7 +24,7 @@
       "name": "release",
       "displayName": "Clang Release with Cantera",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/b3",
+      "binaryDir": "${sourceDir}/build/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_COMPILER": "clang",

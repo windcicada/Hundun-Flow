@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PRODUCT = Path("versions/v0.4")
+PRODUCT = Path(".")
 PREFIX = re.compile(r"(?:app|core|solver|physics|mesh|bc|parallel|io|chem|comb|spray|part)_[a-z][a-z0-9_]*$")
 HISTORY = re.compile(r"(?:^|_)(?:v\d+|p\d+[a-z]?|m\d+|20\d{6}|freeze|frozen|new|old|fast|final|temp_fix)(?:_|$)")
 COMMENTS = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:[^"\\]|\\.)*"', re.S)
@@ -36,7 +36,7 @@ def names(text):
 
 
 def historical(word):
-    if word in {"new", "final", "v04"}:  # C++ tokens and the public namespace
+    if word in {"new", "final"}:  # C++ keywords
         return False
     parts = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", word).lower()
     return bool(HISTORY.search(parts))

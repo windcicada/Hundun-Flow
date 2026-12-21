@@ -53,7 +53,7 @@ PDF/PSR 区间反应率、κ、离散状态和三个 Cd。喷雾组合按模型�
 必要检查覆盖代数与历史事务、输入广播、真实煤油 ESF/IBM/THICK_EX/
 SGS 破碎组合及 1/2/4 进程恢复。详细数据见
 [组合运行证据](rc-tcr-run.json.gz)。GTMC JL4 的模型入口位于
-`versions/v0.4/tests/fixtures/jl4-flow`，采用相同动态模型与正式化学后端。
+`tests/fixtures/jl4-flow`，采用相同动态模型与正式化学后端。
 该入口使用质量流量入口、静压出口及 GTMC 原时间步
 `6.5569904281136158e-7 s`，完成 1/2 进程新算／恢复。
 [JL4 运行证据](rc-jl4-tcr.json.gz) 按流场相同的 `1e-11` 归一化标准
@@ -118,6 +118,6 @@ Vreman 提供。正耗散对应零积分／流动时间，零耗散对应无限�
 `0.5*global_max(n)/rate`，弱反应用 `min(1,global_max(valid_time))`；
 全域极值初值为 1e-12，全域弱反应对应 1e-12 s。
 
-原生定向入口为 `v04_dyn711_4_cli`、`v04_dyn711_8_cli`、
-`v04_dyn711_16_cli` 和 `v04_dyn711_remix_cli`。运行证据与适用范围
+原生定向入口为 `dyn711_4_cli`、`dyn711_8_cli`、
+`dyn711_16_cli` 和 `dyn711_remix_cli`。运行证据与适用范围
 见 [专项工作记录](gas-work.md)，完整 gas.md 专项继续按阶段推进。

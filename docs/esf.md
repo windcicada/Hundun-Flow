@@ -32,8 +32,8 @@ Vreman 继续作为已选定的 LES 模型。
 跟随实际交换字段数。两场封存算例的复算保持全部比较值、颗粒记录
 与面通量逐位一致。
 
-验证入口为 `v04_kerosene_esf_8/16`、`v04_esf_mixture_mpi_1/2/4`
-和 `v04_spray_thick_esf16_cli`。详细范围及证据见
+验证入口为 `kerosene_esf_8/16`、`esf_mixture_mpi_1/2/4`
+和 `spray_thick_esf16_cli`。详细范围及证据见
 [算例接入记录 S24](rc.md)。
 本节点覆盖 TCR off 下的真实煤油化学、空间输运、静态 IBM、
 THICK_EX、共同气液交换和原生恢复；实际 GTMC／624CF 的长期
