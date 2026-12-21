@@ -131,7 +131,6 @@ bool checkpoint(CoastBlock& a,const Path& dir,const CaseConfig& c) {
   try {
     if (fs::exists(dir/name)) ok=false;
     else {
-      if (a.variable_gas) *a.f("gas_time")=c.time;
       a.write(staging/name);
     }
   } catch (...) { ok=false; }

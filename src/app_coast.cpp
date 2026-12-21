@@ -123,6 +123,21 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     if (!status) return status;
     window.commit(c.step,c.time);
     bool done=window.last();
+    if (variable) {
+      *a.f("gas_time")=c.time;
+      // The same inventory as a committed checkpoint, without a second
+      // full write. Include both time levels and the post-draw stream.
+      if (trace) {
+        const std::uint64_t pair[]={c.identity,coast_state_id(a)};
+        const int ranks=a.blocks_x*a.blocks_z;
+        std::vector<std::uint64_t> state(a.rank ? 0 : 2*ranks);
+        if (MPI_Gather(pair,2,MPI_UINT64_T,state.data(),2,MPI_UINT64_T,0,comm)!=MPI_SUCCESS)
+          return {StatusCode::invalid_case,10517U};
+        if (!a.rank) for (int r=0;r<ranks;++r)
+          std::printf("GAS_HISTORY step=%d rank=%d case=%llu state=%llu\n",c.step,r,
+              static_cast<unsigned long long>(state[2*r]),static_cast<unsigned long long>(state[2*r+1]));
+      }
+    }
     if (original) {
       const bool stop=c.time>input.tlast ||
           (input.texec>0 && MPI_Wtime()-archive.start>=3600.*input.texec);
