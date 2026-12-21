@@ -23,6 +23,7 @@
 #include "hundun/v04_product.hpp"
 #include "local_timing_detail.hpp"
 #include "solver_cartesian_detail.hpp"
+#include "solver_pdf_detail.hpp"
 #include "solver_cold.hpp"
 #include "solver_iccg.hpp"
 #include "solver_mixture_step_detail.hpp"
@@ -10885,9 +10886,8 @@ Status ProductDriver::Impl::try_step(
          s < product.fields.reaction_sources.size() && status; ++s)
       status = runtime_write_view(product.fields.reaction_sources[s],
                                   esf_sources[s]);
-    status = product.reductions.consensus(status);
-    if (status)
-      status = product.esf.prepare_transport(
+    const auto prepare_pdf = [&] {
+      return product.esf.prepare_transport(
           communicator, product.equations.kernels(), product.equations.enthalpy(),
           product.reaction, product.thermodynamics,
           {product.spray.enabled() ? post_esf_read.data() : esf_accepted.data(),
@@ -10904,32 +10904,37 @@ Status ProductDriver::Impl::try_step(
           pressure_reference, accepted_flux, time.time(), step.dt,
           step.accepted_step, step.generation,
           {esf_sources.data(), product.fields.reaction_sources.size()});
-    status = product.reductions.consensus(status);
-    if(status && product.esf.implicit_transport()) {
+    };
+    const auto pressure_work = [&]() -> Status {
+      Status result{};
       if(product.ibm_pressure_donors) {
         FieldView accepted_pressure;
-        status=product.layers.view(StateRole::accepted_n,product.fields.pressure,accepted_pressure);
-        status=product.reductions.consensus(status);
-        if(status) {
+        result=product.layers.view(StateRole::accepted_n,product.fields.pressure,accepted_pressure);
+        result=product.reductions.consensus(result);
+        if(result) {
           accepted_pressure.field=product.fields.pressure_correction;
-          status=product.ibm_pressure_donors->exchange(kIbmPressureCorrectionDonorStage,{&accepted_pressure,1});
+          result=product.ibm_pressure_donors->exchange(kIbmPressureCorrectionDonorStage,{&accepted_pressure,1});
         }
       }
-      status=product.reductions.consensus(status);
-      if(status)status=product.esf.prepare_pressure_work(product.equations.kernels(),
+      result=product.reductions.consensus(result);
+      if(result)result=product.esf.prepare_pressure_work(product.equations.kernels(),
           pressure_history,velocity_history.accepted,pressure_reference,previous_pressure_reference,
           time.last_accepted_dt(),fixed_eos);
-      status=product.reductions.consensus(status);
-    }
-    if(status && !product.esf.implicit_transport())
-      status=product.esf.capture_auxiliary(
+      return product.reductions.consensus(result);
+    };
+    const auto capture_mean = [&] {
+      return product.esf.capture_auxiliary(
           {esf_trial.data(),product.fields.esf_fields.size()},esf_auxiliary);
-    if(status && product.esf.implicit_transport())status=solve_esf_transport();
-    if(status && product.esf.implicit_transport())status=product.esf.finish_implicit_transport(
+    };
+    const auto finish_pdf = [&] {
+      return product.esf.finish_implicit_transport(
         product.equations.kernels(),product.spray.enabled() ? as_const(post_cache) : esf_transport,
         product.reaction,product.thermodynamics,{esf_trial.data(),product.fields.esf_fields.size()},
         pressure_history.accepted,pressure_reference,time.time(),step.dt,step.accepted_step,step.generation);
-    status = product.reductions.consensus(status);
+    };
+    status = detail::advance_pdf(status, product.esf.implicit_transport(),
+        product.reductions, prepare_pdf, pressure_work, solve_esf_transport,
+        finish_pdf, capture_mean);
     if (status)
       status = detail::measure_elapsed(physics_nanoseconds[2U], true, [&]() noexcept {
         return product.esf.react(communicator,product.reaction, product.thermodynamics,
