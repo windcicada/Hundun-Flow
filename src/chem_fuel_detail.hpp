@@ -115,20 +115,30 @@ struct FuelMap {
     const auto& feeds=model.reaction.fuels;
     if (w.size()!=names.size() || gas.element_counts.size()!=names.size()*gas.element_names.size())
       return "incomplete gas identity";
+    if (vapor!=SIZE_MAX && vapor>=names.size()) return "invalid evaporation species";
+    const bool liquid_fuel=vapor!=SIZE_MAX && beta(gas,vapor)>0.;
     if (feeds.empty()) {
-      if (!required) {
-        if (model.reaction.unscreened)
-          for (std::size_t i=0;i<names.size();++i)
-            if (beta(gas,i)>0.) return "screen=none requires a non-fuel mechanism";
-        return nullptr;
+      if (model.reaction.unscreened) {
+        for (std::size_t i=0;i<names.size();++i)
+          if (beta(gas,i)>0.) return "screen=none requires a non-fuel mechanism";
+        return required ? "a fuel reference is required" : nullptr;
       }
       std::size_t k=SIZE_MAX;
-      if (vapor!=SIZE_MAX) {
+      if (endpoints(model,gas,k)) {
+        if (liquid_fuel && vapor!=k)
+          return "declare both the gaseous pilot and evaporating fuel in reaction.fuels";
+        origin=liquid_fuel ? "pure-Z-endpoint+evaporation" : "pure-Z-endpoint";
+      } else if (liquid_fuel) {
+        // A separate or mixed gas injection still needs an explicit list.
+        if (model.patch_inlets)
+          for (const auto& patch:model.patch_inlets->patches)
+            for (const auto& scalar:patch.boundary.scalars)
+              if (scalar.stable_name=="Z" && scalar.kind==ScalarBoundaryKind::dirichlet &&
+                  scalar.value>0.) return "declare the gas and liquid streams in reaction.fuels";
         k=vapor;
         origin="evaporation";
-      } else if (endpoints(model,gas,k)) {
-        origin="pure-Z-endpoint";
       } else {
+        if (!required) return nullptr;
         return "supply reaction.fuels with basis, composition, combustibles and minimum_kmol_per_kg";
       }
       if (k>=names.size() || !(beta(gas,k)>0.)) return "invalid combustible endpoint";
@@ -159,8 +169,12 @@ struct FuelMap {
         else if (it->mass_limit!=limit) return "conflicting activation thresholds for one fuel";
       }
     }
-    if (vapor!=SIZE_MAX && (vapor>=names.size() || (beta(gas,vapor)>0. && !contains(vapor))))
-      return "combustible vapor missing from reaction.fuels";
+    if (liquid_fuel) {
+      if (!contains(vapor)) return "combustible vapor missing from reaction.fuels";
+      std::size_t pilot=SIZE_MAX;
+      if (endpoints(model,gas,pilot) && !contains(pilot))
+        return "gaseous pilot missing from reaction.fuels";
+    }
     if (different && !chosen) reference.clear();
     return nullptr;
   }

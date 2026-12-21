@@ -35,6 +35,9 @@ void check_streams(ValidatedModel model,const portable::GasIdentity& gas) {
   FuelMap map;
   require(!map.bind(model,gas,SIZE_MAX,true,false) && map.components.size()==1 &&
           map.contains(c),"original pure endpoint");
+  require(!map.bind(model,gas,c,true,false) && map.components.size()==1 &&
+          map.contains(c),"one fuel in two phases");
+  require(map.bind(model,gas,h,true,false),"ambiguous pilot and vapor");
   FuelStream feed;
   feed.basis="mole";
   feed.composition={{"H2",.8},{"N2",.2}};
@@ -51,7 +54,7 @@ void check_streams(ValidatedModel model,const portable::GasIdentity& gas) {
   feed.composition.push_back({"CH4",.25});
   feed.combustibles.push_back("CH4");
   model.reaction.fuels={feed};
-  require(!map.bind(model,gas,SIZE_MAX,true,false) && map.components.size()==2,"mixed stream");
+  require(!map.bind(model,gas,h,true,false) && map.components.size()==2,"mixed stream");
   y[c]=0.;
   require(map.active(y.data()),"hydrogen in mixed fuel");
   y[h]=0.;y[c]=.1;
