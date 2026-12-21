@@ -126,10 +126,11 @@ GasPhase& GasPhase::operator=(GasPhase&&) noexcept=default;
 
 void GasPhase::open(MPI_Comm comm,const std::filesystem::path& root,const std::string& file,
                     const std::string& sha256,const std::string& phase,
-                    const std::string& closure,bool generated,unsigned fields) {
+                    const std::string& closure,const std::string& rates,
+                    const std::string& thermo,unsigned fields) {
   chemistry::CanteraBackendConfig config;
-  if (generated) {
-    config.rates=load_rates(comm,root,file,phase,sha256);
+  if (rates!="direct" || thermo=="kinetix") {
+    config.rates=load_rates(comm,root,file,phase,sha256,rates,thermo);
     if (!config.rates) throw std::runtime_error("generated material rates unavailable");
   }
   config.mechanism={root/file,sha256,phase};
@@ -154,10 +155,10 @@ void GasPhase::open(MPI_Comm comm,const std::filesystem::path& root,const std::s
   MPI_Comm_rank(comm,&rank);
   if (!rank) std::printf(
       "GAS_PHASE phase=%s mechanism_sha256=%s species=%zu closure=%s rates=%s "
-      "thermo=source_nasa7 transport=mixture-averaged fit_K=[%.10g,%.10g] "
+      "thermo=%s transport=mixture-averaged fit_K=[%.10g,%.10g] "
       "admit_K=[%.10g,%.10g] integrator=cvode fixed_T_rho=1 rtol=%.10g atol_kmol_kg=%.10g "
       "max_steps=%d identity=%llu\n",
-      phase.c_str(),sha256.c_str(),gas.nSpecies(),closure.c_str(),generated?"generated":"direct",
+      phase.c_str(),sha256.c_str(),gas.nSpecies(),closure.c_str(),rates.c_str(),thermo.c_str(),
       gas.minTemp(),gas.maxTemp(),lower,upper,controls.relative_tolerance,controls.absolute_tolerance,
       controls.maximum_internal_steps,static_cast<unsigned long long>(state->key));
   impl_=std::move(state);
@@ -226,7 +227,8 @@ bool GasPhase::react(double p,double h,const double* y,double dt,double* result,
 #else
 
 void GasPhase::open(MPI_Comm,const std::filesystem::path&,const std::string&,
-                    const std::string&,const std::string&,const std::string&,bool,unsigned) {
+                    const std::string&,const std::string&,const std::string&,const std::string&,
+                    const std::string&,unsigned) {
   throw std::runtime_error("gas phase requires HUNDUN_ENABLE_REACTING_CANTERA");
 }
 const portable::GasIdentity& GasPhase::identity() const {

@@ -31,6 +31,8 @@ CONTRIBUTING.md export-ignore
 /tools/gas_case.py -export-ignore
 /tools/gas_codegen.py -export-ignore
 /tools/gas_cache.py -export-ignore
+/tools/gas_accel.py -export-ignore
+/tools/gas_kinetix.py -export-ignore
 /examples/gas -export-ignore
 /docs/mechanisms.md -export-ignore
 /docs/coast.md -export-ignore

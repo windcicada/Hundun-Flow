@@ -9,6 +9,8 @@
 
 #include "cantera/base/Solution.h"
 #include "cantera/kinetics/Kinetics.h"
+#include "cantera/kinetics/KineticsFactory.h"
+#include "cantera/thermo/IdealGasPhase.h"
 #include "cantera/thermo/ThermoPhase.h"
 #include "cantera/thermo/NasaPoly2.h"
 #include "cantera/thermo/Species.h"
@@ -205,6 +207,78 @@ CompositionIdentity composition(const Cantera::ThermoPhase &thermo) {
   return result;
 }
 
+// Keep one phase for the HP solver, reaction integrator and transport.
+// Only its ideal-gas caloric functions use the generated source polynomials.
+// Cantera still owns the EOS, HP iteration, conventional chemical potentials
+// and transport. A workspace is private to its caller.
+class KinetixPhase final : public Cantera::IdealGasPhase {
+public:
+  KinetixPhase(const std::string& file, const std::string& name,
+               const std::shared_ptr<const MaterialRates>& rates)
+      : Cantera::IdealGasPhase(file,name), rates_(rates),
+        table_(2*slots*nSpecies()) {
+    if (speciesNames()!=rates_->species || molecularWeights()!=rates_->molecular_weights)
+      throw std::invalid_argument("KinetiX thermal phase order or weights differ");
+  }
+
+  double enthalpy_mole() const override {
+    refresh();
+    return h_mole_;
+  }
+  double cp_mole() const override {
+    refresh();
+    return cp_mole_;
+  }
+  void getPartialMolarEnthalpies(double* out) const override {
+    refresh();
+    const auto* h=table_.data()+(2*slot_+1)*nSpecies();
+    for (std::size_t i=0;i<nSpecies();++i) out[i]=h[i]*molecularWeights()[i];
+  }
+
+private:
+  // HP starts at a fixed reference and often visits the same sequence of
+  // temperatures in different cells. The slot is only an address. No nearby
+  // temperature, composition, or trial is accepted as an exact cache hit.
+  static constexpr std::size_t slots=64;
+  std::shared_ptr<const MaterialRates> rates_;
+  mutable std::vector<double> table_;
+  mutable std::array<double,slots> tags_{};
+  mutable std::size_t slot_{};
+  mutable int composition_{};
+  mutable double temperature_{},h_mole_{},cp_mole_{};
+
+  void refresh() const {
+    const double t=temperature();
+    const int state=stateMFNumber();
+    if (temperature_==t && composition_==state) return;
+    if (!(t>0. && std::isfinite(t))) throw std::runtime_error("invalid kinetic temperature");
+    const auto n=nSpecies();
+    // Cantera's HP step is bounded by 100 K. Separate successive exact
+    // evaluations while keeping memory proportional to the species count.
+    const auto slot=t<100.*slots ? static_cast<std::size_t>(t/100.) : slots-1;
+    auto* cp=table_.data()+2*slot*n;
+    auto* h=cp+n;
+    if (tags_[slot]!=t) {
+      tags_[slot]=0.;
+      temperature_=0.;
+      if (rates_->thermal(t,cp,h))
+        throw std::runtime_error("KinetiX thermal evaluation failed");
+      tags_[slot]=t;
+    }
+    const auto* y=massFractions();
+    double capacity=0.,enthalpy=0.;
+    for (std::size_t i=0;i<n;++i) {
+      capacity+=y[i]*cp[i];
+      enthalpy+=y[i]*h[i];
+    }
+    cp_mole_=capacity*meanMolecularWeight();
+    h_mole_=enthalpy*meanMolecularWeight();
+    slot_=slot;
+    composition_=state;
+    temperature_=t;
+  }
+};
+
 struct Workspace final {
   std::shared_ptr<Cantera::Solution> solution;
   std::shared_ptr<Cantera::ThermoPhase> thermo;
@@ -305,8 +379,15 @@ Workspace make_workspace(const std::filesystem::path &mechanism,
                          const std::shared_ptr<const MaterialRates>& rates,
                          std::size_t dependent) {
   Workspace result;
-  result.solution =
-      Cantera::newSolution(mechanism.string(), phase, "mixture-averaged");
+  if (rates && rates->thermal) {
+    result.solution=Cantera::Solution::create();
+    result.solution->setSource(mechanism.string());
+    result.solution->setThermo(std::make_shared<KinetixPhase>(mechanism.string(),phase,rates));
+    result.solution->setKinetics(Cantera::newKinetics({result.solution->thermo()},mechanism.string()));
+    result.solution->setTransportModel("mixture-averaged");
+  } else {
+    result.solution=Cantera::newSolution(mechanism.string(), phase, "mixture-averaged");
+  }
   result.thermo = result.solution->thermo();
   if (continuous_enthalpy) continue_enthalpy(*result.thermo);
   const auto trials=detail::jl4_trials(*result.solution);
@@ -314,7 +395,9 @@ Workspace make_workspace(const std::filesystem::path &mechanism,
   result.kinetics = result.solution->kinetics();
   result.kerosene = detail::kerosene_material(result.solution);
   result.transport = result.solution->transport();
-  result.molar=std::make_unique<detail::MolarReactor>(*result.thermo,*result.kinetics,rates,trials);
+  const bool native_rates=rates && (rates->evaluate || rates->kinetics);
+  result.molar=std::make_unique<detail::MolarReactor>(
+      *result.thermo,*result.kinetics,native_rates ? rates : nullptr,trials);
   result.dependent=dependent;
   result.reactor = std::make_shared<Cantera::IdealGasConstPressureReactor>(
       result.solution, false);
@@ -385,15 +468,22 @@ CanteraBackendRuntime::CanteraBackendRuntime(const CanteraBackendConfig &config)
   impl_->reaction_model = kerosene ? detail::KeroseneMaterial::model : "mechanism_defined_v1";
   if (config.rates) {
     const auto& rates=*config.rates;
-    if (!rates.library || !rates.prepare || !rates.evaluate || kerosene ||
+    const bool generated=rates.prepare && rates.evaluate;
+    if (!rates.library || kerosene ||
+        (bool(rates.prepare)!=bool(rates.evaluate)) || (generated && rates.kinetics) ||
+        (!generated && !rates.kinetics && !rates.thermal) ||
+        ((rates.thermal || rates.kinetics) && config.continuous_enthalpy) ||
         !config.chemistry.fixed_material_interval || config.dependent>=rates.species.size() ||
         rates.phase!=impl_->phase || rates.mechanism_sha256!=impl_->sha256 ||
         rates.reactions!=probe->kinetics()->nReactions() ||
         rates.species!=config.species_names ||
         rates.molecular_weights!=probe->thermo()->molecularWeights())
-      throw std::invalid_argument("generated rates do not match the material reactor");
+      throw std::invalid_argument("generated gas kernels do not match the material reactor");
     impl_->rates=config.rates;
-    impl_->reaction_model="generated_material_cvode";
+    if (rates.kinetics)
+      impl_->reaction_model="kinetix_material_cvode";
+    else if (generated)
+      impl_->reaction_model="generated_material_cvode";
   }
   if (config.dependent!=Cantera::npos && config.dependent>=probe->thermo()->nSpecies())
     throw std::invalid_argument("invalid material closure species");
@@ -479,6 +569,8 @@ CanteraBackendRuntime::CanteraBackendRuntime(const CanteraBackendConfig &config)
       impl_->nasa7.push_back(species);
     }
   }
+  if (config.rates && config.rates->thermal && impl_->nasa7.empty())
+    throw std::invalid_argument("KinetiX thermal kernel requires NASA7 data");
 }
 
 CanteraBackendRuntime::~CanteraBackendRuntime() noexcept = default;

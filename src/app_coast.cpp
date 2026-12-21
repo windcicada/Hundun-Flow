@@ -25,16 +25,18 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   PdfGas gas;
   const auto material=options.case_root/"gas.in";
   const bool variable=std::filesystem::is_regular_file(material);
-  std::string file,sha,phase,closure,backend;
+  std::string file,sha,phase,closure,backend,thermal="source_nasa7";
   const double start=MPI_Wtime();
   try {
     if (variable) {
       std::ifstream spec(material);
       std::string extra;
-      if (original || !(spec>>file>>sha>>phase>>closure>>backend) || spec>>extra ||
+      if (original || !(spec>>file>>sha>>phase>>closure>>backend) ||
+          (spec>>std::ws && !spec.eof() && (!(spec>>thermal) || spec>>extra)) ||
           std::filesystem::path(file).filename()!=file || sha.size()!=64 ||
-          (backend!="generated" && backend!="direct"))
-        throw std::runtime_error("gas.in requires coast.in and file sha256 phase closure generated|direct");
+          (backend!="generated" && backend!="direct" && backend!="kinetix") ||
+          (thermal!="source_nasa7" && thermal!="kinetix"))
+        throw std::runtime_error("gas.in requires coast.in and file sha256 phase closure generated|direct|kinetix [source_nasa7|kinetix]");
       auto first=options;
       first.restart_directory.clear();
       read_coast_case(a,first,c,model);
@@ -49,20 +51,20 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   if (a.minimum(variable)!=a.maximum(variable)) return {StatusCode::invalid_case,10511U};
   if (variable) {
     case_input::Hash64 hash;
-    for (const auto* token:{&file,&sha,&phase,&closure,&backend}) hash.text(*token);
+    for (const auto* token:{&file,&sha,&phase,&closure,&backend,&thermal}) hash.text(*token);
     const unsigned long long id=hash.finish();
     unsigned long long lo{},hi{};
     MPI_Allreduce(&id,&lo,1,MPI_UNSIGNED_LONG_LONG,MPI_MIN,comm);
     MPI_Allreduce(&id,&hi,1,MPI_UNSIGNED_LONG_LONG,MPI_MAX,comm);
     if (lo!=hi) return {StatusCode::invalid_case,10511U};
     try {
-      gas.phase.open(comm,options.case_root,file,sha,phase,closure,backend=="generated",a.pdf.fields);
+      gas.phase.open(comm,options.case_root,file,sha,phase,closure,backend,thermal,a.pdf.fields);
       remap_gas(a,model,gas.phase,!options.restart_directory.empty());
     } catch (const std::exception& e) {
       std::fprintf(stderr,"COAST rank=%d material=%s\n",a.rank,e.what());
       valid=false;
     }
-    if (!a.minimum(valid)) return {StatusCode::invalid_case,10511U};
+    if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10511U};
     try {
       sync_gas(a,gas.phase);
       gas_history(a,c,options.restart_directory,gas.phase.fingerprint());
@@ -72,9 +74,9 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
       std::fprintf(stderr,"COAST rank=%d history=%s\n",a.rank,e.what());
       valid=false;
     }
-    if (!a.minimum(valid)) return {StatusCode::invalid_case,10511U};
-    if (!a.rank) std::printf("GAS_PHASE phase=%s sha256=%s closure=%s rates=%s startup_s=%.6f\n",
-        phase.c_str(),sha.c_str(),closure.c_str(),backend.c_str(),MPI_Wtime()-start);
+    if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10511U};
+    if (!a.rank) std::printf("GAS_PHASE phase=%s sha256=%s closure=%s rates=%s thermo=%s startup_s=%.6f\n",
+        phase.c_str(),sha.c_str(),closure.c_str(),backend.c_str(),thermal.c_str(),MPI_Wtime()-start);
   }
   // These values determine the communication schedule across blocks.
   const int channels=(a.has("fsc2") ? 1 : 0) | (a.has("heat_fg") ? 2 : 0);

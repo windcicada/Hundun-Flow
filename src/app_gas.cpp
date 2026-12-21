@@ -246,15 +246,18 @@ void report(Node root,const Trial& a,int ranks,double startup) {
 #if defined(HUNDUN_REACTING_CANTERA)
 std::shared_ptr<const chemistry::MaterialRates> load_rates(
     MPI_Comm comm,const Path& directory,const Path& mechanism,
-    const std::string& phase,const std::string& sha) {
+    const std::string& phase,const std::string& sha,
+    const std::string& backend,const std::string& thermal) {
   int rank{};
   if (MPI_Comm_rank(comm,&rank)!=MPI_SUCCESS) return {};
   std::string wire;
   if (!rank) try {
     std::string path=std::filesystem::canonical(directory/mechanism).string();
     std::string option="--rates",name=phase,digest=sha;
-    char* args[]={nullptr,nullptr,path.data(),option.data(),name.data(),digest.data()};
-    wire=prepare(6,args);
+    std::string material="--material",reaction=backend,props=thermal;
+    char* args[]={nullptr,nullptr,path.data(),option.data(),name.data(),digest.data(),
+                  material.data(),reaction.data(),props.data()};
+    wire=prepare(backend=="kinetix" || thermal=="kinetix" ? 9 : 6,args);
   } catch (const std::exception& e) {std::cerr<<"gas rates: "<<e.what()<<'\n';}
   if (!broadcast_metadata(comm,wire)) return {};
   std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(
@@ -274,21 +277,31 @@ std::shared_ptr<const chemistry::MaterialRates> load_rates(
   yyjson_arr_foreach(field(root,"names"),i,n,v) gas.names.push_back(text(v));
   gas.to_phase.resize(gas.names.size());
   std::iota(gas.to_phase.begin(),gas.to_phase.end(),0U);
-  gas.load(text(field(root,"path")),rates->binary_sha256,rates->key);
+  gas.load(text(field(root,"path")),rates->binary_sha256,rates->key,false);
   rates->species=std::move(gas.names);
   rates->molecular_weights=std::move(gas.weights);
   rates->library=std::move(gas.library);
-  rates->prepare=reinterpret_cast<chemistry::MaterialRates::Prepare>(
-      dlsym(rates->library.get(),"hf_material"));
-  rates->evaluate=reinterpret_cast<chemistry::MaterialRates::Evaluate>(
-      dlsym(rates->library.get(),"hf_material_source"));
-  if (!rates->prepare || !rates->evaluate || rates->phase!=phase ||
+  using Api=chemistry::MaterialRates;
+  const auto symbol=[&](const char* name) {
+    auto* fn=dlsym(rates->library.get(),name);
+    if (!fn) throw std::runtime_error(std::string("missing material kernel ")+name);
+    return fn;
+  };
+  if (backend=="generated") {
+    rates->prepare=reinterpret_cast<Api::Prepare>(symbol("hf_material"));
+    rates->evaluate=reinterpret_cast<Api::Evaluate>(symbol("hf_material_source"));
+  } else if (backend=="kinetix") {
+    rates->kinetics=reinterpret_cast<Api::Kinetics>(symbol("hf_kx_rates"));
+  } else if (backend!="direct") throw std::runtime_error("unknown material kinetics");
+  if (thermal=="kinetix")
+    rates->thermal=reinterpret_cast<Api::Thermal>(symbol("hf_kx_thermo"));
+  if (rates->phase!=phase ||
       rates->mechanism_sha256!=sha || !rates->reactions)
     throw std::runtime_error("incompatible material rate library");
   if (!rank) std::fprintf(stdout,
-      "GAS_RATES backend=generated integrator=cvode constraint=fixed_T_rho thermo=host_phase "
+      "GAS_RATES backend=%s integrator=cvode constraint=fixed_T_rho thermo=%s "
       "phase=%s species=%zu reactions=%zu key=%s sha256=%s cache=%s build_s=%.6g cache_s=%.6g\n",
-      phase.c_str(),rates->species.size(),rates->reactions,rates->key.c_str(),
+      backend.c_str(),thermal.c_str(),phase.c_str(),rates->species.size(),rates->reactions,rates->key.c_str(),
       rates->binary_sha256.c_str(),text(field(root,"cache")).c_str(),
       number(field(root,"build_s")),number(field(root,"cache_s")));
   return rates;

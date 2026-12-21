@@ -33,7 +33,7 @@ struct GasKernel {
   std::vector<std::size_t> to_phase,from_phase;
   // Per-reactor scratch. Do not share a single instance between threads.
   mutable std::vector<double> scratch;
-  void load(const std::string& path,const std::string& sha,const std::string& key);
+  void load(const std::string& path,const std::string& sha,const std::string& key,bool standalone=true);
   void evaluate(double t,double p,const std::vector<double>& y,
                 std::vector<double>& wdot,std::vector<double>& cp,std::vector<double>& h) const;
 };
@@ -44,5 +44,6 @@ int run_gas(MPI_Comm comm,int argc,char** argv);
 // The caller agrees on the selected backend before this collective.
 std::shared_ptr<const chemistry::MaterialRates> load_rates(
     MPI_Comm comm,const std::filesystem::path& root,const std::filesystem::path& mechanism,
-    const std::string& phase,const std::string& sha);
+    const std::string& phase,const std::string& sha,
+    const std::string& backend="generated",const std::string& thermal="source_nasa7");
 }  // namespace hundun::detail

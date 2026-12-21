@@ -33,7 +33,8 @@ class GasPhase {
   // Collective for generated rates. The caller agrees on the mode first.
   void open(MPI_Comm comm,const std::filesystem::path& root,const std::string& file,
             const std::string& sha256,const std::string& phase,
-            const std::string& closure,bool generated,unsigned fields=0);
+            const std::string& closure,const std::string& rates,
+            const std::string& thermo,unsigned fields=0);
   const portable::GasIdentity& identity() const;
   const std::vector<double>& formation() const;  // J/kg at 298.15 K
   std::size_t closure() const;

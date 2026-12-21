@@ -11,7 +11,7 @@
 #include <stdexcept>
 
 namespace hundun::detail {
-void GasKernel::load(const std::string& path,const std::string& sha,const std::string& key) {
+void GasKernel::load(const std::string& path,const std::string& sha,const std::string& key,bool standalone) {
   std::ifstream input(path,std::ios::binary|std::ios::ate);
   const auto size=input.tellg();
   if (size<=0 || size>512*1024*1024) throw std::runtime_error("cannot read shared gas kernel");
@@ -25,7 +25,7 @@ void GasKernel::load(const std::string& path,const std::string& sha,const std::s
   library.reset(handle,[](void* p){dlclose(p);});
   const auto tag=reinterpret_cast<const char*(*)()>(dlsym(handle,"hf_tag"));
   rate=reinterpret_cast<Rate>(dlsym(handle,"hf_gas"));
-  if (!tag || !rate || key!=tag()) throw std::runtime_error("incompatible gas kernel");
+  if (!tag || (standalone && !rate) || key!=tag()) throw std::runtime_error("incompatible gas kernel");
   const auto n=names.size();
   if (!n || to_phase.size()!=n || weights.size()!=n)
     throw std::runtime_error("gas layout mismatch");

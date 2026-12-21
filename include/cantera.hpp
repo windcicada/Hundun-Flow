@@ -33,9 +33,15 @@ struct ChemistrySolverConfig final {
 // Validated phase-order rates for a fixed-temperature material interval.
 // The shared library is immutable. Each workspace owns its coefficient table.
 struct MaterialRates final {
+  // Phase order. Rate coordinates are T [K], C and total [kmol/m3],
+  // and wdot [kmol/m3/s]. Thermal outputs are cp [J/(kg K)] and h [J/kg].
+  using Kinetics = int (*)(double, const double*, double*, double);
+  using Thermal = int (*)(double, double*, double*);
   using Prepare = int (*)(double, const double*, double*);
   using Evaluate = int (*)(const double*, const double*, double, double*);
   std::shared_ptr<void> library;
+  Kinetics kinetics{};
+  Thermal thermal{};
   Prepare prepare{};
   Evaluate evaluate{};
   std::string phase, mechanism_sha256, key, binary_sha256;

@@ -22,7 +22,10 @@ public:
       : phase_(phase), kinetics_(kinetics), solver_(Cantera::newIntegrator("CVODE")),
         initial_(phase.nSpecies()), fractions_(phase.nSpecies()), weights_(phase.molecularWeights()), tolerances_(phase.nSpecies()) {
     rates_=rates;
-    if (rates_) {
+    if (rates_ && rates_->kinetics) {
+      inverse_.resize(neq());
+      for (std::size_t i=0;i<neq();++i) inverse_[i]=1./weights_[i];
+    } else if (rates_) {
       coefficients_.resize(4*rates_->reactions);
       potential_.resize(neq());
       delta_.resize(rates_->reactions);
@@ -107,6 +110,10 @@ private:
     // Use the host's continuous NASA7 law, including its enthalpy offset.
     // For an ideal gas, mu0/RT - log(p/RT) is independent of pressure.
     const double t=phase_.temperature();
+    if (rates_->kinetics) {
+      temperature_=t;
+      return;
+    }
     phase_.getStandardChemPotentials(potential_.data());
     kinetics_.getRevReactionDelta(potential_.data(),delta_.data());
     const double inverse_rt=1./phase_.RT();
@@ -116,7 +123,10 @@ private:
       throw std::runtime_error("generated rate constants are not finite");
   }
   void evaluate(double total,double* output) const {
-    if (rates_->evaluate(coefficients_.data(),fractions_.data(),total,output))
+    const int status=rates_->kinetics ?
+        rates_->kinetics(temperature_,fractions_.data(),output,total) :
+        rates_->evaluate(coefficients_.data(),fractions_.data(),total,output);
+    if (status)
       throw std::runtime_error("generated material rate evaluation failed");
   }
   std::shared_ptr<const MaterialRates> rates_;

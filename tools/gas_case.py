@@ -145,7 +145,11 @@ def prepare_rates(args):
     if (gas.name != phase or "hundun-chemistry" in gas.input_data or
             any("hundun-order-regularization" in r.input_data for r in gas.reactions())):
         raise ValueError("generated rates require the unmodified gas-phase rate laws")
-    lib = get_kernel(gas, files, args.cache, args.read_only)
+    if args.material:
+        from gas_accel import build
+        lib = build(gas, files, args.cache, args.read_only, *args.material)
+    else:
+        lib = get_kernel(gas, files, args.cache, args.read_only)
     if any(digest(file.read_bytes()) != sha for file, sha in files.items()):
         raise ValueError("mechanism changed during generation")
     return {**lib, "phase": phase, "mechanism_sha256": expected, "names": gas.species_names,
@@ -161,6 +165,7 @@ def main():
         "HUNDUN_GAS_CACHE", "~/.cache/hundun/gas")))
     parser.add_argument("--restart", type=Path)
     parser.add_argument("--rates", nargs=2, metavar=("PHASE", "SHA256"), help=argparse.SUPPRESS)
+    parser.add_argument("--material", nargs=2, metavar=("RATES", "THERMO"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         with contextlib.redirect_stdout(sys.stderr):
