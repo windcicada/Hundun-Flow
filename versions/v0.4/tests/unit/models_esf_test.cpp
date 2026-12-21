@@ -6,6 +6,7 @@
 #include "chem_vode_detail.hpp"
 #include "physics_pdf_recovery_detail.hpp"
 #include "physics_pdf_state_detail.hpp"
+#include "solver_coupling_detail.hpp"
 #include "solver_pdf_linear_detail.hpp"
 #include "solver_pdf_reference_detail.hpp"
 #include "solver_pdf_transport_detail.hpp"
@@ -267,6 +268,176 @@ bool pdf_state_test() {
          out.drhodp==0 && out.temperature[0]==300.f && out.temperature[4]==300.f;
 }
 
+bool momentum_scalar_test() {
+  using namespace hundun::v04::detail;
+  const PdfLayout box{1,1,1};
+  const int p=box.cell(0,0,0);
+  float zero[125]{}, one[125], half[125], rho[125], mid[125], xyz[3][125];
+  float history[125], visc[125], gamma[125];
+  unsigned char inlet[125]{};
+  box.each(2,[&](const int* pos,int i,int) {
+    one[i]=history[i]=visc[i]=1.f;
+    half[i]=.5f;
+    rho[i]=2.f;
+    mid[i]=3.f;
+    for (int d=0; d<3; ++d) xyz[d][i]=float(pos[d]);
+  });
+  history[p+1]=3.f;
+  PdfGrid grid{{1,1,1},{},one,rho,visc,zero,one,nullptr,inlet,nullptr,
+               {one,one,one},{one,zero,zero}};
+  for (int d=0; d<3; ++d) {
+    grid.axis[d]={half,zero,xyz[d],{zero,zero,zero}};
+    grid.axis[d].metric[d]=one;
+  }
+  const MomentumState state{grid,{xyz[0],xyz[1],xyz[2]},{xyz[0],one,one},
+    {history,one,one},{one,one,one},{zero,zero,zero},one,mid,
+    .5f,1.e-30f,1.e-7f,false,false,0.f,1.f};
+  auto patch=[](int face,int,int,int) {
+    return face==0 ? PdfBoundary{-1,4.f,true} : PdfBoundary{};
+  };
+  auto exchange=[](float*) {};
+  // u=x gives a unit derivative. The inlet halves the left viscosity,
+  // so the transpose stress adds 1/2 to the pressure source of -1.
+  bool checked=false;
+  auto check=[&](int i,const PdfRow& diff,const PdfRow& source,const PdfRow& wall,
+                 const PdfRow& row,float mu,MomentumState::Vector du) {
+    checked=i==p && mu==1.f && du==MomentumState::Vector{1,0,0} &&
+            diff.center==5.5f && diff.xm==.5f && source.rhs==-.5f &&
+            wall.xm==0.f && wall.rhs==1.5f && row.xp==.5f &&
+            row.center==8.75f && row.rhs==8.25f;
+  };
+  if (!state.assemble(SolverMode::coast,0,patch,exchange,check) || !checked) return false;
+
+  // Scalar diffusivity is mu/0.70. The same spatial stencil has no
+  // momentum source. An immersed inlet retains only the time term.
+  grid.density=mid;
+  std::fill_n(visc,125,.70f);
+  for (int owner=0; owner<=1; ++owner) {
+    inlet[p]=static_cast<unsigned char>(owner);
+    checked=false;
+    auto inspect=[&](int i,int,const PdfRow& diff,const PdfRow& wall,const PdfRow& row) {
+      const float expected=owner ? 6.f : 8.75f;
+      checked=i==p && diff.center==5.5f && wall.xm==0.f &&
+              wall.rhs==(owner ? 0.f : 2.f) && row.center==expected && row.rhs==expected;
+    };
+    if (!assemble_scalar(SolverMode::coast,grid,.5f,gamma,one,history,
+                         false,1.e-30f,1.e-7f,patch,exchange,inspect) || !checked) return false;
+  }
+  return pressure_rate(1.f,5.f,2.f,.5f,false)==1.f &&
+         pressure_rate(1.f,5.f,2.f,.5f,true)==6.f;
+}
+
+bool pressure_projection_test() {
+  using namespace hundun::v04::detail;
+  // One owned cell, two halo layers. The increment is linear in x.
+  constexpr int p=62;
+  std::array<float,125> x{}, y{}, z{}, unit{}, zero{}, half{}, dt{}, rho{}, flux{};
+  std::array<int,125> fluid{};
+  for (int i=0; i<125; ++i) {
+    x[i]=float(i%5);
+    y[i]=float(i/5%5);
+    z[i]=float(i/25);
+  }
+  unit.fill(1.f); half.fill(.5f); dt.fill(.25f); rho.fill(2.f); fluid.fill(1);
+  flux[p]=1.f; flux[p+1]=3.f;
+  using G=CorrectionGrid;
+  const G::Views ones{unit.data(),unit.data(),unit.data()};
+  const G::Views off{zero.data(),zero.data(),zero.data()};
+  const G::Views mass{flux.data(),zero.data(),zero.data()};
+  const G::Views sensitivity{half.data(),zero.data(),zero.data()};
+  const G grid{{1,5,25},125,{half.data(),half.data(),half.data()},ones,
+               {x.data(),y.data(),z.data()},fluid.data(),unit.data(),dt.data(),
+               rho.data(),dt.data(),zero.data(),unit.data(),.25f,1.e-20f,1.e-7f,false};
+  G::Marks marks{-1,-6,-100,-100,-100,-100};
+  const auto face=grid.predict(0,p,grid.coordinate,off,ones,rho.data());
+  if (face.mass!=1.f || face.sensitivity!=.125f) return false;
+  auto row=grid.project(p,mass);
+  if (row.center!=1.5f || row.rhs!=-2.f) return false;
+  grid.compress(row,p,marks,sensitivity);
+  if (row.center!=2.5f || row.xm!=.375f || row.xp!=.125f) return false;
+  grid.external(row,p,marks,mass);
+  if (row.center!=2.125f || row.xm!=0.f || row.xp!=.125f) return false;
+  const auto update=grid.correct(p,x.data(),marks,ones,.5f);
+  if (update.velocity!=G::Vector{.875f,1.f,1.f} || update.pressure!=3.f ||
+      update.density!=2.25f || update.rate!=1.f ||
+      grid.corrected_flux(0,p+1,-6,3.f,x.data())!=2.75f) return false;
+  // Non-unit volume distinguishes the negative x coefficient from the
+  // other five links when the pressure limiter contributes diffusion.
+  auto limited=grid;
+  limited.volume=rho.data();
+  limited.limited=true;
+  auto cut=limited.project(p,mass);
+  limited.compress(cut,p,marks,sensitivity);
+  if (cut.xm!=.3125f || cut.xp!=.125f || cut.center!=1.875f) return false;
+  fluid[p+5]=0;
+  const auto exit=grid.boundary({3.f,-0.f},1,p,-6,0.f);
+  if (exit.mass!=3.f || std::signbit(exit.sensitivity)) return false;
+  grid.immersed(row,p,marks);
+  return row.yp==0.f && row.ym==.25f && row.center==1.875f;
+}
+
+bool predictor_test() {
+  using namespace hundun::v04::detail;
+  const PdfLayout box{1,1,1};
+  const int p=box.cell(0,0,0);
+  int fluid[125]{}, internal[25], inlet[25], outlet[25];
+  float xyz[3][125], patch[125]{}, u[125]{}, v[125]{}, w[125]{}, z[125]{}, drdp[125]{};
+  box.each(2,[&](const int* pos,int i,int) {
+    for (int d=0; d<3; ++d) xyz[d][i]=float(pos[d]);
+  });
+  std::fill_n(internal,25,-100);
+  std::fill_n(inlet,25,-1);
+  std::fill_n(outlet,25,-6);
+  const PredictorBoundary bc{box,{xyz[0],xyz[1],xyz[2]},fluid,
+    {internal,internal,inlet,outlet,internal,internal},{patch,patch,patch,patch,patch,patch},5};
+  const PredictorBoundary::Velocity vel{u,v,w};
+  fluid[p]=1;
+  u[p]=3.f; v[p]=4.f; w[p+1]=1.f; drdp[p]=.0625f;
+  patch[6*5+2]=2.f; patch[6*5+4]=.25f; z[p]=.5f;
+  auto exchange=[](float*) {};
+  // Only W refreshes all three outlet ghosts. The IBM mask keeps open
+  // ghosts but clears the adjacent solid. Limiting leaves halos alone.
+  if (!bc.apply(1,v,vel,exchange) || v[p+5]!=0.f ||
+      !bc.apply(2,w,vel,exchange) || w[p+1]!=0.f || w[p-5]!=2.f ||
+      v[p+5]!=4.f || u[p+5]!=3.f) return false;
+  v[p]=-4.f;
+  if (!bc.apply(2,w,vel,exchange) || v[p+5]!=0.f || !std::signbit(v[p+5])) return false;
+  return bc.apply(4,z,vel,exchange) && z[p-5]==.25f && z[p+5]==.5f &&
+         limit_predictor(box,fluid,drdp,u,v,w,.5f)==1 &&
+         u[p]==1.2f && v[p]==-1.6f && v[p+5]==0.f && u[p+5]==3.f;
+}
+
+bool sweep_test() {
+  using namespace hundun::v04::detail;
+  constexpr int p=62;
+  int fluid[125]{};
+  float rho[125]{}, old[125]{}, dp[125]{}, mid[125]{}, v[3][125]{}, bar[3][125]{};
+  fluid[p]=1; rho[p]=3; old[p]=1; dp[p]=.25f; v[0][p]=4;
+  const CouplingState state{{1,1,1},fluid,rho,old,dp,mid,
+    {v[0],v[1],v[2]},{bar[0],bar[1],bar[2]},{old,old,old}};
+  int sequence=0;
+  auto predict=[&](int field) {
+    sequence=10*sequence+field+1;
+    if (field==0 && v[0][p]!=2) return false;
+    return mid[p]==2 && bar[0][p]==2.5f;
+  };
+  auto project=[&] { return sequence==1235 && v[0][p]==1; };
+  auto correct=[&] { rho[p]=5; v[0][p]=2; return true; };
+  if (!state.advance(SolverMode::coast,1.f,.5f,predict,project,correct)) return false;
+
+  if (v[0][p]!=1 || mid[p]!=3) return false;
+  // One pressure cell with a non-unit volume, zero exterior increments.
+  struct Local : LocalPdf { void exchange(float*) { ++halos; } } comm;
+  PdfRow rows[27]{};
+  float x[27]{}, volume[27]{};
+  int mask[27]{};
+  mask[13]=1; volume[13]=.5f; rows[13].center=4; rows[13].rhs=8;
+  const auto r=solve_projection(SolverMode::coast,rows,x,volume,mask,1,1,1,
+                                2.f,1.e-4f,5,1.e-30f,comm);
+  return r.valid && r.initial==8 && r.error==0 && r.iterations==1 &&
+         x[13]==2 && comm.sums==2 && comm.maxima==2 && comm.halos==1;
+}
+
 bool jl_reactor_test() {
   using namespace hundun::v04::detail;
   using State = PdfState<7,2>;
@@ -329,6 +500,10 @@ bool jl_reactor_test() {
 
 int main() {
   if (!jl_reactor_test()) return 38;
+  if (!momentum_scalar_test()) return 39;
+  if (!pressure_projection_test()) return 40;
+  if (!predictor_test()) return 41;
+  if (!sweep_test()) return 42;
   if (!pdf_state_test()) return 36;
   if (!pdf_transport_test()) return 35;
   if (!pdf_inputs() || !pdf_linear_test()) return 34;
