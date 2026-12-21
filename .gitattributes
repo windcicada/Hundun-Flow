@@ -32,5 +32,5 @@ CONTRIBUTING.md export-ignore
 /tools/gas_codegen.py -export-ignore
 /tools/gas_cache.py -export-ignore
 /examples/gas -export-ignore
-/docs/gas.md -export-ignore
+/docs/mechanisms.md -export-ignore
 /tools/gas_convert.py -export-ignore

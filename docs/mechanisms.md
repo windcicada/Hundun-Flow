@@ -1,0 +1,79 @@
+# 气相燃料、配比与机理
+
+| 任务 | 入口 | 可改的量 |
+| --- | --- | --- |
+| 结构网格 JL4/IEM 续算 | 原 `input.d` 与配套文件，或 `coast-jl4-iem` JSON | CH4、H2 或二者配比。保留七物种、四物理场、辅助场和原生 JL4 动力学。 |
+| 气相机理生成与单元计算 | `hundun gas case.json` | 机理文件、相、求解器物种顺序、燃料、氧化剂、配比、当量比和积分条件。当前算例为均相、绝热、恒压。 |
+| 现有通用算例 | 原 `reaction` 配置及其构建开关 | 保留已有 direct_cantera 的模型限制、机理文件摘要与恢复要求。 |
+
+气相库可以在同一程序中更换。三维 JL4 存档按固定字段布置，不能直接装入 10 或 53 物种的机理。转换此类流场还需要逐单元重建组分、焓和所有历史量。此处没有执行跨机理存档转换。
+
+## 1　修改 JL4 燃料
+
+[原算例](coast.md)仍从已有目录启动。更改原 `boundary_conditions.d` 时，在同一浸入入口的体积分数段设置 CH4 和 H2，保持归一化开启。使用 JSON 时保留原纯甲烷入口模板、机理目录和旧开关，在原算例 JSON 顶层增加以下两项。
+
+```json
+{
+  "chemistry": {"backend": "auto"},
+  "fuel": {"basis": "mole", "composition": {"CH4": 0.8, "H2": 0.2}}
+}
+```
+
+只选一处声明新配比。质量配比用 `mass`，摩尔配比用 `mole`。各项可按比例给出。主输入中的 methane、jl4 指已链接的机理目录。旧 `h2_content` 和 `co2_content` 保持零。使用原分区数和作业绑定。
+
+```sh
+mpirun -np "$NP" ./hundun run case.json --steps 3 --restart-interval 1 --output ../blend
+mpirun -np "$NP" ./hundun run case.json --steps 1 --restart ../blend/coast.32002 --output ../resume
+```
+
+- 给定燃料质量流量、温度、压力和氧化剂条件，程序重算比摩尔数、密度、比焓和入口速度。启动记录 FUEL 给出摩尔分数、质量分数和按入口氧量得到的当量比。若要固定当量比，须相应调整入口质量流量。
+- 原甲烷配方沿用原有 Bilger 参考值。含氢配方使用燃料和氧化剂的实际元素比摩尔数，纯燃料端取 1。两类结果的混合分数需先统一定义才能定量对比。保留原温度和流体邻域判据，按所选燃料中任一组分达到原浓度门槛激活化学积分。含氢时 Fuel_Y 是所选燃料的质量分数和，COAST FUEL 给出净质量消耗率。反应中生成氢气会影响该量的符号。VisIt 中各组分仍分列。
+- 用原物理档换配方属于边界切换的瞬态，入口在恢复组分均值前更新。原生精确恢复要求有效入口、网格和机理身份一致。旧 `coast.in` 分区集保持原有组分和入口约定。
+- 选择 `native` 或 `auto` 均使用原生 JL4。指定级数、负级数低浓度延拓、两组分子量和温度分段按原程序执行。启动记录 CHEMISTRY 打印实际后端及原因。显式要求尚未核验的 KinetiX 会在推进前报错。
+
+## 2　生成机理并进行恒压积分
+
+使用 Linux、MPI 和[启用 DVODE 的构建](build.md)。仅根进程需要 Python 及 Cantera、NumPy、PyYAML，首次生成还需要 C++17 编译器。验证环境使用 Cantera 3.1。气相子命令独立于可选的 Cantera C++ 包。可用 `HUNDUN_GAS_PYTHON` 和 `HUNDUN_GAS_CXX` 指定可执行文件。源码树及安装前缀带有 Python 工具。只将二进制复制到其他目录时可指定 `HUNDUN_GAS_TOOLS` 指向安装的 share/hundun/gas 或源码 tools 目录。
+
+```sh
+export HUNDUN_GAS_CACHE="$HOME/.cache/hundun/gas"
+bin/hundun gas examples/gas/methane.json --prepare
+bin/hundun gas examples/gas/methane.json --read-only > methane.out
+bin/hundun gas examples/gas/blend.json > blend.out
+bin/hundun gas examples/gas/hydrogen.json > hydrogen.out
+bin/hundun gas examples/gas/blend.json --restart blend.out > continued.out
+```
+
+[甲烷](../examples/gas/methane.json)、[甲烷掺氢](../examples/gas/blend.json)和[氢气](../examples/gas/hydrogen.json)使用同一个求解程序。机理路径相对于输入文件，裸文件名也可从 Cantera 数据目录解析。新相须显式给出相名。可用 `chemistry.mechanism_sha256` 锁定源文件。默认按名称排列求解器物种，`chemistry.species` 可指定一个完整排列。在每个进程核对初态的速率、比热和焓后才开始积分。MPI 多进程在该入口运行同一单元，并比较各进程终态。
+
+| 字段 | 含义 |
+| --- | --- |
+| fuel、oxidizer | 各自给出 basis 及按名称定义的 composition，独立转换后按 phi 配气 |
+| reactor | temperature 为 K，pressure 为 Pa，phi 为当量比，dt 为秒，steps 为本次推进步数 |
+| y、t、p | 终态逐物种质量分数、温度 K 和压力 Pa。step 为累计步号 |
+| h_J_kg、dh_J_kg | 含生成焓的混合物比焓及相对初态的绝对偏差，单位 J/kg |
+| mass_error、element_error | 质量分数和与 1 的偏差、最大元素质量分数变化 |
+| cache、build_s、cache_s | 新建或命中、首次编译和核验时间、含编译在内的缓存处理时间 |
+| prepare_s、load_s、advance_s | 根进程准备和广播、进程加载和状态对照、实际积分用时。prepare_s 已含缓存处理 |
+| retries、rhs | 终态痕量组分越界而收紧误差控制重算的次数、含重算的右端调用数 |
+
+`--prepare` 只准备和检查机理。正式积分用 DVODE 的 BDF 和内部差分稠密雅可比。若终态组分超出舍入修正预算，本次试算作废，从同一初态将组分绝对容差由 10⁻¹⁸ 收紧到 10⁻²⁰ 再试一次。终态验收上限不变。输出 JSON 可作为同配置下一次积分的输入。恢复核对实际库、物种排列、入口、热力条件、步长、步号和状态摘要。改变 steps 可以续算不同长度。
+
+在启用 DVODE 的构建中，可运行 [气相核验](../tests/integration/gas_chemistry_test.py) 对照 Cantera 点火结果、缓存命中、物种重排及连续与恢复的终态。
+
+```sh
+python3 -B tests/integration/gas_chemistry_test.py bin/hundun
+```
+
+## 3　缓存、能力和机理转换
+
+- [缓存](../tools/gas_cache.py)按输入和引用文件内容、解析后的相与物种、单位、精度、生成器、编译器选项和目标平台区分。编译采用基准指令集。燃料配比独立于库，求解器物种排列由双向映射处理。缓存目录归当前用户所有，组及其他用户无写权限。各进程须能读取同一路径。可用 `--cache` 指定目录，`--read-only` 根据已验证的编译记录加载，缺失时停止。
+- 生成时持有文件锁，临时目录中的库通过逐反应正逆进度、净源和热物性对照后整目录发布。保留源码和 manifest.json。各进程加载前核对库摘要和接口。当前 YAML 的 `auto` 与 `generated` 使用本项目的[生成器](../tools/gas_codegen.py)。可分别指定 rate_backend 和 thermo_backend。两项均须有明确支持。此生成器尚未接入 KinetiX 或输运物性。
+- 支持单相理想气体、NASA7、Arrhenius、第三体、Lindemann、Troe、重复反应和受支持的指定级数。热力学和反应率用双精度。比热、焓分别为 J/(kg·K)、J/kg，反应率为 kmol/(m³·s)。未覆盖的速率类型或负级数延拓会报错，不能通过删减反应继续。
+- [CHEMKIN 转换](../tools/gas_convert.py)在新目录中保留输入摘要、输出摘要、相名、物种和逐反应信息。附加输运文件只供转换和存档。专用 JL4 的链接文件及低浓度处理仍沿用原读入路径。
+
+```sh
+python3 tools/gas_convert.py reactions.inp --thermo thermo.dat --phase gas --out converted
+```
+
+将机理路径改为 `converted/mechanism.yaml`，相名改为 `gas`，用上述气相子命令核验和生成。

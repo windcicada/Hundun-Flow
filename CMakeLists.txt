@@ -39,6 +39,7 @@ endif()
 
 # The standalone chemistry backend uses the same model files as the solver.
 set(hundun_combustion src/chem_combustion.cpp)
+set(hundun_reactor src/chem_gas_reactor.cpp)
 set(hundun_iem src/pdf_mix_iem.cpp)
 set(hundun_fields src/pdf_ensemble.cpp ${hundun_iem})
 set(hundun_adapter src/chem_adapter.cpp)
@@ -92,7 +93,7 @@ if(HUNDUN_DVODE_LIBRARY)
     message(STATUS "COAST ${component}: ${library}")
   endforeach()
   set(hundun_coast_options "-ffp-contract=off;-fno-fast-math")
-  set_source_files_properties(${hundun_coast} ${hundun_iem} src/chem_gas_reactor.cpp PROPERTIES
+  set_source_files_properties(${hundun_coast} ${hundun_iem} ${hundun_reactor} PROPERTIES
     COMPILE_DEFINITIONS HUNDUN_COAST_RUNTIME=1
     COMPILE_OPTIONS "${hundun_coast_options}")
 elseif(HUNDUN_GFORTRAN_LIBRARY)
@@ -140,7 +141,7 @@ set(hundun_solver_sources
   src/app_driver.cpp
   src/app_gas.cpp
   src/chem_gas.cpp
-  src/chem_gas_reactor.cpp
+  ${hundun_reactor}
   ${hundun_coast}
   src/io_coast_case.cpp
   src/app_run.cpp
@@ -403,7 +404,10 @@ set(hundun_gas_tools tools/gas_case.py tools/gas_cache.py tools/gas_codegen.py t
 foreach(script IN LISTS hundun_gas_tools)
   get_filename_component(filename "${script}" NAME)
   configure_file("${script}" "gas/${filename}" COPYONLY)
+  list(APPEND gas_names "${filename}")
 endforeach()
+string(REPLACE ";" "\n" gas_names "${gas_names}")
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/gas.list" CONTENT "${gas_names}\n")
 install(FILES ${hundun_gas_tools} DESTINATION share/hundun/gas COMPONENT runtime)
 install(TARGETS ${hundun_tools} RUNTIME DESTINATION bin COMPONENT tools)
 
