@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -311,9 +312,17 @@ struct Initial {
           const int q=std::clamp(i,2,a.nx+1)+std::clamp(j,2,a.ny+1)*a.sy+
                       std::clamp(k,2,a.nz+1)*a.sz;
           if (p==q) continue;
-          for (auto* v:{pressure,rho,t,derivative}) v[p]=v[q];
+          // The pressure outlet has a prescribed absolute pressure. Keep
+          // the incoming physical ghost pressure when it exists. At fixed
+          // T,Y the ideal-gas density is linear in pressure.
+          if (!(pressure[p]>0.f && std::isfinite(pressure[p]))) pressure[p]=pressure[q];
+          const float ratio=pressure[p]/pressure[q];
+          rho[p]=rho[q]*ratio;
+          t[p]=t[q];
+          derivative[p]=derivative[q];
           for (auto* v:{mean,variance}) std::copy_n(v+q*nc,nc,v+p*nc);
-          for (auto* v:{tf,rf}) std::copy_n(v+q*ng,ng,v+p*ng);
+          std::copy_n(tf+q*ng,ng,tf+p*ng);
+          for (int g=0;g<ng;++g) rf[p*ng+g]=rf[q*ng+g]*ratio;
           for (int jv=5;jv<flow+a.pdf.scalars;++jv) f[jv*n+p]=f[jv*n+q];
         }
     const auto bc=predictor_boundary(a);
@@ -327,15 +336,24 @@ struct Initial {
         derivative[cell]=rho[cell]/pressure[cell];
       }
     });
-    std::vector<float*> channels={pressure,rho,t,derivative};
-    for (int j=5;j<flow+a.pdf.scalars;++j) channels.push_back(f+j*n);
+    std::vector<float*> channels={pressure,rho,t,derivative,f+5*n};
+    channels.reserve(2*nc);
     a.linear().exchange(channels.data(),int(channels.size()),2,2,true);
-    for (int stride:{nc,ng}) {
+    // Bound persistent MPI buffers to a tuple pair, independent of how
+    // many stochastic fields are present.
+    for (int g=0;g<ng;++g) {
       channels.clear();
-      for (auto* v:{stride==nc ? mean : tf,stride==nc ? variance : rf})
+      for (int j=0;j<nc;++j) channels.push_back(f+(flow+g*nc+j)*n);
+      a.linear().exchange(channels.data(),nc,2,2,true);
+    }
+    const auto pair=[&](float* first,float* second,int stride) {
+      channels.clear();
+      for (auto* v:{first,second})
         for (int j=0;j<stride;++j) channels.push_back(v+j);
       a.linear().exchange(channels.data(),int(channels.size()),2,2,true,stride);
-    }
+    };
+    pair(mean,variance,nc);
+    pair(tf,rf,ng);
   }
 };
 
