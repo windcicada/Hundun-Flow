@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <locale>
 #include <memory>
@@ -70,6 +71,7 @@ struct Value {
 // Every main-deck field is consumed once, regardless of its source syntax.
 struct Values {
   std::map<std::string,Value> items;
+  std::ostringstream parameters;
 
   void add(const std::string& key, const Value& value) {
     require(items.emplace(key,value).second,value.at+" duplicate "+key);
@@ -78,7 +80,9 @@ struct Values {
   template<class T> T get(const std::string& key) {
     auto entry = items.extract(key);
     require(!entry.empty(),"missing "+key);
-    return entry.mapped().as<T>();
+    const auto value=entry.mapped().as<T>();
+    parameters<<key<<'='<<std::setprecision(17)<<value<<'\n';
+    return value;
   }
 
   void done() const {
@@ -383,6 +387,7 @@ void read_primary(Values& v, CoastCase& c) {
 
   require(c.read_restart && c.read_pdf && !c.load_bal && !c.restart_regrid_replace_mesh &&
           c.form,"expected a formatted, aligned flow and PDF restart without remapping");
+  require(c.write_restart==c.write_pdf,"a restartable reacting case requires paired flow/PDF saves");
   require(c.lstep>0 && c.itnum>0 && c.stepsave>0 && c.stepplot>0 && c.tlast>0,
           "invalid lstep, itnum, stepsave, stepplot or tlast");
   require(c.cflmin>=0 && c.cflmin<=c.cfl_ok && c.cfl_ok<=c.cflmax && c.cfl_ok>0,
@@ -661,6 +666,7 @@ CoastCase read_coast_input(const Path& input) {
     read_controls(values,c);
     read_models(values,c);
     values.done();
+    c.parameters=values.parameters.str();
     read_companions(c);
   } catch (const std::runtime_error& error) {
     throw std::runtime_error(c.input.string()+" "+error.what());

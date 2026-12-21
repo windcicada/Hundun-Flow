@@ -19,6 +19,7 @@ struct CoastArchive {
   double start{};
 };
 
+void trace_coast_start(CoastBlock&,const CoastCase&);
 void open_coast_archive(CoastBlock&, const ApplicationRunOptions&, CaseConfig&, ReactingModel&, CoastArchive&);
 bool save_coast_archive(CoastBlock&, const CaseConfig&, CoastArchive&, CoastStepLog&, bool);
 }  // namespace hundun::detail

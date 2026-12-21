@@ -24,6 +24,15 @@ void read_coast_manifest(CoastBlock& a,Path source,CaseConfig& c) {
     if (!(restart>>id>>x>>z>>c.step>>c.time>>sweeps) || id!="coast-jl4-iem" ||
         x!=a.blocks_x || z!=a.blocks_z || sweeps!=c.sweeps)
       throw std::runtime_error("incompatible COAST checkpoint");
+    if (restart>>std::ws && !restart.eof()) {
+      for (int k=0;k<x*z;++k) {
+        int r;
+        std::uint64_t grid,state;
+        if (!(restart>>r>>grid>>state) || r!=k || !grid)
+          throw std::runtime_error("invalid native partition inventory");
+        if (r==a.rank) { c.expected_case=grid; c.expected_state=state; }
+      }
+    }
 }
 
 void read_coast_case(CoastBlock& a, const ApplicationRunOptions& options,
@@ -47,6 +56,7 @@ void read_coast_case(CoastBlock& a, const ApplicationRunOptions& options,
   auto source=resume ? options.restart_directory : root;
   if (resume) {
     read_coast_manifest(a,source,c);
+    if (c.expected_case) throw std::runtime_error("use the original physical case with this checkpoint");
     if (std::filesystem::is_regular_file(source)) source=source.parent_path();
   }
   if (c.step<0 || options.steps>std::uint64_t(INT32_MAX-c.step) || !(c.time>=0))
@@ -93,22 +103,49 @@ void read_coast_case(CoastBlock& a, const ApplicationRunOptions& options,
 }
 
 bool checkpoint(CoastBlock& a,const Path& dir,const CaseConfig& c) {
-  const auto path=dir/("state"+std::to_string(c.step)+a.suffix());
+  namespace fs=std::filesystem;
+  const auto id=std::to_string(c.step);
+  const auto name="state"+id+a.suffix();
+  const auto staging=dir/("coast.writing."+id);
+  const auto record=dir/("coast."+id);
   bool ok=true;
-  try { a.write(path); } catch (...) { ok=false; }
-  if (a.minimum(ok)==0.f) return false;
-  if (!a.rank) {
-    const Path record=dir/("coast."+std::to_string(c.step));
-    std::ofstream commit(dir/"coast.writing");
+  int size=0;
+  MPI_Comm_size(a.comm,&size);
+  std::vector<std::uint64_t> meta;
+  try {
+    if (!a.rank) {
+      ok=!fs::exists(record) && fs::create_directory(staging);
+      if (c.identity) meta.resize(2*size);
+    }
+  } catch (...) { ok=false; }
+  if (!a.minimum(ok)) return false;
+  try {
+    if (fs::exists(dir/name)) ok=false;
+    else a.write(staging/name);
+  } catch (...) { ok=false; }
+  if (!a.minimum(ok)) return false;
+  if (c.identity) {
+    const std::uint64_t pair[]={c.identity,coast_state_id(a)};
+    ok=MPI_Gather(pair,2,MPI_UINT64_T,meta.data(),2,MPI_UINT64_T,0,a.comm)==MPI_SUCCESS;
+  }
+  // The manifest is the commit point. Never truncate an accepted partition.
+  try {
+    fs::create_hard_link(staging/name,dir/name);
+    fs::remove(staging/name);
+  } catch (...) { ok=false; }
+  if (!a.minimum(ok)) return false;
+  if (!a.rank) try {
+    std::ofstream commit(staging/"record");
     commit<<"coast-jl4-iem "<<a.blocks_x<<' '<<a.blocks_z<<' '<<c.step<<' '
           <<std::setprecision(9)<<c.time<<' '<<c.sweeps<<'\n';
+    if (c.identity) for (int r=0;r<size;++r)
+      commit<<r<<' '<<meta[2*r]<<' '<<meta[2*r+1]<<'\n';
     commit.close();
-    std::error_code error;
-    if (commit) std::filesystem::rename(dir/"coast.writing",record,error);
-    if (commit && !error) std::filesystem::copy_file(record,dir/"coast.pending",error);
-    if (commit && !error) std::filesystem::rename(dir/"coast.pending",dir/"coast.restart",error);
-    ok=commit && !error;
-  }
+    if (!commit) throw std::runtime_error("checkpoint manifest");
+    fs::create_hard_link(staging/"record",record);
+    fs::rename(staging/"record",dir/"coast.restart");
+    fs::remove(staging);
+  } catch (...) { ok=false; }
   return a.minimum(ok)!=0.f;
 }
 

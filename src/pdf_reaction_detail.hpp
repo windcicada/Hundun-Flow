@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
 #pragma once
+#include "io_coast_screen_detail.hpp"
 
 #include "chem_reactor_detail.hpp"
 #include "chem_dvode_detail.hpp"
@@ -136,7 +137,7 @@ struct ReactingStreams {
 // Discard the trial on failure. No chemistry is performed on halo copies.
 template<class View>
 bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
-                      std::vector<PdfResult>* results=nullptr) {
+                      std::vector<PdfResult>* results=nullptr, CoastCpu* cpu=nullptr) {
   work = {};
   const PdfLayout box{a.nx,a.ny,a.nz};
   const ReactingStreams streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")};
@@ -175,9 +176,14 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
     state.push_back({fields.scalar[i],previous_field+j*n,noise+i*n,scale[j],tol[j],unsigned(limit[j])});
   }
   const PdfTime time{a.dt,a.small,model.epsilon,model.mixing};
+  auto tick=cpu ? CoastCpu::now() : 0.;
   if (!advance_pdf(SolverMode::coast,grid,time,4,7,state,patch,a.linear(),
                    PdfCounts{{},work.solves,work.iterations,results})) return false;
 
+  if (cpu) {
+    cpu->scalar.record(tick);
+    tick=CoastCpu::now();
+  }
   using Cell = ReactingFields::Cell;
   auto* rates = a.has("rdot") ? a.d("rdot") : nullptr;
   auto* previous = a.has("prev_rdot") ? a.f("prev_rdot") : nullptr;
@@ -198,6 +204,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
     }
   });
   if (a.maximum(failed ? 1.f : 0.f)>0.f) return false;
+  if (cpu) cpu->reactor.record(tick);
   work.defect = a.maximum(work.defect);
 
   // Physical faces first, then two overlap layers and the physical edges.

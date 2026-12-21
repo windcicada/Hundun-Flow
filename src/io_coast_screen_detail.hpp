@@ -25,6 +25,7 @@ struct CoastPatchFlow {
 struct CoastLogOptions {
   std::filesystem::path root, log_dir{"."}, info_dir{"Info"}, screen_file{"screen"};
   bool screen_enabled{true}, performance_monitor{}, debug_info{};
+  std::array<int,8> seed{};
   std::vector<CoastPatchFlow> patches;
   std::optional<double> inlet_target;
 };

@@ -58,6 +58,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     log.tvd_mach=input.high_mach_tvd_threshold;
     log.cap=input.time_step_cap_enabled ? input.time_step_max : 0.f;
     log.growth=input.time_step_growth_limit;
+    if (trace) trace_coast_start(a,input);
     archive.start=MPI_Wtime();
     if (!a.rank) std::printf("ARCHIVE startup_s=%.6f\n",archive.start-start);
   }
@@ -71,7 +72,9 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     report.final_time=c.time;
     bool done=k+1==options.steps;
     if (original) {
-      done=done || c.time>=input.tlast || a.maximum(float(MPI_Wtime()-archive.start))>=3600.f*input.texec;
+      const bool stop=c.time>input.tlast ||
+          (input.texec>0 && MPI_Wtime()-archive.start>=3600.*input.texec);
+      done=done || a.maximum(stop ? 1.f : 0.f)>0;
       timer.phase(4U);
       report.failure_phase=ApplicationFailurePhase::restart;
       if (!save_coast_archive(a,c,archive,log,done)) return {StatusCode::invalid_case,10517U};

@@ -397,6 +397,25 @@ bool CoastScreen::open(CoastBlock& a, const CoastLogOptions& options, int initia
     ok=false;
   }
   if (!a.minimum(ok ? 1.f : 0.f)) return false;
+  if (options.debug_info) {
+    try {
+      const auto path=options.root/options.info_dir/("info."+std::to_string(1000+a.rank).substr(1));
+      if (fs::is_symlink(path)) throw std::runtime_error("invalid information file");
+      std::ofstream info(path,std::ios::app);
+      char host[MPI_MAX_PROCESSOR_NAME]{};
+      int length{};
+      MPI_Get_processor_name(host,&length);
+      info<<" jfuel= 1 CH4\n  --- Output for domain number : MYDOM = "<<a.rank
+          <<"\n                               : RANK  = "<<a.rank
+          <<"\n                               : HOST  = "<<std::string(host,length)
+          <<"\n nseed= 8 seed=";
+      for (int seed:options.seed) info<<' '<<seed;
+      info<<"\n restart step="<<initial<<" nx="<<a.nx<<" ny="<<a.ny<<" nz="<<a.nz<<'\n';
+      info.close();
+      ok=info.good();
+    } catch (...) { ok=false; }
+    if (!a.minimum(ok ? 1.f : 0.f)) return false;
+  }
   start_=last_=MPI_Wtime();
   return true;
 }

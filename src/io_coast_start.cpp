@@ -13,6 +13,35 @@
 
 namespace hundun::detail {
 namespace {
+// A native continuation uses the same ABI and partition. Fingerprints cover
+// labeled typed arrays and their extents, never object padding or addresses.
+struct Signature {
+  std::uint64_t value=14695981039346656037ULL;
+  void bytes(const void* data,std::size_t size) {
+    const auto* p=static_cast<const unsigned char*>(data);
+    for (std::size_t j=0;j<size;++j) value=(value^p[j])*1099511628211ULL;
+  }
+  void text(const std::string& x) { bytes(x.c_str(),x.size()+1); }
+  void record(const CoastBlock& a,const std::string& key) {
+    const auto& field=a.arrays.at(key);
+    text(key);
+    bytes(field.shape.data(),sizeof(field.shape));
+    std::visit([&](const auto& data) { bytes(data.data(),data.size()*sizeof(data[0])); },field.values);
+  }
+};
+
+std::uint64_t block_id(const CoastBlock& a,const CoastCase& input) {
+  Signature id;
+  id.bytes(&a.rank,sizeof(a.rank));
+  for (const auto& field:a.arrays) id.record(a,field.first);
+  for (auto file:{"chemistry.d","linkfile.d","therm.d"}) {
+    std::ifstream source(input.fuel/file,std::ios::binary);
+    if (!source) throw std::runtime_error("cannot identify mechanism");
+    id.text(std::string(std::istreambuf_iterator<char>(source),{}));
+  }
+  return id.value ? id.value : 1;
+}
+
 template<class Fn>
 void local(CoastBlock& a, Fn fn) {
   std::exception_ptr failure;
@@ -83,6 +112,21 @@ void allocate_state(CoastBlock& a) {
 }
 }  // namespace
 
+std::uint64_t coast_state_id(const CoastBlock& a) {
+  Signature id;
+  for (const auto& key:a.saved) id.record(a,key);
+  return id.value;
+}
+
+void trace_coast_start(CoastBlock& a,const CoastCase& input) {
+  if (!a.rank) std::printf("PARAMETERS\n%sEND PARAMETERS\n",input.parameters.c_str());
+  const auto state=coast_state_id(a);
+  std::vector<std::uint64_t> stamps(a.rank ? 0 : input.ranks);
+  MPI_Gather(&state,1,MPI_UINT64_T,stamps.data(),1,MPI_UINT64_T,0,a.comm);
+  if (!a.rank) for (int r=0;r<input.ranks;++r)
+    std::printf("INITIAL rank=%d state=%016llx\n",r,static_cast<unsigned long long>(stamps[r]));
+}
+
 void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
                         CaseConfig& c,ReactingModel& model,CoastArchive& out) {
   auto& input=out.input;
@@ -105,10 +149,15 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
   local(a,[&] {
     out.layout={{a.nx,a.ny,a.nz},input.fields,{"CH4","O2","CO2","CO","H2O","H2","N2"}};
     out.visit=read_coast_visit(input.vtk,out.layout.species);
+    c.identity=block_id(a,input);
     if (resume) {
+      if (c.expected_case!=c.identity)
+        throw std::runtime_error("partition, controls or mechanism mismatch");
       auto root=options.restart_directory;
       if (std::filesystem::is_regular_file(root)) root=root.parent_path();
       a.load(root/("state"+std::to_string(c.step)+a.suffix()),true);
+      if (coast_state_id(a)!=c.expected_state)
+        throw std::runtime_error("checkpoint state differs from native manifest");
       if (*a.i("istep")!=c.step || *a.i("niter")!=c.sweeps)
         throw std::runtime_error("native archive clock");
     } else {
@@ -122,7 +171,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
       seed_coast_thermal(a,bc);
       if (!a.rank) seed_pdf(a,input.seed);
     }
-    if (c.step<0 || options.steps>std::uint64_t(INT32_MAX-c.step) || !(c.time>=0))
+    if (!std::isfinite(*a.f("dtim")) || !(*a.f("dtim")>0) || c.step<0 || options.steps>std::uint64_t(INT32_MAX-c.step) || !(c.time>=0))
       throw std::runtime_error("invalid run interval");
     a.prepare(input.root);
     model.reactor.dt=a.dt;
@@ -132,6 +181,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     out.log.info_dir=input.info_dir;
     out.log.screen_file=input.screen_file;
     out.log.performance_monitor=input.performance_monitor;
+    out.log.seed=input.seed;
     out.log.debug_info=input.debug_mode && input.rank_info;
     out.log.patches=bc.flows;
   });

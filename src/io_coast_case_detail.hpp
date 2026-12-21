@@ -15,6 +15,7 @@ struct CoastCase {
   // Absolute input paths. Only the restart reader supplies step, time and dt.
   std::filesystem::path input, root, runtime, decomp, restart, fuel, boundary, ibm, vtk, geometry;
   bool json{};
+  std::string parameters;  // Typed main-deck values in solver consumption order.
   int ranks{}, blocks_x{}, blocks_z{};
   std::array<int,3> grid{};
   std::array<int,8> seed{};

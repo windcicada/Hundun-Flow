@@ -14,6 +14,7 @@ namespace hundun::detail {
 struct CaseConfig {
   int step{}, sweeps{};
   float time{};
+  std::uint64_t identity{}, expected_case{}, expected_state{};
 };
 
 struct CoastStepLog {
@@ -23,6 +24,7 @@ struct CoastStepLog {
   float dt_before{}, tvd_mach{.6f}, cap{}, growth{};
 };
 
+std::uint64_t coast_state_id(const CoastBlock&);
 int random_seed_length();
 void seed_pdf(CoastBlock&,std::array<int,8>);
 void read_coast_manifest(CoastBlock&,std::filesystem::path,CaseConfig&);

@@ -23,7 +23,8 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
   const double begin=MPI_Wtime();
   std::copy_n(a.f("gj"),a.n,a.f("start_gj"));
   if (!prepare_flow(a,a.d("wm"),model.thermal)) return {StatusCode::invalid_plan,10513U};
-  if (log.cap>0.f) a.dt=std::min({a.dt,log.cap,log.dt_before*log.growth});
+  if (log.growth>1.f && a.dt>log.dt_before) a.dt=std::min(a.dt,log.dt_before*log.growth);
+  if (log.cap>0.f) a.dt=std::min(a.dt,log.cap);
   if (cpu) cpu->boundary.record(tick);
   if (log.screen) log.screen->capture_inlet(a);
   if (!sample_pdf(a) || !stochastic_source(a)) return {StatusCode::invalid_plan,10514U};
@@ -36,7 +37,7 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
     std::puts("");
   }
   if (cpu) tick=CoastCpu::now();
-  if (!advance_reacting(a,model,work,cpu ? &log.rows : nullptr)) {
+  if (!advance_reacting(a,model,work,cpu ? &log.rows : nullptr,cpu)) {
     if (!a.rank || work.status)
       std::fprintf(stderr,"COAST rank=%d pdf=%lld/%lld active=%lld vode=%d defect=%.9g\n",
                   a.rank,work.solves,work.iterations,work.active,work.status,work.defect);
