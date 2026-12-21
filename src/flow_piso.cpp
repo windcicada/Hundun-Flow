@@ -36,6 +36,64 @@ using piso_detail::same_field_identity;
 using piso_detail::same_pressure_certificate;
 using piso_detail::valid_control;
 
+class PressureContinuityConvergenceAudit final
+    : public LinearConvergenceAudit {
+ public:
+  struct Provisional {
+    bool valid{};
+    PressureCorrectionCertificate pressure{};
+    double alpha{};
+    ConstFieldView audited_workspace{};
+  };
+
+  PressureContinuityConvergenceAudit(
+      PressureVelocityCoupler& coupler,
+      PressureCorrectionCertificate pressure,
+      ConstFieldView sealed_rhs) noexcept
+      : coupler_(&coupler), pressure_(pressure), sealed_rhs_(sealed_rhs) {}
+
+  LinearConvergenceAuditCertificate certificate() const noexcept override {
+    return coupler_ == nullptr
+               ? LinearConvergenceAuditCertificate{}
+               : coupler_->pressure_convergence_certificate(pressure_);
+  }
+
+  Status evaluate(ConstFieldView solution, ConstFieldView true_residual,
+                  ReductionEngine& reductions,
+                  LinearConvergenceAuditResult& result) noexcept override {
+    provisional_ = {};
+    if (coupler_ == nullptr)
+      return {StatusCode::invalid_plan, kPisoSolve};
+    double selected_alpha = 1.0;
+    Status status = coupler_->audit_pressure_convergence(
+        pressure_, solution, true_residual, reductions, selected_alpha,
+        result);
+    if (status && result.terminal_rejection) {
+      status = coupler_->capture_pressure_failure_provenance(
+          pressure_, solution, sealed_rhs_, reductions, result);
+    }
+    if (status && result.accepted) {
+      provisional_.valid = true;
+      provisional_.pressure = pressure_;
+      provisional_.alpha = selected_alpha;
+      provisional_.audited_workspace = solution;
+    }
+    return status;
+  }
+
+  bool take_provisional(Provisional& out) noexcept {
+    out = provisional_;
+    provisional_ = {};
+    return out.valid;
+  }
+
+ private:
+  PressureVelocityCoupler* coupler_{};
+  PressureCorrectionCertificate pressure_{};
+  ConstFieldView sealed_rhs_{};
+  Provisional provisional_{};
+};
+
 namespace {
 
 bool same_linear_identity(const LinearIdentity& left,
