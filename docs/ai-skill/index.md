@@ -1,5 +1,8 @@
 # 外部自动化操作指南
 
+For changes to the solver, follow the [developer workflow](../development/contributing.md)
+and [public API compatibility rules](../development/public-api-compatibility.md).
+
 当前公共操作按[CLI](../api/cli.md)执行：
 
 1. 记录源码、构建身份、输入哈希和 MPI 版本。

@@ -23,7 +23,7 @@ src/               实现文件和私有头文件
 | 前缀 | 领域 | 示例 |
 | --- | --- | --- |
 | `app_` | 命令行程序、驱动和装配 | `app_main.cpp` |
-| `core_` | 字段、资源、产品推进和状态提交 | `core_product_freeze.cpp` |
+| `core_` | 字段、资源、产品推进和状态提交 | `core_transaction.cpp` |
 | `mesh_` | 网格、几何、IBM 计划与重构 | `mesh_cartesian.cpp` |
 | `bc_` | 边界与时间控制 | `bc_time.cpp` |
 | `physics_` | 热力学、输运与 LES | `physics_thermo.cpp` |
@@ -35,6 +35,20 @@ src/               实现文件和私有头文件
 前缀只写一次。领域词已经在前缀中出现，主体名称就不再重复。例如写 `mesh_cartesian.cpp`，不写 `mesh_mesh_cartesian.cpp`。
 
 文件名采用小写蛇形命名。可以使用行业通用缩写，不要自造缩写。名称只描述长期职责，不写临时序号、开发批次或完成状态。
+
+New implementation names describe an operation or a physical quantity. Use a domain
+prefix and usually one or two more words for a file. Avoid release numbers, dates,
+author initials, campaign labels, and change descriptions such as `freeze`,
+`frozen`, `new`, `old`, `fast`, `final` or `temp_fix`. Keep meaningful scientific
+names such as BDF2, NASA7, O2 and TVD2. Use a typed choice for an algorithm.
+Use a predicate for a condition, for example `use_cn_be` describes a time
+scheme and says nothing about whether the flow reacts.
+
+Name the field, time level and units at module boundaries. Reserve short
+indices for local formulas. Keep compatibility spellings at their existing
+boundaries. Record the reader, writer, default, historical meaning and
+verification case before retiring a public name. Move code separately from
+changes to arithmetic, iteration order, invalidation or tolerances.
 
 以下前缀等到产品开始提供对应能力时再启用：
 

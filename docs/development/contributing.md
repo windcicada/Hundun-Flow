@@ -1,5 +1,12 @@
 # 贡献说明
 
+Start with the [runtime guide](../ai-skill/index.md) and the [naming rules](naming-and-style.md).
+Trace one real run from case parsing to the selected numerical kernel, then through
+output and recovery. Identify ownership of each field and source, halo and reduction
+order, retry state and restart keys before editing. Keep a mechanical extraction
+separate from changes to a numerical method. Verify the first affected stage
+against the same input before expanding the run window.
+
 提交前核对[当前源码目录与命名规范](naming-and-style.md)，区分正确性修复、观测和算法实验，保留用户未提交的工作。
 
 仓库提供 `versions/v0.4/tests`，使用独立的测试构建和针对性回归。涉及数值方法时说明方程、离散、单位、守恒、精度和方法历史影响；性能变化必须有同方法、同物理窗口的实际证据。不要与占满资源的长测并发执行测试。
