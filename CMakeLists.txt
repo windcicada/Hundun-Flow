@@ -48,6 +48,14 @@ set(hundun_observer tools/thin_domain_runner.cpp)
 set(hundun_coast
   src/app_coast.cpp
   src/app_step.cpp
+  src/io_coast_restart.cpp
+  src/io_coast_mesh.cpp
+  src/io_coast_screen.cpp
+  src/io_coast_visit.cpp
+  src/chem_coast.cpp
+  src/thermo_coast.cpp
+  src/bc_coast.cpp
+  src/io_coast_init.cpp
   src/io_coast_input.cpp
   src/pdf_noise.cpp)
 

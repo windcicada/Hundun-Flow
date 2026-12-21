@@ -81,19 +81,20 @@ struct PdfState {
     return peak;
   }
 
-  // Compute the moment before inverting enthalpy. Only a limited inversion
-  // changes a field's signed enthalpy. Supply trial storage, discard on failure.
+  // During transport the moment precedes inversion. A physical checkpoint
+  // has no auxiliary field and takes its moment after any enthalpy repair.
+  // Supply trial storage, discard on failure.
   static bool refresh(const Recovery& model, Scalar& auxiliary, Ensemble& fields,
                       double pressure, double reference_pressure, bool fluid,
-                      Thermal& out) noexcept {
+                      Thermal& out, bool include_auxiliary=true) noexcept {
     if (pressure<=0.) pressure = reference_pressure;
     if (!(model.gas_constant>0 && model.minimum_temperature>0 &&
           reference_pressure>0 && std::isfinite(reference_pressure) &&
           std::isfinite(pressure))) return false;
     out.limited = 0;
-    out.carrier.mean = Recovery::moment(fields);
+    if (include_auxiliary) out.carrier.mean = Recovery::moment(fields);
     float volume = 0, weighted = 0;
-    for (std::size_t i=0; i<=Fields; ++i) {
+    for (std::size_t i=include_auxiliary ? 0 : 1; i<=Fields; ++i) {
       auto& field = i ? fields[i-1] : auxiliary;
       auto& t = out.temperature[i];
       auto& rho = out.density[i];
@@ -114,6 +115,7 @@ struct PdfState {
     const float t = rho*weighted/float(Fields);
     if (!(rho>1.e-6f && t>0 && std::isfinite(rho) && std::isfinite(t)))
       return false;
+    if (!include_auxiliary) out.carrier.mean = Recovery::moment(fields);
     out.carrier.density = rho;
     out.carrier.temperature = t;
     out.drhodp = fluid ? float(double(rho)/pressure) : 0.f;

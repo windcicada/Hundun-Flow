@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#ifdef HUNDUN_COAST_RUNTIME
+#include "chem_coast_detail.hpp"
+
+#include "io_coast_detail.hpp"
+#include "pdf_reaction_detail.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <exception>
+
+namespace hundun::detail {
+namespace {
+
+// Import is performed on an uncommitted block. Keep existing descriptors
+// when the checkpoint layout has already been prepared by the caller.
+float* initial(CoastBlock& a, const char* name, int length) {
+  if (!a.has(name)) return a.arrays[name].allocate<float>(length);
+  auto* data=a.arrays.at(name).get<float>(length);
+  std::fill_n(data,length,0.f);
+  return data;
+}
+
+struct Recovery {
+  float *rho{}, *temp{}, *derivative{}, *mean{}, *variance{}, *heat{};
+  float *temperature{}, *density{}, *previous{}, *centered{};
+
+  bool restore(CoastBlock& a, const ReactingModel& model) {
+    if (a.nx<2 || a.ny<2 || a.nz<2 || a.nx>100000 || a.ny>100000 || a.nz>100000 ||
+        (a.nx+4LL)*(a.ny+4LL)*(a.nz+4LL)>INT32_MAX/49) return false;
+    const PdfLayout box{a.nx,a.ny,a.nz};
+    const int n=a.n;
+    if (n!=box.cells() || a.sy!=a.nx+4 || a.sz!=a.sy*(a.ny+4)) return false;
+    auto* f=a.arrays.at("f").get<float>(46*n);
+    const auto* pressure=a.arrays.at("p").get<float>(n);
+    const auto* flag=a.arrays.at("imbflag").get<int>(n);
+    // Slot zero and the outer halo retain the inlet initialization.
+    temperature=a.arrays.at("field_temperature").get<float>(5*n);
+    density=a.arrays.at("field_density").get<float>(5*n);
+    initial(a,"field_hdot",5*n);
+    rho=a.arrays.at("rho").get<float>(n);
+    temp=a.arrays.at("temp").get<float>(n);
+    derivative=initial(a,"drhodp",n);
+    previous=initial(a,"rhold",n);
+    centered=initial(a,"rhobar",n);
+    mean=initial(a,"fsc",8*n);
+    if (a.has("fsc2")) variance=initial(a,"fsc2",8*n);
+    if (a.has("heat_fg")) heat=initial(a,"heat_fg",n);
+
+    // start_pdf restores slots 1..4 only. prepare_flow reads fsc after
+    // computing the first residual scales with slot zero still empty.
+    using Cell=PdfState<7,4>;
+    bool valid=true;
+    box.each(1,[&](const int*,int p,int) {
+      if (!valid) return;
+      Cell::Scalar auxiliary{};
+      Cell::Ensemble fields;
+      for (int i=0;i<4;++i)
+        for (int j=0;j<8;++j)
+          fields[i][j]=f[(14+8*i+j)*n+p];
+
+      Cell::Thermal state{};
+      // CalcTemperature(1) skips the auxiliary field and precedes moment.
+      if (!Cell::refresh(model.thermal,auxiliary,fields,pressure[p],
+                         model.reference_pressure,flag[p]==1,state,false)) {
+        std::fprintf(stderr,"COAST initial thermal inversion: rank=%d cell=%d\n",a.rank,p);
+        valid=false;
+        return;
+      }
+      for (int i=0;i<4;++i) {
+        temperature[5*p+i+1]=state.temperature[i+1];
+        density[5*p+i+1]=state.density[i+1];
+        if (state.limited) f[(21+8*i)*n+p]=fields[i][7];
+      }
+      temp[p]=state.carrier.temperature;
+      rho[p]=state.carrier.density;
+      derivative[p]=state.drhodp;
+      for (int j=0;j<8;++j) {
+        const float m=state.carrier.mean[j];
+        if (!std::isfinite(m)) {
+          valid=false;
+          return;
+        }
+        mean[8*p+j]=m;
+        if (variance) {
+          float square=0.f;
+          for (const auto& field : fields) square+=field[j]*field[j];
+          variance[8*p+j]=std::max(.25f*square-m*m,0.f);
+        }
+      }
+    });
+    return valid;
+  }
+
+  void synchronize(CoastBlock& a) const {
+    auto& comm=a.linear();
+    float* thermal[]={derivative,rho,temp,heat};
+    comm.exchange(thermal,heat ? 4 : 3,2,1);
+    std::copy_n(rho,a.n,previous);
+    std::copy_n(rho,a.n,centered);
+    std::array<float*,16> channels{};
+    int count=0;
+    for (auto* values : {mean,variance})
+      if (values) for (int j=0;j<8;++j) channels[count++]=values+j;
+    comm.exchange(channels.data(),count,2,2,false,8);
+  }
+};
+
+}  // namespace
+
+bool recover_coast_chemistry(CoastBlock& a, const ReactingModel& model) {
+  Recovery state;
+  bool valid=false;
+  try {
+    valid=state.restore(a,model);
+  } catch (const std::exception& error) {
+    std::fprintf(stderr,"COAST initial state: rank=%d %s\n",a.rank,error.what());
+  }
+  // No rank enters point-to-point exchanges if any partition failed or
+  // optional output channels disagree across the communicator.
+  const float channels=valid ? float((state.variance ? 1 : 0)+(state.heat ? 2 : 0)) : -1.f;
+  const float minimum=a.minimum(channels);
+  if (minimum<0 || minimum!=a.maximum(channels)) return false;
+  state.synchronize(a);
+  return true;
+}
+
+}  // namespace hundun::detail
+#endif
