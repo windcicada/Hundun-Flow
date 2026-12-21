@@ -33,5 +33,9 @@ CONTRIBUTING.md export-ignore
 /tools/gas_cache.py -export-ignore
 /examples/gas -export-ignore
 /docs/mechanisms.md -export-ignore
+/docs/coast.md -export-ignore
+/docs/restart.md -export-ignore
 /tools/gas_convert.py -export-ignore
 /tools/gas_fields.py -export-ignore
+/tests/fixtures/jl4-pairs export-ignore
+/tests/fixtures/ker-flow/source.json export-ignore

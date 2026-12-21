@@ -1,13 +1,13 @@
 # 源码索引
 
-公共声明位于 `include/`，共 22 个文件。`src/` 下共有 378 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 22 个文件。`src/` 下共有 385 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
-1. 命令入口经过参数整理和运行计划分派。[`main`](../src/main.cpp#L226) → [`expand_run_arguments`](../src/app_run.cpp#L115)。选择执行计划后由 [`detail::run_plan`](../src/app_driver.cpp#L1548) → [`run_application`](../src/app_driver.cpp#L493) → [`run_coast`](../src/app_coast.cpp#L11) 进入 COAST 路径。
-2. 研究原档入口通过 [`open_coast_archive`](../src/io_coast_start.cpp#L136) → [`read_coast_input`](../src/io_coast_case.cpp#L743) 读取控制项。网格、物性、边界和重启由各自的读入函数处理。已分区的 `coast.in` 算例走 [`read_coast_case`](../src/io_coast_input.cpp#L39)。
-3. 整步入口 [`advance_step`](../src/app_step.cpp#L12) 依次调用 [`prepare_flow`](../src/flow_predict_detail.hpp#L217) → [`sample_pdf`](../src/pdf_noise.cpp#L37) → [`stochastic_source`](../src/pdf_noise_detail.hpp#L43) → [`advance_reacting`](../src/pdf_reaction_detail.hpp#L140) → [`advance_flow`](../src/flow_step_detail.hpp#L235)。
-4. 研究算例的保存和日志调度见 [`save_coast_archive`](../src/io_coast_save.cpp#L51)，原生检查点写出见 [`checkpoint`](../src/io_coast_input.cpp#L107)。
+1. 命令入口经过参数整理和运行计划分派。[`main`](../src/main.cpp#L226) → [`expand_run_arguments`](../src/app_run.cpp#L115)。选择执行计划后由 [`detail::run_plan`](../src/app_driver.cpp#L1548) → [`run_application`](../src/app_driver.cpp#L493) → [`run_coast`](../src/app_coast.cpp#L13) 进入 COAST 路径。
+2. 研究原档入口通过 [`open_coast_archive`](../src/io_coast_start.cpp#L136) → [`read_coast_input`](../src/io_coast_case.cpp#L743) 读取控制项。网格、物性、边界和重启由各自的读入函数处理。已分区的 `coast.in` 算例走 [`read_coast_case`](../src/io_coast_input.cpp#L46)。
+3. 整步入口 [`advance_step`](../src/app_step.cpp#L12) 依次调用 [`prepare_flow`](../src/flow_predict_detail.hpp#L219) → [`sample_pdf`](../src/pdf_noise.cpp#L37) → [`stochastic_source`](../src/pdf_noise_detail.hpp#L43) → [`advance_reacting`](../src/pdf_reaction_detail.hpp#L142) → [`advance_flow`](../src/flow_step_detail.hpp#L235)。
+4. 研究算例的保存和日志调度见 [`save_coast_archive`](../src/io_coast_save.cpp#L51)，原生检查点写出见 [`checkpoint`](../src/io_coast_input.cpp#L114)。
 5. 通用算例编译与试算路径可从 [`CaseCompiler::load_and_compile`](../src/app_case.cpp#L248) → [`ProductCompiler::compile`](../src/data_plan_build.cpp#L58) → [`ProductDriver::advance`](../src/app_trial.cpp#L172) 开始阅读。不同算例只使用所选配置对应的分支。运行与验收范围按实际算例记录确认。
 
 ## 分领域查找
@@ -49,7 +49,7 @@
 | [`src/app_archive_detail.hpp`](../src/app_archive_detail.hpp) | 关联研究算例的输入、日志与保存状态，声明原档打开和保存入口。 | [`CoastArchive`](../src/app_archive_detail.hpp#L12)、[`open_coast_archive`](../src/app_archive_detail.hpp#L23) |
 | [`src/app_case.cpp`](../src/app_case.cpp) | 分布式加载并编译算例，协调各进程的配置错误及输运参数变更核验。 | [`CaseCompiler::load_and_compile`](../src/app_case.cpp#L248)、[`CaseCompiler::validate_transport_change`](../src/app_case.cpp#L162) |
 | [`src/app_case_detail.hpp`](../src/app_case_detail.hpp) | 暴露测试用模型序列化、文件打开观察及失败进程记录。 | [`serialize_model_for_test`](../src/app_case_detail.hpp#L27)、[`set_file_open_observer_for_test`](../src/app_case_detail.hpp#L25) |
-| [`src/app_coast.cpp`](../src/app_coast.cpp) | 选择分区输入或研究原档，协调各进程的步进、保存和退出。 | [`run_coast`](../src/app_coast.cpp#L11) |
+| [`src/app_coast.cpp`](../src/app_coast.cpp) | 选择分区输入或研究原档，协调各进程的步进、保存和退出。 | [`run_coast`](../src/app_coast.cpp#L13) |
 | [`src/app_control_detail.hpp`](../src/app_control_detail.hpp) | 传递用户控制请求、进程状态和试算观察通知。 | [`application_requests`](../src/app_control_detail.hpp#L17)、[`ApplicationAttemptObserver`](../src/app_control_detail.hpp#L91) |
 | [`src/app_driver.cpp`](../src/app_driver.cpp) | 解析运行命令并校验输入输出目录，将算例分派至对应推进程序。 | [`run_application`](../src/app_driver.cpp#L493)、[`ApplicationService::validate_run_directories`](../src/app_driver.cpp#L435) |
 | [`src/app_driver_detail.hpp`](../src/app_driver_detail.hpp) | 组织共同时间循环、已接受步号和保存时机。 | [`RunPlan`](../src/app_driver_detail.hpp#L11)、[`RunWindow`](../src/app_driver_detail.hpp#L18)、[`run_window`](../src/app_driver_detail.hpp#L38) |
@@ -104,6 +104,8 @@
 | [`src/data_plan_restart.cpp`](../src/data_plan_restart.cpp) | 为改变输运或化学设置的续算编译计划，构造预期重启身份。 | [`ProductCompiler::compile_transport_restart`](../src/data_plan_restart.cpp#L45)、[`ProductDriver::restart_expected`](../src/data_plan_restart.cpp#L106) |
 | [`src/data_plan_view.cpp`](../src/data_plan_view.cpp) | 提供只读访问器，查询计划的绑定次序、入口面片与线性工作区。 | [`CompiledCasePlan::binding_order`](../src/data_plan_view.cpp#L33)、[`CompiledCasePlan::inlet_patch_indices`](../src/data_plan_view.cpp#L40) |
 | [`src/data_product_detail.hpp`](../src/data_product_detail.hpp) | 汇集方法历史标识、压力能量时间系数和非精确求解控制。 | [`product_method_history_signature`](../src/data_product_detail.hpp#L36)、[`product_pressure_inexact_forcing_control`](../src/data_product_detail.hpp#L318) |
+| [`src/data_remap.cpp`](../src/data_remap.cpp) | 从源分区按物种名转换质量分数，更新焓与密度并重建外边界和重叠层。 | [`remap_gas`](../src/data_remap.cpp#L362)、[`sync_gas`](../src/data_remap.cpp#L391) |
+| [`src/data_remap_detail.hpp`](../src/data_remap_detail.hpp) | 区分新机理初始化与同机理续算的分区准备和同步。 | [`remap_gas`](../src/data_remap_detail.hpp#L13)、[`sync_gas`](../src/data_remap_detail.hpp#L17) |
 | [`src/data_resource_contract.cpp`](../src/data_resource_contract.cpp) | 累计并校验资源使用计数。 | [`add_resource_counters`](../src/data_resource_contract.cpp#L43)、[`validate_resource_counters`](../src/data_resource_contract.cpp#L89) |
 | [`src/data_response.hpp`](../src/data_response.hpp) | 对照重新积分的区间末态，判断外迭代能否复用反应增量。 | [`IntervalReactionResponse::select`](../src/data_response.hpp#L52) |
 | [`src/data_revision.cpp`](../src/data_revision.cpp) | 维护场数据修订号和由此派生的有效性凭据。 | [`RevisionSet::create`](../src/data_revision.cpp#L21)、[`RevisionSet::revise`](../src/data_revision.cpp#L43) |
@@ -231,7 +233,7 @@
 | [`src/flow_piso_publish.cpp`](../src/flow_piso_publish.cpp) | 检查并发布待定的末轮通量和校正状态。 | [`PressureVelocityCoupler::audit_pending_final`](../src/flow_piso_publish.cpp#L102)、[`PressureVelocityCoupler::publish_pending_final`](../src/flow_piso_publish.cpp#L793) |
 | [`src/flow_piso_stage.cpp`](../src/flow_piso_stage.cpp) | 按给定缩放量形成固定动量压力和候选速度。 | [`PressureVelocityCoupler::form_fixed_momentum_scaled_pressure`](../src/flow_piso_stage.cpp#L154)、[`PressureVelocityCoupler::stage_fixed_momentum_velocity_impl`](../src/flow_piso_stage.cpp#L308) |
 | [`src/flow_piso_state_detail.hpp`](../src/flow_piso_state_detail.hpp) | 保存耦合器内部状态及校正、待提交阶段的访问约束。 | [`PressureVelocityCoupler::Impl`](../src/flow_piso_state_detail.hpp#L14)、[`PressureVelocityCoupler::Impl::CorrectedPendingAuthority`](../src/flow_piso_state_detail.hpp#L29) |
-| [`src/flow_predict_detail.hpp`](../src/flow_predict_detail.hpp) | 刷新入口与预测数据，计算流动 CFL、步长和方程残差的归一化尺度。 | [`prepare_flow`](../src/flow_predict_detail.hpp#L217)、[`flow_timestep`](../src/flow_predict_detail.hpp#L155) |
+| [`src/flow_predict_detail.hpp`](../src/flow_predict_detail.hpp) | 刷新入口与预测数据，计算流动 CFL、步长和方程残差的归一化尺度。 | [`prepare_flow`](../src/flow_predict_detail.hpp#L219)、[`flow_timestep`](../src/flow_predict_detail.hpp#L157) |
 | [`src/flow_pressure.cpp`](../src/flow_pressure.cpp) | 装配压力行，绑定压力线性算子及共享邻层。 | [`assemble_pressure_system_impl`](../src/flow_pressure.cpp#L110)、[`PressureLinearOperator::bind_internal`](../src/flow_pressure.cpp#L863) |
 | [`src/flow_pressure_energy.cpp`](../src/flow_pressure_energy.cpp) | 线性化压力能量时间项，并选择非线性校正的步长策略。 | [`select_pressure_energy_globalization`](../src/flow_pressure_energy.cpp#L416)、[`linearize_pressure_energy_temporal`](../src/flow_pressure_energy.cpp#L327) |
 | [`src/flow_projection_detail.hpp`](../src/flow_projection_detail.hpp) | 构造投影使用的中点密度、修正边界并求解压力增量。 | [`solve_projection`](../src/flow_projection_detail.hpp#L31)、[`centered_density`](../src/flow_projection_detail.hpp#L15) |
@@ -363,6 +365,8 @@
 | [`src/chem_kerosene_detail.hpp`](../src/chem_kerosene_detail.hpp) | 准备煤油四步机理，评价物种和反应源项。 | [`KeroseneFourStep::evaluate`](../src/chem_kerosene_detail.hpp#L56)、[`KeroseneFourStep::prepare`](../src/chem_kerosene_detail.hpp#L17) |
 | [`src/chem_molar_detail.hpp`](../src/chem_molar_detail.hpp) | 以摩尔量为状态推进气相反应器。 | [`MolarReactor::integrate`](../src/chem_molar_detail.hpp#L45) |
 | [`src/chem_orders_detail.hpp`](../src/chem_orders_detail.hpp) | 将指定反应级数及浓度修正接入 Cantera 速率计算。 | [`install_order_rates`](../src/chem_orders_detail.hpp#L128)、[`OrderRate`](../src/chem_orders_detail.hpp#L38) |
+| [`src/chem_phase.cpp`](../src/chem_phase.cpp) | 绑定目标相的热力学、输运和化学后端，推进定温定密度反应区间。 | [`GasPhase::open`](../src/chem_phase.cpp#L127)、[`GasPhase::react`](../src/chem_phase.cpp#L211) |
+| [`src/chem_phase_detail.hpp`](../src/chem_phase_detail.hpp) | 定义分区专用物性与反应工作区接口及热力学状态单位。 | [`GasPhase`](../src/chem_phase_detail.hpp#L24)、[`GasPoint`](../src/chem_phase_detail.hpp#L18) |
 | [`src/chem_portable_composition.cpp`](../src/chem_portable_composition.cpp) | 为网格单元及粒子分别准备可移植组分工作区。 | [`CompositionWorkspace::prepare_cells`](../src/chem_portable_composition.cpp#L278)、[`CompositionWorkspace::prepare_parcels`](../src/chem_portable_composition.cpp#L113) |
 | [`src/chem_portable_composition_detail.hpp`](../src/chem_portable_composition_detail.hpp) | 校验蒸气映射，保存和恢复已接受的组分向量。 | [`prepare_accepted_values`](../src/chem_portable_composition_detail.hpp#L138)、[`restore_composition_values`](../src/chem_portable_composition_detail.hpp#L143) |
 | [`src/chem_rates_detail.hpp`](../src/chem_rates_detail.hpp) | 定义 JL4 机理与反应速率计算所需的反应、组分和温度数据。 | [`JlRates`](../src/chem_rates_detail.hpp#L41)、[`JlMechanism`](../src/chem_rates_detail.hpp#L25) |
@@ -382,6 +386,8 @@
 | [`src/pdf_ensemble.cpp`](../src/pdf_ensemble.cpp) | 推进随机场集合，执行反应并合成双状态统计矩。 | [`Workspace::advance`](../src/pdf_ensemble.cpp#L352)、[`dual_state_moments`](../src/pdf_ensemble.cpp#L111) |
 | [`src/pdf_ensemble_detail.hpp`](../src/pdf_ensemble_detail.hpp) | 构造成对平衡的 Wiener 增量，修正组分通量。 | [`balanced_wiener`](../src/pdf_ensemble_detail.hpp#L24)、[`correct_species_flux`](../src/pdf_ensemble_detail.hpp#L28) |
 | [`src/pdf_flux_detail.hpp`](../src/pdf_flux_detail.hpp) | 根据局部通量扫描结果修正统计面通量。 | [`correct_statistical_flux`](../src/pdf_flux_detail.hpp#L244)、[`LocalFluxSweep`](../src/pdf_flux_detail.hpp#L75) |
+| [`src/pdf_gas.cpp`](../src/pdf_gas.cpp) | 汇总物理随机场反应增量和释热，恢复逐场温度、密度与统计矩。 | [`PdfGas::react`](../src/pdf_gas.cpp#L97)、[`PdfGas::refresh`](../src/pdf_gas.cpp#L144) |
+| [`src/pdf_gas_detail.hpp`](../src/pdf_gas_detail.hpp) | 定义变物种数 PDF 逐单元计算与诊断接口。 | [`PdfGas`](../src/pdf_gas_detail.hpp#L13) |
 | [`src/pdf_mix_iem.cpp`](../src/pdf_mix_iem.cpp) | 计算 IEM 微混合频率与向均值弛豫的源项。 | [`PdfIem::rates`](../src/pdf_mix_iem.cpp#L32)、[`iem_source`](../src/pdf_mix_iem.cpp#L7) |
 | [`src/pdf_mix_iem_detail.hpp`](../src/pdf_mix_iem_detail.hpp) | 约定 IEM 输运、幂函数计算及其数值实现选择。 | [`PdfIem`](../src/pdf_mix_iem_detail.hpp#L22)、[`PdfMath`](../src/pdf_mix_iem_detail.hpp#L12) |
 | [`src/pdf_mix_registry.cpp`](../src/pdf_mix_registry.cpp) | 登记 IEM 名称、反应模式及 TCR 开关组合。 | [`kIem`](../src/pdf_mix_registry.cpp#L9) |
@@ -390,7 +396,7 @@
 | [`src/pdf_mix_tcr_detail.hpp`](../src/pdf_mix_tcr_detail.hpp) | 约定 TCR 局部统计、统计映射和动态频率更新接口。 | [`dyn711_advance_rate`](../src/pdf_mix_tcr_detail.hpp#L217)、[`statistics`](../src/pdf_mix_tcr_detail.hpp#L56) |
 | [`src/pdf_noise.cpp`](../src/pdf_noise.cpp) | 设置并读取随机数状态，按场和方向采样 PDF 增量。 | [`seed_pdf`](../src/pdf_noise.cpp#L29)、[`sample_pdf`](../src/pdf_noise.cpp#L37) |
 | [`src/pdf_noise_detail.hpp`](../src/pdf_noise_detail.hpp) | 根据局部梯度和随机增量生成随机场源项。 | [`noise_gradient`](../src/pdf_noise_detail.hpp#L19)、[`stochastic_source`](../src/pdf_noise_detail.hpp#L43) |
-| [`src/pdf_reaction_detail.hpp`](../src/pdf_reaction_detail.hpp) | 串联 PDF 输运、微混合与反应积分，记录物理场结果。 | [`advance_reacting`](../src/pdf_reaction_detail.hpp#L140)、[`ReactingFields`](../src/pdf_reaction_detail.hpp#L38) |
+| [`src/pdf_reaction_detail.hpp`](../src/pdf_reaction_detail.hpp) | 串联 PDF 输运、微混合与反应积分，记录物理场结果。 | [`advance_reacting`](../src/pdf_reaction_detail.hpp#L142)、[`ReactingFields`](../src/pdf_reaction_detail.hpp#L40) |
 | [`src/pdf_recovery_detail.hpp`](../src/pdf_recovery_detail.hpp) | 从组分与焓恢复随机场的热力学状态和载体统计量。 | [`PdfRecovery`](../src/pdf_recovery_detail.hpp#L21)、[`PdfSpecies`](../src/pdf_recovery_detail.hpp#L15) |
 | [`src/pdf_schedule_detail.hpp`](../src/pdf_schedule_detail.hpp) | 规定各场输运及边界闭合次序，维护求解尺度。 | [`advance_pdf`](../src/pdf_schedule_detail.hpp#L47)、[`close_pdf`](../src/pdf_schedule_detail.hpp#L58) |
 | [`src/pdf_start_detail.hpp`](../src/pdf_start_detail.hpp) | 在步首准备随机场、动量和对称面状态。 | [`pdf_start_step`](../src/pdf_start_detail.hpp#L16)、[`pdf_symmetry_face`](../src/pdf_start_detail.hpp#L74) |
@@ -474,7 +480,7 @@
 | [`src/io_coast_detail.hpp`](../src/io_coast_detail.hpp) | 管理分区具名数组、下标范围及原生检查点的二进制记录。 | [`CoastBlock`](../src/io_coast_detail.hpp#L37)、[`BlockArray`](../src/io_coast_detail.hpp#L20) |
 | [`src/io_coast_init.cpp`](../src/io_coast_init.cpp) | 初始化温度相关数据并对 PDF 标量执行边界和邻层闭合。 | [`prepare_coast_scalars`](../src/io_coast_init.cpp#L40)、[`seed_coast_thermal`](../src/io_coast_init.cpp#L19) |
 | [`src/io_coast_init_detail.hpp`](../src/io_coast_init_detail.hpp) | 声明物理场重启时的标量及热状态准备工作。 | [`seed_coast_thermal`](../src/io_coast_init_detail.hpp#L13)、[`prepare_coast_scalars`](../src/io_coast_init_detail.hpp#L17) |
-| [`src/io_coast_input.cpp`](../src/io_coast_input.cpp) | 读取 coast.in 分区输入，并写原生状态文件与提交清单。 | [`read_coast_case`](../src/io_coast_input.cpp#L39)、[`checkpoint`](../src/io_coast_input.cpp#L107) |
+| [`src/io_coast_input.cpp`](../src/io_coast_input.cpp) | 读取 coast.in 分区输入，并写原生状态文件与提交清单。 | [`read_coast_case`](../src/io_coast_input.cpp#L46)、[`checkpoint`](../src/io_coast_input.cpp#L114) |
 | [`src/io_coast_mesh.cpp`](../src/io_coast_mesh.cpp) | 校验运行网格和存档身份，载入分区、坐标、标签与面连接。 | [`read_coast_mesh`](../src/io_coast_mesh.cpp#L559) |
 | [`src/io_coast_mesh_detail.hpp`](../src/io_coast_mesh_detail.hpp) | 描述分区全局原点、顶点轴、面标签和开口索引。 | [`CoastMesh`](../src/io_coast_mesh_detail.hpp#L14)、[`read_coast_mesh`](../src/io_coast_mesh_detail.hpp#L25) |
 | [`src/io_coast_restart.cpp`](../src/io_coast_restart.cpp) | 按 Fortran 顺序记录读写流动与 PDF 档，核对字段长度和物种映射。 | [`read_coast_restart`](../src/io_coast_restart.cpp#L275)、[`write_coast_restart`](../src/io_coast_restart.cpp#L286) |
@@ -483,9 +489,10 @@
 | [`src/io_coast_screen.cpp`](../src/io_coast_screen.cpp) | 追加 screen 和 timing.dat，输出方程残差、质量余额、场极值和保存事件。 | [`CoastScreen::open`](../src/io_coast_screen.cpp#L383)、[`CoastScreen::write`](../src/io_coast_screen.cpp#L459) |
 | [`src/io_coast_screen_detail.hpp`](../src/io_coast_screen_detail.hpp) | 约定日志路径、入口流量采样、CPU 计时及保存状态。 | [`CoastScreen`](../src/io_coast_screen_detail.hpp#L55)、[`CoastCpu`](../src/io_coast_screen_detail.hpp#L35) |
 | [`src/io_coast_start.cpp`](../src/io_coast_start.cpp) | 将输入、网格、边界、原档或原生状态连接成可推进的 COAST 分区。 | [`open_coast_archive`](../src/io_coast_start.cpp#L136) |
-| [`src/io_coast_visit.cpp`](../src/io_coast_visit.cpp) | 解析 VTK 字段选择，写出结构网格分块和 VisIt 索引。 | [`read_coast_visit`](../src/io_coast_visit.cpp#L179)、[`write_coast_visit_block`](../src/io_coast_visit.cpp#L227) |
+| [`src/io_coast_visit.cpp`](../src/io_coast_visit.cpp) | 解析 VTK 字段选择，写出结构网格分块和 VisIt 索引。 | [`read_coast_visit`](../src/io_coast_visit.cpp#L222)、[`write_coast_visit_block`](../src/io_coast_visit.cpp#L260)、[`gas_visit`](../src/io_coast_visit.cpp#L377) |
 | [`src/io_coast_visit_detail.hpp`](../src/io_coast_visit_detail.hpp) | 定义 COAST 可视化通道及分块完成后的索引发布接口。 | [`CoastVisit`](../src/io_coast_visit_detail.hpp#L15)、[`write_coast_visit_index`](../src/io_coast_visit_detail.hpp#L33) |
 | [`src/io_evidence.cpp`](../src/io_evidence.cpp) | 编码运行核验记录并追加到证据文件。 | [`EvidenceWriter::append`](../src/io_evidence.cpp#L1334)、[`detail::runtime_encode_evidence_line`](../src/io_evidence.cpp#L1299) |
+| [`src/io_gas_detail.hpp`](../src/io_gas_detail.hpp) | 定义变物种数状态、历史和随机流的原生存档清单与读回校验。 | [`gas_history`](../src/io_gas_detail.hpp#L43)、[`restore_gas`](../src/io_gas_detail.hpp#L18) |
 | [`src/io_legacy.cpp`](../src/io_legacy.cpp) | 按已有 VisIt 输出协议组织字段和文件。 | [`VisitWriter::write_legacy`](../src/io_legacy.cpp#L47) |
 | [`src/io_monitor.cpp`](../src/io_monitor.cpp) | 将监视量追加到运行监视文件。 | [`MonitorWriter::append`](../src/io_monitor.cpp#L18) |
 | [`src/io_output_detail.hpp`](../src/io_output_detail.hpp) | 核查可写出的状态快照，协调文件写入和各进程状态。 | [`validate_output_snapshot`](../src/io_output_detail.hpp#L73)、[`output_collective_status`](../src/io_output_detail.hpp#L122) |

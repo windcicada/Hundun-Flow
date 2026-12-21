@@ -96,7 +96,7 @@ Liquid-property conventions and evaporation details are given in [liquid propert
 ## Build and run
 
 For this source tree see [build and deployment](docs/build.md),
-[original COAST cases](docs/coast.md) and [continuation](docs/restart.md).
+[original COAST cases](docs/coast.md), [GTMC initialization with a different gas mechanism](docs/mechanisms.md#gas-grid) and [continuation](docs/restart.md).
 
 ### Packaged runtime
 

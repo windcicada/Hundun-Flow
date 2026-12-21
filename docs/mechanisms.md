@@ -3,10 +3,11 @@
 | 任务 | 入口 | 可改的量 |
 | --- | --- | --- |
 | 结构网格 JL4/IEM 续算 | 原 `input.d` 与配套文件，或[结构分区与专用 JSON](coast.md) | CH4、H2 或二者配比。保留七物种、四物理场、辅助场和原生 JL4 动力学。 |
+| 结构网格换机理 | `coast.in`、`gas.in` 和分区文件 | 甲烷 JL4 初场映射到含原七物种的目标相，见[全网格推进与恢复](#gas-grid)。 |
 | 气相机理生成与单元计算 | `hundun gas case.json` | 机理文件、相、求解器物种顺序、燃料、氧化剂、配比、当量比和积分条件。当前算例为均相、绝热、恒压。 |
 | 现有通用算例 | 原 `reaction` 配置及其构建开关 | 通过 `reaction.fuels` 指定可燃组分、配比、单位和入口。机理与物性须匹配。 |
 
-气相库可以在同一程序中更换。三维 JL4 存档按固定字段布置，不能直接装入 10 或 53 物种的机理。转换此类流场还需要逐单元重建组分、焓和所有历史量。此处没有执行跨机理存档转换。
+机理切换和断点续算分开处理。改变物种集合时先建立新初场。同机理原生档保留相同布局下的时间历史与随机状态。
 
 ## 1　修改 JL4 燃料
 
@@ -119,3 +120,26 @@ python3 tools/gas_fields.py source hydrogen --mechanism h2o2.yaml --phase ohmech
 - 默认保留原机理。NASA7 中温接点不满足现有连续性判据时，工具给出物种与差值。显式选择 `--join-nasa7` 可另存派生相，调整高温段的常数比热项及两项积分常数，使接点的比热、焓与熵连续。生成记录列出修改量及原文件摘要。大间隙仍拒绝。该选择改变了高温段热物性，使用时须注明派生相。它不改变温度上下限。
 - `--constant-transport` 仅供显式给定试验物性，生产输入应提供有依据的输运数据。生成记录另列温度范围超出拟合段的物种。
 - CN 分裂 ESF 默认按原比摩尔数控制积分。只有显式选择 `--mass-tolerances` 时，生成的 `chemistry_solver.tolerance_basis` 才采用 `mass_fraction`，此时按算例相对容差及各物种分子量换算的绝对容差积分。两种控制的工作量须分列。
+
+<a id="gas-grid"></a>
+## 6　GTMC 分区初场换机理、推进与续算
+
+已验证的输入是带 `coast.in` 的甲烷 JL4/IEM 结构分区。模板目录保留原网格、入口掩码、控制表、`rates.txt`、`tables` 和步首分区状态。目标相采用 GRI-Mech 3.0，含 53 个物种、325 个反应。四个物理场和一个降噪辅助场各输运 53 个比摩尔数与一个比焓，每步两遍，共 540 个标量方程。通用 JSON、`input.d` 和原 Fortran Restart 的直接换机理不在这个入口的支持范围内。
+
+按[构建说明](build.md)启用 MPI、DVODE、GNU Fortran 运行库和 Cantera C++ 3.2。生成速率时还需 Python、Cantera、NumPy、PyYAML 和 C++17 编译器。生成器与运行时须能读取相同的机理和缓存。以下示例中，`CASE` 是步号为 32000 的独立模板副本，分区为 16 × 8。先把带输运数据的原始 `gri30.yaml` 放在该目录，再从程序所在目录运行。
+
+```sh
+export HUNDUN_GAS_TOOLS="$PWD/tools"
+export HUNDUN_GAS_CACHE="$PWD/gas-cache"
+sha=$(sha256sum "$CASE/gri30.yaml" | cut -d' ' -f1)
+printf 'gri30.yaml %s gri30 N2 generated\n' "$sha" > "$CASE/gas.in"
+mpirun -np 128 ./hundun run "$CASE" --output run --steps 3 --output-interval 3 --restart-interval 2
+mpirun -np 128 ./hundun run "$CASE" --output next --steps 1 --restart run/coast.32002 --output-interval 0 --restart-interval 0 --trace-stages
+```
+
+`gas.in` 依次填写同目录机理文件名、文件 SHA-256、相名、闭合物种和速率后端。用 `direct` 从同一初场作 Cantera 对照，`generated` 在初次运行时生成速率库，后续按标识读取缓存。运行记录中的 `GAS_PHASE`、`GAS_RATES` 和 `FUEL` 给出实际绑定。两种后端均使用目标相 NASA7、混合物黏度和定温定密度 CVODE 化学子步。比摩尔数绝对容差为 10⁻¹⁰ kmol/kg，相对容差为零。统计中的 `rhs=-1 jac=-1` 表示未采集。此路径沿用 COAST 的标量输运和微混合模型。
+
+- 初场按名称匹配 CH4、O2、CO2、CO、H2O、H2 和 N2。按源分子量换算质量分数，按目标分子量重建比摩尔数。新增物种初值为零。保留非入口物理场温度和压力，用目标相重新求焓和密度。辅助场由物理场均值初始化，入口按新物性保持原质量流量。缺少任一源物种时停止。无碳的氢氧机理不能继承这份甲烷初场。
+- `Visit/<step>/solution.visit` 汇集各 VTK 分区，`fields.csv` 记录量纲，`partitions.csv` 记录时刻、步长和范围。统计流体区时同时筛选 `07_Owned=1` 和 `07_IBM_cell_type=1`。物种均值、方差、焓和区间释热取物理随机场。`05_Mixture_fraction` 取流动外迭代后的独立输运标量。由输出组分反算的 Bilger 值对应组分更新阶段，两者可有局部差异。原始数值保留小幅越界。
+- `coast.<step>` 与同目录全部 `state<step>.<rank>.bin` 共同构成原生检查点。恢复时保留同一模板、相、闭合物种、速率库、入口、网格和分区。程序检查各分区的配置和状态摘要，读回原生场、前一时层、压力功、面通量、反应源、时钟和随机流。恢复不再执行逐单元跨机理转换。`--trace-stages` 输出 `GAS_HISTORY`，可直接与同一步清单比对。
+- 本次核验覆盖 GTMC 全网格短窗和同机理恢复。原始相物性系数未改动，冷端部分状态低于全相共同拟合下限 300 K，沿原热物性范围求值。新增自由基在短窗内尚未达到稳定分布，释热率不能据此判定稳态燃烧精度。
