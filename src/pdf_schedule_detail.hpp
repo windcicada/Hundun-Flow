@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <vector>
 
 namespace hundun::detail {
 
@@ -27,6 +28,20 @@ struct PdfEquation {
   std::size_t field, sweep, component;
   bool heat;
 };
+
+// A solve-order entry points at the corresponding component in the stored
+// field. The same permutation (including enthalpy) applies to every field.
+inline bool pdf_order(const int* order, int size, int components) {
+  if (!order) return !size || size==components;
+  if (size!=components) return false;
+  std::vector<bool> seen(components);
+  for (int j=0; j<components; ++j) {
+    const int k=order[j];
+    if (k<0 || k>=components || seen[k]) return false;
+    seen[k]=true;
+  }
+  return true;
+}
 
 template<class Solve>
 bool advance_pdf(std::size_t physical_fields, std::size_t species, Solve solve) {

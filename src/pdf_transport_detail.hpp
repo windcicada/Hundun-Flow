@@ -29,11 +29,18 @@ struct PdfPatches {
   std::array<const int*,6> marker;
   std::array<const float*,6> data;
   int fields;
+  const int* order{};
+  int components{};
 
   PdfBoundary operator()(int d, int u, int v, int slot) const {
     const int i = u+1+(v+1)*width[d/2];
     const int mark = marker[d][i];
-    return {mark,mark==-1 ? data[d][fields*i+6+slot] : 0.f,true};
+    if (mark!=-1) return {mark,0.f,true};
+    if (order) {
+      const int j=slot%components;
+      slot+=order[j]-j;
+    }
+    return {mark,data[d][fields*i+6+slot],true};
   }
 };
 
@@ -41,8 +48,13 @@ struct PdfCounts : PdfRowTrace {
   long long& solves;
   long long& iterations;
   std::vector<PdfResult>* results{};
-  void end(PdfResult r) const {
-    if (results) results->push_back(r);
+  const int* order{};
+  int components{};
+  void end(PdfResult r, std::size_t component) const {
+    if (results && order) {
+      if (!component) results->resize(results->size()+components);
+      (*results)[results->size()-components+order[component]]=r;
+    } else if (results) results->push_back(r);
     ++solves;
     iterations += r.iterations;
   }
@@ -90,11 +102,27 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
   const PdfLayout box{n[0],n[1],n[2]};
   const int components = species+1;
   constexpr bool shared = std::is_same_v<Boundary,PdfPatches> && std::is_same_v<Trace,PdfCounts>;
-  constexpr int width = shared ? 8 : 1;
-  if (shared && components!=width) return false;
+  int heat=species;
+  if constexpr (std::is_same_v<Boundary,PdfPatches>) {
+    if (patch.fields<6 || std::size_t(patch.fields-6)<scalars.size() ||
+        !pdf_order(patch.order,patch.components,components)) return false;
+    if (patch.order)
+      heat=int(std::find(patch.order,patch.order+components,species)-patch.order);
+  }
+  if constexpr (std::is_same_v<Trace,PdfCounts>) {
+    if (!pdf_order(trace.order,trace.components,components)) return false;
+    if constexpr (shared) {
+      if (bool(trace.order)!=bool(patch.order) ||
+          (trace.order && !std::equal(trace.order,trace.order+components,patch.order))) return false;
+    }
+  }
+  // This is the assembly tile size, not a bound on the number of species.
+  // Reuse the same buffers for successive tiles and solve the tail singly.
+  constexpr int tile = 8;
+  const int grouped = shared ? components-components%tile : 0;
   PdfWorkspace workspace;
-  std::array<std::vector<float>,width-1> sources;
-  for (auto& b : sources) b.resize(box.compact());
+  std::array<std::vector<float>,tile-1> sources;
+  if (grouped) for (auto& b : sources) b.resize(box.compact());
   std::vector<float> gamma(box.cells()), x(box.compact());
   std::array<std::vector<float>,3> face;
   for (auto& a : face) a.resize(box.cells());
@@ -169,10 +197,12 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     });
   };
 
-  // Assemble the eight sources before the first solution is written.
+  // Assemble the tile's sources before writing its first solution.
   // Each one reads only its own scalar, history, prescribed value, noise
   // and (for the physical fields) the finished auxiliary field.
-  auto assemble = [&](PdfEquation e,int slot) {
+  auto assemble = [&](PdfEquation e,int slot,auto lanes) {
+    constexpr int width=decltype(lanes)::value;
+    const int h=heat-int(e.component);
     std::array<const float*,width> values;
     for (int j=0; j<width; ++j) values[j]=scalars[slot+j].value;
     int index=0;
@@ -182,7 +212,7 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
           {face[0].data(),face[1].data(),face[2].data()},values,p,rhs);
       if (e.field)
         for (int j=0; j<width; ++j) rhs[j]+=scalars[slot+j].noise[p];
-      if (shared || e.heat) rhs.back()=grid.work(p,rhs.back());
+      if (h>=0 && h<width) rhs[h]=grid.work(p,rhs[h]);
       auto a=spatial;
       a.rhs=rhs[0];
       std::array<PdfBoundary,6> bc{};
@@ -223,6 +253,7 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
   };
 
   return advance_pdf(fields,species,[&](PdfEquation e) {
+    e.heat=int(e.component)==heat;
     const int base = int(e.field)*components;
     const int slot = base+int(e.component);
     const auto& scalar = scalars[slot];
@@ -233,16 +264,17 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     }
     // Keep the incoming overlap, including during the second sweep.
     box.each(1,[&](const int*,int p,int q) { x[q] = scalar.value[p]; });
-    if constexpr (shared) {
-      if (e.component) {
-        const auto& b=sources[e.component-1];
+    if (e.component<std::size_t(grouped)) {
+      if (const auto lane=e.component%tile) {
+        const auto& b=sources[lane-1];
         box.each(0,[&](const int*,int,int q) { rows[q].rhs=b[q]; });
-      } else assemble(e,slot);
-    } else assemble(e,slot);
+      } else assemble(e,slot,std::integral_constant<int,tile>{});
+    } else assemble(e,slot,std::integral_constant<int,1>{});
     const auto result = kBicgstab.solve(rows.data(),x.data(),box.nx,box.ny,box.nz,
         scalar.scale,scalar.tolerance,scalar.limit,time.small,comm,e.field == 0,
         shared ? &workspace : nullptr);
-    trace.end(result);
+    if constexpr (std::is_same_v<Trace,PdfCounts>) trace.end(result,e.component);
+    else trace.end(result);
     if (!result.valid) return false;
     // Only the owned solution changes. The next sweep sees it, while the
     // old field and its incoming overlaps retain their step-start values.

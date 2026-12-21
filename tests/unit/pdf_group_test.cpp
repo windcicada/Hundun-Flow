@@ -4,6 +4,7 @@
 #include "pdf_transport_detail.hpp"
 #include "pdf_mix_registry_detail.hpp"
 #include <cstdio>
+#include <vector>
 
 namespace {
 // Four nonuniform rows in x. Single-cell periodic y and z exercise all
@@ -51,10 +52,16 @@ bool pdf_group_test() {
       !diagonal(2,-6,-3,1)) return false;
   work.reset();
   if (work.factored() || !diagonal(4,4,1,2) || !work.factored()) return false;
+  return true;
+}
 
+bool pdf_layout_test(int fields,int species,bool reorder) {
+  using namespace hundun::detail;
   // Compare the same two sweeps with a general patch callback and with
   // the fixed IEM patch table. Keep both incoming halo layers in the check.
-  constexpr int side=3, span=side+4, cells=span*span*span, slots=40;
+  constexpr int side=3, span=side+4, cells=span*span*span;
+  const int components=species+1, slots=(fields+1)*components;
+  const int sweeps=2*(fields+1);
   const PdfLayout box{side,side,side};
   float one[cells], zero[cells]{}, half[cells], metric[cells], cross[cells];
   float xyz[3][cells], fluid[cells];
@@ -79,14 +86,14 @@ bool pdf_group_test() {
   const PdfTime time{.125f,1.e-30f,std::numeric_limits<float>::epsilon(),{2.f}};
   PdfPatches patches{{span,span,span},{},{},6+slots};
   int marks[6][span*span];
-  float prescribed[span*span*(6+slots)]{};
+  std::vector<float> prescribed(span*span*(6+slots));
   for (int d=0; d<6; ++d) {
     for (int& mark : marks[d]) mark=d==0 ? -1 : d==1 ? -6 : -5;
     patches.marker[d]=marks[d];
-    patches.data[d]=prescribed;
+    patches.data[d]=prescribed.data();
   }
-  using Values = std::array<std::array<float,cells>,slots>;
-  Values plain{}, history{}, noise{};
+  using Values = std::vector<std::array<float,cells>>;
+  Values plain(slots), history(slots), noise(slots);
   for (int j=0; j<slots; ++j) {
     for (int i=0; i<span*span; ++i) prescribed[i*(6+slots)+6+j]=.0625f*(j+1);
     for (int p=0; p<cells; ++p) {
@@ -104,19 +111,40 @@ bool pdf_group_test() {
       channels+=halo==2 && depth==1 ? n : -100;
     }
   } single, batch;
-  auto run = [&](Values& value,auto patch,Local& link,long long& iterations) {
+  auto run = [&](Values& value,auto patch,Local& link,long long& iterations,
+                 const int* order,std::vector<PdfResult>& results) {
     std::vector<PdfScalar> scalars;
-    for (int j=0; j<slots; ++j)
+    for (int i=0; i<slots; ++i) {
+      const int j=order ? i-i%components+order[i%components] : i;
       scalars.push_back({value[j].data(),history[j].data(),noise[j].data(),1.f,1.e-5f,20});
+    }
     long long solves=0;
-    return advance_pdf(SolverMode::coast,g,time,4,7,scalars,patch,link,
-                       PdfCounts{{},solves,iterations}) && solves==80;
+    return advance_pdf(SolverMode::coast,g,time,fields,species,scalars,patch,link,
+                       PdfCounts{{},solves,iterations,&results,order,components}) &&
+           solves==2*slots && results.size()==std::size_t(solves);
   };
   const auto separate=[&](int d,int u,int v,int j) { return patches(d,u,v,j); };
   long long a=0,b=0;
-  return run(plain,separate,single,a) && run(grouped,patches,batch,b) &&
-         a>0 && a==b && plain==grouped && single.halos==batch.halos+40 &&
-         batch.batches==11 && batch.channels==31 && batch.maxima<single.maxima;
+  std::vector<PdfResult> reference,actual;
+  if (!run(plain,separate,single,a,nullptr,reference)) return false;
+  // Rotate enthalpy to the first lane. An inverse mapping is distinguishable.
+  // The inlet values and the result records must stay in storage order.
+  std::vector<int> order(components);
+  for (int j=0; j<components; ++j) order[j]=j ? j-1 : species;
+  auto mapped=patches;
+  if (reorder) {
+    mapped.order=order.data();
+    mapped.components=components;
+  }
+  if (!run(grouped,mapped,batch,b,mapped.order,actual)) return false;
+  for (std::size_t i=0; i<reference.size(); ++i) {
+    const auto& x=reference[i];
+    const auto& y=actual[i];
+    if (!x.valid || !y.valid || x.iterations!=y.iterations ||
+        x.initial!=y.initial || x.error!=y.error) return false;
+  }
+  return a>0 && a==b && plain==grouped && single.halos==batch.halos+4u*sweeps &&
+         batch.batches==1+sweeps && batch.channels==1+3*sweeps && batch.maxima<single.maxima;
 }
 
 int main() {
@@ -124,6 +152,12 @@ int main() {
     if (hundun::comb::tcr_by_name(e.name)!=&e || hundun::comb::tcr_by_tag(e.tag)!=&e ||
         hundun::comb::tcr_entry(e.model)!=&e) return 2;
   if (!pdf_group_test()) return 43;
+  for (int species : {3,7,10,53})
+    for (bool reorder : {false,true})
+      if (!pdf_layout_test(species==3 ? 2 : 4,species,reorder)) {
+        std::fprintf(stderr,"PDF mismatch species=%d reordered=%d\n",species,int(reorder));
+        return 44;
+      }
   std::puts("pass pdf_group_test");
   return 0;
 }
