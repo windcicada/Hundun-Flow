@@ -394,7 +394,21 @@ static bool set_fuel(Face& face, const std::vector<TransportedScalarSpec>& scala
       if constexpr (!std::is_const_v<Face>) found->value = y;
     }
   }
-  return count + 1U == names.size() && valid_boundary(face);
+  if (count + 1U != names.size() || !valid_boundary(face)) return false;
+  if constexpr (!std::is_const_v<Face>) {
+    // Identical explicit and inferred inlet rows share one wire order,
+    // including when passive scalars were the only supplied rows.
+    auto next = face.scalars.begin();
+    for (const auto& scalar : scalars) {
+      const auto row = std::find_if(next, face.scalars.end(),
+          [&](const auto& s) { return s.stable_name == scalar.stable_name; });
+      if (row != face.scalars.end()) {
+        if (row != next) std::iter_swap(next, row);
+        ++next;
+      }
+    }
+  }
+  return true;
 }
 
 template<class Model>
@@ -431,9 +445,15 @@ static bool resolve_fuels(Model& model) {
     has_reference |= stream.bilger_reference;
     if (!stream.face.empty()) {
       const auto it = std::find(faces.begin(), faces.end(), stream.face);
-      if (stream.patch || it == faces.end() || !bound_faces.insert(stream.face).second ||
-          !set_fuel(model.boundaries[static_cast<std::size_t>(it - faces.begin())],
-                    model.transported_scalars, names, mass)) return false;
+      if (stream.patch || it == faces.end() || !bound_faces.insert(stream.face).second)
+        return false;
+      const auto face = static_cast<std::size_t>(it - faces.begin());
+      // On an externally labelled face, only patches supply mass. An
+      // immersed inlet with the same normal does not replace a domain face.
+      if (model.patch_inlets &&
+          std::any_of(model.patch_inlets->patches.begin(), model.patch_inlets->patches.end(),
+              [face](const auto& p) { return !p.immersed && p.face == face; })) return false;
+      if (!set_fuel(model.boundaries[face], model.transported_scalars, names, mass)) return false;
     } else if (stream.patch) {
       if (!model.patch_inlets || !bound_patches.insert(stream.patch).second)
         return false;

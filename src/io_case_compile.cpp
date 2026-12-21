@@ -494,6 +494,38 @@ Status compile_on_root(const fs::path& case_root, int rank,
       }
     }
 
+    // Resolve both face and patch feeds before computing any boundary
+    // identities. Keep the original hash order for existing checkpoints.
+    std::string thermo_data;
+    {
+      fs::path relative;
+      UniqueFd descriptor;
+      struct stat metadata {};
+      const Status opened = open_direct_file(
+          root_descriptor.get(), *thermophysical_file, ".d", rank, relative,
+          descriptor, metadata);
+      if (!opened) return opened;
+      if (!referenced_targets.insert(std::make_pair(metadata.st_dev, metadata.st_ino)).second)
+        return invalid_case(detail_reference_path);
+      const Status read = read_bounded_text(
+          descriptor, metadata, detail::kMaxThermophysicalFileBytes,
+          detail_reference_missing, detail_reference_too_large, thermo_data);
+      if (!read) return read;
+      auto& spec = model.thermophysics;
+      if (!detail::parse_thermophysical_text(thermo_data, spec))
+        return invalid_case(detail_json_value);
+      spec.data_file = std::move(relative);
+      spec.fixed_pressure_pa = fixed_pressure_pa;
+      if (!detail::valid_thermophysical_spec(spec) ||
+          !thermophysics_compatible_with_reference_axes(spec, reference_axes_schema))
+        return invalid_case(detail_json_value);
+    }
+    if (yyjson_val* input = yyjson_obj_get(root, "patch_inlets")) {
+      if (!parse_patch_inlets(input, model.patch_inlets.emplace()) ||
+          !model.mesh.has_exact_cells) return invalid_case(detail_json_value);
+    }
+    if (!bind_fuels(model)) return invalid_case(detail_json_value);
+
     Hash64 hash;
     // The explicit name preserves the already-executed CN/BE algorithm and
     // its native restart identity. SIMPLE retains its distinct wire contract.
@@ -544,46 +576,11 @@ Status compile_on_root(const fs::path& case_root, int rank,
     Hash64 physical_hash = hash.detached();
     model.data_files.reserve(data_file_count);
     {
-      fs::path relative;
-      UniqueFd descriptor;
-      struct stat metadata {};
-      const Status opened = open_direct_file(
-          root_descriptor.get(), *thermophysical_file, ".d", rank, relative,
-          descriptor, metadata);
-      if (!opened) {
-        return opened;
-      }
-      if (!referenced_targets
-               .insert(std::make_pair(metadata.st_dev, metadata.st_ino))
-               .second) {
-        return invalid_case(detail_reference_path);
-      }
+      const auto& thermophysics = model.thermophysics;
       hash.text("thermophysics");
-      hash.text(relative.generic_string());
-      std::string data;
-      const Status read = read_bounded_text(
-          descriptor, metadata, detail::kMaxThermophysicalFileBytes,
-          detail_reference_missing, detail_reference_too_large, data);
-      if (!read) {
-        return read;
-      }
-      hash.integer(static_cast<std::uint64_t>(data.size()));
-      hash.bytes(data.data(), data.size());
-      ThermophysicalSpec thermophysics;
-      const Status parsed =
-          detail::parse_thermophysical_text(data, thermophysics);
-      if (!parsed) {
-        return invalid_case(detail_json_value);
-      }
-      thermophysics.data_file = std::move(relative);
-      thermophysics.fixed_pressure_pa = fixed_pressure_pa;
-      if (!detail::valid_thermophysical_spec(thermophysics)) {
-        return invalid_case(detail_json_value);
-      }
-      if (!thermophysics_compatible_with_reference_axes(thermophysics,
-                                                    reference_axes_schema)) {
-        return invalid_case(detail_json_value);
-      }
+      hash.text(thermophysics.data_file.generic_string());
+      hash.integer(static_cast<std::uint64_t>(thermo_data.size()));
+      hash.bytes(thermo_data.data(), thermo_data.size());
       const PlanFingerprint thermophysical_fingerprint =
           detail::thermophysical_spec_fingerprint(thermophysics);
       if (thermophysical_fingerprint == 0U) {
@@ -609,7 +606,6 @@ Status compile_on_root(const fs::path& case_root, int rank,
         if (cold_method) legacy_time_hash.mirror_remaining(physical_hash);
         else hash.mirror_remaining(physical_hash);
       }
-      model.thermophysics = std::move(thermophysics);
     }
     std::size_t index = 0U;
     std::size_t maximum = 0U;
@@ -804,11 +800,6 @@ Status compile_on_root(const fs::path& case_root, int rank,
       hash.integer(model.immersed_boundary->marker_fingerprint);
     }
 
-    if (yyjson_val* input = yyjson_obj_get(root, "patch_inlets")) {
-      if (!parse_patch_inlets(input, model.patch_inlets.emplace()) ||
-          !model.mesh.has_exact_cells) return invalid_case(detail_json_value);
-    }
-    if (!bind_fuels(model)) return invalid_case(detail_json_value);
     if (model.patch_inlets) {
       PatchInletsSpec& inlets = *model.patch_inlets;
       UniqueFd descriptor;

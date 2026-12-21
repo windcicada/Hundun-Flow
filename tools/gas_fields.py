@@ -249,6 +249,29 @@ def assets(deck):
     return files
 
 
+def check_patches(deck, selected):
+    feeds = deck["reaction"].get("fuels", [])
+    labels = set(selected)
+    if (len(labels) != len(selected) or min(labels) <= 0 or
+            any(s.get("patch") not in labels for s in feeds)):
+        raise ValueError("provide distinct positive labels covering all original fuel streams")
+    # A legacy two-stream deck marks its fuel and oxidizer at Z=1 and Z=0.
+    # The target mechanism can still contain the previous fuel, so a name
+    # projection alone cannot detect selection of an air inlet by mistake.
+    if feeds or not any(s["role"] == "passive_scalar" and s["stable_name"] == "Z"
+                        for s in deck["transported_scalars"]):
+        return
+    endpoints = {}
+    for patch in deck["patch_inlets"]["patches"]:
+        for scalar in patch["boundary"]["scalars"]:
+            if scalar["stable_name"] == "Z" and scalar["kind"] == "dirichlet":
+                endpoints[patch["label"]] = scalar["value"]
+    if len(endpoints) == len(deck["patch_inlets"]["patches"]) and set(endpoints.values()) == {0., 1.}:
+        expected = {label for label, z in endpoints.items() if z == 1.}
+        if labels != expected:
+            raise ValueError(f"expected the original Z=1 fuel labels {sorted(expected)}")
+
+
 def prepare(args):
     root, target = args.source.resolve(strict=True), args.destination.resolve()
     if target.exists() or root in target.parents:
@@ -258,9 +281,7 @@ def prepare(args):
     if (deck["units"] != "SI" or "spray" in deck or reaction["representation"] != "direct_cantera"
             or "ensemble" not in reaction or "screen" in reaction):
         raise ValueError("expected a gas-only SI ESF case with reaction screening")
-    if (len(set(args.patch)) != len(args.patch) or min(args.patch) <= 0 or
-            any(s.get("patch") not in args.patch for s in reaction.get("fuels", []))):
-        raise ValueError("provide distinct positive labels covering all original fuel streams")
+    check_patches(deck, args.patch)
     file = locate(args.mechanism, root)
     if len(dependencies(file)) != 1:
         raise ValueError("provide a self-contained Cantera mechanism for native case identity")
