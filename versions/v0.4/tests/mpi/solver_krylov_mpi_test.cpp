@@ -596,7 +596,9 @@ class PreparedBatchPreconditioner final : public LinearPreconditioner {
         failing_apply_call_(failing_apply_call) {}
 
   LinearPreconditionerCertificate certificate() const noexcept override {
-    return {expected_, 0x87654321U, LinearPreconditionerClass::flexible,
+    return {expected_, 0x87654321U,
+            check_bicgstab_slots ? LinearPreconditionerClass::fixed_general
+                                 : LinearPreconditionerClass::flexible,
             status_scope_, lifecycle_};
   }
 
@@ -628,9 +630,18 @@ class PreparedBatchPreconditioner final : public LinearPreconditioner {
                         const LinearPreconditionerBatchTicket&) noexcept
       override {
     ++prepared_calls_;
+    if (check_bicgstab_slots) {
+      const auto side = iteration % 2U;
+      slots_match &= input.base == descriptor_workspace_->vector(
+                                      3U + side, descriptor_shape_).base &&
+                     output.base == descriptor_workspace_->vector(
+                                       5U + side, descriptor_shape_).base;
+    }
     return apply_common(input, output, iteration);
   }
 
+  bool check_bicgstab_slots{};
+  bool slots_match{true};
   std::uint32_t prepare_calls() const noexcept { return prepare_calls_; }
   std::uint32_t direct_calls() const noexcept { return direct_calls_; }
   std::uint32_t prepared_calls() const noexcept { return prepared_calls_; }
@@ -1544,6 +1555,20 @@ bool test_breakdown_maxiter_and_stale_identity(MPI_Comm communicator,
                        std::abs(retained.recursive_residual - 5.0 / 6.0) < 1e-13 &&
                        std::abs(retained.final_true_residual - 5.0 / 6.0) < 1e-13,
                    rank, "bounded BiCGStab retains the earlier minimum at the cap");
+
+  const auto ordinary = snapshot_solution(fixture.solution.view);
+  for (int cell = 0; cell < fixture.local.cells; ++cell)
+    fixture.solution.view.unchecked({cell, 0, 0}, 0U) = 0.0;
+  PreparedBatchPreconditioner batch(fixture.reductions, fixture.expected,
+                                    1.0, rank);
+  batch.check_bicgstab_slots = true;
+  const auto pinned = solve_bicgstab(growing, batch, invocation(fixture, cap),
+                                     fixture.workspace, fixture.reductions);
+  passed &= expect(pinned.status && pinned.termination == retained.termination &&
+                       batch.prepared_calls() == 4U && batch.slots_match &&
+                       same_solution(fixture.solution.view, ordinary) &&
+                       pinned.final_true_residual == retained.final_true_residual,
+                   rank, "bounded solve honors the prepared vector slots");
 
   const LinearIdentity live = fixture.expected;
   fixture.expected.fingerprint += 1U;

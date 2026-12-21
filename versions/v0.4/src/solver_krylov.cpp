@@ -2737,7 +2737,13 @@ LinearSolveResult detail::solve_bicgstab_impl(
   FieldView r = workspace.vector(1U, shape);
   FieldView r_hat = workspace.vector(2U, shape);
   FieldView p = workspace.vector(3U, shape);
-  FieldView s = workspace.vector(4U, shape);
+  // Bounded iterations consume r when forming s. Overwrite it, then
+  // turn s back into the next residual after the two omega products.
+  FieldView separate_s = workspace.vector(4U, shape);
+  // Prepared preconditioners bind inputs 3/4 and outputs 5/6 once.
+  // They must keep those bindings for the entire solve.
+  const bool reuse_vectors = recurrence && !prepared_batch;
+  FieldView& s = reuse_vectors ? r : separate_s;
   FieldView p_hat = workspace.vector(5U, shape);
   FieldView s_hat = workspace.vector(6U, shape);
   FieldView v = workspace.vector(7U, shape);
@@ -2850,9 +2856,8 @@ LinearSolveResult detail::solve_bicgstab_impl(
                           resources, reductions, initial_calls);
   }
 
-  // Bounded solves only change x in the full update. Pin the best
-  // iterate by view and write the next update to the other slot if
-  // needed. The audited path can also change x at the half step.
+  // Only the bounded recurrence can pin the best iterate by view.
+  // Other solves can also update x at the half step.
   std::uint8_t x_slot = 0U;
   FieldView best = recurrence ? x : workspace.vector(10U, shape);
   double best_norm = result.initial_true_residual;
@@ -2969,7 +2974,7 @@ LinearSolveResult detail::solve_bicgstab_impl(
     alpha = rho / denominator;
     double s_local_scale = 0.0;
     status = revise(
-        workspace, 4U, s,
+        workspace, reuse_vectors ? 1U : 4U, s,
         recurrence ? axpby(s, 1.0, as_const(r), -alpha, as_const(v))
                    : form_bicgstab_intermediate(s, as_const(r), as_const(v),
                                                 alpha, s_local_scale));
@@ -3039,8 +3044,22 @@ LinearSolveResult detail::solve_bicgstab_impl(
     // A collective preconditioner requires agreement before entering its call.
     if(recurrence && preconditioner_status_scope==LinearPreconditionerStatusScope::collective)
       status=reductions.consensus(status);
+    // The second correction dies at its last read in the full update.
+    // Use its storage for the new x, keeping both x and the best iterate
+    // intact until the global norm is known. At most two slots are live.
+    std::uint8_t correction_slot = 6U;
+    if (reuse_vectors) {
+      for (const auto slot : std::array<std::uint8_t, 3>{6U, 0U, 10U}) {
+        const FieldView available = workspace.vector(slot, shape);
+        if (available.base != x.base && available.base != best.base) {
+          s_hat = available;
+          correction_slot = slot;
+          break;
+        }
+      }
+    }
     const Status s_preconditioner_status = status ? apply_preconditioner(
-        preconditioner, as_const(s), s_hat, 6U, result.iterations * 2U + 1U,
+        preconditioner, as_const(s), s_hat, correction_slot, result.iterations * 2U + 1U,
         workspace, result, prepared_batch ? &batch_ticket : nullptr) : status;
     const Status s_preconditioner_consensus =
         preconditioner_status_scope ==
@@ -3087,7 +3106,10 @@ LinearSolveResult detail::solve_bicgstab_impl(
     bool produced_rho_available = false;
     const ConstFieldView rho_left = as_const(r_hat);
     const ConstFieldView previous = as_const(x);
-    if (recurrence && best.base == x.base) {
+    if (reuse_vectors) {
+      x_slot = correction_slot;
+      x = s_hat;
+    } else if (recurrence && best.base == x.base) {
       x_slot = x_slot == 0U ? 10U : 0U;
       x = workspace.vector(x_slot, shape);
     }
