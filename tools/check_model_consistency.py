@@ -51,7 +51,7 @@ EXAMPLES = (
             "turb_vreman", "physics_vreman"),
     Example("ConvectionScheme", "tvd2", "discrete_diffusion", "cartesian_provisional_convection",
             "flow_enthalpy", "solver_conservation", "numerical"),
-    Example("LinearAlgorithm", "bicgstab", "linsys_krylov", "solve_bicgstab",
+    Example("LinearAlgorithm", "bicgstab", "linsys_bicgstab", "solve_bicgstab",
             "flow_piso", "solver_krylov_mpi", "mpi"),
 )
 

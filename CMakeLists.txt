@@ -264,11 +264,42 @@ set(hundun_solver_sources
   src/flow_ibm_equations.cpp
   src/flow_ibm_pressure.cpp
   src/flow_initialization.cpp
+  src/linsys_bicgstab.cpp
+  src/linsys_fgmres.cpp
   src/linsys_krylov.cpp
+  src/linsys_krylov_ops.cpp
+  src/linsys_pcg.cpp
   src/linsys_state.cpp
   src/linsys_mg.cpp
+  src/linsys_mg_apply.cpp
+  src/linsys_mg_coarse.cpp
+  src/linsys_mg_coefficients.cpp
+  src/linsys_mg_cycle.cpp
+  src/linsys_mg_plan.cpp
+  src/linsys_mg_point.cpp
+  src/linsys_mg_smooth.cpp
+  src/linsys_mg_transfer.cpp
   src/linsys_mg_workspace.cpp
   src/flow_momentum.cpp
+  src/flow_energy_binding.cpp
+  src/flow_energy_blocks.cpp
+  src/flow_energy_enthalpy.cpp
+  src/flow_energy_flux.cpp
+  src/flow_energy_response.cpp
+  src/flow_energy_schur.cpp
+  src/flow_piso_binding.cpp
+  src/flow_piso_boundary.cpp
+  src/flow_piso_candidate.cpp
+  src/flow_piso_commit.cpp
+  src/flow_piso_convergence.cpp
+  src/flow_piso_correction.cpp
+  src/flow_piso_coupled.cpp
+  src/flow_piso_flux.cpp
+  src/flow_piso_identity.cpp
+  src/flow_piso_operator.cpp
+  src/flow_piso_predictor.cpp
+  src/flow_piso_publish.cpp
+  src/flow_piso_stage.cpp
   src/flow_piso.cpp
   src/flow_pressure.cpp
   src/flow_pressure_energy.cpp

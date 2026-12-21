@@ -145,7 +145,7 @@ for the integrated inlet balance.
 `LinearAlgorithm::bicgstab` for the configurable [pressure path](../../src/flow_piso.cpp).
 The dual ESF driver also calls `detail::solve_bicgstab_impl` directly.
 Read `pressure_algorithm_used` to identify the effective algorithm.
-[solve_bicgstab](../../src/linsys_krylov.cpp) takes the
+[solve_bicgstab](../../src/linsys_bicgstab.cpp) takes the
 operator, fixed preconditioner, invocation, workspace and reductions.
 Keep preconditioner selection separate. Rebuild factors when their
 matrix assumptions change. Retain the original equation norm, iteration
