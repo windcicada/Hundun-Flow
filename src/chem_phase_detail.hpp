@@ -23,6 +23,8 @@ struct GasPoint {
 // the cached rate library nor its reaction state is a flow checkpoint.
 class GasPhase {
  public:
+  // Absolute resolution of the per-species integrator state in kmol/kg.
+  static constexpr double molar_tolerance=1.e-10;
   GasPhase();
   ~GasPhase();
   GasPhase(GasPhase&&) noexcept;

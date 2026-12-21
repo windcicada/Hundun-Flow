@@ -26,7 +26,7 @@ namespace {
 // Retain the COAST thermodynamic domain and the existing split-CN
 // integration controls. The chemical activation test belongs to the caller.
 constexpr double lower=273.15f, upper=6000.;
-constexpr chemistry::ChemistrySolverConfig controls{0.,1.e-10,5000,true,true,false};
+constexpr chemistry::ChemistrySolverConfig controls{0.,GasPhase::molar_tolerance,5000,true,true,false};
 
 GasPoint point(const portable::GasSample& sample) noexcept {
   return {sample.temperature_k,sample.density_kg_per_m3,sample.enthalpy_j_per_kg,

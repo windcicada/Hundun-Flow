@@ -40,7 +40,7 @@ inline CorrectionGrid::Vector noise_gradient(const CorrectionGrid& g, int p,
 // Random signs are supplied by the step
 // controller, with the field index varying fastest in each direction.
 template<class View>
-bool stochastic_source(View& a) {
+bool stochastic_source(View& a,float resolution=0.f) {
   const int fields=a.pdf.fields, components=a.pdf.components, main_fields=a.pdf.flow;
   if (!(a.dt>0.f) || (a.has("ibm_sharp_wall_g1") && *a.i("ibm_sharp_wall_g1")))
     return false;
@@ -104,18 +104,34 @@ bool stochastic_source(View& a) {
     const float scale = a.dt/g.density[p];
     for (int f=0; f<fields; ++f) {
       float factor = 1.f;
+      bool local = false;
       for (int s=0; s<components; ++s) {
         const int c = f*components+s, q = p+(components+c)*a.n;
         const float x = state[q], delta = scale*source[q];
         if (!std::isfinite(delta)) valid = false;
         if (delta>0.f && x+delta>high[c])
           factor = std::min(factor,std::max(0.f,(high[c]-x)/delta));
-        else if (delta<0.f && x+delta<low[c])
-          factor = std::min(factor,std::max(0.f,(low[c]-x)/delta));
+        else if (delta<0.f && x+delta<low[c]) {
+          // A species below the molar integration resolution can hit
+          // zero even for a subnormal increment. Bound it separately
+          // without switching off the whole field's enthalpy gradient.
+          if (resolution>0.f && s+1<components && x<resolution) {
+            local = true;
+            factor = std::min(factor,(resolution-low[c])/(-delta));
+          } else {
+            factor = std::min(factor,std::max(0.f,(low[c]-x)/delta));
+          }
+        }
       }
       for (int s=0; s<components; ++s) {
-        auto& v = source[p+((f+1)*components+s)*a.n];
+        const int c=f*components+s, q=p+(components+c)*a.n;
+        auto& v = source[q];
         v = masked ? 0.f : factor*v;
+        if (local && s+1<components && v<0.f && state[q]<resolution &&
+            state[q]+scale*v<low[c]) {
+          v = std::min(0.f,(low[c]-state[q])/scale);
+          if (state[q]+scale*v<low[c]) v = std::nextafter(v,0.f);
+        }
       }
     }
   });

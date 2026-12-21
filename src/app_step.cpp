@@ -40,7 +40,9 @@ struct PartitionTrial {
   }
 
   bool prepare_sources() {
-    if (!sample_pdf(a) || !stochastic_source(a)) return fail(10514U);
+    const float resolution=model.gas && model.gas->molar_limiter ?
+        float(GasPhase::molar_tolerance) : 0.f;
+    if (!sample_pdf(a) || !stochastic_source(a,resolution)) return fail(10514U);
     pdf=MPI_Wtime();
     model.reactor.dt=a.dt;
     if (trace) {

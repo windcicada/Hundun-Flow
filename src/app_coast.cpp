@@ -25,18 +25,20 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   PdfGas gas;
   const auto material=options.case_root/"gas.in";
   const bool variable=std::filesystem::is_regular_file(material);
-  std::string file,sha,phase,closure,backend,thermal="source_nasa7";
+  std::string file,sha,phase,closure,backend,thermal="source_nasa7",limiter="shared";
   const double start=MPI_Wtime();
   try {
     if (variable) {
       std::ifstream spec(material);
       std::string extra;
       if (original || !(spec>>file>>sha>>phase>>closure>>backend) ||
-          (spec>>std::ws && !spec.eof() && (!(spec>>thermal) || spec>>extra)) ||
+          (spec>>std::ws && !spec.eof() && !(spec>>thermal)) ||
+          (spec>>std::ws && !spec.eof() && (!(spec>>limiter) || spec>>extra)) ||
           std::filesystem::path(file).filename()!=file || sha.size()!=64 ||
           (backend!="generated" && backend!="direct" && backend!="kinetix") ||
-          (thermal!="source_nasa7" && thermal!="kinetix"))
-        throw std::runtime_error("gas.in requires coast.in and file sha256 phase closure generated|direct|kinetix [source_nasa7|kinetix]");
+          (thermal!="source_nasa7" && thermal!="kinetix") ||
+          (limiter!="shared" && limiter!="molar"))
+        throw std::runtime_error("gas.in requires coast.in and file sha256 phase closure generated|direct|kinetix [source_nasa7|kinetix [shared|molar]]");
       auto first=options;
       first.restart_directory.clear();
       read_coast_case(a,first,c,model);
@@ -51,7 +53,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   if (a.minimum(variable)!=a.maximum(variable)) return {StatusCode::invalid_case,10511U};
   if (variable) {
     case_input::Hash64 hash;
-    for (const auto* token:{&file,&sha,&phase,&closure,&backend,&thermal}) hash.text(*token);
+    for (const auto* token:{&file,&sha,&phase,&closure,&backend,&thermal,&limiter}) hash.text(*token);
     const unsigned long long id=hash.finish();
     unsigned long long lo{},hi{};
     MPI_Allreduce(&id,&lo,1,MPI_UNSIGNED_LONG_LONG,MPI_MIN,comm);
@@ -67,7 +69,16 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10511U};
     try {
       sync_gas(a,gas.phase);
-      gas_history(a,c,options.restart_directory,gas.phase.fingerprint());
+      gas.molar_limiter=limiter=="molar";
+      auto identity=gas.phase.fingerprint();
+      if (gas.molar_limiter) {
+        case_input::Hash64 key;
+        key.integer(identity);
+        key.text("pdf-noise-molar");
+        key.real(GasPhase::molar_tolerance);
+        identity=key.finish();
+      }
+      gas_history(a,c,options.restart_directory,identity);
       gas.bind(a);
       model.gas=&gas;
     } catch (const std::exception& e) {
@@ -75,6 +86,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
       valid=false;
     }
     if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10511U};
+    if (!a.rank) std::printf("PDF_NOISE limiter=%s molar_resolution_kmol_kg=%.12g\n",
+        limiter.c_str(),gas.molar_limiter ? GasPhase::molar_tolerance : 0.);
     if (!a.rank) std::printf("GAS_PHASE phase=%s sha256=%s closure=%s rates=%s thermo=%s startup_s=%.6f\n",
         phase.c_str(),sha.c_str(),closure.c_str(),backend.c_str(),thermal.c_str(),MPI_Wtime()-start);
   }

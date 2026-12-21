@@ -13,6 +13,7 @@ struct ReactingWork;
 class PdfGas {
  public:
   GasPhase phase;
+  bool molar_limiter{};
   void bind(CoastBlock& a);
   bool viscosity(CoastBlock& a);
   bool react(int p,bool allowed,ReactingFields& fields,float dt,ReactingWork& work);
