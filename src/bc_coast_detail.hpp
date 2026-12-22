@@ -31,6 +31,10 @@ CoastBoundary read_coast_boundary(CoastBlock& a, const CoastMesh& mesh,
                                   const ReactingModel& model, float cs0,
                                   const CoastFuel& feed);
 
+// Local. Reapply fixed low-Mach air fluxes before pressure assembly and
+// after correction. The compressible archive keeps its original face flux.
+void apply_coast_air_flux(CoastBlock& a);
+
 // Collective. Once after importing a Fortran restart and reconstructing rho.
 // A native checkpoint already has its accepted velocities and face fluxes.
 void init_coast_flux(CoastBlock& a, const CoastBoundary& bc);

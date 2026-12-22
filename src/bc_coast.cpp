@@ -254,7 +254,7 @@ struct Patches {
   std::vector<CoastPatchFlow> flows;
   std::vector<Inlet> air;
   Inlet fuel;
-  int outlet{};
+  int outlet{}, outlet_marker{};
 };
 
 Patches read_patches(const std::filesystem::path& path, const ReactingModel& model,
@@ -292,12 +292,15 @@ Patches read_patches(const std::filesystem::path& path, const ReactingModel& mod
     if (kind == "outlet") {
       patches.flows.push_back({name,kind,0.f});
       check(!immersed && !patches.outlet, "unsupported outlet selection");
-      dict.expect("type", "legacypressureoutlet");
-      dict.expect("targetmarker", "-6");
+      // The low-Mach case uses a zero-gradient outlet with a gauge
+      // correction. It must retain its own marker through projection.
+      patches.outlet_marker = model.compressible ? -6 : -2;
+      dict.expect("type", model.compressible ? "legacypressureoutlet" : "zerogradientoutlet");
+      dict.expect("targetmarker", std::to_string(patches.outlet_marker));
       dict.expect("selector.side", "east");
       dict.expect("selector.region", "all");
       check(dict.fixed("p") == float(model.reference_pressure), "outlet pressure differs from pressr");
-      // The -6 kernel does not activate the optional -60 reference data.
+      // Neither marker activates a flux outlet or a backflow reservoir.
       for (auto it = dict.data.begin(); it != dict.data.end();) {
         if (it->first.rfind("backflow.", 0) == 0) it = dict.data.erase(it);
         else ++it;
@@ -418,7 +421,7 @@ int select_patches(CoastBlock& a, const CoastMesh& mesh, Patches& patches) {
       const int face = k - 1 + (a.nz + 4) * (i - 1);
       if (mesh.cad[3][face] == patches.outlet) {
         check(east[face] == -5, "unexpected outlet ownership");
-        east[face] = -6;
+        east[face] = patches.outlet_marker;
         ++outlets;
       }
       const int p = i + 2 * a.sy + k * a.sz;
@@ -513,7 +516,9 @@ CoastBoundary read_coast_boundary(CoastBlock& a, const CoastMesh& mesh,
   bc.initial[1] = 0.f;
   bc.sound_speed = first.sound;
   // COAST uses this reference length for linear residual scaling.
-  *a.f("rtime") = .00962f / (bc.reference_speed + bc.sound_speed);
+  const float scale = a.compressible ? bc.reference_speed + bc.sound_speed
+                                     : std::max(bc.reference_speed, 1.e-6f);
+  *a.f("rtime") = .00962f / scale;
   bc.outlet_faces = global_count(a, outlets);
   check(bc.outlet_faces > 0, "empty pressure outlet");
   auto* west = a.f("fwst");
@@ -532,6 +537,27 @@ CoastBoundary read_coast_boundary(CoastBlock& a, const CoastMesh& mesh,
   *a.f("inlet_temp") = bc.fuel[temp];
   *a.f("inlet_pressure") = bc.fuel[pressure];
   return bc;
+}
+
+void apply_coast_air_flux(CoastBlock& a) {
+  if (a.compressible) return;
+  // The low-Mach archive prescribes the external inlet flux after
+  // interpolation and after correction. The fixed patch table already
+  // contains the imposed, area-normalized speed and mixture density.
+  const auto* west = a.i("ibw");
+  const auto* table = a.f("fwst");
+  const int width = a.pdf.patch_width();
+  const Coords xyz{a.f("x"), a.f("y"), a.f("z")};
+  auto* gj = a.f("gj");
+  for (int i = 2; i <= a.nx + 1; ++i)
+    for (int k = 2; k <= a.nz + 1; ++k) {
+      const int face = k - 1 + (a.nz + 4) * (i - 1);
+      if (west[face] != -1) continue;
+      const int ghost = i + a.sy + k * a.sz;
+      const auto* state = table + width * face;
+      gj[ghost + a.sy] = state[width - 1] * state[1] *
+                         spacing(xyz, ghost, 1) * spacing(xyz, ghost, a.sz);
+    }
 }
 
 void init_coast_flux(CoastBlock& a, const CoastBoundary& bc) {
@@ -554,8 +580,10 @@ void init_coast_flux(CoastBlock& a, const CoastBoundary& bc) {
   }
   sync_error(a, error);
   const auto wall = predictor_boundary(a);
-  wall.faces([&](int, int, int, int q, int marker) {
-    if (marker == -1 || marker == -6) open[q] = 1;
+  wall.faces([&](int, int, int p, int q, int marker) {
+    // A full-plane -2 selection can include solids. Only a fluid owner
+    // exposes its restored ghost velocity to the initial mass flux.
+    if (marker == -1 || marker == -6 || (marker == -2 && wall.fluid[p])) open[q] = 1;
   });
   auto* f = a.f("f");
   float* velocity[] = {f, f + a.n, f + 2 * a.n};
@@ -590,8 +618,9 @@ void init_coast_flux(CoastBlock& a, const CoastBoundary& bc) {
           flux[d][q] = mass * area;
         }
   }
-  // At restart the air face flux uses the restored ghost density. Only
-  // the immersed mass-flow patch overrides this initial flux.
+  // The compressible archive retains the interpolated air flux.
+  // Both archives prescribe the immersed fuel flux independently.
+  apply_coast_air_flux(a);
   const auto* owner = a.i("inlet");
   a.each([&](int p, int, int, int) {
     if (owner[p] && !flag[p - a.sy])
