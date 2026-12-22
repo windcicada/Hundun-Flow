@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#ifdef HUNDUN_COAST_RUNTIME
+#include "pdf_kerosene_detail.hpp"
+
+#include "io_coast_detail.hpp"
+#include "pdf_reaction_detail.hpp"
+#include "thermo_kerosene_detail.hpp"
+
+#include <cstdio>
+#include <limits>
+#include <type_traits>
+
+namespace hundun::detail {
+
+extern "C" std::remove_pointer_t<JlVode::Entry> dvode_;
+
+namespace {
+using Cell=PdfState<7,4>;
+constexpr double oxygen_ratio=.264f; // n(O2)/n(N2) for the paired air stream
+
+struct Species {
+  int h2,h2o,co,co2,o2,n2,fuel;
+  explicit Species(const CoastKerosene& gas) {
+    const auto& i=gas.plan().inverse;
+    h2=i[0]; h2o=i[1]; co=i[2]; co2=i[3]; o2=i[4]; n2=i[5]; fuel=gas.vapor();
+  }
+  float fraction(const float* x,const ReactingStreams& stream) const {
+    const float carbon=x[co]+x[co2]+12.f*x[fuel];
+    const float hydrogen=2.f*x[h2]+2.f*x[h2o]+23.f*x[fuel];
+    const float oxygen=x[h2o]+x[co]+2.f*x[co2]+2.f*x[o2];
+    return (2.f*carbon+.5f*hydrogen+(stream.oxygen-oxygen))/stream.denominator();
+  }
+};
+
+template<class T>
+T* buffer(CoastBlock& a,const char* name,int size) {
+  if (!a.has(name)) return a.arrays[name].allocate<T>(size);
+  return a.arrays.at(name).get<T>(size);
+}
+
+// Each call fixes T, density and all composition-dependent coefficients
+// before DVODE's Newton trials. A failed RHS invalidates the whole step.
+struct Rates {
+  CoastKeroseneRates kernel;
+  mutable bool valid=true;
+  void operator()(double* y,double* dy) const noexcept {
+    Cell::Moles trial,rate;
+    std::copy_n(y,trial.size(),trial.begin());
+    if (!valid || !kernel.evaluate(trial,rate)) {
+      valid=false;
+      std::fill_n(dy,trial.size(),0.);
+      return;
+    }
+    std::copy(rate.begin(),rate.end(),dy);
+  }
+};
+
+struct Stage {
+  const CoastKerosene& gas;
+  Species id;
+  ReactingStreams streams;
+  PdfLiquid liquid;
+  float small;
+  const float *carrier_t,*carrier_rho;
+  std::vector<float> old_density;
+  std::array<float,8> psr{};
+
+  Stage(CoastBlock& a,const CoastKerosene& chemistry,const CoastSprayState& spray)
+    : gas(chemistry), id(gas), streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")},
+      liquid{spray.mass_kg_s.data(),spray.heat_w.data(),a.f("field_temperature"),
+             id.fuel,gas.plan().groups,float(gas.weight()[id.fuel])},
+      small(a.small), carrier_t(a.f("temp")), carrier_rho(a.f("rho")),
+      old_density(carrier_rho,carrier_rho+a.n) {}
+
+  float fraction(const float* x) const { return id.fraction(x,streams); }
+
+  bool prepare(CoastBlock& a,const ReactingModel& model,const ReactingFields& fields,
+               PdfTime& time) {
+    time.liquid=&liquid;
+    bool valid=true;
+    const PdfLayout box{a.nx,a.ny,a.nz};
+    const auto* mean=a.f("fsc");
+    float* history=a.f("fold")+a.pdf.flow*a.n;
+    // Reset field zero only after the input norms have used the incoming
+    // slots. Both ends of drho/dt must use the same mean-field estimator.
+    box.each(1,[&](const int*,int p,int) {
+      Cell::Scalar aux{};
+      for (int j=0;j<8;++j) fields.scalar[j][p]=history[j*a.n+p]=aux[j]=mean[p*8+j];
+      if (fields.flag[p]!=1) return;
+      float t;
+      if (!model.thermal.invert(aux,model.reference_pressure,old_density[p],t)) valid=false;
+    });
+    return a.minimum(valid ? 1.f : 0.f)>0;
+  }
+
+  void bound(Cell::Scalar& y) const {
+    const auto& w=gas.weight();
+    double sum=0.;
+    for (int j=0;j<7;++j) {
+      y[j]=std::max(0.f,y[j]);
+      sum+=double(y[j])*w[j];
+    }
+    if (sum<=small) {
+      std::fill_n(y.begin(),7,0.f);
+      y[id.o2]=float(1./(w[id.o2]+w[id.n2]/oxygen_ratio));
+      y[id.n2]=float(1./(oxygen_ratio*w[id.o2]+w[id.n2]));
+    } else if (sum>1.+double(small)) {
+      const double scale=1./sum;
+      for (int j=0;j<7;++j) y[j]=float(double(y[j])*scale);
+    } else if (sum<1.-double(small)) {
+      y[id.n2]+=float((1.-sum)/w[id.n2]);
+    }
+  }
+
+  bool interval(const Cell::Scalar& before,float t,float rho,const ReactingModel& model,
+                Cell::Scalar& y,float& heat,ReactingWork& work) const {
+    heat=0.f;
+    if (!pdf_reaction_temperature(t) || !(before[id.fuel]>1.e-16)) return true;
+    Rates rates{};
+    Cell::Moles initial;
+    for (int j=0;j<7;++j) initial[j]=std::max(0.,double(before[j]));
+    if (!gas.prepare(t,rho,initial,rates.kernel)) return false;
+    auto output=initial;
+    JlVode::Work stats{};
+    ++work.active;
+    if (!model.solver.advance(rates,output,model.reactor.dt,stats) || !rates.valid) {
+      work.status=stats.status;
+      return false;
+    }
+    work.steps+=stats.steps;
+    work.evaluations+=stats.evaluations;
+    work.jacobians+=stats.jacobians;
+    double delta_h=0.;
+    for (int j=0;j<7;++j) {
+      delta_h+=(output[j]-initial[j])*gas.formation()[j];
+      y[j]=float(output[j]);
+      if (!std::isfinite(y[j])) return false;
+    }
+    heat=float(-delta_h*double(rho)/model.reactor.dt);
+    return std::isfinite(heat);
+  }
+
+  bool react(int p,bool eligible,const ReactingFields& s,const ReactingModel& model,
+             ReactingWork& work,std::array<double,8>& source) {
+    Cell::Scalar aux;
+    Cell::Ensemble physical;
+    s.load(p,aux,physical);
+    const bool fluid=s.flag[p]==1;
+    if (fluid) {
+      bound(aux);
+      for (auto& y:physical) bound(y);
+    }
+    work.defect=std::max(work.defect,Cell::close(physical,gas.weight(),id.n2));
+    Cell::Thermal before{};
+    if (!Cell::refresh(model.thermal,aux,physical,model.reference_pressure,
+                       model.reference_pressure,fluid,before)) return false;
+    work.limited+=before.limited;
+    auto* release=s.heat+5*p;
+    std::fill_n(release,5,0.f);
+    psr.fill(0.f);
+    if (eligible) {
+      const auto& t=before.temperature;
+      const auto& rho=before.density;
+      auto reference=aux;
+      auto next=physical;
+      double heat=0;
+      for (int i=0;i<5;++i) {
+        const float old_t=i ? s.temperature[p*5+i] : carrier_t[p];
+        const float old_rho=i ? s.density[p*5+i] : carrier_rho[p];
+        work.delta_t=std::max(work.delta_t,std::abs(t[i]-old_t));
+        work.relative_rho=std::max(work.relative_rho,std::abs(rho[i]-old_rho)/rho[i]);
+        if (!interval(i ? physical[i-1] : aux,t[i],rho[i],model,
+                      i ? next[i-1] : reference,release[i],work)) return false;
+        if (i) heat+=double(release[i]);
+      }
+      // Field zero supplies the PSR comparison only. Its committed change
+      // is the ensemble increment of the four physical realizations.
+      release[0]=float(heat*.25);
+      for (int j=0;j<7;++j) {
+        psr[j]=float((double(reference[j])-aux[j])/model.reactor.dt);
+        double x=0.,y=0.;
+        for (int i=0;i<4;++i) { x+=physical[i][j]; y+=next[i][j]; }
+        const double delta=.25*(y-x);
+        aux[j]+=float(delta);
+        source[j]=delta/model.reactor.dt;
+      }
+      physical=next;
+    }
+    if (fluid) {
+      bound(aux);
+      for (auto& y:physical) bound(y);
+    }
+    Cell::close(physical,gas.weight(),id.n2);
+    for (int j=0;j<8;++j) {
+      s.scalar[j][p]=aux[j];
+      for (int i=0;i<4;++i) s.scalar[8*(i+1)+j][p]=physical[i][j];
+    }
+    return true;
+  }
+
+  void report(CoastBlock& a,ReactingWork& w) {
+    w.delta_t=a.maximum(w.delta_t);
+    w.relative_rho=a.maximum(w.relative_rho);
+    if (!a.rank) std::printf("COAST REACTOR THERMO REFRESH first_field=0 max_dT_K=%.9g max_relative_drho=%.9g\n",
+                             double(w.delta_t),double(w.relative_rho));
+  }
+};
+}  // namespace
+
+bool advance_kerosene(CoastBlock& a,const CoastKerosene& gas,const CoastSprayState& spray,
+                      ReactingWork& work,std::vector<PdfResult>* results,CoastCpu* cpu) {
+  const PdfLayout box{a.nx,a.ny,a.nz};
+  const auto cells=std::size_t(box.compact());
+  const bool valid=spray.history.spray_step>0 && spray.mass_kg_s.size()==cells &&
+      spray.heat_w.size()==cells && a.pdf.fields==4 && a.pdf.names==gas.plan().names &&
+      !a.compressible && !a.scheme_d;
+  if (a.minimum(valid ? 1.f : 0.f)<1.f) return false;
+  ReactingModel model{};
+  model.thermal=gas.recovery<4>();
+  model.reference_pressure=*a.d("pressr");
+  model.compressible=false;
+  model.reactor.dt=a.dt;
+  model.solver={dvode_,0.,{},0};
+  model.solver.absolute.fill(1.e-10);
+  // A newly imported physical archive has no dynamic-filter history.
+  // All three initial test-filter channels are 8 and every kappa is 1,
+  // so the implicit coefficient is shared by all species and enthalpy.
+  model.mixing={8.f,comb::PdfMath::vector};
+  model.epsilon=*a.f("uround");
+  Stage stage(a,gas,spray);
+  return advance_reacting(a,model,work,results,cpu,&stage);
+}
+
+bool viscosity_kerosene(CoastBlock& a,const CoastKerosene& gas) {
+  // Perry critical data in kinetic order. Kerosene has its own vapor law.
+  constexpr float tc[]={33.3f,647.15f,133.f,304.2f,154.4f,126.2f};
+  constexpr float pc[]={12.8f,218.4f,34.5f,72.9f,49.7f,33.5f};
+  const auto& weight=gas.weight();
+  const auto& order=gas.plan().order;
+  float scale[7]{},factor[7][7],ratio[7][7];
+  for (int i=0;i<7;++i) {
+    const int k=order[i];
+    if (i!=gas.vapor())
+      scale[i]=std::pow(tc[k],1.f/6.f)/(std::sqrt(float(weight[i]))*std::pow(pc[k],2.f/3.f));
+    for (int j=0;j<7;++j) {
+      factor[i][j]=(1.f/std::sqrt(8.f))*(1.f/std::sqrt(1.f+float(weight[i]/weight[j])));
+      ratio[i][j]=std::pow(float(weight[j]/weight[i]),.25f);
+    }
+  }
+  const auto* temperature=a.f("temp");
+  const auto* mean=a.f("fsc");
+  auto* viscosity=buffer<float>(a,"visc",a.n);
+  bool valid=true;
+  a.each([&](int p,int,int,int) {
+    const float t=temperature[p];
+    const auto* x=mean+8*p;
+    float total=0.f,mu[7],fraction[7];
+    for (int i=0;i<7;++i) total+=x[i];
+    if (!(total>0 && t>0)) { valid=false; return; }
+    for (int i=0;i<7;++i) {
+      fraction[i]=x[i]/total;
+      if (i==gas.vapor()) mu[i]=float(kerosene_vapor_viscosity(t));
+      else {
+        const float u=t/tc[order[i]];
+        const float v=4.610f*std::pow(u,.618f)-2.04f*std::exp(-.449f*u)
+                      +1.94f*std::exp(-4.058f*u)+.1f;
+        mu[i]=(v/scale[i])*1.e-7f;
+      }
+      if (!(mu[i]>0)) { valid=false; return; }
+    }
+    float sum=0.f;
+    for (int i=0;i<7;++i) {
+      float den=0.f;
+      for (int j=0;j<7;++j) {
+        const float r=1.f+std::sqrt(mu[i]/mu[j])*ratio[i][j];
+        den+=fraction[j]*(factor[i][j]*(r*r));
+      }
+      sum+=(fraction[i]*mu[i])/den;
+    }
+    viscosity[p]=sum;
+    valid=valid && sum>0 && std::isfinite(sum);
+  });
+  if (a.minimum(valid ? 1.f : 0.f)<1.f) return false;
+  a.exchange(viscosity,1);
+  return true;
+}
+
+bool recover_kerosene(CoastBlock& a,const CoastKerosene& gas,double pressure_pa) {
+  const PdfLayout box{a.nx,a.ny,a.nz};
+  const int n=a.n;
+  if (a.minimum(n==box.cells() && a.pdf.fields==4 && a.pdf.names==gas.plan().names &&
+                !a.compressible && !a.scheme_d && pressure_pa>0 ? 1.f : 0.f)<1.f) return false;
+  const auto model=gas.recovery<4>();
+  const Species id(gas);
+  const auto& w=gas.weight();
+  *buffer<double>(a,"pressr",1)=pressure_pa;
+  std::copy_n(w.begin(),7,buffer<double>(a,"wm",8));
+  std::copy_n(gas.formation().begin(),7,buffer<double>(a,"enth_fg",8));
+  const ReactingStreams streams{float(12./w[id.fuel]),float(23./w[id.fuel]),
+      float(2./(w[id.o2]+w[id.n2]/oxygen_ratio))};
+  *buffer<int>(a,"bilger_format",1)=1;
+  *buffer<float>(a,"f_c1",1)=streams.carbon;
+  *buffer<float>(a,"f_h1",1)=streams.hydrogen;
+  *buffer<float>(a,"f_o2",1)=streams.oxygen;
+  auto* f=a.f("f");
+  const auto* flags=a.i("imbflag");
+  auto* temp=buffer<float>(a,"temp",n);
+  auto* rho=buffer<float>(a,"rho",n);
+  auto* density=buffer<float>(a,"field_density",5*n);
+  auto* temperature=buffer<float>(a,"field_temperature",5*n);
+  auto* mean=buffer<float>(a,"fsc",8*n);
+  auto* square=buffer<float>(a,"fsc2",8*n);
+  auto* total=buffer<float>(a,"sumn",n);
+  for (auto key:{"dpdt","drhodt","drhodp","heat_fg"})
+    std::fill_n(buffer<float>(a,key,n),n,0.f);
+  std::fill_n(buffer<float>(a,"field_hdot",5*n),5*n,0.f);
+  std::fill_n(buffer<float>(a,"prev_rdot",8*n),8*n,0.f);
+  std::fill_n(buffer<double>(a,"rdot",8*n),8*n,0.);
+  bool valid=true;
+  box.each(1,[&](const int*,int p,int) {
+    Cell::Scalar aux{};
+    Cell::Ensemble physical;
+    for (int i=0;i<4;++i)
+      for (int j=0;j<8;++j) physical[i][j]=f[(a.pdf.first_physical()+8*i+j)*n+p];
+    Cell::Thermal state{};
+    if (!Cell::refresh(model,aux,physical,pressure_pa,pressure_pa,flags[p]==1,state,false)) {
+      valid=false;
+      return;
+    }
+    temp[p]=state.carrier.temperature;
+    rho[p]=state.carrier.density;
+    for (int i=1;i<=4;++i) {
+      density[p*5+i]=state.density[i];
+      temperature[p*5+i]=state.temperature[i];
+      if (state.limited) f[(a.pdf.flow+i*8+7)*n+p]=physical[i-1][7];
+    }
+    float sum=0.f;
+    for (int j=0;j<8;++j) {
+      const float value=state.carrier.mean[j];
+      mean[p*8+j]=value;
+      if (j<7) sum+=value;
+      float moment=0.f;
+      for (const auto& x:physical) moment+=x[j]*x[j];
+      square[p*8+j]=std::max(0.f,.25f*moment-value*value);
+    }
+    total[p]=sum;
+    f[4*n+p]=id.fraction(mean+8*p,streams);
+  });
+  if (a.minimum(valid ? 1.f : 0.f)<1.f) return false;
+  float* thermal[]={rho,temp};
+  a.linear().exchange(thermal,2,2,1);
+  std::copy_n(rho,n,buffer<float>(a,"rhold",n));
+  std::copy_n(rho,n,buffer<float>(a,"rhobar",n));
+  float* moments[16];
+  for (int j=0;j<8;++j) { moments[j]=mean+j; moments[8+j]=square+j; }
+  a.linear().exchange(moments,16,2,2,false,8);
+  return viscosity_kerosene(a,gas);
+}
+
+}  // namespace hundun::detail
+#endif

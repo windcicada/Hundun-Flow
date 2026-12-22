@@ -65,10 +65,19 @@ struct PdfScalar {
   unsigned limit;
 };
 
+// Previous accepted liquid exchange. The one-halo spray layout matches
+// the compact row index, while temperatures use the two-halo gas index.
+struct PdfLiquid {
+  const float *mass, *heat, *temperature;
+  int vapor, fields;
+  float weight;
+};
+
 struct PdfTime {
   float dt, small, epsilon;
   comb::PdfIem mixing;
   bool split{};
+  const PdfLiquid* liquid{};
 };
 
 // Boundary queries take face number, two transverse coordinates (zero

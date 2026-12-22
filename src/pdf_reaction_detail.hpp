@@ -165,9 +165,11 @@ struct ReactingStreams {
 // restored field zero and computed the stochastic forcing for this step.
 // The caller checks array lengths and agrees on all controls across ranks.
 // Discard the trial on failure. No chemistry is performed on halo copies.
-template<class View>
+template<class View, class Stage=std::nullptr_t>
 bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
-                      std::vector<PdfResult>* results=nullptr, CoastCpu* cpu=nullptr) {
+                      std::vector<PdfResult>* results=nullptr, CoastCpu* cpu=nullptr,
+                      Stage* stage=nullptr) {
+  constexpr bool coupled=!std::is_same_v<Stage,std::nullptr_t>;
   work = {};
   const PdfLayout box{a.nx,a.ny,a.nz};
   const ReactingStreams streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")};
@@ -206,7 +208,10 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
                         limit+plan.flow,tvd+plan.flow,int(n)};
   for (int j=0;j<plan.scalars;++j)
     fields.scalar[j]=data.value+std::size_t(j)*n;
-  const PdfTime time{a.dt,a.small,model.epsilon,model.mixing,model.scheme_d};
+  PdfTime time{a.dt,a.small,model.epsilon,model.mixing,model.scheme_d};
+  if constexpr (coupled) {
+    if (!stage || !stage->prepare(a,model,fields,time)) return false;
+  }
   auto tick=cpu ? CoastCpu::now() : 0.;
   if (!transport_fields(plan,grid,time,data,patch,a.linear(),work.solves,work.iterations,results))
     return false;
@@ -235,8 +240,10 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
     if (failed) return;
     const bool eligible = Cell::allowed(fields.flag,p,a.sy,a.sz);
     std::array<double,JlSpecies::components> linked{};
-    const bool ok=model.gas ? model.gas->react(p,eligible,fields,a.dt,work) :
-                              fields.react(p,eligible,model,work,linked);
+    bool ok;
+    if constexpr (coupled) ok=stage->react(p,eligible,fields,model,work,linked);
+    else ok=model.gas ? model.gas->react(p,eligible,fields,a.dt,work) :
+                        fields.react(p,eligible,model,work,linked);
     if (!ok) {
       failed = true;
       return;
@@ -244,10 +251,12 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
     const auto* source=model.gas ? model.gas->source().data() : linked.data();
     for (int j=0; j<plan.components; ++j) {
       if (rates) rates[plan.components*p+j] = source[j];
-      if (previous) previous[plan.components*p+j] = float(source[j]);
+      if constexpr (coupled) previous[plan.components*p+j] = stage->psr[j];
+      else if (previous) previous[plan.components*p+j] = float(source[j]);
     }
   });
   if (a.maximum(failed ? 1.f : 0.f)>0.f) return false;
+  if constexpr (coupled) stage->report(a,work);
   if (cpu) cpu->reactor.record(tick);
   work.defect = a.maximum(work.defect);
   if constexpr (std::is_same_v<View,CoastBlock>)
@@ -325,16 +334,22 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
     state_at_p.carrier.density = rho[p];
     state_at_p.density[0] = fields.density[plan.groups*p];
     const auto history = Cell::history(state_at_p,rhold[p],a.dt);
-    rhobar[p] = model.compressible ? history.rhobar : .5f*(history.rho+rhold[p]);
-    rho[p] = history.rho;
-    drhodt[p] = history.drhodt;
+    if constexpr (coupled) {
+      rhobar[p]=history.rhobar;
+      drhodt[p]=(state_at_p.density[0]-stage->old_density[p])/a.dt;
+    } else {
+      rhobar[p] = model.compressible ? history.rhobar : .5f*(history.rho+rhold[p]);
+      rho[p] = history.rho;
+      drhodt[p] = history.drhodt;
+    }
     if (total) {
       float sum = 0.f;
       for (int j=0; j<plan.species; ++j) sum += mean[plan.components*p+j];
       total[p] = sum;
     }
-    f[4*n+p] = model.gas ? model.gas->fraction(mean+plan.components*p) :
-                            streams.fraction(mean+plan.components*p);
+    if constexpr (coupled) f[4*n+p]=stage->fraction(mean+plan.components*p);
+    else f[4*n+p] = model.gas ? model.gas->fraction(mean+plan.components*p) :
+                                 streams.fraction(mean+plan.components*p);
   }
   a.exchange(drhodp,1);
   return true;

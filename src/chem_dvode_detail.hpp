@@ -7,7 +7,7 @@
 
 namespace hundun::detail {
 
-// Isolated DVODE session for the serial, per-process JL4 reactor. Supply a
+// Isolated DVODE session for a serial seven-species reactor. Supply a
 // double precision DVODE entry with 32-bit integers. Its COMMON state must
 // not be shared across concurrent calls. No library is linked by default.
 struct JlVode {
@@ -24,9 +24,10 @@ struct JlVode {
     int status, steps, evaluations, jacobians;
   };
 
-  bool advance(const JlRates& rates, std::array<double,7>& y, double dt,
+  template<class Rates>
+  bool advance(const Rates& rates, std::array<double,7>& y, double dt,
                Work& work) const {
-    if (!solve || current || !(dt>0 && relative>0 && max_steps>0))
+    if (!solve || current || !(dt>0 && relative>=0 && max_steps>=0))
       return false;
     for (double tolerance : absolute)
       if (!(tolerance>0)) return false;
@@ -39,7 +40,8 @@ struct JlVode {
     int int_work[37]{};
     int_work[5] = max_steps;
     current = &rates;
-    solve(rhs,&equations,trial.data(),&time,&dt,&tolerance,&rtol,atol.data(),
+    options = max_steps ? 1 : 0;
+    solve(rhs<Rates>,&equations,trial.data(),&time,&dt,&tolerance,&rtol,atol.data(),
           &task,&state,&options,real_work,&real_size,int_work,&int_size,
           unused,&method,&user,&index);
     current = nullptr;
@@ -50,9 +52,10 @@ struct JlVode {
   }
 
  private:
-  inline static thread_local const JlRates* current = nullptr;
+  inline static thread_local const void* current = nullptr;
+  template<class Rates>
   static void rhs(int*, double*, double* y, double* dy, double*, int*) noexcept {
-    (*current)(y,dy);
+    (*static_cast<const Rates*>(current))(y,dy);
   }
   static void unused() noexcept {}  // MF=22 uses an internal dense Jacobian.
 };

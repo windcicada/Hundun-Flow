@@ -215,6 +215,17 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
         for (int j=0; j<width; ++j) rhs[j]+=scalars[slot+j].noise[p];
       if (h>=0 && h<width) rhs[h]=grid.work(p,rhs[h]);
       auto a=spatial;
+      if (const auto* liquid=time.liquid) {
+        // All five fields see identical dilution. Fuel and heat are
+        // signed sources, with the native field-specific enthalpy guard.
+        const float volume=std::abs(grid.volume[p]);
+        const float mass=liquid->mass[q];
+        a.center-=mass/volume;
+        const int vapor=liquid->vapor-int(e.component);
+        if (vapor>=0 && vapor<width) rhs[vapor]-=mass/(liquid->weight*volume);
+        if (h>=0 && h<width && liquid->temperature[p*liquid->fields+e.field]>290.f)
+          rhs[h]-=liquid->heat[q]/volume;
+      }
       a.rhs=rhs[0];
       std::array<PdfBoundary,6> bc{};
       for (int d=0; d<3; ++d) {

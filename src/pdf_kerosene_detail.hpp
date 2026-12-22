@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#pragma once
+
+#include "chem_coast_kerosene_detail.hpp"
+#include "io_coast_spray_detail.hpp"
+#include "io_coast_screen_detail.hpp"
+
+namespace hundun::detail {
+struct ReactingWork;
+
+// Physical PDF import. The archive stores the four physical realizations,
+// not the transported mean field or a previous dynamic mixing coefficient.
+bool recover_kerosene(CoastBlock&,const CoastKerosene&,double pressure_pa);
+bool viscosity_kerosene(CoastBlock&,const CoastKerosene&);
+bool advance_kerosene(CoastBlock&,const CoastKerosene&,const CoastSprayState&,
+                      ReactingWork&,std::vector<PdfResult>* results=nullptr,
+                      CoastCpu* cpu=nullptr);
+
+}  // namespace hundun::detail
