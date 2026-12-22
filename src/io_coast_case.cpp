@@ -660,9 +660,13 @@ void read_mesh_controls(CoastCase& c) {
           !v.get<bool>("mesh5_auto_refine.enabled"),"mesh generation or regridding is enabled");
   require(v.get<std::string>("mesh_runtime.mesh_source")=="runtime_conformal" &&
           !v.get<bool>("mesh_runtime.allow_run_from_decomp"),"expected runtime_conformal mesh");
+  // The runtime mesh owns the marker. The legacy cache flag is used by
+  // the Fortran reader only if a runtime mesh has not been activated.
+  const bool legacy_cache=v.get<bool>("ibm_control.read_mesh_cache");
+  if (!legacy_cache) c.mesh_options.emplace("ibm_control.read_mesh_cache","false");
   require(v.get<bool>("ibm_control.enabled") && !v.get<bool>("ibm_control.solid_model") &&
           !v.get<bool>("ibm_control.spray_mesh") && v.get<bool>("ibm_control.orthogonality") &&
-          v.get<bool>("ibm_control.read_mesh_cache") && !v.get<bool>("ibm_control.write_mesh_cache") &&
+          !v.get<bool>("ibm_control.write_mesh_cache") &&
           !v.get<bool>("ibm_control.fix_holes"),"unsupported IBM mesh options");
   c.export_decomp=v.get<bool>("mesh_runtime.export_decomp");
   c.validate_decomp_export=v.get<bool>("mesh_runtime.validate_decomp_export");
