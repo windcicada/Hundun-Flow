@@ -30,7 +30,7 @@ struct CoastDecomp {
 struct CoastGridFace {
   // Compact native point order including the perimeter. UVW are stored
   // before any case-specific boundary patch is applied.
-  int fast{}, slow{};
+  int columns{}, rows{};
   std::vector<int> marker;
   std::vector<std::array<float, 3>> velocity;
 };

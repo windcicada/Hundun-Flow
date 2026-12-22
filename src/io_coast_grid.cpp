@@ -224,9 +224,9 @@ CoastGrid read_coast_grid(const Path& decomp, const CoastDecomp& layout, int ran
   for (int side = 0; side < 6; ++side) {
     file.heading(names[side]);
     auto& face = grid.faces[side];
-    face.fast = dims[(side/2 + 1) % 3];
-    face.slow = dims[(side/2 + 2) % 3];
-    face.marker.resize(face.fast * face.slow);
+    face.columns = dims[(side/2 + 1) % 3];
+    face.rows = dims[(side/2 + 2) % 3];
+    face.marker.resize(face.columns * face.rows);
     for (auto& marker : face.marker) marker = file.integer();
   }
   for (auto& face : grid.faces) {
