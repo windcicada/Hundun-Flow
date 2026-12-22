@@ -73,3 +73,7 @@ mpirun -np "$NP" ./hundun run /path/to/EXEC/input.d --solver-mode coast \
 ```
 
 `NP` 须与原分区数相同。[读档入口](../src/io_spray_start.cpp)和气相原例共用[方程推进](../src/app_step.cpp)。仅支持从给定喷雾档的初始根状态独立推进一步，输出见[喷雾档说明](restart.md#spray)。默认读入所有有效子滴。仅需重现旧档读取行为时，在上述命令追加 `--spray-prefix`，或在公共调用中设置 `ApplicationRunOptions::spray_prefix`。它只用于这类原档的单步对照，会跳过并单列首个不合格槽之后未读的子滴。检查日志中 `OUTLET`、`IJ pressure`、`CONTINUITY`、`FRAGMENTS`、`SPRAY`、`LIQUID` 和 `EXCHANGE`。随机抽样、化学激活温区和速度处理与部分旧程序不同。请同时核对局部气相场、原始蒸发量、液滴计数和修正后的空间源项。
+
+在喷雾单步命令中追加 `--trace-stages` 可按外迭代输出 [`PROJECTION`](../src/app_step.cpp)。速度统计按流体单元体积加权，`predictor` 和 `increment` 分别用预测速度和修正速度减去步首速度，`correction` 取修正速度与预测速度之差。三项均报告矢量差的均方根。`mean_dp_Pa` 为本轮压力增量的体积均值。
+
+通量均方根按分区内相邻流体单元的公共面等权计算，每面只计一次。三项依次取压力修正前、修正量和修正后通量，单位为 kg/s。`OUTLET` 单列平衡前的出口预测量、平衡量和倍率。`PROJECTION` 中的进出口流量为平衡后的净值，`interface_net_kg_s` 为各分区交界面外向通量的有符号总和。逐面对接是否一致需要另行配对检查。
