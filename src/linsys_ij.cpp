@@ -275,7 +275,9 @@ PdfResult solve_ij(CoastBlock& a, const PdfRow* rows, float* x, const float* vol
     if (!std::isfinite(value)) peak=failure;
     if (fluid[q]==1) candidate[q]=value;
   });
-  comm.exchange(candidate.data());
+  // The spray projection forwards the residual halo to its second
+  // exchange. Include the edge donors used by the corner routes.
+  comm.transfer(candidate.data(),1,1,a.liquid!=nullptr);
   each([&](int,int q) {
     const auto& r=rows[q];
     const float v=std::abs(volume[q]);

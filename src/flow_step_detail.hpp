@@ -113,11 +113,26 @@ struct FlowWork {
       result = solve_projection(SolverMode::coast,rows.data(),x.data(),volume.data(),fluid.data(),
                                 box.nx,box.ny,box.nz,scale,tol,cap,a.small,comm);
     }
-    if (result.valid) {
-      if (pressure) std::fill_n(trial,a.n,0.f);
+    if (result.valid && !pressure)
       box.each(0,[&](const int*,int p,int q) { trial[p] = x[q]; });
-    }
     return result;
+  }
+
+  template<class View>
+  void pressure_field(View& a,const PredictorBoundary& bc,const CorrectionGrid& g,float* dp) const {
+    // The IJ residual exchange has already filled one compact layer.
+    // A corner can read an edge on a second rank during the full exchange.
+    std::fill_n(dp,a.n,0.f);
+    box.each(a.liquid && a.use_ij ? 1 : 0,[&](const int*,int p,int q) { dp[p]=x[q]; });
+    a.exchange(dp,2,a.liquid!=nullptr);
+    if (a.liquid)
+      for (int p=0;p<a.n;++p) if (!g.flag[p]) dp[p]=0.f;
+    // Physical Neumann patches are filled after the immersed mask, even
+    // where the exterior cell is solid. The gradient keeps its own mask.
+    bc.faces([&](int,int,int p,int q,int mark) {
+      if (!a.compressible && !a.liquid && mark==-2) dp[q]=0.f;
+      else correction_patch(dp,p,q-p,mark);
+    });
   }
 };
 
@@ -292,14 +307,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   result = work.solve(a,3);
   if (cpu) cpu->pressure.record(pressure_tick);
   if (!result.valid) return false;
-  a.exchange(dp,2,a.liquid!=nullptr);
-  if (a.liquid)
-    for (int p=0;p<a.n;++p) if (!g.flag[p]) dp[p]=0.f;
-  bc.faces([&](int,int,int p,int q,int mark) {
-    if (g.masked_jump && mark!=-100 && !g.flag[q]) dp[q]=0.f;
-    else if (!a.compressible && !a.liquid && mark==-2) dp[q] = 0.f;
-    else correction_patch(dp,p,q-p,mark);
-  });
+  work.pressure_field(a,bc,g,dp);
 
   auto* density = a.f("rho");
   auto* rate = a.f("drhodt");
