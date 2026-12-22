@@ -344,8 +344,8 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
       const float u=f[p], v=f[p+a.n], w=f[p+2*a.n];
       peak = std::max(peak,std::sqrt(u*u+v*v+w*w)*std::sqrt(derivative[p]));
     });
-    // This switch is local to the partition in the compressible branch.
-    tvd[0] = tvd[1] = tvd[2] = (!a.compressible || peak>tvd_mach) ? kTvd.flag : 0;
+    // Spray uses the partition peak even at low Mach. Gas-only low-Mach runs force TVD.
+    tvd[0] = tvd[1] = tvd[2] = ((!a.compressible && !a.liquid) || peak>tvd_mach) ? kTvd.flag : 0;
     log.back().peak_mach=peak;
     log.back().velocity_tvd=tvd[0]!=0;
     auto tick=cpu ? CoastCpu::now() : 0.;
