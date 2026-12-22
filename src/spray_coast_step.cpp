@@ -328,6 +328,9 @@ void prepare(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
   // Daughters are not also counted as the previous step's active parents.
   for (std::size_t i=0;i<state.daughters.size();++i) {
     const auto& row=state.daughters[i];
+    // Native breakup holds two output slots. A sub-threshold daughter
+    // already contributed its mass to MDOT and remains with D=0.
+    if (row[6]==0.f) continue;
     require(row[9]>=1 && row[9]<=double(state.mass_kg_s.size()) &&
             row[9]==std::floor(row[9]),"invalid fragment cell");
     Drop d;
