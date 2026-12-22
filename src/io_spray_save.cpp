@@ -9,6 +9,33 @@
 namespace hundun::detail {
 
 bool SprayRun::finish(CoastBlock& a) {
+  // Keep the imbalance of the actual projected equation separate from
+  // the change of the harmonic mixture inventory. The pressure RHS uses
+  // the auxiliary density increment under stochastic noise reduction.
+  const auto* flag=a.i("imbflag");
+  const auto *rate=a.f("drhodt"),*rho=a.f("rho"),*old=a.f("rhold"),*vol=a.f("ajc");
+  const auto *u=a.f("gi"),*v=a.f("gj"),*w=a.f("gk");
+  const PdfLayout box{a.nx,a.ny,a.nz};
+  double ledger[7]{};
+  box.each(0,[&](const int*,int p,int q) {
+    if (!flag[p]) return;
+    const double storage=double(rate[p])*vol[p];
+    const double change=(double(rho[p])-old[p])*vol[p]/a.dt;
+    const double net=(double(u[p+1])-u[p])+(double(v[p+a.sy])-v[p])+(double(w[p+a.sz])-w[p]);
+    const double source=-state.mass_kg_s[q];
+    ledger[0]+=storage;
+    ledger[1]+=change;
+    ledger[2]+=net;
+    ledger[3]+=source;
+    ledger[4]+=storage+net-source;
+    ledger[5]+=std::abs(storage+net-source);
+    ledger[6]+=std::abs(storage)+std::abs(net)+std::abs(source);
+  });
+  MPI_Allreduce(MPI_IN_PLACE,ledger,7,MPI_DOUBLE,MPI_SUM,a.comm);
+  for (double term:ledger) if (!std::isfinite(term)) return false;
+  if (!a.rank) std::printf("CONTINUITY kg_s storage_aux=%.12g storage_carrier=%.12g net=%.12g source=%.12g "
+      "residual=%.12g L1=%.12g magnitude=%.12g\n",ledger[0],ledger[1],ledger[2],
+      ledger[3],ledger[4],ledger[5],ledger[6]);
   if (!update_kerosene_mixing(a,*gas)) return false;
   CoastSprayReport r;
   if (!advance_spray(a,grid,layout,injection,state,*gas,pressure,r)) return false;
