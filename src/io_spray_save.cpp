@@ -10,13 +10,13 @@ namespace hundun::detail {
 
 bool SprayRun::finish(CoastBlock& a) {
   // Keep the imbalance of the actual projected equation separate from
-  // the change of the harmonic mixture inventory. The pressure RHS uses
-  // the auxiliary density increment under stochastic noise reduction.
+  // the change of the harmonic mixture inventory. The auxiliary and
+  // constrained storage rates can differ even with negligible solver error.
   const auto* flag=a.i("imbflag");
   const auto *rate=a.f("drhodt"),*rho=a.f("rho"),*old=a.f("rhold"),*vol=a.f("ajc");
   const auto *u=a.f("gi"),*v=a.f("gj"),*w=a.f("gk");
   const PdfLayout box{a.nx,a.ny,a.nz};
-  double ledger[7]{};
+  double ledger[8]{};
   box.each(0,[&](const int*,int p,int q) {
     if (!flag[p]) return;
     const double storage=double(rate[p])*vol[p];
@@ -29,13 +29,15 @@ bool SprayRun::finish(CoastBlock& a) {
     ledger[3]+=source;
     ledger[4]+=storage+net-source;
     ledger[5]+=std::abs(storage+net-source);
+    ledger[7]+=std::abs(change+net-source);
     ledger[6]+=std::abs(storage)+std::abs(net)+std::abs(source);
   });
-  MPI_Allreduce(MPI_IN_PLACE,ledger,7,MPI_DOUBLE,MPI_SUM,a.comm);
+  MPI_Allreduce(MPI_IN_PLACE,ledger,8,MPI_DOUBLE,MPI_SUM,a.comm);
   for (double term:ledger) if (!std::isfinite(term)) return false;
   if (!a.rank) std::printf("CONTINUITY kg_s storage_aux=%.12g storage_carrier=%.12g net=%.12g source=%.12g "
-      "residual=%.12g L1=%.12g magnitude=%.12g\n",ledger[0],ledger[1],ledger[2],
-      ledger[3],ledger[4],ledger[5],ledger[6]);
+      "residual=%.12g L1=%.12g magnitude=%.12g projected=%.12g carrier_residual=%.12g carrier_L1=%.12g\n",
+      a.carrier_balance ? a.auxiliary_storage : ledger[0],ledger[1],ledger[2],
+      ledger[3],ledger[4],ledger[5],ledger[6],ledger[0],ledger[1]+ledger[2]-ledger[3],ledger[7]);
   if (!update_kerosene_mixing(a,*gas)) return false;
   // Finish the gas boundary pass before particles sample the two-layer
   // velocity storage. Do not clear the exchanged mechanical pressure.
@@ -55,6 +57,10 @@ bool SprayRun::finish(CoastBlock& a) {
                 r.initial_kg,r.injected_kg,r.escaped_kg,r.final_kg);
     std::printf("EXCHANGE raw_kg_s=%.12g target_kg_s=%.12g applied_kg_s=%.12g scale=%.12g alpha=%.12g\n",
                 r.raw_kg_s,r.target_kg_s,r.applied_kg_s,r.scale,r.alpha);
+    const double combined=(ledger[1]+ledger[2])*a.dt+r.final_kg+r.escaped_kg-r.injected_kg-r.initial_kg;
+    std::printf("COUPLING combined_kg=%.12g lag_kg=%.12g relaxation_kg=%.12g normalization_kg=%.12g\n",
+                combined,(ledger[3]-r.applied_kg_s)*a.dt,(r.applied_kg_s-r.target_kg_s)*a.dt,
+                (r.target_kg_s-r.raw_kg_s)*a.dt);
     std::printf("SOURCE raw_W=%.12g applied_W=%.12g raw_N=%.10g,%.10g,%.10g "
                 "applied_N=%.10g,%.10g,%.10g raw_dfdv=%.10g applied_dfdv=%.10g\n",
                 r.raw_heat_w,r.applied_heat_w,r.raw_force_n[0],r.raw_force_n[1],r.raw_force_n[2],

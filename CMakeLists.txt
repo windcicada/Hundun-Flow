@@ -54,6 +54,7 @@ set(hundun_coast
   src/pdf_kerosene_mix.cpp
   src/io_spray_start.cpp
   src/io_spray_save.cpp
+  src/flow_balance.cpp
   src/spray_coast_injection.cpp
   src/spray_coast_motion.cpp
   src/spray_coast_step.cpp

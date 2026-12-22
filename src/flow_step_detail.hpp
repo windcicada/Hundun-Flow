@@ -71,13 +71,14 @@ struct FlowWork {
   std::vector<int> fluid;
   std::vector<PressureFaces> conductance;
   std::vector<float> remainder;
+  bool storage_ready{};
   std::vector<unsigned char> inlet, regular;
 
   template<class View>
   explicit FlowWork(View& a)
       : box{a.nx,a.ny,a.nz}, rows(box.compact()), x(rows.size()),
         volume(rows.size()), fluid(rows.size()), inlet(a.n), regular(a.n) {
-    if (a.use_ij && !a.liquid) {
+    if (a.use_ij && (!a.liquid || a.carrier_balance)) {
       conductance.resize(rows.size());
       remainder.resize(rows.size());
     }
@@ -203,38 +204,10 @@ bool flow_transport(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSw
   return true;
 }
 
-// The partitioned spray deck closes a zero-gradient pressure outlet
-// by changing the predicted outflow before the IJ solve. Use the same
-// signed volume and face orientation as in the divergence equation.
-template<class View>
-bool balance_outlet(View& a,FlowWork& work,const PredictorBoundary& bc,
-                    const CorrectionGrid& g,float* const* flux) {
-  float residual=0.f, flow=0.f;
-  work.box.each(0,[&](const int*,int p,int q) {
-    if (g.flag[p]) residual+=work.rows[q].rhs*g.volume[p];
-  });
-  auto outlets=[&](auto apply) {
-    bc.faces<true>([&](int f,int,int p,int q,int mark) {
-      if (mark!=-2 || !g.flag[p]) return;
-      float& mass=flux[f/2][f%2 ? q : p];
-      apply(p,mass,mass+std::copysign(1.e-25f,mass),f%2 ? -1.f : 1.f);
-    });
-  };
-  outlets([&](int,float&,float initial,float sign) {flow-=sign*initial;});
-  residual=a.sum(residual);
-  flow=a.sum(flow);
-  if (!(flow>1.e-25f) || !std::isfinite(residual)) return false;
-  const float factor=(residual+flow)/flow;
-  if (!(factor>0.f) || !std::isfinite(factor)) return false;
-  outlets([&](int p,float& mass,float initial,float sign) {
-    const float corrected=factor*initial;
-    work.rows[work.compact(p)].rhs+=(corrected-mass)/g.volume[p]*sign;
-    mass=corrected;
-  });
-  if (!a.rank) std::printf("OUTLET predicted_kg_s=%.9g balance_kg_s=%.9g factor=%.9g\n",
-                           flow,residual,factor);
-  return true;
-}
+// A pure Neumann spray projection balances its source and outlet
+// before the pressure solve. Reuse the same inventory on all sweeps.
+bool balance_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
+                    const CorrectionGrid& g,float* const* flux);
 
 // Each face is visited once in this partition, including the two sides of
 // an MPI interface. A prescribed immersed inlet supplies its own mass flux.
@@ -321,7 +294,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
       for (int j=0;j<6;++j) {
         const int d=j/2, s=g.stride[d];
         const float k=g.mobility(d,j%2 ? p : p-s);
-        if (marks[j]==-2 || Grid::outlet(marks[j])) face.fixed+=k;
+        if ((!a.liquid && marks[j]==-2) || Grid::outlet(marks[j])) face.fixed+=k;
         else if (marks[j]==-100 && g.flag[j%2 ? p+s : p-s]==1) face.link[j]=k;
       }
     }

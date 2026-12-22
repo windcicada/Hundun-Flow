@@ -277,7 +277,20 @@ PdfResult solve_ij(CoastBlock& a, const PdfRow* rows, float* x, const float* vol
                 stats[0],stats[1],stats[2],stats[3],stats[4]);
   result.initial=comm.maximum(peak);
   if (!std::isfinite(result.initial)) return result;
-  const int references=matrix.pin();
+  int references=matrix.pin();
+  // A verified connected Neumann domain needs one datum. Constrain an
+  // outlet increment in the solve, then verify its original row as well.
+  if (a.liquid && faces && a.pressure_reference>=0) {
+    int pos=0;
+    each([&](int i,int q) {
+      if (q==a.pressure_reference) {
+        std::fill_n(matrix.values.data()+pos+1,matrix.widths[i]-1,0.);
+        matrix.rhs[i]=0.;
+        ++references;
+      }
+      pos+=matrix.widths[i];
+    });
+  }
   int total=0;
   if (MPI_Allreduce(&references,&total,1,MPI_INT,MPI_SUM,a.comm)!=MPI_SUCCESS)
     return result;

@@ -112,7 +112,12 @@ struct Stage {
       for (int j=0;j<8;++j) fields.scalar[j][p]=history[j*a.n+p]=aux[j]=mean[p*8+j];
       if (fields.flag[p]!=1) return;
       float t;
-      if (!model.thermal.invert(aux,model.reference_pressure,old_density[p],t)) valid=false;
+      if (!model.thermal.invert(aux,model.reference_pressure,old_density[p],t)) {
+        valid=false;
+        return;
+      }
+      fields.temperature[p*gas.plan().groups]=t;
+      fields.density[p*gas.plan().groups]=old_density[p];
     });
     return a.minimum(valid ? 1.f : 0.f)>0;
   }
