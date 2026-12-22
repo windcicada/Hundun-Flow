@@ -218,7 +218,7 @@ double mass(const Drop& d) {
 
 void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
           const CoastKerosene& gas, double pressure_pa, const std::vector<Drop>& drops,
-          CoastSprayState& next, CoastSprayReport& local) {
+          CoastSprayState& next, CoastSprayReport& local, std::vector<VaporForce>& vapor) {
   if (drops.empty()) return;
   const GasFields fields(a);
   const Material material(gas,pressure_pa);
@@ -233,6 +233,7 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     if (previous!=u) {
       owner=fields.owner(v,grid.jacobian[v]);
       previous=u;
+      vapor.push_back({u,{}});
     }
     const auto c=fields.sample(grid,v,d.logical,owner);
     auto& p=d.data;
@@ -284,7 +285,11 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     next.mass_kg_s[u]+=float(dm/dt);
     next.heat_w[u]+=float(dh/dt);
     next.history.dfdv[v]+=float(dfdv);
-    for (int j=0;j<3;++j) next.force_n[j][u]+=float(drag[j]+p[j]*dm/dt);
+    for (int j=0;j<3;++j) {
+      const double momentum=p[j]*dm/dt;
+      vapor.back().force_n[j]+=float(momentum);
+      next.force_n[j][u]+=float(drag[j]+momentum);
+    }
     if (retain) {
       next.cell.push_back(d.cell);
       next.index.push_back(int(next.cell.size()));

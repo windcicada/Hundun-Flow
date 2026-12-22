@@ -38,9 +38,13 @@ struct Drop {
   int cell{};  // one-based, one-halo
   std::array<double,3> logical{}; // coordinates in the final owner, not restart state
 };
+struct VaporForce {
+  int cell{}; // zero-based one-halo offset
+  std::array<float,3> force_n{};
+};
 double mass(const Drop& p);
 void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
           const CoastKerosene& gas, double pressure_pa, const std::vector<Drop>& drops,
-          CoastSprayState& next, CoastSprayReport& local);
+          CoastSprayState& next, CoastSprayReport& local, std::vector<VaporForce>& vapor);
 }  // namespace coast_drops
 }  // namespace hundun::detail

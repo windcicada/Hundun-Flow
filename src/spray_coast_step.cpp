@@ -409,7 +409,7 @@ void record(const CoastSprayReport& local,const Totals& raw,CoastSprayReport& gl
   global.target_kg_s=plan.rate_kg_s;
   require(raw[0]>0,"cannot normalize zero evaporation to the requested rate");
   global.scale=global.target_kg_s/raw[0];
-  global.alpha=dt/(dt+plan.relaxation_s);
+  global.alpha=float(dt)/(float(dt)+plan.relaxation_s);
   require(std::isfinite(global.scale) && global.scale>0 && global.alpha>0 && global.alpha<=1,
           "invalid spray exchange normalization");
   global.liquid_residual_kg=liquid[0]+liquid[1]-liquid[2]-liquid[3]-dt*raw[0];
@@ -426,17 +426,22 @@ void exchange_cells(const CoastBlock& a, Fn visit) {
   });
 }
 
-// Hundun convention: fixed injection scales the complete exchange vector,
-// then every component blends with its own previously accepted history.
+// Fixed injection scales mass, heat and the vapor momentum only. Neither
+// the aerodynamic drag nor its implicit velocity derivative is scaled.
+// Then every component blends with its previously accepted history.
 // Integrate after rounding to native storage, so the ledger measures the
 // source that will actually enter the following step.
 bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& state,
-            CoastSprayState& next,const CoastSprayReport& local,CoastSprayReport& report) {
+            CoastSprayState& next,const CoastSprayReport& local,CoastSprayReport& report,
+            const std::vector<coast_drops::VaporForce>& vapor) {
   Totals raw{},old{},applied{},magnitude{};
+  Vec evaporative{};
   std::array<double,4> liquid{local.initial_kg,local.injected_kg,local.escaped_kg,local.final_kg};
   std::array<int,8> events{local.injected,local.crossed,local.reflected,local.escaped,
                            local.daughters,local.active,local.evaporated,local.breakups};
   if (!stage(a,"raw exchange",[&] {
+    for (const auto& entry:vapor)
+      for (int j=0;j<3;++j) evaporative[j]+=entry.force_n[j];
     exchange_cells(a,[&](int u,int v) {
       const auto x=read(next,u,v);
       const auto y=read(state,u,v);
@@ -452,12 +457,18 @@ bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& st
     return MPI_Allreduce(MPI_IN_PLACE,values.data(),int(values.size()),type,MPI_SUM,a.comm)
         ==MPI_SUCCESS;
   };
-  if (!sum(raw) || !sum(old) || !sum(liquid) || !sum(events,MPI_INT)) return false;
+  if (!sum(raw) || !sum(old) || !sum(evaporative) || !sum(liquid) || !sum(events,MPI_INT))
+    return false;
   if (!stage(a,"relax exchange",[&] {
     record(local,raw,report,liquid,events,plan,a.dt);
-    const double fresh=report.alpha*report.scale, saved=1.-report.alpha;
+    for (const auto& entry:vapor)
+      for (int j=0;j<3;++j)
+        next.force_n[j][entry.cell]+=float((report.scale-1.)*entry.force_n[j]);
+    const float alpha=float(report.alpha);
     exchange_cells(a,[&](int u,int v) {
-      auto blend=[&](float& x,float y) { x=float(fresh*x+saved*y); };
+      auto blend=[&](float& x,float y) { x=alpha*x+(1.f-alpha)*y; };
+      next.mass_kg_s[u]=float(report.scale*next.mass_kg_s[u]);
+      next.heat_w[u]=float(report.scale*next.heat_w[u]);
       blend(next.mass_kg_s[u],state.mass_kg_s[u]);
       blend(next.heat_w[u],state.heat_w[u]);
       for (int j=0;j<3;++j) blend(next.force_n[j][u],state.force_n[j][u]);
@@ -478,7 +489,9 @@ bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& st
     std::copy_n(applied.begin()+2,3,report.applied_force_n.begin());
     report.applied_dfdv_kg_s=applied[5];
     for (int j=0;j<6;++j) {
-      const double saved=(1.-report.alpha)*old[j], fresh=report.alpha*report.scale*raw[j];
+      const double saved=(1.-report.alpha)*old[j];
+      const double scaled=j<2 ? raw[j] : j<5 ? evaporative[j-2] : 0.;
+      const double fresh=report.alpha*(raw[j]+(report.scale-1.)*scaled);
       require(std::abs(applied[j]-saved-fresh)<=8.*std::numeric_limits<float>::epsilon()*
               (magnitude[j]+std::abs(saved)+std::abs(fresh))+std::numeric_limits<float>::min(),
               "relaxed source mismatch");
@@ -493,6 +506,7 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
   CoastSprayState next;
   CoastSprayReport local{},global{};
   std::vector<Drop> pending,owned;
+  std::vector<coast_drops::VaporForce> vapor;
   if (!stage(a,"prepare",[&] {
     prepare(a,grid,layout,plan,gas,pressure_pa,state,next,pending,local);
   })) return false;
@@ -509,7 +523,7 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
   if (!stage(a,"motion",[&] {
     std::stable_sort(owned.begin(),owned.end(),
                      [](const Drop& x,const Drop& y) { return x.cell<y.cell; });
-    coast_drops::move(a,grid,plan,gas,pressure_pa,owned,next,local);
+    coast_drops::move(a,grid,plan,gas,pressure_pa,owned,next,local,vapor);
     std::partial_sum(next.offsets.begin(),next.offsets.end(),next.offsets.begin());
     require(next.offsets.back()==local.active+1,"inconsistent parcel index");
     auto finite=[](const auto& rows) {
@@ -520,7 +534,7 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
     finite(next.position_m);
     finite(next.daughters);
   })) return false;
-  if (!couple(a,plan,state,next,local,global)) return false;
+  if (!couple(a,plan,state,next,local,global,vapor)) return false;
   state=std::move(next);
   report=global;
   return true;
