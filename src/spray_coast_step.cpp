@@ -166,8 +166,10 @@ int owner(const CoastGrid& grid, const CoastDecomp& layout, const int* fluid,
       const auto& face=grid.faces[2*axis+(dir<0)];
       const int marker=face.marker.at(ijk[(axis+1)%3]-1+face.columns*(ijk[(axis+2)%3]-1));
       if (marker==-100) {
-        ++local.crossed;
-        return route(layout,grid.rank,p,d);
+        // Exchange precedes relocation. A newly crossed parcel remains
+        // in the sender's one-halo list until the next exchange.
+        d.cell=cell(p,grid.owned);
+        return grid.rank;
       }
       if (marker==-1 || marker==-2) {
         ++local.escaped;
@@ -326,7 +328,7 @@ void check(const Totals& values) {
 }
 
 void record(const CoastSprayReport& local,const Totals& raw,CoastSprayReport& global,
-            const std::array<double,5>& liquid,const std::array<int,10>& events,
+            const std::array<double,5>& liquid,const std::array<int,11>& events,
             const CoastSprayPlan& plan,double dt) {
   check(raw);
   global=local;
@@ -340,6 +342,7 @@ void record(const CoastSprayReport& local,const Totals& raw,CoastSprayReport& gl
   global.breakups=events[7];
   global.restored=events[8];
   global.deferred=events[9];
+  global.parked=events[10];
   global.deferred_kg=liquid[4];
   global.depleted_daughters=2*global.breakups-global.daughters;
   require(global.depleted_daughters>=0,"inconsistent daughter inventory");
@@ -382,9 +385,9 @@ bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& st
   Totals raw{},old{},applied{},magnitude{};
   Vec evaporative{};
   std::array<double,5> liquid{local.initial_kg,local.injected_kg,local.escaped_kg,local.final_kg,local.deferred_kg};
-  std::array<int,10> events{local.injected,local.crossed,local.reflected,local.escaped,
+  std::array<int,11> events{local.injected,local.crossed,local.reflected,local.escaped,
                            local.daughters,local.active,local.evaporated,local.breakups,
-                           local.restored,local.deferred};
+                           local.restored,local.deferred,local.parked};
   if (!stage(a,"raw exchange",[&] {
     for (const auto& entry:vapor)
       for (int j=0;j<3;++j) evaporative[j]+=entry.force_n[j];
@@ -497,7 +500,7 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
                      [&](const Drop& x,const Drop& y) { return key(x)<key(y); });
     coast_drops::move(a,grid,plan,gas,pressure_pa,owned,random,next,local,vapor);
     std::partial_sum(next.offsets.begin(),next.offsets.end(),next.offsets.begin());
-    require(next.offsets.back()==local.active+1,"inconsistent parcel index");
+    require(next.offsets.back()==local.active+local.parked+1,"inconsistent parcel index");
     auto finite=[](const auto& rows) {
       for (const auto& row:rows)
         for (float x:row) require(std::isfinite(x),"nonfinite parcel state");

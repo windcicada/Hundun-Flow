@@ -228,12 +228,28 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
   const Material material(gas,pressure_pa);
   const double dt=a.dt;
   const int nx=a.nx+2, ny=a.ny+2;
+  auto keep=[&](const Drop& d) {
+    next.cell.push_back(d.cell);
+    next.index.push_back(int(next.cell.size()));
+    next.position_m.push_back(d.position);
+    next.part.push_back(d.data);
+    ++next.offsets[d.cell];
+    local.final_kg+=mass(d);
+  };
   int previous=-1;
   Cell owner;
   for (std::size_t i=0;i<drops.size();++i) {
     auto d=drops[i];
     const int u=d.cell-1;
-    const int v=grid.offset(1+u%nx,1+(u/nx)%ny,1+u/(nx*ny));
+    const int ix=u%nx, iy=(u/nx)%ny, iz=u/(nx*ny);
+    if (!ix || ix>a.nx || !iy || iy>a.ny || !iz || iz>a.nz) {
+      // No interpolation, evaporation or stochastic draws for a parcel
+      // outside the owned cell range. Its full liquid state survives.
+      keep(d);
+      ++local.parked;
+      continue;
+    }
+    const int v=grid.offset(1+ix,1+iy,1+iz);
     if (previous!=u) {
       owner=fields.owner(v,grid.jacobian[v]);
       previous=u;
@@ -301,16 +317,9 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
       vapor.back().force_n[j]+=float(momentum);
       next.force_n[j][u]+=float(drag[j]+momentum);
     }
-    if (retain) {
-      next.cell.push_back(d.cell);
-      next.index.push_back(int(next.cell.size()));
-      next.position_m.push_back(d.position);
-      next.part.push_back(p);
-      ++next.offsets[d.cell];
-      local.final_kg+=mass(d);
-    }
+    if (retain) keep(d);
   }
-  local.active=int(next.part.size());
+  local.active=int(next.part.size())-local.parked;
   local.daughters=int(next.daughters.size());
   for (const auto& r:next.daughters)
     local.final_kg+=volume(r[6]*1.e-6)*liquid_density(r[8])*r[7];

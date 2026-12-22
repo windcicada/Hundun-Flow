@@ -14,7 +14,7 @@ struct CoastBlock;
 // pending daughters and the distinction between actual liquid loss and
 // the prescribed/relaxed gas source. No gas equations are modified here.
 struct CoastSprayReport {
-  int restored{}, deferred{};
+  int restored{}, deferred{}, parked{};
   double deferred_kg{};
   int injected{}, crossed{}, reflected{}, escaped{}, daughters{}, active{}, evaporated{};
   int breakups{}, depleted_daughters{}; // two generated per breakup, daughters = retained
