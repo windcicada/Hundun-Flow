@@ -72,4 +72,4 @@ mpirun -np "$NP" ./hundun run /path/to/EXEC/input.d --solver-mode coast \
   --steps 1 --restart-interval 0 --trace-stages --output /path/to/fresh-output
 ```
 
-`NP` 须与原分区数相同。[读档入口](../src/io_spray_start.cpp)和气相原例共用[方程推进](../src/app_step.cpp)。仅支持从给定喷雾档的初始根状态独立推进一步，输出见[喷雾档说明](restart.md#spray)。检查日志中 `OUTLET`、`IJ pressure`、`CONTINUITY`、`SPRAY`、`LIQUID` 和 `EXCHANGE`。随机抽样、化学激活温区和速度处理与部分旧程序不同。请同时核对局部气相场、原始蒸发量、液滴计数和修正后的空间源项。
+`NP` 须与原分区数相同。[读档入口](../src/io_spray_start.cpp)和气相原例共用[方程推进](../src/app_step.cpp)。仅支持从给定喷雾档的初始根状态独立推进一步，输出见[喷雾档说明](restart.md#spray)。默认读入所有有效子滴。仅需重现旧档读取行为时，在上述命令追加 `--spray-prefix`，或在公共调用中设置 `ApplicationRunOptions::spray_prefix`。它只用于这类原档的单步对照，会跳过并单列首个不合格槽之后未读的子滴。检查日志中 `OUTLET`、`IJ pressure`、`CONTINUITY`、`FRAGMENTS`、`SPRAY`、`LIQUID` 和 `EXCHANGE`。随机抽样、化学激活温区和速度处理与部分旧程序不同。请同时核对局部气相场、原始蒸发量、液滴计数和修正后的空间源项。
