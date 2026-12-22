@@ -14,9 +14,9 @@ bool SprayRun::finish(CoastBlock& a) {
   if (!advance_spray(a,grid,layout,injection,state,*gas,pressure,r)) return false;
   if (!a.rank) {
     std::printf("SPRAY step=%d liquid_step=%d added=%d crossed=%d reflected=%d escaped=%d "
-                "daughters=%d active=%d evaporated=%d residual_kg=%.12g\n",
+                "breakups=%d generated=%d depleted=%d daughters=%d active=%d evaporated=%d residual_kg=%.12g\n",
                 state.history.step,state.history.spray_step,r.injected,r.crossed,r.reflected,
-                r.escaped,r.daughters,r.active,r.evaporated,r.liquid_residual_kg);
+                r.escaped,r.breakups,2*r.breakups,r.depleted_daughters,r.daughters,r.active,r.evaporated,r.liquid_residual_kg);
     std::printf("LIQUID initial_kg=%.12g injected_kg=%.12g escaped_kg=%.12g final_kg=%.12g\n",
                 r.initial_kg,r.injected_kg,r.escaped_kg,r.final_kg);
     std::printf("EXCHANGE raw_kg_s=%.12g target_kg_s=%.12g applied_kg_s=%.12g scale=%.12g alpha=%.12g\n",
