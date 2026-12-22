@@ -177,7 +177,25 @@ int owner(const CoastGrid& grid, const CoastDecomp& layout, const int* fluid,
     return true;
   };
   auto live=[&](const Index& p) { return fluid[grid.offset(p[0],p[1],p[2])]==1; };
-  require(inside(ijk),"parcel starts outside owner");
+  if (!inside(ijk)) {
+    // The native sorter parks an outgoing parcel on the sender's halo.
+    // Route an unambiguous interface cell directly. Physical faces and
+    // corners start their geometric search in the closest owned cell.
+    auto start=ijk;
+    int count=0, axis=-1;
+    for (int j=0;j<3;++j) {
+      start[j]=std::clamp(ijk[j],2,grid.owned[j]+1);
+      if (start[j]!=ijk[j]) { ++count; axis=j; }
+    }
+    if (count==1) {
+      const auto& face=grid.faces[2*axis+(ijk[axis]<start[axis])];
+      if (face.marker.at(ijk[(axis+1)%3]-1+face.columns*(ijk[(axis+2)%3]-1))==-100) {
+        ++local.crossed;
+        return route(layout,grid.rank,ijk,d);
+      }
+    }
+    ijk=start;
+  }
   if (!live(ijk)) {
     // A parcel crossing a partition may enter an immersed solid. Recover
     // the issuing fluid-side cell for reflection, without discarding mass.
@@ -319,9 +337,18 @@ void prepare(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
   for (auto& f:next.force_n) f.resize(next.mass_kg_s.size());
   next.offsets.resize(state.offsets.size());
   next.offsets[0]=1;
-  drops.reserve(map.drops.size()+state.daughters.size());
-  for (auto row:map.drops) {
-    const auto i=row.slot;
+  // Unlike the gas source map, the input inventory includes occupied
+  // face halos. They await migration before this step's evaporation.
+  const int end=state.offsets.at(state.mass_kg_s.size());
+  require(end>=1 && std::size_t(end-1)<=state.index.size(),"invalid parcel list length");
+  drops.reserve(std::size_t(end-1)+state.daughters.size());
+  for (int entry=0;entry<end-1;++entry) {
+    const int id=state.index[entry];
+    require(id>0 && std::size_t(id)<=state.part.size(),"invalid parcel index");
+    const auto i=std::size_t(id-1);
+    if (state.part[i][3]==0.f || state.part[i][4]==0.f) continue;
+    require(state.cell[i]>0 && std::size_t(state.cell[i])<=state.mass_kg_s.size(),
+            "invalid native parcel cell");
     Drop d{state.part[i],state.position_m[i],state.cell[i]};
     local.initial_kg+=mass(d);
     drops.push_back(d);
