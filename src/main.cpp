@@ -121,7 +121,7 @@ void usage(int rank) {
               << "    initial-state is a uniform fresh state (Pa, K, m/s);"
                  " q values follow the scalar catalog; incompatible with restart\n"
               << "    max-dt adds an absolute ceiling to adaptive stepping; CFL bounds remain active\n"
-              << "    spray-carrier-balance constrains the reduced-noise projection to the gas inventory (experimental)\n"
+              << "    spray-carrier-balance uses local gas inventory changes in the projection (experimental)\n"
               << "    spray-prefix replays one original coupled spray step, skipping all daughters\n"
                  "    after the first depleted slot on each rank (default restores all live drops)\n"
               << "  hundun init-case --output <case-dir>\n";

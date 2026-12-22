@@ -88,16 +88,13 @@ bool constrain_storage(CoastBlock& a, FlowWork& w,const PredictorBoundary& bc,
       "gap_L1_kg_s=%.12g isolated=%.0f unresolved_links=%.0f isolated_load=%.12g\n",
       terms[0],terms[1],terms[2],terms[3],terms[4],terms[5],terms[6]);
   if (!(terms[2]>0.) || terms[5]!=0. || terms[6]!=0.) return false;
-  // Among corrections with the prescribed integral minimize
-  // sum_i V_i * correction_i^2 / rho_mid_i. Local fluctuations still
-  // use the auxiliary field. This is not pointwise carrier continuity.
-  const double lambda=(terms[1]-terms[0])/terms[2];
-  if (!std::isfinite(lambda)) return false;
+  // Each owned cell contributes its own change of the harmonic
+  // physical inventory. Do not distribute the global discrepancy.
   a.auxiliary_storage=terms[0];
   w.box.each(0,[&](const int*,int p,int q) {
     if (!open[q]) return;
     const float previous=rate[p];
-    rate[p]=float(previous+lambda*centered_density(g.density[p],old[p]));
+    rate[p]=(g.density[p]-old[p])/g.dt;
     w.rows[q].rhs-=rate[p]-previous;
   });
   w.storage_ready=true;
