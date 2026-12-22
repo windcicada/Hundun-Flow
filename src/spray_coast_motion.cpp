@@ -186,7 +186,7 @@ bool fragment(Drop& d, const Cell& c, const CoastSprayPlan& plan,
   b.droplet_diameter_m=p[3]*1.e-6;
   b.relative_speed_m_per_s=speed(c.velocity,p);
   b.gas_density_kg_per_m3=c.rho;
-  b.liquid_density_kg_per_m3=x.liquid_properties.density_kg_per_m3;
+  b.liquid_density_kg_per_m3=liquid_density(p[5]);
   b.surface_tension_n_per_m=x.liquid_properties.surface_tension_n_per_m;
   b.gas_dynamic_viscosity_pa_s=c.mu;
   b.dissipation_m2_per_s3=c.eps;
@@ -267,15 +267,19 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     material.film(x,c.t,c.mu,c.moles);
     Vec drag{};
     const double dfdv=drift(d,c,x,plan,draw,drag);
-    // THICK_EX has no A-S stochastic mass increment. Its mass and heat
-    // use the same endpoint, including its boiling-temperature limit.
-    const auto y=spray::detail::evaluate_thick_exchange(x);
-    if (!y.succeeded()) throw std::runtime_error("THICK_EX state at cell "+std::to_string(v));
-    const auto& candidate=y.candidate_parcel;
-    p[5]=float(candidate.temperature_k);
-    const double remaining=candidate.droplet_mass_kg*old.multiplicity;
+    // The native caller transfers a sub-threshold injected drop directly.
+    // Above the threshold, THICK_EX advances mass and temperature first.
+    double remaining=old.droplet_mass_kg*old.multiplicity, dm=0., dh=0.;
+    if (p[3]>kVanishUm) {
+      const auto y=spray::detail::evaluate_thick_exchange(x);
+      if (!y.succeeded()) throw std::runtime_error("THICK_EX state at cell "+std::to_string(v));
+      p[5]=float(y.candidate_parcel.temperature_k);
+      remaining=y.candidate_parcel.droplet_mass_kg*old.multiplicity;
+      dm=y.exchange.parcel_liquid_mass_delta_kg;
+      dh=y.exchange.parcel_thermochemical_enthalpy_delta_j;
+    }
     const double density=liquid_density(p[5]);
-    const double diameter=std::cbrt(6.*candidate.droplet_mass_kg/(density*kPi));
+    const double diameter=std::cbrt(6.*remaining/(old.multiplicity*density*kPi));
     p[3]=float(diameter*1.e6);
     p[20]=float(c.t);
     p[21]=float(density*diameter*diameter/(18.*x.gas_dynamic_viscosity_pa_s));
@@ -286,11 +290,11 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
       ++local.evaporated;
     } else if (fragment(d,c,plan,x,draw,next,vanished)) ++local.breakups;
     else retain=true;
-    const double dm=y.exchange.parcel_liquid_mass_delta_kg-vanished;
+    dm-=vanished;
     const double h_liquid=x.vapor_absolute_thermochemical_enthalpy_j_per_kg
         -x.liquid_properties.latent_heat_j_per_kg
         +x.liquid_properties.cp_j_per_kg_k*(p[5]-old.temperature_k);
-    const double dh=y.exchange.parcel_thermochemical_enthalpy_delta_j-vanished*h_liquid;
+    dh-=vanished*h_liquid;
     p[18]=p[19]=float(-dm);
     next.mass_kg_s[u]+=float(dm/dt);
     next.heat_w[u]+=float(dh/dt);
