@@ -1,0 +1,486 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#ifdef HUNDUN_COAST_RUNTIME
+#include "spray_coast_step_detail.hpp"
+
+#include "io_coast_detail.hpp"
+#include "spray.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <numeric>
+#include <type_traits>
+
+namespace hundun::detail {
+namespace {
+using coast_drops::Drop;
+using Index=std::array<int,3>;
+using Vec=std::array<double,3>;
+static_assert(std::is_trivially_copyable_v<Drop>);
+
+void require(bool ok, const char* message) {
+  if (!ok) throw std::runtime_error(message);
+}
+
+template<class Fn>
+bool stage(CoastBlock& a, const char* name, Fn f) {
+  int good=1;
+  try { f(); }
+  catch (const std::exception& e) {
+    std::fprintf(stderr,"COAST spray %s rank=%d: %s\n",name,a.rank,e.what());
+    good=0;
+  }
+  return MPI_Allreduce(MPI_IN_PLACE,&good,1,MPI_INT,MPI_MIN,a.comm)==MPI_SUCCESS && good;
+}
+
+void init(Drop& d, const CoastSprayPlan& plan, int step, int rank, std::size_t id) {
+  auto& p=d.data;
+  p[6]=p[3];
+  p[7]=p[5];
+  const spray::ParcelRandomAddress addr{plan.seed,std::uint64_t(step),std::uint64_t(rank),
+                                        id,spray::ParcelRandomPurpose::breakup_lifetime};
+  const double u=spray::parcel_uniform_01(addr,0);
+  double term=std::exp(-1.),sum=term;
+  unsigned n=0;
+  while (n<7 && u>sum) { term/=++n; sum+=term; }
+  p[11]=float(n);
+}
+
+// Each rank draws the same global sequence and retains only its archived
+// injection points. The excess carries across timesteps in kilograms.
+void inject(const CoastSprayPlan& plan, double dt, int rank, CoastSprayState& next,
+            std::vector<Drop>& drops, CoastSprayReport& local) {
+  const double q=plan.shape;
+  const double scale=plan.smd_m*std::tgamma(1.+2./q)/std::tgamma(1.+3./q);
+  const double lo=scale*std::pow(-std::log(.999),1./q);
+  const double hi=scale*std::pow(-std::log(.001),1./q);
+  const int classes=plan.diameter_classes;
+  require(classes>1 && !plan.ring.empty(),"invalid diameter distribution");
+  std::vector<double> diameter(classes+2),cdf(classes+2);
+  for (int i=1;i<=classes+1;++i) {
+    diameter[i]=lo+(hi-lo)*(i-1)/(classes-1);
+    cdf[i]=-std::expm1(-std::pow(diameter[i]/scale,q));
+  }
+  cdf.back()=1.;
+  const double angle=plan.deflection_rad+.5*plan.spread_rad;
+  const double axis=std::hypot(plan.axis[0],plan.axis[1],plan.axis[2]);
+  const double target=plan.rate_kg_s*dt;
+  double injected=next.excess_kg;
+  while (injected<target) {
+    require(local.injected<plan.max_added,"injection exceeds configured capacity");
+    const spray::ParcelRandomAddress addr{plan.seed,std::uint64_t(next.history.spray_step),
+        std::uint64_t(plan.ranks),std::uint64_t(local.injected),
+        spray::ParcelRandomPurpose::injection_direction};
+    const auto& pt=plan.ring[std::size_t(std::llround(
+        spray::parcel_uniform_01(addr,0)*double(plan.ring.size()-1)))];
+    const double u=spray::parcel_uniform_01(addr,1);
+    const auto i=std::size_t(std::upper_bound(cdf.begin(),cdf.end(),u)-cdf.begin());
+    const double frac=(u-cdf[i-1])/(cdf[i]-cdf[i-1]);
+    Drop d;
+    d.position=pt.position_m;
+    d.cell=pt.cell;
+    for (int j=0;j<3;++j)
+      d.data[j]=float(plan.speed_m_s*(std::cos(angle)*plan.axis[j]/axis+
+          std::sin(angle)*(pt.position_m[j]-plan.center_m[j])/plan.radius_m));
+    d.data[3]=float((diameter[i-1]+frac*(diameter[i]-diameter[i-1]))*1.e6);
+    d.data[4]=float(plan.multiplicity);
+    d.data[5]=plan.temperature_k;
+    const auto m=mass(d);
+    if (pt.rank==rank) {
+      init(d,plan,next.history.spray_step,rank,std::size_t(local.injected));
+      drops.push_back(d);
+      local.injected_kg+=m;
+    }
+    injected+=m;
+    ++local.injected;
+  }
+  next.excess_kg=float(injected-target);
+  require(next.injected<=INT32_MAX-local.injected && next.added<=INT32_MAX-local.injected,
+          "injection counter overflow");
+  next.injected+=local.injected;
+  next.added+=local.injected;
+  if (rank) local.injected=0;  // global sequence is already replicated
+}
+
+double dot(const Vec& a,const Vec& b) { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
+Vec cross(const Vec& a,const Vec& b) {
+  return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};
+}
+
+// Invert the trilinear hexahedral map. Coordinate d=0 or 1 lies on a
+// face of the current owner, even for a nonuniform or skewed block.
+Vec locate(const CoastGrid& grid, const Index& ijk, const Drop& d,
+           std::array<Vec,3>& gradient) {
+  const auto p=grid.offset(ijk[0],ijk[1],ijk[2]);
+  Vec x{.5,.5,.5};
+  for (int it=0;it<10;++it) {
+    Vec residual{d.position[0],d.position[1],d.position[2]};
+    std::array<Vec,3> jac{};
+    for (int corner=0;corner<8;++corner) {
+      const int v=p-!(corner&1)-grid.sy()*!(corner&2)-grid.sz()*!(corner&4);
+      const Vec w{corner&1 ? x[0] : 1-x[0],corner&2 ? x[1] : 1-x[1],corner&4 ? x[2] : 1-x[2]};
+      for (int k=0;k<3;++k) {
+        const double a=grid.vertex[k][v];
+        residual[k]-=w[0]*w[1]*w[2]*a;
+        for (int j=0;j<3;++j)
+          jac[j][k]+=(corner&(1<<j) ? a : -a)*w[(j+1)%3]*w[(j+2)%3];
+      }
+    }
+    const double det=dot(jac[0],cross(jac[1],jac[2]));
+    require(det!=0 && std::isfinite(det),"singular drop location");
+    double err=0;
+    for (int j=0;j<3;++j) {
+      gradient[j]=cross(jac[(j+1)%3],jac[(j+2)%3]);
+      for (auto& a:gradient[j]) a/=det;
+      const double change=dot(gradient[j],residual);
+      x[j]+=change;
+      err=std::max(err,std::abs(change));
+    }
+    if (err<1.e-9) return x;
+  }
+  throw std::runtime_error("drop location failed to converge");
+}
+
+int cell(const Index& index,const Index& owned) {
+  return index[0]+(owned[0]+2)*(index[1]-1+(owned[1]+2)*(index[2]-1));
+}
+
+int route(const CoastDecomp& layout,int rank,Index ghost,Drop& d) {
+  // Reverse a depth-one face transfer: the source owns this halo cell.
+  for (const auto& row:layout.transfers) {
+    if (row.depth!=1 || row.kind!=1 || row.target!=rank) continue;
+    Index owner{};
+    bool match=true;
+    for (int j=0;j<3;++j) {
+      const int lo=row.receive[2*j],hi=row.receive[2*j+1];
+      if (ghost[j]<std::min(lo,hi) || ghost[j]>std::max(lo,hi)) { match=false; break; }
+      const int from=row.send[2*j],to=row.send[2*j+1];
+      owner[j]=from+(to<from?-1:1)*std::abs(ghost[j]-lo);
+    }
+    if (match) {
+      d.cell=cell(owner,layout.owned[row.source]);
+      return row.source;
+    }
+  }
+  throw std::runtime_error("missing parcel face transfer");
+}
+
+int owner(const CoastGrid& grid, const CoastDecomp& layout, const int* fluid,
+          Drop& d, CoastSprayReport& local) {
+  const int u=d.cell-1, nx=grid.owned[0]+2, ny=grid.owned[1]+2;
+  Index ijk{1+u%nx,1+(u/nx)%ny,1+u/(nx*ny)};
+  auto inside=[&](const Index& p) {
+    for (int k=0;k<3;++k) if (p[k]<2 || p[k]>grid.owned[k]+1) return false;
+    return true;
+  };
+  auto live=[&](const Index& p) { return fluid[grid.offset(p[0],p[1],p[2])]==1; };
+  require(inside(ijk),"parcel starts outside owner");
+  if (!live(ijk)) {
+    // A parcel crossing a partition may enter an immersed solid. Recover
+    // the issuing fluid-side cell for reflection, without discarding mass.
+    Index candidate{};
+    double best=std::numeric_limits<double>::infinity();
+    for (int i=0;i<6;++i) {
+      auto p=ijk;
+      p[i/2]+=(i%2 ? 1 : -1);
+      if (!inside(p) || !live(p)) continue;
+      const int v=grid.offset(p[0],p[1],p[2]);
+      Vec r{};
+      for (int j=0;j<3;++j) r[j]=d.position[j]-grid.center[j][v];
+      if (dot(r,r)<best) { best=dot(r,r); candidate=p; }
+    }
+    require(std::isfinite(best),"no adjacent fluid cell near a parcel in solid");
+    ijk=candidate;
+  }
+  for (int iter=0;iter<24;++iter) {
+    std::array<Vec,3> gradient{};
+    const auto x=locate(grid,ijk,d,gradient);
+    int axis=-1;
+    double outside=1.e-6;
+    for (int j=0;j<3;++j) {
+      const double dist=std::max(-x[j],x[j]-1.);
+      if (dist>outside) { axis=j; outside=dist; }
+    }
+    if (axis<0) {
+      d.cell=cell(ijk,grid.owned);
+      return grid.rank;
+    }
+    auto p=ijk;
+    const int dir=x[axis]>1. ? 1 : -1;
+    p[axis]+=dir;
+    if (!inside(p)) {
+      const auto& face=grid.faces[2*axis+(dir<0)];
+      const int marker=face.marker.at(ijk[(axis+1)%3]-1+face.columns*(ijk[(axis+2)%3]-1));
+      if (marker==-100) {
+        ++local.crossed;
+        return route(layout,grid.rank,p,d);
+      }
+      if (marker==-1 || marker==-2) {
+        ++local.escaped;
+        local.escaped_kg+=mass(d);
+        return -1;
+      }
+      require(marker==-5 || marker==-6,"unknown physical spray face");
+    } else if (live(p)) {
+      ijk=p;
+      continue;
+    }
+    const auto& n=gradient[axis];
+    const double length2=dot(n,n);
+    const double un=dot(n,{d.data[0],d.data[1],d.data[2]});
+    for (int j=0;j<3;++j) {
+      d.position[j]-=float(2.*dir*outside*n[j]/length2);
+      if (dir*un>0) d.data[j]-=float(2.*un*n[j]/length2);
+    }
+    ++local.reflected;
+  }
+  throw std::runtime_error("parcel could not be located");
+}
+
+int displacements(const std::vector<int>& counts,std::vector<int>& offset) {
+  int total=0;
+  for (std::size_t i=0;i<counts.size();++i) {
+    require(counts[i]>=0 && counts[i]<=INT32_MAX-total,"parcel message overflow");
+    offset[i]=total;
+    total+=counts[i];
+  }
+  require(total%sizeof(Drop)==0,"incomplete parcel message");
+  return total/int(sizeof(Drop));
+}
+
+// Reverse the gas face routes, exchanging native records only for parcels
+// that moved. Empty ranks participate in every collective, including errors.
+bool migrate(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
+             std::vector<Drop>& pending, std::vector<Drop>& owned, CoastSprayReport& local) {
+  const int ranks=int(layout.owned.size());
+  std::vector<int> send(ranks),receive(ranks),to(ranks),from(ranks);
+  std::vector<Drop> outgoing;
+  for (int pass=0;pass<12;++pass) {
+    if (!stage(a,"locate",[&] {
+      const auto* flags=a.i("imbflag");
+      std::vector<std::vector<Drop>> bins(ranks);
+      for (auto& d:pending) {
+        const int target=owner(grid,layout,flags,d,local);
+        if (target==grid.rank) owned.push_back(d);
+        else if (target>=0) bins.at(target).push_back(d);
+      }
+      outgoing.clear();
+      for (int i=0;i<ranks;++i) {
+        require(bins[i].size()<=INT32_MAX/sizeof(Drop),"parcel packet overflow");
+        send[i]=int(bins[i].size()*sizeof(Drop));
+        outgoing.insert(outgoing.end(),bins[i].begin(),bins[i].end());
+      }
+      displacements(send,to);
+    })) return false;
+    int more=!outgoing.empty();
+    if (MPI_Allreduce(MPI_IN_PLACE,&more,1,MPI_INT,MPI_MAX,a.comm)!=MPI_SUCCESS) return false;
+    if (!more) return true;
+    if (MPI_Alltoall(send.data(),1,MPI_INT,receive.data(),1,MPI_INT,a.comm)!=MPI_SUCCESS)
+      return false;
+    if (!stage(a,"allocate",[&] { pending.resize(displacements(receive,from)); })) return false;
+    Drop unused{};
+    if (MPI_Alltoallv(outgoing.empty()?&unused:outgoing.data(),send.data(),to.data(),MPI_BYTE,
+                      pending.empty()?&unused:pending.data(),receive.data(),from.data(),MPI_BYTE,
+                      a.comm)!=MPI_SUCCESS) return false;
+  }
+  return false;
+}
+
+void prepare(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
+             const CoastSprayPlan& plan, const CoastKerosene& gas, double pressure,
+             const CoastSprayState& state, CoastSprayState& next,
+             std::vector<Drop>& drops, CoastSprayReport& local) {
+  int ranks=0;
+  MPI_Comm_size(a.comm,&ranks);
+  require(a.rank==grid.rank && state.history.rank==a.rank && ranks==plan.ranks &&
+          int(layout.owned.size())==ranks && grid.owned==layout.owned.at(a.rank) &&
+          grid.owned==Index{a.nx,a.ny,a.nz} && grid.sy()==a.sy && grid.sz()==a.sz,
+          "inconsistent grid and parcel ownership");
+  require(a.dt>0 && std::isfinite(a.dt) && pressure>0 && std::isfinite(pressure) &&
+          state.history.step<INT32_MAX && state.history.spray_step<INT32_MAX &&
+          state.excess_kg>=0 && std::isfinite(state.excess_kg),"invalid clock or carry");
+  CoastSprayMap map;
+  map_coast_spray({grid.owned,a.pdf.fields,a.pdf.names},gas,plan,state,map);
+  require(a.pdf.components==8 && state.position_m.size()==state.part.size() &&
+          state.history.dfdv.size()==std::size_t(a.n),"inconsistent spray fields");
+  next.history=state.history;
+  ++next.history.step;
+  ++next.history.spray_step;
+  std::fill(next.history.dfdv.begin(),next.history.dfdv.end(),0.f);
+  next.injected=state.injected;
+  next.added=state.added;
+  next.excess_kg=state.excess_kg;
+  next.mass_kg_s.resize(state.mass_kg_s.size());
+  next.heat_w.resize(state.heat_w.size());
+  for (auto& f:next.force_n) f.resize(next.mass_kg_s.size());
+  next.offsets.resize(state.offsets.size());
+  next.offsets[0]=1;
+  drops.reserve(map.drops.size()+state.daughters.size());
+  for (auto row:map.drops) {
+    const auto i=row.slot;
+    Drop d{state.part[i],state.position_m[i],state.cell[i]};
+    local.initial_kg+=mass(d);
+    drops.push_back(d);
+  }
+  // Daughters are not also counted as the previous step's active parents.
+  for (std::size_t i=0;i<state.daughters.size();++i) {
+    const auto& row=state.daughters[i];
+    require(row[9]>=1 && row[9]<=double(state.mass_kg_s.size()) &&
+            row[9]==std::floor(row[9]),"invalid fragment cell");
+    Drop d;
+    std::copy_n(row.begin(),3,d.position.begin());
+    std::copy_n(row.begin()+3,6,d.data.begin());
+    d.cell=int(row[9]);
+    init(d,plan,next.history.spray_step,a.rank,plan.max_added+i);
+    local.initial_kg+=mass(d);
+    drops.push_back(d);
+  }
+  inject(plan,a.dt,a.rank,next,drops,local);
+}
+
+using Totals=std::array<double,6>;
+Totals read(const CoastSprayState& state,int u,int v) {
+  return {-double(state.mass_kg_s[u]),state.heat_w[u],state.force_n[0][u],
+          state.force_n[1][u],state.force_n[2][u],state.history.dfdv[v]};
+}
+
+void check(const Totals& values) {
+  require(values[0]>=0 && values[5]>=0,"negative vapor delivery or drag derivative");
+  for (double x:values) require(std::isfinite(x),"nonfinite exchange");
+}
+
+void record(const CoastSprayReport& local,const Totals& raw,CoastSprayReport& global,
+            const std::array<double,4>& liquid,const std::array<int,7>& events,
+            const CoastSprayPlan& plan,double dt) {
+  check(raw);
+  global=local;
+  global.injected=events[0];
+  global.crossed=events[1];
+  global.reflected=events[2];
+  global.escaped=events[3];
+  global.daughters=events[4];
+  global.active=events[5];
+  global.evaporated=events[6];
+  global.initial_kg=liquid[0];
+  global.injected_kg=liquid[1];
+  global.escaped_kg=liquid[2];
+  global.final_kg=liquid[3];
+  global.raw_kg_s=raw[0];
+  global.raw_heat_w=raw[1];
+  std::copy_n(raw.begin()+2,3,global.raw_force_n.begin());
+  global.raw_dfdv_kg_s=raw[5];
+  global.target_kg_s=plan.rate_kg_s;
+  require(raw[0]>0,"cannot normalize zero evaporation to the requested rate");
+  global.scale=global.target_kg_s/raw[0];
+  global.alpha=dt/(dt+plan.relaxation_s);
+  require(std::isfinite(global.scale) && global.scale>0 && global.alpha>0 && global.alpha<=1,
+          "invalid spray exchange normalization");
+  global.liquid_residual_kg=liquid[0]+liquid[1]-liquid[2]-liquid[3]-dt*raw[0];
+  require(std::abs(global.liquid_residual_kg)<=
+              64.*std::numeric_limits<float>::epsilon()*(liquid[0]+liquid[1]),
+          "parcel inventory imbalance");
+}
+
+template<class Fn>
+void exchange_cells(const CoastBlock& a, Fn visit) {
+  a.each([&](int v,int x,int y,int z) {
+    const int u=1+x+(a.nx+2)*(1+y+(a.ny+2)*(1+z));
+    visit(u,v);
+  });
+}
+
+// Hundun convention: fixed injection scales the complete exchange vector,
+// then every component blends with its own previously accepted history.
+// Integrate after rounding to native storage, so the ledger measures the
+// source that will actually enter the following step.
+bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& state,
+            CoastSprayState& next,const CoastSprayReport& local,CoastSprayReport& report) {
+  Totals raw{},old{},applied{},magnitude{};
+  std::array<double,4> liquid{local.initial_kg,local.injected_kg,local.escaped_kg,local.final_kg};
+  std::array<int,7> events{local.injected,local.crossed,local.reflected,local.escaped,
+                           local.daughters,local.active,local.evaporated};
+  if (!stage(a,"raw exchange",[&] {
+    exchange_cells(a,[&](int u,int v) {
+      const auto x=read(next,u,v);
+      const auto y=read(state,u,v);
+      check(x);
+      check(y);
+      for (int j=0;j<6;++j) {
+        raw[j]+=x[j];
+        old[j]+=y[j];
+      }
+    });
+  })) return false;
+  auto sum=[&](auto& values, MPI_Datatype type=MPI_DOUBLE) {
+    return MPI_Allreduce(MPI_IN_PLACE,values.data(),int(values.size()),type,MPI_SUM,a.comm)
+        ==MPI_SUCCESS;
+  };
+  if (!sum(raw) || !sum(old) || !sum(liquid) || !sum(events,MPI_INT)) return false;
+  if (!stage(a,"relax exchange",[&] {
+    record(local,raw,report,liquid,events,plan,a.dt);
+    const double fresh=report.alpha*report.scale, saved=1.-report.alpha;
+    exchange_cells(a,[&](int u,int v) {
+      auto blend=[&](float& x,float y) { x=float(fresh*x+saved*y); };
+      blend(next.mass_kg_s[u],state.mass_kg_s[u]);
+      blend(next.heat_w[u],state.heat_w[u]);
+      for (int j=0;j<3;++j) blend(next.force_n[j][u],state.force_n[j][u]);
+      blend(next.history.dfdv[v],state.history.dfdv[v]);
+      const auto value=read(next,u,v);
+      check(value);
+      for (int j=0;j<6;++j) {
+        applied[j]+=value[j];
+        magnitude[j]+=std::abs(value[j]);
+      }
+    });
+  })) return false;
+  if (!sum(applied) || !sum(magnitude)) return false;
+  return stage(a,"exchange balance",[&] {
+    check(applied);
+    report.applied_kg_s=applied[0];
+    report.applied_heat_w=applied[1];
+    std::copy_n(applied.begin()+2,3,report.applied_force_n.begin());
+    report.applied_dfdv_kg_s=applied[5];
+    for (int j=0;j<6;++j) {
+      const double saved=(1.-report.alpha)*old[j], fresh=report.alpha*report.scale*raw[j];
+      require(std::abs(applied[j]-saved-fresh)<=8.*std::numeric_limits<float>::epsilon()*
+              (magnitude[j]+std::abs(saved)+std::abs(fresh))+std::numeric_limits<float>::min(),
+              "relaxed source mismatch");
+    }
+  });
+}
+}  // namespace
+
+bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
+                   const CoastSprayPlan& plan, CoastSprayState& state,
+                   const CoastKerosene& gas, double pressure_pa, CoastSprayReport& report) {
+  CoastSprayState next;
+  CoastSprayReport local{},global{};
+  std::vector<Drop> pending,owned;
+  if (!stage(a,"prepare",[&] {
+    prepare(a,grid,layout,plan,gas,pressure_pa,state,next,pending,local);
+  })) return false;
+  if (!migrate(a,grid,layout,pending,owned,local)) return false;
+  if (!stage(a,"motion",[&] {
+    std::stable_sort(owned.begin(),owned.end(),
+                     [](const Drop& x,const Drop& y) { return x.cell<y.cell; });
+    coast_drops::move(a,grid,plan,gas,pressure_pa,owned,next,local);
+    std::partial_sum(next.offsets.begin(),next.offsets.end(),next.offsets.begin());
+    require(next.offsets.back()==local.active+1,"inconsistent parcel index");
+    auto finite=[](const auto& rows) {
+      for (const auto& row:rows)
+        for (float x:row) require(std::isfinite(x),"nonfinite parcel state");
+    };
+    finite(next.part);
+    finite(next.position_m);
+    finite(next.daughters);
+  })) return false;
+  if (!couple(a,plan,state,next,local,global)) return false;
+  state=std::move(next);
+  report=global;
+  return true;
+}
+}  // namespace hundun::detail
+#endif

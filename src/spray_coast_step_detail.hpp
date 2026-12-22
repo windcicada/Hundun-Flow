@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#pragma once
+
+#include "spray_coast_detail.hpp"
+#include "io_coast_grid_detail.hpp"
+
+namespace hundun::detail {
+struct CoastBlock;
+
+// Global count and exchange ledger. Includes the stored injection carry,
+// pending daughters and the distinction between actual liquid loss and
+// the prescribed/relaxed gas source. No gas equations are modified here.
+struct CoastSprayReport {
+  int injected{}, crossed{}, reflected{}, escaped{}, daughters{}, active{}, evaporated{};
+  double initial_kg{}, injected_kg{}, escaped_kg{}, final_kg{}, liquid_residual_kg{};
+  double raw_kg_s{}, target_kg_s{}, applied_kg_s{}, scale{}, alpha{};
+  double raw_heat_w{}, applied_heat_w{};
+  std::array<double,3> raw_force_n{}, applied_force_n{};
+  double raw_dfdv_kg_s{}, applied_dfdv_kg_s{};
+};
+
+// Collective on a.comm. Call after the gas pressure/boundary update and
+// before the gas clock commit. A failure leaves the caller's state intact.
+// Uses Hundun parcel random draws, THICK_EX and SGS breakup. This is not
+// a bitwise continuation of a Fortran process's unsaved random state.
+bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
+                   const CoastSprayPlan& plan, CoastSprayState& state,
+                   const CoastKerosene& gas, double pressure_pa,
+                   CoastSprayReport& report);
+
+namespace coast_drops {
+struct Drop {
+  std::array<float,22> data{};
+  std::array<float,3> position{};
+  int cell{};  // one-based, one-halo
+};
+double mass(const Drop& p);
+void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
+          const CoastKerosene& gas, double pressure_pa, const std::vector<Drop>& drops,
+          CoastSprayState& next, CoastSprayReport& local);
+}  // namespace coast_drops
+}  // namespace hundun::detail

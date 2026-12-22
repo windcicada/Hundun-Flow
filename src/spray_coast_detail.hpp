@@ -21,6 +21,9 @@ struct CoastSprayPlan {
   std::array<float,3> center_m{}, axis{};
   float radius_m{}, deflection_rad{}, spread_rad{}, rate_kg_s{}, speed_m_s{}, relaxation_s{};
   std::vector<CoastInjectionPoint> ring;  // Native point i at ring[i-1]
+  // Counter-based Hundun parcel stream. No intrinsic RNG image exists
+  // in the four physical COAST checkpoint streams.
+  std::uint64_t seed{};
 };
 
 // Restricted to a single archived hollow ring, stochastic vaporization

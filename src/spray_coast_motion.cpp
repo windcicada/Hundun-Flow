@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#ifdef HUNDUN_COAST_RUNTIME
+#include "spray_coast_step_detail.hpp"
+
+#include "io_coast_detail.hpp"
+#include "spray_properties_detail.hpp"
+#include "thermo_kerosene_detail.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace hundun::detail::coast_drops {
+namespace {
+constexpr double kPi=3.14159265358979323846;
+constexpr double kVanish=1.e-6; // m
+constexpr double kGas=8314.3f;
+using Vec = std::array<double,3>;
+
+double volume(double diameter) { return kPi/6.*diameter*diameter*diameter; }
+
+double cp(const PdfSpecies& s, double t) {
+  const auto& a=t>s.split ? s.high : s.low;
+  return kGas*(a[0]+t*(a[1]+t*(a[2]+t*(a[3]+t*a[4]))));
+}
+
+double enthalpy(const PdfSpecies& s, double t) {
+  const auto& a=t>s.split ? s.high : s.low;
+  double h=t*a[4]/5.;
+  for (int k=4;k>0;--k) h=(a[k-1]/k+h)*t;
+  return kGas*(h+a[5]);
+}
+
+double speed(const Vec& u, const std::array<float,22>& p) {
+  return std::hypot(u[0]-p[0],u[1]-p[1],u[2]-p[2]);
+}
+
+// The film uses the actual JANAF table and pressure, without a surrogate
+// methane material, Cantera reference-state shift, or posterior correction.
+struct Material {
+  const CoastKerosene& gas;
+  const PdfRecovery<7,4> thermal;
+  const double pressure;
+  const int vapor;
+  const double cp0;
+  Material(const CoastKerosene& m, double p)
+      : gas(m), thermal(m.recovery<4>()), pressure(p), vapor(m.vapor()),
+        cp0(cp(thermal.table[vapor],298.15f)) {}
+
+  void film(spray::detail::ThickExchangeInput& x, double t, double mu,
+            const CoastKerosene::Tuple& q) const {
+    const auto& parcel=x.parcel;
+    const double td=parcel.temperature_k;
+    const auto phase=spray::detail::evaluate_kerosene_phase(td,pressure,td);
+    if (!phase.available) throw std::runtime_error("kerosene phase state");
+    const auto& row=thermal.table[vapor];
+    const double mass=gas.weight()[vapor];
+    const double mu_v=kerosene_vapor_viscosity(td);
+    const double k_v=6.953965e-3*(cp0-1.518602e6/td-2.132759e4)*mu_v;
+    const double xs=phase.saturation_pressure_pa/pressure;
+    const double mu_s=xs*mu_v+(1-xs)*mu*std::sqrt(td/t);
+    const double tf=td+(t-td)/3.;
+    for (std::size_t j=0; j<q.size(); ++j) x.gas_cp_j_per_kg_k+=cp(thermal.table[j],tf)*q[j];
+    x.gas_dynamic_viscosity_pa_s=mu_s+(mu-mu_s)/3.;
+    x.prandtl_number=cp(row,td)*mu_v/(mass*k_v);
+    x.gas_temperature_k=t;
+    x.boiling_temperature_k=phase.boiling_temperature_k;
+    x.vapor_absolute_thermochemical_enthalpy_j_per_kg=enthalpy(row,td)/mass;
+    auto& l=x.liquid_properties;
+    l.density_kg_per_m3=phase.liquid_density_kg_per_m3;
+    l.cp_j_per_kg_k=phase.liquid_cp_j_per_kg_k;
+    l.latent_heat_j_per_kg=phase.latent_heat_j_per_kg;
+    l.saturation_pressure_pa=phase.saturation_pressure_pa;
+    l.surface_tension_n_per_m=1.550388e-5*std::pow(684.26-td,1.222222);
+  }
+};
+
+struct Cell {
+  Vec velocity{};
+  CoastKerosene::Tuple moles{};
+  double rho{}, mu{}, t{}, q{}, eps{}, length{};
+};
+
+struct GasFields {
+  int stride, first, components, fields;
+  const float *f, *rho, *temp, *visc, *q, *eps, *sgs;
+  const int* fluid;
+  explicit GasFields(CoastBlock& a)
+      : stride(a.n), first(a.pdf.first_physical()), components(a.pdf.components),
+        fields(a.pdf.fields), f(a.f("f")), rho(a.f("rho")), temp(a.f("temp")),
+        visc(a.f("visc")), q(a.has("q")?a.f("q"):nullptr),
+        eps(a.has("eps")?a.f("eps"):nullptr), sgs(a.f("gam_sgs")), fluid(a.i("imbflag")) {}
+
+  Cell sample(int p, float volume_m3, double cs) const {
+    Cell c;
+    c.length=std::cbrt(std::abs(double(volume_m3)));
+    c.rho=rho[p];
+    c.mu=visc[p];
+    c.t=temp[p];
+    if (fluid[p]!=1 || !(c.rho>0 && c.mu>0 && c.t>0 && c.length>0))
+      throw std::runtime_error("invalid droplet gas cell "+std::to_string(p));
+    for (int d=0;d<3;++d) c.velocity[d]=f[d*stride+p];
+    for (int j=0;j<fields;++j) {
+      const float* field=f+(first+j*components)*stride+p;
+      for (int i=0;i<components-1;++i) c.moles[i]+=std::max(0.f,field[i*stride])/fields;
+    }
+    // Smagorinsky supplies q and eps, or equivalently mu_sgs and Cs.
+    // Use the same dynamic-viscosity definition as the native spray law.
+    const double eddy=std::max(0.f,sgs[p]);
+    c.q=q ? q[p] : 0.;
+    c.eps=eps ? eps[p] : 0.;
+    if ((c.q==0 || c.eps==0) && eddy>0) {
+      if (!(cs>0)) throw std::runtime_error("missing Smagorinsky coefficient");
+      const double length=cs*c.length;
+      const double strain=eddy/(c.rho*length*length);
+      if (!c.q) c.q=std::pow(eddy*c.length*strain*strain/c.rho,2./3.);
+      if (!c.eps) c.eps=(eddy+c.mu)*strain*strain;
+    }
+    if (!(c.q>=0 && c.eps>=0)) throw std::runtime_error("invalid SGS state");
+    return c;
+  }
+};
+
+double normal(spray::ParcelRandomAddress address, unsigned i) {
+  const double u=1.-spray::parcel_uniform_01(address,2*i);
+  const double angle=2*kPi*spray::parcel_uniform_01(address,2*i+1);
+  return std::clamp(std::sqrt(-2.*std::log(u))*std::cos(angle),-3.,3.);
+}
+
+// Explicit displacement, implicit relaxation with deformation-dependent
+// drag, and an SGS forcing in the droplet velocity. The implicit force
+// derivative is positive. Its gas momentum contribution has opposite sign.
+double drift(Drop& d, const Cell& c, const spray::detail::ThickExchangeInput& x,
+             const CoastSprayPlan& plan, spray::ParcelRandomAddress draw,
+             Vec& drag) {
+  const auto& old=x.parcel;
+  const double dt=x.duration_s, diameter=old.droplet_diameter_m;
+  const double slip=speed(c.velocity,d.data);
+  const double density=x.liquid_properties.density_kg_per_m3;
+  const double re=c.rho*slip*diameter/c.mu;
+  double tau=density*diameter*diameter/(18.*c.mu);
+  if (re>0) {
+    double cd=re>1000 ? .424 : 24./re*(1.+std::pow(re,2./3.)/6.);
+    const double we=c.rho*slip*slip*diameter/x.liquid_properties.surface_tension_n_per_m;
+    if (cd<2.) cd+=(2.-cd)*std::min(1.,we/40.);
+    tau=4.*density*diameter/(3.*c.rho*cd*slip);
+  }
+  const double stochastic=c.q>0 ? std::sqrt(plan.c0*c.q*dt/
+      (tau*std::pow(tau*std::sqrt(c.q)/c.length,.6))) : 0.;
+  const double deriv=old.droplet_mass_kg*old.multiplicity/tau;
+  for (int j=0;j<3;++j) {
+    const double u=old.velocity_m_per_s[j];
+    d.position[j]=float(old.position_m[j]+dt*u);
+    const double predicted=(u+c.velocity[j]*dt/tau)/(1.+dt/tau);
+    d.data[j]=float(predicted+stochastic*normal(draw,j)/(1.+dt/tau));
+    drag[j]=deriv*(c.velocity[j]-predicted);
+  }
+  return deriv;
+}
+
+bool fragment(Drop& d, const Cell& c, const CoastSprayPlan& plan,
+              const spray::detail::ThickExchangeInput& x, spray::ParcelRandomAddress draw,
+              CoastSprayState& next, double& vanished_kg) {
+  auto& p=d.data;
+  spray::SgsBreakupInput b;
+  if (!(p[11]>=0 && p[11]<=7 && std::floor(p[11])==p[11]))
+    throw std::runtime_error("invalid native breakup clock");
+  b.history={p[12],p[13],p[10],p[8],std::uint8_t(p[11])};
+  b.droplet_diameter_m=p[3]*1.e-6;
+  b.relative_speed_m_per_s=speed(c.velocity,p);
+  b.gas_density_kg_per_m3=c.rho;
+  b.liquid_density_kg_per_m3=x.liquid_properties.density_kg_per_m3;
+  b.surface_tension_n_per_m=x.liquid_properties.surface_tension_n_per_m;
+  b.gas_dynamic_viscosity_pa_s=c.mu;
+  b.dissipation_m2_per_s3=c.eps;
+  b.duration_s=x.duration_s;
+  b.stochastic_coefficient=plan.csb;
+  draw.purpose=spray::ParcelRandomPurpose::breakup_quantile;
+  b.daughter_uniform_01=spray::parcel_uniform_01(draw,0);
+  const auto y=spray::evaluate_sgs_breakup(b);
+  if (!y.succeeded()) throw std::runtime_error("SGS breakup state");
+  p[8]=float(y.candidate.rate_age_s);
+  p[9]=float(y.kolmogorov_length_m*1.e6);
+  p[10]=float(y.candidate.mean_rate_per_s);
+  p[12]=float(y.candidate.mean_dissipation_m2_per_s3);
+  p[13]=float(y.candidate.dissipation_age_s);
+  p[14]=float(y.weber_number);
+  p[15]=float(y.deterministic_rate_per_s);
+  p[16]=float(y.stochastic_rate_per_s);
+  if (!y.breakup_requested) return false;
+  for (double ratio:y.daughter_diameter_ratios) {
+    const double diameter=b.droplet_diameter_m*ratio;
+    if (diameter<=kVanish) {
+      vanished_kg+=volume(diameter)*kerosene_liquid_density(p[5])*p[4];
+      continue;
+    }
+    next.daughters.push_back({d.position[0],d.position[1],d.position[2],p[0],p[1],p[2],
+                              float(diameter*1.e6),p[4],p[5],float(d.cell)});
+  }
+  return true;
+}
+}  // namespace
+
+double mass(const Drop& d) {
+  const auto& p=d.data;
+  const double m=volume(p[3]*1.e-6)*p[4]*kerosene_liquid_density(p[5]);
+  if (!(p[3]>0 && p[4]>0 && p[5]>43 && p[5]<684.26 && m>0 && std::isfinite(m)))
+    throw std::runtime_error("invalid liquid drop state");
+  return m;
+}
+
+void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
+          const CoastKerosene& gas, double pressure_pa, const std::vector<Drop>& drops,
+          CoastSprayState& next, CoastSprayReport& local) {
+  if (drops.empty()) return;
+  const GasFields fields(a);
+  const Material material(gas,pressure_pa);
+  const double dt=a.dt;
+  const double cs=a.has("cs0") ? *a.f("cs0") : 0.;
+  const int nx=a.nx+2, ny=a.ny+2;
+  int previous=-1;
+  Cell c;
+  for (std::size_t i=0;i<drops.size();++i) {
+    auto d=drops[i];
+    const int u=d.cell-1;
+    const int v=grid.offset(1+u%nx,1+(u/nx)%ny,1+u/(nx*ny));
+    if (previous!=u) {
+      c=fields.sample(v,grid.jacobian[v],cs);
+      previous=u;
+    }
+    auto& p=d.data;
+    spray::ParcelRandomAddress draw{plan.seed,std::uint64_t(next.history.spray_step),
+                                    std::uint64_t(a.rank),i,
+                                    spray::ParcelRandomPurpose::injection_direction};
+    spray::detail::ThickExchangeInput x;
+    auto& old=x.parcel;
+    old.id=spray::make_stable_parcel_id(draw);
+    old.liquid_material_fingerprint=1; // Only the admitted kerosene phase.
+    old.owner_global_cell=(std::uint64_t(a.rank)<<32)|std::uint64_t(v);
+    old.droplet_diameter_m=p[3]*1.e-6;
+    old.temperature_k=p[5];
+    old.multiplicity=p[4];
+    old.droplet_mass_kg=mass(d)/p[4];
+    for (int j=0;j<3;++j) {
+      old.position_m[j]=d.position[j];
+      old.velocity_m_per_s[j]=p[j];
+    }
+    x.duration_s=dt;
+    material.film(x,c.t,c.mu,c.moles);
+    Vec drag{};
+    const double dfdv=drift(d,c,x,plan,draw,drag);
+    // THICK_EX has no A-S stochastic mass increment. Its mass and heat
+    // use the same endpoint, including its boiling-temperature limit.
+    const auto y=spray::detail::evaluate_thick_exchange(x);
+    if (!y.succeeded()) throw std::runtime_error("THICK_EX state at cell "+std::to_string(v));
+    const auto& candidate=y.candidate_parcel;
+    p[5]=float(candidate.temperature_k);
+    const double remaining=candidate.droplet_mass_kg*old.multiplicity;
+    const double density=kerosene_liquid_density(p[5]);
+    const double diameter=std::cbrt(6.*candidate.droplet_mass_kg/(density*kPi));
+    p[3]=float(diameter*1.e6);
+    p[20]=float(c.t);
+    p[21]=float(density*diameter*diameter/(18.*x.gas_dynamic_viscosity_pa_s));
+    double vanished=0;
+    bool retain=false;
+    if (diameter<=kVanish) {
+      vanished=remaining;
+      ++local.evaporated;
+    } else if (!fragment(d,c,plan,x,draw,next,vanished)) retain=true;
+    const double dm=y.exchange.parcel_liquid_mass_delta_kg-vanished;
+    const double h_liquid=x.vapor_absolute_thermochemical_enthalpy_j_per_kg
+        -x.liquid_properties.latent_heat_j_per_kg
+        +x.liquid_properties.cp_j_per_kg_k*(p[5]-old.temperature_k);
+    const double dh=y.exchange.parcel_thermochemical_enthalpy_delta_j-vanished*h_liquid;
+    p[18]=p[19]=float(-dm);
+    next.mass_kg_s[u]+=float(dm/dt);
+    next.heat_w[u]+=float(dh/dt);
+    next.history.dfdv[v]+=float(dfdv);
+    for (int j=0;j<3;++j) next.force_n[j][u]+=float(drag[j]+p[j]*dm/dt);
+    if (retain) {
+      next.cell.push_back(d.cell);
+      next.index.push_back(int(next.cell.size()));
+      next.position_m.push_back(d.position);
+      next.part.push_back(p);
+      ++next.offsets[d.cell];
+      local.final_kg+=mass(d);
+    }
+  }
+  local.active=int(next.part.size());
+  local.daughters=int(next.daughters.size());
+  for (const auto& r:next.daughters)
+    local.final_kg+=volume(r[6]*1.e-6)*kerosene_liquid_density(r[8])*r[7];
+}
+}  // namespace hundun::detail::coast_drops
+#endif
