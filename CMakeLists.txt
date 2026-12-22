@@ -54,6 +54,8 @@ set(hundun_coast
   src/app_step.cpp
   src/io_coast_restart.cpp
   src/io_coast_spray.cpp
+  src/spray_coast.cpp
+  src/chem_coast_kerosene.cpp
   src/io_coast_mesh.cpp
   src/io_coast_screen.cpp
   src/io_coast_visit.cpp
