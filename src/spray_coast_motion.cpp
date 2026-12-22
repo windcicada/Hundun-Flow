@@ -81,24 +81,6 @@ struct Cell {
   double rho{}, mu{}, t{}, q{}, eps{}, length{};
 };
 
-struct Support {
-  int count{};
-  std::array<int,27> site{};
-  std::array<double,27> weight{};
-  void deposit(Receivers& receivers,const Transfer& exchange) const {
-    for (int i=0;i<count;++i) {
-      const int p=site[i];
-      auto& bin=receivers.bins.at(int(receivers.rank[p]));
-      Transfer t{int(receivers.cell[p])};
-      for (int j=0;j<5;++j) {
-        t.gas[j]=weight[i]*exchange.gas[j];
-        t.loss[j]=weight[i]*exchange.loss[j];
-      }
-      bin.push_back(t);
-    }
-  }
-};
-
 struct GasFields {
   int stride, first, components, fields;
   const float *f, *rho, *temp, *visc, *q, *eps;
@@ -123,26 +105,14 @@ struct GasFields {
   // Each vertex is the average of its eight surrounding cell centers.
   // Composing that average with trilinear interpolation gives the tensor
   // weights [(1-x)/2, 1/2, x/2] for the three neighbors along each axis.
-  // Use the same normalized fluid support for interpolation and its
-  // transpose. The chemistry composition remains the owner-cell mixture.
-  Cell sample(const CoastGrid& grid, int p, const Vec& logical, Cell c,
-              const Receivers& receivers,Support& support) const {
-    double sum=0.;
+  // Composition and source deposition use the owner cell.
+  Cell sample(const CoastGrid& grid, int p, const Vec& logical, Cell c) const {
     std::array<Vec,3> w;
     for (int j=0;j<3;++j) w[j]={.5*(1.-logical[j]),.5,.5*logical[j]};
     for (int k=0;k<3;++k) for (int j=0;j<3;++j) for (int i=0;i<3;++i) {
       const double weight=w[0][i]*w[1][j]*w[2][k];
       if (weight==0.) continue;
       const int v=p+(i-1)+(j-1)*grid.sy()+(k-1)*grid.sz();
-      if (receivers.rank[v]<0) continue;
-      sum+=weight;
-      support.site[support.count]=v;
-      support.weight[support.count++]=weight;
-    }
-    if (!(sum>0.)) throw std::runtime_error("empty parcel support");
-    for (int i=0;i<support.count;++i) {
-      const int v=support.site[i];
-      const double weight=(support.weight[i]/=sum);
       for (int d=0;d<3;++d) c.velocity[d]+=weight*f[d*stride+v];
       c.rho+=weight*rho[v];
       c.mu+=weight*visc[v];
@@ -249,7 +219,7 @@ double mass(const Drop& d) {
 
 void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
           const CoastKerosene& gas, double pressure_pa, const std::vector<Drop>& drops,ParcelStream& random,
-          CoastSprayState& next, CoastSprayReport& local, Receivers& receivers) {
+          CoastSprayState& next, CoastSprayReport& local, std::vector<Transfer>& transfer) {
   if (drops.empty()) return;
   const GasFields fields(a);
   const Material material(gas,pressure_pa);
@@ -280,9 +250,9 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     if (previous!=u) {
       owner=fields.owner(v,grid.jacobian[v]);
       previous=u;
+      transfer.push_back({u});
     }
-    Support support;
-    const auto c=fields.sample(grid,v,d.logical,owner,receivers,support);
+    const auto c=fields.sample(grid,v,d.logical,owner);
     auto& p=d.data;
     spray::ParcelRandomAddress draw{0,std::uint64_t(next.history.spray_step),
                                     std::uint64_t(a.rank),i,
@@ -346,7 +316,7 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     const double hv=x.vapor_absolute_thermochemical_enthalpy_j_per_kg;
     const double latent=x.liquid_properties.latent_heat_j_per_kg;
     const double h0=hv-latent;
-    Transfer exchange;
+    auto& exchange=transfer.back();
     exchange.gas[0]-=dm/dt;
     exchange.gas[1]-=dh/dt;
     exchange.loss[0]+=(m0-m1)/dt;
@@ -364,7 +334,6 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
       exchange.gas[2+j]+=carried-impulse;
       exchange.loss[2+j]+=(m0*u-m1*p[j])/dt;
     }
-    support.deposit(receivers,exchange);
     if (retain) keep(d);
   }
   local.active=int(next.part.size())-local.parked;

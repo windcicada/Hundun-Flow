@@ -230,15 +230,15 @@ int owner(const CoastGrid& grid, const CoastDecomp& layout, const int* fluid,
   throw std::runtime_error("parcel could not be located");
 }
 
-int displacements(const std::vector<int>& counts,std::vector<int>& offset,int width=sizeof(Drop)) {
+int displacements(const std::vector<int>& counts,std::vector<int>& offset) {
   int total=0;
   for (std::size_t i=0;i<counts.size();++i) {
     require(counts[i]>=0 && counts[i]<=INT32_MAX-total,"parcel message overflow");
     offset[i]=total;
     total+=counts[i];
   }
-  require(total%width==0,"incomplete parcel message");
-  return total/width;
+  require(total%sizeof(Drop)==0,"incomplete parcel message");
+  return total/int(sizeof(Drop));
 }
 
 // Reverse the gas face routes, exchanging native records only for parcels
@@ -402,48 +402,6 @@ void exchange_cells(const CoastBlock& a, Fn visit) {
   });
 }
 
-// Send only nonzero stencil contributions to their original fluid owners.
-// The same halo exchange as the velocity gather resolves shared corners.
-bool distribute(CoastBlock& a,coast_drops::Receivers& receivers,
-                std::vector<coast_drops::Transfer>& transfer) {
-  using Entry=coast_drops::Transfer;
-  static_assert(std::is_trivially_copyable_v<Entry>);
-  const int n=int(receivers.bins.size());
-  std::vector<int> send(n),receive(n),to(n),from(n);
-  std::vector<Entry> outgoing;
-  if (!stage(a,"scatter parcels",[&] {
-    for (int i=0;i<n;++i) {
-      const auto& bin=receivers.bins[i];
-      require(bin.size()<=INT32_MAX/sizeof(Entry),"spray source overflow");
-      send[i]=int(bin.size()*sizeof(Entry));
-      outgoing.insert(outgoing.end(),bin.begin(),bin.end());
-    }
-    displacements(send,to,sizeof(Entry));
-  })) return false;
-  if (MPI_Alltoall(send.data(),1,MPI_INT,receive.data(),1,MPI_INT,a.comm)!=MPI_SUCCESS)
-    return false;
-  if (!stage(a,"source sizes",[&] {
-    transfer.resize(displacements(receive,from,sizeof(Entry)));
-  })) return false;
-  Entry unused{};
-  if (MPI_Alltoallv(outgoing.empty()?&unused:outgoing.data(),send.data(),to.data(),MPI_BYTE,
-                    transfer.empty()?&unused:transfer.data(),receive.data(),from.data(),MPI_BYTE,
-                    a.comm)!=MPI_SUCCESS) return false;
-  return stage(a,"sum parcel sources",[&] {
-    std::stable_sort(transfer.begin(),transfer.end(),
-                     [](const Entry& x,const Entry& y){return x.cell<y.cell;});
-    std::size_t count=0;
-    for (const auto& x:transfer) {
-      if (!count || transfer[count-1].cell!=x.cell) transfer[count++]=x;
-      else for (int j=0;j<5;++j) {
-        transfer[count-1].gas[j]+=x.gas[j];
-        transfer[count-1].loss[j]+=x.loss[j];
-      }
-    }
-    transfer.resize(count);
-  });
-}
-
 // Parcel velocities already include the full drag impulse. Deposit its
 // reaction once. An additional gas-side DFDV would create a second impulse.
 // Imported sources describe the old interval and never enter this step.
@@ -458,7 +416,6 @@ bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& st
   if (!stage(a,"current exchange",[&] {
     for (const auto& x:transfer) {
       const int u=x.cell;
-      require(u>=0 && std::size_t(u)<next.mass_kg_s.size(),"invalid receiver");
       next.mass_kg_s[u]=float(-x.gas[0]);
       next.heat_w[u]=float(-x.gas[1]);
       for (int j=0;j<3;++j) next.force_n[j][u]=float(-x.gas[2+j]);
@@ -533,23 +490,10 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
   // Interpolation needs a complete one-cell shell including edges and
   // corners, even on ranks whose particle list is still empty. This is
   // a single packed exchange of carrier halos, not a second flow solve.
-  coast_drops::Receivers receivers;
-  std::array<float*,10> fields{};
+  std::array<float*,8> fields{};
   if (!stage(a,"carrier channels",[&] {
     auto* f=a.f("f");
-    receivers.rank.assign(a.n,-1.f);
-    receivers.cell.assign(a.n,-1.f);
-    receivers.bins.resize(layout.owned.size());
-    require(next.mass_kg_s.size()<=16777216 && layout.owned.size()<=16777216,
-            "spray owner index exceeds exact halo precision");
-    const auto* fluid=a.i("imbflag");
-    exchange_cells(a,[&](int u,int v) {
-      if (fluid[v]!=1) return;
-      receivers.rank[v]=float(a.rank);
-      receivers.cell[v]=float(u);
-    });
-    fields={f,f+a.n,f+2*a.n,a.f("rho"),a.f("temp"),a.f("visc"),a.f("q"),a.f("eps"),
-            receivers.rank.data(),receivers.cell.data()};
+    fields={f,f+a.n,f+2*a.n,a.f("rho"),a.f("temp"),a.f("visc"),a.f("q"),a.f("eps")};
   })) return false;
   a.linear().exchange(fields.data(),int(fields.size()),2,1,true);
   if (!stage(a,"motion",[&] {
@@ -565,7 +509,7 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
     };
     std::stable_sort(owned.begin(),owned.end(),
                      [&](const Drop& x,const Drop& y) { return key(x)<key(y); });
-    coast_drops::move(a,grid,plan,gas,pressure_pa,owned,random,next,local,receivers);
+    coast_drops::move(a,grid,plan,gas,pressure_pa,owned,random,next,local,transfer);
     std::partial_sum(next.offsets.begin(),next.offsets.end(),next.offsets.begin());
     require(next.offsets.back()==local.active+local.parked+1,"inconsistent parcel index");
     auto finite=[](const auto& rows) {
@@ -576,7 +520,6 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
     finite(next.position_m);
     finite(next.daughters);
   })) return false;
-  if (!distribute(a,receivers,transfer)) return false;
   if (!couple(a,plan,state,next,local,global,transfer)) return false;
   state=std::move(next);
   report=global;
