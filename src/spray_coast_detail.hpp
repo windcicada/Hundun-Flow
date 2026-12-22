@@ -35,7 +35,7 @@ struct CoastDropRef {
 
 struct CoastSpraySource {
   std::size_t gas;
-  double vapor_kg_s, vapor_kmol_s;  // Positive into the gas. Already relaxed.
+  double vapor_kg_s, vapor_kmol_s;  // Positive into the gas. As stored in the source arrays.
   float heat_w;
   std::array<float,3> force_n;
   float dfdv_kg_s;

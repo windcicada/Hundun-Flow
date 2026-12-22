@@ -181,8 +181,8 @@ struct Stage {
 
   Stage(CoastBlock& a,const CoastKerosene& chemistry,const CoastSprayState& spray)
     : gas(chemistry), id(gas), streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")},
-      liquid{spray.mass_kg_s.data(),spray.heat_w.data(),a.f("field_temperature"),
-             gas.plan().inverse[id.fuel],gas.plan().groups,float(gas.weight()[id.fuel])},
+      liquid{spray.mass_kg_s.data(),spray.heat_w.data(),
+             gas.plan().inverse[id.fuel],float(gas.weight()[id.fuel])},
       small(a.small), activation(a.arrays["kerosene_activation"].allocate<int>(a.n)),
       carrier_t(a.f("temp")), carrier_rho(a.f("rho")),
       old_density(carrier_rho,carrier_rho+a.n), volume(a.f("ajc")) {}

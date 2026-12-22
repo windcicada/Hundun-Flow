@@ -15,7 +15,7 @@ bool SprayRun::finish(CoastBlock& a) {
   const auto *rate=a.f("drhodt"),*rho=a.f("rho"),*old=a.f("rhold"),*vol=a.f("ajc");
   const auto *u=a.f("gi"),*v=a.f("gj"),*w=a.f("gk");
   const PdfLayout box{a.nx,a.ny,a.nz};
-  double ledger[9]{};
+  double ledger[9]{},peak=0.;
   box.each(0,[&](const int*,int p,int q) {
     if (!flag[p]) return;
     const double storage=double(rate[p])*vol[p];
@@ -29,25 +29,21 @@ bool SprayRun::finish(CoastBlock& a) {
     ledger[3]+=source;
     ledger[4]+=projected+net-source;
     ledger[5]+=std::abs(projected+net-source);
+    peak=std::max(peak,std::abs(change+net-source));
     ledger[7]+=std::abs(change+net-source);
     ledger[8]+=projected;
     ledger[6]+=std::abs(projected)+std::abs(net)+std::abs(source);
   });
   MPI_Allreduce(MPI_IN_PLACE,ledger,9,MPI_DOUBLE,MPI_SUM,a.comm);
+  MPI_Allreduce(MPI_IN_PLACE,&peak,1,MPI_DOUBLE,MPI_MAX,a.comm);
   for (double term:ledger) if (!std::isfinite(term)) return false;
   if (!a.rank) std::printf("CONTINUITY kg_s storage_aux=%.12g storage_carrier=%.12g net=%.12g source=%.12g "
-      "residual=%.12g L1=%.12g magnitude=%.12g projected=%.12g carrier_residual=%.12g carrier_L1=%.12g aux_residual=%.12g\n",
+      "residual=%.12g L1=%.12g magnitude=%.12g projected=%.12g carrier_residual=%.12g carrier_L1=%.12g aux_residual=%.12g carrier_peak=%.12g\n",
       ledger[0],ledger[1],ledger[2],
       ledger[3],ledger[4],ledger[5],ledger[6],ledger[8],ledger[1]+ledger[2]-ledger[3],ledger[7],
-      ledger[0]+ledger[2]-ledger[3]);
+      ledger[0]+ledger[2]-ledger[3],peak);
   if (!update_kerosene_mixing(a,*gas)) return false;
-  // Finish the gas boundary pass before particles sample the two-layer
-  // velocity storage. Do not clear the exchanged mechanical pressure.
-  float* velocity=a.f("f");
-  for (int p=0;p<a.n;++p)
-    if (!flag[p]) velocity[p]=velocity[p+a.n]=velocity[p+2*a.n]=0.f;
-  CoastSprayReport r;
-  if (!advance_spray(a,grid,layout,injection,state,*gas,pressure,r)) return false;
+  const auto& r=exchange;
   if (!a.rank) {
     std::printf("FRAGMENTS policy=%s restored=%d deferred=%d parked=%d deferred_kg=%.12g\n",
                 injection.prefix ? "prefix" : "all",r.restored,r.deferred,r.parked,r.deferred_kg);
@@ -57,17 +53,20 @@ bool SprayRun::finish(CoastBlock& a) {
                 r.escaped,r.breakups,2*r.breakups,r.depleted_daughters,r.daughters,r.active,r.evaporated,r.liquid_residual_kg);
     std::printf("LIQUID initial_kg=%.12g injected_kg=%.12g escaped_kg=%.12g final_kg=%.12g\n",
                 r.initial_kg,r.injected_kg,r.escaped_kg,r.final_kg);
-    std::printf("EXCHANGE raw_kg_s=%.12g target_kg_s=%.12g applied_kg_s=%.12g scale=%.12g alpha=%.12g\n",
-                r.raw_kg_s,r.target_kg_s,r.applied_kg_s,r.scale,r.alpha);
+    std::printf("EXCHANGE raw_kg_s=%.12g target_kg_s=%.12g applied_kg_s=%.12g scale=1 alpha=1 timing=current\n",
+                r.expected[0],r.target_kg_s,ledger[3]);
     const double combined=(ledger[1]+ledger[2])*a.dt+r.final_kg+r.escaped_kg-r.injected_kg-r.initial_kg;
-    std::printf("COUPLING combined_kg=%.12g lag_kg=%.12g relaxation_kg=%.12g normalization_kg=%.12g\n",
-                combined,(ledger[3]-r.applied_kg_s)*a.dt,(r.applied_kg_s-r.target_kg_s)*a.dt,
-                (r.target_kg_s-r.raw_kg_s)*a.dt);
-    std::printf("SOURCE raw_W=%.12g applied_W=%.12g raw_N=%.10g,%.10g,%.10g "
-                "applied_N=%.10g,%.10g,%.10g raw_dfdv=%.10g applied_dfdv=%.10g\n",
-                r.raw_heat_w,r.applied_heat_w,r.raw_force_n[0],r.raw_force_n[1],r.raw_force_n[2],
-                r.applied_force_n[0],r.applied_force_n[1],r.applied_force_n[2],
-                r.raw_dfdv_kg_s,r.applied_dfdv_kg_s);
+    std::printf("COUPLING combined_kg=%.12g deferred_kg=%.12g carry_kg=%.12g\n",
+                combined,r.deferred_kg,state.excess_kg);
+    constexpr const char* name[]={"mass_kg_s","enthalpy_W","x_N","y_N","z_N","dfdv_kg_s"};
+    for (int j=0;j<6;++j)
+      std::printf("TRANSFER channel=%s imported=%.12g loss=%.12g gas=%.12g L1=%.12g peak=%.12g\n",
+                  name[j],r.imported[j],r.expected[j],r.delivered[j],r.l1[j],r.peak[j]);
+    std::printf("THERMAL vapor_W=%.12g latent_W=%.12g sensible_W=%.12g\n",
+                r.vapor_w,r.latent_w,r.sensible_w);
+    for (int j=0;j<3;++j)
+      std::printf("IMPULSE axis=%d vapor_N=%.12g drag_N=%.12g fluctuation_N=%.12g\n",
+                  j,r.vapor_n[j],r.drag_n[j],r.fluctuation_n[j]);
   }
   return a.minimum(state.history.step==*a.i("istep")+1 ? 1.f : 0.f)>0;
 }

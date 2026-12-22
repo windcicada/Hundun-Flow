@@ -76,7 +76,7 @@ struct Material {
 };
 
 struct Cell {
-  Vec velocity{}, center{};
+  Vec velocity{};
   CoastKerosene::Tuple moles{};
   double rho{}, mu{}, t{}, q{}, eps{}, length{};
 };
@@ -95,7 +95,6 @@ struct GasFields {
     c.length=std::cbrt(std::abs(double(volume_m3)));
     if (fluid[p]!=1 || !(rho[p]>0 && visc[p]>0 && temp[p]>0 && c.length>0))
       throw std::runtime_error("invalid droplet gas cell "+std::to_string(p));
-    for (int d=0;d<3;++d) c.center[d]=f[d*stride+p];
     for (int j=0;j<fields;++j) {
       const float* field=f+(first+j*components)*stride+p;
       for (int i=0;i<components-1;++i) c.moles[i]+=std::max(0.f,field[i*stride])/fields;
@@ -106,7 +105,7 @@ struct GasFields {
   // Each vertex is the average of its eight surrounding cell centers.
   // Composing that average with trilinear interpolation gives the tensor
   // weights [(1-x)/2, 1/2, x/2] for the three neighbors along each axis.
-  // Composition, source deposition and implicit drag use the owner cell.
+  // Composition and source deposition use the owner cell.
   Cell sample(const CoastGrid& grid, int p, const Vec& logical, Cell c) const {
     std::array<Vec,3> w;
     for (int j=0;j<3;++j) w[j]={.5*(1.-logical[j]),.5,.5*logical[j]};
@@ -127,10 +126,9 @@ struct GasFields {
   }
 };
 
-// Explicit displacement, implicit relaxation with deformation-dependent
-// drag, and an SGS forcing in the droplet velocity. The implicit force
-// derivative is positive. Its gas momentum contribution has opposite sign.
-double drift(Drop& d, const Cell& c, const spray::detail::ThickExchangeInput& x,
+// Implicit liquid slip, sampled on the incoming gas. The stochastic
+// impulse is accounted for separately from the deterministic drag.
+void drift(Drop& d, const Cell& c, const spray::detail::ThickExchangeInput& x,
              const CoastSprayPlan& plan, ParcelStream& random,
              Vec& drag) {
   const auto& old=x.parcel;
@@ -154,9 +152,8 @@ double drift(Drop& d, const Cell& c, const spray::detail::ThickExchangeInput& x,
     const double predicted=(u+c.velocity[j]*dt/tau)/(1.+dt/tau);
     const double deviate=c.q>0 ? std::clamp(random.normal(),-3.f,3.f) : 0.f;
     d.data[j]=float(predicted+stochastic*deviate/(1.+dt/tau));
-    drag[j]=deriv*(c.center[j]-predicted);
+    drag[j]=deriv*(c.velocity[j]-predicted);
   }
-  return deriv;
 }
 
 bool fragment(Drop& d, const Cell& c, const CoastSprayPlan& plan,
@@ -222,7 +219,7 @@ double mass(const Drop& d) {
 
 void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
           const CoastKerosene& gas, double pressure_pa, const std::vector<Drop>& drops,ParcelStream& random,
-          CoastSprayState& next, CoastSprayReport& local, std::vector<VaporForce>& vapor) {
+          CoastSprayState& next, CoastSprayReport& local, std::vector<Transfer>& transfer) {
   if (drops.empty()) return;
   const GasFields fields(a);
   const Material material(gas,pressure_pa);
@@ -253,7 +250,7 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     if (previous!=u) {
       owner=fields.owner(v,grid.jacobian[v]);
       previous=u;
-      vapor.push_back({u,{}});
+      transfer.push_back({u});
     }
     const auto c=fields.sample(grid,v,d.logical,owner);
     auto& p=d.data;
@@ -276,9 +273,10 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     x.duration_s=dt;
     material.film(x,c.t,c.mu,c.moles);
     Vec drag{};
-    const double dfdv=drift(d,c,x,plan,random,drag);
+    drift(d,c,x,plan,random,drag);
     // The native caller transfers a sub-threshold injected drop directly.
     // Above the threshold, THICK_EX advances mass and temperature first.
+    double end_temperature=old.temperature_k;
     double remaining=old.droplet_mass_kg*old.multiplicity, dm=0., dh=0.;
     if (p[3]>vanish_um) {
       // The stochastic evaporation stage precedes THICK_EX. Its unused
@@ -286,7 +284,8 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
       (void)random.normal();
       const auto y=spray::detail::evaluate_thick_exchange(x);
       if (!y.succeeded()) throw std::runtime_error("THICK_EX state at cell "+std::to_string(v));
-      p[5]=float(y.candidate_parcel.temperature_k);
+      end_temperature=y.candidate_parcel.temperature_k;
+      p[5]=float(end_temperature);
       remaining=y.candidate_parcel.droplet_mass_kg*old.multiplicity;
       dm=y.exchange.parcel_liquid_mass_delta_kg;
       dh=y.exchange.parcel_thermochemical_enthalpy_delta_j;
@@ -306,16 +305,34 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     dm-=vanished;
     const double h_liquid=x.vapor_absolute_thermochemical_enthalpy_j_per_kg
         -x.liquid_properties.latent_heat_j_per_kg
-        +x.liquid_properties.cp_j_per_kg_k*(p[5]-old.temperature_k);
+        +x.liquid_properties.cp_j_per_kg_k*(end_temperature-old.temperature_k);
     dh-=vanished*h_liquid;
     p[18]=p[19]=float(-dm);
-    next.mass_kg_s[u]+=float(dm/dt);
-    next.heat_w[u]+=float(dh/dt);
-    next.history.dfdv[v]+=float(dfdv);
+    // THICK_EX uses the liquid reference hv(T0)-L(T0) and a frozen cp.
+    // The remaining liquid includes both retained daughters. Tiny remnants
+    // that disappear transfer their liquid enthalpy, not a second latent heat.
+    const double m0=old.droplet_mass_kg*old.multiplicity;
+    const double m1=remaining-vanished;
+    const double hv=x.vapor_absolute_thermochemical_enthalpy_j_per_kg;
+    const double latent=x.liquid_properties.latent_heat_j_per_kg;
+    const double h0=hv-latent;
+    auto& exchange=transfer.back();
+    exchange.gas[0]-=dm/dt;
+    exchange.gas[1]-=dh/dt;
+    exchange.loss[0]+=(m0-m1)/dt;
+    exchange.loss[1]+=(m0*h0-m1*h_liquid)/dt;
+    local.vapor_w-=dm*hv/dt;
+    local.latent_w-=dm*latent/dt;
+    local.sensible_w+=m1*(h_liquid-h0)/dt;
     for (int j=0;j<3;++j) {
-      const double momentum=p[j]*dm/dt;
-      vapor.back().force_n[j]+=float(momentum);
-      next.force_n[j][u]+=float(drag[j]+momentum);
+      const double u=old.velocity_m_per_s[j];
+      const double impulse=m0*(p[j]-u)/dt;
+      const double carried=-p[j]*dm/dt;
+      local.vapor_n[j]+=carried;
+      local.drag_n[j]-=drag[j];
+      local.fluctuation_n[j]+=drag[j]-impulse;
+      exchange.gas[2+j]+=carried-impulse;
+      exchange.loss[2+j]+=(m0*u-m1*p[j])/dt;
     }
     if (retain) keep(d);
   }

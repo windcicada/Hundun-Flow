@@ -98,9 +98,13 @@ bool balance_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
                     const CorrectionGrid& g,float* const* flux) {
   if (!work.topology_checked && !check_inventory(a,work,bc,g))
     return false;
-  double sums[3]{};
+  double sums[5]{};
+  const auto* old=a.f("rhold");
   work.box.each(0,[&](const int*,int p,int q) {
-    if (g.flag[p]) sums[0]+=double(work.rows[q].rhs)*g.volume[p];
+    if (!g.flag[p]) return;
+    sums[0]+=double(work.rows[q].rhs)*g.volume[p];
+    sums[3]+=(double(g.density[p])-old[p])*g.volume[p]/g.dt;
+    sums[4]-=a.liquid->mass_kg_s[q];
   });
   auto outlets=[&](auto apply) {
     bc.faces<true>([&](int f,int,int p,int q,int mark) {
@@ -110,17 +114,21 @@ bool balance_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
     });
   };
   outlets([&](int,float m,float sign) {sums[1]-=sign*m; sums[2]+=std::max(0.f,sign*m);});
-  if (MPI_Allreduce(MPI_IN_PLACE,sums,3,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS ||
-      !(sums[1]>1.e-25)) return false;
-  const double factor=1.+sums[0]/sums[1];
+  if (MPI_Allreduce(MPI_IN_PLACE,sums,5,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS ||
+      !(sums[1]+sums[2]>1.e-25)) return false;
+  // Only outgoing faces can accommodate the Neumann compatibility
+  // correction. Keep any incoming stream and its transported state intact.
+  const double factor=1.+sums[0]/(sums[1]+sums[2]);
   if (!(factor>0.) || !std::isfinite(factor)) return false;
   outlets([&](int p,float& mass,float sign) {
+    if (sign*mass>=0.f) return;
     const float corrected=float(factor*mass);
     work.rows[work.compact(p)].rhs+=(corrected-mass)/g.volume[p]*sign;
     mass=corrected;
   });
   if (!a.rank) std::printf("OUTLET predicted_kg_s=%.12g balance_kg_s=%.12g factor=%.12g "
-                           "reverse_kg_s=%.12g\n",sums[1],sums[0],factor,sums[2]*factor);
+                           "reverse_kg_s=%.12g storage_kg_s=%.12g source_kg_s=%.12g\n",
+                           sums[1],sums[0],factor,sums[2],sums[3],sums[4]);
   return true;
 }
 

@@ -65,11 +65,10 @@ struct PdfScalar {
   unsigned limit;
 };
 
-// Previous accepted liquid exchange. The one-halo spray layout matches
-// the compact row index, while temperatures use the two-halo gas index.
+// Current parcel exchange. One halo matches the compact row index.
 struct PdfLiquid {
-  const float *mass, *heat, *temperature;
-  int vapor, fields;
+  const float *mass, *heat;
+  int vapor;
   float weight;
 };
 

@@ -11,22 +11,22 @@ namespace hundun::detail {
 struct CoastBlock;
 
 // Global count and exchange ledger. Includes the stored injection carry,
-// pending daughters and the distinction between actual liquid loss and
-// the prescribed/relaxed gas source. No gas equations are modified here.
+// pending daughters and signed transfer rates (positive into the gas).
 struct CoastSprayReport {
   int restored{}, deferred{}, parked{};
   double deferred_kg{};
   int injected{}, crossed{}, reflected{}, escaped{}, daughters{}, active{}, evaporated{};
   int breakups{}, depleted_daughters{}; // two generated per breakup, daughters = retained
   double initial_kg{}, injected_kg{}, escaped_kg{}, final_kg{}, liquid_residual_kg{};
-  double raw_kg_s{}, target_kg_s{}, applied_kg_s{}, scale{}, alpha{};
-  double raw_heat_w{}, applied_heat_w{};
-  std::array<double,3> raw_force_n{}, applied_force_n{};
-  double raw_dfdv_kg_s{}, applied_dfdv_kg_s{};
+  double target_kg_s{};
+  // Mass, thermochemical enthalpy, momentum (x,y,z), drag derivative.
+  std::array<double,6> imported{}, delivered{}, expected{}, l1{}, peak{};
+  double vapor_w{}, latent_w{}, sensible_w{};
+  std::array<double,3> vapor_n{}, drag_n{}, fluctuation_n{};
 };
 
-// Collective on a.comm. Call after the gas pressure/boundary update and
-// before the gas clock commit. A failure leaves the caller's state intact.
+// Collective on a.comm. Sample the prepared start state once, before PDF transport.
+// The resulting exchange is fixed over all gas sweeps. A failure leaves the caller's state intact.
 // Recreates a fresh rank-seeded start, not a continuous RNG checkpoint.
 bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
                    const CoastSprayPlan& plan, CoastSprayState& state,
@@ -42,9 +42,9 @@ struct Drop {
   int previous{}; // zero for new or received drops
   std::array<double,3> logical{}; // coordinates in the final owner, not restart state
 };
-struct VaporForce {
+struct Transfer {
   int cell{}; // zero-based one-halo offset
-  std::array<float,3> force_n{};
+  std::array<double,6> gas{}, loss{};
 };
 struct Injection {
   int count{};
@@ -58,6 +58,6 @@ double liquid_density(float t);
 double mass(const Drop& p);
 void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
           const CoastKerosene& gas, double pressure_pa, const std::vector<Drop>& drops,ParcelStream& random,
-          CoastSprayState& next, CoastSprayReport& local, std::vector<VaporForce>& vapor);
+          CoastSprayState& next, CoastSprayReport& local, std::vector<Transfer>& transfer);
 }  // namespace coast_drops
 }  // namespace hundun::detail

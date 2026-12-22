@@ -355,8 +355,8 @@ void prepare(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
 
 using Totals=std::array<double,6>;
 Totals read(const CoastSprayState& state,int u,int v) {
-  return {-double(state.mass_kg_s[u]),state.heat_w[u],state.force_n[0][u],
-          state.force_n[1][u],state.force_n[2][u],state.history.dfdv[v]};
+  return {-double(state.mass_kg_s[u]),-state.heat_w[u],-state.force_n[0][u],
+          -state.force_n[1][u],-state.force_n[2][u],state.history.dfdv[v]};
 }
 
 void check(const Totals& values) {
@@ -387,16 +387,7 @@ void record(const CoastSprayReport& local,const Totals& raw,CoastSprayReport& gl
   global.injected_kg=liquid[1];
   global.escaped_kg=liquid[2];
   global.final_kg=liquid[3];
-  global.raw_kg_s=raw[0];
-  global.raw_heat_w=raw[1];
-  std::copy_n(raw.begin()+2,3,global.raw_force_n.begin());
-  global.raw_dfdv_kg_s=raw[5];
   global.target_kg_s=plan.rate_kg_s;
-  require(raw[0]>0,"cannot normalize zero evaporation to the requested rate");
-  global.scale=global.target_kg_s/raw[0];
-  global.alpha=float(dt)/(float(dt)+plan.relaxation_s);
-  require(std::isfinite(global.scale) && global.scale>0 && global.alpha>0 && global.alpha<=1,
-          "invalid spray exchange normalization");
   global.liquid_residual_kg=liquid[0]+liquid[1]-liquid[2]-liquid[3]-liquid[4]-dt*raw[0];
   require(std::abs(global.liquid_residual_kg)<=
               64.*std::numeric_limits<float>::epsilon()*(liquid[0]+liquid[1]),
@@ -411,77 +402,60 @@ void exchange_cells(const CoastBlock& a, Fn visit) {
   });
 }
 
-// Fixed injection scales mass, heat and the vapor momentum only. Neither
-// the aerodynamic drag nor its implicit velocity derivative is scaled.
-// Then every component blends with its previously accepted history.
-// Integrate after rounding to native storage, so the ledger measures the
-// source that will actually enter the following step.
+// Parcel velocities already include the full drag impulse. Deposit its
+// reaction once. An additional gas-side DFDV would create a second impulse.
+// Imported sources describe the old interval and never enter this step.
 bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& state,
             CoastSprayState& next,const CoastSprayReport& local,CoastSprayReport& report,
-            const std::vector<coast_drops::VaporForce>& vapor) {
-  Totals raw{},old{},applied{},magnitude{};
-  Vec evaporative{};
+            const std::vector<coast_drops::Transfer>& transfer) {
+  auto totals=local;
   std::array<double,5> liquid{local.initial_kg,local.injected_kg,local.escaped_kg,local.final_kg,local.deferred_kg};
   std::array<int,11> events{local.injected,local.crossed,local.reflected,local.escaped,
                            local.daughters,local.active,local.evaporated,local.breakups,
                            local.restored,local.deferred,local.parked};
-  if (!stage(a,"raw exchange",[&] {
-    for (const auto& entry:vapor)
-      for (int j=0;j<3;++j) evaporative[j]+=entry.force_n[j];
+  if (!stage(a,"current exchange",[&] {
+    for (const auto& x:transfer) {
+      const int u=x.cell;
+      next.mass_kg_s[u]=float(-x.gas[0]);
+      next.heat_w[u]=float(-x.gas[1]);
+      for (int j=0;j<3;++j) next.force_n[j][u]=float(-x.gas[2+j]);
+    }
+    std::size_t i=0;
     exchange_cells(a,[&](int u,int v) {
-      const auto x=read(next,u,v);
-      const auto y=read(state,u,v);
-      check(x);
-      check(y);
+      const auto prior=read(state,u,v);
+      check(prior);
+      for (int j=0;j<6;++j) totals.imported[j]+=prior[j];
+      if (i==transfer.size() || transfer[i].cell!=u) return;
+      const auto& loss=transfer[i++].loss;
+      const auto delivered=read(next,u,v);
+      require(a.i("imbflag")[v]==1,"transfer outside carrier");
+      check(delivered);
       for (int j=0;j<6;++j) {
-        raw[j]+=x[j];
-        old[j]+=y[j];
+        require(std::isfinite(loss[j]),"invalid liquid loss");
+        const double error=std::abs(delivered[j]-loss[j]);
+        totals.expected[j]+=loss[j];
+        totals.delivered[j]+=delivered[j];
+        totals.l1[j]+=error;
+        totals.peak[j]=std::max(totals.peak[j],error);
       }
     });
+    require(i==transfer.size(),"incomplete parcel deposition");
   })) return false;
   auto sum=[&](auto& values, MPI_Datatype type=MPI_DOUBLE) {
     return MPI_Allreduce(MPI_IN_PLACE,values.data(),int(values.size()),type,MPI_SUM,a.comm)
         ==MPI_SUCCESS;
   };
-  if (!sum(raw) || !sum(old) || !sum(evaporative) || !sum(liquid) || !sum(events,MPI_INT))
+  std::array<double,3> energy{local.vapor_w,local.latent_w,local.sensible_w};
+  if (!sum(totals.imported) || !sum(totals.delivered) || !sum(totals.expected) ||
+      !sum(totals.l1) || !sum(energy) || !sum(totals.vapor_n) || !sum(totals.drag_n) ||
+      !sum(totals.fluctuation_n) || !sum(liquid) || !sum(events,MPI_INT) ||
+      MPI_Allreduce(MPI_IN_PLACE,totals.peak.data(),6,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
     return false;
-  if (!stage(a,"relax exchange",[&] {
-    record(local,raw,report,liquid,events,plan,a.dt);
-    for (const auto& entry:vapor)
-      for (int j=0;j<3;++j)
-        next.force_n[j][entry.cell]+=float((report.scale-1.)*entry.force_n[j]);
-    const float alpha=float(report.alpha);
-    exchange_cells(a,[&](int u,int v) {
-      auto blend=[&](float& x,float y) { x=alpha*x+(1.f-alpha)*y; };
-      next.mass_kg_s[u]=float(report.scale*next.mass_kg_s[u]);
-      next.heat_w[u]=float(report.scale*next.heat_w[u]);
-      blend(next.mass_kg_s[u],state.mass_kg_s[u]);
-      blend(next.heat_w[u],state.heat_w[u]);
-      for (int j=0;j<3;++j) blend(next.force_n[j][u],state.force_n[j][u]);
-      blend(next.history.dfdv[v],state.history.dfdv[v]);
-      const auto value=read(next,u,v);
-      check(value);
-      for (int j=0;j<6;++j) {
-        applied[j]+=value[j];
-        magnitude[j]+=std::abs(value[j]);
-      }
-    });
-  })) return false;
-  if (!sum(applied) || !sum(magnitude)) return false;
+  totals.vapor_w=energy[0];
+  totals.latent_w=energy[1];
+  totals.sensible_w=energy[2];
   return stage(a,"exchange balance",[&] {
-    check(applied);
-    report.applied_kg_s=applied[0];
-    report.applied_heat_w=applied[1];
-    std::copy_n(applied.begin()+2,3,report.applied_force_n.begin());
-    report.applied_dfdv_kg_s=applied[5];
-    for (int j=0;j<6;++j) {
-      const double saved=(1.-report.alpha)*old[j];
-      const double scaled=j<2 ? raw[j] : j<5 ? evaporative[j-2] : 0.;
-      const double fresh=report.alpha*(raw[j]+(report.scale-1.)*scaled);
-      require(std::abs(applied[j]-saved-fresh)<=8.*std::numeric_limits<float>::epsilon()*
-              (magnitude[j]+std::abs(saved)+std::abs(fresh))+std::numeric_limits<float>::min(),
-              "relaxed source mismatch");
-    }
+    record(totals,totals.delivered,report,liquid,events,plan,a.dt);
   });
 }
 }  // namespace
@@ -492,7 +466,7 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
   CoastSprayState next;
   CoastSprayReport local{},global{};
   std::vector<Drop> pending,owned;
-  std::vector<coast_drops::VaporForce> vapor;
+  std::vector<coast_drops::Transfer> transfer;
   coast_drops::ParcelStream random(a.rank);
   coast_drops::Injection batch;
   if (!stage(a,"prepare",[&] {
@@ -535,7 +509,7 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
     };
     std::stable_sort(owned.begin(),owned.end(),
                      [&](const Drop& x,const Drop& y) { return key(x)<key(y); });
-    coast_drops::move(a,grid,plan,gas,pressure_pa,owned,random,next,local,vapor);
+    coast_drops::move(a,grid,plan,gas,pressure_pa,owned,random,next,local,transfer);
     std::partial_sum(next.offsets.begin(),next.offsets.end(),next.offsets.begin());
     require(next.offsets.back()==local.active+local.parked+1,"inconsistent parcel index");
     auto finite=[](const auto& rows) {
@@ -546,7 +520,7 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
     finite(next.position_m);
     finite(next.daughters);
   })) return false;
-  if (!couple(a,plan,state,next,local,global,vapor)) return false;
+  if (!couple(a,plan,state,next,local,global,transfer)) return false;
   state=std::move(next);
   report=global;
   return true;

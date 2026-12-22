@@ -14,6 +14,7 @@ struct SprayRun {
   CoastGrid grid;
   CoastSprayPlan injection;
   CoastSprayState state;
+  CoastSprayReport exchange;
   std::unique_ptr<CoastKerosene> gas;
   int seed{};
   float pressure{};

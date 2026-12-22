@@ -45,7 +45,12 @@ struct PartitionTrial {
   bool prepare_sources() {
     const float resolution=model.gas && model.gas->molar_limiter ?
         float(GasPhase::molar_tolerance) : 0.f;
-    if (log.spray) log.spray->noise(a);
+    if (log.spray) {
+      auto& s=*log.spray;
+      if (!advance_spray(a,s.grid,s.layout,s.injection,s.state,*s.gas,s.pressure,s.exchange))
+        return fail(10519U);
+      s.noise(a);
+    }
     else if (!sample_pdf(a)) return fail(10514U);
     if (!stochastic_source(a,resolution)) return fail(10514U);
     pdf=MPI_Wtime();
