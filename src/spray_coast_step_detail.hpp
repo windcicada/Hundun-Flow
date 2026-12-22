@@ -35,6 +35,7 @@ struct Drop {
   std::array<float,22> data{};
   std::array<float,3> position{};
   int cell{};  // one-based, one-halo
+  std::array<double,3> logical{}; // coordinates in the final owner, not restart state
 };
 double mass(const Drop& p);
 void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,

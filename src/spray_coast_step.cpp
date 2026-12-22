@@ -206,6 +206,7 @@ int owner(const CoastGrid& grid, const CoastDecomp& layout, const int* fluid,
     }
     if (axis<0) {
       d.cell=cell(ijk,grid.owned);
+      for (int j=0;j<3;++j) d.logical[j]=std::clamp(x[j],0.,1.);
       return grid.rank;
     }
     auto p=ijk;
@@ -466,6 +467,15 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
     prepare(a,grid,layout,plan,gas,pressure_pa,state,next,pending,local);
   })) return false;
   if (!migrate(a,grid,layout,pending,owned,local)) return false;
+  // Interpolation needs a complete one-cell shell including edges and
+  // corners, even on ranks whose particle list is still empty. This is
+  // a single packed exchange of carrier halos, not a second flow solve.
+  std::array<float*,8> fields{};
+  if (!stage(a,"carrier channels",[&] {
+    auto* f=a.f("f");
+    fields={f,f+a.n,f+2*a.n,a.f("rho"),a.f("temp"),a.f("visc"),a.f("q"),a.f("eps")};
+  })) return false;
+  a.linear().exchange(fields.data(),int(fields.size()),2,1,true);
   if (!stage(a,"motion",[&] {
     std::stable_sort(owned.begin(),owned.end(),
                      [](const Drop& x,const Drop& y) { return x.cell<y.cell; });

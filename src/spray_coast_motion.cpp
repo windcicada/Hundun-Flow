@@ -77,47 +77,53 @@ struct Material {
 };
 
 struct Cell {
-  Vec velocity{};
+  Vec velocity{}, center{};
   CoastKerosene::Tuple moles{};
   double rho{}, mu{}, t{}, q{}, eps{}, length{};
 };
 
 struct GasFields {
   int stride, first, components, fields;
-  const float *f, *rho, *temp, *visc, *q, *eps, *sgs;
+  const float *f, *rho, *temp, *visc, *q, *eps;
   const int* fluid;
   explicit GasFields(CoastBlock& a)
       : stride(a.n), first(a.pdf.first_physical()), components(a.pdf.components),
         fields(a.pdf.fields), f(a.f("f")), rho(a.f("rho")), temp(a.f("temp")),
-        visc(a.f("visc")), q(a.has("q")?a.f("q"):nullptr),
-        eps(a.has("eps")?a.f("eps"):nullptr), sgs(a.f("gam_sgs")), fluid(a.i("imbflag")) {}
+        visc(a.f("visc")), q(a.f("q")), eps(a.f("eps")), fluid(a.i("imbflag")) {}
 
-  Cell sample(int p, float volume_m3, double cs) const {
+  Cell owner(int p, float volume_m3) const {
     Cell c;
     c.length=std::cbrt(std::abs(double(volume_m3)));
-    c.rho=rho[p];
-    c.mu=visc[p];
-    c.t=temp[p];
-    if (fluid[p]!=1 || !(c.rho>0 && c.mu>0 && c.t>0 && c.length>0))
+    if (fluid[p]!=1 || !(rho[p]>0 && visc[p]>0 && temp[p]>0 && c.length>0))
       throw std::runtime_error("invalid droplet gas cell "+std::to_string(p));
-    for (int d=0;d<3;++d) c.velocity[d]=f[d*stride+p];
+    for (int d=0;d<3;++d) c.center[d]=f[d*stride+p];
     for (int j=0;j<fields;++j) {
       const float* field=f+(first+j*components)*stride+p;
       for (int i=0;i<components-1;++i) c.moles[i]+=std::max(0.f,field[i*stride])/fields;
     }
-    // Smagorinsky supplies q and eps, or equivalently mu_sgs and Cs.
-    // Use the same dynamic-viscosity definition as the native spray law.
-    const double eddy=std::max(0.f,sgs[p]);
-    c.q=q ? q[p] : 0.;
-    c.eps=eps ? eps[p] : 0.;
-    if ((c.q==0 || c.eps==0) && eddy>0) {
-      if (!(cs>0)) throw std::runtime_error("missing Smagorinsky coefficient");
-      const double length=cs*c.length;
-      const double strain=eddy/(c.rho*length*length);
-      if (!c.q) c.q=std::pow(eddy*c.length*strain*strain/c.rho,2./3.);
-      if (!c.eps) c.eps=(eddy+c.mu)*strain*strain;
+    return c;
+  }
+
+  // Each vertex is the average of its eight surrounding cell centers.
+  // Composing that average with trilinear interpolation gives the tensor
+  // weights [(1-x)/2, 1/2, x/2] for the three neighbors along each axis.
+  // Composition, source deposition and implicit drag use the owner cell.
+  Cell sample(const CoastGrid& grid, int p, const Vec& logical, Cell c) const {
+    std::array<Vec,3> w;
+    for (int j=0;j<3;++j) w[j]={.5*(1.-logical[j]),.5,.5*logical[j]};
+    for (int k=0;k<3;++k) for (int j=0;j<3;++j) for (int i=0;i<3;++i) {
+      const double weight=w[0][i]*w[1][j]*w[2][k];
+      if (weight==0.) continue;
+      const int v=p+(i-1)+(j-1)*grid.sy()+(k-1)*grid.sz();
+      for (int d=0;d<3;++d) c.velocity[d]+=weight*f[d*stride+v];
+      c.rho+=weight*rho[v];
+      c.mu+=weight*visc[v];
+      c.t+=weight*temp[v];
+      c.q+=weight*q[v];
+      c.eps+=weight*eps[v];
     }
-    if (!(c.q>=0 && c.eps>=0)) throw std::runtime_error("invalid SGS state");
+    if (!(c.q>=0 && c.eps>=0 && c.rho>0 && c.mu>0 && c.t>0))
+      throw std::runtime_error("invalid sampled gas at "+std::to_string(p));
     return c;
   }
 };
@@ -154,7 +160,7 @@ double drift(Drop& d, const Cell& c, const spray::detail::ThickExchangeInput& x,
     d.position[j]=float(old.position_m[j]+dt*u);
     const double predicted=(u+c.velocity[j]*dt/tau)/(1.+dt/tau);
     d.data[j]=float(predicted+stochastic*normal(draw,j)/(1.+dt/tau));
-    drag[j]=deriv*(c.velocity[j]-predicted);
+    drag[j]=deriv*(c.center[j]-predicted);
   }
   return deriv;
 }
@@ -217,18 +223,18 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
   const GasFields fields(a);
   const Material material(gas,pressure_pa);
   const double dt=a.dt;
-  const double cs=a.has("cs0") ? *a.f("cs0") : 0.;
   const int nx=a.nx+2, ny=a.ny+2;
   int previous=-1;
-  Cell c;
+  Cell owner;
   for (std::size_t i=0;i<drops.size();++i) {
     auto d=drops[i];
     const int u=d.cell-1;
     const int v=grid.offset(1+u%nx,1+(u/nx)%ny,1+u/(nx*ny));
     if (previous!=u) {
-      c=fields.sample(v,grid.jacobian[v],cs);
+      owner=fields.owner(v,grid.jacobian[v]);
       previous=u;
     }
+    const auto c=fields.sample(grid,v,d.logical,owner);
     auto& p=d.data;
     spray::ParcelRandomAddress draw{plan.seed,std::uint64_t(next.history.spray_step),
                                     std::uint64_t(a.rank),i,
