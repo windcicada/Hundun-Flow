@@ -81,7 +81,7 @@ struct Partition {
   Index first{}, size{};
 };
 
-void check_identity(CoastBlock& a, CoastMesh& mesh, const Path& runtime,
+bool check_identity(CoastBlock& a, CoastMesh& mesh, const Path& runtime,
                     const Path& restart, const std::string& rank, int ranks) {
   const auto identity = contents(runtime / "mesh_identity.txt");
   const auto label = contents(restart / ("mesh_identity." + rank));
@@ -95,14 +95,20 @@ void check_identity(CoastBlock& a, CoastMesh& mesh, const Path& runtime,
     if (i != std::string::npos)
       require(meta.emplace(line.substr(0, i), line.substr(i + 1)).second, "duplicate identity key");
   }
+  const bool retained = meta["marker_mode"] == "retained_authoritative_runtime_marker" &&
+                        meta["mesh_source"] == "runtime_conformal" &&
+                        meta["decomp_role"] == "generated_compatibility_bridge" &&
+                        !meta.count("block_topology") && !meta.count("aligned_factors");
   require(meta["COAST_RUNTIME_MESH_IDENTITY"] == "1" &&
-          meta["block_topology"] == "aligned_structured_repartition" &&
           meta["partition_alignment"] == "strict_aligned" &&
           meta["nonmatching_interfaces"] == "false" &&
-          meta["safe_for_solver_activation"] == "true" &&
-          meta["marker_source"] == "projected_authoritative_runtime_marker",
+          (!meta.count("safe_for_solver_activation") || meta["safe_for_solver_activation"] == "true") &&
+          (retained || (meta["block_topology"] == "aligned_structured_repartition" &&
+                        meta["safe_for_solver_activation"] == "true" &&
+                        meta["marker_source"] == "projected_authoritative_runtime_marker")),
           "unsupported mesh topology or marker source");
-  require(meta["ranks"] == std::to_string(ranks) && meta["rank_count"] == meta["ranks"],
+  require(meta["ranks"] == std::to_string(ranks) &&
+          ((retained && !meta.count("rank_count")) || meta["rank_count"] == meta["ranks"]),
           "MPI size differs from runtime mesh");
   auto triple = [&](const char* key) {
     Index v{};
@@ -113,7 +119,7 @@ void check_identity(CoastBlock& a, CoastMesh& mesh, const Path& runtime,
     return v;
   };
   mesh.global = triple("grid");
-  const auto blocks = triple("aligned_factors");
+  const auto blocks = retained ? Index{a.blocks_x, 1, a.blocks_z} : triple("aligned_factors");
   require(blocks[1] == 1 && blocks[0] * 1LL * blocks[2] == ranks,
           "unsupported partition factors");
   a.blocks_x = blocks[0];
@@ -125,11 +131,49 @@ void check_identity(CoastBlock& a, CoastMesh& mesh, const Path& runtime,
       require(contents(saved / name) == contents(runtime / name),
               "restart runtime mesh differs at " + name);
     };
-    for (auto name : {"mesh_identity.txt", "axes.dat", "block_lineage.dat", "interfaces.dat"})
-      same(name);
-    for (auto key : {"block_", "interface_", "opening_labels_", "patch_labels_", "cad_face_labels_"})
+    for (auto name : {"mesh_identity.txt", "axes.dat"}) same(name);
+    for (auto key : {"block_", "opening_labels_", "patch_labels_", "cad_face_labels_"})
       same(key + rank + ".dat");
+    if (!retained) {
+      same("block_lineage.dat");
+      same("interfaces.dat");
+      same("interface_" + rank + ".dat");
+    }
   }
+  return retained;
+}
+
+// Retained-marker blocks declare their global ranges in each block file.
+// Recover the Cartesian offsets from Decomp and cross-check all ranges
+// in load_labels, then check both directed halo schedules in check_decomp.
+std::vector<Partition> retained_boxes(const Path& decomp, const CoastBlock& a,
+                                      const Index& global, int ranks, Links& links) {
+  Input in(decomp / "config");
+  in.expect("Globals:", ranks, ":", global[0]+1, global[1]+1, global[2]+1, 0, 1, 1);
+  std::vector<Partition> boxes(ranks);
+  for (int r=0; r<ranks; ++r) {
+    in.expect("Domains:", r, ":");
+    auto& b=boxes[r];
+    for (int d=0; d<3; ++d) {
+      in.expect(2);
+      const int last=in.get();
+      require(last>=3 && last<=global[d]+1, "invalid retained extent");
+      b.size[d]=last-1;
+      const int coord=d==0 ? r%a.blocks_x : d==1 ? 0 : r/a.blocks_x;
+      const int count=d==0 ? a.blocks_x : d==1 ? 1 : a.blocks_z;
+      const int stride=d==0 ? 1 : a.blocks_x;
+      if (coord>0) {
+        const auto& prev=boxes[r-stride];
+        b.first[d]=prev.first[d]+prev.size[d];
+        links.insert({r-stride,r});
+      }
+      require(b.first[d]+b.size[d]<=global[d] &&
+              (coord+1<count || b.first[d]+b.size[d]==global[d]),"incomplete retained axis");
+    }
+    require(b.size[0]==boxes[r%a.blocks_x].size[0] &&
+            b.size[2]==boxes[r-r%a.blocks_x].size[2],"nonmatching retained block faces");
+  }
+  return boxes;
 }
 
 std::vector<Partition> partitions(const Path& runtime, const CoastBlock& a,
@@ -566,10 +610,11 @@ CoastMesh read_coast_mesh(CoastBlock& a, const Path& runtime, const Path& decomp
     require(MPI_Comm_size(a.comm, &ranks) == MPI_SUCCESS && ranks > 0 && ranks <= 1000,
             "invalid communicator size");
     const auto rank = std::to_string(a.rank + 1000).substr(1);
-    check_identity(a, mesh, runtime, restart, rank, ranks);
+    const bool retained=check_identity(a, mesh, runtime, restart, rank, ranks);
     Links links;
-    const auto boxes = partitions(runtime, a, mesh.global, ranks, links);
-    check_interfaces(runtime, rank, a, ranks, links);
+    const auto boxes = retained ? retained_boxes(decomp, a, mesh.global, ranks, links)
+                                : partitions(runtime, a, mesh.global, ranks, links);
+    if (!retained) check_interfaces(runtime, rank, a, ranks, links);
     check_decomp(decomp, mesh.global, boxes, links);
     load_axes(runtime, mesh);
     const auto& box = boxes.at(a.rank);

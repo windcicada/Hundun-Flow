@@ -611,10 +611,12 @@ void read_topology(CoastCase& c) {
   require(identity.next()==Words{"COAST_RUNTIME_MESH_IDENTITY","1"},
           "unsupported runtime mesh identity");
   std::set<std::string> seen;
+  bool retained=false;
   for (;;) {
     const auto words=identity.next();
     if (words.empty() || words[0]=="source_identity_begin") break;
     const auto& key=words[0];
+    if (key=="marker_mode") retained=words==Words{"marker_mode","retained_authoritative_runtime_marker"};
     if (key!="ranks" && key!="rank_count" && key!="grid" && key!="aligned_factors" &&
         key!="nonmatching_interfaces") continue;
     require(seen.insert(key).second,identity.at+" repeated "+key);
@@ -641,9 +643,8 @@ void read_topology(CoastCase& c) {
       c.blocks_z=number(3);
     }
   }
-  require(c.ranks>0 && seen.count("grid") && seen.count("nonmatching_interfaces") &&
-          static_cast<long long>(c.blocks_x)*c.blocks_z==c.ranks,
-          identity.name+" missing or inconsistent aligned decomposition");
+  require(c.ranks>0 && seen.count("grid") && seen.count("nonmatching_interfaces"),
+          identity.name+" missing aligned decomposition");
   Records config(c.decomp/"config");
   const auto words=config.next();
   require(words.size()>=6 && words[0]=="Globals:" && words[2]==":" &&
@@ -651,6 +652,25 @@ void read_topology(CoastCase& c) {
   for (std::size_t i=0; i<c.grid.size(); ++i)
     require(Value{config.at,words[3+i]}.as<int>()==1LL+c.grid[i],
             config.at+" global vertex counts disagree with cell grid");
+  if (retained && !seen.count("aligned_factors")) {
+    // Original retained-marker meshes predate the lineage and interface
+    // sidecars. The first x row of Decomp determines the number of blocks.
+    int width=0;
+    while (width<c.grid[0] && c.blocks_x<c.ranks) {
+      const auto row=config.next();
+      require(row.size()==9 && row[0]=="Domains:" && row[2]==":" &&
+              Value{config.at,row[1]}.as<int>()==c.blocks_x && row[3]=="2",
+              config.at+" invalid retained domain");
+      const int last=Value{config.at,row[4]}.as<int>();
+      require(last>=3 && last<=c.grid[0]+1,config.at+" invalid retained width");
+      width+=last-1;
+      ++c.blocks_x;
+    }
+    require(width==c.grid[0] && c.blocks_x>0,config.at+" incomplete retained x row");
+    c.blocks_z=c.ranks/c.blocks_x;
+  }
+  require(static_cast<long long>(c.blocks_x)*c.blocks_z==c.ranks,
+          identity.name+" inconsistent aligned decomposition");
 }
 
 void read_mesh_controls(CoastCase& c) {
