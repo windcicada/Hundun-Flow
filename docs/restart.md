@@ -31,4 +31,10 @@ mpirun -np "$NP" ./hundun run input.d --steps 1 --restart ../run/coast.restart -
 
 固定热力学压力的甲烷 Scheme D 分支要求同一步、同分区的 `restart.RRR`、`restart_pdf.RRR` 和 `restart_tcr_thesis.RRR`。读取时核对坐标、机理物种次序、进度变量参考状态和有符号根。根档缺失时终止，避免将历史重置为单一分支。原生检查点使用 `coast-jl4-tcr` 身份，保存根、分支和参考映射。可在上面的命令中用 `--restart ../run/coast.<step>` 指定实际写出的检查点。
 
-[原喷雾档](../src/io_coast_spray.cpp)单独校验液滴槽位、喷雾步和气相耦合历史。两种时钟允许具有固定偏移。[原分区读取](../src/io_coast_grid.cpp)保留倒序索引和分段接口。体积浸入边界标记需要独立的几何处理。当前版本未提供带喷雾的原例整步续算。
+<a id="spray"></a>
+
+## 煤油喷雾单步原档
+
+[原分区读取](../src/io_coast_grid.cpp)保留倒序索引和分段接口。[几何分类](../src/mesh_scan.cpp)按三角面恢复流体掩码。每个分区的输入和输出包括 `restart.RRR`、`restart_pdf.RRR`、`Restart_spray_PDF.RRR` 和后者的 `.coupling_v1` 配套文件。[喷雾读写](../src/io_coast_spray.cpp)核对槽位、喷雾时钟和气相耦合历史。气液时钟可以有固定步号差。分区号从 000 开始。
+
+[写出](../src/io_spray_save.cpp)先在新输出目录的 `Restart.pending` 保存，所有分区成功后发布为 `Restart`。单步档保存气相、物理随机场、液滴、候选子滴、松弛源及阻力导数。液滴槽位会压紧，不能按槽号对齐两套结果。原档不包含可重放的逐滴抽样序列。此入口不能用作跨多步的动态混合根历史恢复，尚未验证原程序读回新档继续推进。此处仅提供标准输出与分区档，不提供完整的原例 screen、VisIt、时均或探针输出。

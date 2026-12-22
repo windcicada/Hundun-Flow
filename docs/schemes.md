@@ -71,3 +71,9 @@
 | 线性及终态检查 | 未提供算法名时采用 FGMRES。解析器为 FGMRES 设置 `residual_minimizing`，要求 `krylov_restart` 在 2 至 64 之间，为 BiCGStab、PCG 设置 `unit_linear`，要求零重启长度。线性绝对与相对容差、最大迭代数、真实残差复核间隔与 `terminal_tolerances` 分开设置。后者包括状态方程、连续性、闭域质量和压力基准，按适用条件检查，见[收敛判定](../src/flow_piso_convergence.cpp)和[结果提交](../src/flow_piso_publish.cpp) |
 
 新增离散格式或线性算法时，按[模型登记与检查](models.md)核实声明、输入、序列化、执行分支和异常路径。对比同一输入时同时检查通量或残差的数值响应以及实际后端标识。
+
+## 曲线网格喷雾分支的压力投影
+
+定速入口要求内侧两层均为流体。压力梯度排除固体虚单元中的历史压力，回流按局部面法向处理。使用[曲线网格压力平滑](../src/flow_correction_detail.hpp)，系数 0.5。标记 −2 的出口采用压力增量零法向梯度。[投影前](../src/flow_step_detail.hpp)按有符号体积积分连续方程右端项，将不平衡量分配到预测出口通量。
+
+[HYPRE IJ](../src/linsys_ij.cpp)采用 ParCSR GMRES(50) 与单次 BoomerAMG 预条件。矩阵行和右端项乘体积后交给双精度后端，解转回原精度后独立检查原方程残差。日志中的 `relative_L2` 是库内残差，`error` 是回写后的检查值。检查出口修正和连续方程时使用投影实际采用的密度时间导数与步首液相源，单列物理随机场平均密度的储量变化。

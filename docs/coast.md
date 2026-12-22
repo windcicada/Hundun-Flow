@@ -1,6 +1,8 @@
 # COAST 原始算例续算
 
-## 已接通的组合
+## 甲烷原例
+
+曲线网格喷雾原例使用单独的[单步命令](#spray)。
 
 已有 JL4 分区初场换用 53 物种机理时，见[目标相物性、全网格推进和原生续算](mechanisms.md#gas-grid)。
 
@@ -58,3 +60,16 @@ mpirun -np "$NP" ./hundun run EXEC/case.json --output run --steps 3 --restart-in
 `vtk_output.d` 选择 [VisIt](../src/io_coast_visit.cpp) 字段。`Visit/solution.visit` 列出最近一次提交的分区文件，历次文件名保留步号。时刻从日志读出。原例按绝对步号和末步条件写出瞬态量。读回使用结构网格点关联、原始字段名及幽灵点标记，统计前剔除重复分区和固体。原例没有独立时均量输出。
 
 保存开关和两类重启的区别见[重启语义](restart.md)。
+
+<a id="spray"></a>
+
+## 曲线网格煤油喷雾原档
+
+此入口只接收已支持的 `input.d` 组合。原分区网格、二进制 STL、外部定速空气入口、固定热力学压力、Smagorinsky、煤油四步反应和四个物理随机场随原例读取。先按[构建说明](build.md)启用 MPI 和 DVODE，再在同一 CMake 配置中传入 `-DHUNDUN_COAST_IJ_LIBRARY=/path/to/libHYPRE.so.302`。该接口需要 MPICH、32 位局部整数、64 位全局整数及双精度实数的 HYPRE。不要与 `HUNDUN_ENABLE_HYPRE` 同时启用。缺少该库时此分支停止，不切换压力求解器。
+
+```sh
+mpirun -np "$NP" ./hundun run /path/to/EXEC/input.d --solver-mode coast \
+  --steps 1 --restart-interval 0 --trace-stages --output /path/to/fresh-output
+```
+
+`NP` 须与原分区数相同。[读档入口](../src/io_spray_start.cpp)和气相原例共用[方程推进](../src/app_step.cpp)。仅支持从给定喷雾档的初始根状态独立推进一步，输出见[喷雾档说明](restart.md#spray)。检查日志中 `OUTLET`、`IJ pressure`、`CONTINUITY`、`SPRAY`、`LIQUID` 和 `EXCHANGE`。随机抽样、化学激活温区和速度处理与部分旧程序不同。请同时核对局部气相场、原始蒸发量、液滴计数和修正后的空间源项。
