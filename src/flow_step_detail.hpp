@@ -141,6 +141,39 @@ bool flow_transport(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSw
   return true;
 }
 
+// The partitioned spray deck closes a zero-gradient pressure outlet
+// by changing the predicted outflow before the IJ solve. Use the same
+// signed volume and face orientation as in the divergence equation.
+template<class View>
+bool balance_outlet(View& a,FlowWork& work,const PredictorBoundary& bc,
+                    const CorrectionGrid& g,float* const* flux) {
+  float residual=0.f, flow=0.f;
+  work.box.each(0,[&](const int*,int p,int q) {
+    if (g.flag[p]) residual+=work.rows[q].rhs*g.volume[p];
+  });
+  auto outlets=[&](auto apply) {
+    bc.faces([&](int f,int,int p,int q,int mark) {
+      if (mark!=-2 || !g.flag[p]) return;
+      float& mass=flux[f/2][f%2 ? q : p];
+      apply(p,mass,mass+std::copysign(1.e-25f,mass),f%2 ? -1.f : 1.f);
+    });
+  };
+  outlets([&](int,float&,float initial,float sign) {flow-=sign*initial;});
+  residual=a.sum(residual);
+  flow=a.sum(flow);
+  if (!(flow>1.e-25f) || !std::isfinite(residual)) return false;
+  const float factor=(residual+flow)/flow;
+  if (!(factor>0.f) || !std::isfinite(factor)) return false;
+  outlets([&](int p,float& mass,float initial,float sign) {
+    const float corrected=factor*initial;
+    work.rows[work.compact(p)].rhs+=(corrected-mass)/g.volume[p]*sign;
+    mass=corrected;
+  });
+  if (!a.rank) std::printf("OUTLET predicted_kg_s=%.9g balance_kg_s=%.9g factor=%.9g\n",
+                           flow,residual,factor);
+  return true;
+}
+
 // Each face is visited once in this partition, including the two sides of
 // an MPI interface. A prescribed immersed inlet supplies its own mass flux.
 template<class View>
@@ -187,11 +220,11 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   flow_each(a,[&](int p,const Grid::Marks& marks,const auto& pos) {
     faces(p,marks,pos,[&](int d,int b,int mark,bool low,float supply) {
       const int left = b-g.stride[d];
-      if (mark!=-100 && !Grid::outlet(mark) && (a.compressible || mark!=-2))
+      if (mark!=-100 && !Grid::outlet(mark) && (a.compressible || a.liquid || mark!=-2))
         gamma[low ? left : b] = 0.f;
       auto q = g.predict(d,left,vertex,past,current,centered);
       q = g.boundary(q,d,left,mark,supply);
-      q.mass = a.compressible ? g.smooth(d,left,mark,low,q.mass,work.regular.data(),alpha)
+      q.mass = (a.compressible || a.liquid) ? g.smooth(d,left,mark,low,q.mass,work.regular.data(),alpha)
                               : g.cartesian(d,left,mark,low,q.mass,gradient);
       flux[d][b] = g.boundary(q,d,left,mark,supply).mass;
       sensitivity[d][b] = q.sensitivity;
@@ -202,10 +235,10 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   flow_each(a,[&](int p,const Grid::Marks& marks,const auto&) {
     auto row = g.project(p,mass);
     if (a.compressible) g.compress(row,p,marks,derivative);
-    row.rhs -= g.rate[p];
     if (a.liquid && g.flag[p])
       row.rhs-=a.liquid->mass_kg_s[work.compact(p)]/std::abs(g.volume[p]);
-    g.external(row,p,marks,mass,a.compressible);
+    row.rhs -= g.rate[p];
+    g.external(row,p,marks,mass,a.compressible || a.liquid);
     const float diagonal=row.center;
     g.immersed(row,p,marks);
     if (!a.compressible && g.flag[p] && !row.xm && !row.xp && !row.ym &&
@@ -217,6 +250,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
     }
     work.rows[work.compact(p)] = row;
   });
+  if (a.liquid && !balance_outlet(a,work,bc,g,flux)) return false;
   auto& result = sweep.equation[4];
   const auto pressure_tick=cpu ? CoastCpu::now() : 0.;
   result = work.solve(a,3);
@@ -225,7 +259,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   a.exchange(dp);
   bc.faces([&](int,int,int p,int q,int mark) {
     if (g.masked_jump && mark!=-100 && !g.flag[q]) dp[q]=0.f;
-    else if (!a.compressible && mark==-2) dp[q] = 0.f;
+    else if (!a.compressible && !a.liquid && mark==-2) dp[q] = 0.f;
     else correction_patch(dp,p,q-p,mark);
   });
 
@@ -238,7 +272,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
     density[p] = update.density;
     rate[p] = update.rate;
     faces(p,marks,pos,[&](int d,int b,int mark,bool,float supply) {
-      const float value = g.corrected_flux(d,b,mark,flux[d][b],dp);
+      const float value = a.liquid && (mark==-2 || mark==-1) ? flux[d][b] : g.corrected_flux(d,b,mark,flux[d][b],dp);
       flux[d][b] = g.boundary({value,0.f},d,b-g.stride[d],mark,supply).mass;
     });
   });
@@ -279,7 +313,8 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
   if (!kTvd.supports(tvd[3]) || !kTvd.supports(tvd[4])) return false;
   for (int c=0; c<4; ++c) if (cap[c]<=0) return false;
   if (cap[4]<0 || (!cap[4] && !a.liquid)) return false;
-  const auto bc = predictor_boundary(a);
+  auto bc = predictor_boundary(a);
+  if (a.liquid) bc.vertex={a.f("xv"),a.f("yv"),a.f("zv")};
   if (bc.fields!=a.pdf.patch_width() || a.low("fsth")!=1 || a.n!=bc.box.cells()) return false;
   FlowWork work(a);
   auto* f = a.f("f");

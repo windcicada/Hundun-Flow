@@ -91,7 +91,7 @@ struct CorrectionGrid {
   }
 
   void external(PdfRow& row, int p, const Marks& marks, const Views& flux,
-                bool compressible=true) const {
+                bool neumann_outflow=true) const {
     if (flag[p]!=1) return;
     float* link[] = {&row.xm,&row.xp,&row.ym,&row.yp,&row.zm,&row.zp};
     for (int face=0; face<6; ++face) {
@@ -102,8 +102,8 @@ struct CorrectionGrid {
         const float f = flux[d][face%2 ? p+stride[d] : p];
         row.rhs -= f/volume[p]*(face%2 ? -1.f : 1.f);
       }
-      // Low-Mach outflow prescribes zero increment. Keep its diagonal.
-      if (compressible || mark!=-2) row.center -= *link[face];
+      // A prescribed zero increment keeps the boundary diagonal.
+      if (neumann_outflow || mark!=-2) row.center -= *link[face];
       *link[face] = 0.f;
     }
   }

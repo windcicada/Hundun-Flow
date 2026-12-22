@@ -77,9 +77,17 @@ void air(CoastBlock& a,const CoastCase& input,const CoastKerosene& gas) {
     if (mark==-2) outlet+=bc.fluid[cell];
     if (mark!=-1) return;
     if (side!=0) throw std::runtime_error("unexpected spray air inlet face");
-    inlet+=bc.fluid[cell];
+    // An inlet must reach two fluid cells into the mesh. For a matched
+    // patch the exterior pressure sample is a fluid ghost even when
+    // the triangulated body crosses its center.
+    const bool open=bc.fluid[cell] && bc.fluid[cell+1];
+    if (open) {
+      a.i("imbflag")[ghost]=a.i("imbmark")[ghost]=1;
+      a.f("imbflag_real")[ghost]=1.f;
+      ++inlet;
+    }
     auto* row=a.f("fsth")+width*i;
-    row[0]=speed;
+    row[0]=open ? speed : 0.f;
     row[5]=stream[7];
     for(int j=0;j<a.pdf.groups;++j)
       std::copy_n(stream.begin(),8,row+6+j*8);
@@ -126,6 +134,7 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
     a.pdf=run.gas->plan();
     coast_controls(a,in);
     a.use_ij=true;
+    *a.f("alpha")=.5f;
     a.smagorinsky=true;
     *a.arrays["spray_schmidt"].allocate<float>(1)=2.f;
     // Imported four-field TCR starts with the unfiltered dynamic state.
@@ -156,8 +165,7 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
   if (!recover_kerosene(a,*run.gas,in.pressure)) throw std::runtime_error("spray EOS recovery");
   a.prepare(in.root);
   if (!viscosity_kerosene(a,*run.gas)) throw std::runtime_error("spray viscosity");
-  // Some solid STL ghost centers lie across a physical open face.
-  // Only the interior owner determines whether inlet data are imposed.
+  // Restore the prescribed state after rebuilding the material arrays.
   const auto patch=predictor_boundary(a);
   patch.faces([&](int face,int i,int p,int q,int mark) {
     if (mark!=-1 || !patch.fluid[p]) return;
