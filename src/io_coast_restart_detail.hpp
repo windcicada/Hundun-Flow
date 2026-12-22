@@ -41,7 +41,8 @@ struct CoastRestartOutput {
 CoastRestartFiles coast_restart_files(const std::filesystem::path& directory, int rank);
 
 // Read into uncommitted buffers. On failure discard both buffers. Counts
-// are numbers of floats. f is slot-major, p contains absolute pressure [Pa].
+// are numbers of floats. f is slot-major, p stores the solver pressure [Pa]
+// (mechanical in fixed-EOS cases, absolute for compressible flow).
 // Slots 0..5 hold u,v,w,dp,Z,h. Physical field i (one-based) starts at
 // 6+i*(species.size()+1), with specific moles [kmol/kg] then h [J/kg].
 // The auxiliary field and extra slots are untouched. No history is inferred.

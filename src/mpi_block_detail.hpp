@@ -8,18 +8,30 @@
 #include <array>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <vector>
 #include <stdexcept>
 
 namespace hundun::detail {
 
-// Cartesian slabs in x and z. Both stencil layouts share the communicator.
+struct CoastDecomp;
+struct BlockRoutes;
+
+// Cartesian slabs in x and z, or the explicit directed ranges in Decomp.
+// Both stencil layouts share the communicator.
 // A single plane per side is sufficient for correction vectors.
 struct BlockExchange {
   MPI_Comm comm;
   int rank, blocks_x, blocks_z, nx, ny, nz;
   // Calls on one block are serialized. Grow only for a larger message.
   mutable std::vector<float> outgoing{}, incoming{};
+  // A single block owns its pack buffers. A route can be reused for
+  // different channel counts and interleaved or planar storage.
+  std::shared_ptr<const BlockRoutes> routes{};
+  mutable std::vector<MPI_Request> requests{};
+  void bind(const CoastDecomp& layout);
+  void transfer_ranges(float* const* fields, int channels, int halo, int depth,
+                       bool edges, int stride) const;
 
   float reduce(float v, MPI_Op op) const {
     float global{};
@@ -42,6 +54,7 @@ struct BlockExchange {
   // channels can share an array with a common stride in floats.
   void exchange(float* const* fields, int channels, int halo, int depth,
                 bool edges=false, int stride=1) const {
+    if (routes) return transfer_ranges(fields,channels,halo,depth,edges,stride);
     const int sy=nx+2*halo, sz=sy*(ny+2*halo);
     const int pad=edges ? depth : 0;
     const int anchor=(halo-pad)*(1+sy+sz);
