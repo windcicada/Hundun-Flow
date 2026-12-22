@@ -4,6 +4,7 @@
 #pragma once
 
 #include "spray_coast_detail.hpp"
+#include "spray_coast_random_detail.hpp"
 #include "io_coast_grid_detail.hpp"
 
 namespace hundun::detail {
@@ -13,6 +14,8 @@ struct CoastBlock;
 // pending daughters and the distinction between actual liquid loss and
 // the prescribed/relaxed gas source. No gas equations are modified here.
 struct CoastSprayReport {
+  int restored{}, deferred{};
+  double deferred_kg{};
   int injected{}, crossed{}, reflected{}, escaped{}, daughters{}, active{}, evaporated{};
   int breakups{}, depleted_daughters{}; // two generated per breakup, daughters = retained
   double initial_kg{}, injected_kg{}, escaped_kg{}, final_kg{}, liquid_residual_kg{};
@@ -24,27 +27,37 @@ struct CoastSprayReport {
 
 // Collective on a.comm. Call after the gas pressure/boundary update and
 // before the gas clock commit. A failure leaves the caller's state intact.
-// Uses Hundun parcel random draws, THICK_EX and SGS breakup. This is not
-// a bitwise continuation of a Fortran process's unsaved random state.
+// Recreates a fresh rank-seeded start, not a continuous RNG checkpoint.
 bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
                    const CoastSprayPlan& plan, CoastSprayState& state,
                    const CoastKerosene& gas, double pressure_pa,
                    CoastSprayReport& report);
 
 namespace coast_drops {
+inline constexpr float vanish_um=10.f; // archived disappearance threshold
 struct Drop {
   std::array<float,22> data{};
   std::array<float,3> position{};
   int cell{};  // one-based, one-halo
+  int previous{}; // zero for new or received drops
   std::array<double,3> logical{}; // coordinates in the final owner, not restart state
 };
 struct VaporForce {
   int cell{}; // zero-based one-halo offset
   std::array<float,3> force_n{};
 };
+struct Injection {
+  int count{};
+  std::vector<int> points;
+  std::vector<float> diameter;
+};
+void select_injection(const CoastSprayPlan&,float,float,ParcelStream&,Injection&);
+float inject(const CoastSprayPlan&,const Injection&,int,ParcelStream&,CoastSprayState&,
+             std::vector<Drop>&,CoastSprayReport&);
+double liquid_density(float t);
 double mass(const Drop& p);
 void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
-          const CoastKerosene& gas, double pressure_pa, const std::vector<Drop>& drops,
+          const CoastKerosene& gas, double pressure_pa, const std::vector<Drop>& drops,ParcelStream& random,
           CoastSprayState& next, CoastSprayReport& local, std::vector<VaporForce>& vapor);
 }  // namespace coast_drops
 }  // namespace hundun::detail

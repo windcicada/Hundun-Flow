@@ -36,75 +36,6 @@ bool stage(CoastBlock& a, const char* name, Fn f) {
   return MPI_Allreduce(MPI_IN_PLACE,&good,1,MPI_INT,MPI_MIN,a.comm)==MPI_SUCCESS && good;
 }
 
-void init(Drop& d, const CoastSprayPlan& plan, int step, int rank, std::size_t id) {
-  auto& p=d.data;
-  p[6]=p[3];
-  p[7]=p[5];
-  const spray::ParcelRandomAddress addr{plan.seed,std::uint64_t(step),std::uint64_t(rank),
-                                        id,spray::ParcelRandomPurpose::breakup_lifetime};
-  const double u=spray::parcel_uniform_01(addr,0);
-  double term=std::exp(-1.),sum=term;
-  unsigned n=0;
-  while (n<7 && u>sum) { term/=++n; sum+=term; }
-  p[11]=float(n);
-}
-
-// Each rank draws the same global sequence and retains only its archived
-// injection points. The excess carries across timesteps in kilograms.
-void inject(const CoastSprayPlan& plan, double dt, int rank, CoastSprayState& next,
-            std::vector<Drop>& drops, CoastSprayReport& local) {
-  const double q=plan.shape;
-  const double scale=plan.smd_m*std::tgamma(1.+2./q)/std::tgamma(1.+3./q);
-  const double lo=scale*std::pow(-std::log(.999),1./q);
-  const double hi=scale*std::pow(-std::log(.001),1./q);
-  const int classes=plan.diameter_classes;
-  require(classes>1 && !plan.ring.empty(),"invalid diameter distribution");
-  std::vector<double> diameter(classes+2),cdf(classes+2);
-  for (int i=1;i<=classes+1;++i) {
-    diameter[i]=lo+(hi-lo)*(i-1)/(classes-1);
-    cdf[i]=-std::expm1(-std::pow(diameter[i]/scale,q));
-  }
-  cdf.back()=1.;
-  const double angle=plan.deflection_rad+.5*plan.spread_rad;
-  const double axis=std::hypot(plan.axis[0],plan.axis[1],plan.axis[2]);
-  const double target=plan.rate_kg_s*dt;
-  double injected=next.excess_kg;
-  while (injected<target) {
-    require(local.injected<plan.max_added,"injection exceeds configured capacity");
-    const spray::ParcelRandomAddress addr{plan.seed,std::uint64_t(next.history.spray_step),
-        std::uint64_t(plan.ranks),std::uint64_t(local.injected),
-        spray::ParcelRandomPurpose::injection_direction};
-    const auto& pt=plan.ring[std::size_t(std::llround(
-        spray::parcel_uniform_01(addr,0)*double(plan.ring.size()-1)))];
-    const double u=spray::parcel_uniform_01(addr,1);
-    const auto i=std::size_t(std::upper_bound(cdf.begin(),cdf.end(),u)-cdf.begin());
-    const double frac=(u-cdf[i-1])/(cdf[i]-cdf[i-1]);
-    Drop d;
-    d.position=pt.position_m;
-    d.cell=pt.cell;
-    for (int j=0;j<3;++j)
-      d.data[j]=float(plan.speed_m_s*(std::cos(angle)*plan.axis[j]/axis+
-          std::sin(angle)*(pt.position_m[j]-plan.center_m[j])/plan.radius_m));
-    d.data[3]=float(std::max(lo,diameter[i-1]+frac*(diameter[i]-diameter[i-1]))*1.e6);
-    d.data[4]=float(plan.multiplicity);
-    d.data[5]=plan.temperature_k;
-    const auto m=mass(d);
-    if (pt.rank==rank) {
-      init(d,plan,next.history.spray_step,rank,std::size_t(local.injected));
-      drops.push_back(d);
-      local.injected_kg+=m;
-    }
-    injected+=m;
-    ++local.injected;
-  }
-  next.excess_kg=float(injected-target);
-  require(next.injected<=INT32_MAX-local.injected && next.added<=INT32_MAX-local.injected,
-          "injection counter overflow");
-  next.injected+=local.injected;
-  next.added+=local.injected;
-  if (rank) local.injected=0;  // global sequence is already replicated
-}
-
 double dot(const Vec& a,const Vec& b) { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
 Vec cross(const Vec& a,const Vec& b) {
   return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};
@@ -161,6 +92,7 @@ int route(const CoastDecomp& layout,int rank,Index ghost,Drop& d) {
       owner[j]=from+(to<from?-1:1)*std::abs(ghost[j]-lo);
     }
     if (match) {
+      d.previous=0;
       d.cell=cell(owner,layout.owned[row.source]);
       return row.source;
     }
@@ -311,7 +243,7 @@ bool migrate(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
 void prepare(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
              const CoastSprayPlan& plan, const CoastKerosene& gas, double pressure,
              const CoastSprayState& state, CoastSprayState& next,
-             std::vector<Drop>& drops, CoastSprayReport& local) {
+             std::vector<Drop>& drops, CoastSprayReport& local,coast_drops::ParcelStream& random) {
   int ranks=0;
   MPI_Comm_size(a.comm,&ranks);
   require(a.rank==grid.rank && state.history.rank==a.rank && ranks==plan.ranks &&
@@ -349,15 +281,17 @@ void prepare(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
     if (state.part[i][3]==0.f || state.part[i][4]==0.f) continue;
     require(state.cell[i]>0 && std::size_t(state.cell[i])<=state.mass_kg_s.size(),
             "invalid native parcel cell");
-    Drop d{state.part[i],state.position_m[i],state.cell[i]};
+    Drop d{state.part[i],state.position_m[i],state.cell[i],state.cell[i]};
     local.initial_kg+=mass(d);
     drops.push_back(d);
   }
   // Daughters are not also counted as the previous step's active parents.
+  bool stopped=false;
   for (std::size_t i=0;i<state.daughters.size();++i) {
     const auto& row=state.daughters[i];
     // Native breakup holds two output slots. A sub-threshold daughter
     // already contributed its mass to MDOT and remains with D=0.
+    if (row[6]<=coast_drops::vanish_um) stopped=true;
     if (row[6]==0.f) continue;
     require(row[9]>=1 && row[9]<=double(state.mass_kg_s.size()) &&
             row[9]==std::floor(row[9]),"invalid fragment cell");
@@ -365,11 +299,19 @@ void prepare(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
     std::copy_n(row.begin(),3,d.position.begin());
     std::copy_n(row.begin()+3,6,d.data.begin());
     d.cell=int(row[9]);
-    init(d,plan,next.history.spray_step,a.rank,plan.max_added+i);
-    local.initial_kg+=mass(d);
+    const double kg=mass(d);
+    local.initial_kg+=kg;
+    // Reproduce the archived cursor only on explicit request. Count
+    // unread mass separately from both vapor and active liquid.
+    if (plan.prefix && stopped) {
+      ++local.deferred;
+      local.deferred_kg+=kg;
+      continue;
+    }
+    ++local.restored;
+    d.data[11]=random.lifetime();
     drops.push_back(d);
   }
-  inject(plan,a.dt,a.rank,next,drops,local);
 }
 
 using Totals=std::array<double,6>;
@@ -384,7 +326,7 @@ void check(const Totals& values) {
 }
 
 void record(const CoastSprayReport& local,const Totals& raw,CoastSprayReport& global,
-            const std::array<double,4>& liquid,const std::array<int,8>& events,
+            const std::array<double,5>& liquid,const std::array<int,10>& events,
             const CoastSprayPlan& plan,double dt) {
   check(raw);
   global=local;
@@ -396,6 +338,9 @@ void record(const CoastSprayReport& local,const Totals& raw,CoastSprayReport& gl
   global.active=events[5];
   global.evaporated=events[6];
   global.breakups=events[7];
+  global.restored=events[8];
+  global.deferred=events[9];
+  global.deferred_kg=liquid[4];
   global.depleted_daughters=2*global.breakups-global.daughters;
   require(global.depleted_daughters>=0,"inconsistent daughter inventory");
   global.initial_kg=liquid[0];
@@ -412,7 +357,7 @@ void record(const CoastSprayReport& local,const Totals& raw,CoastSprayReport& gl
   global.alpha=float(dt)/(float(dt)+plan.relaxation_s);
   require(std::isfinite(global.scale) && global.scale>0 && global.alpha>0 && global.alpha<=1,
           "invalid spray exchange normalization");
-  global.liquid_residual_kg=liquid[0]+liquid[1]-liquid[2]-liquid[3]-dt*raw[0];
+  global.liquid_residual_kg=liquid[0]+liquid[1]-liquid[2]-liquid[3]-liquid[4]-dt*raw[0];
   require(std::abs(global.liquid_residual_kg)<=
               64.*std::numeric_limits<float>::epsilon()*(liquid[0]+liquid[1]),
           "parcel inventory imbalance");
@@ -436,9 +381,10 @@ bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& st
             const std::vector<coast_drops::VaporForce>& vapor) {
   Totals raw{},old{},applied{},magnitude{};
   Vec evaporative{};
-  std::array<double,4> liquid{local.initial_kg,local.injected_kg,local.escaped_kg,local.final_kg};
-  std::array<int,8> events{local.injected,local.crossed,local.reflected,local.escaped,
-                           local.daughters,local.active,local.evaporated,local.breakups};
+  std::array<double,5> liquid{local.initial_kg,local.injected_kg,local.escaped_kg,local.final_kg,local.deferred_kg};
+  std::array<int,10> events{local.injected,local.crossed,local.reflected,local.escaped,
+                           local.daughters,local.active,local.evaporated,local.breakups,
+                           local.restored,local.deferred};
   if (!stage(a,"raw exchange",[&] {
     for (const auto& entry:vapor)
       for (int j=0;j<3;++j) evaporative[j]+=entry.force_n[j];
@@ -507,9 +453,25 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
   CoastSprayReport local{},global{};
   std::vector<Drop> pending,owned;
   std::vector<coast_drops::VaporForce> vapor;
+  coast_drops::ParcelStream random(a.rank);
+  coast_drops::Injection batch;
   if (!stage(a,"prepare",[&] {
-    prepare(a,grid,layout,plan,gas,pressure_pa,state,next,pending,local);
+    prepare(a,grid,layout,plan,gas,pressure_pa,state,next,pending,local,random);
+    batch.points.resize(plan.max_added);
+    batch.diameter.resize(plan.ring.size());
+    if (!a.rank) coast_drops::select_injection(plan,a.dt,state.excess_kg,random,batch);
   })) return false;
+  if (MPI_Bcast(&batch.count,1,MPI_INT,0,a.comm)!=MPI_SUCCESS ||
+      MPI_Bcast(batch.points.data(),batch.count,MPI_INT,0,a.comm)!=MPI_SUCCESS ||
+      MPI_Bcast(batch.diameter.data(),int(batch.diameter.size()),MPI_FLOAT,0,a.comm)!=MPI_SUCCESS)
+    return false;
+  float delivered=0.f;
+  if (!stage(a,"inject",[&] {
+    delivered=coast_drops::inject(plan,batch,a.rank,random,next,pending,local);
+  })) return false;
+  const float total=a.sum(delivered);
+  next.excess_kg=state.excess_kg+(total/a.dt-plan.rate_kg_s)*a.dt;
+  if (!std::isfinite(next.excess_kg)) return false;
   if (!migrate(a,grid,layout,pending,owned,local)) return false;
   // Interpolation needs a complete one-cell shell including edges and
   // corners, even on ranks whose particle list is still empty. This is
@@ -521,9 +483,19 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
   })) return false;
   a.linear().exchange(fields.data(),int(fields.size()),2,1,true);
   if (!stage(a,"motion",[&] {
+    // The native dummy list (children, injection, then received parcels)
+    // precedes resident drops, ordered by distance from their old cells.
+    // Stable ordering also fixes which parcel receives each random draw.
+    const int nx=a.nx+2, ny=a.ny+2;
+    auto key=[&](const Drop& d) {
+      const int p=d.cell-1,q=d.previous-1;
+      const int shell=!d.previous ? -1 : std::max({std::abs(p%nx-q%nx),
+          std::abs((p/nx)%ny-(q/nx)%ny),std::abs(p/(nx*ny)-q/(nx*ny))});
+      return std::array<int,3>{d.cell,shell,d.previous};
+    };
     std::stable_sort(owned.begin(),owned.end(),
-                     [](const Drop& x,const Drop& y) { return x.cell<y.cell; });
-    coast_drops::move(a,grid,plan,gas,pressure_pa,owned,next,local,vapor);
+                     [&](const Drop& x,const Drop& y) { return key(x)<key(y); });
+    coast_drops::move(a,grid,plan,gas,pressure_pa,owned,random,next,local,vapor);
     std::partial_sum(next.offsets.begin(),next.offsets.end(),next.offsets.begin());
     require(next.offsets.back()==local.active+1,"inconsistent parcel index");
     auto finite=[](const auto& rows) {

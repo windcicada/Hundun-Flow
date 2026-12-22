@@ -14,21 +14,10 @@
 namespace hundun::detail::coast_drops {
 namespace {
 constexpr double kPi=3.14159265358979323846;
-// Native spray startup sets DIAMVANISH to 10 in the micrometre archive.
-// This is separate from the THICK_EX diameter-squared evaporation law.
-constexpr float kVanishUm=10.f;
 constexpr double kGas=8314.3f;
 using Vec = std::array<double,3>;
 
 double volume(double diameter) { return kPi/6.*diameter*diameter*diameter; }
-
-// The archived COAST kerosene executable evaluates the literal expression
-// "-9.255437+03/(733-T)" in single precision. It is not the published
-// Rachner correlation used by the general material provider. Keep this
-// interpretation local to the native liquid inventory and its exchange.
-double liquid_density(float t) {
-  return 1037.096f-.7233865f*t-9.255437f+3.f/(733.f-t);
-}
 
 double cp(const PdfSpecies& s, double t) {
   const auto& a=t>s.split ? s.high : s.low;
@@ -138,17 +127,11 @@ struct GasFields {
   }
 };
 
-double normal(spray::ParcelRandomAddress address, unsigned i) {
-  const double u=1.-spray::parcel_uniform_01(address,2*i);
-  const double angle=2*kPi*spray::parcel_uniform_01(address,2*i+1);
-  return std::clamp(std::sqrt(-2.*std::log(u))*std::cos(angle),-3.,3.);
-}
-
 // Explicit displacement, implicit relaxation with deformation-dependent
 // drag, and an SGS forcing in the droplet velocity. The implicit force
 // derivative is positive. Its gas momentum contribution has opposite sign.
 double drift(Drop& d, const Cell& c, const spray::detail::ThickExchangeInput& x,
-             const CoastSprayPlan& plan, spray::ParcelRandomAddress draw,
+             const CoastSprayPlan& plan, ParcelStream& random,
              Vec& drag) {
   const auto& old=x.parcel;
   const double dt=x.duration_s, diameter=old.droplet_diameter_m;
@@ -169,14 +152,15 @@ double drift(Drop& d, const Cell& c, const spray::detail::ThickExchangeInput& x,
     const double u=old.velocity_m_per_s[j];
     d.position[j]=float(old.position_m[j]+dt*u);
     const double predicted=(u+c.velocity[j]*dt/tau)/(1.+dt/tau);
-    d.data[j]=float(predicted+stochastic*normal(draw,j)/(1.+dt/tau));
+    const double deviate=c.q>0 ? std::clamp(random.normal(),-3.f,3.f) : 0.f;
+    d.data[j]=float(predicted+stochastic*deviate/(1.+dt/tau));
     drag[j]=deriv*(c.center[j]-predicted);
   }
   return deriv;
 }
 
 bool fragment(Drop& d, const Cell& c, const CoastSprayPlan& plan,
-              const spray::detail::ThickExchangeInput& x, spray::ParcelRandomAddress draw,
+              const spray::detail::ThickExchangeInput& x, ParcelStream& random,
               CoastSprayState& next, double& vanished_kg) {
   auto& p=d.data;
   spray::SgsBreakupInput b;
@@ -192,8 +176,9 @@ bool fragment(Drop& d, const Cell& c, const CoastSprayPlan& plan,
   b.dissipation_m2_per_s3=c.eps;
   b.duration_s=x.duration_s;
   b.stochastic_coefficient=plan.csb;
-  draw.purpose=spray::ParcelRandomPurpose::breakup_quantile;
-  b.daughter_uniform_01=spray::parcel_uniform_01(draw,0);
+  // Only an accepted breakup consumes a daughter draw.
+  auto trial=random;
+  b.daughter_uniform_01=trial.uniform();
   const auto y=spray::evaluate_sgs_breakup(b);
   if (!y.succeeded()) throw std::runtime_error("SGS breakup state");
   p[8]=float(y.candidate.rate_age_s);
@@ -205,9 +190,10 @@ bool fragment(Drop& d, const Cell& c, const CoastSprayPlan& plan,
   p[15]=float(y.deterministic_rate_per_s);
   p[16]=float(y.stochastic_rate_per_s);
   if (!y.breakup_requested) return false;
+  random=trial;
   for (double ratio:y.daughter_diameter_ratios) {
     const double diameter=b.droplet_diameter_m*ratio;
-    if (float(diameter*1.e6)<=kVanishUm) {
+    if (float(diameter*1.e6)<=vanish_um) {
       vanished_kg+=volume(diameter)*liquid_density(p[5])*p[4];
       continue;
     }
@@ -218,6 +204,14 @@ bool fragment(Drop& d, const Cell& c, const CoastSprayPlan& plan,
 }
 }  // namespace
 
+// The archived COAST kerosene executable evaluates the literal expression
+// "-9.255437+03/(733-T)" in single precision. It is not the published
+// Rachner correlation used by the general material provider. Keep this
+// interpretation local to the native liquid inventory and its exchange.
+double liquid_density(float t) {
+  return 1037.096f-.7233865f*t-9.255437f+3.f/(733.f-t);
+}
+
 double mass(const Drop& d) {
   const auto& p=d.data;
   const double m=volume(p[3]*1.e-6)*p[4]*liquid_density(p[5]);
@@ -227,7 +221,7 @@ double mass(const Drop& d) {
 }
 
 void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
-          const CoastKerosene& gas, double pressure_pa, const std::vector<Drop>& drops,
+          const CoastKerosene& gas, double pressure_pa, const std::vector<Drop>& drops,ParcelStream& random,
           CoastSprayState& next, CoastSprayReport& local, std::vector<VaporForce>& vapor) {
   if (drops.empty()) return;
   const GasFields fields(a);
@@ -247,7 +241,7 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     }
     const auto c=fields.sample(grid,v,d.logical,owner);
     auto& p=d.data;
-    spray::ParcelRandomAddress draw{plan.seed,std::uint64_t(next.history.spray_step),
+    spray::ParcelRandomAddress draw{0,std::uint64_t(next.history.spray_step),
                                     std::uint64_t(a.rank),i,
                                     spray::ParcelRandomPurpose::injection_direction};
     spray::detail::ThickExchangeInput x;
@@ -266,11 +260,14 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     x.duration_s=dt;
     material.film(x,c.t,c.mu,c.moles);
     Vec drag{};
-    const double dfdv=drift(d,c,x,plan,draw,drag);
+    const double dfdv=drift(d,c,x,plan,random,drag);
     // The native caller transfers a sub-threshold injected drop directly.
     // Above the threshold, THICK_EX advances mass and temperature first.
     double remaining=old.droplet_mass_kg*old.multiplicity, dm=0., dh=0.;
-    if (p[3]>kVanishUm) {
+    if (p[3]>vanish_um) {
+      // The stochastic evaporation stage precedes THICK_EX. Its unused
+      // draw still advances the stream for the next breakup.
+      (void)random.normal();
       const auto y=spray::detail::evaluate_thick_exchange(x);
       if (!y.succeeded()) throw std::runtime_error("THICK_EX state at cell "+std::to_string(v));
       p[5]=float(y.candidate_parcel.temperature_k);
@@ -285,10 +282,10 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     p[21]=float(density*diameter*diameter/(18.*x.gas_dynamic_viscosity_pa_s));
     double vanished=0;
     bool retain=false;
-    if (p[3]<=kVanishUm) {
+    if (p[3]<=vanish_um) {
       vanished=remaining;
       ++local.evaporated;
-    } else if (fragment(d,c,plan,x,draw,next,vanished)) ++local.breakups;
+    } else if (fragment(d,c,plan,x,random,next,vanished)) ++local.breakups;
     else retain=true;
     dm-=vanished;
     const double h_liquid=x.vapor_absolute_thermochemical_enthalpy_j_per_kg

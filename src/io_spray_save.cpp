@@ -40,6 +40,8 @@ bool SprayRun::finish(CoastBlock& a) {
   CoastSprayReport r;
   if (!advance_spray(a,grid,layout,injection,state,*gas,pressure,r)) return false;
   if (!a.rank) {
+    std::printf("FRAGMENTS policy=%s restored=%d deferred=%d deferred_kg=%.12g\n",
+                injection.prefix ? "prefix" : "all",r.restored,r.deferred,r.deferred_kg);
     std::printf("SPRAY step=%d liquid_step=%d added=%d crossed=%d reflected=%d escaped=%d "
                 "breakups=%d generated=%d depleted=%d daughters=%d active=%d evaporated=%d residual_kg=%.12g\n",
                 state.history.step,state.history.spray_step,r.injected,r.crossed,r.reflected,

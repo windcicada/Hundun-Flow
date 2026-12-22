@@ -130,7 +130,7 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
     run.pressure=in.pressure;
     run.seed=in.seed[0];
     run.injection=read_coast_spray_plan(in.root,ranks);
-    run.injection.seed=static_cast<std::uint64_t>(run.seed);
+    run.injection.prefix=options.spray_prefix;
     a.pdf=run.gas->plan();
     coast_controls(a,in);
     a.use_ij=true;
@@ -175,7 +175,7 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
   });
   init_coast_flux(a,{});
   if (!a.rank) std::printf("SPRAY input=%s step=%d liquid_step=%d pressure_Pa=%.9g Cs=%.8g "
-                           "tcr=dynamic_cdphyso cold_root=1 seed=%d parcels=hundun_counter mach_drag=off "
+                           "tcr=dynamic_cdphyso cold_root=1 seed=%d parcels=rank_seeded mach_drag=off "
                            "reactor=kerosene_4_step dvode_mf=22 temperature_K=[600,3200)\n",
                            in.input.string().c_str(),c.step,run.state.history.spray_step,
                            run.pressure,in.cs0,run.seed);
