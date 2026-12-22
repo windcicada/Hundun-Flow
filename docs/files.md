@@ -1,6 +1,6 @@
 # 源码索引
 
-公共声明位于 `include/`，共 22 个文件。`src/` 下共有 411 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 22 个文件。`src/` 下共有 412 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
@@ -16,7 +16,7 @@
 
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
-| [`include/app.hpp`](../include/app.hpp) | 约定应用驱动的创建、推进、故障上报和步末物理量报告。 | [`ProductDriver`](../include/app.hpp#L669)、[`DriverStepReport`](../include/app.hpp#L628) |
+| [`include/app.hpp`](../include/app.hpp) | 约定应用驱动的创建、推进、故障上报和步末物理量报告。 | [`ProductDriver`](../include/app.hpp#L672)、[`DriverStepReport`](../include/app.hpp#L631) |
 | [`include/boundary.hpp`](../include/boundary.hpp) | 描述边界面、虚单元赋值和特征边界所需的热力学数据。 | [`BoundaryPlan`](../include/boundary.hpp#L142)、[`evaluate_nscbc`](../include/boundary.hpp#L877) |
 | [`include/cantera.hpp`](../include/cantera.hpp) | 配置 Cantera 机理、线程工作区及后端构造接口。 | [`make_cantera_backend`](../include/cantera.hpp#L152)、[`CanteraBackendConfig`](../include/cantera.hpp#L52) |
 | [`include/case.hpp`](../include/case.hpp) | 定义验证后的算例模型、时间控制与离散求解参数。 | [`ValidatedModel`](../include/case.hpp#L445)、[`CaseCompiler`](../include/case.hpp#L468) |
@@ -396,7 +396,7 @@
 | [`src/pdf_flux_detail.hpp`](../src/pdf_flux_detail.hpp) | 根据局部通量扫描结果修正统计面通量。 | [`correct_statistical_flux`](../src/pdf_flux_detail.hpp#L244)、[`LocalFluxSweep`](../src/pdf_flux_detail.hpp#L75) |
 | [`src/pdf_gas.cpp`](../src/pdf_gas.cpp) | 汇总物理随机场反应增量和释热，恢复逐场温度、密度与统计矩。 | [`PdfGas::react`](../src/pdf_gas.cpp#L97)、[`PdfGas::refresh`](../src/pdf_gas.cpp#L144) |
 | [`src/pdf_gas_detail.hpp`](../src/pdf_gas_detail.hpp) | 定义变物种数 PDF 逐单元计算与诊断接口。 | [`PdfGas`](../src/pdf_gas_detail.hpp#L13) |
-| [`src/pdf_kerosene.cpp`](../src/pdf_kerosene.cpp) | 推进四个煤油物理场和辅助场，化学增量回填后在可行范围内校正输运均值。 | [`recover_kerosene`](../src/pdf_kerosene.cpp#L471)、[`advance_kerosene`](../src/pdf_kerosene.cpp#L391) |
+| [`src/pdf_kerosene.cpp`](../src/pdf_kerosene.cpp) | 推进四个煤油物理场和辅助场，化学增量回填后在可行范围内校正输运均值。 | [`recover_kerosene`](../src/pdf_kerosene.cpp#L509)、[`advance_kerosene`](../src/pdf_kerosene.cpp#L429) |
 | [`src/pdf_kerosene_detail.hpp`](../src/pdf_kerosene_detail.hpp) | 声明煤油四步反应的物性恢复、PDF 输运和混合统计入口。 | [`recover_kerosene`](../src/pdf_kerosene_detail.hpp#L15)、[`advance_kerosene`](../src/pdf_kerosene_detail.hpp#L20) |
 | [`src/pdf_kerosene_mix.cpp`](../src/pdf_kerosene_mix.cpp) | 在首个统计时刻按各物种的反应响应和速度梯度更新混合参数。 | [`update_kerosene_mixing`](../src/pdf_kerosene_mix.cpp#L218) |
 | [`src/pdf_mix_iem.cpp`](../src/pdf_mix_iem.cpp) | 计算 IEM 微混合频率与向均值弛豫的源项。 | [`PdfIem::rates`](../src/pdf_mix_iem.cpp#L32)、[`iem_source`](../src/pdf_mix_iem.cpp#L7) |
@@ -418,6 +418,7 @@
 | [`src/pdf_transport_detail.hpp`](../src/pdf_transport_detail.hpp) | 绑定机理顺序的输运视图，按离散布局共享装配、预条件与分区通信。 | [`transport_fields`](../src/pdf_transport_detail.hpp#L319)、[`PdfLayout`](../src/pdf_transport_detail.hpp#L66)、[`PdfPatches`](../src/pdf_transport_detail.hpp#L28) |
 | [`src/pdf_trial_step.cpp`](../src/pdf_trial_step.cpp) | 将随机场推进接入产品驱动的试算过程。 | [`ProductDriver::Impl::Trial::advance_fields`](../src/pdf_trial_step.cpp#L12) |
 | [`src/pdf_trial_transport.cpp`](../src/pdf_trial_transport.cpp) | 求解试算中的欧拉随机场输运方程。 | [`ProductDriver::Impl::Trial::solve_esf_transport`](../src/pdf_trial_transport.cpp#L20) |
+| [`src/pdf_volume_detail.hpp`](../src/pdf_volume_detail.hpp) | 用四场步首比容梯度确定零和子空间内的正交旋转，控制随机增量的一阶比容响应。 | [`volume_gradient`](../src/pdf_volume_detail.hpp#L66)、[`balance_volume`](../src/pdf_volume_detail.hpp#L29) |
 
 ### 喷雾与气液耦合
 
@@ -525,7 +526,7 @@
 | [`src/io_screen.cpp`](../src/io_screen.cpp) | 向通用运行摘要文件追加一步的结果。 | [`ScreenWriter::append`](../src/io_screen.cpp#L19) |
 | [`src/io_service_plan.cpp`](../src/io_service_plan.cpp) | 根据输出计划和可用字段编译 I/O 服务。 | [`IoServicePlan::compile`](../src/io_service_plan.cpp#L25) |
 | [`src/io_spray_save.cpp`](../src/io_spray_save.cpp) | 分别核算载体与辅助场收支，更新喷雾和相间源并成组写档。 | [`SprayRun::finish`](../src/io_spray_save.cpp#L11)、[`SprayRun::publish`](../src/io_spray_save.cpp#L109) |
-| [`src/io_spray_start.cpp`](../src/io_spray_start.cpp) | 读取两相时间层、入口和物性并按气相步号产生配对随机增量。 | [`open_spray_archive`](../src/io_spray_start.cpp#L117)、[`SprayRun::noise`](../src/io_spray_start.cpp#L191) |
+| [`src/io_spray_start.cpp`](../src/io_spray_start.cpp) | 读取两相时间层、入口和物性并按气相步号产生配对随机增量。 | [`open_spray_archive`](../src/io_spray_start.cpp#L117)、[`SprayRun::noise`](../src/io_spray_start.cpp#L193) |
 | [`src/io_tcr.cpp`](../src/io_tcr.cpp) | 核对原始有符号根、进度变量和分区身份，恢复或写出历史。 | [`init_tcr`](../src/io_tcr.cpp#L95)、[`write_tcr_history`](../src/io_tcr.cpp#L125) |
 | [`src/io_trial_snapshot.cpp`](../src/io_trial_snapshot.cpp) | 从已提交状态生成重启动、可视化和亚格子输出快照。 | [`ProductDriver::committed_restart_snapshot`](../src/io_trial_snapshot.cpp#L263)、[`ProductDriver::committed_output_snapshot`](../src/io_trial_snapshot.cpp#L21) |
 | [`src/io_visit.cpp`](../src/io_visit.cpp) | 写出通用产品路径的 VisIt 数据及索引。 | [`VisitWriter::write`](../src/io_visit.cpp#L221) |
