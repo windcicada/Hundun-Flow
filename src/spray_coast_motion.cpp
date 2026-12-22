@@ -20,6 +20,14 @@ using Vec = std::array<double,3>;
 
 double volume(double diameter) { return kPi/6.*diameter*diameter*diameter; }
 
+// The archived COAST kerosene executable evaluates the literal expression
+// "-9.255437+03/(733-T)" in single precision. It is not the published
+// Rachner correlation used by the general material provider. Keep this
+// interpretation local to the native liquid inventory and its exchange.
+double liquid_density(float t) {
+  return 1037.096f-.7233865f*t-9.255437f+3.f/(733.f-t);
+}
+
 double cp(const PdfSpecies& s, double t) {
   const auto& a=t>s.split ? s.high : s.low;
   return kGas*(a[0]+t*(a[1]+t*(a[2]+t*(a[3]+t*a[4]))));
@@ -68,7 +76,7 @@ struct Material {
     x.boiling_temperature_k=phase.boiling_temperature_k;
     x.vapor_absolute_thermochemical_enthalpy_j_per_kg=enthalpy(row,td)/mass;
     auto& l=x.liquid_properties;
-    l.density_kg_per_m3=phase.liquid_density_kg_per_m3;
+    l.density_kg_per_m3=liquid_density(float(td));
     l.cp_j_per_kg_k=phase.liquid_cp_j_per_kg_k;
     l.latent_heat_j_per_kg=phase.latent_heat_j_per_kg;
     l.saturation_pressure_pa=phase.saturation_pressure_pa;
@@ -198,7 +206,7 @@ bool fragment(Drop& d, const Cell& c, const CoastSprayPlan& plan,
   for (double ratio:y.daughter_diameter_ratios) {
     const double diameter=b.droplet_diameter_m*ratio;
     if (diameter<=kVanish) {
-      vanished_kg+=volume(diameter)*kerosene_liquid_density(p[5])*p[4];
+      vanished_kg+=volume(diameter)*liquid_density(p[5])*p[4];
       continue;
     }
     next.daughters.push_back({d.position[0],d.position[1],d.position[2],p[0],p[1],p[2],
@@ -210,7 +218,7 @@ bool fragment(Drop& d, const Cell& c, const CoastSprayPlan& plan,
 
 double mass(const Drop& d) {
   const auto& p=d.data;
-  const double m=volume(p[3]*1.e-6)*p[4]*kerosene_liquid_density(p[5]);
+  const double m=volume(p[3]*1.e-6)*p[4]*liquid_density(p[5]);
   if (!(p[3]>0 && p[4]>0 && p[5]>43 && p[5]<684.26 && m>0 && std::isfinite(m)))
     throw std::runtime_error("invalid liquid drop state");
   return m;
@@ -264,7 +272,7 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     const auto& candidate=y.candidate_parcel;
     p[5]=float(candidate.temperature_k);
     const double remaining=candidate.droplet_mass_kg*old.multiplicity;
-    const double density=kerosene_liquid_density(p[5]);
+    const double density=liquid_density(p[5]);
     const double diameter=std::cbrt(6.*candidate.droplet_mass_kg/(density*kPi));
     p[3]=float(diameter*1.e6);
     p[20]=float(c.t);
@@ -302,7 +310,7 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
   local.active=int(next.part.size());
   local.daughters=int(next.daughters.size());
   for (const auto& r:next.daughters)
-    local.final_kg+=volume(r[6]*1.e-6)*kerosene_liquid_density(r[8])*r[7];
+    local.final_kg+=volume(r[6]*1.e-6)*liquid_density(r[8])*r[7];
 }
 }  // namespace hundun::detail::coast_drops
 #endif
