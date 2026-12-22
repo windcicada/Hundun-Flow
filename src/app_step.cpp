@@ -7,6 +7,7 @@
 #include "flow_predict_detail.hpp"
 #include "pdf_noise_detail.hpp"
 #include <cstdio>
+#include <limits>
 
 namespace hundun::detail {
 
@@ -97,7 +98,8 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
   const double pdf=trial.pdf,motion=trial.motion;
   // The legacy screen also checks the primitive solution at step end.
   // Sample the original cell values here, without clipping or rescaling.
-  float extrema[]={0,0,0,0,0};
+  // Mechanical pressure can be negative throughout a low-Mach block.
+  float extrema[]={0,0,std::numeric_limits<float>::lowest(),0,0};
   const auto* derivative=a.f("drhodp");
   const auto *rho=a.f("rho"), *t=a.f("temp"), *p=a.f("p"), *f=a.f("f");
   const auto* flag=a.i("imbflag");
@@ -130,9 +132,14 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
     for (std::size_t i=0;i<flow.size();++i) {
       const float peak=a.maximum(flow[i].peak_mach);
       const int switched=int(a.sum(flow[i].velocity_tvd ? 1.f : 0.f));
-      if (!a.rank)
-        std::printf("SWEEP step=%d outer=%zu entry_mach=%.9g tvd_ranks=%d\n",
-                    c.step,i+1,peak,switched);
+      if (!a.rank) {
+        if (a.compressible) {
+          std::printf("SWEEP step=%d outer=%zu entry_mach=%.9g tvd_ranks=%d\n",
+                      c.step,i+1,peak,switched);
+        } else {
+          std::printf("SWEEP step=%d outer=%zu eos=fixed tvd_ranks=%d\n",c.step,i+1,switched);
+        }
+      }
     }
   }
   if (!a.rank) {
@@ -146,8 +153,13 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
         ++slot;
       }
     }
-    std::printf("EXTREMA step=%d T_K=%.9g p_Pa=%.9g speed_m_s=%.9g mach=%.9g\n",
-                c.step,extrema[1],extrema[2],std::sqrt(extrema[3]),extrema[4]);
+    if (a.compressible) {
+      std::printf("EXTREMA step=%d T_K=%.9g p_Pa=%.9g speed_m_s=%.9g mach=%.9g\n",
+                  c.step,extrema[1],extrema[2],std::sqrt(extrema[3]),extrema[4]);
+    } else {
+      std::printf("EXTREMA step=%d T_K=%.9g mechanical_p_Pa=%.9g speed_m_s=%.9g\n",
+                  c.step,extrema[1],extrema[2],std::sqrt(extrema[3]));
+    }
     std::printf("COAST step=%d t=%.10g dt=%.10g pdf=%lld/%lld defect=%.9g "
                 "active=%lld %s=%lld rhs=%lld jac=%lld limited=%lld flow=%zu/%u "
                 "prepare_s=%.6f reacting_s=%.6f flow_s=%.6f total_s=%.6f\n",

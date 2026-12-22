@@ -193,11 +193,12 @@ Budget sample(CoastBlock& a, float immersed) {
   return b;
 }
 
-void print_extrema(std::ostream& out, const std::vector<float>& all, int ranks) {
+void print_extrema(std::ostream& out, const std::vector<float>& all, int ranks, bool compressible) {
   auto rank=[&](int i) { return all.data()+std::size_t(i)*(locations+2); };
   const std::string rule(88,'-');
   out<<rule<<"\n Field extrema\n";
   for (int k=0;k<fields;++k) {
+    if (!compressible && k==3) continue;  // Fixed EOS has no acoustic derivative.
     for (int off:{0,4}) {
       const float* best=nullptr;
       for (int r=0;r<ranks;++r) {
@@ -517,7 +518,15 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
            "legacy_iccg",pressure.iterations,pressure.error);
       line(summary," 压力初始残差 %10.3E  pressure_time[s] %8.3f  fallback F none",
            pressure.initial/a.f("rnorm")[3],cpu.pressure.mean());
-      print_extrema(summary,extrema_,ranks_);
+      if (!a.compressible) {
+        for (std::size_t i=0;i<flow.size();++i) {
+          const auto& dp=flow[i].equation[4];
+          if (dp.error>a.f("tol")[3])
+            line(summary,"COAST PRESSURE sweep=%zu tolerance=%.9g exit_error=%.9g converged=0 restored_best=1",
+                 i+1,a.f("tol")[3],dp.error);
+        }
+      }
+      print_extrema(summary,extrema_,ranks_,a.compressible);
       summary<<std::string(88,'=')<<'\n';
       print_saved(summary,step,saving);
     }
