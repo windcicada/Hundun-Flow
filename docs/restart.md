@@ -26,3 +26,9 @@ mpirun -np "$NP" ./hundun run input.d --steps 1 --restart ../run/coast.restart -
 原始输入生成的原生档绑定分区号、网格及控制数组、机理与各分区状态摘要。恢复已接受的场、导数、面通量、随机增量及根进程随机流。矩阵、预条件和通信工作区随当前步重建。原生恢复跳过物理档的重新初始化，按相同构建、配置、分区和浮点设置验证连续与恢复终态。分区集生成的旧档沿用其[分区输入](development/coast-run.md)。
 
 [变量与时层](variables.md)说明了辅助场、通量和统计量的归属。通用 JSON 模型的历史由其[独立恢复入口](../src/app_init_restart.cpp)管理。
+
+## Scheme D 的附加状态
+
+固定热力学压力的甲烷 Scheme D 分支要求同一步、同分区的 `restart.RRR`、`restart_pdf.RRR` 和 `restart_tcr_thesis.RRR`。读取时核对坐标、机理物种次序、进度变量参考状态和有符号根。根档缺失时终止，避免将历史重置为单一分支。原生检查点使用 `coast-jl4-tcr` 身份，保存根、分支和参考映射。可在上面的命令中用 `--restart ../run/coast.<step>` 指定实际写出的检查点。
+
+[原喷雾档](../src/io_coast_spray.cpp)单独校验液滴槽位、喷雾步和气相耦合历史。两种时钟允许具有固定偏移。[原分区读取](../src/io_coast_grid.cpp)保留倒序索引和分段接口。体积浸入边界标记需要独立的几何处理。当前版本未提供带喷雾的原例整步续算。
