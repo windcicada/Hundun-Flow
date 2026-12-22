@@ -45,7 +45,7 @@ struct PdfGrid {
   }
 
   float work(int p, float rhs) const {
-    if (!open(p)) return rhs;
+    if (!pressure_rate || !open(p)) return rhs;
     if (marker[p] == 3 || marker[p] == 4) return rhs;
     for (int d=0; d<3; ++d)
       if (!open(p-stride(d)) || !open(p+stride(d))) return rhs;

@@ -54,7 +54,7 @@ struct ReactingFields {
     }
   }
 
-  // The reactor uses the incoming field properties with transported moles.
+  // The low-Mach split refreshes the reactor state after the mixing substep.
   // The auxiliary increment precedes the second physical mass closure.
   bool react(int p, bool eligible, const ReactingModel& model,
              ReactingWork& work, std::array<double,8>& source) const {
@@ -64,8 +64,21 @@ struct ReactingFields {
     if (!model.scheme_d)
       work.defect = std::max(work.defect,Cell::close(fields,model.reactor.mechanism.weight,JlSpecies::n2));
     std::array<float,5> t, rho, release;
-    std::copy_n(temperature+5*p,5,t.begin());
-    std::copy_n(density+5*p,5,rho.begin());
+    if (model.scheme_d) {
+      Cell::Thermal state{};
+      if (!Cell::refresh(model.thermal,auxiliary,fields,model.reference_pressure,
+                         model.reference_pressure,flag[p]==1,state)) return false;
+      t=state.temperature;
+      rho=state.density;
+      if (state.limited) {
+        work.limited+=state.limited;
+        scalar[7][p]=auxiliary[7];
+        for (int i=0;i<4;++i) scalar[8*(i+1)+7][p]=fields[i][7];
+      }
+    } else {
+      std::copy_n(temperature+5*p,5,t.begin());
+      std::copy_n(density+5*p,5,rho.begin());
+    }
     std::copy_n(heat+5*p,5,release.begin());
     auto integrate = [&](std::size_t, const Cell::Reactor&, const JlRates& rates,
                          Cell::Moles& moles, double dt) {
@@ -167,7 +180,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
       {a.f("w2"),a.f("gj"),a.f("y"),{a.f("b21"),a.f("b22"),a.f("b23")}},
       {a.f("w3"),a.f("gk"),a.f("z"),{a.f("b31"),a.f("b32"),a.f("b33")}}}},
       a.f("ajc"),a.f("rho"),a.f("visc"),a.f("gam_sgs"),a.f("imbflag_real"),
-      a.i("imbmark"),inlet.data(),a.f("dpdt"),{f,f+n,f+2*n},
+      a.i("imbmark"),inlet.data(),model.compressible ? a.f("dpdt") : nullptr,{f,f+n,f+2*n},
       {a.f("dpdx"),a.f("dpdy"),a.f("dpdz")}};
   const PredictorBoundary bc{box,{a.f("x"),a.f("y"),a.f("z")},a.i("imbflag"),
       {a.i("ibs"),a.i("ibn"),a.i("ibw"),a.i("ibe"),a.i("ibl"),a.i("ibr")},
@@ -286,8 +299,8 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   a.exchange(rho,2);
   a.exchange(temp,1);
 
-  // Time-center the harmonic density before selecting the auxiliary density.
-  // Keep its pressure derivative and the temperature of the physical fields.
+  // The low-Mach deck selects the auxiliary density before centering it.
+  // The paired compressible deck centers the harmonic density first.
   auto* rhobar = a.f("rhobar");
   const auto* rhold = a.f("rhold");
   auto* drhodt = a.f("drhodt");
@@ -297,7 +310,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
     state_at_p.carrier.density = rho[p];
     state_at_p.density[0] = fields.density[plan.groups*p];
     const auto history = Cell::history(state_at_p,rhold[p],a.dt);
-    rhobar[p] = history.rhobar;
+    rhobar[p] = model.compressible ? history.rhobar : .5f*(history.rho+rhold[p]);
     rho[p] = history.rho;
     drhodt[p] = history.drhodt;
     if (total) {
