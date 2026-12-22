@@ -132,5 +132,68 @@ bool balance_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
   return true;
 }
 
+// Match the stored face transport, not an instantaneous cell velocity.
+// predict() centers velocity in time and interpolates it independently
+// of density. Its derivative w.r.t. the end ghost is rho_mid*w_ghost*A/2.
+bool commit_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
+                   const CorrectionGrid& g,float* const* flux,bool trace) {
+  const auto* old=a.f("fold");
+  auto* f=a.f("f");
+  const auto* mid=a.f("rhobar");
+  const auto* initial=a.f("rhold");
+  using Views=CorrectionGrid::Views;
+  const Views past{old,old+a.n,old+2*a.n},current{f,f+a.n,f+2*a.n};
+  const Views vertex{a.f("xv"),a.f("yv"),a.f("zv")};
+  work.outlet.clear();
+  double stats[7]{};
+  bool valid=true;
+  bc.faces([&](int side,int,int p,int q,int mark) {
+    if (mark!=-2 || g.flag[p]!=1) return;
+    const bool low=q<p;
+    const int d=side/2,b=low?p:q,l=b-g.stride[d];
+    const int j=g.stride[(d+1)%3],k=g.stride[(d+2)%3];
+    CorrectionGrid::Vector x{},y{};
+    for (int i=0;i<3;++i) {
+      const auto* v=vertex[i]+l;
+      x[i]=.5f*((v[0]-v[-j])+(v[-k]-v[-j-k]));
+      y[i]=.5f*((v[0]-v[-k])+(v[-j]-v[-j-k]));
+    }
+    const auto area=CorrectionGrid::cross(x,y);
+    const double weight=low ? g.weight[d][l] : 1.f-g.weight[d][l];
+    const double den=.5*weight*g.interpolate(d,l,mid)*MomentumState::dot(area,area);
+    if (!(den>0.) || !std::isfinite(den)) { valid=false; return; }
+    const double target=flux[d][b];
+    const double before=g.predict(d,l,vertex,past,current,mid).mass;
+    const double scale=(target-before)/den;
+    FlowWork::OutletShift shift{q,{}};
+    for (int i=0;i<3;++i) {
+      auto& v=f[q+i*a.n];
+      const float prior=v;
+      v=float(prior+scale*area[i]);
+      shift.velocity[i]=v-prior;
+    }
+    work.outlet.push_back(shift);
+    const double after=g.predict(d,l,vertex,past,current,mid).mass;
+    if (!std::isfinite(after)) valid=false;
+    if (!trace) return;
+    const double sign=low?-1.:1.;
+    stats[0]+=sign*target;
+    stats[1]+=sign*before;
+    stats[2]+=sign*after;
+    stats[3]+=std::abs(after-target);
+    stats[4]+=sign*g.predict(d,l,vertex,current,current,g.density).mass;
+    stats[5]+=std::min(0.,sign*after);
+    stats[6]+=sign*g.predict(d,l,vertex,past,past,initial).mass;
+  });
+  if (a.minimum(valid?1.f:0.f)==0.f) return false;
+  if (trace) {
+    MPI_Allreduce(MPI_IN_PLACE,stats,7,MPI_DOUBLE,MPI_SUM,a.comm);
+    if (!a.rank) std::printf("OUTLET_STATE mass_kg_s=%.12g before=%.12g centered=%.12g "
+        "L1=%.12g end=%.12g reverse=%.12g start=%.12g\n",stats[0],stats[1],stats[2],
+        stats[3],stats[4],stats[5],stats[6]);
+  }
+  return true;
+}
+
 }  // namespace hundun::detail
 #endif

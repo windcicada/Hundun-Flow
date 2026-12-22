@@ -72,6 +72,9 @@ struct FlowWork {
   std::vector<PressureFaces> conductance;
   std::vector<float> remainder;
   bool topology_checked{};
+  // Per-face end-velocity correction, valid only inside this outer loop.
+  struct OutletShift { int ghost; CorrectionGrid::Vector velocity; };
+  std::vector<OutletShift> outlet;
   std::vector<unsigned char> inlet, regular;
 
   template<class View>
@@ -208,6 +211,8 @@ bool flow_transport(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSw
 // before the pressure solve. Reuse the same inventory on all sweeps.
 bool balance_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
                     const CorrectionGrid& g,float* const* flux);
+bool commit_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
+                   const CorrectionGrid& g,float* const* flux,bool trace);
 
 // Each face is visited once in this partition, including the two sides of
 // an MPI interface. A prescribed immersed inlet supplies its own mass flux.
@@ -356,6 +361,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
     if (!bc.apply(c,f+c*a.n,{f,f+a.n,f+2*a.n},[&](float* v) { a.exchange(v,2,a.liquid!=nullptr); },true))
       return false;
   }
+  if (a.liquid && !commit_outlet(a,work,bc,g,flux,trace)) return false;
   bc.edges(density);
   a.exchange(pressure,2,a.liquid!=nullptr);
   return true;
@@ -416,6 +422,11 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
     if (!flow_transport(a,work,bc,log.back())) return false;
     if (cpu) cpu->momentum.record(tick);
     mask();
+    // The velocity predictor extrapolates the new owner to the ghost.
+    // Keep the last projection's normal offset so the Neumann condition
+    // acts on the change in velocity rather than erasing the face balance.
+    if (a.liquid) for (const auto& shift:work.outlet)
+      for (int d=0;d<3;++d) f[shift.ghost+d*a.n]+=shift.velocity[d];
     midpoint(3);
     if (cpu) tick=CoastCpu::now();
     if (!flow_project(a,work,bc,log.back(),cpu,trace)) return false;

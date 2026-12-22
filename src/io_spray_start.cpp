@@ -182,6 +182,7 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
     a.f("temp")[q]=row[patch.fields-3];
   });
   init_coast_flux(a,{});
+  if (!a.rank) std::puts("SPRAY experimental=1 scope=single_step pressure_loss=unverified");
   if (!a.rank) std::printf("SPRAY input=%s step=%d liquid_step=%d pressure_Pa=%.9g Cs=%.8g "
                            "tcr=dynamic_cdphyso cold_root=1 seed=%d parcels=rank_seeded mach_drag=off "
                            "reactor=kerosene_4_step dvode_mf=22 temperature_K=[600,3200)\n",
