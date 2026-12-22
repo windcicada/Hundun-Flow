@@ -19,11 +19,47 @@
 
 namespace hundun::detail {
 
+// Accumulate the actual changes as they are written. Cell statistics are
+// volume weighted. Face statistics use only within-block fluid pairs, so
+// a duplicated partition face is never counted toward the interior RMS.
+struct FlowBudget {
+  enum Index { volume, predictor, correction, increment, pressure, faces,
+               incoming, change, delivered, inlet, outlet, interface_net, count };
+  std::array<double,count> sum{};
+
+  void cell(double vol,double dp,int p,const CorrectionGrid::Views& past,
+            const CorrectionGrid::Views& trial,const CorrectionGrid::Vector& next) {
+    sum[volume]+=vol;
+    sum[pressure]+=vol*dp;
+    for (int d=0;d<3;++d) {
+      const double u=past[d][p],v=trial[d][p],w=next[d];
+      sum[predictor]+=vol*(v-u)*(v-u);
+      sum[correction]+=vol*(w-v)*(w-v);
+      sum[increment]+=vol*(w-u)*(w-u);
+    }
+  }
+
+  void face(double before,double after,int mark,bool low,bool edge) {
+    if (!edge) {
+      ++sum[faces];
+      sum[incoming]+=before*before;
+      sum[change]+=(after-before)*(after-before);
+      sum[delivered]+=after*after;
+    } else {
+      const double out=low ? -after : after;
+      if (mark==-1) sum[inlet]-=out;
+      else if (mark==-2) sum[outlet]+=out;
+      else if (mark==-100) sum[interface_net]+=out;
+    }
+  }
+};
+
 struct FlowSweep {
   // U, V, W, mixture fraction and pressure increment, in execution order.
   std::array<PdfResult,5> equation{};
   float peak_mach{};
   bool velocity_tvd{};
+  FlowBudget budget;
 };
 
 // Compact rows and trial vectors share one halo. The transported fields
@@ -178,7 +214,7 @@ bool balance_outlet(View& a,FlowWork& work,const PredictorBoundary& bc,
 // an MPI interface. A prescribed immersed inlet supplies its own mass flux.
 template<class View>
 bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSweep& sweep,
-                  CoastCpu* cpu=nullptr) {
+                  CoastCpu* cpu=nullptr, bool trace=false) {
   using Grid = CorrectionGrid;
   const auto g = flow_grid(a);
   auto* f = a.f("f");
@@ -268,14 +304,23 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   auto* density = a.f("rho");
   auto* rate = a.f("drhodt");
   auto* pressure = a.f("p");
+  const int extent[]={a.nx,a.ny,a.nz};
   flow_each(a,[&](int p,const Grid::Marks& marks,const auto& pos) {
     const auto update = g.correct(p,dp,marks,current,a.compressible ? .5f : 0.f);
+    if (trace && g.flag[p])
+      sweep.budget.cell(std::abs(g.volume[p]),dp[p],p,past,current,update.velocity);
     for (int d=0; d<3; ++d) f[p+d*a.n] = update.velocity[d];
     density[p] = update.density;
     rate[p] = update.rate;
-    faces(p,marks,pos,[&](int d,int b,int mark,bool,float supply) {
-      const float value = a.liquid && (mark==-2 || mark==-1) ? flux[d][b] : g.corrected_flux(d,b,mark,flux[d][b],dp);
-      flux[d][b] = g.boundary({value,0.f},d,b-g.stride[d],mark,supply).mass;
+    faces(p,marks,pos,[&](int d,int b,int mark,bool low,float supply) {
+      const float before=flux[d][b];
+      const float value = a.liquid && (mark==-2 || mark==-1) ? before : g.corrected_flux(d,b,mark,before,dp);
+      const float after=g.boundary({value,0.f},d,b-g.stride[d],mark,supply).mass;
+      flux[d][b]=after;
+      if (trace && g.flag[p]) {
+        const bool edge=low || pos[d]+1==extent[d];
+        if (edge || g.flag[b]) sweep.budget.face(before,after,mark,low,edge);
+      }
     });
   });
   if (!a.compressible) apply_coast_air_flux(a);
@@ -305,7 +350,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
 // pressure work rate is committed only after the final correction.
 template<class View>
 bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
-                  CoastCpu* cpu=nullptr, float tvd_mach=.6f) {
+                  CoastCpu* cpu=nullptr, float tvd_mach=.6f, bool trace=false) {
   log.clear();
   if (itnum<=0 || !(a.dt>0) ||
       *a.i("ibm_sharp_wall_gc2") || *a.i("ibm_sharp_wall_g1")) return false;
@@ -356,7 +401,7 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
     mask();
     midpoint(3);
     if (cpu) tick=CoastCpu::now();
-    if (!flow_project(a,work,bc,log.back(),cpu)) return false;
+    if (!flow_project(a,work,bc,log.back(),cpu,trace)) return false;
     if (cpu) cpu->continuity.record(tick);
   }
 

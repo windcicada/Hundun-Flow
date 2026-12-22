@@ -50,7 +50,7 @@ struct PartitionTrial {
     if (!stochastic_source(a,resolution)) return fail(10514U);
     pdf=MPI_Wtime();
     model.reactor.dt=a.dt;
-    if (trace) {
+    if (trace && !a.rank) {
       std::printf("PREP dt=%.12g norm=%.10g %.10g %.10g %.10g sign=",a.dt,
                   a.f("rnorm")[0],a.f("rnorm")[3],a.f("rnorm")[4],a.f("rnorm")[6]);
       for (int i=0;i<3*a.pdf.fields;++i) std::printf("%c",a.f("xrand")[i]>0 ? '+' : '-');
@@ -80,7 +80,7 @@ struct PartitionTrial {
   }
 
   Status solve_flow() {
-    if (!advance_flow(a,c.sweeps,log.flow,cpu,log.tvd_mach))
+    if (!advance_flow(a,c.sweeps,log.flow,cpu,log.tvd_mach,trace && log.spray))
       return {StatusCode::invalid_plan,10516U};
     if (cpu) cpu->flow.record(tick);
     if (log.spray && !log.spray->finish(a)) return {StatusCode::invalid_plan,10519U};
@@ -94,14 +94,14 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
   const MPI_Comm comm=a.comm;
   auto& flow=log.flow;
   auto* cpu=log.screen && !a.rank ? &log.screen->cpu : nullptr;
-  PartitionTrial trial{a,c,model,log,trace && !a.rank,cpu};
+  PartitionTrial trial{a,c,model,log,trace,cpu};
   log.dt_before=a.dt;
   log.rows.clear();
   if (cpu) log.rows.reserve(a.pdf.equations);
   trial.tick=cpu ? CoastCpu::now() : 0.;
   timer.phase(2U);
   const double begin=MPI_Wtime();
-  const auto result=advance_equations(trial,trial.trace);
+  const auto result=advance_equations(trial,trace && !a.rank);
   if (!result) return result;
   const auto& work=trial.work;
   const double pdf=trial.pdf,motion=trial.motion;
@@ -141,6 +141,22 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
     for (std::size_t i=0;i<flow.size();++i) {
       const float peak=a.maximum(flow[i].peak_mach);
       const int switched=int(a.sum(flow[i].velocity_tvd ? 1.f : 0.f));
+      if (log.spray) {
+        using B=FlowBudget;
+        std::array<double,B::count> total{};
+        MPI_Reduce(flow[i].budget.sum.data(),total.data(),B::count,MPI_DOUBLE,MPI_SUM,0,comm);
+        if (!a.rank && total[B::volume]>0 && total[B::faces]>0) {
+          const auto rms=[&](int k,int n){return std::sqrt(total[k]/total[n]);};
+          std::printf("PROJECTION step=%d outer=%zu predictor_rms_m_s=%.12g correction_rms_m_s=%.12g "
+                      "increment_rms_m_s=%.12g mean_dp_Pa=%.12g faces=%.0f predicted_rms_kg_s=%.12g "
+                      "change_rms_kg_s=%.12g corrected_rms_kg_s=%.12g inlet_kg_s=%.12g "
+                      "outlet_kg_s=%.12g interface_net_kg_s=%.12g\n",c.step,i+1,
+                      rms(B::predictor,B::volume),rms(B::correction,B::volume),rms(B::increment,B::volume),
+                      total[B::pressure]/total[B::volume],total[B::faces],rms(B::incoming,B::faces),
+                      rms(B::change,B::faces),rms(B::delivered,B::faces),
+                      total[B::inlet],total[B::outlet],total[B::interface_net]);
+        }
+      }
       if (!a.rank) {
         if (a.compressible) {
           std::printf("SWEEP step=%d outer=%zu entry_mach=%.9g tvd_ranks=%d\n",
