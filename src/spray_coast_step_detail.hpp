@@ -43,7 +43,7 @@ struct Drop {
   std::array<double,3> logical{}; // coordinates in the final owner, not restart state
 };
 struct Transfer {
-  int cell{}; // zero-based one-halo offset
+  int cell{}; // destination owner compact cell
   std::array<double,6> gas{}, loss{};
 };
 struct Injection {
@@ -56,8 +56,12 @@ float inject(const CoastSprayPlan&,const Injection&,int,ParcelStream&,CoastSpray
              std::vector<Drop>&,CoastSprayReport&);
 double liquid_density(float t);
 double mass(const Drop& p);
+struct Receivers {
+  std::vector<float> rank, cell; // two-layer layout, including shared edge and corner owners
+  std::vector<std::vector<Transfer>> bins;
+};
 void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
           const CoastKerosene& gas, double pressure_pa, const std::vector<Drop>& drops,ParcelStream& random,
-          CoastSprayState& next, CoastSprayReport& local, std::vector<Transfer>& transfer);
+          CoastSprayState& next, CoastSprayReport& local, Receivers& receivers);
 }  // namespace coast_drops
 }  // namespace hundun::detail
