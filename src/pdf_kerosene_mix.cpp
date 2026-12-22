@@ -105,6 +105,10 @@ bool species_roots(CoastBlock& a,const CoastKerosene& gas,const CorrectionGrid& 
   if (MPI_Allreduce(MPI_IN_PLACE,maxima.data(),14,MPI_FLOAT,MPI_MAX,a.comm)!=MPI_SUCCESS) return false;
   float accepted[2]{};
   int counts[6]{};
+  // Partition the actual selections by which of the five reactors were
+  // active. No rate, time scale or choice is recomputed for these counts.
+  const int* activation=a.i("kerosene_activation");
+  int by_species[7][4][3]{};
   for (int j=0;j<7;++j) {
     const float limit=std::min(1.f,maxima[7+j]);
     a.each([&](int p,int,int,int) {
@@ -117,6 +121,7 @@ bool species_roots(CoastBlock& a,const CoastKerosene& gas,const CorrectionGrid& 
       if (fluid[p]>.5f) {
         const int kind=choice==Selection::lower ? 0 : choice==Selection::upper ? 1 : 2;
         ++counts[kind];
+        ++by_species[j][activation[p]][kind];
         if (j==product) ++counts[3+kind];
       }
       if (resolved(choice)) {
@@ -125,11 +130,20 @@ bool species_roots(CoastBlock& a,const CoastKerosene& gas,const CorrectionGrid& 
       }
     });
   }
-  if (MPI_Allreduce(MPI_IN_PLACE,counts,6,MPI_INT,MPI_SUM,a.comm)!=MPI_SUCCESS ||
+  if (MPI_Allreduce(MPI_IN_PLACE,by_species,7*4*3,MPI_INT,MPI_SUM,a.comm)!=MPI_SUCCESS ||
+      MPI_Allreduce(MPI_IN_PLACE,counts,6,MPI_INT,MPI_SUM,a.comm)!=MPI_SUCCESS ||
       MPI_Allreduce(MPI_IN_PLACE,accepted,2,MPI_FLOAT,MPI_SUM,a.comm)!=MPI_SUCCESS) return false;
   if (!a.rank) std::printf("TCR DA ROOT Da_c=0.1 definition=tau_flow/tau_chem "
       "all_small all_large all_fallback CO2_small CO2_large CO2_fallback= %d %d %d %d %d %d\n",
       counts[0],counts[1],counts[2],counts[3],counts[4],counts[5]);
+  if (!a.rank) for (int j=0;j<7;++j) {
+    const auto& b=by_species[j];
+    std::printf("TCR DA SPECIES %s small,large,fallback none=%d,%d,%d "
+                "only_600_800=%d,%d,%d only_800_3200=%d,%d,%d both=%d,%d,%d\n",
+                gas.plan().names[j].c_str(),
+                b[0][0],b[0][1],b[0][2],b[1][0],b[1][1],b[1][2],
+                b[2][0],b[2][1],b[2][2],b[3][0],b[3][1],b[3][2]);
+  }
   const auto global=accepted[1]>0 ? accepted[0]/accepted[1] : 1.f;
   auto* view=a.arrays["tcr_kappa"].allocate<float>(a.n);
   a.each([&](int p,int,int,int) {
@@ -208,6 +222,7 @@ bool update_kerosene_mixing(CoastBlock& a,const CoastKerosene& gas) {
   auto* kappa=a.arrays["kappa"].allocate<float>(8*a.n);
   std::fill_n(kappa,8*a.n,1.f);
   if (!species_roots(a,gas,grid,kappa)) return false;
+  a.arrays.erase("kerosene_activation");
   const auto& map=gas.plan().inverse;
   auto* cd=a.arrays["tcr_cd"].allocate<float>(8*a.n);
   auto* beta=a.arrays["tcr_beta"].allocate<float>(8*a.n);

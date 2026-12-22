@@ -81,6 +81,9 @@ struct Stage {
   ReactingStreams streams;
   PdfLiquid liquid;
   float small;
+  // Bit 0 marks a reactor admitted only by the wider inlet window.
+  // Bit 1 marks one also admitted by the historical kerosene gate.
+  int* activation;
   const float *carrier_t,*carrier_rho;
   std::vector<float> old_density;
   std::array<float,8> psr{};
@@ -89,7 +92,8 @@ struct Stage {
     : gas(chemistry), id(gas), streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")},
       liquid{spray.mass_kg_s.data(),spray.heat_w.data(),a.f("field_temperature"),
              gas.plan().inverse[id.fuel],gas.plan().groups,float(gas.weight()[id.fuel])},
-      small(a.small), carrier_t(a.f("temp")), carrier_rho(a.f("rho")),
+      small(a.small), activation(a.arrays["kerosene_activation"].allocate<int>(a.n)),
+      carrier_t(a.f("temp")), carrier_rho(a.f("rho")),
       old_density(carrier_rho,carrier_rho+a.n) {}
 
   float fraction(const float* x) const { return id.fraction(x,streams); }
@@ -170,8 +174,11 @@ struct Stage {
         const float old_rho=i ? s.density[p*5+i] : carrier_rho[p];
         work.delta_t=std::max(work.delta_t,std::abs(t[i]-old_t));
         work.relative_rho=std::max(work.relative_rho,std::abs(rho[i]-old_rho)/rho[i]);
+        const auto previous_active=work.active;
         if (!interval(i ? physical[i-1] : aux,t[i],rho[i],model,
                       i ? next[i-1] : reference,release[i],work)) return false;
+        if (work.active!=previous_active)
+          activation[p]|=t[i]<800.f ? 1 : 2;
         if (i) heat+=double(release[i]);
       }
       // Field zero supplies the PSR comparison only. Its committed change
