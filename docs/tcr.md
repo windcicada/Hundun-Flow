@@ -1,6 +1,8 @@
-# 动态 TCR 生产模型
+# 通用 JSON 的动态 TCR 模型
 
-624CF 对应模型身份为 `cdphyso_dynamic_v1`，运行模式为 `experimental` 或
+原始分区算例的实验性 [GTMC Scheme D](coast.md#gtmc-tcr) 和 [624CF 单步入口](coast.md#spray) 各有独立的输入和存档要求。
+
+通用 JSON 中，624CF 对应模型身份为 `cdphyso_dynamic_v1`，运行模式为 `experimental` 或
 `shadow`。两种模式均计算和保存动态历史；`experimental` 将已接受的
 逐组分 κ 和动态 Cd 用于下一步隐式 IEM，`shadow` 使用基础 IEM 系数。
 

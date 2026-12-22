@@ -10,6 +10,14 @@ The name comes from the “Western Mountains” chapter of *Shan Hai Jing* (*Cla
 
 [Version 1.1.0](https://github.com/windcicada/Hundun-Flow/releases/tag/v1.1.0) covers fixed Cartesian grids, static immersed boundaries, and dilute parcels. Release checks cover selected flow, transport, chemistry, dynamic micromixing, gas–liquid exchange, and restart combinations. Long-duration combustor calculations and statistical assessment remain separate validation tasks; the recorded scope is given in [release acceptance](docs/accept.md).
 
+## Scope of the current source build
+
+The [GTMC JL4/IEM workflow](docs/coast.md) covers a short run from an original methane restart, native continuation and VisIt output. Use the original residual tolerances and inspect both the pressure and domain mass diagnostics. A converged linear solve alone does not establish a closed mass or energy balance.
+
+- **GTMC low-Mach TCR is experimental.** The [Scheme D run](docs/coast.md#gtmc-tcr) preserves root history on restart. Pressure reached the iteration limit above tolerance. The reaction temperature window and net heat release differ from the reference.
+- **624CF spray coupling is experimental.** [One coupled step](docs/coast.md#spray) has been checked. Carrier mass storage and mechanical pressure differences remain unresolved. The default restores all valid daughter droplets. Use `--spray-prefix` only to reproduce the legacy reader's shorter list.
+- **Gas libraries.** For a [structured partition template](docs/mechanisms.md#gas-grid), four columns in `gas.in` select rate and thermodynamic backends independently. Automatic selection prefers validated KinetiX kernels and logs any compatible fallback. Original JL4 retains its specialized kernel. The default `shared` limiter scales each field's increments together. The optional `molar` setting can change elemental balances and is for sensitivity studies only.
+
 ## Software architecture
 
 [Source map](docs/files.md) · [Execution paths](docs/architecture.md) · [Model selection](docs/models.md) · [Variables](docs/variables.md) · [Schemes](docs/schemes.md)
@@ -52,7 +60,7 @@ The turbulence–chemistry closure and chemistry representation are separate cho
 | Algebraic PaSR | Combine named chemical and mixing timescales to obtain a reaction fraction. The same fraction weights all reacting-species contributions and their associated heat-release accounting. Unavailable timescales produce an explicit status. |
 | Transported PDF / ESF | Represent the transported probability density function (TPDF) with an ensemble of stochastic composition fields. Each spatial MPI rank holds all local fields. Production checks cover 2, 4, 8, and 16 fields, subject to species and memory limits. |
 | Micromixing | Interaction by Exchange with the Mean (IEM) supplies the baseline mixing operator. The Turbulence–Chemistry Recursive (TCR) model recovers mixing-state parameters from reaction-rate information and supplies history-dependent mixing controls. |
-| Dynamic TCR | `cdphyso_dynamic_v1` and `dyn711_v1` retain distinct rate statistics and update schedules. `experimental` applies accepted controls; `shadow` records dynamic history while retaining baseline IEM mixing. |
+| Dynamic TCR (general JSON input) | `cdphyso_dynamic_v1` and `dyn711_v1` retain distinct rate statistics and update schedules. `experimental` applies accepted controls; `shadow` records dynamic history while retaining baseline IEM mixing. |
 | Chemistry services | Shared thermodynamic and kinetic interfaces support state recovery, rate queries, and interval integration. Prepared batch workspaces reuse backend resources. Mechanism identity includes phase, species ordering, and configured rate regularization. |
 
 PaSR uses the scalar-dissipation mixing timescale

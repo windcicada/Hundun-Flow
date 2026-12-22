@@ -8,7 +8,7 @@
 
 ## 从原程序接续
 
-流动档 `Restart/restart.RRR` 与随机场档 `Restart/restart_pdf.RRR` 作为一组使用。当前 [记录读写器](../src/io_coast_restart.cpp) 支持小端、四字节记录标记和单精度场。核对网格身份、分区、记录长度、时钟、重复混合分数及物种名。流动档含步号、时间、步长、六个流动槽和绝对压力。PDF 档含四个物理场的焓及按物种名映射的比摩尔数。
+流动档 `Restart/restart.RRR` 与随机场档 `Restart/restart_pdf.RRR` 作为一组使用。当前 [记录读写器](../src/io_coast_restart.cpp) 支持小端、四字节记录标记和单精度场。核对网格身份、分区、记录长度、时钟、重复混合分数及物种名。流动档含步号、时间、步长、六个流动槽和压力。可压缩分支存储绝对压力，固定热力学压力分支存储有符号机械压力，热力学压力取自算例。PDF 档含四个物理场的焓及按物种名映射的比摩尔数。
 
 [物理恢复](../src/io_coast_start.cpp) 先恢复原档记录，重建压力和物理场边界，再恢复热力学量和面通量。从 `rng_seed.d` 建立随机序列并消费初始化抽样。原档没有连续推进所需的全部辅助历史、已消费的随机流和压力功。相同物理档的下一步应在两端执行相同恢复过程后比较。
 
@@ -27,13 +27,15 @@ mpirun -np "$NP" ./hundun run input.d --steps 1 --restart ../run/coast.restart -
 
 [变量与时层](variables.md)说明了辅助场、通量和统计量的归属。通用 JSON 模型的历史由其[独立恢复入口](../src/app_init_restart.cpp)管理。
 
-## Scheme D 的附加状态
+<a id="scheme-d"></a>
+
+## GTMC 低马赫数 Scheme D 的附加状态（实验性）
 
 固定热力学压力的甲烷 Scheme D 分支要求同一步、同分区的 `restart.RRR`、`restart_pdf.RRR` 和 `restart_tcr_thesis.RRR`。读取时核对坐标、机理物种次序、进度变量参考状态和有符号根。根档缺失时终止，避免将历史重置为单一分支。原生检查点使用 `coast-jl4-tcr` 身份，保存根、分支和参考映射。可在上面的命令中用 `--restart ../run/coast.<step>` 指定实际写出的检查点。
 
 <a id="spray"></a>
 
-## 煤油喷雾单步原档
+## 624CF 煤油喷雾单步原档（实验性）
 
 [原分区读取](../src/io_coast_grid.cpp)保留倒序索引和分段接口。[几何分类](../src/mesh_scan.cpp)按三角面恢复流体掩码。每个分区的输入和输出包括 `restart.RRR`、`restart_pdf.RRR`、`Restart_spray_PDF.RRR` 和后者的 `.coupling_v1` 配套文件。[喷雾读写](../src/io_coast_spray.cpp)核对槽位、喷雾时钟和气相耦合历史。气液时钟可以有固定步号差。分区号从 000 开始。
 

@@ -5,7 +5,7 @@
 ## 模型身份怎样传到求解器
 
 - **通用输入**。类型与控制项在[算例定义](../include/case.hpp)、[喷雾定义](../include/spray.hpp)中声明。[JSON 解析](../src/io_case_json.cpp)处理外部名称、别名和省略项。[输入编译](../src/io_case_compile.cpp)组织配置并生成指纹。[模型校验](../src/data_case_validation.cpp)核实范围和组合。各进程通过[算例分发](../src/app_case.cpp)接收[编码](../src/io_case_encode.cpp)与[解码](../src/io_case_decode.cpp)后的值。[计划构建](../src/data_plan_build.cpp)负责适用性检查及运行摘要。
-- **COAST 原例**。从[原例控制项](../src/io_coast_case.cpp)和[初始化](../src/io_coast_start.cpp)检查有效的 PDF、混合、化学、湍流和线性后端。当前原例支持四个物理随机场、甲烷 JL4 和 Vreman。可压缩路径采用 IEM。固定热力学压力的低马赫数路径可用 [TCR Scheme D](#scheme-d)，两者共用分区推进、PDF 输运和流动修正。已有的煤油物性、原喷雾档读写和网格导入模块仍须与相间交换、压力求解和统计时层联调。
+- **COAST 原例**。从[原例控制项](../src/io_coast_case.cpp)和[初始化](../src/io_coast_start.cpp)检查有效的 PDF、混合、化学、湍流和线性后端。GTMC 甲烷原例采用四个物理随机场、JL4 和 Vreman。可压缩路径采用 IEM，固定热力学压力路径可用实验性的 [TCR Scheme D](#scheme-d)。两者共用分区推进、PDF 输运和流动修正。[624CF 煤油喷雾](coast.md#spray)仅核对了单步耦合。
 - **结构网格气相机理**。在 [GTMC 分区输入](mechanisms.md#gas-grid)上，`GasPhase` 绑定目标相和固定区间积分器，`PdfGas` 在共用 IEM 输运之后更新物理场与热物性。[速率和物种热力学](mechanisms.md#kinetix)可分别选用 KinetiX。变物种分区的随机增量按输入选择共同限幅或痕量组分下界修正，默认延续共同限幅。
 - **气相反应器**。见[标准气相机理及输入](mechanisms.md)。根进程解析相及配气，生成并校验库，各进程核对实际物种映射与参考状态，再由 [DVODE](../src/chem_gas_reactor.cpp) 积分。该入口独立于三维 JL4 档案。
 - **编号**。诊断编号、C++ 枚举值、外部输入名和存档标签各有用途。IEM 有[强类型登记](../src/pdf_mix_registry.cpp)，TCR 名称、传输标签和历史类型由[登记表](../src/pdf_mix_registry_detail.hpp)统一给出。喷雾、湍流、通用离散和线性算法仍按各自的枚举、校验和执行分支选择。扩展时从原有声明读取身份，避免在检查脚本中另造一份可选值清单。
@@ -78,7 +78,7 @@
 4. 记录实际运行选择、数值响应及未覆盖项。涉及历史时，从同一已接受时刻比较连续与恢复后的状态、随机增量和下一步响应。COAST 原档与原生检查点分别验证。模型调用、数值有效性和物理验证的证据分别报告。
 
 <a id="scheme-d"></a>
-## 固定热力学压力下的 Scheme D
+## GTMC 固定热力学压力下的 Scheme D（实验性）
 
 在原例中选择 `TCR manual 2.0 thesis`，由输入读取混合系数。配套的 `tcr_scheme_d.d`、`tcr_da_selection.d` 和 `tcr_weak_rate.d` 提供模型控制量。此组合要求低马赫数、纯甲烷、四个物理随机场和降噪辅助场。进度变量使用 CO₂ 与 CO 两者的碳贡献。燃料、进度变量和闭合组分分别绑定。
 
@@ -86,7 +86,9 @@
 
 状态方程使用固定参考压力。机械压力允许有符号值。投影对标记为 −2 的出口指定零压力增量，按笛卡尔网格的面压差和单元梯度修正质量通量。低马赫数分支不由压力导数推算马赫数。若压力迭代耗尽，沿用原程序的最佳迭代解并在 screen 中单列未收敛标记。完成时间步不能作为达到压力容差的证据。
 
-## 煤油单步耦合
+短窗压力未收敛，反应温区与净释热功率存在差异，详见[核验范围](coast.md#gtmc-tcr)。
+
+## 624CF 煤油单步耦合（实验性）
 
 [输运与反应](../src/pdf_kerosene.cpp)使用步首保存的气液源。煤油反应采用四步机理与 DVODE，激活区间为 600 K ≤ T < 3200 K。压力投影完成后采集[动态混合](../src/pdf_kerosene_mix.cpp)的第一份统计量。此入口保留初始根和系数的约定，不支持从无历史的档案重建任意先前的根序列。
 
