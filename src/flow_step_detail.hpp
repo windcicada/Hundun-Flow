@@ -314,7 +314,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   auto* pressure = a.f("p");
   const int extent[]={a.nx,a.ny,a.nz};
   flow_each(a,[&](int p,const Grid::Marks& marks,const auto& pos) {
-    const auto update = g.correct(p,dp,marks,current,a.compressible ? .5f : 0.f);
+    const auto update = g.correct(p,dp,marks,current,a.compressible ? 1.f : 0.f);
     if (trace && g.flag[p])
       sweep.budget.cell(std::abs(g.volume[p]),dp[p],p,past,current,update.velocity);
     for (int d=0; d<3; ++d) f[p+d*a.n] = update.velocity[d];
@@ -322,7 +322,9 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
     rate[p] = update.rate;
     faces(p,marks,pos,[&](int d,int b,int mark,bool low,float supply) {
       const float before=flux[d][b];
-      const float value = a.liquid && (mark==-2 || mark==-1) ? before : g.corrected_flux(d,b,mark,before,dp);
+      float value = a.liquid && (mark==-2 || mark==-1) ? before : g.corrected_flux(d,b,mark,before,dp);
+      if (a.compressible)
+        value+=g.density_flux(d,b,mark,low,sensitivity[d][b],dp);
       const float after=g.boundary({value,0.f},d,b-g.stride[d],mark,supply).mass;
       flux[d][b]=after;
       if (trace && g.flag[p]) {
@@ -338,7 +340,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
     if (pos[0]>=0 && pos[0]<a.nx && pos[1]>=0 && pos[1]<a.ny &&
         pos[2]>=0 && pos[2]<a.nz) return;
     if (g.flag[p]!=1) return;
-    const float change=.5f*g.derivative[p]*dp[p];
+    const float change=g.derivative[p]*dp[p];
     density[p]+=change;
     rate[p]+=change/g.dt;
   });

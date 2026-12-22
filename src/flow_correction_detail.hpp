@@ -79,10 +79,7 @@ struct CorrectionGrid {
       const float wm = weight[d][p-s], wp = weight[d][p];
       const float dm = dissipation(d,p-s,fm,marks[2*d],true);
       const float dp = dissipation(d,p,fp,marks[2*d+1],false);
-      // The paired compressible operator divides only the convective
-      // contribution by volume on the negative x link. The other five
-      // links and the diagonal divide the complete face contribution.
-      *link[2*d] += d==0 ? .5f*(wm*fm/volume[p]+dm) : .5f*(dm+wm*fm)/volume[p];
+      *link[2*d] += .5f*(dm+wm*fm)/volume[p];
       row.center += .5f*(dm-(1.f-wm)*fm)/volume[p];
       *link[2*d+1] += .5f*(dp-(1.f-wp)*fp)/volume[p];
       row.center += .5f*(dp+wp*fp)/volume[p];
@@ -248,6 +245,16 @@ struct CorrectionGrid {
       change+=slope*(coordinate[k][b]-coordinate[k][a]);
     }
     return mass+dt*metric[d][a]*(change-(pressure[b]-pressure[a]));
+  }
+
+  // Center only the face response in time. Storage uses the entire
+  // end-of-step increment. Evaluate the limiter before committing p.
+  float density_flux(int d, int b, int mark, bool low, float sensitivity,
+                     const float* dp) const {
+    if (sensitivity==0.f) return 0.f;
+    const int a=b-stride[d];
+    const float diff=dissipation(d,a,sensitivity,mark,low);
+    return .5f*(sensitivity*interpolate(d,a,dp)-diff*(dp[b]-dp[a]));
   }
 
   float corrected_flux(int d, int b, int mark, float incoming, const float* dp) const {

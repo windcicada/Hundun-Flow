@@ -359,18 +359,18 @@ bool pressure_projection_test() {
   if (row.center!=2.5f || row.xm!=.375f || row.xp!=.125f) return false;
   grid.external(row,p,marks,mass);
   if (row.center!=2.125f || row.xm!=0.f || row.xp!=.125f) return false;
-  const auto update=grid.correct(p,x.data(),marks,ones,.5f);
+  const auto update=grid.correct(p,x.data(),marks,ones,1.f);
   if (update.velocity!=G::Vector{.875f,1.f,1.f} || update.pressure!=3.f ||
-      update.density!=2.25f || update.rate!=1.f ||
+      update.density!=2.5f || update.rate!=2.f ||
+      grid.density_flux(0,p+1,-6,false,.5f,x.data())!=.625f ||
       grid.corrected_flux(0,p+1,-6,3.f,x.data())!=2.75f) return false;
-  // Non-unit volume distinguishes the negative x coefficient from the
-  // other five links when the pressure limiter contributes diffusion.
+  // Both sides of a limited face divide diffusion by the cell volume.
   auto limited=grid;
   limited.volume=rho.data();
   limited.limited=true;
   auto cut=limited.project(p,mass);
   limited.compress(cut,p,marks,sensitivity);
-  if (cut.xm!=.3125f || cut.xp!=.125f || cut.center!=1.875f) return false;
+  if (cut.xm!=.25f || cut.xp!=.125f || cut.center!=1.875f) return false;
   fluid[p+5]=0;
   const auto exit=grid.boundary({3.f,-0.f},1,p,-6,0.f);
   if (exit.mass!=3.f || std::signbit(exit.sensitivity)) return false;
