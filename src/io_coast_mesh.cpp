@@ -3,6 +3,7 @@
 
 #include "io_coast_mesh_detail.hpp"
 #include "io_coast_detail.hpp"
+#include "io_coast_grid_detail.hpp"
 
 #include <algorithm>
 #include <array>
@@ -648,6 +649,42 @@ CoastMesh read_coast_mesh(CoastBlock& a, const Path& runtime, const Path& decomp
     throw std::runtime_error("COAST geometry failed on another rank");
   }
   return mesh;
+}
+
+
+void mesh_coast_grid(CoastBlock& a,const CoastDecomp& layout,const CoastGrid& grid,
+                     const std::filesystem::path& surface) {
+  allocate(a,grid.owned);
+  a.bind(layout);
+  const Geometry g{a};
+  for (int side=0;side<6;++side) {
+    const auto& face=grid.faces[side^1];
+    auto* mark=a.arrays[faces[side]].allocate<int>((face.columns+2)*(face.rows+2));
+    for (int j=0;j<face.rows;++j)
+      std::copy_n(face.marker.data()+j*face.columns,face.columns,mark+j*(face.columns+2));
+  }
+  std::copy_n(grid.jacobian.data(),a.n,g.volume);
+  for (int d=0;d<3;++d) {
+    auto* x=g.x[d];
+    auto* v=g.v[d];
+    std::copy_n(grid.vertex[d].data(),a.n,v);
+    for(int k=1;k<=a.nz+2;++k)
+      for(int j=1;j<=a.ny+2;++j)
+        for(int i=1;i<=a.nx+2;++i) {
+          const int p=grid.offset(i,j,k), m=p-a.sy, l=p-a.sz, b=l-a.sy;
+          x[p]=.125f*(v[p]+v[p-1]+v[m]+v[m-1]+v[l]+v[l-1]+v[b]+v[b-1]);
+        }
+  }
+  a.linear().exchange(g.x.data(),3,2,2,true);
+  a.exchange(g.volume,1);
+  g.weights();
+  g.boundaries();
+  a.linear().exchange(g.x.data(),3,2,2,true);
+  a.exchange(g.volume,1);
+  scan_coast_z(surface,grid,g.x,a.i("imbflag"));
+  std::vector<float> source(a.n);
+  g.immersed(source);
+  g.metrics();
 }
 
 }  // namespace hundun::detail

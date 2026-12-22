@@ -63,4 +63,12 @@ CoastDecomp read_coast_decomp(const std::filesystem::path& decomp);
 CoastGrid read_coast_grid(const std::filesystem::path& decomp, const CoastDecomp& layout,
                           int rank);
 
+// Interior of the STL represents the fluid (solid_model=false).
+void scan_coast_z(const std::filesystem::path&,const CoastGrid&,
+                  const std::array<float*,3>& center,int* flag);
+
+struct CoastBlock;
+void mesh_coast_grid(CoastBlock&,const CoastDecomp&,const CoastGrid&,
+                     const std::filesystem::path& surface);
+
 }  // namespace hundun::detail
