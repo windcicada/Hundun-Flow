@@ -76,7 +76,7 @@ struct Rates {
 };
 
 // Paired signs do not cancel when the four gradients and TVD weights differ.
-// Match the deterministic transport moment before any nonlinear reaction.
+// Match the deterministic moment plus the ensemble chemical increment.
 // For each independent species the least-change nonnegative projection is
 // x_i = max(y_i - shift, 0), with sum(x_i) = 4 * target. The enthalpy
 // shift is unconstrained and leaves all pairwise differences intact.
@@ -237,27 +237,15 @@ struct Stage {
     return std::isfinite(heat);
   }
 
-  bool react(int p,bool eligible,const ReactingFields& s,const ReactingModel& model,
-             ReactingWork& work,std::array<double,8>& source) {
-    Cell::Scalar aux;
-    Cell::Ensemble physical;
-    s.load(p,aux,physical);
-    const bool fluid=s.flag[p]==1;
-    if (fluid) {
-      id.bound(aux,gas.weight(),small);
-      for (auto& y:physical) id.bound(y,gas.weight(),small);
-    }
-    work.defect=std::max(work.defect,Cell::close(physical,gas.weight(),id.n2));
-    if (fluid) {
-      measure(p,aux,physical,false);
-      if (!match_moment(aux,physical,gas.weight(),id.n2)) return false;
-      measure(p,aux,physical,true);
-    }
+  bool chemistry(int p,bool fluid,bool eligible,const ReactingFields& s,
+                 const ReactingModel& model,ReactingWork& work,std::array<double,8>& source,
+                 Cell::Scalar& aux,Cell::Ensemble& physical) {
     Cell::Thermal before{};
     if (!Cell::refresh(model.thermal,aux,physical,model.reference_pressure,
                        model.reference_pressure,fluid,before)) return false;
     work.limited+=before.limited;
     auto* release=s.heat+5*p;
+    activation[p]=0;
     std::fill_n(release,5,0.f);
     psr.fill(0.f);
     if (eligible) {
@@ -291,11 +279,69 @@ struct Stage {
       }
       physical=next;
     }
+    return true;
+  }
+
+  // Check the *unbounded* moment. A sample may consume more of a species
+  // than its deterministic transport supplied. Never turn the missing
+  // reactant into a nitrogen correction or count a discarded heat source.
+  double deficit(const Cell::Scalar& y) const {
+    double rest=0.,negative=0.;
+    for (int j=0;j<7;++j) {
+      const double mass=double(y[j])*gas.weight()[j];
+      negative+=std::max(0.,-mass);
+      if (j!=id.n2) rest+=mass;
+    }
+    return negative+std::max(0.,rest-1.);
+  }
+
+  double trial[6]{};
+  bool react(int p,bool eligible,const ReactingFields& s,const ReactingModel& model,
+             ReactingWork& work,std::array<double,8>& source) {
+    Cell::Scalar aux;
+    Cell::Ensemble physical;
+    s.load(p,aux,physical);
+    const bool fluid=s.flag[p]==1;
     if (fluid) {
       id.bound(aux,gas.weight(),small);
       for (auto& y:physical) id.bound(y,gas.weight(),small);
     }
+    work.defect=std::max(work.defect,Cell::close(physical,gas.weight(),id.n2));
+    // Center the transported fluctuations at commit, keeping the physical
+    // reactors independent of the noise-reduction field where feasible.
+    const auto incoming=physical;
+    const auto target=aux;
+    if (!chemistry(p,fluid,eligible,s,model,work,source,aux,physical)) return false;
+    if (fluid) {
+      const double missing=deficit(aux);
+      const double mass=double(carrier_rho[p])*volume[p];
+      trial[0]+=double(s.heat[5*p])*volume[p];
+      if (missing>0. && eligible) {
+        ++trial[1];
+        trial[2]+=mass*missing;
+        // Only this cell needs a new reactor state. Reconstruct the input
+        // moment and reevaluate all rates, including the heat release.
+        aux=target;
+        physical=incoming;
+        if (!match_moment(aux,physical,gas.weight(),id.n2) ||
+            !chemistry(p,fluid,eligible,s,model,work,source,aux,physical)) return false;
+        const double remainder=deficit(aux);
+        if (remainder>std::numeric_limits<float>::epsilon()) return false;
+        trial[3]+=mass*remainder;
+      }
+      trial[4]+=double(s.heat[5*p])*volume[p];
+      const auto raw=aux;
+      id.bound(aux,gas.weight(),small);
+      for (int j=0;j<7;++j)
+        trial[5]+=mass*std::abs(double(aux[j])-raw[j])*gas.weight()[j];
+      for (auto& y:physical) id.bound(y,gas.weight(),small);
+    }
     Cell::close(physical,gas.weight(),id.n2);
+    if (fluid) {
+      measure(p,aux,physical,false);
+      if (!match_moment(aux,physical,gas.weight(),id.n2)) return false;
+      measure(p,aux,physical,true);
+    }
     for (int j=0;j<8;++j) {
       s.scalar[j][p]=aux[j];
       for (int i=0;i<4;++i) s.scalar[8*(i+1)+j][p]=physical[i][j];
@@ -318,7 +364,11 @@ struct Stage {
   void report(CoastBlock& a,ReactingWork& w) {
     MPI_Allreduce(MPI_IN_PLACE,budget,8,MPI_DOUBLE,MPI_SUM,a.comm);
     MPI_Allreduce(MPI_IN_PLACE,error,2,MPI_FLOAT,MPI_MAX,a.comm);
-    if (!a.rank) std::printf("PDF MOMENT method=bounded auxiliary=transported "
+    MPI_Allreduce(MPI_IN_PLACE,trial,6,MPI_DOUBLE,MPI_SUM,a.comm);
+    if (!a.rank) std::printf("PDF REACTION initial_W=%.12g retried_cells=%.0f deficit_kg=%.12g "
+        "remaining_kg=%.12g accepted_W=%.12g bound_L1_kg=%.12g\n",
+        trial[0],trial[1],trial[2],trial[3],trial[4],trial[5]);
+    if (!a.rank) std::printf("PDF MOMENT method=bounded auxiliary=transported_plus_reaction "
         "Y_L1_kg=%.12g h_L1_J=%.12g var_Y_kg=%.12g var_h_J2_kg=%.12g "
         "end_Y_L1_kg=%.12g end_h_L1_J=%.12g end_var_Y_kg=%.12g end_var_h_J2_kg=%.12g "
         "peak_Y=%.9g peak_h_J_kg=%.9g\n",budget[0],budget[1],budget[2],budget[3],
