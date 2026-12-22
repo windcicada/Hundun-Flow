@@ -166,13 +166,20 @@ def main():
     parser.add_argument("--restart", type=Path)
     parser.add_argument("--rates", nargs=2, metavar=("PHASE", "SHA256"), help=argparse.SUPPRESS)
     parser.add_argument("--material", nargs=2, metavar=("RATES", "THERMO"), help=argparse.SUPPRESS)
+    parser.add_argument("--probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         with contextlib.redirect_stdout(sys.stderr):
             result = prepare_rates(args) if args.rates else prepare(args)
         print(json.dumps(result, allow_nan=False))
     except Exception as exc:
-        sys.exit(f"gas: {exc}")
+        # Only the coupled solver requests a machine-readable diagnostic.
+        # Every attempted library is explicit; the MPI owner decides whether
+        # a different implementation of either function is allowed.
+        if args.probe and args.rates:
+            print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
+        else:
+            sys.exit(f"gas: {exc}")
 
 
 if __name__ == "__main__":

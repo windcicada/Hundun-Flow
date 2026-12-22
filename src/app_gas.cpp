@@ -254,16 +254,21 @@ std::shared_ptr<const chemistry::MaterialRates> load_rates(
   if (!rank) try {
     std::string path=std::filesystem::canonical(directory/mechanism).string();
     std::string option="--rates",name=phase,digest=sha;
-    std::string material="--material",reaction=backend,props=thermal;
+    const bool accelerated=backend=="kinetix" || thermal=="kinetix";
+    if (accelerated && !std::getenv("HUNDUN_KINETIX"))
+      throw std::runtime_error("HUNDUN_KINETIX is unset");
+    std::string probe="--probe",material="--material",reaction=backend,props=thermal;
     char* args[]={nullptr,nullptr,path.data(),option.data(),name.data(),digest.data(),
-                  material.data(),reaction.data(),props.data()};
-    wire=prepare(backend=="kinetix" || thermal=="kinetix" ? 9 : 6,args);
-  } catch (const std::exception& e) {std::cerr<<"gas rates: "<<e.what()<<'\n';}
-  if (!broadcast_metadata(comm,wire)) return {};
+                  probe.data(),material.data(),reaction.data(),props.data()};
+    wire=prepare(accelerated ? 10 : 7,args);
+  } catch (const std::exception& e) {wire=std::string("!")+e.what();}
+  if (!broadcast_metadata(comm,wire)) throw std::runtime_error("material metadata broadcast failed");
+  if (wire.front()=='!') throw std::runtime_error(wire.substr(1));
   std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(
       yyjson_read(wire.data(),wire.size(),0),yyjson_doc_free);
   if (!doc) throw std::runtime_error("invalid rate metadata");
   auto* root=yyjson_doc_get_root(doc.get());
+  if (auto* error=yyjson_obj_get(root,"error")) throw std::runtime_error(text(error));
   auto rates=std::make_shared<chemistry::MaterialRates>();
   rates->key=text(field(root,"key"));
   rates->binary_sha256=text(field(root,"sha256"));

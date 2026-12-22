@@ -132,7 +132,7 @@ python3 tools/gas_fields.py source hydrogen --mechanism h2o2.yaml --phase ohmech
 export HUNDUN_GAS_TOOLS="$PWD/tools"
 export HUNDUN_GAS_CACHE="$PWD/gas-cache"
 sha=$(sha256sum "$CASE/gri30.yaml" | cut -d' ' -f1)
-printf 'gri30.yaml %s gri30 N2 generated\n' "$sha" > "$CASE/gas.in"
+printf 'gri30.yaml %s gri30 N2\n' "$sha" > "$CASE/gas.in"
 mpirun -np 128 ./hundun run "$CASE" --output run --steps 3 --output-interval 3 --restart-interval 2
 mpirun -np 128 ./hundun run "$CASE" --output next --steps 1 --restart run/coast.32002 --output-interval 0 --restart-interval 0 --trace-stages
 ```
@@ -141,10 +141,17 @@ mpirun -np 128 ./hundun run "$CASE" --output next --steps 1 --restart run/coast.
 
 ### 独立选择速率与热物性
 
-`gas.in` 的前四列依次为同目录机理文件名、文件 SHA-256、相名和闭合物种。第五列指定反应速率，第六列可省略，默认使用 `source_nasa7`。下表给出从同一份分区模板分别启动的组合。
+`gas.in` 的前四列依次为同目录机理文件名、文件 SHA-256、相名和闭合物种。新算例只填这四列，速率和热物性均按 `auto` 选择。第五列可指定反应速率，第六列可指定热物性。旧五列输入若已指定 `generated`、`direct` 或 `kinetix`，仍保留原 `source_nasa7` 热物性。仅在第五列写 `auto` 等同于两项均自动。
+
+自动选择仅适用于本节的结构分区变物种输入。原 JL4、独立恒压反应器和采用连续焓基准的旧 JSON 路径保持原算法。自动项优先尝试通过校验的 KinetiX。缺少依赖、机理不支持或生成校验未通过时，速率依次尝试项目生成器和 Cantera，热物性可回退到原相 NASA7。只允许替换自动项。显式指定的后端不可用、物理输入有误或没有兼容实现时停止启动。所有进程在开始计算前核对同一实际库和热化学标识。计算过程中不切换后端。
+
+启动日志的 `GAS_REQUEST`、`GAS_UNAVAILABLE`、`GAS_RATES` 和 `GAS_PHASE` 分别列出请求、候选不可用原因、库标识和缓存情况、最终成功绑定的两项后端与启动耗时。原生恢复核对实际选择，环境变化导致自动选择变化时会拒绝读取原档。此时需还原原有依赖与库，或显式选择上次成功运行的后端。调整燃料入口时重新生成物种映射，配比未参与生成的库仍可复用，但不能继承不同燃料配方的原生档。
+
+下表给出从同一份分区模板分别启动的组合。
 
 | 第五、六列 | 化学源 | 物种焓和定压比热 |
 | --- | --- | --- |
+| `auto auto` | 优先 KinetiX | 优先 KinetiX |
 | `direct source_nasa7` | Cantera | Cantera |
 | `generated source_nasa7` | 项目生成器 | Cantera |
 | `kinetix source_nasa7` | KinetiX | Cantera |
@@ -163,12 +170,12 @@ mpirun -np 128 ./hundun run "$CASE" --output next-kx --steps 1 --restart run-kx/
 ```
 
 - [生成与校验](../tools/gas_accel.py)读取固定版本的许可证和 Python 源码。首次由一个进程生成共享库，校验物种排列、单位和所选函数与 Cantera 的差异后发布。缓存命中时仍需可读的源码及同一编译器环境。原生检查点绑定机理、所选计算方式、生成标识及库摘要。切换后端作对照时从共同的原始模板分别启动。
-- [速率与热物性接口](../tools/gas_kinetix.py)按机理物种名恢复顺序。定温化学积分复用速率常数，每次改变试算组分都重新求浓度相关项。温度相同时复用物种性质，组分改变时重新求混合物性质。状态方程、焓反演、黏度和混合平均输运仍使用 Cantera。仅加速热物性也要求生成器能解析完整机理。指定的后端不可用时程序报错。原 JL4 的指定级数、低浓度延拓和两套分子量仍走专用实现。
+- [速率与热物性接口](../tools/gas_kinetix.py)按机理物种名恢复顺序。定温化学积分复用速率常数，每次改变试算组分都重新求浓度相关项。温度相同时复用物种性质，组分改变时重新求混合物性质。状态方程、焓反演、黏度和混合平均输运仍使用 Cantera。仅加速热物性也要求生成器能解析完整机理。固定版本要求完整物种、NASA7 及输运记录、整数计量系数，源单位为 cm、mol、s 和 cal/mol 或 K，参考压力 1 atm。显式反应级数和 SRI 等不受该生成路径支持。原 JL4 的指定级数、低浓度延拓和两套分子量仍走专用实现。
 - `GAS_PHASE`、`GAS_RATES` 和 `FUEL` 给出实际绑定。沿用 COAST 标量输运和微混合模型以及定温定密度 CVODE 化学子步。比摩尔数绝对容差为 10⁻¹⁰ kmol/kg，相对容差为零。`rhs=-1 jac=-1` 表示未采集。
 
 ### 痕量组分与随机增量
 
-第七列可选 `shared` 或 `molar`，指定时需写全前六列。五列、六列输入及原 COAST 路径保持场内共用系数的 `shared` 规则。该规则按同一单元、同一随机场中所有组分和焓的最严约束缩放随机增量。某个痕量组分恰为零且试算增量为负时，整个场的随机增量都可能被置零。因此速率只相差舍入量也可能在多步计算中引起局部差异。比较后端时两边必须使用同一规则。
+第七列可选 `shared` 或 `molar`，指定时需写全前六列。省略第七列的输入及原 COAST 路径保持场内共用系数的 `shared` 规则。该规则按同一单元、同一随机场中所有组分和焓的最严约束缩放随机增量。某个痕量组分恰为零且试算增量为负时，整个场的随机增量都可能被置零。因此速率只相差舍入量也可能在多步计算中引起局部差异。比较后端时两边必须使用同一规则。
 
 `molar` 是供变物种算例单独对照的数值选项，例如 `gri30.yaml <sha256> gri30 N2 kinetix kinetix molar`。对低于积分绝对分辨尺度 $\epsilon=10^{-10}$ kmol/kg 的物种，若负向试算 $x+\Delta x$ 低于下界 $L$，求共同系数时用 $(\epsilon-L)/|\Delta x|$ 约束。所有分量仍先乘共同系数，再将该物种可能的剩余越界单独限至下界。焓、其他组分和所有上界仍用原约束。积分容差、反应激活、状态值和物性计算均未改动。
 

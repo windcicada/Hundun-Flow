@@ -15,6 +15,8 @@
 #include "cantera/thermo/ThermoPhase.h"
 #include "cantera/transport/Transport.h"
 #include <algorithm>
+#include <array>
+#include <string_view>
 #include <cmath>
 #include <cstdio>
 #endif
@@ -128,40 +130,89 @@ void GasPhase::open(MPI_Comm comm,const std::filesystem::path& root,const std::s
                     const std::string& sha256,const std::string& phase,
                     const std::string& closure,const std::string& rates,
                     const std::string& thermo,unsigned fields) {
-  chemistry::CanteraBackendConfig config;
-  if (rates!="direct" || thermo=="kinetix") {
-    config.rates=load_rates(comm,root,file,phase,sha256,rates,thermo);
-    if (!config.rates) throw std::runtime_error("generated material rates unavailable");
-  }
-  config.mechanism={root/file,sha256,phase};
-  config.chemistry=controls;
-  config.minimum_temperature=lower;
-  config.maximum_temperature=upper;
-  config.continuous_enthalpy=false;
-  auto state=std::make_unique<Impl>();
-  state->solution=Cantera::newSolution(config.mechanism.file.string(),phase,"mixture-averaged");
-  state->thermo=state->solution->thermo();
-  state->transport=state->solution->transport();
-  const auto& gas=*state->thermo;
-  if (phase.empty() || gas.name()!=phase || gas.type()!="ideal-gas" ||
-      gas.nSpecies()<2 || !state->solution->kinetics()->nReactions() || !state->transport)
-    throw std::invalid_argument("expected a named reacting ideal-gas phase with transport data");
-  config.species_names=gas.speciesNames();
-  const auto i=std::find(config.species_names.begin(),config.species_names.end(),closure);
-  if (i==config.species_names.end()) throw std::invalid_argument("unknown gas closure species");
-  config.dependent=std::size_t(i-config.species_names.begin());
-  state->bind(config,fields);
-  int rank{};
+  int rank{},size{};
   MPI_Comm_rank(comm,&rank);
-  if (!rank) std::printf(
-      "GAS_PHASE phase=%s mechanism_sha256=%s species=%zu closure=%s rates=%s "
-      "thermo=%s transport=mixture-averaged fit_K=[%.10g,%.10g] "
-      "admit_K=[%.10g,%.10g] integrator=cvode fixed_T_rho=1 rtol=%.10g atol_kmol_kg=%.10g "
-      "max_steps=%d identity=%llu\n",
-      phase.c_str(),sha256.c_str(),gas.nSpecies(),closure.c_str(),rates.c_str(),thermo.c_str(),
-      gas.minTemp(),gas.maxTemp(),lower,upper,controls.relative_tolerance,controls.absolute_tolerance,
-      controls.maximum_internal_steps,static_cast<unsigned long long>(state->key));
-  impl_=std::move(state);
+  MPI_Comm_size(comm,&size);
+  struct Choice {const char* rates; const char* thermo;};
+  // Keep a working accelerated component when its partner fails. The
+  // explicit axis of a mixed request is fixed throughout this search.
+  constexpr Choice candidates[]={
+    {"kinetix","kinetix"}, {"kinetix","source_nasa7"},
+    {"generated","kinetix"}, {"direct","kinetix"},
+    {"generated","source_nasa7"}, {"direct","source_nasa7"}
+  };
+  auto requested=[&](Choice c) {
+    return (rates=="auto" || rates==c.rates) && (thermo=="auto" || thermo==c.thermo);
+  };
+  if (!rank) std::printf("GAS_REQUEST rates=%s thermo=%s phase=%s\n",
+                         rates.c_str(),thermo.c_str(),phase.c_str());
+  const double start=MPI_Wtime();
+  for (const auto& candidate:candidates) {
+    if (!requested(candidate)) continue;
+    const bool direct=std::string_view(candidate.rates)=="direct" &&
+                      std::string_view(candidate.thermo)=="source_nasa7";
+    std::unique_ptr<Impl> state;
+    int failure=size;
+    std::array<char,512> reason{};
+    try {
+      chemistry::CanteraBackendConfig config;
+      if (!direct)
+        config.rates=load_rates(comm,root,file,phase,sha256,candidate.rates,candidate.thermo);
+      config.mechanism={root/file,sha256,phase};
+      config.chemistry=controls;
+      config.minimum_temperature=lower;
+      config.maximum_temperature=upper;
+      config.continuous_enthalpy=false;
+      state=std::make_unique<Impl>();
+      state->solution=Cantera::newSolution(config.mechanism.file.string(),phase,"mixture-averaged");
+      state->thermo=state->solution->thermo();
+      state->transport=state->solution->transport();
+      const auto& gas=*state->thermo;
+      if (phase.empty() || gas.name()!=phase || gas.type()!="ideal-gas" ||
+          gas.nSpecies()<2 || !state->solution->kinetics()->nReactions() || !state->transport)
+        throw std::invalid_argument("expected a named reacting ideal-gas phase with transport data");
+      config.species_names=gas.speciesNames();
+      const auto i=std::find(config.species_names.begin(),config.species_names.end(),closure);
+      if (i==config.species_names.end()) throw std::invalid_argument("unknown gas closure species");
+      config.dependent=std::size_t(i-config.species_names.begin());
+      state->bind(config,fields);
+    } catch (const std::exception& e) {
+      failure=rank;
+      std::snprintf(reason.data(),reason.size(),"%s",e.what());
+    }
+    // A loader, the species map or the host library can fail on a single
+    // rank. No rank may enter the next collective with a different choice.
+    if (MPI_Allreduce(MPI_IN_PLACE,&failure,1,MPI_INT,MPI_MIN,comm)!=MPI_SUCCESS)
+      throw std::runtime_error("material selection collective failed");
+    if (failure!=size) {
+      if (MPI_Bcast(reason.data(),int(reason.size()),MPI_CHAR,failure,comm)!=MPI_SUCCESS)
+        throw std::runtime_error("material diagnostic broadcast failed");
+      for (auto& c:reason) if (c=='\r' || c=='\n') c=' ';
+      if (!rank) std::fprintf(stderr,"GAS_UNAVAILABLE rates=%s thermo=%s rank=%d reason=%s\n",
+          candidate.rates,candidate.thermo,failure,reason.data());
+      continue;
+    }
+    unsigned long long id=state->key,lo{},hi{};
+    if (MPI_Allreduce(&id,&lo,1,MPI_UNSIGNED_LONG_LONG,MPI_MIN,comm)!=MPI_SUCCESS ||
+        MPI_Allreduce(&id,&hi,1,MPI_UNSIGNED_LONG_LONG,MPI_MAX,comm)!=MPI_SUCCESS || lo!=hi)
+      throw std::runtime_error("material runtime identities differ across ranks");
+    const auto& gas=*state->thermo;
+    if (!rank && direct) std::printf(
+        "GAS_RATES backend=direct integrator=cvode constraint=fixed_T_rho thermo=source_nasa7 "
+        "phase=%s species=%zu reactions=%zu key=none sha256=none cache=none build_s=0 cache_s=0\n",
+        phase.c_str(),gas.nSpecies(),state->solution->kinetics()->nReactions());
+    if (!rank) std::printf(
+        "GAS_PHASE phase=%s mechanism_sha256=%s species=%zu closure=%s rates=%s "
+        "thermo=%s transport=mixture-averaged fit_K=[%.10g,%.10g] "
+        "admit_K=[%.10g,%.10g] integrator=cvode fixed_T_rho=1 rtol=%.10g atol_kmol_kg=%.10g "
+        "max_steps=%d identity=%llu load_s=%.6g\n",
+        phase.c_str(),sha256.c_str(),gas.nSpecies(),closure.c_str(),candidate.rates,candidate.thermo,
+        gas.minTemp(),gas.maxTemp(),lower,upper,controls.relative_tolerance,controls.absolute_tolerance,
+        controls.maximum_internal_steps,id,MPI_Wtime()-start);
+    impl_=std::move(state);
+    return;
+  }
+  throw std::runtime_error("no compatible material implementation for "+rates+"/"+thermo);
 }
 
 const portable::GasIdentity& GasPhase::identity() const {

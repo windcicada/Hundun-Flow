@@ -25,20 +25,30 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   PdfGas gas;
   const auto material=options.case_root/"gas.in";
   const bool variable=std::filesystem::is_regular_file(material);
-  std::string file,sha,phase,closure,backend,thermal="source_nasa7",limiter="shared";
+  std::string file,sha,phase,closure,backend="auto",thermal="auto",limiter="shared";
   const double start=MPI_Wtime();
   try {
     if (variable) {
       std::ifstream spec(material);
-      std::string extra;
-      if (original || !(spec>>file>>sha>>phase>>closure>>backend) ||
-          (spec>>std::ws && !spec.eof() && !(spec>>thermal)) ||
-          (spec>>std::ws && !spec.eof() && (!(spec>>limiter) || spec>>extra)) ||
+      if (original || !(spec>>file>>sha>>phase>>closure))
+        throw std::runtime_error("gas.in requires coast.in and file sha256 phase closure");
+      // Four columns are new. Old explicit rate-only inputs always
+      // used the host NASA7 polynomials, including on native restart.
+      std::string token;
+      if (spec>>token) {
+        backend=token;
+        if (backend!="auto") thermal="source_nasa7";
+        if (spec>>token) {
+          thermal=token;
+          if (spec>>token) limiter=token;
+        }
+      }
+      if (spec>>token || spec.bad() ||
           std::filesystem::path(file).filename()!=file || sha.size()!=64 ||
-          (backend!="generated" && backend!="direct" && backend!="kinetix") ||
-          (thermal!="source_nasa7" && thermal!="kinetix") ||
+          (backend!="auto" && backend!="generated" && backend!="direct" && backend!="kinetix") ||
+          (thermal!="auto" && thermal!="source_nasa7" && thermal!="kinetix") ||
           (limiter!="shared" && limiter!="molar"))
-        throw std::runtime_error("gas.in requires coast.in and file sha256 phase closure generated|direct|kinetix [source_nasa7|kinetix [shared|molar]]");
+        throw std::runtime_error("gas.in requires coast.in and file sha256 phase closure [auto|generated|direct|kinetix [auto|source_nasa7|kinetix [shared|molar]]]");
       auto first=options;
       first.restart_directory.clear();
       read_coast_case(a,first,c,model);
@@ -88,7 +98,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10511U};
     if (!a.rank) std::printf("PDF_NOISE limiter=%s molar_resolution_kmol_kg=%.12g\n",
         limiter.c_str(),gas.molar_limiter ? GasPhase::molar_tolerance : 0.);
-    if (!a.rank) std::printf("GAS_PHASE phase=%s sha256=%s closure=%s rates=%s thermo=%s startup_s=%.6f\n",
+    if (!a.rank) std::printf("GAS_PHASE phase=%s sha256=%s closure=%s requested_rates=%s requested_thermo=%s startup_s=%.6f\n",
         phase.c_str(),sha.c_str(),closure.c_str(),backend.c_str(),thermal.c_str(),MPI_Wtime()-start);
   }
   // These values determine the communication schedule across blocks.
