@@ -55,6 +55,20 @@ struct CoastGrid {
   int lower() const noexcept { return -sy() - sz(); }
   int offset(int i, int j, int k) const noexcept { return i + j * sy() + k * sz(); }
   int native(int i, int j, int k) const noexcept { return offset(i,j,k) + lower(); }
+
+  // Columns of the center Jacobian in native single-precision order.
+  std::array<std::array<float,3>,3> tangents(int p) const noexcept {
+    std::array<std::array<float,3>,3> t{};
+    for (int d=0;d<3;++d) {
+      const auto* v=vertex[d].data()+p;
+      const float a=v[0], b=v[-1], c=v[-sy()], e=v[-sy()-1];
+      const float f=v[-sz()], g=v[-sz()-1], h=v[-sz()-sy()], q=v[-sz()-sy()-1];
+      t[0][d]=.25f*(a-b+f-g+h-q+c-e);
+      t[1][d]=.25f*(a-c+b-e+g-q+f-h);
+      t[2][d]=.25f*(a-f+c-h+e-q+b-g);
+    }
+    return t;
+  }
 };
 
 // Noncollective, one grid at a time. No interpolation, mesh replacement,

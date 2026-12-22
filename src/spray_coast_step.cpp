@@ -100,6 +100,26 @@ int route(const CoastDecomp& layout,int rank,Index ghost,Drop& d) {
   throw std::runtime_error("missing parcel face transfer");
 }
 
+// Signed offset from the cell center in index units. Native ownership
+// rounds this linearized displacement once, then evaluates interpolation
+// coordinates again in the selected cell.
+std::array<float,3> cell_offset(const CoastGrid& grid,const Index& ijk,const Drop& d) {
+  const int p=grid.offset(ijk[0],ijk[1],ijk[2]);
+  std::array<float,3> dx{},delta{};
+  for (int j=0;j<3;++j) dx[j]=d.position[j]-grid.center[j][p];
+  const auto t=grid.tangents(p);
+  for (int j=0;j<3;++j) {
+    const auto& a=t[(j+1)%3];
+    const auto& b=t[(j+2)%3];
+    for (int k=0;k<3;++k) {
+      const int u=(k+1)%3,v=(k+2)%3;
+      delta[j]+=dx[k]*((a[u]*b[v]-a[v]*b[u])/grid.jacobian[p]);
+    }
+    require(std::isfinite(delta[j]),"invalid parcel index offset");
+  }
+  return delta;
+}
+
 int owner(const CoastGrid& grid, const CoastDecomp& layout, const int* fluid,
           Drop& d, CoastSprayReport& local) {
   const int u=d.cell-1, nx=grid.owned[0]+2, ny=grid.owned[1]+2;
@@ -144,6 +164,23 @@ int owner(const CoastGrid& grid, const CoastDecomp& layout, const int* fluid,
     }
     require(std::isfinite(best),"no adjacent fluid cell near a parcel in solid");
     ijk=candidate;
+  }
+  // New, restored and incoming parcels already carry a destination.
+  // Residents are classified using the previous cell's center metric.
+  // Retain the geometric search for wall, outlet and immersed crossings.
+  auto dest=ijk;
+  const auto shift=cell_offset(grid,ijk,d);
+  if (d.previous) {
+    for (int j=0;j<3;++j) {
+      const float limit=float(grid.owned[j]+1);
+      dest[j]+=int(std::round(std::clamp(shift[j],-limit,limit)));
+    }
+  }
+  if (inside(dest) && live(dest)) {
+    const auto delta=dest==ijk ? shift : cell_offset(grid,dest,d);
+    d.cell=cell(dest,grid.owned);
+    for (int j=0;j<3;++j) d.logical[j]=std::clamp(delta[j]+.5f,0.f,1.f);
+    return grid.rank;
   }
   for (int iter=0;iter<24;++iter) {
     std::array<Vec,3> gradient{};

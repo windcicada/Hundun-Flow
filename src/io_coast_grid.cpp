@@ -167,16 +167,13 @@ void metrics(CoastGrid& grid) {
     for (int j = 2; j <= grid.owned[1] + 1; ++j)
       for (int i = 2; i <= grid.owned[0] + 1; ++i) {
         const int p = grid.offset(i,j,k);
-        std::array<float, 3> di{}, dj{}, dk{};
         for (int d = 0; d < 3; ++d) {
           const auto* v = grid.vertex[d].data() + p;
           const float a = v[0], b = v[-1], c = v[-sy], e = v[-sy-1];
           const float f = v[-sz], g = v[-sz-1], h = v[-sz-sy], q = v[-sz-sy-1];
           grid.center[d][p] = .125f * (a + b + c + e + f + g + h + q);
-          di[d] = .25f * (a - b + f - g + h - q + c - e);
-          dj[d] = .25f * (a - c + b - e + g - q + f - h);
-          dk[d] = .25f * (a - f + c - h + e - q + b - g);
         }
+        const auto [di,dj,dk] = grid.tangents(p);
         const float det = di[0] * (dj[1]*dk[2] - dk[1]*dj[2])
                         - dj[0] * (di[1]*dk[2] - dk[1]*di[2])
                         + dk[0] * (di[1]*dj[2] - dj[1]*di[2]);
