@@ -37,6 +37,11 @@ bool SprayRun::finish(CoastBlock& a) {
       "residual=%.12g L1=%.12g magnitude=%.12g\n",ledger[0],ledger[1],ledger[2],
       ledger[3],ledger[4],ledger[5],ledger[6]);
   if (!update_kerosene_mixing(a,*gas)) return false;
+  // Finish the gas boundary pass before particles sample the two-layer
+  // velocity storage. Do not clear the exchanged mechanical pressure.
+  float* velocity=a.f("f");
+  for (int p=0;p<a.n;++p)
+    if (!flag[p]) velocity[p]=velocity[p+a.n]=velocity[p+2*a.n]=0.f;
   CoastSprayReport r;
   if (!advance_spray(a,grid,layout,injection,state,*gas,pressure,r)) return false;
   if (!a.rank) {

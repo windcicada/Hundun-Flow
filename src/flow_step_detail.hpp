@@ -135,7 +135,7 @@ bool flow_transport(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSw
     }
     auto& result = sweep.equation[j];
     result = work.solve(a,c);
-    if (!result.valid || !bc.apply(c,f+c*a.n,{f,f+a.n,f+2*a.n},[&](float* x) { a.exchange(x); }))
+    if (!result.valid || !bc.apply(c,f+c*a.n,{f,f+a.n,f+2*a.n},[&](float* x) { a.exchange(x,2,a.liquid!=nullptr); }))
       return false;
   }
   return true;
@@ -256,7 +256,9 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   result = work.solve(a,3);
   if (cpu) cpu->pressure.record(pressure_tick);
   if (!result.valid) return false;
-  a.exchange(dp);
+  a.exchange(dp,2,a.liquid!=nullptr);
+  if (a.liquid)
+    for (int p=0;p<a.n;++p) if (!g.flag[p]) dp[p]=0.f;
   bc.faces([&](int,int,int p,int q,int mark) {
     if (g.masked_jump && mark!=-100 && !g.flag[q]) dp[q]=0.f;
     else if (!a.compressible && !a.liquid && mark==-2) dp[q] = 0.f;
@@ -289,11 +291,11 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   });
   for (int p=0; p<a.n; ++p) pressure[p] += dp[p];
   for (int c=0; c<3; ++c) {
-    if (!bc.apply(c,f+c*a.n,{f,f+a.n,f+2*a.n},[&](float* v) { a.exchange(v); },true))
+    if (!bc.apply(c,f+c*a.n,{f,f+a.n,f+2*a.n},[&](float* v) { a.exchange(v,2,a.liquid!=nullptr); },true))
       return false;
   }
   bc.edges(density);
-  a.exchange(pressure);
+  a.exchange(pressure,2,a.liquid!=nullptr);
   return true;
 }
 

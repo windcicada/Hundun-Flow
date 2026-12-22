@@ -587,7 +587,7 @@ struct Geometry {
     }
   }
 
-  void immersed(std::vector<float>& source) const {
+  void immersed(std::vector<float>& source,bool edges=false) const {
     int* flag = a.i("imbflag");
     int* mark = a.i("imbmark");
     float* real = a.f("imbflag_real");
@@ -595,7 +595,7 @@ struct Geometry {
     float* dist = a.f("imb_wall_dist");
     Fields normal{a.f("imbnormx"), a.f("imbnormy"), a.f("imbnormz")};
     for (int p = 0; p < a.n; ++p) real[p] = float(flag[p]);
-    a.exchange(real, 1);
+    a.exchange(real,1,edges);
     for (int p = 0; p < a.n; ++p) {
       flag[p] = real[p] >= .5f ? 1 : 0;
       mark[p] = flag[p] ? 1 : 2;
@@ -719,7 +719,7 @@ void mesh_coast_grid(CoastBlock& a,const CoastDecomp& layout,const CoastGrid& gr
   a.exchange(g.volume,1);
   scan_coast_z(surface,grid,g.x,a.i("imbflag"));
   std::vector<float> source(a.n);
-  g.immersed(source);
+  g.immersed(source,true);
   g.metrics();
 }
 

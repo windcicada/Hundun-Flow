@@ -127,6 +127,7 @@ struct PredictorBoundary {
 
   // Caller supplies the current component in x. U and V must already be
   // updated in u when finishing W, which also sets their outlet ghosts.
+  // The curved spray grid masks all components including solid halos.
   // After projection the velocity mask precedes the entire boundary pass.
   // Its edge and corner values must survive into the next sweep.
   template<class Exchange>
@@ -135,17 +136,18 @@ struct PredictorBoundary {
     const bool velocity = c<3;
     std::vector<unsigned char> open;
     if (velocity) u[c] = x;
-    if (velocity && (!projected || c==0)) {
+    const bool apply_mask=velocity && (!projected || c==0);
+    if (apply_mask && !vertex[0]) {
       open.resize(box.cells());
       faces([&](int, int, int p, int q, int mark) {
         open[q] = fluid[p] && CorrectionGrid::open_patch(mark);
       });
     }
     auto mask = [&] {
-      if (open.empty()) return;
+      if (!apply_mask) return;
       for (int p=0; p<box.cells(); ++p)
-        if (!fluid[p] && !open[p]) {
-          if (c==2 || projected) {
+        if (!fluid[p] && (open.empty() || !open[p])) {
+          if (vertex[0] || c==2 || projected) {
             for (auto* v : u) v[p] = 0.f;
           } else x[p] = 0.f;
         }
