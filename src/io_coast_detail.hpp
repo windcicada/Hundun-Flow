@@ -40,7 +40,9 @@ struct CoastBlock : BlockExchange {
   std::vector<std::string> saved;
   PdfPlan pdf;
   bool variable_gas{};
+  bool compressible{true}, scheme_d{};
   const char* restart_kind() const noexcept {
+    if (scheme_d) return "coast-jl4-tcr";
     return variable_gas ? "coast-gas-iem" : "coast-jl4-iem";
   }
   int sy{},sz{},n{};
@@ -74,7 +76,7 @@ struct CoastBlock : BlockExchange {
   static bool integer(const std::string& key) {
     for (auto k : {"l","m","n","nvp","nvt","nvma","nfo","jo","ko","imbflag","imbmark","imb_geom_source",
                    "ibs","ibn","ibw","ibe","ibl","ibr","tvd","icycl","bilger_format",
-                   "istep","niter","random","ibm_wall_function_enabled",
+                   "istep","niter","tcr_branch","random","ibm_wall_function_enabled",
                    "ibm_wall_damping_enabled","ibm_sharp_wall_gc2","ibm_sharp_wall_g1"})
       if (key==k) return true;
     return false;

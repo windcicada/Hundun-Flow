@@ -53,6 +53,7 @@ set(hundun_coast
   src/pdf_gas.cpp
   src/app_step.cpp
   src/io_coast_restart.cpp
+  src/io_coast_spray.cpp
   src/io_coast_mesh.cpp
   src/io_coast_screen.cpp
   src/io_coast_visit.cpp
@@ -62,6 +63,7 @@ set(hundun_coast
   src/io_coast_init.cpp
   src/io_coast_start.cpp
   src/io_coast_save.cpp
+  src/io_tcr.cpp
   src/io_coast_input.cpp
   src/pdf_noise.cpp)
 
@@ -96,7 +98,7 @@ if(HUNDUN_DVODE_LIBRARY)
     message(STATUS "COAST ${component}: ${library}")
   endforeach()
   set(hundun_coast_options "-ffp-contract=off;-fno-fast-math")
-  set_source_files_properties(${hundun_coast} ${hundun_iem} ${hundun_reactor} PROPERTIES
+  set_source_files_properties(src/pdf_mix_tcr.cpp ${hundun_coast} ${hundun_iem} ${hundun_reactor} PROPERTIES
     COMPILE_DEFINITIONS HUNDUN_COAST_RUNTIME=1
     COMPILE_OPTIONS "${hundun_coast_options}")
 elseif(HUNDUN_GFORTRAN_LIBRARY)

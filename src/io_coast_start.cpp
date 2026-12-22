@@ -3,6 +3,7 @@
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "app_archive_detail.hpp"
+#include "pdf_tcr_detail.hpp"
 #include "bc_coast_detail.hpp"
 #include "chem_coast_detail.hpp"
 #include "io_coast_init_detail.hpp"
@@ -65,6 +66,14 @@ void controls(CoastBlock& a,const CoastCase& input) {
   };
   scalar("small",1.e-30f);
   scalar("uround",std::numeric_limits<float>::epsilon());
+  a.compressible=input.compressible;
+  a.scheme_d=input.mixing=="tcr";
+  if (a.scheme_d) {
+    scalar("pdf_mix_model",1);
+    scalar("tcr_scale",input.tcr_scale);
+    scalar("tcr_da",input.tcr_da);
+    scalar("tcr_weak",input.tcr_weak);
+  }
   scalar("pdf_mix_cd_value",input.cd);
   scalar("alpha",0.f);
   for (auto key:{"f_c1","f_h1","f_o2"}) scalar(key,.1f);
@@ -148,6 +157,8 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     controls(a,input);
     if (!read_coast_chemistry(a,model,input.fuel,input.pressure))
       throw std::runtime_error("mechanism initialization");
+    model.scheme_d=a.scheme_d;
+    model.compressible=a.compressible;
     c.sweeps=input.itnum;
     if (resume) read_coast_manifest(a,options.restart_directory,c);
   });
@@ -159,6 +170,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
       throw std::runtime_error("inconsistent JL4 inlet composition across partitions");
   local(a,[&] {
     if (q[JlSpecies::h2]>0.f) {
+      if (a.scheme_d) throw std::runtime_error("thesis progress mapping requires a pure methane feed");
       // Bind the actual inlet mole numbers, enthalpy and density into the
       // block signature before loading a native checkpoint. No extra key
       // on the paired methane path, including imported partition datasets.
@@ -197,6 +209,10 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     if (!std::isfinite(*a.f("dtim")) || !(*a.f("dtim")>0) || c.step<0 || options.steps>std::uint64_t(INT32_MAX-c.step) || !(c.time>=0))
       throw std::runtime_error("invalid run interval");
     a.prepare(input.root);
+    if (a.scheme_d) {
+      init_tcr(a,input.restart,c.step,resume);
+      prepare_tcr(a,mesh);
+    }
     model.reactor.dt=a.dt;
     out.initial=c.step;
     out.log.root=options.run_directory;

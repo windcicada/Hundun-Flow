@@ -71,8 +71,9 @@ struct PdfRecovery {
   }
 
   // Shared by the per-field refresh and the ensemble recovery.
-  bool invert(const Scalar& field, double pressure, float& density,
-              float& temperature) const noexcept {
+  template<class State,class Real>
+  bool invert(const State& field, double pressure, Real& density,
+              Real& temperature) const noexcept {
     std::array<double,Species> q{};
     double total=0;
     for (std::size_t j=0; j<Species; ++j) {
@@ -98,8 +99,8 @@ struct PdfRecovery {
       const double delta=(field[Species]/gas_constant-(h+a[5]))/cp;
       t+=delta;
       if (std::abs(delta)<=.01) {
-        temperature=float(t);
-        density=float(pressure/(gas_constant*t*total));
+        temperature=Real(t);
+        density=Real(pressure/(gas_constant*t*total));
         return density>0 && std::isfinite(density) && temperature>0 &&
                std::isfinite(temperature);
       }

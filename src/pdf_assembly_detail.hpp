@@ -68,6 +68,7 @@ struct PdfScalar {
 struct PdfTime {
   float dt, small, epsilon;
   comb::PdfIem mixing;
+  bool split{};
 };
 
 // Boundary queries take face number, two transverse coordinates (zero

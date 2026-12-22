@@ -54,6 +54,7 @@ struct CoastCase {
   std::string sgs_viscosity, pressure_solver_backend, pressure_solver_fallback;
   int pressure_solver_report_frequency{};
   bool form{}, load_bal{}, restart_regrid_replace_mesh{}, dyn_restart_stress{};
+  double tcr_scale{}, tcr_da{}, tcr_weak{};
   bool compressible{}, burn{}, chemkin_format{}, pdf{}, noise_reduction{};
   bool read_heat_release_rate{}, radiate{}, ignite{};
   int fields{}, normal_mode{};

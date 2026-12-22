@@ -239,10 +239,10 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
         rhs.fill(0.f);
       }
       rows[q]=a;
-      if (e.field && pos[0]==0)
+      if (!time.split && e.field && pos[0]==0)
         time.mixing.rates(box.nx,grid.volume+p,grid.molecular+p,grid.turbulent+p,rates.data());
       for (int j=0; j<width; ++j) {
-        const auto* target=e.field ? scalars[e.component+j].value : nullptr;
+        const auto* target=!time.split && e.field ? scalars[e.component+j].value : nullptr;
         auto row=a;
         if (j) row.rhs=rhs[j];
         pdf_time(row,grid,time,p,scalars[slot+j].history[p],rates[pos[0]],target);

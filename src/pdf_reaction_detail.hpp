@@ -8,6 +8,8 @@
 #include "chem_coast_detail.hpp"
 #include "chem_dvode_detail.hpp"
 #include "pdf_transport_detail.hpp"
+#include "pdf_tcr_detail.hpp"
+#include <type_traits>
 #include "pdf_gas_detail.hpp"
 #include "flow_velocity_detail.hpp"
 
@@ -28,6 +30,7 @@ struct ReactingModel {
   comb::PdfIem mixing;
   float epsilon;
   PdfGas* gas{};
+  bool scheme_d{}, compressible{true};
 };
 
 // Linear counts are common to the ranks. Chemistry and limits are local.
@@ -58,7 +61,8 @@ struct ReactingFields {
     Cell::Scalar auxiliary;
     Cell::Ensemble fields;
     load(p,auxiliary,fields);
-    work.defect = std::max(work.defect,Cell::close(fields,model.reactor.mechanism.weight,JlSpecies::n2));
+    if (!model.scheme_d)
+      work.defect = std::max(work.defect,Cell::close(fields,model.reactor.mechanism.weight,JlSpecies::n2));
     std::array<float,5> t, rho, release;
     std::copy_n(temperature+5*p,5,t.begin());
     std::copy_n(density+5*p,5,rho.begin());
@@ -76,8 +80,9 @@ struct ReactingFields {
       work.jacobians += stats.jacobians;
       return true;
     };
+    const float pressure_pa=model.compressible ? pressure[p] : float(model.reference_pressure);
     if (!model.reactor.advance<JlSpecies::fields>(SolverMode::coast,auxiliary,fields,t,rho,
-                                  release,pressure[p],eligible,integrate,source)) return false;
+                                  release,pressure_pa,eligible,integrate,source)) return false;
     std::copy(release.begin(),release.end(),heat+5*p);
     for (int j=0; j<7; ++j) {
       scalar[j][p] = auxiliary[j];
@@ -92,7 +97,8 @@ struct ReactingFields {
     Cell::Scalar auxiliary;
     Cell::Ensemble fields;
     load(p,auxiliary,fields);
-    if (!Cell::refresh(model.thermal,auxiliary,fields,pressure[p],
+    const float pressure_pa=model.compressible ? pressure[p] : float(model.reference_pressure);
+    if (!Cell::refresh(model.thermal,auxiliary,fields,pressure_pa,
                        model.reference_pressure,flag[p]==1,state)) return false;
     for (int j=0; j<8; ++j) {
       const float m = state.carrier.mean[j];
@@ -179,11 +185,16 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
                         limit+plan.flow,tvd+plan.flow,int(n)};
   for (int j=0;j<plan.scalars;++j)
     fields.scalar[j]=data.value+std::size_t(j)*n;
-  const PdfTime time{a.dt,a.small,model.epsilon,model.mixing};
+  const PdfTime time{a.dt,a.small,model.epsilon,model.mixing,model.scheme_d};
   auto tick=cpu ? CoastCpu::now() : 0.;
   if (!transport_fields(plan,grid,time,data,patch,a.linear(),work.solves,work.iterations,results))
     return false;
 
+  if (model.scheme_d) {
+    if constexpr (std::is_same_v<View,CoastBlock>) {
+      if (!mix_tcr(a,model,fields,work.defect)) return false;
+    } else return false;
+  }
   if (cpu) {
     cpu->scalar.record(tick);
     tick=CoastCpu::now();
@@ -253,7 +264,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
           pos[1]<box.ny && pos[2]<box.nz && pos[2]>=0) work.limited += u.limited;
       temp[p] = u.carrier.temperature;
       rho[p] = u.carrier.density;
-      drhodp[p] = u.drhodp;
+      drhodp[p] = model.compressible ? u.drhodp : 0.f;
     }
     if (heat) {
       float sum = 0.f;

@@ -192,7 +192,8 @@ Values read_deck(const Path& path) {
   auto row=[&](const std::string& names, bool directory=false) {
     auto words=rows.next(directory);
     if (!directory && !words.empty() && words.back()=="/") words.pop_back();
-    std::istringstream keys(names);
+    const bool thesis=names=="mixing cd_mode cd" && words.size()==4;
+    std::istringstream keys(thesis ? names+" variant" : names);
     std::size_t i=0;
     for (std::string key; keys>>key; ++i) {
       require(i<words.size(),rows.at+" missing "+key);
@@ -477,6 +478,17 @@ void read_primary(Values& v, CoastCase& c) {
   c.mixing=lower(v.get<std::string>("input.mixing"));
   c.cd_mode=lower(v.get<std::string>("input.cd_mode"));
   c.cd=v.get<float>("input.cd");
+  if (c.mixing=="tcr") {
+    require(!c.compressible && lower(v.get<std::string>("input.variant"))=="thesis",
+            "expected low-Mach thesis TCR");
+    int scheme=0;
+    require((std::ifstream(c.root/"tcr_scheme_d.d")>>scheme>>c.tcr_scale) && scheme==1 &&
+            c.tcr_scale>0. && (std::ifstream(c.root/"tcr_da_selection.d")>>c.tcr_da) &&
+            c.tcr_da>0. && (std::ifstream(c.root/"tcr_weak_rate.d")>>c.tcr_weak) &&
+            c.tcr_weak>=0. && !std::filesystem::exists(c.root/"tcr_progress.d"),
+            "expected Scheme D scale, Da and weak-rate settings and default progress mapping");
+    v.parameters<<"tcr.scale="<<c.tcr_scale<<"\ntcr.da="<<c.tcr_da<<"\ntcr.weak="<<c.tcr_weak<<'\n';
+  }
 
   require(c.read_restart && c.read_pdf && !c.load_bal && !c.restart_regrid_replace_mesh &&
           c.form,"expected a formatted, aligned flow and PDF restart without remapping");
@@ -485,16 +497,17 @@ void read_primary(Values& v, CoastCase& c) {
           "invalid lstep, itnum, stepsave, stepplot or tlast");
   require(c.cflmin>=0 && c.cflmin<=c.cfl_ok && c.cfl_ok<=c.cflmax && c.cfl_ok>0,
           "invalid CFL interval or target");
-  require(c.sgs_viscosity=="vreman" && c.cs0>0 && !c.dyn_restart_stress && c.compressible,
-          "only compressible Vreman flow is supported");
+  require(c.sgs_viscosity=="vreman" && c.cs0>0 && !c.dyn_restart_stress &&
+          (c.compressible || c.mixing=="tcr"),"unsupported flow or Vreman model");
   require(c.pressure>0 && c.visco>0 && c.rhoair>0 && c.rhojet>0 && c.length>0,
           "invalid reference state or boundary length");
   require(c.fuel_name=="methane" && c.mechanism=="jl4" && c.burn && c.chemkin_format &&
           c.solver=="vode" && c.co2_content==0 && c.h2_content==0,
           "expected methane/jl4 linked VODE files with legacy co2_content and h2_content zero; "
           "specify CH4/H2 in fuel.composition or the immersed boundary");
-  require(c.pdf && c.fields==JlSpecies::fields && c.noise_reduction && c.mixing=="iem" &&
-          c.cd_mode=="manual" && c.cd>0,"expected four paired PDF fields and manual IEM");
+  require(c.pdf && c.fields==JlSpecies::fields && c.noise_reduction &&
+          (c.mixing=="iem" || c.mixing=="tcr") &&
+          c.cd_mode=="manual" && c.cd>0,"expected four paired PDF fields and manual mixing coefficient");
   require(!c.turbstat && !c.turbread && c.statistics_start_step>=0 && !c.phase_averaging &&
           !c.restart_phase_averaging,"unsupported statistics or phase averaging");
   require(!c.read_heat_release_rate && !c.radiate && !c.ignite &&
@@ -558,6 +571,16 @@ void read_models(Values& v, CoastCase& c) {
        "tcr_root_restart_readback_check","tcr_root_operator_budget","chemistry_spatial_gate",
        "chemistry_initial_guess_enabled","chemistry_cache_low_activity_bypass",
        "pressure_hypre_cache_enabled"}) {
+    if (c.mixing=="tcr") {
+      if (key=="tcr_root_transport") {
+        require(v.get<std::string>("models."+key)=="validated","expected validated root transport");
+        continue;
+      }
+      if (key=="tcr_root_scientific_gate" || key=="tcr_root_restart_readback_check") {
+        require(v.get<bool>("models."+key),"missing TCR guard "+key);
+        continue;
+      }
+    }
     require(!v.get<bool>("models."+key),"unsupported enabled control "+key);
     c.inactive[key]=false;
   }

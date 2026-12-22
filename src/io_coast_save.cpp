@@ -3,6 +3,7 @@
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "app_archive_detail.hpp"
+#include "pdf_tcr_detail.hpp"
 #include <cstdio>
 namespace hundun::detail {
 namespace {
@@ -32,6 +33,7 @@ bool save_restart(CoastBlock& a,const CaseConfig& c,const CoastArchive& files) {
   if (!publish(a,[&] {
     auto identity="mesh_identity."+std::to_string(a.rank+1000).substr(1);
     fs::copy_file(input.restart/identity,staging/identity);
+    if (a.scheme_d) write_tcr_history(a,staging,c.step);
     write_coast_restart(coast_restart_files(staging,a.rank),files.layout,{c.step,c.time,a.dt},
                         a.f("f"),a.pdf.state_width()*a.n,a.f("p"),a.n,{input.write_restart,input.write_pdf});
   })) return false;

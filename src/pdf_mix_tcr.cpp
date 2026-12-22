@@ -1628,3 +1628,375 @@ Status DynamicTcrPlan::finish(Dyn711History &history,
 }
 
 } // namespace hundun::detail
+
+#ifdef HUNDUN_COAST_RUNTIME
+#include "io_coast_detail.hpp"
+#include "io_coast_mesh_detail.hpp"
+#include "pdf_reaction_detail.hpp"
+#include "pdf_tcr_detail.hpp"
+#include <cstdio>
+#include <numeric>
+
+namespace hundun::detail {
+namespace {
+// The transported state is a signed root. A weak reaction is a distinct
+// physical limit, never a pair of roots or a valid history sample.
+enum RootCode { dual=10, single=11, denominator=12, invalid=13, safe=20, weak=21 };
+struct Root {
+  float eta{},ratio{},small{},large{},seed{1};
+  int code{safe};
+};
+struct Donor {
+  double s{},square{-1};
+  bool known{};
+};
+
+double square(double x) { return x*x; }
+using Cell=ReactingFields::Cell;
+using State=std::array<double,JlSpecies::components>;
+
+// Instantaneous specific progress source [1/s]. Recover the EOS at the
+// transported enthalpy for each sample and again at the ensemble mean.
+// No integration, active-cell cut or scaling of the subsequent DVODE RHS.
+bool progress(const ReactingModel& model,const double* ell,const State& q,double& source) {
+  for (int i=0;i<JlSpecies::count;++i) if (q[i]<0) return false;
+  double t,rho;
+  if (!model.thermal.invert(q,model.reference_pressure,rho,t)) return false;
+  const auto& mechanism=model.reactor.mechanism;
+  const JlRates rates(mechanism,t,rho);
+  Cell::Moles rhs;
+  rates(q.data(),rhs.data());
+  source=0;
+  for (int i=0;i<JlSpecies::count;++i) source+=ell[i]*(rhs[i]*mechanism.weight[i]);
+  return std::isfinite(source);
+}
+
+Root candidates(double eta,double pdf,double mean,double frequency,double threshold,double tol) {
+  Root root;
+  root.eta=float(eta);
+  if (std::max(std::abs(pdf),std::abs(mean))<=tol) {
+    root.code=weak;
+    return root;
+  }
+  if (!(eta>=0 && eta<=1)) return root;
+  if (std::abs(mean)<=tol) {
+    root.code=denominator;
+    return root;
+  }
+  root.code=invalid;
+  const double r=pdf/mean;
+  if (!(r>=0 && std::isfinite(r) && eta>0)) return root;
+  const double d=1-4*eta*(1-eta)*r;
+  if (d<0 || (eta==1 && r>1)) return root;
+  const double b=1+std::sqrt(d);
+  constexpr double eps=8*std::numeric_limits<float>::epsilon();
+  double value[2]{};
+  int count=0;
+  for (double v:{2*eta*r/b,eta==1 ? -1. : b/(2*(1-eta))}) {
+    if (v<0 || v>1+eps) continue;
+    v=std::min(v,1.);
+    const double scale=std::max({v,eta*r,std::numeric_limits<double>::min()});
+    if (std::abs((1-eta)*v*v-v+eta*r)>eps*scale) continue;
+    if (count && std::abs(v-value[0])<=8*std::numeric_limits<double>::epsilon()) continue;
+    value[count++]=v;
+  }
+  if (!count) return root;
+  root.code=count==1 ? single : dual;
+  root.ratio=float(r);
+  root.small=float(value[0]);
+  root.large=float(value[count-1]);
+  root.seed=std::abs(mean)/frequency<=threshold ? root.large : root.small;
+  return root;
+}
+
+// One-cell characteristic stencil, including the fluid and history masks.
+// Wire precision is the same on both sides of a partition interface.
+struct Stencil {
+  std::array<int,3> stride;
+  std::array<const float*,3> coord;
+  std::array<float*,8> wire;
+  bool sample(int p,const double* velocity,double dt,std::array<double,8>& result) const {
+    int base=p;
+    double t[3];
+    for (int j=0;j<3;++j) {
+      const double center=coord[j][p],pos=center-dt*velocity[j];
+      const int offset=pos<center ? -stride[j] : 0;
+      const double l=coord[j][p+offset],r=coord[j][p+offset+stride[j]];
+      if (!(r>l)) return false;
+      const double f=(pos-l)/(r-l);
+      if (!(f>=-1.e-7 && f<=1+1.e-7)) return false;
+      t[j]=std::clamp(f,0.,1.);
+      base+=offset;
+    }
+    result.fill(0.);
+    for (int k=0;k<2;++k)
+      for (int j=0;j<2;++j)
+        for (int i=0;i<2;++i) {
+          const double w=(i?t[0]:1-t[0])*(j?t[1]:1-t[1])*(k?t[2]:1-t[2]);
+          const int q=base+i+j*stride[1]+k*stride[2];
+          for (int c=0;c<8;++c) result[c]+=w*wire[c][q];
+        }
+    return result[7]>.999;
+  }
+  Donor trace(int p,double dt) const {
+    const double vel[]={wire[3][p],wire[4][p],wire[5][p]};
+    std::array<double,8> mid,departure;
+    if (!sample(p,vel,.5*dt,mid) || !sample(p,mid.data()+3,dt,departure) ||
+        departure[2]<=.99) return {};
+    const double w=departure[2],s=departure[0]/w;
+    return {s,departure[6]/w,std::abs(departure[1])/w>=.8 && std::abs(s)>1.e-7};
+  }
+};
+
+void trace_roots(CoastBlock& a,std::vector<Donor>& donor) {
+  auto* h=a.d("tcr_history");
+  auto* branch=a.i("tcr_branch");
+  auto* flag=a.i("imbflag");
+  auto* velocity=a.f("f");
+  auto* wire=a.f("tcr_wire");
+  std::fill_n(wire,8*a.n,0.f);
+  Stencil stencil{{1,a.sy,a.sz},{a.f("x"),a.f("y"),a.f("z")},{}};
+  auto& w=stencil.wire;
+  for (int j=0;j<8;++j) w[j]=wire+j*a.n;
+  a.each([&](int p,int,int,int) {
+    if (flag[p]!=1) return;
+    w[7][p]=1;
+    for (int j=0;j<3;++j) w[3+j][p]=velocity[j*a.n+p];
+    if (!branch[p]) return;
+    w[0][p]=float(h[3*p]);
+    w[1][p]=float(branch[p]);
+    w[2][p]=1;
+    w[6][p]=float(square(h[3*p]));
+  });
+  a.linear().exchange(w.data(),8,2,1);
+  a.each([&](int p,int,int,int) {
+    if (flag[p]==1) donor[p]=stencil.trace(p,a.dt);
+  });
+}
+
+// Scheme D minimizes the face-weighted jump penalty plus a unit penalty
+// for changing the Da seed. Signed donors and unique roots are fixed.
+struct Selection {
+  const CoastBlock& a;
+  const double* weight;
+  const int* flag;
+  const int* color;
+  const int offset[6]={-1,1,-a.sy,a.sy,-a.sz,a.sz};
+  const std::vector<Root>& root;
+  std::vector<int> free[2];
+  float* pick;
+  Selection(CoastBlock& block,const std::vector<Root>& roots)
+    : a(block),weight(block.d("tcr_weight")),flag(block.i("imbflag")),color(block.i("tcr_color")),
+      root(roots),pick(block.f("tcr_kappa")) {}
+  double energy() const {
+    double value=0;
+    for (const auto& list:free)
+      for (int p:list) value+=square(double(pick[p])-root[p].seed);
+    a.each([&](int p,int,int,int) {
+      if (flag[p]!=1) return;
+      for (int i=1;i<6;i+=2)
+        value+=weight[6*p+i]*square(double(pick[p])-pick[p+offset[i]]);
+    });
+    MPI_Allreduce(MPI_IN_PLACE,&value,1,MPI_DOUBLE,MPI_SUM,a.comm);
+    return value;
+  }
+  int relax(int c) {
+    int changed=0;
+    for (int p:free[c]) {
+      const double lo=root[p].small,hi=root[p].large,seed=root[p].seed;
+      double w=0,sum=0;
+      for (int i=0;i<6;++i) {
+        const double wij=weight[6*p+i];
+        w+=wij;
+        sum+=wij*pick[p+offset[i]];
+      }
+      const double delta=square(hi-seed)-square(lo-seed)+(hi*hi-lo*lo)*w-2*(hi-lo)*sum;
+      if (std::abs(delta)<=1.e-6) continue;
+      const float next=float(delta<0 ? hi : lo);
+      changed+=next!=pick[p];
+      pick[p]=next;
+    }
+    return changed;
+  }
+};
+} // namespace
+
+void prepare_tcr(CoastBlock& a,const CoastMesh& mesh) {
+  auto* weight=a.arrays["tcr_weight"].allocate<double>(6*a.n);
+  auto* color=a.arrays["tcr_color"].allocate<int>(a.n);
+  a.arrays["tcr_wire"].allocate<float>(8*a.n);
+  a.arrays["tcr_frequency"].allocate<double>(a.n);
+  for (auto key:{"tcr_kappa","tcr_eta","tcr_status"})
+    a.arrays[key].allocate<float>(a.n);
+  const double scale=*a.d("tcr_scale");
+  const auto* flag=a.i("imbflag");
+  const float* coord[]={a.f("x"),a.f("y"),a.f("z")};
+  a.each([&](int p,int x,int y,int z) {
+    if (flag[p]!=1) return;
+    const int g[]={x+mesh.first[0],y+mesh.first[1],z+mesh.first[2]};
+    color[p]=(g[0]+g[1]+g[2]+3)%2;
+    double width[3];
+    for (int d=0;d<3;++d) {
+      const auto& axis=mesh.axes[d];
+      width[d]=axis[g[d]+1]-axis[g[d]];
+      if (std::abs(.5*(axis[g[d]+1]+axis[g[d]])-coord[d][p])>2.e-7)
+        throw std::runtime_error("TCR requires aligned Cartesian cell centers");
+    }
+    for (int i=0;i<6;++i) {
+      const int d=i/2,j=g[d]+(i%2 ? 1 : -1);
+      if (j<0 || j>=mesh.global[d]) continue;
+      const auto& axis=mesh.axes[d];
+      const double area=width[(d+1)%3]*width[(d+2)%3];
+      const double distance=std::abs(.5*(axis[g[d]+1]+axis[g[d]])-.5*(axis[j+1]+axis[j]));
+      weight[6*p+i]=area/distance/scale;
+    }
+  });
+}
+
+bool mix_tcr(CoastBlock& a,const ReactingModel& model,const ReactingFields& fields,float& defect) {
+  // Transport touched scalars only. The face weights and departure velocities
+  // below therefore still belong to the incoming flow state.
+  std::vector<Donor> donor(a.n);
+  std::vector<Root> roots(a.n);
+  trace_roots(a,donor);
+  Selection s(a,roots);
+  auto* weights=a.d("tcr_weight");
+  const auto* mask=a.f("tcr_wire")+7*a.n;
+  const auto* ell=a.d("tcr_map")+21;
+  const auto* rho=a.f("rho");
+  const auto* volume=a.f("ajc");
+  const auto* turbulent=a.f("gam_sgs");
+  const auto* visc=a.f("visc");
+  const double cd=*a.f("pdf_mix_cd_value"),threshold=*a.d("tcr_da"),tol=*a.d("tcr_weak");
+  auto* eta=a.f("tcr_eta");
+  auto* status=a.f("tcr_status");
+  auto* pick=s.pick;
+  std::fill_n(pick,a.n,1.f);
+  auto* frequency=a.d("tcr_frequency");
+  int count[6]{};
+  bool failed=false;
+  a.each([&](int p,int,int,int) {
+    Cell::Scalar aux;
+    Cell::Ensemble samples;
+    fields.load(p,aux,samples);
+    defect=std::max(defect,Cell::close(samples,model.reactor.mechanism.weight,JlSpecies::n2));
+    State mean{};
+    for (int f=0;f<4;++f)
+      for (int j=0;j<8;++j) {
+        fields.scalar[8*(f+1)+j][p]=samples[f][j];
+        mean[j]+=.25*samples[f][j];
+      }
+    if (s.flag[p]!=1) return;
+    for (int i=0;i<6;++i) if (!mask[p+s.offset[i]]) weights[6*p+i]=0.;
+    const double g=cd*(double(turbulent[p])+visc[p])/.70/
+                   (rho[p]*std::pow(std::abs(double(volume[p])),2./3.));
+    if (!(g>0 && std::isfinite(g))) { failed=true; return; }
+    frequency[p]=g;
+    const double total=std::accumulate(mean.begin(),mean.end()-1,0.);
+    const double fraction=total>0 ? (mean[JlSpecies::ch4]+mean[JlSpecies::o2])/total : -1.;
+    double reference=0,pdf=0;
+    bool valid=progress(model,ell,mean,reference);
+    for (const auto& sample:samples) {
+      State q;
+      std::copy(sample.begin(),sample.end(),q.begin());
+      double rate=0;
+      valid=progress(model,ell,q,rate) && valid;
+      pdf+=.25*rate;
+    }
+    auto& r=roots[p];
+    if (valid) r=candidates(fraction,pdf,reference,g,threshold,tol);
+    eta[p]=float(fraction);
+    status[p]=float(r.code);
+    pick[p]=r.seed;
+    if (r.code!=dual) return;
+    if (donor[p].known) {
+      pick[p]=donor[p].s>=0 ? r.large : r.small;
+      ++count[0];
+    } else {
+      s.free[s.color[p]].push_back(p);
+      ++count[1];
+    }
+  });
+  if (a.maximum(float(failed))) return false;
+  a.exchange(pick,1);
+  const double initial=s.energy();
+  int sweeps=0,flips=0;
+  for (;;) {
+    int changed=0;
+    for (int c=0;c<2;++c) {
+      changed+=s.relax(c);
+      a.exchange(pick,1);
+    }
+    MPI_Allreduce(MPI_IN_PLACE,&changed,1,MPI_INT,MPI_SUM,a.comm);
+    ++sweeps;
+    flips+=changed;
+    if (!changed) break;
+    if (sweeps==256) return false;
+  }
+  const double final=s.energy();
+  if (!(final<=initial+1.e-6*std::max(1.,initial))) return false;
+
+  auto* h=a.d("tcr_history");
+  auto* branch=a.i("tcr_branch");
+  std::fill_n(h,3*a.n,0.);
+  std::fill_n(branch,a.n,0);
+  double sums[5]{};
+  a.each([&](int p,int,int,int) {
+    if (s.flag[p]!=1) return;
+    const auto& root=roots[p];
+    const double k=pick[p],e=eta[p],r=root.ratio;
+    if (!(k>=0 && k<=1)) { failed=true; return; }
+    const bool change=pick[p]!=root.seed;
+    count[2]+=change;
+    count[3]+=change && root.code==dual && !donor[p].known;
+    if (root.code==single || root.code==dual) {
+      if (!(std::abs((1-e)*k*k-k+e*r)<=2.e-5)) { failed=true; return; }
+      const double signed_root=2*(1-e)*k-1;
+      const double old=donor[p].square,d=square(signed_root);
+      if (root.code==dual && old>=0 &&
+          (std::abs(d-old)>.5*std::max(old,1.e-12) || std::min(d,old)<1.e-4)) ++count[4];
+      h[3*p]=signed_root;
+      h[3*p+1]=e;
+      h[3*p+2]=r;
+      branch[p]=std::signbit(signed_root) ? -1 : 1;
+      ++count[5];
+    }
+    const double g=frequency[p]*std::pow(k,1./3.);
+    const double alpha=1/(1+.5*g*a.dt);
+    const double vol=std::abs(double(volume[p]));
+    sums[0]+=vol;
+    sums[1]+=vol*k;
+    for (int j=0;j<8;++j) {
+      double mean=0,after=0,original=0;
+      for (int f=1;f<=4;++f) mean+=.25*fields.scalar[8*f+j][p];
+      for (int f=1;f<=4;++f) {
+        auto& x=fields.scalar[8*f+j][p];
+        const double diff=x-mean;
+        original+=square(diff);
+        if (alpha!=1.) x=float(mean+alpha*diff);
+        after+=.25*x;
+      }
+      if (j==JlSpecies::ch4) {
+        double result=0;
+        for (int f=1;f<=4;++f) result+=square(fields.scalar[8*f+j][p]-after);
+        const double weight=.25*vol*square(model.reactor.mechanism.weight[j]);
+        sums[2]+=weight*original;
+        sums[3]+=weight*result;
+        sums[4]+=weight*original*square(alpha);
+      }
+    }
+  });
+  if (a.maximum(float(failed))) return false;
+  MPI_Allreduce(MPI_IN_PLACE,count,6,MPI_INT,MPI_SUM,a.comm);
+  MPI_Allreduce(MPI_IN_PLACE,sums,5,MPI_DOUBLE,MPI_SUM,a.comm);
+  if (!a.rank) {
+    std::printf("TCR SCHEME D step=%d known/free/changed/gradient/risk/history= %d %d %d %d %d %d "
+                "sweeps=%d flips=%d energy= %.10e %.10e\n",*a.i("istep"),
+                count[0],count[1],count[2],count[3],count[4],count[5],sweeps,flips,initial,final);
+    std::printf("TCR VOLUME MEAN kappa=%.12g var_Y_CH4_before=%.12g after=%.12g predicted=%.12g\n",
+                sums[1]/sums[0],sums[2]/sums[0],sums[3]/sums[0],sums[4]/sums[0]);
+  }
+  return sums[0]>0 && std::isfinite(sums[3]);
+}
+} // namespace hundun::detail
+#endif
