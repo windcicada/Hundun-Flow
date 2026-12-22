@@ -14,7 +14,9 @@
 namespace hundun::detail::coast_drops {
 namespace {
 constexpr double kPi=3.14159265358979323846;
-constexpr double kVanish=1.e-6; // m
+// Native spray startup sets DIAMVANISH to 10 in the micrometre archive.
+// This is separate from the THICK_EX diameter-squared evaporation law.
+constexpr float kVanishUm=10.f;
 constexpr double kGas=8314.3f;
 using Vec = std::array<double,3>;
 
@@ -205,7 +207,7 @@ bool fragment(Drop& d, const Cell& c, const CoastSprayPlan& plan,
   if (!y.breakup_requested) return false;
   for (double ratio:y.daughter_diameter_ratios) {
     const double diameter=b.droplet_diameter_m*ratio;
-    if (diameter<=kVanish) {
+    if (float(diameter*1.e6)<=kVanishUm) {
       vanished_kg+=volume(diameter)*liquid_density(p[5])*p[4];
       continue;
     }
@@ -279,7 +281,7 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     p[21]=float(density*diameter*diameter/(18.*x.gas_dynamic_viscosity_pa_s));
     double vanished=0;
     bool retain=false;
-    if (diameter<=kVanish) {
+    if (p[3]<=kVanishUm) {
       vanished=remaining;
       ++local.evaporated;
     } else if (fragment(d,c,plan,x,draw,next,vanished)) ++local.breakups;
