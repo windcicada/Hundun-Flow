@@ -72,15 +72,21 @@ struct PredictorBoundary {
     return true;
   }
 
-  template<class Visit>
+  // The pressure balance sums the outlet in native face, j, k order.
+  // Other boundary passes retain the storage order of the patch arrays.
+  template<bool pressure_order=false, class Visit>
   void faces(Visit visit) const {
     const int n[] = {box.nx,box.ny,box.nz};
     const int step[] = {1,box.nx+4,(box.nx+4)*(box.ny+4)};
-    for (int f : {0,2,4,1,3,5}) {
+    constexpr int order[]={0,2,4,1,3,5};
+    for (int side=0;side<6;++side) {
+      const int f=pressure_order ? side : order[side];
       const int d = f/2, j = (d+1)%3, k = (d+2)%3;
       const int base = box.cell(0,0,0)+(f%2 ? n[d]-1 : 0)*step[d];
-      for (int b=0; b<n[k]; ++b)
-        for (int a=0; a<n[j]; ++a) {
+      for (int outer=0; outer<n[pressure_order ? j : k]; ++outer)
+        for (int inner=0; inner<n[pressure_order ? k : j]; ++inner) {
+          const int a=pressure_order ? outer : inner;
+          const int b=pressure_order ? inner : outer;
           const int i = a+1+(b+1)*(n[j]+4);
           const int p = base+a*step[j]+b*step[k];
           visit(f,i,p,p+(f%2 ? step[d] : -step[d]),marker[f][i]);

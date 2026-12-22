@@ -81,13 +81,19 @@ void air(CoastBlock& a,const CoastCase& input,const CoastKerosene& gas) {
     // patch the exterior pressure sample is a fluid ghost even when
     // the triangulated body crosses its center.
     const bool open=bc.fluid[cell] && bc.fluid[cell+1];
-    if (open) {
-      a.i("imbflag")[ghost]=a.i("imbmark")[ghost]=1;
-      a.f("imbflag_real")[ghost]=1.f;
-      ++inlet;
-    }
     auto* row=a.f("fsth")+width*i;
-    row[0]=open ? speed : 0.f;
+    if (!open) {
+      // Unmatched parts of the inlet become stationary walls or are
+      // handled by the immersed boundary. No inlet scalar survives.
+      a.i("ibs")[i]=bc.fluid[ghost] ? -5 : -100;
+      std::fill_n(row,width,0.f);
+      for (int c=0;c<3;++c) f[ghost+c*a.n]=0.f;
+      return;
+    }
+    a.i("imbflag")[ghost]=a.i("imbmark")[ghost]=1;
+    a.f("imbflag_real")[ghost]=1.f;
+    ++inlet;
+    row[0]=speed;
     row[5]=stream[7];
     for(int j=0;j<a.pdf.groups;++j)
       std::copy_n(stream.begin(),8,row+6+j*8);

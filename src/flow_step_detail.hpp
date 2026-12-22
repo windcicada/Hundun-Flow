@@ -152,7 +152,7 @@ bool balance_outlet(View& a,FlowWork& work,const PredictorBoundary& bc,
     if (g.flag[p]) residual+=work.rows[q].rhs*g.volume[p];
   });
   auto outlets=[&](auto apply) {
-    bc.faces([&](int f,int,int p,int q,int mark) {
+    bc.faces<true>([&](int f,int,int p,int q,int mark) {
       if (mark!=-2 || !g.flag[p]) return;
       float& mass=flux[f/2][f%2 ? q : p];
       apply(p,mass,mass+std::copysign(1.e-25f,mass),f%2 ? -1.f : 1.f);
