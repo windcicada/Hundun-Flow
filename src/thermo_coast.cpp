@@ -51,8 +51,12 @@ struct Recovery {
     if (a.has("fsc2")) variance=initial(a,"fsc2",a.pdf.components*n);
     if (a.has("heat_fg")) heat=initial(a,"heat_fg",n);
 
-    // start_pdf restores slots 1..4 only. prepare_flow reads fsc after
-    // computing the first residual scales with slot zero still empty.
+    // The fixed-pressure restart also reconstructs slot zero before
+    // the first residual scales and time derivative are computed.
+    if (!a.compressible) {
+      std::fill_n(a.f("dpdt"),n,0.f);
+      std::fill_n(a.f("drhodt"),n,0.f);
+    }
     using Cell=ReactingFields::Cell;
     bool valid=true;
     box.each(1,[&](const int*,int p,int) {
@@ -65,20 +69,33 @@ struct Recovery {
 
       Cell::Thermal state{};
       // CalcTemperature(1) skips the auxiliary field and precedes moment.
-      if (!Cell::refresh(model.thermal,auxiliary,fields,pressure[p],
+      const double eos=a.compressible ? pressure[p] : model.reference_pressure;
+      if (!Cell::refresh(model.thermal,auxiliary,fields,eos,
                          model.reference_pressure,flag[p]==1,state,false)) {
         std::fprintf(stderr,"COAST initial thermal inversion: rank=%d cell=%d\n",a.rank,p);
         valid=false;
         return;
       }
+      const bool repaired=state.limited!=0;
+      if (!a.compressible) {
+        auxiliary=state.carrier.mean;
+        if (!Cell::refresh(model.thermal,auxiliary,fields,eos,model.reference_pressure,
+                           flag[p]==1,state,true)) {
+          valid=false;
+          return;
+        }
+        for (int j=0;j<a.pdf.components;++j) f[(a.pdf.flow+j)*n+p]=auxiliary[j];
+        density[a.pdf.groups*p]=state.density[0];
+        temperature[a.pdf.groups*p]=state.temperature[0];
+      }
       for (int i=0;i<a.pdf.fields;++i) {
         temperature[a.pdf.groups*p+i+1]=state.temperature[i+1];
         density[a.pdf.groups*p+i+1]=state.density[i+1];
-        if (state.limited) f[(a.pdf.first_physical()+a.pdf.species+a.pdf.components*i)*n+p]=fields[i][a.pdf.species];
+        if (repaired || state.limited) f[(a.pdf.first_physical()+a.pdf.species+a.pdf.components*i)*n+p]=fields[i][a.pdf.species];
       }
       temp[p]=state.carrier.temperature;
-      rho[p]=state.carrier.density;
-      derivative[p]=state.drhodp;
+      rho[p]=a.compressible ? state.carrier.density : state.density[0];
+      derivative[p]=a.compressible ? state.drhodp : 0.f;
       for (int j=0;j<a.pdf.components;++j) {
         const float m=state.carrier.mean[j];
         if (!std::isfinite(m)) {

@@ -10,7 +10,7 @@
 
 namespace hundun::detail {
 
-// Compressible pressure correction. Cell storage includes two ghost layers.
+// Pressure correction. Cell storage includes two ghost layers.
 // Faces use the low index for metrics and interpolation weights, the high
 // index for mass flux and its derivative. Keep the signed volume.
 struct CorrectionGrid {
@@ -89,7 +89,8 @@ struct CorrectionGrid {
     if (flag[p]==1) row.center += derivative[p]/dt;
   }
 
-  void external(PdfRow& row, int p, const Marks& marks, const Views& flux) const {
+  void external(PdfRow& row, int p, const Marks& marks, const Views& flux,
+                bool compressible=true) const {
     if (flag[p]!=1) return;
     float* link[] = {&row.xm,&row.xp,&row.ym,&row.yp,&row.zm,&row.zp};
     for (int face=0; face<6; ++face) {
@@ -100,7 +101,8 @@ struct CorrectionGrid {
         const float f = flux[d][face%2 ? p+stride[d] : p];
         row.rhs -= f/volume[p]*(face%2 ? -1.f : 1.f);
       }
-      row.center -= *link[face];
+      // Low-Mach outflow prescribes zero increment. Keep its diagonal.
+      if (compressible || mark!=-2) row.center -= *link[face];
       *link[face] = 0.f;
     }
   }
@@ -227,6 +229,22 @@ struct CorrectionGrid {
     const float left = slope(outlet(mark) && low ? b : a);
     const float right = slope(outlet(mark) && !low ? a : b);
     return mass+alpha*dt*(right+left-2.f*face*(pressure[b]-pressure[a]));
+  }
+
+  // Rhie-Chow correction on the aligned runtime mesh. At a physical
+  // outlet the pressure ghost is prescribed but has no fluid gradient.
+  float cartesian(int d, int a, int mark, bool low, float mass, const Views& grad) const {
+    const bool edge=mark!=-100;
+    if (edge && mark!=-2 && !outlet(mark)) return mass;
+    const int b=a+stride[d], ga=edge && low ? b : a, gb=edge && !low ? a : b;
+    if (flag[ga]!=1 || flag[gb]!=1) return mass;
+    const float w=weight[d][a];
+    float change=0.f;
+    for (int k=0;k<3;++k) {
+      const float slope=w*grad[k][ga]+(1.f-w)*grad[k][gb];
+      change+=slope*(coordinate[k][b]-coordinate[k][a]);
+    }
+    return mass+dt*metric[d][a]*(change-(pressure[b]-pressure[a]));
   }
 
   float corrected_flux(int d, int b, int mark, float incoming, const float* dp) const {

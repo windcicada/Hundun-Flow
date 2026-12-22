@@ -4,6 +4,7 @@
 #pragma once
 #include "io_coast_screen_detail.hpp"
 
+#include "bc_coast_detail.hpp"
 #include "flow_grid_detail.hpp"
 #include "flow_projection_detail.hpp"
 #include "flow_velocity_detail.hpp"
@@ -152,6 +153,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   const float alpha = *a.f("alpha");
   float* flux[] = {a.f("gi"),a.f("gj"),a.f("gk")};
   float* sensitivity[] = {a.f("fi"),a.f("fj"),a.f("fk")};
+  const Grid::Views gradient{a.f("dpdx"),a.f("dpdy"),a.f("dpdz")};
   const Grid::Views mass{flux[0],flux[1],flux[2]};
   const Grid::Views derivative{sensitivity[0],sensitivity[1],sensitivity[2]};
   const auto* inlet = a.f("start_gj");
@@ -169,20 +171,23 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   flow_each(a,[&](int p,const Grid::Marks& marks,const auto& pos) {
     faces(p,marks,pos,[&](int d,int b,int mark,bool low,float supply) {
       const int left = b-g.stride[d];
-      if (mark!=-100 && !Grid::outlet(mark)) gamma[low ? left : b] = 0.f;
+      if (mark!=-100 && !Grid::outlet(mark) && (a.compressible || mark!=-2))
+        gamma[low ? left : b] = 0.f;
       auto q = g.predict(d,left,vertex,past,current,centered);
       q = g.boundary(q,d,left,mark,supply);
-      q.mass = g.smooth(d,left,mark,low,q.mass,work.regular.data(),alpha);
+      q.mass = a.compressible ? g.smooth(d,left,mark,low,q.mass,work.regular.data(),alpha)
+                              : g.cartesian(d,left,mark,low,q.mass,gradient);
       flux[d][b] = g.boundary(q,d,left,mark,supply).mass;
       sensitivity[d][b] = q.sensitivity;
     });
   });
+  if (!a.compressible) apply_coast_air_flux(a);
 
   flow_each(a,[&](int p,const Grid::Marks& marks,const auto&) {
     auto row = g.project(p,mass);
-    g.compress(row,p,marks,derivative);
+    if (a.compressible) g.compress(row,p,marks,derivative);
     row.rhs -= g.rate[p];
-    g.external(row,p,marks,mass);
+    g.external(row,p,marks,mass,a.compressible);
     g.immersed(row,p,marks);
     work.rows[work.compact(p)] = row;
   });
@@ -192,13 +197,16 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   if (cpu) cpu->pressure.record(pressure_tick);
   if (!result.valid) return false;
   a.exchange(dp);
-  bc.faces([&](int,int,int p,int q,int mark) { correction_patch(dp,p,q-p,mark); });
+  bc.faces([&](int,int,int p,int q,int mark) {
+    if (!a.compressible && mark==-2) dp[q] = 0.f;
+    else correction_patch(dp,p,q-p,mark);
+  });
 
   auto* density = a.f("rho");
   auto* rate = a.f("drhodt");
   auto* pressure = a.f("p");
   flow_each(a,[&](int p,const Grid::Marks& marks,const auto& pos) {
-    const auto update = g.correct(p,dp,marks,current,.5f);
+    const auto update = g.correct(p,dp,marks,current,a.compressible ? .5f : 0.f);
     for (int d=0; d<3; ++d) f[p+d*a.n] = update.velocity[d];
     density[p] = update.density;
     rate[p] = update.rate;
@@ -207,9 +215,10 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
       flux[d][b] = g.boundary({value,0.f},d,b-g.stride[d],mark,supply).mass;
     });
   });
+  if (!a.compressible) apply_coast_air_flux(a);
   // The density update extends one layer beyond the velocity solve.
   // Use the local pressure increment, including physical patch values.
-  work.box.each(1,[&](const int* pos,int p,int) {
+  if (a.compressible) work.box.each(1,[&](const int* pos,int p,int) {
     if (pos[0]>=0 && pos[0]<a.nx && pos[1]>=0 && pos[1]<a.ny &&
         pos[2]>=0 && pos[2]<a.nz) return;
     if (g.flag[p]!=1) return;
@@ -273,7 +282,7 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
       peak = std::max(peak,std::sqrt(u*u+v*v+w*w)*std::sqrt(derivative[p]));
     });
     // This switch is local to the partition in the compressible branch.
-    tvd[0] = tvd[1] = tvd[2] = peak>tvd_mach ? kTvd.flag : 0;
+    tvd[0] = tvd[1] = tvd[2] = (!a.compressible || peak>tvd_mach) ? kTvd.flag : 0;
     log.back().peak_mach=peak;
     log.back().velocity_tvd=tvd[0]!=0;
     auto tick=cpu ? CoastCpu::now() : 0.;
@@ -293,7 +302,7 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
   const auto* visc = a.f("visc");
   auto* gamma = a.f("gam");
   for (int p=0; p<a.n; ++p) {
-    rate[p] = pressure_rate(rate[p],pressure[p],previous_pressure[p],a.dt,true);
+    rate[p] = a.compressible ? pressure_rate(rate[p],pressure[p],previous_pressure[p],a.dt,true) : 0.f;
     gamma[p] = sgs[p]+visc[p];
   }
   return true;

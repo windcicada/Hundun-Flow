@@ -137,7 +137,7 @@ bool update_inlet(View& a, const double* weight, const PdfRecovery<JlSpecies::co
     };
     set(0,0.f); set(1,velocity); set(2,0.f);
     set(4,blend ? 1.f : 0.f); set(5,enth);
-    pnow[p] = pold[p] = pressure;
+    if (a.compressible) pnow[p] = pold[p] = pressure;
     rho[p] = bar[p] = den;
     temperature[p] = temp;
     for (int j=0; j<a.pdf.groups; ++j) {

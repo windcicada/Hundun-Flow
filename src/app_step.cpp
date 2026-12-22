@@ -105,7 +105,7 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
     if (flag[j]!=1) return;
     const float u=f[j],v=f[j+a.n],w=f[j+2*a.n];
     const float speed2=u*u+v*v+w*w;
-    if (!(rho[j]>0 && p[j]>0 && t[j]>0 && std::isfinite(rho[j]+p[j]+t[j]+speed2)))
+    if (!(rho[j]>0 && (!a.compressible || p[j]>0) && t[j]>0 && std::isfinite(rho[j]+p[j]+t[j]+speed2)))
       extrema[0]=1.f;
     extrema[1]=std::max(extrema[1],t[j]);
     extrema[2]=std::max(extrema[2],p[j]);
