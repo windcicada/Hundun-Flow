@@ -282,20 +282,48 @@ struct Stage {
     return true;
   }
 
-  // Check the *unbounded* moment. A sample may consume more of a species
-  // than its deterministic transport supplied. Never turn the missing
-  // reactant into a nitrogen correction or count a discarded heat source.
-  double deficit(const Cell::Scalar& y) const {
-    double rest=0.,negative=0.;
-    for (int j=0;j<7;++j) {
-      const double mass=double(y[j])*gas.weight()[j];
-      negative+=std::max(0.,-mass);
-      if (j!=id.n2) rest+=mass;
+  // The physical reactors may exhaust more of a species than the
+  // transported auxiliary field supplied. Limit only the correction from
+  // the physical mean towards the unbounded, backfilled moment. A single
+  // fraction keeps the composition and enthalpy corrections coupled.
+  double partial=0., missing=0., unfilled[8]{};
+  bool center(int p,const Cell::Scalar& raw,Cell::Ensemble& fields) {
+    const auto& weight=gas.weight();
+    const double mass=double(carrier_rho[p])*volume[p];
+    Cell::Scalar target=raw;
+    double fraction=1.,rest=0.;
+    double avg[8]{};
+    for (int j=0;j<8;++j) {
+      if (!std::isfinite(raw[j])) return false;
+      for (const auto& field:fields) avg[j]+=.25*double(field[j]);
+      if (j!=7) avg[j]=std::max(0.,avg[j]);
+      if (j==7 || j==id.n2) continue;
+      rest+=raw[j]*weight[j];
+      if (raw[j]<0.f) {
+        missing-=mass*raw[j]*weight[j];
+        fraction=std::min(fraction,avg[j]/(avg[j]-raw[j]));
+      }
     }
-    return negative+std::max(0.,rest-1.);
+    target[id.n2]=float((1.-rest)/weight[id.n2]);
+    if (rest>1.) {
+      const double inert=std::max(0.,avg[id.n2]*weight[id.n2]);
+      missing+=mass*(rest-1.);
+      fraction=std::min(fraction,inert/(inert+(rest-1.)));
+    }
+    if (fraction<1.) {
+      ++partial;
+      for (int j=0;j<8;++j) {
+        const double x=(1.-fraction)*avg[j]+fraction*target[j];
+        target[j]=float(j==7 ? x : std::max(0.,x));
+        unfilled[j]+=mass*std::abs(double(target[j])-raw[j])*(j==7 ? 1. : weight[j]);
+      }
+    }
+    measure(p,target,fields,false);
+    if (!match_moment(target,fields,weight,id.n2)) return false;
+    measure(p,target,fields,true);
+    return true;
   }
 
-  double trial[6]{};
   bool react(int p,bool eligible,const ReactingFields& s,const ReactingModel& model,
              ReactingWork& work,std::array<double,8>& source) {
     Cell::Scalar aux;
@@ -307,41 +335,16 @@ struct Stage {
       for (auto& y:physical) id.bound(y,gas.weight(),small);
     }
     work.defect=std::max(work.defect,Cell::close(physical,gas.weight(),id.n2));
-    // Center the transported fluctuations at commit, keeping the physical
-    // reactors independent of the noise-reduction field where feasible.
-    const auto incoming=physical;
-    const auto target=aux;
     if (!chemistry(p,fluid,eligible,s,model,work,source,aux,physical)) return false;
+    const auto raw=aux;
     if (fluid) {
-      const double missing=deficit(aux);
-      const double mass=double(carrier_rho[p])*volume[p];
-      trial[0]+=double(s.heat[5*p])*volume[p];
-      if (missing>0. && eligible) {
-        ++trial[1];
-        trial[2]+=mass*missing;
-        // Only this cell needs a new reactor state. Reconstruct the input
-        // moment and reevaluate all rates, including the heat release.
-        aux=target;
-        physical=incoming;
-        if (!match_moment(aux,physical,gas.weight(),id.n2) ||
-            !chemistry(p,fluid,eligible,s,model,work,source,aux,physical)) return false;
-        const double remainder=deficit(aux);
-        if (remainder>std::numeric_limits<float>::epsilon()) return false;
-        trial[3]+=mass*remainder;
-      }
-      trial[4]+=double(s.heat[5*p])*volume[p];
-      const auto raw=aux;
       id.bound(aux,gas.weight(),small);
-      for (int j=0;j<7;++j)
-        trial[5]+=mass*std::abs(double(aux[j])-raw[j])*gas.weight()[j];
       for (auto& y:physical) id.bound(y,gas.weight(),small);
     }
     Cell::close(physical,gas.weight(),id.n2);
-    if (fluid) {
-      measure(p,aux,physical,false);
-      if (!match_moment(aux,physical,gas.weight(),id.n2)) return false;
-      measure(p,aux,physical,true);
-    }
+    // Commit the physical state without changing the rate, heat release,
+    // independent auxiliary EOS or the activation mask.
+    if (fluid && !center(p,raw,physical)) return false;
     for (int j=0;j<8;++j) {
       s.scalar[j][p]=aux[j];
       for (int i=0;i<4;++i) s.scalar[8*(i+1)+j][p]=physical[i][j];
@@ -364,11 +367,15 @@ struct Stage {
   void report(CoastBlock& a,ReactingWork& w) {
     MPI_Allreduce(MPI_IN_PLACE,budget,8,MPI_DOUBLE,MPI_SUM,a.comm);
     MPI_Allreduce(MPI_IN_PLACE,error,2,MPI_FLOAT,MPI_MAX,a.comm);
-    MPI_Allreduce(MPI_IN_PLACE,trial,6,MPI_DOUBLE,MPI_SUM,a.comm);
-    if (!a.rank) std::printf("PDF REACTION initial_W=%.12g retried_cells=%.0f deficit_kg=%.12g "
-        "remaining_kg=%.12g accepted_W=%.12g bound_L1_kg=%.12g\n",
-        trial[0],trial[1],trial[2],trial[3],trial[4],trial[5]);
-    if (!a.rank) std::printf("PDF MOMENT method=bounded auxiliary=transported_plus_reaction "
+    double bound[]={partial,missing};
+    MPI_Allreduce(MPI_IN_PLACE,bound,2,MPI_DOUBLE,MPI_SUM,a.comm);
+    MPI_Allreduce(MPI_IN_PLACE,unfilled,8,MPI_DOUBLE,MPI_SUM,a.comm);
+    if (!a.rank) {
+      std::printf("PDF CORRECTION partial=%.0f deficit_kg=%.12g unfilled_Y_kg=",bound[0],bound[1]);
+      for (int j=0;j<7;++j) std::printf("%s%.12g",j ? "," : "",unfilled[j]);
+      std::printf(" unfilled_h_J=%.12g\n",unfilled[7]);
+    }
+    if (!a.rank) std::printf("PDF MOMENT method=bounded_commit target=feasible "
         "Y_L1_kg=%.12g h_L1_J=%.12g var_Y_kg=%.12g var_h_J2_kg=%.12g "
         "end_Y_L1_kg=%.12g end_h_L1_J=%.12g end_var_Y_kg=%.12g end_var_h_J2_kg=%.12g "
         "peak_Y=%.9g peak_h_J_kg=%.9g\n",budget[0],budget[1],budget[2],budget[3],
