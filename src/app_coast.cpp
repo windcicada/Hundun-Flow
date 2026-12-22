@@ -103,7 +103,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   }
   // These values determine the communication schedule across blocks.
   const int channels=(a.has("fsc2") ? 1 : 0) | (a.has("heat_fg") ? 2 : 0);
-  const int controls[]={a.blocks_x,a.blocks_z,c.step,c.sweeps,channels,a.pdf.fields,a.pdf.species};
+  const int controls[]={a.blocks_x,a.blocks_z,c.step,c.sweeps,channels,a.pdf.fields,a.pdf.species,
+                        int(a.scheme_d),int(a.compressible)};
   constexpr int count=sizeof(controls)/sizeof(controls[0]);
   int low[count],high[count];
   MPI_Allreduce(controls,low,count,MPI_INT,MPI_MIN,comm);
