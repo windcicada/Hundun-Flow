@@ -257,9 +257,11 @@ struct CorrectionGrid {
     return .5f*(sensitivity*interpolate(d,a,dp)-diff*(dp[b]-dp[a]));
   }
 
-  float corrected_flux(int d, int b, int mark, float incoming, const float* dp) const {
+  float corrected_flux(int d, int b, int mark, float incoming, const float* dp,
+                       const float* tail=nullptr) const {
     const int s = stride[d];
-    return incoming-mobility(d,b-s)*jump(dp,b,s,mark);
+    const float delta=jump(dp,b,s,mark)+(tail ? jump(tail,b,s,mark) : 0.f);
+    return incoming-mobility(d,b-s)*delta;
   }
 
   static Vector cross(Vector a, Vector b) {
@@ -273,7 +275,8 @@ struct CorrectionGrid {
     return result;
   }
 
-  Vector gradient(int p, const float* dp, const Marks& mark) const {
+  Vector gradient(int p, const float* dp, const Marks& mark,
+                  const float* tail=nullptr) const {
     const auto i = tangent(p,stride[0]);
     const auto j = tangent(p,stride[1]);
     const auto k = tangent(p,stride[2]);
@@ -282,7 +285,10 @@ struct CorrectionGrid {
     Vector df, result;
     for (int d=0; d<3; ++d) {
       const int s = stride[d];
-      df[d] = .5f*(jump(dp,p+s,s,mark[2*d+1])+jump(dp,p,s,mark[2*d]));
+      const auto difference=[&](int b,int m) {
+        return jump(dp,b,s,m)+(tail ? jump(tail,b,s,m) : 0.f);
+      };
+      df[d] = .5f*(difference(p+s,mark[2*d+1])+difference(p,mark[2*d]));
     }
     for (int d=0; d<3; ++d)
       result[d] = df[0]*(ci[d]/det)+df[1]*(cj[d]/det)+df[2]*(ck[d]/det);
@@ -295,8 +301,8 @@ struct CorrectionGrid {
   };
 
   Update correct(int p, const float* dp, const Marks& marks, const Views& velocity,
-                 float relaxation) const {
-    Update out{gradient(p,dp,marks),{},pressure[p]+dp[p],density[p],rate[p]};
+                 float relaxation, const float* tail=nullptr) const {
+    Update out{gradient(p,dp,marks,tail),{},pressure[p]+dp[p],density[p],rate[p]};
     if (flag[p]==1) {
       const float scale = time[p]/density[p];
       for (int d=0; d<3; ++d)

@@ -189,12 +189,13 @@ bool run(CoastBlock& a, Matrix& m, int cap, std::vector<double>& x,
 }  // namespace
 
 PdfResult solve_ij(CoastBlock& a, const PdfRow* rows, float* x, const float* volume,
-                   const int* fluid, float tol, int cap) {
+                   const int* fluid, float tol, int cap,
+                   const PressureFaces* faces, float* tail) {
   constexpr float failure=std::numeric_limits<float>::infinity();
   PdfResult result{0,failure,failure,false};
   auto& comm=a.linear();
   const float scale=a.f("rnorm")[3];
-  const bool ready=!a.compressible && rows && x && volume && fluid &&
+  const bool ready=bool(faces)==bool(tail) && !a.compressible && rows && x && volume && fluid &&
       a.nx>0 && a.ny>0 && a.nz>0 && a.small>0 && std::isfinite(a.small) &&
       cap>0 && tol>=0 && std::isfinite(tol) && scale>0 && std::isfinite(scale) &&
       double(a.nx+2.)*(a.ny+2.)*(a.nz+2.)<=std::numeric_limits<int>::max()/7;
@@ -228,11 +229,19 @@ PdfResult solve_ij(CoastBlock& a, const PdfRow* rows, float* x, const float* vol
   comm.exchange(high.data());
   comm.exchange(low.data());
 
+  double stats[5]{};
   float peak=0;
   each([&](int i,int q) {
     const auto& r=rows[q];
-    const float v=std::abs(volume[q]), diag=v*r.center, rhs=v*r.rhs;
-    if (!(v>a.small && r.center>a.small && diag>0 &&
+    const float v=std::abs(volume[q]), rhs=v*r.rhs;
+    double diag=v*r.center;
+    const bool physical=faces && fluid[q]==1;
+    if (physical) {
+      diag=faces[q].fixed;
+      for (float k:faces[q].link) diag+=k;
+      if (diag==0. && rhs==0.f) diag=v;
+    }
+    if (!(v>a.small && diag>0 &&
           std::isfinite(diag) && std::isfinite(rhs))) peak=failure;
     peak=std::max(peak,std::abs(rhs)/(v+a.small));
     matrix.rhs[i]=rhs;
@@ -240,18 +249,32 @@ PdfResult solve_ij(CoastBlock& a, const PdfRow* rows, float* x, const float* vol
     matrix.cols.push_back(matrix.ids[i]);
     matrix.values.push_back(diag);
     const float links[6]={r.xm,r.xp,r.ym,r.yp,r.zm,r.zp};
+    double sum=diag;
     for (int j=0; j<6; ++j) {
       const int p=q+steps[j];
-      const float value=-v*links[j];
+      const float value=physical ? -faces[q].link[j] : -v*links[j];
+      if (physical && (value>0.f || (value!=0.f && high[p]<0.f))) peak=failure;
       if (!std::isfinite(value)) peak=failure;
       // A physical pressure outlet has no column and a prescribed zero
       // increment. Its face term remains in the diagonal.
       if (value==0.f || high[p]<0.f) continue;
       matrix.cols.push_back(Index(high[p])*base+Index(low[p]));
       matrix.values.push_back(value);
+      sum+=value;
       ++matrix.widths[i];
     }
+    if (fluid[q]==1) {
+      stats[0]+=rhs;
+      stats[1]+=std::abs(rhs);
+      stats[2]+=sum;
+      stats[3]+=std::abs(sum);
+      stats[4]+=physical && faces[q].fixed>0.f;
+    }
   });
+  if (MPI_Allreduce(MPI_IN_PLACE,stats,5,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS) return result;
+  if (!a.rank)
+    std::printf("IJ rows rhs=%.12g L1=%.12g row_sum=%.12g row_L1=%.12g fixed_cells=%.0f\n",
+                stats[0],stats[1],stats[2],stats[3],stats[4]);
   result.initial=comm.maximum(peak);
   if (!std::isfinite(result.initial)) return result;
   const int references=matrix.pin();
@@ -266,28 +289,51 @@ PdfResult solve_ij(CoastBlock& a, const PdfRow* rows, float* x, const float* vol
                    std::isfinite(relative) && relative>=0 ? 1.f : 0.f)==0.f) return result;
   result.iterations=unsigned(iterations);
 
-  // Evaluate the original unpinned equation, using the rounded native
-  // coefficients and the actual pressure field that enters the update.
+  // Check the unpinned equation. A small pressure gradient can be
+  // lost on rounding a large increment. Carry its low part through
+  // the same halo and difference operations used by the projection.
   std::vector<float> candidate(size);
+  if (tail) std::fill_n(tail,size,0.f);
   peak=0.f;
   each([&](int i,int q) {
     const float value=float(solution[i]);
     if (!std::isfinite(value)) peak=failure;
-    if (fluid[q]==1) candidate[q]=value;
+    if (fluid[q]==1) {
+      candidate[q]=value;
+      if (tail) tail[q]=float(solution[i]-value);
+    }
   });
   // The spray projection forwards the residual halo to its second
   // exchange. Include the edge donors used by the corner routes.
   comm.transfer(candidate.data(),1,1,a.liquid!=nullptr);
+  if (tail) comm.transfer(tail,1,1,a.liquid!=nullptr);
+  float rounded=0.f;
   each([&](int,int q) {
     const auto& r=rows[q];
     const float v=std::abs(volume[q]);
     double residual=double(v*r.rhs)-double(v*r.center)*candidate[q];
     const float links[6]={r.xm,r.xp,r.ym,r.yp,r.zm,r.zp};
-    for (int j=0; j<6; ++j)
-      residual+=double(v*links[j])*candidate[q+steps[j]];
+    if (faces && fluid[q]==1) {
+      const auto action=[&](const float* field) {
+        double value=double(faces[q].fixed)*field[q];
+        for (int j=0;j<6;++j)
+          value+=faces[q].link[j]*(double(field[q])-field[q+steps[j]]);
+        return value;
+      };
+      residual=double(v*r.rhs)-action(candidate.data());
+      rounded=std::max(rounded,float(std::abs(residual)/(v+a.small)));
+      residual-=action(tail);
+    } else {
+      for (int j=0; j<6; ++j)
+        residual+=double(v*links[j])*candidate[q+steps[j]];
+    }
     const float error=std::abs(float(residual))/(v+a.small);
     peak=std::isfinite(error) ? std::max(peak,error) : failure;
   });
+  if (tail) {
+    rounded=comm.maximum(rounded)/std::max(scale,a.small);
+    if (!a.rank) std::printf("IJ rounded_pressure_error=%.9e\n",rounded);
+  }
   result.error=comm.maximum(peak)/std::max(scale,a.small);
   result.valid=std::isfinite(result.error) && result.error<=tol;
   if (!a.rank)

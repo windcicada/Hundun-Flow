@@ -69,12 +69,18 @@ struct FlowWork {
   std::vector<PdfRow> rows;
   std::vector<float> x, volume;
   std::vector<int> fluid;
+  std::vector<PressureFaces> conductance;
+  std::vector<float> remainder;
   std::vector<unsigned char> inlet, regular;
 
   template<class View>
   explicit FlowWork(View& a)
       : box{a.nx,a.ny,a.nz}, rows(box.compact()), x(rows.size()),
         volume(rows.size()), fluid(rows.size()), inlet(a.n), regular(a.n) {
+    if (a.use_ij && !a.liquid) {
+      conductance.resize(rows.size());
+      remainder.resize(rows.size());
+    }
     const auto* vol = a.f("ajc");
     const auto* flag = a.i("imbflag");
     std::copy_n(a.i("inlet"),a.n,inlet.data());
@@ -105,7 +111,9 @@ struct FlowWork {
       result = kBicgstab.solve(rows.data(),x.data(),box.nx,box.ny,box.nz,scale,tol,cap,a.small,comm);
     } else if (a.use_ij) {
 #ifdef HUNDUN_COAST_IJ
-      result = solve_ij(a,rows.data(),x.data(),volume.data(),fluid.data(),tol,int(cap));
+      result = solve_ij(a,rows.data(),x.data(),volume.data(),fluid.data(),tol,int(cap),
+                        conductance.empty() ? nullptr : conductance.data(),
+                        remainder.empty() ? nullptr : remainder.data());
 #else
       return {0,0.f,std::numeric_limits<float>::infinity(),false};
 #endif
@@ -119,18 +127,21 @@ struct FlowWork {
   }
 
   template<class View>
-  void pressure_field(View& a,const PredictorBoundary& bc,const CorrectionGrid& g,float* dp) const {
+  void pressure_field(View& a,const PredictorBoundary& bc,const CorrectionGrid& g,float* dp, const float* extra=nullptr) const {
     // The IJ residual exchange has already filled one compact layer.
     // A corner can read an edge on a second rank during the full exchange.
     std::fill_n(dp,a.n,0.f);
-    box.each(a.liquid && a.use_ij ? 1 : 0,[&](const int*,int p,int q) { dp[p]=x[q]; });
+    box.each(a.liquid && a.use_ij ? 1 : 0,[&](const int*,int p,int q) { dp[p]=extra ? extra[q] : x[q]; });
     a.exchange(dp,2,a.liquid!=nullptr);
     if (a.liquid)
       for (int p=0;p<a.n;++p) if (!g.flag[p]) dp[p]=0.f;
     // Physical Neumann patches are filled after the immersed mask, even
     // where the exterior cell is solid. The gradient keeps its own mask.
     bc.faces([&](int,int,int p,int q,int mark) {
-      if (!a.compressible && !a.liquid && mark==-2) dp[q]=0.f;
+      if (!a.compressible && !a.liquid && mark==-2) {
+        dp[q]=0.f;
+        a.f("p")[q]=0.f;
+      }
       else correction_patch(dp,p,q-p,mark);
     });
   }
@@ -299,7 +310,21 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
       // Six closed faces have no pressure DOF. Never absorb a source.
       row.center=row.rhs==0.f ? 1.f : 0.f;
     }
-    work.rows[work.compact(p)] = row;
+    const int q=work.compact(p);
+    work.rows[q] = row;
+    if (!work.conductance.empty() && g.flag[p]==1) {
+      // Use the exact same oriented face mobility in the matrix and
+      // flux correction. Summing large links before removing the solid
+      // neighbors in float can leave a spurious pressure reference.
+      auto& face=work.conductance[q];
+      face={};
+      for (int j=0;j<6;++j) {
+        const int d=j/2, s=g.stride[d];
+        const float k=g.mobility(d,j%2 ? p : p-s);
+        if (marks[j]==-2 || Grid::outlet(marks[j])) face.fixed+=k;
+        else if (marks[j]==-100 && g.flag[j%2 ? p+s : p-s]==1) face.link[j]=k;
+      }
+    }
   });
   if (a.liquid && !balance_outlet(a,work,bc,g,flux)) return false;
   auto& result = sweep.equation[4];
@@ -308,13 +333,19 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   if (cpu) cpu->pressure.record(pressure_tick);
   if (!result.valid) return false;
   work.pressure_field(a,bc,g,dp);
+  std::vector<float> extra;
+  if (!work.remainder.empty()) {
+    extra.resize(a.n);
+    work.pressure_field(a,bc,g,extra.data(),work.remainder.data());
+  }
+  const float* tail=extra.empty() ? nullptr : extra.data();
 
   auto* density = a.f("rho");
   auto* rate = a.f("drhodt");
   auto* pressure = a.f("p");
   const int extent[]={a.nx,a.ny,a.nz};
   flow_each(a,[&](int p,const Grid::Marks& marks,const auto& pos) {
-    const auto update = g.correct(p,dp,marks,current,a.compressible ? 1.f : 0.f);
+    const auto update = g.correct(p,dp,marks,current,a.compressible ? 1.f : 0.f,tail);
     if (trace && g.flag[p])
       sweep.budget.cell(std::abs(g.volume[p]),dp[p],p,past,current,update.velocity);
     for (int d=0; d<3; ++d) f[p+d*a.n] = update.velocity[d];
@@ -322,7 +353,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
     rate[p] = update.rate;
     faces(p,marks,pos,[&](int d,int b,int mark,bool low,float supply) {
       const float before=flux[d][b];
-      float value = a.liquid && (mark==-2 || mark==-1) ? before : g.corrected_flux(d,b,mark,before,dp);
+      float value = a.liquid && (mark==-2 || mark==-1) ? before : g.corrected_flux(d,b,mark,before,dp,tail);
       if (a.compressible)
         value+=g.density_flux(d,b,mark,low,sensitivity[d][b],dp);
       const float after=g.boundary({value,0.f},d,b-g.stride[d],mark,supply).mass;

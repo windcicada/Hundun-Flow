@@ -36,6 +36,7 @@ struct Signature {
 std::uint64_t block_id(const CoastBlock& a,const CoastCase& input) {
   Signature id;
   id.bytes(&a.rank,sizeof(a.rank));
+  if (a.use_ij) id.text("pressure.hypre_ij_boomeramg");
   for (const auto& field:a.arrays) id.record(a,field.first);
   if (a.pdf.reordered) {
     id.text("transport.species");
@@ -70,6 +71,7 @@ void coast_controls(CoastBlock& a,const CoastCase& input) {
   scalar("small",1.e-30f);
   scalar("uround",std::numeric_limits<float>::epsilon());
   a.compressible=input.compressible;
+  a.use_ij=input.pressure_solver_backend=="hypre_ij_boomeramg";
   a.scheme_d=input.mixing=="tcr";
   if (a.scheme_d) {
     scalar("pdf_mix_model",1);
@@ -164,6 +166,8 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     c.sweeps=input.itnum;
     if (resume) read_coast_manifest(a,options.restart_directory,c);
   });
+  if (a.minimum(float(a.use_ij))!=a.maximum(float(a.use_ij)))
+    throw std::runtime_error("pressure backend differs across partitions");
   const auto mesh=read_coast_mesh(a,input.runtime,input.decomp,input.restart);
   const auto bc=read_coast_boundary(a,mesh,input.boundary,model,input.cs0,input.feed);
   const auto* q=bc.fuel.data()+6;

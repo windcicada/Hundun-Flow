@@ -597,8 +597,12 @@ void read_models(Values& v, CoastCase& c) {
           c.jacobian_backend=="internal_finite_difference" && c.dvode_mf==22 &&
           c.vode_initial_step_fraction==0. && c.vode_max_internal_steps==0,
           "unsupported chemistry backend or DVODE controls");
-  require(c.pressure_solver_backend==(spray ? "hypre_ij_boomeramg" : "legacy_iccg") &&
+  const bool ij=c.pressure_solver_backend=="hypre_ij_boomeramg";
+  require((ij ? !c.compressible : (!spray && c.pressure_solver_backend=="legacy_iccg")) &&
           c.pressure_solver_fallback=="none","unsupported pressure backend or fallback");
+#ifndef HUNDUN_COAST_IJ
+  require(!ij,"hypre_ij_boomeramg requires a build with the COAST IJ library");
+#endif
 
   if (spray) {
     require(v.get<bool>("models.legacy_pdf_compatibility") &&

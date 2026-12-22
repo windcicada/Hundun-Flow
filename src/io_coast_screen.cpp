@@ -515,7 +515,7 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
       line(summary," heat_power[W] %12.4E  p_res(nv=4) %10.6f",
            global.flows[Budget::power],pressure.error);
       line(summary," 压力后端 %18s  iter %5u  res %10.3E",
-           "legacy_iccg",pressure.iterations,pressure.error);
+           a.use_ij ? "hypre_ij_boomeramg" : "legacy_iccg",pressure.iterations,pressure.error);
       line(summary," 压力初始残差 %10.3E  pressure_time[s] %8.3f  fallback F none",
            pressure.initial/a.f("rnorm")[3],cpu.pressure.mean());
       if (!a.compressible) {
