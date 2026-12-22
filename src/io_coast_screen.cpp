@@ -494,6 +494,7 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
     std::ostringstream summary, timing;
     if (options_.screen_enabled) {
       print_equations(summary,a.pdf,flow,pdf);
+      if (a.scheme_d) summary<<a.tcr_report;
       print_balance(summary,global,t,options_,step,time,interval,mass_,owner_mass_);
       summary<<std::string(88,'=')<<"\n STEP SUMMARY\n"<<std::string(88,'-')
              <<"\n      istep       time[s]       dt[us]       cpu[s]\n";

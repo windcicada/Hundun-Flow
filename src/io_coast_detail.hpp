@@ -41,6 +41,8 @@ struct CoastBlock : BlockExchange {
   PdfPlan pdf;
   bool variable_gas{};
   bool compressible{true}, scheme_d{};
+  bool first_tcr_report{true};
+  std::string tcr_report; // last PDF stage, diagnostic only
   const char* restart_kind() const noexcept {
     if (scheme_d) return "coast-jl4-tcr";
     return variable_gas ? "coast-gas-iem" : "coast-jl4-iem";

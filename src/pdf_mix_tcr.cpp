@@ -1989,14 +1989,33 @@ bool mix_tcr(CoastBlock& a,const ReactingModel& model,const ReactingFields& fiel
   if (a.maximum(float(failed))) return false;
   MPI_Allreduce(MPI_IN_PLACE,count,6,MPI_INT,MPI_SUM,a.comm);
   MPI_Allreduce(MPI_IN_PLACE,sums,5,MPI_DOUBLE,MPI_SUM,a.comm);
+  if (!(sums[0]>0 && std::isfinite(sums[3]))) return false;
   if (!a.rank) {
-    std::printf("TCR SCHEME D step=%d known/free/changed/gradient/risk/history= %d %d %d %d %d %d "
-                "sweeps=%d flips=%d energy= %.10e %.10e\n",*a.i("istep"),
-                count[0],count[1],count[2],count[3],count[4],count[5],sweeps,flips,initial,final);
-    std::printf("TCR VOLUME MEAN kappa=%.12g var_Y_CH4_before=%.12g after=%.12g predicted=%.12g\n",
-                sums[1]/sums[0],sums[2]/sums[0],sums[3]/sums[0],sums[4]/sums[0]);
+    char text[640];
+    std::snprintf(text,sizeof text,
+        "TCR SCHEME D step=%9d known/free/changed/gradient/risk/history= %d %d %d %d %d %d "
+        "sweeps=%d flips=%d energy= %.10e %.10e\n"
+        "TCR VOLUME MEAN kappa=%.12g var_Y_CH4_before=%.12g after=%.12g predicted=%.12g\n",
+        *a.i("istep"),count[0],count[1],count[2],count[3],count[4],count[5],sweeps,flips,initial,final,
+        sums[1]/sums[0],sums[2]/sums[0],sums[3]/sums[0],sums[4]/sums[0]);
+    std::fputs(text,stdout);
+    a.tcr_report=text;
   }
-  return sums[0]>0 && std::isfinite(sums[3]);
+  a.first_tcr_report=false;
+  return true;
+}
+
+void report_tcr_thermal(CoastBlock& a,float delta_t,float relative_rho) {
+  float change[]={delta_t,relative_rho};
+  MPI_Allreduce(MPI_IN_PLACE,change,2,MPI_FLOAT,MPI_MAX,a.comm);
+  if (!a.rank) {
+    char text[180];
+    std::snprintf(text,sizeof text,
+        " COAST REACTOR THERMO REFRESH step=%9d  max_dT_K= %.9g  max_relative_drho= %.9g\n",
+        *a.i("istep"),change[0],change[1]);
+    std::fputs(text,stdout);
+    a.tcr_report+=text;
+  }
 }
 } // namespace hundun::detail
 #endif

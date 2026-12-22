@@ -38,6 +38,8 @@ struct ReactingWork {
   long long solves, iterations, active, steps, evaluations, jacobians, limited;
   float defect; // global pre-closure mass defect after transport
   int status;   // local integrator failure, zero on success
+  bool report_thermal{};
+  float delta_t{},relative_rho{};
 };
 
 struct ReactingFields {
@@ -70,6 +72,12 @@ struct ReactingFields {
                          model.reference_pressure,flag[p]==1,state)) return false;
       t=state.temperature;
       rho=state.density;
+      if (work.report_thermal && eligible) {
+        for (int j=1;j<=JlSpecies::fields;++j) {
+          work.delta_t=std::max(work.delta_t,std::abs(t[j]-temperature[5*p+j]));
+          work.relative_rho=std::max(work.relative_rho,std::abs(rho[j]-density[5*p+j])/rho[j]);
+        }
+      }
       if (state.limited) {
         work.limited+=state.limited;
         scalar[7][p]=auxiliary[7];
@@ -203,14 +211,19 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   if (!transport_fields(plan,grid,time,data,patch,a.linear(),work.solves,work.iterations,results))
     return false;
 
-  if (model.scheme_d) {
-    if constexpr (std::is_same_v<View,CoastBlock>) {
-      if (!mix_tcr(a,model,fields,work.defect)) return false;
-    } else return false;
-  }
   if (cpu) {
     cpu->scalar.record(tick);
     tick=CoastCpu::now();
+  }
+  if (model.scheme_d) {
+    if constexpr (std::is_same_v<View,CoastBlock>) {
+      work.report_thermal=a.first_tcr_report || *a.i("istep")%100==0;
+      if (!mix_tcr(a,model,fields,work.defect)) return false;
+      if (cpu) {
+        cpu->mixing.record(tick);
+        tick=CoastCpu::now();
+      }
+    } else return false;
   }
   using Cell = ReactingFields::Cell;
   auto* rates = a.has("rdot") ? a.d("rdot") : nullptr;
@@ -237,6 +250,8 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   if (a.maximum(failed ? 1.f : 0.f)>0.f) return false;
   if (cpu) cpu->reactor.record(tick);
   work.defect = a.maximum(work.defect);
+  if constexpr (std::is_same_v<View,CoastBlock>)
+    if (work.report_thermal) report_tcr_thermal(a,work.delta_t,work.relative_rho);
 
   // Physical faces first, then two overlap layers and the physical edges.
   // The pressure outlet now copies its owner; during the implicit solve it
