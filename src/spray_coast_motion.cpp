@@ -273,7 +273,8 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     if (diameter<=kVanish) {
       vanished=remaining;
       ++local.evaporated;
-    } else if (!fragment(d,c,plan,x,draw,next,vanished)) retain=true;
+    } else if (fragment(d,c,plan,x,draw,next,vanished)) ++local.breakups;
+    else retain=true;
     const double dm=y.exchange.parcel_liquid_mass_delta_kg-vanished;
     const double h_liquid=x.vapor_absolute_thermochemical_enthalpy_j_per_kg
         -x.liquid_properties.latent_heat_j_per_kg

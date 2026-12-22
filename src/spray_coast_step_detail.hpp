@@ -14,6 +14,7 @@ struct CoastBlock;
 // the prescribed/relaxed gas source. No gas equations are modified here.
 struct CoastSprayReport {
   int injected{}, crossed{}, reflected{}, escaped{}, daughters{}, active{}, evaporated{};
+  int breakups{}, depleted_daughters{}; // two generated per breakup, daughters = retained
   double initial_kg{}, injected_kg{}, escaped_kg{}, final_kg{}, liquid_residual_kg{};
   double raw_kg_s{}, target_kg_s{}, applied_kg_s{}, scale{}, alpha{};
   double raw_heat_w{}, applied_heat_w{};

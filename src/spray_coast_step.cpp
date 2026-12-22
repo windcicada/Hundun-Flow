@@ -85,7 +85,7 @@ void inject(const CoastSprayPlan& plan, double dt, int rank, CoastSprayState& ne
     for (int j=0;j<3;++j)
       d.data[j]=float(plan.speed_m_s*(std::cos(angle)*plan.axis[j]/axis+
           std::sin(angle)*(pt.position_m[j]-plan.center_m[j])/plan.radius_m));
-    d.data[3]=float((diameter[i-1]+frac*(diameter[i]-diameter[i-1]))*1.e6);
+    d.data[3]=float(std::max(lo,diameter[i-1]+frac*(diameter[i]-diameter[i-1]))*1.e6);
     d.data[4]=float(plan.multiplicity);
     d.data[5]=plan.temperature_k;
     const auto m=mass(d);
@@ -384,7 +384,7 @@ void check(const Totals& values) {
 }
 
 void record(const CoastSprayReport& local,const Totals& raw,CoastSprayReport& global,
-            const std::array<double,4>& liquid,const std::array<int,7>& events,
+            const std::array<double,4>& liquid,const std::array<int,8>& events,
             const CoastSprayPlan& plan,double dt) {
   check(raw);
   global=local;
@@ -395,6 +395,9 @@ void record(const CoastSprayReport& local,const Totals& raw,CoastSprayReport& gl
   global.daughters=events[4];
   global.active=events[5];
   global.evaporated=events[6];
+  global.breakups=events[7];
+  global.depleted_daughters=2*global.breakups-global.daughters;
+  require(global.depleted_daughters>=0,"inconsistent daughter inventory");
   global.initial_kg=liquid[0];
   global.injected_kg=liquid[1];
   global.escaped_kg=liquid[2];
@@ -431,8 +434,8 @@ bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& st
             CoastSprayState& next,const CoastSprayReport& local,CoastSprayReport& report) {
   Totals raw{},old{},applied{},magnitude{};
   std::array<double,4> liquid{local.initial_kg,local.injected_kg,local.escaped_kg,local.final_kg};
-  std::array<int,7> events{local.injected,local.crossed,local.reflected,local.escaped,
-                           local.daughters,local.active,local.evaporated};
+  std::array<int,8> events{local.injected,local.crossed,local.reflected,local.escaped,
+                           local.daughters,local.active,local.evaporated,local.breakups};
   if (!stage(a,"raw exchange",[&] {
     exchange_cells(a,[&](int u,int v) {
       const auto x=read(next,u,v);
