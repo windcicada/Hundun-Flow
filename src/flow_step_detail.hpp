@@ -71,14 +71,14 @@ struct FlowWork {
   std::vector<int> fluid;
   std::vector<PressureFaces> conductance;
   std::vector<float> remainder;
-  bool storage_ready{};
+  bool topology_checked{};
   std::vector<unsigned char> inlet, regular;
 
   template<class View>
   explicit FlowWork(View& a)
       : box{a.nx,a.ny,a.nz}, rows(box.compact()), x(rows.size()),
         volume(rows.size()), fluid(rows.size()), inlet(a.n), regular(a.n) {
-    if (a.use_ij && (!a.liquid || a.carrier_balance)) {
+    if (a.use_ij) {
       conductance.resize(rows.size());
       remainder.resize(rows.size());
     }

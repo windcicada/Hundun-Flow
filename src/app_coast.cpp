@@ -30,8 +30,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   PdfGas gas;
   const auto material=options.case_root/"gas.in";
   const bool variable=std::filesystem::is_regular_file(material);
-  if ((options.spray_prefix || options.spray_carrier_balance) && a.minimum(coupled && !variable)==0.f) {
-    if (!a.rank) std::fprintf(stderr,"spray options require an original coupled spray archive\n");
+  if (options.spray_prefix && a.minimum(coupled && !variable)==0.f) {
+    if (!a.rank) std::fprintf(stderr,"--spray-prefix requires an original coupled spray archive\n");
     return {StatusCode::invalid_case,10511U};
   }
   std::string file,sha,phase,closure,backend="auto",thermal="auto",limiter="shared";

@@ -87,7 +87,6 @@ struct ApplicationRunOptions {
   // Original coupled spray archive only. Replay one step with daughters
   // preceding each rank's first depleted slot. Default restores all live drops.
   bool spray_prefix{};
-  bool spray_carrier_balance{};
 };
 
 inline constexpr std::size_t kNumericalFailureMassFractionCapacity = 64U;

@@ -255,7 +255,40 @@ bool advance_kerosene(CoastBlock& a,const CoastKerosene& gas,const CoastSpraySta
   model.mixing={8.f,comb::PdfMath::vector};
   model.epsilon=*a.f("uround");
   Stage stage(a,gas,spray);
-  return advance_reacting(a,model,work,results,cpu,&stage);
+  if (!advance_reacting(a,model,work,results,cpu,&stage)) return false;
+  // The auxiliary field starts from the ensemble mean. Invert the
+  // final mean independently to distinguish nonlinear moment effects
+  // from the difference between the transported scalars and field zero.
+  if (results) {
+    const auto *mean=a.f("fsc"), *v=a.f("ajc"), *aux=a.f("field_density");
+    const auto *old=a.f("rhold"), *rho=a.f("rho");
+    const auto* flag=a.i("imbflag");
+    double sums[6]{};
+    box.each(0,[&](const int*,int p,int) {
+      if (flag[p]!=1) return;
+      Cell::Scalar m{};
+      std::copy_n(mean+8*p,8,m.begin());
+      float end,t;
+      if (!model.thermal.invert(m,model.reference_pressure,end,t)) {
+        ++sums[5];
+        return;
+      }
+      const double weight=double(v[p])/a.dt;
+      const double moment=weight*(double(end)-stage.old_density[p]);
+      const double harmonic=weight*(double(rho[p])-old[p]);
+      const double reduced=weight*(double(aux[5*p])-stage.old_density[p]);
+      sums[0]+=moment;
+      sums[1]+=harmonic-moment;
+      sums[2]+=moment-reduced;
+      sums[3]+=std::abs(harmonic-moment);
+      sums[4]+=std::abs(moment-reduced);
+    });
+    if (MPI_Allreduce(MPI_IN_PLACE,sums,6,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS) return false;
+    if (!a.rank) std::printf("DENSITY kg_s mean_eos=%.12g harmonic_minus_mean=%.12g "
+        "mean_minus_aux=%.12g harmonic_L1=%.12g aux_L1=%.12g missing=%.0f\n",
+        sums[0],sums[1],sums[2],sums[3],sums[4],sums[5]);
+  }
+  return true;
 }
 
 bool viscosity_kerosene(CoastBlock& a,const CoastKerosene& gas) {

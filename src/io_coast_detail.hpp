@@ -43,9 +43,7 @@ struct CoastBlock : BlockExchange {
   bool variable_gas{},use_ij{},smagorinsky{};
   const CoastSprayState* liquid{}; // prior accepted gas sources during this step
   bool compressible{true}, scheme_d{};
-  bool carrier_balance{};
   int pressure_reference{-1}; // local compact index, selected on the outlet owner only
-  double auxiliary_storage{};
   bool first_tcr_report{true};
   std::string tcr_report; // last PDF stage, diagnostic only
   const char* restart_kind() const noexcept {

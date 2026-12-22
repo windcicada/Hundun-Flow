@@ -110,7 +110,7 @@ void usage(int rank) {
               << "  hundun check <case-dir> [--dry-plan]\n"
               << "  hundun run <case-dir> --output <run-dir> --steps <N>"
                  " [--restart <restart-dir>] [--output-interval <N>]"
-                 " [--restart-interval <N>] [--solver-mode strict|coast] [--trace-stages] [--spray-prefix] [--spray-carrier-balance]"
+                 " [--restart-interval <N>] [--solver-mode strict|coast] [--trace-stages] [--spray-prefix]"
                  " [--visit-format legacy|xml] [--until <time>] [--monitor-interval <N>] [--diagnostics-interval <N>] [--max-dt <seconds>] [--observe-mg-cost]"
                  " [--initial-state p,T,Ux,Uy,Uz[,q...]]"
                  " [--restart-method-recovery] [--restart-source-case <case-dir>]"
@@ -121,7 +121,6 @@ void usage(int rank) {
               << "    initial-state is a uniform fresh state (Pa, K, m/s);"
                  " q values follow the scalar catalog; incompatible with restart\n"
               << "    max-dt adds an absolute ceiling to adaptive stepping; CFL bounds remain active\n"
-              << "    spray-carrier-balance uses local gas inventory changes in the projection (experimental)\n"
               << "    spray-prefix replays one original coupled spray step, skipping all daughters\n"
                  "    after the first depleted slot on each rank (default restores all live drops)\n"
               << "  hundun init-case --output <case-dir>\n";
@@ -417,11 +416,6 @@ int main(int argc, char* argv[]) {
       if (flag == "--observe-mg-cost") {
         parsed = !options.observe_mg_cost;
         options.observe_mg_cost = true;
-        continue;
-      }
-      if (flag == "--spray-carrier-balance") {
-        parsed = !options.spray_carrier_balance;
-        options.spray_carrier_balance = true;
         continue;
       }
       if (flag == "--spray-prefix") {

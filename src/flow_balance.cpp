@@ -61,13 +61,13 @@ bool connected(CoastBlock& a, FlowWork& w,const PredictorBoundary& bc,
   return true;
 }
 
-bool constrain_storage(CoastBlock& a, FlowWork& w,const PredictorBoundary& bc,
+bool check_inventory(CoastBlock& a, FlowWork& w,const PredictorBoundary& bc,
                        const CorrectionGrid& g) {
   std::vector<float> open(w.rows.size());
   if (!connected(a,w,bc,g,open)) return false;
   double terms[7]{};
   const float* old=a.f("rhold");
-  float* rate=a.f("drhodt");
+  const float* rate=a.f("drhodt");
   w.box.each(0,[&](const int*,int p,int q) {
     if (g.flag[p]!=1) return;
     const double v=g.volume[p], delta=(double(g.density[p])-old[p])/g.dt;
@@ -88,16 +88,7 @@ bool constrain_storage(CoastBlock& a, FlowWork& w,const PredictorBoundary& bc,
       "gap_L1_kg_s=%.12g isolated=%.0f unresolved_links=%.0f isolated_load=%.12g\n",
       terms[0],terms[1],terms[2],terms[3],terms[4],terms[5],terms[6]);
   if (!(terms[2]>0.) || terms[5]!=0. || terms[6]!=0.) return false;
-  // Each owned cell contributes its own change of the harmonic
-  // physical inventory. Do not distribute the global discrepancy.
-  a.auxiliary_storage=terms[0];
-  w.box.each(0,[&](const int*,int p,int q) {
-    if (!open[q]) return;
-    const float previous=rate[p];
-    rate[p]=(g.density[p]-old[p])/g.dt;
-    w.rows[q].rhs-=rate[p]-previous;
-  });
-  w.storage_ready=true;
+  w.topology_checked=true;
   return true;
 }
 
@@ -105,7 +96,7 @@ bool constrain_storage(CoastBlock& a, FlowWork& w,const PredictorBoundary& bc,
 
 bool balance_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
                     const CorrectionGrid& g,float* const* flux) {
-  if (a.carrier_balance && !work.storage_ready && !constrain_storage(a,work,bc,g))
+  if (!work.topology_checked && !check_inventory(a,work,bc,g))
     return false;
   double sums[3]{};
   work.box.each(0,[&](const int*,int p,int q) {

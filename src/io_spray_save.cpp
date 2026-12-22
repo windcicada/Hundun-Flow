@@ -10,8 +10,8 @@ namespace hundun::detail {
 
 bool SprayRun::finish(CoastBlock& a) {
   // Keep the imbalance of the actual projected equation separate from
-  // the change of the harmonic mixture inventory. The auxiliary and
-  // constrained storage rates can differ even with negligible solver error.
+  // the change of the harmonic mixture inventory. Field zero supplies
+  // the reduced-noise rate used in the pressure equation.
   const auto* flag=a.i("imbflag");
   const auto *rate=a.f("drhodt"),*rho=a.f("rho"),*old=a.f("rhold"),*vol=a.f("ajc");
   const auto *u=a.f("gi"),*v=a.f("gj"),*w=a.f("gk");
@@ -36,7 +36,7 @@ bool SprayRun::finish(CoastBlock& a) {
   for (double term:ledger) if (!std::isfinite(term)) return false;
   if (!a.rank) std::printf("CONTINUITY kg_s storage_aux=%.12g storage_carrier=%.12g net=%.12g source=%.12g "
       "residual=%.12g L1=%.12g magnitude=%.12g projected=%.12g carrier_residual=%.12g carrier_L1=%.12g\n",
-      a.carrier_balance ? a.auxiliary_storage : ledger[0],ledger[1],ledger[2],
+      ledger[0],ledger[1],ledger[2],
       ledger[3],ledger[4],ledger[5],ledger[6],ledger[0],ledger[1]+ledger[2]-ledger[3],ledger[7]);
   if (!update_kerosene_mixing(a,*gas)) return false;
   // Finish the gas boundary pass before particles sample the two-layer

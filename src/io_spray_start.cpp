@@ -140,7 +140,6 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
     a.pdf=run.gas->plan();
     coast_controls(a,in);
     a.use_ij=true;
-    a.carrier_balance=options.spray_carrier_balance;
     *a.f("alpha")=.5f;
     a.smagorinsky=true;
     *a.arrays["spray_schmidt"].allocate<float>(1)=2.f;
