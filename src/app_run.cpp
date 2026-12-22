@@ -151,6 +151,16 @@ Status expand_run_arguments(MPI_Comm comm,int argc,char** argv,
         if (configured && argc!=1) return {StatusCode::invalid_case,kRunInput};
         try {
           const auto c=detail::read_coast_input(input);
+          if (c.mesh_options.count("mesh_runtime.mesh_source") &&
+              c.mesh_options.at("mesh_runtime.mesh_source")=="legacy_decomp" &&
+              c.fuel_name=="kerosene" && c.mechanism=="4_step") {
+            const auto step=std::find(overrides.begin(),overrides.end(),"--steps");
+            if (step==overrides.end() || step+1==overrides.end() || step[1]!="1" ||
+                std::count(overrides.begin(),overrides.end(),"--steps")!=1) {
+              std::fprintf(stderr,"COAST spray restart requires explicit run <case> --steps 1\n");
+              return {StatusCode::invalid_case,kRunInput};
+            }
+          }
           tokens={"run",c.input.string(),"--output",c.root.string(),"--steps",
                   std::to_string(c.lstep),"--restart-interval","0","--solver-mode","coast"};
         } catch (const std::exception& e) {

@@ -406,6 +406,13 @@ Path relative_path(std::string text, const std::string& key, bool deck_directory
   return path.lexically_normal();
 }
 
+// The unlinked four-step deck has distinct positional controls and does
+// not use the runtime-conformal mesh or Scheme D restart sidecars. Its
+// mesh source and spray records are checked before accepting the case.
+bool spray_deck(const CoastCase& c) {
+  return !c.json && c.fuel_name=="kerosene" && c.mechanism=="4_step";
+}
+
 void read_primary(Values& v, CoastCase& c) {
   const auto dir=[&](const std::string& key) {
     return relative_path(v.get<std::string>("input."+key),key,!c.json);
@@ -449,11 +456,17 @@ void read_primary(Values& v, CoastCase& c) {
   for (const std::string name : {"u","v","w","dp","z","h","pdf"}) {
     c.icycl[slot]=v.get<int>("input."+name+"_cycles");
     c.tol[slot]=v.get<float>("input."+name+"_tol");
-    require(c.icycl[slot]>0 && c.tol[slot]>0,"invalid iterations or tolerance for "+name);
+    require(c.icycl[slot]>=0 && c.tol[slot]>0,"invalid iterations or tolerance for "+name);
     ++slot;
   }
   c.fuel_name=v.get<std::string>("input.fuel");
   c.mechanism=v.get<std::string>("input.mechanism");
+  const bool spray=spray_deck(c);
+  for (std::size_t i=0; i<c.icycl.size(); ++i) {
+    // This spray deck transports Z and h in the PDF system only.
+    const bool inactive=spray && (i==4 || i==5);
+    require(inactive ? c.icycl[i]==0 : c.icycl[i]>0,"unsupported flow/PDF cycle count");
+  }
   c.co2_content=v.get<float>("input.co2_content");
   c.h2_content=v.get<float>("input.h2_content");
   c.burn=v.get<bool>("input.burn");
@@ -478,7 +491,11 @@ void read_primary(Values& v, CoastCase& c) {
   c.mixing=lower(v.get<std::string>("input.mixing"));
   c.cd_mode=lower(v.get<std::string>("input.cd_mode"));
   c.cd=v.get<float>("input.cd");
-  if (c.mixing=="tcr") {
+  if (spray) {
+    require(!c.compressible && c.mixing=="tcr" && c.cd_mode=="dynamic" &&
+            lower(v.get<std::string>("input.variant"))=="cdphyso",
+            "expected low-Mach dynamic CD-PhySO TCR");
+  } else if (c.mixing=="tcr") {
     require(!c.compressible && lower(v.get<std::string>("input.variant"))=="thesis",
             "expected low-Mach thesis TCR");
     int scheme=0;
@@ -497,18 +514,19 @@ void read_primary(Values& v, CoastCase& c) {
           "invalid lstep, itnum, stepsave, stepplot or tlast");
   require(c.cflmin>=0 && c.cflmin<=c.cfl_ok && c.cfl_ok<=c.cflmax && c.cfl_ok>0,
           "invalid CFL interval or target");
-  require(c.sgs_viscosity=="vreman" && c.cs0>0 && !c.dyn_restart_stress &&
-          (c.compressible || c.mixing=="tcr"),"unsupported flow or Vreman model");
+  require(c.sgs_viscosity==(spray ? "smagorinsky" : "vreman") && c.cs0>0 &&
+          !c.dyn_restart_stress && (c.compressible || c.mixing=="tcr"),
+          "unsupported flow or SGS model");
   require(c.pressure>0 && c.visco>0 && c.rhoair>0 && c.rhojet>0 && c.length>0,
           "invalid reference state or boundary length");
-  require(c.fuel_name=="methane" && c.mechanism=="jl4" && c.burn && c.chemkin_format &&
-          c.solver=="vode" && c.co2_content==0 && c.h2_content==0,
-          "expected methane/jl4 linked VODE files with legacy co2_content and h2_content zero; "
-          "specify CH4/H2 in fuel.composition or the immersed boundary");
+  require((spray ? !c.chemkin_format :
+           c.fuel_name=="methane" && c.mechanism=="jl4" && c.chemkin_format) &&
+          c.burn && c.solver=="vode" && c.co2_content==0 && c.h2_content==0,
+          "expected linked JL4 or a built-in four-step kerosene spray mechanism");
   require(c.pdf && c.fields==JlSpecies::fields && c.noise_reduction &&
           (c.mixing=="iem" || c.mixing=="tcr") &&
-          c.cd_mode=="manual" && c.cd>0,"expected four paired PDF fields and manual mixing coefficient");
-  require(!c.turbstat && !c.turbread && c.statistics_start_step>=0 && !c.phase_averaging &&
+          (spray || c.cd_mode=="manual") && c.cd>0,"unsupported PDF fields or mixing controls");
+  require((spray || !c.turbstat) && !c.turbread && c.statistics_start_step>=0 && !c.phase_averaging &&
           !c.restart_phase_averaging,"unsupported statistics or phase averaging");
   require(!c.read_heat_release_rate && !c.radiate && !c.ignite &&
           c.species_output=="mass_fraction","unsupported heat, ignition or species output controls");
@@ -525,17 +543,31 @@ void read_controls(Values& v, CoastCase& c) {
   c.log_dir=output("log_dir","Log");
   c.info_dir=output("info_dir","Info");
   c.screen_file=output("screen_file","Log/screen");
-  c.time_step_cap_enabled=v.get<bool>("time_control.time_step_cap_enabled");
-  c.time_step_max=v.get<float>("time_control.time_step_max");
-  c.time_step_growth_limit=std::clamp(v.get<float>("time_control.time_step_growth_limit"),
-                                      1.f,10.f);
-  if (c.time_step_max<=0.f) {
-    c.time_step_cap_enabled=false;
+  if (spray_deck(c)) {
+    // This deck omits time_control and the legacy velocity clip. Preserve
+    // the reported defaults and the original relaxation data for comparison.
     c.time_step_max=-1.f;
+    c.time_step_growth_limit=1.25f;
+    c.mach_velocity_limit_enabled=true;
+    c.mach_velocity_limit=.9f;
+    c.high_mach_tvd_threshold=.6f;
+    const std::string prefix="flow_control.mach_relaxation_";
+    c.inactive[prefix+"enabled"]=v.get<bool>(prefix+"enabled");
+    for (const char* key : {"target","time","gamma"})
+      c.inactive[prefix+key]=v.get<double>(prefix+key);
+  } else {
+    c.time_step_cap_enabled=v.get<bool>("time_control.time_step_cap_enabled");
+    c.time_step_max=v.get<float>("time_control.time_step_max");
+    c.time_step_growth_limit=std::clamp(v.get<float>("time_control.time_step_growth_limit"),
+                                        1.f,10.f);
+    if (c.time_step_max<=0.f) {
+      c.time_step_cap_enabled=false;
+      c.time_step_max=-1.f;
+    }
+    c.mach_velocity_limit_enabled=v.get<bool>("flow_control.mach_velocity_limit_enabled");
+    c.mach_velocity_limit=v.get<float>("flow_control.mach_velocity_limit");
+    c.high_mach_tvd_threshold=v.get<float>("flow_control.high_mach_tvd_threshold");
   }
-  c.mach_velocity_limit_enabled=v.get<bool>("flow_control.mach_velocity_limit_enabled");
-  c.mach_velocity_limit=v.get<float>("flow_control.mach_velocity_limit");
-  c.high_mach_tvd_threshold=v.get<float>("flow_control.high_mach_tvd_threshold");
   c.debug_mode=v.get<bool>("debug_control.debug_mode");
   c.debug_hooks=v.get<bool>("debug_control.debug_hooks");
   c.debug_io=v.get<bool>("debug_control.debug_io");
@@ -552,9 +584,12 @@ void read_models(Values& v, CoastCase& c) {
   c.jacobian_backend=v.get<std::string>("models.chemistry_jacobian_backend");
   c.dvode_mf=v.get<int>("models.chemistry_dvode_mf");
   c.dvode_fallback_mf22=v.get<bool>("models.chemistry_dvode_fallback_mf22");
-  c.ode_detail_report_frequency=v.get<int>("models.chemistry_ode_detail_report_frequency");
-  c.vode_initial_step_fraction=v.get<double>("models.chemistry_vode_initial_step_fraction");
-  c.vode_max_internal_steps=v.get<int>("models.chemistry_vode_max_internal_steps");
+  const bool spray=spray_deck(c);
+  if (!spray) {
+    c.ode_detail_report_frequency=v.get<int>("models.chemistry_ode_detail_report_frequency");
+    c.vode_initial_step_fraction=v.get<double>("models.chemistry_vode_initial_step_fraction");
+    c.vode_max_internal_steps=v.get<int>("models.chemistry_vode_max_internal_steps");
+  }
   c.pressure_solver_backend=v.get<std::string>("models.pressure_solver_backend");
   c.pressure_solver_fallback=v.get<std::string>("models.pressure_solver_fallback");
   c.pressure_solver_report_frequency=v.get<int>("models.pressure_solver_report_frequency");
@@ -562,8 +597,23 @@ void read_models(Values& v, CoastCase& c) {
           c.jacobian_backend=="internal_finite_difference" && c.dvode_mf==22 &&
           c.vode_initial_step_fraction==0. && c.vode_max_internal_steps==0,
           "unsupported chemistry backend or DVODE controls");
-  require(c.pressure_solver_backend=="legacy_iccg" && c.pressure_solver_fallback=="none",
-          "unsupported pressure backend or fallback");
+  require(c.pressure_solver_backend==(spray ? "hypre_ij_boomeramg" : "legacy_iccg") &&
+          c.pressure_solver_fallback=="none","unsupported pressure backend or fallback");
+
+  if (spray) {
+    require(v.get<bool>("models.legacy_pdf_compatibility") &&
+            v.get<double>("models.chemistry_heat_release_scale")==1.,
+            "unsupported spray PDF layout or heat release scale");
+    c.seed[0]=v.get<int>("models.tcr_wiener_counter_seed");
+    for (const std::string key : {"tcr_pdf_restart_respread","tcr_chemistry_pdf_conditioning_model",
+         "tcr_chemistry_progress_cap_model","tcr_root_transport","tcr_root_scientific_gate",
+         "tcr_root_source_control","tcr_root_spatial_transport","tcr_root_restart_readback_check",
+         "tcr_root_operator_budget","chemistry_initial_guess_enabled","chemistry_cache_low_activity_bypass"}) {
+      require(!v.get<bool>("models."+key),"unsupported enabled spray control "+key);
+      c.inactive[key]=false;
+    }
+    return;
+  }
 
   // None of these modes may silently change the active solver.
   for (const std::string key : {"tcr_chemistry_progress_cap_model","tcr_root_transport",
@@ -702,31 +752,66 @@ void read_mesh_controls(CoastCase& c) {
   for (const auto& [key,value] : v.items) c.mesh_options.emplace(key,value.text);
 }
 
+void read_spray_mesh(CoastCase& c) {
+  Values v;
+  Records(c.ibm).named(v);
+  const auto source=v.get<std::string>("mesh_runtime.mesh_source");
+  require(source=="legacy_decomp" && v.get<bool>("mesh_runtime.allow_run_from_decomp"),
+          "expected the original Decomp mesh for the spray restart");
+  c.mesh_options.emplace("mesh_runtime.mesh_source",source);
+  c.geometry=c.root/relative_path(v.get<std::string>("ibm_control.geometry"),"geometry");
+  c.normal_mode=v.get<int>("ibm_control.normal_mode");
+  const int axis=v.get<int>("ibm_control.scan_direction");
+  require(axis==3 && c.normal_mode==1 && v.get<bool>("ibm_control.enabled") &&
+          !v.get<bool>("ibm_control.solid_model") && v.get<bool>("ibm_control.orthogonality") &&
+          !v.get<bool>("ibm_control.read_mesh_cache") && !v.get<bool>("ibm_control.write_mesh_cache") &&
+          !v.get<bool>("ibm_control.spray_mesh") && !v.get<bool>("ibm_control.fix_holes"),
+          "unsupported spray IBM scan or mesh options");
+  c.mesh_options.emplace("ibm_control.scan_direction",std::to_string(axis));
+  v.done();
+  // Globals can have overflowing display widths (****). Only the rank
+  // count is meaningful here. The Decomp reader owns the directed ranges.
+  Records config(c.decomp/"config");
+  const auto row=config.next();
+  require(row.size()>=6 && row[0]=="Globals:" && row[2]==":",config.at+" missing Globals");
+  c.ranks=Value{config.at,row[1]}.as<int>();
+  require(c.ranks>0,config.at+" invalid rank count");
+  for (const auto& file : {c.geometry,c.root/"spray.d"})
+    require(fs::is_regular_file(file),"missing "+file.string());
+}
+
 void read_companions(CoastCase& c) {
   c.runtime=c.root/"runtime_mesh";
   c.boundary=c.root/"boundary_conditions.d";
   c.ibm=c.root/"ibm_mesh.d";
   c.vtk=c.root/"vtk_output.d";
-  read_topology(c);
-  read_mesh_controls(c);
+  const bool spray=spray_deck(c);
+  if (spray) {
+    read_spray_mesh(c);
+  } else {
+    read_topology(c);
+    read_mesh_controls(c);
+  }
   // The corresponding readers own boundary selectors, VTK field names,
   // CHEMKIN data and rank-local restart records.
   require(fs::is_directory(c.restart),"missing "+c.restart.string());
-  for (const auto& file : {c.boundary,c.vtk,c.fuel/"chemistry.d",c.fuel/"therm.d",
-                           c.fuel/"linkfile.d"})
+  for (const auto& file : {c.boundary,c.vtk,c.fuel/"chemistry.d",c.fuel/"therm.d"})
     require(fs::is_regular_file(file),"missing "+file.string());
 
-  Records seeds(c.root/"rng_seed.d");
-  std::size_t count=0;
-  for (;;) {
-    const auto words=seeds.next();
-    if (words.empty()) break;
-    for (const auto& word : words) {
-      require(count<c.seed.size(),seeds.at+" excess seed values");
-      c.seed[count++]=Value{seeds.at,word}.as<int>();
+  if (!spray) {
+    require(fs::is_regular_file(c.fuel/"linkfile.d"),"missing "+(c.fuel/"linkfile.d").string());
+    Records seeds(c.root/"rng_seed.d");
+    std::size_t count=0;
+    for (;;) {
+      const auto words=seeds.next();
+      if (words.empty()) break;
+      for (const auto& word : words) {
+        require(count<c.seed.size(),seeds.at+" excess seed values");
+        c.seed[count++]=Value{seeds.at,word}.as<int>();
+      }
     }
+    require(count==c.seed.size(),seeds.name+" incomplete random seed");
   }
-  require(count==c.seed.size(),seeds.name+" incomplete random seed");
 
   Records probe(c.root/"probe.d");
   const auto row=probe.fourth();
@@ -759,7 +844,7 @@ void read_companions(CoastCase& c) {
     v.done();
     require(!c.outlet_relaxation,"active outlet relaxation unsupported");
   }
-  require(!fs::exists(c.root/"spray.d"),"spray.d is unsupported on the JL4/IEM path");
+  require(spray || !fs::exists(c.root/"spray.d"),"spray.d is unsupported on the JL4 path");
 }
 
 }  // namespace
