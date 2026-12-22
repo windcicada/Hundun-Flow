@@ -17,7 +17,9 @@ struct CaseConfig {
   std::uint64_t identity{}, expected_case{}, expected_state{};
 };
 
+struct SprayRun;
 struct CoastStepLog {
+  SprayRun* spray{};
   CoastScreen* screen{};
   std::vector<FlowSweep> flow;
   std::vector<PdfResult> rows;

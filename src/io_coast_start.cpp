@@ -3,6 +3,7 @@
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "app_archive_detail.hpp"
+#include "app_coast_spray_detail.hpp"
 #include "pdf_tcr_detail.hpp"
 #include "bc_coast_detail.hpp"
 #include "chem_coast_detail.hpp"
@@ -58,7 +59,9 @@ void local(CoastBlock& a, Fn fn) {
   }
 }
 
-void controls(CoastBlock& a,const CoastCase& input) {
+}  // namespace
+
+void coast_controls(CoastBlock& a,const CoastCase& input) {
   a.blocks_x=input.blocks_x;
   a.blocks_z=input.blocks_z;
   auto scalar=[&](const char* name,auto value) {
@@ -101,7 +104,7 @@ void controls(CoastBlock& a,const CoastCase& input) {
 
 // These records are the native continuation state. Workspaces, linear
 // factors and the inlet mask are reconstructed from the block on restart.
-void allocate_state(CoastBlock& a) {
+void allocate_coast_fields(CoastBlock& a) {
   auto field=[&](const char* name,int count) {
     a.arrays[name].allocate<float>(count);
     a.saved.emplace_back(name);
@@ -125,7 +128,6 @@ void allocate_state(CoastBlock& a) {
     a.saved.emplace_back("random");
   }
 }
-}  // namespace
 
 std::uint64_t coast_state_id(const CoastBlock& a) {
   Signature id;
@@ -154,7 +156,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
         options.initial_state || options.end_time!=0 || !options.restart_source_case.empty())
       throw std::runtime_error("unsupported partition, clock or random fields");
     bind_jl(a.pdf,input.fields,input.species);
-    controls(a,input);
+    coast_controls(a,input);
     if (!read_coast_chemistry(a,model,input.fuel,input.pressure))
       throw std::runtime_error("mechanism initialization");
     model.scheme_d=a.scheme_d;
@@ -196,7 +198,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
       if (*a.i("istep")!=c.step || *a.i("niter")!=c.sweeps)
         throw std::runtime_error("native archive clock");
     } else {
-      allocate_state(a);
+      allocate_coast_fields(a);
       const auto clock=read_coast_restart(coast_restart_files(input.restart,a.rank),out.layout,
                                          a.f("f"),a.pdf.state_width()*a.n,a.f("p"),a.n);
       *a.i("istep")=c.step=clock.step;

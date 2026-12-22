@@ -540,7 +540,7 @@ CoastBoundary read_coast_boundary(CoastBlock& a, const CoastMesh& mesh,
 }
 
 void apply_coast_air_flux(CoastBlock& a) {
-  if (a.compressible) return;
+  if (a.compressible || a.routes) return;
   // The low-Mach archive prescribes the external inlet flux after
   // interpolation and after correction. The fixed patch table already
   // contains the imposed, area-normalized speed and mixture density.
@@ -601,6 +601,8 @@ void init_coast_flux(CoastBlock& a, const CoastBoundary& bc) {
   // product survives. Interpolate rho and velocity separately, then
   // apply the immersed mask. The stored flux belongs to the high cell.
   const Coords v{a.f("xv"), a.f("yv"), a.f("zv")};
+  const auto geometry=flow_grid(a);
+  const CorrectionGrid::Views initial{velocity[0],velocity[1],velocity[2]};
   const Coords weights{a.f("w1"), a.f("w2"), a.f("w3")};
   const int n[] = {a.nx, a.ny, a.nz}, stride[] = {1, a.sy, a.sz};
   for (int d = 0; d < 3; ++d) {
@@ -611,6 +613,10 @@ void init_coast_flux(CoastBlock& a, const CoastBoundary& bc) {
         for (int i = 1; i <= n[d] + 1; ++i) {
           const int p = i * h + y * r + z * s, q = p + h;
           if ((!flag[p] || !flag[q]) && !open[p] && !open[q]) continue;
+          if (a.routes) {
+            flux[d][q]=geometry.predict(d,p,v,initial,initial,rho).mass;
+            continue;
+          }
           const float w = weights[d][p];
           const float den = w * rho[p] + (1.f - w) * rho[q];
           const float mass = den * (w * velocity[d][p] + (1.f - w) * velocity[d][q]);

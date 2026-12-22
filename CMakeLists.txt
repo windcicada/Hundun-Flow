@@ -46,7 +46,16 @@ set(hundun_adapter src/chem_adapter.cpp)
 set(hundun_liquid src/spray_properties.cpp)
 set(hundun_entry src/main.cpp)
 set(hundun_observer tools/thin_domain_runner.cpp)
+set(HUNDUN_COAST_IJ_LIBRARY "" CACHE FILEPATH "MPICH HYPRE library (mixed integers, double precision)")
 set(hundun_coast
+  src/mesh_scan.cpp
+  src/linsys_ij.cpp
+  src/pdf_kerosene.cpp
+  src/pdf_kerosene_mix.cpp
+  src/io_spray_start.cpp
+  src/io_spray_save.cpp
+  src/spray_coast_motion.cpp
+  src/spray_coast_step.cpp
   src/app_coast.cpp
   src/chem_phase.cpp
   src/data_remap.cpp
@@ -338,6 +347,13 @@ set(hundun_solver_sources
 
 add_library(hundun_solver STATIC ${hundun_solver_sources})
 if(HUNDUN_DVODE_LIBRARY)
+  if(HUNDUN_COAST_IJ_LIBRARY)
+    if(NOT EXISTS "${HUNDUN_COAST_IJ_LIBRARY}" OR HUNDUN_ENABLE_HYPRE)
+      message(FATAL_ERROR "Choose one HYPRE installation and verify the COAST IJ mixed-index ABI")
+    endif()
+    target_compile_definitions(hundun_solver PRIVATE HUNDUN_COAST_IJ=1)
+    target_link_libraries(hundun_solver PRIVATE "${HUNDUN_COAST_IJ_LIBRARY}")
+  endif()
   target_link_libraries(hundun_solver PRIVATE "${HUNDUN_DVODE_LIBRARY}" "${HUNDUN_GFORTRAN_LIBRARY}" m)
 endif()
 target_include_directories(hundun_solver PUBLIC

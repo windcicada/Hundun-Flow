@@ -6,6 +6,7 @@
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "app_archive_detail.hpp"
+#include "app_coast_spray_detail.hpp"
 #include "data_remap_detail.hpp"
 #include "io_gas_detail.hpp"
 
@@ -22,6 +23,10 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   CoastStepLog log;
   const auto& input=archive.input;
   const bool original=!std::filesystem::exists(options.case_root/"coast.in");
+  const auto directory=std::filesystem::is_directory(options.case_root)
+      ? options.case_root : options.case_root.parent_path();
+  const bool coupled=original && std::filesystem::is_regular_file(directory/"spray.d");
+  SprayRun spray;
   PdfGas gas;
   const auto material=options.case_root/"gas.in";
   const bool variable=std::filesystem::is_regular_file(material);
@@ -52,6 +57,9 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
       auto first=options;
       first.restart_directory.clear();
       read_coast_case(a,first,c,model);
+    } else if (coupled) {
+      open_spray_archive(a,options,c,archive,spray);
+      log.spray=&spray;
     } else if (original) open_coast_archive(a,options,c,model,archive);
     else read_coast_case(a,options,c,model);
   }
@@ -119,8 +127,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     std::error_code error;
     valid=std::filesystem::create_directories(options.run_directory,error);
     if (!error && original && std::filesystem::is_directory(options.run_directory)) valid=true;
-    std::printf("SCHEME advection=%s solver=%s pc=%s pressure=cg\n",
-                kTvd.name,kBicgstab.name,kBicgstab.preconditioner);
+    std::printf("SCHEME advection=%s solver=%s pc=%s pressure=%s\n",
+                kTvd.name,kBicgstab.name,kBicgstab.preconditioner,a.use_ij?"hypre_ij_boomeramg":"cg");
     std::printf("PDF matrix=per_sweep rhs=%d factor=shared halo=batched moments=%d thermal=%d\n",
                 a.pdf.components,a.pdf.components*(1+int(a.has("fsc2"))),a.has("heat_fg") ? 4 : 3);
     std::printf("PLAN fields=%d auxiliary=1 species=%d passes=%d equations=%d order=",
@@ -131,7 +139,10 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
                 c.step,c.time,c.sweeps,int(!options.restart_directory.empty()));
   }
   if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10512U};
-  if (original) {
+  if (coupled) {
+    archive.start=MPI_Wtime();
+    spray.inventory(a,c.step);
+  } else if (original) {
     if (!archive.screen.open(a,archive.log,c.step)) return {StatusCode::invalid_case,10512U};
     log.screen=&archive.screen;
     log.tvd_mach=input.high_mach_tvd_threshold;
@@ -171,6 +182,14 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
           std::printf("GAS_HISTORY step=%d rank=%d case=%llu state=%llu\n",c.step,r,
               static_cast<unsigned long long>(state[2*r]),static_cast<unsigned long long>(state[2*r+1]));
       }
+    }
+    if (coupled) {
+      timer.phase(4U);
+      report.failure_phase=ApplicationFailurePhase::restart;
+      spray.inventory(a,c.step);
+      if (!spray.publish(a,archive.layout,c,options.run_directory))
+        return {StatusCode::invalid_case,10517U};
+      return {};
     }
     if (original) {
       timer.phase(4U);

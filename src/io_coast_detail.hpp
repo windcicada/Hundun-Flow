@@ -34,12 +34,14 @@ struct BlockArray {
   }
 };
 
+struct CoastSprayState;
 struct CoastBlock : BlockExchange {
   using Path=std::filesystem::path;
   std::map<std::string,BlockArray> arrays;
   std::vector<std::string> saved;
   PdfPlan pdf;
-  bool variable_gas{};
+  bool variable_gas{},use_ij{},smagorinsky{};
+  const CoastSprayState* liquid{}; // prior accepted gas sources during this step
   bool compressible{true}, scheme_d{};
   bool first_tcr_report{true};
   std::string tcr_report; // last PDF stage, diagnostic only

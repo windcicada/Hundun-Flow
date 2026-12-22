@@ -52,6 +52,7 @@ bool stochastic_source(View& a,float resolution=0.f) {
   const auto* state = a.f("f")+main_fields*a.n;
   auto* source = a.f("stochastic_source");
   std::fill_n(source,std::size_t(a.n)*(fields+1)*components,0.f);
+  const auto* schmidt=a.has("spray_schmidt") ? a.f("spray_schmidt") : nullptr;
   const bool baseline = !a.has("pdf_mix_model") || *a.i("pdf_mix_model")==0;
 
   // Physical cells adjacent to external patches participate in the
@@ -88,7 +89,8 @@ bool stochastic_source(View& a,float resolution=0.f) {
     a.each([&](int p,int,int,int) {
       if (g.flag[p]!=1) return;
       const float rho = g.density[p];
-      const float gamma = baseline ? turbulent[p]/.5f+molecular[p]/.7f
+      const float gamma = schmidt ? turbulent[p]/.7f+molecular[p]/(*schmidt)
+                          : baseline ? turbulent[p]/.5f+molecular[p]/.7f
                                    : (turbulent[p]+molecular[p])/.7f;
       const float speed = std::sqrt(2.f*gamma/(rho*a.dt));
       const auto term = [&](int d) { return rho*sign[d*fields+field]*speed*grad[d][p]; };

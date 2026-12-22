@@ -223,8 +223,9 @@ bool prepare_flow(View& a, const double* weight, const PdfRecovery<JlSpecies::co
   for (int p=0; p<6*a.n; ++p) mid[p] = .5f*(previous_field[p]+f[p]);
   std::copy_n(a.f("p"),a.n,a.f("pold"));
   std::copy_n(a.f("rho"),a.n,a.f("rhold"));
-  if (!pressure_gradient(a) || !update_inlet(a,weight,thermo) ||
-      !(phase ? phase->viscosity(a) : refresh_viscosity(a,weight)) ||
+  if (!pressure_gradient(a) ||
+      (!a.liquid && (!update_inlet(a,weight,thermo) ||
+                     !(phase ? phase->viscosity(a) : refresh_viscosity(a,weight)))) ||
       !refresh_vreman(a)) return false;
   auto *gam = a.f("gam"), *eddy = a.f("gam_sgs"), *mu = a.f("visc");
   for (int p=0; p<a.n; ++p) gam[p] = eddy[p]+mu[p];

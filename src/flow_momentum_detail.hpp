@@ -4,6 +4,7 @@
 #pragma once
 
 #include "flow_scalar_detail.hpp"
+#include "io_coast_spray_detail.hpp"
 
 namespace hundun::detail {
 
@@ -20,6 +21,7 @@ struct MomentumState {
   float dt, small, epsilon;
   bool limited, wall_law;
   float target_cfl, max_multiplier;
+  const CoastSprayState* liquid{};
 
   static float dot(Vector a, Vector b) {
     return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
@@ -234,7 +236,7 @@ struct MomentumState {
 
     const Field g{grad[0].data(),grad[1].data(),grad[2].data()};
     bool valid = true;
-    box.each(0,[&](const int* pos,int p,int) {
+    box.each(0,[&](const int* pos,int p,int q) {
       const auto diff = pdf_spatial(grid,mu.data(),faces,grid.velocity[c],p);
       auto row = diff;
       row.rhs -= grid.gradient[c][p];
@@ -244,6 +246,14 @@ struct MomentumState {
         row.rhs += (stress(c,d,p,g,mu.data())-stress(c,d,p-s,g,mu.data()))/grid.volume[p];
         if (pos[d]==0) bc[d*2] = pdf_patch(patch,d*2,pos,c);
         if (pos[d]==n[d]-1) bc[d*2+1] = pdf_patch(patch,d*2+1,pos,c);
+      }
+      // FORCE and MDOT use the liquid sign and one ghost layer. DFDV
+      // and the velocity about which it was linearized have two layers.
+      // Include the diagonal before the centered time discretization.
+      if (liquid && grid.open(p)) {
+        const float dv=liquid->history.dfdv[p], v=std::abs(grid.volume[p]);
+        row.rhs-=(liquid->force_n[c][q]-dv*history[c][p])/v;
+        row.center+=(dv-liquid->mass_kg_s[q])/v;
       }
       const auto source = row;
       if (!boundary(row,c,p,bc)) valid = false;

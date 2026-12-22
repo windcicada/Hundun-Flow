@@ -3,6 +3,8 @@
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "app_step_detail.hpp"
+#include "app_coast_spray_detail.hpp"
+#include "pdf_kerosene_detail.hpp"
 #include "app_advance_detail.hpp"
 #include "flow_predict_detail.hpp"
 #include "pdf_noise_detail.hpp"
@@ -43,7 +45,9 @@ struct PartitionTrial {
   bool prepare_sources() {
     const float resolution=model.gas && model.gas->molar_limiter ?
         float(GasPhase::molar_tolerance) : 0.f;
-    if (!sample_pdf(a) || !stochastic_source(a,resolution)) return fail(10514U);
+    if (log.spray) log.spray->noise(a);
+    else if (!sample_pdf(a)) return fail(10514U);
+    if (!stochastic_source(a,resolution)) return fail(10514U);
     pdf=MPI_Wtime();
     model.reactor.dt=a.dt;
     if (trace) {
@@ -57,7 +61,11 @@ struct PartitionTrial {
 
   bool solve_material() {
     if (cpu) tick=CoastCpu::now();
-    if (!advance_reacting(a,model,work,cpu ? &log.rows : nullptr,cpu)) {
+    auto* rows=cpu ? &log.rows : nullptr;
+    const bool valid=log.spray
+        ? advance_kerosene(a,*log.spray->gas,log.spray->state,work,rows,cpu)
+        : advance_reacting(a,model,work,rows,cpu);
+    if (!valid) {
       if (!a.rank || work.status)
         std::fprintf(stderr,"COAST rank=%d pdf=%lld/%lld active=%lld vode=%d defect=%.9g\n",
                     a.rank,work.solves,work.iterations,work.active,work.status,work.defect);
@@ -75,6 +83,7 @@ struct PartitionTrial {
     if (!advance_flow(a,c.sweeps,log.flow,cpu,log.tvd_mach))
       return {StatusCode::invalid_plan,10516U};
     if (cpu) cpu->flow.record(tick);
+    if (log.spray && !log.spray->finish(a)) return {StatusCode::invalid_plan,10519U};
     return {};
   }
 };
@@ -147,6 +156,7 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
     for (std::size_t i=0;i<flow.size();++i) {
       int slot=0;
       for (auto& r:flow[i].equation) {
+        if (slot==3 && !a.i("icycl")[4]) { ++slot; continue; }
         it+=r.iterations;
         if (trace) std::printf("FLOW step=%d sweep=%zu slot=%d it=%u initial=%.9g err=%.9g\n",
                                 c.step,i+1,slot,r.iterations,r.initial,r.error);
@@ -165,7 +175,7 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
                 "prepare_s=%.6f reacting_s=%.6f flow_s=%.6f total_s=%.6f\n",
                 c.step,c.time,a.dt,work.solves,work.iterations,work.defect,
                 counts[0],model.gas?"cvode":"vode",counts[1],model.gas?-1LL:counts[2],model.gas?-1LL:counts[3],counts[4],
-                5*flow.size(),it,seconds[0],seconds[1],seconds[2],seconds[3]);
+                (4+int(a.i("icycl")[4]>0))*flow.size(),it,seconds[0],seconds[1],seconds[2],seconds[3]);
     std::fflush(stdout);
   }
   return {};

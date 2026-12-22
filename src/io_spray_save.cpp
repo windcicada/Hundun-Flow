@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#ifdef HUNDUN_COAST_RUNTIME
+#include "app_coast_spray_detail.hpp"
+#include "pdf_kerosene_detail.hpp"
+#include <cstdio>
+
+namespace hundun::detail {
+
+bool SprayRun::finish(CoastBlock& a) {
+  if (!update_kerosene_mixing(a,*gas)) return false;
+  CoastSprayReport r;
+  if (!advance_spray(a,grid,layout,injection,state,*gas,pressure,r)) return false;
+  if (!a.rank) {
+    std::printf("SPRAY step=%d liquid_step=%d added=%d crossed=%d reflected=%d escaped=%d "
+                "daughters=%d active=%d evaporated=%d residual_kg=%.12g\n",
+                state.history.step,state.history.spray_step,r.injected,r.crossed,r.reflected,
+                r.escaped,r.daughters,r.active,r.evaporated,r.liquid_residual_kg);
+    std::printf("LIQUID initial_kg=%.12g injected_kg=%.12g escaped_kg=%.12g final_kg=%.12g\n",
+                r.initial_kg,r.injected_kg,r.escaped_kg,r.final_kg);
+    std::printf("EXCHANGE raw_kg_s=%.12g target_kg_s=%.12g applied_kg_s=%.12g scale=%.12g alpha=%.12g\n",
+                r.raw_kg_s,r.target_kg_s,r.applied_kg_s,r.scale,r.alpha);
+    std::printf("SOURCE raw_W=%.12g applied_W=%.12g raw_N=%.10g,%.10g,%.10g "
+                "applied_N=%.10g,%.10g,%.10g raw_dfdv=%.10g applied_dfdv=%.10g\n",
+                r.raw_heat_w,r.applied_heat_w,r.raw_force_n[0],r.raw_force_n[1],r.raw_force_n[2],
+                r.applied_force_n[0],r.applied_force_n[1],r.applied_force_n[2],
+                r.raw_dfdv_kg_s,r.applied_dfdv_kg_s);
+  }
+  return a.minimum(state.history.step==*a.i("istep")+1 ? 1.f : 0.f)>0;
+}
+
+void SprayRun::inventory(CoastBlock& a,int step) const {
+  const auto* fluid=a.i("imbflag");
+  const auto *v=a.f("ajc"),*rho=a.f("rho"),*t=a.f("temp"),*heat=a.f("heat_fg");
+  const auto* y=a.f("fsc");
+  const int fuel=gas->vapor();
+  double local[9]{},sum[9]{};
+  float low=std::numeric_limits<float>::max(),high=0;
+  const PdfLayout box{a.nx,a.ny,a.nz};
+  box.each(0,[&](const int*,int p,int q) {
+    if (!fluid[p]) return;
+    const double volume=std::abs(v[p]);
+    low=std::min(low,t[p]); high=std::max(high,t[p]);
+    ++local[0]; local[1]+=volume;
+    local[2]+=volume*rho[p];
+    local[3]+=volume*t[p];
+    local[4]+=volume*y[p*a.pdf.components+fuel]*gas->weight()[fuel];
+    local[5]+=volume*heat[p];
+    local[6]-=state.mass_kg_s[q];
+  });
+  const auto bc=predictor_boundary(a);
+  const float* flux[]={a.f("gi"),a.f("gj"),a.f("gk")};
+  bc.faces([&](int face,int,int p,int ghost,int mark) {
+    if (!fluid[p] || (mark!=-1 && mark!=-2)) return;
+    const float m=flux[face/2][face%2 ? ghost : p];
+    local[mark==-1 ? 7 : 8]+=(face%2 ? -m : m)*(mark==-1 ? 1 : -1);
+  });
+  MPI_Reduce(local,sum,9,MPI_DOUBLE,MPI_SUM,0,a.comm);
+  low=a.minimum(low); high=a.maximum(high);
+  if (!a.rank) std::printf("INVENTORY step=%d fluid=%.0f volume=%.16g mass_kg=%.16g "
+        "integral_T=%.16g integral_Yfuel=%.16g heat_W=%.12g T_min=%.9g T_max=%.9g "
+        "source_kg_s=%.12g inlet_kg_s=%.12g outlet_kg_s=%.12g\n",
+        step,sum[0],sum[1],sum[2],sum[3],sum[4],sum[5],low,high,sum[6],sum[7],sum[8]);
+}
+
+bool SprayRun::publish(CoastBlock& a,const CoastRestartLayout& restart,const CaseConfig& c,
+                       const std::filesystem::path& output) const {
+  const auto staging=output/"Restart.pending";
+  bool ok=true;
+  if (!a.rank) {
+    std::error_code ec;
+    ok=std::filesystem::create_directory(staging,ec);
+  }
+  if (!a.minimum(ok ? 1.f : 0.f)) return false;
+  try {
+    const CoastRestartClock clock{c.step,c.time,a.dt};
+    write_coast_restart(coast_restart_files(staging,a.rank),restart,clock,a.f("f"),
+                        a.n*a.pdf.state_width(),a.f("p"),a.n,{true,true});
+    write_coast_spray(staging,a.rank,restart,clock,state);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr,"COAST rank=%d spray output=%s\n",a.rank,e.what());
+    ok=false;
+  }
+  if (!a.minimum(ok ? 1.f : 0.f)) return false;
+  if (!a.rank) {
+    std::error_code ec;
+    std::filesystem::rename(staging,output/"Restart",ec);
+    ok=!ec;
+  }
+  return a.minimum(ok ? 1.f : 0.f)>0;
+}
+
+}  // namespace hundun::detail
+#endif

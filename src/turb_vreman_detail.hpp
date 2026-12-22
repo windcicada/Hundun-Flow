@@ -115,8 +115,10 @@ bool refresh_vreman(View& a) {
   a.each([&](int p,int,int,int) {
     const auto stress = VremanStress::sample(g,p,mid);
     const float width = std::pow(std::abs(g.volume[p]),1.f/3.f);
-    eddy[p] = stress.viscosity(cs[p],g.density[p],width);
     const float strain = stress.strain();
+    const float mix=cs[p]*width;
+    eddy[p] = a.smagorinsky ? g.density[p]*(mix*mix)*std::sqrt(2.f*strain)
+                            : stress.viscosity(cs[p],g.density[p],width);
     q[p] = std::pow(2.f*eddy[p]/g.density[p]*width*strain,2.f/3.f);
     eps[p] = 2.f*(eddy[p]+mu[p])*strain;
     peak = std::max(peak,eddy[p]);

@@ -103,6 +103,7 @@ bool flow_transport(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSw
   const auto exchange = [&](float* values) { exchange_inner(a,values); };
   for (int j=0; j<4; ++j) {
     const int c = j==3 ? 4 : j;
+    if (c==4 && a.i("icycl")[c]==0) continue;
     const bool limited = kTvd.selected(a.i("tvd")[c]);
     auto patch = [&](int side,int u,int v,int slot) {
       const int p = u+1+(v+1)*widths[side/2];
@@ -118,7 +119,7 @@ bool flow_transport(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSw
         a.f("imb_wall_dist"),a.f("rhobar"),a.dt,a.small,eps,limited,
         *a.i("ibm_wall_function_enabled")!=0,
         *a.i("ibm_wall_damping_enabled") ? *a.f("ibm_wall_damping_target_cfl") : 0.f,
-        *a.f("ibm_wall_damping_max_multiplier")};
+        *a.f("ibm_wall_damping_max_multiplier"),a.liquid};
       const auto emit = [&](int p,const PdfRow&,const PdfRow&,const PdfRow&,
                             const PdfRow& row,float,MomentumState::Vector) {
         work.rows[work.compact(p)] = row;
@@ -198,8 +199,18 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
     auto row = g.project(p,mass);
     if (a.compressible) g.compress(row,p,marks,derivative);
     row.rhs -= g.rate[p];
+    if (a.liquid && g.flag[p])
+      row.rhs-=a.liquid->mass_kg_s[work.compact(p)]/std::abs(g.volume[p]);
     g.external(row,p,marks,mass,a.compressible);
+    const float diagonal=row.center;
     g.immersed(row,p,marks);
+    if (!a.compressible && g.flag[p] && !row.xm && !row.xp && !row.ym &&
+        !row.yp && !row.zm && !row.zp && !g.flag[p-1] && !g.flag[p+1] &&
+        !g.flag[p-a.sy] && !g.flag[p+a.sy] && !g.flag[p-a.sz] && !g.flag[p+a.sz] &&
+        std::abs(row.center)<=64.f*g.epsilon*std::abs(diagonal)) {
+      // Six closed faces have no pressure DOF. Never absorb a source.
+      row.center=row.rhs==0.f ? 1.f : 0.f;
+    }
     work.rows[work.compact(p)] = row;
   });
   auto& result = sweep.equation[4];
@@ -261,7 +272,8 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
   if (cap[5]!=0) return false;
   auto* tvd = a.i("tvd");
   if (!kTvd.supports(tvd[3]) || !kTvd.supports(tvd[4])) return false;
-  for (int c=0; c<5; ++c) if (cap[c]<=0) return false;
+  for (int c=0; c<4; ++c) if (cap[c]<=0) return false;
+  if (cap[4]<0 || (!cap[4] && !a.liquid)) return false;
   const auto bc = predictor_boundary(a);
   if (bc.fields!=a.pdf.patch_width() || a.low("fsth")!=1 || a.n!=bc.box.cells()) return false;
   FlowWork work(a);
