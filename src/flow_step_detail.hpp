@@ -224,7 +224,8 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   if (!result.valid) return false;
   a.exchange(dp);
   bc.faces([&](int,int,int p,int q,int mark) {
-    if (!a.compressible && mark==-2) dp[q] = 0.f;
+    if (g.masked_jump && mark!=-100 && !g.flag[q]) dp[q]=0.f;
+    else if (!a.compressible && mark==-2) dp[q] = 0.f;
     else correction_patch(dp,p,q-p,mark);
   });
 

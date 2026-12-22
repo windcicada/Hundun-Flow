@@ -24,6 +24,7 @@ struct CorrectionGrid {
   const float *volume, *time, *density, *derivative, *rate, *pressure;
   float dt, small, epsilon;
   bool limited;
+  bool masked_jump{};
 
   static bool outlet(int mark) {
     return mark==-6 || mark==-60 || mark==-62;
@@ -125,7 +126,9 @@ struct CorrectionGrid {
 
   float jump(const float* dp, int b, int s, int mark) const {
     const int a = b-s;
-    const bool open = open_patch(mark);
+    // In the immersed spray archive a physical patch may cross the STL.
+    // Solid ghosts retain historical pressure, not a fluid pressure datum.
+    const bool open = !masked_jump && open_patch(mark);
     if ((flag[b]==1 && flag[a]!=0) || (open && (flag[b]==1 || flag[a]==1)))
       return dp[b]-dp[a];
     if (flag[b]==1) {
