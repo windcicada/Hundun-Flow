@@ -46,7 +46,10 @@ struct CoastSprayMap {
   std::vector<int> vapor_slots;
   std::vector<CoastDropRef> drops;
   std::vector<CoastSpraySource> sources;
-  float represented{}, evaporation_kg_s{};  // Local screen contributions
+  // Sum of positive diameter/weight slots in the archive. This includes
+  // stale slots and cannot recover unarchived capacity used by screen.
+  // Traverse drops for the owned, live population.
+  float represented{}, evaporation_kg_s{};
 };
 
 // Stage owned cells only. The flow assembler applies its IBM guard and

@@ -189,7 +189,7 @@ void map_coast_spray(const CoastRestartLayout& layout, const CoastKerosene& gas,
   map.represented=0;
   map.evaporation_kg_s=0;
   const double weight=gas.weight()[gas.vapor()];
-  // Native screen sums the represented count independently of the cell list.
+  // Keep the archive-slot diagnostic separate from the active cell list.
   for (const auto& p : state.part) if (p[3]>0 && p[4]>0) map.represented+=p[4];
   for (int k=1; k<nz-1; ++k) for (int j=1; j<ny-1; ++j) for (int i=1; i<nx-1; ++i) {
     const auto u=std::size_t(i+nx*(j+ny*k));
