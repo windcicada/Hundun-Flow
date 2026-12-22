@@ -6,7 +6,7 @@
 
 1. 命令入口经过参数整理和运行计划分派。[`main`](../src/main.cpp#L228) → [`expand_run_arguments`](../src/app_run.cpp#L115)。选择执行计划后由 [`detail::run_plan`](../src/app_driver.cpp#L1550) → [`run_application`](../src/app_driver.cpp#L493) → [`run_coast`](../src/app_coast.cpp#L14) 进入 COAST 路径。
 2. 研究原档入口通过 [`open_coast_archive`](../src/io_coast_start.cpp#L149) → [`read_coast_input`](../src/io_coast_case.cpp#L879) 读取控制项。网格、物性、边界和重启由各自的读入函数处理。已分区的 `coast.in` 算例走 [`read_coast_case`](../src/io_coast_input.cpp#L46)。
-3. 整步入口 [`advance_step`](../src/app_step.cpp#L92) 依次调用 [`prepare_flow`](../src/flow_predict_detail.hpp#L219) → [`sample_pdf`](../src/pdf_noise.cpp#L37) → [`stochastic_source`](../src/pdf_noise_detail.hpp#L43) → [`advance_reacting`](../src/pdf_reaction_detail.hpp#L169) → [`advance_flow`](../src/flow_step_detail.hpp#L366)。
+3. 整步入口 [`advance_step`](../src/app_step.cpp#L92) 依次调用 [`prepare_flow`](../src/flow_predict_detail.hpp#L219) → [`sample_pdf`](../src/pdf_noise.cpp#L37) → [`stochastic_source`](../src/pdf_noise_detail.hpp#L43) → [`advance_reacting`](../src/pdf_reaction_detail.hpp#L169) → [`advance_flow`](../src/flow_step_detail.hpp#L369)。
 4. 研究算例的保存和日志调度见 [`save_coast_archive`](../src/io_coast_save.cpp#L53)，原生检查点写出见 [`checkpoint`](../src/io_coast_input.cpp#L114)。
 5. 通用算例编译与试算路径可从 [`CaseCompiler::load_and_compile`](../src/app_case.cpp#L248) → [`ProductCompiler::compile`](../src/data_plan_build.cpp#L58) → [`ProductDriver::advance`](../src/app_trial.cpp#L177) 开始阅读。不同算例只使用所选配置对应的分支。运行与验收范围按实际算例记录确认。
 
@@ -245,7 +245,7 @@
 | [`src/flow_species.cpp`](../src/flow_species.cpp) | 装配组分输运与扩散项，闭合独立组分状态。 | [`assemble_species_impl`](../src/flow_species.cpp#L1042)、[`close_independent_species`](../src/flow_species.cpp#L911) |
 | [`src/flow_species_guess_detail.hpp`](../src/flow_species_guess_detail.hpp) | 为组分迭代选取搜索因子、近似对角和源项。 | [`species_search_factor`](../src/flow_species_guess_detail.hpp#L83)、[`species_coupling_search_diagonal`](../src/flow_species_guess_detail.hpp#L135) |
 | [`src/flow_statistical_detail.hpp`](../src/flow_statistical_detail.hpp) | 在统计面状态上闭合组分向量。 | [`close_statistical_composition`](../src/flow_statistical_detail.hpp#L15)、[`StatisticalFaceBasis`](../src/flow_statistical_detail.hpp#L64) |
-| [`src/flow_step_detail.hpp`](../src/flow_step_detail.hpp) | 按外迭代推进三分量动量、混合分数与压力投影，更新末轮压力功。 | [`advance_flow`](../src/flow_step_detail.hpp#L366)、[`flow_project`](../src/flow_step_detail.hpp#L215) |
+| [`src/flow_step_detail.hpp`](../src/flow_step_detail.hpp) | 按外迭代推进三分量动量、混合分数与压力投影，更新末轮压力功。 | [`advance_flow`](../src/flow_step_detail.hpp#L369)、[`flow_project`](../src/flow_step_detail.hpp#L215) |
 | [`src/flow_trial_candidate.cpp`](../src/flow_trial_candidate.cpp) | 在给定压力校正方向及缩放量下评价候选场与耦合残差。 | [`ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate`](../src/flow_trial_candidate.cpp#L53) |
 | [`src/flow_trial_correct.cpp`](../src/flow_trial_correct.cpp) | 在试算中施加压力修正并更新从属变量。 | [`ProductDriver::Impl::Trial::correct_pressure`](../src/flow_trial_correct.cpp#L34) |
 | [`src/flow_trial_detail.hpp`](../src/flow_trial_detail.hpp) | 汇集单次试算的中点数据、候选压力能量状态与各阶段接口。 | [`ProductDriver::Impl::Trial`](../src/flow_trial_detail.hpp#L14)、[`ProductDriver::Impl::Trial::CnSweep`](../src/flow_trial_detail.hpp#L93) |
@@ -396,7 +396,7 @@
 | [`src/pdf_flux_detail.hpp`](../src/pdf_flux_detail.hpp) | 根据局部通量扫描结果修正统计面通量。 | [`correct_statistical_flux`](../src/pdf_flux_detail.hpp#L244)、[`LocalFluxSweep`](../src/pdf_flux_detail.hpp#L75) |
 | [`src/pdf_gas.cpp`](../src/pdf_gas.cpp) | 汇总物理随机场反应增量和释热，恢复逐场温度、密度与统计矩。 | [`PdfGas::react`](../src/pdf_gas.cpp#L97)、[`PdfGas::refresh`](../src/pdf_gas.cpp#L144) |
 | [`src/pdf_gas_detail.hpp`](../src/pdf_gas_detail.hpp) | 定义变物种数 PDF 逐单元计算与诊断接口。 | [`PdfGas`](../src/pdf_gas_detail.hpp#L13) |
-| [`src/pdf_kerosene.cpp`](../src/pdf_kerosene.cpp) | 使用原始煤油焓和比摩尔数推进四个物理场及辅助场。 | [`recover_kerosene`](../src/pdf_kerosene.cpp#L315)、[`advance_kerosene`](../src/pdf_kerosene.cpp#L235) |
+| [`src/pdf_kerosene.cpp`](../src/pdf_kerosene.cpp) | 推进四个煤油物理场和辅助场，化学增量回填后在可行范围内校正输运均值。 | [`recover_kerosene`](../src/pdf_kerosene.cpp#L471)、[`advance_kerosene`](../src/pdf_kerosene.cpp#L391) |
 | [`src/pdf_kerosene_detail.hpp`](../src/pdf_kerosene_detail.hpp) | 声明煤油四步反应的物性恢复、PDF 输运和混合统计入口。 | [`recover_kerosene`](../src/pdf_kerosene_detail.hpp#L15)、[`advance_kerosene`](../src/pdf_kerosene_detail.hpp#L20) |
 | [`src/pdf_kerosene_mix.cpp`](../src/pdf_kerosene_mix.cpp) | 在首个统计时刻按各物种的反应响应和速度梯度更新混合参数。 | [`update_kerosene_mixing`](../src/pdf_kerosene_mix.cpp#L218) |
 | [`src/pdf_mix_iem.cpp`](../src/pdf_mix_iem.cpp) | 计算 IEM 微混合频率与向均值弛豫的源项。 | [`PdfIem::rates`](../src/pdf_mix_iem.cpp#L32)、[`iem_source`](../src/pdf_mix_iem.cpp#L7) |
@@ -415,7 +415,7 @@
 | [`src/pdf_step_detail.hpp`](../src/pdf_step_detail.hpp) | 在产品驱动中管理欧拉随机场工作区、双状态与场间更新。 | [`ProductEsf`](../src/pdf_step_detail.hpp#L30)、[`ProductEsf::DualState`](../src/pdf_step_detail.hpp#L1670) |
 | [`src/pdf_tcr_detail.hpp`](../src/pdf_tcr_detail.hpp) | 声明低马赫数 JL4 算例的根历史、混合和诊断接口。 | [`prepare_tcr`](../src/pdf_tcr_detail.hpp#L14)、[`mix_tcr`](../src/pdf_tcr_detail.hpp#L16) |
 | [`src/pdf_trace_detail.hpp`](../src/pdf_trace_detail.hpp) | 按方程记录 PDF 输运诊断信息。 | [`PdfTrace::equation`](../src/pdf_trace_detail.hpp#L20) |
-| [`src/pdf_transport_detail.hpp`](../src/pdf_transport_detail.hpp) | 绑定机理顺序的输运视图，按离散布局共享装配、预条件与分区通信。 | [`transport_fields`](../src/pdf_transport_detail.hpp#L312)、[`PdfLayout`](../src/pdf_transport_detail.hpp#L66)、[`PdfPatches`](../src/pdf_transport_detail.hpp#L28) |
+| [`src/pdf_transport_detail.hpp`](../src/pdf_transport_detail.hpp) | 绑定机理顺序的输运视图，按离散布局共享装配、预条件与分区通信。 | [`transport_fields`](../src/pdf_transport_detail.hpp#L319)、[`PdfLayout`](../src/pdf_transport_detail.hpp#L66)、[`PdfPatches`](../src/pdf_transport_detail.hpp#L28) |
 | [`src/pdf_trial_step.cpp`](../src/pdf_trial_step.cpp) | 将随机场推进接入产品驱动的试算过程。 | [`ProductDriver::Impl::Trial::advance_fields`](../src/pdf_trial_step.cpp#L12) |
 | [`src/pdf_trial_transport.cpp`](../src/pdf_trial_transport.cpp) | 求解试算中的欧拉随机场输运方程。 | [`ProductDriver::Impl::Trial::solve_esf_transport`](../src/pdf_trial_transport.cpp#L20) |
 
@@ -524,7 +524,7 @@
 | [`src/io_restart_detail.hpp`](../src/io_restart_detail.hpp) | 为重启读写测试定义可控的错误注入点。 | [`RestartFailurePoint`](../src/io_restart_detail.hpp#L10)、[`set_restart_failure_for_test`](../src/io_restart_detail.hpp#L19) |
 | [`src/io_screen.cpp`](../src/io_screen.cpp) | 向通用运行摘要文件追加一步的结果。 | [`ScreenWriter::append`](../src/io_screen.cpp#L19) |
 | [`src/io_service_plan.cpp`](../src/io_service_plan.cpp) | 根据输出计划和可用字段编译 I/O 服务。 | [`IoServicePlan::compile`](../src/io_service_plan.cpp#L25) |
-| [`src/io_spray_save.cpp`](../src/io_spray_save.cpp) | 在气相修正后更新喷雾和相间源，成组发布四个物理档案。 | [`SprayRun::finish`](../src/io_spray_save.cpp#L11)、[`SprayRun::publish`](../src/io_spray_save.cpp#L107) |
+| [`src/io_spray_save.cpp`](../src/io_spray_save.cpp) | 分别核算载体与辅助场收支，更新喷雾和相间源并成组写档。 | [`SprayRun::finish`](../src/io_spray_save.cpp#L11)、[`SprayRun::publish`](../src/io_spray_save.cpp#L109) |
 | [`src/io_spray_start.cpp`](../src/io_spray_start.cpp) | 读取两相时间层、入口和物性并按气相步号产生配对随机增量。 | [`open_spray_archive`](../src/io_spray_start.cpp#L117)、[`SprayRun::noise`](../src/io_spray_start.cpp#L191) |
 | [`src/io_tcr.cpp`](../src/io_tcr.cpp) | 核对原始有符号根、进度变量和分区身份，恢复或写出历史。 | [`init_tcr`](../src/io_tcr.cpp#L95)、[`write_tcr_history`](../src/io_tcr.cpp#L125) |
 | [`src/io_trial_snapshot.cpp`](../src/io_trial_snapshot.cpp) | 从已提交状态生成重启动、可视化和亚格子输出快照。 | [`ProductDriver::committed_restart_snapshot`](../src/io_trial_snapshot.cpp#L263)、[`ProductDriver::committed_output_snapshot`](../src/io_trial_snapshot.cpp#L21) |
