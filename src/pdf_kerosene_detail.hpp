@@ -14,6 +14,9 @@ struct ReactingWork;
 // not the transported mean field or a previous dynamic mixing coefficient.
 bool recover_kerosene(CoastBlock&,const CoastKerosene&,double pressure_pa);
 bool viscosity_kerosene(CoastBlock&,const CoastKerosene&);
+// Called after the first momentum/pressure update, with the accepted
+// velocity, density, dissipation, molecular and eddy viscosities.
+bool update_kerosene_mixing(CoastBlock&,const CoastKerosene&);
 bool advance_kerosene(CoastBlock&,const CoastKerosene&,const CoastSprayState&,
                       ReactingWork&,std::vector<PdfResult>* results=nullptr,
                       CoastCpu* cpu=nullptr);

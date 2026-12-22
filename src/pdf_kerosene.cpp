@@ -213,7 +213,9 @@ bool advance_kerosene(CoastBlock& a,const CoastKerosene& gas,const CoastSpraySta
                       ReactingWork& work,std::vector<PdfResult>* results,CoastCpu* cpu) {
   const PdfLayout box{a.nx,a.ny,a.nz};
   const auto cells=std::size_t(box.compact());
-  const bool valid=spray.history.spray_step>0 && spray.mass_kg_s.size()==cells &&
+  // Species-dependent diagonals are not represented by the first
+  // shared-operator sweep. Never repeat the startup after a state update.
+  const bool valid=!a.has("kappa") && spray.history.spray_step>0 && spray.mass_kg_s.size()==cells &&
       spray.heat_w.size()==cells && a.pdf.fields==4 && a.pdf.names==gas.plan().names &&
       !a.compressible && !a.scheme_d;
   if (a.minimum(valid ? 1.f : 0.f)<1.f) return false;
