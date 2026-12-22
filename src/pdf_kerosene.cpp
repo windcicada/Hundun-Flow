@@ -26,6 +26,24 @@ struct Species {
     const auto& i=gas.plan().inverse;
     h2=i[0]; h2o=i[1]; co=i[2]; co2=i[3]; o2=i[4]; n2=i[5]; fuel=gas.vapor();
   }
+  void bound(Cell::Scalar& y,const Cell::Moles& w,float small) const {
+    double sum=0.;
+    for (int j=0;j<7;++j) {
+      if (!std::isfinite(y[j]) || y[j]<0.f) y[j]=0.f;
+      sum+=double(y[j])*w[j];
+    }
+    if (sum<=small) {
+      std::fill_n(y.begin(),7,0.f);
+      y[o2]=float(1./(w[o2]+w[n2]/oxygen_ratio));
+      y[n2]=float(1./(oxygen_ratio*w[o2]+w[n2]));
+    } else if (sum>1.+double(small)) {
+      const double scale=1./sum;
+      for (int j=0;j<7;++j) y[j]=float(double(y[j])*scale);
+    } else if (sum<1.-double(small)) {
+      y[n2]+=float((1.-sum)/w[n2]);
+    }
+  }
+
   float fraction(const float* x,const ReactingStreams& stream) const {
     const float carbon=x[co]+x[co2]+12.f*x[fuel];
     const float hydrogen=2.f*x[h2]+2.f*x[h2o]+23.f*x[fuel];
@@ -70,7 +88,7 @@ struct Stage {
   Stage(CoastBlock& a,const CoastKerosene& chemistry,const CoastSprayState& spray)
     : gas(chemistry), id(gas), streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")},
       liquid{spray.mass_kg_s.data(),spray.heat_w.data(),a.f("field_temperature"),
-             id.fuel,gas.plan().groups,float(gas.weight()[id.fuel])},
+             gas.plan().inverse[id.fuel],gas.plan().groups,float(gas.weight()[id.fuel])},
       small(a.small), carrier_t(a.f("temp")), carrier_rho(a.f("rho")),
       old_density(carrier_rho,carrier_rho+a.n) {}
 
@@ -93,25 +111,6 @@ struct Stage {
       if (!model.thermal.invert(aux,model.reference_pressure,old_density[p],t)) valid=false;
     });
     return a.minimum(valid ? 1.f : 0.f)>0;
-  }
-
-  void bound(Cell::Scalar& y) const {
-    const auto& w=gas.weight();
-    double sum=0.;
-    for (int j=0;j<7;++j) {
-      y[j]=std::max(0.f,y[j]);
-      sum+=double(y[j])*w[j];
-    }
-    if (sum<=small) {
-      std::fill_n(y.begin(),7,0.f);
-      y[id.o2]=float(1./(w[id.o2]+w[id.n2]/oxygen_ratio));
-      y[id.n2]=float(1./(oxygen_ratio*w[id.o2]+w[id.n2]));
-    } else if (sum>1.+double(small)) {
-      const double scale=1./sum;
-      for (int j=0;j<7;++j) y[j]=float(double(y[j])*scale);
-    } else if (sum<1.-double(small)) {
-      y[id.n2]+=float((1.-sum)/w[id.n2]);
-    }
   }
 
   bool interval(const Cell::Scalar& before,float t,float rho,const ReactingModel& model,
@@ -149,8 +148,8 @@ struct Stage {
     s.load(p,aux,physical);
     const bool fluid=s.flag[p]==1;
     if (fluid) {
-      bound(aux);
-      for (auto& y:physical) bound(y);
+      id.bound(aux,gas.weight(),small);
+      for (auto& y:physical) id.bound(y,gas.weight(),small);
     }
     work.defect=std::max(work.defect,Cell::close(physical,gas.weight(),id.n2));
     Cell::Thermal before{};
@@ -189,8 +188,8 @@ struct Stage {
       physical=next;
     }
     if (fluid) {
-      bound(aux);
-      for (auto& y:physical) bound(y);
+      id.bound(aux,gas.weight(),small);
+      for (auto& y:physical) id.bound(y,gas.weight(),small);
     }
     Cell::close(physical,gas.weight(),id.n2);
     for (int j=0;j<8;++j) {
@@ -198,6 +197,18 @@ struct Stage {
       for (int i=0;i<4;++i) s.scalar[8*(i+1)+j][p]=physical[i][j];
     }
     return true;
+  }
+
+  // COAST bounds all fields again after the patch and partition copies,
+  // before computing moments. Include the first layer on each side.
+  void sync(int p,const ReactingFields& s) const {
+    if (s.flag[p]!=1) return;
+    Cell::Scalar field{};
+    for (int i=0;i<5;++i) {
+      for (int j=0;j<7;++j) field[j]=s.scalar[8*i+j][p];
+      id.bound(field,gas.weight(),small);
+      for (int j=0;j<7;++j) s.scalar[8*i+j][p]=field[j];
+    }
   }
 
   void report(CoastBlock& a,ReactingWork& w) {
@@ -326,6 +337,12 @@ bool recover_kerosene(CoastBlock& a,const CoastKerosene& gas,double pressure_pa)
     Cell::Ensemble physical;
     for (int i=0;i<4;++i)
       for (int j=0;j<8;++j) physical[i][j]=f[(a.pdf.first_physical()+8*i+j)*n+p];
+    // The archive boundary synchronization ends with the same species
+    // mass correction. Field zero is not present in a physical archive.
+    if (flags[p]==1) for (int i=0;i<4;++i) {
+      id.bound(physical[i],w,a.small);
+      for (int j=0;j<7;++j) f[(a.pdf.first_physical()+8*i+j)*n+p]=physical[i][j];
+    }
     Cell::Thermal state{};
     if (!Cell::refresh(model,aux,physical,pressure_pa,pressure_pa,flags[p]==1,state,false)) {
       valid=false;

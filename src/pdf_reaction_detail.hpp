@@ -286,6 +286,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   auto* drhodp = a.f("drhodp");
   box.each(1,[&](const int* pos, int p, int) {
     if (failed) return;
+    if constexpr (coupled) stage->sync(p,fields);
     if (model.gas) {
       if (!model.gas->refresh(p,fields,mean,variance,temp[p],rho[p],drhodp[p])) {
         failed=true;
