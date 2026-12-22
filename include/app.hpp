@@ -84,6 +84,9 @@ struct ApplicationRunOptions {
   VisitFormat visit_format{VisitFormat::legacy_binary};
   // Optional MG phase observation, reported after the timed advance.
   bool observe_mg_cost{};
+  // Original coupled spray archive only. Replay one step with daughters
+  // preceding each rank's first depleted slot. Default restores all live drops.
+  bool spray_prefix{};
 };
 
 inline constexpr std::size_t kNumericalFailureMassFractionCapacity = 64U;
