@@ -87,6 +87,9 @@ struct ApplicationRunOptions {
   // Original coupled spray archive only. Replay one step with daughters
   // preceding each rank's first depleted slot. Default restores all live drops.
   bool spray_prefix{};
+  // Experimental four-field spray archive only. Control the odd noise
+  // contribution to the volume moment without changing reactor inputs.
+  bool spray_volume_control{};
 };
 
 inline constexpr std::size_t kNumericalFailureMassFractionCapacity = 64U;

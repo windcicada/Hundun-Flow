@@ -30,8 +30,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   PdfGas gas;
   const auto material=options.case_root/"gas.in";
   const bool variable=std::filesystem::is_regular_file(material);
-  if (options.spray_prefix && a.minimum(coupled && !variable)==0.f) {
-    if (!a.rank) std::fprintf(stderr,"--spray-prefix requires an original coupled spray archive\n");
+  if ((options.spray_prefix || options.spray_volume_control) && a.minimum(coupled && !variable)==0.f) {
+    if (!a.rank) std::fprintf(stderr,"spray options require an original coupled spray archive\n");
     return {StatusCode::invalid_case,10511U};
   }
   std::string file,sha,phase,closure,backend="auto",thermal="auto",limiter="shared";
@@ -141,6 +141,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     std::puts("h");
     std::printf("RUN solver_mode=coast step=%d time=%.10g outer=%d restart=%d\n",
                 c.step,c.time,c.sweeps,int(!options.restart_directory.empty()));
+    if (options.spray_volume_control) std::puts("SPRAY_VOLUME method=odd_rotation experimental=1");
     if (options.spray_prefix) std::puts("SPRAY_RECOVERY daughters=prefix");
   }
   if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10512U};

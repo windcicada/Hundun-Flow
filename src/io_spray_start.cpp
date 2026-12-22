@@ -154,6 +154,8 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
   local_read(a,[&] {
     std::fill_n(a.arrays["cs"].allocate<float>(a.n),a.n,in.cs0);
     allocate_coast_fields(a);
+    if (options.spray_volume_control)
+      a.arrays["spray_odd"].allocate<float>(std::size_t(a.n)*a.pdf.components*a.pdf.fields);
     out.layout={run.grid.owned,in.fields,a.pdf.names};
     const auto clock=read_coast_restart(coast_restart_files(in.restart,a.rank),out.layout,
                             a.f("f"),a.pdf.state_width()*a.n,a.f("p"),a.n);

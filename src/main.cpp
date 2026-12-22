@@ -110,7 +110,7 @@ void usage(int rank) {
               << "  hundun check <case-dir> [--dry-plan]\n"
               << "  hundun run <case-dir> --output <run-dir> --steps <N>"
                  " [--restart <restart-dir>] [--output-interval <N>]"
-                 " [--restart-interval <N>] [--solver-mode strict|coast] [--trace-stages] [--spray-prefix]"
+                 " [--restart-interval <N>] [--solver-mode strict|coast] [--trace-stages] [--spray-prefix] [--spray-volume-control]"
                  " [--visit-format legacy|xml] [--until <time>] [--monitor-interval <N>] [--diagnostics-interval <N>] [--max-dt <seconds>] [--observe-mg-cost]"
                  " [--initial-state p,T,Ux,Uy,Uz[,q...]]"
                  " [--restart-method-recovery] [--restart-source-case <case-dir>]"
@@ -416,6 +416,11 @@ int main(int argc, char* argv[]) {
       if (flag == "--observe-mg-cost") {
         parsed = !options.observe_mg_cost;
         options.observe_mg_cost = true;
+        continue;
+      }
+      if (flag == "--spray-volume-control") {
+        parsed = !options.spray_volume_control;
+        options.spray_volume_control = true;
         continue;
       }
       if (flag == "--spray-prefix") {

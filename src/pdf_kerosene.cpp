@@ -3,6 +3,7 @@
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "pdf_kerosene_detail.hpp"
+#include "pdf_volume_detail.hpp"
 
 #include "io_coast_detail.hpp"
 #include "pdf_reaction_detail.hpp"
@@ -88,7 +89,7 @@ bool match_moment(const Cell::Scalar& target, Cell::Ensemble& y,
     if (j==inert) continue;
     // Subtract the largest entry first so a trace target remains
     // representable even if one field carries the entire species.
-    double top=0.;
+    double top=j==7 ? 0. : y[0][j];
     if (j!=7) for (const auto& field:y) top=std::max(top,double(field[j]));
     double sum=0.;
     for (const auto& field:y) sum+=field[j]-top;
@@ -154,6 +155,9 @@ struct Stage {
   // Track the finite-sample drift and the ensemble variance independently.
   // All integrals use the incoming physical mass, excluding ghosts.
   const float* volume;
+  const float *odd{},*start{};
+  int stride{};
+  double response[3]{};
   double budget[8]{};
   float error[2]{};
   void measure(int p,const Cell::Scalar& target,const Cell::Ensemble& y,bool after) {
@@ -188,6 +192,11 @@ struct Stage {
   bool prepare(CoastBlock& a,const ReactingModel& model,const ReactingFields& fields,
                PdfTime& time) {
     time.liquid=&liquid;
+    if (a.has("spray_odd")) {
+      odd=a.f("spray_odd");
+      start=a.f("fold")+a.pdf.first_physical()*a.n;
+      stride=a.n;
+    }
     bool valid=true;
     const PdfLayout box{a.nx,a.ny,a.nz};
     const auto* mean=a.f("fsc");
@@ -287,7 +296,8 @@ struct Stage {
   // the physical mean towards the unbounded, backfilled moment. A single
   // fraction keeps the composition and enthalpy corrections coupled.
   double partial=0., missing=0., unfilled[8]{};
-  bool center(int p,const Cell::Scalar& raw,Cell::Ensemble& fields) {
+  bool center(int p,const Cell::Scalar& raw,Cell::Ensemble& fields,
+              const ReactingModel& model,const float* temperature) {
     const auto& weight=gas.weight();
     const double mass=double(carrier_rho[p])*volume[p];
     Cell::Scalar target=raw;
@@ -319,6 +329,29 @@ struct Stage {
       }
     }
     measure(p,target,fields,false);
+    if (odd) {
+      // Temperature and fold still contain the pre-transport states.
+      // The rotation has zero mean, so the feasible target is unchanged.
+      std::array<std::array<double,8>,4> g,u;
+      bool active=false;
+      for (int i=0;i<4;++i)
+        for (int j=0;j<8;++j) {
+          u[i][j]=odd[p+(8*i+j)*stride];
+          active|=u[i][j]!=0.;
+        }
+      if (active) {
+        for (int i=0;i<4;++i)
+          if (!spray_pdf::volume_gradient(model.thermal,start+p+8*i*stride,stride,
+                                         temperature[i+1],g[i])) return false;
+        const double tr=spray_pdf::balance_volume(spray_pdf::contrasts(g),
+                                                  spray_pdf::contrasts(u),fields);
+        const double rate=-.25*tr*model.thermal.gas_constant/model.reference_pressure
+                           *mass*carrier_rho[p]/model.reactor.dt;
+        response[0]+=tr!=0.;
+        response[1]+=rate;
+        response[2]+=std::abs(rate);
+      }
+    }
     if (!match_moment(target,fields,weight,id.n2)) return false;
     measure(p,target,fields,true);
     return true;
@@ -344,7 +377,7 @@ struct Stage {
     Cell::close(physical,gas.weight(),id.n2);
     // Commit the physical state without changing the rate, heat release,
     // independent auxiliary EOS or the activation mask.
-    if (fluid && !center(p,raw,physical)) return false;
+    if (fluid && !center(p,raw,physical,model,s.temperature+5*p)) return false;
     for (int j=0;j<8;++j) {
       s.scalar[j][p]=aux[j];
       for (int i=0;i<4;++i) s.scalar[8*(i+1)+j][p]=physical[i][j];
@@ -367,6 +400,11 @@ struct Stage {
   void report(CoastBlock& a,ReactingWork& w) {
     MPI_Allreduce(MPI_IN_PLACE,budget,8,MPI_DOUBLE,MPI_SUM,a.comm);
     MPI_Allreduce(MPI_IN_PLACE,error,2,MPI_FLOAT,MPI_MAX,a.comm);
+    if (odd) {
+      MPI_Allreduce(MPI_IN_PLACE,response,3,MPI_DOUBLE,MPI_SUM,a.comm);
+      if (!a.rank) std::printf("SPRAY_VOLUME rotated=%.0f linear_kg_s=%.12g L1_kg_s=%.12g\n",
+                               response[0],response[1],response[2]);
+    }
     double bound[]={partial,missing};
     MPI_Allreduce(MPI_IN_PLACE,bound,2,MPI_DOUBLE,MPI_SUM,a.comm);
     MPI_Allreduce(MPI_IN_PLACE,unfilled,8,MPI_DOUBLE,MPI_SUM,a.comm);

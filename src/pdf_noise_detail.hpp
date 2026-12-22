@@ -98,6 +98,10 @@ bool stochastic_source(View& a,float resolution=0.f) {
     });
   }
 
+  // Optional scratch for the four-field spray commit only. Evaluate
+  // the limiter at both signs of the *same* draw, without advancing RNG.
+  float* odd=a.has("spray_odd") ? a.f("spray_odd") : nullptr;
+  if (odd && (fields!=4 || components!=8 || resolution!=0.f)) return false;
   bool valid = true;
   flow_each(a,[&](int p,const auto& marks,const auto&) {
     const bool masked = fluid[p]!=1.f ||
@@ -105,12 +109,18 @@ bool stochastic_source(View& a,float resolution=0.f) {
     if (g.flag[p]!=1) return;
     const float scale = a.dt/g.density[p];
     for (int f=0; f<fields; ++f) {
-      float factor = 1.f;
+      float factor = 1.f, reverse = 1.f;
       bool local = false;
       for (int s=0; s<components; ++s) {
         const int c = f*components+s, q = p+(components+c)*a.n;
         const float x = state[q], delta = scale*source[q];
         if (!std::isfinite(delta)) valid = false;
+        if (odd) {
+          if (delta>0.f && x-delta<low[c])
+            reverse=std::min(reverse,std::max(0.f,(x-low[c])/delta));
+          if (delta<0.f && x-delta>high[c])
+            reverse=std::min(reverse,std::max(0.f,(x-high[c])/delta));
+        }
         if (delta>0.f && x+delta>high[c])
           factor = std::min(factor,std::max(0.f,(high[c]-x)/delta));
         else if (delta<0.f && x+delta<low[c]) {
@@ -128,6 +138,8 @@ bool stochastic_source(View& a,float resolution=0.f) {
       for (int s=0; s<components; ++s) {
         const int c=f*components+s, q=p+(components+c)*a.n;
         auto& v = source[q];
+        // (limited(+W) - limited(-W)) / 2, in state units.
+        if (odd) odd[p+c*a.n]=masked ? 0.f : (.5f*(factor+reverse))*(scale*v);
         v = masked ? 0.f : factor*v;
         if (local && s+1<components && v<0.f && state[q]<resolution &&
             state[q]+scale*v<low[c]) {
