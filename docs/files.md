@@ -1,12 +1,12 @@
 # 源码索引
 
-公共声明位于 `include/`，共 22 个文件。`src/` 下共有 410 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 22 个文件。`src/` 下共有 411 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
 1. 命令入口经过参数整理和运行计划分派。[`main`](../src/main.cpp#L228) → [`expand_run_arguments`](../src/app_run.cpp#L115)。选择执行计划后由 [`detail::run_plan`](../src/app_driver.cpp#L1550) → [`run_application`](../src/app_driver.cpp#L493) → [`run_coast`](../src/app_coast.cpp#L14) 进入 COAST 路径。
-2. 研究原档入口通过 [`open_coast_archive`](../src/io_coast_start.cpp#L147) → [`read_coast_input`](../src/io_coast_case.cpp#L875) 读取控制项。网格、物性、边界和重启由各自的读入函数处理。已分区的 `coast.in` 算例走 [`read_coast_case`](../src/io_coast_input.cpp#L46)。
-3. 整步入口 [`advance_step`](../src/app_step.cpp#L92) 依次调用 [`prepare_flow`](../src/flow_predict_detail.hpp#L219) → [`sample_pdf`](../src/pdf_noise.cpp#L37) → [`stochastic_source`](../src/pdf_noise_detail.hpp#L43) → [`advance_reacting`](../src/pdf_reaction_detail.hpp#L169) → [`advance_flow`](../src/flow_step_detail.hpp#L360)。
+2. 研究原档入口通过 [`open_coast_archive`](../src/io_coast_start.cpp#L149) → [`read_coast_input`](../src/io_coast_case.cpp#L879) 读取控制项。网格、物性、边界和重启由各自的读入函数处理。已分区的 `coast.in` 算例走 [`read_coast_case`](../src/io_coast_input.cpp#L46)。
+3. 整步入口 [`advance_step`](../src/app_step.cpp#L92) 依次调用 [`prepare_flow`](../src/flow_predict_detail.hpp#L219) → [`sample_pdf`](../src/pdf_noise.cpp#L37) → [`stochastic_source`](../src/pdf_noise_detail.hpp#L43) → [`advance_reacting`](../src/pdf_reaction_detail.hpp#L169) → [`advance_flow`](../src/flow_step_detail.hpp#L366)。
 4. 研究算例的保存和日志调度见 [`save_coast_archive`](../src/io_coast_save.cpp#L53)，原生检查点写出见 [`checkpoint`](../src/io_coast_input.cpp#L114)。
 5. 通用算例编译与试算路径可从 [`CaseCompiler::load_and_compile`](../src/app_case.cpp#L248) → [`ProductCompiler::compile`](../src/data_plan_build.cpp#L58) → [`ProductDriver::advance`](../src/app_trial.cpp#L177) 开始阅读。不同算例只使用所选配置对应的分支。运行与验收范围按实际算例记录确认。
 
@@ -179,6 +179,7 @@
 
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
+| [`src/flow_balance.cpp`](../src/flow_balance.cpp) | 核算连通气相域的载体与辅助密度储量，选择压力基准并平衡喷雾出口。 | [`balance_outlet`](../src/flow_balance.cpp#L97)、[`check_inventory`](../src/flow_balance.cpp#L64) |
 | [`src/flow_cn_balance.cpp`](../src/flow_cn_balance.cpp) | 收拢 Crank–Nicolson 步的修正面通量并核算守恒余额。 | [`ProductDriver::Impl::Trial::finish_cn_flux`](../src/flow_cn_balance.cpp#L11) |
 | [`src/flow_cn_mixture.cpp`](../src/flow_cn_mixture.cpp) | 构造中点混合物面状态，并随标量更新刷新热物性。 | [`ProductDriver::Impl::Trial::prepare_midpoint`](../src/flow_cn_mixture.cpp#L12)、[`ProductDriver::Impl::Trial::prepare_mixture_faces`](../src/flow_cn_mixture.cpp#L45) |
 | [`src/flow_cn_momentum.cpp`](../src/flow_cn_momentum.cpp) | 组装并推进中点动量方程。 | [`ProductDriver::Impl::Trial::solve_cn_momentum`](../src/flow_cn_momentum.cpp#L10) |
@@ -189,7 +190,7 @@
 | [`src/flow_cn_step.cpp`](../src/flow_cn_step.cpp) | 组织 Crank–Nicolson 外迭代，顺序调用动量、压力、标量及步末核算。 | [`ProductDriver::Impl::Trial::solve_cn`](../src/flow_cn_step.cpp#L16)、[`ProductDriver::Impl::Trial::advance_cn`](../src/flow_cn_step.cpp#L1157) |
 | [`src/flow_cold.hpp`](../src/flow_cold.hpp) | 构造冷流中点网格系统，闭合动量和焓方程的单元行。 | [`assemble_midpoint_cold_grid`](../src/flow_cold.hpp#L1429)、[`close_cold_enthalpy_rows`](../src/flow_cold.hpp#L1288) |
 | [`src/flow_conservative_energy_detail.hpp`](../src/flow_conservative_energy_detail.hpp) | 离散压力面功、动能及其时间项。 | [`mechanical_pressure_face_work`](../src/flow_conservative_energy_detail.hpp#L10)、[`kinetic_temporal_density`](../src/flow_conservative_energy_detail.hpp#L62) |
-| [`src/flow_correction_detail.hpp`](../src/flow_correction_detail.hpp) | 由压差、面迁移系数及边界类型计算压力修正通量。 | [`CorrectionGrid`](../src/flow_correction_detail.hpp#L16)、[`CorrectionGrid::corrected_flux`](../src/flow_correction_detail.hpp#L253) |
+| [`src/flow_correction_detail.hpp`](../src/flow_correction_detail.hpp) | 根据压力增量计算储量与面质量通量的响应。 | [`CorrectionGrid`](../src/flow_correction_detail.hpp#L16)、[`CorrectionGrid::density_flux`](../src/flow_correction_detail.hpp#L252)、[`CorrectionGrid::corrected_flux`](../src/flow_correction_detail.hpp#L260) |
 | [`src/flow_coupling_detail.hpp`](../src/flow_coupling_detail.hpp) | 按传输、投影和校正三个回调推进耦合状态。 | [`CouplingState::advance`](../src/flow_coupling_detail.hpp#L25) |
 | [`src/flow_energy_binding.cpp`](../src/flow_energy_binding.cpp) | 跟踪焓场绑定修订号和压力通量活动性，生成集体核对摘要。 | [`enthalpy_binding_revision`](../src/flow_energy_binding.cpp#L355)、[`valid_pressure_flux_activity`](../src/flow_energy_binding.cpp#L136) |
 | [`src/flow_energy_binding_detail.hpp`](../src/flow_energy_binding_detail.hpp) | 提供能量算子的标量视图校验、单元遍历与重叠检测。 | [`valid_scalar_view`](../src/flow_energy_binding_detail.hpp#L103)、[`overlaps`](../src/flow_energy_binding_detail.hpp#L120) |
@@ -244,7 +245,7 @@
 | [`src/flow_species.cpp`](../src/flow_species.cpp) | 装配组分输运与扩散项，闭合独立组分状态。 | [`assemble_species_impl`](../src/flow_species.cpp#L1042)、[`close_independent_species`](../src/flow_species.cpp#L911) |
 | [`src/flow_species_guess_detail.hpp`](../src/flow_species_guess_detail.hpp) | 为组分迭代选取搜索因子、近似对角和源项。 | [`species_search_factor`](../src/flow_species_guess_detail.hpp#L83)、[`species_coupling_search_diagonal`](../src/flow_species_guess_detail.hpp#L135) |
 | [`src/flow_statistical_detail.hpp`](../src/flow_statistical_detail.hpp) | 在统计面状态上闭合组分向量。 | [`close_statistical_composition`](../src/flow_statistical_detail.hpp#L15)、[`StatisticalFaceBasis`](../src/flow_statistical_detail.hpp#L64) |
-| [`src/flow_step_detail.hpp`](../src/flow_step_detail.hpp) | 按外迭代推进三分量动量、混合分数与压力投影，更新末轮压力功。 | [`advance_flow`](../src/flow_step_detail.hpp#L360)、[`flow_project`](../src/flow_step_detail.hpp#L231) |
+| [`src/flow_step_detail.hpp`](../src/flow_step_detail.hpp) | 按外迭代推进三分量动量、混合分数与压力投影，更新末轮压力功。 | [`advance_flow`](../src/flow_step_detail.hpp#L366)、[`flow_project`](../src/flow_step_detail.hpp#L215) |
 | [`src/flow_trial_candidate.cpp`](../src/flow_trial_candidate.cpp) | 在给定压力校正方向及缩放量下评价候选场与耦合残差。 | [`ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate`](../src/flow_trial_candidate.cpp#L53) |
 | [`src/flow_trial_correct.cpp`](../src/flow_trial_correct.cpp) | 在试算中施加压力修正并更新从属变量。 | [`ProductDriver::Impl::Trial::correct_pressure`](../src/flow_trial_correct.cpp#L34) |
 | [`src/flow_trial_detail.hpp`](../src/flow_trial_detail.hpp) | 汇集单次试算的中点数据、候选压力能量状态与各阶段接口。 | [`ProductDriver::Impl::Trial`](../src/flow_trial_detail.hpp#L14)、[`ProductDriver::Impl::Trial::CnSweep`](../src/flow_trial_detail.hpp#L93) |
@@ -271,8 +272,8 @@
 | [`src/linsys_hypre.cpp`](../src/linsys_hypre.cpp) | 编译 Hypre Struct 数据布局，更新系数并施加预条件。 | [`HypreStructAdapter::compile`](../src/linsys_hypre.cpp#L918)、[`HypreStructAdapter::apply`](../src/linsys_hypre.cpp#L1199) |
 | [`src/linsys_hypre_detail.hpp`](../src/linsys_hypre_detail.hpp) | 提供 Hypre 生命周期计数和故障注入用的测试接口。 | [`hypre_lifecycle_snapshot_for_test`](../src/linsys_hypre_detail.hpp#L27)、[`set_hypre_failure_for_test`](../src/linsys_hypre_detail.hpp#L29) |
 | [`src/linsys_iccg.hpp`](../src/linsys_iccg.hpp) | 检查 ICCG 矩阵适用性、行缩放和原方程残差。 | [`admit_iccg_matrix`](../src/linsys_iccg.hpp#L122)、[`iccg_original_l2`](../src/linsys_iccg.hpp#L29) |
-| [`src/linsys_ij.cpp`](../src/linsys_ij.cpp) | 对压力行体积加权，组装并求解 IJ 矩阵，核验单精度回写残差。 | [`solve_ij`](../src/linsys_ij.cpp#L191) |
-| [`src/linsys_ij_detail.hpp`](../src/linsys_ij_detail.hpp) | 声明单层虚拟单元压力方程的分区 IJ 接口。 | [`solve_ij`](../src/linsys_ij_detail.hpp#L13) |
+| [`src/linsys_ij.cpp`](../src/linsys_ij.cpp) | 对压力行体积加权，组装分区 IJ 矩阵，核验原方程与压力增量舍入后的残差。 | [`solve_ij`](../src/linsys_ij.cpp#L191) |
+| [`src/linsys_ij_detail.hpp`](../src/linsys_ij_detail.hpp) | 声明单层虚拟单元压力方程的分区 IJ 接口。 | [`solve_ij`](../src/linsys_ij_detail.hpp#L19) |
 | [`src/linsys_krylov.cpp`](../src/linsys_krylov.cpp) | 统一 Krylov 求解前检查和收敛核验。 | [`prepare_solve`](../src/linsys_krylov.cpp#L310)、[`audit_convergence`](../src/linsys_krylov.cpp#L475) |
 | [`src/linsys_krylov_detail.hpp`](../src/linsys_krylov_detail.hpp) | 定义局部内积、标量视图校验及 Krylov 共享工具。 | [`local_dot_pair`](../src/linsys_krylov_detail.hpp#L204)、[`valid_scalar_view`](../src/linsys_krylov_detail.hpp#L151) |
 | [`src/linsys_krylov_ops.cpp`](../src/linsys_krylov_ops.cpp) | 实现跨进程范数和基向量线性组合。 | [`global_norm`](../src/linsys_krylov_ops.cpp#L252)、[`add_scaled_basis`](../src/linsys_krylov_ops.cpp#L112) |
@@ -395,7 +396,7 @@
 | [`src/pdf_flux_detail.hpp`](../src/pdf_flux_detail.hpp) | 根据局部通量扫描结果修正统计面通量。 | [`correct_statistical_flux`](../src/pdf_flux_detail.hpp#L244)、[`LocalFluxSweep`](../src/pdf_flux_detail.hpp#L75) |
 | [`src/pdf_gas.cpp`](../src/pdf_gas.cpp) | 汇总物理随机场反应增量和释热，恢复逐场温度、密度与统计矩。 | [`PdfGas::react`](../src/pdf_gas.cpp#L97)、[`PdfGas::refresh`](../src/pdf_gas.cpp#L144) |
 | [`src/pdf_gas_detail.hpp`](../src/pdf_gas_detail.hpp) | 定义变物种数 PDF 逐单元计算与诊断接口。 | [`PdfGas`](../src/pdf_gas_detail.hpp#L13) |
-| [`src/pdf_kerosene.cpp`](../src/pdf_kerosene.cpp) | 使用原始煤油焓和比摩尔数推进四个物理场及辅助场。 | [`recover_kerosene`](../src/pdf_kerosene.cpp#L310)、[`advance_kerosene`](../src/pdf_kerosene.cpp#L230) |
+| [`src/pdf_kerosene.cpp`](../src/pdf_kerosene.cpp) | 使用原始煤油焓和比摩尔数推进四个物理场及辅助场。 | [`recover_kerosene`](../src/pdf_kerosene.cpp#L315)、[`advance_kerosene`](../src/pdf_kerosene.cpp#L235) |
 | [`src/pdf_kerosene_detail.hpp`](../src/pdf_kerosene_detail.hpp) | 声明煤油四步反应的物性恢复、PDF 输运和混合统计入口。 | [`recover_kerosene`](../src/pdf_kerosene_detail.hpp#L15)、[`advance_kerosene`](../src/pdf_kerosene_detail.hpp#L20) |
 | [`src/pdf_kerosene_mix.cpp`](../src/pdf_kerosene_mix.cpp) | 在首个统计时刻按各物种的反应响应和速度梯度更新混合参数。 | [`update_kerosene_mixing`](../src/pdf_kerosene_mix.cpp#L218) |
 | [`src/pdf_mix_iem.cpp`](../src/pdf_mix_iem.cpp) | 计算 IEM 微混合频率与向均值弛豫的源项。 | [`PdfIem::rates`](../src/pdf_mix_iem.cpp#L32)、[`iem_source`](../src/pdf_mix_iem.cpp#L7) |
@@ -493,7 +494,7 @@
 | [`src/io_case_json.cpp`](../src/io_case_json.cpp) | 解析 JSON 中的喷雾、随机场和各面边界配置。 | [`parse_spray`](../src/io_case_json.cpp#L604)、[`parse_esf`](../src/io_case_json.cpp#L523) |
 | [`src/io_case_json_detail.hpp`](../src/io_case_json_detail.hpp) | 声明 JSON 对象键检查及浸入边界重构策略解析。 | [`object_has_exact_keys`](../src/io_case_json_detail.hpp#L15)、[`parse_ibm_reconstruction_policy`](../src/io_case_json_detail.hpp#L23) |
 | [`src/io_case_wire_detail.hpp`](../src/io_case_wire_detail.hpp) | 集中管理算例广播格式的协议标识和模型开关位。 | [`kWireVersion`](../src/io_case_wire_detail.hpp#L14)、[`kReactionWireFlag`](../src/io_case_wire_detail.hpp#L30) |
-| [`src/io_coast_case.cpp`](../src/io_coast_case.cpp) | 将研究输入和等价 JSON 映射到同一配置，换算续算目标和方程迭代上限。 | [`read_coast_input`](../src/io_coast_case.cpp#L875)、[`CoastCase::cycles`](../src/io_coast_case.cpp#L858) |
+| [`src/io_coast_case.cpp`](../src/io_coast_case.cpp) | 将研究输入和等价 JSON 映射到同一配置，换算续算目标和方程迭代上限。 | [`read_coast_input`](../src/io_coast_case.cpp#L879)、[`CoastCase::cycles`](../src/io_coast_case.cpp#L862) |
 | [`src/io_coast_case_detail.hpp`](../src/io_coast_case_detail.hpp) | 描述原算例路径、时间和模型控制，区分不同 JSON 入口。 | [`CoastCase`](../src/io_coast_case_detail.hpp#L21)、[`is_coast_json`](../src/io_coast_case_detail.hpp#L87) |
 | [`src/io_coast_detail.hpp`](../src/io_coast_detail.hpp) | 管理分区具名数组、下标范围及原生检查点的二进制记录。 | [`CoastBlock`](../src/io_coast_detail.hpp#L38)、[`BlockArray`](../src/io_coast_detail.hpp#L20) |
 | [`src/io_coast_grid.cpp`](../src/io_coast_grid.cpp) | 读取原分区接口、顶点和面标记，计算单元中心和有符号雅可比行列式。 | [`read_coast_decomp`](../src/io_coast_grid.cpp#L188)、[`read_coast_grid`](../src/io_coast_grid.cpp#L196) |
@@ -510,7 +511,7 @@
 | [`src/io_coast_screen_detail.hpp`](../src/io_coast_screen_detail.hpp) | 约定日志路径、入口流量采样、CPU 计时及保存状态。 | [`CoastScreen`](../src/io_coast_screen_detail.hpp#L55)、[`CoastCpu`](../src/io_coast_screen_detail.hpp#L35) |
 | [`src/io_coast_spray.cpp`](../src/io_coast_spray.cpp) | 读写原喷雾粒子与相间交换历史，核对槽号、时层和分区。 | [`read_coast_spray`](../src/io_coast_spray.cpp#L225)、[`write_coast_spray`](../src/io_coast_spray.cpp#L232) |
 | [`src/io_coast_spray_detail.hpp`](../src/io_coast_spray_detail.hpp) | 定义粒子重启数据与配套气相动量、质量和能量源历史。 | [`CoastSprayState`](../src/io_coast_spray_detail.hpp#L21)、[`CoastSprayHistory`](../src/io_coast_spray_detail.hpp#L12) |
-| [`src/io_coast_start.cpp`](../src/io_coast_start.cpp) | 将输入、网格、边界、原档或原生状态连接成可推进的 COAST 分区。 | [`open_coast_archive`](../src/io_coast_start.cpp#L147) |
+| [`src/io_coast_start.cpp`](../src/io_coast_start.cpp) | 将输入、网格、边界、原档或原生状态连接成可推进的 COAST 分区。 | [`open_coast_archive`](../src/io_coast_start.cpp#L149) |
 | [`src/io_coast_visit.cpp`](../src/io_coast_visit.cpp) | 解析 VTK 字段选择，写出结构网格分块和 VisIt 索引。 | [`read_coast_visit`](../src/io_coast_visit.cpp#L227)、[`write_coast_visit_block`](../src/io_coast_visit.cpp#L270)、[`gas_visit`](../src/io_coast_visit.cpp#L387) |
 | [`src/io_coast_visit_detail.hpp`](../src/io_coast_visit_detail.hpp) | 定义 COAST 可视化通道及分块完成后的索引发布接口。 | [`CoastVisit`](../src/io_coast_visit_detail.hpp#L15)、[`write_coast_visit_index`](../src/io_coast_visit_detail.hpp#L33) |
 | [`src/io_evidence.cpp`](../src/io_evidence.cpp) | 编码运行核验记录并追加到证据文件。 | [`EvidenceWriter::append`](../src/io_evidence.cpp#L1334)、[`detail::runtime_encode_evidence_line`](../src/io_evidence.cpp#L1299) |
@@ -523,7 +524,7 @@
 | [`src/io_restart_detail.hpp`](../src/io_restart_detail.hpp) | 为重启读写测试定义可控的错误注入点。 | [`RestartFailurePoint`](../src/io_restart_detail.hpp#L10)、[`set_restart_failure_for_test`](../src/io_restart_detail.hpp#L19) |
 | [`src/io_screen.cpp`](../src/io_screen.cpp) | 向通用运行摘要文件追加一步的结果。 | [`ScreenWriter::append`](../src/io_screen.cpp#L19) |
 | [`src/io_service_plan.cpp`](../src/io_service_plan.cpp) | 根据输出计划和可用字段编译 I/O 服务。 | [`IoServicePlan::compile`](../src/io_service_plan.cpp#L25) |
-| [`src/io_spray_save.cpp`](../src/io_spray_save.cpp) | 在气相修正后更新喷雾和相间源，成组发布四个物理档案。 | [`SprayRun::finish`](../src/io_spray_save.cpp#L11)、[`SprayRun::publish`](../src/io_spray_save.cpp#L101) |
+| [`src/io_spray_save.cpp`](../src/io_spray_save.cpp) | 在气相修正后更新喷雾和相间源，成组发布四个物理档案。 | [`SprayRun::finish`](../src/io_spray_save.cpp#L11)、[`SprayRun::publish`](../src/io_spray_save.cpp#L107) |
 | [`src/io_spray_start.cpp`](../src/io_spray_start.cpp) | 读取两相时间层、入口和物性并按气相步号产生配对随机增量。 | [`open_spray_archive`](../src/io_spray_start.cpp#L117)、[`SprayRun::noise`](../src/io_spray_start.cpp#L191) |
 | [`src/io_tcr.cpp`](../src/io_tcr.cpp) | 核对原始有符号根、进度变量和分区身份，恢复或写出历史。 | [`init_tcr`](../src/io_tcr.cpp#L95)、[`write_tcr_history`](../src/io_tcr.cpp#L125) |
 | [`src/io_trial_snapshot.cpp`](../src/io_trial_snapshot.cpp) | 从已提交状态生成重启动、可视化和亚格子输出快照。 | [`ProductDriver::committed_restart_snapshot`](../src/io_trial_snapshot.cpp#L263)、[`ProductDriver::committed_output_snapshot`](../src/io_trial_snapshot.cpp#L21) |
