@@ -583,7 +583,8 @@ void init_coast_flux(CoastBlock& a, const CoastBoundary& bc) {
   wall.faces([&](int, int, int p, int q, int marker) {
     // A full-plane -2 selection can include solids. Only a fluid owner
     // exposes its restored ghost velocity to the initial mass flux.
-    if (marker == -1 || marker == -6 || (marker == -2 && wall.fluid[p])) open[q] = 1;
+    if (marker == -1 || marker == -6 || (marker == -2 && wall.fluid[p]))
+      open[q] = !a.liquid || wall.fluid[p];
   });
   auto* f = a.f("f");
   float* velocity[] = {f, f + a.n, f + 2 * a.n};

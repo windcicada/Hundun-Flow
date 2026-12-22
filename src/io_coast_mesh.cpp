@@ -446,6 +446,42 @@ struct Geometry {
     });
   }
 
+  // Intersect the segment joining the cell centers with the bilinear
+  // face. A component of the segment alone is insufficient on a skew grid.
+  float face_weight(int p,int d) const {
+    using D=std::array<double,3>;
+    const int h=stride[d], r=stride[(d+1)%3], s=stride[(d+2)%3];
+    D delta{},origin{},u{},w{},warp{};
+    for (int c=0;c<3;++c) {
+      const auto* q=v[c]+p;
+      origin[c]=x[c][p]-q[0];
+      delta[c]=x[c][p+h]-x[c][p];
+      u[c]=q[-r]-q[0]; w[c]=q[-s]-q[0];
+      warp[c]=q[0]+q[-r-s]-q[-r]-q[-s];
+    }
+    const auto triple=[](const D& a,const D& b,const D& c) {
+      return a[0]*(b[1]*c[2]-b[2]*c[1])+a[1]*(b[2]*c[0]-b[0]*c[2])+
+             a[2]*(b[0]*c[1]-b[1]*c[0]);
+    };
+    double t=.5, y=.5, z=.5;
+    for (int iter=0;iter<100;++iter) {
+      D rhs{},dy{},dz{};
+      double residual=0;
+      for (int j=0;j<3;++j) {
+        rhs[j]=-(origin[j]+delta[j]*t-u[j]*y-w[j]*z-warp[j]*y*z);
+        dy[j]=-u[j]-z*warp[j]; dz[j]=-w[j]-y*warp[j];
+        residual+=std::abs(rhs[j]);
+      }
+      const double det=triple(delta,dy,dz);
+      if (det==0.) break;
+      t+=triple(rhs,dy,dz)/det;
+      y+=triple(delta,rhs,dz)/det;
+      z+=triple(delta,dy,rhs)/det;
+      if (residual<=1.e-4 && std::isfinite(t)) return std::clamp(float(1.-t),0.f,1.f);
+    }
+    return interpolate(p,d);
+  }
+
   // On the axis-aligned mesh the normal row of the bilinear face
   // intersection is independent of the two tangential coordinates.
   // The differences are REAL*4, the intersection solve is REAL*8.
@@ -481,7 +517,7 @@ struct Geometry {
           const int base = j * stride[r] + k * stride[s];
           for (int i = start; i <= end; ++i) {
             const int p = base + i * stride[d];
-            weight[d][p] = interpolate(p, d);
+            weight[d][p] = a.routes ? face_weight(p,d) : interpolate(p,d);
           }
         }
     }

@@ -157,7 +157,11 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   // applying the pressure increment to this layer. The face prediction
   // still uses the midpoint density computed at sweep entry.
   bc.faces([&](int face,int i,int,int q,int mark) {
-    if (mark==-1) a.f("rho")[q]=bc.data[face][bc.fields*i+bc.fields-1];
+    if (mark==-1) {
+      const float value=bc.data[face][bc.fields*i+bc.fields-1];
+      a.f("rho")[q]=value;
+      if (a.liquid) centered[q]=value;
+    }
   });
   std::fill_n(gamma,a.n,a.dt);
   const Grid::Views vertex{a.f("xv"),a.f("yv"),a.f("zv")};

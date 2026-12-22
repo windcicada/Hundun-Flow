@@ -156,6 +156,15 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
   if (!recover_kerosene(a,*run.gas,in.pressure)) throw std::runtime_error("spray EOS recovery");
   a.prepare(in.root);
   if (!viscosity_kerosene(a,*run.gas)) throw std::runtime_error("spray viscosity");
+  // Some solid STL ghost centers lie across a physical open face.
+  // Only the interior owner determines whether inlet data are imposed.
+  const auto patch=predictor_boundary(a);
+  patch.faces([&](int face,int i,int p,int q,int mark) {
+    if (mark!=-1 || !patch.fluid[p]) return;
+    const float* row=patch.data[face]+i*patch.fields;
+    a.f("rho")[q]=row[patch.fields-1];
+    a.f("temp")[q]=row[patch.fields-3];
+  });
   init_coast_flux(a,{});
   if (!a.rank) std::printf("SPRAY input=%s step=%d liquid_step=%d pressure_Pa=%.9g Cs=%.8g "
                            "tcr=dynamic_cdphyso cold_root=1 seed=%d parcels=hundun_counter mach_drag=off "
