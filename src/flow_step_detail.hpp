@@ -8,11 +8,13 @@
 #include "flow_grid_detail.hpp"
 #include "flow_projection_detail.hpp"
 #include "flow_velocity_detail.hpp"
+#include "linsys_ij_detail.hpp"
 #include "turb_vreman_detail.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace hundun::detail {
@@ -62,10 +64,19 @@ struct FlowWork {
     const float scale = a.f("rnorm")[c], tol = a.f("tol")[c];
     const unsigned cap = a.i("icycl")[c];
     auto& comm = a.linear();
-    auto result = pressure
-        ? solve_projection(SolverMode::coast,rows.data(),x.data(),volume.data(),fluid.data(),
-                           box.nx,box.ny,box.nz,scale,tol,cap,a.small,comm)
-        : kBicgstab.solve(rows.data(),x.data(),box.nx,box.ny,box.nz,scale,tol,cap,a.small,comm);
+    PdfResult result{};
+    if (!pressure) {
+      result = kBicgstab.solve(rows.data(),x.data(),box.nx,box.ny,box.nz,scale,tol,cap,a.small,comm);
+    } else if (a.use_ij) {
+#ifdef HUNDUN_COAST_IJ
+      result = solve_ij(a,rows.data(),x.data(),volume.data(),fluid.data(),tol,int(cap));
+#else
+      return {0,0.f,std::numeric_limits<float>::infinity(),false};
+#endif
+    } else {
+      result = solve_projection(SolverMode::coast,rows.data(),x.data(),volume.data(),fluid.data(),
+                                box.nx,box.ny,box.nz,scale,tol,cap,a.small,comm);
+    }
     if (result.valid) {
       if (pressure) std::fill_n(trial,a.n,0.f);
       box.each(0,[&](const int*,int p,int q) { trial[p] = x[q]; });
