@@ -53,6 +53,7 @@ set(hundun_coast
   src/pdf_gas.cpp
   src/app_step.cpp
   src/io_coast_restart.cpp
+  src/io_coast_grid.cpp
   src/io_coast_spray.cpp
   src/spray_coast.cpp
   src/chem_coast_kerosene.cpp
