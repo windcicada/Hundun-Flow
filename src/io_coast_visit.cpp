@@ -87,7 +87,7 @@ using Planes = std::vector<float*>;
 void prepare(CoastBlock& a, std::vector<float>& data, Planes& field) {
   const int n = a.n;
   const int heat=fraction+a.pdf.species;
-  const int extra=a.variable_gas ? 4+a.pdf.species : 0;
+  const int extra=a.variable_gas ? 4+a.pdf.species : (a.scheme_d ? 3 : 0);
   field.resize(heat+1+extra);
   data.resize(field.size() * n);
   for (std::size_t d = 0; d < field.size(); ++d) field[d] = data.data() + d * n;
@@ -112,6 +112,11 @@ void prepare(CoastBlock& a, std::vector<float>& data, Planes& field) {
       for (int s = 1; s <= a.pdf.fields; ++s) sum += hdot[a.pdf.groups * p + s];
       field[heat][p] = sum / float(a.pdf.fields);
     }
+  }
+  if (a.scheme_d) {
+    int slot=heat;
+    for (auto name:{"tcr_kappa","tcr_eta","tcr_status"})
+      std::copy_n(a.f(name),n,field[++slot]);
   }
   if (!a.variable_gas) return;
   const int ns=a.pdf.species, width=a.pdf.components;
@@ -219,8 +224,13 @@ CoastVisit visit_fields(const std::vector<std::string>& species, bool material) 
 }
 } // namespace
 
-CoastVisit read_coast_visit(const Path& config, const std::vector<std::string>& species) {
+CoastVisit read_coast_visit(const Path& config, const std::vector<std::string>& species, bool scheme_d) {
   CoastVisit fields=visit_fields(species,false);
+  if (scheme_d) {
+    fields.names.emplace_back("06_TCR_kappa");
+    fields.names.emplace_back("06_TCR_online_eta");
+    fields.names.emplace_back("06_TCR_online_root_status");
+  }
   std::map<std::string, bool> active;
   for (const auto& name : fields.names)
     if (!active.emplace(lower(name), false).second)
@@ -264,7 +274,7 @@ void write_coast_visit_block(const Path& directory, CoastBlock& a, const CoastVi
   std::exception_ptr error;
   Path path;
   const int heat=fraction+a.pdf.species;
-  const int last=heat+(a.variable_gas ? 4+a.pdf.species : 0);
+  const int last=heat+(a.variable_gas ? 4+a.pdf.species : (a.scheme_d ? 3 : 0));
   const int channels=last+1-density-int(a.variable_gas);
   try {
     path = directory / domain(step, a.rank);

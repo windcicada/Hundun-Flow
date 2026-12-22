@@ -183,7 +183,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     }
     out.layout={{a.nx,a.ny,a.nz},input.fields,
                 std::vector<std::string>(JlSpecies::names.begin(),JlSpecies::names.end())};
-    out.visit=read_coast_visit(input.vtk,out.layout.species);
+    out.visit=read_coast_visit(input.vtk,out.layout.species,a.scheme_d);
     c.identity=block_id(a,input);
     if (resume) {
       if (c.expected_case!=c.identity)

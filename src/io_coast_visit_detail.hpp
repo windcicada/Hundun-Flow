@@ -21,7 +21,7 @@ struct CoastVisit {
 
 // Read the explicit field selection before stepping, on every rank.
 CoastVisit read_coast_visit(const std::filesystem::path& config,
-                            const std::vector<std::string>& species);
+                            const std::vector<std::string>& species, bool scheme_d=false);
 
 // Collective on block.comm. Use the committed state and a shared output
 // directory. Coordinates and ghost closure use scratch storage exclusively.
