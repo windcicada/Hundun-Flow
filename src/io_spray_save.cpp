@@ -10,16 +10,16 @@ namespace hundun::detail {
 
 bool SprayRun::finish(CoastBlock& a) {
   // Keep the imbalance of the actual projected equation separate from
-  // the change of the harmonic mixture inventory. Field zero supplies
-  // the reduced-noise rate used in the pressure equation.
+  // the independent double-precision inventory and auxiliary EOS rate.
   const auto* flag=a.i("imbflag");
   const auto *rate=a.f("drhodt"),*rho=a.f("rho"),*old=a.f("rhold"),*vol=a.f("ajc");
   const auto *u=a.f("gi"),*v=a.f("gj"),*w=a.f("gk");
   const PdfLayout box{a.nx,a.ny,a.nz};
-  double ledger[8]{};
+  double ledger[9]{};
   box.each(0,[&](const int*,int p,int q) {
     if (!flag[p]) return;
     const double storage=double(rate[p])*vol[p];
+    const double projected=double((rho[p]-old[p])/a.dt)*vol[p];
     const double change=(double(rho[p])-old[p])*vol[p]/a.dt;
     const double net=(double(u[p+1])-u[p])+(double(v[p+a.sy])-v[p])+(double(w[p+a.sz])-w[p]);
     const double source=-state.mass_kg_s[q];
@@ -27,17 +27,19 @@ bool SprayRun::finish(CoastBlock& a) {
     ledger[1]+=change;
     ledger[2]+=net;
     ledger[3]+=source;
-    ledger[4]+=storage+net-source;
-    ledger[5]+=std::abs(storage+net-source);
+    ledger[4]+=projected+net-source;
+    ledger[5]+=std::abs(projected+net-source);
     ledger[7]+=std::abs(change+net-source);
-    ledger[6]+=std::abs(storage)+std::abs(net)+std::abs(source);
+    ledger[8]+=projected;
+    ledger[6]+=std::abs(projected)+std::abs(net)+std::abs(source);
   });
-  MPI_Allreduce(MPI_IN_PLACE,ledger,8,MPI_DOUBLE,MPI_SUM,a.comm);
+  MPI_Allreduce(MPI_IN_PLACE,ledger,9,MPI_DOUBLE,MPI_SUM,a.comm);
   for (double term:ledger) if (!std::isfinite(term)) return false;
   if (!a.rank) std::printf("CONTINUITY kg_s storage_aux=%.12g storage_carrier=%.12g net=%.12g source=%.12g "
-      "residual=%.12g L1=%.12g magnitude=%.12g projected=%.12g carrier_residual=%.12g carrier_L1=%.12g\n",
+      "residual=%.12g L1=%.12g magnitude=%.12g projected=%.12g carrier_residual=%.12g carrier_L1=%.12g aux_residual=%.12g\n",
       ledger[0],ledger[1],ledger[2],
-      ledger[3],ledger[4],ledger[5],ledger[6],ledger[0],ledger[1]+ledger[2]-ledger[3],ledger[7]);
+      ledger[3],ledger[4],ledger[5],ledger[6],ledger[8],ledger[1]+ledger[2]-ledger[3],ledger[7],
+      ledger[0]+ledger[2]-ledger[3]);
   if (!update_kerosene_mixing(a,*gas)) return false;
   // Finish the gas boundary pass before particles sample the two-layer
   // velocity storage. Do not clear the exchanged mechanical pressure.

@@ -217,6 +217,9 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   using Grid = CorrectionGrid;
   const auto g = flow_grid(a);
   auto* f = a.f("f");
+  // The spray carrier is the harmonic density at both time levels.
+  // Its auxiliary EOS rate remains available for the independent audit.
+  const auto* old_carrier=a.liquid ? a.f("rhold") : nullptr;
   auto* dp = f+3*a.n;
   auto* previous_field = a.f("fold");
   auto* centered = a.f("rhobar");
@@ -272,7 +275,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
     if (a.compressible) g.compress(row,p,marks,derivative);
     if (a.liquid && g.flag[p])
       row.rhs-=a.liquid->mass_kg_s[work.compact(p)]/std::abs(g.volume[p]);
-    row.rhs -= g.rate[p];
+    row.rhs -= old_carrier ? (g.density[p]-old_carrier[p])/g.dt : g.rate[p];
     g.external(row,p,marks,mass,a.compressible || a.liquid);
     const float diagonal=row.center;
     g.immersed(row,p,marks);

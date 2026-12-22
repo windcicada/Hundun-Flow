@@ -75,6 +75,69 @@ struct Rates {
   }
 };
 
+// Paired signs do not cancel when the four gradients and TVD weights differ.
+// Match the deterministic transport moment before any nonlinear reaction.
+// For each independent species the least-change nonnegative projection is
+// x_i = max(y_i - shift, 0), with sum(x_i) = 4 * target. The enthalpy
+// shift is unconstrained and leaves all pairwise differences intact.
+bool match_moment(const Cell::Scalar& target, Cell::Ensemble& y,
+                  const Cell::Moles& weight, int inert) {
+  constexpr int count=std::tuple_size_v<Cell::Ensemble>;
+  double rest[count]{}, base=0.;
+  for (int j=0;j<8;++j) {
+    if (j==inert) continue;
+    // Subtract the largest entry first so a trace target remains
+    // representable even if one field carries the entire species.
+    double top=0.;
+    if (j!=7) for (const auto& field:y) top=std::max(top,double(field[j]));
+    double sum=0.;
+    for (const auto& field:y) sum+=field[j]-top;
+    const double total=count*double(target[j]);
+    double shift=(sum-total)/count;
+    if (j==7) {
+      for (auto& field:y) field[j]=float(field[j]-shift);
+      continue;
+    }
+    if (total==0.) {
+      for (auto& field:y) field[j]=0.f;
+      continue;
+    }
+    for (int active=count;active>1;) {
+      int kept=0;
+      sum=0.;
+      for (const auto& field:y) if (field[j]-top>shift) {
+        ++kept;
+        sum+=field[j]-top;
+      }
+      if (kept==active) break;
+      if (!kept) return false;
+      active=kept;
+      shift=(sum-total)/active;
+    }
+    base+=target[j]*weight[j];
+    for (int i=0;i<count;++i) {
+      y[i][j]=float(std::max(0.,(y[i][j]-top)-shift));
+      rest[i]+=y[i][j]*weight[j];
+    }
+  }
+  // A negative nitrogen remainder requires contracting the deviations
+  // about the target, never independently normalizing the realizations.
+  const double peak=*std::max_element(rest,rest+count);
+  if (peak>1.) {
+    if (base>1.+std::numeric_limits<float>::epsilon()) return false;
+    const double factor=base<1. ? (1.-base)/(peak-base) : 0.;
+    for (auto& field:y)
+      for (int j=0;j<7;++j) if (j!=inert)
+        field[j]=float((1.-factor)*target[j]+factor*field[j]);
+  }
+  for (auto& field:y) {
+    double used=0.;
+    for (int j=0;j<7;++j) if (j!=inert) used+=field[j]*weight[j];
+    field[inert]=float(std::max(0.,1.-used)/weight[inert]);
+  }
+  return true;
+}
+
 struct Stage {
   const CoastKerosene& gas;
   Species id;
@@ -88,13 +151,37 @@ struct Stage {
   std::vector<float> old_density;
   std::array<float,8> psr{};
 
+  // Track the finite-sample drift and the ensemble variance independently.
+  // All integrals use the incoming physical mass, excluding ghosts.
+  const float* volume;
+  double budget[8]{};
+  float error[2]{};
+  void measure(int p,const Cell::Scalar& target,const Cell::Ensemble& y,bool after) {
+    const double mass=double(carrier_rho[p])*volume[p];
+    const int offset=after ? 4 : 0;
+    for (int j=0;j<8;++j) {
+      const int h=j==7;
+      const double w=h ? 1. : gas.weight()[j];
+      double avg=0.,square=0.;
+      for (const auto& f:y) avg+=.25*double(f[j]);
+      for (const auto& f:y) {
+        const double d=(f[j]-avg)*w;
+        square+=.25*d*d;
+      }
+      const double gap=std::abs(avg-target[j])*w;
+      budget[offset+h]+=mass*gap;
+      budget[offset+2+h]+=mass*square;
+      if (after) error[h]=std::max(error[h],float(gap));
+    }
+  }
+
   Stage(CoastBlock& a,const CoastKerosene& chemistry,const CoastSprayState& spray)
     : gas(chemistry), id(gas), streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")},
       liquid{spray.mass_kg_s.data(),spray.heat_w.data(),a.f("field_temperature"),
              gas.plan().inverse[id.fuel],gas.plan().groups,float(gas.weight()[id.fuel])},
       small(a.small), activation(a.arrays["kerosene_activation"].allocate<int>(a.n)),
       carrier_t(a.f("temp")), carrier_rho(a.f("rho")),
-      old_density(carrier_rho,carrier_rho+a.n) {}
+      old_density(carrier_rho,carrier_rho+a.n), volume(a.f("ajc")) {}
 
   float fraction(const float* x) const { return id.fraction(x,streams); }
 
@@ -161,6 +248,11 @@ struct Stage {
       for (auto& y:physical) id.bound(y,gas.weight(),small);
     }
     work.defect=std::max(work.defect,Cell::close(physical,gas.weight(),id.n2));
+    if (fluid) {
+      measure(p,aux,physical,false);
+      if (!match_moment(aux,physical,gas.weight(),id.n2)) return false;
+      measure(p,aux,physical,true);
+    }
     Cell::Thermal before{};
     if (!Cell::refresh(model.thermal,aux,physical,model.reference_pressure,
                        model.reference_pressure,fluid,before)) return false;
@@ -224,6 +316,13 @@ struct Stage {
   }
 
   void report(CoastBlock& a,ReactingWork& w) {
+    MPI_Allreduce(MPI_IN_PLACE,budget,8,MPI_DOUBLE,MPI_SUM,a.comm);
+    MPI_Allreduce(MPI_IN_PLACE,error,2,MPI_FLOAT,MPI_MAX,a.comm);
+    if (!a.rank) std::printf("PDF MOMENT method=bounded auxiliary=transported "
+        "Y_L1_kg=%.12g h_L1_J=%.12g var_Y_kg=%.12g var_h_J2_kg=%.12g "
+        "end_Y_L1_kg=%.12g end_h_L1_J=%.12g end_var_Y_kg=%.12g end_var_h_J2_kg=%.12g "
+        "peak_Y=%.9g peak_h_J_kg=%.9g\n",budget[0],budget[1],budget[2],budget[3],
+        budget[4],budget[5],budget[6],budget[7],double(error[0]),double(error[1]));
     w.delta_t=a.maximum(w.delta_t);
     w.relative_rho=a.maximum(w.relative_rho);
     if (!a.rank) std::printf("COAST REACTOR THERMO REFRESH first_field=0 max_dT_K=%.9g max_relative_drho=%.9g\n",

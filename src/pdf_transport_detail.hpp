@@ -264,6 +264,8 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     });
   };
 
+  std::vector<float*> overlap;
+  if constexpr (shared) if (time.liquid) overlap.resize(components);
   return advance_pdf(fields,species,[&](PdfEquation e) {
     e.heat=int(e.component)==heat;
     const int base = int(e.field)*components;
@@ -272,9 +274,15 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     trace.begin(e);
     if (e.component == 0) {
       workspace.reset();
+      // For spray, field zero is reconstructed from an archive with no
+      // second auxiliary halo. TVD needs both layers of the current sweep.
+      if constexpr (shared) if (time.liquid) {
+        for (int j=0;j<components;++j) overlap[j]=scalars[base+j].value;
+        comm.exchange(overlap.data(),components,2,2);
+      }
       sweep(base,e.field==0 && e.sweep==0);
     }
-    // Keep the incoming overlap, including during the second sweep.
+    // Gas-only decks keep the incoming overlap on both sweeps.
     box.each(1,[&](const int*,int p,int q) { x[q] = scalar.value[p]; });
     if (e.component<std::size_t(grouped)) {
       if (const auto lane=e.component%tile) {
@@ -288,8 +296,7 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     if constexpr (std::is_same_v<Trace,PdfCounts>) trace.end(result,e.component);
     else trace.end(result);
     if (!result.valid) return false;
-    // Only the owned solution changes. The next sweep sees it, while the
-    // old field and its incoming overlaps retain their step-start values.
+    // Updating the current sweep never changes the step-start history.
     int index = 0;
     box.each(0,[&](const int*,int p,int q) {
       scalar.value[p] = x[q];
