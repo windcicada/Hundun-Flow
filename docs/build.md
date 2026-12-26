@@ -10,6 +10,8 @@ Linux 构建需要 CMake 3.21 及以上、C 编译器、C++17 编译器、MPI 3 
 
 [完整命令](../README.md#build)包括双精度 DVODE 的本地构建。五例皆需设置 DVODE 和 GNU Fortran 运行时。GTMC 使用 MPICH 与 HYPRE IJ，CMake 通过 `HUNDUN_COAST_IJ_LIBRARY` 指定绝对路径。Make 可用 `CMAKE_ARGS="-DHUNDUN_COAST_IJ_LIBRARY=/absolute/path/to/libHYPRE.so"`。此项与 HYPRE Struct 适配器互斥。准备算例时才需 Python 版 Cantera。为避免依赖混用，切换工具链或外部库时另建构建目录。
 
+[单卡 CUDA 构建](gpu.md)提供完整程序与独立算子库两种配置。默认 CPU 构建无需 CUDA。
+
 ## 常用命令
 
 ```sh
