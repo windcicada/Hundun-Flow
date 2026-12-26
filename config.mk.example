@@ -10,6 +10,10 @@
 # The COAST JL4 path requires both, built for this toolchain and MPI environment.
 # HUNDUN_DVODE_LIBRARY = $(HOME)/opt/coast/lib/dvode.o
 # HUNDUN_GFORTRAN_LIBRARY = $(HOME)/opt/coast/lib/libgfortran.so.5
+# HUNDUN_COAST_IJ_LIBRARY = $(HOME)/opt/coast/lib/libHYPRE.so
+# Optional single-block acoustic JL4 with HYPRE IJ. Set the actual device architecture.
+# HUNDUN_ENABLE_CUDA = ON
+# CMAKE_ARGS += -DCMAKE_CUDA_ARCHITECTURES=86
 
 # HUNDUN_ENABLE_REACTING_CANTERA = ON
 # HUNDUN_CANTERA_PACKAGE_ROOT = $(HOME)/opt/cantera

@@ -162,6 +162,16 @@ string(APPEND HUNDUN_BUILD_MANIFEST_CANONICAL
   "asan=${HUNDUN_ENABLE_ASAN}\n"
   "ubsan=${HUNDUN_ENABLE_UBSAN}\n"
   "hypre=${HUNDUN_ENABLE_HYPRE}\n")
+if(HUNDUN_ENABLE_CUDA)
+  get_target_property(device_options hundun_cuda COMPILE_OPTIONS)
+  string(APPEND HUNDUN_BUILD_MANIFEST_CANONICAL
+    "cuda_compiler=${CMAKE_CUDA_COMPILER_ID} ${CMAKE_CUDA_COMPILER_VERSION}\n"
+    "cuda_architectures=${CMAKE_CUDA_ARCHITECTURES}\n"
+    "cuda_options=${device_options}\n"
+    "cuda_flags=${CMAKE_CUDA_FLAGS} ${CMAKE_CUDA_FLAGS_${HUNDUN_BUILD_TYPE_UPPER}}\n")
+  file(SHA256 "${HUNDUN_COAST_IJ_LIBRARY}" cuda_ij_digest)
+  string(APPEND HUNDUN_BUILD_MANIFEST_CANONICAL "cuda_coast_ij_sha256=${cuda_ij_digest}\n")
+endif()
 if(HUNDUN_DVODE_LIBRARY)
   foreach(component IN ITEMS DVODE GFORTRAN)
     set(library "${HUNDUN_${component}_LIBRARY}")

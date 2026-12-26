@@ -92,8 +92,8 @@ struct ApplicationRunOptions {
   bool spray_volume_control{};
   bool acoustic{};  // finite pressure storage for explicit COAST archive runs
   bool mean_outlet{};  // evolve the mean outlet characteristic for a single gas exit
-  bool use_cuda{};     // request single-rank CUDA transport and pressure storage
   bool reuse_amg{};    // reuse one hierarchy within each acoustic gas correction loop
+  bool use_cuda{};     // request single-rank CUDA transport and pressure storage
 };
 
 inline constexpr std::size_t kNumericalFailureMassFractionCapacity = 64U;
