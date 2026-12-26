@@ -365,6 +365,16 @@ struct SnapshotFieldView {
   SnapshotSource source{SnapshotSource::registered_field};
 };
 
+// Optional, borrowed physical coordinates on a logically Cartesian topology.
+// Indices are global, including overlap centres in legacy output.
+struct SnapshotCoordinates {
+  virtual Real3 vertex(Int3 index) const noexcept = 0;
+  virtual Real3 centre(Int3 index) const noexcept = 0;
+
+ protected:
+  ~SnapshotCoordinates() = default;
+};
+
 // Borrowed metadata and fields, not an owning image or a checked epoch lease.
 struct CommittedOutputSnapshot {
   const CartesianGeometryPlan* geometry{};
@@ -379,6 +389,8 @@ struct CommittedOutputSnapshot {
   // owned cells, 0 = solid placeholder, 1 = fluid (the frozen EBTopology mask).
   Span<const std::uint8_t> cell_activity{};
   double pressure_reference{};
+  const SnapshotCoordinates* coordinates{};
+  bool standalone_piece{}; // each rank file can be opened by a serial VTK reader
 };
 
 struct StageTimingRecord {

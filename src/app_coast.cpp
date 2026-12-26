@@ -52,6 +52,16 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   }
   std::string file,sha,phase,closure,backend="auto",thermal="auto",limiter="shared";
   a.acoustic=options.acoustic;
+  a.mean_outlet=options.mean_outlet;
+  a.reuse_amg=options.reuse_amg;
+  if(a.reuse_amg && (!a.acoustic || coupled)) {
+    if(!a.rank) std::fprintf(stderr,"--reuse-amg requires the acoustic JL4 gas path\n");
+    return {StatusCode::invalid_case,10511U};
+  }
+  if(a.mean_outlet && (!a.acoustic || coupled)) {
+    if(!a.rank) std::fprintf(stderr,"--mean-outlet requires the acoustic JL4 gas path\n");
+    return {StatusCode::invalid_case,10511U};
+  }
   if (a.acoustic && (!original || variable || input.shared)) {
     if (!a.rank) std::fprintf(stderr,"--acoustic requires an original JL4 or kerosene archive\n");
     return {StatusCode::invalid_case,10511U};
@@ -182,12 +192,20 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
                 a.acoustic ? "gauge" : a.compress_row() ? "absolute" : "mechanical",
                 a.fixed_pressure() ? "reference" : "absolute",
                 a.acoustic ? (c.spray ? "total_energy" : "material") : a.compress_row() ? "pdf" : "none",int(a.compress_row()),
-                a.acoustic ? "impedance" : a.liquid ? "balanced" :
+                a.mean_outlet ? "mean_pressure" : a.acoustic ? "impedance" : a.liquid ? "balanced" :
                 a.compress_row() ? "pressure" : "zero_gradient",
                 a.smooth_flux() ? "smooth" : "cartesian",
                 a.routes ? "routed" : a.prescribe_air() ? "prescribed" : "interpolated",
                 a.force_tvd() ? "always" : "partition_mach",
                 a.acoustic || a.liquid ? "current" : "centered");
+    if(a.acoustic && !coupled)
+      std::printf("IJ_POLICY preconditioner=%s\n",a.reuse_amg ? "one_per_sweep" : "one_per_correction");
+    if(a.mean_outlet) {
+      std::printf("PDF_OVERLAP tvd=current_sweep depth=2 outlet_moments=post_work\n");
+      std::printf("JL4_THERMO minimum_K=%.10g nitrogen_cp_tangent_below_K=%.10g enthalpy_repair=off pdf_enthalpy=%s\n",
+                  model.thermal.minimum_temperature,model.thermal.cold.edge,
+                  model.scheme_d && !a.shared ? "conservative" : "off");
+    }
     std::printf("PDF matrix=per_sweep rhs=%d factor=shared halo=batched moments=%d thermal=%d\n",
                 a.pdf.components,a.pdf.components*(1+int(a.has("fsc2"))),a.has("heat_fg") ? 4 : 3);
     std::printf("PLAN fields=%d auxiliary=1 species=%d passes=%d equations=%d order=",

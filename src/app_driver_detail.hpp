@@ -90,6 +90,8 @@ SolverMode case_mode(const std::filesystem::path& root) noexcept;
 
 Status run_coast(MPI_Comm, const ApplicationRunOptions&, ApplicationRunReport&, bool,
                  LocalPhaseTimer<9U>&);
+Status run_supersonic(MPI_Comm, const ApplicationRunOptions&, ApplicationRunReport&, bool,
+                      LocalPhaseTimer<9U>&);
 
 Status run_plan(MPI_Comm communicator, const ApplicationRunOptions& options,
                 const RunPlan& plan, ApplicationRunReport& report) noexcept;

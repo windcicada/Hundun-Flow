@@ -116,6 +116,9 @@ struct HaloTopology {
   bool periodic_x{};
   bool periodic_y{};
   bool periodic_z{};
+  // Opt in when the caller owns physical boundaries and local periodicity.
+  // An axis with no peer then needs neither an exchange layer nor padding.
+  bool peer_storage_only{};
 };
 
 class HaloTicket {

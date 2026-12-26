@@ -188,7 +188,10 @@ Status VisitWriter::write_legacy(MPI_Comm comm,const std::filesystem::path& dire
     ascii(bytes,header.str());
     const Span<const double> coordinates[]{snapshot.geometry->x().centres(),snapshot.geometry->y().centres(),snapshot.geometry->z().centres()};
     for(int z=0;z<dims[2];++z)for(int y=0;y<dims[1];++y)for(int x=0;x<dims[0];++x) {
-      real(bytes,coordinates[0].data[begin.x+x]);real(bytes,coordinates[1].data[begin.y+y]);real(bytes,coordinates[2].data[begin.z+z]);
+      const Int3 i{begin.x+x,begin.y+y,begin.z+z};
+      const auto p=snapshot.coordinates?snapshot.coordinates->centre(i):
+          Real3{coordinates[0].data[i.x],coordinates[1].data[i.y],coordinates[2].data[i.z]};
+      real(bytes,p.x);real(bytes,p.y);real(bytes,p.z);
     }
     ascii(bytes,"\nPOINT_DATA "+std::to_string(points)+"\n");
     std::size_t component=0;

@@ -34,6 +34,8 @@ On an allocation of 120 ranks, run the command printed by the preparer. Inspect 
 
 ## Solver and development
 
+See the [mean outlet and pressure storage notes](docs/coast.md#mean-outlet) for the experimental JL4 gas option and the [density-based interface](docs/schemes.md#gas-run) for separate structured gas inputs. Use the original input, solver mode and checkpoint family together when resuming a run.
+
 - [Partitioned inputs and pressure choices](docs/coast.md) · [Continuation](docs/restart.md) · [Numerical methods](docs/schemes.md)
 - [Gas mechanisms](docs/mechanisms.md) · [Models](docs/models.md) · [Extension guide](docs/development/extension-guide.md)
 - [Build and installation](docs/build.md) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md)

@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "app_control_detail.hpp"
+#include "app_driver_detail.hpp"
+#include "io_output_detail.hpp"
+#include "supersonic_case_detail.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+
+namespace hundun::detail {
+namespace {
+constexpr Status kControl{StatusCode::invalid_case,863U};
+constexpr Status kMpi{StatusCode::mpi_failure,864U};
+
+Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunReport& report,
+               double& ceiling) {
+  auto& c=run.input;
+  const auto comm=run.comm;
+  report.failure_phase=ApplicationFailurePhase::case_compile;
+  auto status=output_collective_stage(comm,[&]() -> Status {
+    if(options.initial_state || options.observe_mg_cost ||
+       options.restart_history_policy!=RestartHistoryPolicy::require_compatible ||
+       options.restart_storage_compatibility!=RestartStorageCompatibility::strict ||
+       !std::isfinite(ceiling) || ceiling<0.) return kControl;
+    return read_gas_case(options.case_root,c);
+  });
+  if(!status) return status;
+  auto lo=c.identity,hi=c.identity;
+  if(ceiling==0.) ceiling=std::numeric_limits<double>::max();
+  if(MPI_Allreduce(MPI_IN_PLACE,&lo,1,MPI_UINT64_T,MPI_MIN,comm)!=MPI_SUCCESS ||
+     MPI_Allreduce(MPI_IN_PLACE,&hi,1,MPI_UINT64_T,MPI_MAX,comm)!=MPI_SUCCESS ||
+     MPI_Allreduce(MPI_IN_PLACE,&ceiling,1,MPI_DOUBLE,MPI_MIN,comm)!=MPI_SUCCESS) return kMpi;
+  if(lo!=hi) return kControl;
+  const auto cells=c.mesh.exact_cells;
+  if(cells.x==1 && cells.y==1 && cells.z==1 && (run.size!=1 ||
+     (ceiling==std::numeric_limits<double>::max() && !(options.end_time>0.)))) return kControl;
+  if(!run.rank && c.grid.reaction)
+    std::fprintf(stdout,"GAS chemistry=constant_volume integrator=cvode_bdf requested=%s rates=direct "
+                 "reason=continuous_nasa7_variable_temperature start_K=%.0f..%.0f\n",
+                 c.rates.c_str(),GasReaction::minimum_k,GasReaction::maximum_k);
+  if(!run.rank && !c.phase.empty())
+    std::fprintf(stdout,"GAS phase=%s sha256=%s species=%zu closure=%s transport=%s\n",
+                 c.phase.c_str(),c.digest.c_str(),c.names.size(),c.names.back().c_str(),
+                 c.grid.transport?"mixture":"off");
+  const auto ns=c.gas.thermo().independent_species_count();
+  if(!run.rank && c.transport.vreman()) {
+    const auto& sub=c.transport.turbulence;
+    std::fprintf(stdout,"GAS turbulence=vreman coefficient=%.8g Pr_t=%.8g Sc_t=%.8g\n",
+                 sub.vreman_coefficient,sub.turbulent_prandtl,sub.turbulent_schmidt);
+  }
+  report.product=c.identity;
+  report.failure_phase=ApplicationFailurePhase::product_compile;
+  const GeometryBudget budget{1024*1024,2048+256*ns};
+  status=CartesianGeometryCompiler::compile(comm,c.mesh,budget,run.geometry,run.patch);
+  if(!status) return status;
+  report.failure_phase=ApplicationFailurePhase::initialize;
+  status=output_collective_stage(comm,[&]() { return initialize_gas(run); });
+  if(!status) return status;
+  if(!c.velocity_file.empty()) {
+    status=load_gas_velocity(run);
+    if(!status) return status;
+    report.product=c.identity;
+  }
+  if(run.size>1) {
+    status=run.exchange.prepare(comm,run.patch,c.grid,c.control.scheme,ns);
+    if(!status) return status;
+    c.grid.exchange=&run.exchange;
+  }
+  if(!c.widths.empty() && c.grid.exchange) {
+    status=sync_gas_widths(run);
+    if(!status) return status;
+  }
+  if(!c.solids.empty()) {
+    status=sync_gas_solids(run);
+    if(!status) return status;
+  }
+  if(!options.restart_directory.empty()) {
+    report.failure_phase=ApplicationFailurePhase::restart_load;
+    status=read_gas_restart(run,options.restart_directory,report);
+    if(!status) return status;
+  }
+  return output_create_directory(comm,run.rank,options.run_directory,&report.io_failure);
+}
+
+void account(GasLedger& ledger,const GasStepReport& step) noexcept {
+  ledger.add(step.boundary_change,step.wall_impulse_x,step.production);
+  ledger.last_dt=step.dt;
+  ledger.retries+=step.halvings;
+  ledger.cuts+=step.downgraded_faces;
+  ledger.failed+=step.failed_cells;
+  ledger.shared+=step.shared_faces;
+  ledger.reduced+=step.shared_downgrades;
+  ledger.contacts+=step.contact_faces;
+}
+}  // namespace
+
+Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
+                      ApplicationRunReport& report,bool trace,LocalPhaseTimer<9U>& timer) {
+  GasRun run;
+  run.comm=comm;
+  if(MPI_Comm_rank(comm,&run.rank)!=MPI_SUCCESS ||
+     MPI_Comm_size(comm,&run.size)!=MPI_SUCCESS) return kMpi;
+  auto ceiling=options.time_limits.maximum_dt;
+  auto status=prepare(run,options,report,ceiling);
+  if(!status) return status;
+  auto& c=run.input;
+  const auto& root=options.run_directory;
+  std::array<int,2> requests{};
+  auto advance=[&](StepStamp& stamp) -> Status {
+    timer.phase(1);
+    report.failure_phase=ApplicationFailurePhase::time_control;
+    const auto t=report.final_time;
+    const auto cap=options.end_time>0.?std::min(ceiling,options.end_time-t):ceiling;
+    if(!(cap>0. && t+cap>t) || report.accepted_steps==UINT64_MAX) return kControl;
+    report.failure_phase=ApplicationFailurePhase::advance;
+    timer.phase(2);
+    auto result=run.stepper.advance(c.gas,c.grid,c.control,run.view(),cap,run.step);
+    if(!result) return result;
+    const auto& step=run.step;
+    if(!(t+step.dt>t)) return {StatusCode::numerical_failure,863U};
+    timer.phase(3);
+    account(run.ledger,step);
+    const bool at_end=options.end_time>0. && step.dt==options.end_time-t;
+    stamp={report.accepted_steps+1,at_end?options.end_time:t+step.dt,true};
+    if(trace && !run.rank)
+      std::fprintf(stdout,"GAS step=%llu t=%.17g dt=%.17g cfl=%.9g retries=%u\n",
+                   static_cast<unsigned long long>(stamp.step),stamp.time,step.dt,
+                   step.peak_cfl,step.halvings);
+    return {};
+  };
+  auto poll=[&](WriteRequest& request) {
+    requests={};
+    auto result=application_requests(comm,run.rank,root,requests);
+    if(result) request={requests[0]!=0,requests[1]!=0,requests[0]!=0};
+    return result;
+  };
+  auto publish=[&](const WriteSchedule& due) -> Status {
+    Status result;
+    if(c.grid.surface_budget && options.diagnostics_interval &&
+       (due.diagnostics || report.accepted_steps==1) && run.step.dt>0.) {
+      report.failure_phase=ApplicationFailurePhase::screen;
+      result=write_gas_residual(run,options,report);
+      if(!result) return result;
+    }
+    if(due.visit) {
+      timer.phase(4);
+      report.failure_phase=ApplicationFailurePhase::visit;
+      result=write_gas_fields(run,options,report);
+    }
+    if(result && (due.monitor || due.diagnostics)) {
+      timer.phase(5);
+      report.failure_phase=ApplicationFailurePhase::screen;
+      result=write_gas_balance(run,options,report,due.monitor,due.diagnostics);
+    }
+    if(result && due.restart) {
+      timer.phase(6);
+      report.failure_phase=ApplicationFailurePhase::restart;
+      result=write_gas_restart(run,root,report);
+    }
+    timer.phase(3);
+    if(result && (requests[0] || requests[1]))
+      result=application_acknowledge(comm,run.rank,root,requests,report.accepted_steps,report.final_time);
+    if(result && (due.done() || due.monitor || due.visit || due.restart))
+      result=application_status(comm,run.rank,root,
+        due.stopping?"stopped":due.last?"completed":"ready",report.accepted_steps,report.final_time);
+    return result;
+  };
+  status=run_window(options,report,IntervalOrigin::absolute,advance,poll,publish);
+  if(!status) (void)application_status(comm,run.rank,root,"failed",report.accepted_steps,report.final_time);
+  return status;
+}
+}  // namespace hundun::detail

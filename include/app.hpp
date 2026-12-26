@@ -91,6 +91,8 @@ struct ApplicationRunOptions {
   // contribution to the volume moment without changing reactor inputs.
   bool spray_volume_control{};
   bool acoustic{};  // finite pressure storage for explicit COAST archive runs
+  bool mean_outlet{};  // evolve the mean outlet characteristic for a single gas exit
+  bool reuse_amg{};    // reuse one hierarchy within each acoustic gas correction loop
 };
 
 inline constexpr std::size_t kNumericalFailureMassFractionCapacity = 64U;

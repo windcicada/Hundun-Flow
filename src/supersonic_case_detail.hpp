@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "app.hpp"
+#include "mpi_supersonic_detail.hpp"
+#include "supersonic_transport_detail.hpp"
+#include "supersonic_gas_detail.hpp"
+#include "supersonic_reaction_detail.hpp"
+
+#include <array>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+struct yyjson_val;
+
+namespace hundun::detail {
+
+// All spans in gas and boundary states are bound to owned arrays. The
+// closure species is always the last entry in names, never transported.
+struct GasRegion {
+  Real3 lower{}, upper{};
+  GasConserved state{};
+  std::vector<double> density;
+};
+
+struct GasPatch {
+  unsigned side{};
+  Int3 lower{},upper{};
+  GasPort port;
+  std::vector<double> fractions;
+};
+
+struct GasChannel final : SnapshotCoordinates {
+  bool mapped{};
+  struct Station {int index; double x,lower,upper;};
+  std::vector<Station> stations;
+  std::vector<double> lower,upper,eta;
+  std::vector<GasColumn> columns;
+  const CartesianGeometryPlan* geometry{};
+  Real3 vertex(Int3 index) const noexcept override;
+  Real3 centre(Int3 index) const noexcept override;
+  Real3 face(Int3 cell,unsigned side,double& area) const noexcept;
+};
+
+struct GasCase {
+  CartesianMeshSpec mesh;
+  GasChannel channel;
+  SupersonicGas gas;
+  GasMechanism mechanism;
+  GasReaction reaction;
+  std::string phase, digest, rates;
+  std::filesystem::path velocity_file;
+  GasTransport transport;
+  GasGrid grid;
+  GasControl control;
+  PlanFingerprint identity{};
+  std::vector<std::string> names;
+  std::array<std::vector<double>,6> compositions;
+  std::vector<GasPatch> patches;
+  std::array<std::vector<GasPort>,6> ports;
+  std::array<bool,6> has_wall{};
+  std::vector<GasRegion> regions;
+  std::vector<double> areas;
+  std::vector<GasSolid> solids;
+  std::vector<std::uint16_t> labels;
+  std::vector<Real3> widths;
+};
+
+struct GasLedger {
+  // Per-rank SI integrals; only accepted RK steps contribute.
+  std::vector<double> initial, boundary, production;
+  std::vector<double> roundoff; // boundary, wall impulse, production
+  double wall{}, last_dt{};
+  std::uint64_t retries{}, cuts{}, failed{}, shared{}, reduced{}, contacts{};
+
+  // Large opposing impulses can nearly cancel on reduction. Keep the local
+  // Kahan carry across steps and include the old carry when merging shards.
+  void add(const std::vector<double>& flux,double force,const std::vector<double>& formed,
+           const double* prior=nullptr) noexcept {
+    std::size_t slot=0;
+    auto update=[&](double& total,double change) {
+      auto& error=roundoff[slot];
+      auto sum=[&](double value) {
+        const double delta=value-error;
+        const double next=total+delta;
+        error=(next-total)-delta;
+        total=next;
+      };
+      sum(change);
+      if(prior && prior[slot]!=0.) sum(-prior[slot]);
+      ++slot;
+    };
+    for(std::size_t k=0;k<boundary.size();++k) update(boundary[k],flux[k]);
+    update(wall,force);
+    for(std::size_t k=0;k<production.size();++k) update(production[k],formed[k]);
+  }
+};
+
+struct GasRun {
+  MPI_Comm comm{MPI_COMM_NULL};
+  int rank{}, size{};
+  GasCase input;
+  CartesianGeometryPlan geometry;
+  MeshPatch patch;
+  GasExchange exchange;
+  GasStepper stepper;
+  GasStepReport step;
+  std::vector<GasConserved> states;
+  std::vector<double> densities;
+  GasLedger ledger;
+
+  Span<GasConserved> view() noexcept { return {states.data(),states.size()}; }
+};
+
+Status read_gas_case(const std::filesystem::path& root, GasCase& input);
+Status initialize_gas(GasRun& run);
+bool gas_keys(yyjson_val* obj,std::initializer_list<std::string_view> allowed);
+bool gas_regions(yyjson_val* root,GasCase& input);
+bool gas_ports(yyjson_val* root,GasCase& input);
+bool gas_plane(const CartesianMeshSpec& mesh,unsigned d,double x,int& index);
+Status bind_gas_ports(GasRun& run);
+bool gas_mesh(yyjson_val* root,GasCase& input);
+bool gas_channel(yyjson_val* list,GasCase& input);
+Status gas_widths(GasRun& run);
+Status sync_gas_widths(GasRun& run);
+bool gas_solids(yyjson_val* list,GasCase& input);
+Status label_gas_cells(GasRun& run);
+Status sync_gas_solids(GasRun& run);
+Status write_gas_surfaces(GasRun& run,const ApplicationRunOptions& options,
+                          ApplicationRunReport& report);
+Status write_gas_profiles(GasRun& run,const ApplicationRunOptions& options,
+                          ApplicationRunReport& report);
+Status write_gas_residual(GasRun& run,const ApplicationRunOptions& options,
+                          ApplicationRunReport& report);
+Status load_gas_velocity(GasRun& run);
+// Bytes of complete conserved cells only. A batch reads at most one old
+// shard per new rank. The coverage map spans all batches of the restart.
+struct GasRemap {
+  std::vector<std::uint8_t> cells,covered;
+  Status exchange(const GasRun& run,const MeshPatch& old,const std::uint8_t* payload);
+};
+Status write_gas_restart(GasRun& run, const std::filesystem::path& root,
+                         ApplicationRunReport& report);
+Status read_gas_restart(GasRun& run, const std::filesystem::path& dir,
+                        ApplicationRunReport& report);
+Status write_gas_fields(GasRun& run, const ApplicationRunOptions& options,
+                        ApplicationRunReport& report);
+Status write_gas_balance(GasRun& run, const ApplicationRunOptions& options,
+                         ApplicationRunReport& report, bool monitor, bool diagnostics);
+void integrate_gas(const GasRun& run, std::vector<double>& integrals);
+
+}  // namespace hundun::detail

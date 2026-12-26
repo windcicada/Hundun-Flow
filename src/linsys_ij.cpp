@@ -65,19 +65,18 @@ int HYPRE_ParCSRGMRESGetFinalRelativeResidualNorm(Handle,double*);
 int HYPRE_ParCSRGMRESDestroy(Handle);
 }
 
-// Keep the library runtime alive between outer iterations. Each solve
-// owns its matrix, vectors and solvers, including on setup failure.
-struct System {
-  Handle matrix{}, rhs{}, x{}, amg{}, solver{};
-  ~System() {
-    if (solver) HYPRE_ParCSRGMRESDestroy(solver);
-    if (amg) HYPRE_BoomerAMGDestroy(amg);
-    if (x) HYPRE_IJVectorDestroy(x);
-    if (rhs) HYPRE_IJVectorDestroy(rhs);
-    if (matrix) HYPRE_IJMatrixDestroy(matrix);
-    HYPRE_ClearAllErrors();
-  }
+// Krylov storage is destroyed before the IJ matrix and its input vectors.
+struct Krylov {
+  Handle solver{};
+  ~Krylov() { if(solver)HYPRE_ParCSRGMRESDestroy(solver); }
 };
+
+int keep_setup(Handle,Handle,Handle,Handle) { return 0; }
+
+int apply_first(Handle data,Handle,Handle r,Handle z) {
+  auto& first=*static_cast<IjHierarchy*>(data);
+  return HYPRE_BoomerAMGSolve(first.amg,first.fine,r,z);
+}
 
 struct Matrix {
   std::vector<Index> ids, cols;
@@ -132,13 +131,14 @@ struct Matrix {
 };
 
 bool run(CoastBlock& a, Matrix& m, int cap, std::vector<double>& x,
-         int& iterations, double& relative, int& status) {
+         int& iterations, double& relative, int& status,
+         IjHierarchy* hierarchy, int correction) {
   const int n=int(m.ids.size());
   const Index first=m.ids.front(), last=m.ids.back();
   // Match collective call order even for a rank-local IJ error.
   auto ok=[&](int code) {
     int error=0;
-    if (MPI_Allreduce(&code,&error,1,MPI_INT,MPI_MAX,a.comm)!=MPI_SUCCESS || error) {
+    if (MPI_Allreduce(&code,&error,1,MPI_INT,MPI_BOR,a.comm)!=MPI_SUCCESS || error) {
       if (!a.rank) std::fprintf(stderr,"IJ pressure solver failed, code=%d\n",error);
       return false;
     }
@@ -146,7 +146,12 @@ bool run(CoastBlock& a, Matrix& m, int cap, std::vector<double>& x,
   };
   if (!ok(HYPRE_Initialized() ? 0 : HYPRE_Initialize())) return false;
   HYPRE_ClearAllErrors();
-  System s;
+  const bool reuse=hierarchy && correction>0;
+  IjHierarchy current;
+  auto& s=hierarchy && !reuse ? *hierarchy : current;
+  Krylov k;
+  s.first=first;
+  s.last=last;
   Handle op{}, b{}, y{};
   if (!ok(HYPRE_IJMatrixCreate(a.comm,first,last,first,last,&s.matrix)) ||
       !ok(HYPRE_IJMatrixSetObjectType(s.matrix,parcsr)) ||
@@ -165,32 +170,52 @@ bool run(CoastBlock& a, Matrix& m, int cap, std::vector<double>& x,
            ok(HYPRE_IJVectorGetObject(v,&object));
   };
   if (!vector(s.rhs,b,m.rhs.data()) || !vector(s.x,y,x.data())) return false;
-  if (!ok(HYPRE_BoomerAMGCreate(&s.amg)) ||
-      !ok(HYPRE_BoomerAMGSetTol(s.amg,0.)) ||
-      !ok(HYPRE_BoomerAMGSetMaxIter(s.amg,1)) ||
-      !ok(HYPRE_ParCSRGMRESCreate(a.comm,&s.solver)) ||
-      !ok(HYPRE_ParCSRGMRESSetKDim(s.solver,50)) ||
-      !ok(HYPRE_ParCSRGMRESSetTol(s.solver,1.e-10)) ||
-      !ok(HYPRE_ParCSRGMRESSetMaxIter(s.solver,cap)) ||
-      !ok(HYPRE_ParCSRGMRESSetLogging(s.solver,1)) ||
-      !ok(HYPRE_ParCSRGMRESSetPrecond(s.solver,HYPRE_BoomerAMGSolve,
-                                       HYPRE_BoomerAMGSetup,s.amg)) ||
-      !ok(HYPRE_ParCSRGMRESSetup(s.solver,op,b,y))) return false;
-  status=HYPRE_ParCSRGMRESSolve(s.solver,op,b,y);
+  s.fine=op;
+  if (!reuse && (!ok(HYPRE_BoomerAMGCreate(&s.amg)) ||
+                 !ok(HYPRE_BoomerAMGSetTol(s.amg,0.)) ||
+                 !ok(HYPRE_BoomerAMGSetMaxIter(s.amg,1)))) return false;
+  // Only the preconditioner sees the initial operator. The Krylov matrix,
+  // RHS, zero initial guess and residual check all use this correction.
+  if (!ok(HYPRE_ParCSRGMRESCreate(a.comm,&k.solver)) ||
+      !ok(HYPRE_ParCSRGMRESSetKDim(k.solver,50)) ||
+      !ok(HYPRE_ParCSRGMRESSetTol(k.solver,1.e-10)) ||
+      !ok(HYPRE_ParCSRGMRESSetMaxIter(k.solver,cap)) ||
+      !ok(HYPRE_ParCSRGMRESSetLogging(k.solver,1)) ||
+      !ok(HYPRE_ParCSRGMRESSetPrecond(k.solver,reuse ? apply_first : HYPRE_BoomerAMGSolve,
+                                      reuse ? keep_setup : HYPRE_BoomerAMGSetup,
+                                      reuse ? static_cast<Handle>(hierarchy) : s.amg)) ||
+      !ok(HYPRE_ParCSRGMRESSetup(k.solver,op,b,y))) return false;
+  if(hierarchy && !a.rank)std::printf("IJ hierarchy correction=%d setup=%d\n",correction+1,int(!reuse));
+  status=HYPRE_ParCSRGMRESSolve(k.solver,op,b,y);
   HYPRE_ClearAllErrors();
   // COAST allows a Krylov iteration-limit candidate to reach the
   // independent pressure residual check. All other errors are fatal.
-  return ok(status & ~convergence_flag) &&
-         ok(HYPRE_ParCSRGMRESGetNumIterations(s.solver,&iterations)) &&
-         ok(HYPRE_ParCSRGMRESGetFinalRelativeResidualNorm(s.solver,&relative)) &&
+  // Record a limit on any rank, including when rank zero converged.
+  const int local_status=status;
+  if (MPI_Allreduce(&local_status,&status,1,MPI_INT,MPI_BOR,a.comm)!=MPI_SUCCESS ||
+      (status & ~convergence_flag)) {
+    if (!a.rank) std::fprintf(stderr,"IJ pressure solve failed, code=%d\n",status);
+    return false;
+  }
+  return ok(HYPRE_ParCSRGMRESGetNumIterations(k.solver,&iterations)) &&
+         ok(HYPRE_ParCSRGMRESGetFinalRelativeResidualNorm(k.solver,&relative)) &&
          ok(HYPRE_IJVectorGetValues(s.x,n,m.ids.data(),x.data()));
 }
 
 }  // namespace
 
+IjHierarchy::~IjHierarchy() {
+  if(amg)HYPRE_BoomerAMGDestroy(amg);
+  if(x)HYPRE_IJVectorDestroy(x);
+  if(rhs)HYPRE_IJVectorDestroy(rhs);
+  if(matrix)HYPRE_IJMatrixDestroy(matrix);
+  if(amg || x || rhs || matrix)HYPRE_ClearAllErrors();
+}
+
 PdfResult solve_ij(CoastBlock& a, const PdfRow* rows, float* x, const float* volume,
                    const int* fluid, float tol, int cap,
-                   const PressureFaces* faces, float* tail) {
+                   const PressureFaces* faces, float* tail,
+                   IjHierarchy* hierarchy, int correction) {
   constexpr float failure=std::numeric_limits<float>::infinity();
   PdfResult result{0,failure,failure,false};
   auto& comm=a.linear();
@@ -217,7 +242,9 @@ PdfResult solve_ij(CoastBlock& a, const PdfRow* rows, float* x, const float* vol
   // A single float loses consecutive global row IDs above 2^24. The
   // two exact limbs use the same directed halo map as pressure vectors.
   constexpr Index base=65536;
-  if (comm.minimum(first>=0 && first+n<=(Index(1)<<40) ? 1.f : 0.f)==0.f) return result;
+  const bool valid=!hierarchy || (correction==0 ? !hierarchy->matrix :
+      hierarchy->amg && hierarchy->fine && hierarchy->first==first && hierarchy->last==first+n-1);
+  if (comm.minimum(valid && first>=0 && first+n<=(Index(1)<<40) ? 1.f : 0.f)==0.f) return result;
   Matrix matrix(n);
   std::vector<float> high(size,-1.f), low(size,-1.f);
   each([&](int i,int q) {
@@ -297,7 +324,7 @@ PdfResult solve_ij(CoastBlock& a, const PdfRow* rows, float* x, const float* vol
   std::vector<double> solution(n,0.);
   int iterations=0, status=0;
   double relative=0;
-  if (!run(a,matrix,cap,solution,iterations,relative,status)) return result;
+  if (!run(a,matrix,cap,solution,iterations,relative,status,hierarchy,correction)) return result;
   if (comm.minimum(iterations>=0 && iterations<=cap &&
                    std::isfinite(relative) && relative>=0 ? 1.f : 0.f)==0.f) return result;
   result.iterations=unsigned(iterations);

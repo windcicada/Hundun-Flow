@@ -100,6 +100,8 @@ void usage(int rank) {
     std::cerr << "usage:\n"
               << "  hundun                         # case.json + run.json\n"
               << "  hundun run <case-dir> --config <run.json> [overrides]\n"
+              << "  hundun run <supersonic-dir> --output <run-dir> --steps <N>"
+                 " [--solver-mode supersonic] [same output and restart controls]\n"
               << "  hundun gas <case.json> [--cache <dir>] [--prepare] [--read-only] [--restart <result.json>]\n"
               << "  hundun --version\n"
               << "  hundun status <run-dir>\n"
@@ -110,7 +112,7 @@ void usage(int rank) {
               << "  hundun check <case-dir> [--dry-plan]\n"
               << "  hundun run <case-dir> --output <run-dir> --steps <N>"
                  " [--restart <restart-dir>] [--output-interval <N>]"
-                 " [--restart-interval <N>] [--solver-mode strict|coast] [--trace-stages] [--spray-prefix] [--spray-volume-control] [--acoustic]"
+                 " [--restart-interval <N>] [--solver-mode strict|coast] [--trace-stages] [--spray-prefix] [--spray-volume-control] [--acoustic [--mean-outlet] [--reuse-amg]]"
                  " [--visit-format legacy|xml] [--until <time>] [--monitor-interval <N>] [--diagnostics-interval <N>] [--max-dt <seconds>] [--observe-mg-cost]"
                  " [--initial-state p,T,Ux,Uy,Uz[,q...]]"
                  " [--restart-method-recovery] [--restart-source-case <case-dir>]"
@@ -121,6 +123,8 @@ void usage(int rank) {
               << "    initial-state is a uniform fresh state (Pa, K, m/s);"
                  " q values follow the scalar catalog; incompatible with restart\n"
               << "    max-dt adds an absolute ceiling to adaptive stepping; CFL bounds remain active\n"
+              << "    reuse-amg reuses the pressure preconditioner within one acoustic JL4 gas sweep\n"
+              << "    mean-outlet relaxes mean back pressure (requires acoustic JL4)\n"
               << "    spray-prefix replays one original coupled spray step, skipping all daughters\n"
                  "    after the first depleted slot on each rank (default restores all live drops)\n"
               << "  hundun init-case --output <case-dir>\n";
@@ -418,6 +422,16 @@ int main(int argc, char* argv[]) {
         options.observe_mg_cost = true;
         continue;
       }
+      if (flag == "--reuse-amg") {
+        parsed = !options.reuse_amg;
+        options.reuse_amg = true;
+        continue;
+      }
+      if (flag == "--mean-outlet") {
+        parsed = !options.mean_outlet;
+        options.mean_outlet = true;
+        continue;
+      }
       if (flag == "--acoustic") {
         parsed = !options.acoustic;
         options.acoustic = true;
@@ -452,6 +466,7 @@ int main(int argc, char* argv[]) {
         saw_mode = true;
         if (value == "strict") plan.mode = SolverMode::strict;
         else if (value == "coast") plan.mode = SolverMode::coast;
+        else if (value == "supersonic") plan.mode = SolverMode::supersonic;
         else parsed = false;
       } else if (flag == "--steps" && !saw_steps) {
         parsed = positive_integer(value, options.steps);
@@ -527,7 +542,11 @@ int main(int argc, char* argv[]) {
                     << "_ns=" << report.local_phase_nanoseconds[i];
         std::cout << '\n';
       }
-      if (status && rank == 0 && plan.mode == SolverMode::coast) {
+      if (status && rank == 0 && plan.mode == SolverMode::supersonic) {
+        std::cout << "COMPLETED steps=" << report.accepted_steps
+                  << " solver_mode=supersonic time=" << std::setprecision(17)
+                  << report.final_time << '\n';
+      } else if (status && rank == 0 && plan.mode == SolverMode::coast) {
         std::cout << "COMPLETED steps=" << report.accepted_steps
                   << " solver_mode=coast time=" << report.final_time << '\n';
       } else if (status && rank == 0) {

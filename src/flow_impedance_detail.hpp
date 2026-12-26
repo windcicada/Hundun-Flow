@@ -10,6 +10,24 @@
 
 namespace hundun::detail {
 
+// Integrated coefficients for the single gas outlet. Freeze them during
+// the step. With gauge pressure p the lumped balance is C dp/dt = feed
+// - M U - Y p and M dU/dt = K Y p. Critical damping gives K=Y/(4 C).
+struct OutletMean {
+  double capacity;   // C [kg/Pa]
+  double area_rho;   // M [kg/m]
+  double admittance; // Y [kg/(s Pa)]
+  double wave;       // sum(A p/c) [kg/s], signed
+
+  double rate() const { return admittance/(4.*capacity); }
+
+  bool advance(double dt,double speed,double& next) const {
+    if(!(capacity>0. && area_rho>0. && admittance>0. && dt>0.))return false;
+    next=speed+dt*rate()*(wave/area_rho);
+    return std::isfinite(next);
+  }
+};
+
 // The area vector follows increasing grid index, just like gi, gj, gk.
 // Only the characteristic law uses the outward orientation.
 struct ImpedanceFace {
@@ -67,7 +85,8 @@ bool init_impedance(View& a,const Boundary& bc,const Grid& g) {
 template<class View, class Work, class Boundary, class Grid>
 bool assemble_impedance(View& a,Work& work,const Boundary& bc,const Grid& g,
                         float* const* flux) {
-  const auto* reference=a.f("acoustic_out");
+  const auto* reference=a.mean_outlet ? nullptr : a.f("acoustic_out");
+  const double bulk=a.mean_outlet ? *a.d("outlet_speed") : 0.;
   const auto* sound=a.f("sound");
   const auto* mid=a.f("rhobar");
   const auto* pressure=a.f("p");
@@ -78,7 +97,8 @@ bool assemble_impedance(View& a,Work& work,const Boundary& bc,const Grid& g,
       return false;
     const float gain=float(f.size/sound[p]);
     float& mass=flux[f.axis][f.right];
-    const float next=float(f.sign*(f.size*rho*reference[f.ghost]+double(gain)*pressure[p]));
+    const double speed=reference ? double(reference[f.ghost]) : bulk;
+    const float next=float(f.sign*(f.size*rho*speed+double(gain)*pressure[p]));
     auto& row=work.rows[i];
     row.rhs-=f.sign*(next-mass)/g.volume[p];
     row.center+=gain/g.volume[p];
@@ -115,7 +135,7 @@ bool commit_impedance(View& a,const Boundary& bc,const Grid& g,
   const typename Grid::Views velocity{u,u+a.n,u+2*a.n};
   const typename Grid::Views vertex{a.f("xv"),a.f("yv"),a.f("zv")};
   const auto* mid=a.f("rhobar");
-  double net=0.,reverse=0.,error=0.;
+  double net=0.,reverse=0.,error=0.,area=0.,back_area=0.;
   const bool ok=impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
     const int d=f.axis, l=f.left;
     const double w=f.ghost==l ? g.weight[d][l] : 1.-g.weight[d][l];
@@ -131,14 +151,25 @@ bool commit_impedance(View& a,const Boundary& bc,const Grid& g,
     const double rebuilt=mass();
     net+=f.sign*target;
     reverse+=std::min(0.,f.sign*target);
+    if(trace && a.mean_outlet) {
+      area+=f.size;
+      if(f.sign*target<0.)back_area+=f.size;
+    }
     error+=std::abs(rebuilt-target);
     return std::isfinite(rebuilt);
   });
   if (!ok) return false;
   if (trace) {
     const float sum=a.sum(float(net)), back=a.sum(float(reverse)), l1=a.sum(float(error));
-    if (!a.rank) std::printf("IMPEDANCE mass_kg_s=%.12g reverse_kg_s=%.12g L1=%.12g\n",
-                             double(sum),double(back),double(l1));
+    if(a.mean_outlet) {
+      const float open=a.sum(float(area)), reversed=a.sum(float(back_area));
+      if(!a.rank)std::printf("IMPEDANCE mass_kg_s=%.12g reverse_kg_s=%.12g L1=%.12g "
+                             "area_m2=%.12g reverse_area_m2=%.12g\n",
+                             double(sum),double(back),double(l1),double(open),double(reversed));
+    } else if(!a.rank) {
+      std::printf("IMPEDANCE mass_kg_s=%.12g reverse_kg_s=%.12g L1=%.12g\n",
+                  double(sum),double(back),double(l1));
+    }
   }
   return true;
 }

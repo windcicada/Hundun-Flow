@@ -532,7 +532,7 @@ static Status run_application(MPI_Comm communicator,
   // Check once before filesystem/product work; do not add hot halo checks.
   std::uint64_t end_time_bits{};
   std::memcpy(&end_time_bits,&options.end_time,sizeof(end_time_bits));
-  const std::array<std::uint64_t, 18U> control{{
+  const std::array<std::uint64_t, 20U> control{{
       options.steps, options.output_interval, options.restart_interval,
       options.restart_directory.empty() ? 0U : 1U,
       static_cast<std::uint64_t>(options.restart_storage_compatibility),
@@ -541,7 +541,8 @@ static Status run_application(MPI_Comm communicator,
       options.diagnostics_interval, options.restart_source_case.empty() ? 0U : 1U,
       options.observe_mg_cost ? 1U : 0U, options.monitor_interval, end_time_bits, static_cast<std::uint64_t>(options.visit_format),
       static_cast<std::uint64_t>(run.mode), run.trace_stages ? 1U : 0U,
-      options.spray_prefix ? 1U : 0U, options.spray_volume_control ? 1U : 0U, options.acoustic ? 1U : 0U}};
+      options.spray_prefix ? 1U : 0U, options.spray_volume_control ? 1U : 0U, options.acoustic ? 1U : 0U,
+      options.mean_outlet ? 1U : 0U, options.reuse_amg ? 1U : 0U}};
   auto minimum = control, maximum = control;
   const int min_status = MPI_Allreduce(MPI_IN_PLACE, minimum.data(),
       static_cast<int>(minimum.size()), MPI_UINT64_T, MPI_MIN, communicator);
@@ -551,6 +552,8 @@ static Status run_application(MPI_Comm communicator,
     return {StatusCode::mpi_failure, kApplicationControlMismatch};
   if (minimum != maximum)
     return {StatusCode::invalid_case, kApplicationControlMismatch};
+  if ((options.mean_outlet || options.reuse_amg) && !options.acoustic)
+    return {StatusCode::invalid_case,kApplicationInput};
   if (options.acoustic && (run.mode!=detail::SolverMode::coast ||
       options.spray_volume_control || options.spray_prefix))
     return {StatusCode::invalid_case,kApplicationInput};
@@ -570,6 +573,8 @@ static Status run_application(MPI_Comm communicator,
   if (!status) return status;
   if (run.mode == detail::SolverMode::coast)
     return detail::run_coast(communicator, options, report, run.trace_stages, timing);
+  if (run.mode == detail::SolverMode::supersonic)
+    return detail::run_supersonic(communicator, options, report, run.trace_stages, timing);
   report.failure_phase = ApplicationFailurePhase::case_compile;
   ValidatedModel model;
   if (status)
@@ -1531,7 +1536,11 @@ detail::SolverMode detail::case_mode(const std::filesystem::path& root) noexcept
   // Legacy JSON cases retain their recorded semantics. A COAST marker
   // selects its reader even if the runtime is unavailable or unreadable.
   try {
-    return case_source(root).kind==CaseSource::product ? SolverMode::strict : SolverMode::coast;
+    if (case_source(root).kind!=CaseSource::product) return SolverMode::coast;
+    if (std::filesystem::is_directory(root) && !std::filesystem::exists(root/"case.json") &&
+        std::filesystem::is_regular_file(root/"supersonic.json"))
+      return SolverMode::supersonic;
+    return SolverMode::strict;
   } catch (...) {
     return SolverMode::coast;
   }

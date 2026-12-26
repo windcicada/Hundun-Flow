@@ -303,8 +303,17 @@ Status validate_patch(const MeshPatch& patch, int rank, int size) noexcept {
   return {};
 }
 
+Int3 halo_width(const MeshPatch& patch, HaloTopology topology, int width) noexcept {
+  auto active=[&](int count, bool wrap) {
+    return topology.peer_storage_only && count==1 && !wrap ? 0 : width;
+  };
+  return {active(patch.process_grid.x,topology.periodic_x),
+          active(patch.process_grid.y,topology.periodic_y),
+          active(patch.process_grid.z,topology.periodic_z)};
+}
+
 Status validate_specs(Span<const HaloFieldSpec> fields,
-                      const MeshPatch& patch) noexcept {
+                      const MeshPatch& patch, HaloTopology topology) noexcept {
   if (fields.data == nullptr || fields.size == 0U ||
       fields.size > static_cast<std::size_t>(
                         std::numeric_limits<FieldId>::max()) +
@@ -313,10 +322,9 @@ Status validate_specs(Span<const HaloFieldSpec> fields,
   }
   for (std::size_t index = 0U; index < fields.size; ++index) {
     const HaloFieldSpec spec = fields.data[index];
+    const auto required=halo_width(patch,topology,spec.width);
     if (spec.width == 0U || spec.components == 0U ||
-        static_cast<std::int32_t>(spec.width) > patch.cells.x ||
-        static_cast<std::int32_t>(spec.width) > patch.cells.y ||
-        static_cast<std::int32_t>(spec.width) > patch.cells.z) {
+        required.x>patch.cells.x || required.y>patch.cells.y || required.z>patch.cells.z) {
       return {StatusCode::invalid_plan, detail::halo_detail_field};
     }
     for (std::size_t prior = 0U; prior < index; ++prior) {
@@ -405,6 +413,7 @@ Status validate_collective_contract(HaloImplData& implementation) noexcept {
   contract = hash_mix(contract, implementation.topology.periodic_x ? 1U : 0U);
   contract = hash_mix(contract, implementation.topology.periodic_y ? 1U : 0U);
   contract = hash_mix(contract, implementation.topology.periodic_z ? 1U : 0U);
+  contract = hash_mix(contract, implementation.topology.peer_storage_only ? 1U : 0U);
   contract = hash_mix(contract, implementation.maximum_chunk_doubles);
   contract = hash_mix(contract,
                       static_cast<std::uint32_t>(implementation.maximum_tag));
@@ -635,13 +644,12 @@ Status recreate_requests(HaloImplData& implementation) noexcept {
 }
 
 bool valid_view_shape(const FieldView& view, const FieldSlot& field,
-                      const MeshPatch& patch) noexcept {
+                      const MeshPatch& patch, HaloTopology topology) noexcept {
+  const auto required=halo_width(patch,topology,field.spec.width);
   if (view.base == nullptr || view.field != field.spec.field ||
       view.interior.x != patch.cells.x || view.interior.y != patch.cells.y ||
       view.interior.z != patch.cells.z ||
-      view.ghosts.x < static_cast<std::int32_t>(field.spec.width) ||
-      view.ghosts.y < static_cast<std::int32_t>(field.spec.width) ||
-      view.ghosts.z < static_cast<std::int32_t>(field.spec.width) ||
+      view.ghosts.x<required.x || view.ghosts.y<required.y || view.ghosts.z<required.z ||
       view.components != field.spec.components || view.revision == 0U ||
       view.storage_identity == 0U || view.revision_domain == 0U) {
     return false;
@@ -693,7 +701,7 @@ Status validate_begin_views(HaloImplData& implementation,
     FieldSlot& field =
         implementation.fields[static_cast<std::size_t>(lookup)];
     if (field.seen_generation == visit ||
-        !valid_view_shape(view, field, implementation.patch)) {
+        !valid_view_shape(view, field, implementation.patch, implementation.topology)) {
       return {StatusCode::invalid_plan, detail::halo_detail_field};
     }
     field.seen_generation = visit;
@@ -736,7 +744,7 @@ Status bind_finish_views(HaloImplData& implementation,
         implementation.fields[static_cast<std::size_t>(lookup)];
     const FieldView source = field.begin_view;
     if (field.seen_generation == visit ||
-        !valid_view_shape(view, field, implementation.patch) ||
+        !valid_view_shape(view, field, implementation.patch, implementation.topology) ||
         view.base != source.base || view.stride_y != source.stride_y ||
         view.stride_z != source.stride_z ||
         view.component_stride != source.component_stride ||
@@ -1003,7 +1011,7 @@ Status HaloEngine::reserve(MPI_Comm communicator, const MeshPatch& patch,
     local = {StatusCode::invalid_plan, detail::halo_detail_state};
   }
   if (local) {
-    local = validate_specs(fields, patch);
+    local = validate_specs(fields, patch, topology);
   }
   int lowest = -1;
   Status consensus =
@@ -1669,7 +1677,8 @@ Status HaloEngine::validate_contract(
   const HaloTopology expected_topology = implementation_->topology;
   if (topology.periodic_x != expected_topology.periodic_x ||
       topology.periodic_y != expected_topology.periodic_y ||
-      topology.periodic_z != expected_topology.periodic_z) {
+      topology.periodic_z != expected_topology.periodic_z ||
+      topology.peer_storage_only != expected_topology.peer_storage_only) {
     return {StatusCode::invalid_plan, detail::halo_detail_topology};
   }
   for (std::size_t index = 0U; index < fields.size; ++index) {

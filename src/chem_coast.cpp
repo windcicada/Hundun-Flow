@@ -233,11 +233,12 @@ double molecular_weight(const std::string& line, int i) {
 
 // Each species occupies a header and 5+5+4 fixed-width NASA7 entries.
 // JANAF stores the high-temperature set first, opposite to the link records.
-void read_thermo(const Path& path, ReactingModel& model) {
+void read_thermo(const Path& path, ReactingModel& model, bool acoustic_outlet) {
   std::ifstream input(path);
   auto& m=model.reactor.mechanism;
   auto& table=model.thermal;
   table.minimum_temperature=273.15f;
+  double common_low=200., nitrogen_low=0.;
   table.gas_constant=8314.3f;
   std::array<bool,7> found{};
   std::string line;
@@ -250,7 +251,10 @@ void read_thermo(const Path& path, ReactingModel& model) {
     found[i]=true;
     auto& row=table.table[i];
     row.split=number(line.substr(65,8));
-    require(number(line.substr(45,10))<row.split && row.split<number(line.substr(55,10)),
+    const double lower=number(line.substr(45,10));
+    if (i==JlSpecies::n2) nitrogen_low=lower;
+    else common_low=std::max(common_low,lower);
+    require(lower<row.split && row.split<number(line.substr(55,10)),
             "therm.d: temperature range");
     m.weight[i]=molecular_weight(line,i);
     const auto& kinetic=m.species[i];
@@ -273,6 +277,19 @@ void read_thermo(const Path& path, ReactingModel& model) {
   }
   require(input.eof() && std::all_of(found.begin(),found.end(),[](bool x){return x;}),
           "therm.d: missing species");
+  if (acoustic_outlet) {
+    // Keep the existing JL4 inlet convention up to the old recovery edge.
+    // Extend only N2 below that edge. The other species use their own
+    // low-temperature polynomials, never below their common lower bound.
+    const double edge=std::min(table.minimum_temperature,nitrogen_low);
+    require(nitrogen_low>0. && nitrogen_low<=300. && common_low<=table.minimum_temperature,
+            "therm.d: unsupported cold range for the mean pressure outlet");
+    if (common_low<edge)
+      require(table.cold.set(table.table,JlSpecies::n2,edge),
+              "therm.d: invalid nitrogen heat capacity");
+    table.minimum_temperature=common_low;
+    table.table_only=true;
+  }
 }
 
 }  // namespace
@@ -287,7 +304,7 @@ bool read_coast_chemistry(CoastBlock& a, ReactingModel& model,
     Link link(fuel/"linkfile.d");
     read_species(link,m);
     read_reactions(link,m);
-    read_thermo(fuel/"therm.d",result);
+    read_thermo(fuel/"therm.d",result,a.mean_outlet);
     result.reference_pressure=pressure;
     result.reactor.dt=a.dt;
     result.solver={dvode_,1.e-8,{},5000};

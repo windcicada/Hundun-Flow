@@ -109,7 +109,11 @@ if(HUNDUN_BUILD_PORTABLE_CANTERA OR HUNDUN_ENABLE_REACTING_CANTERA)
     src/chem_cantera.cpp ${hundun_combustion} ${hundun_adapter}
     ${hundun_liquid} ${hundun_fields})
   target_include_directories(hundun_portable_cantera PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE ${MPI_C_INCLUDE_DIRS})
+  # Shared case declarations include mpi.h. The portable backend itself
+  # does not call MPI or require the deprecated C++ bindings.
+  target_compile_definitions(hundun_portable_cantera PRIVATE
+    OMPI_SKIP_MPICXX=1 MPICH_SKIP_MPICXX=1)
   target_link_libraries(hundun_portable_cantera PRIVATE
     hundun_third_party_cantera)
 endif()
@@ -289,6 +293,33 @@ set(hundun_solver_sources
   src/data_derived.cpp
   src/thermo_input.cpp
   src/thermo_state.cpp
+  src/supersonic_state.cpp
+  src/chem_supersonic.cpp
+  src/chem_volume.cpp
+  src/discrete_hllc.cpp
+  src/discrete_muscl.cpp
+  src/discrete_quadrature.cpp
+  src/discrete_teno.cpp
+  src/discrete_contact.cpp
+  src/mpi_supersonic.cpp
+  src/bc_supersonic.cpp
+  src/discrete_viscous.cpp
+  src/discrete_channel.cpp
+  src/supersonic_les.cpp
+  src/supersonic_wall.cpp
+  src/supersonic_sweep.cpp
+  src/supersonic_step.cpp
+  src/io_supersonic_case.cpp
+  src/io_supersonic_mesh.cpp
+  src/io_supersonic_port.cpp
+  src/io_supersonic_solid.cpp
+  src/io_supersonic_velocity.cpp
+  src/io_supersonic_restart.cpp
+  src/io_supersonic_layout.cpp
+  src/io_supersonic_output.cpp
+  src/io_supersonic_balance.cpp
+  src/io_supersonic_profile.cpp
+  src/app_supersonic.cpp
   src/thermo_transport.cpp
   src/turb_vreman.cpp
   src/turb_wale.cpp

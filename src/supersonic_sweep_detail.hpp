@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "supersonic_step.hpp"
+
+#include <cmath>
+
+namespace hundun::detail {
+
+inline bool gas_wall(GasPortKind kind) noexcept {
+  return kind==GasPortKind::slip || kind==GasPortKind::no_slip;
+}
+
+bool imposed_inlet(const GasPort& port,unsigned axis,int side) noexcept;
+
+inline GasFace reflect_normal(GasFace face,unsigned d) noexcept {
+  auto& v=face.velocity;
+  (d==0?v.x:d==1?v.y:v.z)*=-1.;
+  return face;
+}
+
+Status gas_boundary(const SupersonicGas& gas, const GasPort& port, unsigned axis,
+                    int side, const GasFace& cell, GasFace& left, GasFace& right) noexcept;
+
+inline double gas_volume(const GasGrid& grid, std::size_t i) noexcept {
+  const auto h=grid.size(i);
+  const auto a=grid.area_m2.data;
+  return a ? h.x*0.5*(a[i]+a[i+1]) : h.x*h.y*h.z;
+}
+
+// Use the same two widths on both sides of an internal face. Dividing
+// each cell's volume by its normal width can round differently.
+inline double gas_area(const GasGrid& grid,std::size_t i,unsigned d) noexcept {
+  const auto h=grid.size(i);
+  if(!grid.widths.data) return h.x*h.y*h.z/(d==0?h.x:d==1?h.y:h.z);
+  return d==0?h.y*h.z:d==1?h.x*h.z:h.x*h.y;
+}
+
+// A mapped y face has positive area vector (-s,1,0)*dx*dz. Work in
+// its orthonormal frame for the characteristic traces and Riemann solve.
+struct GasFrame {
+  double c{1.},s{};
+  explicit GasFrame(double slope) noexcept {
+    if(slope!=0.) {
+      c=1./std::sqrt(1.+slope*slope);
+      s=slope*c;
+    }
+  }
+  Real3 local(Real3 v) const noexcept {
+    return {c*v.x+s*v.y,c*v.y-s*v.x,v.z};
+  }
+  Real3 world(Real3 v) const noexcept {
+    return {c*v.x-s*v.y,c*v.y+s*v.x,v.z};
+  }
+  GasFace trace(GasFace q) const noexcept {
+    if(s) q.velocity=local(q.velocity);
+    return q;
+  }
+};
+
+inline double channel_area(const GasGrid& grid,std::size_t i,unsigned d,unsigned upper) noexcept {
+  const auto h=grid.size(i);
+  if(d==0) {
+    const auto& col=grid.columns.data[i%grid.cells.x];
+    const auto j=i/grid.cells.x%grid.cells.y;
+    const auto dt=grid.eta.data[j+1]-grid.eta.data[j];
+    return dt*(upper?col.right:col.left)*h.z;
+  }
+  if(d==2) return h.x*h.y;
+  const double s=grid.slope(i,upper);
+  return h.x*std::sqrt(1.+s*s)*h.z;
+}
+
+struct GasSweep {
+  const SupersonicGas& gas;
+  const GasGrid& grid;
+  const GasControl& control;
+  GasStepReport& report;
+  const GasFace* cells;
+  const unsigned char* troubled;
+  double* rates;
+  double* boundary;
+  Span<double> yl, yr;
+  GasFlux flux;
+  double* outgoing;
+  double* incoming;
+  unsigned stage{};
+  bool replay{};
+  const GasFace* initial{};
+  double dt{}, wall_force{};
+  bool reduced{};
+  Span<double> stencil_work{};
+  double* quadrature{};
+  double* line_work{};
+  GasSurfaceBudget surfaces{};
+  GasWallProfiles* profiles{};
+  double face_pressure{};
+
+  Status run() noexcept;
+
+ private:
+  struct Line {
+    unsigned axis;
+    int count;
+    std::size_t first, stride, row;
+    bool periodic, lower, upper;
+    const GasExchange* exchange;
+    const std::uint16_t* labels;
+
+    std::size_t at(int pos) const noexcept;
+    bool full(int pos) const noexcept;
+  };
+  Line line_at(unsigned d,std::size_t row) const noexcept;
+  Status integrate_faces(unsigned d) noexcept;
+  Status convert_faces(unsigned d,bool to_point) noexcept;
+  Status face(const Line& line,int pos,int side,const GasPort* solid=nullptr) noexcept;
+  Status surface(const Line& line,int pos,int side,double area,const GasPort* solid) noexcept;
+  void collect(std::size_t cell,double sign,double area) noexcept;
+};
+
+}  // namespace hundun::detail

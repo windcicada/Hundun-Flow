@@ -657,6 +657,16 @@ Status ThermodynamicsPlan::mixture_enthalpy(
   return {};
 }
 
+Status ThermodynamicsPlan::independent_species_gas_constant_difference(
+    std::size_t independent_index, double& difference) const noexcept {
+  if (fingerprint_ == 0U || independent_index >= independent_to_species_.size())
+    return {StatusCode::invalid_plan, kThermoSpeciesBounds};
+  const auto species = independent_to_species_[independent_index];
+  difference = universal_gas_constant_ * (inverse_molecular_weight_[species] -
+                                         inverse_molecular_weight_[dependent_species_]);
+  return {};
+}
+
 Status ThermodynamicsPlan::independent_species_enthalpy_difference(
     std::size_t independent_index, double temperature,
     double& difference) const noexcept {

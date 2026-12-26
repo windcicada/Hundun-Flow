@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "supersonic_flux.hpp"
+
+#include <array>
+#include <vector>
+
+namespace hundun {
+
+namespace detail { class GasExchange; struct GasTransport; class GasReaction; }
+
+enum class GasScheme { hlle, hllc, muscl, sharp, teno };
+enum class GasBoundary { extrapolate, periodic };
+enum class GasWallLaw { resolved, algebraic, equilibrium };
+enum class GasPortKind {
+  extrapolate, slip, supersonic_inlet, supersonic_outlet,
+  total_inlet, pressure_outlet, characteristic, no_slip, sonic_inlet
+};
+
+struct GasPort {
+  GasPortKind kind{};
+  GasFace reference{};  // full inflow, reservoir at rest or exterior state
+  Real3 direction{};    // inward unit vector for a total inlet
+  double pressure_pa{}; // static back pressure
+  Real3 wall_velocity{};     // tangential m/s on a stationary plane
+  double wall_temperature{}; // K, zero selects adiabatic
+  GasWallLaw wall_law{GasWallLaw::resolved};
+  unsigned sample_cell{1};   // counted inward, starting at the first fluid centre
+};
+
+// Bounds on grid planes. The occupied cell indices are [lower,upper).
+struct GasSolid {
+  Int3 lower{},upper{};
+  GasPort wall{};
+};
+
+// Heights at both x faces, and dy/dx of both bounding walls.
+struct GasColumn {
+  double left{},right{},lower{},upper{};
+  // Centre-to-centre slopes across each x face, at eta=0 and eta=1.
+  std::array<double,2> west{},east{};
+  double slope(double eta) const noexcept {
+    return eta==1.?upper:lower+(upper-lower)*eta;
+  }
+};
+
+struct GasGrid {
+  Int3 cells{};       // x contiguous. Axes of length one are inactive.
+  Real3 spacing{};    // metres, including thickness; minimum when stretched
+  std::array<GasBoundary, 3> boundary{};
+  std::array<GasPort, 6> ports{}; // x-, x+, y-, y+, z-, z+
+  Span<const double> area_m2{};  // optional quasi-1D x-face areas, nx+1
+  detail::GasExchange* exchange{};
+  detail::GasTransport* transport{};
+  detail::GasReaction* reaction{};
+  Span<const GasSolid> solids{};
+  Span<const std::uint16_t> labels{}; // owned + face halos, zero for gas
+  const GasPort* solid(std::size_t i) const noexcept {
+    const auto tag=labels.data?labels.data[i]:0;
+    return tag?&solids.data[tag-1].wall:nullptr;
+  }
+  Span<const Real3> widths{};  // optional, owned cells and face halos
+  Real3 size(std::size_t i) const noexcept {return widths.data?widths.data[i]:spacing;}
+  std::array<Span<const GasPort>,6> patches{};
+  std::array<bool,6> wall_profiles{};
+  bool surface_budget{};
+  Span<const GasColumn> columns{}; // one per owned x interval
+  Span<const double> eta{};         // y vertices from the first owned plane
+  double slope(std::size_t cell,unsigned offset) const noexcept {
+    return columns.data[cell%cells.x].slope(eta.data[(cell/cells.x)%cells.y+offset]);
+  }
+  double path_slope(std::size_t cell,int side,bool boundary=false) const noexcept {
+    const auto& col=columns.data[cell%cells.x];
+    const auto j=cell/cells.x%cells.y;
+    const double t=.5*(eta.data[j]+eta.data[j+1]);
+    if(boundary) return col.slope(t);
+    const auto& line=side<0?col.west:col.east;
+    return line[0]+t*(line[1]-line[0]);
+  }
+  const GasPort& port(unsigned side,std::size_t cell) const noexcept {
+    const auto* face=patches[side].data;
+    if(!face) return ports[side];
+    const auto xy=std::size_t(cells.x)*cells.y;
+    const auto row=side<2?cell/cells.x:side<4?(cell/xy)*cells.x+cell%cells.x:cell%xy;
+    return face[row];
+  }
+};
+
+struct GasControl {
+  GasScheme scheme{GasScheme::muscl};
+  double cfl{0.45};
+  unsigned max_halvings{8};
+  bool profile{};
+  double limiter_length{};  // m, zero keeps the monotone MUSCL slope
+};
+
+struct GasIncident {
+  unsigned stage{};  // 1..3, zero if none
+  std::size_t cell{};
+  unsigned axis{};   // 3 denotes a cell update
+  std::uint32_t detail{};
+};
+
+// Local, time-integrated resolved kinetic energy terms [J]. The
+// boundary term is inward. Positive molecular and SGS work is a loss.
+struct GasKineticReport {
+  double initial{}, final{}, pressure{}, molecular{}, subgrid{}, transport{}, boundary{};
+  double viscosity{}, heat{}, species{};  // maxima in Pa s, W/m^2, kg/(m^2 s)
+};
+
+struct GasDiffusionReport {
+  // Per wall inward viscous impulse (3), conductive heat, shear work in SI.
+  std::array<double,60> walls{};  // exterior planes first, then solid faces
+  // Model integrals by side: area, shear magnitude, friction velocity,
+  // matching height in wall units, wall reference temperature, iterations
+  // and physical matching distance measured along the wall normal.
+  static constexpr unsigned wall_terms=7;
+  using WallData=std::array<double,6*wall_terms>;
+  WallData wall_data{};
+  double mass_defect{}, enthalpy_flux{}, correction{};
+  double wave_rate{}, diffusion_rate{};
+  GasKineticReport kinetic{};
+  std::size_t cell{};
+  unsigned stage{};
+};
+
+struct GasReactionReport {
+  std::uint64_t active{}, low{}, high{}, crossed{}, evaluations{};
+  double mass_error{}, element_error{}, roundoff{}, heat_j{};
+};
+
+struct GasStencilReport {
+  // Face evaluations by the flux owner, including rejected attempts.
+  std::uint64_t smooth{}, selected{}, edge{}, compression{}, material{}, outflow{}, invalid{}, replay{};
+  std::uint64_t shared{}, shared_lower{}, integrated{};
+  GasIncident first_edge{}, first_compression{}, first_material{}, first_outflow{};
+  GasIncident first_invalid{}, first_replay{};
+};
+
+// Outer and embedded surfaces, each grouped by outward normal of fluid.
+// Per side: area, pressure integral, 5 net inward fluxes and wall area, times dt.
+using GasSurfaceBudget=std::array<double,12*8>;
+using GasWallProfiles=std::array<std::vector<std::array<double,6>>,6>;
+
+struct GasStepReport {
+  double dt{}, peak_cfl{};
+  std::size_t limiting_cell{};
+  unsigned halvings{};
+  // Counts include rejected trials. Boundary integrals are accepted-step only.
+  std::size_t slope_cuts{}, first_order_faces{}, downgraded_faces{}, failed_cells{};
+  std::size_t contact_faces{};
+  double contact_pressure_low_pa{}, contact_pressure_high_pa{};
+  std::size_t wave_failures{}, pressure_failures{}, energy_failures{};
+  GasIncident first_face{}, first_cell{};
+  // Inward integral in SI: mass, momentum x/y/z, total energy, independent species.
+  std::vector<double> boundary_change;
+  GasSurfaceBudget surfaces{};
+  GasWallProfiles profiles{}; // accepted pressure, traction and heat/work per area
+  double mass_residual{},fluid_volume{}; // volume integral of squared d(rho)/dt and volume
+  double wall_impulse_x{};  // quasi-1D pressure force integrated over this step
+  GasDiffusionReport diffusion{};
+  GasStencilReport stencil{};
+  GasReactionReport reaction{};
+  std::vector<double> production; // accepted, integrated independent species in kg
+  unsigned rejected_first{}, rejected_second{};
+  std::size_t shared_faces{}, shared_downgrades{};
+  double thermo_seconds{}, reconstruction_seconds{}, flux_seconds{}, update_seconds{};
+};
+
+class GasStepper {
+ public:
+  // A successful call commits one SSP-RK3 step, with actual dt <= max_dt.
+  // A failure leaves every caller-owned conserved component unchanged.
+  Status advance(const SupersonicGas& gas, const GasGrid& grid, GasControl control,
+                 Span<GasConserved> state, double max_dt, GasStepReport& report);
+
+ private:
+  // Rebound each call. No allocation in per-face or per-cell loops.
+  std::vector<GasConserved> trial_;
+  std::vector<GasFace> faces_;
+  std::vector<GasFace> initial_faces_;
+  std::vector<double> initial_fractions_;
+  std::vector<double> species_, rates_, boundary_;
+  std::vector<double> outgoing_, incoming_, stencil_;
+  std::vector<double> quadrature_, line_;
+  GasWallProfiles wall_stage_;
+  std::vector<unsigned char> troubled_;
+};
+
+}  // namespace hundun

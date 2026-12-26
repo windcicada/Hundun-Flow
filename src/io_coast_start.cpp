@@ -42,6 +42,7 @@ std::uint64_t block_id(const CoastBlock& a,const CoastCase& input) {
     // A saved pressure perturbation has meaning only with the same P0.
     id.text(a.restart_kind());
     id.bytes(&input.pressure,sizeof(input.pressure));
+    if (a.mean_outlet) id.bytes(&a.feed_rate,sizeof(a.feed_rate));
   }
   if (a.use_ij) id.text("pressure.hypre_ij_boomeramg");
   for (const auto& field:a.arrays) id.record(a,field.first);
@@ -201,6 +202,12 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
   const auto mesh=read_coast_mesh(a,input.runtime,input.decomp,
       input.read_restart ? input.restart : std::filesystem::path{});
   const auto bc=read_coast_boundary(a,mesh,input.boundary,model,input.cs0,input.feed);
+  if (a.mean_outlet) {
+    // The JL4 reader accepts one open outlet, prescribed air patches
+    // and one immersed gaseous feed. Count the latter exactly once.
+    a.feed_rate=0.;
+    for (const auto& patch:bc.flows) if (patch.kind=="inlet") a.feed_rate+=patch.target;
+  }
   const auto* q=bc.fuel.data()+6;
   for (int j : {JlSpecies::ch4,JlSpecies::h2})
     if (a.minimum(q[j])!=a.maximum(q[j]))
@@ -237,7 +244,8 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
           if (a.arrays.at(key).shape!=std::array<int,8>{bytes,1,1,count})
             throw std::runtime_error(std::string("invalid acoustic history: ")+key);
         };
-        history("acoustic_out",sizeof(float),a.n);
+        if (a.mean_outlet) history("outlet_speed",sizeof(double),1);
+        else history("acoustic_out",sizeof(float),a.n);
         history("acoustic_mass",sizeof(double),a.n);
         history("acoustic_h",sizeof(double),a.pdf.fields*a.n);
       }

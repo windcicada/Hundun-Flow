@@ -80,8 +80,10 @@ Status build_visit_file(const CommittedOutputSnapshot& snapshot,
                         std::size_t capacity,
                         std::vector<std::uint8_t>& out,
                         std::string& extension) {
-  const bool uniform = snapshot.geometry->kind() == GeometryKind::uniform;
-  extension = uniform ? ".vti" : ".vtr";
+  const auto* mapped = snapshot.coordinates;
+  const bool uniform = !mapped && snapshot.geometry->kind() == GeometryKind::uniform;
+  const char* type = mapped ? "StructuredGrid" : uniform ? "ImageData" : "RectilinearGrid";
+  extension = mapped ? ".vts" : uniform ? ".vti" : ".vtr";
   std::size_t appended_bytes = 0U;
   std::vector<std::uint64_t> field_offsets(snapshot.fields.size);
   const std::size_t cells = cell_count(snapshot.patch.cells);
@@ -102,7 +104,18 @@ Status build_visit_file(const CommittedOutputSnapshot& snapshot,
       return {StatusCode::invalid_plan, detail::kOutputCapacity};
   }
   std::array<std::uint64_t, 3U> coordinate_offsets{};
-  if (!uniform) {
+  std::size_t coordinates = 3;
+  if (mapped) {
+    const auto n = snapshot.patch.cells;
+    for (int count : {n.x, n.y, n.z}) {
+      const auto size = static_cast<std::size_t>(count) + 1;
+      if (coordinates > capacity / size)
+        return {StatusCode::invalid_plan, detail::kOutputCapacity};
+      coordinates *= size;
+    }
+    if (!add_array(coordinates, coordinate_offsets[0]))
+      return {StatusCode::invalid_plan, detail::kOutputCapacity};
+  } else if (!uniform) {
     const std::int32_t counts[3]{snapshot.patch.cells.x,
                                  snapshot.patch.cells.y,
                                  snapshot.patch.cells.z};
@@ -125,23 +138,50 @@ Status build_visit_file(const CommittedOutputSnapshot& snapshot,
     header.imbue(std::locale::classic());
     header << std::setprecision(17);
     header << "<?xml version=\"1.0\"?>\n"
-           << "<VTKFile type=\"" << (uniform ? "ImageData" : "RectilinearGrid")
+           << "<VTKFile type=\"" << type
            << "\" version=\"1.0\" byte_order=\"LittleEndian\" "
               "header_type=\"UInt64\">\n";
+    // A .visit list holds independently readable, serial VTK datasets.
+    // Claiming more than the file contains exposes uninitialized cells.
+    const bool local = mapped || snapshot.standalone_piece;
+    const Int3 lo = local ? begin : Int3{}, hi = local ? end : global;
+    header << '<' << type << " WholeExtent=\"" << lo.x << ' ' << hi.x << ' '
+           << lo.y << ' ' << hi.y << ' ' << lo.z << ' ' << hi.z << '"';
     if (uniform) {
       const AxisMetrics& x = snapshot.geometry->x();
       const AxisMetrics& y = snapshot.geometry->y();
       const AxisMetrics& z = snapshot.geometry->z();
-      header << "<ImageData WholeExtent=\"0 " << global.x << " 0 " << global.y
-             << " 0 " << global.z << "\" Origin=\""
+      header << " Origin=\""
              << snapshot.geometry->lower().x << ' '
              << snapshot.geometry->lower().y << ' '
              << snapshot.geometry->lower().z << "\" Spacing=\""
              << x.uniform_width() << ' ' << y.uniform_width() << ' '
-             << z.uniform_width() << "\">\n";
-    } else {
-      header << "<RectilinearGrid WholeExtent=\"0 " << global.x << " 0 "
-             << global.y << " 0 " << global.z << "\">\n";
+             << z.uniform_width() << '"';
+    }
+    header << ">\n";
+    const bool partial = local && (begin.x || begin.y || begin.z || end.x!=global.x ||
+                                   end.y!=global.y || end.z!=global.z);
+    if (partial || snapshot.standalone_piece) {
+      header << "<FieldData>\n";
+      if (partial)
+        header << "<DataArray type=\"Int32\" Name=\"GlobalExtent\" "
+                  "NumberOfComponents=\"6\" NumberOfTuples=\"1\" format=\"ascii\">0 "
+               << global.x << " 0 " << global.y << " 0 " << global.z << "</DataArray>\n";
+      if (snapshot.standalone_piece) {
+        // VTK's XML pipeline and VisIt use different keys for physical time.
+        const auto scalar = [&](const char* type_name,const char* name,auto value) {
+          header << "<DataArray type=\"" << type_name << "\" Name=\"" << name
+                 << "\" NumberOfComponents=\"1\" NumberOfTuples=\"1\" format=\"ascii\">"
+                 << value << "</DataArray>\n";
+        };
+        scalar("Float64","TimeValue",snapshot.time);
+        scalar("Float64","TIME",snapshot.time);
+        scalar("UInt64","Step",snapshot.step);
+        // The VisIt VTK reader converts CYCLE to signed int.
+        if (snapshot.step <= std::numeric_limits<std::int32_t>::max())
+          scalar("Int32","CYCLE",snapshot.step);
+      }
+      header << "</FieldData>\n";
     }
     header << "<Piece Extent=\"" << begin.x << ' ' << end.x << ' ' << begin.y
            << ' ' << end.y << ' ' << begin.z << ' ' << end.z << "\">\n"
@@ -156,7 +196,11 @@ Status build_visit_file(const CommittedOutputSnapshot& snapshot,
              << "\"/>\n";
     }
     header << "</CellData>\n";
-    if (!uniform) {
+    if (mapped) {
+      header << "<Points>\n<DataArray type=\"Float64\" NumberOfComponents=\"3\" "
+                "format=\"appended\" offset=\""
+             << coordinate_offsets[0] << "\"/>\n</Points>\n";
+    } else if (!uniform) {
       header << "<Coordinates>\n";
       for (std::size_t axis = 0U; axis < 3U; ++axis)
         header << "<DataArray type=\"Float64\" NumberOfComponents=\"1\" "
@@ -165,7 +209,7 @@ Status build_visit_file(const CommittedOutputSnapshot& snapshot,
       header << "</Coordinates>\n";
     }
     header << "</Piece>\n"
-           << (uniform ? "</ImageData>\n" : "</RectilinearGrid>\n")
+           << "</" << type << ">\n"
            << "<AppendedData encoding=\"raw\">_";
     prefix = header.str();
   }  // Release the formatting stream before allocating the binary payload.
@@ -196,7 +240,18 @@ Status build_visit_file(const CommittedOutputSnapshot& snapshot,
             append_real(cursor, value);
           }
   }
-  if (!uniform) {
+  if (mapped) {
+    append_u64(cursor, coordinates * sizeof(double));
+    const auto b = snapshot.patch.begin, n = snapshot.patch.cells;
+    for (int z = 0; z <= n.z; ++z)
+      for (int y = 0; y <= n.y; ++y)
+        for (int x = 0; x <= n.x; ++x) {
+          const auto p = mapped->vertex({b.x+x, b.y+y, b.z+z});
+          append_real(cursor, p.x);
+          append_real(cursor, p.y);
+          append_real(cursor, p.z);
+        }
+  } else if (!uniform) {
     const AxisMetrics* axes[3]{&snapshot.geometry->x(), &snapshot.geometry->y(),
                                &snapshot.geometry->z()};
     const std::int32_t begins[3]{snapshot.patch.begin.x, snapshot.patch.begin.y,

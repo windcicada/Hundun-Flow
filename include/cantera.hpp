@@ -127,6 +127,11 @@ public:
   bool chemically_invariant(std::size_t) const noexcept override;
   portable::Status query_gas(const portable::GasQuery &,
                              portable::GasQueryOutput &) noexcept override;
+  // Scalar transport and mixture diffusivities only. Does not evaluate
+  // chemistry or write species enthalpy/rate buffers.
+  portable::Status query_transport(const portable::GasQuery &,portable::GasQueryOutput &) noexcept;
+  // Mass production [kg/(m^3 s)] only. No diffusivity or enthalpy arrays.
+  portable::Status query_rates(const portable::GasQuery &,portable::GasQueryOutput &) noexcept;
   portable::Status query_sample(const portable::GasQuery &,portable::GasQueryOutput &) noexcept override;
   portable::Status query_thermo(const portable::GasQuery &,portable::GasQueryOutput &) noexcept override;
   bool try_thermo_pressure(const portable::GasQuery&, const portable::GasSample&,
@@ -143,7 +148,8 @@ public:
 private:
   struct Impl;
   explicit CanteraBackend(std::unique_ptr<Impl>) noexcept;
-  portable::Status query_impl(const portable::GasQuery &,portable::GasQueryOutput &,bool,bool transport=true) noexcept;
+  enum class Query { full, transport, sample, thermo, rates };
+  portable::Status query_impl(const portable::GasQuery &,portable::GasQueryOutput &,Query) noexcept;
   std::unique_ptr<Impl> impl_;
   friend std::unique_ptr<CanteraBackend>
   make_cantera_backend(const CanteraBackendConfig &, CanteraWorkspacePool &);

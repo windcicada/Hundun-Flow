@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Year.M: 2026.12
 #include "flow_acoustic_detail.hpp"
+#include "flow_impedance_detail.hpp"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -9,6 +10,37 @@
 using namespace hundun::detail;
 namespace {
 void check(bool ok) { if (!ok) std::abort(); }
+
+// Use the production update with a boundary whose instantaneous speed
+// differs from the supply. Only the pressure wave changes its reference.
+void mean_outlet() {
+  constexpr double C=2.e-9,M=.0015,Y=8.e-6,feed=.021;
+  constexpr double dt=.01*C/Y,speed=feed/M;
+  OutletMean outlet{C,M,Y,0.};
+  double u{};
+  check(outlet.advance(dt,speed,u) && u==speed);
+  outlet.wave=Y*1000.;
+  double pos{},neg{};
+  check(outlet.advance(dt,u,pos));
+  outlet.wave=-outlet.wave;
+  check(outlet.advance(dt,u,neg));
+  check(neg<u && u<pos && std::abs(pos+neg-2.*u)<1.e-13);
+  // Resolve the coupled pressure response after a density change. Do
+  // not prescribe mass balance at the first step or clip backflow.
+  outlet.area_rho=1.25*M;
+  double p=0.,worst=0.,balance=0.;
+  for(int i=0;i<2800;++i) {
+    const double old=p;
+    p=(C*p+dt*(feed-outlet.area_rho*u))/(C+dt*Y);
+    outlet.wave=Y*p;
+    const double mismatch=outlet.area_rho*u+outlet.wave-feed;
+    balance=std::max(balance,std::abs(C*(p-old)/dt+mismatch));
+    worst=std::max(worst,std::abs(p));
+    check(outlet.advance(dt,u,u));
+  }
+  check(worst>100. && std::abs(p)<.05 && balance<1.e-14);
+  std::printf("mean outlet peak_Pa=%.9g final_Pa=%.9g residual=%.9g\n",worst,p,balance);
+}
 
 // One-dimensional linear pressure correction with a known right-running
 // Gaussian solution. Rigid left end and outgoing acoustic impedance at right.
@@ -50,6 +82,7 @@ double wave(double c) {
 }
 }
 int main() {
+  mean_outlet();
   PdfRecovery<1,4> model{};
   model.gas_constant=8314.;model.minimum_temperature=100.;
   auto& row=model.table[0];
@@ -87,6 +120,55 @@ int main() {
   cold[0][1]=cp*199.-2300.*R;
   check(!table.invert(cold[0],p,density,temperature));
   check(!acoustic_state(table,cold,p,0.,0.,0.,trial));
+  // Cross the cold knot in both directions using the same cached EOS.
+  // A sloping heat capacity would reveal reuse of the wrong branch.
+  table.table[0].low[1]=.002;
+  constexpr double edge=273.15f;
+  check(table.cold.set(table.table,0,edge));
+  const double h0=R*(3.5*edge+.001*edge*edge-2300.);
+  const double cp0=R*(3.5+.002*edge);
+  cold[0][1]=h0-3.*cp0;
+  const auto saved=cold[0];
+  check(table.invert(cold[0],p,density,temperature));
+  check(std::abs(temperature-(edge-3.))<1.e-8 && cold[0]==saved);
+  acoustic::Mixture mix(table,cold[0]);
+  double t=300.,capacity{},delta{};
+  check(mix.prepare() && mix.invert(cold[0][1],t,capacity,delta));
+  check(std::abs(t-temperature)<1.e-8 && std::abs(capacity-cp0)<1.e-9);
+  check(mix.invert(R*(3.5*300.+90.-2300.),t,capacity,delta));
+  check(std::abs(t-300.)<1.e-8 && std::abs(capacity-4.1*R)<1.e-9);
+  std::printf("enthalpy recovery cold_K=%.10g warm_K=%.10g cp=%.10g\n",temperature,t,capacity);
+  {
+    using Bound=PdfEnthalpy<1,4>;
+    const Bound bound(table);
+    PdfRecovery<1,4>::Ensemble q{};
+    const double lo=(h0+(table.minimum_temperature-edge)*cp0);
+    double tail[4]{-.01,.02,0.,-.002};
+    for (auto& x:q) x={float(1./29.),float(lo+5000.)};
+    Bound::Transfer budget{};
+    const auto original=q;
+    check(bound.project(q,tail,budget) && q==original && budget.receivers==0);
+    q[0][1]=float(lo-1000.);
+    q[1][1]=float(lo+5.);
+    q[3][1]=float(lo+9000.);
+    const auto saved_q=q;
+    check(bound.project(q,tail,budget));
+    check(budget.receivers==1 && budget.gained>249. && budget.gained<251.);
+    check(std::abs(budget.defect)<1.e-8 && budget.change<0.);
+    std::printf("enthalpy redistribution gained_J_kg=%.9g net_J_kg=%.9g receivers=%u\n",
+                budget.gained,budget.defect,budget.receivers);
+    for (int i=0;i<4;++i) {
+      check(q[i][0]==saved_q[i][0]);
+      check(table.invert(q[i],p,density,temperature));
+      std::array<double,2> whole={double(q[i][0]),q[i][1]+tail[i]};
+      check(table.invert(whole,p,density,temperature));
+    }
+    const auto done=q;
+    check(bound.project(q,tail,budget) && q==done && !budget.receivers);
+    for (auto& x:q) x[1]=float(lo-5000.);
+    const auto infeasible=q;
+    check(!bound.project(q,tail,budget) && q==infeasible);
+  }
   const auto coarse=wave<256>(a.sound),fine=wave<512>(a.sound);
   const auto resolved=wave<1024>(a.sound),last=wave<2048>(a.sound);
   check(resolved<.65*fine && last<.65*resolved);

@@ -47,6 +47,12 @@ class Mixture {
       const auto& coeff=high ? row.high : row.low;
       for (std::size_t k=0;k<a.size();++k) a[k]+=double(q[j])*coeff[k];
     }
+    // Invalidate cached mixture coefficients on either crossing, including
+    // the pressure-work inversion that follows the unworked state.
+    if (t<=model.cold.edge) {
+      upper=std::min(upper,model.cold.edge);
+      model.cold.apply(q,a);
+    } else lower=std::max(lower,model.cold.edge);
   }
 
 public:

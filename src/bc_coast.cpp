@@ -89,19 +89,25 @@ void gas_state(Inlet& patch,const std::array<float,7>& volume,
   const auto& table = model.thermal.table;
   const double gas = model.thermal.gas_constant;
   const double t = patch.state[temp];
+  if (model.thermal.table_only)
+    check(t>=model.thermal.minimum_temperature && t<=model.thermal.maximum_temperature,
+          "inlet temperature outside the gas recovery range");
   double molar_mass = 0.;
   for (int j = 0; j < JlSpecies::count; ++j) molar_mass += double(volume[j] / total) * weight[j];
   check(molar_mass > 0. && gas > 0., "invalid thermal data");
   std::array<double, 6> coeff{};
+  std::array<double,JlSpecies::count> specific{};
   double moles = 0.;
   for (int j = 0; j < JlSpecies::count; ++j) {
     const double q = double(volume[j] / total) / molar_mass;
+    specific[j]=q;
     check(volume[j]==0.f || float(q)>0.f,"composition lost during mole conversion");
     const auto& c = t > table[j].split ? table[j].high : table[j].low;
     for (int k = 0; k < 6; ++k) coeff[k] += c[k] * q;
     for (int s = 0; s < JlSpecies::groups; ++s) patch.state[PdfPlan::flow + JlSpecies::components * s + j] = float(q);
     moles += q;
   }
+  if (t<=model.thermal.cold.edge) model.thermal.cold.apply(specific,coeff);
   double h = t * coeff[4] / 5., cp = coeff[4];
   for (int k = 4; k > 0; --k) {
     h = (coeff[k - 1] / double(k) + h) * t;
@@ -540,6 +546,11 @@ void init_coast_flux(CoastBlock& a, const CoastBoundary& bc) {
   wall.faces([&](int, int, int p, int q, int marker) {
     // A full-plane -2 selection can include solids. Only a fluid owner
     // exposes its restored ghost velocity to the initial mass flux.
+    if (a.mean_outlet && wall.fluid[p] && (marker==-2 || marker==-6)) {
+      // Carry the same zero-gradient thermodynamics into the first
+      // transported flux and the old half of the pressure midpoint.
+      for (const auto* key:{"rho","rhobar","rhold","temp","drhodp"}) a.f(key)[q]=a.f(key)[p];
+    }
     if (marker == -1 || marker == -6 || (a.shared && marker == -60) ||
         (marker == -2 && wall.fluid[p]))
       open[q] = !a.liquid || wall.fluid[p];

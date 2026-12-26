@@ -211,6 +211,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   for (int j=0;j<plan.scalars;++j)
     fields.scalar[j]=data.value+std::size_t(j)*n;
   PdfTime time{a.dt,a.small,model.epsilon,model.mixing,model.scheme_d};
+  if constexpr (std::is_same_v<View,CoastBlock>) time.current_overlap=a.mean_outlet;
   if constexpr (coupled) {
     if (!stage || !stage->prepare(a,model,fields,time)) return false;
   }
@@ -280,9 +281,13 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   }
   auto& comm = a.linear();
   // Keep each tuple together and bound the size of a neighbor message.
+  // The next thermal pass includes edges and corners. An interface must
+  // supply Y and h from the same owner, including the diagonal blocks.
+  // Finish purely physical edges first so a crossing halo wins last.
+  if (time.current_overlap) for (auto* x : fields.scalar) bc.edges(x);
   for (int base=0; base<plan.scalars; base+=plan.components)
-    comm.exchange(fields.scalar.data()+base,plan.components,2,2);
-  for (auto* x : fields.scalar) bc.edges(x);
+    comm.exchange(fields.scalar.data()+base,plan.components,2,2,time.current_overlap);
+  if (!time.current_overlap) for (auto* x : fields.scalar) bc.edges(x);
 
   auto* mean = a.f("fsc");
   auto* variance = a.has("fsc2") ? a.f("fsc2") : nullptr;
@@ -322,7 +327,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   moments.reserve(2*plan.components);
   for (auto* data : {mean,variance})
     if (data) for (int j=0; j<plan.components; ++j) moments.push_back(data+j);
-  comm.exchange(moments.data(),int(moments.size()),2,2,false,plan.components);
+  comm.exchange(moments.data(),int(moments.size()),2,2,time.current_overlap,plan.components);
   float* thermal[] = {drhodp,rho,temp,heat};
   comm.exchange(thermal,heat ? 4 : 3,2,1);
   bc.edges(temp);

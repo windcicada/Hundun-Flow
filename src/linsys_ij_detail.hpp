@@ -14,10 +14,22 @@ struct PressureFaces {
   float link[6]{}, fixed{};
 };
 
+// Own the first IJ system until this pressure correction loop ends.
+// fine borrows the ParCSR object from matrix. No state crosses a sweep.
+struct IjHierarchy {
+  void *matrix{}, *rhs{}, *x{}, *amg{}, *fine{};
+  long long first{}, last{};
+  IjHierarchy()=default;
+  ~IjHierarchy();
+  IjHierarchy(const IjHierarchy&)=delete;
+  IjHierarchy& operator=(const IjHierarchy&)=delete;
+};
+
 // Low-Mach pressure correction, one halo. IJ owns every interior row,
 // including the identity rows left by immersed-boundary elimination.
 PdfResult solve_ij(CoastBlock& block, const PdfRow* rows, float* x,
                    const float* volume, const int* fluid, float tol, int cap,
-                   const PressureFaces* faces=nullptr, float* tail=nullptr);
+                   const PressureFaces* faces=nullptr, float* tail=nullptr,
+                   IjHierarchy* hierarchy=nullptr, int correction=0);
 
 }  // namespace hundun::detail

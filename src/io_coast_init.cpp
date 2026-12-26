@@ -95,7 +95,7 @@ bool prepare_coast_scalars(CoastBlock& a) {
     });
   }
   // Pressure is absolute. Only the processor interfaces need refreshing.
-  a.exchange(pressure,2,a.liquid!=nullptr);
+  a.exchange(pressure,2,a.liquid!=nullptr || a.mean_outlet);
   std::fill_n(f+a.pdf.flow*n,a.pdf.components*n,0.f);
   std::fill_n(f+(a.pdf.flow+a.pdf.scalars)*n,n,0.f);
   for (int slot=a.pdf.first_physical();slot<a.pdf.flow+a.pdf.scalars;++slot) {
@@ -105,9 +105,10 @@ bool prepare_coast_scalars(CoastBlock& a) {
       else if (mark!=-100) scalar[q]=scalar[p];
     };
     bc.faces(face);
-    a.exchange(scalar,2);
+    if (a.mean_outlet) bc.edges(scalar);
+    a.exchange(scalar,2,a.mean_outlet);
     bc.faces(face);
-    bc.edges(scalar);
+    if (!a.mean_outlet) bc.edges(scalar);
   }
   return true;
 }

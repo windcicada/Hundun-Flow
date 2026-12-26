@@ -63,6 +63,9 @@ struct CoastBlock : BlockExchange {
     return acoustic ? "acoustic" : compress_row() ? "compressible" : "fixed";
   }
   PdfRecovery<7,4> acoustic_gas{};
+  bool mean_outlet{};
+  bool reuse_amg{};
+  double feed_rate{}; // kg/s, fresh initialization of the single gas outlet
   double back_pressure{}; // Pa, gauge origin for a pressure-responsive archive
   int pressure_reference{-1}; // local compact index, selected on the outlet owner only
   bool first_tcr_report{true};
@@ -70,6 +73,7 @@ struct CoastBlock : BlockExchange {
   const char* restart_kind() const noexcept {
     if (shared) return "coast-gas-shared";
     if (liquid) return acoustic ? "coast-kerosene-acoustic" : "coast-kerosene-tcr";
+    if (mean_outlet) return scheme_d ? "coast-jl4-mean-tcr" : "coast-jl4-mean-iem";
     if (acoustic) return scheme_d ? "coast-jl4-acoustic-tcr" : "coast-jl4-acoustic-iem";
     if (scheme_d) return "coast-jl4-tcr";
     return variable_gas ? "coast-gas-iem" : "coast-jl4-iem";

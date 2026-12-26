@@ -1874,6 +1874,11 @@ bool mix_tcr(CoastBlock& a,const ReactingModel& model,const ReactingFields& fiel
   auto* pick=s.pick;
   std::fill_n(pick,a.n,1.f);
   auto* frequency=a.d("tcr_frequency");
+  using Energy=PdfEnthalpy<JlSpecies::count,JlSpecies::fields>;
+  const Energy energy(model.thermal);
+  auto* tail=a.mean_outlet ? a.d("acoustic_h") : nullptr;
+  const auto* mass=tail ? a.d("acoustic_mass") : nullptr;
+  double sums[11]{};
   int count[6]{};
   bool failed=false;
   a.each([&](int p,int,int,int) {
@@ -1881,6 +1886,24 @@ bool mix_tcr(CoastBlock& a,const ReactingModel& model,const ReactingFields& fiel
     Cell::Ensemble samples;
     fields.load(p,aux,samples);
     defect=std::max(defect,Cell::close(samples,model.reactor.mechanism.weight,JlSpecies::n2));
+    // Progress rates and mixing must start from the same feasible state.
+    if (tail && s.flag[p]==1) {
+      Energy::Transfer transfer{};
+      if (!energy.project(samples,tail+4*p,transfer)) {
+        if (!failed) std::fprintf(stderr,"PDF enthalpy infeasible rank=%d p=%d\n",a.rank,p);
+        failed=true;
+        return;
+      }
+      if (transfer.receivers) {
+        const double weight=std::abs(double(volume[p]))*mass[p];
+        sums[5]+=1.;
+        sums[6]+=transfer.receivers;
+        sums[7]+=weight*transfer.gained;
+        sums[8]+=weight*std::abs(transfer.defect);
+        sums[9]+=weight*transfer.variance;
+        sums[10]+=weight*transfer.change;
+      }
+    }
     State mean{};
     for (int f=0;f<4;++f)
       for (int j=0;j<8;++j) {
@@ -1942,7 +1965,6 @@ bool mix_tcr(CoastBlock& a,const ReactingModel& model,const ReactingFields& fiel
   auto* branch=a.i("tcr_branch");
   std::fill_n(h,3*a.n,0.);
   std::fill_n(branch,a.n,0);
-  double sums[5]{};
   a.each([&](int p,int,int,int) {
     if (s.flag[p]!=1) return;
     const auto& root=roots[p];
@@ -1990,7 +2012,11 @@ bool mix_tcr(CoastBlock& a,const ReactingModel& model,const ReactingFields& fiel
   });
   if (a.maximum(float(failed))) return false;
   MPI_Allreduce(MPI_IN_PLACE,count,6,MPI_INT,MPI_SUM,a.comm);
-  MPI_Allreduce(MPI_IN_PLACE,sums,5,MPI_DOUBLE,MPI_SUM,a.comm);
+  MPI_Allreduce(MPI_IN_PLACE,sums,tail ? 11 : 5,MPI_DOUBLE,MPI_SUM,a.comm);
+  if (!a.rank && tail && sums[5]>0.)
+    std::printf("PDF_ENTHALPY step=%d cells=%.0f fields=%.0f transferred_J=%.12g imbalance_L1_J=%.12g "
+                "affected_variance_J2_kg=%.12g delta_variance_J2_kg=%.12g\n",
+                *a.i("istep")+1,sums[5],sums[6],sums[7],sums[8],sums[9],sums[10]);
   if (!(sums[0]>0 && std::isfinite(sums[3]))) return false;
   if (!a.rank) {
     char text[640];

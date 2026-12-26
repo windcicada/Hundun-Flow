@@ -249,6 +249,21 @@ def include_checks(file, text, files, error, code):
             identity = files.get("cmake/HundunBuildIdentity.cmake", "")
             if "src/app_identity_build.hpp.in" in files and "generated/app_identity_build.hpp" in identity:
                 continue
+        if file == "src/chem_supersonic.cpp" and header in {
+                "cantera/base/Solution.h", "cantera/thermo/ThermoPhase.h"}:
+            continue  # Phase and species discovery for the named ideal gas.
+        if file == "src/chem_volume.cpp" and header in {
+                "cantera/numerics/FuncEval.h", "cantera/numerics/Integrator.h"}:
+            continue  # Stiff integrator supplied with Cantera.
+        if file == "tests/unit/supersonic_reactor_test.cpp" and header in {
+                "cantera/base/Solution.h", "cantera/thermo/ThermoPhase.h",
+                "cantera/thermo/NasaPoly2.h", "cantera/thermo/Species.h",
+                "cantera/zeroD/IdealGasReactor.h", "cantera/zeroD/ReactorNet.h"}:
+            continue  # Independent constant-volume reference.
+        if file == "tests/unit/supersonic_diffusion_test.cpp" and header in {
+                "cantera/base/Solution.h", "cantera/thermo/ThermoPhase.h",
+                "cantera/transport/Transport.h"}:
+            continue  # Independent comparison to the packaged transport API.
         if key.startswith("cantera/") and file in {
                 "src/chem_cantera.cpp", "src/chem_phase.cpp", "src/chem_kerosene_cantera_detail.hpp",
                 "src/chem_molar_detail.hpp", "src/chem_orders_detail.hpp"}:

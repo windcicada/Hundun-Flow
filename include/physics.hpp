@@ -192,6 +192,10 @@ class ThermodynamicsPlan {
   Status independent_species_enthalpy_difference(
       std::size_t independent_index, double temperature,
       double& difference) const noexcept;
+  // Partial derivative of Rmix with respect to Y_k, in J/(kg K).
+  // The balance species supplies the opposite mass increment.
+  Status independent_species_gas_constant_difference(
+      std::size_t independent_index, double& difference) const noexcept;
 
   std::size_t species_count() const noexcept {
     return inverse_molecular_weight_.size();
@@ -599,6 +603,12 @@ Status wale_kinematic_viscosity(const VelocityGradient& gradient,
 Status vreman_kinematic_viscosity(const VelocityGradient& gradient,
                                   Real3 filter_widths, double coefficient,
                                   double& out) noexcept;
+
+// The algebraic wall closure uses local material properties. A grid or
+// turbulence plan is not needed when the sample has already been gathered.
+Status algebraic_wall_flux(const WallFunctionSample& sample,
+                           double turbulent_prandtl, double turbulent_schmidt,
+                           WallFunctionResult& result) noexcept;
 
 class TurbulencePlan {
  public:

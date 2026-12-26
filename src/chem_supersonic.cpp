@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "supersonic_gas_detail.hpp"
+
+#ifdef HUNDUN_REACTING_CANTERA
+#include "cantera.hpp"
+#include "cantera/base/Solution.h"
+#include "cantera/thermo/ThermoPhase.h"
+#include "thermo_input_detail.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+#endif
+
+namespace hundun::detail {
+namespace {
+constexpr Status kGas{StatusCode::invalid_case,871U};
+constexpr Status kSample{StatusCode::numerical_failure,872U};
+}  // namespace
+
+#ifdef HUNDUN_REACTING_CANTERA
+struct GasMechanism::Model {
+  std::unique_ptr<chemistry::CanteraWorkspacePool> pool;
+  std::unique_ptr<chemistry::CanteraBackend> backend;
+  std::vector<std::size_t> map;
+  std::vector<double> mass,diffusion,rates;
+
+  portable::GasQuery query(double p,double t,Span<const double> y) {
+    double sum{};
+    for(std::size_t k=0;k<y.size;++k) {
+      sum+=y.data[k];
+      mass[map[k]]=y.data[k];
+    }
+    mass[map.back()]=1.-sum;
+    return {{0,1,1},backend->composition().fingerprint,
+            portable::GasStateCoordinates::pressure_temperature,p,0.,t,mass.data(),mass.size()};
+  }
+};
+
+Status GasMechanism::open(const std::filesystem::path& path,const std::string& phase,
+                          const std::string& digest,const std::string& closure,
+                          ThermophysicalSpec& spec) {
+  try {
+    auto source=Cantera::newSolution(path.string(),phase,"mixture-averaged");
+    auto& thermo=*source->thermo();
+    if(thermo.name()!=phase || thermo.type()!="ideal-gas" || thermo.nSpecies()<2)
+      return kGas;
+    chemistry::CanteraBackendConfig cfg;
+    cfg.mechanism={path,digest,phase};
+    cfg.chemistry={1.e-10,1.e-14,5000};
+    cfg.continuous_enthalpy=true;
+    cfg.species_names=thermo.speciesNames();
+    const auto n=cfg.species_names.size();
+    const auto dependent=std::find(cfg.species_names.begin(),cfg.species_names.end(),closure);
+    if(dependent==cfg.species_names.end()) return kGas;
+    cfg.dependent=std::size_t(dependent-cfg.species_names.begin());
+    auto runtime=std::make_shared<chemistry::CanteraBackendRuntime>(cfg);
+    auto m=std::make_shared<Model>();
+    m->pool=std::make_unique<chemistry::CanteraWorkspacePool>(runtime,1);
+    m->backend=chemistry::make_cantera_backend(cfg,*m->pool);
+    auto table=m->backend->ideal_gas_nasa7();
+    if(!table.species || table.species_count!=n) return kGas;
+    spec.minimum_temperature=table.minimum_temperature_k;
+    spec.maximum_temperature=table.maximum_temperature_k;
+    spec.temperature_relative_tolerance=1.e-12;
+    spec.maximum_temperature_iterations=64;
+    spec.closed_mass_relative_tolerance=1.e-12;
+    spec.maximum_closed_mass_iterations=32;
+    spec.maximum_closed_mass_relative_step=.2;
+    spec.species.resize(n);
+    m->mass.resize(n);
+    m->diffusion.resize(n);
+    m->rates.resize(n);
+    for(std::size_t i=0;i<n;++i) {
+      const auto& p=table.species[i];
+      auto& s=spec.species[i];
+      s.stable_name=cfg.species_names[i];
+      s.molecular_weight=p.molecular_weight_kg_per_kmol;
+      s.temperature_switch=p.temperature_switch_k;
+      s.nasa7_low=p.low;
+      s.nasa7_high=p.high;
+      // The shared gas range is the intersection of the species ranges.
+      // A single NASA7 interval can be reported with its switch at the
+      // species maximum, outside that intersection. Store the one active
+      // polynomial twice so both table entries use the same coefficients.
+      if(s.temperature_switch>=spec.maximum_temperature ||
+         s.temperature_switch<=spec.minimum_temperature) {
+        if(s.temperature_switch>=spec.maximum_temperature) s.nasa7_high=s.nasa7_low;
+        else s.nasa7_low=s.nasa7_high;
+        s.temperature_switch=.5*(spec.minimum_temperature+spec.maximum_temperature);
+      }
+      // The shared material descriptor requires finite pure reference values.
+      // Face transport uses the mixture provider at the actual state.
+      const double ref=std::clamp(300.,spec.minimum_temperature,spec.maximum_temperature);
+      m->mass[i]=1.;
+      portable::GasQuery q{{0,1,1},m->backend->composition().fingerprint,
+          portable::GasStateCoordinates::pressure_temperature,101325.,0.,ref,m->mass.data(),n};
+      portable::GasQueryOutput props{{},m->diffusion.data(),nullptr,nullptr,n};
+      if(m->backend->query_transport(q,props)!=portable::Status::success) return kGas;
+      s.viscosity_reference=props.sample.viscosity_pa_s;
+      s.conductivity=props.sample.conductivity_w_per_m_k;
+      m->mass[i]=0.;
+      if(i!=cfg.dependent) m->map.push_back(i);
+    }
+    m->map.push_back(cfg.dependent);
+    weights_.resize(n);
+    diffusivities_.resize(n);
+    for(std::size_t k=0;k<n;++k) weights_[k]=spec.species[m->map[k]].molecular_weight;
+    elements_.resize(n*thermo.nElements());
+    for(std::size_t e=0;e<thermo.nElements();++e)
+      for(std::size_t k=0;k<n;++k)
+        elements_[e*n+k]=thermo.nAtoms(m->map[k],e)*thermo.atomicWeight(e)/weights_[k];
+    model_=std::move(m);
+    return canonicalize_thermophysical_spec(spec);
+  } catch(const std::exception& e) {
+    std::fprintf(stderr,"Gas mechanism: %s\n",e.what());
+    return kGas;
+  }
+}
+
+Status GasMechanism::evaluate(double p,double t,Span<const double> y,
+                              MolecularTransportState& out,double& density) noexcept {
+  if(!model_ || y.size+1!=weights_.size() || !y.data) return kSample;
+  auto& m=*model_;
+  const auto n=weights_.size();
+  const auto q=m.query(p,t,y);
+  portable::GasQueryOutput v{{},m.diffusion.data(),nullptr,nullptr,n};
+  if(m.backend->query_transport(q,v)!=portable::Status::success) return kSample;
+  out={v.sample.viscosity_pa_s,v.sample.conductivity_w_per_m_k};
+  density=v.sample.density_kg_per_m3;
+  for(std::size_t k=0;k<n;++k) diffusivities_[k]=m.diffusion[m.map[k]];
+  return {};
+}
+Status GasMechanism::production(double p,double t,Span<const double> y,double* rate) const noexcept {
+  if(!model_ || y.size+1!=weights_.size() || !y.data || !rate) return kSample;
+  auto& m=*model_;
+  const auto n=weights_.size();
+  portable::GasQueryOutput v{{},nullptr,nullptr,m.rates.data(),n};
+  if(m.backend->query_rates(m.query(p,t,y),v)!=portable::Status::success) return kSample;
+  for(std::size_t k=0;k<n;++k) rate[k]=m.rates[m.map[k]];
+  return {};
+}
+#else
+Status GasMechanism::open(const std::filesystem::path&,const std::string&,const std::string&,
+                          const std::string&,ThermophysicalSpec&) { return kGas; }
+Status GasMechanism::evaluate(double,double,Span<const double>,MolecularTransportState&,
+                              double&) noexcept { return kSample; }
+Status GasMechanism::production(double,double,Span<const double>,double*) const noexcept {
+  return kSample;
+}
+#endif
+}  // namespace hundun::detail

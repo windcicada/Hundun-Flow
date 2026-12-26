@@ -80,6 +80,7 @@ struct PdfTime {
   // Species coefficients at the accepted time level, in cell-major
   // mechanism order. Both are absent on the initial shared sweep.
   const float *cd{}, *root{};
+  bool current_overlap{}; // Use the just-solved plane in the next TVD stencil.
 };
 
 // Boundary queries take face number, two transverse coordinates (zero

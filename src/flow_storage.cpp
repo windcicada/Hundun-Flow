@@ -10,6 +10,25 @@
 #include <cstdio>
 
 namespace hundun::detail {
+#ifdef HUNDUN_COAST_IJ
+namespace {
+// Set the mean characteristic once. The imported instantaneous velocity
+// is still used by transport and momentum, never as a permanent DC level.
+bool start_mean(CoastBlock& a,const PredictorBoundary& bc,const CorrectionGrid& g) {
+  double area_rho=0.;
+  if(!impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
+    const double rho=g.density[f.owner];
+    area_rho+=f.size*rho;
+    return rho>0. && std::isfinite(rho);
+  }))return false;
+  if(MPI_Allreduce(MPI_IN_PLACE,&area_rho,1,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
+  if(!a.minimum(area_rho>0. && a.feed_rate>0. && std::isfinite(area_rho) ? 1.f : 0.f))return false;
+  *a.arrays["outlet_speed"].allocate<double>(1)=a.feed_rate/area_rho;
+  return true;
+}
+} // namespace
+#endif
+
 bool start_storage(CoastBlock& a,bool resume) {
 #ifndef HUNDUN_COAST_IJ
   if(!a.rank) std::fprintf(stderr,"Acoustic mode requires the IJ backend\n");
@@ -33,11 +52,15 @@ bool start_storage(CoastBlock& a,bool resume) {
       a.i(std::array{"ibs","ibn","ibw","ibe","ibl","ibr"}[side])[i]=-2;
   });
   if(!resume){
-    a.arrays["acoustic_out"].allocate<float>(n);
+    if(a.mean_outlet) {
+      if(!start_mean(a,bc,flow_grid(a)))return false;
+    } else {
+      a.arrays["acoustic_out"].allocate<float>(n);
+      if(!init_impedance(a,bc,flow_grid(a)))return false;
+    }
     a.arrays["acoustic_mass"].allocate<double>(n);
     a.arrays["acoustic_h"].allocate<double>(4*n);
-    if(!init_impedance(a,bc,flow_grid(a)))return false;
-    for(const auto* key:{"acoustic_out","acoustic_mass","acoustic_h"})
+    for(const auto* key:{a.mean_outlet?"outlet_speed":"acoustic_out","acoustic_mass","acoustic_h"})
       if(std::find(a.saved.begin(),a.saved.end(),key)==a.saved.end())a.saved.emplace_back(key);
     if(absolute){
       bool valid=true;
@@ -59,6 +82,14 @@ bool start_storage(CoastBlock& a,bool resume) {
     }
   }
   for(int j=0;j<n;++j)abs_p[j]=float(a.back_pressure+p[j]);
+  if(a.mean_outlet) {
+    double speed=*a.d("outlet_speed"),range[]{speed,-speed};
+    if(!a.minimum(std::isfinite(speed)?1.f:0.f))return false;
+    if(MPI_Allreduce(MPI_IN_PLACE,range,2,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)return false;
+    if(range[0]!=-range[1])return false;
+    if(!a.rank)std::printf("OUTLET state=%s feed_kg_s=%.12g reference_m_s=%.12g\n",
+        resume?"native":"import",a.feed_rate,speed);
+  }
   a.use_ij=true;
   a.pressure_reference=-1;
   if(!a.rank)std::printf("ACOUSTIC initial=%s p0_Pa=%.12g solver=IJ boundary=impedance inventory=harmonic work=material experimental=1\n",
@@ -105,7 +136,9 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
   const auto* trial_y=pending?a.f("fbar")+a.pdf.flow*n:field;
   auto *ft=a.f("field_temperature"),*fr=a.f("field_density");
   const auto* volume=a.f("ajc");
-  double stats[6]{},peak[4]{};
+  // Alongside the inventory, reduce capacitance C [kg/Pa], outlet
+  // mass per length M [kg/m], admittance Y [kg/(s Pa)] and wave F [kg/s].
+  double stats[10]{},peak[4]{};
   int bad=0;
   a.each([&](int j,int,int,int){
     if(flag[j]!=1)return;
@@ -151,6 +184,7 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
     drhodt[j]=float((trial[j]-mass[j])/a.dt);
     if(!commit)return;
     const double w=volume[j]*mass[j];
+    if(a.mean_outlet)stats[6]+=volume[j]*state.drhodp;
     stats[0]+=volume[j]*mass[j]; stats[1]+=volume[j]*trial[j];
     stats[2]+=state.work*w; stats[3]+=state.energy_error*w;
     stats[4]+=std::abs(state.energy_error)*w;
@@ -197,9 +231,37 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
       bc.faces([&](int,int,int p,int q,int mark){if(mark==-2)enthalpy[q]=enthalpy[p];});
       a.exchange(enthalpy,2,true);
     }
+    // The next step seeds the auxiliary field from fsc, including one
+    // physical halo. Carry the same post-work level as the five h slots.
+    if(a.mean_outlet)bc.faces([&](int,int,int p,int q,int mark){
+      if(mark!=-2 || flag[p]!=1)return;
+      mean[8*q+7]=mean[8*p+7];
+      if(var)var[8*q+7]=var[8*p+7];
+    });
     float* moments[]={mean+7,var ? var+7 : nullptr};
-    a.linear().exchange(moments,var?2:1,2,2,false,8);
-    MPI_Allreduce(MPI_IN_PLACE,stats,6,MPI_DOUBLE,MPI_SUM,a.comm);
+    a.linear().exchange(moments,var?2:1,2,2,a.mean_outlet,8);
+    if(a.mean_outlet) {
+      const auto g=flow_grid(a);
+      const auto* mid=a.f("rhobar");
+      if(!impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
+        const double gain=float(f.size/sound[f.owner]);
+        stats[7]+=f.size*g.interpolate(f.axis,f.left,mid);
+        stats[8]+=gain;
+        stats[9]+=gain*gauge[f.owner];
+        return true;
+      }))return false;
+    }
+    if(MPI_Allreduce(MPI_IN_PLACE,stats,a.mean_outlet?10:6,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
+    if(a.mean_outlet) {
+      const OutletMean mean_out{stats[6],stats[7],stats[8],stats[9]};
+      double& speed=*a.d("outlet_speed");
+      double next{};
+      if(!mean_out.advance(a.dt,speed,next))return false;
+      if(!a.rank)std::printf("MEAN_OUTLET speed=%.14g next=%.14g base_kg_s=%.14g wave_kg_s=%.14g "
+          "C=%.14g M=%.14g Y=%.14g rate_s_inv=%.14g\n",speed,next,mean_out.area_rho*speed,
+          mean_out.wave,mean_out.capacity,mean_out.area_rho,mean_out.admittance,mean_out.rate());
+      speed=next;
+    }
     MPI_Allreduce(MPI_IN_PLACE,peak,4,MPI_DOUBLE,MPI_MAX,a.comm);
     if(!a.rank)std::printf("STORAGE mass_old=%.14g mass=%.14g work_J=%.12g energy_J=%.12g abs_J=%.12g rate=%.12g eos_peak=%.9g h_peak=%.9g gauge_peak=%.12g increment=%.12g\n",
         stats[0],stats[1],stats[2],stats[3],stats[4],stats[5],peak[0],peak[1],peak[2],peak[3]);
@@ -232,6 +294,11 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
   unsigned iterations=0;
   if(work.conductance.empty())return false;
   if(work.total_energy)mechanical_faces(a,work,g);
+  IjHierarchy* shared=nullptr;
+#ifdef HUNDUN_COAST_IJ
+  IjHierarchy hierarchy;
+  if(a.reuse_amg)shared=&hierarchy;
+#endif
   for(int it=0;;++it) {
     auto residual=[&](int j,int q){
       double out=0.;
@@ -266,7 +333,7 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
     if(it && std::abs(balance[0])<1.e-8 && balance[1]<2.e-5)break;
     if(it==6)return false;
     const auto tick=cpu ? CoastCpu::now() : 0.;
-    result=work.solve(a,3);
+    result=work.solve(a,3,shared,it);
     if(cpu)cpu->pressure.record(tick);
     if(!result.valid)return false;
     iterations+=result.iterations;

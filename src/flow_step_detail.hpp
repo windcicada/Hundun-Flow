@@ -108,7 +108,8 @@ struct FlowWork {
   }
 
   template<class View>
-  PdfResult solve(View& a, int c) {
+  PdfResult solve(View& a, int c, [[maybe_unused]] IjHierarchy* hierarchy=nullptr,
+                  [[maybe_unused]] int correction=0) {
     const bool pressure = c==3;
     auto* trial = a.f("f")+c*a.n;
     box.each(1,[&](const int*,int p,int q) { x[q] = pressure ? 0.f : trial[p]; });
@@ -122,7 +123,7 @@ struct FlowWork {
 #ifdef HUNDUN_COAST_IJ
       result = solve_ij(a,rows.data(),x.data(),volume.data(),fluid.data(),tol,int(cap),
                         conductance.empty() ? nullptr : conductance.data(),
-                        remainder.empty() ? nullptr : remainder.data());
+                        remainder.empty() ? nullptr : remainder.data(),hierarchy,correction);
 #else
       return {0,0.f,std::numeric_limits<float>::infinity(),false};
 #endif

@@ -66,7 +66,16 @@ Status TurbulencePlan::evaluate_wall_function(
     const WallFunctionSample& sample,
     WallFunctionResult& result) const noexcept {
   if (fingerprint_ == 0U ||
-      wall_ != WallTreatmentKind::equilibrium_wall_function ||
+      wall_ != WallTreatmentKind::equilibrium_wall_function)
+    return {StatusCode::invalid_plan, 2501U};
+  return algebraic_wall_flux(sample, turbulent_prandtl_, turbulent_schmidt_, result);
+}
+
+Status algebraic_wall_flux(const WallFunctionSample& sample,
+                           double turbulent_prandtl, double turbulent_schmidt,
+                           WallFunctionResult& result) noexcept {
+  if (!std::isfinite(turbulent_prandtl) || !(turbulent_prandtl > 0.0) ||
+      !std::isfinite(turbulent_schmidt) || !(turbulent_schmidt > 0.0) ||
       (sample.surface != WallSurfaceKind::external &&
        sample.surface != WallSurfaceKind::immersed) ||
       !finite(sample.solid_to_fluid_normal) ||
@@ -126,11 +135,11 @@ Status TurbulencePlan::evaluate_wall_function(
   const double thermal_conductivity =
       sample.molecular_conductivity +
       sample.density * sample.heat_capacity * wall_kinematic /
-          turbulent_prandtl_;
+          turbulent_prandtl;
   const double scalar_mass_conductivity =
       sample.density *
       (sample.molecular_mass_diffusivity +
-       wall_kinematic / turbulent_schmidt_);
+       wall_kinematic / turbulent_schmidt);
   candidate.heat_flux_into_fluid =
       thermal_conductivity *
       (sample.wall_temperature - sample.fluid_temperature) /

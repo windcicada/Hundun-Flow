@@ -4,5 +4,5 @@
 #pragma once
 
 namespace hundun::detail {
-enum class SolverMode { strict, coast };
+enum class SolverMode { strict, coast, supersonic };
 }  // namespace hundun::detail

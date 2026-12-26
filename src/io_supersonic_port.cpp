@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "supersonic_case_detail.hpp"
+#include "supersonic_sweep_detail.hpp"
+#include "io_case_json_detail.hpp"
+#include "supersonic_face_detail.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace hundun::detail {
+
+bool gas_keys(yyjson_val* obj,std::initializer_list<std::string_view> allowed) {
+  if(!yyjson_is_obj(obj)) return false;
+  std::size_t i{},size{};
+  yyjson_val* key{};
+  yyjson_val* value{};
+  yyjson_obj_foreach(obj,i,size,key,value) {
+    const std::string_view name(yyjson_get_str(key),yyjson_get_len(key));
+    if(std::find(allowed.begin(),allowed.end(),name)==allowed.end()) return false;
+  }
+  return true;
+}
+
+namespace {
+using namespace case_input;
+using Value=yyjson_val*;
+constexpr const char* names[]{"x-","x+","y-","y+","z-","z+"};
+
+bool state(Value obj,const GasCase& c,GasRegion& region,GasFace* trace=nullptr,
+           std::vector<double>* storage=nullptr) {
+  const auto n=c.names.size()-1;
+  GasPrimitive q;
+  auto* mass=yyjson_obj_get(obj,"mass_fractions");
+  const bool mach=yyjson_obj_get(obj,"mach_vector")!=nullptr;
+  const char* speed=mach?"mach_vector":"velocity_m_s";
+  if(!object_has_exact_keys(obj,{"pressure_pa","temperature_k",speed,"mass_fractions"}) ||
+     !finite_real(yyjson_obj_get(obj,"pressure_pa"),q.pressure_pa) ||
+     !finite_real(yyjson_obj_get(obj,"temperature_k"),q.temperature_k) ||
+     !parse_real3(yyjson_obj_get(obj,speed),q.velocity) || !yyjson_is_obj(mass)) return false;
+  std::vector<double> y(n);
+  std::size_t i{},size{};
+  Value key{},value{};
+  bool closed=false;
+  double sum{};
+  yyjson_obj_foreach(mass,i,size,key,value) {
+    const std::string_view name(yyjson_get_str(key),yyjson_get_len(key));
+    auto it=std::find(c.names.begin(),c.names.end(),name);
+    double fraction{};
+    if(it==c.names.end() || !finite_real(value,fraction) || !(fraction>=0. && fraction<=1.)) return false;
+    if(it==c.names.end()-1) closed=true;
+    else y[it-c.names.begin()]=fraction;
+    sum+=fraction;
+  }
+  if(closed && std::abs(sum-1.)>1.e-12) return false;
+  q.fractions={y.data(),n};
+  if(mach) {
+    double h{},cp{},r{};
+    if(!c.gas.thermo().mixture_enthalpy(q.temperature_k,{y.data(),n},h,cp,r) ||
+       !(cp>r && r>0.)) return false;
+    const double a=std::sqrt(cp/(cp-r)*r*q.temperature_k);
+    q.velocity={a*q.velocity.x,a*q.velocity.y,a*q.velocity.z};
+  }
+  region.density.resize(n);
+  region.state.species_density={region.density.data(),n};
+  if(!c.gas.conserve(q,region.state)) return false;
+  if(trace) {
+    storage->resize(n);
+    GasRecovery result;
+    result.primitive.fractions={storage->data(),n};
+    if(!c.gas.recover(region.state,result)) return false;
+    *trace=gas_face(region.state,result);
+  }
+  return true;
+}
+
+bool port(Value obj,GasCase& c,unsigned side,GasPort& p,std::vector<double>& y) {
+  const auto type=string_value(obj,"type");
+  GasRegion scratch;
+  auto* ref=yyjson_obj_get(obj,"state");
+  if(type=="supersonic_inlet" || type=="sonic_inlet" || type=="characteristic") {
+    if(!object_has_exact_keys(obj,{"type","state"}) ||
+       !state(ref,c,scratch,&p.reference,&y)) return false;
+    p.kind=type=="characteristic"?GasPortKind::characteristic:
+           type=="sonic_inlet"?GasPortKind::sonic_inlet:GasPortKind::supersonic_inlet;
+    if(p.kind!=GasPortKind::characteristic && !imposed_inlet(p,side/2,side%2?1:-1)) return false;
+  } else if(type=="no_slip") {
+    p.kind=GasPortKind::no_slip;
+    auto* wall=yyjson_obj_get(obj,"temperature_k");
+    auto* speed=yyjson_obj_get(obj,"velocity_m_s");
+    const auto& gas=c.gas.thermo();
+    if(!c.grid.transport || !gas_keys(obj,{"type","temperature_k","velocity_m_s","wall_model","sample_cell"}) ||
+       (speed && (!parse_real3(speed,p.wall_velocity) ||
+                  (!(side/2==1 && c.channel.mapped) && component(p.wall_velocity,side/2)!=0.))) ||
+       (wall && (!finite_real(wall,p.wall_temperature) ||
+                 p.wall_temperature<gas.minimum_temperature() ||
+                 p.wall_temperature>gas.maximum_temperature()))) return false;
+    if(yyjson_obj_get(obj,"wall_model")) {
+      const auto model=string_value(obj,"wall_model");
+      if(model=="algebraic") p.wall_law=GasWallLaw::algebraic;
+      else if(model=="equilibrium") p.wall_law=GasWallLaw::equilibrium;
+      else if(model!="resolved") return false;
+    }
+    if(auto* sample=yyjson_obj_get(obj,"sample_cell")) {
+      if(p.wall_law==GasWallLaw::resolved || !yyjson_is_uint(sample) ||
+         yyjson_get_uint(sample)<1 || yyjson_get_uint(sample)>3) return false;
+      p.sample_cell=unsigned(yyjson_get_uint(sample));
+    }
+  } else if(type=="total_inlet") {
+    p.kind=GasPortKind::total_inlet;
+    if(!object_has_exact_keys(obj,{"type","state","direction"}) ||
+       !state(ref,c,scratch,&p.reference,&y) ||
+       !parse_real3(yyjson_obj_get(obj,"direction"),p.direction)) return false;
+    const auto v=p.reference.velocity,u=p.direction;
+    const double length=std::sqrt(u.x*u.x+u.y*u.y+u.z*u.z);
+    if(v.x || v.y || v.z || !std::isfinite(length) ||
+       !((side%2?1.:-1.)*component(u,side/2)<0.)) return false;
+    p.direction={u.x/length,u.y/length,u.z/length};
+  } else if(type=="pressure_outlet") {
+    p.kind=GasPortKind::pressure_outlet;
+    if(!gas_keys(obj,{"type","pressure_pa","state"}) ||
+       !finite_real(yyjson_obj_get(obj,"pressure_pa"),p.pressure_pa) || !(p.pressure_pa>0.) ||
+       (ref && !state(ref,c,scratch,&p.reference,&y))) return false;
+  } else {
+    if(!object_has_exact_keys(obj,{"type"})) return false;
+    if(type=="slip") p.kind=GasPortKind::slip;
+    else if(type=="supersonic_outlet") p.kind=GasPortKind::supersonic_outlet;
+    else if(type!="extrapolate") return false;
+  }
+  return true;
+}
+
+bool boundaries(Value obj,GasCase& c) {
+  if(!gas_keys(obj,{"x-","x+","y-","y+","z-","z+"})) return false;
+  const auto n=c.mesh.exact_cells;
+  const int sizes[]{n.x,n.y,n.z};
+  for(unsigned d=0;d<3;++d) {
+    auto* a=yyjson_obj_get(obj,names[2*d]);
+    auto* b=yyjson_obj_get(obj,names[2*d+1]);
+    if(sizes[d]==1) { if(a || b) return false; continue; }
+    if(!a || !b) return false;
+    if(string_value(a,"type")=="periodic") {
+      if(string_value(b,"type")!="periodic" || !object_has_exact_keys(a,{"type"}) ||
+         !object_has_exact_keys(b,{"type"})) return false;
+      c.grid.boundary[d]=GasBoundary::periodic;
+    } else if(!port(a,c,2*d,c.grid.ports[2*d],c.compositions[2*d]) ||
+              !port(b,c,2*d+1,c.grid.ports[2*d+1],c.compositions[2*d+1]) ||
+              c.grid.ports[2*d].sample_cell>unsigned(sizes[d]) ||
+              c.grid.ports[2*d+1].sample_cell>unsigned(sizes[d])) return false;
+  }
+  return true;
+}
+
+unsigned index(Value side) {
+  if(!yyjson_is_str(side)) return 6;
+  const auto name=std::string_view(yyjson_get_str(side),yyjson_get_len(side));
+  return unsigned(std::find(names,names+6,name)-names);
+}
+
+bool limits(Value values,const GasCase& c,unsigned d,Int3& p) {
+  if(!yyjson_is_arr(values) || yyjson_arr_size(values)!=2) return false;
+  unsigned j=0;
+  for(unsigned k=0;k<3;++k) if(k!=d) {
+    double x{};
+    if(!finite_real(yyjson_arr_get(values,j++),x) ||
+       !gas_plane(c.mesh,k,x,k==0?p.x:k==1?p.y:p.z)) return false;
+  }
+  return true;
+}
+}  // namespace
+
+bool gas_regions(Value root,GasCase& c) {
+  auto* list=yyjson_obj_get(root,"regions");
+  if(list && !yyjson_is_arr(list)) return false;
+  c.regions.resize(1+yyjson_arr_size(list));
+  if(!state(yyjson_obj_get(root,"initial"),c,c.regions[0])) return false;
+  for(std::size_t i=1;i<c.regions.size();++i) {
+    auto& part=c.regions[i];
+    auto* box=yyjson_arr_get(list,i-1);
+    if(!object_has_exact_keys(box,{"lo_m","hi_m","state"}) ||
+       !parse_real3(yyjson_obj_get(box,"lo_m"),part.lower) ||
+       !parse_real3(yyjson_obj_get(box,"hi_m"),part.upper) ||
+       !state(yyjson_obj_get(box,"state"),c,part)) return false;
+    for(unsigned d=0;d<3;++d)
+      if(component(part.lower,d)<component(c.mesh.lower,d) || component(part.upper,d)>component(c.mesh.upper,d) ||
+         component(part.lower,d)>=component(part.upper,d)) return false;
+  }
+  return true;
+}
+
+bool gas_ports(Value root,GasCase& c) {
+  if(!boundaries(yyjson_obj_get(root,"boundaries"),c)) return false;
+  auto* patches=yyjson_obj_get(root,"patches");
+  auto* profiles=yyjson_obj_get(root,"wall_profiles");
+  if((patches && !yyjson_is_arr(patches)) || (profiles && !yyjson_is_arr(profiles))) return false;
+  auto& g=c.grid;
+  const auto n=c.mesh.exact_cells;
+  const int cells[]{n.x,n.y,n.z};
+  for(unsigned side=0;side<6;++side) c.has_wall[side]=gas_wall(g.ports[side].kind);
+  for(std::size_t i=0;i<yyjson_arr_size(profiles);++i) {
+    const auto side=index(yyjson_arr_get(profiles,i));
+    if(side>=6 || !c.has_wall[side] || g.wall_profiles[side]) return false;
+    g.wall_profiles[side]=true;
+  }
+  c.patches.resize(yyjson_arr_size(patches));
+  for(std::size_t i=0;i<c.patches.size();++i) {
+    auto* spec=yyjson_arr_get(patches,i);
+    if(!object_has_exact_keys(spec,{"side","lo_m","hi_m","condition"})) return false;
+    auto& p=c.patches[i];
+    const auto side=p.side=index(yyjson_obj_get(spec,"side"));
+    const auto d=side/2;
+    if(side>=6 || cells[d]<2 || g.boundary[d]==GasBoundary::periodic ||
+       g.ports[side].wall_law!=GasWallLaw::resolved || !c.areas.empty() ||
+       !port(yyjson_obj_get(spec,"condition"),c,side,p.port,p.fractions) ||
+       p.port.wall_law!=GasWallLaw::resolved ||
+       (g.wall_profiles[side] && !gas_wall(p.port.kind))) return false;
+    p.upper=n;
+    if(!limits(yyjson_obj_get(spec,"lo_m"),c,d,p.lower) ||
+       !limits(yyjson_obj_get(spec,"hi_m"),c,d,p.upper) ||
+       p.lower.x>=p.upper.x || p.lower.y>=p.upper.y || p.lower.z>=p.upper.z) return false;
+    c.has_wall[side]=c.has_wall[side] || gas_wall(p.port.kind);
+  }
+  g.surface_budget=!c.solids.empty() || !c.patches.empty() || yyjson_arr_size(profiles);
+  return true;
+}
+
+Status bind_gas_ports(GasRun& run) {
+  auto& c=run.input;
+  const auto b=run.patch.begin,n=run.patch.cells,N=c.mesh.exact_cells;
+  const int count[]{n.x,n.y,n.z},all[]{N.x,N.y,N.z},offset[]{b.x,b.y,b.z};
+  for(unsigned side=0;side<6;++side) {
+    const auto d=side/2;
+    if(side%2?offset[d]+count[d]!=all[d]:offset[d]!=0) continue;
+    auto& ports=c.ports[side];
+    std::vector<bool> assigned;
+    for(const auto& spec:c.patches) if(spec.side==side) {
+      // Row order matches GasSweep::Line and the primitive halo planes.
+      const unsigned u=d==0?1:0,v=d==2?1:2;
+      const int lo[]{spec.lower.x,spec.lower.y,spec.lower.z};
+      const int hi[]{spec.upper.x,spec.upper.y,spec.upper.z};
+      if(ports.empty()) {
+        ports.assign(std::size_t(count[u])*count[v],c.grid.ports[side]);
+        assigned.resize(ports.size());
+      }
+      for(int y=std::max(0,lo[v]-offset[v]);y<std::min(count[v],hi[v]-offset[v]);++y)
+        for(int x=std::max(0,lo[u]-offset[u]);x<std::min(count[u],hi[u]-offset[u]);++x) {
+          const auto j=std::size_t(y)*count[u]+x;
+          if(assigned[j]) return {StatusCode::invalid_case,881U};
+          assigned[j]=true;
+          ports[j]=spec.port;
+        }
+    }
+    if(!ports.empty()) c.grid.patches[side]={ports.data(),ports.size()};
+  }
+  return {};
+}
+}  // namespace hundun::detail

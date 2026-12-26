@@ -273,7 +273,7 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
   };
 
   std::vector<float*> overlap;
-  if constexpr (shared) if (time.liquid) overlap.resize(components);
+  if constexpr (shared) if (time.liquid || time.current_overlap) overlap.resize(components);
   return advance_pdf(fields,species,[&](PdfEquation e) {
     e.heat=int(e.component)==heat;
     const int base = int(e.field)*components;
@@ -282,15 +282,18 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     trace.begin(e);
     if (e.component == 0) {
       workspace.reset();
-      // For spray, field zero is reconstructed from an archive with no
-      // second auxiliary halo. TVD needs both layers of the current sweep.
-      if constexpr (shared) if (time.liquid) {
-        for (int j=0;j<components;++j) overlap[j]=scalars[base+j].value;
-        comm.exchange(overlap.data(),components,2,2);
+      // The owner of a partition face needs two neighbours for TVD. On
+      // sweep two they must include the first solution on the other rank.
+      // Field zero also starts from moments reset over just one halo.
+      if constexpr (shared) {
+        if (time.liquid || (time.current_overlap && (!e.field || e.sweep))) {
+          for (int j=0;j<components;++j) overlap[j]=scalars[base+j].value;
+          comm.exchange(overlap.data(),components,2,2);
+        }
       }
       sweep(base,e.field==0 && e.sweep==0);
     }
-    // Gas-only decks keep the incoming overlap on both sweeps.
+    // Only the working iterate is exchanged. The time source stays fixed.
     box.each(1,[&](const int*,int p,int q) { x[q] = scalar.value[p]; });
     if (time.cd && e.field) {
       // The physical component changes the diagonal as well as the RHS.

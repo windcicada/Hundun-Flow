@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 
 namespace hundun::detail {
 
@@ -15,6 +16,39 @@ namespace hundun::detail {
 struct PdfSpecies {
   double split;
   std::array<double, 6> low, high;  // NASA7 enthalpy terms
+};
+
+// An optional constant-cp continuation for one species at the lower
+// end of a mixture table. Store the change from the low polynomial, so
+// ordinary temperatures need no per-species branching or extra table.
+struct PdfTangent {
+  double edge{};
+  std::size_t component{};
+  std::array<double,6> shift{};
+
+  template<std::size_t N>
+  bool set(const std::array<PdfSpecies,N>& rows,std::size_t slot,double t) noexcept {
+    if (slot>=N || !(t>0. && t<rows[slot].split)) return false;
+    const auto& c=rows[slot].low;
+    double h=t*c[4]/5.,cp=c[4];
+    for(int j=4;j>0;--j) {
+      h=(c[j-1]/j+h)*t;
+      cp=c[j-1]+cp*t;
+    }
+    if (!(cp>1. && std::isfinite(cp) && std::isfinite(h))) return false;
+    edge=t;
+    component=slot;
+    for (int j=0;j<5;++j) shift[j]=-c[j];
+    shift[0]+=cp;
+    shift[5]=h-t*cp; // original formation constant cancels
+    return true;
+  }
+
+  template<class State>
+  void apply(const State& q,std::array<double,6>& a) const noexcept {
+    const double m=q[component];
+    for (std::size_t j=0;j<a.size();++j) a[j]+=m*shift[j];
+  }
 };
 
 template<std::size_t Species, std::size_t Fields>
@@ -33,6 +67,7 @@ struct PdfRecovery {
   double minimum_temperature;
   double maximum_temperature{6000.};
   bool table_only{}; // Reject an infeasible enthalpy instead of replacing it.
+  PdfTangent cold{};
 
   // Save at the moment evaluation, before applying the next inlet update.
   static Scalar moment(const Ensemble& fields) noexcept {
@@ -93,6 +128,7 @@ struct PdfRecovery {
         const auto& coeff=t>row.split ? row.high : row.low;
         for (std::size_t k=0; k<a.size(); ++k) a[k]+=coeff[k]*q[j];
       }
+      if (t<=cold.edge) cold.apply(q,a);
       double h=t*a[4]/5, cp=a[4];
       for (int k=4; k>0; --k) {
         h=(a[k-1]/k+h)*t;
@@ -121,6 +157,95 @@ struct PdfRecovery {
       }
     }
     return false;
+  }
+};
+
+// For fixed specific moles, admissible h has an affine lower bound.
+// Project the physical enthalpies only if a transported field crosses it.
+// The sum at a cell is invariant, including the acoustic low parts.
+template<std::size_t Species,std::size_t Fields>
+class PdfEnthalpy {
+  using Model=PdfRecovery<Species,Fields>;
+  std::array<double,Species> hmin{}; // J/kmol
+
+public:
+  struct Transfer {
+    unsigned receivers{};
+    double gained{}, defect{}, variance{}, change{};
+  };
+
+  explicit PdfEnthalpy(const Model& model) noexcept {
+    const double t=model.minimum_temperature;
+    for (std::size_t k=0;k<Species;++k) {
+      const auto& row=model.table[k];
+      auto a=t>row.split?row.high:row.low;
+      if (t<=model.cold.edge && k==model.cold.component)
+        for (int j=0;j<6;++j) a[j]+=model.cold.shift[j];
+      double h=t*a[4]/5.;
+      for (int j=4;j>0;--j) h=(a[j-1]/j+h)*t;
+      hmin[k]=model.gas_constant*(h+a[5]);
+    }
+  }
+
+  bool project(typename Model::Ensemble& fields,double* tail,Transfer& budget) const noexcept {
+    budget={};
+    std::array<double,Fields> slack{};
+    bool needed=false;
+    for (std::size_t i=0;i<Fields;++i) {
+      const auto& q=fields[i];
+      double bound=0.;
+      for (std::size_t j=0;j<Species;++j)
+        bound+=std::max(0.,double(q[j]))*hmin[j];
+      // Both the high part used in chemistry and the complete h used
+      // in pressure work must be representable at the same composition.
+      bound-=std::min(0.,tail[i]);
+      slack[i]=bound;
+      needed=needed || q[Species]<bound;
+    }
+    if (!needed) return true;
+
+    double total=0.,mean=0.;
+    for (std::size_t i=0;i<Fields;++i) {
+      const double h=fields[i][Species];
+      // Round inward at the active constraint, not to a new temperature.
+      slack[i]=h-std::nextafter(float(slack[i]),std::numeric_limits<float>::infinity());
+      if (!std::isfinite(slack[i]) || !std::isfinite(tail[i])) return false;
+      total+=slack[i];
+      mean+=h+tail[i];
+    }
+    if (!(total>=0.)) return false;
+    mean/=double(Fields);
+    // Euclidean projection: free donors lend equal amounts. When a
+    // donor exhausts its slack, recompute the share for the rest.
+    double share=0.;
+    for (std::size_t pass=0;pass<Fields;++pass) {
+      double need=0.;
+      unsigned free=0;
+      for (double s:slack) {
+        if (s<=share) need-=s;
+        else ++free;
+      }
+      if (!free) break;
+      const double next=need/free;
+      if (next<=share) break;
+      share=next;
+    }
+    for (std::size_t i=0;i<Fields;++i) {
+      auto& h=fields[i][Species];
+      const double before=h+tail[i], move=-std::min(share,slack[i]);
+      const double target=double(h)+move;
+      h=float(target);
+      tail[i]+=target-double(h);
+      const double change=h+tail[i]-before;
+      budget.gained+=std::max(change,0.);
+      budget.receivers+=change>0.;
+      budget.defect+=change;
+      budget.variance+=(before-mean)*(before-mean)/double(Fields);
+      budget.change+=change*(2.*(before-mean)+change)/double(Fields);
+    }
+    budget.gained/=double(Fields);
+    budget.defect/=double(Fields);
+    return true;
   }
 };
 

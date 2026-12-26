@@ -706,13 +706,21 @@ CanteraBackend::closure_identity() const noexcept {
 portable::Status
 CanteraBackend::query_gas(const portable::GasQuery &q,
                           portable::GasQueryOutput &out) noexcept {
-  return query_impl(q,out,true);
+  return query_impl(q,out,Query::full);
+}
+portable::Status CanteraBackend::query_transport(const portable::GasQuery &q,
+                                                 portable::GasQueryOutput &out) noexcept {
+  return query_impl(q,out,Query::transport);
+}
+portable::Status CanteraBackend::query_rates(const portable::GasQuery &q,
+                                             portable::GasQueryOutput &out) noexcept {
+  return query_impl(q,out,Query::rates);
 }
 portable::Status CanteraBackend::query_sample(const portable::GasQuery &q,portable::GasQueryOutput &out) noexcept {
-  return query_impl(q,out,false);
+  return query_impl(q,out,Query::sample);
 }
 portable::Status CanteraBackend::query_thermo(const portable::GasQuery &q,portable::GasQueryOutput &out) noexcept {
-  return query_impl(q,out,false,false);
+  return query_impl(q,out,Query::thermo);
 }
 bool CanteraBackend::try_thermo_pressure(const portable::GasQuery& q,
                                           const portable::GasSample& previous,
@@ -753,7 +761,8 @@ bool CanteraBackend::try_thermo_pressure(const portable::GasQuery& q,
   return true;
 }
 portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
-    portable::GasQueryOutput &out,bool complete,bool transport) noexcept {
+    portable::GasQueryOutput &out,Query query) noexcept {
+  const bool transport=query!=Query::thermo && query!=Query::rates;
   out.sample = {};
   if (impl_->pool_lifetime.expired())
     return portable::Status::unavailable;
@@ -763,8 +772,10 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
   if (out.capacity < n)
     return portable::Status::capacity_exceeded;
   if (!q.mass_fractions || q.species_count != n ||
-      !out.diffusivities_m2_per_s || !out.species_enthalpies_j_per_kg ||
-      !out.net_mass_rates_kg_per_m3_s || q.revision.algorithm_version != 1 ||
+      (query!=Query::rates && !out.diffusivities_m2_per_s) ||
+      (query!=Query::transport && !out.net_mass_rates_kg_per_m3_s) ||
+      (query!=Query::rates && query!=Query::transport && !out.species_enthalpies_j_per_kg) ||
+      q.revision.algorithm_version != 1 ||
       !std::isfinite(q.pressure_pa) || q.pressure_pa <= 0)
     return portable::Status::invalid_input;
   double sum = 0;
@@ -833,27 +844,39 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
          std::abs(sample.enthalpy_j_per_kg - q.enthalpy_j_per_kg) >
              1e-10 * std::max(1., std::abs(q.enthalpy_j_per_kg))))
       return portable::Status::provider_failure;
-    if(!complete) {out.sample=sample;return portable::Status::success;}
-    w.transport->getMixDiffCoeffs(w.query_diffusion.data());
-    thermo.getPartialMolarEnthalpies(w.query_enthalpies.data());
+    if(query==Query::sample || query==Query::thermo) {
+      out.sample=sample;
+      return portable::Status::success;
+    }
+    if(transport) w.transport->getMixDiffCoeffs(w.query_diffusion.data());
+    if(query==Query::transport) {
+      for(const double d:w.query_diffusion)
+        if(!std::isfinite(d) || d<0.) return portable::Status::provider_failure;
+      std::copy(w.query_diffusion.begin(),w.query_diffusion.end(),out.diffusivities_m2_per_s);
+      out.sample=sample;
+      return portable::Status::success;
+    }
+    if(query==Query::full) thermo.getPartialMolarEnthalpies(w.query_enthalpies.data());
     if (w.kerosene) w.kerosene->molar_rates(thermo, w.query_rates.data());
     else w.molar->production(w.query_rates.data());
     for (std::size_t i = 0; i < n; ++i) {
       const auto mw = composition().species[i].molecular_weight_kg_per_kmol;
       // Cantera molar units are kmol: J/kmol -> J/kg and kmol/m3/s -> kg/m3/s.
-      w.query_enthalpies[i] /= mw;
+      if(query==Query::full) w.query_enthalpies[i] /= mw;
       w.query_rates[i] *= mw;
       // A pure species has no mixture diffusion; Cantera may report zero.
       // Preserve that value. The evaporation film requires its own positive D.
-      if (!std::isfinite(w.query_diffusion[i]) || w.query_diffusion[i] < 0 ||
-          !std::isfinite(w.query_enthalpies[i]) ||
-          !std::isfinite(w.query_rates[i]))
+      if (!std::isfinite(w.query_rates[i]) ||
+          (query==Query::full && (!std::isfinite(w.query_diffusion[i]) ||
+           w.query_diffusion[i]<0 || !std::isfinite(w.query_enthalpies[i]))))
         return portable::Status::provider_failure;
     }
-    std::copy(w.query_diffusion.begin(), w.query_diffusion.end(),
-              out.diffusivities_m2_per_s);
-    std::copy(w.query_enthalpies.begin(), w.query_enthalpies.end(),
-              out.species_enthalpies_j_per_kg);
+    if(query==Query::full) {
+      std::copy(w.query_diffusion.begin(), w.query_diffusion.end(),
+                out.diffusivities_m2_per_s);
+      std::copy(w.query_enthalpies.begin(), w.query_enthalpies.end(),
+                out.species_enthalpies_j_per_kg);
+    }
     std::copy(w.query_rates.begin(), w.query_rates.end(),
               out.net_mass_rates_kg_per_m3_s);
     out.sample = sample;
@@ -935,7 +958,8 @@ CanteraBackend::advance_gas(const portable::GasAdvanceQuery &r,
                                     w.query_enthalpies.data(),
                                     w.query_rates.data(),
                                     n};
-    auto status = query_impl(r.state, sample, false, r.transport);
+    const auto mode=r.transport?Query::sample:Query::thermo;
+    auto status = query_impl(r.state, sample, mode);
     if (status != portable::Status::success)
       return status;
     const double initial_rho = sample.sample.density_kg_per_m3;
@@ -1054,7 +1078,7 @@ CanteraBackend::advance_gas(const portable::GasAdvanceQuery &r,
       }
       auto final_query = r.state;
       final_query.mass_fractions = w.advance_fractions.data();
-      status = query_impl(final_query, sample, false, r.transport);
+      status = query_impl(final_query, sample, mode);
       if (status != portable::Status::success)
         return status;
       std::copy(w.advance_fractions.begin(), w.advance_fractions.end(),

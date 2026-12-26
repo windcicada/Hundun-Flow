@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "supersonic_case_detail.hpp"
+#include "app_identity_detail.hpp"
+#include "data_case_hash_detail.hpp"
+#include "io_case_json_detail.hpp"
+#include "io_case_files_detail.hpp"
+#include "supersonic_face_detail.hpp"
+#include "thermo_input_detail.hpp"
+
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <fstream>
+#include <memory>
+#include <string_view>
+
+namespace hundun::detail {
+namespace {
+using namespace case_input;
+using Value=yyjson_val*;
+constexpr Status kCase{StatusCode::invalid_case,858U};
+
+bool text_file(const std::filesystem::path& path,std::uint64_t limit,std::string& text) {
+  std::error_code ec;
+  const auto n=std::filesystem::file_size(path,ec);
+  if(ec || !n || n>limit) return false;
+  std::ifstream stream(path,std::ios::binary);
+  text.resize(n);
+  return bool(stream.read(text.data(),std::streamsize(n))) && stream.peek()==EOF;
+}
+
+Status diffusion(Value obj,const ThermophysicalSpec& spec,GasCase& c) {
+  if(!obj) return {};
+  if(c.control.scheme==GasScheme::sharp) return kCase;
+  auto& t=c.transport;
+  const auto n=c.names.size();
+  if(!c.phase.empty()) {
+    if(!object_has_exact_keys(obj,{"model"}) || string_value(obj,"model")!="mixture") return kCase;
+    t.mechanism=&c.mechanism;
+    t.composition.resize(n);
+    t.mass_flux.resize(n);
+    c.grid.transport=&t;
+    return {};
+  }
+  if(!gas_keys(obj,{"schmidt"})) return kCase;
+  auto* sc=yyjson_obj_get(obj,"schmidt");
+  if(yyjson_is_obj(sc) && yyjson_obj_size(sc)!=n) return kCase;
+  if(n>1 || sc) {
+    for(const auto& name:c.names) {
+      auto* v=yyjson_is_obj(sc)?yyjson_obj_get(sc,name.c_str()):sc;
+      double value{};
+      if(!finite_real(v,value) || !(value>0.) || !std::isfinite(1./value)) return kCase;
+      t.inverse_sc.push_back(1./value);
+    }
+  }
+  t.composition.resize(n);
+  t.mass_flux.resize(n);
+  c.grid.transport=&t;
+  return TransportPlan::compile(spec,c.gas.thermo(),t.material);
+}
+
+Status turbulence(Value obj,GasCase& c) {
+  if(!obj) return {};
+  if(!c.grid.transport || !gas_keys(obj,{"model","turbulent_prandtl","turbulent_schmidt"}))
+    return kCase;
+  auto& spec=c.transport.turbulence;
+  const auto model=string_value(obj,"model");
+  if(!model || !parse_turbulence(*model,spec.kind)) return kCase;
+  c.transport.track_energy=true;
+  if(spec.kind==TurbulenceKind::none) return yyjson_obj_size(obj)==1?Status{}:kCase;
+  if(spec.kind!=TurbulenceKind::vreman) return kCase;
+  auto ratio=[&](const char* name,double& value) {
+    const auto input=yyjson_obj_get(obj,name);
+    return !input || (finite_real(input,value) && value>0. && std::isfinite(1./value));
+  };
+  if(!ratio("turbulent_prandtl",spec.turbulent_prandtl) ||
+     !ratio("turbulent_schmidt",spec.turbulent_schmidt)) return kCase;
+  return {};
+}
+
+Status chemistry(Value obj,GasCase& c) {
+  if(!obj) return {};
+  if(c.phase.empty() || c.control.scheme==GasScheme::sharp ||
+     !gas_keys(obj,{"model","rtol","atol","max_steps","rates"}) ||
+     string_value(obj,"model")!="constant_volume") return kCase;
+  if(yyjson_obj_get(obj,"rates") && string_value(obj,"rates")!="auto" &&
+      string_value(obj,"rates")!="direct") return kCase;
+  c.rates=string_value(obj,"rates").value_or("auto");
+  GasTolerances ctl;
+  auto* r=yyjson_obj_get(obj,"rtol");
+  auto* a=yyjson_obj_get(obj,"atol");
+  auto* m=yyjson_obj_get(obj,"max_steps");
+  if((r && !finite_real(r,ctl.relative)) || (a && !finite_real(a,ctl.absolute)) ||
+     (m && (!yyjson_is_uint(m) || yyjson_get_uint(m)>INT_MAX))) return kCase;
+  if(m) ctl.steps=int(yyjson_get_uint(m));
+  c.grid.reaction=&c.reaction;
+  return c.reaction.prepare(c.mechanism,ctl);
+}
+
+Status material(Value root,const std::filesystem::path& dir,GasCase& c,Hash64& identity) {
+  auto* mechanism=yyjson_obj_get(root,"mechanism");
+  if(mechanism && (yyjson_obj_get(root,"thermo") ||
+      !object_has_exact_keys(mechanism,{"file","phase"}))) return kCase;
+  const auto file=mechanism?string_value(mechanism,"file"):string_value(root,"thermo");
+  const auto closure=string_value(root,"closure");
+  if(!file || !closure || file->find('\0')!=std::string_view::npos) return kCase;
+  std::string table;
+  if(!text_file(dir/std::filesystem::path(*file),kMaxThermophysicalFileBytes,table))
+    return {StatusCode::invalid_case,859U};
+  ThermophysicalSpec spec;
+  Status status;
+  if(mechanism) {
+    const auto phase=string_value(mechanism,"phase");
+    RuntimeSha256Digest digest{};
+    if(!phase || phase->empty() || phase->find('\0')!=std::string_view::npos ||
+       !runtime_sha256_bytes({reinterpret_cast<const std::uint8_t*>(table.data()),table.size()},digest))
+      return kCase;
+    c.phase=*phase;
+    c.digest=digest.data();
+    status=c.mechanism.open(dir/std::filesystem::path(*file),c.phase,c.digest,std::string(*closure),spec);
+  } else status=parse_thermophysical_text(table,spec);
+  if(!status) return status;
+  spec.data_file=*file;
+  std::vector<TransportedScalarSpec> fields;
+  for(const auto& species:spec.species) {
+    if(species.stable_name==*closure) continue;
+    fields.push_back({species.stable_name,TransportedScalarRole::species});
+    c.names.push_back(species.stable_name);
+  }
+  if(fields.size()+1!=spec.species.size()) return kCase;
+  c.names.emplace_back(*closure);
+  status=SupersonicGas::compile(spec,{fields.data(),fields.size()},c.gas);
+  if(!status) return status;
+  identity.text(table);
+  identity.integer(c.gas.thermo().fingerprint());
+  status=diffusion(yyjson_obj_get(root,"transport"),spec,c);
+  if(status) status=turbulence(yyjson_obj_get(root,"turbulence"),c);
+  return status?chemistry(yyjson_obj_get(root,"chemistry"),c):status;
+}
+
+}  // namespace
+
+Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
+  std::string input;
+  if(!text_file(dir/"supersonic.json",kMaxJsonBytes,input)) return kCase;
+  std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(
+      yyjson_read(input.data(),input.size(),0),yyjson_doc_free);
+  auto* root=yyjson_doc_get_root(doc.get());
+  if(!root || has_duplicate_keys(root,0) ||
+     !gas_keys(root,{"solver","units","scheme","cfl","cells","length_m","area_m2","axes_file","origin_m",
+                 "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
+                 "turbulence","velocity_file","solids","patches","wall_profiles","limiter_length_m","channel_m"}) ||
+     string_value(root,"solver")!="supersonic" || string_value(root,"units")!="SI" ||
+     !finite_real(yyjson_obj_get(root,"cfl"),c.control.cfl) ||
+     !(c.control.cfl>0. && c.control.cfl<=1.)) return kCase;
+  const auto scheme=string_value(root,"scheme");
+  if(scheme=="hlle") c.control.scheme=GasScheme::hlle;
+  else if(scheme=="hllc") c.control.scheme=GasScheme::hllc;
+  else if(scheme=="muscl") c.control.scheme=GasScheme::muscl;
+  else if(scheme=="sharp") c.control.scheme=GasScheme::sharp;
+  else if(scheme=="teno") c.control.scheme=GasScheme::teno;
+  else return kCase;
+  if(auto* length=yyjson_obj_get(root,"limiter_length_m")) {
+    if(c.control.scheme!=GasScheme::muscl || !finite_real(length,c.control.limiter_length) ||
+       !(c.control.limiter_length>0.)) return kCase;
+  }
+  Hash64 identity;
+  identity.text(input);
+  const auto status=material(root,dir,c,identity);
+  if(!status) return status;
+  if(!gas_mesh(root,c)) return {StatusCode::invalid_case,860U};
+  if(yyjson_obj_get(root,"axes_file")) {
+    const auto file=string_value(root,"axes_file");
+    if(!file || file->empty() || file->find('\0')!=std::string_view::npos || !c.areas.empty() ||
+       c.control.scheme==GasScheme::sharp || c.control.scheme==GasScheme::teno) return kCase;
+    auto& mesh=c.mesh;
+    mesh.kind=GeometryKind::runtime_axes_v1;
+    mesh.axes_file=std::filesystem::path(*file);
+    std::string text;
+    if(!text_file(dir/mesh.axes_file,kMaxJsonBytes,text) ||
+       !parse_reference_runtime_axes(text,mesh,mesh.runtime_faces)) return kCase;
+    identity.text(text);
+  }
+  if(!gas_solids(yyjson_obj_get(root,"solids"),c)) return {StatusCode::invalid_case,880U};
+  if(!gas_regions(root,c)) return {StatusCode::invalid_case,861U};
+  if(yyjson_obj_get(root,"velocity_file")) {
+    const auto name=string_value(root,"velocity_file");
+    if(!name || name->empty() || name->find('\0')!=std::string_view::npos) return kCase;
+    c.velocity_file=dir/std::filesystem::path(*name);
+  }
+  c.channel.mapped=yyjson_obj_get(root,"channel_m")!=nullptr;
+  if(!gas_ports(root,c) ||
+     (!c.areas.empty() && c.grid.boundary[0]==GasBoundary::periodic && c.areas.front()!=c.areas.back()))
+    return {StatusCode::invalid_case,862U};
+  if(!gas_channel(yyjson_obj_get(root,"channel_m"),c)) return {StatusCode::invalid_case,882U};
+  c.identity=identity.finish();
+  return {};
+}
+
+Status initialize_gas(GasRun& a) {
+  auto& c=a.input;
+  const auto b=a.patch.begin, n=a.patch.cells;
+  const auto ns=c.gas.thermo().independent_species_count();
+  const auto count=std::size_t(n.x)*n.y*n.z;
+  c.grid.cells=n;
+  const auto ports=bind_gas_ports(a);
+  if(!ports) return ports;
+  const auto widths=gas_widths(a);
+  if(!widths) return widths;
+  if(!c.areas.empty()) c.grid.area_m2={c.areas.data()+b.x,std::size_t(n.x)+1};
+  a.states.resize(count);
+  a.densities.resize(count*ns);
+  const auto x=a.geometry.x().centres(), y=a.geometry.y().centres(), z=a.geometry.z().centres();
+  for(std::size_t i=0;i<count;++i) {
+    const Real3 centre{x.data[b.x+i%n.x],y.data[b.y+i/n.x%n.y],z.data[b.z+i/n.x/n.y]};
+    const auto* source=&c.regions.front().state;
+    for(std::size_t j=1;j<c.regions.size();++j) {
+      const auto& box=c.regions[j];
+      const auto l=box.lower,h=box.upper;
+      if(centre.x>=l.x && centre.x<h.x && centre.y>=l.y && centre.y<h.y &&
+         centre.z>=l.z && centre.z<h.z) source=&box.state;
+    }
+    auto& dst=a.states[i];
+    dst=*source;
+    dst.species_density={ns?a.densities.data()+i*ns:nullptr,ns};
+    if(ns) std::copy_n(source->species_density.data,ns,dst.species_density.data);
+  }
+  a.ledger.boundary.resize(5+ns);
+  if(c.grid.reaction) a.ledger.production.resize(ns);
+  a.ledger.roundoff.resize(a.ledger.boundary.size()+1+a.ledger.production.size());
+  if(!c.solids.empty()) {
+    const auto status=label_gas_cells(a);
+    if(!status) return status;
+  }
+  if(c.velocity_file.empty()) integrate_gas(a,a.ledger.initial);
+  return {};
+}
+}  // namespace hundun::detail
