@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
 #include "io_coast_visit_detail.hpp"
+#include "io_coast_samples_detail.hpp"
 #ifdef HUNDUN_COAST_RUNTIME
 #include "io_gas_detail.hpp"
 #endif
@@ -84,15 +85,64 @@ void publish(const Path& path, bool index, Write write) {
 enum Plane { u, v, w, density, pressure, temperature, marker, fraction };
 using Planes = std::vector<float*>;
 
-void prepare(CoastBlock& a, std::vector<float>& data, Planes& field) {
+void add_columns(CoastBlock& a,const CoastVisit& request,Planes& field) {
+  using C=CoastVisit;
+  using S=CoastSamples;
+  const auto n=a.n;
+  int slot=int(field.size()-request.extra.size());
+  for (const auto& column:request.extra) {
+    auto* out=field.at(slot++);
+    const auto key=column.source;
+    if (key==C::owned) {
+      a.each([&](int p,int,int,int) {out[p]=1.f;});
+    } else if (key==C::volume) {
+      auto* v=a.f("ajc");
+      a.each([&](int p,int,int,int) {out[p]=std::abs(v[p]);});
+    } else if (key==C::gauge || key==C::kappa) {
+      std::copy_n(a.f(key==C::gauge ? "p" : "tcr_kappa"),n,out);
+    } else if (key>=C::root && key<=C::chem_time) {
+      std::copy_n(a.f("tcr_view")+(key-C::root)*n,n,out);
+    } else {
+      const double* rows=a.d("sample_cells");
+      const double duration=a.d("sample_clock")[S::duration];
+      const double history=a.has("sample_origin") ? a.d("sample_origin")[0] : 0.;
+      const double* species=a.has("sample_species") ? a.d("sample_species") : nullptr;
+      if (!(duration>0.)) throw std::runtime_error("VisIt mean requested before statistics start");
+      const auto* magnitude=key==C::magnitude ? a.d("sample_magnitude") : nullptr;
+      const auto* mask=a.f("imbflag_real");
+      a.each([&](int p,int i,int j,int k) {
+        if (mask[p]!=1.f) return;
+        const auto cell=std::size_t(i+a.nx*(j+a.ny*k));
+        const auto* row=rows+S::stride*cell;
+        const int d=column.channel;
+        const double weight=duration+((d==S::power || d==S::pressure) ? 0. : history);
+        if (key==C::species_mean || key==C::species_rms) {
+          if (!species) throw std::runtime_error("missing species moments");
+          const auto* mix=species+cell*2*a.pdf.species;
+          out[p]=float(key==C::species_mean ? mix[d] :
+                       std::sqrt(mix[d+a.pdf.species]/(duration+history)));
+        } else if (key==C::magnitude) out[p]=float(magnitude[cell]);
+        else if (key==C::ordinary) out[p]=float(row[S::mean+d]);
+        else if (key==C::favre) out[p]=float(row[S::favre+d]);
+        else if (key==C::variance) out[p]=float(row[S::moment+d]/weight);
+        else if (key==C::rms) out[p]=float(std::sqrt(row[S::moment+d]/weight));
+        else out[p]=float(row[S::mass_moment+d]/row[S::density_time]);
+      });
+    }
+  }
+}
+
+void prepare(CoastBlock& a, std::vector<float>& data, Planes& field,const CoastVisit& fields) {
   const int n = a.n;
   const int heat=fraction+a.pdf.species;
   const int extra=a.variable_gas ? 4+a.pdf.species : (a.scheme_d ? 3 : 0);
-  field.resize(heat+1+extra);
+  field.resize(heat+1+extra+fields.extra.size());
   data.resize(field.size() * n);
   for (std::size_t d = 0; d < field.size(); ++d) field[d] = data.data() + d * n;
   std::copy_n(a.f("rho"), n, field[density]);
-  std::copy_n(a.f("p"), n, field[pressure]);
+  // Keep 02_Static_pressure absolute in Pa when the solver advances gauge p.
+  const char* key=a.acoustic ? "absolute_p" : "p";
+  std::copy_n(a.arrays.at(key).get<float>(n), n, field[pressure]);
   std::copy_n(a.f("temp"), n, field[temperature]);
   const float* flag = a.f("imbflag_real");
   const float* mean = a.f("fsc");
@@ -118,6 +168,7 @@ void prepare(CoastBlock& a, std::vector<float>& data, Planes& field) {
     for (auto name:{"tcr_kappa","tcr_eta","tcr_status"})
       std::copy_n(a.f(name),n,field[++slot]);
   }
+  add_columns(a,fields,field);
   if (!a.variable_gas) return;
   const int ns=a.pdf.species, width=a.pdf.components;
   const float* variance=a.f("fsc2");
@@ -131,7 +182,8 @@ void prepare(CoastBlock& a, std::vector<float>& data, Planes& field) {
   }
   // The normal writer retains one overlap layer and marks only ghost
   // edges. Give statistics code an exact ownership mask on the same grid.
-  a.each([&](int p,int,int,int){field.back()[p]=1.f;});
+  if (a.shared) std::copy_n(a.f("mix_history"),n,field[heat+4+ns]);
+  else a.each([&](int p,int,int,int){field.back()[p]=1.f;});
 }
 
 // Legacy VTK uses big-endian binary floats, interleaved for vectors,
@@ -203,7 +255,7 @@ class Grid {
 CoastVisit visit_fields(const std::vector<std::string>& species, bool material) {
   if (species.empty()) throw std::invalid_argument("missing VisIt species binding");
   CoastVisit fields{{"01_Velocity", "01_Velocity_U", "01_Velocity_V", "01_Velocity_W",
-                     "02_Density", "02_Static_pressure", "02_Temperature", "07_IBM_cell_type"}};
+                     "02_Density", "02_Static_pressure", "02_Temperature", "07_IBM_cell_type"},{}};
   fields.names.resize(fraction+species.size()+2);
   fields.names.back() = "04_Heat_release_rate";
   for (std::size_t j = 0; j < species.size(); ++j) {
@@ -224,7 +276,25 @@ CoastVisit visit_fields(const std::vector<std::string>& species, bool material) 
 }
 } // namespace
 
-CoastVisit read_coast_visit(const Path& config, const std::vector<std::string>& species, bool scheme_d) {
+CoastVisit shared_visit(const std::vector<std::string>& species) {
+  using C=CoastVisit;
+  auto fields=visit_fields(species,true);
+  fields.names.back()="06_TCR_s_kappa";
+  auto add=[&](const char* name,C::Source source) {
+    fields.names.emplace_back(name);
+    fields.extra.push_back({source});
+  };
+  add("06_TCR_kappa_eff",C::kappa);
+  add("06_TCR_root_flag",C::root);
+  add("06_TCR_eta",C::eta);
+  add("06_TCR_reaction_ratio",C::ratio);
+  add("07_Cell_volume",C::volume);
+  add("07_Owned",C::owned);
+  return fields;
+}
+
+CoastVisit read_coast_visit(const Path& config, const std::vector<std::string>& species, bool scheme_d,
+                            int vapor,bool stats,bool acoustic,bool prior) {
   CoastVisit fields=visit_fields(species,false);
   if (scheme_d) {
     fields.names.emplace_back("06_TCR_kappa");
@@ -252,7 +322,12 @@ CoastVisit read_coast_visit(const Path& config, const std::vector<std::string>& 
     if (key == "default") by_default = parse_switch(value);
     else if (key == "enable" || key == "disable") active[value] = key == "enable";
     else if (key == "vtk_diag_level") {
-      if (value != "1") throw std::runtime_error("unsupported vtk_diag_level " + value);
+      if (value!="1" && !(vapor>=0 && value=="2"))
+        throw std::runtime_error("unsupported vtk_diag_level " + value);
+    } else if (vapor>=0 && (key=="write_tcr_diag" || key=="write_iem_diag")) {
+      // Group switches in the original deck permit diagnostics; individual
+      // enable records still determine which channels are actually emitted.
+      if (!parse_switch(value) && key=="write_tcr_diag") active["tcr_disabled"]=true;
     } else active[key] = parse_switch(value);
   }
   if (!file.eof() || file.bad()) throw std::runtime_error("error reading " + config.string());
@@ -262,6 +337,53 @@ CoastVisit read_coast_visit(const Path& config, const std::vector<std::string>& 
     if (!it->second) name.clear();
     active.erase(it);
   }
+  using C=CoastVisit;
+  const auto add=[&](const std::string& name,C::Source source,int component=0,bool required=false) {
+    const auto found=active.find(lower(name));
+    const bool enabled=found!=active.end() && found->second;
+    if (found!=active.end()) active.erase(found);
+    if (!enabled && !required) return;
+    fields.names.push_back(name);
+    fields.extra.push_back({source,component});
+  };
+  if (vapor>=0) {
+    add("06_TCR_kappa_eff",C::kappa);
+    add("06_TCR_root_flag",C::root);
+    add("06_TCR_eta",C::eta);
+    add("06_TCR_reaction_ratio",C::ratio);
+    add("06_TCR_tau_flow",C::flow_time);
+    add("06_TCR_tau_chem_rep",C::chem_time);
+  }
+  if (acoustic) add("02_Gauge_pressure",C::gauge);
+  if (stats) {
+    const std::string name=vapor>=0 ? "03_"+species.at(vapor) : "03_Fuel";
+    const std::string prefixes[]={"05_U","05_V","05_W","02_Temperature","02_Pressure",name,"04_Heat_release_rate"};
+    for (int i=0;i<CoastSamples::width;++i) {
+      add(prefixes[i]+"_mean",C::ordinary,i);
+      add(prefixes[i]+"_variance",C::variance,i);
+      add(prefixes[i]+"_rms",C::rms,i);
+      add(prefixes[i]+"_favre",C::favre,i);
+      add(prefixes[i]+"_favre_variance",C::mass_variance,i);
+    }
+    if (prior && vapor>=0) {
+      const bool heat=std::find(fields.names.begin(),fields.names.end(),
+                                "04_Heat_release_rate_mean")!=fields.names.end();
+      add("04_Heat_release_rate_magnitude_mean",C::magnitude,0,heat);
+    }
+    if (prior) for (int s=0;s<int(species.size());++s) {
+      if (s==vapor) continue;
+      add("03_"+species[s]+"_mean",C::species_mean,s);
+      add("03_"+species[s]+"_rms",C::species_rms,s);
+    }
+  }
+  if (stats || vapor>=0) {
+    fields.names[marker+1]="07_IBM_cell_type";
+    add("07_Cell_volume",C::volume,0,true);
+    add("07_Owned",C::owned,0,true);
+  }
+  if (active.erase("tcr_disabled"))
+    for (const auto& name:fields.names)
+      if (name.find("06_TCR_")==0) throw std::runtime_error("TCR diagnostics disabled by deck");
   for (const auto& entry : active)
     if (entry.second) throw std::runtime_error("unsupported COAST VisIt field " + entry.first);
   return fields;
@@ -274,14 +396,14 @@ void write_coast_visit_block(const Path& directory, CoastBlock& a, const CoastVi
   std::exception_ptr error;
   Path path;
   const int heat=fraction+a.pdf.species;
-  const int last=heat+(a.variable_gas ? 4+a.pdf.species : (a.scheme_d ? 3 : 0));
-  const int channels=last+1-density-int(a.variable_gas);
+  const int last=heat+int(fields.extra.size())+(a.variable_gas ? 4+a.pdf.species : (a.scheme_d ? 3 : 0));
+  const int channels=last+1-density-int(fields.names.back()=="07_Owned");
   try {
     path = directory / domain(step, a.rank);
     if (fields.names.size()!=std::size_t(last+2) || *a.i("istep") != step || !std::isfinite(reference_pressure_pa) ||
         reference_pressure_pa <= 0.f)
       throw std::invalid_argument("invalid COAST VisIt step or reference pressure");
-    prepare(a, data, field);
+    prepare(a, data, field,fields);
     const std::size_t count = std::size_t(channels) * std::max(a.nx, a.nz) * a.ny;
     a.outgoing.reserve(count);
     a.incoming.reserve(count);
@@ -315,7 +437,7 @@ void write_coast_visit_block(const Path& directory, CoastBlock& a, const CoastVi
     for (int d = u; d <= last; ++d) {
       const auto& name = fields.names[d + 1];
       if (name.empty()) continue;
-      if (a.variable_gas && d==last) {
+      if (name=="07_Owned") {
         grid.scalar(name,field,d);
         continue;
       }
@@ -349,11 +471,24 @@ namespace {
 // Offsets count owned cells from zero. VTK point (1,1,1) is the first
 // owned cell in each block; a single halo on every face is excluded.
 void write_partitions(const Path& dir,const CoastBlock& a,const CaseConfig& c,
-                      const std::vector<int>& shapes) {
+                      const std::vector<int>& shapes,const std::string& suffix="") {
+  if (a.routes) {
+    // Multi-block face ranges do not define a Cartesian rank lattice.
+    // Coordinates, ownership and local extents are authoritative.
+    publish(dir/("partitions"+suffix+".csv"),false,[&](std::ostream& out) {
+      out<<"step,time_s,dt_s,rank,file,nx,ny,nz,halo\n"<<std::setprecision(9);
+      for (std::size_t r=0;r<shapes.size()/3;++r) {
+        const auto* n=shapes.data()+3*r;
+        out<<c.step<<','<<c.time<<','<<a.dt<<','<<r<<','<<domain(c.step,int(r))<<','
+           <<n[0]<<','<<n[1]<<','<<n[2]<<",1\n";
+      }
+    });
+    return;
+  }
   std::vector<int> x(a.blocks_x+1),z(a.blocks_z+1);
   for (int i=0;i<a.blocks_x;++i) x[i+1]=x[i]+shapes[3*i];
   for (int k=0;k<a.blocks_z;++k) z[k+1]=z[k]+shapes[3*k*a.blocks_x+2];
-  publish(dir/"partitions.csv",false,[&](std::ostream& out) {
+  publish(dir/("partitions"+suffix+".csv"),false,[&](std::ostream& out) {
     out<<"step,time_s,dt_s,rank,file,i0,j0,k0,nx,ny,nz,halo\n"<<std::setprecision(9);
     for (int r=0;r<a.blocks_x*a.blocks_z;++r) {
       const auto* n=shapes.data()+3*r;
@@ -366,23 +501,55 @@ void write_partitions(const Path& dir,const CoastBlock& a,const CaseConfig& c,
   });
 }
 
-void write_units(const Path& dir,const CoastVisit& fields) {
-  publish(dir/"fields.csv",false,[&](std::ostream& out) {
+void write_units(const Path& dir,const CoastVisit& fields,const std::string& suffix="") {
+  publish(dir/("fields"+suffix+".csv"),false,[&](std::ostream& out) {
     out<<"name,unit,components\nPOINTS,m,3\navtGhostNodes,1,1\nvtkGhostType,1,1\n";
     for (const auto& name:fields.names) {
-      const char* unit="1";
-      if (name.find("01_Velocity")==0) unit="m/s";
-      else if (name=="02_Static_pressure") unit="Pa";
-      else if (name=="02_Temperature") unit="K";
+      if (name.empty()) continue;
+      std::string unit="1";
+      if (name.find("01_Velocity")==0 || name.find("05_U_")==0 ||
+          name.find("05_V_")==0 || name.find("05_W_")==0) unit="m/s";
+      else if (name=="02_Static_pressure" || name=="02_Gauge_pressure" ||
+               name.find("02_Pressure")==0) unit="Pa";
+      else if (name.find("02_Temperature")==0) unit="K";
       else if (name=="02_Density") unit="kg/m^3";
-      else if (name=="04_Heat_release_rate") unit="W/m^3";
+      else if (name.find("04_Heat_release_rate")==0) unit="W/m^3";
+      else if (name.find("06_TCR_tau_")==0) unit="s";
+      else if (name=="07_Cell_volume") unit="m^3";
       else if (name=="05_Enthalpy") unit="J/kg";
       else if (name=="05_Var_Enthalpy") unit="(J/kg)^2";
+      if (name.find("_variance")!=std::string::npos && unit!="1") unit="("+unit+")^2";
       out<<name<<','<<unit<<','<<(name=="01_Velocity" ? 3 : 1)<<'\n';
     }
   });
 }
 } // namespace
+
+void write_coast_visit_meta(const Path& dir,CoastBlock& a,const CaseConfig& c,
+                            const CoastVisit& fields,const std::vector<int>& shapes) {
+  const auto suffix="."+std::to_string(c.step);
+  write_partitions(dir,a,c,shapes,suffix);
+  write_units(dir,fields,suffix);
+  if (a.has("sample_origin")) {
+    const double* prior=a.d("sample_origin");
+    const double elapsed=a.d("sample_clock")[CoastSamples::duration];
+    publish(dir/("history"+suffix+".csv"),false,[&](std::ostream& out) {
+      out<<"old_step,old_duration_s,mean_s,pressure_mean_s,favre_s,pressure_power_moment_s,signed_power_mean_s,magnitude_mean_s\n"
+         <<std::setprecision(17)<<prior[1]<<','<<prior[0]<<','<<prior[0]+elapsed<<','
+         <<(a.acoustic ? elapsed : prior[0]+elapsed)<<','<<elapsed<<','<<elapsed<<','
+         <<(a.liquid ? elapsed : prior[0]+elapsed)<<','<<(a.liquid ? prior[0]+elapsed : 0.)<<'\n';
+    });
+  }
+  publish(dir/("clock"+suffix+".csv"),false,[&](std::ostream& out) {
+    const auto* clock=a.has("sample_clock") ? a.d("sample_clock") : nullptr;
+    out<<"step,time_s,dt_s,first,count,duration_s,probes,pressure,tcr_species\n"
+       <<std::setprecision(17)<<c.step<<','<<c.time<<','<<a.dt<<',';
+    for (auto index:{CoastSamples::first,CoastSamples::count,CoastSamples::duration,CoastSamples::probes})
+      out<<(clock ? clock[index] : 0.)<<',';
+    out<<(a.fixed_pressure() ? "gauge" : "absolute")<<','
+       <<(a.liquid ? a.pdf.names.at(a.pdf.inverse.at(3)) : "")<<'\n';
+  });
+}
 
 bool gas_visit(CoastBlock& a,const CaseConfig& c,const Path& run,float reference_pressure_pa) {
   const int ranks=a.blocks_x*a.blocks_z;

@@ -20,3 +20,17 @@ Testing/
 __pycache__/
 *.pyc
 /check/
+
+# Generated simulation files and external dependencies
+/deps/
+/work/
+Restart/
+Visit/
+*.vtk
+*.visit
+*.h5
+state*.bin
+coast.restart
+coast.[0-9]*
+linkfile.d
+*.log

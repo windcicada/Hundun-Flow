@@ -4,7 +4,7 @@ r"""Prepare a fresh, labelled-inlet ESF case from a gas phase and an existing me
 Example (run from the source tree):
   python3 tools/gas_fields.py input output --mechanism h2o2.yaml --phase ohmech \
     --closure N2 --basis mole --fuel H2=1 --combustible H2 --patch 3 \
-    --minimum-kmol-per-kg 0 --transport-file tests/fixtures/momentum-correction/thermophysics.d
+    --minimum-kmol-per-kg 0 --transport-file input/thermophysics.d
 
 Repeat --patch for several inlets with the same feed. The prescribed mass flow
 and inlet temperature are retained. This does not hold equivalence ratio fixed.

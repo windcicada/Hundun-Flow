@@ -1320,7 +1320,7 @@ bool test_fixed_pressure() {
   spec.species={constant_species("air",28.96546,1004.)};
   ThermodynamicsPlan coupled, fixed;
   bool passed=bool(ThermodynamicsPlan::compile(spec,{},coupled));
-  spec.fixed_pressure_pa=790216.58;
+  spec.fixed_pressure_pa=425000.25;
   passed &= bool(ThermodynamicsPlan::compile(spec,{},fixed));
   double h{},cp{},r{};
   passed &= bool(fixed.mixture_enthalpy(900.,{},h,cp,r));

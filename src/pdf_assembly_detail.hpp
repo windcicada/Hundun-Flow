@@ -77,6 +77,9 @@ struct PdfTime {
   comb::PdfIem mixing;
   bool split{};
   const PdfLiquid* liquid{};
+  // Species coefficients at the accepted time level, in cell-major
+  // mechanism order. Both are absent on the initial shared sweep.
+  const float *cd{}, *root{};
 };
 
 // Boundary queries take face number, two transverse coordinates (zero

@@ -103,7 +103,7 @@ struct PdfState {
         t = 300.f;
         rho = float(reference_pressure/(model.gas_constant*300.*air));
       } else if (!model.invert(field,pressure,rho,t)) {
-        if (!limit(model,field,pressure,rho,t)) return false;
+        if (model.table_only || !limit(model,field,pressure,rho,t)) return false;
         ++out.limited;
       }
       if (i) {

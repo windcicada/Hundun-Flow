@@ -179,7 +179,7 @@ struct MomentumState {
     for (int face : {0,2,4,1,3,5}) {
       float& coeff = *link[face];
       switch (bc[face].marker) {
-        case -100: case -6: continue;
+        case -100: case -6: case -60: continue;
         case -2: case -3: row.center -= coeff; break;
         case -5: case -50:
           wall(row,coeff,c,face,p,bc[face].marker==-5);

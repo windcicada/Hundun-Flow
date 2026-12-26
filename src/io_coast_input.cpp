@@ -27,7 +27,10 @@ void read_coast_manifest(CoastBlock& a,Path source,CaseConfig& c) {
         x!=a.blocks_x || z!=a.blocks_z || sweeps!=c.sweeps)
       throw std::runtime_error("incompatible COAST checkpoint");
     if (restart>>std::ws && !restart.eof()) {
-      for (int k=0;k<x*z;++k) {
+      // The spray deck uses directed Decomp ranges, not Cartesian slabs.
+      int partitions=x*z;
+      if (a.liquid) MPI_Comm_size(a.comm,&partitions);
+      for (int k=0;k<partitions;++k) {
         int r;
         std::uint64_t grid,state;
         if (!(restart>>r>>grid>>state) || r!=k || !grid)
@@ -35,7 +38,7 @@ void read_coast_manifest(CoastBlock& a,Path source,CaseConfig& c) {
         if (r==a.rank) { c.expected_case=grid; c.expected_state=state; }
       }
     }
-    if (a.variable_gas) {
+    if (a.variable_gas || a.liquid) {
       restart>>std::ws;
       if (!c.expected_case || !c.expected_state || !restart.eof() || c.step<0 ||
           !std::isfinite(c.time) || c.time<0.f)

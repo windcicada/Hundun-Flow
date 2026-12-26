@@ -1,0 +1,2 @@
+HUNDUN_INITIAL 1
+two_stream 0.020 0 CH4 CH4 -1 1e-12

@@ -90,6 +90,7 @@ struct ApplicationRunOptions {
   // Experimental four-field spray archive only. Control the odd noise
   // contribution to the volume moment without changing reactor inputs.
   bool spray_volume_control{};
+  bool acoustic{};  // finite pressure storage for explicit COAST archive runs
 };
 
 inline constexpr std::size_t kNumericalFailureMassFractionCapacity = 64U;

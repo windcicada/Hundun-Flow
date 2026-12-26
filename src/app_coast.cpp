@@ -6,13 +6,16 @@
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "app_archive_detail.hpp"
+#include "pdf_shared_detail.hpp"
 #include "app_coast_spray_detail.hpp"
 #include "data_remap_detail.hpp"
 #include "io_gas_detail.hpp"
+#include "flow_storage_detail.hpp"
 
 namespace hundun::detail {
-Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
+Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
                  ApplicationRunReport& report,bool trace,LocalPhaseTimer<9U>& timer) {
+  auto options=requested;
   CoastBlock a(comm);
   CaseConfig c;
   ReactingModel model{};
@@ -22,20 +25,37 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
   CoastArchive archive;
   CoastStepLog log;
   const auto& input=archive.input;
-  const bool original=!std::filesystem::exists(options.case_root/"coast.in");
-  const auto directory=std::filesystem::is_directory(options.case_root)
-      ? options.case_root : options.case_root.parent_path();
-  const bool coupled=original && std::filesystem::is_regular_file(directory/"spray.d");
+  const double start=MPI_Wtime();
+  CaseSource source;
+  bool variable=false;
+  try {
+    source=case_source(options.case_root);
+    if (source.kind==CaseSource::product) throw std::runtime_error("expected a COAST deck or partition input");
+    options.case_root=source.input;
+    if (source.kind==CaseSource::deck) archive.input=read_coast_input(source.input);
+    else variable=std::filesystem::is_regular_file(source.input/"gas.in");
+  } catch (const std::exception& e) {
+    std::fprintf(stderr,"COAST rank=%d source=%s\n",a.rank,e.what());
+    valid=false;
+  }
+  if (!a.minimum(valid ? 1.f : 0.f)) return {StatusCode::invalid_case,10511U};
+  const bool original=source.kind==CaseSource::deck, coupled=original && input.spray();
+  const float route=original ? (coupled ? 1.f : input.shared ? 5.f : 2.f) : (variable ? 3.f : 4.f);
+  if (a.minimum(route)!=a.maximum(route)) return {StatusCode::invalid_case,10511U};
   SprayRun spray;
+  SharedMix shared;
   PdfGas gas;
   const auto material=options.case_root/"gas.in";
-  const bool variable=std::filesystem::is_regular_file(material);
   if ((options.spray_prefix || options.spray_volume_control) && a.minimum(coupled && !variable)==0.f) {
     if (!a.rank) std::fprintf(stderr,"spray options require an original coupled spray archive\n");
     return {StatusCode::invalid_case,10511U};
   }
   std::string file,sha,phase,closure,backend="auto",thermal="auto",limiter="shared";
-  const double start=MPI_Wtime();
+  a.acoustic=options.acoustic;
+  if (a.acoustic && (!original || variable || input.shared)) {
+    if (!a.rank) std::fprintf(stderr,"--acoustic requires an original JL4 or kerosene archive\n");
+    return {StatusCode::invalid_case,10511U};
+  }
   try {
     if (variable) {
       std::ifstream spec(material);
@@ -63,8 +83,9 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
       read_coast_case(a,first,c,model);
     } else if (coupled) {
       open_spray_archive(a,options,c,archive,spray);
-      log.spray=&spray;
-    } else if (original) open_coast_archive(a,options,c,model,archive);
+      c.spray=&spray;
+    } else if (input.shared) open_shared(a,options,c,model,archive,shared,gas);
+    else if (original) open_coast_archive(a,options,c,model,archive);
     else read_coast_case(a,options,c,model);
   }
   catch (const std::exception& e) {
@@ -72,7 +93,6 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     valid=false;
   }
   if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10511U};
-  if (a.minimum(variable)!=a.maximum(variable)) return {StatusCode::invalid_case,10511U};
   if (variable) {
     case_input::Hash64 hash;
     for (const auto* token:{&file,&sha,&phase,&closure,&backend,&thermal,&limiter}) hash.text(*token);
@@ -113,16 +133,36 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     if (!a.rank) std::printf("GAS_PHASE phase=%s sha256=%s closure=%s requested_rates=%s requested_thermo=%s startup_s=%.6f\n",
         phase.c_str(),sha.c_str(),closure.c_str(),backend.c_str(),thermal.c_str(),MPI_Wtime()-start);
   }
+  // The spray deck and compact partition input do not specify growth
+  // controls. Preserve their actual step policy, not a display default.
+  if (original) {
+    c.tvd_mach=input.high_mach_tvd_threshold;
+    if (!coupled) {
+      c.cap=input.time_step_cap_enabled ? input.time_step_max : 0.f;
+      c.growth=input.time_step_growth_limit;
+    }
+  }
   // These values determine the communication schedule across blocks.
+  if (a.acoustic) {
+    a.back_pressure=input.pressure;
+    a.acoustic_gas=coupled ? spray.gas->recovery<4>(true) : model.thermal;
+    if (coupled && !a.rank)
+      std::printf("SPRAY gas_table_K=[%.10g,%.10g] enthalpy_repair=off\n",
+                  a.acoustic_gas.minimum_temperature,a.acoustic_gas.maximum_temperature);
+    model.acoustic=true;
+    if (!start_storage(a,!options.restart_directory.empty()))
+      return {StatusCode::invalid_case,10511U};
+  }
   const int channels=(a.has("fsc2") ? 1 : 0) | (a.has("heat_fg") ? 2 : 0);
   const int controls[]={a.blocks_x,a.blocks_z,c.step,c.sweeps,channels,a.pdf.fields,a.pdf.species,
-                        int(a.scheme_d),int(a.compressible)};
+                        int(a.scheme_d),int(a.archive_absolute),int(a.pressure_law()),int(a.use_ij)};
   constexpr int count=sizeof(controls)/sizeof(controls[0]);
   int low[count],high[count];
   MPI_Allreduce(controls,low,count,MPI_INT,MPI_MIN,comm);
   MPI_Allreduce(controls,high,count,MPI_INT,MPI_MAX,comm);
   if (!std::equal(low,low+count,high) || a.minimum(c.time)!=a.maximum(c.time) ||
-      a.minimum(a.dt)!=a.maximum(a.dt))
+      a.minimum(a.dt)!=a.maximum(a.dt) || a.minimum(c.cap)!=a.maximum(c.cap) ||
+      a.minimum(c.growth)!=a.maximum(c.growth) || a.minimum(c.tvd_mach)!=a.maximum(c.tvd_mach))
     return {StatusCode::invalid_case,10511U};
   auto order=a.pdf.order;
   if (MPI_Bcast(order.data(),a.pdf.components,MPI_INT,0,comm)!=MPI_SUCCESS ||
@@ -131,8 +171,23 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     std::error_code error;
     valid=std::filesystem::create_directories(options.run_directory,error);
     if (!error && original && std::filesystem::is_directory(options.run_directory)) valid=true;
+    std::printf("CONTROL deck=%s material=%s cap_s=%.9g growth=%.9g tvd_mach=%.9g velocity_clip=off\n",
+                original ? (input.json ? "json" : "d") : "partitions",
+                c.spray ? "spray" : model.gas ? "gas" : "jl4", c.cap,c.growth,c.tvd_mach);
     std::printf("SCHEME advection=%s solver=%s pc=%s pressure=%s\n",
                 kTvd.name,kBicgstab.name,kBicgstab.preconditioner,a.use_ij?"hypre_ij_boomeramg":"cg");
+    std::printf("PRESSURE law=%s archive=%s p=%s eos=%s work=%s compress_row=%d "
+                "outlet=%s flux=%s air=%s tvd=%s noninlet_velocity=%s\n",
+                a.pressure_name(),a.archive_absolute ? "absolute" : "mechanical",
+                a.acoustic ? "gauge" : a.compress_row() ? "absolute" : "mechanical",
+                a.fixed_pressure() ? "reference" : "absolute",
+                a.acoustic ? (c.spray ? "total_energy" : "material") : a.compress_row() ? "pdf" : "none",int(a.compress_row()),
+                a.acoustic ? "impedance" : a.liquid ? "balanced" :
+                a.compress_row() ? "pressure" : "zero_gradient",
+                a.smooth_flux() ? "smooth" : "cartesian",
+                a.routes ? "routed" : a.prescribe_air() ? "prescribed" : "interpolated",
+                a.force_tvd() ? "always" : "partition_mach",
+                a.acoustic || a.liquid ? "current" : "centered");
     std::printf("PDF matrix=per_sweep rhs=%d factor=shared halo=batched moments=%d thermal=%d\n",
                 a.pdf.components,a.pdf.components*(1+int(a.has("fsc2"))),a.has("heat_fg") ? 4 : 3);
     std::printf("PLAN fields=%d auxiliary=1 species=%d passes=%d equations=%d order=",
@@ -145,16 +200,21 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
     if (options.spray_prefix) std::puts("SPRAY_RECOVERY daughters=prefix");
   }
   if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10512U};
-  if (coupled) {
-    archive.start=MPI_Wtime();
-    spray.inventory(a,c.step);
-  } else if (original) {
+  if (original) {
+    if (coupled) spray.inventory(a,c.step);
+    archive.initial=c.step;
+    archive.log.root=options.run_directory;
+    archive.log.log_dir=input.log_dir;
+    archive.log.info_dir=input.info_dir;
+    archive.log.screen_file=input.screen_file;
+    archive.log.performance_monitor=input.performance_monitor;
+    archive.log.seed=input.seed;
+    archive.log.debug_info=input.debug_mode && input.rank_info;
+    if (!archive.samples.open(a,input,c,!options.restart_directory.empty()))
+      return {StatusCode::invalid_case,10512U};
     if (!archive.screen.open(a,archive.log,c.step)) return {StatusCode::invalid_case,10512U};
     log.screen=&archive.screen;
-    log.tvd_mach=input.high_mach_tvd_threshold;
-    log.cap=input.time_step_cap_enabled ? input.time_step_max : 0.f;
-    log.growth=input.time_step_growth_limit;
-    if (trace) trace_coast_start(a,input);
+    if (trace && !coupled) trace_coast_start(a,input);
     archive.start=MPI_Wtime();
     if (!a.rank) std::printf("ARCHIVE startup_s=%.6f\n",archive.start-start);
   }
@@ -189,18 +249,40 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& options,
               static_cast<unsigned long long>(state[2*r]),static_cast<unsigned long long>(state[2*r+1]));
       }
     }
+    if (original && (input.turbstat || input.probe)) {
+      timer.phase(5U);
+      const double start_cpu=CoastCpu::now();
+      if (!archive.samples.sample(a,input,c,options.run_directory)) return {StatusCode::invalid_case,10517U};
+      if (!a.rank) archive.screen.cpu.statistics.record(start_cpu);
+    }
     if (coupled) {
-      timer.phase(4U);
-      report.failure_phase=ApplicationFailurePhase::restart;
+      timer.phase(5U);
       spray.inventory(a,c.step);
-      if (!spray.publish(a,archive.layout,c,options.run_directory))
+      timer.phase(6U);
+      report.failure_phase=ApplicationFailurePhase::restart;
+      // A traced native continuation can verify every persisted record
+      // without writing a second full generation for the same last step.
+      const bool audit=trace && writes.done() && !options.restart_directory.empty();
+      if ((writes.restart || audit) && !options.spray_prefix && !options.spray_volume_control &&
+          !spray.save(a,archive.layout,c,options.run_directory,!writes.restart))
         return {StatusCode::invalid_case,10517U};
+      // The acoustic state cannot be resumed from a fixed-pressure export.
+      if (writes.done() && !a.acoustic && !spray.publish(a,archive.layout,c,options.run_directory))
+        return {StatusCode::invalid_case,10517U};
+      const bool saved=(!options.spray_prefix && !options.spray_volume_control && writes.restart) ||
+                       (writes.done() && !a.acoustic);
+      if (!save_coast_archive(a,c,archive,log,writes.done(),saved)) return {StatusCode::invalid_case,10517U};
       return {};
     }
     if (original) {
       timer.phase(4U);
       report.failure_phase=ApplicationFailurePhase::restart;
-      if (!save_coast_archive(a,c,archive,log,writes.done())) return {StatusCode::invalid_case,10517U};
+      const bool native_only=a.shared || (a.acoustic && !a.archive_absolute);
+      if (native_only && writes.restart && !checkpoint(a,options.run_directory,c))
+        return {StatusCode::invalid_case,10517U};
+      if (!save_coast_archive(a,c,archive,log,writes.done(),native_only && writes.restart))
+        return {StatusCode::invalid_case,10517U};
+      if (native_only) return {};
     }
     if (variable && writes.visit) {
       timer.phase(4U);

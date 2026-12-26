@@ -4,6 +4,9 @@
 #ifdef HUNDUN_COAST_RUNTIME
 #include "pdf_kerosene_detail.hpp"
 #include "pdf_volume_detail.hpp"
+#include "flow_grid_detail.hpp"
+#include "flow_storage_detail.hpp"
+#include "turb_vreman_detail.hpp"
 
 #include "io_coast_detail.hpp"
 #include "pdf_reaction_detail.hpp"
@@ -23,10 +26,11 @@ constexpr double oxygen_ratio=.264f; // n(O2)/n(N2) for the paired air stream
 
 struct Species {
   int h2,h2o,co,co2,o2,n2,fuel;
-  explicit Species(const CoastKerosene& gas) {
-    const auto& i=gas.plan().inverse;
-    h2=i[0]; h2o=i[1]; co=i[2]; co2=i[3]; o2=i[4]; n2=i[5]; fuel=gas.vapor();
+  explicit Species(const PdfPlan& plan) {
+    const auto& i=plan.inverse;
+    h2=i[0]; h2o=i[1]; co=i[2]; co2=i[3]; o2=i[4]; n2=i[5]; fuel=i[6];
   }
+  explicit Species(const CoastKerosene& gas) : Species(gas.plan()) {}
   void bound(Cell::Scalar& y,const Cell::Moles& w,float small) const {
     double sum=0.;
     for (int j=0;j<7;++j) {
@@ -43,6 +47,59 @@ struct Species {
     } else if (sum<1.-double(small)) {
       y[n2]+=float((1.-sum)/w[n2]);
     }
+  }
+
+  // Keep the transported atom totals when the four reactor increments
+  // consume more of a trace species than the auxiliary mixture contains.
+  // Specific amounts are kmol/kg. Only this seven-species mechanism has
+  // one fuel, two carbon products and two hydrogen products.
+  bool feasible(const Cell::Scalar& y,const Cell::Moles& w,Cell::Scalar& t) const {
+    const double carbon=12.*y[fuel]+y[co]+y[co2];
+    const double pair=11.5*y[fuel]+y[h2]+y[h2o];
+    const double oxygen=2.*y[o2]+y[co]+2.*y[co2]+y[h2o];
+    // Keep the proposed fuel extent unless carbon cannot be oxidized
+    // even to CO. The incoming mixture is itself a feasible point.
+    const double lo=std::clamp((carbon-oxygen)/12.,0.,double(y[fuel]));
+    const double x=std::clamp(double(t[fuel]),lo,double(y[fuel]));
+    const double b=std::max(0.,carbon-12.*x),d=std::max(0.,pair-11.5*x);
+    const double a=std::max(0.,oxygen-b);
+
+    // z = CO2, v = H2O. Minimize the sum of squared mass-fraction
+    // changes at fixed x on the rectangle cut by z + v <= a.
+    const auto square=[](double r){return r*r;};
+    const double g=.25*square(w[o2]);
+    const double u=square(w[co2])+square(w[co])+g;
+    const double l=square(w[h2o])+square(w[h2])+g;
+    const double h=g*(a-2.*t[o2]);
+    const double s=square(w[co2])*t[co2]+square(w[co])*(b-t[co])+h;
+    const double r=square(w[h2o])*t[h2o]+square(w[h2])*(d-t[h2])+h;
+    double best=std::numeric_limits<double>::infinity(),z=0.,v=0.;
+    const auto try_pair=[&](double i,double j){
+      const double cost=square(w[co2]*(i-t[co2]))+square(w[co]*(b-i-t[co]))+
+          square(w[h2o]*(j-t[h2o]))+square(w[h2]*(d-j-t[h2]))+
+          g*square(a-i-j-2.*t[o2]);
+      if(cost<best){best=cost;z=i;v=j;}
+    };
+    const double det=u*l-g*g;
+    const double i=(s*l-r*g)/det,j=(r*u-s*g)/det;
+    if(i>=0. && i<=b && j>=0. && j<=d && i+j<=a) try_pair(i,j);
+    else {
+      for(double q:{0.,std::min(b,a)})
+        try_pair(q,std::clamp((r-g*q)/l,0.,std::min(d,a-q)));
+      for(double q:{0.,std::min(d,a)})
+        try_pair(std::clamp((s-g*q)/u,0.,std::min(b,a-q)),q);
+      const double lower=std::max(0.,a-d),upper=std::min(a,b);
+      if(lower<=upper){
+        const double q=std::clamp((s-r+(l-g)*a)/(u+l-2.*g),lower,upper);
+        try_pair(q,a-q);
+      }
+    }
+    if(!std::isfinite(best))return false;
+    t[fuel]=float(x);
+    t[co]=float(b-z); t[co2]=float(z);
+    t[h2]=float(std::max(0.,d-v)); t[h2o]=float(v);
+    t[o2]=float(.5*std::max(0.,a-z-v)); t[n2]=y[n2];
+    return true;
   }
 
   float fraction(const float* x,const ReactingStreams& stream) const {
@@ -82,11 +139,11 @@ struct Rates {
 // x_i = max(y_i - shift, 0), with sum(x_i) = 4 * target. The enthalpy
 // shift is unconstrained and leaves all pairwise differences intact.
 bool match_moment(const Cell::Scalar& target, Cell::Ensemble& y,
-                  const Cell::Moles& weight, int inert) {
+                  const Cell::Moles& weight, int inert,bool shift_h=true) {
   constexpr int count=std::tuple_size_v<Cell::Ensemble>;
   double rest[count]{}, base=0.;
   for (int j=0;j<8;++j) {
-    if (j==inert) continue;
+    if (j==inert || (!shift_h && j==7)) continue;
     // Subtract the largest entry first so a trace target remains
     // representable even if one field carries the entire species.
     double top=j==7 ? 0. : y[0][j];
@@ -192,6 +249,10 @@ struct Stage {
   bool prepare(CoastBlock& a,const ReactingModel& model,const ReactingFields& fields,
                PdfTime& time) {
     time.liquid=&liquid;
+    if (a.has("kappa")) {
+      time.cd=a.f("tcr_cd");
+      time.root=a.f("kappa");
+    }
     if (a.has("spray_odd")) {
       odd=a.f("spray_odd");
       start=a.f("fold")+a.pdf.first_physical()*a.n;
@@ -208,7 +269,7 @@ struct Stage {
       for (int j=0;j<8;++j) fields.scalar[j][p]=history[j*a.n+p]=aux[j]=mean[p*8+j];
       if (fields.flag[p]!=1) return;
       float t;
-      if (!model.thermal.invert(aux,model.reference_pressure,old_density[p],t)) {
+      if (!model.thermal.invert(aux,model.acoustic ? fields.pressure[p] : model.reference_pressure,old_density[p],t)) {
         valid=false;
         return;
       }
@@ -250,7 +311,7 @@ struct Stage {
                  const ReactingModel& model,ReactingWork& work,std::array<double,8>& source,
                  Cell::Scalar& aux,Cell::Ensemble& physical) {
     Cell::Thermal before{};
-    if (!Cell::refresh(model.thermal,aux,physical,model.reference_pressure,
+    if (!Cell::refresh(model.thermal,aux,physical,model.acoustic ? s.pressure[p] : model.reference_pressure,
                        model.reference_pressure,fluid,before)) return false;
     work.limited+=before.limited;
     auto* release=s.heat+5*p;
@@ -293,10 +354,11 @@ struct Stage {
 
   // The physical reactors may exhaust more of a species than the
   // transported auxiliary field supplied. Limit only the correction from
-  // the physical mean towards the unbounded, backfilled moment. A single
-  // fraction keeps the composition and enthalpy corrections coupled.
+  // the physical mean towards the unbounded, backfilled moment. The
+  // fixed-pressure case retains its common interpolation fraction.
   double partial=0., missing=0., unfilled[8]{};
-  bool center(int p,const Cell::Scalar& raw,Cell::Ensemble& fields,
+  bool center(int p,const Cell::Scalar& incoming,const Cell::Scalar& raw,
+              Cell::Scalar& aux,Cell::Ensemble& fields,
               const ReactingModel& model,const float* temperature) {
     const auto& weight=gas.weight();
     const double mass=double(carrier_rho[p])*volume[p];
@@ -322,9 +384,16 @@ struct Stage {
     }
     if (fraction<1.) {
       ++partial;
+      if (model.acoustic) {
+        if (!id.feasible(incoming,weight,target)) return false;
+        aux=target;
+      } else {
+        for (int j=0;j<8;++j) {
+          const double x=(1.-fraction)*avg[j]+fraction*target[j];
+          target[j]=float(j==7 ? x : std::max(0.,x));
+        }
+      }
       for (int j=0;j<8;++j) {
-        const double x=(1.-fraction)*avg[j]+fraction*target[j];
-        target[j]=float(j==7 ? x : std::max(0.,x));
         unfilled[j]+=mass*std::abs(double(target[j])-raw[j])*(j==7 ? 1. : weight[j]);
       }
     }
@@ -368,6 +437,7 @@ struct Stage {
       for (auto& y:physical) id.bound(y,gas.weight(),small);
     }
     work.defect=std::max(work.defect,Cell::close(physical,gas.weight(),id.n2));
+    const auto incoming=aux;
     if (!chemistry(p,fluid,eligible,s,model,work,source,aux,physical)) return false;
     const auto raw=aux;
     if (fluid) {
@@ -375,9 +445,8 @@ struct Stage {
       for (auto& y:physical) id.bound(y,gas.weight(),small);
     }
     Cell::close(physical,gas.weight(),id.n2);
-    // Commit the physical state without changing the rate, heat release,
-    // independent auxiliary EOS or the activation mask.
-    if (fluid && !center(p,raw,physical,model,s.temperature+5*p)) return false;
+    // Retain the actual individual reactor rates, heat and activation mask.
+    if (fluid && !center(p,incoming,raw,aux,physical,model,s.temperature+5*p)) return false;
     for (int j=0;j<8;++j) {
       s.scalar[j][p]=aux[j];
       for (int i=0;i<4;++i) s.scalar[8*(i+1)+j][p]=physical[i][j];
@@ -409,6 +478,7 @@ struct Stage {
     MPI_Allreduce(MPI_IN_PLACE,bound,2,MPI_DOUBLE,MPI_SUM,a.comm);
     MPI_Allreduce(MPI_IN_PLACE,unfilled,8,MPI_DOUBLE,MPI_SUM,a.comm);
     if (!a.rank) {
+      std::printf("PDF TARGET constraint=%s\n",a.acoustic ? "elements" : "fraction");
       std::printf("PDF CORRECTION partial=%.0f deficit_kg=%.12g unfilled_Y_kg=",bound[0],bound[1]);
       for (int j=0;j<7;++j) std::printf("%s%.12g",j ? "," : "",unfilled[j]);
       std::printf(" unfilled_h_J=%.12g\n",unfilled[7]);
@@ -430,16 +500,20 @@ bool advance_kerosene(CoastBlock& a,const CoastKerosene& gas,const CoastSpraySta
                       ReactingWork& work,std::vector<PdfResult>* results,CoastCpu* cpu) {
   const PdfLayout box{a.nx,a.ny,a.nz};
   const auto cells=std::size_t(box.compact());
-  // Species-dependent diagonals are not represented by the first
-  // shared-operator sweep. Never repeat the startup after a state update.
-  const bool valid=!a.has("kappa") && spray.history.spray_step>0 && spray.mass_kg_s.size()==cells &&
+  // The imported archive lacks all filter history. Never silently rebuild
+  // one component of an already active dynamic mixing state.
+  const bool active=a.has("kappa");
+  const bool complete=active==a.has("tcr_cd") && active==a.has("tcr_beta") &&
+      active==a.has("age_tcr") && active==a.has("mean_tcr") && active==a.has("last_channel");
+  const bool valid=complete && spray.history.spray_step>0 && spray.mass_kg_s.size()==cells &&
       spray.heat_w.size()==cells && a.pdf.fields==4 && a.pdf.names==gas.plan().names &&
-      !a.compressible && !a.scheme_d;
+      !a.archive_absolute && !a.scheme_d;
   if (a.minimum(valid ? 1.f : 0.f)<1.f) return false;
   ReactingModel model{};
-  model.thermal=gas.recovery<4>();
+  model.thermal=a.acoustic ? a.acoustic_gas : gas.recovery<4>();
   model.reference_pressure=*a.d("pressr");
   model.compressible=false;
+  model.acoustic=a.acoustic;
   model.reactor.dt=a.dt;
   model.solver={dvode_,0.,{},0};
   model.solver.absolute.fill(1.e-10);
@@ -450,6 +524,136 @@ bool advance_kerosene(CoastBlock& a,const CoastKerosene& gas,const CoastSpraySta
   model.epsilon=*a.f("uround");
   Stage stage(a,gas,spray);
   return advance_reacting(a,model,work,results,cpu,&stage);
+}
+
+// The scalar equations used the incoming mass flux. Transport only the
+// difference to the last sweep's flux, after the individual reactors
+// have finished. In specific variables the outflow cancels against the
+// inventory change. Across an internal face both owners use one donor.
+bool transport_moment(CoastBlock& a,const float* const* incoming,double* shift) {
+  const auto g=flow_grid(a);
+  const int n=a.n;
+  const float* current[]={a.f("gi"),a.f("gj"),a.f("gk")};
+  const auto* storage=a.d("storage_trial");
+  auto* mean=a.f("fsc");
+  const auto* first=a.f("f")+a.pdf.flow*n;
+  // Momentum uses only the leading slots of fbar. Keep all donors and
+  // physical fields immutable until the pressure solve has converged.
+  auto* staged=a.f("fbar")+a.pdf.flow*n;
+  const Species id(a.pdf);
+  Cell::Moles weight;
+  std::copy_n(a.d("wm"),7,weight.begin());
+  bool valid=true;
+  double peak=0.,change=0.;
+  flow_each(a,[&](int p,const CorrectionGrid::Marks& mark,const auto&){
+    if(g.flag[p]!=1)return;
+    const double m=storage[p]*g.volume[p];
+    if(!(m>0.)){valid=false;return;}
+    double delta[8]{},sum=0.;
+    for(int d=0;d<3;++d){
+      const int s=g.stride[d];
+      for(int b=0;b<2;++b){
+        const int face=p+b*s, q=p+(2*b-1)*s, label=mark[2*d+b];
+        if(label!=-1 && (label!=-100 || g.flag[q]!=1))continue;
+        const double dm=(2*b-1)*(double(incoming[d][face])-current[d][face]);
+        if(dm<=0.)continue;
+        const double fraction=a.dt*dm/m;
+        sum+=fraction;
+        for(int j=0;j<8;++j){
+          const double donor=label==-1 ? first[j*n+q] : mean[8*q+j];
+          delta[j]+=fraction*(donor-mean[8*p+j]);
+        }
+      }
+    }
+    peak=std::max(peak,sum);
+    if(!(sum<=1.)){valid=false;return;}
+    shift[p]=delta[7];
+    if(sum==0.){
+      for(int k=0;k<40;++k)staged[p+k*n]=first[p+k*n];
+      return;
+    }
+    Cell::Ensemble fields{};
+    Cell::Scalar target{};
+    for(int j=0;j<8;++j){
+      const double t=mean[p*8+j]+delta[j];
+      target[j]=float(j==7?t:std::max(0.,t));
+      for(int i=0;i<4;++i)fields[i][j]=first[p+(8*(i+1)+j)*n];
+    }
+    if(!match_moment(target,fields,weight,id.n2,false)){valid=false;return;}
+    for(int j=0;j<8;++j)staged[p+j*n]=target[j];
+    for(int i=0;i<4;++i)for(int j=0;j<7;++j)
+      staged[p+(8*(i+1)+j)*n]=fields[i][j];
+    change+=m*std::abs(delta[7]);
+  });
+  const double cfl=a.maximum(float(peak));
+  if(!a.minimum(valid?1.f:0.f)){
+    if(!a.rank)std::fprintf(stderr,"Invalid scalar flux correction, peak CFL %.9g\n",cfl);
+    return false;
+  }
+  change=a.sum(float(change));
+  if(!a.rank)std::printf("MOMENT correction=donor cfl=%.9g h_L1_J=%.12g\n",cfl,change);
+
+  return true;
+}
+
+bool commit_moment(CoastBlock& a,const double* shift){
+  const auto g=flow_grid(a);
+  const int n=a.n;
+  auto* mean=a.f("fsc");
+  auto* var=a.f("fsc2");
+  auto* total=a.f("sumn");
+  auto* f=a.f("f");
+  auto* first=f+a.pdf.flow*n;
+  const auto* staged=a.f("fbar")+a.pdf.flow*n;
+  auto* extra=a.d("acoustic_h");
+  const Species id(a.pdf);
+  const ReactingStreams streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")};
+  a.each([&](int p,int,int,int){
+    if(g.flag[p]!=1)return;
+    for(int j=0;j<8;++j)first[p+j*n]=staged[p+j*n];
+    for(int i=0;i<4;++i){
+      const int off=p+8*(i+1)*n;
+      for(int j=0;j<7;++j)first[off+j*n]=staged[off+j*n];
+      double& tail=extra[4*p+i];
+      auto& value=first[off+7*n];
+      const double h=double(value)+tail+shift[p];
+      value=float(h);
+      tail=h-value;
+    }
+  });
+
+  // Commit the halo only once, regardless of the number of pressure trials.
+  auto bc=predictor_boundary(a);
+  auto& comm=a.linear();
+  for(int i=0;i<5;++i){
+    float* block[8];
+    for(int j=0;j<8;++j)block[j]=first+(8*i+j)*n;
+    bc.faces([&](int,int,int p,int q,int label){
+      if(label==-2||label==-5)for(auto* x:block)x[q]=x[p];
+    });
+    comm.exchange(block,8,2,2);
+    for(auto* x:block)bc.edges(x);
+  }
+  bc.box.each(1,[&](const int*,int p,int){
+    if(g.flag[p]!=1)return;
+    Cell::Ensemble fields{};
+    for(int i=0;i<4;++i)for(int j=0;j<8;++j)fields[i][j]=first[p+(8*(i+1)+j)*n];
+    const auto values=Cell::Recovery::moment(fields);
+    float s=0.f;
+    for(int j=0;j<8;++j){
+      mean[p*8+j]=values[j];
+      if(j<7)s+=values[j];
+      float square=0.f;
+      for(const auto& row:fields)square+=row[j]*row[j];
+      var[p*8+j]=std::max(0.f,.25f*square-values[j]*values[j]);
+    }
+    total[p]=s;
+    f[4*n+p]=id.fraction(mean+8*p,streams);
+  });
+  float* send[16];
+  for(int j=0;j<8;++j){send[j]=mean+j;send[j+8]=var+j;}
+  comm.exchange(send,16,2,2,false,8);
+  return true;
 }
 
 bool viscosity_kerosene(CoastBlock& a,const CoastKerosene& gas) {
@@ -510,8 +714,8 @@ bool recover_kerosene(CoastBlock& a,const CoastKerosene& gas,double pressure_pa)
   const PdfLayout box{a.nx,a.ny,a.nz};
   const int n=a.n;
   if (a.minimum(n==box.cells() && a.pdf.fields==4 && a.pdf.names==gas.plan().names &&
-                !a.compressible && !a.scheme_d && pressure_pa>0 ? 1.f : 0.f)<1.f) return false;
-  const auto model=gas.recovery<4>();
+                !a.archive_absolute && !a.scheme_d && pressure_pa>0 ? 1.f : 0.f)<1.f) return false;
+  const auto model=gas.recovery<4>(a.acoustic);
   const Species id(gas);
   const auto& w=gas.weight();
   *buffer<double>(a,"pressr",1)=pressure_pa;

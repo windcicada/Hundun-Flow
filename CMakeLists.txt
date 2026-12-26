@@ -41,6 +41,7 @@ endif()
 set(hundun_combustion src/chem_combustion.cpp)
 set(hundun_reactor src/chem_gas_reactor.cpp)
 set(hundun_iem src/pdf_mix_iem.cpp)
+set(hundun_tcr src/pdf_mix_tcr.cpp)
 set(hundun_fields src/pdf_ensemble.cpp ${hundun_iem})
 set(hundun_adapter src/chem_adapter.cpp)
 set(hundun_liquid src/spray_properties.cpp)
@@ -53,12 +54,27 @@ set(hundun_coast
   src/pdf_kerosene.cpp
   src/pdf_kerosene_mix.cpp
   src/io_spray_start.cpp
+  src/io_spray_history.cpp
   src/io_spray_save.cpp
   src/flow_balance.cpp
+  src/flow_storage.cpp
   src/spray_coast_injection.cpp
   src/spray_coast_motion.cpp
   src/spray_coast_step.cpp
   src/app_coast.cpp
+  src/chem_link.cpp
+  src/chem_link_rates.cpp
+  src/chem_link_reactor.cpp
+  src/thermo_link.cpp
+  src/bc_characteristic.cpp
+  src/bc_shared.cpp
+  src/io_shared_start.cpp
+  src/io_shared_history.cpp
+  src/pdf_shared.cpp
+  src/turb_lilly.cpp
+  src/pdf_shared_root.cpp
+  src/pdf_shared_filter.cpp
+  src/pdf_shared_mix.cpp
   src/chem_phase.cpp
   src/data_remap.cpp
   src/pdf_gas.cpp
@@ -78,6 +94,8 @@ set(hundun_coast
   src/io_coast_init.cpp
   src/io_coast_start.cpp
   src/io_coast_save.cpp
+  src/io_coast_samples.cpp
+  src/io_coast_stats.cpp
   src/io_tcr.cpp
   src/io_coast_input.cpp
   src/pdf_noise.cpp)
@@ -113,7 +131,7 @@ if(HUNDUN_DVODE_LIBRARY)
     message(STATUS "COAST ${component}: ${library}")
   endforeach()
   set(hundun_coast_options "-ffp-contract=off;-fno-fast-math")
-  set_source_files_properties(src/pdf_mix_tcr.cpp ${hundun_coast} ${hundun_iem} ${hundun_reactor} PROPERTIES
+  set_source_files_properties(${hundun_tcr} ${hundun_coast} ${hundun_iem} ${hundun_reactor} PROPERTIES
     COMPILE_DEFINITIONS HUNDUN_COAST_RUNTIME=1
     COMPILE_OPTIONS "${hundun_coast_options}")
 elseif(HUNDUN_GFORTRAN_LIBRARY)
@@ -244,7 +262,7 @@ set(hundun_solver_sources
   ${hundun_combustion}
   ${hundun_fields}
   src/pdf_mix_registry.cpp
-  src/pdf_mix_tcr.cpp
+  ${hundun_tcr}
   ${hundun_adapter}
   src/spray_exchange_batch.cpp
   src/spray_exchange_routing.cpp
@@ -410,13 +428,7 @@ add_executable(pdf_import "${hundun_repository_root}/tools/pdf_import.cpp")
 target_link_libraries(pdf_import PRIVATE hundun_solver)
 target_include_directories(pdf_import PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
-# 624CF geometry audit, independent of field and parcel migration.
-add_executable(624cf_geometry_audit
-  "${hundun_repository_root}/tools/624cf_geometry_audit.cpp")
-target_link_libraries(624cf_geometry_audit PRIVATE hundun_solver)
-
-
-set(hundun_tools thin_domain_runner mesh_restart_import pdf_import 624cf_geometry_audit)
+set(hundun_tools thin_domain_runner mesh_restart_import pdf_import)
 if(HUNDUN_ENABLE_REACTING_CANTERA)
   add_executable(spray_remap tools/spray_remap.cpp)
   target_include_directories(spray_remap PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

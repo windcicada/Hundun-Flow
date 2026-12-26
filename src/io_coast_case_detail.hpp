@@ -18,8 +18,30 @@ struct CoastFuel {
   std::map<std::string,double> composition;
 };
 
+// Shared mixing controls in the research LES archives. The scalar
+// mixing switch in the main deck is a preview for this family only.
+struct SharedInput {
+  enum Kind { none, jet, paired, bluff };
+  Kind kind{none};
+  int first{},refine{1},seed{},snapshot{},rounds{3};
+  float dt{};
+  double start_time{};
+  bool tcr{};
+  explicit operator bool() const {return kind!=none;}
+};
+
+// Analytical, zero-time initial conditions. Distances are metres, T is K.
+// Paired streams use the inlet composition at the two specified radii.
+struct CoastInitial {
+  double center{},radius{},width{},temperature{},phi{};
+  double lean{},rich{},sign{},consumed{};
+  std::string fuel,progress;
+};
+
 struct CoastCase {
-  // Absolute input paths. Only the restart reader supplies step, time and dt.
+  SharedInput shared;
+  CoastInitial initial;
+  // An archive supplies time levels. Fresh starts use the deck clock.
   std::filesystem::path input, root, runtime, decomp, restart, fuel, boundary, ibm, vtk, geometry;
   bool json{};
   std::string parameters;  // Typed main-deck values in solver consumption order.
@@ -36,6 +58,8 @@ struct CoastCase {
   int statistics_start_step{}, nskip{}, probe_step{};
   float frequency{}, start_time{};
   bool probe{}, spark{}, hot_seed{}, outlet_relaxation{};
+  std::vector<std::array<double,3>> probes;
+  bool read_probes{};
   float y_start{}, y_full{}, strength{};
 
   // lstep counts additional accepted steps. tlast in seconds, texec in hours.
@@ -74,6 +98,9 @@ struct CoastCase {
   std::map<std::string,std::variant<bool,int,double,std::string>> inactive;
   std::map<std::string,std::string> mesh_options;
 
+  bool spray() const noexcept {
+    return !json && fuel_name=="kerosene" && mechanism=="4_step";
+  }
   int target_step(int initial_step) const;
   bool save_due(int step, bool stop) const { return stop || (stepsave>0 && step%stepsave==0); }
   bool plot_due(int step, bool stop) const { return stop || (stepplot>0 && step%stepplot==0); }
@@ -82,7 +109,14 @@ struct CoastCase {
   float tolerance(int slot) const;
 };
 
-// Both calls are rank local. The caller agrees on success and run controls
+struct CaseSource {
+  enum Kind { product, deck, partitions };
+  std::filesystem::path input;
+  Kind kind{product};
+};
+CaseSource case_source(const std::filesystem::path& root);
+
+// These calls are rank local. The caller agrees on success and run controls
 // before any collective mesh operation. Input errors include a field or record.
 bool is_coast_json(const std::filesystem::path& file);
 CoastCase read_coast_input(const std::filesystem::path& input);

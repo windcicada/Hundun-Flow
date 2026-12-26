@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
 #include "bc_coast_detail.hpp"
+#include "bc_dictionary_detail.hpp"
 #include "chem_coast_detail.hpp"
 #include "io_coast_case_detail.hpp"
 #include "io_coast_detail.hpp"
@@ -26,109 +27,14 @@ namespace hundun::detail {
 namespace {
 
 using State = decltype(CoastBoundary::initial);
-using Words = std::vector<std::string>;
-using Values = std::array<float, 2>;
+using boundary::Words;
+using boundary::Values;
+using boundary::check;
+using boundary::number;
+using boundary::Dictionary;
+using boundary::tokens;
 using Coords = std::array<const float*, 3>;
 constexpr int temp = JlSpecies::patch-3, pressure = temp+1, density = temp+2;
-
-void check(bool valid, const std::string& message) {
-  if (!valid) throw std::runtime_error("COAST boundary: " + message);
-}
-
-float number(const std::string& token) {
-  std::size_t len = 0;
-  const float value = std::stof(token, &len);
-  check(len == token.size() && std::isfinite(value), "invalid value " + token);
-  return value;
-}
-
-// Read the original patch grammar. Inlet velocity has two independent
-// declarations: the vector and its optional wall-normal model.
-struct Dictionary {
-  std::map<std::string, Words> data;
-
-  void put(const std::string& key, const Words& value) {
-    check(data.emplace(key, value).second, "duplicate key " + key);
-  }
-
-  void read(std::istream& in, const std::string& prefix = {}, int depth = 0) {
-    check(depth < 5, "invalid dictionary nesting");
-    std::string key, token;
-    while (in >> key) {
-      if (key == "}") return;
-      Words values;
-      while (in >> token && token != "{" && token != ";") {
-        check(token != "}", "missing semicolon after " + key);
-        if (token != "(" && token != ")") values.push_back(token);
-      }
-      check(bool(in), "incomplete entry " + key);
-      if (token == "{") {
-        if (!values.empty()) put(prefix + key, values);
-        read(in, prefix + key + ".", depth + 1);
-      } else {
-        check(!values.empty(), "empty entry " + key);
-        if (key == "u" && values.front() == "model") key = "u.model";
-        put(prefix + key, values);
-      }
-    }
-    throw std::runtime_error("unterminated COAST boundary dictionary");
-  }
-
-  Words take(const std::string& key) {
-    auto it = data.find(key);
-    check(it != data.end(), "missing " + key);
-    auto values = std::move(it->second);
-    data.erase(it);
-    return values;
-  }
-  bool has(const std::string& key) const { return data.count(key) != 0; }
-  std::string word(const std::string& key) {
-    const auto v = take(key);
-    check(v.size() == 1, "invalid " + key);
-    return v[0];
-  }
-  void expect(const std::string& key, const std::string& value) {
-    check(word(key) == value, "unsupported " + key);
-  }
-  float fixed(const std::string& key) {
-    const auto v = take(key);
-    check(v.size() == 2 && v[0] == "fixedvalue", "expected fixedValue for " + key);
-    return number(v[1]);
-  }
-  Values pair(const std::string& key) {
-    const auto v = take(key);
-    check(v.size() == 2, "invalid pair " + key);
-    return {number(v[0]), number(v[1])};
-  }
-  float velocity() {
-    const auto v = take("u");
-    check(v.size() == 4 && v[0] == "fixedvalue" && number(v[1]) == 0.f &&
-          number(v[3]) == 0.f, "expected y-directed fixed velocity");
-    return number(v[2]);
-  }
-  void finish() const {
-    if (!data.empty()) throw std::runtime_error("unsupported COAST boundary key " + data.begin()->first);
-  }
-};
-
-std::istringstream tokens(const std::filesystem::path& config) {
-  std::ifstream in(config);
-  check(bool(in), "cannot open " + config.string());
-  std::string text, line;
-  while (std::getline(in, line)) {
-    for (char c : line) {
-      if (c == '#') break;
-      if (c == '\'' || c == '"') continue;
-      if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-      if (c == '{' || c == '}' || c == '(' || c == ')' || c == ';') {
-        text += ' '; text += c; text += ' ';
-      } else text += c;
-    }
-    text += ' ';
-  }
-  check(in.eof() && !in.bad(), "cannot read " + config.string());
-  return std::istringstream(text);
-}
 
 int geometry_id(const std::string& path) {
   std::int64_t hash = 0;
@@ -172,18 +78,8 @@ std::array<float,7> fuel_volume(Dictionary& dict, const CoastFuel& feed, const d
   return volume;
 }
 
-// In this profile transport weights and the NASA enthalpy table belong
-// to the flow model. Kinetic weights are deliberately independent.
-void composition(Inlet& patch, Dictionary& dict, bool immersed,
-                 const ReactingModel& model, const double* weight, const CoastFuel& feed) {
-  dict.expect("composition", "volumefraction");
-  dict.expect("composition.normalize", "true");
-  std::array<float, 7> volume{};
-  if (immersed) volume = fuel_volume(dict,feed,weight);
-  else {
-    volume[1] = number(dict.word("composition.o2"));
-    volume[6] = number(dict.word("composition.n2"));
-  }
+void gas_state(Inlet& patch,const std::array<float,7>& volume,
+               const ReactingModel& model,const double* weight) {
   float total = 0.f;
   for (float x : volume) {
     check(x >= 0.f, "negative inlet fraction");
@@ -220,6 +116,21 @@ void composition(Inlet& patch, Dictionary& dict, bool immersed,
   patch.state[density] = float(double(patch.state[pressure]) / (gas * t * moles));
   check(std::isfinite(enthalpy) && patch.sound > 0.f && std::isfinite(patch.sound) &&
         patch.state[density] > 0.f && std::isfinite(patch.state[density]), "invalid inlet state");
+}
+
+// In this profile transport weights and the NASA enthalpy table belong
+// to the flow model. Kinetic weights are deliberately independent.
+void composition(Inlet& patch, Dictionary& dict, bool immersed,
+                 const ReactingModel& model, const double* weight, const CoastFuel& feed) {
+  dict.expect("composition", "volumefraction");
+  dict.expect("composition.normalize", "true");
+  std::array<float, 7> volume{};
+  if (immersed) volume = fuel_volume(dict,feed,weight);
+  else {
+    volume[1] = number(dict.word("composition.o2"));
+    volume[6] = number(dict.word("composition.n2"));
+  }
+  gas_state(patch,volume,model,weight);
 }
 
 void wall(Dictionary& dict, bool immersed) {
@@ -516,7 +427,7 @@ CoastBoundary read_coast_boundary(CoastBlock& a, const CoastMesh& mesh,
   bc.initial[1] = 0.f;
   bc.sound_speed = first.sound;
   // COAST uses this reference length for linear residual scaling.
-  const float scale = a.compressible ? bc.reference_speed + bc.sound_speed
+  const float scale = a.archive_absolute ? bc.reference_speed + bc.sound_speed
                                      : std::max(bc.reference_speed, 1.e-6f);
   *a.f("rtime") = .00962f / scale;
   bc.outlet_faces = global_count(a, outlets);
@@ -539,8 +450,54 @@ CoastBoundary read_coast_boundary(CoastBlock& a, const CoastMesh& mesh,
   return bc;
 }
 
+// Fill an initially quiescent gas and a smooth ring of warm premix.
+// Only the initial composition and enthalpy change. The immersed feed
+// is prescribed separately and no kernel is reapplied on continuation.
+void start_coast_fields(CoastBlock& a,const CoastBoundary& bc,const CoastInitial& init,
+                        const ReactingModel& model) {
+  const auto* x=a.f("x"),*y=a.f("y"),*z=a.f("z");
+  const auto* inlet=a.i("inlet"),*fluid=a.i("imbflag");
+  const auto* weight=a.d("wm");
+  auto *f=a.f("f"),*p=a.f("p");
+  const auto impose=[&](int cell,const float* src) {
+    p[cell]=a.archive_absolute ? src[pressure] : 0.f;
+    for (int j=0;j<a.pdf.flow+a.pdf.scalars;++j) f[j*a.n+cell]=src[j];
+  };
+  for (int j=0;j<a.n;++j)
+    impose(j,inlet[j] ? bc.fuel.data() : bc.initial.data());
+  const double oxygen=bc.initial[PdfPlan::flow+JlSpecies::o2];
+  const double nitrogen=bc.initial[PdfPlan::flow+JlSpecies::n2];
+  a.each([&](int j,int,int,int) {
+    if (!fluid[j] || inlet[j]) return;
+    const double r=(std::hypot(double(x[j]),double(z[j]))-init.radius)/init.width;
+    const double dy=(y[j]-init.center)/init.width;
+    const double s=std::max(0.,1.-.25*(dy*dy+r*r));
+    const double shape=s*s*s*s;
+    const float methane=float(.5*init.phi*shape*oxygen);
+    if (methane==0.f) return;
+    Inlet parcel;
+    parcel.state[pressure]=bc.initial[pressure];
+    parcel.state[temp]=float(bc.initial[temp]+shape*(init.temperature-bc.initial[temp]));
+    std::array<float,7> xmol{};
+    xmol[JlSpecies::ch4]=methane;
+    xmol[JlSpecies::o2]=float(oxygen);
+    xmol[JlSpecies::n2]=float(nitrogen);
+    gas_state(parcel,xmol,model,weight);
+    parcel.state[4]=float(methane*weight[JlSpecies::ch4]/
+                          (1.+methane*weight[JlSpecies::ch4]));
+    impose(j,parcel.state.data());
+  });
+  const auto wall=predictor_boundary(a);
+  wall.faces([&](int side,int i,int cell,int q,int marker) {
+    if (marker!=-1) return;
+    const auto* boundary=wall.data[side]+i*wall.fields;
+    impose(q,boundary);
+    impose(q+(q-cell),boundary);
+  });
+}
+
 void apply_coast_air_flux(CoastBlock& a) {
-  if (a.compressible || a.routes) return;
+  if (a.routes) return;
   // The low-Mach archive prescribes the external inlet flux after
   // interpolation and after correction. The fixed patch table already
   // contains the imposed, area-normalized speed and mixture density.
@@ -583,7 +540,8 @@ void init_coast_flux(CoastBlock& a, const CoastBoundary& bc) {
   wall.faces([&](int, int, int p, int q, int marker) {
     // A full-plane -2 selection can include solids. Only a fluid owner
     // exposes its restored ghost velocity to the initial mass flux.
-    if (marker == -1 || marker == -6 || (marker == -2 && wall.fluid[p]))
+    if (marker == -1 || marker == -6 || (a.shared && marker == -60) ||
+        (marker == -2 && wall.fluid[p]))
       open[q] = !a.liquid || wall.fluid[p];
   });
   auto* f = a.f("f");
@@ -627,7 +585,8 @@ void init_coast_flux(CoastBlock& a, const CoastBoundary& bc) {
   }
   // The compressible archive retains the interpolated air flux.
   // Both archives prescribe the immersed fuel flux independently.
-  apply_coast_air_flux(a);
+  if (a.shared) return;
+  if (!a.archive_absolute) apply_coast_air_flux(a);
   const auto* owner = a.i("inlet");
   a.each([&](int p, int, int, int) {
     if (owner[p] && !flag[p - a.sy])

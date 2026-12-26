@@ -12,4 +12,4 @@ IBM 使用独立的静止封闭 STL 配置及流体侧、重构合同。不可�
 压力耦合求解，`backflow_velocity` 提供回流切向分量。出流 h/Y 外推，
 回流 h/Y 取外界状态，边界 EOS 物性同步进入面通量和方程矩阵。
 PISO 路径继续使用其既有速度和物性边界协议。
-具体 GTMC 参数、迁移方式和验证记录见 [GTMC 开发记录](../gtmc.md)。
+GTMC 的[压力储量与出口](../coast.md#acoustic)和[初值设置](../../examples/README.md)分别说明。

@@ -3,6 +3,7 @@
 
 #include "io_coast_grid_detail.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <fstream>
@@ -139,21 +140,37 @@ void read_section(GridFile& file, CoastDecomp& layout, int depth) {
     file.expect("->");
     row.target = file.integer();
     file.expect(":");
-    auto bounds = [&](int rank, std::array<int, 6>& indices) {
+    auto bounds = [&](int rank, std::array<int, 6>& indices, bool mapped) {
       file.check(rank >= 0 && rank < ranks, "transfer rank");
       for (int i = 0; i < 6; ++i) {
         indices[i] = file.integer();
-        file.check(indices[i] >= 0 && indices[i] <= layout.owned[rank][i/2] + 3,
+        file.check(indices[i] >= 0 && indices[i] <= (mapped ?
+                   *std::max_element(layout.owned[rank].begin(),layout.owned[rank].end()) :
+                   layout.owned[rank][i/2]) + 3,
                    "transfer beyond local storage");
       }
     };
-    bounds(row.source, row.send);
+    bounds(row.source, row.send, false);
     file.expect("->");
-    bounds(row.target, row.receive);
-    file.expect("ijk");
+    bounds(row.target, row.receive, true);
+    // Ranges are written in sender traversal order. On the polar
+    // block joins the receiver swaps j/k strides; exactly one of
+    // those loops is constant. Swapping its bounds preserves wire
+    // order, including decreasing ranges and the outer halo.
+    const bool rotated=file.take("ikj");
+    if (!rotated) file.expect("ijk");
+    if (file.take("i=")) file.integer();  // Optional diagnostic sequence number
     for (int i : {0, 2, 4})
       file.check(std::abs(row.send[i+1] - row.send[i]) ==
                  std::abs(row.receive[i+1] - row.receive[i]), "nonmatching transfer");
+    if (rotated) {
+      auto& b=row.receive;
+      file.check(face && (b[2]==b[3] || b[4]==b[5]),"unsupported rotated transfer");
+      for (int j : {2,3}) std::swap(b[j],b[j+2]);
+    }
+    for (int i=0;i<6;++i)
+      file.check(row.receive[i]<=layout.owned[row.target][i/2]+3,
+                 "mapped transfer beyond local storage");
     layout.transfers.push_back(row);
   }
 }

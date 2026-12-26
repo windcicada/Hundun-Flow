@@ -10,11 +10,12 @@ struct ReactingWork;
 
 // One rank-local material workspace. The block owns all flow and PDF
 // state. Only the mixture in the current cell is converted to mass units.
+class LinkGas;
 class PdfGas {
  public:
   GasPhase phase;
   bool molar_limiter{};
-  void bind(CoastBlock& a);
+  void bind(CoastBlock& a,bool from_profile=false);
   bool viscosity(CoastBlock& a);
   bool react(int p,bool allowed,ReactingFields& fields,float dt,ReactingWork& work);
   bool refresh(int p,ReactingFields& fields,float* mean,float* variance,
@@ -23,6 +24,7 @@ class PdfGas {
   const std::vector<double>& source() const noexcept { return delta_; }
   void diagnostics(CoastBlock& a,int step);
  private:
+  LinkGas* link_{};
   int species_{}, fields_{}, stride_{}, rank_{};
   std::size_t closure_{};
   FuelMap fuel_;

@@ -5,6 +5,8 @@
 
 #include "flow_grid_detail.hpp"
 #include "flow_velocity_detail.hpp"
+#include "pdf_shared_detail.hpp"
+#include <type_traits>
 
 namespace hundun::detail {
 
@@ -86,8 +88,12 @@ struct VremanStress {
   }
 };
 
+bool lilly_stress(CoastBlock& a);
+
 template<class View>
 bool refresh_vreman(View& a) {
+  if constexpr (std::is_same_v<View,CoastBlock>)
+    if (a.shared && a.shared->dynamic_stress) return lilly_stress(a);
   const auto g = flow_grid(a);
   const auto bc = predictor_boundary(a);
   const auto* u = a.f("f");

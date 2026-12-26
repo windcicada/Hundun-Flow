@@ -137,7 +137,7 @@ bool update_inlet(View& a, const double* weight, const PdfRecovery<JlSpecies::co
     };
     set(0,0.f); set(1,velocity); set(2,0.f);
     set(4,blend ? 1.f : 0.f); set(5,enth);
-    if (a.compressible) pnow[p] = pold[p] = pressure;
+    if (a.compress_row()) pnow[p] = pold[p] = pressure;
     rho[p] = bar[p] = den;
     temperature[p] = temp;
     for (int j=0; j<a.pdf.groups; ++j) {
@@ -224,7 +224,7 @@ bool prepare_flow(View& a, const double* weight, const PdfRecovery<JlSpecies::co
   std::copy_n(a.f("p"),a.n,a.f("pold"));
   std::copy_n(a.f("rho"),a.n,a.f("rhold"));
   if (!pressure_gradient(a) ||
-      (!a.liquid && (!update_inlet(a,weight,thermo) ||
+      (!a.liquid && ((!a.shared && !update_inlet(a,weight,thermo)) ||
                      !(phase ? phase->viscosity(a) : refresh_viscosity(a,weight)))) ||
       !refresh_vreman(a)) return false;
   auto *gam = a.f("gam"), *eddy = a.f("gam_sgs"), *mu = a.f("visc");

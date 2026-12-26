@@ -25,6 +25,7 @@ struct CorrectionGrid {
   float dt, small, epsilon;
   bool limited;
   bool masked_jump{};
+  Views corners{};
 
   static bool outlet(int mark) {
     return mark==-6 || mark==-60 || mark==-62;
@@ -144,20 +145,34 @@ struct CorrectionGrid {
     float mass, sensitivity;
   };
 
-  Transport predict(int d, int a, const Views& vertex, const Views& past,
-                    const Views& current, const float* centered) const {
-    const int b = a+stride[d], j = stride[(d+1)%3], k = stride[(d+2)%3];
-    const float w = weight[d][a];
-    Vector u, v, velocity;
+  void tangents(int d,int a,const Views& vertex,Vector& u,Vector& v) const {
+    const int j = stride[(d+1)%3], k = stride[(d+2)%3];
     for (int t=0; t<3; ++t) {
       const float* x = vertex[t];
       u[t] = .5f*((x[a]-x[a-j])+(x[a-k]-x[a-j-k]));
       v[t] = .5f*((x[a]-x[a-k])+(x[a-j]-x[a-j-k]));
+    }
+  }
+
+  Vector face_area(int d,int a,const Views& vertex) const {
+    Vector u,v;
+    tangents(d,a,vertex,u,v);
+    return cross(u,v);
+  }
+
+  Transport predict(int d, int a, const Views& vertex, const Views& past,
+                    const Views& current, const float* centered) const {
+    const int b=a+stride[d];
+    const float w=weight[d][a];
+    Vector velocity;
+    for(int t=0;t<3;++t){
       const float left = .5f*(past[t][a]+current[t][a]);
       const float right = .5f*(past[t][b]+current[t][b]);
       velocity[t] = w*left+(1.f-w)*right;
     }
-    const auto area = cross(u,v);
+    Vector u,v;
+    tangents(d,a,vertex,u,v);
+    const auto area=cross(u,v);
     const auto flow = [&](const float* scalar) {
       const float value = interpolate(d,a,scalar);
       return value*velocity[0]*area[0]+value*velocity[1]*area[1]
@@ -275,8 +290,27 @@ struct CorrectionGrid {
     return result;
   }
 
+  // Shared surface force, in Pa/m after dividing by the signed cell
+  // volume. Pressure on an external or immersed patch equals its owner's
+  // pressure. Subtract the owner first so constant fields give exact zero.
+  Vector face_gradient(int p,const float* value,const Marks& mark,const float* tail) const {
+    Vector out{};
+    for(int d=0;d<3;++d)for(int b=0;b<2;++b){
+      const int s=stride[d],q=p+(2*b-1)*s;
+      if(mark[2*d+b]!=-100 || flag[q]!=1)continue;
+      const int l=b?p:q;
+      const auto area=face_area(d,l,corners);
+      const float factor=b?1.f-weight[d][l]:-weight[d][l];
+      const float delta=(value[q]-value[p])+(tail?tail[q]-tail[p]:0.f);
+      for(int t=0;t<3;++t)out[t]+=factor*delta*area[t];
+    }
+    for(float& x:out)x/=volume[p];
+    return out;
+  }
+
   Vector gradient(int p, const float* dp, const Marks& mark,
                   const float* tail=nullptr) const {
+    if(corners[0] && flag[p]==1)return face_gradient(p,dp,mark,tail);
     const auto i = tangent(p,stride[0]);
     const auto j = tangent(p,stride[1]);
     const auto k = tangent(p,stride[2]);
@@ -301,10 +335,12 @@ struct CorrectionGrid {
   };
 
   Update correct(int p, const float* dp, const Marks& marks, const Views& velocity,
-                 float relaxation, const float* tail=nullptr) const {
+                 float relaxation, const float* tail=nullptr,
+                 const float* inertia=nullptr) const {
     Update out{gradient(p,dp,marks,tail),{},pressure[p]+dp[p],density[p],rate[p]};
     if (flag[p]==1) {
-      const float scale = time[p]/density[p];
+      // Match the density multiplying the endpoint increment in momentum.
+      const float scale = time[p]/(inertia ? inertia[p] : density[p]);
       for (int d=0; d<3; ++d)
         out.velocity[d] = velocity[d][p]-scale*out.gradient[d];
       const float change = relaxation*derivative[p]*dp[p];

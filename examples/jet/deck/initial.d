@@ -1,0 +1,2 @@
+HUNDUN_INITIAL 1
+inlet

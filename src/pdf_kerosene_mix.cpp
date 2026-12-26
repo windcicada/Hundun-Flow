@@ -20,11 +20,11 @@ Cells stencil(int p,int i,int j,int k) {
   return {p,p+i,p+j,p+k,p+j+k,p+i+k,p+i+j,p+i+j+k};
 }
 
-// At the first sampling instant the resolved mean has one sample. The
-// reference combines its square with the diagonal SGS stresses, in the
-// same slot order. Do not replace this with a zero-variance shortcut.
+// Time-weight the resolved velocity and diagonal SGS stresses separately.
+// The first sample follows the same arithmetic as the cold archive.
 float flow_time(const CorrectionGrid& grid,int p,const float* u,float volume,
-                float viscosity,float eddy,float eps,float rho,float dt) {
+                float viscosity,float eddy,float eps,float rho,float dt,
+                float elapsed,float* history) {
   const auto i=grid.tangent(p,1);
   const auto j=grid.tangent(p,grid.stride[1]);
   const auto k=grid.tangent(p,grid.stride[2]);
@@ -34,8 +34,9 @@ float flow_time(const CorrectionGrid& grid,int p,const float* u,float volume,
     auto diff=[&](int s) { return .5f*(u[p+s]-u[p-s]); };
     const float derivative=diff(1)*(a[d]/volume)+diff(grid.stride[1])*(b[d]/volume)
                             +diff(grid.stride[2])*(c[d]/volume);
-    stress+=dt*eddy*2.f*derivative/dt;
-    mean[d]=u[p]*dt/dt;
+    history[3+d]=(elapsed*history[3+d]+dt*eddy*2.f*derivative)/(elapsed+dt);
+    stress+=history[3+d];
+    mean[d]=history[d]=(elapsed*history[d]+u[p]*dt)/(elapsed+dt);
   }
   for (float v:mean) stress-=v*v;
   constexpr float floor=1.e-12f;
@@ -89,12 +90,16 @@ bool species_roots(CoastBlock& a,const CoastKerosene& gas,const CorrectionGrid& 
   const auto* psr=a.f("prev_rdot");
   const auto* fluid=a.f("imbflag_real");
   const int product=gas.plan().inverse[3];
+  auto* diagnostics=a.has("tcr_view") ? a.f("tcr_view") : nullptr;
+  auto& elapsed=*a.f("age_tcr");
+  auto* averages=a.f("mean_tcr");
   std::vector<float> flow(a.n),chemistry(a.n);
   std::vector<Selection> state(8*a.n,Selection::inactive);
   std::array<float,14> maxima{};
   maxima.fill(1.e-12f);
   a.each([&](int p,int,int,int) {
-    flow[p]=flow_time(grid,p,velocity,volume[p],visc[p],eddy[p],eps[p],rho[p],a.dt);
+    flow[p]=flow_time(grid,p,velocity,volume[p],visc[p],eddy[p],eps[p],rho[p],a.dt,
+                      elapsed,averages+6*p);
     for (int j=0;j<7;++j) {
       const int index=8*p+j;
       const auto x=mean[index], w=std::abs(psr[index]);
@@ -103,6 +108,7 @@ bool species_roots(CoastBlock& a,const CoastKerosene& gas,const CorrectionGrid& 
     }
   });
   if (MPI_Allreduce(MPI_IN_PLACE,maxima.data(),14,MPI_FLOAT,MPI_MAX,a.comm)!=MPI_SUCCESS) return false;
+  elapsed+=a.dt;
   float accepted[2]{};
   int counts[6]{};
   // Partition the actual selections by which of the five reactors were
@@ -118,6 +124,16 @@ bool species_roots(CoastBlock& a,const CoastKerosene& gas,const CorrectionGrid& 
                    w>0 ? .5f*maxima[j]/w : x/std::abs(w);
       const auto choice=select(float(pdf[index]),w,flow[p],chemistry[p],kappa[index]);
       state[index]=choice;
+      if (diagnostics && j==product) {
+        // Report the actual next-step product-channel selection, including
+        // the pre-projection input eta and the PSR denominator threshold.
+        diagnostics[p]=choice==Selection::lower ? 1.f : choice==Selection::upper ? 2.f : 0.f;
+        diagnostics[a.n+p]=.3f;
+        diagnostics[2*a.n+p]=choice==Selection::inactive ? 0.f :
+            std::abs(float(pdf[index]))/std::max(std::abs(w),1.e-12f);
+        diagnostics[3*a.n+p]=flow[p];
+        diagnostics[4*a.n+p]=chemistry[p];
+      }
       if (fluid[p]>.5f) {
         const int kind=choice==Selection::lower ? 0 : choice==Selection::upper ? 1 : 2;
         ++counts[kind];
@@ -216,9 +232,16 @@ void test_filter(CoastBlock& a,const CorrectionGrid& grid,int j,float weight,
 }  // namespace
 
 bool update_kerosene_mixing(CoastBlock& a,const CoastKerosene& gas) {
-  if (a.minimum(a.has("prev_rdot") && !a.has("kappa") && a.pdf.fields==4 &&
+  if (a.minimum(a.has("prev_rdot") && a.pdf.fields==4 &&
                 a.pdf.names==gas.plan().names ? 1.f : 0.f)<1.f) return false;
   const auto grid=flow_grid(a);
+  const bool cold=!a.has("kappa");
+  if (cold) {
+    a.arrays["age_tcr"].allocate<float>(1);
+    a.arrays["mean_tcr"].allocate<float>(6*a.n);
+    a.arrays["last_channel"].allocate<float>(2*a.n);
+  }
+  auto* channel=a.f("last_channel");
   auto* kappa=a.arrays["kappa"].allocate<float>(8*a.n);
   std::fill_n(kappa,8*a.n,1.f);
   if (!species_roots(a,gas,grid,kappa)) return false;
@@ -236,10 +259,15 @@ bool update_kerosene_mixing(CoastBlock& a,const CoastKerosene& gas) {
       const int j=group ? map[4] : map[1]; // O2 and H2O
       test_filter(a,grid,j,float(gas.weight()[j]),lm.data(),mm.data());
     } else {
-      // No OH in this mechanism. The third channel keeps the imported
-      // starting filter moments, 8 and 2, through the first ratio.
-      std::fill(lm.begin(),lm.end(),8.f);
-      std::fill(mm.begin(),mm.end(),2.f);
+      // No OH in this mechanism. Seed the two filter slots once, then
+      // carry their previous coefficient and ratio into the next stencil.
+      if (cold) {
+        std::fill(lm.begin(),lm.end(),8.f);
+        std::fill(mm.begin(),mm.end(),2.f);
+      } else {
+        std::copy_n(channel,a.n,lm.data());
+        std::copy_n(channel+a.n,a.n,mm.data());
+      }
     }
     a.each([&](int p,int i,int j,int k) {
       float l=0.f,m=0.f;
@@ -250,6 +278,8 @@ bool update_kerosene_mixing(CoastBlock& a,const CoastKerosene& gas) {
       const float ratio=l>0 && m>0 ? std::min(64.f,m/std::max(l,1.e-30f)) : -1.f;
       const float c=ratio<.1f ? 2.f : std::clamp(ratio,1.f,16.f);
       if (group<2) { cd[p*8+group]=c; return; }
+      channel[p]=c;
+      channel[p+a.n]=ratio;
       const float product=std::clamp(std::sqrt(cd[p*8]*c),1.f,10.f);
       const float reagent=std::clamp(std::sqrt(cd[p*8+1]*c),1.f,10.f);
       if (fluid[p]!=1.f) {

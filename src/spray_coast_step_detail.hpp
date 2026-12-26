@@ -27,11 +27,11 @@ struct CoastSprayReport {
 
 // Collective on a.comm. Sample the prepared start state once, before PDF transport.
 // The resulting exchange is fixed over all gas sweeps. A failure leaves the caller's state intact.
-// Recreates a fresh rank-seeded start, not a continuous RNG checkpoint.
+// Commit the rank's parcel stream together with the accepted liquid state.
 bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
                    const CoastSprayPlan& plan, CoastSprayState& state,
                    const CoastKerosene& gas, double pressure_pa,
-                   CoastSprayReport& report);
+                   CoastSprayReport& report, coast_drops::ParcelStream& stream);
 
 namespace coast_drops {
 inline constexpr float vanish_um=10.f; // archived disappearance threshold
@@ -45,6 +45,7 @@ struct Drop {
 struct Transfer {
   int cell{}; // zero-based one-halo offset
   std::array<double,6> gas{}, loss{};
+  double kinetic{}; // parcel kinetic energy loss, W
 };
 struct Injection {
   int count{};

@@ -12,6 +12,7 @@ namespace hundun::detail {
 
 struct CoastBlock;
 struct CoastFuel;
+struct CoastInitial;
 struct CoastMesh;
 struct ReactingModel;
 
@@ -31,8 +32,10 @@ CoastBoundary read_coast_boundary(CoastBlock& a, const CoastMesh& mesh,
                                   const ReactingModel& model, float cs0,
                                   const CoastFuel& feed);
 
-// Local. Reapply fixed low-Mach air fluxes before pressure assembly and
-// after correction. The compressible archive keeps its original face flux.
+void start_coast_fields(CoastBlock&, const CoastBoundary&, const CoastInitial&, const ReactingModel&);
+
+// Local. The caller selects the original inlet during import and the
+// configured projection inlet during sweeps. Routed meshes own their patches.
 void apply_coast_air_flux(CoastBlock& a);
 
 // Collective. Once after importing a Fortran restart and reconstructing rho.

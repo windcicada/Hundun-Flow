@@ -33,10 +33,18 @@ struct PartitionTrial {
   }
 
   bool begin_fields() {
+    if (c.spray) {
+      const auto& s=*c.spray;
+      const bool ready=s.stream && s.state.history.step==c.step && *a.i("istep")==c.step;
+      if (!a.minimum(ready ? 1.f : 0.f)) return fail(10519U);
+      // Startup recovery supplied the first viscosity. Subsequent steps
+      // use the last committed temperature and composition before CFL.
+      if (a.has("kappa") && !viscosity_kerosene(a,*s.gas)) return fail(10513U);
+    }
     std::copy_n(a.f("gj"),a.n,a.f("start_gj"));
+    const float previous_dt=a.dt;
     if (!prepare_flow(a,a.d("wm"),model.thermal,model.gas)) return fail(10513U);
-    if (log.growth>1.f && a.dt>log.dt_before) a.dt=std::min(a.dt,log.dt_before*log.growth);
-    if (log.cap>0.f) a.dt=std::min(a.dt,log.cap);
+    a.dt=a.shared ? a.shared->control.dt : c.time_step(a.dt,previous_dt);
     if (cpu) cpu->boundary.record(tick);
     if (log.screen) log.screen->capture_inlet(a);
     return true;
@@ -45,13 +53,15 @@ struct PartitionTrial {
   bool prepare_sources() {
     const float resolution=model.gas && model.gas->molar_limiter ?
         float(GasPhase::molar_tolerance) : 0.f;
-    if (log.spray) {
-      auto& s=*log.spray;
-      if (!advance_spray(a,s.grid,s.layout,s.injection,s.state,*s.gas,s.pressure,s.exchange))
+    if (c.spray) {
+      auto& s=*c.spray;
+      const double start=cpu ? CoastCpu::now() : 0.;
+      if (!advance_spray(a,s.grid,s.layout,s.injection,s.state,*s.gas,s.pressure,s.exchange,*s.stream))
         return fail(10519U);
+      if (cpu) cpu->spray.record(start);
       s.noise(a);
     }
-    else if (!sample_pdf(a)) return fail(10514U);
+    else if (!(a.shared ? a.shared->noise(a) : sample_pdf(a))) return fail(10514U);
     if (!stochastic_source(a,resolution)) return fail(10514U);
     pdf=MPI_Wtime();
     model.reactor.dt=a.dt;
@@ -67,8 +77,8 @@ struct PartitionTrial {
   bool solve_material() {
     if (cpu) tick=CoastCpu::now();
     auto* rows=cpu ? &log.rows : nullptr;
-    const bool valid=log.spray
-        ? advance_kerosene(a,*log.spray->gas,log.spray->state,work,rows,cpu)
+    const bool valid=c.spray
+        ? advance_kerosene(a,*c.spray->gas,c.spray->state,work,rows,cpu)
         : advance_reacting(a,model,work,rows,cpu);
     if (!valid) {
       if (!a.rank || work.status)
@@ -85,10 +95,10 @@ struct PartitionTrial {
   }
 
   Status solve_flow() {
-    if (!advance_flow(a,c.sweeps,log.flow,cpu,log.tvd_mach,trace && log.spray))
+    if (!advance_flow(a,c.sweeps,log.flow,cpu,c.tvd_mach,trace && (c.spray || a.acoustic)))
       return {StatusCode::invalid_plan,10516U};
     if (cpu) cpu->flow.record(tick);
-    if (log.spray && !log.spray->finish(a)) return {StatusCode::invalid_plan,10519U};
+    if (c.spray && !c.spray->finish(a)) return {StatusCode::invalid_plan,10519U};
     return {};
   }
 };
@@ -121,7 +131,7 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
     if (flag[j]!=1) return;
     const float u=f[j],v=f[j+a.n],w=f[j+2*a.n];
     const float speed2=u*u+v*v+w*w;
-    if (!(rho[j]>0 && (!a.compressible || p[j]>0) && t[j]>0 && std::isfinite(rho[j]+p[j]+t[j]+speed2)))
+    if (!(rho[j]>0 && (!a.compress_row() || p[j]>0) && t[j]>0 && std::isfinite(rho[j]+p[j]+t[j]+speed2)))
       extrema[0]=1.f;
     extrema[1]=std::max(extrema[1],t[j]);
     extrema[2]=std::max(extrema[2],p[j]);
@@ -146,7 +156,7 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
     for (std::size_t i=0;i<flow.size();++i) {
       const float peak=a.maximum(flow[i].peak_mach);
       const int switched=int(a.sum(flow[i].velocity_tvd ? 1.f : 0.f));
-      if (log.spray) {
+      if (c.spray) {
         using B=FlowBudget;
         std::array<double,B::count> total{};
         MPI_Reduce(flow[i].budget.sum.data(),total.data(),B::count,MPI_DOUBLE,MPI_SUM,0,comm);
@@ -163,8 +173,11 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
         }
       }
       if (!a.rank) {
-        if (a.compressible) {
+        if (a.compress_row()) {
           std::printf("SWEEP step=%d outer=%zu entry_mach=%.9g tvd_ranks=%d\n",
+                      c.step,i+1,peak,switched);
+        } else if (a.acoustic) {
+          std::printf("SWEEP step=%d outer=%zu eos=acoustic entry_mach=%.9g tvd_ranks=%d\n",
                       c.step,i+1,peak,switched);
         } else {
           std::printf("SWEEP step=%d outer=%zu eos=fixed tvd_ranks=%d\n",c.step,i+1,switched);
@@ -184,9 +197,13 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
         ++slot;
       }
     }
-    if (a.compressible) {
+    if (a.compress_row()) {
       std::printf("EXTREMA step=%d T_K=%.9g p_Pa=%.9g speed_m_s=%.9g mach=%.9g\n",
                   c.step,extrema[1],extrema[2],std::sqrt(extrema[3]),extrema[4]);
+    } else if (a.acoustic) {
+      std::printf("EXTREMA step=%d T_K=%.9g gauge_p_Pa=%.9g absolute_p_Pa=%.9g "
+                  "speed_m_s=%.9g mach=%.9g\n",c.step,extrema[1],extrema[2],
+                  a.back_pressure+extrema[2],std::sqrt(extrema[3]),extrema[4]);
     } else {
       std::printf("EXTREMA step=%d T_K=%.9g mechanical_p_Pa=%.9g speed_m_s=%.9g\n",
                   c.step,extrema[1],extrema[2],std::sqrt(extrema[3]));
@@ -195,7 +212,7 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
                 "active=%lld %s=%lld rhs=%lld jac=%lld limited=%lld flow=%zu/%u "
                 "prepare_s=%.6f reacting_s=%.6f flow_s=%.6f total_s=%.6f\n",
                 c.step,c.time,a.dt,work.solves,work.iterations,work.defect,
-                counts[0],model.gas?"cvode":"vode",counts[1],model.gas?-1LL:counts[2],model.gas?-1LL:counts[3],counts[4],
+                counts[0],model.gas && !a.shared ? "cvode" : "vode",counts[1],model.gas?-1LL:counts[2],model.gas?-1LL:counts[3],counts[4],
                 (4+int(a.i("icycl")[4]>0))*flow.size(),it,seconds[0],seconds[1],seconds[2],seconds[3]);
     std::fflush(stdout);
   }

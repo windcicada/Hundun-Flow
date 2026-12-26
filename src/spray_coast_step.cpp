@@ -414,6 +414,14 @@ bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& st
                            local.daughters,local.active,local.evaporated,local.breakups,
                            local.restored,local.deferred,local.parked};
   if (!stage(a,"current exchange",[&] {
+    // This source belongs to the current advance only. Do not mix it
+    // into the thermochemical enthalpy or restore it from an earlier step.
+    double* power=nullptr;
+    if(a.acoustic){
+      if(!a.has("spray_kinetic"))a.arrays["spray_kinetic"].allocate<double>(a.n);
+      power=a.d("spray_kinetic");
+      std::fill_n(power,a.n,0.);
+    }
     for (const auto& x:transfer) {
       const int u=x.cell;
       next.mass_kg_s[u]=float(-x.gas[0]);
@@ -426,6 +434,7 @@ bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& st
       check(prior);
       for (int j=0;j<6;++j) totals.imported[j]+=prior[j];
       if (i==transfer.size() || transfer[i].cell!=u) return;
+      if(power)power[v]=transfer[i].kinetic;
       const auto& loss=transfer[i++].loss;
       const auto delivered=read(next,u,v);
       require(a.i("imbflag")[v]==1,"transfer outside carrier");
@@ -462,12 +471,13 @@ bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& st
 
 bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
                    const CoastSprayPlan& plan, CoastSprayState& state,
-                   const CoastKerosene& gas, double pressure_pa, CoastSprayReport& report) {
+                   const CoastKerosene& gas, double pressure_pa, CoastSprayReport& report,
+                   coast_drops::ParcelStream& stream) {
   CoastSprayState next;
   CoastSprayReport local{},global{};
   std::vector<Drop> pending,owned;
   std::vector<coast_drops::Transfer> transfer;
-  coast_drops::ParcelStream random(a.rank);
+  auto random=stream;
   coast_drops::Injection batch;
   if (!stage(a,"prepare",[&] {
     prepare(a,grid,layout,plan,gas,pressure_pa,state,next,pending,local,random);
@@ -522,6 +532,7 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
   })) return false;
   if (!couple(a,plan,state,next,local,global,transfer)) return false;
   state=std::move(next);
+  stream=random;
   report=global;
   return true;
 }

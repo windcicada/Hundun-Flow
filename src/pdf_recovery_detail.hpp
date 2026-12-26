@@ -31,6 +31,8 @@ struct PdfRecovery {
   std::array<PdfSpecies, Species> table;
   double gas_constant;  // J/(kmol K), from the reference mechanism
   double minimum_temperature;
+  double maximum_temperature{6000.};
+  bool table_only{}; // Reject an infeasible enthalpy instead of replacing it.
 
   // Save at the moment evaluation, before applying the next inlet update.
   static Scalar moment(const Ensemble& fields) noexcept {
@@ -81,9 +83,10 @@ struct PdfRecovery {
       total+=q[j];
     }
     if (!(total>1.e-30)) return false;
-    double t=300;
+    double lo=minimum_temperature,hi=maximum_temperature;
+    double t=table_only ? std::max(300.,lo) : 300.;
     for (unsigned iteration=0; iteration<200; ++iteration) {
-      if (!(t>=minimum_temperature && t<=6000.)) return false;
+      if (!(t>=minimum_temperature && t<=maximum_temperature)) return false;
       std::array<double,6> a{};
       for (std::size_t j=0; j<Species; ++j) {
         const auto& row=table[j];
@@ -97,6 +100,18 @@ struct PdfRecovery {
       }
       if (!(std::abs(cp)>1.e-60)) return false;
       const double delta=(field[Species]/gas_constant-(h+a[5]))/cp;
+      if (table_only) {
+        if (!std::isfinite(delta) || cp<=total) return false;
+        if (delta<0.) hi=t;
+        else lo=t;
+        const double trial=t+delta;
+        if (trial<lo || trial>hi) {
+          const double next=.5*(lo+hi);
+          if (next==t) return false;
+          t=next;
+          continue;
+        }
+      }
       t+=delta;
       if (std::abs(delta)<=.01) {
         temperature=Real(t);

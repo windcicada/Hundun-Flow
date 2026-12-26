@@ -220,7 +220,7 @@ bool dyn711_advance_rate(const Dyn711RateState &accepted, Dyn711Clock clock,
     Dyn711RateState &candidate) noexcept;
 
 // Unnormalized products preserve the relative weights of the second spatial
-// filter. This is a separate identity from the 624CF bounded-donor products.
+// filter. The bounded-donor variant uses a different product definition.
 DynamicFilterProducts dyn711_filter_products(const DynamicFilterMoments &) noexcept;
 double dyn711_filter_ratio(double m_squared, double l_times_m) noexcept;
 // Ordered input: mixture fraction, fuel, OH. The source prefers an admissible
@@ -267,8 +267,8 @@ private:
   std::vector<std::uint8_t> bytes_, trial_bytes_;
 };
 
-// Independent window identity: 624CF per-step rates cannot initialize dyn711
-// cumulative rates. Each cell record carries the same accepted model clocks,
+// Per-step rates cannot initialize dyn711 cumulative rates.
+// Each cell record carries the same accepted model clocks,
 // allowing the generic Restart owner to redistribute complete records.
 class Dyn711History {
 public:

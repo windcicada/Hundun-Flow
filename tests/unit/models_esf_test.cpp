@@ -364,6 +364,20 @@ bool pressure_projection_test() {
       update.density!=2.5f || update.rate!=2.f ||
       grid.density_flux(0,p+1,-6,false,.5f,x.data())!=.625f ||
       grid.corrected_flux(0,p+1,-6,3.f,x.data())!=2.75f) return false;
+  // A linear pressure increment has no face-to-cell gradient defect.
+  // The spray projection must recover the full face impulse even when
+  // the new density differs from the inertia used by momentum.
+  auto ux=unit;
+  for (int cell : {p,p+1}) {
+    const auto projected=grid.correct(cell,x.data(),marks,ones,0.f,nullptr,unit.data());
+    ux[cell]=projected.velocity[0];
+    if (projected.density!=rho[cell]) return false;
+  }
+  const G::Views corrected{ux.data(),unit.data(),unit.data()};
+  const auto rebuilt=grid.predict(0,p,grid.coordinate,corrected,corrected,unit.data());
+  if (rebuilt.mass!=.75f ||
+      rebuilt.mass!=grid.corrected_flux(0,p+1,-100,1.f,x.data())) return false;
+
   // Both sides of a limited face divide diffusion by the cell volume.
   auto limited=grid;
   limited.volume=rho.data();

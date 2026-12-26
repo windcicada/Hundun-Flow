@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
 #include "io_coast_restart_detail.hpp"
+#include "io_records_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -51,52 +52,6 @@ void check_values(const Path& path, const float* values, std::size_t cells) {
   if (!std::all_of(values, values + cells, [](float x) { return std::isfinite(x); }))
     fail(path, "non-finite restart value");
 }
-
-// Sequential unformatted records use byte counts at both ends. The flow and
-// PDF headers each contain several values in a single record.
-class RecordReader {
- public:
-  explicit RecordReader(const Path& path) : path_(path), file_(path, std::ios::binary) {
-    if (!file_) fail(path_, "cannot open restart");
-  }
-
-  void read(void* data, std::size_t bytes) {
-    ++record_;
-    if (marker() != static_cast<Word>(bytes)) error("unexpected record size or byte order");
-    take(data, bytes);
-    if (marker() != static_cast<Word>(bytes)) error("mismatched record trailer");
-  }
-
-  void scalar(float* values, std::size_t cells) {
-    read(values, cells * sizeof(float));
-    check_values(path_, values, cells);
-  }
-
-  void finish() {
-    if (file_.peek() != std::char_traits<char>::eof() || file_.bad() || !file_.eof())
-      error("unexpected trailing data or read error");
-  }
-
- private:
-  [[noreturn]] void error(const char* reason) const {
-    fail(path_, "record " + std::to_string(record_) + " " + reason);
-  }
-
-  void take(void* data, std::size_t bytes) {
-    if (!file_.read(static_cast<char*>(data), static_cast<std::streamsize>(bytes)))
-      error("truncated record");
-  }
-
-  Word marker() {
-    Word bytes{};
-    take(&bytes, sizeof(bytes));
-    return bytes;
-  }
-
-  Path path_;
-  std::ifstream file_;
-  std::size_t record_{};
-};
 
 // Exclusive creation protects the input even if a staging path is wrong.
 // On an exception remove only the rank files created by this call.

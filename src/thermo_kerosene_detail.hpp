@@ -5,7 +5,6 @@
 namespace hundun::detail {
 // Rachner, DLR-Mitteilung 98-01, p.48, equations 3.10.3/3.10.4.
 // Saturated-liquid approximation; callers admit a subcritical material range.
-// The scientific coefficient identity was accepted for 624CF on 2026-09-15.
 inline double kerosene_liquid_density(double temperature) noexcept {
   return 1.037096e3 - 7.233865e-1 * temperature - 9.255437e3 / (733.0 - temperature);
 }

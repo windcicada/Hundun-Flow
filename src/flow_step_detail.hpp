@@ -8,6 +8,9 @@
 #include "flow_grid_detail.hpp"
 #include "flow_projection_detail.hpp"
 #include "flow_velocity_detail.hpp"
+#include "pdf_shared_detail.hpp"
+#include "flow_storage_detail.hpp"
+#include "flow_impedance_detail.hpp"
 #include "linsys_ij_detail.hpp"
 #include "turb_vreman_detail.hpp"
 
@@ -70,7 +73,9 @@ struct FlowWork {
   std::vector<float> x, volume;
   std::vector<int> fluid;
   std::vector<PressureFaces> conductance;
-  std::vector<float> remainder;
+  std::vector<float> remainder, incoming, material, kinetic;
+  std::vector<double> stress, mixture, response, enthalpy_shift;
+  bool total_energy{};
   bool topology_checked{};
   // Per-face end-velocity correction, valid only inside this outer loop.
   struct OutletShift { int ghost; CorrectionGrid::Vector velocity; };
@@ -142,7 +147,7 @@ struct FlowWork {
     // Physical Neumann patches are filled after the immersed mask, even
     // where the exterior cell is solid. The gradient keeps its own mask.
     bc.faces([&](int,int,int p,int q,int mark) {
-      if (!a.compressible && !a.liquid && mark==-2) {
+      if (a.fixed_pressure() && !a.liquid && mark==-2) {
         dp[q]=0.f;
         a.f("p")[q]=0.f;
       }
@@ -263,28 +268,32 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   flow_each(a,[&](int p,const Grid::Marks& marks,const auto& pos) {
     faces(p,marks,pos,[&](int d,int b,int mark,bool low,float supply) {
       const int left = b-g.stride[d];
-      if (mark!=-100 && !Grid::outlet(mark) && (a.compressible || a.liquid || mark!=-2))
+      if (mark!=-100 && !Grid::outlet(mark) && (a.compress_row() || a.liquid || mark!=-2))
         gamma[low ? left : b] = 0.f;
-      auto q = g.predict(d,left,vertex,past,current,centered);
+      // In the spray projection the face pressure correction uses the
+      // full dt. Average density as in momentum, but use the new normal
+      // velocity so its correction has the same weight. Keep fixed inlets.
+      const auto& start = (a.liquid || a.acoustic) && mark!=-1 ? current : past;
+      auto q = g.predict(d,left,vertex,start,current,centered);
       q = g.boundary(q,d,left,mark,supply);
-      q.mass = (a.compressible || a.liquid) ? g.smooth(d,left,mark,low,q.mass,work.regular.data(),alpha)
+      q.mass = a.smooth_flux() ? g.smooth(d,left,mark,low,q.mass,work.regular.data(),alpha)
                               : g.cartesian(d,left,mark,low,q.mass,gradient);
-      flux[d][b] = g.boundary(q,d,left,mark,supply).mass;
+      flux[d][b] = (a.shared && (mark==-3 || mark==-5)) ? 0.f : g.boundary(q,d,left,mark,supply).mass;
       sensitivity[d][b] = q.sensitivity;
     });
   });
-  if (!a.compressible) apply_coast_air_flux(a);
+  if (a.prescribe_air()) apply_coast_air_flux(a);
 
   flow_each(a,[&](int p,const Grid::Marks& marks,const auto&) {
     auto row = g.project(p,mass);
-    if (a.compressible) g.compress(row,p,marks,derivative);
+    if (a.compress_row()) g.compress(row,p,marks,derivative);
     if (a.liquid && g.flag[p])
       row.rhs-=a.liquid->mass_kg_s[work.compact(p)]/std::abs(g.volume[p]);
     row.rhs -= old_carrier ? (g.density[p]-old_carrier[p])/g.dt : g.rate[p];
-    g.external(row,p,marks,mass,a.compressible || a.liquid);
+    g.external(row,p,marks,mass,!a.fixed_pressure() || a.liquid);
     const float diagonal=row.center;
     g.immersed(row,p,marks);
-    if (!a.compressible && g.flag[p] && !row.xm && !row.xp && !row.ym &&
+    if (!a.compress_row() && g.flag[p] && !row.xm && !row.xp && !row.ym &&
         !row.yp && !row.zm && !row.zp && !g.flag[p-1] && !g.flag[p+1] &&
         !g.flag[p-a.sy] && !g.flag[p+a.sy] && !g.flag[p-a.sz] && !g.flag[p+a.sz] &&
         std::abs(row.center)<=64.f*g.epsilon*std::abs(diagonal)) {
@@ -302,11 +311,14 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
       for (int j=0;j<6;++j) {
         const int d=j/2, s=g.stride[d];
         const float k=g.mobility(d,j%2 ? p : p-s);
-        if ((!a.liquid && marks[j]==-2) || Grid::outlet(marks[j])) face.fixed+=k;
+        if ((!a.acoustic && !a.liquid && marks[j]==-2) || Grid::outlet(marks[j])) face.fixed+=k;
         else if (marks[j]==-100 && g.flag[j%2 ? p+s : p-s]==1) face.link[j]=k;
       }
     }
   });
+  if (a.acoustic) {
+    return project_storage(a,work,bc,sweep,g,flux,trace,cpu);
+  }
   if (a.liquid && !balance_outlet(a,work,bc,g,flux)) return false;
   auto& result = sweep.equation[4];
   const auto pressure_tick=cpu ? CoastCpu::now() : 0.;
@@ -326,7 +338,8 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
   auto* pressure = a.f("p");
   const int extent[]={a.nx,a.ny,a.nz};
   flow_each(a,[&](int p,const Grid::Marks& marks,const auto& pos) {
-    const auto update = g.correct(p,dp,marks,current,a.compressible ? 1.f : 0.f,tail);
+    const auto update = g.correct(p,dp,marks,current,a.compress_row() ? 1.f : 0.f,tail,
+                                  a.liquid ? centered : nullptr);
     if (trace && g.flag[p])
       sweep.budget.cell(std::abs(g.volume[p]),dp[p],p,past,current,update.velocity);
     for (int d=0; d<3; ++d) f[p+d*a.n] = update.velocity[d];
@@ -335,7 +348,7 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
     faces(p,marks,pos,[&](int d,int b,int mark,bool low,float supply) {
       const float before=flux[d][b];
       float value = a.liquid && (mark==-2 || mark==-1) ? before : g.corrected_flux(d,b,mark,before,dp,tail);
-      if (a.compressible)
+      if (a.compress_row())
         value+=g.density_flux(d,b,mark,low,sensitivity[d][b],dp);
       const float after=g.boundary({value,0.f},d,b-g.stride[d],mark,supply).mass;
       flux[d][b]=after;
@@ -345,10 +358,10 @@ bool flow_project(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSwee
       }
     });
   });
-  if (!a.compressible) apply_coast_air_flux(a);
+  if (a.prescribe_air()) apply_coast_air_flux(a);
   // The density update extends one layer beyond the velocity solve.
   // Use the local pressure increment, including physical patch values.
-  if (a.compressible) work.box.each(1,[&](const int* pos,int p,int) {
+  if (a.compress_row()) work.box.each(1,[&](const int* pos,int p,int) {
     if (pos[0]>=0 && pos[0]<a.nx && pos[1]>=0 && pos[1]<a.ny &&
         pos[2]>=0 && pos[2]<a.nz) return;
     if (g.flag[p]!=1) return;
@@ -382,9 +395,10 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
   auto* tvd = a.i("tvd");
   if (!kTvd.supports(tvd[3]) || !kTvd.supports(tvd[4])) return false;
   for (int c=0; c<4; ++c) if (cap[c]<=0) return false;
-  if (cap[4]<0 || (!cap[4] && !a.liquid)) return false;
+  if (cap[4]<0 || (!cap[4] && !a.liquid && !a.shared)) return false;
   auto bc = predictor_boundary(a);
-  if (a.liquid) bc.vertex={a.f("xv"),a.f("yv"),a.f("zv")};
+  if (a.liquid || a.shared) bc.vertex={a.f("xv"),a.f("yv"),a.f("zv")};
+  if (a.shared) bc.reverse_flow=a.shared->reverse_flow;
   if (bc.fields!=a.pdf.patch_width() || a.low("fsth")!=1 || a.n!=bc.box.cells()) return false;
   FlowWork work(a);
   auto* f = a.f("f");
@@ -399,6 +413,8 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
     for (int p=0; p<components*a.n; ++p) bar[p] = .5f*(previous_field[p]+f[p]);
   };
   const auto mask = [&] { mask_velocity(work.box,flag,f,f+a.n,f+2*a.n); };
+  if (a.acoustic && !prepare_storage(a,work)) return false;
+  if(a.acoustic && a.liquid)work.incoming.resize(3*a.n);
   log.reserve(itnum);
   // The configured outer count is independent of the five inner stopping
   // tests. The second and subsequent sweeps use the corrected flow state.
@@ -414,8 +430,8 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
       const float u=f[p], v=f[p+a.n], w=f[p+2*a.n];
       peak = std::max(peak,std::sqrt(u*u+v*v+w*w)*std::sqrt(derivative[p]));
     });
-    // Spray uses the partition peak even at low Mach. Gas-only low-Mach runs force TVD.
-    tvd[0] = tvd[1] = tvd[2] = ((!a.compressible && !a.liquid) || peak>tvd_mach) ? kTvd.flag : 0;
+    // Preserve the gas-only fixed and acoustic TVD choice independently of EOS.
+    tvd[0] = tvd[1] = tvd[2] = (a.force_tvd() || peak>tvd_mach) ? kTvd.flag : 0;
     log.back().peak_mach=peak;
     log.back().velocity_tvd=tvd[0]!=0;
     auto tick=cpu ? CoastCpu::now() : 0.;
@@ -429,10 +445,22 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
       for (int d=0;d<3;++d) f[shift.ghost+d*a.n]+=shift.velocity[d];
     midpoint(3);
     if (cpu) tick=CoastCpu::now();
+    work.total_energy=a.acoustic && a.liquid && iter+1==itnum;
+    auto& incoming=work.incoming;
+    if(!incoming.empty()){
+      std::copy_n(a.f("gi"),a.n,incoming.data());
+      std::copy_n(a.f("gj"),a.n,incoming.data()+a.n);
+      std::copy_n(a.f("gk"),a.n,incoming.data()+2*a.n);
+    }
     if (!flow_project(a,work,bc,log.back(),cpu,trace)) return false;
+    if(iter==0 && itnum>1 && !incoming.empty()){
+      work.material.swap(incoming);
+      incoming.resize(3*a.n);
+    }
     if (cpu) cpu->continuity.record(tick);
   }
 
+  if (a.acoustic && !refresh_storage(a,work,true)) return false;
   auto* rate = a.f("dpdt");
   const auto* pressure = a.f("p");
   const auto* previous_pressure = a.f("pold");
@@ -440,10 +468,11 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
   const auto* visc = a.f("visc");
   auto* gamma = a.f("gam");
   for (int p=0; p<a.n; ++p) {
-    rate[p] = a.compressible ? pressure_rate(rate[p],pressure[p],previous_pressure[p],a.dt,true) : 0.f;
+    rate[p] = a.acoustic ? (pressure[p]-previous_pressure[p])/a.dt :
+              a.compress_row() ? pressure_rate(rate[p],pressure[p],previous_pressure[p],a.dt,true) : 0.f;
     gamma[p] = sgs[p]+visc[p];
   }
-  return true;
+  return !a.shared || shared_outlet(a);
 }
 
 }  // namespace hundun::detail

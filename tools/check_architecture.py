@@ -183,10 +183,7 @@ def check_names(file, text, error, source=None):
                 for word in targets:
                     if historical(word, True):
                         error(file, n, "target", f"rename build target or option {word} by role")
-            if file in {"examples/cf/gas.yaml", "tests/fixtures/ker-flow/gas.yaml",
-                        "tests/fixtures/kerosene.yaml", "tests/fixtures/spray-gas.yaml"}:
-                # Existing mechanism input, read verbatim by chem_kerosene_cantera_detail.hpp.
-                code = re.sub(r"\binterval:\s*frozen_material(?=\s*[},])", "", code)
+
             for word in IDENT.findall(clean_cpp(code)):
                 if "_" in word and CHURN.search(word.lower()) and word not in seen:
                     error(file, n, "history", f"rename {word} by operation or physical role")

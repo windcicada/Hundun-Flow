@@ -6,6 +6,10 @@
 
 Linux 构建需要 CMake 3.21 及以上、C 编译器、C++17 编译器、MPI 3 的 C 接口和线程库。日常入口使用 GNU Make。请从 Git 工作树或含已展开 `.git_archival.txt` 的源码包构建，以便记录源代码身份。
 
+## 无初始档的 LES 构建
+
+[完整命令](../README.md#build)包括双精度 DVODE 的本地构建。五例皆需设置 DVODE 和 GNU Fortran 运行时。GTMC 使用 MPICH 与 HYPRE IJ，CMake 通过 `HUNDUN_COAST_IJ_LIBRARY` 指定绝对路径。Make 可用 `CMAKE_ARGS="-DHUNDUN_COAST_IJ_LIBRARY=/absolute/path/to/libHYPRE.so"`。此项与 HYPRE Struct 适配器互斥。准备算例时才需 Python 版 Cantera。为避免依赖混用，切换工具链或外部库时另建构建目录。
+
 ## 常用命令
 
 ```sh

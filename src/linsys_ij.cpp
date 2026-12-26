@@ -195,7 +195,7 @@ PdfResult solve_ij(CoastBlock& a, const PdfRow* rows, float* x, const float* vol
   PdfResult result{0,failure,failure,false};
   auto& comm=a.linear();
   const float scale=a.f("rnorm")[3];
-  const bool ready=bool(faces)==bool(tail) && !a.compressible && rows && x && volume && fluid &&
+  const bool ready=bool(faces)==bool(tail) && !a.compress_row() && rows && x && volume && fluid &&
       a.nx>0 && a.ny>0 && a.nz>0 && a.small>0 && std::isfinite(a.small) &&
       cap>0 && tol>=0 && std::isfinite(tol) && scale>0 && std::isfinite(scale) &&
       double(a.nx+2.)*(a.ny+2.)*(a.nz+2.)<=std::numeric_limits<int>::max()/7;
@@ -277,10 +277,10 @@ PdfResult solve_ij(CoastBlock& a, const PdfRow* rows, float* x, const float* vol
                 stats[0],stats[1],stats[2],stats[3],stats[4]);
   result.initial=comm.maximum(peak);
   if (!std::isfinite(result.initial)) return result;
-  int references=matrix.pin();
+  int references=a.acoustic ? 0 : matrix.pin();
   // A verified connected Neumann domain needs one datum. Constrain an
   // outlet increment in the solve, then verify its original row as well.
-  if (a.liquid && faces && a.pressure_reference>=0) {
+  if (!a.acoustic && a.liquid && faces && a.pressure_reference>=0) {
     int pos=0;
     each([&](int i,int q) {
       if (q==a.pressure_reference) {

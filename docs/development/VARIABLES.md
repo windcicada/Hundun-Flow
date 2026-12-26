@@ -143,7 +143,7 @@ Array files use little-endian binary64 except the `fluid.u8` mask.
 | Carrier and material state | `rho_ref.f64` supplies an audit reference. Derive the carrier and T with the selected start policy | `rho` / `Density`, `T` / `Temperature` |
 | Auxiliary, cache, flux and rate histories | Reconstructed or initialized according to recovery policy | Only the optional auxiliary diagnostics above |
 
-On the [matched PDF start](../releases/gtmc-p8b.md), the initial carrier
+On the matched PDF start, the initial carrier
 uses mean specific volume and T uses Σ(Tᶠ/ρᶠ) / Σ(1/ρᶠ). The initial interior
 face rate uses separately interpolated density and velocity times area.
 Record prescribed inlet reconstruction separately. Later carrier closure

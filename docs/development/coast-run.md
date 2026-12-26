@@ -21,7 +21,7 @@ laws still apply. An imported `ma_max` value is inactive metadata. The
 local Mach threshold of 0.60 selects a TVD scheme. It does not modify
 velocities. Density correction uses a relaxation factor of 0.5.
 Temperature recovery, species closure and the CFL check remain active.
-The [matched reference](../releases/gtmc-coast-parity.md) at `5788997`
+The matched reference at `5788997`
 retains the original internal clipping for reproducibility.
 
 ## Imported partition input

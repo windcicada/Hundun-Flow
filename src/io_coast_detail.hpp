@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mpi_block_detail.hpp"
+#include "pdf_recovery_detail.hpp"
 #include "data_species_detail.hpp"
 #include <cstdint>
 #include <cstring>
@@ -34,19 +35,42 @@ struct BlockArray {
   }
 };
 
+enum class PressureLaw { fixed, compressible, acoustic };
+
 struct CoastSprayState;
+struct SharedMix;
 struct CoastBlock : BlockExchange {
   using Path=std::filesystem::path;
   std::map<std::string,BlockArray> arrays;
   std::vector<std::string> saved;
   PdfPlan pdf;
   bool variable_gas{},use_ij{},smagorinsky{};
+  SharedMix* shared{};
   const CoastSprayState* liquid{}; // prior accepted gas sources during this step
-  bool compressible{true}, scheme_d{};
+  // Input pressure selects the original boundary tables and initial EOS.
+  // The projection can use a different law without changing the input.
+  bool archive_absolute{true}, scheme_d{}, acoustic{};
+  PressureLaw pressure_law() const noexcept {
+    return acoustic ? PressureLaw::acoustic :
+           archive_absolute ? PressureLaw::compressible : PressureLaw::fixed;
+  }
+  bool fixed_pressure() const noexcept { return pressure_law()==PressureLaw::fixed; }
+  bool compress_row() const noexcept { return pressure_law()==PressureLaw::compressible; }
+  bool smooth_flux() const noexcept { return compress_row() || liquid; }
+  bool prescribe_air() const noexcept { return !compress_row() && !routes; }
+  bool force_tvd() const noexcept { return !compress_row() && !liquid; }
+  const char* pressure_name() const noexcept {
+    return acoustic ? "acoustic" : compress_row() ? "compressible" : "fixed";
+  }
+  PdfRecovery<7,4> acoustic_gas{};
+  double back_pressure{}; // Pa, gauge origin for a pressure-responsive archive
   int pressure_reference{-1}; // local compact index, selected on the outlet owner only
   bool first_tcr_report{true};
   std::string tcr_report; // last PDF stage, diagnostic only
   const char* restart_kind() const noexcept {
+    if (shared) return "coast-gas-shared";
+    if (liquid) return acoustic ? "coast-kerosene-acoustic" : "coast-kerosene-tcr";
+    if (acoustic) return scheme_d ? "coast-jl4-acoustic-tcr" : "coast-jl4-acoustic-iem";
     if (scheme_d) return "coast-jl4-tcr";
     return variable_gas ? "coast-gas-iem" : "coast-jl4-iem";
   }
@@ -81,7 +105,7 @@ struct CoastBlock : BlockExchange {
   static bool integer(const std::string& key) {
     for (auto k : {"l","m","n","nvp","nvt","nvma","nfo","jo","ko","imbflag","imbmark","imb_geom_source",
                    "ibs","ibn","ibw","ibe","ibl","ibr","tvd","icycl","bilger_format",
-                   "istep","niter","tcr_branch","random","ibm_wall_function_enabled",
+                   "istep","niter","tcr_branch","random","last_mix","ibm_wall_function_enabled",
                    "ibm_wall_damping_enabled","ibm_sharp_wall_gc2","ibm_sharp_wall_g1"})
       if (key==k) return true;
     return false;

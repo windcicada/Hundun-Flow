@@ -2,7 +2,7 @@
 
 当前产品入口是 `reaction.model=esf_tpdf` 下的 `ensemble.tcr`。本增量支持
 周期、原生物理边界及静态 IBM、backward_euler 的 `shadow` 和 `experimental`；`validated`
-仍因缺少科学验收证据而拒绝。产品接线验收见[原生组合验收](../verification/2026-09-09-native-stage46-coupling.md)。
+仍因缺少科学验收证据而拒绝。分区燃烧 TCR 的[历史要求](../restart.md)另列。
 
 ## 统计与反馈的时间位置
 

@@ -137,27 +137,22 @@ Status expand_run_arguments(MPI_Comm comm,int argc,char** argv,
     const auto root=std::filesystem::path(case_root);
     const bool direct_file=argc==2 && (std::filesystem::path(argv[1]).filename()=="input.d" ||
                                          std::filesystem::path(argv[1]).extension()==".json");
-    auto input=direct_file ? std::filesystem::path(argv[1]) : root;
     const bool request=direct_file || argc==1 || (argc>=3 && std::string_view(argv[1])=="run");
-    if (request && std::filesystem::is_directory(input)) {
-      if (std::filesystem::is_regular_file(input/"input.d")) input/="input.d";
-      else if (!std::filesystem::exists(input/"coast.in") &&
-               std::filesystem::is_regular_file(input/"case.json")) input/="case.json";
-    }
-    const bool physical=request && (input.filename()=="input.d" ||
-        (input.extension()==".json" && detail::is_coast_json(input)));
+    const auto source=request ? detail::case_source(direct_file ? std::filesystem::path(argv[1]) : root)
+                              : detail::CaseSource{};
+    const bool physical=source.kind==detail::CaseSource::deck;
     if(configured || physical) {
       if (physical) {
         if (configured && argc!=1) return {StatusCode::invalid_case,kRunInput};
         try {
-          const auto c=detail::read_coast_input(input);
+          const auto c=detail::read_coast_input(source.input);
           if (c.mesh_options.count("mesh_runtime.mesh_source") &&
               c.mesh_options.at("mesh_runtime.mesh_source")=="legacy_decomp" &&
-              c.fuel_name=="kerosene" && c.mechanism=="4_step") {
+              c.spray()) {
             const auto step=std::find(overrides.begin(),overrides.end(),"--steps");
-            if (step==overrides.end() || step+1==overrides.end() || step[1]!="1" ||
+            if (step==overrides.end() || step+1==overrides.end() ||
                 std::count(overrides.begin(),overrides.end(),"--steps")!=1) {
-              std::fprintf(stderr,"COAST spray restart requires explicit run <case> --steps 1\n");
+              std::fprintf(stderr,"COAST spray requires explicit run <case> --steps N\n");
               return {StatusCode::invalid_case,kRunInput};
             }
           }

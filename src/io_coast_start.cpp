@@ -5,6 +5,7 @@
 #include "app_archive_detail.hpp"
 #include "app_coast_spray_detail.hpp"
 #include "pdf_tcr_detail.hpp"
+#include "pdf_shared_detail.hpp"
 #include "bc_coast_detail.hpp"
 #include "chem_coast_detail.hpp"
 #include "io_coast_init_detail.hpp"
@@ -36,11 +37,28 @@ struct Signature {
 std::uint64_t block_id(const CoastBlock& a,const CoastCase& input) {
   Signature id;
   id.bytes(&a.rank,sizeof(a.rank));
+  if (!input.read_restart && !a.shared) id.text(input.parameters);
+  if (a.acoustic) {
+    // A saved pressure perturbation has meaning only with the same P0.
+    id.text(a.restart_kind());
+    id.bytes(&input.pressure,sizeof(input.pressure));
+  }
   if (a.use_ij) id.text("pressure.hypre_ij_boomeramg");
   for (const auto& field:a.arrays) id.record(a,field.first);
   if (a.pdf.reordered) {
     id.text("transport.species");
     for (const auto& name:a.pdf.names) id.text(name);
+  }
+  if (a.shared) {
+    const auto& mix=*a.shared;
+    const auto& fingerprint=mix.phase.identity().composition_fingerprint;
+    id.text(a.restart_kind());
+    id.bytes(&fingerprint,sizeof(fingerprint));
+    id.text(input.parameters);
+    std::ifstream layout(input.decomp/"config",std::ios::binary);
+    if (!layout) throw std::runtime_error("missing block layout");
+    id.text(std::string(std::istreambuf_iterator<char>(layout),{}));
+    return id.value ? id.value : 1;
   }
   for (auto file:{"chemistry.d","linkfile.d","therm.d"}) {
     std::ifstream source(input.fuel/file,std::ios::binary);
@@ -62,6 +80,10 @@ void local(CoastBlock& a, Fn fn) {
 
 }  // namespace
 
+std::uint64_t coast_case_id(const CoastBlock& a,const CoastCase& input) {
+  return block_id(a,input);
+}
+
 void coast_controls(CoastBlock& a,const CoastCase& input) {
   a.blocks_x=input.blocks_x;
   a.blocks_z=input.blocks_z;
@@ -70,7 +92,7 @@ void coast_controls(CoastBlock& a,const CoastCase& input) {
   };
   scalar("small",1.e-30f);
   scalar("uround",std::numeric_limits<float>::epsilon());
-  a.compressible=input.compressible;
+  a.archive_absolute=input.compressible;
   a.use_ij=input.pressure_solver_backend=="hypre_ij_boomeramg";
   a.scheme_d=input.mixing=="tcr";
   if (a.scheme_d) {
@@ -153,22 +175,31 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
   int ranks=0;
   MPI_Comm_size(a.comm,&ranks);
   local(a,[&] {
-    input=read_coast_input(options.case_root);
     if (input.ranks!=ranks || random_seed_length()!=8 ||
         options.initial_state || options.end_time!=0 || !options.restart_source_case.empty())
       throw std::runtime_error("unsupported partition, clock or random fields");
     bind_jl(a.pdf,input.fields,input.species);
     coast_controls(a,input);
+    if (a.acoustic) {
+      // The original mechanical-pressure state supplies the Scheme D roots,
+      // not a thermodynamic pressure. Require its explicit IJ selection.
+      const bool compatible=a.scheme_d ? !input.compressible && a.use_ij : input.compressible;
+      if (!compatible || a.pdf.fields!=JlSpecies::fields || a.pdf.species!=JlSpecies::count)
+        throw std::runtime_error("acoustic JL4 requires the absolute IEM deck or the fixed TCR deck with IJ");
+    }
     if (!read_coast_chemistry(a,model,input.fuel,input.pressure))
       throw std::runtime_error("mechanism initialization");
     model.scheme_d=a.scheme_d;
-    model.compressible=a.compressible;
+    model.compressible=a.archive_absolute;
     c.sweeps=input.itnum;
     if (resume) read_coast_manifest(a,options.restart_directory,c);
   });
   if (a.minimum(float(a.use_ij))!=a.maximum(float(a.use_ij)))
     throw std::runtime_error("pressure backend differs across partitions");
-  const auto mesh=read_coast_mesh(a,input.runtime,input.decomp,input.restart);
+  // A new deck has no imported mesh association. Its topology and all
+  // cell/face labels are still validated and enter the case signature.
+  const auto mesh=read_coast_mesh(a,input.runtime,input.decomp,
+      input.read_restart ? input.restart : std::filesystem::path{});
   const auto bc=read_coast_boundary(a,mesh,input.boundary,model,input.cs0,input.feed);
   const auto* q=bc.fuel.data()+6;
   for (int j : {JlSpecies::ch4,JlSpecies::h2})
@@ -189,7 +220,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     }
     out.layout={{a.nx,a.ny,a.nz},input.fields,
                 std::vector<std::string>(JlSpecies::names.begin(),JlSpecies::names.end())};
-    out.visit=read_coast_visit(input.vtk,out.layout.species,a.scheme_d);
+    out.visit=read_coast_visit(input.vtk,out.layout.species,a.scheme_d,-1,input.turbstat,a.acoustic,input.turbread);
     c.identity=block_id(a,input);
     if (resume) {
       if (c.expected_case!=c.identity)
@@ -199,16 +230,34 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
       a.load(root/("state"+std::to_string(c.step)+a.suffix()),true);
       if (coast_state_id(a)!=c.expected_state)
         throw std::runtime_error("checkpoint state differs from native manifest");
+      if (a.acoustic) {
+        // load() already registered these arrays in their on-disk order.
+        // The absolute pressure is derived from p and P0 after the import.
+        const auto history=[&](const char* key,int bytes,int count) {
+          if (a.arrays.at(key).shape!=std::array<int,8>{bytes,1,1,count})
+            throw std::runtime_error(std::string("invalid acoustic history: ")+key);
+        };
+        history("acoustic_out",sizeof(float),a.n);
+        history("acoustic_mass",sizeof(double),a.n);
+        history("acoustic_h",sizeof(double),a.pdf.fields*a.n);
+      }
       if (*a.i("istep")!=c.step || *a.i("niter")!=c.sweeps)
         throw std::runtime_error("native archive clock");
     } else {
       allocate_coast_fields(a);
-      const auto clock=read_coast_restart(coast_restart_files(input.restart,a.rank),out.layout,
-                                         a.f("f"),a.pdf.state_width()*a.n,a.f("p"),a.n);
-      *a.i("istep")=c.step=clock.step;
+      if (input.read_restart) {
+        const auto clock=read_coast_restart(coast_restart_files(input.restart,a.rank),out.layout,
+                                           a.f("f"),a.pdf.state_width()*a.n,a.f("p"),a.n);
+        *a.i("istep")=c.step=clock.step;
+        *a.f("dtim")=clock.dt_s;
+        c.time=clock.time_s;
+      } else {
+        *a.i("istep")=c.step=0;
+        *a.f("dtim")=input.time_step_max;
+        c.time=0.;
+        start_coast_fields(a,bc,input.initial,model);
+      }
       *a.i("niter")=c.sweeps;
-      *a.f("dtim")=clock.dt_s;
-      c.time=clock.time_s;
       seed_coast_thermal(a,bc);
       if (!a.rank) seed_pdf(a,input.seed);
     }
@@ -216,18 +265,12 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
       throw std::runtime_error("invalid run interval");
     a.prepare(input.root);
     if (a.scheme_d) {
-      init_tcr(a,input.restart,c.step,resume);
+      if (!resume && !input.read_restart) start_tcr(a);
+      else init_tcr(a,input.restart,c.step,resume);
       prepare_tcr(a,mesh);
     }
     model.reactor.dt=a.dt;
     out.initial=c.step;
-    out.log.root=options.run_directory;
-    out.log.log_dir=input.log_dir;
-    out.log.info_dir=input.info_dir;
-    out.log.screen_file=input.screen_file;
-    out.log.performance_monitor=input.performance_monitor;
-    out.log.seed=input.seed;
-    out.log.debug_info=input.debug_mode && input.rank_info;
     out.log.patches=bc.flows;
   });
   if (!resume) {
@@ -236,6 +279,10 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     init_coast_flux(a,bc);
   }
   if (!a.rank) {
+    if (a.acoustic)
+      std::printf("ACOUSTIC restart_kind=%s reference_Pa=%.9g native_p=gauge_Pa "
+                  "fortran_p=%s visit_p=absolute_Pa screen_p=absolute_kPa\n",
+                  a.restart_kind(),input.pressure,a.archive_absolute ? "absolute_Pa" : "mechanical_import_only");
     const auto* w=a.d("wm");
     const double moles=double(q[JlSpecies::ch4])+q[JlSpecies::h2];
     const double oxygen=2.*q[JlSpecies::ch4]+.5*q[JlSpecies::h2];
@@ -257,7 +304,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     std::printf("ARCHIVE format=%s restore=%s grid=%dx%dx%d air=%d fuel=%d outlet=%d "
                 "fuel_speed=%.9g reference_s=%.9g cd=%.9g itnum=%d steps=%llu "
                 "restart=%d/%d save=%d plot=%d mach_clip=off\n",
-                input.json ? "json":"d",resume ? "native":"fortran",
+                input.json ? "json":"d",resume ? "native":(input.read_restart ? "fortran":"initial"),
                 mesh.global[0],mesh.global[1],mesh.global[2],bc.air_faces,bc.fuel_cells,bc.outlet_faces,
                 bc.fuel_speed,*a.f("rtime"),input.cd,c.sweeps,
                 static_cast<unsigned long long>(options.steps),input.write_restart,input.write_pdf,

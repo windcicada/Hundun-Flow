@@ -40,14 +40,15 @@ mpirun -np "$NP" ./hundun run case.json --steps 1 --restart ../blend/coast.32002
 
 ```sh
 export HUNDUN_GAS_CACHE="$HOME/.cache/hundun/gas"
-bin/hundun gas examples/gas/methane.json --prepare
-bin/hundun gas examples/gas/methane.json --read-only > methane.out
-bin/hundun gas examples/gas/blend.json > blend.out
-bin/hundun gas examples/gas/hydrogen.json > hydrogen.out
-bin/hundun gas examples/gas/blend.json --restart blend.out > continued.out
+# GAS_DIR points to your own input directory
+bin/hundun gas "$GAS_DIR"/methane.json --prepare
+bin/hundun gas "$GAS_DIR"/methane.json --read-only > methane.out
+bin/hundun gas "$GAS_DIR"/blend.json > blend.out
+bin/hundun gas "$GAS_DIR"/hydrogen.json > hydrogen.out
+bin/hundun gas "$GAS_DIR"/blend.json --restart blend.out > continued.out
 ```
 
-[甲烷](../examples/gas/methane.json)、[甲烷掺氢](../examples/gas/blend.json)和[氢气](../examples/gas/hydrogen.json)使用同一个求解程序。机理路径相对于输入文件，裸文件名也可从 Cantera 数据目录解析。新相须显式给出相名。可用 `chemistry.mechanism_sha256` 锁定源文件。默认按名称排列求解器物种，`chemistry.species` 可指定一个完整排列。在每个进程核对初态的速率、比热和焓后才开始积分。MPI 多进程在该入口运行同一单元，并比较各进程终态。
+自备的甲烷、甲烷掺氢和氢气输入可使用同一个求解程序。机理路径相对于输入文件，裸文件名也可从 Cantera 数据目录解析。新相须显式给出相名。可用 `chemistry.mechanism_sha256` 锁定源文件。默认按名称排列求解器物种，`chemistry.species` 可指定一个完整排列。在每个进程核对初态的速率、比热和焓后才开始积分。MPI 多进程在该入口运行同一单元，并比较各进程终态。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -62,7 +63,7 @@ bin/hundun gas examples/gas/blend.json --restart blend.out > continued.out
 
 `--prepare` 只准备和检查机理。正式积分用 DVODE 的 BDF 和内部差分稠密雅可比。若终态组分超出舍入修正预算，本次试算作废，从同一初态将组分绝对容差由 10⁻¹⁸ 收紧到 10⁻²⁰ 再试一次。终态验收上限不变。输出 JSON 可作为同配置下一次积分的输入。恢复核对实际库、物种排列、入口、热力条件、步长、步号和状态摘要。改变 steps 可以续算不同长度。
 
-在启用 DVODE 的构建中，可运行 [气相核验](../tests/integration/gas_chemistry_test.py) 对照 Cantera 点火结果、缓存命中、物种重排及连续与恢复的终态。
+在启用 DVODE 的构建中，可用同一机理与同一积分约束对照 Cantera 点火结果、缓存命中、物种重排及连续与恢复的终态。
 
 ```sh
 python3 -B tests/integration/gas_chemistry_test.py bin/hundun
@@ -104,7 +105,7 @@ python3 tools/gas_convert.py reactions.inp --thermo thermo.dat --phase gas --out
 - 在 `combustibles` 中明确列出本股所有可燃组分，必须有正的注入量。混合燃料可写 `["CH4", "H2"]`，每种燃料按自身分子量换算阈值。`minimum_kmol_per_kg` 为该股每种燃料的比摩尔数下限，必须显式给出，可为零。示例值只说明量纲。启用反应筛选的随机场中，任一可燃组分超过对应下限即通过浓度条件。跨股重复的同一可燃物种须采用一致阈值。TCR 跟踪量单独配置。
 - `face` 指定整面入口，可改为 `"patch": 123` 绑定 `patch_inlets` 的正整数标签。一个入口只能绑定一股。整面被普通入口面片覆盖时必须指定实际面片标签。边界 `scalars` 可只保留被动标量，编译算例时补齐独立组分的定值条件。若保留原有组分定值，须与换算结果一致。用预混入口声明独立的燃料端组成时可省略两种绑定，此时实际入口组分仍由边界给出。
 - 使用不同组成的多股燃料并需要 Bilger 参考端时，在其中一股设置 `"bilger_reference": true`。单股直接用该股全组成。独立的氧化剂参考沿用所选模型输入。
-- 旧算例只有在蒸发映射或原始纯燃料与氧化剂端点能明确识别燃料时才可省略燃料声明。若气相引燃组分和蒸发燃料不同，须在燃料表中完整列出两者，并按需选择 Bilger 参考端。非燃料异构反应可显式写 `"screen": "none"`，见 [A/B 输入](../tests/fixtures/reacting-cantera-esf/case.json)。它与燃料流声明互斥。
+- 旧算例只有在蒸发映射或原始纯燃料与氧化剂端点能明确识别燃料时才可省略燃料声明。若气相引燃组分和蒸发燃料不同，须在燃料表中完整列出两者，并按需选择 Bilger 参考端。非燃料异构反应可显式写 `"screen": "none"`。它与燃料流声明互斥。
 - 使用支持的 ESF 或分裂 PaSR 配置时，可在 `reaction` 中显式选 `"rates": "generated"`。此选项替换材料反应率计算，仍需启用 Cantera 后端。省略则沿用原速率提供方。输入的燃料配方、阈值、入口关联、参考端及速率选择写入模型指纹和进程间配置。改变这些设置后不能沿用原生精确恢复身份。未使用新增字段的旧输入沿用原有编码。
 
 ## 5　建立换机理的 SI 输入

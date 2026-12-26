@@ -194,7 +194,7 @@ int main(int argc,char **argv) {
     double errors[]{partition,invariance};MPI_Allreduce(MPI_IN_PLACE,errors,2,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
     MPI_Allreduce(MPI_IN_PLACE,&interior_coefficients,1,MPI_UNSIGNED,MPI_SUM,MPI_COMM_WORLD);
     okay=okay && errors[0]<1e-11 && errors[1]<1e-11 && interior_coefficients>0;
-    if(rank==0)std::cout<<(dyn711 ? "dyn711" : "624cf")<<" dynamic filter partition="<<errors[0]<<" uniform-density-scale="<<errors[1]
+    if(rank==0)std::cout<<(dyn711 ? "dyn711" : "bounded-donor")<<" dynamic filter partition="<<errors[0]<<" uniform-density-scale="<<errors[1]
         <<" interior-coefficients="<<interior_coefficients<<'\n';
     }
   }

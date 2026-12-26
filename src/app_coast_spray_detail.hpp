@@ -4,6 +4,7 @@
 #pragma once
 #include "app_archive_detail.hpp"
 #include "spray_coast_step_detail.hpp"
+#include <optional>
 
 namespace hundun::detail {
 
@@ -15,10 +16,16 @@ struct SprayRun {
   CoastSprayPlan injection;
   CoastSprayState state;
   CoastSprayReport exchange;
+  // An imported archive has no parcel RNG. Initialize once per run and
+  // retain the cached normal along with the uniform stream between steps.
+  std::optional<coast_drops::ParcelStream> stream;
   std::unique_ptr<CoastKerosene> gas;
   int seed{};
   float pressure{};
   void noise(CoastBlock& a) const;
+  void history(CoastBlock& a,const ApplicationRunOptions& options,CoastArchive& archive,CaseConfig& c);
+  bool save(CoastBlock& a,const CoastRestartLayout& layout,const CaseConfig& c,
+            const std::filesystem::path& output,bool trace_only) const;
   bool finish(CoastBlock& a);
   bool publish(CoastBlock& a,const CoastRestartLayout& restart,const CaseConfig& c,
                const std::filesystem::path& output) const;
@@ -27,7 +34,5 @@ struct SprayRun {
 
 void open_spray_archive(CoastBlock&,const ApplicationRunOptions&,CaseConfig&,
                         CoastArchive&,SprayRun&);
-void coast_controls(CoastBlock&,const CoastCase&);
-void allocate_coast_fields(CoastBlock&);
 
 }  // namespace hundun::detail

@@ -8,4 +8,4 @@
 
 Restart 和 Visit 有独立发布及失败语义。求解提交后发生输出失败时，已接受状态不回退成未接受；来源 checkpoint 和历史附件保持只读。
 
-预分配及 `owned_payload_bytes` 不等于完整进程 RSS 上限。[最新内存核查](../verification/2026-09-07-exclusive-module-acceptance.md)说明了实际覆盖的分配、阶段峰值和仍缺失的硬预算。
+预分配量和 `owned_payload_bytes` 仅覆盖已登记的内存。测量进程 RSS 时还需计入临时分配、MPI 缓冲及各阶段工作区峰值。

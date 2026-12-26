@@ -28,6 +28,7 @@ struct PredictorBoundary {
   std::array<const float*,6> data;
   int fields;
   MomentumState::Field vertex{};
+  bool reverse_flow{};
 
   using Velocity = std::array<float*,3>;
 
@@ -48,7 +49,7 @@ struct PredictorBoundary {
 
   // Curved exit faces use the local normal. At reverse flow retain
   // the tangential velocity and remove only the inward component.
-  bool curved_outlet(Velocity u,int face,int p,int q) const {
+  bool curved_outlet(Velocity u,int face,int p,int q,bool slip=false) const {
     using M=MomentumState;
     const int stride[]={1,box.nx+4,(box.nx+4)*(box.ny+4)};
     const int d=face/2,j=stride[(d+1)%3],k=stride[(d+2)%3];
@@ -68,7 +69,7 @@ struct PredictorBoundary {
     const float sign=std::copysign(1.f,M::dot(n,M::jump(coordinate,p,q)));
     const float inward=sign*M::dot(n,{u[0][p],u[1][p],u[2][p]});
     for (int c=0;c<3;++c)
-      u[c][q]=inward>0.f ? u[c][p]-sign*inward*n[c] : u[c][p];
+      u[c][q]=(slip || inward>0.f) ? u[c][p]-sign*inward*n[c] : u[c][p];
     return true;
   }
 
@@ -157,6 +158,10 @@ struct PredictorBoundary {
       if (mark==-100) return;
       if (mark==-1 || mark==-14) x[q] = data[f][i*fields+c];
       else if (mark==-5 || mark==-50) x[q] = velocity ? data[f][i*fields+c] : x[p];
+      else if (mark==-3) {
+        if (!velocity) x[q]=x[p];
+        else if (c==2 && (!vertex[0] || !curved_outlet(u,f,p,q,true))) supported=false;
+      } else if (mark==-60 && reverse_flow) x[q]=x[p];
       else if (mark==-2 || CorrectionGrid::outlet(mark)) {
         if (!velocity) x[q] = x[p];
         else if (c==2 && vertex[0]) {

@@ -30,13 +30,14 @@ template<class Inlet>
     const auto& face = faces[d];
     switch (face.marker) {
       case -100:
-      case -6: // Pressure outlet with retained scalar ghost.
+      case -60: case -6: // Pressure outlet with retained scalar ghost.
         continue;
       case -1:
         if (!std::isfinite(face.value)) return false;
         if (!inlet(d,*link[d])) return false;
         a.rhs += *link[d]*face.value;
         break;
+      case -3: // Slip boundary.
       case -2: // Zero-gradient outlet.
       case -5: // Adiabatic wall.
         a.center -= *link[d];

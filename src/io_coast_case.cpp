@@ -186,7 +186,7 @@ struct Records {
   }
 };
 
-Values read_deck(const Path& path) {
+Values read_deck(const Path& path,const SharedInput& shared) {
   Records rows(path);
   Values values;
   auto row=[&](const std::string& names, bool directory=false) {
@@ -207,14 +207,17 @@ Values read_deck(const Path& path) {
   row("statdir",true);
   row("form");
   row("read_restart write_restart");
-  row("restart_regrid_replace_mesh");
+  if (!shared) row("restart_regrid_replace_mesh");
   row("lstep");
   row("stepsave");
   row("stepplot");
   row("sgs_viscosity");
   row("dyn_restart_stress");
   row("cs0");
-  row("turbstat turbread statistics_start_step");
+  if (shared) {
+    row("turbstat turbread");
+    values.add("input.statistics_start_step",{rows.at,"0"});
+  } else row("turbstat turbread statistics_start_step");
   row("reserved");
   row("itnum");
   row("tlast");
@@ -241,6 +244,15 @@ Values read_deck(const Path& path) {
   row("frequency start_time");
   row("compressible");
   row("sigma length");
+  if (shared.kind==SharedInput::bluff) {
+    values.add("input.restart_regrid_replace_mesh",{rows.at,"false"});
+  } else if (shared) {
+    auto compatibility=rows.next();
+    require(compatibility.size()==2 && lower(compatibility.front())=="legacy_pdf_compatibility",
+            rows.at+" missing PDF compatibility flag");
+    values.add("models.legacy_pdf_compatibility",{rows.at,compatibility.back()});
+    row("restart_regrid_replace_mesh");
+  }
   row("mixing cd_mode cd");
   rows.named(values,true);
   return values;
@@ -406,11 +418,36 @@ Path relative_path(std::string text, const std::string& key, bool deck_directory
   return path.lexically_normal();
 }
 
-// The unlinked four-step deck has distinct positional controls and does
-// not use the runtime-conformal mesh or Scheme D restart sidecars. Its
-// mesh source and spray records are checked before accepting the case.
-bool spray_deck(const CoastCase& c) {
-  return !c.json && c.fuel_name=="kerosene" && c.mechanism=="4_step";
+void read_initial(Values& v,CoastCase& c) {
+  require(!c.json && !c.spray() && !c.turbread && c.start_time==0.f,
+          "zero-time start requires a gas deck without sampling history");
+  std::ifstream file(c.root/"initial.d");
+  std::string key,profile,extra;
+  int version{};
+  require((file>>key>>version>>profile) && key=="HUNDUN_INITIAL" && version==1,
+          "missing or invalid initial.d for a zero-time gas start");
+  auto& a=c.initial;
+  if (c.shared.kind==SharedInput::paired) {
+    require(profile=="two_stream" &&
+            (file>>a.lean>>a.rich>>a.fuel>>a.progress>>a.sign>>a.consumed) &&
+            a.lean>=0 && a.rich>=0 && a.lean!=a.rich && a.consumed>=0 &&
+            std::abs(a.sign)==1., "initial.d: two_stream reference");
+  } else if (c.shared.kind==SharedInput::jet) {
+    require(profile=="inlet","initial.d: expected inlet");
+  } else {
+    if (c.shared.kind==SharedInput::bluff) {
+      require(profile=="wake" && (file>>a.center>>a.width>>a.temperature),
+              "initial.d: expected wake center, width and temperature");
+    } else {
+      require(profile=="annulus" && c.mixing=="tcr" &&
+              (file>>a.center>>a.radius>>a.width>>a.temperature>>a.phi) &&
+              a.radius>0. && a.phi>0., "initial.d: expected JL4 annulus");
+    }
+    require(a.width>0. && a.temperature>0.,"invalid initial temperature or length");
+  }
+  require(!(file>>extra) && file.eof(),"initial.d: unexpected values");
+  std::ifstream record(c.root/"initial.d");
+  v.parameters<<"initial="<<record.rdbuf()<<'\n';
 }
 
 void read_primary(Values& v, CoastCase& c) {
@@ -461,10 +498,10 @@ void read_primary(Values& v, CoastCase& c) {
   }
   c.fuel_name=v.get<std::string>("input.fuel");
   c.mechanism=v.get<std::string>("input.mechanism");
-  const bool spray=spray_deck(c);
+  const bool spray=c.spray();
   for (std::size_t i=0; i<c.icycl.size(); ++i) {
     // This spray deck transports Z and h in the PDF system only.
-    const bool inactive=spray && (i==4 || i==5);
+    const bool inactive=(spray || c.shared) && (i==4 || i==5);
     require(inactive ? c.icycl[i]==0 : c.icycl[i]>0,"unsupported flow/PDF cycle count");
   }
   c.co2_content=v.get<float>("input.co2_content");
@@ -507,30 +544,105 @@ void read_primary(Values& v, CoastCase& c) {
     v.parameters<<"tcr.scale="<<c.tcr_scale<<"\ntcr.da="<<c.tcr_da<<"\ntcr.weak="<<c.tcr_weak<<'\n';
   }
 
-  require(c.read_restart && c.read_pdf && !c.load_bal && !c.restart_regrid_replace_mesh &&
-          c.form,"expected a formatted, aligned flow and PDF restart without remapping");
+  require(c.read_restart==c.read_pdf && !c.load_bal && !c.restart_regrid_replace_mesh &&
+          c.form,"expected paired flow and PDF inputs without remapping");
+  if (!c.read_restart) read_initial(v,c);
   require(c.write_restart==c.write_pdf,"a restartable reacting case requires paired flow/PDF saves");
   require(c.lstep>0 && c.itnum>0 && c.stepsave>0 && c.stepplot>0 && c.tlast>0,
           "invalid lstep, itnum, stepsave, stepplot or tlast");
   require(c.cflmin>=0 && c.cflmin<=c.cfl_ok && c.cfl_ok<=c.cflmax && c.cfl_ok>0,
           "invalid CFL interval or target");
-  require(c.sgs_viscosity==(spray ? "smagorinsky" : "vreman") && c.cs0>0 &&
+  const bool lilly=c.shared && c.sgs_viscosity=="dyn_stress_lilly";
+  require((lilly || c.sgs_viscosity==(spray ? "smagorinsky" : "vreman")) && c.cs0>0 &&
           !c.dyn_restart_stress && (c.compressible || c.mixing=="tcr"),
           "unsupported flow or SGS model");
   require(c.pressure>0 && c.visco>0 && c.rhoair>0 && c.rhojet>0 && c.length>0,
           "invalid reference state or boundary length");
-  require((spray ? !c.chemkin_format :
+  if (c.shared) {
+    require(c.compressible && c.mixing=="iem" && c.burn && c.solver=="vode" &&
+            c.co2_content==0 && (c.h2_content==0 || c.h2_content==1) && !c.turbread &&
+            !c.turbstat,"unsupported shared LES controls");
+    for (auto name:{c.fuel_name,c.mechanism})
+      require(!name.empty() && name.find_first_not_of(
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==std::string::npos,
+          "invalid mechanism component");
+  } else require((spray ? !c.chemkin_format :
            c.fuel_name=="methane" && c.mechanism=="jl4" && c.chemkin_format) &&
           c.burn && c.solver=="vode" && c.co2_content==0 && c.h2_content==0,
           "expected linked JL4 or a built-in four-step kerosene spray mechanism");
   require(c.pdf && c.fields==JlSpecies::fields && c.noise_reduction &&
           (c.mixing=="iem" || c.mixing=="tcr") &&
           (spray || c.cd_mode=="manual") && c.cd>0,"unsupported PDF fields or mixing controls");
-  require((spray || !c.turbstat) && !c.turbread && c.statistics_start_step>=0 && !c.phase_averaging &&
+  require((!c.turbread || c.turbstat) && c.statistics_start_step>=0 && !c.phase_averaging &&
           !c.restart_phase_averaging,"unsupported statistics or phase averaging");
   require(!c.read_heat_release_rate && !c.radiate && !c.ignite &&
           c.species_output=="mass_fraction","unsupported heat, ignition or species output controls");
   c.fuel=c.root/"Fuels"/c.fuel_name/c.mechanism;
+}
+
+void read_shared(Values& v,CoastCase& c) {
+  auto& a=c.shared;
+  const bool bluff=a.kind==SharedInput::bluff;
+  const std::string prefix=bluff ? "bluff_shared_control." :
+                           a.kind==SharedInput::jet ? "j12." : "research_shared.";
+  const char* file=bluff ? "bluff_shared.d" :
+                   a.kind==SharedInput::jet ? "j12_shared.d" : "research_shared.d";
+  Records(c.root/file).named(v);
+  a.tcr=v.get<bool>(prefix+"shared_tcr");
+  a.first=v.get<int>(prefix+"start_step");
+  a.dt=v.get<float>(prefix+"fixed_dt");
+  a.snapshot=v.get<int>(prefix+"snapshot_every");
+  v.get<bool>(prefix+"diagnostics");
+  if (!bluff) {
+    require(v.get<bool>(prefix+"shared_enabled") && !v.get<bool>(prefix+"halo_diagnostic_only"),
+            "expected a shared LES continuation");
+    v.get<bool>(prefix+"transport_trace");
+    a.refine=v.get<int>(prefix+"wiener_refine_factor");
+    a.rounds=v.get<int>(prefix+"halo_exchange_rounds");
+    require(v.get<std::string>("models.pdf_wiener_model")=="schmidt" &&
+            v.get<float>("models.pdf_wiener_sct")==.7f &&
+            v.get<float>("models.pdf_wiener_sc_mol")==.7f,"unsupported Wiener scaling");
+  } else {
+    a.start_time=v.get<double>(prefix+"start_time");
+    v.get<int>(prefix+"mid_steps");
+    v.get<int>(prefix+"window_steps");
+    Records(c.root/"bluff_native.d").named(v);
+    require(!v.get<bool>("bluff_native_control.zero_only") &&
+            v.get<bool>("bluff_native_control.native_restore")==c.read_restart &&
+            v.get<float>("bluff_native_control.fixed_dt")==a.dt,"bluff history mismatch");
+  }
+  a.seed=v.get<int>("models.tcr_wiener_counter_seed");
+  require(c.read_restart || (a.first==0 && a.start_time==0.),"fresh LES history must start at zero");
+  require(a.first>=0 && a.dt>0 && a.snapshot>0 && a.rounds>=1 && a.rounds<=8 &&
+          (a.refine==1 || a.refine==2 || a.refine==4),"invalid shared time or stencil");
+  require(v.get<bool>("models.legacy_pdf_compatibility"),"expected legacy PDF format");
+  for (std::string name:{"tcr_root_transport","tcr_root_scientific_gate","tcr_root_source_control",
+                         "tcr_root_spatial_transport","tcr_root_restart_readback_check",
+                         "tcr_root_operator_budget","tcr_pdf_restart_respread"}) {
+    auto key="models."+name;
+    if (v.items.count(key)) require(!v.get<bool>(key),"unrecognized shared model extension "+name);
+  }
+  c.pressure_solver_backend=v.get<std::string>("models.pressure_solver_backend");
+  if (v.items.count("models.pressure_solver_fallback"))
+    require(v.get<std::string>("models.pressure_solver_fallback")=="none","pressure fallback");
+  if (v.items.count("models.pressure_solver_report_frequency"))
+    c.pressure_solver_report_frequency=v.get<int>("models.pressure_solver_report_frequency");
+  require(c.pressure_solver_backend=="legacy_iccg" ||
+          c.pressure_solver_backend=="hypre_ij_boomeramg","unknown LES pressure backend");
+  c.high_mach_tvd_threshold=.6f;
+  c.screen_file="screen";
+  c.log_dir="Log";
+  c.info_dir="Info";
+  c.performance_monitor=true;
+  c.boundary=c.root/"boundary_conditions.d";
+  c.vtk=c.root/"vtk_output.d";
+  std::string tag;
+  require((std::ifstream(c.decomp/"config")>>tag>>c.ranks) && tag=="Globals:" &&
+          c.ranks>0 && c.ranks<=1000,"missing decomposition");
+  c.blocks_x=c.ranks;
+  c.blocks_z=1;
+  c.parameters=v.parameters.str();
+  v.done();
 }
 
 void read_controls(Values& v, CoastCase& c) {
@@ -543,7 +655,7 @@ void read_controls(Values& v, CoastCase& c) {
   c.log_dir=output("log_dir","Log");
   c.info_dir=output("info_dir","Info");
   c.screen_file=output("screen_file","Log/screen");
-  if (spray_deck(c)) {
+  if (c.spray()) {
     // This deck omits time_control and the legacy velocity clip. Preserve
     // the reported defaults and the original relaxation data for comparison.
     c.time_step_max=-1.f;
@@ -584,7 +696,7 @@ void read_models(Values& v, CoastCase& c) {
   c.jacobian_backend=v.get<std::string>("models.chemistry_jacobian_backend");
   c.dvode_mf=v.get<int>("models.chemistry_dvode_mf");
   c.dvode_fallback_mf22=v.get<bool>("models.chemistry_dvode_fallback_mf22");
-  const bool spray=spray_deck(c);
+  const bool spray=c.spray();
   if (!spray) {
     c.ode_detail_report_frequency=v.get<int>("models.chemistry_ode_detail_report_frequency");
     c.vode_initial_step_fraction=v.get<double>("models.chemistry_vode_initial_step_fraction");
@@ -789,7 +901,7 @@ void read_companions(CoastCase& c) {
   c.boundary=c.root/"boundary_conditions.d";
   c.ibm=c.root/"ibm_mesh.d";
   c.vtk=c.root/"vtk_output.d";
-  const bool spray=spray_deck(c);
+  const bool spray=c.spray();
   if (spray) {
     read_spray_mesh(c);
   } else {
@@ -798,7 +910,9 @@ void read_companions(CoastCase& c) {
   }
   // The corresponding readers own boundary selectors, VTK field names,
   // CHEMKIN data and rank-local restart records.
-  require(fs::is_directory(c.restart),"missing "+c.restart.string());
+  if (c.read_restart) require(fs::is_directory(c.restart),"missing "+c.restart.string());
+  else require(c.time_step_cap_enabled && c.time_step_max>0.,
+               "zero-time JL4 start needs a positive step ceiling");
   for (const auto& file : {c.boundary,c.vtk,c.fuel/"chemistry.d",c.fuel/"therm.d"})
     require(fs::is_regular_file(file),"missing "+file.string());
 
@@ -822,7 +936,21 @@ void read_companions(CoastCase& c) {
   require(row.size()==2,probe.name+" expected probe controls in record 4");
   c.probe=Value{probe.at,row[0]}.as<bool>();
   c.probe_step=Value{probe.at,row[1]}.as<int>();
-  require(!c.probe,probe.at+" active probes unsupported");
+  if (c.probe) {
+    const auto size=probe.next();
+    require(size.size()==1 && c.probe_step>0,probe.at+" expected number of probes and positive interval");
+    const int count=Value{probe.at,size[0]}.as<int>();
+    require(count>0 && count<=99,probe.at+" probe index must fit two digits");
+    const auto resume=probe.next();
+    require(resume.size()==1,probe.at+" missing probe append flag");
+    c.read_probes=Value{probe.at,resume[0]}.as<bool>();
+    c.probes.resize(count);
+    for (auto& point:c.probes) {
+      const auto xyz=probe.next();
+      require(xyz.size()==3,probe.at+" expected probe x y z in metres");
+      for (int j=0;j<3;++j) point[j]=Value{probe.at,xyz[j]}.as<double>();
+    }
+  }
   if (fs::exists(c.root/"spark.d")) {
     Records spark(c.root/"spark.d");
     const auto enable=spark.fourth();
@@ -860,13 +988,15 @@ int CoastCase::target_step(int initial_step) const {
 }
 
 int CoastCase::cycles(int slot) const {
-  require(slot>=0 && slot<PdfPlan::flow+(fields+1)*JlSpecies::components,"invalid transport slot");
+  const int stride=shared ? int(species.size())+1 : JlSpecies::components;
+  require(slot>=0 && slot<PdfPlan::flow+(fields+1)*stride,"invalid transport slot");
   if (pdf && slot==5) return 0;
   return icycl[std::size_t(std::min(slot,6))];
 }
 
 float CoastCase::tolerance(int slot) const {
-  require(slot>=0 && slot<PdfPlan::flow+(fields+1)*JlSpecies::components,"invalid transport slot");
+  const int stride=shared ? int(species.size())+1 : JlSpecies::components;
+  require(slot>=0 && slot<PdfPlan::flow+(fields+1)*stride,"invalid transport slot");
   return tol[std::size_t(std::min(slot,6))];
 }
 
@@ -876,23 +1006,55 @@ bool is_coast_json(const Path& file) {
   return coupled_case(root) || release_case(root) || yyjson_equals_str(yyjson_obj_get(root,"format"),"coast-jl4-iem");
 }
 
+// The CLI, application API and partition runner must agree before any
+// rank opens a mesh. A named file wins. Use the same directory precedence
+// as the historical CLI, retaining the product JSON schema separately.
+CaseSource case_source(const Path& root) {
+  Path file=root;
+  if (fs::is_directory(root)) {
+    if (fs::exists(root/"input.d")) file/="input.d";
+    else if (fs::exists(root/"coast.in")) file/="coast.in";
+    else if (fs::is_regular_file(root/"case.json")) file/="case.json";
+    else return {root,CaseSource::product};
+  }
+  if (file.filename()=="coast.in") {
+    const auto dir=file.has_parent_path()?file.parent_path():Path(".");
+    return {dir,CaseSource::partitions};
+  }
+  if (file.filename()=="input.d" ||
+      (file.extension()==".json" && fs::is_regular_file(file) && is_coast_json(file)))
+    return {file,CaseSource::deck};
+  return {root,CaseSource::product};
+}
+
 CoastCase read_coast_input(const Path& input) {
   CoastCase c;
   c.input=fs::absolute(input.empty() ? Path(".") : input).lexically_normal();
   if (fs::is_directory(c.input)) {
-    if (fs::exists(c.input/"input.d")) c.input/="input.d";
-    else {
-      require(fs::exists(c.input/"case.json") && !fs::exists(c.input/"coast.in"),
-              c.input.string()+" specify input.d, case.json or coast.in explicitly");
-      c.input/="case.json";
-    }
+    const auto source=case_source(c.input);
+    require(source.kind==CaseSource::deck,c.input.string()+" expected a physical deck");
+    c.input=source.input;
   }
   c.json=c.input.extension()==".json";
   c.root=c.input.parent_path();
   require(c.json || c.input.filename()=="input.d","expected input.d or a COAST JSON file");
   try {
-    auto values=c.json ? read_json(c.input,c) : read_deck(c.input);
+    if (!c.json) {
+      auto detect=[&](const char* file,SharedInput::Kind kind) {
+        if (!fs::is_regular_file(c.root/file)) return;
+        require(!c.shared,"ambiguous LES history controls");
+        c.shared.kind=kind;
+      };
+      detect("j12_shared.d",SharedInput::jet);
+      detect("research_shared.d",SharedInput::paired);
+      detect("bluff_shared.d",SharedInput::bluff);
+    }
+    auto values=c.json ? read_json(c.input,c) : read_deck(c.input,c.shared);
     read_primary(values,c);
+    if (c.shared) {
+      read_shared(values,c);
+      return c;
+    }
     read_controls(values,c);
     read_models(values,c);
     values.done();

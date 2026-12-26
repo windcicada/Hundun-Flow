@@ -120,7 +120,7 @@ directory move in a separate mechanical commit.
 
 ## Historical option map
 
-These are the existing inputs for the [GTMC reference run](../releases/gtmc-p10k.md).
+These are the existing inputs for the GTMC reference run.
 The middle column gives the owning decision for a future migration.
 No new input aliases are defined by this table. All listed Boolean
 switches were set to `1` in that run. Unset retains the ordinary choice.
@@ -138,7 +138,7 @@ workspace. Check actual calls before declaring a route active.
 | `HF_P8_PDF_START_STEP` | Positive imported step, 32000 here. Unset disables special PDF startup | Inspect initial material and matched previous layer on first continuation |
 | `HF_P8_MATCH`, `HF_P8_DONOR`, `HF_P8_PROJECTION` | Specific-volume start temperature and h limiter, bound repair, full-step projection in dependency order | Compare per-pass bounds, boundary rows and plan identity |
 | `HF_P9_LOCAL` | Local ESF correction sweeps with full terminal audit | `esf_local_mpi_2` and step replay |
-| `HF_P10_CUTS` | Per-axis global cut faces, unset for regular decomposition | Reuse the [partition specification](../releases/gtmc-p10b.md#reproduction) and check ownership |
+| `HF_P10_CUTS` | Per-axis global cut faces, unset for regular decomposition | Reuse the partition specification and check ownership |
 
 The gate in `development_options()` accepts unset or `1` for the
 Boolean keys. Match requires the start step, donor requires match,
@@ -173,7 +173,7 @@ same case and restart exercise its replacement.
 * For an exact restart compare continuous and resumed accepted fields,
   both face histories, each transport component, metadata and diagnostics.
   Compare cumulative quantities over a common interval. The
-  [published GTMC window](../releases/gtmc-p10k.md) is an example with
+  published GTMC window is an example with
   exact field and face readback. It covers the strict path only.
 
 The test names are [CTest selectors](../../tests/CMakeLists.txt),

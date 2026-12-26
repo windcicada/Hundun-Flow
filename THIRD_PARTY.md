@@ -17,8 +17,7 @@
 
 The following projects were inspected only for public mathematics, data-layout concepts,
 resource-lifecycle ideas, or replacement capability. They are not copied into, linked by, or
-required at runtime by HUNDUN-FLOW. Exact evidence paths and adoption decisions are frozen in
-`docs/references/2026-08-13-hundun-v04-public-lifecycle-survey.md` and its TSV ledger.
+required at runtime by HUNDUN-FLOW. The source and scope are described below.
 
 ### OpenFOAM-dev
 
@@ -70,9 +69,8 @@ required at runtime by HUNDUN-FLOW. Exact evidence paths and adoption decisions 
   mole-fraction pseudo-air coefficients.
 - Licensing boundary: that pinned example-data repository does not provide a
   license grant for the record, and the parent Cantera repository's license is
-  not asserted to cover it. HUNDUN neither redistributes the YAML/mechanism nor
-  links Cantera at runtime; it records only the directly mole-weighted O2/N2
-  numerical scientific values and makes no upstream-license claim for them.
+  not asserted to cover it. This fixed-air model uses only the mole-weighted O2/N2
+  values. The input record is not redistributed.
 
 ### Published transport-model mathematics
 
@@ -96,3 +94,19 @@ required at runtime by HUNDUN-FLOW. Exact evidence paths and adoption decisions 
   reasonableness check, not as the source of those exact rounded values.
   HUNDUN owns the implementation and tests; no publication or third-party
   source text is copied.
+
+## Optional runtime dependencies and example preparation
+
+- [DVODE](https://netlib.org/ode/) by Peter N. Brown, George D. Byrne and
+  Alan C. Hindmarsh, with reference [LINPACK](https://netlib.org/linpack/)
+  and [BLAS](https://netlib.org/blas/). The optional builder in
+  [tools/dvode.py](tools/dvode.py) checks ten external source files and
+  builds a local archive. These files and the resulting library are
+  external to this distribution. Review their terms before redistribution.
+- The subsonic gas turbine example uses a separately installed
+  [HYPRE](https://github.com/hypre-space/hypre) IJ library with MPICH.
+- The [example preparer](examples/README.md) reads the user's Cantera data
+  for GRI-Mech 3.0 and the hydrogen phase. Their original mechanism files
+  and the generated kinetic tables stay on the user's system. The reduced
+  four-reaction gas turbine input is the JL4 dataset from the previous
+  public Hundun-Flow methane example. No solver checkpoint is required.

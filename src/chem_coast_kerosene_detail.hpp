@@ -40,8 +40,11 @@ class CoastKerosene {
   const Tuple& formation() const noexcept { return formation_; }   // J/kmol
 
   template<std::size_t Fields>
-  PdfRecovery<7, Fields> recovery() const {
+  PdfRecovery<7, Fields> recovery(bool acoustic=false) const {
     if (Fields != std::size_t(plan_.fields)) throw std::invalid_argument("PDF field count");
+    // Legacy decks retain the original repair policy. The pressure-work
+    // solve needs an invertible enthalpy on the actual shared NASA range.
+    if (acoustic) return {table_, kGas, lower_, upper_, true};
     return {table_, kGas, 273.15f};
   }
 
@@ -50,6 +53,7 @@ class CoastKerosene {
 
  private:
   static constexpr double kGas = 8314.3f;  // Native real literal, J/(kmol K)
+  double lower_{}, upper_{};
   PdfPlan plan_;
   int vapor_{};
   std::array<PdfSpecies, 7> table_{};

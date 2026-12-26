@@ -20,3 +20,8 @@ if(HUNDUN_ENABLE_REACTING_CANTERA)
   target_include_directories(gas_fields_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
   target_link_libraries(gas_fields_test PRIVATE hundun_solver hundun_portable_cantera)
 endif()
+
+add_executable(flow_acoustic_test unit/flow_acoustic_test.cpp)
+target_compile_features(flow_acoustic_test PRIVATE cxx_std_20)
+target_include_directories(flow_acoustic_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+add_test(NAME flow_acoustic COMMAND flow_acoustic_test)

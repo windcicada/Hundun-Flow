@@ -3,6 +3,7 @@
 
 #include "chem_coast_kerosene_detail.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <locale>
 #include <sstream>
@@ -93,8 +94,11 @@ CoastKerosene::CoastKerosene(const Path& directory, int fields,
     weight_[i] = molecular_weight(line,k);
     auto& row = table_[i];
     row.split = number(line.substr(65,8));
-    require(row.split == 1000. && number(line.substr(45,10)) < row.split &&
-            number(line.substr(55,10)) > row.split, "four-step temperature split");
+    const double lo=number(line.substr(45,10)), hi=number(line.substr(55,10));
+    require(row.split == 1000. && lo>0. && lo<row.split && hi>row.split,
+            "four-step temperature split");
+    lower_=std::max(lower_,lo);
+    upper_=count ? std::min(upper_,hi) : hi;
     for (std::size_t j=0; j<14; ++j) {
       if (j%5 == 0) require(bool(std::getline(file,line)), "short NASA7 record");
       const auto x = number(line.substr((j%5)*15,15));

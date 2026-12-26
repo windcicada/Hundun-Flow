@@ -7,7 +7,7 @@ earlier supplied-system validation. Both are stage comparisons.
 
 The initial development milestone adds reference PDF kernels and registers IEM on the strict
 transport path. The tested source (`a810a9b`)
-uses the same strict defaults as [the previous release](../releases/gtmc-m1.md).
+uses the same strict defaults as the previous release.
 At that revision COAST did not advance a full step. See the
 [coupled driver](coast-run.md) for the current input and restart path.
 

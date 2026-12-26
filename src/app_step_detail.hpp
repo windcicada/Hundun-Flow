@@ -11,19 +11,26 @@
 
 namespace hundun::detail {
 
+struct SprayRun;
 struct CaseConfig {
   int step{}, sweeps{};
   float time{};
   std::uint64_t identity{}, expected_case{}, expected_state{};
+  SprayRun* spray{};
+  // Numeric controls are independent of reporting and input syntax.
+  float tvd_mach{.6f}, cap{}, growth{};
+
+  float time_step(float proposal,float previous) const {
+    if (growth>1.f && proposal>previous) proposal=std::min(proposal,previous*growth);
+    return cap>0.f ? std::min(proposal,cap) : proposal;
+  }
 };
 
-struct SprayRun;
 struct CoastStepLog {
-  SprayRun* spray{};
   CoastScreen* screen{};
   std::vector<FlowSweep> flow;
   std::vector<PdfResult> rows;
-  float dt_before{}, tvd_mach{.6f}, cap{}, growth{};
+  float dt_before{};
 };
 
 std::uint64_t coast_state_id(const CoastBlock&);

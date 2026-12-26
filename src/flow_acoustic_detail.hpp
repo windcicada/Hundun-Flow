@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#pragma once
+
+#include "pdf_recovery_detail.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+
+namespace hundun::detail {
+
+// Physical realizations only. Temperatures in K, densities in kg/m^3,
+// formation-inclusive specific enthalpy and work in J/kg, cp in J/(kg K).
+template<std::size_t Fields>
+struct AcousticState {
+  std::array<double,Fields> h{}, rho{}, t{}, cp{}, rho_old{};
+  double density{}, temperature{}, old_density{};
+  double drhodp{}, sound{}; // kg/(m^3 Pa), m/s
+  double work{}, energy_error{}, mass_error{}; // J/kg, J/kg, dimensionless
+};
+
+namespace acoustic {
+
+// Form a single mixture polynomial on the common temperature interval
+// of the active species. A pressure trial normally reuses this interval.
+template<std::size_t Species, std::size_t Fields, class Scalar>
+class Mixture {
+  const PdfRecovery<Species,Fields>& model;
+  const Scalar& q;
+  double lower{}, upper{};
+  std::array<double,6> a{};
+
+  void select(double t) noexcept {
+    lower=0.;
+    upper=model.maximum_temperature;
+    a.fill(0.);
+    for (std::size_t j=0;j<Species;++j) {
+      if (q[j]==0.) continue;
+      const auto& row=model.table[j];
+      const bool high=t>row.split;
+      if (high) lower=std::max(lower,row.split);
+      else upper=std::min(upper,row.split);
+      const auto& coeff=high ? row.high : row.low;
+      for (std::size_t k=0;k<a.size();++k) a[k]+=double(q[j])*coeff[k];
+    }
+  }
+
+public:
+  double gas{}; // mixture gas constant, J/(kg K)
+
+  Mixture(const PdfRecovery<Species,Fields>& m,const Scalar& field) noexcept
+      : model(m), q(field) {}
+
+  bool prepare() noexcept {
+    double sum=0.;
+    for (std::size_t j=0;j<Species;++j) {
+      if (!(q[j]>=0.) || !std::isfinite(model.table[j].split)) return false;
+      sum+=double(q[j]);
+    }
+    gas=model.gas_constant*sum;
+    return gas>0. && std::isfinite(gas);
+  }
+
+  // Evaluate h and its derivative on the same branch of the NASA7 table.
+  // Safeguard Newton steps in T without clipping or repairing the target h.
+  bool invert(double target,double& t,double& cp,double& error) noexcept {
+    if (!std::isfinite(target)) return false;
+    double lo=model.minimum_temperature, hi=model.maximum_temperature;
+    for (int it=0;it<64;++it) {
+      if (!(t>lower && t<=upper)) select(t);
+      double h=t*a[4]/5.;
+      cp=a[4];
+      for (int j=4;j>0;--j) {
+        h=(a[j-1]/j+h)*t;
+        cp=a[j-1]+cp*t;
+      }
+      cp*=model.gas_constant;
+      error=(h+a[5])*model.gas_constant-target;
+      if (!(cp>gas) || !std::isfinite(cp) || !std::isfinite(error)) return false;
+      const double scale=std::max(std::abs(target),cp*t);
+      if (std::abs(error)<=32.*std::numeric_limits<double>::epsilon()*scale)
+        return true;
+      if (error>0.) hi=t;
+      else lo=t;
+      const double trial=t-error/cp;
+      const double next=trial>=lo && trial<=hi ? trial : .5*(lo+hi);
+      if (next==t) return false;
+      t=next;
+    }
+    return false;
+  }
+};
+} // namespace acoustic
+
+// Each y[i] holds specific moles [kmol/kg] followed by h [J/kg] after
+// transport and chemistry but BEFORE pressure work. Every trial reuses
+// this same input. p0 is absolute, p_old and p_now are gauge pressures,
+// and adv_pa is pressure advection or the conservative mechanical
+// contribution expressed at the old specific volume. All are in Pa.
+// response is d(pressure impulse)/d(p_now) at fixed transport.
+// The caller owns the temporal mass history separately from old_density,
+// which refers to this unworked mixture at the old absolute pressure.
+template<std::size_t Species, std::size_t Fields, class Ensemble>
+bool acoustic_state(const PdfRecovery<Species,Fields>& model,const Ensemble& y,
+                    double p0,double p_old,double p_now,double adv_pa,
+                    AcousticState<Fields>& out,double response=1.) noexcept {
+  const double initial=p0+p_old, pressure=p0+p_now;
+  const double impulse=(p_now-p_old)+adv_pa;
+  if (!(p0>0. && initial>0. && pressure>0. && model.gas_constant>0. &&
+        model.minimum_temperature>0. && model.minimum_temperature<model.maximum_temperature) ||
+      !std::isfinite(initial) || !std::isfinite(pressure) ||
+      !std::isfinite(impulse)) return false;
+  AcousticState<Fields> state{};
+  double old_volume=0., volume=0., weighted=0., slope=0.;
+  for (std::size_t i=0;i<Fields;++i) {
+    const auto& field=y[i];
+    acoustic::Mixture mix(model,field);
+    double t=std::max(300.,model.minimum_temperature), cp{}, error{};
+    if (!mix.prepare() || !mix.invert(field[Species],t,cp,error)) return false;
+    const double old_v=mix.gas*t/initial;
+    const double dh=impulse*old_v;
+    state.rho_old[i]=1./old_v;
+    state.h[i]=double(field[Species])+dh;
+    if (dh!=0. && !mix.invert(state.h[i],t,cp,error)) return false;
+    const double v=mix.gas*t/pressure;
+    state.t[i]=t;
+    state.cp[i]=cp;
+    state.rho[i]=1./v;
+    if (!(state.rho[i]>0. && state.rho_old[i]>0.) ||
+        !std::isfinite(state.rho[i]) || !std::isfinite(state.rho_old[i])) return false;
+    old_volume+=old_v;
+    volume+=v;
+    weighted+=v*t;
+    slope+=mix.gas*old_v/cp;
+    state.energy_error+=((state.h[i]-field[Species])-dh)+error;
+  }
+  state.old_density=double(Fields)/old_volume;
+  state.density=double(Fields)/volume;
+  state.temperature=weighted/volume;
+  state.work=impulse*old_volume/double(Fields);
+  state.energy_error/=double(Fields);
+  state.mass_error=state.density*volume/double(Fields)-1.;
+  // d(1/H)/dp = (response * <R_i v_old,i / cp_i> - <v_i>)/p_abs.
+  state.drhodp=(state.density/pressure)*(1.-response*slope/volume);
+  if (!(state.drhodp>0.) || !std::isfinite(state.drhodp)) return false;
+  state.sound=1./std::sqrt(state.drhodp);
+  if (!std::isfinite(state.temperature) || !std::isfinite(state.old_density) ||
+      !std::isfinite(state.work) || !std::isfinite(state.energy_error)) return false;
+  out=state;
+  return true;
+}
+} // namespace hundun::detail

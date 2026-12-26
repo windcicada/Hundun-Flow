@@ -41,19 +41,27 @@ std::string prefix(const CoastBlock& a,int step) {
   return bytes;
 }
 
-void check_map(const double* m,const double* wm) {
+std::array<double,35> reference_map(const double* wm) {
+  std::array<double,35> map{};
   const double mass=wm[0]+2*wm[1]+7.52*wm[6];
   const double u[]={wm[0],2*wm[1],0,0,0,0,7.52*wm[6]};
   const double b[]={0,0,wm[2],0,2*wm[4],0,7.52*wm[6]};
   const double carbon[]={1,0,wm[0]/wm[2],wm[0]/wm[3],0,0,0};
   const double scale=carbon[2]*(wm[2]/mass);
   for (int j=0;j<7;++j) {
-    check(wm[j]==m[j],"molecular weights");
-    const double ell=j==2 || j==3 ? carbon[j]/scale : 0.;
-    check(std::abs(m[7+j]-u[j]/mass)<1.e-14 && std::abs(m[14+j]-b[j]/mass)<1.e-14 &&
-          std::abs(m[21+j]-ell)<1.e-14 && std::abs(m[28+j]-carbon[j])<1.e-14,
-          "progress reference");
+    map[j]=wm[j];
+    map[7+j]=u[j]/mass;
+    map[14+j]=b[j]/mass;
+    map[21+j]=j==2 || j==3 ? carbon[j]/scale : 0.;
+    map[28+j]=carbon[j];
   }
+  return map;
+}
+
+void check_map(const double* m,const double* wm) {
+  const auto ref=reference_map(wm);
+  for (int j=0;j<7;++j) check(ref[j]==m[j],"molecular weights");
+  for (int j=7;j<35;++j) check(std::abs(ref[j]-m[j])<1.e-14,"progress reference");
 }
 
 void check_root(const double* h,int branch) {
@@ -91,6 +99,14 @@ std::string encode(CoastBlock& a,int step) {
   return bytes;
 }
 } // namespace
+
+void start_tcr(CoastBlock& a) {
+  const auto ref=reference_map(a.d("wm"));
+  std::copy(ref.begin(),ref.end(),a.arrays["tcr_map"].allocate<double>(ref.size()));
+  a.arrays["tcr_history"].allocate<double>(3*a.n);
+  a.arrays["tcr_branch"].allocate<int>(a.n);
+  for (auto key:{"tcr_map","tcr_history","tcr_branch"}) a.saved.emplace_back(key);
+}
 
 void init_tcr(CoastBlock& a,const Path& root,int step,bool resume) {
   if (resume) {

@@ -532,7 +532,7 @@ static Status run_application(MPI_Comm communicator,
   // Check once before filesystem/product work; do not add hot halo checks.
   std::uint64_t end_time_bits{};
   std::memcpy(&end_time_bits,&options.end_time,sizeof(end_time_bits));
-  const std::array<std::uint64_t, 17U> control{{
+  const std::array<std::uint64_t, 18U> control{{
       options.steps, options.output_interval, options.restart_interval,
       options.restart_directory.empty() ? 0U : 1U,
       static_cast<std::uint64_t>(options.restart_storage_compatibility),
@@ -541,7 +541,7 @@ static Status run_application(MPI_Comm communicator,
       options.diagnostics_interval, options.restart_source_case.empty() ? 0U : 1U,
       options.observe_mg_cost ? 1U : 0U, options.monitor_interval, end_time_bits, static_cast<std::uint64_t>(options.visit_format),
       static_cast<std::uint64_t>(run.mode), run.trace_stages ? 1U : 0U,
-      options.spray_prefix ? 1U : 0U, options.spray_volume_control ? 1U : 0U}};
+      options.spray_prefix ? 1U : 0U, options.spray_volume_control ? 1U : 0U, options.acoustic ? 1U : 0U}};
   auto minimum = control, maximum = control;
   const int min_status = MPI_Allreduce(MPI_IN_PLACE, minimum.data(),
       static_cast<int>(minimum.size()), MPI_UINT64_T, MPI_MIN, communicator);
@@ -551,6 +551,9 @@ static Status run_application(MPI_Comm communicator,
     return {StatusCode::mpi_failure, kApplicationControlMismatch};
   if (minimum != maximum)
     return {StatusCode::invalid_case, kApplicationControlMismatch};
+  if (options.acoustic && (run.mode!=detail::SolverMode::coast ||
+      options.spray_volume_control || options.spray_prefix))
+    return {StatusCode::invalid_case,kApplicationInput};
   if ((options.spray_prefix || options.spray_volume_control) && (run.mode != detail::SolverMode::coast || options.steps != 1U)) {
     if (!rank) std::fprintf(stderr,"spray options require one coupled COAST archive step\n");
     return {StatusCode::invalid_case, kApplicationInput};
@@ -1528,14 +1531,7 @@ detail::SolverMode detail::case_mode(const std::filesystem::path& root) noexcept
   // Legacy JSON cases retain their recorded semantics. A COAST marker
   // selects its reader even if the runtime is unavailable or unreadable.
   try {
-    std::error_code ec;
-    if (root.filename()=="input.d" || std::filesystem::exists(root/"input.d",ec))
-      return SolverMode::coast;
-    const auto json=root.extension()==".json" ? root : root/"case.json";
-    if (std::filesystem::is_regular_file(json,ec) && is_coast_json(json))
-      return SolverMode::coast;
-    const bool marker=std::filesystem::exists(root/"coast.in",ec);
-    return marker || ec ? SolverMode::coast : SolverMode::strict;
+    return case_source(root).kind==CaseSource::product ? SolverMode::strict : SolverMode::coast;
   } catch (...) {
     return SolverMode::coast;
   }

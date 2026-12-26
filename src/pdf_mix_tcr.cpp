@@ -1658,10 +1658,11 @@ using State=std::array<double,JlSpecies::components>;
 // Instantaneous specific progress source [1/s]. Recover the EOS at the
 // transported enthalpy for each sample and again at the ensemble mean.
 // No integration, active-cell cut or scaling of the subsequent DVODE RHS.
-bool progress(const ReactingModel& model,const double* ell,const State& q,double& source) {
+bool progress(const ReactingModel& model,const double* ell,const State& q,
+              double pressure,double& source) {
   for (int i=0;i<JlSpecies::count;++i) if (q[i]<0) return false;
   double t,rho;
-  if (!model.thermal.invert(q,model.reference_pressure,rho,t)) return false;
+  if (!model.thermal.invert(q,pressure,rho,t)) return false;
   const auto& mechanism=model.reactor.mechanism;
   const JlRates rates(mechanism,t,rho);
   Cell::Moles rhs;
@@ -1895,12 +1896,13 @@ bool mix_tcr(CoastBlock& a,const ReactingModel& model,const ReactingFields& fiel
     const double total=std::accumulate(mean.begin(),mean.end()-1,0.);
     const double fraction=total>0 ? (mean[JlSpecies::ch4]+mean[JlSpecies::o2])/total : -1.;
     double reference=0,pdf=0;
-    bool valid=progress(model,ell,mean,reference);
+    const double pressure=model.acoustic ? fields.pressure[p] : model.reference_pressure;
+    bool valid=progress(model,ell,mean,pressure,reference);
     for (const auto& sample:samples) {
       State q;
       std::copy(sample.begin(),sample.end(),q.begin());
       double rate=0;
-      valid=progress(model,ell,q,rate) && valid;
+      valid=progress(model,ell,q,pressure,rate) && valid;
       pdf+=.25*rate;
     }
     auto& r=roots[p];

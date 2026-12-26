@@ -16,7 +16,9 @@ CorrectionGrid flow_grid(View& a) {
           {a.f("b11"),a.f("b22"),a.f("b33")},{a.f("x"),a.f("y"),a.f("z")},
           a.i("imbflag"),a.f("ajc"),a.f("gam"),a.f("rho"),a.f("drhodp"),
           a.f("drhodt"),a.f("p"),a.dt,a.small,*a.f("uround"),kTvd.selected(a.i("tvd")[3]),
-          a.liquid!=nullptr};
+          a.liquid!=nullptr,
+          a.liquid && a.acoustic ? CorrectionGrid::Views{a.f("xv"),a.f("yv"),a.f("zv")}
+                                 : CorrectionGrid::Views{}};
 }
 
 // Boundary planes use the cyclic order (y,z), (z,x), (x,y). Interior

@@ -1,26 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
 #ifdef HUNDUN_COAST_RUNTIME
 #include "pdf_gas_detail.hpp"
+#include "pdf_shared_detail.hpp"
 #include "io_coast_detail.hpp"
 #include "pdf_reaction_detail.hpp"
 #include <cstdio>
 #include <numeric>
 
 namespace hundun::detail {
-void PdfGas::bind(CoastBlock& a) {
-  const auto& id=phase.identity();
+void PdfGas::bind(CoastBlock& a,bool from_profile) {
+  link_=a.shared ? &a.shared->phase : nullptr;
+  const auto& id=link_ ? link_->identity() : phase.identity();
   rank_=a.rank;
   species_=a.pdf.species;
   fields_=a.pdf.fields;
   stride_=a.pdf.components;
-  closure_=phase.closure();
+  closure_=link_ ? link_->closure() : phase.closure();
   weights_=id.molecular_weights_kg_per_kmol;
   if (int(weights_.size())!=species_ || id.species_names!=a.pdf.names ||
-      closure_>=weights_.size() || !a.has("inlet_blend"))
+      closure_>=weights_.size() || (!link_ && !a.has("inlet_blend")))
     throw std::runtime_error("invalid transported gas layout");
   y_.resize(species_); after_.resize(species_); delta_.resize(stride_); before_.resize(species_);
-  const auto* inlet=a.f("inlet_blend");
   fuel_={};
+  if (link_) {
+    const auto k=std::size_t(a.shared->fuel);
+    fuel_.origin=from_profile ? "initial-stream" : "archived-stream";
+    fuel_.reference.assign(species_,0.);
+    fuel_.reference[k]=1.;
+    fuel_.components.push_back({k,weights_.at(k)*double(1.e-16f)});
+    beta_=a.shared->bilger;
+    intercept_=a.shared->air;
+    if (!rank_) fuel_.describe(id,true);
+    return;
+  }
+  const auto* inlet=a.f("inlet_blend");
   fuel_.reference.resize(species_);
   fuel_.origin="immersed-inlet";
   for (int j=0;j<species_;++j) {
@@ -36,7 +49,8 @@ void PdfGas::bind(CoastBlock& a) {
 }
 
 float PdfGas::fraction(const float* q) const {
-  return float(std::inner_product(beta_.begin(),beta_.end(),q,intercept_));
+  const auto z=float(std::inner_product(beta_.begin(),beta_.end(),q,intercept_));
+  return link_ ? std::clamp(z,0.f,1.f) : z;
 }
 
 // The transported coordinates are kmol/kg. Close the physical fields
@@ -82,7 +96,8 @@ bool PdfGas::viscosity(CoastBlock& a) {
     if (!ok) return;
     double value=0.;
     const double P=flag[p]==1 ? pressure[p] : reference;
-    if (!unpack(mean+p*stride_,1,false) || !phase.viscosity(P,t[p],y_.data(),value) ||
+    if (!unpack(mean+p*stride_,1,false) || !(link_ ?
+        link_->viscosity(t[p],y_.data(),value) : phase.viscosity(P,t[p],y_.data(),value)) ||
         !(value>0. && std::isfinite(value))) {
       ok=error("viscosity",p,0,P,t[p]);
       return;
@@ -112,13 +127,21 @@ bool PdfGas::react(int p,bool allowed,ReactingFields& fields,float dt,ReactingWo
     }
     work.defect=std::max(work.defect,float(std::abs(1.-defect)));
     ++closures_;
+    if (link_) {
+      GasPoint mixed;
+      if (!link_->ph(pressure,h,y_.data(),mixed)) return error("mixed PH",p,i,pressure,h);
+      fields.temperature[offset+i]=float(mixed.t);
+      fields.density[offset+i]=float(mixed.rho);
+    }
     if (!allowed || !pdf_reaction_temperature(fields.temperature[offset+i]) ||
         !fuel_.active(y_.data())) continue;
     GasPoint end;
     unsigned steps=0;
     double heat=0.;
     ++work.active;
-    if (!phase.react(pressure,h,y_.data(),dt,after_.data(),end,heat,steps)) {
+    const bool ok=link_ ? link_->react(pressure,h,y_.data(),dt,after_.data(),heat,steps) :
+                          phase.react(pressure,h,y_.data(),dt,after_.data(),end,heat,steps);
+    if (!ok) {
       work.status=-1;
       return error("reactor",p,i,pressure,h);
     }
@@ -168,7 +191,8 @@ bool PdfGas::refresh(int p,ReactingFields& fields,float* mean,float* variance,
     }
     GasPoint point;
     const double h=q[species_][p];
-    if (!unpack(before_.data(),1,false) || !phase.ph(pressure,h,y_.data(),point))
+    if (!unpack(before_.data(),1,false) || !(link_ ?
+        link_->ph(pressure,h,y_.data(),point) : phase.ph(pressure,h,y_.data(),point)))
       return error("PH",p,i,pressure,h);
     fields.temperature[offset+i]=float(point.t);
     fields.density[offset+i]=float(point.rho);
@@ -198,6 +222,12 @@ void PdfGas::diagnostics(CoastBlock& a,int step) {
   if (!a.rank) std::printf("GAS_CHECK step=%d tuples=%lld negative_Y=%.9g auxiliary_mass_defect=%.9g "
     "auxiliary_over_1e-6=%lld reacted_mass_defect=%.9g abs_heat_W_m3=%.9g\n",
     step,counts[0],peaks[0],peaks[1],counts[1],peaks[2],peaks[3]);
+  if (link_) {
+    double error[]={link_->peak_negative(),link_->peak_mass(),link_->peak_element()};
+    MPI_Allreduce(MPI_IN_PLACE,error,3,MPI_DOUBLE,MPI_MAX,a.comm);
+    if (!a.rank) std::printf("GAS_ENDPOINT_PEAK step=%d repair_kmol_kg=%.9g mass=%.9g element_kmol_kg=%.9g\n",
+                             step,error[0],error[1],error[2]);
+  }
   max_negative_=max_aux_=max_closed_=max_heat_=0.;
   projected_=closures_=0;
 }

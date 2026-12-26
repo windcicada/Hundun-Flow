@@ -132,9 +132,9 @@ bool balance_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
   return true;
 }
 
-// Match the stored face transport, not an instantaneous cell velocity.
-// predict() centers velocity in time and interpolates it independently
-// of density. Its derivative w.r.t. the end ghost is rho_mid*w_ghost*A/2.
+// The spray projection transports midpoint density with the new velocity.
+// Solving a two-endpoint average for the ghost instead would reflect the
+// previous normal error into the next step with unit amplitude.
 bool commit_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
                    const CorrectionGrid& g,float* const* flux,bool trace) {
   const auto* old=a.f("fold");
@@ -160,10 +160,10 @@ bool commit_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
     }
     const auto area=CorrectionGrid::cross(x,y);
     const double weight=low ? g.weight[d][l] : 1.f-g.weight[d][l];
-    const double den=.5*weight*g.interpolate(d,l,mid)*MomentumState::dot(area,area);
+    const double den=weight*g.interpolate(d,l,mid)*MomentumState::dot(area,area);
     if (!(den>0.) || !std::isfinite(den)) { valid=false; return; }
     const double target=flux[d][b];
-    const double before=g.predict(d,l,vertex,past,current,mid).mass;
+    const double before=g.predict(d,l,vertex,current,current,mid).mass;
     const double scale=(target-before)/den;
     FlowWork::OutletShift shift{q,{}};
     for (int i=0;i<3;++i) {
@@ -173,7 +173,7 @@ bool commit_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
       shift.velocity[i]=v-prior;
     }
     work.outlet.push_back(shift);
-    const double after=g.predict(d,l,vertex,past,current,mid).mass;
+    const double after=g.predict(d,l,vertex,current,current,mid).mass;
     if (!std::isfinite(after)) valid=false;
     if (!trace) return;
     const double sign=low?-1.:1.;
@@ -189,7 +189,7 @@ bool commit_outlet(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
   if (trace) {
     MPI_Allreduce(MPI_IN_PLACE,stats,7,MPI_DOUBLE,MPI_SUM,a.comm);
     if (!a.rank) std::printf("OUTLET_STATE mass_kg_s=%.12g before=%.12g centered=%.12g "
-        "L1=%.12g end=%.12g reverse=%.12g start=%.12g\n",stats[0],stats[1],stats[2],
+        "L1=%.12g end=%.12g reverse=%.12g start=%.12g velocity=end density=mid\n",stats[0],stats[1],stats[2],
         stats[3],stats[4],stats[5],stats[6]);
   }
   return true;

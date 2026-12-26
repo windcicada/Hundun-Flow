@@ -85,9 +85,11 @@ struct Partition {
 bool check_identity(CoastBlock& a, CoastMesh& mesh, const Path& runtime,
                     const Path& restart, const std::string& rank, int ranks) {
   const auto identity = contents(runtime / "mesh_identity.txt");
-  const auto label = contents(restart / ("mesh_identity." + rank));
-  require(label == identity + "rank " + std::to_string(a.rank) + "\npurpose restart\n",
-          "restart identity mismatch for domain " + rank);
+  if (!restart.empty()) {
+    const auto label = contents(restart / ("mesh_identity." + rank));
+    require(label == identity + "rank " + std::to_string(a.rank) + "\npurpose restart\n",
+            "restart identity mismatch for domain " + rank);
+  }
   std::istringstream input(identity);
   std::string line;
   std::map<std::string, std::string> meta;
@@ -127,7 +129,7 @@ bool check_identity(CoastBlock& a, CoastMesh& mesh, const Path& runtime,
   a.blocks_z = blocks[2];
 
   const Path saved = restart / "runtime_mesh";
-  if (std::filesystem::exists(saved)) {
+  if (!restart.empty() && std::filesystem::exists(saved)) {
     auto same = [&](const std::string& name) {
       require(contents(saved / name) == contents(runtime / name),
               "restart runtime mesh differs at " + name);
@@ -717,7 +719,8 @@ void mesh_coast_grid(CoastBlock& a,const CoastDecomp& layout,const CoastGrid& gr
   g.boundaries();
   a.linear().exchange(g.x.data(),3,2,2,true);
   a.exchange(g.volume,1);
-  scan_coast_z(surface,grid,g.x,a.i("imbflag"));
+  if (a.shared && surface.empty()) std::fill_n(a.i("imbflag"),a.n,1);
+  else scan_coast_z(surface,grid,g.x,a.i("imbflag"));
   std::vector<float> source(a.n);
   g.immersed(source,true);
   g.metrics();

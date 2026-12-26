@@ -103,6 +103,7 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
   const PdfLayout box{n[0],n[1],n[2]};
   const int components = species+1;
   constexpr bool shared = std::is_same_v<Boundary,PdfPatches> && std::is_same_v<Trace,PdfCounts>;
+  if (bool(time.cd)!=bool(time.root) || (time.cd && (!shared || time.split))) return false;
   int heat=species;
   if constexpr (std::is_same_v<Boundary,PdfPatches>) {
     if (patch.fields<6 || std::size_t(patch.fields-6)<scalars.size() ||
@@ -250,13 +251,20 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
         rhs.fill(0.f);
       }
       rows[q]=a;
-      if (!time.split && e.field && pos[0]==0)
+      if (!time.split && e.field && !time.cd && pos[0]==0)
         time.mixing.rates(box.nx,grid.volume+p,grid.molecular+p,grid.turbulent+p,rates.data());
       for (int j=0; j<width; ++j) {
         const auto* target=!time.split && e.field ? scalars[e.component+j].value : nullptr;
         auto row=a;
         if (j) row.rhs=rhs[j];
-        pdf_time(row,grid,time,p,scalars[slot+j].history[p],rates[pos[0]],target);
+        float beta=rates[pos[0]];
+        if constexpr (shared) if (time.cd && target) {
+          const int z=int(e.component)+j;
+          const int index=p*components+(patch.order ? patch.order[z] : z);
+          const float m=(grid.turbulent[p]+grid.molecular[p])/std::pow(std::abs(grid.volume[p]),2.f/3.f);
+          beta=.5f*m*time.cd[index]*std::pow(time.root[index],1.f/3.f);
+        }
+        pdf_time(row,grid,time,p,scalars[slot+j].history[p],beta,target);
         if (!j) rows[q]=row;
         else sources[j-1][q]=row.rhs;
       }
@@ -284,7 +292,12 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     }
     // Gas-only decks keep the incoming overlap on both sweeps.
     box.each(1,[&](const int*,int p,int q) { x[q] = scalar.value[p]; });
-    if (e.component<std::size_t(grouped)) {
+    if (time.cd && e.field) {
+      // The physical component changes the diagonal as well as the RHS.
+      // Keep the packed halo sweep, but never reuse another species' DILU.
+      workspace.reset();
+      assemble(e,slot,std::integral_constant<int,1>{});
+    } else if (e.component<std::size_t(grouped)) {
       if (const auto lane=e.component%tile) {
         const auto& b=sources[lane-1];
         box.each(0,[&](const int*,int,int q) { rows[q].rhs=b[q]; });

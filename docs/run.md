@@ -1,64 +1,15 @@
-# 安装、运行与续算
+# 运行入口
 
-HUNDUN-FLOW 使用 C++17、MPI 和 FP64。当前生产入口采用 CN/BE 外迭代压力耦合，
-Vreman LES、有限速率化学、ESF/TPDF 和拉格朗日喷雾按算例显式配置。
-动态混合提供 `cdphyso_dynamic_v1` 与 `dyn711_v1`，模型身份随 Restart 保存。
+## 从零时刻开始的 LES
 
-## 源码构建
+[样例表](../examples/README.md)给出燃料、进程数和初值。先用 [prepare.py](../examples/prepare.py) 展开到新目录，再用脚本打印的命令运行。入口为 `run /absolute/path/to/input.d --solver-mode coast`。使用与静态分区相同的 MPI 进程数，所有进程共享生成的输入目录和可写输出目录。新建场使用 `initial.d` 的版本和初值类型，不能把原有档案的读档开关关掉就当作冷起。
 
-准备 CMake 3.21+、Ninja、Clang 15、lld、libstdc++ ABI1、MPI 3+ 和
-固定 Cantera 3.2 SDK。`VERSION` 提供产品版本，`.` 为实现目录。
+启动时核对求解模式、步首时间、压力选项和混合控制。查看 `COAST step` 的实际步长、求解次数和推进时间。输出目录下的 `monitor/timing.dat` 另记整步计时。质量核算见 screen 的 `COAST DOMAIN MASS BALANCE`，需结合 `storage_valid`、实际库存变化、进出流和源项判断。VisIt 中先排除虚单元和固体。单步测试设置 `--restart-interval 0`。
 
-```sh
-HUNDUN_CANTERA_ROOT=/path/to/cantera cmake --preset release
-cmake --build --preset release -j 2
-export PATH="$PWD/build/release:$PATH"
-hundun --version
-```
+## 继续已有分区计算
 
-## 新算
+自备物理档时按[原输入说明](coast.md)检查配套主场、随机场和混合历史。有限压缩性需要显式的 `--acoustic`。续接本程序的检查点时，使用相同机理、分区、压力选项和完整的[原生历史](restart.md)，指定 `--restart` 和新的 `--output` 目录。时间步及周期由算例和命令行共同决定。原始统计与原生统计的权重见[采样说明](coast.md#samples)。
 
-```sh
-hundun init-case --output case
-mpiexec -n 4 hundun check case --dry-plan
-mpiexec -n 4 hundun run case --output run --steps 10 \
-  --output-interval 0 --restart-interval 10 --diagnostics-interval 1
-```
+## 其他入口
 
-`hundun check` 显示时间格式、压力耦合、化学后端、模型及资源计划。
-局部 CFL 默认目标为 0.30，保持区间为 0.25–0.35；算例中的显式时间控制优先。
-
-[气相示例](../examples/g/README.md) 使用 JL4、四场 ESF 和动态 TCR；
-[气液示例](../examples/cf/README.md) 使用煤油四步反应、两场 ESF、
-THICK_EX、SGS 破碎及共同气液交换。
-
-## Restart
-
-```sh
-mpiexec -n 2 hundun run case --restart run/Restart --output next \
-  --steps 10 --restart-interval 10 --diagnostics-interval 1
-```
-
-保持同一算例与物理资产。Restart 保存当前场、历史场、面通量、随机场、
-模型时钟及颗粒状态。各分区写出并复读校验，随后发布完整清单和当前代指针。
-进程数调整由原生场重分区入口处理。
-
-一次性外部迁移通过格式名选择：
-
-```sh
-hundun import transfer --format pdf-transfer-v2 --case case --output seed \
-  --model-history initialize
-```
-
-迁移报告记录场映射和模型历史初始化。`--model-history initialize` 从指定
-流场建立本版本历史；原生 Restart 用于连续保留已接受的模型统计窗口。
-
-## 输出与预算
-
-`monitor.jsonl` 记录步长、方程迭代和模块时间；`diagnostics.jsonl` 记录
-质量、能量和组分预算；`evidence.jsonl` 绑定程序、输入及接受状态身份。
-预算使用物理随机场均值与 field0 耦合密度的明确分工。
-原始预算缺陷与独立方程残差分别保存，支持查看有限迭代误差与离散账本差额。
-
-`--output-interval`、`--restart-interval`、`--diagnostics-interval` 分别配置
-云图、检查点和诊断频率。云图提供速度、压力、温度和 SGS 派生量。
+对通用 JSON 输入，先用 `hundun init-case --output CASE` 在空目录创建模板，参见[配置](input-schema.md)和[命令行](api/cli.md)。独立恒压反应器与三维输运的输入分别见[机理说明](mechanisms.md)。

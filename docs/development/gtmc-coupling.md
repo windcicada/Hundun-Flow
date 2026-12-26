@@ -95,5 +95,5 @@ pressure gradients and boundary inputs, and uses an external DVODE backend.
 The scalar diffusivity, Cartesian outlet and Mach limits were checked only
 for this input. Other meshes, cold starts and other active equations need
 their own evidence. Timings include instrumentation and cannot support a
-speed ratio. The [full-window comparison](../releases/gtmc-coast-parity.md)
+speed ratio. The full-window comparison
 covers the remaining sweeps, pressure work, acceptance and recovery.

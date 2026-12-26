@@ -5,7 +5,10 @@
 #include "app_coast_spray_detail.hpp"
 #include "io_coast_init_detail.hpp"
 #include "pdf_kerosene_detail.hpp"
+#include "pdf_counter_detail.hpp"
 
+#include <algorithm>
+#include <cstdint>
 #include <sstream>
 
 namespace hundun::detail {
@@ -41,7 +44,9 @@ void air(CoastBlock& a,const CoastCase& input,const CoastKerosene& gas) {
   if (words>>label || !(speed>0 && v==0 && w==0 && t>0 && p==input.pressure &&
       nitrogen>0 && std::abs(oxygen/nitrogen-.264)<1.e-7))
     throw std::runtime_error("unsupported spray carrier boundary");
-  const auto recovery=gas.recovery<4>();
+  const auto recovery=gas.recovery<4>(a.acoustic);
+  if (a.acoustic && (t<recovery.minimum_temperature || t>recovery.maximum_temperature))
+    throw std::runtime_error("spray inlet outside gas thermodynamic table");
   const int o2=a.pdf.inverse[4], n2=a.pdf.inverse[5];
   const double mass=oxygen*gas.weight()[o2]+nitrogen*gas.weight()[n2];
   std::array<float,8> stream{};
@@ -123,18 +128,21 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
   MPI_Comm_size(a.comm,&ranks);
   auto& in=out.input;
   local_read(a,[&] {
-    in=read_coast_input(options.case_root);
     if (in.pressure_solver_backend!="hypre_ij_boomeramg" || in.sgs_viscosity!="smagorinsky" ||
         in.mixing!="tcr" || in.compressible || in.fields!=4 || ranks!=in.ranks ||
-        options.steps!=1 || !options.restart_directory.empty() || options.initial_state ||
+        !options.steps || options.initial_state ||
         options.end_time!=0 || !options.restart_source_case.empty() ||
         std::filesystem::exists(options.run_directory/"Restart"))
-      throw std::runtime_error("spray requires one original restart step and a fresh output directory");
+      throw std::runtime_error("spray requires an original restart and a fresh output directory");
+    if ((options.steps>1 || !options.restart_directory.empty() || a.acoustic) &&
+        (options.spray_volume_control || options.spray_prefix))
+      throw std::runtime_error("spray replay options require one original low-Mach step");
     run.layout=read_coast_decomp(in.decomp);
     run.grid=read_coast_grid(in.decomp,run.layout,a.rank);
     run.gas=std::make_unique<CoastKerosene>(in.fuel,in.fields);
     run.pressure=in.pressure;
     run.seed=in.seed[0];
+    run.stream.emplace(a.rank);
     run.injection=read_coast_spray_plan(in.root,ranks);
     run.injection.prefix=options.spray_prefix;
     a.pdf=run.gas->plan();
@@ -157,9 +165,13 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
     if (options.spray_volume_control)
       a.arrays["spray_odd"].allocate<float>(std::size_t(a.n)*a.pdf.components*a.pdf.fields);
     out.layout={run.grid.owned,in.fields,a.pdf.names};
+    out.visit=read_coast_visit(in.vtk,out.layout.species,false,run.gas->vapor(),in.turbstat,a.acoustic,in.turbread);
+    a.arrays["tcr_view"].allocate<float>(5*a.n);
     const auto clock=read_coast_restart(coast_restart_files(in.restart,a.rank),out.layout,
                             a.f("f"),a.pdf.state_width()*a.n,a.f("p"),a.n);
     run.state=read_coast_spray(in.restart,a.rank,out.layout,clock);
+    if (options.steps>std::uint64_t(INT32_MAX-std::max(clock.step,run.state.history.spray_step)))
+      throw std::runtime_error("spray window exceeds the gas or parcel clock");
     CoastSprayMap checked;
     map_coast_spray(out.layout,*run.gas,run.injection,run.state,checked);
     a.liquid=&run.state;
@@ -182,24 +194,31 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
     a.f("temp")[q]=row[patch.fields-3];
   });
   init_coast_flux(a,{});
-  if (!a.rank) std::puts("SPRAY experimental=1 scope=single_step pressure_loss=unverified");
+  // Build the cold deck first. A native state then replaces all dynamic
+  // arrays, including projected fluxes. Never reconstruct them afterwards.
+  const bool resume=!options.restart_directory.empty();
+  const bool save=options.restart_interval && !options.spray_prefix && !options.spray_volume_control;
+  if (resume || save)
+    local_read(a,[&] { run.history(a,options,out,c); });
+  if (!a.rank) std::printf("SPRAY experimental=1 scope=%s pressure_loss=unverified\n",
+      options.steps==1 ? "single_step" : "continuous");
+  if (!a.rank)
+    std::printf("SPRAY continuation=rank_stream tcr=species_matrix_after_startup native=%d legacy_final=%d restore=%s\n",
+                int(save),int(!a.acoustic),resume ? "native" : "fortran");
   if (!a.rank) std::printf("SPRAY input=%s step=%d liquid_step=%d pressure_Pa=%.9g Cs=%.8g "
-                           "tcr=dynamic_cdphyso cold_root=1 seed=%d parcels=rank_seeded mach_drag=off "
+                           "tcr=dynamic_cdphyso cold_root=%d seed=%d parcels=%s mach_drag=off "
                            "reactor=kerosene_4_step dvode_mf=22 temperature_K=[600,3200)\n",
                            in.input.string().c_str(),c.step,run.state.history.spray_step,
-                           run.pressure,in.cs0,run.seed);
+                           run.pressure,in.cs0,int(!resume),run.seed,resume ? "restored" : "rank_seeded");
 #endif
 }
 
 void SprayRun::noise(CoastBlock& a) const {
-  constexpr std::int64_t modulus=2147483629;
   auto* x=a.f("xrand");
   for (int pair=1;pair<=a.pdf.fields/2;++pair)
     for (int d=1;d<=3;++d) {
-      std::int64_t state=(seed+1000003LL*(*a.i("istep"))+97409LL*pair+65537LL*d)%modulus;
-      for (int offset:{48271,12820163,1048583}) state=(state*state+offset)%modulus;
       const int j=(d-1)*a.pdf.fields+2*(pair-1);
-      x[j]=state<modulus/2 ? -1.f : 1.f;
+      x[j]=counter_sign(seed,*a.i("istep"),pair,d);
       x[j+1]=-x[j];
     }
 }

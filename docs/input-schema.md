@@ -7,9 +7,8 @@ policy above it. The explicit `backward_euler` method supports compatible
 PISO/SIMPLE configurations. Historical BDF2 metadata remains readable;
 production advancement admits CN/BE and backward Euler.
 
-`examples/minimal` and `hundun init-case` provide the current starter.
-`examples/air.d` supplies O2/N2 NASA thermodynamics and Perry transport;
-use O2 mass fraction 0.23291751145757963 and N2 as the balance species.
+Generate a JSON starter with `hundun init-case --output CASE`.
+See the [LES guide](../examples/README.md) for the separate partitioned input format.
 `transport_perry Tc Pc` is the canonical transport token. The historical
 `transport_perry` and `reference_cn_be` input spellings resolve to the
 same current transport and time methods.
@@ -324,8 +323,8 @@ These objects are closed and have the following exact fields and values:
 | `turbulence` | `model` | Optional object; `model` is `vreman_wall_function`, `wale`, or `none` |
 
 The optional positive `flow.thermodynamic_pressure_pa` selects fixed EOS
-pressure for `cn_be` / `outer_corrected` with `boundary_absolute`. For the
-624CF material state, set it to `790216.58` Pa. Thermodynamics, chemical rates,
+pressure for `cn_be` / `outer_corrected` with `boundary_absolute`. Specify this value
+in absolute Pa. Thermodynamics, chemical rates,
 ESF field0, and parcel gas sampling use this value. The stored pressure
 perturbation and boundary `pressure` retain their mechanical definition.
 The pressure correction then uses zero mechanical density derivative and

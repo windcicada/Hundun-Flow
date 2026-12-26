@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+
+namespace hundun::detail {
+
+// The area vector follows increasing grid index, just like gi, gj, gk.
+// Only the characteristic law uses the outward orientation.
+struct ImpedanceFace {
+  int owner, ghost, axis, left, right;
+  float sign;
+  std::array<float,3> area;
+  double size;
+};
+
+template<class View, class Boundary, class Grid, class Visit>
+bool impedance_faces(View& a,const Boundary& bc,const Grid& g,Visit visit,int kind=-2) {
+  const typename Grid::Views vertex{a.f("xv"),a.f("yv"),a.f("zv")};
+  bool valid=true;
+  bc.faces([&](int side,int,int p,int q,int mark) {
+    // MPI interfaces are -100. An open physical face can have a solid ghost.
+    if (mark!=kind || g.flag[p]!=1) return;
+    const int d=side/2, l=side%2 ? p : q, b=l+g.stride[d];
+    const int j=g.stride[(d+1)%3], k=g.stride[(d+2)%3];
+    typename Grid::Vector u{},v{};
+    for (int i=0;i<3;++i) {
+      const auto* x=vertex[i]+l;
+      u[i]=.5f*((x[0]-x[-j])+(x[-k]-x[-j-k]));
+      v[i]=.5f*((x[0]-x[-k])+(x[-j]-x[-j-k]));
+    }
+    const auto area=Grid::cross(u,v);
+    double square=0.;
+    for (float x:area) square+=double(x)*x;
+    const ImpedanceFace f{p,q,d,l,b,side%2 ? 1.f : -1.f,area,std::sqrt(square)};
+    if (!(f.size>0. && std::isfinite(f.size)) || !visit(f)) valid=false;
+  });
+  return a.minimum(valid ? 1.f : 0.f)>0.f;
+}
+
+// Call once on import, before modifying the original face flux or density.
+// Native continuation restores the saved reference [m/s] instead.
+template<class View, class Boundary, class Grid>
+bool init_impedance(View& a,const Boundary& bc,const Grid& g) {
+  float* reference=a.f("acoustic_out");
+  std::fill_n(reference,a.n,0.f);
+  const typename Grid::Views flux{a.f("gi"),a.f("gj"),a.f("gk")};
+  bool found=false;
+  const bool ok=impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
+    found=true;
+    const double rho=g.interpolate(f.axis,f.left,g.density);
+    if (!(rho>0. && std::isfinite(rho))) return false;
+    reference[f.ghost]=float(f.sign*flux[f.axis][f.right]/(rho*f.size));
+    return std::isfinite(reference[f.ghost]);
+  });
+  return ok && a.maximum(found ? 1.f : 0.f)>0.f;
+}
+
+// Replace the predicted flux in an already assembled Neumann row.
+// p is the perturbation about the fixed back pressure [Pa]. Keep density
+// and sound speed fixed for one linear solve; refresh on the next sweep.
+template<class View, class Work, class Boundary, class Grid>
+bool assemble_impedance(View& a,Work& work,const Boundary& bc,const Grid& g,
+                        float* const* flux) {
+  const auto* reference=a.f("acoustic_out");
+  const auto* sound=a.f("sound");
+  const auto* mid=a.f("rhobar");
+  const auto* pressure=a.f("p");
+  return impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
+    const int p=f.owner, i=work.compact(p);
+    const double rho=g.interpolate(f.axis,f.left,mid);
+    if (!(rho>0. && sound[p]>0.f && std::isfinite(sound[p]) && g.volume[p]>0.f))
+      return false;
+    const float gain=float(f.size/sound[p]);
+    float& mass=flux[f.axis][f.right];
+    const float next=float(f.sign*(f.size*rho*reference[f.ghost]+double(gain)*pressure[p]));
+    auto& row=work.rows[i];
+    row.rhs-=f.sign*(next-mass)/g.volume[p];
+    row.center+=gain/g.volume[p];
+    // IJ uses integrated coefficients in kg/(s Pa), without an exterior column.
+    work.conductance[i].fixed+=gain;
+    mass=next;
+    return gain>0.f && std::isfinite(row.rhs) && std::isfinite(row.center) &&
+           std::isfinite(work.conductance[i].fixed);
+  });
+}
+
+// The general pressure correction must leave -2 faces untouched. Apply
+// exactly the same outward gain as in the matrix, including signed backflow.
+template<class View, class Boundary, class Grid>
+bool update_impedance(View& a,const Boundary& bc,const Grid& g,
+                      float* const* flux,const float* dp,const float* tail) {
+  const auto* sound=a.f("sound");
+  return impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
+    const int p=f.owner;
+    const float gain=float(f.size/sound[p]);
+    const double delta=double(dp[p])+(tail ? tail[p] : 0.f);
+    float& mass=flux[f.axis][f.right];
+    mass=float(mass+f.sign*gain*delta);
+    return std::isfinite(mass);
+  });
+}
+
+// Reconstruct only the normal component on the exterior ghost after the
+// velocity patch pass. The pressure-corrected face flux remains authoritative.
+template<class View, class Boundary, class Grid>
+bool commit_impedance(View& a,const Boundary& bc,const Grid& g,
+                      float* const* flux,bool trace) {
+  auto* u=a.f("f");
+  const typename Grid::Views velocity{u,u+a.n,u+2*a.n};
+  const typename Grid::Views vertex{a.f("xv"),a.f("yv"),a.f("zv")};
+  const auto* mid=a.f("rhobar");
+  double net=0.,reverse=0.,error=0.;
+  const bool ok=impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
+    const int d=f.axis, l=f.left;
+    const double w=f.ghost==l ? g.weight[d][l] : 1.-g.weight[d][l];
+    const double den=w*g.interpolate(d,l,mid)*f.size*f.size;
+    if (!(den>0. && std::isfinite(den))) return false;
+    const double target=flux[d][f.right];
+    auto mass=[&] { return g.predict(d,l,vertex,velocity,velocity,mid).mass; };
+    const double scale=(target-mass())/den;
+    for (int i=0;i<3;++i) {
+      float& value=u[f.ghost+i*a.n];
+      value=float(value+scale*f.area[i]);
+    }
+    const double rebuilt=mass();
+    net+=f.sign*target;
+    reverse+=std::min(0.,f.sign*target);
+    error+=std::abs(rebuilt-target);
+    return std::isfinite(rebuilt);
+  });
+  if (!ok) return false;
+  if (trace) {
+    const float sum=a.sum(float(net)), back=a.sum(float(reverse)), l1=a.sum(float(error));
+    if (!a.rank) std::printf("IMPEDANCE mass_kg_s=%.12g reverse_kg_s=%.12g L1=%.12g\n",
+                             double(sum),double(back),double(l1));
+  }
+  return true;
+}
+
+}  // namespace hundun::detail

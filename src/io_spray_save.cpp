@@ -15,12 +15,13 @@ bool SprayRun::finish(CoastBlock& a) {
   const auto *rate=a.f("drhodt"),*rho=a.f("rho"),*old=a.f("rhold"),*vol=a.f("ajc");
   const auto *u=a.f("gi"),*v=a.f("gj"),*w=a.f("gk");
   const PdfLayout box{a.nx,a.ny,a.nz};
+  const auto* true_rate=a.acoustic ? a.d("storage_trial") : nullptr;
   double ledger[9]{},peak=0.;
   box.each(0,[&](const int*,int p,int q) {
     if (!flag[p]) return;
     const double storage=double(rate[p])*vol[p];
-    const double projected=double((rho[p]-old[p])/a.dt)*vol[p];
-    const double change=(double(rho[p])-old[p])*vol[p]/a.dt;
+    const double change=true_rate ? true_rate[p]*vol[p] : (double(rho[p])-old[p])*vol[p]/a.dt;
+    const double projected=true_rate ? change : double((rho[p]-old[p])/a.dt)*vol[p];
     const double net=(double(u[p+1])-u[p])+(double(v[p+a.sy])-v[p])+(double(w[p+a.sz])-w[p]);
     const double source=-state.mass_kg_s[q];
     ledger[0]+=storage;
@@ -37,11 +38,11 @@ bool SprayRun::finish(CoastBlock& a) {
   MPI_Allreduce(MPI_IN_PLACE,ledger,9,MPI_DOUBLE,MPI_SUM,a.comm);
   MPI_Allreduce(MPI_IN_PLACE,&peak,1,MPI_DOUBLE,MPI_MAX,a.comm);
   for (double term:ledger) if (!std::isfinite(term)) return false;
-  if (!a.rank) std::printf("CONTINUITY kg_s storage_aux=%.12g storage_carrier=%.12g net=%.12g source=%.12g "
-      "residual=%.12g L1=%.12g magnitude=%.12g projected=%.12g carrier_residual=%.12g carrier_L1=%.12g aux_residual=%.12g carrier_peak=%.12g\n",
-      ledger[0],ledger[1],ledger[2],
+  if (!a.rank) std::printf("CONTINUITY kg_s %s=%.12g storage_carrier=%.12g net=%.12g source=%.12g "
+      "residual=%.12g L1=%.12g magnitude=%.12g projected=%.12g carrier_residual=%.12g carrier_L1=%.12g %s=%.12g carrier_peak=%.12g\n",
+      a.acoustic ? "storage_float" : "storage_aux",ledger[0],ledger[1],ledger[2],
       ledger[3],ledger[4],ledger[5],ledger[6],ledger[8],ledger[1]+ledger[2]-ledger[3],ledger[7],
-      ledger[0]+ledger[2]-ledger[3],peak);
+      a.acoustic ? "float_residual" : "aux_residual",ledger[0]+ledger[2]-ledger[3],peak);
   if (!update_kerosene_mixing(a,*gas)) return false;
   const auto& r=exchange;
   if (!a.rank) {
@@ -75,6 +76,7 @@ void SprayRun::inventory(CoastBlock& a,int step) const {
   const auto* fluid=a.i("imbflag");
   const auto *v=a.f("ajc"),*rho=a.f("rho"),*t=a.f("temp"),*heat=a.f("heat_fg");
   const auto* y=a.f("fsc");
+  const auto* mass=a.acoustic ? a.d("acoustic_mass") : nullptr;
   const int fuel=gas->vapor();
   double local[9]{},sum[9]{};
   float low=std::numeric_limits<float>::max(),high=0;
@@ -84,7 +86,7 @@ void SprayRun::inventory(CoastBlock& a,int step) const {
     const double volume=std::abs(v[p]);
     low=std::min(low,t[p]); high=std::max(high,t[p]);
     ++local[0]; local[1]+=volume;
-    local[2]+=volume*rho[p];
+    local[2]+=volume*(mass ? mass[p] : rho[p]);
     local[3]+=volume*t[p];
     local[4]+=volume*y[p*a.pdf.components+fuel]*gas->weight()[fuel];
     local[5]+=volume*heat[p];

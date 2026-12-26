@@ -271,7 +271,11 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
       old.velocity_m_per_s[j]=p[j];
     }
     x.duration_s=dt;
-    material.film(x,c.t,c.mu,c.moles);
+    // The acoustic carrier receives all of this parcel's heat and mass
+    // in the owner cell. Use its temperature for the thermal driving force
+    // so a warmer neighbour cannot evaporate fuel at that cell's expense.
+    const double gas_t=a.acoustic ? fields.temp[v] : c.t;
+    material.film(x,gas_t,c.mu,c.moles);
     Vec drag{};
     drift(d,c,x,plan,random,drag);
     // The native caller transfers a sub-threshold injected drop directly.
@@ -293,7 +297,7 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     const double density=liquid_density(p[5]);
     const double diameter=std::cbrt(6.*remaining/(old.multiplicity*density*kPi));
     p[3]=float(diameter*1.e6);
-    p[20]=float(c.t);
+    p[20]=float(gas_t);
     p[21]=float(density*diameter*diameter/(18.*x.gas_dynamic_viscosity_pa_s));
     double vanished=0;
     bool retain=false;
@@ -333,6 +337,7 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
       local.fluctuation_n[j]+=drag[j]-impulse;
       exchange.gas[2+j]+=carried-impulse;
       exchange.loss[2+j]+=(m0*u-m1*p[j])/dt;
+      exchange.kinetic+=.5*(m0*u*u-m1*double(p[j])*p[j])/dt;
     }
     if (retain) keep(d);
   }

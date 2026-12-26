@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Year.M: 2026.12
+#pragma once
+namespace hundun::detail {
+struct CoastBlock;
+struct FlowWork;
+struct FlowSweep;
+struct PredictorBoundary;
+struct CorrectionGrid;
+struct CoastCpu;
+bool project_storage(CoastBlock&,FlowWork&,const PredictorBoundary&,FlowSweep&,
+                     const CorrectionGrid&,float* const*,bool,CoastCpu*);
+bool start_storage(CoastBlock&,bool resume);
+bool prepare_storage(CoastBlock&,FlowWork&);
+bool transport_moment(CoastBlock&,const float* const*,double* shift);
+bool commit_moment(CoastBlock&,const double* shift);
+bool refresh_storage(CoastBlock&,FlowWork&,bool commit);
+} // namespace hundun::detail

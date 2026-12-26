@@ -11,6 +11,7 @@
 #include "pdf_tcr_detail.hpp"
 #include <type_traits>
 #include "pdf_gas_detail.hpp"
+#include "pdf_shared_detail.hpp"
 #include "flow_velocity_detail.hpp"
 
 #include <algorithm>
@@ -30,7 +31,7 @@ struct ReactingModel {
   comb::PdfIem mixing;
   float epsilon;
   PdfGas* gas{};
-  bool scheme_d{}, compressible{true};
+  bool scheme_d{}, compressible{true}, acoustic{};
 };
 
 // Linear counts are common to the ranks. Chemistry and limits are local.
@@ -68,7 +69,8 @@ struct ReactingFields {
     std::array<float,5> t, rho, release;
     if (model.scheme_d) {
       Cell::Thermal state{};
-      if (!Cell::refresh(model.thermal,auxiliary,fields,model.reference_pressure,
+      const double eos=model.acoustic ? pressure[p] : model.reference_pressure;
+      if (!Cell::refresh(model.thermal,auxiliary,fields,eos,
                          model.reference_pressure,flag[p]==1,state)) return false;
       t=state.temperature;
       rho=state.density;
@@ -101,7 +103,7 @@ struct ReactingFields {
       work.jacobians += stats.jacobians;
       return true;
     };
-    const float pressure_pa=model.compressible ? pressure[p] : float(model.reference_pressure);
+    const float pressure_pa=(model.compressible || model.acoustic) ? pressure[p] : float(model.reference_pressure);
     if (!model.reactor.advance<JlSpecies::fields>(SolverMode::coast,auxiliary,fields,t,rho,
                                   release,pressure_pa,eligible,integrate,source)) return false;
     std::copy(release.begin(),release.end(),heat+5*p);
@@ -118,7 +120,7 @@ struct ReactingFields {
     Cell::Scalar auxiliary;
     Cell::Ensemble fields;
     load(p,auxiliary,fields);
-    const float pressure_pa=model.compressible ? pressure[p] : float(model.reference_pressure);
+    const float pressure_pa=(model.compressible || model.acoustic) ? pressure[p] : float(model.reference_pressure);
     if (!Cell::refresh(model.thermal,auxiliary,fields,pressure_pa,
                        model.reference_pressure,flag[p]==1,state)) return false;
     for (int j=0; j<8; ++j) {
@@ -173,7 +175,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   work = {};
   const PdfLayout box{a.nx,a.ny,a.nz};
   const ReactingStreams streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")};
-  if (model.reactor.dt!=double(a.dt) || !model.solver.solve ||
+  if (model.reactor.dt!=double(a.dt) || (!model.gas && !model.solver.solve) ||
       !*a.i("bilger_format") || !(streams.denominator()>0.f)) return false;
   float* f = a.f("f");
   const auto n = a.n;
@@ -190,7 +192,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
       {a.f("w2"),a.f("gj"),a.f("y"),{a.f("b21"),a.f("b22"),a.f("b23")}},
       {a.f("w3"),a.f("gk"),a.f("z"),{a.f("b31"),a.f("b32"),a.f("b33")}}}},
       a.f("ajc"),a.f("rho"),a.f("visc"),a.f("gam_sgs"),a.f("imbflag_real"),
-      a.i("imbmark"),inlet.data(),model.compressible ? a.f("dpdt") : nullptr,{f,f+n,f+2*n},
+      a.i("imbmark"),inlet.data(),model.compressible && !model.acoustic ? a.f("dpdt") : nullptr,{f,f+n,f+2*n},
       {a.f("dpdx"),a.f("dpdy"),a.f("dpdz")}};
   const PredictorBoundary bc{box,{a.f("x"),a.f("y"),a.f("z")},a.i("imbflag"),
       {a.i("ibs"),a.i("ibn"),a.i("ibw"),a.i("ibe"),a.i("ibl"),a.i("ibr")},
@@ -200,7 +202,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   const PdfPatches patch{{a.ny+4,a.nz+4,a.nx+4},bc.marker,bc.data,bc.fields,
                          plan.mapping(),plan.components};
   ReactingFields fields{{},a.f("field_temperature"),a.f("field_density"),
-                        a.f("field_hdot"),a.f("p"),bc.fluid};
+                        a.f("field_hdot"),a.f(model.acoustic ? "absolute_p" : "p"),bc.fluid};
   if (!model.gas && plan.scalars!=JlSpecies::slots) return false;
   fields.scalar.resize(plan.scalars);
   const auto offset=std::size_t(plan.flow)*n;
@@ -222,8 +224,12 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   }
   if (model.scheme_d) {
     if constexpr (std::is_same_v<View,CoastBlock>) {
-      work.report_thermal=a.first_tcr_report || *a.i("istep")%100==0;
-      if (!mix_tcr(a,model,fields,work.defect)) return false;
+      if (a.shared) {
+        if (!a.shared->apply(a)) return false;
+      } else {
+        work.report_thermal=a.first_tcr_report || *a.i("istep")%100==0;
+        if (!mix_tcr(a,model,fields,work.defect)) return false;
+      }
       if (cpu) {
         cpu->mixing.record(tick);
         tick=CoastCpu::now();
@@ -269,7 +275,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
     auto* x = fields.scalar[j];
     bc.faces([&](int side, int i, int p, int q, int mark) {
       if (mark==-1) x[q] = bc.data[side][bc.fields*i+6+j];
-      else if (mark==-2 || mark==-5 || mark==-6) x[q] = x[p];
+      else if (mark==-2 || mark==-3 || mark==-5 || mark==-6 || mark==-60) x[q] = x[p];
     });
   }
   auto& comm = a.linear();
@@ -302,7 +308,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
           pos[1]<box.ny && pos[2]<box.nz && pos[2]>=0) work.limited += u.limited;
       temp[p] = u.carrier.temperature;
       rho[p] = u.carrier.density;
-      drhodp[p] = model.compressible ? u.drhodp : 0.f;
+      drhodp[p] = (model.compressible || model.acoustic) ? u.drhodp : 0.f;
     }
     if (heat) {
       float sum = 0.f;
@@ -339,8 +345,8 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
       rhobar[p]=history.rhobar;
       drhodt[p]=(state_at_p.density[0]-stage->old_density[p])/a.dt;
     } else {
-      rhobar[p] = model.compressible ? history.rhobar : .5f*(history.rho+rhold[p]);
-      rho[p] = history.rho;
+      rhobar[p] = (model.compressible || model.acoustic) ? history.rhobar : .5f*(history.rho+rhold[p]);
+      if (!model.acoustic) rho[p] = history.rho;
       drhodt[p] = history.drhodt;
     }
     if (total) {

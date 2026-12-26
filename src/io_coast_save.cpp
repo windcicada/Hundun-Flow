@@ -34,8 +34,12 @@ bool save_restart(CoastBlock& a,const CaseConfig& c,const CoastArchive& files) {
     auto identity="mesh_identity."+std::to_string(a.rank+1000).substr(1);
     fs::copy_file(input.restart/identity,staging/identity);
     if (a.scheme_d) write_tcr_history(a,staging,c.step);
+    // Fortran reads absolute pressure on the compressible JL4 deck.
+    // Its physical export has no slots for the native acoustic histories.
+    const char* key=a.acoustic ? "absolute_p" : "p";
     write_coast_restart(coast_restart_files(staging,a.rank),files.layout,{c.step,c.time,a.dt},
-                        a.f("f"),a.pdf.state_width()*a.n,a.f("p"),a.n,{input.write_restart,input.write_pdf});
+                        a.f("f"),a.pdf.state_width()*a.n,a.arrays.at(key).get<float>(a.n),a.n,
+                        {input.write_restart,input.write_pdf});
   })) return false;
   return publish(a,[&] {
     if (a.rank) return;
@@ -51,11 +55,14 @@ bool save_restart(CoastBlock& a,const CaseConfig& c,const CoastArchive& files) {
 }  // namespace
 
 bool save_coast_archive(CoastBlock& a,const CaseConfig& c,CoastArchive& files,
-                        CoastStepLog& log,bool stop) {
+                        CoastStepLog& log,bool stop,bool saved) {
   const auto& input=files.input;
   const double begin=MPI_Wtime();
-  CoastSaving saving{files.initial,input.stepsave,false,false,stop};
-  if ((input.write_restart || input.write_pdf) && input.save_due(c.step,stop)) {
+  CoastSaving saving{files.initial,input.stepsave,saved,false,stop};
+  // A fixed-pressure Scheme D archive cannot carry acoustic storage,
+  // nor can its mechanical pressure slot be used as absolute pressure.
+  if (!a.liquid && !a.shared && !(a.acoustic && !a.archive_absolute) &&
+      (input.write_restart || input.write_pdf) && input.save_due(c.step,stop)) {
     if (!save_restart(a,c,files)) return false;
     saving.restart_written=true;
   }
@@ -67,8 +74,18 @@ bool save_coast_archive(CoastBlock& a,const CaseConfig& c,CoastArchive& files,
     if (!publish(a,[&] {
       write_coast_visit_block(dir,a,files.visit,c.step,input.pressure);
     })) return false;
+    const bool metadata=a.liquid || a.shared || a.has("sample_clock");
+    std::vector<int> shapes;
+    if (metadata) {
+      if (!publish(a,[&] {if (!a.rank) shapes.resize(3*input.ranks);})) return false;
+      const int shape[]={a.nx,a.ny,a.nz};
+      if (MPI_Gather(shape,3,MPI_INT,shapes.data(),3,MPI_INT,0,a.comm)!=MPI_SUCCESS) return false;
+    }
     if (!publish(a,[&] {
-      if (!a.rank) write_coast_visit_index(dir,c.step,input.ranks);
+      if (a.rank) return;
+      if (metadata) write_coast_visit_meta(dir,a,c,files.visit,shapes);
+      write_coast_visit_index(dir,c.step,input.ranks);
+      if (metadata) fs::copy_file(dir/"solution.visit",dir/("solution."+std::to_string(c.step)+".visit"));
     })) return false;
     saving.visit_written=true;
   }

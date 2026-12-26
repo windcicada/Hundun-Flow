@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 #include "io_coast_screen_detail.hpp"
+#include "pdf_shared_detail.hpp"
 #include "chem_coast_detail.hpp"
+#include "io_coast_spray_detail.hpp"
 #include "io_coast_detail.hpp"
 #include "flow_step_detail.hpp"
 
@@ -72,7 +74,8 @@ void append_log(std::ofstream& stream, const fs::path& path, int initial, bool t
 }
 
 struct Budget {
-  enum Quantity { mass, outlet, owner_mass, net, fluid, signed_rate, absolute_rate, fuel_loss, nq };
+  enum Quantity { mass, outlet, owner_mass, net, fluid, signed_rate, absolute_rate,
+                  fuel_loss, face_inlet, face_fuel, vapor, nq };
   enum Flux { inlet, fuel_in, fuel_out, immersed, power, nf };
   std::array<double,nq> sums{};
   std::array<float,nf> flows{};
@@ -96,15 +99,20 @@ Budget sample(CoastBlock& a, float immersed) {
   auto& flows=b.flows;
   auto& loc=b.sample;
   const auto* rho=a.f("rho"), *vol=a.f("ajc"), *mask=a.f("imbflag_real");
+  const auto* inventory=a.acoustic ? a.d("acoustic_mass") : nullptr;
+  const auto* committed_rate=a.acoustic ? a.d("storage_trial") : nullptr;
   const auto* rdot=a.d("rdot"), *wm=a.d("wm");
   const auto* blend=a.has("inlet_blend") ? a.f("inlet_blend") : nullptr;
+  const int fuel=a.shared ? a.shared->fuel : a.liquid ? a.pdf.inverse.at(6) : int(JlSpecies::ch4);
+  const int oxygen=a.shared ? a.shared->oxygen : a.liquid ? a.pdf.inverse.at(4) : int(JlSpecies::o2);
   const bool carbon=!blend || blend[JlSpecies::ch4]>0.f;
   const auto fuel_mass=[&](const auto* x) {
-    const auto ch4=carbon ? x[JlSpecies::ch4]*float(wm[JlSpecies::ch4]) : 0.f;
+    const auto ch4=carbon ? x[fuel]*float(wm[fuel]) : 0.f;
     return blend ? ch4+x[JlSpecies::h2]*float(wm[JlSpecies::h2]) : ch4;
   };
   const auto* derivative=a.f("drhodp"), *rate=a.f("drhodt");
-  const auto* t=a.f("temp"), *press=a.f("p"), *f=a.f("f"), *mean=a.f("fsc");
+  const auto* t=a.f("temp"), *press=a.f(a.acoustic ? "absolute_p" : "p");
+  const auto* f=a.f("f"), *mean=a.f("fsc");
   const auto* heat=a.has("heat_fg") ? a.f("heat_fg") : nullptr;
   const auto* hdot=a.f("field_hdot");
   const auto* owner=a.i("inlet");
@@ -117,24 +125,34 @@ Budget sample(CoastBlock& a, float immersed) {
     loc[8*k]=-std::numeric_limits<float>::max();
     loc[8*k+4]=std::numeric_limits<float>::max();
   }
-  a.each([&](int p,int,int,int) {
+  a.each([&](int p,int i,int j,int k) {
     if (mask[p]!=1.f) return;
     ++loc[locations+1];
     const double volume=std::abs(vol[p]);
-    const double mass=double(rho[p])*volume;
+    const double mass=(inventory ? inventory[p] : double(rho[p]))*volume;
+    if (inventory && !(mass>0. && press[p]>0.f)) b.valid=false;
     sums[B::mass]+=mass;
     const float* gi=flux[0], *gj=flux[1], *gk=flux[2];
     const double divergence=(double(gi[p+1])-gi[p])+(double(gj[p+a.sy])-gj[p])+
                             (double(gk[p+a.sz])-gk[p]);
     if (!(volume>0.)) { b.valid=false; return; }
-    const double continuity=(double(rate[p])+divergence/double(vol[p]))*volume;
+    // The spray source is an integrated parcel loss on a ONE-halo
+    // lattice. Flux and storage use the TWO-halo carrier address.
+    const int qcell=i+1+(a.nx+2)*(j+1+(a.ny+2)*(k+1));
+    const double vapor=a.liquid ? -double(a.liquid->mass_kg_s[qcell]) : 0.;
+    sums[B::vapor]+=vapor;
+    const double continuity=((committed_rate ? committed_rate[p] : double(rate[p]))+
+                             divergence/double(vol[p]))*volume-vapor;
     sums[B::signed_rate]+=continuity;
     sums[B::absolute_rate]+=std::abs(continuity);
     if (owner[p]) {
       ++b.owners;
       sums[B::owner_mass]+=mass;
-      // Preserve COAST's single-precision differencing for the owner balance.
-      sums[B::net]+=double(gi[p+1]-gi[p]+gj[p+a.sy]-gj[p]+gk[p+a.sz]-gk[p]);
+      // The immersed feed occupies the lower y face of its owner. Use
+      // the accepted flux for storage, and retain the independent target.
+      if (inventory && mask[p-a.sy]<.5f) sums[B::face_fuel]+=gj[p];
+      sums[B::net]+=inventory ? divergence :
+          double(gi[p+1]-gi[p]+gj[p+a.sy]-gj[p]+gk[p+a.sz]-gk[p]);
       for (int d=0;d<3;++d) {
         if (mask[p+stride[d]]>=.5f) sums[B::fluid]+=flux[d][p+stride[d]];
         if (mask[p-stride[d]]>=.5f) sums[B::fluid]-=flux[d][p];
@@ -152,11 +170,11 @@ Budget sample(CoastBlock& a, float immersed) {
     const auto* source=rdot+a.pdf.components*p;
     // Use net disappearance of injected species for H2-containing blends.
     // JL4 can also form H2, so retain negative local consumption.
-    const float cdot=blend ? -float(source[JlSpecies::h2]+(carbon ? source[JlSpecies::ch4] : 0.))
+    const float cdot=(a.liquid || a.shared) ? -float(source[fuel]) : blend ? -float(source[JlSpecies::h2]+(carbon ? source[JlSpecies::ch4] : 0.))
                             : progress(source);
-    if (blend) sums[B::fuel_loss]-=mass*fuel_mass(source);
+    if (blend || a.liquid || a.shared) sums[B::fuel_loss]-=mass*fuel_mass(source);
     const float values[]={u,v,w,mach,press[p],t[p],fuel_mass(mean+a.pdf.components*p),
-                          mean[a.pdf.components*p+JlSpecies::o2]*float(wm[JlSpecies::o2]),cdot,q};
+                          mean[a.pdf.components*p+oxygen]*float(wm[oxygen]),cdot,q};
     for (int k=0;k<fields;++k) {
       const float value=values[k];
       if (!std::isfinite(value)) { b.valid=false; continue; }
@@ -178,8 +196,20 @@ Budget sample(CoastBlock& a, float immersed) {
     if (!in && !out) return;
     const float inward=side%2 ? -flux[side/2][q] : flux[side/2][p];
     if (bc.fluid[p]==1) {
-      if (in) flows[B::inlet]+=inward;
+      if (in) {
+        flows[B::inlet]+=inward;
+        if (inventory) sums[B::face_inlet]+=inward;
+      }
       else sums[B::outlet]-=double(inward);
+    }
+    if (a.liquid || a.shared) {
+      if (bc.fluid[p]==1) {
+        // The spray deck has an air-only inlet. Reverse outlet flow
+        // retains its signed vapor flux.
+        if (in) flows[B::fuel_in]+=inward*fuel_mass(bc.data[side]+bc.fields*i+6);
+        else flows[B::fuel_out]-=inward*fuel_mass(mean+a.pdf.components*q);
+      }
+      return;
     }
     if (in) {
       const auto* prescribed=bc.data[side]+bc.fields*i+6;
@@ -259,14 +289,16 @@ void print_equations(std::ostream& out, const PdfPlan& plan, const std::vector<F
 
 struct Totals {
   double mass, owner_mass;
-  float incoming, outgoing, fuel_in, fuel_out;
+  double incoming, outgoing;
+  float fuel_in, fuel_out;
 };
 
-Totals totals(const Budget& b, float fuel_weight) {
+Totals totals(const Budget& b, float fuel_weight, bool acoustic) {
   using B=Budget;
   const float supplied=b.flows[B::immersed];
   return {b.sums[B::mass],b.sums[B::owner_mass],
-          b.flows[B::inlet]+supplied,float(b.sums[B::outlet]),
+          acoustic ? b.sums[B::face_inlet]+b.sums[B::face_fuel] : b.flows[B::inlet]+supplied,
+          acoustic ? b.sums[B::outlet] : float(b.sums[B::outlet]),
           std::abs(b.flows[B::fuel_in]*fuel_weight)+supplied,
           std::abs(b.flows[B::fuel_out]*fuel_weight)};
 }
@@ -278,7 +310,7 @@ void print_balance(std::ostream& out, const Budget& b, const Totals& t,
   const bool valid=interval>0.;
   const double in=t.incoming, exit=t.outgoing;
   const double storage=valid ? (t.mass-previous)/interval : 0.;
-  const double defect=valid ? storage-(in-exit) : 0.;
+  const double defect=valid ? storage-(in-exit+b.sums[B::vapor]) : 0.;
   const double scale=std::max({std::abs(storage),std::abs(in)+std::abs(exit),1.e-30});
   const double mismatch=std::abs(in-exit)/std::max(std::abs(in),1.e-30);
   double target{};
@@ -296,7 +328,7 @@ void print_balance(std::ostream& out, const Budget& b, const Totals& t,
     known=true;
   }
   if (known) line(out,"COAST INLET FLOW actual_g_s=%14.6E target_g_s=%14.6E",
-                  1000.f*t.incoming,1000.f*patch_total);
+                  1000.f*float(t.incoming),1000.f*patch_total);
   char target_text[48]="unavailable";
   if (known) std::snprintf(target_text,sizeof target_text,"%20.12E",target);
   line(out,"COAST DOMAIN MASS BALANCE step=%d mass=%20.12E dmass_dt=%20.12E"
@@ -320,7 +352,7 @@ void print_balance(std::ostream& out, const Budget& b, const Totals& t,
 
 void print_fluxes(std::ostream& out, const CoastLogOptions& options, const Totals& t) {
   out<<std::string(88,'-')<<"\n Fluxes and solver checks\n";
-  line(out," floin[g/s] %10.4f  flout[g/s] %10.4f",1000.f*t.incoming,1000.f*t.outgoing);
+  line(out," floin[g/s] %10.4f  flout[g/s] %10.4f",1000.f*float(t.incoming),1000.f*float(t.outgoing));
   line(out," fuin[g/s] %10.4f  fuout[g/s] %10.4f",1000.f*t.fuel_in,1000.f*t.fuel_out);
   if (options.patches.empty()) return;
   const auto exits=std::count_if(options.patches.begin(),options.patches.end(),
@@ -328,7 +360,7 @@ void print_fluxes(std::ostream& out, const CoastLogOptions& options, const Total
   out<<" Patch boundary mass flow[g/s]\n";
   for (const auto& p:options.patches) {
     if (p.kind!="inlet" && !(p.kind=="outlet" && exits==1)) continue;
-    const float value=p.kind=="inlet" ? p.target : t.outgoing;
+    const float value=p.kind=="inlet" ? p.target : float(t.outgoing);
     line(out," patch_flow[g/s] %8s %24s %10.4f",p.kind.c_str(),p.name.c_str(),
          1000.f*std::max(value,0.f));
   }
@@ -383,8 +415,23 @@ void print_timing(std::ostream& out, const CoastCpu& cost, int step, float time,
 
 bool CoastScreen::open(CoastBlock& a, const CoastLogOptions& options, int initial) {
   bool ok=MPI_Comm_size(a.comm,&ranks_)==MPI_SUCCESS;
+  double inventory[2]{};
   try {
     options_=options;
+    if (a.acoustic || a.shared) {
+      // Use the density actually advanced by this pressure equation.
+      const auto* inventory_rho=a.acoustic ? a.arrays.at("acoustic_mass").get<double>(a.n) : nullptr;
+      const auto* rho=a.f("rho");
+      const auto* vol=a.f("ajc"), *mask=a.f("imbflag_real");
+      const auto* owner=a.i("inlet");
+      a.each([&](int p,int,int,int) {
+        if (mask[p]!=1.f) return;
+        const double mass=(inventory_rho ? inventory_rho[p] : double(rho[p]))*std::abs(vol[p]);
+        if (!(mass>0. && std::isfinite(mass))) ok=false;
+        inventory[0]+=mass;
+        if (owner[p]) inventory[1]+=mass;
+      });
+    }
     for (auto name:{"cou","diffnum"}) {
       if (a.has(name)) a.arrays.at(name).get<float>(3);
       else a.arrays[name].allocate<float>(3);
@@ -400,6 +447,9 @@ bool CoastScreen::open(CoastBlock& a, const CoastLogOptions& options, int initia
             file.extension()==".d" || file.extension()==".json" || file=="timing.dat")
           throw std::runtime_error("invalid screen_file");
         append_log(screen_,directory(root,options.log_dir)/file,initial,false);
+        if (a.acoustic)
+          screen_<<"COAST ACOUSTIC pressure=absolute_kPa visit_pressure=absolute_Pa "
+                    "inventory=harmonic_density boundary=accepted_flux\n";
       }
       if (options.performance_monitor) {
         append_log(timing_,directory(root,"monitor")/"timing.dat",initial,true);
@@ -414,6 +464,13 @@ bool CoastScreen::open(CoastBlock& a, const CoastLogOptions& options, int initia
     ok=false;
   }
   if (!a.minimum(ok ? 1.f : 0.f)) return false;
+  if (a.acoustic || a.shared) {
+    double total[2]{};
+    if (MPI_Reduce(inventory,total,2,MPI_DOUBLE,MPI_SUM,0,a.comm)!=MPI_SUCCESS) return false;
+    mass_=total[0];
+    owner_mass_=total[1];
+    previous_=initial;
+  }
   if (options.debug_info) {
     try {
       const auto path=options.root/options.info_dir/("info."+std::to_string(1000+a.rank).substr(1));
@@ -422,7 +479,10 @@ bool CoastScreen::open(CoastBlock& a, const CoastLogOptions& options, int initia
       char host[MPI_MAX_PROCESSOR_NAME]{};
       int length{};
       MPI_Get_processor_name(host,&length);
-      if (a.has("inlet_blend"))
+      if (a.liquid || a.shared) {
+        const auto fuel=a.shared ? a.shared->fuel : a.pdf.inverse.at(6);
+        info<<" jfuel= "<<fuel+1<<' '<<a.pdf.names.at(fuel);
+      } else if (a.has("inlet_blend"))
         info<<(a.f("inlet_blend")[JlSpecies::ch4]>0.f ? " jfuel= 1 CH4 6 H2" : " jfuel= 6 H2");
       else info<<" jfuel= 1 CH4";
       info<<"\n  --- Output for domain number : MYDOM = "<<a.rank
@@ -472,7 +532,8 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
     ok=false;
   }
   if (!a.minimum(ok ? 1.f : 0.f)) return false;
-  const int quantities=a.has("inlet_blend") ? Budget::nq : Budget::fuel_loss;
+  const int quantities=(a.acoustic || a.liquid || a.shared) ? Budget::nq :
+      (a.has("inlet_blend") ? Budget::face_inlet : Budget::fuel_loss);
   if (MPI_Reduce(local.sums.data(),global.sums.data(),quantities,MPI_DOUBLE,MPI_SUM,0,a.comm)!=MPI_SUCCESS ||
       MPI_Reduce(local.flows.data(),global.flows.data(),Budget::nf,MPI_FLOAT,MPI_SUM,0,a.comm)!=MPI_SUCCESS ||
       MPI_Reduce(&local.owners,&global.owners,1,MPI_INT,MPI_SUM,0,a.comm)!=MPI_SUCCESS ||
@@ -486,7 +547,7 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
     const auto* diff=a.f("diffnum");
     const float cfl=std::max({cou[0],cou[1],cou[2]});
     const bool blend=a.has("inlet_blend");
-    const Totals t=totals(global,blend ? 1.f : float(a.d("wm")[JlSpecies::ch4]));
+    const Totals t=totals(global,(blend || a.liquid || a.shared) ? 1.f : float(a.d("wm")[JlSpecies::ch4]),a.acoustic);
     const double interval=previous_>=0 ? double(step-previous_)*double(a.dt) : 0.;
     if (!pressure.valid || !std::isfinite(pressure.error) || !std::isfinite(cfl) ||
         !cpu.pdf.count || !cpu.flow.count || !cpu.continuity.count ||
@@ -508,7 +569,16 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
       print_cpu(summary,cpu);
       print_load(summary,extrema_,ranks_);
       print_fluxes(summary,options_,t);
-      if (blend)
+      if (a.liquid) {
+        line(summary,"COAST SPRAY step=%d liquid_step=%d gas_source_kg_s=%20.12E "
+             "inlet_kg_s=%20.12E outlet_kg_s=%20.12E",step,a.liquid->history.spray_step,
+             global.sums[Budget::vapor],t.incoming,t.outgoing);
+        line(summary,"COAST FUEL species=%s net_consumption_kg_s=%20.12E c_dot=net_kmol_kg_s",
+             a.pdf.names.at(a.pdf.inverse.at(6)).c_str(),global.sums[Budget::fuel_loss]);
+      } else if (a.shared)
+        line(summary,"COAST FUEL species=%s net_consumption_kg_s=%20.12E c_dot=net_kmol_kg_s",
+             a.pdf.names.at(a.shared->fuel).c_str(),global.sums[Budget::fuel_loss]);
+      else if (blend)
         line(summary,"COAST FUEL species=%s net_consumption_kg_s=%20.12E c_dot=net_kmol_kg_s",
              a.f("inlet_blend")[JlSpecies::ch4]>0.f ? "CH4+H2" : "H2",
              global.sums[Budget::fuel_loss]);
@@ -518,7 +588,7 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
            a.use_ij ? "hypre_ij_boomeramg" : "legacy_iccg",pressure.iterations,pressure.error);
       line(summary," 压力初始残差 %10.3E  pressure_time[s] %8.3f  fallback F none",
            pressure.initial/a.f("rnorm")[3],cpu.pressure.mean());
-      if (!a.compressible) {
+      if (a.fixed_pressure()) {
         for (std::size_t i=0;i<flow.size();++i) {
           const auto& dp=flow[i].equation[4];
           if (dp.error>a.f("tol")[3])
@@ -526,7 +596,7 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
                  i+1,a.f("tol")[3],dp.error);
         }
       }
-      print_extrema(summary,extrema_,ranks_,a.compressible);
+      print_extrema(summary,extrema_,ranks_,!a.fixed_pressure());
       summary<<std::string(88,'=')<<'\n';
       print_saved(summary,step,saving);
     }

@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <utility>
 
 namespace hundun::detail::coast_drops {
@@ -37,6 +38,21 @@ class ParcelStream {
     }
     for (int i=0;i<3;++i) state[i]=magnitude(state[i]);
     for (int i:{3,4}) if (!state[i]) state[i]=1;
+  }
+
+  // The restart stores bit patterns, including a pending Box-Muller draw.
+  static constexpr int words=7;
+  void save(int* data) const noexcept {
+    static_assert(sizeof(int)==sizeof(Word) && sizeof(float)==sizeof(Word));
+    std::memcpy(data,state.data(),state.size()*sizeof(Word));
+    data[5]=cached;
+    std::memcpy(data+6,&spare,sizeof(spare));
+  }
+  bool restore(const int* data) noexcept {
+    std::memcpy(state.data(),data,state.size()*sizeof(Word));
+    std::memcpy(&spare,data+6,sizeof(spare));
+    cached=data[5]!=0;
+    return (data[5]==0 || data[5]==1) && std::isfinite(spare) && state[3] && state[4];
   }
 
   float uniform() {

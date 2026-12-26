@@ -1,0 +1,2 @@
+HUNDUN_INITIAL 1
+two_stream 0.005 0 H2 H2O 1 1e-12
