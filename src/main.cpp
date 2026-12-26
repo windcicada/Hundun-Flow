@@ -112,7 +112,7 @@ void usage(int rank) {
               << "  hundun check <case-dir> [--dry-plan]\n"
               << "  hundun run <case-dir> --output <run-dir> --steps <N>"
                  " [--restart <restart-dir>] [--output-interval <N>]"
-                 " [--restart-interval <N>] [--solver-mode strict|coast] [--trace-stages] [--spray-prefix] [--spray-volume-control] [--acoustic [--mean-outlet] [--reuse-amg]]"
+                 " [--restart-interval <N>] [--solver-mode strict|coast] [--device cpu|cuda] [--trace-stages] [--spray-prefix] [--spray-volume-control] [--acoustic [--mean-outlet] [--reuse-amg]]"
                  " [--visit-format legacy|xml] [--until <time>] [--monitor-interval <N>] [--diagnostics-interval <N>] [--max-dt <seconds>] [--observe-mg-cost]"
                  " [--initial-state p,T,Ux,Uy,Uz[,q...]]"
                  " [--restart-method-recovery] [--restart-source-case <case-dir>]"
@@ -123,6 +123,7 @@ void usage(int rank) {
               << "    initial-state is a uniform fresh state (Pa, K, m/s);"
                  " q values follow the scalar catalog; incompatible with restart\n"
               << "    max-dt adds an absolute ceiling to adaptive stepping; CFL bounds remain active\n"
+              << "    device defaults to cpu. CUDA requires single-rank JL4 gas, acoustic and IJ\n"
               << "    reuse-amg reuses the pressure preconditioner within one acoustic JL4 gas sweep\n"
               << "    mean-outlet relaxes mean back pressure (requires acoustic JL4)\n"
               << "    spray-prefix replays one original coupled spray step, skipping all daughters\n"
@@ -407,7 +408,7 @@ int main(int argc, char* argv[]) {
     bool parsed = true;
     bool saw_output = false;
     bool saw_steps = false;
-    bool saw_mode = false;
+    bool saw_mode = false, saw_device = false;
     hundun::detail::RunPlan plan;
     std::array<double, 69U> initial_values{};
     for (int index = 3; index < argc && parsed;) {
@@ -462,6 +463,10 @@ int main(int argc, char* argv[]) {
       if (flag == "--output" && !saw_output) {
         options.run_directory = std::string{value};
         saw_output = true;
+      } else if (flag == "--device" && !saw_device) {
+        saw_device = true;
+        if (value == "cuda") options.use_cuda = true;
+        else if (value != "cpu") parsed = false;
       } else if (flag == "--solver-mode" && !saw_mode) {
         saw_mode = true;
         if (value == "strict") plan.mode = SolverMode::strict;

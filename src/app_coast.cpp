@@ -11,6 +11,7 @@
 #include "data_remap_detail.hpp"
 #include "io_gas_detail.hpp"
 #include "flow_storage_detail.hpp"
+#include "device_run_detail.hpp"
 
 namespace hundun::detail {
 Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
@@ -51,6 +52,12 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
     return {StatusCode::invalid_case,10511U};
   }
   std::string file,sha,phase,closure,backend="auto",thermal="auto",limiter="shared";
+  int device_ranks=0;
+  if (options.use_cuda && (MPI_Comm_size(comm,&device_ranks)!=MPI_SUCCESS || device_ranks!=1 ||
+                           !original || coupled || variable || input.shared)) {
+    if(!a.rank)std::fprintf(stderr,"CUDA requires a single COAST JL4 gas block\n");
+    return {StatusCode::invalid_case,10511U};
+  }
   a.acoustic=options.acoustic;
   a.mean_outlet=options.mean_outlet;
   a.reuse_amg=options.reuse_amg;
@@ -177,6 +184,16 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   auto order=a.pdf.order;
   if (MPI_Bcast(order.data(),a.pdf.components,MPI_INT,0,comm)!=MPI_SUCCESS ||
       !a.minimum(order==a.pdf.order ? 1.f : 0.f)) return {StatusCode::invalid_case,10511U};
+  DeviceRun accelerator;
+  if(options.use_cuda) {
+    if(!a.use_ij || !a.local_transport() || a.pdf.components!=device::width) {
+      std::fprintf(stderr,"CUDA requires local JL4 transport without coupled ghosts and HYPRE IJ\n");
+      return {StatusCode::invalid_case,10511U};
+    }
+    if(!accelerator.initialize({a.nx,a.ny,a.nz},a.i("imbflag"),a.f("ajc")))
+      return {StatusCode::invalid_plan,10511U};
+    a.device=&accelerator;
+  }
   if (!a.rank) {
     std::error_code error;
     valid=std::filesystem::create_directories(options.run_directory,error);
@@ -241,6 +258,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   const auto advance=[&](StepStamp& stamp) -> Status {
     report.failure_phase=ApplicationFailurePhase::advance;
     const Status status=advance_step(a,c,model,trace,timer,log);
+    if (status && a.device) a.device->report(c.step);
     if (status) stamp={static_cast<std::uint64_t>(c.step),c.time,true};
     return status;
   };

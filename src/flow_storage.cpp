@@ -300,32 +300,58 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
   if(a.reuse_amg)shared=&hierarchy;
 #endif
   for(int it=0;;++it) {
-    auto residual=[&](int j,int q){
-      double out=0.;
-      for(int d=0;d<3;++d)
-        out+=double(flux[d][j+g.stride[d]])-flux[d][j];
-      const double source=a.liquid ? -double(a.liquid->mass_kg_s[q]) : 0.;
-      return source-out-double(g.volume[j])*(trial[j]-mass[j])/a.dt;
-    };
-    // Use the actual integrated mass equation. In particular a closed
-    // single cell still has a positive storage coefficient.
-    work.box.each(0,[&](const int*,int j,int q){
-      if(g.flag[j]!=1)return;
-      auto& row=work.rows[q];
-      row.rhs=float(residual(j,q)/g.volume[j]);
-      work.conductance[q].fixed=float(double(g.volume[j])*slope[j]/a.dt);
-    });
-    if(!assemble_impedance(a,work,bc,g,flux))return false;
     double balance[3]{},largest=0.;
-    work.box.each(0,[&](const int*,int j,int q){
-      if(g.flag[j]!=1)return;
-      const double error=residual(j,q);
-      work.rows[q].rhs=float(error/g.volume[j]);
-      balance[0]+=error;
-      balance[1]+=std::abs(error);
-      balance[2]+=double(g.volume[j])*(trial[j]-mass[j])/a.dt;
-      largest=std::max(largest,std::abs(error));
-    });
+    if(a.device) {
+      auto& dev=*a.device;
+      dev.admittance.clear();
+      if(!assemble_impedance(a,work,bc,g,flux,&dev.admittance) ||
+         !dev.project(a.dt,mass,trial,slope,flux))return false;
+      int i=0;
+      bool valid=true;
+      work.box.each(0,[&](const int*,int j,int q) {
+        const auto& cell=dev.cells[i++];
+        if(g.flag[j]!=1)return;
+        valid&=std::isfinite(cell.rhs) && std::isfinite(cell.fixed);
+        work.rows[q].rhs=cell.rhs;
+        work.conductance[q].fixed=cell.fixed;
+        balance[0]+=cell.error;
+        balance[1]+=std::abs(cell.error);
+        balance[2]+=cell.rate;
+        largest=std::max(largest,std::abs(cell.error));
+      });
+      if(!valid)return false;
+      for(const auto& face:dev.admittance) {
+        auto& fixed=work.conductance[face.first].fixed;
+        fixed+=face.second;
+        if(!std::isfinite(fixed))return false;
+      }
+    } else {
+      auto residual=[&](int j,int q){
+        double out=0.;
+        for(int d=0;d<3;++d)
+          out+=double(flux[d][j+g.stride[d]])-flux[d][j];
+        const double source=a.liquid ? -double(a.liquid->mass_kg_s[q]) : 0.;
+        return source-out-double(g.volume[j])*(trial[j]-mass[j])/a.dt;
+      };
+      // Use the actual integrated mass equation. In particular a closed
+      // single cell still has a positive storage coefficient.
+      work.box.each(0,[&](const int*,int j,int q){
+        if(g.flag[j]!=1)return;
+        auto& row=work.rows[q];
+        row.rhs=float(residual(j,q)/g.volume[j]);
+        work.conductance[q].fixed=float(double(g.volume[j])*slope[j]/a.dt);
+      });
+      if(!assemble_impedance(a,work,bc,g,flux))return false;
+      work.box.each(0,[&](const int*,int j,int q){
+        if(g.flag[j]!=1)return;
+        const double error=residual(j,q);
+        work.rows[q].rhs=float(error/g.volume[j]);
+        balance[0]+=error;
+        balance[1]+=std::abs(error);
+        balance[2]+=double(g.volume[j])*(trial[j]-mass[j])/a.dt;
+        largest=std::max(largest,std::abs(error));
+      });
+    }
     MPI_Allreduce(MPI_IN_PLACE,balance,3,MPI_DOUBLE,MPI_SUM,a.comm);
     MPI_Allreduce(MPI_IN_PLACE,&largest,1,MPI_DOUBLE,MPI_MAX,a.comm);
     if(!a.rank)std::printf("ACOUSTIC_BALANCE iter=%d residual_kg_s=%.12g L1=%.12g peak=%.12g storage=%.12g\n",

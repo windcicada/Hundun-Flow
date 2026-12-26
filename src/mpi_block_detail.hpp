@@ -30,6 +30,7 @@ struct BlockExchange {
   std::shared_ptr<const BlockRoutes> routes{};
   mutable std::vector<MPI_Request> requests{};
   void bind(const CoastDecomp& layout);
+  bool local_transport() const noexcept;
   void transfer_ranges(float* const* fields, int channels, int halo, int depth,
                        bool edges, int stride) const;
 

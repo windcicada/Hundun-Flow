@@ -92,6 +92,13 @@ struct BlockRoutes {
   std::array<Route,6> plan;
 };
 
+// Even a one-rank layout can have self-coupled or periodic ghosts.
+bool BlockExchange::local_transport() const noexcept {
+  if(!routes)return blocks_x==1 && blocks_z==1;
+  const auto& p=routes->plan[slot(1,1,false)];
+  return p.gather.empty() && p.scatter.empty();
+}
+
 void BlockExchange::bind(const CoastDecomp& layout) {
   int size{},local{};
   if (MPI_Comm_size(comm,&size)!=MPI_SUCCESS || MPI_Comm_rank(comm,&local)!=MPI_SUCCESS ||

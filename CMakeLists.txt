@@ -13,6 +13,25 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(HUNDUN_ENABLE_CUDA "Link single-block CUDA transport and pressure storage" OFF)
+option(HUNDUN_CUDA_ONLY "Build just the CUDA operators without MPI or chemistry" OFF)
+if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)
+  enable_language(CUDA)
+  if(NOT CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
+    message(FATAL_ERROR "CUDA operators require the NVIDIA CUDA compiler")
+  endif()
+  add_library(hundun_cuda STATIC src/device_cuda.cu)
+  set_target_properties(hundun_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON
+    CUDA_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+  target_compile_options(hundun_cuda PRIVATE --fmad=false --ftz=false --prec-div=true --prec-sqrt=true)
+  if(HUNDUN_CUDA_ONLY)
+    return()
+  endif()
+  if(NOT HUNDUN_COAST_IJ_LIBRARY OR NOT HUNDUN_DVODE_LIBRARY OR NOT HUNDUN_GFORTRAN_LIBRARY)
+    message(FATAL_ERROR "CUDA advancement needs the COAST IJ and DVODE libraries")
+  endif()
+endif()
+
 option(HUNDUN_BUILD_TESTS "Build HUNDUN-FLOW tests" OFF)
 option(HUNDUN_ENABLE_ASAN "Enable AddressSanitizer" OFF)
 option(HUNDUN_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
@@ -344,6 +363,7 @@ set(hundun_solver_sources
   src/flow_ibm_equations.cpp
   src/flow_ibm_pressure.cpp
   src/flow_initialization.cpp
+  src/device_run.cpp
   src/linsys_bicgstab.cpp
   src/linsys_fgmres.cpp
   src/linsys_krylov.cpp
@@ -397,6 +417,10 @@ set(hundun_solver_sources
   "${hundun_yyjson_root}/yyjson.c")
 
 add_library(hundun_solver STATIC ${hundun_solver_sources})
+if(HUNDUN_ENABLE_CUDA)
+  target_compile_definitions(hundun_solver PRIVATE HUNDUN_CUDA=1)
+  target_link_libraries(hundun_solver PRIVATE hundun_cuda)
+endif()
 if(HUNDUN_DVODE_LIBRARY)
   if(HUNDUN_COAST_IJ_LIBRARY)
     if(NOT EXISTS "${HUNDUN_COAST_IJ_LIBRARY}" OR HUNDUN_ENABLE_HYPRE)

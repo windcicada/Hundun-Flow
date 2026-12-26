@@ -7,6 +7,8 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <utility>
+#include <vector>
 
 namespace hundun::detail {
 
@@ -84,7 +86,7 @@ bool init_impedance(View& a,const Boundary& bc,const Grid& g) {
 // and sound speed fixed for one linear solve; refresh on the next sweep.
 template<class View, class Work, class Boundary, class Grid>
 bool assemble_impedance(View& a,Work& work,const Boundary& bc,const Grid& g,
-                        float* const* flux) {
+                        float* const* flux,std::vector<std::pair<int,float>>* deferred=nullptr) {
   const auto* reference=a.mean_outlet ? nullptr : a.f("acoustic_out");
   const double bulk=a.mean_outlet ? *a.d("outlet_speed") : 0.;
   const auto* sound=a.f("sound");
@@ -100,13 +102,17 @@ bool assemble_impedance(View& a,Work& work,const Boundary& bc,const Grid& g,
     const double speed=reference ? double(reference[f.ghost]) : bulk;
     const float next=float(f.sign*(f.size*rho*speed+double(gain)*pressure[p]));
     auto& row=work.rows[i];
-    row.rhs-=f.sign*(next-mass)/g.volume[p];
     row.center+=gain/g.volume[p];
-    // IJ uses integrated coefficients in kg/(s Pa), without an exterior column.
-    work.conductance[i].fixed+=gain;
+    // The device forms the RHS from the updated flux. Hold these faces
+    // in traversal order until the storage diagonal is available.
+    if(deferred)deferred->emplace_back(i,gain);
+    else {
+      row.rhs-=f.sign*(next-mass)/g.volume[p];
+      work.conductance[i].fixed+=gain;
+    }
     mass=next;
-    return gain>0.f && std::isfinite(row.rhs) && std::isfinite(row.center) &&
-           std::isfinite(work.conductance[i].fixed);
+    return gain>0.f && std::isfinite(gain) && std::isfinite(row.center) &&
+           (deferred || (std::isfinite(row.rhs) && std::isfinite(work.conductance[i].fixed)));
   });
 }
 

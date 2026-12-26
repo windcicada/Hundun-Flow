@@ -3,6 +3,7 @@
 
 #pragma once
 #include "io_coast_screen_detail.hpp"
+#include "device_run_detail.hpp"
 
 #include "bc_coast_detail.hpp"
 #include "flow_grid_detail.hpp"
@@ -68,6 +69,7 @@ struct FlowSweep {
 // Compact rows and trial vectors share one halo. The transported fields
 // retain two layers for the face limiter and the pressure gradient.
 struct FlowWork {
+  DeviceRun* accelerator{};
   PdfLayout box;
   std::vector<PdfRow> rows;
   std::vector<float> x, volume;
@@ -86,6 +88,7 @@ struct FlowWork {
   explicit FlowWork(View& a)
       : box{a.nx,a.ny,a.nz}, rows(box.compact()), x(rows.size()),
         volume(rows.size()), fluid(rows.size()), inlet(a.n), regular(a.n) {
+    if constexpr(std::is_same_v<View,CoastBlock>)accelerator=a.device;
     if (a.use_ij) {
       conductance.resize(rows.size());
       remainder.resize(rows.size());
@@ -117,7 +120,14 @@ struct FlowWork {
     const unsigned cap = a.i("icycl")[c];
     auto& comm = a.linear();
     PdfResult result{};
-    if (!pressure) {
+    if (!pressure && accelerator) {
+      device::Batch batch{};
+      batch.count=1;
+      batch.small=a.small;
+      batch.control[0]={scale,tol,cap};
+      if(!accelerator->transport(batch,rows.data(),nullptr,x.data(),&result))
+        return {0,0.f,std::numeric_limits<float>::infinity(),false};
+    } else if (!pressure) {
       result = kBicgstab.solve(rows.data(),x.data(),box.nx,box.ny,box.nz,scale,tol,cap,a.small,comm);
     } else if (a.use_ij) {
 #ifdef HUNDUN_COAST_IJ

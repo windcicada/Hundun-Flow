@@ -211,7 +211,10 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   for (int j=0;j<plan.scalars;++j)
     fields.scalar[j]=data.value+std::size_t(j)*n;
   PdfTime time{a.dt,a.small,model.epsilon,model.mixing,model.scheme_d};
-  if constexpr (std::is_same_v<View,CoastBlock>) time.current_overlap=a.mean_outlet;
+  if constexpr (std::is_same_v<View,CoastBlock>) {
+    time.current_overlap=a.mean_outlet;
+    time.device=a.device;
+  }
   if constexpr (coupled) {
     if (!stage || !stage->prepare(a,model,fields,time)) return false;
   }

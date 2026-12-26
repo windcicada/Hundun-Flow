@@ -39,6 +39,7 @@ enum class PressureLaw { fixed, compressible, acoustic };
 
 struct CoastSprayState;
 struct SharedMix;
+struct DeviceRun;
 struct CoastBlock : BlockExchange {
   using Path=std::filesystem::path;
   std::map<std::string,BlockArray> arrays;
@@ -65,6 +66,7 @@ struct CoastBlock : BlockExchange {
   PdfRecovery<7,4> acoustic_gas{};
   bool mean_outlet{};
   bool reuse_amg{};
+  DeviceRun* device{};
   double feed_rate{}; // kg/s, fresh initialization of the single gas outlet
   double back_pressure{}; // Pa, gauge origin for a pressure-responsive archive
   int pressure_reference{-1}; // local compact index, selected on the outlet owner only

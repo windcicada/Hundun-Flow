@@ -4,7 +4,7 @@
 
 ## 领域和职责
 
-文件名采用小写下划线。调度用 `app_` 和 `main.cpp`，数据与历史用 `data_`，网格、边界、离散、流动和线性求解用 `mesh_`、`bc_`、`discrete_`、`flow_`、`linsys_`。物性、化学、湍流、PDF、喷雾、蒸发和破碎用 `thermo_`、`chem_`、`turb_`、`pdf_`、`spray_`、`evap_`、`breakup_`。通信和输入输出用 `mpi_`、`io_`。高速算法后续用 `supersonic_`，不为未来能力建立空文件。
+文件名采用小写下划线。设备工作区、设备算子及其主机接口用 `device_`，CUDA 实现用 `.cu`，设备内部头用 `.cuh`。CUDA SDK 头只在设备翻译单元引入。调度用 `app_` 和 `main.cpp`，数据与历史用 `data_`，网格、边界、离散、流动和线性求解用 `mesh_`、`bc_`、`discrete_`、`flow_`、`linsys_`。物性、化学、湍流、PDF、喷雾、蒸发和破碎用 `thermo_`、`chem_`、`turb_`、`pdf_`、`spray_`、`evap_`、`breakup_`。通信和输入输出用 `mpi_`、`io_`。高速算法后续用 `supersonic_`，不为未来能力建立空文件。
 
 同一 PDF 混合模型只维护一份实现，模型名跟在 `pdf_mix_` 后，登记放在 `pdf_mix_registry.cpp`。使用同一模型的不同公式时保留各自的选择条件、系数、单位和历史。共享离散、通信和求解器留在对应领域。不要为了控制行数将专有模型分散到无关文件。
 

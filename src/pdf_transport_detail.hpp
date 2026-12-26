@@ -5,6 +5,7 @@
 
 #include "app_mode_detail.hpp"
 #include "data_species_detail.hpp"
+#include "device_run_detail.hpp"
 #include "pdf_assembly_detail.hpp"
 #include "pdf_schedule_detail.hpp"
 
@@ -121,11 +122,13 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
   // This is the assembly tile size, not a bound on the number of species.
   // Reuse the same buffers for successive tiles and solve the tail singly.
   constexpr int tile = 8;
+  if(time.device && (!shared || components!=tile || time.cd || time.liquid))return false;
+  static_assert(tile==device::width);
   const int grouped = shared ? components-components%tile : 0;
   PdfWorkspace workspace;
   std::array<std::vector<float>,tile-1> sources;
   if (grouped) for (auto& b : sources) b.resize(box.compact());
-  std::vector<float> gamma(box.cells()), x(box.compact());
+  std::vector<float> gamma(box.cells()), x(std::size_t(box.compact())*(time.device ? tile : 1));
   std::array<std::vector<float>,3> face;
   for (auto& a : face) a.resize(box.cells());
   std::vector<PdfRow> rows(box.compact());
@@ -279,6 +282,7 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     const int base = int(e.field)*components;
     const int slot = base+int(e.component);
     const auto& scalar = scalars[slot];
+    if(time.device && e.component)return true; // committed with the first lane
     trace.begin(e);
     if (e.component == 0) {
       workspace.reset();
@@ -292,6 +296,33 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
         }
       }
       sweep(base,e.field==0 && e.sweep==0);
+    }
+    if constexpr(shared) {
+      if(time.device) {
+        // In this layout the first lane already assembles every RHS before
+        // writing any scalar. The next TVD sweep still waits for all lanes.
+        assemble(e,slot,std::integral_constant<int,tile>{});
+        device::Batch batch{};
+        batch.count=tile;
+        batch.small=time.small;
+        batch.allow_best=e.field==0;
+        const int stride=box.compact();
+        const float* right[tile-1];
+        PdfResult result[tile]{};
+        for(int j=0;j<tile;++j) {
+          const auto& s=scalars[slot+j];
+          batch.control[j]={s.scale,s.tolerance,s.limit};
+          if(j)right[j-1]=sources[j-1].data();
+          box.each(1,[&](const int*,int p,int q){x[j*stride+q]=s.value[p];});
+        }
+        if(!time.device->transport(batch,rows.data(),right,x.data(),result))return false;
+        for(int j=0;j<tile;++j) {
+          trace.end(result[j],j);
+          auto* dst=scalars[slot+j].value;
+          box.each(0,[&](const int*,int p,int q){dst[p]=x[j*stride+q];});
+        }
+        return true;
+      }
     }
     // Only the working iterate is exchanged. The time source stays fixed.
     box.each(1,[&](const int*,int p,int q) { x[q] = scalar.value[p]; });

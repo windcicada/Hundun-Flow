@@ -17,15 +17,15 @@ import tokenize
 
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = Path(".")
-DOMAINS = ("app data mesh bc discrete flow linsys thermo chem turb pdf spray "
+DOMAINS = ("app data device mesh bc discrete flow linsys thermo chem turb pdf spray "
            "evap breakup mpi io supersonic").split()
 STEM = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
 SYSTEM = set(("mpi.h spawn.h assert.h ctype.h dirent.h dlfcn.h errno.h execinfo.h fcntl.h "
               "float.h inttypes.h limits.h math.h pthread.h sched.h signal.h "
               "stdarg.h stdbool.h stddef.h stdint.h stdio.h stdlib.h string.h "
               "time.h unistd.h").split())
-IMPL = {".c", ".cc", ".cpp", ".cxx"}
-HEADERS = {".h", ".hpp", ".hh", ".hxx", ".inc", ".ipp", ".inl"}
+IMPL = {".c", ".cc", ".cpp", ".cxx", ".cu"}
+HEADERS = {".h", ".hpp", ".cuh", ".hh", ".hxx", ".inc", ".ipp", ".inl"}
 SCRIPTS = {".py", ".sh", ".bash", ".ps1", ".cmake", ".mk", ".yml", ".yaml",
            ".f90", ".f", ".f95", ".bat", ".cmd"}
 BUILD = {"Makefile", "CMakeLists.txt", "CMakePresets.json", "config.mk.example"}
@@ -242,6 +242,8 @@ def include_checks(file, text, files, error, code):
         if marker == "<" and (not PurePosixPath(key).suffix or key.startswith(("sys/", "linux/"))
                               or key in SYSTEM or re.fullmatch(r"HYPRE(?:_\w+)?\.h", key)):
             continue  # system includes are resolved by the configured compiler
+        if file == "src/device_cuda.cu" and header in {"cuda_runtime.h", "math_constants.h"}:
+            continue  # Only the optional CUDA translation unit includes the SDK.
         if header == "yyjson.h" and file in {"src/io_case_json_detail.hpp", "src/app_run.cpp", "src/io_coast_case.cpp"}:
             if (ROOT / "third_party/yyjson/yyjson.h").is_file():
                 continue
@@ -282,7 +284,7 @@ def include_checks(file, text, files, error, code):
 
 COMMAND = re.compile(r"(?im)^[ \t]*(set|list|add_library|add_executable|target_sources)"
                      r"\s*\(([^()]*)\)")
-SOURCE_PATH = re.compile(r"(?<![\w.-])(src/[\w./+-]+\.(?:cpp|cxx|cc|c))(?=[\s;\"')]|$)")
+SOURCE_PATH = re.compile(r"(?<![\w.-])(src/[\w./+-]+\.(?:cpp|cxx|cc|cu|c))(?=[\s;\"')]|$)")
 VARIABLE = re.compile(r"\$\{([A-Za-z_]\w*)\}")
 
 
