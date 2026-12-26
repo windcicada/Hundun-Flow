@@ -70,7 +70,7 @@ struct Block {
   Buffer<Balance> balance;
   Buffer<PdfRow> rows;
   Buffer<Answer> answer;
-  bool has_mass{};
+  bool has_mass{}, pending{};
 
   ~Block() {
     if(stream)cudaStreamSynchronize(stream);
@@ -80,18 +80,36 @@ struct Block {
   bool begin(Cost& cost) {
     cost={};
     int current=-1;
-    return ok(cudaGetDevice(&current),"current device") && current==ordinal && stamp(0);
+    if(!ok(cudaGetDevice(&current),"current device") || current!=ordinal || !stamp(0))return false;
+    pending=true;
+    return true;
   }
   bool stamp(int j) {
     return ok(cudaEventRecord(events[j],stream),"stamp");
   }
   bool finish(Cost& cost) {
-    return stamp(3) && ok(cudaStreamSynchronize(stream),"complete") &&
-      ok(cudaEventElapsedTime(&cost.upload_ms,events[0],events[1]),"upload time") &&
+    if(!stamp(3) || !ok(cudaStreamSynchronize(stream),"complete"))return false;
+    pending=false;
+    return ok(cudaEventElapsedTime(&cost.upload_ms,events[0],events[1]),"upload time") &&
       ok(cudaEventElapsedTime(&cost.kernel_ms,events[1],events[2]),"kernel time") &&
       ok(cudaEventElapsedTime(&cost.download_ms,events[2],events[3]),"download time");
   }
 };
+
+namespace {
+// Host arrays can be stack-local. An error after a successful enqueue
+// must not allow the stream to outlive the borrowed memory.
+struct Borrow {
+  Block& block;
+  ~Borrow() {
+    if(block.pending) {
+      ok(cudaStreamSynchronize(block.stream),"drain");
+      block.pending=false;
+      block.has_mass=false;
+    }
+  }
+};
+} // namespace
 
 Block* open(Shape g,const int* flag,const float* volume,Info& info,Cost& cost) {
   info={}; cost={};
@@ -136,6 +154,7 @@ Block* open(Shape g,const int* flag,const float* volume,Info& info,Cost& cost) {
      !b->vectors.create(std::size_t(7)*width*n,info)||!b->diagonal.create(n,info)||
      !b->answer.create(width,info))return nullptr;
   b->mesh={x,y,z,n,m,full,sy,sz,levels,b->order.ptr,b->offset.ptr,b->flag.ptr,b->volume.ptr};
+  Borrow borrow{*b};
   if(!b->begin(cost) ||
      !b->order.put(order.data(),m,b->stream,cost) ||
      !b->offset.put(offsets.data(),levels+1,b->stream,cost) ||
@@ -170,14 +189,16 @@ __global__ void continuity(Mesh grid, float dt, const double* mass,
 bool storage(Block& b,float dt,const double* accepted,const double* trial,
              const double* slope,float* const* flux,Balance* out,Cost& cost) {
   const auto m=b.mesh;
+  Borrow borrow{b};
   if(!(dt>0.f) || !std::isfinite(dt) || (!accepted && !b.has_mass) ||
-     !trial || !slope || !flux || !out || !b.begin(cost))return false;
+     !trial || !slope || !flux || !flux[0] || !flux[1] || !flux[2] || !out || !b.begin(cost))return false;
+  b.has_mass=false;
   if(accepted && !b.mass.put(accepted,m.full,b.stream,cost))return false;
   if(!b.trial.put(trial,m.full,b.stream,cost) ||
      !b.slope.put(slope,m.full,b.stream,cost))return false;
   const auto bytes=sizeof(float)*m.full;
   for(int d=0;d<3;++d) {
-    if(!flux[d] || !ok(cudaMemcpyAsync(b.face.ptr+d*m.full,flux[d],bytes,
+    if(!ok(cudaMemcpyAsync(b.face.ptr+d*m.full,flux[d],bytes,
                cudaMemcpyHostToDevice,b.stream),"face mass flux"))return false;
     cost.upload+=bytes;
   }
@@ -206,6 +227,7 @@ bool solve(Block& b,const Batch& batch,const PdfRow* rows,const float* const* ot
        (j && !other[j-1]))return false;
   }
   const auto& g=b.mesh;
+  Borrow borrow{b};
   if(!b.begin(cost) || !b.rows.put(rows,g.n,b.stream,cost) ||
      !b.x.put(values,count*g.n,b.stream,cost))return false;
   for(int j=1;j<count;++j) {
@@ -225,8 +247,8 @@ bool solve(Block& b,const Batch& batch,const PdfRow* rows,const float* const* ot
      !b.finish(cost))return false;
   for(int j=0;j<count;++j) {
     if(answer[j].valid!=1) {
-      std::fprintf(stderr,"CUDA BiCGStab did not converge lane=%d initial=%g limit=%u\n",
-                   j,answer[j].initial,batch.control[j].limit);
+      std::fprintf(stderr,"CUDA BiCGStab failed lane=%d initial=%g error=%g iterations=%u limit=%u\n",
+                   j,answer[j].initial,answer[j].error,answer[j].iterations,batch.control[j].limit);
       return false;
     }
   }

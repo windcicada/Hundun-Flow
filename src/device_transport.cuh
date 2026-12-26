@@ -151,10 +151,18 @@ __device__ void apply(const Mesh& g,const PdfRow* rows,const float* d,
   }
 }
 
+__device__ void reject(Answer* answer,Answer result) {
+  result.valid=0;
+  if(!threadIdx.x)answer[blockIdx.x]=result;
+}
+
 __global__ void iterate(Mesh g,Batch batch,const PdfRow* rows,const float* d,
                         float* value,float* work,Answer* answer) {
   const int lane=blockIdx.x;
   Answer result=answer[lane];
+  // The equality case can finish without entering the iteration loop.
+  // Every warp must finish reading the status before thread zero commits.
+  __syncthreads();
   if(result.valid!=active)return;
   const auto ctl=batch.control[lane];
   __shared__ float scratch[2*threads];
@@ -165,11 +173,11 @@ __global__ void iterate(Mesh g,Batch batch,const PdfRow* rows,const float* d,
   while(result.error>ctl.tolerance && result.iterations<ctl.limit) {
     ++result.iterations;
     const float denom=omega*rho;
-    if(denom==0.f || !isfinite(denom))return;
+    if(denom==0.f || !isfinite(denom))return reject(answer,result);
     const float ratio=alpha/denom;
     rho=dot(g,a.shadow,a.r,scratch);
     const float beta=rho*ratio;
-    if(rho==0.f || !isfinite(beta))return;
+    if(rho==0.f || !isfinite(beta))return reject(answer,result);
     for(int i=threadIdx.x;i<g.inside;i+=threads) {
       const int q=g.row(i);
       a.p[q]=a.r[q]+beta*(a.p[q]-omega*a.v[q]);
@@ -177,9 +185,9 @@ __global__ void iterate(Mesh g,Batch batch,const PdfRow* rows,const float* d,
     __syncthreads();
     apply(g,rows,d,a.p,a.s,a.v,batch.small);
     const float projection=dot(g,a.shadow,a.v,scratch);
-    if(projection==0.f || !isfinite(projection))return;
+    if(projection==0.f || !isfinite(projection))return reject(answer,result);
     alpha=rho/projection;
-    if(!isfinite(alpha))return;
+    if(!isfinite(alpha))return reject(answer,result);
     for(int i=threadIdx.x;i<g.inside;i+=threads) {
       const int q=g.row(i);
       x[q]+=alpha*a.s[q];
@@ -189,7 +197,7 @@ __global__ void iterate(Mesh g,Batch batch,const PdfRow* rows,const float* d,
     apply(g,rows,d,a.r,a.s,a.t,batch.small);
     float tt=0.f;
     const float tr=dot<true>(g,a.t,a.r,scratch,&tt);
-    if(!isfinite(tt) || !isfinite(tr))return;
+    if(!isfinite(tt) || !isfinite(tr))return reject(answer,result);
     omega=tt<=batch.small || fabsf(tr)>2.f*fabsf(tt) ? 1.f : tr/tt;
     float peak=0.f;
     for(int i=threadIdx.x;i<g.inside;i+=threads) {
@@ -200,7 +208,7 @@ __global__ void iterate(Mesh g,Batch batch,const PdfRow* rows,const float* d,
     }
     const float norm=maximum(peak,scratch);
     result.error=norm/ctl.scale;
-    if(!isfinite(result.error))return;
+    if(!isfinite(result.error))return reject(answer,result);
     if(batch.allow_best && norm<minimum) {
       minimum=norm;
       for(int i=threadIdx.x;i<g.inside;i+=threads) {
@@ -210,7 +218,7 @@ __global__ void iterate(Mesh g,Batch batch,const PdfRow* rows,const float* d,
     }
   }
   if(result.error>ctl.tolerance) {
-    if(!batch.allow_best)return;
+    if(!batch.allow_best)return reject(answer,result);
     for(int i=threadIdx.x;i<g.inside;i+=threads) {
       const int q=g.row(i);
       x[q]=a.best[q];
