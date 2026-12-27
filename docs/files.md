@@ -312,6 +312,7 @@
 | [`src/device_motion.cpp`](../src/device_motion.cpp) | 读入单块面表及原算例判停规则，绑定动量、压力和守恒修正工作区。 | [`bind_motion`](../src/device_motion.cpp#L60) |
 | [`src/device_material.cpp`](../src/device_material.cpp) | 根据运行机理、热力学表与根状态初始化常驻反应器和混合数据。 | [`bind_material`](../src/device_material.cpp#L97) |
 | [`src/device_input.cpp`](../src/device_input.cpp) | 从实际单块甲烷算例绑定输运控制、入口设置、粘性和工作场。 | [`bind_transport`](../src/device_input.cpp#L63) |
+| [`src/device_image.cpp`](../src/device_image.cpp) | 原生档和设备镜像双向映射，输出时另取绝压和在线根诊断。 | [`pack_image`](../src/device_image.cpp#L79)、[`publish_image`](../src/device_image.cpp#L87) |
 
 ### 线性系统与预条件
 

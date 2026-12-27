@@ -380,6 +380,7 @@ set(hundun_solver_sources
   src/device_motion.cpp
   src/device_material.cpp
   src/device_input.cpp
+  src/device_image.cpp
   src/device_run.cpp
   src/linsys_bicgstab.cpp
   src/linsys_fgmres.cpp
