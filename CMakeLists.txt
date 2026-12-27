@@ -378,6 +378,7 @@ set(hundun_solver_sources
   src/flow_ibm_pressure.cpp
   src/flow_initialization.cpp
   src/device_motion.cpp
+  src/device_material.cpp
   src/device_run.cpp
   src/linsys_bicgstab.cpp
   src/linsys_fgmres.cpp
