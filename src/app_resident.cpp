@@ -45,7 +45,7 @@ void mixing_report(CoastBlock& a,int step,const device::StepLog& log) {
   a.first_tcr_report=false;
 }
 
-void traffic(const device::Resident& run,int step) {
+void traffic(const device::Resident& run,int step,int slab=0) {
   auto& l=device::ledger(run);
   using U=device::Use;
   auto& setup=l.use[int(U::setup)];
@@ -54,11 +54,11 @@ void traffic(const device::Resident& run,int step) {
   auto& output=l.use[int(U::output)];
   std::printf("CUDA_RESIDENT cumulative step=%d peak_B=%llu initial_H2D_B=%llu "
               "advance_H2D_B=%llu advance_D2H_B=%llu D2D_B=%llu reports_B=%llu "
-              "output_B=%llu waits=%u commits=%u discards=%u\n",step,
+              "output_B=%llu waits=%u commits=%u discards=%u slab=%d\n",step,
               (unsigned long long)l.peak,(unsigned long long)setup.upload,
               (unsigned long long)advance.upload,(unsigned long long)advance.download,
               (unsigned long long)advance.local,(unsigned long long)report.download,
-              (unsigned long long)output.download,report.waits,l.commits,l.discards);
+              (unsigned long long)output.download,report.waits,l.commits,l.discards,slab);
 }
 }  // namespace
 
@@ -85,11 +85,11 @@ bool GasBlock::bind(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) tr
   gas.reactors.sample=arena.make<device::material::MixSample>(count);
   gas.flow.storage.budget=arena.make<device::material::Budget>(count);
   if(!a.rank && !device::enable_timing(*run,c.sweeps))return unsupported("stream timing");
-  std::printf("CUDA_RESIDENT slab=%d device=%s compute=%d.%d runtime=%d driver=%d cells=%d fluid=%d "
+  std::printf("CUDA_RESIDENT device=%s compute=%d.%d runtime=%d driver=%d cells=%d fluid=%d "
               "gas=jl4 mixing=%s integrator=bdf22 pressure=gmres50_diagonal "
-              "outlet=mean seed=gfortran_xoshiro fields=4\n",
-              a.rank,info.name,info.major,info.minor,info.runtime,info.driver,count,info.fluid,
-              a.scheme_d ? "tcr" : "iem");
+              "outlet=mean seed=gfortran_xoshiro fields=4 slab=%d\n",
+              info.name,info.major,info.minor,info.runtime,info.driver,count,info.fluid,
+              a.scheme_d ? "tcr" : "iem",a.rank);
   return true;
 } catch(const std::exception& e) {
   std::fprintf(stderr,"cuda-resident setup: %s\n",e.what());
@@ -181,7 +181,7 @@ Status GasRun::advance(CoastBlock& a,CaseConfig& c,CoastStepLog& log,
               t[S::momentum]+t.projection(),seconds);
   if(trace) {
     traffic(*run,c.step);
-    if(paired)traffic(*adjacent.run,c.step);
+    if(paired)traffic(*adjacent.run,c.step,1);
   }
   return {};
 } catch(const std::exception& e) {
@@ -193,9 +193,9 @@ bool GasRun::output(CoastBlock& a,bool visit) try {
   if(paired) {
     if(!output_pair(a,visit))return false;
     if(a.rank)return true;
-    traffic(*adjacent.run,device::committed(*adjacent.run));
   } else if(!run || !device::publish_image(a,*run,gas,visit))return false;
   traffic(*run,device::committed(*run));
+  if(paired)traffic(*adjacent.run,device::committed(*adjacent.run),1);
   return true;
 } catch(const std::exception& e) {
   std::fprintf(stderr,"cuda-resident output: %s\n",e.what());

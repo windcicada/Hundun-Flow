@@ -38,6 +38,7 @@ struct Entry {
   char name[64]{};
   std::array<int,8> shape;
   int type,count;
+  bool saved;
 };
 
 bool exchange(BlockArray& b,int sender,MPI_Comm comm) {
@@ -54,6 +55,9 @@ bool describe(CoastBlock& a,std::vector<Entry>& tables) {
     if(key.size()>=sizeof(e.name) || bytes>INT_MAX)return false;
     std::copy(key.begin(),key.end(),e.name);
     e.shape=src.shape;
+    e.saved=key!="dtim" && key!="istep" && key!="niter" && key!="fstat" &&
+      key!="random" && key!="tcr_map" &&
+      std::find(a.saved.begin(),a.saved.end(),key)!=a.saved.end();
     e.type=int(src.values.index());
     e.count=int(std::visit([](auto& v){return v.size();},src.values));
     tables.push_back(e);
@@ -85,7 +89,7 @@ void configure(CoastBlock& b,const CoastBlock& a,int nx,const std::vector<Entry>
   }
 }
 
-bool clone_peer(CoastBlock& a,std::unique_ptr<CoastBlock>& mirror) {
+bool clone_peer(CoastBlock& a,std::unique_ptr<CoastBlock>& mirror,std::vector<std::string>& state) {
   char processor[MPI_MAX_PROCESSOR_NAME+1]{},leader[MPI_MAX_PROCESSOR_NAME+1]{};
   int len=0;
   if(MPI_Get_processor_name(processor,&len)!=MPI_SUCCESS)return false;
@@ -105,6 +109,9 @@ bool clone_peer(CoastBlock& a,std::unique_ptr<CoastBlock>& mirror) {
     return true;
   }) || !share(tables.data(),tables.size(),1,a.comm))return false;
   if(!together(a,"mirror",[&]{
+    // Use one manifest from the original owner, including on recovery
+    // when record order can differ between native checkpoint files.
+    for(const auto& e:tables)if(e.saved)state.emplace_back(e.name);
     if(!a.rank) {
       mirror=std::make_unique<CoastBlock>(a.comm);
       configure(*mirror,a,dims[0],tables);
@@ -112,14 +119,21 @@ bool clone_peer(CoastBlock& a,std::unique_ptr<CoastBlock>& mirror) {
     return true;
   }))return false;
   auto& peer=a.rank ? a : *mirror;
-  for(const auto& e:tables)if(!exchange(peer.arrays.at(e.name),1,a.comm))return false;
+  std::size_t fields=0;
+  for(const auto& e:tables) {
+    if(!exchange(peer.arrays.at(e.name),1,a.comm))return false;
+    fields+=std::size_t(e.count)*(e.type==2 ? sizeof(double) : sizeof(float));
+  }
+  if(!a.rank)std::printf("CUDA_DOMAIN peer_setup_arrays_B=%llu output_fields=%zu\n",
+                         (unsigned long long)fields,state.size());
   return true;
 }
 
 }  // namespace
 
 bool GasRun::bind_pair(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) {
-  if(!clone_peer(a,mirror))return false;
+  peer_state.clear();
+  if(!clone_peer(a,mirror,peer_state))return false;
   return together(a,"connect",[&]{
     data.motion.sweep.resize(c.sweeps);
     if(a.rank)return true;
@@ -156,10 +170,8 @@ bool GasRun::output_pair(CoastBlock& a,bool visit) {
            device::publish_image(*mirror,*adjacent.run,adjacent.gas,visit);
   }))return false;
   auto& target=a.rank ? a : *mirror;
-  for(const auto& key:a.saved) {
-    if(key=="random" || key=="dtim" || key=="istep" || key=="niter" || key=="fstat")continue;
+  for(const auto& key:peer_state)
     if(!exchange(target.arrays.at(key),0,a.comm))return false;
-  }
   if((visit || a.archive_absolute) && !exchange(target.arrays.at("absolute_p"),0,a.comm))return false;
   if(visit && a.scheme_d)for(const auto* key:{"tcr_kappa","tcr_eta","tcr_status"})
     if(!exchange(target.arrays.at(key),0,a.comm))return false;

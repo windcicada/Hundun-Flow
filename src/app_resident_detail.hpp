@@ -27,6 +27,7 @@ struct GasRun : GasBlock {
   std::unique_ptr<device::Domain,decltype(&device::disconnect)> domain{nullptr,device::disconnect};
   device::Observation partial[2]{};
   bool paired{};
+  std::vector<std::string> peer_state;
 
   bool bind_pair(CoastBlock&,const CaseConfig&,const ReactingModel&);
   bool advance_pair(CoastBlock&,int step);
