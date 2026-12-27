@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "supersonic_flux.hpp"
+#include "mesh_block_detail.hpp"
 
 namespace hundun::detail {
 
@@ -22,6 +22,42 @@ inline double component(Real3 v, unsigned d) noexcept {
 
 unsigned muscl_trace(const SupersonicGas& gas, const GasStencil& stencil,
                      bool from_left, Span<double> fractions, GasFace& out) noexcept;
+
+// A caller supplies ordered cell averages and scratch for the two traces.
+// The returned per-area flux is final, including a failed-star replay.
+struct GasTraces {
+  GasFace left, right;
+  unsigned cuts{};
+  bool first_order{};
+};
+inline GasTraces gas_traces(const SupersonicGas& gas,const GasStencil& stencil,
+                            Span<double> yl,Span<double> yr) noexcept {
+  const auto i=stencil.left;
+  const auto* q=stencil.cells.data;
+  GasTraces t{q[i],q[i+1]};
+  const auto l=muscl_trace(gas,stencil,true,yl,t.left);
+  const auto r=muscl_trace(gas,stencil,false,yr,t.right);
+  if(l==8 || r==8) return {q[i],q[i+1],l+r,true};
+  t.cuts=l+r;
+  return t;
+}
+
+inline GasWave gas_wave(const GasControl& c,bool physical,bool marked) noexcept {
+  if(marked || c.scheme==GasScheme::hlle) return GasWave::hlle;
+  return c.all_speed && !physical?GasWave::all_speed:GasWave::hllc;
+}
+
+inline Status gas_interface(const SupersonicGas& gas,GasWave wave,Real3 normal,
+                            const GasFace& l,const GasFace& r,bool reconstructed,
+                            const GasFace& base_l,const GasFace& base_r,GasFlux& flux) noexcept {
+  auto status=gas_flux(gas,wave,normal,l,r,flux);
+  if(reconstructed && flux.fallback!=GasFallback::none) {
+    const auto reason=flux.fallback;
+    status=gas_flux(gas,GasWave::hlle,normal,base_l,base_r,flux);
+    flux.fallback=reason;
+  }
+  return status;
+}
 
 bool sweep_contact(const GasStencil& initial, double dt, GasFlux& flux, double& pressure) noexcept;
 

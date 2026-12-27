@@ -63,6 +63,16 @@ struct GasCase {
   std::array<bool,6> has_wall{};
   bool implicit_wall{};  // a physical wall with no explicit flux in the input
   std::vector<GasRegion> regions;
+  const GasConserved& initial(Real3 centre) const noexcept {
+    const auto* source=&regions.front().state;
+    for(std::size_t j=1;j<regions.size();++j) {
+      const auto& box=regions[j];
+      const auto l=box.lower,h=box.upper;
+      if(centre.x>=l.x && centre.x<h.x && centre.y>=l.y && centre.y<h.y &&
+         centre.z>=l.z && centre.z<h.z) source=&box.state;
+    }
+    return *source;
+  }
   std::vector<double> areas;
   std::vector<GasSolid> solids;
   std::vector<std::vector<double>> inlet_fractions;

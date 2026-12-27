@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include "supersonic_step.hpp"
+#include "mesh_block_detail.hpp"
 
 #include <cmath>
 
@@ -37,7 +37,7 @@ inline double gas_volume(const GasGrid& grid, std::size_t i) noexcept {
 // each cell's volume by its normal width can round differently.
 inline double gas_area(const GasGrid& grid,std::size_t i,unsigned d) noexcept {
   const auto h=grid.size(i);
-  if(!grid.widths.data) return h.x*h.y*h.z/(d==0?h.x:d==1?h.y:h.z);
+  if(!grid.widths.data) return MeshBlock{{},grid.cells,{},grid.cells,{},h}.area(d);
   return d==0?h.y*h.z:d==1?h.x*h.z:h.x*h.y;
 }
 

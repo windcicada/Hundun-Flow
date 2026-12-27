@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
+#include "mesh_block_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "io_output_detail.hpp"
@@ -332,11 +333,10 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
       std::ostringstream log;
       if(!std::filesystem::exists(path))
         log<<"step,time_s,quantity,initial,current,inward,wall,"<<(reacting?"chemistry,":"")<<"error\n";
-      const char* labels[]{"mass","momentum_x","momentum_y","momentum_z","energy"};
       log<<std::setprecision(17);
       for(std::size_t k=0;k<w;++k) {
         log<<report.accepted_steps<<','<<report.final_time<<','
-           <<(k<5?labels[k]:a.input.names[k-5])<<','<<balance[w+k]<<','<<balance[k]<<','
+           <<(k==0?"mass":k<5?gas_fields[k].name:a.input.names[k-5])<<','<<balance[w+k]<<','<<balance[k]<<','
            <<balance[2*w+k]<<','<<(k==1?balance[3*w]:0.)<<',';
         if(reacting) log<<source(k)<<',';
         log<<error(k)<<'\n';

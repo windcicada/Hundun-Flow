@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mpi_supersonic_detail.hpp"
+#include "mesh_block_detail.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -31,8 +32,7 @@ Status GasExchange::prepare(MPI_Comm comm,const MeshPatch& patch,const GasGrid& 
   int rank{};
   if(MPI_Comm_rank(comm_,&rank)!=MPI_SUCCESS) return kComm;
   species_=species;
-  depth_=(scheme==GasScheme::sharp || scheme==GasScheme::teno)?3U:
-         scheme==GasScheme::muscl?2U:1U;
+  depth_=gas_halo(scheme);
   Status local;
   bool wrap[3]{};
   int padding[3]{};

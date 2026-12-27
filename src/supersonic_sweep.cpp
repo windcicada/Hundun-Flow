@@ -41,7 +41,7 @@ bool GasSweep::Line::full(int pos) const noexcept {
 GasSweep::Line GasSweep::line_at(unsigned d,std::size_t row) const noexcept {
   const auto n=grid.cells;
   const auto count=d==0?n.x:d==1?n.y:n.z;
-  const auto stride=d==0?std::size_t(1):d==1?std::size_t(n.x):std::size_t(n.x)*n.y;
+  const auto stride=MeshBlock{{},n,{},n,{},grid.spacing}.stride(d);
   const auto first=(row/stride)*stride*count+row%stride;
   const auto* exchange=grid.exchange;
   const bool lo=exchange && exchange->peer(2*d);
@@ -59,8 +59,7 @@ Status GasSweep::face(const Line& line,int pos,int side,const GasPort* solid) no
   const auto left = frame.trace(cells[l]);
   const auto right = frame.trace(cells[r]);
   const bool downgrade = replay && (troubled[l] || troubled[r]);
-  auto wave = downgrade || control.scheme == GasScheme::hlle ? GasWave::hlle : GasWave::hllc;
-  if(!side && control.all_speed && wave==GasWave::hllc) wave=GasWave::all_speed;
+  const auto wave=gas_wave(control,side!=0,downgrade);
   auto ql = left, qr = right;
   const auto& port=solid?*solid:side?grid.port(2*d+(side>0),l):grid.ports[2*d];
   if(side) {
@@ -163,14 +162,11 @@ Status GasSweep::face(const Line& line,int pos,int side,const GasPort* solid) no
     }
     const detail::GasStencil stencil{{q,4},1,d,dx,grid.widths.data?spacing:nullptr,
                                       control.limiter_length};
-    const auto cl = detail::muscl_trace(gas, stencil, true, yl, ql);
-    const auto cr = detail::muscl_trace(gas, stencil, false, yr, qr);
-    report.slope_cuts += cl + cr;
-    if (cl == 8 || cr == 8) {
-      ++report.first_order_faces;
-      ql = base_l;
-      qr = base_r;
-    }
+    const auto pair=gas_traces(gas,stencil,yl,yr);
+    ql=pair.left;
+    qr=pair.right;
+    report.slope_cuts+=pair.cuts;
+    report.first_order_faces+=pair.first_order;
   }
   if (control.profile) {
     const auto now = Clock::now();
@@ -183,7 +179,7 @@ Status GasSweep::face(const Line& line,int pos,int side,const GasPort* solid) no
     status=wall_flux(model,side<0?qr:ql,d,side,flux,wall_tails);
     if(!status) return status;
   } else if(!complete) {
-    status=gas_flux(gas,wave,normals[d],ql,qr,flux);
+    status=gas_interface(gas,wave,normals[d],ql,qr,trace,base_l,base_r,flux);
   }
   const auto reason = flux.fallback;
   reduced=reason!=GasFallback::none || downgrade;
@@ -194,9 +190,6 @@ Status GasSweep::face(const Line& line,int pos,int side,const GasPort* solid) no
     report.wave_failures += reason == GasFallback::wave;
     report.pressure_failures += reason == GasFallback::pressure;
     report.energy_failures += reason == GasFallback::energy;
-    // A failed reconstructed star needs cell averages on BOTH sides.
-    if (trace)
-      status = gas_flux(gas, GasWave::hlle, normals[d], base_l, base_r, flux);
   }
   if (control.profile)
     report.flux_seconds += std::chrono::duration<double>(Clock::now()-stamp).count();

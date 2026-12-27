@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
+#include "mesh_block_detail.hpp"
 #include "app_identity_detail.hpp"
 #include "data_case_hash_detail.hpp"
 #include "io_case_json_detail.hpp"
@@ -218,6 +219,7 @@ Status initialize_gas(GasRun& a) {
   auto& c=a.input;
   const auto b=a.patch.begin, n=a.patch.cells;
   const auto ns=c.gas.thermo().independent_species_count();
+  const MeshBlock block{b,n,b,n,c.mesh.lower,c.mesh.minimum_spacing};
   const auto count=std::size_t(n.x)*n.y*n.z;
   c.grid.cells=n;
   const auto ports=bind_gas_ports(a);
@@ -229,14 +231,9 @@ Status initialize_gas(GasRun& a) {
   a.densities.resize(count*ns);
   const auto x=a.geometry.x().centres(), y=a.geometry.y().centres(), z=a.geometry.z().centres();
   for(std::size_t i=0;i<count;++i) {
-    const Real3 centre{x.data[b.x+i%n.x],y.data[b.y+i/n.x%n.y],z.data[b.z+i/n.x/n.y]};
-    const auto* source=&c.regions.front().state;
-    for(std::size_t j=1;j<c.regions.size();++j) {
-      const auto& box=c.regions[j];
-      const auto l=box.lower,h=box.upper;
-      if(centre.x>=l.x && centre.x<h.x && centre.y>=l.y && centre.y<h.y &&
-         centre.z>=l.z && centre.z<h.z) source=&box.state;
-    }
+    const auto q=block.index(i);
+    const Real3 centre{x.data[q.x],y.data[q.y],z.data[q.z]};
+    const auto* source=&c.initial(centre);
     auto& dst=a.states[i];
     dst=*source;
     dst.species_density={ns?a.densities.data()+i*ns:nullptr,ns};

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_step.hpp"
+#include "mesh_block_detail.hpp"
+#include "supersonic_stage_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 #include "supersonic_face_detail.hpp"
@@ -19,11 +21,8 @@ using Clock = std::chrono::steady_clock;
 constexpr Status kGrid{StatusCode::invalid_plan, 853U};
 constexpr Status kRetry{StatusCode::rejected_step, 854U};
 void update(const GasConserved& base, const GasConserved& stage,
-            const double* rate, double dt, double weight, GasConserved& out) noexcept {
-  // Increment form retains a constant field exactly.
-  auto value = [&](double x, double y, std::size_t k) {
-    return x + weight * ((y - x) + dt*rate[k]);
-  };
+            const double* rate, detail::GasStage stage_time, GasConserved& out) noexcept {
+  auto value = [&](double x,double y,std::size_t k) {return stage_time.value(x,y,rate[k]);};
   out.density = value(base.density, stage.density, 0);
   const auto a = base.momentum_density, b = stage.momentum_density;
   out.momentum_density = {value(a.x,b.x,1), value(a.y,b.y,2), value(a.z,b.z,3)};
@@ -43,10 +42,7 @@ Status rate_limit(const GasGrid& grid, Span<const GasFace> cells,
     const auto& q = cells.data[i];
     const auto v = q.velocity;
     const auto h = grid.size(i);
-    double rate =
-        (grid.cells.x > 1 ? (std::abs(v.x) + q.sound_speed)/h.x : 0.) +
-        (grid.cells.y > 1 ? (std::abs(v.y) + q.sound_speed)/h.y : 0.) +
-        (grid.cells.z > 1 ? (std::abs(v.z) + q.sound_speed)/h.z : 0.);
+    double rate=detail::gas_rate(grid.cells,h,v,q.sound_speed);
     if(grid.columns.data) {
       const auto& col=grid.columns.data[i%grid.cells.x];
       auto speed=[&](double s) {
@@ -87,7 +83,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
                            Span<GasConserved> state, double max_dt, GasStepReport& report) {
   const auto n = state.size;
   const auto ns = gas.thermo().independent_species_count();
-  const auto width = 5 + ns;
+  const auto width = detail::gas_width(ns);
   const auto dims = grid.cells;
   const auto h = grid.spacing;
   auto budget = std::move(report.boundary_change);
@@ -325,9 +321,6 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     return acoustic(gas,grid,control,state,max_dt,report);
   }
   double dt = initial_rate>0.?std::min(max_dt, control.cfl / initial_rate):max_dt;
-  constexpr double abscissa[]{0.,1.,.5};
-  constexpr double weights[]{1., 0.25, 2./3.};
-  constexpr double quadrature[]{1./6., 1./6., 2./3.};
   for (;;) {
     if (!(dt > 0.) || !std::isfinite(dt)) return kRetry;
     const GasConserved* base=state.data;
@@ -384,7 +377,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       }
       auto* next = trial_.data() + (s % 2)*n;
       sweep.stage = s + 1;
-      sweep.time_s=control.time_s+dt*abscissa[s];
+      const auto clock=detail::gas_stage(s,control.time_s,dt);
+      sweep.time_s=clock.time_s;
       std::fill(troubled_.begin(), troubled_.end(), 0);
       for (unsigned pass = 0; ; ++pass) {
         sweep.replay = pass != 0;
@@ -399,13 +393,13 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         }
         const auto stamp = Clock::now();
         for (std::size_t i = 0; i < n; ++i)
-          update(base[i], current[i], &rates_[i*width], dt, weights[s], next[i]);
+          update(base[i], current[i], &rates_[i*width], clock, next[i]);
         report.update_seconds += std::chrono::duration<double>(Clock::now()-stamp).count();
         bool repeated = false;
         const auto checked=restore(next,s+1,&repeated);
         if(checked) break;
         if(checked.code==StatusCode::mpi_failure) return checked;
-        if (pass == 2 || control.scheme == GasScheme::hlle) { accepted = false; break; }
+        if (!detail::gas_retry(pass,control.scheme,false)) { accepted = false; break; }
         if (pass == 1) {
           // Switching a shared face can exhaust its other neighbor. Allow
           // one extension of the marked set. A cell already using HLLE on
@@ -415,7 +409,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
             const auto synced = exchange->maximum(blocked);
             if (!synced) return synced;
           }
-          if (blocked != 0.) { accepted = false; break; }
+          if (!detail::gas_retry(pass,control.scheme,blocked!=0.)) { accepted = false; break; }
         }
         // Only faces incident to failed cells change order. Recompute the
         // shared flux for both neighbors before retrying this complete stage.
@@ -424,18 +418,18 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       }
       if (!accepted) break;
       for (std::size_t k = 0; k < width; ++k)
-        report.boundary_change[k] += dt * quadrature[s] * boundary_[k];
+        report.boundary_change[k] += clock.integral_s() * boundary_[k];
       report.wall_tails+=sweep.wall_tails;
-      report.wall_impulse_x+=dt*quadrature[s]*sweep.wall_force;
+      report.wall_impulse_x+=clock.integral_s()*sweep.wall_force;
       if(grid.surface_budget) {
         for(std::size_t i=0;i<sweep.surfaces.size();++i)
-          report.surfaces[i]+=dt*quadrature[s]*sweep.surfaces[i];
+          report.surfaces[i]+=clock.integral_s()*sweep.surfaces[i];
         for(unsigned side=0;side<6;++side)
           for(std::size_t j=0;j<wall_stage_[side].size();++j)
             for(unsigned k=0;k<6;++k)
-              report.profiles[side][j][k]+=quadrature[s]*wall_stage_[side][j][k];
+              report.profiles[side][j][k]+=clock.quadrature*wall_stage_[side][j][k];
       }
-      if(grid.transport) grid.transport->integrate(dt*quadrature[s],report.diffusion);
+      if(grid.transport) grid.transport->integrate(clock.integral_s(),report.diffusion);
       current = next;
     }
     if(reaction && accepted) {

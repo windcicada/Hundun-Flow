@@ -237,6 +237,10 @@ def include_checks(file, text, files, error, code):
         marker, header = inc.groups()
         line = text.count("\n", 0, inc.start()) + 1
         key = posixpath.normpath(header.replace("\\", "/"))
+        if key.startswith("AMReX"):
+            if not re.fullmatch(r"src/(mesh|app|io|device)_amrex(?:_[a-z0-9_]+)?\.(cpp|hpp|cu)", file):
+                error(file, line, "backend", "keep AMReX headers in the optional grid adapter")
+            continue
         if RETIRED.search(key):
             error(file, line, "retired", f"replace stale include {header}")
         if marker == "<" and (not PurePosixPath(key).suffix or key.startswith(("sys/", "linux/"))
@@ -423,6 +427,20 @@ def audit(files):
     for unit in ("pdf_mix_iem", "pdf_mix_tcr", "pdf_mix_registry"):
         if "src/" + unit + ".cpp" not in files:
             error("src/" + unit + ".cpp", 1, "model", "restore the model or registry implementation")
+    block = "src/mesh_block_detail.hpp"
+    if block in files:
+        # The first five binary slots are part of the fixed-grid restart ABI.
+        catalog = files[block].split("gas_fields[]{")[-1].split("};")[0]
+        slots = re.findall(r'\{"(\w+)","([^"]+)",Transfer::conservative,true\}', catalog)
+        if [s[0] for s in slots] != ["density", "momentum_x", "momentum_y", "momentum_z",
+                                      "energy", "species"] or catalog.count("{") != len(slots):
+            error(block, 1, "model", "register the conserved gas fields, SI units and transfer rules")
+        for unit in ("supersonic_stage_detail.hpp", "supersonic_face_detail.hpp",
+                     "discrete_hllc.cpp", "discrete_muscl.cpp", "supersonic_state.cpp"):
+            path = "src/" + unit
+            source = clean_cpp(files.get(path, ""))
+            if re.search(r"\b(?:MPI_\w+|cuda\w+|amrex::)", source):
+                error(path, 1, "backend", "use the block adapter for communication and execution")
     check_manifest(files, error)
     return issues
 
