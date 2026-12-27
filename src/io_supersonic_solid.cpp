@@ -52,8 +52,9 @@ bool gas_solids(yyjson_val* list,GasCase& c) {
     auto* obj=yyjson_arr_get(list,i);
     auto& box=c.solids[i];
     auto* temperature=yyjson_obj_get(obj,"temperature_k");
-    if(temperature?!object_has_exact_keys(obj,{"type","lo_m","hi_m","temperature_k"}):
-                   !object_has_exact_keys(obj,{"type","lo_m","hi_m"})) return false;
+    if(!gas_keys(obj,{"type","lo_m","hi_m","temperature_k","inlet"}) ||
+       yyjson_obj_size(obj)!=3U+unsigned(temperature!=nullptr)+unsigned(yyjson_obj_get(obj,"inlet")!=nullptr))
+      return false;
     const auto type=string_value(obj,"type");
     if(type=="slip" && !temperature) box.wall.kind=GasPortKind::slip;
     else if(type=="no_slip" && c.grid.transport) box.wall.kind=GasPortKind::no_slip;
@@ -134,11 +135,12 @@ Status write_gas_surfaces(GasRun& a,const ApplicationRunOptions& options,
            "mass_in_kg_s,momentum_x_in_N,momentum_y_in_N,momentum_z_in_N,energy_in_W,wall_area_m2\n";
     log<<std::setprecision(17);
     const char* names[]{"x-","x+","y-","y+","z-","z+"};
-    for(unsigned i=0;i<12;++i) {
+    const char* locations[]{"outer","solid","solid_inlet"};
+    for(unsigned i=0;i<s.size()/8;++i) {
       const auto* v=s.data()+8*i;
       if(!(v[0]>0.)) continue;
       log<<report.accepted_steps<<','<<report.final_time<<','<<a.step.dt
-         <<(i<6?",outer,":",solid,")<<names[i%6]<<','<<v[0]/a.step.dt<<',';
+         <<','<<locations[i/6]<<','<<names[i%6]<<','<<v[0]/a.step.dt<<',';
       if(v[7]>0.) log<<v[1]/v[7];
       for(unsigned k=2;k<8;++k) log<<','<<v[k]/a.step.dt;
       log<<'\n';

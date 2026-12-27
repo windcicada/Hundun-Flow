@@ -156,6 +156,39 @@ unsigned index(Value side) {
   return unsigned(std::find(names,names+6,name)-names);
 }
 
+// One exposed face of a box may be an inlet. The same normal convention
+// as outer patches selects both the physical plane and the entering state.
+bool solid_inlets(Value list,GasCase& c) {
+  const auto n=c.mesh.exact_cells;
+  const int size[]{n.x,n.y,n.z};
+  for(std::size_t i=0;i<c.solids.size();++i) {
+    auto* obj=yyjson_obj_get(yyjson_arr_get(list,i),"inlet");
+    if(!obj) continue;
+    if(!object_has_exact_keys(obj,{"side","condition"})) return false;
+    auto& box=c.solids[i];
+    const auto s=index(yyjson_obj_get(obj,"side"));
+    box.inlet_side=s;
+    if(s>=6) return false;
+    if(c.inlet_fractions.empty()) c.inlet_fractions.resize(c.solids.size());
+    if(!port(yyjson_obj_get(obj,"condition"),c,s,box.inlet,c.inlet_fractions[i]) ||
+       !imposed_inlet(box.inlet,s/2,s%2?1:-1)) return false;
+
+    // Every face cell must touch a gas cell inside the domain. Do this
+    // in global indices so partitioning cannot hide an obstructed inlet.
+    int lo[]{box.lower.x,box.lower.y,box.lower.z};
+    int hi[]{box.upper.x,box.upper.y,box.upper.z};
+    const auto d=s/2;
+    lo[d]=s%2?lo[d]-1:hi[d];
+    hi[d]=lo[d]+1;
+    if(lo[d]<0 || hi[d]>size[d]) return false;
+    for(const auto& other:c.solids)
+      if(lo[0]<other.upper.x && hi[0]>other.lower.x &&
+         lo[1]<other.upper.y && hi[1]>other.lower.y &&
+         lo[2]<other.upper.z && hi[2]>other.lower.z) return false;
+  }
+  return true;
+}
+
 bool limits(Value values,const GasCase& c,unsigned d,Int3& p) {
   if(!yyjson_is_arr(values) || yyjson_arr_size(values)!=2) return false;
   unsigned j=0;
@@ -188,7 +221,8 @@ bool gas_regions(Value root,GasCase& c) {
 }
 
 bool gas_ports(Value root,GasCase& c) {
-  if(!boundaries(yyjson_obj_get(root,"boundaries"),c)) return false;
+  if(!boundaries(yyjson_obj_get(root,"boundaries"),c) ||
+     !solid_inlets(yyjson_obj_get(root,"solids"),c)) return false;
   auto* patches=yyjson_obj_get(root,"patches");
   auto* profiles=yyjson_obj_get(root,"wall_profiles");
   if((patches && !yyjson_is_arr(patches)) || (profiles && !yyjson_is_arr(profiles))) return false;

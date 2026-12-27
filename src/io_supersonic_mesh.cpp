@@ -72,6 +72,15 @@ bool gas_channel(yyjson_val* list,GasCase& c) {
   const auto& start=stations.front();
   const auto& end=stations.back();
   if(end.index!=n.x) return false;
+  // Imposed y inlets use a Cartesian normal. A ramp elsewhere is allowed.
+  for(const auto& box:c.solids) if(box.inlet_side/2==1) {
+    for(std::size_t i=1;i<stations.size();++i) {
+      const auto& left=stations[i-1];
+      const auto& right=stations[i];
+      if(left.index<box.upper.x && right.index>box.lower.x &&
+         (left.lower!=right.lower || left.upper!=right.upper)) return false;
+    }
+  }
   const auto h0=start.upper-start.lower,h1=end.upper-end.lower;
   if(g.boundary[0]==GasBoundary::periodic && std::abs(h0-h1)>1.e-13*h0) return false;
   g.surface_budget=true;

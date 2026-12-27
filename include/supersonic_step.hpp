@@ -12,6 +12,7 @@ namespace detail { class GasExchange; struct GasTransport; class GasReaction; }
 
 enum class GasScheme { hlle, hllc, muscl, sharp, teno };
 enum class GasBoundary { extrapolate, periodic };
+enum class GasWallFlux { mirror, riemann };
 enum class GasWallLaw { resolved, algebraic, equilibrium };
 enum class GasPortKind {
   extrapolate, slip, supersonic_inlet, supersonic_outlet,
@@ -33,6 +34,8 @@ struct GasPort {
 struct GasSolid {
   Int3 lower{},upper{};
   GasPort wall{};
+  unsigned inlet_side{6}; // outward normal of gas, 6 for a closed solid
+  GasPort inlet{};
 };
 
 // Heights at both x faces, and dy/dx of both bounding walls.
@@ -56,9 +59,13 @@ struct GasGrid {
   detail::GasReaction* reaction{};
   Span<const GasSolid> solids{};
   Span<const std::uint16_t> labels{}; // owned + face halos, zero for gas
-  const GasPort* solid(std::size_t i) const noexcept {
+  // With no side specified this is just an occupancy test. On a gas
+  // stencil, select the exposed condition by the normal OUT of the gas.
+  const GasPort* solid(std::size_t i,unsigned side=6) const noexcept {
     const auto tag=labels.data?labels.data[i]:0;
-    return tag?&solids.data[tag-1].wall:nullptr;
+    if(!tag) return nullptr;
+    const auto& box=solids.data[tag-1];
+    return side<6 && side==box.inlet_side?&box.inlet:&box.wall;
   }
   Span<const Real3> widths{};  // optional, owned cells and face halos
   Real3 size(std::size_t i) const noexcept {return widths.data?widths.data[i]:spacing;}
@@ -93,6 +100,7 @@ struct GasControl {
   unsigned max_halvings{8};
   bool profile{};
   double limiter_length{};  // m, zero keeps the monotone MUSCL slope
+  GasWallFlux wall_flux{GasWallFlux::mirror};
 };
 
 struct GasIncident {
@@ -138,9 +146,9 @@ struct GasStencilReport {
   GasIncident first_invalid{}, first_replay{};
 };
 
-// Outer and embedded surfaces, each grouped by outward normal of fluid.
+// Outer surfaces, embedded walls and embedded inlets, by outward gas normal.
 // Per side: area, pressure integral, 5 net inward fluxes and wall area, times dt.
-using GasSurfaceBudget=std::array<double,12*8>;
+using GasSurfaceBudget=std::array<double,3*6*8>;
 using GasWallProfiles=std::array<std::vector<std::array<double,6>>,6>;
 
 struct GasStepReport {

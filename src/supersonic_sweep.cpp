@@ -121,7 +121,11 @@ Status GasSweep::face(const Line& line,int pos,int side,const GasPort* solid) no
     auto neighbor=[&](int centre,int dir) {
       const int i=centre+dir;
       const auto j=line.at(i);
-      if(grid.solid(j) || (!line.periodic &&
+      const auto* boundary=grid.solid(j,2*d+(dir>0));
+      // As for an open outer face, extend the adjacent fluid average into
+      // the slope stencil. Never reflect velocity or read a masked value.
+      if(boundary && !gas_wall(boundary->kind)) return frame.trace(cells[line.at(centre)]);
+      if(boundary || (!line.periodic &&
          ((i<0 && !line.lower && gas_wall(grid.port(2*d,line.at(centre)).kind)) ||
           (i>=line.count && !line.upper && gas_wall(grid.port(2*d+1,line.at(centre)).kind))))) {
         auto q=cells[line.at(centre)];
@@ -168,7 +172,13 @@ Status GasSweep::face(const Line& line,int pos,int side,const GasPort* solid) no
     report.reconstruction_seconds += std::chrono::duration<double>(now - stamp).count();
     stamp = now;
   }
-  auto status = complete?Status{}:gas_flux(gas, wave, normals[d], ql, qr, flux);
+  Status status{};
+  if(side && gas_wall(port.kind) && control.wall_flux==GasWallFlux::riemann) {
+    status=wall_flux(side<0?qr:ql,d,side,flux);
+    if(!status) return status;
+  } else if(!complete) {
+    status=gas_flux(gas,wave,normals[d],ql,qr,flux);
+  }
   const auto reason = flux.fallback;
   reduced=reason!=GasFallback::none || downgrade;
   if (reduced) {
@@ -197,9 +207,11 @@ Status GasSweep::surface(const Line& line,int pos,int side,double area,const Gas
   accumulate(boundary,-side*area,flux);
   if(grid.surface_budget) {
     const unsigned dir=2*line.axis+(side>0);
-    auto* v=surfaces.data()+8*((solid?6U:0U)+dir);
+    const bool wall=gas_wall(solid?solid->kind:grid.port(dir,line.at(pos)).kind);
+    const unsigned group=solid?(wall?1U:2U):0U;
+    auto* v=surfaces.data()+8*(6*group+dir);
     v[0]+=area;
-    if(solid || gas_wall(grid.port(dir,line.at(pos)).kind)) {
+    if(wall) {
       v[1]+=area*face_pressure;
       v[7]+=area;
     }
@@ -307,7 +319,7 @@ Status GasSweep::run() noexcept {
       // Only a gas-gas interface uses a shared flux. A gas-solid interface
       // belongs to the gas rank regardless of the sign of its normal.
       if(!grid.solid(line.first)) {
-        const auto* wall=lo || wrap?grid.solid(line.at(-1)):nullptr;
+        const auto* wall=lo || wrap?grid.solid(line.at(-1),2*d):nullptr;
         if((lo || wrap) && !wall) {
           const auto* data=(lo?incoming:outgoing)+packet*j;
           apply(0,-1,data);
@@ -319,8 +331,8 @@ Status GasSweep::run() noexcept {
       }
       for(int pos=0;pos<count-1;++pos) {
         if(grid.labels.data) {
-          const auto* left=grid.solid(line.at(pos));
-          const auto* right=grid.solid(line.at(pos+1));
+          const auto* left=grid.solid(line.at(pos),2*d);
+          const auto* right=grid.solid(line.at(pos+1),2*d+1);
           if(left || right) {
             if(!left) status=surface(line,pos,1,area(pos+1),right);
             if(!right) status=surface(line,pos+1,-1,area(pos+1),left);
@@ -336,7 +348,7 @@ Status GasSweep::run() noexcept {
       }
       if(!status) break;
       if(!grid.solid(line.at(count-1))) {
-        const auto* wall=hi || wrap?grid.solid(line.at(count)):nullptr;
+        const auto* wall=hi || wrap?grid.solid(line.at(count),2*d+1):nullptr;
         if((hi || wrap) && !wall) apply(count-1,1,outgoing+packet*j);
         else status=surface(line,count-1,1,area(count),wall);
       }

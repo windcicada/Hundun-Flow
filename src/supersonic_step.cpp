@@ -110,6 +110,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       !(control.cfl > 0. && control.cfl <= 1.) || !(max_dt > 0.) || !std::isfinite(max_dt) ||
       count<n || count > (std::numeric_limits<std::size_t>::max() / width - 3) / (reaction?4:3))
     valid=kGrid;
+  if(control.wall_flux!=GasWallFlux::mirror && control.wall_flux!=GasWallFlux::riemann) valid=kGrid;
   if(reaction && (!ns || control.scheme==GasScheme::sharp)) valid=kGrid;
   if(control.limiter_length!=0. && (control.scheme!=GasScheme::muscl ||
      !(control.limiter_length>0.) || !std::isfinite(control.limiter_length))) valid=kGrid;
@@ -135,7 +136,11 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       for(std::size_t i=0;i<count;++i)
         if(grid.labels.data[i]>grid.solids.size) {valid=kGrid;break;}
       for(std::size_t i=0;i<grid.solids.size;++i) {
-        const auto& port=grid.solids.data[i].wall;
+        const auto& box=grid.solids.data[i];
+        const auto s=box.inlet_side;
+        if(s>6 || (s<6 && (!grid.surface_budget ||
+           !detail::imposed_inlet(box.inlet,s/2,s%2?1:-1)))) valid=kGrid;
+        const auto& port=box.wall;
         if(!detail::gas_wall(port.kind) || port.wall_law!=GasWallLaw::resolved ||
            (port.kind==GasPortKind::no_slip && !grid.transport)) valid=kGrid;
       }

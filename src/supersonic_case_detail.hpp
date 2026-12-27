@@ -63,6 +63,7 @@ struct GasCase {
   std::vector<GasRegion> regions;
   std::vector<double> areas;
   std::vector<GasSolid> solids;
+  std::vector<std::vector<double>> inlet_fractions;
   std::vector<std::uint16_t> labels;
   std::vector<Real3> widths;
 };

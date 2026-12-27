@@ -55,7 +55,7 @@ GasNeighbor adjacent(const GasGrid& grid,const GasFace* cells,std::size_t i,std:
   else if(grid.exchange && grid.exchange->peer(index)) j=grid.exchange->ghost(index,row,0);
   else if(grid.boundary[d]==GasBoundary::periodic)
     j=side<0?i+(size-1)*stride:i-(size-1)*stride;
-  const auto* wall=j==i?&grid.port(index,i):grid.solid(j);
+  const auto* wall=j==i?&grid.port(index,i):grid.solid(j,index);
   if(!wall) return {cells[j].velocity,component(grid.size(j),d),j};
   auto u=cells[i].velocity;
   if(wall->kind==GasPortKind::no_slip) {

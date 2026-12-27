@@ -19,6 +19,8 @@ inline GasFace reflect_normal(GasFace face,unsigned d) noexcept {
   return face;
 }
 
+Status wall_flux(const GasFace& trace,unsigned axis,int side,GasFlux& flux) noexcept;
+
 Status gas_boundary(const SupersonicGas& gas, const GasPort& port, unsigned axis,
                     int side, const GasFace& cell, GasFace& left, GasFace& right) noexcept;
 
