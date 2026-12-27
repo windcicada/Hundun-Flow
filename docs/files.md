@@ -303,6 +303,7 @@
 | [`src/device_predict_detail.hpp`](../src/device_predict_detail.hpp) | 定义步首入口、黏度表和 CFL 及归一化控制。 | [`FlowSetup`](../src/device_predict_detail.hpp#L12)、[`FlowStart`](../src/device_predict_detail.hpp#L28)、[`FlowControl`](../src/device_predict_detail.hpp#L35) |
 | [`src/device_predict.cu`](../src/device_predict.cu) | 恢复入口历史、计算黏度及亚格子应力并确定步长与方程尺度。 | [`setup_flow`](../src/device_predict.cu#L332)、[`refresh_vreman`](../src/device_predict.cu#L360)、[`prepare_flow`](../src/device_predict.cu#L375) |
 | [`src/device_thermo.cu`](../src/device_thermo.cu) | 推进平均出口气相压力功，反演热态并提交调和密度与焓余量。 | [`prepare_storage`](../src/device_thermo.cu#L233)、[`refresh_storage`](../src/device_thermo.cu#L241) |
+| [`src/device_pdf.cuh`](../src/device_pdf.cuh) | 按随机场和遍次推进输运，返回各批求解与边界情况。 | [`transport_pdf`](../src/device_pdf.cuh#L15) |
 
 ### 线性系统与预条件
 
