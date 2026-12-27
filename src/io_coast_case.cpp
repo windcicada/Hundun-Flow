@@ -439,7 +439,10 @@ void read_initial(Values& v,CoastCase& c) {
       require(profile=="wake" && (file>>a.center>>a.width>>a.temperature),
               "initial.d: expected wake center, width and temperature");
     } else {
-      require(profile=="annulus" && c.mixing=="tcr" &&
+      // The same JL4 ring seeds either pressure convention. The field
+      // initializer imports absolute pressure only for the IEM deck.
+      const bool gas=c.mixing=="tcr" || (c.mixing=="iem" && c.compressible);
+      require(profile=="annulus" && gas &&
               (file>>a.center>>a.radius>>a.width>>a.temperature>>a.phi) &&
               a.radius>0. && a.phi>0., "initial.d: expected JL4 annulus");
     }
