@@ -60,6 +60,7 @@ Status GasSweep::face(const Line& line,int pos,int side,const GasPort* solid) no
   const auto right = frame.trace(cells[r]);
   const bool downgrade = replay && (troubled[l] || troubled[r]);
   auto wave = downgrade || control.scheme == GasScheme::hlle ? GasWave::hlle : GasWave::hllc;
+  if(!side && control.all_speed && wave==GasWave::hllc) wave=GasWave::all_speed;
   auto ql = left, qr = right;
   const auto& port=solid?*solid:side?grid.port(2*d+(side>0),l):grid.ports[2*d];
   if(side) {

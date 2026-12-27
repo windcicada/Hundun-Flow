@@ -90,4 +90,4 @@
 
 ## 独立的密度基推进
 
-[运行入口](schemes.md#gas-run)根据输入选择密度基推进。[界面通量](../include/supersonic_flux.hpp)、[守恒量与原始量互换](../include/supersonic.hpp)和[步进器](../include/supersonic_step.hpp)保留自身的状态与边界约定。选择此入口不重排压力基模型编号，也不把 `--acoustic` 转换为密度基算法。
+[运行入口](schemes.md#gas-run)根据输入选择密度基推进。`GasWave::all_speed` 在内面缩减过量的 HLLC 压力耗散，与原始 `hllc` 和正性回退 `hlle` 共用绝对压力和总能定义。[界面通量](../include/supersonic_flux.hpp)、[守恒量与原始量互换](../include/supersonic.hpp)和[步进器](../include/supersonic_step.hpp)保留自身的状态与边界约定。选择此入口不重排压力基模型编号，也不把 `--acoustic` 转换为密度基算法。

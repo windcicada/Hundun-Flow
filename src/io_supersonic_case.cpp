@@ -150,7 +150,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
      !gas_keys(root,{"solver","units","scheme","cfl","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
                  "turbulence","velocity_file","solids","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
-     string_value(root,"solver")!="supersonic" || string_value(root,"units")!="SI" ||
+     (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed") || string_value(root,"units")!="SI" ||
      !finite_real(yyjson_obj_get(root,"cfl"),c.control.cfl) ||
      !(c.control.cfl>0. && c.control.cfl<=1.)) return kCase;
   const auto scheme=string_value(root,"scheme");
@@ -160,6 +160,9 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   else if(scheme=="sharp") c.control.scheme=GasScheme::sharp;
   else if(scheme=="teno") c.control.scheme=GasScheme::teno;
   else return kCase;
+  c.control.all_speed=string_value(root,"solver")=="all_speed";
+  if(c.control.all_speed && c.control.scheme!=GasScheme::muscl &&
+     c.control.scheme!=GasScheme::hllc) return kCase;
   if(yyjson_obj_get(root,"wall_flux")) {
     const auto flux=string_value(root,"wall_flux");
     if(flux=="riemann") c.control.wall_flux=GasWallFlux::riemann;

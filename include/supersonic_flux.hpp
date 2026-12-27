@@ -14,7 +14,7 @@ struct GasFace {
   Span<const double> fractions{};
 };
 
-enum class GasWave { hllc, hlle };
+enum class GasWave { hllc, hlle, all_speed };
 enum class GasFallback { none, wave, pressure, energy };
 
 struct GasFlux {

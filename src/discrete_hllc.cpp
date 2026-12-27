@@ -68,7 +68,7 @@ bool valid_star(const ThermodynamicsPlan& plan, const GasFace& s,
 
 GasFallback contact_flux(const ThermodynamicsPlan& plan, const GasFace& l,
                          const GasFace& r, Real3 n, double ul, double ur,
-                         GasFlux& f) noexcept {
+                         GasFlux& f, bool all_speed) noexcept {
   const double sl = f.left_speed, sr = f.right_speed;
   const double zl = l.density * (sl - ul), zr = r.density * (sr - ur);
   if (!(zl < 0. && zr > 0.)) return GasFallback::wave;
@@ -94,6 +94,21 @@ GasFallback contact_flux(const ThermodynamicsPlan& plan, const GasFace& l,
   f.mass = sm * rho;
   f.momentum = combine(f.mass, velocity, p, n);
   f.energy = sm * (energy + p);
+  if (all_speed) {
+    // p* = weighted pressure + K (ul - ur). Keep the acoustic part of
+    // the velocity jump and scale only the excess. A one-way wave has
+    // |dp| ~ 2 K |du|. Use the same face velocity for pressure work.
+    const double mach2 = std::max(dot(l.velocity,l.velocity)/(l.sound_speed*l.sound_speed),
+                                  dot(r.velocity,r.velocity)/(r.sound_speed*r.sound_speed));
+    if (mach2 < 1.) {
+      const double jump = (-zl/(zr-zl))*zr*(ul-ur);
+      const double excess = std::max(0., std::abs(jump)-0.5*std::abs(r.pressure_pa-l.pressure_pa));
+      const double sub = 1.-std::sqrt(mach2);
+      const double correction = -std::copysign(sub*sub*excess, jump);
+      f.momentum = combine(1., f.momentum, correction, n);
+      f.energy += sm * correction;
+    }
+  }
   for (std::size_t k = 0; k < f.species.size; ++k)
     f.species.data[k] = f.mass * s.fractions.data[k];
   return GasFallback::none;
@@ -131,7 +146,8 @@ Status gas_flux(const SupersonicGas& gas, GasWave wave, Real3 n, const GasFace& 
   if (f.left_speed >= 0.) advect(l, n, ul, f);
   else if (f.right_speed <= 0.) advect(r, n, ur, f);
   else {
-    if (wave == GasWave::hllc) f.fallback = contact_flux(gas.thermo(), l, r, n, ul, ur, f);
+    if (wave != GasWave::hlle)
+      f.fallback = contact_flux(gas.thermo(), l, r, n, ul, ur, f, wave == GasWave::all_speed);
     if (wave == GasWave::hlle || f.fallback != GasFallback::none) hlle(l, r, n, ul, ur, f);
   }
   if (!std::isfinite(f.mass) || !std::isfinite(f.energy) ||

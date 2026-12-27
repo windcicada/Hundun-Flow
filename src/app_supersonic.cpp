@@ -36,6 +36,8 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   const auto cells=c.mesh.exact_cells;
   if(cells.x==1 && cells.y==1 && cells.z==1 && (run.size!=1 ||
      (ceiling==std::numeric_limits<double>::max() && !(options.end_time>0.)))) return kControl;
+  if(!run.rank && c.control.all_speed)
+    std::fprintf(stdout,"GAS flux=all_speed sound=physical pressure_work=contact\n");
   if(!run.rank && c.grid.reaction)
     std::fprintf(stdout,"GAS chemistry=constant_volume integrator=cvode_bdf requested=%s rates=direct "
                  "reason=continuous_nasa7_variable_temperature start_K=%.0f..%.0f\n",

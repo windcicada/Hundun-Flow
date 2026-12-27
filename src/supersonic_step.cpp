@@ -62,14 +62,15 @@ Status rate_limit(const GasGrid& grid, Span<const GasFace> cells,
     if(grid.transport) {
       status=grid.transport->rate(grid,q,diffusion,i);
       if(!status) break;
-      if(rate+diffusion>peak.wave_rate+peak.diffusion_rate) {
-        peak.wave_rate=rate;
-        peak.diffusion_rate=diffusion;
-        peak.cell=i;
-        peak.stage=stage;
-      }
     }
-    const double local=a?rate*std::max(a[i],a[i+1])*h.x/detail::gas_volume(grid,i):rate+diffusion;
+    if(a) rate=rate*std::max(a[i],a[i+1])*h.x/detail::gas_volume(grid,i);
+    const double local=rate+diffusion;
+    if(local>peak.wave_rate+peak.diffusion_rate) {
+      peak.wave_rate=rate;
+      peak.diffusion_rate=diffusion;
+      peak.cell=i;
+      peak.stage=stage;
+    }
     if (local > max_rate) {
       max_rate = local;
       limiting = i;

@@ -107,6 +107,7 @@ struct GasControl {
   double limiter_length{};  // m, zero keeps the monotone MUSCL slope
   GasWallFlux wall_flux{GasWallFlux::thermal};
   double time_s{};  // accepted time at the start of this step
+  bool all_speed{};  // scale only the interior HLLC pressure dissipation
 };
 
 struct GasIncident {

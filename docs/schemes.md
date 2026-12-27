@@ -86,6 +86,10 @@
 
 气相密度基求解使用独立的 `supersonic.json`。以独立算例目录为输入，不能传 JSON 文件。请勿在其中混放 `input.d`、`case.json` 或 `coast.in` ，以免被自动识别为压力基算例。可通过 `hundun run "$CASE" --solver-mode supersonic --output "$OUT" --steps 9 --restart-interval 5` 运行已准备的输入。恢复时在新的输出目录使用 `--restart "$OUT/Restart/s5" --steps 4`。请保留含 `roundoff` 的完整检查点子目录。该入口按绝对步号触发周期写出。是否启用化学和输运取决于构建选项及算例配置。
 
+在同一 `supersonic.json` 中选 `"solver": "all_speed"` 和 `"scheme": "muscl"` 或 `"hllc"` 可启用全速域内面通量。日志中的 `solver_mode=supersonic` 表示密度基驱动，`GAS flux=all_speed` 确认通量选项。原 `"solver": "supersonic"` 保持原先的耗散。选项属于恢复身份，运行中由两侧局部状态自动过渡，无须指定马赫数分区。
+
+[HLLC 星区压力](../src/discrete_hllc.cpp)的速度跳跃贡献为 J = K(uL−uR)，其中 K 为正的左右波阻抗乘积除以二者之和。全速域内面沿 J 的方向扣除 max(0, |J|−|Δp|/2)·max(0, 1−M)²，M 取两侧速度模对应的最大马赫数。单向弱声波满足 |Δp| ≈ 2|J|。能量通量用同一面压差乘以接触波速同步调整。质量通量、物理特征速度、边界和正性回退保持原定义。显式推进仍受声学步长限制，诊断时 `transport.csv` 中的坐标及阶段为峰值所在位置，`wave_per_s` 含声速和对流，`diffusion_per_s` 为扩散项。粗网格低马赫数涡的动压精度仍需检查。
+
 [可压缩状态](../include/supersonic.hpp)用绝对压力 Pa、密度 kg/m³、动量密度 kg/(m²·s) 和单位体积总能量 J/m³。[压力基气相](coast.md#acoustic)的表压和逐场比焓 J/kg 采用各自的计算及保存方式。两类算例只共用适用的物性、通信和调度接口。守恒量、离散方程及恢复格式各自独立，不允许跨格式恢复。随附的射流、钝体和双旋流算例仅演示压力基入口。
 
 <a id="gas-wall"></a>

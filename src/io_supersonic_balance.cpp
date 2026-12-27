@@ -280,10 +280,10 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
     status=write_stencil(a,options,report);
     if(!status) return status;
   }
-  if(diagnostics && a.input.grid.transport && a.step.dt>0.) {
+  if(diagnostics && (a.input.grid.transport || a.input.control.all_speed) && a.step.dt>0.) {
     status=write_transport(a,options,report);
     if(!status) return status;
-    if(a.input.grid.transport->track_energy) {
+    if(a.input.grid.transport && a.input.grid.transport->track_energy) {
       status=write_kinetic(a,options,report);
       if(!status) return status;
     }
