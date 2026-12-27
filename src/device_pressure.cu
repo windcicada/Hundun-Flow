@@ -3,7 +3,7 @@
 
 #include <cuda_runtime.h>
 #include "device_state.cuh"
-#include "device_pressure_detail.hpp"
+#include "device_flow_detail.hpp"
 
 namespace hundun::detail::device {
 namespace {
@@ -337,6 +337,19 @@ bool correct_pressure(Resident& r,const FlowGeometry& m,const Projection& a,floa
   unpack<<<blocks(g.inside),threads,0,stream>>>(s,m,a,solution);
   if(cudaGetLastError()!=cudaSuccess)return false;
   correct<<<blocks(g.inside),threads,0,stream>>>(s,m,a,dt);
+  return cudaGetLastError()==cudaSuccess;
+}
+
+bool finish_flow_slot(Resident& r,const FlowGeometry& m,int t) {
+  auto s=view(r);
+  if(!s.trial.f || !m.patch || t<0 || t==3 || t>4 || s.layout.flow<5)return false;
+  const auto stream=s.work.stream;
+  const int all=blocks(s.work.grid.full),cells=blocks(s.work.grid.inside);
+  if(t<3)mask<<<all,threads,0,stream>>>(s,m,t);
+  patch_values<<<cells,threads,0,stream>>>(s,m,t);
+  edges<<<all,threads,0,stream>>>(s,m,t,false);
+  edges<<<all,threads,0,stream>>>(s,m,t,true);
+  if(t<3)mask<<<all,threads,0,stream>>>(s,m,t);
   return cudaGetLastError()==cudaSuccess;
 }
 
