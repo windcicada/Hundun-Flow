@@ -118,7 +118,7 @@ mpirun -np "$NP" ./hundun run "$CASE/input.d" --solver-mode coast --acoustic \
 <a id="mean-outlet"></a>
 ### 单出口气相算例的平均压力松弛
 
-原始热态档的瞬时速度可能带有很强的出口脉动。若沿用固定的逐面参考，暂态流速将一直进入阻抗条件。对上述两种 JL4 气相原档，可在**初次和恢复两条命令**中同时使用 `--acoustic --mean-outlet`，或同时设置 `acoustic` 与 `mean_outlet`。该选项只用于给定质量流量的空气入口、浸入气体燃料入口和一个开放出口，排除液滴喷雾。
+原始热态档的瞬时速度可能带有很强的出口脉动。若沿用固定的逐面参考，暂态流速将一直进入阻抗条件。对上述两种 JL4 气相原档，可在**初次和恢复两条命令**中同时使用 `--acoustic --mean-outlet`，或在 C++ 的 `ApplicationRunOptions` 中同时设置 `acoustic` 与 `mean_outlet`。该选项只用于给定质量流量的空气入口、浸入气体燃料入口和一个开放出口，排除液滴喷雾。
 
 1. 导入时按给定空气和燃料的总流量除以出口的 `sum(A H)`，得到一个截面参考速度 U，单位 m/s。出口虚单元热力学量按所有者延拓，内部速度与输运历史保留。原生恢复直接读取保存的下一步参考速度。
 2. 本步每轮投影都使用同一 U。各面的流出量为 `A (rho_mid U + p_gauge/c)`，单位 kg/s，负号代表回流。压力方程使用相同导纳。实际进出差由气相库存承担。
@@ -128,7 +128,7 @@ mpirun -np "$NP" ./hundun run "$CASE/input.d" --solver-mode coast --acoustic \
 <a id="radiation-outlet"></a>
 ### 随内场重建的亚声速辐射出口（实验性）
 
-在 CPU 上显式使用 `--solver-mode coast --acoustic --radiation-outlet`，或同时设置 `acoustic` 与 `radiation_outlet`。它与 `--mean-outlet` 互斥。适用范围为上述单出口的 JL4 气相及煤油喷雾路径。首次与续算要使用同一模式，见[气相](restart.md#gas-pressure)和[喷雾检查点](restart.md#spray-native)。气相从原程序物理档起步时，根据恢复的格心场与边界重建首次输运的面通量。原生续算直接沿用已提交的面通量。辐射出口每步从内部状态和供给量重建参考值，见[初始压力与速度诊断](restart.md#mechanical-handover)。默认选择保持不变。
+在 CPU 上显式使用 `--solver-mode coast --acoustic --radiation-outlet`，或在 C++ 的 `ApplicationRunOptions` 中同时设置 `acoustic` 与 `radiation_outlet`。[单卡常驻气相](gpu.md)也支持这一出口。它与 `--mean-outlet` 互斥。适用范围为上述单出口的 JL4 气相及煤油喷雾路径。首次与续算要使用同一模式，见[气相](restart.md#gas-pressure)和[喷雾检查点](restart.md#spray-native)。气相从原程序物理档起步时，根据恢复的格心场与边界重建首次输运的面通量。原生续算直接沿用已提交的面通量。辐射出口每步从内部状态和供给量重建参考值，见[初始压力与速度诊断](restart.md#mechanical-handover)。默认选择保持不变。
 
 1. 以外法向为正。用步首内侧的库存密度 H、表压 p、法向速度 u 和本轮刷新后的声速 c，构造参考密度 `H − p/c²` 和速度 `u − p/(H c)`。表压相对于输入参考压，采用一维出射小扰动关系。以参考密度乘面面积为权重，正、负参考流量之和分别记 P、N，单位 kg/s。
 2. 供给 S 为给定空气和气态燃料，喷雾路径则为本步空气流入加实际传给气相的蒸发源。若 P + N 大于 S，仅将正向参考速度乘以 `(S − N)/P`。否则按总权重将缺额换算为一致的速度增量。只约束参考项，保留压力导致的正反流。这里采用即时供给，未建模供给扰动到出口的传播延迟。
@@ -140,7 +140,7 @@ mpirun -np "$NP" ./hundun run "$CASE/input.d" --solver-mode coast --acoustic \
 <a id="isentropic-outlet"></a>
 ### 等熵特征出口（实验性，CPU）
 
-在支持辐射出口的原始算例上使用 `--solver-mode coast --acoustic --isentropic-outlet`，或设置 `acoustic` 和 `isentropic_outlet`。该选项单独使用，不叠加其他出口选项。默认值关闭。
+在支持辐射出口的原始算例上使用 `--solver-mode coast --acoustic --isentropic-outlet`，或在 C++ 的 `ApplicationRunOptions` 中设置 `acoustic` 和 `isentropic_outlet`。上述声学与出口开关可通过命令行或 C++ 调用指定，`run.json` 不接受同名键。该选项单独使用，不叠加其他出口选项。默认值关闭。
 
 - 每步在输运前，从内点四个物理场的组分、焓及低位尾数求定组分声学导数。以实际库存密度 H、绝压 P、声速 c 计算局部指数 Hc²/P，将内点等熵简单波回推至给定背压。该指数仅在当前局部波程内冻结。喷雾的总能压力响应仍用于方程投影。
 - 在参考状态匹配与辐射出口相同的当步供给。将速度偏移加到参考和步首状态。步首压力 pₐ 处的质量通量为 A H U，关于表压的局部导数为 G = A(1 + U/c)/c，U 是加上偏移后的步首外向法向速度。两轮采用同一条切线 A H U + G(p − pₐ)。参考及步首均须亚声速，校正后检查面量对应的法向马赫数，声速取自步首。

@@ -87,3 +87,11 @@
 气相密度基求解使用独立的 `supersonic.json`。以独立算例目录为输入，不能传 JSON 文件。请勿在其中混放 `input.d`、`case.json` 或 `coast.in` ，以免被自动识别为压力基算例。可通过 `hundun run "$CASE" --solver-mode supersonic --output "$OUT" --steps 9 --restart-interval 5` 运行已准备的输入。恢复时在新的输出目录使用 `--restart "$OUT/Restart/s5" --steps 4`。请保留含 `roundoff` 的完整检查点子目录。该入口按绝对步号触发周期写出。是否启用化学和输运取决于构建选项及算例配置。
 
 [可压缩状态](../include/supersonic.hpp)用绝对压力 Pa、密度 kg/m³、动量密度 kg/(m²·s) 和单位体积总能量 J/m³。[压力基气相](coast.md#acoustic)的表压和逐场比焓 J/kg 采用各自的计算及保存方式。两类算例只共用适用的物性、通信和调度接口。守恒量、离散方程及恢复格式各自独立，不允许跨格式恢复。随附的射流、钝体和双旋流算例仅演示压力基入口。
+
+<a id="gas-wall"></a>
+
+### 密度基入口与静止壁面的法向通量
+
+- [入口条件](../src/io_supersonic_port.cpp)中的 `sonic_inlet` 指定已阻塞截面的静态状态，法向马赫数为 1，方向指向流体。若要按总态和内场判断阻塞，使用 `total_inlet`。一个内部固体盒可用 `inlet` 的 `side` 与 `condition` 指定一个完整的露出面，法向按流体域外法向定义。该面的相邻单元必须全为流体，面收支按 `solid_inlet` 单列。
+- 顶层 `wall_flux` 只控制静止不穿透面的无黏法向压力，默认 `mirror`。强膨胀时，镜像通量可能给出负的等效法向压力。它是壁面动量通量的结果，不能用作单元绝压。可选 `riemann` 计算对称黎曼壁压，黏性应力、热流和扩散仍由输运算子处理。
+- 恢复时保留原始 `supersonic.json`。程序将该文件全文计入[存档身份](../src/io_supersonic_case.cpp)，修改 `wall_flux` 后应另起算例。

@@ -8,7 +8,9 @@
 | --- | --- |
 | 运行配置 | [main](../src/main.cpp) 初始化 MPI。[参数展开](../src/app_run.cpp) 读取运行配置并广播，确定 [运行计划](../src/app_driver.cpp)。物理输入和运行参数分别核验。 |
 | COAST 结构网格 | [原始输入](../src/io_coast_case.cpp) 和 [物理状态恢复](../src/io_coast_start.cpp) 根据原案例文件构建分区。已有分区集用 [二进制入口](../src/io_coast_input.cpp)。两条路径汇入 [run_coast](../src/app_coast.cpp)。 |
-| 时间推进 | [advance_step](../src/app_step.cpp) 依次进行步首准备、随机增量、PDF 输运、化学与物性更新、[流动修正](../src/flow_step_detail.hpp)、有效性检查和时钟更新。成功后才允许 [输出](../src/io_coast_save.cpp)。 |
+| 密度基气相 | [run_supersonic](../src/app_supersonic.cpp) 使用[总能守恒状态与时间推进](../src/supersonic_step.cpp)。边界和存档按[密度基配置](schemes.md#gas-run)处理。 |
+| 单卡常驻 | 完整程序和[专用程序入口](../src/app_cuda.cpp)经 [run_coast](../src/app_coast.cpp) 调用 [GasRun::advance](../src/app_resident.cpp)，与 CPU 共用读档和输出调度。 |
+| 压力基 CPU 时间推进 | [advance_step](../src/app_step.cpp) 依次进行步首准备、随机增量、PDF 输运、化学与物性更新、[流动修正](../src/flow_step_detail.hpp)、有效性检查和时钟更新。成功后才允许 [输出](../src/io_coast_save.cpp)。 |
 | 通用算例 | [CaseCompiler](../src/app_case.cpp) 组织输入和跨进程传播。[计算计划](../src/data_plan_build.cpp) 配置物理模型和工作区。[执行图](../src/data_plan_graph.cpp) 约束读写顺序。候选、历史恢复和状态提交分别由对应的流动与数据模块负责。 |
 | 线性代数 | 结构网格分区交换由 [BlockExchange](../src/mpi_block_detail.hpp) 负责。通用求解器分开 [Krylov 调度](../src/linsys_krylov.cpp)、[矩阵作用](../src/linsys_mg_apply.cpp)、[多重网格周期](../src/linsys_mg_cycle.cpp) 和各算法。 |
 
@@ -16,7 +18,7 @@
 
 [run_window](../src/app_driver_detail.hpp) 依次执行单步推进、提交已接受步的时钟、读取监控请求、决定写出项目和发布结果。只有步号恰好增加一的已接受步可以推进时钟。结构分区按启动后的步数触发检查点，通用候选推进按绝对步号触发。输出阶段失败时保留已接受的物理时刻。
 
-[advance_equations](../src/app_advance_detail.hpp) 统一步首场、源项、物质方程和流动方程的执行顺序。相同结构网格和 COAST 耦合配置下，原 `input.d`、SI JSON 和分区集在 [run_coast](../src/app_coast.cpp) 汇合，共用 [advance_step](../src/app_step.cpp) 的实际方程和历史提交。采用其他离散与时间积分方法的 [ProductDriver](../src/app_driver.cpp) 复用同一阶段顺序，保留自身的数值试算、失败重试、分布式存储和历史轮换。
+[advance_equations](../src/app_advance_detail.hpp) 统一步首场、源项、物质方程和流动方程的执行顺序。在 CPU 上采用相同结构网格和 COAST 耦合配置时，原 `input.d`、SI JSON 和分区集在 [run_coast](../src/app_coast.cpp) 汇合，共用 [advance_step](../src/app_step.cpp) 的实际方程和历史提交。采用其他离散与时间积分方法的 [ProductDriver](../src/app_driver.cpp) 复用同一阶段顺序，保留自身的数值试算、失败重试、分布式存储和历史轮换。
 
 [结构分区 SI 输入](coast.md) 与原例共用控制解析、布局、读档及推进。分区二进制集通过不同的状态读入器汇入同一个求解阶段。物种映射与[气相库](mechanisms.md)共用逆排列校验，JL4 的两套分子量、反应级数及定温定密度积分保留在原生实现。通用气相库的恒压积分未用于替换这段反应子步。
 

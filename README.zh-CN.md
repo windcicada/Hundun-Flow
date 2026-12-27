@@ -14,6 +14,8 @@ Hundun-Flow 是基于 MPI 的有限体积流动与燃烧求解程序。亚音速
 
 ## 运行与开发入口
 
+压力基、密度基和 CUDA 后端共用 `main` 开发主线。新功能从 `main` 创建分支。请先核对[求解器、设备和存档的适用范围](docs/release.md)。同一次计算中，局部马赫数变化不会自动更换求解器或存档格式。
+
 GTMC 的气相热态续算可参阅[平均压力出口](docs/coast.md#mean-outlet)和[检查点](docs/restart.md#gas-pressure)。独立的[密度基气相入口](docs/schemes.md#gas-run)需要另行准备输入。两条路径的状态定义和重启格式各自独立。
 
 [单卡气相求解](docs/gpu.md)支持原始 JL4 气相算例。`--device cuda-resident` 将单块或多块的完整声学气相步保留在同一张卡上，`--device cuda` 只在单块算例中卸载输运求解与压力储量计算。Windows 可单独构建 `hundun_gpu`。默认使用 CPU，随库的 LES 算例按 CPU 方式启动。
