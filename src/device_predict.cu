@@ -25,21 +25,29 @@ __device__ float spacing(const PdfTransport& a,int p,int s) {
 
 // Keep the serial addition order of the supplied mass flow and pressure
 // reference. Products are prepared in parallel in native cell order.
-template<bool inlet>
-__device__ float ordered_sum(Mesh g,const PdfTransport& a,const float* density,float imposed) {
+enum class Sum { capacity, immersed, pressure };
+
+template<Sum quantity>
+__device__ float ordered_sum(Mesh g,const PdfTransport& a,const float* density,
+                             float imposed,const float* velocity=nullptr) {
   __shared__ float terms[kThreads];
   const int thread=int(threadIdx.x);
-  float sum=inlet ? 0.f : a.small;
+  float sum=quantity==Sum::pressure ? a.small : 0.f;
   for(int first=0;first<g.inside;first+=kThreads) {
     const int cell=first+thread;
     if(cell<g.inside) {
       const int p=g.owner(cell);
-      if constexpr(inlet) {
+      if constexpr(quantity!=Sum::pressure) {
         float term=0.f;
         if(a.inlet[p]) {
           const int sz=stride(g,2);
           const float dx=.5f*spacing(a,p-1,2),dz=.5f*spacing(a,p-sz,2*sz);
-          term=imposed*(dx*dz);
+          if constexpr(quantity==Sum::capacity)term=imposed*(dx*dz);
+          else {
+            const float u=velocity[p],v=velocity[p+g.full],w=velocity[p+2*g.full];
+            const float rho=density[p]<0.f ? 0.f : density[p];
+            term=rho*sqrtf(u*u+v*v+w*w)*(dx*dz);
+          }
         }
         terms[thread]=term;
       } else terms[thread]=density[p]*density[p];
@@ -52,7 +60,7 @@ __device__ float ordered_sum(Mesh g,const PdfTransport& a,const float* density,f
 }
 
 __global__ void supply_speed(Mesh g,PdfTransport a,FlowSetup setup,FlowControl* control) {
-  const float capacity=ordered_sum<true>(g,a,nullptr,setup.mixture[8]);
+  const float capacity=ordered_sum<Sum::capacity>(g,a,nullptr,setup.mixture[8]);
   if(threadIdx.x)return;
   *control={};
   if(capacity>0.f && isfinite(capacity))control->speed=setup.rate/capacity;
@@ -273,8 +281,15 @@ __global__ void stability(Mesh g,Fields trial,PdfTransport a,FlowStart out,FlowC
 __global__ void residual_scale(Mesh g,Fields trial,PdfTransport a,FlowControl* control) {
   __shared__ float peak[kThreads];
   const int slot=int(blockIdx.x),t=int(threadIdx.x);
+  // The extra block samples all inlet owners at the same time level as
+  // CoastScreen::capture_inlet, before the auxiliary field is reset.
+  if(slot==46) {
+    const float flow=ordered_sum<Sum::immersed>(g,a,trial.rho,0.f,trial.f);
+    if(!t)control->immersed=flow;
+    return;
+  }
   if(slot==3) {
-    const float sum=ordered_sum<false>(g,a,trial.rho,0.f);
+    const float sum=ordered_sum<Sum::pressure>(g,a,trial.rho,0.f);
     if(!t)control->scale[slot]=sum/float(g.inside);
     return;
   }
@@ -356,7 +371,7 @@ bool prepare_flow(Resident& run,const PdfTransport& a,const FlowSetup& setup,
   if(cudaGetLastError()!=cudaSuccess || !refresh_vreman(run,a,setup,out,control))return false;
   stability<<<3,kThreads,0,stream>>>(g,step.trial,a,out,control);
   if(cudaGetLastError()!=cudaSuccess)return false;
-  residual_scale<<<46,kThreads,0,stream>>>(g,step.trial,a,control);
+  residual_scale<<<47,kThreads,0,stream>>>(g,step.trial,a,control);
   if(cudaGetLastError()!=cudaSuccess)return false;
   finish_controls<<<1,1,0,stream>>>(a.dt,setup,control);
   if(cudaGetLastError()!=cudaSuccess)return false;

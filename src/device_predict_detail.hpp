@@ -71,6 +71,7 @@ struct FlowStart {
 struct FlowControl {
   float dt,cour[3],diff[3],pec[3],scale[46];
   float speed;                     // imposed speed, m/s
+  float immersed;                  // mass flow after imposition, kg/s
   unsigned fault;                  // check before using the outputs
 };
 
