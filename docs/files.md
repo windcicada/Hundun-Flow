@@ -309,6 +309,7 @@
 | [`src/device_step_detail.hpp`](../src/device_step_detail.hpp) | 四场气相步的常驻视图、随机流选择与阶段记录。 | [`GasStep`](../src/device_step_detail.hpp#L15)、[`StepLog`](../src/device_step_detail.hpp#L33)、[`advance_gas`](../src/device_step_detail.hpp#L44) |
 | [`src/device_step.cu`](../src/device_step.cu) | 按公共方程顺序执行设备输运、反应、流动与提交，保持随机流和步长时层。 | [`GasTrial`](../src/device_step.cu#L52)、[`advance_gas`](../src/device_step.cu#L128) |
 | [`src/device_setup_detail.hpp`](../src/device_setup_detail.hpp) | 单块气相工作区的初次上传及输运、物质和动量准备入口。 | [`Arena`](../src/device_setup_detail.hpp#L21)、[`bind_transport`](../src/device_setup_detail.hpp#L50)、[`bind_material`](../src/device_setup_detail.hpp#L51)、[`bind_motion`](../src/device_setup_detail.hpp#L52) |
+| [`src/device_motion.cpp`](../src/device_motion.cpp) | 读入单块面表及原算例判停规则，绑定动量、压力和守恒修正工作区。 | [`bind_motion`](../src/device_motion.cpp#L60) |
 
 ### 线性系统与预条件
 
