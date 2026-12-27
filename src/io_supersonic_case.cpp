@@ -148,7 +148,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       yyjson_read(input.data(),input.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   if(!root || has_duplicate_keys(root,0) ||
-     !gas_keys(root,{"solver","units","scheme","time_integrator","cfl","cells","length_m","area_m2","axes_file","origin_m",
+     !gas_keys(root,{"solver","units","scheme","time_integrator","amr","cfl","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
                  "turbulence","velocity_file","solids","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
      (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed") || string_value(root,"units")!="SI" ||
@@ -211,6 +211,12 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(!gas_channel(yyjson_obj_get(root,"channel_m"),c)) return {StatusCode::invalid_case,882U};
   c.implicit_wall=!yyjson_obj_get(root,"wall_flux") &&
       (!c.solids.empty() || std::any_of(c.has_wall.begin(),c.has_wall.end(),[](bool x){return x;}));
+  if(auto* amr=yyjson_obj_get(root,"amr")) {
+    if(!gas_keys(amr,{"block_cells"})) return kCase;
+    auto* size=yyjson_obj_get(amr,"block_cells");
+    if(!yyjson_is_uint(size) || yyjson_get_uint(size)<4 || yyjson_get_uint(size)>INT_MAX) return kCase;
+    c.amr.block=int(yyjson_get_uint(size));
+  }
   c.identity=identity.finish();
   return {};
 }

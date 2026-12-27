@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "mesh_amrex_detail.hpp"
+#include "supersonic_face_detail.hpp"
+#include "supersonic_sweep_detail.hpp"
+
+#include <AMReX_ParallelDescriptor.H>
+
+#include <algorithm>
+
+namespace hundun::detail {
+
+bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
+  const auto start=MPI_Wtime();
+  auto& level=levels[lev];
+  const auto& g=Geom(lev);
+  const auto& domain=g.Domain();
+  const auto& state=level.stage(s);
+  const auto& c=input.control;
+  const auto& gas=input.gas;
+  const std::size_t ns=width-5;
+  int failure{};
+  for(ax::MFIter m(state);m.isValid();++m) {
+    if(failure) break;
+    const auto view=block_view(m.validbox(),m.fabbox(),g);
+    auto region=m.fabbox();
+    for(int d=0;d<3;++d) if(!g.isPeriodic(d)) {
+      region.setSmall(d,std::max(0,region.smallEnd(d)));
+      region.setBig(d,std::min(domain.bigEnd(d),region.bigEnd(d)));
+    }
+    const auto data=state.const_array(m);
+    const auto bad=level.bad.const_array(m);
+    traces.resize(m.fabbox().numPts());
+    fractions.resize(ns*traces.size());
+    for(ax::BoxIterator it(region);it.ok();++it) {
+      const auto i=view.offset(tuple(it()));
+      GasRecovery q{};
+      if(ns) q.primitive.fractions={fractions.data()+ns*i,ns};
+      const auto u=cell(data,it(),{scratch.data(),ns});
+      if(!gas.recover(u,q)) {failure=1;break;}
+      traces[i]=gas_face(u,q);
+    }
+    for(int d=0;d<3 && !failure;++d) {
+      if(domain.length(d)==1) continue;
+      const auto e=ax::IntVect::TheDimensionVector(d);
+      const auto dst=level.flux[d].array(m);
+      const auto own=level.owner[d]->const_array(m);
+      const auto normal=MeshBlock::normal(d);
+      const auto read=[&](ax::IntVect i) {
+        const int side=g.isPeriodic(d)?0:i[d]<0?-1:i[d]>domain.bigEnd(d)?1:0;
+        if(!side) return traces[view.offset(tuple(i))];
+        const bool wall=gas_wall(input.grid.ports[2*d+(side>0)].kind);
+        if(!wall) i[d]=side<0?0:domain.bigEnd(d);
+        else i[d]=side<0?-1-i[d]:2*domain.length(d)-1-i[d];
+        const auto q=traces[view.offset(tuple(i))];
+        return wall?reflect_normal(q,d):q;
+      };
+      for(ax::BoxIterator it(ax::surroundingNodes(m.validbox(),d));it.ok();++it) {
+        const auto& i=it();
+        if(!own(i)) continue;
+        const int side=g.isPeriodic(d)?0:i[d]==0?-1:i[d]==domain.length(d)?1:0;
+        const bool marked=replay && ((side>=0 && bad(i-e)) || (side<=0 && bad(i)));
+        const auto wave=gas_wave(c,side!=0,marked);
+        auto left=read(i-e),right=read(i);
+        auto port=input.grid.ports[2*d+(side>0)];
+        const bool wall=side && gas_wall(port.kind);
+        if(side) {
+          const auto inside=side<0?right:left;
+          left=right=inside;
+          if((port.drive.size && side*component(inside.velocity,d)<inside.sound_speed &&
+              !drive_port(gas.thermo(),clock.time_s,port)) ||
+             !gas_boundary(gas,port,d,side,inside,left,right)) {failure=1;break;}
+        }
+        const auto base_l=left,base_r=right;
+        const bool reconstruct=!marked && (!side || wall);
+        if(reconstruct) {
+          const GasFace line[]{read(i-e-e),base_l,base_r,read(i+e)};
+          const GasStencil stencil{{line,4},1,unsigned(d),g.CellSize(d),nullptr,c.limiter_length};
+          const auto pair=gas_traces(gas,stencil,{scratch.data(),ns},
+                                     {ns?scratch.data()+ns:nullptr,ns});
+          left=pair.left;
+          right=pair.right;
+        }
+        GasFlux flux{};
+        flux.species={ns?scratch.data()+2*ns:nullptr,ns};
+        Status status;
+        if(wall && c.wall_flux!=GasWallFlux::mirror)
+          status=wall_flux(c.wall_flux==GasWallFlux::thermal?&gas.thermo():nullptr,
+                           side<0?right:left,d,side,flux,run.step.wall_tails);
+        else status=gas_interface(gas,wave,normal,left,right,reconstruct,base_l,base_r,flux);
+        if(!status) {failure=1;break;}
+        run.step.downgraded_faces+=marked || flux.fallback!=GasFallback::none;
+        dst(i,0)=flux.mass;
+        dst(i,1)=flux.momentum.x;
+        dst(i,2)=flux.momentum.y;
+        dst(i,3)=flux.momentum.z;
+        dst(i,4)=flux.energy;
+        for(int k=5;k<width;++k) dst(i,k)=flux.species.data[k-5];
+      }
+    }
+  }
+  flux_seconds+=MPI_Wtime()-start;
+  const auto t=MPI_Wtime();
+  ax::ParallelDescriptor::ReduceIntMax(failure);
+  if(!failure) for(int d=0;d<3;++d) if(domain.length(d)>1)
+    level.flux[d].OverrideSync(*level.owner[d],g.periodicity());
+  communication+=MPI_Wtime()-t;
+  return !failure;
+}
+
+bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
+  auto& level=levels[lev];
+  const auto& g=Geom(lev);
+  const std::size_t ns=width-5;
+  int failed{};
+  for(ax::MFIter m(level.state);m.isValid();++m) {
+    const auto state=level.state.const_array(m);
+    const auto current=level.stage(s).const_array(m);
+    const auto dst=level.work[s%2].array(m);
+    const auto bad=level.bad.array(m);
+    const auto view=block_view(m.validbox(),m.fabbox(),g);
+    ax::Array4<const double> f[3];
+    for(int d=0;d<3;++d) f[d]=level.flux[d].const_array(m);
+    for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+      const auto& i=it();
+      for(int k=0;k<width;++k) {
+        double rate{};
+        for(int d=0;d<3;++d) if(g.Domain().length(d)>1) {
+          const auto e=ax::IntVect::TheDimensionVector(d);
+          const double inv=1./view.volume(),area=view.area(d);
+          rate+=inv*(area*f[d](i,k));
+          rate-=inv*(area*f[d](i+e,k));
+        }
+        dst(i,k)=clock.value(state(i,k),current(i,k),rate);
+      }
+      GasRecovery q{};
+      if(ns) q.primitive.fractions={scratch.data()+ns,ns};
+      if(!input.gas.recover(cell(dst,i,{scratch.data(),ns}),q)) {
+        failed=std::max(failed,bad(i)?2:1);
+        bad(i)=1;
+        ++run.step.failed_cells;
+      }
+    }
+  }
+  ax::ParallelDescriptor::ReduceIntMax(failed);
+  blocked=failed==2;
+  return failed==0;
+}
+
+void GasHierarchy::integrate(int lev,GasStage clock) {
+  auto& level=levels[lev];
+  const auto& g=Geom(lev);
+  for(int d=0;d<3;++d) {
+    if(g.Domain().length(d)==1 || g.isPeriodic(d)) continue;
+    const auto& f=level.flux[d];
+    for(ax::MFIter m(f);m.isValid();++m) {
+      const auto view=block_view(m.validbox(),m.fabbox(),g);
+      const auto a=f.const_array(m);
+      for(int side:{-1,1}) {
+        const int j=side<0?0:g.Domain().length(d);
+        if(j<m.validbox().smallEnd(d) || j>m.validbox().bigEnd(d)) continue;
+        auto plane=m.validbox();
+        plane.setSmall(d,j);
+        plane.setBig(d,j);
+        const double scale=-side*clock.integral_s()*view.area(d);
+        for(ax::BoxIterator it(plane);it.ok();++it)
+          for(int k=0;k<width;++k) run.step.boundary_change[k]+=scale*a(it(),k);
+      }
+    }
+  }
+}
+
+}  // namespace hundun::detail

@@ -130,3 +130,15 @@
   ]
 }
 ```
+
+## 可选 AMReX 网格
+
+默认构建和 Make 入口不要求安装 AMReX。以 [AMReX 25.06](https://github.com/AMReX-Codes/amrex/tree/a07adefb37cf75a97fd944649e257f451bb3fe97) 验证的 CPU 配置为三维、双精度、MPI，使用相同 C++ 编译器和 MPI 库。可关闭 Fortran、AMRLEVEL、EB、PARTICLES、LINEAR_SOLVERS 和 OpenMP。需要 [AmrCore](https://amrex-codes.github.io/amrex/docs_html/AmrCore.html)。保留实际气相算例要求的其他构建选项。
+
+```sh
+cmake -S . -B build-amr -DHUNDUN_ENABLE_AMREX=ON -DAMReX_DIR="$prefix/lib/cmake/AMReX"
+cmake --build build-amr --target hundun
+mpiexec -n 2 build-amr/hundun run "$CASE" --output "$OUT" --steps 2 --max-dt 6e-6 --monitor-interval 1 --diagnostics-interval 1 --output-interval 2 --restart-interval 0
+```
+
+在 `supersonic.json` 根对象增加 `"amr":{"block_cells":16}` 以选择单层。每块各向最多 16 格，参数为至少 4 的整数。物理输入、单位、原始区域顺序、阶段时间及 SSP-RK3 使用原密度基定义。采用均匀直角网格和 MUSCL。常规周期、滑移壁与开口共用原物理入口，分块面按拥有者同步。变面积、轴表、映射、固体、壁面剖面、局部补丁、速度文件和隐式声学仍用原后端。输出 `plt<步号>` 为 AMReX plotfile，含守恒格均量。`balance.csv` 和 `screen` 提供收支和累计计时，面计算和交换均已计入推进。此输出不用于恢复 Fortran 或固定网格档。

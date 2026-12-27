@@ -461,6 +461,20 @@ set(hundun_solver_sources
   "${hundun_yyjson_root}/yyjson.c")
 
 add_library(hundun_solver STATIC ${hundun_solver_sources})
+option(HUNDUN_ENABLE_AMREX "Enable the optional Cartesian mesh hierarchy" OFF)
+if(HUNDUN_ENABLE_AMREX)
+  find_package(MPI REQUIRED COMPONENTS CXX)
+  find_package(AMReX CONFIG REQUIRED)
+  if(NOT AMReX_MPI_FOUND OR NOT TARGET AMReX::amrex_3d)
+    message(FATAL_ERROR "AMReX needs three dimensions, double precision and MPI")
+  endif()
+  target_sources(hundun_solver PRIVATE
+    src/mesh_amrex.cpp
+    src/mesh_amrex_flux.cpp
+    src/io_amrex.cpp)
+  target_compile_definitions(hundun_solver PRIVATE HUNDUN_AMREX=1)
+  target_link_libraries(hundun_solver PRIVATE AMReX::amrex_3d)
+endif()
 if(HUNDUN_ENABLE_CUDA)
   target_compile_definitions(hundun_solver PRIVATE HUNDUN_CUDA=1)
   target_link_libraries(hundun_solver PRIVATE hundun_cuda)

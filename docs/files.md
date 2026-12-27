@@ -1,6 +1,6 @@
 # 源码索引
 
-公共声明位于 `include/`，共 25 个文件。`src/` 下共有 550 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 25 个文件。`src/` 下共有 554 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
@@ -647,6 +647,10 @@
 |---|---|---|
 | [`include/supersonic.hpp`](../include/supersonic.hpp) | 声明可压缩气体原始量、守恒量和恢复状态。 | [`SupersonicGas`](../include/supersonic.hpp) |
 | [`include/supersonic_flux.hpp`](../include/supersonic_flux.hpp) | 声明面状态、波速和单位面积无黏通量。 | [`gas_flux`](../src/discrete_hllc.cpp) |
+| [`src/mesh_amrex_detail.hpp`](../src/mesh_amrex_detail.hpp) | 多块状态、面拥有者和阶段数组。 | `GasLevel`、`GasHierarchy` |
+| [`src/mesh_amrex.cpp`](../src/mesh_amrex.cpp) | 可选层级初始化、时间步与全域拒步。 | `GasHierarchy::advance` |
+| [`src/mesh_amrex_flux.cpp`](../src/mesh_amrex_flux.cpp) | 分块调用共有物理核，按拥有者同步最终面值和边界积分。 | `GasHierarchy::faces` |
+| [`src/io_amrex.cpp`](../src/io_amrex.cpp) | 层级守恒库存与输出。 | `GasHierarchy::write` |
 | [`src/mesh_block_detail.hpp`](../src/mesh_block_detail.hpp) | 有效区、存储步幅、规则块几何和守恒场登记。 | `MeshBlock`、`gas_fields` |
 | [`src/supersonic_stage_detail.hpp`](../src/supersonic_stage_detail.hpp) | 物理时间、RK 权重、局部波速与重试条件。 | `gas_stage`、`gas_rate` |
 | [`include/supersonic_step.hpp`](../include/supersonic_step.hpp) | 提供规则块推进、步长、边界收支和回退报告。 | [`GasStepper`](../src/supersonic_step.cpp) |

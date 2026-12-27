@@ -58,6 +58,14 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   }
   report.product=c.identity;
   report.failure_phase=ApplicationFailurePhase::product_compile;
+  if(c.amr.block) {
+#if defined(HUNDUN_AMREX)
+    return initialize_amrex(run,options,report);
+#else
+    if(!run.rank) std::fprintf(stderr,"AMR input requires HUNDUN_ENABLE_AMREX\n");
+    return kControl;
+#endif
+  }
   const GeometryBudget budget{1024*1024,2048+256*ns};
   status=CartesianGeometryCompiler::compile(comm,c.mesh,budget,run.geometry,run.patch);
   if(!status) return status;
@@ -130,7 +138,11 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     report.failure_phase=ApplicationFailurePhase::advance;
     timer.phase(2);
     c.control.time_s=t;
-    auto result=run.stepper.advance(c.gas,c.grid,c.control,run.view(),cap,run.step);
+    auto result=
+#if defined(HUNDUN_AMREX)
+      run.hierarchy?advance_amrex(run,cap):
+#endif
+      run.stepper.advance(c.gas,c.grid,c.control,run.view(),cap,run.step);
     if(!result) return result;
     const auto& step=run.step;
     if(!(t+step.dt>t)) return {StatusCode::numerical_failure,863U};
@@ -155,26 +167,34 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
   };
   auto publish=[&](const WriteSchedule& due) -> Status {
     Status result;
-    if(c.grid.surface_budget && options.diagnostics_interval &&
-       (due.diagnostics || report.accepted_steps==1) && run.step.dt>0.) {
-      report.failure_phase=ApplicationFailurePhase::screen;
-      result=write_gas_residual(run,options,report);
-      if(!result) return result;
-    }
-    if(due.visit) {
+#if defined(HUNDUN_AMREX)
+    if(run.hierarchy) {
       timer.phase(4);
-      report.failure_phase=ApplicationFailurePhase::visit;
-      result=write_gas_fields(run,options,report);
-    }
-    if(result && (due.monitor || due.diagnostics)) {
-      timer.phase(5);
-      report.failure_phase=ApplicationFailurePhase::screen;
-      result=write_gas_balance(run,options,report,due.monitor,due.diagnostics);
-    }
-    if(result && due.restart) {
-      timer.phase(6);
-      report.failure_phase=ApplicationFailurePhase::restart;
-      result=write_gas_restart(run,root,report);
+      result=output_amrex(run,options,report,due.monitor,due.diagnostics,due.visit,due.restart);
+    } else
+#endif
+    {
+      if(c.grid.surface_budget && options.diagnostics_interval &&
+         (due.diagnostics || report.accepted_steps==1) && run.step.dt>0.) {
+        report.failure_phase=ApplicationFailurePhase::screen;
+        result=write_gas_residual(run,options,report);
+        if(!result) return result;
+      }
+      if(due.visit) {
+        timer.phase(4);
+        report.failure_phase=ApplicationFailurePhase::visit;
+        result=write_gas_fields(run,options,report);
+      }
+      if(result && (due.monitor || due.diagnostics)) {
+        timer.phase(5);
+        report.failure_phase=ApplicationFailurePhase::screen;
+        result=write_gas_balance(run,options,report,due.monitor,due.diagnostics);
+      }
+      if(result && due.restart) {
+        timer.phase(6);
+        report.failure_phase=ApplicationFailurePhase::restart;
+        result=write_gas_restart(run,root,report);
+      }
     }
     timer.phase(3);
     if(result && (requests[0] || requests[1]))

@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "supersonic_case_detail.hpp"
+#include "mesh_block_detail.hpp"
+#include "supersonic_stage_detail.hpp"
+
+#include <AMReX_AmrCore.H>
+#include <AMReX_BoxIterator.H>
+#include <AMReX_MultiFab.H>
+#include <AMReX_iMultiFab.H>
+
+namespace hundun::detail {
+namespace ax=amrex;
+static_assert(AMREX_SPACEDIM==3 && sizeof(ax::Real)==sizeof(double));
+
+inline Int3 tuple(const ax::IntVect& v) { return {v[0],v[1],v[2]}; }
+inline Real3 spacing(const ax::Geometry& g) {
+  return {g.CellSize(0),g.CellSize(1),g.CellSize(2)};
+}
+inline MeshBlock block_view(const ax::Box& valid,const ax::Box& storage,const ax::Geometry& g) {
+  return {tuple(valid.smallEnd()),tuple(valid.size()),tuple(storage.smallEnd()),tuple(storage.size()),
+          {g.ProbLo(0),g.ProbLo(1),g.ProbLo(2)},spacing(g)};
+}
+inline GasConserved cell(const ax::Array4<const double>& a,const ax::IntVect& i,
+                         Span<double> species) {
+  for(std::size_t k=0;k<species.size;++k) species.data[k]=a(i,5+int(k));
+  return {a(i,0),{a(i,1),a(i,2),a(i,3)},a(i,4),species};
+}
+
+struct GasLevel {
+  ax::MultiFab state,work[2],flux[3];
+  ax::iMultiFab bad;
+  std::array<std::unique_ptr<ax::iMultiFab>,3> owner;
+  ax::MultiFab& stage(unsigned s) { return s?work[(s-1)%2]:state; }
+  void define(const ax::BoxArray&,const ax::DistributionMapping&,const ax::Geometry&,int,int);
+};
+
+class GasHierarchy final : public ax::AmrCore {
+ public:
+  explicit GasHierarchy(GasRun&);
+  void start();
+  Status advance(double);
+  Status write(const ApplicationRunOptions&,ApplicationRunReport&,bool,bool,bool,bool);
+  std::vector<double> inventory() const;
+
+ private:
+  GasRun& run;
+  GasCase& input;
+  const int width,halo;
+  std::array<GasLevel,2> levels;
+  std::vector<GasFace> traces;
+  std::vector<double> fractions,scratch;
+  std::uint64_t attempts{}, replays{};
+  double communication{}, flux_seconds{}, advance_seconds{}, io_seconds{};
+  void MakeNewLevelFromScratch(int,double,const ax::BoxArray&,const ax::DistributionMapping&) override;
+  void MakeNewLevelFromCoarse(int,double,const ax::BoxArray&,const ax::DistributionMapping&) override;
+  void RemakeLevel(int,double,const ax::BoxArray&,const ax::DistributionMapping&) override;
+  void ClearLevel(int lev) override;
+  void ErrorEst(int,ax::TagBoxArray&,double,int) override {}
+  double rate(int,unsigned);
+  void fill(int,unsigned,double);
+  bool faces(int,unsigned,bool,GasStage);
+  bool update(int,unsigned,GasStage,bool&);
+  void integrate(int,GasStage);
+  void plot(const std::filesystem::path&,const ApplicationRunReport&) const;
+};
+
+}  // namespace hundun::detail

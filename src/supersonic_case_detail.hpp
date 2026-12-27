@@ -43,7 +43,12 @@ struct GasChannel final : SnapshotCoordinates {
   Real3 face(Int3 cell,unsigned side,double& area) const noexcept;
 };
 
+struct GasMeshPlan {
+  int block{};  // zero keeps native fixed partitions
+};
+
 struct GasCase {
+  GasMeshPlan amr;
   CartesianMeshSpec mesh;
   GasChannel channel;
   SupersonicGas gas;
@@ -110,7 +115,9 @@ struct GasLedger {
   }
 };
 
+class GasHierarchy;
 struct GasRun {
+  std::shared_ptr<GasHierarchy> hierarchy;
   MPI_Comm comm{MPI_COMM_NULL};
   int rank{}, size{};
   GasCase input;
@@ -128,6 +135,12 @@ struct GasRun {
 
 Status read_gas_case(const std::filesystem::path& root, GasCase& input);
 Status initialize_gas(GasRun& run);
+#if defined(HUNDUN_AMREX)
+Status initialize_amrex(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&);
+Status advance_amrex(GasRun&,double);
+Status output_amrex(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&,
+                    bool monitor,bool diagnostics,bool plot,bool restart);
+#endif
 bool gas_keys(yyjson_val* obj,std::initializer_list<std::string_view> allowed);
 bool gas_regions(yyjson_val* root,GasCase& input);
 bool gas_ports(yyjson_val* root,GasCase& input);
