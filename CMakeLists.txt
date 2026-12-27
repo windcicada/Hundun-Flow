@@ -32,6 +32,7 @@ if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)
     src/device_predict.cu
     src/device_pressure.cu
     src/device_resident.cu
+    src/device_thermo.cu
   )
   set_target_properties(hundun_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON
     CUDA_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)

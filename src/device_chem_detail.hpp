@@ -116,4 +116,24 @@ bool boundary(Resident& run,Input in,Scratch s,Patch patch);
 // Supply the physical PDF ghosts, including edges, before this call.
 bool refresh(Resident& run,Input in,Scratch s);
 
+// Pressure work on the same 4+1 material state. pressure, old and the
+// advection impulse are gauge quantities in Pa. back_pressure is absolute.
+// No trial aliases an accepted array. Actual H is stored in trial.mass and
+// dH/dp in work.slope. A commit here is internal to the trial, before the
+// solver accepts the full step or discards it.
+struct Budget {
+  double work,energy_error,mass_error; // J/kg, J/kg, dimensionless
+};
+struct Storage {
+  double back_pressure;
+  const float* old;
+  double *pressure,*adv_pressure;
+  float *sound,*absolute;
+  Budget* budget=nullptr; // optional [inside], fluid owners on commit
+};
+
+bool prepare_storage(Resident& run,Input in,Scratch s,Patch patch,Storage storage,
+                     const float* velocity,const float* gx,const float* gy,const float* gz);
+bool refresh_storage(Resident& run,Input in,Scratch s,Patch patch,Storage storage,bool commit);
+
 }  // namespace hundun::detail::device::material
