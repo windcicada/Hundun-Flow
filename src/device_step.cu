@@ -92,6 +92,7 @@ struct GasTrial {
   }
 
   bool solve_material() {
+    if(!mark(run,Stage::boundary))return false;
     log.phase=Phase::pdf;
     Control lanes[40];
     for(int j=0;j<40;++j) {
@@ -104,16 +105,18 @@ struct GasTrial {
       for(const auto& lane:result.lane)if(!lane.valid)return false;
       return running();
     };
-    if(!transport_pdf(run,input,state.scratch,lanes,40,record))return false;
+    if(!transport_pdf(run,input,state.scratch,lanes,40,record) ||
+       !mark(run,Stage::transport))return false;
     auto& s=state.reactors;
     log.phase=Phase::mix;
-    if(!material::mix(run,gas,s) || !material::prepare(run,gas,s))return false;
+    if(!material::mix(run,gas,s) || !mark(run,Stage::mix) ||
+       !material::prepare(run,gas,s))return false;
     log.phase=Phase::chemistry;
-    if(!running() || !material::react(run,gas,s))return false;
+    if(!running() || !material::react(run,gas,s) || !mark(run,Stage::react))return false;
     log.phase=Phase::thermal;
     return material::boundary(run,gas,s,state.patch) && material::refresh(run,gas,s) &&
            read_scalars(run,&log.chemistry,s.report,sizeof(log.chemistry)) &&
-           log.chemistry.error==0;
+           log.chemistry.error==0 && mark(run,Stage::thermal);
   }
 
   bool solve_flow() {
@@ -131,7 +134,8 @@ bool advance_gas(Resident& run,GasStep& state,StepLog& log,bool (*stop)()) {
   GasTrial trial{run,state,log,stop,state.input,state.options,state.gas};
   if(advance_equations(trial)) {
     log.phase=Phase::review;
-    if(observe(run,state,log) && seal(run) && check(run) && trial.running() && commit(run)) {
+    if(observe(run,state,log) && mark(run,Stage::observe) && seal(run) && check(run) &&
+       elapsed(run,log.times) && trial.running() && commit(run)) {
       state.input.dt=log.control.dt;
       log.phase=Phase::done;
       return true;

@@ -106,7 +106,7 @@ struct Motion {
         }
         if(!result.lane[0].valid || !finish_flow_slot(run,geo,t))return false;
       }
-      if(!predict_flux(run,geo,projection,dt))return false;
+      if(!mark(run,Stage::momentum) || !predict_flux(run,geo,projection,dt))return false;
       for(int it=0;;++it) {
         if(stop && stop())return false;
         PressureTotals sum{};
@@ -130,12 +130,12 @@ struct Motion {
         if(!result.valid || !correct_pressure(run,geo,projection,dt,solution) ||
            !material::refresh_storage(run,gas,scratch,patch,storage,false))return false;
       }
-      if(!finish_velocity(run,geo,projection))return false;
+      if(!finish_velocity(run,geo,projection) || !mark(run,Stage::pressure))return false;
     }
     // Material work and outlet history enter the trial only once. The
     // time-step driver still owns the final collective commit or discard.
     return material::refresh_storage(run,gas,scratch,patch,storage,true) &&
-           finish_pressure(run,totals,dt,projection.fault) && valid();
+           finish_pressure(run,totals,dt,projection.fault) && valid() && mark(run,Stage::pressure);
   }
 };
 }  // namespace hundun::detail::device

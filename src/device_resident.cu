@@ -87,11 +87,15 @@ struct Resident {
   bool started{};
   int step{},pending{};
   cudaEvent_t done{};
+  struct Point {cudaEvent_t event{}; Stage section{};};
+  std::vector<Point> points;
+  std::size_t marks{};
   bool active{},sealed{},checked{},failed{};
 
   ~Resident() {
     if(w.stream)cudaStreamSynchronize(w.stream);
     if(done)cudaEventDestroy(done);
+    for(auto point:points)if(point.event)cudaEventDestroy(point.event);
     for(auto a:regions)cudaFree(a.ptr);
     if(images)cudaFree(images);
     close(block);
@@ -196,8 +200,38 @@ Step view(Resident& r) noexcept {
   return {r.w,r.layout,old,fields(r.layout,r.w.grid.full,r.trial),r.step+1};
 }
 
+bool enable_timing(Resident& r,int sweeps) {
+  if(r.started || !r.points.empty() || sweeps<1)return false;
+  r.points.resize(8+std::size_t(sweeps)*2);
+  for(auto& pt:r.points)
+    if(!good(cudaEventCreate(&pt.event),"timing event"))return false;
+  return true;
+}
+
+bool mark(Resident& r,Stage s) {
+  if(r.points.empty())return true;
+  if(r.failed || r.marks>=r.points.size())return false;
+  auto& pt=r.points[r.marks++];
+  pt.section=s;
+  return good(cudaEventRecord(pt.event,r.w.stream),"stage event");
+}
+
+bool elapsed(Resident& r,Times& times) {
+  if(!r.active || !r.checked || r.failed)return false;
+  times={};
+  for(std::size_t i=1;i<r.marks;++i) {
+    float ms{};
+    auto& end=r.points[i];
+    if(!good(cudaEventElapsedTime(&ms,r.points[i-1].event,end.event),"elapsed"))return false;
+    times.seconds[int(end.section)]+=double(ms)*1.e-3;
+  }
+  return true;
+}
+
 bool begin_step(Resident& r) {
   if(r.active || r.step==INT_MAX)return false;
+  r.marks=0;
+  if(!mark(r,Stage::boundary))return false;
   if(!r.copy(Use::advance,r.trial,r.accepted,r.bytes,cudaMemcpyDeviceToDevice))return false;
   r.active=true; r.failed=false; r.pending=0; r.started=true;
   r.dirty();

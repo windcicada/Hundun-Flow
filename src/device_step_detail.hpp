@@ -40,6 +40,7 @@ struct StepLog {
   material::Report chemistry{};
   MotionLog motion{};
   Observation totals{};
+  Times times{};
 };
 
 // No file or host field access. Only after all gates pass are the

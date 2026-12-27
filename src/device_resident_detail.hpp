@@ -56,6 +56,14 @@ struct Result {
   float residual[width];      // max |b-Ax|, absolute, evaluated on returned x
 };
 
+// Stage times use the same stream as the equations. They include waits
+// between launches. Read them only after the final event has completed.
+enum class Stage { boundary,transport,mix,react,thermal,momentum,pressure,observe,count };
+struct Times {
+  double seconds[int(Stage::count)]{};
+  double operator[](Stage s) const {return seconds[int(s)];}
+};
+
 // Owns an independent block and two images. No host array is retained.
 // Seed exactly once. No operator may write to the committed image.
 struct Resident;
@@ -72,6 +80,9 @@ bool initialize(Resident& run,void* arena,const void* src,std::size_t bytes);
 bool read_scalars(Resident& run,void* dst,const void* src,std::size_t bytes);
 bool copy_fields(Resident& run,void* dst,const void* src,std::size_t bytes);
 bool inspect(Resident& run,void* dst,const void* src,std::size_t bytes);
+bool enable_timing(Resident& run,int sweeps);
+bool mark(Resident& run,Stage stage);
+bool elapsed(Resident& run,Times& times);
 bool begin_step(Resident& run);
 bool seal(Resident& run);  // record last write on the block stream
 bool check(Resident& run); // synchronize that event for a collective decision
