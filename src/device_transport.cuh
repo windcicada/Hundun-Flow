@@ -67,6 +67,28 @@ __device__ float dot(const Mesh& grid,const float* x,const float* y,
   return sum;
 }
 
+__device__ float defect(const PdfRow& m,const float* x,int q,int sy,int sz,float rhs) {
+  return m.zp*x[q+sz]+m.zm*x[q-sz]+m.xp*x[q+1]+m.xm*x[q-1]
+        +m.yp*x[q+sy]+m.ym*x[q-sy]-m.center*x[q]+rhs;
+}
+
+// Independent of the Krylov recurrence, including an accepted best iterate.
+__global__ void residual(Mesh g,const PdfRow* rows,const float* other,
+                         const float* value,float* result) {
+  __shared__ float scratch[threads];
+  const int lane=blockIdx.x;
+  const float* x=value+lane*g.n;
+  float peak=0.f;
+  for(int i=threadIdx.x;i<g.inside;i+=threads) {
+    const int q=g.row(i);
+    const float rhs=lane ? other[(lane-1)*g.n+q] : rows[q].rhs;
+    const float r=defect(rows[q],x,q,g.sy,g.sz,rhs);
+    peak=isfinite(r) ? fmaxf(peak,fabsf(r)) : CUDART_INF_F;
+  }
+  const float norm=maximum(peak,scratch);
+  if(!threadIdx.x)result[lane]=norm;
+}
+
 __global__ void initialize(Mesh g,Batch batch,const PdfRow* rows,const float* other,
                            const float* value,float* work,Answer* result) {
   __shared__ float scratch[threads];
@@ -80,8 +102,7 @@ __global__ void initialize(Mesh g,Batch batch,const PdfRow* rows,const float* ot
     const int q=g.row(i);
     const auto& m=rows[q];
     const float rhs=lane ? other[(lane-1)*g.n+q] : m.rhs;
-    const float r=m.zp*x[q+sz]+m.zm*x[q-sz]+m.xp*x[q+1]+m.xm*x[q-1]
-                 +m.yp*x[q+sy]+m.ym*x[q-sy]-m.center*x[q]+rhs;
+    const float r=defect(m,x,q,sy,sz,rhs);
     a.r[q]=a.shadow[q]=r;
     a.p[q]=a.v[q]=0.f;
     a.best[q]=x[q];

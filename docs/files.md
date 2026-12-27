@@ -281,8 +281,11 @@
 | [`src/device_detail.hpp`](../src/device_detail.hpp) | 定义网格尺寸、批量方程数据、逐路停止参数、返回值和设备计量。 | [`Shape`](../src/device_detail.hpp#L14)、[`Batch`](../src/device_detail.hpp#L40)、[`Balance`](../src/device_detail.hpp#L49) |
 | [`src/device_run_detail.hpp`](../src/device_run_detail.hpp) | 声明单次计算的设备上下文、主机投影缓冲和分步计数。 | [`DeviceRun`](../src/device_run_detail.hpp#L14) |
 | [`src/device_run.cpp`](../src/device_run.cpp) | 初始化设备，核对返回状态，将输运、投影和计时接入主机驱动。 | [`DeviceRun::initialize`](../src/device_run.cpp#L48)、[`DeviceRun::transport`](../src/device_run.cpp#L65)、[`DeviceRun::project`](../src/device_run.cpp#L83) |
-| [`src/device_cuda.cu`](../src/device_cuda.cu) | 建立可复用工作区，执行数据传输，计算密度储量与连续性余量并调用线性求解。 | [`open`](../src/device_cuda.cu#L114)、[`continuity`](../src/device_cuda.cu#L170)、[`solve`](../src/device_cuda.cu#L219) |
-| [`src/device_transport.cuh`](../src/device_transport.cuh) | 按层序构造 DILU，分别推进各右端的 BiCGStab。 | [`initialize`](../src/device_transport.cuh#L70)、[`factor`](../src/device_transport.cuh#L98)、[`iterate`](../src/device_transport.cuh#L159) |
+| [`src/device_cuda.cu`](../src/device_cuda.cu) | 建立可复用工作区，执行数据传输，计算密度储量与连续性余量并调用线性求解。 | [`open`](../src/device_cuda.cu#L101)、[`continuity`](../src/device_cuda.cu#L161)、[`solve`](../src/device_cuda.cu#L246) |
+| [`src/device_transport.cuh`](../src/device_transport.cuh) | 按层序构造 DILU，分别推进各右端的 BiCGStab。 | [`initialize`](../src/device_transport.cuh#L92)、[`factor`](../src/device_transport.cuh#L119)、[`iterate`](../src/device_transport.cuh#L180) |
+| [`src/device_resident_detail.hpp`](../src/device_resident_detail.hpp) | 设备状态布局、步首和试算层、按用途统计的传输与同步。 | [`Planes`](../src/device_resident_detail.hpp#L20)、[`Ledger`](../src/device_resident_detail.hpp#L49) |
+| [`src/device_state.cuh`](../src/device_state.cuh) | 设备算子共用的两层与紧凑索引、同流工作区和时层视图。 | [`Mesh`](../src/device_state.cuh#L10)、[`Step`](../src/device_state.cuh#L43) |
+| [`src/device_resident.cu`](../src/device_resident.cu) | 建立常驻双层，收集残差，确认后轮换历史，支持放弃试算和显式快照。 | [`create`](../src/device_resident.cu#L112)、[`begin_step`](../src/device_resident.cu#L149)、[`commit`](../src/device_resident.cu#L169) |
 
 ### 线性系统与预条件
 

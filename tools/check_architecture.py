@@ -242,8 +242,9 @@ def include_checks(file, text, files, error, code):
         if marker == "<" and (not PurePosixPath(key).suffix or key.startswith(("sys/", "linux/"))
                               or key in SYSTEM or re.fullmatch(r"HYPRE(?:_\w+)?\.h", key)):
             continue  # system includes are resolved by the configured compiler
-        if file == "src/device_cuda.cu" and header in {"cuda_runtime.h", "math_constants.h"}:
-            continue  # Only the optional CUDA translation unit includes the SDK.
+        if (re.fullmatch(r"src/device_[a-z0-9_]+\.cu", file)
+                and header in {"cuda_runtime.h", "math_constants.h"}):
+            continue  # SDK includes are restricted to the optional CUDA translation units.
         if header == "yyjson.h" and file in {"src/io_case_json_detail.hpp", "src/app_run.cpp", "src/io_coast_case.cpp"}:
             if (ROOT / "third_party/yyjson/yyjson.h").is_file():
                 continue

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
-#include "device_detail.hpp"
-#include "linsys_bicgstab_detail.hpp"
-
 #include <cuda_runtime.h>
 #include <math_constants.h>
+#include "device_state.cuh"
+#include "linsys_bicgstab_detail.hpp"
 
 #include <climits>
 #include <cstdio>
@@ -42,19 +41,6 @@ struct Buffer {
   }
 };
 
-struct Mesh {
-  int nx,ny,nz,n,inside,full,sy,sz,levels;
-  const int *order,*offset;
-  const int *flag;
-  const float *volume;
-  __device__ int row(int cell) const {
-    return cell%nx+1+sy*(cell/nx%ny+1)+sz*(cell/(nx*ny)+1);
-  }
-  __device__ int owner(int cell) const {
-    return cell%nx+2+(nx+4)*(cell/nx%ny+2+(ny+4)*(cell/(nx*ny)+2));
-  }
-};
-
 } // namespace
 
 // No global CUDA state or default-stream traffic. Each application holds
@@ -62,6 +48,7 @@ struct Mesh {
 struct Block {
   Mesh mesh{};
   int ordinal{};
+  unsigned allocations{};
   cudaStream_t stream{};
   cudaEvent_t events[4]{};
   Buffer<int> order, offset, flag;
@@ -145,14 +132,18 @@ Block* open(Shape g,const int* flag,const float* volume,Info& info,Cost& cost) {
   auto next=offsets;
   for(int k=0;k<z;++k)for(int j=0;j<y;++j)for(int i=0;i<x;++i)
     order[next[i+j+k]++]=i+1+sy*(j+1)+sz*(k+1);
-  if(!b->order.create(m,info)||!b->offset.create(levels+1,info)||
-     !b->flag.create(full,info)||!b->volume.create(full,info)||
-     !b->mass.create(full,info)||!b->trial.create(full,info)||
-     !b->slope.create(full,info)||!b->face.create(3*full,info)||
-     !b->balance.create(m,info)||!b->rows.create(n,info)||
-     !b->x.create(width*n,info)||!b->rhs.create((width-1)*n,info)||
-     !b->vectors.create(std::size_t(7)*width*n,info)||!b->diagonal.create(n,info)||
-     !b->answer.create(width,info))return nullptr;
+  auto reserve=[&](auto& buffer,std::size_t count) {
+    ++b->allocations;
+    return buffer.create(count,info);
+  };
+  if(!reserve(b->order,m)||!reserve(b->offset,levels+1)||
+     !reserve(b->flag,full)||!reserve(b->volume,full)||
+     !reserve(b->mass,full)||!reserve(b->trial,full)||
+     !reserve(b->slope,full)||!reserve(b->face,3*full)||
+     !reserve(b->balance,m)||!reserve(b->rows,n)||
+     !reserve(b->x,width*n)||!reserve(b->rhs,(width-1)*n)||
+     !reserve(b->vectors,std::size_t(7)*width*n)||!reserve(b->diagonal,n)||
+     !reserve(b->answer,width))return nullptr;
   b->mesh={x,y,z,n,m,full,sy,sz,levels,b->order.ptr,b->offset.ptr,b->flag.ptr,b->volume.ptr};
   Borrow borrow{*b};
   if(!b->begin(cost) ||
@@ -186,6 +177,18 @@ __global__ void continuity(Mesh grid, float dt, const double* mass,
 }
 } // namespace
 
+Workspace workspace(Block& b) noexcept {
+  return {b.mesh,b.stream,b.rows.ptr,b.rhs.ptr,b.x.ptr,b.answer.ptr,b.balance.ptr,b.slope.ptr,b.allocations};
+}
+
+bool enqueue_storage(Block& b,float dt,const double* mass,const double* trial,
+                     const double* slope,const float* face) {
+  if(!(dt>0.f) || !std::isfinite(dt) || !mass || !trial || !slope || !face)return false;
+  const auto m=b.mesh;
+  continuity<<<(m.inside+255)/256,256,0,b.stream>>>(m,dt,mass,trial,slope,face,b.balance.ptr);
+  return ok(cudaGetLastError(),"continuity");
+}
+
 bool storage(Block& b,float dt,const double* accepted,const double* trial,
              const double* slope,float* const* flux,Balance* out,Cost& cost) {
   const auto m=b.mesh;
@@ -202,10 +205,8 @@ bool storage(Block& b,float dt,const double* accepted,const double* trial,
                cudaMemcpyHostToDevice,b.stream),"face mass flux"))return false;
     cost.upload+=bytes;
   }
-  if(!b.stamp(1))return false;
-  continuity<<<(m.inside+255)/256,256,0,b.stream>>>(m,dt,b.mass.ptr,b.trial.ptr,
-                                             b.slope.ptr,b.face.ptr,b.balance.ptr);
-  if(!ok(cudaGetLastError(),"continuity") || !b.stamp(2) ||
+  if(!b.stamp(1) || !enqueue_storage(b,dt,b.mass.ptr,b.trial.ptr,b.slope.ptr,b.face.ptr) ||
+     !b.stamp(2) ||
      !b.balance.get(out,m.inside,b.stream,cost) || !b.finish(cost))return false;
   b.has_mass=true;
   return true;
@@ -216,16 +217,37 @@ bool storage(Block& b,float dt,const double* accepted,const double* trial,
 #include "device_transport.cuh"
 
 namespace hundun::detail::device {
+namespace {
+bool valid_batch(const Batch& batch) {
+  if(batch.count<1 || batch.count>width || !(batch.small>=0.f) || !std::isfinite(batch.small))return false;
+  for(int j=0;j<batch.count;++j) {
+    const auto& c=batch.control[j];
+    if(!(c.scale>0 && c.tolerance>=0 && std::isfinite(c.scale) && std::isfinite(c.tolerance)))return false;
+  }
+  return true;
+}
+}  // namespace
+
+bool enqueue_solve(Block& b,const Batch& batch,float* recomputed) {
+  if(!valid_batch(batch))return false;
+  const auto& g=b.mesh;
+  const int count=batch.count;
+  initialize<<<count,threads,0,b.stream>>>(g,batch,b.rows.ptr,b.rhs.ptr,b.x.ptr,b.vectors.ptr,b.answer.ptr);
+  if(!ok(cudaGetLastError(),"transport residual"))return false;
+  factor<<<1,threads,0,b.stream>>>(g,batch,b.rows.ptr,b.diagonal.ptr,b.answer.ptr);
+  if(!ok(cudaGetLastError(),"DILU diagonal"))return false;
+  iterate<<<count,threads,0,b.stream>>>(g,batch,b.rows.ptr,b.diagonal.ptr,b.x.ptr,b.vectors.ptr,b.answer.ptr);
+  if(!ok(cudaGetLastError(),"BiCGStab"))return false;
+  if(!recomputed)return true;
+  residual<<<count,threads,0,b.stream>>>(g,b.rows.ptr,b.rhs.ptr,b.x.ptr,recomputed);
+  return ok(cudaGetLastError(),"true residual");
+}
+
 bool solve(Block& b,const Batch& batch,const PdfRow* rows,const float* const* other,
            float* values,Answer* answer,Cost& cost) {
   const int count=batch.count;
-  if(count<1 || count>width || !rows || !values || !answer || (count>1 && !other) ||
-     !(batch.small>=0.f) || !std::isfinite(batch.small))return false;
-  for(int j=0;j<count;++j) {
-    const auto& c=batch.control[j];
-    if(!(c.scale>0 && c.tolerance>=0 && std::isfinite(c.scale) && std::isfinite(c.tolerance)) ||
-       (j && !other[j-1]))return false;
-  }
+  if(!valid_batch(batch) || !rows || !values || !answer || (count>1 && !other))return false;
+  for(int j=1;j<count;++j)if(!other[j-1])return false;
   const auto& g=b.mesh;
   Borrow borrow{b};
   if(!b.begin(cost) || !b.rows.put(rows,g.n,b.stream,cost) ||
@@ -236,13 +258,7 @@ bool solve(Block& b,const Batch& batch,const PdfRow* rows,const float* const* ot
                            b.stream),"additional right hand side"))return false;
     cost.upload+=bytes;
   }
-  if(!b.stamp(1))return false;
-  initialize<<<count,threads,0,b.stream>>>(g,batch,b.rows.ptr,b.rhs.ptr,b.x.ptr,b.vectors.ptr,b.answer.ptr);
-  if(!ok(cudaGetLastError(),"transport residual"))return false;
-  factor<<<1,threads,0,b.stream>>>(g,batch,b.rows.ptr,b.diagonal.ptr,b.answer.ptr);
-  if(!ok(cudaGetLastError(),"DILU diagonal"))return false;
-  iterate<<<count,threads,0,b.stream>>>(g,batch,b.rows.ptr,b.diagonal.ptr,b.x.ptr,b.vectors.ptr,b.answer.ptr);
-  if(!ok(cudaGetLastError(),"BiCGStab") || !b.stamp(2) ||
+  if(!b.stamp(1) || !enqueue_solve(b,batch) || !b.stamp(2) ||
      !b.answer.get(answer,count,b.stream,cost) || !b.x.get(values,count*g.n,b.stream,cost) ||
      !b.finish(cost))return false;
   for(int j=0;j<count;++j) {
