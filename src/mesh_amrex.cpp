@@ -56,7 +56,7 @@ void GasLevel::define(const ax::BoxArray& ba,const ax::DistributionMapping& dm,
 GasHierarchy::GasHierarchy(GasRun& r)
     : ax::AmrCore(geometry(r.input),options(r.input)),run(r),input(r.input),
       width(int(gas_width(input.gas.thermo().independent_species_count()))),
-      halo(layers(input)),columns(width+input.amr.pdf.extra(width)),
+      halo(layers(input)),columns(width+input.amr.pdf.extra(width)+(input.amr.kapila?4:0)),
       scratch(3*(width-5)) {
 #ifdef AMREX_USE_GPU
   bind_device();
@@ -128,6 +128,7 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
   } else if(!input.areas.empty()) {
     level.force.define(ba,dm,1,0);
   }
+  if(input.amr.kapila) level.expansion.define(ba,dm,2,0);
   if(input.amr.pdf.dynamic) {
     level.test.define(ba,dm,10,1);
     level.products.define(ba,dm,2,1);
@@ -162,7 +163,8 @@ void GasHierarchy::MakeNewLevelFromScratch(int lev,double,const ax::BoxArray& ba
 #ifndef AMREX_USE_GPU
       if(input.amr.orifice.last) centre=level.plate.centre(i,view);
 #endif
-      const auto& q=input.initial(centre);
+      const auto& region=input.region(centre);
+      const auto& q=region.state;
       a(i,0)=q.density;
       a(i,1)=q.momentum_density.x;
       a(i,2)=q.momentum_density.y;
@@ -170,6 +172,10 @@ void GasHierarchy::MakeNewLevelFromScratch(int lev,double,const ax::BoxArray& ba
       a(i,4)=q.energy_density;
       for(int k=5;k<width;++k) a(i,k)=q.species_density.data[k-5];
 #ifndef AMREX_USE_GPU
+      if(input.amr.kapila) for(unsigned j=0;j<2;++j) {
+        a(i,width+j)=region.stream==j?q.density:0.;
+        a(i,width+2+j)=region.stream==j?1.:0.;
+      }
       if(input.amr.pdf.fields) pdf_state(a,i);
 #endif
     }
@@ -202,6 +208,14 @@ double GasHierarchy::rate(int lev,unsigned s) {
   for(ax::MFIter m(a);m.isValid();++m) {
     const auto data=a.const_array(m);
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+      if(input.amr.kapila) {
+        StreamState phase{};
+        GasFace q{};
+        if(!stream_state(data,it(),{scratch.data(),ns},q,phase))
+          maximum=std::numeric_limits<double>::infinity();
+        else maximum=std::max(maximum,gas_rate(dims,h,q.velocity,q.sound_speed));
+        continue;
+      }
       auto size=h;
       if(input.amr.orifice.last) {
         const auto slice=levels[lev].plate.section(it());

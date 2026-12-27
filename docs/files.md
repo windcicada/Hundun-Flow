@@ -1,6 +1,6 @@
 # 源码索引
 
-公共声明位于 `include/`，共 25 个文件。`src/` 下共有 581 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 25 个文件。`src/` 下共有 585 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
@@ -671,6 +671,10 @@
 | [`src/mesh_amrex_drops.cpp`](../src/mesh_amrex_drops.cpp) | 在最细有效层定位、沉积、迁移与提交粒子。 | `GasHierarchy::spray_trial` |
 | [`src/io_amrex_drops.cpp`](../src/io_amrex_drops.cpp) | 喷雾分区归档、换分区恢复和气液守恒台账。 | `GasHierarchy::spray_read` |
 | [`src/mesh_amrex_orifice.cpp`](../src/mesh_amrex_orifice.cpp) | 计算矩形孔板的实际流体体积、面开口率、封闭处压力冲量与孔流量。 | `GasHierarchy::plate_integral` |
+| [`src/thermo_stream_detail.hpp`](../src/thermo_stream_detail.hpp) | 登记两股气体的组成、物性、质量及体积分数。 | `StreamState` |
+| [`src/thermo_stream.cpp`](../src/thermo_stream.cpp) | 用守恒总能反演共用压力，并计算各自温度和混合声速。 | `stream_pressure` |
+| [`src/mesh_amrex_stream.cpp`](../src/mesh_amrex_stream.cpp) | 构造力学平衡模型的气相迹值和相质量及体积通量。 | `GasHierarchy::stream_flux` |
+| [`src/io_amrex_stream.cpp`](../src/io_amrex_stream.cpp) | 绑定两股气体及各初始区域，统计压力、温度与闭合误差。 | `read_streams` |
 | [`src/io_amrex.cpp`](../src/io_amrex.cpp) | 层级守恒库存与输出。 | `GasHierarchy::write` |
 | [`src/mesh_block_detail.hpp`](../src/mesh_block_detail.hpp) | 有效区、存储步幅、规则块几何和守恒场登记。 | `MeshBlock`、`gas_fields` |
 | [`src/supersonic_stage_detail.hpp`](../src/supersonic_stage_detail.hpp) | 物理时间、RK 权重、局部波速与重试条件。 | `gas_stage`、`gas_rate` |

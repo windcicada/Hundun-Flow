@@ -66,7 +66,7 @@ struct GasLevel {
   ax::iMultiFab bad;
 #ifndef AMREX_USE_GPU
   CutPlate plate;
-  ax::MultiFab force,partial;
+  ax::MultiFab force,partial,expansion;
   ax::iMultiFab support;
   ax::MultiFab parents,test,products,coefficient;
 #endif
@@ -134,6 +134,13 @@ class GasHierarchy final : public ax::AmrCore {
   void average(unsigned stage);
   double ceiling(unsigned stage,double time=0.);
 #ifndef AMREX_USE_GPU
+  std::vector<StreamState> streams;
+  void stream_totals(const ax::Array4<double>&,const ax::IntVect&) const;
+  bool stream_state(const ax::Array4<const double>&,const ax::IntVect&,
+                    Span<double>,GasFace&,StreamState&) const;
+  bool stream_flux(const MeshBlock&,const ax::IntVect&,int,GasWave,
+                   const ax::Array4<double>&,GasFlux&);
+  std::string stream_rows(std::uint64_t,double) const;
   std::array<double,4> plate_change{};
   bool wall_load(int,const ax::MFIter&,const MeshBlock&);
   void plate_integral(int,GasStage);
@@ -222,7 +229,7 @@ class GasHierarchy final : public ax::AmrCore {
   void ClearLevel(int lev) override;
   void ErrorEst(int,ax::TagBoxArray&,double,int) override {}
   void fill(int,unsigned,double);
-  void plot(const std::filesystem::path&,const ApplicationRunReport&) const;
+  bool plot(const std::filesystem::path&,const ApplicationRunReport&) const;
 };
 
 }  // namespace hundun::detail

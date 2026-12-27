@@ -6,6 +6,7 @@
 #include <AMReX_ParallelDescriptor.H>
 
 #include <algorithm>
+#include <cstdio>
 
 namespace hundun::detail {
 
@@ -78,7 +79,8 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         }
         GasFlux flux{};
         flux.species={ns?scratch.data()+2*ns:nullptr,ns};
-        const bool complete=high && high_flux(lev,view,i,d,marked,flux);
+        if(input.amr.kapila && !stream_flux(view,i,d,wave,dst,flux)) {failure=1;break;}
+        const bool complete=input.amr.kapila || (high && high_flux(lev,view,i,d,marked,flux));
         const auto base_l=left,base_r=right;
         const bool clipped=plate && !level.plate.regular(i,d);
         const bool reconstruct=!complete && !marked && !clipped && (!side || wall);
@@ -159,6 +161,7 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
     const bool plate=input.amr.orifice.last!=0;
     const GasDuct duct{input.areas.empty()?nullptr:input.areas.data(),g.CellSize(0)};
     const auto force=(plate || duct.area)?level.force.const_array(m):ax::Array4<const double>{};
+    const auto beta=input.amr.kapila?level.expansion.const_array(m):ax::Array4<const double>{};
     const auto view=block_view(m.validbox(),m.fabbox(),g);
     ax::Array4<const double> f[3];
     for(int d=0;d<3;++d) f[d]=level.flux[d].const_array(m);
@@ -170,7 +173,19 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
         continue;
       }
       const double inv=1./(duct.area?duct.volume(i[0]):view.volume()*fraction);
+      double divergence{};
+      if(input.amr.kapila) {
+        // Sum the accepted phase volume fluxes to obtain face velocity.
+        for(int d=0;d<3;++d) if(g.Domain().length(d)>1) {
+          const auto e=ax::IntVect::TheDimensionVector(d);
+          const auto speed=[&](ax::IntVect j) {
+            return f[d](j,width+2)+f[d](j,width+3);
+          };
+          divergence+=(speed(i+e)-speed(i))/g.CellSize(d);
+        }
+      }
       for(int k=0;k<columns;++k) {
+        if(input.amr.kapila && (!k || (k>=5 && k<width))) continue;
         double rate{};
         for(int d=0;d<3;++d) if(g.Domain().length(d)>1) {
           const auto e=ax::IntVect::TheDimensionVector(d);
@@ -181,11 +196,23 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
         }
         if(plate && k>=1 && k<=3) rate+=inv*force(i,k-1);
         if(duct.area && k==1) rate+=force(i)/duct.volume(i[0]);
+        if(input.amr.kapila && k>=width+2) rate+=beta(i,k-width-2)*divergence;
         dst(i,k)=clock.value(state(i,k),current(i,k),rate);
       }
+      if(input.amr.kapila) stream_totals(dst,i);
       GasRecovery q{};
       if(ns) q.primitive.fractions={scratch.data()+ns,ns};
-      if(!input.gas.recover(cell(dst,i,{scratch.data(),ns}),q)) {
+      GasFace face{};
+      StreamState phase{};
+      const bool valid=input.amr.kapila?stream_state(dst,i,{scratch.data(),ns},face,phase):
+                       bool(input.gas.recover(cell(dst,i,{scratch.data(),ns}),q));
+      if(!valid) {
+        if(run.trace && input.amr.kapila && !failed) {
+          std::fprintf(stderr,"GAS stream_reject t=%.17g s=%u at=%d,%d,%d r=%d",clock.time_s,s,
+                       i[0],i[1],i[2],bad(i));
+          for(int k=0;k<columns;++k) std::fprintf(stderr," %.17g",dst(i,k));
+          std::fprintf(stderr,"\n");
+        }
         failed=std::max(failed,bad(i)?2:1);
         bad(i)=1;
         ++run.step.failed_cells;

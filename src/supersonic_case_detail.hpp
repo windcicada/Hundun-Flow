@@ -3,6 +3,7 @@
 
 #include "app.hpp"
 #include "spray_energy_detail.hpp"
+#include "thermo_stream_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
 #include "supersonic_transport_detail.hpp"
 #include "supersonic_gas_detail.hpp"
@@ -23,6 +24,7 @@ struct GasRegion {
   Real3 lower{}, upper{};
   GasConserved state{};
   std::vector<double> density;
+  unsigned stream{};
 };
 
 struct GasPatch {
@@ -65,6 +67,8 @@ struct GasOrifice {
 };
 
 struct GasMeshPlan {
+  bool kapila{};
+  std::array<GasFeed,2> feed;
   GasOrifice orifice;
   GasPdf pdf;
   GasSpray spray;
@@ -96,15 +100,18 @@ struct GasCase {
   std::array<bool,6> has_wall{};
   bool implicit_wall{};  // a physical wall with no explicit flux in the input
   std::vector<GasRegion> regions;
-  const GasConserved& initial(Real3 centre) const noexcept {
-    const auto* source=&regions.front().state;
+  const GasRegion& region(Real3 centre) const noexcept {
+    const auto* source=&regions.front();
     for(std::size_t j=1;j<regions.size();++j) {
       const auto& box=regions[j];
       const auto l=box.lower,h=box.upper;
       if(centre.x>=l.x && centre.x<h.x && centre.y>=l.y && centre.y<h.y &&
-         centre.z>=l.z && centre.z<h.z) source=&box.state;
+         centre.z>=l.z && centre.z<h.z) source=&box;
     }
     return *source;
+  }
+  const GasConserved& initial(Real3 centre) const noexcept {
+    return region(centre).state;
   }
   std::vector<double> areas;
   std::vector<GasSolid> solids;
@@ -172,6 +179,7 @@ Status advance_amrex(GasRun&,double,std::uint64_t);
 Status output_amrex(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&,
                     bool monitor,bool diagnostics,bool plot,bool restart);
 #endif
+bool read_streams(yyjson_val*,GasCase&);
 bool read_orifice(yyjson_val*,GasCase&);
 bool gas_keys(yyjson_val* obj,std::initializer_list<std::string_view> allowed);
 bool gas_regions(yyjson_val* root,GasCase& input);

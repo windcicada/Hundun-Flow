@@ -38,7 +38,7 @@ std::vector<double> GasHierarchy::inventory(unsigned stage) {
 
 #endif
 
-void GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunReport& report) const {
+bool GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunReport& report) const {
   ax::Vector<std::string> names;
   for(int k=0;k<width;++k)
     names.push_back(k<5?gas_fields[k].name:"rho_"+input.names[k-5]);
@@ -53,6 +53,31 @@ void GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunRe
   for(int l=0;l<=finestLevel();++l) data.push_back(&levels[l].state);
 #ifndef AMREX_USE_GPU
   std::array<ax::MultiFab,2> exposed;
+  if(input.amr.kapila) {
+    for(const char* label:{"mass_density_0","mass_density_1","alpha_0","alpha_1",
+                           "pressure_Pa","temperature_0_K","temperature_1_K"})
+      names.emplace_back(label);
+    int failed{};
+    std::vector<double> y(width-5);
+    for(int l=0;l<=finestLevel();++l) {
+      exposed[l].define(boxArray(l),DistributionMap(l),columns+3,0);
+      ax::MultiFab::Copy(exposed[l],levels[l].state,0,0,columns,0);
+      for(ax::MFIter m(exposed[l]);m.isValid();++m) {
+        const auto src=levels[l].state.const_array(m);
+        const auto out=exposed[l].array(m);
+        for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+          GasFace q{};
+          StreamState s{};
+          if(!stream_state(src,it(),{y.data(),y.size()},q,s)) {failed=1;break;}
+          out(it(),columns)=q.pressure_pa;
+          for(int j=0;j<2;++j) out(it(),columns+1+j)=s.temp[j];
+        }
+      }
+      data[l]=&exposed[l];
+    }
+    ax::ParallelDescriptor::ReduceIntMax(failed);
+    if(failed) return false;
+  }
   if(input.amr.orifice.last) {
     names.emplace_back("fluid_volume_fraction");
     for(int l=0;l<=finestLevel();++l) {
@@ -72,6 +97,7 @@ void GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunRe
 #endif
   ax::WriteMultiLevelPlotfile(path.generic_string(),finestLevel()+1,data,names,Geom(),report.final_time,
                               ax::Vector<int>(finestLevel()+1,int(report.accepted_steps)),refRatio());
+  return true;
 }
 
 Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunReport& report,
@@ -83,7 +109,8 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     const auto saved=checkpoint(path,report);
     if(!saved) return saved;
   }
-  if(visit) plot(path/("plt"+std::to_string(step)),report);
+  if(visit && !plot(path/("plt"+std::to_string(step)),report))
+    return {StatusCode::numerical_failure,895U};
   io_seconds+=MPI_Wtime()-t;
   if(!monitor && !diagnostics && !restart && !visit) return {};
   auto mass=inventory();
@@ -112,7 +139,11 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   std::string diffusion,stencils,liquid,elements;
   std::vector<double> phase;
 #ifndef AMREX_USE_GPU
-  std::string fields,aperture;
+  std::string fields,aperture,materials;
+  if(input.amr.kapila) {
+    materials=stream_rows(step,report.final_time);
+    if(materials.empty()) return {StatusCode::numerical_failure,895U};
+  }
   if(input.amr.orifice.last) aperture=plate_rows(step,report.final_time);
   if(input.amr.spray.vapor>=0 && (monitor || diagnostics))
     spray_report(phase,liquid,elements,sums,step,report.final_time);
@@ -157,6 +188,15 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
         return {StatusCode::io_failure,887U};
     }
 #ifndef AMREX_USE_GPU
+    if(!materials.empty()) {
+      const auto file=path/"streams.csv";
+      if(!std::filesystem::exists(file))
+        materials="step,time_s,p_min,p_max,u_min,u_max,v_min,v_max,w_min,w_max,"
+                  "T0_min,T0_max,T1_min,T1_max,Y_min,Y_max,m0_kg,m1_kg,V0_m3,V1_m3,"
+                  "mass_defect_kg_m3,volume_defect\n"+materials;
+      if(!output_write_file(file,materials,true,&report.io_failure))
+        return {StatusCode::io_failure,887U};
+    }
     if(!aperture.empty()) {
       const auto file=path/"orifice.csv";
       if(!std::filesystem::exists(file))

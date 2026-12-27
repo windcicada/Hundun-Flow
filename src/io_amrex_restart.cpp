@@ -26,6 +26,7 @@ std::string signature(const GasCase& c) {
   if(c.amr.spray.vapor>=0) s<<" SPRAY1";
   if(c.amr.orifice.last) s<<" ORIFICE1";
   if(!c.areas.empty()) s<<" DUCT1";
+  if(c.amr.kapila) s<<" KAPILA1";
   return s.str();
 }
 std::string ledger_name(int rank) {return "account_"+std::to_string(rank);}

@@ -74,8 +74,18 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   const auto ns=std::size_t(width-5);
   traces.resize(region.numPts());
   fractions.resize(ns*traces.size());
+  if(input.amr.kapila) streams.resize(traces.size());
   for(ax::BoxIterator it(region);it.ok();++it) {
     const auto i=view.offset(tuple(it()));
+    if(input.amr.kapila) {
+      if(!stream_state(data,it(),{ns?fractions.data()+ns*i:nullptr,ns},traces[i],streams[i]))
+        return false;
+      if(m.validbox().contains(it())) {
+        const auto beta=levels[lev].expansion.array(m);
+        for(int j=0;j<2;++j) beta(it(),j)=streams[i].weight[j];
+      }
+      continue;
+    }
     GasRecovery q{};
     if(ns) q.primitive.fractions={fractions.data()+ns*i,ns};
     const auto u=cell(data,it(),{scratch.data(),ns});

@@ -276,7 +276,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   c.implicit_wall=!yyjson_obj_get(root,"wall_flux") &&
       (!c.solids.empty() || std::any_of(c.has_wall.begin(),c.has_wall.end(),[](bool x){return x;}));
   if(auto* amr=yyjson_obj_get(root,"amr")) {
-    if(!gas_keys(amr,{"block_cells","fine","adapt","pdf","spray","orifice"}) ||
+    if(!gas_keys(amr,{"block_cells","fine","adapt","pdf","spray","orifice","kapila"}) ||
        !pdf_plan(yyjson_obj_get(amr,"pdf"),c)) return kCase;
     if(auto* spray=yyjson_obj_get(amr,"spray")) {
 #if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
@@ -330,6 +330,13 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
          lo.x>=hi.x || lo.y>=hi.y || lo.z>=hi.z || hi.x>n.x || hi.y>n.y || hi.z>n.z ||
          std::max({n.x,n.y,n.z})>INT_MAX/2) return kCase;
       c.amr.refine=true;
+    }
+    if(auto* streams=yyjson_obj_get(amr,"kapila")) {
+#if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
+      if(!read_streams(streams,c)) return kCase;
+#else
+      return kCase;
+#endif
     }
   }
   c.identity=identity.finish();
