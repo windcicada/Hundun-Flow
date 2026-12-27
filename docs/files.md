@@ -306,13 +306,15 @@
 | [`src/device_thermo.cu`](../src/device_thermo.cu) | 推进平均出口气相压力功，反演热态并提交调和密度与焓余量。 | [`prepare_storage`](../src/device_thermo.cu#L233)、[`refresh_storage`](../src/device_thermo.cu#L241) |
 | [`src/device_pdf.cuh`](../src/device_pdf.cuh) | 按随机场和遍次推进输运，返回各批求解与边界情况。 | [`transport_pdf`](../src/device_pdf.cuh#L15) |
 | [`src/device_motion_detail.hpp`](../src/device_motion_detail.hpp) | 按外迭代衔接动量、压力投影、出口、载体预算与压力功。 | [`MotionSweep`](../src/device_motion_detail.hpp#L16)、[`MotionLog`](../src/device_motion_detail.hpp#L23)、[`Motion`](../src/device_motion_detail.hpp#L33) |
-| [`src/device_step_detail.hpp`](../src/device_step_detail.hpp) | 四场气相步的常驻视图、随机流选择与阶段记录。 | [`GasStep`](../src/device_step_detail.hpp#L15)、[`StepLog`](../src/device_step_detail.hpp#L33)、[`advance_gas`](../src/device_step_detail.hpp#L44) |
+| [`src/device_step_detail.hpp`](../src/device_step_detail.hpp) | 四场气相步的常驻视图、随机流选择与阶段记录。 | [`GasStep`](../src/device_step_detail.hpp#L16)、[`StepLog`](../src/device_step_detail.hpp#L35)、[`advance_gas`](../src/device_step_detail.hpp#L47) |
 | [`src/device_step.cu`](../src/device_step.cu) | 按公共方程顺序执行设备输运、反应、流动与提交，保持随机流和步长时层。 | [`GasTrial`](../src/device_step.cu#L52)、[`advance_gas`](../src/device_step.cu#L128) |
 | [`src/device_setup_detail.hpp`](../src/device_setup_detail.hpp) | 单块气相工作区的初次上传及输运、物质和动量准备入口。 | [`Arena`](../src/device_setup_detail.hpp#L21)、[`bind_transport`](../src/device_setup_detail.hpp#L50)、[`bind_material`](../src/device_setup_detail.hpp#L51)、[`bind_motion`](../src/device_setup_detail.hpp#L52) |
 | [`src/device_motion.cpp`](../src/device_motion.cpp) | 读入单块面表及原算例判停规则，绑定动量、压力和守恒修正工作区。 | [`bind_motion`](../src/device_motion.cpp#L60) |
 | [`src/device_material.cpp`](../src/device_material.cpp) | 根据运行机理、热力学表与根状态初始化常驻反应器和混合数据。 | [`bind_material`](../src/device_material.cpp#L97) |
 | [`src/device_input.cpp`](../src/device_input.cpp) | 从实际单块甲烷算例绑定输运控制、入口设置、粘性和工作场。 | [`bind_transport`](../src/device_input.cpp#L63) |
 | [`src/device_image.cpp`](../src/device_image.cpp) | 原生档和设备镜像双向映射，输出时另取绝压和在线根诊断。 | [`pack_image`](../src/device_image.cpp#L79)、[`publish_image`](../src/device_image.cpp#L87) |
+| [`src/device_monitor_detail.hpp`](../src/device_monitor_detail.hpp) | 单分区汇总字段、极值坐标和混合方差。 | [`Observation`](../src/device_monitor_detail.hpp#L11)、[`monitor_blocks`](../src/device_monitor_detail.hpp#L28)、[`observe`](../src/device_monitor_detail.hpp#L29) |
+| [`src/device_monitor.cu`](../src/device_monitor.cu) | 从实际库存和面通量核算步末收支，在设备端归约物理诊断。 | [`monitor_blocks`](../src/device_monitor.cu#L173)、[`observe`](../src/device_monitor.cu#L177) |
 
 ### 线性系统与预条件
 

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "device_motion_detail.hpp"
+#include "device_monitor_detail.hpp"
 
 namespace hundun::detail::device {
 
@@ -24,6 +25,7 @@ struct GasStep {
   material::Patch patch{};
   float* absolute{};     // Pa
   Motion flow{};
+  Observation* monitor{};
   Generator generator{};
   bool baseline{};
   float resolution{};
@@ -37,6 +39,7 @@ struct StepLog {
   int batches{};
   material::Report chemistry{};
   MotionLog motion{};
+  Observation totals{};
 };
 
 // No file or host field access. Only after all gates pass are the

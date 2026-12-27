@@ -131,7 +131,7 @@ bool advance_gas(Resident& run,GasStep& state,StepLog& log,bool (*stop)()) {
   GasTrial trial{run,state,log,stop,state.input,state.options,state.gas};
   if(advance_equations(trial)) {
     log.phase=Phase::review;
-    if(seal(run) && check(run) && trial.running() && commit(run)) {
+    if(observe(run,state,log) && seal(run) && check(run) && trial.running() && commit(run)) {
       state.input.dt=log.control.dt;
       log.phase=Phase::done;
       return true;
