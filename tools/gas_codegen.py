@@ -10,19 +10,29 @@ import ctypes
 import math
 
 
-def _number(x):
+def _finite(x):
     x = float(x)
     if not math.isfinite(x):
         raise ValueError("non-finite mechanism coefficient")
-    return repr(x)
+    return x
+
+
+def _number(x):
+    return repr(_finite(x))
 
 
 def _row(items):
     return "{" + ",".join(items) + "}"
 
 
-def _numbers(values):
-    return _row(map(_number, values))
+def _literal(value):
+    if isinstance(value, tuple):
+        return _row(map(_literal, value))
+    if isinstance(value, str):
+        return "Kind::" + value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value) if isinstance(value, int) else _number(value)
 
 
 def _nasa(species, weight, reference):
@@ -37,13 +47,14 @@ def _nasa(species, weight, reference):
     mid, *poly = thermo.coeffs
     if len(poly) != 14 or not (thermo.min_temp <= mid <= thermo.max_temp):
         raise ValueError(f"{species.name}: unsupported NASA7 split")
-    return _row((_number(weight), _number(mid), _numbers(poly[7:]), _numbers(poly[:7])))
+    return (_finite(weight), _finite(mid), tuple(map(_finite, poly[7:])),
+            tuple(map(_finite, poly[:7])))
 
 
 def _arrhenius(rate, gas_constant):
     # Cantera exposes A in m, kmol and s at the *actual* reaction order.
-    return _numbers((rate.pre_exponential_factor, rate.temperature_exponent,
-                     rate.activation_energy / gas_constant))
+    return (_finite(rate.pre_exponential_factor), _finite(rate.temperature_exponent),
+            _finite(rate.activation_energy / gas_constant))
 
 
 def _reaction(reaction, index, terms, gas_constant):
@@ -53,8 +64,8 @@ def _reaction(reaction, index, terms, gas_constant):
             if name not in index:
                 raise ValueError(f"undeclared species {name}")
             if value != 0:
-                terms.append(_row((str(index[name]), _number(value))))
-        return _row((str(first), str(len(terms))))
+                terms.append((index[name], _finite(value)))
+        return first, len(terms)
 
     def action(stoich, powers):
         # Match Cantera's choice of specialized and general stoichiometry.
@@ -62,11 +73,11 @@ def _reaction(reaction, index, terms, gas_constant):
         simple = (len(stoich) <= 3 and powers == stoich and sum(stoich.values()) <= 3
                   and all(float(x).is_integer() for x in stoich.values()))
         if not simple:
-            return span(powers), "false"
+            return span(powers), False
         first = len(terms)
         for name, count in stoich.items():
-            terms.extend([_row((str(index[name]), "1."))] * int(count))
-        return _row((str(first), str(len(terms)))), "true"
+            terms.extend([(index[name], 1)] * int(count))
+        return (first, len(terms)), True
 
     rate = reaction.rate
     third = reaction.third_body
@@ -81,8 +92,8 @@ def _reaction(reaction, index, terms, gas_constant):
             raise ValueError("negative third-body efficiency")
         bath = {s: v - default for s, v in eff.items() if s in index}
 
-    low = "{}"
-    troe = "{}"
+    low = ()
+    troe = ()
     if rate.type == "Arrhenius":
         kind = "third" if third is not None else "plain"
         high = _arrhenius(rate, gas_constant)
@@ -98,7 +109,7 @@ def _reaction(reaction, index, terms, gas_constant):
             coeffs = list(rate.falloff_coeffs)
             if len(coeffs) not in (3, 4) or min(coeffs[1:3]) <= 0:
                 raise ValueError("unsupported Troe coefficients")
-            troe = _numbers(coeffs)
+            troe = tuple(map(_finite, coeffs))
         else:
             raise ValueError(f"unsupported falloff type {rate.sub_type}")
     else:
@@ -115,10 +126,9 @@ def _reaction(reaction, index, terms, gas_constant):
     net = dict(reaction.products)
     for name, coefficient in reaction.reactants.items():
         net[name] = net.get(name, 0.0) - coefficient
-    return _row(("Kind::" + kind, "true" if reaction.reversible else "false",
-                 *action(reaction.reactants, forward), *action(reaction.products, reaction.products),
-                 span(net), span(bath), _number(default),
-                 high, low, troe))
+    return (kind, bool(reaction.reversible),
+            *action(reaction.reactants, forward), *action(reaction.products, reaction.products),
+            span(net), span(bath), _finite(default), high, low, troe)
 
 
 def _material(gas, index, grouped):
@@ -167,8 +177,8 @@ def _material(gas, index, grouped):
     return "\n  ".join(lines)
 
 
-def generate(gas):
-    """Return one translation unit in resolved SI units, without linking Cantera."""
+def tables(gas):
+    """Resolve SI data once, preserving phase, channel and reduction orders."""
     import cantera as ct
 
     if gas.thermo_model != "ideal-gas" or gas.n_phases != 1 or not gas.n_reactions:
@@ -211,17 +221,27 @@ def generate(gas):
                 blocks[block].extend([term] * (int(number) if simple else 1))
         for block in blocks:
             for i, j, factor in block:
-                scatter.append(_row((str(i), str(j), _number(factor))))
+                scatter.append((i, j, _finite(factor)))
                 grouped[j].append((i, factor))
+    return index, species, terms, reactions, scatter, grouped
+
+
+def generate(gas):
+    """Return one translation unit in resolved SI units, without linking Cantera."""
+    import cantera as ct
+
+    index, species, terms, reactions, scatter, grouped = tables(gas)
+    # Preserve the compact unit factor used to expand repeated reactants.
+    factors = [_row((str(i), "1." if isinstance(x, int) else _number(x))) for i, x in terms]
     data = [
-        "constexpr Entry kScatter[]={\n" + ",\n".join(scatter) + "};",
+        "constexpr Entry kScatter[]={\n" + ",\n".join(map(_literal, scatter)) + "};",
         "constexpr double kR=" + _number(ct.gas_constant) + ";",
         "constexpr double kP0=" + _number(gas.reference_pressure) + ";",
         "constexpr double kMin=" + _number(gas.min_temp) + ";",
         "constexpr double kMax=" + _number(gas.max_temp) + ";",
-        "constexpr Species kSpecies[]={\n" + ",\n".join(species) + "};",
-        "constexpr Term kTerms[]={\n" + ",\n".join(terms) + "};",
-        "constexpr Reaction kReactions[]={\n" + ",\n".join(reactions) + "};",
+        "constexpr Species kSpecies[]={\n" + ",\n".join(map(_literal, species)) + "};",
+        "constexpr Term kTerms[]={\n" + ",\n".join(factors) + "};",
+        "constexpr Reaction kReactions[]={\n" + ",\n".join(map(_literal, reactions)) + "};",
     ]
     code = _KERNEL.replace("/* tables */", "\n".join(data))
     return code.replace("/* material */", _material(gas, index, grouped))

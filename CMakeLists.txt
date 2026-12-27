@@ -28,6 +28,7 @@ if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)
     src/device_cuda.cu
     src/device_domain.cu
     src/device_flow.cu
+    src/device_gas.cu
     src/device_gmres.cu
     src/device_monitor.cu
     src/device_partition.cu
@@ -521,7 +522,7 @@ add_custom_target(tools DEPENDS ${hundun_tools})
 string(REPLACE ";" "\n" tool_names "${hundun_tools}")
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/tools.list" CONTENT "${tool_names}\n")
 install(TARGETS hundun RUNTIME DESTINATION bin COMPONENT runtime)
-set(hundun_gas_tools tools/gas_case.py tools/gas_cache.py tools/gas_accel.py tools/gas_kinetix.py tools/gas_codegen.py tools/gas_convert.py tools/gas_fields.py)
+set(hundun_gas_tools tools/gas_case.py tools/gas_cache.py tools/gas_accel.py tools/gas_kinetix.py tools/gas_codegen.py tools/gas_table.py tools/gas_convert.py tools/gas_fields.py)
 foreach(script IN LISTS hundun_gas_tools)
   get_filename_component(filename "${script}" NAME)
   configure_file("${script}" "gas/${filename}" COPYONLY)
