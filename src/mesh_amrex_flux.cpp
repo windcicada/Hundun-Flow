@@ -28,6 +28,8 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
     GasGrid grid{};
     if(!decode(lev,s,m,view,grid)) {failure=1;break;}
     if(input.grid.transport) record_transport(lev,m,view,grid);
+    const bool plate=input.amr.orifice.last!=0;
+    if(plate && !wall_load(lev,m,view)) {failure=1;break;}
     const auto bad=level.bad.const_array(m);
     const bool masked=lev<finestLevel();
     const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
@@ -50,6 +52,11 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
       for(ax::BoxIterator it(ax::surroundingNodes(m.validbox(),d));it.ok();++it) {
         const auto& i=it();
         if(!own(i)) continue;
+        const double aperture=plate?level.plate.open(i,d):1.;
+        if(!aperture) {
+          for(int k=0;k<columns;++k) dst(i,k)=0.;
+          continue;
+        }
         const int side=g.isPeriodic(d)?0:i[d]==0?-1:i[d]==domain.length(d)?1:0;
         const bool marked=replay && ((side>=0 && bad(i-e)) || (side<=0 && bad(i)));
         const auto wave=gas_wave(c,side!=0,marked);
@@ -67,7 +74,8 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         flux.species={ns?scratch.data()+2*ns:nullptr,ns};
         const bool complete=high && high_flux(lev,view,i,d,marked,flux);
         const auto base_l=left,base_r=right;
-        const bool reconstruct=!complete && !marked && (!side || wall);
+        const bool clipped=plate && !level.plate.regular(i,d);
+        const bool reconstruct=!complete && !marked && !clipped && (!side || wall);
         if(reconstruct) {
           const GasFace line[]{read(i-e-e),base_l,base_r,read(i+e)};
           const GasStencil stencil{{line,4},1,unsigned(d),g.CellSize(d),nullptr,c.limiter_length};
@@ -96,13 +104,14 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           } else status=add();
           if(!status) {failure=1;break;}
         }
-        run.step.downgraded_faces+=marked || flux.fallback!=GasFallback::none;
+        run.step.downgraded_faces+=clipped || marked || flux.fallback!=GasFallback::none;
         dst(i,0)=flux.mass;
         dst(i,1)=flux.momentum.x;
         dst(i,2)=flux.momentum.y;
         dst(i,3)=flux.momentum.z;
         dst(i,4)=flux.energy;
         for(int k=5;k<width;++k) dst(i,k)=flux.species.data[k-5];
+        if(aperture<1.) for(int k=0;k<width;++k) dst(i,k)*=aperture;
         if(input.amr.pdf.fields) {
           const auto& tr=input.transport;
           const double mu=!side && tr.vreman()?
@@ -141,19 +150,28 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
     const auto current=level.stage(s).const_array(m);
     const auto dst=level.work[s%2].array(m);
     const auto bad=level.bad.array(m);
+    const bool plate=input.amr.orifice.last!=0;
+    const auto force=plate?level.force.const_array(m):ax::Array4<const double>{};
     const auto view=block_view(m.validbox(),m.fabbox(),g);
     ax::Array4<const double> f[3];
     for(int d=0;d<3;++d) f[d]=level.flux[d].const_array(m);
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
       const auto& i=it();
+      const double fraction=plate?level.plate.section(i).fraction():1.;
+      if(!fraction) {
+        for(int k=0;k<columns;++k) dst(i,k)=state(i,k);
+        continue;
+      }
+      const double inv=1./(view.volume()*fraction);
       for(int k=0;k<columns;++k) {
         double rate{};
         for(int d=0;d<3;++d) if(g.Domain().length(d)>1) {
           const auto e=ax::IntVect::TheDimensionVector(d);
-          const double inv=1./view.volume(),area=view.area(d);
+          const double area=view.area(d);
           rate+=inv*(area*f[d](i,k));
           rate-=inv*(area*f[d](i+e,k));
         }
+        if(plate && k>=1 && k<=3) rate+=inv*force(i,k-1);
         dst(i,k)=clock.value(state(i,k),current(i,k),rate);
       }
       GasRecovery q{};
@@ -173,6 +191,7 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
 }
 
 void GasHierarchy::integrate(int lev,GasStage clock) {
+  if(input.amr.orifice.last) plate_integral(lev,clock);
   if(input.grid.transport) transport[lev].add(trial[lev],clock.integral_s());
   if(input.control.scheme==GasScheme::teno) counts[lev].add(pass_counts[lev]);
   auto& level=levels[lev];

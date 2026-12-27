@@ -57,7 +57,15 @@ struct GasPdf {
   int extra(int width) const {return fields*(width-4)+(root?4:0);}
 };
 
+// A finite orifice plate. Normal faces lie on the base lattice, while
+// both transverse cuts can lie strictly inside a cell (base cell units).
+struct GasOrifice {
+  int first{},last{};
+  double lo[2]{},hi[2]{};
+};
+
 struct GasMeshPlan {
+  GasOrifice orifice;
   GasPdf pdf;
   GasSpray spray;
   int block{};  // zero keeps native fixed partitions
@@ -164,6 +172,7 @@ Status advance_amrex(GasRun&,double,std::uint64_t);
 Status output_amrex(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&,
                     bool monitor,bool diagnostics,bool plot,bool restart);
 #endif
+bool read_orifice(yyjson_val*,GasCase&);
 bool gas_keys(yyjson_val* obj,std::initializer_list<std::string_view> allowed);
 bool gas_regions(yyjson_val* root,GasCase& input);
 bool gas_ports(yyjson_val* root,GasCase& input);

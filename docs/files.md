@@ -1,6 +1,6 @@
 # 源码索引
 
-公共声明位于 `include/`，共 25 个文件。`src/` 下共有 580 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 25 个文件。`src/` 下共有 581 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
@@ -670,6 +670,7 @@
 | [`src/io_amrex_spray.cpp`](../src/io_amrex_spray.cpp) | 将气体物性顺序与液态物性、初始粒子和喷孔对应。 | `read_spray` |
 | [`src/mesh_amrex_drops.cpp`](../src/mesh_amrex_drops.cpp) | 在最细有效层定位、沉积、迁移与提交粒子。 | `GasHierarchy::spray_trial` |
 | [`src/io_amrex_drops.cpp`](../src/io_amrex_drops.cpp) | 喷雾分区归档、换分区恢复和气液守恒台账。 | `GasHierarchy::spray_read` |
+| [`src/mesh_amrex_orifice.cpp`](../src/mesh_amrex_orifice.cpp) | 计算矩形孔板的实际流体体积、面开口率、封闭处压力冲量与孔流量。 | `GasHierarchy::plate_integral` |
 | [`src/io_amrex.cpp`](../src/io_amrex.cpp) | 层级守恒库存与输出。 | `GasHierarchy::write` |
 | [`src/mesh_block_detail.hpp`](../src/mesh_block_detail.hpp) | 有效区、存储步幅、规则块几何和守恒场登记。 | `MeshBlock`、`gas_fields` |
 | [`src/supersonic_stage_detail.hpp`](../src/supersonic_stage_detail.hpp) | 物理时间、RK 权重、局部波速与重试条件。 | `gas_stage`、`gas_rate` |

@@ -60,6 +60,9 @@ void GasHierarchy::fill(int lev,unsigned s,double t) {
 }
 
 void GasHierarchy::average(unsigned s) {
+#ifndef AMREX_USE_GPU
+  if(input.amr.orifice.last) return restrict_cut(s);
+#endif
   ax::average_down(levels[1].stage(s),levels[0].stage(s),0,columns,refRatio(0));
 }
 
@@ -85,7 +88,25 @@ bool GasHierarchy::synchronize() {
     for(int k=0;k<width;++k) before_sync[k]-=old[k]+run.step.boundary_change[k];
   }
   correction->ClearInternalBorders(Geom(0));
-  correction->Reflux(levels[0].stage(3),1.,0,0,columns,Geom(0));
+#ifndef AMREX_USE_GPU
+  if(input.amr.orifice.last) {
+    // Reflux returns a correction per full cell volume. Apply it only
+    // to the fluid part before replacing covered parents.
+    auto& coarse=levels[0];
+    auto& delta=coarse.partial;
+    delta.setVal(0.);
+    correction->Reflux(delta,1.,0,0,columns,Geom(0));
+    for(ax::MFIter m(delta);m.isValid();++m) {
+      const auto dst=coarse.stage(3).array(m);
+      const auto dq=delta.const_array(m);
+      for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+        const double a=coarse.plate.section(it()).fraction();
+        if(a) for(int k=0;k<width;++k) dst(it(),k)+=dq(it(),k)/a;
+      }
+    }
+  } else
+#endif
+    correction->Reflux(levels[0].stage(3),1.,0,0,columns,Geom(0));
   average(3);
   if(run.trace) {
     after_sync=inventory(3);

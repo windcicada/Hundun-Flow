@@ -26,7 +26,8 @@ std::vector<double> GasHierarchy::inventory(unsigned stage) {
       const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         if(masked && !active(it())) continue;
-        for(int k=0;k<width;++k) sums[k]+=v*src(it(),k);
+        const double volume=input.amr.orifice.last?v*levels[l].plate.section(it()).fraction():v;
+        for(int k=0;k<width;++k) sums[k]+=volume*src(it(),k);
       }
     }
   }
@@ -48,6 +49,25 @@ void GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunRe
     names.push_back(std::string("rho_root_")+k);
   ax::Vector<const ax::MultiFab*> data;
   for(int l=0;l<=finestLevel();++l) data.push_back(&levels[l].state);
+#ifndef AMREX_USE_GPU
+  std::array<ax::MultiFab,2> exposed;
+  if(input.amr.orifice.last) {
+    names.emplace_back("fluid_volume_fraction");
+    for(int l=0;l<=finestLevel();++l) {
+      exposed[l].define(boxArray(l),DistributionMap(l),width+1,0);
+      for(ax::MFIter m(exposed[l]);m.isValid();++m) {
+        const auto src=levels[l].state.const_array(m);
+        const auto out=exposed[l].array(m);
+        for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+          const double fraction=levels[l].plate.section(it()).fraction();
+          for(int k=0;k<width;++k) out(it(),k)=fraction?src(it(),k):0.;
+          out(it(),width)=fraction;
+        }
+      }
+      data[l]=&exposed[l];
+    }
+  }
+#endif
   ax::WriteMultiLevelPlotfile(path.generic_string(),finestLevel()+1,data,names,Geom(),report.final_time,
                               ax::Vector<int>(finestLevel()+1,int(report.accepted_steps)),refRatio());
 }
@@ -89,7 +109,8 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   std::string diffusion,stencils,liquid,elements;
   std::vector<double> phase;
 #ifndef AMREX_USE_GPU
-  std::string fields;
+  std::string fields,aperture;
+  if(input.amr.orifice.last) aperture=plate_rows(step,report.final_time);
   if(input.amr.spray.vapor>=0 && (monitor || diagnostics))
     spray_report(phase,liquid,elements,sums,step,report.final_time);
   if(input.amr.pdf.fields && (monitor || diagnostics))
@@ -133,6 +154,14 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
         return {StatusCode::io_failure,887U};
     }
 #ifndef AMREX_USE_GPU
+    if(!aperture.empty()) {
+      const auto file=path/"orifice.csv";
+      if(!std::filesystem::exists(file))
+        aperture="step,time_s,min_fraction,volume_m3,open_m2,x_minus_m2,x_plus_m2,y_minus_m2,"
+                 "y_plus_m2,z_minus_m2,z_plus_m2,through_kg,impulse_x_Ns,impulse_y_Ns,impulse_z_Ns,"
+                 "flow_kg_s\n"+aperture;
+      if(!output_write_file(file,aperture,true,&report.io_failure)) return {StatusCode::io_failure,887U};
+    }
     if(input.amr.pdf.fields) {
       constexpr auto stats="mass_kg,mean_f,mean_o,within_f,between_f,within_fo,between_fo,"
                            "total_f,within_o,rate_f_kg_s";

@@ -121,6 +121,11 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
   level.define(ba,dm,Geom(lev),columns,halo);
   if(input.grid.reaction) level.reacted.define(ba,dm,columns,halo);
 #ifndef AMREX_USE_GPU
+  if(input.amr.orifice.last) {
+    level.plate.define(input.amr,lev,Geom(lev));
+    level.force.define(ba,dm,3,0);
+    if(input.amr.refine) level.partial.define(ba,dm,width,0);
+  }
   if(input.amr.pdf.dynamic) {
     level.test.define(ba,dm,10,1);
     level.products.define(ba,dm,2,1);
@@ -151,7 +156,11 @@ void GasHierarchy::MakeNewLevelFromScratch(int lev,double,const ax::BoxArray& ba
     const auto a=target.array(m);
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
       const auto& i=it();
-      const auto& q=input.initial(view.centre(tuple(i)));
+      auto centre=view.centre(tuple(i));
+#ifndef AMREX_USE_GPU
+      if(input.amr.orifice.last) centre=level.plate.centre(i,view);
+#endif
+      const auto& q=input.initial(centre);
       a(i,0)=q.density;
       a(i,1)=q.momentum_density.x;
       a(i,2)=q.momentum_density.y;
@@ -190,11 +199,18 @@ double GasHierarchy::rate(int lev,unsigned s) {
   for(ax::MFIter m(a);m.isValid();++m) {
     const auto data=a.const_array(m);
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+      auto size=h;
+      if(input.amr.orifice.last) {
+        const auto slice=levels[lev].plate.section(it());
+        if(!slice.fraction()) continue;
+        size.y*=slice.y;
+        size.z*=slice.z;
+      }
       GasRecovery q{};
       if(ns) q.primitive.fractions={scratch.data()+ns,ns};
       const auto state=cell(data,it(),{scratch.data(),ns});
       if(!input.gas.recover(state,q)) maximum=std::numeric_limits<double>::infinity();
-      else maximum=std::max(maximum,gas_rate(dims,h,q.primitive.velocity,q.sound_speed));
+      else maximum=std::max(maximum,gas_rate(dims,size,q.primitive.velocity,q.sound_speed));
     }
   }
   const auto before=MPI_Wtime();
@@ -227,6 +243,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     bool ok=true;
     step.wall_tails=0;
 #ifndef AMREX_USE_GPU
+    plate_change={};
     transport[0]=transport[1]={};
     counts[0]=counts[1]={};
     if(reacting) {

@@ -41,11 +41,32 @@ inline GasConserved cell(const ax::Array4<const double>& a,const ax::IntVect& i,
   return {a(i,0),{a(i,1),a(i,2),a(i,3)},a(i,4),species};
 }
 
+#ifndef AMREX_USE_GPU
+struct CutSection {
+  double y,z;
+  double fraction() const { return y*z; }
+  double area(int d) const { return d==0?fraction():d==1?z:y; }
+};
+
+struct CutPlate {
+  int first{},last{},plane{},offset{};
+  double lower[2]{},upper[2]{};
+  bool full[2]{};
+  void define(const GasMeshPlan&,int,const ax::Geometry&);
+  CutSection section(const ax::IntVect&) const;
+  double open(const ax::IntVect&,int) const;
+  Real3 centre(const ax::IntVect&,const MeshBlock&) const;
+  bool regular(const ax::IntVect&,int) const;
+};
+#endif
+
 struct GasLevel {
   ax::MultiFab state,work[2],flux[3],reacted;
   bool after_reaction{};
   ax::iMultiFab bad;
 #ifndef AMREX_USE_GPU
+  CutPlate plate;
+  ax::MultiFab force,partial;
   ax::iMultiFab support;
   ax::MultiFab parents,test,products,coefficient;
 #endif
@@ -113,6 +134,11 @@ class GasHierarchy final : public ax::AmrCore {
   void average(unsigned stage);
   double ceiling(unsigned stage,double time=0.);
 #ifndef AMREX_USE_GPU
+  std::array<double,4> plate_change{};
+  bool wall_load(int,const ax::MFIter&,const MeshBlock&);
+  void plate_integral(int,GasStage);
+  std::string plate_rows(std::uint64_t,double) const;
+  void restrict_cut(unsigned);
   enum class Pool {initial,feed,escaped,wall,gas};
   struct Location { int level{},box{},owner{-1}; ax::IntVect cell{}; };
   struct DropState {
