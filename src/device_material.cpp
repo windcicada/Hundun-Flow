@@ -36,11 +36,13 @@ bool pack_model(CoastBlock& a,const ReactingModel& model,material::Model& m) {
   m.cold_component=int(th.cold.component);
   std::copy(th.cold.shift.begin(),th.cold.shift.end(),m.shift);
   m.cd=*a.f("pdf_mix_cd_value");
-  m.threshold=*a.d("tcr_da");
-  m.tolerance=*a.d("tcr_weak");
-  // The fourth row maps the transported molar composition to progress.
-  const double* map=a.arrays.at("tcr_map").get<double>(5*JlSpecies::count);
-  std::copy_n(map+3*JlSpecies::count,JlSpecies::count,m.progress);
+  if (a.scheme_d) {
+    m.threshold=*a.d("tcr_da");
+    m.tolerance=*a.d("tcr_weak");
+    // The fourth row maps the transported molar composition to progress.
+    const double* map=a.arrays.at("tcr_map").get<double>(5*JlSpecies::count);
+    std::copy_n(map+3*JlSpecies::count,JlSpecies::count,m.progress);
+  }
   for (std::size_t i=0;i<reactor.fuel.size();++i) {
     if (reactor.fuel[i]>=JlSpecies::count) return false;
     m.fuel[i]=int(reactor.fuel[i]);
@@ -96,8 +98,12 @@ bool bind_patch(Arena& arena,CoastBlock& a,material::Patch& patch) {
 
 bool bind_material(Arena& arena,CoastBlock& a,const CaseConfig& c,
                    const ReactingModel& model,GasStep& step) {
+  // Both inlet decks use acoustic pressure work. Only IEM imports absolute
+  // pressure and puts the mixing source directly in the PDF equations.
   if (c.spray || a.liquid || a.shared || a.variable_gas || model.gas ||
-      !a.acoustic || !model.acoustic || !a.mean_outlet || !a.scheme_d || !model.scheme_d ||
+      !a.acoustic || !model.acoustic || !a.mean_outlet || a.radiation_outlet ||
+      a.scheme_d!=model.scheme_d || a.archive_absolute!=model.compressible ||
+      a.scheme_d==a.archive_absolute ||
       a.pdf.fields!=JlSpecies::fields || a.pdf.species!=JlSpecies::count ||
       a.pdf.scalars!=JlSpecies::slots || a.pdf.reordered) return false;
   material::Model data{};
@@ -112,15 +118,17 @@ bool bind_material(Arena& arena,CoastBlock& a,const CaseConfig& c,
   in.viscosity=step.start.molecular;
   in.sgs=step.start.turbulent;
   for (int j=0;j<3;++j) in.position[j]=step.input.axis[j].coordinate;
-  in.weight=arena.init(a.arrays.at("tcr_weight").get<double>(6*n),6*n);
-  in.color=arena.init(a.arrays.at("tcr_color").get<int>(n),n);
 
   auto& s=step.reactors;
+  if (a.scheme_d) {
+    in.weight=arena.init(a.arrays.at("tcr_weight").get<double>(6*n),6*n);
+    in.color=arena.init(a.arrays.at("tcr_color").get<int>(n),n);
+    s.choice=arena.zero<material::Choice>(n);
+  }
   const int capacity=JlSpecies::fields*inside;
   s.full=n;
   s.inside=inside;
   s.workers=std::min(capacity,1024);
-  s.choice=arena.zero<material::Choice>(n);
   s.list=arena.make<int>(capacity);
   s.index=arena.make<int>(capacity);
   s.offsets=arena.make<int>(material::groups(inside));
