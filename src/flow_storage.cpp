@@ -326,7 +326,7 @@ bool prepare_radiation(CoastBlock& a,RadiationBoundary& law,const PredictorBound
   const auto* mass=a.d("acoustic_mass");
   const auto* sound=a.f("sound");
   std::vector<RadiationFace> data;
-  double sum[3]{}; // air [kg/s], mass per length [kg/m], interior base [kg/s]
+  double sum[5]{}; // air, mass per length, positive and negative base, masked ghosts
   if(a.liquid)bc.faces([&](int side,int,int p,int q,int mark) {
     if(mark==-1 && g.flag[p]==1)sum[0]+=(side%2?-1.:1.)*flux[side/2][side%2?q:p];
   });
@@ -340,24 +340,29 @@ bool prepare_radiation(CoastBlock& a,RadiationBoundary& law,const PredictorBound
     data.push_back(face);
     law.faces.push_back({j,f.ghost,0.,0.f});
     sum[1]+=face.weight;
-    sum[2]+=face.mass(0.);
-    return face.weight>0. && std::isfinite(sum[2]);
+    sum[face.velocity>0.?2:3]+=face.mass(0.);
+    if(!g.flag[f.ghost])++sum[4];
+    return face.weight>0. && std::isfinite(face.mass(0.));
   }))return false;
-  if(MPI_Allreduce(MPI_IN_PLACE,sum,3,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
+  if(MPI_Allreduce(MPI_IN_PLACE,sum,5,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
   // Gas feed already includes immersed fuel. Never reduce either replicated rate again.
   const double inlet=a.liquid?sum[0]:a.feed_rate;
   if(!(inlet>0. && sum[1]>0. && std::isfinite(sum[1])))return false;
-  const double shift=(inlet+a.vapor_rate-sum[2])/sum[1];
+  const double target=inlet+a.vapor_rate;
+  if(!(target>=0. && std::isfinite(target)))return false;
+  const auto supply=RadiationSupply::match(target,sum[1],sum[2],sum[3]);
   bool valid=true;
   for(std::size_t i=0;i<data.size();++i) {
     auto& entry=law.faces[i];
+    const double shift=supply.offset(data[i].velocity);
     entry.base=data[i].mass(shift);
     entry.slope=float(data[i].gain(shift));
     valid&=data[i].valid(shift) && entry.slope>0.f && std::isfinite(entry.slope);
   }
   if(a.minimum(valid?1.f:0.f)==0.f)return false;
   if(trace && !a.rank)std::printf("RADIATION inlet_kg_s=%.14g vapor_kg_s=%.14g "
-      "raw_kg_s=%.14g shift_m_s=%.14g\n",inlet,a.vapor_rate,sum[2],shift);
+      "raw_kg_s=%.14g shift_m_s=%.14g forward_scale=%.14g raw_reverse_kg_s=%.14g masked=%.0f\n",
+      inlet,a.vapor_rate,sum[2]+sum[3],supply.addition,supply.scale,sum[3],sum[4]);
   law.ready=true;
   return true;
 }
@@ -505,7 +510,8 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
     if(!bc.apply(c,f+c*n,{f,f+n,f+2*n},[&](float* v){a.exchange(v,2,true);},true))return false;
   if(!commit_impedance(a,bc,g,flux,trace))return false;
   if(trace && a.radiation_outlet){
-    double totals[4]{};
+    double totals[4]{},normal_mach=0.;
+    const auto* sound=a.f("sound");
     std::size_t index=0;
     if(!impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
       if(index>=work.radiation.faces.size())return false;
@@ -515,11 +521,15 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
       totals[1]+=wave;
       totals[2]+=std::abs(f.sign*double(flux[f.axis][f.right])-law.base-wave);
       totals[3]+=law.slope;
+      const double speed=std::abs(double(flux[f.axis][f.right]))/(f.size*g.interpolate(f.axis,f.left,mid));
+      if(!std::isfinite(speed))return false;
+      normal_mach=std::max(normal_mach,speed/sound[f.owner]);
       return true;
     }))return false;
     if(MPI_Allreduce(MPI_IN_PLACE,totals,4,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
-    if(!a.rank)std::printf("EXIT_LAW base_kg_s=%.14g wave_kg_s=%.14g L1_kg_s=%.12g gain_kg_s_Pa=%.14g\n",
-         totals[0],totals[1],totals[2],totals[3]);
+    if(MPI_Allreduce(MPI_IN_PLACE,&normal_mach,1,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)return false;
+    if(!a.rank)std::printf("EXIT_LAW base_kg_s=%.14g wave_kg_s=%.14g L1_kg_s=%.12g gain_kg_s_Pa=%.14g face_Ma=%.9g\n",
+         totals[0],totals[1],totals[2],totals[3],normal_mach);
   }
   if(!predicted.empty()){
     using Grid=CorrectionGrid;

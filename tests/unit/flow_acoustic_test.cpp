@@ -24,11 +24,17 @@ void radiation_profile() {
   const double raw=faces[0].mass(0.)+faces[1].mass(0.);
   // The signed profile survives even at zero net supply. Only its
   // density-area weighted mean is prescribed, before pressure correction.
-  for(double supply:{0.,.12}) {
-    const double shift=(supply-raw)/weight;
-    check(faces[0].mass(shift)>0. && faces[1].mass(shift)<0.);
+  check(raw>0.);
+  const auto reverse=RadiationSupply::match(.1,.01,0.,-.2);
+  check(std::abs(reverse.offset(-12.)-30.)<1.e-12);
+  for(double supply:{0.,.12,.30}) {
+    const auto profile=RadiationSupply::match(supply,weight,faces[0].mass(0.),faces[1].mass(0.));
+    check(profile.scale>0. && profile.scale<=1. && profile.addition>=0.);
+    const double first=profile.offset(faces[0].velocity);
+    check(faces[0].mass(first)>0. && faces[1].mass(profile.offset(faces[1].velocity))<0.);
     double net=0.,deviation=0.;
     for(const auto& face:faces) {
+      const double shift=profile.offset(face.velocity);
       const double u=face.velocity+shift,c=face.sound,rho=face.weight/face.area;
       check(face.valid(shift) && face.gain(shift)>0.);
       net+=face.mass(shift);
@@ -44,7 +50,7 @@ void radiation_profile() {
     }
     check(std::abs(net-supply)<1.e-14 && std::abs(deviation)<1.e-14);
     std::printf("radiation supply_kg_s=%.9g net=%.9g deviation=%.9g shift_m_s=%.9g\n",
-                supply,net,deviation,shift);
+                supply,net,deviation,first);
   }
 }
 

@@ -31,8 +31,8 @@ struct OutletMean {
 };
 
 // Linearize rho*u along an outgoing sound wave, du=dp/(rho*c).
-// Remove that wave from the old interior state before projecting only
-// the constant velocity mode. All normals in this law point outwards.
+// Remove that wave from the old interior state before matching the
+// reference supply. All normals in this law point outwards.
 struct RadiationFace {
   double weight,velocity,sound,area; // kg/m, m/s, m/s, m^2
   static RadiationFace from_owner(double area,double rho,double speed,double normal,double gauge) {
@@ -43,6 +43,21 @@ struct RadiationFace {
   bool valid(double shift) const {
     return weight>0. && std::abs(velocity+shift)<sound && gain(shift)>0. &&
            std::isfinite(mass(shift)) && std::isfinite(gain(shift));
+  }
+};
+
+// Match the base only. Reducing it by a uniform velocity would create
+// fictitious inflow at the slow edges. A deficit can be shared without
+// division by the signed flow, even through complete flow reversal.
+struct RadiationSupply {
+  double addition{},scale{1.};
+  static RadiationSupply match(double target,double weight,double positive,double negative) {
+    const double deficit=target-(positive+negative);
+    if(deficit<0.)return {0.,(target-negative)/positive};
+    return {deficit/weight,1.};
+  }
+  double offset(double velocity) const {
+    return addition+(scale-1.)*std::max(velocity,0.);
   }
 };
 

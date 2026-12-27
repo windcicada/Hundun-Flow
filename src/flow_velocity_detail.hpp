@@ -138,7 +138,7 @@ struct PredictorBoundary {
     std::vector<unsigned char> open;
     if (velocity) u[c] = x;
     const bool apply_mask=velocity && (!projected || c==0);
-    if (apply_mask && !vertex[0]) {
+    if (apply_mask && (!vertex[0] || signed_exit)) {
       open.resize(box.cells());
       faces([&](int, int, int p, int q, int mark) {
         open[q] = fluid[p] && CorrectionGrid::open_patch(mark);
