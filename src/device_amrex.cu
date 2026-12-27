@@ -29,7 +29,11 @@ void GasHierarchy::bind_device() {
     inflow.resize(y.size());
     ax::Gpu::copy(ax::Gpu::hostToDevice,y.begin(),y.end(),inflow.begin());
   }
-  host_to_device+=(switches.size()+inflow.size())*sizeof(double);
+  if(!input.areas.empty()) {
+    duct_faces.resize(input.areas.size());
+    ax::Gpu::copy(ax::Gpu::hostToDevice,input.areas.begin(),input.areas.end(),duct_faces.begin());
+  }
+  host_to_device+=(switches.size()+inflow.size()+duct_faces.size())*sizeof(double);
   host_to_device+=table.size()*sizeof(GasCaloric::Polynomial);
 }
 
@@ -104,6 +108,7 @@ double GasHierarchy::rate(int lev,unsigned s) {
   const auto& a=level.stage(s);
   const auto n=tuple(Geom(lev).Domain().size());
   const auto h=spacing(Geom(lev));
+  const GasDuct duct{input.areas.empty()?nullptr:duct_faces.data(),h.x};
   ax::ReduceOps<ax::ReduceOpMax> op;
   ax::ReduceData<double> reduction(op);
   using Result=typename decltype(reduction)::Type;
@@ -113,7 +118,8 @@ double GasHierarchy::rate(int lev,unsigned s) {
     op.eval(m.validbox(),reduction,[=] AMREX_GPU_DEVICE (int x,int y,int z) noexcept -> Result {
       GasRecovery value{};
       if(!block.recover({x,y,z},value)) return {invalid};
-      return {gas_rate(n,h,value.primitive.velocity,value.sound_speed)};
+      const double wave=gas_rate(n,h,value.primitive.velocity,value.sound_speed);
+      return {duct.area?duct.rate(x,wave):wave};
     });
   }
   control_bytes+=sizeof(double);
@@ -252,6 +258,7 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
   const auto view=block_view(geometry.Domain(),geometry.Domain(),geometry);
   const auto n=tuple(geometry.Domain().size());
   const double inverse=1./view.volume();
+  const GasDuct duct{input.areas.empty()?nullptr:duct_faces.data(),view.spacing.x};
   const ax::GpuArray<double,3> areas{view.area(0),view.area(1),view.area(2)};
   const int fields=width;
   ax::ReduceOps<ax::ReduceOpMax,ax::ReduceOpSum> op;
@@ -267,13 +274,17 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
     for(int d=0;d<3;++d) f[d]=level.flux[d].const_array(m);
     op.eval(m.validbox(),result,[=] AMREX_GPU_DEVICE (int x,int y,int z) noexcept -> Flag {
       const Cell i(x,y,z);
+      const double inv=duct.area?1./duct.volume(x):inverse;
       for(int k=0;k<fields;++k) {
         double rate{};
         for(int d=0;d<3;++d) if((d==0?n.x:d==1?n.y:n.z)>1) {
           const auto e=Cell::TheDimensionVector(d);
-          rate+=inverse*(areas[d]*f[d](i,k));
-          rate-=inverse*(areas[d]*f[d](i+e,k));
+          const double low=duct.area?duct.area[x]:areas[d];
+          const double high=duct.area?duct.area[x+1]:low;
+          rate+=inv*(low*f[d](i,k));
+          rate-=inv*(high*f[d](i+e,k));
         }
+        if(k==1 && duct.area) rate+=duct.load(x,block.q(i,0))/duct.volume(x);
         out(i,k)=clock.value(base(i,k),current(i,k),rate);
       }
       GasRecovery value{};
@@ -295,6 +306,22 @@ void GasHierarchy::integrate(int lev,GasStage clock) {
   const auto& g=Geom(lev);
   const auto view=block_view(g.Domain(),g.Domain(),g);
   const bool masked=lev<finestLevel();
+  if(!input.areas.empty()) {
+    // Pressure is still the trace stage centre value prepared by faces().
+    // Reduce only the accepted stage; the next faces() refreshes it.
+    const GasDuct duct{duct_faces.data(),view.spacing.x};
+    ax::ReduceOps<ax::ReduceOpSum> op;
+    ax::ReduceData<double> data(op);
+    using Result=typename decltype(data)::Type;
+    for(ax::MFIter m(level.state);m.isValid();++m) {
+      const auto q=level.primitive.const_array(m);
+      op.eval(m.validbox(),data,[=] AMREX_GPU_DEVICE (int x,int y,int z) noexcept -> Result {
+        return {duct.load(x,q(x,y,z,0))};
+      });
+    }
+    run.step.wall_impulse_x+=clock.integral_s()*ax::get<0>(data.value());
+    control_bytes+=sizeof(double);
+  }
   for(int d=0;d<3;++d) {
     const int count=g.Domain().length(d);
     if(count==1 || g.isPeriodic(d)) continue;
@@ -312,7 +339,8 @@ void GasHierarchy::integrate(int lev,GasStage clock) {
           if(edge<b.smallEnd(d) || edge>b.bigEnd(d)) continue;
           b.setSmall(d,edge);
           b.setBig(d,edge);
-          const double scale=-side*clock.integral_s()*view.area(d);
+          const double area=input.areas.empty()?view.area(d):input.areas[edge];
+          const double scale=-side*clock.integral_s()*area;
           op.eval(b,data,[=] AMREX_GPU_DEVICE (int x,int y,int z) noexcept -> Result {
             const Cell i(x,y,z);
             Cell j=i;
@@ -333,6 +361,7 @@ std::vector<double> GasHierarchy::inventory(unsigned stage) {
     const auto& a=levels[l].stage(stage);
     const auto& g=Geom(l);
     const auto v=block_view(g.Domain(),g.Domain(),g).volume();
+    const GasDuct duct{input.areas.empty()?nullptr:duct_faces.data(),g.CellSize(0)};
     const bool masked=l<finestLevel();
     for(int k=0;k<width;++k) {
       ax::ReduceOps<ax::ReduceOpSum> op;
@@ -342,7 +371,8 @@ std::vector<double> GasHierarchy::inventory(unsigned stage) {
         const auto u=a.const_array(m);
         const auto active=masked?leaf.const_array(m):Field<const int>{};
         op.eval(m.validbox(),data,[=] AMREX_GPU_DEVICE (int x,int y,int z) noexcept -> Result {
-          return {(masked && !active(x,y,z))?0.:v*u(x,y,z,k)};
+          const double volume=duct.area?duct.volume(x):v;
+          return {(masked && !active(x,y,z))?0.:volume*u(x,y,z,k)};
         });
       }
       sums[k]+=ax::get<0>(data.value());

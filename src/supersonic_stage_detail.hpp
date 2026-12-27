@@ -26,6 +26,22 @@ HUNDUN_POINT double gas_rate(Int3 n,Real3 h,Real3 v,double a) noexcept {
          (n.y>1?(::fabs(v.y)+a)/h.y:0.)+
          (n.z>1?(::fabs(v.z)+a)/h.z:0.);
 }
+// Static quasi-one-dimensional duct. The pressure load on the side
+// wall cancels the flux divergence at constant pressure and zero speed.
+struct GasDuct {
+  const double* area{};
+  double dx{};
+  HUNDUN_POINT double volume(int i) const noexcept {
+    return dx*.5*(area[i]+area[i+1]);
+  }
+  HUNDUN_POINT double rate(int i,double wave) const noexcept {
+    return wave*point::larger(area[i],area[i+1])*dx/volume(i);
+  }
+  HUNDUN_POINT double load(int i,double pressure) const noexcept {
+    return pressure*(area[i+1]-area[i]);
+  }
+};
+
 inline bool gas_retry(unsigned pass,GasScheme scheme,bool blocked) noexcept {
   return pass<2 && scheme!=GasScheme::hlle && (!pass || !blocked);
 }

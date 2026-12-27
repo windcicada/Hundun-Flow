@@ -30,6 +30,12 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
     if(input.grid.transport) record_transport(lev,m,view,grid);
     const bool plate=input.amr.orifice.last!=0;
     if(plate && !wall_load(lev,m,view)) {failure=1;break;}
+    if(!input.areas.empty()) {
+      const GasDuct duct{input.areas.data(),view.spacing.x};
+      const auto load=level.force.array(m);
+      for(ax::BoxIterator it(m.validbox());it.ok();++it)
+        load(it())=duct.load(it()[0],traces[view.offset(tuple(it()))].pressure_pa);
+    }
     const auto bad=level.bad.const_array(m);
     const bool masked=lev<finestLevel();
     const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
@@ -151,7 +157,8 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
     const auto dst=level.work[s%2].array(m);
     const auto bad=level.bad.array(m);
     const bool plate=input.amr.orifice.last!=0;
-    const auto force=plate?level.force.const_array(m):ax::Array4<const double>{};
+    const GasDuct duct{input.areas.empty()?nullptr:input.areas.data(),g.CellSize(0)};
+    const auto force=(plate || duct.area)?level.force.const_array(m):ax::Array4<const double>{};
     const auto view=block_view(m.validbox(),m.fabbox(),g);
     ax::Array4<const double> f[3];
     for(int d=0;d<3;++d) f[d]=level.flux[d].const_array(m);
@@ -162,16 +169,18 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
         for(int k=0;k<columns;++k) dst(i,k)=state(i,k);
         continue;
       }
-      const double inv=1./(view.volume()*fraction);
+      const double inv=1./(duct.area?duct.volume(i[0]):view.volume()*fraction);
       for(int k=0;k<columns;++k) {
         double rate{};
         for(int d=0;d<3;++d) if(g.Domain().length(d)>1) {
           const auto e=ax::IntVect::TheDimensionVector(d);
-          const double area=view.area(d);
-          rate+=inv*(area*f[d](i,k));
-          rate-=inv*(area*f[d](i+e,k));
+          const double low=duct.area?duct.area[i[0]]:view.area(d);
+          const double high=duct.area?duct.area[i[0]+1]:low;
+          rate+=inv*(low*f[d](i,k));
+          rate-=inv*(high*f[d](i+e,k));
         }
         if(plate && k>=1 && k<=3) rate+=inv*force(i,k-1);
+        if(duct.area && k==1) rate+=force(i)/duct.volume(i[0]);
         dst(i,k)=clock.value(state(i,k),current(i,k),rate);
       }
       GasRecovery q{};
@@ -192,6 +201,8 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
 
 void GasHierarchy::integrate(int lev,GasStage clock) {
   if(input.amr.orifice.last) plate_integral(lev,clock);
+  if(!input.areas.empty())
+    run.step.wall_impulse_x+=clock.integral_s()*levels[lev].force.sum(0,true);
   if(input.grid.transport) transport[lev].add(trial[lev],clock.integral_s());
   if(input.control.scheme==GasScheme::teno) counts[lev].add(pass_counts[lev]);
   auto& level=levels[lev];
@@ -208,7 +219,8 @@ void GasHierarchy::integrate(int lev,GasStage clock) {
         auto plane=m.validbox();
         plane.setSmall(d,j);
         plane.setBig(d,j);
-        const double scale=-side*clock.integral_s()*view.area(d);
+        const double area=input.areas.empty()?view.area(d):input.areas[j];
+        const double scale=-side*clock.integral_s()*area;
         const auto active=lev<finestLevel()?leaf.const_array(m):ax::Array4<const int>{};
         for(ax::BoxIterator it(plane);it.ok();++it) {
           auto i=it();

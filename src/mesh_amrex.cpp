@@ -125,6 +125,8 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
     level.plate.define(input.amr,lev,Geom(lev));
     level.force.define(ba,dm,3,0);
     if(input.amr.refine) level.partial.define(ba,dm,width,0);
+  } else if(!input.areas.empty()) {
+    level.force.define(ba,dm,1,0);
   }
   if(input.amr.pdf.dynamic) {
     level.test.define(ba,dm,10,1);
@@ -193,6 +195,7 @@ void GasHierarchy::reduction(double started) {
 double GasHierarchy::rate(int lev,unsigned s) {
   const auto& a=levels[lev].stage(s);
   const auto h=spacing(Geom(lev));
+  const GasDuct duct{input.areas.empty()?nullptr:input.areas.data(),h.x};
   const auto dims=tuple(Geom(lev).Domain().size());
   const std::size_t ns=width-5;
   double maximum{};
@@ -210,7 +213,10 @@ double GasHierarchy::rate(int lev,unsigned s) {
       if(ns) q.primitive.fractions={scratch.data()+ns,ns};
       const auto state=cell(data,it(),{scratch.data(),ns});
       if(!input.gas.recover(state,q)) maximum=std::numeric_limits<double>::infinity();
-      else maximum=std::max(maximum,gas_rate(dims,size,q.primitive.velocity,q.sound_speed));
+      else {
+        const double wave=gas_rate(dims,size,q.primitive.velocity,q.sound_speed);
+        maximum=std::max(maximum,duct.area?duct.rate(it()[0],wave):wave);
+      }
     }
   }
   const auto before=MPI_Wtime();
@@ -242,6 +248,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     if(correction) correction->setVal(0.);
     bool ok=true;
     step.wall_tails=0;
+    step.wall_impulse_x=0.;
 #ifndef AMREX_USE_GPU
     plate_change={};
     transport[0]=transport[1]={};
@@ -345,7 +352,9 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
 Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,ApplicationRunReport& report) {
   const auto& c=run.input;
   if((c.control.scheme!=GasScheme::muscl && c.control.scheme!=GasScheme::teno) || c.control.acoustic ||
-     c.grid.surface_budget || c.channel.mapped || !c.areas.empty() || !c.velocity_file.empty() ||
+     c.grid.surface_budget || c.channel.mapped || !c.velocity_file.empty() ||
+     (!c.areas.empty() && (c.amr.refine || c.amr.interval || c.grid.reaction ||
+                           c.grid.transport || c.mesh.exact_cells.x<2)) ||
      !c.mesh.axes_file.empty()) {
     if(!run.rank) std::fprintf(stderr,"Unsupported AMReX geometry, model or continuation\n");
     return {StatusCode::invalid_case,886U};

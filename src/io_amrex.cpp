@@ -22,11 +22,13 @@ std::vector<double> GasHierarchy::inventory(unsigned stage) {
     for(ax::MFIter m(a);m.isValid();++m) {
       const auto src=a.const_array(m);
       const auto v=block_view(m.validbox(),m.fabbox(),Geom(l)).volume();
+      const GasDuct duct{input.areas.empty()?nullptr:input.areas.data(),Geom(l).CellSize(0)};
       const bool masked=l<finestLevel();
       const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         if(masked && !active(it())) continue;
-        const double volume=input.amr.orifice.last?v*levels[l].plate.section(it()).fraction():v;
+        const double volume=duct.area?duct.volume(it()[0]):
+          input.amr.orifice.last?v*levels[l].plate.section(it()).fraction():v;
         for(int k=0;k<width;++k) sums[k]+=volume*src(it(),k);
       }
     }
@@ -90,6 +92,7 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   sums.insert(sums.end(),log.initial.begin(),log.initial.end());
   sums.insert(sums.end(),log.boundary.begin(),log.boundary.end());
   sums.insert(sums.end(),log.production.begin(),log.production.end());
+  if(!input.areas.empty()) sums.push_back(log.wall);
   ax::ParallelDescriptor::ReduceRealSum(sums.data(),int(sums.size()));
   const bool reacting=bool(input.grid.reaction);
   const auto& stats=run.step.reaction;
@@ -202,7 +205,7 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     b<<std::setprecision(17);
     if(!std::filesystem::exists(file))
       b<<"step,time_s,quantity,initial,current,inward,"<<(reacting?"chemistry,":"")
-       <<(phase.empty()?"":"interphase,")<<"error\n";
+       <<(phase.empty()?"":"interphase,")<<(input.areas.empty()?"":"wall,")<<"error\n";
     for(int k=0;k<width;++k) {
       const double initial=sums[width+k],inward=sums[2*width+k];
       b<<step<<','<<report.final_time<<','<<(k==0?"mass":k<5?gas_fields[k].name:input.names[k-5])<<','
@@ -210,7 +213,9 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
       const double formed=reacting && k>=5?sums[3*width+k-5]:0.;
       if(reacting) b<<formed<<',';
       if(!phase.empty()) b<<phase[k]<<',';
-      b<<sums[k]-initial-inward-formed-(phase.empty()?0.:phase[k])<<'\n';
+      const double wall=!input.areas.empty() && k==1?sums.back():0.;
+      if(!input.areas.empty()) b<<wall<<',';
+      b<<sums[k]-initial-inward-formed-(phase.empty()?0.:phase[k])-wall<<'\n';
     }
     if(!output_write_file(file,b.str(),true,&report.io_failure)) return {StatusCode::io_failure,887U};
     if(reacting) {
