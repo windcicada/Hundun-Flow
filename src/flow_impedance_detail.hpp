@@ -30,19 +30,32 @@ struct OutletMean {
   }
 };
 
+#if defined(__CUDACC__)
+#define HUNDUN_WAVE_FN __host__ __device__
+#else
+#define HUNDUN_WAVE_FN
+#endif
+
 // Linearize rho*u along an outgoing sound wave, du=dp/(rho*c).
 // Remove that wave from the old interior state before matching the
 // reference supply. All normals in this law point outwards.
 struct RadiationFace {
   double weight,velocity,sound,area; // kg/m, m/s, m/s, m^2
-  static RadiationFace from_owner(double area,double rho,double speed,double normal,double gauge) {
+  HUNDUN_WAVE_FN static RadiationFace from_owner(double area,double rho,double speed,double normal,double gauge) {
     return {area*(rho-gauge/(speed*speed)),normal-gauge/(rho*speed),speed,area};
   }
-  double mass(double shift) const { return weight*(velocity+shift); }
-  double gain(double shift) const { return area*(1.+(velocity+shift)/sound)/sound; }
-  bool valid(double shift) const {
-    return weight>0. && std::abs(velocity+shift)<sound && gain(shift)>0. &&
-           std::isfinite(mass(shift)) && std::isfinite(gain(shift));
+  HUNDUN_WAVE_FN double mass(double shift) const { return weight*(velocity+shift); }
+  HUNDUN_WAVE_FN double gain(double shift) const { return area*(1.+(velocity+shift)/sound)/sound; }
+  HUNDUN_WAVE_FN bool valid(double shift) const {
+#if defined(__CUDA_ARCH__)
+    using ::fabs;
+    using ::isfinite;
+#else
+    using std::fabs;
+    using std::isfinite;
+#endif
+    return weight>0. && fabs(velocity+shift)<sound && gain(shift)>0. &&
+           isfinite(mass(shift)) && isfinite(gain(shift));
   }
 };
 
@@ -51,15 +64,17 @@ struct RadiationFace {
 // division by the signed flow, even through complete flow reversal.
 struct RadiationSupply {
   double addition{},scale{1.};
-  static RadiationSupply match(double target,double weight,double positive,double negative) {
+  HUNDUN_WAVE_FN static RadiationSupply match(double target,double weight,double positive,double negative) {
     const double deficit=target-(positive+negative);
     if(deficit<0.)return {0.,(target-negative)/positive};
     return {deficit/weight,1.};
   }
-  double offset(double velocity) const {
-    return addition+(scale-1.)*std::max(velocity,0.);
+  HUNDUN_WAVE_FN double offset(double velocity) const {
+    return addition+(scale-1.)*(velocity<0.?0.:velocity);
   }
 };
+
+#undef HUNDUN_WAVE_FN
 
 // Step-local coefficients, indexed in the physical boundary traversal order.
 // No velocity profile or controller state survives a step or a restart.
