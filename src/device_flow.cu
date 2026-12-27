@@ -18,7 +18,6 @@ __device__ int offset(const Mesh& g,int d) {return d==0?1:d==1?g.sy:g.sz;}
 struct Vector {
   float v[3];
   __device__ float& operator[](int i) {return v[i];}
-  __device__ float operator[](int i) const {return v[i];}
 };
 __device__ Vector cross(Vector a,Vector b) {
   return {{a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]}};
@@ -47,13 +46,13 @@ __device__ Vector tangent(const FlowGeometry& m,int p,int j,int k) {
   return v;
 }
 
-__global__ void midpoint(Step s,FlowMaterial a) {
+__global__ void midpoint(Step s,FlowMaterial a,const float* old) {
   const auto& g=s.work.grid;
   const int p=index();
   if(p>=g.full)return;
   for(int t=0;t<3;++t) {
     const int i=t*g.full+p;
-    a.midpoint[i]=.5f*(s.accepted.f[i]+s.trial.f[i]);
+    a.midpoint[i]=.5f*(old[i]+s.trial.f[i]);
   }
   a.mid[p]=.5f*(s.trial.rho[p]+s.accepted.rho[p]);
 }
@@ -288,16 +287,17 @@ __global__ void build(Step s,FlowGeometry m,FlowMaterial a,Projection b,float dt
       e.link[j]=0.f;
     }
   }
-  const auto row=e.centered(g,p,s.accepted.f+t*g.full,a.mid[p]/dt);
+  const float* old=m.history?m.history:s.accepted.f;
+  const auto row=e.centered(g,p,old+t*g.full,a.mid[p]/dt);
   if(!(isfinite(row.center) && isfinite(row.rhs)))atomicOr(b.fault,256);
   s.work.rows[q]=row;
 }
 }  // namespace
 
-bool prepare_flow(Resident& r,const FlowMaterial& a) {
+bool prepare_flow(Resident& r,const FlowGeometry& m,const FlowMaterial& a) {
   auto s=view(r);
   if(!s.trial.f || s.layout.flow<5 || !a.midpoint || !a.mid)return false;
-  midpoint<<<blocks(s.work.grid.full),threads,0,s.work.stream>>>(s,a);
+  midpoint<<<blocks(s.work.grid.full),threads,0,s.work.stream>>>(s,a,m.history?m.history:s.accepted.f);
   return cudaGetLastError()==cudaSuccess;
 }
 

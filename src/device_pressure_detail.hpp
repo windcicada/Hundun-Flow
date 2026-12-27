@@ -22,6 +22,7 @@ struct FlowGeometry {
   const float* supply;          // immersed y-inlet, kg/s
   const FlowPatch* patch;       // [interior cell, 6] low/high by axis; -100 inside
   bool prescribe_air;
+  const float* history;         // optional inlet-adjusted old f; else accepted.f
 };
 
 // IJ order: one row per unpadded interior cell, including identity
@@ -39,6 +40,19 @@ struct Projection {
   PressureRow* rows;            // interior
   int* fault;                   // device integer, zero before first use
 };
+
+// One item per reduction block. After pressure_totals, item 0 is the
+// aggregate over all fluid cells and all active -2 boundary faces.
+struct PressureTotals {
+  double residual,absolute,storage,peak; // signed, L1, H rate, Linf (kg/s)
+  double boundary,outflow,reverse;       // all exposed faces, outlet net and negative (kg/s)
+  double capacity,area_rho;             // kg/Pa, kg/m
+  double admittance,wave;               // kg/(s Pa), kg/s
+};
+int pressure_blocks(int inside) noexcept;
+bool pressure_gradient(Resident&,const FlowGeometry&,float* const* gradient,int* fault);
+bool pressure_totals(Resident&,const FlowGeometry&,const Projection&,PressureTotals* blocks);
+bool finish_pressure(Resident&,const PressureTotals* blocks,float dt,int* fault);
 
 // Run in stream order. Publish only after checking fault and the usual
 // resident completion event. An EOS update supplies trial.mass, slope and

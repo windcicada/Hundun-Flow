@@ -21,7 +21,7 @@ struct FlowMaterial {
 // Call once per outer sweep, then assemble / transport / collect / finish
 // each slot in order 0,1,2,4. The stress derivatives always refer to the
 // same predictor midpoint; immersed wall projections see the latest slot.
-bool prepare_flow(Resident&,const FlowMaterial&);
+bool prepare_flow(Resident&,const FlowGeometry&,const FlowMaterial&);
 bool assemble_flow(Resident&,const FlowGeometry&,const FlowMaterial&,const Projection&,
                    float dt,int slot,bool limited);
 bool finish_flow_slot(Resident&,const FlowGeometry&,int slot);
