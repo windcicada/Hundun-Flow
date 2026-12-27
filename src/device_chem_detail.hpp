@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#pragma once
+#include "device_resident_detail.hpp"
+
+namespace hundun::detail::device::material {
+
+// These data types implement the seven-component JL4 model only. They are
+// independent of the runtime input and checkpoint representations.
+struct Table {
+  double split, low[6], high[6];
+};
+struct Kinetic {
+  double weight, split, low[7], high[7];
+};
+struct Arrhenius {
+  double a, exponent, activation;
+};
+struct Model {
+  double reference, rtol, atol[7];
+  int max_steps, fuel[2];
+  double gas_constant, minimum, maximum;
+  bool table_only;
+  double edge;
+  int cold_component;
+  double shift[6];
+  double cd, threshold, tolerance, progress[7];
+  double formation[7], weight[7]; // J/kmol, transport kg/kmol
+  Kinetic kinetic[7];
+  Arrhenius reaction[5];
+  Table thermal[7];
+  double carbon, hydrogen, oxygen;
+};
+
+// One isolated, constant-temperature and constant-density interval.
+// The independent state uses kmol/kg. The owned full cell p and physical
+// lane 1..4 identify the scatter destination regardless of batching.
+struct Interval {
+  int p, lane;
+  double t, rho, y[7];
+};
+struct Work {
+  int status, steps, evaluations, jacobians;
+};
+struct Product {
+  double y[7];
+  Work work;
+};
+
+// Workspace for one active reactor. No allocation during integration.
+struct Memory {
+  double z[6][7], jacobian[7][7], factor[7][7];
+  int pivot[7];
+};
+
+// One Cartesian block. p is the two-ghost-layer cell index throughout.
+// The device model and all planes belong to the caller. The supported
+// equation of state takes absolute pressure in Pa, never gauge pressure.
+struct Input {
+  const Model* model;
+  const float *absolute,*previous;  // [p] Pa, kg/m^3
+  const float *position[3];         // [axis][p] m
+  const float *viscosity,*sgs;      // [p] kg/(m s)
+  const double* weight;             // [p,6] TCR weights
+  const int* color;                 // [p] red/black
+  float dt;
+};
+
+struct Choice {
+  double frequency; // base frequency in 1/s
+  float eta,ratio,small,large,seed,pick;
+  int code;
+  bool free;
+};
+
+enum Failure { success, invalid_model, infeasible, bad_frequency, no_selection,
+               bad_root, inversion, integration, arithmetic, invalid_carrier };
+struct Report {
+  int error,cell;
+  int known,free,sweeps,flips,history,changed;
+  int repaired,limited,active;
+  unsigned long long steps,evaluations,jacobians;
+  double initial,final;
+};
+
+// id=(physical lane-1)*inside+cell. Products are compacted in id order,
+// one entry per active reactor. A worker never keeps history between ids.
+struct Scratch {
+  int full,inside,workers;
+  Choice* choice;         // full, TCR only
+  int *list,*index;       // 4*inside each
+  int* offsets;           // groups(inside)
+  Product* product;       // 4*inside
+  Memory* memory;         // workers
+  Report* report;         // one
+  float *centered;        // full, kg/m^3
+  float *variance,*heat;  // optional full*8, full
+};
+inline constexpr int groups(int inside) { return (4*inside+255)/256; }
+
+// Ordered on the resident stream. The caller checks report->error at
+// completion before accepting the trial. No intermediate host transfers.
+// mix resets the report. IEM mixing is implicit in the PDF transport.
+bool mix(Resident& run,Input in,Scratch s);
+bool prepare(Resident& run,Input in,Scratch s);
+bool react(Resident& run,Input in,Scratch s);
+// Each face stores side, owner, ghost and marker. Inlet records include
+// the six flow values preceding the 40 PDF entries. Physical faces only.
+struct Patch {
+  int count,fields;
+  const int* face;
+  const float* values;
+};
+bool boundary(Resident& run,Input in,Scratch s,Patch patch);
+// Supply the physical PDF ghosts, including edges, before this call.
+bool refresh(Resident& run,Input in,Scratch s);
+
+}  // namespace hundun::detail::device::material

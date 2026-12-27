@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#pragma once
+#include "device_thermo.cuh"
+#include "device_chem_rates.cuh"
+#include <cfloat>
+
+namespace hundun::detail::device::material::tcr {
+
+enum Kind { dual=10, single=11, denominator=12, invalid=13, safe=20, weak=21 };
+
+__device__ inline double square(double x) { return x*x; }
+
+__device__ inline bool fluid(const Mesh& g,int p) {
+  const int x=p%(g.nx+4)-2,y=p/(g.nx+4)%(g.ny+4)-2,z=p/((g.nx+4)*(g.ny+4))-2;
+  return x>=0 && x<g.nx && y>=0 && y<g.ny && z>=0 && z<g.nz && g.flag[p]==1;
+}
+
+__device__ inline int neighbor(const Mesh& g,int p,int i) {
+  const int step=i<2 ? 1 : i<4 ? g.nx+4 : (g.nx+4)*(g.ny+4);
+  return i%2 ? p+step : p-step;
+}
+
+// Single-block characteristic sampler. Match the float wire representation
+// of signed roots, branch and velocity even without a partition crossing.
+__device__ inline bool sample(const Step& a,const Input& in,int p,const double* v,
+                               double dt,double* out) {
+  const auto& g=a.work.grid;
+  const int strides[]={1,g.nx+4,(g.nx+4)*(g.ny+4)};
+  int base=p;
+  double t[3];
+  for(int d=0;d<3;++d) {
+    const float* x=in.position[d];
+    const double center=x[p],pos=center-dt*v[d];
+    const int off=pos<center ? -strides[d] : 0;
+    const double l=x[p+off],r=x[p+off+strides[d]];
+    if(!(r>l))return false;
+    const double f=(pos-l)/(r-l);
+    if(!(f>=-1.e-7 && f<=1.+1.e-7))return false;
+    t[d]=fmin(fmax(f,0.),1.);
+    base+=off;
+  }
+  for(int j=0;j<7;++j)out[j]=0.;
+  for(int k=0;k<2;++k)
+    for(int j=0;j<2;++j)
+      for(int i=0;i<2;++i) {
+        const int q=base+i+j*strides[1]+k*strides[2];
+        if(!fluid(g,q))continue;
+        const double w=(i?t[0]:1.-t[0])*(j?t[1]:1.-t[1])*(k?t[2]:1.-t[2]);
+        out[6]+=w;
+        for(int d=0;d<3;++d)out[3+d]+=w*a.trial.f[d*g.full+q];
+        if(!a.accepted.branch[q])continue;
+        out[0]+=w*float(a.accepted.root[3*q]);
+        out[1]+=w*float(a.accepted.branch[q]);
+        out[2]+=w;
+      }
+  return out[6]>.999;
+}
+
+__device__ inline int donor(const Step& a,const Input& in,int p) {
+  const int n=a.work.grid.full;
+  const float* v=a.trial.f+p;
+  double first[3]={v[0],v[n],v[2*n]},mid[7],end[7];
+  if(!sample(a,in,p,first,.5*in.dt,mid) ||
+     !sample(a,in,p,mid+3,in.dt,end) || end[2]<=.99)return 0;
+  const double s=end[0]/end[2];
+  if(!(fabs(end[1])/end[2]>=.8 && fabs(s)>1.e-7))return 0;
+  return s>=0. ? 1 : -1;
+}
+
+// Instantaneous progress is evaluated on all four fields AND their mean.
+// Both the inversion and rate evaluation here use double precision. The
+// active reactor list and its rounded temperatures belong to a later stage.
+__device__ inline bool progress(const Model& m,double p,const double* x,double& source) {
+  for(int j=0;j<7;++j)if(x[j]<0.)return false;
+  double t,rho,f[7];
+  if(!invert(m,x,x[7],p,t,rho))return false;
+  Rates rates;
+  rates.prepare(m,t,rho);
+  rates.evaluate(m,x,f);
+  source=0.;
+  for(int j=0;j<7;++j)source+=m.progress[j]*(f[j]*m.weight[j]);
+  return isfinite(source);
+}
+
+__device__ inline void candidates(const Model& m,double eta,double pdf,double mean,Choice& r) {
+  if(fmax(fabs(pdf),fabs(mean))<=m.tolerance) {
+    r.code=weak;
+    return;
+  }
+  if(!(eta>=0. && eta<=1.))return;
+  if(fabs(mean)<=m.tolerance) {
+    r.code=denominator;
+    return;
+  }
+  r.code=invalid;
+  const double ratio=pdf/mean;
+  if(!(ratio>=0. && isfinite(ratio) && eta>0.))return;
+  const double d=1.-4.*eta*(1.-eta)*ratio;
+  if(d<0. || (eta==1. && ratio>1.))return;
+  const double b=1.+sqrt(d);
+  constexpr double eps=8.*FLT_EPSILON;
+  double value[2];
+  int count=0;
+  for(int i=0;i<2;++i) {
+    double v=!i ? 2.*eta*ratio/b : eta==1. ? -1. : b/(2.*(1.-eta));
+    if(v<0. || v>1.+eps)continue;
+    v=fmin(v,1.);
+    const double scale=fmax(fmax(v,eta*ratio),DBL_MIN);
+    if(fabs((1.-eta)*v*v-v+eta*ratio)>eps*scale)continue;
+    if(count && fabs(v-value[0])<=8.*DBL_EPSILON)continue;
+    value[count++]=v;
+  }
+  if(!count)return;
+  r.code=count==1 ? single : dual;
+  r.ratio=float(ratio);
+  r.small=float(value[0]);
+  r.large=float(value[count-1]);
+  r.seed=fabs(mean)/r.frequency<=m.threshold ? r.large : r.small;
+}
+
+__global__ void gather(Step a,Input in,Scratch s) {
+  const auto& g=a.work.grid;
+  const int i=blockIdx.x*blockDim.x+threadIdx.x;
+  if(i>=g.inside)return;
+  const int p=g.owner(i);
+  const auto& m=*in.model;
+  const Cell x(a,p);
+  x.close(m);
+  if(!a.layout.tcr)return;
+  Choice r{};
+  r.code=safe;
+  r.seed=r.pick=1.f;
+  s.choice[p]=r;
+  if(g.flag[p]!=1)return;
+  if(!project_h(m,x,a.trial.tail+4*p,s.report)) {
+    fail(s.report,p,infeasible);
+    return;
+  }
+  const double w=m.cd*(double(in.sgs[p])+in.viscosity[p])/.70/
+                 (a.trial.rho[p]*pow(fabs(double(g.volume[p])),2./3.));
+  if(!(w>0. && isfinite(w))) {
+    fail(s.report,p,bad_frequency);
+    return;
+  }
+  r.frequency=w;
+  double mean[8]{};
+  for(int f=1;f<=4;++f)
+    for(int j=0;j<8;++j)mean[j]+=.25*x(f,j);
+  double total=0.,reference=0.,pdf=0.;
+  for(int j=0;j<7;++j)total+=mean[j];
+  const double eta=total>0. ? (mean[0]+mean[1])/total : -1.;
+  const double pressure=in.absolute[p];
+  bool valid=progress(m,pressure,mean,reference);
+  for(int f=1;f<=4;++f) {
+    double q[8],rate=0.;
+    for(int j=0;j<8;++j)q[j]=x(f,j);
+    valid=progress(m,pressure,q,rate) && valid;
+    pdf+=.25*rate;
+  }
+  if(valid)candidates(m,eta,pdf,reference,r);
+  r.eta=float(eta);
+  r.pick=r.seed;
+  if(r.code==dual) {
+    const int sign=donor(a,in,p);
+    if(sign) {
+      r.pick=sign>0 ? r.large : r.small;
+      atomicAdd(&s.report->known,1);
+    } else {
+      if(unsigned(in.color[p])>1u)fail(s.report,p,invalid_model);
+      r.free=true;
+      atomicAdd(&s.report->free,1);
+    }
+  }
+  s.choice[p]=r;
+}
+
+constexpr int threads=256;
+
+__device__ inline double energy(const Mesh& g,const Input& in,const Scratch& s,double* sums) {
+  double value=0.;
+  for(int i=threadIdx.x;i<g.inside;i+=threads) {
+    const int p=g.owner(i);
+    if(g.flag[p]!=1)continue;
+    const auto& r=s.choice[p];
+    if(r.free)value+=square(double(r.pick)-r.seed);
+    for(int j=1;j<6;j+=2) {
+      const int q=neighbor(g,p,j);
+      if(fluid(g,q))
+        value+=in.weight[6*p+j]*square(double(r.pick)-s.choice[q].pick);
+    }
+  }
+  const int i=threadIdx.x;
+  sums[i]=value;
+  __syncthreads();
+  for(int stride=threads/2;stride>0;stride/=2) {
+    if(i<stride)sums[i]+=sums[i+stride];
+    __syncthreads();
+  }
+  return sums[0];
+}
+
+// A single workgroup synchronizes each color on this one-block mesh.
+// No inter-block ghosts may be treated as physical boundaries here.
+__global__ void relax(Mesh g,Input in,Scratch s) {
+  if(s.report->error)return;
+  __shared__ double sums[threads];
+  __shared__ int updates;
+  const double start=energy(g,in,s,sums);
+  int flips=0,sweeps=0;
+  for(;;) {
+    if(!threadIdx.x)updates=0;
+    __syncthreads();
+    for(int c=0;c<2;++c) {
+      int count=0;
+      if(s.report->free)for(int i=threadIdx.x;i<g.inside;i+=threads) {
+        const int p=g.owner(i);
+        auto& r=s.choice[p];
+        if(!r.free || in.color[p]!=c)continue;
+        const double lo=r.small,hi=r.large,seed=r.seed;
+        double w=0.,sum=0.;
+        for(int j=0;j<6;++j) {
+          const int q=neighbor(g,p,j);
+          if(!fluid(g,q))continue;
+          const double weight=in.weight[6*p+j];
+          w+=weight;
+          sum+=weight*s.choice[q].pick;
+        }
+        const double delta=square(hi-seed)-square(lo-seed)+(hi*hi-lo*lo)*w-2.*(hi-lo)*sum;
+        if(fabs(delta)<=1.e-6)continue;
+        const float next=float(delta<0. ? hi : lo);
+        count+=next!=r.pick;
+        r.pick=next;
+      }
+      if(count)atomicAdd(&updates,count);
+      __syncthreads();
+    }
+    ++sweeps;
+    const int count=updates;
+    flips+=count;
+    __syncthreads();
+    if(!count || sweeps==256)break;
+  }
+  const double end=energy(g,in,s,sums);
+  if(!threadIdx.x) {
+    s.report->initial=start;
+    s.report->final=end;
+    s.report->flips=flips;
+    s.report->sweeps=sweeps;
+    if(updates || !(end<=start+1.e-6*fmax(1.,start)))fail(s.report,-1,no_selection);
+  }
+}
+
+__global__ void apply(Step a,Input in,Scratch s) {
+  const int i=blockIdx.x*blockDim.x+threadIdx.x;
+  const auto& g=a.work.grid;
+  if(i>=g.inside)return;
+  const int p=g.owner(i);
+  if(g.flag[p]!=1)return;
+  const auto& r=s.choice[p];
+  const double k=r.pick,e=r.eta;
+  if(!(k>=0. && k<=1.)) {
+    fail(s.report,p,bad_root);
+    return;
+  }
+  if(r.pick!=r.seed)atomicAdd(&s.report->changed,1);
+  if(r.code==single || r.code==dual) {
+    if(!(fabs((1.-e)*k*k-k+e*r.ratio)<=2.e-5)) {
+      fail(s.report,p,bad_root);
+      return;
+    }
+    const double h=2.*(1.-e)*k-1.;
+    a.trial.root[3*p]=h;
+    a.trial.root[3*p+1]=e;
+    a.trial.root[3*p+2]=r.ratio;
+    a.trial.branch[p]=signbit(h) ? -1 : 1;
+    atomicAdd(&s.report->history,1);
+  }
+  const double frequency=r.frequency*pow(k,1./3.);
+  const double alpha=1./(1.+.5*frequency*in.dt);
+  if(alpha==1.)return;
+  const Cell x(a,p);
+  for(int j=0;j<8;++j) {
+    double mean=0.;
+    for(int f=1;f<=4;++f)mean+=.25*x(f,j);
+    for(int f=1;f<=4;++f)x(f,j)=float(mean+alpha*(x(f,j)-mean));
+  }
+}
+
+}  // namespace hundun::detail::device::material::tcr

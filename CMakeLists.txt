@@ -24,6 +24,7 @@ if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)
     message(FATAL_ERROR "CUDA operators require the NVIDIA CUDA compiler")
   endif()
   add_library(hundun_cuda STATIC
+    src/device_chem.cu
     src/device_cuda.cu
     src/device_pdf.cu
     src/device_pressure.cu
