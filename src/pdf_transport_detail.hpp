@@ -33,6 +33,7 @@ struct PdfPatches {
   int fields;
   const int* order{};
   int components{};
+  const std::vector<std::array<int,2>>* outlets{};
 
   PdfBoundary operator()(int d, int u, int v, int slot) const {
     const int i = u+1+(v+1)*width[d/2];
@@ -292,6 +293,12 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
       if constexpr (shared) {
         if (time.liquid || (time.current_overlap && (!e.field || e.sweep))) {
           for (int j=0;j<components;++j) overlap[j]=scalars[base+j].value;
+          // Backflow can use the exterior value as the upstream sample
+          // on the last interior TVD face. Extend the current iterate
+          // before exchanging halos. The time source remains unchanged.
+          if(e.sweep && patch.outlets)
+            for(auto* x0:overlap)
+              for(auto [owner,ghost]:*patch.outlets)x0[ghost]=x0[owner];
           comm.exchange(overlap.data(),components,2,2);
         }
       }

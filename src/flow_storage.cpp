@@ -10,6 +10,45 @@
 #include <cstdio>
 
 namespace hundun::detail {
+namespace {
+// Only roundoff-sized negative species are suppressed for the EOS.
+void eos_species(std::array<double,8>& y) {
+  double sum=0.;
+  for(int k=0;k<7;++k)sum+=std::abs(y[k]);
+  for(int k=0;k<7;++k)
+    if(y[k]<0. && -y[k]<=8.*std::numeric_limits<float>::epsilon()*sum)y[k]=0.;
+}
+} // namespace
+
+// Freeze the characteristic before transport, chemistry and pressure work.
+// In particular, a spray energy solve's pressure derivative is not c^-2.
+bool sample_outlet_sound(CoastBlock& a) {
+  const auto bc=predictor_boundary(a);
+  const auto g=flow_grid(a);
+  const auto* field=a.f("f")+a.pdf.flow*a.n;
+  const auto* extra=a.d("acoustic_h");
+  const auto* mass=a.d("acoustic_mass");
+  const auto* p=a.f("p");
+  a.outlet_sound.clear();
+  return impedance_faces(a,bc,g,[&](const ImpedanceFace& f){
+    const int j=f.owner;
+    std::array<std::array<double,8>,4> y;
+    for(int i=0;i<4;++i){
+      for(int k=0;k<8;++k)y[i][k]=field[j+(8*(i+1)+k)*a.n];
+      eos_species(y[i]);
+      y[i][7]+=extra[4*j+i];
+    }
+    AcousticState<4> state{};
+    if(!(mass[j]>0.) || !acoustic_state(a.acoustic_gas,y,a.back_pressure,p[j],p[j],0.,state))
+      return false;
+    // Carry the local isentropic exponent onto the actual stored inventory.
+    const double c=state.sound*std::sqrt(state.density/mass[j]);
+    if(!(c>0. && std::isfinite(c)))return false;
+    a.outlet_sound.emplace_back(j,c);
+    return true;
+  });
+}
+
 // Compare the mass sign used for transport with the signed post-work
 // state. These are advective snapshots, not a second energy source.
 bool report_exit(CoastBlock& a,const char* phase) {
@@ -104,13 +143,7 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
       const int off=j+8*(i+1)*n;
       for(int k=0;k<7;++k)y[i][k]=trial_y[off+k*n];
       y[i][7]=field[off+7*n];
-      // The legacy nitrogen closure is signed. Like PdfRecovery, use the
-      // positive part for EOS only, without modifying the transported moles.
-      double sum=0.;
-      for(int k=0;k<7;++k)sum+=std::abs(y[i][k]);
-      for(int k=0;k<7;++k)
-        if(y[i][k]<0. && -y[i][k]<=8.*std::numeric_limits<float>::epsilon()*sum)
-          y[i][k]=0.;
+      eos_species(y[i]);
       y[i][7]+=extra[4*j+i];
       if(pending)y[i][7]+=work.enthalpy_shift[j];
     }
@@ -231,6 +264,8 @@ bool prepare_radiation(CoastBlock& a,RadiationBoundary& law,const PredictorBound
   const auto* mass=a.d("acoustic_mass");
   const auto* sound=a.f("sound");
   std::vector<RadiationFace> data;
+  std::vector<OutletTangent> waves;
+  if(a.isentropic_outlet)waves.reserve(a.outlet_sound.size());
   double sum[5]{}; // air, mass per length, positive and negative base, masked ghosts
   if(a.liquid)bc.faces([&](int side,int,int p,int q,int mark) {
     if(mark==-1 && g.flag[p]==1)sum[0]+=(side%2?-1.:1.)*flux[side/2][side%2?q:p];
@@ -240,8 +275,18 @@ bool prepare_radiation(CoastBlock& a,RadiationBoundary& law,const PredictorBound
     double normal=0.;
     for(int k=0;k<3;++k)normal+=double(old[j+k*a.n])*f.area[k];
     normal*=f.sign/f.size;
-    if(!(mass[j]>0. && sound[j]>std::abs(normal)))return false;
-    const auto face=RadiationFace::from_owner(f.size,mass[j],sound[j],normal,gauge[j]);
+    RadiationFace face;
+    if(a.isentropic_outlet){
+      const auto index=waves.size();
+      if(index>=a.outlet_sound.size() || a.outlet_sound[index].first!=j)return false;
+      auto& tangent=waves.emplace_back();
+      if(!tangent.prepare(f.size,mass[j],a.outlet_sound[index].second,normal,gauge[j],a.back_pressure))
+        return false;
+      face=tangent.reference;
+    }else{
+      if(!(mass[j]>0. && sound[j]>std::abs(normal)))return false;
+      face=RadiationFace::from_owner(f.size,mass[j],sound[j],normal,gauge[j]);
+    }
     data.push_back(face);
     law.faces.push_back({j,f.ghost,0.,0.f});
     sum[1]+=face.weight;
@@ -261,8 +306,18 @@ bool prepare_radiation(CoastBlock& a,RadiationBoundary& law,const PredictorBound
     auto& entry=law.faces[i];
     const double shift=supply.offset(data[i].velocity);
     entry.base=data[i].mass(shift);
-    entry.slope=float(data[i].gain(shift));
-    valid&=data[i].valid(shift) && entry.slope>0.f && std::isfinite(entry.slope);
+    if(a.isentropic_outlet){
+      const auto& wave=waves[i];
+      entry.anchor=wave.mass(shift);
+      entry.gauge=wave.pressure;
+      entry.slope=float(wave.gain(shift));
+      valid&=wave.valid(shift);
+    }else{
+      entry.anchor=entry.base;
+      entry.slope=float(data[i].gain(shift));
+      valid&=data[i].valid(shift);
+    }
+    valid&=entry.slope>0.f && std::isfinite(entry.slope);
   }
   if(a.minimum(valid?1.f:0.f)==0.f)return false;
   if(trace && !a.rank)std::printf("RADIATION inlet_kg_s=%.14g vapor_kg_s=%.14g "
@@ -415,24 +470,28 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
     if(!bc.apply(c,f+c*n,{f,f+n,f+2*n},[&](float* v){a.exchange(v,2,true);},true))return false;
   if(!commit_impedance(a,bc,g,flux,trace))return false;
   if(trace && a.radiation_outlet){
-    double totals[4]{},normal_mach=0.;
+    double totals[5]{},normal_mach=0.;
     const auto* sound=a.f("sound");
     std::size_t index=0;
     if(!impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
       if(index>=work.radiation.faces.size())return false;
       const auto& law=work.radiation.faces[index++];
-      const double wave=law.slope*double(p[f.owner]);
+      const double wave=a.isentropic_outlet?law.flux(p[f.owner])-law.base:law.slope*double(p[f.owner]);
+      totals[4]+=law.flux(0.)-law.base;
       totals[0]+=law.base;
       totals[1]+=wave;
       totals[2]+=std::abs(f.sign*double(flux[f.axis][f.right])-law.base-wave);
       totals[3]+=law.slope;
       const double speed=std::abs(double(flux[f.axis][f.right]))/(f.size*g.interpolate(f.axis,f.left,mid));
       if(!std::isfinite(speed))return false;
-      normal_mach=std::max(normal_mach,speed/sound[f.owner]);
+      const double c=a.isentropic_outlet?a.outlet_sound[index-1].second:sound[f.owner];
+      normal_mach=std::max(normal_mach,speed/c);
       return true;
     }))return false;
-    if(MPI_Allreduce(MPI_IN_PLACE,totals,4,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
+    if(MPI_Allreduce(MPI_IN_PLACE,totals,5,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
     if(MPI_Allreduce(MPI_IN_PLACE,&normal_mach,1,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)return false;
+    if(!a.rank && a.isentropic_outlet)
+      std::printf("EXIT_TANGENT curvature_kg_s=%.14g pressure_kg_s=%.14g\n",totals[4],totals[1]-totals[4]);
     if(!a.rank)std::printf("EXIT_LAW base_kg_s=%.14g wave_kg_s=%.14g L1_kg_s=%.12g gain_kg_s_Pa=%.14g face_Ma=%.9g\n",
          totals[0],totals[1],totals[2],totals[3],normal_mach);
   }

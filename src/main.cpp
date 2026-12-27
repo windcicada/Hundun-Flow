@@ -112,7 +112,7 @@ void usage(int rank) {
               << "  hundun check <case-dir> [--dry-plan]\n"
               << "  hundun run <case-dir> --output <run-dir> --steps <N>"
                  " [--restart <restart-dir>] [--output-interval <N>]"
-                 " [--restart-interval <N>] [--solver-mode strict|coast] [--device cpu|cuda|cuda-resident] [--trace-stages] [--spray-prefix] [--spray-volume-control] [--acoustic [--mean-outlet | --radiation-outlet] [--reuse-amg]]"
+                 " [--restart-interval <N>] [--solver-mode strict|coast] [--device cpu|cuda|cuda-resident] [--trace-stages] [--spray-prefix] [--spray-volume-control] [--acoustic [--mean-outlet | --radiation-outlet | --isentropic-outlet] [--reuse-amg]]"
                  " [--visit-format legacy|xml] [--until <time>] [--monitor-interval <N>] [--diagnostics-interval <N>] [--max-dt <seconds>] [--observe-mg-cost]"
                  " [--initial-state p,T,Ux,Uy,Uz[,q...]]"
                  " [--restart-method-recovery] [--restart-source-case <case-dir>]"
@@ -123,10 +123,11 @@ void usage(int rank) {
               << "    initial-state is a uniform fresh state (Pa, K, m/s);"
                  " q values follow the scalar catalog; incompatible with restart\n"
               << "    max-dt adds an absolute ceiling to adaptive stepping; CFL bounds remain active\n"
-              << "    device defaults to cpu. CUDA requires single-rank JL4 gas, acoustic and IJ\n"
+              << "    device defaults to cpu. --device cuda requires single-rank JL4 gas, acoustic and IJ\n"
               << "    cuda-resident: native JL4, --solver-mode coast --acoustic, --mean-outlet or --radiation-outlet, one GPU\n"
               << "    reuse-amg reuses the pressure preconditioner within one acoustic JL4 gas sweep\n"
-              << "    radiation-outlet uses the current interior and supply (acoustic CPU)\n"
+              << "    isentropic-outlet uses a frozen-composition tangent (acoustic CPU, experimental)\n"
+              << "    radiation-outlet uses the current interior and supply (acoustic CPU or cuda-resident)\n"
               << "    mean-outlet relaxes mean back pressure (requires acoustic JL4)\n"
               << "    spray-prefix replays one original coupled spray step, skipping all daughters\n"
                  "    after the first depleted slot on each rank (default restores all live drops)\n"
@@ -428,6 +429,11 @@ int main(int argc, char* argv[]) {
       if (flag == "--reuse-amg") {
         parsed = !options.reuse_amg;
         options.reuse_amg = true;
+        continue;
+      }
+      if (flag == "--isentropic-outlet") {
+        parsed = !options.isentropic_outlet;
+        options.isentropic_outlet = true;
         continue;
       }
       if (flag == "--radiation-outlet") {

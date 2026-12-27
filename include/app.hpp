@@ -95,7 +95,8 @@ struct ApplicationRunOptions {
   bool reuse_amg{};    // reuse one hierarchy within each acoustic gas correction loop
   bool use_cuda{};     // request single-rank CUDA transport and pressure storage
   bool radiation_outlet{}; // signed convected acoustic outlet, reference rebuilt each step
-  bool resident_cuda{}; // explicit single-block resident JL4 path, exclusive with use_cuda
+  bool resident_cuda{}; // explicit single-GPU resident JL4 path, exclusive with use_cuda
+  bool isentropic_outlet{}; // CPU, local characteristic tangent with signed return flow
 };
 
 inline constexpr std::size_t kNumericalFailureMassFractionCapacity = 64U;

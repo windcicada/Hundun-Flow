@@ -115,13 +115,13 @@ bool start_storage(CoastBlock& a,bool resume,bool resident) {
   if(resume && a.radiation_outlet && a.liquid)outlet_moments(a,bc);
   if(a.radiation_outlet && !a.rank)
     std::printf("OUTLET state=%s reference=interior_supply backflow=local_product "
-                "restart_kind=%s\n",resume?"native":"import",a.restart_kind());
+                "restart_kind=%s\n",resume?"native":"import",a.manifest_kind());
   a.use_ij=true;
   a.pressure_reference=-1;
   if(!a.rank)std::printf("ACOUSTIC initial=%s p0_Pa=%.12g solver=%s boundary=%s inventory=harmonic work=%s experimental=1\n",
       resume?"native":absolute?"absolute_archive":"uniform_thermodynamic",a.back_pressure,
       resident?"cuda_gmres_diag":"IJ",
-      a.radiation_outlet?"radiation":a.mean_outlet?"mean_pressure":"impedance",a.liquid?"total_energy":"material");
+      a.isentropic_outlet?"isentropic":a.radiation_outlet?"radiation":a.mean_outlet?"mean_pressure":"impedance",a.liquid?"total_energy":"material");
   return true;
 #endif
 }

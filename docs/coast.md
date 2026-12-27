@@ -128,7 +128,7 @@ mpirun -np "$NP" ./hundun run "$CASE/input.d" --solver-mode coast --acoustic \
 <a id="radiation-outlet"></a>
 ### 随内场重建的亚声速辐射出口（实验性）
 
-在 CPU 上显式使用 `--solver-mode coast --acoustic --radiation-outlet`，或同时设置 `acoustic` 与 `radiation_outlet`。它与 `--mean-outlet` 互斥。适用范围为上述单出口的 JL4 气相及煤油喷雾路径。首次与续算要使用同一模式，见[气相](restart.md#gas-pressure)和[喷雾检查点](restart.md#spray-native)。原档面通量仍参与首次输运，原档虚点速度不再决定后续参考状态。默认选择保持不变。
+在 CPU 上显式使用 `--solver-mode coast --acoustic --radiation-outlet`，或同时设置 `acoustic` 与 `radiation_outlet`。它与 `--mean-outlet` 互斥。适用范围为上述单出口的 JL4 气相及煤油喷雾路径。首次与续算要使用同一模式，见[气相](restart.md#gas-pressure)和[喷雾检查点](restart.md#spray-native)。气相从原程序物理档起步时，根据恢复的格心场与边界重建首次输运的面通量。原生续算直接沿用已提交的面通量。辐射出口每步从内部状态和供给量重建参考值，见[初始压力与速度诊断](restart.md#mechanical-handover)。默认选择保持不变。
 
 1. 以外法向为正。用步首内侧的库存密度 H、表压 p、法向速度 u 和本轮刷新后的声速 c，构造参考密度 `H − p/c²` 和速度 `u − p/(H c)`。表压相对于输入参考压，采用一维出射小扰动关系。以参考密度乘面面积为权重，正、负参考流量之和分别记 P、N，单位 kg/s。
 2. 供给 S 为给定空气和气态燃料，喷雾路径则为本步空气流入加实际传给气相的蒸发源。若 P + N 大于 S，仅将正向参考速度乘以 `(S − N)/P`。否则按总权重将缺额换算为一致的速度增量。只约束参考项，保留压力导致的正反流。这里采用即时供给，未建模供给扰动到出口的传播延迟。
@@ -136,6 +136,16 @@ mpirun -np "$NP" ./hundun run "$CASE/input.d" --solver-mode coast --acoustic \
 4. 气相沿用下节的输运和物性处理。回流标量按内侧状态外推，假定短时回灌同种介质。`EXIT_STATE` 的 `transport` 与 `commit` 分别记录步首和步末的面量。`inward_kg_s` 为流入量的正值，`inward_h_W` 为该流量乘内侧比焓的积分，含生成焓。`outward_owner_inward_kg_s` 单列内侧法向速度非负的回流面合计流入量。它们描述瞬时状态，隐式输运的边界收支需另核。`h_mean_gap_faces` 和 `h_var_gap_faces` 分别记录出口虚点与内侧焓均值、已启用的焓方差不相等的面数。若下游卷入冷空气，需要独立的外界热状态和组分。
 
 本选项只验证线性正入射和短时数值响应。三维斜入射、横向波动、持续回灌和实际背压仍需独立验证。不能用出口方程自身的代回误差估计反射率。
+
+<a id="isentropic-outlet"></a>
+### 等熵特征出口（实验性，CPU）
+
+在支持辐射出口的原始算例上使用 `--solver-mode coast --acoustic --isentropic-outlet`，或设置 `acoustic` 和 `isentropic_outlet`。该选项单独使用，不叠加其他出口选项。默认值关闭。
+
+- 每步在输运前，从内点四个物理场的组分、焓及低位尾数求定组分声学导数。以实际库存密度 H、绝压 P、声速 c 计算局部指数 Hc²/P，将内点等熵简单波回推至给定背压。该指数仅在当前局部波程内冻结。喷雾的总能压力响应仍用于方程投影。
+- 在参考状态匹配与辐射出口相同的当步供给。将速度偏移加到参考和步首状态。步首压力 pₐ 处的质量通量为 A H U，关于表压的局部导数为 G = A(1 + U/c)/c，U 是加上偏移后的步首外向法向速度。两轮采用同一条切线 A H U + G(p − pₐ)。参考及步首均须亚声速，校正后检查面量对应的法向马赫数，声速取自步首。
+- `EXIT_LAW` 把参考供给和其余响应分开记录。`EXIT_TANGENT` 的 `curvature_kg_s` 是线性截距与参考供给的差，`pressure_kg_s` 是各面 Gp 之和，两者相加为 `wave_kg_s`。单看压力项不能确定净流量。
+- 回流使用相邻内点的介质。第二遍输运前用当前迭代组分和焓刷新开放面虚点，供上风模板使用，时间源与随机增量保持不变。此设定不描述已知外部气体的再卷吸，也不能保证无反射。切换时见[检查点说明](restart.md#gas-pressure)。
 
 ### 与平均压力及辐射出口配套的气相状态处理
 

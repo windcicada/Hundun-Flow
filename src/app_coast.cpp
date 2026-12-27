@@ -59,6 +59,11 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   }
   std::string file,sha,phase,closure,backend="auto",thermal="auto",limiter="shared";
 #endif
+  // The resident outlet uses the linear radiation law. Check before
+  // isentropic and linear radiation share the internal signed-flow flag.
+  if ((options.isentropic_outlet && (options.use_cuda || options.resident_cuda)) ||
+      (options.resident_cuda && options.reuse_amg))
+    return {StatusCode::invalid_plan,10511U};
   int device_ranks=0;
   if ((options.use_cuda || options.resident_cuda) && (MPI_Comm_size(comm,&device_ranks)!=MPI_SUCCESS ||
                            (device_ranks!=1 && !options.resident_cuda) ||
@@ -68,7 +73,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   }
   a.acoustic=options.acoustic;
   a.mean_outlet=options.mean_outlet;
-  a.radiation_outlet=options.radiation_outlet;
+  a.isentropic_outlet=options.isentropic_outlet;
+  a.radiation_outlet=options.radiation_outlet || a.isentropic_outlet;
   a.reuse_amg=options.reuse_amg;
   if(a.reuse_amg && (!a.acoustic || coupled)) {
     if(!a.rank) std::fprintf(stderr,"--reuse-amg requires the acoustic JL4 gas path\n");
@@ -174,6 +180,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
       c.growth=input.time_step_growth_limit;
     }
   }
+  const bool trace_import=trace && a.acoustic && !coupled && !a.archive_absolute &&
+                          input.read_restart && options.restart_directory.empty();
   // These values determine the communication schedule across blocks.
   if (a.acoustic) {
     a.back_pressure=input.pressure;
@@ -185,6 +193,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
                   a.acoustic_gas.minimum_temperature,a.acoustic_gas.maximum_temperature);
 #endif
     model.acoustic=true;
+    if (trace_import) trace_import_pressure(a);
     if (!start_storage(a,!options.restart_directory.empty(),options.resident_cuda))
       return {StatusCode::invalid_case,10511U};
   }
@@ -243,7 +252,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
                 a.acoustic ? "gauge" : a.compress_row() ? "absolute" : "mechanical",
                 a.fixed_pressure() ? "reference" : "absolute",
                 a.acoustic ? (c.spray ? "total_energy" : "material") : a.compress_row() ? "pdf" : "none",int(a.compress_row()),
-                a.radiation_outlet ? "radiation" : a.mean_outlet ? "mean_pressure" : a.acoustic ? "impedance" : a.liquid ? "balanced" :
+                a.isentropic_outlet ? "isentropic" : a.radiation_outlet ? "radiation" : a.mean_outlet ? "mean_pressure" : a.acoustic ? "impedance" : a.liquid ? "balanced" :
                 a.compress_row() ? "pressure" : "zero_gradient",
                 a.smooth_flux() ? "smooth" : "cartesian",
                 a.routes ? "routed" : a.prescribe_air() ? "prescribed" : "interpolated",
@@ -289,6 +298,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
 #endif
     if (!archive.screen.open(a,archive.log,c.step)) return {StatusCode::invalid_case,10512U};
     log.screen=&archive.screen;
+    if (trace_import) trace_import_velocity(a);
     if (trace && !coupled) trace_coast_start(a,input);
     archive.start=MPI_Wtime();
     if (!a.rank) std::printf("ARCHIVE startup_s=%.6f\n",archive.start-start);

@@ -14,6 +14,16 @@
 
 流动与 PDF 写出开关成对启用。满足保存间隔或停止条件时先写暂存目录，待所有分区写完，保留上代目录 `Restart.before.<step>`，再发布新 `Restart`。续算只需在同一网格下对准本代目录，使用相同分区和配套文件。存储空间应覆盖保留的代次。
 
+<a id="mechanical-handover"></a>
+### 初始压力与速度诊断
+
+从固定热力学压力的 JL4 气相原档首次切换到 `--acoustic` 时，增加 `--trace-stages` 可在第一步之前读取两条记录。二者均只统计本分区拥有的流体单元，再做全域归约。
+
+- `ACOUSTIC_IMPORT` 给出原机械压力的极值和算例热力学压力，单位 Pa。初始表压置零，原档格心速度保留。程序用恢复的状态重建面通量。原程序上一步修正后的面通量不能从格心速度精确还原。
+- `ACOUSTIC_PRIOR` 给出四个物理随机场的调和密度积分 `H_kg` 和从辅助场重建的 `recovered_aux_kg`，单位 kg。两者对应同一初始时刻，其差不可作为单步储量变化。若原档含已加载的统计历史，`seconds` 为累计时长。各方向 `du_*_m_s` 给出瞬时速度相对本单元历史时均的偏移。`du_rms_m_s` 为三分量偏移平方和的均方根，`prior_rms_m_s` 为历史三分量方差之和的全域加权平均再开方。各项权重均为导入时的物理单元质量。缺少历史时记录 `velocity_history=unavailable`。
+
+原档中相干的速度偏移可在切换后产生压力波。可结合上一步出口记录、首步面通量和库存变化判断。诊断保留实际速度、随机过程和出口条件。绝压导入与原生恢复沿用各自的压力和时层语义。
+
 ## 本程序连续性复核
 
 ```sh
@@ -43,8 +53,9 @@ mpirun -np "$NP" ./hundun run input.d --steps 1 --restart ../run/coast.restart -
 | `--acoustic` | `coast-jl4-acoustic-iem` | `coast-jl4-acoustic-tcr` | 各面按首次导入得到的法向参考速度 |
 | `--acoustic --mean-outlet` | `coast-jl4-mean-iem` | `coast-jl4-mean-tcr` | 步末提交的下一步参考速度，所有进程共用一个双精度值，单位 m/s |
 | `--acoustic --radiation-outlet` | `coast-jl4-radiation-iem` | `coast-jl4-radiation-tcr` | 保留实际面通量，逐步从内场和供给重建参考项 |
+| `--acoustic --isentropic-outlet` | `coast-jl4-isentropic-iem` | `coast-jl4-isentropic-tcr` | 步首重建局部冻结特征，保留实际面量 |
 
-检查点包括实际库存密度、焓低位、表压、面通量、随机历史和已有的统计状态。Scheme D 还保存动态混合历史。[平均压力松弛](coast.md#mean-outlet)对输入流量作身份核对。[辐射出口](coast.md#radiation-outlet)使用单独的标识。不同出口的检查点不能互换。改变出口模型时从原物理档另开目录，单独记录初始过渡。
+检查点包括实际库存密度、焓低位、表压、面通量、随机历史和已有的统计状态。Scheme D 还保存动态混合历史。[平均压力松弛](coast.md#mean-outlet)对输入流量作身份核对。[辐射出口](coast.md#radiation-outlet)使用单独的标识。[等熵特征出口](coast.md#isentropic-outlet)与辐射出口共享物理状态和分区哈希格式，清单标识不同。显式选用等熵特征出口可以读取同一算例的原辐射档。程序记录 `OUTLET_TRANSFER`，按一次更换边界的续算处理，另设输出目录，不能作为同算法恢复证据。原辐射出口不读取等熵特征档。其他出口之间仍须从原物理档另开目录。
 
 平均压力出口沿用原生档布局。恢复时保留已提交的场值和焓低位。在修订的输运与低温物性路径中，历史档未保存的新重叠层由邻区解重新交换，后续的焓反演也可能与旧解不同。已被旧热恢复改写的焓无法从旧档恢复。跨版本接续应记录切换步。同版连续与同版恢复才用于检验重启动一致性。
 
@@ -53,7 +64,7 @@ mpirun -np "$NP" ./hundun run input.d --steps 1 --restart ../run/coast.restart -
 <a id="spray-native"></a>
 ## 原生喷雾连续性与恢复（实验性）
 
-`coast-kerosene-tcr`、`coast-kerosene-acoustic` 和 `coast-kerosene-radiation` 使用不同的压力和历史语义。使用[续算命令](coast.md#acoustic)指定同一个原算例，物理分区数不变。首次导入按分区初始化液滴随机流和混合状态。原生恢复先读原物理档绑定几何、机理、入口和控制量，再以原生状态替换动态量。禁止用原程序的固定压力档替代有限压缩性检查点。GTMC 的 `coast-jl4-acoustic-iem` 同样与常规检查点隔离。
+`coast-kerosene-tcr`、`coast-kerosene-acoustic` 和 `coast-kerosene-radiation` 使用不同的压力和历史语义。`coast-kerosene-isentropic` 也按上述规则只允许从同类或辐射出口清单接续。使用[续算命令](coast.md#acoustic)指定同一个原算例，物理分区数不变。首次导入按分区初始化液滴随机流和混合状态。原生恢复先读原物理档绑定几何、机理、入口和控制量，再以原生状态替换动态量。禁止用原程序的固定压力档替代有限压缩性检查点。GTMC 的 `coast-jl4-acoustic-iem` 同样与常规检查点隔离。
 
 完整一代包含 `coast.<step>` 清单、所有 `state<step>.<rank>.bin` 及喷雾的 `spray.<step>/`。清单最后发布。`coast.restart` 指向本目录最近成功发布的一代。分区摘要包含气相场、实际面通量、气液时钟关联、动态混合矩阵和滤波历史、颗粒随机流及其缓存正态样本、液滴和交换源摘要。有限压缩性另存各场焓的浮点余量 J/kg、H 质量密度 kg/m³。只有固定参考阻抗保存各面参考速度 m/s。辐射出口在新步得到真实蒸发量后重建参考项。喷雾辐射出口在压力功更新后同步开放面虚点的焓均值和方差，读取早期同标识的检查点时也从已提交的内侧值重建这两个派生量。恢复后用已提交的面通量，液滴新一步重新生成交换量。
 

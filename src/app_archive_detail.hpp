@@ -25,6 +25,8 @@ std::uint64_t coast_case_id(const CoastBlock&,const CoastCase&);
 void coast_controls(CoastBlock&,const CoastCase&);
 void allocate_coast_fields(CoastBlock&);
 void trace_coast_start(CoastBlock&,const CoastCase&);
+void trace_import_pressure(CoastBlock&);
+void trace_import_velocity(CoastBlock&);
 void open_coast_archive(CoastBlock&, const ApplicationRunOptions&, CaseConfig&, ReactingModel&, CoastArchive&);
 bool save_coast_archive(CoastBlock&, const CaseConfig&, CoastArchive&, CoastStepLog&, bool, bool saved=false);
 }  // namespace hundun::detail

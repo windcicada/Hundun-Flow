@@ -12,6 +12,32 @@ using namespace hundun::detail;
 namespace {
 void check(bool ok) { if (!ok) std::abort(); }
 
+void outlet_tangent() {
+  constexpr double A=.003,back=100000.,rho=1.1,k=1.32;
+  const double c=std::sqrt(k*back/rho);
+  for(double u:{-45.,0.,75.})for(double p:{-5000.,0.,8000.}){
+    const auto state=[&](double gauge){
+      const double r=rho*std::pow(1.+gauge/back,1./k);
+      const double a=std::sqrt(k*(back+gauge)/r);
+      const double speed=u+2.*(a-c)/(k-1.);
+      OutletTangent face;
+      check(face.prepare(A,r,a,speed,gauge,back));
+      return face;
+    };
+    const auto face=state(p);
+    check(std::abs(face.reference.velocity-u)<1.e-10);
+    check(std::abs(face.reference.weight-A*rho)<1.e-14);
+    check(std::abs(face.reference.sound-c)<1.e-10);
+    for(double shift:{0.,7.}){
+      constexpr double dp=.1;
+      const double deriv=(state(p+dp).mass(shift)-state(p-dp).mass(shift))/(2.*dp);
+      check(face.valid(shift));
+      check(std::abs(deriv/face.gain(shift)-1.)<1.e-8);
+      if(p==0.)check(std::abs(face.mass(shift)-face.reference.mass(shift))<1.e-14);
+    }
+  }
+}
+
 void radiation_profile() {
   const std::array faces{
     RadiationFace::from_owner(.003,1.25,400.,80.,800.),
@@ -167,6 +193,7 @@ double wave(double c) {
 int main() {
   mean_outlet();
   radiation_profile();
+  outlet_tangent();
   convected_pulse();
   PdfRecovery<1,4> model{};
   model.gas_constant=8314.;model.minimum_temperature=100.;
