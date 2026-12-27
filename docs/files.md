@@ -298,6 +298,8 @@
 | [`src/device_chem.cu`](../src/device_chem.cu) | 按原时层调度混合、活跃反应器批次、反应回填和物性更新。 | [`mix`](../src/device_chem.cu#L264)、[`react`](../src/device_chem.cu#L292)、[`refresh`](../src/device_chem.cu#L315) |
 | [`src/device_flow_detail.hpp`](../src/device_flow_detail.hpp) | 声明动量与混合分数方程装配输入。 | [`FlowMaterial`](../src/device_flow_detail.hpp#L11) |
 | [`src/device_flow.cu`](../src/device_flow.cu) | 装配投影前的动量与标量线性系统。 | [`prepare_flow`](../src/device_flow.cu#L297)、[`assemble_flow`](../src/device_flow.cu#L304) |
+| [`src/device_gmres_detail.hpp`](../src/device_gmres_detail.hpp) | 声明常驻小网格压力解、工作区和回写误差。 | [`PressureWork`](../src/device_gmres_detail.hpp#L19)、[`PressureResult`](../src/device_gmres_detail.hpp#L12) |
+| [`src/device_gmres.cu`](../src/device_gmres.cu) | 求解单块有储量的压力修正方程，采用右对角预条件 GMRES(50)，核对高低位回写误差。 | [`cycle`](../src/device_gmres.cu#L110)、[`solve_pressure`](../src/device_gmres.cu#L216) |
 
 ### 线性系统与预条件
 

@@ -27,6 +27,7 @@ if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)
     src/device_chem.cu
     src/device_cuda.cu
     src/device_flow.cu
+    src/device_gmres.cu
     src/device_pdf.cu
     src/device_pressure.cu
     src/device_resident.cu
