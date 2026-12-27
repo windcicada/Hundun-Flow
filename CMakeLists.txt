@@ -101,6 +101,7 @@ set(hundun_coast
   src/spray_coast_step.cpp
   src/app_coast.cpp
   src/app_resident.cpp
+  src/app_slabs.cpp
   src/device_image.cpp
   src/device_input.cpp
   src/device_material.cpp

@@ -62,8 +62,8 @@ void traffic(const device::Resident& run,int step) {
 }
 }  // namespace
 
-bool GasRun::open(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) try {
-  if(!a.local_transport() || !a.use_ij || a.reuse_amg || a.archive_absolute==a.scheme_d ||
+bool GasBlock::bind(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) try {
+  if(!a.use_ij || a.reuse_amg || a.archive_absolute==a.scheme_d ||
      a.has("sample_clock") || !a.mean_outlet || !a.acoustic ||
      random_seed_length()!=8 || *a.i("istep")!=c.step || c.sweeps<1)
     return unsupported("pressure, history or random stream");
@@ -84,11 +84,11 @@ bool GasRun::open(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) try 
   gas.monitor=arena.make<device::Observation>(device::monitor_blocks(count,gas.patch.count));
   gas.reactors.sample=arena.make<device::material::MixSample>(count);
   gas.flow.storage.budget=arena.make<device::material::Budget>(count);
-  if(!device::enable_timing(*run,c.sweeps))return unsupported("stream timing");
-  std::printf("CUDA_RESIDENT device=%s compute=%d.%d runtime=%d driver=%d cells=%d fluid=%d "
+  if(!a.rank && !device::enable_timing(*run,c.sweeps))return unsupported("stream timing");
+  std::printf("CUDA_RESIDENT slab=%d device=%s compute=%d.%d runtime=%d driver=%d cells=%d fluid=%d "
               "gas=jl4 mixing=%s integrator=bdf22 pressure=gmres50_diagonal "
               "outlet=mean seed=gfortran_xoshiro fields=4\n",
-              info.name,info.major,info.minor,info.runtime,info.driver,count,info.fluid,
+              a.rank,info.name,info.major,info.minor,info.runtime,info.driver,count,info.fluid,
               a.scheme_d ? "tcr" : "iem");
   return true;
 } catch(const std::exception& e) {
@@ -96,22 +96,31 @@ bool GasRun::open(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) try 
   return false;
 }
 
+bool GasRun::open(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) {
+  int ranks=0;
+  if(MPI_Comm_size(a.comm,&ranks)!=MPI_SUCCESS || a.blocks_x!=ranks ||
+     a.blocks_z!=1 || a.routes || ranks>2)return unsupported("x slab layout");
+  paired=ranks==2;
+  if(paired)return bind_pair(a,c,m);
+  return a.local_transport() && bind(a,c,m);
+}
+
 Status GasRun::advance(CoastBlock& a,CaseConfig& c,CoastStepLog& log,
                        LocalPhaseTimer<9U>& timer,bool trace) try {
-  if(!run || !log.screen || device::committed(*run)!=c.step || a.dt!=gas.input.dt)
+  if(!log.screen || (!paired && (!run || device::committed(*run)!=c.step || a.dt!=gas.input.dt)))
     return {StatusCode::invalid_plan,10513U};
   timer.phase(2U);
   const double start=MPI_Wtime();
   log.dt_before=a.dt;
-  if(!device::advance_gas(*run,gas,data)) {
+  if(!(paired ? advance_pair(a,c.step) : device::advance_gas(*run,gas,data))) {
     std::fprintf(stderr,"cuda-resident: step=%d phase=%d batches=%d chemistry=%d "
                  "cell=%d pressure=%d thermal=%d monitor=%d\n",c.step+1,int(data.phase),
                  data.batches,data.chemistry.error,data.chemistry.cell,data.motion.fault,
                  data.motion.thermal,data.totals.bad);
     return {StatusCode::invalid_plan,10518U};
   }
-  a.dt=gas.input.dt;
-  c.step=device::committed(*run);
+  a.dt=data.control.dt;
+  ++c.step;
   c.time+=a.dt;
   *a.i("istep")=c.step;
   *a.f("dtim")=a.dt;
@@ -145,15 +154,16 @@ Status GasRun::advance(CoastBlock& a,CaseConfig& c,CoastStepLog& log,
       p.valid=source.valid;
       flow+=source.iterations;
     }
-    if(trace) {
+    if(trace && !a.rank) {
       const auto& b=line.balance[line.checks-1];
       std::printf("CUDA_BALANCE step=%d outer=%zu corrections=%d rhs_kg_s=%.12g "
                   "L1_kg_s=%.12g Hdot_kg_s=%.12g exit_kg_s=%.12g\n",
                   c.step,i+1,line.solves,b.residual,b.absolute,b.storage,b.outflow);
     }
   }
+  log.screen->capture_device(paired ? partial[a.rank] : data.totals,data.times,seconds);
+  if(a.rank)return {};
   if(a.scheme_d)mixing_report(a,c.step-1,data);
-  log.screen->capture_device(data.totals,data.times,seconds);
   if(a.scheme_d)std::fputs(a.tcr_report.c_str(),stdout);
   if(trace)std::printf("CUDA_STORAGE step=%d work_J=%.12g energy_error_peak_J_kg=%.12g "
                        "residual_kg_s=%.12g L1_kg_s=%.12g\n",c.step,data.totals.work,
@@ -169,7 +179,10 @@ Status GasRun::advance(CoastBlock& a,CaseConfig& c,CoastStepLog& log,
               r.active,r.steps,r.evaluations,r.jacobians,r.limited,5*log.flow.size(),flow,
               t[S::boundary],t[S::transport]+t[S::mix]+t[S::react]+t[S::thermal],
               t[S::momentum]+t.projection(),seconds);
-  if(trace)traffic(*run,c.step);
+  if(trace) {
+    traffic(*run,c.step);
+    if(paired)traffic(*adjacent.run,c.step);
+  }
   return {};
 } catch(const std::exception& e) {
   std::fprintf(stderr,"cuda-resident step: %s\n",e.what());
@@ -177,7 +190,11 @@ Status GasRun::advance(CoastBlock& a,CaseConfig& c,CoastStepLog& log,
 }
 
 bool GasRun::output(CoastBlock& a,bool visit) try {
-  if(!run || !device::publish_image(a,*run,gas,visit))return false;
+  if(paired) {
+    if(!output_pair(a,visit))return false;
+    if(a.rank)return true;
+    traffic(*adjacent.run,device::committed(*adjacent.run));
+  } else if(!run || !device::publish_image(a,*run,gas,visit))return false;
   traffic(*run,device::committed(*run));
   return true;
 } catch(const std::exception& e) {

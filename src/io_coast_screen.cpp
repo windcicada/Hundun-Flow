@@ -546,7 +546,7 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
   Budget local, global;
   try {
     if(options_.resident) {
-      if(!observed_ || !times_ || !(seconds_>0.) || ranks_!=1 || step-previous_!=1)
+      if(!observed_ || !times_ || !(seconds_>0.) || step-previous_!=1)
         throw std::runtime_error("missing resident step summary");
       std::copy_n(observed_->sums,Budget::nq,local.sums.begin());
       std::copy_n(observed_->flows,Budget::nf,local.flows.begin());
@@ -560,6 +560,11 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
     ok=false;
   }
   if (!a.minimum(ok ? 1.f : 0.f)) return false;
+  double delta[2]{};
+  if(options_.resident) {
+    double local_change[]={observed_->change,observed_->owner_change};
+    if(MPI_Reduce(local_change,delta,2,MPI_DOUBLE,MPI_SUM,0,a.comm)!=MPI_SUCCESS)return false;
+  }
   const int quantities=(a.acoustic || a.liquid || a.shared) ? Budget::nq :
       (a.has("inlet_blend") ? Budget::face_inlet : Budget::fuel_loss);
   if (MPI_Reduce(local.sums.data(),global.sums.data(),quantities,MPI_DOUBLE,MPI_SUM,0,a.comm)!=MPI_SUCCESS ||
@@ -585,8 +590,8 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
     if (options_.screen_enabled) {
       print_equations(summary,a.pdf,flow,pdf);
       if (a.scheme_d) summary<<a.tcr_report;
-      const double change=options_.resident ? observed_->change : t.mass-mass_;
-      const double owners=options_.resident ? observed_->owner_change : t.owner_mass-owner_mass_;
+      const double change=options_.resident ? delta[0] : t.mass-mass_;
+      const double owners=options_.resident ? delta[1] : t.owner_mass-owner_mass_;
       print_balance(summary,global,t,options_,step,time,interval,change,owners);
       summary<<std::string(88,'=')<<"\n STEP SUMMARY\n"<<std::string(88,'-')
              <<"\n      istep       time[s]       dt[us]       cpu[s]\n";

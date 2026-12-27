@@ -22,6 +22,7 @@ bool bind_faces(Arena& arena,CoastBlock& a,FlowGeometry& geo) {
   for(auto& face:faces)face.mark=-100;
   bool valid=true,has_outlet=false;
   bc.faces([&](int side,int slot,int p,int,int mark) {
+    if(mark==-100 && side<2 && a.blocks_x>1)return;
     if(mark!=-1 && mark!=-2 && mark!=-5) {
       valid=false;
       return;
@@ -34,7 +35,7 @@ bool bind_faces(Arena& arena,CoastBlock& a,FlowGeometry& geo) {
     std::copy_n(data,5,face.value);
     if(mark==-2 && bc.fluid[p]==1)has_outlet=true;
   });
-  if(!valid || !has_outlet)return false;
+  if(!valid || (!has_outlet && a.blocks_x==1))return false;
   geo.patch=arena.init(faces);
   return true;
 }
@@ -59,7 +60,7 @@ bool bind_controls(CoastBlock& a,const CaseConfig& c,Motion& flow) {
 
 bool bind_motion(Arena& arena,CoastBlock& a,const CaseConfig& c,const ReactingModel& model,
                  GasStep& step) {
-  if(a.blocks_x!=1 || a.blocks_z!=1 || a.routes || a.liquid || a.shared || c.spray ||
+  if(a.blocks_x<1 || a.blocks_z!=1 || a.routes || a.liquid || a.shared || c.spray ||
      !a.acoustic || !a.mean_outlet || a.radiation_outlet ||
      !model.acoustic || a.scheme_d!=model.scheme_d || a.archive_absolute!=model.compressible ||
      a.scheme_d==a.archive_absolute || a.pdf.species!=JlSpecies::count ||
@@ -119,8 +120,9 @@ bool bind_motion(Arena& arena,CoastBlock& a,const CaseConfig& c,const ReactingMo
   projection.remainder=arena.make<float>(full);
   projection.rows=arena.make<PressureRow>(cells);
   projection.fault=arena.zero<int>(1);
-  flow.totals=arena.make<PressureTotals>(pressure_blocks(cells));
   flow.solution=arena.make<double>(cells);
+  if(a.blocks_x>1)return true;  // Projection owns the domain-wide Krylov workspace.
+  flow.totals=arena.make<PressureTotals>(pressure_blocks(cells));
   flow.work.size=pressure_workspace(cells);
   flow.work.vectors=arena.make<double>(flow.work.size);
   flow.work.result=arena.make<PressureResult>(1);

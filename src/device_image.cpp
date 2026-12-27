@@ -19,7 +19,7 @@ using Word=unsigned long long;
 static_assert(sizeof(Word)==8 && alignof(Word)>=alignof(double));
 
 bool supports_image(const CoastBlock& a,Layout l) {
-  return a.rank==0 && a.blocks_x==1 && a.blocks_z==1 && !a.routes &&
+  return a.rank>=0 && a.rank<a.blocks_x && a.blocks_z==1 && !a.routes &&
          a.acoustic && a.mean_outlet && !a.radiation_outlet && !a.liquid &&
          !a.variable_gas && !a.shared && a.scheme_d!=a.archive_absolute && !a.has("sample_clock") &&
          a.pdf.fields==JlSpecies::fields && a.pdf.species==JlSpecies::count &&
@@ -63,7 +63,7 @@ bool transfer_image(CoastBlock& a,Layout l,Fields f,bool publish) {
     pair("field_temperature",f.temperature,n*(l.fields+1)),
     pair("field_hdot",f.hdot,n*(l.fields+1)),
     pair("fsc",f.mean,n*(l.species+1)), pair("xrand",f.noise,3*l.fields),
-    l.tcr ? pair("tcr_branch",f.branch,n) : Segment{}, pair("random",f.random,8)
+    l.tcr ? pair("tcr_branch",f.branch,n) : Segment{}, a.rank ? Segment{} : pair("random",f.random,8)
   };
   // Check the complete mapping before changing any host state.
   for(const auto& x:parts)if(x.bytes && (!x.host || !x.image))return false;
