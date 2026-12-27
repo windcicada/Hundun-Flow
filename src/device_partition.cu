@@ -8,6 +8,7 @@
 #include "device_domain.cuh"
 
 #include <cmath>
+#include <cstdio>
 #include <type_traits>
 #include <utility>
 
@@ -259,7 +260,7 @@ struct Solve {
   Batch batch;
   dim3 tiles,lanes,links;
 
-  bool running() const {return true;} // lane masks remain on device
+  [[maybe_unused]] bool running() const {return true;} // lane masks remain on device
 
   template<Reduction op>
   void reduce() const {
@@ -279,6 +280,20 @@ struct Solve {
     multiply<first><<<tiles,threads,0,stream>>>(group);
   }
 };
+
+// The call chain below is shared with an in-kernel schedule. Instantiate
+// the host launch methods in both compilation passes. Otherwise the CUDA
+// front end can omit the kernels only referenced inside iterate<Solve>.
+template void Solve::reduce<Reduction::rho>() const;
+template void Solve::reduce<Reduction::projection>() const;
+template void Solve::reduce<Reduction::omega>() const;
+template void Solve::reduce<Reduction::peak>() const;
+template void Solve::write<Update::search>() const;
+template void Solve::write<Update::first>() const;
+template void Solve::write<Update::second>() const;
+template void Solve::write<Update::best>() const;
+template void Solve::apply<true>() const;
+template void Solve::apply<false>() const;
 
 // For a small pair, one CTA owns a lane across both ranks. No inter-CTA
 // barrier is needed: factorization is complete and publication waits for
@@ -385,7 +400,9 @@ bool solve_partitions(cudaStream_t stream,TransportGroup g,const Batch& batch) {
   exchange<true><<<solve.links,threads,0,stream>>>(g);
   solve.reduce<Reduction::check>();
   solve.write<Update::publish>();
-  return cudaGetLastError()==cudaSuccess;
+  auto error=cudaGetLastError();
+  if(error!=cudaSuccess)std::fprintf(stderr,"group launch: %s\n",cudaGetErrorString(error));
+  return error==cudaSuccess;
 }
 
 struct LinearGroup {
@@ -437,11 +454,22 @@ bool solve_fields(Domain& d,const Batch& batch,int first,Result& out) {
     if(!step.trial.f || first>step.layout.slots-batch.count)return false;
     select_field<<<1,1,0,d.stream>>>(d.linear->part,r,step.trial.f+first*step.work.grid.full);
   }
-  if(cudaGetLastError()!=cudaSuccess || !solve_partitions(d.stream,g,batch) ||
-     !read_scalars(d.root(),&out,g.result,sizeof(out)))return false;
+  const auto start_error=cudaGetLastError();
+  const bool completed=start_error==cudaSuccess && solve_partitions(d.stream,g,batch);
+  if(!completed || !read_scalars(d.root(),&out,g.result,sizeof(out))) {
+    std::fprintf(stderr,"CUDA transport: unable to complete rank group for slot %d (%d ranks, %d links)\n",
+                 first,g.ranks,g.links);
+    return false;
+  }
   count_linear(d.root(),batch.count);
   for(int j=0;j<batch.count;++j)
-    if(out.lane[j].valid!=1 || !std::isfinite(out.residual[j]))return false;
+    if(out.lane[j].valid!=1 || !std::isfinite(out.residual[j])) {
+      const auto& s=out.lane[j];
+      std::fprintf(stderr,"CUDA transport: slot=%d ranks=%d valid=%u iterations=%u scale=%.9g "
+                   "initial=%.9g last=%.9g true_abs=%.9g\n",first+j,g.ranks,s.valid,
+                   s.iterations,batch.control[j].scale,s.initial,s.error,out.residual[j]);
+      return false;
+    }
   return true;
 }
 
