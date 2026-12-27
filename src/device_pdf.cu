@@ -6,6 +6,7 @@
 
 #include "device_pdf_detail.hpp"
 #include "device_state.cuh"
+#include "device_domain.cuh"
 #include "linsys_bicgstab_detail.hpp"
 
 #include <cmath>
@@ -66,11 +67,14 @@ __device__ float distance(const PdfTransport& a,int p,int s) {
 
 // Metric/volume belong to the low cell. Flux belongs to the high one.
 // TVD uses unmasked coefficients, even beside a physical boundary.
-__device__ float tvd_face(const Mesh& g,const PdfTransport& a,const float* values,
+__device__ float tvd_face(const Mesh& g,const PdfTransport& a,const float* values,const float* shared,
                           int d,int s,int p,float flux,bool low,bool high) {
   const auto& axis=a.axis[d];
   const float w=axis.weight[p];
-  const float ga=diffusivity(a,p),gb=diffusivity(a,p+s);
+  // The cross-diffusion copy is masked only on physical ghosts. Use
+  // unmasked values there, and the exchanged coefficient at a rank cut.
+  const float ga=shared && !low ? shared[p] : diffusivity(a,p);
+  const float gb=shared && !high ? shared[p+s] : diffusivity(a,p+s);
   const bool open=a.fluid[p]>=.5f,next=a.fluid[p+s]>=.5f;
   float gamma=w*ga+(1.f-w)*gb;
   if(open!=next)gamma=open ? ga : gb;
@@ -96,7 +100,7 @@ __device__ float tvd_face(const Mesh& g,const PdfTransport& a,const float* value
 }
 
 __global__ void update_faces(Mesh g,PdfTransport a,const float* values,
-                             const float* flux,float* face) {
+                             const float* flux,const float* shared,float* face) {
   const int cell=int(blockIdx.x*blockDim.x+threadIdx.x);
   if(cell>=g.inside)return;
   const int d=int(blockIdx.y),s=stride(g,d),p=g.owner(cell);
@@ -105,8 +109,8 @@ __global__ void update_faces(Mesh g,PdfTransport a,const float* values,
   flux+=d*g.full;
   face+=d*g.full;
   if(lo>=0)
-    face[p-s]=tvd_face(g,a,values,d,s,p-s,flux[p],a.marker[lo]!=-100,false);
-  face[p]=tvd_face(g,a,values,d,s,p,flux[p+s],false,hi>=0 && a.marker[hi]!=-100);
+    face[p-s]=tvd_face(g,a,values,shared,d,s,p-s,flux[p],a.marker[lo]!=-100,false);
+  face[p]=tvd_face(g,a,values,shared,d,s,p,flux[p+s],false,hi>=0 && a.marker[hi]!=-100);
 }
 
 __device__ float transverse(const Mesh& g,const PdfDirection& axis,const float* gamma,
@@ -260,6 +264,15 @@ __global__ void source_bounds(Mesh g,const float* values,float* bounds) {
   }
 }
 
+// Species lower bounds commute with the minimum over ranks. Enthalpy
+// remains signed. Every subsequent stochastic stencil reads the same pair.
+__global__ void combine_bounds(float* limits,const float* local,int physical) {
+  const int c=int(blockIdx.x*blockDim.x+threadIdx.x);
+  if(c>=physical)return;
+  limits[2*c]=fminf(limits[2*c],local[2*c]);
+  limits[2*c+1]=fmaxf(limits[2*c+1],local[2*c+1]);
+}
+
 __device__ float3 tangent(const PdfTransport& a,int p,int s) {
   const float *x=a.axis[0].coordinate,*y=a.axis[1].coordinate,*z=a.axis[2].coordinate;
   return {.5f*(x[p+s]-x[p-s]),.5f*(y[p+s]-y[p-s]),.5f*(z[p+s]-z[p-s])};
@@ -347,10 +360,7 @@ bool supported(const Step& step,const PdfTransport& a,PdfScratch scratch) {
   return true;
 }
 
-}  // namespace
-
-bool seed_pdf(Resident& run,const PdfTransport& input,PdfScratch scratch,bool baseline,float resolution) {
-  const auto step=view(run);
+bool save_sources(const Step& step,const PdfTransport& input,PdfScratch scratch,float resolution) {
   if(!supported(step,input,scratch) || !(resolution>=0.f && std::isfinite(resolution)))return false;
   const auto& w=step.work;
   const auto g=w.grid;
@@ -362,11 +372,59 @@ bool seed_pdf(Resident& run,const PdfTransport& input,PdfScratch scratch,bool ba
   if(cudaGetLastError()!=cudaSuccess)return false;
   // TVD will overwrite this temporary reduction space on the first sweep.
   source_bounds<<<physical,kThreads,0,w.stream>>>(g,values,scratch.face);
-  if(cudaGetLastError()!=cudaSuccess)return false;
+  return cudaGetLastError()==cudaSuccess;
+}
+
+bool apply_sources(const Step& step,const PdfTransport& input,const float* limits,
+                   bool baseline,float resolution) {
+  const auto& w=step.work;
+  const auto g=w.grid;
+  const int fields=step.layout.fields;
   const dim3 cells((g.inside+kThreads-1)/kThreads,fields);
   stochastic_rhs<<<cells,kThreads,0,w.stream>>>(g,input,step.trial.rho,step.trial.noise,
-                                              scratch.face,fields,baseline,resolution);
+                                              limits,fields,baseline,resolution);
   return cudaGetLastError()==cudaSuccess;
+}
+
+}  // namespace
+
+bool seed_pdf(Resident& run,const PdfTransport& input,PdfScratch scratch,bool baseline,float resolution) {
+  const auto step=view(run);
+  return save_sources(step,input,scratch,resolution) &&
+         apply_sources(step,input,scratch.face,baseline,resolution);
+}
+
+bool seed_fields(Domain& d) {
+  if(!d.linear || d.tiles.empty() || !d.tiles.front().gas)return false;
+  float* limits=nullptr;
+  constexpr int physical=4*width;
+  const auto& common=*d.tiles.front().gas;
+  for(const auto& tile:d.tiles) {
+    const auto s=view(*tile.run);
+    if(!tile.gas || !s.trial.noise || !s.trial.mean || s.layout.fields!=4 ||
+       s.layout.flow!=6 || s.layout.slots<6+width+physical)return false;
+    const auto& gas=*tile.gas;
+    if(gas.baseline!=common.baseline || gas.resolution!=common.resolution ||
+       gas.input.dt!=common.input.dt || gas.input.cd!=common.input.cd ||
+       gas.input.small!=common.input.small || gas.input.epsilon!=common.input.epsilon)return false;
+    for(int j=0;j<physical+width;++j) {
+      if(gas.lanes[j].tolerance!=common.lanes[j].tolerance ||
+         gas.lanes[j].limit!=common.lanes[j].limit)return false;
+    }
+    if(!save_sources(s,gas.input,gas.scratch,gas.resolution))return false;
+    if(!limits)limits=gas.scratch.face;
+    else {
+      combine_bounds<<<1,physical,0,d.stream>>>(limits,gas.scratch.face,physical);
+      if(cudaGetLastError()!=cudaSuccess)return false;
+    }
+  }
+  // Owner gradients depend only on the incoming one-layer state.
+  // The CPU exchange of gradient ghosts does not affect these increments.
+  for(const auto& tile:d.tiles) {
+    const auto& gas=*tile.gas;
+    if(!apply_sources(view(*tile.run),gas.input,limits,gas.baseline,gas.resolution))return false;
+  }
+  return true;
 }
 
 bool prepare_pdf(Resident& run,const PdfTransport& input,PdfScratch scratch) {
@@ -380,17 +438,76 @@ bool prepare_pdf(Resident& run,const PdfTransport& input,PdfScratch scratch) {
   return cudaGetLastError()==cudaSuccess;
 }
 
-bool assemble_pdf(Resident& run,const PdfTransport& input,PdfScratch scratch,int field) {
-  const auto step=view(run);
+namespace {
+
+bool faces_for(const Step& step,const PdfTransport& input,PdfScratch scratch,int field,
+               const float* shared) {
   if(!supported(step,input,scratch) || field<0 || field>step.layout.fields)return false;
   const auto& w=step.work;
   const int blocks=(w.grid.inside+kThreads-1)/kThreads;
   const float* values=step.trial.f+(step.layout.flow+field*width)*w.grid.full;
-  update_faces<<<dim3(blocks,3),kThreads,0,w.stream>>>(w.grid,input,values,step.trial.face,scratch.face);
-  if(cudaGetLastError()!=cudaSuccess)return false;
+  update_faces<<<dim3(blocks,3),kThreads,0,w.stream>>>(w.grid,input,values,step.trial.face,
+                                                       shared,scratch.face);
+  return cudaGetLastError()==cudaSuccess;
+}
+
+bool rows_for(const Step& step,const PdfTransport& input,PdfScratch scratch,int field) {
+  const auto& w=step.work;
+  const int blocks=(w.grid.inside+kThreads-1)/kThreads;
+  const float* values=step.trial.f+(step.layout.flow+field*width)*w.grid.full;
   build_rows<<<blocks,kThreads,0,w.stream>>>(w,input,scratch,values,step.trial.rho,
                                            step.trial.face,field,(step.layout.fields+1)*width);
   return cudaGetLastError()==cudaSuccess;
+}
+
+}  // namespace
+
+bool assemble_pdf(Resident& run,const PdfTransport& input,PdfScratch scratch,int field) {
+  const auto step=view(run);
+  return faces_for(step,input,scratch,field,nullptr) && rows_for(step,input,scratch,field);
+}
+
+bool transport_fields(Domain& d,StepLog& log,bool (*stop)()) {
+  if(!d.linear || d.tiles.empty() || log.batches || (stop && stop()))return false;
+  log.phase=Phase::pdf;
+  for(const auto& tile:d.tiles) {
+    if(!tile.gas)return false;
+    const auto& gas=*tile.gas;
+    if(!prepare_pdf(*tile.run,gas.input,gas.scratch))return false;
+  }
+  if(!halo(d,[](const Tile& t,Step){return t.gas->scratch.gamma;}))return false;
+  const auto& gas=*d.tiles.front().gas;
+  for(int field=0;field<=4;++field) {
+    Batch batch{};
+    batch.count=width;
+    batch.allow_best=field==0;
+    batch.small=gas.input.small;
+    const int first=6+field*width;
+    for(int lane=0;lane<width;++lane) {
+      batch.control[lane]=gas.lanes[field*width+lane];
+      batch.control[lane].scale=log.control.scale[first+lane];
+    }
+    for(int pass=0;pass<2;++pass) {
+      // Field zero was reset from the mean over one halo. A physical
+      // first sweep still sees the prior thermal stage's two layers.
+      if((!field || pass) && !halo(d,[first](const Tile&,Step s) {
+          return s.trial.f+first*s.work.grid.full;
+        },width,2))return false;
+      for(const auto& tile:d.tiles) {
+        const auto& t=*tile.gas;
+        if(!faces_for(view(*tile.run),t.input,t.scratch,field,t.scratch.gamma))return false;
+      }
+      if(!halo(d,[](const Tile& t,Step){return t.gas->scratch.face;},3))return false;
+      for(const auto& tile:d.tiles) {
+        const auto& t=*tile.gas;
+        if(!rows_for(view(*tile.run),t.input,t.scratch,field))return false;
+      }
+      if(!solve_fields(d,batch,first,log.pdf[log.batches]))return false;
+      ++log.batches;
+      if(stop && stop())return false;
+    }
+  }
+  return true;
 }
 
 }  // namespace hundun::detail::device
