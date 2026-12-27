@@ -13,7 +13,7 @@ namespace hundun::detail {
 bool read_streams(yyjson_val* obj,GasCase& c) {
   using namespace case_input;
   auto& plan=c.amr;
-  if(!object_has_exact_keys(obj,{"regions"}) || plan.refine || plan.interval || plan.pdf.fields ||
+  if(!object_has_exact_keys(obj,{"regions"}) || plan.pdf.fields ||
      !c.areas.empty() || plan.spray.vapor>=0 || plan.orifice.last || c.control.scheme!=GasScheme::muscl ||
      c.grid.transport || c.grid.reaction || c.control.limiter_length>0.) return false;
   const auto n=c.mesh.exact_cells;

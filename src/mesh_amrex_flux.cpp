@@ -161,12 +161,16 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
     const bool plate=input.amr.orifice.last!=0;
     const GasDuct duct{input.areas.empty()?nullptr:input.areas.data(),g.CellSize(0)};
     const auto force=(plate || duct.area)?level.force.const_array(m):ax::Array4<const double>{};
+    const bool covered=input.amr.kapila && lev<finestLevel();
+    const auto leaf_cell=covered?leaf.const_array(m):ax::Array4<const int>{};
     const auto beta=input.amr.kapila?level.expansion.const_array(m):ax::Array4<const double>{};
     const auto view=block_view(m.validbox(),m.fabbox(),g);
     ax::Array4<const double> f[3];
     for(int d=0;d<3;++d) f[d]=level.flux[d].const_array(m);
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
       const auto& i=it();
+      // These parents receive the fine stage average before any reuse.
+      if(covered && !leaf_cell(i)) continue;
       const double fraction=plate?level.plate.section(i).fraction():1.;
       if(!fraction) {
         for(int k=0;k<columns;++k) dst(i,k)=state(i,k);

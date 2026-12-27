@@ -15,6 +15,9 @@ void GasHierarchy::interfaces() {
   // This mask covers valid cells only. A FabArray overload would inherit
   // state ghosts, making the packed device copy start at a ghost corner.
   leaf=ax::makeFineMask(boxArray(0),DistributionMap(0),boxArray(1),refRatio(0),1,0);
+  // The two-temperature equations match fine and coarse fluxes at
+  // every stage, including the nonconservative volume source.
+  if(input.amr.kapila) {correction.reset();return;}
   correction=std::make_unique<ax::FluxRegister>(boxArray(1),DistributionMap(1),refRatio(0),1,columns);
 }
 

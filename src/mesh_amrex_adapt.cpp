@@ -150,7 +150,15 @@ bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
         GasRecovery value;
         auto& v=value.primitive;
         if(ns) v.fractions={scratch.data()+ns,ns};
-        if(!input.gas.recover(cell(a,i,{scratch.data(),ns}),value)) {failed=1;break;}
+        if(input.amr.kapila) {
+          GasFace face{};
+          StreamState phase{};
+          if(!stream_state(a,i,v.fractions,face,phase)) {failed=1;break;}
+          v.pressure_pa=face.pressure_pa;
+          v.temperature_k=face.temperature_k;
+          v.velocity=face.velocity;
+          value.sound_speed=face.sound_speed;
+        } else if(!input.gas.recover(cell(a,i,{scratch.data(),ns}),value)) {failed=1;break;}
         if(l) { b(i)=v.pressure_pa;continue; }
         b(i,rho)=a(i,0);
         b(i,pressure)=v.pressure_pa;

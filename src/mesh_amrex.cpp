@@ -280,6 +280,10 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       if(step.peak_cfl>1.) {ok=false;break;}
       if(!input.grid.transport)  // transport fills the same halos in its CFL evaluation
         for(int lev=0;lev<=finestLevel();++lev) fill(lev,s,clock.time_s);
+#ifndef AMREX_USE_GPU
+      if(input.amr.kapila && finestLevel()) ok=stream_stage(s,clock);
+      else
+#endif
       for(int lev=0;lev<=finestLevel() && ok;++lev) {
         auto& level=levels[lev];
         level.bad.setVal(0);

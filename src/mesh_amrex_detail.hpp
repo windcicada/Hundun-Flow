@@ -135,6 +135,7 @@ class GasHierarchy final : public ax::AmrCore {
   double ceiling(unsigned stage,double time=0.);
 #ifndef AMREX_USE_GPU
   std::vector<StreamState> streams;
+  bool stream_stage(unsigned,GasStage);
   void stream_totals(const ax::Array4<double>&,const ax::IntVect&) const;
   bool stream_state(const ax::Array4<const double>&,const ax::IntVect&,
                     Span<double>,GasFace&,StreamState&) const;
