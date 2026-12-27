@@ -256,8 +256,8 @@
 | [`src/flow_species_guess_detail.hpp`](../src/flow_species_guess_detail.hpp) | 为组分迭代选取搜索因子、近似对角和源项。 | [`species_search_factor`](../src/flow_species_guess_detail.hpp#L83)、[`species_coupling_search_diagonal`](../src/flow_species_guess_detail.hpp#L135) |
 | [`src/flow_statistical_detail.hpp`](../src/flow_statistical_detail.hpp) | 在统计面状态上闭合组分向量。 | [`close_statistical_composition`](../src/flow_statistical_detail.hpp#L15)、[`StatisticalFaceBasis`](../src/flow_statistical_detail.hpp#L64) |
 | [`src/flow_step_detail.hpp`](../src/flow_step_detail.hpp) | 按外迭代推进三分量动量、混合分数与压力投影，更新末轮压力功。 | [`advance_flow`](../src/flow_step_detail.hpp#L399)、[`flow_project`](../src/flow_step_detail.hpp#L236) |
-| [`src/flow_storage.cpp`](../src/flow_storage.cpp) | 准备库存量，迭代压力修正并更新气体状态与通量。 | [`prepare_storage`](../src/flow_storage.cpp#L103)、[`refresh_storage`](../src/flow_storage.cpp#L124)、[`project_storage`](../src/flow_storage.cpp#L275) |
-| [`src/flow_storage_detail.hpp`](../src/flow_storage_detail.hpp) | 声明有限压缩性库存、标量输运校正和投影接口。 | [`project_storage`](../src/flow_storage_detail.hpp#L11)、[`transport_moment`](../src/flow_storage_detail.hpp#L15) |
+| [`src/flow_storage.cpp`](../src/flow_storage.cpp) | 准备库存量，迭代压力修正并更新气体状态与通量。 | [`prepare_storage`](../src/flow_storage.cpp#L60)、[`refresh_storage`](../src/flow_storage.cpp#L81)、[`project_storage`](../src/flow_storage.cpp#L279) |
+| [`src/flow_storage_detail.hpp`](../src/flow_storage_detail.hpp) | 声明有限压缩性库存、标量输运校正和投影接口。 | [`project_storage`](../src/flow_storage_detail.hpp#L11)、[`transport_moment`](../src/flow_storage_detail.hpp#L17) |
 | [`src/flow_trial_candidate.cpp`](../src/flow_trial_candidate.cpp) | 在给定压力校正方向及缩放量下评价候选场与耦合残差。 | [`ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate`](../src/flow_trial_candidate.cpp#L53) |
 | [`src/flow_trial_correct.cpp`](../src/flow_trial_correct.cpp) | 在试算中施加压力修正并更新从属变量。 | [`ProductDriver::Impl::Trial::correct_pressure`](../src/flow_trial_correct.cpp#L34) |
 | [`src/flow_trial_detail.hpp`](../src/flow_trial_detail.hpp) | 汇集单次试算的中点数据、候选压力能量状态与各阶段接口。 | [`ProductDriver::Impl::Trial`](../src/flow_trial_detail.hpp#L14)、[`ProductDriver::Impl::Trial::CnSweep`](../src/flow_trial_detail.hpp#L93) |
@@ -329,6 +329,8 @@
 | [`src/device_sample.cu`](../src/device_sample.cu) | 用已接受的声学库存和真实时间步累积普通和密度加权矩，读取稀疏探针。 | [`sample`](../src/device_sample.cu#L54) |
 | [`src/device_gas.cu`](../src/device_gas.cu) | 读取通用气相机理表，计算化学源、比热、焓及定压定焓状态。 | [`bind_table`](../src/device_gas.cu#L268)、[`evaluate`](../src/device_gas.cu#L310)、[`recover`](../src/device_gas.cu#L320) |
 | [`src/device_gas_detail.hpp`](../src/device_gas_detail.hpp) | 描述设备机理数据布局及以 SI 单位传递的反应批次。 | [`Table`](../src/device_gas_detail.hpp#L42)、[`Batch`](../src/device_gas_detail.hpp#L56)、[`Recovery`](../src/device_gas_detail.hpp#L71) |
+| [`src/flow_start.cpp`](../src/flow_start.cpp) | 导入声学库存及出口均值，在压力功后同步面上焓矩。 | [`start_storage`](../src/flow_start.cpp#L45)、[`outlet_moments`](../src/flow_start.cpp#L15) |
+| [`src/io_json_keys.cpp`](../src/io_json_keys.cpp) | 按相同深度上限检查输入对象和嵌套数组的重复键。 | [`has_duplicate_keys`](../src/io_json_keys.cpp#L12) |
 | [`src/app_sampling.cpp`](../src/app_sampling.cpp) | 将每个分区的时均历史和探针绑定到设备状态，按原时钟采样。 | [`GasRun::bind_samples`](../src/app_sampling.cpp#L44)、[`GasRun::take_samples`](../src/app_sampling.cpp#L86) |
 | [`src/app_collective_detail.hpp`](../src/app_collective_detail.hpp) | 常驻计算的主机端分区同步及错误传播。 | [`share`](../src/app_collective_detail.hpp#L18)、[`together`](../src/app_collective_detail.hpp#L25) |
 | [`src/data_sample_detail.hpp`](../src/data_sample_detail.hpp) | 定义普通与密度加权统计量的时间更新和探针物理量。 | [`SampleRow`](../src/data_sample_detail.hpp#L11)、[`ProbeReading`](../src/data_sample_detail.hpp#L28) |
@@ -588,7 +590,7 @@
 | [`src/io_case_encode.cpp`](../src/io_case_encode.cpp) | 将已验证模型、材料和边界配置编码为广播消息。 | [`serialize_model`](../src/io_case_encode.cpp#L235)、[`write_thermophysics`](../src/io_case_encode.cpp#L201) |
 | [`src/io_case_files.cpp`](../src/io_case_files.cpp) | 读取受长度约束的输入文件、计算文件摘要并解析网格参考轴。 | [`parse_reference_runtime_axes`](../src/io_case_files.cpp#L128)、[`read_bounded_text`](../src/io_case_files.cpp#L47) |
 | [`src/io_case_files_detail.hpp`](../src/io_case_files_detail.hpp) | 声明目录内普通文件的打开及有界读取方式。 | [`open_regular_at`](../src/io_case_files_detail.hpp#L44)、[`read_bounded_text`](../src/io_case_files_detail.hpp#L49) |
-| [`src/io_case_json.cpp`](../src/io_case_json.cpp) | 解析 JSON 中的喷雾、随机场和各面边界配置。 | [`parse_spray`](../src/io_case_json.cpp#L604)、[`parse_esf`](../src/io_case_json.cpp#L523) |
+| [`src/io_case_json.cpp`](../src/io_case_json.cpp) | 解析 JSON 中的喷雾、随机场和各面边界配置。 | [`parse_spray`](../src/io_case_json.cpp#L567)、[`parse_esf`](../src/io_case_json.cpp#L486) |
 | [`src/io_case_json_detail.hpp`](../src/io_case_json_detail.hpp) | 声明 JSON 对象键检查及浸入边界重构策略解析。 | [`object_has_exact_keys`](../src/io_case_json_detail.hpp#L15)、[`parse_ibm_reconstruction_policy`](../src/io_case_json_detail.hpp#L23) |
 | [`src/io_case_wire_detail.hpp`](../src/io_case_wire_detail.hpp) | 集中管理算例广播格式的协议标识和模型开关位。 | [`kWireVersion`](../src/io_case_wire_detail.hpp#L14)、[`kReactionWireFlag`](../src/io_case_wire_detail.hpp#L30) |
 | [`src/io_coast_case.cpp`](../src/io_coast_case.cpp) | 将研究输入和等价 JSON 映射到同一配置，换算续算目标和方程迭代上限。 | [`read_coast_input`](../src/io_coast_case.cpp#L1030)、[`CoastCase::cycles`](../src/io_coast_case.cpp#L990) |
@@ -626,7 +628,7 @@
 | [`src/io_spray_history.cpp`](../src/io_spray_history.cpp) | 恢复和保存气液时钟、液滴随机状态和交换历史。 | [`SprayRun::history`](../src/io_spray_history.cpp#L126)、[`SprayRun::save`](../src/io_spray_history.cpp#L171) |
 | [`src/io_spray_save.cpp`](../src/io_spray_save.cpp) | 分别核算载体与辅助场收支，核对当步相间交换并成组写档。 | [`SprayRun::finish`](../src/io_spray_save.cpp#L11)、[`SprayRun::publish`](../src/io_spray_save.cpp#L110) |
 | [`src/io_spray_start.cpp`](../src/io_spray_start.cpp) | 读取两相时间层、入口和物性并按气相步号产生配对随机增量。 | [`open_spray_archive`](../src/io_spray_start.cpp#L122)、[`SprayRun::noise`](../src/io_spray_start.cpp#L216) |
-| [`src/io_tcr.cpp`](../src/io_tcr.cpp) | 核对原始有符号根、进度变量和分区身份，恢复或写出历史。 | [`init_tcr`](../src/io_tcr.cpp#L111)、[`write_tcr_history`](../src/io_tcr.cpp#L141) |
+| [`src/io_tcr.cpp`](../src/io_tcr.cpp) | 核对原始有符号根、进度变量和分区身份，恢复或写出历史。 | [`init_tcr`](../src/io_tcr.cpp#L144)、[`write_tcr_history`](../src/io_tcr.cpp#L174) |
 | [`src/io_trial_snapshot.cpp`](../src/io_trial_snapshot.cpp) | 从已提交状态生成重启动、可视化和亚格子输出快照。 | [`ProductDriver::committed_restart_snapshot`](../src/io_trial_snapshot.cpp#L263)、[`ProductDriver::committed_output_snapshot`](../src/io_trial_snapshot.cpp#L21) |
 | [`src/io_visit.cpp`](../src/io_visit.cpp) | 写出通用产品路径的 VisIt 数据及索引。 | [`VisitWriter::write`](../src/io_visit.cpp#L276) |
 

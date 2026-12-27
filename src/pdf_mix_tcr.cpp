@@ -1822,38 +1822,6 @@ struct Selection {
 };
 } // namespace
 
-void prepare_tcr(CoastBlock& a,const CoastMesh& mesh) {
-  auto* weight=a.arrays["tcr_weight"].allocate<double>(6*a.n);
-  auto* color=a.arrays["tcr_color"].allocate<int>(a.n);
-  a.arrays["tcr_wire"].allocate<float>(8*a.n);
-  a.arrays["tcr_frequency"].allocate<double>(a.n);
-  for (auto key:{"tcr_kappa","tcr_eta","tcr_status"})
-    a.arrays[key].allocate<float>(a.n);
-  const double scale=*a.d("tcr_scale");
-  const auto* flag=a.i("imbflag");
-  const float* coord[]={a.f("x"),a.f("y"),a.f("z")};
-  a.each([&](int p,int x,int y,int z) {
-    if (flag[p]!=1) return;
-    const int g[]={x+mesh.first[0],y+mesh.first[1],z+mesh.first[2]};
-    color[p]=(g[0]+g[1]+g[2]+3)%2;
-    double width[3];
-    for (int d=0;d<3;++d) {
-      const auto& axis=mesh.axes[d];
-      width[d]=axis[g[d]+1]-axis[g[d]];
-      if (std::abs(.5*(axis[g[d]+1]+axis[g[d]])-coord[d][p])>2.e-7)
-        throw std::runtime_error("TCR requires aligned Cartesian cell centers");
-    }
-    for (int i=0;i<6;++i) {
-      const int d=i/2,j=g[d]+(i%2 ? 1 : -1);
-      if (j<0 || j>=mesh.global[d]) continue;
-      const auto& axis=mesh.axes[d];
-      const double area=width[(d+1)%3]*width[(d+2)%3];
-      const double distance=std::abs(.5*(axis[g[d]+1]+axis[g[d]])-.5*(axis[j+1]+axis[j]));
-      weight[6*p+i]=area/distance/scale;
-    }
-  });
-}
-
 bool mix_tcr(CoastBlock& a,const ReactingModel& model,const ReactingFields& fields,float& defect) {
   // Transport touched scalars only. The face weights and departure velocities
   // below therefore still belong to the incoming flow state.

@@ -97,6 +97,7 @@ set(hundun_coast
   src/io_spray_history.cpp
   src/io_spray_save.cpp
   src/flow_balance.cpp
+  src/flow_start.cpp
   src/flow_storage.cpp
   src/spray_coast_injection.cpp
   src/spray_coast_motion.cpp
@@ -227,6 +228,7 @@ set(hundun_solver_sources
   src/io_case_encode.cpp
   src/io_case_files.cpp
   src/io_case_json.cpp
+  src/io_json_keys.cpp
   src/app_driver.cpp
   src/app_gas.cpp
   src/chem_gas.cpp
