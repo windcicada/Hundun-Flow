@@ -141,7 +141,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     c.control.time_s=t;
     auto result=
 #if defined(HUNDUN_AMREX)
-      run.hierarchy?advance_amrex(run,cap):
+      run.hierarchy?advance_amrex(run,cap,report.accepted_steps+1):
 #endif
       run.stepper.advance(c.gas,c.grid,c.control,run.view(),cap,run.step);
     if(!result) return result;

@@ -4,6 +4,7 @@
 #include <AMReX_ParallelDescriptor.H>
 
 #include <cmath>
+#include <algorithm>
 
 namespace hundun::detail {
 
@@ -35,11 +36,13 @@ bool GasHierarchy::chemistry(double dt,bool first) {
         ++count;
       }
       if(!count) continue;
+      const auto start=MPI_Wtime();
       if(!input.reaction.integrate(input.gas,batch,reactors.data(),reactors.data(),
                                     count,dt,run.step)) {
         failure=1;
         break;
       }
+      peak_batch_seconds=std::max(peak_batch_seconds,MPI_Wtime()-start);
       count=0;
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         if(masked && !active(it())) continue;
@@ -50,7 +53,9 @@ bool GasHierarchy::chemistry(double dt,bool first) {
     }
     if(first) level.after_reaction=true;
   }
+  const auto t=MPI_Wtime();
   ax::ParallelDescriptor::ReduceIntMax(failure);
+  reduction(t);
   if(failure) return false;
   if(correction) {
     average(first?0:3);

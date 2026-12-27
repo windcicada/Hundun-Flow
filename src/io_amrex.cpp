@@ -8,6 +8,9 @@
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
+#if defined(__linux__)
+#include <sys/resource.h>
+#endif
 
 namespace hundun::detail {
 
@@ -50,7 +53,7 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   }
   if(visit) plot(path/("plt"+std::to_string(step)),report);
   io_seconds+=MPI_Wtime()-t;
-  if(!monitor && !diagnostics) return {};
+  if(!monitor && !diagnostics && !restart && !visit) return {};
   auto mass=inventory();
   const auto& log=run.ledger;
   std::vector<double> sums(mass);
@@ -65,10 +68,30 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     ax::ParallelDescriptor::ReduceRealSum(rx,2);
     ax::ParallelDescriptor::ReduceRealMax(rx+2,2);
   }
-  double cost[]{advance_seconds,communication,flux_seconds,io_seconds,sync_seconds};
-  ax::ParallelDescriptor::ReduceRealMax(cost,5);
-  return output_collective_stage(run.comm,[&]() -> Status {
+  double rss{};
+#if defined(__linux__)
+  struct rusage usage{};
+  if(getrusage(RUSAGE_SELF,&usage)==0) rss=double(usage.ru_maxrss);
+#endif
+  double cost[]{advance_seconds,communication,flux_seconds,io_seconds,sync_seconds,regrid_seconds,
+                collective_seconds,rss,max_reduce_seconds,peak_batch_seconds,leaf_steps,cell_steps};
+  ax::ParallelDescriptor::ReduceRealMax(cost,12);
+  auto status=output_collective_stage(run.comm,[&]() -> Status {
     if(run.rank) return {};
+    if(!changes.empty()) {
+      const auto activity=path/"regrid.csv";
+      std::ostringstream rows;
+      if(!std::filesystem::exists(activity)) {
+        rows<<"step,time_s,revision,blocks,buffer,thermal,velocity,species,protected,"
+              "max_pressure_gap,coverage,rank0_s";
+        for(int k=0;k<width;++k) rows<<",delta_"<<(k<5?gas_fields[k].name:input.names[k-5]);
+        rows<<'\n';
+      }
+      rows<<changes;
+      if(!output_write_file(activity,rows.str(),true,&report.io_failure))
+        return {StatusCode::io_failure,887U};
+    }
+    if(!monitor && !diagnostics) return {};
     const auto file=path/"balance.csv";
     std::ostringstream b;
     b<<std::setprecision(17);
@@ -96,7 +119,8 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     std::ostringstream out;
     out<<std::setprecision(17);
     if(!std::filesystem::exists(path/"screen"))
-      out<<"step time_s dt_s cfl retries attempts replays advance_s exchange_s face_s write_s sync_s\n";
+      out<<"step time_s dt_s cfl retries attempts replays advance_s exchange_s face_s write_s sync_s regrid_s reduce_s peak_rank_kib "
+           "max_reduce_s max_reactor_s leaf_steps grid_steps\n";
     out<<step<<' '<<report.final_time<<' '<<run.step.dt<<' '<<run.step.peak_cfl<<' '
        <<log.retries<<' '<<attempts<<' '<<replays;
     for(double v:cost) out<<' '<<v;
@@ -105,6 +129,8 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
       return {StatusCode::io_failure,887U};
     return {};
   },&report.io_failure);
+  if(status) changes.clear();
+  return status;
 }
 
 Status output_amrex(GasRun& run,const ApplicationRunOptions& options,ApplicationRunReport& report,

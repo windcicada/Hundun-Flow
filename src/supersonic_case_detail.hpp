@@ -46,6 +46,8 @@ struct GasChannel final : SnapshotCoordinates {
 struct GasMeshPlan {
   int block{};  // zero keeps native fixed partitions
   bool refine{};
+  unsigned interval{},hold{}; // accepted steps between tags, retained tag intervals
+  double refine_jump{},coarsen_jump{};
   Int3 lower{},upper{}; // half-open, level-zero index space
 };
 
@@ -140,7 +142,7 @@ Status read_gas_case(const std::filesystem::path& root, GasCase& input);
 Status initialize_gas(GasRun& run);
 #if defined(HUNDUN_AMREX)
 Status initialize_amrex(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&);
-Status advance_amrex(GasRun&,double);
+Status advance_amrex(GasRun&,double,std::uint64_t);
 Status output_amrex(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&,
                     bool monitor,bool diagnostics,bool plot,bool restart);
 #endif

@@ -472,6 +472,7 @@ if(HUNDUN_ENABLE_AMREX)
     src/mesh_amrex.cpp
     src/mesh_amrex_flux.cpp
     src/mesh_amrex_transfer.cpp
+    src/mesh_amrex_adapt.cpp
     src/mesh_amrex_source.cpp
     src/io_amrex.cpp
     src/io_amrex_restart.cpp)

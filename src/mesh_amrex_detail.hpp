@@ -41,10 +41,10 @@ struct GasLevel {
 class GasHierarchy final : public ax::AmrCore {
  public:
   explicit GasHierarchy(GasRun&);
-  void start();
+  Status start();
   Status restore(const std::filesystem::path& path,ApplicationRunReport& report);
   Status checkpoint(const std::filesystem::path& path,ApplicationRunReport& report) const;
-  Status advance(double);
+  Status advance(double,std::uint64_t);
   Status write(const ApplicationRunOptions&,ApplicationRunReport&,bool,bool,bool,bool);
   std::vector<double> inventory(unsigned stage=0);
 
@@ -70,6 +70,13 @@ class GasHierarchy final : public ax::AmrCore {
   std::uint64_t attempts{}, replays{};
   std::uint64_t revision{};
   std::vector<unsigned> retention;
+  double regrid_seconds{},collective_seconds{},max_reduce_seconds{},peak_batch_seconds{};
+  double leaf_steps{},cell_steps{};
+  void reduction(double started);
+  std::string changes;
+  Status adapt(std::uint64_t step,double time);
+  ax::MultiFab previous;
+  bool indicators(ax::MultiFab& features,ax::MultiFab& mean_pressure);
   void allocate(GasLevel&,int,const ax::BoxArray&,const ax::DistributionMapping&);
   double communication{}, flux_seconds{}, advance_seconds{}, io_seconds{};
   void MakeNewLevelFromScratch(int,double,const ax::BoxArray&,const ax::DistributionMapping&) override;

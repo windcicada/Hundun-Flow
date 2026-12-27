@@ -22,7 +22,7 @@ ax::Geometry geometry(const GasCase& c) {
 }
 ax::AmrInfo options(const GasCase& c) {
   ax::AmrInfo info;
-  info.max_level=c.amr.refine?1:0;
+  info.max_level=(c.amr.refine || c.amr.interval)?1:0;
   const auto n=c.mesh.exact_cells;
   info.ref_ratio={ax::IntVect(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1)};
   info.max_grid_size={ax::IntVect(c.amr.block)};
@@ -47,7 +47,7 @@ GasHierarchy::GasHierarchy(GasRun& r)
       width(int(gas_width(input.gas.thermo().independent_species_count()))),
       halo(int(gas_halo(input.control.scheme))),scratch(3*(width-5)) {}
 
-void GasHierarchy::start() {
+Status GasHierarchy::start() {
   ax::BoxArray ba(Geom(0).Domain());
   ba.maxSize(input.amr.block);
   ax::DistributionMapping dm(ba);
@@ -78,6 +78,7 @@ void GasHierarchy::start() {
   if(!run.rank)
     std::printf("GAS mesh=amrex dimensions=3 blocks=%ld ranks=%d fields=%d halo=%d\n",
                 long(ba.size()),run.size,width,halo);
+  return input.amr.interval?adapt(0,0.):Status{};
 }
 
 void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
@@ -105,13 +106,15 @@ void GasHierarchy::MakeNewLevelFromScratch(int lev,double,const ax::BoxArray& ba
     }
   }
 }
-void GasHierarchy::ClearLevel(int lev) { levels[lev]=GasLevel{}; }
-void GasHierarchy::MakeNewLevelFromCoarse(int,double,const ax::BoxArray&,
-                                          const ax::DistributionMapping&) {
-  ax::Abort("Single-level input cannot create a fine level");
+void GasHierarchy::ClearLevel(int lev) {
+  previous=std::move(levels[lev].state);
+  levels[lev]=GasLevel{};
 }
-void GasHierarchy::RemakeLevel(int,double,const ax::BoxArray&,const ax::DistributionMapping&) {
-  ax::Abort("Single-level input cannot regrid");
+
+void GasHierarchy::reduction(double started) {
+  const double elapsed=MPI_Wtime()-started;
+  max_reduce_seconds=std::max(max_reduce_seconds,elapsed);
+  collective_seconds+=elapsed;
 }
 
 double GasHierarchy::rate(int lev,unsigned s) {
@@ -130,11 +133,13 @@ double GasHierarchy::rate(int lev,unsigned s) {
       else maximum=std::max(maximum,gas_rate(dims,h,q.primitive.velocity,q.sound_speed));
     }
   }
+  const auto before=MPI_Wtime();
   ax::ParallelDescriptor::ReduceRealMax(maximum);
+  reduction(before);
   return maximum;
 }
 
-Status GasHierarchy::advance(double cap) {
+Status GasHierarchy::advance(double cap,std::uint64_t index) {
   const auto start=MPI_Wtime();
   const auto& control=input.control;
   auto& step=run.step;
@@ -199,6 +204,14 @@ Status GasHierarchy::advance(double cap) {
                                  before_sync[0],after_sync[0],before_sync[4],after_sync[4]);
       }
       step.dt=dt;
+      const double all=boxArray(0).numPts();
+      const double fine=finestLevel()?boxArray(1).numPts():0.;
+      cell_steps+=all+fine;
+      leaf_steps+=all+fine-(finestLevel()?fine*all/Geom(1).Domain().numPts():0.);
+      if(input.amr.interval && index%input.amr.interval==0) {
+        const auto status=adapt(index,control.time_s+dt);
+        if(!status) return status;
+      }
       advance_seconds+=MPI_Wtime()-start;
       return {};
     }
@@ -211,7 +224,7 @@ Status GasHierarchy::advance(double cap) {
 Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,ApplicationRunReport& report) {
   const auto& c=run.input;
   if(c.control.scheme!=GasScheme::muscl || c.control.acoustic || c.grid.transport ||
-     c.grid.surface_budget || !c.areas.empty() || !c.velocity_file.empty() ||
+     c.grid.surface_budget || c.channel.mapped || !c.areas.empty() || !c.velocity_file.empty() ||
      !c.mesh.axes_file.empty()) {
     if(!run.rank) std::fprintf(stderr,"Unsupported AMReX geometry, model or continuation\n");
     return {StatusCode::invalid_case,886U};
@@ -226,9 +239,10 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
     report.failure_phase=ApplicationFailurePhase::restart_load;
     return run.hierarchy->restore(opts.restart_directory,report);
   }
-  run.hierarchy->start();
-  return {};
+  return run.hierarchy->start();
 }
-Status advance_amrex(GasRun& run,double dt) { return run.hierarchy->advance(dt); }
+Status advance_amrex(GasRun& run,double dt,std::uint64_t index) {
+  return run.hierarchy->advance(dt,index);
+}
 
 }  // namespace hundun::detail

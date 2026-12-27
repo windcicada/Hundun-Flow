@@ -212,10 +212,26 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   c.implicit_wall=!yyjson_obj_get(root,"wall_flux") &&
       (!c.solids.empty() || std::any_of(c.has_wall.begin(),c.has_wall.end(),[](bool x){return x;}));
   if(auto* amr=yyjson_obj_get(root,"amr")) {
-    if(!gas_keys(amr,{"block_cells","fine"})) return kCase;
+    if(!gas_keys(amr,{"block_cells","fine","adapt"})) return kCase;
     auto* size=yyjson_obj_get(amr,"block_cells");
     if(!yyjson_is_uint(size) || yyjson_get_uint(size)<4 || yyjson_get_uint(size)>INT_MAX) return kCase;
     c.amr.block=int(yyjson_get_uint(size));
+    if(auto* adapt=yyjson_obj_get(amr,"adapt")) {
+      if(!object_has_exact_keys(adapt,{"interval","hold","refine","coarsen"})) return kCase;
+      auto* interval=yyjson_obj_get(adapt,"interval");
+      auto* hold=yyjson_obj_get(adapt,"hold");
+      const auto n=c.mesh.exact_cells;
+      auto& plan=c.amr;
+      if(plan.block%2 || std::max({n.x,n.y,n.z})>INT_MAX/2 ||
+         !yyjson_is_uint(interval) || !yyjson_get_uint(interval) ||
+         yyjson_get_uint(interval)>INT_MAX/2 ||
+         !yyjson_is_uint(hold) || yyjson_get_uint(hold)>UINT_MAX ||
+         !finite_real(yyjson_obj_get(adapt,"refine"),plan.refine_jump) ||
+         !finite_real(yyjson_obj_get(adapt,"coarsen"),plan.coarsen_jump) ||
+         !(plan.refine_jump>plan.coarsen_jump && plan.coarsen_jump>0.)) return kCase;
+      plan.interval=unsigned(yyjson_get_uint(interval));
+      plan.hold=unsigned(yyjson_get_uint(hold));
+    }
     if(auto* box=yyjson_obj_get(amr,"fine")) {
       if(!gas_keys(box,{"lower","upper"}) || c.amr.block%2) return kCase;
       const auto n=c.mesh.exact_cells;

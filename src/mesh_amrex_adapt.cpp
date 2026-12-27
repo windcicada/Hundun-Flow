@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "mesh_amrex_detail.hpp"
+
+#include <AMReX_MultiFabUtil.H>
+#include <AMReX_ParallelDescriptor.H>
+
+#include <algorithm>
+#include <cmath>
+#include <climits>
+#include <iomanip>
+#include <numeric>
+#include <sstream>
+
+namespace hundun::detail {
+namespace {
+constexpr double pressure_tolerance=.001;
+constexpr Status invalid{StatusCode::numerical_failure,890U};
+constexpr int rho=0, pressure=1, temperature=2, sound=3, velocity=4, fraction=7;
+
+// A deterministic tile numbering, also used for the hold counters in restart
+// files. Communication volume scales with tiles, not with the cell count.
+struct Tiles {
+  ax::IntVect size,domain,n;
+  Tiles(const ax::Geometry& geom,ax::IntVect step)
+      : size(step),domain(geom.Domain().size()),n((domain-ax::IntVect(1))/step+ax::IntVect(1)) {}
+  int index(ax::IntVect i) const { return (i[2]*n[1]+i[1])*n[0]+i[0]; }
+  ax::Box box(int id) const {
+    ax::IntVect lo(id%n[0],(id/n[0])%n[1],id/n[0]/n[1]);
+    lo*=size;
+    return ax::Box(lo,lo+size-ax::IntVect(1))&ax::Box(ax::IntVect(0),domain-ax::IntVect(1));
+  }
+  void tag(ax::IntVect i,int radius,const ax::Geometry& g,ax::Vector<int>& marked) const {
+    ax::IntVect lo,hi;
+    for(int d=0;d<3;++d) {
+      const int l=i[d]-radius,r=i[d]+radius;
+      const bool wrap=g.isPeriodic(d) && (l<0 || r>=domain[d]);
+      if(wrap && 2LL*radius+1>=domain[d]) {lo[d]=0;hi[d]=n[d]-1;}
+      else {
+        lo[d]=l<0?(wrap?(l+domain[d])/size[d]-n[d]:0):l/size[d];
+        hi[d]=r>=domain[d]?(wrap?n[d]+(r-domain[d])/size[d]:n[d]-1):r/size[d];
+      }
+    }
+    for(int z=lo[2];z<=hi[2];++z) for(int y=lo[1];y<=hi[1];++y)
+      for(int x=lo[0];x<=hi[0];++x)
+        marked[index({(x+n[0])%n[0],(y+n[1])%n[1],(z+n[2])%n[2]})]=2;
+  }
+};
+
+std::array<double,3> indicators_at(const ax::Array4<const double>& q,ax::IntVect i,
+                                   const ax::Geometry& geom,int components) {
+  std::array<double,3> peaks{};
+  for(int d=0;d<3;++d) {
+    if(geom.Domain().length(d)==1) continue;
+    for(int side:{-1,1}) {
+      auto j=i;
+      j[d]+=side;
+      if(!geom.isPeriodic(d) && !geom.Domain().contains(j)) continue;
+      for(int v:{rho,pressure,temperature}) peaks[0]=std::max(peaks[0],
+        std::abs(q(i,v)-q(j,v))/std::min(q(i,v),q(j,v)));
+      for(int v=velocity;v<fraction;++v) peaks[1]=std::max(peaks[1],
+        std::abs(q(i,v)-q(j,v))/std::max(q(i,sound),q(j,sound)));
+      double balance{};
+      for(int v=fraction;v<components;++v) {
+        const double jump=q(i,v)-q(j,v);
+        balance+=jump;
+        peaks[2]=std::max(peaks[2],std::abs(jump));
+      }
+      peaks[2]=std::max(peaks[2],std::abs(balance));
+    }
+  }
+  return peaks;
+}
+}  // namespace
+
+void GasHierarchy::MakeNewLevelFromCoarse(int lev,double,const ax::BoxArray& ba,
+                                           const ax::DistributionMapping& dm) {
+  auto& fine=levels[lev];
+  allocate(fine,lev,ba,dm);
+  const auto r=refRatio(lev-1);
+  ax::MultiFab parents(ax::coarsen(ba,r),dm,width,0);
+  parents.ParallelCopy(levels[lev-1].state,0,0,width);
+  for(ax::MFIter m(fine.state);m.isValid();++m) {
+    const auto b=fine.state.array(m);
+    const auto a=parents.const_array(m);
+    for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+      const auto parent=ax::coarsen(it(),r);
+      for(int k=0;k<width;++k) b(it(),k)=a(parent,k);
+    }
+  }
+}
+
+void GasHierarchy::RemakeLevel(int lev,double t,const ax::BoxArray& ba,
+                               const ax::DistributionMapping& dm) {
+  ClearLevel(lev);
+  MakeNewLevelFromCoarse(lev,t,ba,dm);
+  // Copy the full overlap, including patches that migrated to another rank.
+  levels[lev].state.ParallelCopy(previous,0,0,width);
+}
+
+bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
+  const auto ns=std::size_t(width-5);
+  ax::MultiFab child;
+  if(finestLevel()) child.define(boxArray(1),DistributionMap(1),1,0);
+  int failed{};
+  for(int l=0;l<=finestLevel();++l) {
+    const auto& state=levels[l].state;
+    for(ax::MFIter m(state);m.isValid();++m) {
+      const auto a=state.const_array(m);
+      const auto b=l?child.array(m):q.array(m);
+      for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+        const auto& i=it();
+        GasRecovery value;
+        auto& v=value.primitive;
+        if(ns) v.fractions={scratch.data()+ns,ns};
+        if(!input.gas.recover(cell(a,i,{scratch.data(),ns}),value)) {failed=1;break;}
+        if(l) { b(i)=v.pressure_pa;continue; }
+        b(i,rho)=a(i,0);
+        b(i,pressure)=v.pressure_pa;
+        b(i,temperature)=v.temperature_k;
+        b(i,sound)=value.sound_speed;
+        b(i,velocity)=v.velocity.x;
+        b(i,velocity+1)=v.velocity.y;
+        b(i,velocity+2)=v.velocity.z;
+        for(int k=0;k<width-5;++k) b(i,fraction+k)=v.fractions.data[k];
+      }
+    }
+  }
+  ax::ParallelDescriptor::ReduceIntMax(failed);
+  if(failed) return false;
+  if(finestLevel()) ax::average_down(child,mean,0,1,refRatio(0));
+  q.FillBoundary(Geom(0).periodicity());
+  return true;
+}
+
+Status GasHierarchy::adapt(std::uint64_t step,double time) {
+  const auto start=MPI_Wtime();
+  const auto& plan=input.amr;
+  const auto& g=Geom(0);
+  const auto ratio=refRatio(0);
+  const Tiles tiles(g,ax::IntVect(plan.block)/ratio);
+  const auto nt=std::int64_t(tiles.n[0])*tiles.n[1]*tiles.n[2];
+  if(nt>INT_MAX || (!retention.empty() && std::int64_t(retention.size())!=nt)) return invalid;
+  retention.resize(nt);
+  // The explicit step uses the fastest characteristic of every active level.
+  // Allow for a whole tag interval of travel plus the reconstruction stencil.
+  const int radius=halo+int(std::ceil(plan.interval*input.control.cfl/(finestLevel()?2.:1.)));
+  ax::Vector<int> mark(nt);
+  ax::Vector<double> active(nt);
+  double counts[4]{},peak{};
+  const bool had_fine=finestLevel()!=0;
+  {
+    const auto& base=levels[0].state;
+    ax::MultiFab q(base.boxArray(),base.DistributionMap(),fraction+width-5,1);
+    ax::MultiFab mean(base.boxArray(),base.DistributionMap(),1,0);
+    if(!indicators(q,mean)) return invalid;
+    for(ax::MFIter m(q);m.isValid();++m) {
+      const auto state=q.const_array(m);
+      const auto p=mean.const_array(m);
+      const auto mask=had_fine?leaf.const_array(m):ax::Array4<const int>{};
+      for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+        const auto& i=it();
+        const auto id=tiles.index(i/tiles.size);
+        const bool covered=had_fine && !mask(i);
+        const double t=state(i,temperature);
+        if(input.grid.reaction && t>=GasReaction::minimum_k && t<=GasReaction::maximum_k)
+          ++active[id];
+        const auto jumps=indicators_at(state,i,g,q.nComp());
+        for(int k=0;k<3;++k) if(jumps[k]>=plan.refine_jump) ++counts[k];
+        const double jump=*std::max_element(jumps.begin(),jumps.end());
+        if(jump>=plan.refine_jump) tiles.tag(i,radius,g,mark);
+        if(covered) {
+          const double gap=std::abs(state(i,pressure)-p(i))/p(i);
+          peak=std::max(peak,gap);
+          if(gap>pressure_tolerance) {mark[id]=2;++counts[3];}
+          else if(jump>=plan.coarsen_jump) mark[id]=std::max(mark[id],1);
+        }
+      }
+    }
+  }
+  const auto collective=MPI_Wtime();
+  ax::ParallelDescriptor::ReduceIntMax(mark.data(),int(nt));
+  if(input.grid.reaction) ax::ParallelDescriptor::ReduceRealSum(active.data(),int(nt));
+  ax::ParallelDescriptor::ReduceRealMax(peak);
+  ax::ParallelDescriptor::ReduceRealSum(counts,4);
+  reduction(collective);
+
+  auto held=retention;
+  ax::Vector<ax::Box> boxes;
+  ax::Vector<double> weights;
+  for(int id=0;id<nt;++id) {
+    if(mark[id]==2) held[id]=plan.hold;
+    else if(held[id]) --held[id];
+    else if(!mark[id]) continue;
+    const auto parent=tiles.box(id);
+    boxes.push_back(ax::refine(parent,ratio));
+    weights.push_back(double(parent.numPts())+active[id]*width);
+  }
+  ax::Vector<int> order(boxes.size()),owners(boxes.size());
+  std::iota(order.begin(),order.end(),0);
+  std::stable_sort(order.begin(),order.end(),[&](int i,int j){return weights[i]>weights[j];});
+  ax::Vector<double> work(run.size);
+  for(int id:order) {
+    auto light=std::min_element(work.begin(),work.end());
+    owners[id]=int(light-work.begin());
+    *light+=weights[id];
+  }
+  const bool has_fine=!boxes.empty();
+  const auto next=has_fine?ax::BoxArray(boxes.data(),int(boxes.size())):ax::BoxArray{};
+  const bool changed=had_fine!=has_fine || (had_fine &&
+    (boxArray(1)!=next || DistributionMap(1).ProcessorMap()!=owners));
+  std::vector<double> delta(width);
+  double coverage=has_fine?double(next.numPts())/Geom(1).Domain().numPts():0.;
+  if(changed) {
+    const auto old=inventory();
+    // The synchronized coarse state and the previous fine valid cells stay
+    // live until the new hierarchy passes the remap check.
+    auto install=[&](bool fine) {
+      if(fine) {
+        SetFinestLevel(1);
+        SetBoxArray(1,levels[1].state.boxArray());
+        SetDistributionMap(1,levels[1].state.DistributionMap());
+        interfaces();
+      } else {
+        SetFinestLevel(0);
+        ClearBoxArray(1);
+        ClearDistributionMap(1);
+        leaf.clear();
+        correction.reset();
+      }
+    };
+    if(!has_fine) ClearLevel(1);
+    else if(had_fine) RemakeLevel(1,time,next,ax::DistributionMapping(owners));
+    else MakeNewLevelFromCoarse(1,time,next,ax::DistributionMapping(owners));
+    install(has_fine);
+    if(run.trace && !step && has_fine) {
+      // With no time advancement, restricting the new fine field must
+      // recover the pre-transfer parent even for migrated overlaps.
+      ax::MultiFab roundtrip(boxArray(0),DistributionMap(0),width,0);
+      ax::MultiFab::Copy(roundtrip,levels[0].state,0,0,width,0);
+      ax::average_down(levels[1].state,roundtrip,0,width,ratio);
+      ax::MultiFab::Subtract(roundtrip,levels[0].state,0,0,width,0);
+      if(!run.rank) std::printf("AMR remap_max_abs");
+      for(int k=0;k<width;++k) {
+        const auto error=roundtrip.norm0(k);
+        if(!run.rank) std::printf(" %.12g",error);
+      }
+      if(!run.rank) std::printf("\n");
+    }
+    delta=inventory();
+    std::vector<double> scale(width);
+    for(int k=0;k<width;++k) {
+      scale[k]=std::abs(delta[k])+std::abs(old[k]);
+      delta[k]-=old[k];
+    }
+    ax::ParallelDescriptor::ReduceRealSum(delta.data(),width);
+    ax::ParallelDescriptor::ReduceRealSum(scale.data(),width);
+    bool valid=std::isfinite(ceiling(0));
+    for(int k=0;k<width;++k)
+      if(!(std::abs(delta[k])<=1.e-11*std::max(1.,scale[k]))) valid=false;
+    if(!valid) {
+      levels[1]=GasLevel{};
+      if(had_fine) {
+        allocate(levels[1],1,previous.boxArray(),previous.DistributionMap());
+        levels[1].state=std::move(previous);
+      }
+      install(had_fine);
+      return invalid;
+    }
+    previous.clear();
+    ++revision;
+  }
+  retention.swap(held);
+  const auto elapsed=MPI_Wtime()-start;
+  regrid_seconds+=elapsed;
+  if(!run.rank) {
+    std::ostringstream line;
+    line<<std::setprecision(17)<<step<<','<<time<<','<<revision<<','<<boxes.size()<<','<<radius;
+    for(double count:counts) line<<','<<count/g.Domain().numPts();
+    line<<','<<peak<<','<<coverage<<','<<elapsed;
+    for(double x:delta) line<<','<<x;
+    changes+=line.str()+"\n";
+  }
+  return {};
+}
+}  // namespace hundun::detail

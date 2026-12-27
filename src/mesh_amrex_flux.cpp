@@ -101,6 +101,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   flux_seconds+=MPI_Wtime()-start;
   const auto t=MPI_Wtime();
   ax::ParallelDescriptor::ReduceIntMax(failure);
+  reduction(t);
   if(!failure) for(int d=0;d<3;++d) if(domain.length(d)>1)
     level.flux[d].OverrideSync(*level.owner[d],g.periodicity());
   communication+=MPI_Wtime()-t;
@@ -141,7 +142,9 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
       }
     }
   }
+  const auto t=MPI_Wtime();
   ax::ParallelDescriptor::ReduceIntMax(failed);
+  reduction(t);
   blocked=failed==2;
   return failed==0;
 }
