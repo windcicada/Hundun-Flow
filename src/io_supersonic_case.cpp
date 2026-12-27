@@ -276,8 +276,15 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   c.implicit_wall=!yyjson_obj_get(root,"wall_flux") &&
       (!c.solids.empty() || std::any_of(c.has_wall.begin(),c.has_wall.end(),[](bool x){return x;}));
   if(auto* amr=yyjson_obj_get(root,"amr")) {
-    if(!gas_keys(amr,{"block_cells","fine","adapt","pdf"}) ||
+    if(!gas_keys(amr,{"block_cells","fine","adapt","pdf","spray"}) ||
        !pdf_plan(yyjson_obj_get(amr,"pdf"),c)) return kCase;
+    if(auto* spray=yyjson_obj_get(amr,"spray")) {
+#if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
+      if(!read_spray(spray,c)) return kCase;
+#else
+      return kCase;
+#endif
+    }
     auto* size=yyjson_obj_get(amr,"block_cells");
     if(!yyjson_is_uint(size) || yyjson_get_uint(size)<4 || yyjson_get_uint(size)>INT_MAX) return kCase;
     c.amr.block=int(yyjson_get_uint(size));

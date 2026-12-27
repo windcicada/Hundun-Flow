@@ -106,7 +106,14 @@ Status GasHierarchy::start() {
   if(!run.rank)
     std::printf("GAS mesh=amrex dimensions=3 blocks=%ld ranks=%d fields=%d halo=%d\n",
                 long(ba.size()),run.size,width,halo);
-  return input.amr.interval?adapt(0,0.):Status{};
+  if(input.amr.interval) {
+    const auto status=adapt(0,0.);
+    if(!status) return status;
+  }
+#ifndef AMREX_USE_GPU
+  if(input.amr.spray.vapor>=0 && !spray_start()) return {StatusCode::invalid_case,894U};
+#endif
+  return {};
 }
 
 void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
@@ -269,6 +276,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     }
     if(ok && correction) ok=synchronize();
 #ifndef AMREX_USE_GPU
+    if(ok && input.amr.spray.vapor>=0) ok=spray_trial(dt,index);
     if(ok && input.amr.pdf.fields) ok=pdf_finish(dt);
     if(ok && reacting) {
       ok=chemistry(.5*dt,false);
@@ -299,6 +307,10 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
         }
       }
 #ifndef AMREX_USE_GPU
+      if(input.amr.spray.vapor>=0) {
+        if(!relocate(flight)) return {StatusCode::numerical_failure,894U};
+        std::swap(spray,flight);
+      }
       if(input.amr.pdf.coast) input.amr.pdf.stream=pdf.next;
 #endif
       step.dt=dt;

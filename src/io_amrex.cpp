@@ -86,9 +86,12 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   double cost[]{advance_seconds,communication,flux_seconds,io_seconds,sync_seconds,regrid_seconds,
                 collective_seconds,rss,max_reduce_seconds,peak_batch_seconds,leaf_steps,cell_steps};
   ax::ParallelDescriptor::ReduceRealMax(cost,12);
-  std::string diffusion,stencils;
+  std::string diffusion,stencils,liquid,elements;
+  std::vector<double> phase;
 #ifndef AMREX_USE_GPU
   std::string fields;
+  if(input.amr.spray.vapor>=0 && (monitor || diagnostics))
+    spray_report(phase,liquid,elements,sums,step,report.final_time);
   if(input.amr.pdf.fields && (monitor || diagnostics))
     fields=pdf_rows(step,report.final_time);
   if((monitor || diagnostics) && input.control.scheme==GasScheme::teno)
@@ -97,7 +100,25 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     diffusion=transport_rows(step,report.final_time);
 #endif
   auto status=output_collective_stage(run.comm,[&]() -> Status {
+#ifndef AMREX_USE_GPU
+    if(visit && input.amr.spray.vapor>=0) {
+      const auto name="drops"+std::to_string(step)+"_"+std::to_string(run.rank)+".csv";
+      if(!output_write_file(path/name,spray_data(false),false,&report.io_failure))
+        return {StatusCode::io_failure,887U};
+    }
+#endif
     if(run.rank) return {};
+    if(!phase.empty()) {
+      if(!std::filesystem::exists(path/"spray.csv"))
+        liquid="step,time_s,quantity,initial,injected,escaped,wall_impulse,to_gas,liquid,"
+               "exchange_error,total_error,parcels,processed,split,terminal,feed_count,departed,"
+               "migrations,fine\n"+liquid;
+      if(!std::filesystem::exists(path/"elements.csv"))
+        elements="step,time_s,element_index,gas_liquid_error_kg\n"+elements;
+      if(!output_write_file(path/"spray.csv",liquid,true,&report.io_failure) ||
+         !output_write_file(path/"elements.csv",elements,true,&report.io_failure))
+        return {StatusCode::io_failure,887U};
+    }
     if(!changes.empty()) {
       const auto activity=path/"regrid.csv";
       std::ostringstream rows;
@@ -151,14 +172,16 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     std::ostringstream b;
     b<<std::setprecision(17);
     if(!std::filesystem::exists(file))
-      b<<"step,time_s,quantity,initial,current,inward,"<<(reacting?"chemistry,":"")<<"error\n";
+      b<<"step,time_s,quantity,initial,current,inward,"<<(reacting?"chemistry,":"")
+       <<(phase.empty()?"":"interphase,")<<"error\n";
     for(int k=0;k<width;++k) {
       const double initial=sums[width+k],inward=sums[2*width+k];
       b<<step<<','<<report.final_time<<','<<(k==0?"mass":k<5?gas_fields[k].name:input.names[k-5])<<','
        <<initial<<','<<sums[k]<<','<<inward<<',';
       const double formed=reacting && k>=5?sums[3*width+k-5]:0.;
       if(reacting) b<<formed<<',';
-      b<<sums[k]-initial-inward-formed<<'\n';
+      if(!phase.empty()) b<<phase[k]<<',';
+      b<<sums[k]-initial-inward-formed-(phase.empty()?0.:phase[k])<<'\n';
     }
     if(!output_write_file(file,b.str(),true,&report.io_failure)) return {StatusCode::io_failure,887U};
     if(reacting) {

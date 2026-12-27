@@ -113,6 +113,25 @@ class GasHierarchy final : public ax::AmrCore {
   void average(unsigned stage);
   double ceiling(unsigned stage,double time=0.);
 #ifndef AMREX_USE_GPU
+  enum class Pool {initial,feed,escaped,wall,gas};
+  struct Location { int level{},box{},owner{-1}; ax::IntVect cell{}; };
+  struct DropState {
+    std::vector<GasDrop> parcels;
+    std::array<DropBalance,5> log{};
+    std::uint64_t processed{},split{},terminal{},injected{},departed{},migrated{};
+    DropBalance& operator[](Pool key) {return log[int(key)];}
+  };
+  DropState spray,flight;
+  std::vector<double> pure_vapor;
+  Location locate(const GasDrop&) const;
+  bool relocate(DropState&);
+  bool spray_start();
+  bool spray_trial(double dt,std::uint64_t step);
+  bool land(GasDrop);
+  bool spray_read(const std::filesystem::path&,int,std::uint64_t,double);
+  std::string spray_data(bool,std::uint64_t step=0,double time=0.) const;
+  void spray_report(std::vector<double>&,std::string&,std::string&,
+                    const std::vector<double>& sums,std::uint64_t,double) const;
   struct PdfWork {
     std::array<int,8> next{};
     std::vector<float> signs;

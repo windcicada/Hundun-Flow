@@ -2,6 +2,7 @@
 #pragma once
 
 #include "app.hpp"
+#include "spray_energy_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
 #include "supersonic_transport_detail.hpp"
 #include "supersonic_gas_detail.hpp"
@@ -58,6 +59,7 @@ struct GasPdf {
 
 struct GasMeshPlan {
   GasPdf pdf;
+  GasSpray spray;
   int block{};  // zero keeps native fixed partitions
   bool refine{};
   unsigned interval{},hold{}; // accepted steps between tags, retained tag intervals

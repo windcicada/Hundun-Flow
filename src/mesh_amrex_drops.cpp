@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "mesh_amrex_detail.hpp"
+#include "supersonic_sweep_detail.hpp"
+#include <AMReX_ParallelDescriptor.H>
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <type_traits>
+
+namespace hundun::detail {
+namespace {
+void add(DropBalance& sum,const DropBalance& delta) {
+  for(int b=0;b<5;++b) sum[b]+=delta[b];
+}
+bool agreed(int failed) {
+  ax::ParallelDescriptor::ReduceIntMax(failed);
+  return !failed;
+}
+}
+
+GasHierarchy::Location GasHierarchy::locate(const GasDrop& parcel) const {
+  const auto& x=parcel.state.position_m;
+  for(int l=finestLevel();l>=0;--l) {
+    const auto& g=Geom(l);
+    ax::IntVect i;
+    for(int d=0;d<3;++d) {
+      if(!(x[d]>=g.ProbLo(d) && x[d]<g.ProbHi(d))) return {};
+      i[d]=std::min(g.Domain().bigEnd(d),int((x[d]-g.ProbLo(d))/g.CellSize(d)));
+    }
+    const auto all=boxArray(l).intersections(ax::Box(i,i),true,0);
+    if(all.empty()) continue;
+    const int b=all.front().first;
+    return {l,b,DistributionMap(l)[b],i};
+  }
+  return {};
+}
+
+// Ownership is derived, never restored from the historical rank. Keep
+// one physical copy and deterministic ID order for the next deposition.
+bool GasHierarchy::relocate(DropState& state) {
+  static_assert(std::is_trivially_copyable_v<GasDrop>);
+  const int n=run.size,bytes=sizeof(GasDrop);
+  auto& parcels=state.parcels;
+  if(!agreed(parcels.size()>std::size_t(INT_MAX/bytes))) return false;
+  std::vector<int> send(n),recv(n),dest;
+  dest.reserve(parcels.size());
+  int failed{};
+  for(auto& p:parcels) {
+    const auto slot=locate(p);
+    if(slot.owner<0) {failed=1;break;}
+    auto& grain=p.state;
+    grain.owner_global_cell=Geom(slot.level).Domain().index(slot.cell)+
+        (slot.level?Geom(0).Domain().numPts():0);
+    if(slot.owner!=run.rank) ++state.migrated;
+    dest.push_back(slot.owner);
+    send[slot.owner]+=bytes;
+  }
+  if(!agreed(failed) || MPI_Alltoall(send.data(),1,MPI_INT,recv.data(),1,MPI_INT,run.comm)!=MPI_SUCCESS)
+    return false;
+  std::vector<int> so(n),ro(n);
+  int total{};
+  for(int j=0;j<n;++j) {
+    if(j) so[j]=so[j-1]+send[j-1];
+    ro[j]=total;
+    if(recv[j]>INT_MAX-total) {failed=1;break;}
+    total+=recv[j];
+  }
+  if(!agreed(failed)) return false;
+  auto at=so;
+  std::vector<GasDrop> ordered(parcels.size());
+  for(std::size_t j=0;j<parcels.size();++j) {
+    auto& target=at[dest[j]];
+    ordered[target/bytes]=parcels[j];
+    target+=bytes;
+  }
+  parcels.resize(total/bytes);
+  if(MPI_Alltoallv(ordered.data(),send.data(),so.data(),MPI_BYTE,parcels.data(),recv.data(),
+                   ro.data(),MPI_BYTE,run.comm)!=MPI_SUCCESS) return false;
+  std::sort(parcels.begin(),parcels.end(),[](const GasDrop& a,const GasDrop& b) {
+    return a.state.id<b.state.id;
+  });
+  for(std::size_t j=1;j<parcels.size();++j)
+    if(parcels[j-1].state.id==parcels[j].state.id) failed=1;
+  return agreed(failed);
+}
+
+bool GasHierarchy::spray_start() {
+  const auto& cfg=input.amr.spray;
+  int failed{};
+  for(const auto& p:cfg.initial) {
+    const auto where=locate(p);
+    if(where.owner<0) {failed=1;break;}
+    if(where.owner!=run.rank) continue;
+    spray.parcels.push_back(p);
+    add(spray[Pool::initial],cfg.totals(p));
+  }
+  return agreed(failed) && relocate(spray);
+}
+
+bool GasHierarchy::land(GasDrop parcel) {
+  auto& p=parcel.state;
+  const auto& g=Geom(0);
+  for(int d=0;d<3;++d) {
+    const double lo=g.ProbLo(d),hi=g.ProbHi(d);
+    auto& x=p.position_m[d];
+    if(x>=lo && x<hi) continue;
+    if(g.isPeriodic(d)) {
+      x+=x<lo?hi-lo:lo-hi;
+    } else if(gas_wall(input.grid.ports[2*d+(x>=hi)].kind)) {
+      x=2.*(x<lo?lo:hi)-x;
+      p.velocity_m_per_s[d]*=-1.;
+      flight[Pool::wall][1+d]+=2.*p.velocity_m_per_s[d]*p.multiplicity*p.droplet_mass_kg;
+    } else {
+      add(flight[Pool::escaped],input.amr.spray.totals(parcel));
+      ++flight.departed;
+      return true;
+    }
+    if(x==hi) x=std::nextafter(hi,lo);
+    if(!(x>=lo && x<hi)) return false;
+  }
+  flight.parcels.push_back(parcel);
+  return true;
+}
+
+bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
+  const auto& cfg=input.amr.spray;
+  const auto ns=std::size_t(width-5);
+  if(pure_vapor.empty()) {
+    pure_vapor.resize(ns);
+    if(std::size_t(cfg.vapor)<ns) pure_vapor[cfg.vapor]=1.;
+  }
+  flight.parcels.clear();
+  flight.log=spray.log;
+  flight.processed=spray.processed;
+  flight.split=spray.split;
+  flight.terminal=spray.terminal;
+  flight.injected=spray.injected;
+  flight.departed=spray.departed;
+  flight.migrated=spray.migrated;
+  struct Source {Location where; DropBalance value;};
+  std::vector<Source> pending;
+  pending.reserve(spray.parcels.size()+cfg.jet.count);
+  const auto sample=[&](const GasDrop& p,bool injected) {
+    const auto where=locate(p);
+    if(where.owner!=run.rank) return injected && where.owner>=0;
+    if(injected) {add(flight[Pool::feed],cfg.totals(p));++flight.injected;}
+    const auto& g=Geom(where.level);
+    const auto a=levels[where.level].stage(3).const_array(where.box);
+    GasRecovery gas{};
+    gas.primitive.fractions={scratch.data()+ns,ns};
+    const auto u=cell(a,where.cell,{scratch.data(),ns});
+    if(!input.gas.recover(u,gas)) return false;
+    DropResult result{};
+    if(!advance_drop(input,p,u,gas,injected?.5*dt:dt,step,pure_vapor,result)) return false;
+    for(int d=0;d<3;++d)
+      if(std::abs(result.reach[d])>cfg.cfl*g.CellSize(d)) return false;
+    for(int j=0;j<result.count;++j) if(!land(result.active[j])) return false;
+    ++flight.processed;
+    flight.split+=result.count==2;
+    flight.terminal+=!result.count;
+    pending.push_back({where,result.gas});
+    return true;
+  };
+  int failed{};
+  for(const auto& p:spray.parcels) if(!sample(p,false)) {failed=1;break;}
+  for(int j=0;j<cfg.jet.count && !failed;++j) if(!sample(cfg.inject(step,j,dt),true)) failed=1;
+  if(!agreed(failed)) return false;
+  // Every drop saw the same immutable gas step. No deposit is consumed
+  // twice, even if several parcels share a cell or the step is retried.
+  for(const auto& transfer:pending) {
+    const auto& loc=transfer.where;
+    const auto& g=Geom(loc.level);
+    const auto a=levels[loc.level].stage(3).array(loc.box);
+    const double volume=g.CellSize(0)*g.CellSize(1)*g.CellSize(2);
+    for(int k=0;k<5;++k) a(loc.cell,k)+=transfer.value[k]/volume;
+    if(std::size_t(cfg.vapor)<ns) a(loc.cell,5+cfg.vapor)+=transfer.value[0]/volume;
+    add(flight[Pool::gas],transfer.value);
+  }
+  if(correction) average(3);
+  for(int l=0;l<=finestLevel();++l)
+    if(!(dt*rate(l,3)<=1.)) return false;
+  return true;
+}
+} // namespace hundun::detail

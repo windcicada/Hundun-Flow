@@ -23,6 +23,7 @@ std::string signature(const GasCase& c) {
    <<' '<<int(c.control.wall_flux)<<' '<<c.names.size();
   for(const auto& name:c.names) s<<' '<<std::quoted(name);
   if(c.amr.pdf.fields) s<<" PDF1 "<<c.amr.pdf.fields;
+  if(c.amr.spray.vapor>=0) s<<" SPRAY1";
   return s.str();
 }
 std::string ledger_name(int rank) {return "account_"+std::to_string(rank);}
@@ -106,6 +107,12 @@ Status GasHierarchy::checkpoint(const fs::path& root,ApplicationRunReport& repor
     ax::VisMF::Write(valid,(tmp/("State_"+std::to_string(lev))).generic_string());
   }
   status=output_collective_stage(run.comm,[&]()->Status{
+#ifndef AMREX_USE_GPU
+    if(input.amr.spray.vapor>=0 &&
+       !output_write_file(tmp/("liquid_"+std::to_string(run.rank)),
+                          spray_data(true,report.accepted_steps,report.final_time),false,failure))
+      return file_error;
+#endif
     return output_write_file(tmp/ledger_name(run.rank),pack(run.ledger),false,failure)?
            Status{}:file_error;
   },failure);
@@ -199,6 +206,8 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
   if(top) interfaces();
 #ifndef AMREX_USE_GPU
   if(input.amr.pdf.fields && !pdf_valid()) return bad_archive;
+  if(input.amr.spray.vapor>=0 && !spray_read(path,ranks,report.accepted_steps,report.final_time))
+    return bad_archive;
 #endif
   if(!std::isfinite(ceiling(0,report.final_time))) return bad_archive;
   if(!run.rank) std::printf("GAS mesh=amrex restart=%llu levels=%d ranks=%d->%d\n",
