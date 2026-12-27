@@ -1,6 +1,6 @@
 # 源码索引
 
-公共声明位于 `include/`，共 25 个文件。`src/` 下共有 546 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 25 个文件。`src/` 下共有 547 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
@@ -650,6 +650,7 @@
 | [`include/supersonic_step.hpp`](../include/supersonic_step.hpp) | 提供规则块推进、步长、边界收支和回退报告。 | [`GasStepper`](../src/supersonic_step.cpp) |
 | [`src/app_supersonic.cpp`](../src/app_supersonic.cpp) | 从正式入口推进可压缩气体，整步接受后调度日志、恢复文件和场输出。 | [`run_supersonic`](../src/app_supersonic.cpp) |
 | [`src/bc_supersonic.cpp`](../src/bc_supersonic.cpp) | 根据外法向特征方向构造入口、出口和滑移壁状态。 | [`gas_boundary`](../src/bc_supersonic.cpp) |
+| [`src/bc_wall_pressure.cpp`](../src/bc_wall_pressure.cpp) | 从不可穿透壁面的流体侧迹值求无黏法向动量通量。 | [`wall_flux`](../src/bc_wall_pressure.cpp) |
 | [`src/chem_supersonic.cpp`](../src/chem_supersonic.cpp) | 从 Cantera 机理建立 NASA7 表，查询混合输运系数。 | [`GasMechanism::open`](../src/chem_supersonic.cpp) |
 | [`src/chem_volume.cpp`](../src/chem_volume.cpp) | 由总能量反演温度，定容积分并核对组分与元素收支。 | [`GasReaction::integrate`](../src/chem_volume.cpp) |
 | [`src/discrete_channel.cpp`](../src/discrete_channel.cpp) | 校正斜壁通道的物理梯度、法向黏性应力与扩散。 | [`GasTransport::channel_flux`](../src/discrete_channel.cpp) |

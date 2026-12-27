@@ -364,6 +364,7 @@ set(hundun_solver_sources
   src/discrete_contact.cpp
   src/mpi_supersonic.cpp
   src/bc_supersonic.cpp
+  src/bc_wall_pressure.cpp
   src/discrete_viscous.cpp
   src/discrete_channel.cpp
   src/supersonic_les.cpp
