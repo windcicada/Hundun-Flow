@@ -10,6 +10,7 @@ struct CorrectionGrid;
 struct CoastCpu;
 bool project_storage(CoastBlock&,FlowWork&,const PredictorBoundary&,FlowSweep&,
                      const CorrectionGrid&,float* const*,bool,CoastCpu*);
+bool sample_outlet_sound(CoastBlock&);
 bool report_exit(CoastBlock&,const char* phase);
 bool start_storage(CoastBlock&,bool resume);
 bool prepare_storage(CoastBlock&,FlowWork&);

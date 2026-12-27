@@ -60,7 +60,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   }
   a.acoustic=options.acoustic;
   a.mean_outlet=options.mean_outlet;
-  a.radiation_outlet=options.radiation_outlet;
+  a.isentropic_outlet=options.isentropic_outlet;
+  a.radiation_outlet=options.radiation_outlet || a.isentropic_outlet;
   a.reuse_amg=options.reuse_amg;
   if(a.reuse_amg && (!a.acoustic || coupled)) {
     if(!a.rank) std::fprintf(stderr,"--reuse-amg requires the acoustic JL4 gas path\n");
@@ -210,7 +211,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
                 a.acoustic ? "gauge" : a.compress_row() ? "absolute" : "mechanical",
                 a.fixed_pressure() ? "reference" : "absolute",
                 a.acoustic ? (c.spray ? "total_energy" : "material") : a.compress_row() ? "pdf" : "none",int(a.compress_row()),
-                a.radiation_outlet ? "radiation" : a.mean_outlet ? "mean_pressure" : a.acoustic ? "impedance" : a.liquid ? "balanced" :
+                a.isentropic_outlet ? "isentropic" : a.radiation_outlet ? "radiation" : a.mean_outlet ? "mean_pressure" : a.acoustic ? "impedance" : a.liquid ? "balanced" :
                 a.compress_row() ? "pressure" : "zero_gradient",
                 a.smooth_flux() ? "smooth" : "cartesian",
                 a.routes ? "routed" : a.prescribe_air() ? "prescribed" : "interpolated",

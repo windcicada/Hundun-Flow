@@ -46,6 +46,38 @@ struct RadiationFace {
   }
 };
 
+// Frozen-composition simple wave from the accepted pressure to the
+// specified back pressure. The exponent is the local ensemble tangent,
+// not a constant property of the mechanism. Pressures here are in Pa.
+struct OutletTangent {
+  RadiationFace reference{};
+  double weight{},normal{},sound{},pressure{};
+
+  bool prepare(double area,double rho,double speed,double u,double p,double back) {
+    if(!(area>0. && rho>0. && back>0. && back+p>0. && speed>std::abs(u)))return false;
+    const double gamma=rho*speed*speed/(back+p);
+    if(!(gamma>1. && std::isfinite(gamma)))return false;
+    const double ratio=-std::log1p(p/back)/gamma;
+    const double change=std::expm1(.5*(gamma-1.)*ratio);
+    weight=area*rho;
+    normal=u;
+    sound=speed;
+    pressure=p;
+    reference={weight*std::exp(ratio),u+2.*speed*change/(gamma-1.),
+               speed*(1.+change),area};
+    return reference.weight>0. && std::isfinite(reference.mass(0.)) && reference.sound>0.;
+  }
+
+  // Apply the supply shift at both ends of the same characteristic.
+  // Linearize the mass at the accepted pressure, not at the supply state.
+  double mass(double shift) const { return weight*(normal+shift); }
+  double gain(double shift) const { return reference.area*(1.+(normal+shift)/sound)/sound; }
+  bool valid(double shift) const {
+    return reference.valid(shift) && std::abs(normal+shift)<sound &&
+           std::isfinite(mass(shift)) && gain(shift)>0. && std::isfinite(gain(shift));
+  }
+};
+
 // Match the base only. Reducing it by a uniform velocity would create
 // fictitious inflow at the slow edges. A deficit can be shared without
 // division by the signed flow, even through complete flow reversal.
@@ -68,6 +100,8 @@ struct RadiationBoundary {
     int owner,ghost;
     double base;
     float slope;
+    double anchor{},gauge{};
+    double flux(double p) const { return anchor+double(slope)*(p-gauge); }
   };
   std::vector<Entry> faces;
   bool ready{};
@@ -143,15 +177,15 @@ bool assemble_impedance(View& a,Work& work,const Boundary& bc,const Grid& g,
       return false;
     float gain=float(f.size/sound[p]);
     float& mass=flux[f.axis][f.right];
-    double base=f.size*rho*(reference ? double(reference[f.ghost]) : bulk);
+    double value=f.size*rho*(reference ? double(reference[f.ghost]) : bulk)+double(gain)*pressure[p];
     if(a.radiation_outlet) {
       if(index>=work.radiation.faces.size())return false;
       const auto& law=work.radiation.faces[index++];
       if(law.owner!=p || law.ghost!=f.ghost)return false;
-      base=law.base;
+      value=law.flux(pressure[p]);
       gain=law.slope;
     }
-    const float next=float(f.sign*(base+double(gain)*pressure[p]));
+    const float next=float(f.sign*value);
     auto& row=work.rows[i];
     row.center+=gain/g.volume[p];
     // The device forms the RHS from the updated flux. Hold these faces
@@ -202,6 +236,7 @@ bool commit_impedance(View& a,const Boundary& bc,const Grid& g,
   const auto* mid=a.f("rhobar");
   const auto* sound=a.radiation_outlet?a.f("sound"):nullptr;
   double net=0.,reverse=0.,error=0.,area=0.,back_area=0.;
+  std::size_t index=0;
   const bool ok=impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
     const int d=f.axis, l=f.left;
     const double w=f.ghost==l ? g.weight[d][l] : 1.-g.weight[d][l];
@@ -211,7 +246,14 @@ bool commit_impedance(View& a,const Boundary& bc,const Grid& g,
     const double target=flux[d][f.right];
     // This boundary assumes one incoming acoustic characteristic.
     // Reject an unsupported face on every rank, never clip its flux.
-    if(sound && !(std::abs(target)<rho*f.size*sound[f.owner]))return false;
+    if(sound) {
+      double c=sound[f.owner];
+      if(a.isentropic_outlet){
+        if(index>=a.outlet_sound.size() || a.outlet_sound[index].first!=f.owner)return false;
+        c=a.outlet_sound[index++].second;
+      }
+      if(!(std::abs(target)<rho*f.size*c))return false;
+    }
     auto mass=[&] { return g.predict(d,l,vertex,velocity,velocity,mid).mass; };
     const double scale=(target-mass())/den;
     for (int i=0;i<3;++i) {

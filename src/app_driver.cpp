@@ -532,7 +532,7 @@ static Status run_application(MPI_Comm communicator,
   // Check once before filesystem/product work; do not add hot halo checks.
   std::uint64_t end_time_bits{};
   std::memcpy(&end_time_bits,&options.end_time,sizeof(end_time_bits));
-  const std::array<std::uint64_t, 22U> control{{
+  const std::array<std::uint64_t, 23U> control{{
       options.steps, options.output_interval, options.restart_interval,
       options.restart_directory.empty() ? 0U : 1U,
       static_cast<std::uint64_t>(options.restart_storage_compatibility),
@@ -542,7 +542,7 @@ static Status run_application(MPI_Comm communicator,
       options.observe_mg_cost ? 1U : 0U, options.monitor_interval, end_time_bits, static_cast<std::uint64_t>(options.visit_format),
       static_cast<std::uint64_t>(run.mode), run.trace_stages ? 1U : 0U,
       options.spray_prefix ? 1U : 0U, options.spray_volume_control ? 1U : 0U, options.acoustic ? 1U : 0U,
-      options.radiation_outlet ? 1U : 0U, options.mean_outlet ? 1U : 0U, options.reuse_amg ? 1U : 0U, options.use_cuda ? 1U : 0U}};
+      options.isentropic_outlet ? 1U : 0U, options.radiation_outlet ? 1U : 0U, options.mean_outlet ? 1U : 0U, options.reuse_amg ? 1U : 0U, options.use_cuda ? 1U : 0U}};
   auto minimum = control, maximum = control;
   const int min_status = MPI_Allreduce(MPI_IN_PLACE, minimum.data(),
       static_cast<int>(minimum.size()), MPI_UINT64_T, MPI_MIN, communicator);
@@ -554,6 +554,11 @@ static Status run_application(MPI_Comm communicator,
     return {StatusCode::invalid_case, kApplicationControlMismatch};
   if (options.use_cuda && (!options.acoustic || run.mode!=detail::SolverMode::coast)) {
     if (!rank) std::fprintf(stderr,"--device cuda requires --solver-mode coast and --acoustic\n");
+    return {StatusCode::invalid_case,kApplicationInput};
+  }
+  if (options.isentropic_outlet && (run.mode!=detail::SolverMode::coast || !options.acoustic ||
+      options.mean_outlet || options.radiation_outlet || options.use_cuda)) {
+    if (!rank) std::fprintf(stderr,"--isentropic-outlet requires coast --acoustic on CPU as the only outlet option\n");
     return {StatusCode::invalid_case,kApplicationInput};
   }
   if (options.radiation_outlet && (!options.acoustic || options.mean_outlet || options.use_cuda)) {

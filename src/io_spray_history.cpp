@@ -210,7 +210,7 @@ bool SprayRun::save(CoastBlock& a,const CoastRestartLayout& restart,const CaseCo
   // Publish the manifest only after all particle and gas partitions exist.
   if (!checkpoint(a,output,c)) return false;
   if (!a.rank) std::printf("SPRAY_CHECKPOINT step=%d liquid_step=%d kind=%s\n",
-                            c.step,state.history.spray_step,a.restart_kind());
+                            c.step,state.history.spray_step,a.manifest_kind());
   return true;
 }
 } // namespace hundun::detail

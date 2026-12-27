@@ -199,7 +199,8 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
       {a.f("fsth"),a.f("fnth"),a.f("fwst"),a.f("fest"),a.f("flft"),a.f("frht")},
       a.high("fsth")-a.low("fsth")+1};
   const auto& plan=a.pdf;
-  const PdfPatches patch{{a.ny+4,a.nz+4,a.nx+4},bc.marker,bc.data,bc.fields,
+  std::vector<std::array<int,2>> outlets;
+  PdfPatches patch{{a.ny+4,a.nz+4,a.nx+4},bc.marker,bc.data,bc.fields,
                          plan.mapping(),plan.components};
   ReactingFields fields{{},a.f("field_temperature"),a.f("field_density"),
                         a.f("field_hdot"),a.f(model.acoustic ? "absolute_p" : "p"),bc.fluid};
@@ -212,6 +213,12 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
     fields.scalar[j]=data.value+std::size_t(j)*n;
   PdfTime time{a.dt,a.small,model.epsilon,model.mixing,model.scheme_d};
   if constexpr (std::is_same_v<View,CoastBlock>) {
+    if(a.isentropic_outlet){
+      bc.faces([&](int,int,int p,int q,int mark){
+        if(mark==-2 && bc.fluid[p]==1)outlets.push_back({p,q});
+      });
+      patch.outlets=&outlets;
+    }
     time.current_overlap=a.aligned_gas();
     time.device=a.device;
   }

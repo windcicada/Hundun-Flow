@@ -64,7 +64,8 @@ struct CoastBlock : BlockExchange {
     return acoustic ? "acoustic" : compress_row() ? "compressible" : "fixed";
   }
   PdfRecovery<7,4> acoustic_gas{};
-  bool mean_outlet{}, radiation_outlet{};
+  bool mean_outlet{}, radiation_outlet{}, isentropic_outlet{};
+  std::vector<std::pair<int,double>> outlet_sound; // step-start owner and c [m/s]
   // Share the gas scalar time levels without changing spray chemistry.
   bool aligned_gas() const noexcept { return mean_outlet || (radiation_outlet && !liquid); }
   double vapor_rate{}; // globally delivered this step, kg/s
@@ -75,6 +76,13 @@ struct CoastBlock : BlockExchange {
   int pressure_reference{-1}; // local compact index, selected on the outlet owner only
   bool first_tcr_report{true};
   std::string tcr_report; // last PDF stage, diagnostic only
+  // The on-disk arrays and their identity hash are identical for both
+  // radiation laws. Distinguish the advancing law in the manifest.
+  const char* manifest_kind() const noexcept {
+    if (!isentropic_outlet) return restart_kind();
+    if (liquid) return "coast-kerosene-isentropic";
+    return scheme_d ? "coast-jl4-isentropic-tcr" : "coast-jl4-isentropic-iem";
+  }
   const char* restart_kind() const noexcept {
     if (shared) return "coast-gas-shared";
     if (radiation_outlet) {

@@ -290,7 +290,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     if (a.acoustic)
       std::printf("ACOUSTIC restart_kind=%s reference_Pa=%.9g native_p=gauge_Pa "
                   "fortran_p=%s visit_p=absolute_Pa screen_p=absolute_kPa\n",
-                  a.restart_kind(),input.pressure,a.archive_absolute ? "absolute_Pa" : "mechanical_import_only");
+                  a.manifest_kind(),input.pressure,a.archive_absolute ? "absolute_Pa" : "mechanical_import_only");
     const auto* w=a.d("wm");
     const double moles=double(q[JlSpecies::ch4])+q[JlSpecies::h2];
     const double oxygen=2.*q[JlSpecies::ch4]+.5*q[JlSpecies::h2];

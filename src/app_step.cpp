@@ -34,6 +34,7 @@ struct PartitionTrial {
   }
 
   bool begin_fields() {
+    if (a.isentropic_outlet && !sample_outlet_sound(a)) return fail(10516U);
     if (a.radiation_outlet && trace && !report_exit(a,"transport")) return fail(10516U);
     if (c.spray) {
       const auto& s=*c.spray;

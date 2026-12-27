@@ -23,9 +23,12 @@ void read_coast_manifest(CoastBlock& a,Path source,CaseConfig& c) {
     std::ifstream restart(manifest);
     int x{},z{},sweeps{};
     std::string id;
-    if (!(restart>>id>>x>>z>>c.step>>c.time>>sweeps) || id!=a.restart_kind() ||
+    if (!(restart>>id>>x>>z>>c.step>>c.time>>sweeps) ||
+        (id!=a.manifest_kind() && !(a.isentropic_outlet && id==a.restart_kind())) ||
         x!=a.blocks_x || z!=a.blocks_z || sweeps!=c.sweeps)
       throw std::runtime_error("incompatible COAST checkpoint");
+    if (id!=a.manifest_kind() && !a.rank)
+      std::printf("OUTLET_TRANSFER source=%s destination=%s step=%d\n",id.c_str(),a.manifest_kind(),c.step);
     if (restart>>std::ws && !restart.eof()) {
       // The spray deck uses directed Decomp ranges, not Cartesian slabs.
       int partitions=x*z;
@@ -150,7 +153,7 @@ bool checkpoint(CoastBlock& a,const Path& dir,const CaseConfig& c) {
   if (!a.minimum(ok)) return false;
   if (!a.rank) try {
     std::ofstream commit(staging/"record");
-    commit<<a.restart_kind()<<' '<<a.blocks_x<<' '<<a.blocks_z<<' '<<c.step<<' '
+    commit<<a.manifest_kind()<<' '<<a.blocks_x<<' '<<a.blocks_z<<' '<<c.step<<' '
           <<std::setprecision(9)<<c.time<<' '<<c.sweeps<<'\n';
     if (c.identity) for (int r=0;r<size;++r)
       commit<<r<<' '<<meta[2*r]<<' '<<meta[2*r+1]<<'\n';

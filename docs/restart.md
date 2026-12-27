@@ -43,8 +43,9 @@ mpirun -np "$NP" ./hundun run input.d --steps 1 --restart ../run/coast.restart -
 | `--acoustic` | `coast-jl4-acoustic-iem` | `coast-jl4-acoustic-tcr` | 各面按首次导入得到的法向参考速度 |
 | `--acoustic --mean-outlet` | `coast-jl4-mean-iem` | `coast-jl4-mean-tcr` | 步末提交的下一步参考速度，所有进程共用一个双精度值，单位 m/s |
 | `--acoustic --radiation-outlet` | `coast-jl4-radiation-iem` | `coast-jl4-radiation-tcr` | 保留实际面通量，逐步从内场和供给重建参考项 |
+| `--acoustic --isentropic-outlet` | `coast-jl4-isentropic-iem` | `coast-jl4-isentropic-tcr` | 步首重建局部冻结特征，保留实际面量 |
 
-检查点包括实际库存密度、焓低位、表压、面通量、随机历史和已有的统计状态。Scheme D 还保存动态混合历史。[平均压力松弛](coast.md#mean-outlet)对输入流量作身份核对。[辐射出口](coast.md#radiation-outlet)使用单独的标识。不同出口的检查点不能互换。改变出口模型时从原物理档另开目录，单独记录初始过渡。
+检查点包括实际库存密度、焓低位、表压、面通量、随机历史和已有的统计状态。Scheme D 还保存动态混合历史。[平均压力松弛](coast.md#mean-outlet)对输入流量作身份核对。[辐射出口](coast.md#radiation-outlet)使用单独的标识。[等熵特征出口](coast.md#isentropic-outlet)与辐射出口共享物理状态和分区哈希格式，清单标识不同。显式选用等熵特征出口可以读取同一算例的原辐射档。程序记录 `OUTLET_TRANSFER`，按一次更换边界的续算处理，另设输出目录，不能作为同算法恢复证据。原辐射出口不读取等熵特征档。其他出口之间仍须从原物理档另开目录。
 
 平均压力出口沿用原生档布局。恢复时保留已提交的场值和焓低位。在修订的输运与低温物性路径中，历史档未保存的新重叠层由邻区解重新交换，后续的焓反演也可能与旧解不同。已被旧热恢复改写的焓无法从旧档恢复。跨版本接续应记录切换步。同版连续与同版恢复才用于检验重启动一致性。
 
@@ -53,7 +54,7 @@ mpirun -np "$NP" ./hundun run input.d --steps 1 --restart ../run/coast.restart -
 <a id="spray-native"></a>
 ## 原生喷雾连续性与恢复（实验性）
 
-`coast-kerosene-tcr`、`coast-kerosene-acoustic` 和 `coast-kerosene-radiation` 使用不同的压力和历史语义。使用[续算命令](coast.md#acoustic)指定同一个原算例，物理分区数不变。首次导入按分区初始化液滴随机流和混合状态。原生恢复先读原物理档绑定几何、机理、入口和控制量，再以原生状态替换动态量。禁止用原程序的固定压力档替代有限压缩性检查点。GTMC 的 `coast-jl4-acoustic-iem` 同样与常规检查点隔离。
+`coast-kerosene-tcr`、`coast-kerosene-acoustic` 和 `coast-kerosene-radiation` 使用不同的压力和历史语义。`coast-kerosene-isentropic` 也按上述规则只允许从同类或辐射出口清单接续。使用[续算命令](coast.md#acoustic)指定同一个原算例，物理分区数不变。首次导入按分区初始化液滴随机流和混合状态。原生恢复先读原物理档绑定几何、机理、入口和控制量，再以原生状态替换动态量。禁止用原程序的固定压力档替代有限压缩性检查点。GTMC 的 `coast-jl4-acoustic-iem` 同样与常规检查点隔离。
 
 完整一代包含 `coast.<step>` 清单、所有 `state<step>.<rank>.bin` 及喷雾的 `spray.<step>/`。清单最后发布。`coast.restart` 指向本目录最近成功发布的一代。分区摘要包含气相场、实际面通量、气液时钟关联、动态混合矩阵和滤波历史、颗粒随机流及其缓存正态样本、液滴和交换源摘要。有限压缩性另存各场焓的浮点余量 J/kg、H 质量密度 kg/m³。只有固定参考阻抗保存各面参考速度 m/s。辐射出口在新步得到真实蒸发量后重建参考项。喷雾辐射出口在压力功更新后同步开放面虚点的焓均值和方差，读取早期同标识的检查点时也从已提交的内侧值重建这两个派生量。恢复后用已提交的面通量，液滴新一步重新生成交换量。
 
