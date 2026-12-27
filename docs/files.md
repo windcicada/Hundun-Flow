@@ -317,6 +317,8 @@
 | [`src/device_monitor.cu`](../src/device_monitor.cu) | 从实际库存和面通量核算步末收支，在设备端归约物理诊断。 | [`monitor_blocks`](../src/device_monitor.cu#L183)、[`observe`](../src/device_monitor.cu#L187) |
 | [`src/device_link_detail.hpp`](../src/device_link_detail.hpp) | 定义相邻逻辑块之间的有向紧凑索引和物理轴。 | [`CompactLink`](../src/device_link_detail.hpp#L12) |
 | [`src/device_krylov.cuh`](../src/device_krylov.cuh) | 共享 DILU 局部因子、三角回代与有序点积。 | [`Vectors`](../src/device_krylov.cuh#L16)、[`dot`](../src/device_krylov.cuh#L41)、[`factor_local`](../src/device_krylov.cuh#L78)、[`substitute`](../src/device_krylov.cuh#L101) |
+| [`src/device_partition.cuh`](../src/device_partition.cuh) | 保存单卡各分区矩阵、向量、递推状态和通信表视图。 | [`TransportPart`](../src/device_partition.cuh#L14)、[`TransportGroup`](../src/device_partition.cuh#L29) |
+| [`src/device_partition.cu`](../src/device_partition.cu) | 按分区交换双向校正向量，统一 BiCGStab 全域点积与每路停止判据。 | [`solve_partitions`](../src/device_partition.cu#L242) |
 | [`src/app_resident_detail.hpp`](../src/app_resident_detail.hpp) | 将单分区常驻步接至原程序时间和写出调度。 | [`GasRun`](../src/app_resident_detail.hpp#L16) |
 | [`src/app_resident.cpp`](../src/app_resident.cpp) | 原算例读档后选择设备，提交气相步并发布状态、逐方程结果和日志。 | [`mixing_report`](../src/app_resident.cpp#L25)、[`traffic`](../src/app_resident.cpp#L42) |
 

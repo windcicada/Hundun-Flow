@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#include <cuda_runtime.h>
+#include <math_constants.h>
+#include "device_partition.cuh"
+#include "device_krylov.cuh"
+
+#include <cmath>
+
+namespace hundun::detail::device {
+namespace {
+
+enum class Reduction { initial, rho, projection, omega, peak, check };
+enum class Update { gather, search, first, second, best, publish };
+
+template<Update stage>
+__global__ void update(TransportGroup group,int count) {
+  const int rank=blockIdx.y,lane=blockIdx.z;
+  const auto& b=group.part[rank];
+  const auto& g=b.grid;
+  const int i=blockIdx.x*blockDim.x+threadIdx.x;
+  auto* x=b.x+lane*g.n;
+  if constexpr(stage==Update::gather) {
+    if(i<g.n)x[i]=b.field[lane*g.full+g.expand(i)];
+    return;
+  }
+  if(i>=g.inside)return;
+  const int q=g.row(i);
+  if constexpr(stage==Update::publish) {
+    for(int j=0;j<count;++j) {
+      if(group.result->lane[j].valid!=1 || !isfinite(group.result->residual[j]))return;
+    }
+    b.field[lane*g.full+g.owner(i)]=x[q];
+    return;
+  }
+  const auto& state=group.state[lane];
+  Vectors a(b.work,g.n,lane);
+  if constexpr(stage==Update::best) {
+    if(state.save)a.best[q]=x[q];
+    else if(state.restore)x[q]=a.best[q];
+    return;
+  }
+  if(group.result->lane[lane].valid!=active)return;
+  if constexpr(stage==Update::search) {
+    a.p[q]=a.r[q]+state.beta*(a.p[q]-state.omega*a.v[q]);
+  } else if constexpr(stage==Update::first) {
+    x[q]+=state.alpha*a.s[q];
+    a.r[q]-=state.alpha*a.v[q];
+  } else if constexpr(stage==Update::second) {
+    x[q]+=state.omega*a.s[q];
+    a.r[q]-=state.omega*a.t[q];
+  }
+}
+
+// The local dot follows the source k,j,i order. Each rank and each live
+// lane operate independently until the cross-rank reduction.
+template<Reduction op>
+__global__ void local(TransportGroup group) {
+  const int rank=blockIdx.x,lane=blockIdx.y;
+  if constexpr(op!=Reduction::initial && op!=Reduction::check)
+    if(group.result->lane[lane].valid!=active)return;
+  __shared__ float scratch[2*threads];
+  const auto& b=group.part[rank];
+  const auto& g=b.grid;
+  Vectors a(b.work,g.n,lane);
+  float x=0.f,y=0.f;
+  if constexpr(op==Reduction::rho)x=dot(g,a.shadow,a.r,scratch);
+  else if constexpr(op==Reduction::projection)x=dot(g,a.shadow,a.v,scratch);
+  else if constexpr(op==Reduction::omega)x=dot<true>(g,a.t,a.r,scratch,&y);
+  else {
+    const auto* value=b.x+lane*g.n;
+    for(int i=threadIdx.x;i<g.inside;i+=threads) {
+      const int q=g.row(i);
+      float r;
+      if constexpr(op==Reduction::peak)r=a.r[q];
+      else {
+        const float rhs=lane ? b.rhs[(lane-1)*g.n+q] : b.rows[q].rhs;
+        r=defect(b.rows[q],value,q,g.sy,g.sz,rhs);
+        if constexpr(op==Reduction::initial) {
+          a.r[q]=a.shadow[q]=r;
+          a.p[q]=a.v[q]=0.f;
+          a.best[q]=value[q];
+        }
+      }
+      x=isfinite(r) && isfinite(value[q]) ? fmaxf(x,fabsf(r)) : CUDART_INF_F;
+    }
+    x=maximum(x,scratch);
+  }
+  if(!threadIdx.x)group.partial[rank*width+lane]=make_float2(x,y);
+}
+
+// Each lane has one shared scalar history. No rank makes a local convergence
+// decision, including when its own initial residual is zero.
+template<Reduction op>
+__global__ void combine(TransportGroup group,Batch batch) {
+  const int lane=threadIdx.x;
+  if(lane>=batch.count)return;
+  auto& out=group.result->lane[lane];
+  auto& s=group.state[lane];
+  if constexpr(op==Reduction::peak)s.save=s.restore=false;
+  if constexpr(op!=Reduction::initial && op!=Reduction::check)
+    if(out.valid!=active)return;
+  float x=0.f,y=0.f;
+  for(int r=0;r<group.ranks;++r) {
+    const auto b=group.partial[r*width+lane];
+    if constexpr(op==Reduction::initial || op==Reduction::peak || op==Reduction::check)
+      x=fmaxf(x,b.x);
+    else {
+      x+=b.x;
+      if constexpr(op==Reduction::omega)y+=b.y;
+    }
+  }
+  const auto ctl=batch.control[lane];
+  if constexpr(op==Reduction::initial) {
+    s={x,1.f,1.f,1.f,0.f,false,false};
+    const float error=x/ctl.scale;
+    out={x,error,0,!isfinite(error) ? 0u : error<ctl.tolerance ? 1u : active};
+  } else if constexpr(op==Reduction::rho) {
+    ++out.iterations;
+    const float denom=s.omega*s.rho;
+    if(denom==0.f || !isfinite(denom)) { out.valid=0; return; }
+    s.rho=x;
+    s.beta=x*(s.alpha/denom);
+    if(x==0.f || !isfinite(s.beta))out.valid=0;
+  } else if constexpr(op==Reduction::projection) {
+    if(x==0.f || !isfinite(x)) { out.valid=0; return; }
+    s.alpha=s.rho/x;
+    if(!isfinite(s.alpha))out.valid=0;
+  } else if constexpr(op==Reduction::omega) {
+    if(!isfinite(x) || !isfinite(y)) { out.valid=0; return; }
+    s.omega=y<=batch.small || fabsf(x)>2.f*fabsf(y) ? 1.f : x/y;
+  } else if constexpr(op==Reduction::peak) {
+    out.error=x/ctl.scale;
+    if(!isfinite(out.error)) { out.valid=0; return; }
+    if(batch.allow_best && x<s.minimum) {
+      s.minimum=x;
+      s.save=true;
+    }
+    if(out.error<=ctl.tolerance)out.valid=1;
+    else if(out.iterations==ctl.limit) {
+      out.valid=batch.allow_best ? 1u : 0u;
+      if(batch.allow_best) {
+        s.restore=!s.save;
+        out.error=s.minimum/ctl.scale;
+      }
+    }
+  } else {
+    group.result->residual[lane]=x;
+    if(!isfinite(x))out.valid=0;
+  }
+}
+__global__ void diagonal(TransportGroup group,Batch batch) {
+  bool needed=false;
+  for(int j=0;j<batch.count;++j)needed|=group.result->lane[j].valid==active;
+  const int rank=blockIdx.x;
+  const auto& b=group.part[rank];
+  const bool bad=needed && !factor_local(b.grid,b.rows,b.diag,batch.small);
+  if(!threadIdx.x)group.partial[rank*width].x=float(bad);
+}
+
+__global__ void check_diagonal(TransportGroup group,Batch batch) {
+  const int lane=threadIdx.x;
+  if(lane>=batch.count)return;
+  auto& out=group.result->lane[lane];
+  for(int r=0;r<group.ranks;++r)if(group.partial[r*width].x!=0.f)out.valid=0;
+  if(out.valid!=active)return;
+  const auto c=batch.control[lane];
+  if(out.error<=c.tolerance)out.valid=1;
+  else if(!c.limit)out.valid=batch.allow_best ? 1u : 0u;
+}
+
+template<bool first>
+__global__ void triangular(TransportGroup group,float small) {
+  const int lane=blockIdx.y;
+  if(group.result->lane[lane].valid!=active)return;
+  const auto& b=group.part[blockIdx.x];
+  Vectors a(b.work,b.grid.n,lane);
+  // The last SpMV filled interface ghosts. They must not re-enter DILU.
+  for(int q=threadIdx.x;q<b.grid.n;q+=threads)a.s[q]=0.f;
+  __syncthreads();
+  substitute(b.grid,b.rows,b.diag,first ? a.p : a.r,a.s,small);
+}
+
+template<bool solution>
+__global__ void exchange(TransportGroup group) {
+  const int lane=blockIdx.y,i=blockIdx.x*blockDim.x+threadIdx.x;
+  if(i>=group.links || (!solution && group.result->lane[lane].valid!=active))return;
+  const auto h=group.link[i];
+  const auto& src=group.part[h.source];
+  const auto& dst=group.part[h.target];
+  if constexpr(solution)
+    dst.x[lane*dst.grid.n+h.to]=src.x[lane*src.grid.n+h.from];
+  else {
+    Vectors a(src.work,src.grid.n,lane),b(dst.work,dst.grid.n,lane);
+    b.s[h.to]=a.s[h.from];
+  }
+}
+
+template<bool first>
+__global__ void multiply(TransportGroup group) {
+  const int lane=blockIdx.z;
+  if(group.result->lane[lane].valid!=active)return;
+  const auto& b=group.part[blockIdx.y];
+  const auto& g=b.grid;
+  const int i=blockIdx.x*blockDim.x+threadIdx.x;
+  if(i>=g.inside)return;
+  const int q=g.row(i);
+  Vectors a(b.work,g.n,lane);
+  (first ? a.v : a.t)[q]=action(b.rows[q],a.s,q,g.sy,g.sz);
+}
+
+// Kernel boundaries provide device-wide dependencies without spin waits
+// or assuming that all partition workgroups can be resident at once.
+struct Solve {
+  cudaStream_t stream;
+  TransportGroup group;
+  Batch batch;
+  dim3 tiles,lanes,links;
+
+  template<Reduction op>
+  void reduce() const {
+    local<op><<<lanes,threads,0,stream>>>(group);
+    combine<op><<<1,width,0,stream>>>(group,batch);
+  }
+
+  template<Update stage>
+  void write() const {
+    update<stage><<<tiles,threads,0,stream>>>(group,batch.count);
+  }
+
+  template<bool first>
+  void apply() const {
+    triangular<first><<<lanes,threads,0,stream>>>(group,batch.small);
+    exchange<false><<<links,threads,0,stream>>>(group);
+    multiply<first><<<tiles,threads,0,stream>>>(group);
+  }
+};
+
+}  // namespace
+
+bool solve_partitions(cudaStream_t stream,TransportGroup g,const Batch& batch) {
+  if(!stream || g.ranks<2 || g.ranks>65535 || g.links<1 || g.largest<1 ||
+     !g.part || !g.link || !g.partial || !g.state || !g.result ||
+     batch.count<1 || batch.count>width || !(batch.small>=0.f) || !std::isfinite(batch.small))
+    return false;
+  unsigned cap=0;
+  for(int j=0;j<batch.count;++j) {
+    const auto c=batch.control[j];
+    if(!(c.scale>0.f && std::isfinite(c.scale) && c.tolerance>=0.f && std::isfinite(c.tolerance)))
+      return false;
+    if(c.limit>cap)cap=c.limit;
+  }
+  const Solve solve{stream,g,batch,
+      dim3(1+(g.largest-1)/threads,g.ranks,batch.count),dim3(g.ranks,batch.count),
+      dim3(1+(g.links-1)/threads,batch.count)};
+  solve.write<Update::gather>();
+  solve.reduce<Reduction::initial>();
+  diagonal<<<g.ranks,threads,0,stream>>>(g,batch);
+  check_diagonal<<<1,width,0,stream>>>(g,batch);
+  // Launch bounds come from the case. A completed lane is masked across
+  // all ranks, including its exchange slots and its saved solution.
+  for(unsigned i=0;i<cap;++i) {
+    solve.reduce<Reduction::rho>();
+    solve.write<Update::search>();
+    solve.apply<true>();
+    solve.reduce<Reduction::projection>();
+    solve.write<Update::first>();
+    solve.apply<false>();
+    solve.reduce<Reduction::omega>();
+    solve.write<Update::second>();
+    solve.reduce<Reduction::peak>();
+    if(batch.allow_best)solve.write<Update::best>();
+  }
+  exchange<true><<<solve.links,threads,0,stream>>>(g);
+  solve.reduce<Reduction::check>();
+  solve.write<Update::publish>();
+  return cudaGetLastError()==cudaSuccess;
+}
+
+}  // namespace hundun::detail::device
