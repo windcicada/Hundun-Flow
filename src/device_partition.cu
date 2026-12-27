@@ -5,14 +5,22 @@
 #include <math_constants.h>
 #include "device_partition.cuh"
 #include "device_krylov.cuh"
+#include "device_domain.cuh"
 
 #include <cmath>
+#include <utility>
 
 namespace hundun::detail::device {
 namespace {
 
 enum class Reduction { initial, rho, projection, omega, peak, check };
 enum class Update { gather, search, first, second, best, publish };
+
+// Only the selected plane can move when a trial swaps with its history.
+// Bind on the same stream, without staging a descriptor array on the host.
+__global__ void select_field(TransportPart* part,int rank,float* plane) {
+  part[rank].field=plane;
+}
 
 template<Update stage>
 __global__ void update(TransportGroup group,int count) {
@@ -95,7 +103,13 @@ __global__ void local(TransportGroup group) {
 template<Reduction op>
 __global__ void combine(TransportGroup group,Batch batch) {
   const int lane=threadIdx.x;
-  if(lane>=batch.count)return;
+  if(lane>=batch.count) {
+    if constexpr(op==Reduction::initial) {
+      group.result->lane[lane]={};
+      group.result->residual[lane]=0.f;
+    }
+    return;
+  }
   auto& out=group.result->lane[lane];
   [[maybe_unused]] auto& s=group.state[lane];
   if constexpr(op==Reduction::peak)s.save=s.restore=false;
@@ -277,6 +291,62 @@ bool solve_partitions(cudaStream_t stream,TransportGroup g,const Batch& batch) {
   solve.reduce<Reduction::check>();
   solve.write<Update::publish>();
   return cudaGetLastError()==cudaSuccess;
+}
+
+struct LinearGroup {
+  TransportPart* part{};
+  TransportGroup solve{};
+};
+
+bool bind_linear(Domain& d) {
+  if(d.linear || !d.stream || !d.links || d.directed<1 || d.tiles.size()<2 ||
+     d.tiles.size()>65535)return false;
+  auto bound=std::make_shared<LinearGroup>();
+  auto& g=bound->solve;
+  g.ranks=int(d.tiles.size());
+  g.links=d.directed;
+  g.link=d.links;
+  std::vector<TransportPart> parts;
+  parts.reserve(g.ranks);
+  for(const auto& tile:d.tiles) {
+    if(!tile.run)return false;
+    const auto w=storage(*tile.run);
+    const auto& m=w.grid;
+    if(w.stream!=d.stream || !w.rows || !w.rhs || !w.x || !w.diagonal || !w.vectors ||
+       !m.order || !m.offset || m.n!=tile.grid.n || m.full!=tile.grid.full ||
+       m.nx!=tile.grid.nx || m.ny!=tile.grid.ny || m.nz!=tile.grid.nz)return false;
+    if(m.n>g.largest)g.largest=m.n;
+    parts.push_back({m,w.rows,w.rhs,w.x,w.diagonal,w.vectors,nullptr});
+  }
+  // Rows, x, DILU and all seven temporary vectors remain rank-local.
+  // Only reduction storage, recurrence state and one report are shared.
+  auto& root=d.root();
+  const auto bytes=parts.size()*sizeof(TransportPart);
+  bound->part=static_cast<TransportPart*>(reserve(root,bytes));
+  if(!bound->part || !initialize(root,bound->part,parts.data(),bytes))return false;
+  g.part=bound->part;
+  g.partial=static_cast<float2*>(reserve(root,g.ranks*width*sizeof(float2)));
+  g.state=static_cast<Recurrence*>(reserve(root,width*sizeof(Recurrence)));
+  g.result=static_cast<Result*>(reserve(root,sizeof(Result)));
+  if(!g.partial || !g.state || !g.result)return false;
+  d.linear=std::move(bound);
+  return true;
+}
+
+bool solve_fields(Domain& d,const Batch& batch,int first,Result& out) {
+  if(!d.linear || first<0 || batch.count<1 || batch.count>width ||
+     d.tiles.size()!=std::size_t(d.linear->solve.ranks))return false;
+  const auto& g=d.linear->solve;
+  for(int r=0;r<g.ranks;++r) {
+    const auto step=view(*d.tiles[r].run);
+    if(!step.trial.f || first>step.layout.slots-batch.count)return false;
+    select_field<<<1,1,0,d.stream>>>(d.linear->part,r,step.trial.f+first*step.work.grid.full);
+  }
+  if(cudaGetLastError()!=cudaSuccess || !solve_partitions(d.stream,g,batch) ||
+     !read_scalars(d.root(),&out,g.result,sizeof(out)))return false;
+  for(int j=0;j<batch.count;++j)
+    if(out.lane[j].valid!=1 || !std::isfinite(out.residual[j]))return false;
+  return true;
 }
 
 }  // namespace hundun::detail::device
