@@ -305,11 +305,11 @@ Totals totals(const Budget& b, float fuel_weight, bool acoustic) {
 
 void print_balance(std::ostream& out, const Budget& b, const Totals& t,
                    const CoastLogOptions& options, int step, float time,
-                   double interval, double previous, double owner_previous) {
+                   double interval, double change, double owner_change) {
   using B=Budget;
   const bool valid=interval>0.;
   const double in=t.incoming, exit=t.outgoing;
-  const double storage=valid ? (t.mass-previous)/interval : 0.;
+  const double storage=valid ? change/interval : 0.;
   const double defect=valid ? storage-(in-exit+b.sums[B::vapor]) : 0.;
   const double scale=std::max({std::abs(storage),std::abs(in)+std::abs(exit),1.e-30});
   const double mismatch=std::abs(in-exit)/std::max(std::abs(in),1.e-30);
@@ -343,7 +343,7 @@ void print_balance(std::ostream& out, const Budget& b, const Totals& t,
        " fluid_face_out=%20.12E solid_face_out=%20.12E configured_source=%20.12E"
        " implied_source=%20.12E source_residual=%20.12E source_relative_residual=%20.12E"
        " storage_valid=%d",step,time,b.owners,t.owner_mass,
-       valid ? (t.owner_mass-owner_previous)/interval : 0.,
+       valid ? owner_change/interval : 0.,
        b.sums[B::net],b.sums[B::fluid],solid,source,-solid,source_error,
        std::abs(source_error)/std::max(std::abs(source),1.e-30),int(valid));
   line(out,"COAST CONTINUITY step=%d signed_kg_s=%20.12E absolute_kg_s=%20.12E",
@@ -546,7 +546,7 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
   Budget local, global;
   try {
     if(options_.resident) {
-      if(!observed_ || !times_ || !(seconds_>0.))
+      if(!observed_ || !times_ || !(seconds_>0.) || ranks_!=1 || step-previous_!=1)
         throw std::runtime_error("missing resident step summary");
       std::copy_n(observed_->sums,Budget::nq,local.sums.begin());
       std::copy_n(observed_->flows,Budget::nf,local.flows.begin());
@@ -585,7 +585,9 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
     if (options_.screen_enabled) {
       print_equations(summary,a.pdf,flow,pdf);
       if (a.scheme_d) summary<<a.tcr_report;
-      print_balance(summary,global,t,options_,step,time,interval,mass_,owner_mass_);
+      const double change=options_.resident ? observed_->change : t.mass-mass_;
+      const double owners=options_.resident ? observed_->owner_change : t.owner_mass-owner_mass_;
+      print_balance(summary,global,t,options_,step,time,interval,change,owners);
       summary<<std::string(88,'=')<<"\n STEP SUMMARY\n"<<std::string(88,'-')
              <<"\n      istep       time[s]       dt[us]       cpu[s]\n";
       line(summary," %10d  %11.4f  %11.4f  %11.4f",step,time,a.dt*1.e6f,CoastCpu::now());

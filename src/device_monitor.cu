@@ -27,6 +27,8 @@ __device__ void join(O& b,const O& c) {
   for(int j=0;j<O::nf;++j)b.flows[j]+=c.flows[j];
   for(int j=0;j<O::nm;++j)b.mix[j]+=c.mix[j];
   b.work+=c.work;
+  b.change+=c.change;
+  b.owner_change+=c.owner_change;
   b.energy_error=fmax(b.energy_error,c.energy_error);
   b.mass_error=fmax(b.mass_error,c.mass_error);
   b.bad|=c.bad;
@@ -63,11 +65,15 @@ __device__ void cell(O& b,const Step& a,FlowGeometry geo,material::Input in,
        storage.absolute[p]>0.f && q.drhodp[p]>0.f))b.bad=1;
   b.sample[locations+1]=1.f;
   b.sums[O::mass]=mass;
+  // Reduce changes, without subtracting two separately rounded global
+  // inventories (or using the host sum of the restarted image).
+  b.change=volume*(q.mass[p]-a.accepted.mass[p]);
   b.sums[O::signed_rate]=residual;
   b.sums[O::absolute_rate]=fabs(residual);
   if(geo.inlet[p]) {
     ++b.owners;
     b.sums[O::owner_mass]=mass;
+    b.owner_change=b.change;
     b.sums[O::net]=div;
     if(g.flag[p-stride[1]]!=1)b.sums[O::face_fuel]=flux[1][p];
     for(int d=0;d<3;++d) {
@@ -166,6 +172,7 @@ __global__ void block_report(int cells,int count,FlowGeometry geo,float inlet,O*
     if(p==INT_MAX)b.bad=1;
     else for(int d=0;d<3;++d)b.sample[4*j+1+d]=geo.cell[d][p];
   }
+  if(!isfinite(b.change) || !isfinite(b.owner_change))b.bad=1;
   for(double x:b.sums)if(!isfinite(x))b.bad=1;
   for(float x:b.flows)if(!isfinite(x))b.bad=1;
   for(double x:b.mix)if(!isfinite(x))b.bad=1;

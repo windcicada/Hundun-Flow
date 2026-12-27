@@ -18,6 +18,7 @@ struct Observation : BudgetOrder {
   static constexpr int fields=10;
   double sums[nq],mix[nm];
   double work,energy_error,mass_error;
+  double change,owner_change; // sum of V*(H_new-H_old), kg
   float defect; // maximum mass defect immediately before nitrogen closure
   float flows[nf];
   float sample[8*fields+2]; // (max,x,y,z,min,x,y,z) per field, cells, fluid
