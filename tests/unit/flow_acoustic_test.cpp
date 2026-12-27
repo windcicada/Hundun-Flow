@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Year.M: 2026.12
 #include "flow_acoustic_detail.hpp"
 #include "flow_impedance_detail.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -10,6 +11,82 @@
 using namespace hundun::detail;
 namespace {
 void check(bool ok) { if (!ok) std::abort(); }
+
+void radiation_profile() {
+  const std::array faces{
+    RadiationFace::from_owner(.003,1.25,400.,80.,800.),
+    RadiationFace::from_owner(.002,2.,500.,-40.,-1000.)};
+  check(std::abs(faces[0].weight-.003*1.245)<1.e-15);
+  check(std::abs(faces[0].velocity-78.4)<1.e-13);
+  check(std::abs(faces[1].weight-.002*2.004)<1.e-15);
+  check(std::abs(faces[1].velocity+39.)<1.e-13);
+  const double weight=faces[0].weight+faces[1].weight;
+  const double raw=faces[0].mass(0.)+faces[1].mass(0.);
+  // The signed profile survives even at zero net supply. Only its
+  // density-area weighted mean is prescribed, before pressure correction.
+  for(double supply:{0.,.12}) {
+    const double shift=(supply-raw)/weight;
+    check(faces[0].mass(shift)>0. && faces[1].mass(shift)<0.);
+    double net=0.,deviation=0.;
+    for(const auto& face:faces) {
+      const double u=face.velocity+shift,c=face.sound,rho=face.weight/face.area;
+      check(face.valid(shift) && face.gain(shift)>0.);
+      net+=face.mass(shift);
+      deviation+=face.weight*(u-supply/weight);
+      // Differentiate A*rho*u along the outgoing isentropic characteristic.
+      // The symmetric perturbation cancels the quadratic rho' u' term.
+      auto flux=[&](double dp) {
+        return face.area*(rho+dp/(c*c))*(u+dp/(rho*c));
+      };
+      constexpr double dp=100.;
+      check(std::abs(flux(0.)-face.mass(shift))<1.e-14);
+      check(std::abs(flux(dp)-flux(-dp)-2.*dp*face.gain(shift))<1.e-14);
+    }
+    check(std::abs(net-supply)<1.e-14 && std::abs(deviation)<1.e-14);
+    std::printf("radiation supply_kg_s=%.9g net=%.9g deviation=%.9g shift_m_s=%.9g\n",
+                supply,net,deviation,shift);
+  }
+}
+
+// Linear, uniform, normal incidence only. Exact characteristic translation
+// isolates the outlet law from bulk dispersion and the 3-D pressure solve.
+void convected_pulse() {
+  constexpr int n=192,source=32,probe=128;
+  constexpr double area=.003,c=384.,u=128.,dx=1./256.,dt=dx/(c-u);
+  static_assert((c+u)*dt==2.*dx && (c-u)*dt==dx);
+  const auto face=RadiationFace::from_owner(area,1.25,c,u,0.);
+  check(face.valid(0.));
+  auto reflection=[&](double gain) {
+    std::array<double,n+1> right{},left{};
+    for(int j=0;j<=n;++j) {
+      const double x=(j-source)/16.,window=std::max(0.,1.-x*x);
+      right[j]=window*window;
+    }
+    double incident=0.,returned=0.;
+    int arrival=0,echo=0;
+    for(int step=1;step<=n;++step) {
+      for(int j=n;j>=2;--j) right[j]=right[j-2];
+      right[0]=right[1]=0.;
+      for(int j=0;j<n;++j) left[j]=left[j+1];
+      // p'=right+left, rho*u'= (right-left)/c and rho'=p'/c^2.
+      // Solve A*(rho*u'+u*rho')=gain*p' for the incoming wave.
+      const double pressure=2.*right[n]/(gain*c/area+1.-u/c);
+      left[n]=pressure-right[n];
+      const double sample=right[probe]+left[probe];
+      check(std::isfinite(sample));
+      if(step<(n-source)/2) {
+        if(sample>incident) { incident=sample; arrival=step; }
+      } else if(std::abs(sample)>std::abs(returned)) { returned=sample; echo=step; }
+    }
+    check(incident==1. && arrival==(probe-source)/2);
+    if(std::abs(returned)>1.e-13) check(echo==(n-source)/2+n-probe);
+    return returned/incident;
+  };
+  const double legacy=reflection(area/c),radiating=reflection(face.gain(0.));
+  std::printf("convected pulse M=%.9g cells=%d probe=%d dt_s=%.12g R_old=%.12g R_new=%.12g\n",
+              u/c,n,probe,dt,legacy,radiating);
+  check(std::abs(legacy-.2)<1.e-13 && std::abs(radiating)<1.e-13);
+}
 
 // Use the production update with a boundary whose instantaneous speed
 // differs from the supply. Only the pressure wave changes its reference.
@@ -83,6 +160,8 @@ double wave(double c) {
 }
 int main() {
   mean_outlet();
+  radiation_profile();
+  convected_pulse();
   PdfRecovery<1,4> model{};
   model.gas_constant=8314.;model.minimum_temperature=100.;
   auto& row=model.table[0];

@@ -304,7 +304,7 @@ bool read_coast_chemistry(CoastBlock& a, ReactingModel& model,
     Link link(fuel/"linkfile.d");
     read_species(link,m);
     read_reactions(link,m);
-    read_thermo(fuel/"therm.d",result,a.mean_outlet);
+    read_thermo(fuel/"therm.d",result,a.aligned_gas());
     result.reference_pressure=pressure;
     result.reactor.dt=a.dt;
     result.solver={dvode_,1.e-8,{},5000};

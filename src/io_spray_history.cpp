@@ -111,7 +111,7 @@ void bind_history(CoastBlock& a,bool restoring) {
   if (a.acoustic) {
     field("acoustic_mass",double{},a.n);
     field("acoustic_h",double{},4*a.n);
-    field("acoustic_out",float{},a.n);
+    if (!a.radiation_outlet) field("acoustic_out",float{},a.n);
   }
   for (auto key:{"fold","rhold","pold","rhobar","tvd","rnorm","visc","fsc2","prev_rdot",
                  "heat_fg","sumn","cou","diffnum","pec"}) {

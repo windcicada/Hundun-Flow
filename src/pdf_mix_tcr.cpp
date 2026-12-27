@@ -1876,7 +1876,7 @@ bool mix_tcr(CoastBlock& a,const ReactingModel& model,const ReactingFields& fiel
   auto* frequency=a.d("tcr_frequency");
   using Energy=PdfEnthalpy<JlSpecies::count,JlSpecies::fields>;
   const Energy energy(model.thermal);
-  auto* tail=a.mean_outlet ? a.d("acoustic_h") : nullptr;
+  auto* tail=a.aligned_gas() ? a.d("acoustic_h") : nullptr;
   const auto* mass=tail ? a.d("acoustic_mass") : nullptr;
   double sums[11]{};
   int count[6]{};

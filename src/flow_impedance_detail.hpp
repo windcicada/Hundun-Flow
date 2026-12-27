@@ -30,6 +30,34 @@ struct OutletMean {
   }
 };
 
+// Linearize rho*u along an outgoing sound wave, du=dp/(rho*c).
+// Remove that wave from the old interior state before projecting only
+// the constant velocity mode. All normals in this law point outwards.
+struct RadiationFace {
+  double weight,velocity,sound,area; // kg/m, m/s, m/s, m^2
+  static RadiationFace from_owner(double area,double rho,double speed,double normal,double gauge) {
+    return {area*(rho-gauge/(speed*speed)),normal-gauge/(rho*speed),speed,area};
+  }
+  double mass(double shift) const { return weight*(velocity+shift); }
+  double gain(double shift) const { return area*(1.+(velocity+shift)/sound)/sound; }
+  bool valid(double shift) const {
+    return weight>0. && std::abs(velocity+shift)<sound && gain(shift)>0. &&
+           std::isfinite(mass(shift)) && std::isfinite(gain(shift));
+  }
+};
+
+// Step-local coefficients, indexed in the physical boundary traversal order.
+// No velocity profile or controller state survives a step or a restart.
+struct RadiationBoundary {
+  struct Entry {
+    int owner,ghost;
+    double base;
+    float slope;
+  };
+  std::vector<Entry> faces;
+  bool ready{};
+};
+
 // The area vector follows increasing grid index, just like gi, gj, gk.
 // Only the characteristic law uses the outward orientation.
 struct ImpedanceFace {
@@ -87,7 +115,8 @@ bool init_impedance(View& a,const Boundary& bc,const Grid& g) {
 template<class View, class Work, class Boundary, class Grid>
 bool assemble_impedance(View& a,Work& work,const Boundary& bc,const Grid& g,
                         float* const* flux,std::vector<std::pair<int,float>>* deferred=nullptr) {
-  const auto* reference=a.mean_outlet ? nullptr : a.f("acoustic_out");
+  const auto* reference=(a.mean_outlet || a.radiation_outlet) ? nullptr : a.f("acoustic_out");
+  std::size_t index=0;
   const double bulk=a.mean_outlet ? *a.d("outlet_speed") : 0.;
   const auto* sound=a.f("sound");
   const auto* mid=a.f("rhobar");
@@ -97,10 +126,17 @@ bool assemble_impedance(View& a,Work& work,const Boundary& bc,const Grid& g,
     const double rho=g.interpolate(f.axis,f.left,mid);
     if (!(rho>0. && sound[p]>0.f && std::isfinite(sound[p]) && g.volume[p]>0.f))
       return false;
-    const float gain=float(f.size/sound[p]);
+    float gain=float(f.size/sound[p]);
     float& mass=flux[f.axis][f.right];
-    const double speed=reference ? double(reference[f.ghost]) : bulk;
-    const float next=float(f.sign*(f.size*rho*speed+double(gain)*pressure[p]));
+    double base=f.size*rho*(reference ? double(reference[f.ghost]) : bulk);
+    if(a.radiation_outlet) {
+      if(index>=work.radiation.faces.size())return false;
+      const auto& law=work.radiation.faces[index++];
+      if(law.owner!=p || law.ghost!=f.ghost)return false;
+      base=law.base;
+      gain=law.slope;
+    }
+    const float next=float(f.sign*(base+double(gain)*pressure[p]));
     auto& row=work.rows[i];
     row.center+=gain/g.volume[p];
     // The device forms the RHS from the updated flux. Hold these faces
@@ -120,11 +156,19 @@ bool assemble_impedance(View& a,Work& work,const Boundary& bc,const Grid& g,
 // exactly the same outward gain as in the matrix, including signed backflow.
 template<class View, class Boundary, class Grid>
 bool update_impedance(View& a,const Boundary& bc,const Grid& g,
-                      float* const* flux,const float* dp,const float* tail) {
+                      float* const* flux,const float* dp,const float* tail,
+                      const RadiationBoundary& radiation) {
+  std::size_t index=0;
   const auto* sound=a.f("sound");
   return impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
     const int p=f.owner;
-    const float gain=float(f.size/sound[p]);
+    float gain=float(f.size/sound[p]);
+    if(a.radiation_outlet) {
+      if(index>=radiation.faces.size())return false;
+      const auto& law=radiation.faces[index++];
+      if(law.owner!=p || law.ghost!=f.ghost)return false;
+      gain=law.slope;
+    }
     const double delta=double(dp[p])+(tail ? tail[p] : 0.f);
     float& mass=flux[f.axis][f.right];
     mass=float(mass+f.sign*gain*delta);
@@ -157,7 +201,7 @@ bool commit_impedance(View& a,const Boundary& bc,const Grid& g,
     const double rebuilt=mass();
     net+=f.sign*target;
     reverse+=std::min(0.,f.sign*target);
-    if(trace && a.mean_outlet) {
+    if(trace && (a.mean_outlet || a.radiation_outlet)) {
       area+=f.size;
       if(f.sign*target<0.)back_area+=f.size;
     }
@@ -167,7 +211,7 @@ bool commit_impedance(View& a,const Boundary& bc,const Grid& g,
   if (!ok) return false;
   if (trace) {
     const float sum=a.sum(float(net)), back=a.sum(float(reverse)), l1=a.sum(float(error));
-    if(a.mean_outlet) {
+    if(a.mean_outlet || a.radiation_outlet) {
       const float open=a.sum(float(area)), reversed=a.sum(float(back_area));
       if(!a.rank)std::printf("IMPEDANCE mass_kg_s=%.12g reverse_kg_s=%.12g L1=%.12g "
                              "area_m2=%.12g reverse_area_m2=%.12g\n",

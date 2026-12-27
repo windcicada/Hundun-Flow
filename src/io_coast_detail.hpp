@@ -64,7 +64,10 @@ struct CoastBlock : BlockExchange {
     return acoustic ? "acoustic" : compress_row() ? "compressible" : "fixed";
   }
   PdfRecovery<7,4> acoustic_gas{};
-  bool mean_outlet{};
+  bool mean_outlet{}, radiation_outlet{};
+  // Share the gas scalar time levels without changing spray chemistry.
+  bool aligned_gas() const noexcept { return mean_outlet || (radiation_outlet && !liquid); }
+  double vapor_rate{}; // globally delivered this step, kg/s
   bool reuse_amg{};
   DeviceRun* device{};
   double feed_rate{}; // kg/s, fresh initialization of the single gas outlet
@@ -74,6 +77,10 @@ struct CoastBlock : BlockExchange {
   std::string tcr_report; // last PDF stage, diagnostic only
   const char* restart_kind() const noexcept {
     if (shared) return "coast-gas-shared";
+    if (radiation_outlet) {
+      if (liquid) return "coast-kerosene-radiation";
+      return scheme_d ? "coast-jl4-radiation-tcr" : "coast-jl4-radiation-iem";
+    }
     if (liquid) return acoustic ? "coast-kerosene-acoustic" : "coast-kerosene-tcr";
     if (mean_outlet) return scheme_d ? "coast-jl4-mean-tcr" : "coast-jl4-mean-iem";
     if (acoustic) return scheme_d ? "coast-jl4-acoustic-tcr" : "coast-jl4-acoustic-iem";

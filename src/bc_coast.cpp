@@ -546,7 +546,7 @@ void init_coast_flux(CoastBlock& a, const CoastBoundary& bc) {
   wall.faces([&](int, int, int p, int q, int marker) {
     // A full-plane -2 selection can include solids. Only a fluid owner
     // exposes its restored ghost velocity to the initial mass flux.
-    if (a.mean_outlet && wall.fluid[p] && (marker==-2 || marker==-6)) {
+    if (a.aligned_gas() && wall.fluid[p] && (marker==-2 || marker==-6)) {
       // Carry the same zero-gradient thermodynamics into the first
       // transported flux and the old half of the pressure midpoint.
       for (const auto* key:{"rho","rhobar","rhold","temp","drhodp"}) a.f(key)[q]=a.f(key)[p];

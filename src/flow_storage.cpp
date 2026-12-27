@@ -54,14 +54,18 @@ bool start_storage(CoastBlock& a,bool resume) {
   if(!resume){
     if(a.mean_outlet) {
       if(!start_mean(a,bc,flow_grid(a)))return false;
-    } else {
+    } else if(!a.radiation_outlet) {
       a.arrays["acoustic_out"].allocate<float>(n);
       if(!init_impedance(a,bc,flow_grid(a)))return false;
     }
     a.arrays["acoustic_mass"].allocate<double>(n);
     a.arrays["acoustic_h"].allocate<double>(4*n);
-    for(const auto* key:{a.mean_outlet?"outlet_speed":"acoustic_out","acoustic_mass","acoustic_h"})
+    auto save=[&](const char* key) {
       if(std::find(a.saved.begin(),a.saved.end(),key)==a.saved.end())a.saved.emplace_back(key);
+    };
+    if(!a.radiation_outlet)save(a.mean_outlet?"outlet_speed":"acoustic_out");
+    save("acoustic_mass");
+    save("acoustic_h");
     if(absolute){
       bool valid=true;
       a.each([&](int j,int,int,int){
@@ -90,12 +94,54 @@ bool start_storage(CoastBlock& a,bool resume) {
     if(!a.rank)std::printf("OUTLET state=%s feed_kg_s=%.12g reference_m_s=%.12g\n",
         resume?"native":"import",a.feed_rate,speed);
   }
+  if(a.radiation_outlet && !a.rank)
+    std::printf("OUTLET state=%s reference=interior_supply backflow=local_product "
+                "restart_kind=%s\n",resume?"native":"import",a.restart_kind());
   a.use_ij=true;
   a.pressure_reference=-1;
-  if(!a.rank)std::printf("ACOUSTIC initial=%s p0_Pa=%.12g solver=IJ boundary=impedance inventory=harmonic work=material experimental=1\n",
-      resume?"native":absolute?"absolute_archive":"uniform_thermodynamic",a.back_pressure);
+  if(!a.rank)std::printf("ACOUSTIC initial=%s p0_Pa=%.12g solver=IJ boundary=%s inventory=harmonic work=%s experimental=1\n",
+      resume?"native":absolute?"absolute_archive":"uniform_thermodynamic",a.back_pressure,a.radiation_outlet?"radiation":"impedance",a.liquid?"total_energy":"material");
   return true;
 #endif
+}
+
+// Compare the mass sign used for transport with the signed post-work
+// state. These are advective snapshots, not a second energy source.
+bool report_exit(CoastBlock& a,const char* phase) {
+  const auto bc=predictor_boundary(a);
+  const auto g=flow_grid(a);
+  const auto* field=a.f("f");
+  const auto* temperature=a.f("temp");
+  const auto* mw=a.d("wm");
+  const int fuel=a.liquid?a.pdf.inverse.at(6):int(JlSpecies::ch4);
+  const int oxygen=a.liquid?a.pdf.inverse.at(4):int(JlSpecies::o2);
+  const auto* blend=a.has("inlet_blend")?a.f("inlet_blend"):nullptr;
+  const float* flux[]={a.f("gi"),a.f("gj"),a.f("gk")};
+  double q[10]{};
+  if(!impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
+    const double mass=f.sign*flux[f.axis][f.right];
+    ++q[0];q[1]+=mass;
+    if(mass>=0.)return true;
+    ++q[2];q[3]-=mass;q[4]+=f.size;q[5]-=mass*temperature[f.owner];
+    double normal=0.;
+    for(int k=0;k<3;++k)normal+=f.sign*double(field[f.owner+k*a.n])*f.area[k];
+    if(normal>=0.)++q[6];
+    for(int i=1;i<=a.pdf.fields;++i){
+      const auto* x=field+(a.pdf.flow+i*a.pdf.components)*a.n+f.owner;
+      const double m=-mass/a.pdf.fields;
+      q[7]+=m*x[a.pdf.species*a.n];
+      q[8]+=m*x[oxygen*a.n]*mw[oxygen];
+      if(!blend || blend[JlSpecies::ch4]>0.f)q[9]+=m*x[fuel*a.n]*mw[fuel];
+      if(blend && blend[JlSpecies::h2]>0.f)q[9]+=m*x[JlSpecies::h2*a.n]*mw[JlSpecies::h2];
+    }
+    return true;
+  }))return false;
+  if(MPI_Allreduce(MPI_IN_PLACE,q,10,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
+  if(!a.rank)std::printf("EXIT_STATE phase=%s faces=%.0f net_kg_s=%.13g reversed=%.0f "
+       "inward_kg_s=%.13g inward_m2=%.12g inward_K_kg_s=%.12g outward_owner=%.0f "
+       "inward_h_W=%.12g inward_o2_kg_s=%.12g inward_fuel_kg_s=%.12g\n",
+       phase,q[0],q[1],q[2],q[3],q[4],q[5],q[6],q[7],q[8],q[9]);
+  return true;
 }
 
 // Save the explicit transport of pressure before the first momentum sweep.
@@ -233,13 +279,13 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
     }
     // The next step seeds the auxiliary field from fsc, including one
     // physical halo. Carry the same post-work level as the five h slots.
-    if(a.mean_outlet)bc.faces([&](int,int,int p,int q,int mark){
+    if(a.aligned_gas())bc.faces([&](int,int,int p,int q,int mark){
       if(mark!=-2 || flag[p]!=1)return;
       mean[8*q+7]=mean[8*p+7];
       if(var)var[8*q+7]=var[8*p+7];
     });
     float* moments[]={mean+7,var ? var+7 : nullptr};
-    a.linear().exchange(moments,var?2:1,2,2,a.mean_outlet,8);
+    a.linear().exchange(moments,var?2:1,2,2,a.aligned_gas(),8);
     if(a.mean_outlet) {
       const auto g=flow_grid(a);
       const auto* mid=a.f("rhobar");
@@ -269,6 +315,54 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
   return true;
 }
 
+namespace {
+// The first projection sees the assembled inlet and the already reduced
+// current vapor source. Freeze both coefficients through all outer sweeps.
+bool prepare_radiation(CoastBlock& a,RadiationBoundary& law,const PredictorBoundary& bc,
+                       const CorrectionGrid& g,float* const* flux,bool trace) {
+  if(law.ready)return true;
+  const auto* old=a.f("fold");
+  const auto* gauge=a.f("pold");
+  const auto* mass=a.d("acoustic_mass");
+  const auto* sound=a.f("sound");
+  std::vector<RadiationFace> data;
+  double sum[3]{}; // air [kg/s], mass per length [kg/m], interior base [kg/s]
+  if(a.liquid)bc.faces([&](int side,int,int p,int q,int mark) {
+    if(mark==-1 && g.flag[p]==1)sum[0]+=(side%2?-1.:1.)*flux[side/2][side%2?q:p];
+  });
+  if(!impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
+    const int j=f.owner;
+    double normal=0.;
+    for(int k=0;k<3;++k)normal+=double(old[j+k*a.n])*f.area[k];
+    normal*=f.sign/f.size;
+    if(!(mass[j]>0. && sound[j]>std::abs(normal)))return false;
+    const auto face=RadiationFace::from_owner(f.size,mass[j],sound[j],normal,gauge[j]);
+    data.push_back(face);
+    law.faces.push_back({j,f.ghost,0.,0.f});
+    sum[1]+=face.weight;
+    sum[2]+=face.mass(0.);
+    return face.weight>0. && std::isfinite(sum[2]);
+  }))return false;
+  if(MPI_Allreduce(MPI_IN_PLACE,sum,3,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
+  // Gas feed already includes immersed fuel. Never reduce either replicated rate again.
+  const double inlet=a.liquid?sum[0]:a.feed_rate;
+  if(!(inlet>0. && sum[1]>0. && std::isfinite(sum[1])))return false;
+  const double shift=(inlet+a.vapor_rate-sum[2])/sum[1];
+  bool valid=true;
+  for(std::size_t i=0;i<data.size();++i) {
+    auto& entry=law.faces[i];
+    entry.base=data[i].mass(shift);
+    entry.slope=float(data[i].gain(shift));
+    valid&=data[i].valid(shift) && entry.slope>0.f && std::isfinite(entry.slope);
+  }
+  if(a.minimum(valid?1.f:0.f)==0.f)return false;
+  if(trace && !a.rank)std::printf("RADIATION inlet_kg_s=%.14g vapor_kg_s=%.14g "
+      "raw_kg_s=%.14g shift_m_s=%.14g\n",inlet,a.vapor_rate,sum[2],shift);
+  law.ready=true;
+  return true;
+}
+} // namespace
+
 // One pressure increment updates all internal faces and the same velocity
 // impulse. Density advection is lagged to the next momentum sweep.
 // Re-evaluate the nonlinear EOS residual at fixed transported scalars.
@@ -293,6 +387,7 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
   auto& result=sweep.equation[4];
   unsigned iterations=0;
   if(work.conductance.empty())return false;
+  if(a.radiation_outlet && !prepare_radiation(a,work.radiation,bc,g,flux,trace))return false;
   if(work.total_energy)mechanical_faces(a,work,g);
   IjHierarchy* shared=nullptr;
 #ifdef HUNDUN_COAST_IJ
@@ -365,7 +460,7 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
     iterations+=result.iterations;
     work.pressure_field(a,bc,g,dp);
     work.pressure_field(a,bc,g,extra.data(),work.remainder.data());
-    if(!update_impedance(a,bc,g,flux,dp,extra.data()))return false;
+    if(!update_impedance(a,bc,g,flux,dp,extra.data(),work.radiation))return false;
     flow_each(a,[&](int j,const CorrectionGrid::Marks& marks,const auto& pos){
       if(g.flag[j]==1){
         const auto update=g.correct(j,dp,marks,velocity,0.f,extra.data(),mid);
@@ -409,6 +504,23 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
   for(int c=0;c<3;++c)
     if(!bc.apply(c,f+c*n,{f,f+n,f+2*n},[&](float* v){a.exchange(v,2,true);},true))return false;
   if(!commit_impedance(a,bc,g,flux,trace))return false;
+  if(trace && a.radiation_outlet){
+    double totals[4]{};
+    std::size_t index=0;
+    if(!impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
+      if(index>=work.radiation.faces.size())return false;
+      const auto& law=work.radiation.faces[index++];
+      const double wave=law.slope*double(p[f.owner]);
+      totals[0]+=law.base;
+      totals[1]+=wave;
+      totals[2]+=std::abs(f.sign*double(flux[f.axis][f.right])-law.base-wave);
+      totals[3]+=law.slope;
+      return true;
+    }))return false;
+    if(MPI_Allreduce(MPI_IN_PLACE,totals,4,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
+    if(!a.rank)std::printf("EXIT_LAW base_kg_s=%.14g wave_kg_s=%.14g L1_kg_s=%.12g gain_kg_s_Pa=%.14g\n",
+         totals[0],totals[1],totals[2],totals[3]);
+  }
   if(!predicted.empty()){
     using Grid=CorrectionGrid;
     const int extent[]={a.nx,a.ny,a.nz};

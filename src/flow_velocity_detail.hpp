@@ -28,7 +28,7 @@ struct PredictorBoundary {
   std::array<const float*,6> data;
   int fields;
   MomentumState::Field vertex{};
-  bool reverse_flow{};
+  bool reverse_flow{},signed_exit{};
 
   using Velocity = std::array<float*,3>;
 
@@ -161,7 +161,7 @@ struct PredictorBoundary {
       else if (mark==-3) {
         if (!velocity) x[q]=x[p];
         else if (c==2 && (!vertex[0] || !curved_outlet(u,f,p,q,true))) supported=false;
-      } else if (mark==-60 && reverse_flow) x[q]=x[p];
+      } else if ((mark==-60 && reverse_flow) || (mark==-2 && signed_exit)) x[q]=x[p];
       else if (mark==-2 || CorrectionGrid::outlet(mark)) {
         if (!velocity) x[q] = x[p];
         else if (c==2 && vertex[0]) {

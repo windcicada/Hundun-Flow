@@ -3,6 +3,7 @@
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "app_step_detail.hpp"
+#include "flow_storage_detail.hpp"
 #include "app_coast_spray_detail.hpp"
 #include "pdf_kerosene_detail.hpp"
 #include "app_advance_detail.hpp"
@@ -33,6 +34,7 @@ struct PartitionTrial {
   }
 
   bool begin_fields() {
+    if (a.radiation_outlet && trace && !report_exit(a,"transport")) return fail(10516U);
     if (c.spray) {
       const auto& s=*c.spray;
       const bool ready=s.stream && s.state.history.step==c.step && *a.i("istep")==c.step;
@@ -58,6 +60,7 @@ struct PartitionTrial {
       const double start=cpu ? CoastCpu::now() : 0.;
       if (!advance_spray(a,s.grid,s.layout,s.injection,s.state,*s.gas,s.pressure,s.exchange,*s.stream))
         return fail(10519U);
+      if (a.radiation_outlet) a.vapor_rate=s.exchange.delivered[0];
       if (cpu) cpu->spray.record(start);
       s.noise(a);
     }
@@ -97,6 +100,7 @@ struct PartitionTrial {
   Status solve_flow() {
     if (!advance_flow(a,c.sweeps,log.flow,cpu,c.tvd_mach,trace && (c.spray || a.acoustic)))
       return {StatusCode::invalid_plan,10516U};
+    if (a.radiation_outlet && trace && !report_exit(a,"commit")) return {StatusCode::invalid_plan,10516U};
     if (cpu) cpu->flow.record(tick);
     if (c.spray && !c.spray->finish(a)) return {StatusCode::invalid_plan,10519U};
     return {};

@@ -69,6 +69,7 @@ struct FlowSweep {
 // Compact rows and trial vectors share one halo. The transported fields
 // retain two layers for the face limiter and the pressure gradient.
 struct FlowWork {
+  RadiationBoundary radiation;
   DeviceRun* accelerator{};
   PdfLayout box;
   std::vector<PdfRow> rows;
@@ -410,6 +411,7 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
   auto bc = predictor_boundary(a);
   if (a.liquid || a.shared) bc.vertex={a.f("xv"),a.f("yv"),a.f("zv")};
   if (a.shared) bc.reverse_flow=a.shared->reverse_flow;
+  if (a.radiation_outlet) bc.signed_exit=true;
   if (bc.fields!=a.pdf.patch_width() || a.low("fsth")!=1 || a.n!=bc.box.cells()) return false;
   FlowWork work(a);
   auto* f = a.f("f");

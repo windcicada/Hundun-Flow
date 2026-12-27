@@ -60,6 +60,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   }
   a.acoustic=options.acoustic;
   a.mean_outlet=options.mean_outlet;
+  a.radiation_outlet=options.radiation_outlet;
   a.reuse_amg=options.reuse_amg;
   if(a.reuse_amg && (!a.acoustic || coupled)) {
     if(!a.rank) std::fprintf(stderr,"--reuse-amg requires the acoustic JL4 gas path\n");
@@ -209,7 +210,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
                 a.acoustic ? "gauge" : a.compress_row() ? "absolute" : "mechanical",
                 a.fixed_pressure() ? "reference" : "absolute",
                 a.acoustic ? (c.spray ? "total_energy" : "material") : a.compress_row() ? "pdf" : "none",int(a.compress_row()),
-                a.mean_outlet ? "mean_pressure" : a.acoustic ? "impedance" : a.liquid ? "balanced" :
+                a.radiation_outlet ? "radiation" : a.mean_outlet ? "mean_pressure" : a.acoustic ? "impedance" : a.liquid ? "balanced" :
                 a.compress_row() ? "pressure" : "zero_gradient",
                 a.smooth_flux() ? "smooth" : "cartesian",
                 a.routes ? "routed" : a.prescribe_air() ? "prescribed" : "interpolated",
@@ -217,7 +218,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
                 a.acoustic || a.liquid ? "current" : "centered");
     if(a.acoustic && !coupled)
       std::printf("IJ_POLICY preconditioner=%s\n",a.reuse_amg ? "one_per_sweep" : "one_per_correction");
-    if(a.mean_outlet) {
+    if(a.aligned_gas()) {
       std::printf("PDF_OVERLAP tvd=current_sweep depth=2 outlet_moments=post_work\n");
       std::printf("JL4_THERMO minimum_K=%.10g nitrogen_cp_tangent_below_K=%.10g enthalpy_repair=off pdf_enthalpy=%s\n",
                   model.thermal.minimum_temperature,model.thermal.cold.edge,
