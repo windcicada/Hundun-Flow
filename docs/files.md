@@ -56,7 +56,7 @@
 | [`src/app_archive_detail.hpp`](../src/app_archive_detail.hpp) | 关联研究算例的输入、日志与保存状态，声明原档打开和保存入口。 | [`CoastArchive`](../src/app_archive_detail.hpp#L13)、[`open_coast_archive`](../src/app_archive_detail.hpp#L28) |
 | [`src/app_case.cpp`](../src/app_case.cpp) | 分布式加载并编译算例，协调各进程的配置错误及输运参数变更核验。 | [`CaseCompiler::load_and_compile`](../src/app_case.cpp#L248)、[`CaseCompiler::validate_transport_change`](../src/app_case.cpp#L162) |
 | [`src/app_case_detail.hpp`](../src/app_case_detail.hpp) | 暴露测试用模型序列化、文件打开观察及失败进程记录。 | [`serialize_model_for_test`](../src/app_case_detail.hpp#L27)、[`set_file_open_observer_for_test`](../src/app_case_detail.hpp#L25) |
-| [`src/app_coast.cpp`](../src/app_coast.cpp) | 选择分区输入或研究原档，协调各进程的步进、保存和退出。 | [`run_coast`](../src/app_coast.cpp#L18) |
+| [`src/app_coast.cpp`](../src/app_coast.cpp) | 选择分区输入或研究原档，协调各进程的步进、保存和退出。 | [`run_coast`](../src/app_coast.cpp#L19) |
 | [`src/app_coast_spray_detail.hpp`](../src/app_coast_spray_detail.hpp) | 定义原始气液两相档案和共同步进所用的喷雾状态。 | [`SprayRun`](../src/app_coast_spray_detail.hpp#L13)、[`open_spray_archive`](../src/app_coast_spray_detail.hpp#L35) |
 | [`src/app_control_detail.hpp`](../src/app_control_detail.hpp) | 传递用户控制请求、进程状态和试算观察通知。 | [`application_requests`](../src/app_control_detail.hpp#L17)、[`ApplicationAttemptObserver`](../src/app_control_detail.hpp#L91) |
 | [`src/app_driver.cpp`](../src/app_driver.cpp) | 解析运行命令并校验输入输出目录，将算例分派至对应推进程序。 | [`run_application`](../src/app_driver.cpp#L493)、[`ApplicationService::validate_run_directories`](../src/app_driver.cpp#L435) |
@@ -330,6 +330,7 @@
 | [`src/device_gas.cu`](../src/device_gas.cu) | 读取通用气相机理表，计算化学源、比热、焓及定压定焓状态。 | [`bind_table`](../src/device_gas.cu#L288)、[`evaluate`](../src/device_gas.cu#L330)、[`recover`](../src/device_gas.cu#L340) |
 | [`src/device_gas_detail.hpp`](../src/device_gas_detail.hpp) | 描述设备机理数据布局及以 SI 单位传递的反应批次。 | [`Table`](../src/device_gas_detail.hpp#L42)、[`Batch`](../src/device_gas_detail.hpp#L56)、[`Recovery`](../src/device_gas_detail.hpp#L71) |
 | [`src/device_gas_bdf.cuh`](../src/device_gas_bdf.cuh) | 定温定密度气相反应器按线程束独立积分，使用可复用的摩尔量 BDF 工作区。 | [`Reactor`](../src/device_gas_bdf.cuh#L14)、[`advance_intervals`](../src/device_gas_bdf.cuh#L477) |
+| [`src/mpi_compat_detail.hpp`](../src/mpi_compat_detail.hpp) | 仅为常驻程序使用的 Windows MPI 2 头调整只读发送缓冲区类型。 | [`hf_legacy_allreduce`](../src/mpi_compat_detail.hpp#L16) |
 | [`src/app_cuda.cpp`](../src/app_cuda.cpp) | 常驻专用程序的参数、MPI 一致性和输出目录校验，调用同一个原生算例驱动。 | [`main`](../src/app_cuda.cpp#L194) |
 | [`src/flow_start.cpp`](../src/flow_start.cpp) | 导入声学库存及出口均值，在压力功后同步面上焓矩。 | [`start_storage`](../src/flow_start.cpp#L45)、[`outlet_moments`](../src/flow_start.cpp#L15) |
 | [`src/io_json_keys.cpp`](../src/io_json_keys.cpp) | 按相同深度上限检查输入对象和嵌套数组的重复键。 | [`has_duplicate_keys`](../src/io_json_keys.cpp#L12) |
@@ -437,7 +438,7 @@
 | [`src/chem_adapter_detail.hpp`](../src/chem_adapter_detail.hpp) | 定义后端适配器、解析算例和批量气体工作区。 | [`BackendAdapter`](../src/chem_adapter_detail.hpp#L11)、[`GasBatchWorkspace`](../src/chem_adapter_detail.hpp#L41) |
 | [`src/chem_batch_detail.hpp`](../src/chem_batch_detail.hpp) | 组织一批气体状态的化学推进与失败状态回传。 | [`ChemistryBatch`](../src/chem_batch_detail.hpp#L14)、[`ChemistryBatch::execute`](../src/chem_batch_detail.hpp#L35) |
 | [`src/chem_cantera.cpp`](../src/chem_cantera.cpp) | 使用 Cantera 求取热化学状态和积分，按配置接入 KinetiX 物种焓与定压比热。 | [`KinetixPhase`](../src/chem_cantera.cpp#L214)、[`CanteraBackend::advance_gas`](../src/chem_cantera.cpp#L931)、[`CanteraBackend::query_impl`](../src/chem_cantera.cpp#L763) |
-| [`src/chem_coast.cpp`](../src/chem_coast.cpp) | 从化学、热力学与 CHEMKIN 链接文件核对 JL4 物种、反应级数与物性系数。 | [`read_coast_chemistry`](../src/chem_coast.cpp#L297) |
+| [`src/chem_coast.cpp`](../src/chem_coast.cpp) | 从化学、热力学与 CHEMKIN 链接文件核对 JL4 物种、反应级数与物性系数。 | [`read_coast_chemistry`](../src/chem_coast.cpp#L303) |
 | [`src/chem_coast_detail.hpp`](../src/chem_coast_detail.hpp) | 声明原机理读入及从重启 PDF 状态恢复热物性的入口。 | [`read_coast_chemistry`](../src/chem_coast_detail.hpp#L35)、[`recover_coast_chemistry`](../src/chem_coast_detail.hpp#L40) |
 | [`src/chem_coast_kerosene.cpp`](../src/chem_coast_kerosene.cpp) | 读取原煤油物性表，按物种名绑定四步机理和反应区间。 | [`CoastKerosene::prepare`](../src/chem_coast_kerosene.cpp#L119)、[`CoastKeroseneRates::evaluate`](../src/chem_coast_kerosene.cpp#L141) |
 | [`src/chem_coast_kerosene_detail.hpp`](../src/chem_coast_kerosene_detail.hpp) | 定义煤油热物性、摩尔量和四步反应速率接口。 | [`CoastKerosene`](../src/chem_coast_kerosene_detail.hpp#L31)、[`CoastKeroseneRates`](../src/chem_coast_kerosene_detail.hpp#L16) |
@@ -595,14 +596,14 @@
 | [`src/io_case_json.cpp`](../src/io_case_json.cpp) | 解析 JSON 中的喷雾、随机场和各面边界配置。 | [`parse_spray`](../src/io_case_json.cpp#L567)、[`parse_esf`](../src/io_case_json.cpp#L486) |
 | [`src/io_case_json_detail.hpp`](../src/io_case_json_detail.hpp) | 声明 JSON 对象键检查及浸入边界重构策略解析。 | [`object_has_exact_keys`](../src/io_case_json_detail.hpp#L15)、[`parse_ibm_reconstruction_policy`](../src/io_case_json_detail.hpp#L23) |
 | [`src/io_case_wire_detail.hpp`](../src/io_case_wire_detail.hpp) | 集中管理算例广播格式的协议标识和模型开关位。 | [`kWireVersion`](../src/io_case_wire_detail.hpp#L14)、[`kReactionWireFlag`](../src/io_case_wire_detail.hpp#L30) |
-| [`src/io_coast_case.cpp`](../src/io_coast_case.cpp) | 将研究输入和等价 JSON 映射到同一配置，换算续算目标和方程迭代上限。 | [`read_coast_input`](../src/io_coast_case.cpp#L1030)、[`CoastCase::cycles`](../src/io_coast_case.cpp#L990) |
+| [`src/io_coast_case.cpp`](../src/io_coast_case.cpp) | 将研究输入和等价 JSON 映射到同一配置，换算续算目标和方程迭代上限。 | [`read_coast_input`](../src/io_coast_case.cpp#L1035)、[`CoastCase::cycles`](../src/io_coast_case.cpp#L995) |
 | [`src/io_coast_case_detail.hpp`](../src/io_coast_case_detail.hpp) | 描述原算例路径、时间和模型控制，区分不同 JSON 入口。 | [`CoastCase`](../src/io_coast_case_detail.hpp#L41)、[`is_coast_json`](../src/io_coast_case_detail.hpp#L121) |
 | [`src/io_coast_detail.hpp`](../src/io_coast_detail.hpp) | 管理分区具名数组、下标范围及原生检查点的二进制记录。 | [`CoastBlock`](../src/io_coast_detail.hpp#L43)、[`BlockArray`](../src/io_coast_detail.hpp#L21) |
 | [`src/io_coast_grid.cpp`](../src/io_coast_grid.cpp) | 读取原分区接口、顶点和面标记，计算单元中心和有符号雅可比行列式。 | [`read_coast_decomp`](../src/io_coast_grid.cpp#L205)、[`read_coast_grid`](../src/io_coast_grid.cpp#L213) |
 | [`src/io_coast_grid_detail.hpp`](../src/io_coast_grid_detail.hpp) | 描述旧网格文件的两层索引和分段传递区间。 | [`CoastGrid`](../src/io_coast_grid_detail.hpp#L38)、[`CoastDecomp`](../src/io_coast_grid_detail.hpp#L21) |
 | [`src/io_coast_init.cpp`](../src/io_coast_init.cpp) | 初始化温度相关数据并对 PDF 标量执行边界和邻层闭合。 | [`prepare_coast_scalars`](../src/io_coast_init.cpp#L40)、[`seed_coast_thermal`](../src/io_coast_init.cpp#L19) |
 | [`src/io_coast_init_detail.hpp`](../src/io_coast_init_detail.hpp) | 声明物理场重启时的标量及热状态准备工作。 | [`seed_coast_thermal`](../src/io_coast_init_detail.hpp#L13)、[`prepare_coast_scalars`](../src/io_coast_init_detail.hpp#L17) |
-| [`src/io_coast_input.cpp`](../src/io_coast_input.cpp) | 读取 coast.in 分区输入，并写原生状态文件与提交清单。 | [`read_coast_case`](../src/io_coast_input.cpp#L49)、[`checkpoint`](../src/io_coast_input.cpp#L117) |
+| [`src/io_coast_input.cpp`](../src/io_coast_input.cpp) | 读取 coast.in 分区输入，并写原生状态文件与提交清单。 | [`read_coast_case`](../src/io_coast_input.cpp#L52)、[`checkpoint`](../src/io_coast_input.cpp#L122) |
 | [`src/io_coast_mesh.cpp`](../src/io_coast_mesh.cpp) | 校验运行网格和存档身份，载入分区、坐标、标签与面连接。 | [`read_coast_mesh`](../src/io_coast_mesh.cpp#L642) |
 | [`src/io_coast_mesh_detail.hpp`](../src/io_coast_mesh_detail.hpp) | 描述分区全局原点、顶点轴、面标签和开口索引。 | [`CoastMesh`](../src/io_coast_mesh_detail.hpp#L14)、[`read_coast_mesh`](../src/io_coast_mesh_detail.hpp#L25) |
 | [`src/io_coast_restart.cpp`](../src/io_coast_restart.cpp) | 按 Fortran 顺序记录读写流动与 PDF 档，核对字段长度和物种映射。 | [`read_coast_restart`](../src/io_coast_restart.cpp#L230)、[`write_coast_restart`](../src/io_coast_restart.cpp#L241) |

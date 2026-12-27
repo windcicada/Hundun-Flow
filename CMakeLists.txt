@@ -13,13 +13,45 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(hundun_gpu_entry src/app_cuda.cpp)
+# Shared host-side inputs, model setup and the sole COAST time loop.
+set(hundun_iem src/pdf_mix_iem.cpp)
+set(hundun_deck_io src/io_json_keys.cpp src/io_coast_case.cpp)
+set(hundun_device_host
+  src/app_coast.cpp
+  src/app_resident.cpp
+  src/app_sampling.cpp
+  src/app_slabs.cpp
+  src/bc_coast.cpp
+  src/chem_coast.cpp
+  src/device_image.cpp
+  src/device_input.cpp
+  src/device_material.cpp
+  src/device_motion.cpp
+  src/flow_start.cpp
+  src/io_coast_grid.cpp
+  src/io_coast_init.cpp
+  src/io_coast_input.cpp
+  src/io_coast_mesh.cpp
+  src/io_coast_restart.cpp
+  src/io_coast_samples.cpp
+  src/io_coast_save.cpp
+  src/io_coast_screen.cpp
+  src/io_coast_start.cpp
+  src/io_coast_stats.cpp
+  src/io_coast_visit.cpp
+  src/io_tcr.cpp
+  src/mesh_scan.cpp
+  src/mpi_ranges.cpp
+  src/pdf_noise.cpp
+  src/thermo_coast.cpp)
 option(HUNDUN_ENABLE_CUDA "Link resident JL4 gas advancement and single-block CUDA offload" OFF)
 option(HUNDUN_CUDA_ONLY "Build just the CUDA operators without MPI or host chemistry libraries" OFF)
-if(HUNDUN_ENABLE_CUDA AND HUNDUN_CUDA_ONLY)
-  message(FATAL_ERROR "Select either the complete CUDA-enabled application or the standalone device library")
+option(HUNDUN_CUDA_RUNNER "Build the native MPI/CUDA gas executable without host solvers" OFF)
+if((HUNDUN_ENABLE_CUDA AND HUNDUN_CUDA_ONLY) OR
+   (HUNDUN_CUDA_RUNNER AND (HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)))
+  message(FATAL_ERROR "Select only one CUDA application, runner or library mode")
 endif()
-if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)
+if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY OR HUNDUN_CUDA_RUNNER)
   enable_language(CUDA)
   if(NOT CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
     message(FATAL_ERROR "CUDA operators require the NVIDIA CUDA compiler")
@@ -47,6 +79,11 @@ if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)
     CUDA_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
   target_compile_options(hundun_cuda PRIVATE --fmad=false --ftz=false --prec-div=true --prec-sqrt=true)
   if(HUNDUN_CUDA_ONLY)
+    return()
+  elseif(HUNDUN_CUDA_RUNNER)
+    add_executable(hundun_gpu src/app_cuda.cpp
+      ${hundun_device_host} ${hundun_deck_io} ${hundun_iem} third_party/yyjson/yyjson.c)
+    include(cmake/cuda_runner.cmake)
     return()
   endif()
   if(NOT HUNDUN_COAST_IJ_LIBRARY OR NOT HUNDUN_DVODE_LIBRARY OR NOT HUNDUN_GFORTRAN_LIBRARY)
@@ -81,7 +118,6 @@ endif()
 # The standalone chemistry backend uses the same model files as the solver.
 set(hundun_combustion src/chem_combustion.cpp)
 set(hundun_reactor src/chem_gas_reactor.cpp)
-set(hundun_iem src/pdf_mix_iem.cpp)
 set(hundun_tcr src/pdf_mix_tcr.cpp)
 set(hundun_fields src/pdf_ensemble.cpp ${hundun_iem})
 set(hundun_adapter src/chem_adapter.cpp)
@@ -90,7 +126,7 @@ set(hundun_entry src/main.cpp)
 set(hundun_observer tools/thin_domain_runner.cpp)
 set(HUNDUN_COAST_IJ_LIBRARY "" CACHE FILEPATH "MPICH HYPRE library (mixed integers, double precision)")
 set(hundun_coast
-  src/mesh_scan.cpp
+  ${hundun_device_host}
   src/linsys_ij.cpp
   src/pdf_kerosene.cpp
   src/pdf_kerosene_mix.cpp
@@ -98,19 +134,10 @@ set(hundun_coast
   src/io_spray_history.cpp
   src/io_spray_save.cpp
   src/flow_balance.cpp
-  src/flow_start.cpp
   src/flow_storage.cpp
   src/spray_coast_injection.cpp
   src/spray_coast_motion.cpp
   src/spray_coast_step.cpp
-  src/app_coast.cpp
-  src/app_resident.cpp
-  src/app_sampling.cpp
-  src/app_slabs.cpp
-  src/device_image.cpp
-  src/device_input.cpp
-  src/device_material.cpp
-  src/device_motion.cpp
   src/chem_link.cpp
   src/chem_link_rates.cpp
   src/chem_link_reactor.cpp
@@ -128,26 +155,9 @@ set(hundun_coast
   src/data_remap.cpp
   src/pdf_gas.cpp
   src/app_step.cpp
-  src/io_coast_restart.cpp
-  src/io_coast_grid.cpp
-  src/mpi_ranges.cpp
   src/io_coast_spray.cpp
   src/spray_coast.cpp
-  src/chem_coast_kerosene.cpp
-  src/io_coast_mesh.cpp
-  src/io_coast_screen.cpp
-  src/io_coast_visit.cpp
-  src/chem_coast.cpp
-  src/thermo_coast.cpp
-  src/bc_coast.cpp
-  src/io_coast_init.cpp
-  src/io_coast_start.cpp
-  src/io_coast_save.cpp
-  src/io_coast_samples.cpp
-  src/io_coast_stats.cpp
-  src/io_tcr.cpp
-  src/io_coast_input.cpp
-  src/pdf_noise.cpp)
+  src/chem_coast_kerosene.cpp)
 
 if(HUNDUN_BUILD_PORTABLE_CANTERA OR HUNDUN_ENABLE_REACTING_CANTERA)
   include("${hundun_repository_root}/cmake/HundunPortableCantera.cmake")
@@ -229,13 +239,12 @@ set(hundun_solver_sources
   src/io_case_encode.cpp
   src/io_case_files.cpp
   src/io_case_json.cpp
-  src/io_json_keys.cpp
   src/app_driver.cpp
   src/app_gas.cpp
   src/chem_gas.cpp
   ${hundun_reactor}
   ${hundun_coast}
-  src/io_coast_case.cpp
+  ${hundun_deck_io}
   src/app_run.cpp
   src/app_import.cpp
   src/app_failure_report.cpp

@@ -24,7 +24,7 @@ void outlet_moments(CoastBlock& a,const PredictorBoundary& bc) {
 }
 
 namespace {
-#ifdef HUNDUN_COAST_IJ
+#if defined(HUNDUN_COAST_IJ) || defined(HUNDUN_CUDA_RUNNER)
 // Set the mean characteristic once. The imported instantaneous velocity
 // is still used by transport and momentum, never as a permanent DC level.
 bool start_mean(CoastBlock& a,const PredictorBoundary& bc,const CorrectionGrid& g) {
@@ -43,10 +43,13 @@ bool start_mean(CoastBlock& a,const PredictorBoundary& bc,const CorrectionGrid& 
 } // namespace
 
 bool start_storage(CoastBlock& a,bool resume,bool resident) {
-#ifndef HUNDUN_COAST_IJ
+#if !defined(HUNDUN_COAST_IJ) && !defined(HUNDUN_CUDA_RUNNER)
   if(!a.rank) std::fprintf(stderr,"Acoustic mode requires the IJ backend\n");
   return false;
 #else
+#ifdef HUNDUN_CUDA_RUNNER
+  if(!resident) return false;
+#endif
   if(a.pdf.fields!=4 || a.pdf.species!=7 || !(a.back_pressure>0.))return false;
   const int n=a.n;
   auto* p=a.f("p");

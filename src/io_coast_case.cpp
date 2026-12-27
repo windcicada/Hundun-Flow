@@ -715,7 +715,9 @@ void read_models(Values& v, CoastCase& c) {
   const bool ij=c.pressure_solver_backend=="hypre_ij_boomeramg";
   require((ij ? !c.compressible : (!spray && c.pressure_solver_backend=="legacy_iccg")) &&
           c.pressure_solver_fallback=="none","unsupported pressure backend or fallback");
-#ifndef HUNDUN_COAST_IJ
+// Retain the archive backend tag in the case identity. The single-device
+  // executable uses its own pressure operator and never calls CPU IJ.
+#if !defined(HUNDUN_COAST_IJ) && !defined(HUNDUN_CUDA_RUNNER)
   require(!ij,"hypre_ij_boomeramg requires a build with the COAST IJ library");
 #endif
 

@@ -11,7 +11,9 @@
 
 namespace hundun::detail {
 
+#ifndef HUNDUN_CUDA_RUNNER
 extern "C" std::remove_pointer_t<JlVode::Entry> dvode_;
+#endif
 using Path=std::filesystem::path;
 
 void read_coast_manifest(CoastBlock& a,Path source,CaseConfig& c) {
@@ -46,6 +48,7 @@ void read_coast_manifest(CoastBlock& a,Path source,CaseConfig& c) {
     }
 }
 
+#ifndef HUNDUN_CUDA_RUNNER
 void read_coast_case(CoastBlock& a, const ApplicationRunOptions& options,
                CaseConfig& c, ReactingModel& model) {
   const auto& root=options.case_root;
@@ -113,6 +116,8 @@ void read_coast_case(CoastBlock& a, const ApplicationRunOptions& options,
   model.epsilon=*a.f("uround");
   if (!rates || !table || !model.mixing.supported()) throw std::runtime_error("JL4/IEM data");
 }
+
+#endif
 
 bool checkpoint(CoastBlock& a,const Path& dir,const CaseConfig& c) {
   namespace fs=std::filesystem;

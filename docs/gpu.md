@@ -41,7 +41,32 @@ cmake --build build/cuda --target hundun
 
 若 `nvcc` 找不到宿主编译器，在首次配置时添加 `-DCMAKE_CUDA_HOST_COMPILER=/absolute/path/to/g++`。使用 [GNU Make](build.md) 时，按相同依赖配置 `HUNDUN_DVODE_LIBRARY`、`HUNDUN_GFORTRAN_LIBRARY` 和 `HUNDUN_COAST_IJ_LIBRARY`，再执行 `make HUNDUN_ENABLE_CUDA=ON CMAKE_ARGS="-DCMAKE_CUDA_ARCHITECTURES=86"`。
 
-两个 CMake 选项互斥。仅编译算子库可在新目录设置 `HUNDUN_CUDA_ONLY=ON`，保持 `HUNDUN_ENABLE_CUDA=OFF` 并构建 `hundun_cuda` 目标。只编译 CPU 版本时将两者都关闭，无需 CUDA 工具链。切换工具链时换用干净构建目录。
+三个 CUDA 选项互斥。仅编译算子库可设置 `HUNDUN_CUDA_ONLY=ON` 并构建 `hundun_cuda`。仅编译 CPU 时将三个选项都关闭。切换工具链时使用新构建目录。
+
+### 常驻专用可执行程序
+
+`HUNDUN_CUDA_RUNNER=ON` 生成 `hundun_gpu`。它与完整程序调用同一套 `run_coast`、`run_window`、`GasRun` 及原生读写，只接受当前支持的常驻气相组合。它保留原档中 CPU 求解器的身份标签，实际求解用设备端 BDF 和 GMRES，无需链接 DVODE 或 HYPRE。依赖 CUDA、支持 C 接口的 MPI、C++17 和与原档匹配的 GNU Fortran 随机数运行库。普通构建选项与默认 CPU 行为保持不变。
+
+Windows 上用 x64 开发者命令行、Ninja 和同架构的 MPI SDK。若安装的 `libgfortran-5.dll` 缺少 MSVC 导入库，可在当前构建目录用以下命令为这两个入口生成导入库。运行时需让操作系统找到原 DLL 及其依赖。示例在仓库根目录执行，按本机调整 MPI 检测路径、显卡架构和算例目录。
+
+```bat
+mkdir build\resident
+(echo LIBRARY libgfortran-5.dll& echo EXPORTS& echo   _gfortran_random_seed_i4& echo   _gfortran_random_r4) > build\resident\rng.def
+lib /nologo /machine:x64 /def:build\resident\rng.def /out:build\resident\rng.lib
+cmake -S . -B build\resident -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+  -DHUNDUN_CUDA_RUNNER=ON -DCMAKE_CUDA_ARCHITECTURES=86 ^
+  "-DHUNDUN_GFORTRAN_LIBRARY:FILEPATH=%CD%\build\resident\rng.lib" ^
+  "-DCMAKE_CUDA_FLAGS=--threads 1 -Xcompiler=/utf-8,/EHsc,/fp:strict"
+cmake --build build\resident --target hundun_gpu --parallel 1
+mpiexec -n 4 build\resident\hundun_gpu.exe run "%CASE%\input.d" ^
+  --device cuda-resident --solver-mode coast --acoustic --radiation-outlet ^
+  --output "%OUT%\forward" --steps 2 --restart-interval 1 --trace-stages
+mpiexec -n 4 build\resident\hundun_gpu.exe run "%CASE%\input.d" ^
+  --device cuda-resident --solver-mode coast --acoustic --radiation-outlet ^
+  --output "%OUT%\resume" --restart "%OUT%\forward\coast.1" --steps 1 --restart-interval 1
+```
+
+上例使用四分区输入。将 `CASE`、`OUT` 预先设为不同的绝对目录。输出目标须为源树、输入及恢复目录之外的新目录。专用入口只提供 `run`，`--steps` 是从所给步首先后推进的步数。`--restart-interval` 为零时关闭定期原生存档，VisIt 和物理档案仍按算例设置写出。显式指定其他设备或模式时程序报错。若设置了 `HF_LOCAL_STOP`，在对应标记文件出现后于已接受的步末请求收尾。
 
 ## 启动和恢复
 
@@ -99,6 +124,6 @@ mpiexec -n 4 "$exe" run "$CASE/input.d" --output "$resume" \
 
 常驻模式在 16 × 24 × 16 小网格上完成了单块 IEM 与 TCR、两块和四块 TCR 的显卡推进。四分区均压和原辐射案例验证了连续两步、同机第 1 步原生恢复至第 2 步、时均和探针、原生输出及 Linux CPU 对 GPU 档的交叉续算。单块 IEM 两种出口也完成自恢复。真实热态 GTMC 的出口面、回流携带量、两遍输运模板和活跃反应器使用同一阶段输入分别回放。热态全域常驻推进、多卡、长时统计及同机全程序加速比仍未核验。
 
-当前实卡证据来自 Windows 单卡调用产品计算核心和原生档案路径。Linux 完整目标完成编译链接及 CPU 续算。单卡混合执行另用原有单块算例验证。两种模式的传输量和时序分别计量。
+Windows 常驻专用程序已验证单块 IEM 辐射出口、四块 TCR 均压和辐射出口，原生档和 VisIt 与同一计算核心的先前小网格结果一致。Linux 完整目标完成编译链接及 CPU 续算。单卡混合执行另用原有单块算例验证。两种模式的传输量和时序分别计量。
 
 [源码入口](files.md#device) · [构建与安装](build.md) · [气相压力储量](coast.md#acoustic)

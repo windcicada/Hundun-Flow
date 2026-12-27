@@ -23,7 +23,13 @@
 
 namespace hundun::detail {
 
+#ifdef HUNDUN_CUDA_RUNNER
+// The resident reactor consumes the physical model and error weights only.
+static constexpr JlVode::Entry host_solver=nullptr;
+#else
 extern "C" std::remove_pointer_t<JlVode::Entry> dvode_;
+static constexpr JlVode::Entry host_solver=dvode_;
+#endif
 
 namespace {
 
@@ -307,7 +313,7 @@ bool read_coast_chemistry(CoastBlock& a, ReactingModel& model,
     read_thermo(fuel/"therm.d",result,a.aligned_gas());
     result.reference_pressure=pressure;
     result.reactor.dt=a.dt;
-    result.solver={dvode_,1.e-8,{},5000};
+    result.solver={host_solver,1.e-8,{},5000};
     result.solver.absolute.fill(1.e-14);
     result.mixing=comb::Iem{*a.f("pdf_mix_cd_value")}.transport(math);
     result.epsilon=*a.f("uround");

@@ -3,6 +3,7 @@
 
 #include "app_driver_detail.hpp"
 #include <cstdio>
+#include <cstdlib>
 
 #ifdef HUNDUN_COAST_RUNTIME
 #include "app_archive_detail.hpp"
@@ -44,6 +45,10 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   const bool original=source.kind==CaseSource::deck, coupled=original && input.spray();
   const float route=original ? (coupled ? 1.f : input.shared ? 5.f : 2.f) : (variable ? 3.f : 4.f);
   if (a.minimum(route)!=a.maximum(route)) return {StatusCode::invalid_case,10511U};
+#ifdef HUNDUN_CUDA_RUNNER
+  if (!options.resident_cuda || options.use_cuda || !options.acoustic ||
+      options.mean_outlet==options.radiation_outlet) return {StatusCode::invalid_plan,10511U};
+#else
   SprayRun spray;
   SharedMix shared;
   PdfGas gas;
@@ -53,6 +58,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
     return {StatusCode::invalid_case,10511U};
   }
   std::string file,sha,phase,closure,backend="auto",thermal="auto",limiter="shared";
+#endif
   int device_ranks=0;
   if ((options.use_cuda || options.resident_cuda) && (MPI_Comm_size(comm,&device_ranks)!=MPI_SUCCESS ||
                            (device_ranks!=1 && !options.resident_cuda) ||
@@ -77,6 +83,9 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
     return {StatusCode::invalid_case,10511U};
   }
   try {
+#ifdef HUNDUN_CUDA_RUNNER
+    open_coast_archive(a,options,c,model,archive);
+#else
     if (variable) {
       std::ifstream spec(material);
       if (original || !(spec>>file>>sha>>phase>>closure))
@@ -107,12 +116,14 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
     } else if (input.shared) open_shared(a,options,c,model,archive,shared,gas);
     else if (original) open_coast_archive(a,options,c,model,archive);
     else read_coast_case(a,options,c,model);
+#endif
   }
   catch (const std::exception& e) {
     std::fprintf(stderr,"COAST rank=%d input=%s\n",a.rank,e.what());
     valid=false;
   }
   if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10511U};
+#ifndef HUNDUN_CUDA_RUNNER
   if (variable) {
     case_input::Hash64 hash;
     for (const auto* token:{&file,&sha,&phase,&closure,&backend,&thermal,&limiter}) hash.text(*token);
@@ -153,6 +164,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
     if (!a.rank) std::printf("GAS_PHASE phase=%s sha256=%s closure=%s requested_rates=%s requested_thermo=%s startup_s=%.6f\n",
         phase.c_str(),sha.c_str(),closure.c_str(),backend.c_str(),thermal.c_str(),MPI_Wtime()-start);
   }
+#endif
   // The spray deck and compact partition input do not specify growth
   // controls. Preserve their actual step policy, not a display default.
   if (original) {
@@ -165,10 +177,13 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   // These values determine the communication schedule across blocks.
   if (a.acoustic) {
     a.back_pressure=input.pressure;
-    a.acoustic_gas=coupled ? spray.gas->recovery<4>(true) : model.thermal;
+    a.acoustic_gas=model.thermal;
+#ifndef HUNDUN_CUDA_RUNNER
+    if (coupled) a.acoustic_gas=spray.gas->recovery<4>(true);
     if (coupled && !a.rank)
       std::printf("SPRAY gas_table_K=[%.10g,%.10g] enthalpy_repair=off\n",
                   a.acoustic_gas.minimum_temperature,a.acoustic_gas.maximum_temperature);
+#endif
     model.acoustic=true;
     if (!start_storage(a,!options.restart_directory.empty(),options.resident_cuda))
       return {StatusCode::invalid_case,10511U};
@@ -200,6 +215,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
 #else
   if (options.resident_cuda) return {StatusCode::invalid_plan,10511U};
 #endif
+#ifndef HUNDUN_CUDA_RUNNER
   DeviceRun accelerator;
   if(options.use_cuda) {
     if(!a.use_ij || !a.local_transport() || a.pdf.components!=device::width) {
@@ -210,6 +226,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
       return {StatusCode::invalid_plan,10511U};
     a.device=&accelerator;
   }
+#endif
   if (!a.rank) {
     std::error_code error;
     valid=std::filesystem::create_directories(options.run_directory,error);
@@ -253,7 +270,9 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   }
   if (a.minimum(valid)==0.f) return {StatusCode::invalid_case,10512U};
   if (original) {
+#ifndef HUNDUN_CUDA_RUNNER
     if (coupled) spray.inventory(a,c.step);
+#endif
     archive.initial=c.step;
     archive.log.root=options.run_directory;
     archive.log.log_dir=input.log_dir;
@@ -282,14 +301,21 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
 #ifdef HUNDUN_CUDA
       options.resident_cuda ? resident.advance(a,c,log,timer,trace) :
 #endif
+#ifdef HUNDUN_CUDA_RUNNER
+      Status{StatusCode::invalid_plan,10511U};
+#else
       advance_step(a,c,model,trace,timer,log);
     if (status && a.device) a.device->report(c.step);
+#endif
     if (status) stamp={static_cast<std::uint64_t>(c.step),c.time,true};
     return status;
   };
   const auto poll=[&](WriteRequest& request) -> Status {
     if (original) {
-      const bool stop=c.time>input.tlast ||
+      const char* marker=options.resident_cuda && !a.rank ? std::getenv("HF_LOCAL_STOP") : nullptr;
+      std::error_code stop_error;
+      const bool stop=(marker && *marker && std::filesystem::exists(marker,stop_error)) ||
+          c.time>input.tlast ||
           (input.texec>0 && MPI_Wtime()-archive.start>=3600.*input.texec);
       request.stop=a.maximum(stop ? 1.f : 0.f)>0;
     }
@@ -324,6 +350,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
         return {StatusCode::invalid_case,10517U};
       if (!a.rank) archive.screen.cpu.statistics.record(start_cpu);
     }
+#ifndef HUNDUN_CUDA_RUNNER
     if (coupled) {
       timer.phase(5U);
       spray.inventory(a,c.step);
@@ -343,6 +370,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
       if (!save_coast_archive(a,c,archive,log,writes.done(),saved)) return {StatusCode::invalid_case,10517U};
       return {};
     }
+#endif
     if (original) {
       timer.phase(4U);
       report.failure_phase=ApplicationFailurePhase::restart;
@@ -362,12 +390,14 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
         return {StatusCode::invalid_case,10517U};
       if (native_only) return {};
     }
+#ifndef HUNDUN_CUDA_RUNNER
     if (variable && writes.visit) {
       timer.phase(4U);
       report.failure_phase=ApplicationFailurePhase::visit;
       if (!gas_visit(a,c,options.run_directory,model.reference_pressure))
         return {StatusCode::invalid_case,10517U};
     }
+#endif
     if (writes.restart) {
       timer.phase(6U);
       report.failure_phase=ApplicationFailurePhase::restart;
