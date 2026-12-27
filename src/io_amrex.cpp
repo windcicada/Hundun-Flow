@@ -11,10 +11,10 @@
 
 namespace hundun::detail {
 
-std::vector<double> GasHierarchy::inventory() const {
+std::vector<double> GasHierarchy::inventory(unsigned stage) {
   std::vector<long double> sums(width);
   for(int l=0;l<=finestLevel();++l) {
-    const auto& a=levels[l].state;
+    const auto& a=levels[l].stage(stage);
     for(ax::MFIter m(a);m.isValid();++m) {
       const auto src=a.const_array(m);
       const auto v=block_view(m.validbox(),m.fabbox(),Geom(l)).volume();
@@ -53,7 +53,15 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   std::vector<double> sums(mass);
   sums.insert(sums.end(),log.initial.begin(),log.initial.end());
   sums.insert(sums.end(),log.boundary.begin(),log.boundary.end());
+  sums.insert(sums.end(),log.production.begin(),log.production.end());
   ax::ParallelDescriptor::ReduceRealSum(sums.data(),int(sums.size()));
+  const bool reacting=bool(input.grid.reaction);
+  const auto& stats=run.step.reaction;
+  double rx[]{double(stats.active),stats.heat_j,stats.mass_error,stats.element_error};
+  if(reacting) {
+    ax::ParallelDescriptor::ReduceRealSum(rx,2);
+    ax::ParallelDescriptor::ReduceRealMax(rx+2,2);
+  }
   double cost[]{advance_seconds,communication,flux_seconds,io_seconds,sync_seconds};
   ax::ParallelDescriptor::ReduceRealMax(cost,5);
   return output_collective_stage(run.comm,[&]() -> Status {
@@ -62,13 +70,26 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     std::ostringstream b;
     b<<std::setprecision(17);
     if(!std::filesystem::exists(file))
-      b<<"step,time_s,quantity,initial,current,inward,error\n";
+      b<<"step,time_s,quantity,initial,current,inward,"<<(reacting?"chemistry,":"")<<"error\n";
     for(int k=0;k<width;++k) {
       const double initial=sums[width+k],inward=sums[2*width+k];
       b<<step<<','<<report.final_time<<','<<(k==0?"mass":k<5?gas_fields[k].name:input.names[k-5])<<','
-       <<initial<<','<<sums[k]<<','<<inward<<','<<sums[k]-initial-inward<<'\n';
+       <<initial<<','<<sums[k]<<','<<inward<<',';
+      const double formed=reacting && k>=5?sums[3*width+k-5]:0.;
+      if(reacting) b<<formed<<',';
+      b<<sums[k]-initial-inward-formed<<'\n';
     }
     if(!output_write_file(file,b.str(),true,&report.io_failure)) return {StatusCode::io_failure,887U};
+    if(reacting) {
+      std::ostringstream row;
+      if(!std::filesystem::exists(path/"chemistry.csv"))
+        row<<"step,time_s,active_half_steps,heat_estimate_J,max_mass_error,max_element_error\n";
+      row<<std::setprecision(17)<<step<<','<<report.final_time;
+      for(double x:rx) row<<','<<x;
+      row<<'\n';
+      if(!output_write_file(path/"chemistry.csv",row.str(),true,&report.io_failure))
+        return {StatusCode::io_failure,887U};
+    }
     std::ostringstream out;
     out<<std::setprecision(17);
     if(!std::filesystem::exists(path/"screen"))

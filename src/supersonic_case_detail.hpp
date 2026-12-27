@@ -120,6 +120,7 @@ struct GasLedger {
 class GasHierarchy;
 struct GasRun {
   std::shared_ptr<GasHierarchy> hierarchy;
+  bool trace{};
   MPI_Comm comm{MPI_COMM_NULL};
   int rank{}, size{};
   GasCase input;

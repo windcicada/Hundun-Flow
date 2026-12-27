@@ -123,6 +123,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
   run.comm=comm;
   if(MPI_Comm_rank(comm,&run.rank)!=MPI_SUCCESS ||
      MPI_Comm_size(comm,&run.size)!=MPI_SUCCESS) return kMpi;
+  run.trace=trace;
   auto ceiling=options.time_limits.maximum_dt;
   auto status=prepare(run,options,report,ceiling);
   if(!status) return status;

@@ -113,7 +113,7 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
   const std::size_t ns=width-5;
   int failed{};
   for(ax::MFIter m(level.state);m.isValid();++m) {
-    const auto state=level.state.const_array(m);
+    const auto state=level.stage(0).const_array(m);
     const auto current=level.stage(s).const_array(m);
     const auto dst=level.work[s%2].array(m);
     const auto bad=level.bad.array(m);

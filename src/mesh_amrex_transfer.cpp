@@ -63,9 +63,19 @@ void GasHierarchy::accumulate(int lev,GasStage clock) {
 
 bool GasHierarchy::synchronize() {
   const auto start=MPI_Wtime();
+  if(run.trace) {
+    before_sync=inventory(3);
+    const auto old=inventory();
+    for(int k=0;k<width;++k) before_sync[k]-=old[k]+run.step.boundary_change[k];
+  }
   correction->ClearInternalBorders(Geom(0));
   correction->Reflux(levels[0].stage(3),1.,0,0,width,Geom(0));
   average(3);
+  if(run.trace) {
+    after_sync=inventory(3);
+    const auto old=inventory();
+    for(int k=0;k<width;++k) after_sync[k]-=old[k]+run.step.boundary_change[k];
+  }
   const bool valid=std::isfinite(rate(0,3));
   sync_seconds+=MPI_Wtime()-start;
   return valid;

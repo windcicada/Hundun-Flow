@@ -70,7 +70,8 @@ void GasHierarchy::start() {
   }
   run.ledger.initial=inventory();
   run.ledger.boundary.resize(width);
-  run.ledger.roundoff.resize(width+1);
+  if(input.grid.reaction) run.ledger.production.resize(width-5);
+  run.ledger.roundoff.resize(width+1+run.ledger.production.size());
   if(!run.rank && finestLevel())
     std::printf("GAS fine_blocks=%ld fine_cells=%ld synchronized=1\n",
                 long(boxArray(1).size()),long(boxArray(1).numPts()));
@@ -83,6 +84,7 @@ void GasHierarchy::MakeNewLevelFromScratch(int lev,double,const ax::BoxArray& ba
                                            const ax::DistributionMapping& dm) {
   auto& level=levels[lev];
   level.define(ba,dm,Geom(lev),width,halo);
+  if(input.grid.reaction) level.reacted.define(ba,dm,width,halo);
   for(ax::MFIter m(level.state);m.isValid();++m) {
     const auto view=block_view(m.validbox(),m.fabbox(),Geom(lev));
     const auto a=level.state.array(m);
@@ -133,6 +135,8 @@ Status GasHierarchy::advance(double cap) {
   auto& step=run.step;
   step={};
   step.boundary_change.resize(width);
+  const bool reacting=input.grid.reaction;
+  if(reacting) step.production.resize(width-5);
   const double first=ceiling(0);
   double dt=std::min(cap,control.cfl/first);
   for(;;) {
@@ -142,9 +146,16 @@ Status GasHierarchy::advance(double cap) {
     step.peak_cfl=dt*first;
     if(correction) correction->setVal(0.);
     bool ok=true;
+    step.wall_tails=0;
+    if(reacting) {
+      step.reaction={};
+      std::fill(step.production.begin(),step.production.end(),0.);
+      ok=chemistry(.5*dt,true);
+      if(!ok) ++step.rejected_first;
+    }
     for(unsigned s=0;s<3 && ok;++s) {
       const auto clock=gas_stage(s,control.time_s,dt);
-      if(s) step.peak_cfl=std::max(step.peak_cfl,dt*ceiling(s));
+      if(s || reacting) step.peak_cfl=std::max(step.peak_cfl,dt*ceiling(s));
       if(step.peak_cfl>1.) {ok=false;break;}
       for(int lev=0;lev<=finestLevel();++lev) fill(lev,s,clock.time_s);
       for(int lev=0;lev<=finestLevel() && ok;++lev) {
@@ -167,9 +178,21 @@ Status GasHierarchy::advance(double cap) {
       }
     }
     if(ok && correction) ok=synchronize();
+    if(ok && reacting) {
+      ok=chemistry(.5*dt,false);
+      if(!ok) ++step.rejected_second;
+    }
+    for(int lev=0;lev<=finestLevel();++lev) levels[lev].after_reaction=false;
     if(ok) {
       for(int lev=0;lev<=finestLevel();++lev)
         std::swap(levels[lev].state,levels[lev].work[0]);
+      if(run.trace && correction) {
+        ax::ParallelDescriptor::ReduceRealSum(before_sync.data(),width);
+        ax::ParallelDescriptor::ReduceRealSum(after_sync.data(),width);
+        if(!run.rank) std::printf("AMR transport t=%.17g mass_before=%.12g mass_after=%.12g "
+                                 "energy_before=%.12g energy_after=%.12g\n",control.time_s+dt,
+                                 before_sync[0],after_sync[0],before_sync[4],after_sync[4]);
+      }
       step.dt=dt;
       advance_seconds+=MPI_Wtime()-start;
       return {};
@@ -183,7 +206,7 @@ Status GasHierarchy::advance(double cap) {
 Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,ApplicationRunReport& report) {
   const auto& c=run.input;
   if(c.control.scheme!=GasScheme::muscl || c.control.acoustic || c.grid.transport ||
-     c.grid.reaction || c.grid.surface_budget || !c.areas.empty() || !c.velocity_file.empty() ||
+     c.grid.surface_budget || !c.areas.empty() || !c.velocity_file.empty() ||
      !c.mesh.axes_file.empty() || !opts.restart_directory.empty()) {
     if(!run.rank) std::fprintf(stderr,"Unsupported AMReX geometry, model or continuation\n");
     return {StatusCode::invalid_case,886U};

@@ -30,10 +30,11 @@ inline GasConserved cell(const ax::Array4<const double>& a,const ax::IntVect& i,
 }
 
 struct GasLevel {
-  ax::MultiFab state,work[2],flux[3];
+  ax::MultiFab state,work[2],flux[3],reacted;
+  bool after_reaction{};
   ax::iMultiFab bad;
   std::array<std::unique_ptr<ax::iMultiFab>,3> owner;
-  ax::MultiFab& stage(unsigned s) { return s?work[(s-1)%2]:state; }
+  ax::MultiFab& stage(unsigned s) { return s?work[(s-1)%2]:(after_reaction?reacted:state); }
   void define(const ax::BoxArray&,const ax::DistributionMapping&,const ax::Geometry&,int,int);
 };
 
@@ -43,7 +44,7 @@ class GasHierarchy final : public ax::AmrCore {
   void start();
   Status advance(double);
   Status write(const ApplicationRunOptions&,ApplicationRunReport&,bool,bool,bool,bool);
-  std::vector<double> inventory() const;
+  std::vector<double> inventory(unsigned stage=0);
 
  private:
   GasRun& run;
@@ -53,6 +54,10 @@ class GasHierarchy final : public ax::AmrCore {
   ax::iMultiFab leaf;
   std::unique_ptr<ax::FluxRegister> correction;
   double sync_seconds{};
+  std::vector<double> before_sync, after_sync;
+  std::vector<GasConserved> reactors;
+  std::vector<double> composition;
+  bool chemistry(double dt,bool first);
   void interfaces();
   bool synchronize();
   void accumulate(int lev,GasStage clock);
