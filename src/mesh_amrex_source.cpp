@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "mesh_amrex_detail.hpp"
+#include "mesh_amrex_pdf_detail.hpp"
 
 #include <AMReX_ParallelDescriptor.H>
 
@@ -14,26 +14,34 @@ namespace hundun::detail {
 bool GasHierarchy::chemistry(double dt,bool first) {
   int failure{};
   const std::size_t ns=width-5;
+  const int fields=std::max(1,input.amr.pdf.fields);
   for(int l=0;l<=finestLevel();++l) {
     auto& level=levels[l];
     const auto& from=first?level.state:level.stage(3);
     auto& target=first?level.reacted:level.stage(3);
     GasGrid batch;
     batch.spacing=spacing(Geom(l));
+    // The local CV interface only uses the grid for physical volume.
+    // Each equal-mass sample has the common density and weight V/N.
+    batch.spacing.x/=fields;
     const bool masked=l<finestLevel();
     for(ax::MFIter m(from);m.isValid();++m) {
       if(failure) break;
       const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
       const auto a=from.const_array(m);
       const auto b=target.array(m);
-      const auto size=m.validbox().numPts();
+      const auto size=m.validbox().numPts()*fields;
       reactors.resize(size);
       composition.resize(size*ns);
       std::size_t count{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         if(masked && !active(it())) continue;
-        reactors[count]=cell(a,it(),{composition.data()+count*ns,ns});
-        ++count;
+        for(int f=0;f<fields;++f) {
+          const Span<double> y{composition.data()+count*ns,ns};
+          reactors[count]=fields==1?cell(a,it(),y):
+            pdf_sample(a,it(),width+f*(width-4),y);
+          ++count;
+        }
       }
       if(!count) continue;
       const auto start=MPI_Wtime();
@@ -46,9 +54,19 @@ bool GasHierarchy::chemistry(double dt,bool first) {
       count=0;
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         if(masked && !active(it())) continue;
-        const auto& x=reactors[count++];
-        if(first) for(int k=0;k<5;++k) b(it(),k)=a(it(),k);
-        for(int k=5;k<width;++k) b(it(),k)=x.species_density.data[k-5];
+        if(first) {
+          for(int k=0;k<5;++k) b(it(),k)=a(it(),k);
+          for(int k=width;k<columns;++k) b(it(),k)=a(it(),k);
+        }
+        for(int k=5;k<width;++k) {
+          double sum{};
+          for(int f=0;f<fields;++f) sum+=reactors[count+f].species_density.data[k-5];
+          const double mean=sum/fields;
+          b(it(),k)=mean;
+          if(fields>1) for(int f=0;f<fields;++f)
+            b(it(),width+f*(width-4)+k-5)=reactors[count+f].species_density.data[k-5]-mean;
+        }
+        count+=fields;
       }
     }
     if(first) level.after_reaction=true;
@@ -57,10 +75,9 @@ bool GasHierarchy::chemistry(double dt,bool first) {
   ax::ParallelDescriptor::ReduceIntMax(failure);
   reduction(t);
   if(failure) return false;
-  if(correction) {
-    average(first?0:3);
-    if(!std::isfinite(rate(0,first?0:3))) return false;
-  }
+  if(correction) average(first?0:3);
+  if((correction || fields>1) && !std::isfinite(rate(0,first?0:3))) return false;
+  if(fields>1 && correction && !std::isfinite(rate(1,first?0:3))) return false;
   return true;
 }
 }  // namespace hundun::detail

@@ -56,9 +56,17 @@ void GasLevel::define(const ax::BoxArray& ba,const ax::DistributionMapping& dm,
 GasHierarchy::GasHierarchy(GasRun& r)
     : ax::AmrCore(geometry(r.input),options(r.input)),run(r),input(r.input),
       width(int(gas_width(input.gas.thermo().independent_species_count()))),
-      halo(layers(input)),scratch(3*(width-5)) {
+      halo(layers(input)),columns(width+input.amr.pdf.extra(width)),
+      scratch(3*(width-5)) {
 #ifdef AMREX_USE_GPU
   bind_device();
+#else
+  if(input.amr.pdf.fields) {
+    pdf.signs.resize(3*input.amr.pdf.fields);
+    pdf.increment.resize(columns-width);
+    pdf.sample.resize(2*(width-5));
+    pdf.omega.resize(width-4);
+  }
 #endif
 }
 
@@ -83,6 +91,9 @@ Status GasHierarchy::start() {
     interfaces();
     average(0);
   }
+#ifndef AMREX_USE_GPU
+  if(input.amr.pdf.fields && !pdf_valid()) return {StatusCode::invalid_case,893U};
+#endif
   run.ledger.initial=inventory();
   run.ledger.boundary.resize(width);
   if(input.grid.reaction) run.ledger.production.resize(width-5);
@@ -98,8 +109,8 @@ Status GasHierarchy::start() {
 
 void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
                             const ax::DistributionMapping& dm) {
-  level.define(ba,dm,Geom(lev),width,halo);
-  if(input.grid.reaction) level.reacted.define(ba,dm,width,halo);
+  level.define(ba,dm,Geom(lev),columns,halo);
+  if(input.grid.reaction) level.reacted.define(ba,dm,columns,halo);
 #ifndef AMREX_USE_GPU
   if(lev && (input.grid.transport || input.control.scheme==GasScheme::teno)) {
     const auto& geom=Geom(lev);
@@ -107,7 +118,7 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
     // Valid cell or same-level image = 1, missing fine neighbor = 0,
     // physical exterior = -1 (handled by the characteristic/wall trace).
     level.support.BuildMask(geom.Domain(),geom.periodicity(),1,0,-1,1);
-    level.parents.define(ax::coarsen(ba,refRatio(0)),dm,width,(halo+1)/2+1);
+    level.parents.define(ax::coarsen(ba,refRatio(0)),dm,columns,(halo+1)/2+1);
   }
 #endif
 }
@@ -133,6 +144,9 @@ void GasHierarchy::MakeNewLevelFromScratch(int lev,double,const ax::BoxArray& ba
       a(i,3)=q.momentum_density.z;
       a(i,4)=q.energy_density;
       for(int k=5;k<width;++k) a(i,k)=q.species_density.data[k-5];
+#ifndef AMREX_USE_GPU
+      if(input.amr.pdf.fields) pdf_state(a,i);
+#endif
     }
   }
 #ifdef AMREX_USE_GPU
@@ -187,6 +201,9 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
   if(reacting) step.production.resize(width-5);
   const double first=ceiling(0,control.time_s);
   double dt=std::min(cap,control.cfl/first);
+#ifndef AMREX_USE_GPU
+  if(input.amr.pdf.fields && !pdf_draw(index)) return {StatusCode::invalid_case,893U};
+#endif
   for(;;) {
     if(!(dt>0.) || !std::isfinite(dt)) return {StatusCode::rejected_step,854U};
     ++attempts;
@@ -245,6 +262,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     }
     if(ok && correction) ok=synchronize();
 #ifndef AMREX_USE_GPU
+    if(ok && input.amr.pdf.fields) ok=pdf_finish(dt);
     if(ok && reacting) {
       ok=chemistry(.5*dt,false);
       if(!ok) ++step.rejected_second;
@@ -273,6 +291,9 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
           return status;
         }
       }
+#ifndef AMREX_USE_GPU
+      if(input.amr.pdf.coast) input.amr.pdf.stream=pdf.next;
+#endif
       step.dt=dt;
       cell_steps+=all+fine;
       leaf_steps+=all+fine-occupied;

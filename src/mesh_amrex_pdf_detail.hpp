@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "mesh_amrex_detail.hpp"
+
+namespace hundun::detail {
+using PdfArray=ax::Array4<const double>;
+using PdfIndex=ax::IntVect;
+
+inline double pdf_component(const PdfArray& a,const PdfIndex& i,int start,int count,
+                            int k,double sum) {
+  if(k<count) return a(i,start+k);
+  for(int j=0;j<count;++j) sum-=a(i,start+j);
+  return sum; // omitted species, also for zero-sum deviations
+}
+
+inline GasConserved pdf_sample(const PdfArray& a,const PdfIndex& i,int offset,Span<double> y,
+                               double scale=1.) {
+  auto u=cell(a,i,y);
+  u.energy_density+=scale*a(i,offset+int(y.size));
+  for(int k=0;k<int(y.size);++k) y.data[k]+=scale*a(i,offset+k);
+  return u;
+}
+}  // namespace hundun::detail

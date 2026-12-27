@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
 #include "mesh_block_detail.hpp"
+#include "pdf_count_detail.hpp"
 #include "app_identity_detail.hpp"
 #include "data_case_hash_detail.hpp"
 #include "io_case_json_detail.hpp"
@@ -98,6 +99,48 @@ Status chemistry(Value obj,GasCase& c) {
   if(m) ctl.steps=int(yyjson_get_uint(m));
   c.grid.reaction=&c.reaction;
   return c.reaction.prepare(c.mechanism,ctl);
+}
+
+bool pdf_plan(Value obj,GasCase& c) {
+  if(!obj) return true;
+#if !defined(HUNDUN_AMREX) || defined(HUNDUN_AMREX_RUNNER)
+  return false;
+#else
+  auto& q=c.amr.pdf;
+  auto* n=yyjson_obj_get(obj,"fields");
+  auto* seed=yyjson_obj_get(obj,"seed");
+  auto* state=yyjson_obj_get(obj,"random_state");
+  if(!gas_keys(obj,{"model","fields","seed","random_state","fuel","oxidizer","c_phi","pair_spread"}) ||
+     string_value(obj,"model")!="iem" || !c.grid.transport || c.names.size()<2 ||
+     !yyjson_is_uint(n) || !esf::valid_field_count(yyjson_get_uint(n)) ||
+     !finite_real(yyjson_obj_get(obj,"c_phi"),q.cd) || q.cd<=0. ||
+     bool(seed)==bool(state)) return false;
+  if(auto* v=yyjson_obj_get(obj,"pair_spread"))
+    if(!finite_real(v,q.spread) || q.spread<0. || q.spread>=1.) return false;
+  q.fields=int(yyjson_get_uint(n));
+  if(c.names.size()>std::size_t((INT_MAX-12)/(q.fields+1))) return false;
+  if(seed) {
+    if(!yyjson_is_uint(seed)) return false;
+    q.seed=yyjson_get_uint(seed);
+  } else {
+    if(!yyjson_is_arr(state) || yyjson_arr_size(state)!=q.stream.size()) return false;
+    q.coast=true;
+    for(std::size_t j=0;j<q.stream.size();++j) {
+      auto* x=yyjson_arr_get(state,j);
+      if(!yyjson_is_int(x) || (yyjson_is_uint(x) && yyjson_get_uint(x)>INT_MAX) ||
+         yyjson_get_sint(x)<INT_MIN) return false;
+      q.stream[j]=int(yyjson_get_sint(x));
+    }
+  }
+  auto bind=[&](const char* key) {
+    const auto name=string_value(obj,key);
+    for(std::size_t k=0;k<c.names.size();++k) if(name==c.names[k]) return int(k);
+    return -1;
+  };
+  q.fuel=bind("fuel");
+  q.oxidizer=bind("oxidizer");
+  return q.fuel>=0 && q.oxidizer>=0 && q.oxidizer!=q.fuel;
+#endif
 }
 
 Status material(Value root,const std::filesystem::path& dir,GasCase& c,Hash64& identity) {
@@ -222,7 +265,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   c.implicit_wall=!yyjson_obj_get(root,"wall_flux") &&
       (!c.solids.empty() || std::any_of(c.has_wall.begin(),c.has_wall.end(),[](bool x){return x;}));
   if(auto* amr=yyjson_obj_get(root,"amr")) {
-    if(!gas_keys(amr,{"block_cells","fine","adapt"})) return kCase;
+    if(!gas_keys(amr,{"block_cells","fine","adapt","pdf"}) ||
+       !pdf_plan(yyjson_obj_get(amr,"pdf"),c)) return kCase;
     auto* size=yyjson_obj_get(amr,"block_cells");
     if(!yyjson_is_uint(size) || yyjson_get_uint(size)<4 || yyjson_get_uint(size)>INT_MAX) return kCase;
     c.amr.block=int(yyjson_get_uint(size));

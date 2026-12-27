@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
+#include "pdf_counter_detail.hpp"
 #ifdef HUNDUN_COAST_RUNTIME
 #include "app_step_detail.hpp"
 
@@ -34,23 +35,35 @@ void seed_pdf(CoastBlock& a, std::array<int,8> input) {
   _gfortran_random_seed_i4(nullptr,nullptr,&saved);
 }
 
+static void draw(int* state,int fields,float* x) {
+  Seed seed{state};
+  _gfortran_random_seed_i4(nullptr,&seed,nullptr);
+  for (int i=0;i<fields;i+=2) for (int j=0;j<3;++j) {
+    float z;
+    _gfortran_random_r4(&z);
+    x[i+fields*j]=z>=.5f ? 1.f : -1.f;
+    x[i+fields*j+1]=-x[i+fields*j];
+  }
+  _gfortran_random_seed_i4(nullptr,nullptr,&seed);
+}
+
+bool coast_signs(int* state,int fields,float* signs) {
+  if(random_seed_length()!=8) return false;
+  draw(state,fields,signs);
+  return true;
+}
+
 bool sample_pdf(CoastBlock& a) {
   const int fields=a.pdf.fields;
   auto* x=a.f("xrand");
-  if (!a.rank) {
-    Seed seed{a.i("random")};
-    _gfortran_random_seed_i4(nullptr,&seed,nullptr);
-    for (int i=0;i<fields;i+=2) for (int j=0;j<3;++j) {
-      float z;
-      _gfortran_random_r4(&z);
-      x[i+fields*j]=z>=.5f ? 1.f : -1.f;
-      x[i+fields*j+1]=-x[i+fields*j];
-    }
-    _gfortran_random_seed_i4(nullptr,nullptr,&seed);
-  }
+  if(!a.rank) draw(a.i("random"),fields,x);
   return MPI_Barrier(a.comm)==MPI_SUCCESS &&
          MPI_Bcast(x,3*fields,MPI_FLOAT,0,a.comm)==MPI_SUCCESS;
 }
 
 }  // namespace hundun::detail
+#else
+namespace hundun::detail {
+bool coast_signs(int*,int,float*) {return false;}
+}
 #endif

@@ -15,7 +15,7 @@ void GasHierarchy::interfaces() {
   // This mask covers valid cells only. A FabArray overload would inherit
   // state ghosts, making the packed device copy start at a ghost corner.
   leaf=ax::makeFineMask(boxArray(0),DistributionMap(0),boxArray(1),refRatio(0),1,0);
-  correction=std::make_unique<ax::FluxRegister>(boxArray(1),DistributionMap(1),refRatio(0),1,width);
+  correction=std::make_unique<ax::FluxRegister>(boxArray(1),DistributionMap(1),refRatio(0),1,columns);
 }
 
 double GasHierarchy::ceiling(unsigned s,double time) {
@@ -46,13 +46,13 @@ void GasHierarchy::fill(int lev,unsigned s,double t) {
     // Both inputs are stages at the same instant. Physical traces are
     // computed only by the gas boundary kernel. No exterior cells are read.
     ax::PhysBCFunctNoOp physical;
-    ax::Vector<ax::BCRec> bc(width);
+    ax::Vector<ax::BCRec> bc(columns);
     for(auto& b:bc) for(int d=0;d<3;++d) {
       const auto type=Geom(lev).isPeriodic(d)?ax::BCType::int_dir:ax::BCType::foextrap;
       b.setLo(d,type);
       b.setHi(d,type);
     }
-    ax::FillPatchTwoLevels(data,t,{&levels[0].stage(s)},{t},{&data},{t},0,0,width,
+    ax::FillPatchTwoLevels(data,t,{&levels[0].stage(s)},{t},{&data},{t},0,0,columns,
                            Geom(0),Geom(1),physical,0,physical,0,refRatio(0),
                            &ax::pc_interp,bc,0);
   }
@@ -60,7 +60,7 @@ void GasHierarchy::fill(int lev,unsigned s,double t) {
 }
 
 void GasHierarchy::average(unsigned s) {
-  ax::average_down(levels[1].stage(s),levels[0].stage(s),0,width,refRatio(0));
+  ax::average_down(levels[1].stage(s),levels[0].stage(s),0,columns,refRatio(0));
 }
 
 void GasHierarchy::accumulate(int lev,GasStage clock) {
@@ -71,8 +71,8 @@ void GasHierarchy::accumulate(int lev,GasStage clock) {
     if(geometry.Domain().length(d)==1) continue;
     const auto& f=levels[lev].flux[d];
     const double factor=clock.integral_s()*view.area(d);
-    if(!lev) correction->CrseInit(f,d,0,0,width,-factor,ax::FluxRegister::ADD);
-    else correction->FineAdd(f,d,0,0,width,factor);
+    if(!lev) correction->CrseInit(f,d,0,0,columns,-factor,ax::FluxRegister::ADD);
+    else correction->FineAdd(f,d,0,0,columns,factor);
   }
   sync_seconds+=MPI_Wtime()-start;
 }
@@ -85,7 +85,7 @@ bool GasHierarchy::synchronize() {
     for(int k=0;k<width;++k) before_sync[k]-=old[k]+run.step.boundary_change[k];
   }
   correction->ClearInternalBorders(Geom(0));
-  correction->Reflux(levels[0].stage(3),1.,0,0,width,Geom(0));
+  correction->Reflux(levels[0].stage(3),1.,0,0,columns,Geom(0));
   average(3);
   if(run.trace) {
     after_sync=inventory(3);

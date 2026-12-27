@@ -43,7 +43,19 @@ struct GasChannel final : SnapshotCoordinates {
   Real3 face(Int3 cell,unsigned side,double& area) const noexcept;
 };
 
+// Equal-mass samples evolve deviations from the finite-volume carrier.
+// Independent species followed by total energy per sample (SI).
+struct GasPdf {
+  int fields{},fuel{},oxidizer{};
+  double cd{},spread{};
+  std::uint64_t seed{};
+  bool coast{};
+  std::array<int,8> stream{};
+  int extra(int width) const {return fields*(width-4);}
+};
+
 struct GasMeshPlan {
+  GasPdf pdf;
   int block{};  // zero keeps native fixed partitions
   bool refine{};
   unsigned interval{},hold{}; // accepted steps between tags, retained tag intervals

@@ -77,20 +77,20 @@ void GasHierarchy::MakeNewLevelFromCoarse(int lev,double,const ax::BoxArray& ba,
   auto& fine=levels[lev];
   allocate(fine,lev,ba,dm);
   const auto r=refRatio(lev-1);
-  ax::MultiFab parents(ax::coarsen(ba,r),dm,width,0);
-  parents.ParallelCopy(levels[lev-1].state,0,0,width);
+  ax::MultiFab parents(ax::coarsen(ba,r),dm,columns,0);
+  parents.ParallelCopy(levels[lev-1].state,0,0,columns);
   for(ax::MFIter m(fine.state);m.isValid();++m) {
     const auto b=fine.state.array(m);
     const auto a=parents.const_array(m);
 #ifdef AMREX_USE_GPU
-    ax::ParallelFor(m.validbox(),width,[=] AMREX_GPU_DEVICE (int x,int y,int z,int k) noexcept {
+    ax::ParallelFor(m.validbox(),columns,[=] AMREX_GPU_DEVICE (int x,int y,int z,int k) noexcept {
       const ax::IntVect i(x,y,z);
       b(i,k)=a(ax::coarsen(i,r),k);
     });
 #else
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
       const auto parent=ax::coarsen(it(),r);
-      for(int k=0;k<width;++k) b(it(),k)=a(parent,k);
+      for(int k=0;k<columns;++k) b(it(),k)=a(parent,k);
     }
 #endif
   }
@@ -101,7 +101,7 @@ void GasHierarchy::RemakeLevel(int lev,double t,const ax::BoxArray& ba,
   ClearLevel(lev);
   MakeNewLevelFromCoarse(lev,t,ba,dm);
   // Copy the full overlap, including patches that migrated to another rank.
-  levels[lev].state.ParallelCopy(previous,0,0,width);
+  levels[lev].state.ParallelCopy(previous,0,0,columns);
 }
 
 bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
@@ -273,6 +273,10 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
   double coverage=has_fine?double(next.numPts())/Geom(1).Domain().numPts():0.;
   if(changed) {
     const auto old=inventory();
+#ifndef AMREX_USE_GPU
+    std::array<double,10> stats{};
+    if(input.amr.pdf.fields) stats=pdf_totals();
+#endif
     // The synchronized coarse state and the previous fine valid cells stay
     // live until the new hierarchy passes the remap check.
     auto install=[&](bool fine) {
@@ -322,6 +326,9 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
     bool valid=std::isfinite(ceiling(0,time));
     for(int k=0;k<width;++k)
       if(!(std::abs(delta[k])<=1.e-11*std::max(1.,scale[k]))) valid=false;
+#ifndef AMREX_USE_GPU
+    if(input.amr.pdf.fields && !pdf_remap(stats,pdf_totals(),step,time)) valid=false;
+#endif
     if(!valid) {
       levels[1]=GasLevel{};
       if(had_fine) {

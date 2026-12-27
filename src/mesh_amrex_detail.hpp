@@ -90,7 +90,7 @@ class GasHierarchy final : public ax::AmrCore {
  private:
   GasRun& run;
   GasCase& input;
-  const int width,halo;
+  const int width,halo,columns;
   std::array<GasLevel,2> levels;
   ax::iMultiFab leaf;
   std::unique_ptr<ax::FluxRegister> correction;
@@ -113,6 +113,26 @@ class GasHierarchy final : public ax::AmrCore {
   void average(unsigned stage);
   double ceiling(unsigned stage,double time=0.);
 #ifndef AMREX_USE_GPU
+  struct PdfWork {
+    std::array<int,8> next{};
+    std::vector<float> signs;
+    std::vector<double> increment,sample,omega;
+    double mixed{},before{},forced{},limited{},loss{},max_change{},residual{},noisy{};
+    std::string remap;
+  } pdf;
+  bool pdf_draw(std::uint64_t index);
+  bool pdf_valid() const;
+  bool pdf_finish(double dt);
+  void pdf_state(const ax::Array4<double>&,const ax::IntVect&) const;
+  void pdf_flux(const ax::Array4<const double>&,const ax::Array4<double>&,
+                const ax::IntVect&,unsigned,int,double,double) const;
+  double pdf_variance(const ax::Array4<const double>&,const ax::IntVect&) const;
+  bool pdf_project(const ax::Array4<double>&,const ax::IntVect&,double);
+  bool pdf_relax(int,const ax::MFIter&,const MeshBlock&,double);
+  std::array<double,10> pdf_totals() const;
+  bool pdf_remap(const std::array<double,10>&,const std::array<double,10>&,
+                 std::uint64_t,double);
+  std::string pdf_rows(std::uint64_t,double) const;
   bool decode(int lev,unsigned stage,const ax::MFIter&,MeshBlock&,GasGrid&);
   void prolong(unsigned stage);
   double transport_rate(int lev,unsigned stage);

@@ -39,6 +39,11 @@ void GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunRe
   ax::Vector<std::string> names;
   for(int k=0;k<width;++k)
     names.push_back(k<5?gas_fields[k].name:"rho_"+input.names[k-5]);
+  for(int f=0;f<input.amr.pdf.fields;++f) {
+    const auto label="field"+std::to_string(f+1)+"_d_";
+    for(int k=5;k<width;++k) names.push_back(label+"rho_"+input.names[k-5]);
+    names.push_back(label+"rho_e");
+  }
   ax::Vector<const ax::MultiFab*> data;
   for(int l=0;l<=finestLevel();++l) data.push_back(&levels[l].state);
   ax::WriteMultiLevelPlotfile(path.generic_string(),finestLevel()+1,data,names,Geom(),report.final_time,
@@ -81,6 +86,9 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   ax::ParallelDescriptor::ReduceRealMax(cost,12);
   std::string diffusion,stencils;
 #ifndef AMREX_USE_GPU
+  std::string fields;
+  if(input.amr.pdf.fields && (monitor || diagnostics))
+    fields=pdf_rows(step,report.final_time);
   if((monitor || diagnostics) && input.control.scheme==GasScheme::teno)
     stencils=stencil_rows(step,report.final_time);
   if((monitor || diagnostics) && input.grid.transport)
@@ -101,6 +109,22 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
       if(!output_write_file(activity,rows.str(),true,&report.io_failure))
         return {StatusCode::io_failure,887U};
     }
+#ifndef AMREX_USE_GPU
+    if(input.amr.pdf.fields) {
+      constexpr auto stats="mass_kg,mean_f,mean_o,within_f,between_f,within_fo,between_fo,"
+                           "total_f,within_o,rate_f_kg_s";
+      const auto append=[&](const char* file,const std::string& data,const std::string& header) {
+        if(data.empty()) return true;
+        const auto p=path/file;
+        return output_write_file(p,std::filesystem::exists(p)?data:header+"\n"+data,
+                                 true,&report.io_failure);
+      };
+      if(!append("pdf_remap.csv",pdf.remap,std::string("step,time_s,event,")+stats) ||
+         !append("pdf.csv",fields,std::string("step,time_s,signs,")+stats+
+                 ",transport_kg,forced_kg,mixed_kg,limited,loss_kg,forced_cells,variance_error"))
+        return {StatusCode::io_failure,887U};
+    }
+#endif
     if(!monitor && !diagnostics) return {};
     if(!stencils.empty()) {
       const auto f=path/"stencil.csv";
@@ -157,6 +181,9 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     return {};
   },&report.io_failure);
   if(status) changes.clear();
+#ifndef AMREX_USE_GPU
+  if(status) pdf.remap.clear();
+#endif
 #ifdef AMREX_USE_GPU
   device_stats();
 #endif

@@ -22,6 +22,7 @@ std::string signature(const GasCase& c) {
   s<<"HUNDUN_AMR_TOTAL_ENERGY 1 SI "<<c.identity<<' '<<c.gas.thermo().fingerprint()
    <<' '<<int(c.control.wall_flux)<<' '<<c.names.size();
   for(const auto& name:c.names) s<<' '<<std::quoted(name);
+  if(c.amr.pdf.fields) s<<" PDF1 "<<c.amr.pdf.fields;
   return s.str();
 }
 std::string ledger_name(int rank) {return "account_"+std::to_string(rank);}
@@ -80,16 +81,20 @@ Status GasHierarchy::checkpoint(const fs::path& root,ApplicationRunReport& repor
   if(!status) return status;
   std::ostringstream hdr;
   hdr<<signature(input)<<'\n'<<std::setprecision(17)<<report.accepted_steps<<' '<<report.final_time
-     <<' '<<run.size<<' '<<finestLevel()<<' '<<width<<' '<<attempts<<' '<<replays<<' '
+     <<' '<<run.size<<' '<<finestLevel()<<' '<<columns<<' '<<attempts<<' '<<replays<<' '
      <<revision<<' '<<retention.size()<<'\n';
+  if(input.amr.pdf.coast) {
+    for(int word:input.amr.pdf.stream) hdr<<word<<' ';
+    hdr<<'\n';
+  }
   for(unsigned remaining:retention) hdr<<remaining<<' ';
   hdr<<'\n';
   for(int lev=0;lev<=finestLevel();++lev) {
     const auto& ba=boxArray(lev);
     const auto& dm=DistributionMap(lev);
     const auto ratio=lev?refRatio(lev-1):ax::IntVect(1);
-    ax::MultiFab valid(ba,dm,width,0);
-    ax::MultiFab::Copy(valid,levels[lev].state,0,0,width,0);
+    ax::MultiFab valid(ba,dm,columns,0);
+    ax::MultiFab::Copy(valid,levels[lev].state,0,0,columns,0);
 #ifdef AMREX_USE_GPU
     device_to_host+=std::uint64_t(ba.numPts())*width*sizeof(double);
 #endif
@@ -130,7 +135,9 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
        !(in>>report.accepted_steps>>report.final_time>>ranks>>top>>fields>>attempts>>replays
            >>revision>>count) || !report.accepted_steps || !(report.final_time>0.) ||
        !std::isfinite(report.final_time) || ranks<1 || top<0 || top>maxLevel() ||
-       fields!=width || count>std::size_t(Geom(0).Domain().numPts())) return bad_archive;
+       fields!=columns || count>std::size_t(Geom(0).Domain().numPts())) return bad_archive;
+    if(input.amr.pdf.coast)
+      for(int& word:input.amr.pdf.stream) if(!(in>>word)) return bad_archive;
     retention.resize(count);
     for(auto& remaining:retention) if(!(in>>remaining)) return bad_archive;
     for(int lev=0;lev<=top;++lev) {
@@ -181,15 +188,18 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
     SetBoxArray(lev,ba);
     SetDistributionMap(lev,dm);
     allocate(levels[lev],lev,ba,dm);
-    ax::MultiFab valid(ba,dm,width,0);
+    ax::MultiFab valid(ba,dm,columns,0);
     ax::VisMF::Read(valid,(path/("State_"+std::to_string(lev))).generic_string());
 #ifdef AMREX_USE_GPU
     device_to_host+=std::uint64_t(ba.numPts())*width*sizeof(double);
 #endif
     if(checksum(valid,run.comm)!=expected[lev]) return bad_archive;
-    ax::MultiFab::Copy(levels[lev].state,valid,0,0,width,0);
+    ax::MultiFab::Copy(levels[lev].state,valid,0,0,columns,0);
   }
   if(top) interfaces();
+#ifndef AMREX_USE_GPU
+  if(input.amr.pdf.fields && !pdf_valid()) return bad_archive;
+#endif
   if(!std::isfinite(ceiling(0,report.final_time))) return bad_archive;
   if(!run.rank) std::printf("GAS mesh=amrex restart=%llu levels=%d ranks=%d->%d\n",
     static_cast<unsigned long long>(report.accepted_steps),top+1,ranks,run.size);

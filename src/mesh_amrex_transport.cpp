@@ -33,11 +33,11 @@ void GasHierarchy::prolong(unsigned s) {
       const auto i=it();
       if(mask(i)!=0) continue;
       const auto p=ax::coarsen(i,r);
-      for(int k=0;k<width;++k) {
+      for(int k=0;k<columns;++k) {
         const double center=coarse(p,k);
         double value=center;
         for(int d=0;d<3;++d) {
-          if(r[d]==1 || (!g.isPeriodic(d) && (p[d]==0 || p[d]==g.Domain().bigEnd(d)))) continue;
+          if(k>=width || r[d]==1 || (!g.isPeriodic(d) && (p[d]==0 || p[d]==g.Domain().bigEnd(d)))) continue;
           const auto e=ax::IntVect::TheDimensionVector(d);
           const double lo=center-coarse(p-e,k),hi=coarse(p+e,k)-center;
           if((lo>0. && hi>0.) || (lo<0. && hi<0.)) {

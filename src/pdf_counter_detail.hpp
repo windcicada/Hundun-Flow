@@ -6,6 +6,10 @@
 #include <initializer_list>
 
 namespace hundun::detail {
+// Takes a private copy of the eight-word post-initialization state.
+// Signs are field-major within each direction as in the reference deck.
+bool coast_signs(int* state,int fields,float* signs);
+
 // A single two-point Wiener sign for the first field of an antithetic pair.
 // Both pair and direction use the archive's one-based indexing.
 inline float counter_sign(std::int64_t seed,int step,int pair,int direction) {

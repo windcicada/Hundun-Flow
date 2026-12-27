@@ -1,6 +1,6 @@
 # 源码索引
 
-公共声明位于 `include/`，共 25 个文件。`src/` 下共有 569 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 25 个文件。`src/` 下共有 573 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
@@ -469,7 +469,7 @@
 | [`src/bc_shared.cpp`](../src/bc_shared.cpp) | 读取径向入口分段、侧边界和预混入口。 | [`void shared_boundary`](../src/bc_shared.cpp#L173) |
 | [`src/io_shared_start.cpp`](../src/io_shared_start.cpp) | 装入多组分旧档或原生检查点，绑定三维推进。 | [`void open_shared`](../src/io_shared_start.cpp#L86) |
 | [`src/io_shared_history.cpp`](../src/io_shared_history.cpp) | 核对载体与多场伴随档案，读回根、反应率和时钟。 | [`void import_shared`](../src/io_shared_history.cpp#L99) |
-| [`src/pdf_counter_detail.hpp`](../src/pdf_counter_detail.hpp) | 由步号和反向配对序号重建两点 Wiener 符号。 | [`inline float counter_sign`](../src/pdf_counter_detail.hpp#L11) |
+| [`src/pdf_counter_detail.hpp`](../src/pdf_counter_detail.hpp) | 由步号和反向配对序号重建两点 Wiener 符号。 | [`inline float counter_sign`](../src/pdf_counter_detail.hpp#L15) |
 | [`src/pdf_shared.cpp`](../src/pdf_shared.cpp) | 恢复两股来流的进度、守恒标量和细分随机增量。 | [`void SharedMix::bind`](../src/pdf_shared.cpp#L13) |
 | [`src/pdf_shared_detail.hpp`](../src/pdf_shared_detail.hpp) | 原档共享混合频率的参考量和接口。 | [`struct SharedMix`](../src/pdf_shared_detail.hpp#L17) |
 | [`src/turb_lilly.cpp`](../src/turb_lilly.cpp) | 速度协方差与偏应力的动态滤波和湍黏度。 | [`bool lilly_stress`](../src/turb_lilly.cpp#L23) |
@@ -659,6 +659,10 @@
 | [`src/mesh_amrex_transport.cpp`](../src/mesh_amrex_transport.cpp) | 重建缺少同级邻格的斜率，按局部间距计算扩散上限、涡黏度与实壁积分。 | `GasHierarchy::prolong`、`transport_rate`、`transport_rows` |
 | [`src/mesh_amrex_transfer.cpp`](../src/mesh_amrex_transfer.cpp) | 同阶段虚格、复合域掩码、界面通量寄存器与覆盖区守恒平均。 | `GasHierarchy::synchronize` |
 | [`src/io_amrex_restart.cpp`](../src/io_amrex_restart.cpp) | 多层已接受状态、映射及收支分片读写。 | `GasHierarchy::restore` |
+| [`src/mesh_amrex_pdf.cpp`](../src/mesh_amrex_pdf.cpp) | 每步配对随机数、样本可实现性与面通量。 | `GasHierarchy::pdf_draw` |
+| [`src/mesh_amrex_pdf_detail.hpp`](../src/mesh_amrex_pdf_detail.hpp) | 共用载体的组分和内能脉动重建。 | `pdf_sample` |
+| [`src/mesh_amrex_pdf_step.cpp`](../src/mesh_amrex_pdf_step.cpp) | 冻结输运后样本，按原随机增量和微混合规律更新。 | `GasHierarchy::pdf_finish` |
+| [`src/io_amrex_pdf.cpp`](../src/io_amrex_pdf.cpp) | 合成叶格统计量及重划前后的方差和反应源。 | `GasHierarchy::pdf_totals` |
 | [`src/io_amrex.cpp`](../src/io_amrex.cpp) | 层级守恒库存与输出。 | `GasHierarchy::write` |
 | [`src/mesh_block_detail.hpp`](../src/mesh_block_detail.hpp) | 有效区、存储步幅、规则块几何和守恒场登记。 | `MeshBlock`、`gas_fields` |
 | [`src/supersonic_stage_detail.hpp`](../src/supersonic_stage_detail.hpp) | 物理时间、RK 权重、局部波速与重试条件。 | `gas_stage`、`gas_rate` |

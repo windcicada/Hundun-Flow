@@ -103,6 +103,12 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         dst(i,3)=flux.momentum.z;
         dst(i,4)=flux.energy;
         for(int k=5;k<width;++k) dst(i,k)=flux.species.data[k-5];
+        if(input.amr.pdf.fields) {
+          const auto& tr=input.transport;
+          const double mu=!side && tr.vreman()?
+            .5*(tr.eddy[view.offset(tuple(i-e))]+tr.eddy[view.offset(tuple(i))]):0.;
+          pdf_flux(state.const_array(m),dst,i,d,side,flux.mass,mu/g.CellSize(d));
+        }
       }
     }
     if(auto* tr=grid.transport) {
@@ -140,7 +146,7 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
     for(int d=0;d<3;++d) f[d]=level.flux[d].const_array(m);
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
       const auto& i=it();
-      for(int k=0;k<width;++k) {
+      for(int k=0;k<columns;++k) {
         double rate{};
         for(int d=0;d<3;++d) if(g.Domain().length(d)>1) {
           const auto e=ax::IntVect::TheDimensionVector(d);
