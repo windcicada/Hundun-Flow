@@ -4,7 +4,7 @@
 #include <cuda_runtime.h>
 #include <math_constants.h>
 #include "device_state.cuh"
-#include "device_gmres_detail.hpp"
+#include "device_pressure_blocks.cuh"
 
 #include <cmath>
 
@@ -207,6 +207,30 @@ __global__ void cycle(Mesh g,const PressureRow* rows,Control control,float small
     report->valid=relative<=relative_goal && report->error<=control.tolerance;
   }
 }
+
+Mesh joined(const PressureGrid& a) {
+  const Shape n=a.extent;
+  return {n.x,n.y,n.z,n.compact(),n.inside(),n.full(),n.x+2,(n.x+2)*(n.y+2),
+          n.levels(),nullptr,nullptr,a.flag,a.volume};
+}
+
+__global__ void multiply(Mesh g,const PressureRow* rows,const double* x,double* y) {
+  const int i=int(blockIdx.x*blockDim.x+threadIdx.x);
+  if(i<g.inside)y[i]=action(g,rows[i],i,x);
+}
+
+bool launch(Mesh grid,cudaStream_t stream,const PressureRow* rows,Control c,float small,
+                    PressureWork work,double* solution) {
+  if(!rows || !work.result || !work.vectors || !solution || !c.limit ||
+     !(c.scale>0.f && c.tolerance>=0.f && small>0.f) ||
+     !std::isfinite(c.scale) || !std::isfinite(c.tolerance) || !std::isfinite(small))return false;
+  if(!stream || work.size<pressure_workspace(grid.inside))return false;
+  for(unsigned i=0;i<1+(c.limit-1)/dimension;++i) {
+    cycle<<<1,threads,0,stream>>>(grid,rows,c,small,work,solution,i==0);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  return true;
+}
 }  // namespace
 
 std::size_t pressure_workspace(int n) noexcept {
@@ -215,15 +239,18 @@ std::size_t pressure_workspace(int n) noexcept {
 
 bool solve_pressure(Resident& run,const PressureRow* rows,Control c,float small,
                     PressureWork work,double* solution) {
-  if(!rows || !work.result || !work.vectors || !solution || !c.limit ||
-     !(c.scale>0.f && c.tolerance>=0.f && small>0.f) ||
-     !std::isfinite(c.scale) || !std::isfinite(c.tolerance) || !std::isfinite(small))return false;
-  auto w=view(run).work;
-  if(!w.stream || work.size<pressure_workspace(w.grid.inside))return false;
-  for(unsigned i=0;i<1+(c.limit-1)/dimension;++i) {
-    cycle<<<1,threads,0,w.stream>>>(w.grid,rows,c,small,work,solution,i==0);
-    if(cudaGetLastError()!=cudaSuccess)return false;
-  }
-  return true;
+  const auto w=view(run).work;
+  return launch(w.grid,w.stream,rows,c,small,work,solution);
+}
+
+bool pressure_action(PressureGrid a,const double* x,double* y) {
+  if(!a.stream || !x || !y || x==y || !a.rows || !a.cell)return false;
+  const auto g=joined(a);
+  multiply<<<1+(g.inside-1)/threads,threads,0,a.stream>>>(g,a.rows,x,y);
+  return cudaGetLastError()==cudaSuccess;
+}
+
+bool solve_pressure(PressureGrid a,Control c,float small,PressureWork work,double* x) {
+  return launch(joined(a),a.stream,a.rows,c,small,work,x);
 }
 }  // namespace hundun::detail::device

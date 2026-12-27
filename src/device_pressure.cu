@@ -2,7 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
 #include <cuda_runtime.h>
-#include "device_state.cuh"
+#include "device_pressure_blocks.cuh"
 #include "device_flow_detail.hpp"
 
 namespace hundun::detail::device {
@@ -348,9 +348,8 @@ __device__ void reduce(PressureTotals& local,PressureTotals* partial) {
   }
   if(!t)*partial=pool[0];
 }
-__global__ void measure(Step s,FlowGeometry m,Projection a,PressureTotals* partial) {
+__device__ PressureTotals sample_cell(const Step& s,const FlowGeometry& m,const Projection& a,int c) {
   const auto& g=s.work.grid;
-  const int c=index();
   PressureTotals sum{};
   if(c<g.inside && g.flag[g.owner(c)]==1) {
     const int p=g.owner(c);
@@ -374,7 +373,42 @@ __global__ void measure(Step s,FlowGeometry m,Projection a,PressureTotals* parti
       sum.wave+=gain*s.trial.p[p];
     }
   }
-  reduce(sum,partial+blockIdx.x);
+  return sum;
+}
+__global__ void measure(Step s,FlowGeometry m,Projection a,PressureTotals* partial) {
+  reduce(sample_cell(s,m,a,index()),partial+blockIdx.x);
+}
+
+// The spatial IJ permutation preserves the single-grid x-fast reduction
+// tree. Each rank contributes only its owned cells, with one row even in
+// solids. Check reciprocal face coefficients before accepting a joined solve.
+__global__ void gather(PressureGrid a,int n) {
+  const int i=index();
+  PressureTotals sum{};
+  if(i<n) {
+    const auto q=a.cell[i];
+    const auto& t=a.tiles[q.rank];
+    const auto& row=t.projection.rows[q.local];
+    a.rows[i]=row;
+    sum=sample_cell(t.step,t.geometry,t.projection,q.local);
+    for(int j=0;j<6;++j)if(q.received&(1u<<j)) {
+      const int stride=j<2?1:j<4?a.extent.x:a.extent.x*a.extent.y;
+      const auto other=a.cell[i+(j%2?stride:-stride)];
+      const auto& u=a.tiles[other.rank];
+      if(!(other.received&(1u<<(j^1))) || other.rank==q.rank ||
+         row.link[j]!=u.projection.rows[other.local].link[j^1])atomicOr(a.fault,16);
+      if(row.link[j]!=0.f)atomicAdd(a.active,1);
+    }
+  }
+  reduce(sum,a.totals+blockIdx.x);
+}
+
+__global__ void scatter(PressureGrid a,const double* x,int n) {
+  const int i=index();
+  if(i<n) {
+    const auto q=a.cell[i];
+    a.tiles[q.rank].increment[q.local]=x[i];
+  }
 }
 __global__ void total(PressureTotals* parts,int count,int* fault) {
   PressureTotals sum{};
@@ -466,6 +500,42 @@ bool correct_pressure(Resident& r,const FlowGeometry& m,const Projection& a,floa
   if(cudaGetLastError()!=cudaSuccess)return false;
   correct<<<blocks(g.inside),threads,0,stream>>>(s,m,a,dt);
   return cudaGetLastError()==cudaSuccess;
+}
+
+bool collect_pressure(PressureGrid a) {
+  if(!a.stream || !a.totals || !a.active || !a.rows || !a.fault)return false;
+  const int n=a.extent.inside(),count=pressure_blocks(n);
+  if(!count || cudaMemsetAsync(a.active,0,sizeof(int),a.stream)!=cudaSuccess)return false;
+  gather<<<count,threads,0,a.stream>>>(a,n);
+  if(cudaGetLastError()!=cudaSuccess)return false;
+  total<<<1,threads,0,a.stream>>>(a.totals,count,a.fault);
+  return cudaGetLastError()==cudaSuccess;
+}
+
+bool correct_pressure(PressureGrid a,const PressureTile* host,float dt,const double* x) {
+  if(!host || !a.stream || !x || !(dt>0.f))return false;
+  const int n=a.extent.inside();
+  scatter<<<blocks(n),threads,0,a.stream>>>(a,x,n);
+  if(cudaGetLastError()!=cudaSuccess)return false;
+  for(int b=0;b<a.count;++b) {
+    const auto& t=host[b];
+    const auto& g=t.step.work.grid;
+    if(!ready(t.step,t.geometry,t.projection) ||
+       cudaMemsetAsync(t.step.trial.f+3*g.full,0,sizeof(float)*g.full,a.stream)!=cudaSuccess ||
+       cudaMemsetAsync(t.projection.remainder,0,sizeof(float)*g.full,a.stream)!=cudaSuccess)return false;
+    unpack<<<blocks(g.inside),threads,0,a.stream>>>(t.step,t.geometry,t.projection,t.increment);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  // Both FP32 parts must reach the opposite pressure stencil before any
+  // velocity or outgoing face update reads the interface.
+  if(!exchange_pressure(a,true))return false;
+  for(int b=0;b<a.count;++b) {
+    const auto& t=host[b];
+    const int count=blocks(t.step.work.grid.inside);
+    correct<<<count,threads,0,a.stream>>>(t.step,t.geometry,t.projection,dt);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  return exchange_pressure(a);
 }
 
 bool finish_flow_slot(Resident& r,const FlowGeometry& m,int t) {
