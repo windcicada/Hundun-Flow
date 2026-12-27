@@ -22,9 +22,9 @@ inline constexpr GasStage gas_stage(unsigned s,double t,double dt) noexcept {
   return {t+dt*time[s],dt,weight[s],sum[s]};
 }
 HUNDUN_POINT double gas_rate(Int3 n,Real3 h,Real3 v,double a) noexcept {
-  return (n.x>1?(std::abs(v.x)+a)/h.x:0.)+
-         (n.y>1?(std::abs(v.y)+a)/h.y:0.)+
-         (n.z>1?(std::abs(v.z)+a)/h.z:0.);
+  return (n.x>1?(::fabs(v.x)+a)/h.x:0.)+
+         (n.y>1?(::fabs(v.y)+a)/h.y:0.)+
+         (n.z>1?(::fabs(v.z)+a)/h.z:0.);
 }
 inline bool gas_retry(unsigned pass,GasScheme scheme,bool blocked) noexcept {
   return pass<2 && scheme!=GasScheme::hlle && (!pass || !blocked);

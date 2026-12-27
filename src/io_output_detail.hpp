@@ -6,7 +6,11 @@
 #include <fcntl.h>
 #include <mpi.h>
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -50,9 +54,17 @@ inline void output_record_failure(IoFailureContext* out,
   out->valid = true;
   out->operation = operation;
   out->system_error = error;
+#if defined(_WIN32)
+  // Error capture must not allocate during exception handling.
+  const auto& name=path.native();
+  const auto copied=std::min(name.size(),out->path.size()-1U);
+  for(std::size_t k=0;k<copied;++k) out->path[k]=name[k]<128?char(name[k]):'?';
+  const auto length=name.size();
+#else
   const std::size_t length = std::strlen(path.c_str());
   const std::size_t copied = std::min(length, out->path.size() - 1U);
   std::memcpy(out->path.data(), path.c_str(), copied);
+#endif
   out->path[copied] = '\0';
   out->path_truncated = copied != length;
 }
@@ -175,13 +187,25 @@ inline Status output_collective_stage(
   return output_collective_status(communicator, status, failure);
 }
 
+#if defined(_WIN32)
+using OutputPermissions=int;
+#else
+using OutputPermissions=mode_t;
+#endif
+
 enum class OutputFileMode { truncate, append, exclusive };
 
 inline bool output_write_file(const std::filesystem::path& path,
                               const std::uint8_t* data, std::size_t bytes,
                               OutputFileMode mode,
                               IoFailureContext* failure = nullptr,
-                              mode_t permissions = 0644) noexcept {
+                              OutputPermissions permissions = 0644) noexcept {
+#if defined(_WIN32)
+  const int disposition=mode==OutputFileMode::exclusive?_O_EXCL:
+                        mode==OutputFileMode::append?_O_APPEND:_O_TRUNC;
+  const int flags=_O_WRONLY|_O_CREAT|_O_BINARY|_O_NOINHERIT|disposition;
+  int descriptor=::_wopen(path.c_str(),flags,permissions&(_S_IREAD|_S_IWRITE));
+#else
   const int disposition = mode == OutputFileMode::exclusive ? O_EXCL
                           : mode == OutputFileMode::append ? O_APPEND : O_TRUNC;
   const int flags = O_WRONLY | O_CREAT | disposition | O_CLOEXEC;
@@ -189,6 +213,7 @@ inline bool output_write_file(const std::filesystem::path& path,
   do {
     descriptor = ::open(path.c_str(), flags, permissions);
   } while (descriptor < 0 && errno == EINTR);
+#endif
   if (descriptor < 0) {
     output_record_failure(failure, IoFailureOperation::open, errno, path);
     return false;
@@ -196,7 +221,12 @@ inline bool output_write_file(const std::filesystem::path& path,
   std::size_t cursor = 0U;
   bool okay = true;
   while (cursor < bytes) {
+#if defined(_WIN32)
+    const auto count=::_write(descriptor,data+cursor,
+                              unsigned(std::min<std::size_t>(bytes-cursor,1U<<30)));
+#else
     const ssize_t count = ::write(descriptor, data + cursor, bytes - cursor);
+#endif
     if (count < 0 && errno == EINTR) continue;
     if (count <= 0) {
       output_record_failure(failure, IoFailureOperation::write,
@@ -209,7 +239,11 @@ inline bool output_write_file(const std::filesystem::path& path,
   if (okay) {
     int synced;
     do {
+#if defined(_WIN32)
+      synced=::_commit(descriptor);
+#else
       synced = ::fsync(descriptor);
+#endif
     } while (synced != 0 && errno == EINTR);
     if (synced != 0) {
       output_record_failure(failure, IoFailureOperation::sync, errno, path);
@@ -217,7 +251,11 @@ inline bool output_write_file(const std::filesystem::path& path,
     }
   }
   // Never retry close: the descriptor may already have been released/reused.
+#if defined(_WIN32)
+  if (::_close(descriptor) != 0) {
+#else
   if (::close(descriptor) != 0) {
+#endif
     output_record_failure(failure, IoFailureOperation::close, errno, path);
     okay = false;
   }
@@ -251,6 +289,14 @@ inline bool output_write_file(const std::filesystem::path& path,
 inline bool output_sync_directory(
     const std::filesystem::path& path,
     IoFailureContext* failure = nullptr) noexcept {
+#if defined(_WIN32)
+  // Windows supports committing the file descriptor, but not directory
+  // fsync. Check publication separately from the file commit above.
+  std::error_code ec;
+  if(std::filesystem::is_directory(path,ec)) return true;
+  output_record_failure(failure,IoFailureOperation::open,ec?ec.value():ENOENT,path);
+  return false;
+#else
   int descriptor;
   do {
     descriptor = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -269,6 +315,7 @@ inline bool output_sync_directory(
   if (closed != 0)
     output_record_failure(failure, IoFailureOperation::close, errno, path);
   return synced == 0 && closed == 0;
+#endif
 }
 
 inline Status output_create_directory(

@@ -10,9 +10,9 @@ namespace hundun::detail::point {
 // Monotonized central slope on one Cartesian line.
 HUNDUN_POINT double limited(double back, double ahead, double dx) noexcept {
   if ((back <= 0. && ahead >= 0.) || (back >= 0. && ahead <= 0.)) return 0.;
-  const double magnitude = smaller(2.*std::abs(back), 2.*std::abs(ahead),
-                                     0.5*std::abs(back + ahead));
-  return std::copysign(magnitude / dx, back);
+  const double magnitude = smaller(2.*::fabs(back), 2.*::fabs(ahead),
+                                     0.5*::fabs(back + ahead));
+  return ::copysign(magnitude / dx, back);
 }
 
 template<class Plan>
@@ -33,14 +33,14 @@ HUNDUN_POINT unsigned trace(const Plan& plan, const GasStencil& stencil,
     const double central=(right*(back/left)+left*(ahead/right))/(left+right);
     double mc=0.;
     if((back>0. && ahead>0.) || (back<0. && ahead<0.))
-      mc=std::copysign(smaller(2.*std::abs(back)/dx,2.*std::abs(ahead)/dx,
-                                 std::abs(central)),back);
+      mc=::copysign(smaller(2.*::fabs(back)/dx,2.*::fabs(ahead)/dx,
+                                 ::fabs(central)),back);
     // Optional relaxation of weak waves. The scale of the squared
     // increment vanishes as dx^3. Species always retain their MC slopes.
     if(!h || !scale) return mc;
     const double x=back*(dx/left), y=ahead*(dx/right);
     const double eps2=h*h*h*scale*scale;
-    if(!(eps2>0.) || !std::isfinite(2.*eps2)) return mc;
+    if(!(eps2>0.) || !finite_value(2.*eps2)) return mc;
     const double weight=2.*eps2/(x*x+y*y+2.*eps2);
     return mc+weight*(central-mc);
   };
@@ -72,7 +72,7 @@ HUNDUN_POINT unsigned trace(const Plan& plan, const GasStencil& stencil,
     const Real3 v{q.velocity.x + offset*dv.x, q.velocity.y + offset*dv.y,
                   q.velocity.z + offset*dv.z};
     if (y.size) {
-      const double half = std::abs(offset);
+      const double half = ::fabs(offset);
       const double low = q.density - half*drho, high = q.density + half*drho;
       if (!(low > 0. && high > 0.)) continue;
       double increase{}, decrease{};
@@ -81,11 +81,11 @@ HUNDUN_POINT unsigned trace(const Plan& plan, const GasStencil& stencil,
         const double delta = half*gradient(b.density*back,f.density*ahead);
         // Bound Y on both sides using each face density. Positive and
         // negative increments are then balanced without growing either.
-        const double size = smaller(std::abs(delta),low*std::abs(back),
-                                      high*std::abs(ahead));
+        const double size = smaller(::fabs(delta),low*::fabs(back),
+                                      high*::fabs(ahead));
         if (delta > 0.) increase += size;
         else decrease += size;
-        return std::copysign(size,delta);
+        return ::copysign(size,delta);
       };
       double sb{}, sq{}, sf{};
       for (std::size_t k = 0; k < y.size; ++k) {
@@ -114,8 +114,8 @@ HUNDUN_POINT unsigned trace(const Plan& plan, const GasStencil& stencil,
     if (!plan.mixture_enthalpy(t, composition, h, cp, r)) continue;
     const double gamma = cp / (cp - r);
     const double energy = rho*((h - r*t) + 0.5*(v.x*v.x + v.y*v.y + v.z*v.z));
-    if (!std::isfinite(energy)) continue;
-    out = {rho, p, t, v, energy, std::sqrt(gamma*p/rho), gamma, composition};
+    if (!finite_value(energy)) continue;
+    out = {rho, p, t, v, energy, ::sqrt(gamma*p/rho), gamma, composition};
     return cut;
   }
   out = q;

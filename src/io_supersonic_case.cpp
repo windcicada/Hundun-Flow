@@ -4,7 +4,9 @@
 #include "app_identity_detail.hpp"
 #include "data_case_hash_detail.hpp"
 #include "io_case_json_detail.hpp"
+#ifndef HUNDUN_AMREX_RUNNER
 #include "io_case_files_detail.hpp"
+#endif
 #include "supersonic_face_detail.hpp"
 #include "thermo_input_detail.hpp"
 
@@ -111,6 +113,9 @@ Status material(Value root,const std::filesystem::path& dir,GasCase& c,Hash64& i
   ThermophysicalSpec spec;
   Status status;
   if(mechanism) {
+#if defined(HUNDUN_AMREX_RUNNER)
+    return {StatusCode::invalid_case,871U}; // no Cantera in this target
+#else
     const auto phase=string_value(mechanism,"phase");
     RuntimeSha256Digest digest{};
     if(!phase || phase->empty() || phase->find('\0')!=std::string_view::npos ||
@@ -119,6 +124,7 @@ Status material(Value root,const std::filesystem::path& dir,GasCase& c,Hash64& i
     c.phase=*phase;
     c.digest=digest.data();
     status=c.mechanism.open(dir/std::filesystem::path(*file),c.phase,c.digest,std::string(*closure),spec);
+#endif
   } else status=parse_thermophysical_text(table,spec);
   if(!status) return status;
   spec.data_file=*file;
@@ -186,6 +192,9 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(!status) return status;
   if(!gas_mesh(root,c)) return {StatusCode::invalid_case,860U};
   if(yyjson_obj_get(root,"axes_file")) {
+#if defined(HUNDUN_AMREX_RUNNER)
+    return kCase;
+#else
     const auto file=string_value(root,"axes_file");
     if(!file || file->empty() || file->find('\0')!=std::string_view::npos || !c.areas.empty() ||
        c.control.scheme==GasScheme::sharp || c.control.scheme==GasScheme::teno) return kCase;
@@ -196,6 +205,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     if(!text_file(dir/mesh.axes_file,kMaxJsonBytes,text) ||
        !parse_reference_runtime_axes(text,mesh,mesh.runtime_faces)) return kCase;
     identity.text(text);
+#endif
   }
   if(!gas_solids(yyjson_obj_get(root,"solids"),c)) return {StatusCode::invalid_case,880U};
   if(!gas_regions(root,c)) return {StatusCode::invalid_case,861U};
@@ -257,6 +267,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   return {};
 }
 
+#if !defined(HUNDUN_AMREX_RUNNER)
 Status initialize_gas(GasRun& a) {
   auto& c=a.input;
   const auto b=a.patch.begin, n=a.patch.cells;
@@ -291,4 +302,5 @@ Status initialize_gas(GasRun& a) {
   if(c.velocity_file.empty()) integrate_gas(a,a.ledger.initial);
   return {};
 }
+#endif
 }  // namespace hundun::detail

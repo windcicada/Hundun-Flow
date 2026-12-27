@@ -35,6 +35,10 @@ ax::AmrInfo options(const GasCase& c) {
 void GasLevel::define(const ax::BoxArray& ba,const ax::DistributionMapping& dm,
                       const ax::Geometry& g,int width,int halo) {
   state.define(ba,dm,width,halo);
+#ifdef AMREX_USE_GPU
+  primitive.define(ba,dm,7+(width-5),halo);
+  workspace.define(ba,dm,std::max(1,3*(width-5)),halo);
+#endif
   for(auto& target:work) target.define(ba,dm,width,halo);
   bad.define(ba,dm,1,1);
   for(int d=0;d<3;++d) {
@@ -45,7 +49,11 @@ void GasLevel::define(const ax::BoxArray& ba,const ax::DistributionMapping& dm,
 GasHierarchy::GasHierarchy(GasRun& r)
     : ax::AmrCore(geometry(r.input),options(r.input)),run(r),input(r.input),
       width(int(gas_width(input.gas.thermo().independent_species_count()))),
-      halo(int(gas_halo(input.control.scheme))),scratch(3*(width-5)) {}
+      halo(int(gas_halo(input.control.scheme))),scratch(3*(width-5)) {
+#ifdef AMREX_USE_GPU
+  bind_device();
+#endif
+}
 
 Status GasHierarchy::start() {
   ax::BoxArray ba(Geom(0).Domain());
@@ -91,9 +99,14 @@ void GasHierarchy::MakeNewLevelFromScratch(int lev,double,const ax::BoxArray& ba
                                            const ax::DistributionMapping& dm) {
   auto& level=levels[lev];
   allocate(level,lev,ba,dm);
-  for(ax::MFIter m(level.state);m.isValid();++m) {
+#ifdef AMREX_USE_GPU
+  ax::MultiFab target(ba,dm,width,halo,ax::MFInfo().SetArena(ax::The_Pinned_Arena()));
+#else
+  auto& target=level.state;
+#endif
+  for(ax::MFIter m(target);m.isValid();++m) {
     const auto view=block_view(m.validbox(),m.fabbox(),Geom(lev));
-    const auto a=level.state.array(m);
+    const auto a=target.array(m);
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
       const auto& i=it();
       const auto& q=input.initial(view.centre(tuple(i)));
@@ -105,6 +118,11 @@ void GasHierarchy::MakeNewLevelFromScratch(int lev,double,const ax::BoxArray& ba
       for(int k=5;k<width;++k) a(i,k)=q.species_density.data[k-5];
     }
   }
+#ifdef AMREX_USE_GPU
+  ax::htod_memcpy(level.state,target);
+  for(ax::MFIter m(target);m.isValid();++m)
+    host_to_device+=std::uint64_t(m.fabbox().numPts())*width*sizeof(double);
+#endif
 }
 void GasHierarchy::ClearLevel(int lev) {
   previous=std::move(levels[lev].state);
@@ -117,6 +135,7 @@ void GasHierarchy::reduction(double started) {
   collective_seconds+=elapsed;
 }
 
+#ifndef AMREX_USE_GPU
 double GasHierarchy::rate(int lev,unsigned s) {
   const auto& a=levels[lev].stage(s);
   const auto h=spacing(Geom(lev));
@@ -139,6 +158,8 @@ double GasHierarchy::rate(int lev,unsigned s) {
   return maximum;
 }
 
+#endif
+
 Status GasHierarchy::advance(double cap,std::uint64_t index) {
   const auto start=MPI_Wtime();
   const auto& control=input.control;
@@ -157,12 +178,14 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     if(correction) correction->setVal(0.);
     bool ok=true;
     step.wall_tails=0;
+#ifndef AMREX_USE_GPU
     if(reacting) {
       step.reaction={};
       std::fill(step.production.begin(),step.production.end(),0.);
       ok=chemistry(.5*dt,true);
       if(!ok) ++step.rejected_first;
     }
+#endif
     for(unsigned s=0;s<3 && ok;++s) {
       const auto clock=gas_stage(s,control.time_s,dt);
       if(s || reacting) step.peak_cfl=std::max(step.peak_cfl,dt*ceiling(s));
@@ -183,16 +206,31 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
         }
       }
       if(ok) for(int lev=0;lev<=finestLevel();++lev) {
+        if(run.trace) {
+          for(int d=0;d<3;++d) {
+            if(Geom(lev).Domain().length(d)==1) continue;
+            const auto& flux=levels[lev].flux[d];
+            if(!run.rank) std::printf("GAS flux_max t=%.17g stage=%u level=%d axis=%d",
+                                      clock.time_s,s,lev,d);
+            for(int k=0;k<width;++k) {
+              const auto norm=flux.norm0(k);
+              if(!run.rank) std::printf(" %.17g",norm);
+            }
+            if(!run.rank) std::printf("\n");
+          }
+        }
         integrate(lev,clock);
         if(correction) accumulate(lev,clock);
       }
     }
     if(ok && correction) ok=synchronize();
+#ifndef AMREX_USE_GPU
     if(ok && reacting) {
       ok=chemistry(.5*dt,false);
       if(!ok) ++step.rejected_second;
     }
     for(int lev=0;lev<=finestLevel();++lev) levels[lev].after_reaction=false;
+#endif
     if(ok) {
       for(int lev=0;lev<=finestLevel();++lev)
         std::swap(levels[lev].state,levels[lev].work[0]);
@@ -203,15 +241,21 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
                                  "energy_before=%.12g energy_after=%.12g\n",control.time_s+dt,
                                  before_sync[0],after_sync[0],before_sync[4],after_sync[4]);
       }
-      step.dt=dt;
       const double all=boxArray(0).numPts();
       const double fine=finestLevel()?boxArray(1).numPts():0.;
-      cell_steps+=all+fine;
-      leaf_steps+=all+fine-(finestLevel()?fine*all/Geom(1).Domain().numPts():0.);
+      const double occupied=finestLevel()?fine*all/Geom(1).Domain().numPts():0.;
       if(input.amr.interval && index%input.amr.interval==0) {
         const auto status=adapt(index,control.time_s+dt);
-        if(!status) return status;
+        if(!status) {
+          // adapt restored the old layout. Discard the uncommitted step too.
+          for(int lev=0;lev<=finestLevel();++lev)
+            std::swap(levels[lev].state,levels[lev].work[0]);
+          return status;
+        }
       }
+      step.dt=dt;
+      cell_steps+=all+fine;
+      leaf_steps+=all+fine-occupied;
       advance_seconds+=MPI_Wtime()-start;
       return {};
     }
@@ -232,7 +276,23 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
   report.failure_phase=ApplicationFailurePhase::initialize;
   auto status=output_create_directory(run.comm,run.rank,opts.run_directory,&report.io_failure);
   if(!status) return status;
+#ifdef AMREX_USE_GPU
+  if(run.size!=1 || !opts.resident_cuda || c.grid.reaction) return {StatusCode::invalid_case,892U};
+  for(int d=0;d<3;++d) {
+    const auto n=c.mesh.exact_cells;
+    if((d==0?n.x:d==1?n.y:n.z)>1 && c.grid.boundary[d]!=GasBoundary::periodic)
+      return {StatusCode::invalid_case,893U};
+  }
+  int argc{};
+  char** argv{};
+  auto* runtime=ax::Initialize(argc,argv,false,run.comm,[](){
+    ax::ParmParse pp("amrex");
+    pp.add("the_arena_init_size",8*1024*1024);
+    pp.add("the_arena_is_managed",0);
+  });
+#else
   auto* runtime=ax::Initialize(run.comm);
+#endif
   run.hierarchy.reset(new GasHierarchy(run),
      [runtime](GasHierarchy* grid){delete grid;ax::Finalize(runtime);});
   if(!opts.restart_directory.empty()) {

@@ -20,9 +20,9 @@ HUNDUN_POINT Real3 combine(double a, Real3 x, double b, Real3 y) noexcept {
 HUNDUN_POINT bool admissible(const GasFace& s, std::size_t count) noexcept {
   return s.fractions.size == count && (!count || s.fractions.data) &&
          s.density > 0 && s.pressure_pa > 0 && s.sound_speed > 0 && s.gamma > 1 &&
-         std::isfinite(s.density) && std::isfinite(s.pressure_pa) &&
-         std::isfinite(s.energy_density) && std::isfinite(s.sound_speed) &&
-         std::isfinite(s.gamma) && std::isfinite(dot(s.velocity, s.velocity));
+         finite_value(s.density) && finite_value(s.pressure_pa) &&
+         finite_value(s.energy_density) && finite_value(s.sound_speed) &&
+         finite_value(s.gamma) && finite_value(dot(s.velocity, s.velocity));
 }
 
 HUNDUN_POINT void advect(const GasFace& s, Real3 normal, double speed, GasFlux& f) noexcept {
@@ -64,8 +64,8 @@ HUNDUN_POINT bool valid_star(const Plan& plan, const GasFace& s,
   const double lower = h - r*lo;
   if (!plan.mixture_enthalpy(hi, s.fractions, h, cp, r)) return false;
   const double tol = 16. * std::numeric_limits<double>::epsilon() *
-                     larger(std::abs(s.energy_density / s.density), r*hi);
-  return std::isfinite(e) && e >= lower - tol && e <= h - r*hi + tol;
+                     larger(::fabs(s.energy_density / s.density), r*hi);
+  return finite_value(e) && e >= lower - tol && e <= h - r*hi + tol;
 }
 
 template<class Plan>
@@ -93,7 +93,7 @@ HUNDUN_POINT GasFallback contact_flux(const Plan& plan, const GasFace& l,
   const auto velocity = combine(1., s.velocity, sm - u, n);
   const double energy = ratio * s.energy_density +
                         (sm*p - u*s.pressure_pa) / (wave - sm);
-  if (!(rho > 0.) || !std::isfinite(energy)) return GasFallback::energy;
+  if (!(rho > 0.) || !finite_value(energy)) return GasFallback::energy;
   f.mass = sm * rho;
   f.momentum = combine(f.mass, velocity, p, n);
   f.energy = sm * (energy + p);
@@ -105,9 +105,9 @@ HUNDUN_POINT GasFallback contact_flux(const Plan& plan, const GasFace& l,
                                   dot(r.velocity,r.velocity)/(r.sound_speed*r.sound_speed));
     if (mach2 < 1.) {
       const double jump = (-zl/(zr-zl))*zr*(ul-ur);
-      const double excess = larger(0., std::abs(jump)-0.5*std::abs(r.pressure_pa-l.pressure_pa));
-      const double sub = 1.-std::sqrt(mach2);
-      const double correction = -std::copysign(sub*sub*excess, jump);
+      const double excess = larger(0., ::fabs(jump)-0.5*::fabs(r.pressure_pa-l.pressure_pa));
+      const double sub = 1.-::sqrt(mach2);
+      const double correction = -::copysign(sub*sub*excess, jump);
       f.momentum = combine(1., f.momentum, correction, n);
       f.energy += sm * correction;
     }
@@ -122,17 +122,17 @@ HUNDUN_POINT Status flux(const Plan& plan, GasWave wave, Real3 n, const GasFace&
                 const GasFace& r, GasFlux& f) noexcept {
   const auto count = plan.independent_species_count();
   if (!plan.fingerprint() || !admissible(l, count) || !admissible(r, count) ||
-      !std::isfinite(dot(n,n)) || std::abs(dot(n,n) - 1.) > 1e-12 ||
+      !finite_value(dot(n,n)) || ::fabs(dot(n,n) - 1.) > 1e-12 ||
       f.species.size != count || (count && !f.species.data))
     return {StatusCode::invalid_plan, 851U};
   const double ul = dot(l.velocity, n), ur = dot(r.velocity, n);
   // Bound the endpoint signals and the density-weighted acoustic fan.
   // The velocity jump term is the perfect-gas Roe correction. In mixtures
   // the local gamma average is an estimate, never a replacement EOS.
-  const double rl = std::sqrt(l.density), rr = std::sqrt(r.density);
+  const double rl = ::sqrt(l.density), rr = ::sqrt(r.density);
   const double a = rl / (rl + rr), b = rr / (rl + rr);
   const auto du = combine(1., r.velocity, -1., l.velocity);
-  const double c = std::sqrt(a*l.sound_speed*l.sound_speed + b*r.sound_speed*r.sound_speed +
+  const double c = ::sqrt(a*l.sound_speed*l.sound_speed + b*r.sound_speed*r.sound_speed +
       0.5*a*b*(a*l.gamma + b*r.gamma - 1.)*dot(du,du));
   const double u = a*ul + b*ur;
   f.left_speed = smaller(ul - l.sound_speed, ur - r.sound_speed, u - c);
@@ -145,10 +145,10 @@ HUNDUN_POINT Status flux(const Plan& plan, GasWave wave, Real3 n, const GasFace&
       f.fallback = contact_flux(plan, l, r, n, ul, ur, f, wave == GasWave::all_speed);
     if (wave == GasWave::hlle || f.fallback != GasFallback::none) hlle(l, r, n, ul, ur, f);
   }
-  if (!std::isfinite(f.mass) || !std::isfinite(f.energy) ||
-      !std::isfinite(dot(f.momentum, f.momentum))) return {StatusCode::numerical_failure, 852U};
+  if (!finite_value(f.mass) || !finite_value(f.energy) ||
+      !finite_value(dot(f.momentum, f.momentum))) return {StatusCode::numerical_failure, 852U};
   for (std::size_t k = 0; k < count; ++k)
-    if (!std::isfinite(f.species.data[k])) return {StatusCode::numerical_failure, 852U};
+    if (!finite_value(f.species.data[k])) return {StatusCode::numerical_failure, 852U};
   return {};
 }
 

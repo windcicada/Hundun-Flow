@@ -1,6 +1,6 @@
 # 源码索引
 
-公共声明位于 `include/`，共 25 个文件。`src/` 下共有 562 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 25 个文件。`src/` 下共有 565 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
@@ -647,6 +647,9 @@
 |---|---|---|
 | [`include/supersonic.hpp`](../include/supersonic.hpp) | 声明可压缩气体原始量、守恒量和恢复状态。 | [`SupersonicGas`](../include/supersonic.hpp) |
 | [`include/supersonic_flux.hpp`](../include/supersonic_flux.hpp) | 声明面状态、波速和单位面积无黏通量。 | [`gas_flux`](../src/discrete_hllc.cpp) |
+| [`src/app_amrex.cpp`](../src/app_amrex.cpp) | 常驻总能气相单卡命令入口，接入同一时间循环。 | `launch` |
+| [`src/device_amrex.cu`](../src/device_amrex.cu) | 在设备上组装最终通量、检查状态并归约有效单元库存。 | `GasHierarchy::faces`、`update`、`inventory` |
+| [`src/thermo_caloric_detail.hpp`](../src/thermo_caloric_detail.hpp) | 设备上的 NASA7 系数视图与共用的组分顺序。 | `GasCaloric` |
 | [`src/mesh_amrex_detail.hpp`](../src/mesh_amrex_detail.hpp) | 多块状态、面拥有者和阶段数组。 | `GasLevel`、`GasHierarchy` |
 | [`src/mesh_amrex.cpp`](../src/mesh_amrex.cpp) | 可选层级初始化、时间步与全域拒步。 | `GasHierarchy::advance` |
 | [`src/mesh_amrex_flux.cpp`](../src/mesh_amrex_flux.cpp) | 分块调用共有物理核，按拥有者同步最终面值和边界积分。 | `GasHierarchy::faces` |

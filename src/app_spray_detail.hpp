@@ -15,7 +15,7 @@ inline bool valid_spray_spec(const SpraySpec &s) {
       s.liquid_file.empty() || s.liquid_file.has_parent_path() ||
       s.liquid_file.extension() != ".asset" ||
       s.liquid_file.native().size() > 255 ||
-      s.liquid_file.native().find('\0') != std::string::npos ||
+      s.liquid_file.native().find(std::filesystem::path::value_type{}) != std::filesystem::path::string_type::npos ||
       !s.liquid_fingerprint || !s.maximum_local_parcels ||
       s.maximum_local_parcels >
           std::uint32_t(std::numeric_limits<int>::max() / 18) ||

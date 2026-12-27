@@ -29,9 +29,9 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   if(!status) return status;
   auto lo=c.identity,hi=c.identity;
   if(ceiling==0.) ceiling=std::numeric_limits<double>::max();
-  if(MPI_Allreduce(MPI_IN_PLACE,&lo,1,MPI_UINT64_T,MPI_MIN,comm)!=MPI_SUCCESS ||
+  if(run.size>1 && (MPI_Allreduce(MPI_IN_PLACE,&lo,1,MPI_UINT64_T,MPI_MIN,comm)!=MPI_SUCCESS ||
      MPI_Allreduce(MPI_IN_PLACE,&hi,1,MPI_UINT64_T,MPI_MAX,comm)!=MPI_SUCCESS ||
-     MPI_Allreduce(MPI_IN_PLACE,&ceiling,1,MPI_DOUBLE,MPI_MIN,comm)!=MPI_SUCCESS) return kMpi;
+     MPI_Allreduce(MPI_IN_PLACE,&ceiling,1,MPI_DOUBLE,MPI_MIN,comm)!=MPI_SUCCESS)) return kMpi;
   if(lo!=hi) return kControl;
   const auto cells=c.mesh.exact_cells;
   if(cells.x==1 && cells.y==1 && cells.z==1 && (run.size!=1 ||
@@ -66,6 +66,10 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
     return kControl;
 #endif
   }
+#if defined(HUNDUN_AMREX_RUNNER)
+  if(!run.rank) std::fprintf(stderr,"The hierarchy runner requires an amr block\n");
+  return kControl;
+#else
   const GeometryBudget budget{1024*1024,2048+256*ns};
   status=CartesianGeometryCompiler::compile(comm,c.mesh,budget,run.geometry,run.patch);
   if(!status) return status;
@@ -103,6 +107,7 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
     std::fprintf(stdout,"GAS wall_flux=%s source=%s\n",name,source);
   }
   return output_create_directory(comm,run.rank,options.run_directory,&report.io_failure);
+#endif
 }
 
 void account(GasLedger& ledger,const GasStepReport& step) noexcept {
@@ -143,7 +148,11 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
 #if defined(HUNDUN_AMREX)
       run.hierarchy?advance_amrex(run,cap,report.accepted_steps+1):
 #endif
+#if defined(HUNDUN_AMREX_RUNNER)
+      kControl;
+#else
       run.stepper.advance(c.gas,c.grid,c.control,run.view(),cap,run.step);
+#endif
     if(!result) return result;
     const auto& step=run.step;
     if(!(t+step.dt>t)) return {StatusCode::numerical_failure,863U};
@@ -175,6 +184,9 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     } else
 #endif
     {
+#if defined(HUNDUN_AMREX_RUNNER)
+      return kControl;
+#else
       if(c.grid.surface_budget && options.diagnostics_interval &&
          (due.diagnostics || report.accepted_steps==1) && run.step.dt>0.) {
         report.failure_phase=ApplicationFailurePhase::screen;
@@ -196,6 +208,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
         report.failure_phase=ApplicationFailurePhase::restart;
         result=write_gas_restart(run,root,report);
       }
+#endif
     }
     timer.phase(3);
     if(result && (requests[0] || requests[1]))

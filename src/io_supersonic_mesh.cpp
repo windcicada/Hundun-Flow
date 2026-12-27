@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
+#ifndef HUNDUN_AMREX_RUNNER
 #include "io_case_files_detail.hpp"
+#endif
 #include "io_case_json_detail.hpp"
 #include "io_output_detail.hpp"
 
@@ -122,6 +124,7 @@ Real3 GasChannel::face(Int3 i,unsigned side,double& area) const noexcept {
   return p;
 }
 
+#ifndef HUNDUN_AMREX_RUNNER
 namespace {
 bool map_channel(GasRun& a) {
   auto& c=a.input.channel;
@@ -242,4 +245,5 @@ Status sync_gas_widths(GasRun& a) {
   return a.exchange.widths(c.widths.data());
 }
 
+#endif
 }  // namespace hundun::detail

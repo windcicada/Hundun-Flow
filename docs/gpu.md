@@ -133,3 +133,20 @@ Windows 常驻专用程序已验证单块 IEM 辐射出口、四块 TCR 均压�
 这两项仅作为独立实验算子编译，命令行没有启用它们。通用机理、喷雾和其他不支持的输入继续选用 CPU。当前没有全尺度 GPU 性能结论。
 
 [源码入口](files.md#device) · [构建与安装](build.md) · [气相压力储量](coast.md#acoustic)
+
+<a id="amrex"></a>
+
+## 全速域总能气相与可选 AMReX
+
+采用独立构建目录，保留前面的压力基 GPU 程序。需要 CMake 3.21 及以上、C++17、NVCC、MPI C 和启用 CUDA 的三维双精度 [AMReX](https://amrex-codes.github.io/amrex/docs_html/GPU.html)。当前核验组合为 AMReX 25.06、CUDA 12.4、MSVC、单进程和一张卡。可关闭 AMReX 内部 MPI，程序仍用 MPI C 做进程初始化。把 `AMReX_DIR` 指向装有 `AMReXConfig.cmake` 的目录，按硬件选择 CUDA 架构。
+
+```sh
+cmake -S . -B build-gas -DHUNDUN_AMREX_RUNNER=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86
+cmake --build build-gas --target hundun_amrex --config Release
+build-gas/hundun_amrex run CASE --device cuda-resident --output OUT --steps 32 --max-dt 3e-6 --output-interval 16 --restart-interval 32
+build-gas/hundun_amrex run CASE --device cuda-resident --output NEXT --steps 8 --restart OUT/Restart/s32 --max-dt 3e-6 --output-interval 8
+```
+
+输入采用 [总能气相配置](schemes.md#gas-run) 的 `supersonic.json`。指定 `amr.block_cells`，可加 `fine` 或 `adapt`。单卡支持直角网格、周期方向、无反应多组分、MUSCL、显式 SSP-RK3 和同一全速域通量，暂不接受多进程、隐式声学、输运物性或反应。指定 `--trace-stages` 会额外归约分方向、分分量的阶段通量绝对值峰值。核对性能时关闭该选项。
+
+设备保留各层守恒量、候选解、NASA7 系数、面值、状态反演和局部降阶工作区。重划时只读回标记需要的特征、覆盖掩码和细层均压。`screen` 单列推进和写出时间。`GAS cuda` 记录当前设备池预留与活跃字节，AMReX 的 `max space` 按 MiB 取整。`explicit_upload_bytes`、`explicit_download_bytes` 仅累计显式表与场拷贝，`scalar_payload_bytes` 为归约结果有效载荷。AMReX 内部读写、进程运行时、调试峰值归约和驱动开销未计入这些计数。Windows 用文件提交后改名发布检查点，目录没有 POSIX 的 fsync 保证。恢复须用完整层级档，不能用可视化输出代替。

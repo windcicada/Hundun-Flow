@@ -53,6 +53,7 @@ class SupersonicGas {
   GasBatch recover(Span<const GasConserved> in, Span<GasRecovery> out) const noexcept;
 
  private:
+  friend struct detail::GasCaloric;
   ThermodynamicsPlan thermo_;
   double tolerance_{};
   std::uint32_t iterations_{};

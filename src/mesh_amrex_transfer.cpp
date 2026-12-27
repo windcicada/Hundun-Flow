@@ -12,7 +12,9 @@
 namespace hundun::detail {
 
 void GasHierarchy::interfaces() {
-  leaf=ax::makeFineMask(levels[0].state,boxArray(1),refRatio(0),1,0);
+  // This mask covers valid cells only. A FabArray overload would inherit
+  // state ghosts, making the packed device copy start at a ghost corner.
+  leaf=ax::makeFineMask(boxArray(0),DistributionMap(0),boxArray(1),refRatio(0),1,0);
   correction=std::make_unique<ax::FluxRegister>(boxArray(1),DistributionMap(1),refRatio(0),1,width);
 }
 

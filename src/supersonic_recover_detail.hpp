@@ -16,7 +16,7 @@ constexpr Status kEnergyRange{StatusCode::numerical_failure, 843U};
 constexpr Status kInversion{StatusCode::numerical_failure, 844U};
 
 HUNDUN_POINT bool positive(double value) noexcept {
-  return value > 0.0 && std::isfinite(value);
+  return value > 0.0 && finite_value(value);
 }
 
 HUNDUN_POINT double kinetic_energy(Real3 u) noexcept {
@@ -59,7 +59,7 @@ HUNDUN_POINT Status invert(const Plan& thermo_,double tolerance_,std::uint32_t i
     const auto status = thermo_.mixture_enthalpy(t, fractions, h, cp, r);
     if (!status) return status;
     e = h - r * t;
-    return positive(cp - r) && std::isfinite(e) ? Status{} : kState;
+    return positive(cp - r) && finite_value(e) ? Status{} : kState;
   };
   double lower{}, upper{};
   auto status = sample(lo, lower);
@@ -71,7 +71,7 @@ HUNDUN_POINT Status invert(const Plan& thermo_,double tolerance_,std::uint32_t i
   // The conserved energy and momenta have already been rounded. Allow only
   // representational error at an endpoint, never a physical energy floor.
   const double noise = 16.0 * std::numeric_limits<double>::epsilon() *
-      larger(kinetic, std::abs(energy), r * lo, 1.0);
+      larger(kinetic, ::fabs(energy), r * lo, 1.0);
   if (energy < lower - noise || energy > upper + noise) return kEnergyRange;
   if (noise >= upper - lower) return kInversion;
   double t = hint > lo && hint < hi ? hint :
@@ -86,16 +86,16 @@ HUNDUN_POINT Status invert(const Plan& thermo_,double tolerance_,std::uint32_t i
     // Scale by thermal sensitivity, not by the (possibly dominant) kinetic
     // energy or NASA formation offset.
     const double thermal_roundoff = 16.0 * std::numeric_limits<double>::epsilon() *
-        larger(std::abs(energy), std::abs(h), r * t);
+        larger(::fabs(energy), ::fabs(h), r * t);
     const bool at_bound = (energy <= lower && t == thermo_.minimum_temperature()) ||
                           (energy >= upper && t == thermo_.maximum_temperature());
-    if (at_bound || std::abs(residual) <= tolerance_ * cv * t + thermal_roundoff) {
+    if (at_bound || ::fabs(residual) <= tolerance_ * cv * t + thermal_roundoff) {
       out.primitive.temperature_k = t;
       out.internal_energy = e;
       out.enthalpy = h;
       out.cp = cp;
       out.gamma = cp / cv;
-      out.sound_speed = std::sqrt(out.gamma * r * t);
+      out.sound_speed = ::sqrt(out.gamma * r * t);
       return positive(out.sound_speed) ? Status{} : kState;
     }
     if (residual > 0.0) hi = t;
@@ -115,14 +115,14 @@ HUNDUN_POINT Status recover(const Plan& thermo_,double tolerance_,std::uint32_t 
   const auto fractions = out.primitive.fractions;
   if (!thermo_.fingerprint() || !valid_span(fractions, count) ||
       !valid_span(in.species_density, count)) return kLayout;
-  if (!positive(rho) || !std::isfinite(in.energy_density)) return kState;
+  if (!positive(rho) || !finite_value(in.energy_density)) return kState;
   for (std::size_t i = 0; i < count; ++i)
     fractions.data[i] = in.species_density.data[i] / rho;
   const auto m = in.momentum_density;
   const Real3 u{m.x / rho, m.y / rho, m.z / rho};
   const double kinetic = kinetic_energy(u);
   const double e = in.energy_density / rho - kinetic;
-  if (!std::isfinite(e)) return kState;
+  if (!finite_value(e)) return kState;
   GasRecovery candidate;
   candidate.primitive.fractions = fractions;
   candidate.primitive.velocity = u;
@@ -135,8 +135,8 @@ HUNDUN_POINT Status recover(const Plan& thermo_,double tolerance_,std::uint32_t 
                     temperature_hint_k, candidate, r);
   if (!status) return status;
   candidate.primitive.pressure_pa = rho * (r * candidate.primitive.temperature_k);
-  candidate.mach = std::sqrt(2.0 * kinetic) / candidate.sound_speed;
-  if (!positive(candidate.primitive.pressure_pa) || !std::isfinite(candidate.mach))
+  candidate.mach = ::sqrt(2.0 * kinetic) / candidate.sound_speed;
+  if (!positive(candidate.primitive.pressure_pa) || !finite_value(candidate.mach))
     return kState;
   out = candidate;
   return {};

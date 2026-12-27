@@ -128,7 +128,9 @@ struct GasRun {
   GasCase input;
   CartesianGeometryPlan geometry;
   MeshPatch patch;
+#ifndef HUNDUN_AMREX_RUNNER
   GasExchange exchange;
+#endif
   GasStepper stepper;
   GasStepReport step;
   std::vector<GasConserved> states;

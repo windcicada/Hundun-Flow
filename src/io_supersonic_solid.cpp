@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
 #include "io_case_json_detail.hpp"
+#ifndef HUNDUN_AMREX_RUNNER
 #include "io_case_files_detail.hpp"
+#endif
 #include "supersonic_face_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 #include "io_output_detail.hpp"
@@ -25,12 +27,16 @@ bool gas_plane(const CartesianMeshSpec& mesh,unsigned d,double x,int& index) {
   const auto n=mesh.exact_cells;
   const auto cells=d==0?n.x:d==1?n.y:n.z;
   if(mesh.kind==GeometryKind::runtime_axes_v1) {
+#ifdef HUNDUN_AMREX_RUNNER
+    return false;
+#else
     const auto& axis=mesh.runtime_faces[d];
     const double value=case_input::reference_binary32_value(x);
     const auto point=std::lower_bound(axis.begin(),axis.end(),value);
     if(point==axis.end() || *point!=value) return false;
     index=int(point-axis.begin());
     return true;
+#endif
   }
   const double low=component(mesh.lower,d),high=component(mesh.upper,d);
   const double f=(x-low)/(high-low)*cells, nearest=std::round(f);
@@ -75,6 +81,7 @@ bool gas_solids(yyjson_val* list,GasCase& c) {
   return true;
 }
 
+#ifndef HUNDUN_AMREX_RUNNER
 Status label_gas_cells(GasRun& run) {
   auto& c=run.input;
   const auto b=run.patch.begin,n=run.patch.cells;
@@ -149,4 +156,5 @@ Status write_gas_surfaces(GasRun& a,const ApplicationRunOptions& options,
            Status{StatusCode::io_failure,880U};
   },&report.io_failure);
 }
+#endif
 }  // namespace hundun::detail

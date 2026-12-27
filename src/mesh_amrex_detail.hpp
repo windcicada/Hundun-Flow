@@ -1,15 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include "supersonic_case_detail.hpp"
-#include "mesh_block_detail.hpp"
-#include "supersonic_stage_detail.hpp"
-
 #include <AMReX_AmrCore.H>
 #include <AMReX_BoxIterator.H>
 #include <AMReX_MultiFab.H>
 #include <AMReX_FluxRegister.H>
 #include <AMReX_iMultiFab.H>
+#ifdef AMREX_USE_GPU
+#include <AMReX_CArena.H>
+#include <AMReX_FabArrayUtility.H>
+#include <AMReX_FillPatchUtil.H>
+#include <AMReX_MultiFabUtil.H>
+#include <AMReX_ParmParse.H>
+#include <AMReX_PlotFileUtil.H>
+#include <AMReX_Reduce.H>
+#include <AMReX_VisMF.H>
+#include "mpi_compat_detail.hpp"
+#include "thermo_caloric_detail.hpp"
+#endif
+
+#include "supersonic_case_detail.hpp"
+#include "mesh_block_detail.hpp"
+#include "supersonic_stage_detail.hpp"
 
 namespace hundun::detail {
 namespace ax=amrex;
@@ -33,6 +45,9 @@ struct GasLevel {
   ax::MultiFab state,work[2],flux[3],reacted;
   bool after_reaction{};
   ax::iMultiFab bad;
+#ifdef AMREX_USE_GPU
+  ax::MultiFab primitive,workspace;
+#endif
   std::array<std::unique_ptr<ax::iMultiFab>,3> owner;
   ax::MultiFab& stage(unsigned s) { return s?work[(s-1)%2]:(after_reaction?reacted:state); }
   void define(const ax::BoxArray&,const ax::DistributionMapping&,const ax::Geometry&,int,int);
@@ -48,6 +63,18 @@ class GasHierarchy final : public ax::AmrCore {
   Status write(const ApplicationRunOptions&,ApplicationRunReport&,bool,bool,bool,bool);
   std::vector<double> inventory(unsigned stage=0);
 
+  // nvcc requires the enclosing functions of extended device lambdas to
+  // be accessible. This adapter is private to the implementation.
+  bool indicators(ax::MultiFab& features,ax::MultiFab& mean_pressure);
+  void MakeNewLevelFromCoarse(int,double,const ax::BoxArray&,const ax::DistributionMapping&) override;
+  double rate(int,unsigned);
+  bool faces(int,unsigned,bool,GasStage);
+  bool update(int,unsigned,GasStage,bool&);
+  void integrate(int,GasStage);
+#ifdef AMREX_USE_GPU
+  void prepare_faces(int l,unsigned s,int ghosts);
+#endif
+
  private:
   GasRun& run;
   GasCase& input;
@@ -60,6 +87,13 @@ class GasHierarchy final : public ax::AmrCore {
   std::vector<GasConserved> reactors;
   std::vector<double> composition;
   bool chemistry(double dt,bool first);
+#ifdef AMREX_USE_GPU
+  GasCaloric caloric{};
+  ax::Gpu::DeviceVector<GasCaloric::Polynomial> table;
+  mutable std::uint64_t host_to_device{},device_to_host{},control_bytes{};
+  void bind_device();
+  void device_stats() const;
+#endif
   void interfaces();
   bool synchronize();
   void accumulate(int lev,GasStage clock);
@@ -76,19 +110,13 @@ class GasHierarchy final : public ax::AmrCore {
   std::string changes;
   Status adapt(std::uint64_t step,double time);
   ax::MultiFab previous;
-  bool indicators(ax::MultiFab& features,ax::MultiFab& mean_pressure);
   void allocate(GasLevel&,int,const ax::BoxArray&,const ax::DistributionMapping&);
   double communication{}, flux_seconds{}, advance_seconds{}, io_seconds{};
   void MakeNewLevelFromScratch(int,double,const ax::BoxArray&,const ax::DistributionMapping&) override;
-  void MakeNewLevelFromCoarse(int,double,const ax::BoxArray&,const ax::DistributionMapping&) override;
   void RemakeLevel(int,double,const ax::BoxArray&,const ax::DistributionMapping&) override;
   void ClearLevel(int lev) override;
   void ErrorEst(int,ax::TagBoxArray&,double,int) override {}
-  double rate(int,unsigned);
   void fill(int,unsigned,double);
-  bool faces(int,unsigned,bool,GasStage);
-  bool update(int,unsigned,GasStage,bool&);
-  void integrate(int,GasStage);
   void plot(const std::filesystem::path&,const ApplicationRunReport&) const;
 };
 

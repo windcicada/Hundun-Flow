@@ -13,9 +13,51 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Shared host-side inputs, model setup and the sole COAST time loop.
 set(hundun_iem src/pdf_mix_iem.cpp)
-set(hundun_deck_io src/io_json_keys.cpp src/io_coast_case.cpp)
+set(hundun_keys src/io_json_keys.cpp)
+set(hundun_gas_host
+  src/app_supersonic.cpp
+  src/io_supersonic_case.cpp
+  src/io_supersonic_port.cpp
+  src/io_supersonic_mesh.cpp
+  src/io_supersonic_solid.cpp
+  src/io_case_json.cpp
+  src/data_case_hash.cpp
+  src/supersonic_state.cpp
+  src/discrete_hllc.cpp
+  src/thermo_state.cpp
+  src/thermo_input.cpp
+  src/thermo_transport.cpp
+  src/data_case_validation.cpp
+  src/bc_supersonic.cpp
+  src/mesh_cartesian.cpp
+  src/mesh_decomposition.cpp
+  src/mesh_focus.cpp
+  src/pdf_mix_registry.cpp
+  src/chem_volume.cpp
+  src/chem_supersonic.cpp)
+
+# Optional AMReX backends share hierarchy management, diagnostics and I/O.
+set(hundun_hierarchy
+    src/mesh_amrex.cpp
+    src/mesh_amrex_transfer.cpp
+    src/mesh_amrex_adapt.cpp
+    src/io_amrex.cpp
+    src/io_amrex_restart.cpp)
+option(HUNDUN_AMREX_RUNNER "Build the resident total-energy CUDA application" OFF)
+if(HUNDUN_AMREX_RUNNER)
+  if(HUNDUN_CUDA_RUNNER OR HUNDUN_CUDA_ONLY OR HUNDUN_ENABLE_CUDA)
+    message(FATAL_ERROR "Build each CUDA application in its own build tree")
+  endif()
+  enable_language(CUDA)
+  add_executable(hundun_amrex src/app_amrex.cpp src/device_amrex.cu
+    ${hundun_hierarchy} ${hundun_gas_host} ${hundun_keys} ${hundun_iem} third_party/yyjson/yyjson.c)
+  include(cmake/amrex_runner.cmake)
+  return()
+endif()
+
+# Shared host-side inputs, model setup and the sole COAST time loop.
+set(hundun_deck_io ${hundun_keys} src/io_coast_case.cpp)
 set(hundun_device_host
   src/app_coast.cpp
   src/app_resident.cpp
@@ -232,15 +274,13 @@ if(HUNDUN_ENABLE_ASAN OR HUNDUN_ENABLE_UBSAN)
 endif()
 
 set(hundun_solver_sources
+  ${hundun_gas_host}
   src/data_terminal_audit.c
   src/app_case.cpp
-  src/data_case_hash.cpp
-  src/data_case_validation.cpp
   src/io_case_compile.cpp
   src/io_case_decode.cpp
   src/io_case_encode.cpp
   src/io_case_files.cpp
-  src/io_case_json.cpp
   src/app_driver.cpp
   src/app_gas.cpp
   src/chem_gas.cpp
@@ -315,9 +355,6 @@ set(hundun_solver_sources
   src/data_status.cpp
   src/app_advance.cpp
   src/data_transaction.cpp
-  src/mesh_cartesian.cpp
-  src/mesh_decomposition.cpp
-  src/mesh_focus.cpp
   src/mesh_ibm_import.cpp
   src/mesh_ibm_plan.cpp
   src/mesh_ibm_reconstruction.cpp
@@ -326,7 +363,6 @@ set(hundun_solver_sources
   src/mesh_stl_scan.cpp
   ${hundun_combustion}
   ${hundun_fields}
-  src/pdf_mix_registry.cpp
   ${hundun_tcr}
   ${hundun_adapter}
   src/spray_exchange_batch.cpp
@@ -352,18 +388,11 @@ set(hundun_solver_sources
   src/mpi_ibm_donor.cpp
   src/data_contribution.cpp
   src/data_derived.cpp
-  src/thermo_input.cpp
-  src/thermo_state.cpp
-  src/supersonic_state.cpp
-  src/chem_supersonic.cpp
-  src/chem_volume.cpp
-  src/discrete_hllc.cpp
   src/discrete_muscl.cpp
   src/discrete_quadrature.cpp
   src/discrete_teno.cpp
   src/discrete_contact.cpp
   src/mpi_supersonic.cpp
-  src/bc_supersonic.cpp
   src/bc_wall_pressure.cpp
   src/discrete_viscous.cpp
   src/discrete_channel.cpp
@@ -372,18 +401,12 @@ set(hundun_solver_sources
   src/supersonic_sweep.cpp
   src/supersonic_step.cpp
   src/supersonic_acoustic.cpp
-  src/io_supersonic_case.cpp
-  src/io_supersonic_mesh.cpp
-  src/io_supersonic_port.cpp
-  src/io_supersonic_solid.cpp
   src/io_supersonic_velocity.cpp
   src/io_supersonic_restart.cpp
   src/io_supersonic_layout.cpp
   src/io_supersonic_output.cpp
   src/io_supersonic_balance.cpp
   src/io_supersonic_profile.cpp
-  src/app_supersonic.cpp
-  src/thermo_transport.cpp
   src/turb_vreman.cpp
   src/turb_wale.cpp
   src/turb_smag.cpp
@@ -468,14 +491,11 @@ if(HUNDUN_ENABLE_AMREX)
   if(NOT AMReX_MPI_FOUND OR NOT TARGET AMReX::amrex_3d)
     message(FATAL_ERROR "AMReX needs three dimensions, double precision and MPI")
   endif()
-  target_sources(hundun_solver PRIVATE
-    src/mesh_amrex.cpp
-    src/mesh_amrex_flux.cpp
-    src/mesh_amrex_transfer.cpp
-    src/mesh_amrex_adapt.cpp
-    src/mesh_amrex_source.cpp
-    src/io_amrex.cpp
-    src/io_amrex_restart.cpp)
+  if(AMReX_CUDA_FOUND OR AMReX_HIP_FOUND OR AMReX_SYCL_FOUND)
+    message(FATAL_ERROR "Use a CPU AMReX build here or select HUNDUN_AMREX_RUNNER for CUDA")
+  endif()
+  target_sources(hundun_solver PRIVATE ${hundun_hierarchy}
+    src/mesh_amrex_flux.cpp src/mesh_amrex_source.cpp)
   target_compile_definitions(hundun_solver PRIVATE HUNDUN_AMREX=1)
   target_link_libraries(hundun_solver PRIVATE AMReX::amrex_3d)
 endif()

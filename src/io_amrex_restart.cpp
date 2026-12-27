@@ -42,7 +42,15 @@ bool read_account(const fs::path& path,int rank,GasLedger& a) {
   return bool(in);
 }
 // Valid components in global box order, independent of current rank ownership.
-std::uint64_t checksum(const ax::MultiFab& a,MPI_Comm comm) {
+std::uint64_t checksum(const ax::MultiFab& state,MPI_Comm comm) {
+#ifdef AMREX_USE_GPU
+  ax::MultiFab a(state.boxArray(),state.DistributionMap(),state.nComp(),0,
+                 ax::MFInfo().SetArena(ax::The_Pinned_Arena()));
+  ax::dtoh_memcpy(a,state);
+  ax::Gpu::streamSynchronize();
+#else
+  const auto& a=state;
+#endif
   std::uint64_t total{};
   for(ax::MFIter m(a);m.isValid();++m) {
     case_input::Hash64 h;
@@ -51,7 +59,8 @@ std::uint64_t checksum(const ax::MultiFab& a,MPI_Comm comm) {
     h.bytes(a[m].dataPtr(),std::size_t(m.validbox().numPts())*a.nComp()*sizeof(double));
     total^=h.finish();
   }
-  MPI_Allreduce(MPI_IN_PLACE,&total,1,MPI_UINT64_T,MPI_BXOR,comm);
+  if(ax::ParallelDescriptor::NProcs()>1)
+    MPI_Allreduce(MPI_IN_PLACE,&total,1,MPI_UINT64_T,MPI_BXOR,comm);
   return total;
 }
 }  // namespace
@@ -81,12 +90,15 @@ Status GasHierarchy::checkpoint(const fs::path& root,ApplicationRunReport& repor
     const auto ratio=lev?refRatio(lev-1):ax::IntVect(1);
     ax::MultiFab valid(ba,dm,width,0);
     ax::MultiFab::Copy(valid,levels[lev].state,0,0,width,0);
+#ifdef AMREX_USE_GPU
+    device_to_host+=std::uint64_t(ba.numPts())*width*sizeof(double);
+#endif
     hdr<<ratio<<' '<<checksum(valid,run.comm)<<'\n';
     ba.writeOn(hdr);
     hdr<<'\n';
     for(int p:dm.ProcessorMap()) hdr<<p<<' ';
     hdr<<'\n';
-    ax::VisMF::Write(valid,(tmp/("State_"+std::to_string(lev))).string());
+    ax::VisMF::Write(valid,(tmp/("State_"+std::to_string(lev))).generic_string());
   }
   status=output_collective_stage(run.comm,[&]()->Status{
     return output_write_file(tmp/ledger_name(run.rank),pack(run.ledger),false,failure)?
@@ -109,7 +121,9 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
   std::uint64_t expected[2]{};
   auto& log=run.ledger;
   auto status=output_collective_stage(run.comm,[&]()->Status {
-    std::ifstream in(path/"manifest");
+    // BoxArray::readFrom seeks back after probing the dimensionality.
+    // Keep offsets byte-exact, including when the producer used LF on Windows.
+    std::ifstream in(path/"manifest",std::ios::binary);
     std::string line;
     std::size_t count{};
     if(!std::getline(in,line) || line!=signature(input) ||
@@ -168,7 +182,10 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
     SetDistributionMap(lev,dm);
     allocate(levels[lev],lev,ba,dm);
     ax::MultiFab valid(ba,dm,width,0);
-    ax::VisMF::Read(valid,(path/("State_"+std::to_string(lev))).string());
+    ax::VisMF::Read(valid,(path/("State_"+std::to_string(lev))).generic_string());
+#ifdef AMREX_USE_GPU
+    device_to_host+=std::uint64_t(ba.numPts())*width*sizeof(double);
+#endif
     if(checksum(valid,run.comm)!=expected[lev]) return bad_archive;
     ax::MultiFab::Copy(levels[lev].state,valid,0,0,width,0);
   }

@@ -14,6 +14,7 @@
 
 namespace hundun::detail {
 
+#ifndef AMREX_USE_GPU
 std::vector<double> GasHierarchy::inventory(unsigned stage) {
   std::vector<long double> sums(width);
   for(int l=0;l<=finestLevel();++l) {
@@ -32,13 +33,15 @@ std::vector<double> GasHierarchy::inventory(unsigned stage) {
   return {sums.begin(),sums.end()};
 }
 
+#endif
+
 void GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunReport& report) const {
   ax::Vector<std::string> names;
   for(int k=0;k<width;++k)
     names.push_back(k<5?gas_fields[k].name:"rho_"+input.names[k-5]);
   ax::Vector<const ax::MultiFab*> data;
   for(int l=0;l<=finestLevel();++l) data.push_back(&levels[l].state);
-  ax::WriteMultiLevelPlotfile(path.string(),finestLevel()+1,data,names,Geom(),report.final_time,
+  ax::WriteMultiLevelPlotfile(path.generic_string(),finestLevel()+1,data,names,Geom(),report.final_time,
                               ax::Vector<int>(finestLevel()+1,int(report.accepted_steps)),refRatio());
 }
 
@@ -130,6 +133,9 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     return {};
   },&report.io_failure);
   if(status) changes.clear();
+#ifdef AMREX_USE_GPU
+  device_stats();
+#endif
   return status;
 }
 

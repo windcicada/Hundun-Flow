@@ -82,10 +82,17 @@ void GasHierarchy::MakeNewLevelFromCoarse(int lev,double,const ax::BoxArray& ba,
   for(ax::MFIter m(fine.state);m.isValid();++m) {
     const auto b=fine.state.array(m);
     const auto a=parents.const_array(m);
+#ifdef AMREX_USE_GPU
+    ax::ParallelFor(m.validbox(),width,[=] AMREX_GPU_DEVICE (int x,int y,int z,int k) noexcept {
+      const ax::IntVect i(x,y,z);
+      b(i,k)=a(ax::coarsen(i,r),k);
+    });
+#else
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
       const auto parent=ax::coarsen(it(),r);
       for(int k=0;k<width;++k) b(it(),k)=a(parent,k);
     }
+#endif
   }
 }
 
@@ -98,6 +105,37 @@ void GasHierarchy::RemakeLevel(int lev,double t,const ax::BoxArray& ba,
 }
 
 bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
+#ifdef AMREX_USE_GPU
+  // A failed inversion records a negative sound speed. Do not tag with
+  // stale temperature or pressure left in a device scratch array.
+  prepare_faces(0,0,0);
+  control_bytes+=sizeof(double);
+  if(!(levels[0].primitive.min(5,0,true)>0.)) return false;
+  for(ax::MFIter m(q);m.isValid();++m) {
+    const auto b=q.array(m);
+    const auto a=levels[0].state.const_array(m);
+    const auto p=levels[0].primitive.const_array(m);
+    const auto count=caloric.count;
+    const auto box=levels[0].primitive[m].box();
+    const auto* y=count?levels[0].primitive[m].dataPtr(7):nullptr;
+    ax::ParallelFor(m.validbox(),[=] AMREX_GPU_DEVICE (int x,int j,int z) noexcept {
+      const ax::IntVect i(x,j,z);
+      b(i,rho)=a(i,0);
+      b(i,pressure)=p(i,0);
+      b(i,temperature)=p(i,1);
+      b(i,sound)=p(i,5);
+      for(int d=0;d<3;++d) b(i,velocity+d)=p(i,2+d);
+      for(std::size_t k=0;k<count;++k) b(i,fraction+int(k))=y[box.index(i)*count+k];
+    });
+  }
+  if(finestLevel()) {
+    prepare_faces(1,0,0);
+    control_bytes+=sizeof(double);
+    if(!(levels[1].primitive.min(5,0,true)>0.)) return false;
+    const ax::MultiFab p(levels[1].primitive,ax::make_alias,0,1);
+    ax::average_down(p,mean,0,1,refRatio(0));
+  }
+#else
   const auto ns=std::size_t(width-5);
   ax::MultiFab child;
   if(finestLevel()) child.define(boxArray(1),DistributionMap(1),1,0);
@@ -128,6 +166,7 @@ bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
   ax::ParallelDescriptor::ReduceIntMax(failed);
   if(failed) return false;
   if(finestLevel()) ax::average_down(child,mean,0,1,refRatio(0));
+#endif
   q.FillBoundary(Geom(0).periodicity());
   return true;
 }
@@ -150,13 +189,35 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
   const bool had_fine=finestLevel()!=0;
   {
     const auto& base=levels[0].state;
-    ax::MultiFab q(base.boxArray(),base.DistributionMap(),fraction+width-5,1);
-    ax::MultiFab mean(base.boxArray(),base.DistributionMap(),1,0);
-    if(!indicators(q,mean)) return invalid;
+    ax::MultiFab features(base.boxArray(),base.DistributionMap(),fraction+width-5,1);
+    ax::MultiFab pressure_mean(base.boxArray(),base.DistributionMap(),1,0);
+    if(!indicators(features,pressure_mean)) return invalid;
+#ifdef AMREX_USE_GPU
+    const auto pinned=ax::MFInfo().SetArena(ax::The_Pinned_Arena());
+    ax::MultiFab q(base.boxArray(),base.DistributionMap(),features.nComp(),1,pinned);
+    ax::MultiFab mean;
+    ax::iMultiFab selected;
+    ax::dtoh_memcpy(q,features);
+    if(had_fine) {
+      mean.define(base.boxArray(),base.DistributionMap(),1,0,pinned);
+      selected.define(base.boxArray(),base.DistributionMap(),1,0,pinned);
+      ax::dtoh_memcpy(mean,pressure_mean);
+      ax::dtoh_memcpy(selected,leaf);
+    }
+    ax::Gpu::streamSynchronize();
+    for(ax::MFIter m(q);m.isValid();++m) {
+      device_to_host+=std::uint64_t(m.fabbox().numPts())*q.nComp()*sizeof(double);
+      if(had_fine) device_to_host+=std::uint64_t(m.validbox().numPts())*(sizeof(double)+sizeof(int));
+    }
+#else
+    auto& q=features;
+    auto& mean=pressure_mean;
+    auto& selected=leaf;
+#endif
     for(ax::MFIter m(q);m.isValid();++m) {
       const auto state=q.const_array(m);
-      const auto p=mean.const_array(m);
-      const auto mask=had_fine?leaf.const_array(m):ax::Array4<const int>{};
+      const auto p=had_fine?mean.const_array(m):ax::Array4<const double>{};
+      const auto mask=had_fine?selected.const_array(m):ax::Array4<const int>{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         const auto& i=it();
         const auto id=tiles.index(i/tiles.size);
@@ -228,6 +289,10 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
         correction.reset();
       }
     };
+    // work[0] now holds the previous accepted state. Keep its allocation
+    // until the new mesh passes the conservative transfer check.
+    ax::MultiFab accepted;
+    if(had_fine && step) accepted=std::move(levels[1].work[0]);
     if(!has_fine) ClearLevel(1);
     else if(had_fine) RemakeLevel(1,time,next,ax::DistributionMapping(owners));
     else MakeNewLevelFromCoarse(1,time,next,ax::DistributionMapping(owners));
@@ -262,6 +327,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
       if(had_fine) {
         allocate(levels[1],1,previous.boxArray(),previous.DistributionMap());
         levels[1].state=std::move(previous);
+        if(step) levels[1].work[0]=std::move(accepted);
       }
       install(had_fine);
       return invalid;

@@ -9,6 +9,10 @@
 // MPI 2 Microsoft SDK declarations lack const on non-modified send
 // buffers. Only adapt the three legacy C prototypes used by this target.
 #include <cstdint>
+#ifndef MPI_UINT8_T
+static_assert(sizeof(unsigned char)==sizeof(std::uint8_t));
+#define MPI_UINT8_T MPI_UNSIGNED_CHAR
+#endif
 #ifndef MPI_UINT64_T
 static_assert(sizeof(unsigned long long)==sizeof(std::uint64_t));
 #define MPI_UINT64_T MPI_UNSIGNED_LONG_LONG

@@ -237,6 +237,8 @@ def include_checks(file, text, files, error, code):
         marker, header = inc.groups()
         line = text.count("\n", 0, inc.start()) + 1
         key = posixpath.normpath(header.replace("\\", "/"))
+        if header == "io.h" and file == "src/io_output_detail.hpp":
+            continue  # Windows CRT descriptors
         if key.startswith("AMReX"):
             if not re.fullmatch(r"src/(mesh|app|io|device)_amrex(?:_[a-z0-9_]+)?\.(cpp|hpp|cu)", file):
                 error(file, line, "backend", "keep AMReX headers in the optional grid adapter")
