@@ -318,7 +318,7 @@
 | [`src/device_link_detail.hpp`](../src/device_link_detail.hpp) | 定义相邻逻辑块之间的有向紧凑索引和物理轴。 | [`CompactLink`](../src/device_link_detail.hpp#L12) |
 | [`src/device_krylov.cuh`](../src/device_krylov.cuh) | 共享 DILU 局部因子、三角回代与有序点积。 | [`Vectors`](../src/device_krylov.cuh#L16)、[`dot`](../src/device_krylov.cuh#L41)、[`factor_local`](../src/device_krylov.cuh#L78)、[`substitute`](../src/device_krylov.cuh#L101) |
 | [`src/device_partition.cuh`](../src/device_partition.cuh) | 保存单卡各分区矩阵、向量、递推状态和通信表视图。 | [`TransportPart`](../src/device_partition.cuh#L14)、[`TransportGroup`](../src/device_partition.cuh#L29) |
-| [`src/device_partition.cu`](../src/device_partition.cu) | 按分区交换双向校正向量，统一 BiCGStab 全域点积与每路停止判据。 | [`solve_partitions`](../src/device_partition.cu#L242) |
+| [`src/device_partition.cu`](../src/device_partition.cu) | 按分区交换双向校正向量，统一 BiCGStab 全域点积与每路停止判据。 | [`solve_partitions`](../src/device_partition.cu#L243) |
 | [`src/device_pressure_blocks.cuh`](../src/device_pressure_blocks.cuh) | 用逻辑块的空间原点和本地行号定义全局压力网格。 | [`PressureGrid`](../src/device_pressure_blocks.cuh#L25)、[`PressureTile`](../src/device_pressure_blocks.cuh#L14) |
 | [`src/device_pressure_blocks.cu`](../src/device_pressure_blocks.cu) | 建立分区压力行映射并同步共享面质量通量。 | [`connect_pressure`](../src/device_pressure_blocks.cu#L126)、[`exchange_pressure`](../src/device_pressure_blocks.cu#L168) |
 | [`src/app_resident_detail.hpp`](../src/app_resident_detail.hpp) | 将单分区常驻步接至原程序时间和写出调度。 | [`GasRun`](../src/app_resident_detail.hpp#L16) |

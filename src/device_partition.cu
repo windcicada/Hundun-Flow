@@ -20,7 +20,7 @@ __global__ void update(TransportGroup group,int count) {
   const auto& b=group.part[rank];
   const auto& g=b.grid;
   const int i=blockIdx.x*blockDim.x+threadIdx.x;
-  auto* x=b.x+lane*g.n;
+  [[maybe_unused]] auto* x=b.x+lane*g.n;
   if constexpr(stage==Update::gather) {
     if(i<g.n)x[i]=b.field[lane*g.full+g.expand(i)];
     return;
@@ -34,7 +34,7 @@ __global__ void update(TransportGroup group,int count) {
     b.field[lane*g.full+g.owner(i)]=x[q];
     return;
   }
-  const auto& state=group.state[lane];
+  [[maybe_unused]] const auto& state=group.state[lane];
   Vectors a(b.work,g.n,lane);
   if constexpr(stage==Update::best) {
     if(state.save)a.best[q]=x[q];
@@ -97,11 +97,12 @@ __global__ void combine(TransportGroup group,Batch batch) {
   const int lane=threadIdx.x;
   if(lane>=batch.count)return;
   auto& out=group.result->lane[lane];
-  auto& s=group.state[lane];
+  [[maybe_unused]] auto& s=group.state[lane];
   if constexpr(op==Reduction::peak)s.save=s.restore=false;
   if constexpr(op!=Reduction::initial && op!=Reduction::check)
     if(out.valid!=active)return;
-  float x=0.f,y=0.f;
+  float x=0.f;
+  [[maybe_unused]] float y=0.f;
   for(int r=0;r<group.ranks;++r) {
     const auto b=group.partial[r*width+lane];
     if constexpr(op==Reduction::initial || op==Reduction::peak || op==Reduction::check)
@@ -111,7 +112,7 @@ __global__ void combine(TransportGroup group,Batch batch) {
       if constexpr(op==Reduction::omega)y+=b.y;
     }
   }
-  const auto ctl=batch.control[lane];
+  [[maybe_unused]] const auto ctl=batch.control[lane];
   if constexpr(op==Reduction::initial) {
     s={x,1.f,1.f,1.f,0.f,false,false};
     const float error=x/ctl.scale;
