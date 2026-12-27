@@ -78,6 +78,130 @@ __device__ double rate(const Reaction &r,const Term *terms,double t,double log_t
   return (pr*(pow(10.,f/(1.+z*z))/(1.+pr)))*high;
 }
 
+struct Polynomial {
+  double cp_r, h_rt, b, d, e, f;
+};
+
+__device__ Polynomial caloric(const double *a,double t,double t2,double t3,double t4) {
+  const double b=a[1]*t,d=a[2]*t2,e=a[3]*t3,f=a[4]*t4;
+  return {a[0]+b+d+e+f,a[0]+b/2.+d/3.+e/4.+f/5.+a[5]/t,b,d,e,f};
+}
+
+struct Point {
+  double t, h, cp;
+};
+
+// Keep the mole-weighted accumulation in phase order. The PH port needs
+// only these two scalars, not an Ns-by-reactor caloric workspace.
+__device__ Point mixture(const Table &table,const double *y,double t) {
+  double h=0., cp=0.;
+  const double t2=t*t, t3=t2*t, t4=t2*t2;
+  for(int i=0;i<table.shape.species;++i) {
+    if(y[i]==0.) continue;
+    const auto &s=table.species[i];
+    const double amount=y[i]*(1./s.weight_kg_per_kmol);
+    const auto value=caloric(t<=s.split_k ? s.low : s.high,t,t2,t3,t4);
+    h+=amount*value.h_rt;
+    cp+=amount*value.cp_r;
+  }
+  return {t,h*(table.shape.gas_constant*t),cp*table.shape.gas_constant};
+}
+
+__device__ bool valid_point(Point p) {
+  return isfinite(p.h) && isfinite(p.cp) && p.cp>0.;
+}
+
+// Preserve the provider's representability exception near a zero of h.
+// A jump at a NASA join is not an adjacent-temperature rounding bracket.
+__device__ bool adjacent_root(const Table &table,const double *y,double target,
+                              double gate,double lower,double upper,Point &state) {
+  for(int i=0;i<8;++i) {
+    const double r=target-state.h;
+    const double t=nextafter(state.t,r>0. ? upper : lower);
+    if(t==state.t) return false;
+    const Point next=mixture(table,y,t);
+    if(!valid_point(next)) return false;
+    const double residual=target-next.h;
+    if(fabs(residual)<=gate) {
+      state=next;
+      return true;
+    }
+    if((r<0.)!=(residual<0.)) {
+      const double bound=8.*(fmax(state.cp,next.cp)*fabs(t-state.t));
+      if(!isfinite(bound) || fabs(next.h-state.h)>bound) return false;
+      if(fabs(residual)<fabs(r) || (fabs(residual)==fabs(r) && t<state.t)) state=next;
+      state.h=target;
+      return true;
+    }
+    state=next;
+  }
+  return false;
+}
+
+__device__ bool invert(const Table &table,const double *y,double target,double hint,
+                       double lower,double upper,Point &state) {
+  const double scale=fmax(1.,fabs(target)), gate=1.e-10*scale;
+  double lo=lower, hi=upper;
+  double t=isfinite(hint) && hint>=lo && hint<=hi ? hint : fmin(fmax(298.15,lo),hi);
+  // Safeguard a cp-based Newton step by the unresolved temperature interval.
+  // Check the actual enthalpy defect, never bracket width or temperature alone.
+  for(int i=0;i<64;++i) {
+    state=mixture(table,y,t);
+    if(!valid_point(state)) return false;
+    const double r=target-state.h;
+    if(fabs(r)<=1.e-12*scale) return true;
+    if(r>0.) lo=t;
+    else hi=t;
+    double next=t+r/state.cp;
+    if(next<lo || next>hi) next=lo+.5*(hi-lo);
+    if(next==t || nextafter(lo,hi)==hi) break;
+    t=next;
+  }
+  return fabs(target-state.h)<=gate ||
+         adjacent_root(table,y,target,gate,lower,upper,state);
+}
+
+__global__ void recover_states(Table table,Recovery b) {
+  const auto row=blockIdx.x*blockDim.x+threadIdx.x;
+  if(row>=static_cast<unsigned>(b.count)) return;
+  const auto base=static_cast<std::size_t>(row)*table.shape.species;
+  const double *y=b.mass_fraction+base;
+  const double p=b.pressure_pa[row],target=b.target_j_kg[row];
+  b.status[row]=1;
+  if(!(p>0.) || !isfinite(p) || !isfinite(target)) return;
+  double sum=0., inverse_weight=0.;
+  for(int i=0;i<table.shape.species;++i) {
+    if(!(y[i]>=0. && y[i]<=1.)) return;
+    sum+=y[i];
+    inverse_weight+=y[i]*(1./table.species[i].weight_kg_per_kmol);
+  }
+  if(fabs(sum-1.)>1.e-12*table.shape.species) return;
+  b.status[row]=2;
+  if(!(inverse_weight>0.) || !isfinite(inverse_weight)) return;
+  const double hint=b.hint_k ? b.hint_k[row] : 0.;
+  Point state{};
+  b.status[row]=3;
+  if(!invert(table,y,target,hint,b.minimum_k,b.maximum_k,state)) return;
+  const double weight=1./inverse_weight;
+  const double rho=p*weight/(table.shape.gas_constant*state.t);
+  const double total=rho/weight;
+  const double pressure=table.shape.gas_constant*total*state.t;
+  b.status[row]=4;
+  if(!(rho>0.) || !isfinite(rho) || !isfinite(pressure) ||
+     fabs(pressure-p)>1.e-12*fmax(1.,p)) return;
+  b.temperature_k[row]=state.t;
+  b.density_kg_m3[row]=rho;
+  b.enthalpy_j_kg[row]=state.h;
+  b.cp_j_kg_k[row]=state.cp;
+  if(b.total_kmol_m3) {
+    b.total_kmol_m3[row]=total;
+    for(int i=0;i<table.shape.species;++i) {
+      b.concentration_kmol_m3[base+i]=rho*(y[i]*(1./table.species[i].weight_kg_per_kmol));
+    }
+  }
+  b.status[row]=0;
+}
+
 // One cooperating block per state. No statically sized species buffers,
 // inter-state atomics or cross-block dependencies. The species reduction
 // preserves every signed contribution in the CPU channel order.
@@ -100,12 +224,11 @@ __global__ void evaluate_states(Table table,Batch batch) {
   for(int i=lane;i<ns;i+=stride) {
     const auto &s=table.species[i];
     const double *a=t<=s.split_k ? s.low : s.high;
-    const double b=a[1]*t,d=a[2]*t2,e=a[3]*t3,f=a[4]*t4;
-    const double h_rt=a[0]+b/2.+d/3.+e/4.+f/5.+a[5]/t;
-    const double s_r=a[0]*log_t+b+d/2.+e/3.+f/4.+a[6];
-    const double cp=gas_constant*(a[0]+b+d+e+f)/s.weight_kg_per_kmol;
-    const double h=rt*h_rt/s.weight_kg_per_kmol;
-    potential[i]=h_rt-s_r-log_c0;
+    const auto v=caloric(a,t,t2,t3,t4);
+    const double s_r=a[0]*log_t+v.b+v.d/2.+v.e/3.+v.f/4.+a[6];
+    const double cp=gas_constant*v.cp_r/s.weight_kg_per_kmol;
+    const double h=rt*v.h_rt/s.weight_kg_per_kmol;
+    potential[i]=v.h_rt-s_r-log_c0;
     batch.cp_j_kg_k[base+i]=cp;
     batch.enthalpy_j_kg[base+i]=h;
     if(!isfinite(c[i])) error|=1;
@@ -191,6 +314,16 @@ bool evaluate(const Table &table,const Batch &b,void *stream) noexcept {
      !b.enthalpy_j_kg || !b.potential || !b.progress || !b.status) return false;
   const int threads=table.shape.reactions<=32 ? 32 : 128;
   evaluate_states<<<b.count,threads,0,static_cast<cudaStream_t>(stream)>>>(table,b);
+  return cudaGetLastError()==cudaSuccess;
+}
+
+bool recover(const Table &table,const Recovery &b,void *stream) noexcept {
+  if(!stream || !table.species || b.count<=0 || !(b.minimum_k>0.) ||
+     !(b.maximum_k>b.minimum_k) || !std::isfinite(b.maximum_k) ||
+     !b.pressure_pa || !b.target_j_kg || !b.mass_fraction || !b.temperature_k ||
+     !b.density_kg_m3 || !b.enthalpy_j_kg || !b.cp_j_kg_k || !b.status ||
+     (b.total_kmol_m3==nullptr)!=(b.concentration_kmol_m3==nullptr)) return false;
+  recover_states<<<1+(b.count-1)/64,64,0,static_cast<cudaStream_t>(stream)>>>(table,b);
   return cudaGetLastError()==cudaSuccess;
 }
 

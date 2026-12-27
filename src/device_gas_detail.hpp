@@ -66,4 +66,20 @@ struct Batch {
 // covers submission only. Consume row status on the same stream before use.
 bool evaluate(const Table &table,const Batch &batch,void *stream) noexcept;
 
+// Source NASA7 pressure-enthalpy query. Bounds belong to the provider,
+// independent of kinetic activation and the nominal polynomial fit range.
+struct Recovery {
+  int count;
+  double minimum_k, maximum_k;
+  const double *pressure_pa, *target_j_kg; // [count], absolute pressure, total chemical h
+  const double *mass_fraction; // [count, species], phase order, no renormalization
+  const double *hint_k; // optional [count], local to each query
+  double *temperature_k, *density_kg_m3, *enthalpy_j_kg, *cp_j_kg_k;
+  // Optional pair, can feed Batch directly without a host conversion.
+  double *total_kmol_m3, *concentration_kmol_m3;
+  int *status; // [count], 0 success, 1 input, 2 mixture, 3 inversion, 4 EOS
+};
+
+bool recover(const Table &table,const Recovery &query,void *stream) noexcept;
+
 } // namespace hundun::detail::device::gas

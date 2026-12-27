@@ -327,8 +327,8 @@
 | [`src/device_projection.cu`](../src/device_projection.cu) | 推进分区动量、全域压力校正及平均出口。 | [`bind_projection`](../src/device_projection.cu#L165)、[`advance_motion`](../src/device_projection.cu#L222) |
 | [`src/device_sample_detail.hpp`](../src/device_sample_detail.hpp) | 绑定原有探针位置和统计历史。 | [`Sampling`](../src/device_sample_detail.hpp#L14) |
 | [`src/device_sample.cu`](../src/device_sample.cu) | 用已接受的声学库存和真实时间步累积普通和密度加权矩，读取稀疏探针。 | [`sample`](../src/device_sample.cu#L54) |
-| [`src/device_gas.cu`](../src/device_gas.cu) | 读取通用气相机理表，计算组分化学源、比热和焓。 | [`bind_table`](../src/device_gas.cu#L145)、[`evaluate`](../src/device_gas.cu#L187) |
-| [`src/device_gas_detail.hpp`](../src/device_gas_detail.hpp) | 描述设备机理数据布局及以 SI 单位传递的反应批次。 | [`Table`](../src/device_gas_detail.hpp#L42)、[`Batch`](../src/device_gas_detail.hpp#L56) |
+| [`src/device_gas.cu`](../src/device_gas.cu) | 读取通用气相机理表，计算化学源、比热、焓及定压定焓状态。 | [`bind_table`](../src/device_gas.cu#L268)、[`evaluate`](../src/device_gas.cu#L310)、[`recover`](../src/device_gas.cu#L320) |
+| [`src/device_gas_detail.hpp`](../src/device_gas_detail.hpp) | 描述设备机理数据布局及以 SI 单位传递的反应批次。 | [`Table`](../src/device_gas_detail.hpp#L42)、[`Batch`](../src/device_gas_detail.hpp#L56)、[`Recovery`](../src/device_gas_detail.hpp#L71) |
 | [`src/app_sampling.cpp`](../src/app_sampling.cpp) | 将每个分区的时均历史和探针绑定到设备状态，按原时钟采样。 | [`GasRun::bind_samples`](../src/app_sampling.cpp#L44)、[`GasRun::take_samples`](../src/app_sampling.cpp#L86) |
 | [`src/app_collective_detail.hpp`](../src/app_collective_detail.hpp) | 常驻计算的主机端分区同步及错误传播。 | [`share`](../src/app_collective_detail.hpp#L18)、[`together`](../src/app_collective_detail.hpp#L25) |
 | [`src/data_sample_detail.hpp`](../src/data_sample_detail.hpp) | 定义普通与密度加权统计量的时间更新和探针物理量。 | [`SampleRow`](../src/data_sample_detail.hpp#L11)、[`ProbeReading`](../src/data_sample_detail.hpp#L28) |
