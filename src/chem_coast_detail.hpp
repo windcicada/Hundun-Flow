@@ -6,6 +6,7 @@
 #include <array>
 #include <filesystem>
 #include "data_species_detail.hpp"
+#include "pdf_mix_iem_detail.hpp"
 
 namespace hundun::detail {
 
@@ -33,7 +34,7 @@ struct ReactingModel;
 // The mechanism directory contains chemistry.d, therm.d and linkfile.d.
 // This local read does not synchronize ranks. Agree on success before recovery.
 bool read_coast_chemistry(CoastBlock&, ReactingModel&,
-                          const std::filesystem::path& fuel, float pressure);
+                          const std::filesystem::path& fuel, float pressure, comb::PdfMath math);
 
 // First import of a physical PDF checkpoint only. Collective on the block
 // communicator. Seed the thermal properties and prepare scalar halos first.

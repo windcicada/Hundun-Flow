@@ -295,7 +295,7 @@ void read_thermo(const Path& path, ReactingModel& model, bool acoustic_outlet) {
 }  // namespace
 
 bool read_coast_chemistry(CoastBlock& a, ReactingModel& model,
-                          const Path& fuel, float pressure) {
+                          const Path& fuel, float pressure, comb::PdfMath math) {
   try {
     require(std::isfinite(pressure) && pressure>0,"reference pressure");
     check_names(fuel/"chemistry.d");
@@ -309,7 +309,7 @@ bool read_coast_chemistry(CoastBlock& a, ReactingModel& model,
     result.reactor.dt=a.dt;
     result.solver={dvode_,1.e-8,{},5000};
     result.solver.absolute.fill(1.e-14);
-    result.mixing=comb::Iem{*a.f("pdf_mix_cd_value")}.transport(comb::PdfMath::vector);
+    result.mixing=comb::Iem{*a.f("pdf_mix_cd_value")}.transport(math);
     result.epsilon=*a.f("uround");
     require(result.mixing.supported() && result.epsilon>0 && std::isfinite(result.epsilon),
             "IEM or machine precision");

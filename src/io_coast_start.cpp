@@ -188,7 +188,10 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
       if (!compatible || a.pdf.fields!=JlSpecies::fields || a.pdf.species!=JlSpecies::count)
         throw std::runtime_error("acoustic JL4 requires the absolute IEM deck or the fixed TCR deck with IJ");
     }
-    if (!read_coast_chemistry(a,model,input.fuel,input.pressure))
+    // Resident runs only need the input coefficient here. The host never
+    // executes the optional four-lane libmvec rate kernel for this path.
+    const auto math=options.resident_cuda ? comb::PdfMath::scalar : comb::PdfMath::vector;
+    if (!read_coast_chemistry(a,model,input.fuel,input.pressure,math))
       throw std::runtime_error("mechanism initialization");
     model.scheme_d=a.scheme_d;
     model.compressible=a.archive_absolute;
