@@ -141,7 +141,9 @@ cmake --build build-amr --target hundun
 mpiexec -n 2 build-amr/hundun run "$CASE" --output "$OUT" --steps 2 --max-dt 6e-6 --monitor-interval 1 --diagnostics-interval 1 --output-interval 2 --restart-interval 0
 ```
 
-在 `supersonic.json` 根对象增加 `"amr":{"block_cells":16}` 以选择单层。每块各向最多 16 格，参数为至少 4 的整数。物理输入、单位、原始区域顺序、阶段时间及 SSP-RK3 使用原密度基定义。采用均匀直角网格和 MUSCL。常规周期、滑移壁与开口共用原物理入口，分块面按拥有者同步。变面积、轴表、映射、固体、壁面剖面、局部补丁、速度文件和隐式声学仍用原后端。输出 `plt<步号>` 为 AMReX plotfile，含守恒格均量。`balance.csv` 和 `screen` 提供收支和累计计时，面计算和交换均已计入推进。此输出不用于恢复 Fortran 或固定网格档。
+在 `supersonic.json` 根对象增加 `"amr":{"block_cells":16}` 以选择单层。每块各向最多 16 格，参数为至少 4 的整数。物理输入、单位、原始区域顺序、阶段时间及 SSP-RK3 使用原密度基定义。采用分层均匀直角网格，推荐 MUSCL。CPU 上 `solver="supersonic"` 也可显式选用 `scheme="teno"`。常规周期、滑移壁与开口共用原物理入口，分块面按拥有者同步。变面积、轴表、映射、固体、壁面剖面、局部补丁、速度文件和隐式声学仍用原后端。输出 `plt<步号>` 为 AMReX plotfile，含守恒格均量。`balance.csv` 和 `screen` 提供收支和累计计时，面计算和交换均已计入推进。此输出不用于恢复 Fortran 或固定网格档。
+
+TENO5 的法向六格模板跨同级块取值。多维预留四层，同级面上复用原横向积分。横向模板不全时保留可用的法向通量。法向越过物理边界或缺少同级格时退到 MUSCL，正性重试优先使用原 HLLE。`stencil.csv` 在监看步列出该接受步各层三个 RK 阶段实际面数，同级共享面仅计一次。`transverse` 是 `smooth` 和 `selected` 中用到横向修正的子集。粗层含被覆盖的预测区。局部降阶会影响误差收敛，不能把全域精度当作五阶。
 
 对固定两层网格，将根对象中的 `amr` 设为 `{"block_cells":16,"fine":{"lower":[24,0,0],"upper":[40,8,8]}}`。这是基础网格上的半开区间，示例适用于 64×8×8。每个活动方向细化两倍，单格方向保持不变，块大小取偶数。全层同步，无分层子步。粗到细虚格先用分段常值传递守恒量。同一 RK 阶段只登记最终面通量，步末用通量差修正未覆盖的邻接粗格，再回写覆盖格。全域收支仅统计最细有效格。粗细面附近的精度取决于插值和分辨率。
 

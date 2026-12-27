@@ -104,6 +104,7 @@ struct GasSweep {
   std::uint64_t wall_tails{};
 
   Status run() noexcept;
+  Status integrate_faces(unsigned d) noexcept;
 
  private:
   struct Line {
@@ -118,7 +119,6 @@ struct GasSweep {
     bool full(int pos) const noexcept;
   };
   Line line_at(unsigned d,std::size_t row) const noexcept;
-  Status integrate_faces(unsigned d) noexcept;
   Status convert_faces(unsigned d,bool to_point) noexcept;
   Status face(const Line& line,int pos,int side,const GasPort* solid=nullptr) noexcept;
   Status surface(const Line& line,int pos,int side,double area,const GasPort* solid) noexcept;

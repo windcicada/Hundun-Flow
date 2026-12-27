@@ -82,10 +82,10 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
     if(!input.gas.recover(u,q)) return false;
     traces[i]=gas_face(u,q);
   }
-  auto* tr=input.grid.transport;
-  if(!tr) return true;
   grid.cells=view.extent;
   grid.spacing=view.spacing;
+  auto* tr=input.grid.transport;
+  if(!tr) return true;
   grid.transport=tr;
   tr->gradient.resize(traces.size());
   if(tr->vreman()) tr->eddy.resize(traces.size());

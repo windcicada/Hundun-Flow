@@ -20,6 +20,8 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   const std::size_t ns=width-5;
   int failure{};
   trial[lev]={};
+  pass_counts[lev]={};
+  const bool high=c.scheme==GasScheme::teno;
   for(ax::MFIter m(state);m.isValid();++m) {
     if(failure) break;
     MeshBlock view{};
@@ -31,6 +33,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
     const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
     for(int d=0;d<3 && !failure;++d) {
       if(domain.length(d)==1) continue;
+      if(high && !integrate_stencil(lev,m,view,grid,d)) {failure=1;break;}
       const auto e=ax::IntVect::TheDimensionVector(d);
       const auto dst=level.flux[d].array(m);
       const auto own=level.owner[d]->const_array(m);
@@ -60,8 +63,11 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
               !drive_port(gas.thermo(),clock.time_s,port)) ||
              !gas_boundary(gas,port,d,side,inside,left,right)) {failure=1;break;}
         }
+        GasFlux flux{};
+        flux.species={ns?scratch.data()+2*ns:nullptr,ns};
+        const bool complete=high && high_flux(lev,view,i,d,marked,flux);
         const auto base_l=left,base_r=right;
-        const bool reconstruct=!marked && (!side || wall);
+        const bool reconstruct=!complete && !marked && (!side || wall);
         if(reconstruct) {
           const GasFace line[]{read(i-e-e),base_l,base_r,read(i+e)};
           const GasStencil stencil{{line,4},1,unsigned(d),g.CellSize(d),nullptr,c.limiter_length};
@@ -70,13 +76,11 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           left=pair.left;
           right=pair.right;
         }
-        GasFlux flux{};
-        flux.species={ns?scratch.data()+2*ns:nullptr,ns};
-        Status status;
+        Status status{};
         if(wall && c.wall_flux!=GasWallFlux::mirror)
           status=wall_flux(c.wall_flux==GasWallFlux::thermal?&gas.thermo():nullptr,
                            side<0?right:left,d,side,flux,run.step.wall_tails);
-        else status=gas_interface(gas,wave,normal,left,right,reconstruct,base_l,base_r,flux);
+        else if(!complete) status=gas_interface(gas,wave,normal,left,right,reconstruct,base_l,base_r,flux);
         if(!status) {failure=1;break;}
         if(auto* tr=grid.transport) {
           const auto l=side<0?i:i-e;
@@ -164,6 +168,7 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
 
 void GasHierarchy::integrate(int lev,GasStage clock) {
   if(input.grid.transport) transport[lev].add(trial[lev],clock.integral_s());
+  if(input.control.scheme==GasScheme::teno) counts[lev].add(pass_counts[lev]);
   auto& level=levels[lev];
   const auto& g=Geom(lev);
   for(int d=0;d<3;++d) {

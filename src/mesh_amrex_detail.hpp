@@ -119,6 +119,17 @@ class GasHierarchy final : public ax::AmrCore {
   void record_transport(int lev,const ax::MFIter&,const MeshBlock&,const GasGrid&);
   std::string transport_rows(std::uint64_t step,double time) const;
   LevelTransport trial[2]{},transport[2]{},limits[2]{};
+  struct Stencil {
+    ax::Long smooth{},selected{},physical{},coarse{},compression{},material{},
+             outflow{},invalid{},replay{},integrated{};
+    void add(const Stencil&) noexcept;
+  };
+  Stencil counts[2]{},pass_counts[2]{};
+  std::vector<std::uint16_t> missing;
+  std::vector<double> stencil,quadrature,line;
+  bool integrate_stencil(int lev,const ax::MFIter&,const MeshBlock&,GasGrid,unsigned);
+  bool high_flux(int lev,const MeshBlock&,const ax::IntVect&,unsigned,bool,GasFlux&);
+  std::string stencil_rows(std::uint64_t,double) const;
 #endif
   std::vector<GasFace> traces;
   std::vector<double> fractions,scratch;

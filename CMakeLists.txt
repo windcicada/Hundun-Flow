@@ -495,7 +495,8 @@ if(HUNDUN_ENABLE_AMREX)
     message(FATAL_ERROR "Use a CPU AMReX build here or select HUNDUN_AMREX_RUNNER for CUDA")
   endif()
   target_sources(hundun_solver PRIVATE ${hundun_hierarchy}
-    src/mesh_amrex_flux.cpp src/mesh_amrex_source.cpp src/mesh_amrex_transport.cpp)
+    src/mesh_amrex_flux.cpp src/mesh_amrex_source.cpp src/mesh_amrex_transport.cpp
+    src/mesh_amrex_stencil.cpp)
   target_compile_definitions(hundun_solver PRIVATE HUNDUN_AMREX=1)
   target_link_libraries(hundun_solver PRIVATE AMReX::amrex_3d)
 endif()

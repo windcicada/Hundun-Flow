@@ -79,8 +79,10 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   double cost[]{advance_seconds,communication,flux_seconds,io_seconds,sync_seconds,regrid_seconds,
                 collective_seconds,rss,max_reduce_seconds,peak_batch_seconds,leaf_steps,cell_steps};
   ax::ParallelDescriptor::ReduceRealMax(cost,12);
-  std::string diffusion;
+  std::string diffusion,stencils;
 #ifndef AMREX_USE_GPU
+  if((monitor || diagnostics) && input.control.scheme==GasScheme::teno)
+    stencils=stencil_rows(step,report.final_time);
   if((monitor || diagnostics) && input.grid.transport)
     diffusion=transport_rows(step,report.final_time);
 #endif
@@ -100,6 +102,14 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
         return {StatusCode::io_failure,887U};
     }
     if(!monitor && !diagnostics) return {};
+    if(!stencils.empty()) {
+      const auto f=path/"stencil.csv";
+      if(!std::filesystem::exists(f))
+        stencils="step,time_s,level,smooth,selected,physical_edge,coarse_edge,compression,"
+                 "material,outflow,invalid,replayed,transverse\n"+stencils;
+      if(!output_write_file(f,stencils,true,&report.io_failure))
+        return {StatusCode::io_failure,887U};
+    }
     if(!diffusion.empty()) {
       const auto f=path/"transport.csv";
       if(!std::filesystem::exists(f))

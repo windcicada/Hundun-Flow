@@ -12,6 +12,13 @@
 
 namespace hundun::detail {
 namespace {
+int layers(const GasCase& c) {
+  const auto n=c.mesh.exact_cells;
+  // The transverse W -> point -> average conversion reads two cells
+  // twice in each transverse direction, in addition to the normal trace.
+  if(c.control.scheme==GasScheme::teno && (n.x>1)+(n.y>1)+(n.z>1)>1) return 4;
+  return int(gas_halo(c.control.scheme));
+}
 ax::Geometry geometry(const GasCase& c) {
   const auto n=c.mesh.exact_cells;
   const auto lo=c.mesh.lower, hi=c.mesh.upper;
@@ -49,7 +56,7 @@ void GasLevel::define(const ax::BoxArray& ba,const ax::DistributionMapping& dm,
 GasHierarchy::GasHierarchy(GasRun& r)
     : ax::AmrCore(geometry(r.input),options(r.input)),run(r),input(r.input),
       width(int(gas_width(input.gas.thermo().independent_species_count()))),
-      halo(int(gas_halo(input.control.scheme))),scratch(3*(width-5)) {
+      halo(layers(input)),scratch(3*(width-5)) {
 #ifdef AMREX_USE_GPU
   bind_device();
 #endif
@@ -190,6 +197,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     step.wall_tails=0;
 #ifndef AMREX_USE_GPU
     transport[0]=transport[1]={};
+    counts[0]=counts[1]={};
     if(reacting) {
       step.reaction={};
       std::fill(step.production.begin(),step.production.end(),0.);
@@ -279,7 +287,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
 
 Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,ApplicationRunReport& report) {
   const auto& c=run.input;
-  if(c.control.scheme!=GasScheme::muscl || c.control.acoustic ||
+  if((c.control.scheme!=GasScheme::muscl && c.control.scheme!=GasScheme::teno) || c.control.acoustic ||
      c.grid.surface_budget || c.channel.mapped || !c.areas.empty() || !c.velocity_file.empty() ||
      !c.mesh.axes_file.empty()) {
     if(!run.rank) std::fprintf(stderr,"Unsupported AMReX geometry, model or continuation\n");
@@ -289,7 +297,8 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
   auto status=output_create_directory(run.comm,run.rank,opts.run_directory,&report.io_failure);
   if(!status) return status;
 #ifdef AMREX_USE_GPU
-  if(run.size!=1 || !opts.resident_cuda || c.grid.reaction || c.grid.transport) return {StatusCode::invalid_case,892U};
+  if(run.size!=1 || !opts.resident_cuda || c.grid.reaction || c.grid.transport ||
+     c.control.scheme!=GasScheme::muscl) return {StatusCode::invalid_case,892U};
   int argc{};
   char** argv{};
   auto* runtime=ax::Initialize(argc,argv,false,run.comm,[](){
