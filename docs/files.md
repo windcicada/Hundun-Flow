@@ -306,6 +306,8 @@
 | [`src/device_thermo.cu`](../src/device_thermo.cu) | 推进平均出口气相压力功，反演热态并提交调和密度与焓余量。 | [`prepare_storage`](../src/device_thermo.cu#L233)、[`refresh_storage`](../src/device_thermo.cu#L241) |
 | [`src/device_pdf.cuh`](../src/device_pdf.cuh) | 按随机场和遍次推进输运，返回各批求解与边界情况。 | [`transport_pdf`](../src/device_pdf.cuh#L15) |
 | [`src/device_motion_detail.hpp`](../src/device_motion_detail.hpp) | 按外迭代衔接动量、压力投影、出口、载体预算与压力功。 | [`MotionSweep`](../src/device_motion_detail.hpp#L16)、[`MotionLog`](../src/device_motion_detail.hpp#L23)、[`Motion`](../src/device_motion_detail.hpp#L33) |
+| [`src/device_step_detail.hpp`](../src/device_step_detail.hpp) | 四场气相步的常驻视图、随机流选择与阶段记录。 | [`GasStep`](../src/device_step_detail.hpp#L15)、[`StepLog`](../src/device_step_detail.hpp#L33)、[`advance_gas`](../src/device_step_detail.hpp#L44) |
+| [`src/device_step.cu`](../src/device_step.cu) | 按公共方程顺序执行设备输运、反应、流动与提交，保持随机流和步长时层。 | [`GasTrial`](../src/device_step.cu#L52)、[`advance_gas`](../src/device_step.cu#L128) |
 
 ### 线性系统与预条件
 
