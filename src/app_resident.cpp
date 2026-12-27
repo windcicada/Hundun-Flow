@@ -36,6 +36,12 @@ void mixing_report(CoastBlock& a,int step,const device::StepLog& log) {
       step,r.known,r.free,r.changed,obs.gradient,obs.risk,r.history,r.sweeps,r.flips,
       r.initial,r.final,m[O::kappa]/v,m[O::before]/v,m[O::after]/v,m[O::predicted]/v);
   a.tcr_report=text;
+  if(a.first_tcr_report || step%100==0) {
+    std::snprintf(text,sizeof(text),
+        " COAST REACTOR THERMO REFRESH step=%9d  max_dT_K= %.9g  max_relative_drho= %.9g\n",
+        step,r.delta_t,r.relative_rho);
+    a.tcr_report+=text;
+  }
   a.first_tcr_report=false;
 }
 
@@ -147,7 +153,11 @@ Status GasRun::advance(CoastBlock& a,CaseConfig& c,CoastStepLog& log,
   }
   mixing_report(a,c.step-1,data);
   log.screen->capture_device(data.totals,data.times,seconds);
-  if(trace)std::fputs(a.tcr_report.c_str(),stdout);
+  std::fputs(a.tcr_report.c_str(),stdout);
+  if(trace)std::printf("CUDA_STORAGE step=%d work_J=%.12g energy_error_peak_J_kg=%.12g "
+                       "residual_kg_s=%.12g L1_kg_s=%.12g\n",c.step,data.totals.work,
+                       data.totals.energy_error,data.totals.sums[device::Observation::signed_rate],
+                       data.totals.sums[device::Observation::absolute_rate]);
   using S=device::Stage;
   const auto& r=data.chemistry;
   const auto& t=data.times;
