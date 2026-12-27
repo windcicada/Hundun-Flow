@@ -51,7 +51,8 @@
 | --- | --- | --- |
 | [`src/Makefile`](../src/Makefile) | 将源码目录下的 make 目标和 EXEDIR 设置传给仓库根构建入口。 | [`all`](../src/Makefile#L10) |
 | [`src/app_advance.cpp`](../src/app_advance.cpp) | 根据单次试算和整步报告确定下一动作，并累计求解工作量。 | [`review_attempt`](../src/app_advance.cpp#L8)、[`review_step`](../src/app_advance.cpp#L14) |
-| [`src/app_advance_detail.hpp`](../src/app_advance_detail.hpp) | 统一步首、源项、物质和流动方程的推进顺序，约定步审查与重试。 | [`advance_equations`](../src/app_advance_detail.hpp#L18)、[`StepReview`](../src/app_advance_detail.hpp#L36)、[`StepAction`](../src/app_advance_detail.hpp#L34) |
+| [`src/app_advance_detail.hpp`](../src/app_advance_detail.hpp) | 物理步的集体审查、提交与重试。 | [`StepReview`](../src/app_advance_detail.hpp#L21)、[`StepAction`](../src/app_advance_detail.hpp#L19) |
+| [`src/app_equations_detail.hpp`](../src/app_equations_detail.hpp) | 主机和设备共用的步首、源项、物质和流动方程调用顺序。 | [`advance_equations`](../src/app_equations_detail.hpp#L14) |
 | [`src/app_archive_detail.hpp`](../src/app_archive_detail.hpp) | 关联研究算例的输入、日志与保存状态，声明原档打开和保存入口。 | [`CoastArchive`](../src/app_archive_detail.hpp#L13)、[`open_coast_archive`](../src/app_archive_detail.hpp#L28) |
 | [`src/app_case.cpp`](../src/app_case.cpp) | 分布式加载并编译算例，协调各进程的配置错误及输运参数变更核验。 | [`CaseCompiler::load_and_compile`](../src/app_case.cpp#L248)、[`CaseCompiler::validate_transport_change`](../src/app_case.cpp#L162) |
 | [`src/app_case_detail.hpp`](../src/app_case_detail.hpp) | 暴露测试用模型序列化、文件打开观察及失败进程记录。 | [`serialize_model_for_test`](../src/app_case_detail.hpp#L27)、[`set_file_open_observer_for_test`](../src/app_case_detail.hpp#L25) |
