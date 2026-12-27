@@ -330,6 +330,8 @@
 | [`src/device_gas.cu`](../src/device_gas.cu) | 读取通用气相机理表，计算化学源、比热、焓及定压定焓状态。 | [`bind_table`](../src/device_gas.cu#L288)、[`evaluate`](../src/device_gas.cu#L330)、[`recover`](../src/device_gas.cu#L340) |
 | [`src/device_gas_detail.hpp`](../src/device_gas_detail.hpp) | 描述设备机理数据布局及以 SI 单位传递的反应批次。 | [`Table`](../src/device_gas_detail.hpp#L42)、[`Batch`](../src/device_gas_detail.hpp#L56)、[`Recovery`](../src/device_gas_detail.hpp#L71) |
 | [`src/device_gas_bdf.cuh`](../src/device_gas_bdf.cuh) | 定温定密度气相反应器按线程束独立积分，使用可复用的摩尔量 BDF 工作区。 | [`Reactor`](../src/device_gas_bdf.cuh#L14)、[`advance_intervals`](../src/device_gas_bdf.cuh#L477) |
+| [`src/device_spray.cu`](../src/device_spray.cu) | 按实际液滴顺序归并各单元源量，分别保存蒸气通量和动能。 | [`deposit`](../src/device_spray.cu#L83)、[`apply`](../src/device_spray.cu#L47) |
+| [`src/device_spray.cuh`](../src/device_spray.cuh) | 未加权的单滴交换量、重数、单元范围和源项输出。 | [`Change`](../src/device_spray.cuh#L12)、[`Source`](../src/device_spray.cuh#L33) |
 | [`src/mpi_compat_detail.hpp`](../src/mpi_compat_detail.hpp) | 仅为常驻程序使用的 Windows MPI 2 头调整只读发送缓冲区类型。 | [`hf_legacy_allreduce`](../src/mpi_compat_detail.hpp#L16) |
 | [`src/app_cuda.cpp`](../src/app_cuda.cpp) | 常驻专用程序的参数、MPI 一致性和输出目录校验，调用同一个原生算例驱动。 | [`main`](../src/app_cuda.cpp#L194) |
 | [`src/flow_start.cpp`](../src/flow_start.cpp) | 导入声学库存及出口均值，在压力功后同步面上焓矩。 | [`start_storage`](../src/flow_start.cpp#L45)、[`outlet_moments`](../src/flow_start.cpp#L15) |

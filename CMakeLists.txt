@@ -72,6 +72,7 @@ if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY OR HUNDUN_CUDA_RUNNER)
     src/device_projection.cu
     src/device_resident.cu
     src/device_sample.cu
+    src/device_spray.cu
     src/device_step.cu
     src/device_thermo.cu
   )
