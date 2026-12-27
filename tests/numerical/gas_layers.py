@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-P = 100000.
+# Zero closure on the cold side. Three partial densities can sum to one ulp above rho.
+P = 3.*((8314.46261815324/21.)*450.)
 U = 75.
 NC = 48
 
@@ -16,8 +17,9 @@ NC = 48
 def table():
     lines = ["HUNDUN_THERMOPHYSICS_V1", "temperature_bounds 100 4000",
              "temperature_inversion 1e-12 64", "closed_mass_newton 1e-12 32 0.2",
-             "species_count 2"]
-    for name, weight, heat in (("light", 21, 3.5), ("heavy", 35, 4.25)):
+             "species_count 4"]
+    for name, weight, heat in (("light_a", 21, 3.5), ("light_b", 21, 3.5),
+                               ("light_c", 21, 3.5), ("heavy", 35, 4.25)):
         lines += [f"species {name}", f"molecular_weight {weight}", "temperature_switch 1000",
                   f"nasa7_low {heat} 0 0 0 0 0 0", f"nasa7_high {heat} 0 0 0 0 0 0",
                   "transport_constant 1.8e-5 0.026", "end_species"]
@@ -26,7 +28,8 @@ def table():
 
 def state(t, y):
     return dict(pressure_pa=P, temperature_k=t, velocity_m_s=[U, 0., 0.],
-                mass_fractions={"light": y, "heavy": 1.-y})
+                mass_fractions={"light_a": .2*y, "light_b": .4*y,
+                                "light_c": .4*y, "heavy": 1.-y})
 
 
 def rows(path):
@@ -89,19 +92,23 @@ def test(work, args):
         require(math.isclose(float(a[k]), float(b[k]), abs_tol=1.e-12, rel_tol=1.e-12),
                 "restart "+k)
     xyz = work / "xyz"
-    xyz.write_text("0.251 0.5 0.5\n0.752 0.5 0.5\n")
+    xyz.write_text("0.251 0.5 0.5\n0.752 0.5 0.5\n0.5 0.5 0.5\n")
     subprocess.run([args.launcher, "-n", "2", exporter, str(case), str(view),
                     "--points", str(xyz), str(out / "plt8")], check=True)
     sample = rows(view / "probes.csv")
-    require([int(r["AMRLevel"]) for r in sample] == [1, 0], "probe levels")
-    for r in sample:
+    require([int(r["AMRLevel"]) for r in sample] == [1, 0, 1], "probe levels")
+    # This pure stream has three independent species and no heavy gas.
+    for name, expected in (("light_a", .2), ("light_b", .4), ("light_c", .4), ("heavy", 0.)):
+        value = float(sample[2]["Y_"+name])
+        require(value >= 0. and abs(value-expected) < 1.e-13, "zero closure "+name)
+    for r in sample[:2]:
         require(0. < float(r["Alpha0"]) < 1., "nontrivial transport through a level face")
         require(abs(float(r["Pressure"])/P-1.) < 1.e-10, "probe pressure")
     index = (view / "Visit" / "solution.visit").read_text().splitlines()
     require(len(index) == 4 and index[0] == "!NBLOCKS 2" and
             float(index[1].split()[1]) == float(a["time_s"]) and
             all((view / "Visit" / item).is_file() for item in index[2:]), "VisIt index")
-    print(f"Gas layers: 8 steps, restart 2 to 1 rank, two probes, max abs(dp/p)={peak:.4e}")
+    print(f"Gas layers: 8 steps, restart 2 to 1 rank, three probes, max abs(dp/p)={peak:.4e}")
 
 
 if __name__ == "__main__":

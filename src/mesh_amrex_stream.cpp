@@ -30,15 +30,13 @@ bool GasHierarchy::stream_state(const ax::Array4<const double>& a,const ax::IntV
   // back onto a pressure surface, including during a failed trial.
   if(!(std::abs(s.mass[0]+s.mass[1]-rho)<1.e-11*rho &&
        std::abs(s.volume[0]+s.volume[1]-1.)<1.e-11)) return false;
-  double sum{};
   for(std::size_t k=0;k<y.size;++k) {
     const double mass=a(i,5+int(k));
     const double check=s.mass[0]*feeds[0].y[k]+s.mass[1]*feeds[1].y[k];
     if(!(mass>=0. && std::abs(mass-check)<1.e-11*rho)) return false;
     y.data[k]=mass/rho;
-    sum+=mass;
   }
-  if(sum>rho) return false;
+  if(!stream_fractions(y)) return false;
   q.fractions={y.data,y.size};
   q.density=rho;
   q.velocity={a(i,1)/rho,a(i,2)/rho,a(i,3)/rho};

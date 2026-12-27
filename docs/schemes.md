@@ -210,7 +210,7 @@ mpiexec -n 2 build-amr/amr_view "$CASE" "$NEW_DIR" --points points.txt "$OUT/plt
 
 ### 不依赖外部算例的短检查
 
-在已启用 CPU AMReX 的构建上运行[分层检查](../tests/numerical/gas_layers.py)。脚本临时生成两种定比热气体，检查非零接触输运穿过粗细界面、压力和两股质量、两进程写档后单进程恢复、基础格投影索引及两个层级的探针。需要 Python 3.8 或更高版本及与构建一致的 MPI 启动器。所有输入和结果只在临时目录中使用。
+在已启用 CPU AMReX 的构建上运行[分层检查](../tests/numerical/gas_layers.py)。脚本临时生成四种定比热组分，构造两股等压异温气体。冷侧三种独立组分的质量分数分别为 0.2、0.4、0.4，闭合组分为零。检查接触面穿过粗细网格交界时的压力和两股质量、两进程写档后单进程恢复、基础网格投影索引，以及分布于两层的三个探针。需要 Python 3.8 或更高版本及与构建一致的 MPI 启动器。所有输入和结果只在临时目录中使用。
 
 ```sh
 cmake --build build-amr --target hundun amr_view

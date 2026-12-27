@@ -23,6 +23,9 @@ struct StreamState {
 
 using StreamPair=std::array<GasFeed,2>;
 
+// Validate the primitive copy only. Partial densities are never changed.
+bool stream_fractions(Span<double>) noexcept;
+
 // The cell average has one velocity and pressure, two temperatures.
 // GasFace::temperature_k is the volume mean for mesh tagging only.
 bool stream_pressure(const ThermodynamicsPlan&,const StreamPair&,StreamState&,GasFace&) noexcept;

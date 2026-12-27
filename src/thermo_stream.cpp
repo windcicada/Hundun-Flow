@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "thermo_stream_detail.hpp"
+#include "supersonic_recover_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -40,6 +41,22 @@ bool evaluate(const ThermodynamicsPlan& plan,const StreamPair& feed,StreamState&
   return q.sound_speed>0. && std::isfinite(q.sound_speed);
 }
 }  // namespace
+
+bool stream_fractions(Span<double> y) noexcept {
+  // Summing partial masses before division can reject a valid zero
+  // remainder. Apply the same roundoff rule as single-temperature recovery.
+  double sum{};
+  for(std::size_t k=0;k<y.size;++k) {
+    const double value=y.data[k];
+    if(!(value>=0. && value<=1.)) return false;
+    sum+=value;
+  }
+  if(sum<=1.) return true;
+  if(!point::close_remainder(y)) return false;
+  sum=0.;
+  for(std::size_t k=0;k<y.size;++k) sum+=y.data[k];
+  return sum<=1.;
+}
 
 bool stream_pressure(const ThermodynamicsPlan& plan,const StreamPair& feed,StreamState& s,
                      GasFace& q) noexcept {
@@ -89,6 +106,7 @@ bool stream_energy(const ThermodynamicsPlan& plan,const StreamPair& feed,StreamS
   if(!(q.density>0.)) return false;
   for(std::size_t k=0;k<fractions.size;++k)
     fractions.data[k]=(s.mass[0]*feed[0].y[k]+s.mass[1]*feed[1].y[k])/q.density;
+  if(!stream_fractions(fractions)) return false;
   q.fractions={fractions.data,fractions.size};
   double energy{},slope{};
   if(!evaluate(plan,feed,s,q,energy,slope)) return false;

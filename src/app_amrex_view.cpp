@@ -162,6 +162,7 @@ struct View {
         v[count-2+j]=s.temp[j];
       }
       for(std::size_t k=0;k<y.size();++k) y[k]=partial[k]/v[0];
+      if(!stream_fractions({y.data(),y.size()})) return false;
     } else {
       GasRecovery r{};
       r.primitive.fractions={y.data(),y.size()};
