@@ -120,6 +120,12 @@ struct Patch {
   int count,fields;
   const int* face;
   const float* values;
+  unsigned cuts=0; // low/high x planes owned by the adjacent slab
+  bool valid(int nx,int ny,int nz) const {
+    const int inner=int(cuts&1u)+int((cuts>>1)&1u);
+    return cuts<4 && count==(2-inner)*ny*nz+2*nx*(ny+nz) &&
+           fields>=46 && face && values;
+  }
 };
 bool boundary(Resident& run,Input in,Scratch s,Patch patch);
 // Supply the physical PDF ghosts, including edges, before this call.

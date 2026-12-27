@@ -151,7 +151,8 @@ __device__ inline bool eligible(const Mesh& g,int p) {
 }
 
 __device__ inline bool thermal(const Model& m,Cell x,bool fluid,double pressure,
-                               float* temp,float* density,Report* report,float2* change=nullptr) {
+                               float* temp,float* density,Report* report,float2* change=nullptr,
+                               bool owner=true) {
   if(pressure<=0.)pressure=m.reference;
   if(!(pressure>0. && isfinite(pressure)))return false;
   for(int i=0;i<=4;++i) {
@@ -176,7 +177,7 @@ __device__ inline bool thermal(const Model& m,Cell x,bool fluid,double pressure,
         x(i,7)=float(m.gas_constant*h);
         if(!isfinite(x(i,7)))return false;
         rho=pressure/(m.gas_constant*t*total);
-        atomicAdd(&report->limited,1);
+        if(owner)atomicAdd(&report->limited,1);
       }
     }
     const float next_t=float(t),next_rho=float(rho);

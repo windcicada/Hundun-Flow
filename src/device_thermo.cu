@@ -16,8 +16,8 @@ bool valid(const Step& a,Input in,Scratch s,Patch patch,Storage storage) {
   const auto& g=a.work.grid;
   return a.work.stream && a.layout.species==7 && a.layout.fields==4 &&
          a.layout.flow==6 && a.layout.slots>=46 && in.dt>0.f && in.model &&
-         s.full==g.full && s.inside==g.inside && s.report && patch.face &&
-         patch.count==2*(g.nx*g.ny+g.ny*g.nz+g.nz*g.nx) && storage.back_pressure>0. &&
+         s.full==g.full && s.inside==g.inside && s.report &&
+         patch.valid(g.nx,g.ny,g.nz) && storage.back_pressure>0. &&
          storage.old && storage.pressure && storage.adv_pressure &&
          storage.sound && storage.absolute;
 }

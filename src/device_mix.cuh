@@ -22,11 +22,29 @@ __device__ inline int neighbor(const Mesh& g,int p,int i) {
   return i%2 ? p+step : p-step;
 }
 
-// Single-block characteristic sampler. Match the float wire representation
-// of signed roots, branch and velocity even without a partition crossing.
-__device__ inline bool sample(const Step& a,const Input& in,int p,const double* v,
-                               double dt,double* out,double* squares=nullptr) {
+// The signed root comes from the accepted step, the velocity from the
+// trial just before mixing. These pointers are borrowed for one gather.
+struct Source {
+  int nx,full;
+  const int *flag,*branch;
+  const double* root;
+  const float* velocity;
+};
+struct Stencil {
+  Source local,side[2];
+};
+inline Source source(const Step& a) {
   const auto& g=a.work.grid;
+  return {g.nx,g.full,g.flag,a.accepted.branch,a.accepted.root,a.trial.f};
+}
+
+// A one-layer x face contains precisely the transverse owners. There is
+// no velocity or history sample at physical edges, corners or solids.
+__device__ inline int across(int row,int side,int nx) {
+  return row*(nx+4)+(side ? 2 : nx+1);
+}
+__device__ inline bool sample(const Mesh& g,const Stencil& stencil,const Input& in,int p,const double* v,
+                               double dt,double* out,double* squares=nullptr) {
   const int strides[]={1,g.nx+4,(g.nx+4)*(g.ny+4)};
   int base=p;
   double t[3];
@@ -45,28 +63,38 @@ __device__ inline bool sample(const Step& a,const Input& in,int p,const double* 
   for(int k=0;k<2;++k)
     for(int j=0;j<2;++j)
       for(int i=0;i<2;++i) {
-        const int q=base+i+j*strides[1]+k*strides[2];
-        if(!fluid(g,q))continue;
+        int q=base+i+j*strides[1]+k*strides[2];
+        const int x=q%strides[1]-2,row=q/strides[1];
+        const int y=row%(g.ny+4)-2,z=row/(g.ny+4)-2;
+        if(y<0 || y>=g.ny || z<0 || z>=g.nz)continue;
+        const Source* src=&stencil.local;
+        if(x<0 || x>=g.nx) {
+          const int side=x>=g.nx;
+          src=stencil.side+side;
+          if(!src->flag)continue;
+          q=across(row,side,src->nx);
+        }
+        if(src->flag[q]!=1)continue;
         const double w=(i?t[0]:1.-t[0])*(j?t[1]:1.-t[1])*(k?t[2]:1.-t[2]);
         out[6]+=w;
-        for(int d=0;d<3;++d)out[3+d]+=w*a.trial.f[d*g.full+q];
-        if(!a.accepted.branch[q])continue;
-        out[0]+=w*float(a.accepted.root[3*q]);
-        out[1]+=w*float(a.accepted.branch[q]);
+        for(int d=0;d<3;++d)out[3+d]+=w*src->velocity[d*src->full+q];
+        if(!src->branch[q])continue;
+        out[0]+=w*float(src->root[3*q]);
+        out[1]+=w*float(src->branch[q]);
         out[2]+=w;
         // The host wire rounds the square, not the root before squaring.
-        if(squares)*squares+=w*float(square(a.accepted.root[3*q]));
+        if(squares)*squares+=w*float(square(src->root[3*q]));
       }
   return out[6]>.999;
 }
 
-__device__ inline int donor(const Step& a,const Input& in,int p,double* old) {
-  const int n=a.work.grid.full;
-  const float* v=a.trial.f+p;
+__device__ inline int donor(const Mesh& g,const Stencil& stencil,const Input& in,int p,double* old) {
+  const int n=stencil.local.full;
+  const float* v=stencil.local.velocity+p;
   double first[3]={v[0],v[n],v[2*n]},mid[7],end[7];
   double squares=0.;
-  if(!sample(a,in,p,first,.5*in.dt,mid) ||
-     !sample(a,in,p,mid+3,in.dt,end,old ? &squares : nullptr) || end[2]<=.99)return 0;
+  if(!sample(g,stencil,in,p,first,.5*in.dt,mid) ||
+     !sample(g,stencil,in,p,mid+3,in.dt,end,old ? &squares : nullptr) || end[2]<=.99)return 0;
   // A valid history stencil contributes to risk even if its sign is ambiguous.
   if(old)*old=squares/end[2];
   const double s=end[0]/end[2];
@@ -125,7 +153,7 @@ __device__ inline void candidates(const Model& m,double eta,double pdf,double me
   r.seed=fabs(mean)/r.frequency<=m.threshold ? r.large : r.small;
 }
 
-__global__ void gather(Step a,Input in,Scratch s) {
+__global__ void gather(Step a,Input in,Scratch s,Stencil stencil) {
   const auto& g=a.work.grid;
   const int i=blockIdx.x*blockDim.x+threadIdx.x;
   if(i>=g.inside)return;
@@ -175,7 +203,7 @@ __global__ void gather(Step a,Input in,Scratch s) {
     // Hold the donor moment in the as yet unused prediction slot until
     // the selected branch is final. No extra buffer or second trace.
     double old=-1.;
-    const int sign=donor(a,in,p,s.sample ? &old : nullptr);
+    const int sign=donor(g,stencil,in,p,s.sample ? &old : nullptr);
     if(s.sample)s.sample[i].predicted=old;
     if(sign) {
       r.pick=sign>0 ? r.large : r.small;
@@ -191,17 +219,46 @@ __global__ void gather(Step a,Input in,Scratch s) {
 
 constexpr int threads=256;
 
-__device__ inline double energy(const Mesh& g,const Input& in,const Scratch& s,double* sums) {
+// Only immutable geometry and persistent scratch are shared across steps.
+// Rank order need not be the x order.
+struct Strip {
+  Mesh grid;
+  Choice* choice;
+  const double* weight;
+  const int* color;
+  Report* report;
+  int peer[2];
+};
+inline Strip strip(const Mesh& g,const Input& in,const Scratch& s) {
+  return {g,s.choice,in.weight,in.color,s.report,{-1,-1}};
+}
+
+__device__ inline const Choice* adjacent(const Strip* all,const Strip& s,int p,int j) {
+  const auto& g=s.grid;
+  const int q=neighbor(g,p,j);
+  if(j<2 && q%(g.nx+4)==(j ? g.nx+2 : 1)) {
+    if(s.peer[j]<0)return nullptr;
+    const auto& other=all[s.peer[j]];
+    const int target=across(q/(g.nx+4),j,other.grid.nx);
+    return other.grid.flag[target]==1 ? other.choice+target : nullptr;
+  }
+  return fluid(g,q) ? s.choice+q : nullptr;
+}
+
+__device__ inline double energy(const Strip* all,int count,double* sums) {
   double value=0.;
-  for(int i=threadIdx.x;i<g.inside;i+=threads) {
-    const int p=g.owner(i);
-    if(g.flag[p]!=1)continue;
-    const auto& r=s.choice[p];
-    if(r.free)value+=square(double(r.pick)-r.seed);
-    for(int j=1;j<6;j+=2) {
-      const int q=neighbor(g,p,j);
-      if(fluid(g,q))
-        value+=in.weight[6*p+j]*square(double(r.pick)-s.choice[q].pick);
+  for(int rank=0;rank<count;++rank) {
+    const auto& s=all[rank];
+    const auto& g=s.grid;
+    for(int i=threadIdx.x;i<g.inside;i+=threads) {
+      const int p=g.owner(i);
+      if(g.flag[p]!=1)continue;
+      const auto& r=s.choice[p];
+      if(r.free)value+=square(double(r.pick)-r.seed);
+      for(int j=1;j<6;j+=2) {
+        const auto* q=adjacent(all,s,p,j);
+        if(q)value+=s.weight[6*p+j]*square(double(r.pick)-q->pick);
+      }
     }
   }
   const int i=threadIdx.x;
@@ -214,38 +271,48 @@ __device__ inline double energy(const Mesh& g,const Input& in,const Scratch& s,d
   return sums[0];
 }
 
-// A single workgroup synchronizes each color on this one-block mesh.
-// No inter-block ghosts may be treated as physical boundaries here.
-__global__ void relax(Mesh g,Input in,Scratch s) {
-  if(s.report->error)return;
+__device__ inline int change(const Strip* all,const Strip& s,int color) {
+  if(!s.report->free)return 0;
+  const auto& g=s.grid;
+  int count=0;
+  for(int i=threadIdx.x;i<g.inside;i+=threads) {
+    const int p=g.owner(i);
+    auto& r=s.choice[p];
+    if(!r.free || s.color[p]!=color)continue;
+    const double lo=r.small,hi=r.large,seed=r.seed;
+    double w=0.,sum=0.;
+    for(int j=0;j<6;++j) {
+      const auto* q=adjacent(all,s,p,j);
+      if(!q)continue;
+      const double weight=s.weight[6*p+j];
+      w+=weight;
+      sum+=weight*q->pick;
+    }
+    const double delta=square(hi-seed)-square(lo-seed)+(hi*hi-lo*lo)*w-2.*(hi-lo)*sum;
+    if(fabs(delta)<=1.e-6)continue;
+    const float next=float(delta<0. ? hi : lo);
+    count+=next!=r.pick;
+    r.pick=next;
+  }
+  return count;
+}
+
+// One workgroup, one global checkerboard. Reading the adjacent owner
+// after the color barrier is the one-plane exchange of the current pick.
+// No read of padded choices and no device-to-host stop check per sweep.
+__global__ void relax(Strip local,const Strip* team,int size) {
+  const auto* all=team ? team : &local;
+  for(int rank=0;rank<size;++rank)if(all[rank].report->error)return;
   __shared__ double sums[threads];
   __shared__ int updates;
-  const double start=energy(g,in,s,sums);
+  const double start=energy(all,size,sums);
   int flips=0,sweeps=0;
   for(;;) {
     if(!threadIdx.x)updates=0;
     __syncthreads();
     for(int c=0;c<2;++c) {
       int count=0;
-      if(s.report->free)for(int i=threadIdx.x;i<g.inside;i+=threads) {
-        const int p=g.owner(i);
-        auto& r=s.choice[p];
-        if(!r.free || in.color[p]!=c)continue;
-        const double lo=r.small,hi=r.large,seed=r.seed;
-        double w=0.,sum=0.;
-        for(int j=0;j<6;++j) {
-          const int q=neighbor(g,p,j);
-          if(!fluid(g,q))continue;
-          const double weight=in.weight[6*p+j];
-          w+=weight;
-          sum+=weight*s.choice[q].pick;
-        }
-        const double delta=square(hi-seed)-square(lo-seed)+(hi*hi-lo*lo)*w-2.*(hi-lo)*sum;
-        if(fabs(delta)<=1.e-6)continue;
-        const float next=float(delta<0. ? hi : lo);
-        count+=next!=r.pick;
-        r.pick=next;
-      }
+      for(int rank=0;rank<size;++rank)count+=change(all,all[rank],c);
       if(count)atomicAdd(&updates,count);
       __syncthreads();
     }
@@ -255,8 +322,9 @@ __global__ void relax(Mesh g,Input in,Scratch s) {
     __syncthreads();
     if(!count || sweeps==256)break;
   }
-  const double end=energy(g,in,s,sums);
+  const double end=energy(all,size,sums);
   if(!threadIdx.x) {
+    const auto& s=all[0];
     s.report->initial=start;
     s.report->final=end;
     s.report->flips=flips;

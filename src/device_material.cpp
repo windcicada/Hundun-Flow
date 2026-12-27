@@ -83,15 +83,21 @@ bool bind_patch(Arena& arena,CoastBlock& a,material::Patch& patch) {
   std::vector<float> values;
   face.reserve(4*std::size_t(count));
   values.reserve(std::size_t(count)*bc.fields);
+  unsigned cuts=0;
   bc.faces([&](int side,int slot,int p,int q,int mark) {
-    if (mark==-100) return; // internal partition faces require halo exchange
+    if (mark==-100) {
+      cuts|=1u<<side;
+      return;
+    }
     face.insert(face.end(),{side,p,q,mark});
     const float* data=bc.data[side]+std::size_t(slot)*bc.fields;
     values.insert(values.end(),data,data+bc.fields);
   });
-  if (face.size()!=4*std::size_t(count)) return false;
-  patch={count,bc.fields,arena.init(face),arena.init(values)};
-  return true;
+  // The only supported split is a full x cut. A partial cut, transverse
+  // interface or missing physical face cannot become a boundary condition.
+  if (face.empty() || cuts>=4) return false;
+  patch={int(face.size()/4),bc.fields,arena.init(face),arena.init(values),cuts};
+  return patch.valid(a.nx,a.ny,a.nz);
 }
 
 }  // namespace
