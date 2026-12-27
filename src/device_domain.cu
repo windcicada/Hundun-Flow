@@ -92,6 +92,8 @@ Domain* connect(const Slab* slabs,int count) try {
     d->extent.x+=g.nx;
     if(r)add_links(d->tiles[r-1],d->tiles[r],r-1,links);
   }
+  d->observations=Arena{d->root()}.make<Observation>(count+1);
+  d->reports.resize(count+1);
   d->directed=int(links.size());
   d->links=Arena{d->root()}.init(links);
   if(!bind_predictor(*d) || !bind_linear(*d) || !bind_mixture(*d) ||

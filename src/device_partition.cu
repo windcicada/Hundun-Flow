@@ -344,6 +344,7 @@ bool solve_fields(Domain& d,const Batch& batch,int first,Result& out) {
   }
   if(cudaGetLastError()!=cudaSuccess || !solve_partitions(d.stream,g,batch) ||
      !read_scalars(d.root(),&out,g.result,sizeof(out)))return false;
+  count_linear(d.root(),batch.count);
   for(int j=0;j<batch.count;++j)
     if(out.lane[j].valid!=1 || !std::isfinite(out.residual[j]))return false;
   return true;

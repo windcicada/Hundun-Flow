@@ -146,6 +146,10 @@ Resident* create(Shape g,const int* flag,const float* volume,Layout l,
 void release(Resident* r) noexcept { delete r; }
 const Ledger& ledger(const Resident& r) noexcept {return r.stats;}
 int committed(const Resident& r) noexcept {return r.step;}
+void count_linear(Resident& r,int lanes) noexcept {
+  ++r.stats.solves;
+  r.stats.equations+=lanes;
+}
 Workspace storage(Resident& r) noexcept {return r.w;}
 bool attach(Resident& r,Resident& parent) noexcept {
   if(r.started || parent.started || r.step!=parent.step ||

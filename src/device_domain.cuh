@@ -33,6 +33,8 @@ struct Domain {
   cudaStream_t stream{};
   const CompactLink* links{}; // on device, both directions
   int directed{};
+  Observation* observations{};     // one device record per tile, global last
+  std::vector<Observation> reports;
   std::shared_ptr<LinearGroup> linear;
   std::shared_ptr<PressureGroup> pressure;
   std::shared_ptr<PredictorGroup> predictor;
@@ -77,5 +79,7 @@ bool transport_fields(Domain&,StepLog&,bool (*stop)());
 bool react_fields(Domain&,StepLog&,bool (*stop)());
 bool advance_motion(Domain&,StepLog&,bool (*stop)());
 bool predict_fields(Domain&,StepLog&);
+bool observe(Domain&,StepLog&,Observation*);
+void count_linear(Resident&,int lanes) noexcept;
 
 }  // namespace hundun::detail::device

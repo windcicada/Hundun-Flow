@@ -5,7 +5,8 @@
 #include <cuda_runtime.h>
 
 #include "app_equations_detail.hpp"
-#include "device_step_detail.hpp"
+#include "device_domain.cuh"
+#include "device_group_detail.hpp"
 #include "device_pdf.cuh"
 
 namespace hundun::detail::device {
@@ -126,6 +127,54 @@ struct GasTrial {
   }
 };
 
+struct DomainTrial {
+  Domain& d;
+  StepLog& log;
+  bool (*stop)();
+  bool status=false;
+  bool running() const {return !stop || !stop();}
+
+  bool begin_fields() {
+    log.phase=Phase::predictor;
+    if(!running() || !predict_fields(d,log))return false;
+    for(const auto& b:d.tiles) {
+      auto& gas=*b.gas;
+      const auto step=view(*b.run);
+      const int n=b.grid.full;
+      gas.gas.dt=gas.input.dt=log.control.dt;
+      gas.gas.absolute=gas.absolute;
+      set_pressure<<<1+(n-1)/256,256,0,d.stream>>>(n,gas.flow.storage.back_pressure,
+                                                   step.accepted.p,gas.absolute);
+      if(cudaGetLastError()!=cudaSuccess)return false;
+    }
+    return true;
+  }
+
+  bool prepare_sources() {
+    log.phase=Phase::source;
+    if(!running())return false;
+    auto s=view(d.root());
+    sample<<<1,1,0,d.stream>>>(s.accepted,s.trial);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+    // Only rank zero owns the generator. Other tiles consume its signs.
+    for(std::size_t r=1;r<d.tiles.size();++r) {
+      auto& run=*d.tiles[r].run;
+      if(!copy_fields(run,view(run).trial.noise,s.trial.noise,12*sizeof(float)))return false;
+    }
+    return seed_fields(d) && mark(d.root(),Stage::boundary);
+  }
+
+  bool solve_material() {
+    log.phase=Phase::pdf;
+    return running() && transport_fields(d,log,stop) &&
+           mark(d.root(),Stage::transport) && react_fields(d,log,stop);
+  }
+
+  bool solve_flow() {
+    log.phase=Phase::motion;
+    return running() && advance_motion(d,log,stop);
+  }
+};
 }  // namespace
 
 bool advance_gas(Resident& run,GasStep& state,StepLog& log,bool (*stop)()) {
@@ -143,6 +192,40 @@ bool advance_gas(Resident& run,GasStep& state,StepLog& log,bool (*stop)()) {
   }
   discard(run);
   return false;
+}
+
+bool advance_gas(Domain& d,StepLog& log,Observation* reports,bool (*stop)()) {
+  if(!reports || d.tiles.empty())return false;
+  log=StepLog{};
+  const float old=d.tiles.front().gas->input.dt;
+  const int previous=committed(d.root());
+  std::size_t started=0;
+  for(const auto& b:d.tiles) {
+    if(committed(*b.run)!=previous || b.gas->input.dt!=old || !begin_step(*b.run))break;
+    ++started;
+  }
+  DomainTrial trial{d,log,stop};
+  bool valid=started==d.tiles.size() && advance_equations(trial);
+  if(valid) {
+    log.phase=Phase::review;
+    valid=observe(d,log,reports) && mark(d.root(),Stage::observe);
+    // All events and the complete diagnostics must pass before the first
+    // pointer swap. A failed subdomain never advances the common clock.
+    for(const auto& b:d.tiles)valid=valid && seal(*b.run);
+    for(const auto& b:d.tiles)valid=valid && check(*b.run);
+    valid=valid && elapsed(d.root(),log.times) && trial.running();
+  }
+  if(!valid) {
+    for(std::size_t r=0;r<started;++r) {
+      auto& b=d.tiles[r];
+      b.gas->input.dt=b.gas->gas.dt=old;
+      discard(*b.run);
+    }
+    return false;
+  }
+  for(const auto& b:d.tiles)if(!commit(*b.run))return false;
+  log.phase=Phase::done;
+  return true;
 }
 
 }  // namespace hundun::detail::device

@@ -4,7 +4,8 @@
 #include <cuda_runtime.h>
 
 #include "device_predict_detail.hpp"
-#include "device_state.cuh"
+#include "device_domain.cuh"
+#include "device_setup_detail.hpp"
 
 #include <cmath>
 
@@ -59,11 +60,12 @@ __device__ float ordered_sum(Mesh g,const PdfTransport& a,const float* density,
   return sum;
 }
 
-__global__ void supply_speed(Mesh g,PdfTransport a,FlowSetup setup,FlowControl* control) {
+__global__ void supply_speed(Mesh g,PdfTransport a,FlowSetup setup,FlowControl* control,bool group=false) {
   const float capacity=ordered_sum<Sum::capacity>(g,a,nullptr,setup.mixture[8]);
   if(threadIdx.x)return;
   *control={};
-  if(capacity>0.f && isfinite(capacity))control->speed=setup.rate/capacity;
+  if(group)control->speed=capacity;
+  else if(capacity>0.f && isfinite(capacity))control->speed=setup.rate/capacity;
   else control->fault=1;
 }
 
@@ -278,7 +280,7 @@ __global__ void stability(Mesh g,Fields trial,PdfTransport a,FlowStart out,FlowC
   }
 }
 
-__global__ void residual_scale(Mesh g,Fields trial,PdfTransport a,FlowControl* control) {
+__global__ void residual_scale(Mesh g,Fields trial,PdfTransport a,FlowControl* control,bool group=false) {
   __shared__ float peak[kThreads];
   const int slot=int(blockIdx.x),t=int(threadIdx.x);
   // The extra block samples all inlet owners at the same time level as
@@ -290,7 +292,7 @@ __global__ void residual_scale(Mesh g,Fields trial,PdfTransport a,FlowControl* c
   }
   if(slot==3) {
     const float sum=ordered_sum<Sum::pressure>(g,a,trial.rho,0.f);
-    if(!t)control->scale[slot]=sum/float(g.inside);
+    if(!t)control->scale[slot]=group ? sum : sum/float(g.inside);
     return;
   }
   float norm=a.small;
@@ -377,6 +379,113 @@ bool prepare_flow(Resident& run,const PdfTransport& a,const FlowSetup& setup,
   if(cudaGetLastError()!=cudaSuccess)return false;
   scalar_diffusion<<<full,kThreads,0,stream>>>(g.full,out);
   return cudaGetLastError()==cudaSuccess;
+}
+
+
+// Per-rank capacity and pressure sums use the same serial order as one
+// native partition. Only the small controls are combined, in rank order.
+struct PredictorGroup {
+  FlowControl** part;
+  FlowControl* global;
+};
+
+bool bind_predictor(Domain& d) {
+  std::vector<FlowControl*> parts;
+  for(const auto& b:d.tiles) {
+    if(!b.gas->control || !b.gas->input.inlet || !b.gas->flow.projection.fault)return false;
+    parts.push_back(b.gas->control);
+  }
+  Arena arena{d.root()};
+  d.predictor=std::make_shared<PredictorGroup>();
+  d.predictor->part=arena.init(parts);
+  d.predictor->global=arena.make<FlowControl>(1);
+  return true;
+}
+
+namespace {
+__global__ void supply_domain(FlowControl* const* part,int count,float rate) {
+  float sum=0.f;
+  for(int r=0;r<count;++r)sum+=part[r]->speed;
+  const bool valid=sum>0.f && isfinite(sum);
+  for(int r=0;r<count;++r) {
+    part[r]->speed=valid ? rate/sum : 0.f;
+    if(!valid)part[r]->fault=1;
+  }
+}
+
+__global__ void merge_controls(FlowControl* const* part,int count,int inside,FlowControl* all) {
+  FlowControl c{};
+  c.speed=part[0]->speed;
+  for(int r=0;r<count;++r) {
+    auto& v=*part[r];
+    c.immersed+=v.immersed;
+    c.fault|=v.fault;
+    for(int i=0;i<3;++i) {
+      c.cour[i]=fmaxf(v.cour[i],c.cour[i]);
+      c.diff[i]=fmaxf(v.diff[i],c.diff[i]);
+      c.pec[i]=fmaxf(v.pec[i],c.pec[i]);
+    }
+    for(int j=0;j<46;++j)
+      c.scale[j]=j==3 ? c.scale[j]+v.scale[j] : fmaxf(c.scale[j],v.scale[j]);
+  }
+  c.scale[3]/=float(inside);
+  *all=c;
+}
+}  // namespace
+
+bool predict_fields(Domain& d,StepLog& log) {
+  auto& scratch=*d.predictor;
+  auto& first=*d.tiles.front().gas;
+  const int count=int(d.tiles.size());
+  const auto stream=d.stream;
+  for(const auto& b:d.tiles) {
+    auto& s=*b.gas;
+    s.options.istep=committed(*b.run);
+    if(!ready(view(*b.run),s.input,s.options,s.start,s.control) ||
+       cudaMemsetAsync(s.flow.projection.fault,0,sizeof(int),stream)!=cudaSuccess ||
+       !s.flow.gradient(*b.run))return false;
+    supply_speed<<<1,kThreads,0,stream>>>(b.grid,s.input,s.options,s.control,true);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  for(int j=0;j<3;++j)
+    if(!halo(d,[j](const Tile& b,Step){return b.gas->flow.grad[j];}))return false;
+  supply_domain<<<1,1,0,stream>>>(scratch.part,count,first.options.rate);
+  if(cudaGetLastError()!=cudaSuccess)return false;
+  for(const auto& b:d.tiles) {
+    const auto& s=*b.gas;
+    const auto trial=view(*b.run).trial;
+    const int full=(b.grid.full+kThreads-1)/kThreads;
+    const int inside=(b.grid.inside+kThreads-1)/kThreads;
+    impose_inlet<<<full,kThreads,0,stream>>>(b.grid,trial,s.input,s.options,s.start,s.control);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+    wilke<<<inside,kThreads,0,stream>>>(b.grid,trial,s.options,s.start.molecular,s.control);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  if(!halo(d,[](const Tile& b,Step){return b.gas->start.molecular;}))return false;
+  for(const auto& b:d.tiles) {
+    const auto& s=*b.gas;
+    if(!refresh_vreman(*b.run,s.input,s.options,s.start,s.control))return false;
+  }
+  if(!halo(d,[](const Tile& b,Step){return b.gas->start.turbulent;}) ||
+     !halo(d,[](const Tile&,Step s){return s.trial.q;}) ||
+     !halo(d,[](const Tile&,Step s){return s.trial.eps;}))return false;
+  for(const auto& b:d.tiles) {
+    const auto& s=*b.gas;
+    const auto trial=view(*b.run).trial;
+    stability<<<3,kThreads,0,stream>>>(b.grid,trial,s.input,s.start,s.control);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+    residual_scale<<<47,kThreads,0,stream>>>(b.grid,trial,s.input,s.control,true);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+    const int full=(b.grid.full+kThreads-1)/kThreads;
+    scalar_diffusion<<<full,kThreads,0,stream>>>(b.grid.full,s.start);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  merge_controls<<<1,1,0,stream>>>(scratch.part,count,d.extent.inside(),scratch.global);
+  if(cudaGetLastError()!=cudaSuccess)return false;
+  finish_controls<<<1,1,0,stream>>>(first.input.dt,first.options,scratch.global);
+  return cudaGetLastError()==cudaSuccess &&
+         read_scalars(d.root(),&log.control,scratch.global,sizeof(log.control)) &&
+         log.control.fault==0 && log.control.dt>0.f;
 }
 
 }  // namespace hundun::detail::device

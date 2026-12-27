@@ -4,7 +4,7 @@
 
 #include <cuda_runtime.h>
 #include "device_step_detail.hpp"
-#include "device_state.cuh"
+#include "device_domain.cuh"
 #include <cfloat>
 #include <climits>
 
@@ -178,13 +178,33 @@ __global__ void block_report(int cells,int count,FlowGeometry geo,float inlet,O*
   for(double x:b.mix)if(!isfinite(x))b.bad=1;
   partial[0]=b;
 }
+
+__global__ void summarize(const O* local,const FlowControl* control,O* out,int r) {
+  out[r]=*local;
+  out[r].flows[O::immersed]=control->immersed;
+}
+
+__global__ void finish_domain(O* reports,int count) {
+  O& total=reports[count];
+  total=reports[0];
+  for(int r=1;r<count;++r) {
+    const auto& other=reports[r];
+    for(int j=0;j<2*O::fields;++j) {
+      const float x=total.sample[4*j],y=other.sample[4*j];
+      if(j%2 ? y<x : y>x)
+        for(int k=1;k<=3;++k)total.sample[4*j+k]=other.sample[4*j+k];
+    }
+    total.sample[locations]+=other.sample[locations];
+    join(total,other);
+  }
+}
 }  // namespace
 
 int monitor_blocks(int cells,int faces) noexcept {
   return ((cells>faces?cells:faces)+tile-1)/tile;
 }
 
-bool observe(Resident& run,const GasStep& state,StepLog& log) {
+static bool measure(Resident& run,const GasStep& state,StepLog& log) {
   const auto a=view(run);
   if(!a.trial.f || !state.monitor || !state.absolute ||
      (a.layout.tcr && (!state.reactors.sample || !state.reactors.choice)))return false;
@@ -196,8 +216,28 @@ bool observe(Resident& run,const GasStep& state,StepLog& log) {
     state.flow.storage,state.patch,state.monitor);
   if(cudaGetLastError()!=cudaSuccess)return false;
   block_report<<<1,tile,0,a.work.stream>>>(cells,blocks,state.flow.geo,log.control.immersed,state.monitor);
-  return cudaGetLastError()==cudaSuccess &&
+  return cudaGetLastError()==cudaSuccess;
+}
+
+bool observe(Resident& run,const GasStep& state,StepLog& log) {
+  return measure(run,state,log) &&
          read_scalars(run,&log.totals,state.monitor,sizeof(Observation)) && !log.totals.bad;
+}
+
+bool observe(Domain& d,StepLog& log,Observation* partial) {
+  const int n=int(d.tiles.size());
+  for(int r=0;r<n;++r) {
+    const auto& b=d.tiles[r];
+    if(!measure(*b.run,*b.gas,log))return false;
+    summarize<<<1,1,0,d.stream>>>(b.gas->monitor,b.gas->control,d.observations,r);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  finish_domain<<<1,1,0,d.stream>>>(d.observations,n);
+  if(cudaGetLastError()!=cudaSuccess ||
+     !read_scalars(d.root(),d.reports.data(),d.observations,(n+1)*sizeof(O)))return false;
+  for(int r=0;r<n;++r)partial[r]=d.reports[r];
+  log.totals=d.reports[n];
+  return !log.totals.bad;
 }
 
 }  // namespace hundun::detail::device
