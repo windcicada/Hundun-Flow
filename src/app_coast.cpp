@@ -55,9 +55,9 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   std::string file,sha,phase,closure,backend="auto",thermal="auto",limiter="shared";
   int device_ranks=0;
   if ((options.use_cuda || options.resident_cuda) && (MPI_Comm_size(comm,&device_ranks)!=MPI_SUCCESS ||
-                           (device_ranks!=1 && !(options.resident_cuda && device_ranks==2)) ||
+                           (device_ranks!=1 && !options.resident_cuda) ||
                            !original || coupled || variable || input.shared)) {
-    if(!a.rank)std::fprintf(stderr,"CUDA requires original JL4 gas, one rank or two x slabs in resident mode\n");
+    if(!a.rank)std::fprintf(stderr,"CUDA requires original JL4 gas and resident mode for multiple ranks\n");
     return {StatusCode::invalid_case,10511U};
   }
   a.acoustic=options.acoustic;

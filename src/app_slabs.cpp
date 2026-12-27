@@ -16,7 +16,7 @@ using slab::share;
 using slab::together;
 namespace {
 
-// Both ranks keep their original reader, boundary labels and checkpoint
+// All ranks keep their original reader, boundary labels and checkpoint
 // ownership. Only rank zero opens the GPU. Static arrays are transferred
 // once at setup. During a step the host exchanges diagnostic records only.
 struct Entry {
@@ -26,8 +26,8 @@ struct Entry {
   bool saved;
 };
 
-bool exchange(BlockArray& b,int sender,MPI_Comm comm) {
-  return std::visit([&](auto& v){return share(v.data(),v.size(),sender,comm);},b.values);
+bool exchange(CoastBlock& a,BlockArray& b,int owner,bool publish) {
+  return std::visit([&](auto& v){return slab::transfer(a,v.data(),v.size(),owner,publish);},b.values);
 }
 
 bool describe(CoastBlock& a,std::vector<Entry>& tables) {
@@ -52,10 +52,10 @@ bool describe(CoastBlock& a,std::vector<Entry>& tables) {
   return !tables.empty() && tables.size()<INT_MAX/sizeof(Entry);
 }
 
-void configure(CoastBlock& b,const CoastBlock& a,int nx,const std::vector<Entry>& list) {
-  b.rank=1;
-  b.blocks_x=2; b.blocks_z=1;
-  b.nx=nx; b.ny=a.ny; b.nz=a.nz;
+void configure(CoastBlock& b,const CoastBlock& a,int rank,int nx,int nz,const std::vector<Entry>& list) {
+  b.rank=rank;
+  b.blocks_x=a.blocks_x; b.blocks_z=a.blocks_z;
+  b.nx=nx; b.ny=a.ny; b.nz=nz;
   b.sy=b.nx+4; b.sz=b.sy*(b.ny+4); b.n=b.sz*(b.nz+4);
   b.dt=a.dt; b.small=a.small;
   b.pdf=a.pdf;
@@ -76,92 +76,131 @@ void configure(CoastBlock& b,const CoastBlock& a,int nx,const std::vector<Entry>
   }
 }
 
-bool clone_peer(CoastBlock& a,std::unique_ptr<CoastBlock>& mirror,std::vector<std::string>& state) {
+bool clone_readers(CoastBlock& a,GasRun& g) {
+  const int ranks=a.blocks_x*a.blocks_z;
   char processor[MPI_MAX_PROCESSOR_NAME+1]{},leader[MPI_MAX_PROCESSOR_NAME+1]{};
   int len=0;
   if(MPI_Get_processor_name(processor,&len)!=MPI_SUCCESS)return false;
   if(!a.rank)std::copy_n(processor,len,leader);
-  int dims[]={a.nx,a.ny,a.nz};
-  if(!share(leader,sizeof(leader),0,a.comm) || !share(dims,3,1,a.comm))return false;
-  std::vector<Entry> tables;
+  if(!share(leader,sizeof(leader),0,a.comm))return false;
+
+  std::vector<Entry> local;
+  std::vector<std::array<int,4>> metadata;
+  std::vector<std::vector<Entry>> tables;
   if(!together(a,"shape",[&]{
-    return !std::strcmp(processor,leader) && a.nx>=2 && a.ny==dims[1] && a.nz==dims[2] &&
+    if(a.rank) {
+      if(!describe(a,local))return false;
+      for(const auto& e:local)if(e.saved)g.output_keys.emplace_back(e.name);
+    } else {
+      metadata.resize(ranks);
+      tables.resize(ranks-1);
+      g.peers.resize(ranks-1);
+      g.partial.resize(ranks);
+    }
+    return !std::strcmp(processor,leader) && a.nx>=2 && a.nz>=2 &&
            a.use_ij && !a.reuse_amg && !a.shared && !a.variable_gas && !a.liquid &&
            a.acoustic && a.mean_outlet && !a.radiation_outlet &&
-           a.n==device::Shape{a.nx,a.ny,a.nz}.full() && (!a.rank || describe(a,tables));
+           a.n==device::Shape{a.nx,a.ny,a.nz}.full();
   }))return false;
-  int count=int(tables.size());
-  if(!share(&count,1,1,a.comm) || !together(a,"entries",[&]{
-    tables.resize(count);
-    return true;
-  }) || !share(tables.data(),tables.size(),1,a.comm))return false;
-  if(!together(a,"mirror",[&]{
-    // Use one manifest from the original owner, including on recovery
-    // when record order can differ between native checkpoint files.
-    for(const auto& e:tables)if(e.saved)state.emplace_back(e.name);
-    if(!a.rank) {
-      mirror=std::make_unique<CoastBlock>(a.comm);
-      configure(*mirror,a,dims[0],tables);
+  std::array<int,4> shape{a.nx,a.ny,a.nz,int(local.size())};
+  if(MPI_Gather(shape.data(),4,MPI_INT,metadata.data(),4,MPI_INT,0,a.comm)!=MPI_SUCCESS)return false;
+
+  if(!together(a,"shape compatibility",[&]{
+    if(!a.rank)for(int r=1;r<ranks;++r) {
+      const auto& e=metadata[r];
+      if(e[0]!=metadata[r%a.blocks_x][0] || e[1]!=a.ny ||
+         e[2]!=metadata[(r/a.blocks_x)*a.blocks_x][2] || e[3]<1)return false;
+      tables[r-1].resize(e[3]);
     }
     return true;
   }))return false;
-  auto& peer=a.rank ? a : *mirror;
-  std::size_t fields=0;
-  for(const auto& e:tables) {
-    if(!exchange(peer.arrays.at(e.name),1,a.comm))return false;
-    fields+=std::size_t(e.count)*(e.type==2 ? sizeof(double) : sizeof(float));
+
+  // Recover each owner's actual record order, including a restart with
+  // different native ordering or rank-zero-only RNG records.
+  if(a.rank) {
+    if(!slab::transfer(a,local.data(),local.size(),a.rank,false))return false;
+  } else for(int r=1;r<ranks;++r) {
+    auto& t=tables[r-1];
+    if(!slab::transfer(a,t.data(),t.size(),r,false))return false;
   }
-  if(!a.rank)std::printf("CUDA_DOMAIN peer_setup_arrays_B=%llu output_fields=%zu\n",
-                         (unsigned long long)fields,state.size());
+  if(!together(a,"mirror",[&]{
+    if(!a.rank)for(int r=1;r<ranks;++r) {
+      auto& b=g.peers[r-1];
+      for(const auto& e:tables[r-1])if(e.saved)b.keys.emplace_back(e.name);
+      b.mesh=std::make_unique<CoastBlock>(a.comm);
+      configure(*b.mesh,a,r,metadata[r][0],metadata[r][2],tables[r-1]);
+    }
+    return true;
+  }))return false;
+  if(a.rank) {
+    for(const auto& e:local)if(!exchange(a,a.arrays.at(e.name),a.rank,false))return false;
+  } else for(int r=1;r<ranks;++r) {
+    auto& b=g.peers[r-1];
+    std::size_t fields=0;
+    for(const auto& e:tables[r-1]) {
+      if(!exchange(a,b.mesh->arrays.at(e.name),r,false))return false;
+      fields+=std::size_t(e.count)*(e.type==2 ? sizeof(double) : sizeof(float));
+    }
+    std::printf("CUDA_DOMAIN peer_setup_arrays_B=%llu output_fields=%zu rank=%d shape=%dx%dx%d\n",
+                (unsigned long long)fields,b.keys.size(),r,b.mesh->nx,b.mesh->ny,b.mesh->nz);
+  }
   return true;
 }
 
 }  // namespace
 
-bool GasRun::bind_pair(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) {
-  peer_state.clear();
-  if(!clone_peer(a,mirror,peer_state))return false;
+bool GasRun::bind_grid(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) {
+  if(!clone_readers(a,*this))return false;
   return together(a,"connect",[&]{
     data.motion.sweep.resize(c.sweeps);
     if(a.rank)return true;
-    if(!bind(a,c,m) || !adjacent.bind(*mirror,c,m))return false;
-    device::Slab slabs[]={{run.get(),&gas},{adjacent.run.get(),&adjacent.gas}};
-    domain.reset(device::connect(slabs,2));
-    if(domain)std::printf("CUDA_DOMAIN ranks=2 cards=1 root=0 x=%d+%d y=%d z=%d\n",
-                          a.nx,mirror->nx,a.ny,a.nz);
+    if(!bind(a,c,m))return false;
+    std::vector<device::Slab> slabs{{run.get(),&gas}};
+    for(auto& p:peers) {
+      if(!p.bind(*p.mesh,c,m))return false;
+      slabs.push_back({p.run.get(),&p.gas});
+    }
+    domain.reset(device::connect(slabs.data(),int(slabs.size()),a.blocks_x));
+    if(domain)std::printf("CUDA_DOMAIN ranks=%zu cards=1 root=0 blocks_x=%d blocks_z=%d\n",
+                          slabs.size(),a.blocks_x,a.blocks_z);
     return bool(domain);
   });
 }
 
-bool GasRun::advance_pair(CoastBlock& a,int step) {
+bool GasRun::advance_grid(CoastBlock& a,int step) {
   if(!together(a,"advance",[&]{
     if(a.rank)return true;
     return domain && device::committed(*run)==step && a.dt==gas.input.dt &&
-           device::advance_gas(*domain,data,partial) && device::committed(*run)==step+1;
+           device::advance_gas(*domain,data,partial.data()) && device::committed(*run)==step+1;
   }))return false;
-  // The original per-rank screen still reduces the physical observations.
-  // No field, active set, linear vector or matrix is gathered here.
+  // Preserve the original rank-local screen reductions. No field, active
+  // set, linear vector or matrix is gathered between consecutive steps.
+  const int n=int(sizeof(device::Observation));
   return share(&data.control,1,0,a.comm) && share(data.pdf,10,0,a.comm) &&
          share(data.motion.sweep.data(),data.motion.sweep.size(),0,a.comm) &&
-         share(&data.times,1,0,a.comm) && share(&partial[1],1,0,a.comm);
+         share(&data.times,1,0,a.comm) &&
+         MPI_Scatter(partial.data(),n,MPI_BYTE,&local,n,MPI_BYTE,0,a.comm)==MPI_SUCCESS;
 }
 
-bool GasRun::output_pair(CoastBlock& a,bool visit) {
-  // Both native ranks own the same schema except for rank zero's RNG.
-  // The caller has already updated each rank's clock, so no peer clock
-  // or immutable wall statistics are sent back from the device owner.
+bool GasRun::output_grid(CoastBlock& a,bool visit) {
   if(!together(a,"publish",[&]{
     if(a.rank)return true;
-    *mirror->i("istep")=*a.i("istep");
-    return device::publish_image(a,*run,gas,visit) &&
-           device::publish_image(*mirror,*adjacent.run,adjacent.gas,visit);
+    if(!device::publish_image(a,*run,gas,visit))return false;
+    for(auto& p:peers) {
+      *p.mesh->i("istep")=*a.i("istep");
+      if(!device::publish_image(*p.mesh,*p.run,p.gas,visit))return false;
+    }
+    return true;
   }))return false;
-  auto& target=a.rank ? a : *mirror;
-  for(const auto& key:peer_state)
-    if(!exchange(target.arrays.at(key),0,a.comm))return false;
-  if((visit || a.archive_absolute) && !exchange(target.arrays.at("absolute_p"),0,a.comm))return false;
-  if(visit && a.scheme_d)for(const auto* key:{"tcr_kappa","tcr_eta","tcr_status"})
-    if(!exchange(target.arrays.at(key),0,a.comm))return false;
+  auto publish=[&](CoastBlock& b,const std::vector<std::string>& keys){
+    for(const auto& key:keys)if(!exchange(a,b.arrays.at(key),b.rank,true))return false;
+    if((visit || a.archive_absolute) && !exchange(a,b.arrays.at("absolute_p"),b.rank,true))return false;
+    if(visit && a.scheme_d)for(const auto* key:{"tcr_kappa","tcr_eta","tcr_status"})
+      if(!exchange(a,b.arrays.at(key),b.rank,true))return false;
+    return true;
+  };
+  if(a.rank)return publish(a,output_keys);
+  for(auto& p:peers)if(!publish(*p.mesh,p.keys))return false;
   return true;
 }
 

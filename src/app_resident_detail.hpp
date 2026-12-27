@@ -25,24 +25,30 @@ struct GasBlock {
   bool bind(CoastBlock&,const CaseConfig&,const ReactingModel&);
 };
 
+// The GPU leader holds one original rank layout per nonlocal tile.
+// A reader keeps its own immutable tables, file names and sample clock.
+struct GasPeer : GasBlock {
+  std::unique_ptr<CoastBlock> mesh;
+  std::vector<std::string> keys;
+  std::vector<double> moments;
+};
+
 struct GasRun : GasBlock {
   device::StepLog data{};
-  GasBlock adjacent;
-  std::unique_ptr<CoastBlock> mirror;
+  std::vector<GasPeer> peers;
   std::unique_ptr<device::Domain,decltype(&device::disconnect)> domain{nullptr,device::disconnect};
-  device::Observation partial[2]{};
-  bool paired{};
-  std::vector<std::string> peer_state;
-
+  std::vector<device::Observation> partial;
+  device::Observation local{};
+  bool grouped{};
+  std::vector<std::string> output_keys;
   std::vector<ProbeReading> readings;
-  std::vector<double> peer_moments;
   bool bind_samples(CoastBlock&,const CoastCase&,const CoastSamples&);
   bool take_samples(CoastBlock&,const CoastCase&,const CaseConfig&);
   bool output_samples(CoastBlock&);
 
-  bool bind_pair(CoastBlock&,const CaseConfig&,const ReactingModel&);
-  bool advance_pair(CoastBlock&,int step);
-  bool output_pair(CoastBlock&,bool visit);
+  bool bind_grid(CoastBlock&,const CaseConfig&,const ReactingModel&);
+  bool advance_grid(CoastBlock&,int step);
+  bool output_grid(CoastBlock&,bool visit);
 
   bool open(CoastBlock&,const CaseConfig&,const ReactingModel&);
   Status advance(CoastBlock&,CaseConfig&,CoastStepLog&,LocalPhaseTimer<9U>&,bool trace);

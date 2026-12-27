@@ -19,7 +19,7 @@ using Word=unsigned long long;
 static_assert(sizeof(Word)==8 && alignof(Word)>=alignof(double));
 
 bool supports_image(const CoastBlock& a,Layout l) {
-  return a.rank>=0 && a.rank<a.blocks_x && a.blocks_z==1 && !a.routes &&
+  return a.rank>=0 && a.blocks_x>=1 && a.blocks_z>=1 && a.rank<1LL*a.blocks_x*a.blocks_z && !a.routes &&
          a.acoustic && a.mean_outlet && !a.radiation_outlet && !a.liquid &&
          !a.variable_gas && !a.shared && a.scheme_d!=a.archive_absolute &&
          a.pdf.fields==JlSpecies::fields && a.pdf.species==JlSpecies::count &&
@@ -42,8 +42,8 @@ T* plane(CoastBlock& a,const char* name,std::size_t count) {
 
 // Use fields() for all offsets. No arithmetic on the gauge, the double
 // acoustic inventory, enthalpy tails, signed roots or random words.
-// The clock owner updates istep, niter and dtim. This path does not sample
-// statistics, so fstat and the immutable tcr_map stay on the host.
+// The clock owner updates istep, niter and dtim. Separate online moments
+// publish on output. The original fstat and immutable tcr_map stay on the host.
 bool transfer_image(CoastBlock& a,Layout l,Fields f,bool publish) {
   if(!f.f || (l.tcr && (!f.root || !f.branch)))return false;
   const std::size_t n=a.n;

@@ -42,7 +42,7 @@ bool bind_block(GasBlock& b,CoastBlock& a,const CoastSamples& obs,
 }  // namespace
 
 bool GasRun::bind_samples(CoastBlock& a,const CoastCase& in,const CoastSamples& obs) {
-  std::vector<int> cells;
+  std::vector<int> cells,owners;
   if(!slab::together(a,"sample layout",[&]{
     if(in.turbread || a.has("inlet_blend") || a.has("heat_fg") ||
        !a.has("sample_clock") || in.turbstat!=a.has("sample_cells") ||
@@ -53,23 +53,33 @@ bool GasRun::bind_samples(CoastBlock& a,const CoastCase& in,const CoastSamples& 
       const auto& p=obs.locations[i];
       if(p.owner==a.rank)cells[i]=p.cell;
     }
-    if(paired && !a.rank && in.turbstat)peer_moments.resize(values(*mirror));
+    if(grouped && !a.rank) {
+      owners.resize(cells.size());
+      if(in.turbstat)for(auto& p:peers)p.moments.resize(values(*p.mesh));
+    }
     return true;
   }))return false;
-  if(paired) {
+  if(grouped) {
     // Only the owning reader knows the local fluid index of a probe.
-    if(!slab::share(cells.data(),cells.size(),1,a.comm))return false;
-    if(!a.rank)for(std::size_t i=0;i<cells.size();++i)
-      if(obs.locations[i].owner==0)cells[i]=obs.locations[i].cell;
-    if(in.turbstat && !slab::share(a.rank ? a.d("sample_cells") : peer_moments.data(),
-                                  a.rank ? values(a) : peer_moments.size(),1,a.comm))return false;
+    if(!cells.empty() && MPI_Reduce(cells.data(),owners.data(),int(cells.size()),MPI_INT,
+                                    MPI_MAX,0,a.comm)!=MPI_SUCCESS)return false;
+    if(!a.rank)cells.swap(owners);
+    if(in.turbstat) {
+      if(a.rank) {
+        if(!slab::transfer(a,a.d("sample_cells"),values(a),a.rank,false))return false;
+      } else for(auto& p:peers)
+        if(!slab::transfer(a,p.moments.data(),p.moments.size(),p.mesh->rank,false))return false;
+    }
   }
   return slab::together(a,"sample upload",[&]{
     if(a.rank)return true;
     if(!bind_block(*this,a,obs,cells,in.turbstat ? a.d("sample_cells") : nullptr))return false;
-    if(paired && !bind_block(adjacent,*mirror,obs,cells,
-                             in.turbstat ? peer_moments.data() : nullptr))return false;
-    return probe_index.size()+adjacent.probe_index.size()==readings.size();
+    auto total=probe_index.size();
+    for(auto& p:peers) {
+      if(!bind_block(p,*p.mesh,obs,cells,in.turbstat ? p.moments.data() : nullptr))return false;
+      total+=p.probe_index.size();
+    }
+    return total==readings.size();
   });
 }
 
@@ -86,9 +96,13 @@ bool GasRun::take_samples(CoastBlock& a,const CoastCase& in,const CaseConfig& c)
     if(probes)for(std::size_t i=0;i<b.points.size();++i)readings[b.probe_index[i]]=b.points[i];
     return true;
   };
-  if(!slab::together(a,"sample",[&]{return a.rank || (collect(*this) && (!paired || collect(adjacent)));}))
-    return false;
-  return !paired || !probes || slab::share(readings.data(),readings.size(),0,a.comm);
+  if(!slab::together(a,"sample",[&]{
+    if(a.rank)return true;
+    if(!collect(*this))return false;
+    for(auto& p:peers)if(!collect(p))return false;
+    return true;
+  }))return false;
+  return !grouped || !probes || slab::share(readings.data(),readings.size(),0,a.comm);
 }
 
 // Only explicit output requests need the full, unnormalised moments.
@@ -96,11 +110,15 @@ bool GasRun::output_samples(CoastBlock& a) {
   if(!slab::together(a,"sample publish",[&]{
     if(a.rank)return true;
     if(!device::inspect(*run,a.d("sample_cells"),sampling.moments,values(a)*sizeof(double)))return false;
-    return !paired || device::inspect(*adjacent.run,peer_moments.data(),adjacent.sampling.moments,
-                                      peer_moments.size()*sizeof(double));
+    for(auto& p:peers)
+      if(!device::inspect(*p.run,p.moments.data(),p.sampling.moments,
+                          p.moments.size()*sizeof(double)))return false;
+    return true;
   }))return false;
-  return !paired || slab::share(a.rank ? a.d("sample_cells") : peer_moments.data(),
-                                a.rank ? values(a) : peer_moments.size(),0,a.comm);
+  if(a.rank)return slab::transfer(a,a.d("sample_cells"),values(a),a.rank,true);
+  for(auto& p:peers)
+    if(!slab::transfer(a,p.moments.data(),p.moments.size(),p.mesh->rank,true))return false;
+  return true;
 }
 
 }  // namespace hundun::detail
