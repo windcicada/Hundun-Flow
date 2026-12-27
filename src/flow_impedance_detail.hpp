@@ -97,6 +97,22 @@ struct ImpedanceFace {
   double size;
 };
 
+template<class Grid>
+ImpedanceFace impedance_face(const Grid& g,const typename Grid::Views& vertex,int side,int p,int q) {
+  const int d=side/2, l=side%2 ? p : q, b=l+g.stride[d];
+  const int j=g.stride[(d+1)%3], k=g.stride[(d+2)%3];
+  typename Grid::Vector u{},v{};
+  for (int i=0;i<3;++i) {
+    const auto* x=vertex[i]+l;
+    u[i]=.5f*((x[0]-x[-j])+(x[-k]-x[-j-k]));
+    v[i]=.5f*((x[0]-x[-k])+(x[-j]-x[-j-k]));
+  }
+  const auto area=Grid::cross(u,v);
+  double square=0.;
+  for (float x:area) square+=double(x)*x;
+  return {p,q,d,l,b,side%2 ? 1.f : -1.f,area,std::sqrt(square)};
+}
+
 template<class View, class Boundary, class Grid, class Visit>
 bool impedance_faces(View& a,const Boundary& bc,const Grid& g,Visit visit,int kind=-2) {
   const typename Grid::Views vertex{a.f("xv"),a.f("yv"),a.f("zv")};
@@ -104,18 +120,7 @@ bool impedance_faces(View& a,const Boundary& bc,const Grid& g,Visit visit,int ki
   bc.faces([&](int side,int,int p,int q,int mark) {
     // MPI interfaces are -100. An open physical face can have a solid ghost.
     if (mark!=kind || g.flag[p]!=1) return;
-    const int d=side/2, l=side%2 ? p : q, b=l+g.stride[d];
-    const int j=g.stride[(d+1)%3], k=g.stride[(d+2)%3];
-    typename Grid::Vector u{},v{};
-    for (int i=0;i<3;++i) {
-      const auto* x=vertex[i]+l;
-      u[i]=.5f*((x[0]-x[-j])+(x[-k]-x[-j-k]));
-      v[i]=.5f*((x[0]-x[-k])+(x[-j]-x[-j-k]));
-    }
-    const auto area=Grid::cross(u,v);
-    double square=0.;
-    for (float x:area) square+=double(x)*x;
-    const ImpedanceFace f{p,q,d,l,b,side%2 ? 1.f : -1.f,area,std::sqrt(square)};
+    const auto f=impedance_face(g,vertex,side,p,q);
     if (!(f.size>0. && std::isfinite(f.size)) || !visit(f)) valid=false;
   });
   return a.minimum(valid ? 1.f : 0.f)>0.f;
