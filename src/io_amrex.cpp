@@ -79,6 +79,11 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   double cost[]{advance_seconds,communication,flux_seconds,io_seconds,sync_seconds,regrid_seconds,
                 collective_seconds,rss,max_reduce_seconds,peak_batch_seconds,leaf_steps,cell_steps};
   ax::ParallelDescriptor::ReduceRealMax(cost,12);
+  std::string diffusion;
+#ifndef AMREX_USE_GPU
+  if((monitor || diagnostics) && input.grid.transport)
+    diffusion=transport_rows(step,report.final_time);
+#endif
   auto status=output_collective_stage(run.comm,[&]() -> Status {
     if(run.rank) return {};
     if(!changes.empty()) {
@@ -95,6 +100,15 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
         return {StatusCode::io_failure,887U};
     }
     if(!monitor && !diagnostics) return {};
+    if(!diffusion.empty()) {
+      const auto f=path/"transport.csv";
+      if(!std::filesystem::exists(f))
+        diffusion="step,time_s,level,dx_m,dy_m,dz_m,leaf_volume_m3,leaf_mass_kg,fluctuation_J,"
+                  "max_mu_t_Pa_s,wall_sample_m,heat_in_J,shear_work_in_J,max_sum_J_kg_m2_s,"
+                  "max_hJ_W_m2,max_diffusion_s_inv,max_wave_s_inv\n"+diffusion;
+      if(!output_write_file(f,diffusion,true,&report.io_failure))
+        return {StatusCode::io_failure,887U};
+    }
     const auto file=path/"balance.csv";
     std::ostringstream b;
     b<<std::setprecision(17);

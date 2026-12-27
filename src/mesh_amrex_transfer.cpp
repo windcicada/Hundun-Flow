@@ -18,8 +18,19 @@ void GasHierarchy::interfaces() {
   correction=std::make_unique<ax::FluxRegister>(boxArray(1),DistributionMap(1),refRatio(0),1,width);
 }
 
-double GasHierarchy::ceiling(unsigned s) {
+double GasHierarchy::ceiling(unsigned s,double time) {
   double peak{};
+#ifndef AMREX_USE_GPU
+  if(input.grid.transport) {
+    for(int l=0;l<=finestLevel();++l) {
+      fill(l,s,time);
+      peak=std::max(peak,transport_rate(l,s));
+    }
+    return peak;
+  }
+#else
+  (void)time;
+#endif
   for(int l=0;l<=finestLevel();++l) peak=std::max(peak,rate(l,s));
   return peak;
 }
@@ -28,6 +39,9 @@ void GasHierarchy::fill(int lev,unsigned s,double t) {
   const auto start=MPI_Wtime();
   auto& data=levels[lev].stage(s);
   if(!lev) data.FillBoundary(Geom(lev).periodicity());
+#ifndef AMREX_USE_GPU
+  else if(levels[lev].support.isDefined()) prolong(s);
+#endif
   else {
     // Both inputs are stages at the same instant. Physical traces are
     // computed only by the gas boundary kernel. No exterior cells are read.

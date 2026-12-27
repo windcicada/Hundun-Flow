@@ -93,6 +93,16 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
                             const ax::DistributionMapping& dm) {
   level.define(ba,dm,Geom(lev),width,halo);
   if(input.grid.reaction) level.reacted.define(ba,dm,width,halo);
+#ifndef AMREX_USE_GPU
+  if(lev && (input.grid.transport || input.control.scheme==GasScheme::teno)) {
+    const auto& geom=Geom(lev);
+    level.support.define(ba,dm,1,halo);
+    // Valid cell or same-level image = 1, missing fine neighbor = 0,
+    // physical exterior = -1 (handled by the characteristic/wall trace).
+    level.support.BuildMask(geom.Domain(),geom.periodicity(),1,0,-1,1);
+    level.parents.define(ax::coarsen(ba,refRatio(0)),dm,width,(halo+1)/2+1);
+  }
+#endif
 }
 
 void GasHierarchy::MakeNewLevelFromScratch(int lev,double,const ax::BoxArray& ba,
@@ -168,7 +178,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
   step.boundary_change.resize(width);
   const bool reacting=input.grid.reaction;
   if(reacting) step.production.resize(width-5);
-  const double first=ceiling(0);
+  const double first=ceiling(0,control.time_s);
   double dt=std::min(cap,control.cfl/first);
   for(;;) {
     if(!(dt>0.) || !std::isfinite(dt)) return {StatusCode::rejected_step,854U};
@@ -179,6 +189,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     bool ok=true;
     step.wall_tails=0;
 #ifndef AMREX_USE_GPU
+    transport[0]=transport[1]={};
     if(reacting) {
       step.reaction={};
       std::fill(step.production.begin(),step.production.end(),0.);
@@ -188,9 +199,10 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
 #endif
     for(unsigned s=0;s<3 && ok;++s) {
       const auto clock=gas_stage(s,control.time_s,dt);
-      if(s || reacting) step.peak_cfl=std::max(step.peak_cfl,dt*ceiling(s));
+      if(s || reacting) step.peak_cfl=std::max(step.peak_cfl,dt*ceiling(s,clock.time_s));
       if(step.peak_cfl>1.) {ok=false;break;}
-      for(int lev=0;lev<=finestLevel();++lev) fill(lev,s,clock.time_s);
+      if(!input.grid.transport)  // transport fills the same halos in its CFL evaluation
+        for(int lev=0;lev<=finestLevel();++lev) fill(lev,s,clock.time_s);
       for(int lev=0;lev<=finestLevel() && ok;++lev) {
         auto& level=levels[lev];
         level.bad.setVal(0);
@@ -267,7 +279,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
 
 Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,ApplicationRunReport& report) {
   const auto& c=run.input;
-  if(c.control.scheme!=GasScheme::muscl || c.control.acoustic || c.grid.transport ||
+  if(c.control.scheme!=GasScheme::muscl || c.control.acoustic ||
      c.grid.surface_budget || c.channel.mapped || !c.areas.empty() || !c.velocity_file.empty() ||
      !c.mesh.axes_file.empty()) {
     if(!run.rank) std::fprintf(stderr,"Unsupported AMReX geometry, model or continuation\n");
@@ -277,7 +289,7 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
   auto status=output_create_directory(run.comm,run.rank,opts.run_directory,&report.io_failure);
   if(!status) return status;
 #ifdef AMREX_USE_GPU
-  if(run.size!=1 || !opts.resident_cuda || c.grid.reaction) return {StatusCode::invalid_case,892U};
+  if(run.size!=1 || !opts.resident_cuda || c.grid.reaction || c.grid.transport) return {StatusCode::invalid_case,892U};
   int argc{};
   char** argv{};
   auto* runtime=ax::Initialize(argc,argv,false,run.comm,[](){

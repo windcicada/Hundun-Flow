@@ -19,26 +19,16 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   const auto& gas=input.gas;
   const std::size_t ns=width-5;
   int failure{};
+  trial[lev]={};
   for(ax::MFIter m(state);m.isValid();++m) {
     if(failure) break;
-    const auto view=block_view(m.validbox(),m.fabbox(),g);
-    auto region=m.fabbox();
-    for(int d=0;d<3;++d) if(!g.isPeriodic(d)) {
-      region.setSmall(d,std::max(0,region.smallEnd(d)));
-      region.setBig(d,std::min(domain.bigEnd(d),region.bigEnd(d)));
-    }
-    const auto data=state.const_array(m);
+    MeshBlock view{};
+    GasGrid grid{};
+    if(!decode(lev,s,m,view,grid)) {failure=1;break;}
+    if(input.grid.transport) record_transport(lev,m,view,grid);
     const auto bad=level.bad.const_array(m);
-    traces.resize(m.fabbox().numPts());
-    fractions.resize(ns*traces.size());
-    for(ax::BoxIterator it(region);it.ok();++it) {
-      const auto i=view.offset(tuple(it()));
-      GasRecovery q{};
-      if(ns) q.primitive.fractions={fractions.data()+ns*i,ns};
-      const auto u=cell(data,it(),{scratch.data(),ns});
-      if(!gas.recover(u,q)) {failure=1;break;}
-      traces[i]=gas_face(u,q);
-    }
+    const bool masked=lev<finestLevel();
+    const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
     for(int d=0;d<3 && !failure;++d) {
       if(domain.length(d)==1) continue;
       const auto e=ax::IntVect::TheDimensionVector(d);
@@ -88,6 +78,20 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
                            side<0?right:left,d,side,flux,run.step.wall_tails);
         else status=gas_interface(gas,wave,normal,left,right,reconstruct,base_l,base_r,flux);
         if(!status) {failure=1;break;}
+        if(auto* tr=grid.transport) {
+          const auto l=side<0?i:i-e;
+          const auto r=side>0?i-e:i;
+          const auto li=view.offset(tuple(l)),ri=view.offset(tuple(r));
+          // Covered faces still update the coarse predictor. Their wall
+          // impulses are superseded by the fine faces in the physical budget.
+          const auto add=[&](){return tr->add(gas,grid,traces.data(),li,ri,d,side,flux,nullptr);};
+          if(side && masked && !active(l)) {
+            const auto saved=tr->stage;
+            status=add();
+            tr->stage=saved;
+          } else status=add();
+          if(!status) {failure=1;break;}
+        }
         run.step.downgraded_faces+=marked || flux.fallback!=GasFallback::none;
         dst(i,0)=flux.mass;
         dst(i,1)=flux.momentum.x;
@@ -95,6 +99,15 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         dst(i,3)=flux.momentum.z;
         dst(i,4)=flux.energy;
         for(int k=5;k<width;++k) dst(i,k)=flux.species.data[k-5];
+      }
+    }
+    if(auto* tr=grid.transport) {
+      auto& batch=trial[lev];
+      batch.enthalpy=std::max(batch.enthalpy,tr->stage.enthalpy_flux);
+      batch.defect=std::max(batch.defect,tr->stage.mass_defect);
+      for(int side=0;side<6;++side) {
+        batch.heat+=tr->stage.walls[side*5+3];
+        batch.work+=tr->stage.walls[side*5+4];
       }
     }
   }
@@ -150,6 +163,7 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
 }
 
 void GasHierarchy::integrate(int lev,GasStage clock) {
+  if(input.grid.transport) transport[lev].add(trial[lev],clock.integral_s());
   auto& level=levels[lev];
   const auto& g=Geom(lev);
   for(int d=0;d<3;++d) {

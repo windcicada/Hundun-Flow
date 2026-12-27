@@ -45,12 +45,24 @@ struct GasLevel {
   ax::MultiFab state,work[2],flux[3],reacted;
   bool after_reaction{};
   ax::iMultiFab bad;
+#ifndef AMREX_USE_GPU
+  ax::iMultiFab support;
+  ax::MultiFab parents;
+#endif
 #ifdef AMREX_USE_GPU
   ax::MultiFab primitive,workspace;
 #endif
   std::array<std::unique_ptr<ax::iMultiFab>,3> owner;
   ax::MultiFab& stage(unsigned s) { return s?work[(s-1)%2]:(after_reaction?reacted:state); }
   void define(const ax::BoxArray&,const ax::DistributionMapping&,const ax::Geometry&,int,int);
+};
+
+// Per-accepted-step diagnostics. Integrate rates only after a successful
+// stage, and report level-local resolved kinetic fluctuations on leaf cells.
+struct LevelTransport {
+  double volume{},mass{},momentum[3]{},energy{},sample{},area{},heat{},work{};
+  double eddy{},defect{},enthalpy{},diffusivity{},acoustic{};
+  void add(const LevelTransport&,double);
 };
 
 class GasHierarchy final : public ax::AmrCore {
@@ -99,7 +111,15 @@ class GasHierarchy final : public ax::AmrCore {
   bool synchronize();
   void accumulate(int lev,GasStage clock);
   void average(unsigned stage);
-  double ceiling(unsigned stage);
+  double ceiling(unsigned stage,double time=0.);
+#ifndef AMREX_USE_GPU
+  bool decode(int lev,unsigned stage,const ax::MFIter&,MeshBlock&,GasGrid&);
+  void prolong(unsigned stage);
+  double transport_rate(int lev,unsigned stage);
+  void record_transport(int lev,const ax::MFIter&,const MeshBlock&,const GasGrid&);
+  std::string transport_rows(std::uint64_t step,double time) const;
+  LevelTransport trial[2]{},transport[2]{},limits[2]{};
+#endif
   std::vector<GasFace> traces;
   std::vector<double> fractions,scratch;
   std::uint64_t attempts{}, replays{};

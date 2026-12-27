@@ -190,7 +190,7 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
     ax::MultiFab::Copy(levels[lev].state,valid,0,0,width,0);
   }
   if(top) interfaces();
-  if(!std::isfinite(ceiling(0))) return bad_archive;
+  if(!std::isfinite(ceiling(0,report.final_time))) return bad_archive;
   if(!run.rank) std::printf("GAS mesh=amrex restart=%llu levels=%d ranks=%d->%d\n",
     static_cast<unsigned long long>(report.accepted_steps),top+1,ranks,run.size);
   return {};

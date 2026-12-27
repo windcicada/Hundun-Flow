@@ -319,7 +319,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
     }
     ax::ParallelDescriptor::ReduceRealSum(delta.data(),width);
     ax::ParallelDescriptor::ReduceRealSum(scale.data(),width);
-    bool valid=std::isfinite(ceiling(0));
+    bool valid=std::isfinite(ceiling(0,time));
     for(int k=0;k<width;++k)
       if(!(std::abs(delta[k])<=1.e-11*std::max(1.,scale[k]))) valid=false;
     if(!valid) {
