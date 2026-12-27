@@ -8,6 +8,7 @@
 #include "device_domain.cuh"
 
 #include <cmath>
+#include <type_traits>
 #include <utility>
 
 namespace hundun::detail::device {
@@ -23,11 +24,9 @@ __global__ void select_field(TransportPart* part,int rank,float* plane) {
 }
 
 template<Update stage>
-__global__ void update(TransportGroup group,int count) {
-  const int rank=blockIdx.y,lane=blockIdx.z;
+__device__ void update_cell(const TransportGroup& group,int count,int rank,int lane,int i) {
   const auto& b=group.part[rank];
   const auto& g=b.grid;
-  const int i=blockIdx.x*blockDim.x+threadIdx.x;
   [[maybe_unused]] auto* x=b.x+lane*g.n;
   if constexpr(stage==Update::gather) {
     if(i<g.n)x[i]=b.field[lane*g.full+g.expand(i)];
@@ -61,14 +60,17 @@ __global__ void update(TransportGroup group,int count) {
   }
 }
 
+template<Update stage>
+__global__ void update(TransportGroup group,int count) {
+  update_cell<stage>(group,count,blockIdx.y,blockIdx.z,blockIdx.x*blockDim.x+threadIdx.x);
+}
+
 // The local dot follows the source k,j,i order. Each rank and each live
 // lane operate independently until the cross-rank reduction.
 template<Reduction op>
-__global__ void local(TransportGroup group) {
-  const int rank=blockIdx.x,lane=blockIdx.y;
+__device__ void reduce_rank(const TransportGroup& group,int rank,int lane,float* scratch) {
   if constexpr(op!=Reduction::initial && op!=Reduction::check)
     if(group.result->lane[lane].valid!=active)return;
-  __shared__ float scratch[2*threads];
   const auto& b=group.part[rank];
   const auto& g=b.grid;
   Vectors a(b.work,g.n,lane);
@@ -98,11 +100,16 @@ __global__ void local(TransportGroup group) {
   if(!threadIdx.x)group.partial[rank*width+lane]=make_float2(x,y);
 }
 
+template<Reduction op>
+__global__ void local(TransportGroup group) {
+  __shared__ float scratch[2*threads];
+  reduce_rank<op>(group,blockIdx.x,blockIdx.y,scratch);
+}
+
 // Each lane has one shared scalar history. No rank makes a local convergence
 // decision, including when its own initial residual is zero.
 template<Reduction op>
-__global__ void combine(TransportGroup group,Batch batch) {
-  const int lane=threadIdx.x;
+__device__ void combine_lane(const TransportGroup& group,const Batch& batch,int lane) {
   if(lane>=batch.count) {
     if constexpr(op==Reduction::initial) {
       group.result->lane[lane]={};
@@ -165,6 +172,12 @@ __global__ void combine(TransportGroup group,Batch batch) {
     if(!isfinite(x))out.valid=0;
   }
 }
+
+template<Reduction op>
+__global__ void combine(TransportGroup group,Batch batch) {
+  combine_lane<op>(group,batch,threadIdx.x);
+}
+
 __global__ void diagonal(TransportGroup group,Batch batch) {
   bool needed=false;
   for(int j=0;j<batch.count;++j)needed|=group.result->lane[j].valid==active;
@@ -186,10 +199,7 @@ __global__ void check_diagonal(TransportGroup group,Batch batch) {
 }
 
 template<bool first>
-__global__ void triangular(TransportGroup group,float small) {
-  const int lane=blockIdx.y;
-  if(group.result->lane[lane].valid!=active)return;
-  const auto& b=group.part[blockIdx.x];
+__device__ void substitute_rank(const TransportPart& b,int lane,float small) {
   Vectors a(b.work,b.grid.n,lane);
   // The last SpMV filled interface ghosts. They must not re-enter DILU.
   for(int q=threadIdx.x;q<b.grid.n;q+=threads)a.s[q]=0.f;
@@ -197,10 +207,15 @@ __global__ void triangular(TransportGroup group,float small) {
   substitute(b.grid,b.rows,b.diag,first ? a.p : a.r,a.s,small);
 }
 
+template<bool first>
+__global__ void triangular(TransportGroup group,float small) {
+  const int lane=blockIdx.y;
+  if(group.result->lane[lane].valid==active)
+    substitute_rank<first>(group.part[blockIdx.x],lane,small);
+}
+
 template<bool solution>
-__global__ void exchange(TransportGroup group) {
-  const int lane=blockIdx.y,i=blockIdx.x*blockDim.x+threadIdx.x;
-  if(i>=group.links || (!solution && group.result->lane[lane].valid!=active))return;
+__device__ void exchange_link(const TransportGroup& group,int lane,int i) {
   const auto h=group.link[i];
   const auto& src=group.part[h.source];
   const auto& dst=group.part[h.target];
@@ -212,17 +227,28 @@ __global__ void exchange(TransportGroup group) {
   }
 }
 
+template<bool solution>
+__global__ void exchange(TransportGroup group) {
+  const int lane=blockIdx.y,i=blockIdx.x*blockDim.x+threadIdx.x;
+  if(i>=group.links || (!solution && group.result->lane[lane].valid!=active))return;
+  exchange_link<solution>(group,lane,i);
+}
+
 template<bool first>
-__global__ void multiply(TransportGroup group) {
-  const int lane=blockIdx.z;
-  if(group.result->lane[lane].valid!=active)return;
-  const auto& b=group.part[blockIdx.y];
+__device__ void multiply_cell(const TransportPart& b,int lane,int i) {
   const auto& g=b.grid;
-  const int i=blockIdx.x*blockDim.x+threadIdx.x;
-  if(i>=g.inside)return;
   const int q=g.row(i);
   Vectors a(b.work,g.n,lane);
   (first ? a.v : a.t)[q]=action(b.rows[q],a.s,q,g.sy,g.sz);
+}
+
+template<bool first>
+__global__ void multiply(TransportGroup group) {
+  const int lane=blockIdx.z;
+  const auto& b=group.part[blockIdx.y];
+  const int i=blockIdx.x*blockDim.x+threadIdx.x;
+  if(i<b.grid.inside && group.result->lane[lane].valid==active)
+    multiply_cell<first>(b,lane,i);
 }
 
 // Kernel boundaries provide device-wide dependencies without spin waits
@@ -232,6 +258,8 @@ struct Solve {
   TransportGroup group;
   Batch batch;
   dim3 tiles,lanes,links;
+
+  bool running() const {return true;} // lane masks remain on device
 
   template<Reduction op>
   void reduce() const {
@@ -251,6 +279,82 @@ struct Solve {
     multiply<first><<<tiles,threads,0,stream>>>(group);
   }
 };
+
+// For a small pair, one CTA owns a lane across both ranks. No inter-CTA
+// barrier is needed: factorization is complete and publication waits for
+// the whole kernel. A finished lane exits without waiting for another RHS.
+struct Lane {
+  const TransportGroup& group;
+  const Batch& batch;
+  int lane;
+  float* scratch;
+
+  __device__ bool running() const {return group.result->lane[lane].valid==active;}
+
+  template<Reduction op>
+  __device__ void reduce() const {
+    for(int r=0;r<group.ranks;++r)reduce_rank<op>(group,r,lane,scratch);
+    // Thread zero produced this lane's partials in increasing rank order.
+    if(!threadIdx.x)combine_lane<op>(group,batch,lane);
+    __syncthreads();
+  }
+
+  template<Update stage>
+  __device__ void write() const {
+    for(int r=0;r<group.ranks;++r)
+      for(int i=threadIdx.x;i<group.part[r].grid.inside;i+=threads)
+        update_cell<stage>(group,batch.count,r,lane,i);
+    __syncthreads();
+  }
+
+  template<bool first>
+  __device__ void apply() const {
+    for(int r=0;r<group.ranks;++r)
+      substitute_rank<first>(group.part[r],lane,batch.small);
+    // Each substitute ends with a block barrier. Exchange only after both
+    // rank-local triangular solves, then expose both halos before SpMV.
+    for(int i=threadIdx.x;i<group.links;i+=threads)exchange_link<false>(group,lane,i);
+    __syncthreads();
+    for(int r=0;r<group.ranks;++r)
+      for(int i=threadIdx.x;i<group.part[r].grid.inside;i+=threads)
+        multiply_cell<first>(group.part[r],lane,i);
+    __syncthreads();
+  }
+};
+
+// One iteration order for the launch-based and in-CTA schedules. Instantiate
+// each in its own CUDA execution space, with the original per-lane controls.
+template<class Schedule>
+__host__ __device__ void iterate(const Schedule& op,unsigned cap) {
+#ifdef __CUDA_ARCH__
+  constexpr bool here=std::is_same_v<Schedule,Lane>;
+#else
+  constexpr bool here=std::is_same_v<Schedule,Solve>;
+#endif
+  if constexpr(here) {
+    for(unsigned i=0;i<cap && op.running();++i) {
+      op.template reduce<Reduction::rho>();
+      if(!op.running())break;
+      op.template write<Update::search>();
+      op.template apply<true>();
+      op.template reduce<Reduction::projection>();
+      if(!op.running())break;
+      op.template write<Update::first>();
+      op.template apply<false>();
+      op.template reduce<Reduction::omega>();
+      if(!op.running())break;
+      op.template write<Update::second>();
+      op.template reduce<Reduction::peak>();
+      if(op.batch.allow_best)op.template write<Update::best>();
+    }
+  }
+}
+
+__global__ void solve_lane(TransportGroup group,Batch batch) {
+  __shared__ float scratch[2*threads];
+  const int lane=blockIdx.x;
+  iterate(Lane{group,batch,lane,scratch},batch.control[lane].limit);
+}
 
 }  // namespace
 
@@ -273,20 +377,11 @@ bool solve_partitions(cudaStream_t stream,TransportGroup g,const Batch& batch) {
   solve.reduce<Reduction::initial>();
   diagonal<<<g.ranks,threads,0,stream>>>(g,batch);
   check_diagonal<<<1,width,0,stream>>>(g,batch);
-  // Launch bounds come from the case. A completed lane is masked across
-  // all ranks, including its exchange slots and its saved solution.
-  for(unsigned i=0;i<cap;++i) {
-    solve.reduce<Reduction::rho>();
-    solve.write<Update::search>();
-    solve.apply<true>();
-    solve.reduce<Reduction::projection>();
-    solve.write<Update::first>();
-    solve.apply<false>();
-    solve.reduce<Reduction::omega>();
-    solve.write<Update::second>();
-    solve.reduce<Reduction::peak>();
-    if(batch.allow_best)solve.write<Update::best>();
-  }
+  // Keep rank-level parallelism for larger partitions. The small-pair
+  // limit is on compact cells per thread, not on Krylov iterations.
+  if(g.ranks==2 && g.largest<=32*threads)
+    solve_lane<<<batch.count,threads,0,stream>>>(g,batch);
+  else iterate(solve,cap);
   exchange<true><<<solve.links,threads,0,stream>>>(g);
   solve.reduce<Reduction::check>();
   solve.write<Update::publish>();
