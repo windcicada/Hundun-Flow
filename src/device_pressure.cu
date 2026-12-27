@@ -376,7 +376,8 @@ __device__ PressureTotals sample_cell(const Step& s,const FlowGeometry& m,const 
   return sum;
 }
 __global__ void measure(Step s,FlowGeometry m,Projection a,PressureTotals* partial) {
-  reduce(sample_cell(s,m,a,index()),partial+blockIdx.x);
+  auto sum=sample_cell(s,m,a,index());
+  reduce(sum,partial+blockIdx.x);
 }
 
 // The spatial IJ permutation preserves the single-grid x-fast reduction

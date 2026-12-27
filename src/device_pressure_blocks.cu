@@ -78,26 +78,28 @@ __global__ void transfer(PressureGrid a) {
   const auto e=a.links[i];
   Interface q{};
   if(!decode(a,e,q)) {atomicOr(a.fault,1);return;}
-  const auto& u=a.tiles[e.source];
-  const auto& v=a.tiles[e.target];
-  const auto& b=u.step.work.grid;
-  const auto& c=v.step.work.grid;
-  const auto& src=u.step.trial;
-  const auto& dst=v.step.trial;
   if constexpr(pass==Pass::route) {
     const unsigned bit=1u<<(2*q.axis+q.side);
     if(atomicOr(&a.cell[q.global].received,bit)&bit)atomicOr(a.fault,2);
-  } else if constexpr(pass==Pass::increment) {
-    dst.f[3*c.full+q.to]=src.f[3*b.full+q.from];
-    v.projection.remainder[q.to]=u.projection.remainder[q.from];
   } else {
-    // Oriented flux is indexed by the positive-side cell on BOTH blocks.
-    // The negative-side owner writes its own high face during correction.
-    if(!q.side) {
-      const int h=q.axis==0?1:q.axis==1?b.nx+4:(b.nx+4)*(b.ny+4);
-      dst.face[q.axis*c.full+c.owner(q.right)]=src.face[q.axis*b.full+q.from+h];
+    const auto& u=a.tiles[e.source];
+    const auto& v=a.tiles[e.target];
+    const auto& b=u.step.work.grid;
+    const auto& c=v.step.work.grid;
+    const auto& src=u.step.trial;
+    const auto& dst=v.step.trial;
+    if constexpr(pass==Pass::increment) {
+      dst.f[3*c.full+q.to]=src.f[3*b.full+q.from];
+      v.projection.remainder[q.to]=u.projection.remainder[q.from];
+    } else {
+      // Oriented flux is indexed by the positive-side cell on BOTH blocks.
+      // The negative-side owner writes its own high face during correction.
+      if(!q.side) {
+        const int h=q.axis==0?1:q.axis==1?b.nx+4:(b.nx+4)*(b.ny+4);
+        dst.face[q.axis*c.full+c.owner(q.right)]=src.face[q.axis*b.full+q.from+h];
+      }
+      dst.p[q.to]=src.p[q.from];
     }
-    dst.p[q.to]=src.p[q.from];
   }
 }
 
