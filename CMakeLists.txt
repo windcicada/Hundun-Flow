@@ -23,7 +23,11 @@ if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)
   if(NOT CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
     message(FATAL_ERROR "CUDA operators require the NVIDIA CUDA compiler")
   endif()
-  add_library(hundun_cuda STATIC src/device_cuda.cu src/device_resident.cu)
+  add_library(hundun_cuda STATIC
+    src/device_cuda.cu
+    src/device_pressure.cu
+    src/device_resident.cu
+  )
   set_target_properties(hundun_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON
     CUDA_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
   target_compile_options(hundun_cuda PRIVATE --fmad=false --ftz=false --prec-div=true --prec-sqrt=true)

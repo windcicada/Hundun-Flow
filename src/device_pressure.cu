@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+#include <cuda_runtime.h>
+#include "device_state.cuh"
+#include "device_pressure_detail.hpp"
+
+namespace hundun::detail::device {
+namespace {
+constexpr int threads=128;
+int blocks(int n) {return (n+threads-1)/threads;}
+__device__ int index() {return int(blockDim.x*blockIdx.x+threadIdx.x);}
+__device__ int stride(const Mesh& g,int d) {
+  return d==0 ? 1 : d==1 ? g.nx+4 : (g.nx+4)*(g.ny+4);
+}
+struct Vector {
+  float v[3];
+  __device__ float& operator[](int i) {return v[i];}
+  __device__ float operator[](int i) const {return v[i];}
+};
+__device__ Vector cross(Vector a,Vector b) {
+  return {{a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]}};
+}
+__device__ double norm(Vector a) {
+  return sqrt(double(a[0])*a[0]+double(a[1])*a[1]+double(a[2])*a[2]);
+}
+__device__ Vector area(const Mesh& g,const FlowGeometry& m,int d,int l) {
+  const int j=stride(g,(d+1)%3),k=stride(g,(d+2)%3);
+  Vector u,v;
+  for(int t=0;t<3;++t) {
+    const float* x=m.vertex[t]+l;
+    u[t]=.5f*((x[0]-x[-j])+(x[-k]-x[-j-k]));
+    v[t]=.5f*((x[0]-x[-k])+(x[-j]-x[-j-k]));
+  }
+  return cross(u,v);
+}
+__device__ float distance(const FlowGeometry& m,int l,int r) {
+  const float x=m.cell[0][r]-m.cell[0][l];
+  const float y=m.cell[1][r]-m.cell[1][l];
+  const float z=m.cell[2][r]-m.cell[2][l];
+  return sqrtf(x*x+y*y+z*z);
+}
+__device__ float mass_flux(int n,int l,int r,float w,Vector a,float rho,
+                           const float* past,const float* cur) {
+  Vector u;
+  for(int t=0;t<3;++t) {
+    const int i=l+t*n,j=r+t*n;
+    const float left=.5f*(past[i]+cur[i]),right=.5f*(past[j]+cur[j]);
+    u[t]=w*left+(1.f-w)*right;
+  }
+  return rho*u[0]*a[0]+rho*u[1]*a[1]+rho*u[2]*a[2];
+}
+__device__ bool open_face(int mark) {
+  return mark==-1 || mark==-14 || mark==-2;
+}
+__device__ bool boundary(int mark) {
+  return open_face(mark) || mark==-5 || mark==-50;
+}
+
+__global__ void predict(Step s,FlowGeometry m,Projection a,float dt) {
+  const auto& g=s.work.grid;
+  const int c=index();
+  if(c>=g.inside)return;
+  const int p=g.owner(c),n=g.full;
+  const int coordinate[]={c%g.nx,c/g.nx%g.ny,c/(g.nx*g.ny)};
+  const int size[]={g.nx,g.ny,g.nz};
+  for(int d=0;d<3;++d) {
+    const int h=stride(g,d);
+    for(int high=(coordinate[d]!=0);high<=1;++high) {
+      const auto& patch=m.patch[6*c+2*d+high];
+      const int mark=patch.mark,l=high?p:p-h,r=l+h;
+      const bool edge=!high || coordinate[d]+1==size[d];
+      if(edge ? !boundary(mark) : mark!=-100) {
+        atomicOr(a.fault,1);continue;
+      }
+      if(mark==-1)s.trial.rho[high?r:l]=patch.density;
+      const float w=m.weight[d][l];
+      const float rho=w*a.mid[l]+(1.f-w)*a.mid[r];
+      const auto* past=mark==-1?s.accepted.f:s.trial.f;
+      const bool cut=g.flag[l]!=1 || g.flag[r]!=1;
+      float value;
+      if(d==1 && !high && mark==-1 && m.prescribe_air) {
+        const int z=stride(g,2);
+        value=patch.density*patch.value[1]*(.5f*distance(m,l-1,l+1))*
+              (.5f*distance(m,l-z,l+z));
+      } else if(cut && !open_face(mark)) {
+        value=d==1 && m.inlet[r] && !g.flag[l] ? m.supply[r] : 0.f;
+      } else {
+        value=mass_flux(n,l,r,w,area(g,m,d,l),rho,past,s.trial.f);
+        const int i=edge?p:l,j=edge?p:r;
+        if((!edge || mark==-2) && g.flag[i]==1 && g.flag[j]==1) {
+          float change=0.f;
+          for(int t=0;t<3;++t) {
+            const float slope=w*a.gradient[t][i]+(1.f-w)*a.gradient[t][j];
+            change+=slope*(m.cell[t][r]-m.cell[t][l]);
+          }
+          value+=dt*m.metric[d][l]*(change-(s.trial.p[r]-s.trial.p[l]));
+        }
+      }
+      if(!isfinite(value))atomicOr(a.fault,2);
+      s.trial.face[n*d+r]=value;
+    }
+  }
+}
+
+// Each outlet flux has exactly one owner. Complete the new face plane
+// before computing continuity, which reads both orientations per cell.
+__global__ void impedance(Step s,FlowGeometry m,Projection a) {
+  const auto& g=s.work.grid;
+  const int c=index();
+  if(c>=g.inside)return;
+  const int p=g.owner(c);
+  if(g.flag[p]!=1)return;
+  for(int j=0;j<6;++j)if(m.patch[6*c+j].mark==-2) {
+    const int d=j/2,h=stride(g,d),l=j%2?p:p-h,r=l+h;
+    const double size=norm(area(g,m,d,l));
+    const float w=m.weight[d][l],gain=float(size/a.sound[p]);
+    const double rho=w*a.mid[l]+(1.f-w)*a.mid[r];
+    const double base=size*rho*(*s.trial.outlet);
+    const float mass=float((j%2?1.:-1.)*(base+double(gain)*s.trial.p[p]));
+    if(!(gain>0 && rho>0 && isfinite(mass)))atomicOr(a.fault,4);
+    s.trial.face[g.full*d+r]=mass;
+  }
+}
+
+__global__ void assemble(Step s,FlowGeometry m,Projection a,float dt) {
+  const auto& g=s.work.grid;
+  const int c=index();
+  if(c>=g.inside)return;
+  const int p=g.owner(c);
+  const float v=fabsf(g.volume[p]);
+  PressureRow row{};
+  if(g.flag[p]==1) {
+    const auto b=s.work.balance[c];
+    row.fixed=b.fixed;
+    row.rhs=v*b.rhs;
+    for(int i=0;i<6;++i) {
+      const int d=i%3,j=2*d+i/3,h=stride(g,d),l=j%2?p:p-h;
+      const int mark=m.patch[6*c+j].mark;
+      if(mark==-2)row.fixed+=float(norm(area(g,m,d,l))/a.sound[p]);
+      else if(mark==-100 && g.flag[j%2?p+h:p-h]==1) {
+        const float w=m.weight[d][l];
+        row.link[j]=m.metric[d][l]*(w*dt+(1.f-w)*dt);
+      }
+    }
+    row.center=row.fixed;
+    for(int j=0;j<6;++j)row.center+=row.link[j];
+    if(row.center==0. && row.rhs==0.)row.center=v;
+  } else row.center=v;
+  if(!(row.center>0. && isfinite(row.center) && isfinite(row.rhs)))atomicOr(a.fault,8);
+  a.rows[c]=row;
+}
+
+// Neumann copy precedes all velocity gradients. The low part of the
+// pressure increment is retained through differencing, including patches.
+__global__ void unpack(Step s,FlowGeometry m,Projection a,const double* x) {
+  const auto& g=s.work.grid;
+  const int c=index();
+  if(c>=g.inside)return;
+  const int p=g.owner(c);
+  float* dp=s.trial.f+3*g.full;
+  const double value=g.flag[p]==1?x[c]:0.;
+  const float upper=float(value),lower=float(value-upper);
+  if(!isfinite(upper) || !isfinite(lower))atomicOr(a.fault,16);
+  dp[p]=upper;a.remainder[p]=lower;
+  for(int j=0;j<6;++j)if(m.patch[6*c+j].mark!=-100) {
+    const int q=p+(j%2?1:-1)*stride(g,j/2);
+    dp[q]=upper;a.remainder[q]=lower;
+  }
+}
+__device__ float jump(const Mesh& g,const float* x,int r,int h,int mark) {
+  const int l=r-h;
+  if((g.flag[r]==1 && g.flag[l]!=0) || open_face(mark))return x[r]-x[l];
+  if(g.flag[r]==1)return g.flag[r+h]==1?x[r+h]-x[r]:0.f;
+  return g.flag[l-h]==1?x[l]-x[l-h]:0.f;
+}
+__global__ void correct(Step s,FlowGeometry m,Projection a,float dt) {
+  const auto& g=s.work.grid;
+  const int c=index();
+  if(c>=g.inside)return;
+  const int p=g.owner(c),n=g.full;
+  if(g.flag[p]!=1)return;
+  const float* dp=s.trial.f+3*n;
+  const float* low=a.remainder;
+  const double delta=double(dp[p])+low[p];
+  const auto& row=a.rows[c];
+  Vector tangent[3],df;
+  for(int d=0;d<3;++d) {
+    const int h=stride(g,d),r=p+h;
+    const int left=m.patch[6*c+2*d].mark,right=m.patch[6*c+2*d+1].mark;
+    if(right==-100 && g.flag[r]==1)
+      s.trial.face[d*n+r]-=row.link[2*d+1]*((dp[r]-dp[p])+(low[r]-low[p]));
+    for(int t=0;t<3;++t)tangent[d][t]=.5f*(m.cell[t][r]-m.cell[t][p-h]);
+    const float hi=jump(g,dp,r,h,right)+jump(g,low,r,h,right);
+    const float lo=jump(g,dp,p,h,left)+jump(g,low,p,h,left);
+    df[d]=.5f*(hi+lo);
+    for(int j=0;j<2;++j)if((j?right:left)==-2) {
+      const float gain=float(norm(area(g,m,d,j?p:p-h))/a.sound[p]);
+      float& mass=s.trial.face[d*n+(j?r:p)];
+      mass=float(mass+(j?gain:-gain)*delta);
+    }
+  }
+  const Vector i=tangent[0],j=tangent[1],k=tangent[2];
+  const Vector ci=cross(j,k),cj=cross(k,i),ck=cross(i,j);
+  const float det=i[0]*ci[0]+j[0]*cj[0]+k[0]*ck[0];
+  for(int t=0;t<3;++t) {
+    const float grad=df[0]*(ci[t]/det)+df[1]*(cj[t]/det)+df[2]*(ck[t]/det);
+    float& u=s.trial.f[t*n+p];
+    u-=dt/a.mid[p]*grad;
+    if(!isfinite(u))atomicOr(a.fault,32);
+  }
+  a.pressure[p]+=delta;
+  s.trial.p[p]=float(a.pressure[p]);
+  if(!isfinite(s.trial.p[p]))atomicOr(a.fault,32);
+}
+
+__device__ bool opened(const Mesh& g,const FlowGeometry& m,int p) {
+  const int x=p%(g.nx+4)-2,y=p/(g.nx+4)%(g.ny+4)-2,z=p/stride(g,2)-2;
+  const int k[]={x,y,z},n[]={g.nx,g.ny,g.nz},h[]={1,g.nx,g.nx*g.ny};
+  int c=0,face=-1;
+  for(int d=0;d<3;++d) {
+    if(k[d]>=0 && k[d]<n[d])c+=k[d]*h[d];
+    else {
+      if(face>=0 || k[d]<-1 || k[d]>n[d])return false;
+      face=2*d+(k[d]==n[d]);
+      if(face%2)c+=(n[d]-1)*h[d];
+    }
+  }
+  return face>=0 && g.flag[g.owner(c)] && open_face(m.patch[6*c+face].mark);
+}
+__global__ void mask(Step s,FlowGeometry m,int component) {
+  const auto& g=s.work.grid;
+  const int p=index();
+  if(p>=g.full || g.flag[p] || opened(g,m,p))return;
+  for(int t=0;t<3;++t)if(component==t || component==2)s.trial.f[p+t*g.full]=0.f;
+}
+__global__ void patch_values(Step s,FlowGeometry m,int t) {
+  const auto& g=s.work.grid;
+  const int c=index();
+  if(c>=g.inside)return;
+  const int p=g.owner(c),n=g.full;
+  float* u=s.trial.f;
+  for(int side=0;side<6;++side) {
+    const auto& b=m.patch[6*c+side];
+    if(b.mark==-100)continue;
+    const int d=side/2,q=p+(side%2?1:-1)*stride(g,d);
+    if(b.mark==-1 || b.mark==-14)u[t*n+q]=b.value[t];
+    else if(t==4)u[t*n+q]=u[t*n+p];
+    else if(b.mark==-5 || b.mark==-50)u[t*n+q]=b.value[t];
+    else if(b.mark==-2 && t==2) {
+      const int j=(d+1)%3,k=(d+2)%3;
+      for(int a=0;a<3;++a)u[a*n+q]=u[a*n+p];
+      if((side%2?-1.f:1.f)*u[d*n+p]>0.f) {
+        constexpr float cosine=-4.371138828673793e-8f;
+        const float val=u[k*n+p]+cosine*u[j*n+p];
+        u[d*n+q]=side%2?-0.f:0.f;
+        u[k*n+q]=float(double(val)-double(cosine)*u[j*n+p]);
+      }
+    }
+  }
+}
+
+// Each outer edge depends only on two completed physical patch planes.
+// Corners are the last cyclic interpolation (y,z) of three completed edges.
+__global__ void edges(Step s,FlowGeometry m,int t,bool corner) {
+  const auto& g=s.work.grid;
+  const int p=index();
+  if(p>=g.full)return;
+  const int k[]={p%(g.nx+4)-2,p/(g.nx+4)%(g.ny+4)-2,p/stride(g,2)-2};
+  const int n[]={g.nx,g.ny,g.nz};
+  int h[3]{},count=0;
+  for(int d=0;d<3;++d) {
+    if(k[d]<-1 || k[d]>n[d])return;
+    if(k[d]==-1 || k[d]==n[d]) {h[d]=(k[d]==-1?1:-1)*stride(g,d);++count;}
+  }
+  if(count!=(corner?3:2))return;
+  float* x=s.trial.f+t*g.full;
+  const int d=corner?1:!h[0]?1:!h[1]?2:0;
+  const int a=h[d],b=h[(d+1)%3],c=h[(d+2)%3];
+  const float l=distance(m,p,p+a),r=distance(m,p,p+b);
+  if(!corner)x[p]=(l*x[p+b]+r*x[p+a])/(l+r);
+  else {
+    const float v=distance(m,p,p+c);
+    x[p]=.5f*((l+r)*x[p+c]+(l+v)*x[p+b]+(r+v)*x[p+a])/(l+r+v);
+  }
+}
+__global__ void normal(Step s,FlowGeometry m,Projection a) {
+  const auto& g=s.work.grid;
+  const int c=index();
+  if(c>=g.inside)return;
+  const int p=g.owner(c),n=g.full;
+  if(g.flag[p]!=1)return;
+  for(int j=0;j<6;++j)if(m.patch[6*c+j].mark==-2) {
+    const int d=j/2,h=stride(g,d),l=j%2?p:p-h,r=l+h,q=j%2?r:l;
+    const float w=m.weight[d][l],rho=w*a.mid[l]+(1.f-w)*a.mid[r];
+    const auto v=area(g,m,d,l);
+    const double size=norm(v),den=(j%2?1.-w:double(w))*rho*size*size;
+    float* u=s.trial.f;
+    const double goal=s.trial.face[d*n+r];
+    const double scale=(goal-mass_flux(n,l,r,w,v,rho,u,u))/den;
+    if(!(den>0. && isfinite(scale))) {atomicOr(a.fault,64);continue;}
+    for(int t=0;t<3;++t)u[t*n+q]=float(u[t*n+q]+scale*v[t]);
+  }
+}
+bool ready(const Step& s,const FlowGeometry& m,const Projection& a) {
+  if(!s.trial.f || s.layout.flow<5 || !a.mid || !a.pressure || !a.rows ||
+     !a.remainder || !a.fault || !a.sound || !m.patch || !m.inlet || !m.supply)return false;
+  for(int t=0;t<3;++t)
+    if(!m.weight[t] || !m.metric[t] || !m.cell[t] || !m.vertex[t] || !a.gradient[t])return false;
+  return true;
+}
+}  // namespace
+
+bool predict_flux(Resident& r,const FlowGeometry& m,const Projection& a,float dt) {
+  auto s=view(r);
+  if(!ready(s,m,a) || !(dt>0.f))return false;
+  predict<<<blocks(s.work.grid.inside),threads,0,s.work.stream>>>(s,m,a,dt);
+  return cudaGetLastError()==cudaSuccess;
+}
+bool assemble_pressure(Resident& r,const FlowGeometry& m,const Projection& a,float dt) {
+  auto s=view(r);
+  if(!ready(s,m,a) || !(dt>0.f))return false;
+  const auto b=blocks(s.work.grid.inside);
+  impedance<<<b,threads,0,s.work.stream>>>(s,m,a);
+  if(cudaGetLastError()!=cudaSuccess || !project(r,dt))return false;
+  assemble<<<b,threads,0,s.work.stream>>>(s,m,a,dt);
+  return cudaGetLastError()==cudaSuccess;
+}
+bool correct_pressure(Resident& r,const FlowGeometry& m,const Projection& a,float dt,
+                      const double* solution) {
+  auto s=view(r);
+  if(!ready(s,m,a) || !(dt>0.f) || !solution)return false;
+  const auto& g=s.work.grid;
+  const auto stream=s.work.stream;
+  if(cudaMemsetAsync(s.trial.f+3*g.full,0,sizeof(float)*g.full,stream)!=cudaSuccess ||
+     cudaMemsetAsync(a.remainder,0,sizeof(float)*g.full,stream)!=cudaSuccess)return false;
+  unpack<<<blocks(g.inside),threads,0,stream>>>(s,m,a,solution);
+  if(cudaGetLastError()!=cudaSuccess)return false;
+  correct<<<blocks(g.inside),threads,0,stream>>>(s,m,a,dt);
+  return cudaGetLastError()==cudaSuccess;
+}
+
+bool finish_velocity(Resident& r,const FlowGeometry& m,const Projection& a) {
+  auto s=view(r);
+  if(!ready(s,m,a))return false;
+  const auto stream=s.work.stream;
+  const int all=blocks(s.work.grid.full),cells=blocks(s.work.grid.inside);
+  mask<<<all,threads,0,stream>>>(s,m,2);
+  for(int t=0;t<3;++t) {
+    patch_values<<<cells,threads,0,stream>>>(s,m,t);
+    edges<<<all,threads,0,stream>>>(s,m,t,false);
+    edges<<<all,threads,0,stream>>>(s,m,t,true);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  normal<<<cells,threads,0,stream>>>(s,m,a);
+  return cudaGetLastError()==cudaSuccess;
+}
+}  // namespace hundun::detail::device
