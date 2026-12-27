@@ -332,6 +332,8 @@
 | [`src/device_gas_bdf.cuh`](../src/device_gas_bdf.cuh) | 定温定密度气相反应器按线程束独立积分，使用可复用的摩尔量 BDF 工作区。 | [`Reactor`](../src/device_gas_bdf.cuh#L14)、[`advance_intervals`](../src/device_gas_bdf.cuh#L477) |
 | [`src/device_spray.cu`](../src/device_spray.cu) | 按实际液滴顺序归并各单元源量，分别保存蒸气通量和动能。 | [`deposit`](../src/device_spray.cu#L83)、[`apply`](../src/device_spray.cu#L47) |
 | [`src/device_spray.cuh`](../src/device_spray.cuh) | 未加权的单滴交换量、重数、单元范围和源项输出。 | [`Change`](../src/device_spray.cuh#L12)、[`Source`](../src/device_spray.cuh#L33) |
+| [`src/device_drop.cu`](../src/device_drop.cu) | 按同一物理时间步计算液滴温度、蒸发量及子滴状态。 | [`advance`](../src/device_drop.cu#L148)、[`evolve`](../src/device_drop.cu#L184) |
+| [`src/device_drop.cuh`](../src/device_drop.cuh) | 加热与破碎的输入状态、膜物性、局部气相黏度和结果。 | [`Parcel`](../src/device_drop.cuh#L11)、[`Environment`](../src/device_drop.cuh#L18)、[`Outcome`](../src/device_drop.cuh#L27) |
 | [`src/evap_layer_detail.hpp`](../src/evap_layer_detail.hpp) | 气液传热和厚膜蒸发的主机及设备共用计算。 | [`exchange`](../src/evap_layer_detail.hpp#L32) |
 | [`src/breakup_sgs_detail.hpp`](../src/breakup_sgs_detail.hpp) | 液滴亚格子破碎试验及双子滴抽样的共用计算。 | [`quantile`](../src/breakup_sgs_detail.hpp#L31)、[`evolve`](../src/breakup_sgs_detail.hpp#L69) |
 | [`src/mpi_compat_detail.hpp`](../src/mpi_compat_detail.hpp) | 仅为常驻程序使用的 Windows MPI 2 头调整只读发送缓冲区类型。 | [`hf_legacy_allreduce`](../src/mpi_compat_detail.hpp#L16) |

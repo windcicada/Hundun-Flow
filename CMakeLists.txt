@@ -60,6 +60,7 @@ if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY OR HUNDUN_CUDA_RUNNER)
     src/device_chem.cu
     src/device_cuda.cu
     src/device_domain.cu
+    src/device_drop.cu
     src/device_flow.cu
     src/device_gas.cu
     src/device_gmres.cu
