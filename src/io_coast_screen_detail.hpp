@@ -12,6 +12,7 @@
 
 namespace hundun::detail {
 
+namespace device { struct Observation; struct Times; }
 struct CoastBlock;
 struct FlowSweep;
 struct PdfResult;
@@ -27,6 +28,7 @@ struct CoastLogOptions {
   bool screen_enabled{true}, performance_monitor{}, debug_info{};
   std::array<int,8> seed{};
   std::vector<CoastPatchFlow> patches;
+  bool resident{};
   std::optional<double> inlet_target;
 };
 
@@ -60,6 +62,8 @@ public:
   bool open(CoastBlock&, const CoastLogOptions&, int initial_step);
   // Capture the imposed state immediately after prepare_flow, before chemistry.
   void capture_inlet(CoastBlock&);
+  // Only scalar reductions. Valid until the corresponding screen write.
+  void capture_device(const device::Observation&,const device::Times&,double seconds);
   // Collective. Supply the actual completed saves and the root's PDF solves.
   bool write(CoastBlock&, int step, float time, float dt_before,
              const std::vector<FlowSweep>& flow, const std::vector<PdfResult>& pdf,
@@ -72,6 +76,9 @@ private:
   double start_{}, last_{}, mass_{}, owner_mass_{};
   float inlet_{};
   bool captured_{};
+  const device::Observation* observed_{};
+  const device::Times* times_{};
+  double seconds_{};
 };
 
 } // namespace hundun::detail

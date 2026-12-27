@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+// Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
+
+
+#if defined(HUNDUN_COAST_RUNTIME) && defined(HUNDUN_CUDA)
+#include "app_resident_detail.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <exception>
+
+namespace hundun::detail {
+namespace {
+
+bool unsupported(const char* phase) {
+  std::fprintf(stderr,"cuda-resident: could not initialize %s for this JL4 gas case\n",phase);
+  return false;
+}
+
+PdfResult row(const device::Answer& value) {
+  return {value.iterations,value.initial,value.error,value.valid==1};
+}
+
+void mixing_report(CoastBlock& a,int step,const device::StepLog& log) {
+  using O=device::Observation;
+  const auto& r=log.chemistry;
+  const auto& obs=log.totals;
+  const auto* m=obs.mix;
+  const double v=m[O::volume];
+  char text[640]{};
+  std::snprintf(text,sizeof(text),
+      "TCR SCHEME D step=%9d known/free/changed/gradient/risk/history= %d %d %d %d %d %d "
+      "sweeps=%d flips=%d energy= %.10e %.10e\n"
+      "TCR VOLUME MEAN kappa=%.12g var_Y_CH4_before=%.12g after=%.12g predicted=%.12g\n",
+      step,r.known,r.free,r.changed,obs.gradient,obs.risk,r.history,r.sweeps,r.flips,
+      r.initial,r.final,m[O::kappa]/v,m[O::before]/v,m[O::after]/v,m[O::predicted]/v);
+  a.tcr_report=text;
+  a.first_tcr_report=false;
+}
+
+void traffic(const device::Resident& run,int step) {
+  auto& l=device::ledger(run);
+  using U=device::Use;
+  auto& setup=l.use[int(U::setup)];
+  auto& advance=l.use[int(U::advance)];
+  auto& report=l.use[int(U::report)];
+  auto& output=l.use[int(U::output)];
+  std::printf("CUDA_RESIDENT cumulative step=%d peak_B=%llu initial_H2D_B=%llu "
+              "advance_H2D_B=%llu advance_D2H_B=%llu D2D_B=%llu reports_B=%llu "
+              "output_B=%llu waits=%u commits=%u discards=%u\n",step,
+              (unsigned long long)l.peak,(unsigned long long)setup.upload,
+              (unsigned long long)advance.upload,(unsigned long long)advance.download,
+              (unsigned long long)advance.local,(unsigned long long)report.download,
+              (unsigned long long)output.download,report.waits,l.commits,l.discards);
+}
+}  // namespace
+
+bool GasRun::open(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) try {
+  if(!a.local_transport() || !a.use_ij || a.reuse_amg || a.archive_absolute ||
+     a.has("sample_clock") || !a.mean_outlet || !a.acoustic || !a.scheme_d ||
+     random_seed_length()!=8 || *a.i("istep")!=c.step || c.sweeps<1)
+    return unsupported("pressure, history or random stream");
+  const device::Shape mesh{a.nx,a.ny,a.nz};
+  const device::Layout layout{a.pdf.state_width(),a.pdf.flow,a.pdf.species,a.pdf.fields,a.scheme_d};
+  std::vector<unsigned long long> image;
+  if(!device::pack_image(a,layout,image))return unsupported("native history");
+  device::Info info{};
+  run.reset(device::create(mesh,a.i("imbflag"),a.f("ajc"),layout,c.step,image.data(),
+                           image.size()*sizeof(image[0]),info));
+  if(!run)return unsupported("device or block");
+  device::Arena arena{*run};
+  if(!device::bind_transport(arena,a,c,m,gas))return unsupported("transport");
+  if(!device::bind_material(arena,a,c,m,gas))return unsupported("reactor");
+  if(!device::bind_motion(arena,a,c,m,gas))return unsupported("projection");
+  gas.generator=device::Generator::gfortran_xoshiro;
+  const int count=mesh.inside();
+  gas.monitor=arena.make<device::Observation>(device::monitor_blocks(count,gas.patch.count));
+  gas.reactors.sample=arena.make<device::material::MixSample>(count);
+  gas.flow.storage.budget=arena.make<device::material::Budget>(count);
+  if(!device::enable_timing(*run,c.sweeps))return unsupported("stream timing");
+  std::printf("CUDA_RESIDENT device=%s compute=%d.%d runtime=%d driver=%d cells=%d fluid=%d "
+              "gas=jl4 mixing=tcr integrator=bdf22 pressure=gmres50_diagonal "
+              "outlet=mean seed=gfortran_xoshiro fields=4\n",
+              info.name,info.major,info.minor,info.runtime,info.driver,count,info.fluid);
+  return true;
+} catch(const std::exception& e) {
+  std::fprintf(stderr,"cuda-resident setup: %s\n",e.what());
+  return false;
+}
+
+Status GasRun::advance(CoastBlock& a,CaseConfig& c,CoastStepLog& log,
+                       LocalPhaseTimer<9U>& timer,bool trace) try {
+  if(!run || !log.screen || device::committed(*run)!=c.step || a.dt!=gas.input.dt)
+    return {StatusCode::invalid_plan,10513U};
+  timer.phase(2U);
+  const double start=MPI_Wtime();
+  log.dt_before=a.dt;
+  if(!device::advance_gas(*run,gas,data)) {
+    std::fprintf(stderr,"cuda-resident: step=%d phase=%d batches=%d chemistry=%d "
+                 "cell=%d pressure=%d thermal=%d monitor=%d\n",c.step+1,int(data.phase),
+                 data.batches,data.chemistry.error,data.chemistry.cell,data.motion.fault,
+                 data.motion.thermal,data.totals.bad);
+    return {StatusCode::invalid_plan,10518U};
+  }
+  a.dt=gas.input.dt;
+  c.step=device::committed(*run);
+  c.time+=a.dt;
+  *a.i("istep")=c.step;
+  *a.f("dtim")=a.dt;
+  const double seconds=MPI_Wtime()-start;
+  timer.phase(3U);
+  std::copy_n(data.control.cour,3,a.f("cou"));
+  std::copy_n(data.control.diff,3,a.f("diffnum"));
+  std::copy_n(data.control.scale,46,a.f("rnorm"));
+  log.rows.clear();
+  unsigned pdf=0,flow=0;
+  for(const auto& b:data.pdf)for(const auto& r:b.lane) {
+    log.rows.push_back(row(r));
+    pdf+=r.iterations;
+  }
+  log.flow.assign(data.motion.sweep.size(),FlowSweep{});
+  for(std::size_t i=0;i<log.flow.size();++i) {
+    const auto& line=data.motion.sweep[i];
+    auto& out=log.flow[i];
+    out.velocity_tvd=true;
+    for(int j=0;j<4;++j) {
+      const auto& source=line.transport[j==3?4:j];
+      out.equation[j]=row(source);
+      flow+=source.iterations;
+    }
+    for(int j=0;j<line.solves;++j) {
+      auto& p=out.equation[4];
+      const auto& source=line.solve[j];
+      p.iterations+=source.iterations;
+      p.initial=source.initial;
+      p.error=source.error;
+      p.valid=source.valid;
+      flow+=source.iterations;
+    }
+    if(trace) {
+      const auto& b=line.balance[line.checks-1];
+      std::printf("CUDA_BALANCE step=%d outer=%zu corrections=%d rhs_kg_s=%.12g "
+                  "L1_kg_s=%.12g Hdot_kg_s=%.12g exit_kg_s=%.12g\n",
+                  c.step,i+1,line.solves,b.residual,b.absolute,b.storage,b.outflow);
+    }
+  }
+  mixing_report(a,c.step-1,data);
+  log.screen->capture_device(data.totals,data.times,seconds);
+  if(trace)std::fputs(a.tcr_report.c_str(),stdout);
+  using S=device::Stage;
+  const auto& r=data.chemistry;
+  const auto& t=data.times;
+  std::printf("COAST step=%d t=%.10g dt=%.10g pdf=%zu/%u defect=%.9g "
+              "active=%d bdf=%llu rhs=%llu jac=%llu limited=%d flow=%zu/%u "
+              "prepare_s=%.6f reacting_s=%.6f flow_s=%.6f total_s=%.6f\n",
+              c.step,c.time,a.dt,log.rows.size(),pdf,data.totals.defect,
+              r.active,r.steps,r.evaluations,r.jacobians,r.limited,5*log.flow.size(),flow,
+              t[S::boundary],t[S::transport]+t[S::mix]+t[S::react]+t[S::thermal],
+              t[S::momentum]+t[S::pressure],seconds);
+  if(trace)traffic(*run,c.step);
+  return {};
+} catch(const std::exception& e) {
+  std::fprintf(stderr,"cuda-resident step: %s\n",e.what());
+  return {StatusCode::invalid_plan,10518U};
+}
+
+bool GasRun::output(CoastBlock& a,bool visit) try {
+  if(!run || !device::publish_image(a,*run,gas,visit))return false;
+  traffic(*run,device::committed(*run));
+  return true;
+} catch(const std::exception& e) {
+  std::fprintf(stderr,"cuda-resident output: %s\n",e.what());
+  return false;
+}
+
+}  // namespace hundun::detail
+#endif

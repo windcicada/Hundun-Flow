@@ -132,8 +132,11 @@ __global__ void gather(Step a,Input in,Scratch s) {
   const int p=g.owner(i);
   const auto& m=*in.model;
   const Cell x(a,p);
-  x.close(m);
-  if(s.sample)s.sample[i]={};
+  const float defect=x.close(m);
+  if(s.sample) {
+    s.sample[i]={};
+    s.sample[i].defect=defect;
+  }
   if(!a.layout.tcr)return;
   Choice r{};
   r.code=safe;

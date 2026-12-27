@@ -56,7 +56,7 @@
 | [`src/app_archive_detail.hpp`](../src/app_archive_detail.hpp) | 关联研究算例的输入、日志与保存状态，声明原档打开和保存入口。 | [`CoastArchive`](../src/app_archive_detail.hpp#L13)、[`open_coast_archive`](../src/app_archive_detail.hpp#L28) |
 | [`src/app_case.cpp`](../src/app_case.cpp) | 分布式加载并编译算例，协调各进程的配置错误及输运参数变更核验。 | [`CaseCompiler::load_and_compile`](../src/app_case.cpp#L248)、[`CaseCompiler::validate_transport_change`](../src/app_case.cpp#L162) |
 | [`src/app_case_detail.hpp`](../src/app_case_detail.hpp) | 暴露测试用模型序列化、文件打开观察及失败进程记录。 | [`serialize_model_for_test`](../src/app_case_detail.hpp#L27)、[`set_file_open_observer_for_test`](../src/app_case_detail.hpp#L25) |
-| [`src/app_coast.cpp`](../src/app_coast.cpp) | 选择分区输入或研究原档，协调各进程的步进、保存和退出。 | [`run_coast`](../src/app_coast.cpp#L17) |
+| [`src/app_coast.cpp`](../src/app_coast.cpp) | 选择分区输入或研究原档，协调各进程的步进、保存和退出。 | [`run_coast`](../src/app_coast.cpp#L18) |
 | [`src/app_coast_spray_detail.hpp`](../src/app_coast_spray_detail.hpp) | 定义原始气液两相档案和共同步进所用的喷雾状态。 | [`SprayRun`](../src/app_coast_spray_detail.hpp#L13)、[`open_spray_archive`](../src/app_coast_spray_detail.hpp#L35) |
 | [`src/app_control_detail.hpp`](../src/app_control_detail.hpp) | 传递用户控制请求、进程状态和试算观察通知。 | [`application_requests`](../src/app_control_detail.hpp#L17)、[`ApplicationAttemptObserver`](../src/app_control_detail.hpp#L91) |
 | [`src/app_driver.cpp`](../src/app_driver.cpp) | 解析运行命令并校验输入输出目录，将算例分派至对应推进程序。 | [`run_application`](../src/app_driver.cpp#L493)、[`ApplicationService::validate_run_directories`](../src/app_driver.cpp#L435) |
@@ -82,7 +82,7 @@
 | [`src/app_step_detail.hpp`](../src/app_step_detail.hpp) | 声明单步时钟、随机种子、采样及求解器诊断记录。 | [`CoastStepLog`](../src/app_step_detail.hpp#L29)、[`sample_pdf`](../src/app_step_detail.hpp#L40) |
 | [`src/app_timing_detail.hpp`](../src/app_timing_detail.hpp) | 对应用阶段和局部任务分开累计经过时间。 | [`LocalPhaseTimer`](../src/app_timing_detail.hpp#L41)、[`measure_elapsed`](../src/app_timing_detail.hpp#L31) |
 | [`src/app_trial.cpp`](../src/app_trial.cpp) | 控制产品驱动的候选步、CFL 约束及失败后的再次尝试。 | [`ProductDriver::advance`](../src/app_trial.cpp#L177)、[`ProductDriver::Impl::try_step`](../src/app_trial.cpp#L37) |
-| [`src/main.cpp`](../src/main.cpp) | 初始化 MPI，解析命令并进入验证、运行或随机场数据导入路径。 | [`main`](../src/main.cpp#L233) |
+| [`src/main.cpp`](../src/main.cpp) | 初始化 MPI，解析命令并进入验证、运行或随机场数据导入路径。 | [`main`](../src/main.cpp#L235) |
 
 ### 字段、状态与执行计划
 
@@ -291,11 +291,11 @@
 | [`src/device_pressure.cu`](../src/device_pressure.cu) | 基于试算密度和面量装配投影，按双精度压力增量修正速度和通量。 | [`predict_flux`](../src/device_pressure.cu#L442)、[`assemble_pressure`](../src/device_pressure.cu#L448)、[`correct_pressure`](../src/device_pressure.cu#L457) |
 | [`src/device_pdf_detail.hpp`](../src/device_pdf_detail.hpp) | 定义 PDF 边界、扩散和随机源的只读输入与步内工作区。 | [`PdfTransport`](../src/device_pdf_detail.hpp#L18)、[`PdfScratch`](../src/device_pdf_detail.hpp#L32) |
 | [`src/device_pdf.cu`](../src/device_pdf.cu) | 按场重建均值及随机源，按遍装配多右端输运方程。 | [`seed_pdf`](../src/device_pdf.cu#L338)、[`prepare_pdf`](../src/device_pdf.cu#L358)、[`assemble_pdf`](../src/device_pdf.cu#L369) |
-| [`src/device_chem_detail.hpp`](../src/device_chem_detail.hpp) | 声明反应模型参数、混合输入、单元反应器及压缩队列工作区。 | [`Model`](../src/device_chem_detail.hpp#L20)、[`Interval`](../src/device_chem_detail.hpp#L39)、[`Scratch`](../src/device_chem_detail.hpp#L95) |
+| [`src/device_chem_detail.hpp`](../src/device_chem_detail.hpp) | 声明反应模型参数、混合输入、单元反应器及压缩队列工作区。 | [`Model`](../src/device_chem_detail.hpp#L20)、[`Interval`](../src/device_chem_detail.hpp#L39)、[`Scratch`](../src/device_chem_detail.hpp#L96) |
 | [`src/device_chem_rates.cuh`](../src/device_chem_rates.cuh) | 按气相机理的指定级数评价独立反应器源项。 | [`Rates`](../src/device_chem_rates.cuh#L9) |
 | [`src/device_chem_bdf.cuh`](../src/device_chem_bdf.cuh) | 保存每个反应器的变步长积分状态并推进。 | [`Bdf`](../src/device_chem_bdf.cuh#L14) |
 | [`src/device_mix.cuh`](../src/device_mix.cuh) | 计算局部混合响应、根历史与邻域候选。 | [`sample`](../src/device_mix.cuh#L27)、[`donor`](../src/device_mix.cuh#L63) |
-| [`src/device_thermo.cuh`](../src/device_thermo.cuh) | 反演物性并更新辅助场、物理场与能量。 | [`Cell`](../src/device_thermo.cuh#L15)、[`invert`](../src/device_thermo.cuh#L58)、[`project_h`](../src/device_thermo.cuh#L95) |
+| [`src/device_thermo.cuh`](../src/device_thermo.cuh) | 反演物性并更新辅助场、物理场与能量。 | [`Cell`](../src/device_thermo.cuh#L15)、[`invert`](../src/device_thermo.cuh#L61)、[`project_h`](../src/device_thermo.cuh#L98) |
 | [`src/device_chem.cu`](../src/device_chem.cu) | 按原时层调度混合、活跃反应器批次、反应回填和物性更新。 | [`mix`](../src/device_chem.cu#L264)、[`react`](../src/device_chem.cu#L292)、[`refresh`](../src/device_chem.cu#L315) |
 | [`src/device_flow_detail.hpp`](../src/device_flow_detail.hpp) | 声明动量与混合分数方程装配输入。 | [`FlowMaterial`](../src/device_flow_detail.hpp#L11) |
 | [`src/device_flow.cu`](../src/device_flow.cu) | 装配投影前的动量与标量线性系统。 | [`prepare_flow`](../src/device_flow.cu#L297)、[`assemble_flow`](../src/device_flow.cu#L304) |
@@ -313,8 +313,10 @@
 | [`src/device_material.cpp`](../src/device_material.cpp) | 根据运行机理、热力学表与根状态初始化常驻反应器和混合数据。 | [`bind_material`](../src/device_material.cpp#L97) |
 | [`src/device_input.cpp`](../src/device_input.cpp) | 从实际单块甲烷算例绑定输运控制、入口设置、粘性和工作场。 | [`bind_transport`](../src/device_input.cpp#L63) |
 | [`src/device_image.cpp`](../src/device_image.cpp) | 原生档和设备镜像双向映射，输出时另取绝压和在线根诊断。 | [`pack_image`](../src/device_image.cpp#L79)、[`publish_image`](../src/device_image.cpp#L87) |
-| [`src/device_monitor_detail.hpp`](../src/device_monitor_detail.hpp) | 单分区汇总字段、极值坐标和混合方差。 | [`Observation`](../src/device_monitor_detail.hpp#L11)、[`monitor_blocks`](../src/device_monitor_detail.hpp#L28)、[`observe`](../src/device_monitor_detail.hpp#L29) |
-| [`src/device_monitor.cu`](../src/device_monitor.cu) | 从实际库存和面通量核算步末收支，在设备端归约物理诊断。 | [`monitor_blocks`](../src/device_monitor.cu#L173)、[`observe`](../src/device_monitor.cu#L177) |
+| [`src/device_monitor_detail.hpp`](../src/device_monitor_detail.hpp) | 单分区汇总字段、极值坐标和混合方差。 | [`Observation`](../src/device_monitor_detail.hpp#L16)、[`monitor_blocks`](../src/device_monitor_detail.hpp#L31)、[`observe`](../src/device_monitor_detail.hpp#L32) |
+| [`src/device_monitor.cu`](../src/device_monitor.cu) | 从实际库存和面通量核算步末收支，在设备端归约物理诊断。 | [`monitor_blocks`](../src/device_monitor.cu#L175)、[`observe`](../src/device_monitor.cu#L179) |
+| [`src/app_resident_detail.hpp`](../src/app_resident_detail.hpp) | 将单分区常驻步接至原程序时间和写出调度。 | [`GasRun`](../src/app_resident_detail.hpp#L16) |
+| [`src/app_resident.cpp`](../src/app_resident.cpp) | 原算例读档后选择设备，提交气相步并发布状态、逐方程结果和日志。 | [`mixing_report`](../src/app_resident.cpp#L25)、[`traffic`](../src/app_resident.cpp#L42) |
 
 ### 线性系统与预条件
 
@@ -586,8 +588,8 @@
 | [`src/io_coast_samples.cpp`](../src/io_coast_samples.cpp) | 绑定恢复记录、定位探针，按接受步更新均值、二阶中心矩和探针。 | [`CoastSamples::bind`](../src/io_coast_samples.cpp#L128)、[`open`](../src/io_coast_samples.cpp#L150)、[`sample`](../src/io_coast_samples.cpp#L197) |
 | [`src/io_coast_samples_detail.hpp`](../src/io_coast_samples_detail.hpp) | 声明分区统计及采样时钟接口。 | [`CoastSamples`](../src/io_coast_samples_detail.hpp#L14) |
 | [`src/io_coast_save.cpp`](../src/io_coast_save.cpp) | 在保存事件协调各进程写出原格式重启、VisIt 及日志。 | [`save_coast_archive`](../src/io_coast_save.cpp#L57) |
-| [`src/io_coast_screen.cpp`](../src/io_coast_screen.cpp) | 追加 screen 和 timing.dat，输出方程残差、质量余额、场极值和保存事件。 | [`CoastScreen::open`](../src/io_coast_screen.cpp#L416)、[`CoastScreen::write`](../src/io_coast_screen.cpp#L520) |
-| [`src/io_coast_screen_detail.hpp`](../src/io_coast_screen_detail.hpp) | 约定日志路径、入口流量采样、CPU 计时及保存状态。 | [`CoastScreen`](../src/io_coast_screen_detail.hpp#L55)、[`CoastCpu`](../src/io_coast_screen_detail.hpp#L35) |
+| [`src/io_coast_screen.cpp`](../src/io_coast_screen.cpp) | 追加 screen 和 timing.dat，输出方程残差、质量余额、场极值和保存事件。 | [`CoastScreen::open`](../src/io_coast_screen.cpp#L425)、[`CoastScreen::write`](../src/io_coast_screen.cpp#L540) |
+| [`src/io_coast_screen_detail.hpp`](../src/io_coast_screen_detail.hpp) | 约定日志路径、入口流量采样、CPU 计时及保存状态。 | [`CoastScreen`](../src/io_coast_screen_detail.hpp#L57)、[`CoastCpu`](../src/io_coast_screen_detail.hpp#L37) |
 | [`src/io_coast_spray.cpp`](../src/io_coast_spray.cpp) | 读写原喷雾粒子与相间交换历史，核对槽号、时层和分区。 | [`read_coast_spray`](../src/io_coast_spray.cpp#L225)、[`write_coast_spray`](../src/io_coast_spray.cpp#L232) |
 | [`src/io_coast_spray_detail.hpp`](../src/io_coast_spray_detail.hpp) | 定义粒子重启数据与配套气相动量、质量和能量源历史。 | [`CoastSprayState`](../src/io_coast_spray_detail.hpp#L21)、[`CoastSprayHistory`](../src/io_coast_spray_detail.hpp#L12) |
 | [`src/io_coast_start.cpp`](../src/io_coast_start.cpp) | 将输入、网格、边界、原档或原生状态连接成可推进的 COAST 分区。 | [`open_coast_archive`](../src/io_coast_start.cpp#L172) |

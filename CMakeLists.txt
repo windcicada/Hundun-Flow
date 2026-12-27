@@ -96,6 +96,11 @@ set(hundun_coast
   src/spray_coast_motion.cpp
   src/spray_coast_step.cpp
   src/app_coast.cpp
+  src/app_resident.cpp
+  src/device_image.cpp
+  src/device_input.cpp
+  src/device_material.cpp
+  src/device_motion.cpp
   src/chem_link.cpp
   src/chem_link_rates.cpp
   src/chem_link_reactor.cpp
@@ -378,10 +383,6 @@ set(hundun_solver_sources
   src/flow_ibm_equations.cpp
   src/flow_ibm_pressure.cpp
   src/flow_initialization.cpp
-  src/device_motion.cpp
-  src/device_material.cpp
-  src/device_input.cpp
-  src/device_image.cpp
   src/device_run.cpp
   src/linsys_bicgstab.cpp
   src/linsys_fgmres.cpp

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 #include "io_coast_screen_detail.hpp"
+#include "device_resident_detail.hpp"
+#include "device_monitor_detail.hpp"
 #include "pdf_shared_detail.hpp"
 #include "chem_coast_detail.hpp"
 #include "io_coast_spray_detail.hpp"
@@ -73,10 +75,8 @@ void append_log(std::ofstream& stream, const fs::path& path, int initial, bool t
   if (!stream) throw std::runtime_error("cannot append log");
 }
 
-struct Budget {
-  enum Quantity { mass, outlet, owner_mass, net, fluid, signed_rate, absolute_rate,
-                  fuel_loss, face_inlet, face_fuel, vapor, nq };
-  enum Flux { inlet, fuel_in, fuel_out, immersed, power, nf };
+struct Budget : device::BudgetOrder {
+  static_assert(fields==device::Observation::fields);
   std::array<double,nq> sums{};
   std::array<float,nf> flows{};
   int owners{};
@@ -392,14 +392,23 @@ void print_cpu(std::ostream& out, const CoastCpu& cost) {
 }
 
 void print_timing(std::ostream& out, const CoastCpu& cost, int step, float time,
-                  float dt, float pressure, float cfl) {
+                  float dt, float pressure, float cfl,const device::Times* t,double wall) {
   const double stages=cost.momentum.mean()+cost.continuity.mean()+cost.boundary.mean()+
       cost.statistics.mean()+cost.scalar.mean()+cost.mixing.mean()+cost.reactor.mean()+
       cost.spray.mean();
   const double total=std::max(cost.flow.mean()+cost.pdf.mean(),stages);
-  const double cols[]={time,dt,total,cost.momentum.mean(),cost.continuity.mean(),
+  double cols[]={time,dt,total,cost.momentum.mean(),cost.continuity.mean(),
     cost.boundary.mean(),cost.statistics.mean(),cost.scalar.mean(),cost.mixing.mean(),
     cost.reactor.mean(),cost.pdf.mean(),cost.spray.mean(),pressure,cfl};
+  if(t) {
+    using S=device::Stage;
+    cols[2]=wall;
+    cols[3]=(*t)[S::momentum]; cols[4]=(*t)[S::pressure];
+    cols[5]=(*t)[S::boundary]; cols[6]=(*t)[S::observe];
+    cols[7]=(*t)[S::transport]; cols[8]=(*t)[S::mix];
+    cols[9]=(*t)[S::react]+(*t)[S::thermal];
+    cols[10]=cols[7]+cols[8]+cols[9];
+  }
   char text[64];
   std::snprintf(text,sizeof text,"%10d ",step);
   out<<text;
@@ -453,7 +462,10 @@ bool CoastScreen::open(CoastBlock& a, const CoastLogOptions& options, int initia
       }
       if (options.performance_monitor) {
         append_log(timing_,directory(root,"monitor")/"timing.dat",initial,true);
-        timing_<<"# step time dt total_cpu momentum continuity boundary\n"
+        if (options.resident)
+          timing_<<"# step time dt total_wall momentum pressure boundary\n"
+                   "# observation tpdf_scalar tpdf_mix reactor_and_thermal tpdf spray p_res cfl\n";
+        else timing_<<"# step time dt total_cpu momentum continuity boundary\n"
                  "# statistics tpdf_scalar tpdf_mix reactor tpdf spray p_res cfl\n";
         timing_.flush();
         ok=ok && timing_.good();
@@ -517,6 +529,14 @@ void CoastScreen::capture_inlet(CoastBlock& a) {
   captured_=true;
 }
 
+void CoastScreen::capture_device(const device::Observation& observation,
+                                 const device::Times& times,double seconds) {
+  observed_=&observation;
+  times_=&times;
+  seconds_=seconds;
+  captured_=true;
+}
+
 bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
                         const std::vector<FlowSweep>& flow, const std::vector<PdfResult>& pdf,
                         CoastSaving saving) {
@@ -525,7 +545,15 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
   captured_=false;
   Budget local, global;
   try {
-    local=sample(a,inlet_);
+    if(options_.resident) {
+      if(!observed_ || !times_ || !(seconds_>0.))
+        throw std::runtime_error("missing resident step summary");
+      std::copy_n(observed_->sums,Budget::nq,local.sums.begin());
+      std::copy_n(observed_->flows,Budget::nf,local.flows.begin());
+      std::copy_n(observed_->sample,locations+2,local.sample.begin());
+      local.owners=observed_->owners;
+      local.valid=!observed_->bad;
+    } else local=sample(a,inlet_);
     ok=ok && local.valid;
   } catch (const std::exception& e) {
     std::fprintf(stderr,"COAST diagnostics rank=%d: %s\n",a.rank,e.what());
@@ -550,8 +578,8 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
     const Totals t=totals(global,(blend || a.liquid || a.shared) ? 1.f : float(a.d("wm")[JlSpecies::ch4]),a.acoustic);
     const double interval=previous_>=0 ? double(step-previous_)*double(a.dt) : 0.;
     if (!pressure.valid || !std::isfinite(pressure.error) || !std::isfinite(cfl) ||
-        !cpu.pdf.count || !cpu.flow.count || !cpu.continuity.count ||
-        !cpu.momentum.count || !cpu.boundary.count || !cpu.pressure.count)
+        (!options_.resident && (!cpu.pdf.count || !cpu.flow.count || !cpu.continuity.count ||
+        !cpu.momentum.count || !cpu.boundary.count || !cpu.pressure.count)))
       throw std::runtime_error("incomplete solver diagnostics or CPU samples");
     std::ostringstream summary, timing;
     if (options_.screen_enabled) {
@@ -566,7 +594,10 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
       line(summary," CFLmax %9.5f  cou_xyz %9.5f %9.5f %9.5f",cfl,cou[0],cou[1],cou[2]);
       line(summary," diff_xyz %9.5f %9.5f %9.5f  dt old/new[us] %9.4f %9.4f",
            diff[0],diff[1],diff[2],dt_before*1.e6f,a.dt*1.e6f);
-      print_cpu(summary,cpu);
+      if (options_.resident)
+        line(summary," CUDA resident wall_step_solver[s] %.9g stream_pressure[s] %.9g",
+             seconds_,(*times_)[device::Stage::pressure]);
+      else print_cpu(summary,cpu);
       print_load(summary,extrema_,ranks_);
       print_fluxes(summary,options_,t);
       if (a.liquid) {
@@ -585,9 +616,11 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
       line(summary," heat_power[W] %12.4E  p_res(nv=4) %10.6f",
            global.flows[Budget::power],pressure.error);
       line(summary," 压力后端 %18s  iter %5u  res %10.3E",
-           a.use_ij ? "hypre_ij_boomeramg" : "legacy_iccg",pressure.iterations,pressure.error);
+           options_.resident ? "cuda_gmres_diag" : a.use_ij ? "hypre_ij_boomeramg" : "legacy_iccg",
+           pressure.iterations,pressure.error);
       line(summary," 压力初始残差 %10.3E  pressure_time[s] %8.3f  fallback F none",
-           pressure.initial/a.f("rnorm")[3],cpu.pressure.mean());
+           pressure.initial/a.f("rnorm")[3],
+           options_.resident ? (*times_)[device::Stage::pressure] : cpu.pressure.mean());
       if (a.fixed_pressure()) {
         for (std::size_t i=0;i<flow.size();++i) {
           const auto& dp=flow[i].equation[4];
@@ -601,7 +634,7 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
       print_saved(summary,step,saving);
     }
     if (options_.performance_monitor)
-      print_timing(timing,cpu,step,time,a.dt,pressure.error,cfl);
+      print_timing(timing,cpu,step,time,a.dt,pressure.error,cfl,times_,seconds_);
     if (options_.screen_enabled) {
       screen_<<summary.str()<<std::flush;
       ok=screen_.good();
@@ -618,6 +651,8 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
     std::fprintf(stderr,"COAST log step=%d: %s\n",step,e.what());
     ok=false;
   }
+  observed_=nullptr;
+  times_=nullptr;
   previous_=step;
   return a.minimum(ok ? 1.f : 0.f)!=0.f;
 }

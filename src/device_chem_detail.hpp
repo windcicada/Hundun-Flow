@@ -78,6 +78,7 @@ struct Choice {
 struct MixSample {
   double before,after,predicted;
   int gradient,risk;
+  float defect;
 };
 
 enum Failure { success, invalid_model, infeasible, bad_frequency, no_selection,

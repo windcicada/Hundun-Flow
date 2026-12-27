@@ -12,6 +12,7 @@
 #include "io_gas_detail.hpp"
 #include "flow_storage_detail.hpp"
 #include "device_run_detail.hpp"
+#include "app_resident_detail.hpp"
 
 namespace hundun::detail {
 Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
@@ -53,7 +54,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   }
   std::string file,sha,phase,closure,backend="auto",thermal="auto",limiter="shared";
   int device_ranks=0;
-  if (options.use_cuda && (MPI_Comm_size(comm,&device_ranks)!=MPI_SUCCESS || device_ranks!=1 ||
+  if ((options.use_cuda || options.resident_cuda) && (MPI_Comm_size(comm,&device_ranks)!=MPI_SUCCESS || device_ranks!=1 ||
                            !original || coupled || variable || input.shared)) {
     if(!a.rank)std::fprintf(stderr,"CUDA requires a single COAST JL4 gas block\n");
     return {StatusCode::invalid_case,10511U};
@@ -185,6 +186,19 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   auto order=a.pdf.order;
   if (MPI_Bcast(order.data(),a.pdf.components,MPI_INT,0,comm)!=MPI_SUCCESS ||
       !a.minimum(order==a.pdf.order ? 1.f : 0.f)) return {StatusCode::invalid_case,10511U};
+#ifdef HUNDUN_CUDA
+  GasRun resident;
+  if (options.resident_cuda) {
+    if (input.turbstat || input.probe) {
+      std::fprintf(stderr,"cuda-resident cannot yet sample time averages or probes\n");
+      return {StatusCode::invalid_case,10511U};
+    }
+    if (!resident.open(a,c,model)) return {StatusCode::invalid_plan,10511U};
+    archive.log.resident=true;
+  }
+#else
+  if (options.resident_cuda) return {StatusCode::invalid_plan,10511U};
+#endif
   DeviceRun accelerator;
   if(options.use_cuda) {
     if(!a.use_ij || !a.local_transport() || a.pdf.components!=device::width) {
@@ -203,7 +217,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
                 original ? (input.json ? "json" : "d") : "partitions",
                 c.spray ? "spray" : model.gas ? "gas" : "jl4", c.cap,c.growth,c.tvd_mach);
     std::printf("SCHEME advection=%s solver=%s pc=%s pressure=%s\n",
-                kTvd.name,kBicgstab.name,kBicgstab.preconditioner,a.use_ij?"hypre_ij_boomeramg":"cg");
+                kTvd.name,kBicgstab.name,kBicgstab.preconditioner,
+                options.resident_cuda?"cuda_gmres_diag":a.use_ij?"hypre_ij_boomeramg":"cg");
     std::printf("PRESSURE law=%s archive=%s p=%s eos=%s work=%s compress_row=%d "
                 "outlet=%s flux=%s air=%s tvd=%s noninlet_velocity=%s\n",
                 a.pressure_name(),a.archive_absolute ? "absolute" : "mechanical",
@@ -216,7 +231,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
                 a.routes ? "routed" : a.prescribe_air() ? "prescribed" : "interpolated",
                 a.force_tvd() ? "always" : "partition_mach",
                 a.acoustic || a.liquid ? "current" : "centered");
-    if(a.acoustic && !coupled)
+    if(a.acoustic && !coupled && !options.resident_cuda)
       std::printf("IJ_POLICY preconditioner=%s\n",a.reuse_amg ? "one_per_sweep" : "one_per_correction");
     if(a.aligned_gas()) {
       std::printf("PDF_OVERLAP tvd=current_sweep depth=2 outlet_moments=post_work\n");
@@ -258,7 +273,11 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   report.final_time=c.time;
   const auto advance=[&](StepStamp& stamp) -> Status {
     report.failure_phase=ApplicationFailurePhase::advance;
-    const Status status=advance_step(a,c,model,trace,timer,log);
+    const Status status=
+#ifdef HUNDUN_CUDA
+      options.resident_cuda ? resident.advance(a,c,log,timer,trace) :
+#endif
+      advance_step(a,c,model,trace,timer,log);
     if (status && a.device) a.device->report(c.step);
     if (status) stamp={static_cast<std::uint64_t>(c.step),c.time,true};
     return status;
@@ -315,6 +334,13 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
       timer.phase(4U);
       report.failure_phase=ApplicationFailurePhase::restart;
       const bool native_only=a.shared || (a.acoustic && !a.archive_absolute);
+#ifdef HUNDUN_CUDA
+      if (options.resident_cuda) {
+        const bool visit=input.plot_due(c.step,writes.done());
+        if ((writes.restart || visit) && !resident.output(a,visit))
+          return {StatusCode::invalid_case,10517U};
+      }
+#endif
       if (native_only && writes.restart && !checkpoint(a,options.run_directory,c))
         return {StatusCode::invalid_case,10517U};
       if (!save_coast_archive(a,c,archive,log,writes.done(),native_only && writes.restart))

@@ -30,6 +30,7 @@ __device__ void join(O& b,const O& c) {
   b.energy_error=fmax(b.energy_error,c.energy_error);
   b.mass_error=fmax(b.mass_error,c.mass_error);
   b.bad|=c.bad;
+  b.defect=fmaxf(b.defect,c.defect);
   b.owners+=c.owners;
   b.gradient+=c.gradient;
   b.risk+=c.risk;
@@ -47,6 +48,7 @@ __device__ void cell(O& b,const Step& a,FlowGeometry geo,material::Input in,
                      material::Scratch s,material::Storage storage,int i) {
   const auto& g=a.work.grid;
   const int p=g.owner(i);
+  if(s.sample)b.defect=s.sample[i].defect;
   if(g.flag[p]!=1)return;
   const auto& q=a.trial;
   const auto& m=*in.model;

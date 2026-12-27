@@ -50,6 +50,8 @@ struct Arena {
 bool bind_transport(Arena&,CoastBlock&,const CaseConfig&,const ReactingModel&,GasStep&);
 bool bind_material(Arena&,CoastBlock&,const CaseConfig&,const ReactingModel&,GasStep&);
 bool bind_motion(Arena&,CoastBlock&,const CaseConfig&,const ReactingModel&,GasStep&);
+bool pack_image(CoastBlock&,Layout,std::vector<unsigned long long>&);
+bool publish_image(CoastBlock&,Resident&,const GasStep&,bool visit);
 
 }  // namespace device
 }  // namespace hundun::detail

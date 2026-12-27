@@ -19,7 +19,8 @@ struct Cell {
       : first(a.trial.f+a.layout.flow*a.work.grid.full+p),n(a.work.grid.full) {}
   __device__ float& operator()(int i,int j) const { return first[(8*i+j)*n]; }
 
-  __device__ void close(const Model& m) const {
+  __device__ float close(const Model& m) const {
+    float peak=0.f;
     for(int i=1;i<=4;++i) {
       double mass=0.;
       for(int j=0;j<7;++j) {
@@ -27,10 +28,12 @@ struct Cell {
         if(x<0.f)x=0.f;
         mass+=double(x)*m.weight[j];
       }
+      peak=fmaxf(peak,fabsf(1.f-float(mass)));
       // Signed nitrogen remainder, after forming the complete sum.
       const double rest=mass-double((*this)(i,6))*m.weight[6];
       (*this)(i,6)=float((1.-rest)/m.weight[6]);
     }
+    return peak;
   }
 };
 

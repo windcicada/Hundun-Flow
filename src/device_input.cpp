@@ -30,7 +30,7 @@ bool transport_layout(const CoastBlock& a,const CaseConfig& c,const ReactingMode
 }
 
 // Native face planes include edge slots and use cyclic transverse axes.
-// Compact each in (side, slow, fast) order without changing the phase slots.
+// Compact each in (side, v, u) order without changing the phase slots.
 bool bind_faces(Arena& arena,CoastBlock& a,GasStep& step) {
   const auto bc=predictor_boundary(a);
   if(bc.fields!=JlSpecies::patch)return false;
@@ -40,9 +40,9 @@ bool bind_faces(Arena& arena,CoastBlock& a,GasStep& step) {
   std::vector<float> velocity(3*faces),prescribed(JlSpecies::slots*faces);
   int at=0;
   for(int f=0;f<6;++f) {
-    const int fast=size[(f/2+1)%3],slow=size[(f/2+2)%3];
-    for(int v=0;v<slow;++v)for(int u=0;u<fast;++u,++at) {
-      const int i=u+1+(v+1)*(fast+4);
+    const int extent_u=size[(f/2+1)%3],extent_v=size[(f/2+2)%3];
+    for(int v=0;v<extent_v;++v)for(int u=0;u<extent_u;++u,++at) {
+      const int i=u+1+(v+1)*(extent_u+4);
       const int mark=bc.marker[f][i];
       if(mark!=-1 && mark!=-2 && mark!=-5)return false;
       marker[at]=mark;

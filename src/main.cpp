@@ -112,7 +112,7 @@ void usage(int rank) {
               << "  hundun check <case-dir> [--dry-plan]\n"
               << "  hundun run <case-dir> --output <run-dir> --steps <N>"
                  " [--restart <restart-dir>] [--output-interval <N>]"
-                 " [--restart-interval <N>] [--solver-mode strict|coast] [--device cpu|cuda] [--trace-stages] [--spray-prefix] [--spray-volume-control] [--acoustic [--mean-outlet | --radiation-outlet] [--reuse-amg]]"
+                 " [--restart-interval <N>] [--solver-mode strict|coast] [--device cpu|cuda|cuda-resident] [--trace-stages] [--spray-prefix] [--spray-volume-control] [--acoustic [--mean-outlet | --radiation-outlet] [--reuse-amg]]"
                  " [--visit-format legacy|xml] [--until <time>] [--monitor-interval <N>] [--diagnostics-interval <N>] [--max-dt <seconds>] [--observe-mg-cost]"
                  " [--initial-state p,T,Ux,Uy,Uz[,q...]]"
                  " [--restart-method-recovery] [--restart-source-case <case-dir>]"
@@ -124,6 +124,7 @@ void usage(int rank) {
                  " q values follow the scalar catalog; incompatible with restart\n"
               << "    max-dt adds an absolute ceiling to adaptive stepping; CFL bounds remain active\n"
               << "    device defaults to cpu. CUDA requires single-rank JL4 gas, acoustic and IJ\n"
+              << "    cuda-resident requires JL4/TCR, one block, --acoustic --mean-outlet, no statistics\n"
               << "    reuse-amg reuses the pressure preconditioner within one acoustic JL4 gas sweep\n"
               << "    radiation-outlet uses the current interior and supply (acoustic CPU)\n"
               << "    mean-outlet relaxes mean back pressure (requires acoustic JL4)\n"
@@ -472,6 +473,7 @@ int main(int argc, char* argv[]) {
       } else if (flag == "--device" && !saw_device) {
         saw_device = true;
         if (value == "cuda") options.use_cuda = true;
+        else if (value == "cuda-resident") options.resident_cuda = true;
         else if (value != "cpu") parsed = false;
       } else if (flag == "--solver-mode" && !saw_mode) {
         saw_mode = true;
