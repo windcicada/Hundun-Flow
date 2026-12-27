@@ -115,6 +115,18 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   if(control.wall_flux!=GasWallFlux::mirror && control.wall_flux!=GasWallFlux::riemann &&
      control.wall_flux!=GasWallFlux::thermal) valid=kGrid;
   if(reaction && (!ns || control.scheme==GasScheme::sharp)) valid=kGrid;
+  if(control.all_speed && control.scheme!=GasScheme::hllc &&
+     control.scheme!=GasScheme::muscl) valid=kGrid;
+  if(control.acoustic) {
+    if(!control.all_speed || control.scheme!=GasScheme::muscl || control.limiter_length ||
+       ns || exchange || area.data || grid.widths.data || grid.columns.data || grid.solids.size ||
+       grid.transport || grid.reaction) valid=kGrid;
+    const int sizes[]{dims.x,dims.y,dims.z};
+    for(unsigned s=0;s<6;++s)
+      if(grid.patches[s].data || grid.wall_profiles[s] || (sizes[s/2]>1 &&
+         grid.boundary[s/2]!=GasBoundary::periodic && grid.ports[s].kind!=GasPortKind::slip))
+        valid=kGrid;
+  }
   if(control.limiter_length!=0. && (control.scheme!=GasScheme::muscl ||
      !(control.limiter_length>0.) || !std::isfinite(control.limiter_length))) valid=kGrid;
   if(grid.widths.size || grid.widths.data) {
@@ -179,6 +191,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   if(valid) try {
     report.boundary_change.assign(width,0.);
     faces_.resize(count);
+    if(control.acoustic) predictor_.resize(n);
     if(grid.transport) {
       grid.transport->gradient.resize(count);
       if(grid.columns.data) grid.transport->scalar_slopes.resize(count*2*(ns+2));
@@ -307,6 +320,10 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   GasDiffusionReport first{};
   const auto bounds=rate_limit(grid,{faces_.data(),n},report.limiting_cell,initial_rate,first,1);
   if(!bounds) return bounds;
+  if(control.acoustic) {
+    report.diffusion=first;
+    return acoustic(gas,grid,control,state,max_dt,report);
+  }
   double dt = initial_rate>0.?std::min(max_dt, control.cfl / initial_rate):max_dt;
   constexpr double abscissa[]{0.,1.,.5};
   constexpr double weights[]{1., 0.25, 2./3.};

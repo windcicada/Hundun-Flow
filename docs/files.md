@@ -1,6 +1,6 @@
 # 源码索引
 
-公共声明位于 `include/`，共 25 个文件。`src/` 下共有 547 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 25 个文件。`src/` 下共有 548 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
@@ -680,6 +680,7 @@
 | [`src/supersonic_les.cpp`](../src/supersonic_les.cpp) | 计算 Vreman 涡黏度和扩散限制，按共享面通量核算动能。 | [`GasTransport::subgrid`](../src/supersonic_les.cpp) |
 | [`src/supersonic_reaction_detail.hpp`](../src/supersonic_reaction_detail.hpp) | 约定定容反应控制、分裂接口和瞬态释热率。 | [`GasReaction`](../src/supersonic_reaction_detail.hpp) |
 | [`src/supersonic_state.cpp`](../src/supersonic_state.cpp) | 复用混合物焓、比热和气体常数，从总能量反演温度、绝对压力和声速。 | [`SupersonicGas::recover`](../src/supersonic_state.cpp) |
+| [`src/supersonic_acoustic.cpp`](../src/supersonic_acoustic.cpp) | 在单组分规则网格上用状态方程残差迭代压力与总能。 | [`GasStepper::acoustic`](../include/supersonic_step.hpp) |
 | [`src/supersonic_step.cpp`](../src/supersonic_step.cpp) | 在规则网格上按 SSP-RK3 推进，记录共享面通量、失败重算及边界预算。 | [`GasStepper::advance`](../include/supersonic_step.hpp) |
 | [`src/supersonic_sweep.cpp`](../src/supersonic_sweep.cpp) | 遍历正向面并以等值异号散布共享面贡献。 | [`GasSweep::run`](../src/supersonic_sweep.cpp) |
 | [`src/supersonic_sweep_detail.hpp`](../src/supersonic_sweep_detail.hpp) | 约定面通量、变截面体积及边界接口。 | [`GasSweep`](../src/supersonic_sweep_detail.hpp) |

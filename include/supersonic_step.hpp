@@ -107,6 +107,7 @@ struct GasControl {
   double limiter_length{};  // m, zero keeps the monotone MUSCL slope
   GasWallFlux wall_flux{GasWallFlux::thermal};
   double time_s{};  // accepted time at the start of this step
+  bool acoustic{};   // experimental pressure-implicit step on a closed Cartesian grid
   bool all_speed{};  // scale only the interior HLLC pressure dissipation
 };
 
@@ -160,6 +161,8 @@ using GasWallProfiles=std::array<std::vector<std::array<double,6>>,6>;
 
 struct GasStepReport {
   double dt{}, peak_cfl{};
+  unsigned pressure_iterations{}, pressure_updates{};
+  double pressure_error{};   // maximum EOS defect relative to initial pressure
   std::size_t limiting_cell{};
   unsigned halvings{};
   // Counts include rejected trials. Boundary integrals are accepted-step only.
@@ -186,12 +189,15 @@ struct GasStepReport {
 
 class GasStepper {
  public:
-  // A successful call commits one SSP-RK3 step, with actual dt <= max_dt.
+  // A successful call commits one step, with actual dt <= max_dt.
   // A failure leaves every caller-owned conserved component unchanged.
   Status advance(const SupersonicGas& gas, const GasGrid& grid, GasControl control,
                  Span<GasConserved> state, double max_dt, GasStepReport& report);
 
  private:
+  Status acoustic(const SupersonicGas&,const GasGrid&,GasControl,
+                  Span<GasConserved>,double,GasStepReport&);
+  std::vector<Real3> predictor_;
   // Rebound each call. No allocation in per-face or per-cell loops.
   std::vector<GasConserved> trial_;
   std::vector<GasFace> faces_;

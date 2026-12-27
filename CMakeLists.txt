@@ -371,6 +371,7 @@ set(hundun_solver_sources
   src/supersonic_wall.cpp
   src/supersonic_sweep.cpp
   src/supersonic_step.cpp
+  src/supersonic_acoustic.cpp
   src/io_supersonic_case.cpp
   src/io_supersonic_mesh.cpp
   src/io_supersonic_port.cpp

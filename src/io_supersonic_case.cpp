@@ -147,7 +147,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       yyjson_read(input.data(),input.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   if(!root || has_duplicate_keys(root,0) ||
-     !gas_keys(root,{"solver","units","scheme","cfl","cells","length_m","area_m2","axes_file","origin_m",
+     !gas_keys(root,{"solver","units","scheme","time_integrator","cfl","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
                  "turbulence","velocity_file","solids","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
      (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed") || string_value(root,"units")!="SI" ||
@@ -163,6 +163,11 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   c.control.all_speed=string_value(root,"solver")=="all_speed";
   if(c.control.all_speed && c.control.scheme!=GasScheme::muscl &&
      c.control.scheme!=GasScheme::hllc) return kCase;
+  if(yyjson_obj_get(root,"time_integrator")) {
+    const auto method=string_value(root,"time_integrator");
+    if(method=="acoustic" && c.control.all_speed && scheme=="muscl") c.control.acoustic=true;
+    else if(method!="ssprk3") return kCase;
+  }
   if(yyjson_obj_get(root,"wall_flux")) {
     const auto flux=string_value(root,"wall_flux");
     if(flux=="riemann") c.control.wall_flux=GasWallFlux::riemann;

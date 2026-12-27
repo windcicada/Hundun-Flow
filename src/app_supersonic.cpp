@@ -36,7 +36,11 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   const auto cells=c.mesh.exact_cells;
   if(cells.x==1 && cells.y==1 && cells.z==1 && (run.size!=1 ||
      (ceiling==std::numeric_limits<double>::max() && !(options.end_time>0.)))) return kControl;
-  if(!run.rank && c.control.all_speed)
+  if(c.control.acoustic && !options.end_time && ceiling==std::numeric_limits<double>::max())
+    return kControl;
+  if(!run.rank && c.control.acoustic)
+    std::fprintf(stdout,"GAS integrator=acoustic flux=pressure_implicit sound=physical\n");
+  else if(!run.rank && c.control.all_speed)
     std::fprintf(stdout,"GAS flux=all_speed sound=physical pressure_work=contact\n");
   if(!run.rank && c.grid.reaction)
     std::fprintf(stdout,"GAS chemistry=constant_volume integrator=cvode_bdf requested=%s rates=direct "
@@ -134,6 +138,9 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     account(run.ledger,step);
     const bool at_end=options.end_time>0. && step.dt==options.end_time-t;
     stamp={report.accepted_steps+1,at_end?options.end_time:t+step.dt,true};
+    if(trace && !run.rank && c.control.acoustic)
+      std::fprintf(stdout,"GAS pressure updates=%u cg=%u eos=%.9g\n",
+                   step.pressure_updates,step.pressure_iterations,step.pressure_error);
     if(trace && !run.rank)
       std::fprintf(stdout,"GAS step=%llu t=%.17g dt=%.17g cfl=%.9g retries=%u\n",
                    static_cast<unsigned long long>(stamp.step),stamp.time,step.dt,
