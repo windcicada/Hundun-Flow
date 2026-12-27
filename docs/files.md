@@ -296,7 +296,7 @@
 | [`src/device_chem_bdf.cuh`](../src/device_chem_bdf.cuh) | 保存每个反应器的变步长积分状态并推进。 | [`Bdf`](../src/device_chem_bdf.cuh#L14) |
 | [`src/device_mix.cuh`](../src/device_mix.cuh) | 计算局部混合响应、根历史与邻域候选。 | [`sample`](../src/device_mix.cuh#L27)、[`donor`](../src/device_mix.cuh#L63) |
 | [`src/device_thermo.cuh`](../src/device_thermo.cuh) | 反演物性并更新辅助场、物理场与能量。 | [`Cell`](../src/device_thermo.cuh#L15)、[`invert`](../src/device_thermo.cuh#L61)、[`project_h`](../src/device_thermo.cuh#L98) |
-| [`src/device_chem.cu`](../src/device_chem.cu) | 按原时层调度混合、活跃反应器批次、反应回填和物性更新。 | [`mix`](../src/device_chem.cu#L264)、[`react`](../src/device_chem.cu#L292)、[`refresh`](../src/device_chem.cu#L315) |
+| [`src/device_chem.cu`](../src/device_chem.cu) | 按原时层调度混合、活跃反应器批次、反应回填和物性更新。 | [`mix`](../src/device_chem.cu#L296)、[`react`](../src/device_chem.cu#L324)、[`refresh`](../src/device_chem.cu#L347) |
 | [`src/device_flow_detail.hpp`](../src/device_flow_detail.hpp) | 声明动量与混合分数方程装配输入。 | [`FlowMaterial`](../src/device_flow_detail.hpp#L11) |
 | [`src/device_flow.cu`](../src/device_flow.cu) | 装配投影前的动量与标量线性系统。 | [`prepare_flow`](../src/device_flow.cu#L297)、[`assemble_flow`](../src/device_flow.cu#L304) |
 | [`src/device_gmres_detail.hpp`](../src/device_gmres_detail.hpp) | 声明常驻小网格压力解、工作区和回写误差。 | [`PressureWork`](../src/device_gmres_detail.hpp#L19)、[`PressureResult`](../src/device_gmres_detail.hpp#L12) |

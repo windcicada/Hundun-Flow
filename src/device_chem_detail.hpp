@@ -89,6 +89,7 @@ struct Report {
   int repaired,limited,active;
   unsigned long long steps,evaluations,jacobians;
   double initial,final;
+  float delta_t,relative_rho; // eligible TCR lanes 1..4 before reaction, K and |drho|/rho_new
 };
 
 // id=(physical lane-1)*inside+cell. Products are compacted in id order,

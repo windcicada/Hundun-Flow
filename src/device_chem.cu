@@ -24,7 +24,7 @@ bool ready(const Step& a,const Input& in,const Scratch& s) {
          (!a.layout.tcr || (s.choice && in.viscosity && in.sgs && in.weight && in.color));
 }
 
-__global__ void screen(Step a,Input in,Scratch s) {
+__device__ inline void screen_cell(const Step& a,const Input& in,Scratch s,float2& change) {
   const auto& g=a.work.grid;
   const int i=blockIdx.x*blockDim.x+threadIdx.x;
   if(i>=g.inside)return;
@@ -39,11 +39,13 @@ __global__ void screen(Step a,Input in,Scratch s) {
   const Cell x(a,p);
   float* t=a.trial.temperature+5*p;
   float* rho=a.trial.density+5*p;
-  if(a.layout.tcr && !thermal(m,x,g.flag[p]==1,in.absolute[p],t,rho,s.report)) {
+  const bool allowed=eligible(g,p);
+  if(a.layout.tcr && !thermal(m,x,g.flag[p]==1,in.absolute[p],t,rho,s.report,
+                              allowed ? &change : nullptr)) {
     fail(s.report,p,inversion);
     return;
   }
-  if(!eligible(g,p))return;
+  if(!allowed)return;
   for(int f=1;f<=4;++f) {
     a.trial.hdot[5*p+f]=0.f;
     if(t[f]>=600.f && t[f]<3200.f &&
@@ -51,6 +53,36 @@ __global__ void screen(Step a,Input in,Scratch s) {
       if(!(rho[f]>0.f && isfinite(rho[f])))fail(s.report,p,inversion);
       else s.index[(f-1)*g.inside+i]=0;
     }
+  }
+}
+
+__device__ inline float2 warp_peak(float2 v) {
+  for(int d=16;d;d/=2) {
+    v.x=fmaxf(v.x,__shfl_down_sync(0xffffffffu,v.x,d));
+    v.y=fmaxf(v.y,__shfl_down_sync(0xffffffffu,v.y,d));
+  }
+  return v;
+}
+
+__global__ void screen(Step a,Input in,Scratch s) {
+  float2 change{};
+  screen_cell(a,in,s,change);
+  if(!a.layout.tcr)return;
+  // All lanes participate, even in the last partial block. The maxima
+  // include cold eligible cells, independently of reactor compaction.
+  static_assert(block_size%32==0 && block_size<=1024);
+  constexpr int warps=block_size/32;
+  __shared__ float2 peak[warps];
+  const int lane=threadIdx.x%32,warp=threadIdx.x/32;
+  change=warp_peak(change);
+  if(!lane)peak[warp]=change;
+  __syncthreads();
+  if(warp)return;
+  change=warp_peak(lane<warps ? peak[lane] : float2{});
+  if(!lane) {
+    // Nonnegative floats have unsigned bit order. Two atomics per block.
+    atomicMax(reinterpret_cast<unsigned*>(&s.report->delta_t),__float_as_uint(change.x));
+    atomicMax(reinterpret_cast<unsigned*>(&s.report->relative_rho),__float_as_uint(change.y));
   }
 }
 

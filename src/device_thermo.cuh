@@ -151,7 +151,7 @@ __device__ inline bool eligible(const Mesh& g,int p) {
 }
 
 __device__ inline bool thermal(const Model& m,Cell x,bool fluid,double pressure,
-                               float* temp,float* density,Report* report) {
+                               float* temp,float* density,Report* report,float2* change=nullptr) {
   if(pressure<=0.)pressure=m.reference;
   if(!(pressure>0. && isfinite(pressure)))return false;
   for(int i=0;i<=4;++i) {
@@ -179,10 +179,17 @@ __device__ inline bool thermal(const Model& m,Cell x,bool fluid,double pressure,
         atomicAdd(&report->limited,1);
       }
     }
-    temp[i]=float(t);
-    density[i]=float(rho);
-    if(!(density[i]>0.f && isfinite(density[i]) &&
-         temp[i]>0.f && isfinite(temp[i])))return false;
+    const float next_t=float(t),next_rho=float(rho);
+    if(!(next_rho>0.f && isfinite(next_rho) &&
+         next_t>0.f && isfinite(next_t)))return false;
+    // The reactor compares rounded physical fields to their incoming
+    // values after the inlet update. Slot zero is refreshed but excluded.
+    if(change && i) {
+      change->x=fmaxf(change->x,fabsf(next_t-temp[i]));
+      change->y=fmaxf(change->y,fabsf(next_rho-density[i])/next_rho);
+    }
+    temp[i]=next_t;
+    density[i]=next_rho;
   }
   return true;
 }
