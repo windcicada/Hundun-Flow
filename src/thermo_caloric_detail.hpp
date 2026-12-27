@@ -16,6 +16,8 @@ struct GasCaloric {
   double lower{},upper{},tolerance{};
   std::uint32_t iterations{};
   PlanFingerprint id{};
+  Span<const double> switches{};
+  HUNDUN_POINT Span<const double> temperature_breaks() const { return switches; }
 
   static GasCaloric export_table(const SupersonicGas& gas,std::vector<Polynomial>& out) {
     const auto& t=gas.thermo_;

@@ -90,6 +90,7 @@ class GasHierarchy final : public ax::AmrCore {
 #ifdef AMREX_USE_GPU
   GasCaloric caloric{};
   ax::Gpu::DeviceVector<GasCaloric::Polynomial> table;
+  ax::Gpu::DeviceVector<double> switches,inflow;
   mutable std::uint64_t host_to_device{},device_to_host{},control_bytes{};
   void bind_device();
   void device_stats() const;

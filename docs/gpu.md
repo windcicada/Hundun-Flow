@@ -147,6 +147,8 @@ build-gas/hundun_amrex run CASE --device cuda-resident --output OUT --steps 32 -
 build-gas/hundun_amrex run CASE --device cuda-resident --output NEXT --steps 8 --restart OUT/Restart/s32 --max-dt 3e-6 --output-interval 8
 ```
 
-输入采用 [总能气相配置](schemes.md#gas-run) 的 `supersonic.json`。指定 `amr.block_cells`，可加 `fine` 或 `adapt`。单卡支持直角网格、周期方向、无反应多组分、MUSCL、显式 SSP-RK3 和同一全速域通量，暂不接受多进程、隐式声学、输运物性或反应。指定 `--trace-stages` 会额外归约分方向、分分量的阶段通量绝对值峰值。核对性能时关闭该选项。
+输入采用 [总能气相配置](schemes.md#gas-run) 的 `supersonic.json`。指定 `amr.block_cells`，可加 `fine` 或 `adapt`。单卡支持直角网格、周期方向、均匀整面特征入口和出口、滑移实壁、无反应多组分、MUSCL、显式 SSP-RK3 和同一全速域通量，暂不接受多进程、隐式声学、输运物性或反应。指定 `--trace-stages` 会额外归约分方向、分分量的阶段通量绝对值峰值。核对性能时关闭该选项。
+
+端口可按总压、总温和背压历史在每个 RK 阶段取值。主机只传该阶段参数，设备按内侧法向速度与声速构造边界迹值。回流要求有外部参考状态。壁面默认用变比热模型求法向力。外边界收支只积分最细有效面的接受通量。局部补丁、映射通道及内置实体仍用原后端。
 
 设备保留各层守恒量、候选解、NASA7 系数、面值、状态反演和局部降阶工作区。重划时只读回标记需要的特征、覆盖掩码和细层均压。`screen` 单列推进和写出时间。`GAS cuda` 记录当前设备池预留与活跃字节，AMReX 的 `max space` 按 MiB 取整。`explicit_upload_bytes`、`explicit_download_bytes` 仅累计显式表与场拷贝，`scalar_payload_bytes` 为归约结果有效载荷。AMReX 内部读写、进程运行时、调试峰值归约和驱动开销未计入这些计数。Windows 用文件提交后改名发布检查点，目录没有 POSIX 的 fsync 保证。恢复须用完整层级档，不能用可视化输出代替。

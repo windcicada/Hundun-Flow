@@ -2,6 +2,8 @@
 #include "mesh_amrex_detail.hpp"
 #include "discrete_flux_detail.hpp"
 #include "discrete_trace_detail.hpp"
+#include "bc_characteristic_detail.hpp"
+#include "bc_wall_detail.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -14,6 +16,20 @@ void GasHierarchy::bind_device() {
   table.resize(coefficients.size());
   ax::Gpu::copy(ax::Gpu::hostToDevice,coefficients.begin(),coefficients.end(),table.begin());
   caloric.data=table.data();
+  const auto t=input.gas.thermo().temperature_breaks();
+  switches.resize(t.size);
+  if(t.size) ax::Gpu::copy(ax::Gpu::hostToDevice,t.data,t.data+t.size,switches.begin());
+  caloric.switches={switches.data(),t.size};
+  if(caloric.count) {
+    std::vector<double> y(6*caloric.count);
+    for(unsigned i=0;i<6;++i) {
+      const auto f=input.grid.ports[i].reference.fractions;
+      if(f.size) std::copy_n(f.data,f.size,y.data()+i*caloric.count);
+    }
+    inflow.resize(y.size());
+    ax::Gpu::copy(ax::Gpu::hostToDevice,y.begin(),y.end(),inflow.begin());
+  }
+  host_to_device+=(switches.size()+inflow.size())*sizeof(double);
   host_to_device+=table.size()*sizeof(GasCaloric::Polynomial);
 }
 
@@ -21,6 +37,12 @@ namespace {
 using Cell=ax::IntVect;
 using Box=ax::Box;
 template<class T> using Field=ax::Array4<T>;
+
+struct GasEnds {
+  GasPort low,high;
+  int count;  // zero for periodic directions
+  HUNDUN_POINT const GasPort& port(int side) const { return side<0?low:high; }
+};
 
 // Primitive data are structure-of-arrays. Locally contiguous Y spans keep
 // the same component ordering as the scalar catalog, with no species cap.
@@ -44,10 +66,19 @@ struct LocalGas {
     value.primitive.fractions=composition(i);
     return bool(point::recover(gas,gas.tolerance,gas.iterations,u,value,0.));
   }
-  HUNDUN_POINT GasFace face(Cell i) const {
+  HUNDUN_POINT bool trace(Cell i,unsigned d,const GasEnds& ends,GasFace& face) const {
+    const int side=!ends.count?0:i[d]<0?-1:i[d]>=ends.count?1:0;
+    const bool wall=side && gas_wall(ends.port(side).kind);
+    if(side) {
+      if(wall) i[d]=side<0?-1-i[d]:2*ends.count-1-i[d];
+      else i[d]=side<0?0:ends.count-1;
+    }
+    if(!(q(i,5)>0.)) return false;
     const auto y=composition(i);
-    return {state(i,0),q(i,0),q(i,1),{q(i,2),q(i,3),q(i,4)},state(i,4),
-            q(i,5),q(i,6),{y.data,y.size}};
+    face={state(i,0),q(i,0),q(i,1),{q(i,2),q(i,3),q(i,4)},state(i,4),
+          q(i,5),q(i,6),{y.data,y.size}};
+    if(wall) face=reflect_normal(face,d);
+    return true;
   }
 };
 
@@ -115,16 +146,31 @@ void GasHierarchy::prepare_faces(int lev,unsigned s,int ghosts) {
   }
 }
 
-bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage) {
+bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   const double started=MPI_Wtime();
   auto& level=levels[lev];
   const auto& state=level.stage(s);
   const auto& g=Geom(lev);
   const auto wave=input.control.all_speed?GasWave::all_speed:GasWave::hllc;
   const auto limiter=input.control.limiter_length;
+  const auto wall_flux=input.control.wall_flux;
+  GasEnds ports[3]{};
+  for(unsigned d=0;d<3;++d) if(g.Domain().length(d)>1 && !g.isPeriodic(d)) {
+    auto& ends=ports[d];
+    ends.count=g.Domain().length(d);
+    for(int h=0;h<2;++h) {
+      auto& port=h?ends.high:ends.low;
+      const unsigned index=2*d+h;
+      port=input.grid.ports[index];
+      if(port.drive.size && !drive_port(input.gas.thermo(),clock.time_s,port)) return false;
+      port.drive={};
+      auto& y=port.reference.fractions;
+      y.data=y.size?inflow.data()+index*caloric.count:nullptr;
+    }
+  }
   prepare_faces(lev,s,halo);
-  ax::ReduceOps<ax::ReduceOpMax,ax::ReduceOpSum> op;
-  ax::ReduceData<int,ax::Long> result(op);
+  ax::ReduceOps<ax::ReduceOpMax,ax::ReduceOpSum,ax::ReduceOpSum> op;
+  ax::ReduceData<int,ax::Long,ax::Long> result(op);
   using Flag=typename decltype(result)::Type;
   for(ax::MFIter m(state);m.isValid();++m) {
     const auto block=local(level,state,m,caloric);
@@ -136,17 +182,27 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage) {
       const auto owned=level.owner[d]->const_array(m);
       const auto normal=MeshBlock::normal(d);
       const double dx=g.CellSize(d);
+      const auto ends=ports[d];
       op.eval(ax::surroundingNodes(m.validbox(),d),result,
         [=] AMREX_GPU_DEVICE (int x,int y,int z) noexcept -> Flag {
           const Cell i(x,y,z);
-          if(!owned(i)) return {0,0};
-          const bool marked=replay && (bad(i-e) || bad(i));
-          if(block.q(i-e,5)<=0. || block.q(i,5)<=0.) return {1,0};
-          const auto left=block.face(i-e),right=block.face(i);
-          auto a=left,b=right;
-          if(!marked) {
-            if(block.q(i-e-e,5)<=0. || block.q(i+e,5)<=0.) return {1,0};
-            const GasFace line[]{block.face(i-e-e),left,right,block.face(i+e)};
+          if(!owned(i)) return {0,0,0};
+          const int side=!ends.count?0:i[d]==0?-1:i[d]==ends.count?1:0;
+          const bool marked=replay && ((side>=0 && bad(i-e)) || (side<=0 && bad(i)));
+          const bool wall=side && gas_wall(ends.port(side).kind);
+          GasFace a{},b{};
+          if(!block.trace(i-e,d,ends,a) || !block.trace(i,d,ends,b)) return {1,0,0};
+          if(side) {
+            const auto inside=side<0?b:a;
+            a=b=inside;
+            if(!point::boundary(block.gas,ends.port(side),d,side,inside,a,b)) return {1,0,0};
+          }
+          const auto left=a,right=b;
+          const bool reconstruct=!marked && (!side || wall);
+          if(reconstruct) {
+            GasFace line[4]{{},left,right,{}};
+            if(!block.trace(i-e-e,d,ends,line[0]) || !block.trace(i+e,d,ends,line[3]))
+              return {1,0,0};
             const GasStencil stencil{{line,4},1,d,dx,nullptr,limiter};
             const auto l=point::trace(block.gas,stencil,true,block.buffer(i,0),a);
             const auto r=point::trace(block.gas,stencil,false,block.buffer(i,1),b);
@@ -154,25 +210,34 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage) {
           }
           GasFlux f{};
           f.species=block.buffer(i,2);
-          auto ok=point::flux(block.gas,marked?GasWave::hlle:wave,normal,a,b,f);
+          std::uint64_t tails{};
+          Status ok;
+          if(wall && wall_flux!=GasWallFlux::mirror) {
+            ok=point::wall(wall_flux==GasWallFlux::thermal?&block.gas:nullptr,
+                           side<0?b:a,d,side,f,tails);
+          } else {
+            const auto mode=marked?GasWave::hlle:side?GasWave::hllc:wave;
+            ok=point::flux(block.gas,mode,normal,a,b,f);
+          }
           const bool fallback=f.fallback!=GasFallback::none;
-          if(!marked && fallback)
+          if(reconstruct && fallback)
             ok=point::flux(block.gas,GasWave::hlle,normal,left,right,f);
-          if(!ok) return {1,0};
+          if(!ok) return {1,0,0};
           out(i,0)=f.mass;
           out(i,1)=f.momentum.x;
           out(i,2)=f.momentum.y;
           out(i,3)=f.momentum.z;
           out(i,4)=f.energy;
           for(std::size_t k=0;k<f.species.size;++k) out(i,5+int(k))=f.species.data[k];
-          return {0,ax::Long(marked || fallback)};
+          return {0,ax::Long(marked || fallback),ax::Long(tails)};
         });
     }
   }
   const auto flags=result.value();
-  control_bytes+=sizeof(int)+sizeof(ax::Long);
+  control_bytes+=sizeof(int)+2*sizeof(ax::Long);
   if(ax::get<0>(flags)) return false;
   run.step.downgraded_faces+=ax::get<1>(flags);
+  run.step.wall_tails+=ax::get<2>(flags);
   flux_seconds+=MPI_Wtime()-started;
   const auto sync=MPI_Wtime();
   for(int d=0;d<3;++d) if(g.Domain().length(d)>1)
@@ -225,9 +290,41 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
   return ax::get<0>(flags)==0;
 }
 
-void GasHierarchy::integrate(int,GasStage) {
-  // Only periodic directions are admitted by this device path. Their
-  // shared faces are internal to the global inventory.
+void GasHierarchy::integrate(int lev,GasStage clock) {
+  const auto& level=levels[lev];
+  const auto& g=Geom(lev);
+  const auto view=block_view(g.Domain(),g.Domain(),g);
+  const bool masked=lev<finestLevel();
+  for(int d=0;d<3;++d) {
+    const int count=g.Domain().length(d);
+    if(count==1 || g.isPeriodic(d)) continue;
+    const auto& f=level.flux[d];
+    for(int k=0;k<width;++k) {
+      ax::ReduceOps<ax::ReduceOpSum> op;
+      ax::ReduceData<double> data(op);
+      using Result=typename decltype(data)::Type;
+      for(ax::MFIter m(f);m.isValid();++m) {
+        const auto a=f.const_array(m);
+        const auto active=masked?leaf.const_array(m):Field<const int>{};
+        for(int side=-1;side<=1;side+=2) {
+          const int edge=side<0?0:count;
+          auto b=m.validbox();
+          if(edge<b.smallEnd(d) || edge>b.bigEnd(d)) continue;
+          b.setSmall(d,edge);
+          b.setBig(d,edge);
+          const double scale=-side*clock.integral_s()*view.area(d);
+          op.eval(b,data,[=] AMREX_GPU_DEVICE (int x,int y,int z) noexcept -> Result {
+            const Cell i(x,y,z);
+            Cell j=i;
+            if(side>0) --j[d];
+            return {(masked && !active(j))?0.:scale*a(i,k)};
+          });
+        }
+      }
+      run.step.boundary_change[k]+=ax::get<0>(data.value());
+      control_bytes+=sizeof(double);
+    }
+  }
 }
 
 std::vector<double> GasHierarchy::inventory(unsigned stage) {

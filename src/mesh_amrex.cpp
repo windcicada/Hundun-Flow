@@ -278,11 +278,6 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
   if(!status) return status;
 #ifdef AMREX_USE_GPU
   if(run.size!=1 || !opts.resident_cuda || c.grid.reaction) return {StatusCode::invalid_case,892U};
-  for(int d=0;d<3;++d) {
-    const auto n=c.mesh.exact_cells;
-    if((d==0?n.x:d==1?n.y:n.z)>1 && c.grid.boundary[d]!=GasBoundary::periodic)
-      return {StatusCode::invalid_case,893U};
-  }
   int argc{};
   char** argv{};
   auto* runtime=ax::Initialize(argc,argv,false,run.comm,[](){
