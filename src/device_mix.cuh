@@ -25,23 +25,25 @@ __device__ inline int neighbor(const Mesh& g,int p,int i) {
 // The signed root comes from the accepted step, the velocity from the
 // trial just before mixing. These pointers are borrowed for one gather.
 struct Source {
-  int nx,full;
+  int nx,nz,full;
   const int *flag,*branch;
   const double* root;
   const float* velocity;
 };
 struct Stencil {
-  Source local,side[2];
+  Source local,side[6];
 };
 inline Source source(const Step& a) {
   const auto& g=a.work.grid;
-  return {g.nx,g.full,g.flag,a.accepted.branch,a.accepted.root,a.trial.f};
+  return {g.nx,g.nz,g.full,g.flag,a.accepted.branch,a.accepted.root,a.trial.f};
 }
 
-// A one-layer x face contains precisely the transverse owners. There is
-// no velocity or history sample at physical edges, corners or solids.
-__device__ inline int across(int row,int side,int nx) {
-  return row*(nx+4)+(side ? 2 : nx+1);
+// The transverse indices agree on a conforming face. The normal width
+// used for a low-face lookup is the neighbor's, including on uneven cuts.
+__device__ inline int across(const Mesh& g,int q,int side,int nx,int nz) {
+  if(side<2)return (q/(g.nx+4))*(nx+4)+(side ? 2 : nx+1);
+  const int plane=(g.nx+4)*(g.ny+4);
+  return q%plane+plane*(side==5 ? 2 : nz+1);
 }
 __device__ inline bool sample(const Mesh& g,const Stencil& stencil,const Input& in,int p,const double* v,
                                double dt,double* out,double* squares=nullptr) {
@@ -66,13 +68,16 @@ __device__ inline bool sample(const Mesh& g,const Stencil& stencil,const Input& 
         int q=base+i+j*strides[1]+k*strides[2];
         const int x=q%strides[1]-2,row=q/strides[1];
         const int y=row%(g.ny+4)-2,z=row/(g.ny+4)-2;
-        if(y<0 || y>=g.ny || z<0 || z>=g.nz)continue;
+        // trace_roots exchanges one face layer without edges. Even if a
+        // diagonal tile exists, its history has zero weight on this wire.
+        const bool cross_x=x<0 || x>=g.nx,cross_z=z<0 || z>=g.nz;
+        if(y<0 || y>=g.ny || (cross_x && cross_z))continue;
         const Source* src=&stencil.local;
-        if(x<0 || x>=g.nx) {
-          const int side=x>=g.nx;
+        if(cross_x || cross_z) {
+          const int side=cross_x ? int(x>=g.nx) : 4+int(z>=g.nz);
           src=stencil.side+side;
           if(!src->flag)continue;
-          q=across(row,side,src->nx);
+          q=across(g,q,side,src->nx,src->nz);
         }
         if(src->flag[q]!=1)continue;
         const double w=(i?t[0]:1.-t[0])*(j?t[1]:1.-t[1])*(k?t[2]:1.-t[2]);
@@ -220,26 +225,27 @@ __global__ void gather(Step a,Input in,Scratch s,Stencil stencil) {
 constexpr int threads=256;
 
 // Only immutable geometry and persistent scratch are shared across steps.
-// Rank order need not be the x order.
+// Face numbers match the physical boundary and tile peer table.
 struct Strip {
   Mesh grid;
   Choice* choice;
   const double* weight;
   const int* color;
   Report* report;
-  int peer[2];
+  int peer[6];
 };
 inline Strip strip(const Mesh& g,const Input& in,const Scratch& s) {
-  return {g,s.choice,in.weight,in.color,s.report,{-1,-1}};
+  return {g,s.choice,in.weight,in.color,s.report,{-1,-1,-1,-1,-1,-1}};
 }
 
 __device__ inline const Choice* adjacent(const Strip* all,const Strip& s,int p,int j) {
   const auto& g=s.grid;
   const int q=neighbor(g,p,j);
-  if(j<2 && q%(g.nx+4)==(j ? g.nx+2 : 1)) {
+  if((j<2 && q%(g.nx+4)==(j ? g.nx+2 : 1)) ||
+     (j>=4 && q/((g.nx+4)*(g.ny+4))==(j==5 ? g.nz+2 : 1))) {
     if(s.peer[j]<0)return nullptr;
     const auto& other=all[s.peer[j]];
-    const int target=across(q/(g.nx+4),j,other.grid.nx);
+    const int target=across(g,q,j,other.grid.nx,other.grid.nz);
     return other.grid.flag[target]==1 ? other.choice+target : nullptr;
   }
   return fluid(g,q) ? s.choice+q : nullptr;

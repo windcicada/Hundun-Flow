@@ -223,8 +223,8 @@ __device__ float distance(const Input& in,int p,int q) {
   return sqrtf(x*x+y*y+z*z);
 }
 
-// Edge averages use the original distance weighting. After all edges the
-// last corner assignment in the CPU order is d=y, j=z, k=x.
+// Edge averages use the original distance weighting. At a corner keep
+// the last pair of physical faces visited in the CPU order x, z, y.
 template<bool corners,bool carrier>
 __global__ void edges(Step a,Input in,Report* report,unsigned cuts) {
   const auto& g=a.work.grid;
@@ -242,11 +242,11 @@ __global__ void edges(Step a,Input in,Report* report,unsigned cuts) {
     } else offsets[d]=0;
   }
   if(count!=(corners ? 3 : 2))return;
-  // PredictorBoundary::edges skips a pair if either of its two markers
-  // is internal. At a corner the final y,z pair is always physical.
-  if(!corners && offsets[0] && (cuts & (pos[0] ? 2u : 1u)))return;
+  const bool cut_x=offsets[0] && (cuts & (pos[0] ? 2u : 1u));
+  const bool cut_z=offsets[2] && (cuts & (pos[2] ? 32u : 16u));
+  if(corners ? (cut_x && cut_z) : (cut_x || cut_z))return;
   const int p=g.expand(i);
-  const int d=corners ? 1 : !offsets[0] ? 1 : !offsets[1] ? 2 : 0;
+  const int d=corners ? (cut_z ? 0 : 1) : !offsets[0] ? 1 : !offsets[1] ? 2 : 0;
   const int q=p+offsets[d],r=p+offsets[(d+1)%3],end=p+offsets[(d+2)%3];
   const float l=distance(in,q,p),m=distance(in,r,p),t=corners ? distance(in,end,p) : 0.f;
   if(!(l+m+t>0.f)) {
@@ -451,24 +451,38 @@ struct MaterialGroup {
 bool bind_mixture(Domain& d) {
   if(d.tiles.empty() || !d.stream || d.material)return false;
   auto group=std::make_shared<MaterialGroup>();
-  for(const auto& t:d.tiles) {
+  const int count=int(d.tiles.size());
+  for(int rank=0;rank<count;++rank) {
+    const auto& t=d.tiles[rank];
     if(!t.run || !t.gas || storage(*t.run).stream!=d.stream)return false;
     const auto& g=t.grid;
     const auto& gas=*t.gas;
     const auto& s=gas.reactors;
-    if(g.nx<2 || g.ny!=d.extent.y || g.nz!=d.extent.z ||
-       t.origin[1] || t.origin[2] || !gas.patch.valid(g.nx,g.ny,g.nz) ||
+    if(g.nx<2 || g.ny!=d.extent.y || g.nz<2 || t.origin[1] ||
+       !gas.patch.valid(g.nx,g.ny,g.nz) ||
        !s.report || !s.heat || !s.variance || !s.centered || !gas.gas.model)return false;
     auto part=tcr::strip(g,gas.gas,s);
-    for(int r=0;r<int(d.tiles.size());++r) {
-      const auto& other=d.tiles[r];
-      if(other.origin[0]+other.grid.nx==t.origin[0])part.peer[0]=r;
-      if(t.origin[0]+g.nx==other.origin[0])part.peer[1]=r;
+    // The physical marker, plane exchange and direct root lookup must
+    // agree. Each adjoining tile spans the entire transverse owner range.
+    for(int side=0;side<6;++side) {
+      const int peer=t.peer[side];
+      const int axis=side/2;
+      const int width=axis==0 ? g.nx : axis==1 ? g.ny : g.nz;
+      const int limit=axis==0 ? d.extent.x : axis==1 ? d.extent.y : d.extent.z;
+      const int at=t.origin[axis]+(side%2 ? width : 0);
+      const bool internal=at!=(side%2 ? limit : 0);
+      if(bool(gas.patch.cuts&(1u<<side))!=internal || (peer>=0)!=internal)return false;
+      if(peer<0)continue;
+      if(peer>=count || peer==rank)return false;
+      const auto& other=d.tiles[peer];
+      if(other.peer[side^1]!=rank)return false;
+      const int transverse=side<2 ? 2 : 0;
+      const int span=side<2 ? other.grid.nx : other.grid.nz;
+      if(at!=other.origin[axis]+(side%2 ? 0 : span) ||
+         other.origin[transverse]!=t.origin[transverse] ||
+         (side<2 ? other.grid.nz!=g.nz : other.grid.nx!=g.nx))return false;
+      part.peer[side]=peer;
     }
-    // The marker and the slab geometry must describe exactly the same cuts.
-    const unsigned cuts=unsigned(part.peer[0]>=0)+2u*unsigned(part.peer[1]>=0);
-    if(cuts!=gas.patch.cuts || (t.origin[0]>0)!=(part.peer[0]>=0) ||
-       (t.origin[0]+g.nx<d.extent.x)!=(part.peer[1]>=0))return false;
     group->plan.push_back(part);
   }
   Arena arena{d.root()};
@@ -488,7 +502,7 @@ bool mix_fields(Domain& d) {
     const auto a=view(*t.run);
     if(!a.trial.f || a.work.stream!=d.stream || a.layout.tcr!=scheme)return false;
     tcr::Stencil samples{tcr::source(a),{}};
-    if(scheme)for(int side=0;side<2;++side) {
+    if(scheme)for(int side=0;side<6;++side) {
       const int peer=group.plan[r].peer[side];
       if(peer<0)continue;
       const Step other=view(*d.tiles[peer].run);
@@ -551,10 +565,15 @@ bool react_fields(Domain& d,StepLog& log,bool (*stop)()) {
     if(!material::prepare(*t.run,t.gas->gas,t.gas->reactors))return false;
   log.phase=Phase::chemistry;
   if(stop && stop())return false;
-  if(d.tiles.size()==2) {
-    if(!material::react_pair(d.tiles[0],d.tiles[1],d.stream))return false;
-  } else for(const auto& t:d.tiles)
+  // Consecutive pairs share a launch only. Compaction, BDF state, source
+  // scatter and the stopping criteria remain independent in each tile.
+  const int count=int(d.tiles.size());
+  for(int r=0;r+1<count;r+=2)
+    if(!material::react_pair(d.tiles[r],d.tiles[r+1],d.stream))return false;
+  if(count%2) {
+    const auto& t=d.tiles.back();
     if(!material::react(*t.run,t.gas->gas,t.gas->reactors))return false;
+  }
   if(!mark(d.root(),Stage::react))return false;
   log.phase=Phase::thermal;
   if(!restore_fields(d))return false;

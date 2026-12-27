@@ -120,10 +120,11 @@ struct Patch {
   int count,fields;
   const int* face;
   const float* values;
-  unsigned cuts=0; // low/high x planes owned by the adjacent slab
+  unsigned cuts=0; // face bits 0/1 (x) and 4/5 (z) denote internal planes
   bool valid(int nx,int ny,int nz) const {
-    const int inner=int(cuts&1u)+int((cuts>>1)&1u);
-    return cuts<4 && count==(2-inner)*ny*nz+2*nx*(ny+nz) &&
+    const int x=int(cuts&1u)+int((cuts>>1)&1u);
+    const int z=int((cuts>>4)&1u)+int((cuts>>5)&1u);
+    return !(cuts&~0x33u) && count==(2-x)*ny*nz+2*nx*nz+(2-z)*nx*ny &&
            fields>=46 && face && values;
   }
 };

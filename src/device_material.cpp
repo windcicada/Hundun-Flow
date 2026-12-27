@@ -93,9 +93,9 @@ bool bind_patch(Arena& arena,CoastBlock& a,material::Patch& patch) {
     const float* data=bc.data[side]+std::size_t(slot)*bc.fields;
     values.insert(values.end(),data,data+bc.fields);
   });
-  // The only supported split is a full x cut. A partial cut, transverse
-  // interface or missing physical face cannot become a boundary condition.
-  if (face.empty() || cuts>=4) return false;
+  // Patch::valid checks full x/z cuts. Partial cuts cannot remove
+  // physical boundaries, and y remains unpartitioned.
+  if (face.empty()) return false;
   patch={int(face.size()/4),bc.fields,arena.init(face),arena.init(values),cuts};
   return patch.valid(a.nx,a.ny,a.nz);
 }
