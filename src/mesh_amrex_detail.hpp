@@ -230,7 +230,7 @@ class GasHierarchy final : public ax::AmrCore {
   void ClearLevel(int lev) override;
   void ErrorEst(int,ax::TagBoxArray&,double,int) override {}
   void fill(int,unsigned,double);
-  bool plot(const std::filesystem::path&,const ApplicationRunReport&) const;
+  Status plot(const std::filesystem::path&,const ApplicationRunReport&) const;
 };
 
 }  // namespace hundun::detail

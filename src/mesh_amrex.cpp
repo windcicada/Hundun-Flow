@@ -397,9 +397,30 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
      [runtime](GasHierarchy* grid){delete grid;ax::Finalize(runtime);});
   if(!opts.restart_directory.empty()) {
     report.failure_phase=ApplicationFailurePhase::restart_load;
-    return run.hierarchy->restore(opts.restart_directory,report);
+    status=run.hierarchy->restore(opts.restart_directory,report);
+  } else status=run.hierarchy->start();
+  if(status && !run.rank) {
+#ifdef AMREX_USE_GPU
+    const char* device="cuda-resident";
+#else
+    const char* device="cpu";
+#endif
+    const auto& plan=c.amr;
+    std::printf("GAS backend=amrex device=%s levels=%d regrid_interval=%u integrator=ssprk3 "
+                "scheme=%s flux=%s wall=%s closure=%s thermal=%s species=%zu "
+                "chemistry=%s transport=%s pdf=%s fields=%d spray=%s geometry=%s\n",
+                device,run.hierarchy->finestLevel()+1,plan.interval,
+                c.control.scheme==GasScheme::teno?"teno":"muscl",
+                c.control.all_speed?"all_speed":"hllc",
+                c.control.wall_flux==GasWallFlux::thermal?"thermal":
+                c.control.wall_flux==GasWallFlux::riemann?"riemann":"mirror",
+                c.names.back().c_str(),plan.kapila?"kapila":"single",c.names.size(),
+                c.grid.reaction?"constant_volume":"off",c.grid.transport?"on":"off",
+                !plan.pdf.fields?"off":plan.pdf.root?"reactant_root_v1":"iem",plan.pdf.fields,
+                plan.spray.vapor>=0?"on":"off",plan.orifice.last?"orifice":
+                c.areas.empty()?"cartesian":"duct");
   }
-  return run.hierarchy->start();
+  return status;
 }
 Status advance_amrex(GasRun& run,double dt,std::uint64_t index) {
   return run.hierarchy->advance(dt,index);

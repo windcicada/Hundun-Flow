@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: Apache-2.0
+// Offline fixed-grid visualization and point samples. No time advancement.
+#include "mesh_amrex_detail.hpp"
+#include "io_output_detail.hpp"
+
+#include <AMReX.H>
+#include <AMReX_MultiFabUtil.H>
+#include <AMReX_PlotFileUtil.H>
+#include <algorithm>
+#include <cmath>
+#include <climits>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+
+namespace {
+using namespace hundun;
+using namespace hundun::detail;
+namespace fs=std::filesystem;
+using Point=std::array<double,3>;
+
+bool agreed(bool ok) {
+  int failed=!ok;
+  ax::ParallelDescriptor::ReduceIntMax(failed);
+  return !failed;
+}
+
+struct View {
+  GasCase input;
+  CartesianGeometryPlan geometry;
+  MeshPatch patch;
+  fs::path dest;
+  ax::BoxArray boxes;
+  ax::DistributionMapping owners;
+  std::vector<Point> points;
+  std::vector<std::string> names{"Density","Velocity","Pressure","Temperature","Mach",
+                                 "TotalEnergyDensity","AMRProjection","AMRLevel","FluidFraction"};
+  std::vector<double> y,partial;
+  MPI_Comm comm=ax::ParallelDescriptor::Communicator();
+  int rank=ax::ParallelDescriptor::MyProc();
+  int ranks=ax::ParallelDescriptor::NProcs();
+  int width{},count{};
+  bool legacy{};
+  double last_time=-1.;
+  int last_step=-1;
+
+  bool load_points(const fs::path& path) {
+    int size{};
+    if(!rank) {
+      std::ifstream in(path);
+      Point p{};
+      while(in>>std::ws && !in.eof()) {
+        if(!(in>>p[0]>>p[1]>>p[2]) || points.size()>=std::size_t(INT_MAX/3)) {
+          points.clear();
+          break;
+        }
+        points.push_back(p);
+      }
+      size=int(points.size());
+    }
+    // The owner search and reductions must have the same shape on every rank.
+    if(MPI_Bcast(&size,1,MPI_INT,0,comm)!=MPI_SUCCESS || size<=0) return false;
+    points.resize(size);
+    static_assert(sizeof(Point)==3*sizeof(double));
+    return MPI_Bcast(points.data(),size*3,MPI_DOUBLE,0,comm)==MPI_SUCCESS;
+  }
+
+  bool setup(const fs::path& root,const fs::path& folder) {
+    if(!agreed(bool(read_gas_case(root,input)) && input.amr.block)) return false;
+    dest=folder;
+    const int ns=int(input.names.size())-1;
+    y.resize(ns);
+    partial.resize(ns);
+    width=5+ns;
+    for(const auto& name:input.names) names.push_back("Y_"+name);
+    if(!input.areas.empty()) names.push_back("Area");
+    if(input.amr.kapila) for(auto name:{"Alpha0","Alpha1","Temperature0","Temperature1"})
+      names.push_back(name);
+    count=int(names.size())+2;
+    // A regular, x-fast patch for each output rank, independent of the AMR owners.
+    const GeometryBudget budget{1024*1024,2048+256*std::size_t(ns)};
+    if(!CartesianGeometryCompiler::compile(comm,input.mesh,budget,geometry,patch)) return false;
+    const auto b=patch.begin,n=patch.cells;
+    const int bounds[]={b.x,b.y,b.z,b.x+n.x-1,b.y+n.y-1,b.z+n.z-1};
+    std::vector<int> all(6*ranks);
+    if(MPI_Allgather(bounds,6,MPI_INT,all.data(),6,MPI_INT,comm)!=MPI_SUCCESS) return false;
+    ax::BoxList list;
+    ax::Vector<int> ids;
+    for(int r=0;r<ranks;++r) {
+      const auto* v=all.data()+6*r;
+      list.push_back(ax::Box({v[0],v[1],v[2]},{v[3],v[4],v[5]}));
+      ids.push_back(r);
+    }
+    boxes=ax::BoxArray(list);
+    owners=ax::DistributionMapping(ids);
+    return true;
+  }
+
+  bool matches(const fs::path& plot,const ax::PlotFileData& p) const {
+    const auto n=input.mesh.exact_cells;
+    const auto lo=input.mesh.lower,hi=input.mesh.upper;
+    const int top=p.finestLevel();
+    const auto& a=input.amr;
+    if(p.spaceDim()!=3 || top>1 || p.levelStep(0)<=last_step || !(p.time()>last_time) ||
+       p.probDomain(0)!=ax::Box({0,0,0},{n.x-1,n.y-1,n.z-1}) ||
+       p.probLo()!=Point{lo.x,lo.y,lo.z} || p.probHi()!=Point{hi.x,hi.y,hi.z} ||
+       p.nComp()!=width+a.pdf.extra(width)+(a.kapila?7:0)+(a.orifice.last?1:0)) return false;
+    if(top && (p.levelStep(1)!=p.levelStep(0) ||
+       p.probDomain(1)!=ax::refine(p.probDomain(0),ax::IntVect(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1))))
+      return false;
+    for(int k=0;k<width;++k)
+      if(p.varNames()[k]!=(k<5?gas_fields[k].name:"rho_"+input.names[k-5])) return false;
+    if(a.kapila && p.varNames()[width+4]!="pressure_Pa") return false;
+    if(a.orifice.last && p.varNames().back()!="fluid_volume_fraction") return false;
+    if(!fs::exists(plot/"Hundun")) {
+      if(!rank && legacy) std::cerr<<"Unstamped plot; case identity unverified: "<<plot<<"\n";
+      return legacy;
+    }
+    std::ifstream header(plot/"Hundun");
+    std::string tag,unit;
+    int version{},step{},levels{},cols{};
+    std::uint64_t digest{},thermo{};
+    double time{};
+    return header>>tag>>version>>unit>>digest>>thermo>>step>>time>>levels>>cols &&
+           tag=="HUNDUN_PLOT" && version==1 && unit=="SI" && digest==input.identity &&
+           thermo==input.gas.thermo().fingerprint() && step==p.levelStep(0) &&
+           time==p.time() && levels==top+1 && cols==p.nComp();
+  }
+
+  // Decode the accepted cell mean. In particular do not average primitive
+  // temperatures or compute a single-temperature pressure for separated input.
+  bool sample(const ax::Array4<const double>& a,ax::IntVect i,int level,
+              bool projection,double* v) {
+    std::fill_n(v,count,0.);
+    v[8]=projection;
+    v[9]=level;
+    v[10]=input.amr.orifice.last?a(i,width):1.;
+    if(v[10]==0.) return true;
+    const auto q=cell(a,i,{partial.data(),partial.size()});
+    v[0]=q.density;
+    v[1]=q.momentum_density.x/v[0];
+    v[2]=q.momentum_density.y/v[0];
+    v[3]=q.momentum_density.z/v[0];
+    v[7]=q.energy_density;
+    if(input.amr.kapila) {
+      StreamState s{};
+      GasFace face{};
+      face.density=v[0];
+      face.velocity={v[1],v[2],v[3]};
+      face.energy_density=v[7];
+      for(int j=0;j<2;++j) {
+        s.mass[j]=a(i,width+j);
+        s.volume[j]=a(i,width+2+j);
+      }
+      if(!stream_pressure(input.gas.thermo(),input.amr.feed,s,face)) return false;
+      v[4]=face.pressure_pa;
+      v[5]=face.temperature_k;
+      v[6]=std::hypot(v[1],v[2],v[3])/face.sound_speed;
+      for(int j=0;j<2;++j) {
+        v[count-4+j]=s.volume[j];
+        v[count-2+j]=s.temp[j];
+      }
+      for(std::size_t k=0;k<y.size();++k) y[k]=partial[k]/v[0];
+    } else {
+      GasRecovery r{};
+      r.primitive.fractions={y.data(),y.size()};
+      if(!input.gas.recover(q,r)) return false;
+      v[4]=r.primitive.pressure_pa;
+      v[5]=r.primitive.temperature_k;
+      v[6]=r.mach;
+    }
+    if(!input.areas.empty()) v[count-1]=.5*(input.areas[i[0]]+input.areas[i[0]+1]);
+    double sum{};
+    for(std::size_t k=0;k<y.size();++k) sum+=v[11+k]=y[k];
+    v[11+y.size()]=1.-sum;
+    return true;
+  }
+
+  bool write(const ax::PlotFileData& p,const ax::MultiFab& base) {
+    const auto n=patch.cells;
+    const auto nx=std::size_t(n.x),ny=std::size_t(n.y),nz=std::size_t(n.z);
+    const auto cells=nx*ny*nz;
+    const auto step=std::uint64_t(p.levelStep(0));
+    std::vector<double> values(count*cells),row(count);
+    std::vector<SnapshotFieldSpec> specs;
+    std::vector<SnapshotFieldView> fields;
+    for(std::size_t k=0;k<names.size();++k) {
+      const auto id=static_cast<FieldId>(k+1);
+      const auto nc=std::uint8_t(k==1?3:1);
+      specs.push_back({id,nc});
+      const auto offset=k<2?k:k+2;
+      const ConstFieldView v{values.data()+cells*offset,n,{},nc,nx,nx*ny,cells,0,id,step,id,1};
+      fields.push_back({names[k],v,step});
+    }
+    RuntimeServiceCapacity cap[5];
+    for(unsigned i=0;i<5;++i)
+      cap[i]={static_cast<RuntimeServiceKind>(i),static_cast<StageId>(i+1),values.size()*sizeof(double),
+              1024*1024+5*(nx+2)*(ny+2)*(nz+2)*(count+6)*sizeof(double),64};
+    IoServicePlan plan;
+    if(!agreed(bool(IoServicePlan::compile({specs.data(),specs.size()},{cap,5},cells,plan)))) return false;
+    const auto shape=input.mesh.exact_cells;
+    const ax::IntVect ratio(shape.x>1?2:1,shape.y>1?2:1,shape.z>1?2:1);
+    ax::MultiFab fixed(boxes,owners,base.nComp(),0);
+    fixed.ParallelCopy(base);
+    ax::iMultiFab mask;
+    if(p.finestLevel()) mask=ax::makeFineMask(boxes,owners,p.boxArray(1),ratio,0,1);
+    bool ok=true;
+    for(ax::MFIter m(fixed);m.isValid();++m) {
+      const auto data=fixed.const_array(m);
+      const auto active=p.finestLevel()?mask.const_array(m):ax::Array4<const int>{};
+      const auto box=m.validbox();
+      for(ax::BoxIterator it(box);it.ok();++it) {
+        if(!sample(data,it(),p.finestLevel()?active(it()):0,true,row.data())) {ok=false;break;}
+        const auto index=box.index(it());
+        for(int k=0;k<count;++k) values[k*cells+index]=row[k];
+      }
+    }
+    if(!agreed(ok)) return false;
+    CommittedOutputSnapshot frame{&geometry,patch,input.identity,plan.fingerprint(),p.time(),step,
+                                  {fields.data(),fields.size()},true};
+    frame.standalone_piece=true;
+    return bool(VisitWriter::write_legacy(comm,dest/"Visit",plan,frame,nullptr));
+  }
+
+  bool probes(ax::PlotFileData& p,const ax::MultiFab& base) {
+    if(points.empty()) return true;
+    const auto origin=p.probLo();
+    const auto size=points.size();
+    std::vector<ax::IntVect> index(size);
+    std::vector<int> level(size),hits(size);
+    if(size>std::size_t(INT_MAX/count)) return false;
+    std::vector<double> rows(size*count);
+    for(std::size_t j=0;j<size;++j) {
+      for(int l=p.finestLevel();l>=0;--l) {
+        const auto dx=p.cellSize(l);
+        for(int d=0;d<3;++d) {
+          const auto x=points[j][d];
+          if(!(x>=origin[d] && x<p.probHi()[d])) return false;
+          index[j][d]=std::min(p.probDomain(l).bigEnd(d),int((x-origin[d])/dx[d]));
+        }
+        if(p.boxArray(l).contains(index[j])) {level[j]=l;break;}
+      }
+    }
+    for(int l=0;l<=p.finestLevel();++l) {
+      if(std::find(level.begin(),level.end(),l)==level.end()) continue;
+      ax::MultiFab fine;
+      if(l) fine=p.get(l);
+      const auto& src=l?fine:base;
+      for(ax::MFIter m(src);m.isValid();++m) {
+        for(std::size_t j=0;j<size;++j) if(level[j]==l && m.validbox().contains(index[j])) {
+          if(sample(src.const_array(m),index[j],l,false,rows.data()+j*count)) ++hits[j];
+        }
+      }
+    }
+    ax::ParallelDescriptor::ReduceIntSum(hits.data(),int(size));
+    for(int h:hits) if(h!=1) return false;
+    ax::ParallelDescriptor::ReduceRealSum(rows.data(),int(rows.size()));
+    bool ok=true;
+    if(!rank) {
+      std::ostringstream lines;
+      lines<<std::setprecision(17);
+      if(last_step<0) {
+        lines<<"step,time_s,id,x_m,y_m,z_m,i,j,k,cx_m,cy_m,cz_m,Density,u,v,w";
+        for(std::size_t k=2;k<names.size();++k) lines<<','<<std::quoted(names[k]);
+        lines<<'\n';
+      }
+      for(std::size_t j=0;j<size;++j) {
+        lines<<p.levelStep(0)<<','<<p.time()<<','<<j;
+        for(double x:points[j]) lines<<','<<x;
+        for(int d=0;d<3;++d) lines<<','<<index[j][d];
+        const auto dx=p.cellSize(level[j]);
+        for(int d=0;d<3;++d) lines<<','<<origin[d]+(index[j][d]+.5)*dx[d];
+        for(int k=0;k<count;++k) lines<<','<<rows[count*j+k];
+        lines<<'\n';
+      }
+      ok=output_write_file(dest/"probes.csv",lines.str(),last_step>=0);
+    }
+    return agreed(ok);
+  }
+
+  bool frame(const fs::path& plot) {
+    if(!agreed(fs::is_regular_file(plot/"Header"))) return false;
+    ax::PlotFileData p(plot.string());
+    if(!agreed(matches(plot,p))) return false;
+    auto base=p.get(0);
+    if(!write(p,base) || !probes(p,base)) return false;
+    last_time=p.time();
+    last_step=p.levelStep(0);
+    if(!rank) std::cout<<"Fixed visualization only: step "<<last_step<<" levels "<<p.finestLevel()+1
+                       <<" samples "<<points.size()<<"\n";
+    return true;
+  }
+};
+
+bool convert(int argc,char** argv) {
+  View job;
+  if(argc<4) return false;
+  int next=3;
+  while(next<argc) {
+    const std::string arg=argv[next];
+    if(arg=="--allow-unstamped") {job.legacy=true;++next;}
+    else if(arg=="--points" && next+1<argc) {
+      if(!job.points.empty() || !job.load_points(argv[next+1])) return false;
+      next+=2;
+    } else break;
+  }
+  if(next>=argc || !job.setup(argv[1],argv[2])) return false;
+  bool ready=true;
+  if(!job.rank) {
+    std::error_code error;
+    ready=fs::create_directories(job.dest,error) && !error &&
+          output_write_file(job.dest/"PROJECTION.txt",
+            "Base grid visualization in SI. No restart data. AMRLevel marks finer coverage.\n");
+  }
+  if(!agreed(ready)) return false;
+  for(;next<argc;++next) if(!job.frame(argv[next])) {
+    if(!job.rank) std::cerr<<"Could not export "<<argv[next]<<"\n";
+    return false;
+  }
+  return true;
+}
+}  // namespace
+
+int main(int argc,char** argv) {
+  auto* runtime=amrex::Initialize(argc,argv,false);
+  bool ok=convert(argc,argv);
+  if(!ok && amrex::ParallelDescriptor::IOProcessor())
+    std::cerr<<"Usage: amr_view CASE NEW_DIR [--points XYZ_FILE] [--allow-unstamped] PLOT ...\n"
+             <<"Check case identity, input order, sample coordinates and new directory.\n";
+  amrex::Finalize(runtime);
+  return ok?0:1;
+}

@@ -38,7 +38,7 @@ std::vector<double> GasHierarchy::inventory(unsigned stage) {
 
 #endif
 
-bool GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunReport& report) const {
+Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunReport& report) const {
   ax::Vector<std::string> names;
   for(int k=0;k<width;++k)
     names.push_back(k<5?gas_fields[k].name:"rho_"+input.names[k-5]);
@@ -76,7 +76,7 @@ bool GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunRe
       data[l]=&exposed[l];
     }
     ax::ParallelDescriptor::ReduceIntMax(failed);
-    if(failed) return false;
+    if(failed) return {StatusCode::numerical_failure,895U};
   }
   if(input.amr.orifice.last) {
     names.emplace_back("fluid_volume_fraction");
@@ -97,7 +97,18 @@ bool GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunRe
 #endif
   ax::WriteMultiLevelPlotfile(path.generic_string(),finestLevel()+1,data,names,Geom(),report.final_time,
                               ax::Vector<int>(finestLevel()+1,int(report.accepted_steps)),refRatio());
-  return true;
+  // Stamped after the plot write. This identifies the thermodynamic
+  // closure used to interpret conserved fields, not a continuation file.
+  int failed{};
+  if(!run.rank) {
+    std::ostringstream header;
+    header<<"HUNDUN_PLOT 1 SI "<<input.identity<<' '<<input.gas.thermo().fingerprint()
+          <<' '<<report.accepted_steps<<' '<<std::setprecision(17)<<report.final_time
+          <<' '<<finestLevel()+1<<' '<<names.size()<<'\n';
+    if(!output_write_file(path/"Hundun",header.str())) failed=1;
+  }
+  ax::ParallelDescriptor::ReduceIntMax(failed);
+  return failed?Status{StatusCode::io_failure,888U}:Status{};
 }
 
 Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunReport& report,
@@ -109,8 +120,10 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     const auto saved=checkpoint(path,report);
     if(!saved) return saved;
   }
-  if(visit && !plot(path/("plt"+std::to_string(step)),report))
-    return {StatusCode::numerical_failure,895U};
+  if(visit) {
+    const auto plotted=plot(path/("plt"+std::to_string(step)),report);
+    if(!plotted) return plotted;
+  }
   io_seconds+=MPI_Wtime()-t;
   if(!monitor && !diagnostics && !restart && !visit) return {};
   auto mass=inventory();
