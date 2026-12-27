@@ -440,6 +440,7 @@ def audit(files):
         for unit in ("supersonic_stage_detail.hpp", "supersonic_face_detail.hpp",
                      "discrete_inline_detail.hpp", "discrete_flux_detail.hpp",
                      "discrete_trace_detail.hpp", "supersonic_recover_detail.hpp",
+                     "bc_characteristic_detail.hpp", "bc_wall_detail.hpp",
                      "discrete_hllc.cpp", "discrete_muscl.cpp", "supersonic_state.cpp"):
             path = "src/" + unit
             source = clean_cpp(files.get(path, ""))

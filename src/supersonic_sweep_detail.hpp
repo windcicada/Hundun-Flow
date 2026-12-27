@@ -2,12 +2,13 @@
 #pragma once
 
 #include "mesh_block_detail.hpp"
+#include "discrete_inline_detail.hpp"
 
 #include <cmath>
 
 namespace hundun::detail {
 
-inline bool gas_wall(GasPortKind kind) noexcept {
+HUNDUN_POINT bool gas_wall(GasPortKind kind) noexcept {
   return kind==GasPortKind::slip || kind==GasPortKind::no_slip;
 }
 
@@ -15,7 +16,7 @@ Status drive_port(const ThermodynamicsPlan& gas,double time_s,GasPort& port) noe
 
 bool imposed_inlet(const GasPort& port,unsigned axis,int side) noexcept;
 
-inline GasFace reflect_normal(GasFace face,unsigned d) noexcept {
+HUNDUN_POINT GasFace reflect_normal(GasFace face,unsigned d) noexcept {
   auto& v=face.velocity;
   (d==0?v.x:d==1?v.y:v.z)*=-1.;
   return face;
