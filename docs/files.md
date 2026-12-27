@@ -283,7 +283,7 @@
 | [`src/device_run_detail.hpp`](../src/device_run_detail.hpp) | 声明单次计算的设备上下文、主机投影缓冲和分步计数。 | [`DeviceRun`](../src/device_run_detail.hpp#L14) |
 | [`src/device_run.cpp`](../src/device_run.cpp) | 初始化设备，核对返回状态，将输运、投影和计时接入主机驱动。 | [`DeviceRun::initialize`](../src/device_run.cpp#L48)、[`DeviceRun::transport`](../src/device_run.cpp#L65)、[`DeviceRun::project`](../src/device_run.cpp#L83) |
 | [`src/device_cuda.cu`](../src/device_cuda.cu) | 建立可复用工作区，执行数据传输，计算密度储量与连续性余量并调用线性求解。 | [`open`](../src/device_cuda.cu#L101)、[`continuity`](../src/device_cuda.cu#L161)、[`solve`](../src/device_cuda.cu#L246) |
-| [`src/device_transport.cuh`](../src/device_transport.cuh) | 按层序构造 DILU，分别推进各右端的 BiCGStab。 | [`initialize`](../src/device_transport.cuh#L92)、[`factor`](../src/device_transport.cuh#L119)、[`iterate`](../src/device_transport.cuh#L180) |
+| [`src/device_transport.cuh`](../src/device_transport.cuh) | 按层序构造 DILU，分别推进各右端的 BiCGStab。 | [`initialize`](../src/device_transport.cuh#L30)、[`factor`](../src/device_transport.cuh#L57)、[`iterate`](../src/device_transport.cuh#L79) |
 | [`src/device_resident_detail.hpp`](../src/device_resident_detail.hpp) | 设备状态布局、步首和试算层、按用途统计的传输与同步。 | [`Planes`](../src/device_resident_detail.hpp#L20)、[`Ledger`](../src/device_resident_detail.hpp#L49) |
 | [`src/device_state.cuh`](../src/device_state.cuh) | 设备算子共用的两层与紧凑索引、同流工作区和时层视图。 | [`Mesh`](../src/device_state.cuh#L10)、[`Step`](../src/device_state.cuh#L43) |
 | [`src/device_resident.cu`](../src/device_resident.cu) | 建立常驻双层，收集残差，确认后轮换历史，支持放弃试算和显式快照。 | [`create`](../src/device_resident.cu#L121)、[`begin_step`](../src/device_resident.cu#L231)、[`commit`](../src/device_resident.cu#L253) |
@@ -316,6 +316,7 @@
 | [`src/device_monitor_detail.hpp`](../src/device_monitor_detail.hpp) | 单分区汇总字段、极值坐标和混合方差。 | [`Observation`](../src/device_monitor_detail.hpp#L16)、[`monitor_blocks`](../src/device_monitor_detail.hpp#L31)、[`observe`](../src/device_monitor_detail.hpp#L32) |
 | [`src/device_monitor.cu`](../src/device_monitor.cu) | 从实际库存和面通量核算步末收支，在设备端归约物理诊断。 | [`monitor_blocks`](../src/device_monitor.cu#L183)、[`observe`](../src/device_monitor.cu#L187) |
 | [`src/device_link_detail.hpp`](../src/device_link_detail.hpp) | 定义相邻逻辑块之间的有向紧凑索引和物理轴。 | [`CompactLink`](../src/device_link_detail.hpp#L12) |
+| [`src/device_krylov.cuh`](../src/device_krylov.cuh) | 共享 DILU 局部因子、三角回代与有序点积。 | [`Vectors`](../src/device_krylov.cuh#L16)、[`dot`](../src/device_krylov.cuh#L41)、[`factor_local`](../src/device_krylov.cuh#L78)、[`substitute`](../src/device_krylov.cuh#L101) |
 | [`src/app_resident_detail.hpp`](../src/app_resident_detail.hpp) | 将单分区常驻步接至原程序时间和写出调度。 | [`GasRun`](../src/app_resident_detail.hpp#L16) |
 | [`src/app_resident.cpp`](../src/app_resident.cpp) | 原算例读档后选择设备，提交气相步并发布状态、逐方程结果和日志。 | [`mixing_report`](../src/app_resident.cpp#L25)、[`traffic`](../src/app_resident.cpp#L42) |
 
