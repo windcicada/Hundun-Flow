@@ -10,8 +10,21 @@
 #include <cstdio>
 
 namespace hundun::detail {
-#ifdef HUNDUN_COAST_IJ
 namespace {
+// Pressure work updates the h slots after the PDF moments were formed.
+// Propagate the post-work moments used by the next auxiliary-field seed.
+void outlet_moments(CoastBlock& a,const PredictorBoundary& bc) {
+  auto* mean=a.f("fsc");
+  auto* var=a.has("fsc2")?a.f("fsc2"):nullptr;
+  const auto* flag=a.i("imbflag");
+  bc.faces([&](int,int,int p,int q,int mark){
+    if(mark!=-2 || flag[p]!=1)return;
+    mean[8*q+7]=mean[8*p+7];
+    if(var)var[8*q+7]=var[8*p+7];
+  });
+}
+
+#ifdef HUNDUN_COAST_IJ
 // Set the mean characteristic once. The imported instantaneous velocity
 // is still used by transport and momentum, never as a permanent DC level.
 bool start_mean(CoastBlock& a,const PredictorBoundary& bc,const CorrectionGrid& g) {
@@ -26,8 +39,8 @@ bool start_mean(CoastBlock& a,const PredictorBoundary& bc,const CorrectionGrid& 
   *a.arrays["outlet_speed"].allocate<double>(1)=a.feed_rate/area_rho;
   return true;
 }
-} // namespace
 #endif
+} // namespace
 
 bool start_storage(CoastBlock& a,bool resume) {
 #ifndef HUNDUN_COAST_IJ
@@ -94,6 +107,9 @@ bool start_storage(CoastBlock& a,bool resume) {
     if(!a.rank)std::printf("OUTLET state=%s feed_kg_s=%.12g reference_m_s=%.12g\n",
         resume?"native":"import",a.feed_rate,speed);
   }
+  // Earlier radiation checkpoints stored the spray ghost moments before
+  // pressure work. Rebuild these derived values, never the saved flux.
+  if(resume && a.radiation_outlet && a.liquid)outlet_moments(a,bc);
   if(a.radiation_outlet && !a.rank)
     std::printf("OUTLET state=%s reference=interior_supply backflow=local_product "
                 "restart_kind=%s\n",resume?"native":"import",a.restart_kind());
@@ -117,15 +133,20 @@ bool report_exit(CoastBlock& a,const char* phase) {
   const int oxygen=a.liquid?a.pdf.inverse.at(4):int(JlSpecies::o2);
   const auto* blend=a.has("inlet_blend")?a.f("inlet_blend"):nullptr;
   const float* flux[]={a.f("gi"),a.f("gj"),a.f("gk")};
-  double q[10]{};
+  const auto* mean=a.f("fsc");
+  const auto* var=a.has("fsc2")?a.f("fsc2"):nullptr;
+  double q[13]{};
   if(!impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
     const double mass=f.sign*flux[f.axis][f.right];
     ++q[0];q[1]+=mass;
+    const auto j=8*f.owner+7,k=8*f.ghost+7;
+    if(mean[j]!=mean[k])++q[11];
+    if(var && var[j]!=var[k])++q[12];
     if(mass>=0.)return true;
     ++q[2];q[3]-=mass;q[4]+=f.size;q[5]-=mass*temperature[f.owner];
     double normal=0.;
     for(int k=0;k<3;++k)normal+=f.sign*double(field[f.owner+k*a.n])*f.area[k];
-    if(normal>=0.)++q[6];
+    if(normal>=0.){++q[6];q[10]-=mass;}
     for(int i=1;i<=a.pdf.fields;++i){
       const auto* x=field+(a.pdf.flow+i*a.pdf.components)*a.n+f.owner;
       const double m=-mass/a.pdf.fields;
@@ -136,11 +157,12 @@ bool report_exit(CoastBlock& a,const char* phase) {
     }
     return true;
   }))return false;
-  if(MPI_Allreduce(MPI_IN_PLACE,q,10,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
+  if(MPI_Allreduce(MPI_IN_PLACE,q,13,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
   if(!a.rank)std::printf("EXIT_STATE phase=%s faces=%.0f net_kg_s=%.13g reversed=%.0f "
        "inward_kg_s=%.13g inward_m2=%.12g inward_K_kg_s=%.12g outward_owner=%.0f "
-       "inward_h_W=%.12g inward_o2_kg_s=%.12g inward_fuel_kg_s=%.12g\n",
-       phase,q[0],q[1],q[2],q[3],q[4],q[5],q[6],q[7],q[8],q[9]);
+       "inward_h_W=%.12g inward_o2_kg_s=%.12g inward_fuel_kg_s=%.12g "
+       "outward_owner_inward_kg_s=%.12g h_mean_gap_faces=%.0f h_var_gap_faces=%.0f\n",
+       phase,q[0],q[1],q[2],q[3],q[4],q[5],q[6],q[7],q[8],q[9],q[10],q[11],q[12]);
   return true;
 }
 
@@ -277,13 +299,7 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
       bc.faces([&](int,int,int p,int q,int mark){if(mark==-2)enthalpy[q]=enthalpy[p];});
       a.exchange(enthalpy,2,true);
     }
-    // The next step seeds the auxiliary field from fsc, including one
-    // physical halo. Carry the same post-work level as the five h slots.
-    if(a.aligned_gas())bc.faces([&](int,int,int p,int q,int mark){
-      if(mark!=-2 || flag[p]!=1)return;
-      mean[8*q+7]=mean[8*p+7];
-      if(var)var[8*q+7]=var[8*p+7];
-    });
+    if(a.mean_outlet || a.radiation_outlet)outlet_moments(a,bc);
     float* moments[]={mean+7,var ? var+7 : nullptr};
     a.linear().exchange(moments,var?2:1,2,2,a.aligned_gas(),8);
     if(a.mean_outlet) {

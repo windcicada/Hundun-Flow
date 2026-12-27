@@ -200,13 +200,18 @@ bool commit_impedance(View& a,const Boundary& bc,const Grid& g,
   const typename Grid::Views velocity{u,u+a.n,u+2*a.n};
   const typename Grid::Views vertex{a.f("xv"),a.f("yv"),a.f("zv")};
   const auto* mid=a.f("rhobar");
+  const auto* sound=a.radiation_outlet?a.f("sound"):nullptr;
   double net=0.,reverse=0.,error=0.,area=0.,back_area=0.;
   const bool ok=impedance_faces(a,bc,g,[&](const ImpedanceFace& f) {
     const int d=f.axis, l=f.left;
     const double w=f.ghost==l ? g.weight[d][l] : 1.-g.weight[d][l];
-    const double den=w*g.interpolate(d,l,mid)*f.size*f.size;
+    const double rho=g.interpolate(d,l,mid);
+    const double den=w*rho*f.size*f.size;
     if (!(den>0. && std::isfinite(den))) return false;
     const double target=flux[d][f.right];
+    // This boundary assumes one incoming acoustic characteristic.
+    // Reject an unsupported face on every rank, never clip its flux.
+    if(sound && !(std::abs(target)<rho*f.size*sound[f.owner]))return false;
     auto mass=[&] { return g.predict(d,l,vertex,velocity,velocity,mid).mass; };
     const double scale=(target-mass())/den;
     for (int i=0;i<3;++i) {
