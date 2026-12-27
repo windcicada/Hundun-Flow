@@ -300,6 +300,8 @@
 | [`src/device_flow.cu`](../src/device_flow.cu) | 装配投影前的动量与标量线性系统。 | [`prepare_flow`](../src/device_flow.cu#L297)、[`assemble_flow`](../src/device_flow.cu#L304) |
 | [`src/device_gmres_detail.hpp`](../src/device_gmres_detail.hpp) | 声明常驻小网格压力解、工作区和回写误差。 | [`PressureWork`](../src/device_gmres_detail.hpp#L19)、[`PressureResult`](../src/device_gmres_detail.hpp#L12) |
 | [`src/device_gmres.cu`](../src/device_gmres.cu) | 求解单块有储量的压力修正方程，采用右对角预条件 GMRES(50)，核对高低位回写误差。 | [`cycle`](../src/device_gmres.cu#L110)、[`solve_pressure`](../src/device_gmres.cu#L216) |
+| [`src/device_predict_detail.hpp`](../src/device_predict_detail.hpp) | 定义步首入口、黏度表和 CFL 及归一化控制。 | [`FlowSetup`](../src/device_predict_detail.hpp#L12)、[`FlowStart`](../src/device_predict_detail.hpp#L28)、[`FlowControl`](../src/device_predict_detail.hpp#L35) |
+| [`src/device_predict.cu`](../src/device_predict.cu) | 恢复入口历史、计算黏度及亚格子应力并确定步长与方程尺度。 | [`setup_flow`](../src/device_predict.cu#L332)、[`refresh_vreman`](../src/device_predict.cu#L360)、[`prepare_flow`](../src/device_predict.cu#L375) |
 
 ### 线性系统与预条件
 
