@@ -291,10 +291,10 @@
 | [`src/device_pressure.cu`](../src/device_pressure.cu) | 基于试算密度和面量装配投影，按双精度压力增量修正速度和通量。 | [`predict_flux`](../src/device_pressure.cu#L442)、[`assemble_pressure`](../src/device_pressure.cu#L448)、[`correct_pressure`](../src/device_pressure.cu#L457) |
 | [`src/device_pdf_detail.hpp`](../src/device_pdf_detail.hpp) | 定义 PDF 边界、扩散和随机源的只读输入与步内工作区。 | [`PdfTransport`](../src/device_pdf_detail.hpp#L18)、[`PdfScratch`](../src/device_pdf_detail.hpp#L32) |
 | [`src/device_pdf.cu`](../src/device_pdf.cu) | 按场重建均值及随机源，按遍装配多右端输运方程。 | [`seed_pdf`](../src/device_pdf.cu#L338)、[`prepare_pdf`](../src/device_pdf.cu#L358)、[`assemble_pdf`](../src/device_pdf.cu#L369) |
-| [`src/device_chem_detail.hpp`](../src/device_chem_detail.hpp) | 声明反应模型参数、混合输入、单元反应器及压缩队列工作区。 | [`Model`](../src/device_chem_detail.hpp#L20)、[`Interval`](../src/device_chem_detail.hpp#L39)、[`Scratch`](../src/device_chem_detail.hpp#L89) |
+| [`src/device_chem_detail.hpp`](../src/device_chem_detail.hpp) | 声明反应模型参数、混合输入、单元反应器及压缩队列工作区。 | [`Model`](../src/device_chem_detail.hpp#L20)、[`Interval`](../src/device_chem_detail.hpp#L39)、[`Scratch`](../src/device_chem_detail.hpp#L95) |
 | [`src/device_chem_rates.cuh`](../src/device_chem_rates.cuh) | 按气相机理的指定级数评价独立反应器源项。 | [`Rates`](../src/device_chem_rates.cuh#L9) |
 | [`src/device_chem_bdf.cuh`](../src/device_chem_bdf.cuh) | 保存每个反应器的变步长积分状态并推进。 | [`Bdf`](../src/device_chem_bdf.cuh#L14) |
-| [`src/device_mix.cuh`](../src/device_mix.cuh) | 计算局部混合响应、根历史与邻域候选。 | [`sample`](../src/device_mix.cuh#L27)、[`donor`](../src/device_mix.cuh#L61) |
+| [`src/device_mix.cuh`](../src/device_mix.cuh) | 计算局部混合响应、根历史与邻域候选。 | [`sample`](../src/device_mix.cuh#L27)、[`donor`](../src/device_mix.cuh#L63) |
 | [`src/device_thermo.cuh`](../src/device_thermo.cuh) | 反演物性并更新辅助场、物理场与能量。 | [`Cell`](../src/device_thermo.cuh#L15)、[`invert`](../src/device_thermo.cuh#L58)、[`project_h`](../src/device_thermo.cuh#L95) |
 | [`src/device_chem.cu`](../src/device_chem.cu) | 按原时层调度混合、活跃反应器批次、反应回填和物性更新。 | [`mix`](../src/device_chem.cu#L264)、[`react`](../src/device_chem.cu#L292)、[`refresh`](../src/device_chem.cu#L315) |
 | [`src/device_flow_detail.hpp`](../src/device_flow_detail.hpp) | 声明动量与混合分数方程装配输入。 | [`FlowMaterial`](../src/device_flow_detail.hpp#L11) |

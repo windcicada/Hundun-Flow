@@ -25,7 +25,7 @@ __device__ inline int neighbor(const Mesh& g,int p,int i) {
 // Single-block characteristic sampler. Match the float wire representation
 // of signed roots, branch and velocity even without a partition crossing.
 __device__ inline bool sample(const Step& a,const Input& in,int p,const double* v,
-                               double dt,double* out) {
+                               double dt,double* out,double* squares=nullptr) {
   const auto& g=a.work.grid;
   const int strides[]={1,g.nx+4,(g.nx+4)*(g.ny+4)};
   int base=p;
@@ -54,16 +54,21 @@ __device__ inline bool sample(const Step& a,const Input& in,int p,const double* 
         out[0]+=w*float(a.accepted.root[3*q]);
         out[1]+=w*float(a.accepted.branch[q]);
         out[2]+=w;
+        // The host wire rounds the square, not the root before squaring.
+        if(squares)*squares+=w*float(square(a.accepted.root[3*q]));
       }
   return out[6]>.999;
 }
 
-__device__ inline int donor(const Step& a,const Input& in,int p) {
+__device__ inline int donor(const Step& a,const Input& in,int p,double* old) {
   const int n=a.work.grid.full;
   const float* v=a.trial.f+p;
   double first[3]={v[0],v[n],v[2*n]},mid[7],end[7];
+  double squares=0.;
   if(!sample(a,in,p,first,.5*in.dt,mid) ||
-     !sample(a,in,p,mid+3,in.dt,end) || end[2]<=.99)return 0;
+     !sample(a,in,p,mid+3,in.dt,end,old ? &squares : nullptr) || end[2]<=.99)return 0;
+  // A valid history stencil contributes to risk even if its sign is ambiguous.
+  if(old)*old=squares/end[2];
   const double s=end[0]/end[2];
   if(!(fabs(end[1])/end[2]>=.8 && fabs(s)>1.e-7))return 0;
   return s>=0. ? 1 : -1;
@@ -128,6 +133,7 @@ __global__ void gather(Step a,Input in,Scratch s) {
   const auto& m=*in.model;
   const Cell x(a,p);
   x.close(m);
+  if(s.sample)s.sample[i]={};
   if(!a.layout.tcr)return;
   Choice r{};
   r.code=safe;
@@ -163,7 +169,11 @@ __global__ void gather(Step a,Input in,Scratch s) {
   r.eta=float(eta);
   r.pick=r.seed;
   if(r.code==dual) {
-    const int sign=donor(a,in,p);
+    // Hold the donor moment in the as yet unused prediction slot until
+    // the selected branch is final. No extra buffer or second trace.
+    double old=-1.;
+    const int sign=donor(a,in,p,s.sample ? &old : nullptr);
+    if(s.sample)s.sample[i].predicted=old;
     if(sign) {
       r.pick=sign>0 ? r.large : r.small;
       atomicAdd(&s.report->known,1);
@@ -252,6 +262,13 @@ __global__ void relax(Mesh g,Input in,Scratch s) {
   }
 }
 
+__device__ inline double methane_variance(const Cell& x,double weight) {
+  double mean=0.,sum=0.;
+  for(int f=1;f<=4;++f)mean+=.25*x(f,0);
+  for(int f=1;f<=4;++f)sum+=square(x(f,0)-mean);
+  return .25*square(weight)*sum;
+}
+
 __global__ void apply(Step a,Input in,Scratch s) {
   const int i=blockIdx.x*blockDim.x+threadIdx.x;
   const auto& g=a.work.grid;
@@ -271,6 +288,12 @@ __global__ void apply(Step a,Input in,Scratch s) {
       return;
     }
     const double h=2.*(1.-e)*k-1.;
+    if(s.sample && r.code==dual) {
+      auto& obs=s.sample[i];
+      const double old=obs.predicted,d=square(h);
+      obs.gradient=r.free && r.pick!=r.seed;
+      obs.risk=old>=0. && (fabs(d-old)>.5*fmax(old,1.e-12) || fmin(d,old)<1.e-4);
+    }
     a.trial.root[3*p]=h;
     a.trial.root[3*p+1]=e;
     a.trial.root[3*p+2]=r.ratio;
@@ -279,13 +302,20 @@ __global__ void apply(Step a,Input in,Scratch s) {
   }
   const double frequency=r.frequency*pow(k,1./3.);
   const double alpha=1./(1.+.5*frequency*in.dt);
-  if(alpha==1.)return;
   const Cell x(a,p);
+  if(s.sample) {
+    auto& obs=s.sample[i];
+    obs.before=methane_variance(x,in.model->weight[0]);
+    obs.predicted=obs.before*square(alpha);
+    obs.after=obs.before;
+  }
+  if(alpha==1.)return;
   for(int j=0;j<8;++j) {
     double mean=0.;
     for(int f=1;f<=4;++f)mean+=.25*x(f,j);
     for(int f=1;f<=4;++f)x(f,j)=float(mean+alpha*(x(f,j)-mean));
   }
+  if(s.sample)s.sample[i].after=methane_variance(x,in.model->weight[0]);
 }
 
 }  // namespace hundun::detail::device::material::tcr

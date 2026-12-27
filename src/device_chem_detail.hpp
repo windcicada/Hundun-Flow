@@ -74,6 +74,12 @@ struct Choice {
   bool free;
 };
 
+// CH4 mass-fraction variance, without the volume used by the screen reduction.
+struct MixSample {
+  double before,after,predicted;
+  int gradient,risk;
+};
+
 enum Failure { success, invalid_model, infeasible, bad_frequency, no_selection,
                bad_root, inversion, integration, arithmetic, invalid_carrier };
 struct Report {
@@ -96,6 +102,7 @@ struct Scratch {
   Report* report;         // one
   float *centered;        // full, kg/m^3
   float *variance,*heat;  // optional full*8, full
+  MixSample* sample=nullptr; // optional [inside], valid after TCR mixing
 };
 inline constexpr int groups(int inside) { return (4*inside+255)/256; }
 
