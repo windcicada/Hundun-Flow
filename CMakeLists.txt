@@ -13,6 +13,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+set(hundun_gpu_entry src/app_cuda.cpp)
 option(HUNDUN_ENABLE_CUDA "Link resident JL4 gas advancement and single-block CUDA offload" OFF)
 option(HUNDUN_CUDA_ONLY "Build just the CUDA operators without MPI or host chemistry libraries" OFF)
 if(HUNDUN_ENABLE_CUDA AND HUNDUN_CUDA_ONLY)
