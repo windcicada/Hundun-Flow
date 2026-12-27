@@ -286,17 +286,17 @@
 | [`src/device_transport.cuh`](../src/device_transport.cuh) | 按层序构造 DILU，分别推进各右端的 BiCGStab。 | [`initialize`](../src/device_transport.cuh#L30)、[`factor`](../src/device_transport.cuh#L57)、[`iterate`](../src/device_transport.cuh#L79) |
 | [`src/device_resident_detail.hpp`](../src/device_resident_detail.hpp) | 设备状态布局、步首和试算层、按用途统计的传输与同步。 | [`Planes`](../src/device_resident_detail.hpp#L20)、[`Ledger`](../src/device_resident_detail.hpp#L49) |
 | [`src/device_state.cuh`](../src/device_state.cuh) | 设备算子共用的两层与紧凑索引、同流工作区和时层视图。 | [`Mesh`](../src/device_state.cuh#L10)、[`Step`](../src/device_state.cuh#L43) |
-| [`src/device_resident.cu`](../src/device_resident.cu) | 建立常驻双层，收集残差，确认后轮换历史，支持放弃试算和显式快照。 | [`create`](../src/device_resident.cu#L121)、[`begin_step`](../src/device_resident.cu#L231)、[`commit`](../src/device_resident.cu#L253) |
+| [`src/device_resident.cu`](../src/device_resident.cu) | 建立常驻双层，收集残差，确认后轮换历史，支持放弃试算和显式快照。 | [`create`](../src/device_resident.cu#L121)、[`begin_step`](../src/device_resident.cu#L254)、[`commit`](../src/device_resident.cu#L276) |
 | [`src/device_pressure_detail.hpp`](../src/device_pressure_detail.hpp) | 声明平均出口的几何、压力矩阵和修正工作区。 | [`FlowGeometry`](../src/device_pressure_detail.hpp#L16)、[`PressureRow`](../src/device_pressure_detail.hpp#L30)、[`Projection`](../src/device_pressure_detail.hpp#L34) |
 | [`src/device_pressure.cu`](../src/device_pressure.cu) | 基于试算密度和面量装配投影，按双精度压力增量修正速度和通量。 | [`predict_flux`](../src/device_pressure.cu#L477)、[`assemble_pressure`](../src/device_pressure.cu#L483)、[`correct_pressure`](../src/device_pressure.cu#L492) |
 | [`src/device_pdf_detail.hpp`](../src/device_pdf_detail.hpp) | 定义 PDF 边界、扩散和随机源的只读输入与步内工作区。 | [`PdfTransport`](../src/device_pdf_detail.hpp#L18)、[`PdfScratch`](../src/device_pdf_detail.hpp#L33) |
-| [`src/device_pdf.cu`](../src/device_pdf.cu) | 按场重建均值及随机源，按遍装配多右端输运方程。 | [`seed_pdf`](../src/device_pdf.cu#L352)、[`prepare_pdf`](../src/device_pdf.cu#L372)、[`assemble_pdf`](../src/device_pdf.cu#L383) |
+| [`src/device_pdf.cu`](../src/device_pdf.cu) | 按场重建均值及随机源，按遍装配多右端输运方程。 | [`seed_pdf`](../src/device_pdf.cu#L391)、[`prepare_pdf`](../src/device_pdf.cu#L430)、[`assemble_pdf`](../src/device_pdf.cu#L465) |
 | [`src/device_chem_detail.hpp`](../src/device_chem_detail.hpp) | 声明反应模型参数、混合输入、单元反应器及压缩队列工作区。 | [`Model`](../src/device_chem_detail.hpp#L20)、[`Interval`](../src/device_chem_detail.hpp#L39)、[`Scratch`](../src/device_chem_detail.hpp#L96) |
 | [`src/device_chem_rates.cuh`](../src/device_chem_rates.cuh) | 按气相机理的指定级数评价独立反应器源项。 | [`Rates`](../src/device_chem_rates.cuh#L9) |
 | [`src/device_chem_bdf.cuh`](../src/device_chem_bdf.cuh) | 保存每个反应器的变步长积分状态并推进。 | [`Bdf`](../src/device_chem_bdf.cuh#L14) |
 | [`src/device_mix.cuh`](../src/device_mix.cuh) | 计算局部混合响应、根历史与邻域候选。 | [`sample`](../src/device_mix.cuh#L27)、[`donor`](../src/device_mix.cuh#L63) |
 | [`src/device_thermo.cuh`](../src/device_thermo.cuh) | 反演物性并更新辅助场、物理场与能量。 | [`Cell`](../src/device_thermo.cuh#L15)、[`invert`](../src/device_thermo.cuh#L61)、[`project_h`](../src/device_thermo.cuh#L98) |
-| [`src/device_chem.cu`](../src/device_chem.cu) | 按原时层调度混合、活跃反应器批次、反应回填和物性更新。 | [`mix`](../src/device_chem.cu#L296)、[`react`](../src/device_chem.cu#L324)、[`refresh`](../src/device_chem.cu#L347) |
+| [`src/device_chem.cu`](../src/device_chem.cu) | 按原时层调度混合、活跃反应器批次、反应回填和物性更新。 | [`mix`](../src/device_chem.cu#L358)、[`react`](../src/device_chem.cu#L335)、[`refresh`](../src/device_chem.cu#L400) |
 | [`src/device_flow_detail.hpp`](../src/device_flow_detail.hpp) | 声明动量与混合分数方程装配输入。 | [`FlowMaterial`](../src/device_flow_detail.hpp#L11) |
 | [`src/device_flow.cu`](../src/device_flow.cu) | 装配投影前的动量与标量线性系统。 | [`prepare_flow`](../src/device_flow.cu#L297)、[`assemble_flow`](../src/device_flow.cu#L304) |
 | [`src/device_gmres_detail.hpp`](../src/device_gmres_detail.hpp) | 声明常驻小网格压力解、工作区和回写误差。 | [`PressureWork`](../src/device_gmres_detail.hpp#L19)、[`PressureResult`](../src/device_gmres_detail.hpp#L12) |
@@ -318,16 +318,20 @@
 | [`src/device_link_detail.hpp`](../src/device_link_detail.hpp) | 定义相邻逻辑块之间的有向紧凑索引和物理轴。 | [`CompactLink`](../src/device_link_detail.hpp#L12) |
 | [`src/device_krylov.cuh`](../src/device_krylov.cuh) | 共享 DILU 局部因子、三角回代与有序点积。 | [`Vectors`](../src/device_krylov.cuh#L16)、[`dot`](../src/device_krylov.cuh#L41)、[`factor_local`](../src/device_krylov.cuh#L78)、[`substitute`](../src/device_krylov.cuh#L101) |
 | [`src/device_partition.cuh`](../src/device_partition.cuh) | 保存单卡各分区矩阵、向量、递推状态和通信表视图。 | [`TransportPart`](../src/device_partition.cuh#L14)、[`TransportGroup`](../src/device_partition.cuh#L29) |
-| [`src/device_partition.cu`](../src/device_partition.cu) | 按分区交换双向校正向量，统一 BiCGStab 全域点积与每路停止判据。 | [`solve_partitions`](../src/device_partition.cu#L243) |
+| [`src/device_partition.cu`](../src/device_partition.cu) | 按分区交换双向校正向量，统一 BiCGStab 全域点积与每路停止判据。 | [`solve_partitions`](../src/device_partition.cu#L361) |
 | [`src/device_pressure_blocks.cuh`](../src/device_pressure_blocks.cuh) | 用逻辑块的空间原点和本地行号定义全局压力网格。 | [`PressureGrid`](../src/device_pressure_blocks.cuh#L25)、[`PressureTile`](../src/device_pressure_blocks.cuh#L14) |
 | [`src/device_pressure_blocks.cu`](../src/device_pressure_blocks.cu) | 建立分区压力行映射并同步共享面质量通量。 | [`connect_pressure`](../src/device_pressure_blocks.cu#L126)、[`exchange_pressure`](../src/device_pressure_blocks.cu#L168) |
-| [`src/device_domain.cuh`](../src/device_domain.cuh) | 定义原分区的单卡试算、全域输运及压力边界。 | [`Tile`](../src/device_domain.cuh#L18)、[`Domain`](../src/device_domain.cuh#L30)、[`halo`](../src/device_domain.cuh#L55) |
+| [`src/device_domain.cuh`](../src/device_domain.cuh) | 定义原分区的单卡试算、全域输运及压力边界。 | [`Tile`](../src/device_domain.cuh#L18)、[`Domain`](../src/device_domain.cuh#L30)、[`halo`](../src/device_domain.cuh#L60) |
 | [`src/device_group_detail.hpp`](../src/device_group_detail.hpp) | 组织单卡上保留原编号的多块试算。 | [`Slab`](../src/device_group_detail.hpp#L13) |
 | [`src/device_domain.cu`](../src/device_domain.cu) | 绑定原分区的几何和紧凑邻接表，交换一层或两层整场边界。 | [`connect`](../src/device_domain.cu#L69)、[`pass_planes`](../src/device_domain.cu#L47) |
 | [`src/device_projection.cu`](../src/device_projection.cu) | 推进分区动量、全域压力校正及平均出口。 | [`bind_projection`](../src/device_projection.cu#L185)、[`advance_motion`](../src/device_projection.cu#L238) |
+| [`src/device_sample_detail.hpp`](../src/device_sample_detail.hpp) | 绑定原有探针位置和统计历史。 | [`Sampling`](../src/device_sample_detail.hpp#L14) |
+| [`src/device_sample.cu`](../src/device_sample.cu) | 用已接受的声学库存和真实时间步累积普通和密度加权矩，读取稀疏探针。 | [`sample`](../src/device_sample.cu#L54) |
+| [`src/app_sampling.cpp`](../src/app_sampling.cpp) | 将每个分区的时均历史和探针绑定到设备状态，按原时钟采样。 | [`GasRun::bind_samples`](../src/app_sampling.cpp#L44)、[`GasRun::take_samples`](../src/app_sampling.cpp#L76) |
+| [`src/app_collective_detail.hpp`](../src/app_collective_detail.hpp) | 常驻计算的主机端分区同步及错误传播。 | [`share`](../src/app_collective_detail.hpp#L18)、[`together`](../src/app_collective_detail.hpp#L25) |
 | [`src/data_sample_detail.hpp`](../src/data_sample_detail.hpp) | 定义普通与密度加权统计量的时间更新和探针物理量。 | [`SampleRow`](../src/data_sample_detail.hpp#L11)、[`ProbeReading`](../src/data_sample_detail.hpp#L28) |
-| [`src/app_slabs.cpp`](../src/app_slabs.cpp) | 同机两分区共用一张卡，保留原始读档、随机历史、诊断与分区输出。 | [`describe`](../src/app_slabs.cpp#L47)、[`clone_peer`](../src/app_slabs.cpp#L88) |
-| [`src/app_resident_detail.hpp`](../src/app_resident_detail.hpp) | 将单分区常驻步接至原程序时间和写出调度。 | [`GasRun`](../src/app_resident_detail.hpp#L16) |
+| [`src/app_slabs.cpp`](../src/app_slabs.cpp) | 同机两分区共用一张卡，保留原始读档、随机历史、诊断与分区输出。 | [`describe`](../src/app_slabs.cpp#L33)、[`clone_peer`](../src/app_slabs.cpp#L79) |
+| [`src/app_resident_detail.hpp`](../src/app_resident_detail.hpp) | 将单分区常驻步接至原程序时间和写出调度。 | [`GasRun`](../src/app_resident_detail.hpp#L28) |
 | [`src/app_resident.cpp`](../src/app_resident.cpp) | 原算例读档后选择设备，提交气相步并发布状态、逐方程结果和日志。 | [`mixing_report`](../src/app_resident.cpp#L25)、[`traffic`](../src/app_resident.cpp#L48) |
 
 ### 线性系统与预条件
@@ -597,8 +601,8 @@
 | [`src/io_coast_mesh_detail.hpp`](../src/io_coast_mesh_detail.hpp) | 描述分区全局原点、顶点轴、面标签和开口索引。 | [`CoastMesh`](../src/io_coast_mesh_detail.hpp#L14)、[`read_coast_mesh`](../src/io_coast_mesh_detail.hpp#L25) |
 | [`src/io_coast_restart.cpp`](../src/io_coast_restart.cpp) | 按 Fortran 顺序记录读写流动与 PDF 档，核对字段长度和物种映射。 | [`read_coast_restart`](../src/io_coast_restart.cpp#L230)、[`write_coast_restart`](../src/io_coast_restart.cpp#L241) |
 | [`src/io_coast_restart_detail.hpp`](../src/io_coast_restart_detail.hpp) | 约定重启文件对、块尺寸、步号、物理时间和步长。 | [`CoastRestartClock`](../src/io_coast_restart_detail.hpp#L31)、[`coast_restart_files`](../src/io_coast_restart_detail.hpp#L41) |
-| [`src/io_coast_samples.cpp`](../src/io_coast_samples.cpp) | 绑定恢复记录、定位探针，按接受步更新均值、二阶中心矩和探针。 | [`CoastSamples::bind`](../src/io_coast_samples.cpp#L128)、[`open`](../src/io_coast_samples.cpp#L150)、[`sample`](../src/io_coast_samples.cpp#L197) |
-| [`src/io_coast_samples_detail.hpp`](../src/io_coast_samples_detail.hpp) | 声明分区统计及采样时钟接口。 | [`CoastSamples`](../src/io_coast_samples_detail.hpp#L14) |
+| [`src/io_coast_samples.cpp`](../src/io_coast_samples.cpp) | 绑定恢复记录、定位探针，按接受步更新均值、二阶中心矩和探针。 | [`CoastSamples::bind`](../src/io_coast_samples.cpp#L134)、[`open`](../src/io_coast_samples.cpp#L156)、[`sample`](../src/io_coast_samples.cpp#L233) |
+| [`src/io_coast_samples_detail.hpp`](../src/io_coast_samples_detail.hpp) | 声明分区统计及采样时钟接口。 | [`CoastSamples`](../src/io_coast_samples_detail.hpp#L15) |
 | [`src/io_coast_save.cpp`](../src/io_coast_save.cpp) | 在保存事件协调各进程写出原格式重启、VisIt 及日志。 | [`save_coast_archive`](../src/io_coast_save.cpp#L57) |
 | [`src/io_coast_screen.cpp`](../src/io_coast_screen.cpp) | 追加 screen 和 timing.dat，输出方程残差、质量余额、场极值和保存事件。 | [`CoastScreen::open`](../src/io_coast_screen.cpp#L425)、[`CoastScreen::write`](../src/io_coast_screen.cpp#L540) |
 | [`src/io_coast_screen_detail.hpp`](../src/io_coast_screen_detail.hpp) | 约定日志路径、入口流量采样、CPU 计时及保存状态。 | [`CoastScreen`](../src/io_coast_screen_detail.hpp#L57)、[`CoastCpu`](../src/io_coast_screen_detail.hpp#L37) |

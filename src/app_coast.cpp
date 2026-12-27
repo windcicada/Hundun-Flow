@@ -190,8 +190,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
 #ifdef HUNDUN_CUDA
   GasRun resident;
   if (options.resident_cuda) {
-    if (input.turbstat || input.probe) {
-      std::fprintf(stderr,"cuda-resident cannot yet sample time averages or probes\n");
+    if (input.turbread) {
+      std::fprintf(stderr,"cuda-resident cannot import external statistics\n");
       return {StatusCode::invalid_case,10511U};
     }
     if (!resident.open(a,c,model)) return {StatusCode::invalid_plan,10511U};
@@ -264,6 +264,10 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
     archive.log.debug_info=input.debug_mode && input.rank_info;
     if (!archive.samples.open(a,input,c,!options.restart_directory.empty()))
       return {StatusCode::invalid_case,10512U};
+#ifdef HUNDUN_CUDA
+    if (options.resident_cuda && (input.turbstat || input.probe) &&
+        !resident.bind_samples(a,input,archive.samples)) return {StatusCode::invalid_plan,10512U};
+#endif
     if (!archive.screen.open(a,archive.log,c.step)) return {StatusCode::invalid_case,10512U};
     log.screen=&archive.screen;
     if (trace && !coupled) trace_coast_start(a,input);
@@ -309,7 +313,15 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
     if (original && (input.turbstat || input.probe)) {
       timer.phase(5U);
       const double start_cpu=CoastCpu::now();
-      if (!archive.samples.sample(a,input,c,options.run_directory)) return {StatusCode::invalid_case,10517U};
+      const std::vector<ProbeReading>* readings=nullptr;
+#ifdef HUNDUN_CUDA
+      if (options.resident_cuda) {
+        if (!resident.take_samples(a,input,c)) return {StatusCode::invalid_case,10517U};
+        readings=&resident.readings;
+      }
+#endif
+      if (!archive.samples.sample(a,input,c,options.run_directory,readings))
+        return {StatusCode::invalid_case,10517U};
       if (!a.rank) archive.screen.cpu.statistics.record(start_cpu);
     }
     if (coupled) {

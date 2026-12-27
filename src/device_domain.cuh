@@ -45,6 +45,8 @@ struct Domain {
 // Query static storage only, including before begin_step. The borrowed
 // vectors and diagonal are reusable at most until the next linear solve.
 Workspace storage(Resident& run) noexcept;
+History current(Resident& run) noexcept;
+bool sample_status(Resident& run,int* dst,const int* src);
 bool attach(Resident& run,Resident& parent) noexcept;
 
 // Launch a full-plane exchange along the original unrotated x cuts.

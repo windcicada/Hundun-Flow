@@ -151,6 +151,16 @@ void count_linear(Resident& r,int lanes) noexcept {
   r.stats.equations+=lanes;
 }
 Workspace storage(Resident& r) noexcept {return r.w;}
+History current(Resident& r) noexcept {
+  History committed{};
+  if(!r.active && !r.failed && r.stats.commits)
+    bind(r.layout,r.w.grid.full,static_cast<const unsigned char*>(r.accepted),committed);
+  return committed;
+}
+bool sample_status(Resident& r,int* dst,const int* src) {
+  return !r.active && !r.failed && r.copy(Use::report,dst,src,sizeof(int),cudaMemcpyDeviceToHost) &&
+         r.drain(Use::report);
+}
 bool attach(Resident& r,Resident& parent) noexcept {
   if(r.started || parent.started || r.step!=parent.step ||
      !join_stream(*r.block,*parent.block))return false;

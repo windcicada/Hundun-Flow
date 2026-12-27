@@ -8,6 +8,8 @@
 #include "app_step_detail.hpp"
 #include "device_setup_detail.hpp"
 #include "device_group_detail.hpp"
+#include "device_sample_detail.hpp"
+#include "io_coast_samples_detail.hpp"
 #include <memory>
 
 namespace hundun::detail {
@@ -17,6 +19,9 @@ namespace hundun::detail {
 struct GasBlock {
   std::unique_ptr<device::Resident,decltype(&device::release)> run{nullptr,device::release};
   device::GasStep gas{};
+  device::Sampling sampling{};
+  std::vector<std::size_t> probe_index;
+  std::vector<ProbeReading> points;
   bool bind(CoastBlock&,const CaseConfig&,const ReactingModel&);
 };
 
@@ -28,6 +33,12 @@ struct GasRun : GasBlock {
   device::Observation partial[2]{};
   bool paired{};
   std::vector<std::string> peer_state;
+
+  std::vector<ProbeReading> readings;
+  std::vector<double> peer_moments;
+  bool bind_samples(CoastBlock&,const CoastCase&,const CoastSamples&);
+  bool take_samples(CoastBlock&,const CoastCase&,const CaseConfig&);
+  bool output_samples(CoastBlock&);
 
   bool bind_pair(CoastBlock&,const CaseConfig&,const ReactingModel&);
   bool advance_pair(CoastBlock&,int step);

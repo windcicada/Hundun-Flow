@@ -21,7 +21,7 @@ static_assert(sizeof(Word)==8 && alignof(Word)>=alignof(double));
 bool supports_image(const CoastBlock& a,Layout l) {
   return a.rank>=0 && a.rank<a.blocks_x && a.blocks_z==1 && !a.routes &&
          a.acoustic && a.mean_outlet && !a.radiation_outlet && !a.liquid &&
-         !a.variable_gas && !a.shared && a.scheme_d!=a.archive_absolute && !a.has("sample_clock") &&
+         !a.variable_gas && !a.shared && a.scheme_d!=a.archive_absolute &&
          a.pdf.fields==JlSpecies::fields && a.pdf.species==JlSpecies::count &&
          a.pdf.patch_width()==JlSpecies::patch && l.tcr==a.scheme_d && l.fields==a.pdf.fields &&
          l.species==a.pdf.species && l.flow==a.pdf.flow && l.slots==a.pdf.state_width();

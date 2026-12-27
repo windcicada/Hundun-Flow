@@ -37,6 +37,7 @@ if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)
     src/device_pressure_blocks.cu
     src/device_projection.cu
     src/device_resident.cu
+    src/device_sample.cu
     src/device_step.cu
     src/device_thermo.cu
   )
@@ -101,6 +102,7 @@ set(hundun_coast
   src/spray_coast_step.cpp
   src/app_coast.cpp
   src/app_resident.cpp
+  src/app_sampling.cpp
   src/app_slabs.cpp
   src/device_image.cpp
   src/device_input.cpp

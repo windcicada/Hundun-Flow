@@ -64,7 +64,7 @@ void traffic(const device::Resident& run,int step,int slab=0) {
 
 bool GasBlock::bind(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) try {
   if(!a.use_ij || a.reuse_amg || a.archive_absolute==a.scheme_d ||
-     a.has("sample_clock") || !a.mean_outlet || !a.acoustic ||
+     !a.mean_outlet || !a.acoustic ||
      random_seed_length()!=8 || *a.i("istep")!=c.step || c.sweeps<1)
     return unsupported("pressure, history or random stream");
   const device::Shape mesh{a.nx,a.ny,a.nz};
@@ -190,6 +190,7 @@ Status GasRun::advance(CoastBlock& a,CaseConfig& c,CoastStepLog& log,
 }
 
 bool GasRun::output(CoastBlock& a,bool visit) try {
+  if(a.has("sample_cells") && !output_samples(a))return false;
   if(paired) {
     if(!output_pair(a,visit))return false;
     if(a.rank)return true;

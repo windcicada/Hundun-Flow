@@ -9,31 +9,16 @@
 #include <climits>
 #include <cstdio>
 #include <cstring>
-#include <type_traits>
+#include "app_collective_detail.hpp"
 
 namespace hundun::detail {
+using slab::share;
+using slab::together;
 namespace {
 
 // Both ranks keep their original reader, boundary labels and checkpoint
 // ownership. Only rank zero opens the GPU. Static arrays are transferred
 // once at setup. During a step the host exchanges diagnostic records only.
-template<class T>
-bool share(T* dst,std::size_t n,int root,MPI_Comm comm) {
-  static_assert(std::is_trivially_copyable_v<T>);
-  if(n>std::size_t(INT_MAX)/sizeof(T))return false;
-  return !n || MPI_Bcast(dst,int(n*sizeof(T)),MPI_BYTE,root,comm)==MPI_SUCCESS;
-}
-
-template<class Op>
-bool together(CoastBlock& a,const char* phase,Op op) {
-  bool ok=false;
-  try {ok=op();}
-  catch(const std::exception& e) {
-    std::fprintf(stderr,"CUDA slab %d %s: %s\n",a.rank,phase,e.what());
-  }
-  return a.minimum(ok ? 1.f : 0.f)>0.f;
-}
-
 struct Entry {
   char name[64]{};
   std::array<int,8> shape;
@@ -48,6 +33,8 @@ bool exchange(BlockArray& b,int sender,MPI_Comm comm) {
 bool describe(CoastBlock& a,std::vector<Entry>& tables) {
   for(const auto& item:a.arrays) {
     const auto& key=item.first;
+    // Statistics and probe clocks have a separate, rank-local commit.
+    if(key.compare(0,7,"sample_")==0)continue;
     const auto& src=item.second;
     Entry e{};
     const auto bytes=std::visit([](auto& v){return v.size()*sizeof(v[0]);},src.values);
@@ -100,7 +87,7 @@ bool clone_peer(CoastBlock& a,std::unique_ptr<CoastBlock>& mirror,std::vector<st
   if(!together(a,"shape",[&]{
     return !std::strcmp(processor,leader) && a.nx>=2 && a.ny==dims[1] && a.nz==dims[2] &&
            a.use_ij && !a.reuse_amg && !a.shared && !a.variable_gas && !a.liquid &&
-           a.acoustic && a.mean_outlet && !a.radiation_outlet && !a.has("sample_clock") &&
+           a.acoustic && a.mean_outlet && !a.radiation_outlet &&
            a.n==device::Shape{a.nx,a.ny,a.nz}.full() && (!a.rank || describe(a,tables));
   }))return false;
   int count=int(tables.size());
