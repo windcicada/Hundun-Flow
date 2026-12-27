@@ -3,6 +3,7 @@
 
 #if defined(HUNDUN_COAST_RUNTIME) && defined(HUNDUN_CUDA)
 #include "app_step_detail.hpp"
+#include "device_group_detail.hpp"
 #include "device_setup_detail.hpp"
 
 #include <algorithm>
@@ -12,7 +13,7 @@ namespace hundun::detail::device {
 namespace {
 
 bool transport_layout(const CoastBlock& a,const CaseConfig& c,const ReactingModel& model) {
-  if(a.rank<0 || a.rank>=a.blocks_x || a.blocks_z!=1 || a.routes ||
+  if(a.rank<0 || a.blocks_x<1 || a.rank/a.blocks_x>=a.blocks_z || a.routes ||
      !a.acoustic || !a.mean_outlet || a.radiation_outlet ||
      !model.acoustic || a.scheme_d!=model.scheme_d || a.archive_absolute!=model.compressible ||
      a.scheme_d==a.archive_absolute || model.gas ||
@@ -41,11 +42,11 @@ bool bind_faces(Arena& arena,CoastBlock& a,GasStep& step) {
   std::vector<float> velocity(3*faces),prescribed(JlSpecies::slots*faces);
   int at=0;
   for(int f=0;f<6;++f) {
+    const bool internal=peer_rank(a.rank,a.blocks_x,a.blocks_z,f)>=0;
     const int extent_u=size[(f/2+1)%3],extent_v=size[(f/2+2)%3];
     for(int v=0;v<extent_v;++v)for(int u=0;u<extent_u;++u,++at) {
       const int i=u+1+(v+1)*(extent_u+4);
       const int mark=bc.marker[f][i];
-      const bool internal=(!f && a.rank>0) || (f==1 && a.rank+1<a.blocks_x);
       if(internal ? mark!=-100 : mark!=-1 && mark!=-2 && mark!=-5)return false;
       marker[at]=mark;
       const float* values=bc.data[f]+bc.fields*i;
