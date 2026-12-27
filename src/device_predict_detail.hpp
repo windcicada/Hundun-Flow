@@ -5,6 +5,8 @@
 
 #include "device_pdf_detail.hpp"
 
+#include <cmath>
+
 namespace hundun::detail::device {
 
 // Seven-species methane deck, field-independent Wilke coefficients.
@@ -21,9 +23,43 @@ struct FlowSetup {
   bool blend,compressible,smagorinsky;
 };
 
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+inline float critical_temperature(int species) {
+  const float tc[]={190.7f,154.4f,304.2f,133.f,647.15f,33.3f,126.2f};
+  return tc[species];
+}
+
 // Static initialization. If no blend is prescribed, fuel holds the six
 // NASA coefficients for methane on the interval containing inlet T.
-bool setup_flow(FlowSetup& setup,const double* weights,double gas_constant,const double* fuel);
+inline bool setup_flow(FlowSetup& setup,const double* weights,double gas_constant,const double* fuel) {
+  if(!weights || !(setup.temperature>0.f && setup.pressure>0.f && setup.rate>0.f &&
+       gas_constant>0. && setup.reference_time>0.f))return false;
+  for(int i=0;i<7;++i)if(!(weights[i]>0. && std::isfinite(weights[i])))return false;
+  constexpr float pc[]={45.8f,49.7f,72.9f,34.5f,218.4f,12.8f,33.5f};
+  const float c=1.f/std::sqrt(8.f);
+  for(int i=0;i<7;++i) {
+    setup.scale[i]=std::pow(critical_temperature(i),1.f/6.f)/
+                   (std::sqrt(float(weights[i]))*std::pow(pc[i],2.f/3.f));
+    for(int j=0;j<7;++j) {
+      setup.factor[i][j]=c*(1.f/std::sqrt(1.f+float(weights[i]/weights[j])));
+      setup.ratio[i][j]=std::pow(float(weights[j]/weights[i]),.25f);
+    }
+  }
+  if(!setup.blend) {
+    if(!fuel)return false;
+    const double mole=1./weights[0],t=setup.temperature;
+    double h=t*(fuel[4]*mole)/5.;
+    for(int j=4;j>0;--j)h=(fuel[j-1]*mole/double(j)+h)*t;
+    setup.mixture[0]=float(mole);
+    for(int i=1;i<7;++i)setup.mixture[i]=0.f;
+    setup.mixture[7]=float(gas_constant*(h+fuel[5]*mole));
+    setup.mixture[8]=float(double(setup.pressure)/(gas_constant*t*mole));
+  }
+  for(float value:setup.mixture)if(!std::isfinite(value))return false;
+  return setup.mixture[8]>0.f;
+}
 
 struct FlowStart {
   float *past,*midpoint;            // [46,p], PDF past overlaps PdfTransport::history
