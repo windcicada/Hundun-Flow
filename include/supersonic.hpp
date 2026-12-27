@@ -53,8 +53,6 @@ class SupersonicGas {
   GasBatch recover(Span<const GasConserved> in, Span<GasRecovery> out) const noexcept;
 
  private:
-  Status invert(double energy, double kinetic, Span<const double> fractions,
-                double hint, GasRecovery& out, double& gas_constant) const noexcept;
   ThermodynamicsPlan thermo_;
   double tolerance_{};
   std::uint32_t iterations_{};

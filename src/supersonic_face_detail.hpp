@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "mesh_block_detail.hpp"
+#include "discrete_inline_detail.hpp"
 
 namespace hundun::detail {
 
@@ -16,7 +17,7 @@ struct GasStencil {
   double limiter_length{};
 };
 
-inline double component(Real3 v, unsigned d) noexcept {
+HUNDUN_POINT double component(Real3 v, unsigned d) noexcept {
   return d == 0 ? v.x : d == 1 ? v.y : v.z;
 }
 

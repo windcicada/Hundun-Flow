@@ -436,6 +436,8 @@ def audit(files):
                                       "energy", "species"] or catalog.count("{") != len(slots):
             error(block, 1, "model", "register the conserved gas fields, SI units and transfer rules")
         for unit in ("supersonic_stage_detail.hpp", "supersonic_face_detail.hpp",
+                     "discrete_inline_detail.hpp", "discrete_flux_detail.hpp",
+                     "discrete_trace_detail.hpp", "supersonic_recover_detail.hpp",
                      "discrete_hllc.cpp", "discrete_muscl.cpp", "supersonic_state.cpp"):
             path = "src/" + unit
             source = clean_cpp(files.get(path, ""))
