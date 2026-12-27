@@ -161,6 +161,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
       c.growth=input.time_step_growth_limit;
     }
   }
+  const bool trace_import=trace && a.acoustic && !coupled && !a.archive_absolute &&
+                          input.read_restart && options.restart_directory.empty();
   // These values determine the communication schedule across blocks.
   if (a.acoustic) {
     a.back_pressure=input.pressure;
@@ -169,6 +171,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
       std::printf("SPRAY gas_table_K=[%.10g,%.10g] enthalpy_repair=off\n",
                   a.acoustic_gas.minimum_temperature,a.acoustic_gas.maximum_temperature);
     model.acoustic=true;
+    if (trace_import) trace_import_pressure(a);
     if (!start_storage(a,!options.restart_directory.empty()))
       return {StatusCode::invalid_case,10511U};
   }
@@ -251,6 +254,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
       return {StatusCode::invalid_case,10512U};
     if (!archive.screen.open(a,archive.log,c.step)) return {StatusCode::invalid_case,10512U};
     log.screen=&archive.screen;
+    if (trace_import) trace_import_velocity(a);
     if (trace && !coupled) trace_coast_start(a,input);
     archive.start=MPI_Wtime();
     if (!a.rank) std::printf("ARCHIVE startup_s=%.6f\n",archive.start-start);

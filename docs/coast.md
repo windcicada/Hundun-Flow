@@ -128,7 +128,7 @@ mpirun -np "$NP" ./hundun run "$CASE/input.d" --solver-mode coast --acoustic \
 <a id="radiation-outlet"></a>
 ### 随内场重建的亚声速辐射出口（实验性）
 
-在 CPU 上显式使用 `--solver-mode coast --acoustic --radiation-outlet`，或同时设置 `acoustic` 与 `radiation_outlet`。它与 `--mean-outlet` 互斥。适用范围为上述单出口的 JL4 气相及煤油喷雾路径。首次与续算要使用同一模式，见[气相](restart.md#gas-pressure)和[喷雾检查点](restart.md#spray-native)。原档面通量仍参与首次输运，原档虚点速度不再决定后续参考状态。默认选择保持不变。
+在 CPU 上显式使用 `--solver-mode coast --acoustic --radiation-outlet`，或同时设置 `acoustic` 与 `radiation_outlet`。它与 `--mean-outlet` 互斥。适用范围为上述单出口的 JL4 气相及煤油喷雾路径。首次与续算要使用同一模式，见[气相](restart.md#gas-pressure)和[喷雾检查点](restart.md#spray-native)。气相从原程序物理档起步时，根据恢复的格心场与边界重建首次输运的面通量。原生续算直接沿用已提交的面通量。辐射出口每步从内部状态和供给量重建参考值，见[初始压力与速度诊断](restart.md#mechanical-handover)。默认选择保持不变。
 
 1. 以外法向为正。用步首内侧的库存密度 H、表压 p、法向速度 u 和本轮刷新后的声速 c，构造参考密度 `H − p/c²` 和速度 `u − p/(H c)`。表压相对于输入参考压，采用一维出射小扰动关系。以参考密度乘面面积为权重，正、负参考流量之和分别记 P、N，单位 kg/s。
 2. 供给 S 为给定空气和气态燃料，喷雾路径则为本步空气流入加实际传给气相的蒸发源。若 P + N 大于 S，仅将正向参考速度乘以 `(S − N)/P`。否则按总权重将缺额换算为一致的速度增量。只约束参考项，保留压力导致的正反流。这里采用即时供给，未建模供给扰动到出口的传播延迟。

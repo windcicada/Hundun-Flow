@@ -319,5 +319,68 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
                 input.stepsave,input.stepplot);
   }
 }
+
+// Mechanical pressure is discarded at the acoustic handover. Trace its
+// range before that happens, without treating it as an EOS input.
+void trace_import_pressure(CoastBlock& a) {
+  const auto* flag=a.i("imbflag");
+  const auto* p=a.f("p");
+  const double empty=std::numeric_limits<double>::lowest();
+  double local[]={empty,empty}, range[2]{};
+  a.each([&](int j,int,int,int) {
+    if (flag[j]!=1) return;
+    local[0]=std::max(local[0],-double(p[j]));
+    local[1]=std::max(local[1], double(p[j]));
+  });
+  MPI_Reduce(local,range,2,MPI_DOUBLE,MPI_MAX,0,a.comm);
+  if (!a.rank)
+    std::printf("ACOUSTIC_IMPORT step=%d source=mechanical min_Pa=%.12g max_Pa=%.12g "
+                "thermo_Pa=%.12g flux=reconstructed\n",
+                *a.i("istep"),-range[0],range[1],a.back_pressure);
+}
+
+// The archived mean is local in space. Use the imported physical mass
+// for every component and for the archived fluctuation scale alike.
+void trace_import_velocity(CoastBlock& a) {
+  using S=CoastSamples;
+  const auto* flag=a.i("imbflag");
+  const auto* volume=a.f("ajc");
+  const auto* mass=a.d("acoustic_mass");
+  const auto* density=a.f("field_density");
+  const auto* velocity=a.f("f");
+  const double seconds=a.has("sample_origin") ? a.d("sample_origin")[0] : 0.;
+  const auto* samples=seconds>0. && a.has("sample_cells") ? a.d("sample_cells") : nullptr;
+  enum { physical, auxiliary, missing, dx, dy, dz, square, variance, width };
+  double local[width]{}, total[width]{};
+  if (!samples) local[missing]=1.;
+  a.each([&](int j,int x,int y,int z) {
+    if (flag[j]!=1) return;
+    const double v=std::abs(double(volume[j])), w=v*mass[j];
+    local[physical]+=w;
+    local[auxiliary]+=v*density[a.pdf.groups*j];
+    if (!samples) return;
+    const auto cell=std::size_t(x+a.nx*(y+a.ny*z));
+    const auto* row=samples+cell*S::stride;
+    for (int d=0;d<3;++d) {
+      const double du=velocity[j+d*a.n]-row[S::mean+d];
+      local[dx+d]+=w*du;
+      local[square]+=w*du*du;
+      local[variance]+=w*row[S::moment+d];
+    }
+  });
+  MPI_Reduce(local,total,width,MPI_DOUBLE,MPI_SUM,0,a.comm);
+  if (a.rank) return;
+  const double weight=total[physical];
+  std::printf("ACOUSTIC_PRIOR step=%d H_kg=%.13g recovered_aux_kg=%.13g ",
+              *a.i("istep"),weight,total[auxiliary]);
+  if (total[missing]>0. || !(weight>0.)) {
+    std::puts("velocity_history=unavailable");
+    return;
+  }
+  std::printf("velocity_history=time_mean seconds=%.13g du_x_m_s=%.12g du_y_m_s=%.12g "
+              "du_z_m_s=%.12g du_rms_m_s=%.12g prior_rms_m_s=%.12g\n",
+              seconds,total[dx]/weight,total[dy]/weight,total[dz]/weight,
+              std::sqrt(total[square]/weight),std::sqrt(total[variance]/(seconds*weight)));
+}
 }  // namespace hundun::detail
 #endif
