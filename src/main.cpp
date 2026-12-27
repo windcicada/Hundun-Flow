@@ -124,7 +124,7 @@ void usage(int rank) {
                  " q values follow the scalar catalog; incompatible with restart\n"
               << "    max-dt adds an absolute ceiling to adaptive stepping; CFL bounds remain active\n"
               << "    device defaults to cpu. CUDA requires single-rank JL4 gas, acoustic and IJ\n"
-              << "    cuda-resident requires JL4/TCR, one block, --acoustic --mean-outlet, no statistics\n"
+              << "    cuda-resident: native JL4, --solver-mode coast --acoustic, --mean-outlet or --radiation-outlet, one GPU\n"
               << "    reuse-amg reuses the pressure preconditioner within one acoustic JL4 gas sweep\n"
               << "    radiation-outlet uses the current interior and supply (acoustic CPU)\n"
               << "    mean-outlet relaxes mean back pressure (requires acoustic JL4)\n"

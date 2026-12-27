@@ -553,10 +553,10 @@ static Status run_application(MPI_Comm communicator,
     return {StatusCode::mpi_failure, kApplicationControlMismatch};
   if (minimum != maximum)
     return {StatusCode::invalid_case, kApplicationControlMismatch};
-  if (options.resident_cuda && (options.use_cuda || !options.acoustic || !options.mean_outlet ||
-      options.reuse_amg || options.radiation_outlet || run.mode!=detail::SolverMode::coast)) {
-    if (!rank) std::fprintf(stderr,"--device cuda-resident requires --solver-mode coast --acoustic "
-                                  "--mean-outlet and uses its own pressure solver\n");
+  if (options.resident_cuda && (options.use_cuda || !options.acoustic || options.reuse_amg ||
+      options.mean_outlet==options.radiation_outlet || run.mode!=detail::SolverMode::coast)) {
+    if (!rank) std::fprintf(stderr,"--device cuda-resident requires --solver-mode coast --acoustic, "
+                                   "one of --mean-outlet or --radiation-outlet, and no --reuse-amg\n");
     return {StatusCode::invalid_case,kApplicationInput};
   }
 #ifndef HUNDUN_CUDA
@@ -570,7 +570,7 @@ static Status run_application(MPI_Comm communicator,
     return {StatusCode::invalid_case,kApplicationInput};
   }
   if (options.radiation_outlet && (!options.acoustic || options.mean_outlet || options.use_cuda)) {
-    if (!rank) std::fprintf(stderr,"--radiation-outlet requires --acoustic on CPU without --mean-outlet\n");
+    if (!rank) std::fprintf(stderr,"--radiation-outlet requires --acoustic with cpu or cuda-resident and no --mean-outlet\n");
     return {StatusCode::invalid_case,kApplicationInput};
   }
   if ((options.mean_outlet || options.reuse_amg) && !options.acoustic)
