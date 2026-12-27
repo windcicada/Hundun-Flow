@@ -34,7 +34,7 @@ On an allocation of 120 ranks, run the command printed by the preparer. Inspect 
 
 ## Solver and development
 
-[Single-block CUDA transport](docs/gpu.md) is opt-in for specific acoustic JL4 gas inputs. The included multi-rank LES cases use the default CPU path.
+[Single-GPU JL4 gas advancement](docs/gpu.md) is opt-in. Use `--device cuda-resident` for the supported acoustic steps on one card or `--device cuda` for single-block transport and storage offload. The included LES cases use the default CPU path.
 
 See the [mean outlet and pressure storage notes](docs/coast.md#mean-outlet) for the experimental JL4 gas option and the [density-based interface](docs/schemes.md#gas-run) for separate structured gas inputs. Use the original input, solver mode and checkpoint family together when resuming a run.
 

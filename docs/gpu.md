@@ -1,8 +1,23 @@
-# 单卡气相输运与压力储量
+# 单卡气相求解
 
-默认设备为 CPU。可选 CUDA 路径在同一个压力基步进器中求解气相输运方程并计算压力储量项。当前已用单分区小网格完成实卡联调。随库提供的多分区 LES 算例继续按各自的 CPU 命令运行。
+默认使用 CPU。`--device cuda-resident` 将原始 JL4 气相算例的数值步骤保留在同一张 CUDA 卡上。`--device cuda` 延续已有单块混合执行方式。指定设备后，构建缺少该功能、算例配置不匹配或设备初始化失败时直接报错。
 
-## 适用算例
+## 选择执行方式
+
+| 参数 | 设备上的工作 | 主机上的工作 |
+|---|---|---|
+| `--device cpu` | 无 | 读取、求解、归约、提交及写出 |
+| `--device cuda` | 单块输运线性求解及压力储量计算 | 输运装配、化学与物性、压力系统、各阶段回写 |
+| `--device cuda-resident` | 单卡分区网格、边界、步长、随机增量、两遍 PDF 输运、混合及反应、物性、动量、压力修正、压力功、核算、统计及历史提交 | 读档、初始化、流调度、控制量及探针读回、MPI 协调、屏幕和指定输出 |
+
+### 常驻模式的输入范围
+
+- 使用原始 `input.d` 及其配套文件，JL4 七物种、焓、四个物理随机场和一个辅助场。可选 IEM 或 TCR，沿用算例的物理模型、组分顺序与入口压力约定。要求 `--solver-mode coast --acoustic`，另选 `--mean-outlet` 或 `--radiation-outlet`。两类出口的恢复身份不同。
+- 每个原网格分区启动一个 MPI 进程。当前支持单块及按 `rank = ix + blocks_x * iz` 编号的非周期 x、z 向矩形分区。每块完整覆盖 y 方向。0 号进程统一持有设备视图，内部面、两层相邻单元和算子所需归约均在同卡执行。MPI 仍按原分区读写。增加进程数不会增加可用显存。
+- 输运使用逐方程 DILU 和 BiCGStab。压力采用双精度 GMRES(50) 及右对角预条件。原 CPU 压力路径使用 HYPRE IJ。两边均核对真实连续性余量。常驻模式不接受 `--reuse-amg`。活跃 JL4 反应器各自执行变阶 BDF，保留独立误差控制与历史。
+- 支持当前运行中的时均累计、原生统计恢复和探针。外部 `turbread` 统计导入、共享输运方案、喷雾、通用外部机理整步、非规则分区路由和密度基求解器不在此入口的覆盖范围。随库提供的多进程 LES 工程示例继续按原有 CPU 命令执行。
+
+### 原单块混合执行
 
 - 用一个 MPI 进程读入原始 `input.d` 及其配套文件。算例为单个不含跨分区或周期自连接的网格块，使用原生 JL4 七组分及焓，压力求解采用 HYPRE IJ。
 - 指定 `--solver-mode coast --acoustic --device cuda`。是否附加 `--mean-outlet` 由[出口模型](coast.md#mean-outlet)及原生存档决定。已核验组合使用平均出口和四个 TCR 随机场。
@@ -46,7 +61,29 @@ mpiexec -n 1 "$exe" run "$CASE/input.d" --output "$resume" \
 
 `coast.1` 只适用于初始步号为 0 且完成第 1 步写出的情形。其他起始步请取实际清单及同目录各分区状态，见[原生恢复](restart.md#gas-pressure)。VisIt 写出受算例自身的开关和周期控制。
 
-## 计算分工与读数
+
+`--device cuda-resident` 同样使用以上两条命令中的输入、输出及恢复选项。以 2×2 原分区、辐射出口、初始步 0 为例，请将 `CASE` 指向与该分区一致的气相输入。
+
+```sh
+exe="$PWD/build/cuda/hundun"
+out="$PWD/work/wave"
+resume="$PWD/work/wave-resume"
+mpiexec -n 4 "$exe" run "${CASE:?set CASE}/input.d" --output "$out" \
+  --solver-mode coast --device cuda-resident --acoustic --radiation-outlet \
+  --steps 2 --restart-interval 1 --trace-stages
+mpiexec -n 4 "$exe" run "$CASE/input.d" --output "$resume" \
+  --solver-mode coast --device cuda-resident --acoustic --radiation-outlet \
+  --restart "$out/coast.1" --steps 1 --restart-interval 1 --trace-stages
+```
+
+## 常驻模式的核验
+
+1. 在 `CUDA_RESIDENT` 中核对设备、计算能力、网格、混合模型、积分器、压力求解器、出口、物理场数及随机流。多块时 `CUDA_DOMAIN` 另列进程数、单卡归属和分区布局。
+2. 查看 `CUDA_BALANCE` 的外迭代、修正次数、库存率、净差与单元残差绝对和，单位 kg/s。`CUDA_STORAGE` 记录压力功与能量误差。辐射出口另查 `RADIATION`、`EXIT_LAW` 和 `EXIT_STATE`。反流按面通量符号判断。当前原辐射算法沿用局部气体作为回流供体，第二遍输运保留原外部虚点。
+3. `CUDA_RESIDENT cumulative` 按块累计。`peak_B` 是该块显式分配的设备字节数，整域还要加其他块及 CUDA 上下文。`advance_H2D_B` 和 `advance_D2H_B` 记录步进场量传输。`reports_B`、`output_B`、初始传输、设备内复制和主机等待另列。打印后续比较时要区分累计数和相邻步增量。步内不通过主机交换数值场。
+4. 比较 `COAST step` 中的 `total_s`，分开记录启动、首步、稳态推进、显式输出和恢复。请同时保留工作量、分区、容差及真实残差。不同压力求解器和反应积分路径的迭代数可能不同。常驻路径使用实际物理场气体库存和压力功，归约顺序及舍入可能使两条独立轨迹分离。
+
+## 混合执行的计算分工与读数
 
 | 日志 | 设备工作 | 主机工作 |
 |---|---|---|
@@ -58,8 +95,10 @@ mpiexec -n 1 "$exe" run "$CASE/input.d" --output "$resume" \
 
 `calls` 记录调用批数，`equations` 对输运表示独立方程数，对储量表示余量计算次数。每轮末次余量检查可直接判停，故请在 `IJ pressure` 行单独统计实际压力求解。设备事件 `h2d_ms`、`kernel_ms`、`d2h_ms` 的单位为毫秒。`wall_s` 为主机包围该接口的秒数，已计入 `COAST step` 行的 `total_s`。评价整步时用后者，单列初始化与写出，避免把嵌套计时重复相加。
 
-## 当前证据
+## 验证范围
 
-在 16 × 24 × 16 的合成网格上，Linux 单进程驱动通过独立调试接口调用 Windows 显卡，实际运行连续两步和从第 1 步恢复的一步。与 CPU 对照的原生状态、清单和 VTK 逐文件一致。Linux 直接链接 CUDA 的完整程序已编译，使用其默认 CPU 路径读回联调检查点并推进了一步。尚缺同机 GPU 整步性能数据。上述命令用于设备和求解器在同一台机器上的部署，调试通信工具不在生产依赖中。
+常驻模式在 16 × 24 × 16 小网格上完成了单块 IEM 与 TCR、两块和四块 TCR 的显卡推进。四分区均压和原辐射案例验证了连续两步、同机第 1 步原生恢复至第 2 步、时均和探针、原生输出及 Linux CPU 对 GPU 档的交叉续算。单块 IEM 两种出口也完成自恢复。真实热态 GTMC 的出口面、回流携带量、两遍输运模板和活跃反应器使用同一阶段输入分别回放。热态全域常驻推进、多卡、长时统计及同机全程序加速比仍未核验。
+
+当前实卡证据来自 Windows 单卡调用产品计算核心和原生档案路径。Linux 完整目标完成编译链接及 CPU 续算。单卡混合执行另用原有单块算例验证。两种模式的传输量和时序分别计量。
 
 [源码入口](files.md#device) · [构建与安装](build.md) · [气相压力储量](coast.md#acoustic)
