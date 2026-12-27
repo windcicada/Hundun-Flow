@@ -2,7 +2,8 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.12
 
 #include <cuda_runtime.h>
-#include "device_state.cuh"
+#include "device_domain.cuh"
+#include "device_pressure_blocks.cuh"
 #include "device_flow_detail.hpp"
 #include "linsys_bicgstab_detail.hpp"
 
@@ -301,9 +302,9 @@ bool prepare_flow(Resident& r,const FlowGeometry& m,const FlowMaterial& a) {
   return cudaGetLastError()==cudaSuccess;
 }
 
-bool assemble_flow(Resident& r,const FlowGeometry& m,const FlowMaterial& a,const Projection& b,
-                   float dt,int t,bool limited) {
-  auto s=view(r);
+namespace {
+bool start_rows(Step s,const FlowGeometry& m,const FlowMaterial& a,const Projection& b,
+                   float dt,int t) {
   if(!s.trial.f || s.layout.flow<5 || t<0 || t==3 || t>4 || !(dt>0) ||
      !a.midpoint || !a.mid || a.mid!=b.mid || !a.molecular || !a.turbulent || !a.fluid ||
      !a.wall_velocity || !a.distance || !m.patch || !m.inlet || !b.fault)return false;
@@ -317,15 +318,76 @@ bool assemble_flow(Resident& r,const FlowGeometry& m,const FlowMaterial& a,const
   static_assert(width>=7,"requires six compact scratch planes per array");
   // No initial guess or live extra RHS survives this assembly. Gather the
   // current slot in transport() only after the compact rows are ready.
-  float* gamma=s.work.x;
-  float* skew=gamma+3*g.n;
-  float* shear=s.work.rhs+3*g.n;
   if(cudaMemsetAsync(s.work.rows,0,g.n*sizeof(PdfRow),stream)!=cudaSuccess)return false;
   if(t<3)gradients<<<blocks(g.n),threads,0,stream>>>(g,m,a,t,s.work.rhs);
-  if(cudaGetLastError()!=cudaSuccess)return false;
-  faces<<<blocks(g.inside),threads,0,stream>>>(s,m,a,t,limited,gamma,skew,shear);
-  if(cudaGetLastError()!=cudaSuccess)return false;
-  build<<<blocks(g.inside),threads,0,stream>>>(s,m,a,b,dt,t,gamma,skew,shear);
   return cudaGetLastError()==cudaSuccess;
+}
+
+bool build_faces(Step s,FlowGeometry m,FlowMaterial a,int t,bool limited) {
+  const auto& g=s.work.grid;
+  faces<<<blocks(g.inside),threads,0,s.work.stream>>>(s,m,a,t,limited,s.work.x,
+      s.work.x+3*g.n,s.work.rhs+3*g.n);
+  return cudaGetLastError()==cudaSuccess;
+}
+
+bool build_rows(Step s,FlowGeometry m,FlowMaterial a,Projection b,float dt,int t) {
+  const auto& g=s.work.grid;
+  build<<<blocks(g.inside),threads,0,s.work.stream>>>(s,m,a,b,dt,t,s.work.x,
+      s.work.x+3*g.n,s.work.rhs+3*g.n);
+  return cudaGetLastError()==cudaSuccess;
+}
+
+// Use the validated, directed owner -> compact ghost links. The derivative
+// stencil needs both directions. Face coefficients are indexed by the cell
+// on the negative side, so only the receiving low plane is missing.
+__global__ void overlap(PressureGrid map,bool derivative,bool momentum) {
+  const int i=index();
+  if(i>=map.directed)return;
+  const auto e=map.links[i];
+  const auto& source=map.tiles[e.source].step.work;
+  const auto& target=map.tiles[e.target].step.work;
+  const int n=source.grid.n,m=target.grid.n;
+  if(derivative) {
+    for(int j=0;j<3;++j)target.rhs[j*m+e.to]=source.rhs[j*n+e.from];
+  } else {
+    const auto& g=target.grid;
+    const int d=e.to%g.sy==0?0:e.to/g.sy%(g.ny+2)==0?1:e.to/g.sz==0?2:-1;
+    if(d<0)return;
+    const int p=e.from+d*n,q=e.to+d*m;
+    target.x[q]=source.x[p];
+    target.x[q+3*m]=source.x[p+3*n];
+    if(momentum)target.rhs[q+3*m]=source.rhs[p+3*n];
+  }
+}
+}  // namespace
+
+bool assemble_flow(Resident& r,const FlowGeometry& m,const FlowMaterial& a,const Projection& b,
+                   float dt,int t,bool limited) {
+  const auto s=view(r);
+  return start_rows(s,m,a,b,dt,t) && build_faces(s,m,a,t,limited) && build_rows(s,m,a,b,dt,t);
+}
+
+bool assemble_flow(const Domain& d,PressureGrid map,float dt,int t) {
+  if(map.stream!=d.stream || !d.stream || !map.tiles || map.directed<1)return false;
+  for(const auto& tile:d.tiles) {
+    const auto& f=tile.gas->flow;
+    if(!start_rows(view(*tile.run),f.geo,f.fluid,f.projection,dt,t))return false;
+  }
+  const int count=blocks(map.directed);
+  if(t<3) {
+    overlap<<<count,threads,0,d.stream>>>(map,true,true);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  for(const auto& tile:d.tiles) {
+    const auto& f=tile.gas->flow;
+    if(!build_faces(view(*tile.run),f.geo,f.fluid,t,f.limited[t]))return false;
+  }
+  overlap<<<count,threads,0,d.stream>>>(map,false,t<3);
+  if(cudaGetLastError()!=cudaSuccess)return false;
+  for(const auto& tile:d.tiles) {
+    const auto& f=tile.gas->flow;
+    if(!build_rows(view(*tile.run),f.geo,f.fluid,f.projection,dt,t))return false;
+  }
+  return true;
 }
 }  // namespace hundun::detail::device

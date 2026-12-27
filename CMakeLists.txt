@@ -35,6 +35,7 @@ if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)
     src/device_predict.cu
     src/device_pressure.cu
     src/device_pressure_blocks.cu
+    src/device_projection.cu
     src/device_resident.cu
     src/device_step.cu
     src/device_thermo.cu

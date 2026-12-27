@@ -324,6 +324,7 @@
 | [`src/device_domain.cuh`](../src/device_domain.cuh) | 定义原分区的单卡试算、全域输运及压力边界。 | [`Tile`](../src/device_domain.cuh#L18)、[`Domain`](../src/device_domain.cuh#L30)、[`halo`](../src/device_domain.cuh#L55) |
 | [`src/device_group_detail.hpp`](../src/device_group_detail.hpp) | 组织单卡上保留原编号的多块试算。 | [`Slab`](../src/device_group_detail.hpp#L13) |
 | [`src/device_domain.cu`](../src/device_domain.cu) | 绑定原分区的几何和紧凑邻接表，交换一层或两层整场边界。 | [`connect`](../src/device_domain.cu#L69)、[`pass_planes`](../src/device_domain.cu#L47) |
+| [`src/device_projection.cu`](../src/device_projection.cu) | 推进分区动量、全域压力校正及平均出口。 | [`bind_projection`](../src/device_projection.cu#L185)、[`advance_motion`](../src/device_projection.cu#L238) |
 | [`src/app_resident_detail.hpp`](../src/app_resident_detail.hpp) | 将单分区常驻步接至原程序时间和写出调度。 | [`GasRun`](../src/app_resident_detail.hpp#L16) |
 | [`src/app_resident.cpp`](../src/app_resident.cpp) | 原算例读档后选择设备，提交气相步并发布状态、逐方程结果和日志。 | [`mixing_report`](../src/app_resident.cpp#L25)、[`traffic`](../src/app_resident.cpp#L48) |
 

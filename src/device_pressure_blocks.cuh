@@ -46,4 +46,12 @@ bool collect_pressure(PressureGrid grid);
 bool pressure_action(PressureGrid grid,const double* x,double* product);
 bool solve_pressure(PressureGrid grid,Control c,float small,PressureWork work,double* x);
 bool correct_pressure(PressureGrid grid,const PressureTile* host,float dt,const double* x);
+
+// One stream, x slabs. Link validity must be checked before assembly.
+struct Domain;
+bool assemble_flow(const Domain&,PressureGrid,float dt,int slot);
+bool finish_flow_slot(const Domain&,int slot);
+bool predict_flux(const Domain&,PressureGrid,float dt);
+bool finish_velocity(const Domain&);
+bool finish_pressure(const Domain&,PressureGrid,float dt);
 }  // namespace hundun::detail::device

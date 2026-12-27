@@ -4,6 +4,7 @@
 #include <cuda_runtime.h>
 #include "device_pressure_blocks.cuh"
 #include "device_flow_detail.hpp"
+#include "device_domain.cuh"
 
 namespace hundun::detail::device {
 namespace {
@@ -57,7 +58,7 @@ __device__ bool boundary(int mark) {
   return open_face(mark) || mark==-5 || mark==-50;
 }
 
-__global__ void predict(Step s,FlowGeometry m,Projection a,float dt) {
+__global__ void predict(Step s,FlowGeometry m,Projection a,float dt,bool partitioned) {
   const auto& g=s.work.grid;
   const int c=index();
   if(c>=g.inside)return;
@@ -69,10 +70,15 @@ __global__ void predict(Step s,FlowGeometry m,Projection a,float dt) {
     for(int high=(coordinate[d]!=0);high<=1;++high) {
       const auto& patch=m.patch[6*c+2*d+high];
       const int mark=patch.mark,l=high?p:p-h,r=l+h;
-      const bool edge=!high || coordinate[d]+1==size[d];
-      if(edge ? !boundary(mark) : mark!=-100) {
+      const bool end=!high || coordinate[d]+1==size[d];
+      const bool shared=end && partitioned && mark==-100;
+      if(end ? !shared && !boundary(mark) : mark!=-100) {
         atomicOr(a.fault,1);continue;
       }
+      // A rank boundary with an owner on the other side is internal.
+      // Only the negative-side owner predicts; its peer receives that flux.
+      if(shared && !high)continue;
+      const bool edge=end && !shared;
       if(mark==-1)s.trial.rho[high?r:l]=patch.density;
       const float w=m.weight[d][l];
       const float rho=w*a.mid[l]+(1.f-w)*a.mid[r];
@@ -285,7 +291,7 @@ __global__ void patch_values(Step s,FlowGeometry m,int t) {
 
 // Each outer edge depends only on two completed physical patch planes.
 // Corners are the last cyclic interpolation (y,z) of three completed edges.
-__global__ void edges(Step s,FlowGeometry m,int t,bool corner) {
+__global__ void edges(Step s,FlowGeometry m,int t,bool corner,int cuts) {
   const auto& g=s.work.grid;
   const int p=index();
   if(p>=g.full)return;
@@ -297,6 +303,9 @@ __global__ void edges(Step s,FlowGeometry m,int t,bool corner) {
     if(k[d]==-1 || k[d]==n[d]) {h[d]=(k[d]==-1?1:-1)*stride(g,d);++count;}
   }
   if(count!=(corner?3:2))return;
+  // At a corner the CPU's last interpolation uses y and z. A pure edge
+  // involving an internal x plane must instead retain its exchange value.
+  if(!corner && h[0] && (cuts&(k[0]==-1?1:2)))return;
   float* x=s.trial.f+t*g.full;
   const int d=corner?1:!h[0]?1:!h[1]?2:0;
   const int a=h[d],b=h[(d+1)%3],c=h[(d+2)%3];
@@ -423,12 +432,16 @@ __global__ void total(PressureTotals* parts,int count,int* fault) {
   }
 }
 
-__global__ void close_step(Step s,const PressureTotals* parts,float dt,int* fault) {
+__global__ void close_step(Step s,const PressureTotals* parts,float dt,int* fault,const double* shared) {
   const int p=index();
   if(p>=s.work.grid.full)return;
   s.trial.dpdt[p]=(s.trial.p[p]-s.accepted.p[p])/dt;
   if(!isfinite(s.trial.dpdt[p]))atomicOr(fault,2048);
   if(p)return;
+  if(shared) {
+    *s.trial.outlet=*shared;
+    return;
+  }
   // U is constant inside the step. Advance its conjugate outlet mode
   // exactly once after the last physical-density residual has converged.
   const auto& x=*parts;
@@ -470,14 +483,14 @@ bool pressure_totals(Resident& r,const FlowGeometry& m,const Projection& a,Press
 bool finish_pressure(Resident& r,const PressureTotals* parts,float dt,int* fault) {
   auto s=view(r);
   if(!s.trial.p || !parts || !fault || !(dt>0.f))return false;
-  close_step<<<blocks(s.work.grid.full),threads,0,s.work.stream>>>(s,parts,dt,fault);
+  close_step<<<blocks(s.work.grid.full),threads,0,s.work.stream>>>(s,parts,dt,fault,nullptr);
   return cudaGetLastError()==cudaSuccess;
 }
 
 bool predict_flux(Resident& r,const FlowGeometry& m,const Projection& a,float dt) {
   auto s=view(r);
   if(!ready(s,m,a) || !(dt>0.f))return false;
-  predict<<<blocks(s.work.grid.inside),threads,0,s.work.stream>>>(s,m,a,dt);
+  predict<<<blocks(s.work.grid.inside),threads,0,s.work.stream>>>(s,m,a,dt,false);
   return cudaGetLastError()==cudaSuccess;
 }
 bool assemble_pressure(Resident& r,const FlowGeometry& m,const Projection& a,float dt) {
@@ -546,8 +559,8 @@ bool finish_flow_slot(Resident& r,const FlowGeometry& m,int t) {
   const int all=blocks(s.work.grid.full),cells=blocks(s.work.grid.inside);
   if(t<3)mask<<<all,threads,0,stream>>>(s,m,t);
   patch_values<<<cells,threads,0,stream>>>(s,m,t);
-  edges<<<all,threads,0,stream>>>(s,m,t,false);
-  edges<<<all,threads,0,stream>>>(s,m,t,true);
+  edges<<<all,threads,0,stream>>>(s,m,t,false,0);
+  edges<<<all,threads,0,stream>>>(s,m,t,true,0);
   if(t<3)mask<<<all,threads,0,stream>>>(s,m,t);
   return cudaGetLastError()==cudaSuccess;
 }
@@ -560,11 +573,77 @@ bool finish_velocity(Resident& r,const FlowGeometry& m,const Projection& a) {
   mask<<<all,threads,0,stream>>>(s,m,2);
   for(int t=0;t<3;++t) {
     patch_values<<<cells,threads,0,stream>>>(s,m,t);
-    edges<<<all,threads,0,stream>>>(s,m,t,false);
-    edges<<<all,threads,0,stream>>>(s,m,t,true);
+    edges<<<all,threads,0,stream>>>(s,m,t,false,0);
+    edges<<<all,threads,0,stream>>>(s,m,t,true,0);
     if(cudaGetLastError()!=cudaSuccess)return false;
   }
   normal<<<cells,threads,0,stream>>>(s,m,a);
   return cudaGetLastError()==cudaSuccess;
+}
+
+// PredictorBoundary::apply updates physical planes on both sides of the
+// halo transfer. Projected velocity has a two-layer exchange with edges.
+namespace {
+bool complete_slot(const Domain& d,int t,bool projected) {
+  const bool apply_mask=t<3 && (!projected || t==0);
+  for(const auto& tile:d.tiles) {
+    const auto s=view(*tile.run);
+    const auto& m=tile.gas->flow.geo;
+    if(apply_mask)mask<<<blocks(tile.grid.full),threads,0,d.stream>>>(s,m,projected?2:t);
+    patch_values<<<blocks(tile.grid.inside),threads,0,d.stream>>>(s,m,t);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  if(!halo(d,[t](const Tile& b,Step s){return s.trial.f+t*b.grid.full;},1,2,projected))
+    return false;
+  for(const auto& tile:d.tiles) {
+    const auto s=view(*tile.run);
+    const auto& m=tile.gas->flow.geo;
+    const int all=blocks(tile.grid.full),cells=blocks(tile.grid.inside);
+    const int cuts=(tile.origin[0]>0?1:0)|(tile.origin[0]+tile.grid.nx<d.extent.x?2:0);
+    patch_values<<<cells,threads,0,d.stream>>>(s,m,t);
+    edges<<<all,threads,0,d.stream>>>(s,m,t,false,cuts);
+    edges<<<all,threads,0,d.stream>>>(s,m,t,true,cuts);
+    if(apply_mask && !projected)mask<<<all,threads,0,d.stream>>>(s,m,t);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  return true;
+}
+}  // namespace
+
+bool finish_flow_slot(const Domain& d,int t) {
+  return t>=0 && t<=4 && t!=3 && complete_slot(d,t,false);
+}
+
+bool predict_flux(const Domain& d,PressureGrid a,float dt) {
+  for(const auto& tile:d.tiles) {
+    const auto s=view(*tile.run);
+    const auto& f=tile.gas->flow;
+    if(!ready(s,f.geo,f.projection) || !(dt>0.f))return false;
+    predict<<<blocks(tile.grid.inside),threads,0,d.stream>>>(s,f.geo,f.projection,dt,true);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  return exchange_pressure(a);
+}
+
+bool finish_velocity(const Domain& d) {
+  for(int t=0;t<3;++t)if(!complete_slot(d,t,true))return false;
+  for(const auto& tile:d.tiles) {
+    const auto s=view(*tile.run);
+    const auto& f=tile.gas->flow;
+    normal<<<blocks(tile.grid.inside),threads,0,d.stream>>>(s,f.geo,f.projection);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  return halo(d,[](const Tile&,Step s){return s.trial.p;},1,2,true);
+}
+
+bool finish_pressure(const Domain& d,PressureGrid a,float dt) {
+  if(d.tiles.empty() || !finish_pressure(d.root(),a.totals,dt,a.fault))return false;
+  const auto* speed=view(d.root()).trial.outlet;
+  for(std::size_t i=1;i<d.tiles.size();++i) {
+    const auto s=view(*d.tiles[i].run);
+    close_step<<<blocks(s.work.grid.full),threads,0,d.stream>>>(s,a.totals,dt,a.fault,speed);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  return true;
 }
 }  // namespace hundun::detail::device

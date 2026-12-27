@@ -27,7 +27,7 @@ struct MotionLog {
   unsigned turbulence{};
 };
 
-// Single-block gas with an acoustic mean outlet. The owner binds all
+// Gas with an acoustic mean outlet. The owner binds all
 // device pointers before starting a step. The explicit small-block
 // pressure solver is independent of the external IJ / AMG backend.
 struct Motion {
@@ -48,47 +48,26 @@ struct Motion {
     return pressure_gradient(run,geo,grad,projection.fault);
   }
 
-  bool advance(Resident& run,const PdfTransport& pdf,const FlowSetup& setup,FlowStart start,
-               FlowControl* status,const FlowControl& control,material::Input gas,
-               material::Scratch scratch,material::Patch patch,float* absolute,
-               bool (*stop)()=nullptr,MotionLog* log=nullptr) {
-    if(sweeps<1 || !status || control.fault || !(control.dt>0.f) || !absolute ||
-       !scratch.report || !projection.fault || !totals || !work.result || !solution ||
-       !start.past || start.past!=geo.history || start.midpoint!=fluid.midpoint ||
-       start.mid_density!=fluid.mid || setup.compressible)return false;
+  // Both backends enter the same sequence. Operations sharing a card
+  // must finish for every tile before the next equation or correction.
+  template<class Operations>
+  bool schedule(Resident& run,const FlowControl& control,Operations& op,
+                bool (*stop)(),MotionLog* log) const {
     if(log) {
       log->sweep.assign(sweeps,MotionSweep{});
       log->momentum=log->pressure=log->checks=0;
       log->fault=log->thermal=0;
       log->turbulence=0;
     }
-    const float dt=control.dt;
-    gas.dt=dt;
-    storage.absolute=absolute;
-    auto valid=[&]() {
-      int fault{},thermal{};
-      unsigned turbulence{};
-      if(!read_scalars(run,&fault,projection.fault,sizeof(fault)) ||
-         !read_scalars(run,&thermal,&scratch.report->error,sizeof(thermal)) ||
-         !read_scalars(run,&turbulence,&status->fault,sizeof(turbulence)))return false;
-      if(log) {
-        log->fault=fault;
-        log->thermal=thermal;
-        log->turbulence=turbulence;
-      }
-      return fault==0 && thermal==0 && turbulence==0;
-    };
     auto rule=[&](int t) {
       Control c=equation[t];
       c.scale=control.scale[t];
       return c;
     };
-    if(!material::prepare_storage(run,gas,scratch,patch,storage,start.past,
-                                  grad[0],grad[1],grad[2]))return false;
+    if(!op.begin())return false;
     for(int sweep=0;sweep<sweeps;++sweep) {
       MotionSweep* rec=log?&log->sweep[sweep]:nullptr;
-      if(!prepare_flow(run,geo,fluid))return false;
-      if(sweep && (!gradient(run) || !refresh_vreman(run,pdf,setup,start,status)))return false;
+      if(!op.prepare(sweep))return false;
       for(int t=0;t<5;++t) {
         if(t==3 || (t==4 && !equation[t].limit))continue;
         if(stop && stop())return false;
@@ -97,47 +76,110 @@ struct Motion {
         batch.count=1;
         batch.control[0]=rule(t);
         Result result{};
-        if(!assemble_flow(run,geo,fluid,projection,dt,t,limited[t]) ||
-           !transport(run,batch,t) || !collect(run,result))return false;
+        if(!op.solve(t,batch,result))return false;
         if(rec) {
           ++log->momentum;
           rec->transport[t]=result.lane[0];
           rec->recomputed[t]=result.residual[0];
         }
-        if(!result.lane[0].valid || !finish_flow_slot(run,geo,t))return false;
+        if(result.lane[0].valid!=1 || !op.boundary(t))return false;
       }
-      if(!mark(run,Stage::momentum) || !predict_flux(run,geo,projection,dt))return false;
+      if(!mark(run,Stage::momentum) || !op.predict())return false;
       for(int it=0;;++it) {
         if(stop && stop())return false;
         PressureTotals sum{};
-        if(!assemble_pressure(run,geo,projection,dt) ||
-           !pressure_totals(run,geo,projection,totals) ||
-           !read_scalars(run,&sum,totals,sizeof(sum)))return false;
+        if(!op.balance(sum))return false;
         if(rec) {
           ++log->checks;
           rec->balance[rec->checks++]=sum;
         }
-        if(!valid())return false;
+        if(!op.valid(log))return false;
         if(it && std::abs(sum.residual)<1.e-8 && sum.absolute<2.e-5)break;
         if(it==6)return false;
         PressureResult result{};
-        if(!mark(run,Stage::pressure) ||
-           !solve_pressure(run,projection.rows,rule(3),fluid.small,work,solution) ||
-           !read_scalars(run,&result,work.result,sizeof(result)) ||
+        if(!mark(run,Stage::pressure) || !op.pressure(rule(3),result) ||
            !mark(run,Stage::linear))return false;
         if(rec) {
           ++log->pressure;
           rec->solve[rec->solves++]=result;
         }
-        if(!result.valid || !correct_pressure(run,geo,projection,dt,solution) ||
-           !material::refresh_storage(run,gas,scratch,patch,storage,false))return false;
+        if(!result.valid || !op.correct())return false;
       }
-      if(!finish_velocity(run,geo,projection) || !mark(run,Stage::pressure))return false;
+      if(!op.velocity() || !mark(run,Stage::pressure))return false;
     }
     // Material work and outlet history enter the trial only once. The
     // time-step driver still owns the final collective commit or discard.
-    return material::refresh_storage(run,gas,scratch,patch,storage,true) &&
-           finish_pressure(run,totals,dt,projection.fault) && valid() && mark(run,Stage::pressure);
+    return op.finish() && op.valid(log) && mark(run,Stage::pressure);
+  }
+
+  bool advance(Resident& run,const PdfTransport& pdf,const FlowSetup& setup,FlowStart start,
+               FlowControl* status,const FlowControl& control,material::Input gas,
+               material::Scratch scratch,material::Patch patch,float* absolute,
+               bool (*stop)()=nullptr,MotionLog* log=nullptr) {
+    if(sweeps<1 || !status || control.fault || !(control.dt>0.f) || !absolute ||
+       !scratch.report || !projection.fault || !totals || !work.result || !solution ||
+       !start.past || start.past!=geo.history || start.midpoint!=fluid.midpoint ||
+       start.mid_density!=fluid.mid || setup.compressible)return false;
+    gas.dt=control.dt;
+    storage.absolute=absolute;
+    struct Local {
+      Motion& f;
+      Resident& r;
+      const PdfTransport& pdf;
+      const FlowSetup& setup;
+      FlowStart start;
+      FlowControl* status;
+      material::Input gas;
+      material::Scratch scratch;
+      material::Patch patch;
+
+      bool begin() {
+        return material::prepare_storage(r,gas,scratch,patch,f.storage,start.past,
+                                         f.grad[0],f.grad[1],f.grad[2]);
+      }
+      bool prepare(int sweep) {
+        return prepare_flow(r,f.geo,f.fluid) &&
+               (!sweep || (f.gradient(r) && refresh_vreman(r,pdf,setup,start,status)));
+      }
+      bool solve(int t,const Batch& batch,Result& result) {
+        return assemble_flow(r,f.geo,f.fluid,f.projection,gas.dt,t,f.limited[t]) &&
+               transport(r,batch,t) && collect(r,result);
+      }
+      bool boundary(int t) {return finish_flow_slot(r,f.geo,t);}
+      bool predict() {return predict_flux(r,f.geo,f.projection,gas.dt);}
+      bool balance(PressureTotals& sum) {
+        return assemble_pressure(r,f.geo,f.projection,gas.dt) &&
+               pressure_totals(r,f.geo,f.projection,f.totals) &&
+               read_scalars(r,&sum,f.totals,sizeof(sum));
+      }
+      bool valid(MotionLog* out) {
+        int fault{},thermal{};
+        unsigned turbulence{};
+        if(!read_scalars(r,&fault,f.projection.fault,sizeof(fault)) ||
+           !read_scalars(r,&thermal,&scratch.report->error,sizeof(thermal)) ||
+           !read_scalars(r,&turbulence,&status->fault,sizeof(turbulence)))return false;
+        if(out) {
+          out->fault=fault;
+          out->thermal=thermal;
+          out->turbulence=turbulence;
+        }
+        return fault==0 && thermal==0 && turbulence==0;
+      }
+      bool pressure(Control c,PressureResult& result) {
+        return solve_pressure(r,f.projection.rows,c,f.fluid.small,f.work,f.solution) &&
+               read_scalars(r,&result,f.work.result,sizeof(result));
+      }
+      bool correct() {
+        return correct_pressure(r,f.geo,f.projection,gas.dt,f.solution) &&
+               material::refresh_storage(r,gas,scratch,patch,f.storage,false);
+      }
+      bool velocity() {return finish_velocity(r,f.geo,f.projection);}
+      bool finish() {
+        return material::refresh_storage(r,gas,scratch,patch,f.storage,true) &&
+               finish_pressure(r,f.totals,gas.dt,f.projection.fault);
+      }
+    } local{*this,run,pdf,setup,start,status,gas,scratch,patch};
+    return schedule(run,control,local,stop,log);
   }
 };
 }  // namespace hundun::detail::device
