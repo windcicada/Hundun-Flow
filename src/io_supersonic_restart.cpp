@@ -18,7 +18,13 @@ namespace fs=std::filesystem;
 constexpr Status kRead{StatusCode::invalid_case,865U};
 constexpr Status kFile{StatusCode::io_failure,866U};
 constexpr Status kMpi{StatusCode::mpi_failure,867U};
-std::uint64_t format(const GasRun& a) noexcept { return a.input.grid.reaction?2:1; }
+// Only an omitted wall law is ambiguous for identical input bytes.
+// The same version tag is checked in the manifest and every rank file.
+std::uint64_t format(const GasRun& a) noexcept {
+  const auto& c=a.input;
+  const bool thermal=c.implicit_wall && c.control.wall_flux==GasWallFlux::thermal;
+  return (c.grid.reaction?2U:1U)+(thermal?2U:0U);
+}
 using Bytes=std::vector<std::uint8_t>;
 using Hash=case_input::Hash64;
 
@@ -184,7 +190,7 @@ struct Restart {
   std::vector<std::uint64_t> sums;
 };
 
-Status manifest(const GasRun& a,const fs::path& dir,Restart& source) {
+Status manifest(GasRun& a,const fs::path& dir,Restart& source) {
   const auto file=dir/"manifest";
   if(!fs::is_regular_file(file)) return kRead;
   std::ifstream info(file,std::ios::binary);
@@ -197,6 +203,8 @@ Status manifest(const GasRun& a,const fs::path& dir,Restart& source) {
   if(length>65536U+24ULL*source.ranks || length<std::uint64_t(source.ranks)*2) return kRead;
   info.seekg(0);
   std::string header{std::istreambuf_iterator<char>(info),std::istreambuf_iterator<char>()};
+  if(a.input.implicit_wall && version==(a.input.grid.reaction?2U:1U))
+    a.input.control.wall_flux=GasWallFlux::mirror;
   const auto expected=metadata(a,source.step,source.time,source.ranks);
   if(header.compare(0,expected.size(),expected)!=0) return kRead;
   std::istringstream input(header);

@@ -207,6 +207,10 @@ class ThermodynamicsPlan {
     return dependent_species_;
   }
   ThermodynamicsKernel kernel() const noexcept { return kernel_; }
+  // Interior polynomial break temperatures (K), in full species order.
+  Span<const double> temperature_breaks() const noexcept {
+    return {temperature_switch_.data(),temperature_switch_.size()};
+  }
   double minimum_temperature() const noexcept {
     return minimum_temperature_;
   }

@@ -60,6 +60,7 @@ struct GasCase {
   std::vector<GasPatch> patches;
   std::array<std::vector<GasPort>,6> ports;
   std::array<bool,6> has_wall{};
+  bool implicit_wall{};  // a physical wall with no explicit flux in the input
   std::vector<GasRegion> regions;
   std::vector<double> areas;
   std::vector<GasSolid> solids;

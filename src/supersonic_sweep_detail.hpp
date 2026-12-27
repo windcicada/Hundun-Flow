@@ -19,7 +19,8 @@ inline GasFace reflect_normal(GasFace face,unsigned d) noexcept {
   return face;
 }
 
-Status wall_flux(const GasFace& trace,unsigned axis,int side,GasFlux& flux) noexcept;
+Status wall_flux(const ThermodynamicsPlan* gas,const GasFace& trace,unsigned axis,
+                 int side,GasFlux& flux,std::uint64_t& tails) noexcept;
 
 Status gas_boundary(const SupersonicGas& gas, const GasPort& port, unsigned axis,
                     int side, const GasFace& cell, GasFace& left, GasFace& right) noexcept;
@@ -97,6 +98,7 @@ struct GasSweep {
   GasSurfaceBudget surfaces{};
   GasWallProfiles* profiles{};
   double face_pressure{};
+  std::uint64_t wall_tails{};
 
   Status run() noexcept;
 

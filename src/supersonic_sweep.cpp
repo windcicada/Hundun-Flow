@@ -173,8 +173,9 @@ Status GasSweep::face(const Line& line,int pos,int side,const GasPort* solid) no
     stamp = now;
   }
   Status status{};
-  if(side && gas_wall(port.kind) && control.wall_flux==GasWallFlux::riemann) {
-    status=wall_flux(side<0?qr:ql,d,side,flux);
+  if(side && gas_wall(port.kind) && control.wall_flux!=GasWallFlux::mirror) {
+    const auto* model=control.wall_flux==GasWallFlux::thermal?&gas.thermo():nullptr;
+    status=wall_flux(model,side<0?qr:ql,d,side,flux,wall_tails);
     if(!status) return status;
   } else if(!complete) {
     status=gas_flux(gas,wave,normals[d],ql,qr,flux);
@@ -266,6 +267,7 @@ Status GasSweep::run() noexcept {
   const auto* exchange=grid.exchange;
   Status status;
   wall_force=0.;
+  wall_tails=0;
   if(grid.surface_budget) surfaces.fill(0.);
   for(unsigned d=0;d<3;++d) {
     const auto count=dims[d];

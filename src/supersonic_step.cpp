@@ -110,7 +110,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       !(control.cfl > 0. && control.cfl <= 1.) || !(max_dt > 0.) || !std::isfinite(max_dt) ||
       count<n || count > (std::numeric_limits<std::size_t>::max() / width - 3) / (reaction?4:3))
     valid=kGrid;
-  if(control.wall_flux!=GasWallFlux::mirror && control.wall_flux!=GasWallFlux::riemann) valid=kGrid;
+  if(control.wall_flux!=GasWallFlux::mirror && control.wall_flux!=GasWallFlux::riemann &&
+     control.wall_flux!=GasWallFlux::thermal) valid=kGrid;
   if(reaction && (!ns || control.scheme==GasScheme::sharp)) valid=kGrid;
   if(control.limiter_length!=0. && (control.scheme!=GasScheme::muscl ||
      !(control.limiter_length>0.) || !std::isfinite(control.limiter_length))) valid=kGrid;
@@ -311,6 +312,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     if (!(dt > 0.) || !std::isfinite(dt)) return kRetry;
     const GasConserved* base=state.data;
     sweep.dt=dt;
+    report.wall_tails=0;
     std::fill(report.boundary_change.begin(), report.boundary_change.end(), 0.);
     if(grid.surface_budget) {
       report.surfaces.fill(0.);
@@ -402,6 +404,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       if (!accepted) break;
       for (std::size_t k = 0; k < width; ++k)
         report.boundary_change[k] += dt * quadrature[s] * boundary_[k];
+      report.wall_tails+=sweep.wall_tails;
       report.wall_impulse_x+=dt*quadrature[s]*sweep.wall_force;
       if(grid.surface_budget) {
         for(std::size_t i=0;i<sweep.surfaces.size();++i)

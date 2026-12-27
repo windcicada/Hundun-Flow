@@ -292,10 +292,10 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
     status=write_chemistry(a,options,report);
     if(!status) return status;
   }
-  std::uint64_t counts[]{ledger.cuts,ledger.failed,ledger.shared,ledger.reduced,ledger.contacts};
+  std::uint64_t counts[]{ledger.cuts,ledger.failed,ledger.shared,ledger.reduced,ledger.contacts,a.step.wall_tails};
   if(MPI_Allreduce(MPI_IN_PLACE,balance.data(),int(balance.size()),MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS ||
      MPI_Allreduce(MPI_IN_PLACE,bounds,5,MPI_DOUBLE,MPI_MIN,a.comm)!=MPI_SUCCESS ||
-     MPI_Allreduce(MPI_IN_PLACE,counts,5,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS)
+     MPI_Allreduce(MPI_IN_PLACE,counts,6,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS)
     return {StatusCode::mpi_failure,868U};
   return output_collective_stage(a.comm,[&]() -> Status {
     if(a.rank) return {};
@@ -314,9 +314,17 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
          <<" "<<a.step.peak_cfl<<" "<<bounds[0]<<" "<<-bounds[1]<<" "<<bounds[2]<<" "<<-bounds[3]
          <<" "<<-bounds[4]<<" "<<balance[0]<<" "<<balance[4]<<" "<<error(0)<<" "<<error(4)
          <<" "<<ledger.retries;
-      for(auto count:counts) log<<" "<<count;
+      for(unsigned k=0;k<5;++k) log<<" "<<counts[k];
       log<<"\n";
       if(!output_write_file(path,log.str(),true,&report.io_failure))
+        return {StatusCode::io_failure,868U};
+    }
+    if(diagnostics && counts[5]) {
+      const auto tail=options.run_directory/"wall_tail.csv";
+      std::ostringstream out;
+      if(!std::filesystem::exists(tail)) out<<"step,time_s,extended_stage_faces\n";
+      out<<report.accepted_steps<<','<<std::setprecision(17)<<report.final_time<<','<<counts[5]<<'\n';
+      if(!output_write_file(tail,out.str(),true,&report.io_failure))
         return {StatusCode::io_failure,868U};
     }
     if(diagnostics) {

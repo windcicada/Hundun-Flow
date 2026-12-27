@@ -12,7 +12,7 @@ namespace detail { class GasExchange; struct GasTransport; class GasReaction; }
 
 enum class GasScheme { hlle, hllc, muscl, sharp, teno };
 enum class GasBoundary { extrapolate, periodic };
-enum class GasWallFlux { mirror, riemann };
+enum class GasWallFlux { mirror, riemann, thermal };
 enum class GasWallLaw { resolved, algebraic, equilibrium };
 enum class GasPortKind {
   extrapolate, slip, supersonic_inlet, supersonic_outlet,
@@ -100,7 +100,7 @@ struct GasControl {
   unsigned max_halvings{8};
   bool profile{};
   double limiter_length{};  // m, zero keeps the monotone MUSCL slope
-  GasWallFlux wall_flux{GasWallFlux::mirror};
+  GasWallFlux wall_flux{GasWallFlux::thermal};
 };
 
 struct GasIncident {
@@ -166,6 +166,7 @@ struct GasStepReport {
   GasSurfaceBudget surfaces{};
   GasWallProfiles profiles{}; // accepted pressure, traction and heat/work per area
   double mass_residual{},fluid_volume{}; // volume integral of squared d(rho)/dt and volume
+  std::uint64_t wall_tails{};  // accepted RK faces beyond the temperature table
   double wall_impulse_x{};  // quasi-1D pressure force integrated over this step
   GasDiffusionReport diffusion{};
   GasStencilReport stencil{};

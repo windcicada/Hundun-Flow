@@ -163,7 +163,9 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(yyjson_obj_get(root,"wall_flux")) {
     const auto flux=string_value(root,"wall_flux");
     if(flux=="riemann") c.control.wall_flux=GasWallFlux::riemann;
-    else if(flux!="mirror") return kCase;
+    else if(flux=="thermal") c.control.wall_flux=GasWallFlux::thermal;
+    else if(flux=="mirror") c.control.wall_flux=GasWallFlux::mirror;
+    else return kCase;
   }
   if(auto* length=yyjson_obj_get(root,"limiter_length_m")) {
     if(c.control.scheme!=GasScheme::muscl || !finite_real(length,c.control.limiter_length) ||
@@ -198,6 +200,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
      (!c.areas.empty() && c.grid.boundary[0]==GasBoundary::periodic && c.areas.front()!=c.areas.back()))
     return {StatusCode::invalid_case,862U};
   if(!gas_channel(yyjson_obj_get(root,"channel_m"),c)) return {StatusCode::invalid_case,882U};
+  c.implicit_wall=!yyjson_obj_get(root,"wall_flux") &&
+      (!c.solids.empty() || std::any_of(c.has_wall.begin(),c.has_wall.end(),[](bool x){return x;}));
   c.identity=identity.finish();
   return {};
 }

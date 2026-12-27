@@ -81,6 +81,13 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
     status=read_gas_restart(run,options.restart_directory,report);
     if(!status) return status;
   }
+  if(!run.rank && (c.implicit_wall || !c.solids.empty() ||
+                   std::any_of(c.has_wall.begin(),c.has_wall.end(),[](bool wall){return wall;}))) {
+    const auto mode=c.control.wall_flux;
+    const char* name=mode==GasWallFlux::thermal?"thermal":mode==GasWallFlux::mirror?"mirror":"riemann";
+    const char* source=!c.implicit_wall?"input":mode==GasWallFlux::mirror?"legacy_restart":"default";
+    std::fprintf(stdout,"GAS wall_flux=%s source=%s\n",name,source);
+  }
   return output_create_directory(comm,run.rank,options.run_directory,&report.io_failure);
 }
 

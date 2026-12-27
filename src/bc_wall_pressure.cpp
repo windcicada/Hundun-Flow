@@ -2,17 +2,123 @@
 #include "supersonic_face_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace hundun::detail {
 namespace {
 constexpr Status kPort{StatusCode::numerical_failure,857U};
+
+// Wall pressure, with composition fixed during the normal wave. Only the
+// stress is returned. The star temperature is never installed in a cell.
+struct WallWave {
+  const ThermodynamicsPlan& gas;
+  const GasFace& q;
+  double un;
+
+  // Integrate downwards in log(T), splitting at every NASA polynomial
+  // switch. Bounded panel widths keep the quadrature accurate for cold jets.
+  bool integral(double target,double& jump,double& logp) const noexcept {
+    constexpr double nodes[]{.1834346424956498,.5255324099163290,
+                             .7966664774136267,.9602898564975363};
+    constexpr double weights[]{.3626837833783620,.3137066458778873,
+                               .2223810344533745,.1012285362903763};
+    jump=logp=0.;
+    double hi=q.temperature_k;
+    while(hi>target) {
+      double lo=std::max(target,.7*hi);
+      const auto knots=gas.temperature_breaks();
+      for(std::size_t k=0;k<knots.size;++k)
+        if(knots.data[k]<hi && knots.data[k]>lo) lo=knots.data[k];
+      const double half=.5*std::log(hi/lo);
+      for(unsigned j=0;j<4;++j) {
+        for(double sign:{-1.,1.}) {
+          const double t=lo*std::exp(half*(1.+sign*nodes[j]));
+          double h{},cp{},r{};
+          if(!gas.mixture_enthalpy(t,q.fractions,h,cp,r) || !(cp>r && r>0.)) return false;
+          const double weight=weights[j]*half*cp;
+          jump+=weight*t/std::sqrt(cp/(cp-r)*r*t);
+          logp-=weight/r;
+        }
+      }
+      hi=lo;
+    }
+    return true;
+  }
+
+  bool expand(double& p,bool& extended) const noexcept {
+    double lo=gas.minimum_temperature(),hi=q.temperature_k;
+    const double x=std::max(0.,1.+.5*(q.gamma-1.)*un/q.sound_speed);
+    double t=std::max(lo,hi*x*x);
+    for(unsigned it=0;it<52;++it) {
+      double jump{},logp{};
+      if(!integral(t,jump,logp)) return false;
+      const double err=jump+un;
+      if(std::abs(err)<=2.e-13*q.sound_speed) {
+        p=q.pressure_pa*std::exp(logp);
+        return true;
+      }
+      double h{},cp{},r{};
+      if(!gas.mixture_enthalpy(t,q.fractions,h,cp,r) || !(cp>r && r>0.)) return false;
+      const double gamma=cp/(cp-r),a=std::sqrt(gamma*r*t);
+      if(t==gas.minimum_temperature() && err<0.) {
+        // Beyond the table, continue the pressure relation with the end
+        // heat capacity. The exact vacuum limit of this tail has p=0.
+        extended=true;
+        const double z=.5*(gamma-1.)*err/a;
+        p=z<=-1.?0.:q.pressure_pa*std::exp(logp+2.*gamma/(gamma-1.)*std::log1p(z));
+        return true;
+      }
+      if(err>0.) lo=t;
+      else hi=t;
+      const double trial=t+err*a/cp;
+      if(trial<=lo && lo==gas.minimum_temperature()) t=lo;
+      else t=trial>lo && trial<hi?trial:.5*(lo+hi);
+    }
+    return false;
+  }
+
+  // Symmetric shock. For Q = (p_wall-p)/rho, momentum and the EOS
+  // give Q^2 - (R*dT+u^2)*Q - R*T*u^2 = 0. The enthalpy jump is
+  // Q - u^2/2. The shock speed relative to the wall is Q/u-u.
+  bool compress(double& p,double& speed,bool& extended) const noexcept {
+    double h0{},cp0{},r{};
+    if(!gas.mixture_enthalpy(q.temperature_k,q.fractions,h0,cp0,r)) return false;
+    const double u2=un*un;
+    double lo=q.temperature_k,hi=gas.maximum_temperature();
+    double t=std::min(hi,lo+(un*q.sound_speed+.5*u2)/cp0);
+    for(unsigned it=0;it<56;++it) {
+      double h{},cp{},rd{};
+      const double ref=std::min(t,gas.maximum_temperature());
+      if(!gas.mixture_enthalpy(ref,q.fractions,h,cp,rd) || !(cp>r && r>0.)) return false;
+      const double z=r*(t-q.temperature_k)+u2;
+      const double disc=std::sqrt(z*z+4.*r*q.temperature_k*u2);
+      const double dp=.5*(z+disc);
+      const double err=(h-h0)+cp*(t-ref)+.5*u2-dp;
+      if(std::abs(err)<=4.e-13*std::max({cp*t,std::abs(h0),dp})) {
+        p=q.pressure_pa+q.density*dp;
+        speed=dp/un-un;
+        extended=t>ref;
+        return true;
+      }
+      if(err>0.) hi=t;
+      else {
+        lo=t;
+        if(t>=gas.maximum_temperature()) hi=t-err/(cp-r);
+      }
+      const double trial=t-err/(cp-r*dp/disc);
+      t=trial>lo && trial<hi?trial:.5*(lo+hi);
+    }
+    return false;
+  }
+};
 }  // namespace
 
 // Symmetric Riemann problem in the local frame of an impermeable plane.
-// Freeze gamma only for this normal pressure estimate. No gas state is
-// constructed outside the material table. See Hindenlang et al., Eq. (45).
-Status wall_flux(const GasFace& q,unsigned d,int side,GasFlux& f) noexcept {
+// The explicit riemann option retains the constant-gamma relation
+// (Hindenlang et al., Eq. 45). Thermal walls use the same limit at rest.
+Status wall_flux(const ThermodynamicsPlan* gas,const GasFace& q,unsigned d,int side,
+                 GasFlux& f,std::uint64_t& tails) noexcept {
   const double g=q.gamma, a=q.sound_speed;
   if(!(g>1. && a>0. && q.pressure_pa>0.)) return kPort;
   const double m=side*component(q.velocity,d)/a;
@@ -29,7 +135,13 @@ Status wall_flux(const GasFace& q,unsigned d,int side,GasFlux& f) noexcept {
     ratio=x<=-1.?0.:std::exp((2.*g/(g-1.))*std::log1p(x));
     speed=a*(1.-m);
   }
-  const double p=q.pressure_pa*ratio;
+  double p=q.pressure_pa*ratio;
+  if(gas && std::abs(m)>1.e-7) {
+    const WallWave wave{*gas,q,side*component(q.velocity,d)};
+    bool extended=false;
+    if(!(m>0.?wave.compress(p,speed,extended):wave.expand(p,extended))) return kPort;
+    tails+=extended;
+  }
   if(!(p>=0. && speed>0.) || !std::isfinite(p) || !std::isfinite(speed)) return kPort;
   // All face fluxes point along the positive axis. The volume update
   // applies the side sign once. Tangential stresses are added separately.
