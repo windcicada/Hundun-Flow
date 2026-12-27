@@ -4,6 +4,8 @@
 
 Hundun-Flow is an MPI finite-volume solver for turbulent reacting flows. It supports structured partitions, immersed boundaries, transported stochastic fields, mixing, chemistry and an optional pressure-based subsonic formulation. The bundled LES cases start at time zero. Choose a [jet, bluff-body or gas turbine flame](examples/README.md) and create its inputs locally.
 
+The [all-speed gas equations](docs/schemes.md#gas-run) advance a single conservative state through subsonic and supersonic regions. Set `"solver":"all_speed"` in `supersonic.json` for this path. A time-dependent back pressure can drive a nozzle through choking and back in a single run. The pressure-based LES inputs retain their original solver and restart formats.
+
 ## Build
 
 Use a Linux Git checkout or a source archive with expanded `.git_archival.txt`, CMake 3.21+, C and C++ compilers, MPI and GNU Fortran. C++20 support is needed for the acoustic operator test. Use a single MPI toolchain for compilation, the launcher and external libraries.
@@ -37,6 +39,8 @@ On an allocation of 120 ranks, run the command printed by the preparer. Inspect 
 `main` is the shared development branch for the pressure-based solver, density-based gas solver and CUDA backend. Start new work from `main`. The [solver and device guide](docs/release.md) lists supported combinations. Each run keeps its solver and checkpoint format as the Mach number changes.
 
 [Single-GPU JL4 gas advancement](docs/gpu.md) is opt-in. Use `--device cuda-resident` for the supported acoustic steps on one card or `--device cuda` for single-block transport and storage offload. A separate `hundun_gpu` target builds the native resident runner without the host solvers. The included LES cases use the default CPU path.
+
+An optional [AMReX CPU build](docs/schemes.md#amrex) supports fixed or adaptive two-level Cartesian meshes. Use [amr_view](docs/schemes.md#amr-view) for fixed-grid VisIt export and finest-level samples. The [single-GPU total-energy runner](docs/gpu.md#amrex) supports inviscid, nonreacting gas with explicit time stepping. The default build does not require AMReX or CUDA.
 
 See the [mean outlet and pressure storage notes](docs/coast.md#mean-outlet) for the experimental JL4 gas option and the [density-based interface](docs/schemes.md#gas-run) for separate structured gas inputs. Use the original input, solver mode and checkpoint family together when resuming a run.
 

@@ -8,6 +8,8 @@
 | --- | --- |
 | 运行配置 | [main](../src/main.cpp) 初始化 MPI。[参数展开](../src/app_run.cpp) 读取运行配置并广播，确定 [运行计划](../src/app_driver.cpp)。物理输入和运行参数分别核验。 |
 | COAST 结构网格 | [原始输入](../src/io_coast_case.cpp) 和 [物理状态恢复](../src/io_coast_start.cpp) 根据原案例文件构建分区。已有分区集用 [二进制入口](../src/io_coast_input.cpp)。两条路径汇入 [run_coast](../src/app_coast.cpp)。 |
+| 总能分层网格 | [层级调度](../src/mesh_amrex.cpp)管理全层试算、接受和回滚。可选 CPU 与单卡实现共享物理时刻、覆盖和恢复规则。多层状态只由层级对象推进。 |
+| 多层结果读回 | [amr_view](../src/app_amrex_view.cpp)只读已接受的绘图档，复用物性和固定格可视化写出，最细层采样与基础格投影分别标记。 |
 | 密度基气相 | [run_supersonic](../src/app_supersonic.cpp) 使用[总能守恒状态与时间推进](../src/supersonic_step.cpp)。边界和存档按[密度基配置](schemes.md#gas-run)处理。 |
 | 单卡常驻 | 完整程序和[专用程序入口](../src/app_cuda.cpp)经 [run_coast](../src/app_coast.cpp) 调用 [GasRun::advance](../src/app_resident.cpp)，与 CPU 共用读档和输出调度。 |
 | 压力基 CPU 时间推进 | [advance_step](../src/app_step.cpp) 依次进行步首准备、随机增量、PDF 输运、化学与物性更新、[流动修正](../src/flow_step_detail.hpp)、有效性检查和时钟更新。成功后才允许 [输出](../src/io_coast_save.cpp)。 |

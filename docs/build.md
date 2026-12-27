@@ -12,6 +12,8 @@ Linux 构建需要 CMake 3.21 及以上、C 编译器、C++17 编译器、MPI 3 
 
 [单卡 CUDA 构建](gpu.md)支持完整求解程序、常驻专用程序 `hundun_gpu` 或独立算子库 `hundun_cuda`。默认 CPU 构建无需 CUDA。
 
+[可选分层网格](schemes.md#amrex)在已配置依赖的 CPU 构建上增加 `-DHUNDUN_ENABLE_AMREX=ON -DAMReX_DIR=/path/to/lib/cmake/AMReX`。构建 `hundun` 和 `amr_view`，用[八步检查](schemes.md#不依赖外部算例的短检查)核对层间传递、恢复和可视化。[总能气相单卡目标](gpu.md#amrex)用单独目录和 `-DHUNDUN_AMREX_RUNNER=ON`。这两种入口需要与设备匹配的三维双精度库。未启用时不查找 AMReX。
+
 ## 常用命令
 
 ```sh

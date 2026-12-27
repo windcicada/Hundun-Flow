@@ -13,6 +13,13 @@
 - Vendored files: `third_party/yyjson/yyjson.c`, `third_party/yyjson/yyjson.h`
 - License text: `LICENSES/yyjson-MIT.txt`
 
+## AMReX (optional external library)
+
+- Source and license for the [tested release 25.06](https://github.com/AMReX-Codes/amrex/blob/a07adefb37cf75a97fd944649e257f451bb3fe97/LICENSE) under the three-clause BSD terms.
+- Use a separately installed AMReX for the optional CPU mesh hierarchy, offline plot reader or single-GPU hierarchy runner. These targets use the library's C++ interfaces for block data, ghost exchange, transfers, flux registers and plot or checkpoint data.
+- The default build does not require AMReX. The source tree contains no copy of the library. Follow the upstream notice and license requirements when distributing binaries with AMReX.
+- Earlier fixed-grid design work consulted revision `59d066aab774bc388cc6ed944f7beaf645607ed3` for box layouts and exchange lifetimes.
+
 ## Design references (not vendored or linked)
 
 The following projects were inspected only for public mathematics, data-layout concepts,
@@ -28,16 +35,6 @@ required at runtime by HUNDUN-FLOW. The source and scope are described below.
   `phiHbyA`, pressure-equation flux, and final velocity update.
 - Boundary: GPL-reference-only. HUNDUN independently derives and implements its equations,
   data structures, schedule, and tests; no OpenFOAM source or translation is included.
-
-### AMReX
-
-- Repository: https://github.com/AMReX-Codes/amrex.git
-- Commit: `59d066aab774bc388cc6ed944f7beaf645607ed3`
-- Upstream license: BSD 3-Clause terms (`LICENSE` at the fixed commit)
-- Reference scope: box-local layout, cached halo/fill-patch metadata, begin/finish exchange,
-  and EB factory/resource lifetime.
-- Boundary: independently reimplemented HUNDUN ideas only. No AMReX source, API, or runtime
-  type is included; AMR fill-patch/reflux/average-down are outside v0.4.
 
 ### IncFlo
 

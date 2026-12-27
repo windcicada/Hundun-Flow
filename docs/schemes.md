@@ -131,6 +131,8 @@
 }
 ```
 
+<a id="amrex"></a>
+
 ## 可选 AMReX 网格
 
 默认构建和 Make 入口不要求安装 AMReX。以 [AMReX 25.06](https://github.com/AMReX-Codes/amrex/tree/a07adefb37cf75a97fd944649e257f451bb3fe97) 验证的 CPU 配置为三维、双精度、MPI，使用相同 C++ 编译器和 MPI 库。可关闭 Fortran、AMRLEVEL、EB、PARTICLES、LINEAR_SOLVERS 和 OpenMP。需要 [AmrCore](https://amrex-codes.github.io/amrex/docs_html/AmrCore.html)。保留实际气相算例要求的其他构建选项。
@@ -187,6 +189,8 @@ CPU 上的固定场数随机场、定容反应权重、IEM、反应物根和跨�
 
 `streams.csv` 记录压力、速度、在场各股温度、物种极值、两股总质量和体积，以及密度与体积分数的闭合偏差。绘图档额外写入各股部分密度（kg/m³）、体积分数、共同压力（Pa）及独立温度（K）。温度占位值 0 仅用于该股体积分数为 0 的位置。层级检查点标志 `KAPILA1`，恢复时需要原物性和区域定义。
 
+<a id="amr-view"></a>
+
 ### 分层输出、固定网格与测点
 
 启动和恢复时查看 `GAS backend=amrex`。该行给出实际设备、当前层数、重划间隔、推进方式、离散格式、气相和颗粒模型。后续覆盖变化见 `regrid.csv`。多层原始图保留在 `plt<步号>`，各层共用物理时间。`Hundun` 文件标明算例和物性身份、步号、时刻、层数和列数。它不能替代原生检查点。
@@ -203,3 +207,12 @@ mpiexec -n 2 build-amr/amr_view "$CASE" "$NEW_DIR" --points points.txt "$OUT/plt
 - `Visit/solution.visit` 使用原 VisIt 大端二进制 VTK 格心格式。`AMRProjection=1` 表示固定基础格投影，`AMRLevel=1` 标记被细格覆盖的父格。统计排除 `vtkGhostType` 非零的重叠点。密度、动量和总能使用同步后的体积平均，速度、质量分数、压力、温度和马赫数由同一状态反演。压力和温度一般不等于子格的算术平均。双温分股的 `Temperature` 为体积加权显示值，分别查看 `Alpha0`、`Alpha1`、`Temperature0`、`Temperature1`。孔板格须乘 `FluidFraction` 计量实际体积，固体位置的占位值不参与统计。变面积通道用 `Area` 乘格宽计量。
 - `probes.csv` 按输入次序从 0 编号。每个坐标取包含该点的最细有效格，区间左闭右开，不跨界插值。输出为绘图时刻的格均量，包含查询点、所取格的中心、该层零基格号以及 `AMRLevel`，`AMRProjection=0`。部分流体格给出流体部分的均值，格内点是否落入实体须另查几何。
 - `PROJECTION.txt` 标明结果仅用于查看。输出不包含各随机场、反应器积分历史、根历史或液滴档。恢复计算请指向 `Restart/s<步号>`。
+
+### 不依赖外部算例的短检查
+
+在已启用 CPU AMReX 的构建上运行[分层检查](../tests/numerical/gas_layers.py)。脚本临时生成两种定比热气体，检查非零接触输运穿过粗细界面、压力和两股质量、两进程写档后单进程恢复、基础格投影索引及两个层级的探针。需要 Python 3.8 或更高版本及与构建一致的 MPI 启动器。所有输入和结果只在临时目录中使用。
+
+```sh
+cmake --build build-amr --target hundun amr_view
+python3 -B tests/numerical/gas_layers.py build-amr/hundun build-amr/amr_view --launcher mpiexec
+```
