@@ -169,7 +169,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
       std::printf("SPRAY gas_table_K=[%.10g,%.10g] enthalpy_repair=off\n",
                   a.acoustic_gas.minimum_temperature,a.acoustic_gas.maximum_temperature);
     model.acoustic=true;
-    if (!start_storage(a,!options.restart_directory.empty()))
+    if (!start_storage(a,!options.restart_directory.empty(),options.resident_cuda))
       return {StatusCode::invalid_case,10511U};
   }
   const int channels=(a.has("fsc2") ? 1 : 0) | (a.has("heat_fg") ? 2 : 0);

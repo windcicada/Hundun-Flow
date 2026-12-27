@@ -11,7 +11,7 @@ struct CoastCpu;
 bool project_storage(CoastBlock&,FlowWork&,const PredictorBoundary&,FlowSweep&,
                      const CorrectionGrid&,float* const*,bool,CoastCpu*);
 bool report_exit(CoastBlock&,const char* phase);
-bool start_storage(CoastBlock&,bool resume);
+bool start_storage(CoastBlock&,bool resume,bool resident);
 bool prepare_storage(CoastBlock&,FlowWork&);
 bool transport_moment(CoastBlock&,const float* const*,double* shift);
 bool commit_moment(CoastBlock&,const double* shift);

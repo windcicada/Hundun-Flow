@@ -403,7 +403,7 @@ void print_timing(std::ostream& out, const CoastCpu& cost, int step, float time,
   if(t) {
     using S=device::Stage;
     cols[2]=wall;
-    cols[3]=(*t)[S::momentum]; cols[4]=(*t)[S::pressure];
+    cols[3]=(*t)[S::momentum]; cols[4]=t->projection();
     cols[5]=(*t)[S::boundary]; cols[6]=(*t)[S::observe];
     cols[7]=(*t)[S::transport]; cols[8]=(*t)[S::mix];
     cols[9]=(*t)[S::react]+(*t)[S::thermal];
@@ -595,8 +595,8 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
       line(summary," diff_xyz %9.5f %9.5f %9.5f  dt old/new[us] %9.4f %9.4f",
            diff[0],diff[1],diff[2],dt_before*1.e6f,a.dt*1.e6f);
       if (options_.resident)
-        line(summary," CUDA resident wall_step_solver[s] %.9g stream_pressure[s] %.9g",
-             seconds_,(*times_)[device::Stage::pressure]);
+        line(summary," CUDA resident wall_step_solver[s] %.9g pressure_stage_wall[s] %.9g linear_solves %d",
+             seconds_,times_->projection(),times_->solves);
       else print_cpu(summary,cpu);
       print_load(summary,extrema_,ranks_);
       print_fluxes(summary,options_,t);
@@ -620,7 +620,7 @@ bool CoastScreen::write(CoastBlock& a, int step, float time, float dt_before,
            pressure.iterations,pressure.error);
       line(summary," 压力初始残差 %10.3E  pressure_time[s] %8.3f  fallback F none",
            pressure.initial/a.f("rnorm")[3],
-           options_.resident ? (*times_)[device::Stage::pressure] : cpu.pressure.mean());
+           options_.resident ? times_->solve_mean() : cpu.pressure.mean());
       if (a.fixed_pressure()) {
         for (std::size_t i=0;i<flow.size();++i) {
           const auto& dp=flow[i].equation[4];

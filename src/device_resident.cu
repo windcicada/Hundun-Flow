@@ -202,7 +202,8 @@ Step view(Resident& r) noexcept {
 
 bool enable_timing(Resident& r,int sweeps) {
   if(r.started || !r.points.empty() || sweeps<1)return false;
-  r.points.resize(8+std::size_t(sweeps)*2);
+  // Each outer sweep permits six pressure solves. No extra synchronization.
+  r.points.resize(8+std::size_t(sweeps)*(2+2*6));
   for(auto& pt:r.points)
     if(!good(cudaEventCreate(&pt.event),"timing event"))return false;
   return true;
@@ -224,6 +225,7 @@ bool elapsed(Resident& r,Times& times) {
     auto& end=r.points[i];
     if(!good(cudaEventElapsedTime(&ms,r.points[i-1].event,end.event),"elapsed"))return false;
     times.seconds[int(end.section)]+=double(ms)*1.e-3;
+    if(end.section==Stage::linear)++times.solves;
   }
   return true;
 }

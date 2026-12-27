@@ -42,7 +42,7 @@ bool start_mean(CoastBlock& a,const PredictorBoundary& bc,const CorrectionGrid& 
 #endif
 } // namespace
 
-bool start_storage(CoastBlock& a,bool resume) {
+bool start_storage(CoastBlock& a,bool resume,bool resident) {
 #ifndef HUNDUN_COAST_IJ
   if(!a.rank) std::fprintf(stderr,"Acoustic mode requires the IJ backend\n");
   return false;
@@ -115,8 +115,9 @@ bool start_storage(CoastBlock& a,bool resume) {
                 "restart_kind=%s\n",resume?"native":"import",a.restart_kind());
   a.use_ij=true;
   a.pressure_reference=-1;
-  if(!a.rank)std::printf("ACOUSTIC initial=%s p0_Pa=%.12g solver=IJ boundary=%s inventory=harmonic work=%s experimental=1\n",
-      resume?"native":absolute?"absolute_archive":"uniform_thermodynamic",a.back_pressure,a.radiation_outlet?"radiation":"impedance",a.liquid?"total_energy":"material");
+  if(!a.rank)std::printf("ACOUSTIC initial=%s p0_Pa=%.12g solver=%s boundary=%s inventory=harmonic work=%s experimental=1\n",
+      resume?"native":absolute?"absolute_archive":"uniform_thermodynamic",a.back_pressure,
+      resident?"cuda_gmres_diag":"IJ",a.radiation_outlet?"radiation":"impedance",a.liquid?"total_energy":"material");
   return true;
 #endif
 }

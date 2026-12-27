@@ -58,10 +58,13 @@ struct Result {
 
 // Stage times use the same stream as the equations. They include waits
 // between launches. Read them only after the final event has completed.
-enum class Stage { boundary,transport,mix,react,thermal,momentum,pressure,observe,count };
+enum class Stage { boundary,transport,mix,react,thermal,momentum,pressure,observe,linear,count };
 struct Times {
   double seconds[int(Stage::count)]{};
+  int solves{};
   double operator[](Stage s) const {return seconds[int(s)];}
+  double projection() const {return (*this)[Stage::pressure]+(*this)[Stage::linear];}
+  double solve_mean() const {return solves ? (*this)[Stage::linear]/solves : 0.;}
 };
 
 // Owns an independent block and two images. No host array is retained.

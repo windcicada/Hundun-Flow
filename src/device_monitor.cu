@@ -78,7 +78,8 @@ __device__ void cell(O& b,const Step& a,FlowGeometry geo,material::Input in,
   }
   if(storage.budget) {
     const auto& v=storage.budget[i];
-    b.work=v.work*mass;
+    // The pressure work is per unit mass at the start of the step.
+    b.work=v.work*(volume*a.accepted.mass[p]);
     b.energy_error=fabs(v.energy_error);
     b.mass_error=fabs(v.mass_error);
     if(!isfinite(b.work+b.energy_error+b.mass_error))b.bad=1;

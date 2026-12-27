@@ -121,8 +121,10 @@ struct Motion {
         if(it && std::abs(sum.residual)<1.e-8 && sum.absolute<2.e-5)break;
         if(it==6)return false;
         PressureResult result{};
-        if(!solve_pressure(run,projection.rows,rule(3),fluid.small,work,solution) ||
-           !read_scalars(run,&result,work.result,sizeof(result)))return false;
+        if(!mark(run,Stage::pressure) ||
+           !solve_pressure(run,projection.rows,rule(3),fluid.small,work,solution) ||
+           !read_scalars(run,&result,work.result,sizeof(result)) ||
+           !mark(run,Stage::linear))return false;
         if(rec) {
           ++log->pressure;
           rec->solve[rec->solves++]=result;

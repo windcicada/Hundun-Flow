@@ -157,7 +157,7 @@ Status GasRun::advance(CoastBlock& a,CaseConfig& c,CoastStepLog& log,
               c.step,c.time,a.dt,log.rows.size(),pdf,data.totals.defect,
               r.active,r.steps,r.evaluations,r.jacobians,r.limited,5*log.flow.size(),flow,
               t[S::boundary],t[S::transport]+t[S::mix]+t[S::react]+t[S::thermal],
-              t[S::momentum]+t[S::pressure],seconds);
+              t[S::momentum]+t.projection(),seconds);
   if(trace)traffic(*run,c.step);
   return {};
 } catch(const std::exception& e) {
