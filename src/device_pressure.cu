@@ -312,6 +312,12 @@ __global__ void normal(Step s,FlowGeometry m,Projection a) {
   const int c=index();
   if(c>=g.inside)return;
   const int p=g.owner(c),n=g.full;
+  // Refresh only the stored gauge at physical ghosts after the last
+  // correction. The double trial remains an interior EOS unknown.
+  for(int j=0;j<6;++j)if(m.patch[6*c+j].mark!=-100) {
+    const int q=p+(j%2?1:-1)*stride(g,j/2);
+    s.trial.p[q]=s.trial.p[p];
+  }
   if(g.flag[p]!=1)return;
   for(int j=0;j<6;++j)if(m.patch[6*c+j].mark==-2) {
     const int d=j/2,h=stride(g,d),l=j%2?p:p-h,r=l+h,q=j%2?r:l;
