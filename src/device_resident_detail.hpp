@@ -64,6 +64,14 @@ Resident* create(Shape grid,const int* flag,const float* volume,Layout layout,
 void release(Resident* run) noexcept;
 const Ledger& ledger(const Resident& run) noexcept;
 int committed(const Resident& run) noexcept;
+
+// Allocate a caller-partitioned device arena during setup. Its lifetime
+// ends with the run. Borrowed host data is released before return.
+void* reserve(Resident& run,std::size_t bytes);
+bool initialize(Resident& run,void* arena,const void* src,std::size_t bytes);
+bool read_scalars(Resident& run,void* dst,const void* src,std::size_t bytes);
+bool copy_fields(Resident& run,void* dst,const void* src,std::size_t bytes);
+bool inspect(Resident& run,void* dst,const void* src,std::size_t bytes);
 bool begin_step(Resident& run);
 bool seal(Resident& run);  // record last write on the block stream
 bool check(Resident& run); // synchronize that event for a collective decision

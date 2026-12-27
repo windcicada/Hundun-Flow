@@ -10,6 +10,7 @@
 #include <memory>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace hundun::detail::device {
 namespace {
@@ -81,6 +82,9 @@ struct Resident {
   unsigned char *images{},*accepted{},*trial{};
   float* residual{};
   std::size_t bytes{};
+  struct Region {void* ptr;std::size_t bytes;};
+  std::vector<Region> regions;
+  bool started{};
   int step{},pending{};
   cudaEvent_t done{};
   bool active{},sealed{},checked{},failed{};
@@ -88,6 +92,7 @@ struct Resident {
   ~Resident() {
     if(w.stream)cudaStreamSynchronize(w.stream);
     if(done)cudaEventDestroy(done);
+    for(auto a:regions)cudaFree(a.ptr);
     if(images)cudaFree(images);
     close(block);
   }
@@ -138,6 +143,51 @@ void release(Resident* r) noexcept { delete r; }
 const Ledger& ledger(const Resident& r) noexcept {return r.stats;}
 int committed(const Resident& r) noexcept {return r.step;}
 
+void* reserve(Resident& r,std::size_t bytes) {
+  if(r.started || !bytes)return nullptr;
+  r.regions.push_back({nullptr,bytes});
+  auto& a=r.regions.back();
+  if(!good(cudaMalloc(&a.ptr,bytes),"arena")) {
+    r.regions.pop_back();
+    return nullptr;
+  }
+  ++r.stats.allocations;
+  r.stats.peak+=bytes;
+  return a.ptr;
+}
+
+bool initialize(Resident& r,void* arena,const void* src,std::size_t bytes) {
+  if(r.started || !arena || !src || !bytes)return false;
+  const auto p=reinterpret_cast<std::uintptr_t>(arena);
+  for(auto a:r.regions) {
+    const auto base=reinterpret_cast<std::uintptr_t>(a.ptr);
+    if(p>=base && bytes<=a.bytes && p-base<=a.bytes-bytes)
+      return r.copy(Use::setup,arena,src,bytes,cudaMemcpyHostToDevice) && r.drain(Use::setup);
+  }
+  return false;
+}
+
+bool read_scalars(Resident& r,void* dst,const void* src,std::size_t bytes) {
+  if(!r.active || !dst || !src || !bytes || r.failed)return false;
+  if(!r.copy(Use::report,dst,src,bytes,cudaMemcpyDeviceToHost) || !r.drain(Use::report))
+    return r.fail();
+  return true;
+}
+
+bool copy_fields(Resident& r,void* dst,const void* src,std::size_t bytes) {
+  if(!r.active || !dst || !src || !bytes || r.failed)return false;
+  r.dirty();
+  if(!r.copy(Use::advance,dst,src,bytes,cudaMemcpyDeviceToDevice))return r.fail();
+  return true;
+}
+
+bool inspect(Resident& r,void* dst,const void* src,std::size_t bytes) {
+  if(!dst || !src || !bytes)return false;
+  if(!r.copy(Use::output,dst,src,bytes,cudaMemcpyDeviceToHost) || !r.drain(Use::output))
+    return r.fail();
+  return true;
+}
+
 Step view(Resident& r) noexcept {
   if(!r.active || r.failed)return {};
   r.dirty();
@@ -149,7 +199,7 @@ Step view(Resident& r) noexcept {
 bool begin_step(Resident& r) {
   if(r.active || r.step==INT_MAX)return false;
   if(!r.copy(Use::advance,r.trial,r.accepted,r.bytes,cudaMemcpyDeviceToDevice))return false;
-  r.active=true; r.failed=false; r.pending=0;
+  r.active=true; r.failed=false; r.pending=0; r.started=true;
   r.dirty();
   return true;
 }
