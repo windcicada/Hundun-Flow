@@ -26,6 +26,7 @@ if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)
   add_library(hundun_cuda STATIC
     src/device_chem.cu
     src/device_cuda.cu
+    src/device_domain.cu
     src/device_flow.cu
     src/device_gmres.cu
     src/device_monitor.cu

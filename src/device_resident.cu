@@ -146,6 +146,13 @@ Resident* create(Shape g,const int* flag,const float* volume,Layout l,
 void release(Resident* r) noexcept { delete r; }
 const Ledger& ledger(const Resident& r) noexcept {return r.stats;}
 int committed(const Resident& r) noexcept {return r.step;}
+Workspace storage(Resident& r) noexcept {return r.w;}
+bool attach(Resident& r,Resident& parent) noexcept {
+  if(r.started || parent.started || r.step!=parent.step ||
+     !join_stream(*r.block,*parent.block))return false;
+  r.w=workspace(*r.block);
+  return true;
+}
 
 void* reserve(Resident& r,std::size_t bytes) {
   if(r.started || !bytes)return nullptr;

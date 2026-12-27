@@ -35,7 +35,9 @@ struct Workspace {
   Balance* balance;          // unpadded interior
   double* slope;             // full, dH/dp in kg/(m^3 Pa)
   unsigned allocations;
+  float *diagonal,*vectors;  // local DILU and 7*width compact work planes
 };
+bool join_stream(Block& child,const Block& parent) noexcept;
 Workspace workspace(Block& block) noexcept;
 
 // The step owns the trial. Never cache a view across commit or discard.

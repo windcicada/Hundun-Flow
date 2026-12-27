@@ -43,6 +43,7 @@ struct Domain {
 // Query static storage only, including before begin_step. The borrowed
 // vectors and diagonal are reusable at most until the next linear solve.
 Workspace storage(Resident& run) noexcept;
+bool attach(Resident& run,Resident& parent) noexcept;
 
 // Launch a full-plane exchange along the original unrotated x cuts.
 // get(const Tile&, Step) must return writable device data. With tuples
@@ -71,6 +72,7 @@ bool bind_projection(Domain&);
 bool bind_mixture(Domain&);
 bool bind_predictor(Domain&);
 bool solve_fields(Domain&,const Batch&,int first,Result&);
+bool seed_fields(Domain&);
 bool transport_fields(Domain&,StepLog&,bool (*stop)());
 bool react_fields(Domain&,StepLog&,bool (*stop)());
 bool advance_motion(Domain&,StepLog&,bool (*stop)());

@@ -45,10 +45,15 @@ struct Buffer {
 
 // No global CUDA state or default-stream traffic. Each application holds
 // its own operator workspace. Stop using a block on any asynchronous error.
+struct Stream {
+  cudaStream_t handle{};
+  ~Stream(){if(handle)cudaStreamDestroy(handle);}
+};
 struct Block {
   Mesh mesh{};
   int ordinal{};
   unsigned allocations{};
+  std::shared_ptr<Stream> owner;
   cudaStream_t stream{};
   cudaEvent_t events[4]{};
   Buffer<int> order, offset, flag;
@@ -62,7 +67,6 @@ struct Block {
   ~Block() {
     if(stream)cudaStreamSynchronize(stream);
     for(auto ev:events)if(ev)cudaEventDestroy(ev);
-    if(stream)cudaStreamDestroy(stream);
   }
   bool begin(Cost& cost) {
     cost={};
@@ -113,7 +117,9 @@ Block* open(Shape g,const int* flag,const float* volume,Info& info,Cost& cost) {
   std::snprintf(info.name,sizeof(info.name),"%s",props.name);
   auto b=std::make_unique<Block>();
   b->ordinal=info.index;
-  if(!ok(cudaStreamCreateWithFlags(&b->stream,cudaStreamNonBlocking),"stream"))return nullptr;
+  b->owner=std::make_shared<Stream>();
+  if(!ok(cudaStreamCreateWithFlags(&b->owner->handle,cudaStreamNonBlocking),"stream"))return nullptr;
+  b->stream=b->owner->handle;
   for(auto& e:b->events)if(!ok(cudaEventCreate(&e),"event"))return nullptr;
   const int m=g.inside(), n=g.compact(), full=g.full(), levels=g.levels();
   const int sy=x+2,sz=sy*(y+2);
@@ -177,8 +183,17 @@ __global__ void continuity(Mesh grid, float dt, const double* mass,
 }
 } // namespace
 
+bool join_stream(Block& child,const Block& parent) noexcept {
+  if(child.pending || parent.pending || parent.ordinal!=child.ordinal ||
+     !ok(cudaStreamSynchronize(child.stream),"attach block"))return false;
+  child.owner=parent.owner;
+  child.stream=parent.stream;
+  return true;
+}
+
 Workspace workspace(Block& b) noexcept {
-  return {b.mesh,b.stream,b.rows.ptr,b.rhs.ptr,b.x.ptr,b.answer.ptr,b.balance.ptr,b.slope.ptr,b.allocations};
+  return {b.mesh,b.stream,b.rows.ptr,b.rhs.ptr,b.x.ptr,b.answer.ptr,b.balance.ptr,b.slope.ptr,b.allocations,
+          b.diagonal.ptr,b.vectors.ptr};
 }
 
 bool enqueue_storage(Block& b,float dt,const double* mass,const double* trial,
