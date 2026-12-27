@@ -89,8 +89,17 @@ __global__ void transfer(PressureGrid a) {
     const auto& src=u.step.trial;
     const auto& dst=v.step.trial;
     if constexpr(pass==Pass::increment) {
-      dst.f[3*c.full+q.to]=src.f[3*b.full+q.from];
-      v.projection.remainder[q.to]=u.projection.remainder[q.from];
+      // The stencil uses the nearest layer, but pressure_field also
+      // exchanges the second one. The high part is checkpointed as f[3].
+      const int sign=q.side ? 1 : -1;
+      const int first=q.axis==0?1:q.axis==1?b.nx+4:(b.nx+4)*(b.ny+4);
+      const int second=q.axis==0?1:q.axis==1?c.nx+4:(c.nx+4)*(c.ny+4);
+      const int length=q.axis==0?b.nx:q.axis==1?b.ny:b.nz;
+      for(int k=0;k<2 && k<length;++k) {
+        const int from=q.from+k*sign*first,to=q.to+k*sign*second;
+        dst.f[3*c.full+to]=src.f[3*b.full+from];
+        v.projection.remainder[to]=u.projection.remainder[from];
+      }
     } else {
       // Oriented flux is indexed by the positive-side cell on BOTH blocks.
       // The negative-side owner writes its own high face during correction.
