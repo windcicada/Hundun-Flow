@@ -45,6 +45,37 @@ void mixing_report(CoastBlock& a,int step,const device::StepLog& log) {
   a.first_tcr_report=false;
 }
 
+void exit_state(const device::ExitSample& sample,const char* phase) {
+  using E=device::ExitSample;
+  const auto* q=sample.value;
+  std::printf("EXIT_STATE phase=%s faces=%.0f net_kg_s=%.13g reversed=%.0f "
+              "inward_kg_s=%.13g inward_m2=%.12g inward_K_kg_s=%.12g outward_owner=%.0f "
+              "inward_h_W=%.12g inward_o2_kg_s=%.12g inward_fuel_kg_s=%.12g "
+              "outward_owner_inward_kg_s=%.12g h_mean_gap_faces=%.0f h_var_gap_faces=%.0f\n",
+              phase,q[E::faces],q[E::net],q[E::inward],q[E::mass],q[E::area],q[E::temperature],
+              q[E::outward],q[E::enthalpy],q[E::oxygen],q[E::fuel],q[E::opposing],
+              q[E::mean_gap],q[E::variance_gap]);
+}
+
+void exit_report(const device::StepLog& data) {
+  exit_state(data.exits[0],"transport");
+  bool first=true;
+  for(const auto& sweep:data.motion.sweep) {
+    const auto& x=sweep.outlet;
+    if(first)std::printf("RADIATION inlet_kg_s=%.14g vapor_kg_s=0 raw_kg_s=%.14g shift_m_s=%.14g "
+                         "forward_scale=%.14g raw_reverse_kg_s=%.14g masked=%d\n",
+                         x.feed,x.raw,x.shift,x.scale,x.negative,x.masked);
+    first=false;
+    std::printf("IMPEDANCE mass_kg_s=%.14g reverse_kg_s=%.14g L1=%.12g area_m2=%.12g "
+                "reverse_area_m2=%.12g\n",x.net,x.reverse,x.rebuilt,x.area,x.reverse_area);
+    std::printf("EXIT_LAW base_kg_s=%.14g wave_kg_s=%.14g L1_kg_s=%.12g gain_kg_s_Pa=%.14g "
+                "face_Ma=%.12g owner_Ma=%.12g faces=%d reversed=%d invalid_owners=%d invalid_faces=%d\n",
+                x.base,x.wave,x.error,x.gain,x.mach,x.owner_mach,x.faces,x.reverse_faces,
+                x.invalid_owners,x.invalid_faces);
+  }
+  exit_state(data.exits[1],"commit");
+}
+
 void traffic(const device::Resident& run,int step,int slab=0) {
   auto& l=device::ledger(run);
   using U=device::Use;
@@ -64,7 +95,7 @@ void traffic(const device::Resident& run,int step,int slab=0) {
 
 bool GasBlock::bind(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) try {
   if(!a.use_ij || a.reuse_amg || a.archive_absolute==a.scheme_d ||
-     !a.mean_outlet || !a.acoustic ||
+     a.mean_outlet==a.radiation_outlet || !a.acoustic ||
      random_seed_length()!=8 || *a.i("istep")!=c.step || c.sweeps<1)
     return unsupported("pressure, history or random stream");
   const device::Shape mesh{a.nx,a.ny,a.nz};
@@ -81,15 +112,16 @@ bool GasBlock::bind(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) tr
   if(!device::bind_motion(arena,a,c,m,gas))return unsupported("projection");
   gas.generator=device::Generator::gfortran_xoshiro;
   const int count=mesh.inside();
+  if(!a.rank && a.radiation_outlet)gas.exit_samples=arena.make<device::ExitSample>(2);
   gas.monitor=arena.make<device::Observation>(device::monitor_blocks(count,gas.patch.count));
   gas.reactors.sample=arena.make<device::material::MixSample>(count);
   gas.flow.storage.budget=arena.make<device::material::Budget>(count);
   if(!a.rank && !device::enable_timing(*run,c.sweeps))return unsupported("stream timing");
   std::printf("CUDA_RESIDENT device=%s compute=%d.%d runtime=%d driver=%d cells=%d fluid=%d "
               "gas=jl4 mixing=%s integrator=bdf22 pressure=gmres50_diagonal "
-              "outlet=mean seed=gfortran_xoshiro fields=4 slab=%d\n",
+              "outlet=%s seed=gfortran_xoshiro fields=4 slab=%d\n",
               info.name,info.major,info.minor,info.runtime,info.driver,count,info.fluid,
-              a.scheme_d ? "tcr" : "iem",a.rank);
+              a.scheme_d ? "tcr" : "iem",a.radiation_outlet ? "radiation" : "mean",a.rank);
   return true;
 } catch(const std::exception& e) {
   std::fprintf(stderr,"cuda-resident setup: %s\n",e.what());
@@ -163,6 +195,7 @@ Status GasRun::advance(CoastBlock& a,CaseConfig& c,CoastStepLog& log,
   }
   log.screen->capture_device(grouped ? local : data.totals,data.times,seconds);
   if(a.rank)return {};
+  if(trace && a.radiation_outlet)exit_report(data);
   if(a.scheme_d)mixing_report(a,c.step-1,data);
   if(a.scheme_d)std::fputs(a.tcr_report.c_str(),stdout);
   if(trace)std::printf("CUDA_STORAGE step=%d work_J=%.12g energy_error_peak_J_kg=%.12g "

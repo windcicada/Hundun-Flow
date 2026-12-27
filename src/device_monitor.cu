@@ -6,6 +6,7 @@
 #include "device_step_detail.hpp"
 #include "device_domain.cuh"
 #include <cfloat>
+#include <cmath>
 #include <climits>
 
 namespace hundun::detail::device {
@@ -179,6 +180,50 @@ __global__ void block_report(int cells,int count,FlowGeometry geo,float inlet,O*
   partial[0]=b;
 }
 
+// Match report_exit at two distinct states. The chemistry workspace keeps
+// its previous variance only until it is reused for the new physical step.
+template<class State>
+__global__ void exit_state(Mesh g,State a,ExitBoundary boundary,const material::Model* m,
+                           const float* variance,ExitSample* total) {
+  using E=ExitSample;
+  __shared__ E rows[tile];
+  auto& v=rows[threadIdx.x];
+  v=E{};
+  auto* q=v.value;
+  for(int i=int(threadIdx.x);i<boundary.count;i+=tile) {
+    const auto& f=boundary.faces[i];
+    const int d=f.side/2,p=f.owner,sign=(f.side&1)?1:-1;
+    const int h=d==0?1:d==1?g.nx+4:(g.nx+4)*(g.ny+4);
+    const int ghost=p+sign*h,r=sign<0?p:ghost;
+    const double mass=sign*a.face[d*g.full+r];
+    ++q[E::faces];
+    q[E::net]+=mass;
+    const int j=p*8+7,k=ghost*8+7;
+    if(a.mean[j]!=a.mean[k])++q[E::mean_gap];
+    if(variance && variance[j]!=variance[k])++q[E::variance_gap];
+    if(mass>=0.)continue;
+    ++q[E::inward];
+    q[E::mass]-=mass;
+    q[E::area]+=f.area;
+    q[E::temperature]-=mass*a.temp[p];
+    double normal=0.;
+    for(int n=0;n<3;++n)normal+=sign*double(a.f[n*g.full+p])*f.normal[n];
+    if(normal>=0.) {++q[E::outward];q[E::opposing]-=mass;}
+    for(int n=1;n<=4;++n) {
+      const auto* x=a.f+(6+8*n)*g.full+p;
+      const double rate=-mass*.25;
+      q[E::enthalpy]+=rate*x[7*g.full];
+      q[E::oxygen]+=rate*x[g.full]*m->weight[1];
+      q[E::fuel]+=rate*x[0]*m->weight[0];
+    }
+  }
+  __syncthreads();
+  if(threadIdx.x)return;
+  // The common stream visits rank IDs in order. Only one CTA per tile
+  // reaches this point, so neither global atomics nor host planes are needed.
+  for(int n=0;n<tile;++n)for(int i=0;i<E::count;++i)total->value[i]+=rows[n].value[i];
+}
+
 __global__ void summarize(const O* local,const FlowControl* control,O* out,int r) {
   out[r]=*local;
   out[r].flows[O::immersed]=control->immersed;
@@ -200,6 +245,31 @@ __global__ void finish_domain(O* reports,int count) {
 }
 }  // namespace
 
+bool trace_exit(Resident& run,const GasStep& state,StepLog& log,const Domain* group,bool final) {
+  auto* samples=state.exit_samples;
+  if(!samples)return true;
+  const auto stream=view(run).work.stream;
+  if(!final && cudaMemsetAsync(samples,0,sizeof(log.exits),stream)!=cudaSuccess)return false;
+  auto add=[&](Resident& r,const GasStep& s) {
+    const auto& b=s.flow.projection.exit;
+    if(!b.count)return true;
+    const auto t=view(r);
+    if(!b.faces || !t.trial.f || !s.gas.model)return false;
+    if(final)exit_state<<<1,tile,0,stream>>>(t.work.grid,t.trial,b,s.gas.model,
+                                              s.reactors.variance,samples+1);
+    else exit_state<<<1,tile,0,stream>>>(t.work.grid,t.accepted,b,s.gas.model,
+                                         s.reactors.variance,samples);
+    return cudaGetLastError()==cudaSuccess;
+  };
+  if(group) {
+    for(const auto& t:group->tiles)if(!add(*t.run,*t.gas))return false;
+  } else if(!add(run,state))return false;
+  if(!final)return true;
+  if(!read_scalars(run,log.exits,samples,sizeof(log.exits)))return false;
+  for(const auto& phase:log.exits)for(double v:phase.value)if(!std::isfinite(v))return false;
+  return true;
+}
+
 int monitor_blocks(int cells,int faces) noexcept {
   return ((cells>faces?cells:faces)+tile-1)/tile;
 }
@@ -220,7 +290,7 @@ static bool measure(Resident& run,const GasStep& state,StepLog& log) {
 }
 
 bool observe(Resident& run,const GasStep& state,StepLog& log) {
-  return measure(run,state,log) &&
+  return measure(run,state,log) && trace_exit(run,state,log,nullptr,true) &&
          read_scalars(run,&log.totals,state.monitor,sizeof(Observation)) && !log.totals.bad;
 }
 
@@ -237,7 +307,7 @@ bool observe(Domain& d,StepLog& log,Observation* partial) {
      !read_scalars(d.root(),d.reports.data(),d.observations,(n+1)*sizeof(O)))return false;
   for(int r=0;r<n;++r)partial[r]=d.reports[r];
   log.totals=d.reports[n];
-  return !log.totals.bad;
+  return !log.totals.bad && trace_exit(d.root(),*d.tiles.front().gas,log,&d,true);
 }
 
 }  // namespace hundun::detail::device

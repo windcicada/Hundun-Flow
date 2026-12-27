@@ -20,7 +20,7 @@ static_assert(sizeof(Word)==8 && alignof(Word)>=alignof(double));
 
 bool supports_image(const CoastBlock& a,Layout l) {
   return a.rank>=0 && a.blocks_x>=1 && a.blocks_z>=1 && a.rank<1LL*a.blocks_x*a.blocks_z && !a.routes &&
-         a.acoustic && a.mean_outlet && !a.radiation_outlet && !a.liquid &&
+         a.acoustic && (a.mean_outlet!=a.radiation_outlet) && !a.liquid &&
          !a.variable_gas && !a.shared && a.scheme_d!=a.archive_absolute &&
          a.pdf.fields==JlSpecies::fields && a.pdf.species==JlSpecies::count &&
          a.pdf.patch_width()==JlSpecies::patch && l.tcr==a.scheme_d && l.fields==a.pdf.fields &&
@@ -54,7 +54,7 @@ bool transfer_image(CoastBlock& a,Layout l,Fields f,bool publish) {
   const Segment parts[]={
     pair("acoustic_mass",f.mass,n), pair("acoustic_h",f.tail,n*l.fields),
     pair("rdot",f.rate,n*(l.species+1)), l.tcr ? pair("tcr_history",f.root,3*n) : Segment{},
-    pair("outlet_speed",f.outlet,1), pair("f",f.f,n*l.slots),
+    a.mean_outlet ? pair("outlet_speed",f.outlet,1) : Segment{}, pair("f",f.f,n*l.slots),
     pair("gi",f.face,n), pair("gj",f.face+n,n), pair("gk",f.face+2*n,n),
     pair("rho",f.rho,n), pair("p",f.p,n), pair("temp",f.temp,n),
     pair("dpdt",f.dpdt,n), pair("drhodt",f.drhodt,n), pair("drhodp",f.drhodp,n),

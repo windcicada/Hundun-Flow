@@ -26,6 +26,7 @@ struct GasStep {
   float* absolute{};     // Pa
   Motion flow{};
   Observation* monitor{};
+  ExitSample* exit_samples{}; // leader only, step entry and post-pressure work
   Generator generator{};
   bool baseline{};
   float resolution{};
@@ -40,6 +41,7 @@ struct StepLog {
   material::Report chemistry{};
   MotionLog motion{};
   Observation totals{};
+  ExitSample exits[2]{};
   Times times{};
 };
 

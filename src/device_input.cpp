@@ -14,7 +14,7 @@ namespace {
 
 bool transport_layout(const CoastBlock& a,const CaseConfig& c,const ReactingModel& model) {
   if(a.rank<0 || a.blocks_x<1 || a.rank/a.blocks_x>=a.blocks_z || a.routes ||
-     !a.acoustic || !a.mean_outlet || a.radiation_outlet ||
+     !a.acoustic || a.mean_outlet==a.radiation_outlet ||
      !model.acoustic || a.scheme_d!=model.scheme_d || a.archive_absolute!=model.compressible ||
      a.scheme_d==a.archive_absolute || model.gas ||
      a.variable_gas || a.shared || c.spray || a.liquid || a.has("spray_schmidt") ||

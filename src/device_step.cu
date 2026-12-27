@@ -67,6 +67,7 @@ struct GasTrial {
     if(!s.trial.f || s.layout.fields!=4 || s.layout.species!=7 || s.layout.flow!=6 ||
        !state.absolute || !state.flow.projection.fault || !state.reactors.report ||
        !state.control || setup.compressible || !running())return false;
+    if(!trace_exit(run,state,log,nullptr,false))return false;
     auto stream=s.work.stream;
     if(cudaMemsetAsync(state.flow.projection.fault,0,sizeof(int),stream)!=cudaSuccess)return false;
     setup.istep=committed(run);
@@ -136,7 +137,8 @@ struct DomainTrial {
 
   bool begin_fields() {
     log.phase=Phase::predictor;
-    if(!running() || !predict_fields(d,log))return false;
+    if(!running() || !trace_exit(d.root(),*d.tiles.front().gas,log,&d,false) ||
+       !predict_fields(d,log))return false;
     for(const auto& b:d.tiles) {
       auto& gas=*b.gas;
       const auto step=view(*b.run);

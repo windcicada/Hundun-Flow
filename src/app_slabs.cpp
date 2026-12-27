@@ -63,6 +63,8 @@ void configure(CoastBlock& b,const CoastBlock& a,int rank,int nx,int nz,const st
   b.archive_absolute=a.archive_absolute;
   b.acoustic=a.acoustic;
   b.mean_outlet=a.mean_outlet;
+  b.radiation_outlet=a.radiation_outlet;
+  b.feed_rate=a.feed_rate;
   b.back_pressure=a.back_pressure;
   b.scheme_d=a.scheme_d;
   b.use_ij=a.use_ij;
@@ -99,7 +101,7 @@ bool clone_readers(CoastBlock& a,GasRun& g) {
     }
     return !std::strcmp(processor,leader) && a.nx>=2 && a.nz>=2 &&
            a.use_ij && !a.reuse_amg && !a.shared && !a.variable_gas && !a.liquid &&
-           a.acoustic && a.mean_outlet && !a.radiation_outlet &&
+           a.acoustic && (a.mean_outlet!=a.radiation_outlet) &&
            a.n==device::Shape{a.nx,a.ny,a.nz}.full();
   }))return false;
   std::array<int,4> shape{a.nx,a.ny,a.nz,int(local.size())};

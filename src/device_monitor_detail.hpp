@@ -26,9 +26,18 @@ struct Observation : BudgetOrder {
   int owners,gradient,risk,bad;
 };
 
+// The same 13 outlet diagnostics as report_exit. Mass in kg/s, area
+// in square metres, temperature flux in K kg/s and enthalpy flux in W.
+struct ExitSample {
+  enum Entry { faces,net,inward,mass,area,temperature,outward,enthalpy,oxygen,
+               fuel,opposing,mean_gap,variance_gap,count };
+  double value[count];
+};
+struct Domain;
 struct Resident;
 struct GasStep;
 struct StepLog;
+bool trace_exit(Resident& run,const GasStep& state,StepLog& log,const Domain* group,bool final);
 int monitor_blocks(int cells,int faces) noexcept;
 bool observe(Resident& run,const GasStep& state,StepLog& log);
 

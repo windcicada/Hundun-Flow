@@ -107,7 +107,7 @@ bool bind_material(Arena& arena,CoastBlock& a,const CaseConfig& c,
   // Both inlet decks use acoustic pressure work. Only IEM imports absolute
   // pressure and puts the mixing source directly in the PDF equations.
   if (c.spray || a.liquid || a.shared || a.variable_gas || model.gas ||
-      !a.acoustic || !model.acoustic || !a.mean_outlet || a.radiation_outlet ||
+      !a.acoustic || !model.acoustic || a.mean_outlet==a.radiation_outlet ||
       a.scheme_d!=model.scheme_d || a.archive_absolute!=model.compressible ||
       a.scheme_d==a.archive_absolute ||
       a.pdf.fields!=JlSpecies::fields || a.pdf.species!=JlSpecies::count ||
