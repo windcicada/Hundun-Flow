@@ -13,10 +13,11 @@ namespace {
 
 bool transport_layout(const CoastBlock& a,const CaseConfig& c,const ReactingModel& model) {
   if(a.rank || a.blocks_x!=1 || a.blocks_z!=1 || !a.local_transport() ||
-     !a.acoustic || !a.mean_outlet || a.radiation_outlet || !a.scheme_d ||
-     !model.acoustic || !model.scheme_d || model.compressible || model.gas ||
+     !a.acoustic || !a.mean_outlet || a.radiation_outlet ||
+     !model.acoustic || a.scheme_d!=model.scheme_d || a.archive_absolute!=model.compressible ||
+     a.scheme_d==a.archive_absolute || model.gas ||
      a.variable_gas || a.shared || c.spray || a.liquid || a.has("spray_schmidt") ||
-     a.has("inlet_blend") || !a.has("pdf_mix_model"))return false;
+     a.has("inlet_blend") || (a.scheme_d && !a.has("pdf_mix_model")))return false;
   const auto& plan=a.pdf;
   if(plan.fields!=JlSpecies::fields || plan.species!=JlSpecies::count ||
      plan.components!=width || plan.groups!=JlSpecies::groups ||
@@ -70,8 +71,9 @@ bool bind_transport(Arena& arena,CoastBlock& a,const CaseConfig& c,
   input.dt=a.dt;
   input.small=a.small;
   input.epsilon=model.epsilon;
-  if(*a.i("pdf_mix_model")!=1)return false;
-  step.baseline=false;  // TCR diffusion for the stochastic increments.
+  if(a.scheme_d && *a.i("pdf_mix_model")!=1)return false;
+  input.cd=a.scheme_d ? 0.f : model.mixing.cd;
+  step.baseline=!a.scheme_d;  // IEM uses Sc_t = 0.5 for the stochastic increments.
   step.resolution=0.f;  // Linked JL4 uses one stochastic limiter per field.
   const auto* tolerance=a.f("tol");
   const auto* limit=a.i("icycl");
@@ -94,7 +96,7 @@ bool bind_transport(Arena& arena,CoastBlock& a,const CaseConfig& c,
   options.istep=*a.i("istep");
   options.smagorinsky=a.smagorinsky;
   options.compressible=a.compress_row();
-  options.blend=false;  // The linked TCR progress variable requires pure methane.
+  options.blend=false;  // The linked inlet supplies pure methane.
   const auto& fuel=model.thermal.table[JlSpecies::ch4];
   const auto& coeff=options.temperature>fuel.split ? fuel.high : fuel.low;
   if(!setup_flow(options,a.d("wm"),model.thermal.gas_constant,coeff.data()) ||
@@ -131,6 +133,7 @@ bool bind_transport(Arena& arena,CoastBlock& a,const CaseConfig& c,
   input.molecular=start.molecular;
   input.turbulent=start.turbulent;
   input.source=arena.make<float>(JlSpecies::slots*n);
+  if(!a.scheme_d)step.scratch.beta=arena.make<float>(n);
   step.scratch.gamma=arena.make<float>(n);
   step.scratch.face=arena.make<float>(3*n);
   return true;

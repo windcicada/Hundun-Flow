@@ -9,7 +9,7 @@ namespace hundun::detail::device {
 
 // Borrowed device planes, x-fast with two ghost layers. All component
 // indices are phase slots, independent of the host's solve permutation.
-// This interface is for a single gas block with post-transport mixing.
+// IEM acts in the physical equations. Scheme D follows transport.
 struct PdfDirection {
   const float *weight,*coordinate;  // low-side interpolation, m
   const float *metric[3];
@@ -27,11 +27,13 @@ struct PdfTransport {
   // Fixed for both passes, including the auxiliary mean in history.
   float *history,*source;            // [field,component,p], first slot = 0
   float dt,small,epsilon;            // s, solver floor, TVD roundoff
+  float cd{};                        // IEM only, zero for Scheme D
 };
 
 struct PdfScratch {
   float *gamma;                     // full, physical ghosts masked
   float *face;                      // [axis,p], low side, Pa s
+  float *beta{};                    // IEM only, kg/(m^3 s)
 };
 
 // After boundary updates, reset field zero on one halo, retain the full

@@ -289,8 +289,8 @@
 | [`src/device_resident.cu`](../src/device_resident.cu) | 建立常驻双层，收集残差，确认后轮换历史，支持放弃试算和显式快照。 | [`create`](../src/device_resident.cu#L121)、[`begin_step`](../src/device_resident.cu#L231)、[`commit`](../src/device_resident.cu#L253) |
 | [`src/device_pressure_detail.hpp`](../src/device_pressure_detail.hpp) | 声明平均出口的几何、压力矩阵和修正工作区。 | [`FlowGeometry`](../src/device_pressure_detail.hpp#L16)、[`PressureRow`](../src/device_pressure_detail.hpp#L30)、[`Projection`](../src/device_pressure_detail.hpp#L34) |
 | [`src/device_pressure.cu`](../src/device_pressure.cu) | 基于试算密度和面量装配投影，按双精度压力增量修正速度和通量。 | [`predict_flux`](../src/device_pressure.cu#L477)、[`assemble_pressure`](../src/device_pressure.cu#L483)、[`correct_pressure`](../src/device_pressure.cu#L492) |
-| [`src/device_pdf_detail.hpp`](../src/device_pdf_detail.hpp) | 定义 PDF 边界、扩散和随机源的只读输入与步内工作区。 | [`PdfTransport`](../src/device_pdf_detail.hpp#L18)、[`PdfScratch`](../src/device_pdf_detail.hpp#L32) |
-| [`src/device_pdf.cu`](../src/device_pdf.cu) | 按场重建均值及随机源，按遍装配多右端输运方程。 | [`seed_pdf`](../src/device_pdf.cu#L338)、[`prepare_pdf`](../src/device_pdf.cu#L358)、[`assemble_pdf`](../src/device_pdf.cu#L369) |
+| [`src/device_pdf_detail.hpp`](../src/device_pdf_detail.hpp) | 定义 PDF 边界、扩散和随机源的只读输入与步内工作区。 | [`PdfTransport`](../src/device_pdf_detail.hpp#L18)、[`PdfScratch`](../src/device_pdf_detail.hpp#L33) |
+| [`src/device_pdf.cu`](../src/device_pdf.cu) | 按场重建均值及随机源，按遍装配多右端输运方程。 | [`seed_pdf`](../src/device_pdf.cu#L352)、[`prepare_pdf`](../src/device_pdf.cu#L372)、[`assemble_pdf`](../src/device_pdf.cu#L383) |
 | [`src/device_chem_detail.hpp`](../src/device_chem_detail.hpp) | 声明反应模型参数、混合输入、单元反应器及压缩队列工作区。 | [`Model`](../src/device_chem_detail.hpp#L20)、[`Interval`](../src/device_chem_detail.hpp#L39)、[`Scratch`](../src/device_chem_detail.hpp#L96) |
 | [`src/device_chem_rates.cuh`](../src/device_chem_rates.cuh) | 按气相机理的指定级数评价独立反应器源项。 | [`Rates`](../src/device_chem_rates.cuh#L9) |
 | [`src/device_chem_bdf.cuh`](../src/device_chem_bdf.cuh) | 保存每个反应器的变步长积分状态并推进。 | [`Bdf`](../src/device_chem_bdf.cuh#L14) |
@@ -311,8 +311,8 @@
 | [`src/device_setup_detail.hpp`](../src/device_setup_detail.hpp) | 单块气相工作区的初次上传及输运、物质和动量准备入口。 | [`Arena`](../src/device_setup_detail.hpp#L21)、[`bind_transport`](../src/device_setup_detail.hpp#L50)、[`bind_material`](../src/device_setup_detail.hpp#L51)、[`bind_motion`](../src/device_setup_detail.hpp#L52) |
 | [`src/device_motion.cpp`](../src/device_motion.cpp) | 读入单块面表及原算例判停规则，绑定动量、压力和守恒修正工作区。 | [`bind_motion`](../src/device_motion.cpp#L60) |
 | [`src/device_material.cpp`](../src/device_material.cpp) | 根据运行机理、热力学表与根状态初始化常驻反应器和混合数据。 | [`bind_material`](../src/device_material.cpp#L99) |
-| [`src/device_input.cpp`](../src/device_input.cpp) | 从实际单块甲烷算例绑定输运控制、入口设置、粘性和工作场。 | [`bind_transport`](../src/device_input.cpp#L63) |
-| [`src/device_image.cpp`](../src/device_image.cpp) | 原生档和设备镜像双向映射，输出时另取绝压和在线根诊断。 | [`pack_image`](../src/device_image.cpp#L79)、[`publish_image`](../src/device_image.cpp#L87) |
+| [`src/device_input.cpp`](../src/device_input.cpp) | 从实际单块甲烷算例绑定输运控制、入口设置、粘性和工作场。 | [`bind_transport`](../src/device_input.cpp#L64) |
+| [`src/device_image.cpp`](../src/device_image.cpp) | 原生档和设备镜像双向映射，输出时另取绝压和在线根诊断。 | [`pack_image`](../src/device_image.cpp#L80)、[`publish_image`](../src/device_image.cpp#L88) |
 | [`src/device_monitor_detail.hpp`](../src/device_monitor_detail.hpp) | 单分区汇总字段、极值坐标和混合方差。 | [`Observation`](../src/device_monitor_detail.hpp#L16)、[`monitor_blocks`](../src/device_monitor_detail.hpp#L31)、[`observe`](../src/device_monitor_detail.hpp#L32) |
 | [`src/device_monitor.cu`](../src/device_monitor.cu) | 从实际库存和面通量核算步末收支，在设备端归约物理诊断。 | [`monitor_blocks`](../src/device_monitor.cu#L183)、[`observe`](../src/device_monitor.cu#L187) |
 | [`src/device_link_detail.hpp`](../src/device_link_detail.hpp) | 定义相邻逻辑块之间的有向紧凑索引和物理轴。 | [`CompactLink`](../src/device_link_detail.hpp#L12) |
@@ -322,7 +322,7 @@
 | [`src/device_pressure_blocks.cuh`](../src/device_pressure_blocks.cuh) | 用逻辑块的空间原点和本地行号定义全局压力网格。 | [`PressureGrid`](../src/device_pressure_blocks.cuh#L25)、[`PressureTile`](../src/device_pressure_blocks.cuh#L14) |
 | [`src/device_pressure_blocks.cu`](../src/device_pressure_blocks.cu) | 建立分区压力行映射并同步共享面质量通量。 | [`connect_pressure`](../src/device_pressure_blocks.cu#L126)、[`exchange_pressure`](../src/device_pressure_blocks.cu#L168) |
 | [`src/app_resident_detail.hpp`](../src/app_resident_detail.hpp) | 将单分区常驻步接至原程序时间和写出调度。 | [`GasRun`](../src/app_resident_detail.hpp#L16) |
-| [`src/app_resident.cpp`](../src/app_resident.cpp) | 原算例读档后选择设备，提交气相步并发布状态、逐方程结果和日志。 | [`mixing_report`](../src/app_resident.cpp#L25)、[`traffic`](../src/app_resident.cpp#L42) |
+| [`src/app_resident.cpp`](../src/app_resident.cpp) | 原算例读档后选择设备，提交气相步并发布状态、逐方程结果和日志。 | [`mixing_report`](../src/app_resident.cpp#L25)、[`traffic`](../src/app_resident.cpp#L48) |
 
 ### 线性系统与预条件
 

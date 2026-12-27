@@ -36,9 +36,14 @@ __device__ float diffusivity(const PdfTransport& a,int p) {
   return a.turbulent[p]/.70f+a.molecular[p]/.70f;
 }
 
-__global__ void prepare_diffusion(Mesh g,PdfTransport a,float* gamma) {
+__global__ void prepare_diffusion(Mesh g,PdfTransport a,PdfScratch scratch) {
   const int p=int(blockIdx.x*blockDim.x+threadIdx.x);
-  if(p<g.full)gamma[p]=diffusivity(a,p);
+  if(p<g.full)scratch.gamma[p]=diffusivity(a,p);
+  if(scratch.beta && p<g.inside) {
+    const int cell=g.owner(p);
+    const float area=powf(fabsf(g.volume[cell]),2.f/3.f);
+    scratch.beta[cell]=.5f*((a.turbulent[cell]+a.molecular[cell])/area)*a.cd;
+  }
 }
 
 __global__ void mask_ghosts(Mesh g,const int* marker,float* gamma) {
@@ -195,9 +200,16 @@ __global__ void build_rows(Workspace work,PdfTransport a,PdfScratch scratch,
   }
   const float rate=density[p]/a.dt;
   center=valid ? center+rate : CUDART_NAN_F;
+  // Both auxiliary passes are complete before any physical field.
+  // All eight equations share the IEM sink, with distinct mean values.
+  const bool iem=field!=0 && scratch.beta;
+  const float beta=iem ? scratch.beta[p] : 0.f;
+  if(iem)center+=beta;
+  const float* mean=values-offset*g.full;
   #pragma unroll
   for(int lane=0;lane<width;++lane) {
     rhs[lane]+=rate*a.history[(offset+lane)*g.full+p];
+    if(iem)rhs[lane]+=beta*mean[lane*g.full+p];
     if(lane)work.rhs[(lane-1)*g.n+q]=rhs[lane];
   }
   work.rows[q]={center,link[0],link[1],link[2],link[3],link[4],link[5],rhs[0]};
@@ -321,7 +333,9 @@ __global__ void stochastic_rhs(Mesh g,PdfTransport a,const float* density,const 
 }
 
 bool supported(const Step& step,const PdfTransport& a,PdfScratch scratch) {
-  if(!step.trial.f || !step.layout.tcr || step.layout.species+1!=width ||
+  if(!step.trial.f || step.layout.species+1!=width ||
+     (step.layout.tcr ? (a.cd!=0.f || scratch.beta)
+                      : !(a.cd>0.f && std::isfinite(a.cd) && scratch.beta)) ||
      !a.molecular || !a.turbulent || !a.fluid || !a.marker || !a.prescribed ||
      !a.history || !a.source || !scratch.gamma || !scratch.face ||
      !(a.dt>0.f && std::isfinite(a.dt)) || !(a.small>=0.f && std::isfinite(a.small)) ||
@@ -360,7 +374,7 @@ bool prepare_pdf(Resident& run,const PdfTransport& input,PdfScratch scratch) {
   if(!supported(step,input,scratch))return false;
   const auto& w=step.work;
   const auto g=w.grid;
-  prepare_diffusion<<<(g.full+kThreads-1)/kThreads,kThreads,0,w.stream>>>(g,input,scratch.gamma);
+  prepare_diffusion<<<(g.full+kThreads-1)/kThreads,kThreads,0,w.stream>>>(g,input,scratch);
   if(cudaGetLastError()!=cudaSuccess)return false;
   mask_ghosts<<<(g.inside+kThreads-1)/kThreads,kThreads,0,w.stream>>>(g,input.marker,scratch.gamma);
   return cudaGetLastError()==cudaSuccess;

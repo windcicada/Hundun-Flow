@@ -63,8 +63,8 @@ void traffic(const device::Resident& run,int step) {
 }  // namespace
 
 bool GasRun::open(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) try {
-  if(!a.local_transport() || !a.use_ij || a.reuse_amg || a.archive_absolute ||
-     a.has("sample_clock") || !a.mean_outlet || !a.acoustic || !a.scheme_d ||
+  if(!a.local_transport() || !a.use_ij || a.reuse_amg || a.archive_absolute==a.scheme_d ||
+     a.has("sample_clock") || !a.mean_outlet || !a.acoustic ||
      random_seed_length()!=8 || *a.i("istep")!=c.step || c.sweeps<1)
     return unsupported("pressure, history or random stream");
   const device::Shape mesh{a.nx,a.ny,a.nz};
@@ -86,9 +86,10 @@ bool GasRun::open(CoastBlock& a,const CaseConfig& c,const ReactingModel& m) try 
   gas.flow.storage.budget=arena.make<device::material::Budget>(count);
   if(!device::enable_timing(*run,c.sweeps))return unsupported("stream timing");
   std::printf("CUDA_RESIDENT device=%s compute=%d.%d runtime=%d driver=%d cells=%d fluid=%d "
-              "gas=jl4 mixing=tcr integrator=bdf22 pressure=gmres50_diagonal "
+              "gas=jl4 mixing=%s integrator=bdf22 pressure=gmres50_diagonal "
               "outlet=mean seed=gfortran_xoshiro fields=4\n",
-              info.name,info.major,info.minor,info.runtime,info.driver,count,info.fluid);
+              info.name,info.major,info.minor,info.runtime,info.driver,count,info.fluid,
+              a.scheme_d ? "tcr" : "iem");
   return true;
 } catch(const std::exception& e) {
   std::fprintf(stderr,"cuda-resident setup: %s\n",e.what());
@@ -151,9 +152,9 @@ Status GasRun::advance(CoastBlock& a,CaseConfig& c,CoastStepLog& log,
                   c.step,i+1,line.solves,b.residual,b.absolute,b.storage,b.outflow);
     }
   }
-  mixing_report(a,c.step-1,data);
+  if(a.scheme_d)mixing_report(a,c.step-1,data);
   log.screen->capture_device(data.totals,data.times,seconds);
-  std::fputs(a.tcr_report.c_str(),stdout);
+  if(a.scheme_d)std::fputs(a.tcr_report.c_str(),stdout);
   if(trace)std::printf("CUDA_STORAGE step=%d work_J=%.12g energy_error_peak_J_kg=%.12g "
                        "residual_kg_s=%.12g L1_kg_s=%.12g\n",c.step,data.totals.work,
                        data.totals.energy_error,data.totals.sums[device::Observation::signed_rate],

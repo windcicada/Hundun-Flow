@@ -337,7 +337,9 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
 #ifdef HUNDUN_CUDA
       if (options.resident_cuda) {
         const bool visit=input.plot_due(c.step,writes.done());
-        if ((writes.restart || visit) && !resident.output(a,visit))
+        const bool physical=a.archive_absolute && (input.write_restart || input.write_pdf) &&
+                            input.save_due(c.step,writes.done());
+        if ((writes.restart || visit || physical) && !resident.output(a,visit))
           return {StatusCode::invalid_case,10517U};
       }
 #endif

@@ -21,9 +21,9 @@ static_assert(sizeof(Word)==8 && alignof(Word)>=alignof(double));
 bool supports_image(const CoastBlock& a,Layout l) {
   return a.rank==0 && a.blocks_x==1 && a.blocks_z==1 && !a.routes &&
          a.acoustic && a.mean_outlet && !a.radiation_outlet && !a.liquid &&
-         !a.variable_gas && !a.shared && a.scheme_d && !a.has("sample_clock") &&
+         !a.variable_gas && !a.shared && a.scheme_d!=a.archive_absolute && !a.has("sample_clock") &&
          a.pdf.fields==JlSpecies::fields && a.pdf.species==JlSpecies::count &&
-         a.pdf.patch_width()==JlSpecies::patch && l.tcr && l.fields==a.pdf.fields &&
+         a.pdf.patch_width()==JlSpecies::patch && l.tcr==a.scheme_d && l.fields==a.pdf.fields &&
          l.species==a.pdf.species && l.flow==a.pdf.flow && l.slots==a.pdf.state_width();
 }
 
@@ -45,7 +45,7 @@ T* plane(CoastBlock& a,const char* name,std::size_t count) {
 // The clock owner updates istep, niter and dtim. This path does not sample
 // statistics, so fstat and the immutable tcr_map stay on the host.
 bool transfer_image(CoastBlock& a,Layout l,Fields f,bool publish) {
-  if(!f.f || !f.root || !f.branch)return false;
+  if(!f.f || (l.tcr && (!f.root || !f.branch)))return false;
   const std::size_t n=a.n;
   auto pair=[&](const char* name,auto* image,std::size_t count) {
     using T=std::remove_pointer_t<decltype(image)>;
@@ -53,7 +53,7 @@ bool transfer_image(CoastBlock& a,Layout l,Fields f,bool publish) {
   };
   const Segment parts[]={
     pair("acoustic_mass",f.mass,n), pair("acoustic_h",f.tail,n*l.fields),
-    pair("rdot",f.rate,n*(l.species+1)), pair("tcr_history",f.root,3*n),
+    pair("rdot",f.rate,n*(l.species+1)), l.tcr ? pair("tcr_history",f.root,3*n) : Segment{},
     pair("outlet_speed",f.outlet,1), pair("f",f.f,n*l.slots),
     pair("gi",f.face,n), pair("gj",f.face+n,n), pair("gk",f.face+2*n,n),
     pair("rho",f.rho,n), pair("p",f.p,n), pair("temp",f.temp,n),
@@ -63,11 +63,12 @@ bool transfer_image(CoastBlock& a,Layout l,Fields f,bool publish) {
     pair("field_temperature",f.temperature,n*(l.fields+1)),
     pair("field_hdot",f.hdot,n*(l.fields+1)),
     pair("fsc",f.mean,n*(l.species+1)), pair("xrand",f.noise,3*l.fields),
-    pair("tcr_branch",f.branch,n), pair("random",f.random,8)
+    l.tcr ? pair("tcr_branch",f.branch,n) : Segment{}, pair("random",f.random,8)
   };
   // Check the complete mapping before changing any host state.
-  for(const auto& x:parts)if(!x.host)return false;
+  for(const auto& x:parts)if(x.bytes && (!x.host || !x.image))return false;
   for(const auto& x:parts) {
+    if(!x.bytes)continue;
     if(publish)std::memcpy(x.host,x.image,x.bytes);
     else std::memcpy(x.image,x.host,x.bytes);
   }
@@ -91,7 +92,7 @@ bool publish_image(CoastBlock& a,Resident& run,const GasStep& step,bool visit) {
   std::vector<Word> image(bytes/sizeof(Word));
   if(!bytes || !snapshot(run,image.data(),bytes))return false;
   const auto state=fields(layout,a.n,image.data());
-  if(!visit)return transfer_image(a,layout,state,true);
+  if(!visit && !a.archive_absolute)return transfer_image(a,layout,state,true);
 
   // Only a completed advance has matching online choices. Weak and fallback
   // cells have no signed history from which to reconstruct these values.
@@ -101,14 +102,15 @@ bool publish_image(CoastBlock& a,Resident& run,const GasStep& step,bool visit) {
   auto* eta=plane<float>(a,"tcr_eta",n);
   auto* status=plane<float>(a,"tcr_status",n);
   const auto* flag=plane<int>(a,"imbflag",n);
-  if(!absolute || !pick || !eta || !status || !flag || !ledger(run).commits ||
-     !step.absolute || !step.reactors.choice || step.reactors.full!=a.n)return false;
-  std::vector<material::Choice> choice(n);
+  if(!absolute || !ledger(run).commits || !step.absolute || step.reactors.full!=a.n)return false;
+  if(layout.tcr && (!pick || !eta || !status || !flag || !step.reactors.choice))return false;
+  std::vector<material::Choice> choice(layout.tcr ? n : 0);
   std::vector<float> pressure(n);
-  if(!inspect(run,choice.data(),step.reactors.choice,n*sizeof(choice[0])) ||
+  if((layout.tcr && !inspect(run,choice.data(),step.reactors.choice,n*sizeof(choice[0]))) ||
      !inspect(run,pressure.data(),step.absolute,n*sizeof(float)) ||
      !transfer_image(a,layout,state,true))return false;
   std::copy_n(pressure.data(),n,absolute);
+  if(!layout.tcr)return true;
 
   // Match the physical boundary defaults from prepare_tcr and mix_tcr.
   // Choice is populated only for interior owners, never read its halos.

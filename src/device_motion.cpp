@@ -60,8 +60,9 @@ bool bind_controls(CoastBlock& a,const CaseConfig& c,Motion& flow) {
 bool bind_motion(Arena& arena,CoastBlock& a,const CaseConfig& c,const ReactingModel& model,
                  GasStep& step) {
   if(a.blocks_x!=1 || a.blocks_z!=1 || a.routes || a.liquid || a.shared || c.spray ||
-     !a.acoustic || !a.mean_outlet || a.radiation_outlet || !a.scheme_d ||
-     !model.acoustic || !model.scheme_d || a.pdf.species!=JlSpecies::count ||
+     !a.acoustic || !a.mean_outlet || a.radiation_outlet ||
+     !model.acoustic || a.scheme_d!=model.scheme_d || a.archive_absolute!=model.compressible ||
+     a.scheme_d==a.archive_absolute || a.pdf.species!=JlSpecies::count ||
      a.pdf.fields!=JlSpecies::fields || a.pdf.patch_width()!=JlSpecies::patch || step.options.compressible ||
      *a.i("ibm_sharp_wall_gc2") || *a.i("ibm_sharp_wall_g1"))return false;
   const auto& pdf=step.input;
