@@ -49,9 +49,11 @@ struct GasPdf {
   int fields{},fuel{},oxidizer{};
   double cd{},spread{};
   std::uint64_t seed{};
-  bool coast{};
+  bool coast{},root{},dynamic{};
+  double weak{};
+  int sign{};
   std::array<int,8> stream{};
-  int extra(int width) const {return fields*(width-4);}
+  int extra(int width) const {return fields*(width-4)+(root?4:0);}
 };
 
 struct GasMeshPlan {

@@ -12,6 +12,7 @@ namespace hundun::detail {
 bool GasHierarchy::pdf_draw(std::uint64_t index) {
   const auto& opt=input.amr.pdf;
   const int n=opt.fields;
+  pdf.index=index;
   pdf.next=opt.stream;
   int ok=1;
   if(!run.rank) {
@@ -55,7 +56,7 @@ void GasHierarchy::pdf_flux(const PdfArray& a,const ax::Array4<double>& out,
   const auto& t=input.transport.turbulence;
   for(int k=width;k<columns;++k) {
     double value=incoming?0.:mass*(a(donor,k)/a(donor,0));
-    if(mu>0.) {
+    if(mu>0. && k<width+input.amr.pdf.fields*(width-4)) {
       const bool energy=(k-width)%(width-4)==width-5;
       const double sc=energy?t.turbulent_prandtl:t.turbulent_schmidt;
       value-=mu/sc*(a(i,k)/a(i,0)-a(l,k)/a(l,0));

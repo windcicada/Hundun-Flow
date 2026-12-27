@@ -94,13 +94,28 @@ std::string GasHierarchy::pdf_rows(std::uint64_t step,double time) const {
   double error=pdf.residual;
   ax::ParallelDescriptor::ReduceRealSum(q,6);
   ax::ParallelDescriptor::ReduceRealMax(error);
+  const auto& r=pdf.roots;
+  double sums[]{r.single,r.seeded,r.continued,r.weak,r.unresolved,r.conflict,
+                r.kappa,r.cd,r.cross,r.mass};
+  double peaks[]{r.residual,-r.minimum,r.maximum};
+  if(input.amr.pdf.root) {
+    ax::ParallelDescriptor::ReduceRealSum(sums,10);
+    ax::ParallelDescriptor::ReduceRealMax(peaks,3);
+  }
   if(run.rank) return {};
   std::ostringstream text;
   text<<std::setprecision(17)<<step<<','<<time<<',';
   for(float s:pdf.signs) text<<(s>0.?'+':s<0.?'-':'0');
   for(double v:stats) text<<','<<v;
   for(double v:q) text<<','<<v;
-  text<<','<<error<<'\n';
+  text<<','<<error;
+  if(input.amr.pdf.root) {
+    for(int k=0;k<6;++k) text<<','<<sums[k];
+    const double mass=sums[9]>0.?sums[9]:1.;
+    text<<','<<sums[6]/mass<<','<<sums[7]/mass<<','<<sums[8]
+        <<','<<peaks[0]<<','<<(sums[9]>0.?-peaks[1]:0.)<<','<<peaks[2];
+  }
+  text<<'\n';
   return text.str();
 }
 }  // namespace hundun::detail

@@ -47,7 +47,7 @@ struct GasLevel {
   ax::iMultiFab bad;
 #ifndef AMREX_USE_GPU
   ax::iMultiFab support;
-  ax::MultiFab parents;
+  ax::MultiFab parents,test,products,coefficient;
 #endif
 #ifdef AMREX_USE_GPU
   ax::MultiFab primitive,workspace;
@@ -116,11 +116,19 @@ class GasHierarchy final : public ax::AmrCore {
   struct PdfWork {
     std::array<int,8> next{};
     std::vector<float> signs;
-    std::vector<double> increment,sample,omega;
+    std::vector<double> increment,sample,omega,rates,mean;
+    std::uint64_t index{};
+    struct Roots {
+      double single{},seeded{},continued{},weak{},unresolved{},conflict{};
+      double kappa{},cd{},residual{},cross{},mass{},minimum{1.e300},maximum{};
+    } roots;
     double mixed{},before{},forced{},limited{},loss{},max_change{},residual{},noisy{};
     std::string remap;
   } pdf;
   bool pdf_draw(std::uint64_t index);
+  bool pdf_filter();
+  void pdf_ghosts(ax::MultiFab GasLevel::* member);
+  bool pdf_root(const ax::Array4<double>&,const ax::IntVect&,double,double,double&);
   bool pdf_valid() const;
   bool pdf_finish(double dt);
   void pdf_state(const ax::Array4<double>&,const ax::IntVect&) const;

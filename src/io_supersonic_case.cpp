@@ -110,10 +110,21 @@ bool pdf_plan(Value obj,GasCase& c) {
   auto* n=yyjson_obj_get(obj,"fields");
   auto* seed=yyjson_obj_get(obj,"seed");
   auto* state=yyjson_obj_get(obj,"random_state");
-  if(!gas_keys(obj,{"model","fields","seed","random_state","fuel","oxidizer","c_phi","pair_spread"}) ||
-     string_value(obj,"model")!="iem" || !c.grid.transport || c.names.size()<2 ||
+  const auto model=string_value(obj,"model");
+  q.root=model=="reactant_root_v1";
+  q.dynamic=string_value(obj,"c_phi")=="dynamic";
+  if(q.root) {
+    const auto branch=string_value(obj,"initial_branch");
+    q.sign=branch=="upper"?1:branch=="lower"?-1:0;
+    if(!c.grid.reaction || !q.sign ||
+       !finite_real(yyjson_obj_get(obj,"weak_kg_m3_s"),q.weak) || q.weak<=0.) return false;
+  } else if(model!="iem" || q.dynamic || yyjson_obj_get(obj,"initial_branch") ||
+            yyjson_obj_get(obj,"weak_kg_m3_s")) return false;
+  if(!gas_keys(obj,{"model","fields","seed","random_state","fuel","oxidizer","c_phi",
+                    "pair_spread","initial_branch","weak_kg_m3_s"}) ||
+     !c.grid.transport || c.names.size()<2 ||
      !yyjson_is_uint(n) || !esf::valid_field_count(yyjson_get_uint(n)) ||
-     !finite_real(yyjson_obj_get(obj,"c_phi"),q.cd) || q.cd<=0. ||
+     (!q.dynamic && (!finite_real(yyjson_obj_get(obj,"c_phi"),q.cd) || q.cd<=0.)) ||
      bool(seed)==bool(state)) return false;
   if(auto* v=yyjson_obj_get(obj,"pair_spread"))
     if(!finite_real(v,q.spread) || q.spread<0. || q.spread>=1.) return false;

@@ -66,6 +66,8 @@ GasHierarchy::GasHierarchy(GasRun& r)
     pdf.increment.resize(columns-width);
     pdf.sample.resize(2*(width-5));
     pdf.omega.resize(width-4);
+    pdf.rates.resize(input.amr.pdf.fields);
+    pdf.mean.resize(width-4);
   }
 #endif
 }
@@ -112,6 +114,11 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
   level.define(ba,dm,Geom(lev),columns,halo);
   if(input.grid.reaction) level.reacted.define(ba,dm,columns,halo);
 #ifndef AMREX_USE_GPU
+  if(input.amr.pdf.dynamic) {
+    level.test.define(ba,dm,10,1);
+    level.products.define(ba,dm,2,1);
+    level.coefficient.define(ba,dm,1,0);
+  }
   if(lev && (input.grid.transport || input.control.scheme==GasScheme::teno)) {
     const auto& geom=Geom(lev);
     level.support.define(ba,dm,1,halo);

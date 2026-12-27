@@ -44,6 +44,8 @@ void GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunRe
     for(int k=5;k<width;++k) names.push_back(label+"rho_"+input.names[k-5]);
     names.push_back(label+"rho_e");
   }
+  if(input.amr.pdf.root) for(const char* k:{"valid","vote","s","kappa"})
+    names.push_back(std::string("rho_root_")+k);
   ax::Vector<const ax::MultiFab*> data;
   for(int l=0;l<=finestLevel();++l) data.push_back(&levels[l].state);
   ax::WriteMultiLevelPlotfile(path.generic_string(),finestLevel()+1,data,names,Geom(),report.final_time,
@@ -121,7 +123,9 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
       };
       if(!append("pdf_remap.csv",pdf.remap,std::string("step,time_s,event,")+stats) ||
          !append("pdf.csv",fields,std::string("step,time_s,signs,")+stats+
-                 ",transport_kg,forced_kg,mixed_kg,limited,loss_kg,forced_cells,variance_error"))
+                 ",transport_kg,forced_kg,mixed_kg,limited,loss_kg,forced_cells,variance_error"+
+                 (input.amr.pdf.root?",single,seeded,continued,weak,unresolved,conflict,mean_kappa,"
+                                     "mean_cd,cross_level,root_error,min_cd,max_cd":"")))
         return {StatusCode::io_failure,887U};
     }
 #endif

@@ -66,8 +66,11 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
     if(!(tr.mechanism?
        tr.mechanism->evaluate(q.pressure_pa,q.temperature_k,q.fractions,mat,density):
        tr.material.evaluate(q.temperature_k,q.fractions,mat))) return false;
+    double kappa=1.;
+    const double cd=opt.dynamic?levels[lev].coefficient.const_array(m)(i):opt.cd;
+    if(opt.root && !pdf_root(b,i,mass,cd,kappa)) return false;
     esf::detail::IemSource source{};
-    if(esf::detail::iem_source(v,mat.viscosity,mu,opt.cd,1.,0.,source)!=portable::Status::success)
+    if(esf::detail::iem_source(v,mat.viscosity,mu,cd,kappa,0.,source)!=portable::Status::success)
       return false;
     double alpha=1.;
     if(source.implicit_sink_density>0. &&
@@ -82,6 +85,7 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
 }
 
 bool GasHierarchy::pdf_finish(double dt) {
+  pdf.roots={};
   pdf.before=pdf.mixed=pdf.forced=pdf.limited=pdf.noisy=pdf.loss=pdf.residual=0.;
   int failed{};
   // Projection at the end of deterministic transport precedes a common
@@ -105,6 +109,7 @@ bool GasHierarchy::pdf_finish(double dt) {
     auto& level=levels[l];
     ax::MultiFab::Copy(level.work[1],level.stage(3),0,0,columns,halo);
   }
+  if(input.amr.pdf.dynamic && !pdf_filter()) return false;
   for(int l=0;l<=finestLevel();++l) {
     for(ax::MFIter m(levels[l].stage(3));m.isValid();++m) {
       MeshBlock view{};
