@@ -295,7 +295,7 @@ template void Solve::write<Update::best>() const;
 template void Solve::apply<true>() const;
 template void Solve::apply<false>() const;
 
-// For a small pair, one CTA owns a lane across both ranks. No inter-CTA
+// For a small domain, one CTA owns a lane across ranks. No inter-CTA
 // barrier is needed: factorization is complete and publication waits for
 // the whole kernel. A finished lane exits without waiting for another RHS.
 struct Lane {
@@ -326,8 +326,8 @@ struct Lane {
   __device__ void apply() const {
     for(int r=0;r<group.ranks;++r)
       substitute_rank<first>(group.part[r],lane,batch.small);
-    // Each substitute ends with a block barrier. Exchange only after both
-    // rank-local triangular solves, then expose both halos before SpMV.
+    // Each substitute ends with a block barrier. Finish all rank-local
+    // triangular solves before exchanging x and z corrections for SpMV.
     for(int i=threadIdx.x;i<group.links;i+=threads)exchange_link<false>(group,lane,i);
     __syncthreads();
     for(int r=0;r<group.ranks;++r)
@@ -392,9 +392,9 @@ bool solve_partitions(cudaStream_t stream,TransportGroup g,const Batch& batch) {
   solve.reduce<Reduction::initial>();
   diagonal<<<g.ranks,threads,0,stream>>>(g,batch);
   check_diagonal<<<1,width,0,stream>>>(g,batch);
-  // Keep rank-level parallelism for larger partitions. The small-pair
-  // limit is on compact cells per thread, not on Krylov iterations.
-  if(g.ranks==2 && g.largest<=32*threads)
+  // Bound the total compact volume by the previous two-rank budget.
+  // Larger grids retain rank-level parallelism.
+  if(g.ranks<=4 && g.largest<=64*threads/g.ranks)
     solve_lane<<<batch.count,threads,0,stream>>>(g,batch);
   else iterate(solve,cap);
   exchange<true><<<solve.links,threads,0,stream>>>(g);
