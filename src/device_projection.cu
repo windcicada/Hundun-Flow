@@ -51,17 +51,6 @@ __global__ void check_state(PressureGrid g,const PressureGroup::Sources* sources
 
 // Only the enthalpy moments change at the final pressure-work update.
 // Do not transfer the other seven scalars or overwrite their ghost history.
-__global__ void moments(int count,int left,int right,bool positive,
-                        const float* mean,const float* var,float* dst,float* dstvar) {
-  const int i=int(blockIdx.x*blockDim.x+threadIdx.x);
-  if(i>=count)return;
-  const int row=i/2,k=i%2;
-  const int p=row*(left+4)+(positive?left:2)+k;
-  const int q=row*(right+4)+(positive?0:right+2)+k;
-  dst[8*q+7]=mean[8*p+7];
-  if(var)dstvar[8*q+7]=var[8*p+7];
-}
-
 bool exchange_energy(const Domain& d) {
   if(!halo(d,[](const Tile&,Step s){return s.trial.temp;},1,2,true))return false;
   for(int f=0;f<5;++f) {
@@ -69,19 +58,9 @@ bool exchange_energy(const Domain& d) {
       return s.trial.f+(s.layout.flow+8*f+7)*t.grid.full;
     },1,2,true))return false;
   }
-  const int count=2*(d.extent.y+4)*(d.extent.z+4);
-  for(const auto& a:d.tiles)for(const auto& b:d.tiles) {
-    const bool positive=a.origin[0]+a.grid.nx==b.origin[0];
-    if(!positive && b.origin[0]+b.grid.nx!=a.origin[0])continue;
-    const auto src=view(*a.run).trial,dst=view(*b.run).trial;
-    auto* var=a.gas->reactors.variance;
-    auto* dstvar=b.gas->reactors.variance;
-    if(bool(var)!=bool(dstvar))return false;
-    moments<<<(count+127)/128,128,0,d.stream>>>(count,a.grid.nx,b.grid.nx,positive,
-                                                src.mean,var,dst.mean,dstvar);
-    if(cudaGetLastError()!=cudaSuccess)return false;
-  }
-  return true;
+  if(!halo_component(d,[](const Tile&,Step s){return s.trial.mean+7;},8,2,true))return false;
+  return !d.tiles.front().gas->reactors.variance ||
+         halo_component(d,[](const Tile& t,Step){return t.gas->reactors.variance+7;},8,2,true);
 }
 
 struct Slabs {
@@ -194,9 +173,10 @@ bool bind_projection(Domain& d) try {
   if(root.sweeps<=0)return false;
   std::vector<PressureGroup::Sources> sources;
   for(const auto& tile:d.tiles) {
-    if(!tile.run || !tile.gas || tile.origin[1] || tile.origin[2] || tile.grid.nx<2 ||
-       tile.grid.ny!=n.y || tile.grid.nz!=n.z || storage(*tile.run).stream!=d.stream)return false;
+    if(!tile.run || !tile.gas || tile.origin[1] || tile.grid.nx<2 ||
+       tile.grid.ny!=n.y || tile.grid.nz<2 || storage(*tile.run).stream!=d.stream)return false;
     const auto& gas=*tile.gas;
+    if(bool(gas.reactors.variance)!=bool(d.tiles.front().gas->reactors.variance))return false;
     const auto& f=gas.flow;
     if(!gas.reactors.report || !gas.control || !f.projection.fault || !f.solution ||
        !gas.start.past || gas.start.past!=f.geo.history || gas.start.midpoint!=f.fluid.midpoint ||

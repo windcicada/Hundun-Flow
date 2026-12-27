@@ -290,7 +290,7 @@ __global__ void patch_values(Step s,FlowGeometry m,int t) {
 }
 
 // Each outer edge depends only on two completed physical patch planes.
-// Corners are the last cyclic interpolation (y,z) of three completed edges.
+// The last admissible pair in the CPU's x,y / z,x / y,z order owns a corner.
 __global__ void edges(Step s,FlowGeometry m,int t,bool corner,int cuts) {
   const auto& g=s.work.grid;
   const int p=index();
@@ -298,16 +298,23 @@ __global__ void edges(Step s,FlowGeometry m,int t,bool corner,int cuts) {
   const int k[]={p%(g.nx+4)-2,p/(g.nx+4)%(g.ny+4)-2,p/stride(g,2)-2};
   const int n[]={g.nx,g.ny,g.nz};
   int h[3]{},count=0;
+  bool physical[3]{};
   for(int d=0;d<3;++d) {
     if(k[d]<-1 || k[d]>n[d])return;
-    if(k[d]==-1 || k[d]==n[d]) {h[d]=(k[d]==-1?1:-1)*stride(g,d);++count;}
+    if(k[d]==-1 || k[d]==n[d]) {
+      h[d]=(k[d]==-1?1:-1)*stride(g,d);
+      physical[d]=!(cuts&(1<<(2*d+(k[d]==n[d]))));
+      ++count;
+    }
   }
   if(count!=(corner?3:2))return;
-  // At a corner the CPU's last interpolation uses y and z. A pure edge
-  // involving an internal x plane must instead retain its exchange value.
-  if(!corner && h[0] && (cuts&(k[0]==-1?1:2)))return;
+  // Preserve the exchanged value if fewer than two physical planes meet.
+  int d;
+  if(physical[1] && physical[2])d=1;
+  else if(physical[2] && physical[0])d=2;
+  else if(physical[0] && physical[1])d=0;
+  else return;
   float* x=s.trial.f+t*g.full;
-  const int d=corner?1:!h[0]?1:!h[1]?2:0;
   const int a=h[d],b=h[(d+1)%3],c=h[(d+2)%3];
   const float l=distance(m,p,p+a),r=distance(m,p,p+b);
   if(!corner)x[p]=(l*x[p+b]+r*x[p+a])/(l+r);
@@ -599,7 +606,8 @@ bool complete_slot(const Domain& d,int t,bool projected) {
     const auto s=view(*tile.run);
     const auto& m=tile.gas->flow.geo;
     const int all=blocks(tile.grid.full),cells=blocks(tile.grid.inside);
-    const int cuts=(tile.origin[0]>0?1:0)|(tile.origin[0]+tile.grid.nx<d.extent.x?2:0);
+    int cuts=0;
+    for(int side=0;side<6;++side)if(tile.peer[side]>=0)cuts|=1<<side;
     patch_values<<<cells,threads,0,d.stream>>>(s,m,t);
     edges<<<all,threads,0,d.stream>>>(s,m,t,false,cuts);
     edges<<<all,threads,0,d.stream>>>(s,m,t,true,cuts);
