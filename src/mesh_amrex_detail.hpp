@@ -42,6 +42,8 @@ class GasHierarchy final : public ax::AmrCore {
  public:
   explicit GasHierarchy(GasRun&);
   void start();
+  Status restore(const std::filesystem::path& path,ApplicationRunReport& report);
+  Status checkpoint(const std::filesystem::path& path,ApplicationRunReport& report) const;
   Status advance(double);
   Status write(const ApplicationRunOptions&,ApplicationRunReport&,bool,bool,bool,bool);
   std::vector<double> inventory(unsigned stage=0);
@@ -66,6 +68,9 @@ class GasHierarchy final : public ax::AmrCore {
   std::vector<GasFace> traces;
   std::vector<double> fractions,scratch;
   std::uint64_t attempts{}, replays{};
+  std::uint64_t revision{};
+  std::vector<unsigned> retention;
+  void allocate(GasLevel&,int,const ax::BoxArray&,const ax::DistributionMapping&);
   double communication{}, flux_seconds{}, advance_seconds{}, io_seconds{};
   void MakeNewLevelFromScratch(int,double,const ax::BoxArray&,const ax::DistributionMapping&) override;
   void MakeNewLevelFromCoarse(int,double,const ax::BoxArray&,const ax::DistributionMapping&) override;

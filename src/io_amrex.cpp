@@ -44,7 +44,10 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   const auto t=MPI_Wtime();
   const auto& path=options.run_directory;
   const auto step=report.accepted_steps;
-  if(restart) return {StatusCode::invalid_case,886U};
+  if(restart) {
+    const auto saved=checkpoint(path,report);
+    if(!saved) return saved;
+  }
   if(visit) plot(path/("plt"+std::to_string(step)),report);
   io_seconds+=MPI_Wtime()-t;
   if(!monitor && !diagnostics) return {};

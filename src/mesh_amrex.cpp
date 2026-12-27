@@ -80,11 +80,16 @@ void GasHierarchy::start() {
                 long(ba.size()),run.size,width,halo);
 }
 
+void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
+                            const ax::DistributionMapping& dm) {
+  level.define(ba,dm,Geom(lev),width,halo);
+  if(input.grid.reaction) level.reacted.define(ba,dm,width,halo);
+}
+
 void GasHierarchy::MakeNewLevelFromScratch(int lev,double,const ax::BoxArray& ba,
                                            const ax::DistributionMapping& dm) {
   auto& level=levels[lev];
-  level.define(ba,dm,Geom(lev),width,halo);
-  if(input.grid.reaction) level.reacted.define(ba,dm,width,halo);
+  allocate(level,lev,ba,dm);
   for(ax::MFIter m(level.state);m.isValid();++m) {
     const auto view=block_view(m.validbox(),m.fabbox(),Geom(lev));
     const auto a=level.state.array(m);
@@ -207,7 +212,7 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
   const auto& c=run.input;
   if(c.control.scheme!=GasScheme::muscl || c.control.acoustic || c.grid.transport ||
      c.grid.surface_budget || !c.areas.empty() || !c.velocity_file.empty() ||
-     !c.mesh.axes_file.empty() || !opts.restart_directory.empty()) {
+     !c.mesh.axes_file.empty()) {
     if(!run.rank) std::fprintf(stderr,"Unsupported AMReX geometry, model or continuation\n");
     return {StatusCode::invalid_case,886U};
   }
@@ -217,6 +222,10 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
   auto* runtime=ax::Initialize(run.comm);
   run.hierarchy.reset(new GasHierarchy(run),
      [runtime](GasHierarchy* grid){delete grid;ax::Finalize(runtime);});
+  if(!opts.restart_directory.empty()) {
+    report.failure_phase=ApplicationFailurePhase::restart_load;
+    return run.hierarchy->restore(opts.restart_directory,report);
+  }
   run.hierarchy->start();
   return {};
 }
