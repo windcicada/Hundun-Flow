@@ -5,6 +5,7 @@
 #include "device_pressure_blocks.cuh"
 #include "device_flow_detail.hpp"
 #include "device_domain.cuh"
+#include "flow_impedance_detail.hpp"
 
 namespace hundun::detail::device {
 namespace {
@@ -110,6 +111,99 @@ __global__ void predict(Step s,FlowGeometry m,Projection a,float dt,bool partiti
   }
 }
 
+// Only a fluid-owned open patch has an entry. A physically open ghost may
+// still be marked solid in the immersed mask.
+__device__ ExitFace& law(const Projection& a,int ghost) {
+  return a.exit.faces[a.exit.index[ghost]];
+}
+
+// A single tile does not allocate a domain table. Both paths use the same
+// ordered surface list; the transient descriptors live for this trial only.
+struct ExitGroup {
+  PressureTile first;
+  const PressureTile* parts;
+  int count;
+  __device__ const PressureTile& operator[](int i) const {return parts?parts[i]:first;}
+};
+
+__global__ void reference(ExitGroup group) {
+  const auto& t=group[blockIdx.x];
+  const auto& s=t.step;
+  const auto& g=s.work.grid;
+  const auto& a=t.projection;
+  const auto& port=a.exit;
+  for(int i=threadIdx.x;i<port.count;i+=blockDim.x) {
+    auto& f=port.faces[i];
+    const int p=f.owner;
+    double normal=0.;
+    for(int j=0;j<3;++j)normal+=double(t.geometry.history[p+j*g.full])*f.normal[j];
+    normal*=(f.side%2?1.:-1.)/f.area;
+    const double rho=s.accepted.mass[p],sound=a.sound[p];
+    f.mach=fabs(normal)/sound;
+    f.sound=0.;
+    if(!(rho>0. && sound>fabs(normal) && isfinite(sound)))continue;
+    const auto r=RadiationFace::from_owner(f.area,rho,sound,normal,port.old[p]);
+    if(!(r.weight>0. && isfinite(r.mass(0.))))continue;
+    f.weight=r.weight;
+    f.velocity=r.velocity;
+    f.sound=sound;
+  }
+  __syncthreads();
+  if(threadIdx.x)return;
+  // Preserve the order of impedance_faces within each partition.
+  ExitReport sum{};
+  sum.faces=port.count;
+  for(int i=0;i<port.count;++i) {
+    const auto& f=port.faces[i];
+    const int q=f.owner+(f.side%2?1:-1)*stride(g,f.side/2);
+    if(!g.flag[q])++sum.masked;
+    sum.owner_mach=fmax(sum.owner_mach,f.mach);
+    if(!f.sound) {++sum.invalid_owners;continue;}
+    sum.weight+=f.weight;
+    (f.velocity>0.?sum.positive:sum.negative)+=f.weight*f.velocity;
+  }
+  *port.report=sum;
+}
+
+__global__ void match_supply(ExitGroup group) {
+  const auto& root=group[0].projection.exit;
+  ExitReport sum{};
+  for(int i=0;i<group.count;++i) {
+    const auto& r=*group[i].projection.exit.report;
+    sum.faces+=r.faces;
+    sum.masked+=r.masked;
+    sum.invalid_owners+=r.invalid_owners;
+    sum.owner_mach=fmax(sum.owner_mach,r.owner_mach);
+    sum.weight+=r.weight;
+    sum.positive+=r.positive;
+    sum.negative+=r.negative;
+  }
+  // feed already includes immersed fuel and is replicated on every rank.
+  sum.feed=root.feed;
+  sum.raw=sum.positive+sum.negative;
+  if(!sum.invalid_owners && sum.weight>0. && isfinite(sum.weight) && isfinite(sum.raw)) {
+    const auto fit=RadiationSupply::match(sum.feed,sum.weight,sum.positive,sum.negative);
+    sum.shift=fit.addition;
+    sum.scale=fit.scale;
+  }
+  *root.report=sum;
+}
+
+__global__ void set_law(ExitGroup group) {
+  auto* sum=group[0].projection.exit.report;
+  if(sum->invalid_owners || !(sum->weight>0.))return;
+  const RadiationSupply fit{sum->shift,sum->scale};
+  const auto& port=group[blockIdx.x].projection.exit;
+  for(int i=threadIdx.x;i<port.count;i+=blockDim.x) {
+    auto& f=port.faces[i];
+    const RadiationFace face{f.weight,f.velocity,f.sound,f.area};
+    const double shift=fit.offset(face.velocity);
+    f.base=face.mass(shift);
+    f.gain=float(face.gain(shift));
+    if(!face.valid(shift) || !(f.gain>0.f && isfinite(f.gain)))atomicAdd(&sum->invalid_faces,1);
+  }
+}
+
 // Each outlet flux has exactly one owner. Complete the new face plane
 // before computing continuity, which reads both orientations per cell.
 __global__ void impedance(Step s,FlowGeometry m,Projection a) {
@@ -120,12 +214,23 @@ __global__ void impedance(Step s,FlowGeometry m,Projection a) {
   if(g.flag[p]!=1)return;
   for(int j=0;j<6;++j)if(m.patch[6*c+j].mark==-2) {
     const int d=j/2,h=stride(g,d),l=j%2?p:p-h,r=l+h;
-    const double size=norm(area(g,m,d,l));
-    const float w=m.weight[d][l],gain=float(size/a.sound[p]);
+    const float w=m.weight[d][l];
     const double rho=w*a.mid[l]+(1.f-w)*a.mid[r];
-    const double base=size*rho*(*s.trial.outlet);
+    double base;
+    float gain;
+    if(m.signed_exit) {
+      const auto& port=law(a,j%2?r:l);
+      gain=port.gain;
+      base=port.base;
+    } else {
+      const double size=norm(area(g,m,d,l));
+      gain=float(size/a.sound[p]);
+      base=size*rho*(*s.trial.outlet);
+    }
     const float mass=float((j%2?1.:-1.)*(base+double(gain)*s.trial.p[p]));
-    if(!(gain>0 && rho>0 && isfinite(mass)))atomicOr(a.fault,4);
+    if(!(gain>0 && rho>0 && isfinite(mass)) ||
+       (m.signed_exit && !(a.sound[p]>0 && isfinite(a.sound[p]) && g.volume[p]>0)))
+      atomicOr(a.fault,4);
     s.trial.face[g.full*d+r]=mass;
   }
 }
@@ -144,7 +249,8 @@ __global__ void assemble(Step s,FlowGeometry m,Projection a,float dt) {
     for(int i=0;i<6;++i) {
       const int d=i%3,j=2*d+i/3,h=stride(g,d),l=j%2?p:p-h;
       const int mark=m.patch[6*c+j].mark;
-      if(mark==-2)row.fixed+=float(norm(area(g,m,d,l))/a.sound[p]);
+      if(mark==-2)row.fixed+=m.signed_exit ? law(a,j%2?p+h:p-h).gain :
+                                            float(norm(area(g,m,d,l))/a.sound[p]);
       else if(mark==-100 && g.flag[j%2?p+h:p-h]==1) {
         const float w=m.weight[d][l];
         row.link[j]=m.metric[d][l]*(w*dt+(1.f-w)*dt);
@@ -230,9 +336,11 @@ __global__ void correct(Step s,FlowGeometry m,Projection a,float dt) {
     if(right==-100 && g.flag[r]==1)
       s.trial.face[d*n+r]-=row.link[2*d+1]*((dp[r]-dp[p])+(low[r]-low[p]));
     for(int j=0;j<2;++j)if((j?right:left)==-2) {
-      const float gain=float(norm(area(g,m,d,j?p:p-h))/a.sound[p]);
+      const float gain=m.signed_exit ? law(a,j?p+h:p-h).gain :
+                                       float(norm(area(g,m,d,j?p:p-h))/a.sound[p]);
       float& mass=s.trial.face[d*n+(j?r:p)];
       mass=float(mass+(j?gain:-gain)*delta);
+      if(m.signed_exit && !isfinite(mass))atomicOr(a.fault,4);
     }
     float& u=s.trial.f[d*n+p];
     u-=dt/a.mid[p]*grad[d];
@@ -274,7 +382,7 @@ __global__ void patch_values(Step s,FlowGeometry m,int t) {
     if(b.mark==-100)continue;
     const int d=side/2,q=p+(side%2?1:-1)*stride(g,d);
     if(b.mark==-1 || b.mark==-14)u[t*n+q]=b.value[t];
-    else if(t==4)u[t*n+q]=u[t*n+p];
+    else if(t==4 || (m.signed_exit && b.mark==-2))u[t*n+q]=u[t*n+p];
     else if(b.mark==-5 || b.mark==-50)u[t*n+q]=b.value[t];
     else if(b.mark==-2 && t==2) {
       const int j=(d+1)%3,k=(d+2)%3;
@@ -338,15 +446,85 @@ __global__ void normal(Step s,FlowGeometry m,Projection a) {
   for(int j=0;j<6;++j)if(m.patch[6*c+j].mark==-2) {
     const int d=j/2,h=stride(g,d),l=j%2?p:p-h,r=l+h,q=j%2?r:l;
     const float w=m.weight[d][l],rho=w*a.mid[l]+(1.f-w)*a.mid[r];
-    const auto v=area(g,m,d,l);
-    const double size=norm(v),den=(j%2?1.-w:double(w))*rho*size*size;
+    auto v=area(g,m,d,l);
+    auto* outlet=m.signed_exit ? &law(a,q) : nullptr;
+    if(outlet)for(int t=0;t<3;++t)v[t]=outlet->normal[t];
+    const double size=outlet?outlet->area:norm(v);
+    const double den=(j%2?1.-w:double(w))*rho*size*size;
     float* u=s.trial.f;
     const double goal=s.trial.face[d*n+r];
+    if(outlet) {
+      outlet->mach=fabs(goal)/(rho*size)/a.sound[p];
+      outlet->rebuilt=-1.;  // incomplete until the velocity has been reconstructed
+      if(!(fabs(goal)<rho*size*a.sound[p])) {atomicOr(a.fault,64);continue;}
+    }
     const double scale=(goal-mass_flux(n,l,r,w,v,rho,u,u))/den;
     if(!(den>0. && isfinite(scale))) {atomicOr(a.fault,64);continue;}
     for(int t=0;t<3;++t)u[t*n+q]=float(u[t*n+q]+scale*v[t]);
+    if(outlet) {
+      outlet->rebuilt=fabs(double(mass_flux(n,l,r,w,v,rho,u,u))-goal);
+      if(!isfinite(outlet->rebuilt))atomicOr(a.fault,64);
+    }
   }
 }
+// Check the corrected face using the committed single-precision gauge and
+// flux, after velocity reconstruction and before final material work.
+__global__ void exit_balance(ExitGroup group) {
+  const int rank=index();
+  if(rank>=group.count)return;
+  const auto& t=group[rank];
+  const auto& g=t.step.work.grid;
+  const auto& a=t.projection.exit;
+  ExitReport sum=*a.report;
+  sum.invalid_faces=sum.reverse_faces=0;
+  sum.base=sum.wave=sum.error=sum.gain=sum.mach=0.;
+  sum.net=sum.reverse=sum.rebuilt=sum.area=sum.reverse_area=0.;
+  for(int i=0;i<a.count;++i) {
+    const auto& f=a.faces[i];
+    const int d=f.side/2,r=f.owner+(f.side%2?stride(g,d):0);
+    const double mass=(f.side%2?1.:-1.)*t.step.trial.face[d*g.full+r];
+    const double wave=f.gain*double(t.step.trial.p[f.owner]);
+    sum.mach=fmax(sum.mach,f.mach);
+    if(!(isfinite(mass) && isfinite(wave) && f.rebuilt>=0. && isfinite(f.rebuilt) &&
+         isfinite(f.mach))) {
+      ++sum.invalid_faces;
+      continue;
+    }
+    sum.base+=f.base;
+    sum.wave+=wave;
+    sum.error+=fabs(mass-f.base-wave);
+    sum.gain+=f.gain;
+    sum.net+=mass;
+    sum.rebuilt+=f.rebuilt;
+    sum.area+=f.area;
+    if(mass<0.) {
+      ++sum.reverse_faces;
+      sum.reverse+=mass;
+      sum.reverse_area+=f.area;
+    }
+  }
+  *a.report=sum;
+}
+
+__global__ void sum_exits(ExitGroup group) {
+  auto& sum=*group[0].projection.exit.report;
+  for(int i=1;i<group.count;++i) {
+    const auto& part=*group[i].projection.exit.report;
+    sum.invalid_faces+=part.invalid_faces;
+    sum.reverse_faces+=part.reverse_faces;
+    sum.base+=part.base;
+    sum.wave+=part.wave;
+    sum.error+=part.error;
+    sum.gain+=part.gain;
+    sum.mach=fmax(sum.mach,part.mach);
+    sum.net+=part.net;
+    sum.reverse+=part.reverse;
+    sum.rebuilt+=part.rebuilt;
+    sum.area+=part.area;
+    sum.reverse_area+=part.reverse_area;
+  }
+}
+
 __device__ void combine(PressureTotals& a,const PressureTotals& b) {
   a.residual+=b.residual;a.absolute+=b.absolute;a.storage+=b.storage;
   a.peak=fmax(a.peak,b.peak);
@@ -383,7 +561,7 @@ __device__ PressureTotals sample_cell(const Step& s,const FlowGeometry& m,const 
       sum.outflow+=mass;sum.reverse+=fmin(0.,mass);
       const double size=norm(area(g,m,d,l));
       const float w=m.weight[d][l];
-      const double gain=float(size/a.sound[p]);
+      const double gain=m.signed_exit ? law(a,q).gain : float(size/a.sound[p]);
       sum.area_rho+=size*(w*a.mid[l]+(1.f-w)*a.mid[r]);
       sum.admittance+=gain;
       sum.wave+=gain*s.trial.p[p];
@@ -439,12 +617,17 @@ __global__ void total(PressureTotals* parts,int count,int* fault) {
   }
 }
 
-__global__ void close_step(Step s,const PressureTotals* parts,float dt,int* fault,const double* shared) {
+__global__ void close_step(Step s,const PressureTotals* parts,float dt,int* fault,
+                            const double* shared,bool radiation) {
   const int p=index();
   if(p>=s.work.grid.full)return;
   s.trial.dpdt[p]=(s.trial.p[p]-s.accepted.p[p])/dt;
   if(!isfinite(s.trial.dpdt[p]))atomicOr(fault,2048);
   if(p)return;
+  if(radiation) {
+    *s.trial.outlet=0.;
+    return;
+  }
   if(shared) {
     *s.trial.outlet=*shared;
     return;
@@ -460,6 +643,8 @@ __global__ void close_step(Step s,const PressureTotals* parts,float dt,int* faul
 bool ready(const Step& s,const FlowGeometry& m,const Projection& a) {
   if(!s.trial.f || s.layout.flow<5 || !a.mid || !a.pressure || !a.rows ||
      !a.remainder || !a.fault || !a.sound || !m.patch || !m.inlet || !m.supply)return false;
+  if(m.signed_exit && (!m.history || !s.accepted.mass || !a.exit.old || !a.exit.report ||
+      (a.exit.count && (!a.exit.faces || !a.exit.index))))return false;
   for(int t=0;t<3;++t)
     if(!m.weight[t] || !m.metric[t] || !m.cell[t] || !m.vertex[t] || !a.gradient[t])return false;
   return true;
@@ -467,6 +652,32 @@ bool ready(const Step& s,const FlowGeometry& m,const Projection& a) {
 }  // namespace
 
 int pressure_blocks(int inside) noexcept {return inside>0?1+(inside-1)/threads:0;}
+
+bool prepare_exit(Resident& r,const FlowGeometry& m,const Projection& a,
+                  const PressureGrid* grid,ExitReport& out) {
+  const auto s=view(r);
+  if(!m.signed_exit || !ready(s,m,a))return false;
+  const ExitGroup group{{s,m,a,nullptr,{}},grid?grid->tiles:nullptr,grid?grid->count:1};
+  reference<<<group.count,threads,0,s.work.stream>>>(group);
+  if(cudaGetLastError()!=cudaSuccess)return false;
+  match_supply<<<1,1,0,s.work.stream>>>(group);
+  if(cudaGetLastError()!=cudaSuccess)return false;
+  set_law<<<group.count,threads,0,s.work.stream>>>(group);
+  return cudaGetLastError()==cudaSuccess && read_scalars(r,&out,a.exit.report,sizeof(out)) &&
+         out.faces>0 && out.weight>0. && std::isfinite(out.weight) && std::isfinite(out.raw) &&
+         !out.invalid_owners && !out.invalid_faces;
+}
+
+bool measure_exit(Resident& r,const FlowGeometry& m,const Projection& a,
+                  const PressureGrid* grid,ExitReport& out) {
+  const auto s=view(r);
+  const ExitGroup group{{s,m,a,nullptr,{}},grid?grid->tiles:nullptr,grid?grid->count:1};
+  exit_balance<<<blocks(group.count),threads,0,s.work.stream>>>(group);
+  if(cudaGetLastError()!=cudaSuccess)return false;
+  if(group.count>1)sum_exits<<<1,1,0,s.work.stream>>>(group);
+  return cudaGetLastError()==cudaSuccess && read_scalars(r,&out,a.exit.report,sizeof(out)) &&
+         !out.invalid_faces;
+}
 
 bool pressure_gradient(Resident& r,const FlowGeometry& m,float* const* out,int* fault) {
   auto s=view(r);
@@ -487,10 +698,10 @@ bool pressure_totals(Resident& r,const FlowGeometry& m,const Projection& a,Press
   total<<<1,threads,0,s.work.stream>>>(parts,count,a.fault);
   return cudaGetLastError()==cudaSuccess;
 }
-bool finish_pressure(Resident& r,const PressureTotals* parts,float dt,int* fault) {
+bool finish_pressure(Resident& r,const PressureTotals* parts,float dt,int* fault,bool radiation) {
   auto s=view(r);
   if(!s.trial.p || !parts || !fault || !(dt>0.f))return false;
-  close_step<<<blocks(s.work.grid.full),threads,0,s.work.stream>>>(s,parts,dt,fault,nullptr);
+  close_step<<<blocks(s.work.grid.full),threads,0,s.work.stream>>>(s,parts,dt,fault,nullptr,radiation);
   return cudaGetLastError()==cudaSuccess;
 }
 
@@ -645,11 +856,13 @@ bool finish_velocity(const Domain& d) {
 }
 
 bool finish_pressure(const Domain& d,PressureGrid a,float dt) {
-  if(d.tiles.empty() || !finish_pressure(d.root(),a.totals,dt,a.fault))return false;
+  if(d.tiles.empty())return false;
+  const bool radiation=d.tiles.front().gas->flow.geo.signed_exit;
+  if(!finish_pressure(d.root(),a.totals,dt,a.fault,radiation))return false;
   const auto* speed=view(d.root()).trial.outlet;
   for(std::size_t i=1;i<d.tiles.size();++i) {
     const auto s=view(*d.tiles[i].run);
-    close_step<<<blocks(s.work.grid.full),threads,0,d.stream>>>(s,a.totals,dt,a.fault,speed);
+    close_step<<<blocks(s.work.grid.full),threads,0,d.stream>>>(s,a.totals,dt,a.fault,speed,radiation);
     if(cudaGetLastError()!=cudaSuccess)return false;
   }
   return true;

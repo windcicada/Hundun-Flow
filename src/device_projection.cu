@@ -69,6 +69,7 @@ struct Slabs {
   const float dt;
   PressureGroup::Report state{};
 
+  const PressureGrid* grid() const {return &p.grid;}
   bool report(bool balance) {
     check_state<<<1,1,0,d.stream>>>(p.grid,p.sources,p.report,balance);
     return cudaGetLastError()==cudaSuccess &&
@@ -178,6 +179,9 @@ bool bind_projection(Domain& d) try {
     const auto& gas=*tile.gas;
     if(bool(gas.reactors.variance)!=bool(d.tiles.front().gas->reactors.variance))return false;
     const auto& f=gas.flow;
+    if(f.geo.signed_exit!=root.geo.signed_exit ||
+       (f.geo.signed_exit && (f.projection.exit.feed!=root.projection.exit.feed ||
+                              !f.projection.exit.report || !f.projection.exit.old)))return false;
     if(!gas.reactors.report || !gas.control || !f.projection.fault || !f.solution ||
        !gas.start.past || gas.start.past!=f.geo.history || gas.start.midpoint!=f.fluid.midpoint ||
        gas.start.mid_density!=f.fluid.mid || f.sweeps!=root.sweeps ||

@@ -6,6 +6,7 @@
 #include "app_step_detail.hpp"
 #include "device_group_detail.hpp"
 #include "device_setup_detail.hpp"
+#include "flow_impedance_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,13 +17,18 @@ namespace {
 
 // Boundary tables use padded, cyclic transverse coordinates. The projection
 // uses six consecutive faces per unpadded interior cell, including solids.
-bool bind_faces(Arena& arena,CoastBlock& a,FlowGeometry& geo) {
+bool bind_faces(Arena& arena,CoastBlock& a,Motion& flow) {
   const auto bc=predictor_boundary(a);
   if(bc.fields!=a.pdf.patch_width() || a.low("fsth")!=1 || bc.box.cells()!=a.n)return false;
   std::vector<FlowPatch> faces(6*a.nx*a.ny*a.nz);
   for(auto& face:faces)face.mark=-100;
+  std::vector<int> index(a.radiation_outlet?a.n:0,-1);
+  std::vector<ExitFace> active;
+  CorrectionGrid grid{};
+  grid.stride={1,a.sy,a.sz};
+  const CorrectionGrid::Views vertex{a.f("xv"),a.f("yv"),a.f("zv")};
   bool valid=true,has_outlet=false;
-  bc.faces([&](int side,int slot,int p,int,int mark) {
+  bc.faces([&](int side,int slot,int p,int q,int mark) {
     if(peer_rank(a.rank,a.blocks_x,a.blocks_z,side)>=0) {
       if(mark!=-100)valid=false;
       return;
@@ -37,10 +43,34 @@ bool bind_faces(Arena& arena,CoastBlock& a,FlowGeometry& geo) {
     face.mark=mark;
     face.density=data[bc.fields-1];
     std::copy_n(data,5,face.value);
-    if(mark==-2 && bc.fluid[p]==1)has_outlet=true;
+    if(mark==-2 && bc.fluid[p]==1) {
+      has_outlet=true;
+      if(a.radiation_outlet) {
+        const auto patch=impedance_face(grid,vertex,side,p,q);
+        if(index[q]!=-1 || !(patch.size>0. && std::isfinite(patch.size)))valid=false;
+        index[q]=int(active.size());
+        ExitFace port{};
+        port.owner=p;
+        port.side=side;
+        port.area=patch.size;
+        std::copy_n(patch.area.begin(),3,port.normal);
+        active.push_back(port);
+      }
+    }
   });
   if(!valid || (!has_outlet && a.blocks_x==1 && a.blocks_z==1))return false;
-  geo.patch=arena.init(faces);
+  flow.geo.patch=arena.init(faces);
+  flow.geo.signed_exit=a.radiation_outlet;
+  if(a.radiation_outlet) {
+    auto& outlet=flow.projection.exit;
+    outlet.feed=a.feed_rate;
+    outlet.count=int(active.size());
+    outlet.report=arena.zero<ExitReport>(1);
+    if(has_outlet) {
+      outlet.index=arena.init(index);
+      outlet.faces=arena.init(active);
+    }
+  }
   return true;
 }
 
@@ -66,7 +96,8 @@ bool bind_motion(Arena& arena,CoastBlock& a,const CaseConfig& c,const ReactingMo
                  GasStep& step) {
   if(a.blocks_x<1 || a.blocks_z<1 || a.rank<0 || a.rank/a.blocks_x>=a.blocks_z ||
      a.routes || a.liquid || a.shared || c.spray ||
-     !a.acoustic || !a.mean_outlet || a.radiation_outlet ||
+     !a.acoustic || a.mean_outlet==a.radiation_outlet ||
+     (a.radiation_outlet && (!(a.feed_rate>0.) || !std::isfinite(a.feed_rate) || a.vapor_rate!=0.)) ||
      !model.acoustic || a.scheme_d!=model.scheme_d || a.archive_absolute!=model.compressible ||
      a.scheme_d==a.archive_absolute || a.pdf.species!=JlSpecies::count ||
      a.pdf.fields!=JlSpecies::fields || a.pdf.patch_width()!=JlSpecies::patch || step.options.compressible ||
@@ -77,7 +108,7 @@ bool bind_motion(Arena& arena,CoastBlock& a,const CaseConfig& c,const ReactingMo
      !start.old_pressure || !start.molecular || !start.turbulent || !step.absolute)return false;
   Motion& flow=step.flow;
   auto& geo=flow.geo;
-  if(!bind_controls(a,c,flow) || !bind_faces(arena,a,geo))return false;
+  if(!bind_controls(a,c,flow) || !bind_faces(arena,a,flow))return false;
 
   const int full=a.n,cells=a.nx*a.ny*a.nz;
   auto& fluid=flow.fluid;
@@ -122,6 +153,7 @@ bool bind_motion(Arena& arena,CoastBlock& a,const CaseConfig& c,const ReactingMo
   projection.pressure=storage.pressure=arena.make<double>(full);
   projection.sound=storage.sound=arena.make<float>(full);
   projection.mid=start.mid_density;
+  if(a.radiation_outlet)projection.exit.old=start.old_pressure;
   projection.remainder=arena.make<float>(full);
   projection.rows=arena.make<PressureRow>(cells);
   projection.fault=arena.zero<int>(1);

@@ -18,6 +18,7 @@ struct MotionSweep {
   float recomputed[5]{};
   PressureResult solve[6]{};
   PressureTotals balance[7]{};
+  ExitReport outlet{};
   int solves{},checks{};
 };
 struct MotionLog {
@@ -27,7 +28,7 @@ struct MotionLog {
   unsigned turbulence{};
 };
 
-// Gas with an acoustic mean outlet. The owner binds all
+// Gas with a mean-pressure or radiation outlet. The owner binds all
 // device pointers before starting a step. The explicit small-block
 // pressure solver is independent of the external IJ / AMG backend.
 struct Motion {
@@ -85,6 +86,12 @@ struct Motion {
         if(result.lane[0].valid!=1 || !op.boundary(t))return false;
       }
       if(!mark(run,Stage::momentum) || !op.predict())return false;
+      ExitReport scratch{};
+      auto& outlet=rec?rec->outlet:scratch;
+      // Freeze the outgoing wave only after material preparation. In
+      // particular the sound speed is neither an archive nor a final value.
+      if(geo.signed_exit && !sweep &&
+         !prepare_exit(run,geo,projection,op.grid(),outlet))return false;
       for(int it=0;;++it) {
         if(stop && stop())return false;
         PressureTotals sum{};
@@ -105,7 +112,9 @@ struct Motion {
         }
         if(!result.valid || !op.correct())return false;
       }
-      if(!op.velocity() || !mark(run,Stage::pressure))return false;
+      if(!op.velocity() ||
+         (geo.signed_exit && !measure_exit(run,geo,projection,op.grid(),outlet)) ||
+         !mark(run,Stage::pressure))return false;
     }
     // Material work and outlet history enter the trial only once. The
     // time-step driver still owns the final collective commit or discard.
@@ -133,6 +142,7 @@ struct Motion {
       material::Scratch scratch;
       material::Patch patch;
 
+      const PressureGrid* grid() const {return nullptr;}
       bool begin() {
         return material::prepare_storage(r,gas,scratch,patch,f.storage,start.past,
                                          f.grad[0],f.grad[1],f.grad[2]);
@@ -176,7 +186,7 @@ struct Motion {
       bool velocity() {return finish_velocity(r,f.geo,f.projection);}
       bool finish() {
         return material::refresh_storage(r,gas,scratch,patch,f.storage,true) &&
-               finish_pressure(r,f.totals,gas.dt,f.projection.fault);
+               finish_pressure(r,f.totals,gas.dt,f.projection.fault,f.geo.signed_exit);
       }
     } local{*this,run,pdf,setup,start,status,gas,scratch,patch};
     return schedule(run,control,local,stop,log);
