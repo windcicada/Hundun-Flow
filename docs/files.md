@@ -332,6 +332,8 @@
 | [`src/device_gas_bdf.cuh`](../src/device_gas_bdf.cuh) | 定温定密度气相反应器按线程束独立积分，使用可复用的摩尔量 BDF 工作区。 | [`Reactor`](../src/device_gas_bdf.cuh#L14)、[`advance_intervals`](../src/device_gas_bdf.cuh#L477) |
 | [`src/device_spray.cu`](../src/device_spray.cu) | 按实际液滴顺序归并各单元源量，分别保存蒸气通量和动能。 | [`deposit`](../src/device_spray.cu#L83)、[`apply`](../src/device_spray.cu#L47) |
 | [`src/device_spray.cuh`](../src/device_spray.cuh) | 未加权的单滴交换量、重数、单元范围和源项输出。 | [`Change`](../src/device_spray.cuh#L12)、[`Source`](../src/device_spray.cuh#L33) |
+| [`src/evap_layer_detail.hpp`](../src/evap_layer_detail.hpp) | 气液传热和厚膜蒸发的主机及设备共用计算。 | [`exchange`](../src/evap_layer_detail.hpp#L32) |
+| [`src/breakup_sgs_detail.hpp`](../src/breakup_sgs_detail.hpp) | 液滴亚格子破碎试验及双子滴抽样的共用计算。 | [`quantile`](../src/breakup_sgs_detail.hpp#L31)、[`evolve`](../src/breakup_sgs_detail.hpp#L69) |
 | [`src/mpi_compat_detail.hpp`](../src/mpi_compat_detail.hpp) | 仅为常驻程序使用的 Windows MPI 2 头调整只读发送缓冲区类型。 | [`hf_legacy_allreduce`](../src/mpi_compat_detail.hpp#L16) |
 | [`src/app_cuda.cpp`](../src/app_cuda.cpp) | 常驻专用程序的参数、MPI 一致性和输出目录校验，调用同一个原生算例驱动。 | [`main`](../src/app_cuda.cpp#L194) |
 | [`src/flow_start.cpp`](../src/flow_start.cpp) | 导入声学库存及出口均值，在压力功后同步面上焓矩。 | [`start_storage`](../src/flow_start.cpp#L45)、[`outlet_moments`](../src/flow_start.cpp#L15) |
@@ -559,7 +561,7 @@
 | [`src/spray_properties_detail.hpp`](../src/spray_properties_detail.hpp) | 声明液体焓、煤油相态及材料文件读取接口。 | [`evaluate_liquid_enthalpy`](../src/spray_properties_detail.hpp#L33)、[`evaluate_kerosene_phase`](../src/spray_properties_detail.hpp#L47) |
 | [`src/spray_remap.cpp`](../src/spray_remap.cpp) | 在粒子分配变化时重映射液体质量与焓。 | [`remap_liquid_mass_enthalpy`](../src/spray_remap.cpp#L41) |
 | [`src/spray_remap_detail.hpp`](../src/spray_remap_detail.hpp) | 约定质量和焓重映射的输入及误差报告。 | [`remap_liquid_mass_enthalpy`](../src/spray_remap_detail.hpp#L16)、[`LiquidRemapReport`](../src/spray_remap_detail.hpp#L6) |
-| [`src/spray_sgs.cpp`](../src/spray_sgs.cpp) | 根据亚格子状态评价液滴破碎条件。 | [`evaluate_sgs_breakup`](../src/spray_sgs.cpp#L54) |
+| [`src/spray_sgs.cpp`](../src/spray_sgs.cpp) | 根据亚格子状态评价液滴破碎条件。 | [`evaluate_sgs_breakup`](../src/spray_sgs.cpp#L9) |
 | [`src/spray_sgs_detail.hpp`](../src/spray_sgs_detail.hpp) | 核查并序列化粒子的亚格子破碎状态。 | [`valid_sgs_state`](../src/spray_sgs_detail.hpp#L17)、[`encode_sgs_state`](../src/spray_sgs_detail.hpp#L27) |
 | [`src/spray_sgs_step.cpp`](../src/spray_sgs_step.cpp) | 推进亚格子破碎过程，为子粒子建立谱系。 | [`advance_sgs_parcel_step`](../src/spray_sgs_step.cpp#L31)、[`initialize_sgs_lineage`](../src/spray_sgs_step.cpp#L14) |
 | [`src/spray_sgs_step_detail.hpp`](../src/spray_sgs_step_detail.hpp) | 声明亚格子破碎的环境、粒子历史与单步接口。 | [`advance_sgs_parcel_step`](../src/spray_sgs_step_detail.hpp#L45)、[`SgsStepEnvironment`](../src/spray_sgs_step_detail.hpp#L13) |
@@ -575,7 +577,7 @@
 
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
-| [`src/evap_transfer.cpp`](../src/evap_transfer.cpp) | 计算 Abramzon–Sirignano 蒸发率、厚膜交换和固定交换积分。 | [`evaluate_abramzon_sirignano`](../src/evap_transfer.cpp#L461)、[`integrate_fixed_exchange`](../src/evap_transfer.cpp#L717) |
+| [`src/evap_transfer.cpp`](../src/evap_transfer.cpp) | 计算 Abramzon–Sirignano 蒸发率、厚膜交换和固定交换积分。 | [`evaluate_abramzon_sirignano`](../src/evap_transfer.cpp#L261)、[`integrate_fixed_exchange`](../src/evap_transfer.cpp#L638) |
 | [`src/evap_transfer_detail.hpp`](../src/evap_transfer_detail.hpp) | 约定三分之一膜状态采样及厚膜传热传质输入。 | [`sample_one_third_film`](../src/evap_transfer_detail.hpp#L132)、[`evaluate_thick_exchange`](../src/evap_transfer_detail.hpp#L281) |
 
 ### 液滴破碎
