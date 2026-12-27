@@ -19,6 +19,10 @@ enum class GasPortKind {
   total_inlet, pressure_outlet, characteristic, no_slip, sonic_inlet
 };
 
+struct GasDrive {
+  double time_s{}, pressure_pa{}, temperature_k{};  // T only for a total inlet
+};
+
 struct GasPort {
   GasPortKind kind{};
   GasFace reference{};  // full inflow, reservoir at rest or exterior state
@@ -28,6 +32,7 @@ struct GasPort {
   double wall_temperature{}; // K, zero selects adiabatic
   GasWallLaw wall_law{GasWallLaw::resolved};
   unsigned sample_cell{1};   // counted inward, starting at the first fluid centre
+  Span<const GasDrive> drive{};  // immutable data in physical time
 };
 
 // Bounds on grid planes. The occupied cell indices are [lower,upper).
@@ -101,6 +106,7 @@ struct GasControl {
   bool profile{};
   double limiter_length{};  // m, zero keeps the monotone MUSCL slope
   GasWallFlux wall_flux{GasWallFlux::thermal};
+  double time_s{};  // accepted time at the start of this step
 };
 
 struct GasIncident {

@@ -103,7 +103,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   const auto count=exchange?exchange->storage():n;
   const auto area=grid.area_m2;
   Status valid;
-  if (!gas.thermo().fingerprint() || !state.data || !n || (n<2 && !reaction) ||
+  if (!(control.time_s>=0. && std::isfinite(control.time_s)) ||
+      !gas.thermo().fingerprint() || !state.data || !n || (n<2 && !reaction) ||
       dims.x < 1 || dims.y < 1 || dims.z < 1 ||
       n % dims.x || n / dims.x % dims.y || n / dims.x / dims.y != std::size_t(dims.z) ||
       !(h.x > 0 && h.y > 0 && h.z > 0 && h.x*h.y*h.z > 0 && std::isfinite(h.x*h.y*h.z)) ||
@@ -306,6 +307,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   const auto bounds=rate_limit(grid,{faces_.data(),n},report.limiting_cell,initial_rate,first,1);
   if(!bounds) return bounds;
   double dt = initial_rate>0.?std::min(max_dt, control.cfl / initial_rate):max_dt;
+  constexpr double abscissa[]{0.,1.,.5};
   constexpr double weights[]{1., 0.25, 2./3.};
   constexpr double quadrature[]{1./6., 1./6., 2./3.};
   for (;;) {
@@ -364,6 +366,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       }
       auto* next = trial_.data() + (s % 2)*n;
       sweep.stage = s + 1;
+      sweep.time_s=control.time_s+dt*abscissa[s];
       std::fill(troubled_.begin(), troubled_.end(), 0);
       for (unsigned pass = 0; ; ++pass) {
         sweep.replay = pass != 0;

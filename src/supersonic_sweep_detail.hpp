@@ -11,6 +11,8 @@ inline bool gas_wall(GasPortKind kind) noexcept {
   return kind==GasPortKind::slip || kind==GasPortKind::no_slip;
 }
 
+Status drive_port(const ThermodynamicsPlan& gas,double time_s,GasPort& port) noexcept;
+
 bool imposed_inlet(const GasPort& port,unsigned axis,int side) noexcept;
 
 inline GasFace reflect_normal(GasFace face,unsigned d) noexcept {
@@ -90,7 +92,7 @@ struct GasSweep {
   unsigned stage{};
   bool replay{};
   const GasFace* initial{};
-  double dt{}, wall_force{};
+  double dt{}, wall_force{}, time_s{};
   bool reduced{};
   Span<double> stencil_work{};
   double* quadrature{};

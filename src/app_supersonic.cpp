@@ -123,6 +123,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     if(!(cap>0. && t+cap>t) || report.accepted_steps==UINT64_MAX) return kControl;
     report.failure_phase=ApplicationFailurePhase::advance;
     timer.phase(2);
+    c.control.time_s=t;
     auto result=run.stepper.advance(c.gas,c.grid,c.control,run.view(),cap,run.step);
     if(!result) return result;
     const auto& step=run.step;

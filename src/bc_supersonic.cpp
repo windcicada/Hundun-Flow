@@ -120,6 +120,43 @@ Status outlet(const ThermodynamicsPlan& plan,const GasPort& port,const GasFace& 
 }
 }  // namespace
 
+// Stateless in physical time: RK stages are not monotone, and a rejected
+// step must not consume a knot. The caller supplies a face-local port copy.
+Status drive_port(const ThermodynamicsPlan& gas,double t,GasPort& port) noexcept {
+  const auto data=port.drive;
+  if(!data.size) return {};
+  if(!data.data || data.size<2 || !(t>=0. && std::isfinite(t))) return kPort;
+  const auto* begin=data.data;
+  const auto* end=begin+data.size;
+  auto* hi=std::upper_bound(begin,end,t,[](double time,const GasDrive& v) {
+    return time<v.time_s;
+  });
+  GasDrive point=hi==begin?*begin:hi[-1];
+  if(hi!=begin && hi!=end) {
+    const double x=(t-point.time_s)/(hi->time_s-point.time_s);
+    const double w=x*x*(3.-2.*x);
+    point.pressure_pa+=w*(hi->pressure_pa-point.pressure_pa);
+    point.temperature_k+=w*(hi->temperature_k-point.temperature_k);
+  }
+  if(port.kind==GasPortKind::pressure_outlet) {
+    // The optional external state is independent of the outgoing pressure.
+    port.pressure_pa=point.pressure_pa;
+    return {};
+  }
+  if(port.kind!=GasPortKind::total_inlet) return kPort;
+  auto& q=port.reference;
+  double h{},cp{},r{};
+  const double T=point.temperature_k;
+  if(!gas.mixture_enthalpy(T,q.fractions,h,cp,r) || !(cp>r && r>0.)) return kPort;
+  q.pressure_pa=point.pressure_pa;
+  q.temperature_k=T;
+  q.density=point.pressure_pa/(r*T);
+  q.energy_density=q.density*(h-r*T);
+  q.gamma=cp/(cp-r);
+  q.sound_speed=std::sqrt(q.gamma*r*T);
+  return {};
+}
+
 bool imposed_inlet(const GasPort& port,unsigned d,int side) noexcept {
   const double speed=-side*component(port.reference.velocity,d);
   const double a=port.reference.sound_speed;

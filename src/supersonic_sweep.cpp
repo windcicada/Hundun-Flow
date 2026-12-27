@@ -64,7 +64,11 @@ Status GasSweep::face(const Line& line,int pos,int side,const GasPort* solid) no
   const auto& port=solid?*solid:side?grid.port(2*d+(side>0),l):grid.ports[2*d];
   if(side) {
     auto boundary_port=port;
-    if(frame.s) boundary_port.reference=frame.trace(port.reference);
+    if(port.drive.size && side*component(left.velocity,d)<left.sound_speed) {
+      const auto sampled=drive_port(gas.thermo(),time_s,boundary_port);
+      if(!sampled) return sampled;
+    }
+    if(frame.s) boundary_port.reference=frame.trace(boundary_port.reference);
     const auto status=gas_boundary(gas,boundary_port,d,side,left,ql,qr);
     if(!status) return status;
   }

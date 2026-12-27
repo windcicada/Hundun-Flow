@@ -73,6 +73,37 @@ bool state(Value obj,const GasCase& c,GasRegion& region,GasFace* trace=nullptr,
   return true;
 }
 
+bool drive(Value list,GasCase& c,GasPort& p) {
+  if(!list) return true;
+  const bool total=p.kind==GasPortKind::total_inlet;
+  if((!total && p.kind!=GasPortKind::pressure_outlet) || !yyjson_is_arr(list) ||
+     yyjson_arr_size(list)<2) return false;
+  auto& points=c.drives.emplace_back(yyjson_arr_size(list));
+  for(std::size_t i=0;i<points.size();++i) {
+    auto* item=yyjson_arr_get(list,i);
+    auto& point=points[i];
+    if(!gas_keys(item,{"time_s","pressure_pa","temperature_k"}) ||
+       !finite_real(yyjson_obj_get(item,"time_s"),point.time_s) ||
+       !finite_real(yyjson_obj_get(item,"pressure_pa"),point.pressure_pa) ||
+       !(point.pressure_pa>0.) || (i?point.time_s<=points[i-1].time_s:point.time_s!=0.))
+      return false;
+    auto* temp=yyjson_obj_get(item,"temperature_k");
+    if(total) {
+      if(!finite_real(temp,point.temperature_k) ||
+         point.temperature_k<c.gas.thermo().minimum_temperature() ||
+         point.temperature_k>c.gas.thermo().maximum_temperature()) return false;
+    } else if(temp) return false;
+  }
+  // The initial entry also defines the constant input at startup.
+  const auto& first=points.front();
+  const double base=total?p.reference.pressure_pa:p.pressure_pa;
+  if(std::abs(first.pressure_pa-base)>1.e-10*base ||
+     (total && std::abs(first.temperature_k-p.reference.temperature_k)>1.e-10*first.temperature_k))
+    return false;
+  p.drive={points.data(),points.size()};
+  return true;
+}
+
 bool port(Value obj,GasCase& c,unsigned side,GasPort& p,std::vector<double>& y) {
   const auto type=string_value(obj,"type");
   GasRegion scratch;
@@ -107,7 +138,7 @@ bool port(Value obj,GasCase& c,unsigned side,GasPort& p,std::vector<double>& y) 
     }
   } else if(type=="total_inlet") {
     p.kind=GasPortKind::total_inlet;
-    if(!object_has_exact_keys(obj,{"type","state","direction"}) ||
+    if(!gas_keys(obj,{"type","state","direction","history"}) ||
        !state(ref,c,scratch,&p.reference,&y) ||
        !parse_real3(yyjson_obj_get(obj,"direction"),p.direction)) return false;
     const auto v=p.reference.velocity,u=p.direction;
@@ -117,7 +148,7 @@ bool port(Value obj,GasCase& c,unsigned side,GasPort& p,std::vector<double>& y) 
     p.direction={u.x/length,u.y/length,u.z/length};
   } else if(type=="pressure_outlet") {
     p.kind=GasPortKind::pressure_outlet;
-    if(!gas_keys(obj,{"type","pressure_pa","state"}) ||
+    if(!gas_keys(obj,{"type","pressure_pa","state","history"}) ||
        !finite_real(yyjson_obj_get(obj,"pressure_pa"),p.pressure_pa) || !(p.pressure_pa>0.) ||
        (ref && !state(ref,c,scratch,&p.reference,&y))) return false;
   } else {
@@ -126,7 +157,7 @@ bool port(Value obj,GasCase& c,unsigned side,GasPort& p,std::vector<double>& y) 
     else if(type=="supersonic_outlet") p.kind=GasPortKind::supersonic_outlet;
     else if(type!="extrapolate") return false;
   }
-  return true;
+  return drive(yyjson_obj_get(obj,"history"),c,p);
 }
 
 bool boundaries(Value obj,GasCase& c) {
