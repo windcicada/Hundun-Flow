@@ -92,7 +92,8 @@ Samples::Location locate(CoastBlock& a,const std::array<double,3>& xyz) {
 }
 
 void write_probe(const fs::path& file,CoastBlock& a,const CaseConfig& c,const Values& v,
-                 Samples::Location location,double count,bool initial,bool require_previous) {
+                 Samples::Location location,double count,bool initial,bool require_previous,
+                 const ProbeReading* supplied) {
   const int p=location.cell;
   if (fs::is_symlink(file)) throw std::runtime_error("invalid probe link");
   const bool existing=fs::exists(file);
@@ -117,9 +118,14 @@ void write_probe(const fs::path& file,CoastBlock& a,const CaseConfig& c,const Va
           "p_Pa,Y_fuel,heat_W_m3,rho_kg_m3,pressure_kind\n";
   out<<std::setprecision(17)<<c.step<<','<<c.time<<','<<count<<','<<a.rank<<','<<p<<','
      <<a.f("x")[p]<<','<<a.f("y")[p]<<','<<a.f("z")[p]<<','<<location.distance;
-  for (double value:v.read(p,a.n)) out<<','<<value;
-  out<<','<<(a.acoustic ? a.d("acoustic_mass")[p] : double(a.f("rho")[p]))<<','
-     <<(a.fixed_pressure() ? "gauge" : "absolute")<<'\n';
+  if (supplied) {
+    for (double value:supplied->value) out<<','<<value;
+    out<<','<<supplied->density;
+  } else {
+    for (double value:v.read(p,a.n)) out<<','<<value;
+    out<<','<<(a.acoustic ? a.d("acoustic_mass")[p] : double(a.f("rho")[p]));
+  }
+  out<<','<<(a.fixed_pressure() ? "gauge" : "absolute")<<'\n';
   out.close();
   if (!out) throw std::runtime_error("cannot write probe sample");
 }
@@ -225,13 +231,15 @@ bool CoastSamples::open(CoastBlock& a,const CoastCase& in,const CaseConfig& c,bo
 }
 
 bool CoastSamples::sample(CoastBlock& a,const CoastCase& in,const CaseConfig& c,
-                          const fs::path& root) {
+                          const fs::path& root,const std::vector<ProbeReading>* readings) {
   if (!in.turbstat && !in.probe) return true;
   bool ok=true;
   try {
     auto* clock=a.d("sample_clock");
     if (c.step!=clock[step]+1 || !(a.dt>0) || c.time<float(clock[time]))
       throw std::runtime_error("discontinuous sample interval");
+    if (readings && (in.turbread || readings->size()!=locations.size()))
+      throw std::runtime_error("incompatible device sample");
     const Values values(a);
     if (in.turbstat && c.step>=in.statistics_start_step) {
       const auto* rho=a.f("rho");
@@ -245,7 +253,7 @@ bool CoastSamples::sample(CoastBlock& a,const CoastCase& in,const CaseConfig& c,
       auto* wall=in.turbread ? a.f("fstat") : nullptr;
       auto* magnitude=in.turbread && in.spray() ? a.d("sample_magnitude") : nullptr;
       const int ns=a.pdf.species;
-      a.each([&](int p,int i,int j,int k) {
+      if (!readings) a.each([&](int p,int i,int j,int k) {
         if (fluid[p]!=1) return;
         const auto cell=std::size_t(i+a.nx*(j+a.ny*k));
         double* row=rows+stride*cell;
@@ -257,11 +265,6 @@ bool CoastSamples::sample(CoastBlock& a,const CoastCase& in,const CaseConfig& c,
         // rounded absolute clock. Each mean has its own central moment.
         for (int d=0;d<width;++d) {
           if (!std::isfinite(x[d])) throw std::runtime_error("invalid statistics sample");
-          const auto update=[&](int m,int s,double dw,double total) {
-            const double delta=x[d]-row[m+d];
-            row[m+d]+=delta*(dw/total);
-            row[s+d]+=dw*delta*(x[d]-row[m+d]);
-          };
           const bool new_mean=(d==pressure && a.acoustic) || (d==power && magnitude);
           const double total=elapsed+(new_mean ? 0. : history);
           if (d==power && magnitude)
@@ -274,9 +277,9 @@ bool CoastSamples::sample(CoastBlock& a,const CoastCase& in,const CaseConfig& c,
             row[moment+d]+=dt*delta*(x[d]-avg);
             row[mean+d]+=(x[d]-row[mean+d])*(dt/total);
           } else {
-            update(mean,moment,dt,total);
+            update(x[d],dt,total,row[mean+d],row[moment+d]);
           }
-          update(favre,mass_moment,w,row[density_time]);
+          update(x[d],w,row[density_time],row[favre+d],row[mass_moment+d]);
         }
         if (species) {
           for (int d=0;d<3;++d) wall[p+d*a.n]=float(row[mean+d]);
@@ -301,7 +304,8 @@ bool CoastSamples::sample(CoastBlock& a,const CoastCase& in,const CaseConfig& c,
       for (std::size_t i=0;i<locations.size();++i) if (a.rank==locations[i].owner) {
         fs::create_directories(dir);
         const auto file=dir/("probe-"+std::to_string(101+i).substr(1)+".csv");
-        write_probe(file,a,c,values,locations[i],clock[probes],initial,in.read_probes);
+        write_probe(file,a,c,values,locations[i],clock[probes],initial,in.read_probes,
+                    readings ? &(*readings)[i] : nullptr);
       }
       initial=false;
       clock[next_probe]+=in.probe_step;

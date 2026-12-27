@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "data_sample_detail.hpp"
 #include <filesystem>
 #include <vector>
 
@@ -11,11 +12,7 @@ struct CaseConfig;
 struct CoastCase;
 struct CoastBlock;
 
-struct CoastSamples {
-  enum Channel { u,v,w,temperature,pressure,fuel,power,width };
-  // One owned-cell row. Store unnormalised central sums, not E[x*x]-E[x]^2.
-  enum Offset { density_time=0, mean=1, moment=mean+width,
-                favre=moment+width, mass_moment=favre+width, stride=mass_moment+width };
+struct CoastSamples : SampleRow {
   enum Clock { step,time,count,duration,next_plot,next_probe,probes,first,
                start,plot_interval,probe_interval,points,header };
   struct Location { int owner,cell; double distance; };
@@ -25,6 +22,7 @@ struct CoastSamples {
   static void read_prior(CoastBlock&,const CoastCase&,int);
   static void bind(CoastBlock&,const CoastCase&);
   bool open(CoastBlock&,const CoastCase&,const CaseConfig&,bool resumed);
-  bool sample(CoastBlock&,const CoastCase&,const CaseConfig&,const std::filesystem::path&);
+  bool sample(CoastBlock&,const CoastCase&,const CaseConfig&,const std::filesystem::path&,
+              const std::vector<ProbeReading>* readings=nullptr);
 };
 }  // namespace hundun::detail
