@@ -119,7 +119,7 @@ __global__ void compact(Scratch s) {
   s.list[k]=id;
 }
 
-__global__ void integrate(Step a,Input in,Scratch s) {
+__device__ inline void integrate_queue(const Step& a,const Input& in,const Scratch& s) {
   const int worker=blockIdx.x*blockDim.x+threadIdx.x;
   if(worker>=s.workers)return;
   const auto& m=*in.model;
@@ -149,6 +149,23 @@ __global__ void integrate(Step a,Input in,Scratch s) {
     atomicAdd(&s.report->evaluations,static_cast<unsigned long long>(w.evaluations));
     atomicAdd(&s.report->jacobians,static_cast<unsigned long long>(w.jacobians));
   }
+}
+
+__global__ void integrate(Step a,Input in,Scratch s) {
+  integrate_queue(a,in,s);
+}
+
+// Independent, already compacted queues. Keep both sets of blocks runnable
+// together, without reading back either length or merging their indices.
+struct Queue {
+  Step step;
+  Input input;
+  Scratch scratch;
+};
+static_assert(2*sizeof(Queue)<=4096);
+__global__ void integrate_pair(Queue left,Queue right) {
+  if(blockIdx.y)integrate_queue(right.step,right.input,right.scratch);
+  else integrate_queue(left.step,left.input,left.scratch);
 }
 
 // Order matters. Use rounded, integrated, unclosed fields in the auxiliary
@@ -313,6 +330,27 @@ bool apply_roots(const Step& a,Input in,Scratch s) {
      cudaMemsetAsync(a.trial.root,0,3*s.full*sizeof(double),stream)!=cudaSuccess)return false;
   tcr::apply<<<blocks(s.inside),block_size,0,stream>>>(a,in,s);
   return cudaGetLastError()==cudaSuccess;
+}
+
+bool react_pair(const Tile& left,const Tile& right,cudaStream_t stream) {
+  const Queue jobs[]={{view(*left.run),left.gas->gas,left.gas->reactors},
+                      {view(*right.run),right.gas->gas,right.gas->reactors}};
+  int workers=0;
+  for(const auto& job:jobs) {
+    const auto& s=job.scratch;
+    if(job.step.work.stream!=stream || !ready(job.step,job.input,s) ||
+       cudaMemsetAsync(job.step.trial.rate,0,8*s.full*sizeof(double),stream)!=cudaSuccess)
+      return false;
+    if(s.workers>workers)workers=s.workers;
+  }
+  const dim3 grid((workers+63)/64,2);
+  integrate_pair<<<grid,64,0,stream>>>(jobs[0],jobs[1]);
+  if(cudaGetLastError()!=cudaSuccess)return false;
+  for(const auto& job:jobs) {
+    scatter<<<blocks(job.scratch.inside),block_size,0,stream>>>(job.step,job.input,job.scratch);
+    if(cudaGetLastError()!=cudaSuccess)return false;
+  }
+  return true;
 }
 
 }  // namespace
@@ -513,7 +551,9 @@ bool react_fields(Domain& d,StepLog& log,bool (*stop)()) {
     if(!material::prepare(*t.run,t.gas->gas,t.gas->reactors))return false;
   log.phase=Phase::chemistry;
   if(stop && stop())return false;
-  for(const auto& t:d.tiles)
+  if(d.tiles.size()==2) {
+    if(!material::react_pair(d.tiles[0],d.tiles[1],d.stream))return false;
+  } else for(const auto& t:d.tiles)
     if(!material::react(*t.run,t.gas->gas,t.gas->reactors))return false;
   if(!mark(d.root(),Stage::react))return false;
   log.phase=Phase::thermal;
