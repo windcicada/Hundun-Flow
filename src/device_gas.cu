@@ -5,6 +5,7 @@
 #include "device_gas_detail.hpp"
 
 #include <cmath>
+#include <cfloat>
 #include <cstdint>
 #include <cstring>
 
@@ -60,22 +61,46 @@ __device__ double arrhenius(Arrhenius a,double log_t,double inv_t) {
   return a.a*exp(a.b*log_t-a.theta_k*inv_t);
 }
 
-__device__ double rate(const Reaction &r,const Term *terms,double t,double log_t,
-                       const double *c,double total) {
-  const double high=arrhenius(r.high,log_t,1./t);
-  if(r.kind==Kind::plain) return high;
-  const double bath=r.default_efficiency*total+weighted_sum(r.bath,terms,c);
-  if(r.kind==Kind::third) return high*bath;
-  if(bath==0.) return 0.;
-  const double pr=arrhenius(r.low,log_t,1./t)*bath/(high+1.e-300);
-  if(r.kind==Kind::lindemann) return (pr*(1./(1.+pr)))*high;
-  const double *a=r.troe;
-  const double fc=(1.-a[0])*exp(-t*(1./a[1]))+a[0]*exp(-t*(1./a[2]))
-                 +(a[3]==0. ? 0. : exp(-a[3]/t));
-  const double f=log10(fmax(fc,1.e-300));
-  const double x=log10(fmax(pr,1.e-300))+(-.4-.67*f);
-  const double z=x/(.75-1.27*f-.14*x);
-  return (pr*(pow(10.,f/(1.+z*z))/(1.+pr)))*high;
+struct Constants {
+  double high, low, log_fc, inverse;
+};
+
+__device__ Constants prepare(const Reaction &r,const Term *terms,double t,double log_t,
+                             const double *potential) {
+  Constants k{arrhenius(r.high,log_t,1./t),0.,0.,0.};
+  if(r.kind==Kind::lindemann || r.kind==Kind::troe) k.low=arrhenius(r.low,log_t,1./t);
+  if(r.kind==Kind::troe) {
+    const double *a=r.troe;
+    const double fc=(1.-a[0])*exp(-t*(1./a[1]))+a[0]*exp(-t*(1./a[2]))
+                   +(a[3]==0. ? 0. : exp(-a[3]/t));
+    k.log_fc=log10(fmax(fc,1.e-300));
+  }
+  if(r.reversible) k.inverse=fmin(exp(weighted_sum(r.net,terms,potential)),1.e300);
+  return k;
+}
+
+__device__ double progress_rate(const Reaction &r,const Term *terms,Constants coeff,
+                                const double *c,double total) {
+  double k=coeff.high;
+  if(r.kind!=Kind::plain) {
+    const double bath=r.default_efficiency*total+weighted_sum(r.bath,terms,c);
+    if(r.kind==Kind::third) k*=bath;
+    else if(bath==0.) return 0.;
+    else {
+      const double pr=coeff.low*bath/(coeff.high+1.e-300);
+      double broadening=1.;
+      if(r.kind==Kind::troe) {
+        const double f=coeff.log_fc;
+        const double x=log10(fmax(pr,1.e-300))+(-.4-.67*f);
+        const double z=x/(.75-1.27*f-.14*x);
+        broadening=pow(10.,f/(1.+z*z));
+      }
+      k=(pr*(broadening/(1.+pr)))*coeff.high;
+    }
+  }
+  const double forward=k*action(r.forward,r.simple_forward,terms,c);
+  const double reverse=r.reversible ? k*coeff.inverse*action(r.reverse,r.simple_reverse,terms,c) : 0.;
+  return forward-reverse;
 }
 
 struct Polynomial {
@@ -242,15 +267,8 @@ __global__ void evaluate_states(Table table,Batch batch) {
   }
   for(int j=lane;j<nr;j+=stride) {
     const auto &r=table.reactions[j];
-    const double k=rate(r,table.terms,t,log_t,c,total);
-    const double forward=k*action(r.forward,r.simple_forward,table.terms,c);
-    double reverse=0.;
-    if(r.reversible) {
-      const double delta=weighted_sum(r.net,table.terms,potential);
-      const double inv_kc=fmin(exp(delta),1.e300);
-      reverse=k*inv_kc*action(r.reverse,r.simple_reverse,table.terms,c);
-    }
-    progress[j]=forward-reverse;
+    const auto factors=prepare(r,table.terms,t,log_t,potential);
+    progress[j]=progress_rate(r,table.terms,factors,c,total);
     if(!isfinite(progress[j])) error|=4;
   }
   __syncthreads();
@@ -262,6 +280,8 @@ __global__ void evaluate_states(Table table,Batch batch) {
   const int failed=__syncthreads_or(error);
   if(!lane) batch.status[row]=failed ? 4 : 0;
 }
+
+#include "device_gas_bdf.cuh"
 
 } // namespace
 
@@ -324,6 +344,25 @@ bool recover(const Table &table,const Recovery &b,void *stream) noexcept {
      !b.density_kg_m3 || !b.enthalpy_j_kg || !b.cp_j_kg_k || !b.status ||
      (b.total_kmol_m3==nullptr)!=(b.concentration_kmol_m3==nullptr)) return false;
   recover_states<<<1+(b.count-1)/64,64,0,static_cast<cudaStream_t>(stream)>>>(table,b);
+  return cudaGetLastError()==cudaSuccess;
+}
+
+std::size_t worker_size(const Table &table) noexcept {
+  const std::size_t n=table.shape.species;
+  return n*(2*n+kVectors)+5*std::size_t(table.shape.reactions);
+}
+
+bool advance(const Table &table,const Interval &b,double *work,
+             std::size_t capacity,void *stream) noexcept {
+  const auto width=worker_size(table);
+  if(!table.reactions || !table.terms || !table.groups || !table.scatter ||
+     !work || !width || capacity<width || !b.report || !b.duration_s || !b.mass_fraction ||
+     b.mass_fraction==b.initial.mass_fraction || b.closure<0 || b.closure>=table.shape.species ||
+     b.max_steps<=0 || !(b.atol_kmol_kg>0.) || !std::isfinite(b.atol_kmol_kg)) return false;
+  if(!recover(table,b.initial,stream)) return false;
+  const auto available=capacity/width;
+  const int workers=available<std::size_t(b.initial.count) ? int(available) : b.initial.count;
+  advance_intervals<<<workers,kWarpSize,0,static_cast<cudaStream_t>(stream)>>>(table,b,work,width);
   return cudaGetLastError()==cudaSuccess;
 }
 

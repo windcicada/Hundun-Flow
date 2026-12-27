@@ -71,7 +71,7 @@ bool evaluate(const Table &table,const Batch &batch,void *stream) noexcept;
 struct Recovery {
   int count;
   double minimum_k, maximum_k;
-  const double *pressure_pa, *target_j_kg; // [count], absolute pressure, total chemical h
+  const double *pressure_pa, *target_j_kg; // [count], absolute pressure, thermochemical h
   const double *mass_fraction; // [count, species], phase order, no renormalization
   const double *hint_k; // optional [count], local to each query
   double *temperature_k, *density_kg_m3, *enthalpy_j_kg, *cp_j_kg_k;
@@ -81,5 +81,31 @@ struct Recovery {
 };
 
 bool recover(const Table &table,const Recovery &query,void *stream) noexcept;
+
+// Independent fixed-T,rho intervals for the molar (rtol=0) source provider.
+// The host selects active rows and the dependent species in phase order.
+struct Report {
+  // Positive codes propagate initial PH rejection. Negative codes:
+  // -1 step budget, -2 invalid rate/time, -3 resolution, -4 step size/error,
+  // -5 Newton failure, -6 composition or energy ledger, -7 final PH.
+  int status, steps, evaluations, jacobians, order, error_tests, convergence_failures;
+  double max_error, repair_kmol_kg, mass_defect_kg_m3;
+  double temperature_k, density_kg_m3, cp_j_kg_k, heat_j_m3;
+};
+struct Interval {
+  Recovery initial;
+  int closure, max_steps;
+  double atol_kmol_kg;
+  const double *duration_s;
+  double *mass_fraction; // output [count, species]
+  double *initial_rate_kmol_kg_s; // optional diagnostic [count, species]
+  Report *report; // one per row. Only status==0 permits publication.
+};
+
+// Capacity in doubles, not bytes. A pool smaller than the number of queries
+// is reused in the same launch. No controller state survives across rows.
+std::size_t worker_size(const Table &table) noexcept;
+bool advance(const Table &table,const Interval &interval,double *work,
+             std::size_t capacity,void *stream) noexcept;
 
 } // namespace hundun::detail::device::gas
