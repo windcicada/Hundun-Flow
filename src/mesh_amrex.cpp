@@ -22,6 +22,9 @@ ax::Geometry geometry(const GasCase& c) {
 }
 ax::AmrInfo options(const GasCase& c) {
   ax::AmrInfo info;
+  info.max_level=c.amr.refine?1:0;
+  const auto n=c.mesh.exact_cells;
+  info.ref_ratio={ax::IntVect(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1)};
   info.max_grid_size={ax::IntVect(c.amr.block)};
   info.blocking_factor={ax::IntVect(1)};
   info.refine_grid_layout=false;
@@ -52,9 +55,25 @@ void GasHierarchy::start() {
   SetBoxArray(0,ba);
   SetDistributionMap(0,dm);
   MakeNewLevelFromScratch(0,0.,ba,dm);
+  if(input.amr.refine) {
+    const auto lo=input.amr.lower,hi=input.amr.upper;
+    ax::BoxArray fine(ax::Box({lo.x,lo.y,lo.z},{hi.x-1,hi.y-1,hi.z-1}));
+    fine.maxSize(ax::IntVect(input.amr.block)/refRatio(0));
+    fine.refine(refRatio(0));
+    ax::DistributionMapping distribution(fine);
+    SetFinestLevel(1);
+    SetBoxArray(1,fine);
+    SetDistributionMap(1,distribution);
+    MakeNewLevelFromScratch(1,0.,fine,distribution);
+    interfaces();
+    average(0);
+  }
   run.ledger.initial=inventory();
   run.ledger.boundary.resize(width);
   run.ledger.roundoff.resize(width+1);
+  if(!run.rank && finestLevel())
+    std::printf("GAS fine_blocks=%ld fine_cells=%ld synchronized=1\n",
+                long(boxArray(1).size()),long(boxArray(1).numPts()));
   if(!run.rank)
     std::printf("GAS mesh=amrex dimensions=3 blocks=%ld ranks=%d fields=%d halo=%d\n",
                 long(ba.size()),run.size,width,halo);
@@ -108,48 +127,49 @@ double GasHierarchy::rate(int lev,unsigned s) {
   return maximum;
 }
 
-void GasHierarchy::fill(int lev,unsigned s,double) {
-  const auto t=MPI_Wtime();
-  levels[lev].stage(s).FillBoundary(Geom(lev).periodicity());
-  communication+=MPI_Wtime()-t;
-}
-
 Status GasHierarchy::advance(double cap) {
   const auto start=MPI_Wtime();
   const auto& control=input.control;
   auto& step=run.step;
   step={};
   step.boundary_change.resize(width);
-  const double first=rate(0,0);
+  const double first=ceiling(0);
   double dt=std::min(cap,control.cfl/first);
   for(;;) {
     if(!(dt>0.) || !std::isfinite(dt)) return {StatusCode::rejected_step,854U};
     ++attempts;
     std::fill(step.boundary_change.begin(),step.boundary_change.end(),0.);
     step.peak_cfl=dt*first;
+    if(correction) correction->setVal(0.);
     bool ok=true;
     for(unsigned s=0;s<3 && ok;++s) {
       const auto clock=gas_stage(s,control.time_s,dt);
-      if(s) step.peak_cfl=std::max(step.peak_cfl,dt*rate(0,s));
+      if(s) step.peak_cfl=std::max(step.peak_cfl,dt*ceiling(s));
       if(step.peak_cfl>1.) {ok=false;break;}
-      fill(0,s,clock.time_s);
-      auto& level=levels[0];
-      level.bad.setVal(0);
-      for(unsigned pass=0;;++pass) {
-        if(pass) {
-          ++replays;
-          level.bad.FillBoundary(Geom(0).periodicity());
+      for(int lev=0;lev<=finestLevel();++lev) fill(lev,s,clock.time_s);
+      for(int lev=0;lev<=finestLevel() && ok;++lev) {
+        auto& level=levels[lev];
+        level.bad.setVal(0);
+        for(unsigned pass=0;;++pass) {
+          if(pass) {
+            ++replays;
+            level.bad.FillBoundary(Geom(lev).periodicity());
+          }
+          if(!faces(lev,s,pass!=0,clock)) {ok=false;break;}
+          bool blocked=false;
+          if(update(lev,s,clock,blocked)) break;
+          if(!gas_retry(pass,control.scheme,blocked)) {ok=false;break;}
         }
-        if(!faces(0,s,pass!=0,clock)) {ok=false;break;}
-        bool blocked=false;
-        if(update(0,s,clock,blocked)) break;
-        if(!gas_retry(pass,control.scheme,blocked)) {ok=false;break;}
       }
-      if(ok) integrate(0,clock);
+      if(ok) for(int lev=0;lev<=finestLevel();++lev) {
+        integrate(lev,clock);
+        if(correction) accumulate(lev,clock);
+      }
     }
+    if(ok && correction) ok=synchronize();
     if(ok) {
-      auto& level=levels[0];
-      std::swap(level.state,level.work[0]);
+      for(int lev=0;lev<=finestLevel();++lev)
+        std::swap(levels[lev].state,levels[lev].work[0]);
       step.dt=dt;
       advance_seconds+=MPI_Wtime()-start;
       return {};

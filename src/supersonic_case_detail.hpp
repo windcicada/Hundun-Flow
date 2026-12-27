@@ -45,6 +45,8 @@ struct GasChannel final : SnapshotCoordinates {
 
 struct GasMeshPlan {
   int block{};  // zero keeps native fixed partitions
+  bool refine{};
+  Int3 lower{},upper{}; // half-open, level-zero index space
 };
 
 struct GasCase {

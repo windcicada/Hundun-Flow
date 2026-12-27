@@ -18,8 +18,12 @@ std::vector<double> GasHierarchy::inventory() const {
     for(ax::MFIter m(a);m.isValid();++m) {
       const auto src=a.const_array(m);
       const auto v=block_view(m.validbox(),m.fabbox(),Geom(l)).volume();
-      for(ax::BoxIterator it(m.validbox());it.ok();++it)
+      const bool masked=l<finestLevel();
+      const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
+      for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+        if(masked && !active(it())) continue;
         for(int k=0;k<width;++k) sums[k]+=v*src(it(),k);
+      }
     }
   }
   return {sums.begin(),sums.end()};
@@ -50,8 +54,8 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   sums.insert(sums.end(),log.initial.begin(),log.initial.end());
   sums.insert(sums.end(),log.boundary.begin(),log.boundary.end());
   ax::ParallelDescriptor::ReduceRealSum(sums.data(),int(sums.size()));
-  double cost[]{advance_seconds,communication,flux_seconds,io_seconds};
-  ax::ParallelDescriptor::ReduceRealMax(cost,4);
+  double cost[]{advance_seconds,communication,flux_seconds,io_seconds,sync_seconds};
+  ax::ParallelDescriptor::ReduceRealMax(cost,5);
   return output_collective_stage(run.comm,[&]() -> Status {
     if(run.rank) return {};
     const auto file=path/"balance.csv";
@@ -68,7 +72,7 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     std::ostringstream out;
     out<<std::setprecision(17);
     if(!std::filesystem::exists(path/"screen"))
-      out<<"step time_s dt_s cfl retries attempts replays advance_s exchange_s face_s write_s\n";
+      out<<"step time_s dt_s cfl retries attempts replays advance_s exchange_s face_s write_s sync_s\n";
     out<<step<<' '<<report.final_time<<' '<<run.step.dt<<' '<<run.step.peak_cfl<<' '
        <<log.retries<<' '<<attempts<<' '<<replays;
     for(double v:cost) out<<' '<<v;

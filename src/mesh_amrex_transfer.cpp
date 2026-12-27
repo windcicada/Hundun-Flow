@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "mesh_amrex_detail.hpp"
+
+#include <AMReX_FillPatchUtil.H>
+#include <AMReX_Interpolater.H>
+#include <AMReX_MultiFabUtil.H>
+#include <AMReX_PhysBCFunct.H>
+
+#include <algorithm>
+#include <cmath>
+
+namespace hundun::detail {
+
+void GasHierarchy::interfaces() {
+  leaf=ax::makeFineMask(levels[0].state,boxArray(1),refRatio(0),1,0);
+  correction=std::make_unique<ax::FluxRegister>(boxArray(1),DistributionMap(1),refRatio(0),1,width);
+}
+
+double GasHierarchy::ceiling(unsigned s) {
+  double peak{};
+  for(int l=0;l<=finestLevel();++l) peak=std::max(peak,rate(l,s));
+  return peak;
+}
+
+void GasHierarchy::fill(int lev,unsigned s,double t) {
+  const auto start=MPI_Wtime();
+  auto& data=levels[lev].stage(s);
+  if(!lev) data.FillBoundary(Geom(lev).periodicity());
+  else {
+    // Both inputs are stages at the same instant. Physical traces are
+    // computed only by the gas boundary kernel. No exterior cells are read.
+    ax::PhysBCFunctNoOp physical;
+    ax::Vector<ax::BCRec> bc(width);
+    for(auto& b:bc) for(int d=0;d<3;++d) {
+      const auto type=Geom(lev).isPeriodic(d)?ax::BCType::int_dir:ax::BCType::foextrap;
+      b.setLo(d,type);
+      b.setHi(d,type);
+    }
+    ax::FillPatchTwoLevels(data,t,{&levels[0].stage(s)},{t},{&data},{t},0,0,width,
+                           Geom(0),Geom(1),physical,0,physical,0,refRatio(0),
+                           &ax::pc_interp,bc,0);
+  }
+  communication+=MPI_Wtime()-start;
+}
+
+void GasHierarchy::average(unsigned s) {
+  ax::average_down(levels[1].stage(s),levels[0].stage(s),0,width,refRatio(0));
+}
+
+void GasHierarchy::accumulate(int lev,GasStage clock) {
+  const auto start=MPI_Wtime();
+  const auto& geometry=Geom(lev);
+  const auto view=block_view(geometry.Domain(),geometry.Domain(),geometry);
+  for(int d=0;d<3;++d) {
+    if(geometry.Domain().length(d)==1) continue;
+    const auto& f=levels[lev].flux[d];
+    const double factor=clock.integral_s()*view.area(d);
+    if(!lev) correction->CrseInit(f,d,0,0,width,-factor,ax::FluxRegister::ADD);
+    else correction->FineAdd(f,d,0,0,width,factor);
+  }
+  sync_seconds+=MPI_Wtime()-start;
+}
+
+bool GasHierarchy::synchronize() {
+  const auto start=MPI_Wtime();
+  correction->ClearInternalBorders(Geom(0));
+  correction->Reflux(levels[0].stage(3),1.,0,0,width,Geom(0));
+  average(3);
+  const bool valid=std::isfinite(rate(0,3));
+  sync_seconds+=MPI_Wtime()-start;
+  return valid;
+}
+
+}  // namespace hundun::detail

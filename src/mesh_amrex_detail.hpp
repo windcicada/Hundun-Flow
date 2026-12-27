@@ -8,6 +8,7 @@
 #include <AMReX_AmrCore.H>
 #include <AMReX_BoxIterator.H>
 #include <AMReX_MultiFab.H>
+#include <AMReX_FluxRegister.H>
 #include <AMReX_iMultiFab.H>
 
 namespace hundun::detail {
@@ -49,6 +50,14 @@ class GasHierarchy final : public ax::AmrCore {
   GasCase& input;
   const int width,halo;
   std::array<GasLevel,2> levels;
+  ax::iMultiFab leaf;
+  std::unique_ptr<ax::FluxRegister> correction;
+  double sync_seconds{};
+  void interfaces();
+  bool synchronize();
+  void accumulate(int lev,GasStage clock);
+  void average(unsigned stage);
+  double ceiling(unsigned stage);
   std::vector<GasFace> traces;
   std::vector<double> fractions,scratch;
   std::uint64_t attempts{}, replays{};

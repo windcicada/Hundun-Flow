@@ -162,8 +162,13 @@ void GasHierarchy::integrate(int lev,GasStage clock) {
         plane.setSmall(d,j);
         plane.setBig(d,j);
         const double scale=-side*clock.integral_s()*view.area(d);
-        for(ax::BoxIterator it(plane);it.ok();++it)
+        const auto active=lev<finestLevel()?leaf.const_array(m):ax::Array4<const int>{};
+        for(ax::BoxIterator it(plane);it.ok();++it) {
+          auto i=it();
+          if(side>0) --i[d];
+          if(lev<finestLevel() && !active(i)) continue;
           for(int k=0;k<width;++k) run.step.boundary_change[k]+=scale*a(it(),k);
+        }
       }
     }
   }

@@ -471,6 +471,7 @@ if(HUNDUN_ENABLE_AMREX)
   target_sources(hundun_solver PRIVATE
     src/mesh_amrex.cpp
     src/mesh_amrex_flux.cpp
+    src/mesh_amrex_transfer.cpp
     src/io_amrex.cpp)
   target_compile_definitions(hundun_solver PRIVATE HUNDUN_AMREX=1)
   target_link_libraries(hundun_solver PRIVATE AMReX::amrex_3d)
