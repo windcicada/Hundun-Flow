@@ -25,6 +25,7 @@ if(HUNDUN_ENABLE_CUDA OR HUNDUN_CUDA_ONLY)
   endif()
   add_library(hundun_cuda STATIC
     src/device_cuda.cu
+    src/device_pdf.cu
     src/device_pressure.cu
     src/device_resident.cu
   )
