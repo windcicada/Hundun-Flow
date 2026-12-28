@@ -584,8 +584,9 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         !read_time(reader, model.time) ||
         !read_thermophysics(reader, version, source, model.thermophysics) ||
         !reader.u16(data_count) || data_count > detail::kMaxReferencedFiles ||
-        !reader.byte(geometry_tag) || geometry_tag > 2U || !reader.choice(fluid_side) ||
-        (geometry_tag == 2U && (!patch_wire || has_spray || fluid_side != ImmersedFluidSide::outside)) ||
+        !reader.byte(geometry_tag) || geometry_tag > 3U || !reader.choice(fluid_side) ||
+        (geometry_tag == 3U && model.time.scheme != TimeScheme::cn_be) ||
+        (geometry_tag >= 2U && (!patch_wire || has_spray || fluid_side != ImmersedFluidSide::outside)) ||
         (version != kLegacyWireVersion && version != kLegacyPressureAlgorithmWireVersion &&
          !reader.choice(reconstruction_policy)) ||
         (geometry_tag == 0U && fluid_side != ImmersedFluidSide::outside) ||
@@ -611,8 +612,9 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
       }
       model.data_files.push_back(std::move(parsed));
     }
-    if (geometry_tag == 2U) {
+    if (geometry_tag >= 2U) {
       model.immersed_boundary = ImmersedBoundarySpec{{}, fluid_side, reconstruction_policy};
+      model.immersed_boundary->mirror_wall_pressure = geometry_tag == 3U;
     } else if (geometry_tag == 1U) {
       std::string path;
       fs::path parsed;
@@ -671,7 +673,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
       std::uint8_t marker_geometry = 0U;
       std::uint8_t has_inlets = 0U;
       if (!reader.byte(marker_geometry) || marker_geometry > 1U ||
-          (geometry_tag == 2U && !marker_geometry))
+          (geometry_tag >= 2U && !marker_geometry))
         return invalid_case(detail_wire);
       if (marker_geometry != 0U) {
         std::string path;

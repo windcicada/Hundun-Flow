@@ -25,14 +25,14 @@
 | [`include/app.hpp`](../include/app.hpp) | 约定应用驱动的创建、推进、故障上报和步末物理量报告。 | [`ProductDriver`](../include/app.hpp#L691)、[`DriverStepReport`](../include/app.hpp#L650) |
 | [`include/boundary.hpp`](../include/boundary.hpp) | 描述边界面、虚单元赋值和特征边界所需的热力学数据。 | [`BoundaryPlan`](../include/boundary.hpp#L142)、[`evaluate_nscbc`](../include/boundary.hpp#L880) |
 | [`include/cantera.hpp`](../include/cantera.hpp) | 配置 Cantera 机理、线程工作区及后端构造接口。 | [`make_cantera_backend`](../include/cantera.hpp#L159)、[`CanteraBackendConfig`](../include/cantera.hpp#L52) |
-| [`include/case.hpp`](../include/case.hpp) | 定义验证后的算例模型、时间控制与离散求解参数。 | [`ValidatedModel`](../include/case.hpp#L450)、[`CaseCompiler`](../include/case.hpp#L476) |
+| [`include/case.hpp`](../include/case.hpp) | 定义验证后的算例模型、时间控制与离散求解参数。 | [`ValidatedModel`](../include/case.hpp#L453)、[`CaseCompiler`](../include/case.hpp#L479) |
 | [`include/chemistry.hpp`](../include/chemistry.hpp) | 核对组分顺序及材料身份，约定混合物热化学焓与积分请求。 | [`validate_composition_identity`](../include/chemistry.hpp#L107)、[`mixture_total_thermochemical_enthalpy_j_per_kg`](../include/chemistry.hpp#L164) |
 | [`include/combustion.hpp`](../include/combustion.hpp) | 约定燃烧闭合、PaSR 反应份额及随机场公共源项。 | [`evaluate_combustion_closure`](../include/combustion.hpp#L295)、[`evaluate_pasr_reacting_fraction`](../include/combustion.hpp#L219) |
 | [`include/execution.hpp`](../include/execution.hpp) | 定义时间层、试算提交协议、离散面重构分支和通量写入权。 | [`StateLayers`](../include/execution.hpp#L1102)、[`AttemptTransaction`](../include/execution.hpp#L1187) |
 | [`include/field.hpp`](../include/field.hpp) | 登记场的布局、位置和存储属性，向计划编译器提供字段模式。 | [`FieldRegistry`](../include/field.hpp#L41)、[`FieldDescriptor`](../include/field.hpp#L17) |
 | [`include/flow.hpp`](../include/flow.hpp) | 汇合动量、压力校正、能量及组分方程的输入、工作区和结果类型。 | [`PressureVelocityCoupler`](../include/flow.hpp#L4254)、[`solve_momentum_predictor`](../include/flow.hpp#L4734) |
-| [`include/ibm.hpp`](../include/ibm.hpp) | 声明浸入边界行、压力算子、几何接口及表面力积分。 | [`IbmEquationInterfacePlan`](../include/ibm.hpp#L666)、[`IbmPressureOperator`](../include/ibm.hpp#L1134) |
-| [`include/initialization.hpp`](../include/initialization.hpp) | 约定冷启动运动学投影的输入、准备、求解和候选状态证明。 | [`FreshStartKinematicProjectionPlan`](../include/initialization.hpp#L205)、[`FreshStartKinematicProjectionSpec`](../include/initialization.hpp#L23) |
+| [`include/ibm.hpp`](../include/ibm.hpp) | 声明浸入边界行、压力算子、几何接口及表面力积分。 | [`IbmEquationInterfacePlan`](../include/ibm.hpp#L666)、[`IbmPressureOperator`](../include/ibm.hpp#L1137) |
+| [`include/initialization.hpp`](../include/initialization.hpp) | 约定冷启动运动学投影的输入、准备、求解和候选状态证明。 | [`FreshStartKinematicProjectionPlan`](../include/initialization.hpp#L208)、[`FreshStartKinematicProjectionSpec`](../include/initialization.hpp#L23) |
 | [`include/io.hpp`](../include/io.hpp) | 约定运行证据、重启动镜像和已提交场快照的读写计划。 | [`IoServicePlan`](../include/io.hpp#L65)、[`RestartImage`](../include/io.hpp#L285) |
 | [`include/linear.hpp`](../include/linear.hpp) | 公开 Krylov 迭代、预条件和多重网格的求解与工作区接口。 | [`solve_fgmres`](../include/linear.hpp#L1076)、[`solve_pcg`](../include/linear.hpp#L1070) |
 | [`include/mesh.hpp`](../include/mesh.hpp) | 定义笛卡尔轴度量、STL 扫描、几何计划和 CPU 分块。 | [`CartesianGeometryPlan`](../include/mesh.hpp#L57)、[`StlScanPlan`](../include/mesh.hpp#L180) |
@@ -177,7 +177,7 @@
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
 | [`src/discrete_cartesian.cpp`](../src/discrete_cartesian.cpp) | 编译笛卡尔离散核，计算梯度及单元对流 CFL。 | [`CartesianKernelPlan::compile`](../src/discrete_cartesian.cpp#L588)、[`cartesian_gradient`](../src/discrete_cartesian.cpp#L768) |
-| [`src/discrete_cartesian_detail.hpp`](../src/discrete_cartesian_detail.hpp) | 由网格度量定位面和中心，在非均匀网格上插值。 | [`metric_interpolate_face`](../src/discrete_cartesian_detail.hpp#L196)、[`metric_face`](../src/discrete_cartesian_detail.hpp#L148) |
+| [`src/discrete_cartesian_detail.hpp`](../src/discrete_cartesian_detail.hpp) | 由网格度量定位面和中心，在非均匀网格上插值。 | [`metric_interpolate_face`](../src/discrete_cartesian_detail.hpp#L207)、[`metric_face`](../src/discrete_cartesian_detail.hpp#L148) |
 | [`src/discrete_diffusion.cpp`](../src/discrete_diffusion.cpp) | 计算对流、扩散与混合物面输运，记录限制分支供线性化使用。 | [`cartesian_diffusion`](../src/discrete_diffusion.cpp#L3136)、[`cartesian_mixture_transport`](../src/discrete_diffusion.cpp#L2935) |
 | [`src/discrete_diffusion_faces_detail.hpp`](../src/discrete_diffusion_faces_detail.hpp) | 准备标量面扩散系数，复用已计算的混合物输运数据。 | [`ScalarDiffusionFaces`](../src/discrete_diffusion_faces_detail.hpp#L10)、[`cached_mixture_transport`](../src/discrete_diffusion_faces_detail.hpp#L82) |
 | [`src/discrete_shared_faces_detail.hpp`](../src/discrete_shared_faces_detail.hpp) | 枚举单元共享的面，统一相邻方程访问的面索引。 | [`shared_cell_faces`](../src/discrete_shared_faces_detail.hpp#L11) |
@@ -214,14 +214,14 @@
 | [`src/flow_equations.cpp`](../src/flow_equations.cpp) | 编译方程组配置并组装连续性方程。 | [`EquationPlanSet::compile`](../src/flow_equations.cpp#L740)、[`assemble_continuity_impl`](../src/flow_equations.cpp#L1080) |
 | [`src/flow_face_flux.cpp`](../src/flow_face_flux.cpp) | 管理面质量通量写入、待提交状态和重启历史。 | [`FinalFaceFluxWriter::begin_pending`](../src/flow_face_flux.cpp#L571)、[`FinalFaceFluxWriter::initialize_restored_history`](../src/flow_face_flux.cpp#L726) |
 | [`src/flow_grid_detail.hpp`](../src/flow_grid_detail.hpp) | 提供分区网格视图和内部单元遍历。 | [`flow_grid`](../src/flow_grid_detail.hpp#L14)、[`flow_each`](../src/flow_grid_detail.hpp#L27) |
-| [`src/flow_ibm_equations.cpp`](../src/flow_ibm_equations.cpp) | 编译浸入边界源项及物理面通量映射，向方程补入对流修正。 | [`IbmEquationInterfacePlan::compile_sources`](../src/flow_ibm_equations.cpp#L904)、[`IbmPhysicalBoundaryFluxAuthority::compile`](../src/flow_ibm_equations.cpp#L383) |
+| [`src/flow_ibm_equations.cpp`](../src/flow_ibm_equations.cpp) | 编译浸入边界源项及物理面通量映射，向方程补入对流修正。 | [`IbmEquationInterfacePlan::compile_sources`](../src/flow_ibm_equations.cpp#L914)、[`IbmPhysicalBoundaryFluxAuthority::compile`](../src/flow_ibm_equations.cpp#L393) |
 | [`src/flow_ibm_force.cpp`](../src/flow_ibm_force.cpp) | 根据边界表面信息求力，并缓存已准备的受力结果。 | [`evaluate_surface_force`](../src/flow_ibm_force.cpp#L199)、[`FinalForceCache::prepare`](../src/flow_ibm_force.cpp#L358) |
 | [`src/flow_ibm_force_detail.hpp`](../src/flow_ibm_force_detail.hpp) | 核对受力字段及向量有效性，计算力矩所需的叉积。 | [`valid_force_field`](../src/flow_ibm_force_detail.hpp#L18)、[`force_cross`](../src/flow_ibm_force_detail.hpp#L35) |
 | [`src/flow_ibm_pressure.cpp`](../src/flow_ibm_pressure.cpp) | 将浸入边界约束接入压力算子和压力能量共享输入。 | [`IbmPressureOperator::bind_internal`](../src/flow_ibm_pressure.cpp#L114)、[`IbmPressureOperator::decorate_pressure_action`](../src/flow_ibm_pressure.cpp#L347) |
 | [`src/flow_ibm_scalar_transport_detail.hpp`](../src/flow_ibm_scalar_transport_detail.hpp) | 组织浸入边界标量输运的物理量、场视图和更新操作。 | [`IbmScalarTransport`](../src/flow_ibm_scalar_transport_detail.hpp#L10)、[`IbmScalarTransport::Quantity`](../src/flow_ibm_scalar_transport_detail.hpp#L12) |
 | [`src/flow_impedance_detail.hpp`](../src/flow_impedance_detail.hpp) | 保存阻抗边界参考值，装配出口压力响应并提交面速度。 | [`assemble_impedance`](../src/flow_impedance_detail.hpp#L185)、[`commit_impedance`](../src/flow_impedance_detail.hpp#L251) |
 | [`src/flow_inventory.cpp`](../src/flow_inventory.cpp) | 逐步积分物理随机场库存、分方向的开口通量和气相接受的交换量。 | [`report_inventory`](../src/flow_inventory.cpp#L47) |
-| [`src/flow_initialization.cpp`](../src/flow_initialization.cpp) | 编译、准备并核查新算例初速度的运动学投影。 | [`FreshStartKinematicProjectionPlan::compile`](../src/flow_initialization.cpp#L1800)、[`FreshStartKinematicProjectionPlan::prepare`](../src/flow_initialization.cpp#L2027) |
+| [`src/flow_initialization.cpp`](../src/flow_initialization.cpp) | 编译、准备并核查新算例初速度的运动学投影。 | [`FreshStartKinematicProjectionPlan::compile`](../src/flow_initialization.cpp#L1801)、[`FreshStartKinematicProjectionPlan::prepare`](../src/flow_initialization.cpp#L2031) |
 | [`src/flow_mass_source_detail.hpp`](../src/flow_mass_source_detail.hpp) | 检查质量源项的一致性，计算定密度载体质量。 | [`valid_mass_source`](../src/flow_mass_source_detail.hpp#L16)、[`fixed_density_carrier_mass`](../src/flow_mass_source_detail.hpp#L8) |
 | [`src/flow_mixture_bound_detail.hpp`](../src/flow_mixture_bound_detail.hpp) | 检测混合物标量越界并选择需要上风修正的输运行。 | [`constrain_mixture_bounds`](../src/flow_mixture_bound_detail.hpp#L27)、[`requires_upwind_bound`](../src/flow_mixture_bound_detail.hpp#L12) |
 | [`src/flow_mixture_enthalpy_convection_detail.hpp`](../src/flow_mixture_enthalpy_convection_detail.hpp) | 按混合物组成计算焓对流的面贡献及增量。 | [`MixtureEnthalpyConvection`](../src/flow_mixture_enthalpy_convection_detail.hpp#L20)、[`MixtureEnthalpyConvection::face_delta_impl`](../src/flow_mixture_enthalpy_convection_detail.hpp#L84) |

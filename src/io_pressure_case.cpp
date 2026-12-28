@@ -110,7 +110,7 @@ void write_pressure(const Setup& s,const Path& staging) {
   out<<R"(,"max_growth_ratio":)"<<s.max_growth<<R"(,"focus_regions":[],"data_files":[],"immersed_boundary":)";
   if(s.marker_digest.empty()) out<<"null";
   else out<<R"({"fluid_side":"outside","geometry_mode":"imported_cartesian_marker",)"
-          <<R"("marker_file":"fluid.d","reconstruction_policy":"adaptive_order"})";
+          <<R"("marker_file":"fluid.d","reconstruction_policy":"adaptive_order","wall_pressure":"face_neumann"})";
   out<<R"(,"limits":{"max_global_cells":4294967296,"max_memory_bytes_per_rank":17179869184}},
 "flow":{"model":"single_phase_low_mach_compressible","pressure_reference":"boundary_absolute","reacting":true},
 "solver":{"coupling":"CN_BE","pressure_correctors":2},

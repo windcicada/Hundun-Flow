@@ -329,6 +329,21 @@ mpiexec -n 2 /path/to/hundun run demo/density --config demo/density/run.json
 
 程序生成 `fluid.d` 并记录摘要。两端从这份标记识别壁面，压力基执行浸入边界重构，密度基按流体一侧求壁面通量。求解用的实际体积由标记的流体单元组成，曲壁在这里是阶梯近似。`FluidMask` 区分流固，`vtkGhostType` 只区分重复点。读入工具交叉核对掩膜、网格和输出，排除固区后统计。改变壁面后重新准备算例，不能直接续用旧检查点。本入口暂不支持标记与喷雾或 AMR 联用，原有使用真实三角面的功能另行保留。
 
+### 压力基的整格固壁
+
+新建的压力基算例在仅由单元标记定义的几何上使用 `wall_pressure="face_neumann"`。初始速度投影、动量压力项、速度修正和压力功均在固壁处反射流体单元中心，并令镜像压力等于流体格压力。第一个流体内面的压力插值使用同一边界。镜像距离由流体格宽确定，避免使用固体格宽。两侧均为固壁时，该方向压力梯度为零。壁面法向质量通量保持原约束。内置实体与外壁的黏性牵引仍有各自的离散。
+
+原生 `case.json` 中 `mesh.immersed_boundary` 的几何标识 2 保留原单侧差分。新生成的仅标记几何含 `"wall_pressure":"face_neumann"`，对应 MPI 编码 3，适用于 CN/BE 静止整格壁。新旧方案有不同的检查点身份。旧档接续应继续使用原准备目录。STL 和原分区算法保持各自的处理。
+
+可在同一开口流道上用[外壁与内置实体比较](../tests/integration/combustor_wall.py)核查。以下 `fresh-work` 由前述 `combustor_grid.py` 生成，须加 `--mass-flow`，两个工作目录应尚无输出。此处只改实体的表示，比较共同流体单元上的物理量。
+
+```bash
+python3 -B tests/integration/combustor_wall.py prepare /path/to/hundun tools/combustor_mesh.py fresh-work fluid-only
+mpiexec -n 2 /path/to/hundun start fresh-work/pressure
+mpiexec -n 2 /path/to/hundun start fluid-only/pressure
+python3 -B tests/integration/combustor_wall.py compare fresh-work fluid-only
+```
+
 ## 检查结果与接续
 
 `material.json` 的 `visit` 段按物理量和原物种名给出 VisIt 字段。两种路线都读绝对静压 `Pressure`，单位 Pa。压力基另有相对压力和比焓，密度基另有单位体积总能量。质量分数的 `null` 仅指压力基最后一个闭合组分，按 1 减独立组分之和恢复，不截断负值。映射示例为 `CH2(S)` 对应 `CH2_S_` 或 `Y_CH2_S_`。

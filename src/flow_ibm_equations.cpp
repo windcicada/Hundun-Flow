@@ -146,9 +146,9 @@ std::int32_t normal_index(Int3 face, CartesianAxis axis) noexcept {
 // REFERENCE pressure_delta_core mirrors the adjacent fluid difference across
 // a cut face. Sum the two half differences before converting to Cartesian
 // coordinates. Apply each cut axis once, including a one-cell fluid gap.
-double reference_pressure_link_correction(const CartesianKernelPlan& kernels,
+double pressure_difference_correction(const CartesianKernelPlan& kernels,
     const EBTopology& topology, const ImmersedLink& link,
-    ConstFieldView pressure) noexcept {
+    ConstFieldView pressure, IbmPressureGradientKind kind) noexcept {
   const auto axis = interface_face(link).axis;
   const unsigned a = static_cast<unsigned>(axis);
   const Int3 cell = link.fluid_local_index;
@@ -167,6 +167,16 @@ double reference_pressure_link_correction(const CartesianKernelPlan& kernels,
       ? detail::metric_derivative_weights<true>(kernels, a, n)
       : detail::metric_derivative_weights<false>(kernels, a, n);
   const double original = weights.minus * pm + weights.centre * pc + weights.plus * pp;
+  if (kind == IbmPressureGradientKind::face_neumann) {
+    // Match the ordinary wall ghost, not the arbitrary width of the
+    // inactive cell. Apply the same three-point derivative with p_g=p_c
+    // at the reflected centre. A channel one cell wide has zero gradient.
+    if (!fm && !fp) return -original;
+    const double gap = std::abs(detail::centre_coordinate(kernels, axis, n + (fp ? 1 : -1))
+                              - detail::centre_coordinate(kernels, axis, n));
+    return detail::reflected_derivative(kernels, axis, n, gap, fp ? pp - pc : pc - pm)
+         - original;
+  }
   const double dm = fm ? pc - pm : fp ? pp - pc : 0.0;
   const double dp = fp ? pp - pc : fm ? pc - pm : 0.0;
   const double desired = (dm + dp) /
@@ -911,7 +921,11 @@ Status IbmEquationInterfacePlan::compile_sources(
     IbmEquationInterfacePlan& out,
     IbmPressureGradientKind pressure_gradient) noexcept {
   if (pressure_gradient != IbmPressureGradientKind::quadratic_neumann &&
-      pressure_gradient != IbmPressureGradientKind::reference_fluid_delta)
+      pressure_gradient != IbmPressureGradientKind::reference_fluid_delta &&
+      pressure_gradient != IbmPressureGradientKind::face_neumann)
+    return {StatusCode::invalid_plan, kIbmEquationPlan};
+  if (pressure_gradient == IbmPressureGradientKind::face_neumann &&
+      (inlet_states.size || mass_flux_sources.size))
     return {StatusCode::invalid_plan, kIbmEquationPlan};
   if (!valid_plan_inputs(kernels, topology, boundary, metric) ||
       (mass_flux_sources.size != 0U && mass_flux_sources.data == nullptr) ||
@@ -928,6 +942,8 @@ Status IbmEquationInterfacePlan::compile_sources(
   fingerprint = mix(fingerprint, topology.geometry_revision());
   if (pressure_gradient == IbmPressureGradientKind::reference_fluid_delta)
     fingerprint = mix(fingerprint, UINT64_C(0x434f415354504431));
+  if (pressure_gradient == IbmPressureGradientKind::face_neumann)
+    fingerprint = mix(fingerprint, UINT64_C(0x464143454e45554d));
   if (fingerprint == 0U) fingerprint = 1U;
   IbmEquationInterfacePlan candidate;
   candidate.kernels_ = &kernels;
@@ -1997,7 +2013,7 @@ Status IbmEquationInterfacePlan::constrain_momentum(
       !detail::valid_cell_view(system.residual, cells, 0U, 3U))
     return status ? Status{StatusCode::invalid_plan, kIbmEquationApply}
                   : status;
-  const bool reference_delta = pressure_gradient_ == IbmPressureGradientKind::reference_fluid_delta;
+  const bool use_difference = pressure_gradient_ != IbmPressureGradientKind::quadratic_neumann;
   const Span<const ImmersedLink> links = topology_->links();
   const Span<const IbmInterfaceLinkMetric> physical_links = metric_->links();
   const Span<const BoundaryStencilLink> rows = boundary_->links();
@@ -2022,15 +2038,15 @@ Status IbmEquationInterfacePlan::constrain_momentum(
     const Int3 cell = link.fluid_local_index;
     const WallLinearization linearization = wall_linearization_[index];
     double pressure_ghost = 0.0;
-    if (status && !reference_delta)
+    if (status && !use_difference)
       status = evaluate_quadratic_row(
           boundary_->reconstruction(), row.zero_normal_value_row,
           pressure_perturbation, 0U, 0.0, 0.0, pressure_ghost);
     const double solid_pressure =
         pressure_perturbation.unchecked(link.solid_local_index, 0U);
     const double pressure_gradient_correction =
-        reference_delta ? reference_pressure_link_correction(*kernels_, *topology_, link,
-                                                     pressure_perturbation) :
+        use_difference ? pressure_difference_correction(
+            *kernels_, *topology_, link, pressure_perturbation, pressure_gradient_) :
         linearization.solid_pressure_derivative_weight *
         (pressure_ghost - solid_pressure);
     const double pressure_force_correction =
@@ -2075,9 +2091,8 @@ Status IbmEquationInterfacePlan::constrain_momentum(
       const double regular_cross_residual =
           (positive_face(link.direction) ? -1.0 : 1.0) *
           cartesian_cross * link.cartesian_control_face_area;
-      // The active IBM pressure graph deletes this fluid--solid Cartesian
-      // face. Replace the ordinary solid value by the same quadratic
-      // zero-normal ghost consumed by both PISO corrections.
+      // Replace the solid contribution with the same wall derivative used
+      // for the velocity correction and pressure work.
       const double pressure_correction =
           component == static_cast<std::uint8_t>(face.axis)
               ? pressure_force_correction
@@ -2160,7 +2175,7 @@ Status IbmEquationInterfacePlan::correct_pressure_gradient(
       detail::field_views_overlap(pressure, as_const(gradient)))
     return status ? Status{StatusCode::invalid_plan, kIbmEquationApply}
                   : status;
-  const bool reference_delta = pressure_gradient_ == IbmPressureGradientKind::reference_fluid_delta;
+  const bool use_difference = pressure_gradient_ != IbmPressureGradientKind::quadratic_neumann;
   const Span<const ImmersedLink> links = topology_->links();
   const Span<const BoundaryStencilLink> rows = boundary_->links();
   if (wall_linearization_.size() != rows.size)
@@ -2174,14 +2189,15 @@ Status IbmEquationInterfacePlan::correct_pressure_gradient(
     const InterfaceFace face = interface_face(link);
     const std::uint8_t component = static_cast<std::uint8_t>(face.axis);
     double ghost = 0.0;
-    if (!reference_delta)
+    if (!use_difference)
       status = evaluate_quadratic_row(
           boundary_->reconstruction(), row.zero_normal_value_row, pressure, 0U,
           0.0, 0.0, ghost);
     const double solid =
         pressure.unchecked(link.solid_local_index, 0U);
     const double correction =
-        reference_delta ? reference_pressure_link_correction(*kernels_, *topology_, link, pressure) :
+        use_difference ? pressure_difference_correction(
+            *kernels_, *topology_, link, pressure, pressure_gradient_) :
         linearization.solid_pressure_derivative_weight *
         (ghost - solid);
     const double value =
@@ -2215,7 +2231,7 @@ Status IbmEquationInterfacePlan::correct_pressure_work(
       detail::field_views_overlap(velocity, as_const(rate)))
     return status ? Status{StatusCode::invalid_plan, kIbmEquationApply}
                   : status;
-  const bool reference_delta = pressure_gradient_ == IbmPressureGradientKind::reference_fluid_delta;
+  const bool use_difference = pressure_gradient_ != IbmPressureGradientKind::quadratic_neumann;
   const Span<const ImmersedLink> links = topology_->links();
   const Span<const BoundaryStencilLink> rows = boundary_->links();
   if (wall_linearization_.size() != rows.size)
@@ -2229,13 +2245,14 @@ Status IbmEquationInterfacePlan::correct_pressure_work(
     const std::uint8_t component = static_cast<std::uint8_t>(face.axis);
     const WallLinearization linearization = wall_linearization_[index];
     double ghost = 0.0;
-    if (!reference_delta)
+    if (!use_difference)
       status = evaluate_quadratic_row(
           boundary_->reconstruction(), row.zero_normal_value_row, pressure, 0U,
           0.0, 0.0, ghost);
     const double solid = pressure.unchecked(link.solid_local_index, 0U);
     const double pressure_gradient_correction =
-        reference_delta ? reference_pressure_link_correction(*kernels_, *topology_, link, pressure) :
+        use_difference ? pressure_difference_correction(
+            *kernels_, *topology_, link, pressure, pressure_gradient_) :
         linearization.solid_pressure_derivative_weight * (ghost - solid);
     const double velocity_normal =
         velocity.unchecked(link.fluid_local_index, component);

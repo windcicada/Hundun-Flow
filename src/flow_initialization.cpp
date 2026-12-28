@@ -668,6 +668,7 @@ struct FreshStartKinematicProjectionPlan::Impl {
   PlanFingerprint solved_chi_owned_hash{};
   double initial_continuity_maximum{};
   bool bypass_no_immersed{};
+  bool mirror_wall_pressure{};
   bool candidate_consumed{true};
 
   Impl() noexcept {
@@ -1949,6 +1950,7 @@ Status FreshStartKinematicProjectionPlan::compile(
     candidate->services = services;
     candidate->workspace = workspace;
     candidate->bypass_no_immersed = empty_activity(spec.activity);
+    candidate->mirror_wall_pressure = spec.mirror_wall_pressure;
     try {
       candidate->rank_hashes.resize(static_cast<std::size_t>(size));
     } catch (const std::bad_alloc &) {
@@ -1987,6 +1989,8 @@ Status FreshStartKinematicProjectionPlan::compile(
   plan_hash = mix(plan_hash, candidate->red.component_graph);
   plan_hash = mix(plan_hash, candidate->mg_activity.collective_fingerprint);
   plan_hash = mix(plan_hash, static_cast<std::uint8_t>(spec.route));
+  if (spec.mirror_wall_pressure)
+    plan_hash = mix(plan_hash, UINT64_C(0x464143454e45554d));
   candidate->red.plan = finish(plan_hash);
   candidate->red.boundary_semantics =
       candidate->pressure_boundary.certificate().semantic;
@@ -2555,6 +2559,9 @@ double masked_gradient_component(const Implementation &impl, ConstFieldView chi,
   const double neighbour_location = detail::centre_coordinate(
       *impl.kernels, axis, axis_value(cell, axis) + direction);
   const double distance = std::abs(neighbour_location - centre_location);
+  if (impl.mirror_wall_pressure)
+    return detail::reflected_derivative(*impl.kernels, axis, axis_value(cell, axis),
+        distance, high ? neighbour - centre : centre - neighbour);
   return high ? (neighbour - centre) / distance
               : (centre - neighbour) / distance;
 }

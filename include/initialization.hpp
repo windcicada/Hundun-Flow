@@ -35,6 +35,9 @@ struct FreshStartKinematicProjectionSpec {
   double compatibility_relative_tolerance{1.0e-12};
   double continuity_absolute_tolerance{1.0e-12};
   double continuity_relative_tolerance{1.0e-10};
+  // Use the same reflected cell centre as the pressure projection on exact
+  // Cartesian wall faces. Preserve the one-sided rule for general cut cells.
+  bool mirror_wall_pressure{};
 };
 
 // All services are borrowed and must outlive the plan.  operator_halo is

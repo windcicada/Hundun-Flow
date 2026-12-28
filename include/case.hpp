@@ -258,6 +258,9 @@ struct ImmersedBoundarySpec {
   // This selects explicit Cartesian face wall geometry instead of STL scans.
   std::optional<std::filesystem::path> marker_file;
   PlanFingerprint marker_fingerprint{};
+  // Pressure at a stationary grid-aligned wall uses the reflected owner.
+  // Absent on older marker decks and on STL or COAST geometry.
+  bool mirror_wall_pressure{};
 };
 
 struct ScalarBoundarySpec {

@@ -1180,9 +1180,11 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   }
   if (status && immersed) {
     candidate->ibm_equations.emplace();
-    const auto pressure_gradient = model.time.scheme == TimeScheme::cn_be
-        ? IbmPressureGradientKind::reference_fluid_delta
-        : IbmPressureGradientKind::quadratic_neumann;
+    auto pressure_gradient = IbmPressureGradientKind::quadratic_neumann;
+    if (model.time.scheme == TimeScheme::cn_be)
+      pressure_gradient = model.immersed_boundary->mirror_wall_pressure
+          ? IbmPressureGradientKind::face_neumann
+          : IbmPressureGradientKind::reference_fluid_delta;
     if (model.patch_inlets)
       status = IbmEquationInterfacePlan::compile(
           candidate->equations.kernels(), *candidate->topology,
@@ -1732,6 +1734,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       fresh_spec.boundary = &candidate->boundary;
       fresh_spec.patch = candidate->patch;
       fresh_spec.activity = activity;
+      fresh_spec.mirror_wall_pressure = candidate->ibm_equations &&
+          candidate->ibm_equations->mirrors_wall_pressure();
       fresh_spec.route =
           FreshStartProjectionLinearRoute::native_mg_fgmres;
       fresh_spec.solve = {1.0e-13,

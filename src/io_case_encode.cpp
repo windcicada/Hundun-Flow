@@ -243,6 +243,9 @@ Status serialize_model(const ValidatedModel& model,
     const bool marker_geometry = model.immersed_boundary &&
         model.immersed_boundary->marker_file.has_value();
     const bool has_stl = model.immersed_boundary && !model.immersed_boundary->stl_file.empty();
+    const bool mirror = model.immersed_boundary && model.immersed_boundary->mirror_wall_pressure;
+    if (mirror && (has_stl || !marker_geometry || model.time.scheme != TimeScheme::cn_be))
+      return invalid_case(detail_wire);
     if (model.immersed_boundary && !has_stl &&
         (!marker_geometry || model.spray ||
          model.immersed_boundary->fluid_side != ImmersedFluidSide::outside))
@@ -425,7 +428,9 @@ Status serialize_model(const ValidatedModel& model,
     write_thermophysics(writer, model.thermophysics);
     writer.u16(static_cast<std::uint16_t>(model.data_files.size()));
     // Existing no-wall (0) and STL with optional markers (1) are unchanged.
-    writer.byte(has_stl ? 1U : marker_geometry ? 2U : 0U);
+    // 2 retains the historical marker pressure differences. 3 reflects
+    // pressure at the Cartesian face and has a distinct restart identity.
+    writer.byte(has_stl ? 1U : mirror ? 3U : marker_geometry ? 2U : 0U);
     writer.choice(model.immersed_boundary ? model.immersed_boundary->fluid_side
                                          : ImmersedFluidSide::outside);
     writer.choice(model.immersed_boundary ? model.immersed_boundary->reconstruction_policy

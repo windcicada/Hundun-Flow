@@ -392,6 +392,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
         yyjson_obj_get(mesh, "immersed_boundary");
     yyjson_val* stl_file = nullptr;
     std::optional<std::string_view> marker_file;
+    bool mirror_wall_pressure = false;
     ImmersedFluidSide immersed_fluid_side{ImmersedFluidSide::outside};
     IbmReconstructionPolicy immersed_reconstruction_policy{
         IbmReconstructionPolicy::strict_quadratic};
@@ -401,7 +402,13 @@ Status compile_on_root(const fs::path& case_root, int rank,
       const bool explicit_policy = object_has_exact_keys(
           immersed_boundary,
           {"stl_file", "fluid_side", "reconstruction_policy"});
-      const bool marker_only = object_has_exact_keys(
+      mirror_wall_pressure = object_has_exact_keys(immersed_boundary,
+          {"fluid_side", "reconstruction_policy", "geometry_mode", "marker_file", "wall_pressure"});
+      if (mirror_wall_pressure &&
+          (string_value(immersed_boundary, "wall_pressure") != "face_neumann" ||
+           model.time.scheme != TimeScheme::cn_be))
+        return invalid_case(detail_json_value);
+      const bool marker_only = mirror_wall_pressure || object_has_exact_keys(
           immersed_boundary, {"fluid_side", "reconstruction_policy", "geometry_mode", "marker_file"});
       const bool imported_geometry = marker_only || object_has_exact_keys(
           immersed_boundary, {"stl_file", "fluid_side", "reconstruction_policy",
@@ -679,7 +686,9 @@ Status compile_on_root(const fs::path& case_root, int rank,
       // surface for parcel impacts or separate STL reference to validate.
       model.immersed_boundary = ImmersedBoundarySpec{
           {}, immersed_fluid_side, immersed_reconstruction_policy};
+      model.immersed_boundary->mirror_wall_pressure = mirror_wall_pressure;
       hash.text("cartesian-marker-only");
+      if (mirror_wall_pressure) hash.text("face-neumann");
       hash.integer(case_id::encode(immersed_reconstruction_policy));
     } else {
       hash.text("no-immersed-boundary");

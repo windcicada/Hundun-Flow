@@ -38,7 +38,8 @@ Status ProductDriver::Impl::Trial::solve_cn_pressure(CnSweep& cn, unsigned cold_
           velocity_history.accepted, as_const(trial_pressure),
           attempt_pressure_reference, step.dt,
           as_const(provisional_flux), rows, observed, &faces,
-          coupled_mass_source, step.generation, fixed_eos, projection))
+          coupled_mass_source, step.generation, fixed_eos, projection,
+          product.ibm_equations && product.ibm_equations->mirrors_wall_pressure()))
     probe_status = {StatusCode::invalid_plan, 17778};
   PressureCorrectionBoundaryPlan cold_boundary;
   if (probe_status)

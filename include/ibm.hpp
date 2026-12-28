@@ -660,7 +660,7 @@ struct IbmCellEquationView {
 // Cold REFERENCE coupling uses fluid-side pressure differences at cut faces;
 // the quadratic Neumann reconstruction remains the default for other methods.
 enum class IbmPressureGradientKind : std::uint8_t {
-  quadratic_neumann, reference_fluid_delta
+  quadratic_neumann, reference_fluid_delta, face_neumann
 };
 
 class IbmEquationInterfacePlan {
@@ -766,6 +766,9 @@ class IbmEquationInterfacePlan {
   Status add_source_mechanical_pressure_work_correction(
       const EquationStateView& state, FieldView output,
       KernelBox box = {}) const noexcept;
+  bool mirrors_wall_pressure() const noexcept {
+    return pressure_gradient_ == IbmPressureGradientKind::face_neumann;
+  }
   bool has_inlet_sources() const noexcept {
     return inlet_state_bound_ && !prescribed_interface_fluxes_.empty();
   }

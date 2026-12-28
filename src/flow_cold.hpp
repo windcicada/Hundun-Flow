@@ -1436,7 +1436,8 @@ inline bool assemble_midpoint_cold_grid(
     std::vector<std::array<ColdPressureFace, 6>>* saved_faces = nullptr,
     ConservativeMassSourceView mass_source = {}, RevisionToken time = 0,
     bool fixed_pressure = false,
-    ColdProjection projection = ColdProjection::midpoint) {
+    ColdProjection projection = ColdProjection::midpoint,
+    bool mirror_wall_pressure = false) {
   const auto cells = patch.cells;
   const bool full_step = projection == ColdProjection::full_step;
   const double projection_dt = full_step ? dt : 0.5 * dt;
@@ -1595,10 +1596,18 @@ inline bool assemble_midpoint_cold_grid(
               // pressure change, matching f.projection in the correction.
               const double face_gradient = gradient(lo, hi);
               if (!full_step) {
+                // The first interior face uses the centred secant across
+                // each cell. On a grid-aligned wall, reflect the fluid centre
+                // and copy its pressure as at an exterior Neumann face.
+                const auto at_wall = [&](Int3 owner) {
+                  if (!mirror_wall_pressure) return face_gradient;
+                  return (pressure.unchecked(hi, 0) - pressure.unchecked(lo, 0)) /
+                         (distance + cell_width(kernels, axis, index(owner, a)));
+                };
                 const double lower_gradient = fluid(before)
-                    ? gradient(before, hi) : face_gradient;
+                    ? gradient(before, hi) : at_wall(lo);
                 const double upper_gradient = fluid(after)
-                    ? gradient(lo, after) : face_gradient;
+                    ? gradient(lo, after) : at_wall(hi);
                 f.mass_flux += 0.5 * dt * area *
                     (0.5 * (lower_gradient + upper_gradient) - face_gradient);
               }
