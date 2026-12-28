@@ -33,6 +33,7 @@ struct GasPort {
   GasWallLaw wall_law{GasWallLaw::resolved};
   unsigned sample_cell{1};   // counted inward, starting at the first fluid centre
   Span<const GasDrive> drive{};  // immutable data in physical time
+  bool isentropic{};  // finite wave at an outgoing characteristic port
 };
 
 // Bounds on grid planes. The occupied cell indices are [lower,upper).

@@ -73,6 +73,19 @@ def check(args, work):
                      ("energy", mass*(CP*400.+.5*45.**2))]:
         assert math.isclose(reverse[key], ref, rel_tol=1.e-8)
 
+    # A finite outgoing simple wave must leave without changing its trace.
+    # Check the negative x face and a transported scalar absent outside.
+    ratio = 1.12
+    speed = 35. + 2.*a*(math.sqrt(ratio)-1.)/(GAMMA-1.)
+    pressure = P*ratio**(GAMMA/(GAMMA-1.))
+    interior = state(-speed, pressure, ratio*T, fraction=.19)
+    port = dict(type="characteristic", wave="isentropic", state=state(-35.))
+    wave = probe(work, "wave", args, interior, port, wall)
+    flux = -speed*pressure/(R*ratio*T)
+    for key, ref in [("mass", flux), ("tracer", flux*.19),
+                     ("energy", flux*(CP*ratio*T+.5*speed**2))]:
+        assert math.isclose(wave[key], ref, rel_tol=1.e-8)
+
     # No pressure characteristic may enter at this plane.
     jet = state(1.6*a)
     outflow = probe(work, "exit", args, jet, dict(type="supersonic_inlet", state=jet),

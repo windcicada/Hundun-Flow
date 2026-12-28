@@ -109,8 +109,17 @@ bool port(Value obj,GasCase& c,unsigned side,GasPort& p,std::vector<double>& y) 
   GasRegion scratch;
   auto* ref=yyjson_obj_get(obj,"state");
   if(type=="supersonic_inlet" || type=="sonic_inlet" || type=="characteristic") {
-    if(!object_has_exact_keys(obj,{"type","state"}) ||
+    if(!gas_keys(obj,{"type","state","wave"}) ||
        !state(ref,c,scratch,&p.reference,&y)) return false;
+    if(yyjson_obj_get(obj,"wave")) {
+      if(type!="characteristic") return false;
+      const auto wave=string_value(obj,"wave");
+      if(wave=="isentropic") p.isentropic=true;
+      else if(wave!="linear") return false;
+#ifdef HUNDUN_AMREX_RUNNER
+      if(p.isentropic) return false;
+#endif
+    }
     p.kind=type=="characteristic"?GasPortKind::characteristic:
            type=="sonic_inlet"?GasPortKind::sonic_inlet:GasPortKind::supersonic_inlet;
     if(p.kind!=GasPortKind::characteristic && !imposed_inlet(p,side/2,side%2?1:-1)) return false;
