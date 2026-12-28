@@ -254,6 +254,7 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
     balance.insert(balance.end(),ledger.boundary.begin(),ledger.boundary.end());
     balance.push_back(ledger.wall);
     balance.insert(balance.end(),ledger.production.begin(),ledger.production.end());
+    balance.insert(balance.end(),ledger.phase.begin(),ledger.phase.end());
     std::vector<double> y(w-5);
     GasRecovery q;
     q.primitive.fractions={y.data(),y.size()};
@@ -302,8 +303,11 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
     if(a.rank) return {};
     const bool reacting=a.input.grid.reaction!=nullptr;
     auto source=[&](std::size_t k){ return reacting && k>=5?balance[3*w+1+k-5]:0.; };
+    auto phase=[&](std::size_t k) {
+      return ledger.phase.empty()?0.:balance[3*w+1+ledger.production.size()+k];
+    };
     auto error=[&](std::size_t k) {
-      return balance[k]-balance[w+k]-balance[2*w+k]-(k==1?balance[3*w]:0.)-source(k);
+      return balance[k]-balance[w+k]-balance[2*w+k]-(k==1?balance[3*w]:0.)-source(k)-phase(k);
     };
     if(monitor) {
       const auto path=options.run_directory/"screen";
@@ -332,13 +336,15 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
       const auto path=options.run_directory/"balance.csv";
       std::ostringstream log;
       if(!std::filesystem::exists(path))
-        log<<"step,time_s,quantity,initial,current,inward,wall,"<<(reacting?"chemistry,":"")<<"error\n";
+        log<<"step,time_s,quantity,initial,current,inward,wall,"<<(reacting?"chemistry,":"")
+           <<(ledger.phase.empty()?"":"phase,")<<"error\n";
       log<<std::setprecision(17);
       for(std::size_t k=0;k<w;++k) {
         log<<report.accepted_steps<<','<<report.final_time<<','
            <<(k==0?"mass":k<5?gas_fields[k].name:a.input.names[k-5])<<','<<balance[w+k]<<','<<balance[k]<<','
            <<balance[2*w+k]<<','<<(k==1?balance[3*w]:0.)<<',';
         if(reacting) log<<source(k)<<',';
+        if(!ledger.phase.empty()) log<<phase(k)<<',';
         log<<error(k)<<'\n';
       }
       if(!output_write_file(path,log.str(),true,&report.io_failure))

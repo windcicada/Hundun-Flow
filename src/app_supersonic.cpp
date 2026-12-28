@@ -120,6 +120,13 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
     status=sync_gas_solids(run);
     if(!status) return status;
   }
+  if(c.drops) {
+    status=initialize_gas_drops(run,options.case_root);
+    if(!status) return status;
+    if(!run.rank)
+      std::fprintf(stdout,"GAS spray=fixed vapor=%s exchange=total_energy wall=specular\n",
+                   c.names[c.vapor_slot].c_str());
+  }
   if(!options.restart_directory.empty()) {
     report.failure_phase=ApplicationFailurePhase::restart_load;
     status=read_gas_restart(run,options.restart_directory,report);
@@ -164,7 +171,7 @@ Status write_species(GasRun& run,const std::filesystem::path& root,ApplicationRu
         for(std::size_t k=0;k<n;++k) {
           const double flow=k+1<n?values[1+k]:double(inward);
           const double change=k+1<n?values[n+k]:double(reaction);
-          rows.push_back({c.names[k],flow,c.amr.spray.vapor==int(k)?values.back():0.,change});
+          rows.push_back({c.names[k],flow,c.vapor()==int(k)?values.back():0.,change});
           inward-=flow;
           reaction-=change;
         }
@@ -262,6 +269,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
         timer.phase(4);
         report.failure_phase=ApplicationFailurePhase::visit;
         result=write_gas_fields(run,options,report);
+        if(result && run.drops) result=write_gas_drops(run,root,report);
       }
       if(result && (due.monitor || due.diagnostics)) {
         timer.phase(5);

@@ -85,6 +85,9 @@ struct GasMeshPlan {
 
 struct GasCase {
   GasMeshPlan amr;
+  std::optional<SpraySpec> drops;
+  int vapor() const noexcept { return drops ? vapor_slot : amr.spray.vapor; }
+  int vapor_slot{-1};
   CartesianMeshSpec mesh;
   GasChannel channel;
   SupersonicGas gas;
@@ -129,6 +132,7 @@ struct GasCase {
 struct GasLedger {
   // Per-rank SI integrals; only accepted RK steps contribute.
   std::vector<double> initial, boundary, production;
+  std::vector<double> phase; // fixed mesh: mass, momentum, energy, independent species
   std::vector<double> roundoff; // boundary, wall impulse, production
   double wall{}, last_dt{};
   std::uint64_t retries{}, cuts{}, failed{}, shared{}, reduced{}, contacts{};
@@ -157,8 +161,10 @@ struct GasLedger {
 };
 
 class GasHierarchy;
+class GasDrops;
 struct GasRun {
   std::shared_ptr<GasHierarchy> hierarchy;
+  std::shared_ptr<GasDrops> drops;
   bool trace{};
   MPI_Comm comm{MPI_COMM_NULL};
   int rank{}, size{};
@@ -179,6 +185,11 @@ struct GasRun {
 
 Status read_gas_case(const std::filesystem::path& root, GasCase& input);
 Status initialize_gas(GasRun& run,const std::filesystem::path* field=nullptr);
+Status initialize_gas_drops(GasRun&,const std::filesystem::path&);
+Status write_gas_drops(GasRun&,const std::filesystem::path&,ApplicationRunReport&);
+RestartCellRecordsView gas_drops_snapshot(const GasRun&);
+std::size_t gas_drops_capacity(const GasRun&);
+Status restore_gas_drops(GasRun&,std::uint64_t,RestartCellRecordsView);
 #if defined(HUNDUN_AMREX)
 Status initialize_amrex(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&);
 Status advance_amrex(GasRun&,double,std::uint64_t);

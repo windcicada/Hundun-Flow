@@ -489,8 +489,7 @@ Setup read_setup(const Path& input,const Path& staging) {
     initial_regions(regions,mesh,s);
   boundaries(yyjson_obj_get(root,"boundaries"),s,mesh);
   if(auto* obstacles=yyjson_obj_get(root,"obstacles")) {
-    require((s.pressure_based || !yyjson_obj_get(root,"spray")) && !yyjson_obj_get(root,"amr"),
-            "marker walls with spray require the fixed pressure mesh");
+    require(!yyjson_obj_get(root,"amr"),"marker walls require a fixed grid");
     prepare_obstacles(obstacles,input.parent_path(),staging,mesh,s);
   } else prepare_inlets(mesh,s);
   transport(root,s);
@@ -532,8 +531,9 @@ Setup read_setup(const Path& input,const Path& staging) {
     prepare_spray(spray,staging,s,*gas.provider());
   }
   auto& h=s.hierarchy;
-  if(s.spray && !s.pressure_based) h.block_cells=s.spray->block_cells;
+  if(s.spray && !s.spray->fixed) h.block_cells=s.spray->block_cells;
   if(auto* amr=yyjson_obj_get(root,"amr")) {
+    require(!s.spray || !s.spray->fixed,"a fixed spray cannot use AMR");
     require(!s.pressure_based && s.axes_digest.empty() && only_keys(amr,{"block_cells","fine"}),
             "AMReX requires the density solver on a uniform grid");
     const auto block=count(amr,"block_cells");

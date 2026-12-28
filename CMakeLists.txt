@@ -413,6 +413,8 @@ set(hundun_solver_sources
   src/supersonic_wall.cpp
   src/supersonic_sweep.cpp
   src/supersonic_step.cpp
+  src/supersonic_drops.cpp
+  src/io_supersonic_drops.cpp
   src/supersonic_acoustic.cpp
   src/io_supersonic_velocity.cpp
   src/io_supersonic_restart.cpp

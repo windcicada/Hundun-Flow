@@ -95,6 +95,7 @@ struct SprayInput {
   double liquid_enthalpy{}, reference_k{};
   double max_cfl{0.5};
   int block_cells{16};
+  bool fixed{};
 };
 
 struct Region {

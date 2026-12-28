@@ -8,6 +8,7 @@
 #include "supersonic_face_detail.hpp"
 #include "supersonic_transport_detail.hpp"
 #include "supersonic_reaction_detail.hpp"
+#include "supersonic_source_detail.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -103,7 +104,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   const auto count=exchange?exchange->storage():n;
   const auto area=grid.area_m2;
   Status valid;
-  if (!(control.time_s>=0. && std::isfinite(control.time_s)) ||
+  if ((grid.source && control.acoustic) || !(control.time_s>=0. && std::isfinite(control.time_s)) ||
       !gas.thermo().fingerprint() || !state.data || !n || (n<2 && !reaction) ||
       dims.x < 1 || dims.y < 1 || dims.z < 1 ||
       n % dims.x || n / dims.x % dims.y || n / dims.x / dims.y != std::size_t(dims.z) ||
@@ -336,6 +337,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   double dt = initial_rate>0.?std::min(max_dt, control.cfl / initial_rate):max_dt;
   for (;;) {
     if (!(dt > 0.) || !std::isfinite(dt)) return kRetry;
+    detail::GasSourceTrial source(grid.source);
+    report.vapor_mass_kg = 0.;
     const GasConserved* base=state.data;
     sweep.dt=dt;
     report.wall_tails=0;
@@ -448,6 +451,14 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       if(grid.transport) grid.transport->integrate(clock.integral_s(),report.diffusion);
       current = next;
     }
+    if (accepted && grid.source) {
+      // restore() already populated the faces from RK stage three. Reject
+      // both participants if exchange or the following reaction fails.
+      const auto result = grid.source->prepare({faces_.data(), n}, {trial_.data(), n},
+                                               dt, report);
+      if (result.code == StatusCode::rejected_step) accepted = false;
+      else if (!result) return result;
+    }
     if(reaction && accepted) {
       // Stage 3 ended in trial_[0..n). Nothing has touched the caller's
       // state yet, even if the last rank rejects this second half-step.
@@ -484,6 +495,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         state.data[i].species_density = dst;
         if (ns) std::copy_n(current[i].species_density.data, ns, dst.data);
       }
+      source.commit();
       report.dt = dt;
       return {};
     }

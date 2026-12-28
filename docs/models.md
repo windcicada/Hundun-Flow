@@ -129,7 +129,7 @@ CPU 的 `supersonic.json` 可在 `amr` 内增加 `"pdf":{"fields":4,"model":"iem
 
 ## 同一气膜的两种气相耦合
 
-[通用喷射器](combustor.md#单组分液体和喷射器)按机理名称、液体参考焓、质量流量和完整液滴包计数建立初态。压力基由 `ProductParcelAdvance` 提供轨迹和载气插值，密度基由 [FilmCell](../src/spray_cell.cpp) 绑定最细出发格的压力、比焓、速度和机理序质量分数。两者共用 [FilmEnvironmentBridge](../src/spray_film_bridge.cpp)、[FixedAsParcelIntervalProvider](../src/spray_events.cpp) 和 `integrate_parcel_events`。增添传递闭合时，应在气膜及液滴积分层实现，并为两端分别校验热力学约束、载气采样和能量回写。密度基液滴总能差含热化学焓和动能，不能再扣一次汽化潜热。原生网格的检查点和边界离散仍由各方法保存。通用入口只支持单组分、无破碎喷雾。
+[通用喷射器](combustor.md#单组分液体和喷射器)按机理名称、液体参考焓、质量流量和完整液滴包计数建立初态。两类固定网格都由 `ProductParcelAdvance` 提供轨迹和载气插值。新增碰壁响应或液膜传递模型时只修改共用事件和气膜服务。密度基[相间交换](../src/supersonic_drops.cpp)按气相守恒量回填，压力基按源项回填。AMR 由 [FilmCell](../src/spray_cell.cpp) 绑定最细出发格的压力、比焓、速度和机理序质量分数。两者共用 [FilmEnvironmentBridge](../src/spray_film_bridge.cpp)、[FixedAsParcelIntervalProvider](../src/spray_events.cpp) 和 `integrate_parcel_events`。增添传递闭合时，应在气膜及液滴积分层实现，并为两端分别校验热力学约束、载气采样和能量回写。密度基液滴总能差含热化学焓和动能，不能再扣一次汽化潜热。原生网格的检查点和边界离散仍由各方法保存。通用入口只支持单组分、无破碎喷雾。
 
 ## 直角层级上的单组分点喷雾
 

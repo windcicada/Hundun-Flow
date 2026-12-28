@@ -247,7 +247,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(!root || has_duplicate_keys(root,0) ||
      !gas_keys(root,{"solver","units","scheme","time_integrator","amr","cfl","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
-                 "turbulence","velocity_file","solids","fluid_marker","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
+                 "turbulence","velocity_file","solids","fluid_marker","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
      (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed") || string_value(root,"units")!="SI" ||
      !finite_real(yyjson_obj_get(root,"cfl"),c.control.cfl) ||
      !(c.control.cfl>0. && c.control.cfl<=1.)) return kCase;
@@ -328,6 +328,18 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(!gas_channel(yyjson_obj_get(root,"channel_m"),c)) return {StatusCode::invalid_case,882U};
   c.implicit_wall=!yyjson_obj_get(root,"wall_flux") &&
       (!c.solids.empty() || std::any_of(c.has_wall.begin(),c.has_wall.end(),[](bool x){return x;}));
+  if(auto* spray=yyjson_obj_get(root,"spray")) {
+#ifdef HUNDUN_AMREX_RUNNER
+    return kCase;
+#else
+    if(yyjson_obj_get(root,"amr") || yyjson_obj_get(root,"solids") ||
+       c.channel.mapped || !c.areas.empty() || !c.mechanism.phase_view() ||
+       c.control.acoustic || c.control.scheme!=GasScheme::muscl ||
+       !c.control.all_speed || !parse_spray(spray,c.drops.emplace()) ||
+       c.drops->breakup!=SprayBreakupModel::none ||
+       c.drops->evaporation!=spray::EvaporationModel::abramzon_sirignano) return kCase;
+#endif
+  }
   if(auto* amr=yyjson_obj_get(root,"amr")) {
     if(!gas_keys(amr,{"block_cells","fine","adapt","pdf","spray","orifice","kapila","thermal_moment","profile"}) ||
        !pdf_plan(yyjson_obj_get(amr,"pdf"),c)) return kCase;

@@ -106,12 +106,19 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
                    portable::GasQueryProvider& gas) {
   check(only_keys(root,{"liquid","seed","injectors","evaporation","maximum_local_parcels",
                         "maximum_local_segments","maximum_substep_s","minimum_substep_s",
-                        "relative_tolerance","max_cfl","block_cells"}),"unknown option");
+                        "relative_tolerance","max_cfl","block_cells","grid"}),"unknown option");
   auto& input=s.spray.emplace();
+  const auto grid=string_value(root,"grid");
+  check(!yyjson_obj_get(root,"grid") || grid=="fixed" || grid=="amr","grid expects fixed or amr");
+  input.fixed=s.pressure_based || !s.marker_digest.empty() || grid=="fixed";
+  check(!input.fixed || grid!="amr","selected mesh requires fixed spray");
+  if(input.fixed && (!s.pressure_based || grid))
+    check(!yyjson_obj_get(root,"block_cells") && !yyjson_obj_get(root,"max_cfl"),
+          "block_cells and max_cfl are AMR controls");
   if(yyjson_obj_get(root,"evaporation")) {
     const auto model=string_value(root,"evaporation");
     check(model && (*model=="abramzon_sirignano" ||
-         (!s.pressure_based && *model=="single_component")),"unsupported evaporation model");
+         (!input.fixed && *model=="single_component")),"unsupported evaporation model");
     input.evaporation=*model;
   }
   auto& plan=input.plan;
@@ -134,7 +141,7 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
           "invalid block_cells");
     input.block_cells=int(yyjson_get_uint(x));
   }
-  check(s.pressure_based || s.axes_digest.empty(),"AMReX requires a uniform base mesh");
+  check(input.fixed || s.axes_digest.empty(),"AMReX requires a uniform base mesh");
   material(yyjson_obj_get(root,"liquid"),s,input,staging,gas);
   check(valid_spray_spec(plan),"invalid injector parameters or integration controls");
 }
@@ -150,7 +157,7 @@ void write_spray_input(std::ostream& out,const Setup& s) {
        <<R"(,"minimum_substep_s":)"<<plan.minimum_substep_s
        <<R"(,"relative_tolerance":)"<<plan.relative_tolerance
        <<R"(,"evaporation":"abramzon_sirignano")";
-  if(s.pressure_based)
+  if(input.fixed)
     out<<R"(,"maximum_local_segments":)"<<plan.maximum_local_segments
        <<R"(,"breakup":"none")";
   else out<<R"(,"max_cfl":)"<<input.max_cfl;

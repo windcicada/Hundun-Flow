@@ -23,7 +23,7 @@ constexpr Status kMpi{StatusCode::mpi_failure,867U};
 std::uint64_t format(const GasRun& a) noexcept {
   const auto& c=a.input;
   const bool thermal=c.implicit_wall && c.control.wall_flux==GasWallFlux::thermal;
-  return (c.grid.reaction?2U:1U)+(thermal?2U:0U);
+  return (c.grid.reaction?2U:1U)+(thermal?2U:0U)+(a.drops?4U:0U);
 }
 using Bytes=std::vector<std::uint8_t>;
 using Hash=case_input::Hash64;
@@ -157,7 +157,62 @@ std::string metadata(const GasRun& a,std::uint64_t step,double time,int ranks) {
      <<"rho rhoU rhoV rhoW rhoE";
   for(std::size_t k=0;k+1<a.input.names.size();++k) out<<" rhoY_"<<a.input.names[k];
   out<<"\nclosure "<<a.input.names.back()<<"\n";
+  if(a.drops) out<<"fixed_spray 1 "<<gas_drops_snapshot(a).identity<<" "<<a.input.vapor_slot<<"\n";
   return out.str();
+}
+
+// Fixed liquid state travels with its owning gas shard and checksum. The
+// ordinary gas prefix is unchanged, and old gas-only files have no suffix.
+bool append_drops(Bytes& bytes,GasRun& a) {
+  const auto view=gas_drops_snapshot(a);
+  if(view.variable_cell_bytes.size!=a.states.size() ||
+     view.values.size>gas_drops_capacity(a)) return false;
+  Stream s{bytes,false};
+  s.expect(view.identity);
+  s.expect(view.values.size);
+  for(auto& v:a.ledger.phase) s.scalar(v);
+  for(std::size_t i=0;i<view.variable_cell_bytes.size;++i)
+    s.expect(view.variable_cell_bytes.data[i]);
+  if(view.values.size)
+    bytes.insert(bytes.end(),view.values.data,view.values.data+view.values.size);
+  return s.valid;
+}
+
+std::size_t drops_header(const GasRun& a) {
+  return bytes_needed(a,a.states.size())+8*(2+a.ledger.phase.size()+a.states.size());
+}
+
+struct DropRecords {
+  PlanFingerprint cell_record_identity{};
+  Bytes cell_records;
+  std::vector<std::uint32_t> cell_record_lengths;
+  RestartCellRecordsView view() const {
+    return {cell_record_identity,0,{cell_records.data(),cell_records.size()},
+            {cell_record_lengths.data(),cell_record_lengths.size()}};
+  }
+};
+
+bool decode_drops(Bytes& bytes,GasRun& a,GasLedger& ledger,DropRecords& image) {
+  const auto base=bytes_needed(a,a.states.size());
+  Stream s{bytes,true,base};
+  image.cell_record_identity=gas_drops_snapshot(a).identity;
+  s.expect(image.cell_record_identity);
+  s.expect(bytes.size()-drops_header(a));
+  ledger.phase.resize(a.ledger.phase.size());
+  for(auto& v:ledger.phase) s.scalar(v);
+  image.cell_record_lengths.resize(a.states.size());
+  std::size_t remaining=bytes.size()-drops_header(a);
+  for(auto& length:image.cell_record_lengths) {
+    std::uint64_t value{};
+    s.word(value);
+    if(value>remaining || value>UINT32_MAX) return false;
+    remaining-=value;
+    length=std::uint32_t(value);
+  }
+  if(!s.valid || remaining || s.position!=drops_header(a)) return false;
+  image.cell_records.assign(bytes.begin()+s.position,bytes.end());
+  bytes.resize(base);
+  return true;
 }
 
 std::uint64_t checksum(const Bytes& bytes) noexcept {
@@ -203,6 +258,7 @@ Status manifest(GasRun& a,const fs::path& dir,Restart& source) {
   if(length>65536U+24ULL*source.ranks || length<std::uint64_t(source.ranks)*2) return kRead;
   info.seekg(0);
   std::string header{std::istreambuf_iterator<char>(info),std::istreambuf_iterator<char>()};
+  if(a.drops && a.size!=source.ranks) return kRead;
   if(a.input.implicit_wall && version==(a.input.grid.reaction?2U:1U))
     a.input.control.wall_flux=GasWallFlux::mirror;
   const auto expected=metadata(a,source.step,source.time,source.ranks);
@@ -240,6 +296,7 @@ struct Shard {
   MeshPatch patch;
   GasLedger ledger;
   Bytes bytes;
+  DropRecords droplets;
   std::size_t offset{};
 
   Status load(GasRun& a,const fs::path& dir,const Restart& source,int rank) {
@@ -247,12 +304,15 @@ struct Shard {
     if(!fs::is_regular_file(file)) return kRead;
     const auto length=fs::file_size(file);
     const auto global=block_cells(a.geometry.global_cells());
-    if(length<bytes_needed(a,1) || length>bytes_needed(a,global) ||
+    const auto minimum=a.drops?drops_header(a):bytes_needed(a,1);
+    const auto maximum=a.drops?minimum+gas_drops_capacity(a):bytes_needed(a,global);
+    if(length<minimum || length>maximum ||
        length>std::uintmax_t(std::numeric_limits<std::streamsize>::max())) return kRead;
     bytes.resize(std::size_t(length));
     std::ifstream data(file,std::ios::binary);
     if(!data.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(length)) ||
        checksum(bytes)!=source.sums[rank]) return kRead;
+    if(a.drops && !decode_drops(bytes,a,ledger,droplets)) return kRead;
     ledger.initial.resize(a.ledger.initial.size());
     ledger.boundary.resize(a.ledger.boundary.size());
     ledger.production.resize(a.ledger.production.size());
@@ -316,11 +376,16 @@ Status restore_shards(GasRun& a,const fs::path& dir,const Restart& source,
     if(source.ranks==a.size) {
       int unchanged=direct(part.patch,a.patch);
       if(MPI_Allreduce(MPI_IN_PLACE,&unchanged,1,MPI_INT,MPI_MIN,a.comm)!=MPI_SUCCESS) return kMpi;
-      if(unchanged) return output_collective_stage(a.comm,[&]() -> Status {
-        Stream in{part.bytes,true,part.offset};
-        state_data(in,a);
-        return in.valid?Status{}:kRead;
-      },&failure);
+      if(unchanged) {
+        status=output_collective_stage(a.comm,[&]() -> Status {
+          Stream in{part.bytes,true,part.offset};
+          state_data(in,a);
+          return in.valid?Status{}:kRead;
+        },&failure);
+        if(status && a.drops) status=restore_gas_drops(a,source.step,part.droplets.view());
+        return status;
+      }
+      if(a.drops) return kRead;
     }
     status=remap.exchange(a,part.patch,active?part.bytes.data()+part.offset:nullptr);
     if(!status) return status;
@@ -356,11 +421,13 @@ Status write_gas_restart(GasRun& a,const fs::path& root,ApplicationRunReport& re
   if(!status) return status;
   status=output_collective_stage(a.comm,[&]() -> Status {
     Bytes bytes;
-    bytes.reserve(bytes_needed(a,a.states.size()));
+    bytes.reserve(a.drops?drops_header(a)+gas_drops_snapshot(a).values.size:
+                          bytes_needed(a,a.states.size()));
     Stream out{bytes,false};
     auto patch=a.patch;
     std::size_t offset{};
     if(!transfer(out,a,patch,a.ledger,a.rank,a.size,step,report.final_time,offset)) return kFile;
+    if(a.drops && !append_drops(bytes,a)) return kFile;
     local.reserve(stride);
     Stream extra{local,false};
     if(!carries(extra,a.ledger,checksum(bytes)) || local.size()!=stride) return kFile;

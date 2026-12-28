@@ -111,7 +111,7 @@ void write_density(const Setup& s,const Path& staging) {
     }
     if(s.spray) write_spray_input(out,s);
     out<<'}';
-  }
+  } else if(s.spray) write_spray_input(out,s);
   out<<"}\n";
   out.close();
 }

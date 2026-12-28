@@ -127,7 +127,7 @@ mpiexec -n 2 hundun start pressure
 "chemistry": {"model": "none"}
 ```
 
-保留同一份气相机理、分子量、焓基准、比热、组分输运和扩散配置。喷雾仍会向气相传递质量、动量和能量。关闭反应后 `material.json` 中 `chemistry_solver` 为 `null`，积分控制量不参与推进。`species_step.csv` 继续记录各物种的输运和蒸发量，`reaction_kg` 为零。短窗中如无初始液滴、液相流出或沉积，可用[输运核对](../tests/integration/combustor_transport.py)比较累计喷入量、在域液滴包总质量和气相蒸气源。压力基喷雾当前最多 252 个气相组分，须为同一组交换的压力、焓和速度留出位置。
+保留同一份气相机理、分子量、焓基准、比热、组分输运和扩散配置。喷雾仍会向气相传递质量、动量和能量。关闭反应后 `material.json` 中 `chemistry_solver` 为 `null`，积分控制量不参与推进。`species_step.csv` 继续记录各物种的输运和蒸发量，`reaction_kg` 为零。短窗中如无初始液滴、液相流出或沉积，可用[输运核对](../tests/integration/combustor_transport.py)比较累计喷入量、在域液滴包总质量和气相蒸气源。两种固定网格喷雾当前最多 252 个气相组分，须为同一组交换的压力、焓和速度留出位置。
 
 `resume` 恢复同一份物理配置。切换反应模型后需单独准备算例。此处的开关只控制统一入口的气相反应，不修改原有随机场反应筛选条件。
 
@@ -386,7 +386,7 @@ python3 tools/combustor_export.py pressure pressure-out volume.vtu --output fiel
 
 例如圆管沿 x 轴，在 y、z 平面上用单元中心与轴线的距离定义通流区域。将壳体置 0，圆管内部置 1，进出口可占 x 向两个端面的一部分。若 x− 有同轴芯体，芯体区域也置 0。标记截面面积取各通流单元面面积之和。若几何分辨率不足，应先比较离散面积与设计值。
 
-程序生成 `fluid.d` 并记录摘要。两端从这份标记识别壁面，压力基执行浸入边界重构，密度基按流体一侧求壁面通量。求解用的实际体积由标记的流体单元组成，曲壁在这里是阶梯近似。`FluidMask` 区分流固，`vtkGhostType` 只区分重复点。读入工具交叉核对掩膜、网格和输出，排除固区后统计。改变壁面后重新准备算例，不能直接续用旧检查点。压力基固定网格允许同时指定喷雾和整格静止壁。标记网格当前不能与 AMR 联用。原有三角面几何仍走表面求交。
+程序生成 `fluid.d` 并记录摘要。两端从这份标记识别壁面，压力基执行浸入边界重构，密度基按流体一侧求壁面通量。求解用的实际体积由标记的流体单元组成，曲壁在这里是阶梯近似。`FluidMask` 区分流固，`vtkGhostType` 只区分重复点。读入工具交叉核对掩膜、网格和输出，排除固区后统计。改变壁面后重新准备算例，不能直接续用旧检查点。压力基和密度基的固定网格都允许同时指定喷雾和整格静止壁。标记网格当前不能与 AMR 联用。原有三角面几何仍走表面求交。
 
 ### 压力基的整格固壁
 
@@ -577,7 +577,7 @@ python3 -B tools/combustor_fields.py density density-out --step 2 --exchange-run
 
 ## 单组分液体和喷射器
 
-把 `spray` 加入根对象即可使用按质量流量注入的液滴包。密度基喷雾需要 `HUNDUN_ENABLE_AMREX=ON`，若未另设 `amr`，`prepare` 默认生成单层均匀网格配置。压力基仍用原生网格与膜模型。两个路径都使用同一个质量计数器算法、随机地址和机理焓基准。新输入的 `evaporation` 默认取 `abramzon_sirignano`，两端共用气膜物性、受热和蒸发、自适应液滴步进。此入口不启用破碎，原有密度基的初始液滴和圆盘喷射器、压力基的其他喷雾选项继续由各自原生输入控制。
+把 `spray` 加入根对象即可使用按质量流量注入的液滴包。若两端需要相同的液滴轨迹处理，在 `spray` 中写 `"grid":"fixed"`，删除 `block_cells` 和 `max_cfl`。压力基以及带整格壁面的密度基自动采用固定网格，不要求启用 AMReX。原有不带标记且未指定 `grid` 的密度基喷雾和显式 `"grid":"amr"` 保留分层算法，要求 `HUNDUN_ENABLE_AMREX=ON`，没有 `amr` 设置时生成单层均匀网格。两个路径都使用同一个质量计数器算法、随机地址和机理焓基准。新输入的 `evaporation` 默认取 `abramzon_sirignano`，两端共用气膜物性、受热和蒸发、自适应液滴步进。此入口不启用破碎，原有密度基的初始液滴和圆盘喷射器、压力基的其他喷雾选项继续由各自原生输入控制。
 
 以下是用于核对数据流的参数，不能作为液体标定值。使用 `gri30.yaml` 中的 `gri30` 相及 `N2` 闭合。网格从原点开始，三向长度分别为 0.008、0.004、0.004 m，格数分别为 8、4、4。流道初态和入口用 1400 K 空气，速度为 (10, 0, 0) m/s，回流用 750 K 空气。横向周期，绝对压力为 101325 Pa。喷入组分从气相机理中按名称查找，不要求它同时出现在气相入口。
 
@@ -603,7 +603,7 @@ python3 -B tools/combustor_fields.py density density-out --step 2 --exchange-run
 
 `liquid.asset` 保存液体数据、机理标识及该相的原物种序。密度、比热、表面张力和黏度为常数。液相参考比焓取该温度下机理蒸气比焓减去参考潜热。换热和蒸发使用当前温度下蒸气与液相的比焓差及其导数。饱和压单独按常潜热 Clausius 近似计算。温区需包含在所选气相物性范围内。压力基沿轨迹插值，按焓交换。密度基从出发格的最细有效层取样，在液滴飞行期间保持载气状态，在步末处理周期穿越、壁面反弹和流出，按液滴库存差更新气相总能。气相采样、边界事件及离散时层会影响后续演化。密度基还可显式选择 `single_component`，按原单元远场的传递数和直径平方关系推进。原生输入未指定新模型时保持原算法与检查点身份。
 
-每个喷射器具有唯一的 `id`，未满一包的质量和下一包序号随检查点恢复。示例在两个 10⁻⁷ s 的接受步中应累计喷入 1 包和 3 包，待喷余额依次为 3×10⁻¹³ kg 和 1×10⁻¹³ kg。液滴包数不等于物理液滴数。最大本地包数按分区设置。两端的气膜模型都读取 `minimum_substep_s`、`maximum_substep_s` 和 `relative_tolerance`。压力基另读 `maximum_local_segments`，密度基另读 `block_cells` 和 `max_cfl`（至多 0.5）。
+每个喷射器具有唯一的 `id`，未满一包的质量和下一包序号随检查点恢复。示例在两个 10⁻⁷ s 的接受步中应累计喷入 1 包和 3 包，待喷余额依次为 3×10⁻¹³ kg 和 1×10⁻¹³ kg。液滴包数不等于物理液滴数。最大本地包数按分区设置。两端的气膜模型都读取 `minimum_substep_s`、`maximum_substep_s` 和 `relative_tolerance`。固定网格另读 `maximum_local_segments`，AMR 另读 `block_cells` 和 `max_cfl`（至多 0.5）。
 
 密度基单层 AMReX 原始场为 `plt步号`。运行以下命令生成独立 VisIt 目录，再用同一个气相读取脚本。投影仅供分析，续算必须用原生 `Restart`。
 
@@ -632,13 +632,27 @@ python3 -B tools/combustor_fields.py pressure pressure-out --spray-run pressure-
 python3 -B tools/combustor_fields.py density density-view --spray-run density-out
 ```
 
+带实体壁的复现方式如下。两端使用同一份外部甲醇气相机理文件和喷射输入。在固壁前检查喷雾反弹、蒸气源、气相反应和分区表。这里的物性常数用于检查接口，工程输入应改用实际燃料数据。
+
+```bash
+python3 -B tests/integration/combustor_spray.py prepare baffle build/hundun /path/to/gri30.yaml --wall
+for method in pressure density; do
+  mpiexec -n 2 build/hundun start baffle/$method
+  python3 -B tools/combustor_fields.py baffle/$method baffle/$method-out \
+    --spray-run baffle/$method-out --exchange-run baffle/$method-out --step 2 --balance-from 1
+done
+python3 -B tests/integration/combustor_spray.py inspect baffle
+```
+
+固定网格密度基使用全速域 MUSCL 和显式 SSP-RK3。流动第三段后，按此时的气相计算液滴交换，再推进第二次化学半步。`balance.csv` 的 `phase` 是累计相间交换，与流入量和反应量分开。气液共用分区检查点，续算保持原进程数和分区。缺少原液滴历史的纯气相检查点不能直接作为气液续算输入。压力基保留原有时间步和存档规则。
+
 整格喷雾从流体单元内部发射，液滴中心首次到达流固公共面时按静止壁镜面反弹。气膜取样和源项分配共用可见流体格的权重，不能穿越固体。该条件忽略有限半径、液膜沉积、飞溅、壁面传热和破碎，适合检查通道、挡板、反弹和蒸发，不应据此计算积液量。
 
 固定网格的 `exchange<步>_<分区>.csv` 保存该接受步的积分量。`injection` 为已释放的液滴包，喷口未满一包的余量另见 `feeds`。`gas` 为气相所得，`wall` 为壁面所得，`outlet` 为离域液滴携带量。动量用 kg·m/s，能量按热化学焓和动能之和计。将全域液相库存变化加上后三项再减去喷入量，就能核对这一时间段的交换。相间冲量与气相开口通量、气相壁面压力分别核算。
 
 每步保留流场时，使用 `--spray-run RUN --exchange-run RUN --step 2 --balance-from 1` 读取 `spray.balance` 的质量、动量、能量和蒸气交叉检查。余额针对起止两帧之间的各接受步，缺步时不可按稀疏输出外推。单帧只给出该步的 `last_step_exchange`。原有无交换表的结果仍可统计液滴库存。
 
-读入器按气相可视化索引的步号和物理时间匹配原始液相目录。`field_output` 指示直接读 `visit` 或先用 `amr_view` 导出。气相从可视化网格汇总，液相始终从原分区读取。密度基还与原生 `spray.csv` 的注入、滞留量及包数对照。开放域内，喷入量减去当前存留量还包含从边界离开的液滴。燃料发生反应后，当前气相燃料库存也不等于累计蒸发量。
+读入器按气相可视化索引的步号和物理时间匹配原始液相目录。`field_output` 指示直接读 `visit` 或先用 `amr_view` 导出。气相从可视化网格汇总，液相始终从原分区读取。AMR 路径还与原生 `spray.csv` 的注入、滞留量及包数对照。开放域内，喷入量减去当前存留量还包含从边界离开的液滴。燃料发生反应后，当前气相燃料库存也不等于累计蒸发量。
 
 ## 接口维护
 

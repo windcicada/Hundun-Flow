@@ -30,7 +30,7 @@
 | 反应与物性 | [气相查询](../src/chem_material_detail.hpp)及 [Cantera 后端](../src/chem_cantera.cpp)通过 `GasPhaseView` 共享物种顺序、闭合项、气膜查询和物性。压力基按物质登记组分场，气相不反应时也能施加相间交换。反应开启后的积分控制量由 `GasTolerances` 传入。 | [压力基源项](../src/chem_source_detail.hpp)与[定容积分](../src/chem_volume.cpp)各自决定反应器约束和时间区间。 |
 | 网格、起始区及进出口 | [坐标面](../src/mesh_plane_detail.hpp)、[流体标记](../src/io_obstacles.cpp)、[有效开口与质量通量](../src/io_inlet.cpp)统一定位。流股和绝对压力用 SI。 | 按各自的网格布局、压力修正或出射特征构造边界。积分时取已接受的通量和真实面积。 |
 | 湍流与扩散 | [涡黏性模型](../src/turb_model_detail.hpp)用速度梯度与滤波尺度计算。[施密特数闭合](../src/thermo_diffusion_detail.hpp)区分分子与湍流贡献。 | 速度梯度和面系数在对应离散位置求取。校正物种扩散并传递相应能量，避免重复施加湍流项。 |
-| 单组分喷雾 | [喷射与质量余额](../src/spray_parcel.cpp)、[液体物性](../src/spray_properties.cpp)、[气膜](../src/spray_film_bridge.cpp)、[液滴输出](../src/io_spray_rows_detail.hpp)共用。 | [压力基](../src/spray_advance.cpp)和[分层密度基](../src/mesh_amrex_drops.cpp)分别取轨迹内插状态和[出发格状态](../src/spray_cell.cpp)，按各自的轨迹采样、所有权和时间层施加交换。焓和总能的交换必须分别满足各自的能量方程。 |
+| 单组分喷雾 | [喷射与质量余额](../src/spray_parcel.cpp)、[液体物性](../src/spray_properties.cpp)、[气膜](../src/spray_film_bridge.cpp)、[液滴输出](../src/io_spray_rows_detail.hpp)共用。 | 压力基和[固定网格密度基](../src/supersonic_drops.cpp)共用[液滴轨迹和交换](../src/spray_advance.cpp)、[壁面](../src/spray_mask_detail.hpp)与[历史](../src/spray_history_detail.hpp)。密度基的[源项试算](../src/supersonic_source_detail.hpp)随整步接受或回滚。[分层密度基](../src/mesh_amrex_drops.cpp)按最细[出发格状态](../src/spray_cell.cpp)计算。焓和总能的交换必须分别满足各自的能量方程。 |
 | 读回与接续 | [端口表](../src/io_ports_detail.hpp)与[物种和元素收支](../tools/combustor_balance.py)按接受步给出，`material.json` 记录原物种名和字段对应关系。 | 保留各自的解向量、时间历史、检查点标识、恢复校验与可视化格式。 |
 
 新增模型时，先用[模型登记](models.md)和[扩展说明](development/extension-guide.md)核对编号、适用条件、依赖、单位和读写。对两端均可用的模型，在相同物理输入上核对物性取值、实际传输量或源项增量、状态收支和接续。只有一端实现的能力应在准备时明确报告限制。原有结构分区的输入适配、计算和热化学专用算法见下节。

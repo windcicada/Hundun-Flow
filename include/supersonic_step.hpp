@@ -8,7 +8,7 @@
 
 namespace hundun {
 
-namespace detail { class GasExchange; struct GasTransport; class GasReaction; }
+namespace detail { class GasExchange; struct GasTransport; class GasReaction; class GasSource; }
 
 enum class GasScheme { hlle, hllc, muscl, sharp, teno };
 enum class GasBoundary { extrapolate, periodic };
@@ -94,6 +94,7 @@ struct GasGrid {
     const auto& line=side<0?col.west:col.east;
     return line[0]+t*(line[1]-line[0]);
   }
+  detail::GasSource* source{}; // optional transactional exchange on the fixed mesh
   const GasPort& port(unsigned side,std::size_t cell) const noexcept {
     const auto* face=patches[side].data;
     if(!face) return ports[side];
