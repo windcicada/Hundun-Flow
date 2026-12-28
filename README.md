@@ -6,7 +6,7 @@ Hundun-Flow is an MPI finite-volume solver for turbulent reacting flows. It supp
 
 The [all-speed gas equations](docs/schemes.md#gas-run) advance a single conservative state through subsonic and supersonic regions. Set `"solver":"all_speed"` in `supersonic.json` for this path. A time-dependent back pressure can drive a nozzle through choking and back in a single run. The pressure-based LES inputs retain their original solver and restart formats.
 
-For a new combustor, [prepare the mesh, streams, reaction mechanism and optional liquid injectors](docs/combustor.md) once per solver with `hundun prepare setup.json --output CASE`. The two discretizations keep independent checkpoint formats.
+For a new combustor, [describe the mesh, streams, mechanism and optional liquid injectors](docs/combustor.md) in one input. Run `mpiexec -n 2 hundun start setup.json --case CASE` on an allocation with two ranks. For an existing prepared directory use `mpiexec -n 2 hundun start CASE`. Resume with `mpiexec -n 2 hundun resume CASE --from RUN --output NEW_RUN --steps N`. Both discretizations retain their native checkpoint formats.
 
 ## Build
 

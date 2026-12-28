@@ -95,16 +95,23 @@
 ```
 
 ```bash
-hundun prepare setup.json --output pressure
-mpiexec -n 2 hundun run pressure --config pressure/run.json
+mpiexec -n 2 hundun start setup.json --case pressure
 ```
 
 准备目录必须是新目录。输出目录按 `run.json` 所在目录解析。比较密度基时，把 `solver` 改为 `density`，把 `run.output` 改为 `../density-out`，再运行以下命令。
 
 ```bash
-hundun prepare setup.json --output density
-mpiexec -n 2 hundun run density --config density/run.json
+mpiexec -n 2 hundun start setup.json --case density
 ```
+
+若想先检查入口流量和初态库存，可分开准备和启动。下面两条命令与第一种启动方法任选其一。
+
+```bash
+hundun prepare setup.json --output pressure
+mpiexec -n 2 hundun start pressure
+```
+
+`start` 读取准备目录内的 `run.json`，可用 `--steps N` 单独指定本次步数上限。准备和启动时请选用新目录，避免覆盖已有算例和输出。已准备的目录仍可使用 `hundun run pressure --config pressure/run.json`。外部 VTK 网格需先使用[导入工具](#从-vtk-直角网格新建算例)。
 
 ## 更换网格、燃料与机理
 
@@ -137,7 +144,7 @@ z 5
 
 ```bash
 python3 -B tools/combustor_mesh.py chamber.json --hundun /path/to/hundun --output chamber
-mpiexec -n 2 /path/to/hundun run chamber --config chamber/run.json
+mpiexec -n 2 /path/to/hundun start chamber
 ```
 
 将物理输入中的 `mesh` 改为下列对象。文件路径以该输入文件所在目录为基准。`length_unit` 只用于网格坐标，其他变量仍用 SI。
@@ -286,7 +293,16 @@ python3 tools/combustor_fields.py density density-out --step 2
 
 工具逐分区剔除重复点，核对格心、覆盖、物种和输入文件摘要，再按 `ρ V` 与 `ρ Y V` 积分。输出给出瞬时库存。跨步收支还须结合进出口通量和源项。应配对原准备目录与原运行目录，已有 VTK 数据本身没有机理摘要。
 
-接续时保留准备目录和原分区，在其中另写 `resume.json`。例如从压力基已有的最近存档再走一步，使用独立输出目录。
+接续时保留准备目录、原分区和原运行目录。给 `--from` 传入包含 `Restart` 的**运行目录**。`--steps` 为增加的步数，`--output` 指定新的运行目录。以下命令中的路径相对于当前工作目录。
+
+```bash
+mpiexec -n 2 hundun resume pressure --from pressure-out --output pressure-next --steps 1
+mpiexec -n 2 hundun resume density --from density-out --output density-next --steps 1
+```
+
+压力基使用 `Restart/current` 记录的有效代次。固定网格密度基和 AMR 使用编号最大的已提交 `Restart/sN`，原生读档器继续检查清单、算例身份和分区数据。存档间隔大于 1 时，最后可续算步可能早于运行终点。程序在日志中打印检查点路径，找不到存档或原生读档失败会返回错误。恢复时保留步长上限、输出和存档间隔，忽略旧初态和旧计算终止条件。
+
+需要自行选择原生检查点、终止时间或其他参数时，仍可在准备目录中另写 `resume.json`。例如从压力基已有的最近存档再走一步，使用独立输出目录。
 
 ```json
 {"mode":"restart","restart":"../pressure-out/Restart","output":"../pressure-next",

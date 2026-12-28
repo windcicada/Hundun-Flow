@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Year.M: 2026.09
 #include "app.hpp"
+#include "io_combustor_detail.hpp"
+#include <charconv>
+#include <stdexcept>
 #include "io_coast_case_detail.hpp"
 #include <cstdio>
 #include "io_output_detail.hpp"
@@ -124,6 +127,103 @@ Status run_tokens(const std::filesystem::path& file, const std::string& case_roo
   }
   return {};
 }
+
+namespace fs=std::filesystem;
+
+// Readers validate the checkpoint and all physics/version identities. This
+// resolves only the committed directory, never a screen or visualization step.
+fs::path latest_checkpoint(const fs::path& previous,bool pressure) {
+  const auto base=previous/"Restart";
+  if(pressure) {
+    if(!fs::is_regular_file(base/"current"))
+      throw std::invalid_argument("missing pressure checkpoint pointer "+(base/"current").string());
+    return base;
+  }
+  std::uint64_t newest{};
+  fs::path found;
+  for(const auto& item:fs::directory_iterator(base)) {
+    const auto name=item.path().filename().string();
+    if(name.size()<2 || name[0]!='s' || !item.is_directory()) continue;
+    std::uint64_t step{};
+    const auto* end=name.data()+name.size();
+    const auto parsed=std::from_chars(name.data()+1,end,step);
+    if(parsed.ec!=std::errc{} || parsed.ptr!=end || name!="s"+std::to_string(step)) continue;
+    if(found.empty() || step>newest) {
+      newest=step;
+      found=item.path();
+    }
+  }
+  if(found.empty() || !fs::is_regular_file(found/"manifest"))
+    throw std::invalid_argument("missing density checkpoint or manifest under "+base.string());
+  return found;
+}
+
+Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens) {
+  const bool resume=std::string_view(argv[1])=="resume";
+  const auto invalid=[](const std::string& why) {
+    std::fprintf(stderr,"prepared run: %s\n",why.c_str());
+    return Status{StatusCode::invalid_case,kRunInput};
+  };
+  try {
+    if(argc<3 || !*argv[2]) return invalid("expected prepared directory or input");
+    std::map<std::string,std::string> args;
+    for(int i=3;i<argc;i+=2) {
+      const std::string_view key=argv[i];
+      if(i+1>=argc || !*argv[i+1] || (key!="--steps" &&
+         (resume?(key!="--from" && key!="--output"):key!="--case")) ||
+         !args.emplace(key,argv[i+1]).second)
+        return invalid("unknown, repeated or incomplete option "+std::string(key));
+    }
+    if(resume && args.size()!=3) return invalid("resume needs --from, --output and --steps");
+    const auto steps=args.find("--steps");
+    if(steps!=args.end()) {
+      const auto& s=steps->second;
+      std::uint64_t n{};
+      const auto* end=s.data()+s.size();
+      const auto parsed=std::from_chars(s.data(),end,n);
+      if(parsed.ec!=std::errc{} || parsed.ptr!=end || !n)
+        return invalid("steps must be a positive integer");
+    }
+    const auto root=fs::absolute(args.count("--case")?fs::path(args.at("--case")):fs::path(argv[2]));
+    if(args.count("--case")) {
+      const auto result=detail::prepare_case(argv[2],root);
+      if(!result) return result;
+    }
+    const bool pressure=fs::is_regular_file(root/"case.json");
+    if(!fs::is_regular_file(root/"material.json") ||
+       pressure==fs::is_regular_file(root/"supersonic.json"))
+      return invalid("expected a directory made by prepare, or start SETUP --case NEW_DIR");
+    std::vector<std::string> base;
+    const auto status=run_tokens(root/"run.json",root.string(),base);
+    if(!status) return status;
+    tokens={base[0],base[1]};
+    fs::path output;
+    for(std::size_t i=2;i<base.size();i+=2) {
+      const auto& key=base[i];
+      if(key=="--restart") return invalid("keep the original new-run configuration");
+      if(steps!=args.end() && key=="--steps") continue;
+      if(resume && (key=="--output" || key=="--until" ||
+                    key=="--initial-state" || key=="--initial-region")) continue;
+      if(key=="--output") output=base[i+1];
+      tokens.push_back(key);
+      tokens.push_back(base[i+1]);
+    }
+    if(steps!=args.end()) tokens.insert(tokens.end(),{"--steps",steps->second});
+    if(resume) {
+      output=fs::absolute(args.at("--output"));
+      const auto checkpoint=latest_checkpoint(fs::absolute(args.at("--from")),pressure);
+      tokens.insert(tokens.end(),{"--output",output.string(),"--restart",checkpoint.string()});
+      std::printf("RESUME solver=%s checkpoint=%s additional_steps=%s\n",
+                  pressure?"pressure":"density",checkpoint.string().c_str(),steps->second.c_str());
+    }
+    if(output.empty() || fs::exists(output))
+      return invalid("choose a new output directory, already present or empty: "+output.string());
+    std::printf("RUN case=%s output=%s\n",root.string().c_str(),output.string().c_str());
+    return {};
+  } catch(const std::exception& e) {
+    return invalid(e.what());
+  }
+}
 } // namespace
 
 Status expand_run_arguments(MPI_Comm comm,int argc,char** argv,
@@ -155,7 +255,10 @@ Status expand_run_arguments(MPI_Comm comm,int argc,char** argv,
     const auto source=request ? detail::case_source(direct_file ? std::filesystem::path(argv[1]) : root)
                               : detail::CaseSource{};
     const bool physical=source.kind==detail::CaseSource::deck;
-    if(configured || physical) {
+    if(argc>=2 && (std::string_view(argv[1])=="start" || std::string_view(argv[1])=="resume")) {
+      const auto result=prepared_tokens(argc,argv,tokens);
+      if(!result) return result;
+    } else if(configured || physical) {
       if (physical) {
         if (configured && argc!=1) return {StatusCode::invalid_case,kRunInput};
         try {
