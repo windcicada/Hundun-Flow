@@ -99,7 +99,7 @@ bool report_exit(CoastBlock& a,bool accepted) {
 // All corrections start from the same post-chemistry scalar fields.
 bool prepare_storage(CoastBlock& a,FlowWork& work) {
   if(a.liquid || a.conservative_pdf){
-    work.mixture.resize(a.n);
+    if(a.liquid)work.mixture.resize(a.n);
     work.response.assign(a.n,1.);
   }
   auto* adv=a.d("adv_pressure");
@@ -122,7 +122,8 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
   const int n=a.n;
   const auto* flag=a.i("imbflag");
   const auto *old=a.f("pold");
-  const auto *pressure=a.d("pressure_trial"),*adv=a.d("adv_pressure");
+  const auto *pressure=a.d("pressure_trial");
+  auto *adv=a.d("adv_pressure");
   auto *mass=a.d("acoustic_mass"),*trial=a.d("storage_trial"),*slope=a.d("storage_slope");
   auto *extra=a.d("acoustic_h");
   auto *rho=a.f("rho"),*temp=a.f("temp"),*sound=a.f("sound"),*absolute=a.f("absolute_p");
@@ -149,8 +150,22 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
       if(pending)y[i][7]+=work.enthalpy_shift[j];
     }
     AcousticState<4> state{};
-    if(!acoustic_state(a.acoustic_gas,y,a.back_pressure,old[j],pressure[j],adv[j],state,
-                       work.response.empty()?1.:work.response[j])){
+    const auto project=[&](double density,double& increment) {
+      const auto& energy=work.gas_work[j];
+      const double factor=density*volume[j]/energy.mass;
+      const double dp=pressure[j]-old[j];
+      increment=factor*(dp+energy.motion)-dp;
+      increment+=factor*mass[j]*energy.inlet;
+      // The final refresh reuses the exact same pressure increment.
+      adv[j]=increment;
+      work.response[j]=factor;
+      return factor;
+    };
+    const bool valid=pending && a.conservative_pdf
+        ? acoustic_state(a.acoustic_gas,y,a.back_pressure,old[j],pressure[j],0.,state,1.,project)
+        : acoustic_state(a.acoustic_gas,y,a.back_pressure,old[j],pressure[j],adv[j],state,
+                         work.response.empty()?1.:work.response[j]);
+    if(!valid){
       if(!bad)for(int i=0;i<4;++i) {
         auto& x=y[i];
         double t=300.,cp=0.,err=0.,r0=0.,t0=0.;
@@ -458,7 +473,7 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
         });
         work.enthalpy_shift.resize(n);
         if(!transport_moment(a,start,work.enthalpy_shift.data()))return false;
-        if(!refresh_storage(a,work,false))return false;
+        if(a.liquid && !refresh_storage(a,work,false))return false;
       }
       if(a.liquid) {
         if(!transport_velocity(a,work,g,flux,false,false))return false;

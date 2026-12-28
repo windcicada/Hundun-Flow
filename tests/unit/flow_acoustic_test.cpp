@@ -212,6 +212,17 @@ int main() {
   check(error<1.e-8 && std::abs(z.energy_error)<1.e-7 && std::abs(z.mass_error)<1.e-14);
   const double heat=450./a.density;
   check(std::abs(heat-z.work)<1.e-9);
+  // Projected total work depends on the same old-pressure harmonic
+  // density as the separate pre-work evaluation, including the tangent.
+  AcousticState<4> staged{},fused{};
+  const double end_density=1.06*a.old_density, factor=a.old_density/end_density;
+  check(acoustic_state(model,f,p,0.,500.,factor*470.-500.,staged,factor));
+  check(acoustic_state(model,f,p,0.,500.,0.,fused,1.,[&](double rho,double& increment) {
+    increment=(rho/end_density)*470.-500.;
+    return rho/end_density;
+  }));
+  check(fused.h==staged.h && fused.rho==staged.rho && fused.t==staged.t);
+  check(fused.drhodp==staged.drhodp && fused.work==staged.work);
   std::printf("EOS c=%.12g rho=%.12g derivative_error=%.8g work=%.9g err_h=%.9g\n",
      a.sound,a.density,error,z.work,z.energy_error);
   // A small expansive impulse can carry a cold realization below an old

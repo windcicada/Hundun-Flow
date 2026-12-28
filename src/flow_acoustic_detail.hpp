@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <type_traits>
+#include <utility>
 
 namespace hundun::detail {
 
@@ -100,6 +102,12 @@ public:
     return false;
   }
 };
+// Temporary mixtures borrow the field arrays in one cell. Their piecewise
+// coefficients remain valid only as long as these compositions do not change.
+template<class Model,class Ensemble,std::size_t... I>
+auto mixtures(const Model& model,const Ensemble& y,std::index_sequence<I...>) {
+  return std::array{Mixture(model,y[I])...};
+}
 } // namespace acoustic
 
 // Each y[i] holds specific moles [kmol/kg] followed by h [J/kg] after
@@ -110,24 +118,29 @@ public:
 // response is d(pressure impulse)/d(p_now) at fixed transport.
 // The caller owns the temporal mass history separately from old_density,
 // which refers to this unworked mixture at the old absolute pressure.
-template<std::size_t Species, std::size_t Fields, class Ensemble>
+template<std::size_t Species, std::size_t Fields, class Ensemble, class Project=std::nullptr_t>
 bool acoustic_state(const PdfRecovery<Species,Fields>& model,const Ensemble& y,
                     double p0,double p_old,double p_now,double adv_pa,
-                    AcousticState<Fields>& out,double response=1.) noexcept {
+                    AcousticState<Fields>& out,double response=1.,Project project=nullptr) noexcept {
   const double initial=p0+p_old, pressure=p0+p_now;
-  const double impulse=(p_now-p_old)+adv_pa;
+  double impulse=(p_now-p_old)+adv_pa;
   if (!(p0>0. && initial>0. && pressure>0. && model.gas_constant>0. &&
         model.minimum_temperature>0. && model.minimum_temperature<model.maximum_temperature) ||
       !std::isfinite(initial) || !std::isfinite(pressure) ||
       !std::isfinite(impulse)) return false;
   AcousticState<Fields> state{};
   double old_volume=0., volume=0., weighted=0., slope=0.;
-  for (std::size_t i=0;i<Fields;++i) {
+  struct Initial { double t,cp,error,old_v; };
+  auto prepare=[&](std::size_t i,auto& mix,Initial& x) {
+    x.t=std::max(300.,model.minimum_temperature);
+    if (!mix.prepare() || !mix.invert(y[i][Species],x.t,x.cp,x.error)) return false;
+    x.old_v=mix.gas*x.t/initial;
+    old_volume+=x.old_v;
+    return true;
+  };
+  auto apply=[&](std::size_t i,auto& mix,Initial x) {
     const auto& field=y[i];
-    acoustic::Mixture mix(model,field);
-    double t=std::max(300.,model.minimum_temperature), cp{}, error{};
-    if (!mix.prepare() || !mix.invert(field[Species],t,cp,error)) return false;
-    const double old_v=mix.gas*t/initial;
+    auto [t,cp,error,old_v]=x;
     const double dh=impulse*old_v;
     state.rho_old[i]=1./old_v;
     state.h[i]=double(field[Species])+dh;
@@ -138,11 +151,32 @@ bool acoustic_state(const PdfRecovery<Species,Fields>& model,const Ensemble& y,
     state.rho[i]=1./v;
     if (!(state.rho[i]>0. && state.rho_old[i]>0.) ||
         !std::isfinite(state.rho[i]) || !std::isfinite(state.rho_old[i])) return false;
-    old_volume+=old_v;
     volume+=v;
     weighted+=v*t;
     slope+=mix.gas*old_v/cp;
     state.energy_error+=((state.h[i]-field[Species])-dh)+error;
+    return true;
+  };
+  if constexpr(std::is_same_v<Project,std::nullptr_t>) {
+    for (std::size_t i=0;i<Fields;++i) {
+      acoustic::Mixture mix(model,y[i]);
+      Initial x{};
+      if(!prepare(i,mix,x) || !apply(i,mix,x))return false;
+    }
+  } else {
+    // Gas total energy needs the unworked harmonic density of this
+    // particular trial composition. Prepare all realizations here, then
+    // reuse their temperatures and NASA branches for the worked state.
+    auto mix=acoustic::mixtures(model,y,std::make_index_sequence<Fields>{});
+    std::array<Initial,Fields> saved{};
+    for(std::size_t i=0;i<Fields;++i)
+      if(!prepare(i,mix[i],saved[i]))return false;
+    if(!(old_volume>0.) || !std::isfinite(old_volume))return false;
+    response=project(double(Fields)/old_volume,adv_pa);
+    impulse=(p_now-p_old)+adv_pa;
+    if(!(response>0.) || !std::isfinite(impulse))return false;
+    for(std::size_t i=0;i<Fields;++i)
+      if(!apply(i,mix[i],saved[i]))return false;
   }
   state.old_density=double(Fields)/old_volume;
   state.density=double(Fields)/volume;

@@ -66,10 +66,10 @@ inline double projected_mass(const CoastBlock& a,const CorrectionGrid& g,
 // The outlet carries the final owner's kinetic energy with either sign.
 inline bool gas_work(CoastBlock& a,FlowWork& work,const CorrectionGrid& g,
                      float* const* flux,const PredictorBoundary& bc) {
-  const auto *start=a.d("acoustic_mass"),*pressure=a.d("pressure_trial");
-  const auto *old=a.f("fold"),*u=a.f("f"),*p0=a.f("pold");
-  auto *adv=a.d("adv_pressure");
+  const auto* start=a.d("acoustic_mass");
+  const auto *old=a.f("fold"),*u=a.f("f");
   const int n=a.n;
+  work.gas_work.resize(n);
   const auto* injector=a.i("inlet");
   auto kinetic=[](const float* f,int stride) {
     double val=0.;
@@ -97,15 +97,9 @@ inline bool gas_work(CoastBlock& a,FlowWork& work,const CorrectionGrid& g,
       rate+=(1-2*b)*double(flux[d][p+b*s])*work.kinetic[d*n+p+b*s];
     }
     const double dK=V*start[p]*kinetic(old+p,n)-m*kinetic(u+p,n);
-    const double dp=pressure[p]-p0[p],factor=work.mixture[p]*V/m;
-    work.response[p]=factor;
-    adv[p]=factor*(dp+(dK+double(a.dt)*rate)/V)-dp;
-    if(!std::isfinite(adv[p]))valid=false;
+    work.gas_work[p]={m,(dK+double(a.dt)*rate)/V,0.};
   });
-  for(const auto& [p,change]:a.inlet_kinetic) {
-    adv[p]+=work.response[p]*start[p]*change;
-    if(!std::isfinite(adv[p]))valid=false;
-  }
+  for(const auto& [p,change]:a.inlet_kinetic)work.gas_work[p].inlet=change;
   return a.minimum(valid?1.f:0.f)>0.f;
 }
 

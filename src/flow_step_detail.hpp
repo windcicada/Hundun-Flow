@@ -78,6 +78,10 @@ struct FlowWork {
   std::vector<PressureFaces> conductance;
   std::vector<float> remainder, incoming, material, kinetic;
   std::vector<double> stress, mixture, response, enthalpy_shift;
+  // End mass [kg], kinetic and stress increment per volume [Pa], and
+  // the separate step-start inlet velocity correction [J/kg].
+  struct GasWork { double mass, motion, inlet; };
+  std::vector<GasWork> gas_work;
   bool total_energy{};
   bool topology_checked{};
   // Per-face end-velocity correction, valid only inside this outer loop.
