@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A uniform specific PDF deviation must survive variable-density AMR advection."""
+import argparse
+import csv
+import json
+import math
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def prepare(case):
+    lines = ["HUNDUN_THERMOPHYSICS_V1", "temperature_bounds 20 5000",
+             "temperature_inversion 1e-12 64", "closed_mass_newton 1e-12 32 0.2",
+             "species_count 2"]
+    for name, offset in (("air", 0), ("tracer", -245)):
+        lines += [f"species {name}", "molecular_weight 28.96546", "temperature_switch 1000",
+                  f"nasa7_low 3.5 0 0 0 0 {offset} 0", f"nasa7_high 3.5 0 0 0 0 {offset} 0",
+                  "transport_constant 1.8e-5 0.026", "end_species"]
+    (case / "binary.d").write_text("\n".join(lines + ["end", ""]))
+    initial = dict(pressure_pa=1.e5, temperature_k=900., velocity_m_s=[60., 0., 0.],
+                   mass_fractions={"tracer": .2, "air": .8})
+    h = .016 / 32
+    regions = [dict(lo_m=[i*h, 0., 0.], hi_m=[(i+1)*h, .01, .01],
+                    state=dict(initial, temperature_k=900.+150.*math.sin((i-7.5)*math.pi/16)))
+               for i in range(32)]
+    pdf = dict(fields=4, model="iem", fuel="tracer", oxidizer="air",
+               pair_spread=.2, c_phi=2., seed=476)
+    cfg = dict(units="SI", solver="all_speed", closure="air", thermo="binary.d",
+               scheme="muscl", cfl=.44, length_m=[.016, .01, .01], cells=[32, 1, 1],
+               initial=initial, regions=regions, transport=dict(schmidt=.8),
+               boundaries={s: dict(type="periodic") for s in ("x-", "x+")},
+               amr=dict(block_cells=8, fine=dict(lower=[8, 0, 0], upper=[24, 1, 1]), pdf=pdf))
+    (case / "supersonic.json").write_text(json.dumps(cfg))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("--launcher", default="mpiexec")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as folder:
+        case = Path(folder) / "in"
+        case.mkdir()
+        prepare(case)
+        out = Path(folder) / "out"
+        subprocess.run([args.launcher, "-n", "2", args.binary, "run", str(case),
+                        "--output", str(out), "--steps", "1", "--max-dt", "4e-8",
+                        "--output-interval", "1", "--restart-interval", "0",
+                        "--monitor-interval", "1", "--diagnostics-interval", "1"], check=True)
+        with (out / "pdf.csv").open(newline="") as stream:
+            row, = csv.DictReader(stream)
+        # Before IEM there is no physical source of variance in this state.
+        rms = math.sqrt(float(row["transport_kg"]) / float(row["mass_kg"]))
+        if not (abs(rms / .04 - 1.) < 1.e-12 and abs(float(row["mean_f"])-.2) < 1.e-12
+                and float(row["loss_kg"]) == 0.
+                and float(row["forced_kg"]) > float(row["mixed_kg"]) > 0.):
+            raise ValueError(row)
+        print("Pre-mixing RMS deviation", rms)
+
+
+if __name__ == "__main__":
+    main()

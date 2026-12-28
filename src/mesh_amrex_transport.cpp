@@ -22,7 +22,9 @@ void GasHierarchy::prolong(unsigned s) {
   data.FillBoundary(Geom(1).periodicity());
   const auto& g=Geom(0);
   auto& parents=level.parents;
-  parents.ParallelCopy(levels[0].stage(s),0,0,width,0,parents.nGrow(),g.periodicity());
+  // The same donor supplies the carrier, sample deviations and root history.
+  // A previous filter pass may have used this workspace for other moments.
+  parents.ParallelCopy(levels[0].stage(s),0,0,columns,0,parents.nGrow(),g.periodicity());
   const auto r=refRatio(0);
   const auto ns=std::size_t(width-5);
   for(ax::MFIter m(data);m.isValid();++m) {
@@ -33,11 +35,11 @@ void GasHierarchy::prolong(unsigned s) {
       const auto i=it();
       if(mask(i)!=0) continue;
       const auto p=ax::coarsen(i,r);
-      for(int k=0;k<columns;++k) {
+      for(int k=0;k<width;++k) {
         const double center=coarse(p,k);
         double value=center;
         for(int d=0;d<3;++d) {
-          if(k>=width || r[d]==1 || (!g.isPeriodic(d) && (p[d]==0 || p[d]==g.Domain().bigEnd(d)))) continue;
+          if(r[d]==1 || (!g.isPeriodic(d) && (p[d]==0 || p[d]==g.Domain().bigEnd(d)))) continue;
           const auto e=ax::IntVect::TheDimensionVector(d);
           const double lo=center-coarse(p-e,k),hi=coarse(p+e,k)-center;
           if((lo>0. && hi>0.) || (lo<0. && hi<0.)) {
@@ -51,8 +53,14 @@ void GasHierarchy::prolong(unsigned s) {
       // energy or a valid dependent species. Reject just this ghost trace.
       GasRecovery q{};
       if(ns) q.primitive.fractions={scratch.data()+ns,ns};
-      if(!input.gas.recover(cell(fine,i,{scratch.data(),ns}),q))
-        for(int k=0;k<width;++k) fine(i,k)=coarse(p,k);
+      if(!input.gas.recover(cell(fine,i,{scratch.data(),ns}),q)) {
+        for(int k=0;k<columns;++k) fine(i,k)=coarse(p,k);
+      } else if(input.amr.pdf.fields) {
+        // The donor is piecewise constant in specific deviations and
+        // root moments. Its conserved densities follow the ghost density.
+        const double ratio=fine(i,0)/coarse(p,0);
+        for(int k=width;k<columns;++k) fine(i,k)=ratio*coarse(p,k);
+      }
     }
   }
 }
