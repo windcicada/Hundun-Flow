@@ -99,7 +99,7 @@ Status run_tokens(const std::filesystem::path& file, const std::string& case_roo
     tokens.push_back("--max-dt");tokens.push_back(out.str());
   }
   const auto append_initial=[&](yyjson_val* v,const char* option,std::size_t base) -> Status {
-    if(!yyjson_is_arr(v) || yyjson_arr_size(v)<base || yyjson_arr_size(v)>base+64)
+    if(!yyjson_is_arr(v) || yyjson_arr_size(v)<base || yyjson_arr_size(v)>base+kTransportedScalarLimit)
       return {StatusCode::invalid_case,kRunInput};
     std::ostringstream out;out<<std::setprecision(17);
     std::size_t i,count; yyjson_val* component;

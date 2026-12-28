@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "data_driver_detail.hpp"
+#include "pdf_count_detail.hpp"
 
 namespace hundun {
 
@@ -88,7 +89,7 @@ Status register_fields(FieldRegistry& registry, ProductFields& fields,
   if (status)
     status = require(registry, "predictor_advection_nm1", 1U, 0U,
                      fields.predictor_previous_advection);
-  if (status && model.transported_scalars.size() > 253U)
+  if (status && model.transported_scalars.size() > kTransportedScalarLimit)
     status = {StatusCode::invalid_case, kProductRegistration};
   if (status)
     status = require(
@@ -257,7 +258,7 @@ Status register_fields(FieldRegistry& registry, ProductFields& fields,
   if (model.reaction.esf.has_value() || detail::split_pasr(model)) {
     const auto count = model.reaction.esf ? model.reaction.esf->fields : 1U;
     const auto components = model.thermophysics.species.size() + 1U;
-    if (components > UINT8_MAX || 5U + fields.scalars.size() + count > 64U)
+    if (components > UINT8_MAX || count > esf::maximum_fields)
       return {StatusCode::invalid_plan, kProductRegistration};
     fields.esf_components = static_cast<std::uint8_t>(components);
     for (std::size_t f = 0; f < count; ++f) {

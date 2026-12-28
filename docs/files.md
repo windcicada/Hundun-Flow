@@ -4,7 +4,7 @@
 
 ## 从一次计算查找源码
 
-1. 命令入口经过参数整理和运行计划分派。[`main`](../src/main.cpp#L271) → [`expand_run_arguments`](../src/app_run.cpp#L236)。选择执行计划后由 [`detail::run_plan`](../src/app_driver.cpp#L1632) → [`run_application`](../src/app_driver.cpp#L496) → [`run_coast`](../src/app_coast.cpp#L19) 进入 COAST 路径。
+1. 命令入口经过参数整理和运行计划分派。[`main`](../src/main.cpp#L272) → [`expand_run_arguments`](../src/app_run.cpp#L236)。选择执行计划后由 [`detail::run_plan`](../src/app_driver.cpp#L1632) → [`run_application`](../src/app_driver.cpp#L496) → [`run_coast`](../src/app_coast.cpp#L19) 进入 COAST 路径。
 2. 研究原档入口通过 [`open_coast_archive`](../src/io_coast_start.cpp#L172) → [`read_coast_input`](../src/io_coast_case.cpp#L1035) 读取控制项。网格、物性、边界和重启由各自的读入函数处理。已分区的 `coast.in` 算例走 [`read_coast_case`](../src/io_coast_input.cpp#L57)。
 3. 整步入口 [`advance_step`](../src/app_step.cpp#L119) 依次调用 [`prepare_flow`](../src/flow_predict_detail.hpp#L232) → [`sample_pdf`](../src/pdf_noise.cpp#L56) → [`stochastic_source`](../src/pdf_noise_detail.hpp#L43) → [`advance_reacting`](../src/pdf_reaction_detail.hpp#L173) → [`advance_flow`](../src/flow_step_detail.hpp#L408)。
 4. 研究算例的保存和日志调度见 [`save_coast_archive`](../src/io_coast_save.cpp#L57)，原生检查点写出见 [`checkpoint`](../src/io_coast_input.cpp#L127)。
@@ -25,7 +25,7 @@
 | [`include/app.hpp`](../include/app.hpp) | 约定应用驱动的创建、推进、故障上报和步末物理量报告。 | [`ProductDriver`](../include/app.hpp#L691)、[`DriverStepReport`](../include/app.hpp#L650) |
 | [`include/boundary.hpp`](../include/boundary.hpp) | 描述边界面、虚单元赋值和特征边界所需的热力学数据。 | [`BoundaryPlan`](../include/boundary.hpp#L142)、[`evaluate_nscbc`](../include/boundary.hpp#L880) |
 | [`include/cantera.hpp`](../include/cantera.hpp) | 配置 Cantera 机理、线程工作区及后端构造接口。 | [`make_cantera_backend`](../include/cantera.hpp#L159)、[`CanteraBackendConfig`](../include/cantera.hpp#L52) |
-| [`include/case.hpp`](../include/case.hpp) | 定义验证后的算例模型、时间控制与离散求解参数。 | [`ValidatedModel`](../include/case.hpp#L453)、[`CaseCompiler`](../include/case.hpp#L479) |
+| [`include/case.hpp`](../include/case.hpp) | 定义验证后的算例模型、时间控制与离散求解参数。 | [`ValidatedModel`](../include/case.hpp#L460)、[`CaseCompiler`](../include/case.hpp#L486) |
 | [`include/chemistry.hpp`](../include/chemistry.hpp) | 核对组分顺序及材料身份，约定混合物热化学焓与积分请求。 | [`validate_composition_identity`](../include/chemistry.hpp#L107)、[`mixture_total_thermochemical_enthalpy_j_per_kg`](../include/chemistry.hpp#L164) |
 | [`include/combustion.hpp`](../include/combustion.hpp) | 约定燃烧闭合、PaSR 反应份额及随机场公共源项。 | [`evaluate_combustion_closure`](../include/combustion.hpp#L295)、[`evaluate_pasr_reacting_fraction`](../include/combustion.hpp#L219) |
 | [`include/execution.hpp`](../include/execution.hpp) | 定义时间层、试算提交协议、离散面重构分支和通量写入权。 | [`StateLayers`](../include/execution.hpp#L1102)、[`AttemptTransaction`](../include/execution.hpp#L1187) |
@@ -33,7 +33,7 @@
 | [`include/flow.hpp`](../include/flow.hpp) | 汇合动量、压力校正、能量及组分方程的输入、工作区和结果类型。 | [`PressureVelocityCoupler`](../include/flow.hpp#L4254)、[`solve_momentum_predictor`](../include/flow.hpp#L4734) |
 | [`include/ibm.hpp`](../include/ibm.hpp) | 声明浸入边界行、压力算子、几何接口及表面力积分。 | [`IbmEquationInterfacePlan`](../include/ibm.hpp#L666)、[`IbmPressureOperator`](../include/ibm.hpp#L1137) |
 | [`include/initialization.hpp`](../include/initialization.hpp) | 约定冷启动运动学投影的输入、准备、求解和候选状态证明。 | [`FreshStartKinematicProjectionPlan`](../include/initialization.hpp#L208)、[`FreshStartKinematicProjectionSpec`](../include/initialization.hpp#L23) |
-| [`include/io.hpp`](../include/io.hpp) | 约定运行证据、重启动镜像和已提交场快照的读写计划。 | [`IoServicePlan`](../include/io.hpp#L65)、[`RestartImage`](../include/io.hpp#L285) |
+| [`include/io.hpp`](../include/io.hpp) | 约定运行证据、重启动镜像和已提交场快照的读写计划。 | [`IoServicePlan`](../include/io.hpp#L65)、[`RestartImage`](../include/io.hpp#L284) |
 | [`include/linear.hpp`](../include/linear.hpp) | 公开 Krylov 迭代、预条件和多重网格的求解与工作区接口。 | [`solve_fgmres`](../include/linear.hpp#L1076)、[`solve_pcg`](../include/linear.hpp#L1070) |
 | [`include/mesh.hpp`](../include/mesh.hpp) | 定义笛卡尔轴度量、STL 扫描、几何计划和 CPU 分块。 | [`CartesianGeometryPlan`](../include/mesh.hpp#L57)、[`StlScanPlan`](../include/mesh.hpp#L180) |
 | [`include/mpi_runtime.hpp`](../include/mpi_runtime.hpp) | 声明 MPI 初始化之前的运行环境准备函数。 | [`prepare_mpi_runtime_environment`](../include/mpi_runtime.hpp#L10) |
@@ -84,7 +84,7 @@
 | [`src/app_step_detail.hpp`](../src/app_step_detail.hpp) | 声明单步时钟、随机种子、采样及求解器诊断记录。 | [`CoastStepLog`](../src/app_step_detail.hpp#L29)、[`sample_pdf`](../src/app_step_detail.hpp#L40) |
 | [`src/app_timing_detail.hpp`](../src/app_timing_detail.hpp) | 对应用阶段和局部任务分开累计经过时间。 | [`LocalPhaseTimer`](../src/app_timing_detail.hpp#L41)、[`measure_elapsed`](../src/app_timing_detail.hpp#L31) |
 | [`src/app_trial.cpp`](../src/app_trial.cpp) | 控制产品驱动的候选步、CFL 约束及失败后的再次尝试。 | [`ProductDriver::advance`](../src/app_trial.cpp#L177)、[`ProductDriver::Impl::try_step`](../src/app_trial.cpp#L37) |
-| [`src/main.cpp`](../src/main.cpp) | 初始化 MPI，解析命令并进入验证、运行或随机场数据导入路径。 | [`main`](../src/main.cpp#L271) |
+| [`src/main.cpp`](../src/main.cpp) | 初始化 MPI，解析命令并进入验证、运行或随机场数据导入路径。 | [`main`](../src/main.cpp#L272) |
 
 ### 字段、状态与执行计划
 
@@ -106,7 +106,7 @@
 | [`src/data_feed_detail.hpp`](../src/data_feed_detail.hpp) | 按质量或摩尔配比换算流股，另行检查燃料活性组分并标识配方。 | [`mixture_mass`](../src/data_feed_detail.hpp#L14)、[`feed_mass`](../src/data_feed_detail.hpp#L41)、[`feed_identity`](../src/data_feed_detail.hpp#L61) |
 | [`src/data_field_registry.cpp`](../src/data_field_registry.cpp) | 声明字段定义、检查必需字段并为模式生成摘要。 | [`FieldRegistry::declare_field`](../src/data_field_registry.cpp#L31)、[`FieldRegistry::require_field`](../src/data_field_registry.cpp#L63) |
 | [`src/data_plan_build.cpp`](../src/data_plan_build.cpp) | 将已校验的算例、场布局、各方程工作区和并行依赖装配成可执行计划。 | [`ProductCompiler::compile`](../src/data_plan_build.cpp#L58) |
-| [`src/data_plan_fields.cpp`](../src/data_plan_fields.cpp) | 根据启用的方程登记求解字段和状态层。 | [`register_fields`](../src/data_plan_fields.cpp#L25)、[`state_field`](../src/data_plan_fields.cpp#L361) |
+| [`src/data_plan_fields.cpp`](../src/data_plan_fields.cpp) | 根据启用的方程登记求解字段和状态层。 | [`register_fields`](../src/data_plan_fields.cpp#L26)、[`state_field`](../src/data_plan_fields.cpp#L362) |
 | [`src/data_plan_graph.cpp`](../src/data_plan_graph.cpp) | 把产品计划中的计算阶段及读写依赖编成执行图。 | [`compile_graph`](../src/data_plan_graph.cpp#L14) |
 | [`src/data_plan_memory.cpp`](../src/data_plan_memory.cpp) | 预留邻层交换空间、压力多重网格活动标记和压力能量单元视图。 | [`reserve_stage_halo`](../src/data_plan_memory.cpp#L29)、[`make_pressure_energy_compiled_cell_views`](../src/data_plan_memory.cpp#L103) |
 | [`src/data_plan_options.cpp`](../src/data_plan_options.cpp) | 汇总浸入边界重构检查与跨进程计划状态，解析运行选项。 | [`reduce_ibm_reconstruction_audit`](../src/data_plan_options.cpp#L22)、[`product_collective_status`](../src/data_plan_options.cpp#L90) |
@@ -160,7 +160,7 @@
 | [`src/bc_candidate.cpp`](../src/bc_candidate.cpp) | 在压力和能量候选态上重算物理边界闭合量与边界通量。 | [`PressureEnergyCandidateBoundaryFinalizer::finalize`](../src/bc_candidate.cpp#L1385)、[`PressureEnergyCandidateBoundaryFinalizer::close_fresh_physical_flux`](../src/bc_candidate.cpp#L1283) |
 | [`src/bc_coast.cpp`](../src/bc_coast.cpp) | 解析 COAST 面片和 JL4 燃料配比，按选中单元及给定质量流量初始化面通量。 | [`read_coast_boundary`](../src/bc_coast.cpp#L398)、[`init_coast_flux`](../src/bc_coast.cpp#L526) |
 | [`src/bc_coast_detail.hpp`](../src/bc_coast_detail.hpp) | 声明原始边界的入口、出口、面片流量与初始通量操作。 | [`CoastBoundary`](../src/bc_coast_detail.hpp#L19)、[`read_coast_boundary`](../src/bc_coast_detail.hpp#L30) |
-| [`src/bc_compile.cpp`](../src/bc_compile.cpp) | 把算例的边界面规则编入边界计划，并校验字段登记关系。 | [`BoundaryCompiler::compile`](../src/bc_compile.cpp#L1134) |
+| [`src/bc_compile.cpp`](../src/bc_compile.cpp) | 把算例的边界面规则编入边界计划，并校验字段登记关系。 | [`BoundaryCompiler::compile`](../src/bc_compile.cpp#L1133) |
 | [`src/bc_heat_detail.hpp`](../src/bc_heat_detail.hpp) | 将给定壁面热通量转成离散热边界贡献。 | [`apply_heat_flux_boundary`](../src/bc_heat_detail.hpp#L12) |
 | [`src/bc_identity_detail.hpp`](../src/bc_identity_detail.hpp) | 声明边界计划和字段登记之间的身份核对函数。 | [`boundary_identity_for_registry`](../src/bc_identity_detail.hpp#L11) |
 | [`src/bc_nscbc.cpp`](../src/bc_nscbc.cpp) | 按 NSCBC 特征关系构造边界目标及压力扰动条件。 | [`evaluate_nscbc`](../src/bc_nscbc.cpp#L241)、[`BoundaryPlan::nscbc_target`](../src/bc_nscbc.cpp#L183) |
@@ -168,7 +168,7 @@
 | [`src/bc_pdf_detail.hpp`](../src/bc_pdf_detail.hpp) | 为 PDF 标量输运准备对应的入口和边界数据。 | [`pdf_boundary`](../src/bc_pdf_detail.hpp#L22)、[`PdfBoundary`](../src/bc_pdf_detail.hpp#L12) |
 | [`src/bc_plan.cpp`](../src/bc_plan.cpp) | 解析静态边界值，判断候选态和局部压力出口的闭合条件。 | [`resolve_static_boundary_values`](../src/bc_plan.cpp#L230)、[`local_pressure_outlet_closure`](../src/bc_plan.cpp#L153) |
 | [`src/bc_scalar_detail.hpp`](../src/bc_scalar_detail.hpp) | 根据面通量方向选择标量的上风供值侧。 | [`scalar_upwind_donor`](../src/bc_scalar_detail.hpp#L12) |
-| [`src/bc_thermo.cpp`](../src/bc_thermo.cpp) | 刷新入口材料与边界面热物性，并核查热力学虚单元状态。 | [`BoundaryThermophysicalFaceClosure::close`](../src/bc_thermo.cpp#L883)、[`BoundaryThermophysicalFaceClosure::refresh_inlet_material`](../src/bc_thermo.cpp#L506) |
+| [`src/bc_thermo.cpp`](../src/bc_thermo.cpp) | 刷新入口材料与边界面热物性，并核查热力学虚单元状态。 | [`BoundaryThermophysicalFaceClosure::close`](../src/bc_thermo.cpp#L882)、[`BoundaryThermophysicalFaceClosure::refresh_inlet_material`](../src/bc_thermo.cpp#L505) |
 | [`src/bc_time.cpp`](../src/bc_time.cpp) | 按时间格式提出候选步长，准备接受或回退后的时间控制状态。 | [`TimeControllerState::propose`](../src/bc_time.cpp#L420)、[`TimeControllerState::prepare_finish`](../src/bc_time.cpp#L655) |
 | [`src/bc_trial.cpp`](../src/bc_trial.cpp) | 在试算中刷新流动耦合、随机场和有效传热边界。 | [`ProductDriver::Impl::Trial::refresh_coupled_state`](../src/bc_trial.cpp#L136)、[`ProductDriver::Impl::Trial::close_esf_boundaries`](../src/bc_trial.cpp#L16) |
 
@@ -418,7 +418,7 @@
 | --- | --- | --- |
 | [`src/thermo_coast.cpp`](../src/thermo_coast.cpp) | 从各物理随机场的组分和焓恢复温度、密度及均值物性。 | [`recover_coast_chemistry`](../src/thermo_coast.cpp#L134) |
 | [`src/thermo_gas_detail.hpp`](../src/thermo_gas_detail.hpp) | 判定气相机理能否使用内置 NASA7 热力学计算。 | [`native_nasa7_compatible`](../src/thermo_gas_detail.hpp#L14) |
-| [`src/thermo_input.cpp`](../src/thermo_input.cpp) | 加载并规范化热物性输入，生成可用于编译的材料描述。 | [`ThermophysicalCompiler::load_and_compile`](../src/thermo_input.cpp#L752)、[`canonicalize_thermophysical_spec`](../src/thermo_input.cpp#L720) |
+| [`src/thermo_input.cpp`](../src/thermo_input.cpp) | 加载并规范化热物性输入，生成可用于编译的材料描述。 | [`ThermophysicalCompiler::load_and_compile`](../src/thermo_input.cpp#L751)、[`canonicalize_thermophysical_spec`](../src/thermo_input.cpp#L719) |
 | [`src/thermo_input_detail.hpp`](../src/thermo_input_detail.hpp) | 声明物性文本解析、规范化和身份摘要计算。 | [`parse_thermophysical_text`](../src/thermo_input_detail.hpp#L32)、[`thermophysical_spec_fingerprint`](../src/thermo_input_detail.hpp#L25) |
 | [`src/thermo_kerosene_detail.hpp`](../src/thermo_kerosene_detail.hpp) | 提供煤油蒸气黏度与液态密度关系。 | [`kerosene_vapor_viscosity`](../src/thermo_kerosene_detail.hpp#L13)、[`kerosene_liquid_density`](../src/thermo_kerosene_detail.hpp#L8) |
 | [`src/thermo_nasa_detail.hpp`](../src/thermo_nasa_detail.hpp) | 给出 NASA 多项式高温段的焓积分常数。 | [`nasa_high_enthalpy_constant`](../src/thermo_nasa_detail.hpp#L9) |
@@ -433,8 +433,8 @@
 | [`src/thermo_predictor_detail.hpp`](../src/thermo_predictor_detail.hpp) | 暴露低阶 BDF 源项准备失败的测试控制。 | [`arm_low_bdf_source_base_failure_once_for_test`](../src/thermo_predictor_detail.hpp#L13) |
 | [`src/thermo_rates.cpp`](../src/thermo_rates.cpp) | 计算热物性状态随时间的变化率。 | [`evaluate_thermophysical_rates`](../src/thermo_rates.cpp#L119) |
 | [`src/thermo_reference.cpp`](../src/thermo_reference.cpp) | 为封闭域求参考压力和压力零点修正，检查开放边界的压力基准。 | [`PressureReferencePlan::solve_closed_mass`](../src/thermo_reference.cpp#L356)、[`PressureReferencePlan::prepare_closed_gauge_correction`](../src/thermo_reference.cpp#L545) |
-| [`src/thermo_state.cpp`](../src/thermo_state.cpp) | 编译热力学模型，求取热状态与封闭域总质量约束下的压力。 | [`ThermodynamicsPlan::compile`](../src/thermo_state.cpp#L226)、[`ClosedMassPlan::solve_fields`](../src/thermo_state.cpp#L1398) |
-| [`src/thermo_transport.cpp`](../src/thermo_transport.cpp) | 编译并评价输运物性，计算有效焓输运系数。 | [`TransportPlan::compile`](../src/thermo_transport.cpp#L221)、[`TransportPlan::evaluate`](../src/thermo_transport.cpp#L533) |
+| [`src/thermo_state.cpp`](../src/thermo_state.cpp) | 编译热力学模型，求取热状态与封闭域总质量约束下的压力。 | [`ThermodynamicsPlan::compile`](../src/thermo_state.cpp#L225)、[`ClosedMassPlan::solve_fields`](../src/thermo_state.cpp#L1397) |
+| [`src/thermo_transport.cpp`](../src/thermo_transport.cpp) | 编译并评价输运物性，计算有效焓输运系数。 | [`TransportPlan::compile`](../src/thermo_transport.cpp#L220)、[`TransportPlan::evaluate`](../src/thermo_transport.cpp#L532) |
 | [`src/thermo_trial.cpp`](../src/thermo_trial.cpp) | 在试算中刷新热力学场和有效热输运属性。 | [`ProductDriver::Impl::Trial::refresh_thermo`](../src/thermo_trial.cpp#L276)、[`refresh_effective_thermal_transport`](../src/thermo_trial.cpp#L17) |
 | [`src/thermo_trial_failure.cpp`](../src/thermo_trial_failure.cpp) | 提取物性求值失败的单元位置及上下文，交给数值故障报告。 | [`ProductDriver::Impl::Trial::capture_thermo_failure`](../src/thermo_trial_failure.cpp#L79)、[`publish_numerical_failure_context`](../src/thermo_trial_failure.cpp#L31) |
 | [`src/thermo_trial_predict.cpp`](../src/thermo_trial_predict.cpp) | 调用热物性预测器并将结果接入试算。 | [`ProductDriver::Impl::Trial::predict_thermo`](../src/thermo_trial_predict.cpp#L11) |
@@ -620,7 +620,7 @@
 | [`src/thermo_diffusion_detail.hpp`](../src/thermo_diffusion_detail.hpp) | 由分子和湍流黏度、施密特数计算组分扩散的质量传递系数。 | [`schmidt_coefficient`](../src/thermo_diffusion_detail.hpp#L8) |
 | [`src/io_case_compile.cpp`](../src/io_case_compile.cpp) | 在根进程读取和校验通用算例，生成供其他进程接收的模型。 | [`compile_on_root`](../src/io_case_compile.cpp#L66) |
 | [`src/io_case_decode.cpp`](../src/io_case_decode.cpp) | 从广播字节流恢复模型、热物性和边界配置。 | [`deserialize_model`](../src/io_case_decode.cpp#L406)、[`read_thermophysics`](../src/io_case_decode.cpp#L332) |
-| [`src/io_case_detail.hpp`](../src/io_case_detail.hpp) | 约定根进程解析、参考轴物性兼容及逐分量检查。 | [`compile_on_root`](../src/io_case_detail.hpp#L98)、[`thermophysics_compatible_with_reference_axes`](../src/io_case_detail.hpp#L43) |
+| [`src/io_case_detail.hpp`](../src/io_case_detail.hpp) | 约定根进程解析、参考轴物性兼容及逐分量检查。 | [`compile_on_root`](../src/io_case_detail.hpp#L94)、[`thermophysics_compatible_with_reference_axes`](../src/io_case_detail.hpp#L39) |
 | [`src/io_case_encode.cpp`](../src/io_case_encode.cpp) | 将已验证模型、材料和边界配置编码为广播消息。 | [`serialize_model`](../src/io_case_encode.cpp#L240)、[`write_thermophysics`](../src/io_case_encode.cpp#L202) |
 | [`src/io_case_files.cpp`](../src/io_case_files.cpp) | 读取受长度约束的输入文件、计算文件摘要并解析网格参考轴。 | [`read_runtime_axes`](../src/io_case_files.cpp#L128)、[`parse_reference_runtime_axes`](../src/io_case_files.cpp#L191)、[`read_bounded_text`](../src/io_case_files.cpp#L47) |
 | [`src/io_case_files_detail.hpp`](../src/io_case_files_detail.hpp) | 声明目录内普通文件的打开及有界读取方式。 | [`open_regular_at`](../src/io_case_files_detail.hpp#L44)、[`read_bounded_text`](../src/io_case_files_detail.hpp#L49) |
@@ -655,7 +655,7 @@
 | [`src/io_monitor.cpp`](../src/io_monitor.cpp) | 将监视量追加到运行监视文件。 | [`MonitorWriter::append`](../src/io_monitor.cpp#L18) |
 | [`src/io_output_detail.hpp`](../src/io_output_detail.hpp) | 核查可写出的状态快照，协调文件写入和各进程状态。 | [`validate_output_snapshot`](../src/io_output_detail.hpp#L73)、[`output_collective_status`](../src/io_output_detail.hpp#L122) |
 | [`src/io_release_detail.hpp`](../src/io_release_detail.hpp) | 预检发布机理、物理档案时钟及资源依赖。 | [`Config`](../src/io_release_detail.hpp#L27)、[`headers`](../src/io_release_detail.hpp#L156)、[`diagnostic`](../src/io_release_detail.hpp#L275) |
-| [`src/io_restart.cpp`](../src/io_restart.cpp) | 校验并读写通用原生重启镜像、元数据及字段历史。 | [`RestartReader::load`](../src/io_restart.cpp#L1906)、[`RestartWriter::write`](../src/io_restart.cpp#L1682) |
+| [`src/io_restart.cpp`](../src/io_restart.cpp) | 校验并读写通用原生重启镜像、元数据及字段历史。 | [`RestartReader::load`](../src/io_restart.cpp#L1915)、[`RestartWriter::write`](../src/io_restart.cpp#L1691) |
 | [`src/io_restart_detail.hpp`](../src/io_restart_detail.hpp) | 为重启读写测试定义可控的错误注入点。 | [`RestartFailurePoint`](../src/io_restart_detail.hpp#L10)、[`set_restart_failure_for_test`](../src/io_restart_detail.hpp#L19) |
 | [`src/io_screen.cpp`](../src/io_screen.cpp) | 向通用运行摘要文件追加一步的结果。 | [`ScreenWriter::append`](../src/io_screen.cpp#L19) |
 | [`src/io_service_plan.cpp`](../src/io_service_plan.cpp) | 根据输出计划和可用字段编译 I/O 服务。 | [`IoServicePlan::compile`](../src/io_service_plan.cpp#L25) |

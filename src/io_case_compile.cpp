@@ -177,7 +177,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
                                 "z_min", "z_max"}) ||
         !object_has_exact_keys(thermophysics, {"data_file"}) ||
         !yyjson_is_arr(transported_scalars) ||
-        yyjson_arr_size(transported_scalars) > kMaxTransportedScalars ||
+        yyjson_arr_size(transported_scalars) > kTransportedScalarLimit ||
         (turbulence != nullptr &&
          !object_has_exact_keys(turbulence, {"model"}) &&
          !object_has_exact_keys(turbulence, {"model", "coefficient"}))) {

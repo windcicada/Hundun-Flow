@@ -215,9 +215,10 @@ bool nonnegative_integer(std::string_view text, std::uint64_t& out) noexcept {
   return true;
 }
 
-// The frozen I/O catalog admits at most 64 fields, including the primary
-// fields. This fixed local buffer also accommodates every legal scalar list;
-// ProductDriver remains authoritative for its exact count and species checks.
+// The leading values are pressure, temperature and velocity. The driver
+// validates the exact number of species and passive scalars for this case.
+using InitialValues = std::array<double, 5U + hundun::kTransportedScalarLimit>;
+
 template <std::size_t N>
 bool numbers(const char* text, std::array<double, N>& values,
              std::size_t& count) noexcept {
@@ -238,7 +239,7 @@ bool numbers(const char* text, std::array<double, N>& values,
 }
 
 bool initial_region(const char* text, hundun::DriverInitialRegion& out) {
-  std::array<double, 71U> values{};
+  std::array<double, 7U + hundun::kTransportedScalarLimit> values{};
   std::size_t count{};
   if (!numbers(text, values, count) || count < 7U) return false;
   std::int32_t box[6]{};
@@ -254,7 +255,7 @@ bool initial_region(const char* text, hundun::DriverInitialRegion& out) {
   return true;
 }
 
-bool initial_state(const char* text, std::array<double, 69U>& values,
+bool initial_state(const char* text, InitialValues& values,
                    hundun::DriverInitialState& out) noexcept {
   std::size_t count{};
   if (!numbers(text, values, count)) return false;
@@ -449,7 +450,7 @@ int main(int argc, char* argv[]) {
     bool saw_steps = false;
     bool saw_mode = false, saw_device = false;
     hundun::detail::RunPlan plan;
-    std::array<double, 69U> initial_values{};
+    InitialValues initial_values{};
     std::vector<hundun::DriverInitialRegion> regions;
     for (int index = 3; index < argc && parsed;) {
       const std::string_view flag{argv[index++]};

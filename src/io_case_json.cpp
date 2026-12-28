@@ -309,7 +309,7 @@ bool parse_boundary_face(yyjson_val* value, BoundaryFaceSpec& out) {
       !finite_real(yyjson_obj_get(value, "relaxation"), out.relaxation) ||
       !finite_real(yyjson_obj_get(value, "mach_limit"), out.mach_limit) ||
       !yyjson_is_bool(allow_backflow) || !yyjson_is_arr(scalars) ||
-      yyjson_arr_size(scalars) > kMaxScalarsPerFace) {
+      yyjson_arr_size(scalars) > kTransportedScalarLimit) {
     return false;
   }
   out.allow_backflow = yyjson_get_bool(allow_backflow);
@@ -661,7 +661,7 @@ static bool parse_fuels(yyjson_val* values, std::vector<FuelStream>& out) {
     if (yyjson_obj_size(item) != 4U + (patch != nullptr) + (face != nullptr) +
                                  (reference != nullptr) ||
         !basis || (*basis != "mass" && *basis != "mole") ||
-        !yyjson_is_obj(mix) || yyjson_obj_size(mix) > kMaxTransportedScalars + 1U ||
+        !yyjson_is_obj(mix) || yyjson_obj_size(mix) > kGasSpeciesLimit ||
         !yyjson_is_arr(fuels) || yyjson_arr_size(fuels) == 0U ||
         yyjson_arr_size(fuels) > yyjson_obj_size(mix) ||
         !finite_real(yyjson_obj_get(item, "minimum_kmol_per_kg"),

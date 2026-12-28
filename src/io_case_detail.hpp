@@ -15,10 +15,6 @@ namespace fs = std::filesystem;
 
 inline constexpr std::size_t kMaxJsonDepth = 32U;
 
-inline constexpr std::size_t kMaxScalarsPerFace = 64U;
-
-inline constexpr std::size_t kMaxTransportedScalars = 64U;
-
 inline constexpr std::size_t kMaxFuelStreams = 256U + 6U;
 
 inline constexpr std::size_t kMaxStableNameBytes = 255U;

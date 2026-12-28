@@ -32,7 +32,6 @@ constexpr std::uint32_t kBoundaryScalar = 405U;
 constexpr std::uint32_t kBoundaryScheme = 406U;
 constexpr std::uint32_t kBoundaryRegistry = 407U;
 constexpr std::uint32_t kBoundaryOverflow = 408U;
-constexpr std::size_t kMaxTransportedScalars = 64U;
 constexpr std::size_t kMaxStableNameBytes = 255U;
 
 constexpr std::array<CartesianFace, 6U> kFaces{
@@ -115,7 +114,7 @@ bool valid_stable_name(std::string_view value) noexcept {
 }
 
 bool valid_scalar_catalog(const ValidatedModel& model) noexcept {
-  if (model.transported_scalars.size() > kMaxTransportedScalars) {
+  if (model.transported_scalars.size() > kTransportedScalarLimit) {
     return false;
   }
   for (std::size_t index = 0U; index < model.transported_scalars.size();
@@ -133,7 +132,7 @@ bool valid_scalar_catalog(const ValidatedModel& model) noexcept {
     }
   }
   for (const BoundaryFaceSpec& face : model.boundaries) {
-    if (face.scalars.size() > kMaxTransportedScalars) {
+    if (face.scalars.size() > kTransportedScalarLimit) {
       return false;
     }
     if (face.flow_kind == BoundaryKind::periodic) {

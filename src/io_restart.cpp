@@ -7,6 +7,7 @@
 #include "data_view_interval_detail.hpp"
 #include "io_restart_detail.hpp"
 #include "io_output_detail.hpp"
+#include "pdf_count_detail.hpp"
 
 #include <mpi.h>
 
@@ -223,7 +224,14 @@ struct FieldMeta {
   FieldId field{};
   std::uint8_t components{};
 };
-constexpr std::size_t kCommonMetadataBound = 128U * sizeof(FieldMeta);
+// Primary: velocity, pressure, enthalpy, scalars, stochastic fields,
+// transport cache, auxiliary field and carrier density. Rate history has
+// one enthalpy rate and one rate per transported scalar. Counts use u32.
+constexpr std::size_t kPrimaryLimit =
+    3U + kTransportedScalarLimit + esf::maximum_fields + 3U;
+constexpr std::size_t kRateLimit = 1U + kTransportedScalarLimit;
+constexpr std::size_t kCommonMetadataBound =
+    (kPrimaryLimit + kRateLimit) * sizeof(FieldMeta);
 
 struct RankRecord {
   Int3 begin{};
@@ -391,7 +399,7 @@ Status plan_read_bulk(const Manifest &manifest, const RestartExpected &expected,
       return {StatusCode::io_failure, kRestartManifest};
     BulkBytes block{source.encoded};
     // Includes bytes + decoded values + catalogs at the same time. A malformed
-    // common header may use all 64+64 metadata slots before it is compared.
+    // common header may use both complete catalogs before it is compared.
     if (!block.add(source.owned) || !block.add(kCommonMetadataBound))
       return {StatusCode::allocation_failure, kRestartReadBudget};
     largest_block = std::max(largest_block, block.value);
@@ -565,7 +573,8 @@ bool expected_face_extents(ConstFaceFluxView flux, Int3 cells) noexcept {
 
 bool valid_field_catalog(Span<const RestartFieldView> fields,
                          Int3 cells, bool rates) noexcept {
-  if (fields.data == nullptr || fields.size == 0U || fields.size > 64U)
+  if (fields.data == nullptr || fields.size == 0U ||
+      fields.size > (rates ? kRateLimit : kPrimaryLimit))
     return false;
   bool velocity = false;
   bool pressure = false;
@@ -828,7 +837,7 @@ bool decode_common(Decoder& decoder, std::uint32_t version,
       !decoder.real(manifest.pressure_reference) ||
       !decoder.u64(manifest.step) ||
       !decoder.u64(manifest.controller_state) ||
-      !decoder.u32(field_count) || field_count < 3U || field_count > 64U ||
+      !decoder.u32(field_count) || field_count < 3U || field_count > kPrimaryLimit ||
       manifest.plan == 0U || manifest.schema == 0U ||
       manifest.geometry == 0U || !std::isfinite(manifest.time) ||
       !std::isfinite(manifest.dt) || manifest.dt <= 0.0 ||
@@ -859,7 +868,7 @@ bool decode_common(Decoder& decoder, std::uint32_t version,
         !decoder.real(manifest.closed_mass_target) ||
         !decoder.u64(manifest.final_mass_flux_revision) ||
         !decoder.u64(manifest.previous_mass_flux_revision) ||
-        !decoder.u32(rate_count) || rate_count == 0U || rate_count > 64U ||
+        !decoder.u32(rate_count) || rate_count == 0U || rate_count > kRateLimit ||
         manifest.controller_state == 0U ||
         !std::isfinite(manifest.previous_pressure_reference) ||
         !std::isfinite(manifest.closed_mass_target) ||

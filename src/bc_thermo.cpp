@@ -19,7 +19,6 @@ namespace {
 
 constexpr std::uint32_t kClosureInput = 736U;
 constexpr std::uint32_t kClosureState = 737U;
-constexpr std::size_t kMaximumIndependentSpecies = 64U;
 constexpr std::size_t kOutputCount = 8U;
 constexpr std::uint64_t kFnvOffset = UINT64_C(1469598103934665603);
 constexpr std::uint64_t kFnvPrime = UINT64_C(1099511628211);
@@ -349,7 +348,7 @@ std::uint64_t consumer_binding(
 Status evaluate_cell(
     const BoundaryPlan &boundary, const ThermodynamicsPlan &thermodynamics, const TransportPlan &transport,
     const BoundaryThermophysicalGhostInput &input, Int3 cell,
-    std::array<double, kMaximumIndependentSpecies> &composition,
+    std::array<double, kTransportedScalarLimit> &composition,
     std::array<double, kOutputCount> &values) noexcept {
   for (std::size_t species = 0U; species < input.independent_species.size;
        ++species) {
@@ -514,7 +513,7 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
   const Int3 n=boundary.local_cells(), ghosts=pressure.ghosts;
   if (!finite_positive(pressure_reference) || !valid_scalar_view(pressure,n,ghosts) ||
       thermodynamics.fingerprint()==0U || transport.fingerprint()==0U ||
-      thermodynamics.independent_species_count()>kMaximumIndependentSpecies)
+      thermodynamics.independent_species_count()>kTransportedScalarLimit)
     return {StatusCode::invalid_plan,kClosureInput};
   const bool outlet_state = boundary.pressure_driven_backflow() && outlet_enthalpy.base;
   bool resolved_inlet = false;
@@ -667,7 +666,7 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
                         mu_effective});
       };
       if (inlet.pressure_outlet) {
-        std::array<double, kMaximumIndependentSpecies> composition{};
+        std::array<double, kTransportedScalarLimit> composition;
         std::array<double, kOutputCount> material{};
         const BoundaryThermophysicalGhostInput input{pressure_reference, pressure,
             outlet_enthalpy, outlet_species, {},
@@ -685,7 +684,7 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
       if (!boundary.face(inlet.face,face) || face==nullptr ||
           face->flow_parameter>=boundary.temperature_targets().size)
         return Status{StatusCode::invalid_plan,kClosureInput};
-      std::array<double,kMaximumIndependentSpecies> y{};
+      std::array<double,kTransportedScalarLimit> y;
       std::size_t species=0U;
       bool resolved_patch = false;
       const auto transported=boundary.transported_fields();
@@ -796,7 +795,7 @@ bool BoundaryThermophysicalGhostCertificate::matches(
       double_bits(binding.pressure_reference) != pressure_reference_bits_ ||
       binding.pressure_perturbation.field != boundary.pressure_field() ||
       binding.enthalpy.field != boundary.enthalpy_field() ||
-      binding.independent_species.size > kMaximumIndependentSpecies ||
+      binding.independent_species.size > kTransportedScalarLimit ||
       (binding.independent_species.size != 0U &&
        binding.independent_species.data == nullptr)) {
     return false;
@@ -841,10 +840,10 @@ Status BoundaryThermophysicalFaceClosure::close(
     const BoundaryThermophysicalGhostInput &input,
     const BoundaryThermophysicalGhostOutput &output) noexcept {
   constexpr std::size_t kMaximumAuthorityFields =
-      kMaximumIndependentSpecies + 2U;
+      kTransportedScalarLimit + 2U;
   const BoundaryThermophysicalGhostAuthority authority = input.authority;
   if (!authority.valid() ||
-      input.independent_species.size > kMaximumIndependentSpecies ||
+      input.independent_species.size > kTransportedScalarLimit ||
       (input.independent_species.size != 0U &&
        input.independent_species.data == nullptr) ||
       authority.fields.size != input.independent_species.size + 2U ||
@@ -903,7 +902,7 @@ Status BoundaryThermophysicalFaceClosure::close(
       authority.boundary_layout != boundary.local_layout_fingerprint() ||
       !same(authority.interior, interior) ||
       authority.fields.size != input.independent_species.size + 2U ||
-      input.independent_species.size > kMaximumIndependentSpecies ||
+      input.independent_species.size > kTransportedScalarLimit ||
       (input.independent_species.size != 0U &&
        input.independent_species.data == nullptr) ||
       input.independent_species.size !=
@@ -1005,7 +1004,7 @@ Status BoundaryThermophysicalFaceClosure::close(
   if (!physical_faces(boundary, physical))
     return {StatusCode::invalid_plan, kClosureInput};
 
-  std::array<double, kMaximumIndependentSpecies> composition{};
+  std::array<double, kTransportedScalarLimit> composition;
   // Keep the validated surface results until publication. Inputs and outputs
   // are disjoint, so recomputing EOS/transport in the write pass would repeat
   // exactly the same work. The surface-only staging preserves all-or-nothing

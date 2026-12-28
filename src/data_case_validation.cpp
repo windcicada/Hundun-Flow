@@ -224,7 +224,7 @@ bool valid_boundary(const BoundaryFaceSpec& face) {
       !std::isfinite(face.heat_flux) || !std::isfinite(face.relaxation) ||
       !std::isfinite(face.mach_limit) || face.relaxation < 0.0 ||
       face.mach_limit <= 0.0 || face.mach_limit >= 1.0 ||
-      face.scalars.size() > kMaxScalarsPerFace) {
+      face.scalars.size() > kTransportedScalarLimit) {
     return false;
   }
   std::unordered_set<std::string_view> names;
@@ -243,7 +243,7 @@ bool valid_boundary(const BoundaryFaceSpec& face) {
 
 bool valid_transported_scalars(
     const std::vector<TransportedScalarSpec>& scalars) {
-  if (scalars.size() > kMaxTransportedScalars) {
+  if (scalars.size() > kTransportedScalarLimit) {
     return false;
   }
   std::unordered_set<std::string_view> names;

@@ -26,7 +26,6 @@ constexpr std::uint32_t kTransportSpecies = 2102U;
 constexpr std::uint32_t kTransportComposition = 2103U;
 constexpr std::uint32_t kTransportTemperature = 2104U;
 constexpr std::uint32_t kTransportNumerical = 2105U;
-constexpr std::size_t kMaximumSpecies = 65U;
 constexpr std::uint64_t kFnvOffset = UINT64_C(14695981039346656037);
 constexpr std::uint64_t kFnvPrime = UINT64_C(1099511628211);
 constexpr double kNasaAirPrandtl = 0.70;
@@ -83,13 +82,13 @@ bool finite_positive(double value) noexcept {
 bool composition(Span<const double> independent,
                  Span<const std::uint16_t> mapping,
                  std::size_t dependent_species, std::size_t species_count,
-                 std::array<double, kMaximumSpecies>& mass_fraction) noexcept {
-  if (species_count == 0U || species_count > kMaximumSpecies ||
+                 std::array<double, kGasSpeciesLimit>& mass_fraction) noexcept {
+  if (species_count == 0U || species_count > kGasSpeciesLimit ||
       independent.size != mapping.size ||
       (independent.size != 0U && independent.data == nullptr)) {
     return false;
   }
-  mass_fraction.fill(0.0);
+  std::fill_n(mass_fraction.begin(), species_count, 0.0);
   double sum = 0.0;
   for (std::size_t index = 0U; index < independent.size; ++index) {
     const double value = independent.data[index];
@@ -227,7 +226,7 @@ Status TransportPlan::compile(const ThermophysicalSpec& spec,
   const Status identity_status =
       detail::thermophysical_spec_fingerprint(spec, source_fingerprint);
   if (!identity_status) return identity_status;
-  if (count == 0U || count > kMaximumSpecies ||
+  if (count == 0U || count > kGasSpeciesLimit ||
       thermodynamics.fingerprint_ == 0U ||
       thermodynamics.source_fingerprint_ == 0U ||
       source_fingerprint != thermodynamics.source_fingerprint_ ||
@@ -249,7 +248,7 @@ Status TransportPlan::compile(const ThermophysicalSpec& spec,
     return {StatusCode::invalid_plan, kTransportInput};
   }
   const bool perry = reference_mixture_transport(canonical_spec.species.front().transport_law);
-  std::array<std::uint8_t, kMaximumSpecies> seen{};
+  std::array<std::uint8_t, kGasSpeciesLimit> seen{};
   seen[thermodynamics.dependent_species_] = 1U;
   for (const std::uint16_t mapped :
        thermodynamics.independent_to_species_) {
@@ -540,9 +539,9 @@ Status TransportPlan::evaluate(
   }
   if (kernel_ == TransportKernel::mixture) {
     const auto n = independent_to_species_.size() + 1U;
-    if (!provider_ || n > kMaximumSpecies || dependent_species_ >= n)
+    if (!provider_ || n > kGasSpeciesLimit || dependent_species_ >= n)
       return {StatusCode::invalid_plan, kTransportInput};
-    std::array<double, kMaximumSpecies> y;
+    std::array<double, kGasSpeciesLimit> y;
     if (!composition(independent_mass_fractions,
                      {independent_to_species_.data(), n - 1U},
                      dependent_species_, n, y))
@@ -553,7 +552,7 @@ Status TransportPlan::evaluate(
     portable::GasQuery query{{0, 1, 1}, composition_id_,
         portable::GasStateCoordinates::pressure_temperature,
         101325., 0., temperature, y.data(), n};
-    std::array<double, 3U * kMaximumSpecies> scratch;
+    std::array<double, 3U * kGasSpeciesLimit> scratch;
     portable::GasQueryOutput result{{}, scratch.data(), scratch.data() + n,
                                    scratch.data() + 2U * n, n};
     if (provider_->query_sample(query, result) != portable::Status::success ||
@@ -564,7 +563,7 @@ Status TransportPlan::evaluate(
     out = {result.sample.viscosity_pa_s, result.sample.conductivity_w_per_m_k};
     return {};
   }
-  if (count == 0U || count > kMaximumSpecies ||
+  if (count == 0U || count > kGasSpeciesLimit ||
       viscosity_reference_.size() != count ||
       reference_temperature_.size() != count ||
       sutherland_temperature_.size() != count || prandtl_.size() != count ||
@@ -581,7 +580,7 @@ Status TransportPlan::evaluate(
     return {StatusCode::invalid_plan, kTransportInput};
   }
 
-  std::array<double, kMaximumSpecies> mass_fraction{};
+  std::array<double, kGasSpeciesLimit> mass_fraction;
   if (!composition(independent_mass_fractions,
                    {independent_to_species_.data(),
                     independent_to_species_.size()},
@@ -606,9 +605,9 @@ Status TransportPlan::evaluate(
     return {};
   }
 
-  std::array<double, kMaximumSpecies> mole_fraction{};
-  std::array<double, kMaximumSpecies> viscosity{};
-  std::array<double, kMaximumSpecies> conductivity{};
+  std::array<double, kGasSpeciesLimit> mole_fraction;
+  std::array<double, kGasSpeciesLimit> viscosity;
+  std::array<double, kGasSpeciesLimit> conductivity;
   double mole_sum = 0.0;
   double mixture_cp = 0.0;
   const bool perry = kernel_ == TransportKernel::perry;

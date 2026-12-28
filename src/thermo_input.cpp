@@ -33,7 +33,6 @@ constexpr std::uint32_t kInput = 801U;
 constexpr std::uint32_t kSyntax = 802U;
 constexpr std::uint32_t kValue = 803U;
 constexpr std::uint32_t kCollective = 806U;
-constexpr std::size_t kMaximumSpecies = 65U;
 constexpr std::size_t kMaximumTextBytes = 4U * 1024U * 1024U;
 constexpr std::size_t kMaximumNameBytes = 255U;
 constexpr std::uint32_t kMaximumTemperatureIterations = 256U;
@@ -372,7 +371,7 @@ bool valid_spec(const ThermophysicalSpec& spec) noexcept {
       spec.maximum_closed_mass_iterations > kMaximumClosedMassIterations ||
       !finite_positive(spec.maximum_closed_mass_relative_step) ||
       spec.maximum_closed_mass_relative_step >= 1.0 || spec.species.empty() ||
-      spec.species.size() > kMaximumSpecies) {
+      spec.species.size() > kGasSpeciesLimit) {
     return false;
   }
   for (std::size_t species_index = 0U;
@@ -566,7 +565,7 @@ PlanFingerprint fingerprint_spec(const ThermophysicalSpec& spec) {
 PlanFingerprint fingerprint_scalar_catalog(
     Span<const TransportedScalarSpec> catalog) noexcept {
   if ((catalog.size != 0U && catalog.data == nullptr) ||
-      catalog.size > 64U) {
+      catalog.size > kTransportedScalarLimit) {
     return 0U;
   }
   try {
@@ -619,7 +618,7 @@ Status parse_text(std::string_view text, ThermophysicalSpec& out) noexcept {
         !tokens.u32(candidate.maximum_closed_mass_iterations) ||
         !tokens.real(candidate.maximum_closed_mass_relative_step) ||
         !tokens.exact("species_count") || !tokens.u32(species_count) ||
-        species_count == 0U || species_count > kMaximumSpecies) {
+        species_count == 0U || species_count > kGasSpeciesLimit) {
       return invalid(kSyntax);
     }
     candidate.species.reserve(species_count);

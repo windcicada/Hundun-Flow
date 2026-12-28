@@ -73,6 +73,10 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
     auto source=open_phase(cfg,closure);
     auto& thermo=*source->thermo();
     const auto n=cfg.species_names.size();
+    if(n>kGasSpeciesLimit)
+      throw std::invalid_argument("gas phase contains " + std::to_string(n) +
+          " species, native material limit including closure is " +
+          std::to_string(kGasSpeciesLimit));
     auto runtime=std::make_shared<chemistry::CanteraBackendRuntime>(cfg);
     auto m=std::make_shared<Model>();
     m->pool=std::make_unique<chemistry::CanteraWorkspacePool>(runtime,1);

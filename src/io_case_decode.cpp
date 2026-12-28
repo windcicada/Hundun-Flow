@@ -199,7 +199,7 @@ static bool read_fuels(WireReader& reader, ReactionSpec& reaction) {
     if (!reader.text(stream.basis) || !reader.text(stream.face) ||
         !reader.i32(stream.patch) || !reader.byte(reference) || reference > 1U ||
         !reader.real(stream.minimum_kmol_per_kg.emplace()) ||
-        !reader.u16(n) || n == 0U || n > kMaxTransportedScalars + 1U) return false;
+        !reader.u16(n) || n == 0U || n > kGasSpeciesLimit) return false;
     stream.bilger_reference = reference != 0U;
     stream.composition.resize(n);
     for (auto& [name, amount] : stream.composition)
@@ -216,7 +216,7 @@ bool read_transported_scalars(
     WireReader& reader,
     std::vector<TransportedScalarSpec>& scalars) {
   std::uint16_t count = 0U;
-  if (!reader.u16(count) || count > kMaxTransportedScalars) {
+  if (!reader.u16(count) || count > kTransportedScalarLimit) {
     return false;
   }
   scalars.reserve(count);
@@ -245,7 +245,7 @@ bool read_boundary(WireReader& reader, BoundaryFaceSpec& face) {
       !reader.real(face.backflow_temperature) || !reader.real(face.heat_flux) ||
       !reader.real(face.relaxation) || !reader.real(face.mach_limit) ||
       !reader.byte(allow_backflow) || allow_backflow > 1U ||
-      !reader.u16(scalar_count) || scalar_count > kMaxScalarsPerFace) {
+      !reader.u16(scalar_count) || scalar_count > kTransportedScalarLimit) {
     return false;
   }
   face.allow_backflow = allow_backflow != 0U;
@@ -343,7 +343,7 @@ bool read_thermophysics(WireReader& reader, std::uint8_t wire_version, bool sour
       !reader.u32(value.maximum_closed_mass_iterations) ||
       !reader.real(value.maximum_closed_mass_relative_step) ||
       !reader.u16(species_count) || species_count == 0U ||
-      species_count > 65U) {
+      species_count > kGasSpeciesLimit) {
     return false;
   }
   value.species.reserve(species_count);

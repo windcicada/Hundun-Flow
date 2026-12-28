@@ -9,6 +9,7 @@
 #include <mpi.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cmath>
 #include <filesystem>
@@ -273,6 +274,12 @@ struct ScalarBoundarySpec {
   ScalarBoundaryKind backflow_kind{ScalarBoundaryKind::zero_gradient};
   double backflow_value{};
 };
+
+// The pressure predictor stores two fixed components and one per transported
+// scalar in a FieldDescriptor (uint8_t component count). A complete gas table
+// also contains its dependent species. Passive scalars share the first budget.
+inline constexpr std::size_t kTransportedScalarLimit = UINT8_MAX - 2U;
+inline constexpr std::size_t kGasSpeciesLimit = kTransportedScalarLimit + 1U;
 
 struct TransportedScalarSpec {
   std::string stable_name;

@@ -30,7 +30,6 @@ constexpr std::uint32_t kThermoSpeciesBounds = 805U;
 constexpr std::uint32_t kClosedMassInput = 821U;
 constexpr std::uint32_t kClosedMassCollective = 822U;
 constexpr std::uint32_t kClosedMassConvergence = 823U;
-constexpr std::size_t kMaximumSpecies = 65U;
 constexpr std::uint64_t kFnvOffset = 14695981039346656037ULL;
 constexpr std::uint64_t kFnvPrime = 1099511628211ULL;
 constexpr double kNasaAirEnthalpyReferenceTemperature = 273.15;
@@ -140,7 +139,7 @@ bool valid_spec_header(const ThermophysicalSpec& spec) noexcept {
          spec.temperature_relative_tolerance < 1.0 &&
          spec.maximum_temperature_iterations > 0U &&
          spec.species.size() >= 1U &&
-         spec.species.size() <= kMaximumSpecies;
+         spec.species.size() <= kGasSpeciesLimit;
 }
 
 double species_cp(double universal_gas_constant, double temperature,
@@ -258,7 +257,7 @@ Status ThermodynamicsPlan::compile(
       }
     }
   }
-  std::array<std::uint8_t, kMaximumSpecies> matched{};
+  std::array<std::uint8_t, kGasSpeciesLimit> matched{};
   for (std::size_t catalog = 0U; catalog < scalar_catalog.size; ++catalog) {
     if (scalar_catalog.data[catalog].role != TransportedScalarRole::species) {
       continue;
@@ -1287,7 +1286,7 @@ Status ClosedMassPlan::solve(MPI_Comm communicator,
   // repeated thermodynamic work or communication.
   CompensatedSum local_slope_sum;
   CompensatedSum local_intercept_sum;
-  std::array<double, kMaximumSpecies - 1U> composition{};
+  std::array<double, kGasSpeciesLimit - 1U> composition{};
   local = {};
   for (std::size_t cell = 0U; cell < count; ++cell) {
     if (cells.active.data[cell] > 1U) {
@@ -1492,7 +1491,7 @@ Status ClosedMassPlan::solve_fields(
 
   CompensatedSum local_slope_sum;
   CompensatedSum local_intercept_sum;
-  std::array<double, kMaximumSpecies - 1U> composition{};
+  std::array<double, kGasSpeciesLimit - 1U> composition{};
   local = {};
   std::size_t flat = 0U;
   for (std::int32_t z = 0; z < shape.z && local; ++z) {
