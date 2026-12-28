@@ -187,15 +187,40 @@ public:
     }
   }
 
+  template<class Scalar>
+  double minimum(const Scalar& q) const noexcept {
+    double bound=0.;
+    for (std::size_t j=0;j<Species;++j)
+      bound+=std::max(0.,double(q[j]))*hmin[j];
+    return bound;
+  }
+
+  static double donor_share(const std::array<double,Fields>& slack) noexcept {
+    // Euclidean projection: free donors lend equal amounts. When a
+    // donor exhausts its slack, recompute the share for the rest.
+    double share=0.;
+    for (std::size_t pass=0;pass<Fields;++pass) {
+      double need=0.;
+      unsigned free=0;
+      for (double s:slack) {
+        if (s<=share) need-=s;
+        else ++free;
+      }
+      if (!free) break;
+      const double next=need/free;
+      if (next<=share) break;
+      share=next;
+    }
+    return share;
+  }
+
   bool project(typename Model::Ensemble& fields,double* tail,Transfer& budget) const noexcept {
     budget={};
     std::array<double,Fields> slack{};
     bool needed=false;
     for (std::size_t i=0;i<Fields;++i) {
       const auto& q=fields[i];
-      double bound=0.;
-      for (std::size_t j=0;j<Species;++j)
-        bound+=std::max(0.,double(q[j]))*hmin[j];
+      double bound=minimum(q);
       // Both the high part used in chemistry and the complete h used
       // in pressure work must be representable at the same composition.
       bound-=std::min(0.,tail[i]);
@@ -215,21 +240,7 @@ public:
     }
     if (!(total>=0.)) return false;
     mean/=double(Fields);
-    // Euclidean projection: free donors lend equal amounts. When a
-    // donor exhausts its slack, recompute the share for the rest.
-    double share=0.;
-    for (std::size_t pass=0;pass<Fields;++pass) {
-      double need=0.;
-      unsigned free=0;
-      for (double s:slack) {
-        if (s<=share) need-=s;
-        else ++free;
-      }
-      if (!free) break;
-      const double next=need/free;
-      if (next<=share) break;
-      share=next;
-    }
+    const double share=donor_share(slack);
     for (std::size_t i=0;i<Fields;++i) {
       auto& h=fields[i][Species];
       const double before=h+tail[i], move=-std::min(share,slack[i]);
