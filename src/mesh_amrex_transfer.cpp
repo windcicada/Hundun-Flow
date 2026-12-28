@@ -72,13 +72,13 @@ void GasHierarchy::fill(int lev,unsigned s,double t) {
   communication+=MPI_Wtime()-start;
 }
 
-bool GasHierarchy::average(unsigned s) {
+bool GasHierarchy::average(unsigned s,[[maybe_unused]] bool final_samples) {
 #ifndef AMREX_USE_GPU
   if(input.amr.orifice.last) {restrict_cut(s);return true;}
 #endif
   ax::average_down(levels[1].stage(s),levels[0].stage(s),0,columns,refRatio(0));
 #ifndef AMREX_USE_GPU
-  if(input.amr.thermal_moment) return restrict_thermal(s);
+  if(input.amr.thermal_moment) return restrict_thermal(s,final_samples);
 #endif
   return true;
 }

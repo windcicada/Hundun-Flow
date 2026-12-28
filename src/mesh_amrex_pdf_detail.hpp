@@ -21,10 +21,13 @@ struct FuelMoment {
 FuelMoment fuel_moment(const PdfArray&,const ax::Box& children,int width,const GasMeshPlan&);
 
 inline GasConserved pdf_sample(const PdfArray& a,const PdfIndex& i,int offset,Span<double> y,
-                               double scale=1.) {
+                               double reserve=0.) {
   auto u=cell(a,i,y);
-  u.energy_density+=scale*a(i,offset+int(y.size));
-  for(int k=0;k<int(y.size);++k) y.data[k]+=scale*a(i,offset+k);
+  u.energy_density+=a(i,offset+int(y.size))-reserve;
+  for(int k=0;k<int(y.size);++k) y.data[k]+=a(i,offset+k);
   return u;
 }
+// Independent caller-owned scratch for partial densities and mass fractions.
+bool sample_reserve(const GasCase&,const PdfArray&,const PdfIndex&,Span<double> mass,
+                    Span<double> y,double& reserve);
 }  // namespace hundun::detail

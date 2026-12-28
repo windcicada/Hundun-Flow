@@ -17,6 +17,7 @@ bool GasHierarchy::chemistry(double dt,bool first) {
   const auto begun=input.amr.profile?MPI_Wtime():0.;
   const std::size_t ns=width-5;
   const int fields=std::max(1,input.amr.pdf.fields);
+  const bool coupled=fields>1 && input.amr.thermal_moment;
   for(int l=0;l<=finestLevel();++l) {
     auto& level=levels[l];
     const auto& from=first?level.state:level.stage(3);
@@ -34,17 +35,27 @@ bool GasHierarchy::chemistry(double dt,bool first) {
       const auto b=target.array(m);
       const auto size=m.validbox().numPts()*fields;
       reactors.resize(size);
+      if(coupled) pdf.reserves.resize(m.validbox().numPts());
       composition.resize(size*ns);
       std::size_t count{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         if(masked && !active(it())) continue;
+        double reserve{};
+        if(coupled) {
+          if(!sample_reserve(input,a,it(),{pdf.sample.data(),ns},{pdf.sample.data()+ns,ns},reserve)) {
+            failure=1;
+            break;
+          }
+          pdf.reserves[count/fields]=reserve;
+        }
         for(int f=0;f<fields;++f) {
           const Span<double> y{composition.data()+count*ns,ns};
           reactors[count]=fields==1?cell(a,it(),y,input.amr.thermal_moment):
-            pdf_sample(a,it(),sample_begin()+f*(width-4),y);
+            pdf_sample(a,it(),sample_begin()+f*(width-4),y,reserve);
           ++count;
         }
       }
+      if(failure) break;
       if(!count) continue;
       const auto start=MPI_Wtime();
       const auto active_before=run.step.reaction.active;
@@ -76,6 +87,7 @@ bool GasHierarchy::chemistry(double dt,bool first) {
           if(fields>1) for(int f=0;f<fields;++f)
             b(it(),sample_begin()+f*(width-4)+k-5)=reactors[count+f].species_density.data[k-5]-mean;
         }
+        if(coupled && !pdf_moment(b,it(),pdf.reserves[count/fields])) {failure=1;break;}
         count+=fields;
       }
     }
@@ -90,7 +102,7 @@ bool GasHierarchy::chemistry(double dt,bool first) {
     profile.waiting[half]+=end-t;
   }
   if(failure) return false;
-  if(finestLevel() && !average(first?0:3)) return false;
+  if(finestLevel() && !average(first?0:3,!first)) return false;
   if((finestLevel() || fields>1) && !std::isfinite(rate(0,first?0:3))) return false;
   if(fields>1 && finestLevel() && !std::isfinite(rate(1,first?0:3))) return false;
   return true;

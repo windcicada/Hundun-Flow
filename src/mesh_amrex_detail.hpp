@@ -110,6 +110,8 @@ struct FaceWeights {
   double mass_left,mass_right,volume_left,volume_right;
 };
 FaceWeights face_weights(const GasFace&,const GasFace&,int,GasWave,const GasFlux&);
+struct SampleMass {double left{},right{};};
+SampleMass sample_mass(const GasTraces&,int axis,int side,GasWave,PortMaterial,const GasFlux&);
 
 struct CutSection {
   double y,z;
@@ -225,7 +227,7 @@ class GasHierarchy final : public ax::AmrCore {
   void interfaces();
   bool synchronize();
   void accumulate(int lev,GasStage clock);
-  bool average(unsigned stage);
+  bool average(unsigned stage,bool final_samples=false);
   double ceiling(unsigned stage,double time=0.);
 #ifndef AMREX_USE_GPU
   double periodic_rate(int axis) const;
@@ -243,7 +245,7 @@ class GasHierarchy final : public ax::AmrCore {
                     const ax::Array4<double>&,const ax::IntVect&,int,int,bool,
                     GasWave,PortMaterial,const GasTraces&,const HeatRange*,GasFlux&);
   bool thermal_difference(double,Span<double>,double,double,double&) const;
-  bool restrict_thermal(unsigned);
+  bool restrict_thermal(unsigned,bool final_samples);
   std::vector<StreamState> streams;
   bool coupled_stage(unsigned,GasStage);
   void stream_totals(const ax::Array4<double>&,const ax::IntVect&) const;
@@ -279,7 +281,8 @@ class GasHierarchy final : public ax::AmrCore {
   struct PdfWork {
     std::array<int,8> next{};
     std::vector<float> signs;
-    std::vector<double> increment,sample,omega,rates,mean,offset;
+    std::vector<double> increment,sample,omega,rates,mean,offset,reserves;
+    bool bad_seed{};
     std::uint64_t index{};
     struct Roots {
       double single{},seeded{},continued{},weak{},unresolved{},conflict{};
@@ -292,16 +295,19 @@ class GasHierarchy final : public ax::AmrCore {
   bool pdf_draw(std::uint64_t index);
   bool pdf_filter();
   void pdf_ghosts(ax::MultiFab GasLevel::* member);
-  bool pdf_root(const ax::Array4<double>&,const ax::IntVect&,double,double,double&);
+  bool pdf_root(const ax::Array4<double>&,const ax::IntVect&,double,double,double&,double);
+  bool pdf_moment(const ax::Array4<double>&,const ax::IntVect&,double);
+  bool pdf_seed(const ax::Array4<double>&,const ax::IntVect&,double);
+  bool pdf_reserves();
   bool pdf_valid() const;
   bool pdf_finish(double dt);
-  void pdf_state(const ax::Array4<double>&,const ax::IntVect&) const;
+  void pdf_state(const ax::Array4<double>&,const ax::IntVect&);
   bool pdf_trace(const ax::Array4<const double>&,const ax::IntVect&,const GasFace&,bool&);
   void pdf_offset(const ax::Array4<const double>&,const ax::Array4<const double>&,
                   const ax::IntVect&,const ax::IntVect&);
   void pdf_stencil();
   void pdf_flux(const ax::Array4<const double>&,const ax::Array4<double>&,
-                const ax::IntVect&,unsigned,int,double,double,bool,int) const;
+                const ax::IntVect&,unsigned,SampleMass,double,bool,int) const;
   double pdf_variance(const ax::Array4<const double>&,const ax::IntVect&) const;
   bool pdf_project(const ax::Array4<double>&,const ax::IntVect&,double,
                    const ax::Array4<const double>* transported=nullptr);

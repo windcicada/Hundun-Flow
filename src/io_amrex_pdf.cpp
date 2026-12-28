@@ -54,6 +54,11 @@ std::array<double,10> GasHierarchy::pdf_totals() const {
     local[3]+=w*pdf_variance(a,i);
     local[4]+=w*center*center;
     local[6]+=w*center*other;
+    double reserve{};
+    if(!sample_reserve(input,a,i,{storage.data(),ns},{storage.data()+ns,ns},reserve)) {
+      local[9]=NAN;
+      return;
+    }
     for(int f=0;f<plan.fields;++f) {
       const int slot=sample_begin()+f*(width-4);
       const double df=pdf_component(a,i,slot,int(ns),plan.fuel,0.)/rho;
@@ -65,7 +70,7 @@ std::array<double,10> GasHierarchy::pdf_totals() const {
       if(!input.grid.reaction) continue;
       GasRecovery q{};
       q.primitive.fractions={storage.data()+ns,ns};
-      const auto u=pdf_sample(a,i,slot,{storage.data(),ns});
+      const auto u=pdf_sample(a,i,slot,{storage.data(),ns},reserve);
       if(!input.gas.recover(u,q)) {local[9]=NAN;continue;}
       const auto& p=q.primitive;
       if(p.temperature_k<GasReaction::minimum_k || p.temperature_k>GasReaction::maximum_k)

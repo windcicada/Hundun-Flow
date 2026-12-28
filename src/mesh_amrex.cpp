@@ -334,7 +334,10 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     const auto transport_start=input.amr.profile?MPI_Wtime():0.;
     for(unsigned s=0;s<3 && ok;++s) {
       const auto clock=gas_stage(s,control.time_s,dt);
-      if(s || reacting) step.peak_cfl=std::max(step.peak_cfl,dt*ceiling(s,clock.time_s));
+      // A later stage (including the derivative filter) may have reused
+      // fine.parents. Refill from the accepted base on a transport retry.
+      if(s || reacting || (step.halvings && input.grid.transport))
+        step.peak_cfl=std::max(step.peak_cfl,dt*ceiling(s,clock.time_s));
       if(step.peak_cfl>1.) {ok=false;break;}
       if(!input.grid.transport)  // transport fills the same halos in its CFL evaluation
         for(int lev=0;lev<=finestLevel();++lev) fill(lev,s,clock.time_s);

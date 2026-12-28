@@ -242,14 +242,17 @@ CPU 上的固定场数随机场、定容反应权重、IEM、反应物根和跨�
 
 ### 多组分异温接触
 
-在启用 AMReX 的 CPU 构建中，对密度基 `solver=all_speed` 或 `solver=supersonic` 的 `muscl` 算例设置 `"amr":{"block_cells":16,"thermal_moment":true}`。可进一步指定 `fine` 或 `adapt`。使用均匀直角网格，可选原有分子输运与定容化学。不能与 `kapila`、PDF、喷雾、变截面、孔板、TENO 或 CUDA 联用。省略时沿用原模型。启动日志确认 `thermal=thermal_moment`。
+在启用 AMReX 的 CPU 构建中，对密度基 `solver=all_speed` 或 `solver=supersonic` 的 `muscl` 算例设置 `"amr":{"block_cells":16,"thermal_moment":true}`。可进一步指定 `fine` 或 `adapt`。使用均匀直角网格，可选原有分子输运与定容化学。可以同时配置四个[等质量随机场](models.md#直角层级上的等质量随机场)。不能与 `kapila`、喷雾、变截面、孔板、TENO 或 CUDA 联用。省略时沿用原模型。启动日志确认 `thermal=thermal_moment`。
 
 [热力学矩模型](models.md#未解析内能与多组分接触)在检查点中保留完整总能和有符号的未解析内能差，签名含 `THERMAL_MOMENT1`。原始分层输出中 `unresolved_internal_energy_J_m3` 的单位为 J/m³。`amr_view` 读出的 `UnresolvedInternalEnergy` 使用相同单位，代表温度、压力和反应源均按此状态反演。恢复时保持相同配置，不混读单温或分股存档。已有热力学矩存档中的内能差按原值恢复。压缩和物质接触的判别作用于后续更新，不追溯消除旧档中已有的内能差。保留默认单温模式作对照。不要将无源、等压、同速的判据用于有扩散、压缩或放热的压力变化。
+
+四场联用只需在原有 CPU MUSCL 的 `amr` 内同时指定 `"thermal_moment":true` 和 `pdf`。有反应时保留 `transport` 及定容化学配置，可选 IEM 或 `reactant_root_v1`。不设 `transport` 时仅支持无反应 IEM 的被动平移，混合源为零。初始配对不改变温度。检查点额外标记 `PDF_CV_MEAN_PRESSURE1`，样本反应源与 `amr_view --rates` 使用同一能量基准。原单项模式的签名不变。图中代表温度由平均组分和代表压力确定，不能直接当作四个温度的平均值。
 
 用以下两个脚本复核。`build` 为启用 AMReX 的 CPU 构建目录，`mpiexec` 应与构建所用的 MPI 一致。甲烷算例还需要 Cantera、定容反应支持及 GRI-Mech 3.0 的 `gri30.yaml`。
 
 ```sh
 python3 -B tests/numerical/gas_layers.py build/hundun build/amr_view --launcher mpiexec --thermal
+python3 -B tests/numerical/gas_layers.py build/hundun build/amr_view --launcher mpiexec --thermal --samples
 python3 -B tests/numerical/gas_layers.py build/hundun build/amr_view --launcher mpiexec --compression
 python3 -B tests/numerical/gas_methane.py build/hundun build/amr_view gri30.yaml --launcher mpiexec --contact
 ```

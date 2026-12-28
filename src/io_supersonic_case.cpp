@@ -140,7 +140,7 @@ bool pdf_plan(Value obj,GasCase& c) {
             yyjson_obj_get(obj,"weak_kg_m3_s")) return false;
   if(!gas_keys(obj,{"model","fields","seed","random_state","fuel","oxidizer","c_phi",
                     "pair_spread","initial_branch","weak_kg_m3_s"}) ||
-     !c.grid.transport || c.names.size()<2 ||
+     c.names.size()<2 ||
      !yyjson_is_uint(n) || !esf::valid_field_count(yyjson_get_uint(n)) ||
      (!q.dynamic && (!finite_real(yyjson_obj_get(obj,"c_phi"),q.cd) || q.cd<=0.)) ||
      bool(seed)==bool(state)) return false;
@@ -296,6 +296,10 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(auto* amr=yyjson_obj_get(root,"amr")) {
     if(!gas_keys(amr,{"block_cells","fine","adapt","pdf","spray","orifice","kapila","thermal_moment","profile"}) ||
        !pdf_plan(yyjson_obj_get(amr,"pdf"),c)) return kCase;
+    // A passive, inviscid four-sample limit exercises the same remap
+    // without adding a viscosity or a chemistry source to a contact.
+    if(c.amr.pdf.fields && !c.grid.transport &&
+       (c.grid.reaction || !yyjson_is_true(yyjson_obj_get(amr,"thermal_moment")))) return kCase;
     if(auto* profile=yyjson_obj_get(amr,"profile")) {
       if(!yyjson_is_bool(profile)) return kCase;
       c.amr.profile=yyjson_get_bool(profile);
@@ -373,7 +377,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
 #if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
       if(!yyjson_is_bool(moment)) return kCase;
       c.amr.thermal_moment=yyjson_get_bool(moment);
-      if(c.amr.thermal_moment && (c.amr.pdf.fields || c.amr.spray.vapor>=0 ||
+      if(c.amr.thermal_moment && ((c.amr.pdf.fields && c.amr.pdf.fields!=4) ||
+         c.amr.spray.vapor>=0 ||
          c.amr.orifice.last || yyjson_obj_get(amr,"kapila") || !c.areas.empty() ||
          c.control.scheme!=GasScheme::muscl)) return kCase;
 #else

@@ -11,7 +11,7 @@ namespace hundun::detail {
 // Moments transported with the carrier are only continuity evidence.
 // Recompute the equation on the present, unmixed CV states every time.
 bool GasHierarchy::pdf_root(const ax::Array4<double>& a,const PdfIndex& i,
-                             double mass,double cd,double& kappa) {
+                             double mass,double cd,double& kappa,double reserve) {
   namespace model=tcr::detail;
   const auto& p=input.amr.pdf;
   const int at=columns-4;
@@ -32,7 +32,8 @@ bool GasHierarchy::pdf_root(const ax::Array4<double>& a,const PdfIndex& i,
     auto& q=state.primitive;
     q.fractions={pdf.sample.data()+ns,ns};
     const Span<double> y{pdf.sample.data(),ns};
-    auto u=f<0?cell(a,i,y):pdf_sample(a,i,sample_begin()+f*(width-4),y);
+    auto u=f<0?cell(a,i,y):pdf_sample(a,i,sample_begin()+f*(width-4),y,reserve);
+    if(f<0) u.energy_density-=reserve;
     if(!input.gas.recover(u,state)) return false;
     if(f<0) {
       double total{};

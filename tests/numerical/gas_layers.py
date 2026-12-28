@@ -151,6 +151,9 @@ def thermal(work, args):
                              "y+": dict(type="periodic")},
                  amr=dict(block_cells=8, thermal_moment=True,
                           fine=dict(lower=[0, 4, 0], upper=[8, 12, 1])))
+    if args.samples:
+        setup["amr"]["pdf"] = dict(model="iem", fields=4, seed=476, fuel="heavy",
+                                   oxidizer="light_c", c_phi=2., pair_spread=.025)
     (case / "supersonic.json").write_text(json.dumps(setup))
     xyz = work / "xyz"
     xyz.write_text("".join(f"{(i+.5)/32} {(j+.5)/32} .5\n" for i in range(32) for j in range(32)))
@@ -182,6 +185,12 @@ def thermal(work, args):
         require(all(abs(float(v[k])-u) < 1.e-6 for k, u in zip("uvw", vel)), "common velocity")
     print("Three feeds, mixed samples", mixed, "dp/p", dp, "dY", dy, "dV", volume, "dI/p", energy)
     require(mixed and dp <= .001 and max(dy, volume, energy) < 1.e-8, "inconsistent contact")
+    if args.samples:
+        state = rows(out / "pdf.csv")[-1]
+        require(float(state["within_f"]) > 0. and float(state["variance_error"]) < 1.e-14,
+                "lost sample variance")
+        require(float(state["transport_kg"]) == float(state["mixed_kg"]),
+                "passive contact acquired an unphysical mixing source")
     balance = rows(out / "balance.csv")
     require(any(r["quantity"] == "mass" and float(r["inward"]) != 0. for r in balance), "open flow")
     log = (out / "screen").read_text().splitlines()
@@ -263,7 +272,10 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--thermal", dest="run", action="store_const", const=thermal, help="test a multi-feed contact")
     mode.add_argument("--compression", dest="run", action="store_const", const=compression, help="test a variable-cp shock")
+    parser.add_argument("--samples", action="store_true", help="advect four fields with --thermal")
     parser.set_defaults(run=test)
     args = parser.parse_args()
+    if args.samples and args.run is not thermal:
+        parser.error("--samples requires --thermal")
     with tempfile.TemporaryDirectory() as folder:
         args.run(Path(folder), args)

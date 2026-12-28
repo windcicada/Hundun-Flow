@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "mesh_amrex_detail.hpp"
+#include "mesh_amrex_pdf_detail.hpp"
 #include "discrete_trace_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 
@@ -301,7 +301,7 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
 // directly would lose the thermal variation between the child cells.
 // The kinetic energy of unresolved velocity differences stays resolved
 // as heat, as in the original conservative restriction.
-bool GasHierarchy::restrict_thermal(unsigned s) {
+bool GasHierarchy::restrict_thermal(unsigned s,bool final_samples) {
   const auto ns=std::size_t(width-5);
   auto& fine=levels[1];
   auto& base=levels[0];
@@ -357,6 +357,15 @@ bool GasHierarchy::restrict_thermal(unsigned s) {
         break;
       }
       a(i,width)=ThermalJump::blend(raw(i,restriction_share),a(i,width),mixed);
+      // Checkpoint readers also recover the covered parents. Valid children
+      // alone do not imply a common energy interval after averaging.
+      if(final_samples && input.amr.pdf.fields) {
+        double reserve{};
+        if(!sample_reserve(input,a,i,{scratch.data(),ns},{scratch.data()+ns,ns},reserve)) {
+          failure=1;
+          break;
+        }
+      }
     }
   }
   ax::ParallelDescriptor::ReduceIntMax(failure);

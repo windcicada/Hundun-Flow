@@ -22,7 +22,8 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
     const double r=a(j,0);
     if(k!=ns) return (a(j,5+k)+a(j,slot+k))/r;
     const double ux=a(j,1)/r,uy=a(j,2)/r,uz=a(j,3)/r;
-    return (a(j,4)+a(j,slot+k))/r-.5*(ux*ux+uy*uy+uz*uz);
+    const double reserve=input.amr.thermal_moment?a(j,width):0.;
+    return (a(j,4)-reserve+a(j,slot+k))/r-.5*(ux*ux+uy*uy+uz*uz);
   };
   for(ax::BoxIterator it(m.validbox());it.ok();++it) {
     const auto i=it();
@@ -61,14 +62,15 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
     }
     const double variance=pdf_variance(b,i);
     pdf.forced+=mass*variance;
-    MolecularTransportState mat;
+    const double reserve=input.amr.thermal_moment?a(i,width):0.;
+    MolecularTransportState mat{};
     double density{};
-    if(!(tr.mechanism?
+    if(input.grid.transport && !(tr.mechanism?
        tr.mechanism->evaluate(q.pressure_pa,q.temperature_k,q.fractions,mat,density):
        tr.material.evaluate(q.temperature_k,q.fractions,mat))) return false;
     double kappa=1.;
     const double cd=opt.dynamic?levels[lev].coefficient.const_array(m)(i):opt.cd;
-    if(opt.root && !pdf_root(b,i,mass,cd,kappa)) return false;
+    if(opt.root && !pdf_root(b,i,mass,cd,kappa,reserve)) return false;
     esf::detail::IemSource source{};
     if(esf::detail::iem_source(v,mat.viscosity,mu,cd,kappa,0.,source)!=portable::Status::success)
       return false;
@@ -77,6 +79,8 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
        esf::detail::iem_factor(dt,.5*rho/source.implicit_sink_density,1.,alpha)!=
        portable::Status::success) return false;
     for(int k=sample_begin();k<sample_begin()+n*(ns+1);++k) b(i,k)*=alpha;
+    if(input.amr.thermal_moment && (mu>0. || alpha!=1.) &&
+       !pdf_moment(b,i,reserve)) return false;
     const double after=pdf_variance(b,i);
     pdf.mixed+=mass*after;
     pdf.residual=std::max(pdf.residual,std::abs(after-variance*alpha*alpha));
@@ -128,13 +132,14 @@ bool GasHierarchy::pdf_finish(double dt) {
   }
   ax::ParallelDescriptor::ReduceIntMax(failed);
   if(failed) return false;
-  if(finestLevel()) average(3);
+  if(finestLevel() && !average(3)) return false;
   for(int l=0;l<=finestLevel();++l) {
     fill(l,3,input.control.time_s+dt);
     auto& level=levels[l];
     ax::MultiFab::Copy(level.work[1],level.stage(3),0,0,columns,halo);
   }
   if(finestLevel() && levels[1].support.isDefined() && input.transport.vreman()) pdf_stencil();
+  if(input.amr.thermal_moment && !pdf_reserves()) return false;
   if(input.amr.pdf.dynamic && !pdf_filter()) return false;
   for(int l=0;l<=finestLevel();++l) {
     for(ax::MFIter m(levels[l].stage(3));m.isValid();++m) {
@@ -145,7 +150,7 @@ bool GasHierarchy::pdf_finish(double dt) {
   }
   ax::ParallelDescriptor::ReduceIntMax(failed);
   if(failed) return false;
-  if(finestLevel()) average(3);
+  if(finestLevel() && !average(3,!input.grid.reaction)) return false;
   return true;
 }
 }  // namespace hundun::detail

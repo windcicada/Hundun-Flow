@@ -31,7 +31,7 @@ bool GasHierarchy::pdf_draw(std::uint64_t index) {
   return MPI_Bcast(pdf.signs.data(),3*n,MPI_FLOAT,0,run.comm)==MPI_SUCCESS;
 }
 
-void GasHierarchy::pdf_state(const ax::Array4<double>& a,const PdfIndex& i) const {
+void GasHierarchy::pdf_state(const ax::Array4<double>& a,const PdfIndex& i) {
   const auto& opt=input.amr.pdf;
   const int ns=width-5;
   const double delta=opt.spread*std::min(pdf_component(a,i,5,ns,opt.fuel,a(i,0)),
@@ -43,6 +43,7 @@ void GasHierarchy::pdf_state(const ax::Array4<double>& a,const PdfIndex& i) cons
     if(opt.fuel<ns) a(i,offset+opt.fuel)=signed_value;
     if(opt.oxidizer<ns) a(i,offset+opt.oxidizer)=-signed_value;
   }
+  if(input.amr.thermal_moment && !pdf_seed(a,i,delta)) pdf.bad_seed=true;
 }
 
 // Each species sees the carrier's MUSCL slope on both sides of the
@@ -142,15 +143,16 @@ void GasHierarchy::pdf_offset(const PdfArray& a,const PdfArray& parent,
 // molecular flux equally to all samples. Only the extra SGS diffusion of
 // fluctuations is needed below. Inflow has no imposed fluctuations.
 void GasHierarchy::pdf_flux(const PdfArray& a,const ax::Array4<double>& out,
-                             const PdfIndex& i,unsigned d,int side,double mass,double mu,bool changed,int ghost) const {
+                             const PdfIndex& i,unsigned d,SampleMass mass,double mu,bool changed,int ghost) const {
   const auto l=i-ax::IntVect::TheDimensionVector(d);
-  const auto donor=mass>=0.?l:i;
-  const bool incoming=side && side*mass<=0.;
   const auto& t=input.transport.turbulence;
   for(int k=sample_begin();k<columns;++k) {
     const bool sample=k<sample_begin()+input.amr.pdf.fields*(width-4);
     const double increment=changed && sample?pdf.increment[k-sample_begin()]:0.;
-    double value=incoming?0.:mass*((a(donor,k)+increment)/a(donor,0));
+    // A slope increment is only present on a one-sided MUSCL trace.
+    double value=0.;
+    if(mass.left) value=mass.left*((a(l,k)+increment)/a(l,0));
+    if(mass.right) value+=mass.right*((a(i,k)+increment)/a(i,0));
     if(mu>0. && sample) {
       const bool energy=(k-sample_begin())%(width-4)==width-5;
       const double sc=energy?t.turbulent_prandtl:t.turbulent_schmidt;
@@ -205,11 +207,16 @@ bool GasHierarchy::pdf_project(const ax::Array4<double>& a,const PdfIndex& i,dou
     }
   };
   if(theta<1.) contract(theta);
+  // For deterministic transport the new B is not known yet. Require
+  // the pressure constraint on the complete projected snapshot below.
+  // Stochastic increments instead start from the already solved B.
   auto valid=[&]() {
+    if(input.amr.thermal_moment && !transported) return true;
+    const double reserve=input.amr.thermal_moment?(*transported)(i,width):0.;
     GasRecovery q{};
     q.primitive.fractions={pdf.sample.data()+ns,std::size_t(ns)};
     for(int f=0;f<n;++f) {
-      auto u=pdf_sample(a,i,sample_begin()+f*(ns+1),{pdf.sample.data(),std::size_t(ns)});
+      auto u=pdf_sample(a,i,sample_begin()+f*(ns+1),{pdf.sample.data(),std::size_t(ns)},reserve);
       if(!input.gas.recover(u,q)) return false;
     }
     return true;
@@ -260,16 +267,18 @@ FuelMoment fuel_moment(const PdfArray& a,const ax::Box& children,int width,const
 bool GasHierarchy::pdf_valid() const {
   const auto ns=std::size_t(width-5);
   std::vector<double> tmp(2*ns);
-  int bad{};
+  int bad=int(pdf.bad_seed);
   for(int l=0;l<=finestLevel();++l) {
     const auto& state=levels[l].state;
     for(ax::MFIter m(state);m.isValid();++m) {
       const auto a=state.const_array(m);
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+        double reserve{};
+        if(!sample_reserve(input,a,it(),{tmp.data(),ns},{tmp.data()+ns,ns},reserve)) {bad=1;break;}
         GasRecovery q{};
         q.primitive.fractions={tmp.data()+ns,ns};
         for(int f=0;f<input.amr.pdf.fields;++f)
-          if(!input.gas.recover(pdf_sample(a,it(),sample_begin()+f*(width-4),{tmp.data(),ns}),q)) bad=1;
+          if(!input.gas.recover(pdf_sample(a,it(),sample_begin()+f*(width-4),{tmp.data(),ns},reserve),q)) bad=1;
       }
     }
   }

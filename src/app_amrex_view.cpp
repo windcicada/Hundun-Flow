@@ -352,9 +352,12 @@ struct View {
   bool local_rates(const ax::Array4<const double>& a,ax::IntVect i,double& heat,double& rate) {
     const int fields=std::max(1,input.amr.pdf.fields);
     heat=rate=0.;
+    double reserve{};
+    if(!sample_reserve(input,a,i,{partial.data(),partial.size()},{y.data(),y.size()},reserve))
+      return false;
     for(int f=0;f<fields;++f) {
       const Span<double> buffer{partial.data(),partial.size()};
-      const auto u=fields==1?cell(a,i,buffer,input.amr.thermal_moment):pdf_sample(a,i,input.amr.sample_begin(width)+f*(width-4),buffer);
+      const auto u=fields==1?cell(a,i,buffer,input.amr.thermal_moment):pdf_sample(a,i,input.amr.sample_begin(width)+f*(width-4),buffer,reserve);
       GasRecovery q{};
       q.primitive.fractions={y.data(),y.size()};
       double power{};

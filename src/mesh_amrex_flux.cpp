@@ -31,6 +31,21 @@ FaceWeights face_weights(const GasFace& a,const GasFace& b,int d,GasWave wave,co
   return w;
 }
 
+// Signed mass flux from each donor carrying sample deviations and history.
+// Prescribed gas has no fluctuations. A split port still exports the
+// interior contribution even if the net HLLE flux happens to vanish.
+SampleMass sample_mass(const GasTraces& q,int d,int side,GasWave wave,
+                       PortMaterial origin,const GasFlux& flux) {
+  if(side && origin==PortMaterial::prescribed) return {};
+  if(side && origin==PortMaterial::interior)
+    return side>0?SampleMass{flux.mass,0.}:SampleMass{0.,flux.mass};
+  if(wave==GasWave::hlle && flux.left_speed<0. && flux.right_speed>0.) {
+    const auto w=face_weights(q.left,q.right,d,wave,flux);
+    return {side<0?0.:q.left.density*w.mass_left,side>0?0.:q.right.density*w.mass_right};
+  }
+  return {side<0?0.:std::max(0.,flux.mass),side>0?0.:std::min(0.,flux.mass)};
+}
+
 bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   const auto start=MPI_Wtime();
   auto& level=levels[lev];
@@ -157,11 +172,12 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
             slopes=false;
           }
         }
+        const bool fallback=flux.fallback!=GasFallback::none;
+        const auto accepted=fallback?GasWave::hlle:wave;
         if(input.amr.thermal_moment) {
-          const bool fallback=flux.fallback!=GasFallback::none;
           if(fallback) pair={base_l,base_r,0,true};
           if(!thermal_flux(view,state.const_array(m),dst,i,d,side,wall,
-                           fallback?GasWave::hlle:wave,origin,pair,energy_range,flux)) {failure=1;break;}
+                           accepted,origin,pair,energy_range,flux)) {failure=1;break;}
         }
         if(auto* tr=grid.transport) {
           const auto l=side<0?i:i-e;
@@ -198,7 +214,13 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
             if(ghost) pdf_offset(state.const_array(m),level.parents.const_array(m),
                                  ghost>0?i-e:i,ghost>0?i:i-e);
           }
-          pdf_flux(state.const_array(m),dst,i,d,side,flux.mass,mu/g.CellSize(d),adjusted,ghost);
+          SampleMass mass{};
+          if(input.amr.thermal_moment) {
+            if(!wall) mass=sample_mass(pair,d,side,accepted,origin,flux);
+          } else if(!side || side*flux.mass>0.) {
+            (flux.mass>=0.?mass.left:mass.right)=flux.mass;
+          }
+          pdf_flux(state.const_array(m),dst,i,d,mass,mu/g.CellSize(d),adjusted,ghost);
         }
       }
     }
