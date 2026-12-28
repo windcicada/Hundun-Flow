@@ -43,7 +43,7 @@ struct View {
   int rank=ax::ParallelDescriptor::MyProc();
   int ranks=ax::ParallelDescriptor::NProcs();
   int width{},count{};
-  bool legacy{};
+  bool legacy{},finest{};
   double last_time=-1.;
   int last_step=-1;
 
@@ -93,7 +93,21 @@ struct View {
     count=int(names.size())+2;
     // A regular, x-fast patch for each output rank, independent of the AMR owners.
     const GeometryBudget budget{1024*1024,2048+256*std::size_t(ns)};
-    if(!CartesianGeometryCompiler::compile(comm,input.mesh,budget,geometry,patch)) return false;
+    auto mesh=input.mesh;
+    // Keep one lattice throughout a series, even when a regrid temporarily
+    // removes all fine boxes. Dimensions of length one stay unrefined.
+    finest=finest && (input.amr.refine || input.amr.interval);
+    if(finest) {
+      if(!input.areas.empty() || mesh.kind!=GeometryKind::uniform) return false;
+      auto& n=mesh.exact_cells;
+      for(auto* size:{&n.x,&n.y,&n.z}) {
+        if(*size>INT_MAX/2) return false;
+        if(*size>1) *size*=2;
+      }
+      mesh.minimum_spacing={(mesh.upper.x-mesh.lower.x)/n.x,(mesh.upper.y-mesh.lower.y)/n.y,
+                            (mesh.upper.z-mesh.lower.z)/n.z};
+    }
+    if(!CartesianGeometryCompiler::compile(comm,mesh,budget,geometry,patch)) return false;
     const auto b=patch.begin,n=patch.cells;
     const int bounds[]={b.x,b.y,b.z,b.x+n.x-1,b.y+n.y-1,b.z+n.z-1};
     std::vector<int> all(6*ranks);
@@ -202,7 +216,31 @@ struct View {
     return true;
   }
 
-  bool write(const ax::PlotFileData& p,const ax::MultiFab& base) {
+  // Copy each coarse leaf as a constant over its volume. Replace covered
+  // values before the EOS inversion. Keep only columns needed by sample().
+  void raster(const ax::MultiFab& base,const ax::MultiFab& fine,
+              const ax::IntVect& ratio,ax::MultiFab& fixed) const {
+    const int cols=fixed.nComp();
+    if(!finest) {
+      fixed.ParallelCopy(base,0,0,cols);
+      return;
+    }
+    auto layout=base.boxArray();
+    layout.refine(ratio);
+    ax::MultiFab expanded(layout,base.DistributionMap(),cols,0);
+    for(ax::MFIter m(expanded);m.isValid();++m) {
+      const auto src=base.const_array(m);
+      const auto dst=expanded.array(m);
+      for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+        const auto parent=ax::coarsen(it(),ratio);
+        for(int k=0;k<cols;++k) dst(it(),k)=src(parent,k);
+      }
+    }
+    fixed.ParallelCopy(expanded);
+    if(fine.isDefined()) fixed.ParallelCopy(fine,0,0,cols);
+  }
+
+  bool write(const ax::PlotFileData& p,const ax::MultiFab& base,const ax::MultiFab& fine) {
     const auto n=patch.cells;
     const auto nx=std::size_t(n.x),ny=std::size_t(n.y),nz=std::size_t(n.z);
     const auto cells=nx*ny*nz;
@@ -226,10 +264,12 @@ struct View {
     if(!agreed(bool(IoServicePlan::compile({specs.data(),specs.size()},{cap,5},cells,plan)))) return false;
     const auto shape=input.mesh.exact_cells;
     const ax::IntVect ratio(shape.x>1?2:1,shape.y>1?2:1,shape.z>1?2:1);
-    ax::MultiFab fixed(boxes,owners,base.nComp(),0);
-    fixed.ParallelCopy(base);
+    const int extra=component>=0?2:input.amr.kapila?4:input.amr.orifice.last?1:0;
+    ax::MultiFab fixed(boxes,owners,width+extra,0);
+    raster(base,fine,ratio,fixed);
     ax::iMultiFab mask;
-    if(p.finestLevel()) mask=ax::makeFineMask(boxes,owners,p.boxArray(1),ratio,0,1);
+    if(p.finestLevel())
+      mask=ax::makeFineMask(boxes,owners,p.boxArray(1),finest?ax::IntVect(1):ratio,0,1);
     bool ok=true;
     for(ax::MFIter m(fixed);m.isValid();++m) {
       const auto data=fixed.const_array(m);
@@ -379,10 +419,10 @@ struct View {
     if(!agreed(matches(plot,p))) return false;
     auto base=p.get(0);
     ax::MultiFab fine;
-    if(p.finestLevel() && (!points.empty() || component>=0)) fine=p.get(1);
+    if(p.finestLevel() && (finest || !points.empty() || component>=0)) fine=p.get(1);
     std::string sources;
     if(component>=0 && !rates(p,base,fine,sources)) return false;
-    if(!write(p,base) || !probes(p,base,fine)) return false;
+    if(!write(p,base,fine) || !probes(p,base,fine)) return false;
     if(component>=0 && !agreed(rank || output_write_file(dest/"sources.csv",sources,last_step>=0)))
       return false;
     last_time=p.time();
@@ -399,7 +439,8 @@ bool convert(int argc,char** argv) {
   int next=3;
   while(next<argc) {
     const std::string arg=argv[next];
-    if(arg=="--allow-unstamped") {job.legacy=true;++next;}
+    if(arg=="--finest") {job.finest=true;++next;}
+    else if(arg=="--allow-unstamped") {job.legacy=true;++next;}
     else if(arg=="--rates" && next+1<argc) {
       if(!job.species.empty() || !argv[next+1][0]) return false;
       job.species=argv[next+1];
@@ -415,8 +456,13 @@ bool convert(int argc,char** argv) {
     std::error_code error;
     ready=fs::create_directories(job.dest,error) && !error &&
           output_write_file(job.dest/"PROJECTION.txt",
-            std::string("Base grid visualization in SI. No restart data. AMRLevel marks finer coverage.\n")+
-            (job.component<0?"":"HeatReleaseRate [W/m3] and net ProductionRate [kg/(m3 s)] "
+            std::string(job.finest?
+              "Finest configured lattice in SI. No restart data. AMRLevel=1 is fine, "
+              "AMRLevel=0 repeats the coarse leaf without interpolation.\n":
+              "Base grid visualization in SI. No restart data. AMRLevel marks finer coverage.\n")+
+            (job.component<0?"":job.finest?
+             "HeatReleaseRate [W/m3] and net ProductionRate [kg/(m3 s)] are instantaneous leaf rates.\n":
+             "HeatReleaseRate [W/m3] and net ProductionRate [kg/(m3 s)] "
              "are instantaneous leaf rates averaged by volume.\n"));
   }
   if(!agreed(ready)) return false;
@@ -432,7 +478,7 @@ int main(int argc,char** argv) {
   auto* runtime=amrex::Initialize(argc,argv,false);
   bool ok=convert(argc,argv);
   if(!ok && amrex::ParallelDescriptor::IOProcessor())
-    std::cerr<<"Usage: amr_view CASE NEW_DIR [--points XYZ_FILE] [--rates SPECIES] [--allow-unstamped] PLOT ...\n"
+    std::cerr<<"Usage: amr_view CASE NEW_DIR [--finest] [--points XYZ_FILE] [--rates SPECIES] [--allow-unstamped] PLOT ...\n"
              <<"Check case identity, input order, sample coordinates and new directory.\n";
   amrex::Finalize(runtime);
   return ok?0:1;

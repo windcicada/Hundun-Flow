@@ -5,7 +5,9 @@ import argparse
 import json
 import math
 from pathlib import Path
+import re
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -56,6 +58,36 @@ def budget(folder):
     return inventory
 
 
+def check_fine_view(folder, samples, spacing):
+    """Read actual VTK points, excluding partition overlap, and compare leaf probes."""
+    found = set()
+    for piece in (folder / "Visit").glob("s8r*.vtk"):
+        raw = piece.read_bytes()
+        header = re.search(rb"\nPOINTS (\d+) double\n", raw)
+        require(header is not None, "point header")
+        n = int(header[1])
+        x = struct.unpack_from(f">{3*n}d", raw, header.end())[::3]
+
+        def column(name, code="d"):
+            kind = "double" if code == "d" else "unsigned_char"
+            tag = f"\nSCALARS {name} {kind} 1\nLOOKUP_TABLE default\n".encode()
+            return struct.unpack_from(f">{n}{code}", raw, raw.index(tag)+len(tag))
+
+        ghost = column("vtkGhostType", "B")
+        fields = {k: column(k) for k in ("AMRLevel", "Pressure", "Temperature", "Y_CH4",
+                                        "HeatReleaseRate", "ProductionRate_CH4")}
+        for j, pos in enumerate(x):
+            if ghost[j]:
+                continue
+            i = round(pos/spacing-.5)
+            require(0 <= i < len(samples) and i not in found, "duplicate or misplaced point")
+            found.add(i)
+            require(math.isclose(pos, float(samples[i]["x_m"]), rel_tol=1.e-12), "point position")
+            for key, values in fields.items():
+                require(values[j] == float(samples[i][key]), ("finest versus leaf", i, key))
+    require(len(found) == len(samples), "incomplete finest view")
+
+
 def nonpremixed(work, args, write, run):
     """Move a cold fuel core through hot oxidizer. Compare two species orders."""
     dx, dt, nx = 5.e-4, 8.e-8, 24
@@ -89,11 +121,13 @@ def nonpremixed(work, args, write, run):
         view = work / (closure+"-post")
         with (work / (closure+"-read.log")).open("w") as log:
             subprocess.run([args.launcher, "-n", "2", str(args.viewer.resolve()), str(path),
-                            str(view), "--rates", "CH4", "--points", str(points), str(output / "plt8")],
+                            str(view), "--finest", "--rates", "CH4", "--points", str(points),
+                            str(output / "plt8")],
                            stdout=log, stderr=subprocess.STDOUT, check=True)
         sample = rows(view / "probes.csv")
         require(len(sample) == 2*nx and int(rows(view / "sources.csv")[-1]["leaf_cells"]) == 40,
                 "coarse and fine coverage")
+        check_fine_view(view, sample, dx/2)
         return sample
 
     ref, alt = advance("N2"), advance("AR")
@@ -109,6 +143,8 @@ def nonpremixed(work, args, write, run):
     require(peak < 1.e-9 and error["Temperature"] < 1.e-5 and error["Pressure"] < 1.e-3
             and error["u"] < 1.e-6, "closure dependence")
     print("N2 vs AR max |dY|", peak, "|dT| (K)", error["Temperature"], "|dp| (Pa)", error["Pressure"])
+    print("Nonpremixed pressure range (Pa), including advection, diffusion and reaction:",
+          min(float(s["Pressure"]) for s in ref), max(float(s["Pressure"]) for s in ref))
 
 
 def check(work, args):
