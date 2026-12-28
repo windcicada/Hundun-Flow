@@ -46,6 +46,8 @@ def convert(source):
                         "restart_phase_averaging frequency start_time"),
         "schemes": take(" ".join(f"{v}_cycles {v}_tol" for v in ("u","v","w","dp","z","h","pdf"))),
     }
+    if "variant" in values:
+        result["reaction"]["variant"] = values.pop("variant")
     if values or set(data) & result.keys():
         raise ValueError("unmapped or ambiguous input keys")
     result.update(data)

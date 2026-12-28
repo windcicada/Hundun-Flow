@@ -40,7 +40,7 @@ python3 tools/case_partition.py EXEC/linked.json EXEC/case.json
 mpirun -np "$NP" ./hundun run EXEC/case.json --output run --steps 3 --restart-interval 1 --trace-stages
 ~~~
 
-该结构分区配置要求 schema_version 为 1，units 为 SI，mesh.kind 为 partitioned，solver.coupling 为 coast。原主输入的控制项分列在 mesh、flow、solver、time、turbulence、thermophysics、reaction、restart 和 schemes 中。boundaries.data_file 指定 boundary_conditions.d。物理模型按实际输入和链接文件核对。未给出已核验的热化学、流动或边界条件时，程序在步首前报告缺项。
+该结构分区配置要求 schema_version 为 1，units 为 SI，mesh.kind 为 partitioned，solver.coupling 为 coast。原主输入的控制项分列在 mesh、flow、solver、time、turbulence、thermophysics、reaction、restart 和 schemes 中。boundaries.data_file 指定 boundary_conditions.d。原混合行若有第四项，链接输入用 `input.variant`，转换后保存在 `reaction.variant`。例如 `TCR manual 2.0 thesis` 对应 `mixing`、`cd_mode`、`cd` 和 `variant` 四个字段，仍须保留原配套文件与根历史。三项 IEM 输入无需增加第四项。物理模型按实际输入和链接文件核对。未给出已核验的热化学、流动或边界条件时，程序在步首前报告缺项。
 
 可选的 chemistry.species 给出完整的输运物种排列。下面的示例仅调整求解次序，物理场数保持不变。
 

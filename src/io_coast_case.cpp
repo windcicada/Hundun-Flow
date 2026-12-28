@@ -321,7 +321,7 @@ bool physical_key(const std::string& section,const std::string& name) {
     {"turbulence",{"sgs_viscosity","dyn_restart_stress","cs0"}},
     {"thermophysics",{"fuel","mechanism","co2_content","h2_content","chemkin_format"}},
     {"reaction",{"burn","solver","pdf","fields","noise_reduction","species_output",
-                 "radiate","ignite","mixing","cd_mode","cd"}},
+                 "radiate","ignite","mixing","cd_mode","cd","variant"}},
     {"restart",{"resdir","statdir","form","read_restart","write_restart","restart_regrid_replace_mesh",
                 "stepsave","stepplot","turbstat","turbread","statistics_start_step","reserved",
                 "nskip","read_pdf","write_pdf","read_heat_release_rate","phase_averaging",
