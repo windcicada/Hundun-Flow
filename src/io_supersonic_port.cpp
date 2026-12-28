@@ -10,15 +10,7 @@
 namespace hundun::detail {
 
 bool gas_keys(yyjson_val* obj,std::initializer_list<std::string_view> allowed) {
-  if(!yyjson_is_obj(obj)) return false;
-  std::size_t i{},size{};
-  yyjson_val* key{};
-  yyjson_val* value{};
-  yyjson_obj_foreach(obj,i,size,key,value) {
-    const std::string_view name(yyjson_get_str(key),yyjson_get_len(key));
-    if(std::find(allowed.begin(),allowed.end(),name)==allowed.end()) return false;
-  }
-  return true;
+  return case_input::only_keys(obj,allowed);
 }
 
 namespace {

@@ -313,7 +313,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     }
     if(auto* spray=yyjson_obj_get(amr,"spray")) {
 #if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
-      if(!read_spray(spray,c)) return kCase;
+      if(!read_spray(spray,c,dir)) return kCase;
 #else
       return kCase;
 #endif

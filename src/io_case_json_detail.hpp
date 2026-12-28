@@ -5,6 +5,7 @@
 
 #include "io_case_detail.hpp"
 #include "yyjson.h"
+#include <algorithm>
 #include <initializer_list>
 #include <optional>
 
@@ -14,6 +15,18 @@ bool has_duplicate_keys(yyjson_val* value, std::size_t depth);
 
 bool object_has_exact_keys(yyjson_val* object,
                            std::initializer_list<std::string_view> required);
+
+inline bool only_keys(yyjson_val* obj,std::initializer_list<std::string_view> allowed) {
+  if(!yyjson_is_obj(obj)) return false;
+  std::size_t i{},size{};
+  yyjson_val* key{};
+  yyjson_val* value{};
+  yyjson_obj_foreach(obj,i,size,key,value) {
+    const std::string_view name(yyjson_get_str(key),yyjson_get_len(key));
+    if(std::find(allowed.begin(),allowed.end(),name)==allowed.end()) return false;
+  }
+  return true;
+}
 
 bool root_has_case_keys(yyjson_val* root);
 
@@ -47,7 +60,9 @@ bool parse_schemes_object(yyjson_val* value, SchemeSpec& out) noexcept;
 
 bool parse_time_object(yyjson_val* value, TimeControlSpec& out) noexcept;
 
+bool parse_uint32(yyjson_val* value,std::uint32_t& out) noexcept;
 bool parse_spray(yyjson_val *value, SpraySpec &s);
+bool parse_injectors(yyjson_val* injectors, std::vector<SprayInjectionSpec>& out);
 
 bool parse_reaction(yyjson_val* value, ReactionSpec& out);
 

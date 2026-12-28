@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "spray.hpp"
+#include "spray_parcel_detail.hpp"
+#include "evap_heat_detail.hpp"
+#include <filesystem>
+#include <optional>
 #include "supersonic.hpp"
 
 #include <vector>
@@ -22,12 +26,23 @@ struct GasSpray {
   std::uint64_t seed{};
   bool tab{};
   std::vector<GasDrop> initial;
+  // A bound liquid uses the same mass schedule and caloric datum as
+  // the pressure solver. The legacy disk injector remains independent.
+  std::vector<spray::detail::InjectorSpec> injectors;
+  std::size_t capacity{};
+  std::optional<spray::detail::PhaseHeat> heat;
+  double minimum_k{}, maximum_k{};
   struct Nozzle {
     spray::Vector3 centre{},velocity{};
     double radius{},diameter{},temperature{};
     int count{};
   } jet;
-  double liquid_h(double t) const {return enthalpy+heat_capacity*(t-temperature);}
+  double liquid_h(double t) const {
+    return heat ? heat->liquid_enthalpy(t) : enthalpy+heat_capacity*(t-temperature);
+  }
+  std::uint64_t material() const {
+    return injectors.empty() ? std::uint64_t(vapor+1) : injectors.front().liquid_material_fingerprint;
+  }
   double mass(double diameter) const;
   DropBalance totals(const GasDrop&) const;
   GasDrop inject(std::uint64_t step,int ordinal,double dt) const;
@@ -38,7 +53,7 @@ struct DropResult {
   DropBalance gas{};
   double reach[3]{};
 };
-bool read_spray(yyjson_val*,GasCase&);
+bool read_spray(yyjson_val*,GasCase&,const std::filesystem::path&);
 bool advance_drop(GasCase&,const GasDrop&,const GasConserved&,const GasRecovery&,
                   double dt,std::uint64_t step,std::vector<double>& pure,DropResult&);
 }  // namespace hundun::detail

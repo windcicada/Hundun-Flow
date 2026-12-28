@@ -275,6 +275,7 @@ class GasHierarchy final : public ax::AmrCore {
   struct Location { int level{},box{},owner{-1}; ax::IntVect cell{}; };
   struct DropState {
     std::vector<GasDrop> parcels;
+    std::vector<spray::detail::InjectorCommittedState> counters;
     std::array<DropBalance,5> log{};
     std::uint64_t processed{},split{},terminal{},injected{},departed{},migrated{};
     DropBalance& operator[](Pool key) {return log[int(key)];}

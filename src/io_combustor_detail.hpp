@@ -2,6 +2,9 @@
 #pragma once
 
 #include "case.hpp"
+#include "portable.hpp"
+#include <iosfwd>
+#include <optional>
 
 #include <array>
 #include <filesystem>
@@ -9,6 +12,7 @@
 #include <string>
 #include <vector>
 
+struct yyjson_val;
 namespace hundun::detail {
 
 Status prepare_case(const std::filesystem::path& input,
@@ -39,6 +43,14 @@ struct Face {
 
 inline constexpr const char* sides[]{"x-","x+","y-","y+","z-","z+"};
 
+struct SprayInput {
+  SpraySpec plan;
+  std::string vapor;
+  double liquid_enthalpy{}, reference_k{};
+  double max_cfl{0.5};
+  int block_cells{16};
+};
+
 struct Setup {
   bool pressure_based{};
   std::string phase, digest, closure;
@@ -54,12 +66,16 @@ struct Setup {
   std::array<Face,6> faces{};
   double molecular_schmidt{}, turbulent_schmidt{};
   std::string transport;
+  std::optional<SprayInput> spray;
   std::string output;
   std::uint64_t steps{}, restart_interval{}, output_interval{};
   double max_dt{};
 };
 
 using Path=std::filesystem::path;
+void prepare_spray(yyjson_val* root, const Path& staging, Setup& setup,
+                   portable::GasQueryProvider& gas);
+void write_spray_input(std::ostream& out,const Setup& setup);
 Setup read_setup(const Path& input,const Path& staging);
 void write_pressure(const Setup& setup,const Path& staging);
 void write_density(const Setup& setup,const Path& staging);

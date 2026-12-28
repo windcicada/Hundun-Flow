@@ -176,6 +176,14 @@ struct InjectionReport {
   }
 };
 
+// The mass remainder and ordinal are accepted state. A distributed mesh
+// can advance these two counters everywhere and sample only on the owner.
+InjectionReport injection_interval(const InjectorSpec& spec, InjectorCommittedState state,
+                                   std::uint64_t accepted_step, double duration_s,
+                                   std::size_t capacity) noexcept;
+SprayParcelState injected_parcel(const InjectorSpec& spec, std::uint64_t accepted_step,
+                                 std::uint64_t ordinal) noexcept;
+
 class DeterministicInjector {
 public:
   DeterministicInjector() = default;

@@ -54,6 +54,10 @@ struct GasMechanism::Model {
   }
 };
 
+portable::GasQueryProvider* GasMechanism::provider() const noexcept {
+  return model_ ? model_->backend.get() : nullptr;
+}
+
 Status GasMechanism::open(const std::filesystem::path& path,const std::string& phase,
                           const std::string& digest,const std::string& closure,
                           ThermophysicalSpec& spec) {
@@ -170,6 +174,7 @@ Status GasMechanism::production(double p,double t,Span<const double> y,double* r
   return {};
 }
 #else
+portable::GasQueryProvider* GasMechanism::provider() const noexcept {return nullptr;}
 Status GasMechanism::open(const std::filesystem::path&,const std::string&,const std::string&,
                           const std::string&,ThermophysicalSpec&) { return kGas; }
 Status GasMechanism::evaluate(double,double,Span<const double>,MolecularTransportState&,

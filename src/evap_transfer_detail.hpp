@@ -4,6 +4,8 @@
 #pragma once
 
 #include "spray.hpp"
+#include "evap_heat_detail.hpp"
+#include <optional>
 
 #include <array>
 #include <cstddef>
@@ -65,6 +67,8 @@ struct LiquidPropertyPack {
   TemperatureCorrelation surface_tension_n_per_m{};
   TemperatureCorrelation viscosity_pa_s{};
   SaturationPressureCorrelation saturation_pressure{};
+  // When bound, latent_heat_j_per_kg contains only the reference datum.
+  std::optional<PhaseHeat> phase_heat{};
 };
 
 class LiquidPropertyService final : public LiquidPropertyProvider {

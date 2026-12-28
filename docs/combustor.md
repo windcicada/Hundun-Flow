@@ -171,6 +171,43 @@ mpiexec -n 2 hundun run pressure --config pressure/resume.json
 
 压力基可显式改用 `wilke_reference` 供接口核对。其纯物种黏度和导热系数取 300 K，超出机理区间时取最近端点，不能用于对温度依赖敏感的比较。两路线共用气相定义，允许离散、热力学约束与扩散响应不同。切换方法需从共同物理初态另建算例。压力基入口至少需要一个压力出口。此处不改变既有分区输入、原生启动、喷雾和 AMR 的使用方法。
 
+## 单组分液体和喷射器
+
+把 `spray` 加入根对象即可使用按质量流量注入的液滴包。密度基喷雾需要 `HUNDUN_ENABLE_AMREX=ON`，当前 `prepare` 生成单层均匀网格配置。压力基仍用原生网格与膜模型。两个路径都使用同一个质量计数器算法、随机地址和机理焓基准。此入口不启用破碎，原有密度基的初始液滴和圆盘喷射器、压力基的其他喷雾选项继续由各自原生输入控制。
+
+以下是用于核对数据流的参数，不能作为液体标定值。使用 `gri30.yaml` 中的 `gri30` 相及 `N2` 闭合。网格从原点开始，三向长度分别为 0.008、0.004、0.004 m，格数分别为 8、4、4。流道初态和入口用 1400 K 空气，速度为 (10, 0, 0) m/s，回流用 750 K 空气。横向周期，绝对压力为 101325 Pa。喷入组分从气相机理中按名称查找，不要求它同时出现在气相入口。
+
+```json
+{
+  "liquid": {
+    "vapor": "CH3OH", "density_kg_m3": 780, "heat_capacity_j_kg_k": 2500,
+    "tension_n_m": 0.021, "viscosity_pa_s": 0.00053, "reference_k": 320,
+    "latent_j_kg": 1100000, "saturation_pa": 40000, "temperature_range_k": [300, 450]
+  },
+  "seed": 42, "block_cells": 4,
+  "maximum_local_parcels": 128, "maximum_local_segments": 2048,
+  "injectors": [
+    {
+      "id": 7, "origin_m": [0.0025, 0.0015, 0.0015], "axis": [1, 0, 0],
+      "cone_half_angle_rad": 0.08, "speed_m_per_s": 19,
+      "mass_flow_rate_kg_per_s": 8e-6, "represented_mass_per_parcel_kg": 5e-13,
+      "droplet_diameter_m": 8e-6, "temperature_k": 320
+    }
+  ]
+}
+```
+
+`liquid.asset` 保存液体数据、机理标识及该相的原物种序。密度、比热、表面张力和黏度为常数。液相参考比焓取该温度下机理蒸气比焓减去参考潜热。换热和蒸发使用当前温度下蒸气与液相的比焓差及其导数。饱和压单独按常潜热 Clausius 近似计算。温区需包含在所选气相物性范围内。压力基按焓交换并积分膜模型，密度基按总能守恒进行分步交换，蒸发率受各自传递闭合影响。
+
+每个喷射器具有唯一的 `id`，未满一包的质量和下一包序号随检查点恢复。示例在两个 10⁻⁷ s 的接受步中应累计喷入 1 包和 3 包，待喷余额依次为 3×10⁻¹³ kg 和 1×10⁻¹³ kg。液滴包数不等于物理液滴数。最大本地包数按分区设置。压力基另读 `maximum_local_segments`、`minimum_substep_s`、`maximum_substep_s` 和 `relative_tolerance`，密度基另读 `block_cells` 和 `max_cfl`（至多 0.5）。
+
+密度基单层 AMReX 原始场为 `plt步号`。运行以下命令生成独立 VisIt 目录，再用同一个气相读取脚本。投影仅供分析，续算必须用原生 `Restart`。
+
+```bash
+mpiexec -n 2 amr_view density density-view density-out/plt1 density-out/plt2
+python3 -B tools/combustor_fields.py density density-view
+```
+
 ## 接口维护
 
 [读入器](../src/io_combustor.cpp) 只解析公共物理量，[压力基](../src/io_pressure_case.cpp)和[密度基](../src/io_density_case.cpp)分别落实离散所需字段。新燃料名称和配比不应成为分支条件。`HUNDUN_GAS_MATERIAL_V1` 指向反应配置已经标识的同一机理，按原相的两侧比热核验 NASA7 分段。机理比热证据采用内部广播前缀 26（参考常数）或 27（随状态查机理）。物性标识随之变化，需要沿用原输运选择接续。外部调用 `TransportPlan::compile` 或 `ThermophysicalCompiler::load_and_compile` 时，`mixture` 需要传入与物种序和机理一致的 `GasQueryProvider`，在计划使用期间保持有效。原生新建、运行和原生接续自动绑定，旧 PDF 转档工具不能直接导入到这种新输运选项。既有 `HUNDUN_THERMOPHYSICS_V1` 仍走原表检查。

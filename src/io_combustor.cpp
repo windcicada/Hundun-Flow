@@ -75,13 +75,12 @@ std::string copy_input(const Path& source,const Path& target,std::uint64_t limit
   return id.data();
 }
 
-void material(Value obj,const Path& root,const Path& staging,Setup& s) {
+void material(Value obj,const Path& root,const Path& staging,Setup& s,GasMechanism& gas) {
   require(object_has_exact_keys(obj,{"file","phase","closure"}),"invalid mechanism");
   s.phase=label(obj,"phase");
   s.closure=label(obj,"closure");
   const auto path=staging/"mechanism.yaml";
   s.digest=copy_input(root/label(obj,"file"),path,kMaxThermophysicalFileBytes);
-  GasMechanism gas;
   require(bool(gas.open(path,s.phase,s.digest,s.closure,s.thermo)),
           "cannot bind ideal-gas mechanism, NASA7, closure or transport");
   s.names=gas.names();
@@ -216,17 +215,15 @@ Setup read_setup(const Path& input,const Path& staging) {
       yyjson_read(text.data(),text.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
-          (yyjson_obj_get(root,"pressure") ?
-            object_has_exact_keys(root,{"units","solver","mechanism","mesh","streams",
-                                        "initial","boundaries","pressure","run"}) :
-            object_has_exact_keys(root,{"units","solver","mechanism","mesh","streams",
-                                        "initial","boundaries","run"})) &&
+          only_keys(root,{"units","solver","mechanism","mesh","streams",
+                          "initial","boundaries","pressure","spray","run"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   const auto route=label(root,"solver");
   require(route=="pressure" || route=="density","solver must be pressure or density");
   s.pressure_based=route=="pressure";
-  material(yyjson_obj_get(root,"mechanism"),input.parent_path(),staging,s);
+  GasMechanism gas;
+  material(yyjson_obj_get(root,"mechanism"),input.parent_path(),staging,s,gas);
   mixtures(yyjson_obj_get(root,"streams"),s);
   s.initial=state(yyjson_obj_get(root,"initial"),s,"initial");
   boundaries(yyjson_obj_get(root,"boundaries"),s);
@@ -250,6 +247,10 @@ Setup read_setup(const Path& input,const Path& staging) {
   s.restart_interval=count(run,"restart_interval");
   s.output_interval=count(run,"output_interval");
   s.output=label(run,"output");
+  if(auto* spray=yyjson_obj_get(root,"spray")) {
+    require(gas.provider()!=nullptr,"spray requires an active gas phase");
+    prepare_spray(spray,staging,s,*gas.provider());
+  }
   return s;
 }
 

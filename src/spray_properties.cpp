@@ -184,7 +184,8 @@ bool valid_liquid_properties(const LiquidProperties &liquid) noexcept {
 
 LiquidAssetReport load_liquid_asset(const std::filesystem::path &path,
                                     std::uint64_t expected,
-                                    const portable::GasIdentity &gas) noexcept {
+                                    const portable::GasIdentity &gas,
+                                    portable::IdealGasNasa7View caloric) noexcept {
   LiquidAssetReport out;
   try {
     std::ifstream file(path, std::ios::binary);
@@ -279,13 +280,17 @@ LiquidAssetReport load_liquid_asset(const std::filesystem::path &path,
     key("liquid_reference");
     input >> candidate.reference_temperature_k >>
         candidate.reference_liquid_enthalpy_j_per_kg;
+    bool enthalpy_gap=false;
     const auto correlation = [&](const char *name,
                                  TemperatureCorrelation &law) {
       key(name);
       input >> token;
       if (token == "constant")
         law.kind = TemperatureCorrelationKind::constant;
-      else if (token == "cubic")
+      else if (token == "enthalpy_gap" && std::string_view(name) == "latent") {
+        law.kind = TemperatureCorrelationKind::constant;
+        enthalpy_gap = true;
+      } else if (token == "cubic")
         law.kind = TemperatureCorrelationKind::polynomial_cubic;
       else if (token == "kerosene_density_v1" && std::string_view(name) == "density")
         law.kind = TemperatureCorrelationKind::kerosene_density_v1;
@@ -349,6 +354,29 @@ LiquidAssetReport load_liquid_asset(const std::filesystem::path &path,
         !std::isfinite(pack.maximum_temperature_k) ||
         pack.maximum_temperature_k < pack.minimum_temperature_k)
       return out;
+    if (enthalpy_gap) {
+      const auto k = candidate.vapor_species_index;
+      const double ref = candidate.reference_temperature_k;
+      if (!caloric.species || caloric.composition_fingerprint != gas.composition_fingerprint ||
+          caloric.species_count != n || !(caloric.gas_constant_j_per_kmol_k > 0.) ||
+          pack.minimum_temperature_k < caloric.minimum_temperature_k ||
+          pack.maximum_temperature_k > caloric.maximum_temperature_k ||
+          pack.cp_j_per_kg_k.kind != TemperatureCorrelationKind::constant ||
+          pack.latent_heat_j_per_kg.reference_temperature_k != ref ||
+          caloric.species[k].molecular_weight_kg_per_kmol != candidate.vapor_molecular_weight_kg_per_kmol)
+        return out;
+      auto& heat = pack.phase_heat.emplace();
+      heat.vapor = caloric.species[k];
+      heat.specific_gas_constant = caloric.gas_constant_j_per_kmol_k /
+                                   candidate.vapor_molecular_weight_kg_per_kmol;
+      heat.reference_temperature = ref;
+      heat.liquid_reference = candidate.reference_liquid_enthalpy_j_per_kg;
+      heat.liquid_cp = pack.cp_j_per_kg_k.c[0];
+      double gap{}, derivative{};
+      if (!heat.latent(ref,gap,derivative) ||
+          std::abs(gap - pack.latent_heat_j_per_kg.c[0]) > 1.e-6 + 1.e-9*gap)
+        return out;
+    }
     // Check all extrema of every cubic, not only sampled temperatures.
     LiquidPropertyService service(&pack, 1);
     const auto valid_t = [&](double t) {
@@ -711,7 +739,10 @@ FilmQueryWorkspace::query(const LiquidAsset &asset,
   const double theta =
       input.surface_temperature_k - latent.reference_temperature_k;
   double dlatent = 0;
-  if (latent.kind == TemperatureCorrelationKind::polynomial_cubic)
+  if (asset.pack.phase_heat) {
+    double gap{};
+    if (!asset.pack.phase_heat->latent(input.surface_temperature_k,gap,dlatent)) return out;
+  } else if (latent.kind == TemperatureCorrelationKind::polynomial_cubic)
     dlatent = latent.c[1] + 2*latent.c[2]*theta + 3*latent.c[3]*theta*theta;
   else if (latent.kind == TemperatureCorrelationKind::kerosene_latent_v1)
     dlatent = -.38*liquid.properties.latent_heat_j_per_kg /
@@ -802,9 +833,15 @@ LiquidPropertyReport LiquidPropertyService::evaluate(
   evaluated &= evaluate_temperature_correlation(
       selected->cp_j_per_kg_k, query.temperature_k, properties.cp_j_per_kg_k,
       LiquidPropertyRole::heat_capacity);
-  evaluated &= evaluate_temperature_correlation(
-      selected->latent_heat_j_per_kg, query.temperature_k,
-      properties.latent_heat_j_per_kg, LiquidPropertyRole::latent_heat);
+  if (selected->phase_heat) {
+    double slope{};
+    evaluated &= selected->phase_heat->latent(query.temperature_k,
+                                              properties.latent_heat_j_per_kg,slope);
+  } else {
+    evaluated &= evaluate_temperature_correlation(
+        selected->latent_heat_j_per_kg, query.temperature_k,
+        properties.latent_heat_j_per_kg, LiquidPropertyRole::latent_heat);
+  }
   evaluated &= evaluate_temperature_correlation(
       selected->surface_tension_n_per_m, query.temperature_k,
       properties.surface_tension_n_per_m);

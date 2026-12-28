@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "spray_detail.hpp"
+#include "spray_feed_detail.hpp"
 #include <climits>
 
 namespace hundun::detail {
@@ -22,7 +23,8 @@ Status ProductSpray::bind_asset(const ValidatedModel& model,
   if (!reaction.gas_query()) return invalid();
   auto loaded = spray::detail::load_liquid_asset(root / model.spray->liquid_file,
                                                  model.spray->liquid_fingerprint,
-                                                 reaction.gas_identity());
+                                                 reaction.gas_identity(),
+                                                 reaction.gas_query()->ideal_gas_nasa7());
   if (!loaded.available)
     return invalid();
   asset_ = std::move(loaded.asset);
@@ -120,27 +122,9 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
     if (!properties.succeeded())
       return invalid();
     auto injector = std::make_unique<ProductSprayHistory::Injector>();
-    spray::detail::InjectorSpec injection;
-    injection.seed = spec_.seed;
-    injection.injector_id = input.id;
-    injection.shape = input.cone_half_angle_rad == 0
-                          ? spray::detail::InjectorShape::point
-                          : spray::detail::InjectorShape::cone;
-    injection.origin_m = position;
-    injection.axis = {input.axis.x, input.axis.y, input.axis.z};
-    injection.cone_half_angle_rad = input.cone_half_angle_rad;
-    injection.injection_speed_m_per_s = input.speed_m_per_s;
-    injection.mass_flow_rate_kg_per_s = input.mass_flow_rate_kg_per_s;
-    injection.represented_mass_per_parcel_kg =
-        input.represented_mass_per_parcel_kg;
-    injection.droplet_diameter_m = input.droplet_diameter_m;
-    injection.droplet_mass_kg = properties.properties.density_kg_per_m3 *
-                                std::acos(-1.) / 6 * input.droplet_diameter_m *
-                                input.droplet_diameter_m *
-                                input.droplet_diameter_m;
-    injection.temperature_k = input.temperature_k;
-    injection.liquid_material_fingerprint = asset_.pack.material_fingerprint;
-    injection.owner_global_cell = location.global_cell;
+    const auto injection=make_injector(input, spec_.seed,
+        properties.properties.density_kg_per_m3, asset_.pack.material_fingerprint,
+        location.global_cell);
     status = injector->reserve(spec_.maximum_local_parcels);
     if (status)
       status = injector->configure(injection);

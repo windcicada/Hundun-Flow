@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <type_traits>
 
 namespace hundun::detail {
 namespace {
@@ -24,6 +25,14 @@ std::string GasHierarchy::spray_data(bool archive,std::uint64_t step,double time
     text<<input.identity<<' '<<step<<' '<<time<<' '<<run.rank<<' '<<spray.parcels.size()
         <<' '<<spray.processed<<' '<<spray.split<<' '<<spray.terminal
         <<' '<<spray.injected<<' '<<spray.departed<<' '<<spray.migrated<<'\n';
+    if(!run.rank && !spray.counters.empty()) {
+      text<<"injectors "<<spray.counters.size()<<'\n';
+      for(std::size_t i=0;i<spray.counters.size();++i) {
+        const auto& state=spray.counters[i];
+        text<<input.amr.spray.injectors[i].injector_id<<' '<<state.residual_mass_kg<<' '
+            <<state.next_ordinal<<'\n';
+      }
+    }
     for(const auto& row:spray.log) {
       for(double v:row) text<<v<<' ';
       text<<'\n';
@@ -52,6 +61,8 @@ std::string GasHierarchy::spray_data(bool archive,std::uint64_t step,double time
 
 bool GasHierarchy::spray_read(const std::filesystem::path& path,int ranks,
                                std::uint64_t step,double time) {
+  const auto& injectors=input.amr.spray.injectors;
+  spray.counters.resize(injectors.size());
   auto read_rank=[&](int rank) {
     std::ifstream file(path/("liquid_"+std::to_string(rank)),std::ios::binary);
     PlanFingerprint check{},id{};
@@ -67,6 +78,19 @@ bool GasHierarchy::spray_read(const std::filesystem::path& path,int ranks,
     if(!(text>>id>>mark>>when>>owner>>count>>part.processed>>part.split>>part.terminal
              >>part.injected>>part.departed>>part.migrated) || id!=input.identity ||
        mark!=step || when!=time || owner!=rank) return false;
+    if(!rank && !injectors.empty()) {
+      std::string label;
+      std::size_t size{};
+      if(!(text>>label>>size) || label!="injectors" || size!=injectors.size()) return false;
+      for(std::size_t i=0;i<size;++i) {
+        auto& state=spray.counters[i];
+        std::uint64_t key{};
+        if(!(text>>key>>state.residual_mass_kg>>state.next_ordinal) ||
+           key!=injectors[i].injector_id ||
+           !spray::detail::injection_interval(injectors[i],state,step,0.,0).succeeded())
+          return false;
+      }
+    }
     spray.processed+=part.processed;
     spray.split+=part.split;
     spray.terminal+=part.terminal;
@@ -82,13 +106,14 @@ bool GasHierarchy::spray_read(const std::filesystem::path& path,int ranks,
     for(std::size_t j=0;j<count;++j) {
       GasDrop drop;
       auto& p=drop.state;
-      p.liquid_material_fingerprint=std::uint64_t(cfg.vapor+1);
+      p.liquid_material_fingerprint=cfg.material();
       if(!(text>>p.id.high>>p.id.low>>p.age_s>>p.temperature_k>>p.droplet_diameter_m
                >>p.droplet_mass_kg>>p.multiplicity)) return false;
       for(double& x:p.position_m) text>>x;
       for(double& u:p.velocity_m_per_s) text>>u;
       if(!(text>>drop.deformation>>drop.rate>>drop.generation) ||
          !std::isfinite(drop.deformation+drop.rate) ||
+         (cfg.heat && (p.temperature_k<cfg.minimum_k || p.temperature_k>cfg.maximum_k)) ||
          std::abs(cfg.mass(p.droplet_diameter_m)-p.droplet_mass_kg)>1.e-10*p.droplet_mass_kg ||
          spray::validate_parcel_state(p)!=spray::ParcelStateStatus::success) return false;
       spray.parcels.push_back(drop);
@@ -100,6 +125,12 @@ bool GasHierarchy::spray_read(const std::filesystem::path& path,int ranks,
   for(int rank=run.rank;rank<ranks;rank+=run.size) if(!read_rank(rank)) failed=1;
   ax::ParallelDescriptor::ReduceIntMax(failed);
   if(failed) return false;
+  // Only the old rank-zero file contains the common injector clocks.
+  // Its reader is rank zero even when the number of readers changes.
+  static_assert(std::is_trivially_copyable_v<spray::detail::InjectorCommittedState>);
+  if(!injectors.empty() && MPI_Bcast(spray.counters.data(),
+      int(injectors.size()*sizeof(spray.counters[0])),MPI_BYTE,0,run.comm)!=MPI_SUCCESS)
+    return false;
   const auto migrations=spray.migrated;
   const bool ok=relocate(spray);
   spray.migrated=migrations; // restoring a partition is not a physical crossing

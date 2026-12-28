@@ -640,6 +640,107 @@ Status DeterministicInjector::configure(
   return {};
 }
 
+InjectionReport injection_interval(const InjectorSpec& spec,
+                                   InjectorCommittedState state,
+                                   std::uint64_t accepted_step, double duration_s,
+                                   std::size_t capacity) noexcept {
+  auto result = base_report(spec, state, accepted_step);
+  if (!valid_injector_spec(spec, state)) {
+    result.status = InjectionStatus::invalid_input;
+    return result;
+  }
+  if (!std::isfinite(duration_s) || duration_s < 0.0) {
+    result.status = InjectionStatus::invalid_input;
+    return result;
+  }
+
+  if (duration_s == 0.0 || spec.mass_flow_rate_kg_per_s == 0.0) {
+    result.status = InjectionStatus::success;
+    return result;
+  }
+
+  const double requested_mass = spec.mass_flow_rate_kg_per_s * duration_s;
+  const double available_mass = state.residual_mass_kg + requested_mass;
+  if (!std::isfinite(requested_mass) || !std::isfinite(available_mass)) {
+    result.status = InjectionStatus::non_finite_output;
+    return result;
+  }
+  result.requested_mass_kg = requested_mass;
+  const double count_as_double =
+      std::floor(available_mass / spec.represented_mass_per_parcel_kg);
+  if (!std::isfinite(count_as_double) || count_as_double < 0.0 ||
+      count_as_double > kMaximumExactlyRepresentableCount ||
+      count_as_double > static_cast<double>(capacity)) {
+    result.status = InjectionStatus::capacity_exceeded;
+    return result;
+  }
+  const std::size_t count = static_cast<std::size_t>(count_as_double);
+  if (count >
+      std::numeric_limits<std::uint64_t>::max() - state.next_ordinal) {
+    result.status = InjectionStatus::counter_overflow;
+    return result;
+  }
+
+  const std::uint64_t count_u64 = static_cast<std::uint64_t>(count);
+  const double injected_mass =
+      static_cast<double>(count_u64) *
+      spec.represented_mass_per_parcel_kg;
+  double residual_mass = available_mass - injected_mass;
+  const double mass_scale =
+      std::max({std::abs(available_mass), std::abs(injected_mass),
+                std::abs(spec.represented_mass_per_parcel_kg)});
+  const double residual_tolerance =
+      8.0 * std::numeric_limits<double>::epsilon() * mass_scale;
+  if (residual_mass < 0.0 && residual_mass >= -residual_tolerance) {
+    residual_mass = 0.0;
+  }
+  if (!std::isfinite(injected_mass) || !std::isfinite(residual_mass) ||
+      residual_mass < 0.0 ||
+      residual_mass >= spec.represented_mass_per_parcel_kg) {
+    result.status = InjectionStatus::non_finite_output;
+    return result;
+  }
+
+  const double multiplicity =
+      spec.represented_mass_per_parcel_kg / spec.droplet_mass_kg;
+  if (!std::isfinite(multiplicity) || multiplicity <= 0.0) {
+    result.status = InjectionStatus::non_finite_output;
+    return result;
+  }
+
+  result.status = InjectionStatus::success;
+  result.next_ordinal = state.next_ordinal + count_u64;
+  result.parcel_count = count;
+  result.injected_mass_kg = injected_mass;
+  result.residual_mass_after_kg = residual_mass;
+  return result;
+}
+
+SprayParcelState injected_parcel(const InjectorSpec& spec, std::uint64_t accepted_step,
+                                 std::uint64_t ordinal) noexcept {
+  const ParcelRandomAddress id_address{
+      spec.seed, accepted_step, spec.injector_id, ordinal,
+      ParcelRandomPurpose::stable_id};
+  const Vector3 direction =
+      injection_direction(spec, accepted_step, ordinal);
+  SprayParcelState parcel;
+  parcel.id = make_stable_parcel_id(id_address);
+  parcel.position_m = spec.origin_m;
+  parcel.velocity_m_per_s = {
+      direction[0U] * spec.injection_speed_m_per_s,
+      direction[1U] * spec.injection_speed_m_per_s,
+      direction[2U] * spec.injection_speed_m_per_s};
+  parcel.droplet_mass_kg = spec.droplet_mass_kg;
+  parcel.droplet_diameter_m = spec.droplet_diameter_m;
+  parcel.multiplicity = spec.represented_mass_per_parcel_kg / spec.droplet_mass_kg;
+  parcel.temperature_k = spec.temperature_k;
+  parcel.liquid_material_fingerprint =
+      spec.liquid_material_fingerprint;
+  parcel.owner_global_cell = spec.owner_global_cell;
+  parcel.age_s = 0.0;
+  return parcel;
+}
+
 InjectionReport DeterministicInjector::begin_trial(
     std::uint64_t accepted_step, double duration_s) noexcept {
   if (!configured_) {
@@ -656,98 +757,19 @@ InjectionReport DeterministicInjector::begin_trial(
 
   resize_arrays(candidates_, 0U);
   candidate_id_scratch_.clear();
-  report_ = base_report(spec_, committed_, accepted_step);
-  if (!std::isfinite(duration_s) || duration_s < 0.0) {
-    report_.status = InjectionStatus::invalid_input;
-    return report_;
-  }
-
-  if (duration_s == 0.0 || spec_.mass_flow_rate_kg_per_s == 0.0) {
-    report_.status = InjectionStatus::success;
-    trial_state_ = committed_;
-    trial_active_ = true;
-    return report_;
-  }
-
-  const double requested_mass = spec_.mass_flow_rate_kg_per_s * duration_s;
-  const double available_mass = committed_.residual_mass_kg + requested_mass;
-  if (!std::isfinite(requested_mass) || !std::isfinite(available_mass)) {
-    report_.status = InjectionStatus::non_finite_output;
-    return report_;
-  }
-  report_.requested_mass_kg = requested_mass;
-  const double count_as_double =
-      std::floor(available_mass / spec_.represented_mass_per_parcel_kg);
-  if (!std::isfinite(count_as_double) || count_as_double < 0.0 ||
-      count_as_double > kMaximumExactlyRepresentableCount ||
-      count_as_double > static_cast<double>(candidate_capacity_)) {
+  report_ = injection_interval(spec_, committed_, accepted_step, duration_s, candidate_capacity_);
+  if (!report_.succeeded()) return report_;
+  const auto count = report_.parcel_count;
+  if (!arrays_have_capacity(candidates_,count)) {
     report_.status = InjectionStatus::capacity_exceeded;
     return report_;
   }
-  const std::size_t count = static_cast<std::size_t>(count_as_double);
-  if (count > candidate_capacity_ ||
-      !arrays_have_capacity(candidates_, count)) {
-    report_.status = InjectionStatus::capacity_exceeded;
-    return report_;
-  }
-  if (count >
-      std::numeric_limits<std::uint64_t>::max() - committed_.next_ordinal) {
-    report_.status = InjectionStatus::counter_overflow;
-    return report_;
-  }
-
-  const std::uint64_t count_u64 = static_cast<std::uint64_t>(count);
-  const double injected_mass =
-      static_cast<double>(count_u64) *
-      spec_.represented_mass_per_parcel_kg;
-  double residual_mass = available_mass - injected_mass;
-  const double mass_scale =
-      std::max({std::abs(available_mass), std::abs(injected_mass),
-                std::abs(spec_.represented_mass_per_parcel_kg)});
-  const double residual_tolerance =
-      8.0 * std::numeric_limits<double>::epsilon() * mass_scale;
-  if (residual_mass < 0.0 && residual_mass >= -residual_tolerance) {
-    residual_mass = 0.0;
-  }
-  if (!std::isfinite(injected_mass) || !std::isfinite(residual_mass) ||
-      residual_mass < 0.0 ||
-      residual_mass >= spec_.represented_mass_per_parcel_kg) {
-    report_.status = InjectionStatus::non_finite_output;
-    return report_;
-  }
-
-  const double multiplicity =
-      spec_.represented_mass_per_parcel_kg / spec_.droplet_mass_kg;
-  if (!std::isfinite(multiplicity) || multiplicity <= 0.0) {
-    report_.status = InjectionStatus::non_finite_output;
-    return report_;
-  }
-
   resize_arrays(candidates_, count);
   candidate_id_scratch_.resize(count);
   for (std::size_t index = 0U; index < count; ++index) {
     const std::uint64_t ordinal =
         committed_.next_ordinal + static_cast<std::uint64_t>(index);
-    const ParcelRandomAddress id_address{
-        spec_.seed, accepted_step, spec_.injector_id, ordinal,
-        ParcelRandomPurpose::stable_id};
-    const Vector3 direction =
-        injection_direction(spec_, accepted_step, ordinal);
-    SprayParcelState parcel;
-    parcel.id = make_stable_parcel_id(id_address);
-    parcel.position_m = spec_.origin_m;
-    parcel.velocity_m_per_s = {
-        direction[0U] * spec_.injection_speed_m_per_s,
-        direction[1U] * spec_.injection_speed_m_per_s,
-        direction[2U] * spec_.injection_speed_m_per_s};
-    parcel.droplet_mass_kg = spec_.droplet_mass_kg;
-    parcel.droplet_diameter_m = spec_.droplet_diameter_m;
-    parcel.multiplicity = multiplicity;
-    parcel.temperature_k = spec_.temperature_k;
-    parcel.liquid_material_fingerprint =
-        spec_.liquid_material_fingerprint;
-    parcel.owner_global_cell = spec_.owner_global_cell;
-    parcel.age_s = 0.0;
+    const auto parcel = injected_parcel(spec_, accepted_step, ordinal);
     if (validate_parcel_state(parcel) != ParcelStateStatus::success) {
       resize_arrays(candidates_, 0U);
       candidate_id_scratch_.clear();
@@ -768,13 +790,7 @@ InjectionReport DeterministicInjector::begin_trial(
     }
   }
 
-  trial_state_ = {residual_mass,
-                  committed_.next_ordinal + count_u64};
-  report_.status = InjectionStatus::success;
-  report_.next_ordinal = trial_state_.next_ordinal;
-  report_.parcel_count = count;
-  report_.injected_mass_kg = injected_mass;
-  report_.residual_mass_after_kg = residual_mass;
+  trial_state_ = {report_.residual_mass_after_kg, report_.next_ordinal};
   trial_active_ = true;
   return report_;
 }

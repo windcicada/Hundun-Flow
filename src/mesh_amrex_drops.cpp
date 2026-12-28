@@ -65,6 +65,8 @@ bool GasHierarchy::relocate(DropState& state) {
     if(recv[j]>INT_MAX-total) {failed=1;break;}
     total+=recv[j];
   }
+  const auto limit=input.amr.spray.capacity;
+  if(limit && std::size_t(total/bytes)>limit) failed=1;
   if(!agreed(failed)) return false;
   auto at=so;
   std::vector<GasDrop> ordered(parcels.size());
@@ -87,6 +89,7 @@ bool GasHierarchy::relocate(DropState& state) {
 bool GasHierarchy::spray_start() {
   const auto& cfg=input.amr.spray;
   int failed{};
+  spray.counters.resize(cfg.injectors.size());
   for(const auto& p:cfg.initial) {
     const auto where=locate(p);
     if(where.owner<0) {failed=1;break;}
@@ -131,6 +134,7 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
   }
   flight.parcels.clear();
   flight.log=spray.log;
+  flight.counters=spray.counters;
   flight.processed=spray.processed;
   flight.split=spray.split;
   flight.terminal=spray.terminal;
@@ -151,7 +155,10 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
     const auto u=cell(a,where.cell,{scratch.data(),ns});
     if(!input.gas.recover(u,gas)) return false;
     DropResult result{};
-    if(!advance_drop(input,p,u,gas,injected?.5*dt:dt,step,pure_vapor,result)) return false;
+    // Disk jets use a midpoint release. A mass-quantized injector supplies
+    // parcels at the beginning of the interval, as in the pressure driver.
+    const double elapsed=injected && cfg.injectors.empty() ? .5*dt : dt;
+    if(!advance_drop(input,p,u,gas,elapsed,step,pure_vapor,result)) return false;
     for(int d=0;d<3;++d)
       if(std::abs(result.reach[d])>cfg.cfl*g.CellSize(d)) return false;
     for(int j=0;j<result.count;++j) if(!land(result.active[j])) return false;
@@ -164,6 +171,30 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
   int failed{};
   for(const auto& p:spray.parcels) if(!sample(p,false)) {failed=1;break;}
   for(int j=0;j<cfg.jet.count && !failed;++j) if(!sample(cfg.inject(step,j,dt),true)) failed=1;
+  // Only the owner materializes a parcel. The two scalar counters travel
+  // with the accepted solution, independent of partitioning and regrids.
+  if(!step || spray.counters.size()!=cfg.injectors.size()) failed=1;
+  for(std::size_t i=0;i<cfg.injectors.size() && !failed;++i) {
+    const auto& source=cfg.injectors[i];
+    const auto release=spray::detail::injection_interval(
+        source,spray.counters[i],step-1,dt,cfg.capacity);
+    if(!release.succeeded()) {failed=1;break;}
+    flight.counters[i]={release.residual_mass_after_kg,release.next_ordinal};
+    if(!release.parcel_count) continue;
+    GasDrop item;
+    item.state.position_m=source.origin_m;
+    const auto slot=locate(item);
+    if(slot.owner<0) {failed=1;break;}
+    if(slot.owner!=run.rank) continue;
+    if(pending.size()>cfg.capacity || release.parcel_count>cfg.capacity-pending.size()) {
+      failed=1;break;
+    }
+    for(std::size_t j=0;j<release.parcel_count;++j) {
+      item.state=spray::detail::injected_parcel(source,step-1,release.first_ordinal+j);
+      if(spray::validate_parcel_state(item.state)!=spray::ParcelStateStatus::success ||
+         !sample(item,true)) {failed=1;break;}
+    }
+  }
   if(!agreed(failed)) return false;
   // Every drop saw the same immutable gas step. No deposit is consumed
   // twice, even if several parcels share a cell or the step is retried.

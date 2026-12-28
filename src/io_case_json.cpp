@@ -617,6 +617,11 @@ bool parse_spray(yyjson_val *value, SpraySpec &s) {
   } else {
     s.breakup = yyjson_get_bool(tab) ? SprayBreakupModel::tab : SprayBreakupModel::none;
   }
+  return parse_injectors(injectors, s.injectors) && detail::valid_spray_spec(s);
+}
+
+bool parse_injectors(yyjson_val* injectors, std::vector<SprayInjectionSpec>& out) {
+  if (!yyjson_is_arr(injectors) || yyjson_arr_size(injectors)>64) return false;
   for (std::size_t i = 0; i < yyjson_arr_size(injectors); ++i) {
     auto *item = yyjson_arr_get(injectors, i);
     if (!object_has_exact_keys(item,
@@ -642,9 +647,9 @@ bool parse_spray(yyjson_val *value, SpraySpec &s) {
         !finite_real(yyjson_obj_get(item, "temperature_k"), v.temperature_k))
       return false;
     v.id = yyjson_get_uint(id);
-    s.injectors.push_back(v);
+    out.push_back(v);
   }
-  return detail::valid_spray_spec(s);
+  return true;
 }
 
 static bool parse_fuels(yyjson_val* values, std::vector<FuelStream>& out) {

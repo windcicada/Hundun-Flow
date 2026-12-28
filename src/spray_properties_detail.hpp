@@ -24,7 +24,8 @@ struct LiquidAssetReport {
 // Cold path. Strict SI format, bounded file length; exceptions become status.
 LiquidAssetReport load_liquid_asset(const std::filesystem::path &,
                                     std::uint64_t expected_fnv1a64,
-                                    const portable::GasIdentity &) noexcept;
+                                    const portable::GasIdentity &,
+                                    portable::IdealGasNasa7View caloric={}) noexcept;
 struct LiquidEnthalpyReport {
   portable::Status status{portable::Status::invalid_input};
   double liquid_enthalpy_j_per_kg{}, cp_j_per_kg_k{};

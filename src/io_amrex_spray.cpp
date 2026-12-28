@@ -1,12 +1,83 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
 #include "io_case_json_detail.hpp"
+#include "app_spray_detail.hpp"
+#include "spray_feed_detail.hpp"
+#include "spray_properties_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
 
 namespace hundun::detail {
-bool read_spray(yyjson_val* o,GasCase& c) {
+namespace {
+bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
+  using namespace case_input;
+  using namespace spray::detail;
+  if(!object_has_exact_keys(o,{"liquid_file","liquid_fingerprint","maximum_local_parcels",
+        "seed","injectors","max_cfl"}) || c.phase.empty() || !c.grid.transport ||
+      !c.mechanism.provider()) return false;
+
+  auto& a=c.amr.spray;
+  SpraySpec plan;
+  const auto file=string_value(o,"liquid_file");
+  auto* fingerprint=yyjson_obj_get(o,"liquid_fingerprint");
+  auto* seed=yyjson_obj_get(o,"seed");
+  if(!file || file->find('\0')!=std::string_view::npos || !yyjson_is_uint(fingerprint) ||
+     !yyjson_is_uint(seed) || !parse_injectors(yyjson_obj_get(o,"injectors"),plan.injectors) ||
+     !parse_uint32(yyjson_obj_get(o,"maximum_local_parcels"),plan.maximum_local_parcels) ||
+     !finite_real(yyjson_obj_get(o,"max_cfl"),a.cfl) || !(a.cfl>0.) || a.cfl>.5) return false;
+  plan.seed=yyjson_get_uint(seed);
+  plan.liquid_file=std::filesystem::path(*file);
+  plan.liquid_fingerprint=yyjson_get_uint(fingerprint);
+  if(!valid_spray_spec(plan)) return false;
+  const auto path=dir/plan.liquid_file;
+  if(!std::filesystem::is_regular_file(std::filesystem::symlink_status(path))) return false;
+  const auto& gas=*c.mechanism.provider();
+  const auto result=load_liquid_asset(path,plan.liquid_fingerprint,gas.gas_identity(),
+                                      gas.ideal_gas_nasa7());
+  if(!result.available) return false;
+  const auto& liquid=result.asset;
+  const auto& pack=liquid.pack;
+  const auto& sat=pack.saturation_pressure;
+  if(!pack.phase_heat || pack.density_kg_per_m3.kind!=TemperatureCorrelationKind::constant ||
+     pack.surface_tension_n_per_m.kind!=TemperatureCorrelationKind::constant ||
+     pack.viscosity_pa_s.kind!=TemperatureCorrelationKind::constant ||
+     sat.kind!=SaturationPressureCorrelationKind::clausius_clapeyron ||
+     sat.reference_temperature_k!=liquid.reference_temperature_k ||
+     sat.latent_heat_j_per_kg!=pack.latent_heat_j_per_kg.c[0]) return false;
+
+  // Asset identity uses mechanism order. Conserved species and diffusion
+  // are in transported order with the dependent species at the end.
+  const auto vapor=std::find(c.names.begin(),c.names.end(),liquid.vapor_species_name);
+  if(vapor==c.names.end()) return false;
+  a.vapor=int(vapor-c.names.begin());
+  a.heat=pack.phase_heat;
+  a.minimum_k=pack.minimum_temperature_k;
+  a.maximum_k=pack.maximum_temperature_k;
+  a.seed=plan.seed;
+  a.capacity=plan.maximum_local_parcels;
+  a.density=pack.density_kg_per_m3.c[0];
+  a.heat_capacity=pack.cp_j_per_kg_k.c[0];
+  a.tension=pack.surface_tension_n_per_m.c[0];
+  a.viscosity=pack.viscosity_pa_s.c[0];
+  a.temperature=liquid.reference_temperature_k;
+  a.enthalpy=liquid.reference_liquid_enthalpy_j_per_kg;
+  a.latent=sat.latent_heat_j_per_kg;
+  a.saturation=sat.reference_pressure_pa;
+  const auto lo=c.mesh.lower,hi=c.mesh.upper;
+  for(const auto& j:plan.injectors) {
+    const auto& p=j.origin_m;
+    if(p.x<lo.x || p.x>=hi.x || p.y<lo.y || p.y>=hi.y || p.z<lo.z || p.z>=hi.z ||
+       j.temperature_k<a.minimum_k || j.temperature_k>a.maximum_k) return false;
+    a.injectors.push_back(make_injector(j,a.seed,a.density,liquid.content_fingerprint,0));
+  }
+  return true;
+}
+}  // namespace
+
+bool read_spray(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
+  if(yyjson_obj_get(o,"liquid_file")) return from_asset(o,c,dir);
+
   using namespace case_input;
   auto& a=c.amr.spray;
   if(!gas_keys(o,{"vapor","density_kg_m3","heat_capacity_j_kg_k","tension_n_m","viscosity_pa_s",

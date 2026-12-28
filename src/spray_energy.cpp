@@ -24,11 +24,22 @@ bool evaporate(const GasSpray& plan,const ThermodynamicsPlan& gas,
   const double capacity=in.droplet_mass_kg*plan.heat_capacity;
   const double b=plan.latent*in.vapor_molecular_weight_kg_per_kmol/8314.46261815324;
   double lo=gas.minimum_temperature(),hi=gas.maximum_temperature();
+  if(plan.heat) {
+    lo=std::max(lo,plan.minimum_k);
+    hi=std::min(hi,plan.maximum_k);
+    if(start<lo || start>hi) return false;
+  }
   double t=start;
   for(int iter=0;iter<50;++iter) {
-    double h{},cp{},r{};
-    if(!gas.mixture_enthalpy(t,pure,h,cp,r)) return false;
-    const double latent=h-plan.liquid_h(t);
+    double latent{},slope_h{};
+    if(plan.heat) {
+      if(!plan.heat->latent(t,latent,slope_h)) return false;
+    } else {
+      double h{},cp{},r{};
+      if(!gas.mixture_enthalpy(t,pure,h,cp,r)) return false;
+      latent=h-plan.liquid_h(t);
+      slope_h=cp-plan.heat_capacity;
+    }
     const double sat=plan.saturation*std::exp(b*(1./plan.temperature-1./t));
     in.liquid_properties={plan.density,plan.heat_capacity,latent,sat,plan.tension,plan.viscosity};
     in.droplet_temperature_k=t;
@@ -65,7 +76,7 @@ bool evaporate(const GasSpray& plan,const ThermodynamicsPlan& gas,
     const double de=gone?-exposure*dm/rate.evaporation_mass_rate_kg_per_s:
       -2.*time*time*(2.+ratio)*dm/(9.*in.droplet_mass_kg*(1.+ratio)*(1.+ratio));
     const double slope=1.-de*rate.droplet_temperature_rate_k_per_s+exposure*
-      (dq+dm*latent+rate.evaporation_mass_rate_kg_per_s*(cp-plan.heat_capacity))/capacity;
+      (dq+dm*latent+rate.evaporation_mass_rate_kg_per_s*slope_h)/capacity;
     const double trial=slope>0.?t-residual/slope:lo;
     t=trial>lo && trial<hi?trial:0.5*(lo+hi);
   }
@@ -81,7 +92,10 @@ DropBalance GasSpray::totals(const GasDrop& parcel) const {
   const double m=p.multiplicity*p.droplet_mass_kg,r=.5*p.droplet_diameter_m;
   // Single reference across liquid and vapor. Include work stored in the
   // deforming surface so a TAB split cannot supply extra sensible energy.
-  double energy=m*(liquid_h(p.temperature_k)+.5*norm2(u))+4.*pi*tension*r*r*p.multiplicity;
+  double energy=m*(liquid_h(p.temperature_k)+.5*norm2(u));
+  // Common nonbreaking point parcels carry enthalpy and kinetic energy.
+  // The legacy disk/TAB model additionally tracks surface energy.
+  if(!heat || tab) energy+=4.*pi*tension*r*r*p.multiplicity;
   if(tab) {
     const double stiffness=8.*tension/(density*r*r*r);
     energy+=p.multiplicity*(10./3.)*pi/5.*density*std::pow(r,5)*

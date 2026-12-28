@@ -61,6 +61,14 @@ void write_common(const Setup& s,const Path& staging) {
   }
   meta<<'}';
   output_map(meta,s);
+  if(s.spray) {
+    const auto& liquid=*s.spray;
+    meta<<R"(,"spray":{"vapor":)"<<quote(liquid.vapor)
+        <<R"(,"liquid_fingerprint":)"<<liquid.plan.liquid_fingerprint
+        <<R"(,"reference_k":)"<<liquid.reference_k
+        <<R"(,"liquid_enthalpy_j_kg":)"<<liquid.liquid_enthalpy
+        <<R"(,"injectors":)"<<liquid.plan.injectors.size()<<'}';
+  }
   meta<<"}\n";
   meta.close();
 
@@ -127,7 +135,7 @@ Status prepare_case(const std::filesystem::path& input,
     if(own) {
       std::error_code ignored;
       for(auto* filename:{"case.json","supersonic.json","run.json","material.json",
-                          "thermophysics.d","mechanism.yaml","axes.dat"})
+                          "thermophysics.d","mechanism.yaml","axes.dat","liquid.asset"})
         fs::remove(stage/filename,ignored);
       fs::remove(stage,ignored);
     }

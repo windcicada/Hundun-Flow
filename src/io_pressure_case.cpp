@@ -125,6 +125,7 @@ void write_pressure(const Setup& s,const Path& staging) {
   }
   out<<"},\n";
   reaction(out,s);
+  if(s.spray) write_spray_input(out,s);
   out<<"}\n";
   out.close();
 }
