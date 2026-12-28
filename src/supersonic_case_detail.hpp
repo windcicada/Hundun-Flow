@@ -73,7 +73,7 @@ struct GasMeshPlan {
   GasPdf pdf;
   GasSpray spray;
   int block{};  // zero keeps native fixed partitions
-  bool refine{},region_seed{},keep_fine{};
+  bool refine{},region_seed{},keep_fine{},profile{};
   unsigned interval{},hold{}; // accepted steps between tags, retained tag intervals
   double refine_jump{},coarsen_jump{};
   std::vector<double> inverse_species_scale; // in gas order, including closure

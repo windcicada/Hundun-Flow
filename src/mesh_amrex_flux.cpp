@@ -89,7 +89,21 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         const bool marked=replay && ((side>=0 && bad(i-e)) || (side<=0 && bad(i)));
         const auto wave=gas_wave(c,side!=0,marked);
         auto left=read(i-e),right=read(i);
-        auto port=input.grid.ports[2*d+(side>0)];
+        const unsigned boundary=2*d+(side>0);
+        auto port=input.grid.ports[boundary];
+        if(side && !input.patches.empty()) {
+          // The parsed rectangles are half-open in level-zero coordinates.
+          // Map the adjacent physical cell, including on the high face.
+          auto cell=side>0?i-e:i;
+          if(lev) cell.coarsen(refRatio(0));
+          for(const auto& p:input.patches)
+            if(p.side==boundary && cell[0]>=p.lower.x && cell[0]<p.upper.x &&
+               cell[1]>=p.lower.y && cell[1]<p.upper.y &&
+               cell[2]>=p.lower.z && cell[2]<p.upper.z) {
+              port=p.port;
+              break;
+            }
+        }
         const bool wall=side && gas_wall(port.kind);
         auto origin=PortMaterial::interior;
         if(side) {

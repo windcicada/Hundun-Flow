@@ -112,6 +112,36 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
   return failed?Status{StatusCode::io_failure,888U}:Status{};
 }
 
+std::string GasHierarchy::cost_row(std::uint64_t step,double time,double output,bool header) const {
+  const auto& p=profile;
+  std::ostringstream out;
+  if(header) {
+    out<<"step,time_s,rank,levels,cap_s,cfl_dt_s,accepted_dt_s,limit,halvings,"
+         "advance_s,retry_s,transport_s,mix_s,chem1_s,chem2_s,join1_s,join2_s,"
+         "exchange_s,face_s,sync_s,reduce_s,regrid_s,output_s";
+    for(int l=0;l<2;++l) {
+      out<<",wave_"<<l<<",diffusion_"<<l<<",ceiling_"<<l;
+      for(int h=1;h<=2;++h)
+        out<<",react_"<<l<<'_'<<h<<"_s,samples_"<<l<<'_'<<h
+           <<",active_"<<l<<'_'<<h<<",rhs_"<<l<<'_'<<h;
+    }
+    out<<'\n';
+  }
+  out<<std::setprecision(17)<<step<<','<<time<<','<<run.rank<<','<<p.count<<','
+     <<p.cap<<','<<p.candidate<<','<<run.step.dt<<','
+     <<(run.step.halvings?"retry":p.cap<=p.candidate?"cap":"cfl")<<','<<run.step.halvings
+     <<','<<p.elapsed<<','<<p.retry<<','<<p.transport<<','<<p.mixing
+     <<','<<p.chemistry[0]<<','<<p.chemistry[1]<<','<<p.waiting[0]<<','<<p.waiting[1]
+     <<','<<p.exchange<<','<<p.flux<<','<<p.sync<<','<<p.reduce<<','<<p.regrid<<','<<output;
+  for(const auto& l:p.level) {
+    out<<','<<l.wave<<','<<l.diffusion<<','<<l.peak;
+    for(const auto& h:l.chemistry)
+      out<<','<<h.seconds<<','<<h.cells<<','<<h.active<<','<<h.rhs;
+  }
+  out<<'\n';
+  return out.str();
+}
+
 Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunReport& report,
                             bool monitor,bool diagnostics,bool visit,bool restart) {
   const auto t=MPI_Wtime();
@@ -125,7 +155,8 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     const auto plotted=plot(path/("plt"+std::to_string(step)),report);
     if(!plotted) return plotted;
   }
-  io_seconds+=MPI_Wtime()-t;
+  const double written=MPI_Wtime()-t;
+  io_seconds+=written;
   if(!monitor && !diagnostics && !restart && !visit) return {};
   auto mass=inventory();
   const auto& log=run.ledger;
@@ -169,6 +200,11 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     diffusion=transport_rows(step,report.final_time);
 #endif
   auto status=output_collective_stage(run.comm,[&]() -> Status {
+    if(input.amr.profile && profile.count && diagnostics) {
+      const auto file=path/("profile_"+std::to_string(run.rank)+".csv");
+      const auto row=cost_row(step,report.final_time,written,!std::filesystem::exists(file));
+      if(!output_write_file(file,row,true,&report.io_failure)) return {StatusCode::io_failure,887U};
+    }
 #ifndef AMREX_USE_GPU
     if(visit && input.amr.spray.vapor>=0) {
       const auto name="drops"+std::to_string(step)+"_"+std::to_string(run.rank)+".csv";

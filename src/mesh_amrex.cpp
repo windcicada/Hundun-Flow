@@ -12,6 +12,29 @@
 
 namespace hundun::detail {
 namespace {
+// The hierarchy has no cut-solid or wall-profile budget. Characteristic
+// patches share the same open-face viscous condition as the host plane.
+bool supported_surface(const GasCase& c) {
+  if(!c.grid.surface_budget) return true;
+#ifdef AMREX_USE_GPU
+  return false;
+#else
+  if(c.patches.empty() || !c.solids.empty() || c.control.scheme!=GasScheme::muscl ||
+     c.amr.orifice.last || c.amr.kapila || !c.areas.empty()) return false;
+  for(bool profile:c.grid.wall_profiles) if(profile) return false;
+  for(const auto& p:c.patches) {
+    if(p.port.kind!=GasPortKind::characteristic || c.grid.ports[p.side].kind!=p.port.kind)
+      return false;
+    for(const auto& q:c.patches) {
+      if(&q==&p) break;
+      if(q.side==p.side && q.lower.x<p.upper.x && q.upper.x>p.lower.x &&
+         q.lower.y<p.upper.y && q.upper.y>p.lower.y &&
+         q.lower.z<p.upper.z && q.upper.z>p.lower.z) return false;
+    }
+  }
+  return true;
+#endif
+}
 int layers(const GasCase& c) {
   const auto n=c.mesh.exact_cells;
   // The transverse W -> point -> average conversion reads two cells
@@ -259,7 +282,20 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
   step.boundary_change.resize(width);
   const bool reacting=input.grid.reaction;
   if(reacting) step.production.resize(width-5);
+  if(input.amr.profile) {
+    profile={};
+    profile.exchange=communication;
+    profile.flux=flux_seconds;
+    profile.sync=sync_seconds;
+    profile.reduce=collective_seconds;
+    profile.regrid=regrid_seconds;
+  }
   const double first=ceiling(0,control.time_s);
+  if(input.amr.profile) {
+    profile.count=finestLevel()+1;
+    profile.cap=cap;
+    profile.candidate=control.cfl/first;
+  }
   double dt=std::min(cap,control.cfl/first);
 #ifndef AMREX_USE_GPU
   if(input.amr.pdf.fields && !pdf_draw(index)) return {StatusCode::invalid_case,893U};
@@ -273,6 +309,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
 #endif
   for(;;) {
     if(!(dt>0.) || !std::isfinite(dt)) return {StatusCode::rejected_step,854U};
+    const auto attempt_start=input.amr.profile?MPI_Wtime():0.;
     ++attempts;
     std::fill(step.boundary_change.begin(),step.boundary_change.end(),0.);
     step.peak_cfl=dt*first;
@@ -292,6 +329,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       if(!ok) ++step.rejected_first;
     }
 #endif
+    const auto transport_start=input.amr.profile?MPI_Wtime():0.;
     for(unsigned s=0;s<3 && ok;++s) {
       const auto clock=gas_stage(s,control.time_s,dt);
       if(s || reacting) step.peak_cfl=std::max(step.peak_cfl,dt*ceiling(s,clock.time_s));
@@ -338,6 +376,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
 #endif
     }
     if(ok && correction) ok=synchronize();
+    if(input.amr.profile) profile.transport+=MPI_Wtime()-transport_start;
 #ifndef AMREX_USE_GPU
     if(ok && run.trace && finestLevel() && !correction) {
       after_sync=inventory(3);
@@ -345,7 +384,11 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       for(int k=0;k<width;++k) after_sync[k]-=old[k]+step.boundary_change[k];
     }
     if(ok && input.amr.spray.vapor>=0) ok=spray_trial(dt,index);
-    if(ok && input.amr.pdf.fields) ok=pdf_finish(dt);
+    if(ok && input.amr.pdf.fields) {
+      const auto before=input.amr.profile?MPI_Wtime():0.;
+      ok=pdf_finish(dt);
+      if(input.amr.profile) profile.mixing+=MPI_Wtime()-before;
+    }
     if(ok && reacting) {
       ok=chemistry(.5*dt,false);
       if(!ok) ++step.rejected_second;
@@ -389,9 +432,19 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       step.dt=dt;
       cell_steps+=all+fine;
       leaf_steps+=all+fine-occupied;
-      advance_seconds+=MPI_Wtime()-start;
+      const double elapsed=MPI_Wtime()-start;
+      advance_seconds+=elapsed;
+      if(input.amr.profile) {
+        profile.elapsed=elapsed;
+        profile.exchange=communication-profile.exchange;
+        profile.flux=flux_seconds-profile.flux;
+        profile.sync=sync_seconds-profile.sync;
+        profile.reduce=collective_seconds-profile.reduce;
+        profile.regrid=regrid_seconds-profile.regrid;
+      }
       return {};
     }
+    if(input.amr.profile) profile.retry+=MPI_Wtime()-attempt_start;
     if(step.halvings>=control.max_halvings) return {StatusCode::rejected_step,854U};
     ++step.halvings;
     dt*=.5;
@@ -401,7 +454,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
 Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,ApplicationRunReport& report) {
   const auto& c=run.input;
   if((c.control.scheme!=GasScheme::muscl && c.control.scheme!=GasScheme::teno) || c.control.acoustic ||
-     c.grid.surface_budget || c.channel.mapped || !c.velocity_file.empty() ||
+     !supported_surface(c) || c.channel.mapped || !c.velocity_file.empty() ||
      (!c.areas.empty() && (c.amr.refine || c.amr.interval || c.grid.reaction ||
                            c.grid.transport || c.mesh.exact_cells.x<2)) ||
      !c.mesh.axes_file.empty()) {

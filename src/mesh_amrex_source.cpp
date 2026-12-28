@@ -13,6 +13,8 @@ namespace hundun::detail {
 // First half lives in a distinct base until the whole transport is accepted.
 bool GasHierarchy::chemistry(double dt,bool first) {
   int failure{};
+  const int half=first?0:1;
+  const auto begun=input.amr.profile?MPI_Wtime():0.;
   const std::size_t ns=width-5;
   const int fields=std::max(1,input.amr.pdf.fields);
   for(int l=0;l<=finestLevel();++l) {
@@ -45,12 +47,20 @@ bool GasHierarchy::chemistry(double dt,bool first) {
       }
       if(!count) continue;
       const auto start=MPI_Wtime();
-      if(!input.reaction.integrate(input.gas,batch,reactors.data(),reactors.data(),
-                                    count,dt,run.step)) {
-        failure=1;
-        break;
+      const auto active_before=run.step.reaction.active;
+      const auto rhs_before=run.step.reaction.evaluations;
+      const bool ok=bool(input.reaction.integrate(input.gas,batch,reactors.data(),reactors.data(),
+                                                  count,dt,run.step));
+      const auto elapsed=MPI_Wtime()-start;
+      if(input.amr.profile) {
+        auto& w=profile.level[l].chemistry[half];
+        w.seconds+=elapsed;
+        w.cells+=count;
+        w.active+=run.step.reaction.active-active_before;
+        w.rhs+=run.step.reaction.evaluations-rhs_before;
       }
-      peak_batch_seconds=std::max(peak_batch_seconds,MPI_Wtime()-start);
+      if(!ok) {failure=1;break;}
+      peak_batch_seconds=std::max(peak_batch_seconds,elapsed);
       count=0;
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         if(masked && !active(it())) continue;
@@ -74,6 +84,11 @@ bool GasHierarchy::chemistry(double dt,bool first) {
   const auto t=MPI_Wtime();
   ax::ParallelDescriptor::ReduceIntMax(failure);
   reduction(t);
+  if(input.amr.profile) {
+    const double end=MPI_Wtime();
+    profile.chemistry[half]+=end-begun;
+    profile.waiting[half]+=end-t;
+  }
   if(failure) return false;
   if(finestLevel() && !average(first?0:3)) return false;
   if((finestLevel() || fields>1) && !std::isfinite(rate(0,first?0:3))) return false;

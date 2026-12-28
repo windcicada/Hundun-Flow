@@ -60,6 +60,7 @@ bool GasHierarchy::prepare_thermal() {
   // Their subsequent physical expansion is handled on the local stencil.
   for(const auto& port:input.grid.ports)
     if(port.reference.density>0. && !add(port.reference)) return false;
+  for(const auto& patch:input.patches) if(!add(patch.port.reference)) return false;
   if(feeds.size()<3) return true;
   bounds.prepare(feeds);
   // Test whether all prescribed Y_k are affine functions of R. If

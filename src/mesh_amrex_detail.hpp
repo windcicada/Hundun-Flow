@@ -186,6 +186,24 @@ class GasHierarchy final : public ax::AmrCore {
   std::array<GasLevel,2> levels;
   ax::iMultiFab leaf;
   std::unique_ptr<ax::FluxRegister> correction;
+  // Local cost of one attempted window ending in an accepted step.
+  // Profile rows are never fed back into the timestep or checkpoint.
+  struct BatchCost {
+    double seconds{};
+    std::uint64_t cells{},active{},rhs{};
+  };
+  struct LevelCost {
+    std::array<BatchCost,2> chemistry{};
+    double wave{},diffusion{},peak{};
+  };
+  struct StepCost {
+    std::array<LevelCost,2> level{};
+    int count{};
+    double cap{},candidate{},elapsed{},transport{},mixing{},retry{};
+    double chemistry[2]{},waiting[2]{};
+    double exchange{},flux{},sync{},reduce{},regrid{};
+  } profile;
+  std::string cost_row(std::uint64_t step,double time,double output,bool header) const;
   double sync_seconds{};
   std::vector<double> before_sync, after_sync;
   std::vector<GasConserved> reactors;

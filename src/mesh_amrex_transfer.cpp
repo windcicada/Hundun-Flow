@@ -26,14 +26,25 @@ double GasHierarchy::ceiling(unsigned s,double time) {
   if(input.grid.transport) {
     for(int l=0;l<=finestLevel();++l) {
       fill(l,s,time);
-      peak=std::max(peak,transport_rate(l,s));
+      const double r=transport_rate(l,s);
+      if(input.amr.profile && !profile.count) {
+        profile.level[l].peak=r;
+        profile.level[l].wave=limits[l].acoustic;
+        profile.level[l].diffusion=limits[l].diffusivity;
+      }
+      peak=std::max(peak,r);
     }
     return peak;
   }
 #else
   (void)time;
 #endif
-  for(int l=0;l<=finestLevel();++l) peak=std::max(peak,rate(l,s));
+  for(int l=0;l<=finestLevel();++l) {
+    const double r=rate(l,s);
+    if(input.amr.profile && !profile.count)
+      profile.level[l].peak=profile.level[l].wave=r;
+    peak=std::max(peak,r);
+  }
   return peak;
 }
 

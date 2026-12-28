@@ -151,7 +151,11 @@ cmake --build build-amr --target hundun
 mpiexec -n 2 build-amr/hundun run "$CASE" --output "$OUT" --steps 2 --max-dt 6e-6 --monitor-interval 1 --diagnostics-interval 1 --output-interval 2 --restart-interval 0
 ```
 
-在 `supersonic.json` 根对象增加 `"amr":{"block_cells":16}` 以选择单层。每块各向最多 16 格，参数为至少 4 的整数。物理输入、单位、原始区域顺序、阶段时间及 SSP-RK3 使用原密度基定义。采用分层均匀直角网格，推荐 MUSCL。CPU 上 `solver="supersonic"` 也可显式选用 `scheme="teno"`。常规周期、滑移壁与开口共用原物理入口，分块面按拥有者同步。准一维变面积限单层。轴表、映射、通用固体、壁面剖面、局部补丁、速度文件和隐式声学仍用原后端。输出 `plt<步号>` 为 AMReX plotfile，含守恒格均量。`balance.csv` 和 `screen` 提供收支和累计计时，面计算和交换均已计入推进。此输出不用于恢复 Fortran 或固定网格档。
+在 `supersonic.json` 根对象增加 `"amr":{"block_cells":16}` 以选择单层。每块各向最多 16 格，参数为至少 4 的整数。物理输入、单位、原始区域顺序、阶段时间及 SSP-RK3 使用原密度基定义。采用分层均匀直角网格，推荐 MUSCL。CPU 上 `solver="supersonic"` 也可显式选用 `scheme="teno"`。常规周期、滑移壁与开口共用原物理入口，分块面按拥有者同步。准一维变面积限单层。轴表、映射、通用固体、壁面剖面、速度文件和隐式声学仍用原后端。输出 `plt<步号>` 为 AMReX plotfile，含守恒格均量。`balance.csv` 和 `screen` 提供收支和累计计时，面计算和交换均已计入推进。此输出不用于恢复 Fortran 或固定网格档。
+
+CPU 直角网格 MUSCL 允许在 `characteristic` 整面边界上用 `patches` 给不重叠的矩形指定各自的特征外状态，例如同一面上的燃料与空气入口。范围沿用 `lo_m` 和 `hi_m`，按基础格半开区间划分，细面继承所在基础格的选择。开口处无指定扩散通量。其他类型的局部分区仍用原后端。特征边界实际流量由边界波与内侧状态共同确定。
+
+需要区分步长限制和运行开销时，CPU 版可设 `"amr":{"block_cells":8,"profile":true}`。每个诊断步分别写 `profile_<rank>.csv`。`cap_s`、`cfl_dt_s` 和 `accepted_dt_s` 分别是输入上限、步首稳定性上限和实际步长。`wave`、`diffusion` 是各层局部最大频率（1/s），`ceiling` 为该层全局限制频率。`react_L_H_s`、`samples_L_H`、`active_L_H`、`rhs_L_H` 分别为层 L 在第 H 次化学半步的批次时间、送入样本、参与积分的样本和右端求值数。`chem1_s`、`chem2_s` 已含对应的 `join` 集体等待。重试与通信项目和各阶段交叠，不再叠加到 `advance_s`。重启与场写出时间单列，进程计时不能直接相加为墙钟时间。
 
 TENO5 的法向六格模板跨同级块取值。多维预留四层，同级面上复用原横向积分。横向模板不全时保留可用的法向通量。法向越过物理边界或缺少同级格时退到 MUSCL，正性重试优先使用原 HLLE。`stencil.csv` 在监看步列出该接受步各层三个 RK 阶段实际面数，同级共享面仅计一次。`transverse` 是 `smooth` 和 `selected` 中用到横向修正的子集。粗层含被覆盖的预测区。局部降阶会影响误差收敛，不能把全域精度当作五阶。
 
