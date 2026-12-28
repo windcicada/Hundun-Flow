@@ -49,9 +49,10 @@ void write_common(const Setup& s,const Path& staging) {
       <<R"(,"mechanism_sha256":)"<<quote(s.digest)<<R"(,"phase":)"<<quote(s.phase)
       <<R"(,"closure":)"<<quote(s.closure)
       <<R"(,"transport":)"<<quote(s.pressure_based?s.transport:"mixture")
-      <<R"(,"chemistry":)"<<quote(s.pressure_based?"finite_rate_mean":"constant_volume")
+      <<R"(,"chemistry":)"<<quote(!s.reacting?"none":s.pressure_based?"finite_rate_mean":"constant_volume")
       <<R"(,"chemistry_solver":)";
-  chemistry_controls(meta,s.chemistry);
+  if(s.reacting) chemistry_controls(meta,s.chemistry);
+  else meta<<"null";
   meta<<R"(,"species_diffusion":{"model":)";
   if(s.pressure_based || s.common_schmidt)
     meta<<R"("constant_schmidt","molecular_schmidt":)"<<s.molecular_schmidt;
@@ -274,7 +275,8 @@ Status prepare_case(const std::filesystem::path& input,
     std::printf("PREPARED solver=%s phase=%s species=%zu closure=%s transport=%s\n",
                 s.pressure_based?"pressure":"density",s.phase.c_str(),s.names.size(),
                 s.closure.c_str(),s.pressure_based?s.transport.c_str():"mixture");
-    std::printf("CHEMISTRY model=%s rtol=%.12g atol=%.12g max_steps=%d\n",
+    if(!s.reacting) std::printf("CHEMISTRY model=none\n");
+    else std::printf("CHEMISTRY model=%s rtol=%.12g atol=%.12g max_steps=%d\n",
                 s.pressure_based?"finite_rate_mean":"constant_volume",s.chemistry.relative,
                 s.chemistry.absolute,s.chemistry.steps);
     if(s.pressure_based || s.common_schmidt)

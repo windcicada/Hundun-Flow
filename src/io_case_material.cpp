@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "io_case_files_detail.hpp"
 #include "chem_material_detail.hpp"
+#include "chem_control_detail.hpp"
+#include <iomanip>
 #include "thermo_input_detail.hpp"
 
 #include <sstream>
@@ -17,22 +19,34 @@ Status read_case_material(int root,const fs::path& directory,int rank,
   const auto& r=model.reaction;
   std::istringstream tokens(data);
   std::string marker,key,closure,law,transport,end,extra;
-  if (!(tokens>>marker>>key>>closure>>law>>transport>>end) || tokens>>extra ||
+  if (!(tokens>>marker>>key>>closure>>law>>transport>>end) ||
       marker!="HUNDUN_GAS_MATERIAL_V1" || key!="closure" || law!="transport" ||
-      (transport!="wilke_reference" && transport!="mixture") || end!="end" ||
-      r.mode==ReactionMode::none ||
-      r.representation!=ReactionSpec::Representation::direct_cantera)
+      (transport!="wilke_reference" && transport!="mixture"))
     return invalid_case(detail_json_value);
+  if(r.mode==ReactionMode::none) {
+    auto& gas=model.gas_material.emplace();
+    std::string path;
+    if(end!="gas" || !(tokens>>std::quoted(path)>>std::quoted(gas.phase)>>gas.sha256>>end))
+      return invalid_case(detail_json_value);
+    gas.file=path;
+    gas.closure=closure;
+    if(!detail::valid_gas_material(gas)) return invalid_case(detail_json_value);
+  } else if(r.representation!=ReactionSpec::Representation::direct_cantera) {
+    return invalid_case(detail_json_value);
+  }
+  if(end!="end" || tokens>>extra) return invalid_case(detail_json_value);
+  const auto& phase=model.gas_material;
   fs::path file;
   UniqueFd yaml;
   struct stat info {};
-  const auto checked=open_direct_file(root,r.mechanism_file.generic_string(),
+  const auto checked=open_direct_file(root,(phase?phase->file:r.mechanism_file).generic_string(),
       ".yaml",rank,file,yaml,info);
   if (!checked) return checked;
   if (info.st_size<=0 || std::uint64_t(info.st_size)>detail::kMaxThermophysicalFileBytes)
     return invalid_case(detail_reference_too_large);
   detail::GasMechanism gas;
-  const auto bound=gas.open(directory/file,r.phase,r.mechanism_sha256,closure,spec);
+  const auto bound=gas.open(directory/file,phase?phase->phase:r.phase,
+                            phase?phase->sha256:r.mechanism_sha256,closure,spec);
   if (!bound) return bound;
   spec.mixture_transport=transport=="mixture";
   std::size_t k{};

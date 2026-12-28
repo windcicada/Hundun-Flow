@@ -44,7 +44,7 @@ Status initial_regions(const Product& p, const DriverInitialState& start,
   if (regions.size == 0) return {};
   constexpr Status invalid{StatusCode::invalid_case, kProductInput};
   if (!regions.data || regions.size > 256 || p.esf.enabled() ||
-      !p.reaction.interval_enabled()) return invalid;
+      (!p.material && !p.reaction.interval_enabled())) return invalid;
   for (const auto role : p.fields.scalar_roles)
     if (role != TransportedScalarRole::species) return invalid;
   signature = detail::product_mix(signature, regions.size);

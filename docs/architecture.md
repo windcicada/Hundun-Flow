@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | 只读气相接口 | [GasPhaseView](../src/chem_material_detail.hpp) 提供同一套物性查询、组分身份、独立组分映射和闭合编号。视图引用所属计算计划的数据，只在计划有效期内使用。 | 物种守恒变量和液滴索引按该映射访问。气膜、输运和收支模块无需取得积分器或重建机理。 |
 | 新气相和流股 | [气相绑定](../src/chem_material.cpp)解析物种、分子量、元素和闭合物种。[配比](../src/data_feed_detail.hpp)按质量或摩尔基转换。[氧需求](../src/chem_stoich_detail.hpp)用于筛选和[端点配气](../src/io_mixture.cpp)。同一对流股用于按当量比分配供量与读回 Bilger 混合分数。外层按输运顺序传递，闭合物种在末尾。 | 热力学状态反演分别服从焓、压力和守恒总能。热力学表须与机理、物种序和参考态一致。 |
-| 反应与物性 | [气相查询](../src/chem_material_detail.hpp)及 [Cantera 后端](../src/chem_cantera.cpp)提供物性与反应速率，控制量由 `GasTolerances` 传入。 | [压力基源项](../src/chem_source_detail.hpp)与[定容积分](../src/chem_volume.cpp)各自决定反应器约束和时间区间。 |
+| 反应与物性 | [气相查询](../src/chem_material_detail.hpp)及 [Cantera 后端](../src/chem_cantera.cpp)通过 `GasPhaseView` 共享物种顺序、闭合项、气膜查询和物性。压力基按物质登记组分场，气相不反应时也能施加相间交换。反应开启后的积分控制量由 `GasTolerances` 传入。 | [压力基源项](../src/chem_source_detail.hpp)与[定容积分](../src/chem_volume.cpp)各自决定反应器约束和时间区间。 |
 | 网格、起始区及进出口 | [坐标面](../src/mesh_plane_detail.hpp)、[流体标记](../src/io_obstacles.cpp)、[有效开口与质量通量](../src/io_inlet.cpp)统一定位。流股和绝对压力用 SI。 | 按各自的网格布局、压力修正或出射特征构造边界。积分时取已接受的通量和真实面积。 |
 | 湍流与扩散 | [涡黏性模型](../src/turb_model_detail.hpp)用速度梯度与滤波尺度计算。[施密特数闭合](../src/thermo_diffusion_detail.hpp)区分分子与湍流贡献。 | 速度梯度和面系数在对应离散位置求取。校正物种扩散并传递相应能量，避免重复施加湍流项。 |
 | 单组分喷雾 | [喷射与质量余额](../src/spray_parcel.cpp)、[液体物性](../src/spray_properties.cpp)、[气膜](../src/spray_film_bridge.cpp)、[液滴输出](../src/io_spray_rows_detail.hpp)共用。 | [压力基](../src/spray_advance.cpp)和[分层密度基](../src/mesh_amrex_drops.cpp)分别取轨迹内插状态和[出发格状态](../src/spray_cell.cpp)，按各自的轨迹采样、所有权和时间层施加交换。焓和总能的交换必须分别满足各自的能量方程。 |

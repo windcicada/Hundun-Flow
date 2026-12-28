@@ -91,6 +91,7 @@ struct GasCase {
   GasMechanism mechanism;
   GasReaction reaction;
   std::string phase, digest, rates;
+  bool transport_budget{};
   std::filesystem::path velocity_file;
   GasTransport transport;
   GasGrid grid;

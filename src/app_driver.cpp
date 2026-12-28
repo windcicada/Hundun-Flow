@@ -637,8 +637,8 @@ static Status run_application(MPI_Comm communicator,
   } else if (status)
     status = ProductCompiler::compile(communicator, model, options.case_root, plan);
   if (!status) return status;
-  const bool report_reaction = plan.summary().interval_chemistry &&
-      model.reaction.representation == ReactionSpec::Representation::direct_cantera;
+  const bool report_species = model.gas_material || (plan.summary().interval_chemistry &&
+      model.reaction.representation == ReactionSpec::Representation::direct_cantera);
   const PlanFingerprint product_fingerprint = plan.fingerprint();
   report.product = product_fingerprint;
   const PlanFingerprint cpu_plan_fingerprint = plan.cpu_plan_fingerprint();
@@ -993,11 +993,12 @@ static Status run_application(MPI_Comm communicator,
               return detail::PortKey{unsigned(p.face), std::size_t(p.label)};
             }, report.io_failure);
     }
-    if (status && report_reaction && (output || diagnostics)) {
+    if (status && report_species && (output || diagnostics)) {
       const auto& balance = step.conservation;
       status = detail::write_species_step(communicator, rank, options.run_directory,
           snapshot.step, snapshot.time, step.proposal.dt, "cn_be",
-          model.reaction.mechanism_sha256, model.reaction.phase, [&](auto& rows) {
+          model.gas_material ? model.gas_material->sha256 : model.reaction.mechanism_sha256,
+          model.gas_material ? model.gas_material->phase : model.reaction.phase, [&](auto& rows) {
             if (!balance.composition_valid || balance.composition_duration != step.proposal.dt) return;
             const double dt = balance.composition_duration;
             for (const auto& v : balance.species_balance)

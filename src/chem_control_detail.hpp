@@ -48,6 +48,16 @@ inline bool valid_esf_spec(const EsfSpec& e) {
     if (!std::isfinite(value)) return false;
   return true;
 }
+inline bool valid_gas_material(const GasMaterialSource& gas) {
+  return !gas.file.empty() && !gas.file.has_parent_path() &&
+      gas.file.extension()==".yaml" && gas.file.native().size()<=255 &&
+      gas.file.generic_string().find('\0')==std::string::npos &&
+      gas.sha256.size()==64 &&
+      gas.sha256.find_first_not_of("0123456789abcdef")==std::string::npos &&
+      !gas.phase.empty() && gas.phase.size()<=255 && gas.phase.find('\0')==std::string::npos &&
+      !gas.closure.empty() && gas.closure.size()<=255 && gas.closure.find('\0')==std::string::npos;
+}
+
 inline bool valid_reaction_spec(const ReactionSpec &r) {
   if ((r.mode == ReactionMode::esf_tpdf) != r.esf.has_value() ||
       (r.esf && !valid_esf_spec(*r.esf))) return false;

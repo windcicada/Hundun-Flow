@@ -117,19 +117,20 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
 #endif
 }
 
-Status write_reaction(GasRun& run,const std::filesystem::path& root,ApplicationRunReport& report) {
+Status write_species(GasRun& run,const std::filesystem::path& root,ApplicationRunReport& report) {
   const auto& c=run.input;
   const auto& step=run.step;
   const auto n=c.names.size();
   std::vector<double> values;
   auto status=output_collective_stage(run.comm,[&]() -> Status {
-    if(n<2 || step.production.size()!=n-1 || step.boundary_change.size()!=n+4)
+    if(n<2 || step.production.size()!=(c.grid.reaction?n-1:0) || step.boundary_change.size()!=n+4)
       return kControl;
     // First total inward mass, then transported species, reactions and vapor.
     values.reserve(2*n);
     values.push_back(step.boundary_change[0]);
     values.insert(values.end(),step.boundary_change.begin()+5,step.boundary_change.end());
-    values.insert(values.end(),step.production.begin(),step.production.end());
+    if(c.grid.reaction) values.insert(values.end(),step.production.begin(),step.production.end());
+    else values.insert(values.end(),n-1,0.);
     values.push_back(step.vapor_mass_kg);
     return {};
   });
@@ -137,7 +138,7 @@ Status write_reaction(GasRun& run,const std::filesystem::path& root,ApplicationR
   if(MPI_Reduce(run.rank?values.data():MPI_IN_PLACE,run.rank?nullptr:values.data(),
                 int(values.size()),MPI_DOUBLE,MPI_SUM,0,run.comm)!=MPI_SUCCESS) return kMpi;
   return write_species_step(run.comm,run.rank,root,report.accepted_steps,report.final_time,
-      step.dt,"strang_cv",c.digest,c.phase,[&](auto& rows) {
+      step.dt,c.grid.reaction?"strang_cv":"rk_transport",c.digest,c.phase,[&](auto& rows) {
         // Closure is the last species in gas order. Its vapor, when present,
         // is independent of the zero-sum gas-phase reaction constraint.
         long double inward=values[0], reaction=0.;
@@ -255,9 +256,9 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
       }
 #endif
     }
-    if(result && c.grid.reaction && (due.diagnostics || due.visit)) {
+    if(result && (c.grid.reaction || c.transport_budget) && (due.diagnostics || due.visit)) {
       timer.phase(4);
-      result=write_reaction(run,root,report);
+      result=write_species(run,root,report);
     }
     if(result && c.grid.port_count &&
        (due.diagnostics || (!c.patches.empty() && due.visit))) {

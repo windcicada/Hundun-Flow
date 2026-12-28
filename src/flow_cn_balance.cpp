@@ -275,7 +275,7 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
   if (!status)
     return status;
   double balance_s = MPI_Wtime() - balance_begin, max_balance_s{};
-  if(!dual_esf && (product.reaction.interval_enabled() ||
+  if(!dual_esf && (product.material || product.reaction.interval_enabled() ||
       (product.reaction.mixing_enabled() && !product.spray.enabled()))) {
     using Ledger=detail::CompositionBalanceLedger;
     Ledger mean_ledger;
@@ -283,7 +283,7 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
     status=mean_ledger.initialize(*phase.identity,phase.independent,phase.closure,
         1,step.generation,step.dt,false);
     const auto chemistry=product.reaction.contributions();
-    if(chemistry.size!=run.species_trial.size())
+    if(chemistry.size!=(product.material?0:run.species_trial.size()))
       status={StatusCode::invalid_plan,kProductBinding};
     FieldView gamma;
     if(status)status=runtime_write_view(product.fields.scalar_diffusivity,gamma);
@@ -309,8 +309,9 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
         if(product.spray.enabled())
           mean_ledger.add(j,Ledger::phase,static_cast<long double>(volume)*
               spray_sources[j].unchecked(c,0));
-        mean_ledger.add(j,Ledger::chemistry,static_cast<long double>(volume)*
-            chemistry.data[j].explicit_source_density.unchecked(c,0));
+        if(!product.material)
+          mean_ledger.add(j,Ledger::chemistry,static_cast<long double>(volume)*
+              chemistry.data[j].explicit_source_density.unchecked(c,0));
       }
     }
     mean_ledger.add_total(Ledger::transport,Ledger::flux_sum(

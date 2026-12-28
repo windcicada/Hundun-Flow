@@ -523,6 +523,8 @@ Status compile_on_root(const fs::path& case_root, int rank,
       auto& spec = model.thermophysics;
       const auto material=read_case_material(root_descriptor.get(),canonical_root,rank,thermo_data,model);
       if (!material) return material;
+      if (model.gas_material && total_reference_count>=detail::kMaxReferencedFiles)
+        return invalid_case(detail_reference_count);
       spec.data_file = std::move(relative);
       spec.fixed_pressure_pa = fixed_pressure_pa;
       if (!detail::valid_thermophysical_spec(spec) ||
@@ -694,6 +696,19 @@ Status compile_on_root(const fs::path& case_root, int rank,
       hash.text("no-immersed-boundary");
     }
 
+    auto hash_mechanism = [&](const fs::path& path) -> Status {
+      fs::path relative;
+      UniqueFd descriptor;
+      struct stat metadata {};
+      const auto opened = open_direct_file(root_descriptor.get(), path.generic_string(),
+          ".yaml", rank, relative, descriptor, metadata);
+      if (!opened) return opened;
+      if (!referenced_targets.insert(std::make_pair(metadata.st_dev, metadata.st_ino)).second)
+        return invalid_case(detail_reference_path);
+      hash.text(relative.generic_string());
+      return hash_bounded_file(
+          descriptor, metadata, detail::kMaxReferencedFileBytes, hash);
+    };
     if (model.reaction.mode != ReactionMode::none) {
       const auto& r = fingerprint_reaction ? *fingerprint_reaction : model.reaction;
       hash.text("reaction-case-v1");
@@ -729,19 +744,13 @@ Status compile_on_root(const fs::path& case_root, int rank,
         hash.integer(e.tcr.initialization_sign + 1); hash.real(e.tcr.weak_rate_threshold);
       }
       if (r.representation == ReactionSpec::Representation::direct_cantera) {
-        fs::path relative;
-        UniqueFd descriptor;
-        struct stat metadata {};
-        const auto opened = open_direct_file(root_descriptor.get(), r.mechanism_file.generic_string(),
-            ".yaml", rank, relative, descriptor, metadata);
-        if (!opened) return opened;
-        if (!referenced_targets.insert(std::make_pair(metadata.st_dev, metadata.st_ino)).second)
-          return invalid_case(detail_reference_path);
-        hash.text(relative.generic_string());
-        const auto hashed = hash_bounded_file(
-            descriptor, metadata, detail::kMaxReferencedFileBytes, hash);
-        if (!hashed) return hashed;
+        const auto checked=hash_mechanism(r.mechanism_file);
+        if (!checked) return checked;
       }
+    } else if (model.gas_material) {
+      hash.text("transport-gas-phase");
+      const auto checked=hash_mechanism(model.gas_material->file);
+      if (!checked) return checked;
     }
     if (model.spray) {
       const auto &spray = *model.spray;

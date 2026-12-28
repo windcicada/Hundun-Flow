@@ -169,7 +169,29 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     candidate->development_mask = options;
     candidate->pdf_start_step = start_step;
     candidate->boundary_specs = model.boundaries;
-    return candidate->reaction.configure(model, coupling, case_root, rates);
+    auto bound=candidate->reaction.configure(model,coupling,case_root,rates);
+    if(!bound || !model.gas_material) return bound;
+    const auto& source=*model.gas_material;
+    if(!use_cn_be || model.reaction.mode!=ReactionMode::none ||
+       !detail::valid_gas_material(source)) return Status{StatusCode::invalid_plan,kProductInput};
+    // Own the gas for the whole plan, even when there is no reaction.
+    // The compiler has already broadcast the typed NASA table. Verify
+    // the local mechanism and mapping before any rank compiles a flux.
+    candidate->material=std::make_unique<detail::GasMechanism>();
+    ThermophysicalSpec local;
+    bound=candidate->material->open(case_root/source.file,source.phase,source.sha256,
+                                    source.closure,local);
+    if(!bound) return bound;
+    const auto& names=candidate->material->names();
+    std::size_t index{};
+    for(const auto& field:model.transported_scalars) {
+      if(field.role!=TransportedScalarRole::species) continue;
+      if(index+1>=names.size() || names[index++]!=field.stable_name)
+        return Status{StatusCode::invalid_plan,kProductInput};
+    }
+    if(index+1!=names.size() || !candidate->gas_phase())
+      return Status{StatusCode::invalid_plan,kProductInput};
+    return Status{};
   });
   if (!status) return status;
   status = collective_semantic(communicator, candidate->reaction.enabled()
@@ -668,7 +690,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       fields = {{candidate->fields.pressure, 1},
                 {candidate->fields.enthalpy, 1},
                 {candidate->fields.velocity, 3}};
-      for (FieldId scalar : candidate->fields.reaction_conserved)
+      for (FieldId scalar : candidate->fields.species_conserved)
         fields.push_back({scalar, 1});
       return Status{};
     });
@@ -1034,28 +1056,28 @@ Status ProductCompiler::compile(MPI_Comm communicator,
           status = candidate->contributions.register_contribution(source);
         if (use_cn_be)
           for (std::size_t s=0;s<candidate->fields.coupled_species_sources.size() && status;++s) {
-            source.conserved_quantity=candidate->fields.reaction_conserved[s];
+            source.conserved_quantity=candidate->fields.species_conserved[s];
             source.explicit_source=candidate->fields.coupled_species_sources[s];
             source.units.si_exponents={1,-3,-1,0,0,0,0};
             status=candidate->contributions.register_contribution(source);
           }
       }
-      if (status) status = candidate->reaction.bind(
-          {candidate->fields.reaction_conserved.data(), candidate->fields.reaction_conserved.size()},
+      if (status && candidate->reaction.enabled()) status = candidate->reaction.bind(
+          {candidate->fields.species_conserved.data(), candidate->fields.species_conserved.size()},
           {candidate->fields.reaction_sources.data(), candidate->fields.reaction_sources.size()},
           std::size_t(candidate->patch.cells.x)*candidate->patch.cells.y*candidate->patch.cells.z);
       if (status && candidate->reaction.enabled()) {
         std::vector<FieldId> reads{candidate->fields.rho, candidate->fields.pressure,
                                   candidate->fields.enthalpy, candidate->fields.temperature};
-        reads.insert(reads.end(), candidate->fields.reaction_conserved.begin(),
-                     candidate->fields.reaction_conserved.end());
+        reads.insert(reads.end(), candidate->fields.species_conserved.begin(),
+                     candidate->fields.species_conserved.end());
         if(candidate->esf.enabled()) {
           reads.insert(reads.end(),candidate->fields.esf_fields.begin(),candidate->fields.esf_fields.end());
           reads.push_back(candidate->fields.esf_transport);
         }
         for (std::size_t i = 0; i < candidate->fields.reaction_sources.size() && status; ++i) {
           ContributionSpec source;
-          source.conserved_quantity = candidate->fields.reaction_conserved[i];
+          source.conserved_quantity = candidate->fields.species_conserved[i];
           source.explicit_source = candidate->fields.reaction_sources[i];
           source.stage = candidate->esf.enabled() ? 2U : 1U;
           source.units.si_exponents = {1,-3,-1,0,0,0,0};
@@ -1069,14 +1091,14 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       }
       if (status && candidate->esf.enabled()) {
         const auto& fields = candidate->fields;
-        if (fields.esf_transport_sources.size() != fields.reaction_conserved.size() + 1 ||
+        if (fields.esf_transport_sources.size() != fields.species_conserved.size() + 1 ||
             fields.esf_transport_sinks.size() != fields.esf_transport_sources.size())
           return {StatusCode::invalid_plan, kProductRegistration};
         std::vector<FieldId> reads{fields.rho, fields.velocity, fields.pressure,
             fields.enthalpy, fields.esf_transport, fields.esf_mean, fields.esf_old};
         reads.push_back(fields.esf_iter);
-        reads.insert(reads.end(), fields.reaction_conserved.begin(),
-                     fields.reaction_conserved.end());
+        reads.insert(reads.end(), fields.species_conserved.begin(),
+                     fields.species_conserved.end());
         reads.insert(reads.end(), fields.esf_fields.begin(), fields.esf_fields.end());
         if (candidate->spray.enabled()) {
           reads.insert(reads.end(), {fields.post_density, fields.post_enthalpy,
@@ -1085,9 +1107,9 @@ Status ProductCompiler::compile(MPI_Comm communicator,
           reads.insert(reads.end(), fields.post_esf_fields.begin(), fields.post_esf_fields.end());
         }
         for (std::size_t c = 0; c < fields.esf_transport_sources.size() && status; ++c) {
-          const bool heat = c == fields.reaction_conserved.size();
+          const bool heat = c == fields.species_conserved.size();
           ContributionSpec source;
-          source.conserved_quantity = heat ? fields.enthalpy : fields.reaction_conserved[c];
+          source.conserved_quantity = heat ? fields.enthalpy : fields.species_conserved[c];
           source.explicit_source = fields.esf_transport_sources[c];
           source.implicit_diagonal = fields.esf_transport_sinks[c];
           source.supplies_implicit_diagonal = true;

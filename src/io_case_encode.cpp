@@ -284,10 +284,7 @@ Status serialize_model(const ValidatedModel& model,
             std::numeric_limits<std::uint16_t>::max() ||
         model.data_files.size() > detail::kMaxReferencedFiles ||
         model.data_files.size() + (model.spray ? 1U : 0U) +
-                (model.reaction.representation ==
-                         ReactionSpec::Representation::direct_cantera
-                     ? 1U
-                     : 0U) +
+                (model.has_mechanism_file() ? 1U : 0U) +
                 (marker_geometry ? 1U : 0U) +
                 (model.patch_inlets && !model.patch_inlets->windows() ? 1U : 0U) +
                 (has_stl ? 1U : 0U) +
@@ -331,10 +328,16 @@ Status serialize_model(const ValidatedModel& model,
     for (const auto& item:model.thermophysics.species)
       if (source!=item.source_cp_over_r.has_value()) return invalid_case(detail_wire);
     if (!source && model.thermophysics.mixture_transport) return invalid_case(detail_wire);
-    if (source) {
-      if (model.reaction.mode==ReactionMode::none ||
-          model.reaction.representation!=ReactionSpec::Representation::direct_cantera)
+    if (model.gas_material) {
+      const auto& gas=*model.gas_material;
+      if (!source || model.reaction.mode!=ReactionMode::none || !detail::valid_gas_material(gas))
         return invalid_case(detail_wire);
+      writer.byte(kPhaseWireVersion);
+      if (!writer.text(gas.file.generic_string()) || !writer.text(gas.sha256) ||
+          !writer.text(gas.phase) || !writer.text(gas.closure)) return invalid_case(detail_wire);
+    }
+    if (source) {
+      if (!model.has_mechanism_file()) return invalid_case(detail_wire);
       writer.byte(model.thermophysics.mixture_transport ? kMixtureWireVersion : kMaterialWireVersion);
     }
     if (!model.reaction.fuels.empty() || model.reaction.generated_rates ||

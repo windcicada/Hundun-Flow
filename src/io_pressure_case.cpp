@@ -13,7 +13,10 @@ void thermo_table(const Setup& s,const Path& path) {
   // Keep one authoritative mechanism. The native compiler also needs
   // the two source cp/R values at each NASA switch, including after MPI.
   out<<"HUNDUN_GAS_MATERIAL_V1\nclosure "<<s.closure
-     <<"\ntransport "<<s.transport<<"\nend\n";
+     <<"\ntransport "<<s.transport;
+  if(!s.reacting)
+    out<<"\ngas mechanism.yaml "<<quote(s.phase)<<' '<<s.digest;
+  out<<"\nend\n";
   out.close();
 }
 
@@ -112,7 +115,7 @@ void write_pressure(const Setup& s,const Path& staging) {
   else out<<R"({"fluid_side":"outside","geometry_mode":"imported_cartesian_marker",)"
           <<R"("marker_file":"fluid.d","reconstruction_policy":"adaptive_order","wall_pressure":"face_neumann"})";
   out<<R"(,"limits":{"max_global_cells":4294967296,"max_memory_bytes_per_rank":17179869184}},
-"flow":{"model":"single_phase_low_mach_compressible","pressure_reference":"boundary_absolute","reacting":true},
+"flow":{"model":"single_phase_low_mach_compressible","pressure_reference":"boundary_absolute","reacting":)"<<(s.reacting?"true":"false")<<R"(},
 "solver":{"coupling":"CN_BE","pressure_correctors":2},
 "thermophysics":{"data_file":"thermophysics.d"},"turbulence":)";
   turbulence(out,s,false);
@@ -135,8 +138,9 @@ void write_pressure(const Setup& s,const Path& staging) {
     out<<quote(faces[i])<<':';
     port(out,s,i,s.faces[i]);
   }
-  out<<"},\n";
+  out<<'}';
   if(!s.patches.empty()) {
+    out<<",\n";
     out<<R"("patch_inlets":{"patches":[)";
     for(std::size_t k=0;k<s.patches.size();++k) {
       const auto& patch=s.patches[k];
@@ -146,9 +150,12 @@ void write_pressure(const Setup& s,const Path& staging) {
       port(out,s,patch.face,{Port::inlet,patch.state},true);
       out<<'}';
     }
-    out<<"]},\n";
+    out<<"]}";
   }
-  reaction(out,s);
+  if(s.reacting) {
+    out<<",\n";
+    reaction(out,s);
+  }
   if(s.spray) write_spray_input(out,s);
   out<<"}\n";
   out.close();

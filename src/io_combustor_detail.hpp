@@ -116,6 +116,7 @@ struct Setup {
   bool pressure_based{};
   std::string phase, digest, closure;
   ThermophysicalSpec thermo;
+  bool reacting{true};
   GasTolerances chemistry;
   std::vector<std::string> names;
   std::vector<double> weights;

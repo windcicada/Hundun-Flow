@@ -226,11 +226,12 @@ Status register_fields(FieldRegistry& registry, ProductFields& fields,
         if (!status) return status;
         fields.pressure_energy_candidate_species.push_back(
             candidate_species);
+        // A transported species can receive parcel mass without chemistry.
+        fields.species_conserved.push_back(id);
         if (model.reaction.mode != ReactionMode::none) {
           FieldId source{};
           status = registry.require_field("chemical_source_" + scalar.stable_name, 1U, 0U, source);
           if (!status) return status;
-          fields.reaction_conserved.push_back(id);
           fields.reaction_sources.push_back(source);
         }
         if (model.spray) {

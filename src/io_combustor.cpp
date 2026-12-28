@@ -495,8 +495,13 @@ Setup read_setup(const Path& input,const Path& staging) {
   } else prepare_inlets(mesh,s);
   transport(root,s);
   if(auto* c=yyjson_obj_get(root,"chemistry")) {
-    require(only_keys(c,{"relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
+    require(only_keys(c,{"model","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
             yyjson_obj_size(c)>0,"invalid chemistry controls");
+    if(yyjson_obj_get(c,"model")) {
+      const auto model=label(c,"model");
+      require(model=="finite_rate" || model=="none","unsupported chemistry model");
+      s.reacting=model=="finite_rate";
+    }
     auto& ctl=s.chemistry;
     if(yyjson_obj_get(c,"relative_tolerance")) ctl.relative=positive(c,"relative_tolerance");
     if(yyjson_obj_get(c,"absolute_tolerance")) ctl.absolute=positive(c,"absolute_tolerance");

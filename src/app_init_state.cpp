@@ -686,7 +686,9 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
   // Inert uniform cold histories already have zero nonadvective rates.
   // Reacting uniform gas still needs its initial chemical derivative; omitting
   // it silently delays chemistry until the second accepted step.
-  if (status && (product.topology.has_value() || product.reaction.enabled()))
+  // A mechanism without a reactor may still have nonuniform species
+  // and temperature. Rebuild transport history from that actual state.
+  if (status && (product.topology.has_value() || product.material || product.reaction.enabled()))
     status = runtime.rebuild_cold_velocity_dependents(
         initial.pressure_reference, false);
 #if defined(HUNDUN_ENABLE_TEST_ACCESS)

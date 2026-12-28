@@ -560,6 +560,7 @@ bool unique_reference_paths(const ValidatedModel& model) {
       }
     }
     return (!model.spray || insert(model.spray->liquid_file)) &&
+           (!model.gas_material || insert(model.gas_material->file)) &&
            (model.reaction.representation !=
                 ReactionSpec::Representation::direct_cantera ||
             insert(model.reaction.mechanism_file)) &&

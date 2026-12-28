@@ -22,6 +22,7 @@ Span<const EquationContributionView> ProductDriver::Impl::Trial::current_species
   const auto chemistry=product.reaction.coupling_contributions();
   if (!cold_method || !product.spray.enabled()) return chemistry;
   const auto count=product.fields.coupled_species_sources.size();
+  if (!product.reaction.enabled()) return {parcel_species_sources.data(),count};
   if (chemistry.size!=count) return {};
   for(std::size_t s=0;s<count;++s) {
     // Source buffers are refreshed by the chemistry correction. Rebuild
@@ -140,16 +141,16 @@ bool ProductDriver::Impl::Trial::prepare_sources() {
       status = product.layers.view(StateRole::accepted_n,
                                    product.fields.velocity, velocity);
     for (std::size_t i = 0;
-         i < product.fields.reaction_conserved.size() && status; ++i)
+         i < product.fields.species_conserved.size() && status; ++i)
       status =
           product.layers.view(StateRole::accepted_n,
-                              product.fields.reaction_conserved[i], inputs[i]);
+                              product.fields.species_conserved[i], inputs[i]);
     status = product.reductions.consensus(status);
     if (status)
       status = product.spray.prepare(
           {step.accepted_step, step.generation, 1}, step.dt, run.pressure_reference,
           rho_history.accepted, pressure, enthalpy, velocity,
-          {inputs.data(), product.fields.reaction_conserved.size()},
+          {inputs.data(), product.fields.species_conserved.size()},
           &product.turbulence, as_const(accepted_source_mu),
           as_const(accepted_source_gradient));
     if (status)
@@ -172,6 +173,9 @@ bool ProductDriver::Impl::Trial::prepare_sources() {
     }
     double mass_delta = 0;
     const auto exchange = product.spray.exchange();
+    const auto mapping = product.gas_phase().independent;
+    if(mapping.size!=product.fields.coupled_species_sources.size())
+      status = {StatusCode::invalid_plan, kProductBinding};
     if (status &&
         (!exchange.available ||
          exchange.cell_count != std::size_t(cells.x) * cells.y * cells.z))
@@ -194,9 +198,7 @@ bool ProductDriver::Impl::Trial::prepare_sources() {
           for (std::size_t s = 0;
                s < product.fields.coupled_species_sources.size(); ++s)
             spray_sources[s].unchecked(cell, 0) =
-                row.gas_species_mass_delta_kg[product.reaction.species_indices()
-                                                  .data[s]] *
-                scale;
+                row.gas_species_mass_delta_kg[mapping.data[s]] * scale;
           mass_delta += row.gas.gas_mass_delta_kg;
           phase_sources.mass_kg_s += static_cast<long double>(row.gas.gas_mass_delta_kg) / step.dt;
           phase_sources.energy_w +=
@@ -239,7 +241,7 @@ bool ProductDriver::Impl::Trial::prepare_sources() {
           auto& species=parcel_species_sources[s];
           species=source;
           species.explicit_source_density=as_const(spray_sources[s]);
-          species.conserved_quantity=product.fields.reaction_conserved[s];
+          species.conserved_quantity=product.fields.species_conserved[s];
           species.units.si_exponents={1,-3,-1,0,0,0,0};
           species.stage=2;
           species.explicit_source_field=product.fields.coupled_species_sources[s];

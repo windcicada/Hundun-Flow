@@ -166,7 +166,7 @@ Status ProductDriver::Impl::Trial::solve_esf_transport() {
     auto h=alias(frame,ns+1,fields.enthalpy);
     if(physical) {
       std::size_t np=0;
-      for(std::size_t a=0;a<ns;++a)query_species[a]=as_const(alias(frame,mapping.data[a],fields.reaction_conserved[a]));
+      for(std::size_t a=0;a<ns;++a)query_species[a]=as_const(alias(frame,mapping.data[a],fields.species_conserved[a]));
       for(const auto& binding:fields.scalar_bindings)
         if(binding.role==TransportedScalarRole::passive_scalar)
           query_passives[np++]=as_const(boundary_aliases[binding.catalog_slot]);
@@ -266,7 +266,7 @@ Status ProductDriver::Impl::Trial::solve_esf_transport() {
         context.face_flux_revision_domain=accepted_flux.certificate.revision_domain();
         context.immersed_interface=product.ibm_equations ? &*product.ibm_equations : nullptr;
         if(product.esf.common_transport()) {
-          for(std::size_t a=0;a<ns;++a)query_species[a]=as_const(alias(current,mapping.data[a],fields.reaction_conserved[a]));
+          for(std::size_t a=0;a<ns;++a)query_species[a]=as_const(alias(current,mapping.data[a],fields.species_conserved[a]));
           const auto h=as_const(alias(current,ns+1,fields.enthalpy));
           if(first_faces_valid && sweep==0) {
             s=product.esf.extend_mixture_bounds(product.equations.kernels(),h,gamma,accepted_flux,mixture);
@@ -365,14 +365,14 @@ Status ProductDriver::Impl::Trial::solve_esf_transport() {
             }
             s=close_frame(current);if(!s)return s;
           }
-          const FieldId quantity=heat ? fields.enthalpy : fields.reaction_conserved[c];
+          const FieldId quantity=heat ? fields.enthalpy : fields.species_conserved[c];
           const std::size_t component=heat ? ns+1 : mapping.data[c];
           auto q=alias(current,component,quantity);
           std::array<PrimitiveHistory,UINT8_MAX> histories{};
           std::array<ConstFieldView,UINT8_MAX> diffusivities{};
           for(std::size_t a=0;a<ns;++a) {
-            const auto old_q=read_alias(accepted,mapping.data[a],fields.reaction_conserved[a]);
-            histories[a]={as_const(alias(current,mapping.data[a],fields.reaction_conserved[a])),old_q,old_q};
+            const auto old_q=read_alias(accepted,mapping.data[a],fields.species_conserved[a]);
+            histories[a]={as_const(alias(current,mapping.data[a],fields.species_conserved[a])),old_q,old_q};
             diffusivities[a]=gamma;
           }
           const auto old_h=read_alias(accepted,ns+1,fields.enthalpy);
@@ -498,7 +498,7 @@ Status ProductDriver::Impl::Trial::solve_esf_transport() {
             for(std::size_t c=0;c<ns && s;++c) {
               s=form_cartesian_mixture_transport_flux(product.equations.kernels(),
                   *context.mixture_transport,gamma,accepted_flux,
-                  as_const(alias(current,mapping.data[c],fields.reaction_conserved[c])),{ax,ay,az});
+                  as_const(alias(current,mapping.data[c],fields.species_conserved[c])),{ax,ay,az});
               if(s && product.ibm_equations)
                 s=detail::IbmScalarTransport::constrain_flux(*product.ibm_equations,
                     {detail::IbmScalarTransport::Quantity::independent_species,c},accepted_flux,{ax,ay,az});

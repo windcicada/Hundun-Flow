@@ -121,7 +121,17 @@ mpiexec -n 2 hundun start pressure
 
 ## 控制气相化学积分
 
-顶层 `chemistry` 可指定一项或多项积分控制量。以下示例把两种误差容限都缩小到默认值的十分之一。
+两端默认按 `"chemistry":{"model":"finite_rate"}` 处理化学反应。只计算流动、混合与蒸发时，改为
+
+```json
+"chemistry": {"model": "none"}
+```
+
+保留同一份气相机理、分子量、焓基准、比热、组分输运和扩散配置。喷雾仍会向气相传递质量、动量和能量。关闭反应后 `material.json` 中 `chemistry_solver` 为 `null`，积分控制量不参与推进。`species_step.csv` 继续记录各物种的输运和蒸发量，`reaction_kg` 为零。短窗中如无初始液滴、液相流出或沉积，可用[输运核对](../tests/integration/combustor_transport.py)比较累计喷入量、在域液滴包总质量和气相蒸气源。压力基喷雾当前最多 252 个气相组分，须为同一组交换的压力、焓和速度留出位置。
+
+`resume` 恢复同一份物理配置。切换反应模型后需单独准备算例。此处的开关只控制统一入口的气相反应，不修改原有随机场反应筛选条件。
+
+启用反应时，顶层 `chemistry` 可指定一项或多项积分控制量。以下示例把两种误差容限都缩小到默认值的十分之一。
 
 ```json
 "chemistry": {

@@ -93,6 +93,11 @@ Status turbulence(Value obj,GasCase& c) {
 
 Status chemistry(Value obj,GasCase& c) {
   if(!obj) return {};
+  if(object_has_exact_keys(obj,{"model"}) && string_value(obj,"model")=="none") {
+    if(c.phase.empty()) return kCase;
+    c.transport_budget=true;
+    return {};
+  }
   if(c.phase.empty() || c.control.scheme==GasScheme::sharp ||
      !gas_keys(obj,{"model","rtol","atol","max_steps","rates"}) ||
      string_value(obj,"model")!="constant_volume") return kCase;

@@ -463,6 +463,13 @@ struct ThermophysicalSpec {
   bool mixture_transport{};
 };
 
+// A mechanism may supply an ideal-gas phase without a chemical interval.
+// Reacting cases keep their single source in ReactionSpec.
+struct GasMaterialSource {
+  std::filesystem::path file;
+  std::string sha256, phase, closure;
+};
+
 struct ValidatedModel {
   CartesianMeshSpec mesh;
   TurbulenceKind turbulence{TurbulenceKind::vreman_wall_function};
@@ -484,6 +491,11 @@ struct ValidatedModel {
   // Same physical case with variable_bdf2, for explicit history rebuild only.
   // Zero for methods which do not migrate from that time scheme.
   PlanFingerprint legacy_time_fingerprint{};
+  std::optional<GasMaterialSource> gas_material;
+  bool has_mechanism_file() const noexcept {
+    return gas_material.has_value() ||
+           reaction.representation==ReactionSpec::Representation::direct_cantera;
+  }
 };
 
 class CaseCompiler {

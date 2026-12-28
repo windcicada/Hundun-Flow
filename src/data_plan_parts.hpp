@@ -155,7 +155,7 @@ struct ProductFields {
   FieldId esf_transport{}, coupled_mass_source{}, coupled_enthalpy_source{},
       coupled_momentum_source{};
   std::vector<FieldId> coupled_species_sources, coupled_total_species_sources;
-  std::vector<FieldId> reaction_conserved, reaction_sources;
+  std::vector<FieldId> species_conserved, reaction_sources;
   std::vector<FieldId> scalars;
   std::vector<ScalarBinding> scalar_bindings;
   std::vector<FieldId> pressure_energy_candidate_species;

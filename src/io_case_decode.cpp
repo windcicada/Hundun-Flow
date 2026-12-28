@@ -418,6 +418,14 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
     auto fluid_side = ImmersedFluidSide::outside;
     auto reconstruction_policy = IbmReconstructionPolicy::strict_quadratic;
     if (!reader.byte(version)) return invalid_case(detail_wire);
+    if (version==kPhaseWireVersion) {
+      auto& gas=model.gas_material.emplace();
+      std::string file;
+      if(!reader.text(file) || !reader.text(gas.sha256) || !reader.text(gas.phase) ||
+         !reader.text(gas.closure) || !reader.byte(version)) return invalid_case(detail_wire);
+      gas.file=std::move(file);
+      if(!detail::valid_gas_material(gas)) return invalid_case(detail_wire);
+    }
     model.thermophysics.mixture_transport=version==kMixtureWireVersion;
     const bool source=version==kMaterialWireVersion || model.thermophysics.mixture_transport;
     if (source && !reader.byte(version)) return invalid_case(detail_wire);
@@ -699,8 +707,8 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
           detail::kMaxReferencedFiles)
         return invalid_case(detail_wire);
     }
-    if (source && (model.reaction.mode==ReactionMode::none ||
-                   model.reaction.representation!=ReactionSpec::Representation::direct_cantera))
+    if ((source && !model.has_mechanism_file()) ||
+        (model.gas_material && (!source || has_reaction)))
       return invalid_case(detail_wire);
     if (!reader.u64(model.fingerprint) || model.fingerprint == 0U ||
         (model.time.scheme == TimeScheme::cn_be &&
@@ -713,10 +721,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         model.data_files.size() + (model.spray ? 1U : 0U) +
                 (model.patch_inlets && !model.patch_inlets->windows() ? 1U : 0U) +
                 (model.immersed_boundary && model.immersed_boundary->marker_file ? 1U : 0U) +
-                (model.reaction.representation ==
-                         ReactionSpec::Representation::direct_cantera
-                     ? 1U
-                     : 0U) +
+                (model.has_mechanism_file() ? 1U : 0U) +
                 (geometry_tag == 1U ? 1U : 0U) +
                 (reference_axes_wire(version) ? 2U : 1U) >
             detail::kMaxReferencedFiles ||
