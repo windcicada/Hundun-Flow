@@ -199,7 +199,7 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
     }
     mean[8*j+7]=float(h);
     if(var)var[8*j+7]=float(std::max(0.,square-h*h));
-    field[j+7*n]=float(field[j+7*n]+state.work);
+    field[j+7*n]=a.conservative_pdf ? mean[8*j+7] : float(field[j+7*n]+state.work);
     std::array<float,8> aux;
     for(int k=0;k<8;++k)aux[k]=field[j+k*n];
     if(!a.acoustic_gas.invert(aux,a.back_pressure+pressure[j],fr[5*j],ft[5*j]))++bad;

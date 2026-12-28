@@ -169,7 +169,19 @@ bool commit_moment(CoastBlock& a,const double* shift){
   const ReactingStreams streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")};
   a.each([&](int p,int,int,int){
     if(g.flag[p]!=1)return;
-    for(int j=0;j<8;++j)first[p+j*n]=staged[p+j*n];
+    // With a constrained gas mean the committed realizations define the
+    // next auxiliary state. A zero face correction can otherwise leave a
+    // signed trace from subtracting near-equal chemistry increments.
+    if(a.conservative_pdf){
+      for(int j=0;j<7;++j){
+        float sum=0.f;
+        for(int i=0;i<4;++i)sum+=staged[p+(8*(i+1)+j)*n];
+        first[p+j*n]=.25f*sum;
+      }
+      first[p+7*n]=staged[p+7*n];
+    } else {
+      for(int j=0;j<8;++j)first[p+j*n]=staged[p+j*n];
+    }
     for(int i=0;i<4;++i){
       const int off=p+8*(i+1)*n;
       for(int j=0;j<7;++j)first[off+j*n]=staged[off+j*n];
