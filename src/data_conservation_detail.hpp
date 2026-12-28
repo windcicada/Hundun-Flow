@@ -228,7 +228,7 @@ inline Status collect_boundary_balance(
   // Temporal rates are reduced independently of the absolute inventories.
   // Subtracting rounded global energies would erase small resolved changes
   // before the stiff inverse timestep amplifies the cancellation error.
-  std::array<long double, 17U> sum{};
+  std::array<long double, 23U> sum{};
   sum[12U] = phase.mass_kg_s;
   sum[13U] = phase.energy_w;
   if (!std::isfinite(sum[12U]) || !std::isfinite(sum[13U]))
@@ -382,15 +382,17 @@ inline Status collect_boundary_balance(
               return interpolate_face(kernels, axis, normal,
                                       f.unchecked(left, c), f.unchecked(face, c));
             };
+            const unsigned side=2U * axis_index + (high ? 1U : 0U);
             double prescribed_heat{};
-            if (enthalpy_plan.prescribed_heat_flux(
-                    external_faces[2U * axis_index + (high ? 1U : 0U)], prescribed_heat))
-              sum[9U] -= prescribed_heat * face_area(kernels, axis, face);
-            else
-              sum[9U] += sign * positive_transmissibility(
-                  kernels, thermal_coefficient, axis, face) *
-                  (thermal_coordinate.unchecked(face, 0U) -
-                   thermal_coordinate.unchecked(left, 0U));
+            const double heat=enthalpy_plan.prescribed_heat_flux(
+                    external_faces[side], prescribed_heat)
+                ? -prescribed_heat * face_area(kernels, axis, face)
+                : sign * positive_transmissibility(
+                    kernels, thermal_coefficient, axis, face) *
+                    (thermal_coordinate.unchecked(face, 0U) -
+                     thermal_coordinate.unchecked(left, 0U));
+            sum[9U] += heat;
+            sum[17U + side] += heat;
             double species_heat = 0.0;
             if (local)
               local = MixtureEnthalpyDiffusion::face_flux(
@@ -406,7 +408,7 @@ inline Status collect_boundary_balance(
           }
     }
   }
-  std::array<double, 17U> values{}, global{};
+  std::array<double, 23U> values{}, global{};
   for (std::size_t i = 0U; i < sum.size(); ++i)
     values[i] = static_cast<double>(sum[i]);
   Status status = reductions.checked_sum(
@@ -416,7 +418,7 @@ inline Status collect_boundary_balance(
         {values.data() + 8U, 7U}, {global.data() + 8U, 7U}, {});
   if (status)
     status = reductions.checked_sum(
-        {values.data() + 15U, 2U}, {global.data() + 15U, 2U}, {});
+        {values.data() + 15U, 8U}, {global.data() + 15U, 8U}, {});
   if (!status) return status;
   double statistical_global[2]{};
   if(statistical) {
@@ -461,6 +463,8 @@ inline Status collect_boundary_balance(
   report.kinetic_energy_outflow = global[8U];
   report.mechanical_pressure_work_outflow = global[14U];
   report.conductive_heat_input = global[9U];
+  for (unsigned side=0; side<6; ++side)
+    report.conductive_by_face[side] = global[17U + side];
   report.species_enthalpy_diffusion_input = global[11U];
   report.viscous_work_input = global[10U];
   report.statistical_enthalpy_outflow=statistical_global[0];

@@ -450,6 +450,13 @@ void boundaries(Value obj,Setup& s,const CartesianMeshSpec& mesh) {
       face.kind=inlet ? Port::inlet : Port::pressure_outlet;
       face.state=inward(yyjson_obj_get(row,key),s,i);
       if(list) read_patches(list,s,mesh,i);
+    } else if(type=="no_slip" && yyjson_obj_get(row,"temperature_k")) {
+      require(object_has_exact_keys(row,{"type","temperature_k"}),"unexpected isothermal wall data");
+      const double t=positive(row,"temperature_k");
+      require(t>=s.thermo.minimum_temperature && t<=s.thermo.maximum_temperature,
+              std::string("wall temperature outside mechanism interval at ")+sides[i]);
+      face.kind=Port::no_slip;
+      face.wall_temperature=t;
     } else {
       require(object_has_exact_keys(row,{"type"}),"unexpected wall or periodic data");
       if(type=="periodic") face.kind=Port::periodic;

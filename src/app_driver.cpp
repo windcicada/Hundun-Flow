@@ -1271,6 +1271,15 @@ static Status run_application(MPI_Comm communicator,
             return Status{StatusCode::invalid_plan, kApplicationDiagnostics};
           payload << ",\"" << value.first << "\":" << value.second;
         }
+        constexpr const char* sides[]{"x-","x+","y-","y+","z-","z+"};
+        payload << ",\"conductive_by_face_W\":{";
+        for (unsigned side=0;side<6;++side) {
+          const double heat=balance.conductive_by_face[side];
+          if (!std::isfinite(heat))
+            return Status{StatusCode::invalid_plan, kApplicationDiagnostics};
+          payload << (side?",":"") << '"' << sides[side] << "\":" << heat;
+        }
+        payload << '}';
         if(balance.composition_valid) {
           const bool ensemble=model.reaction.mode==ReactionMode::esf_tpdf;
           payload << ",\"composition_balance\":{\"scope\":\"gas_transport_reaction\",\"density\":\""

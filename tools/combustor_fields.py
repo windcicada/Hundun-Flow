@@ -449,9 +449,11 @@ def initial_inventory(case, meta, nodes):
 
 
 def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run=None,
-              balance_from=None, *, on_piece=None, mixture=None, balance_run=None):
+              balance_from=None, *, on_piece=None, mixture=None, balance_run=None, wall_heat=False):
     """Accumulate owned gas cells. A reader may consume each part before it is released."""
     meta = json.loads((case / "material.json").read_text(encoding="utf-8"))
+    if wall_heat and ports_run is None:
+        raise ValueError("--wall-heat needs --ports-run")
     binding = check_inputs(case, meta, (run, spray_run, ports_run, exchange_run, balance_run))
     if balance_run is not None:
         if balance_from is None or balance_from <= 0 or exchange_run is None:
@@ -559,6 +561,12 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
             spray["balance"] = spray_balance(spray_run, balance_from + 1, n, before, spray, phase)
     if ports_run is not None:
         summary["ports"] = port_flows(ports_run, n, time, meta, nodes, expected)
+        if wall_heat:
+            if __package__:
+                from .combustor_balance import wall_heat as read_heat
+            else:
+                from combustor_balance import wall_heat as read_heat
+            summary["walls"] = read_heat(ports_run, meta, n, time, summary["ports"])
     return summary
 
 
@@ -570,6 +578,8 @@ if __name__ == "__main__":
     cli.add_argument("--mixture", help="stream pair for Bilger mixture fraction")
     cli.add_argument("--spray-run", type=Path, help="native directory with accepted droplets and feeds")
     cli.add_argument("--ports-run", type=Path, help="native directory with ports.csv")
+    cli.add_argument("--wall-heat", action="store_true",
+                     help="include exterior no-slip wall heat from --ports-run diagnostics")
     cli.add_argument("--exchange-run", type=Path, help="native directory with species_step.csv")
     cli.add_argument("--balance-run", type=Path,
                      help="previous output holding the starting frame for a resumed budget")
@@ -577,5 +587,5 @@ if __name__ == "__main__":
     args = cli.parse_args()
     print(json.dumps(inventory(args.case, args.run, args.step, args.spray_run, args.ports_run,
                                args.exchange_run, args.balance_from, mixture=args.mixture,
-                               balance_run=args.balance_run),
+                               balance_run=args.balance_run, wall_heat=args.wall_heat),
                      indent=2, allow_nan=False))

@@ -81,7 +81,10 @@ void write_density(const Setup& s,const Path& staging) {
         state(out,s,face.state);
         break;
       case Port::slip: out<<R"("slip")"; break;
-      case Port::no_slip: out<<R"("no_slip")"; break;
+      case Port::no_slip:
+        out<<R"("no_slip")";
+        if(face.wall_temperature) out<<R"(,"temperature_k":)"<<*face.wall_temperature;
+        break;
       case Port::periodic: out<<R"("periodic")"; break;
     }
     out<<'}';

@@ -69,6 +69,7 @@ struct Face {
   State state;  // For an outlet this is the external (backflow) state.
   double open_area_m2{};
   double reference_kg_s{};  // static inlet state or signed initial outlet flux
+  std::optional<double> wall_temperature{};  // K, absent for an adiabatic wall
 };
 
 inline constexpr const char* sides[]{"x-","x+","y-","y+","z-","z+"};

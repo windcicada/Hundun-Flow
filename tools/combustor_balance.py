@@ -105,3 +105,61 @@ def exchange(run, meta, final, initial=None):
         result["vapor"] = dict(species=vapor, transfer_kg=species[vapor]["phase_kg"],
                                 net_consumption_kg=-reaction[vapor])
     return result
+
+
+def wall_heat(run, meta, step, time, ports):
+    """Heat entering through stationary exterior no-slip faces of one accepted step."""
+    import json
+
+    walls = {side for side, rule in meta["boundaries"].items() if rule["type"] == "no_slip"}
+    if not walls:
+        raise ValueError("no exterior no-slip walls in this case")
+    dt = ports["dt_s"]
+    by_side = {}
+
+    def add(side, t, duration, rate):
+        if not _same_time(t, time) or not _same_time(duration, dt):
+            raise ValueError(f"wall and gas times differ for {side} at step {step}")
+        if side in by_side or not math.isfinite(rate):
+            raise ValueError(f"invalid or duplicate heat record for {side} at step {step}")
+        by_side[side] = rate
+
+    if meta["solver"] == "pressure":
+        sample = "energy_equation"
+        with (run / "diagnostics.jsonl").open(encoding="utf-8") as file:
+            for line in file:
+                item = json.loads(line)
+                if item["step"] != step:
+                    continue
+                payload = item["payload"]
+                heat = payload.get("conductive_by_face_W", {})
+                if set(heat) != set(meta["boundaries"]) or not all(map(math.isfinite, heat.values())):
+                    raise ValueError("missing or invalid face conduction in diagnostics.jsonl")
+                total = math.fsum(heat.values())
+                scale = max(1., math.fsum(map(abs, heat.values())))
+                if not math.isclose(total, payload["conductive_heat_input_W"], abs_tol=2.e-12*scale, rel_tol=0.):
+                    raise ValueError("face conduction disagrees with global boundary budget")
+                for side in walls:
+                    add(side, item["time"], payload["dt"], heat[side])
+    else:
+        sample = "rk_mean"
+        with (run / "transport.csv").open(newline="", encoding="utf-8") as file:
+            for row in csv.DictReader(file):
+                if int(row["step"]) == step and row["side"] in walls:
+                    add(row["side"], float(row["time_s"]), float(row["dt_s"]), float(row["heat_W"]))
+    if set(by_side) != walls:
+        raise ValueError(f"wall diagnostics incomplete at step {step}")
+    exposed = {r["face"]: r["area_m2"] for r in ports["faces"] if r["face"] in walls}
+    rows = []
+    for side in meta["boundaries"]:
+        if side not in by_side:
+            continue
+        watts = by_side[side]
+        area = exposed.get(side, 0.)
+        if area < 0. or (not area and watts != 0.):
+            raise ValueError(f"wall heat without exposed area at {side}")
+        rows.append(dict(face=side, temperature_k=meta["boundaries"][side].get("temperature_k"),
+                         area_m2=area, heat_into_gas_W=watts,
+                         mean_into_gas_W_m2=watts/area if area else None))
+    total = math.fsum(by_side.values())
+    return dict(sample=sample, heat_into_gas_W=total, heat_into_gas_J=dt*total, faces=rows)

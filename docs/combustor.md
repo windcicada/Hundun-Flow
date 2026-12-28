@@ -149,7 +149,7 @@ mpiexec -n 2 hundun start pressure
 
 - 网格尺寸按 x、y、z 顺序给出，长度和可选的 `origin_m` 用 m。每个方向的 `-` 和 `+` 面分别是坐标较小和较大的一侧。周期面成对设置。
 - `basis` 可选 `mass` 或 `mole`。给相对量时要列出参与混合的所有组分，程序归一化后按物种名映射。`combustibles` 只列可燃组分。温度用 K，压力是绝对压力，单位 Pa，速度按全局坐标给出，单位 m/s。
-- 速度入口和出口回流给出**指向流体域内**的参考速度。已知供气量时，入口也可以[指定质量流量](#指定气体质量流量)。出口的 `backflow.pressure_pa` 是背压。`slip` 和 `no_slip` 表示静止滑移壁与静止绝热无滑移壁。
+- 速度入口和出口回流给出**指向流体域内**的参考速度。已知供气量时，入口也可以[指定质量流量](#指定气体质量流量)。出口的 `backflow.pressure_pa` 是背压。`slip` 和 `no_slip` 表示静止滑移壁与静止无滑移壁。无滑移壁默认绝热，可[指定外壁温度](#给燃烧室外壁指定温度)。
 - 改用 GRI30 时，将 `mechanism` 改为 `{"file":"gri30.yaml","phase":"gri30","closure":"N2"}`。例如摩尔比为 `{"CH4":0.7,"H2":0.3,"O2":1.55,"N2":5.828}` 的预混入口，声明 `"combustibles":["CH4","H2"]`。同步核对初温与回流温度是否位于物性区间。无需改动组分个数、物种编号或重编程序。
 - `material.json` 列出所用机理的 SHA-256、输运顺序、闭合组分、分子量和各流股的质量分数。新建时生成独立的 `mechanism.yaml`。更换机理后重新准备新目录。旧档转换还需要单独确认物种、元素、能量与历史兼容性。
 
@@ -428,6 +428,32 @@ python3 tools/combustor_export.py pressure pressure-out volume.vtu --output fiel
 去掉法向坐标后，两个坐标沿 x、y、z 的顺序排列。矩形边必须落在网格面，不能互相覆盖，未覆盖区域沿用外侧面的状态。本例主燃料、引燃气和空气分别占 15、4、77 个面元。`material.json` 中的 `inlet_patches` 对应端口编号、流股和网格索引。两种算法对入口参考状态施加的约束不同，相同外部参考速度不保证相同入流量。
 
 密度基使用均匀网格时，可以单独启用编译选项 `HUNDUN_ENABLE_AMREX=ON`，在输入根对象加入 `"amr":{"block_cells":8,"fine":{"lo_m":[0,0.002,0],"hi_m":[0.006,0.010,0.006]}}`。本例在基网格上选取一个固定的 2∶1 加密区。省略 `fine` 则仅用单层多块。边界区域始终由基网格的物理位置给出。接续要用原生层级存档，导出图像不能恢复层级和历史。压力基使用自己的固定网格，准备压力基时删除 `amr`。
+
+## 给燃烧室外壁指定温度
+
+在 `boundaries` 中按外表面给出热条件。下面是两侧热条件不同的示例，其余四个面仍按网格设置。
+
+```json
+{
+  "y-": {"type":"no_slip", "temperature_k":550},
+  "y+": {"type":"no_slip"}
+}
+```
+
+`y-` 是 550 K 静止无滑移壁，`y+` 绝热。定温值需在气相机理的有效温度交集内。壁面不透流，无催化。此处的温度给在物理面上，首层流体格心温度由求解器计算。压力基在壁面组成和温度处计算物性，反射焓和温度只作为差分模板。密度基用壁面至格心的距离计算导热。内部 `obstacles` 和网格标记形成的壁面仍然绝热。当前核验覆盖固定直角网格的外表面。
+
+在 `run` 中设 `diagnostics_interval` 为 1。下面的例子读取两端同一冷壁输入第 2 步的热流。准备和运行均使用含 Cantera 的构建，`--wall-heat` 从 `--ports-run` 同目录读取该步诊断。
+
+```bash
+python3 -B tests/integration/combustor.py build/hundun cold /path/to/h2o2.yaml --mixture-averaged --cold-wall
+for s in pressure density; do
+  mpiexec -n 2 build/hundun start "cold/$s"
+  python3 -B tools/combustor_fields.py "cold/$s" "cold/$s-out" --step 2 \
+    --ports-run "cold/$s-out" --wall-heat
+done
+```
+
+`walls.faces` 按外侧无滑移壁列出接触流体的面积、热功率及面平均热流密度。进入气相为正，冷壁吸热为负。未指定壁温时 `temperature_k` 是 `null`。没有接触流体的面积时不报告热流密度。总量 `heat_into_gas_J` 是当前接受步的壁面导热量，已计入能量方程。压力基取 `diagnostics.jsonl` 的 `conductive_by_face_W`，全边界的 `conductive_heat_input_W` 还含开口导热。密度基取 `transport.csv` 中按 Runge–Kutta 权重累计的 `heat_W`。这些数值不包含进气携带的焓、相间传热或内置固体的受力。
 
 ## 直角网格、燃烧室壳体与内部实体
 

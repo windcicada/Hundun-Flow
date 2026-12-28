@@ -41,7 +41,7 @@ def prepare(exe, work, deck):
     return target
 
 
-def check(exe, work, mechanism, *, mixture_averaged=False):
+def check(exe, work, mechanism, *, mixture_averaged=False, cold_wall=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     for solver in ("pressure", "density"):
@@ -53,6 +53,11 @@ def check(exe, work, mechanism, *, mixture_averaged=False):
         if mixture_averaged:
             source["transport"] = dict(model="mixture", species_diffusion="mixture_averaged",
                                        turbulent_schmidt=.9)
+        if cold_wall:
+            # The 1450 K feed gives a negative reflected T at this cold wall.
+            source["boundaries"]["y-"] = dict(type="no_slip", temperature_k=550.)
+            source["boundaries"]["y+"] = dict(type="no_slip")
+            source["run"]["diagnostics_interval"] = 1
         target = prepare(exe, work, source)
         manifest = json.loads((target / "material.json").read_text())
         names = manifest["species"]
@@ -107,6 +112,16 @@ def check(exe, work, mechanism, *, mixture_averaged=False):
             hot = record["state"]["mass_fractions"]
             inlet = case["boundaries"]["x-"]["state"]["mass_fractions"]
             air = case["boundaries"]["x+"]["state"]["mass_fractions"]
+        if cold_wall:
+            for side in ("y-", "y+"):
+                assert manifest["boundaries"][side] == source["boundaries"][side]
+            faces = case["boundaries"]
+            if solver == "pressure":
+                assert faces["y_min"]["thermal_kind"] == "isothermal_wall"
+                assert faces["y_min"]["temperature"] == 550.
+                assert faces["y_max"]["thermal_kind"] == "adiabatic_wall"
+            else:
+                assert all(faces[k] == source["boundaries"][k] for k in ("y-", "y+"))
         assert hot == air
         assert initial == inlet
         assert math.isclose(inlet["H2"], expected, rel_tol=1e-14)
@@ -120,6 +135,7 @@ if __name__ == "__main__":
     parser.add_argument("work", type=Path)
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--mixture-averaged", action="store_true")
+    parser.add_argument("--cold-wall", action="store_true")
     args = parser.parse_args()
     check(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(),
-          mixture_averaged=args.mixture_averaged)
+          mixture_averaged=args.mixture_averaged, cold_wall=args.cold_wall)
