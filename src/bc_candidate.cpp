@@ -650,8 +650,9 @@ Status prepare_physical_boundary_flux(
                                       thermo);
             const double outward_component =
                 outward_sign(high) * component(direction, axis);
-            const double capacity =
-                local ? -thermo.rho * outward_component * face_area : 0.0;
+            const bool uniform = patch_index>=0 && impl.mass_flow_patches[patch_index].uniform_mass_flux;
+            const double capacity = local ?
+                (uniform ? face_area : -thermo.rho * outward_component * face_area) : 0.0;
             if (local &&
                 (!finite_positive(capacity) ||
                  !finite_positive(
@@ -664,8 +665,8 @@ Status prepare_physical_boundary_flux(
               impl.patch_local_capacity[patch_index] += capacity;
             local_mass_target[static_cast<std::size_t>(face)] =
                 mass_targets.data[face_plan->flow_parameter];
-            destination.unchecked(face_index) =
-                thermo.rho * component(direction, axis) * face_area;
+            destination.unchecked(face_index) = uniform ?
+                -outward_sign(high) * face_area : thermo.rho * component(direction, axis) * face_area;
           } else if (face_plan->flow_kind ==
                      BoundaryKind::pressure_outlet) {
             const double provisional =
@@ -1070,6 +1071,10 @@ Status PressureEnergyCandidateBoundaryFinalizer::bind(
         patch_collective = mix(patch_collective, double_bits(p.velocity.x));
         patch_collective = mix(patch_collective, double_bits(p.velocity.y));
         patch_collective = mix(patch_collective, double_bits(p.velocity.z));
+      }
+      if (p.uniform_mass_flux) {
+        if (velocity) local_valid = false;
+        patch_collective = mix(patch_collective, UINT64_C(0x6d617373));
       }
       patch_collective = mix(patch_collective, double_bits(p.temperature));
       patch_collective = mix(patch_collective, p.independent_species.size);

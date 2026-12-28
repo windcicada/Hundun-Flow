@@ -65,6 +65,36 @@ struct Isentrope {
   }
 };
 
+// Static T and Y fix p/rho, specific internal energy and sound speed.
+// With the outward normal, rho*u_n=-G and p+Z*u_n=p_i+Z*u_ni.
+// Only the positive root can represent inflow. Do not clamp at choking.
+HUNDUN_POINT Status mass_inlet(const GasPort& port,const GasFace& cell,
+                               unsigned d,int side,GasFace& out) noexcept {
+  const auto& ref=port.reference;
+  const auto dir=port.direction;
+  const double cosine=-side*component(dir,d);
+  const double g=port.mass_flux_kg_m2_s;
+  const double un=side*component(cell.velocity,d);
+  if(!(cosine>0. && g>0. && ref.pressure_pa>0. && ref.density>0. &&
+       ::fabs(un)<cell.sound_speed) || ref.velocity.x || ref.velocity.y || ref.velocity.z)
+    return kPort;
+  const double rt=ref.pressure_pa/ref.density;
+  const double z=cell.density*cell.sound_speed;
+  const double b=.5*(cell.pressure_pa+z*un);
+  const double c=z*g*rt;
+  const double root=::sqrt(b*b+c);
+  const double p=b>=0.?b+root:c/(root-b);
+  const double rho=p/rt;
+  if(!(rho>0. && g<rho*ref.sound_speed && finite_value(p))) return kPort;
+  const double speed=g/(rho*cosine);
+  out=ref;
+  out.density=rho;
+  out.pressure_pa=p;
+  out.velocity={speed*dir.x,speed*dir.y,speed*dir.z};
+  out.energy_density=rho*(ref.energy_density/ref.density+.5*speed*speed);
+  return finite_value(out.energy_density)?Status{}:kPort;
+}
+
 // The single outgoing acoustic compatibility condition is linearised at
 // the adjacent cell. Reservoir total enthalpy, entropy and direction fix
 // the inflow. If the reservoir chokes, solve for its sonic state instead.
@@ -174,6 +204,10 @@ HUNDUN_POINT Status boundary(const Plan& plan,const GasPort& port,unsigned d,int
       break;
     case GasPortKind::supersonic_outlet:
       return un>=cell.sound_speed?Status{}:kPort;
+    case GasPortKind::mass_flux_inlet:
+      if(!mass_inlet(port,cell,d,side,trace)) return kPort;
+      if(origin) *origin=PortMaterial::prescribed;
+      break;
     case GasPortKind::total_inlet:
       if(un>=cell.sound_speed) return {};
       if(!inlet(plan,port,cell,d,side,trace)) return kPort;

@@ -239,7 +239,7 @@ Status resolve_static_boundary_values(
     Span<double> composition, std::vector<double>& scalars,
     std::vector<Real3>& vectors,
     std::vector<double>& normal_gradients,
-    bool resolve_vectors, Status prerequisite) noexcept {
+    bool resolve_vectors, Status prerequisite, ConstFieldView pressure) noexcept {
   if (communicator == MPI_COMM_NULL)
     return {StatusCode::invalid_plan, kProductBinding};
   Status local = prerequisite;
@@ -532,7 +532,7 @@ Status resolve_static_boundary_values(
             runtime_spec.mass_flow_rate / global_capacity;
     }
   }
-  if (!patch_inlets.patches.empty() && !patch_inlets.velocity_windows) {
+  if (!patch_inlets.patches.empty() && !patch_inlets.inline_windows) {
     std::fill(patch_inlets.local_capacity.begin(), patch_inlets.local_capacity.end(), 0.0);
     for (std::size_t face_index = 0U; face_index < 6U && local; ++face_index) {
       const auto& membership = patch_inlets.face_patch[face_index];
@@ -632,7 +632,23 @@ Status resolve_static_boundary_values(
               } else {
                 const auto index = static_cast<std::size_t>(membership[face_cell]);
                 const auto& inlet = patch_inlets.patches[index].boundary;
-                const double patch_scale = inlet.mass_flow_rate / patch_inlets.global_capacity[index];
+                double patch_scale{};
+                if (patch_inlets.inline_windows) {
+                  // Static T,Y are prescribed at the face. Evaluate its
+                  // density at the same absolute pressure as the EOS trace.
+                  if (!pressure.base) return {StatusCode::invalid_plan,kProductBinding};
+                  const auto owner = boundary_owner_cell(face, patch.cells,
+                      static_cast<int>(inner), static_cast<int>(outer));
+                  const double p = pressure_reference + pressure.unchecked(owner, 0U);
+                  const double rho = patch_inlets.inlet_density[index] * (p / inlet.pressure);
+                  const double normal = inlet.mass_flow_rate / (rho * patch_inlets.global_area[index]);
+                  const double cosine = -vector_dot(inlet.direction, boundary_outward_normal(face));
+                  if (!(normal>0. && normal<patch_inlets.sound_speed[index] && cosine>0.))
+                    return {StatusCode::numerical_failure,15920U};
+                  patch_scale = normal / cosine;
+                } else {
+                  patch_scale = inlet.mass_flow_rate / patch_inlets.global_capacity[index];
+                }
                 vectors[begin + face_cell] = {patch_scale * inlet.direction.x,
                     patch_scale * inlet.direction.y, patch_scale * inlet.direction.z};
               }

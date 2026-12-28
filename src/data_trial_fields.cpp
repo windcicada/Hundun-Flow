@@ -244,7 +244,7 @@ bool ProductDriver::Impl::Trial::begin_fields() {
     // Candidate solves also update resolved velocity targets. Rebuild them
     // from accepted state before its momentum ghosts and SGS gradients, so a
     // retry and a fresh continuation use the same physical boundary stencil.
-    status=resolve_static_boundary_values(run.communicator,product.boundary,product.boundary_specs,product.patch_inlets,product.geometry,product.patch,product.thermodynamics,run.pressure_reference,as_const(accepted[1]),as_const(accepted[0]),as_const(accepted[3]),{run.species_accepted.data(),run.species_accepted.size()},{run.passive_accepted.data(),run.passive_accepted.size()},{run.species_values.data(),run.species_values.size()},run.boundary_scalars,run.boundary_vectors,run.boundary_normal_gradients,true,status);
+    status=resolve_static_boundary_values(run.communicator,product.boundary,product.boundary_specs,product.patch_inlets,product.geometry,product.patch,product.thermodynamics,run.pressure_reference,as_const(accepted[1]),as_const(accepted[0]),as_const(accepted[3]),{run.species_accepted.data(),run.species_accepted.size()},{run.passive_accepted.data(),run.passive_accepted.size()},{run.species_values.data(),run.species_values.size()},run.boundary_scalars,run.boundary_vectors,run.boundary_normal_gradients,true,status, as_const(accepted[2]));
     if(status)status=apply_boundary_ghosts(BoundaryStage::momentum,product.boundary,{&accepted[0],1},boundary_values);
     status = product.reductions.consensus(status);
     if (!status) {

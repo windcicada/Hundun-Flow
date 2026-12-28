@@ -23,7 +23,8 @@ bool supported_surface(const GasCase& c) {
      c.amr.orifice.last || c.amr.kapila || !c.areas.empty()) return false;
   for(bool profile:c.grid.wall_profiles) if(profile) return false;
   for(const auto& p:c.patches) {
-    if(p.port.kind!=GasPortKind::characteristic || c.grid.ports[p.side].kind!=p.port.kind)
+    if((p.port.kind!=GasPortKind::characteristic && p.port.kind!=GasPortKind::mass_flux_inlet) ||
+       c.grid.ports[p.side].kind!=p.port.kind)
       return false;
     for(const auto& q:c.patches) {
       if(&q==&p) break;

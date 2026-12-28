@@ -41,7 +41,7 @@ def make_grid(folder):
     return nodes, fluid, pilot[0]
 
 
-def main(exe, folder, mechanism, adapter):
+def main(exe, folder, mechanism, adapter, mass_flow=False):
     folder.mkdir()
     shutil.copyfile(mechanism, folder / "gas.yaml")
     nodes, fluid, pilot = make_grid(folder)
@@ -54,7 +54,14 @@ def main(exe, folder, mechanism, adapter):
                                          combustibles=["H2"])
         state = dict(stream="pilot", temperature_k=1190., pressure_pa=101325.,
                      velocity_m_s=[15., 0., 0.])
-        setup["boundaries"]["x-"]["zones"] = dict(cell_field="PortId", states={"17": state})
+        port = setup["boundaries"]["x-"]
+        if mass_flow:
+            # Do not mutate the shared initial-state dictionary.
+            port["state"] = dict(stream="premix", temperature_k=1450., direction=[1., 0., 0.],
+                                 mass_flow_rate_kg_per_s=7.4e-5)
+            state = dict(stream="pilot", temperature_k=1190., direction=[1., .12, -.08],
+                         mass_flow_rate_kg_per_s=1.2e-4)
+        port["zones"] = dict(cell_field="PortId", states={"17": state})
         setup["turbulence"] = dict(model="wale")
         setup["run"].update(max_dt=5.e-8, diagnostics_interval=1)
         path = folder / (solver + ".json")
@@ -67,19 +74,31 @@ def main(exe, folder, mechanism, adapter):
         assert meta["grid"]["cells"] == list(fluid.shape)
         assert meta["turbulence"]["model"] == "wale"
         reconstructed = np.zeros_like(pilot, dtype=int)
+        base = np.zeros_like(pilot, dtype=int)
+        rates = {0: 0., 17: 0.}
         for patch in meta["inlet_patches"]:
-            assert patch["zone"] == 17 and patch["stream"] == "pilot" and patch["side"] == "x-"
+            zone = patch["zone"]
+            assert patch["side"] == "x-" and zone in rates
+            assert patch["stream"] == ("pilot" if zone == 17 else "premix")
+            if mass_flow:
+                rates[zone] += patch["target_kg_s"]
             i, j, m, n = patch["window"]
-            reconstructed[i:m, j:n] += 1
+            cells = reconstructed if zone == 17 else base
+            cells[i:m, j:n] += 1
         assert np.array_equal(pilot, reconstructed)
+        if mass_flow:
+            assert np.array_equal(fluid[0], (reconstructed + base) * fluid[0])
+            np.testing.assert_allclose([rates[0], rates[17]], [7.4e-5, 1.2e-4], rtol=1.e-13, atol=0.)
         words = iter((output / "axes.dat").read_text().split()[6:])
         for key, axis in zip("xyz", nodes):
             assert next(words) == key and int(next(words)) == len(axis)
             assert np.array_equal([float(next(words)) for _ in axis],
                                   (axis*.001).astype(np.float32))
         print(solver, "fluid cells", int(fluid.sum()), "zone 17 windows",
-              len(meta["inlet_patches"]), "area cells", int(pilot.sum()))
+              sum(p["zone"] == 17 for p in meta["inlet_patches"]), "area cells", int(pilot.sum()))
 
 
 if __name__ == "__main__":
-    main(*map(Path, sys.argv[1:5]))
+    if len(sys.argv) < 5 or sys.argv[5:] not in ([], ["--mass-flow"]):
+        raise SystemExit("usage: combustor_grid.py EXE DIR GAS.yaml MESH.py [--mass-flow]")
+    main(*map(Path, sys.argv[1:5]), mass_flow=len(sys.argv) == 6)

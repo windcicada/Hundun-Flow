@@ -169,11 +169,25 @@ void mixtures(Value obj,Setup& s) {
   }
 }
 
-State state(Value obj,const Setup& s,const std::string& id) {
+State state(Value obj,const Setup& s,const std::string& id,bool inlet=false) {
   State q;
-  require(object_has_exact_keys(obj,{"pressure_pa","temperature_k","velocity_m_s","stream"}) &&
-          parse_real3(yyjson_obj_get(obj,"velocity_m_s"),q.velocity),"invalid state at "+id);
-  q.pressure=positive(obj,"pressure_pa");
+  if(inlet && yyjson_obj_get(obj,"mass_flow_rate_kg_per_s")) {
+    auto& source=q.supply.emplace();
+    auto& u=source.direction;
+    require(object_has_exact_keys(obj,{"temperature_k","stream","direction","mass_flow_rate_kg_per_s"}) &&
+            parse_real3(yyjson_obj_get(obj,"direction"),u),"invalid mass flow inlet at "+id);
+    const double norm=std::hypot(u.x,u.y,u.z);
+    require(norm>0. && std::isfinite(norm),"invalid flow direction at "+id);
+    u={u.x/norm,u.y/norm,u.z/norm};
+    source.rate_kg_s=positive(obj,"mass_flow_rate_kg_per_s");
+    // Only a reference for evaluating (rho,p) at fixed T,Y. The solved
+    // face pressure is supplied by the flow, never by the mass inlet.
+    q.pressure=s.initial.pressure;
+  } else {
+    require(object_has_exact_keys(obj,{"pressure_pa","temperature_k","velocity_m_s","stream"}) &&
+            parse_real3(yyjson_obj_get(obj,"velocity_m_s"),q.velocity),"invalid state at "+id);
+    q.pressure=positive(obj,"pressure_pa");
+  }
   q.temperature=positive(obj,"temperature_k");
   q.stream=label(obj,"stream");
   require(s.streams.count(q.stream)!=0,"unknown stream "+q.stream+" at "+id);
@@ -183,8 +197,8 @@ State state(Value obj,const Setup& s,const std::string& id) {
 }
 
 State inward(Value obj,const Setup& s,unsigned i) {
-  auto q=state(obj,s,sides[i]);
-  const auto& u=q.velocity;
+  auto q=state(obj,s,sides[i],s.faces[i].kind==Port::inlet);
+  const auto& u=q.supply?q.supply->direction:q.velocity;
   const double normal=i<2?u.x:(i<4?u.y:u.z);
   require((i%2 ? normal : -normal)<0.,std::string("expected inward velocity at ")+sides[i]);
   return q;
@@ -285,7 +299,7 @@ Setup read_setup(const Path& input,const Path& staging) {
     require(!yyjson_obj_get(root,"spray") && !yyjson_obj_get(root,"amr"),
             "marker walls require a fixed gas mesh without droplets");
     prepare_obstacles(obstacles,input.parent_path(),staging,mesh,s);
-  }
+  } else prepare_inlets(mesh,s);
   auto* p=yyjson_obj_get(root,"pressure");
   if(s.pressure_based || p) {
     require(object_has_exact_keys(p,{"molecular_schmidt","turbulent_schmidt","transport"}),

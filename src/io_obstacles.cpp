@@ -136,6 +136,7 @@ void prepare_obstacles(yyjson_val* spec,const Path& root,const Path& stage,
   check(string_value(spec,"type")=="no_slip","internal walls must be adiabatic no_slip");
   auto marker=cells(root,spec,mesh);
   openings(s,marker);
+  prepare_inlets(mesh,s,{marker.data(),marker.size()});
   s.fluid_cells=connected(s,marker);
   RuntimeSha256Digest digest{};
   if(!runtime_sha256_bytes({reinterpret_cast<const std::uint8_t*>(marker.data()),marker.size()},digest))

@@ -29,10 +29,16 @@ struct Stream {
   std::vector<std::string> combustibles;
 };
 
+struct MassInlet {
+  Real3 direction{};
+  double rate_kg_s{}, flux_kg_m2_s{};
+};
+
 struct State {
   std::string stream;
   Real3 velocity{};
   double pressure{}, temperature{};
+  std::optional<MassInlet> supply;
 };
 
 enum class Port { inlet, pressure_outlet, slip, no_slip, periodic };
@@ -50,6 +56,7 @@ struct InletPatch {
   std::array<double,2> lower{}, upper{};
   std::array<std::int32_t,4> window{};
   State state;
+  bool remainder{};
 };
 
 struct Hierarchy {
@@ -93,6 +100,8 @@ struct Setup {
 };
 
 using Path=std::filesystem::path;
+void prepare_inlets(const CartesianMeshSpec& mesh,Setup& setup,
+                    std::string_view fluid={});
 void prepare_obstacles(yyjson_val* spec,const Path& root,const Path& staging,
                        const CartesianMeshSpec& mesh,Setup& setup);
 void prepare_spray(yyjson_val* root, const Path& staging, Setup& setup,

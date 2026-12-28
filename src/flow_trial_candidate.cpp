@@ -537,7 +537,7 @@ Status ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate(std::uint8
         {run.passive_accepted.data(), run.passive_accepted.size()},
         {run.species_values.data(), run.species_values.size()},
         run.boundary_scalars, run.boundary_vectors,
-        run.boundary_normal_gradients, true, evaluated);
+        run.boundary_normal_gradients, true, evaluated, as_const(pressure_energy_candidate_pressure));
     FieldView semantic_pressure = pressure_energy_candidate_pressure;
     semantic_pressure.field = product.fields.pressure;
     FieldView semantic_enthalpy = pressure_energy_candidate_enthalpy;

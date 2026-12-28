@@ -78,6 +78,8 @@ void write_common(const Setup& s,const Path& staging) {
         face.kind==Port::no_slip?"no_slip":face.kind==Port::slip?"slip":"periodic";
     meta<<(i?",":"")<<quote(sides[i])<<R"(:{"type":)"<<quote(kind);
     if(face.kind==Port::inlet) meta<<R"(,"stream":)"<<quote(face.state.stream);
+    if(face.state.supply)
+      meta<<R"(,"target_kg_s":)"<<face.state.supply->rate_kg_s;
     if(face.kind==Port::pressure_outlet) meta<<R"(,"backflow_stream":)"<<quote(face.state.stream);
     meta<<'}';
   }
@@ -89,7 +91,10 @@ void write_common(const Setup& s,const Path& staging) {
       const auto& b=p.window;
       meta<<(k?",":"")<<R"({"id":)"<<k+1<<R"(,"side":)"<<quote(sides[p.face])
           <<R"(,"stream":)"<<quote(p.state.stream);
-      if(p.zone) meta<<R"(,"zone":)"<<p.zone;
+      if(p.zone || p.remainder) meta<<R"(,"zone":)"<<p.zone;
+      if(p.state.supply)
+        meta<<R"(,"target_kg_s":)"<<p.state.supply->rate_kg_s
+            <<R"(,"mass_flux_kg_m2_s":)"<<p.state.supply->flux_kg_m2_s;
       meta<<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<"]}";
     }
     meta<<']';

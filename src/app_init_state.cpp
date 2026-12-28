@@ -187,6 +187,9 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
   ConstFieldView initial_density;
   ConstFieldView initial_velocity;
   ConstFieldView initial_enthalpy;
+  ConstFieldView inlet_pressure;
+  if (status)
+    status = const_layers.view(StateRole::accepted_n, product.fields.pressure, inlet_pressure);
   if (status)
     status = const_layers.view(StateRole::accepted_n, product.fields.rho,
                                initial_density);
@@ -226,7 +229,7 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
         {runtime.passive_accepted.data(), runtime.passive_accepted.size()},
         {runtime.species_values.data(), runtime.species_values.size()},
         runtime.boundary_scalars, runtime.boundary_vectors,
-        runtime.boundary_normal_gradients, true);
+        runtime.boundary_normal_gradients, true, {}, inlet_pressure);
   FieldView initial_density_with_ghosts;
   FieldView initial_pressure_with_ghosts;
   FieldView initial_enthalpy_with_ghosts;

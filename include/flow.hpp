@@ -4007,6 +4007,7 @@ struct PhysicalMassFlowPatch {
   // Velocity windows carry a face velocity and have no prescribed mass
   // target. Labelled mass-flow patches retain the original direction.
   Real3 velocity{};
+  bool uniform_mass_flux{};  // kg/(m² s) constant across the open patch
 };
 
 struct PressureEnergyCandidateBoundaryFinalizerBinding {

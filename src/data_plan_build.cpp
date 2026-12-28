@@ -1104,6 +1104,17 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     return status;
   });
   if (!status) return status;
+  if (candidate->patch_inlets.prescribed_flux) {
+    auto& inlets = candidate->patch_inlets;
+    if (MPI_Allreduce(inlets.local_capacity.data(), inlets.global_area.data(),
+                      static_cast<int>(inlets.global_area.size()), MPI_DOUBLE, MPI_SUM,
+                      communicator) != MPI_SUCCESS)
+      return {StatusCode::mpi_failure, kProductCollective};
+    for (std::size_t i=0; i<inlets.patches.size(); ++i)
+      if (inlets.patches[i].boundary.flow_kind==BoundaryKind::mass_flow_inlet &&
+          !(inlets.global_area[i]>0. && std::isfinite(inlets.global_area[i])))
+        return {StatusCode::invalid_case,15908U};
+  }
   TurbulencePlanSpec turbulence_spec;
   turbulence_spec.kind = model.turbulence;
   turbulence_spec.smagorinsky_coefficient = model.smagorinsky_coefficient;
@@ -1882,7 +1893,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
             {external_support[i].data(), external_support[i].size()},
             inlet.boundary.temperature,
             {inlets.independent_species[i].data(),
-             inlets.independent_species[i].size()}, inlet.boundary.velocity});
+             inlets.independent_species[i].size()}, inlet.boundary.velocity,
+            inlets.inline_windows && inlet.boundary.flow_kind==BoundaryKind::mass_flow_inlet});
       }
       return {};
     });

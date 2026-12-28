@@ -21,7 +21,7 @@ void port(std::ostream& out,const Setup& s,unsigned i,const Face& f,bool local=f
   const auto& q=f.state;
   const bool inlet=f.kind==Port::inlet;
   const bool outlet=f.kind==Port::pressure_outlet;
-  const auto* kind=inlet?"velocity_inlet":outlet?"pressure_outlet":
+  const auto* kind=q.supply?"mass_flow_inlet":inlet?"velocity_inlet":outlet?"pressure_outlet":
       f.kind==Port::no_slip?"no_slip_wall":f.kind==Port::slip?"symmetry":"periodic";
   const auto* thermal=f.kind==Port::no_slip?"adiabatic_wall":"none";
   Real3 direction{};
@@ -33,10 +33,11 @@ void port(std::ostream& out,const Setup& s,unsigned i,const Face& f,bool local=f
      <<quote(thermal)<<R"(,"velocity":)";
   triple(out,inlet?q.velocity:Real3{});
   out<<R"(,"direction":)";
-  triple(out,direction);
+  triple(out,q.supply?q.supply->direction:direction);
   out<<R"(,"backflow_velocity":)";
   triple(out,outlet?q.velocity:Real3{});
-  out<<R"(,"mass_flow_rate":0,"pressure":)"<<(outlet || local?q.pressure:0.)
+  out<<R"(,"mass_flow_rate":)"<<(q.supply?q.supply->rate_kg_s:0.)
+     <<R"(,"pressure":)"<<(outlet || local?q.pressure:0.)
      <<R"(,"temperature":)"<<(inlet?q.temperature:0.)
      <<R"(,"total_pressure":0,"total_temperature":0,"backflow_temperature":)"
      <<(outlet?q.temperature:0.)

@@ -492,8 +492,11 @@ bool valid_patch_inlets(const ValidatedModel& model) {
         inlet.scalars.size() != model.transported_scalars.size())
       return false;
     if (inlets.windows()) {
-      if (inlet.flow_kind != BoundaryKind::velocity_inlet || patch.immersed ||
-          inlet.mass_flow_rate != 0.0 || !(inlet.pressure > 0.0)) return false;
+      const bool rate = inlet.flow_kind == BoundaryKind::mass_flow_inlet;
+      if (patch.immersed || !(inlet.pressure > 0.0) ||
+          (rate ? !(inlet.mass_flow_rate > 0.0)
+                : inlet.flow_kind != BoundaryKind::velocity_inlet || inlet.mass_flow_rate != 0.0))
+        return false;
       const auto n = model.mesh.exact_cells;
       const auto& b = patch.window;
       if (b[0] < 0 || b[1] < 0 || b[2] <= b[0] || b[3] <= b[1] ||
@@ -508,7 +511,7 @@ bool valid_patch_inlets(const ValidatedModel& model) {
     } else if (inlet.flow_kind != BoundaryKind::mass_flow_inlet ||
                !(inlet.mass_flow_rate > 0.0) || patch.window != std::array<std::int32_t,4>{})
       return false;
-    const Real3 target = inlets.windows() ? inlet.velocity : inlet.direction;
+    const Real3 target = inlet.flow_kind == BoundaryKind::velocity_inlet ? inlet.velocity : inlet.direction;
     const double normal_component = patch.face < 2U ? target.x :
         (patch.face < 4U ? target.y : target.z);
     if (!((patch.face % 2U == 0U ? normal_component : -normal_component) > 0.0))

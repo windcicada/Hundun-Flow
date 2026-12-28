@@ -109,7 +109,7 @@ mpiexec -n 2 hundun run density --config density/run.json
 
 - 网格尺寸按 x、y、z 顺序给出，长度和可选的 `origin_m` 用 m。每个方向的 `-` 和 `+` 面分别是坐标较小和较大的一侧。周期面成对设置。
 - `basis` 可选 `mass` 或 `mole`。给相对量时要列出参与混合的所有组分，程序归一化后按物种名映射。`combustibles` 只列可燃组分。温度用 K，压力是绝对压力，单位 Pa，速度按全局坐标给出，单位 m/s。
-- 入口和出口回流都给出**指向流体域内**的参考速度。出口的 `backflow.pressure_pa` 是背压。`slip` 和 `no_slip` 表示静止滑移壁与静止绝热无滑移壁。
+- 速度入口和出口回流给出**指向流体域内**的参考速度。已知供气量时，入口也可以[指定质量流量](#指定气体质量流量)。出口的 `backflow.pressure_pa` 是背压。`slip` 和 `no_slip` 表示静止滑移壁与静止绝热无滑移壁。
 - 改用 GRI30 时，将 `mechanism` 改为 `{"file":"gri30.yaml","phase":"gri30","closure":"N2"}`。例如摩尔比为 `{"CH4":0.7,"H2":0.3,"O2":1.55,"N2":5.828}` 的预混入口，声明 `"combustibles":["CH4","H2"]`。同步核对初温与回流温度是否位于物性区间。无需改动组分个数、物种编号或重编程序。
 - `material.json` 列出所用机理的 SHA-256、输运顺序、闭合组分、分子量和各流股的质量分数。新建时生成独立的 `mechanism.yaml`。更换机理后重新准备新目录。旧档转换还需要单独确认物种、元素、能量与历史兼容性。
 
@@ -165,11 +165,38 @@ mpiexec -n 2 /path/to/hundun run chamber --config chamber/run.json
 
 只读取该侧最外一层流体单元的整数编号。0 沿用基本状态，正编号与 `states` 的键逐一对应。实体覆盖的面不计入入口。各侧可用不同的数组名。一个侧面只允许 `zones` 或手工 `patches` 中的一种。工具将不规则区分成无重叠的矩形窗口，所有侧面合计至多 256 个。只手工指定窗口时也可以在每个窗口上填写 `zone`，同一侧同一编号应使用同一流股。
 
-`material.json` 的 `inlet_patches` 保留原区号和各窗口编号。使用 `--ports-run` 读回时，`ports.inlet_zones` 按侧面和正区号合计面积、进流与出流。这部分是 `ports.faces` 的子集，计算净流量时只计一次。编号 0 的通量列在该侧的基本面记录中。内置的[接入检查](../tests/integration/combustor_grid.py)可根据本机 Cantera 的 `h2o2.yaml` 生成带流体标记、两股气流及 WALE 模型的非均匀网格，供替换网格与流股时参考。
+`material.json` 的 `inlet_patches` 保留原区号和各窗口编号。使用 `--ports-run` 读回时，`ports.inlet_zones` 按侧面和区号合计面积、进流与出流。这部分是 `ports.faces` 的子集，计算净流量时只计一次。速度入口的编号 0 列在该侧基本面记录中。流量入口的编号 0 由所有未标记的通流窗口合并得到。内置的[接入检查](../tests/integration/combustor_grid.py)可根据本机 Cantera 的 `h2o2.yaml` 生成带流体标记、两股气流及 WALE 模型的非均匀网格，供替换网格与流股时参考。
 
 ```bash
 python3 -B tests/integration/combustor_grid.py /path/to/hundun fresh-work /path/to/h2o2.yaml tools/combustor_mesh.py
 ```
+
+## 指定气体质量流量
+
+已知进气量、静温、方向和组成时，可在 `boundaries` 中指定供气量。例如，以下 `x-` 使用上面的 VTK 分区，基本流股 `premix` 供入 0.074 g/s，17 号区 `pilot` 供入 0.120 g/s。两者合计 0.194 g/s。若不分区，去掉 `zones`，在 `state` 中给整面的总流量。该例需要先定义这两股气体，完整样本可用下方命令生成。
+
+```json
+{
+  "type": "inlet",
+  "state": {"stream":"premix","temperature_k":1450,"direction":[1,0,0],
+            "mass_flow_rate_kg_per_s":0.000074},
+  "zones": {"cell_field":"PortId","states":{
+    "17": {"stream":"pilot","temperature_k":1190,"direction":[1,0.12,-0.08],
+           "mass_flow_rate_kg_per_s":0.000120}
+  }}
+}
+```
+
+```bash
+python3 -B tests/integration/combustor_grid.py /path/to/hundun demo /path/to/h2o2.yaml tools/combustor_mesh.py --mass-flow
+mpiexec -n 2 /path/to/hundun run demo/pressure --config demo/pressure/run.json
+mpiexec -n 2 /path/to/hundun run demo/density --config demo/density/run.json
+```
+
+- 流量单位为 kg/s，取正值。方向按全局坐标填写，需指向域内，程序会归一化。流量入口不再填 `pressure_pa` 或 `velocity_m_s`。同侧各区使用同一类条件。初态、出口回流仍给绝对压力和速度。
+- 每个区的流量按实际露出的流体面面积分配。基本区也要有开口。标记区拆为多个窗口后，区总量只分配一次。手工 `patches` 具有同一正区号时须用一致的总流量与状态，没有区号的每个窗口各给一个独立流量。剩余开口分区后也计入 256 个窗口的上限。
+- 两种算法各自求静压和速度。压力基用当前面压、静温与组成求密度。密度基用内侧传出的声学特征求静压。适用于法向亚声速的单向进气，不在达到声速时截短给定流量。气体的对流质量通量相同，压力、湍流扩散和下游燃烧仍可能不同。
+- 用 [端口记录](#按入口和出口核对质量流量)查看 `target_kg_s` 和 `error_kg_s`。误差等于实际净流入减目标。分区目标由各窗口合计，整面目标包含各分区。不能再把两行相加。
 
 ## 在同一入口指定多股气流
 

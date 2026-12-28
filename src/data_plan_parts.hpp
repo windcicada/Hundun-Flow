@@ -274,7 +274,7 @@ Status resolve_static_boundary_values(
     Span<double> composition, std::vector<double>& scalars,
     std::vector<Real3>& vectors,
     std::vector<double>& normal_gradients,
-    bool resolve_vectors, Status prerequisite = {}) noexcept;
+    bool resolve_vectors, Status prerequisite = {}, ConstFieldView pressure = {}) noexcept;
 
 // The callback may only perform local work, never a collective-capable call.
 template <class LocalWork>

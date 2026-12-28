@@ -145,7 +145,7 @@ Status ProductDriver::Impl::Trial::refresh_coupled_state(StageId halo_stage, Bou
       {run.species_accepted.data(), run.species_accepted.size()},
       {run.passive_accepted.data(), run.passive_accepted.size()},
       {run.species_values.data(), run.species_values.size()}, run.boundary_scalars,
-      run.boundary_vectors, run.boundary_normal_gradients, true, refreshed);
+      run.boundary_vectors, run.boundary_normal_gradients, true, refreshed, as_const(trial_pressure));
   run.halo_views[0U] = trial_velocity;
   run.halo_views[1U] = trial_density;
   run.halo_views[2U] = trial_pressure;

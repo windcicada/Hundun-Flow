@@ -289,6 +289,7 @@ set(hundun_solver_sources
   src/app_prepare.cpp
   src/io_combustor.cpp
   src/io_obstacles.cpp
+  src/io_inlet.cpp
   src/io_spray_input.cpp
   src/io_pressure_case.cpp
   src/io_density_case.cpp

@@ -16,7 +16,7 @@ enum class GasWallFlux { mirror, riemann, thermal };
 enum class GasWallLaw { resolved, algebraic, equilibrium };
 enum class GasPortKind {
   extrapolate, slip, supersonic_inlet, supersonic_outlet,
-  total_inlet, pressure_outlet, characteristic, no_slip, sonic_inlet
+  total_inlet, pressure_outlet, characteristic, no_slip, sonic_inlet, mass_flux_inlet
 };
 
 struct GasDrive {
@@ -26,7 +26,7 @@ struct GasDrive {
 struct GasPort {
   GasPortKind kind{};
   GasFace reference{};  // full inflow, reservoir at rest or exterior state
-  Real3 direction{};    // inward unit vector for a total inlet
+  Real3 direction{};    // inward unit vector for a total or mass inlet
   double pressure_pa{}; // static back pressure
   Real3 wall_velocity{};     // tangential m/s on a stationary plane
   double wall_temperature{}; // K, zero selects adiabatic
@@ -35,6 +35,7 @@ struct GasPort {
   Span<const GasDrive> drive{};  // immutable data in physical time
   bool isentropic{};  // finite wave at an outgoing characteristic port
   std::size_t patch_id{}; // 0 is the parent, otherwise one-based in input order
+  double mass_flux_kg_m2_s{}; // positive into the domain, at prescribed static T and Y
 };
 
 // Bounds on grid planes. The occupied cell indices are [lower,upper).

@@ -201,8 +201,11 @@ Status ProductDriver::committed_sgs_output_snapshot(
   const StateLayers& layers = product.layers;
   FieldView velocity, gradient;
   ConstFieldView density, temperature, enthalpy;
+  ConstFieldView inlet_pressure;
   Status status = product.layers.view(StateRole::accepted_n,
                                       product.fields.velocity, velocity);
+  if (status)
+    status = layers.view(StateRole::accepted_n, product.fields.pressure, inlet_pressure);
   if (status) status = layers.view(StateRole::accepted_n, product.fields.rho, density);
   if (status) status = layers.view(StateRole::accepted_n, product.fields.temperature, temperature);
   if (status) status = layers.view(StateRole::accepted_n, product.fields.enthalpy, enthalpy);
@@ -232,7 +235,7 @@ Status ProductDriver::committed_sgs_output_snapshot(
       {runtime.passive_accepted.data(), runtime.passive_accepted.size()},
       {runtime.species_values.data(), runtime.species_values.size()},
       runtime.boundary_scalars, runtime.boundary_vectors,
-      runtime.boundary_normal_gradients, true);
+      runtime.boundary_normal_gradients, true, {}, inlet_pressure);
   status = product.reductions.consensus(status);
   if (!status) return status;
   // Only the accepted velocity's ghosts are refreshed. Its interior and all

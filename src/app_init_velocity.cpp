@@ -45,6 +45,9 @@ Status ProductDriver::Impl::rebuild_cold_velocity_dependents(
   const StateLayers& const_layers = product.layers;
   ConstFieldView accepted_density;
   ConstFieldView accepted_enthalpy;
+  ConstFieldView inlet_pressure;
+  if (status)
+    status = const_layers.view(StateRole::accepted_n, product.fields.pressure, inlet_pressure);
   if (status)
     status = const_layers.view(StateRole::accepted_n, product.fields.rho,
                                accepted_density);
@@ -86,7 +89,7 @@ Status ProductDriver::Impl::rebuild_cold_velocity_dependents(
         {species_accepted.data(), species_accepted.size()},
         {passive_accepted.data(), passive_accepted.size()},
         {species_values.data(), species_values.size()}, boundary_scalars,
-        boundary_vectors, boundary_normal_gradients, true);
+        boundary_vectors, boundary_normal_gradients, true, {}, inlet_pressure);
   status = product.reductions.consensus(status);
   if (!status) return status;
 

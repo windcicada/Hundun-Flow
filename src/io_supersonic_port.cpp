@@ -138,10 +138,22 @@ bool port(Value obj,GasCase& c,unsigned side,GasPort& p,std::vector<double>& y) 
          yyjson_get_uint(sample)<1 || yyjson_get_uint(sample)>3) return false;
       p.sample_cell=unsigned(yyjson_get_uint(sample));
     }
-  } else if(type=="total_inlet") {
-    p.kind=GasPortKind::total_inlet;
-    if(!gas_keys(obj,{"type","state","direction","history"}) ||
-       !state(ref,c,scratch,&p.reference,&y) ||
+  } else if(type=="total_inlet" || type=="mass_flux_inlet") {
+    if(type=="mass_flux_inlet") {
+#ifdef HUNDUN_AMREX_RUNNER
+      return false;
+#else
+      p.kind=GasPortKind::mass_flux_inlet;
+      if(!object_has_exact_keys(obj,{"type","state","direction","mass_flux_kg_m2_s"}) ||
+         c.control.scheme!=GasScheme::muscl || !c.areas.empty() || c.channel.mapped ||
+         !finite_real(yyjson_obj_get(obj,"mass_flux_kg_m2_s"),p.mass_flux_kg_m2_s) ||
+         !(p.mass_flux_kg_m2_s>0.)) return false;
+#endif
+    } else {
+      p.kind=GasPortKind::total_inlet;
+      if(!gas_keys(obj,{"type","state","direction","history"})) return false;
+    }
+    if(!state(ref,c,scratch,&p.reference,&y) ||
        !parse_real3(yyjson_obj_get(obj,"direction"),p.direction)) return false;
     const auto v=p.reference.velocity,u=p.direction;
     const double length=std::sqrt(u.x*u.x+u.y*u.y+u.z*u.z);

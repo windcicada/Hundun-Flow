@@ -11,6 +11,16 @@ void state(std::ostream& out,const Setup& s,const State& q) {
   fractions(out,s,s.streams.at(q.stream));
   out<<'}';
 }
+
+void inlet(std::ostream& out,const Setup& s,const State& q) {
+  if(q.supply) {
+    out<<R"("mass_flux_inlet","mass_flux_kg_m2_s":)"<<q.supply->flux_kg_m2_s
+       <<R"(,"direction":)";
+    triple(out,q.supply->direction);
+  } else out<<R"("characteristic")";
+  out<<R"(,"state":)";
+  state(out,s,q);
+}
 }  // namespace
 
 void write_density(const Setup& s,const Path& staging) {
@@ -38,8 +48,7 @@ void write_density(const Setup& s,const Path& staging) {
     out<<(i?",\n":"\n")<<quote(sides[i])<<R"(:{"type":)";
     switch(face.kind) {
       case Port::inlet:
-        out<<R"("characteristic","state":)";
-        state(out,s,face.state);
+        inlet(out,s,face.state);
         break;
       case Port::pressure_outlet:
         out<<R"("pressure_outlet","pressure_pa":)"<<face.state.pressure<<R"(,"state":)";
@@ -59,8 +68,8 @@ void write_density(const Setup& s,const Path& staging) {
       out<<(i?",":"")<<R"({"side":)"<<quote(sides[p.face])
          <<R"(,"lo_m":[)"<<p.lower[0]<<','<<p.lower[1]
          <<R"(],"hi_m":[)"<<p.upper[0]<<','<<p.upper[1]
-         <<R"(],"condition":{"type":"characteristic","state":)";
-      state(out,s,p.state);
+         <<R"(],"condition":{"type":)";
+      inlet(out,s,p.state);
       out<<"}}";
     }
     out<<']';

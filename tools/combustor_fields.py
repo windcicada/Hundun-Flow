@@ -200,7 +200,9 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
 
     for face, rule in bounds.items():
         if rule["type"] != "periodic":
-            expected[(face, 0)] = [face_area(face), rule]
+            # A target on the parent is the total over all its mass windows.
+            base = {key: value for key, value in rule.items() if key != "target_kg_s"}
+            expected[(face, 0)] = [face_area(face), base]
     for patch in meta.get("inlet_patches", []):
         face = patch["side"]
         area = face_area(face, patch["window"])
@@ -208,6 +210,8 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
         rule = dict(type="inlet", stream=patch["stream"])
         if "zone" in patch:
             rule["zone"] = patch["zone"]
+        if "target_kg_s" in patch:
+            rule["target_kg_s"] = patch["target_kg_s"]
         expected[face, patch["id"]] = [area, rule]
     sample = "committed" if meta["solver"] == "pressure" else "rk_mean"
     entries = []
@@ -238,8 +242,21 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
         raise ValueError("missing port coverage at requested step")
     result = dict(sample=sample, dt_s=dt, faces=entries,
                   net_in_kg_s=math.fsum(r["net_in_kg_s"] for r in entries))
+    for face, boundary in bounds.items():
+        if "target_kg_s" not in boundary:
+            continue
+        rows = [r for r in entries if r["face"] == face]
+        target = boundary["target_kg_s"]
+        if not math.isclose(math.fsum(r.get("target_kg_s", 0.) for r in rows),
+                            target, rel_tol=1.e-12):
+            raise ValueError(f"unresolved mass targets on {face}")
+        signed = math.fsum(r["net_in_kg_s"] for r in rows)
+        result.setdefault("mass_inlets", []).append(
+            dict(face=face, target_kg_s=target, net_in_kg_s=signed, error_kg_s=signed-target))
     groups = {}
     for row in entries:
+        if "target_kg_s" in row:
+            row["error_kg_s"] = row["net_in_kg_s"] - row["target_kg_s"]
         if "zone" in row:
             groups.setdefault((row["face"], row["zone"]), []).append(row)
     if groups:
@@ -249,6 +266,9 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
                 raise ValueError(f"conflicting streams for {face} zone {zone}")
             totals = {key: math.fsum(r[key] for r in rows)
                       for key in ("area_m2", "in_kg_s", "out_kg_s", "net_in_kg_s")}
+            if "target_kg_s" in rows[0]:
+                totals["target_kg_s"] = math.fsum(r["target_kg_s"] for r in rows)
+                totals["error_kg_s"] = totals["net_in_kg_s"] - totals["target_kg_s"]
             result["inlet_zones"].append(dict(face=face, zone=zone, stream=rows[0]["stream"],
                                               patches=[r["patch"] for r in rows], **totals))
     return result

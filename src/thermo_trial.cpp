@@ -423,7 +423,7 @@ bool ProductDriver::Impl::Trial::refresh_thermo() {
       {run.species_accepted.data(), run.species_accepted.size()},
       {run.passive_accepted.data(), run.passive_accepted.size()},
       {run.species_values.data(), run.species_values.size()}, run.boundary_scalars,
-      run.boundary_vectors, run.boundary_normal_gradients, true, status);
+      run.boundary_vectors, run.boundary_normal_gradients, true, status, as_const(trial_pressure));
 
   if(status && dual_esf) {
     // The new ensemble mean owns the physical boundary mirrors as well as

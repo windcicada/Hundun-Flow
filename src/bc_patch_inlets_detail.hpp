@@ -66,9 +66,11 @@ inline Status read_case_binary(const std::filesystem::path& root,
 
 struct CompiledPatchInlets {
   std::vector<PatchInletSpec> patches;
-  // Outside the selected supports -1 means the parent velocity for
-  // inline windows, zero velocity for labelled mass-flow ports.
-  bool velocity_windows{};
+  // Inline mass windows cover all open faces. Each distributes its
+  // own rate uniformly per unit area. Legacy label supports retain
+  // their density-weighted normalization.
+  bool inline_windows{}, prescribed_flux{};
+  std::vector<double> sound_speed;
   std::array<std::vector<std::int32_t>, 6U> face_patch;
   std::vector<double> global_area;
   std::vector<double> inlet_enthalpy;
@@ -129,7 +131,8 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
   };
   CompiledPatchInlets plan;
   plan.patches = spec.patches;
-  plan.velocity_windows = spec.windows();
+  plan.inline_windows = spec.windows();
+  if (spec.windows()) plan.sound_speed.resize(spec.patches.size());
   plan.global_area.assign(spec.patches.size(), 0.0);
   plan.local_capacity.assign(spec.patches.size(), 0.0);
   plan.global_capacity.assign(spec.patches.size(), 0.0);
@@ -141,7 +144,8 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
   for (std::size_t i = 0U; i < spec.patches.size(); ++i) {
     const auto& p = spec.patches[i];
     if (p.face >= 6U || p.label <= 0 ||
-        (spec.windows() ? (p.immersed || p.boundary.flow_kind != BoundaryKind::velocity_inlet)
+        (spec.windows() ? (p.immersed || (p.boundary.flow_kind != BoundaryKind::velocity_inlet &&
+                                         p.boundary.flow_kind != BoundaryKind::mass_flow_inlet))
                         : !(p.boundary.mass_flow_rate > 0.0)))
       return {StatusCode::invalid_plan, 15905U};
     if (!p.immersed) {
@@ -183,6 +187,11 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
     status = thermo.mixture_enthalpy(p.boundary.temperature, {y.data(), y.size()},
                                     plan.inlet_enthalpy[i], cp, gas);
     if (!status) return status;
+    if (spec.windows() && p.boundary.flow_kind == BoundaryKind::mass_flow_inlet) {
+      if (!(p.boundary.mass_flow_rate > 0. && cp > gas)) return {StatusCode::invalid_case,15906U};
+      plan.prescribed_flux = true;
+      plan.sound_speed[i] = std::sqrt(gas * p.boundary.temperature * cp / (cp - gas));
+    }
     plan.inlet_density[i] = p.boundary.pressure / (gas * p.boundary.temperature);
     if (!(plan.inlet_density[i] > 0.0) || !std::isfinite(plan.inlet_density[i]))
       return {StatusCode::invalid_case, 15906U};
@@ -190,8 +199,8 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
   if (spec.windows()) {
     // The two tangents use boundary_flat order. Clip each rectangle
     // directly to the owned face instead of scanning a global 3-D field.
-    // Velocity windows have no mass-flow normalization. Solid portions
-    // are clipped here, just as in the exterior flux operator.
+    // Sum owned fluid faces only. The global normalization is formed
+    // once after all ranks have finished local plan construction.
     for (std::size_t i=0; i<spec.patches.size(); ++i) {
       const auto& inlet=spec.patches[i];
       const unsigned f=inlet.face, d=f/2U, u=d==0?1:0, v=d==2?1:2;
@@ -212,7 +221,28 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
           if (topology && !topology->is_fluid_global(p)) continue;
           if (entry!=-1) return {StatusCode::invalid_case,15908U};
           entry=static_cast<std::int32_t>(i);
+          if(inlet.boundary.flow_kind==BoundaryKind::mass_flow_inlet)
+            plan.local_capacity[i]+=area(p,f);
         }
+    }
+    if(plan.prescribed_flux) for(unsigned f=0;f<6;++f) {
+      if(plan.face_patch[f].empty() || model.boundaries[f].flow_kind!=BoundaryKind::mass_flow_inlet)
+        continue;
+      if(std::abs(face_mass[f]-model.boundaries[f].mass_flow_rate)>
+         64.*std::numeric_limits<double>::epsilon()*face_mass[f])
+        return {StatusCode::invalid_case,15907U};
+      const unsigned d=f/2U, u=d==0?1:0, v=d==2?1:2;
+      const int plane=f%2U ? component(cells,d)-1 : 0;
+      if(plane<component(local.begin,d) ||
+         plane>=component(local.begin,d)+component(local.cells,d)) continue;
+      const int nu=component(local.cells,u), nv=component(local.cells,v);
+      const int u0=component(local.begin,u), v0=component(local.begin,v);
+      for(int y=0;y<nv;++y) for(int x=0;x<nu;++x) {
+        if(plan.face_patch[f][std::size_t(y)*nu+x]>=0) continue;
+        const Int3 p=d==0 ? Int3{plane,u0+x,v0+y} :
+                     d==1 ? Int3{u0+x,plane,v0+y} : Int3{u0+x,v0+y,plane};
+        if(!topology || topology->is_fluid_global(p)) return {StatusCode::invalid_case,15908U};
+      }
     }
     out=std::move(plan);
     return {};
