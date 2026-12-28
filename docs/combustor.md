@@ -743,4 +743,4 @@ python3 -B tests/integration/combustor_spray.py inspect baffle
 
 [读入器](../src/io_combustor.cpp) 只解析公共物理量，[压力基](../src/io_pressure_case.cpp)和[密度基](../src/io_density_case.cpp)分别落实离散所需字段。新燃料名称和配比不应成为分支条件。`HUNDUN_GAS_MATERIAL_V1` 指向反应配置已经标识的同一机理，按原相的两侧比热核验 NASA7 分段。机理比热证据采用内部广播前缀 26（参考常数）、27（随状态查机理）或 29（再按机理查询组分扩散）。物性标识随之变化，需要沿用原输运选择接续。外部调用 `TransportPlan::compile` 或 `ThermophysicalCompiler::load_and_compile` 时，`mixture` 需要传入与物种序和机理一致的 `GasQueryProvider`，在计划使用期间保持有效。原生新建、运行和原生接续自动绑定，旧 PDF 转档工具不能直接导入到这种新输运选项。既有 `HUNDUN_THERMOPHYSICS_V1` 仍走原表检查。
 
-可用 `python3 -B tests/integration/combustor.py /path/to/hundun new-work-directory /path/to/h2o2.yaml` 比较两种原生输入中的物种序、初态、入口与回流。
+可用 `python3 -B tests/integration/combustor.py /path/to/hundun new-work-directory /path/to/h2o2.yaml` 比较两种原生输入中的物种序、初态、入口与回流。加上 `--mixture-averaged` 可复核机理扩散选项及两份原生配置。这个脚本只准备算例，在相应的目录执行 `mpiexec -n 2 /path/to/hundun start pressure` 或 `mpiexec -n 2 /path/to/hundun start density` 才会推进。

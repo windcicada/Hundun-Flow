@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """One open three-dimensional flame deck, two native discretizations."""
+import argparse
 import hashlib
 import json
 import math
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 
 
 def inputs(solver, name):
@@ -41,7 +41,7 @@ def prepare(exe, work, deck):
     return target
 
 
-def check(exe, work, mechanism):
+def check(exe, work, mechanism, *, mixture_averaged=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     for solver in ("pressure", "density"):
@@ -50,12 +50,17 @@ def check(exe, work, mechanism):
                                           stream="air", temperature_k=1650.)]
         source["chemistry"] = dict(relative_tolerance=1.e-10, absolute_tolerance=1.e-16,
                                    maximum_internal_steps=8000)
+        if mixture_averaged:
+            source["transport"] = dict(model="mixture", species_diffusion="mixture_averaged",
+                                       turbulent_schmidt=.9)
         target = prepare(exe, work, source)
         manifest = json.loads((target / "material.json").read_text())
         names = manifest["species"]
         assert manifest["chemistry_solver"] == source["chemistry"]
         assert manifest["transport"] == "mixture"
-        assert manifest["species_diffusion"] == {"model": "constant_schmidt", "molecular_schmidt": .71}
+        expected_transport = ({"model": "mixture_averaged"} if mixture_averaged else
+                              {"model": "constant_schmidt", "molecular_schmidt": .71})
+        assert manifest["species_diffusion"] == expected_transport
         zone, = manifest["initial_regions"]
         assert zone["lower"] == [3, 1, 1] and zone["upper"] == [5, 3, 3]
         assert math.isclose(zone["fluid_volume_m3"], 8.e-9, rel_tol=1.e-6)
@@ -78,8 +83,11 @@ def check(exe, work, mechanism):
             case = json.loads((target / "case.json").read_text())
             assert case["time"]["scheme"] == "cn_be"
             assert case["reaction"]["chemistry_solver"] == source["chemistry"]
-            assert all(q["molecular_schmidt"] == .71 and q["turbulent_schmidt"] == .9
-                       for q in case["transported_scalars"])
+            marker = "species_diffusion mixture_averaged"
+            assert (marker in (target / "thermophysics.d").read_text()) == mixture_averaged
+            if not mixture_averaged:
+                assert all(q["molecular_schmidt"] == .71 and q["turbulent_schmidt"] == .9
+                           for q in case["transported_scalars"])
             run = json.loads((target / "run.json").read_text())
             initial = dict(zip(names[:-1], run["initial_state"][5:]))
             record, = run["initial_regions"]
@@ -89,7 +97,8 @@ def check(exe, work, mechanism):
             air = {v["stable_name"]: v["backflow_value"] for v in case["boundaries"]["x_max"]["scalars"]}
         else:
             case = json.loads((target / "supersonic.json").read_text())
-            assert case["transport"] == {"model": "mixture", "schmidt": .71}
+            assert case["transport"] == ({"model": "mixture"} if mixture_averaged else
+                                         {"model": "mixture", "schmidt": .71})
             control = case["chemistry"]
             assert [control[key] for key in ("rtol", "atol", "max_steps")] == [1.e-10, 1.e-16, 8000]
             initial = case["initial"]["mass_fractions"]
@@ -106,4 +115,11 @@ def check(exe, work, mechanism):
 
 
 if __name__ == "__main__":
-    check(*[Path(arg).resolve() for arg in sys.argv[1:]])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("mechanism", type=Path)
+    parser.add_argument("--mixture-averaged", action="store_true")
+    args = parser.parse_args()
+    check(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(),
+          mixture_averaged=args.mixture_averaged)
