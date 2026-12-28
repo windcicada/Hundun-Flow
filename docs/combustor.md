@@ -243,6 +243,40 @@ python3 -B tests/integration/combustor_grid.py /path/to/hundun fresh-work /path/
 
 [网格适配层](../tools/combustor_vtk.py)按原单元顺序对应到求解器索引。`source_mesh.json` 记录源网格文件摘要、长度单位、掩膜约定及材料清单摘要。保留原网格，单独更换文件名不影响几何。运行和重启动使用原生网格与状态。可用[连通性检查](../tests/integration/combustor_volume.py)重排既有非均匀示例的点和单元，对比两种求解器的准备目录。
 
+<a id="cartesian-geometry"></a>
+
+### 体网格上的固定直角网格离散
+
+当原网格不能按原单元计算时，可显式指定 `mesh.cartesian`，由[几何适配层](../tools/combustor_embed.py)生成一套两端共用的等距网格。此方式改变计算单元。解保存在生成的网格上，不能视为原四面体上的非结构有限体积解。可直接导入的直角网格优先沿用前述路径。
+
+```json
+"mesh": {
+  "file": "chamber.vtu",
+  "length_unit": "mm",
+  "fluid_field": "Fluid",
+  "cartesian": {
+    "cells": [40, 32, 32],
+    "max_volume_error": 0.05,
+    "max_open_area_error": 0.05
+  }
+}
+```
+
+输入采用共享节点、正体积、无重叠的线性体单元。可用 VTU 四面体、楔柱、四棱锥、六面体或体素，也可用三维 VTS。须先去除表面单元、重复分区和虚单元，流体外表面需闭合。未指定 `fluid_field` 时全部体单元视为气相。坐标轴与外框对齐，入口、压力出口和周期端面均应在外框平面上。按贴边体单元的区号定义不同进气流股。若要保留任意倾角的进气面、切割单元的面积或原贴体层，请另选网格方法。
+
+```sh
+python3 -B tools/combustor_mesh.py setup.json --preview --output review
+python3 -B tools/combustor_mesh.py setup.json --hundun /path/to/hundun --output chamber
+mpiexec -n 2 hundun start chamber
+python3 -B tools/combustor_export.py chamber chamber-out chamber/computational.vti --output gas.vti
+```
+
+预览只需 VTK 和 NumPy。用 VisIt 或 ParaView 打开 `review/computational.vti`，按 `GasCell=1` 检查气路，用 `HF_SourceId` 追溯格心所在的原单元，固体为 −1。若有区域标记，同时核对 `InitialRegion` 和各端面的 `Inlet*`。源场量不会自动插值到新网格。固体边界按静止无滑移台阶壁面处理，固定网格不可叠加 `obstacles`、`missing_cells` 或 `amr`。喷雾选择固定网格时按下文指定 `spray.grid`。
+
+- `review/source_mesh.json` 内的 `cartesian` 记录原网格和计算网格的摘要与相对偏差。气相总体积和各初态区体积分别检查。各端面有效面积和各进气区面积也分别检查。偏差按计算值减源值再除以源值计算。示例两类偏差各限 5%，应按所需精度及网格收敛性确定。
+- 每个开口在边界处与首层格心的通断需一致。按每个内部壁面三角形重心邻近的八个格心检查能否看到流体和固体。这项检查有助于发现消失的薄壁与窄缝。它不能保证孔形、连通拓扑、实际壁面积或边界层已分辨，须检查局部几何并做必要的加密。
+- 离散偏差越限时预览仍保存可生成的网格与错误记录，退出码为 2。正式准备拒绝不合格的输入，对通过的算例还将核对原生程序读入的体积和各开口面积。每次均选择新目录。正式导出请提供准备目录内的 `computational.vti`，坐标单位为 m。
+
 ### 直接从网格区号指定初温及组分
 
 如果网格中已有初态区域，可在输入顶层使用 `initial_zones`。例如单元标量 `InitialId` 为 6 的流体单元填入 1650 K 的空气。其余区号为 0 的流体单元保持 `initial`。局部初态继承全域静压与速度。这个编号与入口区号独立。

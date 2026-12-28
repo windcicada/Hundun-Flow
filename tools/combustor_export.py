@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Attach one accepted gas frame to the input VTK cells, in original order."""
+"""Attach one accepted gas frame to its calibrated VTK grid, in grid cell order."""
 import argparse
 import json
 import math
@@ -26,6 +26,8 @@ def original_mesh(case, source, meta):
     if spec.get("schema") != 1 or digest(case / "material.json") != spec["material_sha256"]:
         raise ValueError("case material does not match the mesh import")
     if digest(source) != spec["sha256"]:
+        if "cartesian" in spec:
+            raise ValueError("use the case computational.vti; no inverse interpolation to the source cells")
         raise ValueError("supply the original VTK file used to prepare this case")
     mesh = load_mesh(source, spec)
     if digest(source) != spec["sha256"] or mesh.grid.GetNumberOfCells() != spec["input_cells"]:
@@ -125,6 +127,9 @@ def export(case, run, source, output, step=None, species=(), *, mixture=None):
     for key in ("length_unit", "material_sha256"):
         attach(data, key, info[key])
     attach(data, "mesh_sha256", info["sha256"])
+    if "cartesian" in info:
+        attach(data, "geometry_method", info["cartesian"]["method"])
+        attach(data, "source_volume_sha256", info["cartesian"]["source_sha256"])
     attach(data, "mechanism_sha256", meta["mechanism_sha256"])
     if mixture is not None:
         attach(data, "bilger_reference", mixture)
@@ -138,7 +143,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", type=Path, help="directory prepared by combustor_mesh.py")
     parser.add_argument("run", type=Path, help="output directory containing Visit/")
-    parser.add_argument("source", type=Path, help="original input mesh")
+    parser.add_argument("source", type=Path, help="direct input mesh or the prepared computational.vti")
     parser.add_argument("--output", type=Path, required=True, help="new VTK XML file")
     parser.add_argument("--step", type=int, help="defaults to the last indexed frame")
     parser.add_argument("--mixture", help="stream pair for Bilger mixture fraction")

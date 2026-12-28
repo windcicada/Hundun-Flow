@@ -165,17 +165,39 @@ def inlet_windows(mesh, fluid, side, zones):
     return patches
 
 
-def adapt(source, folder):
+def adapt(source, folder, preview=False):
     case = json.loads(source.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object)
     spec = case["mesh"]
-    keys = {"file", "length_unit", "fluid_field", "missing_cells"}
+    keys = {"file", "length_unit", "fluid_field", "missing_cells", "cartesian"}
     if not isinstance(spec, dict) or set(spec) - keys:
-        raise ValueError("use mesh.file, length_unit, optional fluid_field and missing_cells")
+        raise ValueError("use mesh.file, length_unit, optional fluid_field, missing_cells or cartesian")
     path = source.parent / spec["file"]
     source_hash = digest(path)
+    report = None
+    if "cartesian" in spec:
+        from combustor_embed import FLUID, embed
+        image = folder / "computational.vti"
+        report = embed(path, spec, case, image)
+        if digest(path) != source_hash:
+            raise ValueError("source volume changed while reading")
+        report["source_sha256"] = source_hash
+        print("Cartesian geometry", json.dumps(report, allow_nan=False), flush=True)
+        if report["errors"] and not preview:
+            raise ValueError("geometry did not pass: " + ", ".join(report["errors"]))
+        path, source_hash = image, report["grid_sha256"]
+        spec = dict(length_unit="m", fluid_field=FLUID)
+    elif preview:
+        raise ValueError("--preview needs mesh.cartesian")
     mesh = load_mesh(path, spec)
     if digest(path) != source_hash:
         raise ValueError("mesh changed while reading")
+    # Bind the original file without embedding its name or any absolute paths.
+    info = {key: value for key, value in spec.items() if key != "file"}
+    info.update(schema=1, sha256=source_hash, input_cells=mesh.grid.GetNumberOfCells())
+    if report:
+        info["cartesian"] = report
+    if preview:
+        return None, info
     case["mesh"] = write_mesh(folder, mesh.nodes, mesh.uniform)
     shape = mesh.shape
     fluid = mesh.fluid(spec)
@@ -211,9 +233,6 @@ def adapt(source, folder):
     setup = folder / "setup.json"
     setup.write_text(json.dumps(case, allow_nan=False), encoding="utf-8")
     print("VTK cells", *shape, "inlet windows", total, flush=True)
-    # Bind the original file without embedding its name or any absolute paths.
-    info = {key: value for key, value in spec.items() if key != "file"}
-    info.update(schema=1, sha256=source_hash, input_cells=mesh.grid.GetNumberOfCells())
     return setup, info
 
 
@@ -222,6 +241,8 @@ def main():
     parser.add_argument("input", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--hundun", default="hundun")
+    parser.add_argument("--preview", action="store_true",
+                        help="report explicit Cartesian discretization without creating a runnable case")
     args = parser.parse_args()
     target = args.output.absolute()
     try:
@@ -229,18 +250,27 @@ def main():
             if target.exists() or target.is_symlink():
                 raise ValueError("choose a new case directory")
             stage = Path(path) / "case"
-            doc, info = adapt(args.input.resolve(strict=True), Path(path))
-            rc = subprocess.run([args.hundun, "prepare", str(doc), "--output", str(stage)]).returncode
-            if rc:
-                return rc
-            info["material_sha256"] = digest(stage / "material.json")
+            doc, info = adapt(args.input.resolve(strict=True), Path(path), args.preview)
+            if args.preview:
+                stage.mkdir()
+                info["preview"] = True
+            else:
+                rc = subprocess.run([args.hundun, "prepare", str(doc), "--output", str(stage)]).returncode
+                if rc:
+                    return rc
+                info["material_sha256"] = digest(stage / "material.json")
+            if "cartesian" in info:
+                if not args.preview:
+                    from combustor_embed import check_native
+                    check_native(info, json.loads((stage / "material.json").read_text(encoding="utf-8")))
+                (Path(path) / "computational.vti").rename(stage / "computational.vti")
             with (stage / "source_mesh.json").open("x", encoding="utf-8") as stream:
                 json.dump(info, stream, indent=2, allow_nan=False)
                 stream.write("\n")
             if target.exists() or target.is_symlink():
                 raise ValueError("output was created during case preparation")
             stage.rename(target)
-            return 0
+            return 2 if args.preview and info["cartesian"]["errors"] else 0
     except (OSError, ValueError, TypeError, KeyError) as exc:
         parser.error(str(exc))
 
