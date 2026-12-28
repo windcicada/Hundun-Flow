@@ -292,6 +292,39 @@ int main() {
     const auto infeasible=q;
     check(!bound.project(q,tail,budget) && q==infeasible);
   }
+  // One cold realization crosses the NASA range during expansion.
+  // Hold total enthalpy fixed while changing the pressure derivative
+  // of the free donors. Vary cp so that an uncorrected tangent fails.
+  {
+    auto work=f;
+    for(int i=0;i<4;++i){
+      const double t=i ? 350.+100.*i : 200.06;
+      work[i][1]=t<edge ? h0+(t-edge)*cp0 : R*(3.5*t+.001*t*t-2300.);
+    }
+    AcousticState<4> base{},value{},left{},right{};
+    check(acoustic_state(table,work,p,0.,0.,0.,base));
+    check(!acoustic_state(table,work,p,0.,-300.,0.,value));
+    PdfEnthalpy<1,4>::Transfer change{};
+    auto solve=[&](double dp,AcousticState<4>& s) {
+      return acoustic_state(table,work,p,0.,dp,0.,s,1.,nullptr,&change);
+    };
+    check(solve(-300.,value));
+    check(change.receivers==1 && change.gained>0. && change.change<0.);
+    check(value.t[0]>=200. && value.t[0]<200.001);
+    double total=0.;
+    for(int i=0;i<4;++i)total+=.25*(value.h[i]-work[i][1]);
+    check(std::abs(total+300./base.density)<1.e-8 && std::abs(change.defect)<1.e-8);
+    check(solve(-300.25,left) && solve(-299.75,right));
+    const double err=std::abs((right.density-left.density)/(.5*value.drhodp)-1.);
+    check(err<1.e-8);
+    std::printf("constrained expansion derivative_error=%.10g energy_J_kg=%.10g\n",
+                err,total+300./base.density);
+    const auto projected=[](double,double& adv){adv=0.;return 1.;};
+    check(acoustic_state(table,work,p,0.,-300.,0.,right,1.,projected,&change));
+    check(value.h==right.h && value.drhodp==right.drhodp);
+    for(int i=1;i<4;++i)work[i]=work[0];
+    check(!solve(-300.,value));
+  }
   const auto coarse=wave<256>(a.sound),fine=wave<512>(a.sound);
   const auto resolved=wave<1024>(a.sound),last=wave<2048>(a.sound);
   check(resolved<.65*fine && last<.65*resolved);

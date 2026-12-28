@@ -121,7 +121,9 @@ auto mixtures(const Model& model,const Ensemble& y,std::index_sequence<I...>) {
 template<std::size_t Species, std::size_t Fields, class Ensemble, class Project=std::nullptr_t>
 bool acoustic_state(const PdfRecovery<Species,Fields>& model,const Ensemble& y,
                     double p0,double p_old,double p_now,double adv_pa,
-                    AcousticState<Fields>& out,double response=1.,Project project=nullptr) noexcept {
+                    AcousticState<Fields>& out,double response=1.,Project project=nullptr,
+                    typename PdfEnthalpy<Species,Fields>::Transfer* transfer=nullptr) noexcept {
+  if(transfer)*transfer={};
   const double initial=p0+p_old, pressure=p0+p_now;
   double impulse=(p_now-p_old)+adv_pa;
   if (!(p0>0. && initial>0. && pressure>0. && model.gas_constant>0. &&
@@ -138,13 +140,18 @@ bool acoustic_state(const PdfRecovery<Species,Fields>& model,const Ensemble& y,
     old_volume+=x.old_v;
     return true;
   };
-  auto apply=[&](std::size_t i,auto& mix,Initial x) {
+  bool cold=false;
+  auto apply=[&](std::size_t i,auto& mix,Initial x,double move=0.,double tangent=0.) {
     const auto& field=y[i];
     auto [t,cp,error,old_v]=x;
     const double dh=impulse*old_v;
     state.rho_old[i]=1./old_v;
-    state.h[i]=double(field[Species])+dh;
-    if (dh!=0. && !mix.invert(state.h[i],t,cp,error)) return false;
+    state.h[i]=double(field[Species])+dh+move;
+    if ((dh!=0. || move!=0.) && !mix.invert(state.h[i],t,cp,error)) {
+      cold=transfer && dh<0. && cp>mix.gas && std::isfinite(error) &&
+           t==model.minimum_temperature && error>0.;
+      return false;
+    }
     const double v=mix.gas*t/pressure;
     state.t[i]=t;
     state.cp[i]=cp;
@@ -153,7 +160,7 @@ bool acoustic_state(const PdfRecovery<Species,Fields>& model,const Ensemble& y,
         !std::isfinite(state.rho[i]) || !std::isfinite(state.rho_old[i])) return false;
     volume+=v;
     weighted+=v*t;
-    slope+=mix.gas*old_v/cp;
+    slope+=mix.gas*(old_v+tangent)/cp;
     state.energy_error+=((state.h[i]-field[Species])-dh)+error;
     return true;
   };
@@ -161,7 +168,11 @@ bool acoustic_state(const PdfRecovery<Species,Fields>& model,const Ensemble& y,
     for (std::size_t i=0;i<Fields;++i) {
       acoustic::Mixture mix(model,y[i]);
       Initial x{};
-      if(!prepare(i,mix,x) || !apply(i,mix,x))return false;
+      if(!prepare(i,mix,x))return false;
+      if(!apply(i,mix,x)){
+        if(cold)break;
+        return false;
+      }
     }
   } else {
     // Gas total energy needs the unworked harmonic density of this
@@ -175,8 +186,56 @@ bool acoustic_state(const PdfRecovery<Species,Fields>& model,const Ensemble& y,
     response=project(double(Fields)/old_volume,adv_pa);
     impulse=(p_now-p_old)+adv_pa;
     if(!(response>0.) || !std::isfinite(impulse))return false;
-    for(std::size_t i=0;i<Fields;++i)
-      if(!apply(i,mix[i],saved[i]))return false;
+    for(std::size_t i=0;i<Fields;++i){
+      if(!apply(i,mix[i],saved[i])){
+        if(cold)break;
+        return false;
+      }
+    }
+  }
+  if(cold){
+    // A feasible cell can have an individually infeasible work increment.
+    // Minimize the change to the realization enthalpies at fixed sum. The
+    // composition is fixed, so the active bounds have zero pressure slope.
+    const PdfEnthalpy<Species,Fields> bound(model);
+    std::array<Initial,Fields> saved{};
+    std::array<double,Fields> slack{};
+    auto mix=acoustic::mixtures(model,y,std::make_index_sequence<Fields>{});
+    old_volume=volume=weighted=slope=0.;
+    state={};
+    double mean=0.,available=0.;
+    for(std::size_t i=0;i<Fields;++i){
+      if(!prepare(i,mix[i],saved[i]))return false;
+      const double h=double(y[i][Species])+impulse*saved[i].old_v;
+      // Represent the active bound in both the float archive and the
+      // high + low parts used by the EOS. Do not change the gas table.
+      const double low=std::nextafter(float(bound.minimum(y[i])),
+                                      std::numeric_limits<float>::infinity());
+      slack[i]=h-low;
+      mean+=h/Fields;
+      available+=slack[i];
+    }
+    if(!(available>0.) || !std::isfinite(available))return false;
+    const double share=bound.donor_share(slack);
+    double held=0.;
+    unsigned free=0;
+    for(std::size_t i=0;i<Fields;++i){
+      if(slack[i]<=share)held+=saved[i].old_v;
+      else ++free;
+    }
+    if(!free || !(share>0.))return false;
+    for(std::size_t i=0;i<Fields;++i){
+      const double move=-std::min(share,slack[i]);
+      const double tangent=slack[i]<=share ? -saved[i].old_v : held/free;
+      if(!apply(i,mix[i],saved[i],move,tangent))return false;
+      const double h=double(y[i][Species])+impulse*saved[i].old_v;
+      const double delta=state.h[i]-h;
+      transfer->receivers+=delta>0.;
+      transfer->gained+=std::max(delta,0.)/Fields;
+      transfer->defect+=delta/Fields;
+      transfer->variance+=(h-mean)*(h-mean)/Fields;
+      transfer->change+=delta*(2.*(h-mean)+delta)/Fields;
+    }
   }
   state.old_density=double(Fields)/old_volume;
   state.density=double(Fields)/volume;

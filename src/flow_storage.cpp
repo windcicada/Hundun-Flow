@@ -136,7 +136,7 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
   const auto* volume=a.f("ajc");
   // Alongside the inventory, reduce capacitance C [kg/Pa], outlet
   // mass per length M [kg/m], admittance Y [kg/(s Pa)] and wave F [kg/s].
-  double stats[10]{},peak[4]{};
+  double stats[15]{},peak[4]{};
   int bad=0;
   a.each([&](int j,int,int,int){
     if(flag[j]!=1)return;
@@ -161,10 +161,12 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
       work.response[j]=factor;
       return factor;
     };
+    PdfEnthalpy<7,4>::Transfer transfer{};
+    auto* budget=a.conservative_pdf && (pending || commit) ? &transfer : nullptr;
     const bool valid=pending && a.conservative_pdf
-        ? acoustic_state(a.acoustic_gas,y,a.back_pressure,old[j],pressure[j],0.,state,1.,project)
+        ? acoustic_state(a.acoustic_gas,y,a.back_pressure,old[j],pressure[j],0.,state,1.,project,budget)
         : acoustic_state(a.acoustic_gas,y,a.back_pressure,old[j],pressure[j],adv[j],state,
-                         work.response.empty()?1.:work.response[j]);
+                         work.response.empty()?1.:work.response[j],nullptr,budget);
     if(!valid){
       if(!bad)for(int i=0;i<4;++i) {
         auto& x=y[i];
@@ -190,6 +192,13 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
     drhodt[j]=float((trial[j]-mass[j])/a.dt);
     if(!commit)return;
     const double w=volume[j]*(a.conservative_pdf ? trial[j] : mass[j]);
+    if(transfer.receivers){
+      stats[10]+=1.;
+      stats[11]+=transfer.receivers;
+      stats[12]+=w*transfer.gained;
+      stats[13]+=w*std::abs(transfer.defect);
+      stats[14]+=w*transfer.change;
+    }
     if(a.mean_outlet)stats[6]+=volume[j]*state.drhodp;
     stats[0]+=volume[j]*mass[j]; stats[1]+=volume[j]*trial[j];
     stats[2]+=state.work*w; stats[3]+=state.energy_error*w;
@@ -251,7 +260,11 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
         return true;
       }))return false;
     }
-    if(MPI_Allreduce(MPI_IN_PLACE,stats,a.mean_outlet?10:6,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
+    const int count=a.conservative_pdf ? 15 : a.mean_outlet ? 10 : 6;
+    if(MPI_Allreduce(MPI_IN_PLACE,stats,count,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)return false;
+    if(!a.rank && a.conservative_pdf)
+      std::printf("WORK_TRANSFER cells=%.0f receivers=%.0f gained_J=%.12g defect_L1_J=%.12g "
+                  "variance_change_J2_kg=%.12g\n",stats[10],stats[11],stats[12],stats[13],stats[14]);
     if(a.mean_outlet) {
       const OutletMean mean_out{stats[6],stats[7],stats[8],stats[9]};
       double& speed=*a.d("outlet_speed");
@@ -370,6 +383,29 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
   if(work.conductance.empty())return false;
   if(a.radiation_outlet && !prepare_radiation(a,work.radiation,bc,g,flux,trace))return false;
   if(work.total_energy)mechanical_faces(a,work,g);
+  const bool projected_gas=a.conservative_pdf && work.total_energy;
+  auto refresh_trial=[&](int it) {
+    if(work.total_energy){
+      // The spray path uses a predictor and a corrector. For the gas
+      // recompute the scalar transfer at each trial flux, always from
+      // the same post-chemistry state. Commit only on convergence.
+      if(a.conservative_pdf || it<2){
+        const auto& saved=work.material.empty()?work.incoming:work.material;
+        const float* start[]={saved.data(),saved.data()+n,saved.data()+2*n};
+        auto* rho=a.d("storage_trial");
+        work.box.each(0,[&](const int*,int j,int q){
+          if(g.flag[j]==1)rho[j]=projected_mass(a,g,flux,mass,j,q)/g.volume[j];
+        });
+        work.enthalpy_shift.resize(n);
+        if(!transport_moment(a,start,work.enthalpy_shift.data()))return false;
+        if(a.liquid && !refresh_storage(a,work,false))return false;
+      }
+      if(a.liquid) {
+        if(!transport_velocity(a,work,g,flux,false,false))return false;
+      } else if(!gas_work(a,work,g,flux,bc))return false;
+    }
+    return refresh_storage(a,work,false);
+  };
   IjHierarchy* shared=nullptr;
 #ifdef HUNDUN_COAST_IJ
   IjHierarchy hierarchy;
@@ -414,12 +450,17 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
       work.box.each(0,[&](const int*,int j,int q){
         if(g.flag[j]!=1)return;
         auto& row=work.rows[q];
-        row.rhs=float(residual(j,q)/g.volume[j]);
-        work.conductance[q].fixed=float(double(g.volume[j])*slope[j]/a.dt);
+        row.rhs=projected_gas ? 0.f : float(residual(j,q)/g.volume[j]);
+        work.conductance[q].fixed=projected_gas ? 0.f : float(double(g.volume[j])*slope[j]/a.dt);
       });
       if(!assemble_impedance(a,work,bc,g,flux))return false;
+      // Even the first residual of the gas energy sweep must use the
+      // current outlet flux, composition and mechanical work. Accumulate
+      // the new storage tangent on top of the boundary admittance once.
+      if(projected_gas && !refresh_trial(it))return false;
       work.box.each(0,[&](const int*,int j,int q){
         if(g.flag[j]!=1)return;
+        if(projected_gas)work.conductance[q].fixed+=float(double(g.volume[j])*slope[j]/a.dt);
         const double error=residual(j,q);
         work.rows[q].rhs=float(error/g.volume[j]);
         balance[0]+=error;
@@ -460,26 +501,7 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
         face(j+s,marks[2*d+1]);
       }
     });
-    if(work.total_energy){
-      // The spray path uses a predictor and a corrector. For the gas
-      // recompute the scalar transfer at each trial flux, always from
-      // the same post-chemistry state. Commit only on convergence.
-      if(a.conservative_pdf || it<2){
-        const auto& saved=work.material.empty()?work.incoming:work.material;
-        const float* start[]={saved.data(),saved.data()+n,saved.data()+2*n};
-        auto* rho=a.d("storage_trial");
-        work.box.each(0,[&](const int*,int j,int q){
-          if(g.flag[j]==1)rho[j]=projected_mass(a,g,flux,mass,j,q)/g.volume[j];
-        });
-        work.enthalpy_shift.resize(n);
-        if(!transport_moment(a,start,work.enthalpy_shift.data()))return false;
-        if(a.liquid && !refresh_storage(a,work,false))return false;
-      }
-      if(a.liquid) {
-        if(!transport_velocity(a,work,g,flux,false,false))return false;
-      } else if(!gas_work(a,work,g,flux,bc))return false;
-    }
-    if(!refresh_storage(a,work,false))return false;
+    if(!projected_gas && !refresh_trial(it))return false;
   }
   result.iterations=iterations;
   if(work.total_energy && !commit_moment(a,work.enthalpy_shift.data()))return false;
