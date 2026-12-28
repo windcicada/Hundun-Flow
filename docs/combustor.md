@@ -262,7 +262,7 @@ python3 -B tests/integration/combustor_grid.py /path/to/hundun fresh-work /path/
 }
 ```
 
-输入采用共享节点、正体积、无重叠的线性体单元。可用 VTU 四面体、楔柱、四棱锥、六面体或体素，也可用三维 VTS。须先去除表面单元、重复分区和虚单元，流体外表面需闭合。未指定 `fluid_field` 时全部体单元视为气相。坐标轴与外框对齐，入口、压力出口和周期端面均应在外框平面上。按贴边体单元的区号定义不同进气流股。若要保留任意倾角的进气面、切割单元的面积或原贴体层，请另选网格方法。
+输入采用共享节点、正体积、无重叠的线性体单元。采用平面三角形剖分外表面，逐个检查内部四面体剖分是否保留各原单元体积。非平面面片导致不符时，须先提供共形四面体网格。可用 VTU 四面体、楔柱、四棱锥、六面体或体素，也可用三维 VTS。须先去除表面单元、重复分区和虚单元，流体外表面需闭合。未指定 `fluid_field` 时全部体单元视为气相。坐标轴与外框对齐，入口、压力出口和周期端面均应在外框平面上。按贴边体单元的区号定义不同进气流股。若要保留任意倾角的进气面、切割单元的面积或原贴体层，请另选网格方法。
 
 ```sh
 python3 -B tools/combustor_mesh.py setup.json --preview --output review
@@ -271,11 +271,12 @@ mpiexec -n 2 hundun start chamber
 python3 -B tools/combustor_export.py chamber chamber-out chamber/computational.vti --output gas.vti
 ```
 
-预览只需 VTK 和 NumPy。用 VisIt 或 ParaView 打开 `review/computational.vti`，按 `GasCell=1` 检查气路，用 `HF_SourceId` 追溯格心所在的原单元，固体为 −1。若有区域标记，同时核对 `InitialRegion` 和各端面的 `Inlet*`。源场量不会自动插值到新网格。固体边界按静止无滑移台阶壁面处理，固定网格不可叠加 `obstacles`、`missing_cells` 或 `amr`。喷雾选择固定网格时按下文指定 `spray.grid`。
+预览只需 VTK 和 NumPy。用 VisIt 或 ParaView 打开 `review/computational.vti`，按 `GasCell=1` 检查气路，用 `HF_SourceId` 追溯格心所在的原单元，固体为 −1。若有区域标记，同时核对 `InitialRegion` 和各端面的 `Inlet*`。格心按四面体重心坐标定位，端面按源网格的开口三角形独立定位。落在共享面上的格心取相邻流体单元中编号最小者。源场量不会自动插值到新网格。固体边界按静止无滑移台阶壁面处理，固定网格不可叠加 `obstacles`、`missing_cells` 或 `amr`。喷雾选择固定网格时按下文指定 `spray.grid`。
 
 - `review/source_mesh.json` 内的 `cartesian` 记录原网格和计算网格的摘要与相对偏差。气相总体积和各初态区体积分别检查。各端面有效面积和各进气区面积也分别检查。偏差按计算值减源值再除以源值计算。示例两类偏差各限 5%，应按所需精度及网格收敛性确定。
 - 每个开口在边界处与首层格心的通断需一致。按每个内部壁面三角形重心邻近的八个格心检查能否看到流体和固体。这项检查有助于发现消失的薄壁与窄缝。它不能保证孔形、连通拓扑、实际壁面积或边界层已分辨，须检查局部几何并做必要的加密。
 - 离散偏差越限时预览仍保存可生成的网格与错误记录，退出码为 2。正式准备拒绝不合格的输入，对通过的算例还将核对原生程序读入的体积和各开口面积。每次均选择新目录。正式导出请提供准备目录内的 `computational.vti`，坐标单位为 m。
+- 对纯四面体输入可用 `python3 -B tests/integration/combustor_geometry.py setup.json review chamber gas.vti` [复核体积和格心归属](../tests/integration/combustor_geometry.py)。该检查需要原始输入、预览与正式结果来自同一配置。
 
 ### 直接从网格区号指定初温及组分
 

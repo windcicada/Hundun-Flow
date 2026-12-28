@@ -11,7 +11,8 @@ from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
 from vtkmodules.util.vtkConstants import (VTK_TETRA, VTK_VOXEL, VTK_HEXAHEDRON,
                                            VTK_WEDGE, VTK_PYRAMID)
 from vtkmodules.vtkCommonDataModel import vtkDataObject, vtkImageData
-from vtkmodules.vtkFiltersCore import vtkFeatureEdges, vtkProbeFilter, vtkThreshold, vtkTriangleFilter
+from vtkmodules.vtkFiltersCore import vtkFeatureEdges, vtkThreshold, vtkTriangleFilter
+from vtkmodules.vtkFiltersGeneral import vtkDataSetTriangleFilter
 from vtkmodules.vtkFiltersGeometry import vtkDataSetSurfaceFilter
 from vtkmodules.vtkFiltersVerdict import vtkCellSizeFilter
 from vtkmodules.vtkIOXML import vtkXMLImageDataWriter
@@ -121,24 +122,76 @@ def measures(fluid, scale):
     return volume, faces, area * scale**2, scalar(shell, CELL_ID)
 
 
-def sample(fluid, cells, origin, spacing):
-    points = vtkImageData()
-    points.SetDimensions(*map(int, cells))
-    points.SetOrigin(*map(float, origin))
-    points.SetSpacing(*map(float, spacing))
-    query = vtkProbeFilter()
-    query.SetInputData(points)
-    query.SetSourceData(fluid)
-    query.ComputeToleranceOff()
-    query.SetTolerance(64 * np.finfo(float).eps * max(spacing))
-    query.Update()
-    data = query.GetOutput().GetPointData()
-    good = data.GetArray(query.GetValidPointMaskArrayName())
-    ids = data.GetArray(CELL_ID)
-    if good is None or ids is None or ids.GetNumberOfTuples() != math.prod(cells):
-        raise ValueError("incomplete cell-centre lookup")
-    result = np.where(vtk_to_numpy(good), vtk_to_numpy(ids), -1)
-    return result.reshape(cells, order="F")
+def tetrahedra(fluid, volumes, scale):
+    """Use shared-node face diagonals only if they preserve each source volume."""
+    split = vtkDataSetTriangleFilter()
+    split.SetInputData(fluid)
+    split.SetTetrahedraOnly(True)
+    split.Update()
+    grid = split.GetOutput()
+    owners = scalar(grid, CELL_ID)
+    offsets = vtk_to_numpy(grid.GetCells().GetOffsetsArray())
+    if len(owners) == 0 or not np.all(np.diff(offsets) == 4):
+        raise ValueError("could not split the source into linear tetrahedra")
+    ids = vtk_to_numpy(grid.GetCells().GetConnectivityArray()).reshape(-1, 4)
+    points = vtk_to_numpy(grid.GetPoints().GetData()).astype(float, copy=False)
+    # Generated tets may have the opposite orientation (e.g. VTK wedges).
+    # The input itself must have a positive signed volume before this split.
+    expected = scalar(fluid, CELL_ID)
+    order = np.argsort(expected)
+    pos = np.searchsorted(expected, owners, sorter=order)
+    if (pos >= len(order)).any() or not np.array_equal(expected[order[pos]], owners):
+        raise ValueError("tetrahedralization changed the parent IDs")
+    actual = np.zeros(len(order))
+    for i in range(0, len(ids), 65536):
+        rows = slice(i, i+65536)
+        v = points[ids[rows]]
+        size = np.abs(np.linalg.det(v[:, 1:] - v[:, :1])) * (scale**3 / 6.)
+        if np.any(size <= 0) or not np.isfinite(size).all():
+            raise ValueError("degenerate subcell in source volume")
+        np.add.at(actual, order[pos[rows]], size)
+    if not np.allclose(actual, volumes, rtol=1.e-10, atol=0.):
+        raise ValueError("the planar split changed a cell volume; supply a conforming tetrahedral mesh")
+    return points, ids, owners
+
+
+def locate(points, ids, owners, shape, origin, dx):
+    """Rasterize linear simplices in 2-D or 3-D with bounded scratch space.
+
+    The default VTK point test can accept a near neighbour just outside a
+    tetrahedron. Use all barycentric coordinates, including the first. Shared
+    faces belong to the lowest source ID, independent of VTK worker order.
+    """
+    dim = len(shape)
+    empty = np.iinfo(np.int64).max
+    result = np.full(tuple(shape), empty, dtype=np.int64, order="F")
+    eps = 1.e-11
+    for base in range(0, len(ids), 32768):
+        rows = slice(base, base+32768)
+        v = points[ids[rows]]
+        lo = np.maximum(0, np.ceil((v.min(axis=1)-origin)/dx - eps).astype(np.int64))
+        hi = np.minimum(shape, 1 + np.floor((v.max(axis=1)-origin)/dx + eps).astype(np.int64))
+        extent = np.maximum(hi-lo, 0)
+        stop = np.cumsum(extent.prod(axis=1))
+        if not stop[-1]:
+            continue
+        start = np.concatenate(([0], stop[:-1]))
+        inverse = np.linalg.inv((v[:, 1:]-v[:, :1]).transpose(0, 2, 1))
+        for first in range(0, int(stop[-1]), 131072):
+            slot = np.arange(first, min(first+131072, int(stop[-1])))
+            parent = np.searchsorted(stop, slot, side="right")
+            offset = slot - start[parent]
+            index = lo[parent].copy()
+            for d in range(dim):
+                count = extent[parent, d]
+                index[:, d] += offset % count
+                offset //= count
+            delta = origin + index * dx - v[parent, 0]
+            bary = np.einsum("nij,nj->ni", inverse[parent], delta)
+            good = (bary.min(axis=1) >= -eps) & (bary.sum(axis=1) <= 1.+eps)
+            np.minimum.at(result, tuple(index[good].T), owners[rows][parent[good]])
+    result[result == empty] = -1
+    return result
 
 
 def labels(grid, key):
@@ -213,7 +266,7 @@ def embed(path, spec, case, target):
         raise ValueError("need positive finite width in all three directions")
     fluid = select(grid, spec)
     volume, faces, area, owner = measures(fluid, scale)
-    ids = sample(fluid, cells, lo + dx/2, dx)
+    ids = locate(*tetrahedra(fluid, volume, scale), cells, lo + dx/2, dx)
     mask = ids >= 0
     if not mask.any():
         raise ValueError("no target centre lies inside the fluid volume")
@@ -227,7 +280,8 @@ def embed(path, spec, case, target):
     wet = quantity(mask.sum() * size, volume.sum())
     ports = {}
     report = dict(method="cartesian_cell_centres", source_length_unit=spec["length_unit"],
-                  source_cells=grid.GetNumberOfCells(), source_fluid_cells=fluid.GetNumberOfCells(),
+                  source_cells=grid.GetNumberOfCells(), locator="linear_barycentric",
+                  source_fluid_cells=fluid.GetNumberOfCells(),
                   cells=cells.tolist(), fluid_cells=int(mask.sum()), spacing_m=(dx*scale).tolist(),
                   volume_m3=wet, limits=spec["cartesian"], openings=ports)
     report["wall_facets"] = walls = inspect_walls(faces, area, mask, bounds, dx)
@@ -264,11 +318,11 @@ def embed(path, spec, case, target):
             cap = np.all(abs(faces[:, :, dim]-plane) <= tol, axis=1)
             if not cap.any():
                 raise ValueError(f"{side} has no planar gas opening on the source bounding box")
-            count = cells.copy()
-            count[dim] = 1
-            origin = lo + dx/2
-            origin[dim] = np.nextafter(plane, bounds[dim, 1-upper])
-            port_ids = sample(fluid, count, origin, dx).squeeze(axis=dim)
+            tangent = [d for d in range(3) if d != dim]
+            caps = faces[cap][:, :, tangent].reshape(-1, 2)
+            tri = np.arange(len(caps)).reshape(-1, 3)
+            port_ids = locate(caps, tri, owner[cap], cells[tangent],
+                              (lo + dx/2)[tangent], dx[tangent])
             edge = tuple((-1 if upper else 0) if j == dim else slice(None) for j in range(3))
             changed = int(np.count_nonzero((port_ids >= 0) != mask[edge]))
             if changed:
