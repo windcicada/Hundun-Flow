@@ -26,6 +26,7 @@ void write_case_inputs(const std::filesystem::path&, const std::vector<std::stri
 void record_case_inputs(const std::filesystem::path&);
 std::string check_case_inputs(const std::filesystem::path&,
                               const std::vector<std::string>&, const std::filesystem::path&);
+std::string projected_case_inputs(const std::filesystem::path&, int, const char* const*);
 Status publish_case_inputs(const std::filesystem::path&, std::string_view) noexcept;
 
 namespace combustor {

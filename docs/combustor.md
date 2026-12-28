@@ -422,6 +422,8 @@ python3 tools/combustor_fields.py density density-out --step 2
 
 读回工具的 `input_check` 和原网格导出的 `HF_input_check` 显示本次准备目录与读取的结果目录是否匹配。`matched` 表示记录相同，并已核对准备目录下的物理文件。没有记录的旧输出仍可读，标为 `unrecorded`。旧检查点可以按原有规则恢复，启动时会提示 `previous=unrecorded`。此后新写出的记录只标识恢复段采用的输入，不能证明旧段的燃料配比或来源。直接 `run --config` 的原有用法不生成此记录。
 
+`amr_view` 逐帧核对绘图档的算例、物性、时刻和层数。准备目录和每个原运行目录的物理输入记录全部相符时，投影目录才保留此记录。任一段缺少记录或用 `--allow-unstamped` 读入无标识的旧帧时，整组投影保留 `unrecorded`。只有展示或统计可用此投影，续算仍读取原生档。
+
 ### 在原网格单元上查看结果
 
 用 `combustor_mesh.py` 创建的算例保留 `source_mesh.json`，可用[导出工具](../tools/combustor_export.py)把单层直角网格的一个气相时刻写回。下面的 `volume.vtu` 须与准备时读取的文件内容相同。可以重命名文件。按物种原名选择输出，省略 `--species` 时只写流场，`--all-species` 可写全组分。文件较大时优先选择需要的物种。

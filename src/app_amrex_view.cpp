@@ -2,6 +2,7 @@
 // Offline fixed-grid visualization and point samples. No time advancement.
 #include "mesh_amrex_pdf_detail.hpp"
 #include "io_output_detail.hpp"
+#include "io_combustor_detail.hpp"
 
 #include <AMReX.H>
 #include <AMReX_MultiFabUtil.H>
@@ -461,9 +462,16 @@ bool convert(int argc,char** argv) {
   }
   if(next>=argc || !job.setup(argv[1],argv[2])) return false;
   bool ready=true;
+  std::string receipt;
   if(!job.rank) {
+    try {
+      receipt=projected_case_inputs(argv[1],argc-next,argv+next);
+    } catch(const std::exception& e) {
+      std::cerr<<"CASE_INPUTS "<<e.what()<<"\n";
+      ready=false;
+    }
     std::error_code error;
-    ready=fs::create_directories(job.dest,error) && !error &&
+    ready=ready && fs::create_directories(job.dest,error) && !error &&
           output_write_file(job.dest/"PROJECTION.txt",
             std::string(job.finest?
               "Finest configured lattice in SI. No restart data. AMRLevel=1 is fine, "
@@ -479,7 +487,11 @@ bool convert(int argc,char** argv) {
     if(!job.rank) std::cerr<<"Could not export "<<argv[next]<<"\n";
     return false;
   }
-  return true;
+  // Only attach after native identity, time and thermodynamics checks
+  // for every frame. Legacy or partially recorded series stay unrecorded.
+  if(!job.rank && !receipt.empty())
+    ready=output_write_file(job.dest/"case_inputs.json",receipt);
+  return agreed(ready);
 }
 }  // namespace
 

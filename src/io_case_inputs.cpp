@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <fstream>
+#include <set>
 #include <stdexcept>
 
 namespace hundun::detail {
@@ -83,6 +84,26 @@ std::string check_case_inputs(const fs::path& root, const std::vector<std::strin
   if (saved.empty())
     std::fprintf(stderr, "CASE_INPUTS prepared=unrecorded, using legacy checks\n");
   return saved;
+}
+
+// Density initial values are part of supersonic.json. A single view can
+// span multiple native restarts, so a match on just the last plot is unsafe.
+std::string projected_case_inputs(const fs::path& root,int count,const char* const* plots) {
+  if (!fs::exists(root/name)) return {};
+  const auto saved=check_case_inputs(root,{}, {});
+  bool complete=count>0;
+  std::set<fs::path> seen;
+  for (int i=0;i<count;++i) {
+    const auto plot=fs::canonical(plots[i]);
+    if (!fs::exists(plot/"Hundun")) complete=false;
+    const auto run=plot.parent_path();
+    if (!seen.insert(run).second) continue;
+    const auto other=record(run/name);
+    if (other.empty()) complete=false;
+    else if (saved!=other)
+      throw std::invalid_argument("plot and prepared case have different physical inputs");
+  }
+  return complete?saved:std::string{};
 }
 
 Status publish_case_inputs(const fs::path& output, std::string_view content) noexcept try {
