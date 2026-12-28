@@ -8,6 +8,69 @@ namespace hundun::detail {
 namespace {
 constexpr double pi=3.141592653589793238462643383279502884;
 double norm2(const spray::Vector3& q) {return q[0]*q[0]+q[1]*q[1]+q[2]*q[2];}
+
+struct DropThermal {
+  double temperature{},diameter{},mass{},duration{},fraction{};
+  bool exhausted{};
+};
+
+// Backward heat balance with the same d^2 law as the mass exchange.
+// Keep the gas and the transfer numbers frozen during this flight.
+bool evaporate(const GasSpray& plan,const ThermodynamicsPlan& gas,
+               Span<const double> pure,spray::SingleComponentEvaporationInput in,
+               double dt,DropThermal& out) {
+  const double start=in.droplet_temperature_k;
+  const double d=in.droplet_diameter_m;
+  const double capacity=in.droplet_mass_kg*plan.heat_capacity;
+  const double b=plan.latent*in.vapor_molecular_weight_kg_per_kmol/8314.46261815324;
+  double lo=gas.minimum_temperature(),hi=gas.maximum_temperature();
+  double t=start;
+  for(int iter=0;iter<50;++iter) {
+    double h{},cp{},r{};
+    if(!gas.mixture_enthalpy(t,pure,h,cp,r)) return false;
+    const double latent=h-plan.liquid_h(t);
+    const double sat=plan.saturation*std::exp(b*(1./plan.temperature-1./t));
+    in.liquid_properties={plan.density,plan.heat_capacity,latent,sat,plan.tension,plan.viscosity};
+    in.droplet_temperature_k=t;
+    // Only rates and the time of disappearance are needed at a trial T.
+    const auto rate=spray::evaluate_single_component_evaporation(in);
+    if(!rate.succeeded()) {
+      if(!iter) return false;
+      if(rate.status==spray::EvaporationKernelStatus::phase_equilibrium_unavailable) hi=t;
+      else if(rate.status==spray::EvaporationKernelStatus::condensation_unsupported) lo=t;
+      else return false;
+      t=0.5*(lo+hi);
+      continue;
+    }
+    const bool gone=rate.has_terminal_event && rate.event_time_s<=dt;
+    const double time=gone?rate.event_time_s:dt;
+    const double fraction=rate.has_terminal_event?time/rate.event_time_s:0.;
+    const double ratio=std::sqrt(1.-fraction);
+    // Integrate D(t)/D0 in time. With this exposure, mdot0*exposure
+    // equals m0*(1-ratio^3), including at the terminal event.
+    const double exposure=time*(2./3.)*(1.+ratio+ratio*ratio)/(1.+ratio);
+    const double residual=t-start-exposure*rate.droplet_temperature_rate_k_per_s;
+    if(std::abs(residual)<=2.e-12*t) {
+      out={t,d*ratio,in.droplet_mass_kg*ratio*ratio*ratio,time,fraction,gone};
+      return true;
+    }
+    if(residual>0.) hi=t;
+    else lo=t;
+    // Safeguarded Newton step. Differentiate the Spalding log, the
+    // latent enthalpy and the diameter or event time with respect to T.
+    const double dm=pi*d*in.gas_density_kg_per_m3*in.vapor_diffusivity_m2_per_s*
+      rate.transfer.sherwood_number*rate.surface_vapor_mass_fraction*b/
+      ((1.-rate.surface_vapor_mole_fraction)*t*t);
+    const double dq=pi*d*in.gas_thermal_conductivity_w_per_m_k*rate.transfer.nusselt_number;
+    const double de=gone?-exposure*dm/rate.evaporation_mass_rate_kg_per_s:
+      -2.*time*time*(2.+ratio)*dm/(9.*in.droplet_mass_kg*(1.+ratio)*(1.+ratio));
+    const double slope=1.-de*rate.droplet_temperature_rate_k_per_s+exposure*
+      (dq+dm*latent+rate.evaporation_mass_rate_kg_per_s*(cp-plan.heat_capacity))/capacity;
+    const double trial=slope>0.?t-residual/slope:lo;
+    t=trial>lo && trial<hi?trial:0.5*(lo+hi);
+  }
+  return false;
+}
 }
 
 double GasSpray::mass(double d) const {return pi*density/6.*d*d*d;}
@@ -76,36 +139,40 @@ bool advance_drop(GasCase& c,const GasDrop& parcel,const GasConserved& carrier,
     if(j<n) last-=y;
   }
   if(!(moles>0.)) return false;
-  double h{},cp{},r{};
-  if(!c.gas.thermo().mixture_enthalpy(t,{pure.data(),n},h,cp,r)) return false;
-  const double latent=h-plan.liquid_h(t);
-  const double sat=plan.saturation*std::exp(plan.latent*weights[k]/8314.46261815324*
-                                          (1./plan.temperature-1./t));
   const double diff=c.mechanism.diffusivities()[k];
-  const auto evap=spray::evaluate_single_component_evaporation(
-    {u,p.droplet_mass_kg,p.droplet_diameter_m,p.multiplicity,t,q.temperature_k,
-     q.pressure_pa,rho,yv,weights[k],(1.-yv)/moles,drag.reynolds_number,
-     state.cp*mat.viscosity/mat.conductivity,mat.viscosity/(rho*diff),mat.conductivity,diff,dt,
-     {plan.density,plan.heat_capacity,latent,sat,plan.tension,plan.viscosity}});
-  if(!evap.succeeded()) return false;
-  const double time=evap.advanced_duration_s;
-  const auto& acceleration=drag.acceleration_m_per_s2;
-  if(time*std::sqrt(norm2(acceleration))>.5*drag.slip_speed_m_per_s) return false;
+  DropThermal evap;
+  if(!evaporate(plan,c.gas.thermo(),{pure.data(),n},
+     {u,p.droplet_mass_kg,p.droplet_diameter_m,p.multiplicity,t,q.temperature_k,
+      q.pressure_pa,rho,yv,weights[k],(1.-yv)/moles,drag.reynolds_number,
+      state.cp*mat.viscosity/mat.conductivity,mat.viscosity/(rho*diff),mat.conductivity,diff,0.,{}},
+     dt,evap)) return false;
+  const double time=evap.duration;
+  // Freeze the Reynolds correction, not the shrinking diameter. Integrate
+  // both slip and travel for beta(t) = beta0 D0^2/D(t)^2 up to evaporation.
+  double relax{},travel{};
+  if(drag.slip_speed_m_per_s>0.) {
+    const double b=time*std::sqrt(norm2(drag.acceleration_m_per_s2))/drag.slip_speed_m_per_s;
+    const double x=evap.fraction;
+    if(!std::isfinite(b)) return false;
+    relax=evap.exhausted?1.:-std::expm1(x>0.?b*(std::log1p(-x)/x):-b);
+    travel=b+x>0.?(b-(1.-x)*relax)/(b+x):0.;
+  }
   const auto before=plan.totals(parcel);
   DropBalance after{};
   auto& next=out.active[0];
   next=parcel;
   auto& s=next.state;
-  s.droplet_mass_kg=evap.final_droplet_mass_kg;
-  s.droplet_diameter_m=evap.final_droplet_diameter_m;
-  s.temperature_k=evap.final_droplet_temperature_k;
+  s.droplet_mass_kg=evap.mass;
+  s.droplet_diameter_m=evap.diameter;
+  s.temperature_k=evap.temperature;
   s.age_s+=time;
   for(int d=0;d<3;++d) {
-    s.velocity_m_per_s[d]+=time*acceleration[d];
-    out.reach[d]=time*.5*(s.velocity_m_per_s[d]+u[d]);
+    const double slip=gas[d]-u[d];
+    s.velocity_m_per_s[d]=u[d]+relax*slip;
+    out.reach[d]=time*(u[d]+travel*slip);
     s.position_m[d]+=out.reach[d];
   }
-  if(!evap.complete_evaporation) {
+  if(!evap.exhausted) {
     if(spray::validate_parcel_state(s)!=spray::ParcelStateStatus::success) return false;
     out.count=1;
     if(plan.tab) {
