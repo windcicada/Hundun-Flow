@@ -273,18 +273,29 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
         point::FractionSum total{};
         for(int k=5;k<width;++k) {
           const double mass=input.grid.transport?
-            clock.value(state(i,k),current(i,k),flux_rate(width+3+k-5)):dst(i,k);
+            clock.value(state(i,k),current(i,k),flux_rate(width+thermal_flux_slots+k-5)):dst(i,k);
           scratch[k-5]=mass;
           total.add(mass);
         }
-        last=clock.value(thermal(i,start_last),thermal(i,current_last),flux_rate(width+2));
+        last=clock.value(thermal(i,start_last),thermal(i,current_last),flux_rate(width+carried_last));
         total.add(last);
         const double rho=dst(i,0)=total.value();
         if(rho>0.) for(std::size_t k=0;k<ns;++k) scratch[k]/=rho;
         const double energy=clock.value(internal_density(state,i),internal_density(current,i),
-                                        flux_rate(width));
-        const double pi=clock.value(thermal(i,start_pressure),thermal(i,current_pressure),flux_rate(width+1));
-        remapped=last>=0. && thermal_difference(rho,{scratch.data(),ns},pi,energy,dst(i,width));
+                                        flux_rate(width+carried_internal));
+        const double pi=clock.value(thermal(i,start_pressure),thermal(i,current_pressure),
+                                    flux_rate(width+carried_pressure));
+        double mixed{};
+        remapped=last>=0. && thermal_difference(rho,{scratch.data(),ns},pi,energy,mixed);
+        const double passive=clock.value(state(i,width),current(i,width),flux_rate(width+carried_extra));
+        ThermalJump jump;
+        for(int d=0;d<3;++d) if(g.Domain().length(d)>1) {
+          const auto j=i+ax::IntVect::TheDimensionVector(d);
+          const double area=view.area(d);
+          jump.material+=area*(f[d](i,width+material_jump)+f[d](j,width+material_jump));
+          jump.pressure+=area*(f[d](i,width+pressure_jump)+f[d](j,width+pressure_jump));
+        }
+        dst(i,width)=ThermalJump::blend(jump.share(),passive,mixed);
       }
       GasRecovery q{};
       if(ns) q.primitive.fractions={scratch.data()+ns,ns};

@@ -19,6 +19,7 @@
 #include "thermo_caloric_detail.hpp"
 #else
 #include "discrete_material_detail.hpp"
+#include <cmath>
 #include <limits>
 #endif
 
@@ -47,6 +48,13 @@ inline GasConserved cell(const ax::Array4<const double>& a,const ax::IntVect& i,
   return {a(i,0),{a(i,1),a(i,2),a(i,3)},energy,species};
 }
 
+// Auxiliary face columns start after the ordinary conserved fluxes.
+// If transport is on, the advective species fluxes follow these columns.
+enum ThermalFlux {
+  carried_internal, carried_pressure, carried_last, carried_extra,
+  material_jump, pressure_jump, thermal_flux_slots
+};
+
 #ifndef AMREX_USE_GPU
 // Use the same validated complement as the primitive EOS. Carrier mass
 // can then be integrated as the sum of all advected partial densities.
@@ -63,7 +71,33 @@ inline double last_trace(const GasFace& face,double donor,double density) {
   const double roundoff=8.*(1+face.fractions.size)*std::numeric_limits<double>::epsilon()*density;
   return mass>2.*donor && mass-2.*donor<=roundoff?2.*donor:mass;
 }
-enum ThermalSlot { start_pressure, current_pressure, internal_average, start_last, current_last, thermal_slots };
+enum ThermalSlot {
+  start_pressure, current_pressure, internal_average, restriction_share, start_last, current_last, thermal_slots
+};
+
+// With n = rho R = p/T, [p] = T_bar [n] + n_bar [T]. Opposite
+// contributions cancel at a material contact. They reinforce one
+// another under compression of a single gas. Only the new subcell
+// energy defect is apportioned, never p or the conserved energy.
+struct ThermalJump {
+  double material{},pressure{};
+  void add(double pl,double tl,double pr,double tr) {
+    const double nl=pl/tl,nr=pr/tr;
+    const double x=.5*(tl+tr)*(nr-nl),y=.5*(nl+nr)*(tr-tl);
+    if((x<0. && y>0.) || (x>0. && y<0.))
+      material+=2.*std::fmin(std::abs(x),std::abs(y));
+    pressure+=std::abs(pr-pl);
+  }
+  double share() const {
+    if(pressure==0.) return 1.;
+    const double scale=std::fmax(material,pressure);
+    const double a=material/scale,b=pressure/scale;
+    return a*a/(a*a+b*b);
+  }
+  static double blend(double fraction,double passive,double mixed) {
+    return fraction==1.?mixed:passive+fraction*(mixed-passive);
+  }
+};
 
 inline double internal_density(const ax::Array4<const double>& a,const ax::IntVect& i) {
   return a(i,4)-.5*(a(i,1)*a(i,1)+a(i,2)*a(i,2)+a(i,3)*a(i,3))/a(i,0);

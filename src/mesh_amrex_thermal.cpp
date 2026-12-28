@@ -210,7 +210,7 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
   const auto& left=pair.left;
   const auto& right=pair.right;
   if(wall) {
-    dst(i,width)=dst(i,width+1)=dst(i,width+2)=0.;
+    for(int k=0;k<thermal_flux_slots;++k) dst(i,width+k)=0.;
   } else {
     const auto j=i-ax::IntVect::TheDimensionVector(d);
     const auto w=face_weights(left,right,d,wave,flux);
@@ -257,11 +257,26 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
       if(side>0 || origin==PortMaterial::interior) cl=value;
       if(side<0 || origin==PortMaterial::interior) cr=value;
     }
-    const double carried=l*left.density*cl+r*right.density*cr;
+    const auto& a=side<0?left:traces[view.offset(tuple(j))];
+    const auto& b=side>0?right:traces[view.offset(tuple(i))];
+    ThermalJump jump;
+    jump.add(a.pressure_pa,a.temperature_k,b.pressure_pa,b.temperature_k);
+    // Use the accepted fan for both contributions. At a physical port
+    // cl and cr already distinguish reservoir gas from interior gas.
+    const double dl=side?cl:state(j,width)/state(j,0);
+    const double dr=side?cr:state(i,width)/state(i,0);
+    const double passive=l*left.density*dl+r*right.density*dr;
+    const double high=l*left.density*cl+r*right.density*cr;
+    const double carried=ThermalJump::blend(jump.share(),passive,high);
     if(!std::isfinite(carried)) return false;
     flux.energy+=carried;
-    dst(i,width)=l*internal(left)+r*internal(right)+carried;
-    dst(i,width+1)=l*left.pressure_pa+r*right.pressure_pa;
+    dst(i,width+carried_internal)=l*internal(left)+r*internal(right)+carried;
+    dst(i,width+carried_pressure)=l*left.pressure_pa+r*right.pressure_pa;
+    dst(i,width+carried_extra)=carried;
+    // Nonnegative signals are averaged by area at coarse/fine interfaces.
+    const double speed=std::abs(l)+std::abs(r);
+    dst(i,width+material_jump)=speed*jump.material;
+    dst(i,width+pressure_jump)=speed*jump.pressure;
     // The complementary species obeys the same two-sided positivity
     // bound as the independent ones. The two trace masses sum to twice
     // the cell mass. In particular a zero donor has two zero traces,
@@ -272,10 +287,10 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
       if(pair.first_order) return balance_mass[id];
       return last_trace(face,balance_mass[id],traces[id].density);
     };
-    dst(i,width+2)=l*balance(left,j)+r*balance(right,i);
+    dst(i,width+carried_last)=l*balance(left,j)+r*balance(right,i);
   }
   if(input.grid.transport)
-    for(int k=0;k<width-5;++k) dst(i,width+3+k)=flux.species.data[k];
+    for(int k=0;k<width-5;++k) dst(i,width+thermal_flux_slots+k)=flux.species.data[k];
   return true;
 }
 
@@ -302,11 +317,29 @@ bool GasHierarchy::restrict_thermal(unsigned s) {
       // The base pressure of this RK step lives in slot 0 until acceptance.
       raw(i,current_pressure)=q.primitive.pressure_pa;
       raw(i,internal_average)=internal_density(a,i);
+      raw(i,restriction_share)=q.primitive.temperature_k;
+    }
+    if(failure) break;
+    const auto ratio=refRatio(0);
+    for(ax::BoxIterator group(ax::coarsen(m.validbox(),ratio));group.ok();++group) {
+      const auto siblings=ax::refine(ax::Box(group(),group()),ratio);
+      ThermalJump jump;
+      for(ax::BoxIterator it(siblings);it.ok();++it) {
+        const auto i=it();
+        for(int axis=0;axis<3;++axis) if(i[axis]<siblings.bigEnd(axis)) {
+          const auto j=i+ax::IntVect::TheDimensionVector(axis);
+          jump.add(raw(i,current_pressure),raw(i,restriction_share),
+                   raw(j,current_pressure),raw(j,restriction_share));
+        }
+      }
+      // The scratch temperature has no further readers in this family.
+      const double share=jump.share();
+      for(ax::BoxIterator it(siblings);it.ok();++it) raw(it(),restriction_share)=share;
     }
   }
   ax::ParallelDescriptor::ReduceIntMax(failure);
   if(failure) return false;
-  ax::average_down(fine.thermal,base.thermal,current_pressure,2,refRatio(0));
+  ax::average_down(fine.thermal,base.thermal,current_pressure,3,refRatio(0));
   for(ax::MFIter m(parent);m.isValid();++m) {
     const auto a=parent.array(m);
     const auto raw=base.thermal.const_array(m);
@@ -315,10 +348,12 @@ bool GasHierarchy::restrict_thermal(unsigned s) {
       const auto i=it();
       if(active(i)) continue;
       for(int k=5;k<width;++k) scratch[k-5]=a(i,k)/a(i,0);
-      if(!thermal_difference(a(i,0),{scratch.data(),ns},raw(i,current_pressure),raw(i,internal_average),a(i,width))) {
+      double mixed{};
+      if(!thermal_difference(a(i,0),{scratch.data(),ns},raw(i,current_pressure),raw(i,internal_average),mixed)) {
         failure=1;
         break;
       }
+      a(i,width)=ThermalJump::blend(raw(i,restriction_share),a(i,width),mixed);
     }
   }
   ax::ParallelDescriptor::ReduceIntMax(failure);

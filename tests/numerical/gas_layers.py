@@ -14,14 +14,14 @@ U = 75.
 NC = 48
 
 
-def table():
+def table(slope=0.):
     lines = ["HUNDUN_THERMOPHYSICS_V1", "temperature_bounds 100 4000",
              "temperature_inversion 1e-12 64", "closed_mass_newton 1e-12 32 0.2",
              "species_count 4"]
     for name, weight, heat in (("light_a", 21, 3.5), ("light_b", 21, 3.5),
                                ("light_c", 21, 3.5), ("heavy", 35, 4.25)):
         lines += [f"species {name}", f"molecular_weight {weight}", "temperature_switch 1000",
-                  f"nasa7_low {heat} 0 0 0 0 0 0", f"nasa7_high {heat} 0 0 0 0 0 0",
+                  f"nasa7_low {heat} {slope} 0 0 0 0 0", f"nasa7_high {heat} {slope} 0 0 0 0 0",
                   "transport_constant 1.8e-5 0.026", "end_species"]
     return "\n".join(lines + ["end", ""])
 
@@ -60,6 +60,74 @@ def check(folder):
     require(budget and all(abs(float(r["error"])) < 1.e-10*max(1., abs(float(r["initial"])))
                            for r in budget), "global budget")
     return stats[-1], peak
+
+
+def compression(work, args):
+    """An adiabatic stationary shock without an interface between feeds."""
+    case, out, view = (work / key for key in ("in", "out", "view"))
+    case.mkdir()
+    slope = .0008
+    (case / "gas.d").write_text(table(slope))
+    # All species have cp/R = const + slope*T. Use the mixture, not a
+    # constant-gamma jump, for this independent Hugoniot reference.
+    mol = .9/21+.1/35
+    gas = 8314.46261815324*mol
+    b = (.9*3.5/21+.1*4.25/35)/mol
+
+    def enthalpy(t):
+        return gas*t*(b+.5*slope*t)
+
+    p, t = 100000., 600.
+    a = math.sqrt(gas*t*(b+slope*t)/(b+slope*t-1.))
+    u = 2.4*a
+    m = p*u/(gas*t)
+    total = enthalpy(t)+.5*u*u
+    lo, hi = .1*u, .8*u
+    for _ in range(70):
+        speed = (lo+hi)/2
+        pressure = p+m*(u-speed)
+        temp = pressure*speed/(m*gas)
+        if enthalpy(temp)+.5*speed*speed > total:
+            hi = speed
+        else:
+            lo = speed
+    require(abs((enthalpy(temp)+.5*speed*speed)/total-1.) < 1.e-12, "shock reference")
+
+    def side(p, u, t):
+        return dict(pressure_pa=p, velocity_m_s=[u, 0., 0.], temperature_k=t,
+                    mass_fractions=dict(light_a=.9, heavy=.1))
+
+    before, after = side(p, u, t), side(pressure, speed, temp)
+    h = 1./512
+    setup = dict(solver="all_speed", units="SI", closure="heavy", thermo="gas.d",
+                 cells=[192, 1, 1], length_m=[192*h, h, h], cfl=.45, scheme="muscl",
+                 initial=before, regions=[dict(lo_m=[96*h, 0., 0.], hi_m=[192*h, h, h], state=after)],
+                 boundaries={"x-": dict(type="supersonic_inlet", state=before),
+                             "x+": dict(type="characteristic", wave="isentropic", state=after)},
+                 amr=dict(block_cells=16, thermal_moment=True))
+    (case / "supersonic.json").write_text(json.dumps(setup))
+    mpi = [args.launcher, "-n", "2"]
+    dt = .34*h/(a+u)
+    subprocess.run(mpi+[str(args.binary.resolve()), "run", str(case), "--output", str(out),
+                        "--steps", "192", "--max-dt", str(dt), "--output-interval", "192",
+                        "--restart-interval", "0", "--monitor-interval", "192",
+                        "--diagnostics-interval", "192"], check=True)
+    # Sample beyond the smeared front and upstream of the initial transient.
+    xyz = work / "xyz"
+    xyz.write_text("".join(f"{(96.5+i)*h} {h/2} {h/2}\n" for i in (4, 5, 6)))
+    subprocess.run(mpi+[str(args.viewer.resolve()), str(case), str(view), "--points", str(xyz),
+                        str(out / "plt192")], check=True)
+    sample = rows(view / "probes.csv")
+    require(len(sample) == 3 and all(abs(float(r["time_s"])/dt-192) < 1.e-9 for r in sample),
+            "shock time and coverage")
+    dp = max(abs(float(r["Pressure"])/pressure-1.) for r in sample)
+    dt_rel = max(abs(float(r["Temperature"])/temp-1.) for r in sample)
+    extra = max(abs(float(r["UnresolvedInternalEnergy"]))/pressure for r in sample)
+    print("Normal shock downstream dp/p", dp, "dT/T", dt_rel, "abs(C)/p", extra)
+    require(max(dp, dt_rel, extra) < .001, "non-contact heating behind the shock")
+    for r in rows(out / "balance.csv"):
+        scale = sum(abs(float(r[k])) for k in ("initial", "current", "inward"))
+        require(abs(float(r["error"])) <= 1.e-10*scale, r["quantity"])
 
 
 def thermal(work, args):
@@ -192,7 +260,10 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("viewer", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
-    parser.add_argument("--thermal", action="store_true", help="test the multi-feed thermal moment")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--thermal", dest="run", action="store_const", const=thermal, help="test a multi-feed contact")
+    mode.add_argument("--compression", dest="run", action="store_const", const=compression, help="test a variable-cp shock")
+    parser.set_defaults(run=test)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        (thermal if args.thermal else test)(Path(folder), args)
+        args.run(Path(folder), args)
