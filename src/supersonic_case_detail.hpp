@@ -76,6 +76,7 @@ struct GasMeshPlan {
   bool refine{};
   unsigned interval{},hold{}; // accepted steps between tags, retained tag intervals
   double refine_jump{},coarsen_jump{};
+  std::vector<double> inverse_species_scale; // in gas order, including closure
   double max_fuel_variance_loss{-1.}; // local mass-fraction variance, disabled when absent
   Int3 lower{},upper{}; // half-open, level-zero index space
 };

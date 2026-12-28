@@ -49,8 +49,13 @@ struct Tiles {
   }
 };
 
+double species_jump(const GasMeshPlan& plan,int k,double gap) {
+  const auto& scale=plan.inverse_species_scale;
+  return scale.empty()?gap:gap*scale[std::size_t(k)];
+}
+
 std::array<double,3> indicators_at(const ax::Array4<const double>& q,ax::IntVect i,
-                                   const ax::Geometry& geom,int components) {
+                                   const ax::Geometry& geom,int components,const GasMeshPlan& plan) {
   std::array<double,3> peaks{};
   for(int d=0;d<3;++d) {
     if(geom.Domain().length(d)==1) continue;
@@ -65,10 +70,10 @@ std::array<double,3> indicators_at(const ax::Array4<const double>& q,ax::IntVect
       double balance{};
       for(int v=fraction;v<components;++v) {
         const double jump=q(i,v)-q(j,v);
-        balance+=jump;
-        peaks[2]=std::max(peaks[2],std::abs(jump));
+        balance+=jump; // form the physical closure jump before scaling any species
+        peaks[2]=std::max(peaks[2],species_jump(plan,v-fraction,std::abs(jump)));
       }
-      peaks[2]=std::max(peaks[2],std::abs(balance));
+      peaks[2]=std::max(peaks[2],species_jump(plan,components-fraction,std::abs(balance)));
     }
   }
   return peaks;
@@ -79,7 +84,7 @@ std::array<double,3> indicators_at(const ax::Array4<const double>& q,ax::IntVect
 // entirely. Use the same units as the coarse indicators. The input
 // channels of the temporary array are pressure, temperature and sound.
 std::array<double,3> sibling_jumps(const PdfArray& state,const ax::Array4<double>& tmp,
-                                   const ax::Box& box,int ns) {
+                                   const ax::Box& box,int ns,const GasMeshPlan& plan) {
   auto span=[&](auto value,bool relative) {
     double low=value(box.smallEnd()),high=low;
     for(ax::BoxIterator it(box);it.ok();++it) {
@@ -106,7 +111,7 @@ std::array<double,3> sibling_jumps(const PdfArray& state,const ax::Array4<double
   }
   for(int k=0;k<=ns;++k) {
     const auto y=[&](auto i){return pdf_component(state,i,5,ns,k,state(i,0))/state(i,0);};
-    peaks[2]=std::max(peaks[2],span(y,false));
+    peaks[2]=std::max(peaks[2],species_jump(plan,k,span(y,false)));
   }
   return peaks;
 }
@@ -232,7 +237,7 @@ bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
       const auto parents=ax::coarsen(m.validbox(),ratio);
       for(ax::BoxIterator it(parents);it.ok();++it) {
         const auto box=ax::refine(ax::Box(it(),it()),ratio);
-        const auto jumps=sibling_jumps(a,b,box,width-5);
+        const auto jumps=sibling_jumps(a,b,box,width-5,input.amr);
         for(ax::BoxIterator j(box);j.ok();++j)
           for(int k=0;k<3;++k) b(j(),1+k)=jumps[k];
       }
@@ -316,7 +321,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
         const double t=state(i,temperature);
         if(input.grid.reaction && t>=GasReaction::minimum_k && t<=GasReaction::maximum_k)
           ++active[id];
-        auto jumps=indicators_at(state,i,g,q.nComp());
+        auto jumps=indicators_at(state,i,g,q.nComp(),plan);
         if(covered && samples>1)
           for(int k=0;k<3;++k) jumps[k]=std::max(jumps[k],p(i,1+k));
         for(int k=0;k<3;++k) if(jumps[k]>=plan.refine_jump) ++counts[k];

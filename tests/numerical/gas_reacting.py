@@ -136,12 +136,22 @@ def check_layers(work, args):
                     mass_fractions=dict(H2=.028, O2=.224+shift, AR=.01+shift, N2=.738-2*shift))
 
     split = [dict(layer, state=mixture(.01 if i%2 else -.01)) for i, layer in enumerate(layers)]
+    # Hide a radical layer from coarse neighbors. Its mass fraction
+    # jump is three orders smaller than the bulk tagging threshold.
+    def radical(y):
+        return dict(state, temperature_k=1450.,
+                    mass_fractions=dict(H2=.028, O2=.224, OH=y, N2=.748-y))
+
+    trace = [dict(layer, state=radical(2.e-5 if i%2 else 0.)) for i, layer in enumerate(layers)]
     cases = [("layers", state, layers, "thermal"), ("species", mixture(0.), split, "species"),
-             ("uniform", state, [], None)]
+             ("radical", radical(1.e-5), trace, "species"), ("uniform", state, [], None)]
     for name, background, regions, indicator in cases:
         case, out = work / (name+"-in"), work / name
         case.mkdir()
-        (case / "supersonic.json").write_text(json.dumps(dict(gas, initial=background, regions=regions)))
+        config = dict(gas, initial=background, regions=regions)
+        if name == "radical":
+            config["amr"] = dict(mesh, adapt=dict(mesh["adapt"], species_scale={"OH": 2.e-5}))
+        (case / "supersonic.json").write_text(json.dumps(config))
         with (work / (name+".log")).open("w") as stream:
             subprocess.run([args.launcher, "-n", "2", str(args.binary.resolve()), "run",
                             str(case), "--output", str(out), "--steps", "1",

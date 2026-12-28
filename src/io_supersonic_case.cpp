@@ -101,6 +101,24 @@ Status chemistry(Value obj,GasCase& c) {
   return c.reaction.prepare(c.mechanism,ctl);
 }
 
+bool species_scales(Value obj,GasCase& c) {
+  if(!obj) return true;
+  if(!c.grid.reaction || !yyjson_is_obj(obj) || !yyjson_obj_size(obj)) return false;
+  auto& scale=c.amr.inverse_species_scale;
+  scale.assign(c.names.size(),1.);
+  std::size_t i{},size{};
+  Value key{},value{};
+  yyjson_obj_foreach(obj,i,size,key,value) {
+    const std::string_view name(yyjson_get_str(key),yyjson_get_len(key));
+    const auto it=std::find(c.names.begin(),c.names.end(),name);
+    double fraction{};
+    if(it==c.names.end() || !finite_real(value,fraction) ||
+       !(fraction>0. && fraction<=1.) || !std::isfinite(1./fraction)) return false;
+    scale[std::size_t(it-c.names.begin())]=1./fraction;
+  }
+  return true;
+}
+
 bool pdf_plan(Value obj,GasCase& c) {
   if(!obj) return true;
 #if !defined(HUNDUN_AMREX) || defined(HUNDUN_AMREX_RUNNER)
@@ -296,13 +314,13 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     if(!yyjson_is_uint(size) || yyjson_get_uint(size)<4 || yyjson_get_uint(size)>INT_MAX) return kCase;
     c.amr.block=int(yyjson_get_uint(size));
     if(auto* adapt=yyjson_obj_get(amr,"adapt")) {
-      auto* limit=yyjson_obj_get(adapt,"max_fuel_variance_loss");
-      if(limit) {
-        if(!c.amr.pdf.fields ||
-           !object_has_exact_keys(adapt,{"interval","hold","refine","coarsen","max_fuel_variance_loss"}) ||
-           !finite_real(limit,c.amr.max_fuel_variance_loss) ||
+      if(!gas_keys(adapt,{"interval","hold","refine","coarsen","max_fuel_variance_loss",
+                          "species_scale"}) ||
+         !species_scales(yyjson_obj_get(adapt,"species_scale"),c)) return kCase;
+      if(auto* limit=yyjson_obj_get(adapt,"max_fuel_variance_loss")) {
+        if(!c.amr.pdf.fields || !finite_real(limit,c.amr.max_fuel_variance_loss) ||
            c.amr.max_fuel_variance_loss<0.) return kCase;
-      } else if(!object_has_exact_keys(adapt,{"interval","hold","refine","coarsen"})) return kCase;
+      }
       auto* interval=yyjson_obj_get(adapt,"interval");
       auto* hold=yyjson_obj_get(adapt,"hold");
       const auto n=c.mesh.exact_cells;
