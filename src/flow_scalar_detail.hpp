@@ -107,7 +107,13 @@ bool assemble_scalar(SolverMode mode, const PdfGrid& grid, float dt,
       valid = false;
       return;
     }
-    if (grid.inlet && grid.inlet[p] && grid.open(p)) boundary = {};
+    if (grid.inlet && grid.inlet[p] && grid.open(p)) {
+      if (grid.feed) {
+        const float feed=grid.feed_rate(p);
+        boundary.center+=feed;
+        boundary.rhs+=feed; // The entering fuel stream has Z = 1.
+      } else boundary={};
+    }
     auto row = boundary;
     centered_time(row,history,p,grid.stride(1),grid.stride(2),grid.density[p],dt);
     emit(p,q,spatial,boundary,row);

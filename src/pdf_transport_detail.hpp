@@ -216,7 +216,10 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
       std::array<float,width> rhs{};
       const PdfRow spatial = pdf_spatial(grid,gamma.data(),
           {face[0].data(),face[1].data(),face[2].data()},values,p,rhs);
-      if (e.field)
+      // As on external feed patches, do not add a stochastic source
+      // on the injection face. The old prescribed row also excluded it.
+      const bool injector=grid.inlet && grid.inlet[p];
+      if (e.field && !injector)
         for (int j=0; j<width; ++j) rhs[j]+=scalars[slot+j].noise[p];
       if (h>=0 && h<width) rhs[h]=grid.work(p,rhs[h]);
       auto a=spatial;
@@ -250,9 +253,27 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
       // A nonfinite diagonal propagates through the first global check.
       if (!pdf_boundary(a,grid.open(p),bc,inlet))
         a.center=std::numeric_limits<float>::quiet_NaN();
-      else if (!grid.open(p) || (grid.inlet && grid.inlet[p])) {
-        if (grid.open(p)) a={}; // Surface owner. Solids keep a unit pivot.
-        rhs.fill(0.f);
+      else if (!grid.open(p)) rhs.fill(0.f);
+      else if (injector) {
+        if (grid.feed) {
+          // Keep both ends of every interior flux. On the blocked lower
+          // face only, add the incoming mass times (feed - local value).
+          const float feed=grid.feed_rate(p);
+          const auto feed_slot=[&](int k){
+            if constexpr (shared) if (patch.order) return patch.order[k];
+            return k;
+          };
+          a.center+=feed;
+          for (int j=0;j<width;++j) {
+            const int k=int(e.component)+j;
+            const float value=grid.feed[feed_slot(k)];
+            if (!j) a.rhs+=feed*value;
+            else rhs[j]+=feed*value;
+          }
+        } else {
+          a={};
+          rhs.fill(0.f);
+        }
       }
       rows[q]=a;
       if (!time.split && e.field && !time.cd && pos[0]==0)

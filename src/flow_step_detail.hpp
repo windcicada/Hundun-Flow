@@ -210,6 +210,10 @@ bool flow_transport(View& a, FlowWork& work, const PredictorBoundary& bc, FlowSw
       if (!state.assemble(SolverMode::coast,c,patch,exchange,emit)) return false;
     } else {
       grid.density = a.f("rhobar");
+      if (!a.fuel_patch.empty()) {
+        grid.feed=a.fuel_patch.data()+a.pdf.flow;
+        grid.supply=a.f("start_gj");
+      }
       const auto emit = [&](int,int q,const PdfRow&,const PdfRow&,const PdfRow& row) {
         work.rows[q] = row;
       };

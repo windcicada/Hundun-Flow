@@ -119,6 +119,8 @@ bool update_inlet(View& a, const double* weight, const PdfRecovery<JlSpecies::co
   if (!(capacity>0.f)) return false;
   const float velocity = rate/capacity;
   auto* imposed = a.f("start_gj");
+  const bool feed_face=!a.fuel_patch.empty();
+  if (feed_face) a.fuel_patch[1]=velocity;
   auto *f = a.f("f"), *previous_field = a.f("fold"), *mid = a.f("fbar");
   auto *rho = a.f("rho"), *bar = a.f("rhobar"), *temperature = a.f("temp");
   auto *pnow = a.f("p"), *pold = a.f("pold");
@@ -136,6 +138,9 @@ bool update_inlet(View& a, const double* weight, const PdfRecovery<JlSpecies::co
       mid[cell] = previous_field[cell] = f[cell] = value;
     };
     set(0,0.f); set(1,velocity); set(2,0.f);
+    // The scalar owner is a fluid cell. Preserve its thermodynamic
+    // history when the inlet prescribes the mass crossing the lower face.
+    if (feed_face) return;
     set(4,blend ? 1.f : 0.f); set(5,enth);
     if (a.compress_row()) pnow[p] = pold[p] = pressure;
     rho[p] = bar[p] = den;

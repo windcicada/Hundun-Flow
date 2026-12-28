@@ -187,7 +187,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   const auto* tvd = a.i("tvd");
   const auto* marked = a.i("inlet");
   const std::vector<unsigned char> inlet(marked,marked+n);
-  const PdfGrid grid{{a.nx,a.ny,a.nz},{{
+  PdfGrid grid{{a.nx,a.ny,a.nz},{{
       {a.f("w1"),a.f("gi"),a.f("x"),{a.f("b11"),a.f("b12"),a.f("b13")}},
       {a.f("w2"),a.f("gj"),a.f("y"),{a.f("b21"),a.f("b22"),a.f("b23")}},
       {a.f("w3"),a.f("gk"),a.f("z"),{a.f("b31"),a.f("b32"),a.f("b33")}}}},
@@ -218,6 +218,10 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
         if(mark==-2 && bc.fluid[p]==1)outlets.push_back({p,q});
       });
       patch.outlets=&outlets;
+    }
+    if(!a.fuel_patch.empty()) {
+      grid.feed=a.fuel_patch.data()+plan.flow;
+      grid.supply=a.f("start_gj");
     }
     time.current_overlap=a.aligned_gas();
     time.device=a.device;

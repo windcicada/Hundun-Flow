@@ -205,6 +205,10 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
   const auto mesh=read_coast_mesh(a,input.runtime,input.decomp,
       input.read_restart ? input.restart : std::filesystem::path{});
   const auto bc=read_coast_boundary(a,mesh,input.boundary,model,input.cs0,input.feed);
+  if (a.acoustic && !options.use_cuda) {
+    a.fuel_patch.assign(bc.fuel.begin(),bc.fuel.end());
+    if (!a.rank) std::printf("FUEL_PATCH transport=face normal=+y owners=%d\n",bc.fuel_cells);
+  }
   if (a.aligned_gas()) {
     // The JL4 reader accepts one open outlet, prescribed air patches
     // and one immersed gaseous feed. Count the latter exactly once.

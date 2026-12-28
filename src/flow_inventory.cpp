@@ -63,8 +63,10 @@ bool report_inventory(CoastBlock& a,bool accepted) {
     const double v=std::abs(cell[p]),m=v*rho[p];
     add(sums[volume],m,state+p,a.n,count,h+count*p);
     sums[volume][pressure_volume]+=v*(a.back_pressure+gauge[p]);
-    if(injector[p] && bc.fluid[p-a.sy]==0)
-      add(sums[immersed],flux[1][p],feed+p,a.n,count);
+    if(injector[p] && bc.fluid[p-a.sy]==0) {
+      if(a.fuel_patch.empty()) add(sums[immersed],flux[1][p],feed+p,a.n,count);
+      else add(sums[immersed],flux[1][p],a.fuel_patch.data(),1,count);
+    }
     if(power) {
       // Parcel fields have one halo, carrier fields two. All three
       // exchange terms are already integrated over the recipient cell.

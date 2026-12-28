@@ -518,8 +518,13 @@ void CoastScreen::capture_inlet(CoastBlock& a) {
   const auto* density=a.f("rho");
   const auto* f=a.f("f");
   inlet_=0.f;
+  const auto* supplied=a.fuel_patch.empty() ? nullptr : a.f("start_gj");
   a.each([&](int p,int,int,int) {
     if (!owner[p]) return;
+    if (supplied) {
+      if (!g.flag[p-a.sy]) inlet_+=supplied[p];
+      return;
+    }
     // The supported IBM fuel patch is normal to +y.
     const float width=.5f*g.spacing(p-1,2);
     const float depth=.5f*g.spacing(p-a.sz,2*a.sz);

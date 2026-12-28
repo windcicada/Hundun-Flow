@@ -29,6 +29,12 @@ struct PdfGrid {
   const unsigned char* inlet; // Immersed inlet owners, not ordinary fluid walls.
   const float* pressure_rate;
   std::array<const float*,3> velocity, gradient;
+  const float* feed{};     // imposed PDF composition [kmol/kg] and h [J/kg]
+  const float* supply{};   // imposed +y mass flux [kg/s]
+
+  float feed_rate(int p) const {
+    return open(p-stride(1)) ? 0.f : supply[p]/std::abs(volume[p]);
+  }
 
   int stride(int d) const {
     return d == 0 ? 1 : (d == 1 ? size[0]+4 : (size[0]+4)*(size[1]+4));

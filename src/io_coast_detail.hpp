@@ -71,6 +71,9 @@ struct CoastBlock : BlockExchange {
   double vapor_rate{}; // globally delivered this step, kg/s
   bool reuse_amg{};
   DeviceRun* device{};
+  // Boundary data for the CPU pressure-storage gas inlet. Rebuilt from
+  // the physical patch on import and on native restart, never from a cell.
+  std::vector<float> fuel_patch;
   double feed_rate{}; // kg/s, fresh initialization of the single gas outlet
   double back_pressure{}; // Pa, gauge origin for a pressure-responsive archive
   int pressure_reference{-1}; // local compact index, selected on the outlet owner only
