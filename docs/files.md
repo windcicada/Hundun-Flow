@@ -395,7 +395,7 @@
 | [`src/mpi_cpu.cpp`](../src/mpi_cpu.cpp) | 编译 CPU 执行计划并调度线程组任务。 | [`CpuExecutionPlan::compile`](../src/mpi_cpu.cpp#L667)、[`CpuThreadTeam::run`](../src/mpi_cpu.cpp#L979) |
 | [`src/mpi_halo.cpp`](../src/mpi_halo.cpp) | 为邻层交换预留缓冲，发起并跟踪消息传输。 | [`HaloEngine::reserve`](../src/mpi_halo.cpp#L993)、[`HaloEngine::begin`](../src/mpi_halo.cpp#L1245) |
 | [`src/mpi_halo_detail.hpp`](../src/mpi_halo_detail.hpp) | 提供邻层传输的分块大小和故障路径测试入口。 | [`set_halo_failure_for_test`](../src/mpi_halo_detail.hpp#L40)、[`set_halo_maximum_chunk_doubles_for_test`](../src/mpi_halo_detail.hpp#L43) |
-| [`src/mpi_ibm_donor.cpp`](../src/mpi_ibm_donor.cpp) | 分析跨进程浸入边界供体并绑定其数据交换计划。 | [`RemoteDonorExchangePlan::analyze_cells`](../src/mpi_ibm_donor.cpp#L302)、[`RemoteDonorExchangePlan::bind`](../src/mpi_ibm_donor.cpp#L616) |
+| [`src/mpi_ibm_donor.cpp`](../src/mpi_ibm_donor.cpp) | 分析跨进程浸入边界供体并绑定其数据交换计划。 | [`RemoteDonorExchangePlan::analyze_cells`](../src/mpi_ibm_donor.cpp#L304)、[`RemoteDonorExchangePlan::bind`](../src/mpi_ibm_donor.cpp#L618) |
 | [`src/mpi_ranges.cpp`](../src/mpi_ranges.cpp) | 按分区、深度和存储方式预排消息，合并同一邻区的分段收发，按配置顺序回写边角。 | [`BlockExchange::bind`](../src/mpi_ranges.cpp#L102)、[`BlockExchange::transfer_ranges`](../src/mpi_ranges.cpp#L116) |
 | [`src/mpi_reduce.cpp`](../src/mpi_reduce.cpp) | 执行带位置的最大值归约和跨进程一致性检查。 | [`ReductionEngine::checked_max_locations`](../src/mpi_reduce.cpp#L683)、[`ReductionEngine::consensus_contract`](../src/mpi_reduce.cpp#L842) |
 | [`src/mpi_runtime.cpp`](../src/mpi_runtime.cpp) | 在 MPI 启动前设置并行运行环境。 | [`prepare_mpi_runtime_environment`](../src/mpi_runtime.cpp#L12) |

@@ -77,12 +77,14 @@ bool in_padded(Int3 cell, Int3 shape, Int3 ghosts) noexcept {
          cell.y < shape.y + ghosts.y && cell.z < shape.z + ghosts.z;
 }
 
-bool periodic_extent_valid(Int3 global, unsigned reach,
+// Explicit halo targets retain their raw destination, so images at equal
+// distance remain distinct. IBM reconstruction requires a unique donor.
+bool periodic_extent_valid(Int3 global, unsigned reach, bool explicit_cells,
                            const std::array<bool, 3> &periodic) noexcept {
   const std::int32_t extents[3]{global.x, global.y, global.z};
   for (int axis = 0; axis < 3; ++axis) {
-    if (periodic[axis] && static_cast<std::int64_t>(extents[axis]) <=
-                              2 * static_cast<std::int64_t>(reach)) {
+    if (periodic[axis] && static_cast<std::int64_t>(extents[axis]) <
+                              2 * static_cast<std::int64_t>(reach) + (explicit_cells ? 0 : 1)) {
       return false;
     }
   }
@@ -106,7 +108,7 @@ bool canonicalize_raw(Int3 raw, Int3 global, unsigned reach,
       canonical_values[axis] = raw_values[axis];
       continue;
     }
-    if (!periodic[axis] || extent <= 2 * static_cast<std::int64_t>(reach)) {
+    if (!periodic[axis] || extent < 2 * static_cast<std::int64_t>(reach)) {
       return false;
     }
     if (value < 0) {
@@ -296,7 +298,7 @@ Status RemoteDonorExchangePlan::analyze(
   targets.global_cells = reconstruction.donor_global_cells();
   targets.local_indices = reconstruction.donor_local_indices();
   return analyze_values(communicator, global_cells, patch, targets, fields,
-                        stage, out);
+                        stage, false, out);
 }
 
 Status RemoteDonorExchangePlan::analyze_cells(
@@ -358,13 +360,13 @@ Status RemoteDonorExchangePlan::analyze_cells(
     targets.geometry = hash ? hash : 1;
   }
   return analyze_values(communicator, global_cells, patch, targets, fields,
-                        stage, out);
+                        stage, true, out);
 }
 
 Status RemoteDonorExchangePlan::analyze_values(
     MPI_Comm communicator, Int3 global_cells, MeshPatch patch,
     RemoteDonorTargets targets, Span<const RemoteDonorFieldSpec> fields,
-    StageId stage, RemoteDonorExchangePlan &out) noexcept try {
+    StageId stage, bool explicit_cells, RemoteDonorExchangePlan &out) noexcept try {
   if (communicator == MPI_COMM_NULL)
     return {StatusCode::invalid_plan, kDonorInput};
   int rank = -1;
@@ -410,7 +412,7 @@ Status RemoteDonorExchangePlan::analyze_values(
   if (globally_valid == 0)
     return {StatusCode::invalid_plan, kDonorInput};
   local_valid =
-      periodic_extent_valid(global_cells, global_reach, targets.periodic);
+      periodic_extent_valid(global_cells, global_reach, explicit_cells, targets.periodic);
   valid_integer = local_valid ? 1 : 0;
   if (MPI_Allreduce(&valid_integer, &globally_valid, 1, MPI_INT, MPI_MIN,
                     communicator) != MPI_SUCCESS)

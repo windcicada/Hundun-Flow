@@ -1041,7 +1041,7 @@ class RemoteDonorExchangePlan {
    static Status analyze_values(MPI_Comm communicator, Int3 global_cells,
                                 MeshPatch patch, RemoteDonorTargets targets,
                                 Span<const RemoteDonorFieldSpec> fields,
-                                StageId stage,
+                                StageId stage, bool explicit_cells,
                                 RemoteDonorExchangePlan &out) noexcept;
    struct Impl;
    void release() noexcept;
