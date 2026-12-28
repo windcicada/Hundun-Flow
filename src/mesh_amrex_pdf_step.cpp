@@ -84,6 +84,30 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
   return true;
 }
 
+// Before the test filter reuses the parent buffer, populate only the
+// axial derivative ghosts of the immutable forcing snapshot.
+void GasHierarchy::pdf_stencil() {
+  auto& level=levels[1];
+  for(ax::MFIter m(level.work[1]);m.isValid();++m) {
+    const auto mask=level.support.const_array(m);
+    const auto parent=level.parents.const_array(m);
+    const auto out=level.work[1].array(m);
+    for(int d=0;d<3;++d) for(int side:{-1,1}) {
+      if(Geom(1).Domain().length(d)==1) continue;
+      auto strip=m.validbox();
+      const int edge=side<0?strip.smallEnd(d):strip.bigEnd(d);
+      strip.setSmall(d,edge).setBig(d,edge);
+      const auto e=PdfIndex::TheDimensionVector(d);
+      for(ax::BoxIterator it(strip);it.ok();++it) {
+        const auto j=side<0?it()-e:it()+e;
+        if(mask(j)!=0) continue;
+        pdf_offset(out,parent,it(),j);
+        for(int k=0;k<int(pdf.offset.size());++k) out(j,width+k)+=out(j,0)*pdf.offset[k];
+      }
+    }
+  }
+}
+
 bool GasHierarchy::pdf_finish(double dt) {
   pdf.roots={};
   pdf.noise_limited=pdf.noise_loss=pdf.noise_gain=0.;
@@ -110,6 +134,7 @@ bool GasHierarchy::pdf_finish(double dt) {
     auto& level=levels[l];
     ax::MultiFab::Copy(level.work[1],level.stage(3),0,0,columns,halo);
   }
+  if(finestLevel() && levels[1].support.isDefined() && input.transport.vreman()) pdf_stencil();
   if(input.amr.pdf.dynamic && !pdf_filter()) return false;
   for(int l=0;l<=finestLevel();++l) {
     for(ax::MFIter m(levels[l].stage(3));m.isValid();++m) {

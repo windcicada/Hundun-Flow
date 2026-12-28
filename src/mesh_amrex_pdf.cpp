@@ -101,11 +101,48 @@ bool GasHierarchy::pdf_trace(const PdfArray& a,const PdfIndex& cell,
   return true;
 }
 
+// A missing fine neighbour is half a fine cell away from the centre
+// of its coarse donor in each refined direction. Reconstruct only the
+// *specific deviations* used by derivatives. Retain the old conservative
+// advective donor and the transported branch history. Every valid box
+// contains complete sibling groups, including after redistribution.
+void GasHierarchy::pdf_offset(const PdfArray& a,const PdfArray& parent,
+                              const PdfIndex& i,const PdfIndex& j) {
+  const auto r=refRatio(0);
+  const auto p=ax::coarsen(j,r);
+  const auto& g=Geom(0);
+  const int n=input.amr.pdf.fields,stride=width-4;
+  auto& step=pdf.offset;
+  std::fill(step.begin(),step.end(),0.);
+  for(int d=0;d<3;++d) {
+    if(r[d]==1 || (!g.isPeriodic(d) && (p[d]==0 || p[d]==g.Domain().bigEnd(d)))) continue;
+    const auto e=PdfIndex::TheDimensionVector(d);
+    const int sign=i[d]%2?1:-1;
+    const auto sibling=sign>0?i-e:i+e;
+    const double shift=(j[d]-r[d]*p[d])?.25:-.25;
+    for(int k=0;k<n*stride;++k) {
+      const int slot=width+k;
+      const double mid=parent(p,slot)/parent(p,0);
+      const double left=mid-parent(p-e,slot)/parent(p-e,0);
+      const double right=parent(p+e,slot)/parent(p+e,0)-mid;
+      const double inside=2.*sign*(a(i,slot)/a(i,0)-a(sibling,slot)/a(sibling,0));
+      if((left>0. && right>0. && inside>0.) || (left<0. && right<0. && inside<0.))
+        step[k]+=shift*std::copysign(std::min({std::abs(left),std::abs(right),std::abs(inside)}),left);
+    }
+  }
+  // Component-wise limiting need not preserve the ensemble mean.
+  for(int k=0;k<stride;++k) {
+    double avg{};
+    for(int f=0;f<n;++f) avg+=step[f*stride+k];
+    for(int f=0;f<n;++f) step[f*stride+k]-=avg/n;
+  }
+}
+
 // The mean already carries molecular and SGS fluxes. Apply the resolved
 // molecular flux equally to all samples. Only the extra SGS diffusion of
 // fluctuations is needed below. Inflow has no imposed fluctuations.
 void GasHierarchy::pdf_flux(const PdfArray& a,const ax::Array4<double>& out,
-                             const PdfIndex& i,unsigned d,int side,double mass,double mu,bool changed) const {
+                             const PdfIndex& i,unsigned d,int side,double mass,double mu,bool changed,int ghost) const {
   const auto l=i-ax::IntVect::TheDimensionVector(d);
   const auto donor=mass>=0.?l:i;
   const bool incoming=side && side*mass<=0.;
@@ -117,7 +154,8 @@ void GasHierarchy::pdf_flux(const PdfArray& a,const ax::Array4<double>& out,
     if(mu>0. && sample) {
       const bool energy=(k-width)%(width-4)==width-5;
       const double sc=energy?t.turbulent_prandtl:t.turbulent_schmidt;
-      value-=mu/sc*(a(i,k)/a(i,0)-a(l,k)/a(l,0));
+      const double shift=ghost?ghost*pdf.offset[k-width]:0.;
+      value-=mu/sc*(a(i,k)/a(i,0)-a(l,k)/a(l,0)+shift);
     }
     out(i,k)=value;
   }

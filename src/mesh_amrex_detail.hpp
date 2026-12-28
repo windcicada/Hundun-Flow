@@ -275,7 +275,7 @@ class GasHierarchy final : public ax::AmrCore {
   struct PdfWork {
     std::array<int,8> next{};
     std::vector<float> signs;
-    std::vector<double> increment,sample,omega,rates,mean;
+    std::vector<double> increment,sample,omega,rates,mean,offset;
     std::uint64_t index{};
     struct Roots {
       double single{},seeded{},continued{},weak{},unresolved{},conflict{};
@@ -293,8 +293,11 @@ class GasHierarchy final : public ax::AmrCore {
   bool pdf_finish(double dt);
   void pdf_state(const ax::Array4<double>&,const ax::IntVect&) const;
   bool pdf_trace(const ax::Array4<const double>&,const ax::IntVect&,const GasFace&,bool&);
+  void pdf_offset(const ax::Array4<const double>&,const ax::Array4<const double>&,
+                  const ax::IntVect&,const ax::IntVect&);
+  void pdf_stencil();
   void pdf_flux(const ax::Array4<const double>&,const ax::Array4<double>&,
-                const ax::IntVect&,unsigned,int,double,double,bool) const;
+                const ax::IntVect&,unsigned,int,double,double,bool,int) const;
   double pdf_variance(const ax::Array4<const double>&,const ax::IntVect&) const;
   bool pdf_project(const ax::Array4<double>&,const ax::IntVect&,double,
                    const ax::Array4<const double>* transported=nullptr);

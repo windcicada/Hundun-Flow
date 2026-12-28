@@ -189,7 +189,15 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           const auto& tr=input.transport;
           const double mu=!side && tr.vreman()?
             .5*(tr.eddy[view.offset(tuple(i-e))]+tr.eddy[view.offset(tuple(i))]):0.;
-          pdf_flux(state.const_array(m),dst,i,d,side,flux.mass,mu/g.CellSize(d),adjusted);
+          int ghost=0;
+          if(mu>0. && lev && level.support.isDefined()) {
+            const auto support=level.support.const_array(m);
+            if(!support(i)) ghost=1;
+            else if(!support(i-e)) ghost=-1;
+            if(ghost) pdf_offset(state.const_array(m),level.parents.const_array(m),
+                                 ghost>0?i-e:i,ghost>0?i:i-e);
+          }
+          pdf_flux(state.const_array(m),dst,i,d,side,flux.mass,mu/g.CellSize(d),adjusted,ghost);
         }
       }
     }
