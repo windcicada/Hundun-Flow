@@ -817,6 +817,12 @@ Status compile_on_root(const fs::path& case_root, int rank,
         hash.integer(inlet.face);
         for (auto edge : inlet.window) hash.integer(edge);
         hash_boundary(hash, inlet.boundary);
+        if (inlet.swirl) {
+          hash.text("solid-body-direction");
+          for (double x : inlet.swirl->center_m) hash.real(x);
+          hash.real(inlet.swirl->radius_m);
+          hash.real(inlet.swirl->tangential_to_normal);
+        }
       }
     } else if (model.patch_inlets) {
       PatchInletsSpec& inlets = *model.patch_inlets;

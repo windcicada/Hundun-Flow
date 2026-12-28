@@ -96,7 +96,9 @@ void write_density(const Setup& s,const Path& staging) {
          <<R"(],"hi_m":[)"<<p.upper[0]<<','<<p.upper[1]
          <<R"(],"condition":{"type":)";
       inlet(out,s,p.state);
-      out<<"}}";
+      out<<'}';
+      inlet_profile(out,p.state);
+      out<<'}';
     }
     out<<']';
   }

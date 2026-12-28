@@ -32,6 +32,7 @@ struct GasPatch {
   Int3 lower{},upper{};
   GasPort port;
   std::vector<double> fractions;
+  std::optional<InletSwirl> swirl;
 };
 
 struct GasChannel final : SnapshotCoordinates {

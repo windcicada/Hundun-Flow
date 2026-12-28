@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "io_combustor_detail.hpp"
+#include "bc_swirl_detail.hpp"
 #include "mesh_plane_detail.hpp"
 #include "app_case_detail.hpp"
 #include "app_identity_detail.hpp"
@@ -335,7 +336,8 @@ void initial_regions(Value list,const CartesianMeshSpec& mesh,Setup& s) {
   }
 }
 
-State state(Value obj,const Setup& s,const std::string& id,bool inlet=false) {
+State state(Value obj,const Setup& s,const std::string& id,unsigned inlet_side=6) {
+  const bool inlet=inlet_side<6;
   State q;
   const bool split=inlet && yyjson_obj_get(obj,"split_from");
   if(split || (inlet && yyjson_obj_get(obj,"mass_flow_rate_kg_per_s"))) {
@@ -345,11 +347,17 @@ State state(Value obj,const Setup& s,const std::string& id,bool inlet=false) {
         (object_has_exact_keys(obj,{"temperature_k","stream","direction","split_from"}) ||
          object_has_exact_keys(obj,{"temperature_k","stream","direction","split_from","share"})) :
         object_has_exact_keys(obj,{"temperature_k","stream","direction","mass_flow_rate_kg_per_s"});
-    require(keys &&
-            parse_real3(yyjson_obj_get(obj,"direction"),u),"invalid mass flow inlet at "+id);
-    const double norm=std::hypot(u.x,u.y,u.z);
-    require(norm>0. && std::isfinite(norm),"invalid flow direction at "+id);
-    u={u.x/norm,u.y/norm,u.z/norm};
+    require(keys,"invalid mass flow inlet at "+id);
+    auto* dir=yyjson_obj_get(obj,"direction");
+    if(yyjson_is_obj(dir)) {
+      require(parse_swirl(dir,source.swirl.emplace()),"invalid solid_body direction at "+id);
+      u=inlet_normal(inlet_side);
+    } else {
+      require(parse_real3(dir,u),"invalid mass flow inlet at "+id);
+      const double norm=std::hypot(u.x,u.y,u.z);
+      require(norm>0. && std::isfinite(norm),"invalid flow direction at "+id);
+      u={u.x/norm,u.y/norm,u.z/norm};
+    }
     if(split) {
       source.split_from=label(obj,"split_from");
       auto it=s.premixes.find(source.split_from);
@@ -380,7 +388,7 @@ State state(Value obj,const Setup& s,const std::string& id,bool inlet=false) {
 }
 
 State inward(Value obj,const Setup& s,unsigned i) {
-  auto q=state(obj,s,sides[i],s.faces[i].kind==Port::inlet);
+  auto q=state(obj,s,sides[i],s.faces[i].kind==Port::inlet?i:6);
   const auto& u=q.supply?q.supply->direction:q.velocity;
   const double normal=i<2?u.x:(i<4?u.y:u.z);
   require((i%2 ? normal : -normal)<0.,std::string("expected inward velocity at ")+sides[i]);
@@ -555,6 +563,9 @@ Setup read_setup(const Path& input,const Path& staging) {
       h.refined=true;
     }
   }
+  if(h.block_cells)
+    for(const auto& p:s.patches)
+      require(!p.state.supply || !p.state.supply->swirl,"solid_body direction requires a fixed grid");
   startup(s,gas);
   if (auto* v=yyjson_obj_get(root,"initial_field"))
     prepare_initial_field(v,input.parent_path(),staging,s);

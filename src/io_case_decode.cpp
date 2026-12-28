@@ -262,7 +262,8 @@ bool read_boundary(WireReader& reader, BoundaryFaceSpec& face) {
   return valid_boundary(face);
 }
 
-bool read_patch_inlets(WireReader& reader, PatchInletsSpec& value) {
+bool read_patch_inlets(WireReader& reader, PatchInletsSpec& value, bool profiled) {
+  bool found = false;
   std::string path;
   std::uint16_t count = 0U;
   if (!reader.text(path) || (!path.empty() && !valid_direct_name(path, ".d", value.labels_file)) ||
@@ -278,10 +279,20 @@ bool read_patch_inlets(WireReader& reader, PatchInletsSpec& value) {
       return false;
     if (value.windows())
       for (auto& n : patch.window) if (!reader.i32(n)) return false;
+    if (profiled) {
+      std::uint8_t present{};
+      if (!reader.byte(present) || present > 1U) return false;
+      if (present) {
+        auto& law = patch.swirl.emplace();
+        for (double& x : law.center_m) if (!reader.real(x)) return false;
+        if (!reader.real(law.radius_m) || !reader.real(law.tangential_to_normal)) return false;
+        found = true;
+      }
+    }
     patch.immersed = immersed != 0U;
     value.patches.push_back(std::move(patch));
   }
-  return true;
+  return found == profiled;
 }
 
 bool read_cold_stopping(WireReader& reader, ValidatedModel& model) noexcept {
@@ -694,16 +705,16 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         model.immersed_boundary->marker_file = std::move(parsed);
         if (!detail::marker_spray_supported(model)) return invalid_case(detail_wire);
       }
-      if (!reader.byte(has_inlets) || has_inlets > 1U ||
+      if (!reader.byte(has_inlets) || has_inlets > kProfiledInlets ||
           (marker_geometry == 0U && has_inlets == 0U))
         return invalid_case(detail_wire);
       if (has_inlets != 0U) {
         model.patch_inlets.emplace();
-        if (!read_patch_inlets(reader, *model.patch_inlets) ||
+        if (!read_patch_inlets(reader, *model.patch_inlets, has_inlets == kProfiledInlets) ||
             !valid_patch_inlets(model))
           return invalid_case(detail_wire);
       }
-      if (static_cast<std::size_t>(data_count) + marker_geometry + has_inlets +
+      if (static_cast<std::size_t>(data_count) + marker_geometry + (has_inlets ? 1U : 0U) +
           (geometry_tag == 1U ? 1U : 0U) + (reference_axes_wire(version) ? 2U : 1U) >
           detail::kMaxReferencedFiles)
         return invalid_case(detail_wire);

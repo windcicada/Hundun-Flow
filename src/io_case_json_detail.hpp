@@ -80,6 +80,8 @@ bool parse_optional_positive_real3(yyjson_val* value, bool& present,
 bool parse_optional_cells(yyjson_val* value, bool& present,
                           Int3& out) noexcept;
 
+bool parse_swirl(yyjson_val* value, InletSwirl& out);
+
 bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out);
 
 }  // namespace hundun::case_input

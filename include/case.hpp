@@ -311,6 +311,14 @@ struct BoundaryFaceSpec {
   std::vector<ScalarBoundarySpec> scalars;
 };
 
+// Solid-body inlet direction in the tangent plane, with axes in ascending
+// Cartesian order. Positive rotation is about the inward unit normal.
+struct InletSwirl {
+  std::array<double,2> center_m{};
+  double radius_m{};
+  double tangential_to_normal{};
+};
+
 struct PatchInletSpec {
   std::int32_t label{};
   // x_min, x_max, y_min, y_max, z_min, z_max; for an immersed patch
@@ -318,9 +326,10 @@ struct PatchInletSpec {
   std::uint8_t face{};
   bool immersed{};
   BoundaryFaceSpec boundary;
-  // Velocity inlet only. Half-open tangential cell range [lo0,lo1,hi0,hi1].
+  // Inline inlet. Half-open tangential cell range [lo0,lo1,hi0,hi1].
   // Tangents follow ascending coordinate axes after omitting the normal.
   std::array<std::int32_t,4> window{};
+  std::optional<InletSwirl> swirl;
 };
 
 struct PatchInletsSpec {

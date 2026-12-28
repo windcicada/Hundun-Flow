@@ -148,6 +148,7 @@ void write_pressure(const Setup& s,const Path& staging) {
       out<<(k?",":"")<<R"({"label":)"<<k+1<<R"(,"face":)"<<quote(faces[patch.face])
          <<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<R"(],"boundary":)";
       port(out,s,patch.face,{Port::inlet,patch.state},true);
+      inlet_profile(out,patch.state);
       out<<'}';
     }
     out<<"]}";

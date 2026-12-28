@@ -3,6 +3,7 @@
 
 #include "data_case_ids.hpp"
 #include "data_case_name_detail.hpp"
+#include "bc_swirl_detail.hpp"
 #include "io_case_detail.hpp"
 #include "data_feed_detail.hpp"
 
@@ -484,6 +485,9 @@ bool valid_patch_inlets(const ValidatedModel& model) {
   std::set<std::int32_t> labels;
   for (const PatchInletSpec& patch : inlets.patches) {
     const BoundaryFaceSpec& inlet = patch.boundary;
+    if (patch.swirl && (!inlets.windows() || inlet.flow_kind != BoundaryKind::mass_flow_inlet ||
+                        !detail::axial_inlet(patch.face, inlet.direction) ||
+                        !detail::valid_swirl(*patch.swirl))) return false;
     if (patch.label <= 0 || !labels.insert(patch.label).second ||
         patch.face >= 6U || !valid_boundary(inlet) ||
         !(inlet.temperature > 0.0) || inlet.allow_backflow ||

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
 #include "mesh_plane_detail.hpp"
+#include "bc_swirl_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 #include "io_case_json_detail.hpp"
 #include "supersonic_face_detail.hpp"
@@ -284,7 +285,9 @@ bool gas_ports(Value root,GasCase& c) {
   c.patches.resize(yyjson_arr_size(patches));
   for(std::size_t i=0;i<c.patches.size();++i) {
     auto* spec=yyjson_arr_get(patches,i);
-    if(!object_has_exact_keys(spec,{"side","lo_m","hi_m","condition"})) return false;
+    auto* swirl=yyjson_obj_get(spec,"swirl");
+    if(swirl ? !object_has_exact_keys(spec,{"side","lo_m","hi_m","condition","swirl"})
+             : !object_has_exact_keys(spec,{"side","lo_m","hi_m","condition"})) return false;
     auto& p=c.patches[i];
     const auto side=p.side=index(yyjson_obj_get(spec,"side"));
     const auto d=side/2;
@@ -293,6 +296,9 @@ bool gas_ports(Value root,GasCase& c) {
        !port(yyjson_obj_get(spec,"condition"),c,side,p.port,p.fractions) ||
        p.port.wall_law!=GasWallLaw::resolved ||
        (g.wall_profiles[side] && !gas_wall(p.port.kind))) return false;
+    if(swirl && (yyjson_obj_get(root,"amr") || p.port.kind!=GasPortKind::mass_flux_inlet ||
+                 !axial_inlet(side,p.port.direction) ||
+                 !parse_swirl(swirl,p.swirl.emplace()))) return false;
     p.port.patch_id=i+1;
     p.upper=n;
     if(!limits(yyjson_obj_get(spec,"lo_m"),c,d,p.lower) ||
@@ -328,6 +334,9 @@ Status bind_gas_ports(GasRun& run) {
           if(assigned[j]) return {StatusCode::invalid_case,881U};
           assigned[j]=true;
           ports[j]=spec.port;
+          if(spec.swirl && !inlet_direction(*spec.swirl,run.geometry,side,
+                  x+offset[u],y+offset[v],ports[j].direction))
+            return {StatusCode::invalid_case,881U};
         }
     }
     if(!ports.empty()) c.grid.patches[side]={ports.data(),ports.size()};

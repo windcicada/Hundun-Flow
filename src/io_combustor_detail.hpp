@@ -52,6 +52,7 @@ struct MassInlet {
   Real3 direction{};
   double rate_kg_s{}, flux_kg_m2_s{};
   std::string split_from;
+  std::optional<InletSwirl> swirl;
 };
 
 struct State {

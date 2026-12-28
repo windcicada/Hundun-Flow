@@ -8,6 +8,7 @@
 #include "pdf_mix_registry_detail.hpp"
 #include "thermo_input_detail.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -143,7 +144,7 @@ void write_transported_scalars(
   }
 }
 
-void write_patch_inlets(WireWriter& writer, const PatchInletsSpec& value) {
+void write_patch_inlets(WireWriter& writer, const PatchInletsSpec& value, bool profiled) {
   writer.text(value.labels_file.generic_string());
   writer.u64(value.labels_fingerprint);
   writer.u16(static_cast<std::uint16_t>(value.patches.size()));
@@ -153,6 +154,14 @@ void write_patch_inlets(WireWriter& writer, const PatchInletsSpec& value) {
     writer.byte(patch.immersed ? 1U : 0U);
     write_boundary(writer, patch.boundary);
     if (value.windows()) for (auto n : patch.window) writer.i32(n);
+    if (profiled) {
+      writer.byte(patch.swirl ? 1U : 0U);
+      if (patch.swirl) {
+        for (double x : patch.swirl->center_m) writer.real(x);
+        writer.real(patch.swirl->radius_m);
+        writer.real(patch.swirl->tangential_to_normal);
+      }
+    }
   }
 }
 
@@ -488,8 +497,13 @@ Status serialize_model(const ValidatedModel& model,
         writer.text(model.immersed_boundary->marker_file->generic_string());
         writer.u64(model.immersed_boundary->marker_fingerprint);
       }
-      writer.byte(model.patch_inlets ? 1U : 0U);
-      if (model.patch_inlets) write_patch_inlets(writer, *model.patch_inlets);
+      if (model.patch_inlets) {
+        const auto& inlets = *model.patch_inlets;
+        const bool profiled = std::any_of(inlets.patches.begin(), inlets.patches.end(),
+            [](const PatchInletSpec& p) { return p.swirl.has_value(); });
+        writer.byte(profiled ? kProfiledInlets : 1U);
+        write_patch_inlets(writer, inlets, profiled);
+      } else writer.byte(0U);
     }
     writer.u64(model.fingerprint);
     if (model.time.scheme == TimeScheme::cn_be)

@@ -631,7 +631,10 @@ Status resolve_static_boundary_values(
                 vectors[begin + face_cell] = {};
               } else {
                 const auto index = static_cast<std::size_t>(membership[face_cell]);
-                const auto& inlet = patch_inlets.patches[index].boundary;
+                const auto& window = patch_inlets.patches[index];
+                const auto& inlet = window.boundary;
+                const auto direction = window.swirl
+                    ? patch_inlets.face_direction[face_index][face_cell] : inlet.direction;
                 double patch_scale{};
                 if (patch_inlets.inline_windows) {
                   // Static T,Y are prescribed at the face. Evaluate its
@@ -642,15 +645,15 @@ Status resolve_static_boundary_values(
                   const double p = pressure_reference + pressure.unchecked(owner, 0U);
                   const double rho = patch_inlets.inlet_density[index] * (p / inlet.pressure);
                   const double normal = inlet.mass_flow_rate / (rho * patch_inlets.global_area[index]);
-                  const double cosine = -vector_dot(inlet.direction, boundary_outward_normal(face));
+                  const double cosine = -vector_dot(direction, boundary_outward_normal(face));
                   if (!(normal>0. && normal<patch_inlets.sound_speed[index] && cosine>0.))
                     return {StatusCode::numerical_failure,15920U};
                   patch_scale = normal / cosine;
                 } else {
                   patch_scale = inlet.mass_flow_rate / patch_inlets.global_capacity[index];
                 }
-                vectors[begin + face_cell] = {patch_scale * inlet.direction.x,
-                    patch_scale * inlet.direction.y, patch_scale * inlet.direction.z};
+                vectors[begin + face_cell] = {patch_scale * direction.x,
+                    patch_scale * direction.y, patch_scale * direction.z};
               }
             } else {
               const Int3 owner = boundary_owner_cell(

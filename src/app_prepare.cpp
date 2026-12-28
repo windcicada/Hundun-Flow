@@ -183,6 +183,7 @@ void write_common(const Setup& s,const Path& staging) {
       const auto& b=p.window;
       meta<<(k?",":"")<<R"({"id":)"<<k+1<<R"(,"side":)"<<quote(sides[p.face])
           <<R"(,"stream":)"<<quote(p.state.stream);
+      inlet_profile(meta,p.state);
       if(p.zone || p.remainder) meta<<R"(,"zone":)"<<p.zone;
       meta<<R"(,"area_m2":)"<<p.open_area_m2;
       if(!p.state.supply) meta<<R"(,"velocity_reference_in_kg_s":)"<<p.reference_kg_s;

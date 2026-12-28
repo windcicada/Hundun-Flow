@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "turb_model_detail.hpp"
+#include "bc_swirl_detail.hpp"
 #include "io_case_json_detail.hpp"
 #include "chem_control_detail.hpp"
 #include "app_spray_detail.hpp"
@@ -831,6 +832,19 @@ bool parse_optional_cells(yyjson_val* value, bool& present,
          parse_component(yyjson_arr_get(value, 2U), out.z);
 }
 
+bool parse_swirl(yyjson_val* obj, InletSwirl& law) {
+  if (!object_has_exact_keys(obj, {"type", "center_m", "radius_m", "tangential_to_normal"}) ||
+      string_value(obj, "type") != std::optional<std::string_view>{"solid_body"})
+    return false;
+  auto* center = yyjson_obj_get(obj, "center_m");
+  return yyjson_is_arr(center) && yyjson_arr_size(center) == 2 &&
+         finite_real(yyjson_arr_get(center, 0), law.center_m[0]) &&
+         finite_real(yyjson_arr_get(center, 1), law.center_m[1]) &&
+         finite_real(yyjson_obj_get(obj, "radius_m"), law.radius_m) &&
+         finite_real(yyjson_obj_get(obj, "tangential_to_normal"), law.tangential_to_normal) &&
+         detail::valid_swirl(law);
+}
+
 bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
   const bool windows = object_has_exact_keys(value, {"patches"});
   if (!windows && !object_has_exact_keys(value, {"labels_file", "patches"})) return false;
@@ -844,7 +858,9 @@ bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
       "x_min", "x_max", "y_min", "y_max", "z_min", "z_max"};
   for (std::size_t index = 0; index < yyjson_arr_size(patches); ++index) {
     yyjson_val* item = yyjson_arr_get(patches, index);
-    if (windows ? !object_has_exact_keys(item, {"label", "face", "window", "boundary"})
+    auto* swirl = yyjson_obj_get(item, "swirl");
+    if (windows ? !(swirl ? object_has_exact_keys(item, {"label", "face", "window", "boundary", "swirl"})
+                          : object_has_exact_keys(item, {"label", "face", "window", "boundary"}))
                 : !object_has_exact_keys(item, {"label", "face", "immersed", "boundary"}))
       return false;
     const auto face = string_value(item, "face");
@@ -860,6 +876,7 @@ bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
     patch.label = static_cast<std::int32_t>(label);
     patch.face = static_cast<std::uint8_t>(found - names.begin());
     if (windows) {
+      if (swirl && !parse_swirl(swirl, patch.swirl.emplace())) return false;
       auto* region = yyjson_obj_get(item, "window");
       if (!yyjson_is_arr(region) || yyjson_arr_size(region) != patch.window.size()) return false;
       for (unsigned j = 0; j < patch.window.size(); ++j) {

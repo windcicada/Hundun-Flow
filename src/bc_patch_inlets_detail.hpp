@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
-// Cold-only imported geometry, velocity windows and inlet binding.
+// Imported geometry, velocity windows and mass-flow inlet binding.
 #pragma once
 
+#include "bc_swirl_detail.hpp"
 #include "ibm.hpp"
 #include "physics.hpp"
 
@@ -72,6 +73,9 @@ struct CompiledPatchInlets {
   bool inline_windows{}, prescribed_flux{};
   std::vector<double> sound_speed;
   std::array<std::vector<std::int32_t>, 6U> face_patch;
+  // Allocated only on owned planes with a spatial mass inlet. Other
+  // windows continue to use their original per-window direction.
+  std::array<std::vector<Real3>, 6U> face_direction;
   std::vector<double> global_area;
   std::vector<double> inlet_enthalpy;
   std::vector<double> inlet_density;
@@ -221,6 +225,12 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
           if (topology && !topology->is_fluid_global(p)) continue;
           if (entry!=-1) return {StatusCode::invalid_case,15908U};
           entry=static_cast<std::int32_t>(i);
+          if(inlet.swirl) {
+            auto& directions=plan.face_direction[f];
+            if(directions.empty()) directions.resize(plan.face_patch[f].size());
+            if(!inlet_direction(*inlet.swirl,geometry,f,u0+x,v0+y,directions[std::size_t(y)*nu+x]))
+              return {StatusCode::invalid_case,15908U};
+          }
           if(inlet.boundary.flow_kind==BoundaryKind::mass_flow_inlet)
             plan.local_capacity[i]+=area(p,f);
         }

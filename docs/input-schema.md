@@ -470,6 +470,15 @@ the parent inlet. No label file or mass-flow rescaling is used for these
 velocity windows. The existing file-based mass-flow and immersed patch
 contracts are separate. See the [physical input](combustor.md) for SI units.
 
+A metered inlet uses inline mass-flow windows for all exposed cells, including
+the remainder of the parent opening. A window may have a
+[`swirl` profile](combustor.md#solid-body) alongside `boundary`. Its direction
+in `boundary` is the unit inward normal. The profile defines the tangential
+direction at each global face centre. The wire envelope keeps its original
+payload codes for absent and constant windows and uses code 2 for profiled
+windows. Profile parameters participate in checkpoint identity. The density
+input stores the same object alongside `condition` on fixed grid patches.
+
 `boundaries` has exactly six keys: `x_min`, `x_max`, `y_min`, `y_max`,
 `z_min`, and `z_max`. Each value is a closed boundary-face object with exactly
 these fields:

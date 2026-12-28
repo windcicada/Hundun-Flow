@@ -29,6 +29,14 @@ void triple(std::ostream& out,const XYZ& v) {
   out<<'['<<v.x<<','<<v.y<<','<<v.z<<']';
 }
 
+// The physical inlet profile travels with each disjoint metered window.
+inline void inlet_profile(std::ostream& out,const State& state) {
+  if(!state.supply || !state.supply->swirl) return;
+  const auto& s=*state.supply->swirl;
+  out<<R"(,"swirl":{"type":"solid_body","center_m":[)"<<s.center_m[0]<<','<<s.center_m[1]
+     <<R"(],"radius_m":)"<<s.radius_m<<R"(,"tangential_to_normal":)"<<s.tangential_to_normal<<'}';
+}
+
 inline void chemistry_controls(std::ostream& out,const GasTolerances& t) {
   if(t.defaults()) {
     // Preserve existing prepared files, including the decimal spelling.
