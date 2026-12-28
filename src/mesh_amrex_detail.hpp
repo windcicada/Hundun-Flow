@@ -98,7 +98,7 @@ class GasHierarchy final : public ax::AmrCore {
 
   // nvcc requires the enclosing functions of extended device lambdas to
   // be accessible. This adapter is private to the implementation.
-  bool indicators(ax::MultiFab& features,ax::MultiFab& mean_pressure);
+  bool indicators(ax::MultiFab& features,ax::MultiFab& restricted);
   void MakeNewLevelFromCoarse(int,double,const ax::BoxArray&,const ax::DistributionMapping&) override;
   double rate(int,unsigned);
   bool faces(int,unsigned,bool,GasStage);

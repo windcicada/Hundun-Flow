@@ -141,7 +141,7 @@ bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
 #else
   const auto ns=std::size_t(width-5);
   ax::MultiFab child;
-  if(finestLevel()) child.define(boxArray(1),DistributionMap(1),1,0);
+  if(finestLevel()) child.define(boxArray(1),DistributionMap(1),mean.nComp(),0);
   int failed{};
   for(int l=0;l<=finestLevel();++l) {
     const auto& state=levels[l].state;
@@ -162,7 +162,11 @@ bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
           v.velocity=face.velocity;
           value.sound_speed=face.sound_speed;
         } else if(!input.gas.recover(cell(a,i,{scratch.data(),ns}),value)) {failed=1;break;}
-        if(l) { b(i)=v.pressure_pa;continue; }
+        if(l) {
+          b(i)=v.pressure_pa;
+          if(input.grid.reaction) b(i,1)=v.temperature_k;
+          continue;
+        }
         b(i,rho)=a(i,0);
         b(i,pressure)=v.pressure_pa;
         b(i,temperature)=v.temperature_k;
@@ -176,7 +180,27 @@ bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
   }
   ax::ParallelDescriptor::ReduceIntMax(failed);
   if(failed) return false;
-  if(finestLevel()) ax::average_down(child,mean,0,1,refRatio(0));
+  if(finestLevel()) {
+    const auto ratio=refRatio(0);
+    // The restricted mean can be uniform even across reacting hot and
+    // cold children. Give each sibling the same range so the existing
+    // restriction exchanges the jump with the owner of the coarse cell.
+    if(input.grid.reaction) for(ax::MFIter m(child);m.isValid();++m) {
+      const auto b=child.array(m);
+      const auto parents=ax::coarsen(m.validbox(),ratio);
+      for(ax::BoxIterator it(parents);it.ok();++it) {
+        const auto box=ax::refine(ax::Box(it(),it()),ratio);
+        double low=b(box.smallEnd(),1),high=low;
+        for(ax::BoxIterator j(box);j.ok();++j) {
+          low=std::min(low,b(j(),1));
+          high=std::max(high,b(j(),1));
+        }
+        const double jump=(high-low)/low;
+        for(ax::BoxIterator j(box);j.ok();++j) b(j(),1)=jump;
+      }
+    }
+    ax::average_down(child,mean,0,mean.nComp(),ratio);
+  }
 #endif
   q.FillBoundary(Geom(0).periodicity());
   return true;
@@ -214,8 +238,13 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
   {
     const auto& base=levels[0].state;
     ax::MultiFab features(base.boxArray(),base.DistributionMap(),fraction+width-5,1);
-    ax::MultiFab pressure_mean(base.boxArray(),base.DistributionMap(),1,0);
-    if(!indicators(features,pressure_mean)) return invalid;
+#ifdef AMREX_USE_GPU
+    constexpr int samples=1;
+#else
+    const int samples=input.grid.reaction?2:1;
+#endif
+    ax::MultiFab restricted(base.boxArray(),base.DistributionMap(),samples,0);
+    if(!indicators(features,restricted)) return invalid;
 #ifdef AMREX_USE_GPU
     const auto pinned=ax::MFInfo().SetArena(ax::The_Pinned_Arena());
     ax::MultiFab q(base.boxArray(),base.DistributionMap(),features.nComp(),1,pinned);
@@ -225,7 +254,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
     if(had_fine) {
       mean.define(base.boxArray(),base.DistributionMap(),1,0,pinned);
       selected.define(base.boxArray(),base.DistributionMap(),1,0,pinned);
-      ax::dtoh_memcpy(mean,pressure_mean);
+      ax::dtoh_memcpy(mean,restricted);
       ax::dtoh_memcpy(selected,leaf);
     }
     ax::Gpu::streamSynchronize();
@@ -235,7 +264,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
     }
 #else
     auto& q=features;
-    auto& mean=pressure_mean;
+    auto& mean=restricted;
     auto& selected=leaf;
 #endif
     for(ax::MFIter m(q);m.isValid();++m) {
@@ -249,7 +278,8 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
         const double t=state(i,temperature);
         if(input.grid.reaction && t>=GasReaction::minimum_k && t<=GasReaction::maximum_k)
           ++active[id];
-        const auto jumps=indicators_at(state,i,g,q.nComp());
+        auto jumps=indicators_at(state,i,g,q.nComp());
+        if(covered && samples>1) jumps[0]=std::max(jumps[0],p(i,1));
         for(int k=0;k<3;++k) if(jumps[k]>=plan.refine_jump) ++counts[k];
         const double jump=*std::max_element(jumps.begin(),jumps.end());
         if(jump>=plan.refine_jump) tiles.tag(i,radius,g,mark);

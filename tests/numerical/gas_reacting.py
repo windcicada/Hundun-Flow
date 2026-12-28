@@ -113,6 +113,43 @@ def check(folder):
     return pdf, used, loss, mixed
 
 
+def thermal_pair(work, args):
+    """Identical fuel and pressure must not conceal an existing hot layer."""
+    gas = setup()
+    h = DX
+    hot, cold = 1650., 1450.
+    state = dict(gas["initial"], temperature_k=2.*hot*cold/(hot+cold), velocity_m_s=[0.]*3)
+    mesh = dict(block_cells=8, fine=dict(lower=[4, 0, 0], upper=[12, 1, 1]),
+                adapt=dict(interval=4, hold=0, refine=.03, coarsen=.015,
+                           max_fuel_variance_loss=1.e-8),
+                pdf=dict(fields=2, model="iem", seed=476, fuel="H2", oxidizer="O2",
+                         pair_spread=0., c_phi=2.))
+    gas.pop("turbulence")
+    gas.update(cells=[16, 1, 1], length_m=[16*h, h, h], initial=state, amr=mesh,
+               boundaries={side: dict(type="periodic") for side in ("x-", "x+")})
+    layers = [dict(lo_m=[i*h/2, 0., 0.], hi_m=[(i+1)*h/2, h, h],
+                   state=dict(state, temperature_k=hot if i%2 else cold)) for i in range(8, 24)]
+    for name, regions in (("layers", layers), ("uniform", [])):
+        case, out = work / (name+"-in"), work / name
+        case.mkdir()
+        (case / "supersonic.json").write_text(json.dumps(dict(gas, regions=regions)))
+        with (work / (name+".log")).open("w") as stream:
+            subprocess.run([args.launcher, "-n", "2", str(args.binary.resolve()), "run",
+                            str(case), "--output", str(out), "--steps", "1",
+                            "--max-dt", "2.5e-7", "--diagnostics-interval", "1"],
+                           stdout=stream, stderr=subprocess.STDOUT, check=True)
+        first = rows(out / "regrid.csv")[0]
+        if regions:
+            require(float(first["thermal"]) == .5 and float(first["coverage"]) >= .5,
+                    "hot subcells lost")
+            before, after = rows(out / "pdf_remap.csv")[:2]
+            rate = float(before["rate_f_kg_s"])
+            require(rate < 0. and math.isclose(rate, float(after["rate_f_kg_s"]), rel_tol=1.e-11),
+                    "startup regrid changed hydrogen rate")
+        else:
+            require(float(first["coverage"]) == 0., "uniform state overrefined")
+
+
 def exercise(work, args):
     case, live, rest, view = (work / key for key in ("in", "live", "rest", "result"))
     case.mkdir()
@@ -130,6 +167,7 @@ def exercise(work, args):
             subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=True)
         return check(folder)
 
+    thermal_pair(work, args)
     pdf, fuel, loss, mixed = run(2, live, 0)
     resume, after, _, _ = run(1, rest, CHECKPOINT)
     require(math.isclose(fuel, after, rel_tol=1.e-11), "fuel budget after restart")
