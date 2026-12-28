@@ -2,6 +2,7 @@
 #pragma once
 
 #include "data_feed_detail.hpp"
+#include "chem_stoich_detail.hpp"
 #include "portable.hpp"
 #include <cstdio>
 #include <numeric>
@@ -34,14 +35,7 @@ struct FuelMap {
 
   // Elemental oxygen demand for the CHO Bilger convention, kmol/kg.
   static double beta(const portable::GasIdentity& gas, std::size_t k) noexcept {
-    const auto n=gas.element_names.size();
-    double value=0;
-    for (std::size_t j=0;j<n;++j) {
-      const auto& e=gas.element_names[j];
-      const double factor=e=="C" ? 2. : e=="H" ? .5 : e=="O" ? -1. : 0.;
-      value+=factor*gas.element_counts[k*n+j]/gas.molecular_weights_kg_per_kmol[k];
-    }
-    return value;
+    return oxygen_demand(gas,k);
   }
   // The oxidizer reference is supplied by the TCR model. The stream
   // includes all diluents, even when none of them activates a reactor.

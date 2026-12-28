@@ -38,6 +38,11 @@ struct Stream {
   std::vector<std::string> combustibles;
 };
 
+struct Premix {
+  std::string fuel,oxidizer;
+  double phi{},stoich_ratio{},fuel_fraction{};
+};
+
 struct MassInlet {
   Real3 direction{};
   double rate_kg_s{}, flux_kg_m2_s{};
@@ -113,6 +118,8 @@ struct Setup {
   std::vector<double> elements,reference_h;
   double reference_temperature{};
   std::map<std::string, Stream> streams;
+  std::map<std::string, Premix> premixes;
+  std::vector<double> oxygen_demand; // kmol of O atoms per kg, transport order
   State initial;
   std::vector<Region> regions;
   Startup startup;
@@ -137,6 +144,7 @@ struct Setup {
 };
 
 using Path=std::filesystem::path;
+void prepare_mixtures(Setup& s,const portable::GasIdentity& gas);
 void prepare_inlets(const CartesianMeshSpec& mesh,Setup& setup,
                     std::string_view fluid={});
 void prepare_obstacles(yyjson_val* spec,const Path& root,const Path& staging,

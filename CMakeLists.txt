@@ -288,6 +288,7 @@ set(hundun_solver_sources
   src/app_gas.cpp
   src/app_prepare.cpp
   src/io_combustor.cpp
+  src/io_mixture.cpp
   src/io_obstacles.cpp
   src/io_inlet.cpp
   src/io_spray_input.cpp

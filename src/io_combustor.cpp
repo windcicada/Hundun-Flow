@@ -217,6 +217,11 @@ void mixtures(Value obj,Setup& s) {
   Value key{},v{};
   yyjson_obj_foreach(obj,i,n,key,v) {
     const auto id=name(key);
+    if(object_has_exact_keys(v,{"fuel_stream","oxidizer_stream","equivalence_ratio"})) {
+      s.premixes.emplace(id,Premix{label(v,"fuel_stream"),label(v,"oxidizer_stream"),
+                                   positive(v,"equivalence_ratio")});
+      continue;
+    }
     auto* active=yyjson_obj_get(v,"combustibles");
     auto* amounts=yyjson_obj_get(v,"composition");
     require(yyjson_is_obj(amounts) && (active ?
@@ -445,6 +450,7 @@ Setup read_setup(const Path& input,const Path& staging) {
   GasMechanism gas;
   material(yyjson_obj_get(root,"mechanism"),input.parent_path(),staging,s,gas);
   mixtures(yyjson_obj_get(root,"streams"),s);
+  prepare_mixtures(s,gas.provider()->gas_identity());
   s.initial=state(yyjson_obj_get(root,"initial"),s,"initial");
   CartesianMeshSpec mesh;
   grid(yyjson_obj_get(root,"mesh"),input.parent_path(),staging,s,mesh);

@@ -89,6 +89,22 @@ void write_common(const Setup& s,const Path& staging) {
     first=false;
   }
   meta<<'}';
+  if(!s.premixes.empty()) {
+    meta<<R"(,"oxygen_demand_kmol_atoms_kg":[)";
+    for(std::size_t k=0;k<s.oxygen_demand.size();++k) meta<<(k?",":"")<<s.oxygen_demand[k];
+    meta<<R"(],"premixes":{)";
+    bool initial_pair=true;
+    for(const auto& [label,mix]:s.premixes) {
+      meta<<(initial_pair?"":",")<<quote(label)
+          <<R"(:{"fuel_stream":)"<<quote(mix.fuel)
+          <<R"(,"oxidizer_stream":)"<<quote(mix.oxidizer)
+          <<R"(,"equivalence_ratio":)"<<mix.phi
+          <<R"(,"stoich_oxidizer_fuel_mass_ratio":)"<<mix.stoich_ratio
+          <<R"(,"fuel_stream_mass_fraction":)"<<mix.fuel_fraction<<'}';
+      initial_pair=false;
+    }
+    meta<<'}';
+  }
   output_map(meta,s);
   const auto& initial=s.startup;
   meta<<R"(,"startup":{"stream":)"<<quote(s.initial.stream)
