@@ -281,13 +281,36 @@ python3 -B tools/combustor_fields.py density density-out --ports-run density-out
 
 使用 AMReX 时，第二个位置参数给出投影结果目录，`--ports-run` 始终给原生输出目录。读入器核对时间、端口编号、面积和进出量，不能用相同网格上的另一工况替代配套结果。
 
+### 按接受步核查组分和元素
+
+两个求解器在流场输出步或诊断步写 `species_step.csv`。每个物种每步一行，含闭合物种。先用 `--exchange-run` 读目标步，一次完整推进的时间宽度是该行的 `dt_s`。要比较两帧库存，请将 `run.diagnostics_interval` 设为 1，并指定已保存的较早帧。如下命令核对从第 1 步末到第 2 步末的变化。AMR 的第二个位置参数仍用 `amr_view` 的投影目录，`--exchange-run` 与 `--spray-run` 指向原生输出。
+
+```bash
+python3 -B tools/combustor_fields.py pressure pressure-out --step 2 --exchange-run pressure-out --balance-from 1
+python3 -B tools/combustor_fields.py density density-out --step 2 --exchange-run density-out --balance-from 1
+```
+
+| 量 | 意义，单位均为 kg |
+| --- | --- |
+| `net_transport_kg` | 气相离散输运净流入，包含边界扩散和实际采用的通量修正。 |
+| `phase_kg` | 本步从液滴沉积到气相的物种质量。单独注入的液滴尚未进入气相。 |
+| `reaction_kg` | 气相化学净生成。负值表示净消耗。 |
+| `inventory_change_kg` | 末帧减起始帧的气相库存，只在给出较早帧时计算。 |
+| `defect_kg` | 库存变化减去前三项之和。保留原值。 |
+
+压力基 `cn_be` 用最终校正后载体密度加权的实际物种源和输运通量。密度基 `strang_cv` 汇总两次定容反应半步及实际接受的 RK 输运，AMR 只计有效网格。闭合物种按总质量约束补足。旧的 `diagnostics.jsonl` 内压力基组分源用 kg/s，密度基 `balance.csv` 记录从统计起点累计的变化。两者都保留原有含义。
+
+[收支工具](../tools/combustor_balance.py)核对相名、机理摘要、物种、时间范围和记录完整性。它从 `material.json` 读取以 `species` 为序的元素质量分数矩阵，汇总气相元素库存及各项变化。`inlet_combustibles` 只累计入口中明确声明的可燃组分，同一物种只算一次。`vapor` 单列蒸气沉积和净化学消耗，当其也在气相燃料中时不要重复累加。无反应或无该组分时不要用接近零的净消耗作相对误差分母。
+
+`reaction_heat_at_reference_j` 用各物种在同一参考温度下的纯物质比焓乘以相应的化学净生成量，求和后取反。取 300 K 或机理有效温区内离它最近的温度。该量适合在同一机理和参考温度下核对化学转化。实际温度下的瞬时释热率、反应中温度变化和相间携能需要各自计算。跨步汇总要求每个接受步的表都存在，不能将稀疏输出或不同运行目录直接拼接。已有旧清单缺少机理元素表时，原有读场方式仍然可用。
+
 ## 数值方法和适用范围
 
 | 项目 | `pressure` | `density` |
 | --- | --- | --- |
 | 原生输入 | `case.json` 和 `thermophysics.d` | `supersonic.json` |
 | 更新方法 | CN/BE，压力修正与焓方程 | 全速域 MUSCL、SSP-RK3，守恒总能 |
-| 入口 | 指定速度和温度，由压力系统求静压 | 外部状态与内部出射特征共同确定 |
+| 入口 | 速度或质量流量、静温与组成，压力系统求静压 | 特征外状态，或质量流量、静温与组成加内侧出射特征 |
 | 化学 | 平均组分有限速率，按区间积分 | 定容积分与输运分裂 |
 | 分子输运 | `mixture` 随状态查询黏度和导热系数，组分扩散使用 Schmidt 数 | 随状态查询混合平均输运 |
 | 接续 | 使用该目录的原生 `Restart` | 指定同算例的 `Restart/s步号` |

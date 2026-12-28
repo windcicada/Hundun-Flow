@@ -54,7 +54,26 @@ void write_common(const Setup& s,const Path& staging) {
   for(std::size_t i=0;i<s.names.size();++i) meta<<(i?",":"")<<quote(s.names[i]);
   meta<<R"(],"molecular_weights_kg_kmol":[)";
   for(std::size_t i=0;i<s.weights.size();++i) meta<<(i?",":"")<<s.weights[i];
-  meta<<R"(],"streams":{)";
+  meta<<R"(],"reference_temperature_k":)"<<s.reference_temperature
+      <<R"(,"reference_enthalpy_j_kg":[)";
+  for(std::size_t k=0;k<s.names.size();++k) meta<<(k?",":"")<<s.reference_h[k];
+  meta<<R"(],"element_mass_fractions":{)";
+  for(std::size_t e=0;e<s.element_names.size();++e) {
+    meta<<(e?",":"")<<quote(s.element_names[e])<<":[";
+    for(std::size_t k=0;k<s.names.size();++k)
+      meta<<(k?",":"")<<s.elements[e*s.names.size()+k];
+    meta<<']';
+  }
+  meta<<R"(},"combustibles":{)";
+  bool start=true;
+  for(const auto& [label,stream]:s.streams) if(!stream.combustibles.empty()) {
+    meta<<(start?"":",")<<quote(label)<<":[";
+    start=false;
+    for(std::size_t k=0;k<stream.combustibles.size();++k)
+      meta<<(k?",":"")<<quote(stream.combustibles[k]);
+    meta<<']';
+  }
+  meta<<R"(},"streams":{)";
   bool first=true;
   for(const auto& [label,stream]:s.streams) {
     meta<<(first?"":",")<<'\n'<<quote(label)<<':';

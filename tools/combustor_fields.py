@@ -2,6 +2,7 @@
 """Read the cell-centred fields of a prepared Cartesian gas case, one MPI piece at a time.
 
 Usage: python3 tools/combustor_fields.py CASE RUN [--step N] [--spray-run NATIVE_OUTPUT] [--ports-run NATIVE_OUTPUT]
+       [--exchange-run NATIVE_OUTPUT [--balance-from STEP]]
 Requires NumPy and VTK Python. Printed JSON uses SI and the mechanism species names.
 """
 import argparse
@@ -274,7 +275,8 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
     return result
 
 
-def inventory(case, run, step=None, spray_run=None, ports_run=None):
+def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run=None,
+              balance_from=None):
     meta = json.loads((case / "material.json").read_text(encoding="utf-8"))
     if hashlib.sha256((case / "mechanism.yaml").read_bytes()).hexdigest() != meta["mechanism_sha256"]:
         raise ValueError("mechanism does not match material.json")
@@ -323,6 +325,20 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None):
         summary["solid_cells"] = seen.size - active_count
     if np.count_nonzero(seen) != active_count or summary["cells"] != active_count:
         raise ValueError("incomplete or duplicate fluid cell coverage")
+    if "element_mass_fractions" in meta or exchange_run is not None:
+        if __package__:
+            from .combustor_balance import element_mass, exchange
+        else:
+            from combustor_balance import element_mass, exchange
+        if "element_mass_fractions" not in meta:
+            raise ValueError("prepare the material with element metadata before using --exchange-run")
+        summary["element_mass_kg"] = element_mass(
+            meta, {k: v["mass_kg"] for k, v in summary["species"].items()})
+    if balance_from is not None and (exchange_run is None or not 0 <= balance_from < n):
+        raise ValueError("--balance-from needs --exchange-run and an earlier output frame")
+    if exchange_run is not None:
+        earlier = inventory(case, run, balance_from) if balance_from is not None else None
+        summary["exchange"] = exchange(exchange_run, meta, summary, earlier)
     if spray_run is not None:
         if "spray" not in meta:
             raise ValueError("no liquid in this case")
@@ -340,5 +356,8 @@ if __name__ == "__main__":
     cli.add_argument("--step", type=int)
     cli.add_argument("--spray-run", type=Path, help="native directory with accepted droplets and feeds")
     cli.add_argument("--ports-run", type=Path, help="native directory with ports.csv")
+    cli.add_argument("--exchange-run", type=Path, help="native directory with species_step.csv")
+    cli.add_argument("--balance-from", type=int, help="earlier saved step for an interval budget")
     args = cli.parse_args()
-    print(json.dumps(inventory(args.case, args.run, args.step, args.spray_run, args.ports_run), indent=2, allow_nan=False))
+    print(json.dumps(inventory(args.case, args.run, args.step, args.spray_run, args.ports_run,
+                               args.exchange_run, args.balance_from), indent=2, allow_nan=False))

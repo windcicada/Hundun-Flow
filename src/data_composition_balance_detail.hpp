@@ -16,7 +16,7 @@ namespace hundun::detail {
 class CompositionBalanceLedger {
  public:
   enum Term : unsigned { accepted, current, temporal, transport, pressure,
-                         noise, mixing, chemistry, advective, density_update, transport_residual, term_count };
+                         noise, mixing, chemistry, phase, advective, density_update, transport_residual, term_count };
   using Row = std::array<long double, term_count>;
   Status initialize(const portable::GasIdentity& identity,
       Span<const std::size_t> mapping, std::size_t dependent,
@@ -80,7 +80,7 @@ class CompositionBalanceLedger {
         row.storage_roundoff_bound<0)return false;
     double scale=1e-30;
     for(double value : {row.temporal_rate,row.transport_outflow,row.pressure_outflow,
-        row.noise_source,row.mixing_source,row.chemistry_source,row.advective_conversion,
+        row.noise_source,row.mixing_source,row.chemistry_source,row.phase_source,row.advective_conversion,
         row.density_update,row.transport_equation_residual}) {
       if(!std::isfinite(value))return false;
       scale=std::max(scale,std::abs(value));
@@ -206,9 +206,9 @@ class CompositionBalanceLedger {
  private:
   static Status invalid() noexcept { return {StatusCode::invalid_plan,17861}; }
   static void report(DriverCompositionBalance& out,const Row& row,long double bound) noexcept {
-    const long double defect=row[temporal]+row[transport]+row[pressure]-row[noise]-row[mixing]-row[chemistry];
+    const long double defect=row[temporal]+row[transport]+row[pressure]-row[noise]-row[mixing]-row[chemistry]-row[phase];
     long double scale=1e-30L;
-    for (unsigned t=temporal;t<=chemistry;++t) scale=std::max(scale,std::abs(row[t]));
+    for (unsigned t=temporal;t<=phase;++t) scale=std::max(scale,std::abs(row[t]));
     out.accepted_inventory=static_cast<double>(row[accepted]);
     out.current_inventory=static_cast<double>(row[current]);
     out.temporal_rate=static_cast<double>(row[temporal]);
@@ -217,6 +217,7 @@ class CompositionBalanceLedger {
     out.noise_source=static_cast<double>(row[noise]);
     out.mixing_source=static_cast<double>(row[mixing]);
     out.chemistry_source=static_cast<double>(row[chemistry]);
+    out.phase_source=static_cast<double>(row[phase]);
     out.defect=static_cast<double>(defect);
     out.advective_conversion=static_cast<double>(row[advective]);
     out.density_update=static_cast<double>(row[density_update]);

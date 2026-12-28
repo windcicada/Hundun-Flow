@@ -553,7 +553,7 @@ struct DriverCompositionBalance {
   // Species use kg and kg/s; elements use kmol(atoms) and kmol(atoms)/s.
   double accepted_inventory{}, current_inventory{}, temporal_rate{};
   double transport_outflow{}, pressure_outflow{};
-  double noise_source{}, mixing_source{}, chemistry_source{};
+  double noise_source{}, mixing_source{}, chemistry_source{}, phase_source{};
   double defect{}, relative_defect{};
   double storage_roundoff_bound{}; // Same rate units as defect.
   double advective_conversion{}, density_update{}, transport_equation_residual{};

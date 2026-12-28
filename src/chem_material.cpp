@@ -90,7 +90,8 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
     m->mass.resize(n);
     m->diffusion.resize(n);
     m->rates.resize(n);
-    std::vector<double> enthalpies(n);
+    std::vector<double> enthalpies(n),pure_h(n);
+    reference_temperature_=std::clamp(300.,spec.minimum_temperature,spec.maximum_temperature);
     for(std::size_t i=0;i<n;++i) {
       const auto& p=table.species[i];
       auto& s=spec.species[i];
@@ -121,7 +122,7 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
       s.source_cp_over_r=cp;
       // The shared material descriptor requires finite pure reference values.
       // Face transport uses the mixture provider at the actual state.
-      const double ref=std::clamp(300.,spec.minimum_temperature,spec.maximum_temperature);
+      const double ref=reference_temperature_;
       m->mass[i]=1.;
       portable::GasQuery q{{0,1,1},m->backend->composition().fingerprint,
           portable::GasStateCoordinates::pressure_temperature,101325.,0.,ref,m->mass.data(),n};
@@ -129,6 +130,7 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
       // here would evaluate a vanishing denominator for the bulk species.
       portable::GasQueryOutput props{{},m->diffusion.data(),enthalpies.data(),m->rates.data(),n};
       if(m->backend->query_sample(q,props)!=portable::Status::success) return kGas;
+      pure_h[i]=props.sample.enthalpy_j_per_kg;
       s.viscosity_reference=props.sample.viscosity_pa_s;
       s.conductivity=props.sample.conductivity_w_per_m_k;
       m->mass[i]=0.;
@@ -138,11 +140,15 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
     weights_.resize(n);
     diffusivities_.resize(n);
     names_.resize(n);
+    reference_h_.resize(n);
     for(std::size_t k=0;k<n;++k) {
       const auto& species=spec.species[m->map[k]];
       weights_[k]=species.molecular_weight;
       names_[k]=species.stable_name;
+      reference_h_[k]=pure_h[m->map[k]];
     }
+    element_names_.resize(thermo.nElements());
+    for(std::size_t e=0;e<thermo.nElements();++e) element_names_[e]=thermo.elementName(e);
     elements_.resize(n*thermo.nElements());
     for(std::size_t e=0;e<thermo.nElements();++e)
       for(std::size_t k=0;k<n;++k)

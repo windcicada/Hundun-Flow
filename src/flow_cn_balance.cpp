@@ -274,8 +274,8 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
   if (!status)
     return status;
   double balance_s = MPI_Wtime() - balance_begin, max_balance_s{};
-  if(!dual_esf && (product.reaction.interval_enabled() || product.reaction.mixing_enabled()) &&
-     !product.spray.enabled()) {
+  if(!dual_esf && (product.reaction.interval_enabled() ||
+      (product.reaction.mixing_enabled() && !product.spray.enabled()))) {
     using Ledger=detail::CompositionBalanceLedger;
     Ledger mean_ledger;
     status=mean_ledger.initialize(product.reaction.gas_identity(),
@@ -294,12 +294,20 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
       const double volume=detail::cell_volume(product.equations.kernels(),c);
       const double before=rho_history.accepted.unchecked(c,0),after=trial_density.unchecked(c,0);
       mean_ledger.add_total_storage(volume,before,after);
+      // Independent gas-phase deposition is registered separately from
+      // homogeneous chemistry. The last species follows total phase mass.
+      if(product.spray.enabled())
+        mean_ledger.add_total(Ledger::phase,static_cast<long double>(volume)*
+            spray_mass.unchecked(c,0));
       for(std::size_t j=0;j<run.species_trial.size();++j) {
         mean_ledger.add_storage(j,volume,before,after,
             run.species_history[j].accepted.unchecked(c,0),run.species_trial[j].unchecked(c,0));
         // Record the actual registered source: reweighted interval
         // chemistry or the accepted-state PaSR source. Do not infer
         // chemistry or transport from a residual closure identity.
+        if(product.spray.enabled())
+          mean_ledger.add(j,Ledger::phase,static_cast<long double>(volume)*
+              spray_sources[j].unchecked(c,0));
         mean_ledger.add(j,Ledger::chemistry,static_cast<long double>(volume)*
             chemistry.data[j].explicit_source_density.unchecked(c,0));
       }

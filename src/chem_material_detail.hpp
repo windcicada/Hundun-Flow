@@ -37,13 +37,18 @@ class GasMechanism {
   portable::GasQueryProvider* provider() const noexcept;
   const std::vector<std::string>& names() const noexcept { return names_; }
   const std::vector<double>& elements() const noexcept { return elements_; }
+  const std::vector<std::string>& element_names() const noexcept { return element_names_; }
+  const std::vector<double>& reference_h() const noexcept { return reference_h_; }
+  double reference_temperature() const noexcept { return reference_temperature_; }
   const std::vector<double>& weights() const noexcept { return weights_; }
   const std::vector<double>& diffusivities() const noexcept { return diffusivities_; }
 
  private:
   struct Model;
   std::shared_ptr<Model> model_;
-  std::vector<std::string> names_;
+  std::vector<std::string> names_,element_names_;
+  std::vector<double> reference_h_;
+  double reference_temperature_{};
   std::vector<double> weights_,diffusivities_,elements_;
 };
 

@@ -198,6 +198,9 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
   if(!agreed(failed)) return false;
   // Every drop saw the same immutable gas step. No deposit is consumed
   // twice, even if several parcels share a cell or the step is retried.
+  // Count actual deposits, not the difference of two cumulative histories.
+  // A retried attempt replaces the previous deposit.
+  run.step.vapor_mass_kg=0.;
   for(const auto& transfer:pending) {
     const auto& loc=transfer.where;
     const auto& g=Geom(loc.level);
@@ -205,6 +208,7 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
     const double volume=g.CellSize(0)*g.CellSize(1)*g.CellSize(2);
     for(int k=0;k<5;++k) a(loc.cell,k)+=transfer.value[k]/volume;
     if(std::size_t(cfg.vapor)<ns) a(loc.cell,5+cfg.vapor)+=transfer.value[0]/volume;
+    run.step.vapor_mass_kg+=transfer.value[0];
     add(flight[Pool::gas],transfer.value);
   }
   if(finestLevel()) average(3);

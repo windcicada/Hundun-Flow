@@ -80,6 +80,9 @@ struct Setup {
   ThermophysicalSpec thermo;
   std::vector<std::string> names;
   std::vector<double> weights;
+  std::vector<std::string> element_names;
+  std::vector<double> elements,reference_h;
+  double reference_temperature{};
   std::map<std::string, Stream> streams;
   State initial;
   Int3 cells{};

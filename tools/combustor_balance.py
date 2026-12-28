@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Accepted-step gas budgets shared by the two prepared combustor solvers."""
+import csv
+import math
+
+
+COLUMNS = ("net_transport_kg", "phase_kg", "reaction_kg")
+
+
+def _same_time(a, b):
+    return math.isclose(a, b, rel_tol=3e-14, abs_tol=1.e-17)
+
+
+def _amounts(path, meta, start, end, begin_time, end_time):
+    """Require one complete accepted record per step, including the closure."""
+    names = meta["species"]
+    sample = {"pressure": "cn_be", "density": "strang_cv"}[meta["solver"]]
+    totals = {k: [0., 0., 0.] for k in names}
+    seen = set()
+    last, previous, duration, interval = start, begin_time, 0., None
+    with path.open(newline="", encoding="utf-8") as file:
+        for row in csv.DictReader(file):
+            step = int(row["step"])
+            if not start < step <= end:
+                continue
+            species = row["species"]
+            time, dt = float(row["time_s"]), float(row["dt_s"])
+            if (species not in totals or row["sample"] != sample or
+                    row["mechanism_sha256"] != meta["mechanism_sha256"] or
+                    row["phase"] != meta["phase"]):
+                raise ValueError(f"unmatched phase, species or solver in {path} step {step}")
+            if step != last:
+                if (step != last + 1 or (last != start and len(seen) != len(names)) or
+                        not math.isfinite(time) or not math.isfinite(dt) or dt <= 0. or
+                        (previous is not None and not _same_time(previous + dt, time))):
+                    raise ValueError(f"missing or discontinuous interval before step {step}")
+                seen.clear()
+                last, previous, interval = step, time, dt
+                duration += dt
+            if species in seen or time != previous or dt != interval:
+                raise ValueError(f"ambiguous species interval at {step}")
+            seen.add(species)
+            for j, field in enumerate(COLUMNS):
+                value = float(row[field])
+                if not math.isfinite(value):
+                    raise ValueError(f"invalid amount for {species} in step {step}")
+                totals[species][j] += value
+    if last <= start or last != end or len(seen) != len(names) or not _same_time(previous, end_time):
+        raise ValueError("incomplete step or output and species times differ")
+    return duration, {k: dict(zip(COLUMNS, row)) for k, row in totals.items()}
+
+
+def element_mass(meta, amounts):
+    """Apply the mechanism's original atom table in the declared species order."""
+    names = meta["species"]
+    if not meta["element_mass_fractions"] or any(
+            len(v) != len(names) for v in meta["element_mass_fractions"].values()):
+        raise ValueError("element table and species order differ")
+    return {e: math.fsum(w * amounts[k] for k, w in zip(names, values))
+            for e, values in meta["element_mass_fractions"].items()}
+
+
+def exchange(run, meta, final, initial=None):
+    end = final["step"]
+    start = initial["step"] if initial else end - 1
+    if start < 0 or start >= end:
+        raise ValueError("choose a saved starting step before the final step")
+    duration, species = _amounts(run / "species_step.csv", meta, start, end,
+                                 initial["time_s"] if initial else None, final["time_s"])
+    if initial:
+        for name, row in species.items():
+            observed = final["species"][name]["mass_kg"] - initial["species"][name]["mass_kg"]
+            row["inventory_change_kg"] = observed
+            row["defect_kg"] = observed - math.fsum(row[c] for c in COLUMNS)
+    cols = list(next(iter(species.values())))
+    mass = {}
+    elements = {e: {} for e in meta["element_mass_fractions"]}
+    for col in cols:
+        values = {k: v[col] for k, v in species.items()}
+        mass[col] = math.fsum(values.values())
+        for e, value in element_mass(meta, values).items():
+            elements[e][col] = value
+    # The same thermochemical reference is used for every inlet and both
+    # solvers. This is a reference-state conversion, not instantaneous HRR.
+    reaction = {name: row["reaction_kg"] for name, row in species.items()}
+    if len(meta["species"]) != len(meta["reference_enthalpy_j_kg"]):
+        raise ValueError("enthalpy table and species order differ")
+    heat = -math.fsum(h * reaction[name] for name, h in
+                      zip(meta["species"], meta["reference_enthalpy_j_kg"]))
+    result = dict(first_step=start+1, last_step=end, duration_s=duration,
+                  species=species, elements=elements, mass=mass,
+                  reference_temperature_k=meta["reference_temperature_k"],
+                  reaction_heat_at_reference_j=heat)
+    used = {face["stream"] for face in meta["boundaries"].values() if face["type"] == "inlet"}
+    used.update(p["stream"] for p in meta.get("inlet_patches", []))
+    fuels = sorted({k for stream in used for k in meta["combustibles"].get(stream, [])})
+    if fuels:
+        kg = -math.fsum(reaction[k] for k in fuels)
+        result["inlet_combustibles"] = dict(species=fuels, net_consumption_kg=kg,
+                                              mean_net_consumption_kg_s=kg/duration)
+    if "spray" in meta:
+        vapor = meta["spray"]["vapor"]
+        result["vapor"] = dict(species=vapor, transfer_kg=species[vapor]["phase_kg"],
+                                net_consumption_kg=-reaction[vapor])
+    return result

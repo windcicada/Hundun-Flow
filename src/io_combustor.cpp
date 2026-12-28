@@ -86,6 +86,11 @@ void material(Value obj,const Path& root,const Path& staging,Setup& s,GasMechani
           "cannot bind ideal-gas mechanism, NASA7, closure or transport");
   s.names=gas.names();
   s.weights=gas.weights();
+  s.element_names=gas.element_names();
+  s.elements=gas.elements();
+  s.reference_h=gas.reference_h();
+  s.reference_temperature=gas.reference_temperature();
+  for(const auto& e:s.element_names) require(clean(e),"invalid element name");
   for(const auto& species:s.names) require(clean(species),"invalid species name");
 }
 

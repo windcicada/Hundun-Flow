@@ -187,6 +187,7 @@ struct GasStepReport {
   GasStencilReport stencil{};
   GasReactionReport reaction{};
   std::vector<double> production; // accepted, integrated independent species in kg
+  double vapor_mass_kg{}; // contribution actually deposited this step, local to this rank
   unsigned rejected_first{}, rejected_second{};
   std::size_t shared_faces{}, shared_downgrades{};
   double thermo_seconds{}, reconstruction_seconds{}, flux_seconds{}, update_seconds{};

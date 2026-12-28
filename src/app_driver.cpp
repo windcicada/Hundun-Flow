@@ -32,6 +32,7 @@
 #include "io_output_detail.hpp"
 #include "io_spray_rows_detail.hpp"
 #include "io_ports_detail.hpp"
+#include "io_exchange_detail.hpp"
 #include "app_timing_detail.hpp"
 
 namespace hundun {
@@ -629,6 +630,8 @@ static Status run_application(MPI_Comm communicator,
   } else if (status)
     status = ProductCompiler::compile(communicator, model, options.case_root, plan);
   if (!status) return status;
+  const bool report_reaction = plan.summary().interval_chemistry &&
+      model.reaction.representation == ReactionSpec::Representation::direct_cantera;
   const PlanFingerprint product_fingerprint = plan.fingerprint();
   report.product = product_fingerprint;
   const PlanFingerprint cpu_plan_fingerprint = plan.cpu_plan_fingerprint();
@@ -982,6 +985,18 @@ static Status run_application(MPI_Comm communicator,
               return detail::PortKey{unsigned(p.face), std::size_t(p.label)};
             }, report.io_failure);
     }
+    if (status && report_reaction && (output || diagnostics)) {
+      const auto& balance = step.conservation;
+      status = detail::write_species_step(communicator, rank, options.run_directory,
+          snapshot.step, snapshot.time, step.proposal.dt, "cn_be",
+          model.reaction.mechanism_sha256, model.reaction.phase, [&](auto& rows) {
+            if (!balance.composition_valid || balance.composition_duration != step.proposal.dt) return;
+            const double dt = balance.composition_duration;
+            for (const auto& v : balance.species_balance)
+              rows.push_back({v.name, -dt * (v.transport_outflow + v.pressure_outflow),
+                              dt * v.phase_source, dt * v.chemistry_source});
+          }, report.io_failure);
+    }
     if (status && output && model.spray) {
       status = detail::output_collective_stage(communicator, [&] {
         detail::SprayTables rows(rank, snapshot.step, snapshot.time);
@@ -1269,6 +1284,11 @@ static Status run_application(MPI_Comm communicator,
               for(const auto& entry:entries) {
                 if(!std::isfinite(entry.second))return Status{StatusCode::invalid_plan,kApplicationDiagnostics};
                 payload << ",\"" << entry.first << "\":" << entry.second;
+              }
+              if (model.spray) {
+                if (!std::isfinite(row.phase_source))
+                  return Status{StatusCode::invalid_plan,kApplicationDiagnostics};
+                payload << ",\"phase_source\":" << row.phase_source;
               }
               if (row.fuel_component)
                 payload << ",\"net_consumption_kg_s\":" << -row.chemistry_source;
