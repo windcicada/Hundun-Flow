@@ -121,8 +121,11 @@ unchanged input parcel.
 **Vreman.** `turbulence.model = vreman` selects `TurbulenceKind::vreman`.
 The [physics specification](../../include/physics.hpp)
 defaults to 0.07. The JSON `turbulence.coefficient` key is reserved
-for Smagorinsky. [TurbulencePlan::update](../../src/turb_vreman.cpp)
-calls `vreman_kinematic_viscosity` with the velocity-major gradient
+for Smagorinsky. Register the input and wall closure in the
+[model table](../../src/turb_model_detail.hpp) and the stable number in
+[case IDs](../../src/data_case_ids.hpp). The [pressure](../../src/turb_vreman.cpp)
+and [density](../../src/supersonic_les.cpp) operators call `eddy_viscosity`.
+It invokes `vreman_kinematic_viscosity` with the velocity-major gradient
 and three filter widths. The result is kinematic viscosity in m²/s.
 Check the density conversion before reusing it in momentum or scalar
 transport. Rebuild derived quantities from the correct velocity layer,

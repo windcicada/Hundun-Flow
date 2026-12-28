@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "turb_model_detail.hpp"
 #include "app_control_detail.hpp"
 #include "app_driver_detail.hpp"
 #include "io_output_detail.hpp"
@@ -54,8 +55,9 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   const auto ns=c.gas.thermo().independent_species_count();
   if(!run.rank && c.transport.vreman()) {
     const auto& sub=c.transport.turbulence;
-    std::fprintf(stdout,"GAS turbulence=vreman coefficient=%.8g Pr_t=%.8g Sc_t=%.8g\n",
-                 sub.vreman_coefficient,sub.turbulent_prandtl,sub.turbulent_schmidt);
+    const auto* model=turbulence_model(sub.kind);
+    std::fprintf(stdout,"GAS turbulence=%s coefficient=%.8g Pr_t=%.8g Sc_t=%.8g\n",
+                 model->name,model->coefficient(sub),sub.turbulent_prandtl,sub.turbulent_schmidt);
   }
   report.product=c.identity;
   report.failure_phase=ApplicationFailurePhase::product_compile;

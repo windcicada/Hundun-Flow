@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "turb_model_detail.hpp"
 #include "io_case_json_detail.hpp"
 #include "chem_control_detail.hpp"
 #include "app_spray_detail.hpp"
@@ -112,27 +113,10 @@ bool parse_geometry(std::string_view value, GeometryKind& out) noexcept {
 }
 
 bool parse_turbulence(std::string_view value, TurbulenceKind& out) noexcept {
-  if (value == "none") {
-    out = TurbulenceKind::none;
-    return true;
-  }
-  if (value == "wale") {
-    out = TurbulenceKind::wale;
-    return true;
-  }
-  if (value == "vreman_wall_function") {
-    out = TurbulenceKind::vreman_wall_function;
-    return true;
-  }
-  if (value == "smagorinsky") {
-    out = TurbulenceKind::smagorinsky;
-    return true;
-  }
-  if (value == "vreman") {
-    out = TurbulenceKind::vreman;
-    return true;
-  }
-  return false;
+  const auto* model = detail::turbulence_model(value);
+  if (!model) return false;
+  out = model->kind;
+  return true;
 }
 
 bool parse_time_control(std::string_view value,

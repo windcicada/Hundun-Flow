@@ -1,10 +1,10 @@
 # 源码索引
 
-公共声明位于 `include/`，共 25 个文件。`src/` 下共有 610 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 25 个文件。`src/` 下共有 611 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
-1. 命令入口经过参数整理和运行计划分派。[`main`](../src/main.cpp#L239) → [`expand_run_arguments`](../src/app_run.cpp#L115)。选择执行计划后由 [`detail::run_plan`](../src/app_driver.cpp#L1611) → [`run_application`](../src/app_driver.cpp#L495) → [`run_coast`](../src/app_coast.cpp#L19) 进入 COAST 路径。
+1. 命令入口经过参数整理和运行计划分派。[`main`](../src/main.cpp#L240) → [`expand_run_arguments`](../src/app_run.cpp#L115)。选择执行计划后由 [`detail::run_plan`](../src/app_driver.cpp#L1611) → [`run_application`](../src/app_driver.cpp#L495) → [`run_coast`](../src/app_coast.cpp#L19) 进入 COAST 路径。
 2. 研究原档入口通过 [`open_coast_archive`](../src/io_coast_start.cpp#L172) → [`read_coast_input`](../src/io_coast_case.cpp#L1035) 读取控制项。网格、物性、边界和重启由各自的读入函数处理。已分区的 `coast.in` 算例走 [`read_coast_case`](../src/io_coast_input.cpp#L57)。
 3. 整步入口 [`advance_step`](../src/app_step.cpp#L119) 依次调用 [`prepare_flow`](../src/flow_predict_detail.hpp#L232) → [`sample_pdf`](../src/pdf_noise.cpp#L56) → [`stochastic_source`](../src/pdf_noise_detail.hpp#L43) → [`advance_reacting`](../src/pdf_reaction_detail.hpp#L173) → [`advance_flow`](../src/flow_step_detail.hpp#L408)。
 4. 研究算例的保存和日志调度见 [`save_coast_archive`](../src/io_coast_save.cpp#L57)，原生检查点写出见 [`checkpoint`](../src/io_coast_input.cpp#L127)。
@@ -83,7 +83,7 @@
 | [`src/app_step_detail.hpp`](../src/app_step_detail.hpp) | 声明单步时钟、随机种子、采样及求解器诊断记录。 | [`CoastStepLog`](../src/app_step_detail.hpp#L29)、[`sample_pdf`](../src/app_step_detail.hpp#L40) |
 | [`src/app_timing_detail.hpp`](../src/app_timing_detail.hpp) | 对应用阶段和局部任务分开累计经过时间。 | [`LocalPhaseTimer`](../src/app_timing_detail.hpp#L41)、[`measure_elapsed`](../src/app_timing_detail.hpp#L31) |
 | [`src/app_trial.cpp`](../src/app_trial.cpp) | 控制产品驱动的候选步、CFL 约束及失败后的再次尝试。 | [`ProductDriver::advance`](../src/app_trial.cpp#L177)、[`ProductDriver::Impl::try_step`](../src/app_trial.cpp#L37) |
-| [`src/main.cpp`](../src/main.cpp) | 初始化 MPI，解析命令并进入验证、运行或随机场数据导入路径。 | [`main`](../src/main.cpp#L239) |
+| [`src/main.cpp`](../src/main.cpp) | 初始化 MPI，解析命令并进入验证、运行或随机场数据导入路径。 | [`main`](../src/main.cpp#L240) |
 
 ### 字段、状态与执行计划
 
@@ -406,7 +406,7 @@
 | --- | --- | --- |
 | [`src/turb_sgs.cpp`](../src/turb_sgs.cpp) | 将亚格子黏度换算为湍流状态。 | [`sgs_state_from_viscosity`](../src/turb_sgs.cpp#L34) |
 | [`src/turb_smag.cpp`](../src/turb_smag.cpp) | 计算 Smagorinsky 模型的亚格子运动黏度。 | [`smagorinsky_kinematic_viscosity`](../src/turb_smag.cpp#L9) |
-| [`src/turb_vreman.cpp`](../src/turb_vreman.cpp) | 更新 Vreman 湍流状态，评价候选有效黏度。 | [`TurbulencePlan::update`](../src/turb_vreman.cpp#L335)、[`TurbulencePlan::evaluate_candidate_effective_viscosity`](../src/turb_vreman.cpp#L451) |
+| [`src/turb_vreman.cpp`](../src/turb_vreman.cpp) | 更新 Vreman 湍流状态，评价候选有效黏度。 | [`TurbulencePlan::update`](../src/turb_vreman.cpp#L316)、[`TurbulencePlan::evaluate_candidate_effective_viscosity`](../src/turb_vreman.cpp#L420) |
 | [`src/turb_vreman_detail.hpp`](../src/turb_vreman_detail.hpp) | 在 COAST 预测前刷新 Vreman 黏度、压力梯度与预测边界。 | [`refresh_vreman`](../src/turb_vreman_detail.hpp#L94)、[`pressure_gradient`](../src/turb_vreman_detail.hpp#L31) |
 | [`src/turb_wale.cpp`](../src/turb_wale.cpp) | 计算 WALE 模型的亚格子运动黏度。 | [`wale_kinematic_viscosity`](../src/turb_wale.cpp#L11) |
 | [`src/turb_wall_function.cpp`](../src/turb_wall_function.cpp) | 在给定近壁状态下计算壁面函数贡献。 | [`TurbulencePlan::evaluate_wall_function`](../src/turb_wall_function.cpp#L65) |
@@ -613,13 +613,14 @@
 | [`src/io_ports_detail.hpp`](../src/io_ports_detail.hpp) | 两端共享的已接受端口面积、流入量、流出量与净流入量。 | [`write_port_flows`](../src/io_ports_detail.hpp#L20) |
 | [`src/mesh_mask_detail.hpp`](../src/mesh_mask_detail.hpp) | 流固标记的三维形状、取值和线性下标。 | [`valid_marker`](../src/mesh_mask_detail.hpp#L20) |
 | [`src/io_obstacles.cpp`](../src/io_obstacles.cpp) | 将实体范围或外部标记转成共同壁面输入，检查流体连通性。 | [`prepare_obstacles`](../src/io_obstacles.cpp#L134) |
+| [`src/turb_model_detail.hpp`](../src/turb_model_detail.hpp) | 共享亚格子闭合模型、壁面处理、名称与稳定编号检查及涡黏性计算。 | [`eddy_viscosity`](../src/turb_model_detail.hpp#L63) |
 | [`src/io_case_compile.cpp`](../src/io_case_compile.cpp) | 在根进程读取和校验通用算例，生成供其他进程接收的模型。 | [`compile_on_root`](../src/io_case_compile.cpp#L66) |
 | [`src/io_case_decode.cpp`](../src/io_case_decode.cpp) | 从广播字节流恢复模型、热物性和边界配置。 | [`deserialize_model`](../src/io_case_decode.cpp#L406)、[`read_thermophysics`](../src/io_case_decode.cpp#L332) |
 | [`src/io_case_detail.hpp`](../src/io_case_detail.hpp) | 约定根进程解析、参考轴物性兼容及逐分量检查。 | [`compile_on_root`](../src/io_case_detail.hpp#L98)、[`thermophysics_compatible_with_reference_axes`](../src/io_case_detail.hpp#L43) |
 | [`src/io_case_encode.cpp`](../src/io_case_encode.cpp) | 将已验证模型、材料和边界配置编码为广播消息。 | [`serialize_model`](../src/io_case_encode.cpp#L240)、[`write_thermophysics`](../src/io_case_encode.cpp#L202) |
 | [`src/io_case_files.cpp`](../src/io_case_files.cpp) | 读取受长度约束的输入文件、计算文件摘要并解析网格参考轴。 | [`read_runtime_axes`](../src/io_case_files.cpp#L128)、[`parse_reference_runtime_axes`](../src/io_case_files.cpp#L191)、[`read_bounded_text`](../src/io_case_files.cpp#L47) |
 | [`src/io_case_files_detail.hpp`](../src/io_case_files_detail.hpp) | 声明目录内普通文件的打开及有界读取方式。 | [`open_regular_at`](../src/io_case_files_detail.hpp#L44)、[`read_bounded_text`](../src/io_case_files_detail.hpp#L49) |
-| [`src/io_case_json.cpp`](../src/io_case_json.cpp) | 解析 JSON 中的喷雾、随机场和各面边界配置。 | [`parse_spray`](../src/io_case_json.cpp#L567)、[`parse_esf`](../src/io_case_json.cpp#L486) |
+| [`src/io_case_json.cpp`](../src/io_case_json.cpp) | 解析 JSON 中的喷雾、随机场和各面边界配置。 | [`parse_spray`](../src/io_case_json.cpp#L551)、[`parse_esf`](../src/io_case_json.cpp#L470) |
 | [`src/io_case_json_detail.hpp`](../src/io_case_json_detail.hpp) | 声明 JSON 对象键检查及浸入边界重构策略解析。 | [`object_has_exact_keys`](../src/io_case_json_detail.hpp#L16)、[`parse_ibm_reconstruction_policy`](../src/io_case_json_detail.hpp#L36) |
 | [`src/io_case_wire_detail.hpp`](../src/io_case_wire_detail.hpp) | 集中管理算例广播格式的协议标识和模型开关位。 | [`kWireVersion`](../src/io_case_wire_detail.hpp#L14)、[`kReactionWireFlag`](../src/io_case_wire_detail.hpp#L30) |
 | [`src/io_coast_case.cpp`](../src/io_coast_case.cpp) | 将研究输入和等价 JSON 映射到同一配置，换算续算目标和方程迭代上限。 | [`read_coast_input`](../src/io_coast_case.cpp#L1035)、[`CoastCase::cycles`](../src/io_coast_case.cpp#L995) |

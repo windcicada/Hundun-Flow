@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "turb_model_detail.hpp"
 #include "physics.hpp"
 
 #include "data_view_interval_detail.hpp"
@@ -212,32 +213,12 @@ Status TurbulencePlan::compile(MPI_Comm communicator,
                                StageId update_stage,
                                ContributionRegistry& contributions,
                                TurbulencePlan& out) noexcept {
-  SubgridKind subgrid = SubgridKind::none;
-  WallTreatmentKind wall = WallTreatmentKind::resolved;
-  double coefficient = 0.0;
-  if (spec.kind == TurbulenceKind::smagorinsky) {
-    subgrid = SubgridKind::smagorinsky;
-    coefficient = spec.smagorinsky_coefficient;
-  } else if (spec.kind == TurbulenceKind::wale) {
-    subgrid = SubgridKind::wale;
-    coefficient = spec.wale_coefficient;
-  } else if (spec.kind == TurbulenceKind::vreman_wall_function ||
-             spec.kind == TurbulenceKind::vreman) {
-    subgrid = SubgridKind::vreman;
-    if (spec.kind == TurbulenceKind::vreman_wall_function)
-      wall = WallTreatmentKind::equilibrium_wall_function;
-    coefficient = spec.vreman_coefficient;
-  }
-  const bool supported = spec.kind == TurbulenceKind::none ||
-                         spec.kind == TurbulenceKind::wale ||
-                         spec.kind == TurbulenceKind::vreman_wall_function ||
-                         spec.kind == TurbulenceKind::vreman ||
-                         spec.kind == TurbulenceKind::smagorinsky;
+  const auto* model = detail::turbulence_model(spec.kind);
   const bool declared = std::binary_search(contributions.declared_fields_.begin(),
                                            contributions.declared_fields_.end(),
                                            effective_viscosity_output);
   Status local =
-      communicator == MPI_COMM_NULL || !supported ||
+      communicator == MPI_COMM_NULL || !model ||
               !valid_patch(geometry, patch) || update_stage == 0U ||
               !std::isfinite(spec.wale_coefficient) ||
               spec.wale_coefficient < 0.0 ||
@@ -322,9 +303,9 @@ Status TurbulencePlan::compile(MPI_Comm communicator,
   }
   candidate.cells_ = patch.cells;
   candidate.kind_ = spec.kind;
-  candidate.subgrid_ = subgrid;
-  candidate.wall_ = wall;
-  candidate.coefficient_ = coefficient;
+  candidate.subgrid_ = model->interior;
+  candidate.wall_ = model->wall;
+  candidate.coefficient_ = model->coefficient(spec);
   candidate.turbulent_prandtl_ = spec.turbulent_prandtl;
   candidate.turbulent_schmidt_ = spec.turbulent_schmidt;
   candidate.fingerprint_ = semantic;
@@ -402,21 +383,9 @@ Status TurbulencePlan::update(const TurbulenceUpdateInput& input,
         } else {
           gradient = &input.velocity_gradient.data[flat];
         }
-        Status evaluated;
-        if (subgrid_ == SubgridKind::smagorinsky) {
-          evaluated = smagorinsky_kinematic_viscosity(
-              *gradient, filter_metrics_[flat].isotropic, coefficient_, kinematic);
-        } else if (subgrid_ == SubgridKind::wale) {
-          evaluated = wale_kinematic_viscosity(
-              *gradient,
-              filter_metrics_[flat].isotropic, coefficient_, kinematic);
-        } else if (subgrid_ == SubgridKind::vreman) {
-          evaluated = vreman_kinematic_viscosity(
-              *gradient,
-              {filter_metrics_[flat].x, filter_metrics_[flat].y,
-               filter_metrics_[flat].z},
-              coefficient_, kinematic);
-        }
+        const auto& metric = filter_metrics_[flat];
+        const auto evaluated = detail::eddy_viscosity(subgrid_, *gradient,
+            {metric.x, metric.y, metric.z}, metric.isotropic, coefficient_, kinematic);
         const double value = molecular + rho * kinematic;
         if (!evaluated || !std::isfinite(value) || value < molecular) {
           return evaluated ? Status{StatusCode::numerical_failure,
@@ -484,20 +453,9 @@ Status TurbulencePlan::evaluate_candidate_effective_viscosity(
           input.velocity_gradient.unchecked(cell, component);
     }
     double kinematic = 0.0;
-    Status evaluated;
-    if (subgrid_ == SubgridKind::smagorinsky) {
-      evaluated = smagorinsky_kinematic_viscosity(
-          gradient, filter_metrics_[flat].isotropic, coefficient_, kinematic);
-    } else if (subgrid_ == SubgridKind::wale) {
-      evaluated = wale_kinematic_viscosity(
-          gradient, filter_metrics_[flat].isotropic, coefficient_, kinematic);
-    } else if (subgrid_ == SubgridKind::vreman) {
-      evaluated = vreman_kinematic_viscosity(
-          gradient,
-          {filter_metrics_[flat].x, filter_metrics_[flat].y,
-           filter_metrics_[flat].z},
-          coefficient_, kinematic);
-    }
+    const auto& metric = filter_metrics_[flat];
+    const auto evaluated = detail::eddy_viscosity(subgrid_, gradient,
+        {metric.x, metric.y, metric.z}, metric.isotropic, coefficient_, kinematic);
     value = molecular + rho * kinematic;
     if (!evaluated || !std::isfinite(value) || value < molecular) {
       return evaluated
@@ -571,13 +529,8 @@ Status TurbulencePlan::evaluate_sgs_cell(Int3 cell, const VelocityGradient& grad
   const std::size_t flat = (std::size_t(cell.z)*cells_.y + cell.y)*cells_.x + cell.x;
   const auto& metric = filter_metrics_[flat];
   double nu{};
-  Status status;
-  if (subgrid_ == SubgridKind::smagorinsky)
-    status = smagorinsky_kinematic_viscosity(gradient,metric.isotropic,coefficient_,nu);
-  else if (subgrid_ == SubgridKind::wale)
-    status = wale_kinematic_viscosity(gradient,metric.isotropic,coefficient_,nu);
-  else if (subgrid_ == SubgridKind::vreman)
-    status = vreman_kinematic_viscosity(gradient,{metric.x,metric.y,metric.z},coefficient_,nu);
+  const auto status = detail::eddy_viscosity(subgrid_, gradient,
+      {metric.x, metric.y, metric.z}, metric.isotropic, coefficient_, nu);
   return status ? sgs_state_from_viscosity(gradient,metric.isotropic,density_kg_m3,
                                            molecular_viscosity_pa_s,nu,out) : status;
 }

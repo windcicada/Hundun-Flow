@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "turb_model_detail.hpp"
 #include "app.hpp"
 #include "chem_gas_detail.hpp"
 #include "mpi_runtime.hpp"
@@ -346,11 +347,7 @@ int main(int argc, char* argv[]) {
                     : report.summary.coupling == hundun::CouplingKind::simple
                         ? "SIMPLE" : "PISO")
                 << " sgs="
-                << (report.summary.turbulence == hundun::TurbulenceKind::smagorinsky ? "smagorinsky"
-                    : report.summary.turbulence == hundun::TurbulenceKind::wale ? "wale"
-                    : report.summary.turbulence == hundun::TurbulenceKind::vreman ? "vreman"
-                    : report.summary.turbulence == hundun::TurbulenceKind::vreman_wall_function
-                        ? "vreman_wall_function" : "none")
+                << hundun::detail::turbulence_name(report.summary.turbulence)
                 << " smagorinsky_coefficient=" << report.summary.smagorinsky_coefficient
                 << " evaporation=" << report.summary.evaporation_model
                 << " breakup=" << report.summary.breakup_model

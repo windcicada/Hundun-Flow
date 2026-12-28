@@ -48,7 +48,7 @@ EXAMPLES = (
     Example("EvaporationModel", "thick_exchange", "evap_transfer",
             "evaluate_thick_exchange", "spray_events", "models_spray_thick"),
     Example("TurbulenceKind", "vreman", "turb_vreman", "vreman_kinematic_viscosity",
-            "turb_vreman", "physics_vreman"),
+            "turb_model_detail", "physics_vreman"),
     Example("ConvectionScheme", "tvd2", "discrete_diffusion", "cartesian_provisional_convection",
             "flow_enthalpy", "solver_conservation", "numerical"),
     Example("LinearAlgorithm", "bicgstab", "linsys_bicgstab", "solve_bicgstab",
@@ -256,12 +256,25 @@ def check(base, log):
         values = enum_values(read(path), kind)
         previous = enum_values(previous_source(base, path), kind)
         require(previous.items() <= values.items(), f"review {kind} removal or renumbering")
-        # Read the explicit string-to-enum assignments in the JSON reader.
+        # Read direct assignments and the tables used by the JSON reader.
         pattern = (r'==\s*"(\w+)"\s*\)\s*\{?\s*[\w.]+\s*=\s*(?:spray::)?'
                    + kind + r"::(\w+)\s*;")
         selections = re.findall(pattern, re.sub(r"//[^\n]*", "", case))
+        original = re.findall(pattern, re.sub(r"//[^\n]*", "", case_base))
+        if kind == "TurbulenceKind":
+            registry = PRODUCT / "src/turb_model_detail.hpp"
+            row = r'\{\s*"(\w+)"\s*,\s*TurbulenceKind::(\w+)\s*,'
+            require("detail::turbulence_model(value)" in case, "missing turbulence lookup")
+            selections.extend(re.findall(row, re.sub(r"//[^\n]*", "", read(registry))))
+            if "detail::turbulence_model(value)" in case_base:
+                old = read(registry) if base is None else source_at(base, registry)
+                require(old, "missing previous turbulence registry")
+                original.extend(re.findall(row, re.sub(r"//[^\n]*", "", old)))
+            for unit in ("turb_vreman", "supersonic_les"):
+                require("eddy_viscosity(" in read("src/" + unit + ".cpp"),
+                        f"{unit}: check turbulence dispatch")
         lookup = dict(selections)
-        prior = dict(re.findall(pattern, re.sub(r"//[^\n]*", "", case_base)))
+        prior = dict(original)
         require(len(lookup) == len(selections), f"duplicate parser key for {kind}")
         require(prior.items() <= lookup.items(), f"review alias removal or remapping for {kind}")
         explicit = set(values)

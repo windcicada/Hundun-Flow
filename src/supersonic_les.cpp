@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "turb_model_detail.hpp"
 #include "supersonic_transport_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
 #include "supersonic_face_detail.hpp"
@@ -33,6 +34,9 @@ void principal_widths(VelocityGradient& g,Real3& h,double s) noexcept {
 Status GasTransport::subgrid(const GasGrid& grid,const GasFace* cells) noexcept {
   // gradient[3*i+j] = d(u_i)/d(x_j) for the stage Favre velocity.
   // Only the owner has the two physical channel slopes of a cell.
+  const auto* model=turbulence_model(turbulence.kind);
+  if(!model) return {StatusCode::invalid_plan,876U};
+  const auto coefficient=model->coefficient(turbulence);
   const bool mapped=grid.columns.data;
   const auto n=grid.cells;
   const std::size_t dims[]{std::size_t(n.x),std::size_t(n.y),std::size_t(n.z)};
@@ -43,8 +47,10 @@ Status GasTransport::subgrid(const GasGrid& grid,const GasFace* cells) noexcept 
     double nu{};
     VelocityGradient g{gradient[i]};
     auto h=grid.size(i);
-    if(mapped) principal_widths(g,h,.5*(grid.slope(i,0)+grid.slope(i,1)));
-    result=vreman_kinematic_viscosity(g,h,turbulence.vreman_coefficient,nu);
+    const bool directional=model->interior==SubgridKind::vreman;
+    if(mapped && directional) principal_widths(g,h,.5*(grid.slope(i,0)+grid.slope(i,1)));
+    const double delta=directional?0.:std::cbrt(h.x*h.y*h.z);
+    result=eddy_viscosity(model->interior,g,h,delta,coefficient,nu);
     if(!result) break;
     eddy[i]=cells[i].density*nu;
     if(!std::isfinite(eddy[i])) {
