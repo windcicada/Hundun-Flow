@@ -414,6 +414,15 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
   ax::ParallelDescriptor::ReduceRealSum(counts,guard?5:4);
   reduction(collective);
 
+  // A permanent rectangle also applies to the initial tag, before a
+  // fresh inflow or a trace radical can create a detectable jump. Every
+  // rank knows the same box. Do not grow the wave buffer a second time.
+  if(plan.keep_fine) {
+    const auto lo=plan.lower,hi=plan.upper;
+    const ax::Box region(ax::IntVect(lo.x,lo.y,lo.z)/tiles.size,
+                         ax::IntVect(hi.x-1,hi.y-1,hi.z-1)/tiles.size);
+    for(ax::BoxIterator it(region);it.ok();++it) mark[tiles.index(it())]=2;
+  }
   auto held=retention;
   ax::Vector<ax::Box> boxes;
   ax::Vector<double> weights;

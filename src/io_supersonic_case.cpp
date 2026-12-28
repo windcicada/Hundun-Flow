@@ -339,7 +339,11 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       if(!c.amr.interval || !c.grid.reaction || c.regions.size()<2) return kCase;
       c.amr.region_seed=true;
     } else if(auto* box=yyjson_obj_get(amr,"fine")) {
-      if(!gas_keys(box,{"lower","upper"}) || c.amr.block%2) return kCase;
+      if(!gas_keys(box,{"lower","upper","keep"}) || c.amr.block%2) return kCase;
+      if(auto* keep=yyjson_obj_get(box,"keep")) {
+        if(!yyjson_is_bool(keep)) return kCase;
+        c.amr.keep_fine=yyjson_get_bool(keep);
+      }
       const auto n=c.mesh.exact_cells;
       auto corner=[](Value v,Int3& q) {
         if(!yyjson_is_arr(v) || yyjson_arr_size(v)!=3) return false;

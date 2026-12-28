@@ -177,7 +177,12 @@ def exercise(work, args):
     case, live, rest, view = (work / key for key in ("in", "live", "rest", "result"))
     case.mkdir()
     shutil.copyfile(args.mechanism, work / "h2o2.yaml")
-    (case / "supersonic.json").write_text(json.dumps(setup()))
+    config = setup()
+    if args.keep_inlet:
+        # Preserve the first four parent columns from the start. The hot
+        # core still follows the adaptive indicators, with no forced box.
+        config["amr"]["fine"] = dict(lower=[0, 0, 0], upper=[4, NY, 1], keep=True)
+    (case / "supersonic.json").write_text(json.dumps(config))
 
     def run(ranks, folder, start):
         command = [args.launcher, "-n", str(ranks), str(args.binary.resolve()), "run", str(case),
@@ -214,7 +219,13 @@ def exercise(work, args):
         subprocess.run([args.launcher, "-n", "2", str(args.viewer.resolve()), str(case),
                         str(view), "--rates", "H2", "--points", str(points), *frames],
                        stdout=f, stderr=subprocess.STDOUT, check=True)
-    samples = [r for r in rows(view / "probes.csv") if int(r["step"]) == END]
+    probes = rows(view / "probes.csv")
+    if args.keep_inlet:
+        inlet = [r for r in probes if float(r["x_m"]) < 4*DX]
+        require(len(inlet) == 4*NY*(END//STRIDE) and all(int(r["AMRLevel"]) == 1 for r in inlet),
+                "inlet coverage")
+        require(any(int(r["AMRLevel"]) == 0 for r in probes), "unnecessary full coverage")
+    samples = [r for r in probes if int(r["step"]) == END]
     mach = [float(r["Mach"]) for r in samples]
     require(len(mach) == NX*NY and min(mach) < 1. < max(mach), "Mach coverage")
     final = rows(view / "sources.csv")[-1]
@@ -232,6 +243,7 @@ def main():
     p.add_argument("viewer", type=Path)
     p.add_argument("mechanism", type=Path)
     p.add_argument("--launcher", default="mpiexec")
+    p.add_argument("--keep-inlet", action="store_true", help="retain a fine inlet during adaptation")
     p.add_argument("--work", type=Path, help="keep outputs in this new directory")
     args = p.parse_args()
     if args.work:

@@ -433,6 +433,9 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
     const char* device="cpu";
 #endif
     const auto& plan=c.amr;
+    if(plan.interval && plan.keep_fine)
+      std::printf("GAS fine_keep lower=%d,%d,%d upper=%d,%d,%d\n",
+                  plan.lower.x,plan.lower.y,plan.lower.z,plan.upper.x,plan.upper.y,plan.upper.z);
     std::printf("GAS backend=amrex device=%s levels=%d regrid_interval=%u integrator=ssprk3 "
                 "scheme=%s flux=%s wall=%s closure=%s thermal=%s species=%zu "
                 "chemistry=%s transport=%s pdf=%s fields=%d spray=%s geometry=%s\n",
