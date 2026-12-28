@@ -176,6 +176,7 @@ class GasHierarchy final : public ax::AmrCore {
       double kappa{},cd{},residual{},cross{},mass{},minimum{1.e300},maximum{};
     } roots;
     double mixed{},before{},forced{},limited{},loss{},max_change{},residual{},noisy{};
+    double noise_limited{},noise_loss{},noise_gain{};
     std::string remap;
   } pdf;
   bool pdf_draw(std::uint64_t index);
@@ -188,12 +189,13 @@ class GasHierarchy final : public ax::AmrCore {
   void pdf_flux(const ax::Array4<const double>&,const ax::Array4<double>&,
                 const ax::IntVect&,unsigned,int,double,double) const;
   double pdf_variance(const ax::Array4<const double>&,const ax::IntVect&) const;
-  bool pdf_project(const ax::Array4<double>&,const ax::IntVect&,double);
+  bool pdf_project(const ax::Array4<double>&,const ax::IntVect&,double,
+                   const ax::Array4<const double>* transported=nullptr);
   bool pdf_relax(int,const ax::MFIter&,const MeshBlock&,double);
   std::array<double,10> pdf_totals() const;
   bool pdf_remap(const std::array<double,10>&,const std::array<double,10>&,
                  std::uint64_t,double);
-  std::string pdf_rows(std::uint64_t,double) const;
+  std::string pdf_rows(std::uint64_t,double,std::string&) const;
   bool decode(int lev,unsigned stage,const ax::MFIter&,MeshBlock&,GasGrid&);
   void prolong(unsigned stage);
   double transport_rate(int lev,unsigned stage);

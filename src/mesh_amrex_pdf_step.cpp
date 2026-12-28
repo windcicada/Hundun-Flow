@@ -57,7 +57,7 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
         }
       }
       pdf.noisy+=1.;
-      if(!pdf_project(b,i,v)) return false;
+      if(!pdf_project(b,i,v,&a)) return false;
     }
     const double variance=pdf_variance(b,i);
     pdf.forced+=mass*variance;
@@ -86,6 +86,7 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
 
 bool GasHierarchy::pdf_finish(double dt) {
   pdf.roots={};
+  pdf.noise_limited=pdf.noise_loss=pdf.noise_gain=0.;
   pdf.before=pdf.mixed=pdf.forced=pdf.limited=pdf.noisy=pdf.loss=pdf.residual=0.;
   int failed{};
   // Projection at the end of deterministic transport precedes a common

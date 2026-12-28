@@ -88,11 +88,12 @@ bool GasHierarchy::pdf_remap(const std::array<double,10>& a,const std::array<dou
   return true;
 }
 
-std::string GasHierarchy::pdf_rows(std::uint64_t step,double time) const {
+std::string GasHierarchy::pdf_rows(std::uint64_t step,double time,std::string& projection) const {
   const auto stats=pdf_totals();
-  double q[]{pdf.before,pdf.forced,pdf.mixed,pdf.limited,pdf.loss,pdf.noisy};
+  double q[]{pdf.before,pdf.forced,pdf.mixed,pdf.limited,pdf.loss,pdf.noisy,
+             pdf.noise_limited,pdf.noise_loss,pdf.noise_gain};
   double error=pdf.residual;
-  ax::ParallelDescriptor::ReduceRealSum(q,6);
+  ax::ParallelDescriptor::ReduceRealSum(q,9);
   ax::ParallelDescriptor::ReduceRealMax(error);
   const auto& r=pdf.roots;
   double sums[]{r.single,r.seeded,r.continued,r.weak,r.unresolved,r.conflict,
@@ -107,7 +108,11 @@ std::string GasHierarchy::pdf_rows(std::uint64_t step,double time) const {
   text<<std::setprecision(17)<<step<<','<<time<<',';
   for(float s:pdf.signs) text<<(s>0.?'+':s<0.?'-':'0');
   for(double v:stats) text<<','<<v;
-  for(double v:q) text<<','<<v;
+  for(int k=0;k<6;++k) text<<','<<q[k];
+  std::ostringstream details;
+  details<<std::setprecision(17)<<step<<','<<time<<','<<q[3]-q[6]<<','
+         <<q[4]-q[7]<<','<<q[6]<<','<<q[7]<<','<<q[8]<<'\n';
+  projection=details.str();
   text<<','<<error;
   if(input.amr.pdf.root) {
     for(int k=0;k<6;++k) text<<','<<sums[k];

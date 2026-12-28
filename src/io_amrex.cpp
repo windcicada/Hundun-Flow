@@ -152,7 +152,7 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   std::string diffusion,stencils,liquid,elements;
   std::vector<double> phase;
 #ifndef AMREX_USE_GPU
-  std::string fields,aperture,materials;
+  std::string fields,projection,aperture,materials;
   if(input.amr.kapila) {
     materials=stream_rows(step,report.final_time);
     if(materials.empty()) return {StatusCode::numerical_failure,895U};
@@ -161,7 +161,7 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   if(input.amr.spray.vapor>=0 && (monitor || diagnostics))
     spray_report(phase,liquid,elements,sums,step,report.final_time);
   if(input.amr.pdf.fields && (monitor || diagnostics))
-    fields=pdf_rows(step,report.final_time);
+    fields=pdf_rows(step,report.final_time,projection);
   if((monitor || diagnostics) && input.control.scheme==GasScheme::teno)
     stencils=stencil_rows(step,report.final_time);
   if((monitor || diagnostics) && input.grid.transport)
@@ -228,6 +228,8 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
                                  true,&report.io_failure);
       };
       if(!append("pdf_remap.csv",pdf.remap,std::string("step,time_s,event,")+stats) ||
+         !append("pdf_projection.csv",projection,"step,time_s,transport_limited,transport_loss_kg,"
+                 "noise_limited,noise_loss_kg,noise_gain_kg") ||
          !append("pdf.csv",fields,std::string("step,time_s,signs,")+stats+
                  ",transport_kg,forced_kg,mixed_kg,limited,loss_kg,forced_cells,variance_error"+
                  (input.amr.pdf.root?",single,seeded,continued,weak,unresolved,conflict,mean_kappa,"

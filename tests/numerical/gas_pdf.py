@@ -9,17 +9,17 @@ import subprocess
 import tempfile
 
 
-def prepare(case):
+def prepare(case, localized):
     lines = ["HUNDUN_THERMOPHYSICS_V1", "temperature_bounds 20 5000",
              "temperature_inversion 1e-12 64", "closed_mass_newton 1e-12 32 0.2",
-             "species_count 2"]
-    for name, offset in (("air", 0), ("tracer", -245)):
+             "species_count 3"]
+    for name, offset in (("air", 0), ("tracer", -245), ("vapor", 0)):
         lines += [f"species {name}", "molecular_weight 28.96546", "temperature_switch 1000",
                   f"nasa7_low 3.5 0 0 0 0 {offset} 0", f"nasa7_high 3.5 0 0 0 0 {offset} 0",
                   "transport_constant 1.8e-5 0.026", "end_species"]
     (case / "binary.d").write_text("\n".join(lines + ["end", ""]))
     initial = dict(pressure_pa=1.e5, temperature_k=900., velocity_m_s=[60., 0., 0.],
-                   mass_fractions={"tracer": .2, "air": .8})
+                   mass_fractions={"tracer": .2, "air": .8, "vapor": 0.})
     h = .016 / 32
     regions = [dict(lo_m=[i*h, 0., 0.], hi_m=[(i+1)*h, .01, .01],
                     state=dict(initial, temperature_k=900.+150.*math.sin((i-7.5)*math.pi/16)))
@@ -31,6 +31,23 @@ def prepare(case):
                initial=initial, regions=regions, transport=dict(schmidt=.8),
                boundaries={s: dict(type="periodic") for s in ("x-", "x+")},
                amr=dict(block_cells=8, fine=dict(lower=[8, 0, 0], upper=[24, 1, 1]), pdf=pdf))
+    if localized:
+        # Only a different species has a steep gradient. The centered noise
+        # can drive that species negative but cannot change a uniform tracer.
+        h = 1./1024.
+        cfg.update(length_m=[32*h, 4*h, h], cells=[32, 4, 1], regions=[],
+                   turbulence=dict(model="vreman"))
+        cfg["boundaries"].update({s: dict(type="periodic") for s in ("y-", "y+")})
+        cfg["amr"]["fine"]["upper"][1] = 4
+        for i in range(32):
+            for j in range(4):
+                vapor = .001 if (i, j) == (10, 1) else 0.
+                velocity = [35.+3.*math.sin((j+.5)*math.pi/2),
+                            5.+2.*math.cos((i+.5)*math.pi/16), 0.]
+                cell = dict(initial, velocity_m_s=velocity,
+                            mass_fractions={"tracer": .2, "air": .8-vapor, "vapor": vapor})
+                cfg["regions"].append(dict(lo_m=[i*h, j*h, 0.], hi_m=[(i+1)*h, (j+1)*h, h],
+                                           state=cell))
     (case / "supersonic.json").write_text(json.dumps(cfg))
 
 
@@ -39,10 +56,15 @@ def main():
     parser.add_argument("binary")
     parser.add_argument("--launcher", default="mpiexec")
     args = parser.parse_args()
+    for localized in (False, True):
+        check(args, localized)
+
+
+def check(args, localized):
     with tempfile.TemporaryDirectory() as folder:
         case = Path(folder) / "in"
         case.mkdir()
-        prepare(case)
+        prepare(case, localized)
         out = Path(folder) / "out"
         subprocess.run([args.launcher, "-n", "2", args.binary, "run", str(case),
                         "--output", str(out), "--steps", "1", "--max-dt", "4e-8",
@@ -53,10 +75,15 @@ def main():
         # Before IEM there is no physical source of variance in this state.
         rms = math.sqrt(float(row["transport_kg"]) / float(row["mass_kg"]))
         if not (abs(rms / .04 - 1.) < 1.e-12 and abs(float(row["mean_f"])-.2) < 1.e-12
-                and float(row["loss_kg"]) == 0.
+                and float(row["loss_kg"]) < 1.e-12*float(row["transport_kg"])
+                and abs(float(row["forced_kg"])/float(row["transport_kg"]) - 1.) < 1.e-12
                 and float(row["forced_kg"]) > float(row["mixed_kg"]) > 0.):
             raise ValueError(row)
-        print("Pre-mixing RMS deviation", rms)
+        with (out / "pdf_projection.csv").open(newline="") as stream:
+            projection, = csv.DictReader(stream)
+        if localized != (int(projection["noise_limited"]) > 0):
+            raise ValueError(projection)
+        print("Pre-mixing RMS deviation", rms, "limited increments", projection["noise_limited"])
 
 
 if __name__ == "__main__":
