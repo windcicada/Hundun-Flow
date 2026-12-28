@@ -35,7 +35,7 @@ set(hundun_gas_host
   src/mesh_focus.cpp
   src/pdf_mix_registry.cpp
   src/chem_volume.cpp
-  src/chem_supersonic.cpp)
+  src/chem_material.cpp)
 
 # Optional AMReX backends share hierarchy management, diagnostics and I/O.
 set(hundun_hierarchy

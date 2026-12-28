@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "supersonic_gas_detail.hpp"
+#include "chem_material_detail.hpp"
 
 #ifdef HUNDUN_REACTING_CANTERA
 #include "cantera.hpp"
@@ -21,6 +21,21 @@ constexpr Status kSample{StatusCode::numerical_failure,872U};
 }  // namespace
 
 #ifdef HUNDUN_REACTING_CANTERA
+std::shared_ptr<Cantera::Solution> open_phase(chemistry::CanteraBackendConfig& config,
+                                              const std::string& closure) {
+  const auto& phase=config.mechanism.phase;
+  auto source=Cantera::newSolution(config.mechanism.file.string(),phase,"mixture-averaged");
+  const auto& gas=*source->thermo();
+  if(phase.empty() || gas.name()!=phase || gas.type()!="ideal-gas" || gas.nSpecies()<2)
+    throw std::invalid_argument("expected a named ideal-gas phase with at least two species");
+  config.species_names=gas.speciesNames();
+  const auto& names=config.species_names;
+  const auto it=std::find(names.begin(),names.end(),closure);
+  if(it==names.end()) throw std::invalid_argument("unknown gas closure species "+closure);
+  config.dependent=std::size_t(it-names.begin());
+  return source;
+}
+
 struct GasMechanism::Model {
   std::unique_ptr<chemistry::CanteraWorkspacePool> pool;
   std::unique_ptr<chemistry::CanteraBackend> backend;
@@ -43,19 +58,13 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
                           const std::string& digest,const std::string& closure,
                           ThermophysicalSpec& spec) {
   try {
-    auto source=Cantera::newSolution(path.string(),phase,"mixture-averaged");
-    auto& thermo=*source->thermo();
-    if(thermo.name()!=phase || thermo.type()!="ideal-gas" || thermo.nSpecies()<2)
-      return kGas;
     chemistry::CanteraBackendConfig cfg;
     cfg.mechanism={path,digest,phase};
     cfg.chemistry={1.e-10,1.e-14,5000};
     cfg.continuous_enthalpy=true;
-    cfg.species_names=thermo.speciesNames();
+    auto source=open_phase(cfg,closure);
+    auto& thermo=*source->thermo();
     const auto n=cfg.species_names.size();
-    const auto dependent=std::find(cfg.species_names.begin(),cfg.species_names.end(),closure);
-    if(dependent==cfg.species_names.end()) return kGas;
-    cfg.dependent=std::size_t(dependent-cfg.species_names.begin());
     auto runtime=std::make_shared<chemistry::CanteraBackendRuntime>(cfg);
     auto m=std::make_shared<Model>();
     m->pool=std::make_unique<chemistry::CanteraWorkspacePool>(runtime,1);
@@ -120,7 +129,12 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
     m->map.push_back(cfg.dependent);
     weights_.resize(n);
     diffusivities_.resize(n);
-    for(std::size_t k=0;k<n;++k) weights_[k]=spec.species[m->map[k]].molecular_weight;
+    names_.resize(n);
+    for(std::size_t k=0;k<n;++k) {
+      const auto& species=spec.species[m->map[k]];
+      weights_[k]=species.molecular_weight;
+      names_[k]=species.stable_name;
+    }
     elements_.resize(n*thermo.nElements());
     for(std::size_t e=0;e<thermo.nElements();++e)
       for(std::size_t k=0;k<n;++k)

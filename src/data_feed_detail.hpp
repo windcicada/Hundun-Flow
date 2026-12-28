@@ -9,21 +9,20 @@
 
 namespace hundun::detail {
 
-// Called during case binding only. Weights are kg/kmol in the same order as
-// names. The closure species participates even if it has no transport equation.
-inline bool feed_mass(const FuelStream& stream,
+// Relative amounts include the closure species. Molecular weights in
+// kg/kmol follow names. No fuel or oxidizer role is inferred from a name.
+inline bool mixture_mass(const std::string& basis,
+                      const std::vector<std::pair<std::string,double>>& composition,
                       const std::vector<std::string>& names,
                       const std::vector<double>& weights,
                       std::vector<double>& mass) {
-  const bool molar = stream.basis == "mole";
-  if ((!molar && stream.basis != "mass") || weights.size() != names.size() ||
-      stream.composition.empty() || stream.composition.size() > names.size() ||
-      stream.combustibles.empty() ||
-      stream.combustibles.size() > stream.composition.size()) return false;
+  const bool molar = basis == "mole";
+  if ((!molar && basis != "mass") || weights.size() != names.size() ||
+      composition.empty() || composition.size() > names.size()) return false;
   mass.assign(names.size(), 0.);
   std::vector<bool> seen(names.size());
   double total = 0.;
-  for (const auto& [name, amount] : stream.composition) {
+  for (const auto& [name, amount] : composition) {
     const auto it = std::find(names.begin(), names.end(), name);
     if (it == names.end() || name.empty() || !std::isfinite(amount) || amount < 0.)
       return false;
@@ -35,12 +34,23 @@ inline bool feed_mass(const FuelStream& stream,
   }
   if (!std::isfinite(total) || total <= 0.) return false;
   for (double& y : mass) y /= total;
+  return true;
+}
+
+// Additional fuel-only requirements for the chemical activation screen.
+inline bool feed_mass(const FuelStream& stream,
+                      const std::vector<std::string>& names,
+                      const std::vector<double>& weights,
+                      std::vector<double>& mass) {
+  if (stream.combustibles.empty() || stream.combustibles.size() > stream.composition.size() ||
+      !mixture_mass(stream.basis, stream.composition, names, weights, mass)) return false;
+  std::vector<bool> seen(names.size());
   for (const auto& name : stream.combustibles) {
     const auto it = std::find(names.begin(), names.end(), name);
     if (it == names.end()) return false;
     const auto k = static_cast<std::size_t>(it - names.begin());
-    if (!seen[k] || mass[k] <= 0.) return false;
-    seen[k] = false;
+    if (seen[k] || mass[k] <= 0.) return false;
+    seen[k] = true;
   }
   return true;
 }

@@ -200,14 +200,18 @@ Status material(Value root,const std::filesystem::path& dir,GasCase& c,Hash64& i
   } else status=parse_thermophysical_text(table,spec);
   if(!status) return status;
   spec.data_file=*file;
-  std::vector<TransportedScalarSpec> fields;
-  for(const auto& species:spec.species) {
-    if(species.stable_name==*closure) continue;
-    fields.push_back({species.stable_name,TransportedScalarRole::species});
-    c.names.push_back(species.stable_name);
+  if(mechanism) {
+    c.names=c.mechanism.names();
+  } else {
+    for(const auto& species:spec.species)
+      if(species.stable_name!=*closure) c.names.push_back(species.stable_name);
+    c.names.emplace_back(*closure);
   }
-  if(fields.size()+1!=spec.species.size()) return kCase;
-  c.names.emplace_back(*closure);
+  if(c.names.size()!=spec.species.size() || c.names.empty() || c.names.back()!=*closure)
+    return kCase;
+  std::vector<TransportedScalarSpec> fields;
+  for(std::size_t i=0;i+1<c.names.size();++i)
+    fields.push_back({c.names[i],TransportedScalarRole::species});
   status=SupersonicGas::compile(spec,{fields.data(),fields.size()},c.gas);
   if(!status) return status;
   identity.text(table);

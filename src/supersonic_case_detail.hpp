@@ -6,7 +6,7 @@
 #include "thermo_stream_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
 #include "supersonic_transport_detail.hpp"
-#include "supersonic_gas_detail.hpp"
+#include "chem_material_detail.hpp"
 #include "supersonic_reaction_detail.hpp"
 
 #include <array>

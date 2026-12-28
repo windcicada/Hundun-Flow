@@ -7,6 +7,7 @@
 #ifdef HUNDUN_REACTING_CANTERA
 #include "cantera.hpp"
 #include "chem_gas_detail.hpp"
+#include "chem_material_detail.hpp"
 #include "chem_source_detail.hpp"
 #include "data_case_hash_detail.hpp"
 
@@ -164,17 +165,11 @@ void GasPhase::open(MPI_Comm comm,const std::filesystem::path& root,const std::s
       config.maximum_temperature=upper;
       config.continuous_enthalpy=false;
       state=std::make_unique<Impl>();
-      state->solution=Cantera::newSolution(config.mechanism.file.string(),phase,"mixture-averaged");
+      state->solution=open_phase(config,closure);
       state->thermo=state->solution->thermo();
       state->transport=state->solution->transport();
-      const auto& gas=*state->thermo;
-      if (phase.empty() || gas.name()!=phase || gas.type()!="ideal-gas" ||
-          gas.nSpecies()<2 || !state->solution->kinetics()->nReactions() || !state->transport)
-        throw std::invalid_argument("expected a named reacting ideal-gas phase with transport data");
-      config.species_names=gas.speciesNames();
-      const auto i=std::find(config.species_names.begin(),config.species_names.end(),closure);
-      if (i==config.species_names.end()) throw std::invalid_argument("unknown gas closure species");
-      config.dependent=std::size_t(i-config.species_names.begin());
+      if (!state->solution->kinetics()->nReactions() || !state->transport)
+        throw std::invalid_argument("expected a reacting ideal-gas phase with transport data");
       state->bind(config,fields);
     } catch (const std::exception& e) {
       failure=rank;

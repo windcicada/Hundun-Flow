@@ -1,14 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include "supersonic.hpp"
+#include "physics.hpp"
 
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
+#ifdef HUNDUN_REACTING_CANTERA
+namespace Cantera { class Solution; }
+namespace hundun::chemistry { struct CanteraBackendConfig; }
+#endif
+
 namespace hundun::detail {
+
+#ifdef HUNDUN_REACTING_CANTERA
+// Bind the original species order and dependent species once, before any
+// solver-specific thermal convention or reactor constraint is applied.
+std::shared_ptr<Cantera::Solution> open_phase(chemistry::CanteraBackendConfig& config,
+                                              const std::string& closure);
+#endif
 
 // Per-rank, single-lane provider. Public buffers use transported species
 // followed by the dependent species. Provider arrays stay in mechanism order.
@@ -20,6 +32,7 @@ class GasMechanism {
                   MolecularTransportState& out,double& density) noexcept;
   Status production(double pressure,double temperature,Span<const double> fractions,
                     double* source) const noexcept;
+  const std::vector<std::string>& names() const noexcept { return names_; }
   const std::vector<double>& elements() const noexcept { return elements_; }
   const std::vector<double>& weights() const noexcept { return weights_; }
   const std::vector<double>& diffusivities() const noexcept { return diffusivities_; }
@@ -27,6 +40,7 @@ class GasMechanism {
  private:
   struct Model;
   std::shared_ptr<Model> model_;
+  std::vector<std::string> names_;
   std::vector<double> weights_,diffusivities_,elements_;
 };
 

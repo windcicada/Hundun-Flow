@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_transport_detail.hpp"
-#include "supersonic_gas_detail.hpp"
+#include "chem_material_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "supersonic_sweep_detail.hpp"

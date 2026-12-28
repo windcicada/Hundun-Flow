@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include "supersonic_gas_detail.hpp"
+#include "chem_material_detail.hpp"
 #include "supersonic_step.hpp"
 
 namespace hundun::detail {

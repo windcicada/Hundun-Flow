@@ -101,7 +101,7 @@
 | [`src/data_derived.cpp`](../src/data_derived.cpp) | 编译派生量依赖，准备并完成速度梯度更新。 | [`DerivedFieldPlan::compile`](../src/data_derived.cpp#L154)、[`DerivedFieldPlan::prepare_velocity_gradient`](../src/data_derived.cpp#L204) |
 | [`src/data_driver_detail.hpp`](../src/data_driver_detail.hpp) | 定义产品驱动和已编译计划持有的场、缓存及运行资源。 | [`ProductDriver::Impl`](../src/data_driver_detail.hpp#L139)、[`CompiledCasePlan::Impl`](../src/data_driver_detail.hpp#L20) |
 | [`src/data_execution_graph.cpp`](../src/data_execution_graph.cpp) | 注册执行阶段、核验前后依赖并构造绑定后的执行图。 | [`ExecutionGraphCompiler::register_stage`](../src/data_execution_graph.cpp#L314)、[`ExecutionGraphCompiler::bind_plan`](../src/data_execution_graph.cpp#L446) |
-| [`src/data_feed_detail.hpp`](../src/data_feed_detail.hpp) | 换算整股燃料的质量分数，统一算例与反应历史中的配方标识。 | [`feed_mass`](../src/data_feed_detail.hpp#L14)、[`feed_identity`](../src/data_feed_detail.hpp#L51) |
+| [`src/data_feed_detail.hpp`](../src/data_feed_detail.hpp) | 按质量或摩尔配比换算流股，另行检查燃料活性组分并标识配方。 | [`mixture_mass`](../src/data_feed_detail.hpp#L14)、[`feed_mass`](../src/data_feed_detail.hpp#L41)、[`feed_identity`](../src/data_feed_detail.hpp#L61) |
 | [`src/data_field_registry.cpp`](../src/data_field_registry.cpp) | 声明字段定义、检查必需字段并为模式生成摘要。 | [`FieldRegistry::declare_field`](../src/data_field_registry.cpp#L31)、[`FieldRegistry::require_field`](../src/data_field_registry.cpp#L63) |
 | [`src/data_plan_build.cpp`](../src/data_plan_build.cpp) | 将已校验的算例、场布局、各方程工作区和并行依赖装配成可执行计划。 | [`ProductCompiler::compile`](../src/data_plan_build.cpp#L58) |
 | [`src/data_plan_fields.cpp`](../src/data_plan_fields.cpp) | 根据启用的方程登记求解字段和状态层。 | [`register_fields`](../src/data_plan_fields.cpp#L25)、[`state_field`](../src/data_plan_fields.cpp#L361) |
@@ -481,7 +481,7 @@
 | [`src/pdf_shared_observe_detail.hpp`](../src/pdf_shared_observe_detail.hpp) | 输运后观测与两股流反应参考。 | [`struct Observer`](../src/pdf_shared_observe_detail.hpp#L16) |
 | [`src/pdf_shared_mix.cpp`](../src/pdf_shared_mix.cpp) | 原档分步混合及历史更新。 | [`SharedMix::apply`](../src/pdf_shared_mix.cpp#L175) |
 | [`src/data_initial_detail.hpp`](../src/data_initial_detail.hpp) | 为逐单元的所有随机场写入同一热力状态，构建均值、方差与边界层。 | [`struct GasInitial`](../src/data_initial_detail.hpp#L16) |
-| [`src/chem_phase.cpp`](../src/chem_phase.cpp) | 绑定目标相的热力学、输运和化学后端，推进定温定密度反应区间。 | [`GasPhase::open`](../src/chem_phase.cpp#L129)、[`GasPhase::react`](../src/chem_phase.cpp#L263) |
+| [`src/chem_phase.cpp`](../src/chem_phase.cpp) | 绑定目标相的热力学、输运和化学后端，推进定温定密度反应区间。 | [`GasPhase::open`](../src/chem_phase.cpp#L130)、[`GasPhase::react`](../src/chem_phase.cpp#L258) |
 | [`src/chem_phase_detail.hpp`](../src/chem_phase_detail.hpp) | 定义分区专用物性与反应工作区接口及热力学状态单位。 | [`GasPhase`](../src/chem_phase_detail.hpp#L24)、[`GasPoint`](../src/chem_phase_detail.hpp#L18) |
 | [`src/chem_portable_composition.cpp`](../src/chem_portable_composition.cpp) | 为网格单元及粒子分别准备可移植组分工作区。 | [`CompositionWorkspace::prepare_cells`](../src/chem_portable_composition.cpp#L279)、[`CompositionWorkspace::prepare_parcels`](../src/chem_portable_composition.cpp#L114) |
 | [`src/chem_portable_composition_detail.hpp`](../src/chem_portable_composition_detail.hpp) | 校验蒸气映射，保存和恢复已接受的组分向量。 | [`prepare_accepted_values`](../src/chem_portable_composition_detail.hpp#L138)、[`restore_composition_values`](../src/chem_portable_composition_detail.hpp#L143) |
@@ -692,7 +692,7 @@
 | [`src/bc_wall_detail.hpp`](../src/bc_wall_detail.hpp) | 按热力学表构造膨胀波及压缩波的壁面法向力。 | `point::wall` |
 | [`src/bc_supersonic.cpp`](../src/bc_supersonic.cpp) | 根据外法向特征方向构造入口、出口和滑移壁状态。 | [`gas_boundary`](../src/bc_supersonic.cpp) |
 | [`src/bc_wall_pressure.cpp`](../src/bc_wall_pressure.cpp) | 从不可穿透壁面的流体侧迹值求无黏法向动量通量。 | [`wall_flux`](../src/bc_wall_pressure.cpp) |
-| [`src/chem_supersonic.cpp`](../src/chem_supersonic.cpp) | 从 Cantera 机理建立 NASA7 表，查询混合输运系数。 | [`GasMechanism::open`](../src/chem_supersonic.cpp) |
+| [`src/chem_material.cpp`](../src/chem_material.cpp) | 按相名和闭合物种建立共享气相映射，导入 NASA7 表并查询混合输运。 | [`GasMechanism::open`](../src/chem_material.cpp) |
 | [`src/chem_volume.cpp`](../src/chem_volume.cpp) | 由总能量反演温度，定容积分并核对组分与元素收支。 | [`GasReaction::integrate`](../src/chem_volume.cpp) |
 | [`src/discrete_channel.cpp`](../src/discrete_channel.cpp) | 校正斜壁通道的物理梯度、法向黏性应力与扩散。 | [`GasTransport::channel_flux`](../src/discrete_channel.cpp) |
 | [`src/discrete_contact.cpp`](../src/discrete_contact.cpp) | 从守恒平均量辨识孤立接触间断，按界面通过时间积分两侧通量。 | [`resolve_contact`](../include/supersonic_flux.hpp) |
@@ -721,7 +721,7 @@
 | [`src/mpi_supersonic_detail.hpp`](../src/mpi_supersonic_detail.hpp) | 规定双精度邻层布局和分区面的唯一计算方。 | [`GasExchange`](../src/mpi_supersonic_detail.hpp) |
 | [`src/supersonic_case_detail.hpp`](../src/supersonic_case_detail.hpp) | 定义算例、守恒状态存储和整步记录。 | [`GasRun`](../src/supersonic_case_detail.hpp) |
 | [`src/supersonic_face_detail.hpp`](../src/supersonic_face_detail.hpp) | 定义有方向的面模板。 | [`GasStencil`](../src/supersonic_face_detail.hpp) |
-| [`src/supersonic_gas_detail.hpp`](../src/supersonic_gas_detail.hpp) | 声明按机理建立的可压缩气体物性与物种索引。 | [`GasMechanism`](../src/supersonic_gas_detail.hpp) |
+| [`src/chem_material_detail.hpp`](../src/chem_material_detail.hpp) | 声明按机理建立的气相物性与物种索引。 | [`GasMechanism`](../src/chem_material_detail.hpp) |
 | [`src/supersonic_les.cpp`](../src/supersonic_les.cpp) | 计算 Vreman 涡黏度和扩散限制，按共享面通量核算动能。 | [`GasTransport::subgrid`](../src/supersonic_les.cpp) |
 | [`src/supersonic_reaction_detail.hpp`](../src/supersonic_reaction_detail.hpp) | 约定定容反应控制、分裂接口和瞬态释热率。 | [`GasReaction`](../src/supersonic_reaction_detail.hpp) |
 | [`src/supersonic_state.cpp`](../src/supersonic_state.cpp) | 复用混合物焓、比热和气体常数，从总能量反演温度、绝对压力和声速。 | [`SupersonicGas::recover`](../src/supersonic_state.cpp) |

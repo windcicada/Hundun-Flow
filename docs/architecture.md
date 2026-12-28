@@ -12,6 +12,7 @@
 | 多层结果读回 | [amr_view](../src/app_amrex_view.cpp)只读已接受的绘图档，复用物性和固定格可视化写出，最细层采样与基础格投影分别标记。 |
 | 密度基气相 | [run_supersonic](../src/app_supersonic.cpp) 使用[总能守恒状态与时间推进](../src/supersonic_step.cpp)。边界和存档按[密度基配置](schemes.md#gas-run)处理。 |
 | 单卡常驻 | 完整程序和[专用程序入口](../src/app_cuda.cpp)经 [run_coast](../src/app_coast.cpp) 调用 [GasRun::advance](../src/app_resident.cpp)，与 CPU 共用读档和输出调度。 |
+| 气相机制与流股 | [open_phase](../src/chem_material.cpp) 校验相名并绑定机理序。GasMechanism 按输运序列出闭合物种在末尾的名称和分子量。分区 GasPhase 保持原始焓与各自的时间积分约束。[mixture_mass](../src/data_feed_detail.hpp) 按给定顺序把相对量转为质量分数。燃料活性判定独立于此换算。 |
 | 压力基 CPU 时间推进 | [advance_step](../src/app_step.cpp) 依次进行步首准备、随机增量、PDF 输运、化学与物性更新、[流动修正](../src/flow_step_detail.hpp)、有效性检查和时钟更新。成功后才允许 [输出](../src/io_coast_save.cpp)。 |
 | 通用算例 | [CaseCompiler](../src/app_case.cpp) 组织输入和跨进程传播。[计算计划](../src/data_plan_build.cpp) 配置物理模型和工作区。[执行图](../src/data_plan_graph.cpp) 约束读写顺序。候选、历史恢复和状态提交分别由对应的流动与数据模块负责。 |
 | 线性代数 | 结构网格分区交换由 [BlockExchange](../src/mpi_block_detail.hpp) 负责。通用求解器分开 [Krylov 调度](../src/linsys_krylov.cpp)、[矩阵作用](../src/linsys_mg_apply.cpp)、[多重网格周期](../src/linsys_mg_cycle.cpp) 和各算法。 |
