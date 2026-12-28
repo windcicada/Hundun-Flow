@@ -74,8 +74,10 @@ def check_fine_view(folder, samples, spacing):
             return struct.unpack_from(f">{n}{code}", raw, raw.index(tag)+len(tag))
 
         ghost = column("vtkGhostType", "B")
-        fields = {k: column(k) for k in ("AMRLevel", "Pressure", "Temperature", "Y_CH4",
-                                        "HeatReleaseRate", "ProductionRate_CH4")}
+        keys = ["AMRLevel", "Pressure", "Temperature", "Y_CH4", "HeatReleaseRate", "ProductionRate_CH4"]
+        if "UnresolvedInternalEnergy" in samples[0]:
+            keys.extend(["TotalEnergyDensity", "UnresolvedInternalEnergy"])
+        fields = {k: column(k) for k in keys}
         for j, pos in enumerate(x):
             if ghost[j]:
                 continue
@@ -128,9 +130,8 @@ def check_contact(sample):
 
 def contact(work, args, write, run, gas, points, dt):
     """Put two coarse/fine interfaces directly on moving composition jumps."""
-    gas["amr"].update(thermal_moment=True, fine=dict(lower=[8, 0, 0], upper=[16, 1, 1]))
-    del gas["chemistry"], gas["transport"]
-    path = write("contact-in", gas)
+    dry = {k: v for k, v in gas.items() if k not in ("chemistry", "transport")}
+    path = write("contact-in", dry)
     out = run("contact", path, 2, END, dt)
     for row in rows(out / "balance.csv"):
         require(abs(float(row["error"])) <= 1.e-10*abs(float(row["initial"])), row)
@@ -165,7 +166,12 @@ def nonpremixed(work, args, write, run):
         gas["regions"].append(dict(lo_m=[dx*k, 0., 0.], hi_m=[dx*(k+1), dx, dx], state=state(fuel)))
 
     if args.contact:
-        return contact(work, args, write, run, gas, points, dt)
+        # A fine face now draws from a coarse donor with zero argon.
+        # Compare both species orders at the same physical time.
+        gas["amr"].update(thermal_moment=True, fine=dict(lower=[8, 0, 0], upper=[16, 1, 1]))
+        contact(work, args, write, run, gas, points, dt)
+    fine = gas["amr"]["fine"]
+    cells = nx+fine["upper"][0]-fine["lower"][0]
 
     def advance(closure):
         path = write(closure+"-in", dict(gas, closure=closure))
@@ -185,7 +191,7 @@ def nonpremixed(work, args, write, run):
                             str(output / "plt8")],
                            stdout=log, stderr=subprocess.STDOUT, check=True)
         sample = rows(view / "probes.csv")
-        require(len(sample) == 2*nx and int(rows(view / "sources.csv")[-1]["leaf_cells"]) == 40,
+        require(len(sample) == 2*nx and int(rows(view / "sources.csv")[-1]["leaf_cells"]) == cells,
                 "coarse and fine coverage")
         check_fine_view(view, sample, dx/2)
         return sample
@@ -285,7 +291,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "viewer", "mechanism"):
         parser.add_argument(arg, type=Path)
-    parser.add_argument("--contact", action="store_true", help="only test advection with the thermal moment")
+    parser.add_argument("--contact", action="store_true", help="test the thermal moment with advection, then diffusion and reaction")
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--work", type=Path, help="keep results in this new directory")
     args = parser.parse_args()

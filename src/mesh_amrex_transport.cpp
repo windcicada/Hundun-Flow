@@ -35,22 +35,58 @@ void GasHierarchy::prolong(unsigned s) {
       const auto i=it();
       if(mask(i)!=0) continue;
       const auto p=ax::coarsen(i,r);
+      // At 2:1 a virtual fine centre is one quarter of a coarse spacing
+      // away along each active axis. Use one set of convex weights for
+      // all densities, momentum, E and pressure. An unbounded virtual
+      // neighbour may otherwise export a constituent absent in the parent.
+      double fraction[3]{};
+      if(input.amr.thermal_moment) {
+        for(int d=0;d<3;++d) {
+          if(r[d]==1) continue;
+          const auto e=ax::IntVect::TheDimensionVector(d);
+          const double shift=(i[d]-r[d]*p[d]+.5)/r[d]-.5;
+          const auto j=shift>0.?p+e:p-e;
+          if(!g.isPeriodic(d) && (j[d]<0 || j[d]>g.Domain().bigEnd(d))) continue;
+          double scale=1.;
+          auto bound=[&](double center,double other) {
+            if(other>2.*center) scale=std::min(scale,center/(other-center));
+          };
+          long double last=coarse(p,0),next=coarse(j,0);
+          for(int k=5;k<width;++k) {
+            const double a=coarse(p,k),b=coarse(j,k);
+            bound(a,b);
+            last-=a;
+            next-=b;
+          }
+          // The residual of a sum of partial densities can be a few
+          // ulps even when both balance species are identically absent.
+          if(next>8.*std::numeric_limits<double>::epsilon()*coarse(j,0))
+            bound(std::max(0.,double(last)),double(next));
+          fraction[d]=shift*scale;
+        }
+      }
       auto slope=[&](auto read) {
         const double center=read(p);
         double value=center;
         for(int d=0;d<3;++d) {
-          if(r[d]==1 || (!g.isPeriodic(d) && (p[d]==0 || p[d]==g.Domain().bigEnd(d)))) continue;
+          if(r[d]==1) continue;
           const auto e=ax::IntVect::TheDimensionVector(d);
+          const double shift=(i[d]-r[d]*p[d]+.5)/r[d]-.5;
+          if(input.amr.thermal_moment) {
+            if(fraction[d]) value+=std::abs(fraction[d])*(read(fraction[d]>0.?p+e:p-e)-center);
+            continue;
+          }
+          if(!g.isPeriodic(d) && (p[d]==0 || p[d]==g.Domain().bigEnd(d))) continue;
           const double lo=center-read(p-e),hi=read(p+e)-center;
           if((lo>0. && hi>0.) || (lo<0. && hi<0.)) {
             const double step=std::abs(lo)<std::abs(hi)?lo:hi;
-            value+=((i[d]-r[d]*p[d]+.5)/r[d]-.5)*step;
+            value+=shift*step;
           }
         }
         return value;
       };
       for(int k=0;k<width;++k) fine(i,k)=slope([&](const auto& j){return coarse(j,k);});
-      if(ns && (input.grid.reaction || input.amr.thermal_moment)) {
+      if(ns && input.grid.reaction && !input.amr.thermal_moment) {
         // Limiting rho and the independent partial densities separately
         // can create a missing species. Limit the dependent component on
         // the same stencil. Use these shares only in the ghost, never in
@@ -72,7 +108,7 @@ void GasHierarchy::prolong(unsigned s) {
       if(ns) q.primitive.fractions={scratch.data()+ns,ns};
       bool valid=true;
       if(input.amr.thermal_moment) {
-        // Only a trace, never an accepted parent. Limit the pressure
+        // Only a trace, never an accepted parent. Sample the pressure
         // at the same physical point as the partial densities.
         const double pi=slope([&](const auto& j){
           if(!input.gas.recover(cell(coarse,j,{scratch.data(),ns},true),q)) valid=false;
@@ -113,6 +149,10 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   fractions.resize(ns*traces.size());
   if(input.amr.kapila) streams.resize(traces.size());
   if(multi_material || !bounds.empty()) material.resize(traces.size());
+  if(input.amr.thermal_moment) balance_mass.resize(traces.size());
+  const bool virtual_cells=input.amr.thermal_moment && lev && levels[lev].support.isDefined();
+  const auto support=virtual_cells?levels[lev].support.const_array(m):ax::Array4<const int>{};
+  const auto coarse=virtual_cells?levels[lev].parents.const_array(m):ax::Array4<const double>{};
   for(ax::BoxIterator it(region);it.ok();++it) {
     const auto i=view.offset(tuple(it()));
     if(input.amr.kapila) {
@@ -130,10 +170,21 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
     if(!input.gas.recover(u,q)) return false;
     traces[i]=gas_face(u,q);
     if((multi_material || !bounds.empty()) && !material_state(traces[i],data(it(),width),material[i])) return false;
-    if(input.amr.thermal_moment && m.validbox().contains(it())) {
+    if(!input.amr.thermal_moment) continue;
+    if(virtual_cells && !support(it())) {
+      // A fine-owned face spends the coarse cell's inventory. Independent
+      // interpolation and division must not recreate a missing species,
+      // even on a first-order replay. Use the parent's EOS summation order.
+      const auto p=ax::coarsen(it(),refRatio(0));
+      const double rho=coarse(p,0);
+      double sum{};
+      for(int k=5;k<width;++k) sum+=coarse(p,k)/rho;
+      balance_mass[i]=last_trace(traces[i],rho*std::max(0.,1.-sum),rho);
+    } else balance_mass[i]=last_density(traces[i]);
+    if(m.validbox().contains(it())) {
       const auto raw=levels[lev].thermal.array(m);
       raw(it(),current_pressure)=q.primitive.pressure_pa;
-      raw(it(),current_last)=last_density(traces[i]);
+      raw(it(),current_last)=balance_mass[i];
       if(!s) {
         raw(it(),start_pressure)=raw(it(),current_pressure);
         raw(it(),start_last)=raw(it(),current_last);

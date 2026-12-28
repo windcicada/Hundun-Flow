@@ -216,7 +216,7 @@ CPU 启用化学时，已覆盖的父格还检查同组子格的差异。密度�
 
 在上述 `amr` 配置中沿用固定网格的 `transport`、`turbulence` 和 `no_slip`。热物性表可用 `"transport":{"schmidt":0.8}` 或按物种名给出 Schmidt 数。外部气相机理采用 `"transport":{"model":"mixture"}`。使用 `"turbulence":{"model":"vreman"}` 时，物理方向的网格宽度同时进入涡黏度和扩散时间步。每个单元先相加声学与扩散频率，全层取最大值。
 
-同层邻格通过通信得到。细层缺少同级邻格时，对父格守恒量逐方向限制斜率，按虚格中心偏移重建。反应流还对闭合组分的分密度使用相同限制器，再按各组分的插值份额分配虚格总密度。若无法反演该状态，局部退回父格值。未改动有效单元。分子应力、亚格子应力、热流和带组分扩散焓的能量通量与无黏项共用同一面数组，按同一阶段权重、面积和时间积分执行层间反馈。等温壁的热流及移动壁的剪切功以内向为正。
+同层邻格通过通信得到。细层缺少同级邻格时，[热力学矩模型](models.md#未解析内能与多组分接触)采用共同插值权重。其他模型对父格守恒量逐方向限制斜率，按虚格中心偏移重建。其中反应流还对闭合组分的分密度使用相同限制器，再按各组分的插值份额分配虚格总密度。若无法反演该状态，局部退回父格值。未改动有效单元。分子应力、亚格子应力、热流和带组分扩散焓的能量通量与无黏项共用同一面数组，按同一阶段权重、面积和时间积分执行层间反馈。等温壁的热流及移动壁的剪切功以内向为正。
 
 `transport.csv` 每个记录时刻给出刚接受的一个物理步在重划前各层的统计。有效体积、质量和解析脉动动能按 RK 阶段权重取均值，动能以本层有效质量的时空加权平均速度作参考。层间合并时需另计各层平均速度之差。`wall_sample_m` 按无滑移壁面积加权，解析壁取首个格心的法向距离。热与功为该步累计量，单位 J，仅统计叶面。`max_mu_t_Pa_s` 为有效格最大涡黏度。面扩散质量残差、携焓和稳定性上限统计参与预测的面或单元，含随后会被覆盖的粗层。推进收支以 `balance.csv` 的有效域积分为准。
 
@@ -240,7 +240,16 @@ CPU 上的固定场数随机场、定容反应权重、IEM、反应物根和跨�
 
 在启用 AMReX 的 CPU 构建中，对密度基 `solver=all_speed` 或 `solver=supersonic` 的 `muscl` 算例设置 `"amr":{"block_cells":16,"thermal_moment":true}`。可进一步指定 `fine` 或 `adapt`。使用均匀直角网格，可选原有分子输运与定容化学。不能与 `kapila`、PDF、喷雾、变截面、孔板、TENO 或 CUDA 联用。省略时沿用原模型。启动日志确认 `thermal=thermal_moment`。
 
-[热力学矩模型](models.md#未解析内能与多组分接触)在检查点中保留完整总能和有符号的未解析内能差，签名含 `THERMAL_MOMENT1`。原始分层输出中 `unresolved_internal_energy_J_m3` 的单位为 J/m³。`amr_view` 读出的 `UnresolvedInternalEnergy` 使用相同单位，代表温度、压力和反应源均按此状态反演。恢复时保持相同配置，不混读单温或分股存档。使用[甲烷检查脚本](../tests/numerical/gas_methane.py)的 `--contact` 可单独检查无源平移压力和守恒量。
+[热力学矩模型](models.md#未解析内能与多组分接触)在检查点中保留完整总能和有符号的未解析内能差，签名含 `THERMAL_MOMENT1`。原始分层输出中 `unresolved_internal_energy_J_m3` 的单位为 J/m³。`amr_view` 读出的 `UnresolvedInternalEnergy` 使用相同单位，代表温度、压力和反应源均按此状态反演。恢复时保持相同配置，不混读单温或分股存档。保留默认单温模式作对照。不要将无源、等压、同速的判据用于有扩散、压缩或放热的压力变化。
+
+用以下两个脚本复核。`build` 为启用 AMReX 的 CPU 构建目录，`mpiexec` 应与构建所用的 MPI 一致。第二项还需要 Cantera、定容反应支持及 GRI-Mech 3.0 的 `gri30.yaml`。
+
+```sh
+python3 -B tests/numerical/gas_layers.py build/hundun build/amr_view --launcher mpiexec --thermal
+python3 -B tests/numerical/gas_methane.py build/hundun build/amr_view gri30.yaml --launcher mpiexec --contact
+```
+
+[三股气体](../tests/numerical/gas_layers.py)在部分细化的入口引入第三股，从物种分布反推出各股比例，核对比容、内能、实际注入和开放域收支。[甲烷](../tests/numerical/gas_methane.py)先核验无源平移的压力、物种、可达温度及守恒量，再将粗细界面放在组成阶梯处，打开分子输运和定容反应。以 N₂ 和 Ar 分别作为闭合组分，核对步长、燃料消耗、元素与原生探针、最细间距 VTK 的一致性。
 
 ### 双温接触
 

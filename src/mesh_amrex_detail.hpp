@@ -55,6 +55,14 @@ inline double last_density(const GasFace& q) {
   for(std::size_t k=0;k<q.fractions.size;++k) sum+=q.fractions.data[k];
   return q.density*(1.-sum);
 }
+// A symmetric pair of nonnegative traces can use at most twice its
+// donor inventory. Only cancel roundoff in the complement, leaving any
+// finite deficit to the stage's original positivity test.
+inline double last_trace(const GasFace& face,double donor,double density) {
+  const double mass=last_density(face);
+  const double roundoff=8.*(1+face.fractions.size)*std::numeric_limits<double>::epsilon()*density;
+  return mass>2.*donor && mass-2.*donor<=roundoff?2.*donor:mass;
+}
 enum ThermalSlot { start_pressure, current_pressure, internal_average, start_last, current_last, thermal_slots };
 
 inline double internal_density(const ax::Array4<const double>& a,const ax::IntVect& i) {
@@ -172,6 +180,7 @@ class GasHierarchy final : public ax::AmrCore {
   MaterialBounds bounds;
   bool multi_material{};
   std::vector<MaterialCell> material;
+  std::vector<double> balance_mass;
   bool material_state(const GasFace&,double,MaterialCell&) const;
   bool material_trace(const MeshBlock&,const ax::IntVect&,int,int,GasFace&,Span<double>,HeatRange&);
   bool thermal_flux(const MeshBlock&,const ax::Array4<const double>&,

@@ -142,20 +142,23 @@ bool GasHierarchy::material_trace(const MeshBlock& view,const ax::IntVect& cell,
     slope.lower=slope.upper=weights.back*s.back+weights.ahead*s.ahead;
   } else if(!bounds.limit(back,here,front,wave,density,extent,mix,slope)) return false;
   const double rho=here.rho+wave+slope.density;
-  if(!(rho>0.)) return false;
+  if(!(rho>0.) || (multi_material && !(rho<2.*here.rho))) return false;
   if(multi_material || rho!=face.density || slope.fraction!=1.) {
     const double ratio=std::min(1.,slope.fraction*face.density/rho);
     for(std::size_t k=0;k<y.size;++k) {
       const double center=q.fractions.data[k];
       if(multi_material) {
-        // On a simplex face the sole symmetric admissible increment
-        // for an absent or pure component is exactly zero. Do not
-        // manufacture a trace by subtracting nearly equal products.
-        if(center==0. || center==1.) y.data[k]=center;
-        else {
-          const auto v=species(k);
-          y.data[k]=center+(weights.back*v.back+weights.ahead*v.ahead)/rho;
-        }
+        // Re-evaluate the same two-sided constraints in the original
+        // partial densities. Near a vanishing species, cancellation of
+        // the two weighted jumps can dwarf the entire donor inventory.
+        const auto v=species(k);
+        const double trace=center+(weights.back*v.back+weights.ahead*v.ahead)/rho;
+        const double pair_mass=2.*here.rho/rho;
+        const double lo=std::max(0.,center-(1.-center)*(pair_mass-1.));
+        const double hi=std::min(1.,center*pair_mass);
+        constexpr double roundoff=32.*std::numeric_limits<double>::epsilon();
+        if(trace<lo-roundoff || trace>hi+roundoff) return false;
+        y.data[k]=std::clamp(trace,lo,hi);
       } else y.data[k]=center+ratio*(face.fractions.data[k]-center);
     }
     const auto& plan=input.gas.thermo();
@@ -264,15 +267,10 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
     // the cell mass. In particular a zero donor has two zero traces,
     // even if division and summation leave a positive ulp at the face.
     auto balance=[&](const GasFace& face,const ax::IntVect& donor) {
-      const double mass=last_density(face);
-      if(side || pair.first_order) return mass;
-      const auto& q=traces[view.offset(tuple(donor))];
-      const double available=2.*last_density(q);
-      // Only resolve cancellation in 1-sum(Y). Never substitute a finite
-      // deficit for the accepted fan flux. A physical loss of positivity
-      // must reach the existing stage rejection and first-order replay.
-      const double roundoff=8.*(1+q.fractions.size)*std::numeric_limits<double>::epsilon()*q.density;
-      return mass>available && mass-available<=roundoff?available:mass;
+      if(side) return last_density(face);
+      const auto id=view.offset(tuple(donor));
+      if(pair.first_order) return balance_mass[id];
+      return last_trace(face,balance_mass[id],traces[id].density);
     };
     dst(i,width+2)=l*balance(left,j)+r*balance(right,i);
   }
