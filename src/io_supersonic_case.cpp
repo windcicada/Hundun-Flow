@@ -335,7 +335,10 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       plan.interval=unsigned(yyjson_get_uint(interval));
       plan.hold=unsigned(yyjson_get_uint(hold));
     }
-    if(auto* box=yyjson_obj_get(amr,"fine")) {
+    if(string_value(amr,"fine")=="regions") {
+      if(!c.amr.interval || !c.grid.reaction || c.regions.size()<2) return kCase;
+      c.amr.region_seed=true;
+    } else if(auto* box=yyjson_obj_get(amr,"fine")) {
       if(!gas_keys(box,{"lower","upper"}) || c.amr.block%2) return kCase;
       const auto n=c.mesh.exact_cells;
       auto corner=[](Value v,Int3& q) {

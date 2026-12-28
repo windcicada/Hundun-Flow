@@ -80,11 +80,17 @@ Status GasHierarchy::start() {
   SetBoxArray(0,ba);
   SetDistributionMap(0,dm);
   MakeNewLevelFromScratch(0,0.,ba,dm);
-  if(input.amr.refine) {
+  ax::BoxArray fine;
+  if(input.amr.region_seed) {
+    const auto status=initial_regions(fine);
+    if(!status) return status;
+  } else if(input.amr.refine) {
     const auto lo=input.amr.lower,hi=input.amr.upper;
-    ax::BoxArray fine(ax::Box({lo.x,lo.y,lo.z},{hi.x-1,hi.y-1,hi.z-1}));
+    fine=ax::BoxArray(ax::Box({lo.x,lo.y,lo.z},{hi.x-1,hi.y-1,hi.z-1}));
     fine.maxSize(ax::IntVect(input.amr.block)/refRatio(0));
     fine.refine(refRatio(0));
+  }
+  if(fine.size()) {
     ax::DistributionMapping distribution(fine);
     SetFinestLevel(1);
     SetBoxArray(1,fine);

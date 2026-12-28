@@ -225,6 +225,7 @@ class GasHierarchy final : public ax::AmrCore {
   double leaf_steps{},cell_steps{};
   void reduction(double started);
   std::string changes;
+  Status initial_regions(ax::BoxArray& fine) const;
   Status adapt(std::uint64_t step,double time);
   ax::MultiFab previous;
   void allocate(GasLevel&,int,const ax::BoxArray&,const ax::DistributionMapping&);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_detail.hpp"
+#include "supersonic_face_detail.hpp"
 #ifndef AMREX_USE_GPU
 #include "mesh_amrex_pdf_detail.hpp"
 #endif
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <climits>
+#include <cstdio>
 #include <iomanip>
 #include <numeric>
 #include <sstream>
@@ -117,6 +119,54 @@ std::array<double,3> sibling_jumps(const PdfArray& state,const ax::Array4<double
 }
 #endif
 }  // namespace
+
+// A coarse center can miss a whole ignition layer. On a fresh start,
+// seed tiles cut by region boundaries before taking the initial inventory.
+// Interior siblings with the same region need no extra storage.
+Status GasHierarchy::initial_regions(ax::BoxArray& fine) const {
+  const auto& g=Geom(1);
+  const auto ratio=refRatio(0);
+  const Tiles tiles(Geom(0),ax::IntVect(input.amr.block)/ratio);
+  const auto count=std::int64_t(tiles.n[0])*tiles.n[1]*tiles.n[2];
+  if(count>INT_MAX) return invalid;
+  ax::Vector<int> marked(count,0);
+  // Use the same centers and half-open comparisons as GasCase::region.
+  auto first=[&](int d,double edge) {
+    int l=0,r=g.Domain().length(d);
+    while(l<r) {
+      const int m=l+(r-l)/2;
+      if(g.ProbLo(d)+(m+.5)*g.CellSize(d)<edge) l=m+1;
+      else r=m;
+    }
+    return l;
+  };
+  for(std::size_t k=1;k<input.regions.size();++k) {
+    const auto& region=input.regions[k];
+    ax::IntVect lo,hi;
+    for(int d=0;d<3;++d) {
+      lo[d]=first(d,component(region.lower,d));
+      hi[d]=first(d,component(region.upper,d));
+      if(lo[d]==hi[d]) {
+        if(!run.rank) std::fprintf(stderr,
+            "AMR regions[%zu] contains no fine center on axis %d\n",k-1,d);
+        return {StatusCode::invalid_case,861U};
+      }
+    }
+    const auto lower=lo/ratio/tiles.size,upper=(hi-ax::IntVect(1))/ratio/tiles.size;
+    for(int d=0;d<3;++d) for(int edge:{lo[d],hi[d]}) {
+      if(edge%ratio[d]==0) continue;
+      auto l=lower,h=upper;
+      l[d]=h[d]=edge/ratio[d]/tiles.size[d];
+      const ax::Box face(l,h);
+      for(ax::BoxIterator it(face);it.ok();++it) marked[tiles.index(it())]=1;
+    }
+  }
+  ax::Vector<ax::Box> boxes;
+  for(int id=0;id<count;++id)
+    if(marked[id]) boxes.push_back(ax::refine(tiles.box(id),ratio));
+  if(!boxes.empty()) fine=ax::BoxArray(boxes.data(),int(boxes.size()));
+  return {};
+}
 
 void GasHierarchy::MakeNewLevelFromCoarse(int lev,double,const ax::BoxArray& ba,
                                            const ax::DistributionMapping& dm) {

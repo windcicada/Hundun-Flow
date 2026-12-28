@@ -150,7 +150,8 @@ def check_layers(work, args):
         case.mkdir()
         config = dict(gas, initial=background, regions=regions)
         if name == "radical":
-            config["amr"] = dict(mesh, adapt=dict(mesh["adapt"], species_scale={"OH": 2.e-5}))
+            config["amr"] = dict(mesh, fine="regions",
+                                 adapt=dict(mesh["adapt"], species_scale={"OH": 2.e-5}))
         (case / "supersonic.json").write_text(json.dumps(config))
         with (work / (name+".log")).open("w") as stream:
             subprocess.run([args.launcher, "-n", "2", str(args.binary.resolve()), "run",
