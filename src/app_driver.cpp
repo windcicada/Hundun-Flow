@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "app_driver_detail.hpp"
+#include "io_combustor_detail.hpp"
 #include "io_coast_case_detail.hpp"
 #include "app_control_detail.hpp"
 #include "pdf_trace_detail.hpp"
@@ -605,6 +606,12 @@ static Status run_application(MPI_Comm communicator,
     status = detail::output_collective_status(communicator,
         ApplicationService::validate_run_directories(options.restart_source_case,
             options.run_directory, options.source_root));
+  if (!status) return status;
+  // Root alone expanded the physical input record. Publish it once, before
+  // a solver can emit any rows or frames. All ranks check the publication.
+  if (!rank && !run.case_inputs.empty())
+    status=detail::publish_case_inputs(options.run_directory,run.case_inputs);
+  status=detail::output_collective_status(communicator,status);
   if (!status) return status;
   if (run.mode == detail::SolverMode::coast)
     return detail::run_coast(communicator, options, report, run.trace_stages, timing);

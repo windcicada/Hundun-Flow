@@ -50,7 +50,8 @@ std::vector<double> initial_scalar_values(const ValidatedModel& model);
 
 // Root-owned run.json input, expanded and broadcast before CLI parsing.
 Status expand_run_arguments(MPI_Comm communicator, int argc, char** argv,
-                            std::vector<std::string>& arguments) noexcept;
+                            std::vector<std::string>& arguments,
+                            std::string* root_case_inputs = nullptr) noexcept;
 
 struct ApplicationRunOptions {
   // Paths must refer to the same logical shared inputs/run/checkpoint across

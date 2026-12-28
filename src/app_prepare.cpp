@@ -248,6 +248,7 @@ Status prepare_case(const std::filesystem::path& input,
     }
     if(!status) throw std::invalid_argument("native input rejected, detail "+
                                             std::to_string(status.detail));
+    record_case_inputs(stage);
     if(fs::exists(output)) throw std::runtime_error("destination already exists");
     fs::rename(stage,output);
     std::printf("PREPARED solver=%s phase=%s species=%zu closure=%s transport=%s\n",
@@ -270,7 +271,7 @@ Status prepare_case(const std::filesystem::path& input,
     if(own) {
       std::error_code ignored;
       for(auto* filename:{"case.json","supersonic.json","run.json","material.json",
-                          "thermophysics.d","mechanism.yaml","axes.dat","liquid.asset","fluid.d"})
+                          "thermophysics.d","mechanism.yaml","axes.dat","liquid.asset","fluid.d","case_inputs.json"})
         fs::remove(stage/filename,ignored);
       fs::remove(stage,ignored);
     }

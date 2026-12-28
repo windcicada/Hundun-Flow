@@ -282,10 +282,50 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
     return result
 
 
+def check_inputs(case, meta, folders):
+    """Check physical provenance, not the schedule or native restart history."""
+    receipt = "case_inputs.json"
+    prepared = case / receipt
+    raw = prepared.read_bytes() if prepared.is_file() else None
+    missing = False
+    for folder in set(f for f in folders if f is not None):
+        path = folder / receipt
+        if not path.exists():
+            missing = True
+        elif path.read_bytes() != raw:
+            raise ValueError(f"{folder}: physical inputs do not match the prepared case")
+    if raw is None:
+        return "unrecorded"
+    record = json.loads(raw)
+    files = record.get("files", {})
+    if record.get("schema") != 1 or not isinstance(files, dict):
+        raise ValueError("unsupported case input record")
+    # Inventory also checks the material's grid, mask and mechanism against
+    # their files. Avoid hashing these potentially large inputs twice.
+    known = {"mechanism.yaml": meta["mechanism_sha256"]}
+    if "axes_sha256" in meta["grid"]:
+        known["axes.dat"] = meta["grid"]["axes_sha256"]
+    if "fluid" in meta:
+        known["fluid.d"] = meta["fluid"]["sha256"]
+    other = {"material.json"}
+    if meta["solver"] == "pressure":
+        other.update(("case.json", "thermophysics.d"))
+    else:
+        other.add("supersonic.json")
+    if "spray" in meta:
+        other.add("liquid.asset")
+    for name in other:
+        known[name] = hashlib.sha256((case / name).read_bytes()).hexdigest()
+    if files != known:
+        raise ValueError("prepared physical files differ from case_inputs.json")
+    return "unrecorded" if missing else "matched"
+
+
 def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run=None,
               balance_from=None, *, on_piece=None):
     """Accumulate owned gas cells. A reader may consume each part before it is released."""
     meta = json.loads((case / "material.json").read_text(encoding="utf-8"))
+    binding = check_inputs(case, meta, (run, spray_run, ports_run, exchange_run))
     if hashlib.sha256((case / "mechanism.yaml").read_bytes()).hexdigest() != meta["mechanism_sha256"]:
         raise ValueError("mechanism does not match material.json")
     nodes = axes(case, meta["grid"])
@@ -303,6 +343,7 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
             raise ValueError("invalid fluid mask")
     n, time, paths = frame(run, step)
     summary = dict(solver=meta["solver"], phase=meta["phase"], step=n, time_s=time,
+                   input_check=binding,
                    partitions=len(paths), cells=0, volume_m3=0., mass_kg=0.,
                    sum_y_max_error=0., ranges={}, species={})
     for path in paths:

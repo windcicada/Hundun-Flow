@@ -118,7 +118,7 @@ def export(case, run, source, output, step=None, species=()):
     for name, values in fractions.items():
         attach(cell, "Y_" + name, values)
     data = mesh.grid.GetFieldData()
-    for key in ("solver", "phase", "step", "time_s"):
+    for key in ("solver", "phase", "step", "time_s", "input_check"):
         attach(data, key, stats[key])
     for key in ("length_unit", "material_sha256"):
         attach(data, key, info[key])
@@ -142,7 +142,7 @@ def main():
     result = export(args.case, args.run, args.source, args.output, args.step,
                     None if args.all_species else args.species)
     print(args.output, json.dumps({k: result[k] for k in
-          ("solver", "step", "time_s", "cells", "volume_m3", "mass_kg")}, allow_nan=False))
+          ("solver", "step", "time_s", "input_check", "cells", "volume_m3", "mass_kg")}, allow_nan=False))
 
 
 if __name__ == "__main__":

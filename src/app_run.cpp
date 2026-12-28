@@ -158,7 +158,8 @@ fs::path latest_checkpoint(const fs::path& previous,bool pressure) {
   return found;
 }
 
-Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens) {
+Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens,
+                       std::string* case_inputs) {
   const bool resume=std::string_view(argv[1])=="resume";
   const auto invalid=[](const std::string& why) {
     std::fprintf(stderr,"prepared run: %s\n",why.c_str());
@@ -198,6 +199,9 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens) {
     std::vector<std::string> base;
     const auto status=run_tokens(root/"run.json",root.string(),base);
     if(!status) return status;
+    const auto record=detail::check_case_inputs(root,base,
+        resume ? fs::absolute(args.at("--from")) : fs::path{});
+    if(case_inputs) *case_inputs=record;
     tokens={base[0],base[1]};
     fs::path output;
     for(std::size_t i=2;i<base.size();i+=2) {
@@ -233,8 +237,17 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens) {
 }
 } // namespace
 
+void detail::record_case_inputs(const std::filesystem::path& root) {
+  std::vector<std::string> base;
+  if(!run_tokens(root/"run.json",root.string(),base))
+    throw std::invalid_argument("generated initial state cannot be parsed");
+  write_case_inputs(root,base);
+}
+
 Status expand_run_arguments(MPI_Comm comm,int argc,char** argv,
-                            std::vector<std::string>& arguments) noexcept {
+                            std::vector<std::string>& arguments,
+                            std::string* case_inputs) noexcept {
+  if(case_inputs) case_inputs->clear();
   int rank{};
   if(comm==MPI_COMM_NULL || MPI_Comm_rank(comm,&rank)!=MPI_SUCCESS)
     return {StatusCode::mpi_failure,kRunInput};
@@ -263,7 +276,7 @@ Status expand_run_arguments(MPI_Comm comm,int argc,char** argv,
                               : detail::CaseSource{};
     const bool physical=source.kind==detail::CaseSource::deck;
     if(argc>=2 && (std::string_view(argv[1])=="start" || std::string_view(argv[1])=="resume")) {
-      const auto result=prepared_tokens(argc,argv,tokens);
+      const auto result=prepared_tokens(argc,argv,tokens,case_inputs);
       if(!result) return result;
     } else if(configured || physical) {
       if (physical) {

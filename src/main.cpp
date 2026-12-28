@@ -275,7 +275,9 @@ int main(int argc, char* argv[]) {
   int rank = 0;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   std::vector<std::string> arguments;
-  const auto argument_status=hundun::expand_run_arguments(MPI_COMM_WORLD,argc,argv,arguments);
+  std::string case_inputs;
+  const auto argument_status=hundun::expand_run_arguments(
+      MPI_COMM_WORLD,argc,argv,arguments,&case_inputs);
   if(!argument_status) {
     const int code=finish(argument_status,rank);
     MPI_Finalize();return code;
@@ -450,6 +452,7 @@ int main(int argc, char* argv[]) {
     bool saw_steps = false;
     bool saw_mode = false, saw_device = false;
     hundun::detail::RunPlan plan;
+    plan.case_inputs=case_inputs;
     InitialValues initial_values{};
     std::vector<hundun::DriverInitialRegion> regions;
     for (int index = 3; index < argc && parsed;) {

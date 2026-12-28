@@ -286,8 +286,7 @@ int open_running_executable() noexcept {
   return descriptor;
 }
 
-bool sha256_executable(DigestText& out) noexcept {
-  const int descriptor = open_running_executable();
+bool sha256_descriptor(int descriptor, DigestText& out) noexcept {
   if (descriptor < 0) return false;
   struct stat metadata {};
   bool valid = ::fstat(descriptor, &metadata) == 0 &&
@@ -385,6 +384,11 @@ bool valid_runtime_sha256(const RuntimeSha256Digest& digest) noexcept {
   return valid_digest(digest);
 }
 
+bool runtime_sha256_file(const std::filesystem::path& file,
+                         RuntimeSha256Digest& out) noexcept {
+  return sha256_descriptor(::open(file.c_str(), O_RDONLY | O_CLOEXEC), out);
+}
+
 bool runtime_sha256_bytes(Span<const std::uint8_t> bytes,
                           RuntimeSha256Digest& out) noexcept {
   if (bytes.data == nullptr && bytes.size != 0U) return false;
@@ -405,7 +409,7 @@ Status runtime_candidate_identity(MPI_Comm communicator,
                copy_git_object(identity_source_tree, local.tree) &&
                copy_digest(target_manifest.empty() ? identity_build_manifest_sha256 : target_manifest,
                            local.build_manifest) &&
-               sha256_executable(local.executable);
+               sha256_descriptor(open_running_executable(), local.executable);
   if (valid) {
     local.identity = identity_digest(local);
     valid = valid_runtime_candidate_identity(local) &&

@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct yyjson_val;
@@ -19,6 +20,13 @@ namespace hundun::detail {
 
 Status prepare_case(const std::filesystem::path& input,
                     const std::filesystem::path& output) noexcept;
+
+// Shared by preparation, the managed start/resume commands and both drivers.
+void write_case_inputs(const std::filesystem::path&, const std::vector<std::string>&);
+void record_case_inputs(const std::filesystem::path&);
+std::string check_case_inputs(const std::filesystem::path&,
+                              const std::vector<std::string>&, const std::filesystem::path&);
+Status publish_case_inputs(const std::filesystem::path&, std::string_view) noexcept;
 
 namespace combustor {
 

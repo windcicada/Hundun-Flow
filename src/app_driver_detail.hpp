@@ -11,6 +11,7 @@ namespace hundun::detail {
 struct RunPlan {
   SolverMode mode{SolverMode::strict};
   bool trace_stages{};
+  std::string_view case_inputs{}; // rank zero only, managed start/resume
 };
 
 // Algorithms rotate their own histories. One accepted stamp crosses the

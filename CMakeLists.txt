@@ -298,6 +298,7 @@ set(hundun_solver_sources
   ${hundun_coast}
   ${hundun_deck_io}
   src/app_run.cpp
+  src/io_case_inputs.cpp
   src/app_import.cpp
   src/app_failure_report.cpp
   src/app_evidence_detail.cpp

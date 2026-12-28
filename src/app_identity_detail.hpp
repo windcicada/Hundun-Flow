@@ -25,6 +25,8 @@ bool valid_runtime_candidate_identity(
 PlanFingerprint runtime_sha256_fingerprint(
     const std::array<char, kRuntimeSha256HexCharacters + 1U>& digest) noexcept;
 bool valid_runtime_sha256(const RuntimeSha256Digest& digest) noexcept;
+bool runtime_sha256_file(const std::filesystem::path& file,
+                         RuntimeSha256Digest& out) noexcept;
 bool runtime_sha256_bytes(Span<const std::uint8_t> bytes,
                           RuntimeSha256Digest& out) noexcept;
 
