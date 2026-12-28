@@ -184,14 +184,16 @@ inline DerivativeWeights metric_derivative_weights(
 }
 
 // Three-point derivative at the first fluid centre next to an exact wall.
-// The zero-gradient ghost is a reflection of this cell, so the ghost gap is
-// its own width regardless of whether the solid neighbour is stored or absent.
-// jump is the pressure difference across the live pair in increasing order.
+// The reflected centre is one fluid cell width away even if the inactive
+// neighbour has a different width. Both jumps follow increasing coordinates.
+// The mirror jump vanishes for pressure, not for the no-slip velocity.
 inline double reflected_derivative(const CartesianKernelPlan& plan,
                                    CartesianAxis axis, std::int32_t index,
-                                   double gap, double jump) noexcept {
+                                   double gap, double jump,
+                                   double mirror_jump = 0.) noexcept {
   const double width = cell_width(plan, axis, index);
-  return jump * (width / (gap * (width + gap)));
+  return jump * (width / (gap * (width + gap)))
+       + mirror_jump * (gap / (width * (width + gap)));
 }
 
 inline const CartesianFaceMetric* cached_face_metric(

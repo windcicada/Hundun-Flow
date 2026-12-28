@@ -146,9 +146,10 @@ std::int32_t normal_index(Int3 face, CartesianAxis axis) noexcept {
 // REFERENCE pressure_delta_core mirrors the adjacent fluid difference across
 // a cut face. Sum the two half differences before converting to Cartesian
 // coordinates. Apply each cut axis once, including a one-cell fluid gap.
-double pressure_difference_correction(const CartesianKernelPlan& kernels,
+double difference_correction(const CartesianKernelPlan& kernels,
     const EBTopology& topology, const ImmersedLink& link,
-    ConstFieldView pressure, IbmPressureGradientKind kind) noexcept {
+    ConstFieldView field, IbmPressureGradientKind kind,
+    std::uint8_t component = 0, double wall_jump = 0.) noexcept {
   const auto axis = interface_face(link).axis;
   const unsigned a = static_cast<unsigned>(axis);
   const Int3 cell = link.fluid_local_index;
@@ -160,22 +161,22 @@ double pressure_difference_correction(const CartesianKernelPlan& kernels,
   const bool fp = fluid(offset(link.fluid_global_index, axis, 1));
   if (!fm && !fp && !positive_face(link.direction)) return 0.0;
   const int n = normal_index(cell, axis);
-  const double pm = pressure.unchecked(minus, 0),
-               pc = pressure.unchecked(cell, 0),
-               pp = pressure.unchecked(plus, 0);
+  const double pm = field.unchecked(minus, component),
+               pc = field.unchecked(cell, component),
+               pp = field.unchecked(plus, component);
   const auto weights = kernels.geometry_kind() == GeometryKind::uniform
       ? detail::metric_derivative_weights<true>(kernels, a, n)
       : detail::metric_derivative_weights<false>(kernels, a, n);
   const double original = weights.minus * pm + weights.centre * pc + weights.plus * pp;
   if (kind == IbmPressureGradientKind::face_neumann) {
     // Match the ordinary wall ghost, not the arbitrary width of the
-    // inactive cell. Apply the same three-point derivative with p_g=p_c
-    // at the reflected centre. A channel one cell wide has zero gradient.
+    // inactive cell. A channel one cell wide between identical walls
+    // has zero centred derivative.
     if (!fm && !fp) return -original;
     const double gap = std::abs(detail::centre_coordinate(kernels, axis, n + (fp ? 1 : -1))
                               - detail::centre_coordinate(kernels, axis, n));
-    return detail::reflected_derivative(kernels, axis, n, gap, fp ? pp - pc : pc - pm)
-         - original;
+    return detail::reflected_derivative(kernels, axis, n, gap, fp ? pp - pc : pc - pm,
+                                        fp ? wall_jump : -wall_jump) - original;
   }
   const double dm = fm ? pc - pm : fp ? pp - pc : 0.0;
   const double dp = fp ? pp - pc : fm ? pc - pm : 0.0;
@@ -2045,7 +2046,7 @@ Status IbmEquationInterfacePlan::constrain_momentum(
     const double solid_pressure =
         pressure_perturbation.unchecked(link.solid_local_index, 0U);
     const double pressure_gradient_correction =
-        use_difference ? pressure_difference_correction(
+        use_difference ? difference_correction(
             *kernels_, *topology_, link, pressure_perturbation, pressure_gradient_) :
         linearization.solid_pressure_derivative_weight *
         (pressure_ghost - solid_pressure);
@@ -2196,7 +2197,7 @@ Status IbmEquationInterfacePlan::correct_pressure_gradient(
     const double solid =
         pressure.unchecked(link.solid_local_index, 0U);
     const double correction =
-        use_difference ? pressure_difference_correction(
+        use_difference ? difference_correction(
             *kernels_, *topology_, link, pressure, pressure_gradient_) :
         linearization.solid_pressure_derivative_weight *
         (ghost - solid);
@@ -2251,7 +2252,7 @@ Status IbmEquationInterfacePlan::correct_pressure_work(
           0.0, 0.0, ghost);
     const double solid = pressure.unchecked(link.solid_local_index, 0U);
     const double pressure_gradient_correction =
-        use_difference ? pressure_difference_correction(
+        use_difference ? difference_correction(
             *kernels_, *topology_, link, pressure, pressure_gradient_) :
         linearization.solid_pressure_derivative_weight * (ghost - solid);
     const double velocity_normal =
@@ -2305,14 +2306,27 @@ Status IbmEquationInterfacePlan::correct_velocity_gradient(
     const double wall_components[3U]{boundary_velocity.x, boundary_velocity.y,
                                      boundary_velocity.z};
     for (std::uint8_t component = 0U; component < 3U; ++component) {
+      const std::uint8_t gradient_component =
+          static_cast<std::uint8_t>(3U * component + derivative);
+      if (pressure_gradient_ == IbmPressureGradientKind::face_neumann) {
+        // Exact grid-aligned walls use u_g = 2 u_wall - u_cell. Feed the
+        // same wall-normal derivative to LES and to the transport operators.
+        const double jump = 2. * (velocity.unchecked(link.fluid_local_index, component)
+                                 - wall_components[component]);
+        auto& entry = velocity_gradient.unchecked(link.fluid_local_index,
+                                                  gradient_component);
+        entry += difference_correction(*kernels_, *topology_, link, velocity,
+                                       pressure_gradient_, component, jump);
+        if (!std::isfinite(entry))
+          return {StatusCode::numerical_failure, kIbmEquationNumerical};
+        continue;
+      }
       double ghost = 0.0;
       status = evaluate_quadratic_row(
           boundary_->reconstruction(), row.dirichlet_value_row, velocity,
           component, wall_components[component], 0.0, ghost);
       const double solid =
           velocity.unchecked(link.solid_local_index, component);
-      const std::uint8_t gradient_component =
-          static_cast<std::uint8_t>(3U * component + derivative);
       const double corrected =
           velocity_gradient.unchecked(link.fluid_local_index,
                                       gradient_component) +
