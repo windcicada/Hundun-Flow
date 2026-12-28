@@ -9,62 +9,76 @@
 
 namespace hundun::detail {
 
-// Composite-domain moments, integrated once on valid leaf cells.
-// All variances and covariances use population normalization.
+// Integrate each leaf exactly once per pass. Subtracting raw second
+// moments loses weak fluctuations and can even reverse a covariance.
 std::array<double,10> GasHierarchy::pdf_totals() const {
   const auto& plan=input.amr.pdf;
   const auto ns=std::size_t(width-5);
-  std::vector<double> storage(3*ns+1);
-  std::array<long double,10> local{};
-  for(int l=0;l<=finestLevel();++l) {
-    const auto& state=levels[l].state;
-    const bool masked=l<finestLevel();
-    for(ax::MFIter m(state);m.isValid();++m) {
-      const auto a=state.const_array(m);
-      const auto v=block_view(m.validbox(),m.fabbox(),Geom(l)).volume();
-      const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
-      for(ax::BoxIterator it(m.validbox());it.ok();++it) {
-        const auto i=it();
-        if(masked && !active(i)) continue;
-        const double rho=a(i,0),w=v*rho;
-        const double fuel=pdf_component(a,i,5,int(ns),plan.fuel,rho)/rho;
-        const double ox=pdf_component(a,i,5,int(ns),plan.oxidizer,rho)/rho;
-        local[0]+=w;
-        local[1]+=w*fuel;
-        local[2]+=w*ox;
-        local[3]+=w*pdf_variance(a,i);
-        local[4]+=w*fuel*fuel;
-        local[6]+=w*fuel*ox;
-        for(int f=0;f<plan.fields;++f) {
-          const int slot=width+f*(width-4);
-          const double df=pdf_component(a,i,slot,int(ns),plan.fuel,0.)/rho;
-          const double dy=pdf_component(a,i,slot,int(ns),plan.oxidizer,0.)/rho;
-          local[5]+=w*df*dy/plan.fields;
-          local[7]+=w*(fuel+df)*(fuel+df)/plan.fields;
-          local[8]+=w*dy*dy/plan.fields;
-          if(!input.grid.reaction) continue;
-          GasRecovery q{};
-          q.primitive.fractions={storage.data()+ns,ns};
-          const auto u=pdf_sample(a,i,slot,{storage.data(),ns});
-          if(!input.gas.recover(u,q)) {local[9]=NAN;continue;}
-          const auto& p=q.primitive;
-          if(p.temperature_k<GasReaction::minimum_k || p.temperature_k>GasReaction::maximum_k)
-            continue;
-          auto* rates=storage.data()+2*ns;
-          if(!input.mechanism.production(p.pressure_pa,p.temperature_k,
-                                         {p.fractions.data,ns},rates)) {local[9]=NAN;continue;}
-          local[9]+=v*rates[plan.fuel]/plan.fields;
+  auto visit=[&](auto sample) {
+    for(int l=0;l<=finestLevel();++l) {
+      const auto& state=levels[l].state;
+      const bool masked=l<finestLevel();
+      for(ax::MFIter m(state);m.isValid();++m) {
+        const auto a=state.const_array(m);
+        const auto v=block_view(m.validbox(),m.fabbox(),Geom(l)).volume();
+        const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
+        for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+          const auto i=it();
+          if(masked && !active(i)) continue;
+          const double rho=a(i,0);
+          sample(a,i,v,rho,pdf_component(a,i,5,int(ns),plan.fuel,rho),
+                           pdf_component(a,i,5,int(ns),plan.oxidizer,rho));
         }
       }
     }
-  }
+  };
+
+  // A common mass-weighted center is also required across MPI ranks.
+  std::array<long double,10> local{};
+  visit([&](const auto&,auto,double v,double rho,double fuel,double ox) {
+    local[0]+=v*rho;
+    local[1]+=v*fuel;
+    local[2]+=v*ox;
+  });
   std::array<double,10> x{};
-  std::copy(local.begin(),local.end(),x.begin());
-  ax::ParallelDescriptor::ReduceRealSum(x.data(),int(x.size()));
-  for(int k=1;k<9;++k) x[k]/=x[0];
-  x[4]-=x[1]*x[1];
-  x[6]-=x[1]*x[2];
-  x[7]-=x[1]*x[1];
+  std::copy_n(local.begin(),3,x.begin());
+  ax::ParallelDescriptor::ReduceRealSum(x.data(),3);
+  x[1]/=x[0];
+  x[2]/=x[0];
+
+  std::vector<double> storage(3*ns+1);
+  visit([&](const auto& a,auto i,double v,double rho,double fuel,double ox) {
+    const long double w=v*rho;
+    const auto center=static_cast<long double>(fuel)/rho-x[1];
+    const auto other=static_cast<long double>(ox)/rho-x[2];
+    local[3]+=w*pdf_variance(a,i);
+    local[4]+=w*center*center;
+    local[6]+=w*center*other;
+    for(int f=0;f<plan.fields;++f) {
+      const int slot=width+f*(width-4);
+      const double df=pdf_component(a,i,slot,int(ns),plan.fuel,0.)/rho;
+      const double dy=pdf_component(a,i,slot,int(ns),plan.oxidizer,0.)/rho;
+      local[5]+=w*df*dy/plan.fields;
+      // An independent total still checks the within/between split.
+      local[7]+=w*(center+df)*(center+df)/plan.fields;
+      local[8]+=w*dy*dy/plan.fields;
+      if(!input.grid.reaction) continue;
+      GasRecovery q{};
+      q.primitive.fractions={storage.data()+ns,ns};
+      const auto u=pdf_sample(a,i,slot,{storage.data(),ns});
+      if(!input.gas.recover(u,q)) {local[9]=NAN;continue;}
+      const auto& p=q.primitive;
+      if(p.temperature_k<GasReaction::minimum_k || p.temperature_k>GasReaction::maximum_k)
+        continue;
+      auto* rates=storage.data()+2*ns;
+      if(!input.mechanism.production(p.pressure_pa,p.temperature_k,
+                                     {p.fractions.data,ns},rates)) {local[9]=NAN;continue;}
+      local[9]+=v*rates[plan.fuel]/plan.fields;
+    }
+  });
+  std::copy(local.begin()+3,local.end(),x.begin()+3);
+  ax::ParallelDescriptor::ReduceRealSum(x.data()+3,7);
+  for(int k=3;k<9;++k) x[k]/=x[0];
   return x;
 }
 

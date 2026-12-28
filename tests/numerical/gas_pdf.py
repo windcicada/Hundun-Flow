@@ -59,6 +59,7 @@ def main():
     for localized in (False, True):
         check(args, localized)
     check_coarsening(args)
+    check_weak_signal(args)
 
 
 def run(args, case, out):
@@ -66,6 +67,39 @@ def run(args, case, out):
                     "--output", str(out), "--steps", "1", "--max-dt", "4e-8",
                     "--output-interval", "1", "--restart-interval", "0",
                     "--monitor-interval", "1", "--diagnostics-interval", "1"], check=True)
+
+
+def check_weak_signal(args):
+    # The actual fluctuations are representable, their squared magnitude
+    # is smaller than one ulp of the raw second moment.
+    with tempfile.TemporaryDirectory() as folder:
+        case, out = Path(folder) / "in", Path(folder) / "out"
+        case.mkdir()
+        prepare(case, False)
+        path = case / "supersonic.json"
+        cfg = json.loads(path.read_text())
+        eps = 1.e-10
+        cfg["amr"]["pdf"]["pair_spread"] = eps
+        cfg["amr"]["adapt"] = dict(interval=1, hold=0, refine=.03, coarsen=.015)
+        cfg["regions"] = []
+        h = cfg["length_m"][0] / 2
+        for i, tracer in enumerate((.2-eps, .2+eps)):
+            state = dict(cfg["initial"], mass_fractions={"tracer": tracer, "air": 1.-tracer,
+                                                         "vapor": 0.})
+            cfg["regions"].append(dict(lo_m=[i*h, 0., 0.], hi_m=[(i+1)*h, .01, .01], state=state))
+        path.write_text(json.dumps(cfg))
+        run(args, case, out)
+        with (out / "pdf_remap.csv").open(newline="") as stream:
+            pair = list(csv.DictReader(stream))[:2]
+        if [v["event"] for v in pair] != ["before", "after"]:
+            raise ValueError("missing startup remap")
+        for r in pair:
+            expected = dict(between_f=eps**2, between_fo=-eps**2,
+                            within_f=(.2*eps)**2, total_f=1.04*eps**2)
+            for key, truth in expected.items():
+                if not math.isclose(float(r[key]), truth, rel_tol=1.e-5):
+                    raise ValueError((key, r[key], truth))
+        print("Weak signal, fuel variance and covariance", r["total_f"], r["between_fo"])
 
 
 def check_coarsening(args):
