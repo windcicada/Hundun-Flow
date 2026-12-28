@@ -357,6 +357,29 @@ python3 tools/combustor_fields.py density density-out --step 2
 
 工具逐分区剔除重复点，核对格心、覆盖、物种和输入文件摘要，再按 `ρ V` 与 `ρ Y V` 积分。输出给出瞬时库存。跨步收支还须结合进出口通量和源项。应配对原准备目录与原运行目录，已有 VTK 数据本身没有机理摘要。
 
+### 在原网格单元上查看结果
+
+用 `combustor_mesh.py` 创建的算例保留 `source_mesh.json`，可用[导出工具](../tools/combustor_export.py)把单层直角网格的一个气相时刻写回。下面的 `volume.vtu` 须与准备时读取的文件内容相同。可以重命名文件。按物种原名选择输出，省略 `--species` 时只写流场，`--all-species` 可写全组分。文件较大时优先选择需要的物种。
+
+```bash
+python3 -B tools/combustor_export.py pressure pressure-out volume.vtu --step 2 \
+    --output p2.vtu --species CH4 H2 O2 H2O N2
+python3 -B tools/combustor_export.py density density-out volume.vtu --step 2 \
+    --output d2.vtu --species CH4 H2 O2 H2O N2
+```
+
+工具按准备时的轴坐标和原单元编号写出。输入的节点、单元连接、端口和热区标签原样保留，长度仍按原网格单位。输出使用同类型 VTK XML 文件（`.vti`、`.vtr`、`.vts` 或 `.vtu`），目标须为新文件。检查[原网格字段与分区记录](../tests/integration/combustor_export_check.py)可复用前面的乱序六面体例。气相字段存入 Cell Data。
+
+| 字段 | 含义 |
+| --- | --- |
+| `HF_fluid` | 1 为流体，0 为固体。固体气相量写为 NaN，输入省略的实体单元不会补入。 |
+| `HF_pressure_pa`、`HF_velocity_m_s` | 绝对静压（Pa）、三分量速度（m/s） |
+| `HF_temperature_k`、`HF_density_kg_m3`、`HF_Y_物种名` | 温度（K）、密度（kg/m³）、气相质量分数 |
+| `HF_gauge_pa`、`HF_enthalpy_j_kg` | 压力基另存相对压力（Pa）和比焓（J/kg） |
+| `HF_total_energy_j_m3` | 密度基另存总能量密度（J/m³） |
+
+Field Data 记录步号、物理时间、求解器、气相名称、长度单位与匹配的网格、材料和机理指纹。使用分区文件中的原值和闭合组分关系，不进行物种裁剪或空间插值。导出结果只用于分析。续算需要原生检查点。
+
 接续时保留准备目录、原分区和原运行目录。给 `--from` 传入包含 `Restart` 的**运行目录**。`--steps` 为增加的步数，也可改用 `--until` 指定绝对终止时间，两者只选一项。`--output` 指定新的运行目录。以下命令中的路径相对于当前工作目录。
 
 ```bash

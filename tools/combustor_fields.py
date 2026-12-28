@@ -283,7 +283,8 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
 
 
 def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run=None,
-              balance_from=None):
+              balance_from=None, *, on_piece=None):
+    """Accumulate owned gas cells. A reader may consume each part before it is released."""
     meta = json.loads((case / "material.json").read_text(encoding="utf-8"))
     if hashlib.sha256((case / "mechanism.yaml").read_bytes()).hexdigest() != meta["mechanism_sha256"]:
         raise ValueError("mechanism does not match material.json")
@@ -314,6 +315,8 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
         mass = data["density_kg_m3"] * volume
         if any(np.any(data[key] <= 0.) for key in ("temperature_k", "pressure_pa", "density_kg_m3")):
             raise ValueError(f"invalid thermodynamic state in {path}")
+        if on_piece is not None:
+            on_piece(ijk, data)
         summary["volume_m3"] += float(volume.sum())
         summary["mass_kg"] += float(mass.sum())
         summary["sum_y_max_error"] = max(summary["sum_y_max_error"], float(data.pop("sum_y_error").max()))

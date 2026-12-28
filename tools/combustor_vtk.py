@@ -32,6 +32,10 @@ def read_mesh(path):
     reader.SetFileName(str(path))
     if reader.IsA("vtkDataSetReader"):
         reader.ReadAllScalarsOn()
+        reader.ReadAllVectorsOn()
+        reader.ReadAllNormalsOn()
+        reader.ReadAllTensorsOn()
+        reader.ReadAllTCoordsOn()
         reader.ReadAllFieldsOn()
     reader.Update()
     grid = reader.GetOutput()
