@@ -173,6 +173,7 @@ set(hundun_coast
   ${hundun_device_host}
   src/linsys_ij.cpp
   src/pdf_kerosene.cpp
+  src/pdf_moment.cpp
   src/pdf_kerosene_mix.cpp
   src/io_spray_start.cpp
   src/io_spray_history.cpp

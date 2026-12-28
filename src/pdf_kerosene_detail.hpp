@@ -9,6 +9,17 @@
 
 namespace hundun::detail {
 struct ReactingWork;
+struct ReactingStreams;
+
+// Kinetic slots are mapped once into the deck's transport order.
+struct KeroseneOrder {
+  int h2,h2o,co,co2,o2,n2,fuel;
+  explicit KeroseneOrder(const PdfPlan& plan) {
+    const auto& i=plan.inverse;
+    h2=i[0]; h2o=i[1]; co=i[2]; co2=i[3]; o2=i[4]; n2=i[5]; fuel=i[6];
+  }
+  float fraction(const float* x,const ReactingStreams& stream) const;
+};
 
 // Physical PDF import. The archive stores the four physical realizations,
 // not the transported mean field or a previous dynamic mixing coefficient.

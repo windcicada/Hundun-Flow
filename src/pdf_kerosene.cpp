@@ -5,7 +5,7 @@
 #include "pdf_kerosene_detail.hpp"
 #include "pdf_volume_detail.hpp"
 #include "flow_grid_detail.hpp"
-#include "flow_storage_detail.hpp"
+#include "pdf_moment_detail.hpp"
 #include "turb_vreman_detail.hpp"
 
 #include "io_coast_detail.hpp"
@@ -20,17 +20,19 @@ namespace hundun::detail {
 
 extern "C" std::remove_pointer_t<JlVode::Entry> dvode_;
 
+float KeroseneOrder::fraction(const float* x,const ReactingStreams& stream) const {
+  const float carbon=x[co]+x[co2]+12.f*x[fuel];
+  const float hydrogen=2.f*x[h2]+2.f*x[h2o]+23.f*x[fuel];
+  const float oxygen=x[h2o]+x[co]+2.f*x[co2]+2.f*x[o2];
+  return (2.f*carbon+.5f*hydrogen+(stream.oxygen-oxygen))/stream.denominator();
+}
+
 namespace {
 using Cell=PdfState<7,4>;
 constexpr double oxygen_ratio=.264f; // n(O2)/n(N2) for the paired air stream
 
-struct Species {
-  int h2,h2o,co,co2,o2,n2,fuel;
-  explicit Species(const PdfPlan& plan) {
-    const auto& i=plan.inverse;
-    h2=i[0]; h2o=i[1]; co=i[2]; co2=i[3]; o2=i[4]; n2=i[5]; fuel=i[6];
-  }
-  explicit Species(const CoastKerosene& gas) : Species(gas.plan()) {}
+struct Species : KeroseneOrder {
+  explicit Species(const CoastKerosene& gas) : KeroseneOrder(gas.plan()) {}
   void bound(Cell::Scalar& y,const Cell::Moles& w,float small) const {
     double sum=0.;
     for (int j=0;j<7;++j) {
@@ -101,13 +103,6 @@ struct Species {
     t[o2]=float(.5*std::max(0.,a-z-v)); t[n2]=y[n2];
     return true;
   }
-
-  float fraction(const float* x,const ReactingStreams& stream) const {
-    const float carbon=x[co]+x[co2]+12.f*x[fuel];
-    const float hydrogen=2.f*x[h2]+2.f*x[h2o]+23.f*x[fuel];
-    const float oxygen=x[h2o]+x[co]+2.f*x[co2]+2.f*x[o2];
-    return (2.f*carbon+.5f*hydrogen+(stream.oxygen-oxygen))/stream.denominator();
-  }
 };
 
 template<class T>
@@ -132,69 +127,6 @@ struct Rates {
     std::copy(rate.begin(),rate.end(),dy);
   }
 };
-
-// Paired signs do not cancel when the four gradients and TVD weights differ.
-// Match the deterministic moment plus the ensemble chemical increment.
-// For each independent species the least-change nonnegative projection is
-// x_i = max(y_i - shift, 0), with sum(x_i) = 4 * target. The enthalpy
-// shift is unconstrained and leaves all pairwise differences intact.
-bool match_moment(const Cell::Scalar& target, Cell::Ensemble& y,
-                  const Cell::Moles& weight, int inert,bool shift_h=true) {
-  constexpr int count=std::tuple_size_v<Cell::Ensemble>;
-  double rest[count]{}, base=0.;
-  for (int j=0;j<8;++j) {
-    if (j==inert || (!shift_h && j==7)) continue;
-    // Subtract the largest entry first so a trace target remains
-    // representable even if one field carries the entire species.
-    double top=j==7 ? 0. : y[0][j];
-    if (j!=7) for (const auto& field:y) top=std::max(top,double(field[j]));
-    double sum=0.;
-    for (const auto& field:y) sum+=field[j]-top;
-    const double total=count*double(target[j]);
-    double shift=(sum-total)/count;
-    if (j==7) {
-      for (auto& field:y) field[j]=float(field[j]-shift);
-      continue;
-    }
-    if (total==0.) {
-      for (auto& field:y) field[j]=0.f;
-      continue;
-    }
-    for (int active=count;active>1;) {
-      int kept=0;
-      sum=0.;
-      for (const auto& field:y) if (field[j]-top>shift) {
-        ++kept;
-        sum+=field[j]-top;
-      }
-      if (kept==active) break;
-      if (!kept) return false;
-      active=kept;
-      shift=(sum-total)/active;
-    }
-    base+=target[j]*weight[j];
-    for (int i=0;i<count;++i) {
-      y[i][j]=float(std::max(0.,(y[i][j]-top)-shift));
-      rest[i]+=y[i][j]*weight[j];
-    }
-  }
-  // A negative nitrogen remainder requires contracting the deviations
-  // about the target, never independently normalizing the realizations.
-  const double peak=*std::max_element(rest,rest+count);
-  if (peak>1.) {
-    if (base>1.+std::numeric_limits<float>::epsilon()) return false;
-    const double factor=base<1. ? (1.-base)/(peak-base) : 0.;
-    for (auto& field:y)
-      for (int j=0;j<7;++j) if (j!=inert)
-        field[j]=float((1.-factor)*target[j]+factor*field[j]);
-  }
-  for (auto& field:y) {
-    double used=0.;
-    for (int j=0;j<7;++j) if (j!=inert) used+=field[j]*weight[j];
-    field[inert]=float(std::max(0.,1.-used)/weight[inert]);
-  }
-  return true;
-}
 
 struct Stage {
   const CoastKerosene& gas;
@@ -524,136 +456,6 @@ bool advance_kerosene(CoastBlock& a,const CoastKerosene& gas,const CoastSpraySta
   model.epsilon=*a.f("uround");
   Stage stage(a,gas,spray);
   return advance_reacting(a,model,work,results,cpu,&stage);
-}
-
-// The scalar equations used the incoming mass flux. Transport only the
-// difference to the last sweep's flux, after the individual reactors
-// have finished. In specific variables the outflow cancels against the
-// inventory change. Across an internal face both owners use one donor.
-bool transport_moment(CoastBlock& a,const float* const* incoming,double* shift) {
-  const auto g=flow_grid(a);
-  const int n=a.n;
-  const float* current[]={a.f("gi"),a.f("gj"),a.f("gk")};
-  const auto* storage=a.d("storage_trial");
-  auto* mean=a.f("fsc");
-  const auto* first=a.f("f")+a.pdf.flow*n;
-  // Momentum uses only the leading slots of fbar. Keep all donors and
-  // physical fields immutable until the pressure solve has converged.
-  auto* staged=a.f("fbar")+a.pdf.flow*n;
-  const Species id(a.pdf);
-  Cell::Moles weight;
-  std::copy_n(a.d("wm"),7,weight.begin());
-  bool valid=true;
-  double peak=0.,change=0.;
-  flow_each(a,[&](int p,const CorrectionGrid::Marks& mark,const auto&){
-    if(g.flag[p]!=1)return;
-    const double m=storage[p]*g.volume[p];
-    if(!(m>0.)){valid=false;return;}
-    double delta[8]{},sum=0.;
-    for(int d=0;d<3;++d){
-      const int s=g.stride[d];
-      for(int b=0;b<2;++b){
-        const int face=p+b*s, q=p+(2*b-1)*s, label=mark[2*d+b];
-        if(label!=-1 && (label!=-100 || g.flag[q]!=1))continue;
-        const double dm=(2*b-1)*(double(incoming[d][face])-current[d][face]);
-        if(dm<=0.)continue;
-        const double fraction=a.dt*dm/m;
-        sum+=fraction;
-        for(int j=0;j<8;++j){
-          const double donor=label==-1 ? first[j*n+q] : mean[8*q+j];
-          delta[j]+=fraction*(donor-mean[8*p+j]);
-        }
-      }
-    }
-    peak=std::max(peak,sum);
-    if(!(sum<=1.)){valid=false;return;}
-    shift[p]=delta[7];
-    if(sum==0.){
-      for(int k=0;k<40;++k)staged[p+k*n]=first[p+k*n];
-      return;
-    }
-    Cell::Ensemble fields{};
-    Cell::Scalar target{};
-    for(int j=0;j<8;++j){
-      const double t=mean[p*8+j]+delta[j];
-      target[j]=float(j==7?t:std::max(0.,t));
-      for(int i=0;i<4;++i)fields[i][j]=first[p+(8*(i+1)+j)*n];
-    }
-    if(!match_moment(target,fields,weight,id.n2,false)){valid=false;return;}
-    for(int j=0;j<8;++j)staged[p+j*n]=target[j];
-    for(int i=0;i<4;++i)for(int j=0;j<7;++j)
-      staged[p+(8*(i+1)+j)*n]=fields[i][j];
-    change+=m*std::abs(delta[7]);
-  });
-  const double cfl=a.maximum(float(peak));
-  if(!a.minimum(valid?1.f:0.f)){
-    if(!a.rank)std::fprintf(stderr,"Invalid scalar flux correction, peak CFL %.9g\n",cfl);
-    return false;
-  }
-  change=a.sum(float(change));
-  if(!a.rank)std::printf("MOMENT correction=donor cfl=%.9g h_L1_J=%.12g\n",cfl,change);
-
-  return true;
-}
-
-bool commit_moment(CoastBlock& a,const double* shift){
-  const auto g=flow_grid(a);
-  const int n=a.n;
-  auto* mean=a.f("fsc");
-  auto* var=a.f("fsc2");
-  auto* total=a.f("sumn");
-  auto* f=a.f("f");
-  auto* first=f+a.pdf.flow*n;
-  const auto* staged=a.f("fbar")+a.pdf.flow*n;
-  auto* extra=a.d("acoustic_h");
-  const Species id(a.pdf);
-  const ReactingStreams streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")};
-  a.each([&](int p,int,int,int){
-    if(g.flag[p]!=1)return;
-    for(int j=0;j<8;++j)first[p+j*n]=staged[p+j*n];
-    for(int i=0;i<4;++i){
-      const int off=p+8*(i+1)*n;
-      for(int j=0;j<7;++j)first[off+j*n]=staged[off+j*n];
-      double& tail=extra[4*p+i];
-      auto& value=first[off+7*n];
-      const double h=double(value)+tail+shift[p];
-      value=float(h);
-      tail=h-value;
-    }
-  });
-
-  // Commit the halo only once, regardless of the number of pressure trials.
-  auto bc=predictor_boundary(a);
-  auto& comm=a.linear();
-  for(int i=0;i<5;++i){
-    float* block[8];
-    for(int j=0;j<8;++j)block[j]=first+(8*i+j)*n;
-    bc.faces([&](int,int,int p,int q,int label){
-      if(label==-2||label==-5)for(auto* x:block)x[q]=x[p];
-    });
-    comm.exchange(block,8,2,2);
-    for(auto* x:block)bc.edges(x);
-  }
-  bc.box.each(1,[&](const int*,int p,int){
-    if(g.flag[p]!=1)return;
-    Cell::Ensemble fields{};
-    for(int i=0;i<4;++i)for(int j=0;j<8;++j)fields[i][j]=first[p+(8*(i+1)+j)*n];
-    const auto values=Cell::Recovery::moment(fields);
-    float s=0.f;
-    for(int j=0;j<8;++j){
-      mean[p*8+j]=values[j];
-      if(j<7)s+=values[j];
-      float square=0.f;
-      for(const auto& row:fields)square+=row[j]*row[j];
-      var[p*8+j]=std::max(0.f,.25f*square-values[j]*values[j]);
-    }
-    total[p]=s;
-    f[4*n+p]=id.fraction(mean+8*p,streams);
-  });
-  float* send[16];
-  for(int j=0;j<8;++j){send[j]=mean+j;send[j+8]=var+j;}
-  comm.exchange(send,16,2,2,false,8);
-  return true;
 }
 
 bool viscosity_kerosene(CoastBlock& a,const CoastKerosene& gas) {
