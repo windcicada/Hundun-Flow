@@ -90,6 +90,13 @@ struct PartitionTrial {
                     a.rank,work.solves,work.iterations,work.active,work.status,work.defect);
       return fail(10515U);
     }
+    if(trace && a.conservative_pdf) {
+      std::array<double,2> heat{};
+      if(MPI_Reduce(work.inlet_heat.data(),heat.data(),2,MPI_DOUBLE,MPI_SUM,0,a.comm)!=MPI_SUCCESS)
+        return fail(10515U);
+      if(!a.rank)std::printf("INLET_POWER normal_diffusion_W=%.17g interpolation_W=%.17g\n",
+                             heat[0],heat[1]);
+    }
     motion=MPI_Wtime();
     if (cpu) {
       cpu->pdf.record(tick);

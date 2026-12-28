@@ -34,6 +34,9 @@ struct PdfPatches {
   const int* order{};
   int components{};
   const std::vector<std::array<int,2>>* outlets{};
+  // Auxiliary enthalpy, final sweep. Normal diffusion and the difference
+  // between the interpolated and prescribed advective inlet powers [W].
+  std::array<double,2>* inlet_heat{};
 
   PdfBoundary operator()(int d, int u, int v, int slot) const {
     const int i = u+1+(v+1)*width[d/2];
@@ -83,6 +86,31 @@ struct PdfLayout {
         }
   }
 };
+
+// Use the face coefficient from the actual scalar row. The immersed
+// gaseous supply is a prescribed mass source and has no diffusive link.
+inline void inlet_power(const PdfGrid& grid,const PdfLayout& box,const PdfPatches& patch,
+                        const std::array<std::vector<float>,3>& face,int slot,const float* h) {
+  auto& power=*patch.inlet_heat;
+  for(int d=0;d<3;++d)for(int side=0;side<2;++side){
+    const int u=(d+1)%3,v=(d+2)%3;
+    const auto& a=grid.axis[d];
+    int pos[3]{};
+    pos[d]=side ? grid.size[d]-1 : 0;
+    for(pos[v]=0;pos[v]<grid.size[v];++pos[v])
+      for(pos[u]=0;pos[u]<grid.size[u];++pos[u]){
+        const auto bc=pdf_patch(patch,2*d+side,pos,slot);
+        if(bc.marker!=-1)continue;
+        const int p=box.cell(pos[0],pos[1],pos[2]);
+        if(!grid.open(p))continue;
+        const int s=grid.stride(d),left=side?p:p-s;
+        const double delta=double(bc.value)-h[p];
+        const double outward=(2*side-1)*double(a.flux[left+s]);
+        power[0]+=double(a.metric[d][left]*face[d][left])*delta;
+        power[1]+=(side?a.weight[left]:1.-a.weight[left])*outward*delta;
+      }
+  }
+}
 
 // COAST compressible IEM stage. The caller owns the step-start history,
 // geometry, stochastic forcing and controls. The field-major scalar array
@@ -377,6 +405,10 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
       scalar.value[p] = x[q];
       trace.solution(index++,x[q]);
     });
+    if constexpr(shared) {
+      if(patch.inlet_heat && e.field==0 && e.sweep==1 && e.heat)
+        inlet_power(grid,box,patch,face,slot,scalar.value);
+    }
     return true;
   });
 }

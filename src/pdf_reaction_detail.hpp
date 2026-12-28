@@ -38,6 +38,7 @@ struct ReactingModel {
 // Linear counts are common to the ranks. Chemistry and limits are local.
 struct ReactingWork {
   long long solves, iterations, active, steps, evaluations, jacobians, limited;
+  std::array<double,2> inlet_heat{}; // W, prescribed air faces only
   float defect; // global pre-closure mass defect after transport
   int status;   // local integrator failure, zero on success
   bool report_thermal{};
@@ -224,6 +225,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
       grid.feed=a.fuel_patch.data()+plan.flow;
       grid.supply=a.f("start_gj");
     }
+    if(a.conservative_pdf)patch.inlet_heat=&work.inlet_heat;
     time.current_overlap=a.aligned_gas();
     time.device=a.device;
   }
