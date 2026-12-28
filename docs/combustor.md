@@ -130,6 +130,47 @@ z 5
 
 程序从同一表推导两端所需的尺寸、起点与范围，保存 `axes.dat` 与摘要。原生 [runtime_axes_v1](input-schema.md#reference-runtime-axis-cartesian-mesh) 以 binary32 表示面坐标，再用双精度计算几何量，舍入后各轴仍须严格递增。这一入口限三维直角网格，每个外侧面指定一个基本边界。密度基单独使用时可省略 `pressure` 块。
 
+## 从 VTK 直角网格新建算例
+
+使用带 NumPy 和 VTK 的 Python 环境运行[导入工具](../tools/combustor_mesh.py)。它在临时目录完成网格适配，再调用同一条 `prepare` 命令。生成的算例可以独立运行。已有原生算例和坐标表输入可继续直接使用 `hundun`。
+
+```bash
+python3 -B tools/combustor_mesh.py chamber.json --hundun /path/to/hundun --output chamber
+mpiexec -n 2 /path/to/hundun run chamber --config chamber/run.json
+```
+
+将物理输入中的 `mesh` 改为下列对象。文件路径以该输入文件所在目录为基准。`length_unit` 只用于网格坐标，其他变量仍用 SI。
+
+```json
+{"file":"liner.vtr","length_unit":"mm","fluid_field":"Fluid"}
+```
+
+- 支持单个三维矩形网格文件。`.vtr` 使用各轴面坐标，`.vti` 使用包含起始索引的均匀网格。`.vts` 的点必须严格构成按 x、y、z 排列的直角坐标积。旧格式 `.vtk` 仅支持上述三种数据集。`length_unit` 取 `m`、`cm`、`mm` 或 `um`。
+- 取自外部网格的面位置要按 [坐标表精度](#直接使用网格坐标表) 检查。非零 ghost 标志、空白点、旋转图像、曲线网格及非结构网格不参与本转换。预处理前须导出完整物理域。
+- 可省略 `fluid_field`。给出此键时，读取**单元数据**中对应的 0、1 数组。0 表示固体，1 表示流体。该定义和 `obstacles` 二选一。原有[实体壁约束](#直角网格燃烧室壳体与内部实体)同样生效。
+- 可在任一 `type=inlet` 的侧面添加 `zones`。例如将下面的对象作为 `boundaries.x-`，其中的流股在 `streams` 中定义。
+
+```json
+{
+  "type": "inlet",
+  "state": {"stream":"premix","temperature_k":1450,"pressure_pa":101325,"velocity_m_s":[12,0,0]},
+  "zones": {
+    "cell_field": "PortId",
+    "states": {
+      "17": {"stream":"pilot","temperature_k":1190,"pressure_pa":101325,"velocity_m_s":[15,0,0]}
+    }
+  }
+}
+```
+
+只读取该侧最外一层流体单元的整数编号。0 沿用基本状态，正编号与 `states` 的键逐一对应。实体覆盖的面不计入入口。各侧可用不同的数组名。一个侧面只允许 `zones` 或手工 `patches` 中的一种。工具将不规则区分成无重叠的矩形窗口，所有侧面合计至多 256 个。只手工指定窗口时也可以在每个窗口上填写 `zone`，同一侧同一编号应使用同一流股。
+
+`material.json` 的 `inlet_patches` 保留原区号和各窗口编号。使用 `--ports-run` 读回时，`ports.inlet_zones` 按侧面和正区号合计面积、进流与出流。这部分是 `ports.faces` 的子集，计算净流量时只计一次。编号 0 的通量列在该侧的基本面记录中。内置的[接入检查](../tests/integration/combustor_grid.py)可根据本机 Cantera 的 `h2o2.yaml` 生成带流体标记、两股气流及 WALE 模型的非均匀网格，供替换网格与流股时参考。
+
+```bash
+python3 -B tests/integration/combustor_grid.py /path/to/hundun fresh-work /path/to/h2o2.yaml tools/combustor_mesh.py
+```
+
 ## 在同一入口指定多股气流
 
 以 12 × 12 × 8 个边长 1 mm 的网格为例，原点位于 (0, 0, 0)。把 `initial` 设为与下方空气入口相同的状态。保留原有 `air`，将 `premix` 换成两股流。主燃料 `fuel` 按质量比给出 `{"basis":"mass","composition":{"H2":7,"N2":93},"combustibles":["H2"]}`，引燃气 `pilot` 按摩尔比给出 `{"basis":"mole","composition":{"H2":1,"N2":9},"combustibles":["H2"]}`。将 `boundaries` 中的 `x-` 值改为下列对象。

@@ -88,8 +88,9 @@ void write_common(const Setup& s,const Path& staging) {
       const auto& p=s.patches[k];
       const auto& b=p.window;
       meta<<(k?",":"")<<R"({"id":)"<<k+1<<R"(,"side":)"<<quote(sides[p.face])
-          <<R"(,"stream":)"<<quote(p.state.stream)
-          <<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<"]}";
+          <<R"(,"stream":)"<<quote(p.state.stream);
+      if(p.zone) meta<<R"(,"zone":)"<<p.zone;
+      meta<<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<"]}";
     }
     meta<<']';
   }

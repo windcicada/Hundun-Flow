@@ -195,8 +195,13 @@ void read_patches(Value list,Setup& s,const CartesianMeshSpec& mesh,unsigned sid
           yyjson_arr_size(list)<=256-s.patches.size(),"invalid inlet patch list");
   for(std::size_t m=0;m<yyjson_arr_size(list);++m) {
     auto* item=yyjson_arr_get(list,m);
-    require(object_has_exact_keys(item,{"lo_m","hi_m","state"}),"expected lo_m, hi_m and state");
+    require(only_keys(item,{"lo_m","hi_m","state","zone"}),"invalid inlet patch");
     InletPatch p;
+    if(yyjson_obj_get(item,"zone")) {
+      const auto zone=count(item,"zone");
+      require(zone>0 && zone<=INT32_MAX,"expected a positive zone ID");
+      p.zone=static_cast<std::uint32_t>(zone);
+    }
     p.face=side;
     p.state=inward(yyjson_obj_get(item,"state"),s,side);
     auto edges=[&](const char* key,std::array<double,2>& values,int offset) {
@@ -215,6 +220,8 @@ void read_patches(Value list,Setup& s,const CartesianMeshSpec& mesh,unsigned sid
     const auto& b=p.window;
     require(b[0]<b[2] && b[1]<b[3],"empty inlet patch");
     for(const auto& prev:s.patches) if(prev.face==side) {
+      require(!p.zone || p.zone!=prev.zone || p.state.stream==prev.state.stream,
+              "inlet zone has conflicting streams");
       const auto& a=prev.window;
       require(a[0]>=b[2] || b[0]>=a[2] || a[1]>=b[3] || b[1]>=a[3],"overlapping inlet patches");
     }

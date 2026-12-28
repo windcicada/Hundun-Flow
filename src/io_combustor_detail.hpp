@@ -46,6 +46,7 @@ inline constexpr const char* sides[]{"x-","x+","y-","y+","z-","z+"};
 
 struct InletPatch {
   unsigned face{};
+  std::uint32_t zone{}; // optional input group, scoped to this exterior side
   std::array<double,2> lower{}, upper{};
   std::array<std::int32_t,4> window{};
   State state;

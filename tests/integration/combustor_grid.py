@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Build a nonuniform open Cartesian VTK case, then verify the native mesh and inlet labels."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import numpy as np
+from vtkmodules.util.numpy_support import numpy_to_vtk
+from vtkmodules.vtkCommonDataModel import vtkRectilinearGrid
+from vtkmodules.vtkIOXML import vtkXMLRectilinearGridWriter
+
+from combustor import inputs
+
+
+def make_grid(folder):
+    # The file stores face coordinates in millimetres and two cell arrays.
+    nodes = [np.linspace(-3., 17., 21), np.linspace(-8., 8., 17), np.linspace(-8., 8., 17)]
+    nodes[0] += .42 * np.sin(np.linspace(0., np.pi, 21))
+    nodes[1] += .18 * np.sin(np.linspace(0., 2*np.pi, 17))
+    x, y, z = np.indices((20, 16, 16))
+    radius2 = (y - 7.5)**2 + (z - 7.5)**2
+    fluid = np.where(x < 7, (radius2 > 2.5**2) & (radius2 < 5.5**2), radius2 < 7.**2)
+    pilot = (x == 0) & fluid & (y < 8)
+    grid = vtkRectilinearGrid()
+    grid.SetDimensions(*[len(x) for x in nodes])
+    grid.SetXCoordinates(numpy_to_vtk(nodes[0], deep=True))
+    grid.SetYCoordinates(numpy_to_vtk(nodes[1], deep=True))
+    grid.SetZCoordinates(numpy_to_vtk(nodes[2], deep=True))
+    for name, data in (("Fluid", fluid), ("PortId", 17*pilot)):
+        arr = numpy_to_vtk(data.astype(np.uint8).ravel(order="F"), deep=True)
+        arr.SetName(name)
+        grid.GetCellData().AddArray(arr)
+    mesh = folder / "liner.vtr"
+    w = vtkXMLRectilinearGridWriter()
+    w.SetFileName(str(mesh))
+    w.SetInputData(grid)
+    if w.Write() != 1:
+        raise IOError(str(mesh))
+    return nodes, fluid, pilot[0]
+
+
+def main(exe, folder, mechanism, adapter):
+    folder.mkdir()
+    shutil.copyfile(mechanism, folder / "gas.yaml")
+    nodes, fluid, pilot = make_grid(folder)
+    for solver in ("pressure", "density"):
+        setup = inputs(solver, "gas.yaml")
+        setup["mesh"] = dict(file="liner.vtr", length_unit="mm", fluid_field="Fluid")
+        for side in ("y-", "y+", "z-", "z+"):
+            setup["boundaries"][side] = dict(type="no_slip")
+        setup["streams"]["pilot"] = dict(basis="mass", composition=dict(H2=.02, N2=.98),
+                                         combustibles=["H2"])
+        state = dict(stream="pilot", temperature_k=1190., pressure_pa=101325.,
+                     velocity_m_s=[15., 0., 0.])
+        setup["boundaries"]["x-"]["zones"] = dict(cell_field="PortId", states={"17": state})
+        setup["turbulence"] = dict(model="wale")
+        setup["run"].update(max_dt=5.e-8, diagnostics_interval=1)
+        path = folder / (solver + ".json")
+        path.write_text(json.dumps(setup, indent=2) + "\n", encoding="utf-8")
+        output = folder / solver
+        subprocess.run([sys.executable, "-B", adapter, path, "--hundun", exe,
+                        "--output", output], check=True)
+        meta = json.loads((output / "material.json").read_text(encoding="utf-8"))
+        assert (output / "fluid.d").read_bytes() == fluid.astype(np.uint8).tobytes(order="F")
+        assert meta["grid"]["cells"] == list(fluid.shape)
+        assert meta["turbulence"]["model"] == "wale"
+        reconstructed = np.zeros_like(pilot, dtype=int)
+        for patch in meta["inlet_patches"]:
+            assert patch["zone"] == 17 and patch["stream"] == "pilot" and patch["side"] == "x-"
+            i, j, m, n = patch["window"]
+            reconstructed[i:m, j:n] += 1
+        assert np.array_equal(pilot, reconstructed)
+        words = iter((output / "axes.dat").read_text().split()[6:])
+        for key, axis in zip("xyz", nodes):
+            assert next(words) == key and int(next(words)) == len(axis)
+            assert np.array_equal([float(next(words)) for _ in axis],
+                                  (axis*.001).astype(np.float32))
+        print(solver, "fluid cells", int(fluid.sum()), "zone 17 windows",
+              len(meta["inlet_patches"]), "area cells", int(pilot.sum()))
+
+
+if __name__ == "__main__":
+    main(*map(Path, sys.argv[1:5]))

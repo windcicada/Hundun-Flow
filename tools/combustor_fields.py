@@ -205,7 +205,10 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
         face = patch["side"]
         area = face_area(face, patch["window"])
         expected[face, 0][0] -= area
-        expected[face, patch["id"]] = [area, dict(type="inlet", stream=patch["stream"])]
+        rule = dict(type="inlet", stream=patch["stream"])
+        if "zone" in patch:
+            rule["zone"] = patch["zone"]
+        expected[face, patch["id"]] = [area, rule]
     sample = "committed" if meta["solver"] == "pressure" else "rk_mean"
     entries = []
     scale = max((x[0] for x in expected.values()), default=0.)
@@ -233,8 +236,22 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
             entries.append(dict(face=key[0], patch=key[1], **info, **pair))
     if dt is None or any(abs(v[0]) > scale*1e-13 for v in expected.values()):
         raise ValueError("missing port coverage at requested step")
-    return dict(sample=sample, dt_s=dt, faces=entries,
-                net_in_kg_s=math.fsum(r["net_in_kg_s"] for r in entries))
+    result = dict(sample=sample, dt_s=dt, faces=entries,
+                  net_in_kg_s=math.fsum(r["net_in_kg_s"] for r in entries))
+    groups = {}
+    for row in entries:
+        if "zone" in row:
+            groups.setdefault((row["face"], row["zone"]), []).append(row)
+    if groups:
+        result["inlet_zones"] = []
+        for (face, zone), rows in sorted(groups.items()):
+            if any(r["stream"] != rows[0]["stream"] for r in rows):
+                raise ValueError(f"conflicting streams for {face} zone {zone}")
+            totals = {key: math.fsum(r[key] for r in rows)
+                      for key in ("area_m2", "in_kg_s", "out_kg_s", "net_in_kg_s")}
+            result["inlet_zones"].append(dict(face=face, zone=zone, stream=rows[0]["stream"],
+                                              patches=[r["patch"] for r in rows], **totals))
+    return result
 
 
 def inventory(case, run, step=None, spray_run=None, ports_run=None):
