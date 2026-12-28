@@ -528,9 +528,9 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
                                            mass_weighted_mean=z_mass/summary["mass_kg"])
     if "element_mass_fractions" in meta or exchange_run is not None:
         if __package__:
-            from .combustor_balance import element_mass, exchange
+            from .combustor_balance import element_mass, exchange, recipe_inventory
         else:
-            from combustor_balance import element_mass, exchange
+            from combustor_balance import element_mass, exchange, recipe_inventory
         if "element_mass_fractions" not in meta:
             raise ValueError("prepare the material with element metadata before using --exchange-run")
         summary["element_mass_kg"] = element_mass(
@@ -538,8 +538,9 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
     if balance_from is not None and (exchange_run is None or not 0 <= balance_from < n):
         raise ValueError("--balance-from needs --exchange-run and an earlier output frame")
     if exchange_run is not None:
-        if balance_from == 0 and "initial_field" in meta:
-            earlier = initial_inventory(case, meta, nodes)
+        if balance_from == 0 and ("initial_field" in meta or "startup" in meta):
+            earlier = (initial_inventory(case, meta, nodes) if "initial_field" in meta
+                       else recipe_inventory(meta))
             summary["initial_inventory"] = earlier
         else:
             # A native resume starts a new output index. Only the preceding
@@ -555,8 +556,15 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
         spray = summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"], ranks)
         if balance_from is not None and "last_step_exchange" in spray:
             source = spray_run if balance_run is None else balance_run
-            before = spray_inventory(source, balance_from, earlier["time_s"],
-                                     meta["spray"]["injectors"], ranks)
+            if balance_from == 0 and "initial_inventory" in summary:
+                # Prepared spray inputs contain injectors only. The first
+                # accepted step releases the first parcels. A resumed window
+                # instead needs the actual preceding droplet inventory.
+                before = dict(liquid_kg=0., momentum_kg_m_s=[0.]*3, enthalpy_j=0.,
+                              kinetic_j=0., injected_kg=0.)
+            else:
+                before = spray_inventory(source, balance_from, earlier["time_s"],
+                                         meta["spray"]["injectors"], ranks)
             phase = summary["exchange"]["vapor"]["transfer_kg"]
             spray["balance"] = spray_balance(spray_run, balance_from + 1, n, before, spray, phase)
     if ports_run is not None:
@@ -583,7 +591,7 @@ if __name__ == "__main__":
     cli.add_argument("--exchange-run", type=Path, help="native directory with species_step.csv")
     cli.add_argument("--balance-run", type=Path,
                      help="previous output holding the starting frame for a resumed budget")
-    cli.add_argument("--balance-from", type=int, help="earlier saved step, or 0 for the imported gas field")
+    cli.add_argument("--balance-from", type=int, help="earlier saved step, or 0 for a new prepared gas state")
     args = cli.parse_args()
     print(json.dumps(inventory(args.case, args.run, args.step, args.spray_run, args.ports_run,
                                args.exchange_run, args.balance_from, mixture=args.mixture,

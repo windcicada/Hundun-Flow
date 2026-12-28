@@ -62,6 +62,35 @@ def element_mass(meta, amounts):
             for e, values in meta["element_mass_fractions"].items()}
 
 
+def recipe_inventory(meta):
+    """Gas in non-overlapping regions and the uncovered fluid at t=0."""
+    first = meta["startup"]
+    regions = meta.get("initial_regions", [])
+    volume = first["fluid_volume_m3"]
+    uncovered = volume - math.fsum(r["fluid_volume_m3"] for r in regions)
+    if not 0. < volume < math.inf or not -1.e-12*volume <= uncovered <= volume:
+        raise ValueError("initial regions exceed the fluid volume")
+    # Group by stream before applying Y so the work scales with the number
+    # of recipes, even if a mesh zone has many separate connected pieces.
+    parts = {}
+    for state in [first, *regions]:
+        v = max(uncovered, 0.) if state is first else state["fluid_volume_m3"]
+        weight = v * state["density_kg_m3"]
+        if not math.isfinite(weight) or weight < 0.:
+            raise ValueError("invalid initial gas region")
+        parts.setdefault(state["stream"], []).append(weight)
+    streams = {k: math.fsum(values) for k, values in parts.items()}
+    mass = math.fsum(streams.values())
+    species = {k: math.fsum(m * meta["streams"][s][k] for s, m in streams.items())
+               for k in meta["species"]}
+    if (not mass > 0. or not math.isclose(mass, first["gas_mass_kg"], rel_tol=1.e-10)
+            or not math.isclose(mass, math.fsum(species.values()), rel_tol=1.e-12)):
+        raise ValueError("initial recipes disagree with prepared gas mass")
+    return dict(step=0, time_s=0., source="prepared_streams", mass_kg=mass,
+                stream_mass_kg=streams, species={k: {"mass_kg": m} for k, m in species.items()},
+                element_mass_kg=element_mass(meta, species))
+
+
 def exchange(run, meta, final, initial=None):
     end = final["step"]
     start = initial["step"] if initial else end - 1

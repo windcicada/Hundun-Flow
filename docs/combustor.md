@@ -600,6 +600,8 @@ python3 -B tools/combustor_fields.py density density-out --ports-run density-out
 
 ### 按接受步核查组分和元素
 
+新算例可以从建例状态开始核对。使用 `--step 1 --exchange-run OUT --balance-from 0` 从第 1 步检查，普通初场按背景和各区有效流体体积、密度及流股组成积分，预置气相场逐格读取 `initial.gas`。喷雾新算例的喷口从空库存开始释放，指定 `--spray-run OUT` 时也核对这段的相间动量和能量。从既有检查点恢复时，选取实际起始步和对应的前段目录。
+
 两个求解器在流场输出步或诊断步写 `species_step.csv`。每个物种每步一行，含闭合物种。先用 `--exchange-run` 读目标步，一次完整推进的时间宽度是该行的 `dt_s`。要比较两帧库存，请将 `run.diagnostics_interval` 设为 1，并指定已保存的较早帧。如下命令核对从第 1 步末到第 2 步末的变化。AMR 的第二个位置参数仍用 `amr_view` 的投影目录，`--exchange-run` 与 `--spray-run` 指向原生输出。
 
 ```bash
