@@ -16,7 +16,10 @@
 #include <vector>
 
 namespace hundun {
-namespace detail { struct GasCaloric; }
+namespace detail {
+struct GasCaloric;
+template<class Plan> struct CaloricCurve;
+}
 
 inline constexpr double kUniversalGasConstant = 8314.46261815324;
 inline constexpr double kNasaAirUniversalGasConstant = 8314.3;
@@ -223,6 +226,7 @@ class ThermodynamicsPlan {
  private:
   friend class EquationPlanSet;
   friend struct detail::GasCaloric;
+  friend struct detail::CaloricCurve<ThermodynamicsPlan>;
   // Equation compilation takes an owned cold copy; the public plan remains
   // move-only. No equation hot path borrows the compiler's thermo lifetime.
   ThermodynamicsPlan(const ThermodynamicsPlan&) = default;

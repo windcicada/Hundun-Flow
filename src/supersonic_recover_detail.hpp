@@ -8,6 +8,20 @@
 #include <limits>
 #include <utility>
 
+namespace hundun::detail {
+
+// The table and the composition are fixed only for one energy inversion.
+// A repaired dependent fraction starts a new curve on the second attempt.
+template<class Plan>
+struct CaloricCurve {
+  const Plan& plan;
+  Span<const double> fractions;
+  HUNDUN_POINT Status sample(double t,double& h,double& cp,double& r) noexcept {
+    return plan.mixture_enthalpy(t,fractions,h,cp,r);
+  }
+};
+}  // namespace hundun::detail
+
 namespace hundun::detail::point {
 
 constexpr Status kLayout{StatusCode::invalid_plan, 841U};
@@ -61,8 +75,9 @@ HUNDUN_POINT Status invert(const Plan& thermo_,double tolerance_,std::uint32_t i
   double lo = thermo_.minimum_temperature();
   double hi = thermo_.maximum_temperature();
   double h{}, cp{};
+  CaloricCurve<Plan> curve{thermo_,fractions};
   auto sample = [&](double t, double& e) {
-    const auto status = thermo_.mixture_enthalpy(t, fractions, h, cp, r);
+    const auto status = curve.sample(t,h,cp,r);
     if (!status) return status;
     e = h - r * t;
     return positive(cp - r) && finite_value(e) ? Status{} : kState;

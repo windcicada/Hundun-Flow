@@ -562,6 +562,12 @@ Status ThermodynamicsPlan::mixture_properties(
   });
 }
 
+// Used also by the fixed-composition internal-energy inversion.
+template Status ThermodynamicsPlan::mixture_properties<false>(
+    double,std::size_t,Span<const double>,double,double&,double&,double&) const noexcept;
+template Status ThermodynamicsPlan::mixture_properties<true>(
+    double,std::size_t,Span<const double>,double,double&,double&,double&) const noexcept;
+
 Status ThermodynamicsPlan::transport_enthalpy_coordinate(
     double temperature, Span<const double> independent_mass_fractions,
     double& coordinate) const noexcept {
