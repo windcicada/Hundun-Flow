@@ -35,7 +35,7 @@ struct PartitionTrial {
 
   bool begin_fields() {
     if (a.isentropic_outlet && !sample_outlet_sound(a)) return fail(10516U);
-    if (a.radiation_outlet && trace && !report_exit(a,"transport")) return fail(10516U);
+    if (a.radiation_outlet && trace && !report_exit(a,false)) return fail(10516U);
     if (c.spray) {
       const auto& s=*c.spray;
       const bool ready=s.stream && s.state.history.step==c.step && *a.i("istep")==c.step;
@@ -101,7 +101,7 @@ struct PartitionTrial {
   Status solve_flow() {
     if (!advance_flow(a,c.sweeps,log.flow,cpu,c.tvd_mach,trace && (c.spray || a.acoustic)))
       return {StatusCode::invalid_plan,10516U};
-    if (a.radiation_outlet && trace && !report_exit(a,"commit")) return {StatusCode::invalid_plan,10516U};
+    if (a.radiation_outlet && trace && !report_exit(a,true)) return {StatusCode::invalid_plan,10516U};
     if (cpu) cpu->flow.record(tick);
     if (c.spray && !c.spray->finish(a)) return {StatusCode::invalid_plan,10519U};
     return {};

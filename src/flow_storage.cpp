@@ -51,7 +51,8 @@ bool sample_outlet_sound(CoastBlock& a) {
 
 // Compare the mass sign used for transport with the signed post-work
 // state. These are advective snapshots, not a second energy source.
-bool report_exit(CoastBlock& a,const char* phase) {
+bool report_exit(CoastBlock& a,bool accepted) {
+  const char* phase=accepted ? "commit" : "transport";
   const auto bc=predictor_boundary(a);
   const auto g=flow_grid(a);
   const auto* field=a.f("f");
@@ -91,7 +92,7 @@ bool report_exit(CoastBlock& a,const char* phase) {
        "inward_h_W=%.12g inward_o2_kg_s=%.12g inward_fuel_kg_s=%.12g "
        "outward_owner_inward_kg_s=%.12g h_mean_gap_faces=%.0f h_var_gap_faces=%.0f\n",
        phase,q[0],q[1],q[2],q[3],q[4],q[5],q[6],q[7],q[8],q[9],q[10],q[11],q[12]);
-  return true;
+  return report_inventory(a,accepted);
 }
 
 // Save the explicit transport of pressure before the first momentum sweep.

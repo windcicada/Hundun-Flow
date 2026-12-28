@@ -11,7 +11,8 @@ struct CoastCpu;
 bool project_storage(CoastBlock&,FlowWork&,const PredictorBoundary&,FlowSweep&,
                      const CorrectionGrid&,float* const*,bool,CoastCpu*);
 bool sample_outlet_sound(CoastBlock&);
-bool report_exit(CoastBlock&,const char* phase);
+bool report_exit(CoastBlock&,bool accepted);
+bool report_inventory(CoastBlock&,bool accepted);
 void outlet_moments(CoastBlock&,const PredictorBoundary&);
 bool start_storage(CoastBlock&,bool resume,bool resident);
 bool prepare_storage(CoastBlock&,FlowWork&);

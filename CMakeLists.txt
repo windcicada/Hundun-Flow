@@ -178,6 +178,7 @@ set(hundun_coast
   src/io_spray_history.cpp
   src/io_spray_save.cpp
   src/flow_balance.cpp
+  src/flow_inventory.cpp
   src/flow_storage.cpp
   src/spray_coast_injection.cpp
   src/spray_coast_motion.cpp
