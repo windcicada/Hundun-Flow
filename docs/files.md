@@ -28,7 +28,7 @@
 | [`include/case.hpp`](../include/case.hpp) | 定义验证后的算例模型、时间控制与离散求解参数。 | [`ValidatedModel`](../include/case.hpp#L469)、[`CaseCompiler`](../include/case.hpp#L505) |
 | [`include/chemistry.hpp`](../include/chemistry.hpp) | 核对组分顺序及材料身份，约定混合物热化学焓与积分请求。 | [`validate_composition_identity`](../include/chemistry.hpp#L107)、[`mixture_total_thermochemical_enthalpy_j_per_kg`](../include/chemistry.hpp#L164) |
 | [`include/combustion.hpp`](../include/combustion.hpp) | 约定燃烧闭合、PaSR 反应份额及随机场公共源项。 | [`evaluate_combustion_closure`](../include/combustion.hpp#L295)、[`evaluate_pasr_reacting_fraction`](../include/combustion.hpp#L219) |
-| [`include/execution.hpp`](../include/execution.hpp) | 定义时间层、试算提交协议、离散面重构分支和通量写入权。 | [`StateLayers`](../include/execution.hpp#L1106)、[`AttemptTransaction`](../include/execution.hpp#L1191) |
+| [`include/execution.hpp`](../include/execution.hpp) | 定义时间层、试算提交协议、离散面重构分支和通量写入权。 | [`StateLayers`](../include/execution.hpp#L1114)、[`AttemptTransaction`](../include/execution.hpp#L1199) |
 | [`include/field.hpp`](../include/field.hpp) | 登记场的布局、位置和存储属性，向计划编译器提供字段模式。 | [`FieldRegistry`](../include/field.hpp#L41)、[`FieldDescriptor`](../include/field.hpp#L17) |
 | [`include/flow.hpp`](../include/flow.hpp) | 汇合动量、压力校正、能量及组分方程的输入、工作区和结果类型。 | [`PressureVelocityCoupler`](../include/flow.hpp#L4257)、[`solve_momentum_predictor`](../include/flow.hpp#L4737) |
 | [`include/ibm.hpp`](../include/ibm.hpp) | 声明浸入边界行、压力算子、几何接口及表面力积分。 | [`IbmEquationInterfacePlan`](../include/ibm.hpp#L666)、[`IbmPressureOperator`](../include/ibm.hpp#L1137) |
@@ -168,7 +168,7 @@
 | [`src/bc_pdf_detail.hpp`](../src/bc_pdf_detail.hpp) | 为 PDF 标量输运准备对应的入口和边界数据。 | [`pdf_boundary`](../src/bc_pdf_detail.hpp#L22)、[`PdfBoundary`](../src/bc_pdf_detail.hpp#L12) |
 | [`src/bc_plan.cpp`](../src/bc_plan.cpp) | 解析静态边界值，判断候选态和局部压力出口的闭合条件。 | [`resolve_static_boundary_values`](../src/bc_plan.cpp#L230)、[`local_pressure_outlet_closure`](../src/bc_plan.cpp#L153) |
 | [`src/bc_scalar_detail.hpp`](../src/bc_scalar_detail.hpp) | 根据面通量方向选择标量的上风供值侧。 | [`scalar_upwind_donor`](../src/bc_scalar_detail.hpp#L12) |
-| [`src/bc_thermo.cpp`](../src/bc_thermo.cpp) | 刷新入口材料与边界面热物性，并核查热力学虚单元状态。 | [`BoundaryThermophysicalFaceClosure::close`](../src/bc_thermo.cpp#L882)、[`BoundaryThermophysicalFaceClosure::refresh_inlet_material`](../src/bc_thermo.cpp#L505) |
+| [`src/bc_thermo.cpp`](../src/bc_thermo.cpp) | 刷新入口材料与边界面热物性，并核查热力学虚单元状态。 | [`BoundaryThermophysicalFaceClosure::close`](../src/bc_thermo.cpp#L905)、[`BoundaryThermophysicalFaceClosure::refresh_inlet_material`](../src/bc_thermo.cpp#L522) |
 | [`src/bc_time.cpp`](../src/bc_time.cpp) | 按时间格式提出候选步长，准备接受或回退后的时间控制状态。 | [`TimeControllerState::propose`](../src/bc_time.cpp#L420)、[`TimeControllerState::prepare_finish`](../src/bc_time.cpp#L655) |
 | [`src/bc_trial.cpp`](../src/bc_trial.cpp) | 在试算中刷新流动耦合、随机场和有效传热边界。 | [`ProductDriver::Impl::Trial::refresh_coupled_state`](../src/bc_trial.cpp#L136)、[`ProductDriver::Impl::Trial::close_esf_boundaries`](../src/bc_trial.cpp#L16) |
 
@@ -176,7 +176,7 @@
 
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
-| [`src/discrete_cartesian.cpp`](../src/discrete_cartesian.cpp) | 编译笛卡尔离散核，计算梯度及单元对流 CFL。 | [`CartesianKernelPlan::compile`](../src/discrete_cartesian.cpp#L588)、[`cartesian_gradient`](../src/discrete_cartesian.cpp#L768) |
+| [`src/discrete_cartesian.cpp`](../src/discrete_cartesian.cpp) | 编译笛卡尔离散核，计算梯度及单元对流 CFL。 | [`CartesianKernelPlan::compile`](../src/discrete_cartesian.cpp#L590)、[`cartesian_gradient`](../src/discrete_cartesian.cpp#L778) |
 | [`src/discrete_cartesian_detail.hpp`](../src/discrete_cartesian_detail.hpp) | 由网格度量定位面和中心，在非均匀网格上插值。 | [`metric_interpolate_face`](../src/discrete_cartesian_detail.hpp#L209)、[`metric_face`](../src/discrete_cartesian_detail.hpp#L148) |
 | [`src/discrete_diffusion.cpp`](../src/discrete_diffusion.cpp) | 计算对流、扩散与混合物面输运，记录限制分支供线性化使用。 | [`cartesian_diffusion`](../src/discrete_diffusion.cpp#L3148)、[`cartesian_mixture_transport`](../src/discrete_diffusion.cpp#L2943) |
 | [`src/discrete_diffusion_faces_detail.hpp`](../src/discrete_diffusion_faces_detail.hpp) | 准备标量面扩散系数，复用已计算的混合物输运数据。 | [`ScalarDiffusionFaces`](../src/discrete_diffusion_faces_detail.hpp#L10)、[`cached_mixture_transport`](../src/discrete_diffusion_faces_detail.hpp#L82) |
@@ -197,7 +197,7 @@
 | [`src/flow_cn_pressure.cpp`](../src/flow_cn_pressure.cpp) | 完成中点压力方程求解和流量约束。 | [`ProductDriver::Impl::Trial::solve_cn_pressure`](../src/flow_cn_pressure.cpp#L18) |
 | [`src/flow_cn_rates.cpp`](../src/flow_cn_rates.cpp) | 根据步末通量与历史层更新各方程变化率。 | [`ProductDriver::Impl::Trial::finish_cn_rates`](../src/flow_cn_rates.cpp#L14) |
 | [`src/flow_cn_scalars.cpp`](../src/flow_cn_scalars.cpp) | 对冷流的耦合标量执行求解和边界更新。 | [`ProductDriver::Impl::Trial::solve_cold_scalars`](../src/flow_cn_scalars.cpp#L10) |
-| [`src/flow_cn_step.cpp`](../src/flow_cn_step.cpp) | 组织 Crank–Nicolson 外迭代，顺序调用动量、压力、标量及步末核算。 | [`ProductDriver::Impl::Trial::solve_cn`](../src/flow_cn_step.cpp#L17)、[`ProductDriver::Impl::Trial::advance_cn`](../src/flow_cn_step.cpp#L1164) |
+| [`src/flow_cn_step.cpp`](../src/flow_cn_step.cpp) | 组织 Crank–Nicolson 外迭代，顺序调用动量、压力、标量及步末核算。 | [`ProductDriver::Impl::Trial::solve_cn`](../src/flow_cn_step.cpp#L17)、[`ProductDriver::Impl::Trial::advance_cn`](../src/flow_cn_step.cpp#L1165) |
 | [`src/flow_cold.hpp`](../src/flow_cold.hpp) | 构造冷流中点网格系统，闭合动量和焓方程的单元行。 | [`assemble_midpoint_cold_grid`](../src/flow_cold.hpp#L1429)、[`close_cold_enthalpy_rows`](../src/flow_cold.hpp#L1288) |
 | [`src/flow_conservative_energy_detail.hpp`](../src/flow_conservative_energy_detail.hpp) | 离散压力面功、动能及其时间项。 | [`mechanical_pressure_face_work`](../src/flow_conservative_energy_detail.hpp#L10)、[`kinetic_temporal_density`](../src/flow_conservative_energy_detail.hpp#L62) |
 | [`src/flow_correction_detail.hpp`](../src/flow_correction_detail.hpp) | 根据压力增量计算储量与面质量通量的响应。 | [`CorrectionGrid`](../src/flow_correction_detail.hpp#L16)、[`CorrectionGrid::density_flux`](../src/flow_correction_detail.hpp#L267)、[`CorrectionGrid::corrected_flux`](../src/flow_correction_detail.hpp#L275) |

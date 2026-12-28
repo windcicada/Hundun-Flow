@@ -65,7 +65,8 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
     const BoundaryFacePlan* plan=nullptr;
     if (product.boundary.face(face,plan) && plan && plan->local_owner && !plan->periodic)
       cn.mixture_reflected_faces[f]=product.boundary.has_thermophysical_inlet_face(face) ||
-          plan->flow_kind==BoundaryKind::pressure_outlet;
+          plan->flow_kind==BoundaryKind::pressure_outlet ||
+          plan->thermal_kind==BoundaryKind::isothermal_wall;
   }
 
   std::vector<std::uint8_t> nascent_species_reference;

@@ -232,17 +232,21 @@ struct ThermophysicalGhostDigests {
   std::uint64_t density{kFnvOffset};
 };
 
-struct InletFaceCell {
+struct MaterialFaceCell {
   bool selected{};
   CartesianFace face{};
   Int3 mirror{};
   Int3 owner{};
   bool pressure_outlet{};
+  double wall_temperature{};
+  bool use_primitive_trace() const noexcept {
+    return pressure_outlet || wall_temperature > 0.;
+  }
 };
 
-InletFaceCell inlet_face_cell(const BoundaryPlan &boundary,
+MaterialFaceCell material_face_cell(const BoundaryPlan &boundary,
     BoundaryThermophysicalClosureKind kind, Int3 cell, Int3 n,
-    bool include_pressure_outlet = false) noexcept {
+    bool include_primitive_trace) noexcept {
   if (kind != BoundaryThermophysicalClosureKind::physical_inlet_face) return {};
   const std::int32_t indices[]{cell.x,cell.y,cell.z};
   const std::int32_t extents[]{n.x,n.y,n.z};
@@ -251,10 +255,13 @@ InletFaceCell inlet_face_cell(const BoundaryPlan &boundary,
     if (i>=0 && i<extent) continue;
     const auto face=static_cast<CartesianFace>(2U*axis+(i>=extent ? 1U : 0U));
     const BoundaryFacePlan* face_plan{};
-    const bool outlet = include_pressure_outlet && boundary.pressure_driven_backflow() &&
-        boundary.face(face, face_plan) && face_plan && face_plan->local_owner &&
+    if (!boundary.face(face,face_plan) || !face_plan || !face_plan->local_owner ||
+        face_plan->periodic) continue;
+    const bool outlet = include_primitive_trace && boundary.pressure_driven_backflow() &&
         face_plan->flow_kind == BoundaryKind::pressure_outlet;
-    if (!outlet && !boundary.has_thermophysical_inlet_face(face)) continue;
+    const bool wall = include_primitive_trace &&
+        face_plan->thermal_kind == BoundaryKind::isothermal_wall;
+    if (!outlet && !wall && !boundary.has_thermophysical_inlet_face(face)) continue;
     // Corners extend a single physical face trace with clamped tangential
     // coordinates; do not invent an EOS state by composing inlet mirrors.
     Int3 mirror{std::clamp(cell.x,0,n.x-1),std::clamp(cell.y,0,n.y-1),
@@ -269,7 +276,8 @@ InletFaceCell inlet_face_cell(const BoundaryPlan &boundary,
     if (axis==0U) { mirror.x=source; owner.x=reflected; }
     else if (axis==1U) { mirror.y=source; owner.y=reflected; }
     else { mirror.z=source; owner.z=reflected; }
-    return {true,face,mirror,owner,outlet};
+    const double tw=wall ? boundary.temperature_targets().data[face_plan->thermal_parameter] : 0.;
+    return {true,face,mirror,owner,outlet,tw};
   }
   return {};
 }
@@ -303,11 +311,11 @@ void mix_ghost_digests(const BoundaryPlan &boundary, ThermophysicalGhostDigests 
   digests.density = mix_int3(digests.density, cell);
   digests.density = hash_mix(
       digests.density, double_bits(binding.density.unchecked(cell, 0U)));
-  const auto inlet=inlet_face_cell(boundary,binding.closure_kind,cell,
+  const auto trace=material_face_cell(boundary,binding.closure_kind,cell,
                                    binding.enthalpy.interior,true);
-  if (inlet.selected) {
-    digests.primitive=mix_primitive_cell(digests.primitive,binding,inlet.mirror);
-    digests.primitive=mix_primitive_cell(digests.primitive,binding,inlet.owner);
+  if (trace.selected) {
+    digests.primitive=mix_primitive_cell(digests.primitive,binding,trace.mirror);
+    digests.primitive=mix_primitive_cell(digests.primitive,binding,trace.owner);
   }
 }
 
@@ -357,10 +365,10 @@ Status evaluate_cell(
   }
   double perturbation = input.pressure_perturbation.unchecked(cell, 0U);
   double enthalpy = input.enthalpy.unchecked(cell, 0U);
-  const auto inlet=inlet_face_cell(boundary,input.closure_kind,cell,input.enthalpy.interior,true);
+  const auto trace=material_face_cell(boundary,input.closure_kind,cell,input.enthalpy.interior,true);
   ThermoState owner_thermo;
-  if (inlet.selected) {
-    const Int3 n=input.enthalpy.interior, owner=inlet.owner;
+  if (trace.selected) {
+    const Int3 n=input.enthalpy.interior, owner=trace.owner;
     if (owner.x<0 || owner.y<0 || owner.z<0 || owner.x>=n.x || owner.y>=n.y || owner.z>=n.z)
       return {StatusCode::invalid_plan,kClosureInput};
     for (std::size_t s=0U;s<input.independent_species.size;++s)
@@ -373,17 +381,16 @@ Status evaluate_cell(
     const auto spans=boundary.spans();
     for (std::size_t s=0U;s<input.independent_species.size;++s) {
       const auto view=input.independent_species.data[s];
-      if (inlet.pressure_outlet) {
-        // Conditional h/Y mirrors encode either the incoming reservoir or the
-        // extrapolated outgoing owner. Evaluate material at that physical
-        // trace: a Dirichlet stencil extension can lie outside the simplex.
-        composition[s] = 0.5 * (view.unchecked(inlet.mirror, 0U) + composition[s]);
+      if (trace.use_primitive_trace()) {
+        // Recover the face composition from the authorised Y stencil.
+        // This is the owner value at impermeable, noncatalytic walls.
+        composition[s] = 0.5 * (view.unchecked(trace.mirror, 0U) + composition[s]);
         continue;
       }
       bool found=false;
       for (std::size_t j=0U;j<spans.size;++j) {
         const auto &span=spans.data[j];
-        if (span.face!=inlet.face || span.stage!=BoundaryStage::scalar || span.field!=view.field) continue;
+        if (span.face!=trace.face || span.stage!=BoundaryStage::scalar || span.field!=view.field) continue;
         if (span.relation!=BoundaryRelation::dirichlet ||
             (span.value_source!=BoundaryValueSource::compiled_scalar &&
              span.value_source!=BoundaryValueSource::resolved_scalar) ||
@@ -391,13 +398,13 @@ Status evaluate_cell(
           return {StatusCode::invalid_plan,kClosureInput};
         if (span.value_source==BoundaryValueSource::compiled_scalar) {
           const double target=boundary.scalar_targets().data[span.parameter];
-          if (view.unchecked(inlet.mirror,0U)!=2.0*target-composition[s])
+          if (view.unchecked(trace.mirror,0U)!=2.0*target-composition[s])
             return {StatusCode::numerical_failure,kClosureState};
           composition[s]=target;
         } else {
           // A labelled external inlet has a distinct value on each face cell.
           // Its authorized mirror and owner recover that physical trace.
-          composition[s]=0.5*view.unchecked(inlet.mirror,0U)+
+          composition[s]=0.5*view.unchecked(trace.mirror,0U)+
                          0.5*composition[s];
         }
         found=true;
@@ -407,10 +414,20 @@ Status evaluate_cell(
     }
     // The resolved h target is encoded by the already-authorized mirror.
     // Unlike Y, it may vary over a total/static-state inlet face.
-    perturbation=0.5*input.pressure_perturbation.unchecked(inlet.mirror,0U)+
+    perturbation=0.5*input.pressure_perturbation.unchecked(trace.mirror,0U)+
                  0.5*input.pressure_perturbation.unchecked(owner,0U);
-    enthalpy=0.5*input.enthalpy.unchecked(inlet.mirror,0U)+
-             0.5*input.enthalpy.unchecked(owner,0U);
+    if (trace.wall_temperature > 0.) {
+      // The h mirror can be outside the NASA table. Recreate the physical
+      // wall h at the specified T and this layer's composition. Use reflected
+      // temperatures only as differences in the conductive stencil.
+      double cp{}, gas{};
+      checked=thermodynamics.mixture_enthalpy(trace.wall_temperature,
+          {composition.data(),input.independent_species.size},enthalpy,cp,gas);
+      if (!checked) return checked;
+    } else {
+      enthalpy=0.5*input.enthalpy.unchecked(trace.mirror,0U)+
+               0.5*input.enthalpy.unchecked(owner,0U);
+    }
   }
   const double pressure_absolute = thermodynamics.eos_pressure(input.pressure_reference + perturbation);
   if (!std::isfinite(input.pressure_reference) ||
@@ -438,7 +455,7 @@ Status evaluate_cell(
     return {StatusCode::numerical_failure, kClosureState};
   }
   values = {thermo.rho,
-            inlet.selected ? 2.0*thermo.temperature-owner_thermo.temperature : thermo.temperature,
+            trace.selected ? 2.0*thermo.temperature-owner_thermo.temperature : thermo.temperature,
             thermo.cp,
             thermo.drho_dp_hY,
             thermo.drho_dh_pY,
@@ -515,7 +532,13 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
       thermodynamics.fingerprint()==0U || transport.fingerprint()==0U ||
       thermodynamics.independent_species_count()>kTransportedScalarLimit)
     return {StatusCode::invalid_plan,kClosureInput};
-  const bool outlet_state = boundary.pressure_driven_backflow() && outlet_enthalpy.base;
+  bool extended_face = boundary.pressure_driven_backflow();
+  for (unsigned f=0;f<6 && !extended_face;++f) {
+    const BoundaryFacePlan* plan{};
+    extended_face=boundary.face(static_cast<CartesianFace>(f),plan) && plan &&
+        plan->local_owner && plan->thermal_kind==BoundaryKind::isothermal_wall;
+  }
+  const bool trace_state = extended_face && outlet_enthalpy.base;
   bool resolved_inlet = false;
   const auto boundary_spans = boundary.spans();
   for (std::size_t index = 0U; index < boundary_spans.size; ++index) {
@@ -532,7 +555,7 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
   // Early cold-start material seeding has no primitive trace yet. The later
   // refresh uses the resolved patch values after scalar and h ghost filling.
   const bool resolved_trace_state = resolved_inlet && outlet_enthalpy.base;
-  if (outlet_state || resolved_trace_state) {
+  if (trace_state || resolved_trace_state) {
     if (!valid_scalar_view(outlet_enthalpy, n, ghosts) ||
         outlet_species.size != thermodynamics.independent_species_count() ||
         (outlet_species.size && !outlet_species.data))
@@ -550,7 +573,7 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
     if (!valid_scalar_view(fields[i],n,ghosts) ||
         detail::field_views_overlap(pressure,as_const(fields[i])))
       return {StatusCode::invalid_plan,kClosureInput};
-    if (outlet_state || resolved_trace_state) {
+    if (trace_state || resolved_trace_state) {
       if (detail::field_views_overlap(outlet_enthalpy, as_const(fields[i])))
         return {StatusCode::invalid_plan, kClosureInput};
       for (std::size_t j = 0; j < outlet_species.size; ++j)
@@ -575,22 +598,22 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
     for (const auto field : fields)
       if (field.base && aliases(as_const(field)))
         return {StatusCode::invalid_plan, kClosureInput};
-    if (outlet_state || resolved_trace_state) {
+    if (trace_state || resolved_trace_state) {
       if (aliases(outlet_enthalpy)) return {StatusCode::invalid_plan, kClosureInput};
       for (std::size_t i = 0; i < outlet_species.size; ++i)
         if (aliases(outlet_species.data[i]))
           return {StatusCode::invalid_plan, kClosureInput};
     }
     for_each_physical_ghost(n, ghosts, physical, [&](Int3 cell) noexcept {
-      if (inlet_face_cell(boundary,
+      if (material_face_cell(boundary,
           BoundaryThermophysicalClosureKind::physical_inlet_face,
-          cell, n, outlet_state).selected) ++surface_count;
+          cell, n, trace_state).selected) ++surface_count;
       return Status{};
     });
   }
   const bool staged = surface_count > 0 &&
       surface_count <= surface_workspace.size / fields.size();
-  bool reusable = cache.valid() && (outlet_state || resolved_trace_state) &&
+  bool reusable = cache.valid() && (trace_state || resolved_trace_state) &&
       cache.certificate_.closure_kind() ==
           BoundaryThermophysicalClosureKind::physical_inlet_face &&
       cache.certificate_.thermodynamics() == thermodynamics.fingerprint() &&
@@ -621,8 +644,8 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
     std::size_t surface_index{}, physical_index{};
     const Status status=for_each_physical_ghost(n,ghosts,physical,[&](Int3 cell) noexcept {
       const std::size_t cached_index = physical_index++ * kOutputCount;
-      const auto inlet=inlet_face_cell(boundary,BoundaryThermophysicalClosureKind::physical_inlet_face,cell,n,outlet_state);
-      if (!inlet.selected) return Status{};
+      const auto trace=material_face_cell(boundary,BoundaryThermophysicalClosureKind::physical_inlet_face,cell,n,trace_state);
+      if (!trace.selected) return Status{};
       if (pass && staged) {
         for (std::size_t i = 0; i < fields.size(); ++i)
           if (fields[i].base)
@@ -644,7 +667,7 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
         }
         return Status{};
       };
-      const auto owner=inlet.owner;
+      const auto owner=trace.owner;
       if (owner.x<0 || owner.y<0 || owner.z<0 || owner.x>=n.x || owner.y>=n.y || owner.z>=n.z)
         return Status{StatusCode::invalid_plan,kClosureInput};
       const auto publish_material = [&](std::array<double, kOutputCount> material) noexcept {
@@ -665,7 +688,7 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
                         material[4], material[5], material[6], material[7],
                         mu_effective});
       };
-      if (inlet.pressure_outlet) {
+      if (trace.use_primitive_trace()) {
         std::array<double, kTransportedScalarLimit> composition;
         std::array<double, kOutputCount> material{};
         const BoundaryThermophysicalGhostInput input{pressure_reference, pressure,
@@ -681,7 +704,7 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
         return publish_material(material);
       }
       const BoundaryFacePlan *face=nullptr;
-      if (!boundary.face(inlet.face,face) || face==nullptr ||
+      if (!boundary.face(trace.face,face) || face==nullptr ||
           face->flow_parameter>=boundary.temperature_targets().size)
         return Status{StatusCode::invalid_plan,kClosureInput};
       std::array<double,kTransportedScalarLimit> y;
@@ -695,14 +718,14 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
         bool found=false;
         for (std::size_t j=0U;j<spans.size;++j) {
           const auto &span=spans.data[j];
-          if (span.face!=inlet.face || span.stage!=BoundaryStage::scalar || span.field!=transported.data[f].field) continue;
+          if (span.face!=trace.face || span.stage!=BoundaryStage::scalar || span.field!=transported.data[f].field) continue;
           if (span.parameter>=boundary.scalar_targets().size) return Status{StatusCode::invalid_plan,kClosureInput};
           if (span.value_source == BoundaryValueSource::resolved_scalar &&
               resolved_trace_state) {
             if (outlet_species.size <= species)
               return Status{StatusCode::invalid_plan,kClosureInput};
             const auto view = outlet_species.data[species];
-            y[species] = 0.5*view.unchecked(inlet.mirror,0U)+
+            y[species] = 0.5*view.unchecked(trace.mirror,0U)+
                          0.5*view.unchecked(owner,0U);
             resolved_patch = true;
           } else {
@@ -721,7 +744,7 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
       if (reusable && resolved_patch && !output.temperature.base &&
           pressure_reference + pressure.unchecked(owner, 0) ==
               thermodynamics.eos_pressure(pressure_reference +
-                  (0.5 * pressure.unchecked(inlet.mirror, 0) +
+                  (0.5 * pressure.unchecked(trace.mirror, 0) +
                    0.5 * pressure.unchecked(owner, 0)))) {
         std::array<double, kOutputCount> material;
         std::copy_n(cache.values_.data + cached_index, kOutputCount, material.begin());
@@ -731,7 +754,7 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
       double h=0.0, cp=0.0, gas=0.0;
       Status evaluated{};
       if (resolved_patch) {
-        h=0.5*outlet_enthalpy.unchecked(inlet.mirror,0U)+
+        h=0.5*outlet_enthalpy.unchecked(trace.mirror,0U)+
           0.5*outlet_enthalpy.unchecked(owner,0U);
       } else {
         evaluated=thermodynamics.mixture_enthalpy(temperature,{y.data(),species},h,cp,gas);

@@ -120,7 +120,7 @@ class MixtureEnthalpyDiffusion {
       // Exactly the species kernel's harmonic transmissibility, including
       // the physical inlet-face material authority (G23).
       const double conductance = face_area(kernels, axis, face) /
-          (kernels.physical_inlet_material(static_cast<std::size_t>(axis), normal)
+          (kernels.face_material(static_cast<std::size_t>(axis), normal)
                ? (dl + dr) / (normal == 0 ? gl : gr) : dl / gl + dr / gr);
       double difference = 0.0;
       const Status status = plan.thermodynamics_.independent_species_enthalpy_difference(

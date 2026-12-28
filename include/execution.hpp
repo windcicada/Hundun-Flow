@@ -432,6 +432,13 @@ class CartesianKernelPlan {
     if (axis>=3U || (face!=0 && face!=n)) return false;
     return (physical_inlet_material_mask_ & (1U << (2U*axis+(face==n ? 1U : 0U))))!=0U;
   }
+  // Only these coefficients are already at the face. A solid wall never
+  // acquires inlet mass-flux or inflow-limiter semantics.
+  bool face_material(std::size_t axis, std::int32_t face) const noexcept {
+    const auto n = axis==0U ? cells_.x : (axis==1U ? cells_.y : cells_.z);
+    if (axis>=3U || (face!=0 && face!=n)) return false;
+    return (face_material_mask_ & (1U << (2U*axis+(face==n ? 1U : 0U))))!=0U;
+  }
   bool physical_inlet_material_enabled() const noexcept { return physical_inlet_material_enabled_; }
   PlanFingerprint fingerprint() const noexcept { return fingerprint_; }
   const detail::CartesianMetricPacket& metric(
@@ -468,6 +475,7 @@ class CartesianKernelPlan {
   double limiter_{1.0};
   std::uint8_t reach_{};
   std::uint8_t physical_inlet_material_mask_{};
+  std::uint8_t face_material_mask_{};
   bool physical_inlet_material_enabled_{};
   std::vector<double> metric_faces_[3];
   std::vector<double> metric_centres_[3];
