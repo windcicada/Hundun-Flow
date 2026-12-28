@@ -1,6 +1,6 @@
 # 源码索引
 
-公共声明位于 `include/`，共 25 个文件。`src/` 下共有 608 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 25 个文件。`src/` 下共有 610 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
@@ -64,7 +64,7 @@
 | [`src/app_evidence_detail.cpp`](../src/app_evidence_detail.cpp) | 按实际速度或已提交面通量计算运行报告中的 CFL。 | [`runtime_committed_cfl`](../src/app_evidence_detail.cpp#L81)、[`runtime_advective_cfl`](../src/app_evidence_detail.cpp#L123) |
 | [`src/app_evidence_detail.hpp`](../src/app_evidence_detail.hpp) | 声明运行 CFL 的几种口径和证据行编码接口。 | [`runtime_committed_cfl`](../src/app_evidence_detail.hpp#L15)、[`runtime_encode_evidence_line`](../src/app_evidence_detail.hpp#L28) |
 | [`src/app_failure_report.cpp`](../src/app_failure_report.cpp) | 将数值故障与步末提交错误分别写入故障报告。 | [`write_numerical_failure`](../src/app_failure_report.cpp#L36)、[`write_step_completion_failure`](../src/app_failure_report.cpp#L11) |
-| [`src/app_prepare.cpp`](../src/app_prepare.cpp) | 准备独立算例目录，写出物理配置和运行控制，并调用原生读入校验。 | [`prepare_case`](../src/app_prepare.cpp#L120) |
+| [`src/app_prepare.cpp`](../src/app_prepare.cpp) | 准备独立算例目录，写出物理配置和运行控制，并调用原生读入校验。 | [`prepare_case`](../src/app_prepare.cpp#L124) |
 | [`src/app_gas.cpp`](../src/app_gas.cpp) | 准备气相库并广播机理标识，分别供恒压绝热反应器和定温定密度批次使用。 | [`run_gas`](../src/app_gas.cpp#L316)、[`load_rates`](../src/app_gas.cpp#L247) |
 | [`src/app_identity.cpp`](../src/app_identity.cpp) | 收集构建来源并计算运行程序及输入资料的身份摘要。 | [`runtime_candidate_identity`](../src/app_identity.cpp#L397)、[`runtime_sha256_fingerprint`](../src/app_identity.cpp#L370) |
 | [`src/app_identity_build.hpp.in`](../src/app_identity_build.hpp.in) | 向配置阶段生成的标识头注入代码提交、源码树和构建清单信息。 | [`identity_source_commit`](../src/app_identity_build.hpp.in#L12)、[`identity_source_tree`](../src/app_identity_build.hpp.in#L14) |
@@ -611,7 +611,9 @@
 | [`src/spray_cell.cpp`](../src/spray_cell.cpp) | 把已恢复的单元载气状态交给共用气膜模型和液滴积分器。 | [`advance_cell_film`](../src/spray_cell.cpp#L58) |
 | [`src/mesh_plane_detail.hpp`](../src/mesh_plane_detail.hpp) | 按两端一致的节点精度查找直角网格面。 | [`mesh_plane`](../src/mesh_plane_detail.hpp#L14) |
 | [`src/io_ports_detail.hpp`](../src/io_ports_detail.hpp) | 两端共享的已接受端口面积、流入量、流出量与净流入量。 | [`write_port_flows`](../src/io_ports_detail.hpp#L20) |
-| [`src/io_case_compile.cpp`](../src/io_case_compile.cpp) | 在根进程读取和校验通用算例，生成供其他进程接收的模型。 | [`compile_on_root`](../src/io_case_compile.cpp#L65) |
+| [`src/mesh_mask_detail.hpp`](../src/mesh_mask_detail.hpp) | 流固标记的三维形状、取值和线性下标。 | [`valid_marker`](../src/mesh_mask_detail.hpp#L20) |
+| [`src/io_obstacles.cpp`](../src/io_obstacles.cpp) | 将实体范围或外部标记转成共同壁面输入，检查流体连通性。 | [`prepare_obstacles`](../src/io_obstacles.cpp#L100) |
+| [`src/io_case_compile.cpp`](../src/io_case_compile.cpp) | 在根进程读取和校验通用算例，生成供其他进程接收的模型。 | [`compile_on_root`](../src/io_case_compile.cpp#L66) |
 | [`src/io_case_decode.cpp`](../src/io_case_decode.cpp) | 从广播字节流恢复模型、热物性和边界配置。 | [`deserialize_model`](../src/io_case_decode.cpp#L406)、[`read_thermophysics`](../src/io_case_decode.cpp#L332) |
 | [`src/io_case_detail.hpp`](../src/io_case_detail.hpp) | 约定根进程解析、参考轴物性兼容及逐分量检查。 | [`compile_on_root`](../src/io_case_detail.hpp#L98)、[`thermophysics_compatible_with_reference_axes`](../src/io_case_detail.hpp#L43) |
 | [`src/io_case_encode.cpp`](../src/io_case_encode.cpp) | 将已验证模型、材料和边界配置编码为广播消息。 | [`serialize_model`](../src/io_case_encode.cpp#L240)、[`write_thermophysics`](../src/io_case_encode.cpp#L202) |

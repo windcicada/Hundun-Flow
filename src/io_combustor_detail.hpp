@@ -75,7 +75,8 @@ struct Setup {
   State initial;
   Int3 cells{};
   Real3 origin{}, length{}, min_spacing{}, max_spacing{};
-  std::string axes_digest;
+  std::string axes_digest, marker_digest;
+  std::size_t fluid_cells{};
   double max_growth{1.};
   std::array<Face,6> faces{};
   std::vector<InletPatch> patches;
@@ -89,6 +90,8 @@ struct Setup {
 };
 
 using Path=std::filesystem::path;
+void prepare_obstacles(yyjson_val* spec,const Path& root,const Path& staging,
+                       const CartesianMeshSpec& mesh,Setup& setup);
 void prepare_spray(yyjson_val* root, const Path& staging, Setup& setup,
                    portable::GasQueryProvider& gas);
 void write_spray_input(std::ostream& out,const Setup& setup);

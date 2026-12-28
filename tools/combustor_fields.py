@@ -65,7 +65,7 @@ def frame(run, step=None):
 
 
 def read_piece(path, manifest):
-    """Return arrays for owned cells. Reconstruct only the declared dependent species."""
+    """Return arrays for owned fluid cells. Reconstruct only the declared dependent species."""
     if not path.is_file():
         raise FileNotFoundError(path)
     vtk = vtkStructuredGridReader()
@@ -83,6 +83,11 @@ def read_piece(path, manifest):
         return vtk_to_numpy(array)
 
     keep = field("vtkGhostType") == 0
+    if "fluid" in manifest:
+        mask = field(manifest["fluid"]["field"])
+        if not np.all((mask == 0) | (mask == 1)):
+            raise ValueError(f"non-binary fluid mask in {path}")
+        keep &= mask == 1
     fields = {key: field(name)[keep] for key, name in manifest["visit"].items()
               if key != "mass_fractions"}
     fields["xyz_m"] = vtk_to_numpy(grid.GetPoints().GetData())[keep]
@@ -231,6 +236,16 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None):
         raise ValueError("mechanism does not match material.json")
     nodes = axes(case, meta["grid"])
     seen = np.zeros(meta["grid"]["cells"], dtype=bool)
+    active_count = seen.size
+    if "fluid" in meta:
+        fluid = meta["fluid"]
+        marker = (case / fluid["file"]).read_bytes()
+        if hashlib.sha256(marker).hexdigest() != fluid["sha256"]:
+            raise ValueError("fluid mask does not match material.json")
+        expected = np.frombuffer(marker, dtype=np.uint8).reshape(seen.shape, order="F")
+        active_count = fluid["cells"]
+        if not active_count or np.any(expected > 1) or np.count_nonzero(expected) != active_count:
+            raise ValueError("invalid fluid mask")
     n, time, paths = frame(run, step)
     summary = dict(solver=meta["solver"], phase=meta["phase"], step=n, time_s=time,
                    partitions=len(paths), cells=0, volume_m3=0., mass_kg=0.,
@@ -239,6 +254,8 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None):
         data = read_piece(path, meta)
         ijk, volume = cell_indices(data.pop("xyz_m"), nodes)
         seen[ijk] = True
+        if not len(volume):
+            continue  # a solid can occupy an entire partition
         summary["cells"] += len(volume)
         mass = data["density_kg_m3"] * volume
         if any(np.any(data[key] <= 0.) for key in ("temperature_k", "pressure_pa", "density_kg_m3")):
@@ -255,8 +272,12 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None):
             row = summary["ranges"].setdefault(key, [math.inf, -math.inf])
             row[0] = min(row[0], float(values.min()))
             row[1] = max(row[1], float(values.max()))
-    if not seen.all() or summary["cells"] != seen.size:
-        raise ValueError("incomplete or duplicate cell coverage")
+    if "fluid" in meta:
+        if not np.array_equal(seen, expected):
+            raise ValueError("output fluid coverage differs from the supplied marker")
+        summary["solid_cells"] = seen.size - active_count
+    if np.count_nonzero(seen) != active_count or summary["cells"] != active_count:
+        raise ValueError("incomplete or duplicate fluid cell coverage")
     if spray_run is not None:
         if "spray" not in meta:
             raise ValueError("no liquid in this case")

@@ -16,7 +16,7 @@
 namespace hundun {
 namespace {
 using namespace detail;
-using Box=std::array<int,6>;
+using Box=std::array<int,7>;
 std::string filename(std::uint64_t step,int rank) {
   return "s"+std::to_string(step)+"r"+std::to_string(rank)+".vtk";
 }
@@ -88,7 +88,8 @@ Status VisitWriter::write_legacy(MPI_Comm comm,const std::filesystem::path& dire
   },&capture.context);
   if(!status)return status;
   const auto begin=snapshot.patch.begin,cells=snapshot.patch.cells,global=snapshot.geometry->global_cells();
-  const Box own{begin.x,begin.y,begin.z,cells.x,cells.y,cells.z};
+  const bool marker=snapshot.cell_activity.size!=0;
+  const Box own{begin.x,begin.y,begin.z,cells.x,cells.y,cells.z,int(marker)};
   const std::array<int,3> full{global.x,global.y,global.z};
   std::array<int,3> dims{};
   std::vector<Box> boxes;
@@ -97,6 +98,9 @@ Status VisitWriter::write_legacy(MPI_Comm comm,const std::filesystem::path& dire
   std::size_t components{},points{};
   status=output_collective_stage(comm,[&]() -> Status {
     boxes.resize(ranks);
+    if(marker && (!snapshot.cell_activity.data ||
+       snapshot.cell_activity.size!=std::size_t(cells.x)*cells.y*cells.z))
+      return {StatusCode::invalid_plan,kOutputInput};
     for(std::size_t f=0;f<snapshot.fields.size;++f)components+=snapshot.fields.data[f].values.components;
     points=1;
     for(int a=0;a<3;++a) {
@@ -107,19 +111,26 @@ Status VisitWriter::write_legacy(MPI_Comm comm,const std::filesystem::path& dire
     // Bounds the field buffer, both face buffers, binary payload and headers.
     if(components>SIZE_MAX-6 || points>capacity/(5*(components+6)*sizeof(double)))
       return {StatusCode::invalid_plan,kOutputCapacity};
+    // FluidMask occupies one of the six reserved channels, including
+    // the copy at shared points. It never changes the ghost ownership bit.
+    if(marker) ++components;
     values.resize(points*components);
     send.resize(points*components);receive.resize(points*components);
-    bytes.reserve(points*(components+6)*sizeof(double)+16384);
+    bytes.reserve(points*(components+6-unsigned(marker))*sizeof(double)+16384);
     return {};
   },&capture.context);
   if(!status)return status;
-  if(MPI_Allgather(own.data(),6,MPI_INT,boxes.data(),6,MPI_INT,comm)!=MPI_SUCCESS)
+  if(MPI_Allgather(own.data(),7,MPI_INT,boxes.data(),7,MPI_INT,comm)!=MPI_SUCCESS)
     return {StatusCode::mpi_failure,kOutputCollective};
+  for(const auto& box:boxes)
+    if(box[6]!=own[6])return {StatusCode::invalid_plan,kOutputInput};
   const auto cell=[&](int x,int y,int z){return static_cast<std::size_t>(x)+dims[0]*(static_cast<std::size_t>(y)+dims[1]*static_cast<std::size_t>(z));};
   for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x) {
     std::size_t c=0;
     for(std::size_t f=0;f<snapshot.fields.size;++f)for(unsigned d=0;d<snapshot.fields.data[f].values.components;++d)
       values[cell(x,y,z)*components+c++]=snapshot.fields.data[f].values.unchecked({x,y,z},d);
+    if(marker)
+      values[cell(x,y,z)*components+c]=snapshot.cell_activity.data[x+std::size_t(cells.x)*(y+cells.y*z)];
   }
   for(int axis=0;axis<3;++axis) {
     int low=MPI_PROC_NULL,high=MPI_PROC_NULL;
@@ -195,6 +206,12 @@ Status VisitWriter::write_legacy(MPI_Comm comm,const std::filesystem::path& dire
         ascii(bytes,"\n");
       }
       component+=width;
+    }
+    if(marker) {
+      ascii(bytes,"SCALARS FluidMask unsigned_char 1\nLOOKUP_TABLE default\n");
+      for(std::size_t p=0;p<points;++p)
+        bytes.push_back(static_cast<std::uint8_t>(values[p*components+component]));
+      ascii(bytes,"\n");
     }
     ascii(bytes,"SCALARS vtkGhostType unsigned_char 1\nLOOKUP_TABLE default\n");
     for(int z=0;z<dims[2];++z)for(int y=0;y<dims[1];++y)for(int x=0;x<dims[0];++x)

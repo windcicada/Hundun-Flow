@@ -4,6 +4,7 @@
 #include "io_case_json_detail.hpp"
 #ifndef HUNDUN_AMREX_RUNNER
 #include "io_case_files_detail.hpp"
+#include "mesh_mask_detail.hpp"
 #endif
 #include "supersonic_face_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
@@ -63,7 +64,14 @@ Status label_gas_cells(GasRun& run) {
   auto& c=run.input;
   const auto b=run.patch.begin,n=run.patch.cells;
   c.labels.assign(run.states.size(),0);
-  for(std::size_t j=0;j<c.solids.size();++j) {
+  if(!c.fluid_marker.empty()) {
+    for(int z=0;z<n.z;++z) for(int y=0;y<n.y;++y) {
+      const auto src=marker_index(c.mesh.exact_cells,b.x,y+b.y,z+b.z);
+      const auto dst=marker_index(n,0,y,z);
+      for(int x=0;x<n.x;++x) c.labels[dst+x]=c.fluid_marker[src+x]?0:1;
+    }
+    std::string{}.swap(c.fluid_marker);
+  } else for(std::size_t j=0;j<c.solids.size();++j) {
     const auto lo=c.solids[j].lower,hi=c.solids[j].upper;
     for(int z=std::max(lo.z-b.z,0);z<std::min(hi.z-b.z,n.z);++z)
       for(int y=std::max(lo.y-b.y,0);y<std::min(hi.y-b.y,n.y);++y)
@@ -99,7 +107,8 @@ Status sync_gas_solids(GasRun& run) {
     if(!status) return status;
   }
   if(!run.rank) {
-    std::fprintf(stdout,"GAS solid_boxes=%zu fluid_cells=%llu volume_m3=%.17g\n",
+    std::fprintf(stdout,"GAS %s=%zu fluid_cells=%llu volume_m3=%.17g\n",
+                 c.solids.front().upper.x?"solid_boxes":"marker_regions",
                  c.solids.size(),static_cast<unsigned long long>(gas),double(volume));
   }
   return {};

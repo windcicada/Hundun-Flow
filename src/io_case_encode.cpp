@@ -242,6 +242,11 @@ Status serialize_model(const ValidatedModel& model,
   try {
     const bool marker_geometry = model.immersed_boundary &&
         model.immersed_boundary->marker_file.has_value();
+    const bool has_stl = model.immersed_boundary && !model.immersed_boundary->stl_file.empty();
+    if (model.immersed_boundary && !has_stl &&
+        (!marker_geometry || model.spray ||
+         model.immersed_boundary->fluid_side != ImmersedFluidSide::outside))
+      return invalid_case(detail_wire);
     if (marker_geometry) {
       fs::path marker_path;
       if (!model.mesh.has_exact_cells ||
@@ -282,7 +287,7 @@ Status serialize_model(const ValidatedModel& model,
                      : 0U) +
                 (marker_geometry ? 1U : 0U) +
                 (model.patch_inlets && !model.patch_inlets->windows() ? 1U : 0U) +
-                (model.immersed_boundary.has_value() ? 1U : 0U) +
+                (has_stl ? 1U : 0U) +
                 (model.mesh.kind == GeometryKind::runtime_axes_v1 ? 2U
                                                                         : 1U) >
             detail::kMaxReferencedFiles ||
@@ -419,7 +424,8 @@ Status serialize_model(const ValidatedModel& model,
     write_time(writer, model.time);
     write_thermophysics(writer, model.thermophysics);
     writer.u16(static_cast<std::uint16_t>(model.data_files.size()));
-    writer.byte(model.immersed_boundary.has_value() ? 1U : 0U);
+    // Existing no-wall (0) and STL with optional markers (1) are unchanged.
+    writer.byte(has_stl ? 1U : marker_geometry ? 2U : 0U);
     writer.choice(model.immersed_boundary ? model.immersed_boundary->fluid_side
                                          : ImmersedFluidSide::outside);
     writer.choice(model.immersed_boundary ? model.immersed_boundary->reconstruction_policy
@@ -429,8 +435,7 @@ Status serialize_model(const ValidatedModel& model,
         return invalid_case(detail_wire);
       }
     }
-    if (model.immersed_boundary.has_value() &&
-        !writer.text(model.immersed_boundary->stl_file.generic_string())) {
+    if (has_stl && !writer.text(model.immersed_boundary->stl_file.generic_string())) {
       return invalid_case(detail_wire);
     }
     if (model.reaction.mode != ReactionMode::none) {

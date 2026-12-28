@@ -26,6 +26,7 @@ void output_map(std::ostream& out,const Setup& s) {
      <<R"("mass_fractions":{)";
   std::set<std::string> used{"Density","Velocity","Pressure","Temperature","vtkGhostType"};
   if(s.pressure_based) used.insert({"Enthalpy","PressureGauge"});
+  if(!s.marker_digest.empty()) used.insert("FluidMask");
   for(std::size_t j=0;j<s.names.size();++j) {
     const auto& name=s.names[j];
     out<<(j?",":"")<<quote(name)<<':';
@@ -62,6 +63,9 @@ void write_common(const Setup& s,const Path& staging) {
   }
   meta<<'}';
   output_map(meta,s);
+  if(!s.marker_digest.empty())
+    meta<<R"(,"fluid":{"file":"fluid.d","field":"FluidMask","cells":)"<<s.fluid_cells
+        <<R"(,"sha256":)"<<quote(s.marker_digest)<<'}';
   meta<<R"(,"boundaries":{)";
   for(unsigned i=0;i<6;++i) {
     const auto& face=s.faces[i];
@@ -161,7 +165,7 @@ Status prepare_case(const std::filesystem::path& input,
     if(own) {
       std::error_code ignored;
       for(auto* filename:{"case.json","supersonic.json","run.json","material.json",
-                          "thermophysics.d","mechanism.yaml","axes.dat","liquid.asset"})
+                          "thermophysics.d","mechanism.yaml","axes.dat","liquid.asset","fluid.d"})
         fs::remove(stage/filename,ignored);
       fs::remove(stage,ignored);
     }

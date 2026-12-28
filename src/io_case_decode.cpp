@@ -414,7 +414,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
     std::uint8_t has_base_spacing = 0U;
     std::uint16_t focus_count = 0U;
     std::uint16_t data_count = 0U;
-    std::uint8_t has_stl = 0U;
+    std::uint8_t geometry_tag = 0U;
     auto fluid_side = ImmersedFluidSide::outside;
     auto reconstruction_policy = IbmReconstructionPolicy::strict_quadratic;
     if (!reader.byte(version)) return invalid_case(detail_wire);
@@ -584,13 +584,14 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         !read_time(reader, model.time) ||
         !read_thermophysics(reader, version, source, model.thermophysics) ||
         !reader.u16(data_count) || data_count > detail::kMaxReferencedFiles ||
-        !reader.byte(has_stl) || has_stl > 1U || !reader.choice(fluid_side) ||
+        !reader.byte(geometry_tag) || geometry_tag > 2U || !reader.choice(fluid_side) ||
+        (geometry_tag == 2U && (!patch_wire || has_spray || fluid_side != ImmersedFluidSide::outside)) ||
         (version != kLegacyWireVersion && version != kLegacyPressureAlgorithmWireVersion &&
          !reader.choice(reconstruction_policy)) ||
-        (has_stl == 0U && fluid_side != ImmersedFluidSide::outside) ||
-        (has_stl == 0U && reconstruction_policy != IbmReconstructionPolicy::strict_quadratic) ||
+        (geometry_tag == 0U && fluid_side != ImmersedFluidSide::outside) ||
+        (geometry_tag == 0U && reconstruction_policy != IbmReconstructionPolicy::strict_quadratic) ||
         static_cast<std::size_t>(data_count) +
-                (has_stl != 0U ? 1U : 0U) +
+                (geometry_tag == 1U ? 1U : 0U) +
                 (reference_axes_wire(version) ? 2U : 1U) >
             detail::kMaxReferencedFiles) {
       return invalid_case(detail_wire);
@@ -610,7 +611,9 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
       }
       model.data_files.push_back(std::move(parsed));
     }
-    if (has_stl != 0U) {
+    if (geometry_tag == 2U) {
+      model.immersed_boundary = ImmersedBoundarySpec{{}, fluid_side, reconstruction_policy};
+    } else if (geometry_tag == 1U) {
       std::string path;
       fs::path parsed;
       if (!reader.text(path) || !valid_direct_name(path, ".stl", parsed)) {
@@ -654,7 +657,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
           return invalid_case(detail_wire);
       }
       if (r.mode == ReactionMode::none || !detail::valid_reaction_spec(r) ||
-          std::size_t(data_count) + (has_stl ? 1U : 0U) + (reference_axes_wire(version) ? 2U : 1U) +
+          std::size_t(data_count) + (geometry_tag == 1U ? 1U : 0U) + (reference_axes_wire(version) ? 2U : 1U) +
           (r.representation == ReactionSpec::Representation::direct_cantera ? 1U : 0U) > detail::kMaxReferencedFiles)
         return invalid_case(detail_wire);
     }
@@ -667,7 +670,8 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
     if (patch_wire) {
       std::uint8_t marker_geometry = 0U;
       std::uint8_t has_inlets = 0U;
-      if (!reader.byte(marker_geometry) || marker_geometry > 1U)
+      if (!reader.byte(marker_geometry) || marker_geometry > 1U ||
+          (geometry_tag == 2U && !marker_geometry))
         return invalid_case(detail_wire);
       if (marker_geometry != 0U) {
         std::string path;
@@ -689,7 +693,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
           return invalid_case(detail_wire);
       }
       if (static_cast<std::size_t>(data_count) + marker_geometry + has_inlets +
-          (has_stl != 0U ? 1U : 0U) + (reference_axes_wire(version) ? 2U : 1U) >
+          (geometry_tag == 1U ? 1U : 0U) + (reference_axes_wire(version) ? 2U : 1U) >
           detail::kMaxReferencedFiles)
         return invalid_case(detail_wire);
     }
@@ -711,7 +715,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
                          ReactionSpec::Representation::direct_cantera
                      ? 1U
                      : 0U) +
-                (model.immersed_boundary ? 1U : 0U) +
+                (geometry_tag == 1U ? 1U : 0U) +
                 (reference_axes_wire(version) ? 2U : 1U) >
             detail::kMaxReferencedFiles ||
         !reader.finished()) {

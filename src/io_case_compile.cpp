@@ -7,6 +7,7 @@
 #include "io_case_json_detail.hpp"
 #include "app_spray_detail.hpp"
 #include "mesh_stl_scan_detail.hpp"
+#include "mesh_mask_detail.hpp"
 #include "thermo_input_detail.hpp"
 
 #include <algorithm>
@@ -403,7 +404,9 @@ Status compile_on_root(const fs::path& case_root, int rank,
       const bool explicit_policy = object_has_exact_keys(
           immersed_boundary,
           {"stl_file", "fluid_side", "reconstruction_policy"});
-      const bool imported_geometry = object_has_exact_keys(
+      const bool marker_only = object_has_exact_keys(
+          immersed_boundary, {"fluid_side", "reconstruction_policy", "geometry_mode", "marker_file"});
+      const bool imported_geometry = marker_only || object_has_exact_keys(
           immersed_boundary, {"stl_file", "fluid_side", "reconstruction_policy",
                               "geometry_mode", "marker_file"});
       if (!legacy_strict && !explicit_policy && !imported_geometry) {
@@ -420,8 +423,9 @@ Status compile_on_root(const fs::path& case_root, int rank,
       const auto fluid_side = string_value(immersed_boundary, "fluid_side");
       const auto reconstruction_policy =
           string_value(immersed_boundary, "reconstruction_policy");
-      if (!yyjson_is_str(stl_file) || !fluid_side.has_value() ||
+      if ((!marker_only && !yyjson_is_str(stl_file)) || !fluid_side.has_value() ||
           !parse_immersed_fluid_side(*fluid_side, immersed_fluid_side) ||
+          (marker_only && (immersed_fluid_side != ImmersedFluidSide::outside || model.spray)) ||
           ((explicit_policy || imported_geometry) &&
            (!reconstruction_policy.has_value() ||
             !parse_ibm_reconstruction_policy(
@@ -438,7 +442,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
     if (!yyjson_is_arr(data_files) ||
         !thermophysical_file.has_value() ||
         (reference_axes_schema && !axes_file.has_value()) ||
-        (!yyjson_is_null(immersed_boundary) && !yyjson_is_str(stl_file))) {
+        (!yyjson_is_null(immersed_boundary) && !marker_file && !yyjson_is_str(stl_file))) {
       return invalid_case(detail_reference_count);
     }
     const std::size_t data_file_count = yyjson_arr_size(data_files);
@@ -673,6 +677,13 @@ Status compile_on_root(const fs::path& case_root, int rank,
                                immersed_reconstruction_policy};
       hash.integer(case_id::encode(immersed_fluid_side));
       hash.integer(case_id::encode(immersed_reconstruction_policy));
+    } else if (marker_file) {
+      // The marker defines the actual wall faces. There is no triangle
+      // surface for parcel impacts or separate STL reference to validate.
+      model.immersed_boundary = ImmersedBoundarySpec{
+          {}, immersed_fluid_side, immersed_reconstruction_policy};
+      hash.text("cartesian-marker-only");
+      hash.integer(case_id::encode(immersed_reconstruction_policy));
     } else {
       hash.text("no-immersed-boundary");
     }
@@ -762,9 +773,8 @@ Status compile_on_root(const fs::path& case_root, int rank,
       if (!opened) return opened;
       if (!referenced_targets.insert({metadata.st_dev, metadata.st_ino}).second)
         return invalid_case(detail_reference_path);
-      const std::uint64_t cells = static_cast<std::uint64_t>(model.mesh.exact_cells.x) *
-          model.mesh.exact_cells.y * model.mesh.exact_cells.z;
-      if (cells > detail::kMaxReferencedFileBytes || metadata.st_size < 0 ||
+      const auto cells = detail::marker_size(model.mesh.exact_cells);
+      if (!cells || metadata.st_size < 0 ||
           static_cast<std::uint64_t>(metadata.st_size) != cells)
         return invalid_case(detail_json_value);
       std::string marker;
@@ -772,8 +782,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
           detail::kMaxReferencedFileBytes, detail_reference_missing,
           detail_reference_too_large, marker);
       if (!read) return read;
-      if (marker.size() != cells || std::any_of(marker.begin(), marker.end(),
-          [](unsigned char cell) { return cell > 1U; }))
+      if (!detail::valid_marker(model.mesh.exact_cells, marker))
         return invalid_case(detail_json_value);
       Hash64 marker_hash;
       marker_hash.bytes(marker.data(), marker.size());

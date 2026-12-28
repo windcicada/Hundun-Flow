@@ -561,6 +561,8 @@ bool unique_reference_paths(const ValidatedModel& model) {
                 ReactionSpec::Representation::direct_cantera ||
             insert(model.reaction.mechanism_file)) &&
            (!model.immersed_boundary.has_value() ||
+            (model.immersed_boundary->stl_file.empty() &&
+             model.immersed_boundary->marker_file.has_value()) ||
             insert(model.immersed_boundary->stl_file));
   } catch (...) {
     return false;

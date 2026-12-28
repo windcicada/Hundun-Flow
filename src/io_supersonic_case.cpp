@@ -7,6 +7,7 @@
 #include "io_case_json_detail.hpp"
 #ifndef HUNDUN_AMREX_RUNNER
 #include "io_case_files_detail.hpp"
+#include "mesh_mask_detail.hpp"
 #endif
 #include "supersonic_face_detail.hpp"
 #include "thermo_input_detail.hpp"
@@ -232,7 +233,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(!root || has_duplicate_keys(root,0) ||
      !gas_keys(root,{"solver","units","scheme","time_integrator","amr","cfl","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
-                 "turbulence","velocity_file","solids","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
+                 "turbulence","velocity_file","solids","fluid_marker","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
      (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed") || string_value(root,"units")!="SI" ||
      !finite_real(yyjson_obj_get(root,"cfl"),c.control.cfl) ||
      !(c.control.cfl>0. && c.control.cfl<=1.)) return kCase;
@@ -283,7 +284,23 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     identity.text(text);
 #endif
   }
-  if(!gas_solids(yyjson_obj_get(root,"solids"),c)) return {StatusCode::invalid_case,880U};
+  if(yyjson_obj_get(root,"fluid_marker")) {
+#ifdef HUNDUN_AMREX_RUNNER
+    return kCase;
+#else
+    std::filesystem::path path;
+    const auto file=string_value(root,"fluid_marker");
+    if(!file || !valid_direct_name(*file,".d",path) || yyjson_obj_get(root,"solids") ||
+       yyjson_obj_get(root,"amr") || yyjson_obj_get(root,"channel_m") ||
+       !c.areas.empty() || c.control.scheme!=GasScheme::muscl || !c.grid.transport ||
+       !text_file(dir/path,marker_size(c.mesh.exact_cells),c.fluid_marker) ||
+       !valid_marker(c.mesh.exact_cells,c.fluid_marker))
+      return {StatusCode::invalid_case,880U};
+    identity.text(c.fluid_marker);
+    c.solids.resize(1);
+    c.solids.front().wall.kind=GasPortKind::no_slip;
+#endif
+  } else if(!gas_solids(yyjson_obj_get(root,"solids"),c)) return {StatusCode::invalid_case,880U};
   if(!gas_regions(root,c)) return {StatusCode::invalid_case,861U};
   if(yyjson_obj_get(root,"velocity_file")) {
     const auto name=string_value(root,"velocity_file");

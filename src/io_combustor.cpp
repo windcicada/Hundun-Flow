@@ -258,7 +258,7 @@ Setup read_setup(const Path& input,const Path& staging) {
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
           only_keys(root,{"units","solver","mechanism","mesh","streams",
-                          "initial","boundaries","pressure","spray","amr","run"}) &&
+                          "initial","boundaries","pressure","spray","amr","run","obstacles"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   const auto route=label(root,"solver");
@@ -274,6 +274,11 @@ Setup read_setup(const Path& input,const Path& staging) {
   mesh.upper={s.origin.x+s.length.x,s.origin.y+s.length.y,s.origin.z+s.length.z};
   mesh.exact_cells=s.cells;
   boundaries(yyjson_obj_get(root,"boundaries"),s,mesh);
+  if(auto* obstacles=yyjson_obj_get(root,"obstacles")) {
+    require(!yyjson_obj_get(root,"spray") && !yyjson_obj_get(root,"amr"),
+            "marker walls require a fixed gas mesh without droplets");
+    prepare_obstacles(obstacles,input.parent_path(),staging,mesh,s);
+  }
   auto* p=yyjson_obj_get(root,"pressure");
   if(s.pressure_based || p) {
     require(object_has_exact_keys(p,{"molecular_schmidt","turbulent_schmidt","transport"}),

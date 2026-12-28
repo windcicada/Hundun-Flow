@@ -192,6 +192,7 @@ unsigned index(Value side) {
 // One exposed face of a box may be an inlet. The same normal convention
 // as outer patches selects both the physical plane and the entering state.
 bool solid_inlets(Value list,GasCase& c) {
+  if(!list) return true;
   const auto n=c.mesh.exact_cells;
   const int size[]{n.x,n.y,n.z};
   for(std::size_t i=0;i<c.solids.size();++i) {

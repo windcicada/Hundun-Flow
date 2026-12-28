@@ -592,12 +592,22 @@ bounds remain explicit for every control kind.
 | `thermophysics.data_file` | unique direct-root name ending in `.d` |
 | `mesh.axes_file` | required unique direct-root name ending in `.dat` only for `runtime_axes_v1` |
 | `mesh.data_files[]` | unique direct-root names ending in `.d` |
-| `mesh.immersed_boundary` | `null`, the legacy two-key object `{ "stl_file": "body.stl", "fluid_side": "outside" | "inside" }`, or that object plus exactly `"reconstruction_policy": "strict_quadratic" | "adaptive_order"`; the STL remains a unique direct-root `.stl` file |
+| `mesh.immersed_boundary` | `null`, the legacy two-key object `{ "stl_file": "body.stl", "fluid_side": "outside" | "inside" }`, or that object plus exactly `"reconstruction_policy": "strict_quadratic" | "adaptive_order"`; the STL remains a unique direct-root `.stl` file. For explicit Cartesian markers see below |
 
 Omitting `reconstruction_policy` is equivalent to `strict_quadratic` and
 preserves the original fail-closed contract. In `strict_quadratic`, every IBM
 group must compile a full-rank ten-coefficient three-dimensional quadratic
 reconstruction within the registered condition limit.
+
+A fixed gas mesh with `exact_cells` also accepts
+`{"geometry_mode":"imported_cartesian_marker","marker_file":"fluid.d","fluid_side":"outside","reconstruction_policy":"adaptive_order"}`.
+The unique direct-root marker contains one unsigned byte per cell, with x
+fastest, 0 for solid and 1 for fluid. Its contents participate in the case and
+restart identity. This mode needs no triangle file and supplies no impact
+surface for droplets. Existing marker inputs with an accompanying `stl_file`
+retain their original identity. On the density side the corresponding native
+key is `"fluid_marker":"fluid.d"` for fixed, viscous MUSCL runs without box
+solids. The [common input](combustor.md) prepares both forms.
 
 `adaptive_order` first tries the quadratic reconstruction at the standard
 search reach, expands the geometrically and materially admissible donor search
