@@ -18,7 +18,7 @@ inline double pdf_component(const PdfArray& a,const PdfIndex& i,int start,int co
 struct FuelMoment {
   double density_sum{},loss_density{};
 };
-FuelMoment fuel_moment(const PdfArray&,const ax::Box& children,int width,const GasPdf&);
+FuelMoment fuel_moment(const PdfArray&,const ax::Box& children,int width,const GasMeshPlan&);
 
 inline GasConserved pdf_sample(const PdfArray& a,const PdfIndex& i,int offset,Span<double> y,
                                double scale=1.) {

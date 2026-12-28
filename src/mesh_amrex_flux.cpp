@@ -153,6 +153,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
             // one conservative first-order face for both updates.
             status=gas_interface(gas,wave,normal,base_l,base_r,false,base_l,base_r,flux);
             if(!status) {failure=1;break;}
+            pair={base_l,base_r,0,true};
             slopes=false;
           }
         }
@@ -273,8 +274,9 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
         }
         return rate;
       };
-      const int evolved=input.amr.thermal_moment?width:columns;
-      for(int k=int(input.amr.thermal_moment);k<evolved;++k) {
+      const int remap=remap_begin();
+      for(int k=int(input.amr.thermal_moment);k<columns;++k) {
+        if(input.amr.thermal_moment && k==width) continue;
         if(input.amr.kapila && (!k || (k>=5 && k<width))) continue;
         double rate=flux_rate(k);
         if(plate && k>=1 && k<=3) rate+=inv*force(i,k-1);
@@ -295,27 +297,27 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
         point::FractionSum total{};
         for(int k=5;k<width;++k) {
           const double mass=input.grid.transport?
-            clock.value(state(i,k),current(i,k),flux_rate(width+thermal_flux_slots+k-5)):dst(i,k);
+            clock.value(state(i,k),current(i,k),flux_rate(remap+thermal_flux_slots+k-5)):dst(i,k);
           scratch[k-5]=mass;
           total.add(mass);
         }
-        last=clock.value(thermal(i,start_last),thermal(i,current_last),flux_rate(width+carried_last));
+        last=clock.value(thermal(i,start_last),thermal(i,current_last),flux_rate(remap+carried_last));
         total.add(last);
         const double rho=dst(i,0)=total.value();
         if(rho>0.) for(std::size_t k=0;k<ns;++k) scratch[k]/=rho;
         const double energy=clock.value(internal_density(state,i),internal_density(current,i),
-                                        flux_rate(width+carried_internal));
+                                        flux_rate(remap+carried_internal));
         const double pi=clock.value(thermal(i,start_pressure),thermal(i,current_pressure),
-                                    flux_rate(width+carried_pressure));
+                                    flux_rate(remap+carried_pressure));
         double mixed{};
         remapped=last>=0. && thermal_difference(rho,{scratch.data(),ns},pi,energy,mixed);
-        const double passive=clock.value(state(i,width),current(i,width),flux_rate(width+carried_extra));
+        const double passive=clock.value(state(i,width),current(i,width),flux_rate(remap+carried_extra));
         ThermalJump jump;
         for(int d=0;d<3;++d) if(g.Domain().length(d)>1) {
           const auto j=i+ax::IntVect::TheDimensionVector(d);
           const double area=view.area(d);
-          jump.material+=area*(f[d](i,width+material_jump)+f[d](j,width+material_jump));
-          jump.pressure+=area*(f[d](i,width+pressure_jump)+f[d](j,width+pressure_jump));
+          jump.material+=area*(f[d](i,remap+material_jump)+f[d](j,remap+material_jump));
+          jump.pressure+=area*(f[d](i,remap+pressure_jump)+f[d](j,remap+pressure_jump));
         }
         dst(i,width)=ThermalJump::blend(jump.share(),passive,mixed);
       }
@@ -331,7 +333,7 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
           std::fprintf(stderr,"GAS thermal_reject t=%.17g s=%u l=%d at=%d,%d,%d replay=%d start=%.17g "
                               "current=%.17g rate=%.17g last=%.17g moment=%d",
                        clock.time_s,s,lev,i[0],i[1],i[2],bad(i),thermal(i,start_last),
-                       thermal(i,current_last),flux_rate(width+2),last,int(remapped));
+                       thermal(i,current_last),flux_rate(remap+carried_last),last,int(remapped));
           // A rejected remap has not written the extra state yet.
           for(int k=0;k<width+int(remapped);++k) std::fprintf(stderr," %.17g",dst(i,k));
           std::fprintf(stderr,"\n");

@@ -42,6 +42,7 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
   ax::Vector<std::string> names;
   for(int k=0;k<width;++k)
     names.push_back(k<5?gas_fields[k].name:"rho_"+input.names[k-5]);
+  if(input.amr.thermal_moment) names.emplace_back("unresolved_internal_energy_J_m3");
   for(int f=0;f<input.amr.pdf.fields;++f) {
     const auto label="field"+std::to_string(f+1)+"_d_";
     for(int k=5;k<width;++k) names.push_back(label+"rho_"+input.names[k-5]);
@@ -49,7 +50,6 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
   }
   if(input.amr.pdf.root) for(const char* k:{"valid","vote","s","kappa"})
     names.push_back(std::string("rho_root_")+k);
-  if(input.amr.thermal_moment) names.emplace_back("unresolved_internal_energy_J_m3");
   ax::Vector<const ax::MultiFab*> data;
   for(int l=0;l<=finestLevel();++l) data.push_back(&levels[l].state);
 #ifndef AMREX_USE_GPU

@@ -124,7 +124,7 @@ void GasHierarchy::prolong(unsigned s) {
         // The donor is piecewise constant in specific deviations and
         // root moments. Its conserved densities follow the ghost density.
         const double ratio=fine(i,0)/coarse(p,0);
-        for(int k=width;k<columns;++k) fine(i,k)=ratio*coarse(p,k);
+        for(int k=sample_begin();k<columns;++k) fine(i,k)=ratio*coarse(p,k);
       }
     }
   }

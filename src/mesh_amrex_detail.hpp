@@ -217,6 +217,10 @@ class GasHierarchy final : public ax::AmrCore {
   void bind_device();
   void device_stats() const;
 #endif
+  int sample_begin() const {return input.amr.sample_begin(width);}
+  // The remap fluxes occupy the moment slot on a single-closure run.
+  // When samples are present they have their own contiguous face slots.
+  int remap_begin() const {return input.amr.pdf.fields?columns:width;}
   bool stage_fluxes() const noexcept { return input.amr.kapila || input.amr.thermal_moment || input.grid.reaction; }
   void interfaces();
   bool synchronize();

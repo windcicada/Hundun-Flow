@@ -208,10 +208,11 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
                                const ax::Array4<double>& dst,const ax::IntVect& i,
                                int d,int side,bool wall,GasWave wave,
                                PortMaterial origin,const GasTraces& pair,const HeatRange* range,GasFlux& flux) {
+  const int remap=remap_begin();
   const auto& left=pair.left;
   const auto& right=pair.right;
   if(wall) {
-    for(int k=0;k<thermal_flux_slots;++k) dst(i,width+k)=0.;
+    for(int k=0;k<thermal_flux_slots;++k) dst(i,remap+k)=0.;
   } else {
     const auto j=i-ax::IntVect::TheDimensionVector(d);
     const auto w=face_weights(left,right,d,wave,flux);
@@ -271,13 +272,13 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
     const double carried=ThermalJump::blend(jump.share(),passive,high);
     if(!std::isfinite(carried)) return false;
     flux.energy+=carried;
-    dst(i,width+carried_internal)=l*internal(left)+r*internal(right)+carried;
-    dst(i,width+carried_pressure)=l*left.pressure_pa+r*right.pressure_pa;
-    dst(i,width+carried_extra)=carried;
+    dst(i,remap+carried_internal)=l*internal(left)+r*internal(right)+carried;
+    dst(i,remap+carried_pressure)=l*left.pressure_pa+r*right.pressure_pa;
+    dst(i,remap+carried_extra)=carried;
     // Nonnegative signals are averaged by area at coarse/fine interfaces.
     const double speed=std::abs(l)+std::abs(r);
-    dst(i,width+material_jump)=speed*jump.material;
-    dst(i,width+pressure_jump)=speed*jump.pressure;
+    dst(i,remap+material_jump)=speed*jump.material;
+    dst(i,remap+pressure_jump)=speed*jump.pressure;
     // The complementary species obeys the same two-sided positivity
     // bound as the independent ones. The two trace masses sum to twice
     // the cell mass. In particular a zero donor has two zero traces,
@@ -288,10 +289,11 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
       if(pair.first_order) return balance_mass[id];
       return last_trace(face,balance_mass[id],traces[id].density);
     };
-    dst(i,width+carried_last)=l*balance(left,j)+r*balance(right,i);
+    dst(i,remap+carried_last)=l*balance(left,j)+r*balance(right,i);
   }
+  if(remap!=width) dst(i,width)=dst(i,remap+carried_extra);
   if(input.grid.transport)
-    for(int k=0;k<width-5;++k) dst(i,width+thermal_flux_slots+k)=flux.species.data[k];
+    for(int k=0;k<width-5;++k) dst(i,remap+thermal_flux_slots+k)=flux.species.data[k];
   return true;
 }
 

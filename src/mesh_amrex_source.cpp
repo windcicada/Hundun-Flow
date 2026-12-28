@@ -41,7 +41,7 @@ bool GasHierarchy::chemistry(double dt,bool first) {
         for(int f=0;f<fields;++f) {
           const Span<double> y{composition.data()+count*ns,ns};
           reactors[count]=fields==1?cell(a,it(),y,input.amr.thermal_moment):
-            pdf_sample(a,it(),width+f*(width-4),y);
+            pdf_sample(a,it(),sample_begin()+f*(width-4),y);
           ++count;
         }
       }
@@ -74,7 +74,7 @@ bool GasHierarchy::chemistry(double dt,bool first) {
           const double mean=sum/fields;
           b(it(),k)=mean;
           if(fields>1) for(int f=0;f<fields;++f)
-            b(it(),width+f*(width-4)+k-5)=reactors[count+f].species_density.data[k-5]-mean;
+            b(it(),sample_begin()+f*(width-4)+k-5)=reactors[count+f].species_density.data[k-5]-mean;
         }
         count+=fields;
       }

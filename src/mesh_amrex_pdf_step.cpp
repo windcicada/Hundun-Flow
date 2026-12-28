@@ -35,7 +35,7 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
     if(mu>0.) {
       const double scale=rho*std::sqrt(2.*mu*dt/rho);
       for(int f=0;f<n;++f) for(int k=0;k<=ns;++k) {
-        const int base=f*(ns+1),slot=width+base;
+        const int base=f*(ns+1),slot=sample_begin()+base;
         double rate{};
         for(int d=0;d<3;++d) {
           const auto length=g.Domain().length(d);
@@ -53,7 +53,7 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
         for(int f=0;f<n;++f) avg+=pdf.increment[f*(ns+1)+k];
         for(int f=0;f<n;++f) {
           const int j=f*(ns+1)+k;
-          b(i,width+j)+=pdf.increment[j]-avg/n;
+          b(i,sample_begin()+j)+=pdf.increment[j]-avg/n;
         }
       }
       pdf.noisy+=1.;
@@ -76,7 +76,7 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
     if(source.implicit_sink_density>0. &&
        esf::detail::iem_factor(dt,.5*rho/source.implicit_sink_density,1.,alpha)!=
        portable::Status::success) return false;
-    for(int k=width;k<width+n*(ns+1);++k) b(i,k)*=alpha;
+    for(int k=sample_begin();k<sample_begin()+n*(ns+1);++k) b(i,k)*=alpha;
     const double after=pdf_variance(b,i);
     pdf.mixed+=mass*after;
     pdf.residual=std::max(pdf.residual,std::abs(after-variance*alpha*alpha));
@@ -102,7 +102,7 @@ void GasHierarchy::pdf_stencil() {
         const auto j=side<0?it()-e:it()+e;
         if(mask(j)!=0) continue;
         pdf_offset(out,parent,it(),j);
-        for(int k=0;k<int(pdf.offset.size());++k) out(j,width+k)+=out(j,0)*pdf.offset[k];
+        for(int k=0;k<int(pdf.offset.size());++k) out(j,sample_begin()+k)+=out(j,0)*pdf.offset[k];
       }
     }
   }

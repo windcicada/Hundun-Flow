@@ -36,9 +36,9 @@ void GasHierarchy::pdf_state(const ax::Array4<double>& a,const PdfIndex& i) cons
   const int ns=width-5;
   const double delta=opt.spread*std::min(pdf_component(a,i,5,ns,opt.fuel,a(i,0)),
                                          pdf_component(a,i,5,ns,opt.oxidizer,a(i,0)));
-  for(int k=width;k<columns;++k) a(i,k)=0.;
+  for(int k=sample_begin();k<columns;++k) a(i,k)=0.;
   for(int f=0;f<opt.fields;++f) {
-    const int offset=width+f*(ns+1);
+    const int offset=sample_begin()+f*(ns+1);
     const double signed_value=f%2?-delta:delta;
     if(opt.fuel<ns) a(i,offset+opt.fuel)=signed_value;
     if(opt.oxidizer<ns) a(i,offset+opt.oxidizer)=-signed_value;
@@ -69,7 +69,7 @@ bool GasHierarchy::pdf_trace(const PdfArray& a,const PdfIndex& cell,
     double low=0.;
     for(int f=0;f<n;++f) {
       const int at=f*(ns+1);
-      const double v=pdf_component(a,cell,width+at,ns,k,0.);
+      const double v=pdf_component(a,cell,sample_begin()+at,ns,k,0.);
       low=std::min(low,v);
       shift[at+k]=v;
     }
@@ -121,7 +121,7 @@ void GasHierarchy::pdf_offset(const PdfArray& a,const PdfArray& parent,
     const auto sibling=sign>0?i-e:i+e;
     const double shift=(j[d]-r[d]*p[d])?.25:-.25;
     for(int k=0;k<n*stride;++k) {
-      const int slot=width+k;
+      const int slot=sample_begin()+k;
       const double mid=parent(p,slot)/parent(p,0);
       const double left=mid-parent(p-e,slot)/parent(p-e,0);
       const double right=parent(p+e,slot)/parent(p+e,0)-mid;
@@ -147,14 +147,14 @@ void GasHierarchy::pdf_flux(const PdfArray& a,const ax::Array4<double>& out,
   const auto donor=mass>=0.?l:i;
   const bool incoming=side && side*mass<=0.;
   const auto& t=input.transport.turbulence;
-  for(int k=width;k<columns;++k) {
-    const bool sample=k<width+input.amr.pdf.fields*(width-4);
-    const double increment=changed && sample?pdf.increment[k-width]:0.;
+  for(int k=sample_begin();k<columns;++k) {
+    const bool sample=k<sample_begin()+input.amr.pdf.fields*(width-4);
+    const double increment=changed && sample?pdf.increment[k-sample_begin()]:0.;
     double value=incoming?0.:mass*((a(donor,k)+increment)/a(donor,0));
     if(mu>0. && sample) {
-      const bool energy=(k-width)%(width-4)==width-5;
+      const bool energy=(k-sample_begin())%(width-4)==width-5;
       const double sc=energy?t.turbulent_prandtl:t.turbulent_schmidt;
-      const double shift=ghost?ghost*pdf.offset[k-width]:0.;
+      const double shift=ghost?ghost*pdf.offset[k-sample_begin()]:0.;
       value-=mu/sc*(a(i,k)/a(i,0)-a(l,k)/a(l,0)+shift);
     }
     out(i,k)=value;
@@ -165,7 +165,7 @@ double GasHierarchy::pdf_variance(const PdfArray& a,const PdfIndex& i) const {
   double sum{};
   const auto& opt=input.amr.pdf;
   for(int f=0;f<opt.fields;++f) {
-    const auto v=pdf_component(a,i,width+f*(width-4),width-5,opt.fuel,0.);
+    const auto v=pdf_component(a,i,sample_begin()+f*(width-4),width-5,opt.fuel,0.);
     sum+=v*v;
   }
   return sum/(opt.fields*a(i,0)*a(i,0));
@@ -180,16 +180,16 @@ bool GasHierarchy::pdf_project(const ax::Array4<double>& a,const PdfIndex& i,dou
   const double rho=a(i,0);
   for(int k=0;k<=ns;++k) {
     double mean{};
-    for(int f=0;f<n;++f) mean+=a(i,width+f*(ns+1)+k);
+    for(int f=0;f<n;++f) mean+=a(i,sample_begin()+f*(ns+1)+k);
     if(!std::isfinite(mean)) return false;
-    for(int f=0;f<n;++f) a(i,width+f*(ns+1)+k)-=mean/n;
+    for(int f=0;f<n;++f) a(i,sample_begin()+f*(ns+1)+k)-=mean/n;
   }
   const double before=pdf_variance(a,i);
   double theta=1.;
   for(int k=0;k<=ns;++k) {
     const double y=pdf_component(a,i,5,ns,k,rho);
     for(int f=0;f<n;++f) {
-      const int slot=width+f*(ns+1);
+      const int slot=sample_begin()+f*(ns+1);
       const double v=pdf_component(a,i,slot,ns,k,0.);
       if(y+v<0.) {
         const double start=transported?pdf_component(*transported,i,slot,ns,k,0.):0.;
@@ -199,7 +199,7 @@ bool GasHierarchy::pdf_project(const ax::Array4<double>& a,const PdfIndex& i,dou
     }
   }
   const auto contract=[&](double fraction) {
-    for(int k=width;k<width+n*(ns+1);++k) {
+    for(int k=sample_begin();k<sample_begin()+n*(ns+1);++k) {
       const double start=transported?(*transported)(i,k):0.;
       a(i,k)=start+fraction*(a(i,k)-start);
     }
@@ -209,7 +209,7 @@ bool GasHierarchy::pdf_project(const ax::Array4<double>& a,const PdfIndex& i,dou
     GasRecovery q{};
     q.primitive.fractions={pdf.sample.data()+ns,std::size_t(ns)};
     for(int f=0;f<n;++f) {
-      auto u=pdf_sample(a,i,width+f*(ns+1),{pdf.sample.data(),std::size_t(ns)});
+      auto u=pdf_sample(a,i,sample_begin()+f*(ns+1),{pdf.sample.data(),std::size_t(ns)});
       if(!input.gas.recover(u,q)) return false;
     }
     return true;
@@ -233,11 +233,12 @@ bool GasHierarchy::pdf_project(const ax::Array4<double>& a,const PdfIndex& i,dou
   return true;
 }
 
-FuelMoment fuel_moment(const PdfArray& a,const ax::Box& children,int width,const GasPdf& pdf) {
+FuelMoment fuel_moment(const PdfArray& a,const ax::Box& children,int width,const GasMeshPlan& plan) {
+  const auto& pdf=plan.pdf;
   const int ns=width-5;
   FuelMoment result{};
   for(int f=0;f<pdf.fields;++f) {
-    const int slot=width+f*(ns+1);
+    const int slot=plan.sample_begin(width)+f*(ns+1);
     double mean{},mass{};
     for(ax::BoxIterator it(children);it.ok();++it) {
       const double rho=a(it(),0);
@@ -268,7 +269,7 @@ bool GasHierarchy::pdf_valid() const {
         GasRecovery q{};
         q.primitive.fractions={tmp.data()+ns,ns};
         for(int f=0;f<input.amr.pdf.fields;++f)
-          if(!input.gas.recover(pdf_sample(a,it(),width+f*(width-4),{tmp.data(),ns}),q)) bad=1;
+          if(!input.gas.recover(pdf_sample(a,it(),sample_begin()+f*(width-4),{tmp.data(),ns}),q)) bad=1;
       }
     }
   }

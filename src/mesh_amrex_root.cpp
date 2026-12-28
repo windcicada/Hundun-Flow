@@ -32,7 +32,7 @@ bool GasHierarchy::pdf_root(const ax::Array4<double>& a,const PdfIndex& i,
     auto& q=state.primitive;
     q.fractions={pdf.sample.data()+ns,ns};
     const Span<double> y{pdf.sample.data(),ns};
-    auto u=f<0?cell(a,i,y):pdf_sample(a,i,width+f*(width-4),y);
+    auto u=f<0?cell(a,i,y):pdf_sample(a,i,sample_begin()+f*(width-4),y);
     if(!input.gas.recover(u,state)) return false;
     if(f<0) {
       double total{};

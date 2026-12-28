@@ -55,7 +55,7 @@ std::array<double,10> GasHierarchy::pdf_totals() const {
     local[4]+=w*center*center;
     local[6]+=w*center*other;
     for(int f=0;f<plan.fields;++f) {
-      const int slot=width+f*(width-4);
+      const int slot=sample_begin()+f*(width-4);
       const double df=pdf_component(a,i,slot,int(ns),plan.fuel,0.)/rho;
       const double dy=pdf_component(a,i,slot,int(ns),plan.oxidizer,0.)/rho;
       local[5]+=w*df*dy/plan.fields;

@@ -397,7 +397,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
       const auto parents=ax::coarsen(m.validbox(),ratio);
       for(ax::BoxIterator it(parents);it.ok();++it) {
         const auto siblings=ax::refine(ax::Box(it(),it()),ratio);
-        const auto moment=fuel_moment(data,siblings,width,plan.pdf);
+        const auto moment=fuel_moment(data,siblings,width,plan);
         const double gap=moment.loss_density/moment.density_sum;
         const auto id=tiles.index(it()/tiles.size);
         loss[id]+=volume*moment.loss_density;

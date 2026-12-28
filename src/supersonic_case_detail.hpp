@@ -68,6 +68,8 @@ struct GasOrifice {
 
 struct GasMeshPlan {
   bool kapila{},thermal_moment{};
+  // Layout: conserved gas, optional internal-energy moment, samples, roots.
+  int sample_begin(int width) const {return width+int(thermal_moment);}
   std::array<GasFeed,2> feed;
   GasOrifice orifice;
   GasPdf pdf;

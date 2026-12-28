@@ -141,7 +141,7 @@ struct View {
       if(p.varNames()[k]!=(k<5?gas_fields[k].name:"rho_"+input.names[k-5])) return false;
     if(component>=0) for(int f=0;f<a.pdf.fields;++f) {
       const auto label="field"+std::to_string(f+1)+"_d_rho_";
-      const int slot=width+f*(width-4);
+      const int slot=input.amr.sample_begin(width)+f*(width-4);
       for(int k=0;k<width-5;++k)
         if(p.varNames()[slot+k]!=label+input.names[k]) return false;
       if(p.varNames()[slot+width-5]!=label+"e") return false;
@@ -213,7 +213,7 @@ struct View {
     v[11+y.size()]=1.-sum;
     if(input.amr.thermal_moment) v[12+y.size()]=a(i,width);
     if(component>=0) {
-      const int offset=width+int(input.amr.thermal_moment);
+      const int offset=input.amr.sample_begin(width);
       v[count-2]=a(i,offset);
       v[count-1]=a(i,offset+1);
     }
@@ -354,7 +354,7 @@ struct View {
     heat=rate=0.;
     for(int f=0;f<fields;++f) {
       const Span<double> buffer{partial.data(),partial.size()};
-      const auto u=fields==1?cell(a,i,buffer,input.amr.thermal_moment):pdf_sample(a,i,width+f*(width-4),buffer);
+      const auto u=fields==1?cell(a,i,buffer,input.amr.thermal_moment):pdf_sample(a,i,input.amr.sample_begin(width)+f*(width-4),buffer);
       GasRecovery q{};
       q.primitive.fractions={y.data(),y.size()};
       double power{};
@@ -372,7 +372,7 @@ struct View {
     ax::iMultiFab mask;
     if(p.finestLevel())
       mask=ax::makeFineMask(base.boxArray(),base.DistributionMap(),fine.boxArray(),ratio,1,0);
-    const int offset=width+int(input.amr.thermal_moment);
+    const int offset=input.amr.sample_begin(width);
     std::array<long double,6> sum{};
     for(int l=0;l<=p.finestLevel();++l) {
       auto& state=l?fine:base;
