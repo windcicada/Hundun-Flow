@@ -202,11 +202,18 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
     for face, rule in bounds.items():
         if rule["type"] != "periodic":
             # A target on the parent is the total over all its mass windows.
-            base = {key: value for key, value in rule.items() if key != "target_kg_s"}
-            expected[(face, 0)] = [face_area(face), base]
+            # The deck records total exposed area. The runtime parent row
+            # records only the area remaining after the patches are removed.
+            area = face_area(face)
+            if "area_m2" in rule and not math.isclose(rule["area_m2"], area, rel_tol=2e-9):
+                raise ValueError(f"prepared face area disagrees with mesh at {face}")
+            base = {k: v for k, v in rule.items() if k not in ("target_kg_s", "area_m2")}
+            expected[(face, 0)] = [area, base]
     for patch in meta.get("inlet_patches", []):
         face = patch["side"]
         area = face_area(face, patch["window"])
+        if "area_m2" in patch and not math.isclose(patch["area_m2"], area, rel_tol=2e-9):
+            raise ValueError(f"prepared inlet area disagrees with mesh at {face}, {patch['id']}")
         expected[face, 0][0] -= area
         rule = dict(type="inlet", stream=patch["stream"])
         if "zone" in patch:
