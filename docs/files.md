@@ -617,7 +617,7 @@
 | [`src/turb_model_detail.hpp`](../src/turb_model_detail.hpp) | 共享亚格子闭合模型、壁面处理、名称与稳定编号检查及涡黏性计算。 | [`eddy_viscosity`](../src/turb_model_detail.hpp#L63) |
 | [`src/io_inlet.cpp`](../src/io_inlet.cpp) | 按实际通流面积划分入口质量流量，并保留流股和区号。 | [`prepare_inlets`](../src/io_inlet.cpp#L116) |
 | [`src/io_exchange_detail.hpp`](../src/io_exchange_detail.hpp) | 汇总接受步气相物种输运、相间交换和化学增量，统一质量单位和时层。 | [`write_species_step`](../src/io_exchange_detail.hpp#L24) |
-| [`src/thermo_diffusion_detail.hpp`](../src/thermo_diffusion_detail.hpp) | 由分子和湍流黏度、施密特数计算组分扩散的质量传递系数。 | [`schmidt_coefficient`](../src/thermo_diffusion_detail.hpp#L8) |
+| [`src/thermo_diffusion_detail.hpp`](../src/thermo_diffusion_detail.hpp) | 按施密特数或机理给出组分扩散，统一质量分数插值、摩尔梯度、压扩散和质量修正。 | [`schmidt_coefficient`](../src/thermo_diffusion_detail.hpp#L12) |
 | [`src/io_case_inputs.cpp`](../src/io_case_inputs.cpp) | 生成与核对两种求解器的物理输入记录，并在输出前写入运行目录。 | [`check_case_inputs`](../src/io_case_inputs.cpp#L78) |
 | [`src/io_mixture.cpp`](../src/io_mixture.cpp) | 按机理元素组成、燃料和氧化剂端点及给定当量比配气。 | [`prepare_mixtures`](../src/io_mixture.cpp#L55) |
 | [`src/chem_stoich_detail.hpp`](../src/chem_stoich_detail.hpp) | 按同一 C/H/O 约定给出单位质量的氧原子需求量。 | [`oxygen_demand`](../src/chem_stoich_detail.hpp#L11) |

@@ -14,6 +14,7 @@ struct GasDerivative {
   double spacing{},weight{},gx{},gy{};
   const double* left{};
   const double* right{};
+  bool mapped() const noexcept { return left!=nullptr; }
   double operator()(std::size_t k,double jump) const noexcept {
     double slope=jump/spacing;
     if(!left) return slope;

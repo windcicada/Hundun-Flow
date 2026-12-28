@@ -12,41 +12,11 @@
 
 namespace hundun::detail {
 double mean_mass(const GasFace& q,const std::vector<double>& weights) noexcept {
-  double total{},inverse{};
-  for(std::size_t k=0;k<q.fractions.size;++k) {
-    const auto y=q.fractions.data[k];
-    total+=y;
-    inverse+=y/weights[k];
-  }
-  return 1./(inverse+(1.-total)/weights.back());
+  return mixture_weight(q.fractions.size,q.fractions.data,weights.data());
 }
 
 namespace {
 constexpr Status kTransport{StatusCode::numerical_failure,870U};
-
-double mixture_flux(const GasMechanism& provider,const GasFace& a,const GasFace& b,
-                    const GasDerivative& diff,double rho,double right,const std::vector<double>& y,
-                    std::vector<double>& raw) noexcept {
-  const auto& weights=provider.weights();
-  const auto& diffusion=provider.diffusivities();
-  const double wa=mean_mass(a,weights),wb=mean_mass(b,weights);
-  const double w=right==.5?2.*wa*wb/(wa+wb):1./((1.-right)/wa+right/wb);
-  const double dp=(diff.left?diff(weights.size(),b.pressure_pa-a.pressure_pa):
-                   (b.pressure_pa-a.pressure_pa))/((1.-right)*a.pressure_pa+right*b.pressure_pa);
-  double sum{},dxsum{};
-  for(std::size_t k=0;k<weights.size();++k) {
-    const double x=y[k]*w/weights[k];
-    double delta=-dxsum;
-    if(k<a.fractions.size) {
-      delta=(b.fractions.data[k]*wb-a.fractions.data[k]*wa)/weights[k];
-      if(diff.left) delta=diff(k+1,delta);
-    }
-    dxsum+=delta;
-    raw[k]=-rho*diffusion[k]*(weights[k]/w)*(delta+(x-y[k])*dp)/(diff.left?1.:diff.spacing);
-    sum+=raw[k];
-  }
-  return sum;
-}
 
 GasNeighbor adjacent(const GasGrid& grid,const GasFace* cells,std::size_t i,std::size_t row,
                   std::size_t stride,std::size_t size,std::size_t pos,unsigned d,int side) noexcept {
@@ -184,25 +154,8 @@ Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasF
   };
   const double t=wall && port.wall_temperature?port.wall_temperature:
                  mean(a.temperature_k,b.temperature_k);
-  double sum{};
-  for(std::size_t k=0;k<ns;++k) {
-    composition[k]=mean(a.fractions.data[k],b.fractions.data[k]);
-    sum+=composition[k];
-  }
-  // Both cell states have passed the composition check. Rounding each
-  // convex mean independently can still put their sum one ulp above one.
-  // Charge only this interpolation error to the largest face component,
-  // leaving the trace species, jumps and evolved densities untouched.
-  if(sum>1.) {
-    const double excess=sum-1.;
-    if(excess>(ns+2)*std::numeric_limits<double>::epsilon()) return kTransport;
-    auto& major=*std::max_element(composition.begin(),composition.begin()+ns);
-    major-=excess;
-    sum=0.;
-    for(std::size_t k=0;k<ns;++k) sum+=composition[k];
-    if(sum>1. || major<0.) return kTransport;
-  }
-  composition[ns]=1.-sum;
+  if(!diffusion_composition(ns,a.fractions.data,b.fractions.data,right,composition.data()))
+    return kTransport;
   MolecularTransportState m;
   double rho{};
   const double p=mean(a.pressure_pa,b.pressure_pa);
@@ -306,7 +259,9 @@ Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasF
       mass_flux[ns]=-sum_j;
       ke.species=std::max(ke.species,std::abs(sum_sgs));
     } else if(mixture_diffusion())
-      total=mixture_flux(*mechanism,a,b,diff,rho,right,composition,mass_flux);
+      total=mixture_diffusion_flux(ns,mechanism->weights().data(),mechanism->diffusivities().data(),
+          {a.fractions.data,a.pressure_pa},{b.fractions.data,b.pressure_pa},
+          diff,rho,right,composition.data(),mass_flux.data());
     else for(std::size_t k=0;k<=ns;++k) {
       const double dy=k==ns?-grad_sum:diff(k+1,b.fractions.data[k]-a.fractions.data[k]);
       grad_sum+=dy;
@@ -338,13 +293,13 @@ Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasF
       double dh{};
       status=gas.thermo().independent_species_enthalpy_difference(k,t,dh);
       if(!status) return status;
-      const double j=mass_flux[k]-composition[k]*total;
+      const double j=barycentric_flux(mass_flux[k],composition[k],total);
       flux.species.data[k]+=j;
       independent+=j;
       energy+=dh*j;
     }
     flux.energy+=energy;
-    const double residual=independent+(mass_flux[ns]-composition[ns]*total);
+    const double residual=independent+barycentric_flux(mass_flux[ns],composition[ns],total);
     stage.mass_defect=std::max(stage.mass_defect,std::abs(residual));
     stage.enthalpy_flux=std::max(stage.enthalpy_flux,std::abs(energy));
     stage.correction=std::max(stage.correction,std::abs(total));
