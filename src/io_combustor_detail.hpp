@@ -46,6 +46,7 @@ inline constexpr const char* sides[]{"x-","x+","y-","y+","z-","z+"};
 struct SprayInput {
   SpraySpec plan;
   std::string vapor;
+  std::string evaporation{"abramzon_sirignano"};
   double liquid_enthalpy{}, reference_k{};
   double max_cfl{0.5};
   int block_cells{16};

@@ -173,7 +173,7 @@ mpiexec -n 2 hundun run pressure --config pressure/resume.json
 
 ## 单组分液体和喷射器
 
-把 `spray` 加入根对象即可使用按质量流量注入的液滴包。密度基喷雾需要 `HUNDUN_ENABLE_AMREX=ON`，当前 `prepare` 生成单层均匀网格配置。压力基仍用原生网格与膜模型。两个路径都使用同一个质量计数器算法、随机地址和机理焓基准。此入口不启用破碎，原有密度基的初始液滴和圆盘喷射器、压力基的其他喷雾选项继续由各自原生输入控制。
+把 `spray` 加入根对象即可使用按质量流量注入的液滴包。密度基喷雾需要 `HUNDUN_ENABLE_AMREX=ON`，当前 `prepare` 生成单层均匀网格配置。压力基仍用原生网格与膜模型。两个路径都使用同一个质量计数器算法、随机地址和机理焓基准。新输入的 `evaporation` 默认取 `abramzon_sirignano`，两端共用气膜物性、受热和蒸发、自适应液滴步进。此入口不启用破碎，原有密度基的初始液滴和圆盘喷射器、压力基的其他喷雾选项继续由各自原生输入控制。
 
 以下是用于核对数据流的参数，不能作为液体标定值。使用 `gri30.yaml` 中的 `gri30` 相及 `N2` 闭合。网格从原点开始，三向长度分别为 0.008、0.004、0.004 m，格数分别为 8、4、4。流道初态和入口用 1400 K 空气，速度为 (10, 0, 0) m/s，回流用 750 K 空气。横向周期，绝对压力为 101325 Pa。喷入组分从气相机理中按名称查找，不要求它同时出现在气相入口。
 
@@ -184,7 +184,7 @@ mpiexec -n 2 hundun run pressure --config pressure/resume.json
     "tension_n_m": 0.021, "viscosity_pa_s": 0.00053, "reference_k": 320,
     "latent_j_kg": 1100000, "saturation_pa": 40000, "temperature_range_k": [300, 450]
   },
-  "seed": 42, "block_cells": 4,
+  "evaporation": "abramzon_sirignano", "seed": 42, "block_cells": 4,
   "maximum_local_parcels": 128, "maximum_local_segments": 2048,
   "injectors": [
     {
@@ -197,15 +197,26 @@ mpiexec -n 2 hundun run pressure --config pressure/resume.json
 }
 ```
 
-`liquid.asset` 保存液体数据、机理标识及该相的原物种序。密度、比热、表面张力和黏度为常数。液相参考比焓取该温度下机理蒸气比焓减去参考潜热。换热和蒸发使用当前温度下蒸气与液相的比焓差及其导数。饱和压单独按常潜热 Clausius 近似计算。温区需包含在所选气相物性范围内。压力基按焓交换并积分膜模型，密度基按总能守恒进行分步交换，蒸发率受各自传递闭合影响。
+`liquid.asset` 保存液体数据、机理标识及该相的原物种序。密度、比热、表面张力和黏度为常数。液相参考比焓取该温度下机理蒸气比焓减去参考潜热。换热和蒸发使用当前温度下蒸气与液相的比焓差及其导数。饱和压单独按常潜热 Clausius 近似计算。温区需包含在所选气相物性范围内。压力基沿轨迹插值，按焓交换。密度基从出发格的最细有效层取样，在液滴飞行期间保持载气状态，在步末处理周期穿越、壁面反弹和流出，按液滴库存差更新气相总能。气相采样、边界事件及离散时层会影响后续演化。密度基还可显式选择 `single_component`，按原单元远场的传递数和直径平方关系推进。原生输入未指定新模型时保持原算法与检查点身份。
 
-每个喷射器具有唯一的 `id`，未满一包的质量和下一包序号随检查点恢复。示例在两个 10⁻⁷ s 的接受步中应累计喷入 1 包和 3 包，待喷余额依次为 3×10⁻¹³ kg 和 1×10⁻¹³ kg。液滴包数不等于物理液滴数。最大本地包数按分区设置。压力基另读 `maximum_local_segments`、`minimum_substep_s`、`maximum_substep_s` 和 `relative_tolerance`，密度基另读 `block_cells` 和 `max_cfl`（至多 0.5）。
+每个喷射器具有唯一的 `id`，未满一包的质量和下一包序号随检查点恢复。示例在两个 10⁻⁷ s 的接受步中应累计喷入 1 包和 3 包，待喷余额依次为 3×10⁻¹³ kg 和 1×10⁻¹³ kg。液滴包数不等于物理液滴数。最大本地包数按分区设置。两端的气膜模型都读取 `minimum_substep_s`、`maximum_substep_s` 和 `relative_tolerance`。压力基另读 `maximum_local_segments`，密度基另读 `block_cells` 和 `max_cfl`（至多 0.5）。
 
 密度基单层 AMReX 原始场为 `plt步号`。运行以下命令生成独立 VisIt 目录，再用同一个气相读取脚本。投影仅供分析，续算必须用原生 `Restart`。
 
 ```bash
 mpiexec -n 2 amr_view density density-view density-out/plt1 density-out/plt2
 python3 -B tools/combustor_fields.py density density-view
+```
+
+使用小网格复现上述数据路径时，给出本机可执行程序和气相机理路径。以下命令在仓库根目录执行，`spray-work` 目录必须尚不存在。
+
+```bash
+python3 -B tests/integration/combustor_spray.py prepare spray-work build/hundun /path/to/gri30.yaml
+for method in pressure density
+do
+  mpiexec -n 2 build/hundun run spray-work/$method --config spray-work/$method/run.json
+done
+python3 -B tests/integration/combustor_spray.py inspect spray-work
 ```
 
 ### 液滴与喷射质量

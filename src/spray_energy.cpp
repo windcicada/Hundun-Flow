@@ -82,6 +82,18 @@ bool evaporate(const GasSpray& plan,const ThermodynamicsPlan& gas,
   }
   return false;
 }
+
+bool deposit(const DropBalance& before,const DropBalance& after,DropResult& out) {
+  // Droplet momentum loss includes both drag and advected vapor.
+  // Latent heat is already in the endpoint update and liquid reference.
+  const auto exchange=spray::make_conservative_exchange(after[0]-before[0],
+    {after[1]-before[1],after[2]-before[2],after[3]-before[3]},after[4]-before[4]);
+  if(!exchange.available) return false;
+  out.gas[0]=exchange.gas_mass_delta_kg;
+  for(int d=0;d<3;++d) out.gas[d+1]=exchange.gas_momentum_delta_kg_m_per_s[d];
+  out.gas[4]=exchange.gas_energy_delta_j;
+  return true;
+}
 }
 
 double GasSpray::mass(double d) const {return pi*density/6.*d*d*d;}
@@ -129,6 +141,11 @@ bool advance_drop(GasCase& c,const GasDrop& parcel,const GasConserved& carrier,
                   const GasRecovery& state,double dt,std::uint64_t step,
                   std::vector<double>& pure,DropResult& out) {
   const auto& plan=c.amr.spray;
+  if(plan.film) {
+    if(!advance_cell_film(*plan.film,c,parcel,state,dt,step,out)) return false;
+    const auto after=out.count ? plan.totals(out.active[0]) : DropBalance{};
+    return deposit(plan.totals(parcel),after,out);
+  }
   const auto& p=parcel.state;
   const auto& q=state.primitive;
   const auto& weights=c.mechanism.weights();
@@ -215,14 +232,6 @@ bool advance_drop(GasCase& c,const GasDrop& parcel,const GasConserved& carrier,
       for(int b=0;b<5;++b) after[b]+=terms[b];
     }
   }
-  // Droplet momentum loss includes both drag and advected vapor.
-  // Latent heat is already in the endpoint update and liquid reference.
-  const auto exchange=spray::make_conservative_exchange(after[0]-before[0],
-    {after[1]-before[1],after[2]-before[2],after[3]-before[3]},after[4]-before[4]);
-  if(!exchange.available) return false;
-  out.gas[0]=exchange.gas_mass_delta_kg;
-  for(int d=0;d<3;++d) out.gas[d+1]=exchange.gas_momentum_delta_kg_m_per_s[d];
-  out.gas[4]=exchange.gas_energy_delta_j;
-  return true;
+  return deposit(before,after,out);
 }
 } // namespace hundun::detail

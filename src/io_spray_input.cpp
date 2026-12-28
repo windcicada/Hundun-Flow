@@ -104,10 +104,16 @@ void material(Value v,const Setup& s,SprayInput& input,
 
 void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
                    portable::GasQueryProvider& gas) {
-  check(only_keys(root,{"liquid","seed","injectors","maximum_local_parcels",
+  check(only_keys(root,{"liquid","seed","injectors","evaporation","maximum_local_parcels",
                         "maximum_local_segments","maximum_substep_s","minimum_substep_s",
                         "relative_tolerance","max_cfl","block_cells"}),"unknown option");
   auto& input=s.spray.emplace();
+  if(yyjson_obj_get(root,"evaporation")) {
+    const auto model=string_value(root,"evaporation");
+    check(model && (*model=="abramzon_sirignano" ||
+         (!s.pressure_based && *model=="single_component")),"unsupported evaporation model");
+    input.evaporation=*model;
+  }
   auto& plan=input.plan;
   auto* seed=yyjson_obj_get(root,"seed");
   check(yyjson_is_uint(seed) &&
@@ -140,12 +146,14 @@ void write_spray_input(std::ostream& out,const Setup& s) {
   out<<R"(,"spray":{"liquid_file":"liquid.asset","liquid_fingerprint":)"<<plan.liquid_fingerprint
      <<R"(,"seed":)"<<plan.seed
      <<R"(,"maximum_local_parcels":)"<<plan.maximum_local_parcels;
-  if(s.pressure_based)
-    out<<R"(,"maximum_local_segments":)"<<plan.maximum_local_segments
-       <<R"(,"maximum_substep_s":)"<<plan.maximum_substep_s
+  if(input.evaporation=="abramzon_sirignano")
+    out<<R"(,"maximum_substep_s":)"<<plan.maximum_substep_s
        <<R"(,"minimum_substep_s":)"<<plan.minimum_substep_s
        <<R"(,"relative_tolerance":)"<<plan.relative_tolerance
-       <<R"(,"breakup":"none","evaporation":"abramzon_sirignano")";
+       <<R"(,"evaporation":"abramzon_sirignano")";
+  if(s.pressure_based)
+    out<<R"(,"maximum_local_segments":)"<<plan.maximum_local_segments
+       <<R"(,"breakup":"none")";
   else out<<R"(,"max_cfl":)"<<input.max_cfl;
   out<<R"(,"injectors":[)";
   for(std::size_t i=0;i<plan.injectors.size();++i) {

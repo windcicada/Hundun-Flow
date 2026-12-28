@@ -13,12 +13,21 @@ namespace {
 bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
   using namespace case_input;
   using namespace spray::detail;
-  if(!object_has_exact_keys(o,{"liquid_file","liquid_fingerprint","maximum_local_parcels",
-        "seed","injectors","max_cfl"}) || c.phase.empty() || !c.grid.transport ||
+  const bool film=yyjson_obj_get(o,"evaporation")!=nullptr;
+  if(!only_keys(o,{"liquid_file","liquid_fingerprint","maximum_local_parcels",
+        "seed","injectors","max_cfl","evaporation","maximum_substep_s",
+        "minimum_substep_s","relative_tolerance"}) || c.phase.empty() || !c.grid.transport ||
       !c.mechanism.provider()) return false;
 
   auto& a=c.amr.spray;
   SpraySpec plan;
+  if(film) {
+    if(string_value(o,"evaporation")!="abramzon_sirignano" ||
+       !finite_real(yyjson_obj_get(o,"maximum_substep_s"),plan.maximum_substep_s) ||
+       !finite_real(yyjson_obj_get(o,"minimum_substep_s"),plan.minimum_substep_s) ||
+       !finite_real(yyjson_obj_get(o,"relative_tolerance"),plan.relative_tolerance)) return false;
+  } else if(yyjson_obj_get(o,"maximum_substep_s") || yyjson_obj_get(o,"minimum_substep_s") ||
+            yyjson_obj_get(o,"relative_tolerance")) return false;
   const auto file=string_value(o,"liquid_file");
   auto* fingerprint=yyjson_obj_get(o,"liquid_fingerprint");
   auto* seed=yyjson_obj_get(o,"seed");
@@ -71,6 +80,7 @@ bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
        j.temperature_k<a.minimum_k || j.temperature_k>a.maximum_k) return false;
     a.injectors.push_back(make_injector(j,a.seed,a.density,liquid.content_fingerprint,0));
   }
+  if(film) bind_cell_film(c,plan,liquid);
   return true;
 }
 }  // namespace

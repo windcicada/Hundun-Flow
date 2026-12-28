@@ -4,14 +4,20 @@
 #include "spray_parcel_detail.hpp"
 #include "evap_heat_detail.hpp"
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include "supersonic.hpp"
 
 #include <vector>
 
 struct yyjson_val;
+namespace hundun { struct SpraySpec; }
+namespace hundun::spray::detail { struct LiquidAsset; }
+
 namespace hundun::detail {
 struct GasCase;
+class FilmCell;
+
 struct GasDrop {
   spray::SprayParcelState state;
   double deformation{},rate{};
@@ -31,6 +37,7 @@ struct GasSpray {
   std::vector<spray::detail::InjectorSpec> injectors;
   std::size_t capacity{};
   std::optional<spray::detail::PhaseHeat> heat;
+  std::shared_ptr<FilmCell> film;
   double minimum_k{}, maximum_k{};
   struct Nozzle {
     spray::Vector3 centre{},velocity{};
@@ -53,6 +60,9 @@ struct DropResult {
   DropBalance gas{};
   double reach[3]{};
 };
+void bind_cell_film(GasCase&, const SpraySpec&, const spray::detail::LiquidAsset&);
+bool advance_cell_film(FilmCell&,const GasCase&,const GasDrop&,const GasRecovery&,
+                       double dt,std::uint64_t step,DropResult&) noexcept;
 bool read_spray(yyjson_val*,GasCase&,const std::filesystem::path&);
 bool advance_drop(GasCase&,const GasDrop&,const GasConserved&,const GasRecovery&,
                   double dt,std::uint64_t step,std::vector<double>& pure,DropResult&);

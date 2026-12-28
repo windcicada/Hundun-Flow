@@ -42,13 +42,17 @@ struct GasMechanism::Model {
   std::vector<std::size_t> map;
   std::vector<double> mass,diffusion,rates;
 
-  portable::GasQuery query(double p,double t,Span<const double> y) {
+  void expand(Span<const double> y,double* target) const noexcept {
     double sum{};
     for(std::size_t k=0;k<y.size;++k) {
       sum+=y.data[k];
-      mass[map[k]]=y.data[k];
+      target[map[k]]=y.data[k];
     }
-    mass[map.back()]=1.-sum;
+    target[map.back()]=1.-sum;
+  }
+
+  portable::GasQuery query(double p,double t,Span<const double> y) {
+    expand(y,mass.data());
     return {{0,1,1},backend->composition().fingerprint,
             portable::GasStateCoordinates::pressure_temperature,p,0.,t,mass.data(),mass.size()};
   }
@@ -151,6 +155,13 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
   }
 }
 
+Status GasMechanism::composition(Span<const double> y,Span<double> full) const noexcept {
+  if(!model_ || !y.data || !full.data || y.size+1!=weights_.size() || full.size!=weights_.size())
+    return kSample;
+  model_->expand(y,full.data);
+  return {};
+}
+
 Status GasMechanism::evaluate(double p,double t,Span<const double> y,
                               MolecularTransportState& out,double& density) noexcept {
   if(!model_ || y.size+1!=weights_.size() || !y.data) return kSample;
@@ -174,6 +185,7 @@ Status GasMechanism::production(double p,double t,Span<const double> y,double* r
   return {};
 }
 #else
+Status GasMechanism::composition(Span<const double>,Span<double>) const noexcept {return kSample;}
 portable::GasQueryProvider* GasMechanism::provider() const noexcept {return nullptr;}
 Status GasMechanism::open(const std::filesystem::path&,const std::string&,const std::string&,
                           const std::string&,ThermophysicalSpec&) { return kGas; }

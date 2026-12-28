@@ -65,6 +65,7 @@ void write_common(const Setup& s,const Path& staging) {
   if(s.spray) {
     const auto& liquid=*s.spray;
     meta<<R"(,"spray":{"vapor":)"<<quote(liquid.vapor)
+        <<R"(,"evaporation":)"<<quote(liquid.evaporation)
         <<R"(,"liquid_fingerprint":)"<<liquid.plan.liquid_fingerprint
         <<R"(,"reference_k":)"<<liquid.reference_k
         <<R"(,"liquid_enthalpy_j_kg":)"<<liquid.liquid_enthalpy

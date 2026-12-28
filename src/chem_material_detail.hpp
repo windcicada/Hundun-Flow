@@ -32,6 +32,8 @@ class GasMechanism {
                   MolecularTransportState& out,double& density) noexcept;
   Status production(double pressure,double temperature,Span<const double> fractions,
                     double* source) const noexcept;
+  // Copy transported fractions into caller-owned, full mechanism order.
+  Status composition(Span<const double> fractions, Span<double> full) const noexcept;
   portable::GasQueryProvider* provider() const noexcept;
   const std::vector<std::string>& names() const noexcept { return names_; }
   const std::vector<double>& elements() const noexcept { return elements_; }
