@@ -35,19 +35,36 @@ void GasHierarchy::prolong(unsigned s) {
       const auto i=it();
       if(mask(i)!=0) continue;
       const auto p=ax::coarsen(i,r);
-      for(int k=0;k<width;++k) {
-        const double center=coarse(p,k);
+      auto slope=[&](auto read) {
+        const double center=read(p);
         double value=center;
         for(int d=0;d<3;++d) {
           if(r[d]==1 || (!g.isPeriodic(d) && (p[d]==0 || p[d]==g.Domain().bigEnd(d)))) continue;
           const auto e=ax::IntVect::TheDimensionVector(d);
-          const double lo=center-coarse(p-e,k),hi=coarse(p+e,k)-center;
+          const double lo=center-read(p-e),hi=read(p+e)-center;
           if((lo>0. && hi>0.) || (lo<0. && hi<0.)) {
-            const double slope=std::abs(lo)<std::abs(hi)?lo:hi;
-            value+=((i[d]-r[d]*p[d]+.5)/r[d]-.5)*slope;
+            const double step=std::abs(lo)<std::abs(hi)?lo:hi;
+            value+=((i[d]-r[d]*p[d]+.5)/r[d]-.5)*step;
           }
         }
-        fine(i,k)=value;
+        return value;
+      };
+      for(int k=0;k<width;++k) fine(i,k)=slope([&](const auto& j){return coarse(j,k);});
+      if(ns && input.grid.reaction) {
+        // Limiting rho and the independent partial densities separately
+        // can create a missing species. Limit the dependent component on
+        // the same stencil. Use these shares only in the ghost, never in
+        // an accepted average or in the conservative face flux balance.
+        double all=slope([&](const auto& j){
+          long double v=coarse(j,0);
+          for(int k=5;k<width;++k) v-=coarse(j,k);
+          return std::max(0.,double(v));
+        });
+        for(int k=5;k<width;++k) all+=fine(i,k);
+        if(all>0. && all!=fine(i,0)) {
+          const double scale=fine(i,0)/all;
+          for(int k=5;k<width;++k) fine(i,k)*=scale;
+        }
       }
       // A limited slope in each component does not imply positive internal
       // energy or a valid dependent species. Reject just this ghost trace.

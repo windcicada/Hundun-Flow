@@ -56,6 +56,61 @@ def budget(folder):
     return inventory
 
 
+def nonpremixed(work, args, write, run):
+    """Move a cold fuel core through hot oxidizer. Compare two species orders."""
+    dx, dt, nx = 5.e-4, 8.e-8, 24
+
+    def state(methane):
+        air = 1. - methane
+        o2, oh = .22*air, .002*air
+        return dict(temperature_k=400.+1550.*air, pressure_pa=101325., velocity_m_s=[120., 0., 0.],
+                    mass_fractions=dict(CH4=methane, O2=o2, OH=oh, N2=air-o2-oh))
+
+    points = work / "line"
+    points.write_text("".join(f"{(i+.5)*dx/2} {dx/2} {dx/2}\n" for i in range(2*nx)))
+    gas = case(nx)
+    gas.update(length_m=[nx*dx, dx, dx], initial=state(0.), regions=[])
+    gas["amr"]["fine"] = dict(lower=[4, 0, 0], upper=[20, 1, 1])
+    for k in range(5, nx-5):
+        fuel = (.02, .055, .16, .4, .75, 1., 1.)[min(k, nx-1-k)-5]
+        gas["regions"].append(dict(lo_m=[dx*k, 0., 0.], hi_m=[dx*(k+1), dx, dx], state=state(fuel)))
+
+    def advance(closure):
+        path = write(closure+"-in", dict(gas, closure=closure))
+        output = run(closure, path, 2, END, dt)
+        record = budget(output)["CH4"]
+        require(float(record["chemistry"]) < 0., closure+" reaction")
+        lines = (output / "screen").read_text().splitlines()
+        last = dict(zip(lines[0].split(), lines[-1].split()))
+        require(math.isclose(float(last["time_s"]), END*dt, rel_tol=1.e-12)
+                and int(last["retries"]) == int(last["replays"]) == 0, last)
+        require(max(float(r["max_element_error"]) for r in rows(output / "chemistry.csv")) < 1.e-11,
+                closure+" element conservation")
+        view = work / (closure+"-post")
+        with (work / (closure+"-read.log")).open("w") as log:
+            subprocess.run([args.launcher, "-n", "2", str(args.viewer.resolve()), str(path),
+                            str(view), "--rates", "CH4", "--points", str(points), str(output / "plt8")],
+                           stdout=log, stderr=subprocess.STDOUT, check=True)
+        sample = rows(view / "probes.csv")
+        require(len(sample) == 2*nx and int(rows(view / "sources.csv")[-1]["leaf_cells"]) == 40,
+                "coarse and fine coverage")
+        return sample
+
+    ref, alt = advance("N2"), advance("AR")
+    names = [key for key in ref[0] if key.startswith("Y_")]
+    require(len(names) == 53 and all(a["id"] == b["id"] and a["AMRLevel"] == b["AMRLevel"]
+                                    for a, b in zip(ref, alt)), "probe map")
+    for row in ref+alt:
+        y = [float(row[k]) for k in names]
+        require(min(y) >= -1.e-14 and abs(math.fsum(y)-1.) < 1.e-12, "nonpremixed composition")
+    error = {k: max(abs(float(a[k])-float(b[k])) for a, b in zip(ref, alt))
+             for k in names+["Temperature", "Pressure", "u"]}
+    peak = max(error[k] for k in names)
+    require(peak < 1.e-9 and error["Temperature"] < 1.e-5 and error["Pressure"] < 1.e-3
+            and error["u"] < 1.e-6, "closure dependence")
+    print("N2 vs AR max |dY|", peak, "|dT| (K)", error["Temperature"], "|dp| (Pa)", error["Pressure"])
+
+
 def check(work, args):
     shutil.copyfile(args.mechanism, work / "gri30.yaml")
 
@@ -124,6 +179,7 @@ def check(work, args):
                          rel_tol=1.e-10), "leaf inventory")
     print("CH4 consumed (kg)", used, "net heat at end (W)", source["heat_release_W"],
           "active cells", source["leaf_cells"])
+    nonpremixed(work, args, write, run)
 
 
 def main():

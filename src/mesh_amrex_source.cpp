@@ -75,9 +75,9 @@ bool GasHierarchy::chemistry(double dt,bool first) {
   ax::ParallelDescriptor::ReduceIntMax(failure);
   reduction(t);
   if(failure) return false;
-  if(correction) average(first?0:3);
-  if((correction || fields>1) && !std::isfinite(rate(0,first?0:3))) return false;
-  if(fields>1 && correction && !std::isfinite(rate(1,first?0:3))) return false;
+  if(finestLevel()) average(first?0:3);
+  if((finestLevel() || fields>1) && !std::isfinite(rate(0,first?0:3))) return false;
+  if(fields>1 && finestLevel() && !std::isfinite(rate(1,first?0:3))) return false;
   return true;
 }
 }  // namespace hundun::detail

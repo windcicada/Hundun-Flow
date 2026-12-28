@@ -2,7 +2,6 @@
 #include "mesh_amrex_detail.hpp"
 #include "discrete_trace_detail.hpp"
 
-#include <AMReX_MultiFabUtil.H>
 #include <cmath>
 
 namespace hundun::detail {
@@ -112,31 +111,5 @@ bool GasHierarchy::stream_flux(const MeshBlock& view,const ax::IntVect& i,int d,
     dst(i,width+2+j)=vl*sa.volume[j]+vr*sb.volume[j];
   }
   return true;
-}
-
-// Use a single area flux across levels at each RK stage. A single
-// end-of-step correction cannot reconstruct beta(stage) * div(u_face).
-bool GasHierarchy::stream_stage(unsigned s,GasStage clock) {
-  for(unsigned pass=0;;++pass) {
-    if(pass) ++replays;
-    for(int lev=0;lev<2;++lev) {
-      // A failed coarse leaf can depend on a fine-owned face. Retry
-      // both levels with the same first-order flux, then reduce dt.
-      levels[lev].bad.setVal(pass?1:0);
-      if(!faces(lev,s,pass!=0,clock)) return false;
-    }
-    const auto start=MPI_Wtime();
-    for(int d=0;d<3;++d) if(Geom(0).Domain().length(d)>1)
-      ax::average_down_faces(levels[1].flux[d],levels[0].flux[d],refRatio(0),Geom(0));
-    sync_seconds+=MPI_Wtime()-start;
-    bool blocked=false;
-    if(update(0,s,clock,blocked) && update(1,s,clock,blocked)) break;
-    if(pass) return false;
-  }
-  const auto start=MPI_Wtime();
-  average(s+1);
-  sync_seconds+=MPI_Wtime()-start;
-  // The next stage checks its own CFL, including restricted parents.
-  return s!=2 || std::isfinite(rate(0,3));
 }
 }  // namespace hundun::detail

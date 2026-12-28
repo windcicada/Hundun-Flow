@@ -176,7 +176,7 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
     if(std::size_t(cfg.vapor)<ns) a(loc.cell,5+cfg.vapor)+=transfer.value[0]/volume;
     add(flight[Pool::gas],transfer.value);
   }
-  if(correction) average(3);
+  if(finestLevel()) average(3);
   for(int l=0;l<=finestLevel();++l)
     if(!(dt*rate(l,3)<=1.)) return false;
   return true;

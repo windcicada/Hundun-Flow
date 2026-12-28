@@ -15,9 +15,8 @@ void GasHierarchy::interfaces() {
   // This mask covers valid cells only. A FabArray overload would inherit
   // state ghosts, making the packed device copy start at a ghost corner.
   leaf=ax::makeFineMask(boxArray(0),DistributionMap(0),boxArray(1),refRatio(0),1,0);
-  // The two-temperature equations match fine and coarse fluxes at
-  // every stage, including the nonconservative volume source.
-  if(input.amr.kapila) {correction.reset();return;}
+  // Stage-matched fluxes already include the entire interface exchange.
+  if(stage_fluxes()) {correction.reset();return;}
   correction=std::make_unique<ax::FluxRegister>(boxArray(1),DistributionMap(1),refRatio(0),1,columns);
 }
 
@@ -82,6 +81,36 @@ void GasHierarchy::accumulate(int lev,GasStage clock) {
   }
   sync_seconds+=MPI_Wtime()-start;
 }
+
+#ifndef AMREX_USE_GPU
+// A coarse predictor can spend a trace reactant on adjacent faces before
+// an end-of-step register takes it back. Use the same area flux on both
+// levels at every stage. The two-stream model also needs the matching
+// divergence in its nonconservative volume source.
+bool GasHierarchy::coupled_stage(unsigned s,GasStage clock) {
+  for(unsigned pass=0;;++pass) {
+    if(pass) ++replays;
+    for(int lev=0;lev<2;++lev) {
+      // A failed coarse leaf can depend on a fine-owned face. Retry
+      // both levels with the same first-order flux, then reduce dt.
+      levels[lev].bad.setVal(pass?1:0);
+      if(!faces(lev,s,pass!=0,clock)) return false;
+    }
+    const auto start=MPI_Wtime();
+    for(int d=0;d<3;++d) if(Geom(0).Domain().length(d)>1)
+      ax::average_down_faces(levels[1].flux[d],levels[0].flux[d],refRatio(0),Geom(0));
+    sync_seconds+=MPI_Wtime()-start;
+    bool blocked=false;
+    if(update(0,s,clock,blocked) && update(1,s,clock,blocked)) break;
+    if(pass) return false;
+  }
+  const auto start=MPI_Wtime();
+  average(s+1);
+  sync_seconds+=MPI_Wtime()-start;
+  // The next stage checks its own CFL, including restricted parents.
+  return s!=2 || std::isfinite(rate(0,3));
+}
+#endif
 
 bool GasHierarchy::synchronize() {
   const auto start=MPI_Wtime();

@@ -128,6 +128,7 @@ class GasHierarchy final : public ax::AmrCore {
   void bind_device();
   void device_stats() const;
 #endif
+  bool stage_fluxes() const noexcept { return input.amr.kapila || input.grid.reaction; }
   void interfaces();
   bool synchronize();
   void accumulate(int lev,GasStage clock);
@@ -136,7 +137,7 @@ class GasHierarchy final : public ax::AmrCore {
 #ifndef AMREX_USE_GPU
   double periodic_rate(int axis) const;
   std::vector<StreamState> streams;
-  bool stream_stage(unsigned,GasStage);
+  bool coupled_stage(unsigned,GasStage);
   void stream_totals(const ax::Array4<double>&,const ax::IntVect&) const;
   bool stream_state(const ax::Array4<const double>&,const ax::IntVect&,
                     Span<double>,GasFace&,StreamState&) const;

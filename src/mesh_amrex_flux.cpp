@@ -116,8 +116,8 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           const auto l=side<0?i:i-e;
           const auto r=side>0?i-e:i;
           const auto li=view.offset(tuple(l)),ri=view.offset(tuple(r));
-          // Covered faces still update the coarse predictor. Their wall
-          // impulses are superseded by the fine faces in the physical budget.
+          // Only exposed faces enter the physical wall budget.
+          // Fine faces supply the covered part of the boundary.
           const auto add=[&](){return tr->add(gas,grid,traces.data(),li,ri,d,side,flux,nullptr);};
           if(side && masked && !active(l)) {
             const auto saved=tr->stage;
@@ -176,7 +176,7 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
     const bool plate=input.amr.orifice.last!=0;
     const GasDuct duct{input.areas.empty()?nullptr:input.areas.data(),g.CellSize(0)};
     const auto force=(plate || duct.area)?level.force.const_array(m):ax::Array4<const double>{};
-    const bool covered=input.amr.kapila && lev<finestLevel();
+    const bool covered=stage_fluxes() && lev<finestLevel();
     const auto leaf_cell=covered?leaf.const_array(m):ax::Array4<const int>{};
     const auto beta=input.amr.kapila?level.expansion.const_array(m):ax::Array4<const double>{};
     const auto view=block_view(m.validbox(),m.fabbox(),g);

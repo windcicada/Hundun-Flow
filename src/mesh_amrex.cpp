@@ -295,7 +295,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       if(!input.grid.transport)  // transport fills the same halos in its CFL evaluation
         for(int lev=0;lev<=finestLevel();++lev) fill(lev,s,clock.time_s);
 #ifndef AMREX_USE_GPU
-      if(input.amr.kapila && finestLevel()) ok=stream_stage(s,clock);
+      if(stage_fluxes() && finestLevel()) ok=coupled_stage(s,clock);
       else
 #endif
       for(int lev=0;lev<=finestLevel() && ok;++lev) {
@@ -335,6 +335,11 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     }
     if(ok && correction) ok=synchronize();
 #ifndef AMREX_USE_GPU
+    if(ok && run.trace && finestLevel() && !correction) {
+      after_sync=inventory(3);
+      const auto old=inventory();
+      for(int k=0;k<width;++k) after_sync[k]-=old[k]+step.boundary_change[k];
+    }
     if(ok && input.amr.spray.vapor>=0) ok=spray_trial(dt,index);
     if(ok && input.amr.pdf.fields) ok=pdf_finish(dt);
     if(ok && reacting) {
@@ -346,12 +351,16 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     if(ok) {
       for(int lev=0;lev<=finestLevel();++lev)
         std::swap(levels[lev].state,levels[lev].work[0]);
-      if(run.trace && correction) {
-        ax::ParallelDescriptor::ReduceRealSum(before_sync.data(),width);
+      if(run.trace && finestLevel()) {
+        if(correction) ax::ParallelDescriptor::ReduceRealSum(before_sync.data(),width);
         ax::ParallelDescriptor::ReduceRealSum(after_sync.data(),width);
-        if(!run.rank) std::printf("AMR transport t=%.17g mass_before=%.12g mass_after=%.12g "
-                                 "energy_before=%.12g energy_after=%.12g\n",control.time_s+dt,
-                                 before_sync[0],after_sync[0],before_sync[4],after_sync[4]);
+        if(!run.rank && !correction)
+          std::printf("AMR transport t=%.17g sync=stage mass_after=%.12g energy_after=%.12g\n",
+                      control.time_s+dt,after_sync[0],after_sync[4]);
+        else if(!run.rank)
+          std::printf("AMR transport t=%.17g mass_before=%.12g mass_after=%.12g "
+                      "energy_before=%.12g energy_after=%.12g\n",control.time_s+dt,
+                      before_sync[0],after_sync[0],before_sync[4],after_sync[4]);
       }
       const double all=boxArray(0).numPts();
       const double fine=finestLevel()?boxArray(1).numPts():0.;

@@ -104,7 +104,7 @@ bool GasHierarchy::pdf_finish(double dt) {
   }
   ax::ParallelDescriptor::ReduceIntMax(failed);
   if(failed) return false;
-  if(correction) average(3);
+  if(finestLevel()) average(3);
   for(int l=0;l<=finestLevel();++l) {
     fill(l,3,input.control.time_s+dt);
     auto& level=levels[l];
@@ -120,7 +120,7 @@ bool GasHierarchy::pdf_finish(double dt) {
   }
   ax::ParallelDescriptor::ReduceIntMax(failed);
   if(failed) return false;
-  if(correction) average(3);
+  if(finestLevel()) average(3);
   return true;
 }
 }  // namespace hundun::detail
