@@ -90,22 +90,7 @@ bool GasHierarchy::stream_flux(const MeshBlock& view,const ax::IntVect& i,int d,
   }
   if(!status) return false;
 
-  // Use exactly the final fan, including HLLE after a failed star.
-  // A star's mass velocity differs from its volume velocity.
-  const double sl=f.left_speed,sr=f.right_speed;
-  const double ul=component(a.velocity,d),ur=component(b.velocity,d);
-  double ml{},mr{},vl{},vr{};
-  if(sl>=0.) ml=vl=ul;
-  else if(sr<=0.) mr=vr=ur;
-  else if(wave==GasWave::hlle) {
-    ml=vl=(sr/(sr-sl))*(ul-sl);
-    mr=vr=(-sl/(sr-sl))*(ur-sr);
-  } else {
-    const double zl=a.density*(sl-ul),zr=b.density*(sr-ur);
-    const double sm=(b.pressure_pa-a.pressure_pa+zl*ul-zr*ur)/(zl-zr);
-    if(sm>=0.) {ml=f.mass/a.density;vl=sm;}
-    else {mr=f.mass/b.density;vr=sm;}
-  }
+  const auto [ml,mr,vl,vr]=face_weights(a,b,d,wave,f);
   for(int j=0;j<2;++j) {
     dst(i,width+j)=ml*sa.mass[j]+mr*sb.mass[j];
     dst(i,width+2+j)=vl*sa.volume[j]+vr*sb.volume[j];

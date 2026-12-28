@@ -42,6 +42,12 @@ inline GasConserved cell(const ax::Array4<const double>& a,const ax::IntVect& i,
 }
 
 #ifndef AMREX_USE_GPU
+// Signed coefficients (m/s) multiplying density and volume fraction.
+struct FaceWeights {
+  double mass_left,mass_right,volume_left,volume_right;
+};
+FaceWeights face_weights(const GasFace&,const GasFace&,int,GasWave,const GasFlux&);
+
 struct CutSection {
   double y,z;
   double fraction() const { return y*z; }

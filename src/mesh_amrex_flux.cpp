@@ -10,6 +10,27 @@
 
 namespace hundun::detail {
 
+FaceWeights face_weights(const GasFace& a,const GasFace& b,int d,GasWave wave,const GasFlux& f) {
+  // Use exactly the final fan, including HLLE after a failed star.
+  // A star's mass velocity differs from its volume velocity.
+  const double sl=f.left_speed,sr=f.right_speed;
+  const double ul=component(a.velocity,d),ur=component(b.velocity,d);
+  FaceWeights w{};
+  auto& [ml,mr,vl,vr]=w;
+  if(sl>=0.) ml=vl=ul;
+  else if(sr<=0.) mr=vr=ur;
+  else if(wave==GasWave::hlle) {
+    ml=vl=(sr/(sr-sl))*(ul-sl);
+    mr=vr=(-sl/(sr-sl))*(ur-sr);
+  } else {
+    const double zl=a.density*(sl-ul),zr=b.density*(sr-ur);
+    const double sm=(b.pressure_pa-a.pressure_pa+zl*ul-zr*ur)/(zl-zr);
+    if(sm>=0.) {ml=f.mass/a.density;vl=sm;}
+    else {mr=f.mass/b.density;vr=sm;}
+  }
+  return w;
+}
+
 bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   const auto start=MPI_Wtime();
   auto& level=levels[lev];
