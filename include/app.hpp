@@ -92,7 +92,7 @@ struct ApplicationRunOptions {
   bool spray_volume_control{};
   bool acoustic{};  // finite pressure storage for explicit COAST archive runs
   bool mean_outlet{};  // evolve the mean outlet characteristic for a single gas exit
-  bool reuse_amg{};    // reuse one hierarchy within each acoustic gas correction loop
+  bool reuse_amg{};    // reuse one IJ hierarchy per acoustic gas or spray sweep
   bool use_cuda{};     // request single-rank CUDA transport and pressure storage
   bool radiation_outlet{}; // signed convected acoustic outlet, reference rebuilt each step
   bool resident_cuda{}; // explicit single-GPU resident JL4 path, exclusive with use_cuda

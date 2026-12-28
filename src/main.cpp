@@ -125,7 +125,7 @@ void usage(int rank) {
               << "    max-dt adds an absolute ceiling to adaptive stepping; CFL bounds remain active\n"
               << "    device defaults to cpu. --device cuda requires single-rank JL4 gas, acoustic and IJ\n"
               << "    cuda-resident: native JL4, --solver-mode coast --acoustic, --mean-outlet or --radiation-outlet, one GPU\n"
-              << "    reuse-amg reuses the pressure preconditioner within one acoustic JL4 gas sweep\n"
+              << "    reuse-amg reuses the HYPRE IJ preconditioner within an acoustic gas or spray sweep\n"
               << "    isentropic-outlet uses a frozen-composition tangent (acoustic CPU, experimental)\n"
               << "    radiation-outlet uses the current interior and supply (acoustic CPU or cuda-resident)\n"
               << "    mean-outlet relaxes mean back pressure (requires acoustic JL4)\n"

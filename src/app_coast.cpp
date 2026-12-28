@@ -76,10 +76,6 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   a.isentropic_outlet=options.isentropic_outlet;
   a.radiation_outlet=options.radiation_outlet || a.isentropic_outlet;
   a.reuse_amg=options.reuse_amg;
-  if(a.reuse_amg && (!a.acoustic || coupled)) {
-    if(!a.rank) std::fprintf(stderr,"--reuse-amg requires the acoustic JL4 gas path\n");
-    return {StatusCode::invalid_case,10511U};
-  }
   if(a.mean_outlet && (!a.acoustic || coupled)) {
     if(!a.rank) std::fprintf(stderr,"--mean-outlet requires the acoustic JL4 gas path\n");
     return {StatusCode::invalid_case,10511U};
@@ -208,6 +204,12 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
       a.minimum(a.dt)!=a.maximum(a.dt) || a.minimum(c.cap)!=a.maximum(c.cap) ||
       a.minimum(c.growth)!=a.maximum(c.growth) || a.minimum(c.tvd_mach)!=a.maximum(c.tvd_mach))
     return {StatusCode::invalid_case,10511U};
+  // Both acoustic routes rebuild the actual pressure rows on every
+  // correction. Only the first IJ preconditioner of this sweep is reused.
+  if (a.reuse_amg && (!a.acoustic || !a.use_ij)) {
+    if (!a.rank) std::fprintf(stderr,"--reuse-amg requires acoustic pressure with HYPRE IJ\n");
+    return {StatusCode::invalid_case,10511U};
+  }
   auto order=a.pdf.order;
   if (MPI_Bcast(order.data(),a.pdf.components,MPI_INT,0,comm)!=MPI_SUCCESS ||
       !a.minimum(order==a.pdf.order ? 1.f : 0.f)) return {StatusCode::invalid_case,10511U};
@@ -258,7 +260,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
                 a.routes ? "routed" : a.prescribe_air() ? "prescribed" : "interpolated",
                 a.force_tvd() ? "always" : "partition_mach",
                 a.acoustic || a.liquid ? "current" : "centered");
-    if(a.acoustic && !coupled && !options.resident_cuda)
+    if(a.acoustic && a.use_ij && !options.resident_cuda)
       std::printf("IJ_POLICY preconditioner=%s\n",a.reuse_amg ? "one_per_sweep" : "one_per_correction");
     if(a.aligned_gas()) {
       std::printf("PDF_OVERLAP tvd=current_sweep depth=2 outlet_moments=post_work\n");
