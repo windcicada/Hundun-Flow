@@ -460,6 +460,16 @@ field IDs and static species/passive-scalar dispatch before hot-loop execution.
 
 ## Boundaries
 
+For multiple gas streams on a velocity inlet, `prepare` generates a top-level
+`patch_inlets` with a `patches` array. Each entry names its positive `label`,
+external `face`, `window` and complete `boundary`. The two tangential axes
+follow x, y, z after omitting the normal direction. The window holds zero-based
+indices `[begin0, begin1, end0, end1]` on the global mesh, excluding both ends
+at the upper limits. Windows on a face must be disjoint. Uncovered cells use
+the parent inlet. No label file or mass-flow rescaling is used for these
+velocity windows. The existing file-based mass-flow and immersed patch
+contracts are separate. See the [physical input](combustor.md) for SI units.
+
 `boundaries` has exactly six keys: `x_min`, `x_max`, `y_min`, `y_max`,
 `z_min`, and `z_max`. Each value is a closed boundary-face object with exactly
 these fields:

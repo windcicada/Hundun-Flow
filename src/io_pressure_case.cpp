@@ -17,27 +17,26 @@ void thermo_table(const Setup& s,const Path& path) {
   out.close();
 }
 
-void port(std::ostream& out,const Setup& s,unsigned i) {
-  const auto& f=s.faces[i];
+void port(std::ostream& out,const Setup& s,unsigned i,const Face& f,bool local=false) {
   const auto& q=f.state;
   const bool inlet=f.kind==Port::inlet;
   const bool outlet=f.kind==Port::pressure_outlet;
   const auto* kind=inlet?"velocity_inlet":outlet?"pressure_outlet":
-      f.kind==Port::no_slip?"no_slip_wall":f.kind==Port::slip?"slip":"periodic";
+      f.kind==Port::no_slip?"no_slip_wall":f.kind==Port::slip?"symmetry":"periodic";
   const auto* thermal=f.kind==Port::no_slip?"adiabatic_wall":"none";
   Real3 direction{};
   const double sign=i%2?-1.:1.;
   if(i<2) direction.x=sign;
   else if(i<4) direction.y=sign;
   else direction.z=sign;
-  out<<quote(faces[i])<<R"(:{"flow_kind":)"<<quote(kind)<<R"(,"thermal_kind":)"
+  out<<R"({"flow_kind":)"<<quote(kind)<<R"(,"thermal_kind":)"
      <<quote(thermal)<<R"(,"velocity":)";
   triple(out,inlet?q.velocity:Real3{});
   out<<R"(,"direction":)";
   triple(out,direction);
   out<<R"(,"backflow_velocity":)";
   triple(out,outlet?q.velocity:Real3{});
-  out<<R"(,"mass_flow_rate":0,"pressure":)"<<(outlet?q.pressure:0.)
+  out<<R"(,"mass_flow_rate":0,"pressure":)"<<(outlet || local?q.pressure:0.)
      <<R"(,"temperature":)"<<(inlet?q.temperature:0.)
      <<R"(,"total_pressure":0,"total_temperature":0,"backflow_temperature":)"
      <<(outlet?q.temperature:0.)
@@ -60,19 +59,24 @@ void reaction(std::ostream& out,const Setup& s) {
      <<R"(,"phase":)"<<quote(s.phase)
      <<R"(,"chemistry_solver":{"relative_tolerance":1e-9,"absolute_tolerance":1e-15,"maximum_internal_steps":5000})";
   bool first=true;
-  for(unsigned i=0;i<s.faces.size();++i) {
-    if(s.faces[i].kind!=Port::inlet) continue;
-    const auto& stream=s.streams.at(s.faces[i].state.stream);
-    if(stream.combustibles.empty()) continue;
-    out<<(first?R"(,"fuels":[)":",")<<R"({"basis":"mass","face":)"<<quote(faces[i])
-       <<R"(,"minimum_kmol_per_kg":0,"combustibles":[)";
+  const auto source=[&](const State& q,unsigned face,std::size_t patch) {
+    const auto& stream=s.streams.at(q.stream);
+    if(stream.combustibles.empty()) return;
+    out<<(first?R"(,"fuels":[)":",")<<R"({"basis":"mass")";
+    if(patch) out<<R"(,"patch":)"<<patch;
+    else out<<R"(,"face":)"<<quote(faces[face]);
+    out<<R"(,"minimum_kmol_per_kg":0,"combustibles":[)";
     first=false;
     for(std::size_t k=0;k<stream.combustibles.size();++k)
       out<<(k?",":"")<<quote(stream.combustibles[k]);
     out<<R"(],"composition":)";
     fractions(out,s,stream);
     out<<'}';
-  }
+  };
+  for(unsigned i=0;i<s.faces.size();++i)
+    if(s.faces[i].kind==Port::inlet) source(s.faces[i].state,i,0);
+  for(std::size_t i=0;i<s.patches.size();++i)
+    source(s.patches[i].state,s.patches[i].face,i+1);
   if(!first) out<<']';
   out<<'}';
 }
@@ -121,9 +125,22 @@ void write_pressure(const Setup& s,const Path& staging) {
   out<<R"(],"boundaries":{)";
   for(unsigned i=0;i<s.faces.size();++i) {
     out<<(i?",\n":"\n");
-    port(out,s,i);
+    out<<quote(faces[i])<<':';
+    port(out,s,i,s.faces[i]);
   }
   out<<"},\n";
+  if(!s.patches.empty()) {
+    out<<R"("patch_inlets":{"patches":[)";
+    for(std::size_t k=0;k<s.patches.size();++k) {
+      const auto& patch=s.patches[k];
+      const auto& b=patch.window;
+      out<<(k?",":"")<<R"({"label":)"<<k+1<<R"(,"face":)"<<quote(faces[patch.face])
+         <<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<R"(],"boundary":)";
+      port(out,s,patch.face,{Port::inlet,patch.state},true);
+      out<<'}';
+    }
+    out<<"]},\n";
+  }
   reaction(out,s);
   if(s.spray) write_spray_input(out,s);
   out<<"}\n";

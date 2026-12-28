@@ -308,6 +308,9 @@ struct PatchInletSpec {
   std::uint8_t face{};
   bool immersed{};
   BoundaryFaceSpec boundary;
+  // Velocity inlet only. Half-open tangential cell range [lo0,lo1,hi0,hi1].
+  // Tangents follow ascending coordinate axes after omitting the normal.
+  std::array<std::int32_t,4> window{};
 };
 
 struct PatchInletsSpec {
@@ -317,6 +320,8 @@ struct PatchInletsSpec {
   std::filesystem::path labels_file;
   PlanFingerprint labels_fingerprint{};
   std::vector<PatchInletSpec> patches;
+  // An inline set replaces the velocity and stream only inside each window.
+  bool windows() const noexcept { return labels_file.empty(); }
 };
 
 struct SchemeSpec {

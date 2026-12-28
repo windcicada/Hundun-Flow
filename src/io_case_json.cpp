@@ -838,10 +838,11 @@ bool parse_optional_cells(yyjson_val* value, bool& present,
 }
 
 bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
-  if (!object_has_exact_keys(value, {"labels_file", "patches"})) return false;
+  const bool windows = object_has_exact_keys(value, {"patches"});
+  if (!windows && !object_has_exact_keys(value, {"labels_file", "patches"})) return false;
   const auto path = string_value(value, "labels_file");
   yyjson_val* patches = yyjson_obj_get(value, "patches");
-  if (!path || !valid_direct_name(*path, ".d", out.labels_file) ||
+  if ((!windows && (!path || !valid_direct_name(*path, ".d", out.labels_file))) ||
       !yyjson_is_arr(patches) || yyjson_arr_size(patches) == 0U ||
       yyjson_arr_size(patches) > 256U)
     return false;
@@ -849,21 +850,30 @@ bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
       "x_min", "x_max", "y_min", "y_max", "z_min", "z_max"};
   for (std::size_t index = 0; index < yyjson_arr_size(patches); ++index) {
     yyjson_val* item = yyjson_arr_get(patches, index);
-    if (!object_has_exact_keys(item, {"label", "face", "immersed", "boundary"}))
+    if (windows ? !object_has_exact_keys(item, {"label", "face", "window", "boundary"})
+                : !object_has_exact_keys(item, {"label", "face", "immersed", "boundary"}))
       return false;
     const auto face = string_value(item, "face");
     yyjson_val* immersed = yyjson_obj_get(item, "immersed");
     std::uint32_t label = 0;
     PatchInletSpec patch;
     if (!parse_uint32(yyjson_obj_get(item, "label"), label) || label == 0U ||
-        label > INT32_MAX || !face || !yyjson_is_bool(immersed) ||
+        label > INT32_MAX || !face || (!windows && !yyjson_is_bool(immersed)) ||
         !parse_boundary_face(yyjson_obj_get(item, "boundary"), patch.boundary))
       return false;
     const auto found = std::find(names.begin(), names.end(), *face);
     if (found == names.end()) return false;
     patch.label = static_cast<std::int32_t>(label);
     patch.face = static_cast<std::uint8_t>(found - names.begin());
-    patch.immersed = yyjson_get_bool(immersed);
+    if (windows) {
+      auto* region = yyjson_obj_get(item, "window");
+      if (!yyjson_is_arr(region) || yyjson_arr_size(region) != patch.window.size()) return false;
+      for (unsigned j = 0; j < patch.window.size(); ++j) {
+        auto* v = yyjson_arr_get(region, j);
+        if (!yyjson_is_uint(v) || yyjson_get_uint(v) > INT32_MAX) return false;
+        patch.window[j] = static_cast<std::int32_t>(yyjson_get_uint(v));
+      }
+    } else patch.immersed = yyjson_get_bool(immersed);
     out.patches.push_back(std::move(patch));
   }
   std::sort(out.patches.begin(), out.patches.end(),

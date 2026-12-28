@@ -1882,7 +1882,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
             {external_support[i].data(), external_support[i].size()},
             inlet.boundary.temperature,
             {inlets.independent_species[i].data(),
-             inlets.independent_species[i].size()}});
+             inlets.independent_species[i].size()}, inlet.boundary.velocity});
       }
       return {};
     });

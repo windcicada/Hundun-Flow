@@ -444,7 +444,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
     const std::size_t data_file_count = yyjson_arr_size(data_files);
     const std::size_t total_reference_count =
         data_file_count + (marker_file ? 1U : 0U) +
-        (yyjson_obj_get(root, "patch_inlets") != nullptr ? 1U : 0U) + (model.spray ? 1U : 0U) +
+        (yyjson_obj_get(yyjson_obj_get(root, "patch_inlets"), "labels_file") ? 1U : 0U) + (model.spray ? 1U : 0U) +
         (model.reaction.representation ==
                  ReactionSpec::Representation::direct_cantera
              ? 1U
@@ -784,7 +784,16 @@ Status compile_on_root(const fs::path& case_root, int rank,
       hash.integer(model.immersed_boundary->marker_fingerprint);
     }
 
-    if (model.patch_inlets) {
+    if (model.patch_inlets && model.patch_inlets->windows()) {
+      if (!valid_patch_inlets(model)) return invalid_case(detail_json_value);
+      hash.text("velocity-inlet-windows-v1");
+      for (const auto& inlet : model.patch_inlets->patches) {
+        hash.integer(inlet.label);
+        hash.integer(inlet.face);
+        for (auto edge : inlet.window) hash.integer(edge);
+        hash_boundary(hash, inlet.boundary);
+      }
+    } else if (model.patch_inlets) {
       PatchInletsSpec& inlets = *model.patch_inlets;
       UniqueFd descriptor;
       struct stat metadata {};

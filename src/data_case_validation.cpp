@@ -448,9 +448,9 @@ static bool resolve_fuels(Model& model) {
       if (stream.patch || it == faces.end() || !bound_faces.insert(stream.face).second)
         return false;
       const auto face = static_cast<std::size_t>(it - faces.begin());
-      // On an externally labelled face, only patches supply mass. An
-      // immersed inlet with the same normal does not replace a domain face.
-      if (model.patch_inlets &&
+      // Dense mass-flow labels suppress the unlabelled part of a face.
+      // A velocity window preserves the parent stream on its complement.
+      if (model.patch_inlets && !model.patch_inlets->windows() &&
           std::any_of(model.patch_inlets->patches.begin(), model.patch_inlets->patches.end(),
               [face](const auto& p) { return !p.immersed && p.face == face; })) return false;
       if (!set_fuel(model.boundaries[face], model.transported_scalars, names, mass)) return false;
@@ -476,8 +476,9 @@ bool valid_patch_inlets(const ValidatedModel& model) {
   const PatchInletsSpec& inlets = *model.patch_inlets;
   fs::path path;
   if (!model.mesh.has_exact_cells ||
-      !valid_direct_name(inlets.labels_file.generic_string(), ".d", path) ||
-      inlets.labels_fingerprint == 0U ||
+      (!inlets.windows() && (!valid_direct_name(inlets.labels_file.generic_string(), ".d", path) ||
+                             inlets.labels_fingerprint == 0U)) ||
+      (inlets.windows() && inlets.labels_fingerprint != 0U) ||
       inlets.patches.empty() || inlets.patches.size() > 256U)
     return false;
   std::set<std::int32_t> labels;
@@ -485,17 +486,31 @@ bool valid_patch_inlets(const ValidatedModel& model) {
     const BoundaryFaceSpec& inlet = patch.boundary;
     if (patch.label <= 0 || !labels.insert(patch.label).second ||
         patch.face >= 6U || !valid_boundary(inlet) ||
-        inlet.flow_kind != BoundaryKind::mass_flow_inlet ||
-        !(inlet.mass_flow_rate > 0.0) || !(inlet.temperature > 0.0) ||
-        inlet.allow_backflow ||
+        !(inlet.temperature > 0.0) || inlet.allow_backflow ||
         (patch.immersed && !model.immersed_boundary) ||
-        (!patch.immersed &&
-         model.boundaries[patch.face].flow_kind !=
-             BoundaryKind::mass_flow_inlet) ||
+        (!patch.immersed && model.boundaries[patch.face].flow_kind != inlet.flow_kind) ||
         inlet.scalars.size() != model.transported_scalars.size())
       return false;
-    const double normal_component = patch.face < 2U ? inlet.direction.x :
-        (patch.face < 4U ? inlet.direction.y : inlet.direction.z);
+    if (inlets.windows()) {
+      if (inlet.flow_kind != BoundaryKind::velocity_inlet || patch.immersed ||
+          inlet.mass_flow_rate != 0.0 || !(inlet.pressure > 0.0)) return false;
+      const auto n = model.mesh.exact_cells;
+      const auto& b = patch.window;
+      if (b[0] < 0 || b[1] < 0 || b[2] <= b[0] || b[3] <= b[1] ||
+          b[2] > (patch.face < 2 ? n.y : n.x) || b[3] > (patch.face < 4 ? n.z : n.y))
+        return false;
+      for (const auto& other : inlets.patches) {
+        if (&other == &patch) break;
+        const auto& r = other.window;
+        if (other.face == patch.face && b[0] < r[2] && r[0] < b[2] &&
+            b[1] < r[3] && r[1] < b[3]) return false;
+      }
+    } else if (inlet.flow_kind != BoundaryKind::mass_flow_inlet ||
+               !(inlet.mass_flow_rate > 0.0) || patch.window != std::array<std::int32_t,4>{})
+      return false;
+    const Real3 target = inlets.windows() ? inlet.velocity : inlet.direction;
+    const double normal_component = patch.face < 2U ? target.x :
+        (patch.face < 4U ? target.y : target.z);
     if (!((patch.face % 2U == 0U ? normal_component : -normal_component) > 0.0))
       return false;
     double species_sum = 0.0;
@@ -531,7 +546,7 @@ bool unique_reference_paths(const ValidatedModel& model) {
         !insert(model.mesh.axes_file)) {
       return false;
     }
-    if (model.patch_inlets && !insert(model.patch_inlets->labels_file))
+    if (model.patch_inlets && !model.patch_inlets->windows() && !insert(model.patch_inlets->labels_file))
       return false;
     if (model.immersed_boundary && model.immersed_boundary->marker_file &&
         !insert(*model.immersed_boundary->marker_file))

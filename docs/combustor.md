@@ -128,7 +128,32 @@ z 5
 -0.002 -0.001 0 0.001 0.002
 ```
 
-程序从同一表推导两端所需的尺寸、起点与范围，保存 `axes.dat` 与摘要。原生 [runtime_axes_v1](input-schema.md#reference-runtime-axis-cartesian-mesh) 以 binary32 表示面坐标，再用双精度计算几何量，舍入后各轴仍须严格递增。这一入口限三维直角网格，每个外侧面指定一个边界。密度基单独使用时可省略 `pressure` 块。
+程序从同一表推导两端所需的尺寸、起点与范围，保存 `axes.dat` 与摘要。原生 [runtime_axes_v1](input-schema.md#reference-runtime-axis-cartesian-mesh) 以 binary32 表示面坐标，再用双精度计算几何量，舍入后各轴仍须严格递增。这一入口限三维直角网格，每个外侧面指定一个基本边界。密度基单独使用时可省略 `pressure` 块。
+
+## 在同一入口指定多股气流
+
+以 12 × 12 × 8 个边长 1 mm 的网格为例，原点位于 (0, 0, 0)。把 `initial` 设为与下方空气入口相同的状态。保留原有 `air`，将 `premix` 换成两股流。主燃料 `fuel` 按质量比给出 `{"basis":"mass","composition":{"H2":7,"N2":93},"combustibles":["H2"]}`，引燃气 `pilot` 按摩尔比给出 `{"basis":"mole","composition":{"H2":1,"N2":9},"combustibles":["H2"]}`。将 `boundaries` 中的 `x-` 值改为下列对象。
+
+```json
+{
+  "type": "inlet",
+  "state": {"stream":"air","temperature_k":1100,"pressure_pa":101325,"velocity_m_s":[10,0,0]},
+  "patches": [
+    {
+      "lo_m": [0.003,0.001], "hi_m": [0.008,0.004],
+      "state": {"stream":"fuel","temperature_k":830,"pressure_pa":101325,"velocity_m_s":[14,0,0]}
+    },
+    {
+      "lo_m": [0.009,0.005], "hi_m": [0.011,0.007],
+      "state": {"stream":"pilot","temperature_k":1000,"pressure_pa":101325,"velocity_m_s":[8,0,0]}
+    }
+  ]
+}
+```
+
+去掉法向坐标后，两个坐标沿 x、y、z 的顺序排列。矩形边必须落在网格面，不能互相覆盖，未覆盖区域沿用外侧面的状态。本例主燃料、引燃气和空气分别占 15、4、77 个面元。`material.json` 中的 `inlet_patches` 对应端口编号、流股和网格索引。两种算法对入口参考状态施加的约束不同，相同外部参考速度不保证相同入流量。
+
+密度基使用均匀网格时，可以单独启用编译选项 `HUNDUN_ENABLE_AMREX=ON`，在输入根对象加入 `"amr":{"block_cells":8,"fine":{"lo_m":[0,0.002,0],"hi_m":[0.006,0.010,0.006]}}`。本例在基网格上选取一个固定的 2∶1 加密区。省略 `fine` 则仅用单层多块。边界区域始终由基网格的物理位置给出。接续要用原生层级存档，导出图像不能恢复层级和历史。压力基使用自己的固定网格，准备压力基时删除 `amr`。
 
 ## 检查结果与接续
 
@@ -173,7 +198,7 @@ mpiexec -n 2 hundun run pressure --config pressure/resume.json
 
 ## 单组分液体和喷射器
 
-把 `spray` 加入根对象即可使用按质量流量注入的液滴包。密度基喷雾需要 `HUNDUN_ENABLE_AMREX=ON`，当前 `prepare` 生成单层均匀网格配置。压力基仍用原生网格与膜模型。两个路径都使用同一个质量计数器算法、随机地址和机理焓基准。新输入的 `evaporation` 默认取 `abramzon_sirignano`，两端共用气膜物性、受热和蒸发、自适应液滴步进。此入口不启用破碎，原有密度基的初始液滴和圆盘喷射器、压力基的其他喷雾选项继续由各自原生输入控制。
+把 `spray` 加入根对象即可使用按质量流量注入的液滴包。密度基喷雾需要 `HUNDUN_ENABLE_AMREX=ON`，若未另设 `amr`，`prepare` 默认生成单层均匀网格配置。压力基仍用原生网格与膜模型。两个路径都使用同一个质量计数器算法、随机地址和机理焓基准。新输入的 `evaporation` 默认取 `abramzon_sirignano`，两端共用气膜物性、受热和蒸发、自适应液滴步进。此入口不启用破碎，原有密度基的初始液滴和圆盘喷射器、压力基的其他喷雾选项继续由各自原生输入控制。
 
 以下是用于核对数据流的参数，不能作为液体标定值。使用 `gri30.yaml` 中的 `gri30` 相及 `N2` 闭合。网格从原点开始，三向长度分别为 0.008、0.004、0.004 m，格数分别为 8、4、4。流道初态和入口用 1400 K 空气，速度为 (10, 0, 0) m/s，回流用 750 K 空气。横向周期，绝对压力为 101325 Pa。喷入组分从气相机理中按名称查找，不要求它同时出现在气相入口。
 

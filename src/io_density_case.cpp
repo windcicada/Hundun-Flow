@@ -47,7 +47,31 @@ void write_density(const Setup& s,const Path& staging) {
     out<<'}';
   }
   out<<'}';
-  if(s.spray) write_spray_input(out,s);
+  if(!s.patches.empty()) {
+    out<<R"(,"patches":[)";
+    for(std::size_t i=0;i<s.patches.size();++i) {
+      const auto& p=s.patches[i];
+      out<<(i?",":"")<<R"({"side":)"<<quote(sides[p.face])
+         <<R"(,"lo_m":[)"<<p.lower[0]<<','<<p.lower[1]
+         <<R"(],"hi_m":[)"<<p.upper[0]<<','<<p.upper[1]
+         <<R"(],"condition":{"type":"characteristic","state":)";
+      state(out,s,p.state);
+      out<<"}}";
+    }
+    out<<']';
+  }
+  if(s.hierarchy.block_cells) {
+    out<<R"(,"amr":{"block_cells":)"<<s.hierarchy.block_cells;
+    if(s.hierarchy.refined) {
+      out<<R"(,"fine":{"lower":)";
+      triple(out,s.hierarchy.lower);
+      out<<R"(,"upper":)";
+      triple(out,s.hierarchy.upper);
+      out<<'}';
+    }
+    if(s.spray) write_spray_input(out,s);
+    out<<'}';
+  }
   out<<"}\n";
   out.close();
 }

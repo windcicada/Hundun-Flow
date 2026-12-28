@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "io_combustor_detail.hpp"
+#include "mesh_plane_detail.hpp"
 #include "app_case_detail.hpp"
 #include "app_identity_detail.hpp"
 #include "chem_material_detail.hpp"
@@ -88,11 +89,12 @@ void material(Value obj,const Path& root,const Path& staging,Setup& s,GasMechani
   for(const auto& species:s.names) require(clean(species),"invalid species name");
 }
 
-void grid(Value mesh,const Path& root,const Path& staging,Setup& s) {
+void grid(Value mesh,const Path& root,const Path& staging,Setup& s,CartesianMeshSpec& planes) {
   if(object_has_exact_keys(mesh,{"axes_file"})) {
     const auto file=staging/"axes.dat";
     s.axes_digest=copy_input(root/label(mesh,"axes_file"),file,kMaxJsonBytes);
-    std::array<std::vector<double>,3> nodes;
+    auto& nodes=planes.runtime_faces;
+    planes.kind=GeometryKind::runtime_axes_v1;
     const MeshLimits limits{UINT64_C(1)<<32,UINT64_C(16)<<30};
     require(bool(read_runtime_axes(read_file(file,kMaxJsonBytes),limits,nodes)),
             "invalid RUNTIME_AXES grid");
@@ -180,7 +182,47 @@ State state(Value obj,const Setup& s,const std::string& id) {
   return q;
 }
 
-void boundaries(Value obj,Setup& s) {
+State inward(Value obj,const Setup& s,unsigned i) {
+  auto q=state(obj,s,sides[i]);
+  const auto& u=q.velocity;
+  const double normal=i<2?u.x:(i<4?u.y:u.z);
+  require((i%2 ? normal : -normal)<0.,std::string("expected inward velocity at ")+sides[i]);
+  return q;
+}
+
+void read_patches(Value list,Setup& s,const CartesianMeshSpec& mesh,unsigned side) {
+  require(yyjson_is_arr(list) && yyjson_arr_size(list)>0 &&
+          yyjson_arr_size(list)<=256-s.patches.size(),"invalid inlet patch list");
+  for(std::size_t m=0;m<yyjson_arr_size(list);++m) {
+    auto* item=yyjson_arr_get(list,m);
+    require(object_has_exact_keys(item,{"lo_m","hi_m","state"}),"expected lo_m, hi_m and state");
+    InletPatch p;
+    p.face=side;
+    p.state=inward(yyjson_obj_get(item,"state"),s,side);
+    auto edges=[&](const char* key,std::array<double,2>& values,int offset) {
+      auto* row=yyjson_obj_get(item,key);
+      require(yyjson_is_arr(row) && yyjson_arr_size(row)==2,"expected two in-plane coordinates");
+      int j=0;
+      for(unsigned k=0;k<3;++k) if(k!=side/2) {
+        require(finite_real(yyjson_arr_get(row,j),values[j]) &&
+                mesh_plane(mesh,k,values[j],p.window[offset+j]),
+                std::string("patch edge must be on a grid face at ")+sides[side]);
+        ++j;
+      }
+    };
+    edges("lo_m",p.lower,0);
+    edges("hi_m",p.upper,2);
+    const auto& b=p.window;
+    require(b[0]<b[2] && b[1]<b[3],"empty inlet patch");
+    for(const auto& prev:s.patches) if(prev.face==side) {
+      const auto& a=prev.window;
+      require(a[0]>=b[2] || b[0]>=a[2] || a[1]>=b[3] || b[1]>=a[3],"overlapping inlet patches");
+    }
+    s.patches.push_back(std::move(p));
+  }
+}
+
+void boundaries(Value obj,Setup& s,const CartesianMeshSpec& mesh) {
   require(object_has_exact_keys(obj,{"x-","x+","y-","y+","z-","z+"}),"expected six face roles");
   for(unsigned i=0;i<s.faces.size();++i) {
     auto* row=yyjson_obj_get(obj,sides[i]);
@@ -189,12 +231,12 @@ void boundaries(Value obj,Setup& s) {
     if(type=="inlet" || type=="pressure_outlet") {
       const bool inlet=type=="inlet";
       const char* key=inlet?"state":"backflow";
-      require(object_has_exact_keys(row,{"type",key}),"expected "+type+" with "+key);
+      auto* list=yyjson_obj_get(row,"patches");
+      require(list ? inlet && object_has_exact_keys(row,{"type",key,"patches"})
+                   : object_has_exact_keys(row,{"type",key}),"expected "+type+" with "+key);
       face.kind=inlet ? Port::inlet : Port::pressure_outlet;
-      face.state=state(yyjson_obj_get(row,key),s,sides[i]);
-      const auto& u=face.state.velocity;
-      const double normal=i<2?u.x:(i<4?u.y:u.z);
-      require((i%2 ? normal : -normal)<0.,std::string("expected inward velocity at ")+sides[i]);
+      face.state=inward(yyjson_obj_get(row,key),s,i);
+      if(list) read_patches(list,s,mesh,i);
     } else {
       require(object_has_exact_keys(row,{"type"}),"unexpected wall or periodic data");
       if(type=="periodic") face.kind=Port::periodic;
@@ -216,7 +258,7 @@ Setup read_setup(const Path& input,const Path& staging) {
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
           only_keys(root,{"units","solver","mechanism","mesh","streams",
-                          "initial","boundaries","pressure","spray","run"}) &&
+                          "initial","boundaries","pressure","spray","amr","run"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   const auto route=label(root,"solver");
@@ -226,9 +268,12 @@ Setup read_setup(const Path& input,const Path& staging) {
   material(yyjson_obj_get(root,"mechanism"),input.parent_path(),staging,s,gas);
   mixtures(yyjson_obj_get(root,"streams"),s);
   s.initial=state(yyjson_obj_get(root,"initial"),s,"initial");
-  boundaries(yyjson_obj_get(root,"boundaries"),s);
-
-  grid(yyjson_obj_get(root,"mesh"),input.parent_path(),staging,s);
+  CartesianMeshSpec mesh;
+  grid(yyjson_obj_get(root,"mesh"),input.parent_path(),staging,s,mesh);
+  mesh.lower=s.origin;
+  mesh.upper={s.origin.x+s.length.x,s.origin.y+s.length.y,s.origin.z+s.length.z};
+  mesh.exact_cells=s.cells;
+  boundaries(yyjson_obj_get(root,"boundaries"),s,mesh);
   auto* p=yyjson_obj_get(root,"pressure");
   if(s.pressure_based || p) {
     require(object_has_exact_keys(p,{"molecular_schmidt","turbulent_schmidt","transport"}),
@@ -250,6 +295,30 @@ Setup read_setup(const Path& input,const Path& staging) {
   if(auto* spray=yyjson_obj_get(root,"spray")) {
     require(gas.provider()!=nullptr,"spray requires an active gas phase");
     prepare_spray(spray,staging,s,*gas.provider());
+  }
+  auto& h=s.hierarchy;
+  if(s.spray && !s.pressure_based) h.block_cells=s.spray->block_cells;
+  if(auto* amr=yyjson_obj_get(root,"amr")) {
+    require(!s.pressure_based && s.axes_digest.empty() && only_keys(amr,{"block_cells","fine"}),
+            "AMReX requires the density solver on a uniform grid");
+    const auto block=count(amr,"block_cells");
+    require(block>=4 && block<=INT32_MAX,"invalid AMReX block size");
+    if(auto* liquid=yyjson_obj_get(root,"spray"); liquid && yyjson_obj_get(liquid,"block_cells"))
+      require(block==std::uint64_t(h.block_cells),"conflicting block_cells");
+    h.block_cells=int(block);
+    if(auto* fine=yyjson_obj_get(amr,"fine")) {
+      require(block%2==0 && object_has_exact_keys(fine,{"lo_m","hi_m"}),"invalid fine box");
+      auto bound=[&](const char* key,Int3& corner) {
+        Real3 p;
+        require(parse_real3(yyjson_obj_get(fine,key),p) && mesh_plane(mesh,0,p.x,corner.x) &&
+                mesh_plane(mesh,1,p.y,corner.y) && mesh_plane(mesh,2,p.z,corner.z),
+                "fine bounds must be on base grid faces");
+      };
+      bound("lo_m",h.lower);
+      bound("hi_m",h.upper);
+      require(h.lower.x<h.upper.x && h.lower.y<h.upper.y && h.lower.z<h.upper.z,"empty fine box");
+      h.refined=true;
+    }
   }
   return s;
 }

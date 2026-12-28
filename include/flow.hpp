@@ -4004,6 +4004,9 @@ struct PhysicalMassFlowPatch {
   // bindings; imported patch inlets provide both fields.
   double temperature{};
   Span<const double> independent_species{};
+  // Velocity windows carry a face velocity and have no prescribed mass
+  // target. Labelled mass-flow patches retain the original direction.
+  Real3 velocity{};
 };
 
 struct PressureEnergyCandidateBoundaryFinalizerBinding {

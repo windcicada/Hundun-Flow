@@ -152,6 +152,7 @@ void write_patch_inlets(WireWriter& writer, const PatchInletsSpec& value) {
     writer.byte(patch.face);
     writer.byte(patch.immersed ? 1U : 0U);
     write_boundary(writer, patch.boundary);
+    if (value.windows()) for (auto n : patch.window) writer.i32(n);
   }
 }
 
@@ -280,7 +281,7 @@ Status serialize_model(const ValidatedModel& model,
                      ? 1U
                      : 0U) +
                 (marker_geometry ? 1U : 0U) +
-                (model.patch_inlets ? 1U : 0U) +
+                (model.patch_inlets && !model.patch_inlets->windows() ? 1U : 0U) +
                 (model.immersed_boundary.has_value() ? 1U : 0U) +
                 (model.mesh.kind == GeometryKind::runtime_axes_v1 ? 2U
                                                                         : 1U) >

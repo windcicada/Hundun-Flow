@@ -532,7 +532,7 @@ Status resolve_static_boundary_values(
             runtime_spec.mass_flow_rate / global_capacity;
     }
   }
-  if (!patch_inlets.patches.empty()) {
+  if (!patch_inlets.patches.empty() && !patch_inlets.velocity_windows) {
     std::fill(patch_inlets.local_capacity.begin(), patch_inlets.local_capacity.end(), 0.0);
     for (std::size_t face_index = 0U; face_index < 6U && local; ++face_index) {
       const auto& membership = patch_inlets.face_patch[face_index];
@@ -587,7 +587,9 @@ Status resolve_static_boundary_values(
         local = {StatusCode::invalid_plan, kProductBinding};
         break;
       }
-      if (runtime_spec.flow_kind != BoundaryKind::mass_flow_inlet &&
+      const bool windowed = runtime_spec.flow_kind == BoundaryKind::velocity_inlet &&
+                            !patch_inlets.face_patch[face_index].empty();
+      if (!windowed && runtime_spec.flow_kind != BoundaryKind::mass_flow_inlet &&
           !(runtime_spec.flow_kind == BoundaryKind::pressure_outlet &&
             runtime_spec.allow_backflow))
         continue;
@@ -615,7 +617,11 @@ Status resolve_static_boundary_values(
             const std::size_t face_cell =
                 static_cast<std::size_t>(outer) * span.tangent_inner_count +
                 inner;
-            if (runtime_spec.flow_kind == BoundaryKind::mass_flow_inlet) {
+            if (windowed) {
+              const auto index = patch_inlets.face_patch[face_index][face_cell];
+              vectors[begin + face_cell] = index < 0 ? runtime_spec.velocity
+                  : patch_inlets.patches[static_cast<std::size_t>(index)].boundary.velocity;
+            } else if (runtime_spec.flow_kind == BoundaryKind::mass_flow_inlet) {
               const auto& membership = patch_inlets.face_patch[face_index];
               if (membership.empty()) {
                 vectors[begin + face_cell] = {scale * resolved_direction.x,
@@ -672,6 +678,8 @@ Status resolve_static_boundary_values(
         if (!boundary.face(span.face, face_plan) || face_plan == nullptr ||
             (boundary_specs[static_cast<std::size_t>(span.face)].flow_kind !=
                  BoundaryKind::mass_flow_inlet &&
+             !(face_plan->flow_kind == BoundaryKind::velocity_inlet &&
+               !patch_inlets.face_patch[static_cast<std::size_t>(span.face)].empty()) &&
              boundary_specs[static_cast<std::size_t>(span.face)].flow_kind !=
                  BoundaryKind::pressure_outlet))
           local = {StatusCode::invalid_plan, kProductBinding};

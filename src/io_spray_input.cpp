@@ -142,7 +142,6 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
 void write_spray_input(std::ostream& out,const Setup& s) {
   const auto& input=*s.spray;
   const auto& plan=input.plan;
-  if(!s.pressure_based) out<<R"(,"amr":{"block_cells":)"<<input.block_cells;
   out<<R"(,"spray":{"liquid_file":"liquid.asset","liquid_fingerprint":)"<<plan.liquid_fingerprint
      <<R"(,"seed":)"<<plan.seed
      <<R"(,"maximum_local_parcels":)"<<plan.maximum_local_parcels;
@@ -170,6 +169,5 @@ void write_spray_input(std::ostream& out,const Setup& s) {
        <<R"(,"temperature_k":)"<<j.temperature_k<<'}';
   }
   out<<"]}";
-  if(!s.pressure_based) out<<'}';
 }
 }  // namespace hundun::detail::combustor

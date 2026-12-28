@@ -801,11 +801,20 @@ Status compile_local_plan(const ValidatedModel& model,
       return status;
     }
     face_plan.flow_parameter = flow_parameter;
+    const bool external_patch_inlet =
+        model.patch_inlets &&
+        std::any_of(model.patch_inlets->patches.begin(),
+                    model.patch_inlets->patches.end(),
+                    [index](const PatchInletSpec& inlet) {
+                      return !inlet.immersed && inlet.face == index;
+                    });
     BoundaryRelation momentum_relation = flow_relation(spec.flow_kind);
     BoundaryValueSource momentum_source = BoundaryValueSource::none;
-    if (spec.flow_kind == BoundaryKind::velocity_inlet ||
-        spec.flow_kind == BoundaryKind::moving_wall ||
-        spec.flow_kind == BoundaryKind::no_slip_wall) {
+    if (external_patch_inlet && spec.flow_kind == BoundaryKind::velocity_inlet) {
+      momentum_source = BoundaryValueSource::resolved_vector;
+    } else if (spec.flow_kind == BoundaryKind::velocity_inlet ||
+               spec.flow_kind == BoundaryKind::moving_wall ||
+               spec.flow_kind == BoundaryKind::no_slip_wall) {
       momentum_source = BoundaryValueSource::compiled_vector;
     } else if (face_plan.flow_kernel ==
                    BoundaryFlowKernel::mass_flow_constraint ||
@@ -919,14 +928,6 @@ Status compile_local_plan(const ValidatedModel& model,
           (spec.flow_kind == BoundaryKind::pressure_outlet ||
            spec.flow_kind == BoundaryKind::nscbc_outlet) &&
           spec.allow_backflow;
-      const bool external_patch_inlet =
-          spec.flow_kind == BoundaryKind::mass_flow_inlet &&
-          model.patch_inlets &&
-          std::any_of(model.patch_inlets->patches.begin(),
-                      model.patch_inlets->patches.end(),
-                      [index](const PatchInletSpec& inlet) {
-                        return !inlet.immersed && inlet.face == index;
-                      });
       plan.scalar_backflow_targets[parameter] = scalar.backflow_value;
       const BoundaryRelation relation =
           conditional_backflow ? BoundaryRelation::convective

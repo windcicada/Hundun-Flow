@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
-// Cold-only imported geometry and inlet binding. See the GTMC port ledger.
+// Cold-only imported geometry, velocity windows and inlet binding.
 #pragma once
 
 #include "ibm.hpp"
@@ -66,8 +66,9 @@ inline Status read_case_binary(const std::filesystem::path& root,
 
 struct CompiledPatchInlets {
   std::vector<PatchInletSpec> patches;
-  // -1 denotes zero inlet velocity outside all labelled supports on a face
-  // which is explicitly partitioned by patches. Other faces retain the old BC.
+  // Outside the selected supports -1 means the parent velocity for
+  // inline windows, zero velocity for labelled mass-flow ports.
+  bool velocity_windows{};
   std::array<std::vector<std::int32_t>, 6U> face_patch;
   std::vector<double> global_area;
   std::vector<double> inlet_enthalpy;
@@ -96,9 +97,11 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
       spec.patches.empty() || spec.patches.size() > 256U)
     return {StatusCode::invalid_plan, 15905U};
   std::vector<std::uint8_t> raw;
-  Status status = read_case_binary(root, spec.labels_file, count * 4U,
-                                  spec.labels_fingerprint, raw);
-  if (!status) return status;
+  Status status{};
+  if (!spec.windows()) {
+    status = read_case_binary(root, spec.labels_file, count * 4U, spec.labels_fingerprint, raw);
+    if (!status) return status;
+  }
   const auto label_at = [&](Int3 p) -> std::int64_t {
     const std::size_t offset = patch_flat(cells, p) * 4U;
     std::uint32_t value = 0U;
@@ -126,6 +129,7 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
   };
   CompiledPatchInlets plan;
   plan.patches = spec.patches;
+  plan.velocity_windows = spec.windows();
   plan.global_area.assign(spec.patches.size(), 0.0);
   plan.local_capacity.assign(spec.patches.size(), 0.0);
   plan.global_capacity.assign(spec.patches.size(), 0.0);
@@ -136,11 +140,13 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
   std::array<double, 6U> face_mass{};
   for (std::size_t i = 0U; i < spec.patches.size(); ++i) {
     const auto& p = spec.patches[i];
-    if (p.face >= 6U || p.label <= 0 || !(p.boundary.mass_flow_rate > 0.0))
+    if (p.face >= 6U || p.label <= 0 ||
+        (spec.windows() ? (p.immersed || p.boundary.flow_kind != BoundaryKind::velocity_inlet)
+                        : !(p.boundary.mass_flow_rate > 0.0)))
       return {StatusCode::invalid_plan, 15905U};
     if (!p.immersed) {
       const auto& parent = model.boundaries[p.face];
-      if (parent.flow_kind != BoundaryKind::mass_flow_inlet ||
+      if (parent.flow_kind != p.boundary.flow_kind ||
           parent.thermal_kind != p.boundary.thermal_kind ||
           parent.scalars.size() != p.boundary.scalars.size())
         return {StatusCode::invalid_case, 15906U};
@@ -180,6 +186,40 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
     plan.inlet_density[i] = p.boundary.pressure / (gas * p.boundary.temperature);
     if (!(plan.inlet_density[i] > 0.0) || !std::isfinite(plan.inlet_density[i]))
       return {StatusCode::invalid_case, 15906U};
+  }
+  if (spec.windows()) {
+    // The two tangents use boundary_flat order. Clip each rectangle
+    // directly to the owned face instead of scanning a global 3-D field.
+    const std::array<Span<const double>,3> widths{geometry.x().widths(),
+        geometry.y().widths(),geometry.z().widths()};
+    for (std::size_t i=0; i<spec.patches.size(); ++i) {
+      const auto& inlet=spec.patches[i];
+      const unsigned f=inlet.face, d=f/2U, u=d==0?1:0, v=d==2?1:2;
+      const auto& b=inlet.window;
+      if (b[0]<0 || b[1]<0 || b[2]<=b[0] || b[3]<=b[1] ||
+          b[2]>component(cells,u) || b[3]>component(cells,v))
+        return {StatusCode::invalid_case,15908U};
+      double du=0., dv=0.;
+      for (int j=b[0]; j<b[2]; ++j) du+=widths[u].data[j];
+      for (int j=b[1]; j<b[3]; ++j) dv+=widths[v].data[j];
+      plan.global_area[i]=du*dv;
+      const int plane=f%2U ? component(cells,d)-1 : 0;
+      if (plane<component(local.begin,d) ||
+          plane>=component(local.begin,d)+component(local.cells,d)) continue;
+      const int u0=component(local.begin,u), v0=component(local.begin,v);
+      const int nu=component(local.cells,u), nv=component(local.cells,v);
+      for (int y=std::max(0,b[1]-v0); y<std::min(nv,b[3]-v0); ++y)
+        for (int x=std::max(0,b[0]-u0); x<std::min(nu,b[2]-u0); ++x) {
+          const Int3 p=d==0 ? Int3{plane,u0+x,v0+y} :
+                       d==1 ? Int3{u0+x,plane,v0+y} : Int3{u0+x,v0+y,plane};
+          auto& entry=plan.face_patch[f][std::size_t(y)*nu+x];
+          if (entry!=-1 || (topology && !topology->is_fluid_global(p)))
+            return {StatusCode::invalid_case,15908U};
+          entry=static_cast<std::int32_t>(i);
+        }
+    }
+    out=std::move(plan);
+    return {};
   }
   for (unsigned face = 0U; face < 6U; ++face)
     if (!plan.face_patch[face].empty() &&

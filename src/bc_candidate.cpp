@@ -608,11 +608,15 @@ Status prepare_physical_boundary_flux(
             return false;
           }
           if (face_plan->flow_kind == BoundaryKind::velocity_inlet) {
-            const Real3 prescribed = vector_parameter(
+            const auto& membership = impl.face_patch[static_cast<std::size_t>(face)];
+            const auto region = membership.empty() ? -1
+                : membership[boundary_flat(face, cells, face_index)];
+            const auto* window = region < 0 ? nullptr : &impl.mass_flow_patches[region];
+            const Real3 prescribed = window ? window->velocity : vector_parameter(
                 *impl.boundary, face_plan->flow_parameter, false, false);
             ThermoState thermo;
             local = configured_thermo(face, *face_plan, owner, false,
-                                      prescribed, nullptr, thermo);
+                                      prescribed, window, thermo);
             const double value =
                 local ? thermo.rho * component(prescribed, axis) * face_area
                       : 0.0;
@@ -762,13 +766,14 @@ Status prepare_physical_boundary_flux(
       {result.global_mass_target.data(), result.global_mass_target.size()});
   if (!local) return local;
 
-  if (!impl.mass_flow_patches.empty()) {
+  if (!impl.patch_local_capacity.empty()) {
     local = reductions.checked_sum(
         {impl.patch_local_capacity.data(), impl.patch_local_capacity.size()},
         {impl.patch_global_capacity.data(), impl.patch_global_capacity.size()});
     if (!local) return local;
-    for (const double capacity : impl.patch_global_capacity)
-      if (!finite_positive(capacity))
+    for (std::size_t i=0; i<impl.patch_global_capacity.size(); ++i)
+      if (impl.mass_flow_patches[i].mass_flow_rate > 0. &&
+          !finite_positive(impl.patch_global_capacity[i]))
         return {StatusCode::numerical_failure, kCandidateBoundaryNumerical};
   }
 
@@ -1028,7 +1033,7 @@ Status PressureEnergyCandidateBoundaryFinalizer::bind(
     for (std::size_t i = 0U; i < binding.mass_flow_patches.size; ++i) {
       const auto& p = binding.mass_flow_patches.data[i];
       const auto slot = static_cast<std::size_t>(p.face);
-      if (slot >= 6U || !finite_positive(p.mass_flow_rate) ||
+      if (slot >= 6U || !std::isfinite(p.mass_flow_rate) ||
           !std::isfinite(p.direction.x) || !std::isfinite(p.direction.y) ||
           !std::isfinite(p.direction.z) ||
           (p.temperature != 0.0 &&
@@ -1043,8 +1048,14 @@ Status PressureEnergyCandidateBoundaryFinalizer::bind(
       }
       const BoundaryFacePlan* plan = nullptr;
       local_valid &= static_cast<bool>(binding.boundary->face(p.face, plan));
-      if (!plan || plan->flow_kind != BoundaryKind::mass_flow_inlet ||
-          outward_sign(slot % 2U != 0U) * component(p.direction,
+      const bool velocity = plan && plan->flow_kind == BoundaryKind::velocity_inlet;
+      if (!plan || (velocity
+              ? (p.mass_flow_rate != 0. || !finite_positive(p.temperature) ||
+                 !std::isfinite(p.velocity.x) || !std::isfinite(p.velocity.y) ||
+                 !std::isfinite(p.velocity.z))
+              : (plan->flow_kind != BoundaryKind::mass_flow_inlet ||
+                 !finite_positive(p.mass_flow_rate))) ||
+          outward_sign(slot % 2U != 0U) * component(velocity ? p.velocity : p.direction,
               static_cast<CartesianAxis>(slot / 2U)) >= 0.0) {
         local_valid = false;
         break;
@@ -1055,6 +1066,11 @@ Status PressureEnergyCandidateBoundaryFinalizer::bind(
       patch_collective = mix(patch_collective, double_bits(p.direction.x));
       patch_collective = mix(patch_collective, double_bits(p.direction.y));
       patch_collective = mix(patch_collective, double_bits(p.direction.z));
+      if (velocity) {
+        patch_collective = mix(patch_collective, double_bits(p.velocity.x));
+        patch_collective = mix(patch_collective, double_bits(p.velocity.y));
+        patch_collective = mix(patch_collective, double_bits(p.velocity.z));
+      }
       patch_collective = mix(patch_collective, double_bits(p.temperature));
       patch_collective = mix(patch_collective, p.independent_species.size);
       for (std::size_t species = 0U; species < p.independent_species.size;
@@ -1131,8 +1147,10 @@ Status PressureEnergyCandidateBoundaryFinalizer::bind(
           5U + binding.thermodynamics->independent_species_count());
       candidate->composition.resize(
           binding.thermodynamics->independent_species_count());
-      candidate->patch_local_capacity.resize(binding.mass_flow_patches.size);
-      candidate->patch_global_capacity.resize(binding.mass_flow_patches.size);
+      if (std::any_of(patch_targets.begin(), patch_targets.end(), [](double x){return x>0.;})) {
+        candidate->patch_local_capacity.resize(binding.mass_flow_patches.size);
+        candidate->patch_global_capacity.resize(binding.mass_flow_patches.size);
+      }
       for (std::size_t i = 0U; i < binding.mass_flow_patches.size; ++i) {
         const auto& p = binding.mass_flow_patches.data[i];
         candidate->mass_flow_patches.push_back(p);

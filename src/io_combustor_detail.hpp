@@ -43,6 +43,19 @@ struct Face {
 
 inline constexpr const char* sides[]{"x-","x+","y-","y+","z-","z+"};
 
+struct InletPatch {
+  unsigned face{};
+  std::array<double,2> lower{}, upper{};
+  std::array<std::int32_t,4> window{};
+  State state;
+};
+
+struct Hierarchy {
+  int block_cells{};
+  bool refined{};
+  Int3 lower{},upper{};
+};
+
 struct SprayInput {
   SpraySpec plan;
   std::string vapor;
@@ -65,6 +78,8 @@ struct Setup {
   std::string axes_digest;
   double max_growth{1.};
   std::array<Face,6> faces{};
+  std::vector<InletPatch> patches;
+  Hierarchy hierarchy;
   double molecular_schmidt{}, turbulent_schmidt{};
   std::string transport;
   std::optional<SprayInput> spray;

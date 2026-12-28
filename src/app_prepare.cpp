@@ -11,7 +11,7 @@ namespace hundun::detail {
 namespace combustor {
 namespace {
 void output_map(std::ostream& out,const Setup& s) {
-  out<<R"(,"field_output":)"<<quote(s.spray && !s.pressure_based?"amr_view":"visit");
+  out<<R"(,"field_output":)"<<quote(s.hierarchy.block_cells?"amr_view":"visit");
   out<<R"(,"grid":{"cells":)";
   triple(out,s.cells);
   out<<R"(,"origin_m":)";
@@ -62,6 +62,17 @@ void write_common(const Setup& s,const Path& staging) {
   }
   meta<<'}';
   output_map(meta,s);
+  if(!s.patches.empty()) {
+    meta<<R"(,"inlet_patches":[)";
+    for(std::size_t k=0;k<s.patches.size();++k) {
+      const auto& p=s.patches[k];
+      const auto& b=p.window;
+      meta<<(k?",":"")<<R"({"id":)"<<k+1<<R"(,"side":)"<<quote(sides[p.face])
+          <<R"(,"stream":)"<<quote(p.state.stream)
+          <<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<"]}";
+    }
+    meta<<']';
+  }
   if(s.spray) {
     const auto& liquid=*s.spray;
     meta<<R"(,"spray":{"vapor":)"<<quote(liquid.vapor)

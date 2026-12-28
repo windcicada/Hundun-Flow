@@ -473,7 +473,7 @@ bool BoundaryPlan::has_thermophysical_inlet_face(CartesianFace selected) const n
       if (span.face==selected && span.stage==BoundaryStage::scalar && span.field==field.field)
         found=span.relation==BoundaryRelation::dirichlet &&
               (span.value_source==BoundaryValueSource::compiled_scalar ||
-               (kind==BoundaryKind::mass_flow_inlet &&
+               ((kind==BoundaryKind::mass_flow_inlet || kind==BoundaryKind::velocity_inlet) &&
                 span.value_source==BoundaryValueSource::resolved_scalar));
     if (!found) return false;
   }
@@ -525,7 +525,8 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
         span.value_source == BoundaryValueSource::resolved_scalar) {
       const BoundaryFacePlan* face = nullptr;
       if (boundary.face(span.face, face) && face && face->local_owner &&
-          face->flow_kind == BoundaryKind::mass_flow_inlet)
+          (face->flow_kind == BoundaryKind::mass_flow_inlet ||
+           face->flow_kind == BoundaryKind::velocity_inlet))
         resolved_inlet = true;
     }
   }

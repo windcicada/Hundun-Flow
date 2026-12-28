@@ -265,7 +265,7 @@ bool read_boundary(WireReader& reader, BoundaryFaceSpec& face) {
 bool read_patch_inlets(WireReader& reader, PatchInletsSpec& value) {
   std::string path;
   std::uint16_t count = 0U;
-  if (!reader.text(path) || !valid_direct_name(path, ".d", value.labels_file) ||
+  if (!reader.text(path) || (!path.empty() && !valid_direct_name(path, ".d", value.labels_file)) ||
       !reader.u64(value.labels_fingerprint) ||
       !reader.u16(count) || count == 0U || count > 256U)
     return false;
@@ -276,6 +276,8 @@ bool read_patch_inlets(WireReader& reader, PatchInletsSpec& value) {
         !reader.byte(immersed) || immersed > 1U ||
         !read_boundary(reader, patch.boundary))
       return false;
+    if (value.windows())
+      for (auto& n : patch.window) if (!reader.i32(n)) return false;
     patch.immersed = immersed != 0U;
     value.patches.push_back(std::move(patch));
   }
@@ -703,7 +705,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         (cfl_band_wire && !read_cfl_band(reader, model.time)) ||
         !valid_fuels(model) || !unique_reference_paths(model) ||
         model.data_files.size() + (model.spray ? 1U : 0U) +
-                (model.patch_inlets ? 1U : 0U) +
+                (model.patch_inlets && !model.patch_inlets->windows() ? 1U : 0U) +
                 (model.immersed_boundary && model.immersed_boundary->marker_file ? 1U : 0U) +
                 (model.reaction.representation ==
                          ReactionSpec::Representation::direct_cantera
