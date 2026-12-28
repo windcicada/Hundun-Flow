@@ -203,6 +203,8 @@ class GasHierarchy final : public ax::AmrCore {
     int count{};
     double cap{},candidate{},elapsed{},transport{},mixing{},retry{};
     double chemistry[2]{},waiting[2]{};
+    double assign{},scatter{},gather{};
+    std::uint64_t remote{};
     double exchange{},flux{},sync{},reduce{},regrid{};
   } profile;
   std::string cost_row(std::uint64_t step,double time,double output,bool header) const;
@@ -211,6 +213,14 @@ class GasHierarchy final : public ax::AmrCore {
   std::vector<GasConserved> reactors;
   std::vector<double> composition;
   bool chemistry(double dt,bool first);
+#ifndef AMREX_USE_GPU
+  // This layout belongs only to the CV batches. The grid, random fields
+  // and checkpoint always keep their original owners.
+  ax::Vector<double> batch_work;
+  std::unique_ptr<ax::MultiFab> distributed;
+  void assign_reactors(bool changed);
+  void copy_reactors(ax::MultiFab&,const ax::MultiFab&,bool gather);
+#endif
 #ifdef AMREX_USE_GPU
   GasCaloric caloric{};
   ax::Gpu::DeviceVector<GasCaloric::Polynomial> table;

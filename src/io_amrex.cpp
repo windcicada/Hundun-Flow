@@ -125,7 +125,7 @@ std::string GasHierarchy::cost_row(std::uint64_t step,double time,double output,
         out<<",react_"<<l<<'_'<<h<<"_s,samples_"<<l<<'_'<<h
            <<",active_"<<l<<'_'<<h<<",rhs_"<<l<<'_'<<h;
     }
-    out<<'\n';
+    out<<",react_assign_s,react_scatter_s,react_gather_s,react_remote\n";
   }
   out<<std::setprecision(17)<<step<<','<<time<<','<<run.rank<<','<<p.count<<','
      <<p.cap<<','<<p.candidate<<','<<run.step.dt<<','
@@ -138,7 +138,7 @@ std::string GasHierarchy::cost_row(std::uint64_t step,double time,double output,
     for(const auto& h:l.chemistry)
       out<<','<<h.seconds<<','<<h.cells<<','<<h.active<<','<<h.rhs;
   }
-  out<<'\n';
+  out<<','<<p.assign<<','<<p.scatter<<','<<p.gather<<','<<p.remote<<'\n';
   return out.str();
 }
 

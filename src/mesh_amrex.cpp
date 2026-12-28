@@ -417,6 +417,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       const double all=boxArray(0).numPts();
       const double fine=finestLevel()?boxArray(1).numPts():0.;
       const double occupied=finestLevel()?fine*all/Geom(1).Domain().numPts():0.;
+      [[maybe_unused]] const auto previous_layout=revision;
       const auto status=adapt(index,control.time_s+dt);
       if(!status) {
         // The previous layout is still installed, including its accepted gas.
@@ -425,6 +426,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
         return status;
       }
 #ifndef AMREX_USE_GPU
+      if(reacting) assign_reactors(previous_layout!=revision);
       if(input.amr.spray.vapor>=0) std::swap(spray,flight);
       if(input.amr.pdf.coast) input.amr.pdf.stream=pdf.next;
       if(section>=0) {
