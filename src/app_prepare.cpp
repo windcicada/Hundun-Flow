@@ -100,7 +100,9 @@ void write_common(const Setup& s,const Path& staging) {
           <<R"(,"oxidizer_stream":)"<<quote(mix.oxidizer)
           <<R"(,"equivalence_ratio":)"<<mix.phi
           <<R"(,"stoich_oxidizer_fuel_mass_ratio":)"<<mix.stoich_ratio
-          <<R"(,"fuel_stream_mass_fraction":)"<<mix.fuel_fraction<<'}';
+          <<R"(,"fuel_stream_mass_fraction":)"<<mix.fuel_fraction;
+      if(mix.split_kg_s>0.) meta<<R"(,"split_target_kg_s":)"<<mix.split_kg_s;
+      meta<<'}';
       initial_pair=false;
     }
     meta<<'}';
@@ -181,6 +183,8 @@ void write_common(const Setup& s,const Path& staging) {
       if(p.state.supply)
         meta<<R"(,"target_kg_s":)"<<p.state.supply->rate_kg_s
             <<R"(,"mass_flux_kg_m2_s":)"<<p.state.supply->flux_kg_m2_s;
+      if(p.state.supply && !p.state.supply->split_from.empty())
+        meta<<R"(,"split_from":)"<<quote(p.state.supply->split_from);
       meta<<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<"]}";
     }
     meta<<']';

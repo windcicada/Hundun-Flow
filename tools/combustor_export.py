@@ -77,7 +77,7 @@ def write_mesh(grid, output):
         os.link(stage, output)
 
 
-def export(case, run, source, output, step=None, species=()):
+def export(case, run, source, output, step=None, species=(), *, mixture=None):
     if output.exists():
         raise FileExistsError(output)
     meta = json.loads((case / "material.json").read_text(encoding="utf-8"))
@@ -94,6 +94,8 @@ def export(case, run, source, output, step=None, species=()):
     fluid = np.zeros(n, dtype=np.uint8)
     fields = {key: np.full((n, 3) if key == "velocity_m_s" else n, np.nan)
               for key in meta["visit"] if key != "mass_fractions"}
+    if mixture is not None:
+        fields["bilger_z"] = np.full(n, np.nan)
     fractions = {name: np.full(n, np.nan) for name in names}
 
     def collect(ijk, part):
@@ -108,7 +110,7 @@ def export(case, run, source, output, step=None, species=()):
         for name, dst in fractions.items():
             dst[ids] = part["mass_fractions"][name]
 
-    stats = inventory(case, run, step, on_piece=collect)
+    stats = inventory(case, run, step, on_piece=collect, mixture=mixture)
     if int(fluid.sum()) != stats["cells"]:
         raise ValueError("incomplete cell assignment")
     cell = mesh.grid.GetCellData()
@@ -124,6 +126,10 @@ def export(case, run, source, output, step=None, species=()):
         attach(data, key, info[key])
     attach(data, "mesh_sha256", info["sha256"])
     attach(data, "mechanism_sha256", meta["mechanism_sha256"])
+    if mixture is not None:
+        attach(data, "bilger_reference", mixture)
+        for key in ("fuel_stream", "oxidizer_stream"):
+            attach(data, key, meta["premixes"][mixture][key])
     write_mesh(mesh.grid, output)
     return stats
 
@@ -135,12 +141,13 @@ def main():
     parser.add_argument("source", type=Path, help="original input mesh")
     parser.add_argument("--output", type=Path, required=True, help="new VTK XML file")
     parser.add_argument("--step", type=int, help="defaults to the last indexed frame")
+    parser.add_argument("--mixture", help="stream pair for Bilger mixture fraction")
     select = parser.add_mutually_exclusive_group()
     select.add_argument("--species", nargs="+", default=[], help="gas species, in mechanism spelling")
     select.add_argument("--all-species", action="store_true")
     args = parser.parse_args()
     result = export(args.case, args.run, args.source, args.output, args.step,
-                    None if args.all_species else args.species)
+                    None if args.all_species else args.species, mixture=args.mixture)
     print(args.output, json.dumps({k: result[k] for k in
           ("solver", "step", "time_s", "input_check", "cells", "volume_m3", "mass_kg")}, allow_nan=False))
 

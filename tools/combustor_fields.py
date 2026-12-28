@@ -218,6 +218,8 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
         rule = dict(type="inlet", stream=patch["stream"])
         if "zone" in patch:
             rule["zone"] = patch["zone"]
+        if "split_from" in patch:
+            rule["split_from"] = patch["split_from"]
         if "target_kg_s" in patch:
             rule["target_kg_s"] = patch["target_kg_s"]
         expected[face, patch["id"]] = [area, rule]
@@ -279,7 +281,40 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
                 totals["error_kg_s"] = totals["net_in_kg_s"] - totals["target_kg_s"]
             result["inlet_zones"].append(dict(face=face, zone=zone, stream=rows[0]["stream"],
                                               patches=[r["patch"] for r in rows], **totals))
+    for key, mix in meta.get("premixes", {}).items():
+        if "split_target_kg_s" not in mix:
+            continue
+        rows = [row for row in entries if row.get("split_from") == key]
+        target = mix["split_target_kg_s"]
+        if not math.isclose(math.fsum(r["target_kg_s"] for r in rows), target, rel_tol=1.e-12):
+            raise ValueError(f"missing split inlets for {key}")
+        fuel, oxidizer = (math.fsum(r["net_in_kg_s"] for r in rows if r["stream"] == mix[src])
+                          for src in ("fuel_stream", "oxidizer_stream"))
+        reverse = math.fsum(r["out_kg_s"] for r in rows)
+        phi = None
+        if fuel > 0. and oxidizer > 0. and not reverse:
+            phi = mix["stoich_oxidizer_fuel_mass_ratio"] * fuel / oxidizer
+        result.setdefault("split_inlets", {})[key] = dict(
+            target_kg_s=target, net_in_kg_s=fuel+oxidizer, error_kg_s=fuel+oxidizer-target,
+            fuel_net_in_kg_s=fuel, oxidizer_net_in_kg_s=oxidizer, reverse_kg_s=reverse,
+            target_equivalence_ratio=mix["equivalence_ratio"], equivalence_ratio=phi)
     return result
+
+
+def bilger_reference(meta, key):
+    """Use exactly the same two streams and mechanism ordering as the prepared inlet."""
+    if key not in meta.get("premixes", {}):
+        raise ValueError(f"expected a prepared stream pair for mixture fraction: {key}")
+    mix = meta["premixes"][key]
+    weights = meta["oxygen_demand_kmol_atoms_kg"]
+    if len(weights) != len(meta["species"]):
+        raise ValueError("oxygen demand and species layout differ")
+    terms = [(k, w) for k, w in zip(meta["species"], weights) if w]
+    endpoints = [mix[s] for s in ("fuel_stream", "oxidizer_stream")]
+    fuel, ox = (math.fsum(w * meta["streams"][s][k] for k, w in terms) for s in endpoints)
+    if not ox < 0. < fuel:
+        raise ValueError("invalid fuel or oxidizer oxygen demand")
+    return terms, fuel, ox
 
 
 def check_inputs(case, meta, folders):
@@ -322,7 +357,7 @@ def check_inputs(case, meta, folders):
 
 
 def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run=None,
-              balance_from=None, *, on_piece=None):
+              balance_from=None, *, on_piece=None, mixture=None):
     """Accumulate owned gas cells. A reader may consume each part before it is released."""
     meta = json.loads((case / "material.json").read_text(encoding="utf-8"))
     binding = check_inputs(case, meta, (run, spray_run, ports_run, exchange_run))
@@ -346,6 +381,9 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
                    input_check=binding,
                    partitions=len(paths), cells=0, volume_m3=0., mass_kg=0.,
                    sum_y_max_error=0., ranges={}, species={})
+    if mixture is not None:
+        terms, beta_f, beta_o = bilger_reference(meta, mixture)
+        z_mass = 0.
     for path in paths:
         data = read_piece(path, meta)
         ijk, volume = cell_indices(data.pop("xyz_m"), nodes)
@@ -356,6 +394,16 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
         mass = data["density_kg_m3"] * volume
         if any(np.any(data[key] <= 0.) for key in ("temperature_k", "pressure_pa", "density_kg_m3")):
             raise ValueError(f"invalid thermodynamic state in {path}")
+        if mixture is not None:
+            # Keep the unbounded value. A pilot or the initial state need
+            # not be on the mixing line between the two chosen endpoints.
+            z = np.zeros_like(mass, dtype=np.float64)
+            for k, weight in terms:
+                z += weight * data["mass_fractions"][k]
+            z -= beta_o
+            z /= beta_f - beta_o
+            data["bilger_z"] = z
+            z_mass += float(np.sum(z * mass))
         if on_piece is not None:
             on_piece(ijk, data)
         summary["volume_m3"] += float(volume.sum())
@@ -376,6 +424,9 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
         summary["solid_cells"] = seen.size - active_count
     if np.count_nonzero(seen) != active_count or summary["cells"] != active_count:
         raise ValueError("incomplete or duplicate fluid cell coverage")
+    if mixture is not None:
+        summary["mixture_fraction"] = dict(reference=mixture,
+                                           mass_weighted_mean=z_mass/summary["mass_kg"])
     if "element_mass_fractions" in meta or exchange_run is not None:
         if __package__:
             from .combustor_balance import element_mass, exchange
@@ -405,10 +456,12 @@ if __name__ == "__main__":
     cli.add_argument("case", type=Path)
     cli.add_argument("run", type=Path)
     cli.add_argument("--step", type=int)
+    cli.add_argument("--mixture", help="stream pair for Bilger mixture fraction")
     cli.add_argument("--spray-run", type=Path, help="native directory with accepted droplets and feeds")
     cli.add_argument("--ports-run", type=Path, help="native directory with ports.csv")
     cli.add_argument("--exchange-run", type=Path, help="native directory with species_step.csv")
     cli.add_argument("--balance-from", type=int, help="earlier saved step for an interval budget")
     args = cli.parse_args()
     print(json.dumps(inventory(args.case, args.run, args.step, args.spray_run, args.ports_run,
-                               args.exchange_run, args.balance_from), indent=2, allow_nan=False))
+                               args.exchange_run, args.balance_from, mixture=args.mixture),
+                     indent=2, allow_nan=False))

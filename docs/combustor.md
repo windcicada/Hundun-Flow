@@ -305,6 +305,35 @@ mpiexec -n 2 /path/to/hundun run demo/density --config demo/density/run.json
 - 两种算法各自求静压和速度。压力基用当前面压、静温与组成求密度。密度基用内侧传出的声学特征求静压。适用于法向亚声速的单向进气，不在达到声速时截短给定流量。气体的对流质量通量相同，压力、湍流扩散和下游燃烧仍可能不同。
 - 用 [端口记录](#按入口和出口核对质量流量)查看 `target_kg_s` 和 `error_kg_s`。误差等于实际净流入减目标。分区目标由各窗口合计，整面目标包含各分区。不能再把两行相加。
 
+### 燃料和氧化剂分开进气
+
+要改燃料而保持总流量与供气当量比，可以用[上面的两股气体](#直接给出燃料组成和当量比)定义一个名为 `overall` 的参考组成。它在 `streams` 中使用 `fuel_stream`、`oxidizer_stream` 与 `equivalence_ratio`。将下列字段放在算例顶层，指定两者合计的流量，单位 kg/s。
+
+```json
+"split_inlets":{"overall":{"mass_flow_rate_kg_per_s":0.000194}}
+```
+
+在相应的两个入口或同侧的不同入口区使用以下状态。第一个区域只进氧化剂，第二个区域只进燃料。例中二者都在 `x-` 面。入口不再重复指定质量流量。
+
+```json
+{"stream":"oxidant","temperature_k":1450,"direction":[1,0,0],"split_from":"overall"}
+```
+
+```json
+{"stream":"fuel","temperature_k":1190,"direction":[1,0.12,-0.08],"split_from":"overall"}
+```
+
+若同一股气体分给多个区域，在各自的入口状态中加 `share`，给出该区域分得的比例。燃料和氧化剂的份额各自合计为一，省略时该区占整股。一个面上同一区号的所有窗口只分一次，按实际开口面积分配。流股内的稀释剂也计入流量。以 70% 甲烷、30% 氢气的摩尔配比为例，φ 为 0.8 时，0.194 g/s 分为 0.00826147 g/s 燃料和 0.18573853 g/s 氧化剂。`initial.stream` 仍需给出，它可以与供气组成不同。
+
+```bash
+python3 tools/combustor_fields.py pressure pressure-out --ports-run pressure-out --mixture overall
+python3 tools/combustor_export.py pressure pressure-out volume.vtu --output field.vtu --mixture overall --species H2 CH4 O2
+```
+
+`ports.split_inlets` 从已接受的面通量还原供气当量比。任一股净流量非正或相应入口有反向流出时，保留正反流量并把反算的当量比记为 `null`。显示的当量比只针对同一组进气。
+
+`--mixture` 指向一对已定义的端点，也适用于预混进气。混合分数 `Z = (β − β_o)/(β_f − β_o)` 用全部气相物种计算，保留真实范围。`ranges.bilger_z` 和 `mixture_fraction.mass_weighted_mean` 分别给出范围和质量加权平均。原网格结果用 `HF_bilger_z` 表示，端点名写入 FieldData。其他燃料、引燃气、喷雾或差异扩散都可能使两股气体的简单混合关系失效。不能把 Z 直接理解为未反应燃料质量分数。
+
 ## 在同一入口指定多股气流
 
 以 12 × 12 × 8 个边长 1 mm 的网格为例，原点位于 (0, 0, 0)。把 `initial` 设为与下方空气入口相同的状态。保留原有 `air`，将 `premix` 换成两股流。主燃料 `fuel` 按质量比给出 `{"basis":"mass","composition":{"H2":7,"N2":93},"combustibles":["H2"]}`，引燃气 `pilot` 按摩尔比给出 `{"basis":"mole","composition":{"H2":1,"N2":9},"combustibles":["H2"]}`。将 `boundaries` 中的 `x-` 值改为下列对象。

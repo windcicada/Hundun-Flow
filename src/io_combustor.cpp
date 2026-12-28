@@ -337,15 +337,32 @@ void initial_regions(Value list,const CartesianMeshSpec& mesh,Setup& s) {
 
 State state(Value obj,const Setup& s,const std::string& id,bool inlet=false) {
   State q;
-  if(inlet && yyjson_obj_get(obj,"mass_flow_rate_kg_per_s")) {
+  const bool split=inlet && yyjson_obj_get(obj,"split_from");
+  if(split || (inlet && yyjson_obj_get(obj,"mass_flow_rate_kg_per_s"))) {
     auto& source=q.supply.emplace();
     auto& u=source.direction;
-    require(object_has_exact_keys(obj,{"temperature_k","stream","direction","mass_flow_rate_kg_per_s"}) &&
+    const bool keys=split ?
+        (object_has_exact_keys(obj,{"temperature_k","stream","direction","split_from"}) ||
+         object_has_exact_keys(obj,{"temperature_k","stream","direction","split_from","share"})) :
+        object_has_exact_keys(obj,{"temperature_k","stream","direction","mass_flow_rate_kg_per_s"});
+    require(keys &&
             parse_real3(yyjson_obj_get(obj,"direction"),u),"invalid mass flow inlet at "+id);
     const double norm=std::hypot(u.x,u.y,u.z);
     require(norm>0. && std::isfinite(norm),"invalid flow direction at "+id);
     u={u.x/norm,u.y/norm,u.z/norm};
-    source.rate_kg_s=positive(obj,"mass_flow_rate_kg_per_s");
+    if(split) {
+      source.split_from=label(obj,"split_from");
+      auto it=s.premixes.find(source.split_from);
+      require(it!=s.premixes.end() && it->second.split_kg_s>0.,
+              "unknown split inlet "+source.split_from);
+      const auto& mix=it->second;
+      const auto stream=label(obj,"stream");
+      const double share=yyjson_obj_get(obj,"share")?positive(obj,"share"):1.;
+      require(share<=1. && (stream==mix.fuel || stream==mix.oxidizer),
+              "expected a share of a fuel or oxidizer stream in "+source.split_from);
+      source.rate_kg_s=share*(stream==mix.fuel?mix.fuel_kg_s():mix.oxidizer_kg_s());
+      require(source.rate_kg_s>0.,"unrepresentable split inlet rate");
+    } else source.rate_kg_s=positive(obj,"mass_flow_rate_kg_per_s");
     // Only a reference for evaluating (rho,p) at fixed T,Y. The solved
     // face pressure is supplied by the flow, never by the mass inlet.
     q.pressure=s.initial.pressure;
@@ -441,7 +458,7 @@ Setup read_setup(const Path& input,const Path& staging) {
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
           only_keys(root,{"units","solver","mechanism","chemistry","mesh","streams",
-                          "initial","initial_regions","boundaries","transport","pressure","spray","amr","run","obstacles","turbulence"}) &&
+                          "initial","initial_regions","boundaries","split_inlets","transport","pressure","spray","amr","run","obstacles","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   const auto route=label(root,"solver");
@@ -450,7 +467,18 @@ Setup read_setup(const Path& input,const Path& staging) {
   GasMechanism gas;
   material(yyjson_obj_get(root,"mechanism"),input.parent_path(),staging,s,gas);
   mixtures(yyjson_obj_get(root,"streams"),s);
-  prepare_mixtures(s,gas.provider()->gas_identity());
+  if(!s.premixes.empty()) prepare_mixtures(s,gas.provider()->gas_identity());
+  if(auto* split=yyjson_obj_get(root,"split_inlets")) {
+    require(yyjson_is_obj(split) && yyjson_obj_size(split),"expected named split inlets");
+    std::size_t i{},n{};
+    Value key{},value{};
+    yyjson_obj_foreach(split,i,n,key,value) {
+      auto it=s.premixes.find(name(key));
+      require(it!=s.premixes.end() && object_has_exact_keys(value,{"mass_flow_rate_kg_per_s"}),
+              "each split inlet must reference a mixture and give its total mass flow");
+      it->second.split_kg_s=positive(value,"mass_flow_rate_kg_per_s");
+    }
+  }
   s.initial=state(yyjson_obj_get(root,"initial"),s,"initial");
   CartesianMeshSpec mesh;
   grid(yyjson_obj_get(root,"mesh"),input.parent_path(),staging,s,mesh);

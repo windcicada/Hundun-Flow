@@ -24,7 +24,7 @@
 
 | 要增加的能力 | 共用的定义和计算 | 求解器各自保留的工作 |
 | --- | --- | --- |
-| 新气相和流股 | [气相绑定](../src/chem_material.cpp)解析物种、分子量、元素和闭合物种。[配比](../src/data_feed_detail.hpp)按质量或摩尔基转换。外层按输运顺序传递，闭合物种在末尾。 | 热力学状态反演分别服从焓、压力和守恒总能。热力学表须与机理、物种序和参考态一致。 |
+| 新气相和流股 | [气相绑定](../src/chem_material.cpp)解析物种、分子量、元素和闭合物种。[配比](../src/data_feed_detail.hpp)按质量或摩尔基转换。[氧需求](../src/chem_stoich_detail.hpp)用于筛选和[端点配气](../src/io_mixture.cpp)。同一对流股用于按当量比分配供量与读回 Bilger 混合分数。外层按输运顺序传递，闭合物种在末尾。 | 热力学状态反演分别服从焓、压力和守恒总能。热力学表须与机理、物种序和参考态一致。 |
 | 反应与物性 | [气相查询](../src/chem_material_detail.hpp)及 [Cantera 后端](../src/chem_cantera.cpp)提供物性与反应速率，控制量由 `GasTolerances` 传入。 | [压力基源项](../src/chem_source_detail.hpp)与[定容积分](../src/chem_volume.cpp)各自决定反应器约束和时间区间。 |
 | 网格、起始区及进出口 | [坐标面](../src/mesh_plane_detail.hpp)、[流体标记](../src/io_obstacles.cpp)、[有效开口与质量通量](../src/io_inlet.cpp)统一定位。流股和绝对压力用 SI。 | 按各自的网格布局、压力修正或出射特征构造边界。积分时取已接受的通量和真实面积。 |
 | 湍流与扩散 | [涡黏性模型](../src/turb_model_detail.hpp)用速度梯度与滤波尺度计算。[施密特数闭合](../src/thermo_diffusion_detail.hpp)区分分子与湍流贡献。 | 速度梯度和面系数在对应离散位置求取。校正物种扩散并传递相应能量，避免重复施加湍流项。 |

@@ -41,11 +41,16 @@ struct Stream {
 struct Premix {
   std::string fuel,oxidizer;
   double phi{},stoich_ratio{},fuel_fraction{};
+  double split_kg_s{}; // only set for a separately metered pair of inlets
+
+  double fuel_kg_s() const { return split_kg_s*fuel_fraction; }
+  double oxidizer_kg_s() const { return split_kg_s*(stoich_ratio/(phi+stoich_ratio)); }
 };
 
 struct MassInlet {
   Real3 direction{};
   double rate_kg_s{}, flux_kg_m2_s{};
+  std::string split_from;
 };
 
 struct State {
