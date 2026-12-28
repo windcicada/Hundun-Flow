@@ -113,7 +113,7 @@ def check(folder):
     return pdf, used, loss, mixed
 
 
-def thermal_pair(work, args):
+def check_layers(work, args):
     """Identical fuel and pressure must not conceal an existing hot layer."""
     gas = setup()
     h = DX
@@ -129,10 +129,19 @@ def thermal_pair(work, args):
                boundaries={side: dict(type="periodic") for side in ("x-", "x+")})
     layers = [dict(lo_m=[i*h/2, 0., 0.], hi_m=[(i+1)*h/2, h, h],
                    state=dict(state, temperature_k=hot if i%2 else cold)) for i in range(8, 24)]
-    for name, regions in (("layers", layers), ("uniform", [])):
+    # Only the closure N2 has a jump above 0.03. Each explicitly
+    # transported species changes by at most 0.02.
+    def mixture(shift):
+        return dict(state, temperature_k=1550.,
+                    mass_fractions=dict(H2=.028, O2=.224+shift, AR=.01+shift, N2=.738-2*shift))
+
+    split = [dict(layer, state=mixture(.01 if i%2 else -.01)) for i, layer in enumerate(layers)]
+    cases = [("layers", state, layers, "thermal"), ("species", mixture(0.), split, "species"),
+             ("uniform", state, [], None)]
+    for name, background, regions, indicator in cases:
         case, out = work / (name+"-in"), work / name
         case.mkdir()
-        (case / "supersonic.json").write_text(json.dumps(dict(gas, regions=regions)))
+        (case / "supersonic.json").write_text(json.dumps(dict(gas, initial=background, regions=regions)))
         with (work / (name+".log")).open("w") as stream:
             subprocess.run([args.launcher, "-n", "2", str(args.binary.resolve()), "run",
                             str(case), "--output", str(out), "--steps", "1",
@@ -140,8 +149,11 @@ def thermal_pair(work, args):
                            stdout=stream, stderr=subprocess.STDOUT, check=True)
         first = rows(out / "regrid.csv")[0]
         if regions:
-            require(float(first["thermal"]) == .5 and float(first["coverage"]) >= .5,
-                    "hot subcells lost")
+            require(float(first[indicator]) == .5 and float(first["coverage"]) >= .5,
+                    f"{indicator} subcells lost")
+            if indicator == "species":
+                require(float(first["thermal"]) == 0. and float(first["protected"]) == 0.,
+                        "composition control not isolated")
             before, after = rows(out / "pdf_remap.csv")[:2]
             rate = float(before["rate_f_kg_s"])
             require(rate < 0. and math.isclose(rate, float(after["rate_f_kg_s"]), rel_tol=1.e-11),
@@ -167,7 +179,7 @@ def exercise(work, args):
             subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=True)
         return check(folder)
 
-    thermal_pair(work, args)
+    check_layers(work, args)
     pdf, fuel, loss, mixed = run(2, live, 0)
     resume, after, _, _ = run(1, rest, CHECKPOINT)
     require(math.isclose(fuel, after, rel_tol=1.e-11), "fuel budget after restart")

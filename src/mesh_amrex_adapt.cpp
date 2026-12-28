@@ -73,6 +73,44 @@ std::array<double,3> indicators_at(const ax::Array4<const double>& q,ax::IntVect
   }
   return peaks;
 }
+
+#ifndef AMREX_USE_GPU
+// In a reacting block the cell-average state may erase the variation
+// entirely. Use the same units as the coarse indicators. The input
+// channels of the temporary array are pressure, temperature and sound.
+std::array<double,3> sibling_jumps(const PdfArray& state,const ax::Array4<double>& tmp,
+                                   const ax::Box& box,int ns) {
+  auto span=[&](auto value,bool relative) {
+    double low=value(box.smallEnd()),high=low;
+    for(ax::BoxIterator it(box);it.ok();++it) {
+      const double x=value(it());
+      low=std::min(low,x);
+      high=std::max(high,x);
+    }
+    return relative?(high-low)/low:high-low;
+  };
+  std::array<double,3> peaks{};
+  peaks[0]=span([&](auto i){return state(i,0);},true);
+  for(int k:{0,1})
+    peaks[0]=std::max(peaks[0],span([&](auto i){return tmp(i,k);},true));
+  for(ax::BoxIterator a(box);a.ok();++a) {
+    const auto i=a();
+    for(ax::BoxIterator b(box);b.ok() && b()!=i;++b) {
+      const auto j=b();
+      const double speed=std::max(tmp(i,2),tmp(j,2));
+      for(int k=1;k<=3;++k) {
+        const double delta=state(i,k)/state(i,0)-state(j,k)/state(j,0);
+        peaks[1]=std::max(peaks[1],std::abs(delta)/speed);
+      }
+    }
+  }
+  for(int k=0;k<=ns;++k) {
+    const auto y=[&](auto i){return pdf_component(state,i,5,ns,k,state(i,0))/state(i,0);};
+    peaks[2]=std::max(peaks[2],span(y,false));
+  }
+  return peaks;
+}
+#endif
 }  // namespace
 
 void GasHierarchy::MakeNewLevelFromCoarse(int lev,double,const ax::BoxArray& ba,
@@ -164,7 +202,10 @@ bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
         } else if(!input.gas.recover(cell(a,i,{scratch.data(),ns}),value)) {failed=1;break;}
         if(l) {
           b(i)=v.pressure_pa;
-          if(input.grid.reaction) b(i,1)=v.temperature_k;
+          if(input.grid.reaction) {
+            b(i,1)=v.temperature_k;
+            b(i,2)=value.sound_speed;
+          }
           continue;
         }
         b(i,rho)=a(i,0);
@@ -182,21 +223,18 @@ bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
   if(failed) return false;
   if(finestLevel()) {
     const auto ratio=refRatio(0);
-    // The restricted mean can be uniform even across reacting hot and
-    // cold children. Give each sibling the same range so the existing
-    // restriction exchanges the jump with the owner of the coarse cell.
+    // Keep pressure in component zero. Copy the same three jumps to
+    // every sibling, so restriction transfers them to the parent owner
+    // without dilution or an extra exchange.
     if(input.grid.reaction) for(ax::MFIter m(child);m.isValid();++m) {
       const auto b=child.array(m);
+      const auto a=levels[1].state.const_array(m);
       const auto parents=ax::coarsen(m.validbox(),ratio);
       for(ax::BoxIterator it(parents);it.ok();++it) {
         const auto box=ax::refine(ax::Box(it(),it()),ratio);
-        double low=b(box.smallEnd(),1),high=low;
-        for(ax::BoxIterator j(box);j.ok();++j) {
-          low=std::min(low,b(j(),1));
-          high=std::max(high,b(j(),1));
-        }
-        const double jump=(high-low)/low;
-        for(ax::BoxIterator j(box);j.ok();++j) b(j(),1)=jump;
+        const auto jumps=sibling_jumps(a,b,box,width-5);
+        for(ax::BoxIterator j(box);j.ok();++j)
+          for(int k=0;k<3;++k) b(j(),1+k)=jumps[k];
       }
     }
     ax::average_down(child,mean,0,mean.nComp(),ratio);
@@ -241,7 +279,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
 #ifdef AMREX_USE_GPU
     constexpr int samples=1;
 #else
-    const int samples=input.grid.reaction?2:1;
+    const int samples=input.grid.reaction?4:1;
 #endif
     ax::MultiFab restricted(base.boxArray(),base.DistributionMap(),samples,0);
     if(!indicators(features,restricted)) return invalid;
@@ -279,7 +317,8 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
         if(input.grid.reaction && t>=GasReaction::minimum_k && t<=GasReaction::maximum_k)
           ++active[id];
         auto jumps=indicators_at(state,i,g,q.nComp());
-        if(covered && samples>1) jumps[0]=std::max(jumps[0],p(i,1));
+        if(covered && samples>1)
+          for(int k=0;k<3;++k) jumps[k]=std::max(jumps[k],p(i,1+k));
         for(int k=0;k<3;++k) if(jumps[k]>=plan.refine_jump) ++counts[k];
         const double jump=*std::max_element(jumps.begin(),jumps.end());
         if(jump>=plan.refine_jump) tiles.tag(i,radius,g,mark);
