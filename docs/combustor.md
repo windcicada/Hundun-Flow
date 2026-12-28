@@ -581,6 +581,15 @@ python3 -B tools/combustor_fields.py pressure pressure-out --step 2 --exchange-r
 python3 -B tools/combustor_fields.py density density-out --step 2 --exchange-run density-out --balance-from 1
 ```
 
+从第 1 步的检查点恢复到独立目录时，`--balance-run` 给出第一段的输出目录。下面的例子要求 `first` 保存第 1 步，`continued` 保存第 2 步及其接受增量。
+
+```bash
+python3 -B tools/combustor_fields.py chamber continued --step 2 \
+    --balance-from 1 --balance-run first --exchange-run continued --ports-run continued
+```
+
+两段均须带有与准备目录一致的 `case_inputs.json`。选择同一次计算的续算链，核查恢复时打印的检查点。输入相同和时间连续不能单独证明两次运行的历史相同。起始帧的库存取自早期目录，随后每一步增量都应在 `--exchange-run` 中，不能缺步。若两段均为带喷雾的固定网格输出，再加 `--spray-run continued`，旧段液滴也将从 `first` 读入。使用 `--balance-from 0` 读预置气相初场时省略 `--balance-run`。
+
 | 量 | 意义，单位均为 kg |
 | --- | --- |
 | `net_transport_kg` | 气相离散输运净流入，包含边界扩散和实际采用的通量修正。 |

@@ -449,10 +449,15 @@ def initial_inventory(case, meta, nodes):
 
 
 def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run=None,
-              balance_from=None, *, on_piece=None, mixture=None):
+              balance_from=None, *, on_piece=None, mixture=None, balance_run=None):
     """Accumulate owned gas cells. A reader may consume each part before it is released."""
     meta = json.loads((case / "material.json").read_text(encoding="utf-8"))
-    binding = check_inputs(case, meta, (run, spray_run, ports_run, exchange_run))
+    binding = check_inputs(case, meta, (run, spray_run, ports_run, exchange_run, balance_run))
+    if balance_run is not None:
+        if balance_from is None or balance_from <= 0 or exchange_run is None:
+            raise ValueError("--balance-run needs a positive --balance-from and --exchange-run")
+        if binding != "matched":
+            raise ValueError("cross-directory budgets require matching input records")
     if hashlib.sha256((case / "mechanism.yaml").read_bytes()).hexdigest() != meta["mechanism_sha256"]:
         raise ValueError("mechanism does not match material.json")
     nodes = axes(case, meta["grid"])
@@ -535,7 +540,11 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
             earlier = initial_inventory(case, meta, nodes)
             summary["initial_inventory"] = earlier
         else:
-            earlier = inventory(case, run, balance_from) if balance_from is not None else None
+            # A native resume starts a new output index. Only the preceding
+            # inventory comes from the previous segment; each increment after
+            # that frame has to exist in the new segment in physical time order.
+            source = run if balance_run is None else balance_run
+            earlier = inventory(case, source, balance_from) if balance_from is not None else None
         summary["exchange"] = exchange(exchange_run, meta, summary, earlier)
     if spray_run is not None:
         if "spray" not in meta:
@@ -543,7 +552,8 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
         ranks = len(paths) if meta.get("field_output") == "visit" or meta["solver"] == "pressure" else None
         spray = summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"], ranks)
         if balance_from is not None and "last_step_exchange" in spray:
-            before = spray_inventory(spray_run, balance_from, earlier["time_s"],
+            source = spray_run if balance_run is None else balance_run
+            before = spray_inventory(source, balance_from, earlier["time_s"],
                                      meta["spray"]["injectors"], ranks)
             phase = summary["exchange"]["vapor"]["transfer_kg"]
             spray["balance"] = spray_balance(spray_run, balance_from + 1, n, before, spray, phase)
@@ -561,8 +571,11 @@ if __name__ == "__main__":
     cli.add_argument("--spray-run", type=Path, help="native directory with accepted droplets and feeds")
     cli.add_argument("--ports-run", type=Path, help="native directory with ports.csv")
     cli.add_argument("--exchange-run", type=Path, help="native directory with species_step.csv")
+    cli.add_argument("--balance-run", type=Path,
+                     help="previous output holding the starting frame for a resumed budget")
     cli.add_argument("--balance-from", type=int, help="earlier saved step, or 0 for the imported gas field")
     args = cli.parse_args()
     print(json.dumps(inventory(args.case, args.run, args.step, args.spray_run, args.ports_run,
-                               args.exchange_run, args.balance_from, mixture=args.mixture),
+                               args.exchange_run, args.balance_from, mixture=args.mixture,
+                               balance_run=args.balance_run),
                      indent=2, allow_nan=False))
