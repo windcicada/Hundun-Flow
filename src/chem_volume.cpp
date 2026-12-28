@@ -174,15 +174,22 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
   }
 }
 
-Status GasReaction::heat_rate(const SupersonicGas& gas,const GasPrimitive& q,double& rate) const noexcept {
+Status GasReaction::heat_rate(const SupersonicGas& gas,const GasPrimitive& q,double& rate,
+                               Span<double> net) const noexcept {
   rate=0.;
-  if(!enabled(q.temperature_k)) return {};
-  if(!reactor_ || !reactor_->model.production(q.pressure_pa,q.temperature_k,
-      {q.fractions.data,q.fractions.size},reactor_->source.data())) return kReactor;
+  if(net.size && (!net.data || net.size!=q.fractions.size+1)) return kReactor;
+  if(!enabled(q.temperature_k)) {
+    if(net.size) std::fill_n(net.data,net.size,0.);
+    return {};
+  }
+  if(!reactor_) return kReactor;
+  auto* source=net.size?net.data:reactor_->source.data();
+  if(!reactor_->model.production(q.pressure_pa,q.temperature_k,
+      {q.fractions.data,q.fractions.size},source)) return kReactor;
   for(std::size_t k=0;k<q.fractions.size;++k) {
     double dh{};
     if(!gas.thermo().independent_species_enthalpy_difference(k,q.temperature_k,dh)) return kReactor;
-    rate-=dh*reactor_->source[k];
+    rate-=dh*source[k];
   }
   return std::isfinite(rate)?Status{}:kReactor;
 }
@@ -190,7 +197,8 @@ Status GasReaction::heat_rate(const SupersonicGas& gas,const GasPrimitive& q,dou
 Status GasReaction::prepare(const GasMechanism&,GasTolerances) { return kReactor; }
 Status GasReaction::integrate(const SupersonicGas&,const GasGrid&,const GasConserved*,GasConserved*,
                                std::size_t,double,GasStepReport&) noexcept { return kReactor; }
-Status GasReaction::heat_rate(const SupersonicGas&,const GasPrimitive&,double&) const noexcept {
+Status GasReaction::heat_rate(const SupersonicGas&,const GasPrimitive&,double&,
+                               Span<double>) const noexcept {
   return kReactor;
 }
 #endif

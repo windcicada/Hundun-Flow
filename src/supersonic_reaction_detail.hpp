@@ -17,7 +17,9 @@ class GasReaction {
   Status prepare(const GasMechanism& model,GasTolerances controls);
   Status integrate(const SupersonicGas& gas,const GasGrid& grid,const GasConserved* source,
                    GasConserved* target,std::size_t count,double dt,GasStepReport& step) noexcept;
-  Status heat_rate(const SupersonicGas& gas,const GasPrimitive& q,double& watts_m3) const noexcept;
+  // Optional net source per species, including the closure, in kg/(m3 s).
+  Status heat_rate(const SupersonicGas& gas,const GasPrimitive& q,double& watts_m3,
+                   Span<double> net={}) const noexcept;
 
  private:
   struct Reactor;

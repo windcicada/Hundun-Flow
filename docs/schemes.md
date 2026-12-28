@@ -214,6 +214,21 @@ mpiexec -n 2 build-amr/amr_view "$CASE" "$NEW_DIR" --points points.txt "$OUT/plt
 - `probes.csv` 按输入次序从 0 编号。每个坐标取包含该点的最细有效格，区间左闭右开，不跨界插值。输出为绘图时刻的格均量，包含查询点、所取格的中心、该层零基格号以及 `AMRLevel`，`AMRProjection=0`。部分流体格给出流体部分的均值，格内点是否落入实体须另查几何。
 - `PROJECTION.txt` 标明结果仅用于查看。输出不包含各随机场、反应器积分历史、根历史或液滴档。恢复计算请指向 `Restart/s<步号>`。
 
+### 离线反应源与区间耗量
+
+对启用定容化学的输入，可在 `amr_view` 中用 `--rates` 指定机理中的一个物种。示例使用 H₂，按实际物种名、步号和目录替换。建议让需要区间收支的图档时刻同时写出 `balance.csv` 行。
+
+```sh
+mpiexec -n 2 build-amr/amr_view "$CASE" "$NEW_DIR" --rates H2 --points points.txt \
+  "$OUT/plt40" "$OUT/plt60" "$OUT/plt80"
+python3 -B tools/gas_intervals.py "$OUT/balance.csv" "$NEW_DIR/sources.csv" > intervals.csv
+```
+
+- VisIt 和可选探针补充瞬时 `HeatReleaseRate`（W/m³，正值放热）和 `ProductionRate_H2`（kg/(m³·s)，消耗为负）。沿用定容反应激活温度和焓基准。逐场用该场的组分和内能反演温压，分别计算再等权平均。覆盖区先取细格源再按体积投影，不能将投影后的平均态送入反应器代替。探针直接取所属的最细格。
+- `sources.csv` 按有效叶格各计一次，给出物种库存、积分释热功率（W）和净生成率（kg/s）。这些是绘图时刻的值。`chemistry.csv` 的 `heat_estimate_J` 为该报告步的估计，稀疏采样时不能直接累加求整段放热。
+- [区间工具](../tools/gas_intervals.py)要求至少两个图档且在同一次计算的 `balance.csv` 有对应步号、时间与库存。相邻两个图档的 `chemistry` 累计量之差取负为 `consumed_kg`，除以物理时长为 `mean_consumption_kg_s`。`endpoint_consumption_kg_s` 仅为末态瞬时值取负。两者均以净消耗为正，允许生成。闭合物种从气相总量减去各独立组分得到。`residual_kg` 用库存增量减去净流入和相间传递，再加上净消耗量。没有重复计算已拒绝的试算。输出仅供读回，未增加能量源或改变存档。
+- 未给 `--rates` 时沿用原字段。工具不依据文件名猜测机理、燃料或积分时间，也不把稀疏的末态采样当作区间平均。
+
 ### 不依赖外部算例的短检查
 
 在已启用 CPU AMReX 的构建上运行[分层检查](../tests/numerical/gas_layers.py)。脚本临时生成四种定比热组分，构造两股等压异温气体。冷侧三种独立组分的质量分数分别为 0.2、0.4、0.4，闭合组分为零。检查接触面穿过粗细网格交界时的压力和两股质量、两进程写档后单进程恢复、基础网格投影索引，以及分布于两层的三个探针。需要 Python 3.8 或更高版本及与构建一致的 MPI 启动器。所有输入和结果只在临时目录中使用。

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Offline fixed-grid visualization and point samples. No time advancement.
-#include "mesh_amrex_detail.hpp"
+#include "mesh_amrex_pdf_detail.hpp"
 #include "io_output_detail.hpp"
 
 #include <AMReX.H>
@@ -36,7 +36,9 @@ struct View {
   std::vector<Point> points;
   std::vector<std::string> names{"Density","Velocity","Pressure","Temperature","Mach",
                                  "TotalEnergyDensity","AMRProjection","AMRLevel","FluidFraction"};
-  std::vector<double> y,partial;
+  std::vector<double> y,partial,net;
+  std::string species;
+  int component{-1};
   MPI_Comm comm=ax::ParallelDescriptor::Communicator();
   int rank=ax::ParallelDescriptor::MyProc();
   int ranks=ax::ParallelDescriptor::NProcs();
@@ -77,6 +79,17 @@ struct View {
     if(!input.areas.empty()) names.push_back("Area");
     if(input.amr.kapila) for(auto name:{"Alpha0","Alpha1","Temperature0","Temperature1"})
       names.push_back(name);
+    if(!species.empty()) {
+      const auto pos=std::find(input.names.begin(),input.names.end(),species);
+      if(!input.grid.reaction || pos==input.names.end()) {
+        if(!rank) std::cerr<<"Rates require active chemistry and a mechanism species: "<<species<<"\n";
+        return false;
+      }
+      component=int(pos-input.names.begin());
+      net.resize(input.names.size());
+      names.push_back("HeatReleaseRate");
+      names.push_back("ProductionRate_"+species);
+    }
     count=int(names.size())+2;
     // A regular, x-fast patch for each output rank, independent of the AMR owners.
     const GeometryBudget budget{1024*1024,2048+256*std::size_t(ns)};
@@ -111,6 +124,13 @@ struct View {
       return false;
     for(int k=0;k<width;++k)
       if(p.varNames()[k]!=(k<5?gas_fields[k].name:"rho_"+input.names[k-5])) return false;
+    if(component>=0) for(int f=0;f<a.pdf.fields;++f) {
+      const auto label="field"+std::to_string(f+1)+"_d_rho_";
+      const int slot=width+f*(width-4);
+      for(int k=0;k<width-5;++k)
+        if(p.varNames()[slot+k]!=label+input.names[k]) return false;
+      if(p.varNames()[slot+width-5]!=label+"e") return false;
+    }
     if(a.kapila && p.varNames()[width+4]!="pressure_Pa") return false;
     if(a.orifice.last && p.varNames().back()!="fluid_volume_fraction") return false;
     if(!fs::exists(plot/"Hundun")) {
@@ -175,6 +195,10 @@ struct View {
     double sum{};
     for(std::size_t k=0;k<y.size();++k) sum+=v[11+k]=y[k];
     v[11+y.size()]=1.-sum;
+    if(component>=0) {
+      v[count-2]=a(i,width);
+      v[count-1]=a(i,width+1);
+    }
     return true;
   }
 
@@ -224,7 +248,7 @@ struct View {
     return bool(VisitWriter::write_legacy(comm,dest/"Visit",plan,frame,nullptr));
   }
 
-  bool probes(ax::PlotFileData& p,const ax::MultiFab& base) {
+  bool probes(const ax::PlotFileData& p,const ax::MultiFab& base,const ax::MultiFab& fine) {
     if(points.empty()) return true;
     const auto origin=p.probLo();
     const auto size=points.size();
@@ -245,8 +269,6 @@ struct View {
     }
     for(int l=0;l<=p.finestLevel();++l) {
       if(std::find(level.begin(),level.end(),l)==level.end()) continue;
-      ax::MultiFab fine;
-      if(l) fine=p.get(l);
       const auto& src=l?fine:base;
       for(ax::MFIter m(src);m.isValid();++m) {
         for(std::size_t j=0;j<size;++j) if(level[j]==l && m.validbox().contains(index[j])) {
@@ -280,12 +302,89 @@ struct View {
     return agreed(ok);
   }
 
+  // Reconstruct the actual equal-mass samples, including formation energy.
+  // Neither reacting the carrier nor reacting a restricted state is equivalent.
+  bool local_rates(const ax::Array4<const double>& a,ax::IntVect i,double& heat,double& rate) {
+    const int fields=std::max(1,input.amr.pdf.fields);
+    heat=rate=0.;
+    for(int f=0;f<fields;++f) {
+      const Span<double> buffer{partial.data(),partial.size()};
+      const auto u=fields==1?cell(a,i,buffer):pdf_sample(a,i,width+f*(width-4),buffer);
+      GasRecovery q{};
+      q.primitive.fractions={y.data(),y.size()};
+      double power{};
+      if(!input.gas.recover(u,q) ||
+         !input.reaction.heat_rate(input.gas,q.primitive,power,{net.data(),net.size()})) return false;
+      heat+=power/fields;
+      rate+=net[component]/fields;
+    }
+    return std::isfinite(heat) && std::isfinite(rate);
+  }
+
+  bool rates(const ax::PlotFileData& p,ax::MultiFab& base,ax::MultiFab& fine,std::string& report) {
+    const auto n=input.mesh.exact_cells;
+    const ax::IntVect ratio(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1);
+    ax::iMultiFab mask;
+    if(p.finestLevel())
+      mask=ax::makeFineMask(base.boxArray(),base.DistributionMap(),fine.boxArray(),ratio,1,0);
+    std::array<long double,6> sum{};
+    for(int l=0;l<=p.finestLevel();++l) {
+      auto& state=l?fine:base;
+      const auto dx=p.cellSize(l);
+      const double volume=dx[0]*dx[1]*dx[2];
+      const bool covered=l<p.finestLevel();
+      ax::MultiFab data(state.boxArray(),state.DistributionMap(),width+2,0);
+      ax::MultiFab::Copy(data,state,0,0,width,0);
+      bool ok=true;
+      for(ax::MFIter m(state);m.isValid();++m) {
+        const auto a=state.const_array(m);
+        const auto b=data.array(m);
+        const auto valid=covered?mask.const_array(m):ax::Array4<const int>{};
+        for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+          const auto i=it();
+          if(covered && !valid(i)) continue;
+          if(!local_rates(a,i,b(i,width),b(i,width+1))) {ok=false;break;}
+          sum[0]+=1.;
+          sum[1]+=volume;
+          sum[2]+=volume*a(i,0);
+          sum[3]+=volume*pdf_component(a,i,5,width-5,component,a(i,0));
+          sum[4]+=volume*b(i,width);
+          sum[5]+=volume*b(i,width+1);
+        }
+      }
+      if(!agreed(ok)) return false;
+      state=std::move(data);
+    }
+    // This is a volume restriction of the *rates*. Probes use unmodified leaf rates.
+    if(p.finestLevel()) ax::average_down(fine,base,width,2,ratio);
+    double totals[6]{};
+    std::copy(sum.begin(),sum.end(),totals);
+    ax::ParallelDescriptor::ReduceRealSum(totals,6);
+    if(!rank) {
+      std::ostringstream out;
+      if(last_step<0)
+        out<<"step,time_s,species,is_closure,leaf_cells,volume_m3,mass_kg,species_mass_kg,heat_release_W,"
+             "net_production_kg_s\n";
+      out<<std::setprecision(17)<<p.levelStep(0)<<','<<p.time()<<','<<std::quoted(species)
+         <<','<<int(component==width-5);
+      for(double x:totals) out<<','<<x;
+      report=out.str()+"\n";
+    }
+    return true;
+  }
+
   bool frame(const fs::path& plot) {
     if(!agreed(fs::is_regular_file(plot/"Header"))) return false;
     ax::PlotFileData p(plot.string());
     if(!agreed(matches(plot,p))) return false;
     auto base=p.get(0);
-    if(!write(p,base) || !probes(p,base)) return false;
+    ax::MultiFab fine;
+    if(p.finestLevel() && (!points.empty() || component>=0)) fine=p.get(1);
+    std::string sources;
+    if(component>=0 && !rates(p,base,fine,sources)) return false;
+    if(!write(p,base) || !probes(p,base,fine)) return false;
+    if(component>=0 && !agreed(rank || output_write_file(dest/"sources.csv",sources,last_step>=0)))
+      return false;
     last_time=p.time();
     last_step=p.levelStep(0);
     if(!rank) std::cout<<"Fixed visualization only: step "<<last_step<<" levels "<<p.finestLevel()+1
@@ -301,7 +400,11 @@ bool convert(int argc,char** argv) {
   while(next<argc) {
     const std::string arg=argv[next];
     if(arg=="--allow-unstamped") {job.legacy=true;++next;}
-    else if(arg=="--points" && next+1<argc) {
+    else if(arg=="--rates" && next+1<argc) {
+      if(!job.species.empty() || !argv[next+1][0]) return false;
+      job.species=argv[next+1];
+      next+=2;
+    } else if(arg=="--points" && next+1<argc) {
       if(!job.points.empty() || !job.load_points(argv[next+1])) return false;
       next+=2;
     } else break;
@@ -312,7 +415,9 @@ bool convert(int argc,char** argv) {
     std::error_code error;
     ready=fs::create_directories(job.dest,error) && !error &&
           output_write_file(job.dest/"PROJECTION.txt",
-            "Base grid visualization in SI. No restart data. AMRLevel marks finer coverage.\n");
+            std::string("Base grid visualization in SI. No restart data. AMRLevel marks finer coverage.\n")+
+            (job.component<0?"":"HeatReleaseRate [W/m3] and net ProductionRate [kg/(m3 s)] "
+             "are instantaneous leaf rates averaged by volume.\n"));
   }
   if(!agreed(ready)) return false;
   for(;next<argc;++next) if(!job.frame(argv[next])) {
@@ -327,7 +432,7 @@ int main(int argc,char** argv) {
   auto* runtime=amrex::Initialize(argc,argv,false);
   bool ok=convert(argc,argv);
   if(!ok && amrex::ParallelDescriptor::IOProcessor())
-    std::cerr<<"Usage: amr_view CASE NEW_DIR [--points XYZ_FILE] [--allow-unstamped] PLOT ...\n"
+    std::cerr<<"Usage: amr_view CASE NEW_DIR [--points XYZ_FILE] [--rates SPECIES] [--allow-unstamped] PLOT ...\n"
              <<"Check case identity, input order, sample coordinates and new directory.\n";
   amrex::Finalize(runtime);
   return ok?0:1;
