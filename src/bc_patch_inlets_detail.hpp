@@ -190,8 +190,8 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
   if (spec.windows()) {
     // The two tangents use boundary_flat order. Clip each rectangle
     // directly to the owned face instead of scanning a global 3-D field.
-    const std::array<Span<const double>,3> widths{geometry.x().widths(),
-        geometry.y().widths(),geometry.z().widths()};
+    // Velocity windows have no mass-flow normalization. Solid portions
+    // are clipped here, just as in the exterior flux operator.
     for (std::size_t i=0; i<spec.patches.size(); ++i) {
       const auto& inlet=spec.patches[i];
       const unsigned f=inlet.face, d=f/2U, u=d==0?1:0, v=d==2?1:2;
@@ -199,10 +199,6 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
       if (b[0]<0 || b[1]<0 || b[2]<=b[0] || b[3]<=b[1] ||
           b[2]>component(cells,u) || b[3]>component(cells,v))
         return {StatusCode::invalid_case,15908U};
-      double du=0., dv=0.;
-      for (int j=b[0]; j<b[2]; ++j) du+=widths[u].data[j];
-      for (int j=b[1]; j<b[3]; ++j) dv+=widths[v].data[j];
-      plan.global_area[i]=du*dv;
       const int plane=f%2U ? component(cells,d)-1 : 0;
       if (plane<component(local.begin,d) ||
           plane>=component(local.begin,d)+component(local.cells,d)) continue;
@@ -213,8 +209,8 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
           const Int3 p=d==0 ? Int3{plane,u0+x,v0+y} :
                        d==1 ? Int3{u0+x,plane,v0+y} : Int3{u0+x,v0+y,plane};
           auto& entry=plan.face_patch[f][std::size_t(y)*nu+x];
-          if (entry!=-1 || (topology && !topology->is_fluid_global(p)))
-            return {StatusCode::invalid_case,15908U};
+          if (topology && !topology->is_fluid_global(p)) continue;
+          if (entry!=-1) return {StatusCode::invalid_case,15908U};
           entry=static_cast<std::int32_t>(i);
         }
     }

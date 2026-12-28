@@ -183,20 +183,27 @@ def spray_inventory(run, step, time, expected_injectors, ranks=None):
     return summary
 
 
-def port_flows(run, step, time, meta, nodes):
+def port_flows(run, step, time, meta, nodes, fluid=None):
     """Accepted external mass flux, split by direction before reduction."""
     bounds = meta["boundaries"]
     expected = {}
+
+    def face_area(face, window=None):
+        d = "xyz".index(face[0])
+        a, b = (p for k, p in enumerate(nodes) if k != d)
+        i, j, m, n = window or (0, 0, len(a)-1, len(b)-1)
+        if fluid is None:
+            return (a[m]-a[i]) * (b[n]-b[j])
+        plane = np.moveaxis(fluid, d, 0)
+        mask = plane[0 if face[1] == "-" else -1, i:m, j:n]
+        return float(np.einsum("ij,i,j->", mask, np.diff(a[i:m+1]), np.diff(b[j:n+1])))
+
     for face, rule in bounds.items():
-        if rule["type"] == "periodic":
-            continue
-        a, b = (p for d, p in zip("xyz", nodes) if d != face[0])
-        expected[(face, 0)] = [(a[-1]-a[0])*(b[-1]-b[0]), rule]
+        if rule["type"] != "periodic":
+            expected[(face, 0)] = [face_area(face), rule]
     for patch in meta.get("inlet_patches", []):
         face = patch["side"]
-        a, b = (p for d, p in zip("xyz", nodes) if d != face[0])
-        i, j, m, n = patch["window"]
-        area = (a[m]-a[i])*(b[n]-b[j])
+        area = face_area(face, patch["window"])
         expected[face, 0][0] -= area
         expected[face, patch["id"]] = [area, dict(type="inlet", stream=patch["stream"])]
     sample = "committed" if meta["solver"] == "pressure" else "rk_mean"
@@ -237,6 +244,7 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None):
     nodes = axes(case, meta["grid"])
     seen = np.zeros(meta["grid"]["cells"], dtype=bool)
     active_count = seen.size
+    expected = None
     if "fluid" in meta:
         fluid = meta["fluid"]
         marker = (case / fluid["file"]).read_bytes()
@@ -284,7 +292,7 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None):
         ranks = len(paths) if meta["solver"] == "pressure" else None
         summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"], ranks)
     if ports_run is not None:
-        summary["ports"] = port_flows(ports_run, n, time, meta, nodes)
+        summary["ports"] = port_flows(ports_run, n, time, meta, nodes, expected)
     return summary
 
 

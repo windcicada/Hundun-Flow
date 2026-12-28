@@ -56,16 +56,42 @@ Marker cells(const Path& root,Value domain,const CartesianMeshSpec& mesh) {
   return mask;
 }
 
-// This initial common geometry describes internal obstacles. The complete
-// exterior fluid layer preserves every declared port and periodic connection.
-std::size_t connected(Int3 n,Marker& mask) {
-  for(int z=0;z<n.z;++z) for(int y=0;y<n.y;++y) {
-    const bool rim=z==0 || z==n.z-1 || y==0 || y==n.y-1;
-    const auto start=marker_index(n,0,y,z);
-    if(rim) check(std::find(mask.begin()+start,mask.begin()+start+n.x,0)==mask.begin()+start+n.x,
-                  "internal obstacles must leave the outer grid layer open");
-    else check(mask[start] && mask[start+n.x-1],"internal obstacles touch the outer grid layer");
+// Port support is the intersection of the exterior plane with actual
+// fluid. An internal mask may extend to the inlet or the outlet.
+void openings(const Setup& s,const Marker& mask) {
+  const auto n=s.cells;
+  const int count[]{n.x,n.y,n.z};
+  for(unsigned side=0;side<6;++side) {
+    const auto kind=s.faces[side].kind;
+    if(kind==Port::slip || kind==Port::no_slip) continue;
+    const auto d=side/2,u=d==0?1U:0U,v=d==2?1U:2U;
+    const int plane=side%2?count[d]-1:0;
+    auto active=[&](int k,int i,int j) {
+      return mask[d==0?marker_index(n,k,i,j):
+                  d==1?marker_index(n,i,k,j):marker_index(n,i,j,k)]!=0;
+    };
+    if(kind==Port::periodic) {
+      if(side%2) continue;
+      for(int j=0;j<count[v];++j) for(int i=0;i<count[u];++i)
+        check(active(0,i,j)==active(count[d]-1,i,j),"unmatched fluid masks on periodic planes");
+      continue;
+    }
+    const auto any_fluid=[&](std::array<int,4> box) {
+      for(int j=box[1];j<box[3];++j)
+        for(int i=box[0];i<box[2];++i)
+          if(active(plane,i,j)) return true;
+      return false;
+    };
+    check(any_fluid({0,0,count[u],count[v]}),"an inlet or outlet has no exposed faces");
+    for(const auto& p:s.patches) if(p.face==side)
+      check(any_fluid(p.window),"an inlet patch is entirely covered by solid cells");
   }
+}
+
+std::size_t connected(const Setup& s,Marker& mask) {
+  const auto n=s.cells;
+  const bool px=s.faces[0].kind==Port::periodic,py=s.faces[2].kind==Port::periodic,
+             pz=s.faces[4].kind==Port::periodic;
   // A wall-bounded cavity with no face connection must not acquire the
   // pressure reference or boundary conditions of the open component.
   std::deque<std::uint32_t> queue;
@@ -77,18 +103,26 @@ std::size_t connected(Int3 n,Marker& mask) {
   };
   const auto plane=std::uint32_t(n.x)*n.y;
   std::size_t count=0;
-  visit(0);
+  const auto first=mask.find(char(1));
+  check(first!=Marker::npos,"empty flow domain");
+  visit(std::uint32_t(first));
   while(!queue.empty()) {
     ++count;
     const auto i=queue.front();
     queue.pop_front();
     const auto x=i%std::uint32_t(n.x),y=i%plane/n.x;
     if(x) visit(i-1);
+    else if(px) visit(i+n.x-1);
     if(x+1<std::uint32_t(n.x)) visit(i+1);
+    else if(px) visit(i+1-n.x);
     if(y) visit(i-n.x);
+    else if(py) visit(i+plane-n.x);
     if(y+1<std::uint32_t(n.y)) visit(i+n.x);
+    else if(py) visit(i+n.x-plane);
     if(i>=plane) visit(i-plane);
+    else if(pz) visit(i+std::uint32_t(mask.size())-plane);
     if(i+plane<mask.size()) visit(i+plane);
+    else if(pz) visit(i+plane-std::uint32_t(mask.size()));
   }
   check(count<mask.size(),"no solid cells in the marker");
   check(std::find(mask.begin(),mask.end(),1)==mask.end(),"disconnected fluid cavity in marker");
@@ -101,7 +135,8 @@ void prepare_obstacles(yyjson_val* spec,const Path& root,const Path& stage,
                        const CartesianMeshSpec& mesh,Setup& s) {
   check(string_value(spec,"type")=="no_slip","internal walls must be adiabatic no_slip");
   auto marker=cells(root,spec,mesh);
-  s.fluid_cells=connected(mesh.exact_cells,marker);
+  openings(s,marker);
+  s.fluid_cells=connected(s,marker);
   RuntimeSha256Digest digest{};
   if(!runtime_sha256_bytes({reinterpret_cast<const std::uint8_t*>(marker.data()),marker.size()},digest))
     throw std::runtime_error("cannot fingerprint fluid marker");
