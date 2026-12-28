@@ -17,7 +17,7 @@ from vtkmodules.vtkFiltersGeometry import vtkDataSetSurfaceFilter
 from vtkmodules.vtkFiltersVerdict import vtkCellSizeFilter
 from vtkmodules.vtkIOXML import vtkXMLImageDataWriter
 
-from combustor_vtk import digest, read_mesh, unit_scale
+from combustor_vtk import digest, read_mesh, unit_scale, zone_ids
 
 CELL_ID = "HF_SourceId"
 FLUID = "GasCell"
@@ -195,11 +195,7 @@ def locate(points, ids, owners, shape, origin, dx):
 
 
 def labels(grid, key):
-    raw = scalar(grid, key)
-    if (not np.isfinite(raw).all() or raw.min() < 0 or raw.max() > 2147483647
-            or np.any(raw != np.floor(raw))):
-        raise ValueError(f"expected nonnegative integer zone IDs for {key}")
-    return raw.astype(np.int32)
+    return zone_ids(scalar(grid, key), key)
 
 
 def quantity(actual, expected):
@@ -249,7 +245,7 @@ def inspect_walls(faces, area, mask, bounds, dx):
                 no_solid=int(np.count_nonzero(~solid)), no_solid_area_m2=float(weights[~solid].sum()))
 
 
-def embed(path, spec, case, target):
+def embed(path, spec, case, target, surfaces=None):
     """Write the actual solver grid in metres, with no interpolated flow fields."""
     cells = controls(spec)
     scale = unit_scale(spec["length_unit"])
@@ -321,7 +317,16 @@ def embed(path, spec, case, target):
             tangent = [d for d in range(3) if d != dim]
             caps = faces[cap][:, :, tangent].reshape(-1, 2)
             tri = np.arange(len(caps)).reshape(-1, 3)
-            port_ids = locate(caps, tri, owner[cap], cells[tangent],
+            source = owner[cap]
+            tags = None
+            if surfaces and side in surfaces:
+                # Two cap triangles may have different zones but the same volume
+                # owner. Locate by facet, retaining the original cell tie-break.
+                by_cell = np.argsort(source, kind="stable")
+                tags = surfaces[side].match(faces[cap])[by_cell]
+                source = np.empty_like(by_cell)
+                source[by_cell] = np.arange(len(source))
+            port_ids = locate(caps, tri, source, cells[tangent],
                               (lo + dx/2)[tangent], dx[tangent])
             edge = tuple((-1 if upper else 0) if j == dim else slice(None) for j in range(3))
             changed = int(np.count_nonzero((port_ids >= 0) != mask[edge]))
@@ -334,12 +339,13 @@ def embed(path, spec, case, target):
             check(f"{side} area", total, limit)
             if "zones" in face:
                 z = face["zones"]
-                tags = labels(grid, z["cell_field"])
+                if tags is None:
+                    tags = labels(grid, z["cell_field"])
                 name = "Inlet" + axis.upper() + ("Plus" if upper else "Minus")
                 tag = np.zeros(tuple(cells), dtype=np.int32, order="F")
                 tag[edge] = np.where(port_ids >= 0, tags[port_ids], 0)
                 attach(image, name, tag)
-                row["zone_areas_m2"] = groups(tags, port_ids, owner[cap], area[cap], ds)
+                row["zone_areas_m2"] = groups(tags, port_ids, source, area[cap], ds)
                 for code, part in row["zone_areas_m2"].items():
                     check(f"{side} zone {code} area", part, limit)
                 z["cell_field"] = name

@@ -9,7 +9,8 @@ from vtkmodules.util.numpy_support import vtk_to_numpy
 from vtkmodules.util.vtkConstants import VTK_HEXAHEDRON, VTK_VOXEL
 from vtkmodules.vtkIOLegacy import vtkDataSetReader
 from vtkmodules.vtkIOXML import (vtkXMLImageDataReader, vtkXMLRectilinearGridReader,
-                                 vtkXMLStructuredGridReader, vtkXMLUnstructuredGridReader)
+                                 vtkXMLStructuredGridReader, vtkXMLUnstructuredGridReader,
+                                 vtkXMLPolyDataReader)
 
 
 def digest(path):
@@ -20,12 +21,17 @@ def digest(path):
     return h.hexdigest()
 
 
-def read_mesh(path):
+def read_mesh(path, *, surface=False):
     readers = {".vtu": vtkXMLUnstructuredGridReader, ".vti": vtkXMLImageDataReader,
                ".vtr": vtkXMLRectilinearGridReader,
                ".vts": vtkXMLStructuredGridReader, ".vtk": vtkDataSetReader}
+    kinds = ("vtkRectilinearGrid", "vtkImageData", "vtkStructuredGrid", "vtkUnstructuredGrid")
+    if surface:
+        readers = {".vtu": vtkXMLUnstructuredGridReader, ".vtp": vtkXMLPolyDataReader,
+                   ".vtk": vtkDataSetReader}
+        kinds = ("vtkPolyData", "vtkUnstructuredGrid")
     if not path.is_file() or path.suffix.lower() not in readers:
-        raise ValueError(f"expected a VTI, VTR, VTS, VTU or legacy VTK mesh at {path}")
+        raise ValueError(f"expected a mesh in {', '.join(readers)} at {path}")
     reader = readers[path.suffix.lower()]()
     errors = []
     reader.AddObserver("ErrorEvent", lambda *_: errors.append(True))
@@ -39,15 +45,20 @@ def read_mesh(path):
         reader.ReadAllFieldsOn()
     reader.Update()
     grid = reader.GetOutput()
-    if (not grid or errors or reader.GetErrorCode() or
-            not any(grid.IsA(kind) for kind in ("vtkRectilinearGrid", "vtkImageData",
-                                                "vtkStructuredGrid", "vtkUnstructuredGrid"))):
-        raise ValueError(f"{path}: expected one three-dimensional Cartesian mesh")
+    if not grid or errors or reader.GetErrorCode() or not any(grid.IsA(k) for k in kinds):
+        raise ValueError(f"{path}: expected one {'surface' if surface else 'volume'} mesh")
     for data in (grid.GetCellData(), grid.GetPointData()):
         ghost = data.GetArray("vtkGhostType")
         if ghost is not None and np.any(vtk_to_numpy(ghost)):
             raise ValueError("export owned cells without ghost or blanked regions")
     return grid
+
+
+def zone_ids(raw, label):
+    if (not raw.size or not np.isfinite(raw).all() or raw.min() < 0 or int(raw.max()) > 2147483647
+            or (raw.dtype.kind == "f" and np.any(raw != np.floor(raw)))):
+        raise ValueError(f"{label}: expected nonnegative integer zone IDs")
+    return raw.astype(np.int32)
 
 
 def unit_scale(unit):
@@ -98,7 +109,7 @@ def hex_indices(grid):
     ids = vtk_to_numpy(cells.GetConnectivityArray())
     if (len(offsets) != n+1 or offsets[0] != 0 or len(ids) != 8*n or np.any(np.diff(offsets) != 8)
             or ids.min() < 0 or ids.max() >= len(xyz)):
-        raise ValueError("expected volume cells with eight valid vertices; export surface tags on cells")
+        raise ValueError("expected volume cells with eight valid vertices; export surfaces separately")
     types = vtk_to_numpy(grid.GetCellTypesArray())
     if len(types) != n or not np.all((types == VTK_HEXAHEDRON) | (types == VTK_VOXEL)):
         raise ValueError("only linear Cartesian hexahedra and voxels are supported")
@@ -152,6 +163,7 @@ class Mesh:
     nodes: list
     # For VTU, input cell -> i + nx * (j + ny * k). Structured grids already use this order.
     target: object
+    source_nodes: list  # Original length units and precision for matching boundary vertices.
 
     @property
     def shape(self):
@@ -208,4 +220,4 @@ def load_mesh(path, spec):
         nodes = [a.astype(np.float32).astype(float) for a in nodes]
     if any(not np.isfinite(a).all() or not np.all(np.diff(a) > 0) for a in nodes):
         raise ValueError("axis collapses or overflows at the native geometry precision")
-    return Mesh(grid, nodes, target)
+    return Mesh(grid, nodes, target, axes)

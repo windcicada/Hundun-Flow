@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 import numpy as np
-from combustor_vtk import digest, load_mesh
+from combustor_vtk import digest, load_mesh, zone_ids
 
 
 def unique_object(items):
@@ -68,22 +68,23 @@ def rectangles(labels):
     return windows
 
 
-def zone_labels(mesh, fluid, zones, side=None):
+def zone_labels(mesh, fluid, zones, side=None, surface=None):
     label = side or "initial_zones"
     if (not isinstance(zones, dict) or set(zones) != {"cell_field", "states"} or
             not isinstance(zones["states"], dict)):
         raise ValueError(f"{label}: provide cell_field and states")
-    raw = mesh.cell_array(zones["cell_field"])
-    if side:
+    if surface is not None:
+        raw = surface.on_grid(mesh, fluid, side)
+        fluid = None  # Only matched open faces carry labels.
+    else:
+        raw = mesh.cell_array(zones["cell_field"])
+    if side and surface is None:
         axis = "xyz".index(side[0])
         plane = 0 if side[1] == "-" else -1
         raw = np.moveaxis(raw, axis, 0)[plane]
         if fluid is not None:
             fluid = np.moveaxis(fluid, axis, 0)[plane]
-    if (not np.isfinite(raw).all() or raw.min() < 0 or int(raw.max()) > 2147483647
-            or (raw.dtype.kind == "f" and np.any(raw != np.floor(raw)))):
-        raise ValueError(f"{label}: expected nonnegative integer zone IDs")
-    labels = raw.astype(np.int32)
+    labels = zone_ids(raw, label)
     if fluid is not None:
         labels[fluid == 0] = 0
     ids = {str(int(n)) for n in np.unique(labels) if n}
@@ -144,10 +145,10 @@ def initial_regions(mesh, fluid, zones):
             for lo, hi, code in best]
 
 
-def inlet_windows(mesh, fluid, side, zones):
+def inlet_windows(mesh, fluid, side, zones, surface=None):
     nodes = mesh.nodes
     d = "xyz".index(side[0])
-    labels, states = zone_labels(mesh, fluid, zones, side)
+    labels, states = zone_labels(mesh, fluid, zones, side, surface)
     # Choose the shorter of the two run decompositions without changing support.
     candidates = []
     normal, rotated = rectangles(labels), rectangles(labels.T)
@@ -173,11 +174,22 @@ def adapt(source, folder, preview=False):
         raise ValueError("use mesh.file, length_unit, optional fluid_field, missing_cells or cartesian")
     path = source.parent / spec["file"]
     source_hash = digest(path)
+    surfaces = {}
+    for side, rule in case["boundaries"].items():
+        zones = rule.get("zones", {})
+        if isinstance(zones, dict) and "surface_file" in zones:
+            from combustor_surface import read_surface
+            if (side not in ("x-", "x+", "y-", "y+", "z-", "z+")
+                    or rule.get("type") != "inlet" or "patches" in rule or "obstacles" in case
+                    or not isinstance(zones.get("cell_field"), str) or not zones["cell_field"]
+                    or set(zones) != {"cell_field", "states", "surface_file"}):
+                raise ValueError(f"{side}: use surface_file with inlet states and mesh-defined solids")
+            surfaces[side] = read_surface(source.parent / zones.pop("surface_file"), zones["cell_field"])
     report = None
     if "cartesian" in spec:
         from combustor_embed import FLUID, embed
         image = folder / "computational.vti"
-        report = embed(path, spec, case, image)
+        report = embed(path, spec, case, image, surfaces)
         if digest(path) != source_hash:
             raise ValueError("source volume changed while reading")
         report["source_sha256"] = source_hash
@@ -194,6 +206,8 @@ def adapt(source, folder, preview=False):
     # Bind the original file without embedding its name or any absolute paths.
     info = {key: value for key, value in spec.items() if key != "file"}
     info.update(schema=1, sha256=source_hash, input_cells=mesh.grid.GetNumberOfCells())
+    if surfaces:
+        info["inlet_surfaces"] = {s: v.source for s, v in surfaces.items()}
     if report:
         info["cartesian"] = report
     if preview:
@@ -224,7 +238,9 @@ def adapt(source, folder, preview=False):
             if (side not in ("x-", "x+", "y-", "y+", "z-", "z+") or
                     rule.get("type") != "inlet" or "patches" in rule):
                 raise ValueError(f"{side}: only inlet faces without manual patches accept zones")
-            rule["patches"] = inlet_windows(mesh, fluid, side, rule.pop("zones"))
+            # With Cartesian embedding the verified tags are already on the image.
+            direct = None if report else surfaces.get(side)
+            rule["patches"] = inlet_windows(mesh, fluid, side, rule.pop("zones"), direct)
         total += len(rule.get("patches", []))
     if total > 256:
         raise ValueError(f"setup requires {total} windows, both solvers support up to 256")
