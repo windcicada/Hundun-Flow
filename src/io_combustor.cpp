@@ -258,7 +258,7 @@ Setup read_setup(const Path& input,const Path& staging) {
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
           only_keys(root,{"units","solver","mechanism","mesh","streams",
-                          "initial","boundaries","pressure","spray","amr","run","obstacles"}) &&
+                          "initial","boundaries","pressure","spray","amr","run","obstacles","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   const auto route=label(root,"solver");
@@ -284,9 +284,23 @@ Setup read_setup(const Path& input,const Path& staging) {
     require(object_has_exact_keys(p,{"molecular_schmidt","turbulent_schmidt","transport"}),
             "invalid pressure solver data");
     s.molecular_schmidt=positive(p,"molecular_schmidt");
-    s.turbulent_schmidt=positive(p,"turbulent_schmidt");
+    s.turbulence.turbulent_schmidt=positive(p,"turbulent_schmidt");
     s.transport=label(p,"transport");
     require(s.transport=="wilke_reference" || s.transport=="mixture","unsupported pressure transport");
+  }
+  if(auto* obj=yyjson_obj_get(root,"turbulence")) {
+    auto& t=s.turbulence;
+    require(only_keys(obj,{"model","coefficient","turbulent_schmidt"}) &&
+            parse_turbulence(label(obj,"model"),t.kind) &&
+            turbulence_options(obj,t.kind,t.smagorinsky_coefficient,false),
+            "unsupported resolved LES model or coefficient");
+    if(yyjson_obj_get(obj,"turbulent_schmidt")) {
+      const double sc=positive(obj,"turbulent_schmidt");
+      require(t.kind!=TurbulenceKind::none && std::isfinite(1./sc) &&
+              (!p || t.turbulent_schmidt==sc),"inconsistent turbulent Schmidt number");
+      t.turbulent_schmidt=sc;
+    }
+    require(std::isfinite(1./t.turbulent_schmidt),"invalid turbulent Schmidt number");
   }
   auto* run=yyjson_obj_get(root,"run");
   require(only_keys(run,{"output","steps","max_dt","restart_interval","output_interval",

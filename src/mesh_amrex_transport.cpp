@@ -197,7 +197,7 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   if(!tr) return true;
   grid.transport=tr;
   tr->gradient.resize(traces.size());
-  if(tr->vreman()) tr->eddy.resize(traces.size());
+  if(tr->les()) tr->eddy.resize(traces.size());
   return tr->allocate_walls(grid,traces.size()) &&
          tr->prepare(grid,traces.data(),s+1) &&
          (!tr->wall_model || tr->sample_walls(input.gas,grid,traces.data()));
@@ -245,7 +245,7 @@ void GasHierarchy::record_transport(int lev,const ax::MFIter& m,const MeshBlock&
     if(masked && !active(i)) continue;
     const auto k=view.offset(tuple(i));
     const auto& q=traces[k];
-    if(tr.vreman()) a.eddy=std::max(a.eddy,tr.eddy[k]);
+    if(tr.les()) a.eddy=std::max(a.eddy,tr.eddy[k]);
     const auto v=q.velocity;
     const double mass=q.density*view.volume();
     a.volume+=view.volume();

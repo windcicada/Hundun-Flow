@@ -63,6 +63,10 @@ void write_common(const Setup& s,const Path& staging) {
   }
   meta<<'}';
   output_map(meta,s);
+  if(s.turbulence.kind!=TurbulenceKind::none) {
+    meta<<R"(,"turbulence":)";
+    turbulence(meta,s,true);
+  }
   if(!s.marker_digest.empty())
     meta<<R"(,"fluid":{"file":"fluid.d","field":"FluidMask","cells":)"<<s.fluid_cells
         <<R"(,"sha256":)"<<quote(s.marker_digest)<<'}';

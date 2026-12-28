@@ -24,6 +24,10 @@ void write_density(const Setup& s,const Path& staging) {
   triple(out,s.length);
   out<<R"(,"origin_m":)";
   triple(out,s.origin);
+  if(s.turbulence.kind!=TurbulenceKind::none) {
+    out<<R"(,"turbulence":)";
+    turbulence(out,s,true);
+  }
   if(!s.axes_digest.empty()) out<<R"(,"axes_file":"axes.dat")";
   if(!s.marker_digest.empty()) out<<R"(,"fluid_marker":"fluid.d")";
   out<<R"(,"initial":)";

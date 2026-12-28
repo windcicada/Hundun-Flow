@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "turb_model_detail.hpp"
 #include "supersonic_step.hpp"
 #include "mesh_block_detail.hpp"
 #include "supersonic_stage_detail.hpp"
@@ -96,7 +97,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   report.profiles=std::move(profiles);
   report.ports=std::move(ports);
   auto* reaction=grid.reaction;
-  const bool les=grid.transport && grid.transport->vreman();
+  const bool les=grid.transport && grid.transport->les();
   auto* exchange=grid.exchange;
   auto agree=[&](Status result){ return exchange?exchange->agree(result):result; };
   const auto count=exchange?exchange->storage():n;
@@ -177,7 +178,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       (ns && !grid.transport->mechanism && grid.transport->inverse_sc.size()!=ns+1))) valid=kGrid;
   if(grid.transport) {
     const auto& model=grid.transport->turbulence;
-    if(!les && model.kind!=TurbulenceKind::none) valid=kGrid;
+    const auto* closure=detail::turbulence_model(model.kind);
+    if(!closure || closure->wall!=WallTreatmentKind::resolved) valid=kGrid;
     if(les && (!(model.turbulent_prandtl>0. && model.turbulent_schmidt>0.) ||
        !std::isfinite(model.turbulent_prandtl+model.turbulent_schmidt))) valid=kGrid;
   }

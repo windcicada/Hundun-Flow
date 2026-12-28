@@ -112,7 +112,9 @@ void write_pressure(const Setup& s,const Path& staging) {
   out<<R"(,"limits":{"max_global_cells":4294967296,"max_memory_bytes_per_rank":17179869184}},
 "flow":{"model":"single_phase_low_mach_compressible","pressure_reference":"boundary_absolute","reacting":true},
 "solver":{"coupling":"CN_BE","pressure_correctors":2},
-"thermophysics":{"data_file":"thermophysics.d"},"turbulence":{"model":"none"},
+"thermophysics":{"data_file":"thermophysics.d"},"turbulence":)";
+  turbulence(out,s,false);
+  out<<R"(,
 "schemes":{"momentum":"limited_central2","enthalpy":"limited_central2","species":"tvd2",
 "passive_scalar":"tvd2","diffusion":"central2","limiter":1.0},
 "time":{"control":"adaptive_flow","scheme":"cn_be","initial_dt":)"<<s.max_dt
@@ -123,7 +125,7 @@ void write_pressure(const Setup& s,const Path& staging) {
   for(std::size_t k=0;k+1<s.names.size();++k) {
     out<<(k?",":"")<<R"({"stable_name":)"<<quote(s.names[k])
        <<R"(,"role":"species","molecular_schmidt":)"<<s.molecular_schmidt
-       <<R"(,"turbulent_schmidt":)"<<s.turbulent_schmidt<<'}';
+       <<R"(,"turbulent_schmidt":)"<<s.turbulence.turbulent_schmidt<<'}';
   }
   out<<R"(],"boundaries":{)";
   for(unsigned i=0;i<s.faces.size();++i) {

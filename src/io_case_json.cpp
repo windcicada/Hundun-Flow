@@ -119,6 +119,16 @@ bool parse_turbulence(std::string_view value, TurbulenceKind& out) noexcept {
   return true;
 }
 
+bool turbulence_options(yyjson_val* obj, TurbulenceKind kind,
+                        double& smagorinsky, bool allow_wall) noexcept {
+  const auto* model = detail::turbulence_model(kind);
+  if (!model || (!allow_wall && model->wall != WallTreatmentKind::resolved))
+    return false;
+  auto* c = obj ? yyjson_obj_get(obj, "coefficient") : nullptr;
+  return !c || (kind == TurbulenceKind::smagorinsky &&
+                finite_real(c, smagorinsky) && smagorinsky >= 0.);
+}
+
 bool parse_time_control(std::string_view value,
                         TimeControlKind& out) noexcept {
   if (value == "fixed") {

@@ -74,7 +74,7 @@ void GasTransport::channel_slopes(const GasGrid& grid,const GasFace* cells,std::
                !low.port,!high.port);
   derivative(n+1,left.pressure_pa,cell.pressure_pa,right.pressure_pa,!low.port,!high.port);
   if(!d && n) bound_fractions(grid,i,cell,mechanism,grad+2);
-  if(mechanism && vreman() && n) {
+  if(mechanism && les() && n) {
     grad=mass_slopes.data()+i*2*n;
     for(std::size_t k=0;k<n;++k)
       derivative(k,left.fractions.data[k],cell.fractions.data[k],right.fractions.data[k],

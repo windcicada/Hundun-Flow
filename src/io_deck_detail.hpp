@@ -2,6 +2,7 @@
 #pragma once
 
 #include "io_combustor_detail.hpp"
+#include "turb_model_detail.hpp"
 
 #include <fstream>
 #include <iomanip>
@@ -26,6 +27,17 @@ inline std::ofstream file(const Path& path) {
 template<class XYZ>
 void triple(std::ostream& out,const XYZ& v) {
   out<<'['<<v.x<<','<<v.y<<','<<v.z<<']';
+}
+
+inline void turbulence(std::ostream& out,const Setup& setup,bool ratios) {
+  const auto& t=setup.turbulence;
+  out<<R"({"model":)"<<quote(turbulence_name(t.kind));
+  if(t.kind==TurbulenceKind::smagorinsky)
+    out<<R"(,"coefficient":)"<<t.smagorinsky_coefficient;
+  if(ratios && t.kind!=TurbulenceKind::none)
+    out<<R"(,"turbulent_schmidt":)"<<t.turbulent_schmidt
+       <<R"(,"turbulent_prandtl":)"<<t.turbulent_prandtl;
+  out<<'}';
 }
 
 inline void fractions(std::ostream& out,const Setup& setup,const Stream& stream) {

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "case.hpp"
+#include "physics.hpp"
 #include "portable.hpp"
 #include <iosfwd>
 #include <optional>
@@ -81,7 +82,8 @@ struct Setup {
   std::array<Face,6> faces{};
   std::vector<InletPatch> patches;
   Hierarchy hierarchy;
-  double molecular_schmidt{}, turbulent_schmidt{};
+  double molecular_schmidt{};
+  TurbulencePlanSpec turbulence{TurbulenceKind::none};
   std::string transport;
   std::optional<SprayInput> spray;
   std::string output;

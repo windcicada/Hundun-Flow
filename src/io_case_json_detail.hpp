@@ -45,6 +45,8 @@ bool equals(std::optional<std::string_view> value,
 bool parse_geometry(std::string_view value, GeometryKind& out) noexcept;
 
 bool parse_turbulence(std::string_view value, TurbulenceKind& out) noexcept;
+bool turbulence_options(yyjson_val* obj, TurbulenceKind kind,
+                        double& smagorinsky, bool allow_wall) noexcept;
 
 bool parse_pressure_reference(std::string_view value,
                               PressureReferenceKind& out) noexcept;

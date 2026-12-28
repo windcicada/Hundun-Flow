@@ -228,6 +228,25 @@ python3 -B tools/combustor_fields.py density density-out --ports-run density-out
 
 压力基可显式改用 `wilke_reference` 供接口核对。其纯物种黏度和导热系数取 300 K，超出机理区间时取最近端点，不能用于对温度依赖敏感的比较。两路线共用气相定义，允许离散、热力学约束与扩散响应不同。切换方法需从共同物理初态另建算例。压力基入口至少需要一个压力出口。此处不改变既有分区输入、原生启动、喷雾和 AMR 的使用方法。
 
+## 选择亚格子模型
+
+在物理输入的根对象加上下面的字段。省略 `turbulence` 时，`prepare` 在两端均关闭亚格子涡黏性。已有原生输入保留各自默认值。
+
+```json
+"turbulence": {"model": "smagorinsky", "coefficient": 0.15}
+```
+
+| `model` | 采用的系数 | 滤波尺度 |
+| --- | --- | --- |
+| `none` | 无 | 关闭 |
+| `vreman` | 0.07 | 三个方向各自的物理网格宽度 |
+| `wale` | 0.325 | 单元体积的立方根 |
+| `smagorinsky` | 0.17，可用 `coefficient` 给出非负值 | 单元体积的立方根 |
+
+上表覆盖 CPU 直角网格、无壁面函数的选项。共用[模型登记和运动黏度计算](../src/turb_model_detail.hpp)。两种数值格式各自计算梯度、处理壁面，按本阶段密度将运动黏度转换为动力黏度，再更新动量、焓或总能与组分输运。原生压力基的 `vreman_wall_function` 只在原支持的路径启用。
+
+有 `pressure` 段时，两个求解器均使用其中的 `turbulent_schmidt`。独立密度基输入可以直接在 `turbulence` 中给出同名参数，默认值为 0.7。若两处都给出，要求两值一致。公共输入的湍流 Prandtl 数为 0.9。检查 `material.json` 内的 `turbulence` 和原生运行结果。压力基 VisIt 的 `nu_sgs` 单位为 m²/s，密度基 `kinetic.csv` 提供每步 `max_mu_t_Pa_s` 和 `sgs_loss_J`。两者的量纲和采样时层不同。
+
 ## 单组分液体和喷射器
 
 把 `spray` 加入根对象即可使用按质量流量注入的液滴包。密度基喷雾需要 `HUNDUN_ENABLE_AMREX=ON`，若未另设 `amr`，`prepare` 默认生成单层均匀网格配置。压力基仍用原生网格与膜模型。两个路径都使用同一个质量计数器算法、随机地址和机理焓基准。新输入的 `evaporation` 默认取 `abramzon_sirignano`，两端共用气膜物性、受热和蒸发、自适应液滴步进。此入口不启用破碎，原有密度基的初始液滴和圆盘喷射器、压力基的其他喷雾选项继续由各自原生输入控制。

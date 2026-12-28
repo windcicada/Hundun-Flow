@@ -140,7 +140,7 @@ bool GasHierarchy::pdf_reserves() {
     }
   }
   ax::ParallelDescriptor::ReduceIntMax(bad);
-  if(bad || !input.transport.vreman()) return !bad;
+  if(bad || !input.transport.les()) return !bad;
   for(int l=0;l<=finestLevel();++l)
     levels[l].work[1].FillBoundary(width,1,Geom(l).periodicity());
   if(!finestLevel()) return true;

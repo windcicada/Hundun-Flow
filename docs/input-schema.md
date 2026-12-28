@@ -322,7 +322,7 @@ These objects are closed and have the following exact fields and values:
 | --- | --- | --- |
 | `flow` | `model`, `pressure_reference`, `reacting` | `model` is `single_phase_low_mach_compressible`; `pressure_reference` is `boundary_absolute` or `closed_mass`; `reacting` is `false` |
 | `solver` | `coupling`, `pressure_correctors`, `pressure_linear`, `terminal_tolerances` | `coupling` is `CN_BE`, `PISO` or `SIMPLE`; `pressure_correctors` is unsigned integer `2`; the two nested control objects are described below |
-| `turbulence` | `model` | Optional object; `model` is `vreman_wall_function`, `wale`, or `none` |
+| `turbulence` | `model` | Optional object with `vreman_wall_function`, `vreman`, `wale`, `smagorinsky` or `none`. Only `smagorinsky` accepts an optional nonnegative `coefficient` (default 0.17). |
 
 The optional positive `flow.thermodynamic_pressure_pa` selects fixed EOS
 pressure for `cn_be` / `outer_corrected` with `boundary_absolute`. Specify this value

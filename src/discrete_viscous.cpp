@@ -85,7 +85,7 @@ Status GasTransport::rate(const GasGrid& grid,const GasFace& q,double& result,st
   for(const auto factor:inverse_sc) max_nu=std::max(max_nu,m.viscosity*factor/q.density);
   if(mechanism)
     for(const auto value:mechanism->diffusivities()) max_nu=std::max(max_nu,value);
-  if(vreman()) {
+  if(les()) {
     const double nu=eddy_limit(grid,i)/q.density;
     const double mass=q.fractions.size?1./turbulence.turbulent_schmidt:0.;
     max_nu+=nu*std::max({4./3.,q.gamma/turbulence.turbulent_prandtl,mass});
@@ -139,13 +139,13 @@ Status GasTransport::prepare(const GasGrid& grid,const GasFace* cells,unsigned l
       if(!grid.exchange->peer(2*d) && !grid.exchange->peer(2*d+1)) continue;
       status=grid.exchange->planes(d,count/dims[d],2*(composition.size()+1),scalar_slopes.data());
       if(!status) return status;
-      if(mechanism && vreman() && composition.size()>1) {
+      if(mechanism && les() && composition.size()>1) {
         status=grid.exchange->planes(d,count/dims[d],2*(composition.size()-1),mass_slopes.data());
         if(!status) return status;
       }
     }
   }
-  return vreman()?subgrid(grid,cells):Status{};
+  return les()?subgrid(grid,cells):Status{};
 }
 
 Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasFace* cells,
@@ -201,7 +201,7 @@ Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasF
   auto status=mechanism?mechanism->evaluate(p,t,{composition.data(),ns},m,rho):
                         material.evaluate(t,{composition.data(),ns},m);
   if(!status) return status;
-  const double mut=vreman() && !side?mean(eddy[l],eddy[r]):0.;
+  const double mut=les() && !side?mean(eddy[l],eddy[r]):0.;
   auto& ke=stage.kinetic;
   ke.viscosity=std::max(ke.viscosity,mut);
   double heat_coefficient{};

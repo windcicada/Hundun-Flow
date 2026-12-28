@@ -203,7 +203,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         if(aperture<1.) for(int k=0;k<width;++k) dst(i,k)*=aperture;
         if(input.amr.pdf.fields) {
           const auto& tr=input.transport;
-          const double mu=!side && tr.vreman()?
+          const double mu=!side && tr.les()?
             .5*(tr.eddy[view.offset(tuple(i-e))]+tr.eddy[view.offset(tuple(i))]):0.;
           int ghost=0;
           if(mu>0. && lev && level.support.isDefined()) {

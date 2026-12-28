@@ -66,14 +66,17 @@ Status diffusion(Value obj,const ThermophysicalSpec& spec,GasCase& c) {
 
 Status turbulence(Value obj,GasCase& c) {
   if(!obj) return {};
-  if(!c.grid.transport || !gas_keys(obj,{"model","turbulent_prandtl","turbulent_schmidt"}))
+  if(!c.grid.transport || !gas_keys(obj,{"model","coefficient","turbulent_prandtl","turbulent_schmidt"}))
     return kCase;
   auto& spec=c.transport.turbulence;
   const auto model=string_value(obj,"model");
   if(!model || !parse_turbulence(*model,spec.kind)) return kCase;
   c.transport.track_energy=true;
   if(spec.kind==TurbulenceKind::none) return yyjson_obj_size(obj)==1?Status{}:kCase;
+#ifdef HUNDUN_AMREX_RUNNER
   if(spec.kind!=TurbulenceKind::vreman) return kCase;
+#endif
+  if(!turbulence_options(obj,spec.kind,spec.smagorinsky_coefficient,false)) return kCase;
   auto ratio=[&](const char* name,double& value) {
     const auto input=yyjson_obj_get(obj,name);
     return !input || (finite_real(input,value) && value>0. && std::isfinite(1./value));

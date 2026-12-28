@@ -217,12 +217,9 @@ Status compile_on_root(const fs::path& case_root, int rank,
         (!finite_real(yyjson_obj_get(flow,"thermodynamic_pressure_pa"),fixed_pressure_pa) ||
          fixed_pressure_pa <= 0 || model.pressure_reference != PressureReferenceKind::boundary_absolute))
       return invalid_case(detail_json_value);
-    if (turbulence && yyjson_obj_get(turbulence, "coefficient")) {
-      if (model.turbulence != TurbulenceKind::smagorinsky ||
-          !finite_real(yyjson_obj_get(turbulence, "coefficient"), model.smagorinsky_coefficient) ||
-          model.smagorinsky_coefficient < 0.0)
-        return invalid_case(detail_json_value);
-    }
+    if (!turbulence_options(turbulence, model.turbulence,
+                            model.smagorinsky_coefficient, true))
+      return invalid_case(detail_json_value);
     if (*coupling_text == "PISO" || *coupling_text == "CN_BE") {
       model.solver.coupling = CouplingKind::piso;
     } else if (*coupling_text == "SIMPLE") {

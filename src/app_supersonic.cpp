@@ -53,7 +53,7 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
                  c.phase.c_str(),c.digest.c_str(),c.names.size(),c.names.back().c_str(),
                  c.grid.transport?"mixture":"off");
   const auto ns=c.gas.thermo().independent_species_count();
-  if(!run.rank && c.transport.vreman()) {
+  if(!run.rank && c.transport.les()) {
     const auto& sub=c.transport.turbulence;
     const auto* model=turbulence_model(sub.kind);
     std::fprintf(stdout,"GAS turbulence=%s coefficient=%.8g Pr_t=%.8g Sc_t=%.8g\n",

@@ -51,8 +51,8 @@ struct GasTransport {
   bool wall_model{};
   GasDiffusionReport stage{};
 
-  bool vreman() const noexcept {return turbulence.kind==TurbulenceKind::vreman;}
-  bool before_cfl() const noexcept {return vreman() || wall_model;}
+  bool les() const noexcept {return turbulence.kind!=TurbulenceKind::none;}
+  bool before_cfl() const noexcept {return les() || wall_model;}
   Status allocate_walls(const GasGrid& grid,std::size_t count);
   Status sample_walls(const SupersonicGas& gas,const GasGrid& grid,
                       const GasFace* cells) noexcept;

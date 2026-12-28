@@ -31,7 +31,7 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
     const auto at=view.offset(tuple(i));
     const auto& q=traces[at];
     const double rho=a(i,0),mass=v*rho;
-    const double mu=tr.vreman()?tr.eddy[at]:0.;
+    const double mu=tr.les()?tr.eddy[at]:0.;
     pdf.before+=mass*pdf_variance(a,i);
     if(mu>0.) {
       const double scale=rho*std::sqrt(2.*mu*dt/rho);
@@ -138,7 +138,7 @@ bool GasHierarchy::pdf_finish(double dt) {
     auto& level=levels[l];
     ax::MultiFab::Copy(level.work[1],level.stage(3),0,0,columns,halo);
   }
-  if(finestLevel() && levels[1].support.isDefined() && input.transport.vreman()) pdf_stencil();
+  if(finestLevel() && levels[1].support.isDefined() && input.transport.les()) pdf_stencil();
   if(input.amr.thermal_moment && !pdf_reserves()) return false;
   if(input.amr.pdf.dynamic && !pdf_filter()) return false;
   for(int l=0;l<=finestLevel();++l) {
