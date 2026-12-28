@@ -171,6 +171,21 @@ mpiexec -n 2 /path/to/hundun run chamber --config chamber/run.json
 python3 -B tests/integration/combustor_grid.py /path/to/hundun fresh-work /path/to/h2o2.yaml tools/combustor_mesh.py
 ```
 
+## 建例时检查库存和开口
+
+含开口或喷雾的输入准备完成后打印 `INPUT_ESTIMATE`。两端用同一气相机理和网格。查看 `material.json` 的 `startup`、`boundaries` 与 `inlet_patches`，可在开始时间循环前核对下列量。
+
+| 字段 | 物理含义 |
+| --- | --- |
+| `fluid_volume_m3` 与 `gas_mass_kg` | 以通流标记和物理坐标积分的流体体积与初始气相质量。加密覆盖的体积只算一次。 |
+| `area_m2` | 每个进出口或窗口的真实通流面积，扣除固体。 |
+| `metered_in_kg_s` | 各质量入口的目标进流总和。 |
+| `velocity_reference_in_kg_s` | 由速度入口参考温度、压力、组分和法向速度估计的进流量。 |
+| `initial_outlet_kg_s` | 出口处域内初态的质量通量积分，以流出为正。出口的回流参考状态只在反向流动时起作用。 |
+| `liquid_feed_kg_s` | 配置的液体供给率总和。不并入气态进流和初始气体库存。 |
+
+这些量有助于发现长度单位、壁面开口或初始密度与供气量不匹配的问题。求解器保留指定初态。实际流经开口的量看 `ports.csv`，体积储量变化和气液交换一起计入[接受步收支](#按接受步核查组分和元素)。
+
 ## 指定气体质量流量
 
 已知进气量、静温、方向和组成时，可在 `boundaries` 中指定供气量。例如，以下 `x-` 使用上面的 VTK 分区，基本流股 `premix` 供入 0.074 g/s，17 号区 `pilot` 供入 0.120 g/s。两者合计 0.194 g/s。若不分区，去掉 `zones`，在 `state` 中给整面的总流量。该例需要先定义这两股气体，完整样本可用下方命令生成。

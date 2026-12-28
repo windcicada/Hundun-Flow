@@ -94,6 +94,62 @@ void material(Value obj,const Path& root,const Path& staging,Setup& s,GasMechani
   for(const auto& species:s.names) require(clean(species),"invalid species name");
 }
 
+// Preflight uses physical input only, never an inferred pressure correction.
+// An outlet's external state describes backflow, not the gas initially leaving.
+void startup(Setup& s,GasMechanism& gas) {
+  auto sample=[&](const State& state) {
+    const auto& y=s.streams.at(state.stream).mass;
+    portable::GasSample q;
+    require(bool(gas.sample(state.pressure,state.temperature,{y.data(),y.size()-1},q)),
+            "unavailable gas state for "+state.stream);
+    return q;
+  };
+  auto& first=s.startup;
+  const auto q=sample(s.initial);
+  first.density=q.density_kg_per_m3;
+  first.cp=q.cp_j_per_kg_k;
+  first.enthalpy=q.enthalpy_j_per_kg;
+  first.mass_kg=first.density*first.volume_m3;
+  require(first.mass_kg>0. && std::isfinite(first.mass_kg),"invalid initial gas inventory");
+  for(unsigned f=0;f<6;++f) {
+    auto& face=s.faces[f];
+    auto outward=[f](Real3 v) {
+      return (f%2?1.:-1.)*(f<2?v.x:f<4?v.y:v.z);
+    };
+    if(face.kind==Port::pressure_outlet) {
+      first.open=true;
+      face.reference_kg_s=first.density*outward(s.initial.velocity)*face.open_area_m2;
+      first.outward_kg_s+=face.reference_kg_s;
+    } else if(face.kind==Port::inlet) {
+      first.open=true;
+      auto inflow=[&](const State& state,double area) {
+        if(state.supply) return state.supply->rate_kg_s;
+        return -sample(state).density_kg_per_m3*outward(state.velocity)*area;
+      };
+      long double windows=0., flow=0.;
+      for(auto& p:s.patches) if(p.face==f) {
+        p.reference_kg_s=inflow(p.state,p.open_area_m2);
+        flow+=p.reference_kg_s;
+        windows+=p.open_area_m2;
+      }
+      if(face.state.supply) {
+        // The mass-inlet windows already include the uncovered base region.
+        first.metered_kg_s+=face.state.supply->rate_kg_s;
+        face.reference_kg_s=face.state.supply->rate_kg_s;
+      } else {
+        const auto open=std::max(0.,face.open_area_m2-double(windows));
+        face.reference_kg_s=double(flow)+inflow(face.state,open);
+        first.velocity_kg_s+=face.reference_kg_s;
+      }
+    }
+    require(std::isfinite(face.reference_kg_s),"invalid port reference flow");
+  }
+  if(s.spray)
+    for(const auto& j:s.spray->plan.injectors) first.liquid_kg_s+=j.mass_flow_rate_kg_per_s;
+  require(std::isfinite(first.metered_kg_s+first.velocity_kg_s-first.outward_kg_s) &&
+          std::isfinite(first.liquid_kg_s),"invalid startup rates");
+}
+
 void grid(Value mesh,const Path& root,const Path& staging,Setup& s,CartesianMeshSpec& planes) {
   if(object_has_exact_keys(mesh,{"axes_file"})) {
     const auto file=staging/"axes.dat";
@@ -367,6 +423,7 @@ Setup read_setup(const Path& input,const Path& staging) {
       h.refined=true;
     }
   }
+  startup(s,gas);
   return s;
 }
 

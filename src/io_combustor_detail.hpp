@@ -46,6 +46,8 @@ enum class Port { inlet, pressure_outlet, slip, no_slip, periodic };
 struct Face {
   Port kind{};
   State state;  // For an outlet this is the external (backflow) state.
+  double open_area_m2{};
+  double reference_kg_s{};  // static inlet state or signed initial outlet flux
 };
 
 inline constexpr const char* sides[]{"x-","x+","y-","y+","z-","z+"};
@@ -57,6 +59,7 @@ struct InletPatch {
   std::array<std::int32_t,4> window{};
   State state;
   bool remainder{};
+  double open_area_m2{},reference_kg_s{};
 };
 
 struct Hierarchy {
@@ -74,6 +77,13 @@ struct SprayInput {
   int block_cells{16};
 };
 
+struct Startup {
+  double volume_m3{},mass_kg{};
+  double density{},enthalpy{},cp{};
+  double metered_kg_s{},velocity_kg_s{},outward_kg_s{},liquid_kg_s{};
+  bool open{};
+};
+
 struct Setup {
   bool pressure_based{};
   std::string phase, digest, closure;
@@ -85,6 +95,7 @@ struct Setup {
   double reference_temperature{};
   std::map<std::string, Stream> streams;
   State initial;
+  Startup startup;
   Int3 cells{};
   Real3 origin{}, length{}, min_spacing{}, max_spacing{};
   std::string axes_digest, marker_digest;

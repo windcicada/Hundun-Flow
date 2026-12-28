@@ -73,6 +73,13 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
         assert (output / "fluid.d").read_bytes() == fluid.astype(np.uint8).tobytes(order="F")
         assert meta["grid"]["cells"] == list(fluid.shape)
         assert meta["turbulence"]["model"] == "wale"
+        start = meta["startup"]
+        assert start["gas_mass_kg"] > 0 and start["initial_outlet_kg_s"] > 0
+        if mass_flow:
+            assert start["velocity_reference_in_kg_s"] == 0
+            np.testing.assert_allclose(start["metered_in_kg_s"], 1.94e-4, rtol=1.e-13)
+        else:
+            assert start["metered_in_kg_s"] == 0 and start["velocity_reference_in_kg_s"] > 0
         reconstructed = np.zeros_like(pilot, dtype=int)
         base = np.zeros_like(pilot, dtype=int)
         rates = {0: 0., 17: 0.}

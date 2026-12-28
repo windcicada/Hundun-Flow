@@ -82,6 +82,21 @@ void write_common(const Setup& s,const Path& staging) {
   }
   meta<<'}';
   output_map(meta,s);
+  const auto& initial=s.startup;
+  meta<<R"(,"startup":{"stream":)"<<quote(s.initial.stream)
+      <<R"(,"temperature_k":)"<<s.initial.temperature
+      <<R"(,"pressure_pa":)"<<s.initial.pressure
+      <<R"(,"velocity_m_s":)";
+  triple(meta,s.initial.velocity);
+  meta<<R"(,"density_kg_m3":)"<<initial.density
+      <<R"(,"enthalpy_j_kg":)"<<initial.enthalpy
+      <<R"(,"cp_j_kg_k":)"<<initial.cp
+      <<R"(,"fluid_volume_m3":)"<<initial.volume_m3
+      <<R"(,"gas_mass_kg":)"<<initial.mass_kg
+      <<R"(,"metered_in_kg_s":)"<<initial.metered_kg_s
+      <<R"(,"velocity_reference_in_kg_s":)"<<initial.velocity_kg_s
+      <<R"(,"initial_outlet_kg_s":)"<<initial.outward_kg_s
+      <<R"(,"liquid_feed_kg_s":)"<<initial.liquid_kg_s<<'}';
   if(s.turbulence.kind!=TurbulenceKind::none) {
     meta<<R"(,"turbulence":)";
     turbulence(meta,s,true);
@@ -99,7 +114,13 @@ void write_common(const Setup& s,const Path& staging) {
     if(face.kind==Port::inlet) meta<<R"(,"stream":)"<<quote(face.state.stream);
     if(face.state.supply)
       meta<<R"(,"target_kg_s":)"<<face.state.supply->rate_kg_s;
-    if(face.kind==Port::pressure_outlet) meta<<R"(,"backflow_stream":)"<<quote(face.state.stream);
+    if(face.kind==Port::inlet || face.kind==Port::pressure_outlet)
+      meta<<R"(,"area_m2":)"<<face.open_area_m2;
+    if(face.kind==Port::inlet && !face.state.supply)
+      meta<<R"(,"velocity_reference_in_kg_s":)"<<face.reference_kg_s;
+    if(face.kind==Port::pressure_outlet)
+      meta<<R"(,"backflow_stream":)"<<quote(face.state.stream)
+          <<R"(,"initial_outlet_kg_s":)"<<face.reference_kg_s;
     meta<<'}';
   }
   meta<<'}';
@@ -111,6 +132,8 @@ void write_common(const Setup& s,const Path& staging) {
       meta<<(k?",":"")<<R"({"id":)"<<k+1<<R"(,"side":)"<<quote(sides[p.face])
           <<R"(,"stream":)"<<quote(p.state.stream);
       if(p.zone || p.remainder) meta<<R"(,"zone":)"<<p.zone;
+      meta<<R"(,"area_m2":)"<<p.open_area_m2;
+      if(!p.state.supply) meta<<R"(,"velocity_reference_in_kg_s":)"<<p.reference_kg_s;
       if(p.state.supply)
         meta<<R"(,"target_kg_s":)"<<p.state.supply->rate_kg_s
             <<R"(,"mass_flux_kg_m2_s":)"<<p.state.supply->flux_kg_m2_s;
@@ -188,6 +211,11 @@ Status prepare_case(const std::filesystem::path& input,
     std::printf("PREPARED solver=%s phase=%s species=%zu closure=%s transport=%s\n",
                 s.pressure_based?"pressure":"density",s.phase.c_str(),s.names.size(),
                 s.closure.c_str(),s.pressure_based?s.transport.c_str():"mixture");
+    const auto& a=s.startup;
+    if(a.open || s.spray)
+      std::printf("INPUT_ESTIMATE volume_m3=%.12g gas_mass_kg=%.12g metered_in_kg_s=%.12g "
+                  "velocity_reference_in_kg_s=%.12g initial_outlet_kg_s=%.12g liquid_feed_kg_s=%.12g\n",
+                  a.volume_m3,a.mass_kg,a.metered_kg_s,a.velocity_kg_s,a.outward_kg_s,a.liquid_kg_s);
     return {};
   } catch(const std::exception& e) {
     std::fprintf(stderr,"prepare: %s\n",e.what());

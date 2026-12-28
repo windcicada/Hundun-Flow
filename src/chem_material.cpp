@@ -168,6 +168,18 @@ Status GasMechanism::composition(Span<const double> y,Span<double> full) const n
   return {};
 }
 
+Status GasMechanism::sample(double p,double t,Span<const double> y,
+                            portable::GasSample& out) noexcept {
+  if(!model_ || y.size+1!=weights_.size() || !y.data) return kSample;
+  auto& m=*model_;
+  portable::GasQueryOutput values{{},m.diffusion.data(),diffusivities_.data(),
+                                  m.rates.data(),weights_.size()};
+  if(m.backend->query_thermo(m.query(p,t,y),values)!=portable::Status::success)
+    return kSample;
+  out=values.sample;
+  return {};
+}
+
 Status GasMechanism::evaluate(double p,double t,Span<const double> y,
                               MolecularTransportState& out,double& density) noexcept {
   if(!model_ || y.size+1!=weights_.size() || !y.data) return kSample;
@@ -195,6 +207,9 @@ Status GasMechanism::composition(Span<const double>,Span<double>) const noexcept
 portable::GasQueryProvider* GasMechanism::provider() const noexcept {return nullptr;}
 Status GasMechanism::open(const std::filesystem::path&,const std::string&,const std::string&,
                           const std::string&,ThermophysicalSpec&) { return kGas; }
+Status GasMechanism::sample(double,double,Span<const double>,portable::GasSample&) noexcept {
+  return kSample;
+}
 Status GasMechanism::evaluate(double,double,Span<const double>,MolecularTransportState&,
                               double&) noexcept { return kSample; }
 Status GasMechanism::production(double,double,Span<const double>,double*) const noexcept {

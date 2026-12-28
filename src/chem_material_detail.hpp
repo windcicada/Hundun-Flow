@@ -2,6 +2,7 @@
 #pragma once
 
 #include "physics.hpp"
+#include "portable.hpp"
 
 #include <filesystem>
 #include <memory>
@@ -28,6 +29,9 @@ class GasMechanism {
  public:
   Status open(const std::filesystem::path& path,const std::string& phase,
               const std::string& digest,const std::string& closure,ThermophysicalSpec& spec);
+  // Ideal-gas state only. Does not evaluate rates or transport.
+  Status sample(double pressure,double temperature,Span<const double> fractions,
+                portable::GasSample& out) noexcept;
   Status evaluate(double pressure,double temperature,Span<const double> fractions,
                   MolecularTransportState& out,double& density) noexcept;
   Status production(double pressure,double temperature,Span<const double> fractions,
