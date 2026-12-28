@@ -115,7 +115,7 @@ Status GasHierarchy::checkpoint(const fs::path& root,ApplicationRunReport& repor
 #ifndef AMREX_USE_GPU
     if(input.amr.spray.vapor>=0 &&
        !output_write_file(tmp/("liquid_"+std::to_string(run.rank)),
-                          spray_data(true,report.accepted_steps,report.final_time),false,failure))
+                          spray_archive(report.accepted_steps,report.final_time),false,failure))
       return file_error;
 #endif
     return output_write_file(tmp/ledger_name(run.rank),pack(run.ledger),false,failure)?

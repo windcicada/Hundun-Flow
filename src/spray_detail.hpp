@@ -70,6 +70,7 @@ public:
   portable::ExchangeBatchReport exchange() const noexcept {
     return advance_ ? advance_->exchange() : portable::ExchangeBatchReport{};
   }
+  Status observe(spray::Observer&) const;
   ProductSprayHistory history;
 
 private:

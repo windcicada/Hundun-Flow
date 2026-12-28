@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Read the cell-centred fields of a prepared Cartesian gas case, one MPI piece at a time.
 
-Usage: python3 tools/combustor_fields.py CASE RUN [--step N]
+Usage: python3 tools/combustor_fields.py CASE RUN [--step N] [--spray-run NATIVE_OUTPUT]
 Requires NumPy and VTK Python. Printed JSON uses SI and the mechanism species names.
 """
 import argparse
+import csv
 import hashlib
 import json
 import math
@@ -121,7 +122,63 @@ def cell_indices(xyz, nodes):
     return tuple(indices), volume
 
 
-def inventory(case, run, step=None):
+def spray_inventory(run, step, time, expected_injectors, ranks=None):
+    """Read native accepted-state tables, even if the plotted grid was repartitioned."""
+    feeds = {}
+    liquid = heat = kinetic = 0.
+    momentum = [0., 0., 0.]
+    count = 0
+    native = re.compile(rf"feeds{step}_(\d+)\.csv")
+    pieces = sorted(int(m[1]) for p in run.glob(f"feeds{step}_*.csv")
+                    if (m := native.fullmatch(p.name)))
+    if not pieces or pieces != list(range(ranks if ranks is not None else len(pieces))):
+        raise ValueError(f"missing spray partitions in {run}")
+    for rank in pieces:
+        with (run / f"feeds{step}_{rank}.csv").open(encoding="ascii") as f:
+            for row in csv.DictReader(f):
+                tag = row["injector_id"]
+                if (tag in feeds or int(row["step"]) != step or
+                        not math.isclose(float(row["time_s"]), time, rel_tol=5e-14)):
+                    raise ValueError("duplicate injector or different output time")
+                feeds[tag] = {"released": int(row["next_ordinal"])}
+                for key in ("parcel_kg", "mass_flow_kg_s", "injected_kg", "residual_kg"):
+                    feeds[tag][key] = float(row[key])
+                feed = feeds[tag]
+                if (not 0. <= feed["residual_kg"] < feed["parcel_kg"] or
+                        not math.isclose(feed["injected_kg"], feed["parcel_kg"] * feed["released"])):
+                    raise ValueError("inconsistent parcel counter")
+        with (run / f"drops{step}_{rank}.csv").open(encoding="ascii") as f:
+            for row in csv.DictReader(f):
+                mass = float(row["mass_kg"]) * float(row["multiplicity"])
+                if int(row["rank"]) != rank or not mass > 0. or not float(row["temperature_k"]) > 0.:
+                    raise ValueError("invalid liquid inventory")
+                count += 1
+                liquid += mass
+                heat += mass * float(row["enthalpy_j_kg"])
+                for i, component in enumerate("uvw"):
+                    u = float(row[component + "_m_s"])
+                    momentum[i] += mass * u
+                    kinetic += .5 * mass * u * u
+    if len(feeds) != expected_injectors:
+        raise ValueError("incomplete injector set")
+    summary = dict(injectors=feeds, partitions=len(pieces), parcels=count,
+                   injected_kg=math.fsum(v["injected_kg"] for v in feeds.values()),
+                   residual_kg=math.fsum(v["residual_kg"] for v in feeds.values()),
+                   liquid_kg=liquid, enthalpy_j=heat, kinetic_j=kinetic, momentum_kg_m_s=momentum)
+    if ranks is None:
+        # The AMReX native mass ledger is independent of the visualization ranks.
+        with (run / "spray.csv").open(encoding="ascii") as f:
+            mass = next((r for r in csv.DictReader(f) if int(r["step"]) == step
+                         and r["quantity"] == "density"), None)
+        if (not mass or int(mass["parcels"]) != count or
+                not math.isclose(float(mass["liquid"]), liquid, rel_tol=1e-10) or
+                not math.isclose(float(mass["injected"]), summary["injected_kg"], rel_tol=1e-10)):
+            raise ValueError("partition totals disagree with native spray budget")
+        summary.update(to_gas_kg=float(mass["to_gas"]), escaped_kg=float(mass["escaped"]))
+    return summary
+
+
+def inventory(case, run, step=None, spray_run=None):
     meta = json.loads((case / "material.json").read_text(encoding="utf-8"))
     if hashlib.sha256((case / "mechanism.yaml").read_bytes()).hexdigest() != meta["mechanism_sha256"]:
         raise ValueError("mechanism does not match material.json")
@@ -153,6 +210,11 @@ def inventory(case, run, step=None):
             row[1] = max(row[1], float(values.max()))
     if not seen.all() or summary["cells"] != seen.size:
         raise ValueError("incomplete or duplicate cell coverage")
+    if spray_run is not None:
+        if "spray" not in meta:
+            raise ValueError("no liquid in this case")
+        ranks = len(paths) if meta["solver"] == "pressure" else None
+        summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"], ranks)
     return summary
 
 
@@ -161,5 +223,6 @@ if __name__ == "__main__":
     cli.add_argument("case", type=Path)
     cli.add_argument("run", type=Path)
     cli.add_argument("--step", type=int)
+    cli.add_argument("--spray-run", type=Path, help="native directory with accepted droplets and feeds")
     args = cli.parse_args()
-    print(json.dumps(inventory(args.case, args.run, args.step), indent=2, allow_nan=False))
+    print(json.dumps(inventory(args.case, args.run, args.step, args.spray_run), indent=2, allow_nan=False))

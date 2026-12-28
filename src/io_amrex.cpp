@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_detail.hpp"
 #include "io_output_detail.hpp"
+#ifndef AMREX_USE_GPU
+#include "io_spray_rows_detail.hpp"
+#endif
 
 #include <AMReX_ParallelDescriptor.H>
 #include <AMReX_PlotFileUtil.H>
@@ -233,9 +236,10 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     }
 #ifndef AMREX_USE_GPU
     if(visit && input.amr.spray.vapor>=0) {
-      const auto name="drops"+std::to_string(step)+"_"+std::to_string(run.rank)+".csv";
-      if(!output_write_file(path/name,spray_data(false),false,&report.io_failure))
-        return {StatusCode::io_failure,887U};
+      SprayTables rows(run.rank,step,report.final_time);
+      observe_spray(rows);
+      const auto result=rows.write(path,report.io_failure,!input.amr.spray.injectors.empty());
+      if(!result) return result;
     }
 #endif
     if(run.rank) return {};

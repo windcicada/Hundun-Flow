@@ -70,6 +70,34 @@ struct SprayParcelState {
   double age_s{};
 };
 
+// Output references expire on return. A negative generation indicates
+// that the integration scheme does not store a particle family tree.
+struct ParcelSample {
+  const SprayParcelState& state;
+  double deformation{};
+  double deformation_rate_per_s{};
+  std::int64_t generation{-1};
+  int level{};
+  double liquid_enthalpy_j_per_kg{};
+};
+
+struct InjectorSample {
+  std::uint64_t id{};
+  std::uint64_t next_ordinal{};
+  double mass_per_parcel_kg{};
+  double mass_flow_kg_per_s{};
+  double residual_mass_kg{};
+};
+
+// A cold, local read of accepted parcels. Shared injector counters are
+// reported once per logical injector, regardless of partition ownership.
+class Observer {
+ public:
+  virtual ~Observer() = default;
+  virtual void parcel(const ParcelSample&) = 0;
+  virtual void injector(const InjectorSample&) = 0;
+};
+
 enum class ParcelStateStatus : std::uint8_t { success, invalid_input };
 
 [[nodiscard]] ParcelStateStatus

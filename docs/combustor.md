@@ -208,6 +208,17 @@ mpiexec -n 2 amr_view density density-view density-out/plt1 density-out/plt2
 python3 -B tools/combustor_fields.py density density-view
 ```
 
+### 液滴与喷射质量
+
+带喷雾的算例按可视化周期写出 `drops步号_分区.csv` 和 `feeds步号_分区.csv`。分区没有液滴时仍写表头。按 `id_high`、`id_low` 两列无符号整数跟踪同一液滴包。单滴质量 `mass_kg` 乘 `multiplicity` 为包质量，`enthalpy_j_kg` 是液相比焓。`generation` 为破碎代数，没有记录该谱系的模型给出 −1。`feeds` 以喷射器为单位，累计喷入量为各包的代表质量之和，余量表示尚未释放的质量。并行汇总时每个喷射器只出现一次。
+
+```bash
+python3 -B tools/combustor_fields.py pressure pressure-out --spray-run pressure-out
+python3 -B tools/combustor_fields.py density density-view --spray-run density-out
+```
+
+读入器按气相可视化索引的步号和物理时间匹配原始液相目录。`field_output` 指示直接读 `visit` 或先用 `amr_view` 导出。气相从可视化网格汇总，液相始终从原分区读取。密度基还与原生 `spray.csv` 的注入、滞留量及包数对照。开放域内，喷入量减去当前存留量还包含从边界离开的液滴。燃料发生反应后，当前气相燃料库存也不等于累计蒸发量。
+
 ## 接口维护
 
 [读入器](../src/io_combustor.cpp) 只解析公共物理量，[压力基](../src/io_pressure_case.cpp)和[密度基](../src/io_density_case.cpp)分别落实离散所需字段。新燃料名称和配比不应成为分支条件。`HUNDUN_GAS_MATERIAL_V1` 指向反应配置已经标识的同一机理，按原相的两侧比热核验 NASA7 分段。机理比热证据采用内部广播前缀 26（参考常数）或 27（随状态查机理）。物性标识随之变化，需要沿用原输运选择接续。外部调用 `TransportPlan::compile` 或 `ThermophysicalCompiler::load_and_compile` 时，`mixture` 需要传入与物种序和机理一致的 `GasQueryProvider`，在计划使用期间保持有效。原生新建、运行和原生接续自动绑定，旧 PDF 转档工具不能直接导入到这种新输运选项。既有 `HUNDUN_THERMOPHYSICS_V1` 仍走原表检查。

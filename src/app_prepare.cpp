@@ -11,6 +11,7 @@ namespace hundun::detail {
 namespace combustor {
 namespace {
 void output_map(std::ostream& out,const Setup& s) {
+  out<<R"(,"field_output":)"<<quote(s.spray && !s.pressure_based?"amr_view":"visit");
   out<<R"(,"grid":{"cells":)";
   triple(out,s.cells);
   out<<R"(,"origin_m":)";

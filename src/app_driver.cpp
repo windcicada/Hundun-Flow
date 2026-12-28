@@ -30,6 +30,7 @@
 #include "app.hpp"
 #include "case.hpp"
 #include "io_output_detail.hpp"
+#include "io_spray_rows_detail.hpp"
 #include "app_timing_detail.hpp"
 
 namespace hundun {
@@ -966,6 +967,14 @@ static Status run_application(MPI_Comm communicator,
       status = options.visit_format == VisitFormat::legacy_binary
           ? VisitWriter::write_legacy(communicator,output_path,services,snapshot,&report.io_failure)
           : VisitWriter::write(communicator,output_path,services,snapshot,&report.io_failure);
+    if (status && output && model.spray) {
+      status = detail::output_collective_stage(communicator, [&] {
+        detail::SprayTables rows(rank, snapshot.step, snapshot.time);
+        const auto observed = driver.observe_spray(rows);
+        if (!observed) return observed;
+        return rows.write(options.run_directory, report.io_failure);
+      });
+    }
     if (status && monitor) {
       report.failure_phase = ApplicationFailurePhase::screen;
       timing.phase(5U);

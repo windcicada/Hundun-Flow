@@ -18,6 +18,33 @@ using plan_detail::g_final_flux_history_diagnostic;
 using plan_detail::g_final_flux_history_published;
 #endif
 
+Status ProductDriver::observe_spray(spray::Observer& sink) const {
+  if (!implementation_ || !implementation_->initialized)
+    return {StatusCode::invalid_plan, kProductInput};
+  return implementation_->plan.implementation_->spray.observe(sink);
+}
+
+Status detail::ProductSpray::observe(spray::Observer& sink) const {
+  if (!enabled()) return {};
+  const auto accepted = history.accepted_parcels();
+  for (std::size_t i = 0; i < accepted.size; ++i) {
+    const auto& item = accepted.data[i];
+    const auto h = spray::detail::evaluate_liquid_enthalpy(asset_, item.parcel.temperature_k);
+    if (!h.available) return invalid();
+    // A breakup ordinal is a random address local to a parcel, not its generation.
+    sink.parcel({item.parcel, item.tab_deformation, item.tab_deformation_rate_per_s,
+                 spec_.breakup == SprayBreakupModel::none ? 0 : -1, 0,
+                 h.liquid_enthalpy_j_per_kg});
+  }
+  for (const auto& injector : injectors_) {
+    const auto& spec = injector->configured_spec();
+    const auto state = injector->committed_state();
+    sink.injector({spec.injector_id, state.next_ordinal, spec.represented_mass_per_parcel_kg,
+                   spec.mass_flow_rate_kg_per_s, state.residual_mass_kg});
+  }
+  return {};
+}
+
 Status ProductDriver::committed_output_snapshot(
     CommittedOutputSnapshot& out) noexcept {
   if (implementation_ == nullptr || !implementation_->initialized)

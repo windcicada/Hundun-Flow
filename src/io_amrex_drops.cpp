@@ -17,30 +17,38 @@ PlanFingerprint digest(const std::string& text) {
 }
 }
 
-std::string GasHierarchy::spray_data(bool archive,std::uint64_t step,double time) const {
+void GasHierarchy::observe_spray(spray::Observer& sink) const {
+  for(const auto& drop:spray.parcels)
+    sink.parcel({drop.state,drop.deformation,drop.rate,static_cast<std::int64_t>(drop.generation),
+                 locate(drop).level,input.amr.spray.liquid_h(drop.state.temperature_k)});
+  // Every rank advances the same deterministic counters. Emit each only once.
+  if(!run.rank)
+    for(std::size_t i=0;i<spray.counters.size();++i) {
+      const auto& spec=input.amr.spray.injectors[i];
+      const auto& state=spray.counters[i];
+      sink.injector({spec.injector_id,state.next_ordinal,spec.represented_mass_per_parcel_kg,
+                     spec.mass_flow_rate_kg_per_s,state.residual_mass_kg});
+    }
+}
+
+std::string GasHierarchy::spray_archive(std::uint64_t step,double time) const {
   std::ostringstream text;
   text<<std::setprecision(17);
-  const char sep=archive?' ':',';
-  if(archive) {
-    text<<input.identity<<' '<<step<<' '<<time<<' '<<run.rank<<' '<<spray.parcels.size()
-        <<' '<<spray.processed<<' '<<spray.split<<' '<<spray.terminal
-        <<' '<<spray.injected<<' '<<spray.departed<<' '<<spray.migrated<<'\n';
-    if(!run.rank && !spray.counters.empty()) {
-      text<<"injectors "<<spray.counters.size()<<'\n';
-      for(std::size_t i=0;i<spray.counters.size();++i) {
-        const auto& state=spray.counters[i];
-        text<<input.amr.spray.injectors[i].injector_id<<' '<<state.residual_mass_kg<<' '
-            <<state.next_ordinal<<'\n';
-      }
+  constexpr char sep=' ';
+  text<<input.identity<<' '<<step<<' '<<time<<' '<<run.rank<<' '<<spray.parcels.size()
+      <<' '<<spray.processed<<' '<<spray.split<<' '<<spray.terminal
+      <<' '<<spray.injected<<' '<<spray.departed<<' '<<spray.migrated<<'\n';
+  if(!run.rank && !spray.counters.empty()) {
+    text<<"injectors "<<spray.counters.size()<<'\n';
+    for(std::size_t i=0;i<spray.counters.size();++i) {
+      const auto& state=spray.counters[i];
+      text<<input.amr.spray.injectors[i].injector_id<<' '<<state.residual_mass_kg<<' '
+          <<state.next_ordinal<<'\n';
     }
-    for(const auto& row:spray.log) {
-      for(double v:row) text<<v<<' ';
-      text<<'\n';
-    }
-  } else {
-    text<<"id_high,id_low,age_s,temperature_k,diameter_m,mass_kg,multiplicity,"
-           "x_m,y_m,z_m,u_m_s,v_m_s,w_m_s,deformation,rate_s,generation,"
-           "level,cell,rank,enthalpy_j_kg\n";
+  }
+  for(const auto& row:spray.log) {
+    for(double v:row) text<<v<<' ';
+    text<<'\n';
   }
   for(const auto& drop:spray.parcels) {
     const auto& p=drop.state;
@@ -49,14 +57,10 @@ std::string GasHierarchy::spray_data(bool archive,std::uint64_t step,double time
     for(double x:p.position_m) text<<sep<<x;
     for(double u:p.velocity_m_per_s) text<<sep<<u;
     text<<sep<<drop.deformation<<sep<<drop.rate<<sep<<drop.generation;
-    if(!archive)
-      text<<sep<<locate(drop).level<<sep<<p.owner_global_cell<<sep<<run.rank
-          <<sep<<input.amr.spray.liquid_h(p.temperature_k);
     text<<'\n';
   }
   auto payload=text.str();
-  if(archive) return std::to_string(digest(payload))+"\n"+payload;
-  return payload;
+  return std::to_string(digest(payload))+"\n"+payload;
 }
 
 bool GasHierarchy::spray_read(const std::filesystem::path& path,int ranks,

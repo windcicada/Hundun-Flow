@@ -15,6 +15,7 @@
 #include <iosfwd>
 
 namespace hundun {
+namespace spray { class Observer; }
 
 struct CaseValidationReport {
   PlanFingerprint case_model{};
@@ -737,6 +738,8 @@ class ProductDriver {
   // gradients, plus ESF thermochemical diagnostics from accepted PDF/field0.
   // The ordinary snapshot above stays rank-local and inexpensive.
   Status committed_sgs_output_snapshot(CommittedOutputSnapshot& out) noexcept;
+  // Streams the local accepted state without copying the parcel population.
+  Status observe_spray(spray::Observer&) const;
   Status committed_restart_snapshot(RestartSnapshot& out) noexcept;
   Status committed_surface_force(SurfaceForce& force,
                                  FinalForceCertificate& certificate) const

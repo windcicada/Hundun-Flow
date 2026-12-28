@@ -288,7 +288,8 @@ class GasHierarchy final : public ax::AmrCore {
   bool spray_trial(double dt,std::uint64_t step);
   bool land(GasDrop);
   bool spray_read(const std::filesystem::path&,int,std::uint64_t,double);
-  std::string spray_data(bool,std::uint64_t step=0,double time=0.) const;
+  void observe_spray(spray::Observer&) const;
+  std::string spray_archive(std::uint64_t step,double time) const;
   void spray_report(std::vector<double>&,std::string&,std::string&,
                     const std::vector<double>& sums,std::uint64_t,double) const;
   struct PdfWork {
