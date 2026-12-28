@@ -62,6 +62,82 @@ def check(folder):
     return stats[-1], peak
 
 
+def thermal(work, args):
+    """Two initial compositions plus a third entering a refined boundary."""
+    case, out, view = (work / key for key in ("in", "out", "view"))
+    case.mkdir()
+    (case / "gas.d").write_text(table())
+    vel = [180., -120., 25.]
+    speed2 = sum(x*x for x in vel)
+
+    def gas(t, **y):
+        return dict(pressure_pa=P, temperature_k=t, velocity_m_s=vel, mass_fractions=y)
+
+    feeds = [gas(1100., heavy=.7, light_c=.3), gas(450., light_a=.75, light_c=.25),
+             gas(700., light_b=1.)]
+    setup = dict(solver="all_speed", units="SI", closure="heavy", thermo="gas.d",
+                 cells=[16, 16, 1], length_m=[1.]*3, cfl=.4, scheme="muscl",
+                 initial=feeds[0], regions=[dict(lo_m=[0.]*3, hi_m=[1., .5, 1.], state=feeds[1])],
+                 boundaries={"x-": dict(type="characteristic", state=feeds[2]),
+                             "x+": dict(type="extrapolate"), "y-": dict(type="periodic"),
+                             "y+": dict(type="periodic")},
+                 amr=dict(block_cells=8, thermal_moment=True,
+                          fine=dict(lower=[0, 4, 0], upper=[8, 12, 1])))
+    (case / "supersonic.json").write_text(json.dumps(setup))
+    xyz = work / "xyz"
+    xyz.write_text("".join(f"{(i+.5)/32} {(j+.5)/32} .5\n" for i in range(32) for j in range(32)))
+    mpi = [args.launcher, "-n", "2"]
+    subprocess.run(mpi+[str(args.binary.resolve()), "run", str(case), "--output", str(out),
+                        "--steps", "24", "--output-interval", "24", "--restart-interval", "0",
+                        "--monitor-interval", "24", "--diagnostics-interval", "24"], check=True)
+    subprocess.run(mpi+[str(args.viewer.resolve()), str(case), str(view), "--points", str(xyz),
+                        str(out / "plt24")], check=True)
+    sample = rows(view / "probes.csv")
+    require(len(sample) == 1024 and {r["AMRLevel"] for r in sample} == {"0", "1"}, "coverage")
+    # Invert three independent markers. Their shares determine every other
+    # constituent, the occupied volume and the exact internal energy.
+    R = 8314.46261815324
+    w = [R*(.7/35+.3/21)*1100, R/21*450, R/21*700]
+    e = [R*(.7*3.25/35+.3*2.5/21)*1100, 2.5*w[1], 2.5*w[2]]
+    dp = dy = volume = energy = 0.
+    mixed = 0
+    for v in sample:
+        f = [float(v["Y_heavy"])/.7, float(v["Y_light_a"])/.75, float(v["Y_light_b"])]
+        mixed += min(f) > .01
+        rho = float(v["Density"])
+        dp = max(dp, abs(float(v["Pressure"])/P-1.))
+        dy = max(dy, abs(sum(f)-1.), abs(float(v["Y_light_c"])-.3*f[0]-.25*f[1]))
+        volume = max(volume, abs(rho*sum(x*y for x, y in zip(f, w))/P-1.))
+        internal = float(v["TotalEnergyDensity"])-.5*rho*speed2
+        energy = max(energy, abs(internal-rho*sum(x*y for x, y in zip(f, e)))/P)
+        require(min(f) >= -1.e-14, "negative material fraction")
+        require(all(abs(float(v[k])-u) < 1.e-6 for k, u in zip("uvw", vel)), "common velocity")
+    print("Three feeds, mixed samples", mixed, "dp/p", dp, "dY", dy, "dV", volume, "dI/p", energy)
+    require(mixed and dp <= .001 and max(dy, volume, energy) < 1.e-8, "inconsistent contact")
+    balance = rows(out / "balance.csv")
+    require(any(r["quantity"] == "mass" and float(r["inward"]) != 0. for r in balance), "open flow")
+    log = (out / "screen").read_text().splitlines()
+    last = dict(zip(log[0].split(), log[-1].split()))
+    require(int(last["step"]) == 24 and not int(last["retries"]) and not int(last["replays"]),
+            "spurious loss of positivity")
+    # The third feed enters from the left into a unit cube. In this short
+    # window it has not reached the outlet. Integrate equal volumes even
+    # where a coarse value is replicated over the fine lattice.
+    def integral(field):
+        return math.fsum(float(v["Density"])*float(v[field]) for v in sample)/len(sample)
+
+    injected = (P/w[2])*vel[0]*float(last["time_s"])
+    require(math.isclose(integral("Y_light_b"), injected, rel_tol=1.e-10), "injected mass")
+    book = {r["quantity"]: float(r["current"]) for r in balance if int(r["step"]) == 24}
+    independent = ("light_a", "light_b", "light_c")
+    book["heavy"] = book["mass"]-math.fsum(book[k] for k in independent)
+    for name in (*independent, "heavy"):
+        require(math.isclose(integral("Y_"+name), book[name], rel_tol=1.e-10), name)
+    for row in balance:
+        scale = max(abs(float(row[k])) for k in ("initial", "current", "inward"))
+        require(abs(float(row["error"])) <= 1.e-10*scale, row)
+
+
 def test(work, args):
     case, out, resume, view = (work / key for key in ("in", "out", "resume", "view"))
     case.mkdir()
@@ -116,5 +192,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("viewer", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
+    parser.add_argument("--thermal", action="store_true", help="test the multi-feed thermal moment")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        test(Path(folder), parser.parse_args())
+        (thermal if args.thermal else test)(Path(folder), args)

@@ -154,7 +154,9 @@ HUNDUN_POINT bool prescribed(const GasPort& port,unsigned d,int side) noexcept {
 
 template<class Plan>
 HUNDUN_POINT Status boundary(const Plan& plan,const GasPort& port,unsigned d,int side,
-                    const GasFace& cell,GasFace& left,GasFace& right) noexcept {
+                    const GasFace& cell,GasFace& left,GasFace& right,
+                    PortMaterial* origin=nullptr) noexcept {
+  if(origin) *origin=PortMaterial::interior;
   auto& exterior=side<0?left:right;
   const double un=side*component(cell.velocity,d);
   GasFace trace;
@@ -167,6 +169,7 @@ HUNDUN_POINT Status boundary(const Plan& plan,const GasPort& port,unsigned d,int
     case GasPortKind::sonic_inlet:
     case GasPortKind::supersonic_inlet:
       if(!prescribed(port,d,side)) return kPort;
+      if(origin) *origin=PortMaterial::prescribed;
       trace=port.reference;
       break;
     case GasPortKind::supersonic_outlet:
@@ -174,6 +177,7 @@ HUNDUN_POINT Status boundary(const Plan& plan,const GasPort& port,unsigned d,int
     case GasPortKind::total_inlet:
       if(un>=cell.sound_speed) return {};
       if(!inlet(plan,port,cell,d,side,trace)) return kPort;
+      if(origin) *origin=PortMaterial::prescribed;
       break;
     case GasPortKind::pressure_outlet:
     case GasPortKind::characteristic:
@@ -182,6 +186,7 @@ HUNDUN_POINT Status boundary(const Plan& plan,const GasPort& port,unsigned d,int
                    side*component(trace.velocity,d)<0.)) {
         // Re-enter through a Riemann problem only with a supplied exterior.
         if(!(port.reference.pressure_pa>0.)) return kPort;
+        if(origin) *origin=PortMaterial::split;
         exterior=port.reference;
         return {};
       }

@@ -25,8 +25,12 @@ HUNDUN_POINT GasFace reflect_normal(GasFace face,unsigned d) noexcept {
 Status wall_flux(const ThermodynamicsPlan* gas,const GasFace& trace,unsigned axis,
                  int side,GasFlux& flux,std::uint64_t& tails) noexcept;
 
+// Source of convected material on the two boundary traces. A prescribed
+// inlet supplies both. Re-entry uses the reference only on the exterior.
+enum class PortMaterial { interior, prescribed, split };
 Status gas_boundary(const SupersonicGas& gas, const GasPort& port, unsigned axis,
-                    int side, const GasFace& cell, GasFace& left, GasFace& right) noexcept;
+                    int side, const GasFace& cell, GasFace& left, GasFace& right,
+                    PortMaterial* origin=nullptr) noexcept;
 
 inline double gas_volume(const GasGrid& grid, std::size_t i) noexcept {
   const auto h=grid.size(i);

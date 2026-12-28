@@ -46,7 +46,7 @@ bool imposed_inlet(const GasPort& port,unsigned d,int side) noexcept {
 }
 
 Status gas_boundary(const SupersonicGas& gas,const GasPort& port,unsigned d,int side,
-                    const GasFace& cell,GasFace& left,GasFace& right) noexcept {
-  return point::boundary(gas.thermo(),port,d,side,cell,left,right);
+                    const GasFace& cell,GasFace& left,GasFace& right,PortMaterial* origin) noexcept {
+  return point::boundary(gas.thermo(),port,d,side,cell,left,right,origin);
 }
 }  // namespace hundun::detail

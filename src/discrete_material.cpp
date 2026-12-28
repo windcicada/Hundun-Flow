@@ -116,6 +116,16 @@ void MaterialBounds::prepare(const std::vector<MaterialPoint>& feeds) {
   heat.reserve(planes.size());
 }
 
+double MaterialBounds::allowance(Plane p,const MaterialCell& back,
+                                 const MaterialCell& center,const MaterialCell& ahead) {
+  auto slack=[&](const MaterialCell& state) {
+    const auto z=state.point;
+    return state.rho*(p.mass+p.gas*z.gas+p.thermal*z.thermal+p.energy*z.sensible);
+  };
+  const double value=slack(center);
+  return value-std::min({0.,slack(back),value,slack(ahead)})+tol*center.rho;
+}
+
 // Keep the largest feasible fraction t of the reconstructed species
 // increments. Only the contact part x of d(rho) may change. Pressure,
 // velocity, and the associated acoustic density increment stay intact.
@@ -142,11 +152,7 @@ bool MaterialBounds::limit(const MaterialCell& back,const MaterialCell& center,
     }
   };
   for(auto p:planes) {
-    auto slack=[&](const MaterialCell& state) {
-      const auto z=state.point;
-      return state.rho*(p.mass+p.gas*z.gas+p.thermal*z.thermal+p.energy*z.sensible);
-    };
-    const double room=slack(center)-std::min({0.,slack(back),slack(center),slack(ahead)})+tol*rho;
+    const double room=allowance(p,back,center,ahead);
     const double a=p.mass+p.gas*q.gas+p.energy*q.sensible;
     const double b=p.gas*composition;
     if(!p.energy) impose(a,b,room);
@@ -184,5 +190,76 @@ bool MaterialBounds::limit(const MaterialCell& back,const MaterialCell& center,
            lower.radius+upper.radius);
   }
   return false;
+}
+
+// The admissible weights form a convex polygon including (0,0).
+// Cut by one bound a*x+b*y<=c, retaining the segments on its interior.
+void MaterialBounds::bound(double a,double b,double c) {
+  if(polygon.empty()) return;
+  vertices.clear();
+  auto distance=[&](ContactPair p) {return a*p.back+b*p.ahead-c;};
+  auto prev=polygon.back();
+  double u=distance(prev);
+  for(auto curr:polygon) {
+    const double v=distance(curr);
+    if((u>0. && v<0.) || (u<0. && v>0.)) {
+      const double t=u/(u-v);
+      vertices.push_back({prev.back+t*(curr.back-prev.back),prev.ahead+t*(curr.ahead-prev.ahead)});
+    }
+    if(v<=0.) vertices.push_back(curr);
+    prev=curr; u=v;
+  }
+  polygon.swap(vertices);
+}
+
+void MaterialBounds::start_pair(ContactPair density,double wave,double rho,double extent) {
+  polygon={{0.,0.},{1.,0.},{1.,1.},{0.,1.}};
+  bound(density.back,density.ahead,std::max(0.,extent));
+  bound(-density.back,-density.ahead,std::max(0.,-extent));
+  slopes=density;
+  plus=rho+wave;
+  minus=rho-wave;
+}
+
+void MaterialBounds::species(ContactPair partial,double low,double high) {
+  // Bound both traces in the specified composition interval. Account
+  // for the new density on each side, also for the dependent species.
+  const auto [x,y]=slopes;
+  const auto [a,b]=partial;
+  bound(a-high*x,b-high*y,high*plus);
+  bound(-a-low*x,-b-low*y,low*plus);
+  bound(-a+high*x,-b+high*y,high*minus);
+  bound(a+low*x,b+low*y,low*minus);
+}
+
+ContactPair MaterialBounds::finish_pair(const MaterialCell& back,const MaterialCell& center,
+                                        const MaterialCell& ahead,ContactJump l,ContactJump r) {
+  for(auto p:planes) {
+    const double room=allowance(p,back,center,ahead);
+    const double a=p.mass+p.gas*center.point.gas+p.energy*center.point.sensible;
+    auto difference=[&](ContactJump q) {return a*q.density+p.gas*q.gas+p.energy*q.energy;};
+    const double x=difference(l),y=difference(r);
+    bound(x,y,room);
+    bound(-x,-y,room);
+  }
+  // Orthogonal projection of the centered MUSCL coefficients.
+  ContactPair target{.25,.25},best{};
+  if(polygon.empty()) return best;
+  double distance=.125;
+  auto p=polygon.back();
+  bool inside=polygon.size()>=3;
+  double area{};
+  for(auto q:polygon) {
+    const double dx=q.back-p.back,dy=q.ahead-p.ahead;
+    const double x=target.back-p.back,y=target.ahead-p.ahead;
+    if(dx*y-dy*x<0.) inside=false;
+    area+=p.back*q.ahead-p.ahead*q.back;
+    const double norm=dx*dx+dy*dy;
+    const double t=norm?std::clamp((x*dx+y*dy)/norm,0.,1.):0.;
+    const double d=(x-t*dx)*(x-t*dx)+(y-t*dy)*(y-t*dy);
+    if(d<distance) {distance=d;best={p.back+t*dx,p.ahead+t*dy};}
+    p=q;
+  }
+  return inside && area>tol?target:best;
 }
 }  // namespace hundun::detail

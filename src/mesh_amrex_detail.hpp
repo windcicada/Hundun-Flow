@@ -48,12 +48,22 @@ inline GasConserved cell(const ax::Array4<const double>& a,const ax::IntVect& i,
 }
 
 #ifndef AMREX_USE_GPU
+// Use the same validated complement as the primitive EOS. Carrier mass
+// can then be integrated as the sum of all advected partial densities.
+inline double last_density(const GasFace& q) {
+  double sum{};
+  for(std::size_t k=0;k<q.fractions.size;++k) sum+=q.fractions.data[k];
+  return q.density*(1.-sum);
+}
+enum ThermalSlot { start_pressure, current_pressure, internal_average, start_last, current_last, thermal_slots };
+
 inline double internal_density(const ax::Array4<const double>& a,const ax::IntVect& i) {
   return a(i,4)-.5*(a(i,1)*a(i,1)+a(i,2)*a(i,2)+a(i,3)*a(i,3))/a(i,0);
 }
 
 // Signed coefficients (m/s) multiplying density and volume fraction.
 struct GasTraces;
+enum class PortMaterial;
 struct FaceWeights {
   double mass_left,mass_right,volume_left,volume_right;
 };
@@ -160,12 +170,13 @@ class GasHierarchy final : public ax::AmrCore {
     double upper=std::numeric_limits<double>::infinity();
   };
   MaterialBounds bounds;
+  bool multi_material{};
   std::vector<MaterialCell> material;
   bool material_state(const GasFace&,double,MaterialCell&) const;
   bool material_trace(const MeshBlock&,const ax::IntVect&,int,int,GasFace&,Span<double>,HeatRange&);
   bool thermal_flux(const MeshBlock&,const ax::Array4<const double>&,
                     const ax::Array4<double>&,const ax::IntVect&,int,int,bool,
-                    GasWave,const GasTraces&,const HeatRange*,GasFlux&);
+                    GasWave,PortMaterial,const GasTraces&,const HeatRange*,GasFlux&);
   bool thermal_difference(double,Span<double>,double,double,double&) const;
   bool restrict_thermal(unsigned);
   std::vector<StreamState> streams;

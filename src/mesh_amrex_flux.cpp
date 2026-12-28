@@ -91,12 +91,13 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         auto left=read(i-e),right=read(i);
         auto port=input.grid.ports[2*d+(side>0)];
         const bool wall=side && gas_wall(port.kind);
+        auto origin=PortMaterial::interior;
         if(side) {
           const auto inside=side<0?right:left;
           left=right=inside;
           if((port.drive.size && side*component(inside.velocity,d)<inside.sound_speed &&
               !drive_port(gas.thermo(),clock.time_s,port)) ||
-             !gas_boundary(gas,port,d,side,inside,left,right)) {failure=1;break;}
+             !gas_boundary(gas,port,d,side,inside,left,right,&origin)) {failure=1;break;}
         }
         GasFlux flux{};
         flux.species={ns?scratch.data()+2*ns:nullptr,ns};
@@ -113,7 +114,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           const GasFace line[]{read(i-e-e),base_l,base_r,read(i+e)};
           const GasStencil stencil{{line,4},1,unsigned(d),g.CellSize(d),nullptr,c.limiter_length};
           pair=gas_traces(gas,stencil,{scratch.data(),ns},{ns?scratch.data()+ns:nullptr,ns});
-          if(!side && !bounds.empty() && !pair.first_order &&
+          if(!side && (multi_material || !bounds.empty()) && !pair.first_order &&
              (!material_trace(view,i-e,d,1,pair.left,{scratch.data(),ns},energy_range[0]) ||
               !material_trace(view,i,d,-1,pair.right,{scratch.data()+ns,ns},energy_range[1]))) {
             pair={base_l,base_r,0,true};
@@ -145,7 +146,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           const bool fallback=flux.fallback!=GasFallback::none;
           if(fallback) pair={base_l,base_r,0,true};
           if(!thermal_flux(view,state.const_array(m),dst,i,d,side,wall,
-                           fallback?GasWave::hlle:wave,pair,energy_range,flux)) {failure=1;break;}
+                           fallback?GasWave::hlle:wave,origin,pair,energy_range,flux)) {failure=1;break;}
         }
         if(auto* tr=grid.transport) {
           const auto l=side<0?i:i-e;
@@ -251,7 +252,7 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
         return rate;
       };
       const int evolved=input.amr.thermal_moment?width:columns;
-      for(int k=0;k<evolved;++k) {
+      for(int k=int(input.amr.thermal_moment);k<evolved;++k) {
         if(input.amr.kapila && (!k || (k>=5 && k<width))) continue;
         double rate=flux_rate(k);
         if(plate && k>=1 && k<=3) rate+=inv*force(i,k-1);
@@ -261,19 +262,29 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
       }
       if(input.amr.kapila) stream_totals(dst,i);
       bool remapped=true;
+      double last{};
       if(input.amr.thermal_moment) {
         // Form the advective image with the same SSP weights as E and
         // rho*Y. Physical diffusion, pressure work and heat stay in dst.
-        const double rho=dst(i,0);
+        // Sum the conservative partial-density equations, including
+        // the dependent species. Computing a separate mass update can
+        // accumulate several ulps of false deficit when it is absent.
+        // Diffusive species fluxes have zero sum and stay out of rho.
+        point::FractionSum total{};
         for(int k=5;k<width;++k) {
           const double mass=input.grid.transport?
-            clock.value(state(i,k),current(i,k),flux_rate(width+2+k-5)):dst(i,k);
-          scratch[k-5]=mass/rho;
+            clock.value(state(i,k),current(i,k),flux_rate(width+3+k-5)):dst(i,k);
+          scratch[k-5]=mass;
+          total.add(mass);
         }
+        last=clock.value(thermal(i,start_last),thermal(i,current_last),flux_rate(width+2));
+        total.add(last);
+        const double rho=dst(i,0)=total.value();
+        if(rho>0.) for(std::size_t k=0;k<ns;++k) scratch[k]/=rho;
         const double energy=clock.value(internal_density(state,i),internal_density(current,i),
                                         flux_rate(width));
-        const double pi=clock.value(thermal(i,0),thermal(i,1),flux_rate(width+1));
-        remapped=thermal_difference(rho,{scratch.data(),ns},pi,energy,dst(i,width));
+        const double pi=clock.value(thermal(i,start_pressure),thermal(i,current_pressure),flux_rate(width+1));
+        remapped=last>=0. && thermal_difference(rho,{scratch.data(),ns},pi,energy,dst(i,width));
       }
       GasRecovery q{};
       if(ns) q.primitive.fractions={scratch.data()+ns,ns};
@@ -283,6 +294,15 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
                        remapped && bool(input.gas.recover(
                          cell(dst,i,{scratch.data(),ns},input.amr.thermal_moment),q));
       if(!valid) {
+        if(run.trace && input.amr.thermal_moment && !failed) {
+          std::fprintf(stderr,"GAS thermal_reject t=%.17g s=%u l=%d at=%d,%d,%d replay=%d start=%.17g "
+                              "current=%.17g rate=%.17g last=%.17g moment=%d",
+                       clock.time_s,s,lev,i[0],i[1],i[2],bad(i),thermal(i,start_last),
+                       thermal(i,current_last),flux_rate(width+2),last,int(remapped));
+          // A rejected remap has not written the extra state yet.
+          for(int k=0;k<width+int(remapped);++k) std::fprintf(stderr," %.17g",dst(i,k));
+          std::fprintf(stderr,"\n");
+        }
         if(run.trace && input.amr.kapila && !failed) {
           std::fprintf(stderr,"GAS stream_reject t=%.17g s=%u at=%d,%d,%d r=%d",clock.time_s,s,
                        i[0],i[1],i[2],bad(i));

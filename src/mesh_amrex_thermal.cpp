@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_detail.hpp"
 #include "discrete_trace_detail.hpp"
+#include "supersonic_sweep_detail.hpp"
 
 #include <AMReX_MultiFabUtil.H>
 #include <AMReX_ParallelDescriptor.H>
@@ -39,18 +40,42 @@ bool GasHierarchy::material_state(const GasFace& q,double extra,MaterialCell& st
 }
 
 bool GasHierarchy::prepare_thermal() {
-  if(!input.amr.thermal_moment || input.regions.size()<3) return true;
+  if(!input.amr.thermal_moment) return true;
+  const auto ns=std::size_t(width-5);
   std::vector<MaterialPoint> feeds;
+  std::vector<double> compositions;
+  auto add=[&](const GasFace& face) {
+    MaterialCell state{};
+    if(!material_state(face,0.,state)) return false;
+    feeds.push_back(state.point);
+    if(ns) compositions.insert(compositions.end(),face.fractions.data,face.fractions.data+ns);
+    return true;
+  };
   for(const auto& region:input.regions) {
     GasRecovery q{};
-    const auto ns=std::size_t(width-5);
     if(ns) q.primitive.fractions={scratch.data(),ns};
-    MaterialCell state{};
-    if(!input.gas.recover(region.state,q) ||
-       !material_state(gas_face(region.state,q),0.,state)) return false;
-    feeds.push_back(state.point);
+    if(!input.gas.recover(region.state,q) || !add(gas_face(region.state,q))) return false;
   }
+  // Include prescribed streams and possible reservoir backflow.
+  // Their subsequent physical expansion is handled on the local stencil.
+  for(const auto& port:input.grid.ports)
+    if(port.reference.density>0. && !add(port.reference)) return false;
+  if(feeds.size()<3) return true;
   bounds.prepare(feeds);
+  // Test whether all prescribed Y_k are affine functions of R. If
+  // not, one gas constant cannot identify the composition increments.
+  auto fraction=[&](std::size_t i,int k) {return compositions[ns*i+k];};
+  const auto ends=std::minmax_element(feeds.begin(),feeds.end(),
+    [](auto a,auto b){return a.gas<b.gas;});
+  const auto lo=ends.first-feeds.begin(),hi=ends.second-feeds.begin();
+  const double span=feeds[hi].gas-feeds[lo].gas;
+  for(std::size_t i=0;i<feeds.size();++i) {
+    const double f=span>1.e-12*feeds[hi].gas?(feeds[i].gas-feeds[lo].gas)/span:0.;
+    for(int k=0;k<width-5;++k) {
+      const auto y=fraction(lo,k)+f*(fraction(hi,k)-fraction(lo,k));
+      if(std::abs(y-fraction(i,k))>1.e-11) multi_material=true;
+    }
+  }
   return true;
 }
 
@@ -78,14 +103,60 @@ bool GasHierarchy::material_trace(const MeshBlock& view,const ax::IntVect& cell,
   const double density=face.density-here.rho-wave;
   const double mix=face.pressure_pa/face.temperature_k-face.density*here.point.gas;
   MaterialSlope slope{};
-  if(!bounds.limit(back,here,front,wave,density,extent,mix,slope)) return false;
+  const auto& behind=traces[edge?id:sign>0?id-stride:id+stride];
+  const auto& next=traces[sign>0?id+stride:id-stride];
+  auto jump=[&](double l,double m,double r) {
+    return ContactPair{back.rho*(m-l),front.rho*(r-m)};
+  };
+  auto species=[&](std::size_t k) {
+    return jump(behind.fractions.data[k],q.fractions.data[k],next.fractions.data[k]);
+  };
+  ContactPair weights{};
+  if(multi_material) {
+    // Scalar MC slopes selected independently can invent a fourth feed
+    // at the junction of three gases. Use the same linear combination
+    // for all material increments, including the balance species.
+    bounds.start_pair({left,right},wave,here.rho,extent);
+    // A local extremum of one trace species need not be a material
+    // extremum. Bound each fraction in the simplex. Apply the local
+    // maximum principle along the common composition gradient.
+    double low{},high{};
+    auto constrain=[&](double b,double m,double f) {
+      bounds.species(jump(b,m,f),m,1.-m);
+      low+=(f-b)*(b-m);
+      high+=(f-b)*(f-m);
+    };
+    double b=1.,m=1.,f=1.;
+    for(std::size_t k=0;k<y.size;++k) {
+      constrain(behind.fractions.data[k],q.fractions.data[k],next.fractions.data[k]);
+      b-=behind.fractions.data[k];m-=q.fractions.data[k];f-=next.fractions.data[k];
+    }
+    constrain(b,m,f);
+    bounds.species(jump(low,0.,high),-std::min({low,0.,high}),std::max({low,0.,high}));
+    auto r=jump(back.point.gas,here.point.gas,front.point.gas);
+    auto s=jump(back.point.sensible,here.point.sensible,front.point.sensible);
+    s.back-=(q.pressure_pa-behind.pressure_pa)/q.gamma;
+    s.ahead-=(next.pressure_pa-q.pressure_pa)/q.gamma;
+    weights=bounds.finish_pair(back,here,front,{left,r.back,s.back},{right,r.ahead,s.ahead});
+    slope.density=weights.back*left+weights.ahead*right;
+    slope.lower=slope.upper=weights.back*s.back+weights.ahead*s.ahead;
+  } else if(!bounds.limit(back,here,front,wave,density,extent,mix,slope)) return false;
   const double rho=here.rho+wave+slope.density;
   if(!(rho>0.)) return false;
-  if(rho!=face.density || slope.fraction!=1.) {
+  if(multi_material || rho!=face.density || slope.fraction!=1.) {
     const double ratio=std::min(1.,slope.fraction*face.density/rho);
     for(std::size_t k=0;k<y.size;++k) {
       const double center=q.fractions.data[k];
-      y.data[k]=center+ratio*(face.fractions.data[k]-center);
+      if(multi_material) {
+        // On a simplex face the sole symmetric admissible increment
+        // for an absent or pure component is exactly zero. Do not
+        // manufacture a trace by subtracting nearly equal products.
+        if(center==0. || center==1.) y.data[k]=center;
+        else {
+          const auto v=species(k);
+          y.data[k]=center+(weights.back*v.back+weights.ahead*v.ahead)/rho;
+        }
+      } else y.data[k]=center+ratio*(face.fractions.data[k]-center);
     }
     const auto& plan=input.gas.thermo();
     const Span<const double> fractions{y.data,y.size};
@@ -132,11 +203,11 @@ bool GasHierarchy::thermal_difference(double rho,Span<double> y,double p,double 
 bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const double>& state,
                                const ax::Array4<double>& dst,const ax::IntVect& i,
                                int d,int side,bool wall,GasWave wave,
-                               const GasTraces& pair,const HeatRange* range,GasFlux& flux) {
+                               PortMaterial origin,const GasTraces& pair,const HeatRange* range,GasFlux& flux) {
   const auto& left=pair.left;
   const auto& right=pair.right;
   if(wall) {
-    dst(i,width)=dst(i,width+1)=0.;
+    dst(i,width)=dst(i,width+1)=dst(i,width+2)=0.;
   } else {
     const auto j=i-ax::IntVect::TheDimensionVector(d);
     const auto w=face_weights(left,right,d,wave,flux);
@@ -147,6 +218,8 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
       const auto stored=[&](const ax::IntVect& k){return state(k,width)/state(k,0);};
       const double center=stored(cell);
       if(pair.first_order) return center;
+      const auto& allowed=range[sign<0];
+      if(allowed.lower==allowed.upper) return allowed.lower;
       const auto offset=view.offset(tuple(cell)),stride=view.stride(d);
       const auto& donor=traces[offset];
       const auto& plan=input.gas.thermo();
@@ -165,20 +238,46 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
         ahead?traces[offset+stride].density*ahead:0.,1.);
       const double step=std::min({std::abs(delta),(donor.density-dr)*std::abs(back),
                                  (donor.density+dr)*std::abs(ahead)});
-      const auto& allowed=range[sign<0];
       const double trace=center+sign*std::copysign(step,delta)/face.density-departure(plan,donor,face);
       return std::clamp(trace,allowed.lower,allowed.upper);
     };
-    const double cl=side<0 || !l?0.:carry(j,left,1,pair.left_cuts);
-    const double cr=side>0 || !r?0.:carry(i,right,-1,pair.cuts-pair.left_cuts);
+    double cl{},cr{};
+    if(!side) {
+      if(l) cl=carry(j,left,1,pair.left_cuts);
+      if(r) cr=carry(i,right,-1,pair.cuts-pair.left_cuts);
+    } else if(origin!=PortMaterial::prescribed) {
+      // Even a supersonic solver can locally replay with a subsonic
+      // two-sided HLLE fan. A copied trace carries the same specific
+      // energy on both sides, irrespective of the net mass-flux sign.
+      const auto cell=side<0?i:j;
+      const double value=state(cell,width)/state(cell,0);
+      if(side>0 || origin==PortMaterial::interior) cl=value;
+      if(side<0 || origin==PortMaterial::interior) cr=value;
+    }
     const double carried=l*left.density*cl+r*right.density*cr;
     if(!std::isfinite(carried)) return false;
     flux.energy+=carried;
     dst(i,width)=l*internal(left)+r*internal(right)+carried;
     dst(i,width+1)=l*left.pressure_pa+r*right.pressure_pa;
+    // The complementary species obeys the same two-sided positivity
+    // bound as the independent ones. The two trace masses sum to twice
+    // the cell mass. In particular a zero donor has two zero traces,
+    // even if division and summation leave a positive ulp at the face.
+    auto balance=[&](const GasFace& face,const ax::IntVect& donor) {
+      const double mass=last_density(face);
+      if(side || pair.first_order) return mass;
+      const auto& q=traces[view.offset(tuple(donor))];
+      const double available=2.*last_density(q);
+      // Only resolve cancellation in 1-sum(Y). Never substitute a finite
+      // deficit for the accepted fan flux. A physical loss of positivity
+      // must reach the existing stage rejection and first-order replay.
+      const double roundoff=8.*(1+q.fractions.size)*std::numeric_limits<double>::epsilon()*q.density;
+      return mass>available && mass-available<=roundoff?available:mass;
+    };
+    dst(i,width+2)=l*balance(left,j)+r*balance(right,i);
   }
   if(input.grid.transport)
-    for(int k=0;k<width-5;++k) dst(i,width+2+k)=flux.species.data[k];
+    for(int k=0;k<width-5;++k) dst(i,width+3+k)=flux.species.data[k];
   return true;
 }
 
@@ -203,13 +302,13 @@ bool GasHierarchy::restrict_thermal(unsigned s) {
       const auto u=cell(a,i,{scratch.data(),ns},true);
       if(!input.gas.recover(u,q)) {failure=1;break;}
       // The base pressure of this RK step lives in slot 0 until acceptance.
-      raw(i,1)=q.primitive.pressure_pa;
-      raw(i,2)=internal_density(a,i);
+      raw(i,current_pressure)=q.primitive.pressure_pa;
+      raw(i,internal_average)=internal_density(a,i);
     }
   }
   ax::ParallelDescriptor::ReduceIntMax(failure);
   if(failure) return false;
-  ax::average_down(fine.thermal,base.thermal,1,2,refRatio(0));
+  ax::average_down(fine.thermal,base.thermal,current_pressure,2,refRatio(0));
   for(ax::MFIter m(parent);m.isValid();++m) {
     const auto a=parent.array(m);
     const auto raw=base.thermal.const_array(m);
@@ -218,7 +317,7 @@ bool GasHierarchy::restrict_thermal(unsigned s) {
       const auto i=it();
       if(active(i)) continue;
       for(int k=5;k<width;++k) scratch[k-5]=a(i,k)/a(i,0);
-      if(!thermal_difference(a(i,0),{scratch.data(),ns},raw(i,1),raw(i,2),a(i,width))) {
+      if(!thermal_difference(a(i,0),{scratch.data(),ns},raw(i,current_pressure),raw(i,internal_average),a(i,width))) {
         failure=1;
         break;
       }

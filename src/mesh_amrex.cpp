@@ -124,9 +124,9 @@ Status GasHierarchy::start() {
 
 void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
                             const ax::DistributionMapping& dm) {
-  // One extra state slot, two advective moments per face. When diffusion
-  // is enabled save its unmodified advective species flux separately.
-  const int extra=input.amr.thermal_moment?1+(input.grid.transport?width-5:0):0;
+  // One extra state slot, two thermal moments and the balance-species
+  // flux on each face. With diffusion retain advective fluxes separately.
+  const int extra=input.amr.thermal_moment?2+(input.grid.transport?width-5:0):0;
   level.define(ba,dm,Geom(lev),columns,halo,extra);
   if(input.grid.reaction) level.reacted.define(ba,dm,columns,halo);
 #ifndef AMREX_USE_GPU
@@ -138,7 +138,7 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
     level.force.define(ba,dm,1,0);
   }
   if(input.amr.kapila) level.expansion.define(ba,dm,2,0);
-  if(input.amr.thermal_moment) level.thermal.define(ba,dm,3,0);
+  if(input.amr.thermal_moment) level.thermal.define(ba,dm,thermal_slots,0);
   if(input.amr.pdf.dynamic) {
     level.test.define(ba,dm,10,1);
     level.products.define(ba,dm,2,1);
