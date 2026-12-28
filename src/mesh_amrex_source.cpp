@@ -6,6 +6,7 @@
 #include <cmath>
 #include <algorithm>
 #include <climits>
+#include <functional>
 #include <numeric>
 #include <queue>
 

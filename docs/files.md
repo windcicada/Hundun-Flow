@@ -653,7 +653,7 @@
 | [`src/mesh_amrex_detail.hpp`](../src/mesh_amrex_detail.hpp) | 多块状态、面拥有者和阶段数组。 | `GasLevel`、`GasHierarchy` |
 | [`src/mesh_amrex.cpp`](../src/mesh_amrex.cpp) | 可选层级初始化、时间步与全域拒步。 | `GasHierarchy::advance` |
 | [`src/mesh_amrex_flux.cpp`](../src/mesh_amrex_flux.cpp) | 分块调用共有物理核，按拥有者同步最终面值和边界积分。 | `GasHierarchy::faces` |
-| [`src/mesh_amrex_source.cpp`](../src/mesh_amrex_source.cpp) | 只在最细有效格执行定容反应半步，复用原反应器。 | `GasHierarchy::chemistry` |
+| [`src/mesh_amrex_source.cpp`](../src/mesh_amrex_source.cpp) | 只在各层有效叶格执行定容反应半步，按已接受步的求值量分配最细层化学批次。 | `GasHierarchy::chemistry`、`assign_reactors` |
 | [`src/mesh_amrex_adapt.cpp`](../src/mesh_amrex_adapt.cpp) | 全层接受后按物理量标记，检查粗化压差并迁移细格。 | `GasHierarchy::adapt` |
 | [`src/mesh_amrex_stencil.cpp`](../src/mesh_amrex_stencil.cpp) | TENO5 同级模板、横向面平均及实际降阶面统计。 | `GasHierarchy::high_flux`、`stencil_rows` |
 | [`src/mesh_amrex_transport.cpp`](../src/mesh_amrex_transport.cpp) | 重建缺少同级邻格的斜率，按局部间距计算扩散上限、涡黏度与实壁积分。 | `GasHierarchy::prolong`、`transport_rate`、`transport_rows` |
@@ -675,6 +675,7 @@
 | [`src/thermo_stream.cpp`](../src/thermo_stream.cpp) | 用守恒总能反演共用压力，并计算各自温度和混合声速。 | `stream_pressure` |
 | [`src/discrete_material_detail.hpp`](../src/discrete_material_detail.hpp) | 材料密度、组分与内能的共同斜率约束及工作区。 | `MaterialBounds` |
 | [`src/discrete_material.cpp`](../src/discrete_material.cpp) | 由原料热状态生成支撑面，在局部允许范围内限制材料斜率。 | `MaterialBounds::prepare`、`limit`、`finish_pair` |
+| [`src/mesh_amrex_energy.cpp`](../src/mesh_amrex_energy.cpp) | 四场定容压力均值、组分与内能初始偏差、共同未解析内能余量。 | `sample_reserve`、`GasHierarchy::pdf_moment` |
 | [`src/mesh_amrex_thermal.cpp`](../src/mesh_amrex_thermal.cpp) | 按实际迎风权重输运未解析内能，计算异温热力学矩和格间体积限制。 | `GasHierarchy::thermal_flux`、`restrict_thermal` |
 | [`src/mesh_amrex_stream.cpp`](../src/mesh_amrex_stream.cpp) | 构造力学平衡模型的气相迹值和相质量及体积通量。 | `GasHierarchy::stream_flux` |
 | [`src/io_amrex_stream.cpp`](../src/io_amrex_stream.cpp) | 绑定两股气体及各初始区域，统计压力、温度与闭合误差。 | `read_streams` |

@@ -6,6 +6,8 @@
 #include <AMReX_PlotFileUtil.H>
 
 #include <algorithm>
+#include <cerrno>
+#include <fstream>
 #include <iomanip>
 #include <sstream>
 #if defined(__linux__)
@@ -125,7 +127,9 @@ std::string GasHierarchy::cost_row(std::uint64_t step,double time,double output,
         out<<",react_"<<l<<'_'<<h<<"_s,samples_"<<l<<'_'<<h
            <<",active_"<<l<<'_'<<h<<",rhs_"<<l<<'_'<<h;
     }
-    out<<",react_assign_s,react_scatter_s,react_gather_s,react_remote\n";
+    if(cost_columns!=CostColumns::basic)
+      out<<",react_assign_s,react_scatter_s,react_gather_s,react_remote";
+    out<<'\n';
   }
   out<<std::setprecision(17)<<step<<','<<time<<','<<run.rank<<','<<p.count<<','
      <<p.cap<<','<<p.candidate<<','<<run.step.dt<<','
@@ -138,7 +142,9 @@ std::string GasHierarchy::cost_row(std::uint64_t step,double time,double output,
     for(const auto& h:l.chemistry)
       out<<','<<h.seconds<<','<<h.cells<<','<<h.active<<','<<h.rhs;
   }
-  out<<','<<p.assign<<','<<p.scatter<<','<<p.gather<<','<<p.remote<<'\n';
+  if(cost_columns!=CostColumns::basic)
+    out<<','<<p.assign<<','<<p.scatter<<','<<p.gather<<','<<p.remote;
+  out<<'\n';
   return out.str();
 }
 
@@ -202,7 +208,27 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   auto status=output_collective_stage(run.comm,[&]() -> Status {
     if(input.amr.profile && profile.count && diagnostics) {
       const auto file=path/("profile_"+std::to_string(run.rank)+".csv");
-      const auto row=cost_row(step,report.final_time,written,!std::filesystem::exists(file));
+      // Continuations can append to an existing directory. Keep each
+      // rank's original CSV width; check the header only on first use.
+      bool header=false;
+      if(cost_columns==CostColumns::unknown) {
+        header=!std::filesystem::exists(file) || std::filesystem::is_empty(file);
+        cost_columns=CostColumns::transfers;
+        if(!header) {
+          std::ifstream stream(file);
+          std::string line;
+          std::getline(stream,line);
+          if(!line.empty() && line.back()=='\r') line.pop_back();
+          const auto columns_line=cost_row(step,report.final_time,written,true);
+          if(line==columns_line.substr(0,columns_line.find(",react_assign_s")))
+            cost_columns=CostColumns::basic;
+          else if(line!=columns_line.substr(0,columns_line.find('\n'))) {
+            output_record_failure(&report.io_failure,IoFailureOperation::open,EINVAL,file);
+            return {StatusCode::io_failure,887U};
+          }
+        }
+      }
+      const auto row=cost_row(step,report.final_time,written,header);
       if(!output_write_file(file,row,true,&report.io_failure)) return {StatusCode::io_failure,887U};
     }
 #ifndef AMREX_USE_GPU

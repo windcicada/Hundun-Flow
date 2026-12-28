@@ -207,6 +207,8 @@ class GasHierarchy final : public ax::AmrCore {
     std::uint64_t remote{};
     double exchange{},flux{},sync{},reduce{},regrid{};
   } profile;
+  enum class CostColumns { unknown,basic,transfers };
+  CostColumns cost_columns{CostColumns::unknown};
   std::string cost_row(std::uint64_t step,double time,double output,bool header) const;
   double sync_seconds{};
   std::vector<double> before_sync, after_sync;
