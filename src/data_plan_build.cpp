@@ -179,7 +179,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       communicator, model.mesh, {}, candidate->geometry, candidate->patch);
   if (status)
     status = product_local_stage(communicator, [&] {
-      auto configured = candidate->spray.bind_asset(model, case_root, candidate->reaction);
+      auto configured = candidate->spray.bind_asset(model, case_root, candidate->gas_phase());
       if (!configured) return configured;
       configured = candidate->esf.configure(model, candidate->reaction, candidate->patch,
           candidate->geometry.global_cells(), candidate->spray.vapor_index(), option_rank==0);
@@ -439,7 +439,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       if (MPI_Comm_rank(communicator, &rank) != MPI_SUCCESS)
         return Status{StatusCode::mpi_failure, kProductCollective};
       return candidate->spray.configure_local(
-          model, candidate->reaction, candidate->geometry,
+          model, candidate->gas_phase(), candidate->geometry,
           candidate->patch, rank, candidate->esf.tcr_history.snapshot(),
           candidate->surface ? &*candidate->surface : nullptr,
           candidate->topology ? &*candidate->topology : nullptr,
@@ -994,7 +994,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     if (status)
       status = TransportPlan::compile(
           model.thermophysics, candidate->thermodynamics, candidate->transport,
-          candidate->reaction.gas_query());
+          candidate->gas_phase().query);
     if (status)
       status = detail::compile_patch_inlets(model, case_root, candidate->geometry,
           candidate->patch, candidate->topology ? &*candidate->topology : nullptr,

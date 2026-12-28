@@ -101,7 +101,7 @@
 | [`src/data_conservation_detail.hpp`](../src/data_conservation_detail.hpp) | 汇总边界收支、终态方程残差和所需历史。 | [`collect_boundary_balance`](../src/data_conservation_detail.hpp#L169)、[`collect_terminal_equations`](../src/data_conservation_detail.hpp#L28) |
 | [`src/data_contribution.cpp`](../src/data_contribution.cpp) | 登记源项贡献并将其依赖的场绑定到执行计划。 | [`ContributionRegistry::register_contribution`](../src/data_contribution.cpp#L153)、[`ContributionRegistry::bind_plan`](../src/data_contribution.cpp#L255) |
 | [`src/data_derived.cpp`](../src/data_derived.cpp) | 编译派生量依赖，准备并完成速度梯度更新。 | [`DerivedFieldPlan::compile`](../src/data_derived.cpp#L154)、[`DerivedFieldPlan::prepare_velocity_gradient`](../src/data_derived.cpp#L204) |
-| [`src/data_driver_detail.hpp`](../src/data_driver_detail.hpp) | 定义产品驱动和已编译计划持有的场、缓存及运行资源。 | [`ProductDriver::Impl`](../src/data_driver_detail.hpp#L139)、[`CompiledCasePlan::Impl`](../src/data_driver_detail.hpp#L20) |
+| [`src/data_driver_detail.hpp`](../src/data_driver_detail.hpp) | 定义产品驱动和已编译计划持有的场、缓存及运行资源。 | [`ProductDriver::Impl`](../src/data_driver_detail.hpp#L140)、[`CompiledCasePlan::Impl`](../src/data_driver_detail.hpp#L20) |
 | [`src/data_execution_graph.cpp`](../src/data_execution_graph.cpp) | 注册执行阶段、核验前后依赖并构造绑定后的执行图。 | [`ExecutionGraphCompiler::register_stage`](../src/data_execution_graph.cpp#L314)、[`ExecutionGraphCompiler::bind_plan`](../src/data_execution_graph.cpp#L446) |
 | [`src/data_feed_detail.hpp`](../src/data_feed_detail.hpp) | 按质量或摩尔配比换算流股，另行检查燃料活性组分并标识配方。 | [`mixture_mass`](../src/data_feed_detail.hpp#L14)、[`feed_mass`](../src/data_feed_detail.hpp#L41)、[`feed_identity`](../src/data_feed_detail.hpp#L61) |
 | [`src/data_field_registry.cpp`](../src/data_field_registry.cpp) | 声明字段定义、检查必需字段并为模式生成摘要。 | [`FieldRegistry::declare_field`](../src/data_field_registry.cpp#L31)、[`FieldRegistry::require_field`](../src/data_field_registry.cpp#L63) |
@@ -490,7 +490,7 @@
 | [`src/chem_rates_detail.hpp`](../src/chem_rates_detail.hpp) | 定义 JL4 机理与反应速率计算所需的反应、组分和温度数据。 | [`JlRates`](../src/chem_rates_detail.hpp#L41)、[`JlMechanism`](../src/chem_rates_detail.hpp#L25) |
 | [`src/chem_reactor_detail.hpp`](../src/chem_reactor_detail.hpp) | 推进 JL4 反应器并回传物种和热效应。 | [`JlReactor::advance`](../src/chem_reactor_detail.hpp#L23) |
 | [`src/chem_roundoff_detail.hpp`](../src/chem_roundoff_detail.hpp) | 限定化学积分后允许修正的舍入误差。 | [`bound_chemistry_roundoff`](../src/chem_roundoff_detail.hpp#L12) |
-| [`src/chem_source_detail.hpp`](../src/chem_source_detail.hpp) | 准备产品驱动的反应源项工作区并绑定反应配置。 | [`ProductReactionSources`](../src/chem_source_detail.hpp#L24)、[`ProductReactionSources::configure`](../src/chem_source_detail.hpp#L26) |
+| [`src/chem_source_detail.hpp`](../src/chem_source_detail.hpp) | 准备产品驱动的反应源项工作区并绑定反应配置。 | [`ProductReactionSources`](../src/chem_source_detail.hpp#L25)、[`ProductReactionSources::configure`](../src/chem_source_detail.hpp#L27) |
 
 ### 随机场输运和微混合
 

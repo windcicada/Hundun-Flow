@@ -16,6 +16,28 @@ namespace hundun::chemistry { struct CanteraBackendConfig; }
 
 namespace hundun::detail {
 
+// Non-owning view of one plan-owned gas phase. Transport, droplet
+// exchange and balance writers need the gas, not a chemical integrator.
+// independent maps transported scalars to mechanism slots.
+struct GasPhaseView {
+  portable::GasQueryProvider* query{};
+  const portable::GasIdentity* identity{};
+  Span<const std::size_t> independent{};
+  std::size_t closure{SIZE_MAX};
+
+  explicit operator bool() const noexcept {
+    return query && identity && independent.data && independent.size>0 &&
+           identity->species_names.size()==independent.size+1 && closure<=independent.size;
+  }
+  std::size_t transport_slot(std::size_t mechanism_slot) const noexcept {
+    if(!*this) return SIZE_MAX;
+    if(mechanism_slot==closure) return independent.size;
+    for(std::size_t i=0;i<independent.size;++i)
+      if(independent.data[i]==mechanism_slot) return i;
+    return SIZE_MAX;
+  }
+};
+
 // Controls shared by new reacting gas decks, independent of reactor
 // constraint. Older native reaction types retain their own defaults.
 struct GasTolerances {
@@ -55,6 +77,7 @@ class GasMechanism {
   // Copy transported fractions into caller-owned, full mechanism order.
   Status composition(Span<const double> fractions, Span<double> full) const noexcept;
   portable::GasQueryProvider* provider() const noexcept;
+  GasPhaseView phase_view() const noexcept;
   const std::vector<std::string>& names() const noexcept { return names_; }
   const std::vector<double>& elements() const noexcept { return elements_; }
   const std::vector<std::string>& element_names() const noexcept { return element_names_; }

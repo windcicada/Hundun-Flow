@@ -18,13 +18,13 @@ Status ProductSpray::agree(Status local) const noexcept {
 }
 Status ProductSpray::bind_asset(const ValidatedModel& model,
                                 const std::filesystem::path& root,
-                                const ProductReactionSources& reaction) {
+                                GasPhaseView phase) {
   if (!model.spray) return {};
-  if (!reaction.gas_query()) return invalid();
+  if (!phase) return invalid();
   auto loaded = spray::detail::load_liquid_asset(root / model.spray->liquid_file,
                                                  model.spray->liquid_fingerprint,
-                                                 reaction.gas_identity(),
-                                                 reaction.gas_query()->ideal_gas_nasa7());
+                                                 *phase.identity,
+                                                 phase.query->ideal_gas_nasa7());
   if (!loaded.available)
     return invalid();
   asset_ = std::move(loaded.asset);
@@ -32,7 +32,7 @@ Status ProductSpray::bind_asset(const ValidatedModel& model,
 }
 
 Status ProductSpray::configure_local(const ValidatedModel &model,
-                                     const ProductReactionSources &reaction,
+                                     GasPhaseView phase,
                                      const CartesianGeometryPlan &geometry,
                                      MeshPatch patch, int rank,
                                      RestartCellRecordsView tcr,
@@ -42,7 +42,7 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
   if (!model.spray)
     return {};
   fixed_pressure_=model.thermophysics.fixed_pressure_pa;
-  if (enabled() || !reaction.gas_query() ||
+  if (enabled() || !phase ||
       (model.time.scheme != TimeScheme::backward_euler &&
        model.time.scheme != TimeScheme::cn_be))
     return invalid();
@@ -75,7 +75,7 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
   surface_ = surface;
   spec_ = *model.spray;
   maximum_bytes_ = model.mesh.limits.max_memory_bytes_per_rank;
-  const auto ns = reaction.gas_identity().species_names.size();
+  const auto ns = phase.identity->species_names.size();
   if (ns < 2 || ns > 252 || spec_.injectors.empty() ||
       spec_.injectors.size() > 64)
     return invalid();
@@ -98,9 +98,9 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
   patch_ = patch;
   rank_ = rank;
   auto status = gas_.configure(geometry, patch, periodic_,
-                               reaction.gas_identity().composition_fingerprint,
-                               reaction.species_indices(),
-                               reaction.dependent_index(), true);
+                               phase.identity->composition_fingerprint,
+                               phase.independent,
+                               phase.closure, true);
   if (status)
     status = events_.configure(geometry, periodic_, walls, surface,
                                topology ? topology->fluid_side()
@@ -152,11 +152,11 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
     // thermophysical phase before publishing any runnable state.
     if (!transport) return invalid();
     transport_ = std::make_unique<ProductSprayTransport>(
-        *transport, reaction.gas_identity().composition_fingerprint,
-        reaction.species_indices());
+        *transport, phase.identity->composition_fingerprint,
+        phase.independent);
   }
   film_ = std::make_unique<spray::detail::FilmEnvironmentBridge>(
-      asset_, *reaction.gas_query(), gas_, portable::Revision{0, 1, 1},
+      asset_, *phase.query, gas_, portable::Revision{0, 1, 1},
       spec_.evaporation, transport_.get());
   if (!film_->compatible()) return invalid();
   advance_ =

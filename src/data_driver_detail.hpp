@@ -41,6 +41,7 @@ struct CompiledCasePlan::Impl {
   ClosedMassPlan closed_mass;
   ContributionRegistry contributions;
   detail::ProductReactionSources reaction;
+  detail::GasPhaseView gas_phase() const noexcept { return reaction.phase_view(); }
   detail::ProductEsf esf;
   detail::StatisticalEnergyLedger esf_energy_ledger;
   detail::ProductSpray spray;

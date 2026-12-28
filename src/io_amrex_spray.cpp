@@ -14,10 +14,11 @@ bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
   using namespace case_input;
   using namespace spray::detail;
   const bool film=yyjson_obj_get(o,"evaporation")!=nullptr;
+  const auto phase=c.mechanism.phase_view();
   if(!only_keys(o,{"liquid_file","liquid_fingerprint","maximum_local_parcels",
         "seed","injectors","max_cfl","evaporation","maximum_substep_s",
         "minimum_substep_s","relative_tolerance"}) || c.phase.empty() || !c.grid.transport ||
-      !c.mechanism.provider()) return false;
+      !phase) return false;
 
   auto& a=c.amr.spray;
   SpraySpec plan;
@@ -41,9 +42,8 @@ bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
   if(!valid_spray_spec(plan)) return false;
   const auto path=dir/plan.liquid_file;
   if(!std::filesystem::is_regular_file(std::filesystem::symlink_status(path))) return false;
-  const auto& gas=*c.mechanism.provider();
-  const auto result=load_liquid_asset(path,plan.liquid_fingerprint,gas.gas_identity(),
-                                      gas.ideal_gas_nasa7());
+  const auto result=load_liquid_asset(path,plan.liquid_fingerprint,*phase.identity,
+                                      phase.query->ideal_gas_nasa7());
   if(!result.available) return false;
   const auto& liquid=result.asset;
   const auto& pack=liquid.pack;
@@ -57,9 +57,9 @@ bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
 
   // Asset identity uses mechanism order. Conserved species and diffusion
   // are in transported order with the dependent species at the end.
-  const auto vapor=std::find(c.names.begin(),c.names.end(),liquid.vapor_species_name);
-  if(vapor==c.names.end()) return false;
-  a.vapor=int(vapor-c.names.begin());
+  const auto vapor=phase.transport_slot(liquid.vapor_species_index);
+  if(vapor>=c.names.size() || c.names[vapor]!=liquid.vapor_species_name) return false;
+  a.vapor=int(vapor);
   a.heat=pack.phase_heat;
   a.minimum_k=pack.minimum_temperature_k;
   a.maximum_k=pack.maximum_temperature_k;

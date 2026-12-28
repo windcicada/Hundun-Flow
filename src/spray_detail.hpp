@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "chem_source_detail.hpp"
+#include "chem_material_detail.hpp"
 #include "spray_advance_detail.hpp"
 #include "spray_history_detail.hpp"
 
@@ -10,12 +10,12 @@ namespace hundun::detail {
 class ProductSpray {
 public:
   Status bind_asset(const ValidatedModel&, const std::filesystem::path&,
-                    const ProductReactionSources&);
+                    GasPhaseView);
   std::size_t vapor_index() const noexcept {
     return asset_.vapor_species_name.empty() ? SIZE_MAX : asset_.vapor_species_index;
   }
   Status configure_local(const ValidatedModel &,
-                         const ProductReactionSources &,
+                         GasPhaseView,
                          const CartesianGeometryPlan &, MeshPatch, int rank,
                          RestartCellRecordsView tcr,
                          const ImmersedSurfacePlan *surface = nullptr,

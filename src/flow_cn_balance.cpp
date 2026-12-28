@@ -279,8 +279,8 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
       (product.reaction.mixing_enabled() && !product.spray.enabled()))) {
     using Ledger=detail::CompositionBalanceLedger;
     Ledger mean_ledger;
-    status=mean_ledger.initialize(product.reaction.gas_identity(),
-        product.reaction.species_indices(),product.reaction.dependent_index(),
+    const auto phase=product.gas_phase();
+    status=mean_ledger.initialize(*phase.identity,phase.independent,phase.closure,
         1,step.generation,step.dt,false);
     const auto chemistry=product.reaction.contributions();
     if(chemistry.size!=run.species_trial.size())

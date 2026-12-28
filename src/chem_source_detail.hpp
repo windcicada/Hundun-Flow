@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "chem_control_detail.hpp"
+#include "chem_material_detail.hpp"
 #include "data_feed_detail.hpp"
 #include "data_response.hpp"
 #include "data_striped_batch.hpp"
@@ -375,6 +376,9 @@ public:
     return {species_.data(), species_.size()};
   }
   std::size_t dependent_index() const noexcept { return dependent_; }
+  GasPhaseView phase_view() const noexcept {
+    return {provider_,&gas_identity(),species_indices(),dependent_};
+  }
 
   const ProductTcrFoldProvider *fold_provider() const noexcept {
     return fold_provider_;

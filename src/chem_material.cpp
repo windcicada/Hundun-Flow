@@ -62,6 +62,13 @@ portable::GasQueryProvider* GasMechanism::provider() const noexcept {
   return model_ ? model_->backend.get() : nullptr;
 }
 
+GasPhaseView GasMechanism::phase_view() const noexcept {
+  auto* gas=provider();
+  if(!gas || model_->map.size()<2) return {};
+  const auto& map=model_->map;
+  return {gas,&gas->gas_identity(),{map.data(),map.size()-1},map.back()};
+}
+
 Status GasMechanism::open(const std::filesystem::path& path,const std::string& phase,
                           const std::string& digest,const std::string& closure,
                           ThermophysicalSpec& spec) {
@@ -211,6 +218,7 @@ Status GasMechanism::production(double p,double t,Span<const double> y,double* r
 #else
 Status GasMechanism::composition(Span<const double>,Span<double>) const noexcept {return kSample;}
 portable::GasQueryProvider* GasMechanism::provider() const noexcept {return nullptr;}
+GasPhaseView GasMechanism::phase_view() const noexcept {return {};}
 Status GasMechanism::open(const std::filesystem::path&,const std::string&,const std::string&,
                           const std::string&,ThermophysicalSpec&) { return kGas; }
 Status GasMechanism::sample(double,double,Span<const double>,portable::GasSample&) noexcept {
