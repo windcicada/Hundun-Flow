@@ -53,6 +53,7 @@ public:
                  ConstFieldView velocity_gradient = {}) noexcept;
   Status stage(RestartCellRecordsView tcr) noexcept;
   Status stage_restore(const RestartImage &) noexcept;
+  Status stage_records(std::uint64_t step, RestartCellRecordsView) noexcept;
   Status validate_restored_positions() noexcept;
   Status preflight_commit() const noexcept {
     return history.preflight_commit();
@@ -101,6 +102,7 @@ private:
   bool has_exchange_{};
   spray::ExchangeSample accepted_exchange_{};
   Status agree(Status) const noexcept;
+  Status bind_restore(Status, std::uint64_t) noexcept;
   static Status invalid() noexcept { return {StatusCode::invalid_plan, 10340}; }
   MPI_Comm comm_{MPI_COMM_NULL};
   int rank_{};

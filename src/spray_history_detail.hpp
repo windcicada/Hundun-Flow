@@ -161,21 +161,28 @@ public:
     return {};
   }
   Status stage_restore(const RestartImage &image) noexcept {
+    if (image.source_format_version != 5 || image.backward_euler_recovery) {
+      discard();
+      return invalid();
+    }
+    return stage_records(image.step,
+        {image.cell_record_identity, image.cell_record_bytes,
+         {image.cell_records.data(), image.cell_records.size()},
+         {image.cell_record_lengths.data(), image.cell_record_lengths.size()}});
+  }
+  Status stage_records(std::uint64_t step, RestartCellRecordsView records) noexcept {
     discard();
-    if (!enabled() || image.source_format_version != 5 ||
-        image.backward_euler_recovery ||
-        image.cell_record_identity != identity_ ||
-        image.cell_record_bytes != 0 ||
-        image.cell_record_lengths.size() != count_ ||
-        image.cell_records.size() > maximum_payload_)
+    if (!enabled() || records.identity != identity_ || records.record_bytes != 0 ||
+        records.variable_cell_bytes.size != count_ || !records.variable_cell_bytes.data ||
+        records.values.size > maximum_payload_ || (records.values.size && !records.values.data))
       return invalid();
     trial_.clear();
     std::fill(injector_seen_.begin(), injector_seen_.end(), false);
     std::size_t offset = 0;
     for (std::size_t cell = 0; cell < count_; ++cell) {
-      const std::size_t length = image.cell_record_lengths[cell];
-      if (offset > image.cell_records.size() ||
-          length > image.cell_records.size() - offset)
+      const std::size_t length = records.variable_cell_bytes.data[cell];
+      if (offset > records.values.size ||
+          length > records.values.size - offset)
         return invalid();
       if (length == 0) {
         if (tcr_width_)
@@ -184,8 +191,8 @@ public:
       }
       if (length < header_bytes)
         return invalid();
-      const auto *p = image.cell_records.data() + offset;
-      if (get(p) != image.step)
+      const auto *p = records.values.data + offset;
+      if (get(p) != step)
         return invalid();
       const auto np = get(p, 4), ni = get(p, 4), nt = get(p, 4),
                  version = get(p, 4);
@@ -223,7 +230,7 @@ public:
       }
       offset += length;
     }
-    if (offset != image.cell_records.size() ||
+    if (offset != records.values.size ||
         std::find(injector_seen_.begin(), injector_seen_.end(), false) !=
             injector_seen_.end() ||
         !valid_parcels())
@@ -233,10 +240,11 @@ public:
         discard();
         return invalid();
       }
-    trial_bytes_.assign(image.cell_records.begin(), image.cell_records.end());
-    std::copy(image.cell_record_lengths.begin(),
-              image.cell_record_lengths.end(), trial_lengths_.begin());
-    pending_step_ = image.step;
+    trial_bytes_.clear();
+    if (records.values.size)
+      trial_bytes_.assign(records.values.data, records.values.data + records.values.size);
+    std::copy_n(records.variable_cell_bytes.data, count_, trial_lengths_.begin());
+    pending_step_ = step;
     pending_ = true;
     return {};
   }

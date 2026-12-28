@@ -554,9 +554,17 @@ Status ProductSpray::stage_restore(const RestartImage &image) noexcept {
   if (!enabled())
     return invalid();
   discard();
-  auto status = agree(history.stage_restore(image));
+  return bind_restore(history.stage_restore(image), image.step);
+}
+Status ProductSpray::stage_records(std::uint64_t step, RestartCellRecordsView records) noexcept {
+  if (!enabled()) return invalid();
+  discard();
+  return bind_restore(history.stage_records(step, records), step);
+}
+Status ProductSpray::bind_restore(Status local, std::uint64_t step) noexcept {
+  auto status = agree(local);
   if (status) {
-    revision_ = {image.step, 1, 1};
+    revision_ = {step, 1, 1};
     status = agree(gas_.bind_location_revision(revision_));
   }
   return status;
