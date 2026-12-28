@@ -27,6 +27,7 @@ struct ExchangeCell {
   double volume_m3{};
   double gas_mass_kg{};
   spray::Vector3 gas_momentum_kg_m_per_s{};
+  bool active{true}; // false only on whole-cell solids without a gas state
 };
 struct CellExchange {
   std::uint64_t global_cell{};

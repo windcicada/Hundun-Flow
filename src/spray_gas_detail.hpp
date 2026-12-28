@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "spray_film_bridge_detail.hpp"
-#include "spray_mechanics_detail.hpp"
+#include "spray_mask_detail.hpp"
 #include "spray_migration_detail.hpp"
 #include "discrete_cartesian_detail.hpp"
 #include <algorithm>
@@ -66,6 +66,7 @@ public:
     }
     surface_ = nullptr;
     fluid_mask_ = {};
+    marker_ = {};
     geometry_ = &geometry;
     minimum_width_ = std::numeric_limits<double>::infinity();
     for (unsigned d = 0; d < 3; ++d) {
@@ -89,8 +90,21 @@ public:
   // visibility against the actual surface constrains physical query points.
   Status bind_immersed(const ImmersedSurfacePlan &surface, ConstFieldView mask,
                        PlanFingerprint geometry) noexcept {
-    if (!geometry_ || geometry != geometry_->fingerprint() ||
-        !surface.fingerprint() || !valid_cell_view(mask, patch_.cells, 0, 1, 0))
+    if (!surface.fingerprint()) return invalid();
+    auto status = bind_region(mask, geometry);
+    if (status) surface_ = &surface;
+    return status;
+  }
+  const ParcelMask &marker() const noexcept { return marker_; }
+  Status bind_marker(ConstFieldView mask, PlanFingerprint geometry) noexcept {
+    auto status = bind_region(mask, geometry);
+    if (status) marker_ = ParcelMask(*geometry_, patch_, periodic_, mask);
+    return status;
+  }
+private:
+  Status bind_region(ConstFieldView mask, PlanFingerprint geometry) noexcept {
+    if (fluid_mask_.base || !geometry_ || geometry != geometry_->fingerprint() ||
+        !valid_cell_view(mask, patch_.cells, 0, 1, 0))
       return invalid();
     for (int z = -mask.ghosts.z; z < patch_.cells.z + mask.ghosts.z; ++z)
       for (int y = -mask.ghosts.y; y < patch_.cells.y + mask.ghosts.y; ++y)
@@ -99,10 +113,10 @@ public:
           if (value != 0 && value != 1)
             return invalid();
         }
-    surface_ = &surface;
     fluid_mask_ = mask;
     return {};
   }
+public:
   Status bind(portable::Revision revision, double duration,
               double pressure_reference, ConstFieldView pressure,
               ConstFieldView enthalpy, ConstFieldView velocity,
@@ -181,7 +195,7 @@ public:
     auto result = geometry_ ? spray::detail::build_parcel_grid_coupling_stencil(
                                   *geometry_, patch_, position, periodic_)
                             : spray::detail::ParcelGridCouplingStencil{};
-    if (!surface_ || !result.succeeded())
+    if (!fluid_mask_.base || !result.succeeded())
       return result;
     canonical_position(position);
     unsigned count = 0, largest = 0;
@@ -190,34 +204,40 @@ public:
       auto entry = result.entries[i];
       if (entry.weight == 0)
         continue;
-      Int3 local{};
-      if (!local_index(fluid_mask_, entry.global_index, local))
-        return {};
-      if (fluid_mask_.unchecked(local, 0) == 0)
-        continue;
-      const int index[]{entry.global_index.x, entry.global_index.y,
-                        entry.global_index.z};
-      spray::Vector3 centre{};
-      for (unsigned d = 0; d < 3; ++d) {
-        const auto &axis = geometry_->axis(static_cast<CartesianAxis>(d));
-        centre[d] = axis.centres().data[index[d]];
-        if (periodic_[d]) {
-          const auto faces = axis.faces();
-          const double length = faces.data[faces.size - 1] - faces.data[0];
-          centre[d] += std::round((position[d] - centre[d]) / length) * length;
+      if (marker_) {
+        bool visible;
+        if (!marker_.visible(entry.global_index, position, visible)) return {};
+        if (!visible) continue;
+      } else {
+        Int3 local{};
+        if (!local_index(fluid_mask_, entry.global_index, local))
+          return {};
+        if (fluid_mask_.unchecked(local, 0) == 0)
+          continue;
+        const int index[]{entry.global_index.x, entry.global_index.y,
+                          entry.global_index.z};
+        spray::Vector3 centre{};
+        for (unsigned d = 0; d < 3; ++d) {
+          const auto &axis = geometry_->axis(static_cast<CartesianAxis>(d));
+          centre[d] = axis.centres().data[index[d]];
+          if (periodic_[d]) {
+            const auto faces = axis.faces();
+            const double length = faces.data[faces.size - 1] - faces.data[0];
+            centre[d] += std::round((position[d] - centre[d]) / length) * length;
+          }
         }
+        SurfaceSegmentIntersection hit;
+        if (centre != position &&
+            !surface_->first_segment_intersection(
+                {centre[0], centre[1], centre[2]},
+                {position[0], position[1], position[2]}, hit))
+          return {};
+        // A query on the surface is permitted. A donor across the wall is not.
+        if (hit.triangle != kInvalidSurfaceTriangle &&
+            hit.segment_fraction <
+                1 - 4096 * std::numeric_limits<double>::epsilon())
+          continue;
       }
-      SurfaceSegmentIntersection hit;
-      if (centre != position &&
-          !surface_->first_segment_intersection(
-              {centre[0], centre[1], centre[2]},
-              {position[0], position[1], position[2]}, hit))
-        return {};
-      // A query on the surface is permitted. A donor across the wall is not.
-      if (hit.triangle != kInvalidSurfaceTriangle &&
-          hit.segment_fraction <
-              1 - 4096 * std::numeric_limits<double>::epsilon())
-        continue;
       result.entries[count] = entry;
       if (count == 0 || entry.weight > result.entries[largest].weight)
         largest = count;
@@ -268,6 +288,9 @@ public:
         position[d] = std::clamp(position[d], low, high);
       }
     auto weights = stencil(position);
+    if (!weights.succeeded() && marker_ && trial_boundary_continuation_ &&
+        marker_.project(parcel.owner_global_cell, position, minimum_width_))
+      weights = stencil(position);
     if (!weights.succeeded() && surface_ && trial_boundary_continuation_) {
       canonical_position(position);
       ClosestSurfacePoint point;
@@ -329,12 +352,13 @@ public:
       return {StatusCode::invalid_plan,
               static_cast<std::uint32_t>(
                   spray::detail::MigrationDetail::stale_revision)};
-    if (!stencil(position).succeeded())
+    const auto support = stencil(position);
+    if (!support.succeeded())
       return invalid();
     // A fluid physical point can occupy a cell whose centre is solid. Owner
     // routing follows physical cell faces, not the filtered donor list.
-    const auto weights = spray::detail::build_parcel_grid_coupling_stencil(
-        *geometry_, patch_, position, periodic_);
+    const auto weights = surface_ ? spray::detail::build_parcel_grid_coupling_stencil(
+        *geometry_, patch_, position, periodic_) : support;
     std::array<int, 3> cell{};
     for (unsigned d = 0; d < 3; ++d) {
       const auto faces = geometry_->axis(static_cast<CartesianAxis>(d)).faces();
@@ -366,6 +390,18 @@ public:
         return {};
       }
     }
+    // At exact contact upper_bound may name the solid neighbour. Permit
+    // only a visible fluid cell whose closed box contains the contact.
+    if (marker_) {
+      for (std::size_t i = 0; i < support.entry_count; ++i) {
+        const auto &entry = support.entries[i];
+        auto contact = position;
+        if (marker_.project(entry.global_cell, contact, 0)) {
+          out = {revision, entry.global_cell, entry.owner_rank};
+          return {};
+        }
+      }
+    }
     return invalid();
   }
 
@@ -387,30 +423,14 @@ private:
     }
   }
   bool local_index(ConstFieldView view, Int3 global, Int3 &out) const noexcept {
-    const auto n = geometry_->global_cells();
-    int index[]{global.x - patch_.begin.x, global.y - patch_.begin.y,
-                global.z - patch_.begin.z};
-    const int extent[]{patch_.cells.x, patch_.cells.y, patch_.cells.z};
-    const int ghosts[]{view.ghosts.x, view.ghosts.y, view.ghosts.z};
-    const int global_extent[]{n.x, n.y, n.z};
-    for (unsigned d = 0; d < 3; ++d) {
-      if (periodic_[d]) {
-        if (index[d] < -ghosts[d])
-          index[d] += global_extent[d];
-        else if (index[d] >= extent[d] + ghosts[d])
-          index[d] -= global_extent[d];
-      }
-      if (index[d] < -ghosts[d] || index[d] >= extent[d] + ghosts[d])
-        return false;
-    }
-    out = {index[0], index[1], index[2]};
-    return true;
+    return parcel_local_index(*geometry_, patch_, periodic_, view, global, out);
   }
   static Status invalid() noexcept { return {StatusCode::invalid_plan, 10240}; }
   const CartesianGeometryPlan *geometry_{};
   MeshPatch patch_{};
   const ImmersedSurfacePlan *surface_{};
   ConstFieldView fluid_mask_{};
+  ParcelMask marker_{};
   ConstFieldView sgs_{};
   double minimum_width_{};
   std::array<bool, 3> periodic_{};

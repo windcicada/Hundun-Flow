@@ -117,7 +117,8 @@ ExchangeBatchReport ExchangeWorkspace::evaluate_impl(
                                   return cell.global_cell < id;
                                 })
              : cells;
-      if (!nc || found == cells + nc || found->global_cell != s.global_cell)
+      if (!nc || found == cells + nc || found->global_cell != s.global_cell ||
+          !found->active)
         return fail(Status::invalid_input, i);
       const long double residual =
           static_cast<long double>(s.delta.thermochemical_enthalpy_delta_j) +
@@ -174,6 +175,13 @@ ExchangeBatchReport ExchangeWorkspace::evaluate_impl(
   std::fill(species_mass_.begin(), species_mass_.end(), 0.0);
   std::size_t first_segment = 0;
   for (std::size_t i = 0; i < nc; ++i) {
+    if (!cells[i].active) {
+      // Preserve the dense cell order without fabricating a ghost gas
+      // state. Interphase segments targeting this row were rejected above.
+      cells_[i] = {cells[i].global_cell, cells[i].volume_m3, {},
+                   species_mass_.data() + i * species_, species_};
+      continue;
+    }
     spray::detail::GasCellExchangeInput in;
     in.gas_mass_kg = cells[i].gas_mass_kg;
     in.gas_momentum_kg_m_per_s = cells[i].gas_momentum_kg_m_per_s;

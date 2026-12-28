@@ -429,7 +429,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
           string_value(immersed_boundary, "reconstruction_policy");
       if ((!marker_only && !yyjson_is_str(stl_file)) || !fluid_side.has_value() ||
           !parse_immersed_fluid_side(*fluid_side, immersed_fluid_side) ||
-          (marker_only && (immersed_fluid_side != ImmersedFluidSide::outside || model.spray)) ||
+          (marker_only && immersed_fluid_side != ImmersedFluidSide::outside) ||
           ((explicit_policy || imported_geometry) &&
            (!reconstruction_policy.has_value() ||
             !parse_ibm_reconstruction_policy(
@@ -803,6 +803,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
       marker_hash.bytes(marker.data(), marker.size());
       model.immersed_boundary->marker_file = std::move(relative);
       model.immersed_boundary->marker_fingerprint = marker_hash.finish();
+      if (!detail::marker_spray_supported(model)) return invalid_case(detail_json_value);
       hash.text("imported-cartesian-marker-v1");
       hash.text(model.immersed_boundary->marker_file->generic_string());
       hash.integer(model.immersed_boundary->marker_fingerprint);

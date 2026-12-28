@@ -6,6 +6,13 @@
 #include <limits>
 
 namespace hundun::detail {
+inline bool marker_spray_supported(const ValidatedModel &m) {
+  return !m.spray || !m.immersed_boundary || !m.immersed_boundary->marker_file ||
+         (m.immersed_boundary->stl_file.empty() &&
+          m.time.scheme == TimeScheme::cn_be &&
+          m.spray->breakup == SprayBreakupModel::none &&
+          m.spray->evaporation == spray::EvaporationModel::abramzon_sirignano);
+}
 inline bool valid_spray_spec(const SpraySpec &s) {
   const auto finite = [](Real3 p) {
     return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);

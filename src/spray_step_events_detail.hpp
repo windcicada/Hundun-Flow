@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "spray_events_detail.hpp"
-#include "spray_mechanics_detail.hpp"
+#include "spray_mask_detail.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -40,10 +40,12 @@ public:
     periodic_ = periodic;
     walls_ = wall_faces;
     surface_ = surface;
+    marker_ = {};
     side_ = side;
     count_ = count;
     return {};
   }
+  void bind_marker(const ParcelMask &mask) noexcept { marker_ = mask; }
   Status bind_revision(portable::Revision revision) noexcept {
     if (revision.algorithm_version != 1 || !revision.input_revision)
       return invalid();
@@ -116,6 +118,16 @@ public:
           event.kind = walls_[2 * d + unsigned(upper)]
                            ? ParcelEventKind::wall_collision
                            : ParcelEventKind::physical_outlet;
+          event.wall_normal[d] = upper ? -1 : 1;
+          out.events[out.count++] = event;
+          continue;
+        }
+      }
+      if (marker_) {
+        bool fluid;
+        if (!marker_.lookup({next[0], next[1], next[2]}, fluid)) return out;
+        if (!fluid) {
+          event.kind = ParcelEventKind::wall_collision;
           event.wall_normal[d] = upper ? -1 : 1;
           out.events[out.count++] = event;
           continue;
@@ -204,6 +216,7 @@ private:
   const ImmersedSurfacePlan *surface_{};
   std::array<bool, 3> periodic_{};
   std::array<bool, 6> walls_{};
+  ParcelMask marker_{};
   ImmersedFluidSide side_{ImmersedFluidSide::outside};
   std::uint64_t count_{};
   portable::Revision revision_{0, 1, 1};

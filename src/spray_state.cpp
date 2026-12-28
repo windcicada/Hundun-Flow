@@ -67,10 +67,13 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
       break;
     }
   }
-  if (model.immersed_boundary.has_value() != (surface != nullptr) ||
-      (surface != nullptr) != (topology != nullptr) ||
-      (surface && (topology->surface_fingerprint() != surface->fingerprint() ||
-                   topology->geometry_fingerprint() != geometry.fingerprint())))
+  const bool marker = model.immersed_boundary &&
+                      model.immersed_boundary->marker_file &&
+                      model.immersed_boundary->stl_file.empty();
+  if (model.immersed_boundary.has_value() != (topology != nullptr) ||
+      ((surface != nullptr) != (topology != nullptr && !marker)) ||
+      (topology && topology->geometry_fingerprint() != geometry.fingerprint()) ||
+      (surface && topology->surface_fingerprint() != surface->fingerprint()))
     return invalid();
   if (topology) {
     domain.region = topology->region();
@@ -137,6 +140,19 @@ Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec
       return status;
     if (location.owner_rank != rank)
       continue;
+    if (domain.region.size && !surface_) {
+      const auto size = geometry.global_cells();
+      const auto id = location.global_cell;
+      const auto row = id / size.x;
+      const int x = int(id % size.x) - patch.begin.x;
+      const int y = int(row % size.y) - patch.begin.y;
+      const int z = int(row / size.y) - patch.begin.z;
+      if (x < 0 || y < 0 || z < 0 || x >= patch.cells.x ||
+          y >= patch.cells.y || z >= patch.cells.z ||
+          domain.region.data[x + std::size_t(patch.cells.x) *
+                                   (y + std::size_t(patch.cells.y) * z)] != 1)
+        return invalid();
+    }
     const auto properties = liquid.evaluate(
         {asset_.pack.material_fingerprint, input.temperature_k});
     if (!properties.succeeded())
@@ -329,7 +345,7 @@ ProductSpray::configure_collective(MPI_Comm comm,
     }
     if (status) status = sgs_halo_.bind(comm);
   }
-  if (status && surface_) {
+  if (status && fluid_mask_.base) {
     // A separate cold exchange seals the binary topology mask, including
     // periodic corners. Do not infer remote fluid flags from local EB halos.
     RemoteDonorExchangePlan mask_halo;
@@ -352,9 +368,13 @@ ProductSpray::configure_collective(MPI_Comm comm,
       status = agree(mask_halo.preflight_exchange(10, {&fluid_mask_, 1}));
     if (status)
       status = mask_halo.exchange(10, {&fluid_mask_, 1});
-    if (status)
-      status = agree(gas_.bind_immersed(*surface_, as_const(fluid_mask_),
-                                        geometry_->fingerprint()));
+    if (status) {
+      const auto view = as_const(fluid_mask_);
+      const auto key = geometry_->fingerprint();
+      status = agree(surface_ ? gas_.bind_immersed(*surface_, view, key)
+                              : gas_.bind_marker(view, key));
+      if (status && !surface_) events_.bind_marker(gas_.marker());
+    }
     if (status) {
       Status local;
       for (const auto &input : spec_.injectors) {
@@ -495,7 +515,7 @@ Status ProductSpray::prepare(portable::Revision revision, double duration,
           const double rho = density.unchecked(cell, 0);
           const double mu = molecular_viscosity.unchecked(cell, 0);
           SgsState state;
-          if (!surface_ || fluid_mask_.unchecked(cell, 0) == 1) {
+          if (!fluid_mask_.base || fluid_mask_.unchecked(cell, 0) == 1) {
             VelocityGradient gradient;
             for (unsigned c = 0; c < 9; ++c)
               gradient.value[c] = velocity_gradient.unchecked(cell, c);

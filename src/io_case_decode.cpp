@@ -594,7 +594,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         !reader.u16(data_count) || data_count > detail::kMaxReferencedFiles ||
         !reader.byte(geometry_tag) || geometry_tag > 3U || !reader.choice(fluid_side) ||
         (geometry_tag == 3U && model.time.scheme != TimeScheme::cn_be) ||
-        (geometry_tag >= 2U && (!patch_wire || has_spray || fluid_side != ImmersedFluidSide::outside)) ||
+        (geometry_tag >= 2U && (!patch_wire || fluid_side != ImmersedFluidSide::outside)) ||
         (version != kLegacyWireVersion && version != kLegacyPressureAlgorithmWireVersion &&
          !reader.choice(reconstruction_policy)) ||
         (geometry_tag == 0U && fluid_side != ImmersedFluidSide::outside) ||
@@ -692,6 +692,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
             model.immersed_boundary->marker_fingerprint == 0U)
           return invalid_case(detail_wire);
         model.immersed_boundary->marker_file = std::move(parsed);
+        if (!detail::marker_spray_supported(model)) return invalid_case(detail_wire);
       }
       if (!reader.byte(has_inlets) || has_inlets > 1U ||
           (marker_geometry == 0U && has_inlets == 0U))

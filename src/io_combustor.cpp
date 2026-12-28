@@ -489,8 +489,8 @@ Setup read_setup(const Path& input,const Path& staging) {
     initial_regions(regions,mesh,s);
   boundaries(yyjson_obj_get(root,"boundaries"),s,mesh);
   if(auto* obstacles=yyjson_obj_get(root,"obstacles")) {
-    require(!yyjson_obj_get(root,"spray") && !yyjson_obj_get(root,"amr"),
-            "marker walls require a fixed gas mesh without droplets");
+    require((s.pressure_based || !yyjson_obj_get(root,"spray")) && !yyjson_obj_get(root,"amr"),
+            "marker walls with spray require the fixed pressure mesh");
     prepare_obstacles(obstacles,input.parent_path(),staging,mesh,s);
   } else prepare_inlets(mesh,s);
   transport(root,s);

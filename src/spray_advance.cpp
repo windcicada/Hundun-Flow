@@ -472,6 +472,12 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
         c.volume_m3 = geometry_->x().widths().data[g.x] *
                       geometry_->y().widths().data[g.y] *
                       geometry_->z().widths().data[g.z];
+        c.active = gas_.marker().active(p);
+        if (!c.active) {
+          c.gas_mass_kg = 0;
+          c.gas_momentum_kg_m_per_s = {};
+          continue;
+        }
         c.gas_mass_kg = rho.unchecked(p, 0) * c.volume_m3;
         if (!std::isfinite(c.gas_mass_kg) || c.gas_mass_kg <= 0)
           local = invalid();

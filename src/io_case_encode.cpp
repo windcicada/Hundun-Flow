@@ -247,9 +247,10 @@ Status serialize_model(const ValidatedModel& model,
     if (mirror && (has_stl || !marker_geometry || model.time.scheme != TimeScheme::cn_be))
       return invalid_case(detail_wire);
     if (model.immersed_boundary && !has_stl &&
-        (!marker_geometry || model.spray ||
+        (!marker_geometry ||
          model.immersed_boundary->fluid_side != ImmersedFluidSide::outside))
       return invalid_case(detail_wire);
+    if (!detail::marker_spray_supported(model)) return invalid_case(detail_wire);
     if (marker_geometry) {
       fs::path marker_path;
       if (!model.mesh.has_exact_cells ||
