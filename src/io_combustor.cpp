@@ -244,6 +244,46 @@ void mixtures(Value obj,Setup& s) {
   }
 }
 
+void transport(Value root,Setup& s) {
+  auto* p=yyjson_obj_get(root,"pressure");
+  auto* shared=yyjson_obj_get(root,"transport");
+  if(shared) {
+    require(!p,"use either transport or the legacy pressure block");
+    require(object_has_exact_keys(shared,{"model","species_diffusion","molecular_schmidt",
+                                          "turbulent_schmidt"}) &&
+            label(shared,"model")=="mixture" &&
+            label(shared,"species_diffusion")=="constant_schmidt",
+            "shared transport needs mixture properties and constant_schmidt species diffusion");
+    s.transport="mixture";
+    s.common_schmidt=true;
+    s.molecular_schmidt=positive(shared,"molecular_schmidt");
+    s.turbulence.turbulent_schmidt=positive(shared,"turbulent_schmidt");
+    require(std::isfinite(1./s.molecular_schmidt) &&
+            std::isfinite(1./s.turbulence.turbulent_schmidt),"invalid Schmidt number");
+  } else if(s.pressure_based || p) {
+    require(object_has_exact_keys(p,{"molecular_schmidt","turbulent_schmidt","transport"}),
+            "invalid pressure solver data");
+    s.molecular_schmidt=positive(p,"molecular_schmidt");
+    s.turbulence.turbulent_schmidt=positive(p,"turbulent_schmidt");
+    s.transport=label(p,"transport");
+    require(s.transport=="wilke_reference" || s.transport=="mixture","unsupported pressure transport");
+  }
+  if(auto* obj=yyjson_obj_get(root,"turbulence")) {
+    auto& t=s.turbulence;
+    require(only_keys(obj,{"model","coefficient","turbulent_schmidt"}) &&
+            parse_turbulence(label(obj,"model"),t.kind) &&
+            turbulence_options(obj,t.kind,t.smagorinsky_coefficient,false),
+            "unsupported resolved LES model or coefficient");
+    if(yyjson_obj_get(obj,"turbulent_schmidt")) {
+      const double sc=positive(obj,"turbulent_schmidt");
+      require(t.kind!=TurbulenceKind::none && std::isfinite(1./sc) &&
+              ((!p && !shared) || t.turbulent_schmidt==sc),"inconsistent turbulent Schmidt number");
+      t.turbulent_schmidt=sc;
+    }
+    require(std::isfinite(1./t.turbulent_schmidt),"invalid turbulent Schmidt number");
+  }
+}
+
 // The physical region inherits background pressure and velocity. Only
 // thermal state and composition can be changed by this fresh-start option.
 void initial_regions(Value list,const CartesianMeshSpec& mesh,Setup& s) {
@@ -388,7 +428,7 @@ Setup read_setup(const Path& input,const Path& staging) {
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
           only_keys(root,{"units","solver","mechanism","mesh","streams",
-                          "initial","initial_regions","boundaries","pressure","spray","amr","run","obstacles","turbulence"}) &&
+                          "initial","initial_regions","boundaries","transport","pressure","spray","amr","run","obstacles","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   const auto route=label(root,"solver");
@@ -411,29 +451,7 @@ Setup read_setup(const Path& input,const Path& staging) {
             "marker walls require a fixed gas mesh without droplets");
     prepare_obstacles(obstacles,input.parent_path(),staging,mesh,s);
   } else prepare_inlets(mesh,s);
-  auto* p=yyjson_obj_get(root,"pressure");
-  if(s.pressure_based || p) {
-    require(object_has_exact_keys(p,{"molecular_schmidt","turbulent_schmidt","transport"}),
-            "invalid pressure solver data");
-    s.molecular_schmidt=positive(p,"molecular_schmidt");
-    s.turbulence.turbulent_schmidt=positive(p,"turbulent_schmidt");
-    s.transport=label(p,"transport");
-    require(s.transport=="wilke_reference" || s.transport=="mixture","unsupported pressure transport");
-  }
-  if(auto* obj=yyjson_obj_get(root,"turbulence")) {
-    auto& t=s.turbulence;
-    require(only_keys(obj,{"model","coefficient","turbulent_schmidt"}) &&
-            parse_turbulence(label(obj,"model"),t.kind) &&
-            turbulence_options(obj,t.kind,t.smagorinsky_coefficient,false),
-            "unsupported resolved LES model or coefficient");
-    if(yyjson_obj_get(obj,"turbulent_schmidt")) {
-      const double sc=positive(obj,"turbulent_schmidt");
-      require(t.kind!=TurbulenceKind::none && std::isfinite(1./sc) &&
-              (!p || t.turbulent_schmidt==sc),"inconsistent turbulent Schmidt number");
-      t.turbulent_schmidt=sc;
-    }
-    require(std::isfinite(1./t.turbulent_schmidt),"invalid turbulent Schmidt number");
-  }
+  transport(root,s);
   auto* run=yyjson_obj_get(root,"run");
   require(only_keys(run,{"output","steps","max_dt","restart_interval","output_interval",
                          "diagnostics_interval"}),

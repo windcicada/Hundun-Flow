@@ -78,10 +78,11 @@
       "type": "periodic"
     }
   },
-  "pressure": {
+  "transport": {
+    "model": "mixture",
+    "species_diffusion": "constant_schmidt",
     "molecular_schmidt": 0.71,
-    "turbulent_schmidt": 0.9,
-    "transport": "mixture"
+    "turbulent_schmidt": 0.9
   },
   "run": {
     "output": "../pressure-out",
@@ -128,7 +129,7 @@ z 5
 -0.002 -0.001 0 0.001 0.002
 ```
 
-程序从同一表推导两端所需的尺寸、起点与范围，保存 `axes.dat` 与摘要。原生 [runtime_axes_v1](input-schema.md#reference-runtime-axis-cartesian-mesh) 以 binary32 表示面坐标，再用双精度计算几何量，舍入后各轴仍须严格递增。这一入口限三维直角网格，每个外侧面指定一个基本边界。密度基单独使用时可省略 `pressure` 块。
+程序从同一表推导两端所需的尺寸、起点与范围，保存 `axes.dat` 与摘要。原生 [runtime_axes_v1](input-schema.md#reference-runtime-axis-cartesian-mesh) 以 binary32 表示面坐标，再用双精度计算几何量，舍入后各轴仍须严格递增。这一入口限三维直角网格，每个外侧面指定一个基本边界。原生密度基仍支持按机理计算组分扩散。
 
 ## 从 VTK 直角网格新建算例
 
@@ -342,12 +343,18 @@ python3 -B tools/combustor_fields.py density density-out --step 2 --exchange-run
 | 更新方法 | CN/BE，压力修正与焓方程 | 全速域 MUSCL、SSP-RK3，守恒总能 |
 | 入口 | 速度或质量流量、静温与组成，压力系统求静压 | 特征外状态，或质量流量、静温与组成加内侧出射特征 |
 | 化学 | 平均组分有限速率，按区间积分 | 定容积分与输运分裂 |
-| 分子输运 | `mixture` 随状态查询黏度和导热系数，组分扩散使用 Schmidt 数 | 随状态查询混合平均输运 |
+| 组分扩散 | 给定施密特数 | 公共输入可用同一施密特数，原有机理输入保留混合平均扩散 |
 | 接续 | 使用该目录的原生 `Restart` | 指定同算例的 `Restart/s步号` |
 
-两端的 `mixture` 均查询同一理想气体相的混合黏度与导热系数。压力基在当前物性更新时层按温度和组分调用反应后端，单进程顺序复用。稀薄理想气体的这两项系数与压力无关，查询使用 101325 Pa。实际气体状态方程和反应器仍使用自己的压力。密度基另取各组分的混合平均扩散系数。压力基的 Sc 近似不会自动变为该扩散模型。
+## 选择组分扩散和物性
 
-压力基可显式改用 `wilke_reference` 供接口核对。其纯物种黏度和导热系数取 300 K，超出机理区间时取最近端点，不能用于对温度依赖敏感的比较。两路线共用气相定义，允许离散、热力学约束与扩散响应不同。切换方法需从共同物理初态另建算例。压力基入口至少需要一个压力出口。此处不改变既有分区输入、原生启动、喷雾和 AMR 的使用方法。
+两端的 `mixture` 均查询同一理想气体相的混合黏度与导热系数。压力基在当前物性更新时层按温度和组分调用反应后端，单进程顺序复用。稀薄理想气体的这两项系数与压力无关，查询使用 101325 Pa。实际气体状态方程和反应器仍使用自己的压力。分子黏度和导热系数的来源与组分扩散模型分别列在 `material.json` 的 `transport` 和 `species_diffusion` 中。
+
+新算例需要两端采用相同的气相组分扩散模型时，使用第一例中的 `transport` 段。`constant_schmidt` 设所有组分共用分子施密特数 `molecular_schmidt` 和湍流施密特数 `turbulent_schmidt`。气相质量分数梯度乘以 `−(μ/Sc + μₜ/Scₜ)` 得到扩散通量。关闭涡黏性时第二项为零。求解器保留自己的面离散、传热和边界算法，两端均计入组分扩散携带的焓。这个近似会改变氢气等轻组分的差异扩散，比较模型时应明确记录。液滴气膜仍用蒸气的扩散系数。
+
+保留旧输入时，`pressure` 段内的 `molecular_schmidt` 仅供压力基使用。旧密度基机理算例默认采用 `mixture_averaged`，按各物种扩散系数、摩尔分数梯度和压力梯度求通量并修正质量。需要这一选项可在密度基物理输入省略 `transport` 并沿用旧的 `pressure` 段，或两个都省略。若直接写原生 `supersonic.json`，`"transport":{"model":"mixture","schmidt":0.71}` 显式选择定施密特数，去掉 `schmidt` 恢复混合平均扩散。切换扩散模型后从相同物理初态重新准备算例。
+
+旧 `pressure` 段可显式使用 `wilke_reference` 供接口核对。其纯物种黏度和导热系数取 300 K，超出机理区间时取最近端点，不能用于对温度依赖敏感的比较。两路线共用气相定义，允许离散、热力学约束与扩散响应不同。切换方法需从共同物理初态另建算例。压力基入口至少需要一个压力出口。此处不改变既有分区输入、原生启动、喷雾和 AMR 的使用方法。
 
 ## 选择亚格子模型
 
@@ -366,7 +373,7 @@ python3 -B tools/combustor_fields.py density density-out --step 2 --exchange-run
 
 上表覆盖 CPU 直角网格、无壁面函数的选项。共用[模型登记和运动黏度计算](../src/turb_model_detail.hpp)。两种数值格式各自计算梯度、处理壁面，按本阶段密度将运动黏度转换为动力黏度，再更新动量、焓或总能与组分输运。原生压力基的 `vreman_wall_function` 只在原支持的路径启用。
 
-有 `pressure` 段时，两个求解器均使用其中的 `turbulent_schmidt`。独立密度基输入可以直接在 `turbulence` 中给出同名参数，默认值为 0.7。若两处都给出，要求两值一致。公共输入的湍流 Prandtl 数为 0.9。检查 `material.json` 内的 `turbulence` 和原生运行结果。压力基 VisIt 的 `nu_sgs` 单位为 m²/s，密度基 `kinetic.csv` 提供每步 `max_mu_t_Pa_s` 和 `sgs_loss_J`。两者的量纲和采样时层不同。
+物理输入使用 `transport` 或旧 `pressure` 两种写法之一，两者不能同时出现。两个求解器均使用选定段内的 `turbulent_schmidt`。独立密度基输入可以直接在 `turbulence` 中给出同名参数，默认值为 0.7。若两处都给出，要求两值一致。公共输入的湍流 Prandtl 数为 0.9。检查 `material.json` 内的 `turbulence` 和原生运行结果。压力基 VisIt 的 `nu_sgs` 单位为 m²/s，密度基 `kinetic.csv` 提供每步 `max_mu_t_Pa_s` 和 `sgs_loss_J`。两者的量纲和采样时层不同。
 
 ## 单组分液体和喷射器
 

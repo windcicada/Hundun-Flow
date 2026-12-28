@@ -26,7 +26,8 @@ def inputs(solver, name):
         boundaries={"x-": dict(type="inlet", state=mix),
                     "x+": dict(type="pressure_outlet", backflow=air),
                     **{side: dict(type="periodic") for side in ["y-", "y+", "z-", "z+"]}},
-        pressure=dict(molecular_schmidt=.71, turbulent_schmidt=.9, transport="mixture"),
+        transport=dict(model="mixture", species_diffusion="constant_schmidt",
+                       molecular_schmidt=.71, turbulent_schmidt=.9),
         run=dict(output="../" + solver + "-out", steps=2, max_dt=1.e-7,
                  restart_interval=1, output_interval=1))
 
@@ -51,6 +52,7 @@ def check(exe, work, mechanism):
         manifest = json.loads((target / "material.json").read_text())
         names = manifest["species"]
         assert manifest["transport"] == "mixture"
+        assert manifest["species_diffusion"] == {"model": "constant_schmidt", "molecular_schmidt": .71}
         zone, = manifest["initial_regions"]
         assert zone["lower"] == [3, 1, 1] and zone["upper"] == [5, 3, 3]
         assert math.isclose(zone["fluid_volume_m3"], 8.e-9, rel_tol=1.e-6)
@@ -72,6 +74,8 @@ def check(exe, work, mechanism):
         if solver == "pressure":
             case = json.loads((target / "case.json").read_text())
             assert case["time"]["scheme"] == "cn_be"
+            assert all(q["molecular_schmidt"] == .71 and q["turbulent_schmidt"] == .9
+                       for q in case["transported_scalars"])
             run = json.loads((target / "run.json").read_text())
             initial = dict(zip(names[:-1], run["initial_state"][5:]))
             record, = run["initial_regions"]
@@ -81,6 +85,7 @@ def check(exe, work, mechanism):
             air = {v["stable_name"]: v["backflow_value"] for v in case["boundaries"]["x_max"]["scalars"]}
         else:
             case = json.loads((target / "supersonic.json").read_text())
+            assert case["transport"] == {"model": "mixture", "schmidt": .71}
             initial = case["initial"]["mass_fractions"]
             record, = case["regions"]
             assert record["state"]["temperature_k"] == 1650.

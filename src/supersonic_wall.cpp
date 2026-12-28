@@ -41,8 +41,7 @@ Status solve_face(GasTransport& tr,const SupersonicGas& gas,const GasPort& port,
     if(!ok) return ok;
     double rho=p/(r*temp);
     MolecularTransportState m;
-    ok=tr.mechanism?tr.mechanism->evaluate(p,temp,sample.fractions,m,rho):
-                    tr.material.evaluate(temp,sample.fractions,m);
+    ok=tr.properties(p,temp,sample.fractions,m,rho);
     if(!ok) return ok;
     state={rho,m.viscosity,m.conductivity,cp};
     return {};

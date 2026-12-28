@@ -26,7 +26,9 @@ void inlet(std::ostream& out,const Setup& s,const State& q) {
 void write_density(const Setup& s,const Path& staging) {
   auto out=file(staging/"supersonic.json");
   out<<R"({"solver":"all_speed","units":"SI","scheme":"muscl","cfl":0.42,
-"transport":{"model":"mixture"},"chemistry":{"model":"constant_volume"},
+"transport":{"model":"mixture")";
+  if(s.common_schmidt) out<<R"(,"schmidt":)"<<s.molecular_schmidt;
+  out<<R"(},"chemistry":{"model":"constant_volume"},
 "mechanism":{"file":"mechanism.yaml","phase":)"<<quote(s.phase)
      <<R"(},"closure":)"<<quote(s.closure)<<R"(,"cells":)";
   triple(out,s.cells);

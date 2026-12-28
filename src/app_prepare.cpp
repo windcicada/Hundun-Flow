@@ -50,7 +50,13 @@ void write_common(const Setup& s,const Path& staging) {
       <<R"(,"closure":)"<<quote(s.closure)
       <<R"(,"transport":)"<<quote(s.pressure_based?s.transport:"mixture")
       <<R"(,"chemistry":)"<<quote(s.pressure_based?"finite_rate_mean":"constant_volume")
-      <<R"(,"species":[)";
+      <<R"(,"species_diffusion":{"model":)";
+  if(s.pressure_based || s.common_schmidt)
+    meta<<R"("constant_schmidt","molecular_schmidt":)"<<s.molecular_schmidt;
+  else meta<<R"("mixture_averaged")";
+  if(s.turbulence.kind!=TurbulenceKind::none)
+    meta<<R"(,"turbulent_schmidt":)"<<s.turbulence.turbulent_schmidt;
+  meta<<R"(},"species":[)";
   for(std::size_t i=0;i<s.names.size();++i) meta<<(i?",":"")<<quote(s.names[i]);
   meta<<R"(],"molecular_weights_kg_kmol":[)";
   for(std::size_t i=0;i<s.weights.size();++i) meta<<(i?",":"")<<s.weights[i];
@@ -242,6 +248,9 @@ Status prepare_case(const std::filesystem::path& input,
     std::printf("PREPARED solver=%s phase=%s species=%zu closure=%s transport=%s\n",
                 s.pressure_based?"pressure":"density",s.phase.c_str(),s.names.size(),
                 s.closure.c_str(),s.pressure_based?s.transport.c_str():"mixture");
+    if(s.pressure_based || s.common_schmidt)
+      std::printf("SPECIES_DIFFUSION model=constant_schmidt Sc=%.12g\n",s.molecular_schmidt);
+    else std::printf("SPECIES_DIFFUSION model=mixture_averaged\n");
     const auto& a=s.startup;
     if(a.open || s.spray)
       std::printf("INPUT_ESTIMATE volume_m3=%.12g gas_mass_kg=%.12g metered_in_kg_s=%.12g "

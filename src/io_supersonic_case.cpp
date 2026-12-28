@@ -40,7 +40,12 @@ Status diffusion(Value obj,const ThermophysicalSpec& spec,GasCase& c) {
   auto& t=c.transport;
   const auto n=c.names.size();
   if(!c.phase.empty()) {
-    if(!object_has_exact_keys(obj,{"model"}) || string_value(obj,"model")!="mixture") return kCase;
+    if(!gas_keys(obj,{"model","schmidt"}) || string_value(obj,"model")!="mixture") return kCase;
+    if(auto* sc=yyjson_obj_get(obj,"schmidt")) {
+      double value{};
+      if(!finite_real(sc,value) || value<=0. || !std::isfinite(1./value)) return kCase;
+      t.molecular_schmidt=value;
+    }
     t.mechanism=&c.mechanism;
     t.composition.resize(n);
     t.mass_flux.resize(n);

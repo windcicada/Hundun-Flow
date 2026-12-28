@@ -65,9 +65,8 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
     const double reserve=input.amr.thermal_moment?a(i,width):0.;
     MolecularTransportState mat{};
     double density{};
-    if(input.grid.transport && !(tr.mechanism?
-       tr.mechanism->evaluate(q.pressure_pa,q.temperature_k,q.fractions,mat,density):
-       tr.material.evaluate(q.temperature_k,q.fractions,mat))) return false;
+    if(input.grid.transport && !tr.properties(q.pressure_pa,q.temperature_k,q.fractions,
+                                               mat,density)) return false;
     double kappa=1.;
     const double cd=opt.dynamic?levels[lev].coefficient.const_array(m)(i):opt.cd;
     if(opt.root && !pdf_root(b,i,mass,cd,kappa,reserve)) return false;

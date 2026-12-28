@@ -54,6 +54,9 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
                  c.phase.c_str(),c.digest.c_str(),c.names.size(),c.names.back().c_str(),
                  c.grid.transport?"mixture":"off");
   const auto ns=c.gas.thermo().independent_species_count();
+  if(!run.rank && c.transport.molecular_schmidt)
+    std::fprintf(stdout,"GAS species_diffusion=constant_schmidt Sc=%.12g\n",
+                 *c.transport.molecular_schmidt);
   if(!run.rank && c.transport.les()) {
     const auto& sub=c.transport.turbulence;
     const auto* model=turbulence_model(sub.kind);

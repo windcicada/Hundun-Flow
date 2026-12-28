@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_transport_detail.hpp"
 #include "chem_material_detail.hpp"
+#include "thermo_diffusion_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
@@ -72,18 +73,25 @@ GasNeighbor adjacent(const GasGrid& grid,const GasFace* cells,std::size_t i,std:
 
 }  // namespace
 
+Status GasTransport::properties(double p,double t,Span<const double> y,
+                                MolecularTransportState& value,double& rho) const noexcept {
+  return mechanism?mechanism->evaluate(p,t,y,value,rho,mixture_diffusion()):
+                   material.evaluate(t,y,value);
+}
+
 Status GasTransport::rate(const GasGrid& grid,const GasFace& q,double& result,std::size_t i) noexcept {
   MolecularTransportState m;
   double rho{};
-  const auto status=mechanism?mechanism->evaluate(q.pressure_pa,q.temperature_k,q.fractions,m,rho):
-                              material.evaluate(q.temperature_k,q.fractions,m);
+  const auto status=properties(q.pressure_pa,q.temperature_k,q.fractions,m,rho);
   if(!status) return status;
   // rho cv = p / ((gamma-1) T). Allow for the half-cell wall distance
   // and for the common mass correction in the diffusion matrix.
   double max_nu=std::max((4./3.)*m.viscosity/q.density,
                          m.conductivity*(q.gamma-1.)*q.temperature_k/q.pressure_pa);
   for(const auto factor:inverse_sc) max_nu=std::max(max_nu,m.viscosity*factor/q.density);
-  if(mechanism)
+  if(molecular_schmidt)
+    max_nu=std::max(max_nu,m.viscosity / *molecular_schmidt / q.density);
+  if(mixture_diffusion())
     for(const auto value:mechanism->diffusivities()) max_nu=std::max(max_nu,value);
   if(les()) {
     const double nu=eddy_limit(grid,i)/q.density;
@@ -139,7 +147,7 @@ Status GasTransport::prepare(const GasGrid& grid,const GasFace* cells,unsigned l
       if(!grid.exchange->peer(2*d) && !grid.exchange->peer(2*d+1)) continue;
       status=grid.exchange->planes(d,count/dims[d],2*(composition.size()+1),scalar_slopes.data());
       if(!status) return status;
-      if(mechanism && les() && composition.size()>1) {
+      if(mixture_diffusion() && les() && composition.size()>1) {
         status=grid.exchange->planes(d,count/dims[d],2*(composition.size()-1),mass_slopes.data());
         if(!status) return status;
       }
@@ -198,8 +206,7 @@ Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasF
   MolecularTransportState m;
   double rho{};
   const double p=mean(a.pressure_pa,b.pressure_pa);
-  auto status=mechanism?mechanism->evaluate(p,t,{composition.data(),ns},m,rho):
-                        material.evaluate(t,{composition.data(),ns},m);
+  auto status=properties(p,t,{composition.data(),ns},m,rho);
   if(!status) return status;
   const double mut=les() && !side?mean(eddy[l],eddy[r]):0.;
   auto& ke=stage.kinetic;
@@ -282,25 +289,42 @@ Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasF
     // Include the closure species in the raw diffusion velocity. With
     // J_c = -sum J_i, sum h_k J_k is exactly sum (h_i-h_c) J_i.
     double total{}, grad_sum{};
-    if(mechanism) total=mixture_flux(*mechanism,a,b,diff,rho,right,composition,mass_flux);
+    if(molecular_schmidt) {
+      // A common mass-fraction coefficient gives an exactly dependent
+      // closure flux. Do not add SGS again or apply a mole-gradient drift.
+      const double gamma=schmidt_coefficient(m.viscosity,mut,*molecular_schmidt,
+                                              turbulence.turbulent_schmidt);
+      double sum_j{},sum_sgs{};
+      for(std::size_t k=0;k<ns;++k) {
+        const double dy=diff(k+1,b.fractions.data[k]-a.fractions.data[k]);
+        mass_flux[k]=-gamma*dy;
+        sum_j+=mass_flux[k];
+        const double j_sgs=-mut*dy/turbulence.turbulent_schmidt;
+        ke.species=std::max(ke.species,std::abs(j_sgs));
+        sum_sgs+=j_sgs;
+      }
+      mass_flux[ns]=-sum_j;
+      ke.species=std::max(ke.species,std::abs(sum_sgs));
+    } else if(mixture_diffusion())
+      total=mixture_flux(*mechanism,a,b,diff,rho,right,composition,mass_flux);
     else for(std::size_t k=0;k<=ns;++k) {
       const double dy=k==ns?-grad_sum:diff(k+1,b.fractions.data[k]-a.fractions.data[k]);
       grad_sum+=dy;
       mass_flux[k]=-m.viscosity*inverse_sc[k]*dy;
       total+=mass_flux[k];
     }
-    if(mut>0.) {
+    if(mut>0. && !molecular_schmidt) {
       double sum_sgs{};
       // Turbulent diffusion uses mass fractions even when the molecular
       // transport law uses mole fractions and the pressure gradient.
       GasDerivative mass=diff;
-      if(mechanism && diff.left) {
+      if(mixture_diffusion() && diff.left) {
         mass.left=mass_slopes.data()+2*ns*l;
         mass.right=mass_slopes.data()+2*ns*r;
       }
       for(std::size_t k=0;k<ns;++k) {
         const double jump=b.fractions.data[k]-a.fractions.data[k];
-        const double j=mapped?-mut*mass(mechanism?k:k+1,jump)/turbulence.turbulent_schmidt:
+        const double j=mapped?-mut*mass(mixture_diffusion()?k:k+1,jump)/turbulence.turbulent_schmidt:
                               -mut*jump/(dx*turbulence.turbulent_schmidt);
         mass_flux[k]+=j;
         sum_sgs+=j;

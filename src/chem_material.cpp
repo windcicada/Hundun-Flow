@@ -181,16 +181,18 @@ Status GasMechanism::sample(double p,double t,Span<const double> y,
 }
 
 Status GasMechanism::evaluate(double p,double t,Span<const double> y,
-                              MolecularTransportState& out,double& density) noexcept {
+                              MolecularTransportState& out,double& density,bool with_diffusion) noexcept {
   if(!model_ || y.size+1!=weights_.size() || !y.data) return kSample;
   auto& m=*model_;
   const auto n=weights_.size();
   const auto q=m.query(p,t,y);
-  portable::GasQueryOutput v{{},m.diffusion.data(),nullptr,nullptr,n};
-  if(m.backend->query_transport(q,v)!=portable::Status::success) return kSample;
+  portable::GasQueryOutput v{{},m.diffusion.data(),diffusivities_.data(),m.rates.data(),n};
+  const auto status=with_diffusion?m.backend->query_transport(q,v):m.backend->query_sample(q,v);
+  if(status!=portable::Status::success) return kSample;
   out={v.sample.viscosity_pa_s,v.sample.conductivity_w_per_m_k};
   density=v.sample.density_kg_per_m3;
-  for(std::size_t k=0;k<n;++k) diffusivities_[k]=m.diffusion[m.map[k]];
+  if(with_diffusion)
+    for(std::size_t k=0;k<n;++k) diffusivities_[k]=m.diffusion[m.map[k]];
   return {};
 }
 Status GasMechanism::production(double p,double t,Span<const double> y,double* rate) const noexcept {
@@ -211,7 +213,7 @@ Status GasMechanism::sample(double,double,Span<const double>,portable::GasSample
   return kSample;
 }
 Status GasMechanism::evaluate(double,double,Span<const double>,MolecularTransportState&,
-                              double&) noexcept { return kSample; }
+                              double&,bool) noexcept { return kSample; }
 Status GasMechanism::production(double,double,Span<const double>,double*) const noexcept {
   return kSample;
 }

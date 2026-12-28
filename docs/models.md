@@ -62,6 +62,10 @@
 - [速率核](../src/chem_rates_detail.hpp)保留各反应指定级数和可逆水煤气变换。甲烷半次幂、氢气四分之一次幂在低于 10⁻¹⁴ mol/cm³ 时作带符号延拓。氢气负 0.75 次幂单独使用 10⁻¹² mol/cm³ 下限。
 - [DVODE](../src/chem_dvode_detail.hpp)在一次反应区间内保持入口温度和密度，以双精度积分七个方程，`MF=22`，相对容差 10⁻⁸，逐分量绝对容差 10⁻¹⁴，内部步数上限 5000。同一进程串行调用。只有返回状态 2 且达到请求时长才写回积分结果。核对 `active`、`vode`、`rhs`、`jac` 及[场平均源和放热率](variables.md)。
 
+## 气相组分扩散
+
+[统一输入](combustor.md#选择组分扩散和物性)的 `constant_schmidt` 用同一 [质量传递系数](../src/thermo_diffusion_detail.hpp) 连接压力基的[隐式组分方程](../src/flow_cn_step.cpp)、[物种携焓](../src/flow_mixture_enthalpy_diffusion_detail.hpp)、[接受态收支](../src/flow_cn_balance.cpp)与密度基的[黏性面通量和限步](../src/discrete_viscous.cpp)。系数单位为 kg/(m·s)，实参 μₜ 为涡黏度。定施密特数和混合平均扩散使用同一个机理物性对象。扩展组分通量需同时核对独立物种、闭合种、能量通量、时间步、映射坐标梯度及保存恢复，气膜扩散独立选择。
+
 ## 其他五个扩展示例
 
 | 类别与输入 | 生效位置 | 需要保持的响应与状态 |

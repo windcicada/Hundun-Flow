@@ -176,6 +176,11 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   if(grid.transport && (control.scheme==GasScheme::sharp || area.data ||
       grid.transport->composition.size()!=ns+1 || grid.transport->mass_flux.size()!=ns+1 ||
       (ns && !grid.transport->mechanism && grid.transport->inverse_sc.size()!=ns+1))) valid=kGrid;
+  if(grid.transport && grid.transport->molecular_schmidt) {
+    const auto sc=*grid.transport->molecular_schmidt;
+    if(!grid.transport->mechanism || !grid.transport->inverse_sc.empty() ||
+       !(sc>0.) || !std::isfinite(sc) || !std::isfinite(1./sc)) valid=kGrid;
+  }
   if(grid.transport) {
     const auto& model=grid.transport->turbulence;
     const auto* closure=detail::turbulence_model(model.kind);
@@ -198,7 +203,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     if(grid.transport) {
       grid.transport->gradient.resize(count);
       if(grid.columns.data) grid.transport->scalar_slopes.resize(count*2*(ns+2));
-      if(grid.columns.data && les && grid.transport->mechanism)
+      if(grid.columns.data && les && grid.transport->mixture_diffusion())
         grid.transport->mass_slopes.resize(count*2*ns);
       valid=grid.transport->allocate_walls(grid,n);
     }

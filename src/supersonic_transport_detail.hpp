@@ -3,6 +3,8 @@
 
 #include "supersonic_step.hpp"
 
+#include <optional>
+
 namespace hundun::detail {
 class GasMechanism;
 
@@ -42,7 +44,10 @@ struct GasTransport {
   TurbulencePlanSpec turbulence{TurbulenceKind::none};
   bool track_energy{};
   std::vector<double> eddy;
+  // Fixed species table and real mechanism use different property
+  // providers. A common Sc can also be used with local mixture mu and k.
   std::vector<double> inverse_sc;
+  std::optional<double> molecular_schmidt;
   std::vector<double> composition, mass_flux;
   std::vector<std::array<double,9>> gradient;
   std::vector<double> scalar_slopes; // T, X (mixture) or Y (Schmidt), p
@@ -51,6 +56,9 @@ struct GasTransport {
   bool wall_model{};
   GasDiffusionReport stage{};
 
+  bool mixture_diffusion() const noexcept {return mechanism && !molecular_schmidt;}
+  Status properties(double p,double t,Span<const double> y,
+                    MolecularTransportState& value,double& rho) const noexcept;
   bool les() const noexcept {return turbulence.kind!=TurbulenceKind::none;}
   bool before_cfl() const noexcept {return les() || wall_model;}
   Status allocate_walls(const GasGrid& grid,std::size_t count);

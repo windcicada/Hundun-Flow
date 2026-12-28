@@ -63,7 +63,7 @@ void GasTransport::channel_slopes(const GasGrid& grid,const GasFace* cells,std::
   const double th=high.port?high.port->wall_temperature:0.;
   derivative(0,tl?2.*tl-cell.temperature_k:left.temperature_k,cell.temperature_k,
              th?2.*th-cell.temperature_k:right.temperature_k,!low.port || tl,!high.port || th);
-  if(mechanism && n) {
+  if(mixture_diffusion() && n) {
     const auto& weights=mechanism->weights();
     const auto wl=mean_mass(left,weights),wc=mean_mass(cell,weights),wr=mean_mass(right,weights);
     for(std::size_t k=0;k<n;++k)
@@ -73,8 +73,8 @@ void GasTransport::channel_slopes(const GasGrid& grid,const GasFace* cells,std::
     derivative(k+1,left.fractions.data[k],cell.fractions.data[k],right.fractions.data[k],
                !low.port,!high.port);
   derivative(n+1,left.pressure_pa,cell.pressure_pa,right.pressure_pa,!low.port,!high.port);
-  if(!d && n) bound_fractions(grid,i,cell,mechanism,grad+2);
-  if(mechanism && les() && n) {
+  if(!d && n) bound_fractions(grid,i,cell,mixture_diffusion()?mechanism:nullptr,grad+2);
+  if(mixture_diffusion() && les() && n) {
     grad=mass_slopes.data()+i*2*n;
     for(std::size_t k=0;k<n;++k)
       derivative(k,left.fractions.data[k],cell.fractions.data[k],right.fractions.data[k],

@@ -113,6 +113,9 @@ struct Setup {
   std::array<Face,6> faces{};
   std::vector<InletPatch> patches;
   Hierarchy hierarchy;
+  // A legacy pressure block also carries Sc when a density deck is
+  // requested. It does not select the density diffusion law.
+  bool common_schmidt{};
   double molecular_schmidt{};
   TurbulencePlanSpec turbulence{TurbulenceKind::none};
   std::string transport;

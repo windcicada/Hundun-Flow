@@ -32,8 +32,10 @@ class GasMechanism {
   // Ideal-gas state only. Does not evaluate rates or transport.
   Status sample(double pressure,double temperature,Span<const double> fractions,
                 portable::GasSample& out) noexcept;
+  // The film and mixture-averaged mass flux need all D_k. A Schmidt
+  // closure needs only dynamic viscosity, conductivity and density.
   Status evaluate(double pressure,double temperature,Span<const double> fractions,
-                  MolecularTransportState& out,double& density) noexcept;
+                  MolecularTransportState& out,double& density,bool with_diffusion=true) noexcept;
   Status production(double pressure,double temperature,Span<const double> fractions,
                     double* source) const noexcept;
   // Copy transported fractions into caller-owned, full mechanism order.
