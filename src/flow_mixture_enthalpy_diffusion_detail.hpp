@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "thermo_diffusion_detail.hpp"
 #include "discrete_shared_faces_detail.hpp"
 #include "flow.hpp"
 #include "ibm.hpp"
@@ -88,8 +89,7 @@ class MixtureEnthalpyDiffusion {
         if (!std::isfinite(molecular) || molecular < 0.0 ||
             !std::isfinite(effective) || turbulent < 0.0)
           return std::numeric_limits<double>::quiet_NaN();
-        return molecular / spec.molecular_schmidt +
-               turbulent / spec.turbulent_schmidt;
+        return detail::schmidt_coefficient(molecular, turbulent, spec);
       };
       const double gl = gamma(left), gr = gamma(face);
       if (!std::isfinite(gl) || gl <= 0.0 || !std::isfinite(gr) || gr <= 0.0 ||

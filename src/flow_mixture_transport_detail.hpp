@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include "thermo_diffusion_detail.hpp"
 #include "linsys_equation_detail.hpp"
 
 namespace hundun::detail {
@@ -36,7 +37,7 @@ inline Status prepare_mixture_diffusivity(const SpeciesEquationPlan& species,
         return {StatusCode::numerical_failure,17872};
       for(std::size_t s=0;s<species.size();++s) {
         const auto& spec=*species.spec(s);
-        const double gamma=mu/spec.molecular_schmidt+mut/spec.turbulent_schmidt;
+        const double gamma=detail::schmidt_coefficient(mu, mut, spec);
         if (!std::isfinite(gamma) || gamma<=0)
           return {StatusCode::numerical_failure,17872};
         value=std::min(value,gamma);

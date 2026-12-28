@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "thermo_diffusion_detail.hpp"
 #include "flow.hpp"
 #include "ibm.hpp"
 #include "flow_species_guess_detail.hpp"
@@ -672,7 +673,7 @@ class ScalarMassRemap {
               const double mu=material.molecular_viscosity.unchecked(c,0U);
               double mut=material.effective_viscosity.unchecked(c,0U)-mu;
               if(mut<0.0 && mut>-1e-12*std::max(1.0,mu)) mut=0.0;
-              const double gamma=mu/spec.molecular_schmidt+mut/spec.turbulent_schmidt;
+              const double gamma=detail::schmidt_coefficient(mu, mut, spec);
               if(!std::isfinite(gamma) || gamma<=0.0 || mu<0.0 || mut<0.0) {
                 local={StatusCode::rejected_step,kInvalid}; break;
               }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "thermo_diffusion_detail.hpp"
 #include "flow.hpp"
 #include "ibm.hpp"
 
@@ -985,8 +986,7 @@ Status form_scalar_mass_diffusivity(
         const Int3 cell{x, y, z};
         const double molecular = molecular_viscosity.unchecked(cell, 0U);
         const double turbulent = turbulent_viscosity.unchecked(cell, 0U);
-        const double value = molecular / spec.molecular_schmidt +
-                             turbulent / spec.turbulent_schmidt;
+        const double value = detail::schmidt_coefficient(molecular, turbulent, spec);
         if (!std::isfinite(molecular) || molecular < 0.0 ||
             !std::isfinite(turbulent) || turbulent < 0.0 ||
             !finite_positive(value)) {
@@ -1000,10 +1000,8 @@ Status form_scalar_mass_diffusivity(
       for (std::int32_t x = box.begin.x; x < end.x; ++x) {
         const Int3 cell{x, y, z};
         mass_diffusivity.unchecked(cell, 0U) =
-            molecular_viscosity.unchecked(cell, 0U) /
-                spec.molecular_schmidt +
-            turbulent_viscosity.unchecked(cell, 0U) /
-                spec.turbulent_schmidt;
+            detail::schmidt_coefficient(molecular_viscosity.unchecked(cell, 0U),
+                                         turbulent_viscosity.unchecked(cell, 0U), spec);
       }
     }
   }

@@ -1,6 +1,6 @@
 # 源码索引
 
-公共声明位于 `include/`，共 25 个文件。`src/` 下共有 614 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
+公共声明位于 `include/`，共 25 个文件。`src/` 下共有 615 个实现、私有头与构建文件。下表的入口链接指向实际定义或声明。类型和协议标识可用于查找其使用方。同名重载只列一个代表位置。
 
 ## 从一次计算查找源码
 
@@ -190,14 +190,14 @@
 | --- | --- | --- |
 | [`src/flow_acoustic_detail.hpp`](../src/flow_acoustic_detail.hpp) | 用各场比容求混合密度、压力功及密度对压力的响应。 | [`AcousticState`](../src/flow_acoustic_detail.hpp#L21)、[`acoustic_state`](../src/flow_acoustic_detail.hpp#L122) |
 | [`src/flow_balance.cpp`](../src/flow_balance.cpp) | 核算连通气相域的载体与辅助密度储量，选择压力基准并以步末速度和中点密度匹配投影出口通量。 | [`balance_outlet`](../src/flow_balance.cpp#L97)、[`commit_outlet`](../src/flow_balance.cpp#L138) |
-| [`src/flow_cn_balance.cpp`](../src/flow_cn_balance.cpp) | 收拢 Crank–Nicolson 步的修正面通量并核算守恒余额。 | [`ProductDriver::Impl::Trial::finish_cn_flux`](../src/flow_cn_balance.cpp#L11) |
+| [`src/flow_cn_balance.cpp`](../src/flow_cn_balance.cpp) | 收拢 Crank–Nicolson 步的修正面通量并核算守恒余额。 | [`ProductDriver::Impl::Trial::finish_cn_flux`](../src/flow_cn_balance.cpp#L12) |
 | [`src/flow_cn_mixture.cpp`](../src/flow_cn_mixture.cpp) | 构造中点混合物面状态，并随标量更新刷新热物性。 | [`ProductDriver::Impl::Trial::prepare_midpoint`](../src/flow_cn_mixture.cpp#L12)、[`ProductDriver::Impl::Trial::prepare_mixture_faces`](../src/flow_cn_mixture.cpp#L45) |
 | [`src/flow_cn_momentum.cpp`](../src/flow_cn_momentum.cpp) | 组装并推进中点动量方程。 | [`ProductDriver::Impl::Trial::solve_cn_momentum`](../src/flow_cn_momentum.cpp#L10) |
-| [`src/flow_cn_passive.cpp`](../src/flow_cn_passive.cpp) | 对冷流被动标量执行单独的输运求解。 | [`ProductDriver::Impl::Trial::solve_cold_passives`](../src/flow_cn_passive.cpp#L13) |
+| [`src/flow_cn_passive.cpp`](../src/flow_cn_passive.cpp) | 对冷流被动标量执行单独的输运求解。 | [`ProductDriver::Impl::Trial::solve_cold_passives`](../src/flow_cn_passive.cpp#L14) |
 | [`src/flow_cn_pressure.cpp`](../src/flow_cn_pressure.cpp) | 完成中点压力方程求解和流量约束。 | [`ProductDriver::Impl::Trial::solve_cn_pressure`](../src/flow_cn_pressure.cpp#L18) |
 | [`src/flow_cn_rates.cpp`](../src/flow_cn_rates.cpp) | 根据步末通量与历史层更新各方程变化率。 | [`ProductDriver::Impl::Trial::finish_cn_rates`](../src/flow_cn_rates.cpp#L14) |
 | [`src/flow_cn_scalars.cpp`](../src/flow_cn_scalars.cpp) | 对冷流的耦合标量执行求解和边界更新。 | [`ProductDriver::Impl::Trial::solve_cold_scalars`](../src/flow_cn_scalars.cpp#L10) |
-| [`src/flow_cn_step.cpp`](../src/flow_cn_step.cpp) | 组织 Crank–Nicolson 外迭代，顺序调用动量、压力、标量及步末核算。 | [`ProductDriver::Impl::Trial::solve_cn`](../src/flow_cn_step.cpp#L16)、[`ProductDriver::Impl::Trial::advance_cn`](../src/flow_cn_step.cpp#L1157) |
+| [`src/flow_cn_step.cpp`](../src/flow_cn_step.cpp) | 组织 Crank–Nicolson 外迭代，顺序调用动量、压力、标量及步末核算。 | [`ProductDriver::Impl::Trial::solve_cn`](../src/flow_cn_step.cpp#L17)、[`ProductDriver::Impl::Trial::advance_cn`](../src/flow_cn_step.cpp#L1155) |
 | [`src/flow_cold.hpp`](../src/flow_cold.hpp) | 构造冷流中点网格系统，闭合动量和焓方程的单元行。 | [`assemble_midpoint_cold_grid`](../src/flow_cold.hpp#L1429)、[`close_cold_enthalpy_rows`](../src/flow_cold.hpp#L1288) |
 | [`src/flow_conservative_energy_detail.hpp`](../src/flow_conservative_energy_detail.hpp) | 离散压力面功、动能及其时间项。 | [`mechanical_pressure_face_work`](../src/flow_conservative_energy_detail.hpp#L10)、[`kinetic_temporal_density`](../src/flow_conservative_energy_detail.hpp#L62) |
 | [`src/flow_correction_detail.hpp`](../src/flow_correction_detail.hpp) | 根据压力增量计算储量与面质量通量的响应。 | [`CorrectionGrid`](../src/flow_correction_detail.hpp#L16)、[`CorrectionGrid::density_flux`](../src/flow_correction_detail.hpp#L267)、[`CorrectionGrid::corrected_flux`](../src/flow_correction_detail.hpp#L275) |
@@ -225,10 +225,10 @@
 | [`src/flow_mass_source_detail.hpp`](../src/flow_mass_source_detail.hpp) | 检查质量源项的一致性，计算定密度载体质量。 | [`valid_mass_source`](../src/flow_mass_source_detail.hpp#L16)、[`fixed_density_carrier_mass`](../src/flow_mass_source_detail.hpp#L8) |
 | [`src/flow_mixture_bound_detail.hpp`](../src/flow_mixture_bound_detail.hpp) | 检测混合物标量越界并选择需要上风修正的输运行。 | [`constrain_mixture_bounds`](../src/flow_mixture_bound_detail.hpp#L27)、[`requires_upwind_bound`](../src/flow_mixture_bound_detail.hpp#L12) |
 | [`src/flow_mixture_enthalpy_convection_detail.hpp`](../src/flow_mixture_enthalpy_convection_detail.hpp) | 按混合物组成计算焓对流的面贡献及增量。 | [`MixtureEnthalpyConvection`](../src/flow_mixture_enthalpy_convection_detail.hpp#L20)、[`MixtureEnthalpyConvection::face_delta_impl`](../src/flow_mixture_enthalpy_convection_detail.hpp#L84) |
-| [`src/flow_mixture_enthalpy_diffusion_detail.hpp`](../src/flow_mixture_enthalpy_diffusion_detail.hpp) | 计算由组分扩散携带的焓通量并加到单元变化率。 | [`MixtureEnthalpyDiffusion::face_flux`](../src/flow_mixture_enthalpy_diffusion_detail.hpp#L54)、[`MixtureEnthalpyDiffusion::add_rate`](../src/flow_mixture_enthalpy_diffusion_detail.hpp#L115) |
+| [`src/flow_mixture_enthalpy_diffusion_detail.hpp`](../src/flow_mixture_enthalpy_diffusion_detail.hpp) | 计算由组分扩散携带的焓通量并加到单元变化率。 | [`MixtureEnthalpyDiffusion::face_flux`](../src/flow_mixture_enthalpy_diffusion_detail.hpp#L55)、[`MixtureEnthalpyDiffusion::add_rate`](../src/flow_mixture_enthalpy_diffusion_detail.hpp#L115) |
 | [`src/flow_mixture_rows_detail.hpp`](../src/flow_mixture_rows_detail.hpp) | 分别闭合混合物和定密度标量的输运行。 | [`close_mixture_scalar_rows`](../src/flow_mixture_rows_detail.hpp#L26)、[`close_fixed_density_scalar_rows`](../src/flow_mixture_rows_detail.hpp#L136) |
 | [`src/flow_mixture_step_detail.hpp`](../src/flow_mixture_step_detail.hpp) | 修正已解标量并报告标量线性求解工作量。 | [`correct_scalar`](../src/flow_mixture_step_detail.hpp#L131)、[`report_scalar_work`](../src/flow_mixture_step_detail.hpp#L112) |
-| [`src/flow_mixture_transport_detail.hpp`](../src/flow_mixture_transport_detail.hpp) | 准备混合物扩散率，将面输运系数加入方程。 | [`prepare_mixture_diffusivity`](../src/flow_mixture_transport_detail.hpp#L13)、[`add_mixture_face_coefficients`](../src/flow_mixture_transport_detail.hpp#L86) |
+| [`src/flow_mixture_transport_detail.hpp`](../src/flow_mixture_transport_detail.hpp) | 准备混合物扩散率，将面输运系数加入方程。 | [`prepare_mixture_diffusivity`](../src/flow_mixture_transport_detail.hpp#L14)、[`add_mixture_face_coefficients`](../src/flow_mixture_transport_detail.hpp#L87) |
 | [`src/flow_momentum.cpp`](../src/flow_momentum.cpp) | 装配并求解动量预测方程，对预测修正量应用约束。 | [`solve_momentum_predictor`](../src/flow_momentum.cpp#L2212)、[`limit_momentum_predictor_correction`](../src/flow_momentum.cpp#L1247) |
 | [`src/flow_momentum_detail.hpp`](../src/flow_momentum_detail.hpp) | 描述 COAST 动量状态及边界行装配。 | [`MomentumState::assemble`](../src/flow_momentum_detail.hpp#L214)、[`MomentumState::boundary`](../src/flow_momentum_detail.hpp#L177) |
 | [`src/flow_outer_acceleration.hpp`](../src/flow_outer_acceleration.hpp) | 保存外迭代样本，由历史值外推下一次候选量。 | [`extrapolate_outer`](../src/flow_outer_acceleration.hpp#L142)、[`OuterAcceleration`](../src/flow_outer_acceleration.hpp#L18) |
@@ -254,8 +254,8 @@
 | [`src/flow_pressure_energy.cpp`](../src/flow_pressure_energy.cpp) | 线性化压力能量时间项，并选择非线性校正的步长策略。 | [`select_pressure_energy_globalization`](../src/flow_pressure_energy.cpp#L416)、[`linearize_pressure_energy_temporal`](../src/flow_pressure_energy.cpp#L327) |
 | [`src/flow_projection_detail.hpp`](../src/flow_projection_detail.hpp) | 构造投影使用的中点密度、修正边界并求解压力增量。 | [`solve_projection`](../src/flow_projection_detail.hpp#L31)、[`centered_density`](../src/flow_projection_detail.hpp#L15) |
 | [`src/flow_scalar_detail.hpp`](../src/flow_scalar_detail.hpp) | 将中心时间项和面输运贡献合入标量方程。 | [`assemble_scalar`](../src/flow_scalar_detail.hpp#L76)、[`centered_time`](../src/flow_scalar_detail.hpp#L16) |
-| [`src/flow_scalar_mass_remap_detail.hpp`](../src/flow_scalar_mass_remap_detail.hpp) | 按更新后的载体质量重映射标量，并组织组分耦合求解。 | [`ScalarMassRemap`](../src/flow_scalar_mass_remap_detail.hpp#L39)、[`SpeciesCouplingSolver`](../src/flow_scalar_mass_remap_detail.hpp#L27) |
-| [`src/flow_species.cpp`](../src/flow_species.cpp) | 装配组分输运与扩散项，闭合独立组分状态。 | [`assemble_species_impl`](../src/flow_species.cpp#L1042)、[`close_independent_species`](../src/flow_species.cpp#L911) |
+| [`src/flow_scalar_mass_remap_detail.hpp`](../src/flow_scalar_mass_remap_detail.hpp) | 按更新后的载体质量重映射标量，并组织组分耦合求解。 | [`ScalarMassRemap`](../src/flow_scalar_mass_remap_detail.hpp#L40)、[`SpeciesCouplingSolver`](../src/flow_scalar_mass_remap_detail.hpp#L28) |
+| [`src/flow_species.cpp`](../src/flow_species.cpp) | 装配组分输运与扩散项，闭合独立组分状态。 | [`assemble_species_impl`](../src/flow_species.cpp#L1040)、[`close_independent_species`](../src/flow_species.cpp#L912) |
 | [`src/flow_species_guess_detail.hpp`](../src/flow_species_guess_detail.hpp) | 为组分迭代选取搜索因子、近似对角和源项。 | [`species_search_factor`](../src/flow_species_guess_detail.hpp#L83)、[`species_coupling_search_diagonal`](../src/flow_species_guess_detail.hpp#L135) |
 | [`src/flow_statistical_detail.hpp`](../src/flow_statistical_detail.hpp) | 在统计面状态上闭合组分向量。 | [`close_statistical_composition`](../src/flow_statistical_detail.hpp#L15)、[`StatisticalFaceBasis`](../src/flow_statistical_detail.hpp#L64) |
 | [`src/flow_step_detail.hpp`](../src/flow_step_detail.hpp) | 按外迭代推进三分量动量、混合分数与压力投影，更新末轮压力功。 | [`advance_flow`](../src/flow_step_detail.hpp#L408)、[`flow_project`](../src/flow_step_detail.hpp#L245) |
@@ -431,7 +431,7 @@
 | [`src/thermo_predict_low.cpp`](../src/thermo_predict_low.cpp) | 从已接受的变化率或 | [`PredictorFallback::from_accepted_rate`](../src/thermo_predict_low.cpp#L34)、[`PredictorFallback::convert_bdf_to_intensive`](../src/thermo_predict_low.cpp#L8) |
 | [`src/thermo_predictor.cpp`](../src/thermo_predictor.cpp) | 组织热物性预测，按状态可接受性选择高阶更新或回退路径。 | [`ThermophysicalPredictorPlan::predict`](../src/thermo_predictor.cpp#L32) |
 | [`src/thermo_predictor_detail.hpp`](../src/thermo_predictor_detail.hpp) | 暴露低阶 BDF 源项准备失败的测试控制。 | [`arm_low_bdf_source_base_failure_once_for_test`](../src/thermo_predictor_detail.hpp#L13) |
-| [`src/thermo_rates.cpp`](../src/thermo_rates.cpp) | 计算热物性状态随时间的变化率。 | [`evaluate_thermophysical_rates`](../src/thermo_rates.cpp#L118) |
+| [`src/thermo_rates.cpp`](../src/thermo_rates.cpp) | 计算热物性状态随时间的变化率。 | [`evaluate_thermophysical_rates`](../src/thermo_rates.cpp#L119) |
 | [`src/thermo_reference.cpp`](../src/thermo_reference.cpp) | 为封闭域求参考压力和压力零点修正，检查开放边界的压力基准。 | [`PressureReferencePlan::solve_closed_mass`](../src/thermo_reference.cpp#L356)、[`PressureReferencePlan::prepare_closed_gauge_correction`](../src/thermo_reference.cpp#L545) |
 | [`src/thermo_state.cpp`](../src/thermo_state.cpp) | 编译热力学模型，求取热状态与封闭域总质量约束下的压力。 | [`ThermodynamicsPlan::compile`](../src/thermo_state.cpp#L226)、[`ClosedMassPlan::solve_fields`](../src/thermo_state.cpp#L1398) |
 | [`src/thermo_transport.cpp`](../src/thermo_transport.cpp) | 编译并评价输运物性，计算有效焓输运系数。 | [`TransportPlan::compile`](../src/thermo_transport.cpp#L221)、[`TransportPlan::evaluate`](../src/thermo_transport.cpp#L533) |
@@ -617,6 +617,7 @@
 | [`src/turb_model_detail.hpp`](../src/turb_model_detail.hpp) | 共享亚格子闭合模型、壁面处理、名称与稳定编号检查及涡黏性计算。 | [`eddy_viscosity`](../src/turb_model_detail.hpp#L63) |
 | [`src/io_inlet.cpp`](../src/io_inlet.cpp) | 按实际通流面积划分入口质量流量，并保留流股和区号。 | [`prepare_inlets`](../src/io_inlet.cpp#L116) |
 | [`src/io_exchange_detail.hpp`](../src/io_exchange_detail.hpp) | 汇总接受步气相物种输运、相间交换和化学增量，统一质量单位和时层。 | [`write_species_step`](../src/io_exchange_detail.hpp#L24) |
+| [`src/thermo_diffusion_detail.hpp`](../src/thermo_diffusion_detail.hpp) | 由分子和湍流黏度、施密特数计算组分扩散的质量传递系数。 | [`schmidt_coefficient`](../src/thermo_diffusion_detail.hpp#L8) |
 | [`src/io_case_compile.cpp`](../src/io_case_compile.cpp) | 在根进程读取和校验通用算例，生成供其他进程接收的模型。 | [`compile_on_root`](../src/io_case_compile.cpp#L66) |
 | [`src/io_case_decode.cpp`](../src/io_case_decode.cpp) | 从广播字节流恢复模型、热物性和边界配置。 | [`deserialize_model`](../src/io_case_decode.cpp#L406)、[`read_thermophysics`](../src/io_case_decode.cpp#L332) |
 | [`src/io_case_detail.hpp`](../src/io_case_detail.hpp) | 约定根进程解析、参考轴物性兼容及逐分量检查。 | [`compile_on_root`](../src/io_case_detail.hpp#L98)、[`thermophysics_compatible_with_reference_axes`](../src/io_case_detail.hpp#L43) |

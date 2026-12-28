@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "thermo_diffusion_detail.hpp"
 #include "flow_trial_detail.hpp"
 
 namespace hundun {
@@ -319,8 +320,7 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
       for(int z=-1;z<=cells.z;++z)for(int y=-1;y<=cells.y;++y)for(int x=-1;x<=cells.x;++x) {
         if((x<0 || x>=cells.x)+(y<0 || y>=cells.y)+(z<0 || z>=cells.z)>1)continue;
         const Int3 c{x,y,z};const double mu=molecular_viscosity.unchecked(c,0);
-        gamma.unchecked(c,0)=mu/spec.molecular_schmidt+
-            std::max(0.,effective_viscosity.unchecked(c,0)-mu)/spec.turbulent_schmidt;
+        gamma.unchecked(c,0)=detail::schmidt_coefficient(mu, std::max(0., effective_viscosity.unchecked(c,0)-mu), spec);
       }
       // The interval reactor retains a pre-reaction transport state;
       // frozen PaSR uses the final species in its BE equation. Export

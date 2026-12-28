@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
+#include "thermo_diffusion_detail.hpp"
 #include "flow.hpp"
 #include "ibm.hpp"
 
@@ -514,8 +515,7 @@ Status evaluate_thermophysical_rates(
       const double coefficient =
           unity_lewis && spec.role == TransportedScalarRole::species
               ? input.material.enthalpy_diffusivity.unchecked(cell, 0U)
-              : molecular / spec.molecular_schmidt +
-                    turbulent / spec.turbulent_schmidt;
+              : detail::schmidt_coefficient(molecular, turbulent, spec);
       if (!std::isfinite(molecular) || molecular < 0.0 ||
           !std::isfinite(effective) || effective < 0.0 || turbulent < 0.0 ||
           !std::isfinite(coefficient) || coefficient <= 0.0) {
