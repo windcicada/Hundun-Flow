@@ -63,6 +63,10 @@ Status read_case_material(int root,const fs::path& directory,int rank,
 
 double reference_binary32_value(double value) noexcept;
 
+// Parse the authoritative axes before deriving any solver-specific controls.
+Status read_runtime_axes(std::string_view text, const MeshLimits& limits,
+                         std::array<std::vector<double>, 3U>& out);
+
 Status parse_reference_runtime_axes(
     std::string_view text, const CartesianMeshSpec& declared,
     std::array<std::vector<double>, 3U>& out);

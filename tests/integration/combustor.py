@@ -49,6 +49,10 @@ def check(exe, work, mechanism):
         manifest = json.loads((target / "material.json").read_text())
         names = manifest["species"]
         assert len(names) == 10 and names[-1] == "N2"
+        assert manifest["grid"]["cells"] == source["mesh"]["cells"]
+        species = manifest["visit"]["mass_fractions"]
+        assert species["N2"] == (None if solver == "pressure" else "Y_N2")
+        assert species["H2"] == ("H2" if solver == "pressure" else "Y_H2")
         weights = dict(zip(names, manifest["molecular_weights_kg_kmol"]))
         fuel = 2 * weights["H2"]
         expected = fuel / (fuel + weights["O2"] + 3.76 * weights["N2"])

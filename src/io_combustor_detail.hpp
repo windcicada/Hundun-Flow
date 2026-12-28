@@ -48,7 +48,9 @@ struct Setup {
   std::map<std::string, Stream> streams;
   State initial;
   Int3 cells{};
-  Real3 origin{}, length{};
+  Real3 origin{}, length{}, min_spacing{}, max_spacing{};
+  std::string axes_digest;
+  double max_growth{1.};
   std::array<Face,6> faces{};
   double molecular_schmidt{}, turbulent_schmidt{};
   std::string transport;

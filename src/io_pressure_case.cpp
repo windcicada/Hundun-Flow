@@ -87,16 +87,21 @@ void write_pressure(const Setup& s,const Path& staging) {
   auto out=file(staging/"case.json");
   const auto& l=s.length;
   const auto& o=s.origin;
-  const auto& n=s.cells;
-  out<<R"({"schema_version":1,"units":"SI","mesh":{"kind":"uniform","domain":{"lower":)";
+  out<<R"({"schema_version":1,"units":"SI","mesh":{"kind":)";
+  if(s.axes_digest.empty()) out<<R"("uniform")";
+  else out<<R"("runtime_axes_v1","axes_file":"axes.dat")";
+  out<<R"(,"domain":{"lower":)";
   triple(out,o);
   out<<R"(,"upper":)";
   triple(out,Real3{o.x+l.x,o.y+l.y,o.z+l.z});
   out<<R"(},"exact_cells":)";
-  triple(out,n);
-  out<<R"(,"base_spacing":null,"minimum_spacing":)";
-  triple(out,Real3{l.x/n.x,l.y/n.y,l.z/n.z});
-  out<<R"(,"max_growth_ratio":1,"focus_regions":[],"data_files":[],"immersed_boundary":null,
+  triple(out,s.cells);
+  out<<R"(,"base_spacing":)";
+  if(s.axes_digest.empty()) out<<"null";
+  else triple(out,s.max_spacing);
+  out<<R"(,"minimum_spacing":)";
+  triple(out,s.min_spacing);
+  out<<R"(,"max_growth_ratio":)"<<s.max_growth<<R"(,"focus_regions":[],"data_files":[],"immersed_boundary":null,
 "limits":{"max_global_cells":4294967296,"max_memory_bytes_per_rank":17179869184}},
 "flow":{"model":"single_phase_low_mach_compressible","pressure_reference":"boundary_absolute","reacting":true},
 "solver":{"coupling":"CN_BE","pressure_correctors":2},

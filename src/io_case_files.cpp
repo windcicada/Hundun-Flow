@@ -125,8 +125,8 @@ double reference_binary32_value(double value) noexcept {
   return static_cast<double>(narrowed);
 }
 
-Status parse_reference_runtime_axes(
-    std::string_view text, const CartesianMeshSpec& declared,
+Status read_runtime_axes(
+    std::string_view text, const MeshLimits& limits,
     std::array<std::vector<double>, 3U>& out) {
   std::istringstream input{std::string(text)};
   input.imbue(std::locale::classic());
@@ -135,32 +135,27 @@ Status parse_reference_runtime_axes(
   std::array<std::int64_t, 3U> cells{};
   if (!(input >> token) || !format_name(token,"RUNTIME_AXES") ||
       !(input >> version) || version != 1 || !(input >> token) ||
-      token != "grid" || !(input >> cells[0] >> cells[1] >> cells[2]) ||
-      !declared.has_exact_cells) {
+      token != "grid" || !(input >> cells[0] >> cells[1] >> cells[2])) {
     return invalid_case(detail_json_value);
   }
-  const std::array<std::int32_t, 3U> declared_cells{
-      declared.exact_cells.x, declared.exact_cells.y,
-      declared.exact_cells.z};
   std::uint64_t global_cells = 1U;
   std::uint64_t total_faces = 0U;
   for (std::size_t axis = 0U; axis < cells.size(); ++axis) {
     if (cells[axis] <= 0 ||
-        cells[axis] >= std::numeric_limits<std::int32_t>::max() ||
-        cells[axis] != declared_cells[axis]) {
+        cells[axis] >= std::numeric_limits<std::int32_t>::max()) {
       return invalid_case(detail_json_value);
     }
     const auto count = static_cast<std::uint64_t>(cells[axis]);
-    if (global_cells > declared.limits.max_global_cells / count ||
+    if (global_cells > limits.max_global_cells / count ||
         count + 1U > std::numeric_limits<std::uint64_t>::max() - total_faces) {
       return invalid_case(detail_json_value);
     }
     global_cells *= count;
     total_faces += count + 1U;
   }
-  if (global_cells > declared.limits.max_global_cells ||
+  if (total_faces > text.size() || global_cells > limits.max_global_cells ||
       total_faces >
-          declared.limits.max_memory_bytes_per_rank / sizeof(double)) {
+          limits.max_memory_bytes_per_rank / sizeof(double)) {
     return invalid_case(detail_json_value);
   }
 
@@ -190,6 +185,17 @@ Status parse_reference_runtime_axes(
   if (input >> token) {
     return invalid_case(detail_json_value);
   }
+  return {};
+}
+
+Status parse_reference_runtime_axes(
+    std::string_view text, const CartesianMeshSpec& declared,
+    std::array<std::vector<double>, 3U>& out) {
+  if (!declared.has_exact_cells) return invalid_case(detail_json_value);
+  const auto status = read_runtime_axes(text, declared.limits, out);
+  if (!status) return status;
+  const std::array<std::int32_t, 3U> declared_cells{
+      declared.exact_cells.x, declared.exact_cells.y, declared.exact_cells.z};
   const std::array<double, 3U> declared_lower{
       reference_binary32_value(declared.lower.x),
       reference_binary32_value(declared.lower.y),
@@ -199,7 +205,9 @@ Status parse_reference_runtime_axes(
       reference_binary32_value(declared.upper.y),
       reference_binary32_value(declared.upper.z)};
   for (std::size_t axis = 0U; axis < out.size(); ++axis) {
-    if (!std::isfinite(declared_lower[axis]) ||
+    if (declared_cells[axis] < 1 ||
+        out[axis].size() != std::size_t(declared_cells[axis]) + 1U ||
+        !std::isfinite(declared_lower[axis]) ||
         !std::isfinite(declared_upper[axis]) ||
         out[axis].front() != declared_lower[axis] ||
         out[axis].back() != declared_upper[axis]) {

@@ -24,6 +24,7 @@ void write_density(const Setup& s,const Path& staging) {
   triple(out,s.length);
   out<<R"(,"origin_m":)";
   triple(out,s.origin);
+  if(!s.axes_digest.empty()) out<<R"(,"axes_file":"axes.dat")";
   out<<R"(,"initial":)";
   state(out,s,s.initial);
   out<<R"(,"boundaries":{)";

@@ -113,6 +113,49 @@ mpiexec -n 2 hundun run density --config density/run.json
 - 改用 GRI30 时，将 `mechanism` 改为 `{"file":"gri30.yaml","phase":"gri30","closure":"N2"}`。例如摩尔比为 `{"CH4":0.7,"H2":0.3,"O2":1.55,"N2":5.828}` 的预混入口，声明 `"combustibles":["CH4","H2"]`。同步核对初温与回流温度是否位于物性区间。无需改动组分个数、物种编号或重编程序。
 - `material.json` 列出所用机理的 SHA-256、输运顺序、闭合组分、分子量和各流股的质量分数。新建时生成独立的 `mechanism.yaml`。更换机理后重新准备新目录。旧档转换还需要单独确认物种、元素、能量与历史兼容性。
 
+## 直接使用网格坐标表
+
+非均匀直角网格可将整个 `mesh` 换为 `{"axes_file":"chamber.dat"}`。文件相对输入文件定位。坐标单位为 m，按 x、y、z 给出单元面位置，起点可以非零。例如下表给出 6 × 4 × 4 个单元。
+
+```text
+RUNTIME_AXES 1
+grid 6 4 4
+x 7
+-0.001 0 0.00082 0.00155 0.00224 0.0029 0.00354
+y 5
+-0.002 -0.001 0 0.001 0.002
+z 5
+-0.002 -0.001 0 0.001 0.002
+```
+
+程序从同一表推导两端所需的尺寸、起点与范围，保存 `axes.dat` 与摘要。原生 [runtime_axes_v1](input-schema.md#reference-runtime-axis-cartesian-mesh) 以 binary32 表示面坐标，再用双精度计算几何量，舍入后各轴仍须严格递增。这一入口限三维直角网格，每个外侧面指定一个边界。密度基单独使用时可省略 `pressure` 块。
+
+## 检查结果与接续
+
+`material.json` 的 `visit` 段按物理量和原物种名给出 VisIt 字段。两种路线都读绝对静压 `Pressure`，单位 Pa。压力基另有相对压力和比焓，密度基另有单位体积总能量。质量分数的 `null` 仅指压力基最后一个闭合组分，按 1 减独立组分之和恢复，不截断负值。映射示例为 `CH2(S)` 对应 `CH2_S_` 或 `Y_CH2_S_`。
+
+安装 NumPy 和 VTK Python 后，从源码目录运行 [读回工具](../tools/combustor_fields.py)。将下面的路径改为准备目录和相应的运行输出目录。省略 `--step` 时读取 `Visit/solution.visit` 的末帧。
+
+```bash
+python3 tools/combustor_fields.py pressure pressure-out --step 2
+python3 tools/combustor_fields.py density density-out --step 2
+```
+
+工具逐分区剔除重复点，核对格心、覆盖、物种和输入文件摘要，再按 `ρ V` 与 `ρ Y V` 积分。输出给出瞬时库存。跨步收支还须结合进出口通量和源项。应配对原准备目录与原运行目录，已有 VTK 数据本身没有机理摘要。
+
+接续时保留准备目录和原分区，在其中另写 `resume.json`。例如从压力基已有的最近存档再走一步，使用独立输出目录。
+
+```json
+{"mode":"restart","restart":"../pressure-out/Restart","output":"../pressure-next",
+ "steps":1,"max_dt":1e-7,"restart_interval":1,"output_interval":1}
+```
+
+```bash
+mpiexec -n 2 hundun run pressure --config pressure/resume.json
+```
+
+密度基在 `density/resume.json` 中指定实际步号，如 `../density-out/Restart/s1`，并将输出改为 `../density-next`。接续文件不再给 `initial_state`。切换求解方法和机理时需另建算例，各自原生存档不可直接互换。
+
 ## 数值方法和适用范围
 
 | 项目 | `pressure` | `density` |

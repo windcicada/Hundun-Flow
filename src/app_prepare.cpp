@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "io_deck_detail.hpp"
+#include "io_visit_detail.hpp"
+#include <set>
 #include "supersonic_case_detail.hpp"
 
 #include <cstdio>
@@ -7,6 +9,37 @@
 
 namespace hundun::detail {
 namespace combustor {
+namespace {
+void output_map(std::ostream& out,const Setup& s) {
+  out<<R"(,"grid":{"cells":)";
+  triple(out,s.cells);
+  out<<R"(,"origin_m":)";
+  triple(out,s.origin);
+  out<<R"(,"length_m":)";
+  triple(out,s.length);
+  if(!s.axes_digest.empty()) out<<R"(,"axes_sha256":)"<<quote(s.axes_digest);
+  out<<R"(},"visit":{"pressure_pa":"Pressure","temperature_k":"Temperature",)"
+     <<R"("density_kg_m3":"Density","velocity_m_s":"Velocity",)"
+     <<(s.pressure_based?R"("enthalpy_j_kg":"Enthalpy","gauge_pa":"PressureGauge",)":
+                          R"("total_energy_j_m3":"TotalEnergyDensity",)")
+     <<R"("mass_fractions":{)";
+  std::set<std::string> used{"Density","Velocity","Pressure","Temperature","vtkGhostType"};
+  if(s.pressure_based) used.insert({"Enthalpy","PressureGauge"});
+  for(std::size_t j=0;j<s.names.size();++j) {
+    const auto& name=s.names[j];
+    out<<(j?",":"")<<quote(name)<<':';
+    if(s.pressure_based && j+1==s.names.size()) {
+      out<<"null";
+      continue;
+    }
+    const auto key=visit_field_name(s.pressure_based?name:gas_species_field(name));
+    if(!used.insert(key).second)
+      throw std::invalid_argument("ambiguous VisIt field "+key+" for species "+name);
+    out<<quote(key);
+  }
+  out<<"}}";
+}
+}  // namespace
 
 void write_common(const Setup& s,const Path& staging) {
   auto meta=file(staging/"material.json");
@@ -26,7 +59,9 @@ void write_common(const Setup& s,const Path& staging) {
     fractions(meta,s,stream);
     first=false;
   }
-  meta<<"}}\n";
+  meta<<'}';
+  output_map(meta,s);
+  meta<<"}\n";
   meta.close();
 
   auto run=file(staging/"run.json");
@@ -92,7 +127,7 @@ Status prepare_case(const std::filesystem::path& input,
     if(own) {
       std::error_code ignored;
       for(auto* filename:{"case.json","supersonic.json","run.json","material.json",
-                          "thermophysics.d","mechanism.yaml"})
+                          "thermophysics.d","mechanism.yaml","axes.dat"})
         fs::remove(stage/filename,ignored);
       fs::remove(stage,ignored);
     }

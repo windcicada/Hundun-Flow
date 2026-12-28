@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
 #include "io_output_detail.hpp"
+#include "io_visit_detail.hpp"
 
 #include <algorithm>
 
@@ -25,7 +26,7 @@ struct Output {
     const auto ns=c.names.size()-1;
     const bool sharp=c.control.scheme==GasScheme::sharp;
     names={"Density","Velocity","Pressure","Temperature","Mach","TotalEnergyDensity"};
-    for(const auto& species:c.names) names.push_back("Y_"+species);
+    for(const auto& species:c.names) names.push_back(gas_species_field(species));
     if(!c.areas.empty()) names.push_back("Area");
     if(!c.solids.empty()) names.push_back("FluidMask");
     if(c.grid.reaction) names.push_back("HeatReleaseRate");

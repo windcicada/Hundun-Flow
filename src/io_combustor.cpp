@@ -5,6 +5,7 @@
 #include "chem_material_detail.hpp"
 #include "data_feed_detail.hpp"
 #include "io_case_json_detail.hpp"
+#include "io_case_files_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -62,28 +63,75 @@ std::uint64_t count(Value obj,const char* key) {
   return yyjson_get_uint(v);
 }
 
+std::string copy_input(const Path& source,const Path& target,std::uint64_t limit) {
+  const auto data=read_file(source,limit);
+  RuntimeSha256Digest id{};
+  if(!runtime_sha256_bytes({reinterpret_cast<const std::uint8_t*>(data.data()),data.size()},id))
+    throw std::runtime_error("cannot fingerprint "+source.string());
+  std::ofstream out(target,std::ios::binary);
+  out.exceptions(std::ios::badbit|std::ios::failbit);
+  out<<data;
+  out.close();
+  return id.data();
+}
+
 void material(Value obj,const Path& root,const Path& staging,Setup& s) {
   require(object_has_exact_keys(obj,{"file","phase","closure"}),"invalid mechanism");
   s.phase=label(obj,"phase");
   s.closure=label(obj,"closure");
-  const auto data=read_file(root/label(obj,"file"),kMaxThermophysicalFileBytes);
-  RuntimeSha256Digest id{};
-  if(!runtime_sha256_bytes({reinterpret_cast<const std::uint8_t*>(data.data()),data.size()},id))
-    throw std::runtime_error("cannot fingerprint mechanism");
-  s.digest=id.data();
-  // Resolve the independent case copy. A deck referring to another YAML
-  // must be made self-contained before it can be moved to another machine.
   const auto path=staging/"mechanism.yaml";
-  std::ofstream out(path,std::ios::binary);
-  out.exceptions(std::ios::badbit|std::ios::failbit);
-  out<<data;
-  out.close();
+  s.digest=copy_input(root/label(obj,"file"),path,kMaxThermophysicalFileBytes);
   GasMechanism gas;
   require(bool(gas.open(path,s.phase,s.digest,s.closure,s.thermo)),
           "cannot bind ideal-gas mechanism, NASA7, closure or transport");
   s.names=gas.names();
   s.weights=gas.weights();
   for(const auto& species:s.names) require(clean(species),"invalid species name");
+}
+
+void grid(Value mesh,const Path& root,const Path& staging,Setup& s) {
+  if(object_has_exact_keys(mesh,{"axes_file"})) {
+    const auto file=staging/"axes.dat";
+    s.axes_digest=copy_input(root/label(mesh,"axes_file"),file,kMaxJsonBytes);
+    std::array<std::vector<double>,3> nodes;
+    const MeshLimits limits{UINT64_C(1)<<32,UINT64_C(16)<<30};
+    require(bool(read_runtime_axes(read_file(file,kMaxJsonBytes),limits,nodes)),
+            "invalid RUNTIME_AXES grid");
+    // Coordinates are narrowed once by the native mesh reader. Both
+    // solvers derive their extents from exactly those face locations.
+    auto axis=[&](unsigned i,auto& count,double& origin,double& length,
+                  double& smallest,double& largest) {
+      const auto& a=nodes[i];
+      require(a.size()>2,"expected a three-dimensional Cartesian mesh");
+      count=static_cast<std::int32_t>(a.size()-1);
+      origin=a.front();
+      length=a.back()-origin;
+      double last=smallest=largest=a[1]-origin;
+      for(std::size_t j=2;j<a.size();++j) {
+        const double dx=a[j]-a[j-1];
+        smallest=std::min(smallest,dx);
+        largest=std::max(largest,dx);
+        s.max_growth=std::max({s.max_growth,last/dx,dx/last});
+        last=dx;
+      }
+    };
+    axis(0,s.cells.x,s.origin.x,s.length.x,s.min_spacing.x,s.max_spacing.x);
+    axis(1,s.cells.y,s.origin.y,s.length.y,s.min_spacing.y,s.max_spacing.y);
+    axis(2,s.cells.z,s.origin.z,s.length.z,s.min_spacing.z,s.max_spacing.z);
+    return;
+  }
+  auto* origin=yyjson_obj_get(mesh,"origin_m");
+  bool explicit_cells{};
+  require((origin ? object_has_exact_keys(mesh,{"length_m","cells","origin_m"}) :
+                    object_has_exact_keys(mesh,{"length_m","cells"})) &&
+          parse_positive_real3(yyjson_obj_get(mesh,"length_m"),s.length) &&
+          parse_optional_cells(yyjson_obj_get(mesh,"cells"),explicit_cells,s.cells) &&
+          explicit_cells && std::min({s.cells.x,s.cells.y,s.cells.z})>1 &&
+          (!origin || parse_real3(origin,s.origin)),"expected a three-dimensional Cartesian mesh");
+  const auto& o=s.origin;
+  const auto& l=s.length;
+  s.min_spacing={((o.x+l.x)-o.x)/s.cells.x,((o.y+l.y)-o.y)/s.cells.y,
+                 ((o.z+l.z)-o.z)/s.cells.z};
 }
 
 void mixtures(Value obj,Setup& s) {
@@ -168,8 +216,11 @@ Setup read_setup(const Path& input,const Path& staging) {
       yyjson_read(text.data(),text.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
-          object_has_exact_keys(root,{"units","solver","mechanism","mesh","streams",
-                                       "initial","boundaries","pressure","run"}) &&
+          (yyjson_obj_get(root,"pressure") ?
+            object_has_exact_keys(root,{"units","solver","mechanism","mesh","streams",
+                                        "initial","boundaries","pressure","run"}) :
+            object_has_exact_keys(root,{"units","solver","mechanism","mesh","streams",
+                                        "initial","boundaries","run"})) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   const auto route=label(root,"solver");
@@ -180,22 +231,16 @@ Setup read_setup(const Path& input,const Path& staging) {
   s.initial=state(yyjson_obj_get(root,"initial"),s,"initial");
   boundaries(yyjson_obj_get(root,"boundaries"),s);
 
-  auto* mesh=yyjson_obj_get(root,"mesh");
-  auto* origin=yyjson_obj_get(mesh,"origin_m");
-  bool explicit_cells{};
-  require((origin ? object_has_exact_keys(mesh,{"length_m","cells","origin_m"}) :
-                    object_has_exact_keys(mesh,{"length_m","cells"})) &&
-          parse_positive_real3(yyjson_obj_get(mesh,"length_m"),s.length) &&
-          parse_optional_cells(yyjson_obj_get(mesh,"cells"),explicit_cells,s.cells) &&
-          explicit_cells && std::min({s.cells.x,s.cells.y,s.cells.z})>1 &&
-          (!origin || parse_real3(origin,s.origin)),"expected a three-dimensional Cartesian mesh");
+  grid(yyjson_obj_get(root,"mesh"),input.parent_path(),staging,s);
   auto* p=yyjson_obj_get(root,"pressure");
-  require(object_has_exact_keys(p,{"molecular_schmidt","turbulent_schmidt","transport"}),
-          "invalid pressure solver data");
-  s.molecular_schmidt=positive(p,"molecular_schmidt");
-  s.turbulent_schmidt=positive(p,"turbulent_schmidt");
-  s.transport=label(p,"transport");
-  require(s.transport=="wilke_reference","unsupported pressure transport");
+  if(s.pressure_based || p) {
+    require(object_has_exact_keys(p,{"molecular_schmidt","turbulent_schmidt","transport"}),
+            "invalid pressure solver data");
+    s.molecular_schmidt=positive(p,"molecular_schmidt");
+    s.turbulent_schmidt=positive(p,"turbulent_schmidt");
+    s.transport=label(p,"transport");
+    require(s.transport=="wilke_reference","unsupported pressure transport");
+  }
   auto* run=yyjson_obj_get(root,"run");
   require(object_has_exact_keys(run,{"output","steps","max_dt","restart_interval","output_interval"}),
           "invalid run settings");
