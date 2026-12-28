@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "supersonic_face_detail.hpp"
+#include "supersonic_recover_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -102,14 +103,22 @@ HUNDUN_POINT unsigned trace(const Plan& plan, const GasStencil& stencil,
       const double down = decrease > increase ? increase/decrease : 1.;
       for (std::size_t k = 0; k < y.size; ++k) {
         const double dy = y.data[k] * (y.data[k] > 0. ? up : down);
-        y.data[k] = q.fractions.data[k] + (from_left ? dy : -dy)/rho;
+        // At a limiting slope the exact trace equals the neighbor. A
+        // multiply/divide round trip can otherwise turn zero into a negative
+        // trace and needlessly halve every component of this reconstruction.
+        const double center=q.fractions.data[k];
+        const double neighbor=(from_left?f:b).fractions.data[k];
+        const double change=(from_left?dy:-dy)/rho;
+        y.data[k]=::fabs(change)>=::fabs(neighbor-center)?neighbor:center+change;
       }
     }
     const Span<const double> composition{y.data, y.size};
     double h{}, cp{}, r{};
     // Mixture gas constant is independent of temperature. The shared plan
     // also validates the complete simplex including the balance species.
-    if (!plan.mixture_enthalpy(q.temperature_k, composition, h, cp, r)) continue;
+    if (!plan.mixture_enthalpy(q.temperature_k, composition, h, cp, r) &&
+        (!close_remainder(y) ||
+         !plan.mixture_enthalpy(q.temperature_k, composition, h, cp, r))) continue;
     const double t = p / (rho*r);
     if (!plan.mixture_enthalpy(t, composition, h, cp, r)) continue;
     const double gamma = cp / (cp - r);

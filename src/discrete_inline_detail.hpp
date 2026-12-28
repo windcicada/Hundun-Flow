@@ -16,6 +16,18 @@ HUNDUN_POINT bool finite_value(double x) noexcept {
   return std::isfinite(x);
 #endif
 }
+// Compensate the sum of nonnegative components. The closure species
+// can be much smaller than a rounding error in the independent sum.
+struct FractionSum {
+  double sum{},error{};
+  HUNDUN_POINT void add(double y) noexcept {
+    const double next=sum+y;
+    error+=sum>=y?(sum-next)+y:(y-next)+sum;
+    sum=next;
+  }
+  HUNDUN_POINT double value() const noexcept { return sum+error; }
+};
+
 HUNDUN_POINT double smaller(double x,double y) noexcept { return y<x?y:x; }
 HUNDUN_POINT double larger(double x,double y) noexcept { return x<y?y:x; }
 HUNDUN_POINT double smaller(double x,double y,double z) noexcept { return smaller(smaller(x,y),z); }

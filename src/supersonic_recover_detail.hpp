@@ -32,18 +32,24 @@ HUNDUN_POINT bool valid_span(Span<double> s, std::size_t count) noexcept {
 // preserving every trace and the transported partial densities.
 HUNDUN_POINT bool close_remainder(Span<double> y) noexcept {
   if (y.size < 2) return false;
-  double sum = 0.0;
+  FractionSum total{};
   std::size_t major = 0;
   for (std::size_t k = 0; k < y.size; ++k) {
     const double value = y.data[k];
     if (!(value >= 0.0 && value <= 1.0)) return false;
     if (value > y.data[major]) major = k;
-    sum += value;
+    total.add(value);
   }
-  const double excess = sum - 1.0;
-  if (!(excess > 0.0 && excess <= 2.0 * std::numeric_limits<double>::epsilon()))
+  // Apply the two-ulp gate to the compensated result. The public caloric
+  // plan sums in field order, so make this primitive copy representable
+  // in that order, without zeroing an independent trace species.
+  const double excess=total.sum-1.;
+  if(!(excess>0.) || total.value()-1.>2.*std::numeric_limits<double>::epsilon())
     return false;
-  y.data[major] -= excess;
+  y.data[major]-=excess;
+  double check{};
+  for(std::size_t k=0;k<y.size;++k) check+=y.data[k];
+  if(check>1.) y.data[major]-=check-1.;
   return true;
 }
 

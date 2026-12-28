@@ -4,6 +4,7 @@
 
 #ifdef HUNDUN_REACTING_CANTERA
 #include "chem_roundoff_detail.hpp"
+#include "discrete_inline_detail.hpp"
 #include "cantera/numerics/FuncEval.h"
 #include "cantera/numerics/Integrator.h"
 
@@ -58,11 +59,12 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   // Extend the RHS to signed Newton probes without changing the ODE vector.
   // Accepted endpoints must satisfy separate mass and element checks below.
   bool recover(const double* y) {
-    double sum{};
+    point::FractionSum norm{};
     for(std::size_t k=0;k<neq();++k) {
       if(!std::isfinite(y[k])) return false;
-      sum+=std::max(y[k],0.);
+      norm.add(std::max(y[k],0.));
     }
+    const double sum=norm.value();
     if(!(sum>0. && std::isfinite(sum))) return false;
     for(std::size_t k=0;k<partial.size();++k)
       partial[k]=point.density*(std::max(y[k],0.)/sum);
