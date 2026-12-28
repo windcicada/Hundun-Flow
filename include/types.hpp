@@ -16,6 +16,23 @@ struct Real3 {
   double x{}, y{}, z{};
 };
 
+// One physical port. Accumulate incoming/outgoing mass separately, before
+// summation over faces, RK stages or ranks. Mass flow already includes area.
+struct PortFlow {
+  double area_m2{}, inward_kg_s{}, outward_kg_s{};
+
+  void add(double area, double inward) noexcept {
+    area_m2 += area;
+    if (inward < 0.) outward_kg_s -= inward;
+    else inward_kg_s += inward;
+  }
+  void integrate(const PortFlow& stage, double weight) noexcept {
+    area_m2 += weight * stage.area_m2;
+    inward_kg_s += weight * stage.inward_kg_s;
+    outward_kg_s += weight * stage.outward_kg_s;
+  }
+};
+
 template <class T>
 struct Span {
   T* data{};

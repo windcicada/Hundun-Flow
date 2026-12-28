@@ -10,6 +10,18 @@
 
 namespace hundun::detail {
 
+// Use the same physical owner for both the exterior state and its flux.
+const GasPort& GasHierarchy::external_port(int lev,unsigned side,ax::IntVect cell) const {
+  if(!input.patches.empty()) {
+    if(lev) cell.coarsen(refRatio(0));
+    for(const auto& p:input.patches)
+      if(p.side==side && cell[0]>=p.lower.x && cell[0]<p.upper.x &&
+         cell[1]>=p.lower.y && cell[1]<p.upper.y &&
+         cell[2]>=p.lower.z && cell[2]<p.upper.z) return p.port;
+  }
+  return input.grid.ports[side];
+}
+
 FaceWeights face_weights(const GasFace& a,const GasFace& b,int d,GasWave wave,const GasFlux& f) {
   // Use exactly the final fan, including HLLE after a failed star.
   // A star's mass velocity differs from its volume velocity.
@@ -105,20 +117,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         const auto wave=gas_wave(c,side!=0,marked);
         auto left=read(i-e),right=read(i);
         const unsigned boundary=2*d+(side>0);
-        auto port=input.grid.ports[boundary];
-        if(side && !input.patches.empty()) {
-          // The parsed rectangles are half-open in level-zero coordinates.
-          // Map the adjacent physical cell, including on the high face.
-          auto cell=side>0?i-e:i;
-          if(lev) cell.coarsen(refRatio(0));
-          for(const auto& p:input.patches)
-            if(p.side==boundary && cell[0]>=p.lower.x && cell[0]<p.upper.x &&
-               cell[1]>=p.lower.y && cell[1]<p.upper.y &&
-               cell[2]>=p.lower.z && cell[2]<p.upper.z) {
-              port=p.port;
-              break;
-            }
-        }
+        auto port=side?external_port(lev,boundary,side>0?i-e:i):input.grid.ports[boundary];
         const bool wall=side && gas_wall(port.kind);
         auto origin=PortMaterial::interior;
         if(side) {
@@ -426,6 +425,12 @@ void GasHierarchy::integrate(int lev,GasStage clock) {
           auto i=it();
           if(side>0) --i[d];
           if(lev<finestLevel() && !active(i)) continue;
+          if(!run.step.ports.empty()) {
+            const unsigned dir=2*d+(side>0);
+            const auto patch=external_port(lev,dir,i).patch_id;
+            const double weight=clock.quadrature*area;
+            run.step.ports[patch?5+patch:dir].add(weight,-side*weight*a(it(),0));
+          }
           for(int k=0;k<width;++k) run.step.boundary_change[k]+=scale*a(it(),k);
         }
       }

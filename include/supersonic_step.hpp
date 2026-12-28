@@ -34,6 +34,7 @@ struct GasPort {
   unsigned sample_cell{1};   // counted inward, starting at the first fluid centre
   Span<const GasDrive> drive{};  // immutable data in physical time
   bool isentropic{};  // finite wave at an outgoing characteristic port
+  std::size_t patch_id{}; // 0 is the parent, otherwise one-based in input order
 };
 
 // Bounds on grid planes. The occupied cell indices are [lower,upper).
@@ -78,6 +79,7 @@ struct GasGrid {
   std::array<Span<const GasPort>,6> patches{};
   std::array<bool,6> wall_profiles{};
   bool surface_budget{};
+  std::size_t port_count{}; // when enabled, six outer faces followed by patches
   Span<const GasColumn> columns{}; // one per owned x interval
   Span<const double> eta{};         // y vertices from the first owned plane
   double slope(std::size_t cell,unsigned offset) const noexcept {
@@ -175,6 +177,7 @@ struct GasStepReport {
   // Inward integral in SI: mass, momentum x/y/z, total energy, independent species.
   std::vector<double> boundary_change;
   GasSurfaceBudget surfaces{};
+  std::vector<PortFlow> ports; // local accepted RK mean, no internal solids
   GasWallProfiles profiles{}; // accepted pressure, traction and heat/work per area
   double mass_residual{},fluid_volume{}; // volume integral of squared d(rho)/dt and volume
   std::uint64_t wall_tails{};  // accepted RK faces beyond the temperature table
@@ -208,6 +211,7 @@ class GasStepper {
   std::vector<double> outgoing_, incoming_, stencil_;
   std::vector<double> quadrature_, line_;
   GasWallProfiles wall_stage_;
+  std::vector<PortFlow> port_stage_;
   std::vector<unsigned char> troubled_;
 };
 

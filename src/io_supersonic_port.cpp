@@ -280,6 +280,7 @@ bool gas_ports(Value root,GasCase& c) {
        !port(yyjson_obj_get(spec,"condition"),c,side,p.port,p.fractions) ||
        p.port.wall_law!=GasWallLaw::resolved ||
        (g.wall_profiles[side] && !gas_wall(p.port.kind))) return false;
+    p.port.patch_id=i+1;
     p.upper=n;
     if(!limits(yyjson_obj_get(spec,"lo_m"),c,d,p.lower) ||
        !limits(yyjson_obj_get(spec,"hi_m"),c,d,p.upper) ||

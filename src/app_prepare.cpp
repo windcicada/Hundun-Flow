@@ -62,6 +62,18 @@ void write_common(const Setup& s,const Path& staging) {
   }
   meta<<'}';
   output_map(meta,s);
+  meta<<R"(,"boundaries":{)";
+  for(unsigned i=0;i<6;++i) {
+    const auto& face=s.faces[i];
+    const auto* kind=face.kind==Port::inlet?"inlet":
+        face.kind==Port::pressure_outlet?"pressure_outlet":
+        face.kind==Port::no_slip?"no_slip":face.kind==Port::slip?"slip":"periodic";
+    meta<<(i?",":"")<<quote(sides[i])<<R"(:{"type":)"<<quote(kind);
+    if(face.kind==Port::inlet) meta<<R"(,"stream":)"<<quote(face.state.stream);
+    if(face.kind==Port::pressure_outlet) meta<<R"(,"backflow_stream":)"<<quote(face.state.stream);
+    meta<<'}';
+  }
+  meta<<'}';
   if(!s.patches.empty()) {
     meta<<R"(,"inlet_patches":[)";
     for(std::size_t k=0;k<s.patches.size();++k) {
@@ -90,6 +102,7 @@ void write_common(const Setup& s,const Path& staging) {
      <<R"(,"steps":)"<<s.steps<<R"(,"max_dt":)"<<s.max_dt
      <<R"(,"restart_interval":)"<<s.restart_interval
      <<R"(,"output_interval":)"<<s.output_interval;
+  if(s.diagnostics_interval) run<<R"(,"diagnostics_interval":)"<<s.diagnostics_interval;
   if(s.pressure_based) {
     const auto& q=s.initial;
     run<<R"(,"initial_state":[)"<<q.pressure<<','<<q.temperature<<','<<q.velocity.x

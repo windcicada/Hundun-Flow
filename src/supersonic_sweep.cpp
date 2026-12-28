@@ -204,6 +204,13 @@ Status GasSweep::surface(const Line& line,int pos,int side,double area,const Gas
   if(!status) return status;
   collect(line.at(pos),-side,area);
   accumulate(boundary,-side*area,flux);
+  if(!solid && ports.size) {
+    const unsigned dir=2*line.axis+(side>0);
+    const auto patch=grid.port(dir,line.at(pos)).patch_id;
+    if(ports.size<6 || patch>ports.size-6)
+      return {StatusCode::invalid_plan,881U};
+    ports.data[patch?5+patch:dir].add(area,-side*area*flux.mass);
+  }
   if(grid.surface_budget) {
     const unsigned dir=2*line.axis+(side>0);
     const bool wall=gas_wall(solid?solid->kind:grid.port(dir,line.at(pos)).kind);
@@ -267,6 +274,7 @@ Status GasSweep::run() noexcept {
   wall_force=0.;
   wall_tails=0;
   if(grid.surface_budget) surfaces.fill(0.);
+  if(ports.size) std::fill_n(ports.data,ports.size,PortFlow{});
   for(unsigned d=0;d<3;++d) {
     const auto count=dims[d];
     if(count==1) continue;

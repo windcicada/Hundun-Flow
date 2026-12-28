@@ -2,6 +2,7 @@
 #include "app_control_detail.hpp"
 #include "app_driver_detail.hpp"
 #include "io_output_detail.hpp"
+#include "io_ports_detail.hpp"
 #include "supersonic_case_detail.hpp"
 
 #include <algorithm>
@@ -134,6 +135,10 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
   if(!status) return status;
   auto& c=run.input;
   const auto& root=options.run_directory;
+#if !defined(HUNDUN_AMREX_RUNNER)
+  if(!c.patches.empty() || options.diagnostics_interval)
+    c.grid.port_count=6+c.patches.size();
+#endif
   std::array<int,2> requests{};
   auto advance=[&](StepStamp& stamp) -> Status {
     timer.phase(1);
@@ -209,6 +214,14 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
         result=write_gas_restart(run,root,report);
       }
 #endif
+    }
+    if(result && c.grid.port_count &&
+       (due.diagnostics || (!c.patches.empty() && due.visit))) {
+      timer.phase(4);
+      result=write_port_flows(comm,run.rank,root,report.accepted_steps,report.final_time,
+          run.step.dt,"rk_mean",run.step.ports,[&](std::size_t i) {
+            return PortKey{c.patches[i].side,i+1};
+          },report.io_failure);
     }
     timer.phase(3);
     if(result && (requests[0] || requests[1]))

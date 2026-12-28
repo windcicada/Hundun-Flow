@@ -89,10 +89,12 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   auto budget = std::move(report.boundary_change);
   auto production=std::move(report.production);
   auto profiles=std::move(report.profiles);
+  auto ports=std::move(report.ports);
   report = {};
   report.boundary_change = std::move(budget);
   report.production=std::move(production);
   report.profiles=std::move(profiles);
+  report.ports=std::move(ports);
   auto* reaction=grid.reaction;
   const bool les=grid.transport && grid.transport->vreman();
   auto* exchange=grid.exchange;
@@ -186,6 +188,9 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   }
   if(valid) try {
     report.boundary_change.assign(width,0.);
+    if(grid.port_count && grid.port_count<6) valid=kGrid;
+    port_stage_.resize(grid.port_count);
+    report.ports.resize(grid.port_count);
     faces_.resize(count);
     if(control.acoustic) predictor_.resize(n);
     if(grid.transport) {
@@ -248,6 +253,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
                          flux,outgoing_.data(),incoming_.data()};
   sweep.stencil_work={stencil_.data(),stencil_.size()};
   sweep.profiles=&wall_stage_;
+  sweep.ports={port_stage_.data(),port_stage_.size()};
   if(control.scheme==GasScheme::teno && (dims.x>1)+(dims.y>1)+(dims.z>1)>1) {
     sweep.quadrature=quadrature_.data();
     sweep.line_work=line_.data();
@@ -326,6 +332,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     const GasConserved* base=state.data;
     sweep.dt=dt;
     report.wall_tails=0;
+    std::fill(report.ports.begin(),report.ports.end(),PortFlow{});
     std::fill(report.boundary_change.begin(), report.boundary_change.end(), 0.);
     if(grid.surface_budget) {
       report.surfaces.fill(0.);
@@ -419,6 +426,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       if (!accepted) break;
       for (std::size_t k = 0; k < width; ++k)
         report.boundary_change[k] += clock.integral_s() * boundary_[k];
+      for(std::size_t i=0;i<report.ports.size();++i)
+        report.ports[i].integrate(port_stage_[i],clock.quadrature);
       report.wall_tails+=sweep.wall_tails;
       report.wall_impulse_x+=clock.integral_s()*sweep.wall_force;
       if(grid.surface_budget) {

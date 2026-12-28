@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Read the cell-centred fields of a prepared Cartesian gas case, one MPI piece at a time.
 
-Usage: python3 tools/combustor_fields.py CASE RUN [--step N] [--spray-run NATIVE_OUTPUT]
+Usage: python3 tools/combustor_fields.py CASE RUN [--step N] [--spray-run NATIVE_OUTPUT] [--ports-run NATIVE_OUTPUT]
 Requires NumPy and VTK Python. Printed JSON uses SI and the mechanism species names.
 """
 import argparse
@@ -178,7 +178,54 @@ def spray_inventory(run, step, time, expected_injectors, ranks=None):
     return summary
 
 
-def inventory(case, run, step=None, spray_run=None):
+def port_flows(run, step, time, meta, nodes):
+    """Accepted external mass flux, split by direction before reduction."""
+    bounds = meta["boundaries"]
+    expected = {}
+    for face, rule in bounds.items():
+        if rule["type"] == "periodic":
+            continue
+        a, b = (p for d, p in zip("xyz", nodes) if d != face[0])
+        expected[(face, 0)] = [(a[-1]-a[0])*(b[-1]-b[0]), rule]
+    for patch in meta.get("inlet_patches", []):
+        face = patch["side"]
+        a, b = (p for d, p in zip("xyz", nodes) if d != face[0])
+        i, j, m, n = patch["window"]
+        area = (a[m]-a[i])*(b[n]-b[j])
+        expected[face, 0][0] -= area
+        expected[face, patch["id"]] = [area, dict(type="inlet", stream=patch["stream"])]
+    sample = "committed" if meta["solver"] == "pressure" else "rk_mean"
+    entries = []
+    scale = max((x[0] for x in expected.values()), default=0.)
+    dt = None
+    with (run / "ports.csv").open(newline="", encoding="utf-8") as fp:
+        for row in csv.DictReader(fp):
+            if int(row["step"]) != step:
+                continue
+            key = (row["face"], int(row["patch"]))
+            if key not in expected or row["sample"] != sample:
+                raise ValueError(f"unexpected port or time convention at {key}")
+            area, info = expected.pop(key)
+            if not math.isclose(float(row["time_s"]), time, rel_tol=1e-9, abs_tol=1e-16):
+                raise ValueError(f"port time differs from flow time at {key}")
+            row_dt = float(row["dt_s"])
+            if not (math.isfinite(row_dt) and row_dt > 0.) or (dt is not None and row_dt != dt):
+                raise ValueError(f"port step size mismatch at {key}")
+            dt = row_dt
+            pair = {q: float(row[q]) for q in ("area_m2", "in_kg_s", "out_kg_s", "net_in_kg_s")}
+            if (not all(map(math.isfinite, pair.values())) or
+                    min(pair["in_kg_s"], pair["out_kg_s"]) < 0. or
+                    not math.isclose(pair["area_m2"], area, rel_tol=2e-9, abs_tol=1e-13*scale) or
+                    pair["net_in_kg_s"] != pair["in_kg_s"] - pair["out_kg_s"]):
+                raise ValueError(f"invalid area or mass flow at {key}")
+            entries.append(dict(face=key[0], patch=key[1], **info, **pair))
+    if dt is None or any(abs(v[0]) > scale*1e-13 for v in expected.values()):
+        raise ValueError("missing port coverage at requested step")
+    return dict(sample=sample, dt_s=dt, faces=entries,
+                net_in_kg_s=math.fsum(r["net_in_kg_s"] for r in entries))
+
+
+def inventory(case, run, step=None, spray_run=None, ports_run=None):
     meta = json.loads((case / "material.json").read_text(encoding="utf-8"))
     if hashlib.sha256((case / "mechanism.yaml").read_bytes()).hexdigest() != meta["mechanism_sha256"]:
         raise ValueError("mechanism does not match material.json")
@@ -215,6 +262,8 @@ def inventory(case, run, step=None, spray_run=None):
             raise ValueError("no liquid in this case")
         ranks = len(paths) if meta["solver"] == "pressure" else None
         summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"], ranks)
+    if ports_run is not None:
+        summary["ports"] = port_flows(ports_run, n, time, meta, nodes)
     return summary
 
 
@@ -224,5 +273,6 @@ if __name__ == "__main__":
     cli.add_argument("run", type=Path)
     cli.add_argument("--step", type=int)
     cli.add_argument("--spray-run", type=Path, help="native directory with accepted droplets and feeds")
+    cli.add_argument("--ports-run", type=Path, help="native directory with ports.csv")
     args = cli.parse_args()
-    print(json.dumps(inventory(args.case, args.run, args.step, args.spray_run), indent=2, allow_nan=False))
+    print(json.dumps(inventory(args.case, args.run, args.step, args.spray_run, args.ports_run), indent=2, allow_nan=False))

@@ -179,6 +179,7 @@ class GasHierarchy final : public ax::AmrCore {
   void prepare_faces(int l,unsigned s,int ghosts);
 #else
   bool prepare_thermal();
+  const GasPort& external_port(int lev,unsigned side,ax::IntVect cell) const;
 #endif
 
  private:

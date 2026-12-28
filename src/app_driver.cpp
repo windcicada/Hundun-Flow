@@ -31,6 +31,7 @@
 #include "case.hpp"
 #include "io_output_detail.hpp"
 #include "io_spray_rows_detail.hpp"
+#include "io_ports_detail.hpp"
 #include "app_timing_detail.hpp"
 
 namespace hundun {
@@ -967,6 +968,20 @@ static Status run_application(MPI_Comm communicator,
       status = options.visit_format == VisitFormat::legacy_binary
           ? VisitWriter::write_legacy(communicator,output_path,services,snapshot,&report.io_failure)
           : VisitWriter::write(communicator,output_path,services,snapshot,&report.io_failure);
+    const bool windows = model.patch_inlets && model.patch_inlets->windows();
+    if (status && ((output && windows) || (diagnostics && (windows || !model.patch_inlets)))) {
+      std::vector<PortFlow> local;
+      status = detail::output_collective_stage(communicator, [&] {
+        return driver.committed_port_flows(local);
+      });
+      if (status)
+        status = detail::write_port_flows(communicator, rank, options.run_directory,
+            snapshot.step, snapshot.time, step.proposal.dt, "committed", local,
+            [&](std::size_t i) {
+              const auto& p = model.patch_inlets->patches[i];
+              return detail::PortKey{unsigned(p.face), std::size_t(p.label)};
+            }, report.io_failure);
+    }
     if (status && output && model.spray) {
       status = detail::output_collective_stage(communicator, [&] {
         detail::SprayTables rows(rank, snapshot.step, snapshot.time);

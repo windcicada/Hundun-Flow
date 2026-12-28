@@ -740,6 +740,8 @@ class ProductDriver {
   Status committed_sgs_output_snapshot(CommittedOutputSnapshot& out) noexcept;
   // Streams the local accepted state without copying the parcel population.
   Status observe_spray(spray::Observer&) const;
+  // Local outer faces, in CartesianFace order then external inlet windows.
+  Status committed_port_flows(std::vector<PortFlow>& out) const;
   Status committed_restart_snapshot(RestartSnapshot& out) noexcept;
   Status committed_surface_force(SurfaceForce& force,
                                  FinalForceCertificate& certificate) const

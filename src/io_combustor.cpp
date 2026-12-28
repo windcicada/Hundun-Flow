@@ -284,13 +284,15 @@ Setup read_setup(const Path& input,const Path& staging) {
     require(s.transport=="wilke_reference" || s.transport=="mixture","unsupported pressure transport");
   }
   auto* run=yyjson_obj_get(root,"run");
-  require(object_has_exact_keys(run,{"output","steps","max_dt","restart_interval","output_interval"}),
+  require(only_keys(run,{"output","steps","max_dt","restart_interval","output_interval",
+                         "diagnostics_interval"}),
           "invalid run settings");
   s.steps=count(run,"steps");
   require(s.steps>0,"zero steps");
   s.max_dt=positive(run,"max_dt");
   s.restart_interval=count(run,"restart_interval");
   s.output_interval=count(run,"output_interval");
+  if(yyjson_obj_get(run,"diagnostics_interval")) s.diagnostics_interval=count(run,"diagnostics_interval");
   s.output=label(run,"output");
   if(auto* spray=yyjson_obj_get(root,"spray")) {
     require(gas.provider()!=nullptr,"spray requires an active gas phase");

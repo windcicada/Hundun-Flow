@@ -84,7 +84,7 @@ struct Setup {
   std::string transport;
   std::optional<SprayInput> spray;
   std::string output;
-  std::uint64_t steps{}, restart_interval{}, output_interval{};
+  std::uint64_t steps{}, restart_interval{}, output_interval{}, diagnostics_interval{};
   double max_dt{};
 };
 

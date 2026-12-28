@@ -280,7 +280,10 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
   const auto start=MPI_Wtime();
   const auto& control=input.control;
   auto& step=run.step;
+  auto ports=std::move(step.ports);
   step={};
+  step.ports=std::move(ports);
+  step.ports.resize(input.grid.port_count);
   step.boundary_change.resize(width);
   const bool reacting=input.grid.reaction;
   if(reacting) step.production.resize(width-5);
@@ -314,6 +317,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     const auto attempt_start=input.amr.profile?MPI_Wtime():0.;
     ++attempts;
     std::fill(step.boundary_change.begin(),step.boundary_change.end(),0.);
+    std::fill(step.ports.begin(),step.ports.end(),PortFlow{});
     step.peak_cfl=dt*first;
     if(correction) correction->setVal(0.);
     bool ok=true;

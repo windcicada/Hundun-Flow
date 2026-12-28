@@ -24,6 +24,48 @@ Status ProductDriver::observe_spray(spray::Observer& sink) const {
   return implementation_->plan.implementation_->spray.observe(sink);
 }
 
+Status ProductDriver::committed_port_flows(std::vector<PortFlow>& out) const {
+  if (!implementation_ || !implementation_->initialized)
+    return {StatusCode::invalid_plan, kProductInput};
+  const auto& runtime = *implementation_;
+  const auto& product = *runtime.plan.implementation_;
+  ConstFaceFluxView flux;
+  auto status = runtime.final_flux_writer.committed(product.final_flux, flux);
+  if (!status) return status;
+  const auto& ports = product.patch_inlets;
+  out.assign(6 + ports.patches.size(), PortFlow{});
+  const auto n = product.patch.cells, b = product.patch.begin;
+  const int cells[]{n.x, n.y, n.z}, begin[]{b.x, b.y, b.z};
+  const Span<const double> width[]{product.geometry.x().widths(),
+                                  product.geometry.y().widths(),
+                                  product.geometry.z().widths()};
+  const ConstFaceFieldView planes[]{flux.x, flux.y, flux.z};
+  for (unsigned f = 0; f < 6; ++f) {
+    const BoundaryFacePlan* boundary{};
+    status = product.boundary.face(static_cast<CartesianFace>(f), boundary);
+    if (!status) return status;
+    if (!boundary->local_owner || boundary->periodic) continue;
+    const unsigned d = f / 2, u = d == 0 ? 1 : 0, v = d == 2 ? 1 : 2;
+    const int plane = f % 2 ? cells[d] : 0;
+    const auto& labels = ports.face_patch[f];
+    for (int j = 0; j < cells[v]; ++j)
+      for (int i = 0; i < cells[u]; ++i) {
+        const Int3 face = d == 0 ? Int3{plane, i, j} :
+                          d == 1 ? Int3{i, plane, j} : Int3{i, j, plane};
+        if (product.topology) {
+          Int3 owner{b.x + face.x, b.y + face.y, b.z + face.z};
+          if (f % 2) --(d == 0 ? owner.x : d == 1 ? owner.y : owner.z);
+          if (!product.topology->is_fluid_global(owner)) continue;
+        }
+        const int id = labels.empty() ? -1 : labels[std::size_t(j) * cells[u] + i];
+        const double area = width[u].data[i + begin[u]] * width[v].data[j + begin[v]];
+        const double mass = planes[d].unchecked(face); // already kg/s
+        out[id < 0 ? f : 6 + std::size_t(id)].add(area, f % 2 ? -mass : mass);
+      }
+  }
+  return {};
+}
+
 Status detail::ProductSpray::observe(spray::Observer& sink) const {
   if (!enabled()) return {};
   const auto accepted = history.accepted_parcels();

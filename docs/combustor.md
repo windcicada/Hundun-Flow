@@ -181,6 +181,19 @@ mpiexec -n 2 hundun run pressure --config pressure/resume.json
 
 密度基在 `density/resume.json` 中指定实际步号，如 `../density-out/Restart/s1`，并将输出改为 `../density-next`。接续文件不再给 `initial_state`。切换求解方法和机理时需另建算例，各自原生存档不可直接互换。
 
+### 按入口和出口核对质量流量
+
+指定入口矩形后，每次输出流场同时写出 `ports.csv`。可选用 `run.diagnostics_interval` 指定另一个诊断周期，例如设为 1 记录每个接受步。没有入口矩形时，需设置此参数才能写出该表。接续时若另写 `run.json`，相同的诊断设置也要保留。表中气相质量流量单位为 kg/s，面积为 m²。`patch=0` 表示该面的剩余区域，正编号对应 `material.json` 的 `inlet_patches`。按面元先区分正反方向再汇总。`in_kg_s` 和 `out_kg_s` 都取正值，`net_in_kg_s` 以流入为正。记录外边界，排除周期面和内部固体表面。
+
+`committed` 是压力基已接受的校正面通量。`rk_mean` 是密度基被接受的 Runge–Kutta 阶段按时间权重组合的平均通量。被拒的尝试和被细网格覆盖的粗面均不计入。汇总一个输出间隔的收支时应逐步采样，按所用时间离散积分，并计入区间内的相间交换等质量源。用入口配比乘质量流量只估算对流携带量。反应物收支还须计入扩散、出口组分、相间交换和化学源项。
+
+```bash
+python3 -B tools/combustor_fields.py pressure pressure-out --ports-run pressure-out
+python3 -B tools/combustor_fields.py density density-out --ports-run density-out
+```
+
+使用 AMReX 时，第二个位置参数给出投影结果目录，`--ports-run` 始终给原生输出目录。读入器核对时间、端口编号、面积和进出量，不能用相同网格上的另一工况替代配套结果。
+
 ## 数值方法和适用范围
 
 | 项目 | `pressure` | `density` |
