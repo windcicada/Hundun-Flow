@@ -29,6 +29,11 @@ struct GasPhaseView {
     return query && identity && independent.data && independent.size>0 &&
            identity->species_names.size()==independent.size+1 && closure<=independent.size;
   }
+  // Solver order on entry and return. Both full-length scratch spans
+  // are owned by the caller and are in mechanism order.
+  Status sample_diffusion(double p, double t, Span<const double> independent_y,
+                          Span<double> mass, Span<double> raw_d, Span<double> ordered_d,
+                          portable::GasSample& sample) const noexcept;
   std::size_t transport_slot(std::size_t mechanism_slot) const noexcept {
     if(!*this) return SIZE_MAX;
     if(mechanism_slot==closure) return independent.size;

@@ -129,7 +129,7 @@ public:
                              portable::GasQueryOutput &) noexcept override;
   // Scalar transport and mixture diffusivities only. Does not evaluate
   // chemistry or write species enthalpy/rate buffers.
-  portable::Status query_transport(const portable::GasQuery &,portable::GasQueryOutput &) noexcept;
+  portable::Status query_transport(const portable::GasQuery &,portable::GasQueryOutput &) noexcept override;
   // Mass production [kg/(m^3 s)] only. No diffusivity or enthalpy arrays.
   portable::Status query_rates(const portable::GasQuery &,portable::GasQueryOutput &) noexcept;
   portable::Status query_sample(const portable::GasQuery &,portable::GasQueryOutput &) noexcept override;

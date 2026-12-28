@@ -470,6 +470,9 @@ struct ThermophysicalSpec {
   // Evaluate the ideal-gas mixture at the local T,Y. The pure reference
   // coefficients above are retained for standalone table compatibility.
   bool mixture_transport{};
+  // Resolve species fluxes from mixture diffusivities and gradients of
+  // mole fraction and EOS pressure. Requires a mechanism-backed gas.
+  bool mixture_diffusion{};
 };
 
 // A mechanism may supply an ideal-gas phase without a chemical interval.

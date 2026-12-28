@@ -532,6 +532,9 @@ Status prepare_cartesian_mixture_face(
 struct MixtureTransportFaces {
   ConstFaceFieldView x{}, y{}, z{};
   RevisionToken face_flux{}, linearization{};
+  // Optional physical species flux in kg/s, positive along the axis.
+  // Set on a per-species copy only, never on the common limiter.
+  std::array<ConstFaceFieldView,3> species_flux{};
 };
 class IbmEquationInterfacePlan;
 Status prepare_cartesian_mixture_transport(
@@ -540,7 +543,8 @@ Status prepare_cartesian_mixture_transport(
     ConstFaceFluxView flux, FaceFluxView workspace,
     RevisionToken linearization, MixtureTransportFaces& out,
     const IbmEquationInterfacePlan* immersed = nullptr,
-    MixtureFlatStencilPolicy flat = MixtureFlatStencilPolicy::ignore_roundoff) noexcept;
+    MixtureFlatStencilPolicy flat = MixtureFlatStencilPolicy::ignore_roundoff,
+    bool zero_diffusion_bound = false) noexcept;
 Status cartesian_mixture_convection(
     const CartesianKernelPlan& plan, const MixtureTransportFaces& mixture,
     ConstFaceFluxView flux, const KernelInvocation& invocation) noexcept;

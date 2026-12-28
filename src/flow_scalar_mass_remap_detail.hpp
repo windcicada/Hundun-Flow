@@ -4,6 +4,7 @@
 #pragma once
 
 #include "thermo_diffusion_detail.hpp"
+#include "flow_diffusion_detail.hpp"
 #include "flow.hpp"
 #include "ibm.hpp"
 #include "flow_species_guess_detail.hpp"
@@ -650,6 +651,8 @@ class ScalarMassRemap {
         target_species_history_[s].trial=as_const(views_[species_indices_[s]]);
       SpeciesCompositionBatch composition;
       status=composition.prepare(species,state,context.box);
+      if (status && material.gas_diffusion)
+        status=material.gas_diffusion->update(state,material);
       status=reductions.consensus(status);
       if(!status)return status;
       double maximum[5]{}; // relative, absolute, converged, requested ratio, unresolved row
@@ -974,6 +977,9 @@ class ScalarMassRemap {
   }
 
   // Borrowed until the next remap/target solve. Includes the converged halo.
+  Span<const PrimitiveHistory> transport_target() const noexcept {
+    return {target_species_history_.data(),target_species_history_.size()};
+  }
   ConstFieldView target_species(std::size_t species) const noexcept {
     return as_const(views_[species_indices_[species]]);
   }

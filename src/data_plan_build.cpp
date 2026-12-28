@@ -967,6 +967,13 @@ Status ProductCompiler::compile(MPI_Comm communicator,
         !detail::product_checked_multiply(local_cells,sizeof(detail::ColdPressureRow)+sizeof(double),
             candidate->summary.passive_workspace_bytes))
       return Status{StatusCode::allocation_failure,kProductAllocation};
+    if (status && model.thermophysics.mixture_diffusion) {
+      std::size_t faces{};
+      if (!detail::product_face_doubles(candidate->patch.cells,faces) ||
+          !detail::GasDiffusion::workspace_bytes(faces,candidate->gas_phase().independent.size,
+              candidate->summary.gas_diffusion_workspace_bytes))
+        return Status{StatusCode::allocation_failure,kProductAllocation};
+    }
     // The arena consumes memory even when every optional payload is empty.
     if (status) {
       const auto limit = model.mesh.limits.max_memory_bytes_per_rank;
@@ -978,7 +985,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
           !detail::product_checked_add(model_bytes,
               candidate->summary.esf_energy_workspace_bytes, model_bytes) ||
           !detail::product_checked_add(model_bytes,candidate->summary.iccg_workspace_bytes,model_bytes) ||
-          !detail::product_checked_add(model_bytes,candidate->summary.passive_workspace_bytes,model_bytes))
+          !detail::product_checked_add(model_bytes,candidate->summary.passive_workspace_bytes,model_bytes) ||
+          !detail::product_checked_add(model_bytes,candidate->summary.gas_diffusion_workspace_bytes,model_bytes))
         return Status{StatusCode::allocation_failure, kProductAllocation};
       if (model_bytes > limit || candidate->layout.total_doubles() >
               (limit - model_bytes) / sizeof(double))
@@ -1477,6 +1485,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
           !detail::product_checked_add(bytes,candidate->summary.esf_energy_workspace_bytes,bytes) ||
           !detail::product_checked_add(bytes,candidate->summary.iccg_workspace_bytes,bytes) ||
           !detail::product_checked_add(bytes,candidate->summary.passive_workspace_bytes,bytes) ||
+          !detail::product_checked_add(bytes,candidate->summary.gas_diffusion_workspace_bytes,bytes) ||
           bytes>limit || doubles>(limit-bytes)/sizeof(double))
         return Status{StatusCode::allocation_failure,kProductAllocation};
       return Status{};
@@ -1962,6 +1971,20 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   detail::PressureEnergyCandidateStorageDiagnostic storage_diagnostic;
 #endif
   status = product_local_stage(communicator, [&]() -> Status {
+    if (status && model.thermophysics.mixture_diffusion) {
+      if (!use_cn_be || !model.thermophysics.mixture_transport || !candidate->gas_phase() ||
+          !(candidate->material || candidate->reaction.interval_enabled()) ||
+          candidate->esf.enabled() || candidate->unity_lewis_enthalpy ||
+          candidate->midpoint_enthalpy) return {StatusCode::invalid_plan,kProductInput};
+      auto diffusion=std::make_unique<detail::GasDiffusion>();
+      std::array<bool,3> periodic{};
+      for (unsigned a=0; a<3; ++a)
+        periodic[a]=model.boundaries[2*a].flow_kind==BoundaryKind::periodic;
+      status=diffusion->bind(candidate->gas_phase(),candidate->equations.species(),
+          candidate->equations.kernels(),candidate->geometry.global_cells(),periodic,
+          candidate->topology ? &*candidate->topology : nullptr);
+      if (status) candidate->gas_diffusion=std::move(diffusion);
+    }
     FieldView state_probe;
     if (status)
       status = candidate->layers.view(StateRole::trial, candidate->fields.rho,

@@ -723,6 +723,15 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
                 cold_energy_context.mass_flux = target_flux;
                 cold_energy_context.provisional_mass_flux = false;
               }
+              // The inner transport solve owns the converged Y halos.
+              // Refresh p,T and eddy viscosity after pressure correction
+              // without replacing that target by reacted mass fractions.
+              if (assembled && material.gas_diffusion) {
+                auto target=equation_state;
+                if (product.reaction.interval_enabled())
+                  target.independent_species=run.scalar_remap->transport_target();
+                assembled=material.gas_diffusion->update(target,material);
+              }
               if (assembled) assembled = prepare_midpoint(cn, cold_energy_context);
               EquationAssemblyCertificate energy_certificate;
               auto enthalpy_assembly = cold_energy_context;

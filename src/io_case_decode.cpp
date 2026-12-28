@@ -437,7 +437,9 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
       gas.file=std::move(file);
       if(!detail::valid_gas_material(gas)) return invalid_case(detail_wire);
     }
-    model.thermophysics.mixture_transport=version==kMixtureWireVersion;
+    model.thermophysics.mixture_diffusion=version==kDiffusionWireVersion;
+    model.thermophysics.mixture_transport=version==kMixtureWireVersion ||
+                                         model.thermophysics.mixture_diffusion;
     const bool source=version==kMaterialWireVersion || model.thermophysics.mixture_transport;
     if (source && !reader.byte(version)) return invalid_case(detail_wire);
     if (version == kFuelWireVersion &&

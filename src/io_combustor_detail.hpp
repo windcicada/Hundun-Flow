@@ -148,6 +148,7 @@ struct Setup {
   // A legacy pressure block also carries Sc when a density deck is
   // requested. It does not select the density diffusion law.
   bool common_schmidt{};
+  bool mixture_diffusion{};
   double molecular_schmidt{};
   TurbulencePlanSpec turbulence{TurbulenceKind::none};
   std::string transport;

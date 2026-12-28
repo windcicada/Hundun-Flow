@@ -18,7 +18,7 @@
 
 namespace hundun {
 
-namespace detail { class MixtureEnthalpyDiffusion; class MixtureEnthalpyConvection; class PressureEnergyCoupledSchur; class StatisticalEnthalpy; class StatisticalFaceBasis; class SpeciesCompositionBatch; class SpeciesFixedValidation; class ScalarDiffusionFaces; }
+namespace detail { class MixtureEnthalpyDiffusion; class MixtureEnthalpyConvection; class PressureEnergyCoupledSchur; class StatisticalEnthalpy; class StatisticalFaceBasis; class SpeciesCompositionBatch; class SpeciesFixedValidation; class ScalarDiffusionFaces; class GasDiffusion; }
 
 class IbmEquationInterfacePlan;
 class EBTopology;
@@ -122,6 +122,9 @@ struct EquationMaterialView {
   // Species first, then passive scalars.  Values are rho*D [kg/(m s)].
   Span<const ConstFieldView> scalar_mass_diffusivity{};
   ConstFieldView pressure_compressibility{};
+  // For a mechanism-driven mixture, scalar_mass_diffusivity supplies
+  // only the positive iteration matrix for the independent species.
+  detail::GasDiffusion* gas_diffusion{};
 };
 
 enum class PressureGauge : std::uint8_t {

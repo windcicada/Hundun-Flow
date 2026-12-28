@@ -836,7 +836,7 @@ class IbmEquationInterfacePlan {
   friend Status prepare_cartesian_mixture_transport(
       const CartesianKernelPlan&, Span<const ConstFieldView>, ConstFieldView,
       ConstFieldView, ConstFaceFluxView, FaceFluxView, RevisionToken,
-      MixtureTransportFaces&, const IbmEquationInterfacePlan*, MixtureFlatStencilPolicy) noexcept;
+      MixtureTransportFaces&, const IbmEquationInterfacePlan*, MixtureFlatStencilPolicy, bool) noexcept;
   friend class detail::IbmScalarTransport;
   friend class IbmPhysicalBoundaryFluxAuthority;
   struct WallLinearization {

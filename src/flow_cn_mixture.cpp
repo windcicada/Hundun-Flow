@@ -86,7 +86,7 @@ Status ProductDriver::Impl::Trial::prepare_mixture_faces(CnSweep& cn, ConstFaceF
   }
   auto mixture_diffusivity=as_const(enthalpy_diffusivity);
   FieldView minimum_diffusivity;
-  if (prepared_faces && !run.species_trial.empty()) {
+  if (prepared_faces && !run.species_trial.empty() && !product.gas_diffusion) {
     prepared_faces=runtime_write_view(product.fields.scalar_diffusivity,
         minimum_diffusivity);
     if (prepared_faces) prepared_faces=detail::prepare_mixture_diffusivity(
@@ -106,7 +106,7 @@ Status ProductDriver::Impl::Trial::prepare_mixture_faces(CnSweep& cn, ConstFaceF
       mixture_diffusivity,flux,
       cn.mixture_workspace,++cn.mixture_iteration,cn.mixture_faces,
       product.ibm_equations ? &*product.ibm_equations : nullptr,
-      MixtureFlatStencilPolicy::upwind_constraint);
+      MixtureFlatStencilPolicy::upwind_constraint, bool(product.gas_diffusion));
   return product.reductions.consensus(prepared_faces);
 }
 

@@ -14,6 +14,7 @@ void thermo_table(const Setup& s,const Path& path) {
   // the two source cp/R values at each NASA switch, including after MPI.
   out<<"HUNDUN_GAS_MATERIAL_V1\nclosure "<<s.closure
      <<"\ntransport "<<s.transport;
+  if(s.mixture_diffusion) out<<"\nspecies_diffusion mixture_averaged";
   if(!s.reacting)
     out<<"\ngas mechanism.yaml "<<quote(s.phase)<<' '<<s.digest;
   out<<"\nend\n";

@@ -502,64 +502,68 @@ Status evaluate_thermophysical_rates(
 
   const auto evaluate_scalar = [&](const ScalarEquationSpec& spec,
                                    ConstFieldView scalar,
-                                   FieldView rate) noexcept -> Status {
-    const auto fill_coefficient = [&](Int3 cell) {
-      const double molecular =
-          input.material.molecular_viscosity.unchecked(cell, 0U);
-      const double effective =
-          input.material.effective_viscosity.unchecked(cell, 0U);
-      double turbulent = effective - molecular;
-      if (turbulent < 0.0 &&
-          turbulent > -1.0e-12 * std::max(1.0, molecular))
-        turbulent = 0.0;
-      const double coefficient =
-          unity_lewis && spec.role == TransportedScalarRole::species
-              ? input.material.enthalpy_diffusivity.unchecked(cell, 0U)
-              : detail::schmidt_coefficient(molecular, turbulent, spec);
-      if (!std::isfinite(molecular) || molecular < 0.0 ||
-          !std::isfinite(effective) || effective < 0.0 || turbulent < 0.0 ||
-          !std::isfinite(coefficient) || coefficient <= 0.0) {
-        return false;
-      }
-      output.scalar_diffusivity_workspace.unchecked(cell, 0U) = coefficient;
-      return true;
-    };
-    for (std::int32_t z = 0; z < cells.z; ++z)
+                                   FieldView rate, std::size_t species=0) noexcept -> Status {
+    const auto* diffusion_model=spec.role==TransportedScalarRole::species ?
+        input.material.gas_diffusion : nullptr;
+    if (!diffusion_model) {
+      const auto fill_coefficient = [&](Int3 cell) {
+        const double molecular =
+            input.material.molecular_viscosity.unchecked(cell, 0U);
+        const double effective =
+            input.material.effective_viscosity.unchecked(cell, 0U);
+        double turbulent = effective - molecular;
+        if (turbulent < 0.0 &&
+            turbulent > -1.0e-12 * std::max(1.0, molecular))
+          turbulent = 0.0;
+        const double coefficient =
+            unity_lewis && spec.role == TransportedScalarRole::species
+                ? input.material.enthalpy_diffusivity.unchecked(cell, 0U)
+                : detail::schmidt_coefficient(molecular, turbulent, spec);
+        if (!std::isfinite(molecular) || molecular < 0.0 ||
+            !std::isfinite(effective) || effective < 0.0 || turbulent < 0.0 ||
+            !std::isfinite(coefficient) || coefficient <= 0.0) {
+          return false;
+        }
+        output.scalar_diffusivity_workspace.unchecked(cell, 0U) = coefficient;
+        return true;
+      };
+      for (std::int32_t z = 0; z < cells.z; ++z)
+        for (std::int32_t y = 0; y < cells.y; ++y)
+          for (std::int32_t x = 0; x < cells.x; ++x)
+            if (!fill_coefficient({x, y, z}))
+              return {StatusCode::numerical_failure, kRateNumerical};
+      for (std::int32_t z = 0; z < cells.z; ++z)
+        for (std::int32_t y = 0; y < cells.y; ++y)
+          if (!fill_coefficient({-1, y, z}) ||
+              !fill_coefficient({cells.x, y, z}))
+            return {StatusCode::numerical_failure, kRateNumerical};
+      for (std::int32_t z = 0; z < cells.z; ++z)
+        for (std::int32_t x = 0; x < cells.x; ++x)
+          if (!fill_coefficient({x, -1, z}) ||
+              !fill_coefficient({x, cells.y, z}))
+            return {StatusCode::numerical_failure, kRateNumerical};
       for (std::int32_t y = 0; y < cells.y; ++y)
         for (std::int32_t x = 0; x < cells.x; ++x)
-          if (!fill_coefficient({x, y, z}))
+          if (!fill_coefficient({x, y, -1}) ||
+              !fill_coefficient({x, y, cells.z}))
             return {StatusCode::numerical_failure, kRateNumerical};
-    for (std::int32_t z = 0; z < cells.z; ++z)
-      for (std::int32_t y = 0; y < cells.y; ++y)
-        if (!fill_coefficient({-1, y, z}) ||
-            !fill_coefficient({cells.x, y, z}))
-          return {StatusCode::numerical_failure, kRateNumerical};
-    for (std::int32_t z = 0; z < cells.z; ++z)
-      for (std::int32_t x = 0; x < cells.x; ++x)
-        if (!fill_coefficient({x, -1, z}) ||
-            !fill_coefficient({x, cells.y, z}))
-          return {StatusCode::numerical_failure, kRateNumerical};
-    for (std::int32_t y = 0; y < cells.y; ++y)
-      for (std::int32_t x = 0; x < cells.x; ++x)
-        if (!fill_coefficient({x, y, -1}) ||
-            !fill_coefficient({x, y, cells.z}))
-          return {StatusCode::numerical_failure, kRateNumerical};
-    const std::array<ConstFieldView, 1U> reads{scalar};
-    const KernelInvocation diffusion{{reads.data(), reads.size()},
-                                     {diffusion_write.data(),
-                                      diffusion_write.size()},
-                                     box, 0U, 0U, 1U, 0U, nullptr};
-    Status evaluated = cartesian_diffusion(
-        kernels, as_const(output.scalar_diffusivity_workspace), diffusion);
-    if (!evaluated) return evaluated;
-    if (input.immersed_interface != nullptr) {
-      evaluated = spec.role==TransportedScalarRole::species
-          ? detail::IbmScalarTransport::diffusion(*input.immersed_interface,
-              scalar,as_const(output.scalar_diffusivity_workspace),box,output.diffusion_scratch)
-          : input.immersed_interface->correct_impermeable_scalar_diffusion(
-          scalar, as_const(output.scalar_diffusivity_workspace),
-          output.diffusion_scratch);
+      const std::array<ConstFieldView, 1U> reads{scalar};
+      const KernelInvocation diffusion{{reads.data(), reads.size()},
+                                       {diffusion_write.data(),
+                                        diffusion_write.size()},
+                                       box, 0U, 0U, 1U, 0U, nullptr};
+      Status evaluated = cartesian_diffusion(
+          kernels, as_const(output.scalar_diffusivity_workspace), diffusion);
       if (!evaluated) return evaluated;
+      if (input.immersed_interface != nullptr) {
+        evaluated = spec.role==TransportedScalarRole::species
+            ? detail::IbmScalarTransport::diffusion(*input.immersed_interface,
+                scalar,as_const(output.scalar_diffusivity_workspace),box,output.diffusion_scratch)
+            : input.immersed_interface->correct_impermeable_scalar_diffusion(
+            scalar, as_const(output.scalar_diffusivity_workspace),
+            output.diffusion_scratch);
+        if (!evaluated) return evaluated;
+      }
     }
     for (std::int32_t z = 0; z < cells.z; ++z) {
       for (std::int32_t y = 0; y < cells.y; ++y) {
@@ -579,8 +583,9 @@ Status evaluate_thermophysical_rates(
                   contribution.implicit_sink_density.unchecked(cell, 0U);
             }
           }
-          const double value = output.diffusion_scratch.unchecked(cell, 0U) +
-                               source - sink * scalar.unchecked(cell, 0U);
+          const double diffusion=diffusion_model ? diffusion_model->source(species,cell) :
+                                                  output.diffusion_scratch.unchecked(cell,0U);
+          const double value = diffusion + source - sink * scalar.unchecked(cell, 0U);
           if (!std::isfinite(value))
             return {StatusCode::numerical_failure, kRateNumerical};
           rate.unchecked(cell, 0U) = value;
@@ -594,7 +599,7 @@ Status evaluate_thermophysical_rates(
     status = evaluate_scalar(
         species_plan.specs_[index],
         input.state.independent_species.data[index].trial,
-        output.species_nonadvective_rhs.data[index]);
+        output.species_nonadvective_rhs.data[index],index);
     if (!status) return status;
   }
   for (std::size_t index = 0U; index < scalar_plan.specs_.size(); ++index) {

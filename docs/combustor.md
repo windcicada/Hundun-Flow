@@ -612,16 +612,30 @@ python3 -B tools/combustor_fields.py chamber continued --step 2 \
 | 更新方法 | CN/BE，压力修正与焓方程 | 全速域 MUSCL、SSP-RK3，守恒总能 |
 | 入口 | 速度或质量流量、静温与组成，压力系统求静压 | 特征外状态，或质量流量、静温与组成加内侧出射特征 |
 | 化学 | 平均组分有限速率，按区间积分 | 定容积分与输运分裂 |
-| 组分扩散 | 给定施密特数 | 公共输入可用同一施密特数，原有机理输入保留混合平均扩散 |
+| 组分扩散 | 定施密特数或混合物平均扩散 | 定施密特数或混合物平均扩散 |
 | 接续 | 使用该目录的原生 `Restart` | 指定同算例的 `Restart/s步号` |
 
 ## 选择组分扩散和物性
 
 两端的 `mixture` 均查询同一理想气体相的混合黏度与导热系数。压力基在当前物性更新时层按温度和组分调用反应后端，单进程顺序复用。稀薄理想气体的这两项系数与压力无关，查询使用 101325 Pa。实际气体状态方程和反应器仍使用自己的压力。分子黏度和导热系数的来源与组分扩散模型分别列在 `material.json` 的 `transport` 和 `species_diffusion` 中。
 
-新算例需要两端采用相同的气相组分扩散模型时，使用第一例中的 `transport` 段。`constant_schmidt` 设所有组分共用分子施密特数 `molecular_schmidt` 和湍流施密特数 `turbulent_schmidt`。气相质量分数梯度乘以 `−(μ/Sc + μₜ/Scₜ)` 得到扩散通量。关闭涡黏性时第二项为零。求解器保留自己的面离散、传热和边界算法，两端均计入组分扩散携带的焓。这个近似会改变氢气等轻组分的差异扩散，比较模型时应明确记录。液滴气膜仍用蒸气的扩散系数。
+第一例中的 `transport` 段采用定施密特数。`constant_schmidt` 设所有组分共用分子施密特数 `molecular_schmidt` 和湍流施密特数 `turbulent_schmidt`。气相质量分数梯度乘以 `−(μ/Sc + μₜ/Scₜ)` 得到扩散通量。关闭涡黏性时第二项为零。求解器保留自己的面离散、传热和边界算法，两端均计入组分扩散携带的焓。这个近似会改变氢气等轻组分的差异扩散，比较模型时应明确记录。液滴气膜仍用蒸气的扩散系数。
 
-保留旧输入时，`pressure` 段内的 `molecular_schmidt` 仅供压力基使用。旧密度基机理算例默认采用 `mixture_averaged`，按各物种扩散系数、摩尔分数梯度和压力梯度求通量并修正质量。需要这一选项可在密度基物理输入省略 `transport` 并沿用旧的 `pressure` 段，或两个都省略。若直接写原生 `supersonic.json`，`"transport":{"model":"mixture","schmidt":0.71}` 显式选择定施密特数，去掉 `schmidt` 恢复混合平均扩散。切换扩散模型后从相同物理初态重新准备算例。
+根据混合物各物种的扩散系数计算差异扩散时，将算例的 `transport` 整段改成下面的 JSON。两端使用同样的写法，删除旧的 `molecular_schmidt`。
+
+```json
+{
+  "model": "mixture",
+  "species_diffusion": "mixture_averaged",
+  "turbulent_schmidt": 0.9
+}
+```
+
+`mixture_averaged` 按实际面温度、热力学压力和组分查询气相机理。分子通量包括摩尔分数梯度与压力梯度项，湍流项仍用质量分数梯度。把原始通量之和按物种质量分数扣回，使合计为零。两端使用同一套物种顺序映射和面通量公式。各自的能量方程都计入这份通量携带的焓。此处没有加入热扩散或完整的多组分耦合扩散矩阵。
+
+新选项的定流量入口、压力出口以及固壁均不另加气相组分扩散，压力基原定施密特数入口仍执行原有的边界材料规则。比较两种选项时需要同时考虑该项差别。压力基目前适用于由机理供给热物性的 CN/BE 平均组分路径，采用正系数近似矩阵求解，终审核对实际面通量。原生 `case.json` 的施密特数此时只供迭代使用。运行日志 `mixture_diffusion` 给出修正前后通量和绝对值的全域峰值，单位 kg/(m²·s)。查看算例目录中的 `material.json` 核实实际选择。旧 PDF 与原档的扩散语义保持不变。
+
+保留旧输入时，`pressure` 段内的 `molecular_schmidt` 仅供压力基使用。旧密度基机理算例默认采用 `mixture_averaged`，按各物种扩散系数、摩尔分数梯度和压力梯度求通量并修正质量。沿用原有写法时，密度基物理输入可省略 `transport` 并沿用旧的 `pressure` 段，或两个都省略。若直接写原生 `supersonic.json`，`"transport":{"model":"mixture","schmidt":0.71}` 显式选择定施密特数，去掉 `schmidt` 恢复混合平均扩散。切换扩散模型后从相同物理初态重新准备算例。
 
 旧 `pressure` 段可显式使用 `wilke_reference` 供接口核对。其纯物种黏度和导热系数取 300 K，超出机理区间时取最近端点，不能用于对温度依赖敏感的比较。两路线共用气相定义，允许离散、热力学约束与扩散响应不同。切换方法需从共同物理初态另建算例。压力基入口至少需要一个压力出口。此处不改变既有分区输入、原生启动、喷雾和 AMR 的使用方法。
 
@@ -727,6 +741,6 @@ python3 -B tests/integration/combustor_spray.py inspect baffle
 
 新增物理模型请先查[双求解器的共享实现与离散职责](architecture.md#给两种求解器接入同一个物理模型)。
 
-[读入器](../src/io_combustor.cpp) 只解析公共物理量，[压力基](../src/io_pressure_case.cpp)和[密度基](../src/io_density_case.cpp)分别落实离散所需字段。新燃料名称和配比不应成为分支条件。`HUNDUN_GAS_MATERIAL_V1` 指向反应配置已经标识的同一机理，按原相的两侧比热核验 NASA7 分段。机理比热证据采用内部广播前缀 26（参考常数）或 27（随状态查机理）。物性标识随之变化，需要沿用原输运选择接续。外部调用 `TransportPlan::compile` 或 `ThermophysicalCompiler::load_and_compile` 时，`mixture` 需要传入与物种序和机理一致的 `GasQueryProvider`，在计划使用期间保持有效。原生新建、运行和原生接续自动绑定，旧 PDF 转档工具不能直接导入到这种新输运选项。既有 `HUNDUN_THERMOPHYSICS_V1` 仍走原表检查。
+[读入器](../src/io_combustor.cpp) 只解析公共物理量，[压力基](../src/io_pressure_case.cpp)和[密度基](../src/io_density_case.cpp)分别落实离散所需字段。新燃料名称和配比不应成为分支条件。`HUNDUN_GAS_MATERIAL_V1` 指向反应配置已经标识的同一机理，按原相的两侧比热核验 NASA7 分段。机理比热证据采用内部广播前缀 26（参考常数）、27（随状态查机理）或 29（再按机理查询组分扩散）。物性标识随之变化，需要沿用原输运选择接续。外部调用 `TransportPlan::compile` 或 `ThermophysicalCompiler::load_and_compile` 时，`mixture` 需要传入与物种序和机理一致的 `GasQueryProvider`，在计划使用期间保持有效。原生新建、运行和原生接续自动绑定，旧 PDF 转档工具不能直接导入到这种新输运选项。既有 `HUNDUN_THERMOPHYSICS_V1` 仍走原表检查。
 
 可用 `python3 -B tests/integration/combustor.py /path/to/hundun new-work-directory /path/to/h2o2.yaml` 比较两种原生输入中的物种序、初态、入口与回流。

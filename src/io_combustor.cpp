@@ -256,14 +256,19 @@ void transport(Value root,Setup& s) {
   auto* shared=yyjson_obj_get(root,"transport");
   if(shared) {
     require(!p,"use either transport or the legacy pressure block");
-    require(object_has_exact_keys(shared,{"model","species_diffusion","molecular_schmidt",
-                                          "turbulent_schmidt"}) &&
-            label(shared,"model")=="mixture" &&
-            label(shared,"species_diffusion")=="constant_schmidt",
-            "shared transport needs mixture properties and constant_schmidt species diffusion");
-    s.transport="mixture";
-    s.common_schmidt=true;
-    s.molecular_schmidt=positive(shared,"molecular_schmidt");
+    s.transport=label(shared,"model");
+    const auto law=label(shared,"species_diffusion");
+    s.mixture_diffusion=law=="mixture_averaged";
+    s.common_schmidt=law=="constant_schmidt";
+    require(s.transport=="mixture" &&
+            ((s.mixture_diffusion && object_has_exact_keys(shared,
+                {"model","species_diffusion","turbulent_schmidt"})) ||
+             (s.common_schmidt && object_has_exact_keys(shared,
+                {"model","species_diffusion","molecular_schmidt","turbulent_schmidt"}))),
+            "use mixture_averaged without molecular_schmidt or constant_schmidt with it");
+    // The pressure solver uses a positive scalar surrogate for its
+    // iteration matrix only. This number is not part of the physical flux.
+    s.molecular_schmidt=s.common_schmidt?positive(shared,"molecular_schmidt"):1.;
     s.turbulence.turbulent_schmidt=positive(shared,"turbulent_schmidt");
     require(std::isfinite(1./s.molecular_schmidt) &&
             std::isfinite(1./s.turbulence.turbulent_schmidt),"invalid Schmidt number");

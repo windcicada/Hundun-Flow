@@ -2741,7 +2741,8 @@ Status prepare_cartesian_mixture_transport(
     ConstFieldView thermal_coordinate, ConstFieldView mass_diffusivity,
     ConstFaceFluxView flux, FaceFluxView workspace,
     RevisionToken linearization, MixtureTransportFaces& out,
-    const IbmEquationInterfacePlan* immersed, MixtureFlatStencilPolicy flat) noexcept {
+    const IbmEquationInterfacePlan* immersed, MixtureFlatStencilPolicy flat,
+    bool zero_diffusion_bound) noexcept {
   const auto cells = plan.cells();
   if (plan.fingerprint() == 0U || linearization == 0U ||
       (flat != MixtureFlatStencilPolicy::ignore_roundoff &&
@@ -2789,8 +2790,9 @@ Status prepare_cartesian_mixture_transport(
             output[a].unchecked(face) = 0.0;
             continue;
           }
-          const double physical = detail::positive_transmissibility(
-              plan,mass_diffusivity,axis,face);
+          // A coupled multicomponent law has no scalar lower bound.
+          const double physical = zero_diffusion_bound ? 0. :
+              detail::positive_transmissibility(plan,mass_diffusivity,axis,face);
           bool fluid_upstream=true;
           if (immersed) {
             const int first=mass_rate>0.0 ? -2 : -1;
@@ -2829,7 +2831,7 @@ Status mixture_transport_face_rate(const CartesianKernelPlan& plan,
     const std::array<ConstFaceFieldView,3>& faces,
     const std::array<ConstFaceFieldView,3>& extra, ConstFieldView q,
     std::uint8_t component, ConstFieldView physical,
-    CartesianAxis axis, Int3 face, double& value,
+    CartesianAxis axis, Int3 face, double& value, const ConstFaceFieldView& supplied,
     const detail::ScalarDiffusionFaces* cached=nullptr) noexcept {
   const auto a = static_cast<unsigned>(axis);
   auto left = face;
@@ -2840,7 +2842,7 @@ Status mixture_transport_face_rate(const CartesianKernelPlan& plan,
   const double gamma = extra[a].unchecked(face);
   const double mass = faces[a].unchecked(face);
   if (physical.base) {
-    const double diffusion = cached ? cached->face(a,face)
+    const double diffusion = supplied.base ? 0. : cached ? cached->face(a,face)
         : detail::positive_transmissibility(plan,physical,axis,face);
     if (!std::isfinite(diffusion) || diffusion < 0.0)
       return {StatusCode::numerical_failure,kTransportNumerical};
@@ -2850,6 +2852,7 @@ Status mixture_transport_face_rate(const CartesianKernelPlan& plan,
     // coefficient vanishes before multiplication by a trace species.
     value = mass >= 0.0 ? mass*lo + (mass*(1.0-weight)-total)*(hi-lo)
                         : mass*hi + (mass*weight+total)*(lo-hi);
+    if (supplied.base) value+=supplied.unchecked(face);
   } else {
     value = mass * detail::interpolate_face(plan,axis,normal,lo,hi) - gamma*(hi-lo);
   }
@@ -2886,6 +2889,10 @@ Status mixture_divergence(
   const std::array<ConstFaceFieldView,3> extra{mixture.x,mixture.y,mixture.z};
   for (unsigned a = 0; a < 3; ++a)
     if (!detail::valid_equation_face_view(extra[a],static_cast<CartesianAxis>(a),cells) ||
+        (mixture.species_flux[a].base && (!physical.base ||
+            !detail::valid_equation_face_view(mixture.species_flux[a],static_cast<CartesianAxis>(a),cells) ||
+            detail::cell_face_views_overlap(as_const(result),mixture.species_flux[a]))) ||
+        bool(mixture.species_flux[a].base)!=bool(mixture.species_flux[0].base) ||
         detail::cell_face_views_overlap(as_const(result),extra[a]) ||
         detail::cell_face_views_overlap(as_const(result),faces[a]))
       return {StatusCode::invalid_plan,kTransportKernel};
@@ -2910,7 +2917,8 @@ Status mixture_divergence(
   const auto status=detail::shared_cell_faces(cells,invocation.box,activity,
       [&](CartesianAxis axis,Int3 face,double& value) -> Status {
         return mixture_transport_face_rate(plan,faces,extra,q,
-            invocation.read_component_begin,physical,axis,face,value,cached);
+            invocation.read_component_begin,physical,axis,face,value,
+            mixture.species_flux[static_cast<unsigned>(axis)],cached);
       },
       [&](Int3 c,const std::array<double,6>& values) -> Status {
         long double divergence{};
@@ -2963,6 +2971,9 @@ Status form_cartesian_mixture_transport_flux(
   for(unsigned a=0;a<3;++a) {
     const auto axis=static_cast<CartesianAxis>(a);
     if(!detail::valid_equation_face_view(extra[a],axis,cells) ||
+        (mixture.species_flux[a].base &&
+         !detail::valid_equation_face_view(mixture.species_flux[a],axis,cells)) ||
+        bool(mixture.species_flux[a].base)!=bool(mixture.species_flux[0].base) ||
         !detail::valid_equation_face_view(as_const(output[a]),axis,cells) ||
         detail::cell_face_views_overlap(scalar,as_const(output[a])) ||
         detail::cell_face_views_overlap(physical,as_const(output[a])))
@@ -2970,6 +2981,7 @@ Status form_cartesian_mixture_transport_flux(
     for(unsigned b=0;b<3;++b)
       if(detail::face_views_overlap(output[a],faces[b]) ||
           detail::face_views_overlap(output[a],extra[b]) ||
+          (mixture.species_flux[b].base && detail::face_views_overlap(output[a],mixture.species_flux[b])) ||
           (b<a && detail::face_views_overlap(output[a],output[b])))
         return {StatusCode::invalid_plan,kTransportKernel};
   }
@@ -2978,7 +2990,7 @@ Status form_cartesian_mixture_transport_flux(
     for(int z=0;z<end.z;++z)for(int y=0;y<end.y;++y)for(int x=0;x<end.x;++x) {
       const Int3 face{x,y,z};double value{};
       const auto status=mixture_transport_face_rate(plan,faces,extra,scalar,0,
-          physical,static_cast<CartesianAxis>(a),face,value);
+          physical,static_cast<CartesianAxis>(a),face,value,mixture.species_flux[a]);
       if(!status)return status;
       output[a].unchecked(face)=value;
     }

@@ -55,5 +55,6 @@ inline constexpr std::uint8_t kMaterialWireVersion = 26U;
 inline constexpr std::uint8_t kMixtureWireVersion = 27U;
 // Optional source prefix before the NASA7 record, only for a standalone phase.
 inline constexpr std::uint8_t kPhaseWireVersion = 28U;
+inline constexpr std::uint8_t kDiffusionWireVersion = 29U;
 
 }  // namespace hundun::case_input

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "thermo_diffusion_detail.hpp"
+#include "flow_diffusion_detail.hpp"
 #include "discrete_shared_faces_detail.hpp"
 #include "flow.hpp"
 #include "ibm.hpp"
@@ -29,6 +30,8 @@ class MixtureEnthalpyDiffusion {
         (material.scalar_mass_diffusivity.size != 0U &&
          material.scalar_mass_diffusivity.data == nullptr))
       return {StatusCode::invalid_plan, 1431U};
+    if (material.gas_diffusion && !material.gas_diffusion->matches(*plan.kernels_,count))
+      return {StatusCode::invalid_plan,1431U};
     if (count == 0U) return {};
     const Int3 cells = plan.cells_;
     if (!valid_cell_view(state.temperature.trial, cells, 0U, 1U, 1U) ||
@@ -66,9 +69,27 @@ class MixtureEnthalpyDiffusion {
     if (axis == CartesianAxis::x) --left.x;
     else if (axis == CartesianAxis::y) --left.y;
     else --left.z;
-    const double t = interpolate_face(
-        kernels, axis, normal, state.temperature.trial.unchecked(left, 0U),
-        state.temperature.trial.unchecked(face, 0U));
+    const double tl=state.temperature.trial.unchecked(left,0U);
+    const double tr=state.temperature.trial.unchecked(face,0U);
+    const double t=material.gas_diffusion ?
+        material.gas_diffusion->temperature(axis,normal,tl,tr) :
+        interpolate_face(kernels,axis,normal,tl,tr);
+    if (material.gas_diffusion) {
+      // Diffusion can carry species even across a flat Y_k. Use the
+      // transport target (before homogeneous reaction), including SGS.
+      double power{};
+      for (std::size_t s=0; s<plan.species_specs_.size(); ++s) {
+        const double mass=material.gas_diffusion->flux(s,axis,face);
+        if (mass==0.) continue;
+        double dh{};
+        const auto status=plan.thermodynamics_.independent_species_enthalpy_difference(s,t,dh);
+        if (!status) return status;
+        power-=dh*mass;
+      }
+      if (!std::isfinite(power)) return {StatusCode::numerical_failure,1432U};
+      out=power;
+      return {};
+    }
     const double location = face_coordinate(kernels, axis, normal);
     const double dl = location - centre_coordinate(kernels, axis, normal - 1);
     const double dr = centre_coordinate(kernels, axis, normal) - location;

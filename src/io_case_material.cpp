@@ -23,6 +23,12 @@ Status read_case_material(int root,const fs::path& directory,int rank,
       marker!="HUNDUN_GAS_MATERIAL_V1" || key!="closure" || law!="transport" ||
       (transport!="wilke_reference" && transport!="mixture"))
     return invalid_case(detail_json_value);
+  const bool diffusion=end=="species_diffusion";
+  if(diffusion) {
+    std::string law_name;
+    if(transport!="mixture" || !(tokens>>law_name>>end) || law_name!="mixture_averaged")
+      return invalid_case(detail_json_value);
+  }
   if(r.mode==ReactionMode::none) {
     auto& gas=model.gas_material.emplace();
     std::string path;
@@ -49,6 +55,7 @@ Status read_case_material(int root,const fs::path& directory,int rank,
                             phase?phase->sha256:r.mechanism_sha256,closure,spec);
   if (!bound) return bound;
   spec.mixture_transport=transport=="mixture";
+  spec.mixture_diffusion=diffusion;
   std::size_t k{};
   for (const auto& field:model.transported_scalars) {
     if (field.role!=TransportedScalarRole::species) continue;

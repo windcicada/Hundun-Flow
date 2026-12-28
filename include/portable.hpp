@@ -127,6 +127,11 @@ public:
   virtual Status query_sample(const GasQuery& q, GasQueryOutput& out) noexcept {
     return query_gas(q,out);
   }
+  // Mixture-averaged transport only. Supply sample and all D_k in
+  // mechanism order. Enthalpy and reaction arrays may be null.
+  virtual Status query_transport(const GasQuery&, GasQueryOutput&) noexcept {
+    return Status::unavailable;
+  }
   // Thermodynamic closure only: transport coefficients and array contents
   // are unspecified and must not be consumed. Specialized providers may omit
   // transport entirely; the fallback preserves existing provider behavior.

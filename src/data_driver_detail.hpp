@@ -45,6 +45,7 @@ struct CompiledCasePlan::Impl {
   detail::GasPhaseView gas_phase() const noexcept {
     return material ? material->phase_view() : reaction.phase_view();
   }
+  std::unique_ptr<detail::GasDiffusion> gas_diffusion;
   detail::ProductEsf esf;
   detail::StatisticalEnergyLedger esf_energy_ledger;
   detail::ProductSpray spray;

@@ -2722,7 +2722,8 @@ Status detail::IbmScalarTransport::convection_impl(const IbmEquationInterfacePla
         auto lower=face;
         (d/2==0 ? lower.x : d/2==1 ? lower.y : lower.z)--;
         const std::array<ConstFaceFieldView,3> extra{mixture->x,mixture->y,mixture->z};
-        const double D=(cached ? cached->face(d/2,face)
+        const auto& supplied=mixture->species_flux[d/2];
+        const double D=(supplied.base ? 0. : cached ? cached->face(d/2,face)
                                : detail::positive_transmissibility(kernels,physical,axis,face))+
             extra[d/2].unchecked(face);
         const int normal=d/2==0 ? face.x : d/2==1 ? face.y : face.z;
@@ -2733,6 +2734,7 @@ Status detail::IbmScalarTransport::convection_impl(const IbmEquationInterfacePla
         transported=mass>=0.0
             ? static_cast<long double>(mass)*lo+(mass*(1.0-weight)-D)*(hi-lo)
             : static_cast<long double>(mass)*hi+(mass*weight+D)*(lo-hi);
+        if(supplied.base) transported+=supplied.unchecked(face);
       } else if (mixture && cut[d]>=links.size) {
         const std::array<ConstFaceFieldView,3> extra{mixture->x,mixture->y,mixture->z};
         auto lower=face;

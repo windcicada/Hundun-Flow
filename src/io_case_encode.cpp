@@ -337,7 +337,9 @@ Status serialize_model(const ValidatedModel& model,
     const bool source=model.thermophysics.species.front().source_cp_over_r.has_value();
     for (const auto& item:model.thermophysics.species)
       if (source!=item.source_cp_over_r.has_value()) return invalid_case(detail_wire);
-    if (!source && model.thermophysics.mixture_transport) return invalid_case(detail_wire);
+    if ((!source && model.thermophysics.mixture_transport) ||
+        (model.thermophysics.mixture_diffusion && !model.thermophysics.mixture_transport))
+      return invalid_case(detail_wire);
     if (model.gas_material) {
       const auto& gas=*model.gas_material;
       if (!source || model.reaction.mode!=ReactionMode::none || !detail::valid_gas_material(gas))
@@ -348,7 +350,8 @@ Status serialize_model(const ValidatedModel& model,
     }
     if (source) {
       if (!model.has_mechanism_file()) return invalid_case(detail_wire);
-      writer.byte(model.thermophysics.mixture_transport ? kMixtureWireVersion : kMaterialWireVersion);
+      writer.byte(model.thermophysics.mixture_diffusion ? kDiffusionWireVersion :
+                  model.thermophysics.mixture_transport ? kMixtureWireVersion : kMaterialWireVersion);
     }
     if (!model.reaction.fuels.empty() || model.reaction.generated_rates ||
         model.reaction.unscreened) {

@@ -20,6 +20,28 @@ constexpr Status kGas{StatusCode::invalid_case,871U};
 constexpr Status kSample{StatusCode::numerical_failure,872U};
 }  // namespace
 
+Status GasPhaseView::sample_diffusion(
+    double p, double t, Span<const double> y, Span<double> mass,
+    Span<double> raw, Span<double> ordered, portable::GasSample& sample) const noexcept {
+  const std::size_t n=independent.size+1;
+  if (!*this || !y.data || y.size!=independent.size || !mass.data || mass.size!=n ||
+      !raw.data || raw.size!=n || !ordered.data || ordered.size!=n) return kSample;
+  double sum{};
+  for (std::size_t k=0; k<y.size; ++k) {
+    mass.data[independent.data[k]]=y.data[k];
+    sum+=y.data[k];
+  }
+  mass.data[closure]=1.-sum;
+  const portable::GasQuery state{{0,1,1},identity->composition_fingerprint,
+      portable::GasStateCoordinates::pressure_temperature,p,0.,t,mass.data,n};
+  portable::GasQueryOutput out{{},raw.data,nullptr,nullptr,n};
+  if (query->query_transport(state,out)!=portable::Status::success) return kSample;
+  for (std::size_t k=0; k<y.size; ++k) ordered.data[k]=raw.data[independent.data[k]];
+  ordered.data[y.size]=raw.data[closure];
+  sample=out.sample;
+  return {};
+}
+
 #ifdef HUNDUN_REACTING_CANTERA
 std::shared_ptr<Cantera::Solution> open_phase(chemistry::CanteraBackendConfig& config,
                                               const std::string& closure) {
@@ -196,14 +218,18 @@ Status GasMechanism::evaluate(double p,double t,Span<const double> y,
   if(!model_ || y.size+1!=weights_.size() || !y.data) return kSample;
   auto& m=*model_;
   const auto n=weights_.size();
-  const auto q=m.query(p,t,y);
-  portable::GasQueryOutput v{{},m.diffusion.data(),diffusivities_.data(),m.rates.data(),n};
-  const auto status=with_diffusion?m.backend->query_transport(q,v):m.backend->query_sample(q,v);
-  if(status!=portable::Status::success) return kSample;
-  out={v.sample.viscosity_pa_s,v.sample.conductivity_w_per_m_k};
-  density=v.sample.density_kg_per_m3;
-  if(with_diffusion)
-    for(std::size_t k=0;k<n;++k) diffusivities_[k]=m.diffusion[m.map[k]];
+  portable::GasSample sample;
+  if (with_diffusion) {
+    const auto status=phase_view().sample_diffusion(p,t,y,{m.mass.data(),n},
+        {m.diffusion.data(),n},{diffusivities_.data(),n},sample);
+    if (!status) return status;
+  } else {
+    portable::GasQueryOutput v{{},m.diffusion.data(),diffusivities_.data(),m.rates.data(),n};
+    if (m.backend->query_sample(m.query(p,t,y),v)!=portable::Status::success) return kSample;
+    sample=v.sample;
+  }
+  out={sample.viscosity_pa_s,sample.conductivity_w_per_m_k};
+  density=sample.density_kg_per_m3;
   return {};
 }
 Status GasMechanism::production(double p,double t,Span<const double> y,double* rate) const noexcept {

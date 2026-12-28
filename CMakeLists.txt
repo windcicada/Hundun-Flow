@@ -487,6 +487,7 @@ set(hundun_solver_sources
   src/flow_pressure_energy.cpp
   src/mpi_reduce.cpp
   src/flow_species.cpp
+  src/flow_diffusion.cpp
   src/thermo_predictor.cpp
   src/thermo_predict_audit.cpp
   src/thermo_predict_checks.cpp

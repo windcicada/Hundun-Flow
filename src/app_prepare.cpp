@@ -54,7 +54,7 @@ void write_common(const Setup& s,const Path& staging) {
   if(s.reacting) chemistry_controls(meta,s.chemistry);
   else meta<<"null";
   meta<<R"(,"species_diffusion":{"model":)";
-  if(s.pressure_based || s.common_schmidt)
+  if((s.pressure_based && !s.mixture_diffusion) || s.common_schmidt)
     meta<<R"("constant_schmidt","molecular_schmidt":)"<<s.molecular_schmidt;
   else meta<<R"("mixture_averaged")";
   if(s.turbulence.kind!=TurbulenceKind::none)
@@ -286,7 +286,7 @@ Status prepare_case(const std::filesystem::path& input,
     else std::printf("CHEMISTRY model=%s rtol=%.12g atol=%.12g max_steps=%d\n",
                 s.pressure_based?"finite_rate_mean":"constant_volume",s.chemistry.relative,
                 s.chemistry.absolute,s.chemistry.steps);
-    if(s.pressure_based || s.common_schmidt)
+    if((s.pressure_based && !s.mixture_diffusion) || s.common_schmidt)
       std::printf("SPECIES_DIFFUSION model=constant_schmidt Sc=%.12g\n",s.molecular_schmidt);
     else std::printf("SPECIES_DIFFUSION model=mixture_averaged\n");
     const auto& a=s.startup;

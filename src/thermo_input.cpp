@@ -526,6 +526,7 @@ PlanFingerprint fingerprint_spec(const ThermophysicalSpec& spec) {
     hash.text("HUNDUN-FLOW-v0.4-thermophysical-spec-v1");
     hash.text(data_file);
     if (canonical.mixture_transport) hash.text("ideal-gas-mixture-transport");
+    if (canonical.mixture_diffusion) hash.text("mixture-averaged-diffusion");
     if (canonical.fixed_pressure_pa > 0) {
       hash.text("fixed-thermodynamic-pressure-v1");
       hash.real(canonical.fixed_pressure_pa);

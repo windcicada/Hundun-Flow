@@ -9,6 +9,7 @@
 #include "discrete_cartesian_detail.hpp"
 #include "linsys_equation_detail.hpp"
 #include "flow_species_guess_detail.hpp"
+#include "flow_diffusion_detail.hpp"
 #include "discrete_diffusion_faces_detail.hpp"
 #include "flow_ibm_scalar_transport_detail.hpp"
 #include "flow_mixture_transport_detail.hpp"
@@ -404,9 +405,20 @@ Status assemble_transport(
     const IbmInterfaceInletField* inlet_field, bool density_units=false,
     bool retain_diagonal=false,
     const EnthalpyEquationPlan* statistical_enthalpy=nullptr,
-    detail::SpeciesFixedValidation* bound_state=nullptr) noexcept {
+    detail::SpeciesFixedValidation* bound_state=nullptr,
+    const detail::GasDiffusion* diffusion=nullptr) noexcept {
   const auto* mixture = (spec.role == TransportedScalarRole::species || statistical_enthalpy)
       ? context.mixture_transport : nullptr;
+  MixtureTransportFaces selected;
+  if (diffusion) {
+    if (!mixture || !inlet_field || statistical_enthalpy ||
+        !diffusion->matches(kernels,state.independent_species.size) ||
+        inlet_field->component>=state.independent_species.size)
+      return {StatusCode::invalid_plan,kScalarAssembly};
+    selected=*mixture;
+    selected.species_flux=diffusion->faces(inlet_field->component);
+    mixture=&selected;
+  }
   const auto* cached=context.scalar_diffusion_faces;
   const auto activity=context.immersed_interface
       ? context.immersed_interface->cell_activity() : Span<const std::uint8_t>{};
@@ -1098,7 +1110,7 @@ Status assemble_species_impl(
       state.independent_species.data[species],
       state, plan.unity_lewis_total_enthalpy_ ? material.enthalpy_diffusivity : material.scalar_mass_diffusivity.data[species], contributions,
       context, system, certificate, allow_partial, &inlet_field, density_units, retain_diagonal,
-      nullptr, shared_composition ? bound_state : nullptr);
+      nullptr, shared_composition ? bound_state : nullptr, material.gas_diffusion);
 }
 
 Status assemble_species_impl(const SpeciesEquationPlan& plan, std::size_t species,

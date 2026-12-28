@@ -187,6 +187,12 @@ Status ProductDriver::Impl::Trial::solve_cold_scalars(CnSweep& cn, unsigned cold
                                           run.species_history.size()};
     material.molecular_viscosity = as_const(molecular_viscosity);
     material.effective_viscosity = as_const(effective_viscosity);
+    if (product.gas_diffusion) {
+      material.gas_diffusion=product.gas_diffusion.get();
+      if (status) status=history(product.fields.pressure,equation_state.pressure_perturbation);
+      if (status) status=history(product.fields.temperature,equation_state.temperature);
+      equation_state.pressure_reference=attempt_pressure_reference;
+    }
     auto y_context = cold_energy_context;
     y_context.scope = EquationAssemblyScope::momentum_predictor;
     y_context.mass_flux = as_const(provisional_flux);

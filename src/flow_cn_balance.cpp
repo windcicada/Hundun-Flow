@@ -279,6 +279,17 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
       (product.reaction.mixing_enabled() && !product.spray.enabled()))) {
     using Ledger=detail::CompositionBalanceLedger;
     Ledger mean_ledger;
+    if (material.gas_diffusion) {
+      const auto& measure=material.gas_diffusion->summary();
+      const double local[]{measure.max_raw_sum,measure.max_defect,measure.max_mass_flux};
+      double maximum[3]{};
+      if (MPI_Allreduce(local,maximum,3,MPI_DOUBLE,MPI_MAX,run.communicator)!=MPI_SUCCESS)
+        return {StatusCode::invalid_plan,kProductBinding};
+      if (!outer_rank)
+        std::fprintf(stdout,"mixture_diffusion target=transport max_raw_sum_J_kg_m2_s=%.17g "
+                    "max_sum_J_kg_m2_s=%.17g max_independent_J_kg_m2_s=%.17g\n",
+                    maximum[0],maximum[1],maximum[2]);
+    }
     const auto phase=product.gas_phase();
     status=mean_ledger.initialize(*phase.identity,phase.independent,phase.closure,
         1,step.generation,step.dt,false);
@@ -327,8 +338,10 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
       // frozen PaSR uses the final species in its BE equation. Export
       // that same equation's face operator and IBM faces. The terminal
       // row coefficients are dead scratch at this point.
+      auto species_faces=cn.mixture_faces;
+      if (material.gas_diffusion) species_faces.species_flux=material.gas_diffusion->faces(j);
       status=form_cartesian_mixture_transport_flux(product.equations.kernels(),
-          cn.mixture_faces,as_const(gamma),cold_final_flux,
+          species_faces,as_const(gamma),cold_final_flux,
           product.reaction.interval_enabled() ? run.scalar_remap->target_species(j) : as_const(run.species_trial[j]),
           {x_coefficient,y_coefficient,z_coefficient});
       if(status && product.ibm_equations)

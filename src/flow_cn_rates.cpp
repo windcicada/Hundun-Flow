@@ -407,6 +407,12 @@ Status ProductDriver::Impl::Trial::finish_cn_rates(CnSweep& cn, int outer_rank, 
          product.pressure_mg_cell_activity.size()},
         step.accepted_step);
     });
+  // The persisted rate uses this state, not a borrowed pre-reaction
+  // transport iterate (also applies to fresh starts and recovery).
+  if (status && product.gas_diffusion) {
+    material.gas_diffusion=product.gas_diffusion.get();
+    status=material.gas_diffusion->update(equation_state,material);
+  }
   status = product.reductions.consensus(status);
   if (status)
     status = evaluate_thermophysical_rates(
