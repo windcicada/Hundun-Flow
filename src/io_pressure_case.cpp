@@ -58,7 +58,8 @@ void reaction(std::ostream& out,const Setup& s) {
   out<<R"("reaction":{"model":"finite_rate_mean","representation":"direct_cantera",
 "mechanism_file":"mechanism.yaml","mechanism_sha256":)"<<quote(s.digest)
      <<R"(,"phase":)"<<quote(s.phase)
-     <<R"(,"chemistry_solver":{"relative_tolerance":1e-9,"absolute_tolerance":1e-15,"maximum_internal_steps":5000})";
+     <<R"(,"chemistry_solver":)";
+  chemistry_controls(out,s.chemistry);
   bool first=true;
   const auto source=[&](const State& q,unsigned face,std::size_t patch) {
     const auto& stream=s.streams.at(q.stream);

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <fstream>
 #include <memory>
+#include <limits>
 #include <stdexcept>
 
 namespace hundun::detail::combustor {
@@ -427,7 +428,7 @@ Setup read_setup(const Path& input,const Path& staging) {
       yyjson_read(text.data(),text.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
-          only_keys(root,{"units","solver","mechanism","mesh","streams",
+          only_keys(root,{"units","solver","mechanism","chemistry","mesh","streams",
                           "initial","initial_regions","boundaries","transport","pressure","spray","amr","run","obstacles","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
@@ -452,6 +453,19 @@ Setup read_setup(const Path& input,const Path& staging) {
     prepare_obstacles(obstacles,input.parent_path(),staging,mesh,s);
   } else prepare_inlets(mesh,s);
   transport(root,s);
+  if(auto* c=yyjson_obj_get(root,"chemistry")) {
+    require(only_keys(c,{"relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
+            yyjson_obj_size(c)>0,"invalid chemistry controls");
+    auto& ctl=s.chemistry;
+    if(yyjson_obj_get(c,"relative_tolerance")) ctl.relative=positive(c,"relative_tolerance");
+    if(yyjson_obj_get(c,"absolute_tolerance")) ctl.absolute=positive(c,"absolute_tolerance");
+    if(yyjson_obj_get(c,"maximum_internal_steps")) {
+      const auto maximum=count(c,"maximum_internal_steps");
+      require(maximum<=std::uint64_t(std::numeric_limits<int>::max()),"invalid chemistry step limit");
+      ctl.steps=int(maximum);
+    }
+    require(ctl.valid(),"invalid chemistry tolerances or step limit");
+  }
   auto* run=yyjson_obj_get(root,"run");
   require(only_keys(run,{"output","steps","end_time_s","max_dt","restart_interval","output_interval",
                          "diagnostics_interval"}),

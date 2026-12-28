@@ -6,11 +6,6 @@
 
 namespace hundun::detail {
 
-struct GasTolerances {
-  double relative{1.e-9},absolute{1.e-15};
-  int steps{5000};
-};
-
 class GasReaction {
  public:
   static constexpr double minimum_k=600., maximum_k=3200.;

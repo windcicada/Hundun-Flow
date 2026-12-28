@@ -29,6 +29,17 @@ void triple(std::ostream& out,const XYZ& v) {
   out<<'['<<v.x<<','<<v.y<<','<<v.z<<']';
 }
 
+inline void chemistry_controls(std::ostream& out,const GasTolerances& t) {
+  if(t.defaults()) {
+    // Preserve existing prepared files, including the decimal spelling.
+    out<<R"({"relative_tolerance":1e-9,"absolute_tolerance":1e-15,"maximum_internal_steps":5000})";
+    return;
+  }
+  out<<R"({"relative_tolerance":)"<<t.relative
+     <<R"(,"absolute_tolerance":)"<<t.absolute
+     <<R"(,"maximum_internal_steps":)"<<t.steps<<'}';
+}
+
 inline void turbulence(std::ostream& out,const Setup& setup,bool ratios) {
   const auto& t=setup.turbulence;
   out<<R"({"model":)"<<quote(turbulence_name(t.kind));

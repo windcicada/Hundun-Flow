@@ -16,6 +16,20 @@ namespace hundun::chemistry { struct CanteraBackendConfig; }
 
 namespace hundun::detail {
 
+// Controls shared by new reacting gas decks, independent of reactor
+// constraint. Older native reaction types retain their own defaults.
+struct GasTolerances {
+  double relative{1.e-9},absolute{1.e-15};
+  int steps{5000};
+  bool valid() const noexcept {
+    return relative>0. && relative<1. && absolute>0. && absolute<1. && steps>0;
+  }
+  bool defaults() const noexcept {
+    const GasTolerances d;
+    return relative==d.relative && absolute==d.absolute && steps==d.steps;
+  }
+};
+
 #ifdef HUNDUN_REACTING_CANTERA
 // Bind the original species order and dependent species once, before any
 // solver-specific thermal convention or reactor constraint is applied.

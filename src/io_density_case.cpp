@@ -28,7 +28,13 @@ void write_density(const Setup& s,const Path& staging) {
   out<<R"({"solver":"all_speed","units":"SI","scheme":"muscl","cfl":0.42,
 "transport":{"model":"mixture")";
   if(s.common_schmidt) out<<R"(,"schmidt":)"<<s.molecular_schmidt;
-  out<<R"(},"chemistry":{"model":"constant_volume"},
+  out<<R"(},"chemistry":{"model":"constant_volume")";
+  // The native restart identity includes the deck bytes. Keep the
+  // historical encoding when all three controls equal native defaults.
+  if(!s.chemistry.defaults())
+    out<<R"(,"rtol":)"<<s.chemistry.relative<<R"(,"atol":)"<<s.chemistry.absolute
+       <<R"(,"max_steps":)"<<s.chemistry.steps;
+  out<<R"(},
 "mechanism":{"file":"mechanism.yaml","phase":)"<<quote(s.phase)
      <<R"(},"closure":)"<<quote(s.closure)<<R"(,"cells":)";
   triple(out,s.cells);

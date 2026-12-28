@@ -144,9 +144,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
 };
 
 Status GasReaction::prepare(const GasMechanism& model,GasTolerances ctl) {
-  if(model.weights().size()<2 || model.elements().empty() ||
-      !(ctl.relative>0. && ctl.relative<1. && ctl.absolute>0. && ctl.absolute<1.) ||
-      ctl.steps<1) return kReactor;
+  if(model.weights().size()<2 || model.elements().empty() || !ctl.valid()) return kReactor;
   reactor_=std::make_shared<Reactor>(model,ctl);
   return {};
 }

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "case.hpp"
+#include "chem_material_detail.hpp"
 #include "physics.hpp"
 #include "portable.hpp"
 #include <iosfwd>
@@ -96,6 +97,7 @@ struct Setup {
   bool pressure_based{};
   std::string phase, digest, closure;
   ThermophysicalSpec thermo;
+  GasTolerances chemistry;
   std::vector<std::string> names;
   std::vector<double> weights;
   std::vector<std::string> element_names;

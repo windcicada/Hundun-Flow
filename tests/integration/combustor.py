@@ -48,9 +48,12 @@ def check(exe, work, mechanism):
         source = inputs(solver, "hydrogen.yaml")
         source["initial_regions"] = [dict(lo_m=[.003, .001, .001], hi_m=[.005, .003, .003],
                                           stream="air", temperature_k=1650.)]
+        source["chemistry"] = dict(relative_tolerance=1.e-10, absolute_tolerance=1.e-16,
+                                   maximum_internal_steps=8000)
         target = prepare(exe, work, source)
         manifest = json.loads((target / "material.json").read_text())
         names = manifest["species"]
+        assert manifest["chemistry_solver"] == source["chemistry"]
         assert manifest["transport"] == "mixture"
         assert manifest["species_diffusion"] == {"model": "constant_schmidt", "molecular_schmidt": .71}
         zone, = manifest["initial_regions"]
@@ -74,6 +77,7 @@ def check(exe, work, mechanism):
         if solver == "pressure":
             case = json.loads((target / "case.json").read_text())
             assert case["time"]["scheme"] == "cn_be"
+            assert case["reaction"]["chemistry_solver"] == source["chemistry"]
             assert all(q["molecular_schmidt"] == .71 and q["turbulent_schmidt"] == .9
                        for q in case["transported_scalars"])
             run = json.loads((target / "run.json").read_text())
@@ -86,6 +90,8 @@ def check(exe, work, mechanism):
         else:
             case = json.loads((target / "supersonic.json").read_text())
             assert case["transport"] == {"model": "mixture", "schmidt": .71}
+            control = case["chemistry"]
+            assert [control[key] for key in ("rtol", "atol", "max_steps")] == [1.e-10, 1.e-16, 8000]
             initial = case["initial"]["mass_fractions"]
             record, = case["regions"]
             assert record["state"]["temperature_k"] == 1650.
