@@ -18,6 +18,21 @@
 | 通用算例 | [CaseCompiler](../src/app_case.cpp) 组织输入和跨进程传播。[计算计划](../src/data_plan_build.cpp) 配置物理模型和工作区。[执行图](../src/data_plan_graph.cpp) 约束读写顺序。候选、历史恢复和状态提交分别由对应的流动与数据模块负责。 |
 | 线性代数 | 结构网格分区交换由 [BlockExchange](../src/mpi_block_detail.hpp) 负责。通用求解器分开 [Krylov 调度](../src/linsys_krylov.cpp)、[矩阵作用](../src/linsys_mg_apply.cpp)、[多重网格周期](../src/linsys_mg_cycle.cpp) 和各算法。 |
 
+## 给两种求解器接入同一个物理模型
+
+[工程燃烧输入](combustor.md)用 [Setup](../src/io_combustor_detail.hpp) 保存网格、材料、流股、热状态和边界。`start` 和 `prepare` 使用相同的[解析过程](../src/io_combustor.cpp)。[压力基](../src/io_pressure_case.cpp)和[密度基](../src/io_density_case.cpp)的配置写出器各自把物理量变为原生求解所需的字段。更换可用机理和配比只改输入。为求解器增加物理模型时，先确定材料、单位和需要的状态，再决定在哪一阶段采样和应用。
+
+| 要增加的能力 | 共用的定义和计算 | 求解器各自保留的工作 |
+| --- | --- | --- |
+| 新气相和流股 | [气相绑定](../src/chem_material.cpp)解析物种、分子量、元素和闭合物种。[配比](../src/data_feed_detail.hpp)按质量或摩尔基转换。外层按输运顺序传递，闭合物种在末尾。 | 热力学状态反演分别服从焓、压力和守恒总能。热力学表须与机理、物种序和参考态一致。 |
+| 反应与物性 | [气相查询](../src/chem_material_detail.hpp)及 [Cantera 后端](../src/chem_cantera.cpp)提供物性与反应速率，控制量由 `GasTolerances` 传入。 | [压力基源项](../src/chem_source_detail.hpp)与[定容积分](../src/chem_volume.cpp)各自决定反应器约束和时间区间。 |
+| 网格、起始区及进出口 | [坐标面](../src/mesh_plane_detail.hpp)、[流体标记](../src/io_obstacles.cpp)、[有效开口与质量通量](../src/io_inlet.cpp)统一定位。流股和绝对压力用 SI。 | 按各自的网格布局、压力修正或出射特征构造边界。积分时取已接受的通量和真实面积。 |
+| 湍流与扩散 | [涡黏性模型](../src/turb_model_detail.hpp)用速度梯度与滤波尺度计算。[施密特数闭合](../src/thermo_diffusion_detail.hpp)区分分子与湍流贡献。 | 速度梯度和面系数在对应离散位置求取。校正物种扩散并传递相应能量，避免重复施加湍流项。 |
+| 单组分喷雾 | [喷射与质量余额](../src/spray_parcel.cpp)、[液体物性](../src/spray_properties.cpp)、[气膜](../src/spray_film_bridge.cpp)、[液滴输出](../src/io_spray_rows_detail.hpp)共用。 | [压力基](../src/spray_advance.cpp)和[分层密度基](../src/mesh_amrex_drops.cpp)分别取轨迹内插状态和[出发格状态](../src/spray_cell.cpp)，按各自的轨迹采样、所有权和时间层施加交换。焓和总能的交换必须分别满足各自的能量方程。 |
+| 读回与接续 | [端口表](../src/io_ports_detail.hpp)与[物种和元素收支](../tools/combustor_balance.py)按接受步给出，`material.json` 记录原物种名和字段对应关系。 | 保留各自的解向量、时间历史、检查点标识、恢复校验与可视化格式。 |
+
+新增模型时，先用[模型登记](models.md)和[扩展说明](development/extension-guide.md)核对编号、适用条件、依赖、单位和读写。对两端均可用的模型，在相同物理输入上核对物性取值、实际传输量或源项增量、状态收支和接续。只有一端实现的能力应在准备时明确报告限制。原有结构分区的输入适配、计算和热化学专用算法见下节。
+
 ## 时间循环与状态所有者
 
 [run_window](../src/app_driver_detail.hpp) 依次执行单步推进、提交已接受步的时钟、读取监控请求、决定写出项目和发布结果。只有步号恰好增加一的已接受步可以推进时钟。结构分区按启动后的步数触发检查点，通用候选推进按绝对步号触发。输出阶段失败时保留已接受的物理时刻。
