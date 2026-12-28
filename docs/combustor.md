@@ -113,6 +113,23 @@ mpiexec -n 2 hundun start pressure
 
 `start` 读取准备目录内的 `run.json`，可用 `--steps N` 单独指定本次步数上限。准备和启动时请选用新目录，避免覆盖已有算例和输出。已准备的目录仍可使用 `hundun run pressure --config pressure/run.json`。外部 VTK 网格需先使用[导入工具](#从-vtk-直角网格新建算例)。
 
+<a id="run-input"></a>
+
+## 用同一条命令启动新算例
+
+如果项目使用不同来源的网格，在 Linux 工作目录执行一次[启动工具](../tools/combustor_run.py)。例如 `setup.json` 把 `run.output` 设为 `../hot-out`，以下命令会创建 `hot` 准备目录及与其并列的 `hot-out`。
+
+```bash
+python3 -B "$HF/tools/combustor_run.py" setup.json --case hot --hundun "$EXE" --ranks 2
+```
+
+`HF` 为源码根目录，`EXE` 为可执行文件的绝对路径。程序读取 JSON 中的 `solver`。内置网格和坐标表直接进入 C++，无需 Python VTK。外部 `mesh.file` 由单个 Python 进程调用[体网格适配](#从-vtk-直角网格新建算例)，需要 NumPy 和 VTK。在启动 MPI 前完成几何检查和建例。曲面近似仍建议先[预览几何](#cartesian-geometry)。旧的准备和运行命令继续可用。
+
+- 新建算例使用尚不存在的准备和输出目录。输出路径相对于准备目录，输入网格和机理相对于输入文件。
+- 只准备时把 `--ranks 2` 换成 `--prepare-only`，确认状态后用 `mpiexec -n 2 "$EXE" start hot`。
+- `--ranks N` 用 `mpiexec -n N` 启动。需要进程绑定或使用批处理环境时，以 `--launcher srun -n 2` 等实际启动命令替换 `--ranks N`，并将其置于末尾。省略两者时直接启动单进程。整个 Python 命令只执行一次。
+- 短测在启动参数前加 `--steps 1`。从检查点接续时，使用原生 `"$EXE" resume hot --from hot-out --output continued --steps 1` 并按原进程布局启动。无需重新导入或生成输入。
+
 ## 按物理时间运行
 
 在 `run` 内用 `"end_time_s":7.5e-8` 代替 `"steps":2`，表示推进到绝对时间 75 ns。两项同时给出时先达到者生效。`max_dt` 仍是步长上限，单位 s。用 `resume CASE --from RUN --output NEXT --until 7.5e-8` 可从较早的检查点继续到同一时刻。

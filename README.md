@@ -6,7 +6,7 @@ Hundun-Flow is an MPI finite-volume solver for turbulent reacting flows. It supp
 
 The [all-speed gas equations](docs/schemes.md#gas-run) advance a single conservative state through subsonic and supersonic regions. Set `"solver":"all_speed"` in `supersonic.json` for this path. A time-dependent back pressure can drive a nozzle through choking and back in a single run. The pressure-based LES inputs retain their original solver and restart formats.
 
-For a new combustor, [describe the mesh, streams, mechanism and optional liquid injectors](docs/combustor.md) in one input. Run `mpiexec -n 2 hundun start setup.json --case CASE` on an allocation with two ranks. For an existing prepared directory use `mpiexec -n 2 hundun start CASE`. Resume with `mpiexec -n 2 hundun resume CASE --from RUN --output NEW_RUN --steps N`. Both discretizations retain their native checkpoint formats. External VTK volumes use a [separate import step](docs/combustor.md#cartesian-geometry). For curved chambers, preview the Cartesian approximation and check each opening before starting the solver.
+For a new combustor, [describe the mesh, streams, mechanism and optional liquid injectors](docs/combustor.md) in one input. Run `mpiexec -n 2 hundun start setup.json --case CASE` on an allocation with two ranks. For an existing prepared directory use `mpiexec -n 2 hundun start CASE`. Resume with `mpiexec -n 2 hundun resume CASE --from RUN --output NEW_RUN --steps N`. Both discretizations retain their native checkpoint formats. Use the [same launch command](docs/combustor.md#run-input) for built-in meshes, coordinate tables and external VTK volumes. For curved chambers, preview the Cartesian approximation and check each opening before starting the solver.
 
 ## Build
 
