@@ -30,6 +30,8 @@ with tempfile.TemporaryDirectory(prefix='hf-run-') as tmp:
     del config['steps'];config['end_time']=2.5e-5
     (case/'run.json').write_text(json.dumps(config))
     assert 'COMPLETED steps=3 ' in call(4,[],case)
+    endpoint = json.loads((root / 'rr/status.json').read_text())
+    assert endpoint['time'] == config['end_time'], endpoint
     bad=['{"mode":"new","mode":"restart","steps":1,"output":"../bad"}',
          '{"mode":"new","steps":1,"output":"../bad","unknown":1}',
          '{"mode":"restart","steps":1,"output":"../bad"}',

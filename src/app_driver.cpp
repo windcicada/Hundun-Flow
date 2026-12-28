@@ -801,6 +801,7 @@ static Status run_application(MPI_Comm communicator,
     const auto begin = std::chrono::steady_clock::now();
     step={};
     LocalTimeLimits time_limits = options.time_limits;
+    time_limits.end_time = options.end_time;
     status = driver.constrain_convective_time_limit(time_limits);
     if (status) {
       report.failure_phase = ApplicationFailurePhase::advance;

@@ -430,8 +430,9 @@ Status TimeControllerState::propose(
   // before using rank-local limits, so a valid-but-different rank cannot
   // publish a divergent StepTime.  The fixed-size stack wire keeps propose's
   // hot path allocation-free.
-  const std::array<std::uint64_t, 19U> identity{
+  const std::array<std::uint64_t, 20U> identity{
       plan_.fingerprint(),
+      double_bits(limits.end_time),
       double_bits(time_),
       double_bits(last_accepted_dt_),
       accepted_step_,
@@ -465,7 +466,10 @@ Status TimeControllerState::propose(
   double local_dt = 0.0;
   TimeLimit local_limit = TimeLimit::fixed;
   if (local) {
-    local = plan_.local_candidate(limits, local_dt, local_limit);
+    if (!std::isfinite(limits.end_time) || limits.end_time < 0.)
+      local = {StatusCode::invalid_plan, kTimeLimitValue};
+    else
+      local = plan_.local_candidate(limits, local_dt, local_limit);
   }
   int lowest = -1;
   Status status = collective_status(communicator, local, lowest);
@@ -501,6 +505,17 @@ Status TimeControllerState::propose(
       if (growth < proposed_dt) {
         proposed_dt = growth;
       }
+    }
+    if (limits.end_time > 0. && spec.control != TimeControlKind::fixed) {
+      // Apply this after the global CFL reduction and growth limit but
+      // before the time coefficients, reaction intervals or any sources.
+      const double remaining = limits.end_time - time_;
+      proposed_dt = std::min(proposed_dt, remaining);
+      // Do not leave a final sliver smaller than the legal step floor.
+      // Divide that last interval into two if a single step is too long.
+      if (time_ + proposed_dt < limits.end_time &&
+          remaining - proposed_dt < spec.minimum_dt)
+        proposed_dt = std::min(proposed_dt, 0.5 * remaining);
     }
     authority_status = finite_positive(proposed_dt)
                            ? (proposed_dt < spec.minimum_dt

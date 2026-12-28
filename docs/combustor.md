@@ -113,6 +113,12 @@ mpiexec -n 2 hundun start pressure
 
 `start` 读取准备目录内的 `run.json`，可用 `--steps N` 单独指定本次步数上限。准备和启动时请选用新目录，避免覆盖已有算例和输出。已准备的目录仍可使用 `hundun run pressure --config pressure/run.json`。外部 VTK 网格需先使用[导入工具](#从-vtk-直角网格新建算例)。
 
+## 按物理时间运行
+
+在 `run` 内用 `"end_time_s":7.5e-8` 代替 `"steps":2`，表示推进到绝对时间 75 ns。两项同时给出时先达到者生效。`max_dt` 仍是步长上限，单位 s。用 `resume CASE --from RUN --output NEXT --until 7.5e-8` 可从较早的检查点继续到同一时刻。
+
+上限为 50 ns 且稳定性允许时，两端都先走 50 ns，再走 25 ns。输出与反应积分使用实际接受的步长。压力基自适应推进会在末尾尽量避免产生小于最小步长的余量。若剩余时间已小于允许值，需另选可达的终止时间或调整时间步配置。原有固定步长输入仍按完整时间步推进。
+
 ## 更换网格、燃料与机理
 
 - 网格尺寸按 x、y、z 顺序给出，长度和可选的 `origin_m` 用 m。每个方向的 `-` 和 `+` 面分别是坐标较小和较大的一侧。周期面成对设置。
@@ -293,7 +299,7 @@ python3 tools/combustor_fields.py density density-out --step 2
 
 工具逐分区剔除重复点，核对格心、覆盖、物种和输入文件摘要，再按 `ρ V` 与 `ρ Y V` 积分。输出给出瞬时库存。跨步收支还须结合进出口通量和源项。应配对原准备目录与原运行目录，已有 VTK 数据本身没有机理摘要。
 
-接续时保留准备目录、原分区和原运行目录。给 `--from` 传入包含 `Restart` 的**运行目录**。`--steps` 为增加的步数，`--output` 指定新的运行目录。以下命令中的路径相对于当前工作目录。
+接续时保留准备目录、原分区和原运行目录。给 `--from` 传入包含 `Restart` 的**运行目录**。`--steps` 为增加的步数，也可改用 `--until` 指定绝对终止时间，两者只选一项。`--output` 指定新的运行目录。以下命令中的路径相对于当前工作目录。
 
 ```bash
 mpiexec -n 2 hundun resume pressure --from pressure-out --output pressure-next --steps 1

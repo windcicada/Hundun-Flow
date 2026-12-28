@@ -453,11 +453,15 @@ Setup read_setup(const Path& input,const Path& staging) {
   } else prepare_inlets(mesh,s);
   transport(root,s);
   auto* run=yyjson_obj_get(root,"run");
-  require(only_keys(run,{"output","steps","max_dt","restart_interval","output_interval",
+  require(only_keys(run,{"output","steps","end_time_s","max_dt","restart_interval","output_interval",
                          "diagnostics_interval"}),
           "invalid run settings");
-  s.steps=count(run,"steps");
-  require(s.steps>0,"zero steps");
+  if(yyjson_obj_get(run,"steps")) {
+    s.steps=count(run,"steps");
+    require(s.steps>0,"zero steps");
+  }
+  if(yyjson_obj_get(run,"end_time_s")) s.end_time=positive(run,"end_time_s");
+  require(s.steps || s.end_time>0.,"run needs steps or end_time_s");
   s.max_dt=positive(run,"max_dt");
   s.restart_interval=count(run,"restart_interval");
   s.output_interval=count(run,"output_interval");

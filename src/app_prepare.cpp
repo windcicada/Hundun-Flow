@@ -179,8 +179,10 @@ void write_common(const Setup& s,const Path& staging) {
   meta.close();
 
   auto run=file(staging/"run.json");
-  run<<R"({"mode":"new","output":)"<<quote(s.output)
-     <<R"(,"steps":)"<<s.steps<<R"(,"max_dt":)"<<s.max_dt
+  run<<R"({"mode":"new","output":)"<<quote(s.output);
+  if(s.steps) run<<R"(,"steps":)"<<s.steps;
+  if(s.end_time>0.) run<<R"(,"end_time":)"<<s.end_time;
+  run<<R"(,"max_dt":)"<<s.max_dt
      <<R"(,"restart_interval":)"<<s.restart_interval
      <<R"(,"output_interval":)"<<s.output_interval;
   if(s.diagnostics_interval) run<<R"(,"diagnostics_interval":)"<<s.diagnostics_interval;

@@ -678,6 +678,9 @@ struct LocalTimeLimits {
   // Absolute step ceiling in seconds; zero leaves the compiled maximum.
   // This is independent of the five unit-CFL physical stability scales.
   double maximum_dt{};
+  // Optional absolute final time [s] for adaptive integration. Global,
+  // unlike the stability scales. It is not part of checkpoint history.
+  double end_time{};
 };
 
 struct BdfCoefficients {

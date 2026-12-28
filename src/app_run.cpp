@@ -170,11 +170,13 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens) {
     for(int i=3;i<argc;i+=2) {
       const std::string_view key=argv[i];
       if(i+1>=argc || !*argv[i+1] || (key!="--steps" &&
-         (resume?(key!="--from" && key!="--output"):key!="--case")) ||
+         (resume?(key!="--from" && key!="--output" && key!="--until"):key!="--case")) ||
          !args.emplace(key,argv[i+1]).second)
         return invalid("unknown, repeated or incomplete option "+std::string(key));
     }
-    if(resume && args.size()!=3) return invalid("resume needs --from, --output and --steps");
+    if(resume && (!args.count("--from") || !args.count("--output") ||
+                  args.count("--steps")+args.count("--until")!=1))
+      return invalid("resume needs --from, --output and either --steps or --until");
     const auto steps=args.find("--steps");
     if(steps!=args.end()) {
       const auto& s=steps->second;
@@ -201,7 +203,7 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens) {
     for(std::size_t i=2;i<base.size();i+=2) {
       const auto& key=base[i];
       if(key=="--restart") return invalid("keep the original new-run configuration");
-      if(steps!=args.end() && key=="--steps") continue;
+      if((resume || steps!=args.end()) && key=="--steps") continue;
       if(resume && (key=="--output" || key=="--until" ||
                     key=="--initial-state" || key=="--initial-region")) continue;
       if(key=="--output") output=base[i+1];
@@ -213,8 +215,13 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens) {
       output=fs::absolute(args.at("--output"));
       const auto checkpoint=latest_checkpoint(fs::absolute(args.at("--from")),pressure);
       tokens.insert(tokens.end(),{"--output",output.string(),"--restart",checkpoint.string()});
-      std::printf("RESUME solver=%s checkpoint=%s additional_steps=%s\n",
-                  pressure?"pressure":"density",checkpoint.string().c_str(),steps->second.c_str());
+      const bool timed=steps==args.end();
+      if(timed) tokens.insert(tokens.end(),{"--steps",std::to_string(INT64_MAX),
+                                            "--until",args.at("--until")});
+      std::printf("RESUME solver=%s checkpoint=%s %s=%s\n",
+                  pressure?"pressure":"density",checkpoint.string().c_str(),
+                  timed?"end_time_s":"additional_steps",
+                  timed?args.at("--until").c_str():steps->second.c_str());
     }
     if(output.empty() || fs::exists(output))
       return invalid("choose a new output directory, already present or empty: "+output.string());

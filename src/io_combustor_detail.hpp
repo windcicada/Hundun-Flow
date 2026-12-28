@@ -122,7 +122,7 @@ struct Setup {
   std::optional<SprayInput> spray;
   std::string output;
   std::uint64_t steps{}, restart_interval{}, output_interval{}, diagnostics_interval{};
-  double max_dt{};
+  double max_dt{},end_time{};
 };
 
 using Path=std::filesystem::path;

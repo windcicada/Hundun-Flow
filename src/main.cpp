@@ -110,7 +110,7 @@ void usage(int rank) {
               << "  hundun prepare <setup.json> --output <new-case-dir>\n"
               << "  hundun start <setup.json> --case <new-case-dir> [--steps N]\n"
               << "  hundun start <prepared-dir> [--steps N]\n"
-              << "  hundun resume <prepared-dir> --from <run-dir> --output <new-run-dir> --steps N\n"
+              << "  hundun resume <prepared-dir> --from <run-dir> --output <new-run-dir> (--steps N | --until seconds)\n"
               << "  hundun --version\n"
               << "  hundun status <run-dir>\n"
               << "  hundun restart-info <restart-dir> [--metadata-only]\n"
