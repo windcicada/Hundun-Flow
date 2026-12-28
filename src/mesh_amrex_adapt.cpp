@@ -180,8 +180,18 @@ bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
 }
 
 Status GasHierarchy::adapt(std::uint64_t step,double time) {
-  const auto start=MPI_Wtime();
   const auto& plan=input.amr;
+  // Parcels can change owners even without a grid change. Only migrate
+  // the trial pool. At startup the pool is seeded after the initial remap.
+  const auto migrate=[&]() -> Status {
+#ifndef AMREX_USE_GPU
+    if(step && plan.spray.vapor>=0 && !relocate(flight))
+      return {StatusCode::numerical_failure,894U};
+#endif
+    return {};
+  };
+  if(!plan.interval || step%plan.interval) return migrate();
+  const auto start=MPI_Wtime();
   const auto& g=Geom(0);
   const auto ratio=refRatio(0);
   const Tiles tiles(g,ax::IntVect(plan.block)/ratio);
@@ -334,10 +344,12 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
     bool valid=std::isfinite(ceiling(0,time));
     for(int k=0;k<width;++k)
       if(!(std::abs(delta[k])<=1.e-11*std::max(1.,scale[k]))) valid=false;
+    // Keep both old time levels until the new owners accept their parcels.
+    auto status=valid?migrate():invalid;
 #ifndef AMREX_USE_GPU
-    if(input.amr.pdf.fields && !pdf_remap(stats,pdf_totals(),step,time)) valid=false;
+    if(status && input.amr.pdf.fields && !pdf_remap(stats,pdf_totals(),step,time)) status=invalid;
 #endif
-    if(!valid) {
+    if(!status) {
       levels[1]=GasLevel{};
       if(had_fine) {
         allocate(levels[1],1,previous.boxArray(),previous.DistributionMap());
@@ -345,10 +357,13 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
         if(step) levels[1].work[0]=std::move(accepted);
       }
       install(had_fine);
-      return invalid;
+      return status;
     }
     previous.clear();
     ++revision;
+  } else {
+    const auto status=migrate();
+    if(!status) return status;
   }
   retention.swap(held);
   const auto elapsed=MPI_Wtime()-start;

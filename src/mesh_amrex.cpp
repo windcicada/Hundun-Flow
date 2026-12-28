@@ -339,20 +339,15 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       const double all=boxArray(0).numPts();
       const double fine=finestLevel()?boxArray(1).numPts():0.;
       const double occupied=finestLevel()?fine*all/Geom(1).Domain().numPts():0.;
-      if(input.amr.interval && index%input.amr.interval==0) {
-        const auto status=adapt(index,control.time_s+dt);
-        if(!status) {
-          // adapt restored the old layout. Discard the uncommitted step too.
-          for(int lev=0;lev<=finestLevel();++lev)
-            std::swap(levels[lev].state,levels[lev].work[0]);
-          return status;
-        }
+      const auto status=adapt(index,control.time_s+dt);
+      if(!status) {
+        // The previous layout is still installed, including its accepted gas.
+        for(int lev=0;lev<=finestLevel();++lev)
+          std::swap(levels[lev].state,levels[lev].work[0]);
+        return status;
       }
 #ifndef AMREX_USE_GPU
-      if(input.amr.spray.vapor>=0) {
-        if(!relocate(flight)) return {StatusCode::numerical_failure,894U};
-        std::swap(spray,flight);
-      }
+      if(input.amr.spray.vapor>=0) std::swap(spray,flight);
       if(input.amr.pdf.coast) input.amr.pdf.stream=pdf.next;
 #endif
       step.dt=dt;
