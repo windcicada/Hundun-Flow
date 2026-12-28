@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
+#include "mesh_plane_detail.hpp"
 #include "io_case_json_detail.hpp"
 #ifndef HUNDUN_AMREX_RUNNER
 #include "io_case_files_detail.hpp"
@@ -21,30 +22,6 @@ constexpr Status kSolid{StatusCode::invalid_case,880U};
 constexpr Status kMpi{StatusCode::mpi_failure,880U};
 }  // namespace
 
-// No snapping of unresolved features to cell centres. Allow only floating
-// point conversion error in the coordinate of a specified grid plane.
-bool gas_plane(const CartesianMeshSpec& mesh,unsigned d,double x,int& index) {
-  const auto n=mesh.exact_cells;
-  const auto cells=d==0?n.x:d==1?n.y:n.z;
-  if(mesh.kind==GeometryKind::runtime_axes_v1) {
-#ifdef HUNDUN_AMREX_RUNNER
-    return false;
-#else
-    const auto& axis=mesh.runtime_faces[d];
-    const double value=case_input::reference_binary32_value(x);
-    const auto point=std::lower_bound(axis.begin(),axis.end(),value);
-    if(point==axis.end() || *point!=value) return false;
-    index=int(point-axis.begin());
-    return true;
-#endif
-  }
-  const double low=component(mesh.lower,d),high=component(mesh.upper,d);
-  const double f=(x-low)/(high-low)*cells, nearest=std::round(f);
-  if(!(x>=low && x<=high &&
-       std::abs(f-nearest)<=32.*std::numeric_limits<double>::epsilon()*std::max(f,1.))) return false;
-  index=int(nearest);
-  return true;
-}
 bool gas_solids(yyjson_val* list,GasCase& c) {
   using namespace case_input;
   if(!list) return true;
@@ -71,8 +48,8 @@ bool gas_solids(yyjson_val* list,GasCase& c) {
     auto bounds=[&](const char* key,Int3& p) {
       Real3 x;
       return parse_real3(yyjson_obj_get(obj,key),x) &&
-             gas_plane(c.mesh,0,x.x,p.x) && gas_plane(c.mesh,1,x.y,p.y) &&
-             gas_plane(c.mesh,2,x.z,p.z);
+             mesh_plane(c.mesh,0,x.x,p.x) && mesh_plane(c.mesh,1,x.y,p.y) &&
+             mesh_plane(c.mesh,2,x.z,p.z);
     };
     if(!bounds("lo_m",box.lower) || !bounds("hi_m",box.upper) ||
        box.lower.x>=box.upper.x || box.lower.y>=box.upper.y || box.lower.z>=box.upper.z)

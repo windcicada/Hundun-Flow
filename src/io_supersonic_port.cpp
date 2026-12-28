@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
+#include "mesh_plane_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 #include "io_case_json_detail.hpp"
 #include "supersonic_face_detail.hpp"
@@ -227,7 +228,7 @@ bool limits(Value values,const GasCase& c,unsigned d,Int3& p) {
   for(unsigned k=0;k<3;++k) if(k!=d) {
     double x{};
     if(!finite_real(yyjson_arr_get(values,j++),x) ||
-       !gas_plane(c.mesh,k,x,k==0?p.x:k==1?p.y:p.z)) return false;
+       !mesh_plane(c.mesh,k,x,k==0?p.x:k==1?p.y:p.z)) return false;
   }
   return true;
 }

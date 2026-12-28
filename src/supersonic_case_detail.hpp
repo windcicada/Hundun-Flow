@@ -188,7 +188,6 @@ bool read_orifice(yyjson_val*,GasCase&);
 bool gas_keys(yyjson_val* obj,std::initializer_list<std::string_view> allowed);
 bool gas_regions(yyjson_val* root,GasCase& input);
 bool gas_ports(yyjson_val* root,GasCase& input);
-bool gas_plane(const CartesianMeshSpec& mesh,unsigned d,double x,int& index);
 Status bind_gas_ports(GasRun& run);
 bool gas_mesh(yyjson_val* root,GasCase& input);
 bool gas_channel(yyjson_val* list,GasCase& input);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
+#include "mesh_plane_detail.hpp"
 #ifndef HUNDUN_AMREX_RUNNER
 #include "io_case_files_detail.hpp"
 #endif
@@ -67,7 +68,7 @@ bool gas_channel(yyjson_val* list,GasCase& c) {
     Real3 p;
     int ix{};
     if(!parse_real3(yyjson_arr_get(list,k),p) || !(p.z>p.y) ||
-       !std::isfinite(p.z-p.y) || !gas_plane(c.mesh,0,p.x,ix) ||
+       !std::isfinite(p.z-p.y) || !mesh_plane(c.mesh,0,p.x,ix) ||
        (k?ix<=stations.back().index:ix!=0)) return false;
     stations.push_back({ix,p.x,p.y,p.z});
   }
