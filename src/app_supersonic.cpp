@@ -6,6 +6,8 @@
 #include "io_ports_detail.hpp"
 #include "io_exchange_detail.hpp"
 #include "supersonic_case_detail.hpp"
+#include "data_case_hash_detail.hpp"
+#include "io_gas_field_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -27,9 +29,19 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
        options.restart_history_policy!=RestartHistoryPolicy::require_compatible ||
        options.restart_storage_compatibility!=RestartStorageCompatibility::strict ||
        !std::isfinite(ceiling) || ceiling<0.) return kControl;
-    return read_gas_case(options.case_root,c);
+    const auto loaded=read_gas_case(options.case_root,c);
+    if(loaded && !options.initial_field.empty() &&
+       (c.amr.block || !c.velocity_file.empty() || c.phase.empty() || c.regions.size()!=1))
+      return kControl;
+    return loaded;
   });
   if(!status) return status;
+  if(!options.initial_field.empty()) {
+    case_input::Hash64 identity;
+    identity.integer(c.identity);
+    identity.text(options.initial_field);
+    c.identity=identity.finish();
+  }
   auto lo=c.identity,hi=c.identity;
   if(ceiling==0.) ceiling=std::numeric_limits<double>::max();
   if(run.size>1 && (MPI_Allreduce(MPI_IN_PLACE,&lo,1,MPI_UINT64_T,MPI_MIN,comm)!=MPI_SUCCESS ||
@@ -81,8 +93,15 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   status=CartesianGeometryCompiler::compile(comm,c.mesh,budget,run.geometry,run.patch);
   if(!status) return status;
   report.failure_phase=ApplicationFailurePhase::initialize;
-  status=output_collective_stage(comm,[&]() { return initialize_gas(run); });
+  const bool seeded=!options.initial_field.empty() && options.restart_directory.empty();
+  status=output_collective_stage(comm,[&]() {
+    return initialize_gas(run,seeded?&options.case_root:nullptr);
+  });
   if(!status) return status;
+  if(seeded) {
+    status=gas_field_totals(comm,run.ledger.initial.data());
+    if(!status) return status;
+  }
   if(!c.velocity_file.empty()) {
     status=load_gas_velocity(run);
     if(!status) return status;

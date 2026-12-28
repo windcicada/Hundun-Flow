@@ -342,6 +342,14 @@ def check_inputs(case, meta, folders):
         known["axes.dat"] = meta["grid"]["axes_sha256"]
     if "fluid" in meta:
         known["fluid.d"] = meta["fluid"]["sha256"]
+    if "initial_field" in meta:
+        with (case / "initial.gas").open("rb") as data:
+            digest = hashlib.sha256()
+            for buf in iter(lambda: data.read(1024*1024), b""):
+                digest.update(buf)
+        known["initial.gas"] = digest.hexdigest()
+        if known["initial.gas"] != meta["initial_field"]["sha256"]:
+            raise ValueError("gas field differs from the prepared source")
     other = {"material.json"}
     if meta["solver"] == "pressure":
         other.update(("case.json", "thermophysics.d"))
@@ -354,6 +362,40 @@ def check_inputs(case, meta, folders):
     if files != known:
         raise ValueError("prepared physical files differ from case_inputs.json")
     return "unrecorded" if missing else "matched"
+
+
+
+def initial_inventory(case, meta, nodes):
+    """Recompute the t=0 ledger directly from the prepared gas field in slabs."""
+    names = meta["species"]
+    nx, ny, nz = meta["grid"]["cells"]
+    path = case / "initial.gas"
+    cols = len(names)+6
+    if path.stat().st_size != nx*ny*nz*cols*8:
+        raise ValueError("unexpected size for gas initial field")
+    field = np.memmap(path, shape=(nz, ny, nx, cols), dtype="<f8", mode="r")
+    dx, dy, dz = (np.diff(a) for a in nodes)
+    area = dy[:, None] * dx
+    species = np.zeros(len(names))
+    momentum = np.zeros(3)
+    mass = energy = 0.
+    for width, slab in zip(dz, field):
+        # Blank solid records have zero density and energy.
+        v = width*area
+        m = v * slab[:, :, 5]
+        mass += float(m.sum())
+        energy += float(np.sum(v*slab[:, :, 6]))
+        momentum += np.sum(m[:, :, None]*slab[:, :, 2:5], axis=(0, 1))
+        y = slab[:, :, 7:]
+        species[:-1] += np.einsum("ij,ijk->k", m, y)
+        species[-1] += np.sum(m*(1.-np.sum(y, axis=2)))
+    if (not math.isclose(mass, meta["startup"]["gas_mass_kg"], rel_tol=1.e-10)
+            or not math.isclose(energy, meta["initial_field"]["total_energy_j"],
+                                rel_tol=1.e-10, abs_tol=mass*1.e-6)):
+        raise ValueError("initial inventory disagrees with gas field descriptor")
+    return dict(step=0, time_s=0., mass_kg=mass, total_energy_j=energy,
+                momentum_kg_m_s=momentum.tolist(),
+                species={k: {"mass_kg": float(amount)} for k, amount in zip(names, species)})
 
 
 def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run=None,
@@ -439,7 +481,11 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
     if balance_from is not None and (exchange_run is None or not 0 <= balance_from < n):
         raise ValueError("--balance-from needs --exchange-run and an earlier output frame")
     if exchange_run is not None:
-        earlier = inventory(case, run, balance_from) if balance_from is not None else None
+        if balance_from == 0 and "initial_field" in meta:
+            earlier = initial_inventory(case, meta, nodes)
+            summary["initial_inventory"] = earlier
+        else:
+            earlier = inventory(case, run, balance_from) if balance_from is not None else None
         summary["exchange"] = exchange(exchange_run, meta, summary, earlier)
     if spray_run is not None:
         if "spray" not in meta:
@@ -460,7 +506,7 @@ if __name__ == "__main__":
     cli.add_argument("--spray-run", type=Path, help="native directory with accepted droplets and feeds")
     cli.add_argument("--ports-run", type=Path, help="native directory with ports.csv")
     cli.add_argument("--exchange-run", type=Path, help="native directory with species_step.csv")
-    cli.add_argument("--balance-from", type=int, help="earlier saved step for an interval budget")
+    cli.add_argument("--balance-from", type=int, help="earlier saved step, or 0 for the imported gas field")
     args = cli.parse_args()
     print(json.dumps(inventory(args.case, args.run, args.step, args.spray_run, args.ports_run,
                                args.exchange_run, args.balance_from, mixture=args.mixture),

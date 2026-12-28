@@ -469,6 +469,36 @@ mpiexec -n 2 hundun run pressure --config pressure/resume.json
 
 密度基在 `density/resume.json` 中指定实际步号，如 `../density-out/Restart/s1`，并将输出改为 `../density-next`。接续文件不再给 `initial_state`。切换求解方法和机理时需另建算例，各自原生存档不可直接互换。
 
+### 用已有气相场开始新的计算
+
+若只需延长模拟时间，使用上节的 `resume` 保留原物理时刻与数值历史。若要从已建立的三维混合场开启反应，或把固定网格的气相状态交给另一种离散，可从已接受的瞬时帧建立全新的初场。
+
+1. 在原目录外导出一帧。这里使用第 2 步。需要 NumPy 和 VTK。
+
+```bash
+python3 tools/combustor_seed.py cold cold-out --step 2 --output field
+```
+
+2. 新 JSON 继续使用同一物理网格、流固标记、气相机理、相和闭合物种。保留 `initial` 为固区背景值和压力基的参考。移除 `initial_zones` 或 `initial_regions`，在根对象加入下列字段。文件路径相对于 JSON。按需设置 `solver` 和新的 `run.output`。
+
+```json
+"initial_field": {"file": "field/field.json"},
+"chemistry": {"model": "finite_rate"}
+```
+
+3. 对外部 VTK 网格，使用 `combustor_mesh.py` 按原区号和新 JSON 准备 `hot`。若输入中直接给出直角坐标网格，则用 `hundun prepare hot.json --output hot`。假定输出为 `../hot-out` 且每步写出。
+
+```bash
+python3 tools/combustor_mesh.py hot.json --hundun /path/to/hundun --output hot
+mpiexec -n 2 hundun start hot --steps 1
+python3 tools/combustor_fields.py hot hot-out --step 1 --exchange-run hot-out --ports-run hot-out --balance-from 0
+mpiexec -n 2 hundun resume hot --from hot-out --output hot-next --steps 1
+```
+
+交接场以 x 下标最快，按小端双精度逐格保存绝对压力、温度、三分量速度、密度、总能密度与独立质量分数。导出时只计所有权单元，空白固区无库存。源自压力基时按 `ρE=ρ(h+|u|²/2)−p` 求总能密度，包含生成焓。建例检查坐标、掩膜、物种顺序和摘要，按分区读入 `initial.gas`，从同一机理分别构造焓与表压或守恒量。逐格核对密度和总能。显式导入时保留可压缩流场的速度散度，重建边界和面通量，不对原场额外施加冷启动的零散度投影。启动记录 `INITIAL_GAS` 给出实际流体库存。可用[两段核对脚本](../tests/integration/combustor_seed_check.py)检查原场、首步和原生接续。
+
+新分支从 `t=0` 推进，源步号和时刻见 `material.json` 的 `initial_field`。`--balance-from 0` 从已准备的初场重新积分库存。此功能只接收带输入记录的单温、固定网格、直接输出的气相场，不插值、不重映射机理，不转入液滴、随机场、AMR 投影、历史通量、亚格子模型历史或统计量。换网格、换机理时请独立设置新初场。
+
 ### 按入口和出口核对质量流量
 
 指定入口矩形后，每次输出流场同时写出 `ports.csv`。可选用 `run.diagnostics_interval` 指定另一个诊断周期，例如设为 1 记录每个接受步。没有入口矩形时，需设置此参数才能写出该表。接续时若另写 `run.json`，相同的诊断设置也要保留。表中气相质量流量单位为 kg/s，面积为 m²。`patch=0` 表示该面的剩余区域，正编号对应 `material.json` 的 `inlet_patches`。按面元先区分正反方向再汇总。`in_kg_s` 和 `out_kg_s` 都取正值，`net_in_kg_s` 以流入为正。记录外边界，排除周期面和内部固体表面。

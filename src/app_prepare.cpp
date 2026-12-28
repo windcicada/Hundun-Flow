@@ -109,6 +109,11 @@ void write_common(const Setup& s,const Path& staging) {
     meta<<'}';
   }
   output_map(meta,s);
+  if(!s.field.digest.empty())
+    meta<<R"(,"initial_field":{"solver":)"<<quote(s.field.source)
+        <<R"(,"input_sha256":)"<<quote(s.field.inputs)<<R"(,"sha256":)"<<quote(s.field.digest)
+        <<R"(,"source_step":)"<<s.field.step<<R"(,"source_time_s":)"<<s.field.time
+        <<R"(,"total_energy_j":)"<<s.field.energy<<R"(,"uniform_role":"background"})";
   const auto& initial=s.startup;
   meta<<R"(,"startup":{"stream":)"<<quote(s.initial.stream)
       <<R"(,"temperature_k":)"<<s.initial.temperature
@@ -209,6 +214,7 @@ void write_common(const Setup& s,const Path& staging) {
   run<<R"(,"max_dt":)"<<s.max_dt
      <<R"(,"restart_interval":)"<<s.restart_interval
      <<R"(,"output_interval":)"<<s.output_interval;
+  if(!s.field.digest.empty()) run<<R"(,"initial_field":)"<<quote(s.field.digest);
   if(s.diagnostics_interval) run<<R"(,"diagnostics_interval":)"<<s.diagnostics_interval;
   if(s.pressure_based) {
     const auto& q=s.initial;
@@ -293,7 +299,7 @@ Status prepare_case(const std::filesystem::path& input,
     if(own) {
       std::error_code ignored;
       for(auto* filename:{"case.json","supersonic.json","run.json","material.json",
-                          "thermophysics.d","mechanism.yaml","axes.dat","liquid.asset","fluid.d","case_inputs.json"})
+                          "thermophysics.d","mechanism.yaml","axes.dat","liquid.asset","fluid.d","initial.gas","case_inputs.json"})
         fs::remove(stage/filename,ignored);
       fs::remove(stage,ignored);
     }

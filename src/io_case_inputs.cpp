@@ -28,9 +28,10 @@ std::string record(const fs::path& path) {
 std::string inputs(const fs::path& root, const std::vector<std::string>& args) {
   // Pressure initial values and regional overrides live in run.json.
   // Hash their parsed values, not paths, schedules or stopping controls.
-  std::string initial;
+  std::string initial,field;
   for (std::size_t i=2; i+1<args.size(); i+=2)
-    if (args[i]=="--initial-state" || args[i]=="--initial-region")
+    if (args[i]=="--initial-field") field=args[i+1];
+    else if (args[i]=="--initial-state" || args[i]=="--initial-region")
       initial += args[i] + " " + args[i+1] + "\n";
   RuntimeSha256Digest sha{};
   if (!runtime_sha256_bytes({reinterpret_cast<const std::uint8_t*>(initial.data()),
@@ -39,7 +40,12 @@ std::string inputs(const fs::path& root, const std::vector<std::string>& args) {
   std::string text = R"({"schema":1,"initial_sha256":")";
   text += sha.data();
   text += R"(","files":{)";
-  bool comma = false;
+  if (!field.empty()) {
+    if (!runtime_sha256_file(root/"initial.gas",sha) || field!=sha.data())
+      throw std::invalid_argument("invalid initial gas file or digest");
+    text += R"("initial.gas":")" + field + R"(")";
+  }
+  bool comma = !field.empty();
   for (const auto* file : {"material.json", "mechanism.yaml", "case.json",
                            "supersonic.json", "thermophysics.d", "axes.dat",
                            "fluid.d", "liquid.asset"}) {

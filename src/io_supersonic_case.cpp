@@ -8,6 +8,7 @@
 #ifndef HUNDUN_AMREX_RUNNER
 #include "io_case_files_detail.hpp"
 #include "mesh_mask_detail.hpp"
+#include "io_gas_field_detail.hpp"
 #endif
 #include "supersonic_face_detail.hpp"
 #include "thermo_input_detail.hpp"
@@ -432,7 +433,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
 }
 
 #if !defined(HUNDUN_AMREX_RUNNER)
-Status initialize_gas(GasRun& a) {
+Status initialize_gas(GasRun& a,const std::filesystem::path* field) {
   auto& c=a.input;
   const auto b=a.patch.begin, n=a.patch.cells;
   const auto ns=c.gas.thermo().independent_species_count();
@@ -461,6 +462,16 @@ Status initialize_gas(GasRun& a) {
   a.ledger.roundoff.resize(a.ledger.boundary.size()+1+a.ledger.production.size());
   if(!c.solids.empty()) {
     const auto status=label_gas_cells(a);
+    if(!status) return status;
+  }
+  if(field) {
+    const GasFieldPatch local{c.mesh.exact_cells,b,n};
+    const auto status=read_gas_field(*field,local,ns,[&](Int3 id,const GasFieldPoint& q) {
+      auto& dst=a.states[local.index(id)];
+      const auto converted=c.gas.conserve({q.p,q.t,q.u,q.y},dst);
+      if(!converted) return converted;
+      return q.consistent(dst.density,dst.energy_density)?Status{}:kInitialGasField;
+    });
     if(!status) return status;
   }
   if(c.velocity_file.empty()) integrate_gas(a,a.ledger.initial);

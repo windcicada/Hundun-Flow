@@ -41,7 +41,7 @@ Status run_tokens(const std::filesystem::path& file, const std::string& case_roo
   std::size_t idx,max;
   yyjson_val *key,*value;
   const std::set<std::string> allowed{"mode","steps","end_time","output","restart","output_interval",
-      "restart_interval","monitor_interval","diagnostics_interval","max_dt","initial_state","initial_regions","visit_format"};
+      "restart_interval","monitor_interval","diagnostics_interval","max_dt","initial_state","initial_regions","initial_field","visit_format"};
   yyjson_obj_foreach(root,idx,max,key,value) {
     const std::string name(yyjson_get_str(key),yyjson_get_len(key));
     if(!allowed.count(name) || !keys.insert(name).second)
@@ -112,6 +112,13 @@ Status run_tokens(const std::filesystem::path& file, const std::string& case_roo
     tokens.push_back(option);tokens.push_back(out.str());
     return {};
   };
+  if(auto* v=yyjson_obj_get(root,"initial_field")) {
+    std::string digest;
+    if(mode!="new" || keys.count("initial_regions") || !string_value(v,digest)
+       || digest.size()!=64 || digest.find_first_not_of("0123456789abcdef")!=std::string::npos)
+      return {StatusCode::invalid_case,kRunInput};
+    tokens.insert(tokens.end(),{"--initial-field",digest});
+  }
   if(auto* v=yyjson_obj_get(root,"initial_state")) {
     auto status=append_initial(v,"--initial-state",5);
     if(!status) return status;

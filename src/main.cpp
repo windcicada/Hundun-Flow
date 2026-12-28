@@ -565,6 +565,9 @@ int main(int argc, char* argv[]) {
         hundun::DriverInitialState initial;
         parsed = initial_state(argv[index - 1], initial_values, initial);
         if (parsed) options.initial_state = initial;
+      } else if (flag == "--initial-field" && options.initial_field.empty()) {
+        parsed = value.size()==64 && value.find_first_not_of("0123456789abcdef")==std::string_view::npos;
+        if (parsed) options.initial_field = value;
       } else if (flag == "--initial-region" && regions.size() < 256U) {
         regions.emplace_back();
         parsed = initial_region(argv[index - 1], regions.back());

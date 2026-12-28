@@ -97,6 +97,9 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
     initial_contract = detail::product_mix(
         initial_contract,
         product_double_bits(initial.transported_scalars.data[index]));
+  const bool supplied=initial.gas_field_root!=nullptr;
+  const bool varying=supplied || initial.regions.size;
+  if (supplied) initial_contract=detail::product_mix(initial_contract,0x4741534649454c44ULL);
   if (initial.regions.size) {
     status = plan_detail::initial_regions(product, initial, initial_contract);
     status = product.reductions.consensus(status);
@@ -197,11 +200,11 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
                              static_cast<std::size_t>(product.patch.cells.y) *
                                  z)] != 0U)
           volume_or_mass +=
-              (initial.regions.size ? initial_density.unchecked({x,y,z},0) : 1.0) *
+              (varying ? initial_density.unchecked({x,y,z},0) : 1.0) *
               dx.data[static_cast<std::size_t>(product.patch.begin.x + x)] *
               dy.data[static_cast<std::size_t>(product.patch.begin.y + y)] *
               dz.data[static_cast<std::size_t>(product.patch.begin.z + z)];
-  const double local_mass = initial.regions.size ? volume_or_mass : thermo.rho * volume_or_mass;
+  const double local_mass = varying ? volume_or_mass : thermo.rho * volume_or_mass;
   double global_mass = 0.0;
   status = product.reductions.checked_sum({&local_mass, 1U},
                                           {&global_mass, 1U});
@@ -397,34 +400,37 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
   status = product.phi_workspace.workspace_view(0U, 1U, mechanical_flux);
   status = product.reductions.consensus(status);
   if (!status) return status;
-  const auto face_density = [&](CartesianAxis axis, Int3 right) {
-    if (!initial.regions.size) return thermo.rho;
+  const auto mass_speed = [&](CartesianAxis axis, Int3 right, double nominal) {
+    if (!varying) return thermo.rho*nominal;
     Int3 left = right;
     const auto normal = axis == CartesianAxis::x ? left.x-- :
                         axis == CartesianAxis::y ? left.y-- : left.z--;
-    return detail::interpolate_face(product.equations.kernels(), axis, normal,
-                                    initial_density.unchecked(left,0),
-                                    initial_density.unchecked(right,0));
+    const double density=detail::interpolate_face(product.equations.kernels(),axis,normal,
+                         initial_density.unchecked(left,0),initial_density.unchecked(right,0));
+    if (!supplied) return density*nominal;
+    const auto d=axis==CartesianAxis::x?0:axis==CartesianAxis::y?1:2;
+    return density*detail::interpolate_face(product.equations.kernels(),axis,normal,
+                   initial_velocity.unchecked(left,d),initial_velocity.unchecked(right,d));
   };
   for (std::int32_t z = 0; z < mechanical_flux.x.extents.z; ++z)
     for (std::int32_t y = 0; y < mechanical_flux.x.extents.y; ++y)
       for (std::int32_t x = 0; x < mechanical_flux.x.extents.x; ++x)
         mechanical_flux.x.unchecked({x, y, z}) =
-            face_density(CartesianAxis::x, {x,y,z}) * initial.velocity.x *
+            mass_speed(CartesianAxis::x, {x,y,z},initial.velocity.x) *
             dy.data[static_cast<std::size_t>(product.patch.begin.y + y)] *
             dz.data[static_cast<std::size_t>(product.patch.begin.z + z)];
   for (std::int32_t z = 0; z < mechanical_flux.y.extents.z; ++z)
     for (std::int32_t y = 0; y < mechanical_flux.y.extents.y; ++y)
       for (std::int32_t x = 0; x < mechanical_flux.y.extents.x; ++x)
         mechanical_flux.y.unchecked({x, y, z}) =
-            face_density(CartesianAxis::y, {x,y,z}) * initial.velocity.y *
+            mass_speed(CartesianAxis::y, {x,y,z},initial.velocity.y) *
             dx.data[static_cast<std::size_t>(product.patch.begin.x + x)] *
             dz.data[static_cast<std::size_t>(product.patch.begin.z + z)];
   for (std::int32_t z = 0; z < mechanical_flux.z.extents.z; ++z)
     for (std::int32_t y = 0; y < mechanical_flux.z.extents.y; ++y)
       for (std::int32_t x = 0; x < mechanical_flux.z.extents.x; ++x)
         mechanical_flux.z.unchecked({x, y, z}) =
-            face_density(CartesianAxis::z, {x,y,z}) * initial.velocity.z *
+            mass_speed(CartesianAxis::z, {x,y,z},initial.velocity.z) *
             dx.data[static_cast<std::size_t>(product.patch.begin.x + x)] *
             dy.data[static_cast<std::size_t>(product.patch.begin.y + y)];
   const std::array<FaceFieldView, 3U> mechanical_flux_fields{
@@ -481,7 +487,7 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
             initial_velocity_with_ghosts.unchecked(left, component),
             initial_velocity_with_ghosts.unchecked(right, component));
         const double value =
-            (initial.regions.size ? initial_density.unchecked(owner,0) : thermo.rho) * velocity_face *
+            (varying ? initial_density.unchecked(owner,0) : thermo.rho) * velocity_face *
             detail::face_area(product.equations.kernels(), axis, face_cell);
         if (!std::isfinite(velocity_face) || !std::isfinite(value)) {
           status = {StatusCode::numerical_failure, kProductBinding};
@@ -546,92 +552,97 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
           RevisionToken{1U}, std::memory_order_acq_rel) +
       RevisionToken{1U};
   fresh_diagnostic.immersed = product.topology.has_value();
-  fresh_diagnostic.projection_attempted = product.topology.has_value();
+  fresh_diagnostic.projection_attempted = !supplied && product.topology.has_value();
   fresh_diagnostic.no_ibm_bypassed = !product.topology.has_value();
   if (product.fresh_projection.has_value())
     fresh_diagnostic.red_plan = product.fresh_projection->red().plan;
 #endif
-  if (status) {
-    RevisionToken fresh_state = detail::product_mix(
-        product.fingerprint, initial_density.revision);
-    for (const FieldView layer : initial_velocity_layers)
-      fresh_state = detail::product_mix(fresh_state, layer.revision);
-    fresh_state = detail::product_mix(fresh_state, initial_flux.revision);
-    if (fresh_state == 0U) fresh_state = 1U;
-    const FreshStartKinematicProjectionInput fresh_input{
-        initial_density,
-        as_const(initial_velocity_layers[0U]),
-        as_const(initial_velocity_layers[1U]),
-        as_const(initial_velocity_layers[2U]),
-        as_const(initial_flux),
-        fresh_state};
-    status = product.fresh_projection->prepare(fresh_input, fresh_prepared);
+  // A supplied compressible state already carries the physical divergence.
+  // Enforcing a steady, divergence-free cold velocity here would remove its
+  // expansion. Keep the boundary/solid face closure and history audits.
+  if (!supplied) {
+    if (status) {
+      RevisionToken fresh_state = detail::product_mix(
+          product.fingerprint, initial_density.revision);
+      for (const FieldView layer : initial_velocity_layers)
+        fresh_state = detail::product_mix(fresh_state, layer.revision);
+      fresh_state = detail::product_mix(fresh_state, initial_flux.revision);
+      if (fresh_state == 0U) fresh_state = 1U;
+      const FreshStartKinematicProjectionInput fresh_input{
+          initial_density,
+          as_const(initial_velocity_layers[0U]),
+          as_const(initial_velocity_layers[1U]),
+          as_const(initial_velocity_layers[2U]),
+          as_const(initial_flux),
+          fresh_state};
+      status = product.fresh_projection->prepare(fresh_input, fresh_prepared);
 #if defined(HUNDUN_ENABLE_TEST_ACCESS)
+      if (status)
+        fresh_diagnostic.prepared_lineage = fresh_prepared.lineage();
+#endif
+    }
     if (status)
-      fresh_diagnostic.prepared_lineage = fresh_prepared.lineage();
-#endif
-  }
-  if (status)
-    status = product.fresh_projection->solve(fresh_prepared, fresh_solved,
-                                             &runtime.resources);
+      status = product.fresh_projection->solve(fresh_prepared, fresh_solved,
+                                               &runtime.resources);
 #if defined(HUNDUN_ENABLE_TEST_ACCESS)
-  if (status) {
-    fresh_diagnostic.solve = fresh_solved.result();
-    fresh_diagnostic.solved_lineage = fresh_solved.lineage();
-  }
+    if (status) {
+      fresh_diagnostic.solve = fresh_solved.result();
+      fresh_diagnostic.solved_lineage = fresh_solved.lineage();
+    }
 #endif
-  if (status)
-    status = product.fresh_projection->audit(fresh_solved, fresh_candidate);
+    if (status)
+      status = product.fresh_projection->audit(fresh_solved, fresh_candidate);
 #if defined(HUNDUN_ENABLE_TEST_ACCESS)
-  if (status) {
-    fresh_diagnostic.audited = true;
-    fresh_diagnostic.candidate_lineage = fresh_candidate.lineage();
-    fresh_diagnostic.initial_continuity_maximum =
-        fresh_candidate.initial_continuity_maximum();
-    fresh_diagnostic.final_continuity_maximum =
-        fresh_candidate.final_continuity_maximum();
-    fresh_diagnostic.continuity_limit =
-        1.0e-12 + 1.0e-10 *
-                       fresh_candidate.initial_continuity_maximum();
-  }
-  if (status && g_fresh_initialization_poison_armed.exchange(
-                    false, std::memory_order_acq_rel)) {
-    int rank = -1;
-    if (MPI_Comm_rank(runtime.communicator, &rank) != MPI_SUCCESS) {
-      status = {StatusCode::mpi_failure, kProductCollective};
-    } else if (rank == g_fresh_initialization_poison_rank.load(
-                           std::memory_order_acquire)) {
-      const auto poison_kind = static_cast<detail::FreshInitializationPoisonKind>(
-          g_fresh_initialization_poison_kind.load(std::memory_order_acquire));
-      if (poison_kind == detail::FreshInitializationPoisonKind::velocity) {
-        FieldView poisoned;
-        status = product.layers.runtime_view(
-            FieldLifetime::persistent_workspace,
-            product.fields.pressure_energy_candidate_velocity, poisoned);
-        if (status) {
-          double& value = poisoned.unchecked({0, 0, 0}, 0U);
-          value = std::nextafter(value,
-                                 std::numeric_limits<double>::infinity());
-        }
-      } else {
-        FaceFluxView poisoned;
-        status = product.phi_workspace.workspace_view(
-            2U, initial_flux.revision, poisoned);
-        if (status) {
-          double& value = poisoned.x.unchecked({0, 0, 0});
-          value = std::nextafter(value,
-                                 std::numeric_limits<double>::infinity());
+    if (status) {
+      fresh_diagnostic.audited = true;
+      fresh_diagnostic.candidate_lineage = fresh_candidate.lineage();
+      fresh_diagnostic.initial_continuity_maximum =
+          fresh_candidate.initial_continuity_maximum();
+      fresh_diagnostic.final_continuity_maximum =
+          fresh_candidate.final_continuity_maximum();
+      fresh_diagnostic.continuity_limit =
+          1.0e-12 + 1.0e-10 *
+                         fresh_candidate.initial_continuity_maximum();
+    }
+    if (status && g_fresh_initialization_poison_armed.exchange(
+                      false, std::memory_order_acq_rel)) {
+      int rank = -1;
+      if (MPI_Comm_rank(runtime.communicator, &rank) != MPI_SUCCESS) {
+        status = {StatusCode::mpi_failure, kProductCollective};
+      } else if (rank == g_fresh_initialization_poison_rank.load(
+                             std::memory_order_acquire)) {
+        const auto poison_kind = static_cast<detail::FreshInitializationPoisonKind>(
+            g_fresh_initialization_poison_kind.load(std::memory_order_acquire));
+        if (poison_kind == detail::FreshInitializationPoisonKind::velocity) {
+          FieldView poisoned;
+          status = product.layers.runtime_view(
+              FieldLifetime::persistent_workspace,
+              product.fields.pressure_energy_candidate_velocity, poisoned);
+          if (status) {
+            double& value = poisoned.unchecked({0, 0, 0}, 0U);
+            value = std::nextafter(value,
+                                   std::numeric_limits<double>::infinity());
+          }
+        } else {
+          FaceFluxView poisoned;
+          status = product.phi_workspace.workspace_view(
+              2U, initial_flux.revision, poisoned);
+          if (status) {
+            double& value = poisoned.x.unchecked({0, 0, 0});
+            value = std::nextafter(value,
+                                   std::numeric_limits<double>::infinity());
+          }
         }
       }
     }
-  }
 #endif
-  status = product.reductions.consensus(status);
-  if (status)
-    status = product.fresh_projection->commit(
-        fresh_candidate,
-        {initial_velocity_layers.data(), initial_velocity_layers.size()},
-        initial_flux);
+    status = product.reductions.consensus(status);
+    if (status)
+      status = product.fresh_projection->commit(
+          fresh_candidate,
+          {initial_velocity_layers.data(), initial_velocity_layers.size()},
+          initial_flux);
+  }
   // Projection may update pressure-outlet faces and their owner velocity.
   // Replay the exact same physical closure against that committed U/phi
   // candidate and require a bit-stable fixed point before either becomes
@@ -713,6 +724,12 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
     }
   }
 #endif
+  if (supplied) {
+    status=product.reductions.consensus(status);
+    if (status) status=plan_detail::report_imported_gas(
+        runtime.communicator,product.patch.begin,product.patch.cells,dx,dy,dz,active,
+        initial.pressure_reference,initial_density,initial_velocity,inlet_pressure,initial_enthalpy);
+  }
   if (status)
     status = runtime.final_flux_writer.initialize_committed(
         product.final_flux, as_const(initial_flux));

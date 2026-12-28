@@ -60,9 +60,11 @@ Status ProductDriver::Impl::initialize_common_fields(
     if (!(status = product.layers.view(role, product.fields.velocity, field)))
       break;
     fill_field(field, {velocity.data(), velocity.size()});
+    boxes.velocity(field);
     if (!(status = product.layers.view(role, product.fields.pressure, field)))
       break;
     fill_field(field, 0.0);
+    boxes.gauge(field);
     if (!(status = product.layers.view(role, product.fields.enthalpy, field)))
       break;
     seed(field, [&](const auto& g) { return g.enthalpy; });
@@ -199,9 +201,14 @@ Status ProductDriver::Impl::initialize_common_fields(
   if (status)
     status = fill_runtime(
         product.fields.pressure_energy_delta_temperature, 0.0);
-  if (status)
-    status = fill_runtime(product.fields.pressure_energy_candidate_pressure,
-                          0.0);
+  if (status) {
+    FieldView pressure;
+    status=bind_runtime(product.fields.pressure_energy_candidate_pressure,pressure);
+    if(status) {
+      fill_field(pressure,0.);
+      boxes.gauge(pressure);
+    }
+  }
   if (status)
     status = fill_runtime(
         product.fields.pressure_energy_candidate_pressure_correction, 0.0);
@@ -295,7 +302,10 @@ Status ProductDriver::Impl::initialize_common_fields(
   if (status) {
     status = vector_runtime_view_for_write(product.fields.h_by_a,
                                            vector_field);
-    if (status) fill_field(vector_field, {velocity.data(), velocity.size()});
+    if (status) {
+      fill_field(vector_field,{velocity.data(),velocity.size()});
+      boxes.velocity(vector_field);
+    }
   }
   if (status) {
     status = vector_runtime_view_for_write(product.fields.pressure_gradient,
@@ -306,7 +316,10 @@ Status ProductDriver::Impl::initialize_common_fields(
   if (status) {
     status = vector_runtime_view_for_write(
         product.fields.pressure_energy_candidate_velocity, vector_field);
-    if (status) fill_field(vector_field, {velocity.data(), velocity.size()});
+    if (status) {
+      fill_field(vector_field,{velocity.data(),velocity.size()});
+      boxes.velocity(vector_field);
+    }
   }
   if (status) {
     status = vector_runtime_view_for_write(
@@ -326,7 +339,7 @@ Status ProductDriver::Impl::initialize_common_fields(
       fill_field(vector_field, {zero_gradient.data(), zero_gradient.size()});
     }
   }
-  return status;
+  return boxes.valid ? status : detail::kInitialGasField;
 }
 
 BoundaryResolvedValues ProductDriver::Impl::resolved_boundary_values() const noexcept {

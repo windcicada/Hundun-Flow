@@ -2,6 +2,7 @@
 #pragma once
 
 #include "data_driver_detail.hpp"
+#include "io_gas_field_detail.hpp"
 
 namespace hundun::plan_detail {
 
@@ -81,10 +82,83 @@ struct InitialBoxes {
   std::array<std::int64_t,3> cells{};
   std::array<bool,3> periodic{};
 
+  detail::GasFieldPatch patch{};
+  struct Imported {
+    InitialGas gas{};
+    Real3 velocity{};
+    double gauge{};
+  };
+  mutable bool valid{true};
+  std::vector<Imported> imported;
+  std::vector<double> mass;
+
+  template<class Product>
+  Status prepare_field(Product& p,const DriverInitialState& start) noexcept try {
+    const auto ns=start.transported_scalars.size;
+    if(!ns || regions.size || p.esf.enabled() || (!p.material && !p.reaction.interval_enabled()) ||
+       p.boundary.pressure_reference()!=PressureReferenceKind::boundary_absolute ||
+       std::any_of(p.fields.scalar_roles.begin(),p.fields.scalar_roles.end(),
+          [](auto role){return role!=TransportedScalarRole::species;}))
+      return detail::kInitialGasField;
+    FieldView rho;
+    const auto bound=p.layers.view(StateRole::accepted_n,p.fields.rho,rho);
+    if(!bound) return bound;
+    patch={{int(cells[0]),int(cells[1]),int(cells[2])},begin,rho.interior,rho.ghosts,periodic};
+    const auto count=patch.count();
+    if(count>mass.max_size()/ns) return detail::kInitialGasField;
+    imported.resize(count);
+    mass.resize(count*ns);
+    return detail::read_gas_field(*start.gas_field_root,patch,ns,
+      [&](Int3 index,const detail::GasFieldPoint& q) {
+        const auto i=patch.index(index);
+        auto& cell=imported[i];
+        auto* y=mass.data()+ns*i;
+        std::copy_n(q.y.data,ns,y);
+        const Span<const double> composition{y,ns};
+        cell.velocity=q.u;
+        cell.gauge=q.p-start.pressure_reference;
+        auto local=start;
+        local.pressure_reference=q.p;
+        local.velocity=q.u;
+        const auto status=initial_gas(p,local,q.t,composition,composition,cell.gas);
+        if(!status) return status;
+        const double density=cell.gas.thermo.rho;
+        return q.consistent(density,q.total(density,cell.gas.enthalpy))
+                 ? Status{}:detail::kInitialGasField;
+      });
+  } catch(...) {return detail::kInitialGasField;}
+
+  template<class Action>
+  void apply(FieldView f,Action assign) const noexcept {
+    if(imported.empty()) return;
+    const auto g=f.ghosts, n=f.interior;
+    if(g.x>patch.halo.x || g.y>patch.halo.y || g.z>patch.halo.z ||
+       n.x!=patch.n.x || n.y!=patch.n.y || n.z!=patch.n.z) {
+      valid=false;
+      return;
+    }
+    for(int z=-g.z;z<n.z+g.z;++z) for(int y=-g.y;y<n.y+g.y;++y)
+      for(int x=-g.x;x<n.x+g.x;++x) {
+        const Int3 q{x,y,z};
+        const auto& cell=imported[patch.index(q)];
+        if(cell.gas.scalars.data) assign(q,cell);
+      }
+  }
+  void gauge(FieldView f) const noexcept {
+    apply(f,[&](Int3 i,const Imported& c){f.unchecked(i,0)=c.gauge;});
+  }
+  void velocity(FieldView f) const noexcept {
+    apply(f,[&](Int3 i,const Imported& c){
+      f.unchecked(i,0)=c.velocity.x;
+      f.unchecked(i,1)=c.velocity.y;
+      f.unchecked(i,2)=c.velocity.z;
+    });
+  }
+
   template<class Product>
   Status prepare(Product& p, const DriverInitialState& start) noexcept {
     regions = start.regions;
-    if (regions.size == 0) return {};
+    if (regions.size == 0 && !start.gas_field_root) return {};
     begin = p.patch.begin;
     cells = {std::int64_t(p.geometry.x().widths().size),
              std::int64_t(p.geometry.y().widths().size),
@@ -95,6 +169,7 @@ struct InitialBoxes {
         return {StatusCode::invalid_plan, kProductBinding};
       periodic[d] = face->periodic;
     }
+    if (start.gas_field_root) return prepare_field(p,start);
     for (std::size_t i = 0; i < regions.size; ++i) {
       const auto& r = regions.data[i];
       const Span<const double> species{r.transported_scalars.data(),r.transported_scalars.size()};
@@ -106,6 +181,7 @@ struct InitialBoxes {
 
   template<class Property>
   void overlay(FieldView field, Property value) const noexcept {
+    apply(field,[&](Int3 i,const Imported& c){field.unchecked(i,0)=value(c.gas);});
     for (std::size_t i = 0; i < regions.size; ++i)
       fill(field, regions.data[i], value(gas[i]));
   }
@@ -137,4 +213,30 @@ struct InitialBoxes {
     });
   }
 };
+
+inline Status report_imported_gas(MPI_Comm comm,Int3 begin,Int3 cells,
+                                  Span<const double> dx,Span<const double> dy,Span<const double> dz,
+                                  Span<const std::uint8_t> fluid,double reference,
+                                  ConstFieldView rho,ConstFieldView u,
+                                  ConstFieldView gauge,ConstFieldView h) noexcept {
+  std::array<long double,5> total{};
+  std::size_t i{};
+  for(int z=0;z<cells.z;++z) for(int y=0;y<cells.y;++y) for(int x=0;x<cells.x;++x,++i) {
+    if(fluid.size && !fluid.data[i]) continue;
+    const Int3 cell{x,y,z};
+    const long double v=dx.data[begin.x+x]*dy.data[begin.y+y]*dz.data[begin.z+z];
+    const auto m=v*rho.unchecked(cell,0);
+    total[0]+=m;
+    double kinetic=0.;
+    for(std::uint8_t k=0;k<3;++k) {
+      const double speed=u.unchecked(cell,k);
+      total[k+1]+=m*speed;
+      kinetic+=.5*speed*speed;
+    }
+    total[4]+=m*(h.unchecked(cell,0)+kinetic)-v*(reference+gauge.unchecked(cell,0));
+  }
+  std::array<double,5> values{};
+  std::copy(total.begin(),total.end(),values.begin());
+  return detail::gas_field_totals(comm,values.data());
+}
 }  // namespace hundun::plan_detail

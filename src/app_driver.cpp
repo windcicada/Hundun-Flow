@@ -536,7 +536,7 @@ static Status run_application(MPI_Comm communicator,
   // Check once before filesystem/product work; do not add hot halo checks.
   std::uint64_t end_time_bits{};
   std::memcpy(&end_time_bits,&options.end_time,sizeof(end_time_bits));
-  const std::array<std::uint64_t, 25U> control{{
+  const std::array<std::uint64_t, 26U> control{{
       options.steps, options.output_interval, options.restart_interval,
       options.restart_directory.empty() ? 0U : 1U,
       static_cast<std::uint64_t>(options.restart_storage_compatibility),
@@ -548,7 +548,7 @@ static Status run_application(MPI_Comm communicator,
       options.spray_prefix ? 1U : 0U, options.spray_volume_control ? 1U : 0U, options.acoustic ? 1U : 0U,
       options.radiation_outlet ? 1U : 0U, options.mean_outlet ? 1U : 0U, options.reuse_amg ? 1U : 0U, options.use_cuda ? 1U : 0U,
       options.resident_cuda ? 1U : 0U, options.isentropic_outlet ? 1U : 0U,
-      options.conservative_pdf ? 1U : 0U}};
+      options.conservative_pdf ? 1U : 0U, options.initial_field.empty() ? 0U : 1U}};
   auto minimum = control, maximum = control;
   const int min_status = MPI_Allreduce(MPI_IN_PLACE, minimum.data(),
       static_cast<int>(minimum.size()), MPI_UINT64_T, MPI_MIN, communicator);
@@ -607,6 +607,20 @@ static Status run_application(MPI_Comm communicator,
         ApplicationService::validate_run_directories(options.restart_source_case,
             options.run_directory, options.source_root));
   if (!status) return status;
+  // Fresh gas input is checked once by the root during start/resume.
+  // A raw filename without its prepared species and grid is insufficient.
+  if (!options.initial_field.empty()) {
+    constexpr std::string_view key=R"("initial.gas":")";
+    const auto pos=run.case_inputs.find(key);
+    if (run.mode==detail::SolverMode::coast || options.initial_field.size()!=64 ||
+        (!rank && (pos==std::string_view::npos ||
+                   run.case_inputs.substr(pos+key.size(),64)!=options.initial_field))) {
+      if (!rank) std::fprintf(stderr,"INITIAL_FIELD requires managed start or resume and verified inputs\n");
+      status={StatusCode::invalid_case,kApplicationInput};
+    }
+    status=detail::output_collective_status(communicator,status);
+    if (!status) return status;
+  }
   // Root alone expanded the physical input record. Publish it once, before
   // a solver can emit any rows or frames. All ranks check the publication.
   if (!rank && !run.case_inputs.empty())
@@ -732,6 +746,7 @@ static Status run_application(MPI_Comm communicator,
       }
     }
     status = detail::output_collective_status(communicator, status);
+    if (!options.initial_field.empty()) initial.gas_field_root=&options.case_root;
     if (status) status = driver.initialize(initial);
   }
   if (!status) return status;

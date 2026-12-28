@@ -188,6 +188,9 @@ def adapt(source, folder):
     elif "file" in case.get("obstacles", {}):
         obj = case["obstacles"]
         obj["file"] = str((source.parent / obj["file"]).resolve(strict=True))
+    if "initial_field" in case:
+        field = case["initial_field"]
+        field["file"] = str((source.parent / field["file"]).resolve(strict=True))
     if "initial_zones" in case:
         if "initial_regions" in case or ("obstacles" in case and fluid is None):
             raise ValueError("initial_zones needs mesh-defined regions and solids")

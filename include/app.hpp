@@ -41,6 +41,8 @@ struct DriverInitialState {
   Span<const double> transported_scalars{};
   double start_time{};
   Span<const DriverInitialRegion> regions{};
+  // Borrowed directory of a prepared SI gas field, used on a fresh start.
+  const std::filesystem::path* gas_field_root{};
 };
 
 // Seed a uniform inlet composition when all prescribed inflows agree.
@@ -110,6 +112,7 @@ struct ApplicationRunOptions {
   bool resident_cuda{}; // explicit single-GPU resident JL4 path, exclusive with use_cuda
   bool isentropic_outlet{}; // CPU, local characteristic tangent with signed return flow
   bool conservative_pdf{}; // JL4 CPU, transport the physical PDF mean with the pressure flux
+  std::string_view initial_field{}; // verified gas digest for managed start and resume
 };
 
 inline constexpr std::size_t kNumericalFailureMassFractionCapacity = 64U;

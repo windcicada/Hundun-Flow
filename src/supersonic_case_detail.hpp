@@ -178,7 +178,7 @@ struct GasRun {
 };
 
 Status read_gas_case(const std::filesystem::path& root, GasCase& input);
-Status initialize_gas(GasRun& run);
+Status initialize_gas(GasRun& run,const std::filesystem::path* field=nullptr);
 #if defined(HUNDUN_AMREX)
 Status initialize_amrex(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&);
 Status advance_amrex(GasRun&,double,std::uint64_t);

@@ -458,7 +458,7 @@ Setup read_setup(const Path& input,const Path& staging) {
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
           only_keys(root,{"units","solver","mechanism","chemistry","mesh","streams",
-                          "initial","initial_regions","boundaries","split_inlets","transport","pressure","spray","amr","run","obstacles","turbulence"}) &&
+                          "initial","initial_regions","initial_field","boundaries","split_inlets","transport","pressure","spray","amr","run","obstacles","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   const auto route=label(root,"solver");
@@ -556,6 +556,8 @@ Setup read_setup(const Path& input,const Path& staging) {
     }
   }
   startup(s,gas);
+  if (auto* v=yyjson_obj_get(root,"initial_field"))
+    prepare_initial_field(v,input.parent_path(),staging,s);
   return s;
 }
 

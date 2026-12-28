@@ -127,6 +127,11 @@ struct Setup {
   std::map<std::string, Stream> streams;
   std::map<std::string, Premix> premixes;
   std::vector<double> oxygen_demand; // kmol of O atoms per kg, transport order
+  struct {
+    std::string source, inputs, digest;
+    std::uint64_t step{};
+    double time{},energy{};
+  } field;
   State initial;
   std::vector<Region> regions;
   Startup startup;
@@ -151,6 +156,7 @@ struct Setup {
 };
 
 using Path=std::filesystem::path;
+void prepare_initial_field(yyjson_val*,const Path&,const Path&,Setup&);
 void prepare_mixtures(Setup& s,const portable::GasIdentity& gas);
 void prepare_inlets(const CartesianMeshSpec& mesh,Setup& setup,
                     std::string_view fluid={});
