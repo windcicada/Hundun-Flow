@@ -288,6 +288,16 @@ python3 -B tools/gas_intervals.py run-h2/live/balance.csv run-h2/result/sources.
 
 这是可复现的短时数值检查。马赫数覆盖指同一时刻不同位置的状态。沿程物理精度、网格收敛和单条轨迹的双向跨声速需分别核验。
 
+### 切换燃料和机理
+
+[甲烷检查](../tests/numerical/gas_methane.py)使用同一 CPU 可执行程序和 Cantera 的 53 物种 `gri30.yaml`。先让 400 K 的纯乙烯通过一次实际输运，再检查甲烷、氧气、氮气与 OH 的非均匀反应层。最初的 OH 在诱导期很快消耗，CH₃ 仍有明显空间差异。这组输入按 OH 和 CH₃ 共同标记网格。两个物种的参考质量分数均取 0.002，其他算例应按实际变化量选取。
+
+```sh
+python3 -B tests/numerical/gas_methane.py build-amr/hundun build-amr/amr_view /path/to/gri30.yaml --launcher mpiexec --work run-ch4
+```
+
+两进程推进 8 步，从第 4 步写出的检查点换一进程恢复。核对甲烷耗量、瞬时源、组分顺序和闭合、两层覆盖、随机场历史及收支。末步仍可处于净吸热阶段。已消耗燃料不能单独作为点火判据。
+
 ### 周期反应流的双向跨声速
 
 [质量位置检查](../tests/numerical/gas_transition.py)使用上述 CPU 构建和同一机理，始终采用 `solver=all_speed`、MUSCL、定容反应及动态两层网格。周期流道初始温度和组分均匀，给定向右平移速度和局部正压扰动。五条固定质量标签的速度、声速、马赫数和温压写入 `trajectory.csv`。主标签初始位置为 16.5 倍父格间距。判定要求同一标签先处于亚声速、再出现明确的超声速区间、最后回到亚声速。
