@@ -26,11 +26,13 @@ void read_coast_manifest(CoastBlock& a,Path source,CaseConfig& c) {
     int x{},z{},sweeps{};
     std::string id;
     if (!(restart>>id>>x>>z>>c.step>>c.time>>sweeps) ||
-        (id!=a.manifest_kind() && !(a.isentropic_outlet && id==a.restart_kind())) ||
+        (id!=a.manifest_kind() && !((a.isentropic_outlet || a.conservative_pdf) && id==a.restart_kind())) ||
         x!=a.blocks_x || z!=a.blocks_z || sweeps!=c.sweeps)
       throw std::runtime_error("incompatible COAST checkpoint");
     if (id!=a.manifest_kind() && !a.rank)
-      std::printf("OUTLET_TRANSFER source=%s destination=%s step=%d\n",id.c_str(),a.manifest_kind(),c.step);
+      std::printf("%s source=%s destination=%s step=%d\n",
+                  a.conservative_pdf ? "PDF_TRANSFER" : "OUTLET_TRANSFER",
+                  id.c_str(),a.manifest_kind(),c.step);
     if (restart>>std::ws && !restart.eof()) {
       // The spray deck uses directed Decomp ranges, not Cartesian slabs.
       int partitions=x*z;

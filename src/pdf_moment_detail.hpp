@@ -13,6 +13,10 @@ namespace hundun::detail {
 
 using MomentCell=PdfState<7,4>;
 
+struct CoastBlock;
+struct ReactingFields;
+bool align_moment(CoastBlock&,const ReactingFields&,const MomentCell::Moles&,float&);
+
 // Project four equally weighted fields onto a prescribed mean in kmol/kg and J/kg.
 // For each independent species the least-change nonnegative projection is
 // x_i = max(y_i - shift, 0), with sum(x_i) = 4 * target. The enthalpy

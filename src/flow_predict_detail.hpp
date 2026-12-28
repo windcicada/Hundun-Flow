@@ -125,6 +125,7 @@ bool update_inlet(View& a, const double* weight, const PdfRecovery<JlSpecies::co
   auto *rho = a.f("rho"), *bar = a.f("rhobar"), *temperature = a.f("temp");
   auto *pnow = a.f("p"), *pold = a.f("pold");
   auto *field_t = a.f("field_temperature"), *field_rho = a.f("field_density");
+  if (a.conservative_pdf) a.inlet_kinetic.clear();
   a.each([&](int p,int,int,int) {
     if (!owner[p]) return;
     // Keep the prescribed flux separate from the incoming transport flux.
@@ -137,6 +138,13 @@ bool update_inlet(View& a, const double* weight, const PdfRecovery<JlSpecies::co
       const int cell = p+i*a.n;
       mid[cell] = previous_field[cell] = f[cell] = value;
     };
+    if (a.conservative_pdf) {
+      // The predictor replaces fold as well as f. Account for the actual
+      // cell kinetic energy at the start of the step in the energy balance.
+      double change = -double(velocity)*velocity;
+      for (int j=0;j<3;++j) change+=double(f[p+j*a.n])*f[p+j*a.n];
+      a.inlet_kinetic.emplace_back(p,.5*change);
+    }
     set(0,0.f); set(1,velocity); set(2,0.f);
     // The scalar owner is a fluid cell. Preserve its thermodynamic
     // history when the inlet prescribes the mass crossing the lower face.

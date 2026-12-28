@@ -14,6 +14,7 @@ namespace hundun::detail {
 inline void mechanical_faces(CoastBlock& a,FlowWork& work,const CorrectionGrid& g){
   const int n=a.n;
   const auto *bar=a.f("fbar"),*mu=a.f("visc"),*eddy=a.f("gam_sgs");
+  const CorrectionGrid::Views vertex{a.f("xv"),a.f("yv"),a.f("zv")};
   std::vector<float> tensor(6*n);
   work.box.each(0,[&](const int*,int p,int){
     if(g.flag[p]!=1)return;
@@ -33,7 +34,7 @@ inline void mechanical_faces(CoastBlock& a,FlowWork& work,const CorrectionGrid& 
       const int mark=marks[d*2+b];
       if(mark!=-100 || g.flag[l]!=1 || g.flag[r]!=1)continue;
       const float w=g.weight[d][l];
-      const auto area=g.face_area(d,l,g.corners);
+      const auto area=g.face_area(d,l,vertex);
       double v[3],ke=0.,power=0.;
       for(int i=0;i<3;++i){
         v[i]=w*double(bar[l+i*n])+(1.-w)*bar[r+i*n];
@@ -54,10 +55,58 @@ inline void mechanical_faces(CoastBlock& a,FlowWork& work,const CorrectionGrid& 
 
 inline double projected_mass(const CoastBlock& a,const CorrectionGrid& g,
                              float* const* flux,const double* start,int p,int q){
-  double gain=-double(a.liquid->mass_kg_s[q]);
+  double gain=a.liquid ? -double(a.liquid->mass_kg_s[q]) : 0.;
   for(int d=0;d<3;++d)
     gain+=double(flux[d][p])-flux[d][p+g.stride[d]];
   return start[p]*g.volume[p]+double(a.dt)*gain;
+}
+
+
+// Gas velocity already includes the pressure impulse and imposed inlet values.
+// The outlet carries the final owner's kinetic energy with either sign.
+inline bool gas_work(CoastBlock& a,FlowWork& work,const CorrectionGrid& g,
+                     float* const* flux,const PredictorBoundary& bc) {
+  const auto *start=a.d("acoustic_mass"),*pressure=a.d("pressure_trial");
+  const auto *old=a.f("fold"),*u=a.f("f"),*p0=a.f("pold");
+  auto *adv=a.d("adv_pressure");
+  const int n=a.n;
+  const auto* injector=a.i("inlet");
+  auto kinetic=[](const float* f,int stride) {
+    double val=0.;
+    for(int k=0;k<3;++k)val+=.5*double(f[k*stride])*f[k*stride];
+    return val;
+  };
+  bc.faces([&](int side,int i,int p,int q,int mark) {
+    if(g.flag[p]!=1)return;
+    const int face=side/2*n+(side%2?q:p);
+    if(mark==-1)work.kinetic[face]=float(kinetic(bc.data[side]+bc.fields*i,1));
+    else if(mark==-2)work.kinetic[face]=float(kinetic(u+p,n));
+  });
+  const double supplied=kinetic(a.fuel_patch.data(),1);
+  bool valid=true;
+  flow_each(a,[&](int p,const CorrectionGrid::Marks& marks,const auto&){
+    if(g.flag[p]!=1)return;
+    const double V=g.volume[p],m=projected_mass(a,g,flux,start,p,work.compact(p));
+    if(!(m>0.)){valid=false;return;}
+    double rate=work.stress[p];
+    if(injector[p] && !g.flag[p-a.sy])rate+=supplied*flux[1][p];
+    for(int d=0;d<3;++d)for(int b=0;b<2;++b){
+      const int s=g.stride[d],q=p+(2*b-1)*s;
+      const int label=marks[2*d+b];
+      if(label!=-1 && label!=-2 && (label!=-100 || g.flag[q]!=1))continue;
+      rate+=(1-2*b)*double(flux[d][p+b*s])*work.kinetic[d*n+p+b*s];
+    }
+    const double dK=V*start[p]*kinetic(old+p,n)-m*kinetic(u+p,n);
+    const double dp=pressure[p]-p0[p],factor=work.mixture[p]*V/m;
+    work.response[p]=factor;
+    adv[p]=factor*(dp+(dK+double(a.dt)*rate)/V)-dp;
+    if(!std::isfinite(adv[p]))valid=false;
+  });
+  for(const auto& [p,change]:a.inlet_kinetic) {
+    adv[p]+=work.response[p]*start[p]*change;
+    if(!std::isfinite(adv[p]))valid=false;
+  }
+  return a.minimum(valid?1.f:0.f)>0.f;
 }
 
 // At fixed conservative flux obtain the end mass from continuity.

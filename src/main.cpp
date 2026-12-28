@@ -112,7 +112,7 @@ void usage(int rank) {
               << "  hundun check <case-dir> [--dry-plan]\n"
               << "  hundun run <case-dir> --output <run-dir> --steps <N>"
                  " [--restart <restart-dir>] [--output-interval <N>]"
-                 " [--restart-interval <N>] [--solver-mode strict|coast] [--device cpu|cuda|cuda-resident] [--trace-stages] [--spray-prefix] [--spray-volume-control] [--acoustic [--mean-outlet | --radiation-outlet | --isentropic-outlet] [--reuse-amg]]"
+                 " [--restart-interval <N>] [--solver-mode strict|coast] [--device cpu|cuda|cuda-resident] [--trace-stages] [--spray-prefix] [--spray-volume-control] [--acoustic [--mean-outlet | --radiation-outlet | --isentropic-outlet] [--reuse-amg] [--conservative-pdf]]"
                  " [--visit-format legacy|xml] [--until <time>] [--monitor-interval <N>] [--diagnostics-interval <N>] [--max-dt <seconds>] [--observe-mg-cost]"
                  " [--initial-state p,T,Ux,Uy,Uz[,q...]]"
                  " [--restart-method-recovery] [--restart-source-case <case-dir>]"
@@ -125,6 +125,7 @@ void usage(int rank) {
               << "    max-dt adds an absolute ceiling to adaptive stepping; CFL bounds remain active\n"
               << "    device defaults to cpu. --device cuda requires single-rank JL4 gas, acoustic and IJ\n"
               << "    cuda-resident: native JL4, --solver-mode coast --acoustic, --mean-outlet or --radiation-outlet, one GPU\n"
+              << "    conservative-pdf couples the PDF mean and total energy to projected mass flux (CPU JL4, --acoustic --radiation-outlet)\n"
               << "    reuse-amg reuses the HYPRE IJ preconditioner within an acoustic gas or spray sweep\n"
               << "    isentropic-outlet uses a frozen-composition tangent (acoustic CPU, experimental)\n"
               << "    radiation-outlet uses the current interior and supply (acoustic CPU or cuda-resident)\n"
@@ -424,6 +425,11 @@ int main(int argc, char* argv[]) {
       if (flag == "--observe-mg-cost") {
         parsed = !options.observe_mg_cost;
         options.observe_mg_cost = true;
+        continue;
+      }
+      if (flag == "--conservative-pdf") {
+        parsed = !options.conservative_pdf;
+        options.conservative_pdf = true;
         continue;
       }
       if (flag == "--reuse-amg") {

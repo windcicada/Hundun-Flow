@@ -98,7 +98,7 @@ bool report_exit(CoastBlock& a,bool accepted) {
 // Save the explicit transport of pressure before the first momentum sweep.
 // All corrections start from the same post-chemistry scalar fields.
 bool prepare_storage(CoastBlock& a,FlowWork& work) {
-  if(a.liquid){
+  if(a.liquid || a.conservative_pdf){
     work.mixture.resize(a.n);
     work.response.assign(a.n,1.);
   }
@@ -150,7 +150,7 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
     }
     AcousticState<4> state{};
     if(!acoustic_state(a.acoustic_gas,y,a.back_pressure,old[j],pressure[j],adv[j],state,
-                       a.liquid?work.response[j]:1.)){
+                       work.response.empty()?1.:work.response[j])){
       if(!bad)for(int i=0;i<4;++i) {
         auto& x=y[i];
         double t=300.,cp=0.,err=0.,r0=0.,t0=0.;
@@ -165,7 +165,7 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
           a.rank,j,double(old[j]),pressure[j],adv[j],y[0][7]);
       return;
     }
-    if(a.liquid)work.mixture[j]=state.old_density;
+    if(!work.mixture.empty())work.mixture[j]=state.old_density;
     rho[j]=float(state.density);
     temp[j]=float(state.temperature);
     trial[j]=state.density;
@@ -174,7 +174,7 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
     drhodp[j]=float(state.drhodp);
     drhodt[j]=float((trial[j]-mass[j])/a.dt);
     if(!commit)return;
-    const double w=volume[j]*mass[j];
+    const double w=volume[j]*(a.conservative_pdf ? trial[j] : mass[j]);
     if(a.mean_outlet)stats[6]+=volume[j]*state.drhodp;
     stats[0]+=volume[j]*mass[j]; stats[1]+=volume[j]*trial[j];
     stats[2]+=state.work*w; stats[3]+=state.energy_error*w;
@@ -446,10 +446,10 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
       }
     });
     if(work.total_energy){
-      // One predictor and one corrector, both from the incoming PDF.
-      // Keep the corrected composition fixed in the pressure/energy
-      // Newton solve. Commit the realizations only on convergence.
-      if(it<2){
+      // The spray path uses a predictor and a corrector. For the gas
+      // recompute the scalar transfer at each trial flux, always from
+      // the same post-chemistry state. Commit only on convergence.
+      if(a.conservative_pdf || it<2){
         const auto& saved=work.material.empty()?work.incoming:work.material;
         const float* start[]={saved.data(),saved.data()+n,saved.data()+2*n};
         auto* rho=a.d("storage_trial");
@@ -460,7 +460,9 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
         if(!transport_moment(a,start,work.enthalpy_shift.data()))return false;
         if(!refresh_storage(a,work,false))return false;
       }
-      if(!transport_velocity(a,work,g,flux,false,false))return false;
+      if(a.liquid) {
+        if(!transport_velocity(a,work,g,flux,false,false))return false;
+      } else if(!gas_work(a,work,g,flux,bc))return false;
     }
     if(!refresh_storage(a,work,false))return false;
   }

@@ -97,6 +97,7 @@ struct ApplicationRunOptions {
   bool radiation_outlet{}; // signed convected acoustic outlet, reference rebuilt each step
   bool resident_cuda{}; // explicit single-GPU resident JL4 path, exclusive with use_cuda
   bool isentropic_outlet{}; // CPU, local characteristic tangent with signed return flow
+  bool conservative_pdf{}; // JL4 CPU, transport the physical PDF mean with the pressure flux
 };
 
 inline constexpr std::size_t kNumericalFailureMassFractionCapacity = 64U;

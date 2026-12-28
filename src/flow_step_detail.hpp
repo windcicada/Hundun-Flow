@@ -431,7 +431,7 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
   };
   const auto mask = [&] { mask_velocity(work.box,flag,f,f+a.n,f+2*a.n); };
   if (a.acoustic && !prepare_storage(a,work)) return false;
-  if(a.acoustic && a.liquid)work.incoming.resize(3*a.n);
+  if(a.acoustic && (a.liquid || a.conservative_pdf))work.incoming.resize(3*a.n);
   log.reserve(itnum);
   // The configured outer count is independent of the five inner stopping
   // tests. The second and subsequent sweeps use the corrected flow state.
@@ -462,7 +462,7 @@ bool advance_flow(View& a, int itnum, std::vector<FlowSweep>& log,
       for (int d=0;d<3;++d) f[shift.ghost+d*a.n]+=shift.velocity[d];
     midpoint(3);
     if (cpu) tick=CoastCpu::now();
-    work.total_energy=a.acoustic && a.liquid && iter+1==itnum;
+    work.total_energy=a.acoustic && !work.incoming.empty() && iter+1==itnum;
     auto& incoming=work.incoming;
     if(!incoming.empty()){
       std::copy_n(a.f("gi"),a.n,incoming.data());

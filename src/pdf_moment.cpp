@@ -10,7 +10,80 @@
 #include "flow_grid_detail.hpp"
 #include "turb_vreman_detail.hpp"
 
+#include <optional>
+
 namespace hundun::detail {
+
+// Transport advances the auxiliary equation without stochastic forcing.
+// Project the four physical samples once, before the nonlinear reaction.
+// An admissible mean fixes the species totals and leaves h differences intact.
+bool align_moment(CoastBlock& a,const ReactingFields& fields,
+                  const MomentCell::Moles& weight,float& defect) {
+  constexpr int inert=JlSpecies::n2;
+  constexpr double roundoff=32.*std::numeric_limits<float>::epsilon();
+  const auto* volume=a.f("ajc");
+  const auto* rho=a.f("rho");
+  double counts[5]{},peak[3]{};
+  a.each([&](int p,int,int,int){
+    if(fields.flag[p]!=1)return;
+    MomentCell::Scalar target;
+    MomentCell::Ensemble cloud;
+    fields.load(p,target,cloud);
+    const double mass=double(volume[p])*rho[p];
+    int largest=0;
+    double total=0.;
+    // A feasibility tolerance applies only to float storage of the mean.
+    // Do not rescale a materially invalid transported composition.
+    for(int j=0;j<7;++j) {
+      if(!std::isfinite(target[j]) || (j!=inert && target[j]*weight[j]<-roundoff)) {
+        ++counts[0];return;
+      }
+      if(j==inert)continue;
+      if(target[j]<0.f){
+        ++counts[1];counts[2]-=mass*target[j]*weight[j];
+        target[j]=0.f;
+      }
+      if(target[j]*weight[j]>target[largest]*weight[largest])largest=j;
+      total+=target[j]*weight[j];
+    }
+    if(total>1.) {
+      ++counts[3];counts[4]+=mass*(total-1.);
+      peak[0]=std::max(peak[0],total-1.);
+      if(total>1.+roundoff){++counts[0];return;}
+      const double other=total-target[largest]*weight[largest];
+      target[largest]=std::nextafter(float((1.-other)/weight[largest]),0.f);
+      total=other+target[largest]*weight[largest];
+    }
+    if(!std::isfinite(target[7]) || total>1.){++counts[0];return;}
+    target[inert]=float((1.-total)/weight[inert]);
+    for(const auto& field:cloud){
+      double sum=0.;
+      for(int j=0;j<8;++j){
+        if(!std::isfinite(field[j])){++counts[0];return;}
+        if(j<7)sum+=weight[j]*std::max(field[j],0.f);
+      }
+      defect=std::max(defect,std::abs(1.f-float(sum)));
+    }
+    if(!match_moment(target,cloud,weight,inert)){++counts[0];return;}
+    for(int j=0;j<8;++j){
+      double mean=0.;
+      for(int i=0;i<4;++i){
+        const float v=cloud[i][j];
+        if(!std::isfinite(v) || (j<7 && v<0.f)){++counts[0];return;}
+        fields.scalar[8*(i+1)+j][p]=v;
+        mean+=.25*v;
+      }
+      fields.scalar[j][p]=target[j];
+      auto& gap=peak[j==7?2:1];
+      gap=std::max(gap,std::abs(mean-target[j])*(j==7?1.:weight[j]));
+    }
+  });
+  MPI_Allreduce(MPI_IN_PLACE,counts,5,MPI_DOUBLE,MPI_SUM,a.comm);
+  MPI_Allreduce(MPI_IN_PLACE,peak,3,MPI_DOUBLE,MPI_MAX,a.comm);
+  if(!a.rank)std::printf("ALIGN failed=%.0f negative=%.0f missing_kg=%.12g over=%.0f excess_kg=%.12g excess_peak=%.9g mass_fraction_peak=%.9g h_peak_J_kg=%.9g\n",
+                         counts[0],counts[1],counts[2],counts[3],counts[4],peak[0],peak[1],peak[2]);
+  return counts[0]==0.;
+}
 
 // The scalar equations used the incoming mass flux. Transport only the
 // difference to the last sweep's flux, after the individual reactors
@@ -26,7 +99,7 @@ bool transport_moment(CoastBlock& a,const float* const* incoming,double* shift) 
   // Momentum uses only the leading slots of fbar. Keep all donors and
   // physical fields immutable until the pressure solve has converged.
   auto* staged=a.f("fbar")+a.pdf.flow*n;
-  const KeroseneOrder id(a.pdf);
+  const int inert=a.liquid ? KeroseneOrder(a.pdf).n2 : int(JlSpecies::n2);
   MomentCell::Moles weight;
   std::copy_n(a.d("wm"),7,weight.begin());
   bool valid=true;
@@ -65,7 +138,7 @@ bool transport_moment(CoastBlock& a,const float* const* incoming,double* shift) 
       target[j]=float(j==7?t:std::max(0.,t));
       for(int i=0;i<4;++i)fields[i][j]=first[p+(8*(i+1)+j)*n];
     }
-    if(!match_moment(target,fields,weight,id.n2,false)){valid=false;return;}
+    if(!match_moment(target,fields,weight,inert,false)){valid=false;return;}
     for(int j=0;j<8;++j)staged[p+j*n]=target[j];
     for(int i=0;i<4;++i)for(int j=0;j<7;++j)
       staged[p+(8*(i+1)+j)*n]=fields[i][j];
@@ -86,13 +159,13 @@ bool commit_moment(CoastBlock& a,const double* shift){
   const auto g=flow_grid(a);
   const int n=a.n;
   auto* mean=a.f("fsc");
-  auto* var=a.f("fsc2");
-  auto* total=a.f("sumn");
+  auto* var=a.has("fsc2")?a.f("fsc2"):nullptr;
+  auto* total=a.has("sumn")?a.f("sumn"):nullptr;
   auto* f=a.f("f");
   auto* first=f+a.pdf.flow*n;
   const auto* staged=a.f("fbar")+a.pdf.flow*n;
   auto* extra=a.d("acoustic_h");
-  const KeroseneOrder id(a.pdf);
+  const auto id=a.liquid ? std::make_optional<KeroseneOrder>(a.pdf) : std::nullopt;
   const ReactingStreams streams{*a.f("f_c1"),*a.f("f_h1"),*a.f("f_o2")};
   a.each([&](int p,int,int,int){
     if(g.flag[p]!=1)return;
@@ -117,7 +190,7 @@ bool commit_moment(CoastBlock& a,const double* shift){
     bc.faces([&](int,int,int p,int q,int label){
       if(label==-2||label==-5)for(auto* x:block)x[q]=x[p];
     });
-    comm.exchange(block,8,2,2);
+    comm.exchange(block,8,2,2,a.aligned_gas());
     for(auto* x:block)bc.edges(x);
   }
   bc.box.each(1,[&](const int*,int p,int){
@@ -131,14 +204,15 @@ bool commit_moment(CoastBlock& a,const double* shift){
       if(j<7)s+=values[j];
       float square=0.f;
       for(const auto& row:fields)square+=row[j]*row[j];
-      var[p*8+j]=std::max(0.f,.25f*square-values[j]*values[j]);
+      if(var)var[p*8+j]=std::max(0.f,.25f*square-values[j]*values[j]);
     }
-    total[p]=s;
-    f[4*n+p]=id.fraction(mean+8*p,streams);
+    if(total)total[p]=s;
+    // The gas flow solver has already advanced an independent mixture fraction.
+    if(id)f[4*n+p]=id->fraction(mean+8*p,streams);
   });
   float* send[16];
-  for(int j=0;j<8;++j){send[j]=mean+j;send[j+8]=var+j;}
-  comm.exchange(send,16,2,2,false,8);
+  for(int j=0;j<8;++j){send[j]=mean+j;if(var)send[j+8]=var+j;}
+  comm.exchange(send,var?16:8,2,2,a.aligned_gas(),8);
   return true;
 }
 

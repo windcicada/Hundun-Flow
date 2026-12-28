@@ -121,7 +121,7 @@ bool start_storage(CoastBlock& a,bool resume,bool resident) {
   if(!a.rank)std::printf("ACOUSTIC initial=%s p0_Pa=%.12g solver=%s boundary=%s inventory=harmonic work=%s experimental=1\n",
       resume?"native":absolute?"absolute_archive":"uniform_thermodynamic",a.back_pressure,
       resident?"cuda_gmres_diag":"IJ",
-      a.isentropic_outlet?"isentropic":a.radiation_outlet?"radiation":a.mean_outlet?"mean_pressure":"impedance",a.liquid?"total_energy":"material");
+      a.isentropic_outlet?"isentropic":a.radiation_outlet?"radiation":a.mean_outlet?"mean_pressure":"impedance",(a.liquid || a.conservative_pdf)?"total_energy":"material");
   return true;
 #endif
 }

@@ -70,6 +70,10 @@ struct CoastBlock : BlockExchange {
   bool aligned_gas() const noexcept { return mean_outlet || (radiation_outlet && !liquid); }
   double vapor_rate{}; // globally delivered this step, kg/s
   bool reuse_amg{};
+  bool conservative_pdf{};
+  // True step-start kinetic energy minus the imposed value (J/kg).
+  // Only immersed inlet owners need a correction to the predictor history.
+  std::vector<std::pair<int,double>> inlet_kinetic;
   DeviceRun* device{};
   // Boundary data for the CPU pressure-storage gas inlet. Rebuilt from
   // the physical patch on import and on native restart, never from a cell.
@@ -79,9 +83,11 @@ struct CoastBlock : BlockExchange {
   int pressure_reference{-1}; // local compact index, selected on the outlet owner only
   bool first_tcr_report{true};
   std::string tcr_report; // last PDF stage, diagnostic only
-  // The on-disk arrays and their identity hash are identical for both
-  // radiation laws. Distinguish the advancing law in the manifest.
+  // The saved arrays have the same layout. Distinguish the advancing
+  // law in the manifest, including the one-way change from material work.
   const char* manifest_kind() const noexcept {
+    if (conservative_pdf)
+      return scheme_d ? "coast-jl4-radiation-tcr-total" : "coast-jl4-radiation-iem-total";
     if (!isentropic_outlet) return restart_kind();
     if (liquid) return "coast-kerosene-isentropic";
     return scheme_d ? "coast-jl4-isentropic-tcr" : "coast-jl4-isentropic-iem";

@@ -8,6 +8,7 @@
 #include "chem_coast_detail.hpp"
 #include "chem_dvode_detail.hpp"
 #include "pdf_transport_detail.hpp"
+#include "pdf_moment_detail.hpp"
 #include "pdf_tcr_detail.hpp"
 #include <type_traits>
 #include "pdf_gas_detail.hpp"
@@ -232,6 +233,10 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
   auto tick=cpu ? CoastCpu::now() : 0.;
   if (!transport_fields(plan,grid,time,data,patch,a.linear(),work.solves,work.iterations,results))
     return false;
+  if constexpr (std::is_same_v<View,CoastBlock> && !coupled) {
+    if (a.conservative_pdf &&
+        !align_moment(a,fields,model.reactor.mechanism.weight,work.defect)) return false;
+  }
 
   if (cpu) {
     cpu->scalar.record(tick);

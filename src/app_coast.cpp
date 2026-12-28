@@ -76,6 +76,13 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   a.isentropic_outlet=options.isentropic_outlet;
   a.radiation_outlet=options.radiation_outlet || a.isentropic_outlet;
   a.reuse_amg=options.reuse_amg;
+  if (options.conservative_pdf && (!original || coupled || input.shared ||
+      !options.acoustic || !options.radiation_outlet || options.isentropic_outlet ||
+      options.mean_outlet || options.use_cuda || options.resident_cuda)) {
+    if (!a.rank) std::fprintf(stderr,"--conservative-pdf needs a JL4 gas deck with CPU radiation outlet\n");
+    return {StatusCode::invalid_case,10511U};
+  }
+  a.conservative_pdf=options.conservative_pdf;
   if(a.mean_outlet && (!a.acoustic || coupled)) {
     if(!a.rank) std::fprintf(stderr,"--mean-outlet requires the acoustic JL4 gas path\n");
     return {StatusCode::invalid_case,10511U};
@@ -253,7 +260,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
                 a.pressure_name(),a.archive_absolute ? "absolute" : "mechanical",
                 a.acoustic ? "gauge" : a.compress_row() ? "absolute" : "mechanical",
                 a.fixed_pressure() ? "reference" : "absolute",
-                a.acoustic ? (c.spray ? "total_energy" : "material") : a.compress_row() ? "pdf" : "none",int(a.compress_row()),
+                a.acoustic ? ((c.spray || a.conservative_pdf) ? "total_energy" : "material") : a.compress_row() ? "pdf" : "none",int(a.compress_row()),
                 a.isentropic_outlet ? "isentropic" : a.radiation_outlet ? "radiation" : a.mean_outlet ? "mean_pressure" : a.acoustic ? "impedance" : a.liquid ? "balanced" :
                 a.compress_row() ? "pressure" : "zero_gradient",
                 a.smooth_flux() ? "smooth" : "cartesian",
@@ -262,6 +269,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
                 a.acoustic || a.liquid ? "current" : "centered");
     if(a.acoustic && a.use_ij && !options.resident_cuda)
       std::printf("IJ_POLICY preconditioner=%s\n",a.reuse_amg ? "one_per_sweep" : "one_per_correction");
+    if (a.conservative_pdf)
+      std::printf("PDF_CARRIER mean=bounded_transport work=total_energy flux=projected\n");
     if(a.aligned_gas()) {
       std::printf("PDF_OVERLAP tvd=current_sweep depth=2 outlet_moments=post_work\n");
       std::printf("JL4_THERMO minimum_K=%.10g nitrogen_cp_tangent_below_K=%.10g enthalpy_repair=off pdf_enthalpy=%s\n",

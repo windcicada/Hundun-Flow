@@ -61,11 +61,14 @@ mpirun -np "$NP" ./hundun run input.d --steps 1 --restart ../run/coast.restart -
 | `--acoustic` | `coast-jl4-acoustic-iem` | `coast-jl4-acoustic-tcr` | 各面按首次导入得到的法向参考速度 |
 | `--acoustic --mean-outlet` | `coast-jl4-mean-iem` | `coast-jl4-mean-tcr` | 步末提交的下一步参考速度，所有进程共用一个双精度值，单位 m/s |
 | `--acoustic --radiation-outlet` | `coast-jl4-radiation-iem` | `coast-jl4-radiation-tcr` | 保留实际面通量，逐步从内场和供给重建参考项 |
+| `--acoustic --radiation-outlet --conservative-pdf` | `coast-jl4-radiation-iem-total` | `coast-jl4-radiation-tcr-total` | CPU 气相四场均值与投影总能 |
 | `--acoustic --isentropic-outlet` | `coast-jl4-isentropic-iem` | `coast-jl4-isentropic-tcr` | 步首重建局部冻结特征，保留实际面量 |
 
 检查点包括实际库存密度、焓低位、表压、面通量、随机历史和已有的统计状态。Scheme D 还保存动态混合历史。[平均压力松弛](coast.md#mean-outlet)对输入流量作身份核对。[辐射出口](coast.md#radiation-outlet)使用单独的标识。[等熵特征出口](coast.md#isentropic-outlet)与辐射出口共享物理状态和分区哈希格式，清单标识不同。显式选用等熵特征出口可以读取同一算例的原辐射档。程序记录 `OUTLET_TRANSFER`，按一次更换边界的续算处理，另设输出目录，不能作为同算法恢复证据。原辐射出口不读取等熵特征档。其他出口之间仍须从原物理档另开目录。
 
 平均压力出口沿用原生档布局。恢复时保留已提交的场值和焓低位。在修订的输运与低温物性路径中，历史档未保存的新重叠层由邻区解重新交换，后续的焓反演也可能与旧解不同。已被旧热恢复改写的焓无法从旧档恢复。跨版本接续应记录切换步。同版连续与同版恢复才用于检验重启动一致性。
+
+显式打开[四场与总能联用](coast.md#conservative-pdf)时允许从同模型的旧辐射档接续，输出 `PDF_TRANSFER`。新生成的 `-total` 档要求相同模式恢复，禁止自动退回原算法。旧档转入时另设输出目录。恢复一致性用转入后的新档与同模式连续结果比较。
 
 预条件器仅在外轮内有效，不写入检查点。若采用 `--reuse-amg`，请在首次运行和独立恢复命令中均给出该选项，保持一致的迭代路径。
 
