@@ -128,6 +128,54 @@ def cell_indices(xyz, nodes):
     return tuple(indices), volume
 
 
+def spray_channels(run, step, ranks, time=None):
+    """Sum partition-local impulses and increments of one accepted step."""
+    columns = ("kg", "px_kg_m_s", "py_kg_m_s", "pz_kg_m_s", "enthalpy_j", "kinetic_j")
+    values = {k: [] for k in ("injection", "gas", "wall", "outlet")}
+    for rank in range(ranks):
+        seen = set()
+        with (run / f"exchange{step}_{rank}.csv").open(encoding="ascii") as f:
+            for row in csv.DictReader(f):
+                k = row["channel"]
+                if time is None:
+                    time = float(row["time_s"])
+                data = tuple(float(row[c]) for c in columns)
+                if (k not in values or k in seen or int(row["step"]) != step or
+                        not math.isclose(float(row["time_s"]), time, rel_tol=5e-14) or
+                        not all(map(math.isfinite, data))):
+                    raise ValueError("invalid spray exchange row")
+                seen.add(k)
+                values[k].append(data)
+        if seen != set(values):
+            raise ValueError("missing spray exchange channel")
+    return {k: dict(zip(columns, map(math.fsum, zip(*rows)))) for k, rows in values.items()}
+
+
+def spray_balance(run, first, last, before, after, phase):
+    """Change of liquid inventory plus gas uptake, wall and outlet minus injection."""
+    ranks = after["partitions"]
+    terms = [spray_channels(run, step, ranks) for step in range(first, last)]
+    terms.append(after["last_step_exchange"])
+    samples = terms[-1]
+    sums = {k: {c: math.fsum(t[k][c] for t in terms) for c in samples[k]} for k in samples}
+    def content(a, c):
+        if c == "kg":
+            return a["liquid_kg"]
+        if c.startswith("p"):
+            return a["momentum_kg_m_s"]["xyz".index(c[1])]
+        return a[c]
+    def defect(c):
+        return math.fsum([content(after, c), -content(before, c), sums["gas"][c],
+                          sums["wall"][c], sums["outlet"][c], -sums["injection"][c]])
+    return dict(first_step=first, last_step=last, totals=sums,
+                mass_defect_kg=defect("kg"),
+                momentum_defect_kg_m_s=[defect(f"p{i}_kg_m_s") for i in "xyz"],
+                energy_defect_j=math.fsum([defect("enthalpy_j"), defect("kinetic_j")]),
+                injection_defect_kg=math.fsum([after["injected_kg"], -before["injected_kg"],
+                                               -sums["injection"]["kg"]]),
+                vapor_defect_kg=sums["gas"]["kg"] - phase)
+
+
 def spray_inventory(run, step, time, expected_injectors, ranks=None):
     """Read native accepted-state tables, even if the plotted grid was repartitioned."""
     feeds = {}
@@ -171,6 +219,8 @@ def spray_inventory(run, step, time, expected_injectors, ranks=None):
                    injected_kg=math.fsum(v["injected_kg"] for v in feeds.values()),
                    residual_kg=math.fsum(v["residual_kg"] for v in feeds.values()),
                    liquid_kg=liquid, enthalpy_j=heat, kinetic_j=kinetic, momentum_kg_m_s=momentum)
+    if ranks is not None and any(run.glob(f"exchange{step}_*.csv")):
+        summary["last_step_exchange"] = spray_channels(run, step, ranks, time)
     if ranks is None:
         # The AMReX native mass ledger is independent of the visualization ranks.
         with (run / "spray.csv").open(encoding="ascii") as f:
@@ -490,8 +540,13 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
     if spray_run is not None:
         if "spray" not in meta:
             raise ValueError("no liquid in this case")
-        ranks = len(paths) if meta["solver"] == "pressure" else None
-        summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"], ranks)
+        ranks = len(paths) if meta.get("field_output") == "visit" or meta["solver"] == "pressure" else None
+        spray = summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"], ranks)
+        if balance_from is not None and "last_step_exchange" in spray:
+            before = spray_inventory(spray_run, balance_from, earlier["time_s"],
+                                     meta["spray"]["injectors"], ranks)
+            phase = summary["exchange"]["vapor"]["transfer_kg"]
+            spray["balance"] = spray_balance(spray_run, balance_from + 1, n, before, spray, phase)
     if ports_run is not None:
         summary["ports"] = port_flows(ports_run, n, time, meta, nodes, expected)
     return summary

@@ -48,7 +48,7 @@ struct ExchangeBatchReport {
   Revision revision{};
   const CellExchange *cells{};
   std::size_t cell_count{};
-  ExchangeDelta wall{}, outlet{}, external{};
+  ExchangeDelta wall{}, outlet{}, external{}, gas{};
   bool available{};
 };
 // A borrowed, revision-bound certificate for rows whose complete deposition

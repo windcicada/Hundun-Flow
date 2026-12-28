@@ -15,7 +15,7 @@ class SprayTables final : public spray::Observer {
  public:
   SprayTables(int rank, std::uint64_t step, double time)
       : rank_(rank), step_(step), time_(time) {
-    for (auto* stream : {&drops_, &feeds_}) {
+    for (auto* stream : {&drops_, &feeds_, &exchange_}) {
       stream->exceptions(std::ios::badbit | std::ios::failbit);
       stream->imbue(std::locale::classic());
       *stream << std::setprecision(17);
@@ -45,10 +45,25 @@ class SprayTables final : public spray::Observer {
            << ',' << s.residual_mass_kg << '\n';
   }
 
+  void exchange(const spray::ExchangeSample& s) override {
+    exchange_ << "step,time_s,channel,kg,px_kg_m_s,py_kg_m_s,pz_kg_m_s,enthalpy_j,kinetic_j\n";
+    const auto row = [&](const char* name, const portable::ExchangeDelta& v) {
+      exchange_ << step_ << ',' << time_ << ',' << name << ',' << v.mass_kg;
+      for (double x : v.momentum_kg_m_per_s) exchange_ << ',' << x;
+      exchange_ << ',' << v.thermochemical_enthalpy_j << ',' << v.kinetic_energy_j << '\n';
+    };
+    row("injection", s.injection);
+    row("gas", s.gas);
+    row("wall", s.wall);
+    row("outlet", s.outlet);
+    has_exchange_ = true;
+  }
+
   Status write(const std::filesystem::path& dir, IoFailureContext& failure,
                bool write_feeds = true) const {
     const auto suffix = std::to_string(step_) + "_" + std::to_string(rank_) + ".csv";
     if (!output_write_file(dir/("drops"+suffix), drops_.str(), false, &failure) ||
+        (has_exchange_ && !output_write_file(dir/("exchange"+suffix), exchange_.str(), false, &failure)) ||
         (write_feeds && !output_write_file(dir/("feeds"+suffix), feeds_.str(), false, &failure)))
       return {StatusCode::io_failure, kOutputFile};
     return {};
@@ -58,7 +73,8 @@ class SprayTables final : public spray::Observer {
   int rank_;
   std::uint64_t step_;
   double time_;
-  std::ostringstream drops_, feeds_;
+  bool has_exchange_{};
+  std::ostringstream drops_, feeds_, exchange_;
 };
 
 }  // namespace hundun::detail

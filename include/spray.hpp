@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "portable.hpp"
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -89,6 +90,13 @@ struct InjectorSample {
   double residual_mass_kg{};
 };
 
+// Integrated over the last accepted step on this partition. Positive
+// vectors are supplied by injectors or received by gas, wall and outlet.
+// For paired gas/liquid energy use thermochemical enthalpy plus kinetic.
+struct ExchangeSample {
+  portable::ExchangeDelta injection{}, gas{}, wall{}, outlet{};
+};
+
 // A cold, local read of accepted parcels. Shared injector counters are
 // reported once per logical injector, regardless of partition ownership.
 class Observer {
@@ -96,6 +104,7 @@ class Observer {
   virtual ~Observer() = default;
   virtual void parcel(const ParcelSample&) = 0;
   virtual void injector(const InjectorSample&) = 0;
+  virtual void exchange(const ExchangeSample&) {}
 };
 
 enum class ParcelStateStatus : std::uint8_t { success, invalid_input };

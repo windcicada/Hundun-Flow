@@ -68,6 +68,7 @@ Status ProductDriver::committed_port_flows(std::vector<PortFlow>& out) const {
 
 Status detail::ProductSpray::observe(spray::Observer& sink) const {
   if (!enabled()) return {};
+  if (has_exchange_) sink.exchange(accepted_exchange_);
   const auto accepted = history.accepted_parcels();
   for (std::size_t i = 0; i < accepted.size; ++i) {
     const auto& item = accepted.data[i];

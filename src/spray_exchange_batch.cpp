@@ -190,6 +190,7 @@ ExchangeBatchReport ExchangeWorkspace::evaluate_impl(
     while (first_segment < ns &&
            segments[order_[first_segment]].global_cell < cells[i].global_cell)
       ++first_segment;
+    const auto first = first_segment;
     while (first_segment < ns && segments[order_[first_segment]].global_cell ==
                                      cells[i].global_cell) {
       const auto &s = segments[order_[first_segment++]];
@@ -205,6 +206,14 @@ ExchangeBatchReport ExchangeWorkspace::evaluate_impl(
     for (std::size_t s = 0; s < species_; ++s)
       if (!std::isfinite(species_mass_[i * species_ + s]))
         return fail(Status::conservation_failure, i);
+    if (first_segment != first) {
+      auto &sum = result.gas;
+      sum.mass_kg += gas.gas_mass_delta_kg;
+      sum.thermochemical_enthalpy_j += gas.gas_thermochemical_enthalpy_delta_j;
+      sum.kinetic_energy_j += gas.gas_kinetic_energy_delta_j;
+      for (int d = 0; d < 3; ++d)
+        sum.momentum_kg_m_per_s[d] += gas.gas_momentum_delta_kg_m_per_s[d];
+    }
     cells_[i] = {cells[i].global_cell, cells[i].volume_m3, gas,
                  species_mass_.data() + i * species_, species_};
   }
@@ -224,7 +233,7 @@ ExchangeBatchReport ExchangeWorkspace::evaluate_impl(
       break;
     }
   }
-  if (!finite(result.wall) || !finite(result.outlet) ||
+  if (!finite(result.gas) || !finite(result.wall) || !finite(result.outlet) ||
       !finite(result.external))
     return fail(Status::conservation_failure, ns);
   result.status = Status::success;

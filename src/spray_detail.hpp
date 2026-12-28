@@ -58,8 +58,13 @@ public:
     return history.preflight_commit();
   }
   void commit() noexcept {
-    if (enabled())
+    if (enabled()) {
+      const auto result = exchange();
+      has_exchange_ = result.available;
+      if (has_exchange_)
+        accepted_exchange_ = {result.external, result.gas, result.wall, result.outlet};
       history.commit();
+    }
   }
   void discard() noexcept {
     history.discard();
@@ -93,6 +98,8 @@ public:
   ProductSprayHistory history;
 
 private:
+  bool has_exchange_{};
+  spray::ExchangeSample accepted_exchange_{};
   Status agree(Status) const noexcept;
   static Status invalid() noexcept { return {StatusCode::invalid_plan, 10340}; }
   MPI_Comm comm_{MPI_COMM_NULL};
