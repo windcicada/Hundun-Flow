@@ -194,6 +194,8 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
         rows<<"step,time_s,revision,blocks,buffer,thermal,velocity,species,protected,"
               "max_pressure_gap,coverage,rank0_s";
         for(int k=0;k<width;++k) rows<<",delta_"<<(k<5?gas_fields[k].name:input.names[k-5]);
+        if(input.amr.max_fuel_variance_loss>=0.)
+          rows<<",pdf_protected,max_fuel_variance_loss,predicted_fuel_variance_loss";
         rows<<'\n';
       }
       rows<<changes;

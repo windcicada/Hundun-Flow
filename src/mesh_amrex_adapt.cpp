@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_detail.hpp"
+#ifndef AMREX_USE_GPU
+#include "mesh_amrex_pdf_detail.hpp"
+#endif
 
 #include <AMReX_MultiFabUtil.H>
 #include <AMReX_ParallelDescriptor.H>
@@ -203,7 +206,10 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
   const int radius=halo+int(std::ceil(plan.interval*input.control.cfl/(finestLevel()?2.:1.)));
   ax::Vector<int> mark(nt);
   ax::Vector<double> active(nt);
-  double counts[4]{},peak{};
+  double counts[5]{},peaks[2]{};
+  double predicted{};
+  const bool guard=plan.max_fuel_variance_loss>=0.;
+  ax::Vector<double> loss;
   const bool had_fine=finestLevel()!=0;
   {
     const auto& base=levels[0].state;
@@ -249,18 +255,39 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
         if(jump>=plan.refine_jump) tiles.tag(i,radius,g,mark);
         if(covered) {
           const double gap=std::abs(state(i,pressure)-p(i))/p(i);
-          peak=std::max(peak,gap);
+          peaks[0]=std::max(peaks[0],gap);
           if(gap>pressure_tolerance) {mark[id]=2;++counts[3];}
           else if(jump>=plan.coarsen_jump) mark[id]=std::max(mark[id],1);
         }
       }
     }
   }
+#ifndef AMREX_USE_GPU
+  if(guard && had_fine) {
+    const auto& fine=levels[1].state;
+    const auto h=Geom(1).CellSizeArray();
+    const double volume=h[0]*h[1]*h[2];
+    loss.resize(nt,0.);
+    for(ax::MFIter m(fine);m.isValid();++m) {
+      const auto data=fine.const_array(m);
+      const auto parents=ax::coarsen(m.validbox(),ratio);
+      for(ax::BoxIterator it(parents);it.ok();++it) {
+        const auto siblings=ax::refine(ax::Box(it(),it()),ratio);
+        const auto moment=fuel_moment(data,siblings,width,plan.pdf);
+        const double gap=moment.loss_density/moment.density_sum;
+        const auto id=tiles.index(it()/tiles.size);
+        loss[id]+=volume*moment.loss_density;
+        peaks[1]=std::max(peaks[1],gap);
+        if(gap>plan.max_fuel_variance_loss) {mark[id]=2;++counts[4];}
+      }
+    }
+  }
+#endif
   const auto collective=MPI_Wtime();
   ax::ParallelDescriptor::ReduceIntMax(mark.data(),int(nt));
   if(input.grid.reaction) ax::ParallelDescriptor::ReduceRealSum(active.data(),int(nt));
-  ax::ParallelDescriptor::ReduceRealMax(peak);
-  ax::ParallelDescriptor::ReduceRealSum(counts,4);
+  ax::ParallelDescriptor::ReduceRealMax(peaks,guard?2:1);
+  ax::ParallelDescriptor::ReduceRealSum(counts,guard?5:4);
   reduction(collective);
 
   auto held=retention;
@@ -269,7 +296,10 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
   for(int id=0;id<nt;++id) {
     if(mark[id]==2) held[id]=plan.hold;
     else if(held[id]) --held[id];
-    else if(!mark[id]) continue;
+    else if(!mark[id]) {
+      if(!loss.empty()) predicted+=loss[id];
+      continue;
+    }
     const auto parent=tiles.box(id);
     boxes.push_back(ax::refine(parent,ratio));
     weights.push_back(double(parent.numPts())+active[id]*width);
@@ -294,6 +324,10 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
 #ifndef AMREX_USE_GPU
     std::array<double,10> stats{};
     if(input.amr.pdf.fields) stats=pdf_totals();
+    if(guard) {
+      ax::ParallelDescriptor::ReduceRealSum(predicted);
+      predicted/=stats[0];
+    }
 #endif
     // The synchronized coarse state and the previous fine valid cells stay
     // live until the new hierarchy passes the remap check.
@@ -371,9 +405,10 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
   if(!run.rank) {
     std::ostringstream line;
     line<<std::setprecision(17)<<step<<','<<time<<','<<revision<<','<<boxes.size()<<','<<radius;
-    for(double count:counts) line<<','<<count/g.Domain().numPts();
-    line<<','<<peak<<','<<coverage<<','<<elapsed;
+    for(int k=0;k<4;++k) line<<','<<counts[k]/g.Domain().numPts();
+    line<<','<<peaks[0]<<','<<coverage<<','<<elapsed;
     for(double x:delta) line<<','<<x;
+    if(guard) line<<','<<counts[4]/g.Domain().numPts()<<','<<peaks[1]<<','<<predicted;
     changes+=line.str()+"\n";
   }
   return {};

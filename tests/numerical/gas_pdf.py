@@ -58,6 +58,49 @@ def main():
     args = parser.parse_args()
     for localized in (False, True):
         check(args, localized)
+    check_coarsening(args)
+
+
+def run(args, case, out):
+    subprocess.run([args.launcher, "-n", "2", args.binary, "run", str(case),
+                    "--output", str(out), "--steps", "1", "--max-dt", "4e-8",
+                    "--output-interval", "1", "--restart-interval", "0",
+                    "--monitor-interval", "1", "--diagnostics-interval", "1"], check=True)
+
+
+def check_coarsening(args):
+    # The tracked fuel is the omitted species. Sibling means match exactly.
+    with tempfile.TemporaryDirectory() as folder:
+        case = Path(folder) / "in"
+        case.mkdir()
+        prepare(case, False)
+        path = case / "supersonic.json"
+        cfg = json.loads(path.read_text())
+        cfg["amr"]["pdf"].update(fuel="air", oxidizer="tracer")
+        cfg["amr"]["adapt"] = dict(interval=1, hold=0, refine=.6, coarsen=.5,
+                                   max_fuel_variance_loss=1.e-6)
+        cfg["regions"] = []
+        h = cfg["length_m"][0] / 64
+        for i in range(16, 48):
+            tracer = .2 + (-1)**i * (.002 if i < 32 else .0002)
+            cell = dict(cfg["initial"], mass_fractions={"tracer": tracer, "air": 1.-tracer,
+                                                        "vapor": 0.})
+            cfg["regions"].append(dict(lo_m=[i*h, 0., 0.], hi_m=[(i+1)*h, .01, .01], state=cell))
+        path.write_text(json.dumps(cfg))
+        out = Path(folder) / "out"
+        run(args, case, out)
+        with (out / "regrid.csv").open(newline="") as stream:
+            tag = next(csv.DictReader(stream))
+        with (out / "pdf_remap.csv").open(newline="") as stream:
+            before, after = list(csv.DictReader(stream))[:2]
+        # At equal density the loss per parent is d²(1+spread²).
+        expected = .25 * .0002**2 * (1.+.2**2)
+        observed = float(before["total_f"]) - float(after["total_f"])
+        if not (float(tag["coverage"]) == float(tag["pdf_protected"]) == .25
+                and abs(float(tag["predicted_fuel_variance_loss"])-expected) < 1.e-16
+                and abs(observed-expected) < 1.e-14):
+            raise ValueError((tag, observed, expected))
+        print("Fuel variance loss on coarsening", observed)
 
 
 def check(args, localized):
@@ -66,10 +109,7 @@ def check(args, localized):
         case.mkdir()
         prepare(case, localized)
         out = Path(folder) / "out"
-        subprocess.run([args.launcher, "-n", "2", args.binary, "run", str(case),
-                        "--output", str(out), "--steps", "1", "--max-dt", "4e-8",
-                        "--output-interval", "1", "--restart-interval", "0",
-                        "--monitor-interval", "1", "--diagnostics-interval", "1"], check=True)
+        run(args, case, out)
         with (out / "pdf.csv").open(newline="") as stream:
             row, = csv.DictReader(stream)
         # Before IEM there is no physical source of variance in this state.

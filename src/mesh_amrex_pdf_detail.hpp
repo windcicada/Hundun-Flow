@@ -13,6 +13,13 @@ inline double pdf_component(const PdfArray& a,const PdfIndex& i,int start,int co
   return sum; // omitted species, also for zero-sum deviations
 }
 
+// AMR blocks contain complete sibling groups. The lost second moment is
+// the mass-weighted variance across children at each fixed sample index.
+struct FuelMoment {
+  double density_sum{},loss_density{};
+};
+FuelMoment fuel_moment(const PdfArray&,const ax::Box& children,int width,const GasPdf&);
+
 inline GasConserved pdf_sample(const PdfArray& a,const PdfIndex& i,int offset,Span<double> y,
                                double scale=1.) {
   auto u=cell(a,i,y);

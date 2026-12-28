@@ -296,7 +296,13 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     if(!yyjson_is_uint(size) || yyjson_get_uint(size)<4 || yyjson_get_uint(size)>INT_MAX) return kCase;
     c.amr.block=int(yyjson_get_uint(size));
     if(auto* adapt=yyjson_obj_get(amr,"adapt")) {
-      if(!object_has_exact_keys(adapt,{"interval","hold","refine","coarsen"})) return kCase;
+      auto* limit=yyjson_obj_get(adapt,"max_fuel_variance_loss");
+      if(limit) {
+        if(!c.amr.pdf.fields ||
+           !object_has_exact_keys(adapt,{"interval","hold","refine","coarsen","max_fuel_variance_loss"}) ||
+           !finite_real(limit,c.amr.max_fuel_variance_loss) ||
+           c.amr.max_fuel_variance_loss<0.) return kCase;
+      } else if(!object_has_exact_keys(adapt,{"interval","hold","refine","coarsen"})) return kCase;
       auto* interval=yyjson_obj_get(adapt,"interval");
       auto* hold=yyjson_obj_get(adapt,"hold");
       const auto n=c.mesh.exact_cells;

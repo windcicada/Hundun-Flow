@@ -137,6 +137,29 @@ bool GasHierarchy::pdf_project(const ax::Array4<double>& a,const PdfIndex& i,dou
   return true;
 }
 
+FuelMoment fuel_moment(const PdfArray& a,const ax::Box& children,int width,const GasPdf& pdf) {
+  const int ns=width-5;
+  FuelMoment result{};
+  for(int f=0;f<pdf.fields;++f) {
+    const int slot=width+f*(ns+1);
+    double mean{},mass{};
+    for(ax::BoxIterator it(children);it.ok();++it) {
+      const double rho=a(it(),0);
+      const double bulk=pdf_component(a,it(),5,ns,pdf.fuel,rho);
+      const double dev=pdf_component(a,it(),slot,ns,pdf.fuel,0.);
+      const double delta=(bulk+dev)/rho-mean;
+      const double weight=rho/(mass+rho);
+      // Weighted recurrence avoids subtracting nearly equal raw moments.
+      result.loss_density+=mass*weight*delta*delta;
+      mean+=weight*delta;
+      mass+=rho;
+    }
+    result.density_sum=mass;
+  }
+  result.loss_density/=pdf.fields;
+  return result;
+}
+
 bool GasHierarchy::pdf_valid() const {
   const auto ns=std::size_t(width-5);
   std::vector<double> tmp(2*ns);
