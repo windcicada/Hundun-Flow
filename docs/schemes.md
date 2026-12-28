@@ -245,3 +245,16 @@ python3 -B tools/gas_intervals.py "$OUT/balance.csv" "$NEW_DIR/sources.csv" > in
 cmake --build build-amr --target hundun amr_view
 python3 -B tests/numerical/gas_layers.py build-amr/hundun build-amr/amr_view --launcher mpiexec
 ```
+
+### CPU 全速域燃烧与自适应网格联用
+
+[联合算例](../tests/numerical/gas_reacting.py)使用本地 Cantera 的 `h2o2.yaml`（相名 `ohmech`）。构建时启用 `HUNDUN_ENABLE_AMREX` 和 `HUNDUN_ENABLE_REACTING_CANTERA`，使用与该构建一致的 MPI 启动器。`--work` 可选，指定时会创建新目录并保留输入和输出。
+
+```sh
+python3 -B tests/numerical/gas_reacting.py build-amr/hundun build-amr/amr_view /path/to/h2o2.yaml --launcher mpiexec --work run-h2
+python3 -B tools/gas_intervals.py run-h2/live/balance.csv run-h2/result/sources.csv
+```
+
+该算例在开口二维流道上联用 MUSCL、定容化学、Vreman、四个随机场、动态混合系数和 `reactant_root_v1`，液滴为水。先用两进程推进 64 步，在第 48 步写档，再用单进程续算。检查两层网格重划、局部马赫数分布、反应实际耗氢、叶单元瞬时源、气液和元素收支、液滴、随机状态与选根。`unresolved` 为退回 IEM 的未定根格次。试验还检查本例的确定性输运约束对氢气方差的累计削减小于模型混合量。
+
+这是可复现的短时数值检查。马赫数覆盖指同一时刻不同位置的状态。沿程物理精度、网格收敛和单条轨迹的双向跨声速需分别核验。

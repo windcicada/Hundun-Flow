@@ -84,6 +84,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         const auto base_l=left,base_r=right;
         const bool clipped=plate && !level.plate.regular(i,d);
         const bool reconstruct=!complete && !marked && !clipped && (!side || wall);
+        bool slopes=false;
         if(reconstruct) {
           const GasFace line[]{read(i-e-e),base_l,base_r,read(i+e)};
           const GasStencil stencil{{line,4},1,unsigned(d),g.CellSize(d),nullptr,c.limiter_length};
@@ -91,6 +92,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
                                      {ns?scratch.data()+ns:nullptr,ns});
           left=pair.left;
           right=pair.right;
+          slopes=!pair.first_order;
         }
         Status status{};
         if(wall && c.wall_flux!=GasWallFlux::mirror)
@@ -98,6 +100,18 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
                            side<0?right:left,d,side,flux,run.step.wall_tails);
         else if(!complete) status=gas_interface(gas,wave,normal,left,right,reconstruct,base_l,base_r,flux);
         if(!status) {failure=1;break;}
+        bool adjusted=false;
+        if(input.amr.pdf.fields && !side && slopes && flux.mass!=0. &&
+           flux.fallback==GasFallback::none) {
+          const bool forward=flux.mass>0.;
+          if(!pdf_trace(state.const_array(m),forward?i-e:i,forward?left:right,adjusted)) {
+            // A segregated ensemble can lack common capacity. Recompute
+            // one conservative first-order face for both updates.
+            status=gas_interface(gas,wave,normal,base_l,base_r,false,base_l,base_r,flux);
+            if(!status) {failure=1;break;}
+            slopes=false;
+          }
+        }
         if(auto* tr=grid.transport) {
           const auto l=side<0?i:i-e;
           const auto r=side>0?i-e:i;
@@ -112,7 +126,8 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           } else status=add();
           if(!status) {failure=1;break;}
         }
-        run.step.downgraded_faces+=clipped || marked || flux.fallback!=GasFallback::none;
+        run.step.downgraded_faces+=clipped || marked || flux.fallback!=GasFallback::none ||
+                                   (input.amr.pdf.fields && reconstruct && !slopes);
         dst(i,0)=flux.mass;
         dst(i,1)=flux.momentum.x;
         dst(i,2)=flux.momentum.y;
@@ -124,7 +139,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           const auto& tr=input.transport;
           const double mu=!side && tr.vreman()?
             .5*(tr.eddy[view.offset(tuple(i-e))]+tr.eddy[view.offset(tuple(i))]):0.;
-          pdf_flux(state.const_array(m),dst,i,d,side,flux.mass,mu/g.CellSize(d));
+          pdf_flux(state.const_array(m),dst,i,d,side,flux.mass,mu/g.CellSize(d),adjusted);
         }
       }
     }

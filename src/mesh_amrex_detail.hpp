@@ -186,8 +186,9 @@ class GasHierarchy final : public ax::AmrCore {
   bool pdf_valid() const;
   bool pdf_finish(double dt);
   void pdf_state(const ax::Array4<double>&,const ax::IntVect&) const;
+  bool pdf_trace(const ax::Array4<const double>&,const ax::IntVect&,const GasFace&,bool&);
   void pdf_flux(const ax::Array4<const double>&,const ax::Array4<double>&,
-                const ax::IntVect&,unsigned,int,double,double) const;
+                const ax::IntVect&,unsigned,int,double,double,bool) const;
   double pdf_variance(const ax::Array4<const double>&,const ax::IntVect&) const;
   bool pdf_project(const ax::Array4<double>&,const ax::IntVect&,double,
                    const ax::Array4<const double>* transported=nullptr);

@@ -45,18 +45,76 @@ void GasHierarchy::pdf_state(const ax::Array4<double>& a,const PdfIndex& i) cons
   }
 }
 
+// Each species sees the carrier's MUSCL slope on both sides of the
+// donor. Share the part that every realization can afford. Distribute
+// only the excess according to the available partial densities.
+bool GasHierarchy::pdf_trace(const PdfArray& a,const PdfIndex& cell,
+                             const GasFace& face,bool& changed) {
+  const int ns=width-5,n=input.amr.pdf.fields;
+  const double rho=a(cell,0);
+  const double ratio=2.*rho/face.density-1.;
+  if(!(ratio>0.)) return false;
+  // Reuse the mixing workspace. No sample gradients or per-face allocation.
+  auto& shift=pdf.increment;
+  auto& room=pdf.mean;
+  auto& residual=pdf.rates;
+  std::fill(residual.begin(),residual.end(),0.);
+  double last=1.,total{};
+  bool correct=false;
+  for(int k=0;k<=ns;++k) {
+    const double y=pdf_component(a,cell,5,ns,k,rho);
+    const double value=k==ns?last:face.fractions.data[k];
+    last-=value;
+    const double delta=rho*value-y;
+    double low=0.;
+    for(int f=0;f<n;++f) {
+      const int at=f*(ns+1);
+      const double v=pdf_component(a,cell,width+at,ns,k,0.);
+      low=std::min(low,v);
+      shift[at+k]=v;
+    }
+    const double floor=std::max(0.,y+low);
+    room[k]=std::max(0.,std::min(floor+delta,ratio*floor-delta));
+    total+=room[k];
+    double scale{};
+    if(low<0. && y>floor) {
+      if(delta< -floor) scale=(delta+floor)/(y-floor);
+      if(delta>ratio*floor) scale=(delta-ratio*floor)/(y-floor);
+    }
+    correct=correct || scale!=0.;
+    for(int f=0;f<n;++f) {
+      auto& v=shift[f*(ns+1)+k];
+      v*=scale;
+      residual[f]+=v;
+    }
+  }
+  if(!correct) return true;
+  // Balance each realization, including the dependent species. The
+  // weights are common to all samples, so each column still sums to zero.
+  for(int f=0;f<n;++f) {
+    if(std::abs(residual[f])>total) return false;
+    const double share=total>0.?residual[f]/total:0.;
+    for(int k=0;k<ns;++k) shift[f*(ns+1)+k]-=share*room[k];
+    shift[f*(ns+1)+ns]=0.; // total-energy deviation has no species slope
+  }
+  changed=true;
+  return true;
+}
+
 // The mean already carries molecular and SGS fluxes. Apply the resolved
 // molecular flux equally to all samples. Only the extra SGS diffusion of
 // fluctuations is needed below. Inflow has no imposed fluctuations.
 void GasHierarchy::pdf_flux(const PdfArray& a,const ax::Array4<double>& out,
-                             const PdfIndex& i,unsigned d,int side,double mass,double mu) const {
+                             const PdfIndex& i,unsigned d,int side,double mass,double mu,bool changed) const {
   const auto l=i-ax::IntVect::TheDimensionVector(d);
   const auto donor=mass>=0.?l:i;
   const bool incoming=side && side*mass<=0.;
   const auto& t=input.transport.turbulence;
   for(int k=width;k<columns;++k) {
-    double value=incoming?0.:mass*(a(donor,k)/a(donor,0));
-    if(mu>0. && k<width+input.amr.pdf.fields*(width-4)) {
+    const bool sample=k<width+input.amr.pdf.fields*(width-4);
+    const double increment=changed && sample?pdf.increment[k-width]:0.;
+    double value=incoming?0.:mass*((a(donor,k)+increment)/a(donor,0));
+    if(mu>0. && sample) {
       const bool energy=(k-width)%(width-4)==width-5;
       const double sc=energy?t.turbulent_prandtl:t.turbulent_schmidt;
       value-=mu/sc*(a(i,k)/a(i,0)-a(l,k)/a(l,0));
