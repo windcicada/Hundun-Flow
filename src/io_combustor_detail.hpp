@@ -116,12 +116,39 @@ struct Startup {
   bool open{};
 };
 
+// Selected once while reading the physical input. Adapter defaults that
+// depend on the formulation must be resolved before writing either deck.
+struct GasModels {
+  enum class Reactor { none, finite_rate_mean, constant_volume };
+  enum class Diffusion { mixture_averaged, constant_schmidt };
+
+  Reactor reactor{Reactor::none};
+  GasTolerances integration;
+  std::string transport{"mixture"};
+  Diffusion diffusion{Diffusion::mixture_averaged};
+  double molecular_schmidt{}; // Used only for constant_schmidt.
+  TurbulencePlanSpec turbulence{TurbulenceKind::none};
+
+  bool reacting() const noexcept { return reactor!=Reactor::none; }
+  bool fixed_schmidt() const noexcept { return diffusion==Diffusion::constant_schmidt; }
+  const char* reactor_name() const noexcept {
+    switch(reactor) {
+      case Reactor::none: return "none";
+      case Reactor::finite_rate_mean: return "finite_rate_mean";
+      case Reactor::constant_volume: return "constant_volume";
+    }
+    return "invalid";
+  }
+  const char* diffusion_name() const noexcept {
+    return fixed_schmidt()?"constant_schmidt":"mixture_averaged";
+  }
+};
+
 struct Setup {
   bool pressure_based{};
+  GasModels gas;
   std::string phase, digest, closure;
   ThermophysicalSpec thermo;
-  bool reacting{true};
-  GasTolerances chemistry;
   std::vector<std::string> names;
   std::vector<double> weights;
   std::vector<std::string> element_names;
@@ -146,13 +173,6 @@ struct Setup {
   std::array<Face,6> faces{};
   std::vector<InletPatch> patches;
   Hierarchy hierarchy;
-  // A legacy pressure block also carries Sc when a density deck is
-  // requested. It does not select the density diffusion law.
-  bool common_schmidt{};
-  bool mixture_diffusion{};
-  double molecular_schmidt{};
-  TurbulencePlanSpec turbulence{TurbulenceKind::none};
-  std::string transport;
   std::optional<SprayInput> spray;
   std::string output;
   std::uint64_t steps{}, restart_interval{}, output_interval{}, diagnostics_interval{};

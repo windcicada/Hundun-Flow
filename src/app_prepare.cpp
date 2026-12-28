@@ -48,17 +48,17 @@ void write_common(const Setup& s,const Path& staging) {
   meta<<R"({"units":"SI","solver":)"<<quote(s.pressure_based?"pressure":"density")
       <<R"(,"mechanism_sha256":)"<<quote(s.digest)<<R"(,"phase":)"<<quote(s.phase)
       <<R"(,"closure":)"<<quote(s.closure)
-      <<R"(,"transport":)"<<quote(s.pressure_based?s.transport:"mixture")
-      <<R"(,"chemistry":)"<<quote(!s.reacting?"none":s.pressure_based?"finite_rate_mean":"constant_volume")
+      <<R"(,"transport":)"<<quote(s.gas.transport)
+      <<R"(,"chemistry":)"<<quote(s.gas.reactor_name())
       <<R"(,"chemistry_solver":)";
-  if(s.reacting) chemistry_controls(meta,s.chemistry);
+  if(s.gas.reacting()) chemistry_controls(meta,s.gas.integration);
   else meta<<"null";
   meta<<R"(,"species_diffusion":{"model":)";
-  if((s.pressure_based && !s.mixture_diffusion) || s.common_schmidt)
-    meta<<R"("constant_schmidt","molecular_schmidt":)"<<s.molecular_schmidt;
-  else meta<<R"("mixture_averaged")";
-  if(s.turbulence.kind!=TurbulenceKind::none)
-    meta<<R"(,"turbulent_schmidt":)"<<s.turbulence.turbulent_schmidt;
+  meta<<quote(s.gas.diffusion_name());
+  if(s.gas.fixed_schmidt())
+    meta<<R"(,"molecular_schmidt":)"<<s.gas.molecular_schmidt;
+  if(s.gas.turbulence.kind!=TurbulenceKind::none)
+    meta<<R"(,"turbulent_schmidt":)"<<s.gas.turbulence.turbulent_schmidt;
   meta<<R"(},"species":[)";
   for(std::size_t i=0;i<s.names.size();++i) meta<<(i?",":"")<<quote(s.names[i]);
   meta<<R"(],"molecular_weights_kg_kmol":[)";
@@ -149,7 +149,7 @@ void write_common(const Setup& s,const Path& staging) {
     }
     meta<<']';
   }
-  if(s.turbulence.kind!=TurbulenceKind::none) {
+  if(s.gas.turbulence.kind!=TurbulenceKind::none) {
     meta<<R"(,"turbulence":)";
     turbulence(meta,s,true);
   }
@@ -282,14 +282,15 @@ Status prepare_case(const std::filesystem::path& input,
     fs::rename(stage,output);
     std::printf("PREPARED solver=%s phase=%s species=%zu closure=%s transport=%s\n",
                 s.pressure_based?"pressure":"density",s.phase.c_str(),s.names.size(),
-                s.closure.c_str(),s.pressure_based?s.transport.c_str():"mixture");
-    if(!s.reacting) std::printf("CHEMISTRY model=none\n");
-    else std::printf("CHEMISTRY model=%s rtol=%.12g atol=%.12g max_steps=%d\n",
-                s.pressure_based?"finite_rate_mean":"constant_volume",s.chemistry.relative,
-                s.chemistry.absolute,s.chemistry.steps);
-    if((s.pressure_based && !s.mixture_diffusion) || s.common_schmidt)
-      std::printf("SPECIES_DIFFUSION model=constant_schmidt Sc=%.12g\n",s.molecular_schmidt);
-    else std::printf("SPECIES_DIFFUSION model=mixture_averaged\n");
+                s.closure.c_str(),s.gas.transport.c_str());
+    const auto& gas=s.gas;
+    std::printf("CHEMISTRY model=%s",gas.reactor_name());
+    if(gas.reacting())
+      std::printf(" rtol=%.12g atol=%.12g max_steps=%d",gas.integration.relative,
+                  gas.integration.absolute,gas.integration.steps);
+    std::printf("\nSPECIES_DIFFUSION model=%s",gas.diffusion_name());
+    if(gas.fixed_schmidt()) std::printf(" Sc=%.12g",gas.molecular_schmidt);
+    std::printf("\n");
     const auto& a=s.startup;
     if(a.open || s.spray)
       std::printf("INPUT_ESTIMATE volume_m3=%.12g gas_mass_kg=%.12g metered_in_kg_s=%.12g "

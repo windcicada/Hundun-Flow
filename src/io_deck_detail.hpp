@@ -49,7 +49,7 @@ inline void chemistry_controls(std::ostream& out,const GasTolerances& t) {
 }
 
 inline void turbulence(std::ostream& out,const Setup& setup,bool ratios) {
-  const auto& t=setup.turbulence;
+  const auto& t=setup.gas.turbulence;
   out<<R"({"model":)"<<quote(turbulence_name(t.kind));
   if(t.kind==TurbulenceKind::smagorinsky)
     out<<R"(,"coefficient":)"<<t.smagorinsky_coefficient;

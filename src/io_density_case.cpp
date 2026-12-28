@@ -26,18 +26,18 @@ void inlet(std::ostream& out,const Setup& s,const State& q) {
 void write_density(const Setup& s,const Path& staging) {
   auto out=file(staging/"supersonic.json");
   out<<R"({"solver":"all_speed","units":"SI","scheme":"muscl","cfl":0.42,
-"transport":{"model":"mixture")";
-  if(s.common_schmidt) out<<R"(,"schmidt":)"<<s.molecular_schmidt;
+"transport":{"model":)"<<quote(s.gas.transport);
+  if(s.gas.fixed_schmidt()) out<<R"(,"schmidt":)"<<s.gas.molecular_schmidt;
   out<<'}';
-  if(s.reacting) {
-    out<<R"(,"chemistry":{"model":"constant_volume")";
+  out<<R"(,"chemistry":{"model":)"<<quote(s.gas.reactor_name());
+  if(s.gas.reacting()) {
     // The native restart identity includes the deck bytes. Keep the
     // historical encoding when all three controls equal native defaults.
-    if(!s.chemistry.defaults())
-      out<<R"(,"rtol":)"<<s.chemistry.relative<<R"(,"atol":)"<<s.chemistry.absolute
-         <<R"(,"max_steps":)"<<s.chemistry.steps;
-    out<<'}';
-  } else out<<R"(,"chemistry":{"model":"none"})";
+    if(!s.gas.integration.defaults())
+      out<<R"(,"rtol":)"<<s.gas.integration.relative<<R"(,"atol":)"<<s.gas.integration.absolute
+         <<R"(,"max_steps":)"<<s.gas.integration.steps;
+  }
+  out<<'}';
   out<<R"(,
 "mechanism":{"file":"mechanism.yaml","phase":)"<<quote(s.phase)
      <<R"(},"closure":)"<<quote(s.closure)<<R"(,"cells":)";
@@ -46,7 +46,7 @@ void write_density(const Setup& s,const Path& staging) {
   triple(out,s.length);
   out<<R"(,"origin_m":)";
   triple(out,s.origin);
-  if(s.turbulence.kind!=TurbulenceKind::none) {
+  if(s.gas.turbulence.kind!=TurbulenceKind::none) {
     out<<R"(,"turbulence":)";
     turbulence(out,s,true);
   }

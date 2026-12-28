@@ -13,9 +13,9 @@ void thermo_table(const Setup& s,const Path& path) {
   // Keep one authoritative mechanism. The native compiler also needs
   // the two source cp/R values at each NASA switch, including after MPI.
   out<<"HUNDUN_GAS_MATERIAL_V1\nclosure "<<s.closure
-     <<"\ntransport "<<s.transport;
-  if(s.mixture_diffusion) out<<"\nspecies_diffusion mixture_averaged";
-  if(!s.reacting)
+     <<"\ntransport "<<s.gas.transport;
+  if(!s.gas.fixed_schmidt()) out<<"\nspecies_diffusion "<<s.gas.diffusion_name();
+  if(!s.gas.reacting())
     out<<"\ngas mechanism.yaml "<<quote(s.phase)<<' '<<s.digest;
   out<<"\nend\n";
   out.close();
@@ -60,11 +60,12 @@ void port(std::ostream& out,const Setup& s,unsigned i,const Face& f,bool local=f
 }
 
 void reaction(std::ostream& out,const Setup& s) {
-  out<<R"("reaction":{"model":"finite_rate_mean","representation":"direct_cantera",
+  out<<R"("reaction":{"model":)"<<quote(s.gas.reactor_name())
+     <<R"(,"representation":"direct_cantera",
 "mechanism_file":"mechanism.yaml","mechanism_sha256":)"<<quote(s.digest)
      <<R"(,"phase":)"<<quote(s.phase)
      <<R"(,"chemistry_solver":)";
-  chemistry_controls(out,s.chemistry);
+  chemistry_controls(out,s.gas.integration);
   bool first=true;
   const auto source=[&](const State& q,unsigned face,std::size_t patch) {
     const auto& stream=s.streams.at(q.stream);
@@ -117,7 +118,7 @@ void write_pressure(const Setup& s,const Path& staging) {
   else out<<R"({"fluid_side":"outside","geometry_mode":"imported_cartesian_marker",)"
           <<R"("marker_file":"fluid.d","reconstruction_policy":"adaptive_order","wall_pressure":"face_neumann"})";
   out<<R"(,"limits":{"max_global_cells":4294967296,"max_memory_bytes_per_rank":17179869184}},
-"flow":{"model":"single_phase_low_mach_compressible","pressure_reference":"boundary_absolute","reacting":)"<<(s.reacting?"true":"false")<<R"(},
+"flow":{"model":"single_phase_low_mach_compressible","pressure_reference":"boundary_absolute","reacting":)"<<(s.gas.reacting()?"true":"false")<<R"(},
 "solver":{"coupling":"CN_BE","pressure_correctors":2},
 "thermophysics":{"data_file":"thermophysics.d"},"turbulence":)";
   turbulence(out,s,false);
@@ -129,10 +130,13 @@ void write_pressure(const Setup& s,const Path& staging) {
      <<R"(,"convective_cfl":0.8,"viscous_cfl":0.5,"thermal_cfl":0.5,"species_cfl":0.5,
 "acoustic_cfl":0.8,"maximum_growth":1.25,"retry_factor":0.5,"maximum_retries":8,
 "minimum_bdf_ratio":0.2,"maximum_bdf_ratio":5},"transported_scalars":[)";
+  // A positive matrix coefficient is still required by the implicit
+  // iteration. It is not a physical Sc in the mixture-averaged law.
+  const double sc=s.gas.fixed_schmidt()?s.gas.molecular_schmidt:1.;
   for(std::size_t k=0;k+1<s.names.size();++k) {
     out<<(k?",":"")<<R"({"stable_name":)"<<quote(s.names[k])
-       <<R"(,"role":"species","molecular_schmidt":)"<<s.molecular_schmidt
-       <<R"(,"turbulent_schmidt":)"<<s.turbulence.turbulent_schmidt<<'}';
+       <<R"(,"role":"species","molecular_schmidt":)"<<sc
+       <<R"(,"turbulent_schmidt":)"<<s.gas.turbulence.turbulent_schmidt<<'}';
   }
   out<<R"(],"boundaries":{)";
   for(unsigned i=0;i<s.faces.size();++i) {
@@ -155,7 +159,7 @@ void write_pressure(const Setup& s,const Path& staging) {
     }
     out<<"]}";
   }
-  if(s.reacting) {
+  if(s.gas.reacting()) {
     out<<",\n";
     reaction(out,s);
   }

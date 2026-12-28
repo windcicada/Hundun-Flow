@@ -251,37 +251,63 @@ void mixtures(Value obj,Setup& s) {
   }
 }
 
-void transport(Value root,Setup& s) {
+void gas_models(Value root,Setup& s) {
+  auto& m=s.gas;
+  m.reactor=s.pressure_based ? GasModels::Reactor::finite_rate_mean :
+                              GasModels::Reactor::constant_volume;
+  if(auto* c=yyjson_obj_get(root,"chemistry")) {
+    require(only_keys(c,{"model","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
+            yyjson_obj_size(c)>0,"invalid chemistry controls");
+    if(yyjson_obj_get(c,"model")) {
+      const auto model=label(c,"model");
+      require(model=="finite_rate" || model=="none","unsupported chemistry model");
+      if(model=="none") m.reactor=GasModels::Reactor::none;
+    }
+    auto& ctl=m.integration;
+    if(yyjson_obj_get(c,"relative_tolerance")) ctl.relative=positive(c,"relative_tolerance");
+    if(yyjson_obj_get(c,"absolute_tolerance")) ctl.absolute=positive(c,"absolute_tolerance");
+    if(yyjson_obj_get(c,"maximum_internal_steps")) {
+      const auto maximum=count(c,"maximum_internal_steps");
+      require(maximum<=std::uint64_t(std::numeric_limits<int>::max()),"invalid chemistry step limit");
+      ctl.steps=int(maximum);
+    }
+    require(ctl.valid(),"invalid chemistry tolerances or step limit");
+  }
   auto* p=yyjson_obj_get(root,"pressure");
   auto* shared=yyjson_obj_get(root,"transport");
   if(shared) {
     require(!p,"use either transport or the legacy pressure block");
-    s.transport=label(shared,"model");
     const auto law=label(shared,"species_diffusion");
-    s.mixture_diffusion=law=="mixture_averaged";
-    s.common_schmidt=law=="constant_schmidt";
-    require(s.transport=="mixture" &&
-            ((s.mixture_diffusion && object_has_exact_keys(shared,
+    require(label(shared,"model")==m.transport &&
+            ((law=="mixture_averaged" && object_has_exact_keys(shared,
                 {"model","species_diffusion","turbulent_schmidt"})) ||
-             (s.common_schmidt && object_has_exact_keys(shared,
+             (law=="constant_schmidt" && object_has_exact_keys(shared,
                 {"model","species_diffusion","molecular_schmidt","turbulent_schmidt"}))),
             "use mixture_averaged without molecular_schmidt or constant_schmidt with it");
-    // The pressure solver uses a positive scalar surrogate for its
-    // iteration matrix only. This number is not part of the physical flux.
-    s.molecular_schmidt=s.common_schmidt?positive(shared,"molecular_schmidt"):1.;
-    s.turbulence.turbulent_schmidt=positive(shared,"turbulent_schmidt");
-    require(std::isfinite(1./s.molecular_schmidt) &&
-            std::isfinite(1./s.turbulence.turbulent_schmidt),"invalid Schmidt number");
+    if(law=="constant_schmidt") {
+      m.diffusion=GasModels::Diffusion::constant_schmidt;
+      m.molecular_schmidt=positive(shared,"molecular_schmidt");
+      require(std::isfinite(1./m.molecular_schmidt),"invalid Schmidt number");
+    }
+    m.turbulence.turbulent_schmidt=positive(shared,"turbulent_schmidt");
+    require(std::isfinite(1./m.turbulence.turbulent_schmidt),"invalid Schmidt number");
   } else if(s.pressure_based || p) {
     require(object_has_exact_keys(p,{"molecular_schmidt","turbulent_schmidt","transport"}),
             "invalid pressure solver data");
-    s.molecular_schmidt=positive(p,"molecular_schmidt");
-    s.turbulence.turbulent_schmidt=positive(p,"turbulent_schmidt");
-    s.transport=label(p,"transport");
-    require(s.transport=="wilke_reference" || s.transport=="mixture","unsupported pressure transport");
+    const auto sc=positive(p,"molecular_schmidt");
+    const auto law=label(p,"transport");
+    require(law=="wilke_reference" || law=="mixture","unsupported pressure transport");
+    // Historic pressure-only inputs supplied Sc_t to either route. Their
+    // molecular options have never selected the density solver's transport.
+    m.turbulence.turbulent_schmidt=positive(p,"turbulent_schmidt");
+    if(s.pressure_based) {
+      m.transport=law;
+      m.diffusion=GasModels::Diffusion::constant_schmidt;
+      m.molecular_schmidt=sc;
+    }
   }
   if(auto* obj=yyjson_obj_get(root,"turbulence")) {
-    auto& t=s.turbulence;
+    auto& t=m.turbulence;
     require(only_keys(obj,{"model","coefficient","turbulent_schmidt"}) &&
             parse_turbulence(label(obj,"model"),t.kind) &&
             turbulence_options(obj,t.kind,t.smagorinsky_coefficient,false),
@@ -512,25 +538,7 @@ Setup read_setup(const Path& input,const Path& staging) {
     require(!yyjson_obj_get(root,"amr"),"marker walls require a fixed grid");
     prepare_obstacles(obstacles,input.parent_path(),staging,mesh,s);
   } else prepare_inlets(mesh,s);
-  transport(root,s);
-  if(auto* c=yyjson_obj_get(root,"chemistry")) {
-    require(only_keys(c,{"model","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
-            yyjson_obj_size(c)>0,"invalid chemistry controls");
-    if(yyjson_obj_get(c,"model")) {
-      const auto model=label(c,"model");
-      require(model=="finite_rate" || model=="none","unsupported chemistry model");
-      s.reacting=model=="finite_rate";
-    }
-    auto& ctl=s.chemistry;
-    if(yyjson_obj_get(c,"relative_tolerance")) ctl.relative=positive(c,"relative_tolerance");
-    if(yyjson_obj_get(c,"absolute_tolerance")) ctl.absolute=positive(c,"absolute_tolerance");
-    if(yyjson_obj_get(c,"maximum_internal_steps")) {
-      const auto maximum=count(c,"maximum_internal_steps");
-      require(maximum<=std::uint64_t(std::numeric_limits<int>::max()),"invalid chemistry step limit");
-      ctl.steps=int(maximum);
-    }
-    require(ctl.valid(),"invalid chemistry tolerances or step limit");
-  }
+  gas_models(root,s);
   auto* run=yyjson_obj_get(root,"run");
   require(only_keys(run,{"output","steps","end_time_s","max_dt","restart_interval","output_interval",
                          "diagnostics_interval"}),
