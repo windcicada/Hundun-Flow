@@ -201,6 +201,21 @@ mpiexec -n 2 /path/to/hundun start chamber
 python3 -B tests/integration/combustor_grid.py /path/to/hundun fresh-work /path/to/h2o2.yaml tools/combustor_mesh.py
 ```
 
+### 直接从网格区号指定初温及组分
+
+如果网格中已有初态区域，可在输入顶层使用 `initial_zones`。例如单元标量 `InitialId` 为 6 的流体单元填入 1650 K 的空气。其余区号为 0 的流体单元保持 `initial`。局部初态继承全域静压与速度。这个编号与入口区号独立。
+
+```json
+"initial_zones": {
+  "cell_field": "InitialId",
+  "states": {"6": {"stream":"air", "temperature_k":1650}}
+}
+```
+
+用上面的 `combustor_mesh.py` 导入，体积标签需为非负整数。实体由同一份网格的 `mesh.fluid_field` 指定。每个出现在流体区的正整数均须有且只有一个状态。导入器检查六个方向组合，取能保持原单元集合的较少分块。输出超过 256 块会提示改用其他初始条件，不会填补区域内的空隙。`material.json` 的 `initial_regions` 给出源区号 `zone`、索引下界、索引上界（不含）、流体体积、密度和焓。一个区号的体积对所有对应块求和。
+
+已有[手动初态分区](#设置局部热区或不同组分的初态)时，两种写法只选一种。手填的长方体也可以加正整数 `zone`，同一编号使用相同流股和温度。接续从原生检查点恢复，初态标签只用于新建。
+
 ## 建例时检查库存和开口
 
 含开口或喷雾的输入准备完成后打印 `INPUT_ESTIMATE`。两端用同一气相机理和网格。查看 `material.json` 的 `startup`、`boundaries` 与 `inlet_patches`，可在开始时间循环前核对下列量。

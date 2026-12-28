@@ -6,6 +6,7 @@ files all come from the supplied Hundun executable.
 """
 import argparse
 import json
+from itertools import permutations
 from pathlib import Path
 import subprocess
 import tempfile
@@ -106,6 +107,8 @@ def write_mesh(folder, nodes, uniform):
 
 
 def cell_array(grid, name, shape):
+    if not isinstance(name, str) or not name:
+        raise ValueError("expected a named cell field")
     data = grid.GetCellData().GetArray(name)
     if (data is None or data.GetNumberOfComponents() != 1 or
             data.GetNumberOfTuples() != grid.GetNumberOfCells()):
@@ -117,6 +120,9 @@ def rectangles(labels):
     """Extend identical runs across rows. All indices are half-open."""
     windows, previous = [], {}
     for j, values in enumerate(labels.T):
+        if not values.any():
+            previous = {}
+            continue
         cuts = np.flatnonzero(values[1:] != values[:-1]) + 1
         current = {}
         for start, end in zip(np.r_[0, cuts], np.r_[cuts, len(values)]):
@@ -137,23 +143,84 @@ def rectangles(labels):
     return windows
 
 
-def inlet_windows(grid, nodes, fluid, side, zones):
-    if set(zones) != {"cell_field", "states"} or not isinstance(zones["states"], dict):
-        raise ValueError(f"{side}: provide zones.cell_field and zones.states")
-    d = "xyz".index(side[0])
-    plane = 0 if side[1] == "-" else -1
-    cells = tuple(len(a)-1 for a in nodes)
-    raw = cell_array(grid, zones["cell_field"], cells)
-    labels = np.array(np.moveaxis(raw, d, 0)[plane], dtype=float)
-    if (not np.isfinite(labels).all() or np.any(labels < 0) or np.any(labels > 2147483647)
-            or np.any(labels != np.floor(labels))):
-        raise ValueError(f"{side}: expected nonnegative integer IDs on the boundary layer")
+def zone_labels(grid, shape, fluid, zones, side=None):
+    label = side or "initial_zones"
+    if (not isinstance(zones, dict) or set(zones) != {"cell_field", "states"} or
+            not isinstance(zones["states"], dict)):
+        raise ValueError(f"{label}: provide cell_field and states")
+    raw = cell_array(grid, zones["cell_field"], shape)
+    if side:
+        axis = "xyz".index(side[0])
+        plane = 0 if side[1] == "-" else -1
+        raw = np.moveaxis(raw, axis, 0)[plane]
+        if fluid is not None:
+            fluid = np.moveaxis(fluid, axis, 0)[plane]
+    if (not np.isfinite(raw).all() or raw.min() < 0 or int(raw.max()) > 2147483647
+            or (raw.dtype.kind == "f" and np.any(raw != np.floor(raw)))):
+        raise ValueError(f"{label}: expected nonnegative integer zone IDs")
+    labels = raw.astype(np.int32)
     if fluid is not None:
-        labels[np.moveaxis(fluid, d, 0)[plane] == 0] = 0
+        labels[fluid == 0] = 0
     ids = {str(int(n)) for n in np.unique(labels) if n}
     states = zones["states"]
     if not ids or ids != set(states):
-        raise ValueError(f"{side}: expected states for exposed zone IDs {sorted(ids)}")
+        raise ValueError(f"{label}: expected states for active zone IDs {sorted(ids)}")
+    return labels, states
+
+
+def extrude(labels, order, limit):
+    """Join only identical rectangles in consecutive planes. Never fill holes."""
+    blocks, prior = [], {}
+    for k, layer in enumerate(labels.transpose(order[2], order[0], order[1])):
+        if not layer.any():
+            prior = {}
+            continue
+        windows = rectangles(layer)
+        if windows is None:
+            return None
+        active = {}
+        for i, j, m, n, zone in windows:
+            key = (i, j, m, n, zone)
+            block = prior.get(key)
+            if block is None:
+                if len(blocks) >= limit:
+                    return None
+                lo, hi = [0]*3, [0]*3
+                for d, a, b in zip(order, (i, j, k), (m, n, k+1)):
+                    lo[d], hi[d] = a, b
+                block = (lo, hi, zone)
+                blocks.append(block)
+            else:
+                block[1][order[2]] = k+1
+            active[key] = block
+        prior = active
+    return blocks
+
+
+def initial_regions(grid, nodes, fluid, zones):
+    labels, states = zone_labels(grid, tuple(len(a)-1 for a in nodes), fluid, zones)
+    for key, value in states.items():
+        if not isinstance(value, dict) or set(value) != {"temperature_k", "stream"}:
+            raise ValueError(f"initial zone {key}: expected stream and temperature_k")
+    best = None
+    for order in permutations(range(3)):
+        blocks = extrude(labels, order, 256 if best is None else len(best)-1)
+        if blocks:
+            best = blocks
+            if len(best) == len(states):
+                break
+    if not best:
+        raise ValueError("initial zones exceed 256 boxes in every Cartesian sweep")
+
+    def corner(p):
+        return [float(axis[index]) for axis, index in zip(nodes, p)]
+    return [dict(lo_m=corner(lo), hi_m=corner(hi), zone=code, **states[str(code)])
+            for lo, hi, code in best]
+
+
+def inlet_windows(grid, nodes, fluid, side, zones):
+    d = "xyz".index(side[0])
+    labels, states = zone_labels(grid, tuple(len(a)-1 for a in nodes), fluid, zones, side)
     # Choose the shorter of the two run decompositions without changing support.
     candidates = []
     normal, rotated = rectangles(labels), rectangles(labels.T)
@@ -193,6 +260,11 @@ def adapt(source, folder):
     elif "file" in case.get("obstacles", {}):
         obj = case["obstacles"]
         obj["file"] = str((source.parent / obj["file"]).resolve(strict=True))
+    if "initial_zones" in case:
+        if "initial_regions" in case or ("obstacles" in case and fluid is None):
+            raise ValueError("initial_zones needs mesh-defined regions and solids")
+        case["initial_regions"] = initial_regions(grid, nodes, fluid, case.pop("initial_zones"))
+        print("VTK initial boxes", len(case["initial_regions"]), flush=True)
     total = 0
     for side, rule in case["boundaries"].items():
         if "zones" in rule:

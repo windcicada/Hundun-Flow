@@ -79,6 +79,7 @@ struct SprayInput {
 };
 
 struct Region {
+  std::uint32_t zone{};  // Input label only. Solver states use the resolved stream and temperature.
   Int3 lower{},upper{};  // half open in global base cell indices
   Real3 lo_m{},hi_m{};
   State state;

@@ -117,6 +117,7 @@ void write_common(const Setup& s,const Path& staging) {
       triple(meta,r.lower);
       meta<<R"(,"upper":)";
       triple(meta,r.upper);
+      if(r.zone) meta<<R"(,"zone":)"<<r.zone;
       meta<<R"(,"temperature_k":)"<<r.state.temperature
           <<R"(,"stream":)"<<quote(r.state.stream)
           <<R"(,"density_kg_m3":)"<<r.density<<R"(,"enthalpy_j_kg":)"<<r.enthalpy

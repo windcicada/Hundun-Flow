@@ -15,7 +15,7 @@ from combustor import inputs
 
 
 def make_grid(folder):
-    # The file stores face coordinates in millimetres and two cell arrays.
+    # The file stores face coordinates in millimetres and cell labels.
     nodes = [np.linspace(-3., 17., 21), np.linspace(-8., 8., 17), np.linspace(-8., 8., 17)]
     nodes[0] += .42 * np.sin(np.linspace(0., np.pi, 21))
     nodes[1] += .18 * np.sin(np.linspace(0., 2*np.pi, 17))
@@ -23,12 +23,15 @@ def make_grid(folder):
     radius2 = (y - 7.5)**2 + (z - 7.5)**2
     fluid = np.where(x < 7, (radius2 > 2.5**2) & (radius2 < 5.5**2), radius2 < 7.**2)
     pilot = (x == 0) & fluid & (y < 8)
+    patch = np.where((x >= 6) & (x < 11) & (z >= 5) & (z < 9), 2, 0)
+    patch[(x == 8) & (y == 9) & (z == 6)] = 3
+    patch[17, 5, 6:9] = 2
     grid = vtkRectilinearGrid()
     grid.SetDimensions(*[len(x) for x in nodes])
     grid.SetXCoordinates(numpy_to_vtk(nodes[0], deep=True))
     grid.SetYCoordinates(numpy_to_vtk(nodes[1], deep=True))
     grid.SetZCoordinates(numpy_to_vtk(nodes[2], deep=True))
-    for name, data in (("Fluid", fluid), ("PortId", 17*pilot)):
+    for name, data in (("Fluid", fluid), ("PortId", 17*pilot), ("Region", patch)):
         arr = numpy_to_vtk(data.astype(np.uint8).ravel(order="F"), deep=True)
         arr.SetName(name)
         grid.GetCellData().AddArray(arr)
@@ -38,13 +41,13 @@ def make_grid(folder):
     w.SetInputData(grid)
     if w.Write() != 1:
         raise IOError(str(mesh))
-    return nodes, fluid, pilot[0]
+    return nodes, fluid, pilot[0], patch*fluid
 
 
 def main(exe, folder, mechanism, adapter, mass_flow=False):
     folder.mkdir()
     shutil.copyfile(mechanism, folder / "gas.yaml")
-    nodes, fluid, pilot = make_grid(folder)
+    nodes, fluid, pilot, labels = make_grid(folder)
     for solver in ("pressure", "density"):
         setup = inputs(solver, "gas.yaml")
         setup["mesh"] = dict(file="liner.vtr", length_unit="mm", fluid_field="Fluid")
@@ -62,6 +65,9 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
             state = dict(stream="pilot", temperature_k=1190., direction=[1., .12, -.08],
                          mass_flow_rate_kg_per_s=1.2e-4)
         port["zones"] = dict(cell_field="PortId", states={"17": state})
+        setup["initial_zones"] = dict(cell_field="Region", states={
+            "2": dict(stream="air", temperature_k=1650.),
+            "3": dict(stream="pilot", temperature_k=1190.)})
         setup["turbulence"] = dict(model="wale")
         setup["run"].update(max_dt=5.e-8, diagnostics_interval=1)
         path = folder / (solver + ".json")
@@ -73,6 +79,15 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
         assert (output / "fluid.d").read_bytes() == fluid.astype(np.uint8).tobytes(order="F")
         assert meta["grid"]["cells"] == list(fluid.shape)
         assert meta["turbulence"]["model"] == "wale"
+        covered = np.zeros_like(labels)
+        for r in meta["initial_regions"]:
+            key = r["zone"]
+            cells = tuple(slice(a, b) for a, b in zip(r["lower"], r["upper"]))
+            assert not np.any(covered[cells])
+            covered[cells] = key
+            state = setup["initial_zones"]["states"][str(key)]
+            assert r["temperature_k"] == state["temperature_k"] and r["stream"] == state["stream"]
+        assert np.array_equal(covered, labels)
         start = meta["startup"]
         assert start["gas_mass_kg"] > 0 and start["initial_outlet_kg_s"] > 0
         if mass_flow:

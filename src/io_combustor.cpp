@@ -287,14 +287,27 @@ void transport(Value root,Setup& s) {
 
 // The physical region inherits background pressure and velocity. Only
 // thermal state and composition can be changed by this fresh-start option.
+std::uint32_t zone_id(Value value) {
+  if(!yyjson_obj_get(value,"zone")) return 0;
+  const auto zone=count(value,"zone");
+  require(zone>0 && zone<=INT32_MAX,"expected a positive zone ID");
+  return static_cast<std::uint32_t>(zone);
+}
+
 void initial_regions(Value list,const CartesianMeshSpec& mesh,Setup& s) {
   require(yyjson_is_arr(list) && yyjson_arr_size(list)>0 && yyjson_arr_size(list)<=256,
           "expected 1 to 256 initial regions");
   for(std::size_t i=0;i<yyjson_arr_size(list);++i) {
     auto* value=yyjson_arr_get(list,i);
-    require(object_has_exact_keys(value,{"lo_m","hi_m","stream","temperature_k"}),
+    require(only_keys(value,{"lo_m","hi_m","stream","temperature_k","zone"}),
             "initial region needs lo_m, hi_m, stream and temperature_k");
     Region r;
+    r.zone=zone_id(value);
+    r.state=s.initial;
+    r.state.stream=label(value,"stream");
+    r.state.temperature=positive(value,"temperature_k");
+    require(s.streams.count(r.state.stream) && r.state.temperature>=s.thermo.minimum_temperature &&
+            r.state.temperature<=s.thermo.maximum_temperature,"invalid initial region state");
     const auto corner=[&](const char* key,Int3& box) {
       Real3 point;
       require(parse_real3(yyjson_obj_get(value,key),point) &&
@@ -309,12 +322,10 @@ void initial_regions(Value list,const CartesianMeshSpec& mesh,Setup& s) {
       const auto a=prior.lower,b=prior.upper;
       require(h.x<=a.x || l.x>=b.x || h.y<=a.y || l.y>=b.y || h.z<=a.z || l.z>=b.z,
               "overlapping initial regions");
+      require(!r.zone || r.zone!=prior.zone ||
+              (r.state.stream==prior.state.stream && r.state.temperature==prior.state.temperature),
+              "conflicting states in one initial zone");
     }
-    r.state=s.initial;
-    r.state.stream=label(value,"stream");
-    r.state.temperature=positive(value,"temperature_k");
-    require(s.streams.count(r.state.stream) && r.state.temperature>=s.thermo.minimum_temperature &&
-            r.state.temperature<=s.thermo.maximum_temperature,"invalid initial region state");
     s.regions.push_back(std::move(r));
   }
 }
@@ -361,11 +372,7 @@ void read_patches(Value list,Setup& s,const CartesianMeshSpec& mesh,unsigned sid
     auto* item=yyjson_arr_get(list,m);
     require(only_keys(item,{"lo_m","hi_m","state","zone"}),"invalid inlet patch");
     InletPatch p;
-    if(yyjson_obj_get(item,"zone")) {
-      const auto zone=count(item,"zone");
-      require(zone>0 && zone<=INT32_MAX,"expected a positive zone ID");
-      p.zone=static_cast<std::uint32_t>(zone);
-    }
+    p.zone=zone_id(item);
     p.face=side;
     p.state=inward(yyjson_obj_get(item,"state"),s,side);
     auto edges=[&](const char* key,std::array<double,2>& values,int offset) {
