@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+"""One open three-dimensional flame deck, two native discretizations."""
+import hashlib
+import json
+import math
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+def inputs(solver, name):
+    mix = dict(stream="premix", pressure_pa=101325., temperature_k=1450.,
+               velocity_m_s=[12., 0., 0.])
+    air = dict(stream="air", pressure_pa=101325., temperature_k=750.,
+               velocity_m_s=[-2., 0., 0.])
+    return dict(
+        units="SI", solver=solver,
+        mechanism=dict(file=name, phase="ohmech", closure="N2"),
+        mesh=dict(cells=[8, 4, 4], length_m=[.008, .004, .004]),
+        streams=dict(
+            premix=dict(basis="mole", composition=dict(H2=2., O2=1., N2=3.76),
+                        combustibles=["H2"]),
+            air=dict(basis="mass", composition=dict(O2=23.2, N2=76.8))),
+        initial=mix,
+        boundaries={"x-": dict(type="inlet", state=mix),
+                    "x+": dict(type="pressure_outlet", backflow=air),
+                    **{side: dict(type="periodic") for side in ["y-", "y+", "z-", "z+"]}},
+        pressure=dict(molecular_schmidt=.71, turbulent_schmidt=.9, transport="wilke_reference"),
+        run=dict(output="../" + solver + "-out", steps=2, max_dt=1.e-7,
+                 restart_interval=1, output_interval=1))
+
+
+def prepare(exe, work, deck):
+    name = deck["solver"]
+    path = work / (name + ".json")
+    path.write_text(json.dumps(deck))
+    target = work / name
+    subprocess.run([exe, "prepare", path, "--output", target], check=True)
+    return target
+
+
+def check(exe, work, mechanism):
+    work.mkdir(exist_ok=False)
+    shutil.copyfile(mechanism, work / "hydrogen.yaml")
+    for solver in ("pressure", "density"):
+        source = inputs(solver, "hydrogen.yaml")
+        target = prepare(exe, work, source)
+        manifest = json.loads((target / "material.json").read_text())
+        names = manifest["species"]
+        assert len(names) == 10 and names[-1] == "N2"
+        weights = dict(zip(names, manifest["molecular_weights_kg_kmol"]))
+        fuel = 2 * weights["H2"]
+        expected = fuel / (fuel + weights["O2"] + 3.76 * weights["N2"])
+        assert math.isclose(manifest["streams"]["premix"]["H2"], expected, rel_tol=1e-14)
+        assert math.isclose(manifest["streams"]["air"]["O2"], .232, rel_tol=1e-14)
+        assert manifest["mechanism_sha256"] == hashlib.sha256(mechanism.read_bytes()).hexdigest()
+        if solver == "pressure":
+            case = json.loads((target / "case.json").read_text())
+            assert case["time"]["scheme"] == "cn_be"
+            run = json.loads((target / "run.json").read_text())
+            initial = dict(zip(names[:-1], run["initial_state"][5:]))
+            inlet = {v["stable_name"]: v["value"] for v in case["boundaries"]["x_min"]["scalars"]}
+            air = {v["stable_name"]: v["backflow_value"] for v in case["boundaries"]["x_max"]["scalars"]}
+        else:
+            case = json.loads((target / "supersonic.json").read_text())
+            initial = case["initial"]["mass_fractions"]
+            inlet = case["boundaries"]["x-"]["state"]["mass_fractions"]
+            air = case["boundaries"]["x+"]["state"]["mass_fractions"]
+        assert initial == inlet
+        assert math.isclose(inlet["H2"], expected, rel_tol=1e-14)
+        assert math.isclose(air["O2"], .232, rel_tol=1e-14)
+        print("PREPARED", solver, names, expected, flush=True)
+
+
+if __name__ == "__main__":
+    check(*[Path(arg).resolve() for arg in sys.argv[1:]])

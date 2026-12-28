@@ -513,8 +513,8 @@ Status compile_on_root(const fs::path& case_root, int rank,
           detail_reference_missing, detail_reference_too_large, thermo_data);
       if (!read) return read;
       auto& spec = model.thermophysics;
-      if (!detail::parse_thermophysical_text(thermo_data, spec))
-        return invalid_case(detail_json_value);
+      const auto material=read_case_material(root_descriptor.get(),canonical_root,rank,thermo_data,model);
+      if (!material) return material;
       spec.data_file = std::move(relative);
       spec.fixed_pressure_pa = fixed_pressure_pa;
       if (!detail::valid_thermophysical_spec(spec) ||

@@ -219,6 +219,10 @@ void write_thermophysics(WireWriter& writer,
     for (const double coefficient : species.nasa7_high) {
       writer.real(coefficient);
     }
+    if (species.source_cp_over_r) {
+      writer.real((*species.source_cp_over_r)[0]);
+      writer.real((*species.source_cp_over_r)[1]);
+    }
     writer.choice(species.transport_law);
     writer.real(species.viscosity_reference);
     writer.real(species.transport_reference_temperature);
@@ -314,6 +318,15 @@ Status serialize_model(const ValidatedModel& model,
         model.solver.pressure.mg_correction_scaling !=
             MgCorrectionScaling::residual_minimizing;
     WireWriter writer;
+    const bool source=model.thermophysics.species.front().source_cp_over_r.has_value();
+    for (const auto& item:model.thermophysics.species)
+      if (source!=item.source_cp_over_r.has_value()) return invalid_case(detail_wire);
+    if (source) {
+      if (model.reaction.mode==ReactionMode::none ||
+          model.reaction.representation!=ReactionSpec::Representation::direct_cantera)
+        return invalid_case(detail_wire);
+      writer.byte(kMaterialWireVersion);
+    }
     if (!model.reaction.fuels.empty() || model.reaction.generated_rates ||
         model.reaction.unscreened) {
       writer.byte(kFuelWireVersion);

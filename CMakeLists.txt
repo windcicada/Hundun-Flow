@@ -280,11 +280,16 @@ set(hundun_solver_sources
   src/data_terminal_audit.c
   src/app_case.cpp
   src/io_case_compile.cpp
+  src/io_case_material.cpp
   src/io_case_decode.cpp
   src/io_case_encode.cpp
   src/io_case_files.cpp
   src/app_driver.cpp
   src/app_gas.cpp
+  src/app_prepare.cpp
+  src/io_combustor.cpp
+  src/io_pressure_case.cpp
+  src/io_density_case.cpp
   src/chem_gas.cpp
   ${hundun_reactor}
   ${hundun_coast}

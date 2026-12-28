@@ -327,7 +327,7 @@ bool read_schemes(WireReader& reader, SchemeSpec& value) noexcept {
          valid_schemes(value);
 }
 
-bool read_thermophysics(WireReader& reader, std::uint8_t wire_version,
+bool read_thermophysics(WireReader& reader, std::uint8_t wire_version, bool source,
                         ThermophysicalSpec& value) {
   std::string path;
   std::uint16_t species_count = 0U;
@@ -361,6 +361,10 @@ bool read_thermophysics(WireReader& reader, std::uint8_t wire_version,
       if (!reader.real(coefficient)) {
         return false;
       }
+    }
+    if (source) {
+      auto& cp=species.source_cp_over_r.emplace();
+      if (!reader.real(cp[0]) || !reader.real(cp[1])) return false;
     }
     if (!reader.choice(species.transport_law) ||
         !transport_law_wire_compatible(wire_version, species.transport_law) ||
@@ -412,6 +416,8 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
     auto fluid_side = ImmersedFluidSide::outside;
     auto reconstruction_policy = IbmReconstructionPolicy::strict_quadratic;
     if (!reader.byte(version)) return invalid_case(detail_wire);
+    const bool source=version==kMaterialWireVersion;
+    if (source && !reader.byte(version)) return invalid_case(detail_wire);
     if (version == kFuelWireVersion &&
         (!read_fuels(reader, model.reaction) || !reader.byte(version)))
       return invalid_case(detail_wire);
@@ -573,7 +579,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
                      pressure_algorithm_wire(version)) ||
         !read_schemes(reader, model.schemes) ||
         !read_time(reader, model.time) ||
-        !read_thermophysics(reader, version, model.thermophysics) ||
+        !read_thermophysics(reader, version, source, model.thermophysics) ||
         !reader.u16(data_count) || data_count > detail::kMaxReferencedFiles ||
         !reader.byte(has_stl) || has_stl > 1U || !reader.choice(fluid_side) ||
         (version != kLegacyWireVersion && version != kLegacyPressureAlgorithmWireVersion &&
@@ -684,6 +690,9 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
           detail::kMaxReferencedFiles)
         return invalid_case(detail_wire);
     }
+    if (source && (model.reaction.mode==ReactionMode::none ||
+                   model.reaction.representation!=ReactionSpec::Representation::direct_cantera))
+      return invalid_case(detail_wire);
     if (!reader.u64(model.fingerprint) || model.fingerprint == 0U ||
         (model.time.scheme == TimeScheme::cn_be &&
          (!reader.u64(model.legacy_time_fingerprint) ||

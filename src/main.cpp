@@ -6,6 +6,7 @@
 #include "mpi_runtime.hpp"
 #include "app_driver_detail.hpp"
 #include "app_import_detail.hpp"
+#include "io_combustor_detail.hpp"
 #include "app_identity_build.hpp"
 
 #include <mpi.h>
@@ -103,6 +104,7 @@ void usage(int rank) {
               << "  hundun run <supersonic-dir> --output <run-dir> --steps <N>"
                  " [--solver-mode supersonic] [same output and restart controls]\n"
               << "  hundun gas <case.json> [--cache <dir>] [--prepare] [--read-only] [--restart <result.json>]\n"
+              << "  hundun prepare <setup.json> --output <new-case-dir>\n"
               << "  hundun --version\n"
               << "  hundun status <run-dir>\n"
               << "  hundun restart-info <restart-dir> [--metadata-only]\n"
@@ -252,6 +254,11 @@ int main(int argc, char* argv[]) {
   int result = 2;
   if (argc>=3 && std::string_view{argv[1]}=="gas") {
     result=hundun::detail::run_gas(MPI_COMM_WORLD,argc,argv);
+  } else if (argc==5 && std::string_view{argv[1]}=="prepare" &&
+             std::string_view{argv[3]}=="--output") {
+    Status status{};
+    if(!rank) status=hundun::detail::prepare_case(argv[2],argv[4]);
+    result=finish(broadcast_root_status(status,rank),rank);
   } else if (argc == 2 && std::string_view{argv[1]} == "--version") {
     if (rank == 0) std::cout << "HUNDUN-FLOW " << hundun::detail::product_version << "\n";
     result = 0;

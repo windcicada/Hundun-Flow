@@ -18,7 +18,7 @@ Hundun-Flow 是基于 MPI 的有限体积流动与燃烧求解程序。亚音速
 
 压力基、密度基和 CUDA 后端共用 `main` 开发主线。新功能从 `main` 创建分支。请先核对[求解器、设备和存档的适用范围](docs/release.md)。同一次计算中，局部马赫数变化不会自动更换求解器或存档格式。
 
-GTMC 的气相热态续算可参阅[平均压力出口](docs/coast.md#mean-outlet)和[检查点](docs/restart.md#gas-pressure)。独立的[密度基气相入口](docs/schemes.md#gas-run)需要另行准备输入。两条路径的状态定义和重启格式各自独立。
+GTMC 的气相热态续算可参阅[平均压力出口](docs/coast.md#mean-outlet)和[检查点](docs/restart.md#gas-pressure)。新建气相算例可[从同一套网格、流股和机理生成两种原生输入](docs/combustor.md)，也可直接使用[密度基气相入口](docs/schemes.md#gas-run)。两条路径的状态定义和重启格式各自独立。
 
 [可选 AMReX 网格](docs/schemes.md#amrex)支持 CPU 单层、固定双层与动态重划。用 [amr_view](docs/schemes.md#amr-view) 将已保存的多层结果投影至固定格，并读取测点所在的最细有效格。[总能单卡程序](docs/gpu.md#amrex)支持显式无黏非反应气相，暂未接入多卡与反应。默认构建不要求 AMReX 或 CUDA。
 

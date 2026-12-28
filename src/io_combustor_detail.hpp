@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "case.hpp"
+
+#include <array>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace hundun::detail {
+
+Status prepare_case(const std::filesystem::path& input,
+                    const std::filesystem::path& output) noexcept;
+
+namespace combustor {
+
+// Units are SI. Full mass fractions, names and weights have the same
+// order, with the dependent component last. The NASA table keeps the
+// original mechanism order. No field or face indices cross this boundary.
+struct Stream {
+  std::vector<double> mass;
+  std::vector<std::string> combustibles;
+};
+
+struct State {
+  std::string stream;
+  Real3 velocity{};
+  double pressure{}, temperature{};
+};
+
+enum class Port { inlet, pressure_outlet, slip, no_slip, periodic };
+
+struct Face {
+  Port kind{};
+  State state;  // For an outlet this is the external (backflow) state.
+};
+
+inline constexpr const char* sides[]{"x-","x+","y-","y+","z-","z+"};
+
+struct Setup {
+  bool pressure_based{};
+  std::string phase, digest, closure;
+  ThermophysicalSpec thermo;
+  std::vector<std::string> names;
+  std::vector<double> weights;
+  std::map<std::string, Stream> streams;
+  State initial;
+  Int3 cells{};
+  Real3 origin{}, length{};
+  std::array<Face,6> faces{};
+  double molecular_schmidt{}, turbulent_schmidt{};
+  std::string transport;
+  std::string output;
+  std::uint64_t steps{}, restart_interval{}, output_interval{};
+  double max_dt{};
+};
+
+using Path=std::filesystem::path;
+Setup read_setup(const Path& input,const Path& staging);
+void write_pressure(const Setup& setup,const Path& staging);
+void write_density(const Setup& setup,const Path& staging);
+void write_common(const Setup& setup,const Path& staging);
+
+}  // namespace combustor
+}  // namespace hundun::detail

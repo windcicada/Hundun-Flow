@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "io_deck_detail.hpp"
+#include "supersonic_case_detail.hpp"
+
+#include <cstdio>
+#include <stdexcept>
+
+namespace hundun::detail {
+namespace combustor {
+
+void write_common(const Setup& s,const Path& staging) {
+  auto meta=file(staging/"material.json");
+  meta<<R"({"units":"SI","solver":)"<<quote(s.pressure_based?"pressure":"density")
+      <<R"(,"mechanism_sha256":)"<<quote(s.digest)<<R"(,"phase":)"<<quote(s.phase)
+      <<R"(,"closure":)"<<quote(s.closure)
+      <<R"(,"transport":)"<<quote(s.pressure_based?s.transport:"mixture")
+      <<R"(,"chemistry":)"<<quote(s.pressure_based?"finite_rate_mean":"constant_volume")
+      <<R"(,"species":[)";
+  for(std::size_t i=0;i<s.names.size();++i) meta<<(i?",":"")<<quote(s.names[i]);
+  meta<<R"(],"molecular_weights_kg_kmol":[)";
+  for(std::size_t i=0;i<s.weights.size();++i) meta<<(i?",":"")<<s.weights[i];
+  meta<<R"(],"streams":{)";
+  bool first=true;
+  for(const auto& [label,stream]:s.streams) {
+    meta<<(first?"":",")<<'\n'<<quote(label)<<':';
+    fractions(meta,s,stream);
+    first=false;
+  }
+  meta<<"}}\n";
+  meta.close();
+
+  auto run=file(staging/"run.json");
+  run<<R"({"mode":"new","output":)"<<quote(s.output)
+     <<R"(,"steps":)"<<s.steps<<R"(,"max_dt":)"<<s.max_dt
+     <<R"(,"restart_interval":)"<<s.restart_interval
+     <<R"(,"output_interval":)"<<s.output_interval;
+  if(s.pressure_based) {
+    const auto& q=s.initial;
+    run<<R"(,"initial_state":[)"<<q.pressure<<','<<q.temperature<<','<<q.velocity.x
+       <<','<<q.velocity.y<<','<<q.velocity.z;
+    const auto& y=s.streams.at(q.stream).mass;
+    for(std::size_t k=0;k+1<y.size();++k) run<<','<<y[k];
+    run<<']';
+  }
+  run<<"}\n";
+  run.close();
+}
+
+}  // namespace combustor
+
+Status prepare_case(const std::filesystem::path& input,
+                    const std::filesystem::path& output) noexcept {
+  namespace fs=std::filesystem;
+  constexpr Status invalid{StatusCode::invalid_case,10510U};
+#ifndef HUNDUN_REACTING_CANTERA
+  (void)input;
+  (void)output;
+  std::fprintf(stderr,"prepare requires HUNDUN_ENABLE_REACTING_CANTERA\n");
+  return invalid;
+#else
+  fs::path stage;
+  bool own=false;
+  try {
+    if(!output.has_filename() || fs::exists(output))
+      throw std::invalid_argument("choose a new case directory");
+    stage=output;
+    stage+=".preparing";
+    own=fs::create_directory(stage);
+    if(!own) throw std::runtime_error("case preparation directory already exists");
+    const auto s=combustor::read_setup(input,stage);
+    combustor::write_common(s,stage);
+    Status status;
+    if(s.pressure_based) {
+      combustor::write_pressure(s,stage);
+      ValidatedModel model;
+      status=CaseCompiler::load_and_compile(MPI_COMM_SELF,stage,model);
+    } else {
+      combustor::write_density(s,stage);
+      GasCase model;
+      status=read_gas_case(stage,model);
+    }
+    if(!status) throw std::invalid_argument("native input rejected, detail "+
+                                            std::to_string(status.detail));
+    if(fs::exists(output)) throw std::runtime_error("destination already exists");
+    fs::rename(stage,output);
+    std::printf("PREPARED solver=%s phase=%s species=%zu closure=%s transport=%s\n",
+                s.pressure_based?"pressure":"density",s.phase.c_str(),s.names.size(),
+                s.closure.c_str(),s.pressure_based?s.transport.c_str():"mixture");
+    return {};
+  } catch(const std::exception& e) {
+    std::fprintf(stderr,"prepare: %s\n",e.what());
+    if(own) {
+      std::error_code ignored;
+      for(auto* filename:{"case.json","supersonic.json","run.json","material.json",
+                          "thermophysics.d","mechanism.yaml"})
+        fs::remove(stage/filename,ignored);
+      fs::remove(stage,ignored);
+    }
+    return invalid;
+  }
+#endif
+}
+
+}  // namespace hundun::detail

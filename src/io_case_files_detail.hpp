@@ -58,6 +58,9 @@ Status open_direct_file(int root_descriptor, std::string_view name,
                         fs::path& relative, UniqueFd& descriptor,
                         struct stat& metadata);
 
+Status read_case_material(int root,const fs::path& directory,int rank,
+                          const std::string& data,ValidatedModel& model);
+
 double reference_binary32_value(double value) noexcept;
 
 Status parse_reference_runtime_axes(

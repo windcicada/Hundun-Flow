@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "io_deck_detail.hpp"
+
+#include <algorithm>
+#include <stdexcept>
+
+namespace hundun::detail::combustor {
+namespace {
+constexpr const char* faces[]{"x_min","x_max","y_min","y_max","z_min","z_max"};
+
+void thermo_table(const Setup& s,const Path& path) {
+  auto out=file(path);
+  // Keep one authoritative mechanism. The native compiler also needs
+  // the two source cp/R values at each NASA switch, including after MPI.
+  out<<"HUNDUN_GAS_MATERIAL_V1\nclosure "<<s.closure
+     <<"\ntransport "<<s.transport<<"\nend\n";
+  out.close();
+}
+
+void port(std::ostream& out,const Setup& s,unsigned i) {
+  const auto& f=s.faces[i];
+  const auto& q=f.state;
+  const bool inlet=f.kind==Port::inlet;
+  const bool outlet=f.kind==Port::pressure_outlet;
+  const auto* kind=inlet?"velocity_inlet":outlet?"pressure_outlet":
+      f.kind==Port::no_slip?"no_slip_wall":f.kind==Port::slip?"slip":"periodic";
+  const auto* thermal=f.kind==Port::no_slip?"adiabatic_wall":"none";
+  Real3 direction{};
+  const double sign=i%2?-1.:1.;
+  if(i<2) direction.x=sign;
+  else if(i<4) direction.y=sign;
+  else direction.z=sign;
+  out<<quote(faces[i])<<R"(:{"flow_kind":)"<<quote(kind)<<R"(,"thermal_kind":)"
+     <<quote(thermal)<<R"(,"velocity":)";
+  triple(out,inlet?q.velocity:Real3{});
+  out<<R"(,"direction":)";
+  triple(out,direction);
+  out<<R"(,"backflow_velocity":)";
+  triple(out,outlet?q.velocity:Real3{});
+  out<<R"(,"mass_flow_rate":0,"pressure":)"<<(outlet?q.pressure:0.)
+     <<R"(,"temperature":)"<<(inlet?q.temperature:0.)
+     <<R"(,"total_pressure":0,"total_temperature":0,"backflow_temperature":)"
+     <<(outlet?q.temperature:0.)
+     <<R"(,"heat_flux":0,"relaxation":0,"mach_limit":0.95,"allow_backflow":)"
+     <<(outlet?"true":"false")<<R"(,"scalars":[)";
+  if(f.kind!=Port::periodic) for(std::size_t j=0;j+1<s.names.size();++j) {
+    const double value=inlet || outlet?s.streams.at(q.stream).mass[j]:0.;
+    out<<(j?",":"")<<R"({"stable_name":)"<<quote(s.names[j])
+       <<R"(,"kind":)"<<quote(inlet?"dirichlet":"zero_gradient")
+       <<R"(,"value":)"<<(inlet?value:0.)
+       <<R"(,"backflow_kind":)"<<quote(outlet?"dirichlet":"zero_gradient")
+       <<R"(,"backflow_value":)"<<(outlet?value:0.)<<'}';
+  }
+  out<<"]}";
+}
+
+void reaction(std::ostream& out,const Setup& s) {
+  out<<R"("reaction":{"model":"finite_rate_mean","representation":"direct_cantera",
+"mechanism_file":"mechanism.yaml","mechanism_sha256":)"<<quote(s.digest)
+     <<R"(,"phase":)"<<quote(s.phase)
+     <<R"(,"chemistry_solver":{"relative_tolerance":1e-9,"absolute_tolerance":1e-15,"maximum_internal_steps":5000})";
+  bool first=true;
+  for(unsigned i=0;i<s.faces.size();++i) {
+    if(s.faces[i].kind!=Port::inlet) continue;
+    const auto& stream=s.streams.at(s.faces[i].state.stream);
+    if(stream.combustibles.empty()) continue;
+    out<<(first?R"(,"fuels":[)":",")<<R"({"basis":"mass","face":)"<<quote(faces[i])
+       <<R"(,"minimum_kmol_per_kg":0,"combustibles":[)";
+    first=false;
+    for(std::size_t k=0;k<stream.combustibles.size();++k)
+      out<<(k?",":"")<<quote(stream.combustibles[k]);
+    out<<R"(],"composition":)";
+    fractions(out,s,stream);
+    out<<'}';
+  }
+  if(!first) out<<']';
+  out<<'}';
+}
+
+}  // namespace
+
+void write_pressure(const Setup& s,const Path& staging) {
+  if(std::none_of(s.faces.begin(),s.faces.end(),
+       [](const Face& f){return f.kind==Port::pressure_outlet;}))
+    throw std::invalid_argument("pressure route requires an open pressure reference");
+  thermo_table(s,staging/"thermophysics.d");
+  auto out=file(staging/"case.json");
+  const auto& l=s.length;
+  const auto& o=s.origin;
+  const auto& n=s.cells;
+  out<<R"({"schema_version":1,"units":"SI","mesh":{"kind":"uniform","domain":{"lower":)";
+  triple(out,o);
+  out<<R"(,"upper":)";
+  triple(out,Real3{o.x+l.x,o.y+l.y,o.z+l.z});
+  out<<R"(},"exact_cells":)";
+  triple(out,n);
+  out<<R"(,"base_spacing":null,"minimum_spacing":)";
+  triple(out,Real3{l.x/n.x,l.y/n.y,l.z/n.z});
+  out<<R"(,"max_growth_ratio":1,"focus_regions":[],"data_files":[],"immersed_boundary":null,
+"limits":{"max_global_cells":4294967296,"max_memory_bytes_per_rank":17179869184}},
+"flow":{"model":"single_phase_low_mach_compressible","pressure_reference":"boundary_absolute","reacting":true},
+"solver":{"coupling":"CN_BE","pressure_correctors":2},
+"thermophysics":{"data_file":"thermophysics.d"},"turbulence":{"model":"none"},
+"schemes":{"momentum":"limited_central2","enthalpy":"limited_central2","species":"tvd2",
+"passive_scalar":"tvd2","diffusion":"central2","limiter":1.0},
+"time":{"control":"adaptive_flow","scheme":"cn_be","initial_dt":)"<<s.max_dt
+     <<R"(,"minimum_dt":)"<<s.max_dt/256.<<R"(,"maximum_dt":)"<<s.max_dt
+     <<R"(,"convective_cfl":0.8,"viscous_cfl":0.5,"thermal_cfl":0.5,"species_cfl":0.5,
+"acoustic_cfl":0.8,"maximum_growth":1.25,"retry_factor":0.5,"maximum_retries":8,
+"minimum_bdf_ratio":0.2,"maximum_bdf_ratio":5},"transported_scalars":[)";
+  for(std::size_t k=0;k+1<s.names.size();++k) {
+    out<<(k?",":"")<<R"({"stable_name":)"<<quote(s.names[k])
+       <<R"(,"role":"species","molecular_schmidt":)"<<s.molecular_schmidt
+       <<R"(,"turbulent_schmidt":)"<<s.turbulent_schmidt<<'}';
+  }
+  out<<R"(],"boundaries":{)";
+  for(unsigned i=0;i<s.faces.size();++i) {
+    out<<(i?",\n":"\n");
+    port(out,s,i);
+  }
+  out<<"},\n";
+  reaction(out,s);
+  out<<"}\n";
+  out.close();
+}
+
+}  // namespace hundun::detail::combustor

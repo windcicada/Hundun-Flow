@@ -7,6 +7,8 @@ policy above it. The explicit `backward_euler` method supports compatible
 PISO/SIMPLE configurations. Historical BDF2 metadata remains readable;
 production advancement admits CN/BE and backward Euler.
 
+For reacting flows the [common case preparer](combustor.md) writes a native case and a mechanism-backed thermal descriptor. The original table format remains supported.
+
 Generate a JSON starter with `hundun init-case --output CASE`.
 See the [LES guide](../examples/README.md) for the separate partitioned input format.
 `transport_perry Tc Pc` is the canonical transport token. The historical
