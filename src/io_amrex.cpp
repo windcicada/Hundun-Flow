@@ -49,6 +49,7 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
   }
   if(input.amr.pdf.root) for(const char* k:{"valid","vote","s","kappa"})
     names.push_back(std::string("rho_root_")+k);
+  if(input.amr.thermal_moment) names.emplace_back("unresolved_internal_energy_J_m3");
   ax::Vector<const ax::MultiFab*> data;
   for(int l=0;l<=finestLevel();++l) data.push_back(&levels[l].state);
 #ifndef AMREX_USE_GPU

@@ -36,13 +36,21 @@ inline MeshBlock block_view(const ax::Box& valid,const ax::Box& storage,const ax
           {g.ProbLo(0),g.ProbLo(1),g.ProbLo(2)},spacing(g)};
 }
 inline GasConserved cell(const ax::Array4<const double>& a,const ax::IntVect& i,
-                         Span<double> species) {
+                         Span<double> species,bool thermal_moment=false) {
   for(std::size_t k=0;k<species.size;++k) species.data[k]=a(i,5+int(k));
-  return {a(i,0),{a(i,1),a(i,2),a(i,3)},a(i,4),species};
+  // E is the conserved total. Only the single-temperature EOS/kinetics
+  // view excludes the signed unresolved internal energy (J/m^3).
+  const double energy=a(i,4)-(thermal_moment?a(i,5+int(species.size)):0.);
+  return {a(i,0),{a(i,1),a(i,2),a(i,3)},energy,species};
 }
 
 #ifndef AMREX_USE_GPU
+inline double internal_density(const ax::Array4<const double>& a,const ax::IntVect& i) {
+  return a(i,4)-.5*(a(i,1)*a(i,1)+a(i,2)*a(i,2)+a(i,3)*a(i,3))/a(i,0);
+}
+
 // Signed coefficients (m/s) multiplying density and volume fraction.
+struct GasTraces;
 struct FaceWeights {
   double mass_left,mass_right,volume_left,volume_right;
 };
@@ -72,7 +80,7 @@ struct GasLevel {
   ax::iMultiFab bad;
 #ifndef AMREX_USE_GPU
   CutPlate plate;
-  ax::MultiFab force,partial,expansion;
+  ax::MultiFab force,partial,expansion,thermal;
   ax::iMultiFab support;
   ax::MultiFab parents,test,products,coefficient;
 #endif
@@ -81,7 +89,7 @@ struct GasLevel {
 #endif
   std::array<std::unique_ptr<ax::iMultiFab>,3> owner;
   ax::MultiFab& stage(unsigned s) { return s?work[(s-1)%2]:(after_reaction?reacted:state); }
-  void define(const ax::BoxArray&,const ax::DistributionMapping&,const ax::Geometry&,int,int);
+  void define(const ax::BoxArray&,const ax::DistributionMapping&,const ax::Geometry&,int,int,int);
 };
 
 // Per-accepted-step diagnostics. Integrate rates only after a successful
@@ -134,14 +142,19 @@ class GasHierarchy final : public ax::AmrCore {
   void bind_device();
   void device_stats() const;
 #endif
-  bool stage_fluxes() const noexcept { return input.amr.kapila || input.grid.reaction; }
+  bool stage_fluxes() const noexcept { return input.amr.kapila || input.amr.thermal_moment || input.grid.reaction; }
   void interfaces();
   bool synchronize();
   void accumulate(int lev,GasStage clock);
-  void average(unsigned stage);
+  bool average(unsigned stage);
   double ceiling(unsigned stage,double time=0.);
 #ifndef AMREX_USE_GPU
   double periodic_rate(int axis) const;
+  bool thermal_flux(const MeshBlock&,const ax::Array4<const double>&,
+                    const ax::Array4<double>&,const ax::IntVect&,int,int,bool,
+                    GasWave,const GasTraces&,GasFlux&);
+  bool thermal_difference(double,Span<double>,double,double,double&) const;
+  bool restrict_thermal(unsigned);
   std::vector<StreamState> streams;
   bool coupled_stage(unsigned,GasStage);
   void stream_totals(const ax::Array4<double>&,const ax::IntVect&) const;

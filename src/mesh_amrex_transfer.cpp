@@ -61,11 +61,15 @@ void GasHierarchy::fill(int lev,unsigned s,double t) {
   communication+=MPI_Wtime()-start;
 }
 
-void GasHierarchy::average(unsigned s) {
+bool GasHierarchy::average(unsigned s) {
 #ifndef AMREX_USE_GPU
-  if(input.amr.orifice.last) return restrict_cut(s);
+  if(input.amr.orifice.last) {restrict_cut(s);return true;}
 #endif
   ax::average_down(levels[1].stage(s),levels[0].stage(s),0,columns,refRatio(0));
+#ifndef AMREX_USE_GPU
+  if(input.amr.thermal_moment) return restrict_thermal(s);
+#endif
+  return true;
 }
 
 void GasHierarchy::accumulate(int lev,GasStage clock) {
@@ -105,7 +109,7 @@ bool GasHierarchy::coupled_stage(unsigned s,GasStage clock) {
     if(pass) return false;
   }
   const auto start=MPI_Wtime();
-  average(s+1);
+  if(!average(s+1)) return false;
   sync_seconds+=MPI_Wtime()-start;
   // The next stage checks its own CFL, including restricted parents.
   return s!=2 || std::isfinite(rate(0,3));
@@ -139,7 +143,7 @@ bool GasHierarchy::synchronize() {
   } else
 #endif
     correction->Reflux(levels[0].stage(3),1.,0,0,columns,Geom(0));
-  average(3);
+  if(!average(3)) return false;
   if(run.trace) {
     after_sync=inventory(3);
     const auto old=inventory();

@@ -106,11 +106,11 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         const bool clipped=plate && !level.plate.regular(i,d);
         const bool reconstruct=!complete && !marked && !clipped && (!side || wall);
         bool slopes=false;
+        GasTraces pair{base_l,base_r,0,true};
         if(reconstruct) {
           const GasFace line[]{read(i-e-e),base_l,base_r,read(i+e)};
           const GasStencil stencil{{line,4},1,unsigned(d),g.CellSize(d),nullptr,c.limiter_length};
-          const auto pair=gas_traces(gas,stencil,{scratch.data(),ns},
-                                     {ns?scratch.data()+ns:nullptr,ns});
+          pair=gas_traces(gas,stencil,{scratch.data(),ns},{ns?scratch.data()+ns:nullptr,ns});
           left=pair.left;
           right=pair.right;
           slopes=!pair.first_order;
@@ -132,6 +132,12 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
             if(!status) {failure=1;break;}
             slopes=false;
           }
+        }
+        if(input.amr.thermal_moment) {
+          const bool fallback=flux.fallback!=GasFallback::none;
+          if(fallback) pair={base_l,base_r,0,true};
+          if(!thermal_flux(view,state.const_array(m),dst,i,d,side,wall,
+                           fallback?GasWave::hlle:wave,pair,flux)) {failure=1;break;}
         }
         if(auto* tr=grid.transport) {
           const auto l=side<0?i:i-e;
@@ -201,6 +207,7 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
     const auto leaf_cell=covered?leaf.const_array(m):ax::Array4<const int>{};
     const auto beta=input.amr.kapila?level.expansion.const_array(m):ax::Array4<const double>{};
     const auto view=block_view(m.validbox(),m.fabbox(),g);
+    const auto thermal=input.amr.thermal_moment?level.thermal.const_array(m):ax::Array4<const double>{};
     ax::Array4<const double> f[3];
     for(int d=0;d<3;++d) f[d]=level.flux[d].const_array(m);
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
@@ -224,8 +231,7 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
           divergence+=(speed(i+e)-speed(i))/g.CellSize(d);
         }
       }
-      for(int k=0;k<columns;++k) {
-        if(input.amr.kapila && (!k || (k>=5 && k<width))) continue;
+      const auto flux_rate=[&](int k) {
         double rate{};
         for(int d=0;d<3;++d) if(g.Domain().length(d)>1) {
           const auto e=ax::IntVect::TheDimensionVector(d);
@@ -234,18 +240,40 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
           rate+=inv*(low*f[d](i,k));
           rate-=inv*(high*f[d](i+e,k));
         }
+        return rate;
+      };
+      const int evolved=input.amr.thermal_moment?width:columns;
+      for(int k=0;k<evolved;++k) {
+        if(input.amr.kapila && (!k || (k>=5 && k<width))) continue;
+        double rate=flux_rate(k);
         if(plate && k>=1 && k<=3) rate+=inv*force(i,k-1);
         if(duct.area && k==1) rate+=force(i)/duct.volume(i[0]);
         if(input.amr.kapila && k>=width+2) rate+=beta(i,k-width-2)*divergence;
         dst(i,k)=clock.value(state(i,k),current(i,k),rate);
       }
       if(input.amr.kapila) stream_totals(dst,i);
+      bool remapped=true;
+      if(input.amr.thermal_moment) {
+        // Form the advective image with the same SSP weights as E and
+        // rho*Y. Physical diffusion, pressure work and heat stay in dst.
+        const double rho=dst(i,0);
+        for(int k=5;k<width;++k) {
+          const double mass=input.grid.transport?
+            clock.value(state(i,k),current(i,k),flux_rate(width+2+k-5)):dst(i,k);
+          scratch[k-5]=mass/rho;
+        }
+        const double energy=clock.value(internal_density(state,i),internal_density(current,i),
+                                        flux_rate(width));
+        const double pi=clock.value(thermal(i,0),thermal(i,1),flux_rate(width+1));
+        remapped=thermal_difference(rho,{scratch.data(),ns},pi,energy,dst(i,width));
+      }
       GasRecovery q{};
       if(ns) q.primitive.fractions={scratch.data()+ns,ns};
       GasFace face{};
       StreamState phase{};
       const bool valid=input.amr.kapila?stream_state(dst,i,{scratch.data(),ns},face,phase):
-                       bool(input.gas.recover(cell(dst,i,{scratch.data(),ns}),q));
+                       remapped && bool(input.gas.recover(
+                         cell(dst,i,{scratch.data(),ns},input.amr.thermal_moment),q));
       if(!valid) {
         if(run.trace && input.amr.kapila && !failed) {
           std::fprintf(stderr,"GAS stream_reject t=%.17g s=%u at=%d,%d,%d r=%d",clock.time_s,s,

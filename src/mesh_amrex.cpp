@@ -40,7 +40,7 @@ ax::AmrInfo options(const GasCase& c) {
 }  // namespace
 
 void GasLevel::define(const ax::BoxArray& ba,const ax::DistributionMapping& dm,
-                      const ax::Geometry& g,int width,int halo) {
+                      const ax::Geometry& g,int width,int halo,int extra_flux) {
   state.define(ba,dm,width,halo);
 #ifdef AMREX_USE_GPU
   primitive.define(ba,dm,7+(width-5),halo);
@@ -49,14 +49,14 @@ void GasLevel::define(const ax::BoxArray& ba,const ax::DistributionMapping& dm,
   for(auto& target:work) target.define(ba,dm,width,halo);
   bad.define(ba,dm,1,1);
   for(int d=0;d<3;++d) {
-    flux[d].define(ax::convert(ba,ax::IntVect::TheDimensionVector(d)),dm,width,0);
+    flux[d].define(ax::convert(ba,ax::IntVect::TheDimensionVector(d)),dm,width+extra_flux,0);
     owner[d]=flux[d].OwnerMask(g.periodicity());
   }
 }
 GasHierarchy::GasHierarchy(GasRun& r)
     : ax::AmrCore(geometry(r.input),options(r.input)),run(r),input(r.input),
       width(int(gas_width(input.gas.thermo().independent_species_count()))),
-      halo(layers(input)),columns(width+input.amr.pdf.extra(width)+(input.amr.kapila?4:0)),
+      halo(layers(input)),columns(width+input.amr.pdf.extra(width)+(input.amr.kapila?4:0)+int(input.amr.thermal_moment)),
       scratch(3*(width-5)) {
 #ifdef AMREX_USE_GPU
   bind_device();
@@ -97,7 +97,7 @@ Status GasHierarchy::start() {
     SetDistributionMap(1,distribution);
     MakeNewLevelFromScratch(1,0.,fine,distribution);
     interfaces();
-    average(0);
+    if(!average(0)) return {StatusCode::numerical_failure,895U};
   }
 #ifndef AMREX_USE_GPU
   if(input.amr.pdf.fields && !pdf_valid()) return {StatusCode::invalid_case,893U};
@@ -124,7 +124,10 @@ Status GasHierarchy::start() {
 
 void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
                             const ax::DistributionMapping& dm) {
-  level.define(ba,dm,Geom(lev),columns,halo);
+  // One extra state slot, two advective moments per face. When diffusion
+  // is enabled save its unmodified advective species flux separately.
+  const int extra=input.amr.thermal_moment?1+(input.grid.transport?width-5:0):0;
+  level.define(ba,dm,Geom(lev),columns,halo,extra);
   if(input.grid.reaction) level.reacted.define(ba,dm,columns,halo);
 #ifndef AMREX_USE_GPU
   if(input.amr.orifice.last) {
@@ -135,6 +138,7 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
     level.force.define(ba,dm,1,0);
   }
   if(input.amr.kapila) level.expansion.define(ba,dm,2,0);
+  if(input.amr.thermal_moment) level.thermal.define(ba,dm,3,0);
   if(input.amr.pdf.dynamic) {
     level.test.define(ba,dm,10,1);
     level.products.define(ba,dm,2,1);
@@ -178,6 +182,7 @@ void GasHierarchy::MakeNewLevelFromScratch(int lev,double,const ax::BoxArray& ba
       a(i,4)=q.energy_density;
       for(int k=5;k<width;++k) a(i,k)=q.species_density.data[k-5];
 #ifndef AMREX_USE_GPU
+      if(input.amr.thermal_moment) a(i,width)=0.;
       if(input.amr.kapila) for(unsigned j=0;j<2;++j) {
         a(i,width+j)=region.stream==j?q.density:0.;
         a(i,width+2+j)=region.stream==j?1.:0.;
@@ -231,7 +236,7 @@ double GasHierarchy::rate(int lev,unsigned s) {
       }
       GasRecovery q{};
       if(ns) q.primitive.fractions={scratch.data()+ns,ns};
-      const auto state=cell(data,it(),{scratch.data(),ns});
+      const auto state=cell(data,it(),{scratch.data(),ns},input.amr.thermal_moment);
       if(!input.gas.recover(state,q)) maximum=std::numeric_limits<double>::infinity();
       else {
         const double wave=gas_rate(dims,size,q.primitive.velocity,q.sound_speed);
@@ -444,7 +449,8 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
                 c.control.all_speed?"all_speed":"hllc",
                 c.control.wall_flux==GasWallFlux::thermal?"thermal":
                 c.control.wall_flux==GasWallFlux::riemann?"riemann":"mirror",
-                c.names.back().c_str(),plan.kapila?"kapila":"single",c.names.size(),
+                c.names.back().c_str(),plan.kapila?"kapila":plan.thermal_moment?"thermal_moment":"single",
+                c.names.size(),
                 c.grid.reaction?"constant_volume":"off",c.grid.transport?"on":"off",
                 !plan.pdf.fields?"off":plan.pdf.root?"reactant_root_v1":"iem",plan.pdf.fields,
                 plan.spray.vapor>=0?"on":"off",plan.orifice.last?"orifice":

@@ -38,7 +38,7 @@ bool GasHierarchy::chemistry(double dt,bool first) {
         if(masked && !active(it())) continue;
         for(int f=0;f<fields;++f) {
           const Span<double> y{composition.data()+count*ns,ns};
-          reactors[count]=fields==1?cell(a,it(),y):
+          reactors[count]=fields==1?cell(a,it(),y,input.amr.thermal_moment):
             pdf_sample(a,it(),width+f*(width-4),y);
           ++count;
         }
@@ -75,7 +75,7 @@ bool GasHierarchy::chemistry(double dt,bool first) {
   ax::ParallelDescriptor::ReduceIntMax(failure);
   reduction(t);
   if(failure) return false;
-  if(finestLevel()) average(first?0:3);
+  if(finestLevel() && !average(first?0:3)) return false;
   if((finestLevel() || fields>1) && !std::isfinite(rate(0,first?0:3))) return false;
   if(fields>1 && finestLevel() && !std::isfinite(rate(1,first?0:3))) return false;
   return true;

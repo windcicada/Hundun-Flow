@@ -88,6 +88,48 @@ def check_fine_view(folder, samples, spacing):
     require(len(found) == len(samples), "incomplete finest view")
 
 
+def check_contact(sample):
+    """Iso-pressure prediction applies only to the source-free translation."""
+    require(len(sample) == 2*48, "two frames of the complete line required")
+    for frame, step in enumerate((END//2, END)):
+        block = sample[48*frame:48*(frame+1)]
+        require(all(int(v["step"]) == step and int(v["id"]) == j and
+                    math.isclose(float(v["time_s"]), step*8.e-8, rel_tol=1.e-12)
+                    for j, v in enumerate(block)), "contact time/points")
+    dp = max(abs(float(row["Pressure"])-101325.) for row in sample)
+    du = max(abs(float(row[key])-exact) for key, exact in zip("uvw", [120., 0., 0.])
+             for row in sample)
+    print("Translation max |dp| (Pa)", dp, "|du| (m/s)", du, flush=True)
+    require(dp <= .001*101325., "pressure equilibrium lost")
+    require(du < 1., "velocity equilibrium lost")
+    for row in sample:
+        y = [float(x) for k, x in row.items() if k.startswith("Y_")]
+        require(len(y) == 53 and min(y) >= -1.e-14 and abs(math.fsum(y)-1.) < 1.e-12,
+                "translation composition")
+        require(399.5 <= float(row["Temperature"]) <= 1950.5, "temperature overshoot")
+    require(max(abs(float(r["UnresolvedInternalEnergy"])) for r in sample) > 1.,
+            "thermal moment not exposed")
+
+
+def contact(work, args, write, run, gas, points, dt):
+    """Put two coarse/fine interfaces directly on moving composition jumps."""
+    gas["amr"].update(thermal_moment=True, fine=dict(lower=[8, 0, 0], upper=[16, 1, 1]))
+    del gas["chemistry"], gas["transport"]
+    path = write("contact-in", gas)
+    out = run("contact", path, 2, END, dt)
+    for row in rows(out / "balance.csv"):
+        require(abs(float(row["error"])) <= 1.e-10*abs(float(row["initial"])), row)
+    dest = work / "contact-post"
+    with (work / "contact-read.log").open("w") as log:
+        subprocess.run([args.launcher, "-n", "2", str(args.viewer.resolve()), str(path),
+                        str(dest), "--finest", "--points", str(points),
+                        str(out / "plt4"), str(out / "plt8")],
+                       check=True, stdout=log, stderr=subprocess.STDOUT)
+    sample = rows(dest / "probes.csv")
+    require({int(r["AMRLevel"]) for r in sample} == {0, 1}, "two levels required")
+    check_contact(sample)
+
+
 def nonpremixed(work, args, write, run):
     """Move a cold fuel core through hot oxidizer. Compare two species orders."""
     dx, dt, nx = 5.e-4, 8.e-8, 24
@@ -106,6 +148,9 @@ def nonpremixed(work, args, write, run):
     for k in range(5, nx-5):
         fuel = (.02, .055, .16, .4, .75, 1., 1.)[min(k, nx-1-k)-5]
         gas["regions"].append(dict(lo_m=[dx*k, 0., 0.], hi_m=[dx*(k+1), dx, dx], state=state(fuel)))
+
+    if args.contact:
+        return contact(work, args, write, run, gas, points, dt)
 
     def advance(closure):
         path = write(closure+"-in", dict(gas, closure=closure))
@@ -168,6 +213,9 @@ def check(work, args):
             subprocess.run(cmd, check=True, stdout=log, stderr=subprocess.STDOUT)
         return out
 
+    if args.contact:
+        return nonpremixed(work, args, write, run)
+
     # Ethylene has a pure-state subtraction error in the unmodified mixture query.
     pure = budget(run("pure", write("inlet", case(8)), 2, 1, 1.e-8))
     require(math.isclose(float(pure["mass"]["current"]), float(pure["C2H4"]["current"]),
@@ -222,6 +270,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "viewer", "mechanism"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--contact", action="store_true", help="only test advection with the thermal moment")
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--work", type=Path, help="keep results in this new directory")
     args = parser.parse_args()

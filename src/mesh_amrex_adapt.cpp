@@ -254,7 +254,7 @@ bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
           v.temperature_k=face.temperature_k;
           v.velocity=face.velocity;
           value.sound_speed=face.sound_speed;
-        } else if(!input.gas.recover(cell(a,i,{scratch.data(),ns}),value)) {failed=1;break;}
+        } else if(!input.gas.recover(cell(a,i,{scratch.data(),ns},input.amr.thermal_moment),value)) {failed=1;break;}
         if(l) {
           b(i)=v.pressure_pa;
           if(input.grid.reaction) {

@@ -67,7 +67,7 @@ struct GasOrifice {
 };
 
 struct GasMeshPlan {
-  bool kapila{};
+  bool kapila{},thermal_moment{};
   std::array<GasFeed,2> feed;
   GasOrifice orifice;
   GasPdf pdf;

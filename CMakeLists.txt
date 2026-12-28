@@ -500,6 +500,7 @@ if(HUNDUN_ENABLE_AMREX)
     src/io_amrex_pdf.cpp src/mesh_amrex_filter.cpp src/mesh_amrex_root.cpp
     src/io_amrex_spray.cpp src/spray_energy.cpp src/mesh_amrex_drops.cpp
     src/io_amrex_drops.cpp src/mesh_amrex_orifice.cpp
+    src/mesh_amrex_thermal.cpp
     src/thermo_stream.cpp src/mesh_amrex_stream.cpp src/io_amrex_stream.cpp)
   target_compile_definitions(hundun_solver PRIVATE HUNDUN_AMREX=1)
   target_link_libraries(hundun_solver PRIVATE AMReX::amrex_3d)

@@ -50,7 +50,7 @@ void GasHierarchy::prolong(unsigned s) {
         return value;
       };
       for(int k=0;k<width;++k) fine(i,k)=slope([&](const auto& j){return coarse(j,k);});
-      if(ns && input.grid.reaction) {
+      if(ns && (input.grid.reaction || input.amr.thermal_moment)) {
         // Limiting rho and the independent partial densities separately
         // can create a missing species. Limit the dependent component on
         // the same stencil. Use these shares only in the ghost, never in
@@ -70,7 +70,19 @@ void GasHierarchy::prolong(unsigned s) {
       // energy or a valid dependent species. Reject just this ghost trace.
       GasRecovery q{};
       if(ns) q.primitive.fractions={scratch.data()+ns,ns};
-      if(!input.gas.recover(cell(fine,i,{scratch.data(),ns}),q)) {
+      bool valid=true;
+      if(input.amr.thermal_moment) {
+        // Only a trace, never an accepted parent. Limit the pressure
+        // at the same physical point as the partial densities.
+        const double pi=slope([&](const auto& j){
+          if(!input.gas.recover(cell(coarse,j,{scratch.data(),ns},true),q)) valid=false;
+          return q.primitive.pressure_pa;
+        });
+        for(int k=5;k<width;++k) scratch[k-5]=fine(i,k)/fine(i,0);
+        valid=valid && thermal_difference(fine(i,0),{scratch.data(),ns},pi,
+                                           internal_density(fine,i),fine(i,width));
+      }
+      if(!valid || !input.gas.recover(cell(fine,i,{scratch.data(),ns},input.amr.thermal_moment),q)) {
         for(int k=0;k<columns;++k) fine(i,k)=coarse(p,k);
       } else if(input.amr.pdf.fields) {
         // The donor is piecewise constant in specific deviations and
@@ -113,9 +125,14 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
     }
     GasRecovery q{};
     if(ns) q.primitive.fractions={fractions.data()+ns*i,ns};
-    const auto u=cell(data,it(),{scratch.data(),ns});
+    const auto u=cell(data,it(),{scratch.data(),ns},input.amr.thermal_moment);
     if(!input.gas.recover(u,q)) return false;
     traces[i]=gas_face(u,q);
+    if(input.amr.thermal_moment && m.validbox().contains(it())) {
+      const auto raw=levels[lev].thermal.array(m);
+      raw(it(),1)=q.primitive.pressure_pa;
+      if(!s) raw(it(),0)=raw(it(),1);
+    }
   }
   grid.cells=view.extent;
   grid.spacing=view.spacing;

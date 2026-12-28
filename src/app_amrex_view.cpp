@@ -79,6 +79,7 @@ struct View {
     if(!input.areas.empty()) names.push_back("Area");
     if(input.amr.kapila) for(auto name:{"Alpha0","Alpha1","Temperature0","Temperature1"})
       names.push_back(name);
+    if(input.amr.thermal_moment) names.push_back("UnresolvedInternalEnergy");
     if(!species.empty()) {
       const auto pos=std::find(input.names.begin(),input.names.end(),species);
       if(!input.grid.reaction || pos==input.names.end()) {
@@ -132,7 +133,7 @@ struct View {
     if(p.spaceDim()!=3 || top>1 || p.levelStep(0)<=last_step || !(p.time()>last_time) ||
        p.probDomain(0)!=ax::Box({0,0,0},{n.x-1,n.y-1,n.z-1}) ||
        p.probLo()!=Point{lo.x,lo.y,lo.z} || p.probHi()!=Point{hi.x,hi.y,hi.z} ||
-       p.nComp()!=width+a.pdf.extra(width)+(a.kapila?7:0)+(a.orifice.last?1:0)) return false;
+       p.nComp()!=width+a.pdf.extra(width)+(a.kapila?7:0)+(a.orifice.last?1:0)+int(a.thermal_moment)) return false;
     if(top && (p.levelStep(1)!=p.levelStep(0) ||
        p.probDomain(1)!=ax::refine(p.probDomain(0),ax::IntVect(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1))))
       return false;
@@ -145,6 +146,7 @@ struct View {
         if(p.varNames()[slot+k]!=label+input.names[k]) return false;
       if(p.varNames()[slot+width-5]!=label+"e") return false;
     }
+    if(a.thermal_moment && p.varNames()[width]!="unresolved_internal_energy_J_m3") return false;
     if(a.kapila && p.varNames()[width+4]!="pressure_Pa") return false;
     if(a.orifice.last && p.varNames().back()!="fluid_volume_fraction") return false;
     if(!fs::exists(plot/"Hundun")) {
@@ -171,12 +173,12 @@ struct View {
     v[9]=level;
     v[10]=input.amr.orifice.last?a(i,width):1.;
     if(v[10]==0.) return true;
-    const auto q=cell(a,i,{partial.data(),partial.size()});
+    const auto q=cell(a,i,{partial.data(),partial.size()},input.amr.thermal_moment);
     v[0]=q.density;
     v[1]=q.momentum_density.x/v[0];
     v[2]=q.momentum_density.y/v[0];
     v[3]=q.momentum_density.z/v[0];
-    v[7]=q.energy_density;
+    v[7]=a(i,4);
     if(input.amr.kapila) {
       StreamState s{};
       GasFace face{};
@@ -209,9 +211,11 @@ struct View {
     double sum{};
     for(std::size_t k=0;k<y.size();++k) sum+=v[11+k]=y[k];
     v[11+y.size()]=1.-sum;
+    if(input.amr.thermal_moment) v[12+y.size()]=a(i,width);
     if(component>=0) {
-      v[count-2]=a(i,width);
-      v[count-1]=a(i,width+1);
+      const int offset=width+int(input.amr.thermal_moment);
+      v[count-2]=a(i,offset);
+      v[count-1]=a(i,offset+1);
     }
     return true;
   }
@@ -264,7 +268,8 @@ struct View {
     if(!agreed(bool(IoServicePlan::compile({specs.data(),specs.size()},{cap,5},cells,plan)))) return false;
     const auto shape=input.mesh.exact_cells;
     const ax::IntVect ratio(shape.x>1?2:1,shape.y>1?2:1,shape.z>1?2:1);
-    const int extra=component>=0?2:input.amr.kapila?4:input.amr.orifice.last?1:0;
+    const int extra=(component>=0?2:input.amr.kapila?4:input.amr.orifice.last?1:0)
+                    +int(input.amr.thermal_moment);
     ax::MultiFab fixed(boxes,owners,width+extra,0);
     raster(base,fine,ratio,fixed);
     ax::iMultiFab mask;
@@ -349,7 +354,7 @@ struct View {
     heat=rate=0.;
     for(int f=0;f<fields;++f) {
       const Span<double> buffer{partial.data(),partial.size()};
-      const auto u=fields==1?cell(a,i,buffer):pdf_sample(a,i,width+f*(width-4),buffer);
+      const auto u=fields==1?cell(a,i,buffer,input.amr.thermal_moment):pdf_sample(a,i,width+f*(width-4),buffer);
       GasRecovery q{};
       q.primitive.fractions={y.data(),y.size()};
       double power{};
@@ -367,14 +372,15 @@ struct View {
     ax::iMultiFab mask;
     if(p.finestLevel())
       mask=ax::makeFineMask(base.boxArray(),base.DistributionMap(),fine.boxArray(),ratio,1,0);
+    const int offset=width+int(input.amr.thermal_moment);
     std::array<long double,6> sum{};
     for(int l=0;l<=p.finestLevel();++l) {
       auto& state=l?fine:base;
       const auto dx=p.cellSize(l);
       const double volume=dx[0]*dx[1]*dx[2];
       const bool covered=l<p.finestLevel();
-      ax::MultiFab data(state.boxArray(),state.DistributionMap(),width+2,0);
-      ax::MultiFab::Copy(data,state,0,0,width,0);
+      ax::MultiFab data(state.boxArray(),state.DistributionMap(),offset+2,0);
+      ax::MultiFab::Copy(data,state,0,0,offset,0);
       bool ok=true;
       for(ax::MFIter m(state);m.isValid();++m) {
         const auto a=state.const_array(m);
@@ -383,20 +389,20 @@ struct View {
         for(ax::BoxIterator it(m.validbox());it.ok();++it) {
           const auto i=it();
           if(covered && !valid(i)) continue;
-          if(!local_rates(a,i,b(i,width),b(i,width+1))) {ok=false;break;}
+          if(!local_rates(a,i,b(i,offset),b(i,offset+1))) {ok=false;break;}
           sum[0]+=1.;
           sum[1]+=volume;
           sum[2]+=volume*a(i,0);
           sum[3]+=volume*pdf_component(a,i,5,width-5,component,a(i,0));
-          sum[4]+=volume*b(i,width);
-          sum[5]+=volume*b(i,width+1);
+          sum[4]+=volume*b(i,offset);
+          sum[5]+=volume*b(i,offset+1);
         }
       }
       if(!agreed(ok)) return false;
       state=std::move(data);
     }
     // This is a volume restriction of the *rates*. Probes use unmodified leaf rates.
-    if(p.finestLevel()) ax::average_down(fine,base,width,2,ratio);
+    if(p.finestLevel()) ax::average_down(fine,base,offset,2,ratio);
     double totals[6]{};
     std::copy(sum.begin(),sum.end(),totals);
     ax::ParallelDescriptor::ReduceRealSum(totals,6);

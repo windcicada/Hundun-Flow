@@ -30,6 +30,7 @@ struct GasTraces {
   GasFace left, right;
   unsigned cuts{};
   bool first_order{};
+  unsigned left_cuts{};
 };
 inline GasTraces gas_traces(const SupersonicGas& gas,const GasStencil& stencil,
                             Span<double> yl,Span<double> yr) noexcept {
@@ -40,6 +41,7 @@ inline GasTraces gas_traces(const SupersonicGas& gas,const GasStencil& stencil,
   const auto r=muscl_trace(gas,stencil,false,yr,t.right);
   if(l==8 || r==8) return {q[i],q[i+1],l+r,true};
   t.cuts=l+r;
+  t.left_cuts=l;
   return t;
 }
 
