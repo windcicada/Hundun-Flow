@@ -175,8 +175,8 @@ mpiexec -n 2 /path/to/hundun start chamber
 {"file":"liner.vtr","length_unit":"mm","fluid_field":"Fluid"}
 ```
 
-- 支持单个三维矩形网格文件。`.vtr` 使用各轴面坐标，`.vti` 使用包含起始索引的均匀网格。`.vts` 的点必须严格构成按 x、y、z 排列的直角坐标积。旧格式 `.vtk` 仅支持上述三种数据集。`length_unit` 取 `m`、`cm`、`mm` 或 `um`。
-- 取自外部网格的面位置要按 [坐标表精度](#直接使用网格坐标表) 检查。非零 ghost 标志、空白点、旋转图像、曲线网格及非结构网格不参与本转换。预处理前须导出完整物理域。
+- 支持单个三维矩形网格文件。`.vtr` 使用各轴面坐标，`.vti` 使用包含起始索引的均匀网格。`.vts` 的点必须严格构成按 x、y、z 排列的直角坐标积。`.vtu` 支持可精确映射到同一张直角网格的线性六面体和体素。旧格式 `.vtk` 也可携带这些数据集。`length_unit` 取 `m`、`cm`、`mm` 或 `um`。
+- 取自外部网格的面位置要按 [坐标表精度](#直接使用网格坐标表) 检查。非零 ghost 标志、空白点、旋转图像、曲线网格及不能还原为直角格的单元不参与本转换。预处理前须导出完整物理域。
 - 可省略 `fluid_field`。给出此键时，读取**单元数据**中对应的 0、1 数组。0 表示固体，1 表示流体。该定义和 `obstacles` 二选一。原有[实体壁约束](#直角网格燃烧室壳体与内部实体)同样生效。
 - 可在任一 `type=inlet` 的侧面添加 `zones`。例如将下面的对象作为 `boundaries.x-`，其中的流股在 `streams` 中定义。
 
@@ -200,6 +200,18 @@ mpiexec -n 2 /path/to/hundun start chamber
 ```bash
 python3 -B tests/integration/combustor_grid.py /path/to/hundun fresh-work /path/to/h2o2.yaml tools/combustor_mesh.py
 ```
+
+### 使用乱序六面体或体素文件
+
+```json
+{"file":"volume.vtu","length_unit":"mm","fluid_field":"Fluid"}
+```
+
+使用 VTK 9 的体网格连接表。每个共享顶点须有唯一编号。六面体可有不同的局部轴序，必须保持合法的右手连接。所有棱必须连接同一全局坐标轴上相邻的两个面。重叠、重复点、悬挂节点、独立表面网格和斜切单元不能无损映射。请将边界区号写到贴边体单元的单元数据中。
+
+优先保留整个外框和流体标记。文件仅含流体单元时，用 `{"file":"gas.vtu","length_unit":"mm","missing_cells":"solid"}` 显式把外框内未提供的格子定义为实体。默认要求完备覆盖。可用坐标范围由文件中实际出现的顶点决定。最外层纯实体被全部删除时，外框可能缩小，原来的内部壁面会变成外边界。此时必须核对新外框位置与六个边界类型。实体坐标不能靠残存单元外推。
+
+[网格适配层](../tools/combustor_vtk.py)按原单元顺序对应到求解器索引。`source_mesh.json` 记录源网格文件摘要、长度单位、掩膜约定及材料清单摘要。保留原网格，单独更换文件名不影响几何。运行和重启动使用原生网格与状态。可用[连通性检查](../tests/integration/combustor_volume.py)重排既有非均匀示例的点和单元，对比两种求解器的准备目录。
 
 ### 直接从网格区号指定初温及组分
 

@@ -12,10 +12,7 @@ import subprocess
 import tempfile
 
 import numpy as np
-from vtkmodules.util.numpy_support import vtk_to_numpy
-from vtkmodules.vtkIOLegacy import vtkDataSetReader
-from vtkmodules.vtkIOXML import (vtkXMLImageDataReader, vtkXMLRectilinearGridReader,
-                                 vtkXMLStructuredGridReader)
+from combustor_vtk import digest, load_mesh
 
 
 def unique_object(items):
@@ -23,62 +20,6 @@ def unique_object(items):
     if len(result) != len(items):
         raise ValueError("duplicate keys in setup")
     return result
-
-
-def read_mesh(path):
-    readers = {".vti": vtkXMLImageDataReader, ".vtr": vtkXMLRectilinearGridReader,
-               ".vts": vtkXMLStructuredGridReader, ".vtk": vtkDataSetReader}
-    if not path.is_file() or path.suffix.lower() not in readers:
-        raise ValueError(f"expected a VTI, VTR, VTS or legacy VTK mesh at {path}")
-    reader = readers[path.suffix.lower()]()
-    errors = []
-    reader.AddObserver("ErrorEvent", lambda *_: errors.append(True))
-    reader.SetFileName(str(path))
-    if reader.IsA("vtkDataSetReader"):
-        reader.ReadAllScalarsOn()
-        reader.ReadAllFieldsOn()
-    reader.Update()
-    grid = reader.GetOutput()
-    if (not grid or errors or reader.GetErrorCode() or
-            not any(grid.IsA(kind) for kind in ("vtkRectilinearGrid", "vtkImageData",
-                                                "vtkStructuredGrid"))):
-        raise ValueError(f"{path}: expected one three-dimensional Cartesian mesh")
-    for data in (grid.GetCellData(), grid.GetPointData()):
-        ghost = data.GetArray("vtkGhostType")
-        if ghost is not None and np.any(vtk_to_numpy(ghost)):
-            raise ValueError("export owned cells without ghost or blanked regions")
-    return grid
-
-
-def coordinates(grid, unit):
-    scale = {"m": 1., "mm": 1.e-3, "cm": .01, "um": 1.e-6}.get(unit)
-    if not scale:
-        raise ValueError("mesh.length_unit must be m, mm, cm or um")
-    extent = np.array(grid.GetExtent()).reshape(3, 2)
-    counts = extent[:, 1] - extent[:, 0]
-    if np.min(counts) < 2 or grid.GetNumberOfCells() != int(np.prod(counts)):
-        raise ValueError("need at least two cells on each axis")
-    if grid.IsA("vtkImageData"):
-        matrix = grid.GetDirectionMatrix()
-        if any(matrix.GetElement(i, j) != (i == j) for i in range(3) for j in range(3)):
-            raise ValueError("rotated images require an explicit mesh transformation")
-        axes = [x + step * np.arange(lo, hi + 1, dtype=float)
-                for (lo, hi), x, step in zip(extent, grid.GetOrigin(), grid.GetSpacing())]
-    elif grid.IsA("vtkRectilinearGrid"):
-        axes = [vtk_to_numpy(a) for a in (grid.GetXCoordinates(), grid.GetYCoordinates(),
-                                           grid.GetZCoordinates())]
-    else:
-        # VTK arrays have the i (x) index varying fastest.
-        xyz = vtk_to_numpy(grid.GetPoints().GetData()).reshape(*reversed(counts + 1), 3)
-        axes = (xyz[0, 0, :, 0], xyz[0, :, 0, 1], xyz[:, 0, 0, 2])
-        for k, values in enumerate(axes):
-            if not np.all(xyz[..., k] == values.reshape(*([-1] + [1] * k))):
-                raise ValueError("curvilinear or permuted coordinates cannot use Cartesian faces")
-    nodes = [np.asarray(a, dtype=float) * scale for a in axes]
-    for n, a in zip(counts, nodes):
-        if a.shape != (n+1,) or not np.isfinite(a).all() or not np.all(np.diff(a) > 0):
-            raise ValueError("each axis needs finite strictly increasing face coordinates")
-    return nodes
 
 
 def write_mesh(folder, nodes, uniform):
@@ -90,12 +31,6 @@ def write_mesh(folder, nodes, uniform):
         for k, (x, length, n) in enumerate(zip(lower, lengths, cells)):
             nodes[k] = np.linspace(x, x+length, n+1)
         return dict(cells=cells, origin_m=lower, length_m=lengths)
-    # RUNTIME_AXES has one common binary32 geometry on both routes.
-    for k, a in enumerate(nodes):
-        coord = a.astype(np.float32).astype(float)
-        if not np.all(np.isfinite(coord)) or not np.all(np.diff(coord) > 0):
-            raise ValueError("axis collapses at the native binary32 precision")
-        nodes[k] = coord
     filename = folder / "axes.dat"
     with filename.open("x", encoding="ascii") as f:
         print("RUNTIME_AXES 1", file=f)
@@ -104,16 +39,6 @@ def write_mesh(folder, nodes, uniform):
             print(key, len(a), file=f)
             print(*map(float, a), file=f)
     return dict(axes_file=filename.name)
-
-
-def cell_array(grid, name, shape):
-    if not isinstance(name, str) or not name:
-        raise ValueError("expected a named cell field")
-    data = grid.GetCellData().GetArray(name)
-    if (data is None or data.GetNumberOfComponents() != 1 or
-            data.GetNumberOfTuples() != grid.GetNumberOfCells()):
-        raise ValueError(f"expected a scalar cell array {name!r}")
-    return vtk_to_numpy(data).reshape(shape, order="F")
 
 
 def rectangles(labels):
@@ -143,12 +68,12 @@ def rectangles(labels):
     return windows
 
 
-def zone_labels(grid, shape, fluid, zones, side=None):
+def zone_labels(mesh, fluid, zones, side=None):
     label = side or "initial_zones"
     if (not isinstance(zones, dict) or set(zones) != {"cell_field", "states"} or
             not isinstance(zones["states"], dict)):
         raise ValueError(f"{label}: provide cell_field and states")
-    raw = cell_array(grid, zones["cell_field"], shape)
+    raw = mesh.cell_array(zones["cell_field"])
     if side:
         axis = "xyz".index(side[0])
         plane = 0 if side[1] == "-" else -1
@@ -197,8 +122,9 @@ def extrude(labels, order, limit):
     return blocks
 
 
-def initial_regions(grid, nodes, fluid, zones):
-    labels, states = zone_labels(grid, tuple(len(a)-1 for a in nodes), fluid, zones)
+def initial_regions(mesh, fluid, zones):
+    nodes = mesh.nodes
+    labels, states = zone_labels(mesh, fluid, zones)
     for key, value in states.items():
         if not isinstance(value, dict) or set(value) != {"temperature_k", "stream"}:
             raise ValueError(f"initial zone {key}: expected stream and temperature_k")
@@ -218,9 +144,10 @@ def initial_regions(grid, nodes, fluid, zones):
             for lo, hi, code in best]
 
 
-def inlet_windows(grid, nodes, fluid, side, zones):
+def inlet_windows(mesh, fluid, side, zones):
+    nodes = mesh.nodes
     d = "xyz".index(side[0])
-    labels, states = zone_labels(grid, tuple(len(a)-1 for a in nodes), fluid, zones, side)
+    labels, states = zone_labels(mesh, fluid, zones, side)
     # Choose the shorter of the two run decompositions without changing support.
     candidates = []
     normal, rotated = rectangles(labels), rectangles(labels.T)
@@ -241,19 +168,20 @@ def inlet_windows(grid, nodes, fluid, side, zones):
 def adapt(source, folder):
     case = json.loads(source.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object)
     spec = case["mesh"]
-    if not isinstance(spec, dict) or set(spec) - {"file", "length_unit", "fluid_field"}:
-        raise ValueError("use mesh.file, mesh.length_unit and optional mesh.fluid_field")
-    grid = read_mesh(source.parent / spec["file"])
-    nodes = coordinates(grid, spec["length_unit"])
-    case["mesh"] = write_mesh(folder, nodes, grid.IsA("vtkImageData"))
-    shape = tuple(len(x)-1 for x in nodes)
-    fluid = None
-    if "fluid_field" in spec:
+    keys = {"file", "length_unit", "fluid_field", "missing_cells"}
+    if not isinstance(spec, dict) or set(spec) - keys:
+        raise ValueError("use mesh.file, length_unit, optional fluid_field and missing_cells")
+    path = source.parent / spec["file"]
+    source_hash = digest(path)
+    mesh = load_mesh(path, spec)
+    if digest(path) != source_hash:
+        raise ValueError("mesh changed while reading")
+    case["mesh"] = write_mesh(folder, mesh.nodes, mesh.uniform)
+    shape = mesh.shape
+    fluid = mesh.fluid(spec)
+    if fluid is not None:
         if "obstacles" in case:
             raise ValueError("define solids by the mesh cell array or by obstacles")
-        fluid = cell_array(grid, spec["fluid_field"], shape)
-        if not np.all((fluid == 0) | (fluid == 1)):
-            raise ValueError("mesh.fluid_field expects solid=0 and fluid=1")
         if not fluid.all():
             case["obstacles"] = dict(type="no_slip", file="fluid.raw")
             (folder / "fluid.raw").write_bytes(fluid.astype(np.uint8).tobytes(order="F"))
@@ -263,7 +191,7 @@ def adapt(source, folder):
     if "initial_zones" in case:
         if "initial_regions" in case or ("obstacles" in case and fluid is None):
             raise ValueError("initial_zones needs mesh-defined regions and solids")
-        case["initial_regions"] = initial_regions(grid, nodes, fluid, case.pop("initial_zones"))
+        case["initial_regions"] = initial_regions(mesh, fluid, case.pop("initial_zones"))
         print("VTK initial boxes", len(case["initial_regions"]), flush=True)
     total = 0
     for side, rule in case["boundaries"].items():
@@ -271,7 +199,7 @@ def adapt(source, folder):
             if (side not in ("x-", "x+", "y-", "y+", "z-", "z+") or
                     rule.get("type") != "inlet" or "patches" in rule):
                 raise ValueError(f"{side}: only inlet faces without manual patches accept zones")
-            rule["patches"] = inlet_windows(grid, nodes, fluid, side, rule.pop("zones"))
+            rule["patches"] = inlet_windows(mesh, fluid, side, rule.pop("zones"))
         total += len(rule.get("patches", []))
     if total > 256:
         raise ValueError(f"setup requires {total} windows, both solvers support up to 256")
@@ -280,7 +208,10 @@ def adapt(source, folder):
     setup = folder / "setup.json"
     setup.write_text(json.dumps(case, allow_nan=False), encoding="utf-8")
     print("VTK cells", *shape, "inlet windows", total, flush=True)
-    return setup
+    # Bind the original file without embedding its name or any absolute paths.
+    info = {key: value for key, value in spec.items() if key != "file"}
+    info.update(schema=1, sha256=source_hash, input_cells=mesh.grid.GetNumberOfCells())
+    return setup, info
 
 
 def main():
@@ -292,8 +223,21 @@ def main():
     target = args.output.absolute()
     try:
         with tempfile.TemporaryDirectory(prefix=".mesh-", dir=target.parent) as path:
-            doc = adapt(args.input.resolve(strict=True), Path(path))
-            return subprocess.run([args.hundun, "prepare", str(doc), "--output", str(target)]).returncode
+            if target.exists() or target.is_symlink():
+                raise ValueError("choose a new case directory")
+            stage = Path(path) / "case"
+            doc, info = adapt(args.input.resolve(strict=True), Path(path))
+            rc = subprocess.run([args.hundun, "prepare", str(doc), "--output", str(stage)]).returncode
+            if rc:
+                return rc
+            info["material_sha256"] = digest(stage / "material.json")
+            with (stage / "source_mesh.json").open("x", encoding="utf-8") as stream:
+                json.dump(info, stream, indent=2, allow_nan=False)
+                stream.write("\n")
+            if target.exists() or target.is_symlink():
+                raise ValueError("output was created during case preparation")
+            stage.rename(target)
+            return 0
     except (OSError, ValueError, TypeError, KeyError) as exc:
         parser.error(str(exc))
 
