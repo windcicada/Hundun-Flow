@@ -5,11 +5,26 @@
 #include "spray_history_detail.hpp"
 
 namespace hundun::detail {
+// Both finite-volume drivers supply the same parcel domain. The borrowed
+// x-fast region contains owned cells only (1 fluid, 0 solid). Geometry and
+// phase remain alive through the last trial. A zero fixed pressure selects
+// the local absolute gas pressure for film queries.
+struct SprayDomain {
+  PlanFingerprint identity{};
+  std::uint64_t maximum_bytes{};
+  double fixed_pressure_pa{};
+  std::array<bool, 3> periodic{};
+  std::array<bool, 6> walls{};
+  Span<const std::uint8_t> region{};
+  const ImmersedSurfacePlan *surface{};
+  ImmersedFluidSide fluid_side{ImmersedFluidSide::outside};
+};
+
 // Product-owned cold services, ordinary candidate lane and native restart
 // participant. Neither this owner nor the portable models commit gas fields.
 class ProductSpray {
 public:
-  Status bind_asset(const ValidatedModel&, const std::filesystem::path&,
+  Status bind_asset(const SpraySpec&, const std::filesystem::path&,
                     GasPhaseView);
   std::size_t vapor_index() const noexcept {
     return asset_.vapor_species_name.empty() ? SIZE_MAX : asset_.vapor_species_index;
@@ -21,6 +36,10 @@ public:
                          const ImmersedSurfacePlan *surface = nullptr,
                          const EBTopology *topology = nullptr,
                          const TransportPlan *transport = nullptr);
+  Status configure_domain(const SprayDomain &, const SpraySpec &,
+                          GasPhaseView, const CartesianGeometryPlan &,
+                          MeshPatch, int rank, RestartCellRecordsView,
+                          const TransportPlan *transport = nullptr);
   Status configure_collective(MPI_Comm, Span<const RemoteDonorFieldSpec>);
   Status configure_source_transport(Span<const RemoteDonorFieldSpec>);
   Status exchange_source_transport(Span<FieldView>, RevisionToken boundary,

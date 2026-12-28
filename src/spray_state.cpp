@@ -16,13 +16,12 @@ Status ProductSpray::agree(Status local) const noexcept {
     return {StatusCode::mpi_failure, 10341};
   return {static_cast<StatusCode>(words[0]), words[1]};
 }
-Status ProductSpray::bind_asset(const ValidatedModel& model,
+Status ProductSpray::bind_asset(const SpraySpec& spec,
                                 const std::filesystem::path& root,
                                 GasPhaseView phase) {
-  if (!model.spray) return {};
   if (!phase) return invalid();
-  auto loaded = spray::detail::load_liquid_asset(root / model.spray->liquid_file,
-                                                 model.spray->liquid_fingerprint,
+  auto loaded = spray::detail::load_liquid_asset(root / spec.liquid_file,
+                                                 spec.liquid_fingerprint,
                                                  *phase.identity,
                                                  phase.query->ideal_gas_nasa7());
   if (!loaded.available)
@@ -41,15 +40,16 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
                                      const TransportPlan *transport) {
   if (!model.spray)
     return {};
-  fixed_pressure_=model.thermophysics.fixed_pressure_pa;
-  if (enabled() || !phase ||
-      (model.time.scheme != TimeScheme::backward_euler &&
-       model.time.scheme != TimeScheme::cn_be))
+  if (model.time.scheme != TimeScheme::backward_euler &&
+      model.time.scheme != TimeScheme::cn_be)
     return invalid();
-  std::array<bool, 6> walls{};
+  SprayDomain domain;
+  domain.fixed_pressure_pa = model.thermophysics.fixed_pressure_pa;
+  domain.identity = model.fingerprint;
+  domain.maximum_bytes = model.mesh.limits.max_memory_bytes_per_rank;
   for (unsigned d = 0; d < 3; ++d) {
-    periodic_[d] = model.boundaries[2 * d].flow_kind == BoundaryKind::periodic;
-    if (periodic_[d] !=
+    domain.periodic[d] = model.boundaries[2 * d].flow_kind == BoundaryKind::periodic;
+    if (domain.periodic[d] !=
         (model.boundaries[2 * d + 1].flow_kind == BoundaryKind::periodic))
       return invalid();
   }
@@ -58,7 +58,7 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
     case BoundaryKind::no_slip_wall:
     case BoundaryKind::slip:
     case BoundaryKind::symmetry:
-      walls[face] = true;
+      domain.walls[face] = true;
       break;
     case BoundaryKind::moving_wall:
       // The current event law has a stationary wall energy/impulse ledger.
@@ -72,9 +72,30 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
       (surface && (topology->surface_fingerprint() != surface->fingerprint() ||
                    topology->geometry_fingerprint() != geometry.fingerprint())))
     return invalid();
-  surface_ = surface;
-  spec_ = *model.spray;
-  maximum_bytes_ = model.mesh.limits.max_memory_bytes_per_rank;
+  if (topology) {
+    domain.region = topology->region();
+    domain.fluid_side = topology->fluid_side();
+  }
+  domain.surface = surface;
+  return configure_domain(domain, *model.spray, phase, geometry, patch, rank, tcr, transport);
+}
+
+Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec &spec,
+                                      GasPhaseView phase,
+                                      const CartesianGeometryPlan &geometry,
+                                      MeshPatch patch, int rank,
+                                      RestartCellRecordsView tcr,
+                                      const TransportPlan *transport) {
+  const auto cells = std::size_t(patch.cells.x) * patch.cells.y * patch.cells.z;
+  if (enabled() || !phase || !domain.identity || !domain.maximum_bytes ||
+      (domain.region.size && (!domain.region.data || domain.region.size != cells)) ||
+      (domain.surface && !domain.region.size))
+    return invalid();
+  fixed_pressure_ = domain.fixed_pressure_pa;
+  periodic_ = domain.periodic;
+  surface_ = domain.surface;
+  spec_ = spec;
+  maximum_bytes_ = domain.maximum_bytes;
   const auto ns = phase.identity->species_names.size();
   if (ns < 2 || ns > 252 || spec_.injectors.empty() ||
       spec_.injectors.size() > 64)
@@ -102,9 +123,8 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
                                phase.independent,
                                phase.closure, true);
   if (status)
-    status = events_.configure(geometry, periodic_, walls, surface,
-                               topology ? topology->fluid_side()
-                                        : ImmersedFluidSide::outside);
+    status = events_.configure(geometry, periodic_, domain.walls, surface_,
+                               domain.fluid_side);
   if (!status)
     return status;
   spray::detail::LiquidPropertyService liquid(&asset_.pack, 1);
@@ -134,7 +154,7 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
     injectors_.push_back(std::move(injector));
   }
   PlanFingerprint identity =
-      (model.fingerprint ^ UINT64_C(0x5350524159000001)) *
+      (domain.identity ^ UINT64_C(0x5350524159000001)) *
       UINT64_C(1099511628211);
   if (!identity)
     identity = 1;
@@ -195,7 +215,7 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
                                                     std::uint64_t(n.y) * g.z));
         halo_indices_.push_back({x, y, z});
       }
-  if (topology) {
+  if (domain.region.size) {
     const std::uint64_t sy = std::uint64_t(patch.cells.x) + 4,
                         sz = sy * (std::uint64_t(patch.cells.y) + 4),
                         count = sz * (std::uint64_t(patch.cells.z) + 4);
@@ -219,11 +239,8 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
     for (int z = 0; z < patch.cells.z; ++z)
       for (int y = 0; y < patch.cells.y; ++y)
         for (int x = 0; x < patch.cells.x; ++x)
-          fluid_mask_.unchecked({x, y, z}, 0) =
-              topology->is_fluid_global(
-                  {x + patch.begin.x, y + patch.begin.y, z + patch.begin.z})
-                  ? 1.
-                  : 0.;
+          fluid_mask_.unchecked({x, y, z}, 0) = domain.region.data[
+              x + std::size_t(patch.cells.x) * (y + std::size_t(patch.cells.y) * z)];
   }
   if (spec_.breakup == SprayBreakupModel::stochastic_sgs) {
     const std::uint64_t sy = std::uint64_t(patch.cells.x) + 4,

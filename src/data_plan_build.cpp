@@ -201,7 +201,9 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       communicator, model.mesh, {}, candidate->geometry, candidate->patch);
   if (status)
     status = product_local_stage(communicator, [&] {
-      auto configured = candidate->spray.bind_asset(model, case_root, candidate->gas_phase());
+      Status configured;
+      if (model.spray)
+        configured = candidate->spray.bind_asset(*model.spray, case_root, candidate->gas_phase());
       if (!configured) return configured;
       configured = candidate->esf.configure(model, candidate->reaction, candidate->patch,
           candidate->geometry.global_cells(), candidate->spray.vapor_index(), option_rank==0);
