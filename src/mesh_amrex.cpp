@@ -253,6 +253,13 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
   double dt=std::min(cap,control.cfl/first);
 #ifndef AMREX_USE_GPU
   if(input.amr.pdf.fields && !pdf_draw(index)) return {StatusCode::invalid_case,893U};
+  int section=-1;
+  if(run.trace && input.areas.empty() && !input.amr.orifice.last && input.amr.spray.vapor<0) {
+    const auto& g=Geom(0);
+    for(int d=0;d<3;++d)
+      if(g.isPeriodic(d) && g.Domain().length(d)>1 &&
+         g.Domain().length((d+1)%3)==1 && g.Domain().length((d+2)%3)==1) section=d;
+  }
 #endif
   for(;;) {
     if(!(dt>0.) || !std::isfinite(dt)) return {StatusCode::rejected_step,854U};
@@ -264,6 +271,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     step.wall_tails=0;
     step.wall_impulse_x=0.;
 #ifndef AMREX_USE_GPU
+    double crossed{};
     plate_change={};
     transport[0]=transport[1]={};
     counts[0]=counts[1]={};
@@ -315,6 +323,9 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
         integrate(lev,clock);
         if(correction) accumulate(lev,clock);
       }
+#ifndef AMREX_USE_GPU
+      if(ok && section>=0) crossed+=clock.integral_s()*periodic_rate(section);
+#endif
     }
     if(ok && correction) ok=synchronize();
 #ifndef AMREX_USE_GPU
@@ -349,6 +360,12 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
 #ifndef AMREX_USE_GPU
       if(input.amr.spray.vapor>=0) std::swap(spray,flight);
       if(input.amr.pdf.coast) input.amr.pdf.stream=pdf.next;
+      if(section>=0) {
+        ax::ParallelDescriptor::ReduceRealSum(crossed);
+        if(!run.rank)
+          std::printf("AMR periodic step=%llu t=%.17g axis=%d mass_kg=%.17g\n",
+                      static_cast<unsigned long long>(index),control.time_s+dt,section,crossed);
+      }
 #endif
       step.dt=dt;
       cell_steps+=all+fine;

@@ -245,6 +245,26 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
   return failed==0;
 }
 
+// Signed kg/s through the origin of a one-dimensional periodic domain.
+// When only one side is refined, reflux uses that side's fine flux. The
+// two copies of a same-level periodic face have already been synchronized.
+double GasHierarchy::periodic_rate(int axis) const {
+  for(int lev=finestLevel();lev>=0;--lev) {
+    const auto& g=Geom(lev);
+    const auto& box=g.Domain();
+    auto plane=box.smallEnd();
+    if(!boxArray(lev).contains(plane)) {
+      if(!boxArray(lev).contains(box.bigEnd())) continue;
+      plane[axis]=box.bigEnd(axis)+1;
+    }
+    const auto& flux=levels[lev].flux[axis];
+    for(ax::MFIter m(flux);m.isValid();++m) if(m.validbox().contains(plane))
+      return block_view(box,box,g).area(axis)*flux.const_array(m)(plane,0);
+    break;
+  }
+  return 0.;
+}
+
 void GasHierarchy::integrate(int lev,GasStage clock) {
   if(input.amr.orifice.last) plate_integral(lev,clock);
   if(!input.areas.empty())
