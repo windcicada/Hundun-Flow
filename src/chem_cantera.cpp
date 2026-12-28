@@ -289,11 +289,36 @@ struct Workspace final {
   std::unique_ptr<detail::KeroseneMaterial> kerosene;
   std::unique_ptr<detail::MolarReactor> molar;
   std::vector<double> query_diffusion, query_enthalpies, query_rates;
+  std::vector<double> binary_diffusion;
   std::vector<double> advance_fractions, advance_delta;
   bool reference_tolerances_initialized{};
   std::vector<double> reference_tolerances;
   std::size_t dependent{Cantera::npos};
 };
+
+// D_k = sum(Y_j) / sum(X_j / D_jk), j != k. Form both sums from the
+// minor components when subtracting X_k W_k from W would lose precision.
+// A strictly pure state uses the single-species self diffusion coefficient.
+bool bulk_diffusion(Workspace& w, const double* y, std::size_t k) {
+  const auto n=w.query_diffusion.size();
+  if(n>w.binary_diffusion.max_size()/n) return false;
+  w.binary_diffusion.resize(n*n);
+  w.transport->getBinaryDiffCoeffs(n,w.binary_diffusion.data());
+  const double* column=w.binary_diffusion.data()+k*n;
+  long double mass=0.,sum=0.;
+  for(std::size_t j=0;j<n;++j) {
+    if(j==k || y[j]==0.) continue;
+    if(!(column[j]>0.) || !std::isfinite(column[j])) return false;
+    mass+=y[j];
+    sum+=static_cast<long double>(y[j])/w.thermo->molecularWeight(j)/column[j];
+  }
+  if(mass==0.) w.query_diffusion[k]=column[k];
+  else {
+    if(!(sum>0.)) return false;
+    w.query_diffusion[k]=static_cast<double>(mass/(w.thermo->meanMolecularWeight()*sum));
+  }
+  return w.query_diffusion[k]>0. && std::isfinite(w.query_diffusion[k]);
+}
 
 void continue_enthalpy(Cantera::ThermoPhase& thermo) {
   for (std::size_t i = 0; i < thermo.nSpecies(); ++i) {
@@ -779,10 +804,13 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
       !std::isfinite(q.pressure_pa) || q.pressure_pa <= 0)
     return portable::Status::invalid_input;
   double sum = 0;
+  std::size_t bulk=n;
   for (std::size_t i = 0; i < n; ++i) {
     if (!std::isfinite(q.mass_fractions[i]) || q.mass_fractions[i] < 0 ||
         q.mass_fractions[i] > 1)
       return portable::Status::invalid_input;
+    if(query==Query::transport &&
+       q.mass_fractions[i]>=1.-std::sqrt(std::numeric_limits<double>::epsilon())) bulk=i;
     sum += q.mass_fractions[i];
   }
   if (std::abs(sum - 1) > 1e-12 * n)
@@ -850,6 +878,8 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
     }
     if(transport) w.transport->getMixDiffCoeffs(w.query_diffusion.data());
     if(query==Query::transport) {
+      if(bulk!=n && !bulk_diffusion(w,q.mass_fractions,bulk))
+        return portable::Status::provider_failure;
       for(const double d:w.query_diffusion)
         if(!std::isfinite(d) || d<0.) return portable::Status::provider_failure;
       std::copy(w.query_diffusion.begin(),w.query_diffusion.end(),out.diffusivities_m2_per_s);
