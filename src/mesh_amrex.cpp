@@ -427,6 +427,9 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
 #endif
   run.hierarchy.reset(new GasHierarchy(run),
      [runtime](GasHierarchy* grid){delete grid;ax::Finalize(runtime);});
+#ifndef AMREX_USE_GPU
+  if(!run.hierarchy->prepare_thermal()) return {StatusCode::invalid_case,895U};
+#endif
   if(!opts.restart_directory.empty()) {
     report.failure_phase=ApplicationFailurePhase::restart_load;
     status=run.hierarchy->restore(opts.restart_directory,report);

@@ -102,7 +102,22 @@ def check_contact(sample):
     print("Translation max |dp| (Pa)", dp, "|du| (m/s)", du, flush=True)
     require(dp <= .001*101325., "pressure equilibrium lost")
     require(du < 1., "velocity equilibrium lost")
+    # Every input has w(Y) = R(Y) T(Y), with a fixed oxidizer blend.
+    # A positive mass-weighted remap stays inside the feed polygon.
+    fuel = [0., .02, .055, .16, .4, .75, 1.]
+    def r(y):
+        return 8314.46261815324*(y/16.043+(1.-y)*(.22/31.998+.002/17.007+.778/28.014))
+
+    def chord(y, a, b):
+        wa, wb = r(a)*(1950.-1550.*a), r(b)*(1950.-1550.*b)
+        return wa+(wb-wa)*(y-a)/(b-a)
+
     for row in sample:
+        f = float(row["Y_CH4"])
+        w = r(f)*float(row["Temperature"])
+        high = min(chord(f, a, b) for a, b in zip(fuel, fuel[1:]))
+        require(chord(f, 0., 1.)-1.e-5*r(f) <= w <= high+1.e-5*r(f),
+                ("nonphysical mixture temperature", row["step"], row["id"], f))
         y = [float(x) for k, x in row.items() if k.startswith("Y_")]
         require(len(y) == 53 and min(y) >= -1.e-14 and abs(math.fsum(y)-1.) < 1.e-12,
                 "translation composition")

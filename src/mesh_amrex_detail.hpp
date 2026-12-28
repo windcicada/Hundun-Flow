@@ -17,6 +17,9 @@
 #include <AMReX_VisMF.H>
 #include "mpi_compat_detail.hpp"
 #include "thermo_caloric_detail.hpp"
+#else
+#include "discrete_material_detail.hpp"
+#include <limits>
 #endif
 
 #include "supersonic_case_detail.hpp"
@@ -120,6 +123,8 @@ class GasHierarchy final : public ax::AmrCore {
   void integrate(int,GasStage);
 #ifdef AMREX_USE_GPU
   void prepare_faces(int l,unsigned s,int ghosts);
+#else
+  bool prepare_thermal();
 #endif
 
  private:
@@ -150,9 +155,17 @@ class GasHierarchy final : public ax::AmrCore {
   double ceiling(unsigned stage,double time=0.);
 #ifndef AMREX_USE_GPU
   double periodic_rate(int axis) const;
+  struct HeatRange {
+    double lower=-std::numeric_limits<double>::infinity();
+    double upper=std::numeric_limits<double>::infinity();
+  };
+  MaterialBounds bounds;
+  std::vector<MaterialCell> material;
+  bool material_state(const GasFace&,double,MaterialCell&) const;
+  bool material_trace(const MeshBlock&,const ax::IntVect&,int,int,GasFace&,Span<double>,HeatRange&);
   bool thermal_flux(const MeshBlock&,const ax::Array4<const double>&,
                     const ax::Array4<double>&,const ax::IntVect&,int,int,bool,
-                    GasWave,const GasTraces&,GasFlux&);
+                    GasWave,const GasTraces&,const HeatRange*,GasFlux&);
   bool thermal_difference(double,Span<double>,double,double,double&) const;
   bool restrict_thermal(unsigned);
   std::vector<StreamState> streams;

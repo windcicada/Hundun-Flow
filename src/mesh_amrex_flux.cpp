@@ -107,10 +107,18 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         const bool reconstruct=!complete && !marked && !clipped && (!side || wall);
         bool slopes=false;
         GasTraces pair{base_l,base_r,0,true};
+        HeatRange energy_range[2];
+        bool limited=false;
         if(reconstruct) {
           const GasFace line[]{read(i-e-e),base_l,base_r,read(i+e)};
           const GasStencil stencil{{line,4},1,unsigned(d),g.CellSize(d),nullptr,c.limiter_length};
           pair=gas_traces(gas,stencil,{scratch.data(),ns},{ns?scratch.data()+ns:nullptr,ns});
+          if(!side && !bounds.empty() && !pair.first_order &&
+             (!material_trace(view,i-e,d,1,pair.left,{scratch.data(),ns},energy_range[0]) ||
+              !material_trace(view,i,d,-1,pair.right,{scratch.data()+ns,ns},energy_range[1]))) {
+            pair={base_l,base_r,0,true};
+            limited=true;
+          }
           left=pair.left;
           right=pair.right;
           slopes=!pair.first_order;
@@ -137,7 +145,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           const bool fallback=flux.fallback!=GasFallback::none;
           if(fallback) pair={base_l,base_r,0,true};
           if(!thermal_flux(view,state.const_array(m),dst,i,d,side,wall,
-                           fallback?GasWave::hlle:wave,pair,flux)) {failure=1;break;}
+                           fallback?GasWave::hlle:wave,pair,energy_range,flux)) {failure=1;break;}
         }
         if(auto* tr=grid.transport) {
           const auto l=side<0?i:i-e;
@@ -153,7 +161,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           } else status=add();
           if(!status) {failure=1;break;}
         }
-        run.step.downgraded_faces+=clipped || marked || flux.fallback!=GasFallback::none ||
+        run.step.downgraded_faces+=clipped || limited || marked || flux.fallback!=GasFallback::none ||
                                    (input.amr.pdf.fields && reconstruct && !slopes);
         dst(i,0)=flux.mass;
         dst(i,1)=flux.momentum.x;

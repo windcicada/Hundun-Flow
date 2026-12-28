@@ -27,6 +27,86 @@ double departure(const ThermodynamicsPlan& plan,const GasFace& donor,const GasFa
 }
 }  // namespace
 
+// The linear coordinate removes species energy offsets before limiting.
+// The stored and transported total energy still includes them all.
+bool GasHierarchy::material_state(const GasFace& q,double extra,MaterialCell& state) const {
+  const double w=q.pressure_pa/q.density;
+  const double h=(internal(q)+extra)/q.density+w;
+  double shifted{};
+  if(!input.gas.thermo().transport_enthalpy_coordinate_from_h(h,q.fractions,shifted)) return false;
+  state={q.density,{w/q.temperature_k,w,shifted-w}};
+  return true;
+}
+
+bool GasHierarchy::prepare_thermal() {
+  if(!input.amr.thermal_moment || input.regions.size()<3) return true;
+  std::vector<MaterialPoint> feeds;
+  for(const auto& region:input.regions) {
+    GasRecovery q{};
+    const auto ns=std::size_t(width-5);
+    if(ns) q.primitive.fractions={scratch.data(),ns};
+    MaterialCell state{};
+    if(!input.gas.recover(region.state,q) ||
+       !material_state(gas_face(region.state,q),0.,state)) return false;
+    feeds.push_back(state.point);
+  }
+  bounds.prepare(feeds);
+  return true;
+}
+
+// Correct only the material slope. Velocity, pressure and dp/c^2 keep
+// their characteristic reconstruction. Work per unit mass along the
+// acoustic displacement is p/rho * d(rho)/rho.
+bool GasHierarchy::material_trace(const MeshBlock& view,const ax::IntVect& cell,
+                                  int d,int sign,GasFace& face,Span<double> y,
+                                  HeatRange& range) {
+  const auto id=view.offset(tuple(cell)),stride=view.stride(d);
+  const auto& q=traces[id];
+  const auto& here=material[id];
+  const auto& front=material[sign>0?id+stride:id-stride];
+  const int lo=d==0?view.lower.x:d==1?view.lower.y:view.lower.z;
+  const int n=d==0?view.extent.x:d==1?view.extent.y:view.extent.z;
+  const bool edge=cell[d]==(sign>0?lo:lo+n-1);
+  const auto& back=edge?here:material[sign>0?id-stride:id+stride];
+  const double c2=q.sound_speed*q.sound_speed;
+  auto contact=[&](const MaterialCell& v) {
+    return v.rho-here.rho-(v.rho*v.point.thermal-q.pressure_pa)/c2;
+  };
+  const double left=-contact(back),right=contact(front);
+  const double extent=left*right<=0.?0.:std::copysign(std::min(std::abs(left),std::abs(right)),left);
+  const double wave=(face.pressure_pa-q.pressure_pa)/c2;
+  const double density=face.density-here.rho-wave;
+  const double mix=face.pressure_pa/face.temperature_k-face.density*here.point.gas;
+  MaterialSlope slope{};
+  if(!bounds.limit(back,here,front,wave,density,extent,mix,slope)) return false;
+  const double rho=here.rho+wave+slope.density;
+  if(!(rho>0.)) return false;
+  if(rho!=face.density || slope.fraction!=1.) {
+    const double ratio=std::min(1.,slope.fraction*face.density/rho);
+    for(std::size_t k=0;k<y.size;++k) {
+      const double center=q.fractions.data[k];
+      y.data[k]=center+ratio*(face.fractions.data[k]-center);
+    }
+    const auto& plan=input.gas.thermo();
+    const Span<const double> fractions{y.data,y.size};
+    double h{},cp{},r{};
+    if(!plan.mixture_enthalpy(q.temperature_k,fractions,h,cp,r) &&
+       (!point::close_remainder(y) ||
+        !plan.mixture_enthalpy(q.temperature_k,fractions,h,cp,r))) return false;
+    const double t=face.pressure_pa/(rho*r);
+    if(!plan.mixture_enthalpy(t,fractions,h,cp,r)) return false;
+    const double gamma=cp/(cp-r);
+    const double energy=rho*(h-r*t+point::kinetic_energy(face.velocity));
+    face={rho,face.pressure_pa,t,face.velocity,energy,
+          std::sqrt(gamma*face.pressure_pa/rho),gamma,fractions};
+  }
+  MaterialCell trace{};
+  if(!material_state(face,0.,trace)) return false;
+  const double shift=here.point.sensible-trace.point.sensible+wave*here.point.thermal/rho;
+  range={shift+slope.lower/rho,shift+slope.upper/rho};
+  return true;
+}
+
 // For partial densities q and thermal moment P=sum(q_k R_k T), let
 // H(q,P)=sum(q_k e_k(P/sum(q_k R_k))). The signed difference I-H
 // is in J/m^3 and contains no species formation-energy contribution.
@@ -52,7 +132,7 @@ bool GasHierarchy::thermal_difference(double rho,Span<double> y,double p,double 
 bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const double>& state,
                                const ax::Array4<double>& dst,const ax::IntVect& i,
                                int d,int side,bool wall,GasWave wave,
-                               const GasTraces& pair,GasFlux& flux) {
+                               const GasTraces& pair,const HeatRange* range,GasFlux& flux) {
   const auto& left=pair.left;
   const auto& right=pair.right;
   if(wall) {
@@ -85,7 +165,9 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
         ahead?traces[offset+stride].density*ahead:0.,1.);
       const double step=std::min({std::abs(delta),(donor.density-dr)*std::abs(back),
                                  (donor.density+dr)*std::abs(ahead)});
-      return center+sign*std::copysign(step,delta)/face.density-departure(plan,donor,face);
+      const auto& allowed=range[sign<0];
+      const double trace=center+sign*std::copysign(step,delta)/face.density-departure(plan,donor,face);
+      return std::clamp(trace,allowed.lower,allowed.upper);
     };
     const double cl=side<0 || !l?0.:carry(j,left,1,pair.left_cuts);
     const double cr=side>0 || !r?0.:carry(i,right,-1,pair.cuts-pair.left_cuts);

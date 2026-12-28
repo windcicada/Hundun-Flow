@@ -112,6 +112,7 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   traces.resize(region.numPts());
   fractions.resize(ns*traces.size());
   if(input.amr.kapila) streams.resize(traces.size());
+  if(!bounds.empty()) material.resize(traces.size());
   for(ax::BoxIterator it(region);it.ok();++it) {
     const auto i=view.offset(tuple(it()));
     if(input.amr.kapila) {
@@ -128,6 +129,7 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
     const auto u=cell(data,it(),{scratch.data(),ns},input.amr.thermal_moment);
     if(!input.gas.recover(u,q)) return false;
     traces[i]=gas_face(u,q);
+    if(!bounds.empty() && !material_state(traces[i],data(it(),width),material[i])) return false;
     if(input.amr.thermal_moment && m.validbox().contains(it())) {
       const auto raw=levels[lev].thermal.array(m);
       raw(it(),1)=q.primitive.pressure_pa;

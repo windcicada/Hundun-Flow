@@ -673,6 +673,8 @@
 | [`src/mesh_amrex_orifice.cpp`](../src/mesh_amrex_orifice.cpp) | 计算矩形孔板的实际流体体积、面开口率、封闭处压力冲量与孔流量。 | `GasHierarchy::plate_integral` |
 | [`src/thermo_stream_detail.hpp`](../src/thermo_stream_detail.hpp) | 登记两股气体的组成、物性、质量及体积分数。 | `StreamState` |
 | [`src/thermo_stream.cpp`](../src/thermo_stream.cpp) | 用守恒总能反演共用压力，并计算各自温度和混合声速。 | `stream_pressure` |
+| [`src/discrete_material_detail.hpp`](../src/discrete_material_detail.hpp) | 材料密度、组分与内能的共同斜率约束及工作区。 | `MaterialBounds` |
+| [`src/discrete_material.cpp`](../src/discrete_material.cpp) | 由原料热状态生成支撑面，在局部允许范围内限制材料斜率。 | `MaterialBounds::prepare`、`limit` |
 | [`src/mesh_amrex_thermal.cpp`](../src/mesh_amrex_thermal.cpp) | 按实际迎风权重输运未解析内能，计算异温热力学矩和格间体积限制。 | `GasHierarchy::thermal_flux`、`restrict_thermal` |
 | [`src/mesh_amrex_stream.cpp`](../src/mesh_amrex_stream.cpp) | 构造力学平衡模型的气相迹值和相质量及体积通量。 | `GasHierarchy::stream_flux` |
 | [`src/io_amrex_stream.cpp`](../src/io_amrex_stream.cpp) | 绑定两股气体及各初始区域，统计压力、温度与闭合误差。 | `read_streams` |
