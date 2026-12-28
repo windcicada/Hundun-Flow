@@ -31,13 +31,15 @@ struct Plane {
 
   // The material inventory and exposed ports must see the same binary
   // marker and the same rounded grid planes used by the native readers.
-  double volume() const {
-    if(fluid.empty()) return (point(0,n[0])-point(0,0))*(point(1,n[1])-point(1,0))*
-                              (point(2,n[2])-point(2,0));
+  Real3 corner(Int3 c) const { return {point(0,c.x),point(1,c.y),point(2,c.z)}; }
+
+  double volume(Int3 lo,Int3 hi) const {
+    if(fluid.empty()) return (point(0,hi.x)-point(0,lo.x))*(point(1,hi.y)-point(1,lo.y))*
+                              (point(2,hi.z)-point(2,lo.z));
     long double sum{};
-    for(int z=0;z<n[2];++z) for(int y=0;y<n[1];++y) {
+    for(int z=lo.z;z<hi.z;++z) for(int y=lo.y;y<hi.y;++y) {
       const double area=(point(2,z+1)-point(2,z))*(point(1,y+1)-point(1,y));
-      for(int x=0;x<n[0];++x) if(fluid[marker_index(mesh.exact_cells,x,y,z)])
+      for(int x=lo.x;x<hi.x;++x) if(fluid[marker_index(mesh.exact_cells,x,y,z)])
         sum+=area*(point(0,x+1)-point(0,x));
     }
     return double(sum);
@@ -112,7 +114,14 @@ struct Plane {
 }  // namespace
 
 void prepare_inlets(const CartesianMeshSpec& mesh,Setup& s,std::string_view fluid) {
-  s.startup.volume_m3=Plane(mesh,fluid,0).volume();
+  const Plane base(mesh,fluid,0);
+  s.startup.volume_m3=base.volume({},mesh.exact_cells);
+  for(auto& r:s.regions) {
+    r.volume_m3=base.volume(r.lower,r.upper);
+    if(!(r.volume_m3>0.)) throw std::invalid_argument("no fluid in initial region");
+    r.lo_m=base.corner(r.lower);
+    r.hi_m=base.corner(r.upper);
+  }
   for(unsigned f=0;f<6;++f) {
     auto& parent=s.faces[f].state.supply;
     for(const auto& p:s.patches)
@@ -121,6 +130,11 @@ void prepare_inlets(const CartesianMeshSpec& mesh,Setup& s,std::string_view flui
     if(s.faces[f].kind!=Port::pressure_outlet && s.faces[f].kind!=Port::inlet) continue;
     const Plane plane(mesh,fluid,f);
     s.faces[f].open_area_m2=plane.area({0,0,plane.n[plane.u],plane.n[plane.v]});
+    for(auto& r:s.regions) {
+      const int lo[]{r.lower.x,r.lower.y,r.lower.z},hi[]{r.upper.x,r.upper.y,r.upper.z};
+      if(f%2?hi[plane.d]==plane.n[plane.d]:lo[plane.d]==0)
+        r.opening_m2[f]=plane.area({lo[plane.u],lo[plane.v],hi[plane.u],hi[plane.v]});
+    }
     if(!parent) {
       for(auto& p:s.patches) if(p.face==f) p.open_area_m2=plane.area(p.window);
       continue;

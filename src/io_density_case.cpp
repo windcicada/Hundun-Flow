@@ -42,6 +42,20 @@ void write_density(const Setup& s,const Path& staging) {
   if(!s.marker_digest.empty()) out<<R"(,"fluid_marker":"fluid.d")";
   out<<R"(,"initial":)";
   state(out,s,s.initial);
+  if(!s.regions.empty()) {
+    out<<R"(,"regions":[)";
+    for(const auto& r:s.regions) {
+      if(&r!=s.regions.data()) out<<',';
+      out<<R"({"lo_m":)";
+      triple(out,r.lo_m);
+      out<<R"(,"hi_m":)";
+      triple(out,r.hi_m);
+      out<<R"(,"state":)";
+      state(out,s,r.state);
+      out<<'}';
+    }
+    out<<']';
+  }
   out<<R"(,"boundaries":{)";
   for(unsigned i=0;i<s.faces.size();++i) {
     const auto& face=s.faces[i];

@@ -16,6 +16,8 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <limits>
+#include <vector>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -118,12 +120,13 @@ void usage(int rank) {
                  " [--restart-interval <N>] [--solver-mode strict|coast] [--device cpu|cuda|cuda-resident] [--trace-stages] [--spray-prefix] [--spray-volume-control] [--acoustic [--mean-outlet | --radiation-outlet | --isentropic-outlet] [--reuse-amg] [--conservative-pdf]]"
                  " [--visit-format legacy|xml] [--until <time>] [--monitor-interval <N>] [--diagnostics-interval <N>] [--max-dt <seconds>] [--observe-mg-cost]"
                  " [--initial-state p,T,Ux,Uy,Uz[,q...]]"
+                 " [--initial-region i0,j0,k0,i1,j1,k1,T,q...]"
                  " [--restart-method-recovery] [--restart-source-case <case-dir>]"
                  " [--restart-refine-chemistry <source-case-dir>]"
                  " [--restart-storage-compatibility mg-bundle-ghost-v1]\n"
               << "    each interval controls its own output; 0 disables it;"
                  " evidence remains enabled outside the timed step\n"
-              << "    initial-state is a uniform fresh state (Pa, K, m/s);"
+              << "    initial-state defines the fresh background (Pa, K, m/s);"
                  " q values follow the scalar catalog; incompatible with restart\n"
               << "    max-dt adds an absolute ceiling to adaptive stepping; CFL bounds remain active\n"
               << "    device defaults to cpu. --device cuda requires single-rank JL4 gas, acoustic and IJ\n"
@@ -212,9 +215,10 @@ bool nonnegative_integer(std::string_view text, std::uint64_t& out) noexcept {
 // The frozen I/O catalog admits at most 64 fields, including the primary
 // fields. This fixed local buffer also accommodates every legal scalar list;
 // ProductDriver remains authoritative for its exact count and species checks.
-bool initial_state(const char* text, std::array<double, 69U>& values,
-                   hundun::DriverInitialState& out) noexcept {
-  std::size_t count = 0U;
+template <std::size_t N>
+bool numbers(const char* text, std::array<double, N>& values,
+             std::size_t& count) noexcept {
+  count = 0U;
   const char* cursor = text;
   for (;;) {
     if (*cursor == '\0' || count == values.size()) return false;
@@ -227,6 +231,30 @@ bool initial_state(const char* text, std::array<double, 69U>& values,
     if (*end != ',') return false;
     cursor = end + 1;
   }
+  return true;
+}
+
+bool initial_region(const char* text, hundun::DriverInitialRegion& out) {
+  std::array<double, 71U> values{};
+  std::size_t count{};
+  if (!numbers(text, values, count) || count < 7U) return false;
+  std::int32_t box[6]{};
+  for (unsigned i = 0; i < 6; ++i) {
+    if (values[i] < 0 || values[i] > std::numeric_limits<std::int32_t>::max() ||
+        std::floor(values[i]) != values[i]) return false;
+    box[i] = static_cast<std::int32_t>(values[i]);
+  }
+  out.lower = {box[0], box[1], box[2]};
+  out.upper = {box[3], box[4], box[5]};
+  out.temperature = values[6];
+  out.transported_scalars.assign(values.begin() + 7U, values.begin() + count);
+  return true;
+}
+
+bool initial_state(const char* text, std::array<double, 69U>& values,
+                   hundun::DriverInitialState& out) noexcept {
+  std::size_t count{};
+  if (!numbers(text, values, count)) return false;
   if (count < 5U || values[0U] <= 0.0 || values[1U] <= 0.0) return false;
   out.pressure_reference = values[0U];
   out.temperature = values[1U];
@@ -419,6 +447,7 @@ int main(int argc, char* argv[]) {
     bool saw_mode = false, saw_device = false;
     hundun::detail::RunPlan plan;
     std::array<double, 69U> initial_values{};
+    std::vector<hundun::DriverInitialRegion> regions;
     for (int index = 3; index < argc && parsed;) {
       const std::string_view flag{argv[index++]};
       if (flag == "--trace-stages") {
@@ -529,6 +558,9 @@ int main(int argc, char* argv[]) {
         hundun::DriverInitialState initial;
         parsed = initial_state(argv[index - 1], initial_values, initial);
         if (parsed) options.initial_state = initial;
+      } else if (flag == "--initial-region" && regions.size() < 256U) {
+        regions.emplace_back();
+        parsed = initial_region(argv[index - 1], regions.back());
       } else if (flag == "--restart-storage-compatibility" &&
                  options.restart_storage_compatibility ==
                      RestartStorageCompatibility::strict &&
@@ -538,6 +570,12 @@ int main(int argc, char* argv[]) {
       } else {
         parsed = false;
       }
+    }
+    if (!regions.empty()) {
+      if (options.initial_state)
+        options.initial_state->regions = {regions.data(), regions.size()};
+      else
+        parsed = false;
     }
     if (!parsed || !saw_output || !saw_steps ||
         (options.initial_state.has_value() && !options.restart_directory.empty()) ||

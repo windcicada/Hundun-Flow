@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
-#include "data_driver_detail.hpp"
+#include "app_init_gas_detail.hpp"
 
 namespace hundun {
 
@@ -97,6 +97,11 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
     initial_contract = detail::product_mix(
         initial_contract,
         product_double_bits(initial.transported_scalars.data[index]));
+  if (initial.regions.size) {
+    status = plan_detail::initial_regions(product, initial, initial_contract);
+    status = product.reductions.consensus(status);
+    if (!status) return status;
+  }
   if (initial_contract == 0U) initial_contract = 1U;
   status = product.reductions.consensus_contract(initial_contract);
   if (!status) return status;
@@ -107,62 +112,15 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
         TransportedScalarRole::species)
       runtime.species_values[species_index++] =
           initial.transported_scalars.data[index];
-  double enthalpy = 0.0;
-  double heat_capacity = 0.0;
-  double gas_constant = 0.0;
-  status = product.thermodynamics.mixture_enthalpy(
-      initial.temperature,
-      {runtime.species_values.data(), runtime.species_values.size()}, enthalpy,
-      heat_capacity, gas_constant);
-  ThermoState thermo;
-  if (status)
-    status = product.thermodynamics.evaluate(
-        initial.pressure_reference, enthalpy,
-        {runtime.species_values.data(), runtime.species_values.size()},
-        initial.velocity, thermo, initial.temperature);
-  MolecularTransportState transport;
-  if (status)
-    status = product.transport.evaluate(
-        initial.temperature,
-        {runtime.species_values.data(), runtime.species_values.size()},
-        transport);
-  if (!status || !std::isfinite(thermo.rho) || thermo.rho <= 0.0 ||
-      !std::isfinite(thermo.drho_dp_hY) || thermo.drho_dp_hY <= 0.0 ||
-      !std::isfinite(thermo.drho_dh_pY) || thermo.drho_dh_pY >= 0.0 ||
-      !std::isfinite(transport.viscosity) || transport.viscosity <= 0.0 ||
-      !std::isfinite(transport.conductivity) ||
-      transport.conductivity <= 0.0 || heat_capacity <= 0.0) {
-    if (status)
-      status = {StatusCode::numerical_failure, kProductInput};
-  }
+  plan_detail::InitialGas background;
+  status = plan_detail::initial_gas(
+      product, initial, initial.temperature,
+      {runtime.species_values.data(), runtime.species_values.size()},
+      initial.transported_scalars, background);
+  const auto& thermo = background.thermo;
+  const auto& transport = background.transport;
+  const double enthalpy = background.enthalpy, heat_capacity = background.heat_capacity;
   status = product.reductions.consensus(status);
-  if (!status) return status;
-  double local_volume = 0.0;
-  const Span<const double> dx = product.geometry.x().widths();
-  const Span<const double> dy = product.geometry.y().widths();
-  const Span<const double> dz = product.geometry.z().widths();
-  const Span<const std::uint8_t> active =
-      product.topology.has_value() ? product.topology->region()
-                                   : Span<const std::uint8_t>{};
-  for (std::int32_t z = 0; z < product.patch.cells.z; ++z)
-    for (std::int32_t y = 0; y < product.patch.cells.y; ++y)
-      for (std::int32_t x = 0; x < product.patch.cells.x; ++x)
-        if (active.size == 0U ||
-            active.data[static_cast<std::size_t>(x) +
-                        static_cast<std::size_t>(product.patch.cells.x) *
-                            (static_cast<std::size_t>(y) +
-                             static_cast<std::size_t>(product.patch.cells.y) *
-                                 z)] != 0U)
-          local_volume +=
-              dx.data[static_cast<std::size_t>(product.patch.begin.x + x)] *
-              dy.data[static_cast<std::size_t>(product.patch.begin.y + y)] *
-              dz.data[static_cast<std::size_t>(product.patch.begin.z + z)];
-  const double local_mass = thermo.rho * local_volume;
-  double global_mass = 0.0;
-  status = product.reductions.checked_sum({&local_mass, 1U},
-                                          {&global_mass, 1U});
-  if (status && (!std::isfinite(global_mass) || global_mass <= 0.0))
-    status = {StatusCode::numerical_failure, kProductInput};
   if (!status) return status;
   TimeControllerState controller;
   status = TimeControllerState::start(product.time, initial.start_time,
@@ -219,6 +177,37 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
        passive_index != runtime.passive_accepted.size()))
     status = {StatusCode::invalid_plan, kProductBinding};
   status = product.reductions.consensus(status);
+  if (!status) return status;
+  // The carrier contract uses the mass actually stored in the fresh fluid
+  // cells. Keep the original uniform-start reduction order when applicable.
+  double volume_or_mass = 0.0;
+  const Span<const double> dx = product.geometry.x().widths();
+  const Span<const double> dy = product.geometry.y().widths();
+  const Span<const double> dz = product.geometry.z().widths();
+  const Span<const std::uint8_t> active =
+      product.topology.has_value() ? product.topology->region()
+                                   : Span<const std::uint8_t>{};
+  for (std::int32_t z = 0; z < product.patch.cells.z; ++z)
+    for (std::int32_t y = 0; y < product.patch.cells.y; ++y)
+      for (std::int32_t x = 0; x < product.patch.cells.x; ++x)
+        if (active.size == 0U ||
+            active.data[static_cast<std::size_t>(x) +
+                        static_cast<std::size_t>(product.patch.cells.x) *
+                            (static_cast<std::size_t>(y) +
+                             static_cast<std::size_t>(product.patch.cells.y) *
+                                 z)] != 0U)
+          volume_or_mass +=
+              (initial.regions.size ? initial_density.unchecked({x,y,z},0) : 1.0) *
+              dx.data[static_cast<std::size_t>(product.patch.begin.x + x)] *
+              dy.data[static_cast<std::size_t>(product.patch.begin.y + y)] *
+              dz.data[static_cast<std::size_t>(product.patch.begin.z + z)];
+  const double local_mass = initial.regions.size ? volume_or_mass : thermo.rho * volume_or_mass;
+  double global_mass = 0.0;
+  status = product.reductions.checked_sum({&local_mass, 1U},
+                                          {&global_mass, 1U});
+  if (status && (!std::isfinite(global_mass) || global_mass <= 0.0))
+    status = {StatusCode::numerical_failure, kProductInput};
+  if (!status) return status;
   if (status)
     status = resolve_static_boundary_values(
         runtime.communicator, product.boundary, product.boundary_specs, product.patch_inlets,
@@ -408,25 +397,34 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
   status = product.phi_workspace.workspace_view(0U, 1U, mechanical_flux);
   status = product.reductions.consensus(status);
   if (!status) return status;
+  const auto face_density = [&](CartesianAxis axis, Int3 right) {
+    if (!initial.regions.size) return thermo.rho;
+    Int3 left = right;
+    const auto normal = axis == CartesianAxis::x ? left.x-- :
+                        axis == CartesianAxis::y ? left.y-- : left.z--;
+    return detail::interpolate_face(product.equations.kernels(), axis, normal,
+                                    initial_density.unchecked(left,0),
+                                    initial_density.unchecked(right,0));
+  };
   for (std::int32_t z = 0; z < mechanical_flux.x.extents.z; ++z)
     for (std::int32_t y = 0; y < mechanical_flux.x.extents.y; ++y)
       for (std::int32_t x = 0; x < mechanical_flux.x.extents.x; ++x)
         mechanical_flux.x.unchecked({x, y, z}) =
-            thermo.rho * initial.velocity.x *
+            face_density(CartesianAxis::x, {x,y,z}) * initial.velocity.x *
             dy.data[static_cast<std::size_t>(product.patch.begin.y + y)] *
             dz.data[static_cast<std::size_t>(product.patch.begin.z + z)];
   for (std::int32_t z = 0; z < mechanical_flux.y.extents.z; ++z)
     for (std::int32_t y = 0; y < mechanical_flux.y.extents.y; ++y)
       for (std::int32_t x = 0; x < mechanical_flux.y.extents.x; ++x)
         mechanical_flux.y.unchecked({x, y, z}) =
-            thermo.rho * initial.velocity.y *
+            face_density(CartesianAxis::y, {x,y,z}) * initial.velocity.y *
             dx.data[static_cast<std::size_t>(product.patch.begin.x + x)] *
             dz.data[static_cast<std::size_t>(product.patch.begin.z + z)];
   for (std::int32_t z = 0; z < mechanical_flux.z.extents.z; ++z)
     for (std::int32_t y = 0; y < mechanical_flux.z.extents.y; ++y)
       for (std::int32_t x = 0; x < mechanical_flux.z.extents.x; ++x)
         mechanical_flux.z.unchecked({x, y, z}) =
-            thermo.rho * initial.velocity.z *
+            face_density(CartesianAxis::z, {x,y,z}) * initial.velocity.z *
             dx.data[static_cast<std::size_t>(product.patch.begin.x + x)] *
             dy.data[static_cast<std::size_t>(product.patch.begin.y + y)];
   const std::array<FaceFieldView, 3U> mechanical_flux_fields{
@@ -483,7 +481,7 @@ Status ProductDriver::initialize(const DriverInitialState& initial) noexcept {
             initial_velocity_with_ghosts.unchecked(left, component),
             initial_velocity_with_ghosts.unchecked(right, component));
         const double value =
-            thermo.rho * velocity_face *
+            (initial.regions.size ? initial_density.unchecked(owner,0) : thermo.rho) * velocity_face *
             detail::face_area(product.equations.kernels(), axis, face_cell);
         if (!std::isfinite(velocity_face) || !std::isfinite(value)) {
           status = {StatusCode::numerical_failure, kProductBinding};

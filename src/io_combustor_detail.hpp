@@ -77,6 +77,14 @@ struct SprayInput {
   int block_cells{16};
 };
 
+struct Region {
+  Int3 lower{},upper{};  // half open in global base cell indices
+  Real3 lo_m{},hi_m{};
+  State state;
+  double volume_m3{},density{},enthalpy{};
+  std::array<double,6> opening_m2{};
+};
+
 struct Startup {
   double volume_m3{},mass_kg{};
   double density{},enthalpy{},cp{};
@@ -95,6 +103,7 @@ struct Setup {
   double reference_temperature{};
   std::map<std::string, Stream> streams;
   State initial;
+  std::vector<Region> regions;
   Startup startup;
   Int3 cells{};
   Real3 origin{}, length{}, min_spacing{}, max_spacing{};

@@ -97,6 +97,25 @@ void write_common(const Setup& s,const Path& staging) {
       <<R"(,"velocity_reference_in_kg_s":)"<<initial.velocity_kg_s
       <<R"(,"initial_outlet_kg_s":)"<<initial.outward_kg_s
       <<R"(,"liquid_feed_kg_s":)"<<initial.liquid_kg_s<<'}';
+  if(!s.regions.empty()) {
+    meta<<R"(,"initial_regions":[)";
+    for(const auto& r:s.regions) {
+      if(&r!=s.regions.data()) meta<<',';
+      meta<<R"({"lo_m":)";
+      triple(meta,r.lo_m);
+      meta<<R"(,"hi_m":)";
+      triple(meta,r.hi_m);
+      meta<<R"(,"lower":)";
+      triple(meta,r.lower);
+      meta<<R"(,"upper":)";
+      triple(meta,r.upper);
+      meta<<R"(,"temperature_k":)"<<r.state.temperature
+          <<R"(,"stream":)"<<quote(r.state.stream)
+          <<R"(,"density_kg_m3":)"<<r.density<<R"(,"enthalpy_j_kg":)"<<r.enthalpy
+          <<R"(,"fluid_volume_m3":)"<<r.volume_m3<<'}';
+    }
+    meta<<']';
+  }
   if(s.turbulence.kind!=TurbulenceKind::none) {
     meta<<R"(,"turbulence":)";
     turbulence(meta,s,true);
@@ -166,6 +185,18 @@ void write_common(const Setup& s,const Path& staging) {
     const auto& y=s.streams.at(q.stream).mass;
     for(std::size_t k=0;k+1<y.size();++k) run<<','<<y[k];
     run<<']';
+    if(!s.regions.empty()) {
+      run<<R"(,"initial_regions":[)";
+      for(const auto& r:s.regions) {
+        if(&r!=s.regions.data()) run<<',';
+        run<<'['<<r.lower.x<<','<<r.lower.y<<','<<r.lower.z
+           <<','<<r.upper.x<<','<<r.upper.y<<','<<r.upper.z<<','<<r.state.temperature;
+        const auto& values=s.streams.at(r.state.stream).mass;
+        for(std::size_t k=0;k+1<values.size();++k) run<<','<<values[k];
+        run<<']';
+      }
+      run<<']';
+    }
   }
   run<<"}\n";
   run.close();

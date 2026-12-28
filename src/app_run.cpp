@@ -16,7 +16,7 @@
 namespace hundun {
 namespace {
 constexpr std::uint32_t kRunInput=10510U;
-constexpr std::size_t kRunLimit=65536U;
+constexpr std::size_t kRunLimit=1024U*1024U;
 struct Document {
   yyjson_doc* value{};
   ~Document(){yyjson_doc_free(value);}
@@ -38,7 +38,7 @@ Status run_tokens(const std::filesystem::path& file, const std::string& case_roo
   std::size_t idx,max;
   yyjson_val *key,*value;
   const std::set<std::string> allowed{"mode","steps","end_time","output","restart","output_interval",
-      "restart_interval","monitor_interval","diagnostics_interval","max_dt","initial_state","visit_format"};
+      "restart_interval","monitor_interval","diagnostics_interval","max_dt","initial_state","initial_regions","visit_format"};
   yyjson_obj_foreach(root,idx,max,key,value) {
     const std::string name(yyjson_get_str(key),yyjson_get_len(key));
     if(!allowed.count(name) || !keys.insert(name).second)
@@ -95,8 +95,8 @@ Status run_tokens(const std::filesystem::path& file, const std::string& case_roo
     std::ostringstream out;out<<std::setprecision(17)<<dt;
     tokens.push_back("--max-dt");tokens.push_back(out.str());
   }
-  if(auto* v=yyjson_obj_get(root,"initial_state")) {
-    if(!yyjson_is_arr(v) || yyjson_arr_size(v)<5 || yyjson_arr_size(v)>69)
+  const auto append_initial=[&](yyjson_val* v,const char* option,std::size_t base) -> Status {
+    if(!yyjson_is_arr(v) || yyjson_arr_size(v)<base || yyjson_arr_size(v)>base+64)
       return {StatusCode::invalid_case,kRunInput};
     std::ostringstream out;out<<std::setprecision(17);
     std::size_t i,count; yyjson_val* component;
@@ -106,7 +106,21 @@ Status run_tokens(const std::filesystem::path& file, const std::string& case_roo
       if(i)out<<',';
       out<<yyjson_get_num(component);
     }
-    tokens.push_back("--initial-state");tokens.push_back(out.str());
+    tokens.push_back(option);tokens.push_back(out.str());
+    return {};
+  };
+  if(auto* v=yyjson_obj_get(root,"initial_state")) {
+    auto status=append_initial(v,"--initial-state",5);
+    if(!status) return status;
+  }
+  if(auto* boxes=yyjson_obj_get(root,"initial_regions")) {
+    if(!keys.count("initial_state") || !yyjson_is_arr(boxes) ||
+       yyjson_arr_size(boxes)==0 || yyjson_arr_size(boxes)>256)
+      return {StatusCode::invalid_case,kRunInput};
+    for(std::size_t i=0;i<yyjson_arr_size(boxes);++i) {
+      auto status=append_initial(yyjson_arr_get(boxes,i),"--initial-region",7);
+      if(!status) return status;
+    }
   }
   return {};
 }

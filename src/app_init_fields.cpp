@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
-#include "data_driver_detail.hpp"
+#include "app_init_gas_detail.hpp"
 
 namespace hundun {
 
@@ -39,7 +39,15 @@ Status ProductDriver::Impl::initialize_common_fields(
     const ThermoState& thermo, const MolecularTransportState& transport,
     double heat_capacity, bool seed_stochastic_fields) noexcept {
   CompiledCasePlan::Impl& product = *plan.implementation_;
-  Status status;
+  plan_detail::InitialBoxes boxes;
+  Status status = boxes.prepare(product, initial);
+  if (!status) return status;
+  const plan_detail::InitialGas background{initial.temperature, enthalpy, heat_capacity,
+                                           thermo, transport, initial.transported_scalars};
+  const auto seed = [&](FieldView field, auto property) {
+    fill_field(field, property(background));
+    boxes.overlay(field, property);
+  };
   const std::array<StateRole, 3U> roles{{
       StateRole::accepted_n, StateRole::accepted_n_minus_one,
       StateRole::trial}};
@@ -48,7 +56,7 @@ Status ProductDriver::Impl::initialize_common_fields(
   for (StateRole role : roles) {
     FieldView field;
     if (!(status = product.layers.view(role, product.fields.rho, field))) break;
-    fill_field(field, thermo.rho);
+    seed(field, [&](const auto& g) { return g.thermo.rho; });
     if (!(status = product.layers.view(role, product.fields.velocity, field)))
       break;
     fill_field(field, {velocity.data(), velocity.size()});
@@ -57,16 +65,16 @@ Status ProductDriver::Impl::initialize_common_fields(
     fill_field(field, 0.0);
     if (!(status = product.layers.view(role, product.fields.enthalpy, field)))
       break;
-    fill_field(field, enthalpy);
+    seed(field, [&](const auto& g) { return g.enthalpy; });
     if (!(status = product.layers.view(role, product.fields.temperature,
                                        field)))
       break;
-    fill_field(field, initial.temperature);
+    seed(field, [&](const auto& g) { return g.temperature; });
     for (std::size_t index = 0U; index < product.fields.scalars.size(); ++index) {
       if (!(status = product.layers.view(role, product.fields.scalars[index],
                                          field)))
         break;
-      fill_field(field, initial.transported_scalars.data[index]);
+      seed(field, [&](const auto& g) { return g.scalars.data[index]; });
     }
     if (status) {
       status = product.layers.view(
@@ -119,36 +127,47 @@ Status ProductDriver::Impl::initialize_common_fields(
     }
     if (!status) break;
   }
-  const auto fill_runtime = [&](FieldId id, double value) {
-    FieldView field;
+  const auto bind_runtime = [&](FieldId id, FieldView& field) {
     Status viewed = product.layers.revise_runtime(
         FieldLifetime::persistent_workspace, id);
     if (viewed)
       viewed = product.layers.runtime_view(
           FieldLifetime::persistent_workspace, id, field);
+    return viewed;
+  };
+  const auto fill_runtime = [&](FieldId id, double value) {
+    FieldView field;
+    auto viewed = bind_runtime(id, field);
     if (viewed) fill_field(field, value);
     return viewed;
   };
+  const auto seed_runtime = [&](FieldId id, auto property) {
+    FieldView field;
+    auto viewed = bind_runtime(id, field);
+    if (viewed) seed(field, property);
+    return viewed;
+  };
   if (status)
-    status = fill_runtime(product.fields.molecular_viscosity,
-                          transport.viscosity);
+    status = seed_runtime(product.fields.molecular_viscosity,
+                          [](const auto& g) { return g.transport.viscosity; });
   if (status)
-    status = fill_runtime(product.fields.effective_viscosity,
-                          transport.viscosity);
+    status = seed_runtime(product.fields.effective_viscosity,
+                          [](const auto& g) { return g.transport.viscosity; });
   if (status)
-    status = fill_runtime(product.fields.compressibility,
-                          thermo.drho_dp_hY);
+    status = seed_runtime(product.fields.compressibility,
+                          [](const auto& g) { return g.thermo.drho_dp_hY; });
   if (status)
-    status = fill_runtime(product.fields.enthalpy_compressibility,
-                          thermo.drho_dh_pY);
+    status = seed_runtime(product.fields.enthalpy_compressibility,
+                          [](const auto& g) { return g.thermo.drho_dh_pY; });
   if (status)
-    status = fill_runtime(product.fields.thermal_conductivity,
-                          transport.conductivity);
+    status = seed_runtime(product.fields.thermal_conductivity,
+                          [](const auto& g) { return g.transport.conductivity; });
   if (status)
-    status = fill_runtime(product.fields.heat_capacity, heat_capacity);
+    status = seed_runtime(product.fields.heat_capacity,
+                          [](const auto& g) { return g.heat_capacity; });
   if (status)
-    status = fill_runtime(product.fields.enthalpy_diffusivity,
-                          transport.conductivity / heat_capacity);
+    status = seed_runtime(product.fields.enthalpy_diffusivity,
+                          [](const auto& g) { return g.diffusivity(); });
   if (status) status = fill_runtime(product.fields.predictor_density, 0.0);
   if (status)
     status = fill_runtime(product.fields.predictor_accepted_advection, 0.0);
@@ -156,7 +175,8 @@ Status ProductDriver::Impl::initialize_common_fields(
     status = fill_runtime(product.fields.predictor_previous_advection, 0.0);
   if (status)
     status = fill_runtime(product.fields.predictor_low_bundle, 0.0);
-  if (status) status = fill_runtime(product.fields.eos_density, thermo.rho);
+  if (status) status = seed_runtime(product.fields.eos_density,
+                          [](const auto& g) { return g.thermo.rho; });
   if (status) status = fill_runtime(product.fields.scalar_diffusivity, 0.0);
   if (status) status = fill_runtime(product.fields.pressure_diagonal, 0.0);
   if (status) status = fill_runtime(product.fields.pressure_rhs, 0.0);
@@ -186,43 +206,35 @@ Status ProductDriver::Impl::initialize_common_fields(
     status = fill_runtime(
         product.fields.pressure_energy_candidate_pressure_correction, 0.0);
   if (status)
-    status = fill_runtime(product.fields.pressure_energy_candidate_enthalpy,
-                          enthalpy);
+    status = seed_runtime(product.fields.pressure_energy_candidate_enthalpy,
+                          [](const auto& g) { return g.enthalpy; });
   if (status)
-    status = fill_runtime(product.fields.pressure_energy_candidate_density,
-                          thermo.rho);
+    status = seed_runtime(product.fields.pressure_energy_candidate_density,
+                          [](const auto& g) { return g.thermo.rho; });
   if (status)
-    status = fill_runtime(
-        product.fields.pressure_energy_candidate_temperature,
-        thermo.temperature);
+    status = seed_runtime(product.fields.pressure_energy_candidate_temperature,
+                          [](const auto& g) { return g.thermo.temperature; });
   if (status)
-    status = fill_runtime(
-        product.fields.pressure_energy_candidate_molecular_viscosity,
-        transport.viscosity);
+    status = seed_runtime(product.fields.pressure_energy_candidate_molecular_viscosity,
+                          [](const auto& g) { return g.transport.viscosity; });
   if (status)
-    status = fill_runtime(
-        product.fields.pressure_energy_candidate_effective_viscosity,
-        transport.viscosity);
+    status = seed_runtime(product.fields.pressure_energy_candidate_effective_viscosity,
+                          [](const auto& g) { return g.transport.viscosity; });
   if (status)
-    status = fill_runtime(
-        product.fields.pressure_energy_candidate_compressibility,
-        thermo.drho_dp_hY);
+    status = seed_runtime(product.fields.pressure_energy_candidate_compressibility,
+                          [](const auto& g) { return g.thermo.drho_dp_hY; });
   if (status)
-    status = fill_runtime(
-        product.fields.pressure_energy_candidate_enthalpy_compressibility,
-        thermo.drho_dh_pY);
+    status = seed_runtime(product.fields.pressure_energy_candidate_enthalpy_compressibility,
+                          [](const auto& g) { return g.thermo.drho_dh_pY; });
   if (status)
-    status = fill_runtime(
-        product.fields.pressure_energy_candidate_thermal_conductivity,
-        transport.conductivity);
+    status = seed_runtime(product.fields.pressure_energy_candidate_thermal_conductivity,
+                          [](const auto& g) { return g.transport.conductivity; });
   if (status)
-    status = fill_runtime(
-        product.fields.pressure_energy_candidate_heat_capacity,
-        heat_capacity);
+    status = seed_runtime(product.fields.pressure_energy_candidate_heat_capacity,
+                          [](const auto& g) { return g.heat_capacity; });
   if (status)
-    status = fill_runtime(
-        product.fields.pressure_energy_candidate_enthalpy_diffusivity,
-        transport.conductivity / heat_capacity);
+    status = seed_runtime(product.fields.pressure_energy_candidate_enthalpy_diffusivity,
+                          [](const auto& g) { return g.diffusivity(); });
   std::size_t candidate_species_index = 0U;
   for (std::size_t scalar = 0U;
        scalar < product.fields.scalars.size() && status; ++scalar) {
@@ -234,10 +246,9 @@ Status ProductDriver::Impl::initialize_common_fields(
       status = {StatusCode::invalid_plan, kProductBinding};
       break;
     }
-    status = fill_runtime(
-        product.fields.pressure_energy_candidate_species
-            [candidate_species_index++],
-        initial.transported_scalars.data[scalar]);
+    status = seed_runtime(
+        product.fields.pressure_energy_candidate_species[candidate_species_index++],
+        [&](const auto& g) { return g.scalars.data[scalar]; });
   }
   if (status && candidate_species_index !=
                     product.fields.pressure_energy_candidate_species.size())

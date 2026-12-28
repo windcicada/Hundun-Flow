@@ -45,10 +45,19 @@ def check(exe, work, mechanism):
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     for solver in ("pressure", "density"):
         source = inputs(solver, "hydrogen.yaml")
+        source["initial_regions"] = [dict(lo_m=[.003, .001, .001], hi_m=[.005, .003, .003],
+                                          stream="air", temperature_k=1650.)]
         target = prepare(exe, work, source)
         manifest = json.loads((target / "material.json").read_text())
         names = manifest["species"]
         assert manifest["transport"] == "mixture"
+        zone, = manifest["initial_regions"]
+        assert zone["lower"] == [3, 1, 1] and zone["upper"] == [5, 3, 3]
+        assert math.isclose(zone["fluid_volume_m3"], 8.e-9, rel_tol=1.e-6)
+        state = manifest["startup"]
+        added = (zone["density_kg_m3"] - state["density_kg_m3"]) * zone["fluid_volume_m3"]
+        assert math.isclose(state["gas_mass_kg"], state["density_kg_m3"] * state["fluid_volume_m3"]
+                            + added, rel_tol=1.e-12)
         assert len(names) == 10 and names[-1] == "N2"
         assert manifest["grid"]["cells"] == source["mesh"]["cells"]
         species = manifest["visit"]["mass_fractions"]
@@ -65,13 +74,20 @@ def check(exe, work, mechanism):
             assert case["time"]["scheme"] == "cn_be"
             run = json.loads((target / "run.json").read_text())
             initial = dict(zip(names[:-1], run["initial_state"][5:]))
+            record, = run["initial_regions"]
+            assert record[:7] == [3, 1, 1, 5, 3, 3, 1650.]
+            hot = dict(zip(names[:-1], record[7:]))
             inlet = {v["stable_name"]: v["value"] for v in case["boundaries"]["x_min"]["scalars"]}
             air = {v["stable_name"]: v["backflow_value"] for v in case["boundaries"]["x_max"]["scalars"]}
         else:
             case = json.loads((target / "supersonic.json").read_text())
             initial = case["initial"]["mass_fractions"]
+            record, = case["regions"]
+            assert record["state"]["temperature_k"] == 1650.
+            hot = record["state"]["mass_fractions"]
             inlet = case["boundaries"]["x-"]["state"]["mass_fractions"]
             air = case["boundaries"]["x+"]["state"]["mass_fractions"]
+        assert hot == air
         assert initial == inlet
         assert math.isclose(inlet["H2"], expected, rel_tol=1e-14)
         assert math.isclose(air["O2"], .232, rel_tol=1e-14)

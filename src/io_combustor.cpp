@@ -109,7 +109,15 @@ void startup(Setup& s,GasMechanism& gas) {
   first.density=q.density_kg_per_m3;
   first.cp=q.cp_j_per_kg_k;
   first.enthalpy=q.enthalpy_j_per_kg;
-  first.mass_kg=first.density*first.volume_m3;
+  long double mass=0., covered=0.;
+  for(auto& r:s.regions) {
+    const auto local=sample(r.state);
+    r.density=local.density_kg_per_m3;
+    r.enthalpy=local.enthalpy_j_per_kg;
+    mass+=r.density*r.volume_m3;
+    covered+=r.volume_m3;
+  }
+  first.mass_kg=double(mass+first.density*std::max(0.L,first.volume_m3-covered));
   require(first.mass_kg>0. && std::isfinite(first.mass_kg),"invalid initial gas inventory");
   for(unsigned f=0;f<6;++f) {
     auto& face=s.faces[f];
@@ -118,7 +126,13 @@ void startup(Setup& s,GasMechanism& gas) {
     };
     if(face.kind==Port::pressure_outlet) {
       first.open=true;
-      face.reference_kg_s=first.density*outward(s.initial.velocity)*face.open_area_m2;
+      long double flow=0., occupied=0.;
+      for(const auto& r:s.regions) {
+        flow+=r.density*outward(r.state.velocity)*r.opening_m2[f];
+        occupied+=r.opening_m2[f];
+      }
+      face.reference_kg_s=double(flow+first.density*outward(s.initial.velocity)*
+                                       std::max(0.L,face.open_area_m2-occupied));
       first.outward_kg_s+=face.reference_kg_s;
     } else if(face.kind==Port::inlet) {
       first.open=true;
@@ -227,6 +241,40 @@ void mixtures(Value obj,Setup& s) {
       require(mixture_mass(recipe.basis,recipe.composition,s.names,s.weights,stream.mass),
               "invalid composition or species in "+id);
     }
+  }
+}
+
+// The physical region inherits background pressure and velocity. Only
+// thermal state and composition can be changed by this fresh-start option.
+void initial_regions(Value list,const CartesianMeshSpec& mesh,Setup& s) {
+  require(yyjson_is_arr(list) && yyjson_arr_size(list)>0 && yyjson_arr_size(list)<=256,
+          "expected 1 to 256 initial regions");
+  for(std::size_t i=0;i<yyjson_arr_size(list);++i) {
+    auto* value=yyjson_arr_get(list,i);
+    require(object_has_exact_keys(value,{"lo_m","hi_m","stream","temperature_k"}),
+            "initial region needs lo_m, hi_m, stream and temperature_k");
+    Region r;
+    const auto corner=[&](const char* key,Int3& box) {
+      Real3 point;
+      require(parse_real3(yyjson_obj_get(value,key),point) &&
+              mesh_plane(mesh,0,point.x,box.x) && mesh_plane(mesh,1,point.y,box.y) &&
+              mesh_plane(mesh,2,point.z,box.z),"initial region must follow grid faces");
+    };
+    corner("lo_m",r.lower);
+    corner("hi_m",r.upper);
+    const auto l=r.lower,h=r.upper;
+    require(l.x<h.x && l.y<h.y && l.z<h.z,"empty initial region");
+    for(const auto& prior:s.regions) {
+      const auto a=prior.lower,b=prior.upper;
+      require(h.x<=a.x || l.x>=b.x || h.y<=a.y || l.y>=b.y || h.z<=a.z || l.z>=b.z,
+              "overlapping initial regions");
+    }
+    r.state=s.initial;
+    r.state.stream=label(value,"stream");
+    r.state.temperature=positive(value,"temperature_k");
+    require(s.streams.count(r.state.stream) && r.state.temperature>=s.thermo.minimum_temperature &&
+            r.state.temperature<=s.thermo.maximum_temperature,"invalid initial region state");
+    s.regions.push_back(std::move(r));
   }
 }
 
@@ -340,7 +388,7 @@ Setup read_setup(const Path& input,const Path& staging) {
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
           only_keys(root,{"units","solver","mechanism","mesh","streams",
-                          "initial","boundaries","pressure","spray","amr","run","obstacles","turbulence"}) &&
+                          "initial","initial_regions","boundaries","pressure","spray","amr","run","obstacles","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   const auto route=label(root,"solver");
@@ -355,6 +403,8 @@ Setup read_setup(const Path& input,const Path& staging) {
   mesh.lower=s.origin;
   mesh.upper={s.origin.x+s.length.x,s.origin.y+s.length.y,s.origin.z+s.length.z};
   mesh.exact_cells=s.cells;
+  if(auto* regions=yyjson_obj_get(root,"initial_regions"))
+    initial_regions(regions,mesh,s);
   boundaries(yyjson_obj_get(root,"boundaries"),s,mesh);
   if(auto* obstacles=yyjson_obj_get(root,"obstacles")) {
     require(!yyjson_obj_get(root,"spray") && !yyjson_obj_get(root,"amr"),

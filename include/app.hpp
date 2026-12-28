@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <optional>
 #include <iosfwd>
+#include <vector>
 
 namespace hundun {
 namespace spray { class Observer; }
@@ -23,6 +24,14 @@ struct CaseValidationReport {
   PlanSummary summary{};
 };
 
+// A fresh thermal/composition zone, indexed on the global base grid.
+// [lower, upper) uses cell indices, pressure and velocity are inherited.
+struct DriverInitialRegion {
+  Int3 lower{}, upper{};
+  double temperature{};
+  std::vector<double> transported_scalars;
+};
+
 struct DriverInitialState {
   double pressure_reference{101325.0};
   double temperature{300.0};
@@ -31,6 +40,7 @@ struct DriverInitialState {
   // species); passive scalars are finite signed quantities, not fractions.
   Span<const double> transported_scalars{};
   double start_time{};
+  Span<const DriverInitialRegion> regions{};
 };
 
 // Seed a uniform inlet composition when all prescribed inflows agree.
