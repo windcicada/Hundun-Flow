@@ -26,7 +26,7 @@ def inputs(solver, name):
         boundaries={"x-": dict(type="inlet", state=mix),
                     "x+": dict(type="pressure_outlet", backflow=air),
                     **{side: dict(type="periodic") for side in ["y-", "y+", "z-", "z+"]}},
-        pressure=dict(molecular_schmidt=.71, turbulent_schmidt=.9, transport="wilke_reference"),
+        pressure=dict(molecular_schmidt=.71, turbulent_schmidt=.9, transport="mixture"),
         run=dict(output="../" + solver + "-out", steps=2, max_dt=1.e-7,
                  restart_interval=1, output_interval=1))
 
@@ -48,6 +48,7 @@ def check(exe, work, mechanism):
         target = prepare(exe, work, source)
         manifest = json.loads((target / "material.json").read_text())
         names = manifest["species"]
+        assert manifest["transport"] == "mixture"
         assert len(names) == 10 and names[-1] == "N2"
         assert manifest["grid"]["cells"] == source["mesh"]["cells"]
         species = manifest["visit"]["mass_fractions"]

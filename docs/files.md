@@ -25,7 +25,7 @@
 | [`include/app.hpp`](../include/app.hpp) | 约定应用驱动的创建、推进、故障上报和步末物理量报告。 | [`ProductDriver`](../include/app.hpp#L680)、[`DriverStepReport`](../include/app.hpp#L639) |
 | [`include/boundary.hpp`](../include/boundary.hpp) | 描述边界面、虚单元赋值和特征边界所需的热力学数据。 | [`BoundaryPlan`](../include/boundary.hpp#L142)、[`evaluate_nscbc`](../include/boundary.hpp#L877) |
 | [`include/cantera.hpp`](../include/cantera.hpp) | 配置 Cantera 机理、线程工作区及后端构造接口。 | [`make_cantera_backend`](../include/cantera.hpp#L159)、[`CanteraBackendConfig`](../include/cantera.hpp#L52) |
-| [`include/case.hpp`](../include/case.hpp) | 定义验证后的算例模型、时间控制与离散求解参数。 | [`ValidatedModel`](../include/case.hpp#L445)、[`CaseCompiler`](../include/case.hpp#L468) |
+| [`include/case.hpp`](../include/case.hpp) | 定义验证后的算例模型、时间控制与离散求解参数。 | [`ValidatedModel`](../include/case.hpp#L445)、[`CaseCompiler`](../include/case.hpp#L471) |
 | [`include/chemistry.hpp`](../include/chemistry.hpp) | 核对组分顺序及材料身份，约定混合物热化学焓与积分请求。 | [`validate_composition_identity`](../include/chemistry.hpp#L107)、[`mixture_total_thermochemical_enthalpy_j_per_kg`](../include/chemistry.hpp#L164) |
 | [`include/combustion.hpp`](../include/combustion.hpp) | 约定燃烧闭合、PaSR 反应份额及随机场公共源项。 | [`evaluate_combustion_closure`](../include/combustion.hpp#L295)、[`evaluate_pasr_reacting_fraction`](../include/combustion.hpp#L219) |
 | [`include/execution.hpp`](../include/execution.hpp) | 定义时间层、试算提交协议、离散面重构分支和通量写入权。 | [`StateLayers`](../include/execution.hpp#L1102)、[`AttemptTransaction`](../include/execution.hpp#L1187) |
@@ -38,7 +38,7 @@
 | [`include/mesh.hpp`](../include/mesh.hpp) | 定义笛卡尔轴度量、STL 扫描、几何计划和 CPU 分块。 | [`CartesianGeometryPlan`](../include/mesh.hpp#L57)、[`StlScanPlan`](../include/mesh.hpp#L180) |
 | [`include/mpi_runtime.hpp`](../include/mpi_runtime.hpp) | 声明 MPI 初始化之前的运行环境准备函数。 | [`prepare_mpi_runtime_environment`](../include/mpi_runtime.hpp#L10) |
 | [`include/parallel.hpp`](../include/parallel.hpp) | 约定邻层交换、完成票据、通信计数和 CPU 线程组织。 | [`HaloEngine`](../include/parallel.hpp#L162)、[`CpuExecutionPlan`](../include/parallel.hpp#L35) |
-| [`include/physics.hpp`](../include/physics.hpp) | 提供物性评价、亚格子黏度、源项登记与封闭域质量约束。 | [`ThermodynamicsPlan`](../include/physics.hpp#L109)、[`vreman_kinematic_viscosity`](../include/physics.hpp#L603) |
+| [`include/physics.hpp`](../include/physics.hpp) | 提供物性评价、亚格子黏度、源项登记与封闭域质量约束。 | [`ThermodynamicsPlan`](../include/physics.hpp#L110)、[`vreman_kinematic_viscosity`](../include/physics.hpp#L611) |
 | [`include/portable.hpp`](../include/portable.hpp) | 定义跨后端气体身份、查询与推进数据的可移植接口。 | [`GasQueryProvider`](../include/portable.hpp#L114)、[`GasIdentity`](../include/portable.hpp#L40) |
 | [`include/product.hpp`](../include/product.hpp) | 约定算例编译阶段、产物摘要及模型依赖。 | [`ProductCompiler`](../include/product.hpp#L165)、[`CompiledCasePlan`](../include/product.hpp#L90) |
 | [`include/spray.hpp`](../include/spray.hpp) | 描述粒子身份、阻力、蒸发与气液守恒交换量。 | [`make_conservative_exchange`](../include/spray.hpp#L162)、[`evaluate_single_component_evaporation`](../include/spray.hpp#L300) |
@@ -417,7 +417,7 @@
 | --- | --- | --- |
 | [`src/thermo_coast.cpp`](../src/thermo_coast.cpp) | 从各物理随机场的组分和焓恢复温度、密度及均值物性。 | [`recover_coast_chemistry`](../src/thermo_coast.cpp#L134) |
 | [`src/thermo_gas_detail.hpp`](../src/thermo_gas_detail.hpp) | 判定气相机理能否使用内置 NASA7 热力学计算。 | [`native_nasa7_compatible`](../src/thermo_gas_detail.hpp#L14) |
-| [`src/thermo_input.cpp`](../src/thermo_input.cpp) | 加载并规范化热物性输入，生成可用于编译的材料描述。 | [`ThermophysicalCompiler::load_and_compile`](../src/thermo_input.cpp#L751)、[`canonicalize_thermophysical_spec`](../src/thermo_input.cpp#L719) |
+| [`src/thermo_input.cpp`](../src/thermo_input.cpp) | 加载并规范化热物性输入，生成可用于编译的材料描述。 | [`ThermophysicalCompiler::load_and_compile`](../src/thermo_input.cpp#L752)、[`canonicalize_thermophysical_spec`](../src/thermo_input.cpp#L720) |
 | [`src/thermo_input_detail.hpp`](../src/thermo_input_detail.hpp) | 声明物性文本解析、规范化和身份摘要计算。 | [`parse_thermophysical_text`](../src/thermo_input_detail.hpp#L32)、[`thermophysical_spec_fingerprint`](../src/thermo_input_detail.hpp#L25) |
 | [`src/thermo_kerosene_detail.hpp`](../src/thermo_kerosene_detail.hpp) | 提供煤油蒸气黏度与液态密度关系。 | [`kerosene_vapor_viscosity`](../src/thermo_kerosene_detail.hpp#L13)、[`kerosene_liquid_density`](../src/thermo_kerosene_detail.hpp#L8) |
 | [`src/thermo_nasa_detail.hpp`](../src/thermo_nasa_detail.hpp) | 给出 NASA 多项式高温段的焓积分常数。 | [`nasa_high_enthalpy_constant`](../src/thermo_nasa_detail.hpp#L9) |
@@ -433,7 +433,7 @@
 | [`src/thermo_rates.cpp`](../src/thermo_rates.cpp) | 计算热物性状态随时间的变化率。 | [`evaluate_thermophysical_rates`](../src/thermo_rates.cpp#L118) |
 | [`src/thermo_reference.cpp`](../src/thermo_reference.cpp) | 为封闭域求参考压力和压力零点修正，检查开放边界的压力基准。 | [`PressureReferencePlan::solve_closed_mass`](../src/thermo_reference.cpp#L356)、[`PressureReferencePlan::prepare_closed_gauge_correction`](../src/thermo_reference.cpp#L545) |
 | [`src/thermo_state.cpp`](../src/thermo_state.cpp) | 编译热力学模型，求取热状态与封闭域总质量约束下的压力。 | [`ThermodynamicsPlan::compile`](../src/thermo_state.cpp#L226)、[`ClosedMassPlan::solve_fields`](../src/thermo_state.cpp#L1398) |
-| [`src/thermo_transport.cpp`](../src/thermo_transport.cpp) | 编译并评价输运物性，计算有效焓输运系数。 | [`TransportPlan::compile`](../src/thermo_transport.cpp#L220)、[`TransportPlan::evaluate`](../src/thermo_transport.cpp#L493) |
+| [`src/thermo_transport.cpp`](../src/thermo_transport.cpp) | 编译并评价输运物性，计算有效焓输运系数。 | [`TransportPlan::compile`](../src/thermo_transport.cpp#L221)、[`TransportPlan::evaluate`](../src/thermo_transport.cpp#L533) |
 | [`src/thermo_trial.cpp`](../src/thermo_trial.cpp) | 在试算中刷新热力学场和有效热输运属性。 | [`ProductDriver::Impl::Trial::refresh_thermo`](../src/thermo_trial.cpp#L276)、[`refresh_effective_thermal_transport`](../src/thermo_trial.cpp#L17) |
 | [`src/thermo_trial_failure.cpp`](../src/thermo_trial_failure.cpp) | 提取物性求值失败的单元位置及上下文，交给数值故障报告。 | [`ProductDriver::Impl::Trial::capture_thermo_failure`](../src/thermo_trial_failure.cpp#L79)、[`publish_numerical_failure_context`](../src/thermo_trial_failure.cpp#L31) |
 | [`src/thermo_trial_predict.cpp`](../src/thermo_trial_predict.cpp) | 调用热物性预测器并将结果接入试算。 | [`ProductDriver::Impl::Trial::predict_thermo`](../src/thermo_trial_predict.cpp#L11) |

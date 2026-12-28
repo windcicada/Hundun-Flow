@@ -321,11 +321,12 @@ Status serialize_model(const ValidatedModel& model,
     const bool source=model.thermophysics.species.front().source_cp_over_r.has_value();
     for (const auto& item:model.thermophysics.species)
       if (source!=item.source_cp_over_r.has_value()) return invalid_case(detail_wire);
+    if (!source && model.thermophysics.mixture_transport) return invalid_case(detail_wire);
     if (source) {
       if (model.reaction.mode==ReactionMode::none ||
           model.reaction.representation!=ReactionSpec::Representation::direct_cantera)
         return invalid_case(detail_wire);
-      writer.byte(kMaterialWireVersion);
+      writer.byte(model.thermophysics.mixture_transport ? kMixtureWireVersion : kMaterialWireVersion);
     }
     if (!model.reaction.fuels.empty() || model.reaction.generated_rates ||
         model.reaction.unscreened) {

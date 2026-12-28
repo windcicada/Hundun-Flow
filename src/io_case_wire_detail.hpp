@@ -49,5 +49,6 @@ inline constexpr std::uint8_t kFuelWireVersion = 25U;
 
 // Source cp/R on both sides of a mechanism-derived NASA7 join.
 inline constexpr std::uint8_t kMaterialWireVersion = 26U;
+inline constexpr std::uint8_t kMixtureWireVersion = 27U;
 
 }  // namespace hundun::case_input

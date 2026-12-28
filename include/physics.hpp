@@ -16,6 +16,7 @@
 #include <vector>
 
 namespace hundun {
+namespace portable { class GasQueryProvider; }
 namespace detail {
 struct GasCaloric;
 template<class Plan> struct CaloricCurve;
@@ -286,7 +287,8 @@ enum class TransportKernel : std::uint8_t {
   constant,
   sutherland_wilke,
   nasa_air,
-  perry
+  perry,
+  mixture
 };
 
 struct MolecularTransportState {
@@ -304,7 +306,8 @@ class TransportPlan {
 
   static Status compile(const ThermophysicalSpec& spec,
                         const ThermodynamicsPlan& thermodynamics,
-                        TransportPlan& out) noexcept;
+                        TransportPlan& out,
+                        portable::GasQueryProvider* provider = nullptr) noexcept;
   Status evaluate(double temperature,
                   Span<const double> independent_mass_fractions,
                   MolecularTransportState& out) const noexcept;
@@ -344,6 +347,10 @@ class TransportPlan {
   double minimum_temperature_{};
   double maximum_temperature_{};
   double enthalpy_prandtl_{};
+  // Borrow the rank-local reaction phase. The provider must outlive the
+  // plan and may not be queried concurrently from another execution lane.
+  portable::GasQueryProvider* provider_{};
+  std::uint64_t composition_id_{};
   TransportKernel kernel_{TransportKernel::constant};
   PlanFingerprint fingerprint_{};
 };
@@ -355,7 +362,8 @@ class ThermophysicalCompiler {
       ThermophysicalSpec& spec,
       ThermodynamicsPlan& thermodynamics,
       TransportPlan& transport,
-      struct ThermophysicalCompileDiagnostics* diagnostics = nullptr) noexcept;
+      struct ThermophysicalCompileDiagnostics* diagnostics = nullptr,
+      portable::GasQueryProvider* provider = nullptr) noexcept;
 };
 
 struct ThermophysicalCompileDiagnostics {

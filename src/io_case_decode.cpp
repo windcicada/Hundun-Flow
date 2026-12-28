@@ -416,7 +416,8 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
     auto fluid_side = ImmersedFluidSide::outside;
     auto reconstruction_policy = IbmReconstructionPolicy::strict_quadratic;
     if (!reader.byte(version)) return invalid_case(detail_wire);
-    const bool source=version==kMaterialWireVersion;
+    model.thermophysics.mixture_transport=version==kMixtureWireVersion;
+    const bool source=version==kMaterialWireVersion || model.thermophysics.mixture_transport;
     if (source && !reader.byte(version)) return invalid_case(detail_wire);
     if (version == kFuelWireVersion &&
         (!read_fuels(reader, model.reaction) || !reader.byte(version)))

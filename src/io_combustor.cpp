@@ -239,7 +239,7 @@ Setup read_setup(const Path& input,const Path& staging) {
     s.molecular_schmidt=positive(p,"molecular_schmidt");
     s.turbulent_schmidt=positive(p,"turbulent_schmidt");
     s.transport=label(p,"transport");
-    require(s.transport=="wilke_reference","unsupported pressure transport");
+    require(s.transport=="wilke_reference" || s.transport=="mixture","unsupported pressure transport");
   }
   auto* run=yyjson_obj_get(root,"run");
   require(object_has_exact_keys(run,{"output","steps","max_dt","restart_interval","output_interval"}),

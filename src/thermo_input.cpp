@@ -526,6 +526,7 @@ PlanFingerprint fingerprint_spec(const ThermophysicalSpec& spec) {
     SpecHash64 hash;
     hash.text("HUNDUN-FLOW-v0.4-thermophysical-spec-v1");
     hash.text(data_file);
+    if (canonical.mixture_transport) hash.text("ideal-gas-mixture-transport");
     if (canonical.fixed_pressure_pa > 0) {
       hash.text("fixed-thermodynamic-pressure-v1");
       hash.real(canonical.fixed_pressure_pa);
@@ -763,7 +764,8 @@ Status ThermophysicalCompiler::load_and_compile(
     MPI_Comm communicator, const ValidatedModel& model,
     ThermophysicalSpec& spec,
     ThermodynamicsPlan& thermodynamics, TransportPlan& transport,
-    ThermophysicalCompileDiagnostics* diagnostics) noexcept {
+    ThermophysicalCompileDiagnostics* diagnostics,
+    portable::GasQueryProvider* provider) noexcept {
   if (diagnostics != nullptr) {
     diagnostics->lowest_failing_rank = -1;
   }
@@ -827,7 +829,7 @@ Status ThermophysicalCompiler::load_and_compile(
   }
   if (local) {
     local = TransportPlan::compile(candidate_spec, candidate_thermodynamics,
-                                   candidate_transport);
+                                   candidate_transport, provider);
   }
   const std::array<PlanFingerprint, 2U> local_plans{
       local ? candidate_thermodynamics.fingerprint() : 0U,

@@ -993,7 +993,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
           candidate->thermodynamics);
     if (status)
       status = TransportPlan::compile(
-          model.thermophysics, candidate->thermodynamics, candidate->transport);
+          model.thermophysics, candidate->thermodynamics, candidate->transport,
+          candidate->reaction.gas_query());
     if (status)
       status = detail::compile_patch_inlets(model, case_root, candidate->geometry,
           candidate->patch, candidate->topology ? &*candidate->topology : nullptr,

@@ -81,7 +81,7 @@
   "pressure": {
     "molecular_schmidt": 0.71,
     "turbulent_schmidt": 0.9,
-    "transport": "wilke_reference"
+    "transport": "mixture"
   },
   "run": {
     "output": "../pressure-out",
@@ -164,13 +164,15 @@ mpiexec -n 2 hundun run pressure --config pressure/resume.json
 | 更新方法 | CN/BE，压力修正与焓方程 | 全速域 MUSCL、SSP-RK3，守恒总能 |
 | 入口 | 指定速度和温度，由压力系统求静压 | 外部状态与内部出射特征共同确定 |
 | 化学 | 平均组分有限速率，按区间积分 | 定容积分与输运分裂 |
-| 分子输运 | `wilke_reference` 用机理参考温度处的纯物种常数和 Wilke 混合，组分用 Schmidt 数 | 随状态查询混合平均输运 |
+| 分子输运 | `mixture` 随状态查询黏度和导热系数，组分扩散使用 Schmidt 数 | 随状态查询混合平均输运 |
 | 接续 | 使用该目录的原生 `Restart` | 指定同算例的 `Restart/s步号` |
 
-压力基示例中 `wilke_reference` 供接口核对。其纯物种黏度和导热系数取 300 K，超出机理区间时取最近端点，不能用于对温度依赖敏感的比较。两路线共用气相定义，允许离散、热力学约束与扩散响应不同。切换方法需从共同物理初态另建算例。压力基入口至少需要一个压力出口。此处不改变既有分区输入、原生启动、喷雾和 AMR 的使用方法。
+两端的 `mixture` 均查询同一理想气体相的混合黏度与导热系数。压力基在当前物性更新时层按温度和组分调用反应后端，单进程顺序复用。稀薄理想气体的这两项系数与压力无关，查询使用 101325 Pa。实际气体状态方程和反应器仍使用自己的压力。密度基另取各组分的混合平均扩散系数。压力基的 Sc 近似不会自动变为该扩散模型。
+
+压力基可显式改用 `wilke_reference` 供接口核对。其纯物种黏度和导热系数取 300 K，超出机理区间时取最近端点，不能用于对温度依赖敏感的比较。两路线共用气相定义，允许离散、热力学约束与扩散响应不同。切换方法需从共同物理初态另建算例。压力基入口至少需要一个压力出口。此处不改变既有分区输入、原生启动、喷雾和 AMR 的使用方法。
 
 ## 接口维护
 
-[读入器](../src/io_combustor.cpp) 只解析公共物理量，[压力基](../src/io_pressure_case.cpp)和[密度基](../src/io_density_case.cpp)分别落实离散所需字段。新燃料名称和配比不应成为分支条件。`HUNDUN_GAS_MATERIAL_V1` 指向反应配置已经标识的同一机理，按原相的两侧比热核验 NASA7 分段。内部广播前缀 26 只在携带机理导出的比热证据时使用。既有 `HUNDUN_THERMOPHYSICS_V1` 仍走原表检查。
+[读入器](../src/io_combustor.cpp) 只解析公共物理量，[压力基](../src/io_pressure_case.cpp)和[密度基](../src/io_density_case.cpp)分别落实离散所需字段。新燃料名称和配比不应成为分支条件。`HUNDUN_GAS_MATERIAL_V1` 指向反应配置已经标识的同一机理，按原相的两侧比热核验 NASA7 分段。机理比热证据采用内部广播前缀 26（参考常数）或 27（随状态查机理）。物性标识随之变化，需要沿用原输运选择接续。外部调用 `TransportPlan::compile` 或 `ThermophysicalCompiler::load_and_compile` 时，`mixture` 需要传入与物种序和机理一致的 `GasQueryProvider`，在计划使用期间保持有效。原生新建、运行和原生接续自动绑定，旧 PDF 转档工具不能直接导入到这种新输运选项。既有 `HUNDUN_THERMOPHYSICS_V1` 仍走原表检查。
 
 可用 `python3 -B tests/integration/combustor.py /path/to/hundun new-work-directory /path/to/h2o2.yaml` 比较两种原生输入中的物种序、初态、入口与回流。

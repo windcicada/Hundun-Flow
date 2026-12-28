@@ -443,6 +443,9 @@ struct ThermophysicalSpec {
   // Zero selects coupled absolute pressure. A positive value fixes the EOS
   // pressure while the flow pressure field remains the mechanical variable.
   double fixed_pressure_pa{};
+  // Evaluate the ideal-gas mixture at the local T,Y. The pure reference
+  // coefficients above are retained for standalone table compatibility.
+  bool mixture_transport{};
 };
 
 struct ValidatedModel {

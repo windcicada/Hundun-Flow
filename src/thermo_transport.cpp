@@ -3,6 +3,7 @@
 
 #include "thermo_kerosene_detail.hpp"
 #include "physics.hpp"
+#include "portable.hpp"
 
 #include "thermo_input_detail.hpp"
 
@@ -219,7 +220,8 @@ double species_conductivity(
 
 Status TransportPlan::compile(const ThermophysicalSpec& spec,
                               const ThermodynamicsPlan& thermodynamics,
-                              TransportPlan& out) noexcept {
+                              TransportPlan& out,
+                              portable::GasQueryProvider* provider) noexcept {
   const std::size_t count = spec.species.size();
   PlanFingerprint source_fingerprint = 0U;
   const Status identity_status =
@@ -263,6 +265,44 @@ Status TransportPlan::compile(const ThermophysicalSpec& spec,
   }
 
   TransportPlan candidate;
+  if (spec.mixture_transport) {
+    // Use the same phase that consumes the reaction source. Do not build
+    // Wilke pair tables for a provider-backed mixture.
+    if (!provider) return {StatusCode::invalid_plan, kTransportInput};
+    const auto& gas = provider->gas_identity();
+    if (gas.composition_fingerprint == 0 || gas.species_names.size() != count ||
+        gas.molecular_weights_kg_per_kmol.size() != count)
+      return {StatusCode::invalid_plan, kTransportSpecies};
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto& s = canonical_spec.species[i];
+      const auto weight = gas.molecular_weights_kg_per_kmol[i];
+      if (!s.source_cp_over_r || s.transport_law != TransportLaw::constant ||
+          s.stable_name != gas.species_names[i] || !finite_positive(weight) ||
+          std::abs(weight - s.molecular_weight) > 1.e-12 * s.molecular_weight)
+        return {StatusCode::invalid_plan, kTransportSpecies};
+    }
+    try {
+      candidate.independent_to_species_ = thermodynamics.independent_to_species_;
+    } catch (const std::bad_alloc&) {
+      return {StatusCode::allocation_failure, kTransportInput};
+    } catch (...) {
+      return {StatusCode::invalid_plan, kTransportInput};
+    }
+    candidate.dependent_species_ = thermodynamics.dependent_species_;
+    candidate.minimum_temperature_ = thermodynamics.minimum_temperature_;
+    candidate.maximum_temperature_ = thermodynamics.maximum_temperature_;
+    candidate.provider_ = provider;
+    candidate.composition_id_ = gas.composition_fingerprint;
+    candidate.kernel_ = TransportKernel::mixture;
+    Hash64 hash;
+    hash.integer(static_cast<std::uint8_t>(candidate.kernel_));
+    hash.integer(thermodynamics.fingerprint_);
+    hash.integer(gas.composition_fingerprint);
+    hash.bytes(gas.mechanism_sha256.data(), gas.mechanism_sha256.size());
+    candidate.fingerprint_ = hash.finish();
+    out = std::move(candidate);
+    return {};
+  }
   try {
     if (perry) {
       candidate.perry_temperature_.resize(count);
@@ -497,6 +537,32 @@ Status TransportPlan::evaluate(
   if (!finite_positive(temperature) || temperature < minimum_temperature_ ||
       temperature > maximum_temperature_) {
     return {StatusCode::numerical_failure, kTransportTemperature};
+  }
+  if (kernel_ == TransportKernel::mixture) {
+    const auto n = independent_to_species_.size() + 1U;
+    if (!provider_ || n > kMaximumSpecies || dependent_species_ >= n)
+      return {StatusCode::invalid_plan, kTransportInput};
+    std::array<double, kMaximumSpecies> y;
+    if (!composition(independent_mass_fractions,
+                     {independent_to_species_.data(), n - 1U},
+                     dependent_species_, n, y))
+      return {StatusCode::numerical_failure, kTransportComposition};
+
+    // Only mu(T,Y) and lambda(T,Y) of the dilute ideal gas are consumed.
+    // The reference pressure is never used for the EOS or diffusivity.
+    portable::GasQuery query{{0, 1, 1}, composition_id_,
+        portable::GasStateCoordinates::pressure_temperature,
+        101325., 0., temperature, y.data(), n};
+    std::array<double, 3U * kMaximumSpecies> scratch;
+    portable::GasQueryOutput result{{}, scratch.data(), scratch.data() + n,
+                                   scratch.data() + 2U * n, n};
+    if (provider_->query_sample(query, result) != portable::Status::success ||
+        result.sample.composition_fingerprint != composition_id_ ||
+        !finite_positive(result.sample.viscosity_pa_s) ||
+        !finite_positive(result.sample.conductivity_w_per_m_k))
+      return {StatusCode::numerical_failure, kTransportNumerical};
+    out = {result.sample.viscosity_pa_s, result.sample.conductivity_w_per_m_k};
+    return {};
   }
   if (count == 0U || count > kMaximumSpecies ||
       viscosity_reference_.size() != count ||

@@ -19,7 +19,7 @@ Status read_case_material(int root,const fs::path& directory,int rank,
   std::string marker,key,closure,law,transport,end,extra;
   if (!(tokens>>marker>>key>>closure>>law>>transport>>end) || tokens>>extra ||
       marker!="HUNDUN_GAS_MATERIAL_V1" || key!="closure" || law!="transport" ||
-      transport!="wilke_reference" || end!="end" ||
+      (transport!="wilke_reference" && transport!="mixture") || end!="end" ||
       r.mode==ReactionMode::none ||
       r.representation!=ReactionSpec::Representation::direct_cantera)
     return invalid_case(detail_json_value);
@@ -34,6 +34,7 @@ Status read_case_material(int root,const fs::path& directory,int rank,
   detail::GasMechanism gas;
   const auto bound=gas.open(directory/file,r.phase,r.mechanism_sha256,closure,spec);
   if (!bound) return bound;
+  spec.mixture_transport=transport=="mixture";
   std::size_t k{};
   for (const auto& field:model.transported_scalars) {
     if (field.role!=TransportedScalarRole::species) continue;
