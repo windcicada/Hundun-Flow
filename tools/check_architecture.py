@@ -259,8 +259,9 @@ def include_checks(file, text, files, error, code):
             if "src/app_identity_build.hpp.in" in files and "generated/app_identity_build.hpp" in identity:
                 continue
         if file == "src/chem_supersonic.cpp" and header in {
-                "cantera/base/Solution.h", "cantera/thermo/ThermoPhase.h"}:
-            continue  # Phase and species discovery for the named ideal gas.
+                "cantera/base/Solution.h", "cantera/thermo/ThermoPhase.h",
+                "cantera/thermo/Species.h", "cantera/thermo/SpeciesThermoInterpType.h"}:
+            continue  # Phase discovery and source cp at ideal-gas polynomial joins.
         if file == "src/chem_volume.cpp" and header in {
                 "cantera/numerics/FuncEval.h", "cantera/numerics/Integrator.h"}:
             continue  # Stiff integrator supplied with Cantera.

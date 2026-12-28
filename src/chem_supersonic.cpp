@@ -5,6 +5,8 @@
 #include "cantera.hpp"
 #include "cantera/base/Solution.h"
 #include "cantera/thermo/ThermoPhase.h"
+#include "cantera/thermo/Species.h"
+#include "cantera/thermo/SpeciesThermoInterpType.h"
 #include "thermo_input_detail.hpp"
 #include <algorithm>
 #include <cmath>
@@ -71,6 +73,7 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
     m->mass.resize(n);
     m->diffusion.resize(n);
     m->rates.resize(n);
+    std::vector<double> enthalpies(n);
     for(std::size_t i=0;i<n;++i) {
       const auto& p=table.species[i];
       auto& s=spec.species[i];
@@ -89,14 +92,26 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
         else s.nasa7_low=s.nasa7_high;
         s.temperature_switch=.5*(spec.minimum_temperature+spec.maximum_temperature);
       }
+      // Read the two derivatives from the unmodified source phase. The
+      // integrated enthalpy in the solver still has a single continuous join.
+      const auto fit=thermo.species(i)->thermo;
+      std::array<double,2> cp{};
+      double h{},entropy{};
+      fit->updatePropertiesTemp(std::nextafter(s.temperature_switch,spec.minimum_temperature),
+                                &cp[0],&h,&entropy);
+      fit->updatePropertiesTemp(std::nextafter(s.temperature_switch,spec.maximum_temperature),
+                                &cp[1],&h,&entropy);
+      s.source_cp_over_r=cp;
       // The shared material descriptor requires finite pure reference values.
       // Face transport uses the mixture provider at the actual state.
       const double ref=std::clamp(300.,spec.minimum_temperature,spec.maximum_temperature);
       m->mass[i]=1.;
       portable::GasQuery q{{0,1,1},m->backend->composition().fingerprint,
           portable::GasStateCoordinates::pressure_temperature,101325.,0.,ref,m->mass.data(),n};
-      portable::GasQueryOutput props{{},m->diffusion.data(),nullptr,nullptr,n};
-      if(m->backend->query_transport(q,props)!=portable::Status::success) return kGas;
+      // A pure reference has no mixture gradient. Asking for diffusivities
+      // here would evaluate a vanishing denominator for the bulk species.
+      portable::GasQueryOutput props{{},m->diffusion.data(),enthalpies.data(),m->rates.data(),n};
+      if(m->backend->query_sample(q,props)!=portable::Status::success) return kGas;
       s.viscosity_reference=props.sample.viscosity_pa_s;
       s.conductivity=props.sample.conductivity_w_per_m_k;
       m->mass[i]=0.;

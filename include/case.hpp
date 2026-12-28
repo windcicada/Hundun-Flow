@@ -425,6 +425,9 @@ struct SpeciesThermophysicalSpec {
   double conductivity{};
   double critical_temperature{};  // K, REFERENCE/Perry corresponding states.
   double critical_pressure{};     // atm.
+  // Independent one-sided cp/R at the knot of an imported mechanism.
+  // Validation evidence only. Standalone tables require a continuous join.
+  std::optional<std::array<double, 2>> source_cp_over_r{};
 };
 
 struct ThermophysicalSpec {

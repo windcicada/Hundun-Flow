@@ -337,6 +337,20 @@ bool continuous(long double left, long double right) noexcept {
   return std::abs(left - right) <= kContinuityRelativeTolerance * scale;
 }
 
+bool valid_cp_join(const SpeciesThermophysicalSpec& species) noexcept {
+  const auto low = dimensionless_cp(species.nasa7_low, species.temperature_switch);
+  const auto high = dimensionless_cp(species.nasa7_high, species.temperature_switch);
+  if (!species.source_cp_over_r) return continuous(low, high);
+
+  // Imported fits can have distinct one-sided derivatives of h(T). Match
+  // each side to the source and reject large gaps as in tools/gas_fields.py.
+  // The energy join and positive cv on both intervals are checked separately.
+  const auto& cp = *species.source_cp_over_r;
+  constexpr long double max_source_gap = 1.e-4L;
+  return continuous(low, cp[0]) && continuous(high, cp[1]) &&
+         std::abs(low - high) <= max_source_gap * std::max(std::abs(low), std::abs(high));
+}
+
 double canonical_high_enthalpy_constant(
     const SpeciesThermophysicalSpec& species) noexcept {
   return detail::nasa_high_enthalpy_constant(species.temperature_switch,
@@ -430,10 +444,7 @@ bool valid_spec(const ThermophysicalSpec& spec) noexcept {
       return false;
     }
     const long double switch_temperature = species.temperature_switch;
-    if (!continuous(dimensionless_cp(species.nasa7_low,
-                                     switch_temperature),
-                    dimensionless_cp(species.nasa7_high,
-                                     switch_temperature)) ||
+    if (!valid_cp_join(species) ||
         !continuous(dimensionless_h(species.nasa7_low,
                                     switch_temperature),
                     dimensionless_h(species.nasa7_high,
