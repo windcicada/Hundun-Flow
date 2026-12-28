@@ -69,11 +69,11 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
 
   std::vector<std::uint8_t> nascent_species_reference;
   {
-    const std::size_t reference_count = 5U + run.species_history.size();
+    const detail::CnReference packet(run.species_history.size());
     // ewt/ewt_pdf run before the REFERENCE PDF/flow updates. Freeze the
     // conservative maxima of the accepted state. Initially absent
     // components use the first resolved response, frozen below.
-    std::vector<double> local(reference_count + 2U, 0.0);
+    std::vector<double> local(packet.size(), 0.0);
     std::vector<double> global(local.size(), 0.0);
     for (int z = 0; z < cells.z; ++z)
       for (int y = 0; y < cells.y; ++y)
@@ -90,7 +90,7 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
           if (!(rho > 0.0) || !(p > 0.0) || !std::isfinite(mach))
             local.back() = 1.0;
           else
-            local[reference_count] = std::max(local[reference_count], mach);
+            local[packet.mach] = std::max(local[packet.mach], mach);
           if (!cn.reference_stopping && !dual_esf) continue;
           for (unsigned k = 0; k < 3; ++k)
             local[k] = std::max(local[k], std::abs(rho *
@@ -166,14 +166,14 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
     if (!status) return status;
     if (global.back() != 0.0)
       return {StatusCode::numerical_failure, 17852U};
-    cn.reference_momentum_tvd = detail::cold_momentum_uses_tvd(global[reference_count]);
+    cn.reference_momentum_tvd = detail::cold_momentum_uses_tvd(global[packet.mach]);
     int rank{};
     MPI_Comm_rank(run.communicator, &rank);
     if (rank == 0)
       std::fprintf(stdout,
           "cold_momentum_policy accepted_isothermal_Mach_max=%.17g "
           "tvd=%d threshold=0.60 base=central2 scope=global_step\n",
-          global[reference_count], int(cn.reference_momentum_tvd));
+          global[packet.mach], int(cn.reference_momentum_tvd));
     cn.reference_momentum_scale=std::max(1e-15,std::hypot(global[0],global[1],global[2]))/
         (product.cold_stopping ? product.cold_stopping->reference_time : step.dt);
     cn.quiescent_reference_pending = (cn.reference_stopping || product.esf.deterministic()) &&
@@ -186,7 +186,7 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
       report.cold.species_reference_scales.resize(run.species_history.size() + 1U);
       for (std::size_t j = 0; j < report.cold.species_reference_scales.size(); ++j)
         report.cold.species_reference_scales[j] = std::max(1e-15, global[4 + j]) / reference_time;
-      if (std::any_of(global.begin() + 4, global.begin() + reference_count,
+      if (std::any_of(global.begin() + 4, global.begin() + packet.mach,
                       [](double value) { return value <= 1e-15; })) {
         nascent_species_reference.resize(run.species_history.size() + 1U);
         for (std::size_t j = 0; j < nascent_species_reference.size(); ++j)

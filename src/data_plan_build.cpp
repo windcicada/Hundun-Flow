@@ -1632,6 +1632,12 @@ Status ProductCompiler::compile(MPI_Comm communicator,
     status = detail::ScalarMassRemap::reduction_requirement(
         {candidate->fields.scalar_roles.data(), candidate->fields.scalar_roles.size()},
         scalar_reduction_capacity);
+  if (status && model.time.scheme == TimeScheme::cn_be) {
+    const auto& roles = candidate->fields.scalar_roles;
+    const auto species = std::count(roles.begin(), roles.end(), TransportedScalarRole::species);
+    scalar_reduction_capacity = std::max(scalar_reduction_capacity,
+        detail::CnReference(static_cast<std::size_t>(species)).size());
+  }
   if (status && (candidate->development_mask & kPdfProjection))
     scalar_reduction_capacity = std::max(scalar_reduction_capacity,
         detail::OuterAcceleration::Gram{}.size());

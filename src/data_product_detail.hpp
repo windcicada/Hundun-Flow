@@ -15,6 +15,14 @@
 
 namespace hundun::detail {
 
+// One maximum per momentum component, enthalpy and species (including
+// closure), followed by the isothermal Mach number and validity flag.
+struct CnReference {
+  explicit constexpr CnReference(std::size_t independent) : mach(5U+independent) {}
+  constexpr std::size_t size() const noexcept { return mach+2U; }
+  std::size_t mach;
+};
+
 enum class ColdHistoryRevision : std::uint8_t {
   quadratic_pressure,
   fluid_pressure,

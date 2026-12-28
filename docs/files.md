@@ -111,7 +111,7 @@
 | [`src/data_plan_parts.hpp`](../src/data_plan_parts.hpp) | 声明计划编译各子阶段之间的参数和局部状态传递。 | [`product_local_stage`](../src/data_plan_parts.hpp#L281)、[`compile_graph`](../src/data_plan_parts.hpp#L186) |
 | [`src/data_plan_restart.cpp`](../src/data_plan_restart.cpp) | 为改变输运或化学设置的续算编译计划，构造预期重启身份。 | [`ProductCompiler::compile_transport_restart`](../src/data_plan_restart.cpp#L45)、[`ProductDriver::restart_expected`](../src/data_plan_restart.cpp#L106) |
 | [`src/data_plan_view.cpp`](../src/data_plan_view.cpp) | 提供只读访问器，查询计划的绑定次序、入口面片与线性工作区。 | [`CompiledCasePlan::binding_order`](../src/data_plan_view.cpp#L33)、[`CompiledCasePlan::inlet_patch_indices`](../src/data_plan_view.cpp#L40) |
-| [`src/data_product_detail.hpp`](../src/data_product_detail.hpp) | 汇集方法历史标识、压力能量时间系数和非精确求解控制。 | [`product_method_history_signature`](../src/data_product_detail.hpp#L37)、[`product_pressure_inexact_forcing_control`](../src/data_product_detail.hpp#L318) |
+| [`src/data_product_detail.hpp`](../src/data_product_detail.hpp) | 汇集物种基准归约长度、方法历史标识、压力能量时间系数和非精确求解控制。 | [`product_method_history_signature`](../src/data_product_detail.hpp#L45)、[`product_pressure_inexact_forcing_control`](../src/data_product_detail.hpp#L326) |
 | [`src/data_remap.cpp`](../src/data_remap.cpp) | 从源分区按物种名转换质量分数，更新焓与密度并重建外边界和重叠层。 | [`remap_gas`](../src/data_remap.cpp#L289)、[`sync_gas`](../src/data_remap.cpp#L318) |
 | [`src/data_remap_detail.hpp`](../src/data_remap_detail.hpp) | 区分新机理初始化与同机理续算的分区准备和同步。 | [`remap_gas`](../src/data_remap_detail.hpp#L13)、[`sync_gas`](../src/data_remap_detail.hpp#L17) |
 | [`src/data_resource_contract.cpp`](../src/data_resource_contract.cpp) | 累计并校验资源使用计数。 | [`add_resource_counters`](../src/data_resource_contract.cpp#L43)、[`validate_resource_counters`](../src/data_resource_contract.cpp#L89) |
@@ -745,7 +745,7 @@
 | [`src/flow_initialization.cpp`](../src/flow_initialization.cpp) | 2,895 | 冷启动投影使用连通分量、压力锚点和同一套可提交性检查。先提取分布式连通分量与锚点选择，再分出投影求解和状态审核，保留准备、核验、提交的先后关系。 |
 | [`src/mesh_ibm_plan.cpp`](../src/mesh_ibm_plan.cpp) | 2,451 | 界面度量、表面积分与供体搜索共用拓扑、常驻存储和覆盖条件。可先独立供体查询，再拆边界模板和表面积分的编译。 |
 | [`src/io_restart.cpp`](../src/io_restart.cpp) | 2,434 | 写入、预检和恢复共享字段目录、分区记录顺序与身份核对。可先独立记录编解码，再拆文件发布、读取和恢复检查，保留双向协议约束。 |
-| [`src/data_plan_build.cpp`](../src/data_plan_build.cpp) | 2,415 | 算例编译按依赖顺序绑定跨方程工作区、邻层和通信资源。场登记与执行图已独立。后续可把资源估算、算子绑定和重启依赖核对分开，保留集体错误传播次序。 |
+| [`src/data_plan_build.cpp`](../src/data_plan_build.cpp) | 2,421 | 算例编译按依赖顺序绑定跨方程工作区、邻层和通信资源。场登记与执行图已独立。后续可把资源估算、算子绑定和重启依赖核对分开，保留集体错误传播次序。 |
 | [`src/flow_momentum.cpp`](../src/flow_momentum.cpp) | 2,393 | 预测修正限制使用原动量行及其面力，装配与求解共享边界贡献。可先分出修正量限制，在保留同一物理残差判据的前提下区分装配和线性求解。 |
 | [`src/pdf_step_detail.hpp`](../src/pdf_step_detail.hpp) | 2,277 | 随机场输运、反应与双状态统计依赖相同工作区和试算状态。可把非模板的存储准备、状态恢复与收支汇总移到实现文件，保留跨类型调用所需的模板。 |
 | [`src/pdf_mix_tcr.cpp`](../src/pdf_mix_tcr.cpp) | 2,021 | TCR 变体共享物种统计、历史编码与动态系数更新。保留单一模型实现，在文件内以不同公式和状态更新函数区分变体，避免复制模型专属代码。 |
