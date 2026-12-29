@@ -242,11 +242,11 @@
 | [`src/flow_inventory.cpp`](../src/flow_inventory.cpp) | 逐步积分物理随机场库存、分方向的开口通量和气相接受的交换量。 | [`report_inventory`](../src/flow_inventory.cpp#L115) |
 | [`src/flow_initialization.cpp`](../src/flow_initialization.cpp) | 编译、准备并核查新算例初速度的运动学投影。 | [`FreshStartKinematicProjectionPlan::compile`](../src/flow_initialization.cpp#L1801)、[`FreshStartKinematicProjectionPlan::prepare`](../src/flow_initialization.cpp#L2031) |
 | [`src/flow_block_flux_detail.hpp`](../src/flow_block_flux_detail.hpp) | 按实际面单位法向求上风载流和压力功，质量入口重算相容压力，定压出口随流向选择供体。 | [`ProjectionFaces`](../src/flow_block_flux_detail.hpp#L33)、[`exterior`](../src/flow_block_flux_detail.hpp#L233) |
-| [`src/flow_pressure_stage_detail.hpp`](../src/flow_pressure_stage_detail.hpp) | 统一曲面与直角网格声学压力迭代、EOS 残差、压力力与总能传递。 | [`PressureFace`](../src/flow_pressure_stage_detail.hpp#L51)、[`PressureStage`](../src/flow_pressure_stage_detail.hpp#L66)、[`pressure_sweeps`](../src/flow_pressure_stage_detail.hpp#L82) |
+| [`src/flow_pressure_stage_detail.hpp`](../src/flow_pressure_stage_detail.hpp) | 统一曲面与直角网格声学压力迭代、EOS 残差、压力力与总能传递。 | [`PressureFace`](../src/flow_pressure_stage_detail.hpp#L51)、[`PressureStage`](../src/flow_pressure_stage_detail.hpp#L66)、[`pressure_sweeps`](../src/flow_pressure_stage_detail.hpp#L99) |
 | [`src/flow_block_pressure_detail.hpp`](../src/flow_block_pressure_detail.hpp) | 曲面块压力级共用的线性系统、试算工作区和守恒回代。 | [`BlockProjection`](../src/flow_block_pressure_detail.hpp#L11)、[`correct`](../src/flow_block_pressure_detail.hpp#L41) |
 | [`src/flow_block_stages.cpp`](../src/flow_block_stages.cpp) | 全通量隐式 GKC 级基态、压力试算、开口和扩散的加权结算。 | [`base_state`](../src/flow_block_stages.cpp#L17)、[`stages`](../src/flow_block_stages.cpp#L40) |
 | [`src/flow_block_predict.cpp`](../src/flow_block_predict.cpp) | 用统一热表和守恒增量线性化预测本级压力和速度，保持原库存。 | [`tangent`](../src/flow_block_predict.cpp#L16)、[`predict`](../src/flow_block_predict.cpp#L44) |
-| [`src/flow_block_pressure.cpp`](../src/flow_block_pressure.cpp) | 由投影质量、三向动量、总能和分密度回代热力学状态，检查压力与中点速度收敛。 | [`project_blocks`](../src/flow_block_pressure.cpp#L300)、[`BlockProjection::trial`](../src/flow_block_pressure.cpp#L159) |
+| [`src/flow_block_pressure.cpp`](../src/flow_block_pressure.cpp) | 由投影质量、三向动量、总能和分密度回代热力学状态，检查压力与中点速度收敛。 | [`project_blocks`](../src/flow_block_pressure.cpp#L303)、[`BlockProjection::trial`](../src/flow_block_pressure.cpp#L160) |
 | [`src/flow_block_face_detail.hpp`](../src/flow_block_face_detail.hpp) | 按共点面传递压力背侧差分，把同一面响应分配给两侧压力行。 | [`PressureSlopes`](../src/flow_block_face_detail.hpp#L13)、[`add_pressure`](../src/flow_block_face_detail.hpp#L72) |
 | [`src/flow_pressure_face_detail.hpp`](../src/flow_pressure_face_detail.hpp) | 压力基网格共用的限制器和有向质量通量对两侧压力的导数。 | [`cold_pressure_limiter_diffusion`](../src/flow_pressure_face_detail.hpp#L13)、[`pressure_response`](../src/flow_pressure_face_detail.hpp#L38) |
 | [`src/flow_mass_source_detail.hpp`](../src/flow_mass_source_detail.hpp) | 检查质量源项的一致性，计算定密度载体质量。 | [`valid_mass_source`](../src/flow_mass_source_detail.hpp#L16)、[`fixed_density_carrier_mass`](../src/flow_mass_source_detail.hpp#L8) |
@@ -794,7 +794,7 @@
 | [`src/app_amrex_view.cpp`](../src/app_amrex_view.cpp) | 离线读回多层绘图档，按样本重建反应源，向旧 VisIt 读取器输出基础网格投影或按最细间距保留有效格状态，另按坐标取样。 | `View::frame` |
 | [`src/io_amrex.cpp`](../src/io_amrex.cpp) | 层级守恒库存与输出。 | `GasHierarchy::write` |
 | [`src/mesh_block_detail.hpp`](../src/mesh_block_detail.hpp) | 有效区、存储步幅、规则块几何和守恒场登记。 | `MeshBlock`、`gas_fields` |
-| [`src/supersonic_blocks.cpp`](../src/supersonic_blocks.cpp) | 在共点多块网格上由一个所有者提交守恒面通量，按真实体积作反应和 RK 更新。 | [`derivative`](../src/supersonic_blocks.cpp#L84)、[`advance_blocks`](../src/supersonic_blocks.cpp#L322) |
+| [`src/supersonic_blocks.cpp`](../src/supersonic_blocks.cpp) | 在共点多块网格上由一个所有者提交守恒面通量，按真实体积作反应和 RK 更新。 | [`derivative`](../src/supersonic_blocks.cpp#L84)、[`advance_blocks`](../src/supersonic_blocks.cpp#L323) |
 | [`src/supersonic_blocks_detail.hpp`](../src/supersonic_blocks_detail.hpp) | 湿格守恒状态与带邻层几何的映射，分开已接受解和试算缓存。 | [`BlockRun`](../src/supersonic_blocks_detail.hpp#L85) |
 | [`src/supersonic_stage_detail.hpp`](../src/supersonic_stage_detail.hpp) | 物理时间、RK 权重、局部波速与重试条件。 | `gas_stage`、`gas_rate` |
 | [`include/supersonic_step.hpp`](../include/supersonic_step.hpp) | 提供规则块推进、步长、边界收支和回退报告。 | [`GasStepper`](../src/supersonic_step.cpp) |

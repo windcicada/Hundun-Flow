@@ -323,6 +323,10 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
                      static_cast<unsigned long long>(total[0]),static_cast<unsigned long long>(total[1]),
                      static_cast<unsigned long long>(total[2]),static_cast<unsigned long long>(total[3]));
     }
+    if(trace && !run.rank && (c.control.acoustic || c.control.scheme==GasScheme::pressure_correction ||
+                              c.amr.pressure))
+      std::fprintf(stdout,"GAS pressure_linear solves=%u true_relative=%.17g\n",
+                   step.linear.solves,step.linear.relative);
     if(trace && !run.rank && c.control.scheme==GasScheme::pressure_correction)
       std::fprintf(stdout,"GAS pressure updates=%u bicgstab=%u eos=%.9g\n",
                    step.pressure_updates,step.pressure_iterations,step.pressure_error);

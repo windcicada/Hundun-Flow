@@ -385,7 +385,8 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
     ax::MultiFab::Copy(level.stage(1),level.stage(0),0,0,columns,0);
     level.bad.setVal(0);
   }
-  pressure_linear=pressure_cfl=0.;
+  step.linear={};
+  pressure_cfl=0.;
   step.pressure_error=step.predictor_error=step.conserved_error=step.continuity_kg_s=0.;
   double eos{},velocity{},state{},continuity{};
   for(unsigned s=0;s<3;++s) {
@@ -423,7 +424,7 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
       std::printf("AMR pressure stage=%u levels=%d accepted=%d updates=%u cg=%u "
                   "linear=%.9g eos=%.9g velocity=%.9g state=%.9g continuity_kg_s=%.9g\n",
                   s,finestLevel()+1,int(bool(result)),step.pressure_updates-sweeps,
-                  step.pressure_iterations-iterations,pressure_linear,step.pressure_error,
+                  step.pressure_iterations-iterations,step.linear.relative,step.pressure_error,
                   step.predictor_error,step.conserved_error,step.continuity_kg_s);
     if(!result) return false;
     if(s && input.amr.hybrid && finestLevel() && !average(1)) return false;

@@ -60,6 +60,7 @@ Status BlockProjection::stages(GasRun& a,const GasConserved* from,double dt) {
   if(!status) return status;
   if(!reconstruct_blocks(a)) return reject;
   a.step.peak_cfl=cfl;
+  a.step.linear={};
   s.projected={};
   return integrate(a,from,dt);
 }

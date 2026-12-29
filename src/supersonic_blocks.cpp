@@ -212,6 +212,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
   s.exits={};
   s.projected={};
   r.peak_cfl=estimate*dt;
+  r.linear={};
   r.reaction={};
   r.diffusion={};
   r.wall_tails=0;

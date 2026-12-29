@@ -175,9 +175,17 @@ struct GasStencilReport {
 using GasSurfaceBudget=std::array<double,3*6*8>;
 using GasWallProfiles=std::array<std::vector<std::array<double,6>>,6>;
 
+// True residual of each independent pressure correction, before updating
+// pressure. Each solver keeps its own equation units and norm.
+struct PressureAudit {
+  double relative{};
+  unsigned solves{};
+};
+
 struct GasStepReport {
   double dt{}, peak_cfl{};
   unsigned pressure_iterations{}, pressure_updates{};
+  PressureAudit linear{};   // accepted trial only, including all implicit stages
   // Cartesian acoustics. Whole-step maximum of the outgoing donor
   // fraction and advective CFL, separated by outcome.
   double transport_cfl{}, rejected_transport_cfl{};

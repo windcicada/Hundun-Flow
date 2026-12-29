@@ -409,7 +409,7 @@ bool GasHierarchy::pressure_solve(double h) {
       return x*x/r(i,P::storage);
     });
     if(!std::isfinite(next)) return false;
-    const bool done=next<=start*1.e-18;
+    const bool done=next<=start*pressure_relative2;
     for(int l=0;l<=finestLevel();++l) {
       auto& p=levels[l].projection;
       for(ax::MFIter m(p.rows);m.isValid();++m) {
@@ -436,9 +436,7 @@ bool GasHierarchy::pressure_solve(double h) {
         const double x=r(i,P::rhs)-r(i,P::image);
         return x*x/r(i,P::storage);
       });
-      if(!std::isfinite(actual) || actual>start*1.e-18) return false;
-      pressure_linear=std::max(pressure_linear,std::sqrt(actual/start));
-      return true;
+      return check_pressure(run.step.linear,actual,start);
     }
     rr=next;
   }

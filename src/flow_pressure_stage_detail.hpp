@@ -74,6 +74,23 @@ struct PressureStage {
   double relative(double defect) const noexcept { return std::abs(defect)/initial; }
 };
 
+// The Krylov residual may drift. Only a fresh operator application can
+// certify a correction. The block solver supplies its own absolute limit.
+inline constexpr double pressure_relative=1.e-9;
+inline constexpr double pressure_relative2=pressure_relative*pressure_relative;
+
+inline void record_pressure(PressureAudit& audit,double relative) noexcept {
+  ++audit.solves;
+  audit.relative=std::max(audit.relative,relative);
+}
+
+inline bool check_pressure(PressureAudit& audit,double error2,double start2) noexcept {
+  if(!(start2>0. && std::isfinite(start2) && error2>=0. && std::isfinite(error2) &&
+       error2<=start2*pressure_relative2)) return false;
+  record_pressure(audit,std::sqrt(error2/start2));
+  return true;
+}
+
 // Each evaluate() rebuilds the trial from the fixed stage base, reduces
 // the EOS and predictor defects over all ranks, and enforces its CFL and
 // physical admissibility constraints. The linear solve is a correction,

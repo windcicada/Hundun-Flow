@@ -292,7 +292,7 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
       line<<step<<','<<std::setprecision(17)<<report.final_time<<','<<s.dt<<','
           <<s.pressure_updates<<','<<s.pressure_iterations<<','<<s.pressure_error<<','
           <<s.predictor_error<<','<<s.continuity_kg_s<<','<<s.conserved_error<<','
-          <<pressure_linear<<','<<s.peak_cfl<<','<<s.halvings<<'\n';
+          <<s.linear.relative<<','<<s.peak_cfl<<','<<s.halvings<<'\n';
       if(!output_write_file(file,line.str(),true,&report.io_failure))
         return {StatusCode::io_failure,887U};
     }

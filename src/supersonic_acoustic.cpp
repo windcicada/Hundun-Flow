@@ -76,7 +76,7 @@ struct Acoustic {
   std::size_t n;
   Real3* predictor;
   double* outlet;
-  double *dp, *r, *direction, *image, *normal, *send, *receive;
+  double *dp, *r, *direction, *image, *normal, *rhs, *increment, *send, *receive;
   std::vector<double>& packet;
   Span<double> fractions;
   double dt, theta;
@@ -512,10 +512,13 @@ struct Acoustic {
   // SPD approximate Jacobian for the pressure increment. No null space:
   // finite compressibility supplies the identity including at a wall.
   bool correct() {
+    std::copy_n(r,n,rhs);
     std::copy_n(r,n,direction);
-    double rr=dot(r,r);
-    if(!std::isfinite(rr)) return false;
-    const double target=rr*1.e-18;
+    std::fill_n(increment,n,0.);
+    const double start=dot(r,r);
+    if(!(start>0.) || !std::isfinite(start)) return false;
+    double rr=start;
+    const double target=start*detail::pressure_relative2;
     for(std::size_t it=0;it<iterations;++it) {
       ++report.pressure_iterations;
       if(!multiply()) return false;
@@ -523,12 +526,27 @@ struct Acoustic {
       if(!(denominator>0. && std::isfinite(denominator))) return false;
       const double alpha=rr/denominator;
       for(std::size_t i=0;i<n;++i) {
-        dp[i]+=alpha*direction[i];
+        increment[i]+=alpha*direction[i];
         r[i]-=alpha*image[i];
       }
       const double next=dot(r,r);
       if(!std::isfinite(next)) return false;
-      if(next<=target) return true;
+      if(next<=target) {
+        // A small correction on top of a large pressure change must
+        // not be recovered by subtracting two nearly equal pressures.
+        std::copy_n(increment,n,direction);
+        if(!multiply()) return false;
+        for(std::size_t i=0;i<n;++i) r[i]=rhs[i]-image[i];
+        rr=dot(r,r);
+        if(!std::isfinite(rr)) return false;
+        if(detail::check_pressure(report.linear,rr,start)) {
+          for(std::size_t i=0;i<n;++i) dp[i]+=increment[i];
+          return true;
+        }
+        // Replace the residual and restart within the original CG budget.
+        std::copy_n(r,n,direction);
+        continue;
+      }
       for(std::size_t i=0;i<n;++i) direction[i]=r[i]+(next/rr)*direction[i];
       rr=next;
     }
@@ -611,7 +629,7 @@ Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,
   auto* work=rates_.data();
   Acoustic job{gas,grid,faces_.data(),state.data,trial_.data(),report,n,
                predictor_.data(),outlet_.data(),work,work+count,work+2*count,work+3*count,work+4*count,
-               outgoing_.data(),incoming_.data(),boundary_,fractions,dt,theta,iterations,
+               work+5*count,work+5*count+n,outgoing_.data(),incoming_.data(),boundary_,fractions,dt,theta,iterations,
                port_stage_,exchange_stage_};
   if(grid.thermal_moment.data) {
     job.prior=remap_.data();

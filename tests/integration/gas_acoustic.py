@@ -176,6 +176,8 @@ def acceleration(opt):
     accepted, rejected = map(float, re.search(
         r"transport_cfl=(\S+) rejected_transport_cfl=(\S+)", trace).groups())
     assert 0. < cfl <= accepted + 1.e-12 and accepted <= 1. < rejected
+    linear = re.search(r"GAS pressure_linear solves=(\d+) true_relative=(\S+)", trace)
+    assert 0 < int(linear[1]) < info["updates"] and 0. < float(linear[2]) <= 1.e-9
     clean, direct = launch(opt, "small", opt.exe, "release", 2, n, 1, 1, .5 * cap)
     assert not direct["retries"] and state == clean
     print(json.dumps(dict(**info, advective=cfl, trial_peak=rejected)), flush=True)

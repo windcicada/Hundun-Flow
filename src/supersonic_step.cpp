@@ -249,7 +249,9 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     trial_.resize((reaction?3:2)*n);
     report.production.resize(reaction?ns:0);
     troubled_.resize(count);
-    rates_.resize((control.acoustic?count:n)*width);
+    // Five ghosted arrays, then two local vectors for the independent
+    // correction. Acoustic mode never uses the RK species-rate layout.
+    rates_.resize(control.acoustic?5*count+2*n:n*width);
     boundary_.resize(width+std::size_t(control.acoustic)+extra);
     species_.resize(((reaction?3:2)*n+count+3)*ns);
     std::size_t rows=0;
@@ -417,6 +419,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     if(grid.transport)
       for(auto& zone:grid.transport->internal.zones) zone.heat_w=0.;
     report.peak_cfl = initial_rate * dt;
+    report.linear={};
     bool accepted = true;
     auto react=[&](const GasConserved* from,GasConserved* into) {
       auto status=agree(reaction->integrate(gas,grid,from,into,n,.5*dt,report));

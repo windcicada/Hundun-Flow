@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_pressure_detail.hpp"
+#include "flow_pressure_stage_detail.hpp"
 #include "pdf_blocks_detail.hpp"
 #include "io_output_detail.hpp"
 #include "discrete_acoustic_detail.hpp"
@@ -282,11 +283,13 @@ Status BlockProjection::correct(GasRun& a) {
   auto& step=a.step;
   auto& s=*a.blocks;
   std::fill(increment.begin(),increment.end(),0.);
-  const auto report=matrix.solve(rows,rhs,increment,{1.e-30,1.e-9,80,4,0});
+  const auto report=matrix.solve(rows,rhs,increment,{1.e-30,pressure_relative,80,4,0});
   step.pressure_iterations+=report.iterations;
   if(!report.status) return report.status.code==StatusCode::mpi_failure?communication:reject;
   if(!report.true_residual_criterion_valid ||
      !(report.final_true_residual<=report.true_residual_limit)) return reject;
+  record_pressure(step.linear,report.initial_true_residual>0.?
+      report.final_true_residual/report.initial_true_residual:0.);
   int ok=1;
   for(std::size_t i=0;i<s.wet.size();++i) {
     auto& absolute=p[s.wet[i]];
