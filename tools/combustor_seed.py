@@ -26,6 +26,8 @@ def sha(path):
 def export(case, run, step, output):
     """One record per base cell, x-fast, SI. Solids are empty, never interpolated."""
     meta = json.loads((case / "material.json").read_bytes())
+    if meta["grid"].get("type") == "grid_vv":
+        raise ValueError("use initial_field.case and initial_field.checkpoint on the same block grid")
     if meta["field_output"] != "visit" or "spray" in meta or (run / "PROJECTION.txt").exists():
         raise ValueError("requires a direct, fixed-grid gas frame without spray")
     if check_inputs(case, meta, [run]) != "matched":

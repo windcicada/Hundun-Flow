@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Read the cell-centred fields of a prepared Cartesian gas case, one MPI piece at a time.
+"""Read the cell-centred fields of a prepared gas case, one MPI piece at a time.
 
 Usage: python3 tools/combustor_fields.py CASE RUN [--step N] [--spray-run NATIVE_OUTPUT] [--ports-run NATIVE_OUTPUT]
        [--exchange-run NATIVE_OUTPUT [--balance-from STEP]]
-Requires NumPy and VTK Python. Printed JSON uses SI and the mechanism species names.
+Requires NumPy, plus VTK Python for Cartesian point data. Printed JSON uses SI and the mechanism species names.
 """
 import argparse
 import csv
@@ -14,13 +14,13 @@ from pathlib import Path
 import re
 
 import numpy as np
-from vtkmodules.util.numpy_support import vtk_to_numpy
-from vtkmodules.vtkIOLegacy import vtkStructuredGridReader
 
 
 if __package__:
+    from . import combustor_decomp as blocks
     from .combustor_record import check_inputs, inlet_windows
 else:
+    import combustor_decomp as blocks
     from combustor_record import check_inputs, inlet_windows
 
 
@@ -91,6 +91,8 @@ def owned_points(path, manifest):
     """Return local gas points only, without MPI copies or solid cells."""
     if not path.is_file():
         raise FileNotFoundError(path)
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+    from vtkmodules.vtkIOLegacy import vtkStructuredGridReader
     vtk = vtkStructuredGridReader()
     vtk.SetFileName(str(path))
     vtk.ReadAllScalarsOn()
@@ -116,6 +118,7 @@ def owned_points(path, manifest):
 
 def read_piece(path, manifest):
     """Return arrays for owned fluid cells. Reconstruct only the declared dependent species."""
+    from vtkmodules.util.numpy_support import vtk_to_numpy
     grid, field, keep = owned_points(path, manifest)
     fields = {key: field(name)[keep] for key, name in manifest["visit"].items()
               if key != "mass_fractions"}
@@ -353,8 +356,7 @@ def internal_links(case, meta, fluid):
     return result
 
 
-def port_flows(run, step, time, meta, nodes, fluid=None, case=None):
-    """Accepted boundary mass flux, split by direction before reduction."""
+def _cartesian_ports(case, meta, nodes, fluid):
     links = internal_links(case, meta, fluid)
     bounds = meta["boundaries"]
     expected = {}
@@ -402,9 +404,20 @@ def port_flows(run, step, time, meta, nodes, fluid=None, case=None):
         if "target_kg_s" in patch:
             rule["target_kg_s"] = patch["target_kg_s"]
         expected[face, patch["id"]] = [area, rule]
-    sample = "committed" if meta["solver"] == "pressure" else "rk_mean"
+    return bounds, expected
+
+
+def port_flows(run, step, time, meta, nodes, fluid=None, case=None):
+    """Accepted boundary mass flux, split by direction before reduction."""
+    partitioned = meta["grid"].get("type") == "grid_vv"
+    if partitioned:
+        bounds, expected = blocks.port_layout(meta)
+        sample = "pressure_step" if meta["solver"] == "pressure" else "rk_mean"
+    else:
+        bounds, expected = _cartesian_ports(case, meta, nodes, fluid)
+        sample = "committed" if meta["solver"] == "pressure" else "rk_mean"
     entries = []
-    scale = max((x[0] for x in expected.values()), default=0.)
+    scale = max((x[0] for x in expected.values() if x[0] is not None), default=0.)
     dt = None
     with (run / "ports.csv").open(newline="", encoding="utf-8") as fp:
         for row in csv.DictReader(fp):
@@ -423,11 +436,15 @@ def port_flows(run, step, time, meta, nodes, fluid=None, case=None):
             pair = {q: float(row[q]) for q in ("area_m2", "in_kg_s", "out_kg_s", "net_in_kg_s")}
             if (not all(map(math.isfinite, pair.values())) or
                     min(pair["in_kg_s"], pair["out_kg_s"]) < 0. or
-                    not math.isclose(pair["area_m2"], area, rel_tol=2e-9, abs_tol=1e-13*scale) or
+                    pair["area_m2"] <= 0. or
+                    (area is not None and not math.isclose(pair["area_m2"], area, rel_tol=2e-9,
+                                                           abs_tol=1e-13*scale)) or
                     pair["net_in_kg_s"] != pair["in_kg_s"] - pair["out_kg_s"]):
                 raise ValueError(f"invalid area or mass flow at {key}")
             entries.append(dict(face=key[0], patch=key[1], **info, **pair))
-    if dt is None or any(abs(v[0]) > scale*1e-13 for v in expected.values()):
+    if partitioned:
+        expected.pop(("walls", 0), None)
+    if dt is None or any(v[0] is None or abs(v[0]) > scale*1e-13 for v in expected.values()):
         raise ValueError("missing port coverage at requested step")
     result = dict(sample=sample, dt_s=dt, faces=entries,
                   net_in_kg_s=math.fsum(r["net_in_kg_s"] for r in entries))
@@ -545,24 +562,10 @@ def initial_inventory(case, meta, nodes):
                 species={k: {"mass_kg": float(amount)} for k, amount in zip(names, species)})
 
 
-def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run=None,
-              balance_from=None, *, on_piece=None, mixture=None, balance_run=None, wall_heat=False):
-    """Accumulate owned gas cells. A reader may consume each part before it is released."""
-    meta = json.loads((case / "material.json").read_text(encoding="utf-8"))
-    if wall_heat and ports_run is None:
-        raise ValueError("--wall-heat needs --ports-run")
-    binding = check_inputs(case, meta, (run, spray_run, ports_run, exchange_run, balance_run))
-    if balance_run is not None:
-        if balance_from is None or balance_from <= 0 or exchange_run is None:
-            raise ValueError("--balance-run needs a positive --balance-from and --exchange-run")
-        if binding != "matched":
-            raise ValueError("cross-directory budgets require matching input records")
-    if hashlib.sha256((case / "mechanism.yaml").read_bytes()).hexdigest() != meta["mechanism_sha256"]:
-        raise ValueError("mechanism does not match material.json")
+def _cartesian_inventory(case, meta, n, time, paths, binding, on_piece, mixture):
     nodes = axes(case, meta["grid"])
     expected, active_count = fluid_marker(case, meta)
     seen = np.zeros(meta["grid"]["cells"], dtype=bool)
-    n, time, paths = frame(run, step)
     summary = dict(solver=meta["solver"], phase=meta["phase"], step=n, time_s=time,
                    input_check=binding,
                    partitions=len(paths), cells=0, volume_m3=0., mass_kg=0.,
@@ -615,6 +618,33 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
             reference=mixture if isinstance(mixture, str) else None,
             fuel_stream=endpoints[0], oxidizer_stream=endpoints[1],
             mass_weighted_mean=z_mass/summary["mass_kg"])
+    return summary, nodes, expected
+
+
+def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run=None,
+              balance_from=None, *, on_piece=None, mixture=None, balance_run=None, wall_heat=False):
+    """Accumulate owned gas cells. A reader may consume each part before it is released."""
+    meta = json.loads((case / "material.json").read_text(encoding="utf-8"))
+    if wall_heat and ports_run is None:
+        raise ValueError("--wall-heat needs --ports-run")
+    binding = check_inputs(case, meta, (run, spray_run, ports_run, exchange_run, balance_run))
+    if balance_run is not None:
+        if balance_from is None or balance_from <= 0 or exchange_run is None:
+            raise ValueError("--balance-run needs a positive --balance-from and --exchange-run")
+        if binding != "matched":
+            raise ValueError("cross-directory budgets require matching input records")
+    if hashlib.sha256((case / "mechanism.yaml").read_bytes()).hexdigest() != meta["mechanism_sha256"]:
+        raise ValueError("mechanism does not match material.json")
+    n, time, paths = frame(run, step)
+    partitioned = meta["grid"].get("type") == "grid_vv"
+    if partitioned:
+        nodes = expected = None
+        bilger = bilger_reference(meta, mixture) if mixture is not None else None
+        summary = blocks.inspect_blocks(case, meta, run, n, time, paths, binding=binding,
+                                        on_piece=on_piece, bilger=bilger, mixture=mixture)
+    else:
+        summary, nodes, expected = _cartesian_inventory(case, meta, n, time, paths,
+                                                       binding, on_piece, mixture)
     if "element_mass_fractions" in meta or exchange_run is not None:
         if __package__:
             from .combustor_balance import element_mass, exchange, recipe_inventory
@@ -627,7 +657,9 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
     if balance_from is not None and (exchange_run is None or not 0 <= balance_from < n):
         raise ValueError("--balance-from needs --exchange-run and an earlier output frame")
     if exchange_run is not None:
-        if balance_from == 0 and ("initial_field" in meta or "startup" in meta):
+        if balance_from == 0 and partitioned:
+            earlier = summary["initial_inventory"] = blocks.initial_ledger(exchange_run, meta)
+        elif balance_from == 0 and ("initial_field" in meta or "startup" in meta):
             earlier = (initial_inventory(case, meta, nodes) if "initial_field" in meta
                        else recipe_inventory(meta))
             summary["initial_inventory"] = earlier

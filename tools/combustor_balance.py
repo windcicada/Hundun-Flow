@@ -187,6 +187,20 @@ def wall_heat(run, meta, step, time, ports):
     """Heat entering through stationary no-slip faces of one accepted step."""
     import json
 
+    if meta["grid"].get("type") == "grid_vv":
+        # The integrated wall entry includes wet-solid interfaces. Stationary
+        # walls have neither pressure work nor mass transfer.
+        face = next((r for r in ports["faces"] if (r["face"], r["patch"]) == ("walls", 0)), None)
+        if not face or face["type"] != "no_slip" or "exchange" not in face:
+            raise ValueError("block heat needs a wetted no-slip wall and its accepted energy rate")
+        if face["in_kg_s"] or face["out_kg_s"]:
+            raise ValueError("wall carries mass")
+        rate, area = face["exchange"]["energy_W"], face["area_m2"]
+        row = dict(face="walls", temperature_k=face.get("temperature_k"), area_m2=area,
+                   heat_into_gas_W=rate, mean_into_gas_W_m2=rate/area)
+        return dict(sample=ports["sample"], heat_into_gas_W=rate,
+                    heat_into_gas_J=ports["dt_s"]*rate, faces=[row])
+
     walls = {side for side, rule in meta["boundaries"].items() if rule["type"] == "no_slip"}
     dt = ports["dt_s"]
     regions = _internal_heat(run, meta, step, time, dt)

@@ -296,6 +296,15 @@ mpiexec -n "$ranks" hundun run case-blocks --restart run-blocks/Restart/s1 \
 
 `Visit/solution.visit` 的二进制结构网格用原顶点坐标，`CELL_DATA` 为格均量。积分先选 `FluidMask=1`，乘 `CellVolume`（m³）。固体上写零占位。此处 `transport.csv` 的 `rank` 与零基 `i,j,k` 共同标识限步位置，`screen` 的 `shared` 按已访问的共享流流面累计。可用[两分区斜通道](../tests/integration/combustor_blocks.py)复现等压贯通流。[斜射与回流对照](../tests/integration/combustor_block_pressure.py)使用相同的网格和机理。对两份输入均选 `--solver pressure`，保留两个时间步的端口诊断，按 `check 贯通输出目录 斜射输出目录` 核对切向动量、动能和回流组分。
 
+可用同一条命令检查共点分区的两种算法。以下示例读取上面第 2 步的网格、库存和端口，同时累计前两步的物种与元素收支。逐分区读取只需要 NumPy。直角网格点数据仍需要 VTK Python。
+
+```sh
+python3 -B tools/combustor_fields.py case-blocks run-blocks --step 2 \
+  --ports-run run-blocks --exchange-run run-blocks --balance-from 0
+```
+
+共点分区按原区名和从 1 开始的区序号连接端口与交换量，面积取 MPI 汇总的有效面积。`walls,0` 含所有未分配的湿壁，静止无滑移壁可加 `--wall-heat` 读取入气热量。壁面能流已经计入总量。压力修正步用 `pressure_step`，显式 RK 步用 `rk_mean`。0 步库存取第 1 步 `balance.csv` 的初始积分，来源标为 `first_step_balance`，包含热区和原档转入的初值。正步号取保存的完整体场。逐格回调同时使用 `data["partition"]` 和区内 `i,j,k`。可以直接打开原分区 `Visit/solution.visit`，无需转换回直角格点。
+
 ### 从共点分区的气相检查点开始新计算
 
 若原工况已经形成火焰，需改变供量、热边界、气相输运或反应设置后重新计时，可在新工程输入根对象中设置下面的 `initial_field`。保留 `initial` 作为热力学和未显式给定的边界参照，不再指定 `initial_profile`。两个路径相对于这个工程输入文件。

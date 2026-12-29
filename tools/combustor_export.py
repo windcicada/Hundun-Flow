@@ -22,6 +22,8 @@ else:
 
 
 def original_mesh(case, source, meta):
+    if meta["grid"].get("type") == "grid_vv":
+        raise ValueError("block results are already native CELL_DATA, open Visit/solution.visit")
     spec = json.loads((case / "source_mesh.json").read_text(encoding="utf-8"))
     if spec.get("schema") != 1 or digest(case / "material.json") != spec["material_sha256"]:
         raise ValueError("case material does not match the mesh import")
