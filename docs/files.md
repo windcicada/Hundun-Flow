@@ -803,6 +803,7 @@
 | [`src/supersonic_sweep.cpp`](../src/supersonic_sweep.cpp) | 遍历正向面并以等值异号散布共享面贡献。 | [`GasSweep::run`](../src/supersonic_sweep.cpp) |
 | [`src/supersonic_sweep_detail.hpp`](../src/supersonic_sweep_detail.hpp) | 约定面通量、变截面体积及边界接口。 | [`GasSweep`](../src/supersonic_sweep_detail.hpp) |
 | [`src/supersonic_transport_detail.hpp`](../src/supersonic_transport_detail.hpp) | 管理可压缩分子和亚格子输运的梯度、系数和工作区。 | [`GasTransport`](../src/supersonic_transport_detail.hpp) |
+| [`src/supersonic_viscous_detail.hpp`](../src/supersonic_viscous_detail.hpp) | 在三维斜面上按真实法向计算流流面应力、热传导、物种扩散及携带的焓。 | [`ViscousCell`](../src/supersonic_viscous_detail.hpp#L14)、[`add_viscous`](../src/supersonic_viscous_detail.hpp#L83) |
 | [`src/supersonic_wall.cpp`](../src/supersonic_wall.cpp) | 跨分区采样切向速度、温度及组分，计算壁面通量及显式步长限制。 | [`GasTransport::sample_walls`](../src/supersonic_wall.cpp) |
 | [`src/turb_equilibrium_detail.hpp`](../src/turb_equilibrium_detail.hpp) | 按给定物性函数求解平衡层内的速度、温度及壁面通量。 | [`equilibrium_wall`](../src/turb_equilibrium_detail.hpp) |
 

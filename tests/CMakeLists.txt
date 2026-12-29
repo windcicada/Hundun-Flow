@@ -31,6 +31,11 @@ target_include_directories(bc_oriented_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(bc_oriented_test PRIVATE hundun_solver)
 add_test(NAME bc_oriented COMMAND bc_oriented_test)
 
+add_executable(supersonic_viscous_test unit/supersonic_viscous_test.cpp)
+target_include_directories(supersonic_viscous_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(supersonic_viscous_test PRIVATE hundun_solver)
+add_test(NAME supersonic_viscous COMMAND supersonic_viscous_test)
+
 # Supplied partitioned mesh, STL and prepared thermodynamic input.
 add_executable(mesh_operators EXCLUDE_FROM_ALL integration/mesh_operators.cpp)
 target_include_directories(mesh_operators PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
