@@ -254,7 +254,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       yyjson_read(input.data(),input.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   if(!root || has_duplicate_keys(root,0) ||
-     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","thermal_moment","pressure_flux","resolve_frequency_hz","pdf","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
+     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","thermal_moment","pressure_flux","resolve_frequency_hz","pdf","sampling","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
                  "turbulence","velocity_file","solids","fluid_marker","wall_zones","inlet_faces","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
      (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed" &&
@@ -318,6 +318,29 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(auto* length=yyjson_obj_get(root,"limiter_length_m")) {
     if(c.control.scheme!=GasScheme::muscl || !finite_real(length,c.control.limiter_length) ||
        !(c.control.limiter_length>0.)) return kCase;
+  }
+  if(auto* sample=yyjson_obj_get(root,"sampling")) {
+    if(c.control.scheme==GasScheme::sharp || yyjson_obj_get(root,"channel_m") ||
+       yyjson_obj_get(root,"amr") ||
+       !gas_keys(sample,{"points_m","first_step","output_interval"})) return kCase;
+    const auto positive=[&](const char* key,std::uint64_t& dst) {
+      auto* value=yyjson_obj_get(sample,key);
+      if(!value) return true;
+      if(!yyjson_is_uint(value) || !yyjson_get_uint(value)) return false;
+      dst=yyjson_get_uint(value);
+      return true;
+    };
+    auto& plan=c.sampling;
+    auto* points=yyjson_obj_get(sample,"points_m");
+    if(!positive("first_step",plan.first) || !positive("output_interval",plan.interval) ||
+       !yyjson_arr_size(points)) return kCase;
+    std::size_t i{},n{};
+    yyjson_val* point{};
+    yyjson_arr_foreach(points,i,n,point) {
+      Real3 x;
+      if(!parse_real3(point,x)) return kCase;
+      plan.points.push_back(x);
+    }
   }
   Hash64 identity;
   identity.text(input);

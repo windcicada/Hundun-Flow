@@ -190,7 +190,7 @@ bool same(const std::filesystem::path& file,const std::string& sha,bool sparse=f
 
 bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","reconstruction","time_integrator","pressure_flux","resolve_frequency_hz","transport","turbulence",
-                                  "chemistry","blocks","initial","boundaries","spray","pdf"}) ||
+                                  "chemistry","blocks","initial","boundaries","spray","pdf","sampling"}) ||
      !yyjson_obj_get(root,"chemistry") || c.phase.empty() ||
      !(c.control.scheme==GasScheme::pressure_correction ||
        (c.control.all_speed && c.control.scheme==GasScheme::hllc))) return false;

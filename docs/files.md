@@ -65,7 +65,7 @@
 | [`src/app_evidence_detail.cpp`](../src/app_evidence_detail.cpp) | 按实际速度或已提交面通量计算运行报告中的 CFL。 | [`runtime_committed_cfl`](../src/app_evidence_detail.cpp#L81)、[`runtime_advective_cfl`](../src/app_evidence_detail.cpp#L123) |
 | [`src/app_evidence_detail.hpp`](../src/app_evidence_detail.hpp) | 声明运行 CFL 的几种口径和证据行编码接口。 | [`runtime_committed_cfl`](../src/app_evidence_detail.hpp#L15)、[`runtime_encode_evidence_line`](../src/app_evidence_detail.hpp#L28) |
 | [`src/app_failure_report.cpp`](../src/app_failure_report.cpp) | 将数值故障与步末提交错误分别写入故障报告。 | [`write_numerical_failure`](../src/app_failure_report.cpp#L36)、[`write_step_completion_failure`](../src/app_failure_report.cpp#L11) |
-| [`src/app_prepare.cpp`](../src/app_prepare.cpp) | 准备独立算例目录，写出物理配置和运行控制，并调用原生读入校验。 | [`prepare_case`](../src/app_prepare.cpp#L359) |
+| [`src/app_prepare.cpp`](../src/app_prepare.cpp) | 准备独立算例目录，写出物理配置和运行控制，并调用原生读入校验。 | [`prepare_case`](../src/app_prepare.cpp#L360) |
 | [`src/app_init_gas_detail.hpp`](../src/app_init_gas_detail.hpp) | 冷启动时按区域求气相状态，并按网格所有权和周期性填充各时层。 | [`InitialBoxes`](../src/app_init_gas_detail.hpp#L78) |
 | [`src/app_gas.cpp`](../src/app_gas.cpp) | 准备气相库并广播机理标识，分别供恒压绝热反应器和定温定密度批次使用。 | [`run_gas`](../src/app_gas.cpp#L316)、[`load_rates`](../src/app_gas.cpp#L247) |
 | [`src/app_identity.cpp`](../src/app_identity.cpp) | 收集构建来源并计算运行程序及输入资料的身份摘要。 | [`runtime_candidate_identity`](../src/app_identity.cpp#L401)、[`runtime_sha256_fingerprint`](../src/app_identity.cpp#L369) |
@@ -145,7 +145,7 @@
 | [`src/mesh_focus.cpp`](../src/mesh_focus.cpp) | 生成加密区域的面坐标，计算各轴离散度量。 | [`generate_cartesian_faces`](../src/mesh_focus.cpp#L489)、[`finish_axis_metrics`](../src/mesh_focus.cpp#L585) |
 | [`src/mesh_focus_detail.hpp`](../src/mesh_focus_detail.hpp) | 声明坐标生成、度量补全和分区构造步骤。 | [`generate_cartesian_faces`](../src/mesh_focus_detail.hpp#L26)、[`make_mesh_patch`](../src/mesh_focus_detail.hpp#L33) |
 | [`src/mesh_crossing_detail.hpp`](../src/mesh_crossing_detail.hpp) | 跟踪直线段和双线性面的首次向外穿越，保留并列面及局部法向。 | [`first_exit`](../src/mesh_crossing_detail.hpp#L72) |
-| [`src/mesh_locate_detail.hpp`](../src/mesh_locate_detail.hpp) | 反求八顶点三线性格内坐标，区分内部、共面、外部和未确定位置。 | [`locate_point`](../src/mesh_locate_detail.hpp#L84) |
+| [`src/mesh_locate_detail.hpp`](../src/mesh_locate_detail.hpp) | 反求八顶点三线性格内坐标，区分内部、共面、外部和未确定位置。 | [`locate_point`](../src/mesh_locate_detail.hpp#L112) |
 | [`src/mesh_hex_detail.hpp`](../src/mesh_hex_detail.hpp) | 按单元上角点编号构造六个外向面，计算三线性几何的体积和闭合误差。 | [`Block::cell`](../src/mesh_hex_detail.hpp#L86)、[`Block::face`](../src/mesh_hex_detail.hpp#L79) |
 | [`src/mesh_ibm_import.cpp`](../src/mesh_ibm_import.cpp) | 将外部浸入边界数据编成求解器使用的几何计划。 | [`ImportedIbmCompiler::compile`](../src/mesh_ibm_import.cpp#L557) |
 | [`src/mesh_ibm_plan.cpp`](../src/mesh_ibm_plan.cpp) | 生成浸入边界界面度量、离散模板及表面积分点。 | [`IbmInterfaceMetricCompiler::compile_with_resident_storage`](../src/mesh_ibm_plan.cpp#L1525)、[`SurfaceQuadratureCompiler::compile`](../src/mesh_ibm_plan.cpp#L2140) |
@@ -613,7 +613,7 @@
 | [`src/spray_block_detail.hpp`](../src/spray_block_detail.hpp) | 分区喷雾从物理单元取样，在真实边界面识别事件。 | [`BlockCloud`](../src/spray_block_detail.hpp#L15) |
 | [`src/spray_block.cpp`](../src/spray_block.cpp) | 各运动段共用气相供体和施加单元，跨区湿湿面移交剩余时长。 | [`sample`](../src/spray_block.cpp#L51)、[`query`](../src/spray_block.cpp#L85) |
 | [`src/spray_sites_detail.hpp`](../src/spray_sites_detail.hpp) | 复用气相湿格与相邻面，供喷点查找及已知粒子归属核对。 | [`BlockSites`](../src/spray_sites_detail.hpp#L11) |
-| [`src/spray_sites.cpp`](../src/spray_sites.cpp) | 从物理坐标集体确定喷点归属，交换分区对侧气相单元号。 | [`bind`](../src/spray_sites.cpp#L43)、[`contains`](../src/spray_sites.cpp#L159) |
+| [`src/spray_sites.cpp`](../src/spray_sites.cpp) | 从物理坐标集体确定喷点归属，交换分区对侧气相单元号。 | [`bind`](../src/spray_sites.cpp#L20)、[`contains`](../src/spray_sites.cpp#L136) |
 | [`src/spray_state.cpp`](../src/spray_state.cpp) | 分配各进程局部喷雾资源，协调集体初始化与步前准备。 | [`ProductSpray::configure_collective`](../src/spray_state.cpp#L368)、[`ProductSpray::prepare`](../src/spray_state.cpp#L575) |
 | [`src/spray_step.cpp`](../src/spray_step.cpp) | 计算 Schiller–Naumann 阻力、单组分蒸发与 TAB 破碎。 | [`evaluate_schiller_naumann_drag`](../src/spray_step.cpp#L281)、[`evaluate_tab_breakup`](../src/spray_step.cpp#L658) |
 | [`src/spray_step_events_detail.hpp`](../src/spray_step_events_detail.hpp) | 由产品驱动提供粒子事件的局部几何查询。 | [`ProductParcelGeometry::query`](../src/spray_step_events_detail.hpp#L95) |
@@ -827,6 +827,7 @@
 | [`src/io_supersonic_case.cpp`](../src/io_supersonic_case.cpp) | 读取 SI 制气体工况和组分表，建立网格分区内的守恒初场。 | [`read_gas_case`](../src/io_supersonic_case.cpp) |
 | [`src/io_supersonic_layout.cpp`](../src/io_supersonic_layout.cpp) | 按重启前后的全局单元交集搬移守恒量，逐格检查覆盖。 | [`GasRemap::exchange`](../src/io_supersonic_layout.cpp) |
 | [`src/io_supersonic_mesh.cpp`](../src/io_supersonic_mesh.cpp) | 读取笛卡尔范围、单元数与变截面信息，向分区邻层传递单元宽度。 | [`gas_widths`](../src/io_supersonic_mesh.cpp) |
+| [`src/io_gas_samples.cpp`](../src/io_gas_samples.cpp) | 对接受步的实际气体单元采样，累计时间及密度加权矩并同步恢复。 | [`bind_probes`](../src/io_gas_samples.cpp#L237)、[`sample_gas`](../src/io_gas_samples.cpp#L280)、[`save_probes`](../src/io_gas_samples.cpp#L297) |
 | [`src/io_supersonic_output.cpp`](../src/io_supersonic_output.cpp) | 从已接受状态恢复可视化量，提供独立的分段接触诊断。 | [`write_gas_fields`](../src/io_supersonic_output.cpp) |
 | [`src/io_supersonic_port.cpp`](../src/io_supersonic_port.cpp) | 解析初始区域、外边界和分段入口，在各分区按面元绑定状态。 | [`bind_gas_ports`](../src/io_supersonic_port.cpp) |
 | [`src/io_supersonic_profile.cpp`](../src/io_supersonic_profile.cpp) | 按全局网格次序导出壁面压力、黏性力与热流，按流体体积累计连续性残差。 | [`write_gas_profiles`](../src/io_supersonic_profile.cpp) |

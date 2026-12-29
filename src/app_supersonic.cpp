@@ -270,6 +270,10 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
   auto status=prepare(run,options,report,ceiling);
   if(!status) return status;
   auto& c=run.input;
+  if(!c.sampling.points.empty()) {
+    status=bind_probes(run,options,report);
+    if(!status) return status;
+  }
   report.block_pressure=c.control.scheme==GasScheme::pressure_correction || c.amr.pressure;
   const auto& root=options.run_directory;
 #if !defined(HUNDUN_AMREX_RUNNER)
@@ -330,6 +334,12 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
   };
   auto publish=[&](const WriteSchedule& due) -> Status {
     Status result;
+    if(run.probes) {
+      timer.phase(4);
+      report.failure_phase=ApplicationFailurePhase::screen;
+      result=sample_gas(run,options,report,due.done());
+      if(!result) return result;
+    }
 #if defined(HUNDUN_AMREX)
     if(run.hierarchy) {
       timer.phase(4);

@@ -17,6 +17,7 @@ set(hundun_iem src/pdf_mix_iem.cpp)
 set(hundun_keys src/io_json_keys.cpp)
 set(hundun_gas_host
   src/app_supersonic.cpp
+  src/io_gas_samples.cpp
   src/io_supersonic_case.cpp
   src/io_supersonic_port.cpp
   src/io_supersonic_mesh.cpp

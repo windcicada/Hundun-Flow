@@ -98,7 +98,12 @@ struct GasMeshPlan {
 
 struct BlockPlan;
 
+struct GasSampling {
+  std::vector<Real3> points;
+  std::uint64_t first{1}, interval{1};
+};
 struct GasCase {
+  GasSampling sampling;
   std::shared_ptr<BlockPlan> blocks;
   GasPdf block_pdf;
   GasMeshPlan amr;
@@ -182,7 +187,9 @@ struct GasLedger {
 class GasHierarchy;
 class GasDrops;
 struct BlockRun;
+struct GasProbes;
 struct GasRun {
+  std::shared_ptr<GasProbes> probes;
   std::shared_ptr<GasHierarchy> hierarchy;
   std::shared_ptr<BlockRun> blocks;
   // Compact wet-cell ordering on native hexahedral blocks.
@@ -216,6 +223,9 @@ struct GasRun {
   Span<GasConserved> view() noexcept { return {states.data(),states.size()}; }
 };
 
+Status bind_probes(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&);
+Status sample_gas(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&,bool final);
+Status save_probes(const GasRun&,const std::filesystem::path&,ApplicationRunReport&);
 Status read_gas_case(const std::filesystem::path& root, GasCase& input);
 Status initialize_blocks(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&);
 Status advance_blocks(GasRun&,double ceiling,std::uint64_t next_step);

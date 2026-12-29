@@ -444,6 +444,7 @@ Status write_gas_restart(GasRun& a,const fs::path& root,ApplicationRunReport& re
       fs::create_directories(base);
       if(fs::exists(dir) || !fs::create_directory(tmp)) return kFile;
       records.resize(stride*a.size);
+      if(a.probes) return save_probes(a,tmp,report);
     }
     return {};
   },failure);

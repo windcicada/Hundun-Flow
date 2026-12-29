@@ -14,30 +14,7 @@ constexpr Status geometry_error{StatusCode::invalid_case,10407};
 constexpr Status comm_error{StatusCode::mpi_failure,10407};
 using spray::Vector3;
 
-struct Box {
-  Vector3 lo, hi;
-  Box(const Block& g, int p) noexcept {
-    const auto a=g.quad(p,0), b=g.quad(p,1);
-    lo=hi={a[0].x,a[0].y,a[0].z};
-    for(const auto* side : {&a,&b}) for(const auto& v:*side) {
-      const double x[]{v.x,v.y,v.z};
-      for(int d=0;d<3;++d) {
-        lo[d]=std::min(lo[d],x[d]);
-        hi[d]=std::max(hi[d],x[d]);
-      }
-    }
-    // The box is a search filter only. locate_point decides actual membership.
-    for(int d=0;d<3;++d) {
-      const double pad=128.*std::numeric_limits<double>::epsilon()*
-          std::max(std::abs(lo[d]),std::abs(hi[d]));
-      lo[d]-=pad;
-      hi[d]+=pad;
-    }
-  }
-  bool covers(const Vector3& x) const noexcept {
-    return lo[1]<=x[1] && x[1]<=hi[1] && lo[2]<=x[2] && x[2]<=hi[2];
-  }
-};
+using Box=CellBounds;
 }  // namespace
 
 Status BlockSites::bind(MPI_Comm comm,const Mesh& mesh,const std::vector<int>& wet,

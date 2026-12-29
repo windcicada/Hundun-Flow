@@ -208,7 +208,7 @@ struct Setup {
   bool pressure_based{},layer_pressure{},layer_hybrid{};
   double layer_frequency_hz{};
   std::string density_scheme{"muscl"};
-  std::string pdf;
+  std::string pdf, sampling;
   bool teno() const noexcept { return !pressure_based && density_scheme=="teno"; }
   bool enthalpy_state() const noexcept { return pressure_based && !blocks && !layer_pressure; }
   bool block_pressure() const noexcept { return pressure_based && blocks.has_value(); }

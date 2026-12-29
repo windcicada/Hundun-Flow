@@ -7,6 +7,34 @@
 
 namespace hundun::detail::metric {
 
+struct CellBounds {
+  std::array<double,3> lo, hi;
+  CellBounds(const Block& g, int p) noexcept {
+    const auto a=g.quad(p,0), b=g.quad(p,1);
+    lo=hi={a[0].x,a[0].y,a[0].z};
+    for(const auto* side : {&a,&b}) for(const auto& v:*side) {
+      const double x[]{v.x,v.y,v.z};
+      for(int d=0;d<3;++d) {
+        lo[d]=std::min(lo[d],x[d]);
+        hi[d]=std::max(hi[d],x[d]);
+      }
+    }
+    // The box is a search filter only. locate_point decides actual membership.
+    for(int d=0;d<3;++d) {
+      const double pad=128.*std::numeric_limits<double>::epsilon()*
+          std::max(std::abs(lo[d]),std::abs(hi[d]));
+      lo[d]-=pad;
+      hi[d]+=pad;
+    }
+  }
+  bool contains(Real3 x) const noexcept {
+    return lo[0]<=x.x && x.x<=hi[0] && covers({x.x,x.y,x.z});
+  }
+  bool covers(const std::array<double,3>& x) const noexcept {
+    return lo[1]<=x[1] && x[1]<=hi[1] && lo[2]<=x[2] && x[2]<=hi[2];
+  }
+};
+
 enum class PointClass { invalid, outside, boundary, inside };
 
 struct CellLocation {

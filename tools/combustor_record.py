@@ -142,6 +142,10 @@ def check_inputs(case, meta, folders):
         other.add("liquid.asset")
     for name in other:
         known[name] = digest(case / name)
+    if not enthalpy_state(meta):
+        native = json.loads((case / "supersonic.json").read_text())
+        if native.get("sampling") != meta.get("sampling"):
+            raise ValueError("gas sampling configuration mismatch")
     if files != known:
         raise ValueError("prepared physical files differ from case_inputs.json")
     if blocks:

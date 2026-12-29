@@ -119,6 +119,7 @@ void write_density(const Setup& s,const Path& staging) {
   else
     out<<R"({"solver":)"<<quote(s.teno()?"supersonic":"all_speed")
        <<R"(,"units":"SI","scheme":)"<<quote(s.density_scheme)<<R"(,"cfl":0.42)";
+  if(!s.sampling.empty()) out<<R"(,"sampling":)"<<s.sampling;
   if(!s.blocks || s.gas.transport!="inviscid") {
     out<<R"(,
 "transport":{"model":)"<<quote(s.gas.transport);
