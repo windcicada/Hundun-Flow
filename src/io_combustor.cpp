@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <limits>
@@ -580,15 +581,32 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   if(s.spray && !s.spray->fixed) h.block_cells=s.spray->block_cells;
   if(auto* amr=yyjson_obj_get(root,"amr")) {
     require(!s.spray || !s.spray->fixed,"a fixed spray cannot use AMR");
-    require(!s.pressure_based && s.axes_digest.empty() && only_keys(amr,{"block_cells","fine"}),
+    require(!s.pressure_based && s.axes_digest.empty() && only_keys(amr,{"block_cells","fine","adapt"}),
             "AMReX requires the density solver on a uniform grid");
     const auto block=count(amr,"block_cells");
     require(block>=4 && block<=INT32_MAX,"invalid AMReX block size");
     if(auto* liquid=yyjson_obj_get(root,"spray"); liquid && yyjson_obj_get(liquid,"block_cells"))
       require(block==std::uint64_t(h.block_cells),"conflicting block_cells");
     h.block_cells=int(block);
-    if(auto* fine=yyjson_obj_get(amr,"fine")) {
-      require(block%2==0 && object_has_exact_keys(fine,{"lo_m","hi_m"}),"invalid fine box");
+    // The native reader validates thresholds, step counts and species against
+    // the active mechanism before prepare_case commits the staged directory.
+    if(auto* adapt=yyjson_obj_get(amr,"adapt")) {
+      require(block%2==0 && only_keys(adapt,{"interval","hold","refine","coarsen","species_scale"}),
+              "invalid amr.adapt settings or odd block size");
+      std::unique_ptr<char,decltype(&std::free)> encoded(yyjson_val_write(adapt,0,nullptr),std::free);
+      require(bool(encoded),"cannot serialize amr.adapt");
+      h.adapt_json=encoded.get();
+    }
+    if(string_value(amr,"fine")=="regions") {
+      require(!h.adapt_json.empty() && s.gas.reacting() && !s.regions.empty(),
+              "fine=regions requires adapt, reacting gas and initial_regions");
+      h.region_seed=true;
+    } else if(auto* fine=yyjson_obj_get(amr,"fine")) {
+      require(block%2==0 && only_keys(fine,{"lo_m","hi_m","keep"}),"invalid fine box");
+      if(auto* keep=yyjson_obj_get(fine,"keep")) {
+        require(!h.adapt_json.empty() && yyjson_is_bool(keep),"fine.keep requires adapt and a boolean");
+        h.keep=yyjson_get_bool(keep);
+      }
       auto bound=[&](const char* key,Int3& corner) {
         Real3 p;
         require(parse_real3(yyjson_obj_get(fine,key),p) && mesh_plane(mesh,0,p.x,corner.x) &&

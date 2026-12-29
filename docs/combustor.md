@@ -548,7 +548,24 @@ python3 tools/combustor_export.py pressure pressure-out volume.vtu --output fiel
 
 去掉法向坐标后，两个坐标沿 x、y、z 的顺序排列。矩形边必须落在网格面，不能互相覆盖，未覆盖区域沿用外侧面的状态。本例主燃料、引燃气和空气分别占 15、4、77 个面元。`material.json` 中的 `inlet_patches` 对应端口编号、流股和网格索引。两种算法对入口参考状态施加的约束不同，相同外部参考速度不保证相同入流量。
 
-密度基使用均匀网格时，可以单独启用编译选项 `HUNDUN_ENABLE_AMREX=ON`，在输入根对象加入 `"amr":{"block_cells":8,"fine":{"lo_m":[0,0.002,0],"hi_m":[0.006,0.010,0.006]}}`。本例在基网格上选取一个固定的 2∶1 加密区。省略 `fine` 则仅用单层多块。边界区域始终由基网格的物理位置给出。接续要用原生层级存档，导出图像不能恢复层级和历史。压力基使用自己的固定网格，准备压力基时删除 `amr`。
+### 工程输入中的局部加密
+
+密度基在均匀直角网格上使用 `HUNDUN_ENABLE_AMREX=ON` 的 CPU 构建。在根对象中给出 `amr`。仅设 `block_cells` 时使用单层多块。仅增设 `fine` 盒时使用固定的 2∶1 加密区。两角以米为单位，须落在基础网格面上。动态加密由 `adapt` 开启，可以单独使用，也可以一起指定初始细区。
+
+```json
+{
+  "amr": {
+    "block_cells": 4,
+    "fine": {"lo_m": [0.002, 0, 0], "hi_m": [0.004, 0.004, 0.004], "keep": true},
+    "adapt": {"interval": 1, "hold": 0, "refine": 0.004, "coarsen": 0.002,
+              "species_scale": {"OH": 0.00002}}
+  }
+}
+```
+
+示例取自[双进程反应流道](../tests/integration/combustor_adapt.py)。在初始时和每隔 `interval` 个接受步重新标记。加密与粗化阈值须满足 `refine > coarsen > 0`，`hold` 指保留的标记周期数。加密时块长须为不小于 4 的偶数。可选的 `species_scale` 使用反应机理中的物种名和参考质量分数。具体判据见[原生网格标记](schemes.md)。
+
+使用 `adapt` 时，盒内 `keep: true` 持续保护覆盖该盒的整块，省略则从初次重划起允许粗化。反应算例可改用 `"fine": "regions"` 按 `initial_regions` 初始化细区。查看启动日志中的 `regrid_interval` 和 `regrid.csv` 的 `coverage`、`revision` 确认是否重划。边界区域由基网格物理位置给出。恢复使用原生层级检查点，绘图投影不含完整状态。压力基、非均匀轴表和标记实体仍走各自的固定网格路径。
 
 ## 给燃烧室外壁指定温度
 

@@ -88,8 +88,9 @@ struct InletPatch {
 
 struct Hierarchy {
   int block_cells{};
-  bool refined{};
+  bool refined{},keep{},region_seed{};
   Int3 lower{},upper{};
+  std::string adapt_json;
 };
 
 // Physical fuel sources are resolved once, before either native deck is written.
