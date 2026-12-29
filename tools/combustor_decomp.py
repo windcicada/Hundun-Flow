@@ -198,7 +198,7 @@ def inspect_blocks(case, meta, run, step, time, paths, *, binding=None, on_piece
 def port_layout(meta):
     """MPI sums on measured open faces, not projections onto a Cartesian plane."""
     boundary = meta["boundaries"]
-    zones = boundary["zones"]
+    zones = boundary["zones"] + boundary.get("walls", [])
     bounds = {z["name"]: z for z in zones}
     if len(bounds) != len(zones) or "walls" in bounds:
         raise ValueError("ambiguous prepared block port names")

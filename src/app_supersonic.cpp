@@ -367,8 +367,11 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
           run.step.dt,(c.control.acoustic || c.control.scheme==GasScheme::pressure_correction)?
           "pressure_step":"rk_mean",run.step.ports,[&](std::size_t i) {
             if(c.blocks) {
-              if(i==c.blocks->zones.size()) return PortKey{0,0,"walls"};
-              return PortKey{0,i+1,c.blocks->zones[i].name};
+              const auto count=c.blocks->zones.size();
+              if(i<count) return PortKey{0,i+1,c.blocks->zones[i].name};
+              const auto& walls=c.blocks->walls.zones;
+              if(i-count<walls.size()) return PortKey{0,i+1,walls[i-count].name};
+              return PortKey{0,0,"walls"};
             }
             return PortKey{c.patches[i].side,i+1};
           },report.io_failure,&run.step.port_exchange,c.names);

@@ -73,7 +73,6 @@ struct BlockSlopes {
 struct BlockRun {
   metric::Mesh mesh;
   metric::Selection ports;
-  BlockWall wall;
   std::vector<int> wet,slot;
   std::vector<GasFace> face;
   std::vector<double> fractions,rates;

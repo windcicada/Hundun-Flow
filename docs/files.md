@@ -651,13 +651,13 @@
 | [`src/io_exchange_detail.hpp`](../src/io_exchange_detail.hpp) | 汇总接受步气相物种输运、相间交换和化学增量，统一质量单位和时层。 | [`write_species_step`](../src/io_exchange_detail.hpp#L24) |
 | [`src/thermo_diffusion_detail.hpp`](../src/thermo_diffusion_detail.hpp) | 按施密特数或机理给出组分扩散，统一质量分数插值、摩尔梯度、压扩散和质量修正。 | [`schmidt_coefficient`](../src/thermo_diffusion_detail.hpp#L18) |
 | [`src/io_case_inputs.cpp`](../src/io_case_inputs.cpp) | 生成与核对两种求解器的物理输入记录，并在输出前写入运行目录。 | [`check_case_inputs`](../src/io_case_inputs.cpp#L78) |
-| [`src/io_block_files_detail.hpp`](../src/io_block_files_detail.hpp) | 记录外部网格、顶点、表面、逐格气固标记和内部定向面文件身份与剩余壁面条件。 | [`BlockFiles`](../src/io_block_files_detail.hpp#L51) |
+| [`src/io_block_files_detail.hpp`](../src/io_block_files_detail.hpp) | 记录外部网格、顶点、表面、逐格气固标记和内部定向面文件身份与剩余壁面条件。 | [`BlockFiles`](../src/io_block_files_detail.hpp#L69) |
 | [`src/io_block_seed.cpp`](../src/io_block_seed.cpp) | 按源档或外部同格原始量初始化共点分区气相并重建零时刻库存。 | [`load_block_values`](../src/io_block_seed.cpp#L44)、[`compatible`](../src/io_block_seed.cpp#L32)、[`seed_blocks`](../src/io_block_seed.cpp#L119) |
 | [`src/io_block_plan.cpp`](../src/io_block_plan.cpp) | 绑定两种分区算法的开口类型与物理状态，逐区核验顶点和气固标记。 | [`read_block_plan`](../src/io_block_plan.cpp#L192)、[`BlockPlan::matches`](../src/io_block_plan.cpp#L234) |
 | [`src/io_block_plan_detail.hpp`](../src/io_block_plan_detail.hpp) | 把几何来源与物理区配置交给运行时。 | [`BlockPlan`](../src/io_block_plan_detail.hpp#L18) |
 | [`src/io_mesh_blocks.cpp`](../src/io_mesh_blocks.cpp) | 将原生分区顶点、流固标记和显式传递区间映射到共用物理网格。 | [`read_blocks`](../src/io_mesh_blocks.cpp#L141) |
 | [`src/io_mesh_blocks_detail.hpp`](../src/io_mesh_blocks_detail.hpp) | 将中心雅可比诊断与双精度积分体积分开保存。 | [`Mesh`](../src/io_mesh_blocks_detail.hpp#L10) |
-| [`src/io_markers.cpp`](../src/io_markers.cpp) | 从工程输入读取分区顶点和标记组，保留相对路径及内容摘要。 | [`prepare_blocks`](../src/io_markers.cpp#L104) |
+| [`src/io_markers.cpp`](../src/io_markers.cpp) | 从工程输入读取分区顶点和标记组，保留相对路径及内容摘要。 | [`prepare_blocks`](../src/io_markers.cpp#L153) |
 | [`src/io_mixture.cpp`](../src/io_mixture.cpp) | 按机理元素组成、燃料和氧化剂端点及给定当量比配气。 | [`prepare_mixtures`](../src/io_mixture.cpp#L89) |
 | [`src/chem_stoich_detail.hpp`](../src/chem_stoich_detail.hpp) | 按同一 C/H/O 约定给出单位质量的氧原子需求量。 | [`oxygen_demand`](../src/chem_stoich_detail.hpp#L11) |
 | [`src/io_initial_field.cpp`](../src/io_initial_field.cpp) | 核对逐单元气相初值的网格、物种、状态文件和来源。 | [`prepare_initial_field`](../src/io_initial_field.cpp#L16) |
@@ -670,7 +670,7 @@
 | [`src/io_supersonic_drops.cpp`](../src/io_supersonic_drops.cpp) | 固定网格密度基液滴的分区输出和历史恢复。 | [`restore_gas_drops`](../src/io_supersonic_drops.cpp#L26) |
 | [`src/bc_swirl_detail.hpp`](../src/bc_swirl_detail.hpp) | 在两个求解器的入口面中心共用旋流方向，保留法向供量。 | [`inlet_direction`](../src/bc_swirl_detail.hpp#L51) |
 | [`src/bc_markers.cpp`](../src/bc_markers.cpp) | 对外面和内部定向流固面统一选区，按全域通气面积分配单一供量。 | [`Selection::bind`](../src/bc_markers.cpp#L9) |
-| [`src/bc_markers_detail.hpp`](../src/bc_markers_detail.hpp) | 物理区、层数条件、面元状态和供量。 | [`Zone`](../src/bc_markers_detail.hpp#L16)、[`Selection`](../src/bc_markers_detail.hpp#L33) |
+| [`src/bc_markers_detail.hpp`](../src/bc_markers_detail.hpp) | 物理区、层数条件、面元状态和供量。 | [`Zone`](../src/bc_markers_detail.hpp#L17)、[`Selection`](../src/bc_markers_detail.hpp#L34) |
 | [`src/bc_block_wave_detail.hpp`](../src/bc_block_wave_detail.hpp) | 由出射特征和静压或两侧气体求开口状态、守恒通量和亚声速压力响应。 | [`isentropic_outlet`](../src/bc_block_wave_detail.hpp#L23)、[`acoustic_trace`](../src/bc_block_wave_detail.hpp#L70) |
 | [`src/bc_oriented_detail.hpp`](../src/bc_oriented_detail.hpp) | 将一般外法向开口状态和供给方向变换到局部坐标，返回全局动量通量。 | [`oriented_port`](../src/bc_oriented_detail.hpp#L15) |
 | [`src/bc_viscous_detail.hpp`](../src/bc_viscous_detail.hpp) | 按真实壁距计算静止无滑移壁的黏性牵引、热通量和接收格限步。 | [`add_no_slip`](../src/bc_viscous_detail.hpp#L20) |
@@ -790,7 +790,7 @@
 | [`src/discrete_inline_detail.hpp`](../src/discrete_inline_detail.hpp) | 单点内核的编译限定与标量比较。 | `HUNDUN_POINT` |
 | [`src/discrete_flux_detail.hpp`](../src/discrete_flux_detail.hpp) | 已绑定热力学表的 HLLC、HLLE 和低速压力修正。 | `point::flux` |
 | [`src/discrete_trace_detail.hpp`](../src/discrete_trace_detail.hpp) | 按给定物性重构界面状态，限制全部物种。 | `point::trace` |
-| [`src/supersonic_diffusion.cpp`](../src/supersonic_diffusion.cpp) | 根据气相实际面物性计算分区内面、滑移或无滑移壁黏性通量与同格扩散限步。 | [`Diffusivity`](../src/supersonic_diffusion.cpp#L13)、[`interior`](../src/supersonic_diffusion.cpp#L100)、[`wall`](../src/supersonic_diffusion.cpp#L121) |
+| [`src/supersonic_diffusion.cpp`](../src/supersonic_diffusion.cpp) | 根据气相实际面物性计算分区内面、滑移或无滑移壁黏性通量与同格扩散限步。 | [`Diffusivity`](../src/supersonic_diffusion.cpp#L13)、[`interior`](../src/supersonic_diffusion.cpp#L101)、[`wall`](../src/supersonic_diffusion.cpp#L122) |
 | [`src/supersonic_gradients.cpp`](../src/supersonic_gradients.cpp) | 按湿格预存几何权重，共用三维物理梯度、八顶点组分约束和邻区交换。 | [`allocate`](../src/supersonic_gradients.cpp#L68)、[`prepare`](../src/supersonic_gradients.cpp#L100) |
 | [`src/supersonic_metric_detail.hpp`](../src/supersonic_metric_detail.hpp) | 沿三维有向面的外法向计算无黏气体通量，回传守恒率和声学谱半径。 | [`inviscid`](../src/supersonic_metric_detail.hpp#L34)、[`Signal`](../src/supersonic_metric_detail.hpp#L86) |
 | [`src/supersonic_recover_detail.hpp`](../src/supersonic_recover_detail.hpp) | 用同一总能括区间和温度容差恢复状态。 | `point::recover` |

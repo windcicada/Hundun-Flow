@@ -350,6 +350,25 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 液滴逆向穿过已启用的供气孔时，程序在流体侧按液相流出计量，终止该包的推进。即使相邻固体格属于另一进程，液滴也不会转交给它。其余静壁按弹性反射处理，反弹后继续推进本步剩余时间。这里按质点中心判断穿面，未模拟有限半径、挂膜或上游回收。见[同一实壁上的孔口与反弹示例](../tests/integration/combustor_block_events.py)。
 
+### 在同一分区区分内壁、外壁和喷孔
+
+对共点块网格，可在 `boundaries` 中增加 `walls`，与开口列表 `zones` 和缺省壁面 `remainder` 并列。下列片段指定两组静止定温壁和一组滑移壁，其余壁面静止绝热。
+
+```json
+{
+  "remainder": {"type":"no_slip"},
+  "walls": [
+    {"name":"liner",  "markers":[41], "type":"no_slip", "temperature_k":700},
+    {"name":"casing", "markers":[42], "type":"no_slip", "temperature_k":900},
+    {"name":"shield", "markers":[43], "type":"slip"}
+  ]
+}
+```
+
+每个壁区至少覆盖一个有效湿面。开口和壁区不能重用名称或标签。`walls` 为余壁保留名，壁区标签不能取 0 或 −100。无滑移条件需要分子输运，省略温度时绝热。滑移壁不设温度。同一流体格的几个面可分别指定开口和不同温度的壁区。液滴仅在开口处逸出，具名壁区沿用静壁碰撞模型。见[喷孔和内外壁共存的例子](../tests/integration/combustor_block_walls.py)。
+
+`ports.csv` 和 `port_exchange.csv` 先按输入顺序从 1 编号开口，再接着编号壁区。余壁单列为 `walls,0`。壁面动量包括压力载荷及黏性力，能量是进入气体的导热率。`--wall-heat` 给出各无滑移壁区的功率（W）和本步合计热量（J）。`transport.csv` 的导热率用于交叉核对。重建总账时只计一次。液滴传给静壁的冲量见液相 `exchange` 的 `wall` 项，方向以壁面获得为正。
+
 ### 将分区标记用于气相推进
 
 分区网格可选 `solver="density"` 或 `solver="pressure"`。两者共用机理、湿格、计量口、全局速度坐标和总能状态。无黏流显式指定 `transport={"model":"inviscid"}`。初始场和流股语法沿用本章前文。以下片段中 `feed` 与 `ambient` 应在 `streams` 中定义。用自己的区号替换示例整数。
@@ -380,7 +399,7 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 - 省略 `response` 时保留原有离散。压力基用中心至面的压力梯度和半步压力冲量投影法速，密度基按特征外推或回流外态求解。突变背压后两者的首个面流量可以相差较大，尤其在时间步远小于单元声程时间时。开口模型随物理输入绑定，恢复时沿用原选项。
 - 可在根对象设置下文的 `initial_profile`。与直角网格共用流股、几何和配气公式，按各区流体格心求温度和组分。初始化日志 `GAS profile` 给出全域覆盖格数、峰值权重、初始质量与总能。热区未覆盖任何湿格会停止。可用[热区跨分区的例子](../tests/integration/combustor_block_diffusion.py)生成算例，参数 `hot` 和 `hot-joined` 对应双区与单区，另给输出目录、带输运数据的甲烷机理和相名。
 - 分子输运与直角网格共用 `transport`。例如 `{"model":"mixture","species_diffusion":"mixture_averaged","turbulent_schmidt":0.7}` 用实际机理输运数据、摩尔分数与压力梯度。统一 Sc 时改用 `"species_diffusion":"constant_schmidt"` 并给正数 `molecular_schmidt`。未选 LES 时 `turbulent_schmidt` 不产生涡扩散。两种选择都计入组分扩散携带的焓。
-- `boundaries.remainder` 可取 `"slip"`，也可在分子输运开启时设为 `{"type":"no_slip"}`（静止绝热）或 `{"type":"no_slip","temperature_k":950}`（静止定温，单位 K）。它适用于所有未被有效开口占据的外壁和内部流固面。定温应在机理温区内。壁面不催化，无组分和质量交换。静止壁功为零。壁面导热进入气体时为正，查 `transport.csv` 的 `heat_W`。它已包含在 `port_exchange.csv` 的 `walls` 行和总能账内。
+- `boundaries.remainder` 可取 `"slip"`，也可在分子输运开启时设为 `{"type":"no_slip"}`（静止绝热）或 `{"type":"no_slip","temperature_k":950}`（静止定温，单位 K）。它适用于有效开口和下述具名壁区以外的外壁和内部流固面。定温应在机理温区内。壁面不催化，无组分和质量交换。静止壁功为零。壁面导热进入气体时为正，查 `transport.csv` 的 `heat_W`。它已包含在 `port_exchange.csv` 的各壁面记录和总能账内。
 - 在 `mixture` 输运的基础上，可按前文的 `turbulence` 输入选用解析壁 LES。例如 `{"model":"vreman","turbulent_prandtl":0.85}` 使用本格三个方向的对面中心差，WALE 和 Smagorinsky 使用原积分体积的立方根。梯度和涡黏度同时跨区交换。壁面采用分子输运，开口无额外涡扩散。开启诊断后可查 `kinetic.csv`，其中动能的离散余项与 `balance.csv` 中的总能余差有不同含义。
 - 非正交面采用物理坐标下的三维梯度校正。流流面由一个所有者计算一次总通量。滑移壁保留法向应力，热流和所有组分通量为零。开口沿用气动通量，不另加外部扩散。每一级分别核对波速与扩散速率之和。`transport.csv` 记录限制格的分区号和分区内从零开始的坐标，`max_hJ_W_m2` 是组分焓通量绝对值的峰值。
 - `chemistry.model` 支持 `none` 和 `finite_rate`。后者在输运前后分别作一次定容反应半步。单元体积用于质量、能量、释热与组分统计。密度基气相内面采用一阶全速域 HLLC 和原有后备通量，时间推进用 SSP-RK3。此入口限 CPU 与固定共点分区，可加入下述离散相。直角网格的 AMR 与高阶选项分别按各自入口使用。

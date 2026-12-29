@@ -4,6 +4,7 @@
 #include "io_coast_grid_detail.hpp"
 #include "io_deck_detail.hpp"
 
+#include <algorithm>
 #include <climits>
 #include <cstdint>
 #include <set>
@@ -11,23 +12,71 @@
 
 namespace hundun::detail {
 
-bool BlockWall::read(yyjson_val* boundaries,double low,double high) {
+bool BlockWalls::read(yyjson_val* boundaries,double low,double high,
+                      std::set<int>& markers,std::set<std::string>& names) {
   using namespace case_input;
-  if(!object_has_exact_keys(boundaries,{"remainder","zones"})) return false;
+  if(!only_keys(boundaries,{"remainder","zones","walls"})) return false;
+  auto parse=[&](yyjson_val* v,BlockWall& wall) {
+    const auto type=string_value(v,"type");
+    auto* t=yyjson_obj_get(v,"temperature_k");
+    if(type=="slip") return !t;
+    if(type!="no_slip") return false;
+    wall.no_slip=true;
+    return !t || (finite_real(t,wall.temperature_k) && wall.temperature_k>=low &&
+                  wall.temperature_k<=high);
+  };
   *this={};
-  if(string_value(boundaries,"remainder")=="slip") return true;
-  auto* v=yyjson_obj_get(boundaries,"remainder");
-  if(!only_keys(v,{"type","temperature_k"}) || string_value(v,"type")!="no_slip") return false;
-  no_slip=true;
-  auto* t=yyjson_obj_get(v,"temperature_k");
-  return !t || (finite_real(t,temperature_k) && temperature_k>=low && temperature_k<=high);
+  if(string_value(boundaries,"remainder")!="slip") {
+    auto* v=yyjson_obj_get(boundaries,"remainder");
+    if(!only_keys(v,{"type","temperature_k"}) || !parse(v,remainder) || !remainder.no_slip)
+      return false;
+  }
+  auto* list=yyjson_obj_get(boundaries,"walls");
+  if(!list) return true;
+  if(!yyjson_is_arr(list) || !yyjson_arr_size(list)) return false;
+  std::size_t i{},n{};
+  yyjson_val* item{};
+  yyjson_arr_foreach(list,i,n,item) {
+    auto& z=zones.emplace_back();
+    if(!only_keys(item,{"name","markers","type","temperature_k"}) ||
+       !parse(item,z.value)) return false;
+    z.name=string_value(item,"name").value_or("");
+    auto* ids=yyjson_obj_get(item,"markers");
+    if(z.name.empty() || z.name=="walls" || !names.insert(z.name).second ||
+       std::any_of(z.name.begin(),z.name.end(),[](unsigned char c){return c<32;}) ||
+       !yyjson_is_arr(ids) || !yyjson_arr_size(ids)) return false;
+    std::size_t j{},m{};
+    yyjson_val* id{};
+    yyjson_arr_foreach(ids,j,m,id) {
+      if(!yyjson_is_int(id) || (yyjson_is_uint(id) && yyjson_get_uint(id)>INT_MAX) ||
+         yyjson_get_sint(id)<INT_MIN) return false;
+      const int code=int(yyjson_get_sint(id));
+      if(!code || code==-100 || !markers.insert(code).second) return false;
+      z.markers.push_back(code);
+    }
+  }
+  return true;
 }
 
-void BlockWall::write(std::ostream& out) const {
-  if(!no_slip) { out<<R"("slip")"; return; }
-  out<<R"({"type":"no_slip")";
-  if(temperature_k>0.) out<<R"(,"temperature_k":)"<<temperature_k;
-  out<<'}';
+void BlockWalls::write(std::ostream& out) const {
+  auto value=[&](const BlockWall& w) {
+    out<<R"("type":)"<<(w.no_slip?R"("no_slip")":R"("slip")");
+    if(w.temperature_k>0.) out<<R"(,"temperature_k":)"<<w.temperature_k;
+  };
+  out<<R"("remainder":)";
+  if(!remainder.no_slip) out<<R"("slip")";
+  else {out<<'{';value(remainder);out<<'}';}
+  if(zones.empty()) return;
+  out<<R"(,"walls":[)";
+  for(std::size_t i=0;i<zones.size();++i) {
+    const auto& z=zones[i];
+    out<<(i?",":"")<<R"({"name":)"<<combustor::quote(z.name)<<R"(,"markers":[)";
+    for(std::size_t j=0;j<z.markers.size();++j) out<<(j?",":"")<<z.markers[j];
+    out<<"],";
+    value(z.value);
+    out<<'}';
+  }
+  out<<']';
 }
 }  // namespace hundun::detail
 
@@ -55,11 +104,11 @@ std::string digest(const Path& file,bool allow_empty=false) {
 
 void zones(Value obj,Setup& s) {
   auto* list=yyjson_obj_get(obj,"zones");
-  check(yyjson_is_arr(list) && s.blocks->wall.read(obj,s.thermo.minimum_temperature,
-                                                  s.thermo.maximum_temperature),
-        "block boundaries require zones and slip or a stationary no_slip wall in the gas range");
   std::set<int> used;
   std::set<std::string> names;
+  check(yyjson_is_arr(list) && s.blocks->walls.read(obj,s.thermo.minimum_temperature,
+                                                   s.thermo.maximum_temperature,used,names),
+        "invalid block wall names, markers, temperature or remainder");
   std::size_t i{},n{};
   Value item{};
   yyjson_arr_foreach(list,i,n,item) {
@@ -223,8 +272,8 @@ void marker_metadata(std::ostream& out,const Setup& s) {
   triple(out,s.initial.velocity);
   out<<R"(,"density_kg_m3":)"<<s.startup.density;
   if(s.spray) out<<R"(,"liquid_feed_kg_s":)"<<s.startup.liquid_kg_s;
-  out<<R"(,"inventory":"parallel"},"boundaries":{"remainder":)";
-  s.blocks->wall.write(out);
+  out<<R"(,"inventory":"parallel"},"boundaries":{)";
+  s.blocks->walls.write(out);
   out<<R"(,"zones":[)";
   bool first=true;
   for(const auto& z:s.blocks->zones) {

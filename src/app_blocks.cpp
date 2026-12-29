@@ -151,15 +151,14 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
   status=output_collective_stage(a.comm,[&]() -> Status {
     try {
       auto& b=*a.blocks;
-      b.wall=plan.wall;
-      b.ports.bind(a.comm,b.mesh.grid,plan.zones);
+      b.ports.bind(a.comm,b.mesh.grid,plan.zones,plan.walls);
     } catch(const std::exception& e) {
       if(!a.rank) std::fprintf(stderr,"GAS zones: %s\n",e.what());
       return kBlocks;
     }
     // Reserve the usual six Cartesian codes; all physical markers and
     // the remaining walls get distinct names after these entries.
-    a.input.grid.port_count=7+plan.zones.size();
+    a.input.grid.port_count=7+plan.zones.size()+plan.walls.zones.size();
     const auto initialized=allocate(a,initial,plan.seed || !plan.files.initial.species.empty() ||
                                                 !options.restart_directory.empty());
     if(!initialized) return initialized;

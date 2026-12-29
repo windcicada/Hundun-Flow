@@ -131,6 +131,9 @@ def display(info):
         for p in info["inlet_groups"]:
             prescribed = (f"{p['target_kg_s']:.8g} kg/s" if "target_kg_s" in p else "state")
             print("  zone", p["zone"], p["stream"], "markers", p["markers"], prescribed)
+        for wall in info["boundaries"].get("walls", []):
+            print("  wall", wall["name"], "markers", wall["markers"], wall["type"],
+                  f'{wall["temperature_k"]} K' if "temperature_k" in wall else "adiabatic")
         print("  gas inlet fuels", *info["gas_inlet_fuels"])
         if "spray" in info:
             s = info["spray"]

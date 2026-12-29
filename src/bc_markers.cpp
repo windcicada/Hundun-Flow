@@ -6,7 +6,8 @@
 
 namespace hundun::detail::metric {
 
-void Selection::bind(MPI_Comm comm,const Block& b,const std::vector<Zone>& zones) {
+void Selection::bind(MPI_Comm comm,const Block& b,const std::vector<Zone>& zones,
+                     const BlockWalls& walls) {
   std::map<int,int> lookup;
   std::set<std::string> names;
   int id=0;
@@ -21,18 +22,44 @@ void Selection::bind(MPI_Comm comm,const Block& b,const std::vector<Zone>& zones
         throw std::invalid_argument("repeated or nonphysical marker in "+z.name);
     ++id;
   }
+  materials.clear();
+  for(const auto& w:walls.zones) {
+    if(!names.insert(w.name).second) throw std::invalid_argument("duplicate wall "+w.name);
+    for(int code:w.markers)
+      if(!code || code==-100 || !lookup.emplace(code,id).second)
+        throw std::invalid_argument("duplicate or reserved wall marker in "+w.name);
+    materials.push_back(w.value);
+    ++id;
+  }
+  materials.push_back(walls.remainder);
   rows.assign(b.node.size(),-1);
   faces.clear();
   active.clear();
   totals.assign(zones.size(),{});
-  std::vector<double> count(5*zones.size());
+  std::vector<double> count(5*std::size_t(id));
+  auto assign=[&](int p,int side,int ref) {
+    if (rows[p]<0) {
+      rows[p]=int(faces.size());
+      faces.emplace_back().fill(-1);
+    }
+    faces[rows[p]][side]=ref;
+  };
   auto select=[&](int p,int side,int marker) {
     const auto it=lookup.find(marker);
     if (it==lookup.end()) return;
     const int index=it->second;
-    const auto& z=zones[index];
     auto* r=count.data()+5*index;
     ++r[0];
+    if(std::size_t(index)>=zones.size()) {
+      Face f;
+      if(!b.face(p,side,f)) { ++r[4]; return; }
+      const int wall=index-int(zones.size());
+      assign(p,side,-2-wall);
+      ++r[1];
+      r[2]+=std::sqrt(dot(f.area,f.area));
+      return;
+    }
+    const auto& z=zones[index];
     if (z.layers==2 && !b.wet[p-b.step(side)]) return;
     Face f;
     if (!b.face(p,side,f)) { ++r[4]; return; }
@@ -60,11 +87,7 @@ void Selection::bind(MPI_Comm comm,const Block& b,const std::vector<Zone>& zones
     }
     ++r[1];
     r[2]+=area;
-    if (rows[p]<0) {
-      rows[p]=int(faces.size());
-      faces.emplace_back().fill(-1);
-    }
-    faces[rows[p]][side]=int(active.size());
+    assign(p,side,int(active.size()));
     active.push_back({index,direction});
   };
   b.each([&](int p,int,int,int) {
@@ -83,6 +106,11 @@ void Selection::bind(MPI_Comm comm,const Block& b,const std::vector<Zone>& zones
         !std::isfinite(z.kg_s/r[2]))
       throw std::invalid_argument("empty, reversed or invalid wet opening "+z.name);
     totals[i]={std::uint64_t(r[0]),std::uint64_t(r[1]),r[2],z.kg_s>0. ? z.kg_s : r[3]};
+  }
+  for(std::size_t i=0;i<walls.zones.size();++i) {
+    const auto* r=count.data()+5*(zones.size()+i);
+    if(!r[1] || !(r[2]>0.) || !std::isfinite(r[2]) || r[4])
+      throw std::invalid_argument("empty or invalid wall "+walls.zones[i].name);
   }
 }
 

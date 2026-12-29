@@ -65,8 +65,8 @@ void blocks(std::ostream& out,const Setup& s) {
        <<R"(,"inputs":)"<<quote(source.inputs)<<R"(,"manifest":)"<<quote(source.manifest)
        <<R"(,"roundoff":)"<<quote(source.roundoff)<<"}}";
   } else state(out,s,s.initial);
-  out<<R"(,"boundaries":{"remainder":)";
-  s.blocks->wall.write(out);
+  out<<R"(,"boundaries":{)";
+  s.blocks->walls.write(out);
   out<<R"(,"zones":[)";
   bool first=true;
   for(const auto& z:s.blocks->zones) {

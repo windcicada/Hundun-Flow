@@ -188,18 +188,28 @@ def wall_heat(run, meta, step, time, ports):
     import json
 
     if meta["grid"].get("type") == "grid_vv":
-        # The integrated wall entry includes wet-solid interfaces. Stationary
-        # walls have neither pressure work nor mass transfer.
-        face = next((r for r in ports["faces"] if (r["face"], r["patch"]) == ("walls", 0)), None)
-        if not face or face["type"] != "no_slip" or "exchange" not in face:
-            raise ValueError("block heat needs a wetted no-slip wall and its accepted energy rate")
-        if face["in_kg_s"] or face["out_kg_s"]:
-            raise ValueError("wall carries mass")
-        rate, area = face["exchange"]["energy_W"], face["area_m2"]
-        row = dict(face="walls", temperature_k=face.get("temperature_k"), area_m2=area,
-                   heat_into_gas_W=rate, mean_into_gas_W_m2=rate/area)
+        # Each accepted face is either an opening, a named wall or
+        # part of the remainder. Static walls do no pressure work.
+        rows = []
+        for face in ports["faces"]:
+            if face["type"] not in ("no_slip", "slip"):
+                continue
+            if "exchange" not in face:
+                raise ValueError("block heat needs accepted wall fluxes")
+            if (face["in_kg_s"] or face["out_kg_s"] or
+                    any(face["exchange"]["species_kg_s"].values())):
+                raise ValueError("stationary wall carries mass")
+            rate, area = face["exchange"]["energy_W"], face["area_m2"]
+            if face.get("temperature_k") is None and rate:
+                raise ValueError("unheated stationary wall carries energy")
+            if face["type"] == "no_slip":
+                rows.append(dict(face=face["face"], temperature_k=face.get("temperature_k"),
+                                 area_m2=area, heat_into_gas_W=rate, mean_into_gas_W_m2=rate/area))
+        if not rows:
+            raise ValueError("block heat needs a wetted no-slip wall")
+        rate = math.fsum(row["heat_into_gas_W"] for row in rows)
         return dict(sample=ports["sample"], heat_into_gas_W=rate,
-                    heat_into_gas_J=ports["dt_s"]*rate, faces=[row])
+                    heat_into_gas_J=ports["dt_s"]*rate, faces=rows)
 
     walls = {side for side, rule in meta["boundaries"].items() if rule["type"] == "no_slip"}
     dt = ports["dt_s"]

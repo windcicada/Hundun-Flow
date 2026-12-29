@@ -105,7 +105,7 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
       } else if(!oriented_port(c.gas,port,n,cell,flux,c.control,clock.time_s)) return false;
     }
     if(tr && tr->track_energy) tr->power(area,cell,cell,n,1,flux);
-    block_inward(report,6+(z<0?zones.size():std::size_t(z)),flux,area,clock.quadrature);
+    block_inward(report,6+s.ports.ledger(f.p,f.side),flux,area,clock.quadrature);
     return true;
   };
   auto add=[&](int p,int side,double sign,const double* flux) {

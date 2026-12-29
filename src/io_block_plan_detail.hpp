@@ -19,7 +19,7 @@ struct BlockPlan {
   std::optional<BlockProfile> profile;
   std::optional<BlockSeed> seed;
   BlockFiles files;
-  BlockWall wall;
+  BlockWalls walls;
   std::vector<metric::Zone> zones;
   // Called collectively before any partition-specific state is restored.
   bool matches(MPI_Comm comm) const;

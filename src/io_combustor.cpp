@@ -320,7 +320,7 @@ void gas_models(Value root,Setup& s) {
   if(s.blocks) require(shared,"choose inviscid or mixture transport on a block grid");
   if(s.blocks && label(shared,"model")=="inviscid") {
     require(object_has_exact_keys(shared,{"model"}),"inviscid gas has no species diffusion");
-    require(!s.blocks->wall.no_slip,"no_slip wall requires molecular transport");
+    require(!s.blocks->walls.viscous(),"no_slip wall requires molecular transport");
     m.transport="inviscid";
   } else if(shared) {
     require(!p,"use either transport or the legacy pressure block");

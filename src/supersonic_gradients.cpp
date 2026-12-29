@@ -126,9 +126,10 @@ bool BlockSlopes::prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr
         // Open faces have no imposed diffusive gradient. A slip wall
         // removes only the normal velocity over the projected distance.
         if(s.ports.zone(p,side)>=0) continue;
-        if(s.wall.no_slip) {
+        const auto& wall=s.ports.wall(p,side);
+        if(wall.no_slip) {
           for(unsigned j=0;j<3;++j) accumulate(g[j],w,-component(a.velocity,j));
-          if(s.wall.temperature_k>0.) accumulate(g[3],w,s.wall.temperature_k-a.temperature_k);
+          if(wall.temperature_k>0.) accumulate(g[3],w,wall.temperature_k-a.temperature_k);
           continue;
         }
         metric::Face f;

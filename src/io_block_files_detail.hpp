@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <iosfwd>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -15,7 +16,24 @@ namespace hundun::detail {
 struct BlockWall {
   bool no_slip{};
   double temperature_k{};
-  bool read(yyjson_val* boundaries,double low,double high);
+};
+
+struct BlockWallZone {
+  std::string name;
+  std::vector<int> markers;
+  BlockWall value;
+};
+
+struct BlockWalls {
+  BlockWall remainder;
+  std::vector<BlockWallZone> zones;
+  bool viscous() const noexcept {
+    if(remainder.no_slip) return true;
+    for(const auto& z:zones) if(z.value.no_slip) return true;
+    return false;
+  }
+  bool read(yyjson_val* boundaries,double low,double high,
+            std::set<int>& markers,std::set<std::string>& names);
   void write(std::ostream& out) const;
 };
 

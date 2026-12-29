@@ -89,7 +89,7 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
       if(!model.exterior(f,n,size,out)) return false;
       if(tr && z<0 && !s.slopes.wall(s,*tr,f,n,v,diffusion)) return false;
       if(tr && tr->track_energy) tr->power(size,left,left,n,1,v);
-      block_inward(step,6+(z<0?zones.size():std::size_t(z)),v,size,1.);
+      block_inward(step,6+s.ports.ledger(f.p,f.side),v,size,1.);
     }
     r[0]=size*v.mass;
     r[1]=size*v.momentum.x;

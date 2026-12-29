@@ -62,13 +62,13 @@ bool BlockSlopes::estimate(const BlockRun& s,const GasTransport& tr,int p,
   d.sample(tr,m,a,a);
   const auto& b=s.mesh.grid;
   const double l=bound[s.slot[p]];
-  double fixed=-1.;
+  double fixed=-1.,sampled_k=-1.;
   for(int side=0;side<6;++side) {
     const int q=p+b.step(side);
     if(!b.wet[q] && s.ports.zone(p,side)>=0) continue;
     metric::Face f;
     if(!b.face(p,side,f)) return false;
-    if(b.wet[q] || !s.wall.no_slip) {
+    if(b.wet[q] || !s.ports.wall(p,side).no_slip) {
       auto local=d;
       double sensitivity=l;
       if(b.wet[q] && tr.les()) {
@@ -84,9 +84,10 @@ bool BlockSlopes::estimate(const BlockRun& s,const GasTransport& tr,int p,
     }
     // The centre diffusivities have already been consumed. A new query
     // at Tw can overwrite the per-lane diffusion array.
-    if(fixed<0.) {
+    const auto t=s.ports.wall(p,side).temperature_k;
+    if(t!=sampled_k) {
+      sampled_k=t;
       auto material=m.molecular;
-      const auto t=s.wall.temperature_k;
       double unused{};
       if(t>0. && !tr.properties(a.pressure_pa,t,a.fractions,material,unused)) return false;
       fixed=std::max((4./3.)*material.viscosity/a.density,
@@ -123,9 +124,10 @@ bool BlockSlopes::wall(const BlockRun& s,GasTransport& tr,const metric::Panel& f
   const auto a=view(s,f.p);
   const double area=std::sqrt(metric::dot(f.face.area,f.face.area));
   auto* load=tr.stage.walls.data()+5*f.side;
-  if(s.wall.no_slip) {
+  const auto& condition=s.ports.wall(f.p,f.side);
+  if(condition.no_slip) {
     metric::WallDiffusion out;
-    if(!metric::add_no_slip(f.face,a,s.wall.temperature_k,tr,flux,out)) return false;
+    if(!metric::add_no_slip(f.face,a,condition.temperature_k,tr,flux,out)) return false;
     for(unsigned j=0;j<3;++j) load[j]+=area*component(out.traction_pa,j);
     load[3]+=area*out.heat_in_w_m2;
     rate=area*out.rate_m_s;
