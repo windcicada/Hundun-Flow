@@ -133,6 +133,7 @@ void GasHierarchy::pressure_base(unsigned next,double dt) {
 bool GasHierarchy::pressure_trial(unsigned s,double dt) {
   auto& step=run.step;
   const auto ns=std::size_t(width-5);
+  const int begin=sample_begin(),end=begin+input.amr.pdf.fields*(width-4);
   const double h=dt*ark::diagonal(s);
   double peak[6]{};
   for(int l=0;l<=finestLevel();++l) {
@@ -159,7 +160,11 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
             peak[3]=std::max(peak[3],std::abs(volume*((next-base(i,k))/h-rate)));
           if(k>=1 && k<=3) momentum+=du*du;
           else {
-            const double scale=k==4?std::max(pressure,std::abs(u(i,k))):rho;
+            // Each realization stores independent partial densities
+            // followed by an energy density. Root votes follow all fields.
+            const bool energy=k==4 || (k>=width && k<begin) ||
+              (k>=begin && k<end && (k-begin)%(width-4)==width-5);
+            const double scale=energy?std::max(pressure,std::abs(u(i,k))):rho;
             peak[2]=std::max(peak[2],std::abs(du)/scale);
           }
           u(i,k)=next;

@@ -233,8 +233,8 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         }
         const bool fallback=flux.fallback!=GasFallback::none;
         const auto accepted=fallback?GasWave::hlle:wave;
+        if(fallback) pair={base_l,base_r,0,true};
         if(input.amr.thermal_moment) {
-          if(fallback) pair={base_l,base_r,0,true};
           if(!thermal_flux(view,state.const_array(m),dst,i,d,side,wall,
                            accepted,origin,pair,energy_range,flux)) {failure=1;break;}
         }
@@ -274,12 +274,10 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
             if(ghost) pdf_offset(state.const_array(m),level.parents.const_array(m),
                                  ghost>0?i-e:i,ghost>0?i:i-e);
           }
-          SampleMass mass{};
-          if(input.amr.thermal_moment) {
-            if(!wall) mass=sample_mass(pair,d,side,accepted,origin,flux);
-          } else if(!side || side*flux.mass>0.) {
-            (flux.mass>=0.?mass.left:mass.right)=flux.mass;
-          }
+          // HLLE can exchange both materials even at zero net mass.
+          // The marked and failed-star fluxes use cell donors and no
+          // trace increment. Prescribed supply carries no deviations.
+          const auto mass=wall?SampleMass{}:sample_mass(pair,d,side,accepted,origin,flux);
           pdf_flux(state.const_array(m),dst,i,d,mass,mu/g.CellSize(d),adjusted,ghost);
         }
       }

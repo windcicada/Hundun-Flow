@@ -653,13 +653,13 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
     }
   }
   s.initial=state(yyjson_obj_get(root,"initial"),s,"initial");
+  if(auto* pdf=yyjson_obj_get(root,"pdf")) {
+    std::unique_ptr<char,decltype(&std::free)> json(yyjson_val_write(pdf,0,nullptr),std::free);
+    require(yyjson_is_obj(pdf) && bool(json),"expected a pdf configuration");
+    s.pdf=json.get();
+  }
   if(yyjson_obj_get(yyjson_obj_get(root,"mesh"),"decomp")) {
     prepare_blocks(root,input.parent_path(),staging,s);
-    if(auto* pdf=yyjson_obj_get(root,"pdf")) {
-      std::unique_ptr<char,decltype(&std::free)> json(yyjson_val_write(pdf,0,nullptr),std::free);
-      require(yyjson_is_obj(pdf) && bool(json),"expected a block pdf configuration");
-      s.pdf=json.get();
-    }
     if(auto* spray=yyjson_obj_get(root,"spray")) {
       require(gas.provider()!=nullptr,"spray requires an active gas phase");
       prepare_spray(spray,staging,s,*gas.provider());
@@ -676,7 +676,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
             "select pressure.time_integrator=gkc for CPU AMReX pressure");
     s.layer_pressure=true;
   }
-  require(!yyjson_obj_get(root,"pdf"),"top-level pdf requires a block mesh");
+  require(s.pdf.empty() || yyjson_obj_get(root,"amr"),"pdf requires a block mesh or an AMR hierarchy");
   require(!yyjson_obj_get(root,"reconstruction"),"reconstruction requires a partitioned block mesh");
   CartesianMeshSpec mesh;
   grid(yyjson_obj_get(root,"mesh"),input.parent_path(),staging,s,mesh);
@@ -736,7 +736,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
     // The native reader validates thresholds, step counts and species against
     // the active mechanism before prepare_case commits the staged directory.
     if(auto* adapt=yyjson_obj_get(amr,"adapt")) {
-      require(block%2==0 && only_keys(adapt,{"interval","hold","refine","coarsen","species_scale","protect_walls"}),
+      require(block%2==0 && only_keys(adapt,{"interval","hold","refine","coarsen","species_scale","protect_walls","max_fuel_variance_loss"}),
               "invalid amr.adapt settings or odd block size");
       std::unique_ptr<char,decltype(&std::free)> encoded(yyjson_val_write(adapt,0,nullptr),std::free);
       require(bool(encoded),"cannot serialize amr.adapt");

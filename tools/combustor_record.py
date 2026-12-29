@@ -141,9 +141,11 @@ def check_inputs(case, meta, folders):
         raise ValueError("prepared physical files differ from case_inputs.json")
     if blocks:
         check_blocks(case, meta)
-    elif meta.get("field_output") == "amr_view" and meta["solver"] == "pressure":
+    elif meta.get("field_output") == "amr_view":
         deck = json.loads((case / "supersonic.json").read_text())
-        if (deck.get("solver") != "pressure" or not deck.get("amr")
+        if deck.get("amr", {}).get("pdf") != meta.get("pdf"):
+            raise ValueError("AMR stochastic-field configuration mismatch")
+        if meta["solver"] == "pressure" and (deck.get("solver") != "pressure" or not deck.get("amr")
                 or deck.get("scheme") != "muscl" or deck.get("time_integrator") != "gkc"
                 or meta.get("pressure", {}).get("scheme") != "muscl"
                 or meta["pressure"].get("time_integrator") != "gkc"

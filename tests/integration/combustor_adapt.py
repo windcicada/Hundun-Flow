@@ -16,7 +16,17 @@ def table(path):
         return list(csv.DictReader(data))
 
 
-def run(exe, work, mechanism, launcher, solver="density"):
+def check_pdf(live, resumed):
+    samples = table(live / "pdf.csv")
+    assert len(samples) == 8 and samples[4:] == table(resumed / "pdf.csv")
+    for key in ("pdf_projection.csv", "pdf_remap.csv"):
+        assert [x for x in table(live / key) if int(x["step"]) > 4] == table(resumed / key)
+    assert any(int(x["cross_level"]) > 0 and int(x["continued"]) > 0 for x in samples)
+    assert any(float(x["mixed_kg"]) < float(x["forced_kg"]) for x in samples)
+    assert all(int(x["unresolved"]) == 0 and float(x["root_error"]) < 1e-11 for x in samples)
+
+
+def run(exe, work, mechanism, launcher, solver="density", pdf=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     deck = inputs(solver, "hydrogen.yaml")
@@ -26,6 +36,12 @@ def run(exe, work, mechanism, launcher, solver="density"):
     deck["mesh"] = dict(cells=[32, 4, 4], length_m=[.032, .004, .004])
     deck["initial_regions"] = [dict(lo_m=[.016, 0, 0], hi_m=[.020, .004, .004],
                                     stream="air", temperature_k=1000.)]
+    if pdf:
+        deck["initial_regions"][0]["hi_m"] = [.020, .002, .003]
+        deck["turbulence"] = dict(model="vreman")
+        deck["pdf"] = dict(fields=4, model="reactant_root_v1", seed=476,
+                           fuel="H2", oxidizer="O2", c_phi="dynamic", pair_spread=.01,
+                           initial_branch="lower", weak_kg_m3_s=1.e-12)
     deck["run"].update(steps=8, max_dt=8.e-8, restart_interval=4, output_interval=4)
     # Overlapping boxes form one upstream strip. A separate strip must
     # survive regrids downstream without refining the whole interval.
@@ -48,6 +64,7 @@ def run(exe, work, mechanism, launcher, solver="density"):
         assert prepared["chemistry"]["model"] == "constant_volume"
     native = prepared["amr"]
     assert native["adapt"] == adapt
+    assert native.get("pdf") == deck.get("pdf")
     assert native["fine"] == [dict(lower=[a, 0, 0], upper=[b, 4, 4], keep=True)
                               for a, b in strips]
     # At start each parent has eight children. Don't pay twice for the overlap.
@@ -58,6 +75,8 @@ def run(exe, work, mechanism, launcher, solver="density"):
            "--output", "continued", "--steps", "4", "--max-dt", "8e-8",
            "--output-interval", "4", "--restart-interval", "4",
            *(["--diagnostics-interval", "1"] if solver == "pressure" else []))
+    if pdf:
+        check_pdf(live, resumed)
     if solver == "pressure":
         full = table(live / "pressure.csv")
         assert len(full) == 8 and full[4:] == table(resumed / "pressure.csv")
@@ -101,5 +120,6 @@ if __name__ == "__main__":
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--solver", choices=("pressure", "density"), default="density")
+    parser.add_argument("--pdf", action="store_true", help="include LES and four dynamic TCR samples")
     args = parser.parse_args()
-    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.solver)
+    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.solver, args.pdf)
