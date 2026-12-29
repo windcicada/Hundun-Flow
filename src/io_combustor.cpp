@@ -113,6 +113,10 @@ void startup(Setup& s,GasMechanism& gas) {
   first.density=q.density_kg_per_m3;
   first.cp=q.cp_j_per_kg_k;
   first.enthalpy=q.enthalpy_j_per_kg;
+  if(s.blocks) {
+    for(const auto& z:s.blocks->zones) sample(z.state);
+    return; // Parallel ownership determines the actual volumes and areas.
+  }
   long double mass=0., covered=0.;
   for(auto& r:s.regions) {
     const auto local=sample(r.state);
@@ -261,6 +265,30 @@ void mixtures(Value obj,Setup& s) {
   }
 }
 
+void read_run(Value root,Setup& s) {
+  auto* run=yyjson_obj_get(root,"run");
+  require(only_keys(run,{"output","steps","end_time_s","max_dt","restart_interval","output_interval",
+                         "diagnostics_interval"}),
+          "invalid run settings");
+  if(yyjson_obj_get(run,"steps")) {
+    s.steps=count(run,"steps");
+    require(s.steps>0,"zero steps");
+  }
+  if(yyjson_obj_get(run,"end_time_s")) s.end_time=positive(run,"end_time_s");
+  require(s.steps || s.end_time>0.,"run needs steps or end_time_s");
+  s.max_dt=positive(run,"max_dt");
+  s.restart_interval=count(run,"restart_interval");
+  s.output_interval=count(run,"output_interval");
+  if(yyjson_obj_get(run,"diagnostics_interval")) s.diagnostics_interval=count(run,"diagnostics_interval");
+  const auto output=yyjson_obj_get(run,"output");
+  if(yyjson_is_obj(output)) {
+    require(object_has_exact_keys(output,{"pressure","density"}),
+            "run.output requires a directory or paths for pressure and density");
+    const auto pressure=label(output,"pressure"),density=label(output,"density");
+    s.output=s.pressure_based?pressure:density;
+  } else s.output=label(run,"output");
+}
+
 void gas_models(Value root,Setup& s) {
   auto& m=s.gas;
   m.reactor=s.pressure_based ? GasModels::Reactor::finite_rate_mean :
@@ -285,7 +313,11 @@ void gas_models(Value root,Setup& s) {
   }
   auto* p=yyjson_obj_get(root,"pressure");
   auto* shared=yyjson_obj_get(root,"transport");
-  if(shared) {
+  if(s.blocks) {
+    require(shared && object_has_exact_keys(shared,{"model"}) && label(shared,"model")=="inviscid",
+            "block grids currently require explicit inviscid transport");
+    m.transport="inviscid";
+  } else if(shared) {
     require(!p,"use either transport or the legacy pressure block");
     const auto law=label(shared,"species_diffusion");
     require(label(shared,"model")==m.transport &&
@@ -382,9 +414,11 @@ void initial_regions(Value list,const CartesianMeshSpec& mesh,Setup& s) {
   }
 }
 
-State state(Value obj,const Setup& s,const std::string& id,unsigned side=6,bool internal=false) {
-  const bool outlet=!internal && side<6 && s.faces[side].kind==Port::pressure_outlet;
-  const bool inlet=side<6 && !outlet;
+State state(Value obj,const Setup& s,const std::string& id,unsigned side=6,bool internal=false,
+            std::optional<Port> marker={}) {
+  const bool outlet=marker ? *marker==Port::pressure_outlet :
+                          !internal && side<6 && s.faces[side].kind==Port::pressure_outlet;
+  const bool inlet=(side<6 || marker) && !outlet;
   State q;
   const bool split=inlet && yyjson_obj_get(obj,"split_from");
   if(split || (inlet && yyjson_obj_get(obj,"mass_flow_rate_kg_per_s"))) {
@@ -396,10 +430,12 @@ State state(Value obj,const Setup& s,const std::string& id,unsigned side=6,bool 
         object_has_exact_keys(obj,{"temperature_k","stream","direction","mass_flow_rate_kg_per_s"});
     require(keys,"invalid mass flow inlet at "+id);
     auto* dir=yyjson_obj_get(obj,"direction");
-    if(internal && string_value(obj,"direction")=="normal") {
+    if(marker && string_value(obj,"direction")=="normal") {
+      u={}; // Evaluated separately at each selected face.
+    } else if(internal && string_value(obj,"direction")=="normal") {
       u=inlet_normal(side);
     } else if(yyjson_is_obj(dir)) {
-      require(parse_swirl(dir,source.swirl.emplace()),"invalid solid_body direction at "+id);
+      require(!marker && parse_swirl(dir,source.swirl.emplace()),"invalid solid_body direction at "+id);
       u=inlet_normal(side);
     } else {
       require(parse_real3(dir,u),"invalid mass flow inlet at "+id);
@@ -548,6 +584,10 @@ State internal_state(yyjson_val* obj,const Setup& s,unsigned f) {
   return q;
 }
 
+State marker_state(yyjson_val* obj,const Setup& setup,const std::string& id,Port role) {
+  return state(obj,setup,id,6,false,role);
+}
+
 Setup read_setup(const Path& input,const Path& staging,std::string_view solver) {
   std::string text=read_file(input,kMaxJsonBytes);
   std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(
@@ -588,6 +628,14 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
     }
   }
   s.initial=state(yyjson_obj_get(root,"initial"),s,"initial");
+  if(yyjson_obj_get(yyjson_obj_get(root,"mesh"),"decomp")) {
+    prepare_blocks(root,input.parent_path(),staging,s);
+    gas_models(root,s);
+    read_run(root,s);
+    prepare_fuels(s);
+    startup(s,gas);
+    return s;
+  }
   CartesianMeshSpec mesh;
   grid(yyjson_obj_get(root,"mesh"),input.parent_path(),staging,s,mesh);
   if(s.teno()) {
@@ -624,27 +672,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   } else prepare_inlets(mesh,s);
   check_split_rates(s);
   gas_models(root,s);
-  auto* run=yyjson_obj_get(root,"run");
-  require(only_keys(run,{"output","steps","end_time_s","max_dt","restart_interval","output_interval",
-                         "diagnostics_interval"}),
-          "invalid run settings");
-  if(yyjson_obj_get(run,"steps")) {
-    s.steps=count(run,"steps");
-    require(s.steps>0,"zero steps");
-  }
-  if(yyjson_obj_get(run,"end_time_s")) s.end_time=positive(run,"end_time_s");
-  require(s.steps || s.end_time>0.,"run needs steps or end_time_s");
-  s.max_dt=positive(run,"max_dt");
-  s.restart_interval=count(run,"restart_interval");
-  s.output_interval=count(run,"output_interval");
-  if(yyjson_obj_get(run,"diagnostics_interval")) s.diagnostics_interval=count(run,"diagnostics_interval");
-  const auto output=yyjson_obj_get(run,"output");
-  if(yyjson_is_obj(output)) {
-    require(object_has_exact_keys(output,{"pressure","density"}),
-            "run.output requires a directory or paths for pressure and density");
-    const auto pressure=label(output,"pressure"),density=label(output,"density");
-    s.output=s.pressure_based?pressure:density;
-  } else s.output=label(run,"output");
+  read_run(root,s);
   if(auto* spray=yyjson_obj_get(root,"spray")) {
     // The fixed particle path follows individual metered windows.
     require(gas.provider()!=nullptr,"spray requires an active gas phase");

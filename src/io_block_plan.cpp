@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "io_block_plan_detail.hpp"
+#include "app_identity_detail.hpp"
+#include "io_case_json_detail.hpp"
+#include "supersonic_case_detail.hpp"
+
+#include <algorithm>
+#include <climits>
+#include <set>
+
+namespace hundun::detail {
+namespace {
+using namespace case_input;
+using Value=yyjson_val*;
+
+bool sha(std::string_view v) {
+  return v.size()==64 && std::all_of(v.begin(),v.end(),[](char c) {
+    return (c>='0' && c<='9') || (c>='a' && c<='f');
+  });
+}
+
+bool files(Value obj,const std::filesystem::path& dir,BlockFiles& f) {
+  const bool mask=yyjson_obj_get(obj,"stl_z_mm");
+  if(mask) {
+    if(!object_has_exact_keys(obj,{"decomp","config","vertices","stl_z_mm","stl"})) return false;
+    const auto surface=string_value(obj,"stl_z_mm");
+    f.stl=string_value(obj,"stl").value_or("");
+    if(!surface || surface->empty() || surface->find('\0')!=std::string_view::npos || !sha(f.stl))
+      return false;
+    f.surface=dir/std::filesystem::path(*surface);
+  } else if(!object_has_exact_keys(obj,{"decomp","config","vertices","all_fluid"}) ||
+            !yyjson_is_true(yyjson_obj_get(obj,"all_fluid"))) return false;
+  const auto path=string_value(obj,"decomp");
+  f.config=string_value(obj,"config").value_or("");
+  if(!path || path->empty() || path->find('\0')!=std::string_view::npos || !sha(f.config)) return false;
+  f.decomp=dir/std::filesystem::path(*path);
+  auto* v=yyjson_obj_get(obj,"vertices");
+  if(!yyjson_is_arr(v) || !yyjson_arr_size(v) || yyjson_arr_size(v)>1000) return false;
+  std::size_t i{},n{};
+  Value d{};
+  yyjson_arr_foreach(v,i,n,d) {
+    if(!yyjson_is_str(d) || yyjson_get_len(d)!=64 || !sha(yyjson_get_str(d))) return false;
+    f.vertices.emplace_back(yyjson_get_str(d));
+  }
+  return true;
+}
+
+bool port(Value item,const GasCase& c,metric::Zone& z) {
+  GasRegion scratch;
+  auto& p=z.port;
+  if(!read_gas_state(yyjson_obj_get(item,"state"),c,scratch,&p.reference,&z.fractions))
+    return false;
+  const auto type=string_value(item,"type");
+  if(type=="mass_flux_inlet") {
+    if(!object_has_exact_keys(item,{"name","markers","type","state","layers","direction",
+                                   "mass_flow_rate_kg_per_s"}) ||
+       !finite_real(yyjson_obj_get(item,"mass_flow_rate_kg_per_s"),z.kg_s) ||
+       !(z.kg_s>0.) || metric::dot(p.reference.velocity,p.reference.velocity)!=0.) return false;
+    p.kind=GasPortKind::mass_flux_inlet;
+    z.normal=string_value(item,"direction")=="normal";
+    if(!z.normal && (!parse_real3(yyjson_obj_get(item,"direction"),p.direction) ||
+       std::abs(metric::dot(p.direction,p.direction)-1.)>1.e-12)) return false;
+  } else {
+    if(!object_has_exact_keys(item,{"name","markers","type","state","layers"})) return false;
+    if(type=="pressure_outlet") {
+      p.kind=GasPortKind::pressure_outlet;
+      if(!finite_real(yyjson_obj_get(yyjson_obj_get(item,"state"),"pressure_pa"),p.pressure_pa))
+        return false;
+    } else if(type=="characteristic") p.kind=GasPortKind::characteristic;
+    else return false;
+  }
+  return true;
+}
+
+bool same(const std::filesystem::path& file,const std::string& sha) {
+  RuntimeSha256Digest digest{};
+  return runtime_sha256_file(file,digest) && sha==digest.data();
+}
+
+}  // namespace
+
+bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
+  if(!object_has_exact_keys(root,{"solver","units","scheme","cfl","mechanism","closure",
+                                  "chemistry","blocks","initial","boundaries"}) ||
+     !c.control.all_speed || c.control.scheme!=GasScheme::hllc) return false;
+  auto plan=std::make_shared<BlockPlan>();
+  if(!files(yyjson_obj_get(root,"blocks"),dir,plan->files)) return false;
+  c.regions.resize(1);
+  if(!read_gas_state(yyjson_obj_get(root,"initial"),c,c.regions.front(),nullptr,nullptr)) return false;
+  const auto obj=yyjson_obj_get(root,"boundaries");
+  auto* list=yyjson_obj_get(obj,"zones");
+  if(!object_has_exact_keys(obj,{"remainder","zones"}) || string_value(obj,"remainder")!="slip" ||
+     !yyjson_is_arr(list)) return false;
+  std::set<int> seen;
+  std::set<std::string> names;
+  plan->zones.resize(yyjson_arr_size(list));
+  std::size_t i{},n{};
+  Value item{};
+  yyjson_arr_foreach(list,i,n,item) {
+    auto& z=plan->zones[i];
+    z.name=string_value(item,"name").value_or("");
+    auto* layers=yyjson_obj_get(item,"layers");
+    auto* ids=yyjson_obj_get(item,"markers");
+    if(z.name.empty() || z.name=="walls" || !names.insert(z.name).second || !yyjson_is_arr(ids) ||
+       !yyjson_arr_size(ids) || !yyjson_is_uint(layers) || yyjson_get_uint(layers)<1 ||
+       yyjson_get_uint(layers)>2 || !port(item,c,z)) return false;
+    z.layers=int(yyjson_get_uint(layers));
+    std::size_t j{},m{};
+    Value id{};
+    yyjson_arr_foreach(ids,j,m,id) {
+      if(!yyjson_is_int(id) || (yyjson_is_uint(id) && yyjson_get_uint(id)>INT_MAX) ||
+         yyjson_get_sint(id)<INT_MIN || yyjson_get_sint(id)==-100 ||
+         !seen.insert(int(yyjson_get_sint(id))).second) return false;
+      z.markers.push_back(int(yyjson_get_sint(id)));
+    }
+  }
+  c.blocks=std::move(plan);
+  return true;
+}
+
+bool BlockPlan::matches(MPI_Comm comm) const {
+  int rank{},ranks{};
+  MPI_Comm_size(comm,&ranks);
+  MPI_Comm_rank(comm,&rank);
+  if(int(files.vertices.size())!=ranks) return false;
+  int ok=same(files.grid(rank),files.vertices[rank]) && (rank ||
+         (same(files.decomp/"config",files.config) &&
+          (files.surface.empty() || same(files.surface,files.stl))));
+  MPI_Allreduce(MPI_IN_PLACE,&ok,1,MPI_INT,MPI_MIN,comm);
+  return ok!=0;
+}
+
+}  // namespace hundun::detail

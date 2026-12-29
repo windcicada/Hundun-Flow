@@ -248,7 +248,43 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 `PARTITION` 将流流面、流固面和固固面分开。每个连接只计一次。`FACES` 计入块内面。`CLOSURE` 给出面积矢量和相对误差及三个单位梯度在两点项与非正交项合成后的最大相对面积误差。`MARKER` 分别列出原始标签、湿侧及沿逻辑法向连续两层为流体的候选面。实际通量还依赖边界类型和供给数据。
 
-当前 `mesh-info` 用于原分区工程接入核查。它保留已有路径的推进、体积及重启动约定。通用 `prepare` 对直角网格的要求仍然适用。
+### 将分区标记用于气相推进
+
+在工程输入中选 `solver="density"`、`transport={"model":"inviscid"}`。初始场和流股语法沿用本章前文。以下片段中 `feed` 与 `ambient` 应在 `streams` 中定义。用自己的区号替换示例整数。
+
+```json
+{
+  "mesh": {"decomp":"Decomp","stl_z_mm":"Geometry/chamber.stl"},
+  "boundaries": {
+    "remainder":"slip",
+    "zones":[
+      {"name":"supply","type":"inlet","markers":[-5,-6],"layers":2,
+       "state":{"stream":"feed","temperature_k":800,
+                "mass_flow_rate_kg_per_s":0.00045,"direction":"normal"}},
+      {"name":"exit","type":"pressure_outlet","markers":[-7],
+       "backflow":{"stream":"ambient","temperature_k":800,"pressure_pa":101325}}
+    ]
+  }
+}
+```
+
+没有浸入体时，用 `"all_fluid":true` 替换 `stl_z_mm`。物理区名和整数标签必须唯一。`-100` 是分区连接，`walls` 汇总剩余外壁和内部流固面。默认 `layers=1`，仅要求相邻单元为气体。若设为 2，沿逻辑方向再向内检查一层。不满足条件的面按壁面处理。层数是选择条件，不改变入口与压力出口的物理方程。
+
+- 给定质量流量时，程序按所选面元在全部分区上的实际面积分摊一次。`normal` 逐面取向内单位法向。指定全局三分量方向时，每张面都须有向内分量。
+- 给定外部气体状态时，入口 `state` 用 `stream`、`temperature_k`、`pressure_pa`、`velocity_m_s`。初始静止的室内气体与来流状态通过特征边界耦合。启动日志中 `reference_kg_s` 由外态折算，实际供量查 `ports.csv`。打开诊断后，`port_exchange.csv` 记录面积积分及 RK 加权的向内质量、全局动量、总能和组分通量，包含壁面载荷。核算全域动量时只计一次。
+- `chemistry.model` 支持 `none` 和 `finite_rate`。后者在输运前后分别作一次定容反应半步。单元体积用于质量、能量、释热与组分统计。气相内面采用一阶全速域 HLLC 和原有后备通量，时间推进用 SSP-RK3。此入口限 CPU、固定共点分区和单气相，原有直角网格的 AMR、喷雾与高阶选项分别按各自入口使用。
+
+```sh
+hundun prepare chamber.json --output case-blocks
+mpiexec -n "$ranks" hundun start case-blocks --output run-blocks --steps 2 --max-dt 1e-7 \
+  --diagnostics-interval 1 --restart-interval 1 --output-interval 2
+mpiexec -n "$ranks" hundun run case-blocks --restart run-blocks/Restart/s1 \
+  --output next-blocks --steps 1 --max-dt 1e-7 --diagnostics-interval 1 --output-interval 2
+```
+
+复算同一步时使用相同 `--max-dt`。保留工程输入所引用的 `Decomp` 和 STL 相对位置。准备目录只记录外部几何的路径与内容摘要，启动会校验。每个分区对应一个进程。`HUNDUN_BLOCK_TOTAL_ENERGY` 以原分区顺序存流体单元，恢复要求网格、气固顺序、配置和分区数不变。既有 COAST 重启动仍由其原入口读取。
+
+`Visit/solution.visit` 的二进制结构网格用原顶点坐标，`CELL_DATA` 为格均量。积分先选 `FluidMask=1`，乘 `CellVolume`（m³）。固体上写零占位。此处 `transport.csv` 的 `rank` 与零基 `i,j,k` 共同标识限步位置，`screen` 的 `shared` 按已访问的共享流流面累计。可用[两分区斜通道](../tests/integration/combustor_blocks.py)复现等压贯通流，核对不等面积开口和物理坐标系中的压力载荷。
 
 ## 直接使用网格坐标表
 

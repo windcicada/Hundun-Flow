@@ -40,24 +40,27 @@ struct Output {
     } else fractions.resize(ns);
     const auto columns=names.size()+2;
     data.resize(columns*cells);
-    std::vector<SnapshotFieldSpec> specs;
-    std::size_t offset{};
-    const auto nx=std::size_t(local.x),ny=std::size_t(local.y),nz=std::size_t(local.z);
-    for(std::size_t i=0;i<names.size();++i) {
-      const auto id=static_cast<FieldId>(i+1);
-      const auto components=std::uint8_t(i==1?3:1);
-      specs.push_back({id,components});
-      const ConstFieldView view{data.data()+offset,local,{},components,nx,nx*ny,cells,0,id,step,id,1};
-      fields.push_back({names[i],view,step});
-      offset+=cells*components;
+    Status status;
+    if(!a.blocks) {
+      std::vector<SnapshotFieldSpec> specs;
+      std::size_t offset{};
+      const auto nx=std::size_t(local.x),ny=std::size_t(local.y),nz=std::size_t(local.z);
+      for(std::size_t i=0;i<names.size();++i) {
+        const auto id=static_cast<FieldId>(i+1);
+        const auto components=std::uint8_t(i==1?3:1);
+        specs.push_back({id,components});
+        const ConstFieldView view{data.data()+offset,local,{},components,nx,nx*ny,cells,0,id,step,id,1};
+        fields.push_back({names[i],view,step});
+        offset+=cells*components;
+      }
+      RuntimeServiceCapacity capacity[5];
+      const auto stage_bytes=1024*1024+5*(nx+2)*(ny+2)*(nz+2)*(columns+6)*sizeof(double);
+      for(unsigned i=0;i<5;++i)
+        capacity[i]={static_cast<RuntimeServiceKind>(i),static_cast<StageId>(i+1),
+                     data.size()*sizeof(double),stage_bytes,64};
+      status=IoServicePlan::compile({specs.data(),specs.size()},{capacity,5},cells,plan);
+      if(!status) return status;
     }
-    RuntimeServiceCapacity capacity[5];
-    const auto stage_bytes=1024*1024+5*(nx+2)*(ny+2)*(nz+2)*(columns+6)*sizeof(double);
-    for(unsigned i=0;i<5;++i)
-      capacity[i]={static_cast<RuntimeServiceKind>(i),static_cast<StageId>(i+1),
-                   data.size()*sizeof(double),stage_bytes,64};
-    auto status=IoServicePlan::compile({specs.data(),specs.size()},{capacity,5},cells,plan);
-    if(!status) return status;
     GasRecovery q;
     for(std::size_t i=0;i<cells;++i) {
       if(c.grid.solid(i)) continue; // fields remain zero in the solid
@@ -125,6 +128,7 @@ Status write_gas_fields(GasRun& a,const ApplicationRunOptions& options,Applicati
     return output.prepare(a,report.accepted_steps);
   },&report.io_failure);
   if(!status) return status;
+  if(a.blocks) return write_block_fields(a,options,report,output.names,output.data);
   status=output.contacts(a.input.grid);
   if(!status) return status;
   CommittedOutputSnapshot snapshot{&a.geometry,a.patch,a.input.identity,output.plan.fingerprint(),

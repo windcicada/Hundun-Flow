@@ -65,7 +65,7 @@
 | [`src/app_evidence_detail.cpp`](../src/app_evidence_detail.cpp) | 按实际速度或已提交面通量计算运行报告中的 CFL。 | [`runtime_committed_cfl`](../src/app_evidence_detail.cpp#L81)、[`runtime_advective_cfl`](../src/app_evidence_detail.cpp#L123) |
 | [`src/app_evidence_detail.hpp`](../src/app_evidence_detail.hpp) | 声明运行 CFL 的几种口径和证据行编码接口。 | [`runtime_committed_cfl`](../src/app_evidence_detail.hpp#L15)、[`runtime_encode_evidence_line`](../src/app_evidence_detail.hpp#L28) |
 | [`src/app_failure_report.cpp`](../src/app_failure_report.cpp) | 将数值故障与步末提交错误分别写入故障报告。 | [`write_numerical_failure`](../src/app_failure_report.cpp#L36)、[`write_step_completion_failure`](../src/app_failure_report.cpp#L11) |
-| [`src/app_prepare.cpp`](../src/app_prepare.cpp) | 准备独立算例目录，写出物理配置和运行控制，并调用原生读入校验。 | [`prepare_case`](../src/app_prepare.cpp#L311) |
+| [`src/app_prepare.cpp`](../src/app_prepare.cpp) | 准备独立算例目录，写出物理配置和运行控制，并调用原生读入校验。 | [`prepare_case`](../src/app_prepare.cpp#L319) |
 | [`src/app_init_gas_detail.hpp`](../src/app_init_gas_detail.hpp) | 冷启动时按区域求气相状态，并按网格所有权和周期性填充各时层。 | [`InitialBoxes`](../src/app_init_gas_detail.hpp#L78) |
 | [`src/app_gas.cpp`](../src/app_gas.cpp) | 准备气相库并广播机理标识，分别供恒压绝热反应器和定温定密度批次使用。 | [`run_gas`](../src/app_gas.cpp#L316)、[`load_rates`](../src/app_gas.cpp#L247) |
 | [`src/app_identity.cpp`](../src/app_identity.cpp) | 收集构建来源并计算运行程序及输入资料的身份摘要。 | [`runtime_candidate_identity`](../src/app_identity.cpp#L401)、[`runtime_sha256_fingerprint`](../src/app_identity.cpp#L369) |
@@ -613,10 +613,10 @@
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
 | [`src/io_case_material.cpp`](../src/io_case_material.cpp) | 直接从已指定的机理导入物性或读取常规热物性表。 | [`read_case_material`](../src/io_case_material.cpp#L14) |
-| [`src/io_combustor.cpp`](../src/io_combustor.cpp) | 按机理和单位绑定流股、初态、面角色和网格尺寸。 | [`read_setup`](../src/io_combustor.cpp#L551) |
-| [`src/io_combustor_detail.hpp`](../src/io_combustor_detail.hpp) | 统一新建燃烧算例的物理输入。 | [`struct Setup`](../src/io_combustor_detail.hpp#L181) |
+| [`src/io_combustor.cpp`](../src/io_combustor.cpp) | 按机理和单位绑定流股、初态、面角色和网格尺寸。 | [`read_setup`](../src/io_combustor.cpp#L591) |
+| [`src/io_combustor_detail.hpp`](../src/io_combustor_detail.hpp) | 统一新建燃烧算例的物理输入。 | [`struct Setup`](../src/io_combustor_detail.hpp#L197) |
 | [`src/io_deck_detail.hpp`](../src/io_deck_detail.hpp) | 用可往返精度写出坐标和质量分数。 | [`fractions`](../src/io_deck_detail.hpp#L73) |
-| [`src/io_density_case.cpp`](../src/io_density_case.cpp) | 将通用输入转换为守恒变量所需的初态与特征边界。 | [`write_density`](../src/io_density_case.cpp#L26) |
+| [`src/io_density_case.cpp`](../src/io_density_case.cpp) | 将通用输入转换为守恒变量所需的初态与特征边界。 | [`write_density`](../src/io_density_case.cpp#L58) |
 | [`src/io_pressure_case.cpp`](../src/io_pressure_case.cpp) | 按相同流股和网格准备压力基开域算例及反应源。 | [`write_pressure`](../src/io_pressure_case.cpp#L97) |
 | [`src/io_visit_detail.hpp`](../src/io_visit_detail.hpp) | 统一 VisIt 字段名及组分清单映射，原生写出和建例时共用。 | [`visit_field_name`](../src/io_visit_detail.hpp#L16) |
 | [`src/evap_heat_detail.hpp`](../src/evap_heat_detail.hpp) | 计算蒸气与液体的比焓差及其温度导数。 | [`PhaseHeat`](../src/evap_heat_detail.hpp#L10) |
@@ -625,7 +625,7 @@
 | [`src/io_spray_rows_detail.hpp`](../src/io_spray_rows_detail.hpp) | 将已接受的喷射器计数和液滴状态按相同列写入分区文件。 | [`SprayTables`](../src/io_spray_rows_detail.hpp#L14) |
 | [`src/spray_cell.cpp`](../src/spray_cell.cpp) | 把已恢复的单元载气状态交给共用气膜模型和液滴积分器。 | [`advance_cell_film`](../src/spray_cell.cpp#L58) |
 | [`src/mesh_plane_detail.hpp`](../src/mesh_plane_detail.hpp) | 按两端一致的节点精度查找直角网格面。 | [`mesh_plane`](../src/mesh_plane_detail.hpp#L14) |
-| [`src/io_ports_detail.hpp`](../src/io_ports_detail.hpp) | 共享的已接受端口面积、双向流量、动量、总能和组分输运。 | [`write_port_flows`](../src/io_ports_detail.hpp#L21) |
+| [`src/io_ports_detail.hpp`](../src/io_ports_detail.hpp) | 共享的已接受端口面积、双向流量、动量、总能和组分输运。 | [`write_port_flows`](../src/io_ports_detail.hpp#L23) |
 | [`src/mesh_mask_detail.hpp`](../src/mesh_mask_detail.hpp) | 流固标记的三维形状、取值和线性下标。 | [`valid_marker`](../src/mesh_mask_detail.hpp#L20) |
 | [`src/io_obstacles.cpp`](../src/io_obstacles.cpp) | 将实体范围或外部标记转成共同壁面输入，检查流体连通性。 | [`prepare_obstacles`](../src/io_obstacles.cpp#L135) |
 | [`src/io_internal_inlets.cpp`](../src/io_internal_inlets.cpp) | 按全局流体侧面读取内壁和供气分区，将各区总流量按湿面积分配给不同方向。 | [`read_face_zones`](../src/io_internal_inlets.cpp#L13)、[`prepare_internal_inlets`](../src/io_internal_inlets.cpp#L41) |
@@ -635,9 +635,13 @@
 | [`src/io_exchange_detail.hpp`](../src/io_exchange_detail.hpp) | 汇总接受步气相物种输运、相间交换和化学增量，统一质量单位和时层。 | [`write_species_step`](../src/io_exchange_detail.hpp#L24) |
 | [`src/thermo_diffusion_detail.hpp`](../src/thermo_diffusion_detail.hpp) | 按施密特数或机理给出组分扩散，统一质量分数插值、摩尔梯度、压扩散和质量修正。 | [`schmidt_coefficient`](../src/thermo_diffusion_detail.hpp#L18) |
 | [`src/io_case_inputs.cpp`](../src/io_case_inputs.cpp) | 生成与核对两种求解器的物理输入记录，并在输出前写入运行目录。 | [`check_case_inputs`](../src/io_case_inputs.cpp#L78) |
+| [`src/io_block_files_detail.hpp`](../src/io_block_files_detail.hpp) | 记录外部网格、顶点与表面文件身份。 | [`BlockFiles`](../src/io_block_files_detail.hpp#L12) |
+| [`src/io_block_plan.cpp`](../src/io_block_plan.cpp) | 从密度基输入绑定开口类型与物理状态，逐区核验网格文件。 | [`read_block_plan`](../src/io_block_plan.cpp#L82)、[`BlockPlan::matches`](../src/io_block_plan.cpp#L121) |
+| [`src/io_block_plan_detail.hpp`](../src/io_block_plan_detail.hpp) | 把几何来源与物理区配置交给运行时。 | [`BlockPlan`](../src/io_block_plan_detail.hpp#L9) |
 | [`src/io_mesh_blocks.cpp`](../src/io_mesh_blocks.cpp) | 将原生分区顶点、流固标记和显式传递区间映射到共用物理网格。 | [`read_blocks`](../src/io_mesh_blocks.cpp#L97) |
 | [`src/io_mesh_blocks_detail.hpp`](../src/io_mesh_blocks_detail.hpp) | 将中心雅可比诊断与双精度积分体积分开保存。 | [`Mesh`](../src/io_mesh_blocks_detail.hpp#L10) |
-| [`src/io_mixture.cpp`](../src/io_mixture.cpp) | 按机理元素组成、燃料和氧化剂端点及给定当量比配气。 | [`prepare_mixtures`](../src/io_mixture.cpp#L81) |
+| [`src/io_markers.cpp`](../src/io_markers.cpp) | 从工程输入读取分区顶点和标记组，保留相对路径及内容摘要。 | [`prepare_blocks`](../src/io_markers.cpp#L76) |
+| [`src/io_mixture.cpp`](../src/io_mixture.cpp) | 按机理元素组成、燃料和氧化剂端点及给定当量比配气。 | [`prepare_mixtures`](../src/io_mixture.cpp#L89) |
 | [`src/chem_stoich_detail.hpp`](../src/chem_stoich_detail.hpp) | 按同一 C/H/O 约定给出单位质量的氧原子需求量。 | [`oxygen_demand`](../src/chem_stoich_detail.hpp#L11) |
 | [`src/io_initial_field.cpp`](../src/io_initial_field.cpp) | 核对逐单元气相初值的网格、物种、状态文件和来源。 | [`prepare_initial_field`](../src/io_initial_field.cpp#L16) |
 | [`src/io_initial_profile.cpp`](../src/io_initial_profile.cpp) | 按球形或环形剖面与流股配比生成两条路径共用的逐格气相初值与能量库存。 | [`prepare_profile`](../src/io_initial_profile.cpp#L86) |
@@ -648,6 +652,8 @@
 | [`src/supersonic_drops.cpp`](../src/supersonic_drops.cpp) | 从流动子步接收气相，沉积气液交换并累计实际积分量。 | [`GasDrops::prepare`](../src/supersonic_drops.cpp#L116) |
 | [`src/io_supersonic_drops.cpp`](../src/io_supersonic_drops.cpp) | 固定网格密度基液滴的分区输出和历史恢复。 | [`restore_gas_drops`](../src/io_supersonic_drops.cpp#L26) |
 | [`src/bc_swirl_detail.hpp`](../src/bc_swirl_detail.hpp) | 在两个求解器的入口面中心共用旋流方向，保留法向供量。 | [`inlet_direction`](../src/bc_swirl_detail.hpp#L31) |
+| [`src/bc_markers.cpp`](../src/bc_markers.cpp) | 选择原标记的有效面元，按全域通气面积分配单一供量。 | [`Selection::bind`](../src/bc_markers.cpp#L9) |
+| [`src/bc_markers_detail.hpp`](../src/bc_markers_detail.hpp) | 物理区、层数条件、面元状态和供量。 | [`Zone`](../src/bc_markers_detail.hpp#L14)、[`Selection`](../src/bc_markers_detail.hpp#L29) |
 | [`src/bc_oriented_detail.hpp`](../src/bc_oriented_detail.hpp) | 将一般外法向开口状态和供给方向变换到局部坐标，返回全局动量通量。 | [`oriented_port`](../src/bc_oriented_detail.hpp#L15) |
 | [`src/bc_solid_detail.hpp`](../src/bc_solid_detail.hpp) | 定义内壁热条件、面键和法向分子导热。 | [`wall_conduction`](../src/bc_solid_detail.hpp#L46) |
 | [`src/bc_solid.cpp`](../src/bc_solid.cpp) | 核对定温接触面、分区归属和面积。 | [`WallMap::read`](../src/bc_solid.cpp#L70) |
@@ -689,7 +695,9 @@
 | [`src/io_coast_visit_detail.hpp`](../src/io_coast_visit_detail.hpp) | 定义 COAST 可视化通道及分块完成后的索引发布接口。 | [`CoastVisit`](../src/io_coast_visit_detail.hpp#L16)、[`write_coast_visit_index`](../src/io_coast_visit_detail.hpp#L45) |
 | [`src/io_evidence.cpp`](../src/io_evidence.cpp) | 编码运行核验记录并追加到证据文件。 | [`EvidenceWriter::append`](../src/io_evidence.cpp#L1334)、[`detail::runtime_encode_evidence_line`](../src/io_evidence.cpp#L1299) |
 | [`src/io_gas_detail.hpp`](../src/io_gas_detail.hpp) | 定义变物种数状态、历史和随机流的原生存档清单与读回校验。 | [`gas_history`](../src/io_gas_detail.hpp#L43)、[`restore_gas`](../src/io_gas_detail.hpp#L18) |
-| [`src/io_legacy.cpp`](../src/io_legacy.cpp) | 按已有 VisIt 输出协议组织字段和文件。 | [`VisitWriter::write_legacy`](../src/io_legacy.cpp#L31) |
+| [`src/io_block_fields.cpp`](../src/io_block_fields.cpp) | 用真实顶点写分区结构网格，守恒状态与气固标记写在单元上。 | [`write_block_fields`](../src/io_block_fields.cpp#L60) |
+| [`src/io_legacy_frame_detail.hpp`](../src/io_legacy_frame_detail.hpp) | 共用大端标量、VisIt 时间索引校验和帧提交。 | [`frame`](../src/io_legacy_frame_detail.hpp#L26)、[`publish`](../src/io_legacy_frame_detail.hpp#L70) |
+| [`src/io_legacy.cpp`](../src/io_legacy.cpp) | 按已有 VisIt 输出协议组织字段和文件。 | [`VisitWriter::write_legacy`](../src/io_legacy.cpp#L17) |
 | [`src/io_monitor.cpp`](../src/io_monitor.cpp) | 将监视量追加到运行监视文件。 | [`MonitorWriter::append`](../src/io_monitor.cpp#L18) |
 | [`src/io_output_detail.hpp`](../src/io_output_detail.hpp) | 核查可写出的状态快照，协调文件写入和各进程状态。 | [`validate_output_snapshot`](../src/io_output_detail.hpp#L73)、[`output_collective_status`](../src/io_output_detail.hpp#L122) |
 | [`src/io_release_detail.hpp`](../src/io_release_detail.hpp) | 预检发布机理、物理档案时钟及资源依赖。 | [`Config`](../src/io_release_detail.hpp#L27)、[`headers`](../src/io_release_detail.hpp#L156)、[`diagnostic`](../src/io_release_detail.hpp#L275) |
@@ -746,8 +754,11 @@
 | [`src/app_amrex_view.cpp`](../src/app_amrex_view.cpp) | 离线读回多层绘图档，按样本重建反应源，向旧 VisIt 读取器输出基础网格投影或按最细间距保留有效格状态，另按坐标取样。 | `View::frame` |
 | [`src/io_amrex.cpp`](../src/io_amrex.cpp) | 层级守恒库存与输出。 | `GasHierarchy::write` |
 | [`src/mesh_block_detail.hpp`](../src/mesh_block_detail.hpp) | 有效区、存储步幅、规则块几何和守恒场登记。 | `MeshBlock`、`gas_fields` |
+| [`src/supersonic_blocks.cpp`](../src/supersonic_blocks.cpp) | 在共点多块网格上由一个所有者提交守恒面通量，按真实体积作反应和 RK 更新。 | [`derivative`](../src/supersonic_blocks.cpp#L62)、[`advance_blocks`](../src/supersonic_blocks.cpp#L193) |
+| [`src/supersonic_blocks_detail.hpp`](../src/supersonic_blocks_detail.hpp) | 湿格守恒状态与带邻层几何的映射，分开已接受解和试算缓存。 | [`BlockRun`](../src/supersonic_blocks_detail.hpp#L31) |
 | [`src/supersonic_stage_detail.hpp`](../src/supersonic_stage_detail.hpp) | 物理时间、RK 权重、局部波速与重试条件。 | `gas_stage`、`gas_rate` |
 | [`include/supersonic_step.hpp`](../include/supersonic_step.hpp) | 提供规则块推进、步长、边界收支和回退报告。 | [`GasStepper`](../src/supersonic_step.cpp) |
+| [`src/app_blocks.cpp`](../src/app_blocks.cpp) | 校验分区身份、气相布局和实际开口面积，接回统一时间循环。 | [`initialize_blocks`](../src/app_blocks.cpp#L73) |
 | [`src/app_supersonic.cpp`](../src/app_supersonic.cpp) | 从正式入口推进可压缩气体，整步接受后调度日志、恢复文件和场输出。 | [`run_supersonic`](../src/app_supersonic.cpp) |
 | [`src/bc_characteristic_detail.hpp`](../src/bc_characteristic_detail.hpp) | 由内侧状态、总焓和特征方向求边界迹值。 | `point::boundary` |
 | [`src/bc_wall_detail.hpp`](../src/bc_wall_detail.hpp) | 按热力学表构造膨胀波及压缩波的壁面法向力。 | `point::wall` |
@@ -760,7 +771,7 @@
 | [`src/discrete_inline_detail.hpp`](../src/discrete_inline_detail.hpp) | 单点内核的编译限定与标量比较。 | `HUNDUN_POINT` |
 | [`src/discrete_flux_detail.hpp`](../src/discrete_flux_detail.hpp) | 已绑定热力学表的 HLLC、HLLE 和低速压力修正。 | `point::flux` |
 | [`src/discrete_trace_detail.hpp`](../src/discrete_trace_detail.hpp) | 按给定物性重构界面状态，限制全部物种。 | `point::trace` |
-| [`src/supersonic_metric_detail.hpp`](../src/supersonic_metric_detail.hpp) | 沿三维有向面的外法向计算无黏气体通量，回传守恒率和声学谱半径。 | [`inviscid`](../src/supersonic_metric_detail.hpp#L34)、[`Signal`](../src/supersonic_metric_detail.hpp#L65) |
+| [`src/supersonic_metric_detail.hpp`](../src/supersonic_metric_detail.hpp) | 沿三维有向面的外法向计算无黏气体通量，回传守恒率和声学谱半径。 | [`inviscid`](../src/supersonic_metric_detail.hpp#L34)、[`Signal`](../src/supersonic_metric_detail.hpp#L69) |
 | [`src/supersonic_recover_detail.hpp`](../src/supersonic_recover_detail.hpp) | 用同一总能括区间和温度容差恢复状态。 | `point::recover` |
 | [`src/discrete_hllc.cpp`](../src/discrete_hllc.cpp) | 沿单位法向计算 HLLC 与 HLLE，检查星区热力学状态。 | [`gas_flux`](../include/supersonic_flux.hpp) |
 | [`src/discrete_muscl.cpp`](../src/discrete_muscl.cpp) | 限制声学、接触、切向与组分斜率，缩减无效重构。 | [`muscl_trace`](../src/supersonic_face_detail.hpp) |

@@ -303,6 +303,9 @@ set(hundun_solver_sources
   ${hundun_deck_io}
   src/app_mesh.cpp
   src/io_mesh_blocks.cpp
+  src/bc_markers.cpp
+  src/io_markers.cpp
+  src/io_block_plan.cpp
   src/mpi_face.cpp
   src/app_run.cpp
   src/io_case_inputs.cpp
@@ -429,6 +432,9 @@ set(hundun_solver_sources
   src/io_supersonic_restart.cpp
   src/io_supersonic_layout.cpp
   src/io_supersonic_output.cpp
+  src/io_block_fields.cpp
+  src/app_blocks.cpp
+  src/supersonic_blocks.cpp
   src/io_supersonic_balance.cpp
   src/io_supersonic_profile.cpp
   src/turb_vreman.cpp

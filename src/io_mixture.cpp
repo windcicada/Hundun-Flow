@@ -64,10 +64,18 @@ void prepare_fuels(Setup& s) {
     sources.inlets.push_back({state.stream, face, patch});
     sources.species.insert(sources.species.end(), active.begin(), active.end());
   };
-  for (unsigned i=0; i<s.faces.size(); ++i)
-    if (s.faces[i].kind==Port::inlet && s.faces[i].background_active) add(s.faces[i].state,i,0);
-  for (std::size_t i=0; i<s.patches.size(); ++i)
-    add(s.patches[i].state,s.patches[i].face,i+1);
+  // Marker blocks use the same supply table but no Cartesian backgrounds.
+  if (s.blocks) {
+    for (std::size_t i=0;i<s.blocks->zones.size();++i) {
+      const auto& z=s.blocks->zones[i];
+      if (z.kind==Port::inlet) add(z.state,6,i+1);
+    }
+  } else {
+    for (unsigned i=0; i<s.faces.size(); ++i)
+      if (s.faces[i].kind==Port::inlet && s.faces[i].background_active) add(s.faces[i].state,i,0);
+    for (std::size_t i=0; i<s.patches.size(); ++i)
+      add(s.patches[i].state,s.patches[i].face,i+1);
+  }
   auto& species = sources.species;
   if (s.spray && s.spray->combustible &&
       std::find(species.begin(),species.end(),s.spray->vapor)==species.end()) {

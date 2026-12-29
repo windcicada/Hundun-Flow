@@ -10,6 +10,7 @@
 | COAST 结构网格 | [原始输入](../src/io_coast_case.cpp) 和 [物理状态恢复](../src/io_coast_start.cpp) 根据原案例文件构建分区。已有分区集用 [二进制入口](../src/io_coast_input.cpp)。两条路径汇入 [run_coast](../src/app_coast.cpp)。 |
 | 总能分层网格 | [层级调度](../src/mesh_amrex.cpp)管理全层试算、接受和回滚。可选 CPU 与单卡实现共享物理时刻、覆盖和恢复规则。多层状态只由层级对象推进。 |
 | 多层结果读回 | [amr_view](../src/app_amrex_view.cpp)只读已接受的绘图档，复用物性和固定格可视化写出，最细层采样与基础格投影分别标记。 |
+| 共点多块气相 | [物理区与面积](../src/bc_markers.cpp)按原分区标记选择通流面。[块推进](../src/supersonic_blocks.cpp)按实际体积、分区唯一面通量与共用化学积分更新，接入同一窗口、收支、VisIt 和恢复调度。见[分区入口](combustor.md#将分区标记用于气相推进)。 |
 | 密度基气相 | [run_supersonic](../src/app_supersonic.cpp) 使用[总能守恒状态与时间推进](../src/supersonic_step.cpp)。边界和存档按[密度基配置](schemes.md#gas-run)处理。 |
 | 单卡常驻 | 完整程序和[专用程序入口](../src/app_cuda.cpp)经 [run_coast](../src/app_coast.cpp) 调用 [GasRun::advance](../src/app_resident.cpp)，与 CPU 共用读档和输出调度。 |
 | 新建工程算例 | [prepare_case](../src/app_prepare.cpp) 读取[物理输入](combustor.md)，将共享状态交给各自的输入适配器并调用现有原生校验。旧档仍由原入口恢复。 |

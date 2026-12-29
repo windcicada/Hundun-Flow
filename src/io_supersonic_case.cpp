@@ -245,7 +245,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       yyjson_read(input.data(),input.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   if(!root || has_duplicate_keys(root,0) ||
-     !gas_keys(root,{"solver","units","scheme","time_integrator","amr","cfl","cells","length_m","area_m2","axes_file","origin_m",
+     !gas_keys(root,{"solver","units","scheme","time_integrator","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
                  "turbulence","velocity_file","solids","fluid_marker","wall_zones","inlet_faces","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
      (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed") || string_value(root,"units")!="SI" ||
@@ -281,6 +281,15 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   identity.text(input);
   const auto status=material(root,dir,c,identity);
   if(!status) return status;
+  if(yyjson_obj_get(root,"blocks")) {
+#ifdef HUNDUN_AMREX_RUNNER
+    return kCase;
+#else
+    if(!read_block_plan(root,dir,c)) return kCase;
+    c.identity=identity.finish();
+    return {};
+#endif
+  }
   if(!gas_mesh(root,c)) return {StatusCode::invalid_case,860U};
   if(yyjson_obj_get(root,"axes_file")) {
 #if defined(HUNDUN_AMREX_RUNNER)

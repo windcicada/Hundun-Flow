@@ -13,6 +13,7 @@
 
 #include <array>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -92,7 +93,10 @@ struct GasMeshPlan {
   int ratio(int n) const {return n>1?subcells.ratio:1;}
 };
 
+struct BlockPlan;
+
 struct GasCase {
+  std::shared_ptr<BlockPlan> blocks;
   GasMeshPlan amr;
   std::optional<SpraySpec> drops;
   int vapor() const noexcept { return drops ? vapor_slot : amr.spray.vapor; }
@@ -172,8 +176,13 @@ struct GasLedger {
 
 class GasHierarchy;
 class GasDrops;
+struct BlockRun;
 struct GasRun {
   std::shared_ptr<GasHierarchy> hierarchy;
+  std::shared_ptr<BlockRun> blocks;
+  // Compact wet-cell ordering on native hexahedral blocks.
+  std::vector<double> volumes;
+  std::uint64_t wet_identity{};
   std::shared_ptr<GasDrops> drops;
   bool trace{};
   MPI_Comm comm{MPI_COMM_NULL};
@@ -194,6 +203,10 @@ struct GasRun {
 };
 
 Status read_gas_case(const std::filesystem::path& root, GasCase& input);
+Status initialize_blocks(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&);
+Status advance_blocks(GasRun&,double ceiling);
+Status write_block_fields(const GasRun&,const ApplicationRunOptions&,ApplicationRunReport&,
+                          const std::vector<std::string>&,const std::vector<double>&);
 Status initialize_gas(GasRun& run,const std::filesystem::path* field=nullptr);
 Status initialize_gas_drops(GasRun&,const std::filesystem::path&);
 Status write_gas_drops(GasRun&,const std::filesystem::path&,ApplicationRunReport&);
@@ -211,6 +224,8 @@ bool read_orifice(yyjson_val*,GasCase&);
 bool gas_keys(yyjson_val* obj,std::initializer_list<std::string_view> allowed);
 bool gas_regions(yyjson_val* root,GasCase& input);
 bool gas_ports(yyjson_val* root,GasCase& input);
+bool read_gas_state(yyjson_val*,const GasCase&,GasRegion&,GasFace*,std::vector<double>*);
+bool read_block_plan(yyjson_val*,const std::filesystem::path&,GasCase&);
 Status bind_gas_ports(GasRun& run);
 bool gas_mesh(yyjson_val* root,GasCase& input);
 bool gas_channel(yyjson_val* list,GasCase& input);

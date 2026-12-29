@@ -269,6 +269,11 @@ bool gas_regions(Value root,GasCase& c) {
   return true;
 }
 
+bool read_gas_state(Value obj,const GasCase& c,GasRegion& region,GasFace* trace,
+                    std::vector<double>* storage) {
+  return state(obj,c,region,trace,storage);
+}
+
 bool gas_ports(Value root,GasCase& c) {
   if(!boundaries(yyjson_obj_get(root,"boundaries"),c) ||
      !solid_inlets(yyjson_obj_get(root,"solids"),c)) return false;

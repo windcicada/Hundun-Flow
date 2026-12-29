@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "app_identity_detail.hpp"
+#include "io_case_json_detail.hpp"
+#include "io_coast_grid_detail.hpp"
+#include "io_deck_detail.hpp"
+
+#include <climits>
+#include <set>
+#include <stdexcept>
+
+namespace hundun::detail::combustor {
+namespace {
+using namespace case_input;
+using Value=yyjson_val*;
+
+void check(bool valid,const std::string& why) {
+  if(!valid) throw std::invalid_argument(why);
+}
+
+std::string text(Value object,const char* key) {
+  auto v=string_value(object,key);
+  check(v && !v->empty() && v->find_first_of("\r\n\t")==std::string_view::npos &&
+        v->find('\0')==std::string_view::npos,"invalid block "+std::string(key));
+  return std::string(*v);
+}
+
+std::string digest(const Path& file) {
+  RuntimeSha256Digest sha{};
+  check(runtime_sha256_file(file,sha),"cannot fingerprint "+file.string());
+  return sha.data();
+}
+
+void zones(Value obj,Setup& s) {
+  auto* list=yyjson_obj_get(obj,"zones");
+  check(object_has_exact_keys(obj,{"remainder","zones"}) &&
+        string_value(obj,"remainder")=="slip" && yyjson_is_arr(list),
+        "block boundaries require zones and explicit slip remainder");
+  std::set<int> used;
+  std::set<std::string> names;
+  std::size_t i{},n{};
+  Value item{};
+  yyjson_arr_foreach(list,i,n,item) {
+    auto& z=s.blocks->zones.emplace_back();
+    z.name=text(item,"name");
+    auto* ids=yyjson_obj_get(item,"markers");
+    check(z.name!="walls" && names.insert(z.name).second && yyjson_is_arr(ids) && yyjson_arr_size(ids),
+          "expected unique zone name and native markers");
+    std::size_t j{},m{};
+    Value id{};
+    yyjson_arr_foreach(ids,j,m,id) {
+      check(yyjson_is_int(id) && (!yyjson_is_uint(id) || yyjson_get_uint(id)<=INT_MAX) &&
+            yyjson_get_sint(id)>=INT_MIN && yyjson_get_sint(id)!=-100 &&
+            used.insert(int(yyjson_get_sint(id))).second,"invalid or duplicate physical marker");
+      z.markers.push_back(int(yyjson_get_sint(id)));
+    }
+    auto type=text(item,"type");
+    const bool inlet=type=="inlet";
+    const char* key=inlet?"state":"backflow";
+    check((inlet || type=="pressure_outlet") &&
+          only_keys(item,{"name","markers","layers","type",key}),"invalid block port "+z.name);
+    if(auto* v=yyjson_obj_get(item,"layers")) {
+      check(yyjson_is_uint(v) && (yyjson_get_uint(v)==1 || yyjson_get_uint(v)==2),
+            "layers must be 1 or 2");
+      z.layers=int(yyjson_get_uint(v));
+    }
+    z.kind=inlet?Port::inlet:Port::pressure_outlet;
+    auto* state=yyjson_obj_get(item,key);
+    check(yyjson_is_obj(state),"missing state at "+z.name);
+    z.state=marker_state(state,s,z.name,z.kind);
+    z.normal=string_value(state,"direction")=="normal";
+  }
+}
+
+}  // namespace
+
+void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
+  check(!s.pressure_based && only_keys(root,{"units","solver","mechanism","chemistry","mesh",
+        "streams","initial","boundaries","transport","run"}),
+        "fixed partitioned grids require the inviscid density gas controls");
+  s.density_scheme="hllc";
+  auto* obj=yyjson_obj_get(root,"mesh");
+  const bool surface=yyjson_obj_get(obj,"stl_z_mm");
+  check(surface ? object_has_exact_keys(obj,{"decomp","stl_z_mm"}) :
+        (object_has_exact_keys(obj,{"decomp","all_fluid"}) && yyjson_is_true(yyjson_obj_get(obj,"all_fluid"))),
+        "block mesh requires decomp and stl_z_mm or explicit all_fluid");
+  auto& f=s.blocks.emplace().files;
+  zones(yyjson_obj_get(root,"boundaries"),s);
+  auto link=[&](const Path& path) {
+    // Keep logical symlink paths. Moving the complete parent directory
+    // with its sources preserves the relative references.
+    const auto p=std::filesystem::absolute(path).lexically_normal();
+    const auto rel=p.lexically_relative(std::filesystem::absolute(stage).lexically_normal());
+    return rel.empty()?p:rel;
+  };
+  f.decomp=dir/text(obj,"decomp");
+  const auto layout=read_coast_decomp(f.decomp);
+  f.config=digest(f.decomp/"config");
+  for(std::size_t i=0;i<layout.owned.size();++i) f.vertices.push_back(digest(f.grid(int(i))));
+  f.decomp=link(f.decomp);
+  if(surface) {
+    f.surface=dir/text(obj,"stl_z_mm");
+    f.stl=digest(f.surface);
+    f.surface=link(f.surface);
+  }
+}
+
+void marker_metadata(std::ostream& out,const Setup& s) {
+  out<<R"(,"startup":{"stream":)"<<quote(s.initial.stream)
+     <<R"(,"temperature_k":)"<<s.initial.temperature
+     <<R"(,"pressure_pa":)"<<s.initial.pressure
+     <<R"(,"velocity_m_s":)";
+  triple(out,s.initial.velocity);
+  out<<R"(,"density_kg_m3":)"<<s.startup.density
+     <<R"(,"inventory":"parallel"},"boundaries":{"remainder":"slip","zones":[)";
+  bool first=true;
+  for(const auto& z:s.blocks->zones) {
+    out<<(first?"":",")<<R"({"name":)"<<quote(z.name)<<R"(,"stream":)"<<quote(z.state.stream)
+       <<R"(,"type":)"<<quote(z.kind==Port::inlet?"inlet":"pressure_outlet")
+       <<R"(,"layers":)"<<z.layers<<R"(,"markers":[)";
+    for(std::size_t i=0;i<z.markers.size();++i) out<<(i?",":"")<<z.markers[i];
+    out<<']';
+    if(z.state.supply) out<<R"(,"target_kg_s":)"<<z.state.supply->rate_kg_s;
+    out<<'}';
+    first=false;
+  }
+  out<<"]}";
+}
+
+}  // namespace hundun::detail::combustor

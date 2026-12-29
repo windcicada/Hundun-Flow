@@ -11,7 +11,8 @@ class GasReaction {
   static constexpr double minimum_k=600., maximum_k=3200.;
   Status prepare(const GasMechanism& model,GasTolerances controls);
   Status integrate(const SupersonicGas& gas,const GasGrid& grid,const GasConserved* source,
-                   GasConserved* target,std::size_t count,double dt,GasStepReport& step) noexcept;
+                   GasConserved* target,std::size_t count,double dt,GasStepReport& step,
+                   Span<const double> volumes={}) noexcept;
   // Optional net source per species, including the closure, in kg/(m3 s).
   Status heat_rate(const SupersonicGas& gas,const GasPrimitive& q,double& watts_m3,
                    Span<double> net={}) const noexcept;

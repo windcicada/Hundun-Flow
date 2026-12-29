@@ -8,6 +8,7 @@
 #include "supersonic_case_detail.hpp"
 #include "data_case_hash_detail.hpp"
 #include "io_gas_field_detail.hpp"
+#include "io_block_plan_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -31,7 +32,7 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
        !std::isfinite(ceiling) || ceiling<0.) return kControl;
     const auto loaded=read_gas_case(options.case_root,c);
     if(loaded && !options.initial_field.empty() &&
-       (c.amr.block || !c.velocity_file.empty() || c.phase.empty() || c.regions.size()!=1))
+       (c.blocks || c.amr.block || !c.velocity_file.empty() || c.phase.empty() || c.regions.size()!=1))
       return kControl;
     return loaded;
   });
@@ -49,7 +50,7 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
      MPI_Allreduce(MPI_IN_PLACE,&ceiling,1,MPI_DOUBLE,MPI_MIN,comm)!=MPI_SUCCESS)) return kMpi;
   if(lo!=hi) return kControl;
   const auto cells=c.mesh.exact_cells;
-  if(cells.x==1 && cells.y==1 && cells.z==1 && (run.size!=1 ||
+  if(!c.blocks && cells.x==1 && cells.y==1 && cells.z==1 && (run.size!=1 ||
      (ceiling==std::numeric_limits<double>::max() && !(options.end_time>0.)))) return kControl;
   if(c.control.acoustic && !options.end_time && ceiling==std::numeric_limits<double>::max())
     return kControl;
@@ -77,6 +78,9 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   }
   report.product=c.identity;
   report.failure_phase=ApplicationFailurePhase::product_compile;
+#ifndef HUNDUN_AMREX_RUNNER
+  if(c.blocks) return initialize_blocks(run,options,report);
+#endif
   if(c.amr.block) {
 #if defined(HUNDUN_AMREX)
     return initialize_amrex(run,options,report);
@@ -252,7 +256,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
   auto& c=run.input;
   const auto& root=options.run_directory;
 #if !defined(HUNDUN_AMREX_RUNNER)
-  if(!c.patches.empty() || options.diagnostics_interval)
+  if(!c.blocks && (!c.patches.empty() || options.diagnostics_interval))
     c.grid.port_count=6+c.patches.size();
 #endif
   std::array<int,2> requests{};
@@ -266,7 +270,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     timer.phase(2);
     c.control.time_s=t;
     GasStepLimit limit;
-    const bool observe=trace && !run.hierarchy && !c.control.acoustic;
+    const bool observe=trace && !run.hierarchy && !run.blocks && !c.control.acoustic;
     auto result=
 #if defined(HUNDUN_AMREX)
       run.hierarchy?advance_amrex(run,cap,report.accepted_steps+1):
@@ -274,6 +278,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
 #if defined(HUNDUN_AMREX_RUNNER)
       kControl;
 #else
+      run.blocks?advance_blocks(run,cap):
       run.stepper.advance(c.gas,c.grid,c.control,run.view(),cap,run.step,observe?&limit:nullptr);
 #endif
     if(!result) return result;
@@ -315,7 +320,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
 #if defined(HUNDUN_AMREX_RUNNER)
       return kControl;
 #else
-      if(c.grid.surface_budget && options.diagnostics_interval &&
+      if((run.blocks || c.grid.surface_budget) && options.diagnostics_interval &&
          (due.diagnostics || report.accepted_steps==1) && run.step.dt>0.) {
         report.failure_phase=ApplicationFailurePhase::screen;
         result=write_gas_residual(run,options,report);
@@ -349,10 +354,14 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
           run.step.dt,"rk_mean",c.transport.internal.zones,report.io_failure);
     }
     if(result && c.grid.port_count &&
-       (due.diagnostics || (!c.patches.empty() && due.visit))) {
+       (due.diagnostics || ((!c.patches.empty() || c.blocks) && due.visit))) {
       timer.phase(4);
       result=write_port_flows(comm,run.rank,root,report.accepted_steps,report.final_time,
           run.step.dt,c.control.acoustic?"pressure_step":"rk_mean",run.step.ports,[&](std::size_t i) {
+            if(c.blocks) {
+              if(i==c.blocks->zones.size()) return PortKey{0,0,"walls"};
+              return PortKey{0,i+1,c.blocks->zones[i].name};
+            }
             return PortKey{c.patches[i].side,i+1};
           },report.io_failure,&run.step.port_exchange,c.names);
     }

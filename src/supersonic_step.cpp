@@ -22,18 +22,6 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr Status kGrid{StatusCode::invalid_plan, 853U};
 constexpr Status kRetry{StatusCode::rejected_step, 854U};
-void update(const GasConserved& base, const GasConserved& stage,
-            const double* rate, detail::GasStage stage_time, GasConserved& out) noexcept {
-  auto value = [&](double x,double y,std::size_t k) {return stage_time.value(x,y,rate[k]);};
-  out.density = value(base.density, stage.density, 0);
-  const auto a = base.momentum_density, b = stage.momentum_density;
-  out.momentum_density = {value(a.x,b.x,1), value(a.y,b.y,2), value(a.z,b.z,3)};
-  out.energy_density = value(base.energy_density, stage.energy_density, 4);
-  for (std::size_t k = 0; k < out.species_density.size; ++k)
-    out.species_density.data[k] = value(base.species_density.data[k],
-                                         stage.species_density.data[k], 5+k);
-}
-
 double wave_rate(const GasGrid& grid,std::size_t i,Real3 v,double sound) noexcept {
   const auto h=grid.size(i);
   double rate=detail::gas_rate(grid.cells,h,v,sound);
@@ -481,7 +469,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         }
         const auto stamp = Clock::now();
         for (std::size_t i = 0; i < n; ++i)
-          update(base[i], current[i], &rates_[i*width], clock, next[i]);
+          detail::update_gas(base[i], current[i], &rates_[i*width], clock, next[i]);
         report.update_seconds += std::chrono::duration<double>(Clock::now()-stamp).count();
         bool repeated = false;
         const auto checked=restore(next,s+1,&repeated);

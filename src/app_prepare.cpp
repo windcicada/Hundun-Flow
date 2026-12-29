@@ -13,13 +13,18 @@ namespace combustor {
 namespace {
 void output_map(std::ostream& out,const Setup& s) {
   out<<R"(,"field_output":)"<<quote(s.hierarchy.block_cells?"amr_view":"visit");
-  out<<R"(,"grid":{"cells":)";
-  triple(out,s.cells);
-  out<<R"(,"origin_m":)";
-  triple(out,s.origin);
-  out<<R"(,"length_m":)";
-  triple(out,s.length);
-  if(!s.axes_digest.empty()) out<<R"(,"axes_sha256":)"<<quote(s.axes_digest);
+  if(s.blocks) {
+    out<<R"(,"grid":{"type":"grid_vv","partitions":)"<<s.blocks->files.vertices.size()
+       <<R"(,"data":"cell","volume_m3":"CellVolume","fluid":"FluidMask")";
+  } else {
+    out<<R"(,"grid":{"cells":)";
+    triple(out,s.cells);
+    out<<R"(,"origin_m":)";
+    triple(out,s.origin);
+    out<<R"(,"length_m":)";
+    triple(out,s.length);
+    if(!s.axes_digest.empty()) out<<R"(,"axes_sha256":)"<<quote(s.axes_digest);
+  }
   out<<R"(},"visit":{"pressure_pa":"Pressure","temperature_k":"Temperature",)"
      <<R"("density_kg_m3":"Density","velocity_m_s":"Velocity",)"
      <<(s.pressure_based?R"("enthalpy_j_kg":"Enthalpy","gauge_pa":"PressureGauge",)":
@@ -27,7 +32,7 @@ void output_map(std::ostream& out,const Setup& s) {
      <<R"("mass_fractions":{)";
   std::set<std::string> used{"Density","Velocity","Pressure","Temperature","vtkGhostType"};
   if(s.pressure_based) used.insert({"Enthalpy","PressureGauge"});
-  if(!s.marker_digest.empty()) used.insert(s.hierarchy.block_cells?"FluidFraction":"FluidMask");
+  if(s.blocks || !s.marker_digest.empty()) used.insert(s.hierarchy.block_cells?"FluidFraction":"FluidMask");
   for(std::size_t j=0;j<s.names.size();++j) {
     const auto& name=s.names[j];
     out<<(j?",":"")<<quote(name)<<':';
@@ -114,6 +119,8 @@ void write_common(const Setup& s,const Path& staging) {
     meta<<'}';
   }
   output_map(meta,s);
+  if(s.blocks) marker_metadata(meta,s);
+  else {
   if(s.profile) {
     const auto& p=*s.profile;
     meta<<R"(,"initial_field":{"type":"profile","sha256":)"<<quote(s.field.digest)
@@ -270,6 +277,7 @@ void write_common(const Setup& s,const Path& staging) {
       meta<<R"(,"combustible":)"<<(liquid.combustible?"true":"false");
     meta<<'}';
   }
+  }
   meta<<"}\n";
   meta.close();
 
@@ -349,6 +357,8 @@ Status prepare_case(const std::filesystem::path& input,
     std::printf("PREPARED solver=%s phase=%s species=%zu closure=%s transport=%s\n",
                 s.pressure_based?"pressure":"density",s.phase.c_str(),s.names.size(),
                 s.closure.c_str(),s.gas.transport.c_str());
+    if(s.blocks) std::printf("GRID type=grid_vv ranks=%zu geometry=on_start scheme=hllc\n",
+                            s.blocks->files.vertices.size());
     if(s.teno()) std::printf("DENSITY scheme=teno solver=supersonic flux=acoustic_split\n");
     const auto& gas=s.gas;
     std::printf("CHEMISTRY model=%s",gas.reactor_name());

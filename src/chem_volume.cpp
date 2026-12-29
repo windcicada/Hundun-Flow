@@ -150,7 +150,9 @@ Status GasReaction::prepare(const GasMechanism& model,GasTolerances ctl) {
 }
 
 Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const GasConserved* src,
-                               GasConserved* dst,std::size_t count,double dt,GasStepReport& step) noexcept {
+                               GasConserved* dst,std::size_t count,double dt,GasStepReport& step,
+                               Span<const double> volumes) noexcept {
+  if(volumes.data && volumes.size!=count) return kReactor;
   if(!reactor_ || reactor_->partial.size()!=gas.thermo().independent_species_count() ||
       step.production.size()!=reactor_->partial.size()) return kReactor;
   reactor_->gas=&gas;
@@ -165,7 +167,7 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
         }
         continue;
       }
-      if(!reactor_->cell(src[i],dst[i],dt,gas_volume(grid,i),step)) return kReaction;
+      if(!reactor_->cell(src[i],dst[i],dt,volumes.data?volumes.data[i]:gas_volume(grid,i),step)) return kReaction;
     }
     return {};
   } catch(...) {
@@ -196,7 +198,7 @@ Status GasReaction::heat_rate(const SupersonicGas& gas,const GasPrimitive& q,dou
 #else
 Status GasReaction::prepare(const GasMechanism&,GasTolerances) { return kReactor; }
 Status GasReaction::integrate(const SupersonicGas&,const GasGrid&,const GasConserved*,GasConserved*,
-                               std::size_t,double,GasStepReport&) noexcept { return kReactor; }
+                               std::size_t,double,GasStepReport&,Span<const double>) noexcept { return kReactor; }
 Status GasReaction::heat_rate(const SupersonicGas&,const GasPrimitive&,double&,
                                Span<double>) const noexcept {
   return kReactor;

@@ -196,7 +196,8 @@ Status write_transport(GasRun& a,const ApplicationRunOptions& options,
     }
     std::ostringstream log;
     if(!std::filesystem::exists(path))
-      log<<"step,time_s,dt_s,i,j,k,stage,wave_per_s,diffusion_per_s,max_sum_J_kg_m2_s,"
+      log<<"step,time_s,dt_s,"<<(a.blocks?"rank,":"")
+         <<"i,j,k,stage,wave_per_s,diffusion_per_s,max_sum_J_kg_m2_s,"
            "max_hJ_W_m2,max_raw_sum_J_kg_m2_s,side,Fx_N,Fy_N,Fz_N,heat_W,work_W\n";
     log<<std::setprecision(17);
     const char* names[]{"x-","x+","y-","y+","z-","z+"};
@@ -204,6 +205,7 @@ Status write_transport(GasRun& a,const ApplicationRunOptions& options,
     for(unsigned side=0;side<=total;++side) {
       if(side<6 && !a.input.has_wall[side]) continue;
       log<<report.accepted_steps<<','<<report.final_time<<','<<a.step.dt;
+      if(a.blocks) log<<','<<peak.rank;
       for(auto x:location) log<<','<<x;
       for(auto x:errors) log<<','<<x;
       log<<',';
@@ -229,7 +231,7 @@ void integrate_gas(const GasRun& a,std::vector<double>& integrals) {
   std::vector<long double> total(5+a.input.gas.thermo().independent_species_count());
   for(std::size_t i=0;i<a.states.size();++i) {
     if(a.input.grid.solid(i)) continue;
-    const long double v=gas_volume(a.input.grid,i);
+    const long double v=a.blocks?a.volumes[i]:gas_volume(a.input.grid,i);
     const auto& q=a.states[i];
     total[0]+=v*q.density;
     total[1]+=v*q.momentum_density.x;

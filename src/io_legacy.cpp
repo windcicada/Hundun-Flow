@@ -6,27 +6,13 @@
 #include <algorithm>
 #include <array>
 #include <climits>
-#include <charconv>
-#include <cmath>
-#include <cstring>
-#include <fstream>
-#include <iomanip>
-#include <sstream>
+#include "io_legacy_frame_detail.hpp"
 
 namespace hundun {
 namespace {
 using namespace detail;
 using Box=std::array<int,7>;
-std::string filename(std::uint64_t step,int rank) {
-  return "s"+std::to_string(step)+"r"+std::to_string(rank)+".vtk";
-}
-void ascii(std::vector<std::uint8_t>& out,const std::string& text) {
-  out.insert(out.end(),text.begin(),text.end());
-}
-void real(std::vector<std::uint8_t>& out,double value) {
-  std::uint64_t bits;std::memcpy(&bits,&value,8);
-  for(int i=56;i>=0;i-=8)out.push_back(static_cast<std::uint8_t>(bits>>i));
-}
+using namespace detail::legacy;
 }
 Status VisitWriter::write_legacy(MPI_Comm comm,const std::filesystem::path& directory,
     const IoServicePlan& services,const CommittedOutputSnapshot& snapshot,
@@ -45,46 +31,7 @@ Status VisitWriter::write_legacy(MPI_Comm comm,const std::filesystem::path& dire
   std::string index;
   status=output_collective_stage(comm,[&]() -> Status {
     if(rank!=0)return {};
-    const auto index_path=directory/"solution.visit";
-    const std::string first="!NBLOCKS "+std::to_string(ranks)+"\n";
-    index.clear();
-    if(std::filesystem::exists(index_path)) {
-      std::ifstream old(index_path,std::ios::binary|std::ios::ate);
-      const auto length=old.tellg();
-      if(!old || length<0 || static_cast<std::uint64_t>(length)>capacity/8)
-        return {StatusCode::io_failure,kOutputCapacity};
-      index.resize(static_cast<std::size_t>(length));old.seekg(0);
-      if(!old.read(index.data(),length) || index.rfind(first,0)!=0)
-        return {StatusCode::invalid_plan,kOutputInput};
-      std::istringstream prior(index);std::string line;std::getline(prior,line);
-      double previous=-1.;std::uint64_t previous_step=0;
-      while(std::getline(prior,line)) {
-        if(line.rfind("!TIME ",0)!=0)return {StatusCode::invalid_plan,kOutputInput};
-        std::istringstream time_text(line.substr(6));double time;std::string extra;
-        if(!(time_text>>time) || (time_text>>extra) || !std::isfinite(time) || time<=previous)
-          return {StatusCode::invalid_plan,kOutputInput};
-        previous=time;
-        for(int r=0;r<ranks;++r) {
-          if(!std::getline(prior,line) || line.empty() || line[0]!='s')
-            return {StatusCode::invalid_plan,kOutputInput};
-          const auto separator=line.find('r');
-          if(separator==std::string::npos)return {StatusCode::invalid_plan,kOutputInput};
-          std::uint64_t step{};
-          const auto parsed=std::from_chars(line.data()+1,line.data()+separator,step);
-          if(parsed.ec!=std::errc{} || parsed.ptr!=line.data()+separator ||
-             line!=filename(step,r) || (r==0 ? step<=previous_step : step!=previous_step))
-            return {StatusCode::invalid_plan,kOutputInput};
-          previous_step=step;
-        }
-      }
-      if(snapshot.time<=previous || snapshot.step<=previous_step)
-        return {StatusCode::invalid_plan,kOutputInput};
-    } else index=first;
-    std::ostringstream frame;frame<<std::setprecision(17)<<"!TIME "<<snapshot.time<<'\n';
-    for(int r=0;r<ranks;++r)frame<<filename(snapshot.step,r)<<'\n';
-    index+=frame.str();
-    if(index.size()>capacity/8)return {StatusCode::invalid_plan,kOutputCapacity};
-    return {};
+    return legacy::frame(directory,ranks,snapshot.step,snapshot.time,capacity/8,index);
   },&capture.context);
   if(!status)return status;
   const auto begin=snapshot.patch.begin,cells=snapshot.patch.cells,global=snapshot.geometry->global_cells();
@@ -225,12 +172,6 @@ Status VisitWriter::write_legacy(MPI_Comm comm,const std::filesystem::path& dire
     return {};
   },&capture.context);
   if(!status)return status;
-  return output_collective_stage(comm,[&]() -> Status {
-    if(rank!=0)return {};
-    if(!output_write_file(directory/"solution.tmp",index,false,&capture.context))
-      return {StatusCode::io_failure,kOutputFile};
-    std::filesystem::rename(directory/"solution.tmp",directory/"solution.visit");
-    return output_sync_directory(directory,&capture.context) ? Status{} : Status{StatusCode::io_failure,kOutputFile};
-  },&capture.context);
+  return legacy::publish(comm,rank,directory,index,&capture.context);
 }
 } // namespace hundun

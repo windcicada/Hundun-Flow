@@ -4,6 +4,7 @@
 #include "case.hpp"
 #include "mesh_refine_detail.hpp"
 #include "mesh_subcells_detail.hpp"
+#include "io_block_files_detail.hpp"
 #include "bc_solid_detail.hpp"
 #include "chem_material_detail.hpp"
 #include "physics.hpp"
@@ -174,11 +175,27 @@ struct GasModels {
     return "invalid";
   }
   const char* diffusion_name() const noexcept {
+    if(transport=="inviscid") return "none";
     return fixed_schmidt()?"constant_schmidt":"mixture_averaged";
   }
 };
 
+struct MarkerZone {
+  std::string name;
+  std::vector<int> markers;
+  int layers{1};
+  Port kind{};
+  State state;
+  bool normal{};
+};
+
+struct BlockInput {
+  BlockFiles files;
+  std::vector<MarkerZone> zones;
+};
+
 struct Setup {
+  std::optional<BlockInput> blocks;
   bool pressure_based{};
   std::string density_scheme{"muscl"};
   bool teno() const noexcept { return !pressure_based && density_scheme=="teno"; }
@@ -224,6 +241,9 @@ void prepare_profile(yyjson_val* spec,const Path& stage,const CartesianMeshSpec&
                      Setup& setup,GasMechanism& gas);
 void prepare_initial_field(yyjson_val*,const Path&,const Path&,Setup&);
 void prepare_fuels(Setup& s);
+State marker_state(yyjson_val*,const Setup&,const std::string&,Port);
+void prepare_blocks(yyjson_val*,const Path&,const Path&,Setup&);
+void marker_metadata(std::ostream& out,const Setup& s);
 void prepare_mixtures(Setup& s,const portable::GasIdentity& gas);
 void prepare_inlets(const CartesianMeshSpec& mesh,Setup& setup,
                     std::string_view fluid={});

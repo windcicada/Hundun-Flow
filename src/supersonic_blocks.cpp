@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "supersonic_blocks_detail.hpp"
+#include "bc_oriented_detail.hpp"
+#include "io_output_detail.hpp"
+#include "supersonic_reaction_detail.hpp"
+#include "supersonic_stage_detail.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace hundun::detail {
+namespace {
+constexpr Status kReject{StatusCode::rejected_step,881U};
+constexpr Status kInvalid{StatusCode::numerical_failure,881U};
+constexpr Status kMpi{StatusCode::mpi_failure,881U};
+
+// Restore one state per wet cell, in physical coordinates. Only the step
+// start needs the local estimate. Every RK stage checks the actual waves.
+Status restore(GasRun& a,const GasConserved* src,double* estimate=nullptr) {
+  auto& s=*a.blocks;
+  const auto& b=s.mesh.grid;
+  const auto& gas=a.input.gas;
+  const auto ns=gas.thermo().independent_species_count();
+  Status ok;
+  for(std::size_t i=0;i<s.wet.size();++i) {
+    const auto p=s.wet[i];
+    GasRecovery r;
+    r.primitive.fractions={ns?s.fractions.data()+i*ns:nullptr,ns};
+    auto& face=s.face[p];
+    if(!gas.recover(src[i],r)) {
+      ++a.step.failed_cells;
+      ok=estimate?kInvalid:kReject;
+      break;
+    }
+    face=gas_face(src[i],r);
+    if(!estimate) continue;
+    metric::Signal wave;
+    for(int side=0;side<6;++side) {
+      metric::Face f;
+      if(!b.face(p,side,f)) {ok=kInvalid;break;}
+      const auto n=f.area;
+      wave.add(side,std::abs(metric::dot(n,face.velocity))+
+                    face.sound_speed*std::sqrt(metric::dot(n,n)));
+    }
+    *estimate=std::max(*estimate,wave.rate(a.volumes[i]));
+  }
+  return output_collective_status(a.comm,ok);
+}
+
+void inward(GasStepReport& step,std::size_t slot,const GasFlux& f,double area,double weight) {
+  const double scale=-area*weight;
+  step.ports[slot].add(area*weight,scale*f.mass);
+  auto* rate=step.port_exchange.row(slot);
+  rate[0]+=scale*f.mass;
+  rate[1]+=scale*f.momentum.x;
+  rate[2]+=scale*f.momentum.y;
+  rate[3]+=scale*f.momentum.z;
+  rate[4]+=scale*f.energy;
+  for(std::size_t k=0;k<f.species.size;++k) rate[k+5]+=scale*f.species.data[k];
+}
+
+Status derivative(GasRun& a,GasStage clock,unsigned stage) {
+  const auto& c=a.input;
+  auto& s=*a.blocks;
+  auto& report=a.step;
+  const auto width=report.boundary_change.size();
+  const auto& b=s.mesh.grid;
+  const auto& zones=c.blocks->zones;
+  std::fill(s.rates.begin(),s.rates.end(),0.);
+  std::fill(s.signals.begin(),s.signals.end(),metric::Signal{});
+  auto boundary=[&](const metric::Panel& f,Real3 n,const GasFace& cell,
+                    GasFlux& flux,std::uint64_t& tails) {
+    const int z=s.ports.slot[f.q];
+    if(z<0) {
+      if(!wall_flux(&c.gas.thermo(),cell,n,flux,tails)) return false;
+    } else {
+      const auto port=s.ports.condition(zones[z],z,n);
+      if(!oriented_port(c.gas,port,n,cell,flux,c.control,clock.time_s)) return false;
+    }
+    const double area=std::sqrt(metric::dot(f.face.area,f.face.area));
+    inward(report,6+(z<0?zones.size():std::size_t(z)),flux,area,clock.quadrature);
+    return true;
+  };
+  auto add=[&](int p,int side,double sign,const double* flux) {
+    const auto i=s.slot[p];
+    auto* rate=s.rates.data()+width*i;
+    for(std::size_t k=0;k<width;++k) rate[k]-=sign*flux[k];
+    s.signals[i].add(side,flux[width]);
+  };
+  if(!metric::inviscid(a.comm,b,s.mesh.join,c.gas,gas_wave(c.control,false,false),
+                        s.face.data(),s.work,boundary,add)) return kReject;
+  report.wall_tails+=s.work.extensions;
+  report.downgraded_faces+=s.work.reduced;
+  report.shared_faces+=s.work.shared;
+  report.shared_downgrades+=s.work.shared_reduced;
+  double peak{};
+  auto& d=report.diffusion;
+  for(std::size_t i=0;i<s.wet.size();++i) {
+    const double wave=s.signals[i].rate(a.volumes[i]);
+    peak=std::max(peak,wave);
+    if(wave>d.wave_rate) {
+      d.wave_rate=wave;
+      const int p=s.wet[i];
+      const int x=p%b.stride[1]-1,y=(p/b.stride[1])%(b.n[1]+2)-1,z=p/b.stride[2]-1;
+      d.cell=x+b.n[0]*(y+b.n[1]*z);
+      d.stage=stage+1;
+    }
+    auto* rate=s.rates.data()+i*width;
+    const double inv=1./a.volumes[i];
+    for(std::size_t k=0;k<width;++k) rate[k]*=inv;
+  }
+  if(MPI_Allreduce(MPI_IN_PLACE,&peak,1,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS) return kMpi;
+  report.peak_cfl=std::max(report.peak_cfl,clock.dt*peak);
+  return report.peak_cfl<=1.?Status{}:kReject;
+}
+
+Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt) {
+  const auto& c=a.input;
+  const auto result=c.grid.reaction->integrate(c.gas,c.grid,from,into.cells.data(),
+                                             a.states.size(),dt,a.step,
+                                             {a.volumes.data(),a.volumes.size()});
+  return output_collective_status(a.comm,result);
+}
+
+// Until the collective last recovery succeeds, states and densities still
+// own the last accepted solution. All three stages read complete face data
+// before updating any cell. A failed stage discards both chemistry halves.
+Status attempt(GasRun& a,double dt,double estimate) {
+  auto& s=*a.blocks;
+  auto& r=a.step;
+  const auto& c=a.input;
+  const auto w=a.ledger.boundary.size();
+  r.peak_cfl=estimate*dt;
+  r.reaction={};
+  r.diffusion={};
+  r.wall_tails=0;
+  r.production.assign(a.ledger.production.size(),0.);
+  r.boundary_change.assign(w,0.);
+  r.ports.assign(c.grid.port_count,{});
+  r.port_exchange.resize(c.grid.port_count,w-5);
+  r.port_exchange.clear();
+
+  const auto* base=a.states.data();
+  if(c.grid.reaction) {
+    auto status=react(a,base,s.split,.5*dt);
+    if(!status) {
+      if(status.code==StatusCode::rejected_step) ++r.rejected_first;
+      return status;
+    }
+    base=s.split.cells.data();
+  }
+  if(c.grid.reaction || r.halvings) {
+    const auto status=restore(a,base);
+    if(!status) return status;
+  }
+  const auto* current=base;
+  for(unsigned stage=0;stage<3;++stage) {
+    const auto clock=gas_stage(stage,c.control.time_s,dt);
+    auto status=derivative(a,clock,stage);
+    if(!status) return status;
+    for(std::size_t i=0;i<a.states.size();++i)
+      update_gas(base[i],current[i],s.rates.data()+w*i,clock,s.stage.cells[i]);
+    current=s.stage.cells.data();
+    status=restore(a,current);
+    if(!status) return status;
+  }
+  auto* final=&s.stage;
+  if(c.grid.reaction) {
+    auto status=react(a,current,s.split,.5*dt);
+    if(!status) {
+      if(status.code==StatusCode::rejected_step) ++r.rejected_second;
+      return status;
+    }
+    final=&s.split;
+    status=restore(a,final->cells.data());
+    if(!status) return status;
+  }
+  for(std::size_t i=6;i<r.ports.size();++i) {
+    const auto* flux=r.port_exchange.row(i);
+    for(std::size_t k=0;k<w;++k) r.boundary_change[k]+=dt*flux[k];
+  }
+  for(std::size_t i=0;i<a.states.size();++i) {
+    const double dr=(final->cells[i].density-a.states[i].density)/dt;
+    r.mass_residual+=a.volumes[i]*dr*dr;
+    r.fluid_volume+=a.volumes[i];
+  }
+  final->commit(a);
+  r.dt=dt;
+  return {};
+}
+}  // namespace
+
+Status advance_blocks(GasRun& a,double ceiling) {
+  a.step={};
+  double rate{};
+  auto status=restore(a,a.states.data(),&rate);
+  if(!status) return status;
+  if(MPI_Allreduce(MPI_IN_PLACE,&rate,1,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS) return kMpi;
+  if(!(rate>0.) || !std::isfinite(rate)) return kInvalid;
+  const auto& control=a.input.control;
+  double dt=std::min(ceiling,control.cfl/rate);
+  for(unsigned pass=0;pass<=control.max_halvings && dt>0.;++pass,dt*=.5) {
+    a.step.halvings=pass;
+    status=attempt(a,dt,rate);
+    if(status.code!=StatusCode::rejected_step) return status;
+  }
+  return kReject;
+}
+}  // namespace hundun::detail

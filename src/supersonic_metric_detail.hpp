@@ -11,7 +11,7 @@ struct GasWork {
   // Ghost fractions point into trace.receive, which must stay alive
   // until the flux exchange completes.
   Workspace trace,flux;
-  std::uint64_t reduced{},extensions{};
+  std::uint64_t reduced{},extensions{},shared{},shared_reduced{};
 };
 
 inline void traces(MPI_Comm comm,const Block& b,const Interface& join,
@@ -36,7 +36,7 @@ template<class Boundary,class Add>
                             GasWork& memory,Boundary boundary,Add add) {
   const auto ns=gas.thermo().independent_species_count();
   traces(comm,b,join,ns,cells,memory.trace);
-  memory.reduced=memory.extensions=0;
+  memory.reduced=memory.extensions=memory.shared=memory.shared_reduced=0;
   auto evaluate=[&](const Panel& f,double* r) {
     const auto s=f.face.area;
     const double a=std::sqrt(dot(s,s));
@@ -47,6 +47,10 @@ template<class Boundary,class Add>
     if (b.wet[f.q]) {
       const auto& h=cells[f.q];
       if (!gas_interface(gas,wave,n,l,h,false,l,h,flux)) return false;
+      if (b.site[f.q]==Site::partition) {
+        ++memory.shared;
+        memory.shared_reduced+=flux.fallback!=GasFallback::none;
+      }
     } else if (!boundary(f,n,l,flux,memory.extensions)) return false;
     memory.reduced+=flux.fallback!=GasFallback::none;
     r[0]=a*flux.mass;

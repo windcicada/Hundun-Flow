@@ -12,6 +12,38 @@ void state(std::ostream& out,const Setup& s,const State& q) {
   out<<'}';
 }
 
+void blocks(std::ostream& out,const Setup& s) {
+  const auto& files=s.blocks->files;
+  out<<R"(,"blocks":{"decomp":)"<<quote(files.decomp.generic_string())
+     <<R"(,"config":)"<<quote(files.config)<<R"(,"vertices":[)";
+  for(std::size_t i=0;i<files.vertices.size();++i)
+    out<<(i?",":"")<<quote(files.vertices[i]);
+  out<<']';
+  if(!files.surface.empty())
+    out<<R"(,"stl_z_mm":)"<<quote(files.surface.generic_string())<<R"(,"stl":)"<<quote(files.stl);
+  else out<<R"(,"all_fluid":true)";
+  out<<R"(},"initial":)";
+  state(out,s,s.initial);
+  out<<R"(,"boundaries":{"remainder":"slip","zones":[)";
+  bool first=true;
+  for(const auto& z:s.blocks->zones) {
+    out<<(first?"":",")<<R"({"name":)"<<quote(z.name)<<R"(,"markers":[)";
+    for(std::size_t j=0;j<z.markers.size();++j) out<<(j?",":"")<<z.markers[j];
+    out<<R"(],"layers":)"<<z.layers<<R"(,"type":)";
+    if(z.state.supply) {
+      out<<R"("mass_flux_inlet","mass_flow_rate_kg_per_s":)"<<z.state.supply->rate_kg_s
+         <<R"(,"direction":)";
+      if(z.normal) out<<R"("normal")";
+      else triple(out,z.state.supply->direction);
+    } else out<<quote(z.kind==Port::inlet?"characteristic":"pressure_outlet");
+    out<<R"(,"state":)";
+    state(out,s,z.state);
+    out<<'}';
+    first=false;
+  }
+  out<<"]}}\n";
+}
+
 void inlet(std::ostream& out,const Setup& s,const State& q) {
   if(q.supply) {
     out<<R"("mass_flux_inlet","mass_flux_kg_m2_s":)"<<q.supply->flux_kg_m2_s
@@ -28,10 +60,13 @@ void write_density(const Setup& s,const Path& staging) {
   // TENO splits characteristic fluxes using the physical acoustic speed.
   // Preserve the exact native MUSCL deck, including its restart identity.
   out<<R"({"solver":)"<<quote(s.teno()?"supersonic":"all_speed")
-     <<R"(,"units":"SI","scheme":)"<<quote(s.density_scheme)<<R"(,"cfl":0.42,
+     <<R"(,"units":"SI","scheme":)"<<quote(s.density_scheme)<<R"(,"cfl":0.42)";
+  if(!s.blocks) {
+    out<<R"(,
 "transport":{"model":)"<<quote(s.gas.transport);
-  if(s.gas.fixed_schmidt()) out<<R"(,"schmidt":)"<<s.gas.molecular_schmidt;
-  out<<'}';
+    if(s.gas.fixed_schmidt()) out<<R"(,"schmidt":)"<<s.gas.molecular_schmidt;
+    out<<'}';
+  }
   out<<R"(,"chemistry":{"model":)"<<quote(s.gas.reactor_name());
   if(s.gas.reacting()) {
     // The native restart identity includes the deck bytes. Keep the
@@ -43,7 +78,13 @@ void write_density(const Setup& s,const Path& staging) {
   out<<'}';
   out<<R"(,
 "mechanism":{"file":"mechanism.yaml","phase":)"<<quote(s.phase)
-     <<R"(},"closure":)"<<quote(s.closure)<<R"(,"cells":)";
+     <<R"(},"closure":)"<<quote(s.closure);
+  if(s.blocks) {
+    blocks(out,s);
+    out.close();
+    return;
+  }
+  out<<R"(,"cells":)";
   triple(out,s.cells);
   out<<R"(,"length_m":)";
   triple(out,s.length);

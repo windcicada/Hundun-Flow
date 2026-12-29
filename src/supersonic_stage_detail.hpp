@@ -21,6 +21,18 @@ inline constexpr GasStage gas_stage(unsigned s,double t,double dt) noexcept {
   constexpr double time[]{0.,1.,.5},weight[]{1.,.25,2./3.},sum[]{1./6.,1./6.,2./3.};
   return {t+dt*time[s],dt,weight[s],sum[s]};
 }
+inline void update_gas(const GasConserved& base, const GasConserved& stage,
+            const double* rate, GasStage stage_time, GasConserved& out) noexcept {
+  auto value = [&](double x,double y,std::size_t k) {return stage_time.value(x,y,rate[k]);};
+  out.density = value(base.density, stage.density, 0);
+  const auto a = base.momentum_density, b = stage.momentum_density;
+  out.momentum_density = {value(a.x,b.x,1), value(a.y,b.y,2), value(a.z,b.z,3)};
+  out.energy_density = value(base.energy_density, stage.energy_density, 4);
+  for (std::size_t k = 0; k < out.species_density.size; ++k)
+    out.species_density.data[k] = value(base.species_density.data[k],
+                                         stage.species_density.data[k], 5+k);
+}
+
 HUNDUN_POINT double gas_rate(Int3 n,Real3 h,Real3 v,double a) noexcept {
   return (n.x>1?(::fabs(v.x)+a)/h.x:0.)+
          (n.y>1?(::fabs(v.y)+a)/h.y:0.)+

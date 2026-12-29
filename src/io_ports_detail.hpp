@@ -7,12 +7,14 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <string_view>
 
 namespace hundun::detail {
 
 struct PortKey {
   unsigned side;
   std::size_t label;
+  std::string_view name{};
 };
 
 // Use the final discrete flux, never a velocity reconstructed from a plot.
@@ -79,13 +81,23 @@ Status write_port_flows(MPI_Comm comm,int rank,const std::filesystem::path& root
       if(area==0.) continue; // periodic or entirely covered
       const auto key=i<6?PortKey{unsigned(i),0}:patch(i-6);
       if(key.side>=6) return {StatusCode::invalid_plan,kOutputInput};
-      csv<<step<<','<<time<<','<<dt<<','<<sample<<','
-         <<"xyz"[key.side/2]<<"-+"[key.side%2]<<','<<key.label<<','
+      auto face=[&](std::ostream& out) {
+        if(key.name.empty()) out<<"xyz"[key.side/2]<<"-+"[key.side%2];
+        else {
+          out<<'"';
+          for(char c:key.name) { if(c=='"') out<<'"'; out<<c; }
+          out<<'"';
+        }
+        out<<','<<key.label;
+      };
+      csv<<step<<','<<time<<','<<dt<<','<<sample<<',';
+      face(csv);
+      csv<<','
          <<area<<','<<in<<','<<out<<','<<in-out<<'\n';
       if(source) {
         const auto* row=values.data()+3*local.size()+i*width;
-        rates<<step<<','<<time<<','<<dt<<','<<sample<<','
-             <<"xyz"[key.side/2]<<"-+"[key.side%2]<<','<<key.label;
+        rates<<step<<','<<time<<','<<dt<<','<<sample<<',';
+        face(rates);
         const double carrier=split?values[(width+3)*local.size()+i]:row[0];
         if(!std::isfinite(carrier)) return {StatusCode::numerical_failure,kOutputInput};
         double remainder=carrier;
