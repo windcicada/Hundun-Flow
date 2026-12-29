@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_pressure_detail.hpp"
+#include "pdf_blocks_detail.hpp"
 #include "io_output_detail.hpp"
 #include "discrete_acoustic_detail.hpp"
 #include "supersonic_stage_detail.hpp"
@@ -115,6 +116,12 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
       if(tr && tr->track_energy) tr->power(size,left,left,n,1,v);
       out.outlet.record(exits);
       block_inward(step,6+s.ports.ledger(f.p,f.side),v,size,1.);
+    }
+    if(s.pdf) {
+      const bool split=hybrid && b.wet[f.q];
+      const double l=split?out.donors.left:std::max(v.mass,0.);
+      const double h=split?out.donors.right:std::min(v.mass,0.);
+      if(!s.pdf->record(s.slot[f.p],f.side,size,v.mass,l,h)) return false;
     }
     r[0]=size*v.mass;
     r[1]=size*v.momentum.x;
@@ -294,6 +301,7 @@ Status project_blocks(GasRun& a,const GasConserved* from,double dt) {
   auto& q=*s.projection;
   auto& step=a.step;
   if(a.input.blocks->time==PressureTime::gkc) return q.stages(a,from,dt);
+  if(s.pdf) s.pdf->clear_flux();
   for(int j:s.wet) {
     q.p[j]=s.face[j].pressure_pa;
     q.velocity[j]={s.face[j].velocity,s.face[j].velocity};
@@ -304,6 +312,7 @@ Status project_blocks(GasRun& a,const GasConserved* from,double dt) {
   },[&]() -> Status {
     return q.correct(a);
   });
+  if(solved && s.pdf) s.pdf->integrate(1.);
   if(solved && a.input.grid.transport) a.input.grid.transport->integrate(dt,step.diffusion);
   return solved;
 }

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_blocks_detail.hpp"
+#include "pdf_blocks_detail.hpp"
+#include "discrete_hybrid_detail.hpp"
 #include "bc_oriented_detail.hpp"
 #include "bc_block_wave_detail.hpp"
 #include "bc_outlet_detail.hpp"
@@ -98,10 +100,22 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
     const double area=std::sqrt(metric::dot(f.face.area,f.face.area));
     if(b.wet[f.q]) {
       if(!tr) return false;
+      if(s.pdf) {
+        const auto& other=s.face[f.q];
+        double l=std::max(flux.mass,0.),r=std::min(flux.mass,0.);
+        if(flux.fallback!=GasFallback::none) {
+          const auto flow=hybrid::decompose(cell,other,metric::dot(n,cell.velocity),
+                                            metric::dot(n,other.velocity),flux,true);
+          l=flow.left;
+          r=flow.right;
+        }
+        if(!s.pdf->record(s.slot[f.p],f.side,area,flux.mass,l,r)) return false;
+      }
       if(tr->track_energy) tr->power(area,cell,s.face[f.q],n,0,flux);
       return s.slopes.interior(s,c.gas,*tr,f,flux,diffusion);
     }
     const int z=s.ports.zone(f.p,f.side);
+    auto origin=PortMaterial::interior;
     if(z<0) {
       if(!wall_flux(&c.gas.thermo(),cell,n,flux,tails)) return false;
       if(tr && !s.slopes.wall(s,*tr,f,n,flux,diffusion)) return false;
@@ -115,7 +129,16 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
         double derivative{};
         if(!metric::isentropic_outlet(c.gas.thermo(),port,n,cell,cell.velocity,cell.pressure_pa,
                                       flux,derivative)) return false;
-      } else if(!oriented_port(c.gas,port,n,cell,flux,c.control,clock.time_s)) return false;
+      } else if(!oriented_port(c.gas,port,n,cell,flux,c.control,clock.time_s,false,&origin)) return false;
+    }
+    if(s.pdf) {
+      double left=std::max(0.,flux.mass);
+      if(origin==PortMaterial::split && flux.fallback!=GasFallback::none &&
+         flux.left_speed<0. && flux.right_speed>0.) {
+        const double a=flux.right_speed/(flux.right_speed-flux.left_speed);
+        left=a*(metric::dot(cell.velocity,n)-flux.left_speed)*cell.density;
+      }
+      if(!s.pdf->record(s.slot[f.p],f.side,area,flux.mass,left,flux.mass-left)) return false;
     }
     if(tr && tr->track_energy) tr->power(area,cell,cell,n,1,flux);
     block_inward(report,6+s.ports.ledger(f.p,f.side),flux,area,clock.quadrature);
@@ -130,6 +153,7 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
   };
   if(!metric::gas_faces(a.comm,b,s.mesh.join,c.gas,gas_wave(c.control,false,false),
                         s.face.data(),s.work,tr!=nullptr,complete,add)) return kReject;
+  if(s.pdf) s.pdf->integrate(clock.quadrature);
   if(tr) tr->integrate(clock.dt*clock.quadrature,report.diffusion);
   report.wall_tails+=s.work.extensions;
   report.downgraded_faces+=s.work.reduced;
@@ -160,6 +184,8 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
 
 Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt) {
   const auto& c=a.input;
+  if(a.blocks->pdf)
+    return output_collective_status(a.comm,a.blocks->pdf->react(a,from,into,dt));
   Span<const double> eddy{};
   if(c.reaction.pasr() && c.grid.transport->les()) {
     auto& s=*a.blocks;
@@ -195,6 +221,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
   r.port_exchange.resize(c.grid.port_count,w-5);
   r.port_exchange.clear();
 
+  if(s.pdf) s.pdf->reset(a);
   const auto* base=a.states.data();
   if(c.grid.reaction) {
     auto status=react(a,base,s.split,.5*dt);
@@ -228,11 +255,19 @@ Status attempt(GasRun& a,double dt,double estimate) {
   }
   // Both projection and RK finish in stage with the same restored cell gas.
   // The second reaction is still allowed to reject the entire transaction.
+  if(s.pdf) {
+    const auto status=s.pdf->transport(a,dt);
+    if(!status) return status;
+  }
   GasSourceTrial source(c.grid.source);
   r.vapor_mass_kg=0.;
   if(c.grid.source) {
     auto status=c.grid.source->prepare({s.face.data(),s.face.size()},
                                      {s.stage.cells.data(),s.stage.cells.size()},dt,r);
+    if(!status) return status;
+  }
+  if(s.pdf) {
+    const auto status=output_collective_status(a.comm,s.pdf->mix(a,dt));
     if(!status) return status;
   }
   auto* final=&s.stage;
@@ -244,6 +279,11 @@ Status attempt(GasRun& a,double dt,double estimate) {
     }
     final=&s.split;
     status=restore_blocks(a,final->cells.data());
+    if(!status) return status;
+  }
+  if(s.pdf) {
+    const auto status=output_collective_status(a.comm,
+        s.pdf->check(a,final->cells.data(),s.pdf->trial.data()));
     if(!status) return status;
   }
   // Port pressure and the committed trial sources can change the
@@ -305,14 +345,17 @@ Status attempt(GasRun& a,double dt,double estimate) {
       hits[0],hits[1],hits[2],hits[3]);
   }
   final->commit(a);
+  if(s.pdf) s.pdf->trial.swap(a.samples);
   source.commit();
   r.dt=dt;
   return {};
 }
 }  // namespace
 
-Status advance_blocks(GasRun& a,double ceiling) {
+Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   a.step={};
+  auto* pdf=a.blocks->pdf.get();
+  if(pdf && !pdf->work.draw(a.input.block_pdf,a.comm,a.rank,next_step)) return kMpi;
   BlockRates rate;
   auto status=restore_blocks(a,a.states.data(),true);
   if(status) status=initial_rate(a,rate);

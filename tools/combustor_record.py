@@ -51,6 +51,8 @@ def check_blocks(case, meta):
     if outlets(deck) != outlets(meta):
         raise ValueError("block outlet response mismatch")
     chemical = deck["chemistry"]
+    if deck.get("pdf") != meta.get("pdf"):
+        raise ValueError("block stochastic-field configuration mismatch")
     if chemical.get("model") == "pasr_algebraic_v1" or meta.get("chemistry") == "pasr_algebraic_v1":
         if (chemical["model"] != meta["chemistry"] or meta.get("reactor") != "constant_volume" or
                 chemical.get("c_z") != meta.get("mixing", {}).get("c_z")):

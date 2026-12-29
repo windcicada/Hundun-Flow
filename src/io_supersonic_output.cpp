@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_blocks_detail.hpp"
+#include "pdf_blocks_detail.hpp"
 #include "io_output_detail.hpp"
 #include "io_visit_detail.hpp"
 
@@ -19,7 +20,7 @@ struct Output {
   std::size_t cells{},split{};
   double& at(std::size_t component,std::size_t i) noexcept { return data[component*cells+i]; }
 
-  Status prepare(const GasRun& a,std::uint64_t step) {
+  Status prepare(GasRun& a,std::uint64_t step) {
     const auto& c=a.input;
     const auto local=a.patch.cells;
     cells=a.states.size();
@@ -29,6 +30,12 @@ struct Output {
     for(const auto& species:c.names) names.push_back(gas_species_field(species));
     if(!c.areas.empty()) names.push_back("Area");
     if(!c.solids.empty()) names.push_back("FluidMask");
+    if(c.block_pdf.fields) {
+      names.insert(names.end(),{"PdfFuelVariance","PdfEnergyVariance"});
+      if(c.block_pdf.root)
+        names.insert(names.end(),{"PdfRootValid","PdfBranch","PdfSignedRoot","PdfKappa"});
+      if(c.grid.reaction) names.push_back("MeanStateHeatReleaseRate");
+    }
     if(c.reaction.pasr()) names.insert(names.end(),{"FiniteRateHeatReleaseRate","PaSRFraction"});
     if(c.grid.reaction) names.push_back("HeatReleaseRate");
     if(c.thermal_moment) names.push_back("UnresolvedInternalEnergy");
@@ -97,6 +104,19 @@ struct Output {
           at(split-2,i)=raw.fraction;
         }
         if(!status) return status;
+      }
+      if(c.block_pdf.fields) {
+        auto& pdf=*a.blocks->pdf;
+        const auto j=9+ns;
+        double heat{};
+        if(!pdf.fields(a,i,at(j,i),at(j+1,i),heat)) return {StatusCode::numerical_failure,894U};
+        if(c.block_pdf.root)
+          for(int k=0;k<4;++k)
+            at(j+2+k,i)=a.samples[i*pdf.stride+pdf.material+k]/state.density;
+        if(c.grid.reaction) {
+          at(split-2,i)=at(split-1,i);
+          at(split-1,i)=heat;
+        }
       }
       if(sharp) traces[i]=gas_face(state,q);
     }

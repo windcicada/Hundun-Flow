@@ -140,6 +140,7 @@ void write_density(const Setup& s,const Path& staging) {
       turbulence(out,s,true);
     }
     if(s.spray) write_spray_input(out,s);
+    if(!s.pdf.empty()) out<<R"(,"pdf":)"<<s.pdf;
     blocks(out,s);
     out.close();
     return;

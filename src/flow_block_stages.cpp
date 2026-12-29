@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_pressure_detail.hpp"
+#include "pdf_blocks_detail.hpp"
 #include "discrete_acoustic_detail.hpp"
 #include "io_output_detail.hpp"
 
@@ -74,6 +75,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
   std::uint64_t wall_tails{};
   s.exits={};
   accepted.clear();
+  if(s.pdf) s.pdf->clear_flux();
   std::fill(ports.begin(),ports.end(),PortFlow{});
   bool fresh=true;
   for(unsigned level=0;level<3;++level) {
@@ -126,6 +128,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     faces[3]+=shared_waves;
     wall_tails+=tails;
     for(std::size_t i=0;i<exits.size();++i) s.exits[i]+=exits[i];
+    if(s.pdf) s.pdf->integrate(weight);
     accepted.integrate(step.port_exchange,weight);
     for(std::size_t i=0;i<ports.size();++i) ports[i].integrate(step.ports[i],weight);
     if(auto* tr=a.input.grid.transport) tr->integrate(dt*weight,total);

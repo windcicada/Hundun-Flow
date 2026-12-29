@@ -98,6 +98,7 @@ struct BlockPlan;
 
 struct GasCase {
   std::shared_ptr<BlockPlan> blocks;
+  GasPdf block_pdf;
   GasMeshPlan amr;
   std::optional<SpraySpec> drops;
   int vapor() const noexcept { return drops ? vapor_slot : amr.spray.vapor; }
@@ -199,11 +200,13 @@ struct GasRun {
   GasStepReport step;
   std::vector<GasConserved> states;
   std::vector<double> moments;
+  std::vector<double> samples; // accepted wet-cell deviations and optional root history
   GasConserved resolved(std::size_t i) const noexcept {
     return moments.empty()?states[i]:remap::resolved(states[i],moments[i]);
   }
   std::size_t stored_width() const noexcept {
-    return ledger.boundary.size()+std::size_t(input.thermal_moment);
+    return ledger.boundary.size()+std::size_t(input.thermal_moment)+
+      std::size_t(input.block_pdf.extra(int(ledger.boundary.size())));
   }
   std::vector<double> densities;
   GasLedger ledger;
@@ -213,7 +216,7 @@ struct GasRun {
 
 Status read_gas_case(const std::filesystem::path& root, GasCase& input);
 Status initialize_blocks(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&);
-Status advance_blocks(GasRun&,double ceiling);
+Status advance_blocks(GasRun&,double ceiling,std::uint64_t next_step);
 Status write_block_fields(const GasRun&,const ApplicationRunOptions&,ApplicationRunReport&,
                           const std::vector<std::string>&,const std::vector<double>&);
 Status initialize_gas(GasRun& run,const std::filesystem::path* field=nullptr);

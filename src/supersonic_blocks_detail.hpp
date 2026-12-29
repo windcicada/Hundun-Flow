@@ -37,6 +37,7 @@ struct GasBuffer {
 
 struct BlockRun;
 struct BlockProjection;
+struct BlockSamples;
 
 Status restore_blocks(GasRun& a,const GasConserved* src,bool initial=false);
 bool reconstruct_blocks(GasRun& a);
@@ -94,6 +95,7 @@ struct BlockRun {
   std::array<unsigned long long,4> exits{};
   BlockSlopes slopes;
   std::shared_ptr<BlockProjection> projection;
+  std::shared_ptr<BlockSamples> pdf;
   GasBuffer stage,split;
   explicit BlockRun(metric::Mesh grid) : mesh(std::move(grid)) {}
 };

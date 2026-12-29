@@ -153,7 +153,7 @@ void zones(Value obj,Setup& s) {
 
 void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   check(only_keys(root,{"units","solver","reconstruction","pressure","mechanism","chemistry","mesh",
-        "streams","initial","initial_profile","initial_field","boundaries","transport","turbulence","spray","run"}),
+        "streams","initial","initial_profile","initial_field","boundaries","transport","turbulence","spray","pdf","run"}),
         "invalid fixed partitioned gas controls");
   s.density_scheme="hllc";
   auto* obj=yyjson_obj_get(root,"mesh");

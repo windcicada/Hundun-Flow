@@ -4,6 +4,7 @@
 #include "supersonic_sweep_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "io_output_detail.hpp"
+#include "pdf_blocks_detail.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -302,6 +303,10 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
       status=write_kinetic(a,options,report);
       if(!status) return status;
     }
+  }
+  if(diagnostics && a.input.block_pdf.fields && a.step.dt>0.) {
+    status=write_block_pdf(a,options,report);
+    if(!status) return status;
   }
   if(diagnostics && a.input.grid.reaction && a.step.dt>0.) {
     status=write_chemistry(a,options,report);

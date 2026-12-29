@@ -28,6 +28,15 @@ def generate(work, gas, source):
                    turbulence={"model": "vreman", "turbulent_prandtl": .85})
     (work / "pasr.json").write_text(json.dumps(variant, indent=2), encoding="utf-8")
 
+    samples = dict(model="reactant_root_v1", fields=4, seed=1677729, weak_kg_m3_s=1.e-12,
+                   initial_branch="upper", c_phi=2, pair_spread=.1, fuel="H2", oxidizer="O2")
+    fields = dict(variant, chemistry={"model": "finite_rate"}, pdf=samples,
+                  pressure={"time_integrator": "gkc", "flux": "hybrid"})
+    (work / "tcr.json").write_text(json.dumps(fields, indent=2), encoding="utf-8")
+    samples.update(model="iem")
+    del samples["weak_kg_m3_s"], samples["initial_branch"]
+    (work / "iem.json").write_text(json.dumps(fields, indent=2), encoding="utf-8")
+
     # One file per volume with embedded primitive fields, no donor energy required.
     # Retain the physical apertures and stream assignments from the original grid.
     from combustor_vtk import read_mesh
@@ -85,7 +94,35 @@ def check(source, trial):
         assert math.isclose(new[key], value, rel_tol=1.e-9, abs_tol=1.e-26), key
 
     first = data(trial, 1)
-    if meta["chemistry"] == "pasr_algebraic_v1":
+    if "pdf" in meta:
+        from combustor_vtk import read_mesh
+        from vtkmodules.util.numpy_support import vtk_to_numpy
+        with (run / "samples.csv").open() as stream:
+            samples = list(csv.DictReader(stream))
+        with (run / "chemistry.csv").open() as stream:
+            reports = list(csv.DictReader(stream))
+        assert len(samples) == len(reports) == 2
+        for i, (row, report) in enumerate(zip(samples, reports), 1):
+            assert int(report["active"]) == 2 * 132 * 4
+            assert int(row["draw"]) == i and row["model"] == meta["pdf"]["model"]
+            assert float(row["min_Y"]) >= -2.e-13 and float(row["max_center_error"]) < 1.e-13
+            assert 0. < float(row["mixed_kg"]) < float(row["forced_kg"])
+            assert float(row["max_variance_error"]) < 1.e-18
+            assert int(row["noisy"]) > 0 and int(row["two_way_faces"]) > 0
+            if row["model"] == "reactant_root_v1":
+                assert int(row["seeded" if i == 1 else "continued"]) > 0
+                assert int(row["unresolved"]) == 0
+            total = peak = 0.
+            for rank in before:
+                mesh = read_mesh(run / f"Visit/s{i}r{rank}.vtk")
+                def col(key):
+                    return vtk_to_numpy(mesh.GetCellData().GetArray(key))
+                wet = col("FluidMask") > 0
+                total += np.sum((col("Density") * col("CellVolume") * col("PdfFuelVariance"))[wet])
+                peak = max(peak, np.max(np.abs(col("HeatReleaseRate") - col("MeanStateHeatReleaseRate"))))
+            assert math.isclose(total, float(row["reacted_kg"]), rel_tol=1.e-13)
+            assert peak > 1.e-3
+    elif meta["chemistry"] == "pasr_algebraic_v1":
         assert meta["reactor"] == "constant_volume" and meta["mixing"]["c_z"] == 1.
         with (run / "chemistry.csv").open() as stream:
             reports = list(csv.DictReader(stream))

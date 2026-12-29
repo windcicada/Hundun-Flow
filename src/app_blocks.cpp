@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_blocks_detail.hpp"
+#include "pdf_blocks_detail.hpp"
 #include "data_case_hash_detail.hpp"
 #include "io_output_detail.hpp"
 #include "io_gas_field_detail.hpp"
@@ -176,6 +177,10 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
     if(!initialized) return initialized;
     const auto* tr=a.input.grid.transport;
     if(tr && !a.blocks->slopes.allocate(*a.blocks,*tr,a.input.names.size()-1)) return kBlocks;
+    if(a.input.block_pdf.fields) {
+      a.blocks->pdf=std::make_shared<BlockSamples>();
+      a.blocks->pdf->allocate(a);
+    }
     return {};
   });
   if(!status) return status;
@@ -204,6 +209,12 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
       if(!a.rank) std::fprintf(stderr,"GAS incompatible initial field, donor record or block grid\n");
       return status;
     }
+  }
+  if(a.blocks->pdf) {
+    status=output_collective_stage(a.comm,[&] {
+      return a.blocks->pdf->initialize(a,!options.restart_directory.empty());
+    });
+    if(!status) return status;
   }
   return output_create_directory(a.comm,a.rank,options.run_directory,&report.io_failure);
 }

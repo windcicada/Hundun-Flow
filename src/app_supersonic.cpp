@@ -293,7 +293,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
 #if defined(HUNDUN_AMREX_RUNNER)
       kControl;
 #else
-      run.blocks?advance_blocks(run,cap):
+      run.blocks?advance_blocks(run,cap,report.accepted_steps+1):
       run.stepper.advance(c.gas,c.grid,c.control,run.view(),cap,run.step,observe?&limit:nullptr);
 #endif
     if(!result) return result;

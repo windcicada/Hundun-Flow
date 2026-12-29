@@ -23,7 +23,8 @@ constexpr Status kMpi{StatusCode::mpi_failure,867U};
 std::uint64_t format(const GasRun& a) noexcept {
   const auto& c=a.input;
   const bool thermal=c.implicit_wall && c.control.wall_flux==GasWallFlux::thermal;
-  return (c.grid.reaction?2U:1U)+(thermal?2U:0U)+(a.drops?4U:0U)+(a.blocks?8U:0U)+(c.thermal_moment?16U:0U);
+  return (c.grid.reaction?2U:1U)+(thermal?2U:0U)+(a.drops?4U:0U)+(a.blocks?8U:0U)+(c.thermal_moment?16U:0U)+
+      (c.block_pdf.fields?32U:0U);
 }
 using Bytes=std::vector<std::uint8_t>;
 using Hash=case_input::Hash64;
@@ -102,6 +103,10 @@ void state_data(Stream& s,GasRun& a) {
     s.scalar(cell.energy_density);
     for(std::size_t k=0;k<cell.species_density.size;++k) s.scalar(cell.species_density.data[k]);
     if(a.input.thermal_moment) s.scalar(a.moments[i]);
+    if(a.input.block_pdf.fields) {
+      const auto stride=std::size_t(a.input.block_pdf.extra(int(5+cell.species_density.size)));
+      for(std::size_t k=0;k<stride;++k) s.scalar(a.samples[i*stride+k]);
+    }
   }
 }
 
@@ -171,6 +176,13 @@ std::string metadata(const GasRun& a,std::uint64_t step,double time,int ranks) {
      <<"rho rhoU rhoV rhoW rhoE";
   for(std::size_t k=0;k+1<a.input.names.size();++k) out<<" rhoY_"<<a.input.names[k];
   if(a.input.thermal_moment) out<<" unresolved_internal_energy_J_m3";
+  const auto& pdf=a.input.block_pdf;
+  for(int j=0;j<pdf.fields;++j) {
+    for(std::size_t k=0;k+1<a.input.names.size();++k)
+      out<<" d_rhoY_"<<a.input.names[k]<<"_"<<j;
+    out<<" d_rhoE_"<<j;
+  }
+  if(pdf.root) out<<" rho_valid rho_branch rho_root rho_kappa";
   out<<"\nclosure "<<a.input.names.back()<<"\n";
   if(a.drops) out<<"fixed_spray 1 "<<gas_drops_snapshot(a).identity<<" "<<a.input.vapor_slot<<"\n";
   return out.str();

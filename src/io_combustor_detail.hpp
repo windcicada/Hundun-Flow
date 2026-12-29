@@ -207,6 +207,7 @@ struct Setup {
   std::optional<BlockInput> blocks;
   bool pressure_based{};
   std::string density_scheme{"muscl"};
+  std::string pdf;
   bool teno() const noexcept { return !pressure_based && density_scheme=="teno"; }
   bool enthalpy_state() const noexcept { return pressure_based && !blocks; }
   bool block_pressure() const noexcept { return pressure_based && blocks.has_value(); }

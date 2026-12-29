@@ -610,7 +610,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
           only_keys(root,{"units","solver","reconstruction","mechanism","chemistry","mesh","streams",
-                          "initial","initial_regions","initial_field","initial_profile","boundaries","split_inlets","transport","pressure","density","spray","amr","run","obstacles","internal_walls","internal_inlets","turbulence"}) &&
+                          "initial","initial_regions","initial_field","initial_profile","boundaries","split_inlets","transport","pressure","density","spray","pdf","amr","run","obstacles","internal_walls","internal_inlets","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   // Solver selection belongs to preparation. The resulting native deck
@@ -645,6 +645,11 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   s.initial=state(yyjson_obj_get(root,"initial"),s,"initial");
   if(yyjson_obj_get(yyjson_obj_get(root,"mesh"),"decomp")) {
     prepare_blocks(root,input.parent_path(),staging,s);
+    if(auto* pdf=yyjson_obj_get(root,"pdf")) {
+      std::unique_ptr<char,decltype(&std::free)> json(yyjson_val_write(pdf,0,nullptr),std::free);
+      require(yyjson_is_obj(pdf) && bool(json),"expected a block pdf configuration");
+      s.pdf=json.get();
+    }
     if(auto* spray=yyjson_obj_get(root,"spray")) {
       require(gas.provider()!=nullptr,"spray requires an active gas phase");
       prepare_spray(spray,staging,s,*gas.provider());
@@ -655,6 +660,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
     startup(s,gas);
     return s;
   }
+  require(!yyjson_obj_get(root,"pdf"),"top-level pdf requires a block mesh");
   require(!yyjson_obj_get(root,"reconstruction"),"reconstruction requires a partitioned block mesh");
   CartesianMeshSpec mesh;
   grid(yyjson_obj_get(root,"mesh"),input.parent_path(),staging,s,mesh);

@@ -7,6 +7,7 @@
 #include "io_case_json_detail.hpp"
 #ifndef HUNDUN_AMREX_RUNNER
 #include "io_case_files_detail.hpp"
+#include "io_block_plan_detail.hpp"
 #include "mesh_mask_detail.hpp"
 #include "io_gas_field_detail.hpp"
 #endif
@@ -140,12 +141,13 @@ bool species_scales(Value obj,GasCase& c) {
   return true;
 }
 
-bool pdf_plan(Value obj,GasCase& c) {
+bool pdf_plan(Value obj,GasCase& c,GasPdf& q) {
   if(!obj) return true;
-#if !defined(HUNDUN_AMREX) || defined(HUNDUN_AMREX_RUNNER)
+#if defined(HUNDUN_AMREX_RUNNER)
+  (void)c; (void)q;
   return false;
 #else
-  auto& q=c.amr.pdf;
+
   auto* n=yyjson_obj_get(obj,"fields");
   auto* seed=yyjson_obj_get(obj,"seed");
   auto* state=yyjson_obj_get(obj,"random_state");
@@ -251,7 +253,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       yyjson_read(input.data(),input.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   if(!root || has_duplicate_keys(root,0) ||
-     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","thermal_moment","pressure_flux","resolve_frequency_hz","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
+     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","thermal_moment","pressure_flux","resolve_frequency_hz","pdf","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
                  "turbulence","velocity_file","solids","fluid_marker","wall_zones","inlet_faces","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
      (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed" &&
@@ -309,6 +311,11 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     return kCase;
 #else
     if(!read_block_plan(root,dir,c)) return kCase;
+    if(auto* pdf=yyjson_obj_get(root,"pdf")) {
+      if(!pdf_plan(pdf,c,c.block_pdf) || !c.grid.transport || c.reaction.pasr() ||
+         c.block_pdf.coast || c.block_pdf.dynamic || c.blocks->seed ||
+         yyjson_obj_get(root,"spray")) return kCase;
+    }
     if(auto* spray=yyjson_obj_get(root,"spray")) {
       if(!c.mechanism.phase_view() || !parse_spray(spray,c.drops.emplace()) ||
          (c.drops->breakup!=SprayBreakupModel::none && c.drops->breakup!=SprayBreakupModel::tab) ||
@@ -318,6 +325,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     return {};
 #endif
   }
+  if(yyjson_obj_get(root,"pdf")) return kCase;
   if(!gas_mesh(root,c)) return {StatusCode::invalid_case,860U};
   if(yyjson_obj_get(root,"axes_file")) {
 #if defined(HUNDUN_AMREX_RUNNER)
@@ -401,7 +409,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   }
   if(auto* amr=yyjson_obj_get(root,"amr")) {
     if(!gas_keys(amr,{"block_cells","fine","adapt","subcells","pdf","spray","orifice","kapila","thermal_moment","profile"}) ||
-       !pdf_plan(yyjson_obj_get(amr,"pdf"),c)) return kCase;
+       !pdf_plan(yyjson_obj_get(amr,"pdf"),c,c.amr.pdf)) return kCase;
     // A passive, inviscid four-sample limit exercises the same remap
     // without adding a viscosity or a chemistry source to a contact.
     if(c.amr.pdf.fields && !c.grid.transport &&

@@ -192,6 +192,31 @@ python3 tests/integration/combustor_jet.py /path/to/hundun jet-work /path/to/h2o
 
 `resume` 恢复同一份物理配置。切换反应模型后需单独准备算例。此处的开关只控制统一入口的气相反应，不修改原有随机场反应筛选条件。
 
+<a id="block-pdf"></a>
+
+### 固定曲面块的随机场
+
+两种求解器都能在 `mesh.blocks_file` 或 `mesh.decomp` 算例中选用顶层 `pdf`。下例使用分子输运、定容反应和四个等质量场。指定的燃料和氧化剂按机理名称查找。若选 IEM，将 `model` 改为 `iem`，删除 `weak_kg_m3_s` 和 `initial_branch`。不指定 `pdf` 时沿用单场输入。
+
+```json
+{
+  "chemistry": {"model": "finite_rate"},
+  "transport": {"model": "mixture", "species_diffusion": "mixture_averaged", "turbulent_schmidt": 0.7},
+  "turbulence": {"model": "vreman", "turbulent_prandtl": 0.85},
+  "pdf": {
+    "model": "reactant_root_v1", "fields": 4, "seed": 1677729,
+    "fuel": "H2", "oxidizer": "O2", "pair_spread": 0.10, "c_phi": 2,
+    "initial_branch": "upper", "weak_kg_m3_s": 1e-12
+  }
+}
+```
+
+`fields` 为 2～64 的偶数。`pair_spread` 为两物种较小质量分数的成对扰动比例，范围为 [0,1)，默认 0。新建时先载入气相均值，再生成扰动。原生续算保留各场的分密度、总能密度偏差和根历史。随机增量用种子和下一接受步号寻址，同步退步复用相同的随机方向。此路径要求正的常数 `c_phi`、输运物性和计数器种子，目前排除 PaSR、喷雾、热力学矩与从原生档另起新场。TCR 的 `weak_kg_m3_s` 为反应率判弱阈值。弱反应或未解根取 κ=1，另记次数；`PdfRootValid=0` 时其余根历史列不作已解析结果。
+
+各场共有密度和动量，独立积分两个定容半步，反应产量按 V/N 累计。压力校正只在本级收敛后计入两侧物质流。显式端用同一 RK 权重和实际波通量，跨区通量只求一次。场偏差在整步使用一阶供体和有向面扩散，单独检查显式流出量。载体高阶重构不代表场偏差也达到高阶。LES 随机项先扣除集合均值。分子输运作用于载体和小尺度混合，场偏差另计 SGS 扩散。
+
+`HeatReleaseRate` 是样本末态反应率对应的集合平均净释热率，`MeanStateHeatReleaseRate` 是用载体均值单独计算的参照，两者单位均为 W/m³。瞬态值的时间积分与实际步内反应增量应分开。燃料质量分数和比总能的方差分别为 `PdfFuelVariance` 和 `PdfEnergyVariance`。诊断 `samples.csv` 按气体质量加权累加燃料方差，依次记录扰动前、扰动后、混合后和第二个反应半步后。`variance_loss_kg` 累计各次实现性修正带来的正损失，已含 `noise_loss_kg`。随机项受约束时也可能提高方差，另见 `noise_gain_kg`。单看整步方差变化不能判断混合模型的作用。
+
 <a id="volume-pasr"></a>
 
 固定共点曲面块的两种求解器也可用同一套定容 PaSR 闭合。将顶层化学配置改为
