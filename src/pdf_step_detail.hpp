@@ -2154,7 +2154,8 @@ private:
     const auto agrees = [&]() {
       return close(v.temperature_k, native.temperature) &&
              close(v.density_kg_per_m3, native.rho) &&
-             close(v.cp_j_per_kg_k, native.cp);
+             matches_heat_capacity(thermo, {independent_.data(), independent_.size()},
+                                   native.temperature, native.cp, v, close);
     };
     if (hint_native) {
       ThermoInversionDiagnostic diagnostic;
