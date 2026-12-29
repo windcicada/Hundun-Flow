@@ -765,6 +765,8 @@
 | [`src/mesh_amrex_pdf_detail.hpp`](../src/mesh_amrex_pdf_detail.hpp) | 共用载体的组分和内能脉动重建。 | `pdf_sample` |
 | [`src/mesh_amrex_pdf_step.cpp`](../src/mesh_amrex_pdf_step.cpp) | 冻结输运后样本，按原随机增量和微混合规律更新。 | `GasHierarchy::pdf_finish` |
 | [`src/io_amrex_pdf.cpp`](../src/io_amrex_pdf.cpp) | 合成叶格统计量及重划前后的方差和反应源。 | `GasHierarchy::pdf_totals` |
+| [`src/pdf_work_detail.hpp`](../src/pdf_work_detail.hpp) | 单步随机序列、试算工作区和根统计。 | [`PdfWork`](../src/pdf_work_detail.hpp#L14)、[`draw`](../src/pdf_work_detail.hpp#L42) |
+| [`src/pdf_material_detail.hpp`](../src/pdf_material_detail.hpp) | 按相同守恒组分槽处理随机场初值、投影、根选择和混合。 | [`SamplePhysics`](../src/pdf_material_detail.hpp#L45)、[`select`](../src/pdf_material_detail.hpp#L145)、[`relax`](../src/pdf_material_detail.hpp#L249) |
 | [`src/mesh_amrex_root.cpp`](../src/mesh_amrex_root.cpp) | 用各随机样本和均值态的同一进度源续接反应物根。 | `GasHierarchy::pdf_root` |
 | [`src/mesh_amrex_filter.cpp`](../src/mesh_amrex_filter.cpp) | 按重叠体积分配供体矩，组合两遍动态滤波。 | `GasHierarchy::pdf_filter` |
 | [`src/spray_energy_detail.hpp`](../src/spray_energy_detail.hpp) | 单组分液体、圆孔喷入、粒子历史和相间交换。 | `GasSpray` |

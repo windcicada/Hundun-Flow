@@ -18,6 +18,7 @@
 #include "mpi_compat_detail.hpp"
 #include "thermo_caloric_detail.hpp"
 #else
+#include "pdf_work_detail.hpp"
 #include "discrete_material_detail.hpp"
 #include <cmath>
 #include <limits>
@@ -300,24 +301,11 @@ class GasHierarchy final : public ax::AmrCore {
   std::string spray_archive(std::uint64_t step,double time) const;
   void spray_report(std::vector<double>&,std::string&,std::string&,
                     const std::vector<double>& sums,std::uint64_t,double) const;
-  struct PdfWork {
-    std::array<int,8> next{};
-    std::vector<float> signs;
-    std::vector<double> increment,sample,omega,rates,mean,offset,reserves;
-    bool bad_seed{};
-    std::uint64_t index{};
-    struct Roots {
-      double single{},seeded{},continued{},weak{},unresolved{},conflict{};
-      double kappa{},cd{},residual{},cross{},mass{},minimum{1.e300},maximum{};
-    } roots;
-    double mixed{},before{},forced{},limited{},loss{},max_change{},residual{},noisy{};
-    double noise_limited{},noise_loss{},noise_gain{};
-    std::string remap;
-  } pdf;
+  PdfWork pdf;
   bool pdf_draw(std::uint64_t index);
   bool pdf_filter();
   void pdf_ghosts(ax::MultiFab GasLevel::* member);
-  bool pdf_root(const ax::Array4<double>&,const ax::IntVect&,double,double,double&,double);
+  bool pdf_mix(const ax::Array4<double>&,const ax::IntVect&,double,double,double,double,double,double);
   bool pdf_moment(const ax::Array4<double>&,const ax::IntVect&,double);
   bool pdf_seed(const ax::Array4<double>&,const ax::IntVect&,double);
   bool pdf_reserves();
