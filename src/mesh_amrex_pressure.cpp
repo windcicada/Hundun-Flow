@@ -357,10 +357,10 @@ void GasHierarchy::pressure_guess(double h) {
   }
 }
 
-// Chemistry changes the speed of sound at fixed volume and total energy.
-// Stage 3 is the post-reaction trial, including restricted coarse values.
+// The source can change the local acoustic and material speeds. Stage 3
+// contains the post-deposition or post-chemistry trial, including parents.
 // Inspect it before swapping state or advancing the regrid/observer clock.
-bool GasHierarchy::pressure_endpoint(double dt,double time) {
+bool GasHierarchy::pressure_endpoint(double dt,double time,const char* source) {
   const PressureWindow window{input.control.resolve_frequency_hz};
   double wave=ceiling(3,time);
   double transport=limits[0].advection_diffusion;
@@ -371,8 +371,9 @@ bool GasHierarchy::pressure_endpoint(double dt,double time) {
   pressure_cfl=std::max(pressure_cfl,dt*transport);
   const bool ok=window.wave_ok(step.peak_cfl) && window.stable(dt,transport);
   if(run.trace && !run.rank)
-    std::printf("AMR pressure_endpoint dt=%.17g full_cfl=%.9g transport_cfl=%.9g accepted=%d\n",
-                dt,dt*wave,dt*transport,int(ok));
+    std::printf("AMR pressure_endpoint dt=%.17g full_cfl=%.9g transport_cfl=%.9g accepted=%d "
+                "source=%s stage_cfl=%.9g\n",dt,dt*wave,dt*transport,int(ok),source,
+                ark::gamma_ark*dt*wave);
   return ok;
 }
 

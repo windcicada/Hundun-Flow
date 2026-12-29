@@ -200,6 +200,8 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
   pending.reserve(spray.parcels.size()+cfg.jet.count);
   DropResult result{};
   const Exterior boundary(*this);
+  const bool resolved=input.amr.pressure && input.control.resolve_frequency_hz>0.;
+  if(resolved) result.geometry=&boundary;
   for(const auto& p:input.patches)
     if(input.grid.ports[p.side].kind==GasPortKind::no_slip) result.geometry=&boundary;
   result.active.reserve(2);
@@ -280,7 +282,10 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
     run.step.vapor_mass_kg+=transfer.value[0];
     add(flight[Pool::gas],transfer.value);
   }
-  if(finestLevel()) average(3);
+  if(finestLevel() && !average(3)) return false;
+  // Particle reach is constrained separately, using the departure leaf.
+  // Check the actual deposited state and opening speeds before reaction.
+  if(resolved) return pressure_endpoint(dt,input.control.time_s+dt,"spray");
   for(int l=0;l<=finestLevel();++l)
     if(!(dt*rate(l,3)<=1.)) return false;
   return true;
