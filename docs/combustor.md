@@ -987,6 +987,8 @@ mpiexec -n 2 /path/to/hundun start demo/density
 
 在没有内部实体的 CPU 层级上，指定 `spray.grid="amr"`、`evaporation="abramzon_sirignano"` 和外壁定质量孔口。孔口范围按接触位置所在的父面判断。液滴逆流穿孔时停止气液交换。撞到绝热静壁时继续积分剩余时间，使用出发叶格的气态。`spray.csv` 中 `escaped` 为实际离域库存，`wall_impulse` 为壁面对液滴的冲量，二者都不属于 `to_gas`。见[斜穿孔缘与反弹的双端短测及压力基恢复例](../tests/integration/combustor_impact.py)。内置简化蒸发律不提供事件积分。
 
+层级 A–S 质量喷嘴可选 `spray.max_exchange_step_s`（正数，单位 s）。省略时每个流体步合计供液一次。指定后将流体步等分为满足上限的最少段数，每段起点按余量发整包。先对这一段全部液滴取气，再回填实际交换量，段间按当前叶格重新定位并迁移。单包的 `maximum_substep_s` 只管内部积分。各段都沿用本流体步的随机步号和连续喷射序号，气相投影、化学半步、重划与提交次数不变。段间读到已落源的气态，气相对流没有分段重算。更改流体步长可能改变释放时间、余量及随机地址，收支闭合不能单独证明时间分辨率足够。运行上述脚本并带 `--exchange` 可核对 200 ns 气相步、40 ns 喷雾段的包龄、穿孔、反射、供液及续算。
+
 在 `material.json` 中检查该侧的 `area_m2 = inlet_area_m2 + wall_area_m2`。在 `ports.csv` 和 `port_exchange.csv` 中，窗口 0 是孔间壁，其余行是各孔。读取 `--wall-heat` 时，静止壁的热流取窗口 0 的能量通量。整侧导热还包含孔口的贡献。AMR 读回用原生输出目录的通量表，投影结果只提供场值。
 
 [三维带肋片和挡板的输入示例](../tests/integration/combustor_apertures.py)中，64 mm² 的端面遮挡了 12 mm²，预混气和空气分别从 14 和 4 mm² 的孔口送入，留下 34 mm² 湿壁。可用 `python3 -B tests/integration/combustor_apertures.py /path/to/hundun ports /path/to/h2o2.yaml --modes pressure density amr` 生成并推进该示例。未构建 AMReX 时省去最后的 `amr`。

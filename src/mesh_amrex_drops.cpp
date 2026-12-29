@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstdio>
+#include <utility>
 #include <type_traits>
 
 namespace hundun::detail {
@@ -186,18 +188,13 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
     pure_vapor.resize(ns);
     if(std::size_t(cfg.vapor)<ns) pure_vapor[cfg.vapor]=1.;
   }
-  flight.parcels.clear();
-  flight.log=spray.log;
-  flight.counters=spray.counters;
-  flight.processed=spray.processed;
-  flight.split=spray.split;
-  flight.terminal=spray.terminal;
-  flight.injected=spray.injected;
-  flight.departed=spray.departed;
-  flight.migrated=spray.migrated;
-  struct Source {Location where; DropBalance value;};
-  std::vector<Source> pending;
-  pending.reserve(spray.parcels.size()+cfg.jet.count);
+  unsigned parts=1;
+  if(cfg.max_exchange_step_s>0. && dt>cfg.max_exchange_step_s) {
+    const double count=std::ceil(dt/cfg.max_exchange_step_s);
+    if(count>UINT_MAX) return false;
+    parts=static_cast<unsigned>(count);
+  }
+  const double interval=dt/parts;
   DropResult result{};
   const Exterior boundary(*this);
   const bool resolved=input.amr.pressure && input.control.resolve_frequency_hz>0.;
@@ -205,6 +202,49 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
   for(const auto& p:input.patches)
     if(input.grid.ports[p.side].kind==GasPortKind::no_slip) result.geometry=&boundary;
   result.active.reserve(2);
+  // Keep the accepted inventory immutable. Retrying starts at the same
+  // ordinal and mass remainder, even after intermediate MPI migrations.
+  DropState previous;
+  run.step.vapor_mass_kg=0.;
+  for(unsigned j=0;j<parts;++j) {
+    if(j) {
+      if(!relocate(flight)) return false;
+      std::swap(previous,flight);
+    }
+    if(!spray_interval(interval,step,j?previous:spray,result)) return false;
+    if(finestLevel() && !average(3)) return false;
+    // The gas has already advanced. Even with subcycled particle motion
+    // its acceptance bound uses the full fluid step and end boundary.
+    if(resolved) {
+      if(!pressure_endpoint(dt,input.control.time_s+dt,"spray")) return false;
+    } else {
+      for(int l=0;l<=finestLevel();++l) if(!(dt*rate(l,3)<=1.)) return false;
+    }
+  }
+  flight.conversion=result.conversion;
+  flight.split+=result.conversion.event_count;
+  flight.terminal+=result.evaporated;
+  if(run.trace && !run.rank && parts>1)
+    std::printf("AMR spray_trial intervals=%u exchange_dt=%.17g fluid_dt=%.17g\n",parts,interval,dt);
+  return true;
+}
+
+bool GasHierarchy::spray_interval(double dt,std::uint64_t step,const DropState& base,
+                                  DropResult& result) {
+  const auto& cfg=input.amr.spray;
+  const auto ns=std::size_t(width-5);
+  flight.parcels.clear();
+  flight.log=base.log;
+  flight.counters=base.counters;
+  flight.processed=base.processed;
+  flight.split=base.split;
+  flight.terminal=base.terminal;
+  flight.injected=base.injected;
+  flight.departed=base.departed;
+  flight.migrated=base.migrated;
+  struct Source {Location where; DropBalance value;};
+  std::vector<Source> pending;
+  pending.reserve(base.parcels.size()+cfg.jet.count);
   const auto sample=[&](const GasDrop& p,bool injected) {
     const auto where=locate(p);
     if(where.owner!=run.rank) return injected && where.owner>=0;
@@ -237,15 +277,15 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
     return true;
   };
   int failed{};
-  for(const auto& p:spray.parcels) if(!sample(p,false)) {failed=1;break;}
+  for(const auto& p:base.parcels) if(!sample(p,false)) {failed=1;break;}
   for(int j=0;j<cfg.jet.count && !failed;++j) if(!sample(cfg.inject(step,j,dt),true)) failed=1;
   // Only the owner materializes a parcel. The two scalar counters travel
   // with the accepted solution, independent of partitioning and regrids.
-  if(!step || spray.counters.size()!=cfg.injectors.size()) failed=1;
+  if(!step || base.counters.size()!=cfg.injectors.size()) failed=1;
   for(std::size_t i=0;i<cfg.injectors.size() && !failed;++i) {
     const auto& source=cfg.injectors[i];
     const auto release=spray::detail::injection_interval(
-        source,spray.counters[i],step-1,dt,cfg.capacity);
+        source,base.counters[i],step-1,dt,cfg.capacity);
     if(!release.succeeded()) {failed=1;break;}
     flight.counters[i]={release.residual_mass_after_kg,release.next_ordinal};
     if(!release.parcel_count) continue;
@@ -264,14 +304,8 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
     }
   }
   if(!agreed(failed)) return false;
-  flight.conversion=result.conversion;
-  flight.split+=result.conversion.event_count;
-  flight.terminal+=result.evaporated;
-  // Every drop saw the same immutable gas step. No deposit is consumed
-  // twice, even if several parcels share a cell or the step is retried.
-  // Count actual deposits, not the difference of two cumulative histories.
-  // A retried attempt replaces the previous deposit.
-  run.step.vapor_mass_kg=0.;
+  // The whole cohort sees the same departure gas. Only after all ranks
+  // succeed can the next cohort sample these deposits.
   for(const auto& transfer:pending) {
     const auto& loc=transfer.where;
     const auto& g=Geom(loc.level);
@@ -282,12 +316,6 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
     run.step.vapor_mass_kg+=transfer.value[0];
     add(flight[Pool::gas],transfer.value);
   }
-  if(finestLevel() && !average(3)) return false;
-  // Particle reach is constrained separately, using the departure leaf.
-  // Check the actual deposited state and opening speeds before reaction.
-  if(resolved) return pressure_endpoint(dt,input.control.time_s+dt,"spray");
-  for(int l=0;l<=finestLevel();++l)
-    if(!(dt*rate(l,3)<=1.)) return false;
   return true;
 }
 } // namespace hundun::detail

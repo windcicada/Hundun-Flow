@@ -30,6 +30,7 @@ struct GasSpray {
   int vapor{-1};
   double density{},heat_capacity{},tension{},viscosity{};
   double temperature{},latent{},saturation{},enthalpy{},cfl{};
+  double max_exchange_step_s{};
   std::uint64_t seed{};
   bool tab{};
   std::vector<GasDrop> initial;

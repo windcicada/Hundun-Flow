@@ -16,7 +16,7 @@ bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
   const bool film=yyjson_obj_get(o,"evaporation")!=nullptr;
   const auto phase=c.mechanism.phase_view();
   if(!only_keys(o,{"liquid_file","liquid_fingerprint","maximum_local_parcels",
-        "seed","injectors","max_cfl","evaporation","maximum_substep_s",
+        "seed","injectors","max_cfl","max_exchange_step_s","evaporation","maximum_substep_s",
         "minimum_substep_s","relative_tolerance","breakup","maximum_local_segments"}) || c.phase.empty() || !c.grid.transport ||
       !phase) return false;
 
@@ -43,6 +43,8 @@ bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
      !yyjson_is_uint(seed) || !parse_injectors(yyjson_obj_get(o,"injectors"),plan.injectors) ||
      !parse_uint32(yyjson_obj_get(o,"maximum_local_parcels"),plan.maximum_local_parcels) ||
      !finite_real(yyjson_obj_get(o,"max_cfl"),a.cfl) || !(a.cfl>0.) || a.cfl>.5) return false;
+  if(auto* x=yyjson_obj_get(o,"max_exchange_step_s"))
+    if(!film || !finite_real(x,a.max_exchange_step_s) || !(a.max_exchange_step_s>0.)) return false;
   plan.seed=yyjson_get_uint(seed);
   plan.liquid_file=std::filesystem::path(*file);
   plan.liquid_fingerprint=yyjson_get_uint(fingerprint);

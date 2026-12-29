@@ -167,7 +167,7 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
                    portable::GasQueryProvider& gas) {
   check(only_keys(root,{"liquid","seed","injectors","evaporation","maximum_local_parcels",
                         "maximum_local_segments","maximum_substep_s","minimum_substep_s",
-                        "relative_tolerance","max_cfl","block_cells","grid","breakup"}),"unknown option");
+                        "relative_tolerance","max_cfl","max_exchange_step_s","block_cells","grid","breakup"}),"unknown option");
   auto& input=s.spray.emplace();
   const auto grid=string_value(root,"grid");
   check(!yyjson_obj_get(root,"grid") || grid=="fixed" || grid=="amr","grid expects fixed or amr");
@@ -211,6 +211,11 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
   if(yyjson_obj_get(root,"maximum_substep_s")) plan.maximum_substep_s=property(root,"maximum_substep_s");
   if(yyjson_obj_get(root,"relative_tolerance")) plan.relative_tolerance=property(root,"relative_tolerance");
   if(yyjson_obj_get(root,"max_cfl")) input.max_cfl=property(root,"max_cfl");
+  if(yyjson_obj_get(root,"max_exchange_step_s")) {
+    check(!input.fixed && input.evaporation=="abramzon_sirignano",
+          "max_exchange_step_s requires AMR film evaporation");
+    input.max_exchange_step_s=property(root,"max_exchange_step_s");
+  }
   check(input.max_cfl<=.5,"maximum liquid CFL is 0.5");
   if(auto* x=yyjson_obj_get(root,"block_cells")) {
     check(yyjson_is_uint(x) && yyjson_get_uint(x)>=4 && yyjson_get_uint(x)<=INT32_MAX,
@@ -251,6 +256,8 @@ void write_spray_input(std::ostream& out,const Setup& s) {
     out<<R"(,"maximum_local_segments":)"<<plan.maximum_local_segments
        <<R"(,"breakup":)"<<quote(plan.breakup==SprayBreakupModel::tab ? "tab" : "none");
   if(!input.fixed) out<<R"(,"max_cfl":)"<<input.max_cfl;
+  if(input.max_exchange_step_s>0.)
+    out<<R"(,"max_exchange_step_s":)"<<input.max_exchange_step_s;
   out<<R"(,"injectors":[)";
   for(std::size_t i=0;i<plan.injectors.size();++i) {
     const auto& j=plan.injectors[i];
