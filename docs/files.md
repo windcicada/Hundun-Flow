@@ -823,6 +823,7 @@
 | [`src/discrete_viscous.cpp`](../src/discrete_viscous.cpp) | 计算应力、导热、扩散携焓和壁面收支。 | [`GasTransport::add`](../src/discrete_viscous.cpp) |
 | [`src/io_coast_stats.cpp`](../src/io_coast_stats.cpp) | 按物理档时钟读取热态统计，区分历史量和新样本。 | [`CoastSamples::read_prior`](../src/io_coast_stats.cpp) |
 | [`src/io_records_detail.hpp`](../src/io_records_detail.hpp) | 读取原始分段记录并核查长度和分区。 | [`RecordReader`](../src/io_records_detail.hpp) |
+| [`src/io_pressure_record_detail.hpp`](../src/io_pressure_record_detail.hpp) | 统一记录接受步的压力方程、线性真残差和逐格连续性。 | [`write_pressure_record`](../src/io_pressure_record_detail.hpp#L19) |
 | [`src/io_supersonic_balance.cpp`](../src/io_supersonic_balance.cpp) | 按实际体积、边界通量和变截面压力力核对全域收支。 | [`write_gas_balance`](../src/io_supersonic_balance.cpp) |
 | [`src/io_supersonic_case.cpp`](../src/io_supersonic_case.cpp) | 读取 SI 制气体工况和组分表，建立网格分区内的守恒初场。 | [`read_gas_case`](../src/io_supersonic_case.cpp) |
 | [`src/io_supersonic_layout.cpp`](../src/io_supersonic_layout.cpp) | 按重启前后的全局单元交集搬移守恒量，逐格检查覆盖。 | [`GasRemap::exchange`](../src/io_supersonic_layout.cpp) |

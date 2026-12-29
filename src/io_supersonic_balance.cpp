@@ -4,6 +4,7 @@
 #include "supersonic_sweep_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "io_output_detail.hpp"
+#include "io_pressure_record_detail.hpp"
 #include "pdf_blocks_detail.hpp"
 
 #include <algorithm>
@@ -342,19 +343,12 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
       if(!output_write_file(path,log.str(),true,&report.io_failure))
         return {StatusCode::io_failure,868U};
     }
-    if(diagnostics && report.block_pressure && a.step.dt>0.) {
-      const auto path=options.run_directory/"pressure.csv";
-      std::ostringstream out;
-      const bool stages=a.input.blocks && a.input.blocks->time==PressureTime::gkc;
-      if(!std::filesystem::exists(path))
-        out<<"step,time_s,dt_s,updates,bicgstab_iterations,eos_relative,velocity_over_sound,"
-             "max_cell_continuity_kg_s"<<(stages?",conserved_relative":"")<<'\n';
-      out<<report.accepted_steps<<','<<std::setprecision(17)<<report.final_time<<','
-         <<a.step.dt<<','<<a.step.pressure_updates<<','<<a.step.pressure_iterations<<','
-         <<a.step.pressure_error<<','<<a.step.predictor_error<<','<<a.step.continuity_kg_s;
-      if(stages) out<<','<<a.step.conserved_error;
-      out<<'\n';
-      if(!output_write_file(path,out.str(),true,&report.io_failure))
+    if(diagnostics && (report.block_pressure || a.input.control.acoustic) && a.step.dt>0.) {
+      const auto mode=report.block_pressure?
+          (a.input.blocks && a.input.blocks->time==PressureTime::gkc?
+               PressureRecord::stages:PressureRecord::projection):PressureRecord::acoustic;
+      if(!write_pressure_record(options.run_directory,report.accepted_steps,report.final_time,
+                                a.step,mode,report.io_failure))
         return {StatusCode::io_failure,868U};
     }
     if(diagnostics && counts[5]) {

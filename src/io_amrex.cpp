@@ -2,6 +2,7 @@
 #include "mesh_amrex_detail.hpp"
 #include <AMReX_MultiFabUtil.H>
 #include "io_output_detail.hpp"
+#include "io_pressure_record_detail.hpp"
 #ifndef AMREX_USE_GPU
 #include "io_spray_rows_detail.hpp"
 #endif
@@ -284,17 +285,8 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     if(run.rank) return {};
 #ifndef AMREX_USE_GPU
     if(input.amr.pressure && diagnostics && run.step.dt>0.) {
-      const auto file=path/"pressure.csv";
-      const auto& s=run.step;
-      std::ostringstream line;
-      if(!std::filesystem::exists(file))
-        line<<"step,time_s,dt_s,updates,cg_iterations,eos_relative,velocity_over_sound,"
-              "max_cell_continuity_kg_s,conserved_relative,cg_true_relative,peak_cfl,halvings\n";
-      line<<step<<','<<std::setprecision(17)<<report.final_time<<','<<s.dt<<','
-          <<s.pressure_updates<<','<<s.pressure_iterations<<','<<s.pressure_error<<','
-          <<s.predictor_error<<','<<s.continuity_kg_s<<','<<s.conserved_error<<','
-          <<s.linear.relative<<','<<s.peak_cfl<<','<<s.halvings<<'\n';
-      if(!output_write_file(file,line.str(),true,&report.io_failure))
+      if(!write_pressure_record(path,step,report.final_time,run.step,
+                                PressureRecord::hierarchy,report.io_failure))
         return {StatusCode::io_failure,887U};
     }
 #endif

@@ -601,7 +601,7 @@ PYTHONPATH=tools python3 tests/integration/combustor_pressure_wave.py check duct
 
 使用 `--trace-stages` 时，共点块的 `GAS block_limit` 在每一接受步报告步首全波加扩散率 `full_hz`、全波率 `wave_hz`、对流加扩散率 `transport_hz` 和扩散率 `diffusion_hz`（s⁻¹）。各项在同一单元内组合，再分别取全域最大，不能把不同格的最大值相减来求声速。`cap_s` 包括输入上限和剩余时长，`full_s` 是按全波加扩散率算出的步长。`control` 记录最终控制项。压力投影补充本次接受尝试中各次扫面的最大 CFL、末次 EOS 和速度缺陷及 `continuity_kg_s`。连续性按单元的储量变化率与同一组面通量之差核对。还须单独核对含喷雾和反应的整步库存。
 
-计量入口按静温、组分、方向和规定流量求相容压力。定压口会随校正流量换向。回流时，外态提供温度、组分和切向速度，法向速度由实际质量流量和面密度求得。静止外态仍允许回流。开启诊断后，分区压力基的 `pressure.csv` 记录外迭代和线性迭代次数、接受时的压力和速度误差、逐格质量余差最大值（kg/s）。`residual.csv` 的密度变化率包含真实膨胀。端口标记 `pressure_step` 表示接受的整步面通量。无反应物种记录用 `pressure_transport`，有反应用 `strang_cv`。原生总能配置仍写 `supersonic.json`，可在 `material.json` 和启动输出中查看方法。该入口与直角压力基的焓方程及其存档分开。
+计量入口按静温、组分、方向和规定流量求相容压力。定压口会随校正流量换向。回流时，外态提供温度、组分和切向速度，法向速度由实际质量流量和面密度求得。静止外态仍允许回流。开启诊断后，分区压力基、原生声学及 CPU AMR 压力积分用 `pressure.csv` 记录外迭代和线性迭代次数、实际状态方程误差、线性求解的相对真残差与逐格质量余差最大值（kg/s）。分区与 AMR 另记速度迭代误差，GKC 另记守恒态迭代误差。原生声学给出接受步和退步前的输运上界。续写旧分区表时沿用原列数。迭代次数包含失败试算，方程余差只看接受步各隐式级。连续性用格内质量变化与同级定向净流率核算，分裂源及全域累计收支另见 `balance.csv`。`residual.csv` 的密度变化率包含真实膨胀。端口标记 `pressure_step` 表示接受的整步面通量。无反应物种记录用 `pressure_transport`，有反应用 `strang_cv`。原生总能配置仍写 `supersonic.json`，可在 `material.json` 和启动输出中查看方法。该入口与直角压力基的焓方程及其存档分开。
 
 ```sh
 hundun prepare chamber.json --output case-blocks

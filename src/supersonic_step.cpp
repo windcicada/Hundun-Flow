@@ -252,7 +252,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     // Five ghosted arrays, then two local vectors for the independent
     // correction. Acoustic mode never uses the RK species-rate layout.
     rates_.resize(control.acoustic?5*count+2*n:n*width);
-    boundary_.resize(width+std::size_t(control.acoustic)+extra);
+    const auto audit=std::size_t(control.acoustic && ns!=0);
+    boundary_.resize(width+std::size_t(control.acoustic)+extra+audit);
     species_.resize(((reaction?3:2)*n+count+3)*ns);
     std::size_t rows=0;
     const int sizes[]{dims.x,dims.y,dims.z};
@@ -273,8 +274,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       if(sizes[d]>1 && (grid.boundary[d]==GasBoundary::periodic ||
           (exchange && (exchange->peer(2*d) || exchange->peer(2*d+1)))))
         rows=std::max(rows,n/sizes[d]);
-    outgoing_.resize(rows*(width+1+extra));
-    incoming_.resize(rows*(width+1+extra));
+    outgoing_.resize(rows*(width+1+extra+audit));
+    incoming_.resize(rows*(width+1+extra+audit));
     if(control.scheme==GasScheme::teno) {
       stencil_.resize(detail::teno_storage(ns));
       if((dims.x>1)+(dims.y>1)+(dims.z>1)>1) {

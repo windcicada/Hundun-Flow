@@ -192,7 +192,7 @@ struct GasStepReport {
   double pressure_error{};   // maximum EOS defect relative to initial pressure
   double predictor_error{};  // change in predicted velocity / local sound speed
   double conserved_error{};  // scaled change of the physical stage state
-  double continuity_kg_s{};  // maximum local integrated mass defect in block projection
+  double continuity_kg_s{};  // global max cell mass defect of the accepted pressure stage(s)
   std::size_t limiting_cell{};
   unsigned halvings{};
   // Counts include rejected trials. Boundary integrals are accepted-step only.

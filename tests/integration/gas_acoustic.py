@@ -103,6 +103,13 @@ def launch(opt, name, exe, case, ranks, nx, ny, steps, dt, start=0):
                    retries=retries, budget=max(errors), eos=max(float(v[2]) for v in pc),
                    cg=sum(int(v[1]) for v in pc), updates=sum(int(v[0]) for v in pc))
     assert summary["eos"] <= 2.e-12 and summary["budget"] < 1.e-10, summary
+    with (output / "pressure.csv").open() as f:
+        row = list(csv.DictReader(f))[-1]
+    assert int(row["step"]) == steps and float(row["dt_s"]) == accepted
+    assert (int(row["updates"]), int(row["cg_iterations"])) == tuple(map(int, pc[-1][:2]))
+    assert 0. <= float(row["cg_true_relative"]) <= 1.e-9 and float(row["eos_relative"]) <= 2.e-12
+    defect = float(row["max_cell_continuity_kg_s"])
+    assert 0. <= defect*accepted < 5.e-14*abs(float(bal["mass"]["initial"]))/(nx*ny)
     assert int(last["retries"]) == retries
     assert parts == ((2, 2, 1) if ranks == 4 else (ranks, 1, 1))
     if not start:

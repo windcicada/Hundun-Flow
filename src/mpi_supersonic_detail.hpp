@@ -30,6 +30,7 @@ class GasExchange {
   Status transfer(unsigned axis, std::size_t count, double* send, double* receive) const noexcept;
   Status agree(Status state) const noexcept;
   Status maximum(double& value) const noexcept;
+  Status maximum(double& first,double& second) const noexcept;
   Status sum(double& value) const noexcept;
  private:
   struct Slot { Int3 inner, outer; std::size_t cell, ghost; };

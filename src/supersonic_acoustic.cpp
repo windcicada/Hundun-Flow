@@ -321,6 +321,7 @@ struct Acoustic {
         }
         r[i]+=scale*(f.mass-independent);
       } else q.density+=scale*f.mass;
+      direction[i]+=scale*f.mass;
       add(q.momentum_density,scale,f.momentum);
       q.energy_density+=scale*f.energy;
       normal[i]+=theta*dt*inv*face.response;
@@ -361,6 +362,9 @@ struct Acoustic {
     std::fill_n(normal,n,0.);
     std::fill(report.boundary_change.begin(),report.boundary_change.end(),0.);
     const auto ns=fractions.size;
+    // Keep the total carried by the face, before species partitioning.
+    // CG direction is available until the next linear correction.
+    const auto mass_slot=6+ns+(heat?Image::width:0);
     // The CG image is free during residual assembly. Count only outgoing
     // mass per cell volume, before the incoming material can cancel it.
     donor_cfl=0.;
@@ -368,7 +372,7 @@ struct Acoustic {
     // the balance species, including an exactly empty incoming stream.
     for(std::size_t i=0;i<n;++i) {
       copy_state(trial[i],base[i]);
-      image[i]=0.;
+      image[i]=direction[i]=0.;
       if(heat) detail::remap::start(base[i],cells[i].pressure_pa,prior[i]).pack(heat+i*Image::width);
       if(ns) r[i]=complement(cells[i]);
     }
@@ -398,6 +402,7 @@ struct Acoustic {
         }
         const double volume=dt*inv*v;
         const double q=volume*face.density;
+        packet[mass_slot]=q;
         packet[0]=volume*complement(face);
         packet[1]=q*face.velocity.x;
         packet[2]=q*face.velocity.y;
@@ -425,7 +430,8 @@ struct Acoustic {
       if(j>=n) ++report.shared_faces;
       return packet;
     };
-    if(!pairs(6+ns+(heat?Image::width:0),flux,[&](auto i,unsigned d,double sign,const double* f) {
+    if(!pairs(mass_slot+std::size_t(ns!=0),flux,[&](auto i,unsigned d,double sign,const double* f) {
+      direction[i]+=sign*f[ns?mass_slot:0];
       double moved=f[0];
       if(ns) {
         r[i]+=sign*f[0];
@@ -559,15 +565,18 @@ struct Acoustic {
   bool stable() {
     // Pressure is implicit. The MUSCL material on every face still
     // comes from the fixed base, also on closed and periodic meshes.
-    double cfl=donor_cfl;
+    double cfl=donor_cfl,defect=0.;
     for(std::size_t i=0;i<n;++i) {
       const auto m=trial[i].momentum_density;
       const double rho=trial[i].density;
+      defect=std::max(defect,std::abs((rho-base[i].density)-direction[i]));
       const Real3 v{m.x/rho,m.y/rho,m.z/rho};
       cfl=std::max({cfl,image[i]/base[i].density,
                     dt*detail::gas_rate(grid.cells,grid.spacing,v,0.)});
     }
-    if(grid.exchange) status=grid.exchange->maximum(cfl);
+    const auto h=grid.spacing;
+    report.continuity_kg_s=defect*(h.x*h.y*h.z/dt);
+    if(grid.exchange) status=grid.exchange->maximum(cfl,report.continuity_kg_s);
     report.transport_cfl=cfl;
     if(!detail::PressureWindow::transport_ok(cfl)) {
       report.rejected_transport_cfl=std::max(report.rejected_transport_cfl,cfl);
