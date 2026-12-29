@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_step.hpp"
 #include "supersonic_face_detail.hpp"
+#include "supersonic_stage_detail.hpp"
+#include "supersonic_sweep_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
 
 #include <algorithm>
@@ -34,6 +36,31 @@ double complement(const GasFace& face) noexcept {
   return face.density*(1.-sum);
 }
 
+// Whole-plane boundary kinds are common to all ranks. Only the ranks at
+// the physical end visit faces, but every rank joins the status decision.
+template<class Visit>
+Status openings(const GasGrid& grid,Visit visit,bool* active=nullptr) noexcept {
+  const auto n=grid.cells;
+  const int size[]{n.x,n.y,n.z};
+  const std::size_t stride[]{1,std::size_t(n.x),std::size_t(n.x)*n.y};
+  const auto count=stride[2]*n.z;
+  bool open=false;
+  Status local;
+  for(unsigned s=0;s<6;++s) {
+    const auto axis=s/2;
+    if(size[axis]==1 || grid.boundary[axis]==GasBoundary::periodic ||
+       grid.ports[s].kind==GasPortKind::slip) continue;
+    open=true;
+    if(!local || (grid.exchange && grid.exchange->peer(s))) continue;
+    const auto step=stride[axis], slab=step*size[axis];
+    const auto start=s%2?slab-step:0;
+    for(std::size_t base=start;base<count && local;base+=slab)
+      for(auto i=base;i<base+step && local;++i) local=visit(i,s,axis,s%2?1:-1);
+  }
+  if(active) *active=open;
+  return open && grid.exchange?grid.exchange->agree(local):local;
+}
+
 // A lagged convective predictor, followed by a single, conservative mass
 // flux shared by momentum and total enthalpy. The EOS residual is formed
 // after both pressure force and pressure work have acted on the trial.
@@ -46,12 +73,16 @@ struct Acoustic {
   GasStepReport& report;
   std::size_t n;
   Real3* predictor;
+  double* outlet;
   double *dp, *r, *direction, *image, *normal, *send, *receive;
   std::vector<double>& packet;
   Span<double> fractions;
   double dt, theta;
   std::size_t iterations;
+  std::vector<PortFlow>& ports;
+  PortExchange& exchange;
   Status status{};
+  bool open{};
   const int size[3]{grid.cells.x,grid.cells.y,grid.cells.z};
   const std::size_t stride[3]{1,std::size_t(size[0]),std::size_t(size[0])*size[1]};
   bool peer(unsigned side) const noexcept {
@@ -88,7 +119,7 @@ struct Acoustic {
     return true;
   }
   // The lower cell owns a face oriented along +d. Send its increments to
-  // the upper cell. Physical boundaries are handled only by force().
+  // the upper cell. Physical boundaries have separate owners.
   template<class Flux,class Apply>
   bool pairs(std::size_t width,Flux flux,Apply apply) {
     for(unsigned d=0;d<3;++d) {
@@ -151,6 +182,22 @@ struct Acoustic {
     }
     return face;
   }
+  bool predict_openings() {
+    status=openings(grid,[&](std::size_t i,unsigned s,unsigned d,int sign) {
+      detail::GasOpening face;
+      face.flux.species=fractions;
+      const auto result=detail::gas_opening(gas,grid.ports[s],d,sign,cells[i],cells[i].velocity,0.,face);
+      if(!result) return result;
+      if(grid.ports[s].kind==GasPortKind::pressure_outlet)
+        outlet[row(i,d)]=component(cells[i].velocity,d);
+      // The pressure impulse belongs to the residual only.
+      const double dm=-sign*dt*theta*face.flux.mass/component(grid.spacing,d);
+      if(fractions.size) r[i]+=dm;
+      add(predictor[i],dm,face.donor);
+      return Status{};
+    },&open);
+    return bool(status);
+  }
   bool predict_mixture() {
     // Predict density and momentum together. A composition jump at a
     // common velocity must not create an acceleration in this predictor.
@@ -166,6 +213,7 @@ struct Acoustic {
       r[i]+=sign*f[0];
       add(predictor[i],sign,{f[1],f[2],f[3]});
     })) return false;
+    if(!predict_openings()) return false;
     double invalid{};
     for(std::size_t i=0;i<n;++i) {
       if(!(r[i]>0. && std::isfinite(r[i]))) {invalid=1.;break;}
@@ -189,9 +237,10 @@ struct Acoustic {
       const double q=dt*theta*m*inv;
       return std::array<double,3>{q*u.x,q*u.y,q*u.z};
     };
-    return pairs(3,flux,[&](auto i,unsigned,double sign,const double* f) {
+    if(!pairs(3,flux,[&](auto i,unsigned,double sign,const double* f) {
       add(predictor[i],sign,{f[0],f[1],f[2]});
-    });
+    })) return false;
+    return predict_openings();
   }
   bool predict() {
     for(std::size_t i=0;i<n;++i) predictor[i]=base[i].momentum_density;
@@ -213,11 +262,86 @@ struct Acoustic {
     v[1]+=area_dt*p;
     v[3+d]-=sign*area_dt*p;
     v[7]+=area_dt;
+    if(!ports.empty()) {
+      ports[side].area_m2+=area_dt/dt;
+      exchange.row(side)[1+d]-=sign*area_dt*p/dt;
+    }
+  }
+  double density(std::size_t i) const {
+    const auto& q=trial[i];
+    if(!fractions.size) return q.density;
+    detail::point::FractionSum total{};
+    for(std::size_t k=0;k<fractions.size;++k) total.add(q.species_density.data[k]);
+    total.add(r[i]);
+    return total.value();
+  }
+  bool apply_openings() {
+    status=openings(grid,[&](std::size_t i,unsigned s,unsigned d,int sign) {
+      auto velocity=predictor[i];
+      if(!fractions.size) {
+        const double rho=base[i].density;
+        velocity={velocity.x/rho,velocity.y/rho,velocity.z/rho};
+      }
+      detail::GasOpening face;
+      auto& f=face.flux;
+      f.species=fractions;
+      const auto h=grid.spacing;
+      const double inv=1./component(h,d), area=h.x*h.y*h.z*inv;
+      const double scale=-sign*dt*inv;
+      auto& q=trial[i];
+      const auto& port=grid.ports[s];
+      // A cell touches at most one open plane. Other faces already
+      // supplied their mass and normal impulse. Slip has neither here.
+      const detail::PortBalance balance{
+        (1.-theta)*base[i].density+theta*density(i),
+        sign*((1.-theta)*component(base[i].momentum_density,d)+theta*component(q.momentum_density,d)),
+        theta*dt*inv};
+      // The pressure outlet may change branch. Start from its latest
+      // local solution, without retaining it across retries.
+      const bool pressure=port.kind==GasPortKind::pressure_outlet;
+      if(pressure) axis(velocity,d)=outlet[row(i,d)];
+      const auto result=detail::gas_opening(gas,port,d,sign,cells[i],velocity,theta*dp[i],face,&balance);
+      if(!result) return result;
+      if(pressure) outlet[row(i,d)]=face.velocity;
+      // Physical ports carry total mass. The internal mixture workspace
+      // carries the closure species until all fluxes have been collected.
+      if(fractions.size) {
+        double independent{};
+        for(std::size_t k=0;k<fractions.size;++k) {
+          q.species_density.data[k]+=scale*f.species.data[k];
+          independent+=f.species.data[k];
+        }
+        r[i]+=scale*(f.mass-independent);
+      } else q.density+=scale*f.mass;
+      add(q.momentum_density,scale,f.momentum);
+      q.energy_density+=scale*f.energy;
+      normal[i]+=theta*dt*inv*face.response;
+      const double area_dt=area*dt;
+      detail::accumulate_flux(report.boundary_change.data(),-sign*area_dt,f);
+      auto* v=report.surfaces.data()+8*s;
+      v[0]+=area_dt;
+      v[2]-=sign*area_dt*f.mass;
+      v[3]-=sign*area_dt*f.momentum.x;
+      v[4]-=sign*area_dt*f.momentum.y;
+      v[5]-=sign*area_dt*f.momentum.z;
+      v[6]-=sign*area_dt*f.energy;
+      if(!ports.empty()) {
+        ports[s].add(area,-sign*area*f.mass);
+        detail::accumulate_flux(exchange.row(s),-sign*area,f);
+      }
+      return Status{};
+    });
+    return bool(status);
   }
   double residual() {
     const double invalid=std::numeric_limits<double>::infinity();
     if(!share(dp,[](unsigned){})) return invalid;
     report.surfaces={};
+    std::fill(ports.begin(),ports.end(),PortFlow{});
+    exchange.clear();
+    // Only halo entries of normal are needed by the predictor below.
+    // Its owned entries now hold the nonnegative boundary diagonal.
+    std::fill_n(normal,n,0.);
     std::fill(report.boundary_change.begin(),report.boundary_change.end(),0.);
     const auto ns=fractions.size;
     // The residual vector is free until recovery. Use it to transport
@@ -270,10 +394,12 @@ struct Acoustic {
       add(trial[i].momentum_density,sign,{f[1],f[2],f[3]});
       axis(trial[i].momentum_density,d)+=sign*f[5];
     })) return invalid;
+    if(!apply_openings()) return invalid;
     for(unsigned d=0;d<3;++d) if(size[d]>1 && grid.boundary[d]!=GasBoundary::periodic)
       for(std::size_t i=0;i<n;++i) {
         const int k=int(i/stride[d]%size[d]);
-        if((!k && !peer(2*d)) || (k==size[d]-1 && !peer(2*d+1)))
+        if(((!k && !peer(2*d)) || (k==size[d]-1 && !peer(2*d+1))) &&
+           grid.ports[2*d+(k!=0)].kind==GasPortKind::slip)
           force(i,d,k?1:-1,cells[i].pressure_pa+theta*dp[i]);
       }
     double norm{};
@@ -281,10 +407,7 @@ struct Acoustic {
       GasRecovery q{};
       if(ns) {
         if(!(r[i]>=0.)) {norm=invalid;break;}
-        detail::point::FractionSum total{};
-        for(std::size_t k=0;k<ns;++k) total.add(trial[i].species_density.data[k]);
-        total.add(r[i]);
-        trial[i].density=total.value();
+        trial[i].density=density(i);
         q.primitive.fractions=fractions;
       }
       // A local EOS failure must still join the global rejection decision.
@@ -306,7 +429,7 @@ struct Acoustic {
   // The two owners evaluate matching rows, not additional physical fluxes.
   bool multiply() {
     if(!share(direction,[](unsigned){})) return false;
-    std::copy_n(direction,n,image);
+    for(std::size_t i=0;i<n;++i) image[i]=(1.+normal[i])*direction[i];
     for(unsigned d=0;d<3;++d) {
       if(size[d]==1) continue;
       const double inv=1./component(grid.spacing,d);
@@ -351,6 +474,20 @@ struct Acoustic {
     }
     return false;
   }
+  // A pressure impulse can accelerate a cell after the initial advective
+  // bound was chosen. Only test a converged trial, on every rank.
+  bool stable() {
+    if(!open) return true;
+    double rate{};
+    for(std::size_t i=0;i<n;++i) {
+      const auto m=trial[i].momentum_density;
+      const double rho=trial[i].density;
+      const Real3 v{m.x/rho,m.y/rho,m.z/rho};
+      rate=std::max(rate,detail::gas_rate(grid.cells,grid.spacing,v,0.));
+    }
+    if(grid.exchange) status=grid.exchange->maximum(rate);
+    return status && dt*rate<=1.;
+  }
   bool solve() {
     std::fill_n(dp,n,0.);
     if(!predict()) return false;
@@ -359,6 +496,7 @@ struct Acoustic {
       const double norm=residual();
       if(!std::isfinite(norm)) return false;
       if(norm<=2.e-12) {
+        if(!stable()) return false;
         report.pressure_error=norm;
         return true;
       }
@@ -369,6 +507,17 @@ struct Acoustic {
 };
 }  // namespace
 
+Status detail::acoustic_rate(const SupersonicGas& gas,const GasGrid& grid,const GasFace* cells,
+                             Span<double> work,double& rate) noexcept {
+  return openings(grid,[&](std::size_t i,unsigned s,unsigned d,int sign) {
+    GasOpening face;
+    face.flux.species=work;
+    const auto result=gas_opening(gas,grid.ports[s],d,sign,cells[i],cells[i].velocity,0.,face);
+    if(result) rate=std::max(rate,gas_rate(grid.cells,grid.spacing,face.donor,0.));
+    return result;
+  });
+}
+
 // One trial at the caller's dt. The enclosing split step owns retries and
 // commits only after any second chemical half-step has also succeeded.
 Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,
@@ -377,6 +526,8 @@ Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,
   // A zero-dimensional reactor has no faces. Its transport map is the
   // identity, including density, without reconstructing a balance species.
   if(n==1 && !grid.exchange) {
+    std::fill(port_stage_.begin(),port_stage_.end(),PortFlow{});
+    exchange_stage_.clear();
     copy_state(trial_[0],state.data[0]);
     return {};
   }
@@ -397,8 +548,9 @@ Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,
   const double theta=.5*(1.+unresolved*unresolved);
   auto* work=rates_.data();
   Acoustic job{gas,grid,faces_.data(),state.data,trial_.data(),report,n,
-               predictor_.data(),work,work+count,work+2*count,work+3*count,work+4*count,
-               outgoing_.data(),incoming_.data(),boundary_,fractions,dt,theta,iterations};
+               predictor_.data(),outlet_.data(),work,work+count,work+2*count,work+3*count,work+4*count,
+               outgoing_.data(),incoming_.data(),boundary_,fractions,dt,theta,iterations,
+               port_stage_,exchange_stage_};
   if(job.solve()) return {};
   if(!job.status) return job.status;
   return {StatusCode::rejected_step,854U};

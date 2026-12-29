@@ -143,10 +143,18 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
        area.data || grid.widths.data || grid.columns.data || grid.solids.size ||
        grid.transport) valid=kGrid;
     const int sizes[]{dims.x,dims.y,dims.z};
-    for(unsigned s=0;s<6;++s)
-      if(grid.patches[s].data || grid.wall_profiles[s] || (sizes[s/2]>1 &&
-         grid.boundary[s/2]!=GasBoundary::periodic && grid.ports[s].kind!=GasPortKind::slip))
-        valid=kGrid;
+    int inlet=-1, outlet=-1;
+    for(unsigned s=0;s<6;++s) {
+      const auto& port=grid.ports[s];
+      if(grid.patches[s].data || grid.wall_profiles[s] || port.drive.size) valid=kGrid;
+      if(sizes[s/2]==1 || grid.boundary[s/2]==GasBoundary::periodic) continue;
+      if(port.kind==GasPortKind::slip) continue;
+      if(port.kind==GasPortKind::mass_flux_inlet && inlet<0) inlet=int(s);
+      else if(port.kind==GasPortKind::pressure_outlet && outlet<0) outlet=int(s);
+      else valid=kGrid;
+    }
+    // Intersecting planes would require a joint corner solve.
+    if(inlet>=0 && outlet>=0 && inlet/2!=outlet/2) valid=kGrid;
   }
   if(control.limiter_length!=0. && (control.scheme!=GasScheme::muscl ||
      !(control.limiter_length>0.) || !std::isfinite(control.limiter_length))) valid=kGrid;
@@ -242,6 +250,9 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     const int sizes[]{dims.x,dims.y,dims.z};
     for(unsigned side=0;side<6;++side) {
       const auto faces=n/sizes[side/2];
+      if(control.acoustic && sizes[side/2]>1 && grid.boundary[side/2]!=GasBoundary::periodic &&
+         grid.ports[side].kind==GasPortKind::pressure_outlet && !(exchange && exchange->peer(side)))
+        outlet_.resize(faces);
       const auto span=grid.patches[side];
       if((span.size || span.data) && (!span.data || span.size!=faces)) valid=kGrid;
       const bool active=grid.wall_profiles[side] && !(exchange && exchange->peer(side));
@@ -362,6 +373,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     rate_bound=0.;
     for(std::size_t i=0;i<n;++i)
       rate_bound=std::max(rate_bound,detail::gas_rate(dims,h,faces_[i].velocity,0.));
+    const auto port_limit=detail::acoustic_rate(gas,grid,faces_.data(),slot(scratch),rate_bound);
+    if(!port_limit) return port_limit;
     if(exchange) {
       const auto status=exchange->maximum(rate_bound);
       if(!status) return status;
@@ -528,13 +541,9 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     }
     if (accepted) {
       if(control.acoustic) {
-        // Only the accepted pressure impulse is visible to the port ledger.
-        if(!report.ports.empty()) for(unsigned side=0;side<6;++side) {
-          const auto* surface=report.surfaces.data()+8*side;
-          report.ports[side].area_m2=surface[0]/dt;
-          for(unsigned d=0;d<3;++d)
-            report.port_exchange.row(side)[1+d]=surface[3+d]/dt;
-        }
+        // No trial rates reach a port until both half-steps have passed.
+        std::copy(port_stage_.begin(),port_stage_.end(),report.ports.begin());
+        report.port_exchange.integrate(exchange_stage_,1.);
         report.fluid_volume=n*h.x*h.y*h.z;
       }
       if(grid.transport && grid.transport->track_energy) {

@@ -32,6 +32,34 @@ Status gas_boundary(const SupersonicGas& gas, const GasPort& port, unsigned axis
                     int side, const GasFace& cell, GasFace& left, GasFace& right,
                     PortMaterial* origin=nullptr) noexcept;
 
+// Physical flux per unit area along the positive axis. The impedance
+// estimate is used only by the symmetric pressure correction.
+struct GasOpening {
+  GasFlux flux{};
+  Real3 donor{};
+  double response{};  // rho*a^2 du_n / dp_i [m/s]
+  double velocity{};  // interior normal component along the positive axis
+};
+// Stage density and outward momentum density before this port acts.
+struct PortBalance {
+  double density, momentum, scale;  // kg/m^3, kg/(m^2 s), theta dt A/V
+};
+Status gas_opening(const SupersonicGas&,const GasPort&,unsigned axis,int side,
+                   const GasFace&,Real3 velocity,double pressure_change,GasOpening&,
+                   const PortBalance* balance=nullptr) noexcept;
+Status acoustic_rate(const SupersonicGas&,const GasGrid&,const GasFace*,
+                     Span<double> work,double& rate) noexcept;
+
+inline void accumulate_flux(double* to,double scale,const GasFlux& f) noexcept {
+  to[0] += scale*f.mass;
+  to[1] += scale*f.momentum.x;
+  to[2] += scale*f.momentum.y;
+  to[3] += scale*f.momentum.z;
+  to[4] += scale*f.energy;
+  for(std::size_t k=0;k<f.species.size;++k)
+    to[5+k] += scale*f.species.data[k];
+}
+
 inline double gas_volume(const GasGrid& grid, std::size_t i) noexcept {
   const auto h=grid.size(i);
   const auto a=grid.area_m2.data;

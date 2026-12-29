@@ -113,7 +113,7 @@ struct GasControl {
   double limiter_length{};  // m, zero keeps the monotone MUSCL slope
   GasWallFlux wall_flux{GasWallFlux::thermal};
   double time_s{};  // accepted time at the start of this step
-  bool acoustic{};   // experimental pressure-implicit step on a closed Cartesian grid
+  bool acoustic{};   // experimental pressure-implicit step on a uniform Cartesian grid
   bool all_speed{};  // scale only the interior HLLC pressure dissipation
 };
 
@@ -180,7 +180,7 @@ struct GasStepReport {
   // Inward integral in SI: mass, momentum x/y/z, total energy, independent species.
   std::vector<double> boundary_change;
   GasSurfaceBudget surfaces{};
-  std::vector<PortFlow> ports; // local accepted RK mean, no internal solids
+  std::vector<PortFlow> ports; // accepted mean or pressure step, no internal solids
   PortExchange port_exchange;
   GasWallProfiles profiles{}; // accepted pressure, traction and heat/work per area
   double mass_residual{},fluid_volume{}; // volume integral of squared d(rho)/dt and volume
@@ -215,6 +215,7 @@ class GasStepper {
   Status acoustic(const SupersonicGas&,const GasGrid&,Span<const GasConserved>,
                   double dt,double wave,GasStepReport&);
   std::vector<Real3> predictor_;
+  std::vector<double> outlet_;  // latest normal iterate on the pressure plane
   // Rebound each call. No allocation in per-face or per-cell loops.
   std::vector<GasConserved> trial_;
   std::vector<GasFace> faces_;

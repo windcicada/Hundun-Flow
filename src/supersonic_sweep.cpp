@@ -12,16 +12,6 @@ namespace {
 using Clock=std::chrono::steady_clock;
 constexpr Real3 normals[]{{1,0,0}, {0,1,0}, {0,0,1}};
 
-void accumulate(double* to, double scale, const GasFlux& f) noexcept {
-  to[0] += scale*f.mass;
-  to[1] += scale*f.momentum.x;
-  to[2] += scale*f.momentum.y;
-  to[3] += scale*f.momentum.z;
-  to[4] += scale*f.energy;
-  for (std::size_t k = 0; k < f.species.size; ++k)
-    to[5+k] += scale*f.species.data[k];
-}
-
 }  // namespace
 
 std::size_t GasSweep::Line::at(int pos) const noexcept {
@@ -203,7 +193,7 @@ Status GasSweep::surface(const Line& line,int pos,int side,double area,const Gas
   const auto status=face(line,pos,side,solid);
   if(!status) return status;
   collect(line.at(pos),-side,area);
-  accumulate(boundary,-side*area,flux);
+  accumulate_flux(boundary,-side*area,flux);
   if(!solid && ports.size) {
     const unsigned dir=2*line.axis+(side>0);
     const auto patch=grid.port(dir,line.at(pos)).patch_id;
@@ -213,7 +203,7 @@ Status GasSweep::surface(const Line& line,int pos,int side,double area,const Gas
     ports.data[port].add(area,-side*area*flux.mass);
     // The same post-limiter, world-frame, viscous flux as collect().
     // Redo this table on every lower-order retry of the current stage.
-    if(port_exchange) accumulate(port_exchange->row(port),-side*area,flux);
+    if(port_exchange) accumulate_flux(port_exchange->row(port),-side*area,flux);
   }
   if(grid.surface_budget) {
     const unsigned dir=2*line.axis+(side>0);
@@ -309,7 +299,7 @@ Status GasSweep::run() noexcept {
         auto* data=outgoing+packet*j;
         const double area=grid.columns.data?channel_area(grid,line.at(count-1),d,1):
                           a?a[count]:grid.widths.data?gas_area(grid,line.first,d):uniform;
-        accumulate(data,area,flux);
+        accumulate_flux(data,area,flux);
         data[width]=reduced;
         if(hi) ++report.shared_faces;
       }
