@@ -181,6 +181,7 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
     c.time=clock.time_s;
   });
   air(a,in,*run.gas);
+  if (out.ports.enabled) local_read(a,[&] { out.ports.bind(a,nullptr); });
   if (!prepare_coast_scalars(a)) throw std::runtime_error("spray scalar boundary");
   if (!recover_kerosene(a,*run.gas,in.pressure)) throw std::runtime_error("spray EOS recovery");
   a.prepare(in.root);

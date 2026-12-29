@@ -220,6 +220,7 @@ void open_coast_archive(CoastBlock& a,const ApplicationRunOptions& options,
     if (a.minimum(q[j])!=a.maximum(q[j]))
       throw std::runtime_error("inconsistent JL4 inlet composition across partitions");
   local(a,[&] {
+    out.ports.bind(a,&mesh);
     if (q[JlSpecies::h2]>0.f) {
       if (a.scheme_d) throw std::runtime_error("thesis progress mapping requires a pure methane feed");
       // Bind the actual inlet mole numbers, enthalpy and density into the

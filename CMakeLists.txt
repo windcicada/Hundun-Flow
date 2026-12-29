@@ -70,6 +70,7 @@ set(hundun_device_host
   src/device_material.cpp
   src/device_motion.cpp
   src/flow_start.cpp
+  src/io_coast_ports.cpp
   src/io_coast_grid.cpp
   src/io_coast_init.cpp
   src/io_coast_input.cpp

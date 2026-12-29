@@ -10,7 +10,30 @@
 #include "io_coast_visit_detail.hpp"
 
 namespace hundun::detail {
+struct CoastMesh;
+
+// Physical open faces of the partition reader. Local indices are zero based
+// and exclude both halo layers. A rank owns only the gas side of a feed.
+struct CoastPorts {
+  struct Face {
+    int side, owner, edge, group;
+    std::array<double,3> center, normal;
+    double area;
+  };
+  struct Group {
+    int side, marker, label;
+    bool immersed;
+  };
+  bool enabled{};
+  std::vector<Face> faces;
+  std::vector<Group> groups;
+
+  void bind(CoastBlock&, const CoastMesh*);
+  bool write(CoastBlock&,const CaseConfig&,const std::filesystem::path&,bool geometry) const;
+};
+
 struct CoastArchive {
+  CoastPorts ports;
   CoastCase input;
   CoastRestartLayout layout;
   CoastVisit visit;
