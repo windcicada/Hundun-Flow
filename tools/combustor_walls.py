@@ -92,8 +92,8 @@ def check_native(info, meta):
             raise ValueError(f"native wall area or face count differs at zone {code}")
 
 
-def match_surface(geometry, interior, tags, spacing, path, states):
-    """Match a labelled skin to the first physical triangle pierced from each gas centre."""
+def resolve_links(geometry):
+    """Return the actual fluid/solid crossings, including a matching volume skin."""
     from combustor_shell import scan
 
     links = geometry.links
@@ -110,6 +110,13 @@ def match_surface(geometry, interior, tags, spacing, path, states):
                     or not np.array_equal(mask, geometry.mask)):
                 raise ValueError(f"wall skin on {axis} does not resolve the same gas links as the volume")
             links.extend(found)
+        geometry.links = links
+    return links
+
+
+def match_surface(geometry, interior, tags, spacing, path, states):
+    """Match a labelled skin to the first physical triangle pierced from each gas centre."""
+    links = resolve_links(geometry)
     records = []
     for d, loc, hit in links:
         if not np.all(interior[hit]):
@@ -121,14 +128,16 @@ def match_surface(geometry, interior, tags, spacing, path, states):
     return table(widths, records, path, states)
 
 
-def bind_surface(geometry, interior, spacing, walls, surface, folder):
+def bind_surface(geometry, interior, spacing, walls, surface, folder, regions=None):
     from combustor_embed import labels, quantity
 
     if (not isinstance(walls.get("states"), dict) or not walls["states"] or
             set(walls) != {"surface_field", "states"}):
         raise ValueError("provide surface_field, states and optionally a matching wall surface_file")
     name = walls["surface_field"]
-    if surface is not None:
+    if regions is not None:
+        tags = np.where(interior, regions.zones, 0)
+    elif surface is not None:
         tags = np.zeros(len(interior), dtype=np.int32)
         tags[interior] = surface.match(geometry.faces[interior])
     else:

@@ -169,9 +169,11 @@ def inlet_windows(mesh, fluid, side, zones, surface=None):
 def adapt(source, folder, preview=False):
     case = json.loads(source.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object)
     spec = case["mesh"]
-    keys = {"file", "length_unit", "fluid_field", "missing_cells", "cartesian"}
+    keys = {"file", "length_unit", "fluid_field", "missing_cells", "cartesian", "boundary_groups"}
     if not isinstance(spec, dict) or set(spec) - keys:
-        raise ValueError("use mesh.file, length_unit, optional fluid_field, missing_cells or cartesian")
+        raise ValueError("use mesh.file, length_unit, optional fluid_field, missing_cells, cartesian or boundary_groups")
+    if "boundary_groups" in spec and "cartesian" not in spec:
+        raise ValueError("boundary_groups needs mesh.cartesian")
     path = source.parent / spec["file"]
     source_hash = digest(path)
     surfaces = {}
@@ -196,7 +198,15 @@ def adapt(source, folder, preview=False):
             wall_surface = read_surface(source.parent / walls.pop("surface_file"), walls["surface_field"])
         if "cell_field" in walls or "face_field" in walls:
             raise ValueError("use surface_field on the original wall triangles for Cartesian embedding")
-        report = embed(path, spec, case, image, surfaces, wall_surface)
+        boundary = None
+        if "boundary_groups" in spec:
+            groups = spec["boundary_groups"]
+            if not isinstance(groups, dict) or surfaces or wall_surface is not None:
+                raise ValueError("use one boundary_groups object instead of separate surface files")
+            if "surface_file" in groups:
+                from combustor_surface import read_surface
+                boundary = read_surface(source.parent / groups.pop("surface_file"), groups["field"])
+        report = embed(path, spec, case, image, surfaces, wall_surface, boundary)
         if digest(path) != source_hash:
             raise ValueError("source geometry changed while reading")
         report["source_sha256"] = source_hash

@@ -339,6 +339,34 @@ python3 -B tools/combustor_export.py chamber chamber-out chamber/computational.v
 - 沿用体网格的预览和准备命令。程序核对有向边，独立积分原气域体积，再沿三轴逐一统计射线穿越。同一格心的内外分类须一致。`source_mesh.json` 内的 `cartesian.rays` 列出各轴的穿越数、内表面格面数、气体或实体比格间距更窄的段数。格心压在表面、跨过固体却仍把相邻气体连通、开口失配等情况需要调整网格。整格近似仍可能改变湿周、细缝和局部流阻。
 - 流体标记由壳体确定，勿另设 `fluid_field`。没有体内的单元号时，局部热区使用 `initial_regions`。输出按 `computational.vti` 的格心读回，不生成虚构的体单元归属。可用[同源几何核对工具](../tests/integration/combustor_shell_check.py)比较 VTP 与同一气域的四面体输入。
 
+### 一个面区字段覆盖整个燃烧室
+
+如果软件给每种物理面分配了一个整数编号，可在 `mesh` 中增加 `boundary_groups`，保留原来的 `file`、`length_unit` 和 `cartesian`。下列例子使用同一组 VTP 三角片上的 `Patch`，把两个入口、一个出口和两个内壁区分开。
+
+```json
+"boundary_groups": {
+  "field": "Patch",
+  "regions": {
+    "11": {"side": "x-", "zone": 0},
+    "12": {"side": "x-", "zone": 17},
+    "23": {"side": "x+"},
+    "30": {"wall_zone": 17},
+    "33": {"wall_zone": 31}
+  }
+}
+```
+
+| 原面组 | 物理条件写在哪里 |
+|---|---|
+| 11 | `boundaries.x-.state` 为基本供气。入口的 `zone` 省略时也取 0。 |
+| 12 | `boundaries.x-.zones.states.17` 给另一股气体。不要再给 `zones.cell_field`。 |
+| 23 | `boundaries.x+` 给背压和回流状态。外平面按实际 `side` 指定。 |
+| 30、33 | `internal_walls.states.17` 与 `internal_walls.states.31` 分别给出壁温。内部绝热片用 `wall_zone: 0`，不再提供 `surface_field`。 |
+
+[分组读入](../tools/combustor_groups.py)按几何核对每片的实际位置。所有源面编号（含 0）须显式分配。若同一源编号同时用于不同侧，先按物理边界拆开。多个组可共用一个物理状态，`source_mesh.json` 仍按源组记录三角片数及各通流口、内壁的离散面积。每个通流组也执行 `max_open_area_error`。同一平面中的开口和实心端壁不能都占据首层气体格。导出时应保留足够长的进气段，使端盖对应实际开口。
+
+当标签在独立文件时，在 `boundary_groups` 中再设 `"surface_file":"boundary.vtp"`。该文件要与气体边界的完整三角剖分一致，包括端盖、绝热壁及定温面。入口流量分配、旋流方向、液相喷射、壁温和能量离散沿用各自的物理设置，无需为两个求解器重复标网格。
+
 ### 直接从网格区号指定初温及组分
 
 如果网格中已有初态区域，可在输入顶层使用 `initial_zones`。例如单元标量 `InitialId` 为 6 的流体单元填入 1650 K 的空气。其余区号为 0 的流体单元保持 `initial`。局部初态继承全域静压与速度。这个编号与入口区号独立。

@@ -284,7 +284,7 @@ def volume_geometry(path, spec, cells, scale):
                     ids, scalar(fluid, CELL_ID), volume)
 
 
-def embed(path, spec, case, target, surfaces=None, wall_surface=None):
+def embed(path, spec, case, target, surfaces=None, wall_surface=None, boundary=None):
     """Write the actual solver grid in metres, with no interpolated flow fields."""
     cells = controls(spec)
     scale = unit_scale(spec["length_unit"])
@@ -351,10 +351,18 @@ def embed(path, spec, case, target, surfaces=None, wall_surface=None):
             check("internal wall area", walls["wet_area_m2"], wall_limit)
     elif grid_area:
         failures.append("new internal wall faces without any source wall")
+    mapped = None
+    if "boundary_groups" in spec:
+        from combustor_groups import bind
+        from combustor_walls import resolve_links
+        mapped = bind(geometry, spec["boundary_groups"], case, interior, boundary)
+        report["boundary_groups"] = mapped.report
+        if interior.any():
+            mapped.walls(resolve_links(geometry), interior, dx*scale, area, wall_limit, check)
     if "surface_field" in case.get("internal_walls", {}):
         from combustor_walls import bind_surface
         tagged = bind_surface(geometry, interior, dx*scale, case["internal_walls"],
-                              wall_surface, target.parent)
+                              wall_surface, target.parent, mapped)
         report["wall_labels"] = tagged
         if wall_limit is not None:
             for key, row in tagged["zones"].items():
@@ -386,11 +394,12 @@ def embed(path, spec, case, target, surfaces=None, wall_surface=None):
             tri = np.arange(len(caps)).reshape(-1, 3)
             source = owner[cap]
             tags = None
-            if surfaces and side in surfaces:
+            if mapped is not None or (surfaces and side in surfaces):
                 # Two cap triangles may have different zones but the same volume
                 # owner. Locate by facet, retaining the original cell tie-break.
                 by_cell = np.argsort(source, kind="stable")
-                tags = surfaces[side].match(faces[cap])[by_cell]
+                tags = (mapped.zones[cap] if mapped is not None else surfaces[side].match(faces[cap]))
+                tags = tags[by_cell]
                 source = np.empty_like(by_cell)
                 source[by_cell] = np.arange(len(source))
             port_ids = locate(caps, tri, source, cells[tangent],
@@ -404,6 +413,8 @@ def embed(path, spec, case, target, surfaces=None, wall_surface=None):
             row = ports[side] = dict(area_m2=total, mismatched_cells=changed)
             limit = spec["cartesian"]["max_open_area_error"]
             check(f"{side} area", total, limit)
+            if mapped is not None:
+                mapped.openings(cap, by_cell, port_ids, ds, area, limit, check)
             if "zones" in face:
                 z = face["zones"]
                 if tags is None:
