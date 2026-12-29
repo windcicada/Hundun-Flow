@@ -552,13 +552,15 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
        c.amr.thermal_moment || !c.fluid_marker.empty() || !c.areas.empty())) return kCase;
   }
   if(c.amr.pressure && (c.amr.kapila || c.amr.orifice.last ||
-      !c.areas.empty() || !c.solids.empty() || !c.fluid_marker.empty() ||
+      !c.areas.empty() || (!c.solids.empty() && c.fluid_marker.empty()) ||
+      !c.amr.subcells.mixed.empty() ||
       yyjson_obj_get(root,"wall_flux") || yyjson_obj_get(root,"spray") ||
       !c.widths.empty() || c.channel.mapped)) return kCase;
   if(c.amr.pressure && c.control.resolve_frequency_hz>0.) {
     // Open faces still use a wave flux. The closed-gas stage guard has
     // no stability or resolution evidence for them, or for split sources.
-    if(c.amr.thermal_moment || !c.patches.empty() || c.amr.pdf.fields || c.amr.spray.vapor>=0 || c.grid.reaction)
+    if(c.amr.thermal_moment || !c.patches.empty() || !c.fluid_marker.empty() ||
+       c.amr.pdf.fields || c.amr.spray.vapor>=0 || c.grid.reaction)
       return kCase;
     const auto n=c.mesh.exact_cells;
     const int count[]{n.x,n.y,n.z};

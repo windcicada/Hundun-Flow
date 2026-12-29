@@ -468,7 +468,7 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"pressure","scheme":"muscl","time_integrator":"gkc"` 和 `amr`。这是可选试验路径。网格为等距直角网格，支持完整平面对齐的粗细子面，两层共用一个时间步。暂不支持切割几何或与激波通量自动混合。密度基显式继续使用原入口。
 
-三个级使用[同一隐式表](#block-gkc)。压力未知量只覆盖叶格。紧致面压力响应消去粗细面上的线性切向压差，线性系统用体积行和预条件共轭梯度。最终验收还要检查真实气体状态方程、速度和守恒量。每次试算从本级固定基态出发，按面积限制细面真实通量，压力功由各子面单独计算。接受后不再重复做同一界面的步末回补。完整声速仍进入限步。`pressure.csv` 记录非线性迭代次数、CG 真残差、末次离散连续性缺陷和声学 CFL。重启使用本模式的原生档。
+三个级使用[同一隐式表](#block-gkc)。压力未知量只覆盖气相叶格。紧致面压力响应消去粗细面上的线性切向压差，线性系统用体积行和预条件共轭梯度。最终验收还要检查真实气体状态方程、速度和守恒量。每次试算从本级固定基态出发，按面积限制细面真实通量，压力功由各子面单独计算。接受后不再重复做同一界面的步末回补。完整声速仍进入限步。`pressure.csv` 记录非线性迭代次数、CG 真残差、末次离散连续性缺陷和声学 CFL。重启使用本模式的原生档。
 
 两种 CPU 求解器共用[工程输入的 `pdf`](#block-pdf)。指定 `amr` 后，准备器将其写入原生 `amr.pdf`。反应流需配置输运。TCR 根模型使用 `"model":"reactant_root_v1"`，给定 `initial_branch` 与 `weak_kg_m3_s`，分层路径可取 `"c_phi":"dynamic"`。`amr.adapt.max_fuel_variance_loss` 可限制粗化时损失的燃料质量分数方差。`pdf.csv` 分开记录输运、随机扰动及混合后的质量加权方差积分，`pdf_projection.csv` 记录有界化，`pdf_remap.csv` 对读网格变化前后的统计量。带 `--solver pressure --pdf` 的 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 使用四个随机场和 Vreman，检验重新划分后的分支历史与恢复。
 
@@ -476,7 +476,7 @@ CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"press
 
 可对 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 同时传 `--solver pressure --pdf --thermal`。独立异温接触使用 [combustor_amr_pressure.py](../tests/integration/combustor_amr_pressure.py) 的 `generate WORK --contact TABLE` 与 `check WORK --contact TABLE`，TABLE 为七组分 NASA7 文件。生成后以 4 进程运行 `hundun run WORK/contact --output WORK/contact-out --steps 24 --max-dt 1.1111111111111112e-5 --diagnostics-interval 1 --restart-interval 24 --output-interval 24`。两个等压界面起点与粗细层界重合，验收包含独立分段热表反演和两股流内能检验。
 
-封闭气相可另在工程输入的 `pressure` 里指定 `resolve_frequency_hz`，原生输入则放在根对象中。仅限周期边界和壁面，不带喷雾、随机场和反应。这个选项与曲面块 GKC 共用[频率上限](#block-gkc)。步首先限制目标周期的 1/20、对流扩散和对角级的真实声速。每个试算再检查物理面法速、扩散和声学级步长。打开 `--trace-stages` 可核查 `pressure_limit` 及 `pressure_transport`，实际接受的整步波速 CFL 可能大于一。未给频率时仍保留完整声速限制。频带描述需要解析的物理现象，不能用来省略突变边界。
+封闭气相可另在工程输入的 `pressure` 里指定 `resolve_frequency_hz`，原生输入则放在根对象中。仅限周期边界和域外壁面，不带固体标记、喷雾、随机场和反应。这个选项与曲面块 GKC 共用[频率上限](#block-gkc)。步首先限制目标周期的 1/20、对流扩散和对角级的真实声速。每个试算再检查物理面法速、扩散和声学级步长。打开 `--trace-stages` 可核查 `pressure_limit` 及 `pressure_transport`，实际接受的整步波速 CFL 可能大于一。未给频率时仍保留完整声速限制。频带描述需要解析的物理现象，不能用来省略突变边界。
 
 以下短测使用 Cantera 自带的 `h2o2.yaml`。在空工作目录中放入该文件，设置 `test` 为 [combustor_amr_pressure.py](../tests/integration/combustor_amr_pressure.py) 的绝对路径，并设置 `exe` 为已构建的 `hundun`。脚本独立从末帧守恒量反演温度和压力，核对两层波形、全域收支和第 12 步续算。
 
@@ -1162,6 +1162,8 @@ python3 tools/combustor_export.py density density-out chamber.vtr --output field
 均匀直角网格的气相算例可组合 `obstacles` 与 `amr`。默认按基础格的 0、1 标记将同一材料传给全部子格。孔道、隔板或叶片比基础格薄时，可以单独提供下述子格几何。适用范围为 CPU、MUSCL、均匀直角基础格、无滑移绝热实体、已启用的输运和单场气体，可启用定容化学。子格几何使用同步两层，不与内壁温区、喷雾、热力学矩、随机场或 `fine: "regions"` 联用。
 
 动态重划默认保护流体侧的壁邻格和供气窗口。将 `amr.adapt.protect_walls` 设为 `false` 后，普通壁面和供气窗口由加密盒及流场判据选择。下述混合父格和必要邻层始终保留。`surface.csv` 按从气体指向壁面的法向记录面积、压力和进入气体的力。粗网格被细网格覆盖的部分不重复计算。将 `transport.csv` 各层 `leaf_volume_m3` 相加即为气体体积。`screen` 的网格工作量包含已分配的固体格。
+
+压力层级也可使用二值基础格标记和 2∶1 加密。固体不参加压力行、点积、化学反应及库存。气固面取当前级流体侧的压力，法向体积流率和压力修正流率均为零，保留无滑移应力和气相动量收支。开口计量扣除被挡住的面积。`surface.csv` 中的各向内壁冲量已计入边界收支。见[挡板和遮挡供气示例](../tests/integration/combustor_mask_amr.py) 的 `--solver pressure` 选项。此组合保留全步声速约束，暂不启用子格几何。
 
 ### 用子格标记保留内部孔道
 

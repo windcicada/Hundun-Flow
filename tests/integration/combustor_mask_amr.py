@@ -12,8 +12,10 @@ from combustor import inputs
 from combustor_adapt import table
 
 
-def channel(work):
-    deck = inputs("density", "hydrogen.yaml")
+def channel(work, solver="density"):
+    deck = inputs(solver, "hydrogen.yaml")
+    if solver == "pressure":
+        deck["pressure"] = dict(time_integrator="gkc")
     nx, ny, nz = 48, 8, 8
     deck["mesh"] = dict(cells=[nx, ny, nz], length_m=[.048, .008, .008])
     # A feed rib and a one-cell baffle on a block boundary. Periodic transverse ends.
@@ -51,14 +53,19 @@ def channel(work):
     return area, (len(cells) - len(blocked)) * 1.e-9
 
 
-def verify(work, area, volume, checkpoint=4):
+def verify(work, area, volume, checkpoint=4, solver="density"):
     end_step = 2 * checkpoint
-    live, resumed = work / "density-out", work / "continued"
-    material = json.loads((work / "density/material.json").read_text())
+    live, resumed = work / f"{solver}-out", work / "continued"
+    material = json.loads((work / f"{solver}/material.json").read_text())
     assert material["fluid"]["field"] == "FluidFraction"
     startup = material["startup"]
     assert math.isclose(startup["fluid_volume_m3"], volume, rel_tol=1.e-12)
     assert len({r["coverage"] for r in table(live / "regrid.csv")[checkpoint:]}) > 1
+    if solver == "pressure":
+        rows = table(live / "pressure.csv")
+        assert len(rows) == end_step and rows[checkpoint:] == table(resumed / "pressure.csv")
+        assert max(float(r["eos_relative"]) for r in rows) <= 2.e-12
+        assert all(int(r["cg_iterations"]) > 0 for r in rows)
 
     def select(rows, step):
         return [r for r in rows if int(r["step"]) == step]
@@ -76,6 +83,8 @@ def verify(work, area, volume, checkpoint=4):
             assert count and math.isclose(float(r["area_m2"]), count * 1.e-6, rel_tol=1.e-12)
             if r["location"] == "solid":
                 assert float(r["wall_pressure_Pa"]) > 0. and abs(float(r["mass_in_kg_s"])) < 1.e-16
+                if solver == "pressure":
+                    assert float(r["energy_in_W"]) == 0.
             elif r["side"] == "x-":
                 assert math.isclose(float(r["mass_in_kg_s"]), 1.3e-4, rel_tol=1.e-11)
         dt = float(exposed[0]["dt_s"])
@@ -124,10 +133,10 @@ def verify(work, area, volume, checkpoint=4):
     print("matched exposed area, accepted flux and restart after regrid", dict(area))
 
 
-def run(exe, work, mechanism, launcher, subcells=False):
+def run(exe, work, mechanism, launcher, subcells=False, solver="density"):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
-    area, volume = channel(work)
+    area, volume = channel(work, solver)
     # Restart just before the first actual motion of the fine patch.
     checkpoint = 1 if subcells else 4
     if subcells:
@@ -152,16 +161,16 @@ def run(exe, work, mechanism, launcher, subcells=False):
             subprocess.run([launcher, "-n", "2", str(exe), *args], cwd=work,
                            check=True, stdout=log, stderr=subprocess.STDOUT)
 
-    launch("direct", "start", "setup.json", "--case", "density")
-    launch("resume", "run", "density", "--restart", f"density-out/Restart/s{checkpoint}",
+    launch("direct", "start", "setup.json", "--case", solver)
+    launch("resume", "run", solver, "--restart", f"{solver}-out/Restart/s{checkpoint}",
            "--output", "continued", "--steps", str(checkpoint), "--max-dt", "8e-8",
            "--diagnostics-interval", "1", "--output-interval", str(checkpoint),
            "--restart-interval", str(checkpoint))
     view = exe.with_name("amr_view")
     if view.is_file():
         with (work / "view.log").open("w") as log:
-            subprocess.run([launcher, "-n", "2", str(view), "density", "projection", "--finest",
-                            "--rates", "H2", f"density-out/plt{2*checkpoint}"], cwd=work, check=True,
+            subprocess.run([launcher, "-n", "2", str(view), solver, "projection", "--finest",
+                            "--rates", "H2", f"{solver}-out/plt{2*checkpoint}"], cwd=work, check=True,
                            stdout=log, stderr=subprocess.STDOUT)
         if subcells:
             (work / "points.txt").write_text(
@@ -178,7 +187,7 @@ def run(exe, work, mechanism, launcher, subcells=False):
             assert ((work / "samples/probes.csv").read_bytes() ==
                     (work / "window/probes.csv").read_bytes())
             assert [float(r["FluidFraction"]) for r in table(work / "window/probes.csv")] == [1, 0, 1]
-    verify(work, area, volume, checkpoint)
+    verify(work, area, volume, checkpoint, solver)
 
 
 if __name__ == "__main__":
@@ -188,5 +197,8 @@ if __name__ == "__main__":
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--subcells", action="store_true")
+    parser.add_argument("--solver", choices=("density", "pressure"), default="density")
     args = parser.parse_args()
-    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.subcells)
+    if args.subcells and args.solver == "pressure":
+        parser.error("pressure uses parent-aligned marker walls")
+    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.subcells, args.solver)

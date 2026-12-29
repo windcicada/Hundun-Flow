@@ -68,6 +68,12 @@ bool GasHierarchy::pressure_state(bool initial) {
       const auto active=l<finestLevel()?leaf.const_array(m):ax::Array4<const int>{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         const auto i=it();
+        // Invalid gas still fails recovery. Only geometry can leave the
+        // pressure workspace empty. Never change the dry storage in U.
+        if(!input.fluid_marker.empty() && solid(l,i)) {
+          a(i,P::rho)=0.;
+          continue;
+        }
         GasRecovery q{};
         if(ns) q.primitive.fractions={scratch.data()+ns,ns};
         if(!input.gas.recover(cell(data,i,{scratch.data(),ns},input.amr.thermal_moment),q)) {failed=1;break;}
@@ -104,6 +110,7 @@ bool GasHierarchy::pressure_state(bool initial) {
         const auto e=Index::TheDimensionVector(d);
         for(ax::BoxIterator it(m.validbox());it.ok();++it) {
           const auto i=it();
+          if(!a(i,P::rho)) continue;
           a(i,P::acceleration+d)=(f(i,P::traction)-f(i+e,P::traction))/(a(i,P::rho)*g.CellSize(d));
         }
       }
@@ -122,7 +129,8 @@ bool GasHierarchy::pressure_state(bool initial) {
         const auto own=levels[l].owner[d]->const_array(m);
         for(ax::BoxIterator it(ax::surroundingNodes(m.validbox(),d));it.ok();++it) {
           const auto j=it(),i=j-e;
-          if(!own(j) || (!g.isPeriodic(d) && (j[d]==0 || j[d]==g.Domain().length(d)))) continue;
+          // Wall and domain faces have no pressure-driven normal flux.
+          if(!own(j) || !f(j,P::tau)) continue;
           const double dl=l && !mask(i)?refRatio(0)[d]:1.;
           const double dr=l && !mask(j)?refRatio(0)[d]:1.;
           const auto v=[&](Index t) {
@@ -151,7 +159,7 @@ void GasHierarchy::pressure_base(unsigned next,double dt) {
       const auto active=l<finestLevel()?leaf.const_array(m):ax::Array4<const int>{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         const auto i=it();
-        if(l<finestLevel() && !active(i)) continue;
+        if((l<finestLevel() && !active(i)) || (!input.fluid_marker.empty() && solid(l,i))) continue;
         const auto known=[&](int k,double value,double rate) {
           if(next==1) first(i,k)=rate;
           base(i,k)=ark::known(next,value,dt,first(i,k),0.,rate,0.);
@@ -201,7 +209,7 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
       for(int d=0;d<3;++d) f[d]=level.flux[d].const_array(m);
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         const auto i=it();
-        if(l<finestLevel() && !active(i)) continue;
+        if((l<finestLevel() && !active(i)) || (!input.fluid_marker.empty() && solid(l,i))) continue;
         const double rho=a(i,P::rho),c=a(i,P::sound),pressure=a(i,P::pressure);
         double momentum{},velocity{};
         for(int k=0;k<columns;++k) {

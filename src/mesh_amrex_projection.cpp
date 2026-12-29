@@ -127,7 +127,12 @@ bool GasHierarchy::pressure_faces(double h,bool physical) {
           if(!g.isPeriodic(d) && (j[d]==0 || j[d]==length)) {
             out(j,P::traction)=physical?a(j[d]?i:j,col):0.;
             out(j,P::speed)=out(j,P::tau)=0.;
-          } else if(l && (!support(i) || !support(j))) {
+          } else if(!a(i,P::rho) || !a(j,P::rho)) {
+          // A resolved stationary wall has one gas traction and zero
+          // volume rate. The frozen pressure row sees no connection.
+          out(j,P::traction)=physical?a(a(i,P::rho)?i:j,col):0.;
+          out(j,P::speed)=out(j,P::tau)=0.;
+        } else if(l && (!support(i) || !support(j))) {
             if(!subfaces(d,j,!support(j),g,refRatio(0),a,out,physical,h)) failed=1;
           } else {
             const double tau=.5*dx/std::max(a(i,P::sound),a(j,P::sound));
@@ -187,7 +192,7 @@ void GasHierarchy::pressure_action(double h) {
       for(int d=0;d<3;++d) f[d]=p.face[d].const_array(m);
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         const auto i=it();
-        if(l<finestLevel() && !wet(i)) continue;
+        if((l<finestLevel() && !wet(i)) || !a(i,P::rho)) continue;
         double value=r(i,P::storage)*a(i,P::direction);
         for(int d=0;d<3;++d) if(g.Domain().length(d)>1) {
           const auto e=Index::TheDimensionVector(d);
@@ -210,7 +215,7 @@ bool GasHierarchy::pressure_solve(double h) {
         const auto wet=l==finestLevel()?ax::Array4<const int>{}:leaf.const_array(m);
         const auto r=p.rows.array(m),a=p.field.array(m);
         for(ax::BoxIterator it(m.validbox());it.ok();++it)
-          if(l==finestLevel() || wet(it())) sum+=op(a,r,it());
+          if((l==finestLevel() || wet(it())) && a(it(),P::rho)) sum+=op(a,r,it());
       }
     }
     const auto t=MPI_Wtime();
@@ -249,7 +254,7 @@ bool GasHierarchy::pressure_solve(double h) {
         const auto r=p.rows.const_array(m);
         for(ax::BoxIterator it(m.validbox());it.ok();++it) {
           const auto i=it();
-          if(l<finestLevel() && !wet(i)) {
+          if((l<finestLevel() && !wet(i)) || !a(i,P::rho)) {
             a(i,P::direction)=0.;
             continue;
           }
