@@ -1268,7 +1268,21 @@ python3 -B tools/combustor_fields.py chamber continued --step 2 \
 }
 ```
 
-`liquid.asset` 保存液体数据、机理标识及该相的原物种序。密度、比热、表面张力和黏度为常数。液相参考比焓取该温度下机理蒸气比焓减去参考潜热。换热和蒸发使用当前温度下蒸气与液相的比焓差及其导数。饱和压单独按常潜热 Clausius 近似计算。温区需包含在所选气相物性范围内。压力基沿轨迹插值，按焓交换。密度基从出发格的最细有效层取样，在液滴飞行期间保持载气状态，在步末处理周期穿越、壁面反弹和流出，按液滴库存差更新气相总能。气相采样、边界事件及离散时层会影响后续演化。密度基还可显式选择 `single_component`，按原单元远场的传递数和直径平方关系推进。原生输入未指定新模型时保持原算法与检查点身份。
+生成的 `liquid.asset` 保存材料关系、机理标识和原物种序。上例的液体密度、比热、表面张力和黏度为常数。液相参考比焓取该温度下机理蒸气的比焓减去 `latent_j_kg`。已知相同基准的液相比焓时可改填 `liquid_enthalpy_j_kg`，只给一项。程序从参考点积分液相比热得到 hₗ(T)，以 hᵥ(T) − hₗ(T) 和 cₚ,ᵥ − cₚ,ₗ 计算相变焓和导数。数值型 `saturation_pa` 为参考点饱和压，随温度变化按参考潜热为常数的 Clausius 近似计算。
+
+两套求解器的固定网格还可逐项选用下表的关系。AMR 喷雾仍要求上例的数值型物性。
+
+| 液体字段 | 输入形式 | 温度关系 |
+| --- | --- | --- |
+| `density_kg_m3`、`heat_capacity_j_kg_k`、`tension_n_m`、`viscosity_pa_s` | `{"cubic":[a,b,c,d]}` | a + bθ + cθ² + dθ³，θ = T − reference_k |
+| `density_kg_m3`、`heat_capacity_j_kg_k` | 依次为 `"kerosene_density_v1"`、`"kerosene_cp_v1"` | 内置替代煤油密度或比热 |
+| `tension_n_m` | `{"critical_power":[a,Tc,n]}` | a(Tc − T)ⁿ，T < Tc |
+| `viscosity_pa_s` | `{"density_exponential":{"switch_k":Ts,"below":[a,b],"above":[c,d]}}` | T < Ts 时取 a ρₗ^(1/3) exp(b ρₗ/T)，否则用 c、d |
+| `saturation_pa` | `{"antoine":[a,b,c,P]}` 或 `"kerosene_v1"` | P × 10^(a − b/(T + c)) 或内置两段饱和压 |
+
+T、ρₗ、P 分别以 K、kg/m³、Pa 计。系数按相应单位填写。材料温区须在气相热表内。还需逐点满足气膜蒸发条件，蒸气分压不超过表面饱和压，表面饱和压低于当地总压。沸腾与凝结另需模型。改变物性或基准后重新准备算例，原检查点仅供相同材料接续。
+
+压力基沿轨迹插值，按焓交换。密度基从出发格的最细有效层取样，在液滴飞行期间保持载气状态，在步末处理周期穿越、壁面反弹和流出，按液滴库存差更新气相总能。气相采样、边界事件及离散时层会影响后续演化。密度基还可显式选择 `single_component`，按原单元远场的传递数和直径平方关系推进。原生输入未指定新模型时保持原算法与检查点身份。
 
 每个喷射器具有唯一的 `id`，未满一包的质量和下一包序号随检查点恢复。示例在两个 10⁻⁷ s 的接受步中应累计喷入 1 包和 3 包，待喷余额依次为 3×10⁻¹³ kg 和 1×10⁻¹³ kg。液滴包数不等于物理液滴数。最大本地包数按分区设置。两端的气膜模型都读取 `minimum_substep_s`、`maximum_substep_s` 和 `relative_tolerance`。固定网格另读 `maximum_local_segments`，AMR 另读 `block_cells` 和 `max_cfl`（至多 0.5）。
 

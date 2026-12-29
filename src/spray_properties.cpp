@@ -22,7 +22,7 @@ constexpr double kKeroseneLowA = 20.4274903, kKeroseneLowB = 3877.38996;
 constexpr double kKeroseneHighA = 21.3176792, kKeroseneHighB = 4264.57762;
 constexpr double kKeroseneCpA = 1.7664045e2, kKeroseneCpB = 7.4680836;
 constexpr double kKeroseneCpC = -4.2123987e-3, kKeroseneCpD = 1.4948931e4;
-enum class LiquidPropertyRole { generic, density, heat_capacity, latent_heat };
+enum class LiquidPropertyRole { generic, density, heat_capacity, latent_heat, tension, viscosity };
 bool kerosene_temperature(double t) noexcept {
   return std::isfinite(t) && t > kKeroseneShift && t < kKeroseneCritical;
 }
@@ -62,7 +62,8 @@ bool evaluate_temperature_correlation(const TemperatureCorrelation &law,
                                       double temperature_k,
                                       double &value,
                                       LiquidPropertyRole role =
-                                          LiquidPropertyRole::generic) noexcept {
+                                          LiquidPropertyRole::generic,
+                                      double density = 0.) noexcept {
   value = 0.0;
   if (!std::isfinite(temperature_k) || !(temperature_k > 0.0))
     return false;
@@ -85,6 +86,19 @@ bool evaluate_temperature_correlation(const TemperatureCorrelation &law,
     value = ((law.c[3U] * theta + law.c[2U]) * theta + law.c[1U]) * theta +
             law.c[0U];
     return true;
+  }
+  case TemperatureCorrelationKind::critical_power:
+    if (role != LiquidPropertyRole::tension || !(law.c[0] > 0.) ||
+        !(law.c[1] > temperature_k) || !(law.c[2] > 0.) || law.c[3] != 0.) return false;
+    value = law.c[0]*std::pow(law.c[1]-temperature_k,law.c[2]);
+    return std::isfinite(value) && value > 0.;
+  case TemperatureCorrelationKind::density_exponential: {
+    if (role != LiquidPropertyRole::viscosity || !(density > 0.) ||
+        !(law.reference_temperature_k > 0.) || !(law.c[0] > 0.) || !(law.c[2] > 0.))
+      return false;
+    const auto i = temperature_k < law.reference_temperature_k ? 0 : 2;
+    value = law.c[i]*std::cbrt(density)*std::exp(law.c[i+1]*density/temperature_k);
+    return std::isfinite(value) && value > 0.;
   }
   case TemperatureCorrelationKind::kerosene_density_v1:
     if (role != LiquidPropertyRole::density || temperature_k >= kKeroseneCritical ||
@@ -298,6 +312,10 @@ LiquidAssetReport load_liquid_asset(const std::filesystem::path &path,
         law.kind = TemperatureCorrelationKind::kerosene_cp_v1;
       else if (token == "kerosene_latent_v1" && std::string_view(name) == "latent")
         law.kind = TemperatureCorrelationKind::kerosene_latent_v1;
+      else if (token == "critical_power" && std::string_view(name) == "surface_tension")
+        law.kind = TemperatureCorrelationKind::critical_power;
+      else if (token == "density_exponential" && std::string_view(name) == "viscosity")
+        law.kind = TemperatureCorrelationKind::density_exponential;
       else
         throw std::invalid_argument("unknown liquid correlation");
       input >> law.reference_temperature_k;
@@ -361,7 +379,7 @@ LiquidAssetReport load_liquid_asset(const std::filesystem::path &path,
           caloric.species_count != n || !(caloric.gas_constant_j_per_kmol_k > 0.) ||
           pack.minimum_temperature_k < caloric.minimum_temperature_k ||
           pack.maximum_temperature_k > caloric.maximum_temperature_k ||
-          pack.cp_j_per_kg_k.kind != TemperatureCorrelationKind::constant ||
+
           pack.latent_heat_j_per_kg.reference_temperature_k != ref ||
           caloric.species[k].molecular_weight_kg_per_kmol != candidate.vapor_molecular_weight_kg_per_kmol)
         return out;
@@ -371,7 +389,7 @@ LiquidAssetReport load_liquid_asset(const std::filesystem::path &path,
                                    candidate.vapor_molecular_weight_kg_per_kmol;
       heat.reference_temperature = ref;
       heat.liquid_reference = candidate.reference_liquid_enthalpy_j_per_kg;
-      heat.liquid_cp = pack.cp_j_per_kg_k.c[0];
+      heat.capacity = pack.cp_j_per_kg_k;
       double gap{}, derivative{};
       if (!heat.latent(ref,gap,derivative) ||
           std::abs(gap - pack.latent_heat_j_per_kg.c[0]) > 1.e-6 + 1.e-9*gap)
@@ -386,6 +404,17 @@ LiquidAssetReport load_liquid_asset(const std::filesystem::path &path,
     if (!valid_t(pack.minimum_temperature_k) ||
         !valid_t(pack.maximum_temperature_k))
       return out;
+    const auto valid_split = [&](double t) {
+      return !(pack.minimum_temperature_k < t && t <= pack.maximum_temperature_k) ||
+             (valid_t(std::nextafter(t,pack.minimum_temperature_k)) && valid_t(t));
+    };
+    if (pack.viscosity_pa_s.kind == TemperatureCorrelationKind::density_exponential &&
+        !valid_split(pack.viscosity_pa_s.reference_temperature_k)) return out;
+    if (pack.phase_heat) {
+      const double t = pack.phase_heat->vapor.temperature_switch_k;
+      if (t >= pack.minimum_temperature_k && t < pack.maximum_temperature_k &&
+          (!valid_t(t) || !valid_t(std::nextafter(t,pack.maximum_temperature_k)))) return out;
+    }
     const TemperatureCorrelation *laws[]{
         &pack.density_kg_per_m3, &pack.cp_j_per_kg_k,
         &pack.latent_heat_j_per_kg, &pack.surface_tension_n_per_m,
@@ -426,6 +455,26 @@ LiquidAssetReport load_liquid_asset(const std::filesystem::path &path,
   return out;
 }
 
+bool sensible_heat(const TemperatureCorrelation& law, double t, double reference,
+                   double& increment, double& capacity) noexcept {
+  if (!(reference > 0.) || !std::isfinite(reference) ||
+      !evaluate_temperature_correlation(law,t,capacity,LiquidPropertyRole::heat_capacity) ||
+      !(capacity > 0.) || !std::isfinite(capacity)) return false;
+  if (law.kind == TemperatureCorrelationKind::constant) {
+    increment = capacity * (t-reference);
+  } else if (law.kind == TemperatureCorrelationKind::kerosene_cp_v1) {
+    if (!kerosene_temperature(reference)) return false;
+    increment = kerosene_enthalpy_increment(t,reference);
+  } else {
+    // Factor the difference of primitives for adjacent temperatures.
+    const double a = t-law.reference_temperature_k, b = reference-law.reference_temperature_k;
+    const auto& c = law.c;
+    increment = (t-reference)*(c[0] + .5*c[1]*(a+b) +
+        c[2]/3.*(a*a+a*b+b*b) + .25*c[3]*(a+b)*(a*a+b*b));
+  }
+  return std::isfinite(increment);
+}
+
 LiquidEnthalpyReport evaluate_liquid_enthalpy(const LiquidAsset &asset,
                                               double t) noexcept {
   LiquidEnthalpyReport out;
@@ -437,26 +486,8 @@ LiquidEnthalpyReport evaluate_liquid_enthalpy(const LiquidAsset &asset,
       asset.reference_temperature_k > asset.pack.maximum_temperature_k ||
       !std::isfinite(asset.reference_liquid_enthalpy_j_per_kg))
     return out;
-  double cp;
-  if (!evaluate_temperature_correlation(law, t, cp,
-                                         LiquidPropertyRole::heat_capacity) || cp <= 0)
-    return out;
-  double integral = 0;
-  if (law.kind == TemperatureCorrelationKind::constant)
-    integral = law.c[0] * (t - asset.reference_temperature_k);
-  else if (law.kind == TemperatureCorrelationKind::kerosene_cp_v1) {
-    if (!kerosene_temperature(asset.reference_temperature_k))
-      return out;
-    integral = kerosene_enthalpy_increment(t,asset.reference_temperature_k);
-  }
-  else {
-    const double a = t - law.reference_temperature_k,
-                 b = asset.reference_temperature_k -
-                     law.reference_temperature_k;
-    for (std::size_t i = 0; i < 4; ++i)
-      integral += law.c[i] / static_cast<double>(i + 1) *
-                  (std::pow(a, i + 1) - std::pow(b, i + 1));
-  }
+  double cp{}, integral{};
+  if (!sensible_heat(law,t,asset.reference_temperature_k,integral,cp)) return out;
   const double h = asset.reference_liquid_enthalpy_j_per_kg + integral;
   if (!std::isfinite(h))
     return out;
@@ -830,23 +861,26 @@ LiquidPropertyReport LiquidPropertyService::evaluate(
   bool evaluated = evaluate_temperature_correlation(
       selected->density_kg_per_m3, query.temperature_k,
       properties.density_kg_per_m3, LiquidPropertyRole::density);
-  evaluated &= evaluate_temperature_correlation(
-      selected->cp_j_per_kg_k, query.temperature_k, properties.cp_j_per_kg_k,
-      LiquidPropertyRole::heat_capacity);
+  std::optional<double> enthalpy;
   if (selected->phase_heat) {
-    double slope{};
-    evaluated &= selected->phase_heat->latent(query.temperature_k,
-                                              properties.latent_heat_j_per_kg,slope);
+    double slope{}, h{};
+    evaluated &= selected->phase_heat->sample(query.temperature_k,h,properties.cp_j_per_kg_k,
+                                               properties.latent_heat_j_per_kg,slope);
+    enthalpy = h;
   } else {
+    evaluated &= evaluate_temperature_correlation(
+        selected->cp_j_per_kg_k, query.temperature_k, properties.cp_j_per_kg_k,
+        LiquidPropertyRole::heat_capacity);
     evaluated &= evaluate_temperature_correlation(
         selected->latent_heat_j_per_kg, query.temperature_k,
         properties.latent_heat_j_per_kg, LiquidPropertyRole::latent_heat);
   }
   evaluated &= evaluate_temperature_correlation(
       selected->surface_tension_n_per_m, query.temperature_k,
-      properties.surface_tension_n_per_m);
+      properties.surface_tension_n_per_m, LiquidPropertyRole::tension);
   evaluated &= evaluate_temperature_correlation(
-      selected->viscosity_pa_s, query.temperature_k, properties.viscosity_pa_s);
+      selected->viscosity_pa_s, query.temperature_k, properties.viscosity_pa_s,
+      LiquidPropertyRole::viscosity, properties.density_kg_per_m3);
   evaluated &= evaluate_saturation_pressure(selected->saturation_pressure,
                                             query.temperature_k,
                                             properties.saturation_pressure_pa);
@@ -866,7 +900,7 @@ LiquidPropertyReport LiquidPropertyService::evaluate(
     return liquid_failure(LiquidPropertyStatus::correlation_domain_error);
   }
   return {LiquidPropertyStatus::success, query.material_fingerprint,
-          query.temperature_k, properties};
+          query.temperature_k, properties, enthalpy};
 }
 
 OneThirdFilmSample

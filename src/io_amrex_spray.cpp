@@ -51,6 +51,7 @@ bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
   const auto& pack=liquid.pack;
   const auto& sat=pack.saturation_pressure;
   if(!pack.phase_heat || pack.density_kg_per_m3.kind!=TemperatureCorrelationKind::constant ||
+     pack.cp_j_per_kg_k.kind!=TemperatureCorrelationKind::constant ||
      pack.surface_tension_n_per_m.kind!=TemperatureCorrelationKind::constant ||
      pack.viscosity_pa_s.kind!=TemperatureCorrelationKind::constant ||
      sat.kind!=SaturationPressureCorrelationKind::clausius_clapeyron ||

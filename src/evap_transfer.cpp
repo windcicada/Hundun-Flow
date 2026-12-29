@@ -854,10 +854,9 @@ FixedExchangeReport integrate_fixed_exchange(
         drag_impulse_integral[component] * multiplicity;
   }
 
-  const double initial_liquid_h =
-      input.predictor_environment
-          .vapor_absolute_thermochemical_enthalpy_j_per_kg -
-      initial_properties.properties.latent_heat_j_per_kg;
+  const double initial_liquid_h = initial_properties.absolute_enthalpy_j_per_kg.value_or(
+      input.predictor_environment.vapor_absolute_thermochemical_enthalpy_j_per_kg -
+      initial_properties.properties.latent_heat_j_per_kg);
   const double initial_total_h =
       input.committed_parcel.droplet_mass_kg * initial_liquid_h *
       multiplicity;
@@ -869,14 +868,15 @@ FixedExchangeReport integrate_fixed_exchange(
     if (!final_properties.succeeded()) {
       return fixed_failure(FixedExchangeStatus::liquid_property_failure);
     }
-    const double average_cp =
-        0.5 * (initial_properties.properties.cp_j_per_kg_k +
-               final_properties.properties.cp_j_per_kg_k);
-    const double final_liquid_h =
-        initial_liquid_h +
-        average_cp *
-            (current.temperature_k -
-             input.committed_parcel.temperature_k);
+    // Bound assets have an exact primitive. Keep endpoint quadrature for
+    // external providers which supply only instantaneous heat capacities.
+    if (final_properties.absolute_enthalpy_j_per_kg.has_value() !=
+        initial_properties.absolute_enthalpy_j_per_kg.has_value())
+      return fixed_failure(FixedExchangeStatus::liquid_property_failure);
+    const double final_liquid_h = final_properties.absolute_enthalpy_j_per_kg.value_or(
+        initial_liquid_h + .5*(initial_properties.properties.cp_j_per_kg_k +
+        final_properties.properties.cp_j_per_kg_k) *
+        (current.temperature_k - input.committed_parcel.temperature_k));
     final_total_h =
         current.droplet_mass_kg * final_liquid_h * multiplicity;
   }

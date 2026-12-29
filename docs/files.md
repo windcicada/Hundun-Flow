@@ -42,7 +42,7 @@
 | [`include/physics.hpp`](../include/physics.hpp) | 提供物性评价、亚格子黏度、源项登记与封闭域质量约束。 | [`ThermodynamicsPlan`](../include/physics.hpp#L110)、[`vreman_kinematic_viscosity`](../include/physics.hpp#L611) |
 | [`include/portable.hpp`](../include/portable.hpp) | 定义跨后端气体身份、查询与推进数据的可移植接口。 | [`GasQueryProvider`](../include/portable.hpp#L114)、[`GasIdentity`](../include/portable.hpp#L40) |
 | [`include/product.hpp`](../include/product.hpp) | 约定算例编译阶段、产物摘要及模型依赖。 | [`ProductCompiler`](../include/product.hpp#L167)、[`CompiledCasePlan`](../include/product.hpp#L92) |
-| [`include/spray.hpp`](../include/spray.hpp) | 描述粒子身份、阻力、蒸发与气液守恒交换量。 | [`make_conservative_exchange`](../include/spray.hpp#L202)、[`evaluate_single_component_evaporation`](../include/spray.hpp#L340) |
+| [`include/spray.hpp`](../include/spray.hpp) | 描述粒子身份、阻力、蒸发与气液守恒交换量。 | [`make_conservative_exchange`](../include/spray.hpp#L204)、[`evaluate_single_component_evaporation`](../include/spray.hpp#L342) |
 | [`include/status.hpp`](../include/status.hpp) | 给出公共状态码、返回对象及可读错误消息。 | [`StatusCode`](../include/status.hpp#L13)、[`status_message`](../include/status.hpp#L32) |
 | [`include/types.hpp`](../include/types.hpp) | 提供非拥有连续视图和三维整数、实数坐标类型。 | [`Span`](../include/types.hpp#L46)、[`Int3`](../include/types.hpp#L11) |
 
@@ -589,7 +589,7 @@
 | [`src/spray_parcel_detail.hpp`](../src/spray_parcel_detail.hpp) | 声明喷射器状态和粒子生命周期恢复操作。 | [`DeterministicInjector`](../src/spray_parcel_detail.hpp#L199)、[`prepare_parcel_lifecycle_restore`](../src/spray_parcel_detail.hpp#L310) |
 | [`src/spray_ring_detail.hpp`](../src/spray_ring_detail.hpp) | 按有向圆环生成喷点或校核已有点位，给出空心锥初速。 | [`ring_samples`](../src/spray_ring_detail.hpp#L82)、[`uniform_ring`](../src/spray_ring_detail.hpp#L111) |
 | [`src/spray_ring_dispatch_detail.hpp`](../src/spray_ring_dispatch_detail.hpp) | 按喷点真实所有权确定唯一计量格和初次迁移目的地。 | [`RingDispatch`](../src/spray_ring_dispatch_detail.hpp#L17) |
-| [`src/spray_properties.cpp`](../src/spray_properties.cpp) | 载入液体物性资料，查询通用和煤油液滴膜层状态。 | [`load_liquid_asset`](../src/spray_properties.cpp#L185)、[`KeroseneFilmWorkspace::query`](../src/spray_properties.cpp#L509) |
+| [`src/spray_properties.cpp`](../src/spray_properties.cpp) | 载入液体物性资料，查询通用和煤油液滴膜层状态。 | [`load_liquid_asset`](../src/spray_properties.cpp#L199)、[`KeroseneFilmWorkspace::query`](../src/spray_properties.cpp#L540) |
 | [`src/spray_properties_detail.hpp`](../src/spray_properties_detail.hpp) | 声明液体焓、煤油相态及材料文件读取接口。 | [`evaluate_liquid_enthalpy`](../src/spray_properties_detail.hpp#L34)、[`evaluate_kerosene_phase`](../src/spray_properties_detail.hpp#L48) |
 | [`src/spray_remap.cpp`](../src/spray_remap.cpp) | 在粒子分配变化时重映射液体质量与焓。 | [`remap_liquid_mass_enthalpy`](../src/spray_remap.cpp#L41) |
 | [`src/spray_remap_detail.hpp`](../src/spray_remap_detail.hpp) | 约定质量和焓重映射的输入及误差报告。 | [`remap_liquid_mass_enthalpy`](../src/spray_remap_detail.hpp#L16)、[`LiquidRemapReport`](../src/spray_remap_detail.hpp#L6) |
@@ -604,7 +604,7 @@
 | [`src/spray_sites_detail.hpp`](../src/spray_sites_detail.hpp) | 复用气相湿格与相邻面，供喷点查找及已知粒子归属核对。 | [`BlockSites`](../src/spray_sites_detail.hpp#L11) |
 | [`src/spray_sites.cpp`](../src/spray_sites.cpp) | 从物理坐标集体确定喷点归属，交换分区对侧气相单元号。 | [`bind`](../src/spray_sites.cpp#L43)、[`contains`](../src/spray_sites.cpp#L159) |
 | [`src/spray_state.cpp`](../src/spray_state.cpp) | 分配各进程局部喷雾资源，协调集体初始化与步前准备。 | [`ProductSpray::configure_collective`](../src/spray_state.cpp#L368)、[`ProductSpray::prepare`](../src/spray_state.cpp#L575) |
-| [`src/spray_step.cpp`](../src/spray_step.cpp) | 计算 Schiller–Naumann 阻力、单组分蒸发与 TAB 破碎。 | [`evaluate_schiller_naumann_drag`](../src/spray_step.cpp#L280)、[`evaluate_tab_breakup`](../src/spray_step.cpp#L657) |
+| [`src/spray_step.cpp`](../src/spray_step.cpp) | 计算 Schiller–Naumann 阻力、单组分蒸发与 TAB 破碎。 | [`evaluate_schiller_naumann_drag`](../src/spray_step.cpp#L281)、[`evaluate_tab_breakup`](../src/spray_step.cpp#L658) |
 | [`src/spray_step_events_detail.hpp`](../src/spray_step_events_detail.hpp) | 由产品驱动提供粒子事件的局部几何查询。 | [`ProductParcelGeometry::query`](../src/spray_step_events_detail.hpp#L95) |
 | [`src/spray_transaction.cpp`](../src/spray_transaction.cpp) | 统一结束喷雾试算，提交或撤销粒子和交换数据。 | [`finish_spray_attempt`](../src/spray_transaction.cpp#L17) |
 | [`src/spray_transaction_detail.hpp`](../src/spray_transaction_detail.hpp) | 声明喷雾试算结束条件与提交报告。 | [`finish_spray_attempt`](../src/spray_transaction_detail.hpp#L23)、[`SprayAttemptFinishReport`](../src/spray_transaction_detail.hpp#L11) |
@@ -614,7 +614,7 @@
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
 | [`src/evap_transfer.cpp`](../src/evap_transfer.cpp) | 计算 Abramzon–Sirignano 蒸发率、厚膜交换和固定交换积分。 | [`evaluate_abramzon_sirignano`](../src/evap_transfer.cpp#L261)、[`integrate_fixed_exchange`](../src/evap_transfer.cpp#L638) |
-| [`src/evap_transfer_detail.hpp`](../src/evap_transfer_detail.hpp) | 约定三分之一膜状态采样及厚膜传热传质输入。 | [`sample_one_third_film`](../src/evap_transfer_detail.hpp#L136)、[`evaluate_thick_exchange`](../src/evap_transfer_detail.hpp#L285) |
+| [`src/evap_transfer_detail.hpp`](../src/evap_transfer_detail.hpp) | 约定三分之一膜状态采样及厚膜传热传质输入。 | [`sample_one_third_film`](../src/evap_transfer_detail.hpp#L117)、[`evaluate_thick_exchange`](../src/evap_transfer_detail.hpp#L266) |
 
 ### 液滴破碎
 
@@ -634,8 +634,8 @@
 | [`src/io_density_case.cpp`](../src/io_density_case.cpp) | 将通用输入转换为守恒变量所需的初态与特征边界。 | [`write_density`](../src/io_density_case.cpp#L81) |
 | [`src/io_pressure_case.cpp`](../src/io_pressure_case.cpp) | 按相同流股和网格准备压力基开域算例及反应源。 | [`write_pressure`](../src/io_pressure_case.cpp#L97) |
 | [`src/io_visit_detail.hpp`](../src/io_visit_detail.hpp) | 统一 VisIt 字段名及组分清单映射，原生写出和建例时共用。 | [`visit_field_name`](../src/io_visit_detail.hpp#L16) |
-| [`src/evap_heat_detail.hpp`](../src/evap_heat_detail.hpp) | 计算蒸气与液体的比焓差及其温度导数。 | [`PhaseHeat`](../src/evap_heat_detail.hpp#L10) |
-| [`src/io_spray_input.cpp`](../src/io_spray_input.cpp) | 从机理、液体性质和参考潜热生成两种算法共用的液体文件。 | [`prepare_spray`](../src/io_spray_input.cpp#L110) |
+| [`src/evap_heat_detail.hpp`](../src/evap_heat_detail.hpp) | 计算蒸气与液体的比焓差及其温度导数。 | [`PhaseHeat`](../src/evap_heat_detail.hpp#L39) |
+| [`src/io_spray_input.cpp`](../src/io_spray_input.cpp) | 从机理、液体物性关联式和参考潜热或参考焓生成两种算法共用的液体文件。 | [`prepare_spray`](../src/io_spray_input.cpp#L164) |
 | [`src/spray_feed_detail.hpp`](../src/spray_feed_detail.hpp) | 把喷射几何和实际质量流量转换为液滴包参数。 | [`make_injector`](../src/spray_feed_detail.hpp#L28) |
 | [`src/io_spray_rows_detail.hpp`](../src/io_spray_rows_detail.hpp) | 将已接受的喷射器计数和液滴状态按相同列写入分区文件。 | [`SprayTables`](../src/io_spray_rows_detail.hpp#L14) |
 | [`src/spray_cell.cpp`](../src/spray_cell.cpp) | 把已恢复的单元载气状态交给共用气膜模型和液滴积分器。 | [`advance_cell_film`](../src/spray_cell.cpp#L58) |

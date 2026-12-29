@@ -45,6 +45,11 @@ target_include_directories(spray_meter_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(spray_meter_test PRIVATE hundun_solver)
 add_test(NAME spray_meter COMMAND spray_meter_test)
 
+add_executable(spray_heat_test unit/spray_heat_test.cpp)
+target_include_directories(spray_heat_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(spray_heat_test PRIVATE hundun_solver)
+add_test(NAME spray_heat COMMAND spray_heat_test)
+
 add_executable(turb_metric_test unit/turb_metric_test.cpp)
 target_include_directories(turb_metric_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(turb_metric_test PRIVATE hundun_solver)

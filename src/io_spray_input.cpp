@@ -11,6 +11,7 @@
 #include <cmath>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace hundun::detail::combustor {
 namespace {
@@ -27,10 +28,49 @@ double property(Value o,const char* key) {
   return value;
 }
 
+void coefficients(std::ostream& out,Value a,std::size_t n) {
+  check(yyjson_is_arr(a) && yyjson_arr_size(a)==n,"wrong liquid coefficient count");
+  for(std::size_t i=0;i<n;++i) {
+    double value{};
+    check(finite_real(yyjson_arr_get(a,i),value),"invalid liquid coefficient");
+    out<<' '<<value;
+  }
+}
+
+void correlation(std::ostream& out,const SprayInput& input,Value v,
+                 const char* key,const char* name,const char* builtin=nullptr) {
+  auto* x=yyjson_obj_get(v,key);
+  out<<'\n'<<name<<' ';
+  if(yyjson_is_num(x)) {
+    out<<"constant "<<input.reference_k<<' '<<property(v,key)<<" 0 0 0";
+    return;
+  }
+  check(input.fixed,"temperature-dependent properties require spray.grid=fixed");
+  if(builtin && string_value(v,key)==builtin) {
+    out<<builtin<<' '<<input.reference_k<<" 0 0 0 0";
+  } else if(object_has_exact_keys(x,{"cubic"})) {
+    out<<"cubic "<<input.reference_k;
+    coefficients(out,yyjson_obj_get(x,"cubic"),4);
+  } else if(std::string_view(name)=="surface_tension" &&
+            object_has_exact_keys(x,{"critical_power"})) {
+    out<<"critical_power "<<input.reference_k;
+    coefficients(out,yyjson_obj_get(x,"critical_power"),3);
+    out<<" 0";
+  } else if(std::string_view(name)=="viscosity" &&
+            object_has_exact_keys(x,{"density_exponential"})) {
+    auto* law=yyjson_obj_get(x,"density_exponential");
+    check(object_has_exact_keys(law,{"switch_k","below","above"}),key);
+    out<<"density_exponential "<<property(law,"switch_k");
+    coefficients(out,yyjson_obj_get(law,"below"),2);
+    coefficients(out,yyjson_obj_get(law,"above"),2);
+  } else check(false,key);
+}
+
 void material(Value v,const Setup& s,SprayInput& input,
               const Path& root,portable::GasQueryProvider& gas) {
+  auto* datum=yyjson_obj_get(v,"liquid_enthalpy_j_kg");
   check(object_has_exact_keys(v,{"vapor","density_kg_m3","heat_capacity_j_kg_k",
-        "tension_n_m","viscosity_pa_s","reference_k","latent_j_kg","saturation_pa",
+        "tension_n_m","viscosity_pa_s","reference_k",datum?"liquid_enthalpy_j_kg":"latent_j_kg","saturation_pa",
         "temperature_range_k"}),"expected single-component liquid properties in SI");
   const auto& id=gas.gas_identity();
   const auto& names=id.species_names;
@@ -60,8 +100,8 @@ void material(Value v,const Setup& s,SprayInput& input,
           "injector position or temperature out of range");
   }
 
-  // The liquid enthalpy datum belongs to the gas mechanism. The latent
-  // heat fixes that datum once, independently of the energy equation.
+  // Bind one absolute datum to the mechanism. Elsewhere the phase change
+  // enthalpy follows from the difference of the two caloric curves.
   const auto n=names.size();
   std::vector<double> y(n),buf(3*n);
   y[index]=1.;
@@ -70,8 +110,15 @@ void material(Value v,const Setup& s,SprayInput& input,
   portable::GasQueryOutput result{{},buf.data(),buf.data()+n,buf.data()+2*n,n};
   check(gas.query_thermo(query,result)==portable::Status::success,
         "cannot obtain vapor enthalpy at the reference state");
-  const double latent=property(v,"latent_j_kg");
-  input.liquid_enthalpy=result.sample.enthalpy_j_per_kg-latent;
+  double latent{};
+  if(datum) {
+    check(finite_real(datum,input.liquid_enthalpy),"invalid liquid enthalpy reference");
+    latent=result.sample.enthalpy_j_per_kg-input.liquid_enthalpy;
+    check(std::isfinite(latent) && latent>0.,"nonpositive reference vaporization enthalpy");
+  } else {
+    latent=property(v,"latent_j_kg");
+    input.liquid_enthalpy=result.sample.enthalpy_j_per_kg-latent;
+  }
 
   std::ostringstream asset;
   asset.imbue(std::locale::classic());
@@ -82,16 +129,23 @@ void material(Value v,const Setup& s,SprayInput& input,
   asset<<"\nenthalpy_reference "<<id.enthalpy_reference
        <<"\nvapor "<<input.vapor<<"\nmolecular_weight "<<weight
        <<"\ntemperature_range "<<lo<<' '<<hi<<"\nliquid_reference "<<ref<<' '<<input.liquid_enthalpy;
-  const auto constant=[&](const char* key,double value) {
-    asset<<'\n'<<key<<" constant "<<ref<<' '<<value<<" 0 0 0";
-  };
-  constant("density",property(v,"density_kg_m3"));
-  constant("cp",property(v,"heat_capacity_j_kg_k"));
+  correlation(asset,input,v,"density_kg_m3","density","kerosene_density_v1");
+  correlation(asset,input,v,"heat_capacity_j_kg_k","cp","kerosene_cp_v1");
   asset<<"\nlatent enthalpy_gap "<<ref<<' '<<latent<<" 0 0 0";
-  constant("surface_tension",property(v,"tension_n_m"));
-  constant("viscosity",property(v,"viscosity_pa_s"));
-  asset<<"\nsaturation clausius "<<property(v,"saturation_pa")<<' '<<ref<<' '<<latent<<' '<<weight
-       <<"\nend\n";
+  correlation(asset,input,v,"tension_n_m","surface_tension");
+  correlation(asset,input,v,"viscosity_pa_s","viscosity");
+  auto* saturation=yyjson_obj_get(v,"saturation_pa");
+  if(yyjson_is_num(saturation)) {
+    asset<<"\nsaturation clausius "<<property(v,"saturation_pa")<<' '<<ref<<' '<<latent<<' '<<weight;
+  } else if(input.fixed && string_value(v,"saturation_pa")=="kerosene_v1") {
+    asset<<"\nsaturation kerosene_v1";
+  } else {
+    check(input.fixed && object_has_exact_keys(saturation,{"antoine"}),
+          "expected positive saturation_pa or a fixed-grid pressure law");
+    asset<<"\nsaturation antoine";
+    coefficients(asset,yyjson_obj_get(saturation,"antoine"),4);
+  }
+  asset<<"\nend\n";
   const auto content=asset.str();
   Hash64 hash;
   hash.bytes(content.data(),content.size());
