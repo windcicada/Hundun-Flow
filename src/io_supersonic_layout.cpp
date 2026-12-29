@@ -62,7 +62,7 @@ Status GasRemap::exchange(const GasRun& a,const MeshPatch& old,const std::uint8_
                    dest.begin.x,dest.begin.y,dest.begin.z,dest.cells.x,dest.cells.y,dest.cells.z};
   std::vector<Boxes> peers;
   Regions send,recv;
-  const auto stride=a.ledger.boundary.size()*sizeof(double);
+  const auto stride=a.stored_width()*sizeof(double);
   auto status=output_collective_stage(a.comm,[&]() -> Status {
     if(!stride || stride>std::numeric_limits<int>::max() ||
        a.states.size()>cells.max_size()/stride) return kLayout;

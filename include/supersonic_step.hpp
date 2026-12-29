@@ -99,6 +99,9 @@ struct GasGrid {
     return line[0]+t*(line[1]-line[0]);
   }
   detail::GasSource* source{}; // optional transactional exchange on the fixed mesh
+  // Optional signed unresolved internal energy [J/m^3] per owned cell.
+  // Accepted together with U. Equal-spacing, periodic acoustic remap only.
+  Span<double> thermal_moment{};
   const GasPort& port(unsigned side,std::size_t cell) const noexcept {
     const auto* face=patches[side].data;
     if(!face) return ports[side];
@@ -224,6 +227,7 @@ class GasStepper {
   Status acoustic(const SupersonicGas&,const GasGrid&,Span<const GasConserved>,
                   double dt,double wave,GasStepReport&);
   std::vector<Real3> predictor_;
+  std::vector<double> remap_; // C with halos, candidate C and trial material images
   std::vector<double> outlet_;  // latest normal iterate on the pressure plane
   // Rebound each call. No allocation in per-face or per-cell loops.
   std::vector<GasConserved> trial_;

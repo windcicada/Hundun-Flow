@@ -6,6 +6,7 @@
 #include "mesh_subcells_detail.hpp"
 #include "spray_energy_detail.hpp"
 #include "thermo_stream_detail.hpp"
+#include "thermo_remap_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
 #include "supersonic_transport_detail.hpp"
 #include "chem_material_detail.hpp"
@@ -108,6 +109,7 @@ struct GasCase {
   GasReaction reaction;
   std::string phase, digest, rates;
   bool transport_budget{};
+  bool thermal_moment{};
   std::filesystem::path velocity_file;
   GasTransport transport;
   GasGrid grid;
@@ -196,6 +198,13 @@ struct GasRun {
   GasStepper stepper;
   GasStepReport step;
   std::vector<GasConserved> states;
+  std::vector<double> moments;
+  GasConserved resolved(std::size_t i) const noexcept {
+    return moments.empty()?states[i]:remap::resolved(states[i],moments[i]);
+  }
+  std::size_t stored_width() const noexcept {
+    return ledger.boundary.size()+std::size_t(input.thermal_moment);
+  }
   std::vector<double> densities;
   GasLedger ledger;
 

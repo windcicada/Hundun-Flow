@@ -251,7 +251,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       yyjson_read(input.data(),input.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   if(!root || has_duplicate_keys(root,0) ||
-     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","pressure_flux","resolve_frequency_hz","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
+     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","thermal_moment","pressure_flux","resolve_frequency_hz","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
                  "turbulence","velocity_file","solids","fluid_marker","wall_zones","inlet_faces","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
      (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed" &&
@@ -277,6 +277,10 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     const auto method=string_value(root,"time_integrator");
     if(method=="acoustic" && c.control.all_speed && scheme=="muscl") c.control.acoustic=true;
     else if(method!="ssprk3") return kCase;
+  }
+  if(auto* moment=yyjson_obj_get(root,"thermal_moment")) {
+    if(!yyjson_is_bool(moment) || !c.control.acoustic) return kCase;
+    c.thermal_moment=yyjson_get_bool(moment);
   }
   if(auto* frequency=yyjson_obj_get(root,"resolve_frequency_hz")) {
     if(!c.control.acoustic && !(c.control.scheme==GasScheme::pressure_correction &&
@@ -526,6 +530,15 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
 #endif
     }
   }
+  if(c.thermal_moment) {
+    if(c.regions.size()!=2 || !c.gas.thermo().independent_species_count() ||
+       c.grid.reaction || c.grid.transport || !c.velocity_file.empty() ||
+       !c.widths.empty() || c.channel.mapped || !c.solids.empty() || !c.areas.empty()) return kCase;
+    const auto n=c.mesh.exact_cells;
+    const int count[]{n.x,n.y,n.z};
+    for(unsigned d=0;d<3;++d) if(count[d]>1 && c.grid.boundary[d]!=GasBoundary::periodic)
+      return kCase;
+  }
   c.identity=identity.finish();
   return {};
 }
@@ -544,6 +557,10 @@ Status initialize_gas(GasRun& a,const std::filesystem::path* field) {
   if(!widths) return widths;
   if(!c.areas.empty()) c.grid.area_m2={c.areas.data()+b.x,std::size_t(n.x)+1};
   a.states.resize(count);
+  if(c.thermal_moment) {
+    a.moments.assign(count,0.);
+    c.grid.thermal_moment={a.moments.data(),count};
+  }
   a.densities.resize(count*ns);
   const auto x=a.geometry.x().centres(), y=a.geometry.y().centres(), z=a.geometry.z().centres();
   for(std::size_t i=0;i<count;++i) {

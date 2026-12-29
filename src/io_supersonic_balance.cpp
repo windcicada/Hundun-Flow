@@ -273,7 +273,7 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
     q.primitive.fractions={y.data(),y.size()};
     for(std::size_t i=0;i<a.states.size();++i) {
       if(a.input.grid.solid(i)) continue;
-      const auto result=a.input.gas.recover(a.states[i],q);
+      const auto result=a.input.gas.recover(a.resolved(i),q);
       if(!result) return result;
       const auto p=q.primitive.pressure_pa,t=q.primitive.temperature_k;
       bounds[0]=std::min(bounds[0],p);

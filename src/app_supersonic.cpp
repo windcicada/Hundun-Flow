@@ -32,7 +32,7 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
        !std::isfinite(ceiling) || ceiling<0.) return kControl;
     const auto loaded=read_gas_case(options.case_root,c);
     if(loaded && !options.initial_field.empty() &&
-       (c.blocks || c.amr.block || !c.velocity_file.empty() || c.phase.empty() || c.regions.size()!=1))
+       (c.blocks || c.amr.block || c.thermal_moment || !c.velocity_file.empty() || c.phase.empty() || c.regions.size()!=1))
       return kControl;
     return loaded;
   });
@@ -55,7 +55,8 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   if(c.control.acoustic && !options.end_time && ceiling==std::numeric_limits<double>::max())
     return kControl;
   if(!run.rank && c.control.acoustic)
-    std::fprintf(stdout,"GAS integrator=acoustic flux=pressure_implicit sound=physical\n");
+    std::fprintf(stdout,"GAS integrator=acoustic flux=pressure_implicit sound=physical%s\n",
+                 c.thermal_moment?" thermal_moment=two_stream":"");
   else if(!run.rank && c.control.scheme==GasScheme::pressure_correction)
     std::fprintf(stdout,"GAS integrator=pressure_correction solver=bicgstab state=total_energy sound=physical%s%s\n",
                  c.blocks && c.blocks->time!=PressureTime::projected?" pressure_stage=":"",

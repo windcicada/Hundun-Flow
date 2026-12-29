@@ -33,6 +33,43 @@ def properties(path):
     return gamma, math.sqrt(gamma*r*T), P/(r*T)
 
 
+def stream_energy(path, y, t):
+    """Specific internal energy in J/kg, evaluated from each stream's own NASA7 table."""
+    energy = 0.
+    for line in path.read_text().splitlines():
+        words = line.split()
+        if not words:
+            continue
+        if words[0] == "species":
+            fraction = y.get(words[1], 0.)
+        elif words[0] == "molecular_weight":
+            weight = fraction * 8314.46261815324 / float(words[1])
+        elif words[0] == "temperature_switch":
+            switch = float(words[1])
+        elif words[0] == "nasa7_low":
+            low = [float(c) for c in words[1:]]
+        elif words[0] == "nasa7_high":
+            # Integrate from the low-branch formation reference through Tmid.
+            high = [float(c) for c in words[1:]]
+            first = min(t, switch)
+            h = low[5] + math.fsum(c*first**k/k for k, c in enumerate(low[:5], 1))
+            if t > switch:
+                h += math.fsum(c*(t**k-switch**k)/k for k, c in enumerate(high[:5], 1))
+            energy += weight*(h-t)
+    return energy
+
+
+def departure(table, cells):
+    hot = stream_energy(table, OUTER, 1150.)
+    cold = stream_energy(table, INNER, 600.)
+    error = 0.
+    for q, y in cells:
+        z = y["H2"]/.028
+        internal = q[4] - sum(m*m for m in q[1:4])/(2*q[0])
+        error = max(error, abs(internal-q[0]*((1.-z)*hot+z*cold)))
+    return error
+
+
 def deck(case, table, folder):
     folder.mkdir()
     shutil.copyfile(table, folder / "gas.d")
@@ -60,6 +97,8 @@ def deck(case, table, folder):
     setup = dict(units="SI", solver="all_speed", scheme="muscl", time_integrator="acoustic",
                  thermo="gas.d", closure=kind, cfl=.45, cells=[1, n, 1], length_m=[.3, 1., .5],
                  initial=initial, regions=rows, boundaries={k: dict(type=boundary) for k in ("y-", "y+")})
+    if case == "moment":
+        setup["thermal_moment"] = True
     (folder / "supersonic.json").write_text(json.dumps(setup))
 
 
@@ -67,9 +106,15 @@ def read(folder):
     lines = (folder / "manifest").read_text().splitlines()
     step, clock, ranks = lines[1].split()
     n = int(lines[3].split()[1])
-    species = [s[5:] for s in lines[4].split()[5:]]
+    names = lines[4].split()[5:]
+    moment = names[-1] == "unresolved_internal_energy_J_m3"
+    if moment:
+        assert int(lines[0].split()[1]) == 17
+        names.pop()
+    species = [s[5:] for s in names]
     closure = lines[5].split()[1]
     width = 5+len(species)
+    record = width+int(moment)
     cells = [None]*n
     history = set()
     for rank in range(int(ranks)):
@@ -78,12 +123,12 @@ def read(folder):
         assert h[4:6] == (rank, int(ranks)) and h[18:21] == (int(step), float(clock), width)
         history.add((h[21], h[23]))
         offset = 8*(30+2*width)
-        assert len(data) == offset + 8*h[10]*width
-        for j, q in enumerate(struct.iter_unpack("<%dd" % width, data[offset:])):
+        assert len(data) == offset + 8*h[10]*record
+        for j, q in enumerate(struct.iter_unpack("<%dd" % record, data[offset:])):
             assert cells[h[7]+j] is None and q[0] > 0 and all(map(math.isfinite, q))
             y = {k: mass/q[0] for k, mass in zip(species, q[5:])}
             y[closure] = 1. - math.fsum(y.values())
-            assert min(q[5:]) >= 0 and y[closure] >= 0.
+            assert min(q[5:width]) >= 0 and y[closure] >= 0.
             cells[h[7]+j] = (q, y)
     assert None not in cells and len(history) == 1
     return cells, *history.pop()
@@ -120,7 +165,7 @@ def run(opt, case, name, ranks, steps, dt, start=0):
         info["impulse"] = float(fields["momentum_y"]["inward"])
         assert info["impulse"] and not any(float(row["inward"]) for k, row in fields.items()
                                            if k != "momentum_y")
-    if case in ("isothermal", "different"):
+    if case in ("isothermal", "different", "moment"):
         assert not retries and math.isclose(info["time"], .1/180, rel_tol=1.e-12)
         hydrogen = math.fsum(q[0]*y["H2"] for q, y in cells)*.15/len(cells)
         if "H2" in fields:
@@ -134,6 +179,10 @@ def run(opt, case, name, ranks, steps, dt, start=0):
                     tracer_l1=math.fsum(abs(y["H2"]/.028 - (.35 < (i+.5)/len(cells) < .85))
                                        for i, (_, y) in enumerate(cells))/len(cells))
         assert info["h2_relative"] < 1.e-10
+        if case == "moment":
+            info["internal_error_J_m3"] = departure(opt.thermo, cells)
+            assert info["contact_pass"] and info["internal_error_J_m3"] < 1.e-4
+            assert info["du"] < 1.e-7 and info["tracer_l1"] < .05
         if case == "isothermal":
             assert peak/P < 1.e-9 and info["du"] < 1.e-7 and info["tracer_l1"] < .05
     if name == "sound":
@@ -154,13 +203,14 @@ def run(opt, case, name, ranks, steps, dt, start=0):
 
 def main(opt):
     opt.work.mkdir(exist_ok=False)
-    for case in ("isothermal", "different", "wave", "wall"):
+    for case in ("isothermal", "different", "moment", "wave", "wall"):
         deck(case, opt.thermo, opt.work / case)
     dt = .1/180/50
     _, direct, _ = run(opt, "isothermal", "split", 4, 50, dt)
     _, resumed, _ = run(opt, "isothermal", "continued", 4, 50, dt, 25)
     assert {f.name: f.read_bytes() for f in direct.iterdir()} == {f.name: f.read_bytes() for f in resumed.iterdir()}
     run(opt, "different", "thermal", 4, 50, dt)
+    run(opt, "moment", "coupled", 4, 50, dt)
     run(opt, "wave", "sound", 2, 226, 1./properties(opt.thermo)[1]/226)
     # An intentionally unresolved first trial fails near the positive crest.
     # A fresh small step must reproduce every accepted partial density.

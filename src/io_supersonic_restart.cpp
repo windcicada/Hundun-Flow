@@ -23,7 +23,7 @@ constexpr Status kMpi{StatusCode::mpi_failure,867U};
 std::uint64_t format(const GasRun& a) noexcept {
   const auto& c=a.input;
   const bool thermal=c.implicit_wall && c.control.wall_flux==GasWallFlux::thermal;
-  return (c.grid.reaction?2U:1U)+(thermal?2U:0U)+(a.drops?4U:0U)+(a.blocks?8U:0U);
+  return (c.grid.reaction?2U:1U)+(thermal?2U:0U)+(a.drops?4U:0U)+(a.blocks?8U:0U)+(c.thermal_moment?16U:0U);
 }
 using Bytes=std::vector<std::uint8_t>;
 using Hash=case_input::Hash64;
@@ -68,7 +68,7 @@ struct Stream {
 };
 
 std::size_t bytes_needed(const GasRun& a,std::size_t count) noexcept {
-  const auto width=a.ledger.boundary.size(),fixed=30+2*width+a.ledger.production.size();
+  const auto width=a.stored_width(),fixed=30+2*a.ledger.boundary.size()+a.ledger.production.size();
   if(count>(std::numeric_limits<std::size_t>::max()/8-fixed)/width) return 0;
   return 8*(fixed+count*width);
 }
@@ -93,13 +93,15 @@ bool legal(const MeshPatch& p,Int3 global,int rank,int ranks) noexcept {
 }
 
 void state_data(Stream& s,GasRun& a) {
-  for(auto& cell:a.states) {
+  for(std::size_t i=0;i<a.states.size();++i) {
+    auto& cell=a.states[i];
     s.scalar(cell.density);
     s.scalar(cell.momentum_density.x);
     s.scalar(cell.momentum_density.y);
     s.scalar(cell.momentum_density.z);
     s.scalar(cell.energy_density);
     for(std::size_t k=0;k<cell.species_density.size;++k) s.scalar(cell.species_density.data[k]);
+    if(a.input.thermal_moment) s.scalar(a.moments[i]);
   }
 }
 
@@ -148,7 +150,7 @@ bool transfer(Stream& s,GasRun& a,MeshPatch& patch,GasLedger& ledger,int rank,in
   for(auto& v:ledger.boundary) s.scalar(v);
   if(s.reading) {
     offset=s.position;
-    s.position+=count*8*ledger.boundary.size();
+    s.position+=count*8*a.stored_width();
   } else state_data(s,a);
   for(auto& v:ledger.production) s.scalar(v);
   return s.valid && ledger.last_dt>0. && s.bytes.size()==length &&
@@ -168,6 +170,7 @@ std::string metadata(const GasRun& a,std::uint64_t step,double time,int ranks) {
   out<<int(a.input.control.scheme)<<" "<<a.input.control.cfl<<"\n"
      <<"rho rhoU rhoV rhoW rhoE";
   for(std::size_t k=0;k+1<a.input.names.size();++k) out<<" rhoY_"<<a.input.names[k];
+  if(a.input.thermal_moment) out<<" unresolved_internal_energy_J_m3";
   out<<"\nclosure "<<a.input.names.back()<<"\n";
   if(a.drops) out<<"fixed_spray 1 "<<gas_drops_snapshot(a).identity<<" "<<a.input.vapor_slot<<"\n";
   return out.str();

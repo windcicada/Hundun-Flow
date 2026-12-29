@@ -10,6 +10,7 @@
 #include "supersonic_transport_detail.hpp"
 #include "supersonic_reaction_detail.hpp"
 #include "supersonic_source_detail.hpp"
+#include "thermo_remap_detail.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -130,6 +131,15 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   if(reaction && (!ns || control.scheme==GasScheme::sharp)) valid=kGrid;
   if(control.all_speed && control.scheme!=GasScheme::hllc &&
      control.scheme!=GasScheme::muscl) valid=kGrid;
+  const auto moment=grid.thermal_moment;
+  const auto extra=moment.data?detail::remap::Image::width:0;
+  if(moment.data || moment.size) {
+    if(!moment.data || moment.size!=n || !ns || !control.acoustic || reaction ||
+       count>remap_.max_size()/(2+extra)) valid=kGrid;
+    const int sizes[]{dims.x,dims.y,dims.z};
+    for(unsigned d=0;d<3;++d) if(sizes[d]>1 && grid.boundary[d]!=GasBoundary::periodic)
+      valid=kGrid;
+  }
   if(control.acoustic) {
     if(!control.all_speed || control.scheme!=GasScheme::muscl || control.limiter_length ||
        area.data || grid.widths.data || grid.columns.data || grid.solids.size ||
@@ -227,6 +237,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     exchange_stage_.resize(grid.port_count,ns);
     faces_.resize(count);
     if(control.acoustic) predictor_.resize(n);
+    if(extra) remap_.resize(count+(1+extra)*n);
     if(grid.transport) {
       grid.transport->gradient.resize(count);
       if(grid.columns.data) grid.transport->scalar_slopes.resize(count*2*(ns+2));
@@ -239,7 +250,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     report.production.resize(reaction?ns:0);
     troubled_.resize(count);
     rates_.resize((control.acoustic?count:n)*width);
-    boundary_.resize(width+std::size_t(control.acoustic));
+    boundary_.resize(width+std::size_t(control.acoustic)+extra);
     species_.resize(((reaction?3:2)*n+count+3)*ns);
     std::size_t rows=0;
     const int sizes[]{dims.x,dims.y,dims.z};
@@ -260,8 +271,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       if(sizes[d]>1 && (grid.boundary[d]==GasBoundary::periodic ||
           (exchange && (exchange->peer(2*d) || exchange->peer(2*d+1)))))
         rows=std::max(rows,n/sizes[d]);
-    outgoing_.resize(rows*(width+1));
-    incoming_.resize(rows*(width+1));
+    outgoing_.resize(rows*(width+1+extra));
+    incoming_.resize(rows*(width+1+extra));
     if(control.scheme==GasScheme::teno) {
       stencil_.resize(detail::teno_storage(ns));
       if((dims.x>1)+(dims.y>1)+(dims.z>1)>1) {
@@ -303,8 +314,9 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     for (std::size_t i = 0; i < n; ++i) {
       GasRecovery q;
       q.primitive.fractions = slot(2*n + i);
-      const auto status = gas.recover(u[i], q);
-      if (status) faces_[i] = gas_face(u[i], q);
+      const auto cell=extra?detail::remap::resolved(u[i],moment.data[i]):u[i];
+      const auto status = gas.recover(cell, q);
+      if (status) faces_[i] = gas_face(cell, q);
       else {
         if (result) result = status;
         if (!report.failed_cells) report.first_cell = {stage, i, 3, status.detail};
@@ -321,6 +333,15 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
 
   const auto initial = restore(state.data, 0);
   if (!initial) return initial;
+  // Both MUSCL donor layers are fixed for all pressure trials and retries.
+  if(extra) {
+    std::copy_n(moment.data,n,remap_.data());
+    const int sizes[]{dims.x,dims.y,dims.z};
+    if(exchange) for(unsigned d=0;d<3;++d) if(exchange->peer(2*d) || exchange->peer(2*d+1)) {
+      const auto status=exchange->planes(d,n/sizes[d],1,remap_.data());
+      if(!status) return status;
+    }
+  }
   auto halo=[&]()->Status {
     if(exchange) {
       auto status=exchange->start(sweep.stage,faces_.data(),troubled_.data());
@@ -574,7 +595,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         state.data[i].species_density = dst;
         if (ns) std::copy_n(current[i].species_density.data, ns, dst.data);
       }
-      source.commit();
+      if(extra) std::copy_n(remap_.data()+count,n,moment.data);
+    source.commit();
       report.dt = dt;
       return {};
     }

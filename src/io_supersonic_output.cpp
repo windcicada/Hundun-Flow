@@ -31,6 +31,7 @@ struct Output {
     if(!c.solids.empty()) names.push_back("FluidMask");
     if(c.reaction.pasr()) names.insert(names.end(),{"FiniteRateHeatReleaseRate","PaSRFraction"});
     if(c.grid.reaction) names.push_back("HeatReleaseRate");
+    if(c.thermal_moment) names.push_back("UnresolvedInternalEnergy");
     split=names.size()+2;
     if(sharp) {
       names.insert(names.end(),{"PressureSubcell","TemperatureSubcell","ContactRightVolume"});
@@ -66,7 +67,7 @@ struct Output {
     for(std::size_t i=0;i<cells;++i) {
       if(c.grid.solid(i)) continue; // fields remain zero in the solid
       q.primitive.fractions={ns?fractions.data()+(sharp?i*ns:0):nullptr,ns};
-      status=c.gas.recover(a.states[i],q);
+      status=c.gas.recover(a.resolved(i),q);
       if(!status) return status;
       const auto& state=a.states[i];
       const auto v=q.primitive.velocity;
@@ -78,6 +79,7 @@ struct Output {
       at(5,i)=q.primitive.temperature_k;
       at(6,i)=q.mach;
       at(7,i)=state.energy_density;
+      if(c.thermal_moment) at(split-1,i)=a.moments[i];
       double sum{};
       for(std::size_t k=0;k<ns;++k) {
         at(8+k,i)=q.primitive.fractions.data[k];

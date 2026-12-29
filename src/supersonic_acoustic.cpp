@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_step.hpp"
+#include "thermo_remap_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "supersonic_stage_detail.hpp"
@@ -82,6 +83,9 @@ struct Acoustic {
   std::size_t iterations;
   std::vector<PortFlow>& ports;
   PortExchange& exchange;
+  using Image=detail::remap::Image;
+  const double* prior{};
+  double *next{}, *heat{};
   Status status{};
   bool open{};
   const int size[3]{grid.cells.x,grid.cells.y,grid.cells.z};
@@ -167,7 +171,7 @@ struct Acoustic {
   }
   // Use one material trace for the mass, all species and total energy.
   // The closure species has the same finite donor inventory as the others.
-  GasFace material(std::size_t i,std::size_t j,unsigned d,double velocity) {
+  GasFace material(std::size_t i,std::size_t j,unsigned d,double velocity,unsigned* cut=nullptr) {
     const GasFace line[]{cells[near(i,d,-1)],cells[i],cells[j],cells[near(i,d,2)]};
     const bool left=velocity>=0.;
     const auto& donor=line[left?1:2];
@@ -177,6 +181,7 @@ struct Acoustic {
     bool fallback=cuts==8 || complement(face)>2.*complement(donor);
     for(std::size_t k=0;k<fractions.size && !fallback;++k)
       fallback=face.density*face.fractions.data[k]>2.*donor.density*donor.fractions.data[k];
+    if(cut) *cut=fallback?8:cuts;
     if(fallback) {
       ++report.first_order_faces;
       return donor;
@@ -349,6 +354,7 @@ struct Acoustic {
     // the balance species, including an exactly empty incoming stream.
     for(std::size_t i=0;i<n;++i) {
       copy_state(trial[i],base[i]);
+      if(heat) detail::remap::start(base[i],cells[i].pressure_pa,prior[i]).pack(heat+i*Image::width);
       if(ns) r[i]=complement(cells[i]);
     }
     auto flux=[&](auto i,auto j,unsigned d,double inv)->const std::vector<double>& {
@@ -361,7 +367,20 @@ struct Acoustic {
         // Pressure work uses the same volume flux as every partial
         // density. The closure occupies slot zero of the MPI packet.
         const double v=predicted-2.*correction/(cells[i].density+cells[j].density);
-        const auto face=material(i,j,d,v);
+        unsigned cuts{};
+        auto face=material(i,j,d,v,&cuts);
+        double specific{};
+        if(heat) {
+          // Apply the species limiter and its fallback to the energy departure too.
+          const auto donor=v>=0.?i:j;
+          auto source=[&](auto k){return detail::remap::Donor{cells[k],prior[k]};};
+          if(!detail::remap::carry(gas.thermo(),source(v>=0.?near(i,d,-1):i),
+                source(donor),source(v>=0.?j:near(i,d,2)),face,v>=0.?1:-1,cuts,specific)) {
+            face=cells[donor];
+            specific=prior[donor]/face.density;
+            if(cuts!=8) ++report.first_order_faces;
+          }
+        }
         const double volume=dt*inv*v;
         const double q=volume*face.density;
         packet[0]=volume*complement(face);
@@ -369,6 +388,11 @@ struct Acoustic {
         packet[2]=q*face.velocity.y;
         packet[3]=q*face.velocity.z;
         packet[4]=detail::PressureFace{p}.volume_energy(volume,face.energy_density);
+        if(heat) {
+          const auto moved=detail::remap::transfer(cells[i],cells[j],face,volume,specific);
+          packet[4]+=moved.extra;
+          moved.pack(packet.data()+6+ns);
+        }
         for(std::size_t k=0;k<ns;++k) packet[6+k]=q*face.fractions.data[k];
       } else {
         const double m=predicted-correction;
@@ -386,9 +410,15 @@ struct Acoustic {
       if(j>=n) ++report.shared_faces;
       return packet;
     };
-    if(!pairs(6+ns,flux,[&](auto i,unsigned d,double sign,const double* f) {
+    if(!pairs(6+ns+(heat?Image::width:0),flux,[&](auto i,unsigned d,double sign,const double* f) {
       if(ns) {
         r[i]+=sign*f[0];
+        if(heat) {
+          auto* slot=heat+i*Image::width;
+          auto material=Image::unpack(slot);
+          material.apply(sign,Image::unpack(f+6+ns));
+          material.pack(slot);
+        }
         for(std::size_t k=0;k<ns;++k) trial[i].species_density.data[k]+=sign*f[6+k];
       } else trial[i].density+=sign*f[0];
       trial[i].energy_density+=sign*f[4];
@@ -412,7 +442,15 @@ struct Acoustic {
         q.primitive.fractions=fractions;
       }
       // A local EOS failure must still join the global rejection decision.
-      if(!gas.recover(trial[i],q,cells[i].temperature_k)) {norm=invalid;break;}
+      auto effective=trial[i];
+      if(heat) {
+        for(std::size_t k=0;k<ns;++k)
+          fractions.data[k]=trial[i].species_density.data[k]/trial[i].density;
+        if(!detail::remap::moment(gas.thermo(),trial[i].density,fractions,
+                                 Image::unpack(heat+i*Image::width),next[i])) {norm=invalid;break;}
+        effective=detail::remap::resolved(trial[i],next[i]);
+      }
+      if(!gas.recover(effective,q,cells[i].temperature_k)) {norm=invalid;break;}
       const detail::PressureStage stage{cells[i].pressure_pa};
       r[i]=stage.residual(q.primitive.pressure_pa,dp[i]);
       if(!std::isfinite(r[i])) {norm=invalid;break;}
@@ -548,6 +586,11 @@ Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,
                predictor_.data(),outlet_.data(),work,work+count,work+2*count,work+3*count,work+4*count,
                outgoing_.data(),incoming_.data(),boundary_,fractions,dt,theta,iterations,
                port_stage_,exchange_stage_};
+  if(grid.thermal_moment.data) {
+    job.prior=remap_.data();
+    job.next=remap_.data()+count;
+    job.heat=job.next+n;
+  }
   if(job.solve()) return {};
   if(!job.status) return job.status;
   return {StatusCode::rejected_step,854U};

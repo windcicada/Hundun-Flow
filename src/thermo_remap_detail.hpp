@@ -18,6 +18,14 @@ struct Image {
   double internal{},pressure{},extra{}; // I, Pi and passively transported C
   double material{},wave{};            // unsigned signals, as in ThermalJump
 
+  static constexpr std::size_t width=5;
+  void pack(double* out) const noexcept {
+    out[0]=internal;out[1]=pressure;out[2]=extra;out[3]=material;out[4]=wave;
+  }
+  static Image unpack(const double* in) noexcept {
+    return {in[0],in[1],in[2],in[3],in[4]};
+  }
+
   double blend(double passive,double reconstructed) const noexcept {
     if (wave==0.) return reconstructed;
     const double scale=std::max(material,wave);
