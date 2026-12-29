@@ -173,7 +173,16 @@ bool port(Value obj,GasCase& c,unsigned side,GasPort& p,std::vector<double>& y) 
     p.direction={u.x/length,u.y/length,u.z/length};
   } else if(type=="pressure_outlet") {
     p.kind=GasPortKind::pressure_outlet;
-    if(!gas_keys(obj,{"type","pressure_pa","state","history"}) ||
+    if(yyjson_obj_get(obj,"response")) {
+#ifdef HUNDUN_AMREX_RUNNER
+      return false;
+#else
+      if(!ref || string_value(obj,"response")!="isentropic" || yyjson_obj_get(obj,"history"))
+        return false;
+      p.isentropic=true;
+#endif
+    }
+    if(!gas_keys(obj,{"type","pressure_pa","state","history","response"}) ||
        !finite_real(yyjson_obj_get(obj,"pressure_pa"),p.pressure_pa) || !(p.pressure_pa>0.) ||
        (ref && !state(ref,c,scratch,&p.reference,&y))) return false;
   } else {

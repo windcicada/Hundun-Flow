@@ -234,6 +234,7 @@ void write_common(const Setup& s,const Path& staging) {
         face.kind==Port::no_slip?"no_slip":face.kind==Port::slip?"slip":"periodic";
     meta<<(i?",":"")<<quote(sides[i])<<R"(:{"type":)"<<quote(kind);
     if(face.wall_temperature) meta<<R"(,"temperature_k":)"<<*face.wall_temperature;
+    if(face.isentropic) meta<<R"(,"response":"isentropic")";
     if(face.kind==Port::inlet) meta<<R"(,"stream":)"<<quote(face.state.stream);
     if(face.state.supply)
       meta<<R"(,"target_kg_s":)"<<face.state.supply->rate_kg_s;

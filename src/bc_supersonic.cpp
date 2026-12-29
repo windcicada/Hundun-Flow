@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "bc_characteristic_detail.hpp"
+#include "bc_block_wave_detail.hpp"
 
 #include <algorithm>
 
@@ -47,6 +47,19 @@ bool imposed_inlet(const GasPort& port,unsigned d,int side) noexcept {
 
 Status gas_boundary(const SupersonicGas& gas,const GasPort& port,unsigned d,int side,
                     const GasFace& cell,GasFace& left,GasFace& right,PortMaterial* origin) noexcept {
+  if(port.kind==GasPortKind::pressure_outlet && port.isentropic) {
+    if(d>2 || (side!=-1 && side!=1)) return point::kPort;
+    Real3 n{};
+    point::set_axis(n,d,double(side));
+    metric::StaticOutlet result;
+    if(!metric::static_trace(gas.thermo(),port,n,cell,cell.velocity,cell.pressure_pa,result))
+      return point::kPort;
+    // One face state for the physical flux and the pressure correction.
+    // Exterior material carries no deviations of the interior samples.
+    left=right=result.state;
+    if(origin) *origin=result.speed>=0.?PortMaterial::interior:PortMaterial::prescribed;
+    return {};
+  }
   return point::boundary(gas.thermo(),port,d,side,cell,left,right,origin);
 }
 

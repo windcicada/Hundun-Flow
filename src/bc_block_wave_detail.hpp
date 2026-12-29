@@ -16,14 +16,18 @@ inline void carry(GasFlux& f,Real3 n,double p,double mass,Real3 v,double h0,
   for(std::size_t k=0;k<y.size;++k) f.species.data[k]=mass*y.data[k];
 }
 
+struct StaticOutlet {
+  GasFace state;
+  double speed{},h0{},derivative{},left{},right{};
+};
+
 // Fixed static pressure, subsonic on both sides. Follow the outgoing
 // invariant from the incident pressure to the face at frozen entropy and Y.
 // For a projection the incident state is centred in time. Its velocity
 // already includes pressure impulse. Do not apply another gradient here.
-inline bool isentropic_outlet(const ThermodynamicsPlan& gas,const GasPort& port,
-                              Real3 n,const GasFace& base,Real3 velocity,double incident_pa,
-                              GasFlux& flux,double& derivative,
-                              double* normal_velocity=nullptr) noexcept {
+inline bool static_trace(const ThermodynamicsPlan& gas,const GasPort& port,
+                         Real3 n,const GasFace& base,Real3 velocity,double incident_pa,
+                         StaticOutlet& result) noexcept {
   const double pb=port.pressure_pa;
   const auto& external=port.reference;
   if(!(pb>0. && incident_pa>0. && external.pressure_pa>0.)) return false;
@@ -38,7 +42,7 @@ inline bool isentropic_outlet(const ThermodynamicsPlan& gas,const GasPort& port,
   }
   if(!(std::abs(ui)<c) || !path.datum(pb)) return false;
   const double un=ui+(wave-path.wave);
-  if(normal_velocity) *normal_velocity=un;
+  result.speed=un;
   const bool out=un>=0.;
   const auto& donor=out?base:external;
   const double sound=out?path.sound:external.sound_speed;
@@ -52,12 +56,30 @@ inline bool isentropic_outlet(const ThermodynamicsPlan& gas,const GasPort& port,
   const double h=out?path.enthalpy:
       (external.energy_density+external.pressure_pa)/external.density-.5*dot(v,v);
   const double h0=h+.5*dot(flow,flow);
-  carry(flux,n,pb,density*un,flow,h0,donor.fractions);
-  flux.left_speed=std::min(ui-c,un-sound);
-  flux.right_speed=std::max(ui+c,un+sound);
+  result.state={density,pb,out?path.temperature:external.temperature_k,flow,
+                density*h0-pb,sound,out?path.gamma:external.gamma,donor.fractions};
+  result.h0=h0;
+  result.left=std::min(ui-c,un-sound);
+  result.right=std::max(ui+c,un+sound);
   // Fixed donor and velocity: d(rho_b*u_b)/dp_inc = rho_b/(rho_inc*c_inc).
-  derivative=density/(rho*c);
-  return derivative>0. && std::isfinite(derivative) && std::isfinite(h0);
+  result.derivative=density/(rho*c);
+  return result.derivative>0. && std::isfinite(result.derivative) &&
+         std::isfinite(result.state.energy_density) && std::isfinite(h0);
+}
+
+inline bool isentropic_outlet(const ThermodynamicsPlan& gas,const GasPort& port,
+                              Real3 n,const GasFace& base,Real3 velocity,double incident_pa,
+                              GasFlux& flux,double& derivative,
+                              double* normal_velocity=nullptr) noexcept {
+  StaticOutlet result;
+  if(!static_trace(gas,port,n,base,velocity,incident_pa,result)) return false;
+  const auto& q=result.state;
+  carry(flux,n,q.pressure_pa,q.density*result.speed,q.velocity,result.h0,q.fractions);
+  flux.left_speed=result.left;
+  flux.right_speed=result.right;
+  derivative=result.derivative;
+  if(normal_velocity) *normal_velocity=result.speed;
+  return true;
 }
 
 struct AcousticTrace {

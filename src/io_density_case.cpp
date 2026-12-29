@@ -191,6 +191,7 @@ void write_density(const Setup& s,const Path& staging) {
       case Port::pressure_outlet:
         out<<R"("pressure_outlet","pressure_pa":)"<<face.state.pressure<<R"(,"state":)";
         state(out,s,face.state);
+        if(face.isentropic) out<<R"(,"response":"isentropic")";
         break;
       case Port::slip: out<<R"("slip")"; break;
       case Port::no_slip:

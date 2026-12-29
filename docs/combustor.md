@@ -442,7 +442,7 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 - 给定质量流量时，程序按所选面元在全部分区上的实际面积分摊一次。`normal` 逐面取向内单位法向。指定全局三分量方向时，每张面都须有向内分量。
 - 两种方法都支持给定外部气体状态。入口 `state` 用 `stream`、`temperature_k`、`pressure_pa`、`velocity_m_s`。初始静止的室内气体与来流状态通过特征边界耦合。启动日志中 `reference_kg_s` 由外态折算，实际供量查 `ports.csv`。压力基沿内外各自的等熵线匹配面压力和法向速度，再按流向选用供体的切向速度与组分。仅适用于亚声速特征开口。给定外态不同于指定流量。打开诊断后，`port_exchange.csv` 记录向内质量、全局动量、总能和组分通量的面积积分，包含壁面载荷。密度基按 RK 阶段加权，压力基取本步接受值。核算全域动量时只计一次。
-- 当亚声速静压口需要分辨短时压力波时，在相应的 `pressure_outlet` 区中增加 `"response":"isentropic"`，与 `backflow` 同级。出射特征给出法向速度，`backflow.pressure_pa` 指定静压。出流沿内侧的变比热等熵线确定面温度，回流由外态提供静温、组分和切向速度。压力基在中时刻求响应，密度基在每个 RK 级求响应。面压力只计入一次动量通量，能量随总焓输运。要求入射和供体状态均满足局部亚声速条件。该边界可能反射压力波，不能用作无反射远场、阻塞面或超声速出口。
+- 当亚声速静压口需要分辨短时压力波时，在相应的 `pressure_outlet` 区中增加 `"response":"isentropic"`，与 `backflow` 同级。出射特征给出法向速度，`backflow.pressure_pa` 指定静压。出流沿内侧的变比热等熵线确定面温度，回流由外态提供静温、组分和切向速度。中点投影取中时刻，GKC 压力与显式密度求解逐级取值。面压力只计入一次动量通量，能量随总焓输运。要求入射和供体状态均满足局部亚声速条件。该边界可能反射压力波，不能用作无反射远场、阻塞面或超声速出口。
 - 省略 `response` 时，默认压力基用中心至面的压力梯度和半步压力冲量投影法速，密度基按特征外推或回流外态求解。突变背压后两者的首个面流量可以相差较大，尤其在时间步远小于单元声程时间时。开口模型随物理输入绑定，恢复时沿用原选项。
 - 可在根对象设置下文的 `initial_profile`。与直角网格共用流股、几何和配气公式，按各区流体格心求温度和组分。初始化日志 `GAS profile` 给出全域覆盖格数、峰值权重、初始质量与总能。热区未覆盖任何湿格会停止。可用[热区跨分区的例子](../tests/integration/combustor_block_diffusion.py)生成算例，参数 `hot` 和 `hot-joined` 对应双区与单区，另给输出目录、带输运数据的甲烷机理和相名。
 - 分子输运与直角网格共用 `transport`。例如 `{"model":"mixture","species_diffusion":"mixture_averaged","turbulent_schmidt":0.7}` 用实际机理输运数据、摩尔分数与压力梯度。统一 Sc 时改用 `"species_diffusion":"constant_schmidt"` 并给正数 `molecular_schmidt`。未选 LES 时 `turbulent_schmidt` 不产生涡扩散。两种选择都计入组分扩散携带的焓。
@@ -561,6 +561,10 @@ PYTHONPATH=tools python3 tests/integration/combustor_transonic.py check pulse/pl
 ```
 
 ### 出口达到音速及回流
+
+CPU 总能量路径也可对直角外端面选用与曲面块相同的等熵定背压。工程输入在 `boundaries` 的出口中把 `"response":"isentropic"` 与 `backflow` 并列。原生直角输入在出口保留 `pressure_pa` 与 `state`，并增加同名选项。该选项仅用于固定背压和提供外态的亚声速口，不与出口压力时序联用。旧直角焓投影仍用原输入。
+
+程序沿内气等熵线求面法速，按其符号选择内气或外气。回流使用外态温度、组分和切向速度，外态法速不直接指定流量。此选择会改变压力波和回流，要求边界静压由外部给定。不选时保留原回流黎曼问题。可用 [三维开口流道](../tests/integration/combustor_apertures.py) 的 `--modes pressure_amr_backflow amr_backflow` 对读相同物理时长下的反向供气。核对动量和总焓时要保留面积与时间权重，平均法速的平方不能代替法速平方的平均。
 
 固定共点块的 `pressure_outlet` 可显式设置 `"response":"transonic"`。压力基选 GKC 和 hybrid，密度基沿用显式推进。出口外态仍用 `backflow` 给定流股、压力、温度和可选速度。已有 `"response":"isentropic"` 保留两侧亚声速的原约束。
 

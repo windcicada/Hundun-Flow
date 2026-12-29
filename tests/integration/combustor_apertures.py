@@ -46,6 +46,24 @@ def setup(work, solver="density", refine=False, reacting=False, mixing_step=None
     (work / "setup.json").write_text(json.dumps(deck, indent=2) + "\n")
 
 
+def backflow(work, solver):
+    """Same open time and thermal update interval for both advances."""
+    setup(work, solver, True, True, 2.e-7 / 6 if solver == "pressure" else None)
+    path = work / "setup.json"
+    deck = json.loads(path.read_text())
+    outlet = deck["boundaries"]["x+"]
+    outlet["response"] = "isentropic"
+    outlet["backflow"].update(pressure_pa=105330., velocity_m_s=[-2., 2., 0.])
+    steps = 1 if solver == "pressure" else 3
+    if solver == "pressure":
+        deck["pressure"]["resolve_frequency_hz"] = 200000.
+    deck["run"].update(steps=steps, output_interval=steps, restart_interval=steps,
+                       max_dt=3.e-7 if steps == 1 else 2.e-7 / steps)
+    deck["amr"]["profile"] = True
+    deck["amr"]["adapt"].update(period_s=2.e-7, interval=4)
+    path.write_text(json.dumps(deck, indent=2) + "\n")
+
+
 def check(work):
     meta = json.loads((work / "case/material.json").read_text())
     wall = meta["boundaries"]["x-"]
@@ -56,6 +74,8 @@ def check(work):
     assert len(meta["inlet_patches"]) == 3
     setup_data = json.loads((work / "setup.json").read_text())
     staged = meta["solver"] == "pressure" and "amr" in setup_data
+    steps = setup_data["run"]["steps"]
+    reverse = setup_data["boundaries"]["x+"].get("response") == "isentropic"
     if setup_data.get("chemistry", {}).get("model") == "pasr_algebraic_v1":
         interval = setup_data["chemistry"].get("max_mixing_step_s")
         assert meta["mixing"].get("max_mixing_step_s") == interval
@@ -63,7 +83,7 @@ def check(work):
         assert native["chemistry"].get("max_mixing_step_s") == interval
         mass = [r for r in table(work / "run/balance.csv") if r["quantity"] == "mass"]
         chem = table(work / "run/chemistry.csv")
-        assert len(chem) == len(mass) == 2
+        assert len(chem) == len(mass) == steps
         last = float(mass[0]["initial"])
         for step, (stats, ledger) in enumerate(zip(chem, mass), 1):
             # Both constant-volume half steps must count the fluid once,
@@ -72,17 +92,28 @@ def check(work):
             assert math.isclose(float(stats["sampled_mass_kg"]), last + after, rel_tol=1.e-11)
             assert 0. < float(stats["reacting_mass_kg"]) < last + after
             assert float(stats["max_element_error"]) < 1.e-12
-            header = (work / f"run/plt{step}/Header").read_text().splitlines()
-            assert header[int(header[1]):int(header[1]) + 2] == [
-                "eddy_viscosity_Pa_s", "fluid_volume_fraction"]
             last = after
+            if step % setup_data["run"]["output_interval"] == 0:
+                header = (work / f"run/plt{step}/Header").read_text().splitlines()
+                assert header[int(header[1]):int(header[1]) + 2] == [
+                    "eddy_viscosity_Pa_s", "fluid_volume_fraction"]
     if staged:
         pressure = table(work / "run/pressure.csv")
-        assert len(pressure) == 2
+        assert len(pressure) == steps
         assert all(float(row["eos_relative"]) <= 2.e-12 for row in pressure)
         assert all(abs(float(row["error"])) < 1.e-15 for row in table(work / "run/balance.csv"))
     entries = table(work / "run/port_exchange.csv")
-    for step in (1, 2):
+    if reverse:
+        assert meta["boundaries"]["x+"]["response"] == "isentropic"
+        outlet = [r for r in entries if r["face"] == "x+"]
+        assert len(outlet) == steps and math.isclose(float(outlet[-1]["time_s"]), 2.e-7)
+        for row in outlet:
+            rate = float(row["mass_kg_s"])
+            assert rate > 0.
+            assert abs(float(row["y_N"]) / rate - 2.) < 1.e-12
+            assert abs(float(row["Y_O2_kg_s"]) / rate - .232) < 1.e-12
+            assert abs(float(row["Y_N2_kg_s"]) / rate - .768) < 1.e-12
+    for step in range(1, steps + 1):
         rows = {int(r["patch"]): r for r in entries if r["face"] == "x-" and int(r["step"]) == step}
         assert set(rows) == {0, 1, 2, 3}
         for idx, rate in enumerate((0., 24.e-6, 18.e-6, 16.e-6)):
@@ -127,8 +158,11 @@ def run(exe, work, mechanism, launcher, modes, mixing_step=None):
         root.mkdir()
         shutil.copyfile(mechanism, root / "hydrogen.yaml")
         swirl = mode.endswith("_swirl")
-        setup(root, "pressure" if mode.startswith("pressure") else "density",
-              "amr" in mode, mode == "pressure_amr_pasr", mixing_step, swirl)
+        solver = "pressure" if mode.startswith("pressure") else "density"
+        if mode.endswith("_backflow"):
+            backflow(root, solver)
+        else:
+            setup(root, solver, "amr" in mode, mode == "pressure_amr_pasr", mixing_step, swirl)
         with (root / "direct.log").open("w") as log:
             command = [launcher, "-n", "2", str(exe), "start", "setup.json", "--case", "case"]
             if swirl or mode == "pressure_amr_pasr":
@@ -150,7 +184,7 @@ if __name__ == "__main__":
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--modes", nargs="+", choices=(
         "pressure", "density", "amr", "pressure_amr", "pressure_amr_pasr",
-        "pressure_amr_swirl", "amr_swirl"),
+        "pressure_amr_swirl", "amr_swirl", "pressure_amr_backflow", "amr_backflow"),
                         default=("pressure", "density"))
     parser.add_argument("--mixing-step", type=float, help="maximum PaSR update interval in seconds")
     args = parser.parse_args()

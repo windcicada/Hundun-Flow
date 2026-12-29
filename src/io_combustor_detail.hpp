@@ -81,6 +81,7 @@ struct Face {
   bool background_active{true};  // false for velocity inlets fully covered by patches
   bool perforated{};  // no-slip plane with explicit metered openings only
   double wall_area_m2{};   // exposed wet strips outside the metered windows
+  bool isentropic{};  // prescribe the static pressure even on reverse flow
   double inlet_area_m2{};  // subset of the exposed area on a perforated plane
 };
 

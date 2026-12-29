@@ -145,6 +145,13 @@ def check_inputs(case, meta, folders):
         known[name] = digest(case / name)
     if not enthalpy_state(meta):
         native = json.loads((case / "supersonic.json").read_text())
+        if not blocks:
+            def responses(source):
+                return {side: face["response"] for side, face in source.get("boundaries", {}).items()
+                        if isinstance(face, dict) and "response" in face}
+
+            if responses(native) != responses(meta):
+                raise ValueError("Cartesian outlet response mismatch")
         if native.get("sampling") != meta.get("sampling"):
             raise ValueError("gas sampling configuration mismatch")
     if files != known:

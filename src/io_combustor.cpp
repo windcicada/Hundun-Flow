@@ -577,8 +577,12 @@ void boundaries(Value obj,Setup& s,const CartesianMeshSpec& mesh) {
       const bool inlet=type=="inlet";
       const char* key=inlet?"state":"backflow";
       auto* list=yyjson_obj_get(row,"patches");
-      require(list ? inlet && object_has_exact_keys(row,{"type",key,"patches"})
-                   : object_has_exact_keys(row,{"type",key}),"expected "+type+" with "+key);
+      if(yyjson_obj_get(row,"response")) {
+        require(!inlet && !s.enthalpy_state() && object_has_exact_keys(row,{"type",key,"response"}) &&
+                label(row,"response")=="isentropic","expected a total-energy isentropic pressure outlet");
+        face.isentropic=true;
+      } else require(list ? inlet && object_has_exact_keys(row,{"type",key,"patches"})
+                          : object_has_exact_keys(row,{"type",key}),"expected "+type+" with "+key);
       face.kind=inlet ? Port::inlet : Port::pressure_outlet;
       face.state=port_state(yyjson_obj_get(row,key),s,i);
       if(list) read_patches(list,s,mesh,i);
