@@ -332,8 +332,7 @@ void gas_models(Value root,Setup& s) {
     require(only_keys(p,{"time_integrator","resolve_frequency_hz","flux"}) &&
             string_value(p,"time_integrator")=="gkc","AMR pressure integration requires gkc");
     if(yyjson_obj_get(p,"flux")) {
-      require(string_value(p,"flux")=="hybrid" && !yyjson_obj_get(p,"resolve_frequency_hz"),
-              "hybrid AMR pressure needs the full wave step limit");
+      require(string_value(p,"flux")=="hybrid","unrecognized AMR pressure flux");
       s.layer_hybrid=s.layer_pressure;
     }
     if(yyjson_obj_get(p,"resolve_frequency_hz")) {

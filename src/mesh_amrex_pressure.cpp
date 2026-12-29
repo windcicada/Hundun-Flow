@@ -306,7 +306,7 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt,double impulse_dt) {
         peak[0]=std::max(peak[0],PressureStage{pressure}.relative(defect));
         peak[1]=std::max(peak[1],std::sqrt(std::max(velocity,forecast))/c);
         peak[2]=std::max(peak[2],std::sqrt(momentum)/(rho*c));
-        if(input.control.resolve_frequency_hz>0.)
+        if(input.pressure_window().staged_waves())
           peak[5]=std::max(peak[5],dt*gas_rate(tuple(g.Domain().size()),spacing(g),
                                                  q.primitive.velocity,0.));
         peak[4]=std::max(peak[4],dt*gas_rate(tuple(g.Domain().size()),spacing(g),
@@ -315,14 +315,14 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt,double impulse_dt) {
     }
   }
   const auto t=MPI_Wtime();
-  ax::ParallelDescriptor::ReduceRealMax(peak,input.control.resolve_frequency_hz>0.?6:5);
+  ax::ParallelDescriptor::ReduceRealMax(peak,input.pressure_window().staged_waves()?6:5);
   reduction(t);
   step.pressure_error=peak[0];
   step.predictor_error=peak[1];
   step.conserved_error=peak[2];
   step.continuity_kg_s=peak[3];
   step.peak_cfl=std::max(step.peak_cfl,peak[4]);
-  const PressureWindow window{input.control.resolve_frequency_hz};
+  const auto window=input.pressure_window();
   pressure_cfl=std::max(pressure_cfl,peak[5]+dt*pressure_rates[3]);
   return std::isfinite(peak[0]) && window.wave_ok(step.peak_cfl) && pressure_cfl<=1. &&
          (input.amr.hybrid || !finestLevel() || average(1));
@@ -361,7 +361,7 @@ void GasHierarchy::pressure_guess(double h) {
 // contains the post-deposition or post-chemistry trial, including parents.
 // Inspect it before swapping state or advancing the regrid/observer clock.
 bool GasHierarchy::pressure_endpoint(double dt,double time,const char* source) {
-  const PressureWindow window{input.control.resolve_frequency_hz};
+  const auto window=input.pressure_window();
   double wave=ceiling(3,time);
   double transport=limits[0].advection_diffusion;
   if(finestLevel()) transport=std::max(transport,limits[1].advection_diffusion);
@@ -407,7 +407,7 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
       if(!initial && input.amr.thermal_moment && !input.grid.transport)
         for(int l=0;l<=finestLevel();++l) material_guess(levels[l],width,l<finestLevel()?&leaf:nullptr);
       for(int l=0;l<=finestLevel();++l) fill(l,1,clock.time_s);
-      const double impulse_dt=!initial && input.control.resolve_frequency_hz>0.?h:0.;
+      const double impulse_dt=!initial && input.pressure_window().staged_waves()?h:0.;
       if(!pressure_state(initial,h,impulse_dt)) return rejected;
       initial=false;
       for(int l=0;l<=finestLevel();++l) if(!faces(l,1,false,clock)) return rejected;
@@ -435,13 +435,13 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
           (long long)fan_counts[0],(long long)fan_counts[1],
           (long long)fan_counts[2],(long long)fan_counts[3],(long long)fan_counts[4]);
     }
-    if(run.trace && input.amr.pdf.fields && input.control.resolve_frequency_hz>0.) {
+    if(run.trace && input.amr.pdf.fields && input.pressure_window().staged_waves()) {
       ax::ParallelDescriptor::ReduceRealSum(opening_samples.data(),4);
       if(!run.rank) std::printf("AMR pdf_opening stage=%u out_kg_s=%.17g supply_kg_s=%.17g "
           "exterior_kg_s=%.17g sample_tv_kg_s=%.17g\n",s,opening_samples[0],opening_samples[1],
           opening_samples[2],opening_samples[3]);
     }
-    if(run.trace && input.amr.thermal_moment && input.control.resolve_frequency_hz>0.) {
+    if(run.trace && input.amr.thermal_moment && input.pressure_window().staged_waves()) {
       ax::ParallelDescriptor::ReduceRealSum(opening_energy.data(),2);
       if(!run.rank) std::printf("AMR thermal_opening stage=%u carried_abs_W=%.17g error_abs_W=%.17g\n",
                                 s,opening_energy[0],opening_energy[1]);
@@ -458,7 +458,7 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
   step.predictor_error=velocity;
   step.conserved_error=state;
   step.continuity_kg_s=continuity;
-  if(run.trace && !run.rank && input.control.resolve_frequency_hz>0.)
+  if(run.trace && !run.rank && input.pressure_window().staged_waves())
     std::printf("AMR pressure_transport full_cfl=%.17g stage_cfl=%.17g transport_cfl=%.17g "
                 "halvings=%u\n",step.peak_cfl,ark::gamma_ark*step.peak_cfl,pressure_cfl,step.halvings);
   return true;

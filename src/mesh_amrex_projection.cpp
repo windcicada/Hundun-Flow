@@ -264,7 +264,7 @@ bool GasHierarchy::pressure_faces(double h,PressurePass pass) {
   const bool physical=pass!=PressurePass::product;
   const auto tick=MPI_Wtime();
   const int col=physical?P::pressure:P::direction;
-  const bool coupled=input.control.resolve_frequency_hz>0.;
+  const bool coupled=input.pressure_window().staged_waves();
   int failed{};
   for(int l=0;l<=finestLevel();++l) {
     auto& level=levels[l];
@@ -289,7 +289,7 @@ bool GasHierarchy::pressure_faces(double h,PressurePass pass) {
           if(!g.isPeriodic(d) && (j[d]==0 || j[d]==length)) {
             out(j,P::traction)=physical?a(j[d]?i:j,col):0.;
             out(j,P::speed)=out(j,P::tau)=0.;
-            if(physical && input.control.resolve_frequency_hz>0. &&
+            if(physical && input.pressure_window().staged_waves() &&
                !pressure_opening(l,m,d,j[d]?1:-1,j,h,pass)) failed=1;
           } else if(!a(i,P::rho) || !a(j,P::rho)) {
           // A resolved stationary wall has one gas traction and zero

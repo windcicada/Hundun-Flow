@@ -14,7 +14,7 @@ N = 40
 STEPS = 64
 
 
-def generate(root, mechanism):
+def generate(root, mechanism, band=False):
     def gas(p, t):
         return dict(pressure_pa=P*p, temperature_k=T*t, velocity_m_s=[SHIFT*V, 0., 0.],
                     mass_fractions={"AR": 1.})
@@ -37,6 +37,8 @@ def generate(root, mechanism):
             spec.update(time_integrator="gkc")
         if mode == "hybrid":
             spec.update(pressure_flux="hybrid")
+            if band:  # Compare a loose CLI cap with the original fixed-dt reference.
+                spec["resolve_frequency_hz"] = .05/(END*LENGTH/STEPS/V)
         (target / "supersonic.json").write_text(json.dumps(spec))
     print(END*LENGTH/STEPS/V)
 
@@ -96,4 +98,4 @@ if __name__ == "__main__":
         for name in sys.argv[2:]:
             inspect(Path(name))
     else:
-        generate(Path(sys.argv[1]), Path(sys.argv[2]))
+        generate(Path(sys.argv[1]), Path(sys.argv[2]), "--band" in sys.argv[3:])

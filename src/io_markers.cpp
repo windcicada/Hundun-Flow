@@ -177,8 +177,8 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
             "resolve_frequency_hz requires gkc and a positive frequency");
     const bool hybrid=yyjson_obj_get(choice,"flux")!=nullptr;
     if(hybrid)
-      check(time==PressureTime::gkc && text(choice,"flux")=="hybrid" && frequency==0.,
-            "hybrid pressure flux requires gkc and the original sound CFL");
+      check(time==PressureTime::gkc && text(choice,"flux")=="hybrid",
+            "hybrid pressure flux requires gkc");
     if(s.block_pressure()) {
       s.blocks->time=time;
       s.blocks->hybrid=hybrid;

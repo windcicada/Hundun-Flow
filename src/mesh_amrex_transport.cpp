@@ -267,7 +267,7 @@ double GasHierarchy::block_rate(int lev,const ax::MFIter& m,const MeshBlock& vie
     if(grid.transport && !grid.transport->rate(grid,q,diffusion,k)) {max_rate=invalid;break;}
     stats.acoustic=std::max(stats.acoustic,wave);
     stats.diffusivity=std::max(stats.diffusivity,diffusion);
-    if(input.control.resolve_frequency_hz>0.)
+    if(input.pressure_window().staged_waves())
       stats.advection_diffusion=std::max(stats.advection_diffusion,
                                         gas_rate(n,view.spacing,q.velocity,0.)+diffusion);
     max_rate=std::max(max_rate,wave+diffusion);

@@ -200,8 +200,7 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
        !pressure_time(string_value(root,"time_integrator").value_or(""),plan->time)) return false;
   }
   if(yyjson_obj_get(root,"pressure_flux")) {
-    if(plan->time!=PressureTime::gkc || c.control.resolve_frequency_hz>0. ||
-       string_value(root,"pressure_flux")!="hybrid") return false;
+    if(plan->time!=PressureTime::gkc || string_value(root,"pressure_flux")!="hybrid") return false;
     plan->hybrid=true;
   }
   if(yyjson_obj_get(root,"reconstruction")) {

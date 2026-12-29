@@ -2,6 +2,8 @@
 #pragma once
 
 #include "app.hpp"
+#include "flow_pressure_stage_detail.hpp"
+#include "io_block_plan_detail.hpp"
 #include "mesh_refine_detail.hpp"
 #include "mesh_subcells_detail.hpp"
 #include "spray_energy_detail.hpp"
@@ -96,8 +98,6 @@ struct GasMeshPlan {
   int ratio(int n) const {return n>1?subcells.ratio:1;}
 };
 
-struct BlockPlan;
-
 struct GasSampling {
   std::vector<Real3> points;
   std::uint64_t first{1}, interval{1};
@@ -122,6 +122,9 @@ struct GasCase {
   GasTransport transport;
   GasGrid grid;
   GasControl control;
+  PressureWindow pressure_window() const noexcept {
+    return {control.resolve_frequency_hz,amr.hybrid || (blocks && blocks->hybrid)};
+  }
   PlanFingerprint identity{};
   std::vector<std::string> names;
   std::array<std::vector<double>,6> compositions;

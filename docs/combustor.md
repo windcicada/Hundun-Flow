@@ -470,7 +470,7 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"pressure","scheme":"muscl","time_integrator":"gkc"` 和 `amr`。这是可选试验路径。网格为等距直角网格，支持完整平面对齐的粗细子面，两层共用一个时间步。暂不支持切割几何。密度基显式继续使用原入口。
 
-层级压力的默认内面采用投影。对跨声速流动可在工程输入中选择 `"pressure":{"time_integrator":"gkc","flux":"hybrid"}`，原生输入对应 `"pressure_flux":"hybrid"`。这项试验选项按面法向马赫数、压缩速度和压差在投影与 HLLC 整份通量间过渡。星区失败时用两侧格心重算 HLLE。物理开口、静壁和扩散沿用原处理。实际波速参与步长及试算检查，不与 `resolve_frequency_hz` 同用。压力预测的附加对角项由实际波通量的最大权重缩放，零权重时回到纯投影预测。该项只修正下一轮试算，不改变收敛门槛。各层输出的 `--trace-stages` 中 `AMR hybrid` 汇总每级最后一次内面求值次数，含粗层随后被细面覆盖的工作量。避免将这个计数当作复合域独立面数。其中 `two_donors` 是同一面上两股物质贡献都非零的子集。与热力学矩和随机场联用时，分别传递左右材料、扰动和根历史。净流量为零的面仍能交换物质。用 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 的 `--solver pressure --hybrid --pdf --thermal` 组合核验低马赫数反应及重划。强激波仅核验了单组分气体。
+层级压力的默认内面采用投影。对跨声速流动可在工程输入中选择 `"pressure":{"time_integrator":"gkc","flux":"hybrid"}`，原生输入对应 `"pressure_flux":"hybrid"`。这项试验选项按面法向马赫数、压缩速度和压差在投影与 HLLC 整份通量间过渡。星区失败时用两侧格心重算 HLLE。物理开口、静壁和扩散沿用原处理。实际波速参与整步限步及试算检查。可同时给定 `resolve_frequency_hz`，此时只叠加每周期至少 20 步的上限。物理开口、压力预测和波速判据与未指定频率的 hybrid 相同。压力预测的附加对角项由实际波通量的最大权重缩放，零权重时回到纯投影预测。该项只修正下一轮试算，不改变收敛门槛。各层输出的 `--trace-stages` 中 `AMR hybrid` 汇总每级最后一次内面求值次数，含粗层随后被细面覆盖的工作量。避免将这个计数当作复合域独立面数。其中 `two_donors` 是同一面上两股物质贡献都非零的子集。与热力学矩和随机场联用时，分别传递左右材料、扰动和根历史。净流量为零的面仍能交换物质。用 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 的 `--solver pressure --hybrid --pdf --thermal` 组合核验低马赫数反应及重划。强激波仅核验了单组分气体。
 
 [移动激波算例](../tests/integration/combustor_amr_shock.py)使用氩气和 2:1 局部加密。运行 `python3 tests/integration/combustor_amr_shock.py shock /path/to/h2o2.yaml` 得到三个输入目录和时间步上限。用相同的上限分别运行 64 步，每 32 步写出一次，并用同一脚本的 `check` 子命令读取各输出目录。核对时使用非重叠叶格体积和相同物理终点。
 
@@ -492,7 +492,7 @@ CPU 层级的反应器批次可在最细层重新分配，流场归属保持不�
 
 可对 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 同时传 `--solver pressure --pdf --thermal`。独立异温接触使用 [combustor_amr_pressure.py](../tests/integration/combustor_amr_pressure.py) 的 `generate WORK --contact TABLE` 与 `check WORK --contact TABLE`，TABLE 为七组分 NASA7 文件。生成后以 4 进程运行 `hundun run WORK/contact --output WORK/contact-out --steps 24 --max-dt 1.1111111111111112e-5 --diagnostics-interval 1 --restart-interval 24 --output-interval 24`。两个等压界面起点与粗细层界重合，验收包含独立分段热表反演和两股流内能检验。
 
-层级压力基可在工程输入的 `pressure` 里指定 `resolve_frequency_hz`，原生输入则放在根对象中。支持周期、外壁、恒定整面定质量入口及给定回流外态的恒压出口，限亚声速开口。工程输入可将整个恒定入口登记为计量区。单温气体可接定容反应或代数 PaSR，第二次化学半步之后按实际更新的分密度和能量再检查所有层级的声速、输运与开口，超限时整步退回。可用 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 的 `--solver pressure --pasr --band` 检查供量、收支和恢复。绝热无滑移壁和整面质量入口还可带恒定供气窗口。二值气固标记可遮挡局部孔口，步长估计、投影和端口账按邻近流体面计量。可见 [combustor_apertures.py](../tests/integration/combustor_apertures.py) 的 `--modes pressure_amr`。二值气固标记支持单温定容反应和代数 PaSR。频带选项也支持无内部固体的 Abramzon–Sirignano 喷雾。按首次交点判定外壁反射或开口逸出，气液交换回填后和第二次化学半步后分别检查各层的实际波速、输运和开口响应。液滴位移仍按出发叶格单独限步。整面开口的频带选项可与随机场及热力学矩联用。此时不与 hybrid、独立子格几何或内部喷口同用。二值掩码和壁面孔口仍有各自的模型限制。这个选项与曲面块 GKC 共用[频率上限](#block-gkc)。步首先限制目标周期的 1/20、对流扩散和对角级的真实声速。每个试算再检查物理面法速、扩散和声学级步长。打开 `--trace-stages` 可核查 `pressure_limit` 及 `pressure_transport`，实际接受的整步波速 CFL 可能大于一。未给频率时仍保留完整声速限制。频带描述需要解析的物理现象，不能用来省略突变边界。
+层级压力基的纯投影模式可在工程输入的 `pressure` 里指定 `resolve_frequency_hz`，原生输入则放在根对象中。支持周期、外壁、恒定整面定质量入口及给定回流外态的恒压出口，限亚声速开口。工程输入可将整个恒定入口登记为计量区。单温气体可接定容反应或代数 PaSR，第二次化学半步之后按实际更新的分密度和能量再检查所有层级的声速、输运与开口，超限时整步退回。可用 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 的 `--solver pressure --pasr --band` 检查供量、收支和恢复。绝热无滑移壁和整面质量入口还可带恒定供气窗口。二值气固标记可遮挡局部孔口，步长估计、投影和端口账按邻近流体面计量。可见 [combustor_apertures.py](../tests/integration/combustor_apertures.py) 的 `--modes pressure_amr`。二值气固标记支持单温定容反应和代数 PaSR。频带选项也支持无内部固体的 Abramzon–Sirignano 喷雾。按首次交点判定外壁反射或开口逸出，气液交换回填后和第二次化学半步后分别检查各层的实际波速、输运和开口响应。液滴位移仍按出发叶格单独限步。整面开口的频带选项可与随机场及热力学矩联用。此时不与 hybrid、独立子格几何或内部喷口同用。二值掩码和壁面孔口仍有各自的模型限制。这个选项与曲面块 GKC 共用[频率上限](#block-gkc)。步首先限制目标周期的 1/20、对流扩散和对角级的真实声速。每个试算再检查物理面法速、扩散和声学级步长。打开 `--trace-stages` 可核查 `pressure_limit` 及 `pressure_transport`，实际接受的整步波速 CFL 可能大于一。未给频率时仍保留完整声速限制。频带描述需要解析的物理现象，不能用来省略突变边界。
 
 用 `combustor_adapt.py --solver pressure --pdf --band` 检查同一出口同时排气与回流。规定气源和回流外态采用零随机场偏差，内部物质携带本侧偏差和根历史。对双供体通量，按最终 HLLC 或降阶后的 HLLE 内外贡献分别搬运。`--trace-stages` 中 `AMR pdf_opening` 记录每级最后一次物理求值的叶面流率，分别列出内部流出、外部规定供量和回流外态的质量流率。`sample_tv_kg_s` 对四场逐场汇总物种偏差通量绝对值的一半再取平均，含闭合种。拒步的级不应计入时间积分。诊断步的 `AMR pdf_fallback` 细分速率异号、负判别式、无区间内根、折点和其他原因。弱分母仍单独统计，无解时保持 IEM 回退和历史清除。
 
@@ -536,7 +536,7 @@ python3 "$test" check resolved --band
 
 ### 压力基与波通量的局部联用
 
-固定共点块的试验输入为 `"pressure":{"time_integrator":"gkc","flux":"hybrid"}`。它保留原全步波速和扩散限步，不能同时设置 `resolve_frequency_hz`。密度基仍可用相同物理输入选 `--solver density` 独立推进。各自原生档绑定实际方法。
+固定共点块的试验输入为 `"pressure":{"time_integrator":"gkc","flux":"hybrid"}`。它保留原全步波速和扩散限步。若同时设置 `resolve_frequency_hz` 为 f，程序把 `max_dt` 再限制到 `0.05/f` 以内，不能提高原有步长。`--trace-stages` 将频率上限与全波限步分列。密度基仍可用相同物理输入选 `--solver density` 独立推进。各自原生档绑定实际方法。
 
 内面对压力通量和 HLLC 通量按同一权重组合。每个隐式级均用实际左右迹重算。权重由[法向马赫数、相对压跳和压缩速差](../src/discrete_hybrid_detail.hpp)决定，法向超声速或高低压比达到 2 时使用完整波通量。矩阵保留相应的输运和线性声阻抗近似。动量和总能通量已含压力作用，不再追加压力力或压力功。两股物质通量可同时非零，不能用净质量通量反推组分。静壁沿用热力学壁压，壁面压力功为零。开口仍按各自的物理条件处理。
 
@@ -581,7 +581,7 @@ done
 
 ### 声波时间分辨率
 
-在固定共点块上，`"pressure":{"time_integrator":"gkc","resolve_frequency_hz":32000.0}` 指定最高关注频率（Hz）。每个周期至少 20 个时间步。请根据需要分辨的压力波和入口变化选取频率，突变开口还要独立核对波形与累计回流。该采样约束不保证所有频带都准确。
+在固定共点块的纯投影模式下，`"pressure":{"time_integrator":"gkc","resolve_frequency_hz":32000.0}` 指定最高关注频率（Hz）。每个周期至少 20 个时间步。请根据需要分辨的压力波和入口变化选取频率，突变开口还要独立核对波形与累计回流。该采样约束不保证所有频带都准确。
 
 程序取输入上限、频率上限、对流加扩散 CFL 和对角级真实波速加扩散 CFL 允许步长中的最小值。对角级间隔为 `(1−1/√2) Δt`，起步上限不超过 0.42，试算上限为 0.5。全步对流加扩散 CFL 不能超过 1。超过原显式波速候选时，用[混合物的热力学微分](../src/flow_block_predict.cpp)先估计本级压力和速度。预测不更新库存。此频带模式在每次校正级压力后，按同一网格上新旧压力梯度之差估计面法速变化。原动量已有上次压力冲量，故速度预测只用本次校正量。梯度按斜面与实际边界重构，沿用本级对角时间间隔。各级仍从固定基态用实际通量回算，检查压力功、分质量输运、总能、EOS、正性和收支。实际面通量及加源后的状态都要通过限步检查，拒步后从原库存重做。
 

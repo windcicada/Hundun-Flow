@@ -78,8 +78,8 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   int failure{};
   trial[lev]={};
   double peak{};
-  const PressureWindow window{c.resolve_frequency_hz};
-  const bool resolved=input.amr.pressure && window.frequency_hz>0.;
+  const auto window=input.pressure_window();
+  const bool resolved=input.amr.pressure && window.staged_waves();
   const bool check_faces=resolved || input.amr.hybrid;
   if(input.amr.pressure) limits[lev]={};
   pass_counts[lev]={};

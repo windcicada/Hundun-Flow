@@ -73,7 +73,7 @@ Status initial_rate(GasRun& a,BlockRates& estimate) {
       const auto n=f.area;
       const double speed=std::abs(metric::dot(n,face.velocity));
       wave.add(side,speed+face.sound_speed*std::sqrt(metric::dot(n,n)));
-      if(a.trace || a.input.control.resolve_frequency_hz>0.) flow.add(side,speed);
+      if(a.trace || a.input.pressure_window().staged_waves()) flow.add(side,speed);
     }
     if(tr && !s.slopes.estimate(s,*tr,p,wave.diffusion)) {ok=kInvalid;break;}
     estimate.observe(wave.rate(a.volumes[i]),flow.rate(a.volumes[i]),wave.diffusion/a.volumes[i]);
@@ -296,7 +296,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
   }
   // Port pressure and the committed trial sources can change the
   // fastest cell. Check the end state before committing either phase.
-  if(c.control.resolve_frequency_hz>0.) {
+  if(c.pressure_window().staged_waves()) {
     if(c.grid.source && !c.grid.reaction) {
       const auto status=restore_blocks(a,final->cells.data());
       if(!status) return status;
@@ -311,7 +311,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
     s.projected.diffusion=std::max(s.projected.diffusion,peaks[3]);
     s.projected.full=std::max(s.projected.full,peaks[0]);
     r.peak_cfl=std::max(r.peak_cfl,dt*peaks[0]);
-    if(!PressureWindow{c.control.resolve_frequency_hz}.wave_ok(r.peak_cfl) ||
+    if(!c.pressure_window().wave_ok(r.peak_cfl) ||
        !PressureWindow::stable(dt,peaks[1])) return kReject;
   }
   for(std::size_t i=6;i<r.ports.size();++i) {
@@ -370,14 +370,14 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   if(status) status=initial_rate(a,rate);
   if(!status) return status;
   const auto& control=a.input.control;
-  const PressureWindow window{control.resolve_frequency_hz};
-  const bool resolved=window.frequency_hz>0.;
+  const auto window=a.input.pressure_window();
+  const bool resolved=window.staged_waves();
   double peak[]{rate.full,rate.transport,rate.wave,rate.diffusion};
   if(MPI_Allreduce(MPI_IN_PLACE,peak,(a.trace || resolved)?4:1,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS) return kMpi;
   rate={peak[0],peak[1],peak[2],peak[3]};
   if(!(rate.full>0.) || !std::isfinite(rate.full)) return kInvalid;
-  // An unresolved input always retains the original sound CFL. Even
-  // resolved runs are bounded by the TRUE wave speed at an implicit stage.
+  // Hybrid fluxes and inputs without a band retain the full wave CFL.
+  // The staged projection bounds the physical wave speed at each implicit stage.
   const double stage_limit=window.wave_step(control.cfl,rate.full);
   double dt=window.step(std::min(ceiling,stage_limit),resolved?rate.transport:0.,control.cfl);
   const char* cause=dt==ceiling?"time":dt==window.interval()?"frequency":
@@ -391,6 +391,8 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
                    "full_hz=%.17g wave_hz=%.17g transport_hz=%.17g diffusion_hz=%.17g "
                    "accepted_s=%.17g retries=%u",pass?"retry":cause,
                    ceiling,control.cfl/rate.full,rate.full,rate.wave,rate.transport,rate.diffusion,dt,pass);
+      if(window.hybrid && window.frequency_hz>0.)
+        std::fprintf(stdout," frequency_s=%.17g",window.interval());
       if(resolved) std::fprintf(stdout,
         " frequency_s=%.17g stage_limit_s=%.17g stage_cfl=%.17g",
         window.interval(),stage_limit,ark::gamma_ark*a.step.peak_cfl);

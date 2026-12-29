@@ -24,6 +24,10 @@ inline double compact_mobility(double inertia,double filter) noexcept {
 // keeps the pressure stage inside the compact corrector's trust region.
 struct PressureWindow {
   double frequency_hz{};
+  // A hybrid flux always retains the whole-step wave guard. A requested
+  // observation band can tighten its cap, never switch the pressure path.
+  bool hybrid{};
+  bool staged_waves() const noexcept { return frequency_hz>0. && !hybrid; }
 
   double interval() const noexcept {
     return frequency_hz>0.?.05/frequency_hz:std::numeric_limits<double>::infinity();
@@ -33,10 +37,10 @@ struct PressureWindow {
     return transport>0.?std::min(bound,cfl/transport):bound;
   }
   double wave_step(double cfl,double full) const noexcept {
-    return frequency_hz>0.?std::min(.42,cfl)/(ark::gamma_ark*full):cfl/full;
+    return staged_waves()?std::min(.42,cfl)/(ark::gamma_ark*full):cfl/full;
   }
   bool wave_ok(double full_cfl) const noexcept {
-    return frequency_hz>0.?ark::gamma_ark*full_cfl<=.5:full_cfl<=1.;
+    return staged_waves()?ark::gamma_ark*full_cfl<=.5:full_cfl<=1.;
   }
   static bool transport_ok(double cfl) noexcept {
     return cfl>=0. && cfl<=1.;

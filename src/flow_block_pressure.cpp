@@ -20,13 +20,13 @@ double length(Real3 u) { return std::sqrt(metric::dot(u,u)); }
 Status allocate_projection(GasRun& a) {
   return output_collective_stage(a.comm,[&]() -> Status {
     a.blocks->projection=std::make_shared<BlockProjection>(
-      a.comm,*a.blocks,a.input.names.size()-1,a.trace || a.input.control.resolve_frequency_hz>0.,
+      a.comm,*a.blocks,a.input.names.size()-1,a.trace || a.input.pressure_window().staged_waves(),
       a.input.blocks->time==PressureTime::midpoint);
     if(a.input.blocks->time==PressureTime::gkc) {
       auto& s=*a.blocks;
       auto& q=*s.projection;
       const auto ns=a.input.names.size()-1;
-      if(a.input.control.resolve_frequency_hz>0.) q.stage.resize(q.p.size());
+      if(a.input.pressure_window().staged_waves()) q.stage.resize(q.p.size());
       if(a.input.blocks->hybrid) q.reduced.resize(q.p.size());
       q.known.allocate(s.wet.size(),ns);
       q.first.resize(s.wet.size()*(ns+5));
@@ -50,7 +50,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected) {
   std::fill(s.rates.begin(),s.rates.end(),0.);
   std::fill(s.signals.begin(),s.signals.end(),metric::Signal{});
   std::fill(advective.begin(),advective.end(),metric::Signal{});
-  const bool observe=a.trace || a.input.control.resolve_frequency_hz>0.;
+  const bool observe=a.trace || a.input.pressure_window().staged_waves();
   const auto width=w+(observe?8:7);
   auto* tr=a.input.grid.transport;
   if(tr) tr->stage={};
@@ -182,7 +182,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   auto& d=step.diffusion;
   const auto w=step.boundary_change.size();
   const auto& b=s.mesh.grid;
-  const bool resolved=a.input.control.resolve_frequency_hz>0.;
+  const bool resolved=a.input.pressure_window().staged_waves();
   double peak[8]{};
   step.diffusion={};
   for(std::size_t i=0;i<rows.size();++i) {
@@ -285,7 +285,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   step.continuity_kg_s=peak[3];
   step.peak_cfl=std::max(step.peak_cfl,peak[2]);
   if(resolved) {
-    if(!PressureWindow{a.input.control.resolve_frequency_hz}.wave_ok(step.peak_cfl) ||
+    if(!a.input.pressure_window().wave_ok(step.peak_cfl) ||
        !PressureWindow::stable(dt,peak[4])) return reject;
     return {};
   }

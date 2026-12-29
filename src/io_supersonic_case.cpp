@@ -278,7 +278,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
          string_value(root,"time_integrator")!="gkc") return kCase;
       c.amr.pressure=true;
       if(yyjson_obj_get(root,"pressure_flux")) {
-        if(string_value(root,"pressure_flux")!="hybrid" || yyjson_obj_get(root,"resolve_frequency_hz"))
+        if(string_value(root,"pressure_flux")!="hybrid")
           return kCase;
         c.amr.hybrid=true;
       }
@@ -593,7 +593,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       !c.areas.empty() || (!c.solids.empty() && c.fluid_marker.empty()) ||
       yyjson_obj_get(root,"wall_flux") || yyjson_obj_get(root,"spray") ||
       !c.widths.empty() || c.channel.mapped)) return kCase;
-  if(c.amr.pressure && c.control.resolve_frequency_hz>0.) {
+  if(c.amr.pressure && c.pressure_window().staged_waves()) {
     // The acoustic response acts on wet faces individually. Only a
     // constant mass supply can replace part of a wall or an inlet.
     if(!c.amr.subcells.mixed.empty() ||

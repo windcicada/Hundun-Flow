@@ -90,7 +90,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     // Stage zero and the initial guess of stage one use the same gas.
     // All later sweeps reconstruct the latest *physical* candidate.
     const auto updates=step.pressure_updates,iterations=step.pressure_iterations;
-    const bool seed=level && a.input.control.resolve_frequency_hz>0. &&
+    const bool seed=level && a.input.pressure_window().staged_waves() &&
                     step.peak_cfl>a.input.control.cfl;
     bool init=true,corrected=false;
     auto evaluate=[&]() -> Status {
@@ -116,7 +116,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       return trial(a,known.cells.data(),h,dt,level);
     };
     const auto result=level?pressure_sweeps(step,reject,evaluate,[&]{
-      corrected=a.input.control.resolve_frequency_hz>0.;
+      corrected=a.input.pressure_window().staged_waves();
       return correct(a);
     }):evaluate();
     if(a.trace && !a.rank)

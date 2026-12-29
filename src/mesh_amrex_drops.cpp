@@ -277,7 +277,7 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
   DropResult result{};
   const bool marked=!input.fluid_marker.empty();
   const FlightGeometry boundary(*this,marked);
-  const bool resolved=input.amr.pressure && input.control.resolve_frequency_hz>0.;
+  const bool resolved=input.amr.pressure && input.pressure_window().staged_waves();
   if(resolved || marked) result.geometry=&boundary;
   for(const auto& p:input.patches)
     if(input.grid.ports[p.side].kind==GasPortKind::no_slip) result.geometry=&boundary;
