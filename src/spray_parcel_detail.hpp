@@ -4,6 +4,7 @@
 #pragma once
 
 #include "spray.hpp"
+#include "spray_ring_detail.hpp"
 #include "status.hpp"
 #include "portable.hpp"
 
@@ -184,6 +185,11 @@ InjectionReport injection_interval(const InjectorSpec& spec, InjectorCommittedSt
 SprayParcelState injected_parcel(const InjectorSpec& spec, std::uint64_t accepted_step,
                                  std::uint64_t ordinal) noexcept;
 
+struct InjectionSite {
+  RingSample point;
+  std::uint64_t global_cell{};
+};
+
 class DeterministicInjector {
 public:
   DeterministicInjector() = default;
@@ -196,6 +202,12 @@ public:
   [[nodiscard]] Status configure(
       const InjectorSpec& spec,
       InjectorCommittedState initial_state = {}) noexcept;
+  // The lowest site ID anchors the only counter record for this nozzle.
+  [[nodiscard]] Status configure_ring(const InjectorSpec& spec,
+                                      std::vector<InjectionSite> sites) noexcept;
+  [[nodiscard]] std::size_t site_bytes() const noexcept {
+    return sites_.capacity()*sizeof(InjectionSite);
+  }
 
   [[nodiscard]] InjectionReport begin_trial(std::uint64_t accepted_step,
                                             double duration_s) noexcept;
@@ -237,6 +249,7 @@ public:
 
 private:
   InjectorSpec spec_{};
+  std::vector<InjectionSite> sites_;
   InjectorCommittedState committed_{};
   InjectorCommittedState trial_state_{};
   ParcelSoASnapshot candidates_;

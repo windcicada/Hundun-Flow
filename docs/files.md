@@ -565,8 +565,10 @@
 | [`src/spray_mechanics_detail.hpp`](../src/spray_mechanics_detail.hpp) | 声明粒子与网格的耦合模板和边界事件判定。 | [`build_parcel_grid_coupling_stencil`](../src/spray_mechanics_detail.hpp#L49)、[`resolve_physical_domain_outlet`](../src/spray_mechanics_detail.hpp#L208) |
 | [`src/spray_migration.cpp`](../src/spray_migration.cpp) | 为跨分区粒子迁移准备并核对待发送记录。 | [`ParcelMigrationPlan::configure`](../src/spray_migration.cpp#L106)、[`ParcelMigrationPlan::prepare_checked`](../src/spray_migration.cpp#L365) |
 | [`src/spray_migration_detail.hpp`](../src/spray_migration_detail.hpp) | 描述迁移计划、粒子交接状态及迁移计数。 | [`ParcelMigrationPlan`](../src/spray_migration_detail.hpp#L99)、[`ParcelMigrationReport`](../src/spray_migration_detail.hpp#L76) |
-| [`src/spray_parcel.cpp`](../src/spray_parcel.cpp) | 管理确定性喷射、试算粒子增删及生命周期导出。 | [`DeterministicInjector::begin_trial`](../src/spray_parcel.cpp#L744)、[`ParcelContainer::stage_add`](../src/spray_parcel.cpp#L418) |
-| [`src/spray_parcel_detail.hpp`](../src/spray_parcel_detail.hpp) | 声明喷射器状态和粒子生命周期恢复操作。 | [`DeterministicInjector`](../src/spray_parcel_detail.hpp#L187)、[`prepare_parcel_lifecycle_restore`](../src/spray_parcel_detail.hpp#L285) |
+| [`src/spray_parcel.cpp`](../src/spray_parcel.cpp) | 管理确定性喷射、试算粒子增删及生命周期导出。 | [`DeterministicInjector::begin_trial`](../src/spray_parcel.cpp#L773)、[`ParcelContainer::stage_add`](../src/spray_parcel.cpp#L418) |
+| [`src/spray_parcel_detail.hpp`](../src/spray_parcel_detail.hpp) | 声明喷射器状态和粒子生命周期恢复操作。 | [`DeterministicInjector`](../src/spray_parcel_detail.hpp#L193)、[`prepare_parcel_lifecycle_restore`](../src/spray_parcel_detail.hpp#L298) |
+| [`src/spray_ring_detail.hpp`](../src/spray_ring_detail.hpp) | 按有向圆环生成喷点或校核已有点位，给出空心锥初速。 | [`ring_samples`](../src/spray_ring_detail.hpp#L82)、[`uniform_ring`](../src/spray_ring_detail.hpp#L111) |
+| [`src/spray_ring_dispatch_detail.hpp`](../src/spray_ring_dispatch_detail.hpp) | 按喷点真实所有权确定唯一计量格和初次迁移目的地。 | [`RingDispatch`](../src/spray_ring_dispatch_detail.hpp#L17) |
 | [`src/spray_properties.cpp`](../src/spray_properties.cpp) | 载入液体物性资料，查询通用和煤油液滴膜层状态。 | [`load_liquid_asset`](../src/spray_properties.cpp#L185)、[`KeroseneFilmWorkspace::query`](../src/spray_properties.cpp#L509) |
 | [`src/spray_properties_detail.hpp`](../src/spray_properties_detail.hpp) | 声明液体焓、煤油相态及材料文件读取接口。 | [`evaluate_liquid_enthalpy`](../src/spray_properties_detail.hpp#L34)、[`evaluate_kerosene_phase`](../src/spray_properties_detail.hpp#L48) |
 | [`src/spray_remap.cpp`](../src/spray_remap.cpp) | 在粒子分配变化时重映射液体质量与焓。 | [`remap_liquid_mass_enthalpy`](../src/spray_remap.cpp#L41) |

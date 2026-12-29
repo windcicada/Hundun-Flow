@@ -630,6 +630,7 @@ Status DeterministicInjector::configure(
     return failure(StatusCode::invalid_case,
                    ParcelOperationDetail::invalid_injector);
   }
+  sites_.clear();
   spec_ = spec;
   committed_ = initial_state;
   trial_state_ = initial_state;
@@ -638,6 +639,22 @@ Status DeterministicInjector::configure(
   configured_ = true;
   report_ = base_report(spec_, committed_, 0U);
   return {};
+}
+
+Status DeterministicInjector::configure_ring(const InjectorSpec& spec,
+                                             std::vector<InjectionSite> sites) noexcept {
+  const auto invalid = failure(StatusCode::invalid_case, ParcelOperationDetail::invalid_injector);
+  if (sites.empty()) return invalid;
+  for (std::size_t i = 0; i < sites.size(); ++i) {
+    const auto& p = sites[i].point;
+    if ((i && p.id <= sites[i-1].point.id) || !finite_vector(p.position_m) ||
+        !finite_vector(p.velocity_m_per_s)) return invalid;
+  }
+  auto anchored = spec;
+  anchored.owner_global_cell = sites.front().global_cell;
+  const auto status = configure(anchored);
+  if (status) sites_.swap(sites);
+  return status;
 }
 
 InjectionReport injection_interval(const InjectorSpec& spec,
@@ -716,29 +733,41 @@ InjectionReport injection_interval(const InjectorSpec& spec,
   return result;
 }
 
-SprayParcelState injected_parcel(const InjectorSpec& spec, std::uint64_t accepted_step,
-                                 std::uint64_t ordinal) noexcept {
+namespace {
+SprayParcelState emit_parcel(const InjectorSpec& spec, std::uint64_t accepted_step,
+                             std::uint64_t ordinal, const InjectionSite* site) noexcept {
   const ParcelRandomAddress id_address{
       spec.seed, accepted_step, spec.injector_id, ordinal,
       ParcelRandomPurpose::stable_id};
-  const Vector3 direction =
-      injection_direction(spec, accepted_step, ordinal);
   SprayParcelState parcel;
   parcel.id = make_stable_parcel_id(id_address);
-  parcel.position_m = spec.origin_m;
-  parcel.velocity_m_per_s = {
-      direction[0U] * spec.injection_speed_m_per_s,
-      direction[1U] * spec.injection_speed_m_per_s,
-      direction[2U] * spec.injection_speed_m_per_s};
+  if (site) {
+    parcel.position_m = site->point.position_m;
+    parcel.velocity_m_per_s = site->point.velocity_m_per_s;
+    parcel.owner_global_cell = site->global_cell;
+  } else {
+    const Vector3 direction = injection_direction(spec, accepted_step, ordinal);
+    parcel.position_m = spec.origin_m;
+    parcel.velocity_m_per_s = {
+        direction[0U] * spec.injection_speed_m_per_s,
+        direction[1U] * spec.injection_speed_m_per_s,
+        direction[2U] * spec.injection_speed_m_per_s};
+    parcel.owner_global_cell = spec.owner_global_cell;
+  }
   parcel.droplet_mass_kg = spec.droplet_mass_kg;
   parcel.droplet_diameter_m = spec.droplet_diameter_m;
   parcel.multiplicity = spec.represented_mass_per_parcel_kg / spec.droplet_mass_kg;
   parcel.temperature_k = spec.temperature_k;
   parcel.liquid_material_fingerprint =
       spec.liquid_material_fingerprint;
-  parcel.owner_global_cell = spec.owner_global_cell;
   parcel.age_s = 0.0;
   return parcel;
+}
+}  // namespace
+
+SprayParcelState injected_parcel(const InjectorSpec& spec, std::uint64_t accepted_step,
+                                 std::uint64_t ordinal) noexcept {
+  return emit_parcel(spec, accepted_step, ordinal, nullptr);
 }
 
 InjectionReport DeterministicInjector::begin_trial(
@@ -769,7 +798,15 @@ InjectionReport DeterministicInjector::begin_trial(
   for (std::size_t index = 0U; index < count; ++index) {
     const std::uint64_t ordinal =
         committed_.next_ordinal + static_cast<std::uint64_t>(index);
-    const auto parcel = injected_parcel(spec_, accepted_step, ordinal);
+    const InjectionSite* site = nullptr;
+    if (!sites_.empty()) {
+      // Sample uniformly with replacement. Geometry never enters the ID or clock.
+      const ParcelRandomAddress draw{spec_.seed, accepted_step, spec_.injector_id,
+                                     ordinal, ParcelRandomPurpose::injection_direction};
+      const double u = parcel_uniform_01(draw, 0U);
+      site = &sites_[static_cast<std::size_t>(u * static_cast<double>(sites_.size()))];
+    }
+    const auto parcel = emit_parcel(spec_, accepted_step, ordinal, site);
     if (validate_parcel_state(parcel) != ParcelStateStatus::success) {
       resize_arrays(candidates_, 0U);
       candidate_id_scratch_.clear();
