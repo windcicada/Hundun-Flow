@@ -1055,6 +1055,37 @@ python3 -B tools/combustor_fields.py chamber continued --step 2 \
 
 把 `spray` 加入根对象即可使用按质量流量注入的液滴包。若两端需要相同的液滴轨迹处理，在 `spray` 中写 `"grid":"fixed"`，删除 `block_cells` 和 `max_cfl`。压力基以及带整格壁面的密度基自动采用固定网格，不要求启用 AMReX。原有不带标记且未指定 `grid` 的密度基喷雾和显式 `"grid":"amr"` 保留分层算法，要求 `HUNDUN_ENABLE_AMREX=ON`，没有 `amr` 设置时生成单层均匀网格。两个路径都使用同一个质量计数器算法、随机地址和机理焓基准。新输入的 `evaporation` 默认取 `abramzon_sirignano`，两端共用气膜物性、受热和蒸发、自适应液滴步进。此入口不启用破碎，原有密度基的初始液滴和圆盘喷射器、压力基的其他喷雾选项继续由各自原生输入控制。
 
+### 固定网格的环形喷嘴
+
+在同一个 `spray.injectors` 条目中保留 `origin_m`、`axis`、`cone_half_angle_rad`、供量和液滴参数，增加 `ring`，并在 `spray` 中指定 `"grid":"fixed"`。例如给朝 z 正向的喷嘴加上这个字段。
+
+```json
+{
+  "ring": {"radius_m": 0.0032, "reference": [1, 0, 0], "count": 37}
+}
+```
+
+`origin_m` 是环心。把 `reference` 投到与喷嘴轴垂直的平面作为第一点的径向，按右手方向均布，点号由 1 开始。半锥角用弧度。每一喷点的初速在轴向与该点的向外径向上分别为 $U\cos\theta$ 和 $U\sin\theta$。零半角仍保留圆环。省略 `ring` 时沿用原点源或实心锥。
+
+已有喷点表时，用下面的结构替代均布设置。示例环心为 (0.0065, 0.004, 0.0045) m，轴向为 (0, 0, 1)。将实测点逐一列出。`position_tolerance_m` 只用于判定偏离圆环平面和半径的距离，原坐标保留。点号必须唯一，按点号排序后有放回等概率抽取。
+
+```json
+{
+  "ring": {
+    "radius_m": 0.0032,
+    "position_tolerance_m": 1e-9,
+    "sites": [
+      {"id": 2, "position_m": [0.0065, 0.0072, 0.0045]},
+      {"id": 1, "position_m": [0.0097, 0.004, 0.0045]}
+    ]
+  }
+}
+```
+
+每个喷嘴只填写一次总质量流率。环心可位于固体内，实际喷点必须在计算域内且能按气相掩码定位。最小点号对应的单元保存余量和下一包序号，只有该分区在 `feeds步号_分区.csv` 中记录该喷嘴。其余分区的液滴在各自的 `drops步号_分区.csv`。核对 `material.json` 的 `spray.rings`、累计喷入质量加余量和所有分区的液滴总数。改变点云、轴或半角应重新准备算例。
+
+[双端用例](../tests/integration/combustor_ring.py)使用同一机理、两个分区和环心处的实体。最长两步累计 51 个包，`maximum_local_parcels` 为 128，`maximum_local_segments` 为 8192。相间记录还随液滴子步和沉积支撑点数增长，不能按粒子包数估计。续算使用相同进程布局。当前环形设置限固定网格，未接入 AMReX 分层发射。该示例使用固定粒径和固定代表质量。
+
 ### 气相燃料与蒸发组分不同时
 
 只在 `streams` 中声明各气体流股的真实组成与 `combustibles`，液体蒸发后的气相物种另填在 `spray.liquid.vapor`。例如双流股入口给 `CH4`、`H2` 和空气，液滴用 `CH3OH`。机理中需同时有这三个物种。不要为液滴另加气体入口。按 `split_inlets` 给定的当量比和总流量只用于分配气相流股。计算两相总当量比还需计入液体流量和耗氧量。

@@ -615,15 +615,39 @@ bool parse_spray(yyjson_val *value, SpraySpec &s) {
   return parse_injectors(injectors, s.injectors) && detail::valid_spray_spec(s);
 }
 
+static bool parse_ring(yyjson_val* ring, SprayRingSpec& r) {
+  if (!finite_real(yyjson_obj_get(ring,"radius_m"), r.radius_m)) return false;
+  auto* sites = yyjson_obj_get(ring,"sites");
+  if (!sites) {
+    return object_has_exact_keys(ring, {"radius_m","count","reference"}) &&
+           parse_uint32(yyjson_obj_get(ring,"count"), r.count) &&
+           parse_real3(yyjson_obj_get(ring,"reference"), r.reference);
+  }
+  if (!object_has_exact_keys(ring, {"radius_m","sites","position_tolerance_m"}) ||
+      !finite_real(yyjson_obj_get(ring,"position_tolerance_m"), r.position_tolerance_m) ||
+      !yyjson_is_arr(sites) || !yyjson_arr_size(sites)) return false;
+  r.sites.resize(yyjson_arr_size(sites));
+  for (std::size_t i = 0; i < r.sites.size(); ++i) {
+    auto* v = yyjson_arr_get(sites,i);
+    auto* id = yyjson_obj_get(v,"id");
+    if (!object_has_exact_keys(v, {"id","position_m"}) || !yyjson_is_uint(id) ||
+        !parse_real3(yyjson_obj_get(v,"position_m"), r.sites[i].position_m)) return false;
+    r.sites[i].id = yyjson_get_uint(id);
+  }
+  std::sort(r.sites.begin(), r.sites.end(),
+            [](const auto& a, const auto& b) { return a.id < b.id; });
+  return true;
+}
+
 bool parse_injectors(yyjson_val* injectors, std::vector<SprayInjectionSpec>& out) {
   if (!yyjson_is_arr(injectors) || yyjson_arr_size(injectors)>64) return false;
   for (std::size_t i = 0; i < yyjson_arr_size(injectors); ++i) {
     auto *item = yyjson_arr_get(injectors, i);
-    if (!object_has_exact_keys(item,
+    if (!only_keys(item,
                                {"id", "origin_m", "axis", "cone_half_angle_rad",
                                 "speed_m_per_s", "mass_flow_rate_kg_per_s",
                                 "represented_mass_per_parcel_kg",
-                                "droplet_diameter_m", "temperature_k"}))
+                                "droplet_diameter_m", "temperature_k", "ring"}))
       return false;
     auto *id = yyjson_obj_get(item, "id");
     SprayInjectionSpec v;
@@ -642,7 +666,9 @@ bool parse_injectors(yyjson_val* injectors, std::vector<SprayInjectionSpec>& out
         !finite_real(yyjson_obj_get(item, "temperature_k"), v.temperature_k))
       return false;
     v.id = yyjson_get_uint(id);
-    out.push_back(v);
+    if (auto* ring = yyjson_obj_get(item,"ring"))
+      if (!parse_ring(ring, v.ring.emplace())) return false;
+    out.push_back(std::move(v));
   }
   return true;
 }

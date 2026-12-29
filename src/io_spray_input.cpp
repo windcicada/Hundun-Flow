@@ -5,6 +5,7 @@
 #include "data_case_hash_detail.hpp"
 #include "io_case_json_detail.hpp"
 #include "spray_properties_detail.hpp"
+#include "spray_feed_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -148,6 +149,17 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
   check(input.fixed || s.axes_digest.empty(),"AMReX requires a uniform base mesh");
   material(yyjson_obj_get(root,"liquid"),s,input,staging,gas);
   check(valid_spray_spec(plan),"invalid injector parameters or integration controls");
+  for(const auto& j:plan.injectors) if(j.ring) {
+    check(input.fixed,"ring injection requires spray.grid=fixed");
+    const auto points=spray_sites(j);
+    check(!points.empty(),"invalid injector ring geometry or site identifiers");
+    const auto o=s.origin,l=s.length;
+    for(const auto& site:points) {
+      const auto& p=site.position_m;
+      check(p[0]>=o.x && p[0]<o.x+l.x && p[1]>=o.y && p[1]<o.y+l.y &&
+            p[2]>=o.z && p[2]<o.z+l.z,"ring site outside the mesh");
+    }
+  }
 }
 
 void write_spray_input(std::ostream& out,const Setup& s) {
@@ -177,7 +189,26 @@ void write_spray_input(std::ostream& out,const Setup& s) {
        <<R"(,"mass_flow_rate_kg_per_s":)"<<j.mass_flow_rate_kg_per_s
        <<R"(,"represented_mass_per_parcel_kg":)"<<j.represented_mass_per_parcel_kg
        <<R"(,"droplet_diameter_m":)"<<j.droplet_diameter_m
-       <<R"(,"temperature_k":)"<<j.temperature_k<<'}';
+       <<R"(,"temperature_k":)"<<j.temperature_k;
+    if(j.ring) {
+      const auto& r=*j.ring;
+      out<<R"(,"ring":{"radius_m":)"<<r.radius_m;
+      if(r.sites.empty()) {
+        out<<R"(,"count":)"<<r.count<<R"(,"reference":)";
+        triple(out,r.reference);
+      } else {
+        out<<R"(,"position_tolerance_m":)"<<r.position_tolerance_m<<R"(,"sites":[)";
+        for(std::size_t k=0;k<r.sites.size();++k) {
+          const auto& site=r.sites[k];
+          out<<(k?",":"")<<R"({"id":)"<<site.id<<R"(,"position_m":)";
+          triple(out,site.position_m);
+          out<<'}';
+        }
+        out<<']';
+      }
+      out<<'}';
+    }
+    out<<'}';
   }
   out<<"]}";
 }

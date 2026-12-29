@@ -82,10 +82,11 @@
 
 [面温表](../src/io_wall_zones.cpp)以全局流体格和方向为键。[共用壁面接口](../src/bc_solid_detail.hpp)在每个流体面上使用气侧组成和指定壁温取得的分子热导率，热流密度为 `λ(Tw − T)/d`，单位 W/m²，`d` 为实际半格距。两条路径均由流体格所在分区累计热功率，未登记的面绝热。压力基在[消去穿壁扩散后](../src/bc_conduction.cpp)加入能量残差、隐式斜率和相应历史项。密度基在[黏性通量](../src/discrete_viscous.cpp)和接受阶段累计中使用同一面条件。详见[内壁设置](combustor.md#给燃烧室内壁分区定温)。
 
-## 其他五个扩展示例
+## 其他扩展示例
 
 | 类别与输入 | 生效位置 | 需要保持的响应与状态 |
 | --- | --- | --- |
+| 环形喷射 `spray.injectors[].ring` | 两端固定网格共用[点位与初速](../src/spray_ring_detail.hpp)、[所有权](../src/spray_ring_dispatch_detail.hpp)和[单喷嘴计量](../src/spray_parcel.cpp)。省略该项仍从点源或实心锥喷入。 | [几何](../tests/unit/models_spray_ring_test.cpp)、[跨区发射](../tests/mpi/models_spray_ring_feed_test.cpp)、[文件恢复](../tests/integration/combustor_ring.py) |
 | 喷雾破碎 `spray.breakup=tab` | 旧布尔项 `tab_breakup` 是替代写法，不能与命名项并列。[推进](../src/spray_advance.cpp)经[事件处理](../src/spray_events.cpp)、[TAB 判据](../src/spray_step.cpp)调用[子液滴生成](../src/breakup_parcel.cpp) | 运行摘要查 `breakup`。检查子液滴动量、表面能和形变能。[迁移](../src/spray_migration.cpp)与[恢复](../src/spray_history_detail.hpp)保留母液滴身份、形变、形变率和破碎序号 |
 | 蒸发 `spray.evaporation=thick_exchange` | 省略时为 `abramzon_sirignano`。[喷雾设置](../src/spray_state.cpp)校验传输数据。[气膜物性](../src/spray_film_bridge.cpp)和液体性质供[厚膜交换](../src/evap_transfer.cpp)使用 | 运行摘要查 `evaporation`。单滴质量、温度随试算更新，气相交换只乘一次液滴代表数。核对蒸气组分质量、动量、绝对焓与液相变化 |
 | 湍流 `turbulence.model=vreman` | [共用登记](../src/turb_model_detail.hpp)与[涡黏性实现](../src/turb_vreman.cpp)用于两条 CPU 路线。[统一入口](combustor.md#选择亚格子模型)还支持 WALE 和 Smagorinsky。Vreman 用速度梯度和三个方向滤波宽度求运动黏度，单位 m²/s。[默认系数](../include/physics.hpp)为 0.07。JSON 中的 `turbulence.coefficient` 仅用于 Smagorinsky | 检查秩一剪切的零黏度和各向异性梯度响应。COAST 的[边界初始化](../src/bc_coast.cpp)给出 `2.5 × cs0²`，按[原例实现](../src/turb_vreman_detail.hpp)刷新动力黏度，须核对密度换算和速度时层 |

@@ -3,6 +3,7 @@
 #include "chem_material_detail.hpp"
 #include "spray_advance_detail.hpp"
 #include "spray_history_detail.hpp"
+#include "spray_ring_dispatch_detail.hpp"
 
 namespace hundun::detail {
 // Both finite-volume drivers supply the same parcel domain. The borrowed
@@ -117,6 +118,7 @@ private:
   double fixed_pressure_{};
   spray::detail::LiquidAsset asset_;
   ProductParcelGas gas_;
+  std::unique_ptr<spray::detail::RingDispatch> ring_;
   ProductParcelGeometry events_;
   std::unique_ptr<ProductSprayTransport> transport_;
   std::unique_ptr<spray::detail::FilmEnvironmentBridge> film_;

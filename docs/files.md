@@ -25,7 +25,7 @@
 | [`include/app.hpp`](../include/app.hpp) | 约定应用驱动的创建、推进、故障上报和步末物理量报告。 | [`ProductDriver`](../include/app.hpp#L701)、[`DriverStepReport`](../include/app.hpp#L660) |
 | [`include/boundary.hpp`](../include/boundary.hpp) | 描述边界面、虚单元赋值和特征边界所需的热力学数据。 | [`BoundaryPlan`](../include/boundary.hpp#L158)、[`evaluate_nscbc`](../include/boundary.hpp#L913) |
 | [`include/cantera.hpp`](../include/cantera.hpp) | 配置 Cantera 机理、线程工作区及后端构造接口。 | [`make_cantera_backend`](../include/cantera.hpp#L159)、[`CanteraBackendConfig`](../include/cantera.hpp#L52) |
-| [`include/case.hpp`](../include/case.hpp) | 定义验证后的算例模型、时间控制与离散求解参数。 | [`ValidatedModel`](../include/case.hpp#L494)、[`CaseCompiler`](../include/case.hpp#L530) |
+| [`include/case.hpp`](../include/case.hpp) | 定义验证后的算例模型、时间控制与离散求解参数。 | [`ValidatedModel`](../include/case.hpp#L510)、[`CaseCompiler`](../include/case.hpp#L546) |
 | [`include/chemistry.hpp`](../include/chemistry.hpp) | 核对组分顺序及材料身份，约定混合物热化学焓与积分请求。 | [`validate_composition_identity`](../include/chemistry.hpp#L107)、[`mixture_total_thermochemical_enthalpy_j_per_kg`](../include/chemistry.hpp#L164) |
 | [`include/combustion.hpp`](../include/combustion.hpp) | 约定燃烧闭合、PaSR 反应份额及随机场公共源项。 | [`evaluate_combustion_closure`](../include/combustion.hpp#L295)、[`evaluate_pasr_reacting_fraction`](../include/combustion.hpp#L219) |
 | [`include/data_ports.hpp`](../include/data_ports.hpp) | 约定两套算法共用的端口质量、力、能量与输运组分列。 | [`PortExchange`](../include/data_ports.hpp#L15) |
@@ -65,7 +65,7 @@
 | [`src/app_evidence_detail.cpp`](../src/app_evidence_detail.cpp) | 按实际速度或已提交面通量计算运行报告中的 CFL。 | [`runtime_committed_cfl`](../src/app_evidence_detail.cpp#L81)、[`runtime_advective_cfl`](../src/app_evidence_detail.cpp#L123) |
 | [`src/app_evidence_detail.hpp`](../src/app_evidence_detail.hpp) | 声明运行 CFL 的几种口径和证据行编码接口。 | [`runtime_committed_cfl`](../src/app_evidence_detail.hpp#L15)、[`runtime_encode_evidence_line`](../src/app_evidence_detail.hpp#L28) |
 | [`src/app_failure_report.cpp`](../src/app_failure_report.cpp) | 将数值故障与步末提交错误分别写入故障报告。 | [`write_numerical_failure`](../src/app_failure_report.cpp#L36)、[`write_step_completion_failure`](../src/app_failure_report.cpp#L11) |
-| [`src/app_prepare.cpp`](../src/app_prepare.cpp) | 准备独立算例目录，写出物理配置和运行控制，并调用原生读入校验。 | [`prepare_case`](../src/app_prepare.cpp#L295) |
+| [`src/app_prepare.cpp`](../src/app_prepare.cpp) | 准备独立算例目录，写出物理配置和运行控制，并调用原生读入校验。 | [`prepare_case`](../src/app_prepare.cpp#L305) |
 | [`src/app_init_gas_detail.hpp`](../src/app_init_gas_detail.hpp) | 冷启动时按区域求气相状态，并按网格所有权和周期性填充各时层。 | [`InitialBoxes`](../src/app_init_gas_detail.hpp#L78) |
 | [`src/app_gas.cpp`](../src/app_gas.cpp) | 准备气相库并广播机理标识，分别供恒压绝热反应器和定温定密度批次使用。 | [`run_gas`](../src/app_gas.cpp#L316)、[`load_rates`](../src/app_gas.cpp#L247) |
 | [`src/app_identity.cpp`](../src/app_identity.cpp) | 收集构建来源并计算运行程序及输入资料的身份摘要。 | [`runtime_candidate_identity`](../src/app_identity.cpp#L401)、[`runtime_sha256_fingerprint`](../src/app_identity.cpp#L369) |
@@ -80,7 +80,7 @@
 | [`src/app_init_velocity.cpp`](../src/app_init_velocity.cpp) | 在冷流初始速度变化后重建相关场和通量。 | [`ProductDriver::Impl::rebuild_cold_velocity_dependents`](../src/app_init_velocity.cpp#L27) |
 | [`src/app_mode_detail.hpp`](../src/app_mode_detail.hpp) | 定义显式求解模式的内部枚举。 | [`SolverMode`](../src/app_mode_detail.hpp) |
 | [`src/app_run.cpp`](../src/app_run.cpp) | 把不同启动形式规范为应用驱动的运行参数。 | [`expand_run_arguments`](../src/app_run.cpp#L274) |
-| [`src/app_spray_detail.hpp`](../src/app_spray_detail.hpp) | 校验喷雾选项，序列化喷雾配置并生成身份摘要。 | [`valid_spray_spec`](../src/app_spray_detail.hpp#L16)、[`write_spray`](../src/app_spray_detail.hpp#L57) |
+| [`src/app_spray_detail.hpp`](../src/app_spray_detail.hpp) | 校验喷雾选项，序列化喷雾配置并生成身份摘要。 | [`valid_spray_spec`](../src/app_spray_detail.hpp#L17)、[`write_spray`](../src/app_spray_detail.hpp#L75) |
 | [`src/app_step.cpp`](../src/app_step.cpp) | 依次完成流动准备、随机增量、PDF 反应、压力速度校正和步末有效性检查。 | [`advance_step`](../src/app_step.cpp#L128) |
 | [`src/app_step_detail.hpp`](../src/app_step_detail.hpp) | 声明单步时钟、随机种子、采样及求解器诊断记录。 | [`CoastStepLog`](../src/app_step_detail.hpp#L29)、[`sample_pdf`](../src/app_step_detail.hpp#L40) |
 | [`src/app_timing_detail.hpp`](../src/app_timing_detail.hpp) | 对应用阶段和局部任务分开累计经过时间。 | [`LocalPhaseTimer`](../src/app_timing_detail.hpp#L41)、[`measure_elapsed`](../src/app_timing_detail.hpp#L31) |
@@ -540,7 +540,7 @@
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
 | [`src/spray_advance.cpp`](../src/spray_advance.cpp) | 准备粒子推进任务，按批次执行轨迹与交换计算。 | [`ProductParcelAdvance::prepare`](../src/spray_advance.cpp#L413)、[`ProductParcelAdvance::wave`](../src/spray_advance.cpp#L221) |
-| [`src/spray_advance_detail.hpp`](../src/spray_advance_detail.hpp) | 定义粒子任务、批次执行资源与推进接口。 | [`ProductParcelAdvance`](../src/spray_advance_detail.hpp#L14)、[`ProductParcelAdvance::Job`](../src/spray_advance_detail.hpp#L47) |
+| [`src/spray_advance_detail.hpp`](../src/spray_advance_detail.hpp) | 定义粒子任务、批次执行资源与推进接口。 | [`ProductParcelAdvance`](../src/spray_advance_detail.hpp#L14)、[`ProductParcelAdvance::Job`](../src/spray_advance_detail.hpp#L48) |
 | [`src/spray_coast.cpp`](../src/spray_coast.cpp) | 读取喷嘴并将粒子位置和原档源项映射到气相单元与燃料蒸气槽。 | [`read_coast_spray_plan`](../src/spray_coast.cpp#L118)、[`map_coast_spray`](../src/spray_coast.cpp#L163) |
 | [`src/spray_coast_detail.hpp`](../src/spray_coast_detail.hpp) | 定义喷雾输入、喷注位置与气相网格上的临时索引。 | [`CoastSprayPlan`](../src/spray_coast_detail.hpp#L18)、[`CoastSprayMap`](../src/spray_coast_detail.hpp#L44) |
 | [`src/spray_coast_injection.cpp`](../src/spray_coast_injection.cpp) | 恢复环形喷口采样、重复点粒径、喷入量及余量。 | [`select_injection`](../src/spray_coast_injection.cpp#L50)、[`inject`](../src/spray_coast_injection.cpp#L65) |
@@ -548,7 +548,7 @@
 | [`src/spray_coast_random_detail.hpp`](../src/spray_coast_random_detail.hpp) | 恢复分区喷雾随机序列及泊松寿命和正态抽样。 | [`ParcelStream`](../src/spray_coast_random_detail.hpp#L18) |
 | [`src/spray_coast_step.cpp`](../src/spray_coast_step.cpp) | 处理重启动液滴、连续喷注和跨分区迁移，按液滴所在流体单元汇总当步交换源。 | [`advance_spray`](../src/spray_coast_step.cpp#L475) |
 | [`src/spray_coast_step_detail.hpp`](../src/spray_coast_step_detail.hpp) | 定义液滴事件、相间交换和质量收支的全局统计。 | [`CoastSprayReport`](../src/spray_coast_step_detail.hpp#L32)、[`advance_spray`](../src/spray_coast_step_detail.hpp#L49) |
-| [`src/spray_detail.hpp`](../src/spray_detail.hpp) | 保存喷雾模块的试算状态、邻层统计及撤销操作。 | [`ProductSpray`](../src/spray_detail.hpp#L25)、[`ProductSpray::discard`](../src/spray_detail.hpp#L69) |
+| [`src/spray_detail.hpp`](../src/spray_detail.hpp) | 保存喷雾模块的试算状态、邻层统计及撤销操作。 | [`ProductSpray`](../src/spray_detail.hpp#L26)、[`ProductSpray::discard`](../src/spray_detail.hpp#L70) |
 | [`src/spray_events.cpp`](../src/spray_events.cpp) | 在事件区间调用蒸发传热和 TAB 破碎模型。 | [`FixedThickParcelIntervalProvider::advance`](../src/spray_events.cpp#L820)、[`FixedTabEventBreakupProvider::split`](../src/spray_events.cpp#L963) |
 | [`src/spray_events_detail.hpp`](../src/spray_events_detail.hpp) | 约定粒子事件积分的输入、时间区间和输出报告。 | [`integrate_parcel_events`](../src/spray_events_detail.hpp#L173)、[`ParcelEventsInput`](../src/spray_events_detail.hpp#L119) |
 | [`src/spray_exchange_batch.cpp`](../src/spray_exchange_batch.cpp) | 按路由后的交换片段批量求取粒子与载气的交换量。 | [`ExchangeWorkspace::evaluate_routed`](../src/spray_exchange_batch.cpp#L63)、[`ExchangeWorkspace::evaluate_impl`](../src/spray_exchange_batch.cpp#L77) |
@@ -579,7 +579,7 @@
 | [`src/spray_sgs_step_detail.hpp`](../src/spray_sgs_step_detail.hpp) | 声明亚格子破碎的环境、粒子历史与单步接口。 | [`advance_sgs_parcel_step`](../src/spray_sgs_step_detail.hpp#L45)、[`SgsStepEnvironment`](../src/spray_sgs_step_detail.hpp#L13) |
 | [`src/spray_source.cpp`](../src/spray_source.cpp) | 由粒子交换量构造气相单元的候选源项。 | [`make_gas_cell_exchange_candidate`](../src/spray_source.cpp#L24) |
 | [`src/spray_source_detail.hpp`](../src/spray_source_detail.hpp) | 定义气相交换候选量和粒子收支。 | [`GasCellExchangeCandidate`](../src/spray_source_detail.hpp#L39)、[`ParcelExchangeBudget`](../src/spray_source_detail.hpp#L13) |
-| [`src/spray_state.cpp`](../src/spray_state.cpp) | 分配各进程局部喷雾资源，协调集体初始化与步前准备。 | [`ProductSpray::configure_collective`](../src/spray_state.cpp#L286)、[`ProductSpray::prepare`](../src/spray_state.cpp#L472) |
+| [`src/spray_state.cpp`](../src/spray_state.cpp) | 分配各进程局部喷雾资源，协调集体初始化与步前准备。 | [`ProductSpray::configure_collective`](../src/spray_state.cpp#L312)、[`ProductSpray::prepare`](../src/spray_state.cpp#L502) |
 | [`src/spray_step.cpp`](../src/spray_step.cpp) | 计算 Schiller–Naumann 阻力、单组分蒸发与 TAB 破碎。 | [`evaluate_schiller_naumann_drag`](../src/spray_step.cpp#L280)、[`evaluate_tab_breakup`](../src/spray_step.cpp#L657) |
 | [`src/spray_step_events_detail.hpp`](../src/spray_step_events_detail.hpp) | 由产品驱动提供粒子事件的局部几何查询。 | [`ProductParcelGeometry::query`](../src/spray_step_events_detail.hpp#L56) |
 | [`src/spray_transaction.cpp`](../src/spray_transaction.cpp) | 统一结束喷雾试算，提交或撤销粒子和交换数据。 | [`finish_spray_attempt`](../src/spray_transaction.cpp#L17) |
@@ -611,8 +611,8 @@
 | [`src/io_pressure_case.cpp`](../src/io_pressure_case.cpp) | 按相同流股和网格准备压力基开域算例及反应源。 | [`write_pressure`](../src/io_pressure_case.cpp#L97) |
 | [`src/io_visit_detail.hpp`](../src/io_visit_detail.hpp) | 统一 VisIt 字段名及组分清单映射，原生写出和建例时共用。 | [`visit_field_name`](../src/io_visit_detail.hpp#L16) |
 | [`src/evap_heat_detail.hpp`](../src/evap_heat_detail.hpp) | 计算蒸气与液体的比焓差及其温度导数。 | [`PhaseHeat`](../src/evap_heat_detail.hpp#L10) |
-| [`src/io_spray_input.cpp`](../src/io_spray_input.cpp) | 从机理、液体性质和参考潜热生成两种算法共用的液体文件。 | [`prepare_spray`](../src/io_spray_input.cpp#L109) |
-| [`src/spray_feed_detail.hpp`](../src/spray_feed_detail.hpp) | 把喷射几何和实际质量流量转换为液滴包参数。 | [`make_injector`](../src/spray_feed_detail.hpp#L12) |
+| [`src/io_spray_input.cpp`](../src/io_spray_input.cpp) | 从机理、液体性质和参考潜热生成两种算法共用的液体文件。 | [`prepare_spray`](../src/io_spray_input.cpp#L110) |
+| [`src/spray_feed_detail.hpp`](../src/spray_feed_detail.hpp) | 把喷射几何和实际质量流量转换为液滴包参数。 | [`make_injector`](../src/spray_feed_detail.hpp#L28) |
 | [`src/io_spray_rows_detail.hpp`](../src/io_spray_rows_detail.hpp) | 将已接受的喷射器计数和液滴状态按相同列写入分区文件。 | [`SprayTables`](../src/io_spray_rows_detail.hpp#L14) |
 | [`src/spray_cell.cpp`](../src/spray_cell.cpp) | 把已恢复的单元载气状态交给共用气膜模型和液滴积分器。 | [`advance_cell_film`](../src/spray_cell.cpp#L58) |
 | [`src/mesh_plane_detail.hpp`](../src/mesh_plane_detail.hpp) | 按两端一致的节点精度查找直角网格面。 | [`mesh_plane`](../src/mesh_plane_detail.hpp#L14) |

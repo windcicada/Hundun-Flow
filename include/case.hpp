@@ -192,16 +192,32 @@ struct ReactionSpec {
   bool mass_tolerances{}; // Explicit ESF CN error control in Y, independent of closure.
 };
 
+// A ring has one mass meter. Use a uniform distribution (count and
+// radial reference) or a measured table ordered by site id.
+struct SprayInjectionSite {
+  std::uint64_t id{};
+  Real3 position_m{};
+};
+
+struct SprayRingSpec {
+  double radius_m{};
+  std::uint32_t count{};
+  Real3 reference{};
+  double position_tolerance_m{};
+  std::vector<SprayInjectionSite> sites;
+};
+
 struct SprayInjectionSpec {
   std::uint64_t id{};
   Real3 origin_m{};
   Real3 axis{1.0, 0.0, 0.0};
-  double cone_half_angle_rad{}; // zero is a point injector
+  double cone_half_angle_rad{}; // filled cone at a point, fixed polar angle on a ring
   double speed_m_per_s{};
   double mass_flow_rate_kg_per_s{};
   double represented_mass_per_parcel_kg{};
   double droplet_diameter_m{};
   double temperature_k{};
+  std::optional<SprayRingSpec> ring;
 };
 
 enum class SprayBreakupModel : std::uint8_t { none, tab, stochastic_sgs };

@@ -132,26 +132,28 @@ Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec
     return status;
   spray::detail::LiquidPropertyService liquid(&asset_.pack, 1);
   for (const auto &input : spec_.injectors) {
-    spray::detail::ParcelLocation location;
-    const spray::Vector3 position{input.origin_m.x, input.origin_m.y,
-                                  input.origin_m.z};
-    status = gas_.locate(position, {0, 1, 1}, location);
-    if (!status)
-      return status;
-    if (location.owner_rank != rank)
-      continue;
-    if (domain.region.size && !surface_) {
-      const auto size = geometry.global_cells();
-      const auto id = location.global_cell;
-      const auto row = id / size.x;
-      const int x = int(id % size.x) - patch.begin.x;
-      const int y = int(row % size.y) - patch.begin.y;
-      const int z = int(row / size.y) - patch.begin.z;
-      if (x < 0 || y < 0 || z < 0 || x >= patch.cells.x ||
-          y >= patch.cells.y || z >= patch.cells.z ||
-          domain.region.data[x + std::size_t(patch.cells.x) *
-                                   (y + std::size_t(patch.cells.y) * z)] != 1)
-        return invalid();
+    spray::detail::ParcelLocation location{};
+    if (!input.ring) {
+      const spray::Vector3 position{input.origin_m.x, input.origin_m.y,
+                                    input.origin_m.z};
+      status = gas_.locate(position, {0, 1, 1}, location);
+      if (!status)
+        return status;
+      if (location.owner_rank != rank)
+        continue;
+      if (domain.region.size && !surface_) {
+        const auto size = geometry.global_cells();
+        const auto id = location.global_cell;
+        const auto row = id / size.x;
+        const int x = int(id % size.x) - patch.begin.x;
+        const int y = int(row % size.y) - patch.begin.y;
+        const int z = int(row / size.y) - patch.begin.z;
+        if (x < 0 || y < 0 || z < 0 || x >= patch.cells.x ||
+            y >= patch.cells.y || z >= patch.cells.z ||
+            domain.region.data[x + std::size_t(patch.cells.x) *
+                                     (y + std::size_t(patch.cells.y) * z)] != 1)
+          return invalid();
+      }
     }
     const auto properties = liquid.evaluate(
         {asset_.pack.material_fingerprint, input.temperature_k});
@@ -161,13 +163,37 @@ Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec
     const auto injection=make_injector(input, spec_.seed,
         properties.properties.density_kg_per_m3, asset_.pack.material_fingerprint,
         location.global_cell);
-    status = injector->reserve(spec_.maximum_local_parcels);
-    if (status)
+    if (input.ring) {
+      // A ring can surround a solid. Only its actual sites require gas.
+      const auto grid = patch.process_grid;
+      if (!ring_)
+        ring_ = std::make_unique<spray::detail::RingDispatch>(
+            gas_, rank, grid.x * grid.y * grid.z);
+      const auto &r = *input.ring;
+      const auto count = r.sites.empty() ? r.count : r.sites.size();
+      if (count > (maximum_bytes_ - local_bytes_) / sizeof(spray::detail::RingSample))
+        return {StatusCode::allocation_failure, 10342};
+      local_bytes_ += r.sites.capacity() * sizeof(SprayInjectionSite);
+      status = ring_->bind(*injector, injection, spray_sites(input), {0, 1, 1});
+      if (!status) return status;
+      if (!injector->configured()) continue;
+      local_bytes_ += injector->site_bytes();
+      if (local_bytes_ > maximum_bytes_)
+        return {StatusCode::allocation_failure, 10342};
+    } else {
       status = injector->configure(injection);
+    }
+    if (status)
+      status = injector->reserve(spec_.maximum_local_parcels);
     if (!status)
       return status;
     injector_views_.push_back(injector.get());
     injectors_.push_back(std::move(injector));
+  }
+  if (ring_) {
+    local_bytes_ += sizeof(*ring_) + ring_->owned_bytes();
+    if (local_bytes_ > maximum_bytes_)
+      return {StatusCode::allocation_failure, 10342};
   }
   PlanFingerprint identity =
       (domain.identity ^ UINT64_C(0x5350524159000001)) *
@@ -196,7 +222,7 @@ Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec
       spec_.evaporation, transport_.get());
   if (!film_->compatible()) return invalid();
   advance_ =
-      std::make_unique<ProductParcelAdvance>(gas_, events_, asset_, *film_);
+      std::make_unique<ProductParcelAdvance>(gas_, events_, asset_, *film_, ring_.get());
   halo_views_.resize(ns + 2);
   species_views_.resize(ns - 1);
   const auto n = geometry.global_cells();
@@ -378,7 +404,8 @@ ProductSpray::configure_collective(MPI_Comm comm,
     if (status) {
       Status local;
       for (const auto &input : spec_.injectors) {
-        // Raw ownership was checked on every rank before the mask existed.
+        if (input.ring) continue;
+      // Raw ownership was checked on every rank before the mask existed.
         // Only this rank's injector locations can read its sealed mask fringe.
         const auto raw = spray::detail::build_parcel_grid_coupling_stencil(
             *geometry_, patch_,
@@ -398,6 +425,9 @@ ProductSpray::configure_collective(MPI_Comm comm,
       status = agree(local);
     }
   }
+  // Every owner validates its own sites once, with the physical mask
+  // installed. A failed site invalidates the same plan on all ranks.
+  if (status && ring_) status = agree(ring_->seal({0, 1, 1}));
   if (status)
     status = restore_migration_.configure(comm, geometry_->global_cells(),
                                           patch_, np, ns);

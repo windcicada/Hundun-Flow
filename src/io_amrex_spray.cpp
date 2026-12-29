@@ -40,6 +40,8 @@ bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
   plan.liquid_file=std::filesystem::path(*file);
   plan.liquid_fingerprint=yyjson_get_uint(fingerprint);
   if(!valid_spray_spec(plan)) return false;
+  // The hierarchy uses its own point injection and patch counters.
+  for (const auto& j : plan.injectors) if (j.ring) return false;
   const auto path=dir/plan.liquid_file;
   if(!std::filesystem::is_regular_file(std::filesystem::symlink_status(path))) return false;
   const auto result=load_liquid_asset(path,plan.liquid_fingerprint,*phase.identity,

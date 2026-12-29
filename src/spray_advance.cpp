@@ -195,11 +195,11 @@ Status ProductParcelAdvance::inventory(const spray::SprayParcelState &p,
   return ledger(delta, {p, 0, 0, 0}, revision,
                 portable::ExchangeChannel::external, UINT64_MAX - 1);
 }
-Status ProductParcelAdvance::move() noexcept {
+Status ProductParcelAdvance::move(const spray::detail::ParcelLocationProvider &location) noexcept {
   Status status;
   for (auto &value : next_) {
     spray::detail::ParcelLocation located;
-    status = gas_.locate(value.parcel.position_m, revision_, located);
+    status = location.locate(value.parcel.position_m, revision_, located);
     if (!status)
       break;
     value.parcel.owner_global_cell = located.global_cell;
@@ -208,7 +208,7 @@ Status ProductParcelAdvance::move() noexcept {
   if (!status)
     return status;
   spray::detail::ParcelMigrationReport report;
-  status = migration_.prepare_checked({next_.data(), next_.size()}, gas_,
+  status = migration_.prepare_checked({next_.data(), next_.size()}, location,
                                       revision_, report);
   if (!status)
     return status;
@@ -531,8 +531,9 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
   status = agree(local);
   if (!status)
     return fail(status);
-  // This initial checked migration audits IDs before any trajectory work.
-  status = move();
+  // An injector may own points beyond its gas halo. Use the sealed
+  // destinations in both the first lookup and its checked migration.
+  status = move(injection_);
   if (!status)
     return fail(status);
   for (const auto &p : current_)
@@ -566,7 +567,7 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
         return fail(status);
       dt /= 2;
     }
-    status = move();
+    status = move(gas_);
     if (!status)
       return fail(status);
     elapsed += dt;
@@ -574,7 +575,7 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
   }
   if (sgs_enabled_) {
     status = agree(sgs_step(revision, duration));
-    if (status) status = move();
+    if (status) status = move(gas_);
     if (!status) return fail(status);
   }
   auto routed = route_.prepare(revision, ids_.data(), ids_.size());

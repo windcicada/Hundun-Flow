@@ -250,6 +250,16 @@ void write_common(const Setup& s,const Path& staging) {
         <<R"(,"reference_k":)"<<liquid.reference_k
         <<R"(,"liquid_enthalpy_j_kg":)"<<liquid.liquid_enthalpy
         <<R"(,"injectors":)"<<liquid.plan.injectors.size();
+    bool first_ring=true;
+    for(const auto& j:liquid.plan.injectors) if(j.ring) {
+      const auto& r=*j.ring;
+      meta<<(first_ring?R"(,"rings":[)":",")<<R"({"injector":)"<<j.id
+          <<R"(,"sites":)"<<(r.sites.empty()?r.count:r.sites.size())
+          <<R"(,"anchor_id":)"<<(r.sites.empty()?1:r.sites.front().id)
+          <<R"(,"radius_m":)"<<r.radius_m<<R"(,"mass_flow_rate_kg_per_s":)"<<j.mass_flow_rate_kg_per_s<<'}';
+      first_ring=false;
+    }
+    if(!first_ring) meta<<']';
     if(s.gas.reacting())
       meta<<R"(,"combustible":)"<<(liquid.combustible?"true":"false");
     meta<<'}';

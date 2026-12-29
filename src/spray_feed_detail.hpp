@@ -6,6 +6,22 @@
 #include <cmath>
 
 namespace hundun::detail {
+inline std::vector<spray::detail::RingSample> spray_sites(const SprayInjectionSpec& j) {
+  if (!j.ring) return {};
+  const auto& r = *j.ring;
+  const spray::detail::SprayRing nozzle{
+      {j.origin_m.x,j.origin_m.y,j.origin_m.z}, {j.axis.x,j.axis.y,j.axis.z},
+      r.radius_m,j.cone_half_angle_rad,j.speed_m_per_s};
+  if (r.sites.empty())
+    return spray::detail::uniform_ring(nozzle,
+        {r.reference.x,r.reference.y,r.reference.z},r.count);
+  std::vector<spray::detail::RingSite> sites;
+  sites.reserve(r.sites.size());
+  for (const auto& s : r.sites)
+    sites.push_back({s.id,{s.position_m.x,s.position_m.y,s.position_m.z}});
+  return spray::detail::ring_samples(nozzle,sites,r.position_tolerance_m);
+}
+
 
 // Parcel identity and the mass quantum are properties of the injector.
 // Mesh ownership is supplied by the caller, never used as a random address.

@@ -17,8 +17,9 @@ public:
   using Injector = spray::detail::DeterministicInjector;
   ProductParcelAdvance(ProductParcelGas &gas, ProductParcelGeometry &geometry,
                        const spray::detail::LiquidAsset &asset,
-                       spray::detail::FilmEnvironmentBridge &film)
-      : gas_(gas), events_(geometry), asset_(asset), film_(film),
+                       spray::detail::FilmEnvironmentBridge &film,
+                       const spray::detail::ParcelLocationProvider *injection = nullptr)
+      : gas_(gas), injection_(injection ? *injection : gas), events_(geometry), asset_(asset), film_(film),
         interval_(film), thick_interval_(film), tab_(film), breakup_(film, 2) {}
   Status configure(MPI_Comm, const CartesianGeometryPlan &, MeshPatch,
                    const SpraySpec &, std::uint64_t maximum_bytes) noexcept;
@@ -49,7 +50,7 @@ private:
     double start{}, duration{};
   };
   Status agree(Status) noexcept;
-  Status move() noexcept;
+  Status move(const spray::detail::ParcelLocationProvider &) noexcept;
   Status wave(portable::Revision, double start, double duration,
               std::uint32_t index) noexcept;
   Status sgs_step(portable::Revision, double duration) noexcept;
@@ -61,6 +62,7 @@ private:
                 portable::Revision, portable::ExchangeChannel,
                 std::uint64_t ordinal) noexcept;
   ProductParcelGas &gas_;
+  const spray::detail::ParcelLocationProvider &injection_;
   ProductParcelGeometry &events_;
   const spray::detail::LiquidAsset &asset_;
   spray::detail::FilmEnvironmentBridge &film_;
