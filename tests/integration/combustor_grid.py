@@ -55,7 +55,31 @@ def make_grid(folder):
     return nodes, fluid, pilot[0], patch*fluid
 
 
+def verify_masked_windows(adapter):
+    sys.path.insert(0, str(adapter.resolve().parent))
+    try:
+        from combustor_mesh import masked_windows, rectangles
+    finally:
+        sys.path.pop(0)
+
+    # Two perforated feed plates. One isolated open face belongs to the
+    # parent gas, so a bounding box alone would silently change the supply.
+    i, j = np.indices((32, 34))
+    wet = (i + j) % 2 == 0
+    labels = np.where(wet, np.where(i < 16, 17, 29), 0)
+    labels[6, 8] = 0
+    assert rectangles(labels) is None and rectangles(labels.T) is None
+    windows = masked_windows(labels, wet)
+    assert windows and len(windows) <= 256
+    output = np.zeros_like(labels)
+    for i, j, m, n, zone in windows:
+        assert not output[i:m, j:n].any() and wet[i:m, j:n].any()
+        output[i:m, j:n] = zone
+    np.testing.assert_array_equal(output[wet], labels[wet])
+
+
 def main(exe, folder, mechanism, adapter, mass_flow=False):
+    verify_masked_windows(adapter)
     folder.mkdir()
     shutil.copyfile(mechanism, folder / "gas.yaml")
     nodes, fluid, pilot, labels = make_grid(folder)

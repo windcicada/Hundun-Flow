@@ -68,6 +68,50 @@ def rectangles(labels):
     return windows
 
 
+def masked_windows(labels, fluid):
+    """Partition only exposed faces. Rectangles may span solid cells."""
+    if not labels.any():
+        return []
+    rows, cols = labels.shape
+    pending = [(0, 0, rows, cols)]
+    result = []
+    while pending:
+        i, j, m, n = pending.pop()
+        tile = labels[i:m, j:n]
+        x, y = np.nonzero(tile)
+        # Only split between occupied rows/columns, leaving both pieces nonempty.
+        ids, group = np.unique(tile[x, y], return_inverse=True)
+        m, n = i + int(x.max()) + 1, j + int(y.max()) + 1
+        i, j = i + int(x.min()), j + int(y.min())
+        if len(ids) == 1 and int(np.count_nonzero(fluid[i:m, j:n])) == len(x):
+            result.append([i, j, m, n, int(ids[0])])
+            continue
+        if len(result) + len(pending) + 2 > 256:
+            return None
+
+        # Prefer cutting through the fewest zones, breaking ties by balance.
+        options = []
+        for axis, coord in enumerate((x, y)):
+            if coord.min() == coord.max():
+                continue
+            local = coord - coord.min()
+            size = int(local.max()) + 1
+            lo, hi = np.full(len(ids), size), np.zeros(len(ids), dtype=int)
+            np.minimum.at(lo, group, local)
+            np.maximum.at(hi, group, local)
+            split = np.cumsum(np.bincount(lo, minlength=size) - np.bincount(hi, minlength=size))[:-1]
+            weight = np.cumsum(np.bincount(local))[:-1]
+            balance = np.abs(2 * weight - len(x))
+            pos = np.lexsort((balance, split))[0]
+            options.append((split[pos], balance[pos], -size, axis, int(pos) + 1))
+        _, _, _, axis, cut = min(options)
+        if axis == 0:
+            pending.extend([(i + cut, j, m, n), (i, j, i + cut, n)])
+        else:
+            pending.extend([(i, j + cut, m, n), (i, j, m, j + cut)])
+    return result
+
+
 def zone_labels(mesh, fluid, zones, side=None, surface=None):
     label = side or "initial_zones"
     if (not isinstance(zones, dict) or set(zones) != {"cell_field", "states"} or
@@ -145,7 +189,7 @@ def initial_regions(mesh, fluid, zones):
             for lo, hi, code in best]
 
 
-def inlet_windows(mesh, fluid, side, zones, surface=None):
+def inlet_windows(mesh, fluid, side, zones, surface=None, compact=False):
     nodes = mesh.nodes
     d = "xyz".index(side[0])
     labels, states = zone_labels(mesh, fluid, zones, side, surface)
@@ -156,8 +200,14 @@ def inlet_windows(mesh, fluid, side, zones, surface=None):
         candidates.append(normal)
     if rotated:
         candidates.append([(j, i, n, m, q) for i, j, m, n, q in rotated])
+    if fluid is not None and (compact or not candidates):
+        plane = np.moveaxis(fluid, d, 0)[0 if side[1] == "-" else -1]
+        if not plane.all():
+            packed = masked_windows(labels, plane)
+            if packed:
+                candidates.append(packed)
     if not candidates:
-        raise ValueError(f"{side}: more than 256 rectangular patches are needed")
+        raise ValueError(f"{side}: cannot partition the open inlet into at most 256 windows")
     a, b = (ax for k, ax in enumerate(nodes) if k != d)
     patches = []
     for i, j, m, n, q in min(candidates, key=len):
@@ -259,7 +309,7 @@ def adapt(source, folder, preview=False):
             raise ValueError("initial_zones needs mesh-defined regions and solids")
         case["initial_regions"] = initial_regions(mesh, fluid, case.pop("initial_zones"))
         print("VTK initial boxes", len(case["initial_regions"]), flush=True)
-    total = 0
+    total, inputs = 0, {}
     for side, rule in case["boundaries"].items():
         if "zones" in rule:
             if (side not in ("x-", "x+", "y-", "y+", "z-", "z+") or
@@ -267,8 +317,16 @@ def adapt(source, folder, preview=False):
                 raise ValueError(f"{side}: only inlet faces without manual patches accept zones")
             # With Cartesian embedding the verified tags are already on the image.
             direct = None if report else surfaces.get(side)
-            rule["patches"] = inlet_windows(mesh, fluid, side, rule.pop("zones"), direct)
+            inputs[side] = (rule.pop("zones"), direct)
+            rule["patches"] = inlet_windows(mesh, fluid, side, *inputs[side])
         total += len(rule.get("patches", []))
+    # Keep established window IDs when the original sweeps already fit.
+    if total > 256 and fluid is not None:
+        for side, args in inputs.items():
+            rule = case["boundaries"][side]
+            packed = inlet_windows(mesh, fluid, side, *args, compact=True)
+            total += len(packed) - len(rule["patches"])
+            rule["patches"] = packed
     if total > 256:
         raise ValueError(f"setup requires {total} windows, both solvers support up to 256")
     mech = case["mechanism"]
