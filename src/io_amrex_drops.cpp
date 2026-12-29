@@ -157,6 +157,16 @@ void GasHierarchy::spray_report(std::vector<double>& source,std::string& totals,
   }
   for(auto& row:b) ax::ParallelDescriptor::ReduceRealSum(row.data(),5);
   ax::ParallelDescriptor::ReduceRealSum(counts,8);
+  if(cfg.tab && cfg.film && run.trace) {
+    const auto& b=spray.conversion;
+    double work[]={double(b.event_count),b.surface_increase_j,b.bulk_kinetic_increase_j,
+                   b.deformation_consumed_j,b.residual_j};
+    ax::ParallelDescriptor::ReduceRealSum(work,5);
+    if(!run.rank && work[0]>0.)
+      std::fprintf(stderr,"AMR breakup step=%llu events=%.0f surface_J=%.16g kinetic_J=%.16g "
+                   "deformation_J=%.16g residual_J=%.16g\n",
+                   static_cast<unsigned long long>(step),work[0],work[1],work[2],work[3],work[4]);
+  }
   if(run.rank) return;
   source.resize(width);
   for(int k=0;k<5;++k) source[k]=b[4][k];

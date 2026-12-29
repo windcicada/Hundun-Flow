@@ -26,7 +26,7 @@ def check_pdf(live, resumed):
     assert all(int(x["unresolved"]) == 0 and float(x["root_error"]) < 1e-11 for x in samples)
 
 
-def mist(deck):
+def mist(deck, tab=False):
     # The first regrid refines 24--26 mm across the injection point.
     deck["spray"] = dict(
         grid="amr", evaporation="abramzon_sirignano", seed=42,
@@ -38,9 +38,13 @@ def mist(deck):
                         cone_half_angle_rad=0., speed_m_per_s=30., mass_flow_rate_kg_per_s=8.e-6,
                         represented_mass_per_parcel_kg=5.e-13, droplet_diameter_m=8.e-6,
                         temperature_k=320.)])
+    if tab:
+        deck["spray"].update(breakup="tab", maximum_local_segments=8192)
+        nozzle = deck["spray"]["injectors"][0]
+        nozzle.update(origin_m=[.0256, .00125, .00125], speed_m_per_s=790.)
 
 
-def check_drops(live, resumed):
+def check_drops(live, resumed, tab=False):
     history = table(live / "spray.csv")
     assert history[20:] == table(resumed / "spray.csv")
     mass = [r for r in history if r["quantity"] == "density"]
@@ -48,6 +52,19 @@ def check_drops(live, resumed):
     assert int(mass[4]["fine"]) == int(mass[4]["parcels"]) > 0
     assert 0 < int(mass[-1]["fine"]) < int(mass[-1]["parcels"])
     assert int(mass[-1]["migrations"]) and float(mass[-1]["to_gas"]) > 0
+    if tab:
+        rows = [r for rank in range(2) for r in table(live / f"drops8_{rank}.csv")]
+        assert len({(r["id_high"], r["id_low"]) for r in rows}) == len(rows)
+        daughters = [r for r in rows if int(r["generation"]) == 1]
+        assert len(daughters) == 2 * int(mass[-1]["split"]) > 0
+        # Children have left the protected strip. They retain the age of
+        # their parent, including the fraction of the step after breakup.
+        start = [0.] + [float(r["time_s"]) for r in mass[:-1]]
+        for child in daughters:
+            assert int(child["level"]) == 0 and float(child["x_m"]) >= .026
+            assert abs(float(child["deformation"])) > 1.e-15
+            born = float(mass[-1]["time_s"]) - float(child["age_s"])
+            assert min(abs(t - born) for t in start) < 1.e-18
     for r in history:
         tol = 1.e-15 if r["quantity"] == "energy" else 1.e-20
         assert abs(float(r["total_error"])) < tol
@@ -57,7 +74,7 @@ def check_drops(live, resumed):
             assert table(live / path) == table(resumed / path)
 
 
-def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=False, spray=False):
+def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=False, spray=False, tab=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     deck = inputs(solver, "hydrogen.yaml")
@@ -82,7 +99,7 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
                        fine=[dict(lo_m=[lo/1000, 0, 0], hi_m=[hi/1000, .004, .004], keep=True)
                              for lo, hi in strips])
     if spray:
-        mist(deck)
+        mist(deck, tab)
     if thermal:
         deck["amr"]["thermal_moment"] = True
     (work / "setup.json").write_text(json.dumps(deck))
@@ -112,7 +129,7 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
            "--output-interval", "4", "--restart-interval", "4",
            *(["--diagnostics-interval", "1"] if solver == "pressure" else []))
     if spray:
-        check_drops(live, resumed)
+        check_drops(live, resumed, tab)
     if pdf:
         check_pdf(live, resumed)
     if solver == "pressure":
@@ -165,7 +182,10 @@ if __name__ == "__main__":
     parser.add_argument("--pdf", action="store_true", help="include LES and four dynamic TCR samples")
     parser.add_argument("--thermal", action="store_true", help="transport signed thermal energy")
     parser.add_argument("--spray", action="store_true", help="test point spray through a regrid")
+    parser.add_argument("--tab", action="store_true", help="include TAB breakup of the spray")
     args = parser.parse_args()
+    if args.tab:
+        args.spray = True
     if args.spray and (args.thermal or not args.pdf):
         parser.error("--spray requires --pdf and a single-temperature carrier")
-    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.solver, args.pdf, args.thermal, args.spray)
+    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.solver, args.pdf, args.thermal, args.spray, args.tab)

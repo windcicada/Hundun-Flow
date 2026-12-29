@@ -133,6 +133,8 @@ void material(Value v,const Setup& s,SprayInput& input,
   correlation(asset,input,v,"heat_capacity_j_kg_k","cp","kerosene_cp_v1");
   asset<<"\nlatent enthalpy_gap "<<ref<<' '<<latent<<" 0 0 0";
   correlation(asset,input,v,"tension_n_m","surface_tension");
+  if(!input.fixed && input.plan.breakup==SprayBreakupModel::tab)
+    input.tension=property(v,"tension_n_m");
   correlation(asset,input,v,"viscosity_pa_s","viscosity");
   auto* saturation=yyjson_obj_get(v,"saturation_pa");
   if(yyjson_is_num(saturation)) {
@@ -188,7 +190,9 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
   auto& plan=input.plan;
   if(yyjson_obj_get(root,"breakup")) {
     const auto mode=string_value(root,"breakup");
-    check(mode=="none" || (s.blocks && mode=="tab"),"unsupported spray breakup for this mesh");
+    const bool hierarchy_film=!input.fixed && input.evaporation=="abramzon_sirignano";
+    check(mode=="none" || (mode=="tab" && (s.blocks || hierarchy_film)),
+          "breakup requires a partitioned block or a hierarchy with abramzon_sirignano");
     if(mode=="tab") plan.breakup=SprayBreakupModel::tab;
   }
   auto* seed=yyjson_obj_get(root,"seed");
@@ -240,10 +244,10 @@ void write_spray_input(std::ostream& out,const Setup& s) {
        <<R"(,"minimum_substep_s":)"<<plan.minimum_substep_s
        <<R"(,"relative_tolerance":)"<<plan.relative_tolerance
        <<R"(,"evaporation":"abramzon_sirignano")";
-  if(input.fixed)
+  if(input.fixed || plan.breakup==SprayBreakupModel::tab)
     out<<R"(,"maximum_local_segments":)"<<plan.maximum_local_segments
        <<R"(,"breakup":)"<<quote(plan.breakup==SprayBreakupModel::tab ? "tab" : "none");
-  else out<<R"(,"max_cfl":)"<<input.max_cfl;
+  if(!input.fixed) out<<R"(,"max_cfl":)"<<input.max_cfl;
   out<<R"(,"injectors":[)";
   for(std::size_t i=0;i<plan.injectors.size();++i) {
     const auto& j=plan.injectors[i];

@@ -313,6 +313,7 @@ class GasHierarchy final : public ax::AmrCore {
     std::vector<GasDrop> parcels;
     std::vector<spray::detail::InjectorCommittedState> counters;
     std::array<DropBalance,5> log{};
+    portable::BreakupEnergyLedger conversion{}; // accepted step only
     std::uint64_t processed{},split{},terminal{},injected{},departed{},migrated{};
     DropBalance& operator[](Pool key) {return log[int(key)];}
   };

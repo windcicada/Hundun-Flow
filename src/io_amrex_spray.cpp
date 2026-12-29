@@ -17,11 +17,18 @@ bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
   const auto phase=c.mechanism.phase_view();
   if(!only_keys(o,{"liquid_file","liquid_fingerprint","maximum_local_parcels",
         "seed","injectors","max_cfl","evaporation","maximum_substep_s",
-        "minimum_substep_s","relative_tolerance"}) || c.phase.empty() || !c.grid.transport ||
+        "minimum_substep_s","relative_tolerance","breakup","maximum_local_segments"}) || c.phase.empty() || !c.grid.transport ||
       !phase) return false;
 
   auto& a=c.amr.spray;
   SpraySpec plan;
+  if(yyjson_obj_get(o,"breakup")) {
+    if(!film || string_value(o,"breakup")!="tab" ||
+       !parse_uint32(yyjson_obj_get(o,"maximum_local_segments"),plan.maximum_local_segments))
+      return false;
+    plan.breakup=SprayBreakupModel::tab;
+    a.tab=true;
+  } else if(yyjson_obj_get(o,"maximum_local_segments")) return false;
   if(film) {
     if(string_value(o,"evaporation")!="abramzon_sirignano" ||
        !finite_real(yyjson_obj_get(o,"maximum_substep_s"),plan.maximum_substep_s) ||

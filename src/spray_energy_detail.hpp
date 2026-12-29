@@ -2,6 +2,7 @@
 #pragma once
 #include "spray.hpp"
 #include "spray_parcel_detail.hpp"
+#include "spray_exchange_batch_detail.hpp"
 #include "evap_heat_detail.hpp"
 #include <filesystem>
 #include <memory>
@@ -59,6 +60,9 @@ struct DropResult {
   std::vector<GasDrop> active;
   DropBalance gas{};
   double reach[3]{};
+  // These accumulate over one trial, and are discarded on retry.
+  std::size_t segments{}, evaporated{};
+  portable::BreakupEnergyLedger conversion{};
 };
 void bind_cell_film(GasCase&, const SpraySpec&, const spray::detail::LiquidAsset&);
 bool advance_cell_film(FilmCell&,const GasCase&,const GasDrop&,const GasRecovery&,

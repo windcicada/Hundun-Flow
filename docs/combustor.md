@@ -1521,7 +1521,7 @@ python3 -B tools/combustor_fields.py chamber continued --step 2 \
 
 ## 单组分液体和喷射器
 
-把 `spray` 加入根对象即可使用按质量流量注入的液滴包。若两端需要相同的液滴轨迹处理，在 `spray` 中写 `"grid":"fixed"`，删除 `block_cells` 和 `max_cfl`。不设 `amr` 的压力基以及带整格壁面的密度基仍采用固定网格。若同时设置根对象 `amr`、`pressure.time_integrator="gkc"` 和 `spray.grid="amr"`，压力基和密度基在均匀直角网格上使用同一个分层喷雾实现。原有不带标记且未指定 `grid` 的密度基喷雾和显式 `"grid":"amr"` 保留分层算法，要求 `HUNDUN_ENABLE_AMREX=ON`，没有 `amr` 设置时生成单层均匀网格。两个路径都使用同一个质量计数器算法、随机地址和机理焓基准。新输入的 `evaporation` 默认取 `abramzon_sirignano`，两端共用气膜物性、受热和蒸发、自适应液滴步进。此入口不启用破碎，原有密度基的初始液滴和圆盘喷射器、压力基的其他喷雾选项继续由各自原生输入控制。
+把 `spray` 加入根对象即可使用按质量流量注入的液滴包。若两端需要相同的液滴轨迹处理，在 `spray` 中写 `"grid":"fixed"`，删除 `block_cells` 和 `max_cfl`。不设 `amr` 的压力基以及带整格壁面的密度基仍采用固定网格。若同时设置根对象 `amr`、`pressure.time_integrator="gkc"` 和 `spray.grid="amr"`，压力基和密度基在均匀直角网格上使用同一个分层喷雾实现。原有不带标记且未指定 `grid` 的密度基喷雾和显式 `"grid":"amr"` 保留分层算法，要求 `HUNDUN_ENABLE_AMREX=ON`，没有 `amr` 设置时生成单层均匀网格。两个路径都使用同一个质量计数器算法、随机地址和机理焓基准。新输入的 `evaporation` 默认取 `abramzon_sirignano`，两端共用气膜物性、受热和蒸发、自适应液滴步进。默认不启用破碎。分层点喷嘴可选 `"breakup":"tab"`，需同时采用 `abramzon_sirignano` 蒸发模型。原有密度基的初始液滴和圆盘喷射器、压力基的其他喷雾选项继续由各自原生输入控制。
 
 ### 固定网格的环形喷嘴
 
@@ -1604,7 +1604,11 @@ T、ρₗ、P 分别以 K、kg/m³、Pa 计。系数按相应单位填写。材�
 
 采用分层点喷嘴时，每次尝试仅对输运后的气相送入一次液滴库存差。各随机场共享此增量，保留相对均值的广延偏差。接受后再按新层级迁移。用于验证此路径的 `tests/integration/combustor_adapt.py --solver pressure --pdf --spray` 使用水滴与氢气反应流，覆盖自动重划和原生恢复。当前组合不支持热力学矩、环形多喷点、按粒数分布和温变液体物性。
 
-对分层原生输出，`combustor_fields.py` 同时给出 `--spray-run`、`--exchange-run` 和 `--balance-from` 即可按两个存档时刻核对喷嘴、蒸发、壁面和逸出。分层 `spray.csv` 通道是累计值，按两个时刻之差计入。液相总能通道 `energy_j` 合计焓与动能。壁冲量按液相向外传递为正。
+对分层原生输出，`combustor_fields.py` 同时给出 `--spray-run`、`--exchange-run` 和 `--balance-from` 即可按两个存档时刻核对喷嘴、蒸发、壁面和逸出。分层 `spray.csv` 通道是累计值，按两个时刻之差计入。壁冲量按液相向外传递为正。
+
+分层点喷嘴启用 TAB 后，载气取出发格的本步状态。程序定位破碎时刻，并用余下时间推进两支子滴。各子滴继承母滴已飞行的时间，获得独立 ID，重新开始形变。落点、周期穿越、出域和壁面反射仍在步末处理。飞行受液滴 CFL、`maximum_local_segments` 与 `maximum_local_parcels` 约束。这一离散不能解析同一气相步内多个网格中的变动载气。
+
+`energy_j` 在液相焓与动能之外，还计入 TAB 的表面和变形储能。气相取得原始液滴与全部末态子滴的能量差，破碎时的转换只在液相内部核对。开启 `--trace-stages` 在输出步查看 `AMR breakup`，其中 `surface_J` 为表面能增量，`kinetic_J` 为动能增量，`deformation_J` 为消耗的变形能。`combustor_fields.py` 根据液滴质量、直径、重数、形变及变化率独立计算步末储能。可在上面的重划检查中用 `--pdf --tab` 代替 `--pdf --spray`。
 
 压力基和密度基的 AMReX 原始场均为 `plt步号`。运行以下命令生成独立 VisIt 目录，再用同一个气相读取脚本。投影仅供分析，续算必须用原生 `Restart`。
 

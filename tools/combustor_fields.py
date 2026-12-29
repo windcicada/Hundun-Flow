@@ -260,7 +260,8 @@ def spray_balance(run, first, last, before, after, phase):
         if c.startswith("p"):
             return a["momentum_kg_m_s"]["xyz".index(c[1])]
         if c == "energy_j":
-            return a["enthalpy_j"] + a["kinetic_j"]
+            return math.fsum((a["enthalpy_j"], a["kinetic_j"], a.get("surface_j", 0.),
+                              a.get("deformation_j", 0.)))
         return a[c]
     def defect(c):
         return math.fsum([content(after, c), -content(before, c), sums["gas"][c],
@@ -284,11 +285,13 @@ def spray_balance(run, first, last, before, after, phase):
     return result
 
 
-def spray_inventory(run, step, time, expected_injectors, ranks=None, number_distributions=()):
+def spray_inventory(run, step, time, expected_injectors, ranks=None, number_distributions=(),
+                    tab_tension=None):
     """Read native accepted-state tables, even if the plotted grid was repartitioned."""
     feeds = {}
     sampled = {str(d["injector"]): d for d in number_distributions}
     liquid = heat = kinetic = 0.
+    surface = deformation = 0.
     momentum = [0., 0., 0.]
     count = 0
     native = re.compile(rf"feeds{step}_(\d+)\.csv")
@@ -327,6 +330,15 @@ def spray_inventory(run, step, time, expected_injectors, ranks=None, number_dist
                 mass = float(row["mass_kg"]) * float(row["multiplicity"])
                 if int(row["rank"]) != rank or not mass > 0. or not float(row["temperature_k"]) > 0.:
                     raise ValueError("invalid liquid inventory")
+                if tab_tension is not None:
+                    # A TAB parent stores oscillator energy before converting
+                    # it to child surface area and kinetic energy at the split.
+                    radius = .5 * float(row["diameter_m"])
+                    area = 4 * math.pi * radius**2 * float(row["multiplicity"])
+                    stiffness = (32./3.) * math.pi * tab_tension / float(row["mass_kg"])
+                    surface += area * tab_tension
+                    deformation += .5 * mass * radius**2 * (
+                        float(row["rate_s"])**2 + stiffness * float(row["deformation"])**2)
                 count += 1
                 liquid += mass
                 heat += mass * float(row["enthalpy_j_kg"])
@@ -340,6 +352,8 @@ def spray_inventory(run, step, time, expected_injectors, ranks=None, number_dist
                    injected_kg=math.fsum(v["injected_kg"] for v in feeds.values()),
                    residual_kg=math.fsum(v["residual_kg"] for v in feeds.values()),
                    liquid_kg=liquid, enthalpy_j=heat, kinetic_j=kinetic, momentum_kg_m_s=momentum)
+    if tab_tension is not None:
+        summary.update(surface_j=surface, deformation_j=deformation)
     if ranks is not None and any(run.glob(f"exchange{step}_*.csv")):
         summary["last_step_exchange"] = spray_channels(run, step, ranks, time)
     if ranks is None:
@@ -765,8 +779,10 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
             raise ValueError("no liquid in this case")
         ranks = len(paths) if meta.get("field_output") == "visit" or enthalpy_state(meta) else None
         numbered = meta["spray"].get("number_distributions", ())
+        tension = (meta["spray"]["tension_n_m"] if ranks is None and
+                   meta["spray"].get("breakup") == "tab" else None)
         spray = summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"],
-                                                   ranks, numbered)
+                                                   ranks, numbered, tension)
         if balance_from is not None and ("last_step_exchange" in spray or "cumulative_exchange" in spray):
             source = spray_run if balance_run is None else balance_run
             if balance_from == 0 and "initial_inventory" in summary:
@@ -777,7 +793,7 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
                               kinetic_j=0., injected_kg=0.)
             else:
                 before = spray_inventory(source, balance_from, earlier["time_s"],
-                                         meta["spray"]["injectors"], ranks, numbered)
+                                         meta["spray"]["injectors"], ranks, numbered, tension)
             phase = summary["exchange"]["vapor"]["transfer_kg"]
             spray["balance"] = spray_balance(spray_run, balance_from + 1, n, before, spray, phase)
     if ports_run is not None:

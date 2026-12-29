@@ -290,6 +290,8 @@ void write_common(const Setup& s,const Path& staging) {
     if(s.blocks)
       meta<<R"(,"breakup":)"<<quote(liquid.plan.breakup==SprayBreakupModel::tab?"tab":"none")
           <<R"(,"sampling":"cell","ownership":"wet_i_fast")";
+    else if(!liquid.fixed && liquid.plan.breakup==SprayBreakupModel::tab)
+      meta<<R"(,"breakup":"tab","sampling":"leaf_departure","tension_n_m":)"<<liquid.tension;
     bool first_number=true;
     for(const auto& j:liquid.plan.injectors) if(j.number_distribution) {
       const auto& d=*j.number_distribution;

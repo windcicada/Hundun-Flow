@@ -165,8 +165,10 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
       if(std::abs(result.reach[d])>cfg.cfl*g.CellSize(d)) return false;
     for(const auto& child:result.active) if(!land(child)) return false;
     ++flight.processed;
-    flight.split+=result.active.size()==2;
-    flight.terminal+=result.active.empty();
+    if(!cfg.film) {
+      flight.split+=result.active.size()==2;
+      flight.terminal+=result.active.empty();
+    }
     pending.push_back({where,result.gas});
     return true;
   };
@@ -198,6 +200,9 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
     }
   }
   if(!agreed(failed)) return false;
+  flight.conversion=result.conversion;
+  flight.split+=result.conversion.event_count;
+  flight.terminal+=result.evaporated;
   // Every drop saw the same immutable gas step. No deposit is consumed
   // twice, even if several parcels share a cell or the step is retried.
   // Count actual deposits, not the difference of two cumulative histories.

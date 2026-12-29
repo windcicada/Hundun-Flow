@@ -123,7 +123,7 @@ struct SprayInput {
   std::string vapor;
   bool combustible{};
   std::string evaporation{"abramzon_sirignano"};
-  double liquid_enthalpy{}, reference_k{};
+  double liquid_enthalpy{}, reference_k{}, tension{};
   double max_cfl{0.5};
   int block_cells{16};
   bool fixed{};
