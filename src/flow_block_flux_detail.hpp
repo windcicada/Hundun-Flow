@@ -175,7 +175,7 @@ struct ProjectionFaces {
     // Local compact approximation to a wide acoustic Schur complement.
     // Long waves act through velocity, short waves through the filter.
     // It never contributes a second correction to the physical flow.
-    const double mobility=std::max(tau*m.geometric,.5*area/sound)/m.density;
+    const double mobility=compact_mobility(tau*m.geometric,.5*area/sound)/m.density;
     out.response=projection::mass_response({area*un,0.,0.,mobility},q.density,q.sound_speed);
     if(reduced) return wave(f,n,area,conv.width?pair:GasTraces{l,r},un,q,out);
     out.carry(n,q.density*un,q.velocity,

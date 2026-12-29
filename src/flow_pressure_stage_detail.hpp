@@ -10,6 +10,14 @@
 
 namespace hundun::detail {
 
+// On a uniform resting gas the pressure mobility at wave number k
+// interpolates inertia and the collocated filter with cos^2(k dx/2)
+// and sin^2(k dx/2). Use their larger bound in the compact Schur
+// approximation. Both arguments use the same face metric, if any.
+inline double compact_mobility(double inertia,double filter) noexcept {
+  return std::max(inertia,filter);
+}
+
 // A frequency bounds temporal resolution, independently of stability.
 // Cartesian acoustics and the block DIRK method share this restriction
 // and the full-step bound on the remaining transport. The latter also

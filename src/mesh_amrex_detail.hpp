@@ -292,13 +292,13 @@ class GasHierarchy final : public ax::AmrCore {
   bool restrict_thermal(unsigned,bool final_samples);
   std::vector<StreamState> streams;
   bool pressure_transport(double,int,double&);
-  bool pressure_state(bool,double);
+  bool pressure_state(bool,double,double);
   bool opening_bound(double&,double&);
   bool pressure_opening(int,const ax::MFIter&,int,int,ax::IntVect,double,bool estimate=false);
   bool pressure_faces(double,bool);
   bool pressure_solve(double);
   void pressure_guess(double);
-  bool pressure_trial(unsigned,double);
+  bool pressure_trial(unsigned,double,double);
   void pressure_halo(int,int);
   void pressure_action(double);
   void pressure_base(unsigned,double);

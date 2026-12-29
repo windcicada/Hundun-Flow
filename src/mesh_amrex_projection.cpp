@@ -2,6 +2,7 @@
 #include "mesh_amrex_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 #include "discrete_composite_detail.hpp"
+#include "flow_pressure_stage_detail.hpp"
 #include <AMReX_MultiFabUtil.H>
 
 #include <algorithm>
@@ -18,7 +19,7 @@ using PressureArray=ax::Array4<const double>;
 // constructs every box by refining a disjoint set of parent cells.
 // A physical face has a trace but no exterior pressure unknown.
 bool subfaces(int d,Index node,bool fine_left,const ax::Geometry& g,
-              Index ratio,PressureArray a,ax::Array4<double> out,bool physical,double h) {
+              Index ratio,PressureArray a,ax::Array4<double> out,bool physical,double h,bool coupled) {
   const auto e=Index::TheDimensionVector(d);
   const auto root=ax::coarsen(node,ratio)*ratio;
   if(node!=root) return true;
@@ -64,7 +65,7 @@ bool subfaces(int d,Index node,bool fine_left,const ax::Geometry& g,
       out(face,P::traction)=a(fine,P::pressure)+r.neighbor_drop;
       out(face,P::speed)=tau*rate;
       out(face,P::tau)=tau;
-    } else out(face,P::traction)=h*(h+tau)*rate;
+    } else out(face,P::traction)=h*(coupled?compact_mobility(h,tau):h+tau)*rate;
   }
   return true;
 }
@@ -206,6 +207,7 @@ bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Ind
 bool GasHierarchy::pressure_faces(double h,bool physical) {
   const auto tick=MPI_Wtime();
   const int col=physical?P::pressure:P::direction;
+  const bool coupled=input.control.resolve_frequency_hz>0.;
   int failed{};
   for(int l=0;l<=finestLevel();++l) {
     auto& level=levels[l];
@@ -238,7 +240,7 @@ bool GasHierarchy::pressure_faces(double h,bool physical) {
           out(j,P::traction)=physical?a(a(i,P::rho)?i:j,col):0.;
           out(j,P::speed)=out(j,P::tau)=0.;
         } else if(l && (!support(i) || !support(j))) {
-            if(!subfaces(d,j,!support(j),g,refRatio(0),a,out,physical,h)) failed=1;
+            if(!subfaces(d,j,!support(j),g,refRatio(0),a,out,physical,h,coupled)) failed=1;
           } else {
             const double tau=.5*dx/std::max(a(i,P::sound),a(j,P::sound));
             const double r=.5*dx*a(j,P::rho);
@@ -247,7 +249,7 @@ bool GasHierarchy::pressure_faces(double h,bool physical) {
               out(j,P::traction)=a(j,col)+r*acc;
               out(j,P::speed)=tau*acc;
               out(j,P::tau)=tau;
-            } else out(j,P::traction)=h*(h+tau)*acc;
+            } else out(j,P::traction)=h*(coupled?compact_mobility(h,tau):h+tau)*acc;
           }
         }
       }

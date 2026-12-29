@@ -56,7 +56,7 @@ void material_guess(GasLevel& level,int width,const ax::iMultiFab* mask) {
 
 // The pressure unknown is independent of the temporary EOS value until
 // convergence. Hold both at the same stage as velocity and material.
-bool GasHierarchy::pressure_state(bool initial,double h) {
+bool GasHierarchy::pressure_state(bool initial,double h,double impulse_dt) {
   int failed{};
   const auto ns=std::size_t(width-5);
   for(int l=0;l<=finestLevel();++l) {
@@ -81,6 +81,15 @@ bool GasHierarchy::pressure_state(bool initial,double h) {
         if(ns) q.primitive.fractions={scratch.data()+ns,ns};
         if(!input.gas.recover(cell(data,i,{scratch.data(),ns},input.amr.thermal_moment),q)) {failed=1;break;}
         if(initial || (l<finestLevel() && !active(i))) a(i,P::pressure)=q.primitive.pressure_pa;
+        // The last conservative trial already contains the old pressure
+        // impulse. Remove it with the density used for that acceleration,
+        // before changing rho or exchanging the provisional velocity.
+        for(int d=0;d<3;++d) {
+          double momentum=data(i,1+d);
+          if(impulse_dt && Geom(l).Domain().length(d)>1)
+            momentum-=impulse_dt*a(i,P::rho)*a(i,P::acceleration+d);
+          a(i,P::velocity+d)=momentum/data(i,0);
+        }
         a(i,P::rho)=data(i,0);
         a(i,P::sound)=q.sound_speed;
         row(i,P::storage)=volume/(data(i,0)*q.sound_speed*q.sound_speed);
@@ -94,7 +103,6 @@ bool GasHierarchy::pressure_state(bool initial,double h) {
             a(i,P::temperature)=0.;
             break;
           }
-        for(int d=0;d<3;++d) a(i,P::velocity+d)=data(i,1+d)/data(i,0);
       }
     }
   }
@@ -139,7 +147,9 @@ bool GasHierarchy::pressure_state(bool initial,double h) {
           const double dl=l && !mask(i)?refRatio(0)[d]:1.;
           const double dr=l && !mask(j)?refRatio(0)[d]:1.;
           const auto v=[&](Index t) {
-            return a(t,P::velocity+d)-f(j,P::tau)*a(t,P::acceleration+d);
+            // Restore the new pressure force exactly once. The spatial
+            // pressure filter still subtracts its own cell acceleration.
+            return a(t,P::velocity+d)+(impulse_dt-f(j,P::tau))*a(t,P::acceleration+d);
           };
           f(j,P::speed)+=(dr*v(i)+dl*v(j))/(dl+dr);
         }
@@ -195,7 +205,7 @@ void GasHierarchy::pressure_base(unsigned next,double dt) {
   }
 }
 
-bool GasHierarchy::pressure_trial(unsigned s,double dt) {
+bool GasHierarchy::pressure_trial(unsigned s,double dt,double impulse_dt) {
   auto& step=run.step;
   const auto ns=std::size_t(width-5);
   const int begin=sample_begin(),end=begin+input.amr.pdf.fields*(width-4);
@@ -217,7 +227,8 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
         const auto i=it();
         if((l<finestLevel() && !active(i)) || (!input.fluid_marker.empty() && solid(l,i))) continue;
         const double rho=a(i,P::rho),c=a(i,P::sound),pressure=a(i,P::pressure);
-        double momentum{},velocity{};
+        double momentum{},velocity{},forecast{};
+        const double before[]{u(i,1)/rho,u(i,2)/rho,u(i,3)/rho};
         for(int k=0;k<columns;++k) {
           if(input.amr.hybrid) old(i,k)=u(i,k);
           if(input.amr.thermal_moment && k==width) continue;
@@ -280,14 +291,19 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
           continue;
         }
         for(int d=0;d<3;++d) {
-          const double dv=u(i,1+d)/u(i,0)-a(i,P::velocity+d);
+          const double v=u(i,1+d)/u(i,0);
+          const double dv=v-before[d];
           velocity+=dv*dv;
+          if(impulse_dt && g.Domain().length(d)>1) {
+            const double gap=v-(a(i,P::velocity+d)+impulse_dt*a(i,P::acceleration+d));
+            forecast+=gap*gap;
+          }
         }
         const double defect=q.primitive.pressure_pa-pressure;
         // An open boundary can add impedance to the operator, not to the EOS defect.
         r(i,P::rhs)=volume/(rho*c*c)*defect;
         peak[0]=std::max(peak[0],PressureStage{pressure}.relative(defect));
-        peak[1]=std::max(peak[1],std::sqrt(velocity)/c);
+        peak[1]=std::max(peak[1],std::sqrt(std::max(velocity,forecast))/c);
         peak[2]=std::max(peak[2],std::sqrt(momentum)/(rho*c));
         if(input.control.resolve_frequency_hz>0.)
           peak[5]=std::max(peak[5],dt*gas_rate(tuple(g.Domain().size()),spacing(g),
@@ -367,11 +383,12 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
       if(!initial && input.amr.thermal_moment && !input.grid.transport)
         for(int l=0;l<=finestLevel();++l) material_guess(levels[l],width,l<finestLevel()?&leaf:nullptr);
       for(int l=0;l<=finestLevel();++l) fill(l,1,clock.time_s);
-      if(!pressure_state(initial,h)) return rejected;
+      const double impulse_dt=!initial && input.control.resolve_frequency_hz>0.?h:0.;
+      if(!pressure_state(initial,h,impulse_dt)) return rejected;
       initial=false;
       for(int l=0;l<=finestLevel();++l) if(!faces(l,1,false,clock)) return rejected;
       if(finestLevel()) match_fluxes();
-      if(s && !pressure_trial(s,dt)) return rejected;
+      if(s && !pressure_trial(s,dt,impulse_dt)) return rejected;
       return {};
     };
     const auto result=s?pressure_sweeps(step,rejected,evaluate,[&]()->Status {
