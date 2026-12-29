@@ -223,7 +223,7 @@ python3 tests/integration/combustor_jet.py /path/to/hundun jet-work /path/to/h2o
 
 <a id="volume-pasr"></a>
 
-固定共点曲面块的两种求解器也可用同一套定容 PaSR 闭合。将顶层化学配置改为
+固定共点曲面块和 CPU 直角 AMR 的压力基、密度基求解器共用定容 PaSR 闭合。将顶层化学配置改为
 
 ```json
 "chemistry": {"model": "pasr_algebraic_v1", "c_z": 1.0}
@@ -232,6 +232,10 @@ python3 tests/integration/combustor_jet.py /path/to/hundun jet-work /path/to/h2o
 这里的 `c_z` 是正的无量纲输入参数。它和常数施密特数或混合平均分子扩散配合使用。每个反应半步按当前状态求混合时间 $C_z V^{2/3}/[2(D+\nu_t/Sc_t)]$，混合平均时 $D=\sum_k Y_k D_k$。有 LES 时用该半步的速度梯度求涡黏度。化学时间为净消耗组分的分密度之和与对应消耗率之和的比值。比例 $\kappa=\tau_{chem}/(\tau_{chem}+\tau_{mix})$ 调节完整定容积分得到的组分增量。质量、动量和总能保持不变，两个端态分别检验元素、组分及热力学状态。初始净源全零的单元直接保留原状态。
 
 `chemistry.csv` 中 `complete_heat_estimate_J` 和 `heat_estimate_J` 分别按完整增量与实际增量、半步初始物种焓计算，负号表示净吸热。两者都不另加到总能。`sampled_mass_kg` 和 `reacting_mass_kg` 对非零源的两次半步分别累加质量和比例加权质量，不能当作一次库存。VisIt 的 `FiniteRateHeatReleaseRate`、`PaSRFraction` 和 `HeatReleaseRate` 给出输出时刻的完整速率热率、比例和乘积。温区外或全部源恰为零时三者记零。用[同格热场示例](../tests/integration/combustor_block_field.py)生成的 `pasr.json` 可对读两种求解器。
+
+分层算例按本层实际叶格体积求混合时间。第一个化学半步复用步首的黏度，第二个半步按输运和喷雾交换后的速度梯度重算。重划后重新计算各叶格的涡黏度，写入绘图文件的 `eddy_viscosity_Pa_s`。网格中的状态、分区和历史仍按原生档恢复。此组合适用于单温直角气体，可带 Vreman 及 TAB 喷雾，不与随机场、热力学矩、内置孔板或固体标记叠加。
+
+用 `amr_view CASE VIEW --finest --rates H2 PLOT` 读取瞬时反应源项。这里的 `H2` 可改为机理中的物种名。在最细输出网格上，完整热率与局部反应比例的乘积等于实际热率。默认输出到基础层时各量按体积独立平均，平均量的乘积一般不等于平均热率。[动态层级用例](../tests/integration/combustor_adapt.py) 的 `--pasr --tab` 可配合 `--solver pressure` 或 `--solver density`。
 
 启用反应时，顶层 `chemistry` 可指定一项或多项积分控制量。以下示例把两种误差容限都缩小到默认值的十分之一。
 

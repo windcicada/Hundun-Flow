@@ -74,7 +74,7 @@ def check_drops(live, resumed, tab=False):
             assert table(live / path) == table(resumed / path)
 
 
-def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=False, spray=False, tab=False):
+def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=False, spray=False, tab=False, pasr=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     deck = inputs(solver, "hydrogen.yaml")
@@ -84,9 +84,12 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
     deck["mesh"] = dict(cells=[32, 4, 4], length_m=[.032, .004, .004])
     deck["initial_regions"] = [dict(lo_m=[.016, 0, 0], hi_m=[.020, .004, .004],
                                     stream="air", temperature_k=1000.)]
-    if pdf:
+    if pdf or pasr:
         deck["initial_regions"][0]["hi_m"] = [.020, .002, .003]
         deck["turbulence"] = dict(model="vreman")
+    if pasr:
+        deck["chemistry"] = dict(model="pasr_algebraic_v1", c_z=1.)
+    if pdf:
         deck["pdf"] = dict(fields=4, model="reactant_root_v1", seed=476,
                            fuel="H2", oxidizer="O2", c_phi="dynamic", pair_spread=.01,
                            initial_branch="lower", weak_kg_m3_s=1.e-12)
@@ -113,6 +116,10 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
     prepared = json.loads((work / solver / "supersonic.json").read_text())
     if solver == "pressure":
         assert prepared["solver"] == "pressure" and prepared["time_integrator"] == "gkc"
+    if pasr:
+        assert prepared["chemistry"]["model"] == "pasr_algebraic_v1"
+        assert prepared["chemistry"]["c_z"] == 1.
+    else:
         assert prepared["chemistry"]["model"] == "constant_volume"
     native = prepared["amr"]
     assert native["adapt"] == adapt
@@ -132,6 +139,14 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
         check_drops(live, resumed, tab)
     if pdf:
         check_pdf(live, resumed)
+    if pasr:
+        chemical = table(live / "chemistry.csv")
+        assert len(chemical) == 8 and chemical[4:] == table(resumed / "chemistry.csv")
+        assert all(0 < float(c["reacting_mass_kg"]) < float(c["sampled_mass_kg"])
+                   and float(c["max_element_error"]) < 1.e-12 for c in chemical)
+        assert any(float(c["heat_estimate_J"]) != float(c["complete_heat_estimate_J"])
+                   for c in chemical)
+        assert "eddy_viscosity_Pa_s" in (live / "plt8/Header").read_text()
     if solver == "pressure":
         full = table(live / "pressure.csv")
         assert len(full) == 8 and full[4:] == table(resumed / "pressure.csv")
@@ -179,6 +194,7 @@ if __name__ == "__main__":
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--solver", choices=("pressure", "density"), default="density")
+    parser.add_argument("--pasr", action="store_true", help="include LES and the PaSR reactor")
     parser.add_argument("--pdf", action="store_true", help="include LES and four dynamic TCR samples")
     parser.add_argument("--thermal", action="store_true", help="transport signed thermal energy")
     parser.add_argument("--spray", action="store_true", help="test point spray through a regrid")
@@ -186,6 +202,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.tab:
         args.spray = True
-    if args.spray and (args.thermal or not args.pdf):
-        parser.error("--spray requires --pdf and a single-temperature carrier")
-    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.solver, args.pdf, args.thermal, args.spray, args.tab)
+    if args.pasr and (args.thermal or args.pdf):
+        parser.error("--pasr requires a single temperature without --pdf")
+    if args.spray and (args.thermal or not (args.pdf or args.pasr)):
+        parser.error("--spray in this test requires --pdf or --pasr and a single temperature")
+    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.solver, args.pdf, args.thermal, args.spray, args.tab, args.pasr)

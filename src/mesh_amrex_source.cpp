@@ -54,15 +54,44 @@ void GasHierarchy::assign_reactors(bool changed) {
     if(peak-predicted>.5*average) {
       distributed.reset();
       if(owners!=layout.DistributionMap().ProcessorMap())
-        distributed=std::make_unique<ax::MultiFab>(boxes,ax::DistributionMapping(owners),columns,0);
+        distributed=std::make_unique<ax::MultiFab>(boxes,ax::DistributionMapping(owners),
+                                                   columns+int(levels[finestLevel()].mixing.isDefined()),0);
     }
   }
   if(input.amr.profile) profile.assign+=MPI_Wtime()-start;
 }
 
-void GasHierarchy::copy_reactors(ax::MultiFab& to,const ax::MultiFab& from,bool gather) {
+void GasHierarchy::record_eddy(int lev,const ax::MFIter& m,const MeshBlock& view,int half) {
+  const auto mu=levels[lev].mixing.array(m);
+  for(ax::BoxIterator it(m.validbox());it.ok();++it)
+    mu(it(),half)=input.transport.eddy[view.offset(tuple(it()))];
+}
+
+// The first half reuses the step limit pass. After transport and spray,
+// refresh the gradients from the candidate, not the last pressure sweep.
+// Output uses the accepted state, including any new grid distribution.
+bool GasHierarchy::refresh_eddy(unsigned s,double time) {
+  int failed{};
+  for(int l=0;l<=finestLevel();++l) {
+    fill(l,s,time);
+    for(ax::MFIter m(levels[l].stage(s));m.isValid();++m) {
+      MeshBlock view{};
+      GasGrid grid{};
+      if(!decode(l,s,m,view,grid)) {failed=1;break;}
+      record_eddy(l,m,view,s?1:0);
+    }
+  }
+  const auto start=MPI_Wtime();
+  ax::ParallelDescriptor::ReduceIntMax(failed);
+  reduction(start);
+  return !failed;
+}
+
+void GasHierarchy::copy_reactors(ax::MultiFab& to,const ax::MultiFab& from,bool gather,int half) {
   const auto start=MPI_Wtime();
   to.ParallelCopy(from,0,0,columns);
+  if(!gather && to.nComp()>columns)
+    to.ParallelCopy(levels[finestLevel()].mixing,half,columns,1);
   const auto elapsed=MPI_Wtime()-start;
   communication+=elapsed;
   if(input.amr.profile) (gather?profile.gather:profile.scatter)+=elapsed;
@@ -71,7 +100,7 @@ void GasHierarchy::copy_reactors(ax::MultiFab& to,const ax::MultiFab& from,bool 
 // CVODE accepts batches of contiguous per-cell species. Gather only the
 // current local box and skip every covered coarse cell, even for counters.
 // First half lives in a distinct base until the whole transport is accepted.
-bool GasHierarchy::chemistry(double dt,bool first) {
+bool GasHierarchy::chemistry(double dt,bool first,double time) {
   int failure{};
   const int half=first?0:1;
   const auto begun=input.amr.profile?MPI_Wtime():0.;
@@ -79,13 +108,15 @@ bool GasHierarchy::chemistry(double dt,bool first) {
   const int fields=std::max(1,input.amr.pdf.fields);
   const bool coupled=fields>1 && input.amr.thermal_moment;
   auto& top=levels[finestLevel()];
+  const bool pasr=input.reaction.pasr(),eddy=top.mixing.isDefined();
+  if(eddy && !first && !refresh_eddy(3,time)) return false;
   const auto boxes=top.state.boxArray().size();
   if(first) {
     if(run.size>1 && boxes>=run.size && boxes<=INT_MAX-run.size)
       batch_work.assign(boxes+run.size,0.);
     else batch_work.clear();
   }
-  if(distributed) copy_reactors(*distributed,first?top.state:top.stage(3),false);
+  if(distributed) copy_reactors(*distributed,first?top.state:top.stage(3),false,half);
   for(int l=0;l<=finestLevel();++l) {
     auto& level=levels[l];
     const bool remapped=distributed && l==finestLevel();
@@ -93,9 +124,10 @@ bool GasHierarchy::chemistry(double dt,bool first) {
     auto& target=remapped?*distributed:(first?level.reacted:level.stage(3));
     GasGrid batch;
     batch.spacing=spacing(Geom(l));
-    // The local CV interface only uses the grid for physical volume.
     // Each equal-mass sample has the common density and weight V/N.
     batch.spacing.x/=fields;
+    if(pasr) batch.transport=input.grid.transport;
+    const double volume=batch.spacing.x*batch.spacing.y*batch.spacing.z;
     const bool masked=l<finestLevel();
     for(ax::MFIter m(from);m.isValid();++m) {
       if(failure) break;
@@ -106,6 +138,9 @@ bool GasHierarchy::chemistry(double dt,bool first) {
       reactors.resize(size);
       if(coupled) pdf.reserves.resize(m.validbox().numPts());
       composition.resize(size*ns);
+      if(pasr) reaction_volume.assign(size,volume);
+      if(eddy) reaction_eddy.resize(size);
+      const auto mu=eddy && !remapped?level.mixing.const_array(m):ax::Array4<const double>{};
       std::size_t count{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         if(masked && !active(it())) continue;
@@ -123,6 +158,7 @@ bool GasHierarchy::chemistry(double dt,bool first) {
         }
         for(int f=0;f<fields;++f) {
           const Span<double> y{composition.data()+count*ns,ns};
+          if(eddy) reaction_eddy[count]=remapped?a(it(),columns):mu(it(),half);
           reactors[count]=fields==1?cell(a,it(),y,input.amr.thermal_moment):
             pdf_sample(a,it(),sample_begin()+f*(width-4),y,reserve);
           ++count;
@@ -133,8 +169,10 @@ bool GasHierarchy::chemistry(double dt,bool first) {
       const auto start=MPI_Wtime();
       const auto active_before=run.step.reaction.active;
       const auto rhs_before=run.step.reaction.evaluations;
+      const Span<const double> volumes{reaction_volume.data(),pasr?count:0};
+      const Span<const double> viscosity{reaction_eddy.data(),eddy?count:0};
       const bool ok=bool(input.reaction.integrate(input.gas,batch,reactors.data(),reactors.data(),
-                                                  count,dt,run.step));
+                                                  count,dt,run.step,volumes,viscosity));
       const auto elapsed=MPI_Wtime()-start;
       const auto calls=run.step.reaction.evaluations-rhs_before;
       // A sample still needs preparation if no rate evaluation was active.
@@ -179,7 +217,7 @@ bool GasHierarchy::chemistry(double dt,bool first) {
   // Failed batches never publish a partial result. All ranks have agreed
   // before entering the reverse copy, even those with no local blocks.
   if(distributed && !failure)
-    copy_reactors(first?top.reacted:top.stage(3),*distributed,true);
+    copy_reactors(first?top.reacted:top.stage(3),*distributed,true,half);
   if(input.amr.profile) profile.chemistry[half]+=MPI_Wtime()-begun;
   if(failure) return false;
   if(finestLevel() && !average(first?0:3,!first)) return false;

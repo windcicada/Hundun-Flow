@@ -36,6 +36,15 @@ def inlet_fuels(meta):
     return sorted({k for stream in used for k in meta["combustibles"].get(stream, [])})
 
 
+def check_reactor(deck, meta):
+    model = "pasr_algebraic_v1"
+    chemical = deck.get("chemistry", {})
+    if chemical.get("model") == model or meta.get("chemistry") == model:
+        if (chemical.get("model") != meta.get("chemistry") or meta.get("reactor") != "constant_volume" or
+                not chemical.get("c_z", 0) > 0 or chemical["c_z"] != meta.get("mixing", {}).get("c_z")):
+            raise ValueError("PaSR closure mismatch")
+
+
 def check_blocks(case, meta):
     """Bind external geometry to the recorded native inputs, in rank order."""
     deck = json.loads((case / "supersonic.json").read_bytes())
@@ -56,13 +65,9 @@ def check_blocks(case, meta):
 
     if outlets(deck) != outlets(meta):
         raise ValueError("block outlet response mismatch")
-    chemical = deck["chemistry"]
+    check_reactor(deck, meta)
     if deck.get("pdf") != meta.get("pdf"):
         raise ValueError("block stochastic-field configuration mismatch")
-    if chemical.get("model") == "pasr_algebraic_v1" or meta.get("chemistry") == "pasr_algebraic_v1":
-        if (chemical["model"] != meta["chemistry"] or meta.get("reactor") != "constant_volume" or
-                chemical.get("c_z") != meta.get("mixing", {}).get("c_z")):
-            raise ValueError("block PaSR closure mismatch")
     mesh = deck["blocks"]
     root = case / mesh["decomp"]
     if len(mesh["vertices"]) != meta["grid"]["partitions"]:
@@ -143,6 +148,7 @@ def check_inputs(case, meta, folders):
         check_blocks(case, meta)
     elif meta.get("field_output") == "amr_view":
         deck = json.loads((case / "supersonic.json").read_text())
+        check_reactor(deck, meta)
         if deck.get("amr", {}).get("thermal_moment", False) != meta.get("thermal_moment", False):
             raise ValueError("AMR thermal moment mismatch")
         if deck.get("amr", {}).get("pdf") != meta.get("pdf"):

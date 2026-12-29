@@ -266,6 +266,9 @@ double GasHierarchy::transport_rate(int lev,unsigned s) {
     GasGrid grid{};
     MeshBlock view{};
     if(!decode(lev,s,m,view,grid)) {max_rate=invalid;break;}
+    // The accepted state stays unchanged across global retries.
+    if(!s && !levels[lev].after_reaction && levels[lev].mixing.isDefined())
+      record_eddy(lev,m,view,0);
     max_rate=std::max(max_rate,block_rate(lev,m,view,grid));
   }
   const double start=MPI_Wtime();

@@ -639,7 +639,7 @@
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
 | [`src/io_case_material.cpp`](../src/io_case_material.cpp) | 直接从已指定的机理导入物性或读取常规热物性表。 | [`read_case_material`](../src/io_case_material.cpp#L14) |
-| [`src/io_combustor.cpp`](../src/io_combustor.cpp) | 按机理和单位绑定流股、初态、面角色和网格尺寸。 | [`read_setup`](../src/io_combustor.cpp#L616) |
+| [`src/io_combustor.cpp`](../src/io_combustor.cpp) | 按机理和单位绑定流股、初态、面角色和网格尺寸。 | [`read_setup`](../src/io_combustor.cpp#L618) |
 | [`src/io_combustor_detail.hpp`](../src/io_combustor_detail.hpp) | 统一新建燃烧算例的物理输入。 | [`struct Setup`](../src/io_combustor_detail.hpp#L206) |
 | [`src/io_deck_detail.hpp`](../src/io_deck_detail.hpp) | 用可往返精度写出坐标和质量分数。 | [`fractions`](../src/io_deck_detail.hpp#L82) |
 | [`src/io_density_case.cpp`](../src/io_density_case.cpp) | 将通用输入转换为守恒变量所需的初态与特征边界。 | [`write_density`](../src/io_density_case.cpp#L109) |
@@ -805,7 +805,7 @@
 | [`src/bc_supersonic.cpp`](../src/bc_supersonic.cpp) | 根据外法向特征方向构造入口、出口和滑移壁状态。 | [`gas_boundary`](../src/bc_supersonic.cpp) |
 | [`src/bc_wall_pressure.cpp`](../src/bc_wall_pressure.cpp) | 从不可穿透壁面的流体侧迹值求无黏法向动量通量。 | [`wall_flux`](../src/bc_wall_pressure.cpp) |
 | [`src/chem_material.cpp`](../src/chem_material.cpp) | 按相名和闭合物种建立共享气相映射，导入 NASA7 表并查询混合输运。 | [`GasMechanism::open`](../src/chem_material.cpp) |
-| [`src/chem_pasr_detail.hpp`](../src/chem_pasr_detail.hpp) | 以当前消耗率、分子扩散和涡黏度求曲面块定容 PaSR 反应比例。 | [`reacting_fraction`](../src/chem_pasr_detail.hpp#L16) |
+| [`src/chem_pasr_detail.hpp`](../src/chem_pasr_detail.hpp) | 以当前消耗率、分子扩散和涡黏度求曲面块与分层网格的定容 PaSR 反应比例。 | [`reacting_fraction`](../src/chem_pasr_detail.hpp#L16) |
 | [`src/chem_volume.cpp`](../src/chem_volume.cpp) | 由总能量反演温度，定容积分并核对组分与元素收支。 | [`GasReaction::integrate`](../src/chem_volume.cpp) |
 | [`src/discrete_channel.cpp`](../src/discrete_channel.cpp) | 校正斜壁通道的物理梯度、法向黏性应力与扩散。 | [`GasTransport::channel_flux`](../src/discrete_channel.cpp) |
 | [`src/discrete_contact.cpp`](../src/discrete_contact.cpp) | 从守恒平均量辨识孤立接触间断，按界面通过时间积分两侧通量。 | [`resolve_contact`](../include/supersonic_flux.hpp) |

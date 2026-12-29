@@ -44,7 +44,7 @@ std::vector<double> GasHierarchy::inventory(unsigned stage) {
 
 #endif
 
-Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunReport& report) const {
+Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunReport& report) {
   ax::Vector<std::string> names;
   for(int k=0;k<width;++k)
     names.push_back(k<5?gas_fields[k].name:"rho_"+input.names[k-5]);
@@ -60,6 +60,18 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
   for(int l=0;l<=finestLevel();++l) data.push_back(&levels[l].state);
 #ifndef AMREX_USE_GPU
   std::array<ax::MultiFab,2> exposed;
+  if(input.reaction.pasr()) {
+    const bool les=levels[0].mixing.isDefined();
+    if(les && !refresh_eddy(0,report.final_time)) return {StatusCode::numerical_failure,895U};
+    names.emplace_back("eddy_viscosity_Pa_s");
+    for(int l=0;l<=finestLevel();++l) {
+      exposed[l].define(boxArray(l),DistributionMap(l),columns+1,0);
+      ax::MultiFab::Copy(exposed[l],levels[l].state,0,0,columns,0);
+      if(les) ax::MultiFab::Copy(exposed[l],levels[l].mixing,0,columns,1,0);
+      else exposed[l].setVal(0.,columns,1,0);
+      data[l]=&exposed[l];
+    }
+  }
   if(input.amr.kapila) {
     for(const char* label:{"mass_density_0","mass_density_1","alpha_0","alpha_1",
                            "pressure_Pa","temperature_0_K","temperature_1_K"})
@@ -199,9 +211,12 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   const bool reacting=bool(input.grid.reaction);
   const auto& stats=run.step.reaction;
   double rx[]{double(stats.active),stats.heat_j,stats.mass_error,stats.element_error};
+  const bool pasr=input.reaction.pasr();
+  double mixed[]{stats.complete_heat_j,stats.reacting_mass_kg,stats.sampled_mass_kg};
   if(reacting) {
     ax::ParallelDescriptor::ReduceRealSum(rx,2);
     ax::ParallelDescriptor::ReduceRealMax(rx+2,2);
+    if(pasr) ax::ParallelDescriptor::ReduceRealSum(mixed,3);
   }
   double rss{};
 #if defined(__linux__)
@@ -381,10 +396,14 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     if(!output_write_file(file,b.str(),true,&report.io_failure)) return {StatusCode::io_failure,887U};
     if(reacting) {
       std::ostringstream row;
-      if(!std::filesystem::exists(path/"chemistry.csv"))
-        row<<"step,time_s,active_half_steps,heat_estimate_J,max_mass_error,max_element_error\n";
+    if(!std::filesystem::exists(path/"chemistry.csv")) {
+      row<<"step,time_s,active_half_steps,heat_estimate_J,max_mass_error,max_element_error";
+      if(pasr) row<<",complete_heat_estimate_J,reacting_mass_kg,sampled_mass_kg";
+      row<<'\n';
+    }
       row<<std::setprecision(17)<<step<<','<<report.final_time;
       for(double x:rx) row<<','<<x;
+    if(pasr) for(double x:mixed) row<<','<<x;
       row<<'\n';
       if(!output_write_file(path/"chemistry.csv",row.str(),true,&report.io_failure))
         return {StatusCode::io_failure,887U};

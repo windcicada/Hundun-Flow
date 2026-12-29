@@ -73,6 +73,7 @@ struct View {
   bool fraction_column() const {
     return input.amr.orifice.last || !input.fluid_marker.empty();
   }
+  int rate_columns() const { return input.reaction.pasr()?4:2; }
   int rate_begin() const {
     return input.amr.sample_begin(width)+int(fraction_column());
   }
@@ -119,6 +120,10 @@ struct View {
       net.resize(input.names.size());
       names.push_back("HeatReleaseRate");
       names.push_back("ProductionRate_"+species);
+      if(input.reaction.pasr()) {
+        names.push_back("FiniteRateHeatReleaseRate");
+        names.push_back("PaSRFraction");
+      }
     }
     count=int(names.size())+2;
     if(samples_only) return !finest && !bounded && (!points.empty() || component>=0);
@@ -166,7 +171,8 @@ struct View {
     if(p.spaceDim()!=3 || top>1 || p.levelStep(0)<=last_step || !(p.time()>last_time) ||
        p.probDomain(0)!=ax::Box({0,0,0},{n.x-1,n.y-1,n.z-1}) ||
        p.probLo()!=Point{lo.x,lo.y,lo.z} || p.probHi()!=Point{hi.x,hi.y,hi.z} ||
-       p.nComp()!=width+a.pdf.extra(width)+(a.kapila?7:0)+int(fraction_column())+int(a.thermal_moment)) return false;
+       p.nComp()!=width+a.pdf.extra(width)+(a.kapila?7:0)+int(fraction_column())+int(a.thermal_moment)
+                   +int(input.reaction.pasr())) return false;
     if(top && (p.levelStep(1)!=p.levelStep(0) ||
        p.probDomain(1)!=ax::refine(p.probDomain(0),ax::IntVect(a.ratio(n.x),a.ratio(n.y),a.ratio(n.z)))))
       return false;
@@ -182,6 +188,7 @@ struct View {
     if(a.thermal_moment && p.varNames()[width]!="unresolved_internal_energy_J_m3") return false;
     if(a.kapila && p.varNames()[width+4]!="pressure_Pa") return false;
     if(fraction_column() && p.varNames().back()!="fluid_volume_fraction") return false;
+    if(input.reaction.pasr() && p.varNames()[width]!="eddy_viscosity_Pa_s") return false;
     if(!fs::exists(plot/"Hundun")) {
       if(!rank && legacy) std::cerr<<"Unstamped plot; case identity unverified: "<<plot<<"\n";
       return legacy;
@@ -247,8 +254,7 @@ struct View {
     if(input.amr.thermal_moment) v[12+y.size()]=a(i,width);
     if(component>=0) {
       const int offset=rate_begin();
-      v[count-2]=a(i,offset);
-      v[count-1]=a(i,offset+1);
+      for(int k=0;k<rate_columns();++k) v[count-rate_columns()+k]=a(i,offset+k);
     }
     return true;
   }
@@ -301,7 +307,7 @@ struct View {
     if(!agreed(bool(IoServicePlan::compile({specs.data(),specs.size()},{cap,5},cells,plan)))) return false;
     const auto shape=input.mesh.exact_cells;
     const ax::IntVect ratio(input.amr.ratio(shape.x),input.amr.ratio(shape.y),input.amr.ratio(shape.z));
-    const int extra=(component>=0?2:input.amr.kapila?4:0)
+    const int extra=(component>=0?rate_columns():input.amr.kapila?4:0)
                     +int(fraction_column())+int(input.amr.thermal_moment);
     ax::MultiFab fixed(boxes,owners,width+extra,0);
     raster(base,fine,ratio,fixed);
@@ -382,7 +388,10 @@ struct View {
 
   // Reconstruct the actual equal-mass samples, including formation energy.
   // Neither reacting the carrier nor reacting a restricted state is equivalent.
-  bool local_rates(const ax::Array4<const double>& a,ax::IntVect i,double& heat,double& rate) {
+  bool local_rates(const ax::Array4<const double>& a,ax::IntVect i,double volume,
+                   const ax::Array4<double>& out,int begin) {
+    auto& heat=out(i,begin);
+    auto& rate=out(i,begin+1);
     const int fields=std::max(1,input.amr.pdf.fields);
     heat=rate=0.;
     double reserve{};
@@ -394,8 +403,15 @@ struct View {
       GasRecovery q{};
       q.primitive.fractions={y.data(),y.size()};
       double power{};
+      const bool pasr=input.reaction.pasr();
+      const auto site=pasr?ReactionSite{input.grid.transport,volume,u.density,a(i,width)}:ReactionSite{};
+      ReactionRate raw;
       if(!input.gas.recover(u,q) ||
-         !input.reaction.heat_rate(input.gas,q.primitive,power,{net.data(),net.size()})) return false;
+         !input.reaction.heat_rate(input.gas,q.primitive,power,{net.data(),net.size()},site,&raw)) return false;
+      if(pasr) {
+        out(i,begin+2)=raw.finite_rate;
+        out(i,begin+3)=raw.fraction;
+      }
       heat+=power/fields;
       rate+=net[component]/fields;
     }
@@ -415,7 +431,7 @@ struct View {
       const auto dx=p.cellSize(l);
       const double volume=dx[0]*dx[1]*dx[2];
       const bool covered=l<p.finestLevel();
-      ax::MultiFab data(state.boxArray(),state.DistributionMap(),offset+2,0);
+      ax::MultiFab data(state.boxArray(),state.DistributionMap(),offset+rate_columns(),0);
       ax::MultiFab::Copy(data,state,0,0,offset,0);
       bool ok=true;
       for(ax::MFIter m(state);m.isValid();++m) {
@@ -431,7 +447,7 @@ struct View {
             continue;
           }
           const double gas_volume=volume*fraction;
-          if(!local_rates(a,i,b(i,offset),b(i,offset+1))) {ok=false;break;}
+          if(!local_rates(a,i,gas_volume,b,offset)) {ok=false;break;}
           sum[0]+=1.;
           sum[1]+=gas_volume;
           sum[2]+=gas_volume*a(i,0);
@@ -444,7 +460,7 @@ struct View {
       state=std::move(data);
     }
     // This is a volume restriction of the *rates*. Probes use unmodified leaf rates.
-    if(p.finestLevel()) ax::average_down(fine,base,offset,2,ratio);
+    if(p.finestLevel()) ax::average_down(fine,base,offset,rate_columns(),ratio);
     double totals[6]{};
     std::copy(sum.begin(),sum.end(),totals);
     ax::ParallelDescriptor::ReduceRealSum(totals,6);

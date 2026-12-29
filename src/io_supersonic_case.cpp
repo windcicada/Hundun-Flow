@@ -93,7 +93,7 @@ Status turbulence(Value obj,GasCase& c) {
   return {};
 }
 
-Status chemistry(Value obj,GasCase& c,bool blocks) {
+Status chemistry(Value obj,GasCase& c,bool mixing_supported) {
   if(!obj) return {};
   if(object_has_exact_keys(obj,{"model"}) && string_value(obj,"model")=="none") {
     if(c.phase.empty()) return kCase;
@@ -105,7 +105,7 @@ Status chemistry(Value obj,GasCase& c,bool blocks) {
   std::optional<double> mixing;
   if(string_value(obj,"model")=="pasr_algebraic_v1") {
     double coefficient{};
-    if(!blocks || !c.grid.transport || !finite_real(yyjson_obj_get(obj,"c_z"),coefficient) ||
+    if(!mixing_supported || !c.grid.transport || !finite_real(yyjson_obj_get(obj,"c_z"),coefficient) ||
        !(coefficient>0.)) return kCase;
     mixing=coefficient;
   } else if(string_value(obj,"model")!="constant_volume" || yyjson_obj_get(obj,"c_z")) return kCase;
@@ -241,7 +241,8 @@ Status material(Value root,const std::filesystem::path& dir,GasCase& c,Hash64& i
   identity.integer(c.gas.thermo().fingerprint());
   status=diffusion(yyjson_obj_get(root,"transport"),spec,c);
   if(status) status=turbulence(yyjson_obj_get(root,"turbulence"),c);
-  return status?chemistry(yyjson_obj_get(root,"chemistry"),c,yyjson_obj_get(root,"blocks")!=nullptr):status;
+  const bool mixing=yyjson_obj_get(root,"blocks") || yyjson_obj_get(root,"amr");
+  return status?chemistry(yyjson_obj_get(root,"chemistry"),c,mixing):status;
 }
 
 }  // namespace
@@ -547,6 +548,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       return kCase;
 #endif
     }
+    if(c.reaction.pasr() && (c.amr.pdf.fields || c.amr.kapila || c.amr.orifice.last ||
+       c.amr.thermal_moment || !c.fluid_marker.empty() || !c.areas.empty())) return kCase;
   }
   if(c.amr.pressure && (c.amr.kapila || c.amr.orifice.last ||
       !c.areas.empty() || !c.solids.empty() || !c.fluid_marker.empty() ||

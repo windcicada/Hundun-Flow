@@ -153,6 +153,7 @@ struct GasLevel {
   LevelProjection projection;
   CutPlate plate;
   ax::MultiFab force,partial,expansion,thermal;
+  ax::MultiFab mixing; // PaSR only: beginning and post-transport dynamic SGS viscosity.
   ax::iMultiFab support;
   ax::MultiFab parents,test,products,coefficient;
 #endif
@@ -234,14 +235,17 @@ class GasHierarchy final : public ax::AmrCore {
   std::vector<double> before_sync, after_sync;
   std::vector<GasConserved> reactors;
   std::vector<double> composition;
-  bool chemistry(double dt,bool first);
+  bool chemistry(double dt,bool first,double time);
 #ifndef AMREX_USE_GPU
   // This layout belongs only to the CV batches. The grid, random fields
   // and checkpoint always keep their original owners.
   ax::Vector<double> batch_work;
   std::unique_ptr<ax::MultiFab> distributed;
   void assign_reactors(bool changed);
-  void copy_reactors(ax::MultiFab&,const ax::MultiFab&,bool gather);
+  void copy_reactors(ax::MultiFab&,const ax::MultiFab&,bool gather,int half);
+  std::vector<double> reaction_volume,reaction_eddy;
+  void record_eddy(int lev,const ax::MFIter&,const MeshBlock&,int half);
+  bool refresh_eddy(unsigned stage,double time);
 #endif
 #ifdef AMREX_USE_GPU
   GasCaloric caloric{};
@@ -399,7 +403,7 @@ class GasHierarchy final : public ax::AmrCore {
   void ClearLevel(int lev) override;
   void ErrorEst(int,ax::TagBoxArray&,double,int) override {}
   void fill(int,unsigned,double);
-  Status plot(const std::filesystem::path&,const ApplicationRunReport&) const;
+  Status plot(const std::filesystem::path&,const ApplicationRunReport&);
 };
 
 }  // namespace hundun::detail

@@ -303,7 +303,9 @@ void gas_models(Value root,Setup& s) {
     if(yyjson_obj_get(c,"model")) {
       const auto model=label(c,"model");
       if(model=="pasr_algebraic_v1") {
-        require(s.blocks.has_value(),"constant-volume PaSR needs partitioned blocks");
+        require(s.blocks.has_value() || yyjson_obj_get(root,"amr"),
+                "constant-volume PaSR needs partitioned blocks or a hierarchy");
+        require(!yyjson_obj_get(root,"pdf"),"select either PaSR or transported PDF");
         m.mixing_c_z=positive(c,"c_z");
       } else require(model=="finite_rate" || model=="none","unsupported chemistry model");
       if(model=="none") m.reactor=GasModels::Reactor::none;

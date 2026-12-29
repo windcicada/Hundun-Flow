@@ -175,6 +175,7 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
   level.define(ba,dm,Geom(lev),columns,halo,extra);
   if(input.grid.reaction) level.reacted.define(ba,dm,columns,halo);
 #ifndef AMREX_USE_GPU
+  if(input.reaction.pasr() && input.transport.les()) level.mixing.define(ba,dm,2,0);
   if(input.amr.pressure) {
     level.projection.define(ba,dm,columns+extra);
     if(lev) level.projection.parents.define(ax::coarsen(ba,refRatio(0)),dm,LevelProjection::acceleration,1);
@@ -383,7 +384,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     if(reacting) {
       step.reaction={};
       std::fill(step.production.begin(),step.production.end(),0.);
-      ok=chemistry(.5*dt,true);
+      ok=chemistry(.5*dt,true,control.time_s);
       if(!ok) ++step.rejected_first;
     }
 #endif
@@ -454,7 +455,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       if(input.amr.profile) profile.mixing+=MPI_Wtime()-before;
     }
     if(ok && reacting) {
-      ok=chemistry(.5*dt,false);
+      ok=chemistry(.5*dt,false,control.time_s+dt);
       if(!ok) ++step.rejected_second;
     }
     for(int lev=0;lev<=finestLevel();++lev) levels[lev].after_reaction=false;
@@ -575,7 +576,7 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
                 c.control.wall_flux==GasWallFlux::riemann?"riemann":"mirror",
                 c.names.back().c_str(),plan.kapila?"kapila":plan.thermal_moment?"thermal_moment":"single",
                 c.names.size(),
-                c.grid.reaction?"constant_volume":"off",c.grid.transport?"on":"off",
+                c.reaction.pasr()?"pasr_algebraic_v1":c.grid.reaction?"constant_volume":"off",c.grid.transport?"on":"off",
                 !plan.pdf.fields?"off":plan.pdf.root?"reactant_root_v1":"iem",plan.pdf.fields,
                 plan.spray.vapor>=0?"on":"off",plan.orifice.last?"orifice":
                 !c.fluid_marker.empty()?"marker":c.areas.empty()?"cartesian":"duct");
