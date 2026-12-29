@@ -17,8 +17,10 @@ constexpr Status kReject{StatusCode::rejected_step,881U};
 constexpr Status kInvalid{StatusCode::numerical_failure,881U};
 constexpr Status kMpi{StatusCode::mpi_failure,881U};
 
+}  // namespace
+
 // Restore one state per wet cell, in physical coordinates.
-Status restore(GasRun& a,const GasConserved* src,bool initial=false) {
+Status restore_blocks(GasRun& a,const GasConserved* src,bool initial) {
   auto& s=*a.blocks;
   const auto& gas=a.input.gas;
   const auto ns=gas.thermo().independent_species_count();
@@ -38,7 +40,7 @@ Status restore(GasRun& a,const GasConserved* src,bool initial=false) {
   return output_collective_status(a.comm,ok);
 }
 
-bool reconstruct(GasRun& a) {
+bool reconstruct_blocks(GasRun& a) {
   auto& s=*a.blocks;
   const auto* tr=a.input.grid.transport;
   const auto ns=a.input.gas.thermo().independent_species_count();
@@ -47,13 +49,14 @@ bool reconstruct(GasRun& a) {
   return !tr || s.slopes.prepare(a.comm,s,*tr);
 }
 
+namespace {
 // Only the step start needs this estimate. Every RK stage checks its
 // actual waves and the properties on the shared physical faces.
 Status initial_rate(GasRun& a,BlockRates& estimate) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto* tr=a.input.grid.transport;
-  if(tr && tr->les() && !reconstruct(a)) return kInvalid;
+  if(tr && tr->les() && !reconstruct_blocks(a)) return kInvalid;
   Status ok;
   for(std::size_t i=0;i<s.wet.size();++i) {
     const auto p=s.wet[i];
@@ -86,7 +89,7 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
   if(tr) tr->stage={};
   // The accepted step-start gradients are still valid until the first
   // reaction or conservative update. Other stages always reconstruct.
-  if((stage || report.halvings || c.grid.reaction || !tr || !tr->les()) && !reconstruct(a)) return kReject;
+  if((stage || report.halvings || c.grid.reaction || !tr || !tr->les()) && !reconstruct_blocks(a)) return kReject;
   auto complete=[&](const metric::Panel& f,Real3 n,const GasFace& cell,
                     GasFlux& flux,std::uint64_t& tails,double& diffusion) {
     const double area=std::sqrt(metric::dot(f.face.area,f.face.area));
@@ -194,16 +197,16 @@ Status attempt(GasRun& a,double dt,double estimate) {
     base=s.split.cells.data();
   }
   if(c.grid.reaction || r.halvings) {
-    const auto status=restore(a,base);
+    const auto status=restore_blocks(a,base);
     if(!status) return status;
   }
   const auto* current=base;
   if(s.projection) {
-    if(!reconstruct(a)) return kReject;
+    if(!reconstruct_blocks(a)) return kReject;
     auto status=project_blocks(a,base,dt);
     if(!status) return status;
     current=s.stage.cells.data();
-    status=restore(a,current);
+    status=restore_blocks(a,current);
     if(!status) return status;
   } else for(unsigned stage=0;stage<3;++stage) {
     const auto clock=gas_stage(stage,c.control.time_s,dt);
@@ -212,7 +215,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
     for(std::size_t i=0;i<a.states.size();++i)
       update_gas(base[i],current[i],s.rates.data()+w*i,clock,s.stage.cells[i]);
     current=s.stage.cells.data();
-    status=restore(a,current);
+    status=restore_blocks(a,current);
     if(!status) return status;
   }
   // Both projection and RK finish in stage with the same restored cell gas.
@@ -232,7 +235,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
       return status;
     }
     final=&s.split;
-    status=restore(a,final->cells.data());
+    status=restore_blocks(a,final->cells.data());
     if(!status) return status;
   }
   for(std::size_t i=6;i<r.ports.size();++i) {
@@ -274,7 +277,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
 Status advance_blocks(GasRun& a,double ceiling) {
   a.step={};
   BlockRates rate;
-  auto status=restore(a,a.states.data(),true);
+  auto status=restore_blocks(a,a.states.data(),true);
   if(status) status=initial_rate(a,rate);
   if(!status) return status;
   double peak[]{rate.full,rate.transport,rate.wave,rate.diffusion};

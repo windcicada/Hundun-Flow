@@ -38,6 +38,8 @@ struct GasBuffer {
 struct BlockRun;
 struct BlockProjection;
 
+Status restore_blocks(GasRun& a,const GasConserved* src,bool initial=false);
+bool reconstruct_blocks(GasRun& a);
 Status allocate_projection(GasRun& a);
 Status project_blocks(GasRun& a,const GasConserved* from,double dt);
 

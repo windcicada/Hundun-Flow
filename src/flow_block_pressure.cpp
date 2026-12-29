@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "flow_block_flux_detail.hpp"
+#include "flow_block_pressure_detail.hpp"
 #include "io_output_detail.hpp"
 #include "supersonic_stage_detail.hpp"
 
@@ -13,29 +13,6 @@ constexpr Status communication{StatusCode::mpi_failure,883U};
 
 double length(Real3 u) { return std::sqrt(metric::dot(u,u)); }
 }  // namespace
-
-// All trial state is member-owned. The solver, halo topology and Krylov
-// vectors live as long as the grid. A rejected time step cannot update
-// the accepted conserved fields, boundary ledger or chemistry sources.
-struct BlockProjection {
-  metric::BlockLinear matrix;
-  metric::PressureSlopes slopes;
-  std::vector<metric::BlockRow> rows;
-  std::vector<double> p,rhs,increment,y,stage;
-  std::vector<Real3> grad,load;
-  std::vector<metric::Predictor> velocity;
-  metric::Workspace work;
-  std::vector<metric::Signal> advective;
-
-  explicit BlockProjection(MPI_Comm comm,const BlockRun& s,std::size_t ns,bool observe,bool midpoint)
-    :matrix(comm,s.mesh.grid,s.mesh.join,s.wet),rows(s.wet.size()),p(s.face.size()),
-     rhs(rows.size()),increment(rows.size()),y(ns),stage(midpoint?p.size():0),
-     grad(p.size()),load(rows.size()),
-     velocity(p.size()),advective(observe?rows.size():0) {}
-
-  bool assemble(GasRun& a,double dt);
-  Status trial(GasRun& a,const GasConserved* base,double dt);
-};
 
 Status allocate_projection(GasRun& a) {
   return output_collective_stage(a.comm,[&]() -> Status {
@@ -223,6 +200,25 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double dt) {
   return step.peak_cfl<=1.?Status{}:reject;
 }
 
+Status BlockProjection::correct(GasRun& a) {
+  auto& step=a.step;
+  auto& s=*a.blocks;
+  std::fill(increment.begin(),increment.end(),0.);
+  const auto report=matrix.solve(rows,rhs,increment,{1.e-30,1.e-9,80,4,0});
+  step.pressure_iterations+=report.iterations;
+  if(!report.status) return report.status.code==StatusCode::mpi_failure?communication:reject;
+  if(!report.true_residual_criterion_valid ||
+     !(report.final_true_residual<=report.true_residual_limit)) return reject;
+  int ok=1;
+  for(std::size_t i=0;i<s.wet.size();++i) {
+    auto& absolute=p[s.wet[i]];
+    absolute+=increment[i];
+    if(!(absolute>0. && std::isfinite(absolute))) ok=0;
+  }
+  if(MPI_Allreduce(MPI_IN_PLACE,&ok,1,MPI_INT,MPI_MIN,a.comm)!=MPI_SUCCESS) return communication;
+  return ok?Status{}:reject;
+}
+
 Status project_blocks(GasRun& a,const GasConserved* from,double dt) {
   auto& s=*a.blocks;
   auto& q=*s.projection;
@@ -235,20 +231,7 @@ Status project_blocks(GasRun& a,const GasConserved* from,double dt) {
     if(!q.assemble(a,dt)) return reject;
     return q.trial(a,from,dt);
   },[&]() -> Status {
-    std::fill(q.increment.begin(),q.increment.end(),0.);
-    const auto report=q.matrix.solve(q.rows,q.rhs,q.increment,{1.e-30,1.e-9,80,4,0});
-    step.pressure_iterations+=report.iterations;
-    if(!report.status) return report.status.code==StatusCode::mpi_failure?communication:reject;
-    if(!report.true_residual_criterion_valid ||
-       !(report.final_true_residual<=report.true_residual_limit)) return reject;
-    int ok=1;
-    for(std::size_t i=0;i<s.wet.size();++i) {
-      auto& p=q.p[s.wet[i]];
-      p+=q.increment[i];
-      if(!(p>0. && std::isfinite(p))) ok=0;
-    }
-    if(MPI_Allreduce(MPI_IN_PLACE,&ok,1,MPI_INT,MPI_MIN,a.comm)!=MPI_SUCCESS) return communication;
-    return ok?Status{}:reject;
+    return q.correct(a);
   });
   if(solved && a.input.grid.transport) a.input.grid.transport->integrate(dt,step.diffusion);
   return solved;
