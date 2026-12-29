@@ -60,15 +60,20 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
   for(int l=0;l<=finestLevel();++l) data.push_back(&levels[l].state);
 #ifndef AMREX_USE_GPU
   std::array<ax::MultiFab,2> exposed;
-  if(input.reaction.pasr()) {
-    const bool les=levels[0].mixing.isDefined();
+  const bool pasr=input.reaction.pasr();
+  const bool masked=input.amr.orifice.last || !input.fluid_marker.empty();
+  // Plot-only fields follow the conservative data. Expose both in the
+  // same allocation so a marker cannot replace the PaSR viscosity.
+  if(pasr || masked) {
+    const bool les=pasr && levels[0].mixing.isDefined();
     if(les && !refresh_eddy(0,report.final_time)) return {StatusCode::numerical_failure,895U};
-    names.emplace_back("eddy_viscosity_Pa_s");
+    if(pasr) names.emplace_back("eddy_viscosity_Pa_s");
+    if(masked) names.emplace_back("fluid_volume_fraction");
     for(int l=0;l<=finestLevel();++l) {
-      exposed[l].define(boxArray(l),DistributionMap(l),columns+1,0);
+      exposed[l].define(boxArray(l),DistributionMap(l),columns+int(pasr)+int(masked),0);
       ax::MultiFab::Copy(exposed[l],levels[l].state,0,0,columns,0);
       if(les) ax::MultiFab::Copy(exposed[l],levels[l].mixing,0,columns,1,0);
-      else exposed[l].setVal(0.,columns,1,0);
+      else if(pasr) exposed[l].setVal(0.,columns,1,0);
       data[l]=&exposed[l];
     }
   }
@@ -97,31 +102,28 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
     ax::ParallelDescriptor::ReduceIntMax(failed);
     if(failed) return {StatusCode::numerical_failure,895U};
   }
-  if(input.amr.orifice.last || !input.fluid_marker.empty()) {
-    names.emplace_back("fluid_volume_fraction");
+  if(masked) {
+    const int slot=columns+int(pasr);
     for(int l=0;l<=finestLevel();++l) {
-      exposed[l].define(boxArray(l),DistributionMap(l),width+1,0);
       for(ax::MFIter m(exposed[l]);m.isValid();++m) {
-        const auto src=levels[l].state.const_array(m);
         const auto out=exposed[l].array(m);
         for(ax::BoxIterator it(m.validbox());it.ok();++it) {
           const double fraction=input.amr.orifice.last?levels[l].plate.section(it()).fraction():
                                 solid(l,it())?0.:1.;
-          for(int k=0;k<width;++k) out(it(),k)=fraction?src(it(),k):0.;
-          out(it(),width)=fraction;
+          if(!fraction) for(int k=0;k<slot;++k) out(it(),k)=0.;
+          out(it(),slot)=fraction;
         }
       }
-      data[l]=&exposed[l];
     }
     if(!input.amr.subcells.mixed.empty()) {
       // Solid children have zero output. Restrict extensive amounts first,
       // then expose each mixed parent's densities per unit gas volume.
-      ax::average_down(exposed[1],exposed[0],0,width+1,refRatio(0));
+      ax::average_down(exposed[1],exposed[0],0,slot+1,refRatio(0));
       for(ax::MFIter m(exposed[0]);m.isValid();++m) {
         const auto a=exposed[0].array(m);
         for(ax::BoxIterator it(m.validbox());it.ok();++it) {
-          const double alpha=a(it(),width);
-          if(alpha>0. && alpha<1.) for(int k=0;k<width;++k) a(it(),k)/=alpha;
+          const double alpha=a(it(),slot);
+          if(alpha>0. && alpha<1.) for(int k=0;k<slot;++k) a(it(),k)/=alpha;
         }
       }
     }

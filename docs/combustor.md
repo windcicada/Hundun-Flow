@@ -233,7 +233,7 @@ python3 tests/integration/combustor_jet.py /path/to/hundun jet-work /path/to/h2o
 
 `chemistry.csv` 中 `complete_heat_estimate_J` 和 `heat_estimate_J` 分别按完整增量与实际增量、半步初始物种焓计算，负号表示净吸热。两者都不另加到总能。`sampled_mass_kg` 和 `reacting_mass_kg` 对非零源的两次半步分别累加质量和比例加权质量，不能当作一次库存。VisIt 的 `FiniteRateHeatReleaseRate`、`PaSRFraction` 和 `HeatReleaseRate` 给出输出时刻的完整速率热率、比例和乘积。温区外或全部源恰为零时三者记零。用[同格热场示例](../tests/integration/combustor_block_field.py)生成的 `pasr.json` 可对读两种求解器。
 
-分层算例按本层实际叶格体积求混合时间。第一个化学半步复用步首的黏度，第二个半步按输运和喷雾交换后的速度梯度重算。重划后重新计算各叶格的涡黏度，写入绘图文件的 `eddy_viscosity_Pa_s`。网格中的状态、分区和历史仍按原生档恢复。此组合适用于单温直角气体，可带 Vreman 及 TAB 喷雾，不与随机场、热力学矩、内置孔板或固体标记叠加。
+分层算例按本层实际叶格体积求混合时间。第一个化学半步复用步首的黏度，第二个半步按输运和喷雾交换后的速度梯度重算。重划后重新计算各叶格的涡黏度，写入绘图文件的 `eddy_viscosity_Pa_s`。网格中的状态、分区和历史仍按原生档恢复。此组合适用于单温直角气体。Vreman 可与 TAB 喷雾或二值气固标记分别联用。后者只在流体叶格计算化学源，读回时 `eddy_viscosity_Pa_s` 与 `fluid_volume_fraction` 分列。可用 [三孔口示例](../tests/integration/combustor_apertures.py) 的 `--modes pressure_amr_pasr` 检查两次采样质量。独立子格几何、内置孔板、随机场与热力学矩暂不接 PaSR。
 
 用 `amr_view CASE VIEW --finest --rates H2 PLOT` 读取瞬时反应源项。这里的 `H2` 可改为机理中的物种名。在最细输出网格上，完整热率与局部反应比例的乘积等于实际热率。默认输出到基础层时各量按体积独立平均，平均量的乘积一般不等于平均热率。[动态层级用例](../tests/integration/combustor_adapt.py) 的 `--pasr --tab` 可配合 `--solver pressure` 或 `--solver density`。
 
@@ -486,7 +486,7 @@ CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"press
 
 可对 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 同时传 `--solver pressure --pdf --thermal`。独立异温接触使用 [combustor_amr_pressure.py](../tests/integration/combustor_amr_pressure.py) 的 `generate WORK --contact TABLE` 与 `check WORK --contact TABLE`，TABLE 为七组分 NASA7 文件。生成后以 4 进程运行 `hundun run WORK/contact --output WORK/contact-out --steps 24 --max-dt 1.1111111111111112e-5 --diagnostics-interval 1 --restart-interval 24 --output-interval 24`。两个等压界面起点与粗细层界重合，验收包含独立分段热表反演和两股流内能检验。
 
-层级压力基单相气体可在工程输入的 `pressure` 里指定 `resolve_frequency_hz`，原生输入则放在根对象中。支持周期、外壁、恒定整面定质量入口及给定回流外态的恒压出口，限亚声速开口。工程输入可将整个恒定入口登记为计量区。单温气体可接定容反应或代数 PaSR，第二次化学半步之后按实际更新的分密度和能量再检查所有层级的声速、输运与开口，超限时整步退回。可用 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 的 `--solver pressure --pasr --band` 检查供量、收支和恢复。绝热无滑移壁和整面质量入口还可带恒定供气窗口。二值气固标记可遮挡局部孔口，步长估计、投影和端口账按邻近流体面计量。可见 [combustor_apertures.py](../tests/integration/combustor_apertures.py) 的 `--modes pressure_amr`。含标记的反应限定容模型。当前频带选项不与 hybrid、独立子格几何、内部喷口、热力学矩、喷雾或随机场同用。这个选项与曲面块 GKC 共用[频率上限](#block-gkc)。步首先限制目标周期的 1/20、对流扩散和对角级的真实声速。每个试算再检查物理面法速、扩散和声学级步长。打开 `--trace-stages` 可核查 `pressure_limit` 及 `pressure_transport`，实际接受的整步波速 CFL 可能大于一。未给频率时仍保留完整声速限制。频带描述需要解析的物理现象，不能用来省略突变边界。
+层级压力基单相气体可在工程输入的 `pressure` 里指定 `resolve_frequency_hz`，原生输入则放在根对象中。支持周期、外壁、恒定整面定质量入口及给定回流外态的恒压出口，限亚声速开口。工程输入可将整个恒定入口登记为计量区。单温气体可接定容反应或代数 PaSR，第二次化学半步之后按实际更新的分密度和能量再检查所有层级的声速、输运与开口，超限时整步退回。可用 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 的 `--solver pressure --pasr --band` 检查供量、收支和恢复。绝热无滑移壁和整面质量入口还可带恒定供气窗口。二值气固标记可遮挡局部孔口，步长估计、投影和端口账按邻近流体面计量。可见 [combustor_apertures.py](../tests/integration/combustor_apertures.py) 的 `--modes pressure_amr`。二值气固标记支持单温定容反应和代数 PaSR。当前频带选项不与 hybrid、独立子格几何、内部喷口、热力学矩、喷雾或随机场同用。这个选项与曲面块 GKC 共用[频率上限](#block-gkc)。步首先限制目标周期的 1/20、对流扩散和对角级的真实声速。每个试算再检查物理面法速、扩散和声学级步长。打开 `--trace-stages` 可核查 `pressure_limit` 及 `pressure_transport`，实际接受的整步波速 CFL 可能大于一。未给频率时仍保留完整声速限制。频带描述需要解析的物理现象，不能用来省略突变边界。
 
 指定频率的开口复用固定直角声学求解器的物理面求解。各隐式级以当前守恒候选速度和迭代压力求面牵引、物种流量及含压功总能通量。压力出口反向时保留给定外态与内态之间的波解。出口正阻抗只进入体积行的线性近似，入口质量不随压力修正。该选项改变了边界压力耦合，研究时间误差时请保持频率和边界相同，仅改变步长上限。
 

@@ -73,9 +73,12 @@ struct View {
   bool fraction_column() const {
     return input.amr.orifice.last || !input.fluid_marker.empty();
   }
+  // Retain the eddy coefficient before a trailing gas fraction, even
+  // without --rates. The fraction is also used to select wet probes.
+  int fraction_slot() const {return width+int(input.reaction.pasr());}
   int rate_columns() const { return input.reaction.pasr()?4:2; }
   int rate_begin() const {
-    return input.amr.sample_begin(width)+int(fraction_column());
+    return fraction_column()?fraction_slot()+1:input.amr.sample_begin(width);
   }
   bool load_points(const fs::path& path) {
     int size{};
@@ -211,7 +214,7 @@ struct View {
     std::fill_n(v,count,0.);
     v[8]=projection;
     v[9]=level;
-    v[10]=fraction_column()?a(i,width):1.;
+    v[10]=fraction_column()?a(i,fraction_slot()):1.;
     if(v[10]==0.) return true;
     const auto q=cell(a,i,{partial.data(),partial.size()},input.amr.thermal_moment);
     v[0]=q.density;
@@ -307,9 +310,8 @@ struct View {
     if(!agreed(bool(IoServicePlan::compile({specs.data(),specs.size()},{cap,5},cells,plan)))) return false;
     const auto shape=input.mesh.exact_cells;
     const ax::IntVect ratio(input.amr.ratio(shape.x),input.amr.ratio(shape.y),input.amr.ratio(shape.z));
-    const int extra=(component>=0?rate_columns():input.amr.kapila?4:0)
-                    +int(fraction_column())+int(input.amr.thermal_moment);
-    ax::MultiFab fixed(boxes,owners,width+extra,0);
+    const int extra=component>=0?rate_columns():input.amr.kapila?4:0;
+    ax::MultiFab fixed(boxes,owners,rate_begin()+extra,0);
     raster(base,fine,ratio,fixed);
     ax::iMultiFab mask;
     if(p.finestLevel())
@@ -441,9 +443,9 @@ struct View {
         for(ax::BoxIterator it(m.validbox());it.ok();++it) {
           const auto i=it();
           if(covered && !valid(i)) continue;
-          const double fraction=fraction_column()?a(i,width):1.;
+          const double fraction=fraction_column()?a(i,fraction_slot()):1.;
           if(!fraction) {
-            b(i,offset)=b(i,offset+1)=0.;
+            for(int k=0;k<rate_columns();++k) b(i,offset+k)=0.;
             continue;
           }
           const double gas_volume=volume*fraction;

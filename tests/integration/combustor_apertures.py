@@ -11,7 +11,7 @@ from combustor_adapt import table
 from combustor_mask_amr import channel
 
 
-def setup(work, solver="density", refine=False):
+def setup(work, solver="density", refine=False, reacting=False):
     channel(work)
     deck = json.loads((work / "setup.json").read_text())
     deck["solver"] = solver
@@ -21,7 +21,11 @@ def setup(work, solver="density", refine=False):
     if staged:
         deck["pressure"] = dict(time_integrator="gkc", resolve_frequency_hz=250000.)
         deck["amr"]["profile"] = True
-    deck["run"].update(output="../run", steps=2, restart_interval=2, output_interval=2,
+    if reacting:
+        deck["turbulence"] = dict(model="vreman")
+        deck["chemistry"] = dict(model="pasr_algebraic_v1", c_z=1.)
+        deck["streams"]["premix"]["composition"]["H"] = .0004
+    deck["run"].update(output="../run", steps=2, restart_interval=1 if reacting else 2, output_interval=1 if reacting else 2,
                        max_dt=2.e-7 if staged else 4.e-8)
     fuel = dict(stream="premix", temperature_k=1450., direction=[1., 0., 0.],
                 mass_flow_rate_kg_per_s=4.2e-5)
@@ -42,7 +46,24 @@ def check(work):
                              target_kg_s=58.e-6).items():
         assert math.isclose(wall[field], value, rel_tol=1.e-12)
     assert len(meta["inlet_patches"]) == 3
-    staged = meta["solver"] == "pressure" and "amr" in json.loads((work / "setup.json").read_text())
+    setup_data = json.loads((work / "setup.json").read_text())
+    staged = meta["solver"] == "pressure" and "amr" in setup_data
+    if setup_data.get("chemistry", {}).get("model") == "pasr_algebraic_v1":
+        mass = [r for r in table(work / "run/balance.csv") if r["quantity"] == "mass"]
+        chem = table(work / "run/chemistry.csv")
+        assert len(chem) == len(mass) == 2
+        last = float(mass[0]["initial"])
+        for step, (stats, ledger) in enumerate(zip(chem, mass), 1):
+            # Both constant-volume half steps must count the fluid once,
+            # using the pre-transport and post-transport mass respectively.
+            after = float(ledger["current"])
+            assert math.isclose(float(stats["sampled_mass_kg"]), last + after, rel_tol=1.e-11)
+            assert 0. < float(stats["reacting_mass_kg"]) < last + after
+            assert float(stats["max_element_error"]) < 1.e-12
+            header = (work / f"run/plt{step}/Header").read_text().splitlines()
+            assert header[int(header[1]):int(header[1]) + 2] == [
+                "eddy_viscosity_Pa_s", "fluid_volume_fraction"]
+            last = after
     if staged:
         pressure = table(work / "run/pressure.csv")
         assert len(pressure) == 2
@@ -71,7 +92,8 @@ def run(exe, work, mechanism, launcher, modes):
         root = work / mode
         root.mkdir()
         shutil.copyfile(mechanism, root / "hydrogen.yaml")
-        setup(root, "pressure" if mode.startswith("pressure") else "density", mode in ("amr", "pressure_amr"))
+        setup(root, "pressure" if mode.startswith("pressure") else "density",
+              "amr" in mode, mode == "pressure_amr_pasr")
         with (root / "direct.log").open("w") as log:
             subprocess.run([launcher, "-n", "2", str(exe), "start", "setup.json", "--case", "case"],
                            cwd=root, check=True, stdout=log, stderr=subprocess.STDOUT)
@@ -84,7 +106,7 @@ if __name__ == "__main__":
     parser.add_argument("work", type=Path)
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
-    parser.add_argument("--modes", nargs="+", choices=("pressure", "density", "amr", "pressure_amr"),
+    parser.add_argument("--modes", nargs="+", choices=("pressure", "density", "amr", "pressure_amr", "pressure_amr_pasr"),
                         default=("pressure", "density"))
     args = parser.parse_args()
     run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.modes)

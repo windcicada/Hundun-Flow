@@ -583,7 +583,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
 #endif
     }
     if(c.reaction.pasr() && (c.amr.pdf.fields || c.amr.kapila || c.amr.orifice.last ||
-       c.amr.thermal_moment || !c.fluid_marker.empty() || !c.areas.empty())) return kCase;
+       c.amr.thermal_moment || !c.amr.subcells.mixed.empty() || !c.areas.empty())) return kCase;
   }
   if(c.amr.pressure && (c.amr.kapila || c.amr.orifice.last ||
       !c.areas.empty() || (!c.solids.empty() && c.fluid_marker.empty()) ||

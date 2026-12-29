@@ -64,7 +64,7 @@ void GasHierarchy::assign_reactors(bool changed) {
 void GasHierarchy::record_eddy(int lev,const ax::MFIter& m,const MeshBlock& view,int half) {
   const auto mu=levels[lev].mixing.array(m);
   for(ax::BoxIterator it(m.validbox());it.ok();++it)
-    mu(it(),half)=input.transport.eddy[view.offset(tuple(it()))];
+    mu(it(),half)=solid(lev,it())?0.:input.transport.eddy[view.offset(tuple(it()))];
 }
 
 // The first half reuses the step limit pass. After transport and spray,
