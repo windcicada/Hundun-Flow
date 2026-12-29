@@ -275,6 +275,7 @@ class GasHierarchy final : public ax::AmrCore {
   struct HeatRange {
     double lower=-std::numeric_limits<double>::infinity();
     double upper=std::numeric_limits<double>::infinity();
+    bool flat{};
   };
   MaterialBounds bounds;
   bool multi_material{};
@@ -301,6 +302,7 @@ class GasHierarchy final : public ax::AmrCore {
   double pressure_linear{};
   // True wave and residual transport remain separate at every stage.
   double pressure_cfl{},pressure_rates[4]{};
+  double fan_weight{};
   ax::Long fan_counts[5]{};
   bool coupled_stage(unsigned,GasStage);
   void stream_totals(const ax::Array4<double>&,const ax::IntVect&) const;

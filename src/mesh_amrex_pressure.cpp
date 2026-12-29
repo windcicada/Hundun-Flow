@@ -311,7 +311,10 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
 // The spare RK state holds the previous iterate. A converged trial always
 // commits the unrelaxed conservative update, never this intermediate state.
 void GasHierarchy::pressure_guess(double h) {
-  const double courant=h*(pressure_rates[0]+pressure_rates[1]+pressure_rates[2]);
+  // Only the wave part adds the upwind acoustic diagonal. Use a common
+  // upper bound for it across levels, independent of the full CFL guard.
+  if(fan_weight==0.) return;
+  const double courant=h*fan_weight*(pressure_rates[0]+pressure_rates[1]+pressure_rates[2]);
   const double keep=courant/(1.+courant);
   for(int l=0;l<=finestLevel();++l) {
     auto& level=levels[l];
@@ -350,6 +353,7 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
     const auto sweeps=step.pressure_updates,iterations=step.pressure_iterations;
     const auto evaluate=[&]()->Status {
       for(double& x:pressure_rates) x=0.;
+      fan_weight=0.;
       for(auto& n:fan_counts) n=0;
       // Test the full wave plus diffusion bound on the same decoded
       // traces as the flux. No stage is accepted before the global check.
@@ -380,8 +384,8 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
     if(s && input.amr.hybrid && finestLevel() && !average(1)) return false;
     if(run.trace && input.amr.hybrid) {
       ax::ParallelDescriptor::ReduceLongSum(fan_counts,5);
-      if(!run.rank) std::printf("AMR hybrid stage=%u direction_cfl=%.9g "
-          "projection=%lld blended=%lld hllc=%lld hlle=%lld two_donors=%lld\n",s,pressure_cfl,
+      if(!run.rank) std::printf("AMR hybrid stage=%u direction_cfl=%.9g max_weight=%.9g "
+          "projection=%lld blended=%lld hllc=%lld hlle=%lld two_donors=%lld\n",s,pressure_cfl,fan_weight,
           (long long)fan_counts[0],(long long)fan_counts[1],
           (long long)fan_counts[2],(long long)fan_counts[3],(long long)fan_counts[4]);
     }

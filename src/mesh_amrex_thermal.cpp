@@ -104,6 +104,7 @@ bool GasHierarchy::material_trace(const MeshBlock& view,const ax::IntVect& cell,
   const double density=face.density-here.rho-wave;
   const double mix=face.pressure_pa/face.temperature_k-face.density*here.point.gas;
   MaterialSlope slope{};
+  bool flat=false;
   const auto& behind=traces[edge?id:sign>0?id-stride:id+stride];
   const auto& next=traces[sign>0?id+stride:id-stride];
   auto jump=[&](double l,double m,double r) {
@@ -141,7 +142,15 @@ bool GasHierarchy::material_trace(const MeshBlock& view,const ax::IntVect& cell,
     weights=bounds.finish_pair(back,here,front,{left,r.back,s.back},{right,r.ahead,s.ahead});
     slope.density=weights.back*left+weights.ahead*right;
     slope.lower=slope.upper=weights.back*s.back+weights.ahead*s.ahead;
-  } else if(!bounds.limit(back,here,front,wave,density,extent,mix,slope)) return false;
+  } else if(!bounds.limit(back,here,front,wave,density,extent,mix,slope)) {
+    // The zero contact increment fits every material slab if both
+    // acoustic trace densities remain positive. Only this side loses
+    // its contact slope. Rebuild its complete EOS state below and let
+    // the fan decide which materials cross the face.
+    if(!input.amr.hybrid || !(std::abs(wave)<here.rho)) return false;
+    slope={};
+    flat=true;
+  }
   const double rho=here.rho+wave+slope.density;
   if(!(rho>0.) || (multi_material && !(rho<2.*here.rho))) return false;
   if(multi_material || rho!=face.density || slope.fraction!=1.) {
@@ -178,7 +187,7 @@ bool GasHierarchy::material_trace(const MeshBlock& view,const ax::IntVect& cell,
   MaterialCell trace{};
   if(!material_state(face,0.,trace)) return false;
   const double shift=here.point.sensible-trace.point.sensible+wave*here.point.thermal/rho;
-  range={shift+slope.lower/rho,shift+slope.upper/rho};
+  range={shift+slope.lower/rho,shift+slope.upper/rho,flat};
   return true;
 }
 

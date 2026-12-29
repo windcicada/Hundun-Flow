@@ -206,7 +206,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
                 !material_trace(view,i,d,-1,pair.right,{scratch.data()+ns,ns},energy_range[1]))) {
               pair={base_l,base_r,0,true};
               limited=true;
-            }
+            } else limited=energy_range[0].flat || energy_range[1].flat;
           }
           left=pair.left;
           right=pair.right;
@@ -273,6 +273,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
               speed=std::max(speed,std::abs(f(i,LevelProjection::speed))+
                                    std::max(pair.left.sound_speed,pair.right.sound_speed));
             }
+            fan_weight=std::max(fan_weight,parts.wave);
             if(run.trace) {
               ++fan_counts[parts.diffusive?3:parts.wave==1.?2:parts.wave>0.?1:0];
               fan_counts[4]+=parts.left!=0. && parts.right!=0.;
@@ -364,8 +365,9 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   if(input.amr.pressure) {
     double check[]{peak,double(failure),limits[lev].advection_diffusion,
                    pressure_rates[0],pressure_rates[1],pressure_rates[2],
-                   std::max(pressure_rates[3],limits[lev].diffusivity)};
-    ax::ParallelDescriptor::ReduceRealMax(check,check_faces?7:2);
+                   std::max(pressure_rates[3],limits[lev].diffusivity),fan_weight};
+    ax::ParallelDescriptor::ReduceRealMax(check,input.amr.hybrid?8:check_faces?7:2);
+    if(input.amr.hybrid) fan_weight=check[7];
     run.step.peak_cfl=std::max(run.step.peak_cfl,clock.dt*check[0]);
     failure=check[1]!=0. || !window.wave_ok(run.step.peak_cfl);
     if(check_faces) {
