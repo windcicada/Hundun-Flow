@@ -561,7 +561,6 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       !c.areas.empty() || (!c.solids.empty() && c.fluid_marker.empty()) ||
       yyjson_obj_get(root,"wall_flux") || yyjson_obj_get(root,"spray") ||
       !c.widths.empty() || c.channel.mapped)) return kCase;
-  if(c.amr.hybrid && (c.amr.pdf.fields || c.amr.thermal_moment)) return kCase;
   if(c.amr.pressure && c.control.resolve_frequency_hz>0.) {
     // Open faces still use a wave flux. The closed-gas stage guard has
     // no stability or resolution evidence for them, or for split sources.

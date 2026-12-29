@@ -104,7 +104,10 @@ GasHierarchy::GasHierarchy(GasRun& r)
     perforated[p.side]=true;
     face_pressure=true;
   }
-  if(input.amr.pdf.fields) pdf.allocate(input.amr.pdf,width);
+  if(input.amr.pdf.fields) {
+    pdf.allocate(input.amr.pdf,width);
+    if(input.amr.hybrid) opposite.resize(pdf.increment.size());
+  }
 #endif
 }
 

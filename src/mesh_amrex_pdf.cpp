@@ -20,13 +20,12 @@ void GasHierarchy::pdf_state(const ax::Array4<double>& a,const PdfIndex& i) {
 // donor. Share the part that every realization can afford. Distribute
 // only the excess according to the available partial densities.
 bool GasHierarchy::pdf_trace(const PdfArray& a,const PdfIndex& cell,
-                             const GasFace& face,bool& changed) {
+                             const GasFace& face,double* shift,const double*& correction) {
   const int ns=width-5,n=input.amr.pdf.fields;
   const double rho=a(cell,0);
   const double ratio=2.*rho/face.density-1.;
   if(!(ratio>0.)) return false;
   // Reuse the mixing workspace. No sample gradients or per-face allocation.
-  auto& shift=pdf.increment;
   auto& room=pdf.mean;
   auto& residual=pdf.rates;
   std::fill(residual.begin(),residual.end(),0.);
@@ -68,7 +67,7 @@ bool GasHierarchy::pdf_trace(const PdfArray& a,const PdfIndex& cell,
     for(int k=0;k<ns;++k) shift[f*(ns+1)+k]-=share*room[k];
     shift[f*(ns+1)+ns]=0.; // total-energy deviation has no species slope
   }
-  changed=true;
+  correction=shift;
   return true;
 }
 
@@ -113,16 +112,23 @@ void GasHierarchy::pdf_offset(const PdfArray& a,const PdfArray& parent,
 // molecular flux equally to all samples. Only the extra SGS diffusion of
 // fluctuations is needed below. Inflow has no imposed fluctuations.
 void GasHierarchy::pdf_flux(const PdfArray& a,const ax::Array4<double>& out,
-                             const PdfIndex& i,unsigned d,SampleMass mass,double mu,bool changed,int ghost) const {
+                             const PdfIndex& i,unsigned d,SampleMass mass,double mu,SampleSlope slope,int ghost) const {
   const auto l=i-ax::IntVect::TheDimensionVector(d);
   const auto& t=input.transport.turbulence;
   for(int k=sample_begin();k<columns;++k) {
     const bool sample=k<sample_begin()+input.amr.pdf.fields*(width-4);
-    const double increment=changed && sample?pdf.increment[k-sample_begin()]:0.;
-    // A slope increment is only present on a one-sided MUSCL trace.
+    // A blended fan may export two distinct reconstructed materials,
+    // including when the net mass vanishes. Root votes use no slope.
+    const int j=k-sample_begin();
     double value=0.;
-    if(mass.left) value=mass.left*((a(l,k)+increment)/a(l,0));
-    if(mass.right) value+=mass.right*((a(i,k)+increment)/a(i,0));
+    if(mass.left) {
+      const double shift=sample && slope.left?slope.left[j]:0.;
+      value=mass.left*((a(l,k)+shift)/a(l,0));
+    }
+    if(mass.right) {
+      const double shift=sample && slope.right?slope.right[j]:0.;
+      value+=mass.right*((a(i,k)+shift)/a(i,0));
+    }
     if(mu>0. && sample) {
       const bool energy=(k-sample_begin())%(width-4)==width-5;
       const double sc=energy?t.turbulent_prandtl:t.turbulent_schmidt;

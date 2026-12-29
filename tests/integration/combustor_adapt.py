@@ -74,12 +74,15 @@ def check_drops(live, resumed, tab=False):
             assert table(live / path) == table(resumed / path)
 
 
-def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=False, spray=False, tab=False, pasr=False):
+def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=False,
+        spray=False, tab=False, pasr=False, hybrid=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     deck = inputs(solver, "hydrogen.yaml")
     if solver == "pressure":
         deck["pressure"] = dict(time_integrator="gkc")
+        if hybrid:
+            deck["pressure"]["flux"] = "hybrid"
         deck["run"]["diagnostics_interval"] = 1
     deck["mesh"] = dict(cells=[32, 4, 4], length_m=[.032, .004, .004])
     deck["initial_regions"] = [dict(lo_m=[.016, 0, 0], hi_m=[.020, .004, .004],
@@ -116,6 +119,7 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
     prepared = json.loads((work / solver / "supersonic.json").read_text())
     if solver == "pressure":
         assert prepared["solver"] == "pressure" and prepared["time_integrator"] == "gkc"
+        assert prepared.get("pressure_flux") == deck["pressure"].get("flux")
     if pasr:
         assert prepared["chemistry"]["model"] == "pasr_algebraic_v1"
         assert prepared["chemistry"]["c_z"] == 1.
@@ -194,6 +198,7 @@ if __name__ == "__main__":
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--solver", choices=("pressure", "density"), default="density")
+    parser.add_argument("--hybrid", action="store_true", help="blend physical interior wave fluxes")
     parser.add_argument("--pasr", action="store_true", help="include LES and the PaSR reactor")
     parser.add_argument("--pdf", action="store_true", help="include LES and four dynamic TCR samples")
     parser.add_argument("--thermal", action="store_true", help="transport signed thermal energy")
@@ -202,8 +207,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.tab:
         args.spray = True
+    if args.hybrid and args.solver != "pressure":
+        parser.error("--hybrid requires --solver pressure")
     if args.pasr and (args.thermal or args.pdf):
         parser.error("--pasr requires a single temperature without --pdf")
     if args.spray and (args.thermal or not (args.pdf or args.pasr)):
         parser.error("--spray in this test requires --pdf or --pasr and a single temperature")
-    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.solver, args.pdf, args.thermal, args.spray, args.tab, args.pasr)
+    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher,
+        args.solver, args.pdf, args.thermal, args.spray, args.tab, args.pasr, args.hybrid)

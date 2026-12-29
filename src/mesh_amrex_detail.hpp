@@ -112,6 +112,7 @@ struct FaceWeights {
 };
 FaceWeights face_weights(const GasFace&,const GasFace&,int,GasWave,const GasFlux&);
 struct SampleMass {double left{},right{};};
+struct SampleSlope {const double* left{};const double* right{};};
 SampleMass sample_mass(const GasTraces&,int axis,int side,GasWave,PortMaterial,const GasFlux&);
 
 struct CutSection {
@@ -300,7 +301,7 @@ class GasHierarchy final : public ax::AmrCore {
   double pressure_linear{};
   // True wave and residual transport remain separate at every stage.
   double pressure_cfl{},pressure_rates[4]{};
-  ax::Long fan_counts[4]{};
+  ax::Long fan_counts[5]{};
   bool coupled_stage(unsigned,GasStage);
   void stream_totals(const ax::Array4<double>&,const ax::IntVect&) const;
   bool stream_state(const ax::Array4<const double>&,const ax::IntVect&,
@@ -336,6 +337,7 @@ class GasHierarchy final : public ax::AmrCore {
   void spray_report(std::vector<double>&,std::string&,std::string&,
                     const std::vector<double>& sums,std::uint64_t,double) const;
   PdfWork pdf;
+  std::vector<double> opposite;  // second active material on a blended wave face
   bool pdf_draw(std::uint64_t index);
   bool pdf_filter();
   void pdf_ghosts(ax::MultiFab GasLevel::* member);
@@ -346,12 +348,12 @@ class GasHierarchy final : public ax::AmrCore {
   bool pdf_valid() const;
   bool pdf_finish(double dt);
   void pdf_state(const ax::Array4<double>&,const ax::IntVect&);
-  bool pdf_trace(const ax::Array4<const double>&,const ax::IntVect&,const GasFace&,bool&);
+  bool pdf_trace(const ax::Array4<const double>&,const ax::IntVect&,const GasFace&,double*,const double*&);
   void pdf_offset(const ax::Array4<const double>&,const ax::Array4<const double>&,
                   const ax::IntVect&,const ax::IntVect&);
   void pdf_stencil();
   void pdf_flux(const ax::Array4<const double>&,const ax::Array4<double>&,
-                const ax::IntVect&,unsigned,SampleMass,double,bool,int) const;
+                const ax::IntVect&,unsigned,SampleMass,double,SampleSlope,int) const;
   double pdf_variance(const ax::Array4<const double>&,const ax::IntVect&) const;
   bool pdf_project(const ax::Array4<double>&,const ax::IntVect&,double,
                    const ax::Array4<const double>* transported=nullptr);

@@ -196,10 +196,9 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           const GasStencil stencil{{line,4},1,unsigned(d),g.CellSize(d),nullptr,c.limiter_length};
           pair=gas_traces(gas,stencil,{scratch.data(),ns},{ns?scratch.data()+ns:nullptr,ns});
           if(!side && (multi_material || !bounds.empty()) && !pair.first_order) {
-            // A projected volume flux already selects one donor. Do not let
-            // the unused trace switch its order between pressure iterates.
-            // A Riemann fan can carry both materials even at zero net mass.
-            const bool projection=input.amr.pressure;
+            // A pure projection selects just one donor. With a Riemann
+            // contribution both traces can transport material.
+            const bool projection=input.amr.pressure && !input.amr.hybrid;
             const double speed=projection?level.projection.face[d].const_array(m)(i,LevelProjection::speed):0.;
             if(((!projection || speed>0.) &&
                 !material_trace(view,i-e,d,1,pair.left,{scratch.data(),ns},energy_range[0])) ||
@@ -217,21 +216,24 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         const bool projected=input.amr.pressure && (!side || wall);
         const bool blend=input.amr.hybrid && !side;
         hybrid::Parts parts{};
-        if(blend) {
+        const auto blended_flux=[&]()->Status {
           const auto face=level.projection.face[d].const_array(m);
           const double speed=face(i,LevelProjection::speed);
           const double p=face(i,LevelProjection::traction);
-          const hybrid::Trace trace{speed,p,speed>=0.?left.density:right.density};
+          const double rho=speed>=0.?pair.left.density:pair.right.density;
+          const hybrid::Trace trace{speed,p,rho};
           // HLLC and projection are two complete fluxes with one weight.
           // Neither traction nor pressure work is added again below.
-          if(marked || !(p>0.) || !hybrid::flux(gas.thermo(),left,right,normal,trace,false,flux,parts) ||
-             parts.diffusive) {
-            pair={base_l,base_r,0,true};
-            slopes=false;
-            limited=true;
-            status=hybrid::flux(gas.thermo(),base_l,base_r,normal,trace,true,flux,parts);
-          }
-        } else if(projected) {
+          if(!marked && p>0. &&
+             hybrid::flux(gas.thermo(),pair.left,pair.right,normal,trace,false,flux,parts) &&
+             !parts.diffusive) return {};
+          pair={base_l,base_r,0,true};
+          slopes=false;
+          limited=true;
+          return hybrid::flux(gas.thermo(),base_l,base_r,normal,trace,true,flux,parts);
+        };
+        if(blend) status=blended_flux();
+        else if(projected) {
           const auto face=level.projection.face[d].const_array(m);
           if(resolved)
             pressure_rates[d]=std::max(pressure_rates[d],
@@ -243,18 +245,24 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
                            side<0?right:left,d,side,flux,run.step.wall_tails);
         else if(!complete) status=gas_interface(gas,wave,normal,left,right,reconstruct,base_l,base_r,flux);
         if(!status) {failure=1;break;}
-        bool adjusted=false;
-        if(input.amr.pdf.fields && !side && slopes && flux.mass!=0. &&
-           flux.fallback==GasFallback::none) {
-          const bool forward=flux.mass>0.;
-          if(!pdf_trace(state.const_array(m),forward?i-e:i,forward?left:right,adjusted)) {
-            // A segregated ensemble can lack common capacity. Recompute
-            // one conservative first-order face for both updates.
-            if(projected) projected_flux(level.projection.face[d].const_array(m),i,d,base_l,base_r,flux);
-            else status=gas_interface(gas,wave,normal,base_l,base_r,false,base_l,base_r,flux);
-            if(!status) {failure=1;break;}
+        SampleSlope adjusted{};
+        if(input.amr.pdf.fields && !side && slopes && flux.fallback==GasFallback::none) {
+          const bool send_l=blend?parts.left!=0.:flux.mass>0.;
+          const bool send_r=blend?parts.right!=0.:flux.mass<0.;
+          const auto data=state.const_array(m);
+          double* first=pdf.increment.data();
+          double* second=send_l?opposite.data():first;
+          if((send_l && !pdf_trace(data,i-e,left,first,adjusted.left)) ||
+             (send_r && !pdf_trace(data,i,right,second,adjusted.right))) {
+            // A segregated ensemble can lack common capacity. Discard both
+            // slopes, then rebuild gas, work, moment and sample donor weights.
+            adjusted={};
             pair={base_l,base_r,0,true};
             slopes=false;
+            if(blend) status=blended_flux();
+            else if(projected) projected_flux(level.projection.face[d].const_array(m),i,d,base_l,base_r,flux);
+            else status=gas_interface(gas,wave,normal,base_l,base_r,false,base_l,base_r,flux);
+            if(!status) {failure=1;break;}
           }
         }
         if(input.amr.hybrid && !wall) {
@@ -263,10 +271,12 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
             if(parts.wave<1.) {
               const auto f=level.projection.face[d].const_array(m);
               speed=std::max(speed,std::abs(f(i,LevelProjection::speed))+
-                                   std::max(left.sound_speed,right.sound_speed));
+                                   std::max(pair.left.sound_speed,pair.right.sound_speed));
             }
-            if(run.trace)
+            if(run.trace) {
               ++fan_counts[parts.diffusive?3:parts.wave==1.?2:parts.wave>0.?1:0];
+              fan_counts[4]+=parts.left!=0. && parts.right!=0.;
+            }
           }
           pressure_rates[d]=std::max(pressure_rates[d],speed/g.CellSize(d));
         }
@@ -275,7 +285,17 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         if(fallback) pair={base_l,base_r,0,true};
         if(input.amr.thermal_moment) {
           FaceWeights weights{};
-          if(!wall && projected) {
+          if(blend) {
+            // The star velocity carries volume, while each mass-to-trace
+            // density ratio carries the corresponding material image.
+            const auto kind=parts.diffusive?GasWave::hlle:GasWave::hllc;
+            const auto star=face_weights(pair.left,pair.right,d,kind,flux);
+            const double u=level.projection.face[d].const_array(m)(i,LevelProjection::speed);
+            const double up=(1.-parts.wave)*u;
+            weights={parts.left/pair.left.density,parts.right/pair.right.density,
+                     parts.wave*star.volume_left+std::max(up,0.),
+                     parts.wave*star.volume_right+std::min(up,0.)};
+          } else if(!wall && projected) {
             // One signed volume rate, no Riemann fan in a pressure projection.
             const double u=level.projection.face[d].const_array(m)(i,LevelProjection::speed);
             if(u>=0.) weights.mass_left=weights.volume_left=u;
@@ -323,7 +343,8 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           // HLLE can exchange both materials even at zero net mass.
           // The marked and failed-star fluxes use cell donors and no
           // trace increment. Prescribed supply carries no deviations.
-          const auto mass=wall?SampleMass{}:sample_mass(pair,d,side,accepted,origin,flux);
+          const auto mass=blend?SampleMass{parts.left,parts.right}:
+                          wall?SampleMass{}:sample_mass(pair,d,side,accepted,origin,flux);
           pdf_flux(state.const_array(m),dst,i,d,mass,mu/g.CellSize(d),adjusted,ghost);
         }
       }

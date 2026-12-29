@@ -379,11 +379,11 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
     if(!result) return false;
     if(s && input.amr.hybrid && finestLevel() && !average(1)) return false;
     if(run.trace && input.amr.hybrid) {
-      ax::ParallelDescriptor::ReduceLongSum(fan_counts,4);
+      ax::ParallelDescriptor::ReduceLongSum(fan_counts,5);
       if(!run.rank) std::printf("AMR hybrid stage=%u direction_cfl=%.9g "
-          "projection=%lld blended=%lld hllc=%lld hlle=%lld\n",s,pressure_cfl,
+          "projection=%lld blended=%lld hllc=%lld hlle=%lld two_donors=%lld\n",s,pressure_cfl,
           (long long)fan_counts[0],(long long)fan_counts[1],
-          (long long)fan_counts[2],(long long)fan_counts[3]);
+          (long long)fan_counts[2],(long long)fan_counts[3],(long long)fan_counts[4]);
     }
     if(s<2) pressure_base(s+1,dt);
     for(int l=0;l<=finestLevel();++l) integrate(l,clock);
