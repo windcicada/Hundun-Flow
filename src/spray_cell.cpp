@@ -57,7 +57,7 @@ void bind_cell_film(GasCase& c, const SpraySpec& spec, const spray::detail::Liqu
 
 bool advance_cell_film(FilmCell& lane, const GasCase& c, const GasDrop& drop,
                        const GasRecovery& state, double dt, std::uint64_t step,
-                       DropResult& out) noexcept {
+                       DropResult& out) {
   if (!step || !(dt > 0.)) return false;
   auto& sample = lane.sample;
   const auto& q = state.primitive;
@@ -86,9 +86,8 @@ bool advance_cell_film(FilmCell& lane, const GasCase& c, const GasDrop& drop,
     if (!std::isfinite(out.reach[d])) return false;
   }
   if (!result.parent_removed) {
-    out.active[0] = drop;
-    out.active[0].state = result.parcel;
-    out.count = 1;
+    out.active.push_back(drop);
+    out.active.back().state = result.parcel;
   }
   return true;
 }

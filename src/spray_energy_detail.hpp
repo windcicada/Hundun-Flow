@@ -55,14 +55,14 @@ struct GasSpray {
   GasDrop inject(std::uint64_t step,int ordinal,double dt) const;
 };
 struct DropResult {
-  GasDrop active[2];
-  int count{};
+  // Capacity is retained across all origins of a trial.
+  std::vector<GasDrop> active;
   DropBalance gas{};
   double reach[3]{};
 };
 void bind_cell_film(GasCase&, const SpraySpec&, const spray::detail::LiquidAsset&);
 bool advance_cell_film(FilmCell&,const GasCase&,const GasDrop&,const GasRecovery&,
-                       double dt,std::uint64_t step,DropResult&) noexcept;
+                       double dt,std::uint64_t step,DropResult&);
 bool read_spray(yyjson_val*,GasCase&,const std::filesystem::path&);
 bool advance_drop(GasCase&,const GasDrop&,const GasConserved&,const GasRecovery&,
                   double dt,std::uint64_t step,std::vector<double>& pure,DropResult&);

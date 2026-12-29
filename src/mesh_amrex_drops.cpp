@@ -144,6 +144,8 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
   struct Source {Location where; DropBalance value;};
   std::vector<Source> pending;
   pending.reserve(spray.parcels.size()+cfg.jet.count);
+  DropResult result{};
+  result.active.reserve(2);
   const auto sample=[&](const GasDrop& p,bool injected) {
     const auto where=locate(p);
     if(where.owner!=run.rank) return injected && where.owner>=0;
@@ -154,17 +156,17 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
     gas.primitive.fractions={scratch.data()+ns,ns};
     const auto u=cell(a,where.cell,{scratch.data(),ns});
     if(!input.gas.recover(u,gas)) return false;
-    DropResult result{};
+    result.active.clear();
     // Disk jets use a midpoint release. A mass-quantized injector supplies
     // parcels at the beginning of the interval, as in the pressure driver.
     const double elapsed=injected && cfg.injectors.empty() ? .5*dt : dt;
     if(!advance_drop(input,p,u,gas,elapsed,step,pure_vapor,result)) return false;
     for(int d=0;d<3;++d)
       if(std::abs(result.reach[d])>cfg.cfl*g.CellSize(d)) return false;
-    for(int j=0;j<result.count;++j) if(!land(result.active[j])) return false;
+    for(const auto& child:result.active) if(!land(child)) return false;
     ++flight.processed;
-    flight.split+=result.count==2;
-    flight.terminal+=!result.count;
+    flight.split+=result.active.size()==2;
+    flight.terminal+=result.active.empty();
     pending.push_back({where,result.gas});
     return true;
   };

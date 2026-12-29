@@ -442,28 +442,8 @@ Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t 
         return status;
     }
     if (result.breakup_requested) {
-      const auto &b = result.breakup_budget;
-      const double residual = b.surface_energy_increase_j +
-                              b.bulk_kinetic_energy_residual_j -
-                              b.supplied_deformation_energy_j;
-      if (!std::isfinite(residual) ||
-          std::abs(residual) >
-              in.energy_absolute_tolerance_j +
-                  relative_tolerance_ *
-                      (std::abs(b.surface_energy_increase_j) +
-                       std::abs(b.bulk_kinetic_energy_residual_j) +
-                       std::abs(b.supplied_deformation_energy_j)))
-        return invalid();
-      work_.conversion.deformation_consumed_j += b.supplied_deformation_energy_j;
-      work_.conversion.surface_increase_j += b.surface_energy_increase_j;
-      work_.conversion.bulk_kinetic_increase_j +=
-          b.bulk_kinetic_energy_residual_j;
-      work_.conversion.residual_j += residual;
-      ++work_.conversion.event_count;
-      if (!std::isfinite(work_.conversion.deformation_consumed_j) ||
-          !std::isfinite(work_.conversion.surface_increase_j) ||
-          !std::isfinite(work_.conversion.bulk_kinetic_increase_j) ||
-          !std::isfinite(work_.conversion.residual_j))
+      if (!record_breakup(result.breakup_budget, in.energy_absolute_tolerance_j,
+                          relative_tolerance_, work_.conversion))
         return invalid();
       if (!result.children.available ||
           result.children.child_count >

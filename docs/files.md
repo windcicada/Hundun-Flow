@@ -567,7 +567,7 @@
 
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
-| [`src/spray_advance.cpp`](../src/spray_advance.cpp) | 准备粒子推进任务，按批次执行轨迹与交换计算。 | [`ProductParcelAdvance::prepare`](../src/spray_advance.cpp#L552)、[`ProductParcelAdvance::wave`](../src/spray_advance.cpp#L276) |
+| [`src/spray_advance.cpp`](../src/spray_advance.cpp) | 准备粒子推进任务，按批次执行轨迹与交换计算。 | [`ProductParcelAdvance::prepare`](../src/spray_advance.cpp#L532)、[`ProductParcelAdvance::wave`](../src/spray_advance.cpp#L276) |
 | [`src/spray_advance_detail.hpp`](../src/spray_advance_detail.hpp) | 定义粒子任务、批次执行资源与推进接口。 | [`ProductParcelAdvance`](../src/spray_advance_detail.hpp#L16)、[`ProductParcelAdvance::Job`](../src/spray_advance_detail.hpp#L55) |
 | [`src/spray_coast.cpp`](../src/spray_coast.cpp) | 读取喷嘴并将粒子位置和原档源项映射到气相单元与燃料蒸气槽。 | [`read_coast_spray_plan`](../src/spray_coast.cpp#L118)、[`map_coast_spray`](../src/spray_coast.cpp#L163) |
 | [`src/spray_coast_detail.hpp`](../src/spray_coast_detail.hpp) | 定义喷雾输入、喷注位置与气相网格上的临时索引。 | [`CoastSprayPlan`](../src/spray_coast_detail.hpp#L18)、[`CoastSprayMap`](../src/spray_coast_detail.hpp#L44) |
@@ -777,7 +777,7 @@
 | [`src/mesh_amrex_root.cpp`](../src/mesh_amrex_root.cpp) | 用各随机样本和均值态的同一进度源续接反应物根。 | `GasHierarchy::pdf_root` |
 | [`src/mesh_amrex_filter.cpp`](../src/mesh_amrex_filter.cpp) | 按重叠体积分配供体矩，组合两遍动态滤波。 | `GasHierarchy::pdf_filter` |
 | [`src/spray_energy_detail.hpp`](../src/spray_energy_detail.hpp) | 单组分液体、圆孔喷入、粒子历史和相间交换。 | `GasSpray` |
-| [`src/spray_work_detail.hpp`](../src/spray_work_detail.hpp) | 共用的 TAB 表面能、形变能及真实飞行段交换记录。 | [`tab_energy`](../src/spray_work_detail.hpp#L19)、[`TabWork`](../src/spray_work_detail.hpp#L29) |
+| [`src/spray_work_detail.hpp`](../src/spray_work_detail.hpp) | 共用的 TAB 表面能、形变能及真实飞行段交换记录。 | [`tab_energy`](../src/spray_work_detail.hpp#L20)、[`TabWork`](../src/spray_work_detail.hpp#L55) |
 | [`src/spray_energy.cpp`](../src/spray_energy.cpp) | 用同一焓基准求滴群运动、蒸发、破碎和气相增量。 | `advance_drop` |
 | [`src/io_amrex_spray.cpp`](../src/io_amrex_spray.cpp) | 将气体物性顺序与液态物性、初始粒子和喷孔对应。 | `read_spray` |
 | [`src/mesh_amrex_drops.cpp`](../src/mesh_amrex_drops.cpp) | 在最细有效层定位、沉积、迁移与提交粒子。 | `GasHierarchy::spray_trial` |

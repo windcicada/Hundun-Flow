@@ -143,7 +143,11 @@ bool advance_drop(GasCase& c,const GasDrop& parcel,const GasConserved& carrier,
   const auto& plan=c.amr.spray;
   if(plan.film) {
     if(!advance_cell_film(*plan.film,c,parcel,state,dt,step,out)) return false;
-    const auto after=out.count ? plan.totals(out.active[0]) : DropBalance{};
+    DropBalance after{};
+    for(const auto& item:out.active) {
+      const auto terms=plan.totals(item);
+      for(int b=0;b<5;++b) after[b]+=terms[b];
+    }
     return deposit(plan.totals(parcel),after,out);
   }
   const auto& p=parcel.state;
@@ -190,8 +194,7 @@ bool advance_drop(GasCase& c,const GasDrop& parcel,const GasConserved& carrier,
   }
   const auto before=plan.totals(parcel);
   DropBalance after{};
-  auto& next=out.active[0];
-  next=parcel;
+  auto& next=out.active.emplace_back(parcel);
   auto& s=next.state;
   s.droplet_mass_kg=evap.mass;
   s.droplet_diameter_m=evap.diameter;
@@ -205,7 +208,6 @@ bool advance_drop(GasCase& c,const GasDrop& parcel,const GasConserved& carrier,
   }
   if(!evap.exhausted) {
     if(spray::validate_parcel_state(s)!=spray::ParcelStateStatus::success) return false;
-    out.count=1;
     if(plan.tab) {
       // Split operator: exchange over the flight, then one deformation
       // update with the final diameter. Publish any children at the endpoint.
@@ -222,16 +224,16 @@ bool advance_drop(GasCase& c,const GasDrop& parcel,const GasConserved& carrier,
         const auto split=spray::detail::generate_tab_representative_children(
           {s,tab,step,next.generation,2,plan.density,plan.tension,plan.liquid_h(s.temperature_k),axis});
         if(!split.succeeded()) return false;
-        out.count=2;
+        out.active.resize(2);
         for(int j=0;j<2;++j)
           out.active[j]={split.split.candidate.children[j],0.,0.,parcel.generation+1};
       }
     }
-    for(int j=0;j<out.count;++j) {
-      const auto terms=plan.totals(out.active[j]);
+    for(const auto& item:out.active) {
+      const auto terms=plan.totals(item);
       for(int b=0;b<5;++b) after[b]+=terms[b];
     }
-  }
+  } else out.active.clear();
   return deposit(before,after,out);
 }
 } // namespace hundun::detail

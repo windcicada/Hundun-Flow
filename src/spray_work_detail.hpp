@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "spray_exchange_batch_detail.hpp"
+#include "breakup_parcel_detail.hpp"
 #include <cmath>
 
 namespace hundun::detail {
@@ -22,6 +23,31 @@ inline TabEnergy tab_energy(double r, double count, double sigma, double rho,
   const double stiffness = 8.*sigma/(rho*r*r*r);
   return {4.*pi*sigma*r*r*count,
           count*(10./3.)*pi/5.*rho*std::pow(r,5)*(rate*rate+stiffness*y*y)};
+}
+
+// At the instant of breakup, deformation supplies surface and kinetic
+// energy. The conversion is internal to the liquid, in joules.
+inline bool record_breakup(const spray::detail::BreakupConservationReport& b,
+                           double absolute, double relative,
+                           portable::BreakupEnergyLedger& out) noexcept {
+  const double residual = b.surface_energy_increase_j +
+                          b.bulk_kinetic_energy_residual_j -
+                          b.supplied_deformation_energy_j;
+  if (!std::isfinite(residual) ||
+      std::abs(residual) > absolute + relative *
+          (std::abs(b.surface_energy_increase_j) +
+           std::abs(b.bulk_kinetic_energy_residual_j) +
+           std::abs(b.supplied_deformation_energy_j)))
+    return false;
+  out.deformation_consumed_j += b.supplied_deformation_energy_j;
+  out.surface_increase_j += b.surface_energy_increase_j;
+  out.bulk_kinetic_increase_j += b.bulk_kinetic_energy_residual_j;
+  out.residual_j += residual;
+  ++out.event_count;
+  return std::isfinite(out.deformation_consumed_j) &&
+         std::isfinite(out.surface_increase_j) &&
+         std::isfinite(out.bulk_kinetic_increase_j) &&
+         std::isfinite(out.residual_j);
 }
 
 // Flight includes evaporation and drag. Breakup is a transfer between
