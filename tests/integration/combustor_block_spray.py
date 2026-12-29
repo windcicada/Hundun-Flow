@@ -40,6 +40,21 @@ def generate(work, mechanism, solver, single=False, number=False):
     path.write_text(json.dumps(case, indent=2)+"\n", encoding="utf-8")
 
 
+def check_tab(balance, parcels, liquid):
+    """Reconstruct the terminal inventory independently of the partition work ledger."""
+    surface, oscillation = [], []
+    for drop in parcels:
+        sigma, rho = liquid(float(drop["temperature_k"]))
+        d, n, y, v = (float(drop[k]) for k in ("diameter_m", "multiplicity", "deformation", "rate_s"))
+        surface.append(n * math.pi * sigma * d**2)
+        oscillation.append(n * math.pi * (rho * d**5 * v**2 / 48 + 4 * sigma * d**2 * y**2 / 3))
+    work = balance["tab"]
+    assert math.isclose(math.fsum(surface), work["end_surface_j"], rel_tol=1.e-12)
+    assert math.isclose(math.fsum(oscillation), work["end_deformation_j"], rel_tol=1.e-12)
+    assert abs(work["flight_defect_j"]) < 1.e-21 and abs(work["residual_j"]) < 1.e-21
+    assert abs(balance["energy_defect_j"]) < 1.e-16
+
+
 def check(case, run):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from tools.combustor_fields import inventory
@@ -63,6 +78,7 @@ def check(case, run):
         return by_id
 
     first, last = load(1), load(2)
+    check_tab(b, last.values(), lambda temperature: (.021, 780.))
     assert first.keys() < last.keys()
     assert abs(b["injection_defect_kg"]) < 1.e-24
     feed = s["injectors"]["7"]

@@ -116,6 +116,7 @@ struct ParcelEventSegment {
   double begin_time_s{}, end_time_s{};
   SprayParcelState begin{}, end{};
   TransferExchangeCandidate exchange{}; // already extensive, multiplicity once
+  double tab_deformation{}, tab_rate_per_s{}; // accepted segment end, before splitting
 };
 struct ParcelEventsInput {
   SprayParcelState accepted_parcel{};

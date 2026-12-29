@@ -159,10 +159,61 @@ def cell_indices(xyz, nodes):
     return tuple(indices), volume
 
 
+def breakup_work(run, step, ranks, time):
+    """Sum the accepted TAB energy record, never infer work from a gas imbalance."""
+    fields = [f"{end}_{kind}_j" for end in ("begin", "end", "injection", "outlet")
+              for kind in ("surface", "deformation")]
+    fields.extend(("flight_j", "converted_j", "surface_gain_j", "kinetic_gain_j", "residual_j"))
+    data = {key: [] for key in fields}
+    events = 0
+    for rank in range(ranks):
+        with (run / f"breakup{step}_{rank}.csv").open(encoding="ascii") as f:
+            row, = csv.DictReader(f)
+        if (int(row["step"]) != step or int(row["rank"]) != rank or int(row["events"]) < 0
+                or not math.isclose(float(row["time_s"]), time, rel_tol=5e-14)):
+            raise ValueError("inconsistent TAB work record")
+        events += int(row["events"])
+        for key in fields:
+            value = float(row[key])
+            if not math.isfinite(value) or (key not in ("flight_j", "residual_j", "kinetic_gain_j")
+                                            and value < 0):
+                raise ValueError("invalid TAB work")
+            data[key].append(value)
+    return dict(events=events, **{key: math.fsum(values) for key, values in data.items()})
+
+
+def breakup_balance(terms, previous):
+    # A particle can change rank between the beginning and end of a step.
+    # Compare only complete inventories, including ranks with no parcels.
+    totals = {}
+    change = []
+    for kind in ("surface", "deformation"):
+        name = kind + "_j"
+        initial, final = "begin_" + name, "end_" + name
+        prev = previous[final] if previous else None
+        for entry in terms:
+            if prev is not None and not math.isclose(prev, entry[initial], rel_tol=1e-11):
+                raise ValueError("discontinuous TAB inventory")
+            prev = entry[final]
+        totals[initial], totals[final] = terms[0][initial], terms[-1][final]
+        for key in ("injection_" + name, "outlet_" + name):
+            totals[key] = math.fsum(row[key] for row in terms)
+        change.extend((totals[final], -totals[initial], totals["outlet_" + name],
+                       -totals["injection_" + name]))
+    for key in ("flight_j", "converted_j", "surface_gain_j", "kinetic_gain_j", "residual_j"):
+        totals[key] = math.fsum(row[key] for row in terms)
+    totals["events"] = sum(row["events"] for row in terms)
+    totals["storage_change_j"] = math.fsum(change)
+    totals["flight_defect_j"] = math.fsum(change + [-totals["flight_j"], totals["converted_j"],
+                                                   -totals["surface_gain_j"]])
+    return totals
+
+
 def spray_channels(run, step, ranks, time=None):
     """Sum partition-local impulses and increments of one accepted step."""
     columns = ("kg", "px_kg_m_s", "py_kg_m_s", "pz_kg_m_s", "enthalpy_j", "kinetic_j")
     values = {k: [] for k in ("injection", "gas", "wall", "outlet")}
+    storage = set()
     for rank in range(ranks):
         seen = set()
         with (run / f"exchange{step}_{rank}.csv").open(encoding="ascii") as f:
@@ -175,11 +226,17 @@ def spray_channels(run, step, ranks, time=None):
                         not math.isclose(float(row["time_s"]), time, rel_tol=5e-14) or
                         not all(map(math.isfinite, data))):
                     raise ValueError("invalid spray exchange row")
+                storage.add(row.get("tab_storage", "0"))
                 seen.add(k)
                 values[k].append(data)
         if seen != set(values):
             raise ValueError("missing spray exchange channel")
-    return {k: dict(zip(columns, map(math.fsum, zip(*rows)))) for k, rows in values.items()}
+    result = {k: dict(zip(columns, map(math.fsum, zip(*rows)))) for k, rows in values.items()}
+    if storage == {"1"}:
+        result["tab"] = breakup_work(run, step, ranks, time)
+    elif storage != {"0"}:
+        raise ValueError("inconsistent spray energy channels")
+    return result
 
 
 def spray_balance(run, first, last, before, after, phase):
@@ -188,7 +245,8 @@ def spray_balance(run, first, last, before, after, phase):
     terms = [spray_channels(run, step, ranks) for step in range(first, last)]
     terms.append(after["last_step_exchange"])
     samples = terms[-1]
-    sums = {k: {c: math.fsum(t[k][c] for t in terms) for c in samples[k]} for k in samples}
+    sums = {k: {c: math.fsum(t[k][c] for t in terms) for c in samples[k]}
+            for k in ("injection", "gas", "wall", "outlet")}
     def content(a, c):
         if c == "kg":
             return a["liquid_kg"]
@@ -198,13 +256,22 @@ def spray_balance(run, first, last, before, after, phase):
     def defect(c):
         return math.fsum([content(after, c), -content(before, c), sums["gas"][c],
                           sums["wall"][c], sums["outlet"][c], -sums["injection"][c]])
-    return dict(first_step=first, last_step=last, totals=sums,
-                mass_defect_kg=defect("kg"),
-                momentum_defect_kg_m_s=[defect(f"p{i}_kg_m_s") for i in "xyz"],
-                energy_defect_j=math.fsum([defect("enthalpy_j"), defect("kinetic_j")]),
-                injection_defect_kg=math.fsum([after["injected_kg"], -before["injected_kg"],
-                                               -sums["injection"]["kg"]]),
-                vapor_defect_kg=sums["gas"]["kg"] - phase)
+    result = dict(first_step=first, last_step=last, totals=sums,
+                  mass_defect_kg=defect("kg"),
+                  momentum_defect_kg_m_s=[defect(f"p{i}_kg_m_s") for i in "xyz"],
+                  energy_defect_j=math.fsum([defect("enthalpy_j"), defect("kinetic_j")]),
+                  injection_defect_kg=math.fsum([after["injected_kg"], -before["injected_kg"],
+                                                 -sums["injection"]["kg"]]),
+                  vapor_defect_kg=sums["gas"]["kg"] - phase)
+    if any("tab" in t for t in terms):
+        if not all("tab" in t for t in terms):
+            raise ValueError("incompatible spray energy definitions across steps")
+        previous = before.get("last_step_exchange", {}).get("tab")
+        work = breakup_balance([t["tab"] for t in terms], previous)
+        result["tab"] = work
+        result["bulk_energy_defect_j"] = result["energy_defect_j"]
+        result["energy_defect_j"] = math.fsum([result["energy_defect_j"], work["storage_change_j"]])
+    return result
 
 
 def spray_inventory(run, step, time, expected_injectors, ranks=None, number_distributions=()):

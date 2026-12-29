@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
 #include "breakup_parcel_detail.hpp"
+#include "spray_work_detail.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -107,12 +108,11 @@ DropBalance GasSpray::totals(const GasDrop& parcel) const {
   double energy=m*(liquid_h(p.temperature_k)+.5*norm2(u));
   // Common nonbreaking point parcels carry enthalpy and kinetic energy.
   // The legacy disk/TAB model additionally tracks surface energy.
-  if(!heat || tab) energy+=4.*pi*tension*r*r*p.multiplicity;
   if(tab) {
-    const double stiffness=8.*tension/(density*r*r*r);
-    energy+=p.multiplicity*(10./3.)*pi/5.*density*std::pow(r,5)*
-            (parcel.rate*parcel.rate+stiffness*parcel.deformation*parcel.deformation);
-  }
+    const auto work=tab_energy(r,p.multiplicity,tension,density,parcel.deformation,parcel.rate);
+    energy+=work.surface_j;
+    energy+=work.deformation_j;
+  } else if(!heat) energy+=4.*pi*tension*r*r*p.multiplicity;
   return {m,m*u[0],m*u[1],m*u[2],energy};
 }
 

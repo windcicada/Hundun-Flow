@@ -566,8 +566,8 @@
 
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
-| [`src/spray_advance.cpp`](../src/spray_advance.cpp) | 准备粒子推进任务，按批次执行轨迹与交换计算。 | [`ProductParcelAdvance::prepare`](../src/spray_advance.cpp#L513)、[`ProductParcelAdvance::wave`](../src/spray_advance.cpp#L255) |
-| [`src/spray_advance_detail.hpp`](../src/spray_advance_detail.hpp) | 定义粒子任务、批次执行资源与推进接口。 | [`ProductParcelAdvance`](../src/spray_advance_detail.hpp#L15)、[`ProductParcelAdvance::Job`](../src/spray_advance_detail.hpp#L53) |
+| [`src/spray_advance.cpp`](../src/spray_advance.cpp) | 准备粒子推进任务，按批次执行轨迹与交换计算。 | [`ProductParcelAdvance::prepare`](../src/spray_advance.cpp#L552)、[`ProductParcelAdvance::wave`](../src/spray_advance.cpp#L276) |
+| [`src/spray_advance_detail.hpp`](../src/spray_advance_detail.hpp) | 定义粒子任务、批次执行资源与推进接口。 | [`ProductParcelAdvance`](../src/spray_advance_detail.hpp#L16)、[`ProductParcelAdvance::Job`](../src/spray_advance_detail.hpp#L55) |
 | [`src/spray_coast.cpp`](../src/spray_coast.cpp) | 读取喷嘴并将粒子位置和原档源项映射到气相单元与燃料蒸气槽。 | [`read_coast_spray_plan`](../src/spray_coast.cpp#L118)、[`map_coast_spray`](../src/spray_coast.cpp#L163) |
 | [`src/spray_coast_detail.hpp`](../src/spray_coast_detail.hpp) | 定义喷雾输入、喷注位置与气相网格上的临时索引。 | [`CoastSprayPlan`](../src/spray_coast_detail.hpp#L18)、[`CoastSprayMap`](../src/spray_coast_detail.hpp#L44) |
 | [`src/spray_coast_injection.cpp`](../src/spray_coast_injection.cpp) | 恢复环形喷口采样、重复点粒径、喷入量及余量。 | [`select_injection`](../src/spray_coast_injection.cpp#L50)、[`inject`](../src/spray_coast_injection.cpp#L65) |
@@ -575,9 +575,9 @@
 | [`src/spray_coast_random_detail.hpp`](../src/spray_coast_random_detail.hpp) | 恢复分区喷雾随机序列及泊松寿命和正态抽样。 | [`ParcelStream`](../src/spray_coast_random_detail.hpp#L18) |
 | [`src/spray_coast_step.cpp`](../src/spray_coast_step.cpp) | 处理重启动液滴、连续喷注和跨分区迁移，按液滴所在流体单元汇总当步交换源。 | [`advance_spray`](../src/spray_coast_step.cpp#L475) |
 | [`src/spray_coast_step_detail.hpp`](../src/spray_coast_step_detail.hpp) | 定义液滴事件、相间交换和质量收支的全局统计。 | [`CoastSprayReport`](../src/spray_coast_step_detail.hpp#L32)、[`advance_spray`](../src/spray_coast_step_detail.hpp#L49) |
-| [`src/spray_detail.hpp`](../src/spray_detail.hpp) | 保存喷雾模块的试算状态、邻层统计及撤销操作。 | [`ProductSpray`](../src/spray_detail.hpp#L29)、[`ProductSpray::discard`](../src/spray_detail.hpp#L74) |
-| [`src/spray_events.cpp`](../src/spray_events.cpp) | 在事件区间调用蒸发传热和 TAB 破碎模型。 | [`FixedThickParcelIntervalProvider::advance`](../src/spray_events.cpp#L856)、[`FixedTabEventBreakupProvider::split`](../src/spray_events.cpp#L999) |
-| [`src/spray_events_detail.hpp`](../src/spray_events_detail.hpp) | 约定粒子事件积分的输入、时间区间和输出报告。 | [`integrate_parcel_events`](../src/spray_events_detail.hpp#L176)、[`ParcelEventsInput`](../src/spray_events_detail.hpp#L120) |
+| [`src/spray_detail.hpp`](../src/spray_detail.hpp) | 保存喷雾模块的试算状态、邻层统计及撤销操作。 | [`ProductSpray`](../src/spray_detail.hpp#L29)、[`ProductSpray::discard`](../src/spray_detail.hpp#L75) |
+| [`src/spray_events.cpp`](../src/spray_events.cpp) | 在事件区间调用蒸发传热和 TAB 破碎模型。 | [`FixedThickParcelIntervalProvider::advance`](../src/spray_events.cpp#L860)、[`FixedTabEventBreakupProvider::split`](../src/spray_events.cpp#L1003) |
+| [`src/spray_events_detail.hpp`](../src/spray_events_detail.hpp) | 约定粒子事件积分的输入、时间区间和输出报告。 | [`integrate_parcel_events`](../src/spray_events_detail.hpp#L177)、[`ParcelEventsInput`](../src/spray_events_detail.hpp#L121) |
 | [`src/spray_exchange_batch.cpp`](../src/spray_exchange_batch.cpp) | 按路由后的交换片段批量求取粒子与载气的交换量。 | [`ExchangeWorkspace::evaluate_routed`](../src/spray_exchange_batch.cpp#L64)、[`ExchangeWorkspace::evaluate_impl`](../src/spray_exchange_batch.cpp#L78) |
 | [`src/spray_exchange_batch_detail.hpp`](../src/spray_exchange_batch_detail.hpp) | 定义交换片段和批量计算所需的临时存储。 | [`ExchangeWorkspace`](../src/spray_exchange_batch_detail.hpp#L69)、[`ExchangeSegment`](../src/spray_exchange_batch_detail.hpp#L14) |
 | [`src/spray_cells_detail.hpp`](../src/spray_cells_detail.hpp) | 统一直角和共点分区的液滴、气相接收单元与历史编号。 | [`ParcelCells`](../src/spray_cells_detail.hpp#L21)、[`bind_wet`](../src/spray_cells_detail.hpp#L40) |
@@ -677,7 +677,7 @@
 | [`src/supersonic_source_detail.hpp`](../src/supersonic_source_detail.hpp) | 固定网格守恒态与源项的准备、提交和拒步回滚。 | [`class GasSource`](../src/supersonic_source_detail.hpp#L9) |
 | [`src/supersonic_drops_detail.hpp`](../src/supersonic_drops_detail.hpp) | 密度基喷雾借用气相与共享液滴服务的适配层。 | [`class GasDrops`](../src/supersonic_drops_detail.hpp#L11) |
 | [`src/supersonic_drops.cpp`](../src/supersonic_drops.cpp) | 从流动子步接收气相，沉积气液交换并累计实际积分量。 | [`GasDrops::prepare`](../src/supersonic_drops.cpp#L132) |
-| [`src/io_supersonic_drops.cpp`](../src/io_supersonic_drops.cpp) | 固定网格密度基液滴的分区输出和历史恢复。 | [`restore_gas_drops`](../src/io_supersonic_drops.cpp#L26) |
+| [`src/io_supersonic_drops.cpp`](../src/io_supersonic_drops.cpp) | 固定网格密度基液滴的分区输出和历史恢复。 | [`restore_gas_drops`](../src/io_supersonic_drops.cpp#L51) |
 | [`src/bc_swirl_detail.hpp`](../src/bc_swirl_detail.hpp) | 在两个求解器的入口面中心共用旋流方向，保留法向供量。 | [`inlet_direction`](../src/bc_swirl_detail.hpp#L51) |
 | [`src/bc_markers.cpp`](../src/bc_markers.cpp) | 对外面和内部定向流固面统一选区，按全域通气面积分配单一供量。 | [`Selection::bind`](../src/bc_markers.cpp#L9) |
 | [`src/bc_markers_detail.hpp`](../src/bc_markers_detail.hpp) | 物理区、层数条件、面元状态和供量。 | [`Zone`](../src/bc_markers_detail.hpp#L17)、[`Selection`](../src/bc_markers_detail.hpp#L34) |
@@ -774,6 +774,7 @@
 | [`src/mesh_amrex_root.cpp`](../src/mesh_amrex_root.cpp) | 用各随机样本和均值态的同一进度源续接反应物根。 | `GasHierarchy::pdf_root` |
 | [`src/mesh_amrex_filter.cpp`](../src/mesh_amrex_filter.cpp) | 按重叠体积分配供体矩，组合两遍动态滤波。 | `GasHierarchy::pdf_filter` |
 | [`src/spray_energy_detail.hpp`](../src/spray_energy_detail.hpp) | 单组分液体、圆孔喷入、粒子历史和相间交换。 | `GasSpray` |
+| [`src/spray_work_detail.hpp`](../src/spray_work_detail.hpp) | 共用的 TAB 表面能、形变能及真实飞行段交换记录。 | [`tab_energy`](../src/spray_work_detail.hpp#L19)、[`TabWork`](../src/spray_work_detail.hpp#L29) |
 | [`src/spray_energy.cpp`](../src/spray_energy.cpp) | 用同一焓基准求滴群运动、蒸发、破碎和气相增量。 | `advance_drop` |
 | [`src/io_amrex_spray.cpp`](../src/io_amrex_spray.cpp) | 将气体物性顺序与液态物性、初始粒子和喷孔对应。 | `read_spray` |
 | [`src/mesh_amrex_drops.cpp`](../src/mesh_amrex_drops.cpp) | 在最细有效层定位、沉积、迁移与提交粒子。 | `GasHierarchy::spray_trial` |

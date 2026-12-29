@@ -13,8 +13,8 @@ namespace hundun::detail {
 // header on every rank also distinguishes an empty partition from a lost one.
 class SprayTables final : public spray::Observer {
  public:
-  SprayTables(int rank, std::uint64_t step, double time)
-      : rank_(rank), step_(step), time_(time) {
+  SprayTables(int rank, std::uint64_t step, double time, bool tab = false)
+      : rank_(rank), step_(step), time_(time), tab_(tab) {
     for (auto* stream : {&drops_, &feeds_, &exchange_}) {
       stream->exceptions(std::ios::badbit | std::ios::failbit);
       stream->imbue(std::locale::classic());
@@ -48,11 +48,12 @@ class SprayTables final : public spray::Observer {
   }
 
   void exchange(const spray::ExchangeSample& s) override {
-    exchange_ << "step,time_s,channel,kg,px_kg_m_s,py_kg_m_s,pz_kg_m_s,enthalpy_j,kinetic_j\n";
+    exchange_ << "step,time_s,channel,kg,px_kg_m_s,py_kg_m_s,pz_kg_m_s,enthalpy_j,kinetic_j"
+              << (tab_ ? ",tab_storage\n" : "\n");
     const auto row = [&](const char* name, const portable::ExchangeDelta& v) {
       exchange_ << step_ << ',' << time_ << ',' << name << ',' << v.mass_kg;
       for (double x : v.momentum_kg_m_per_s) exchange_ << ',' << x;
-      exchange_ << ',' << v.thermochemical_enthalpy_j << ',' << v.kinetic_energy_j << '\n';
+      exchange_ << ',' << v.thermochemical_enthalpy_j << ',' << v.kinetic_energy_j << (tab_ ? ",1\n" : "\n");
     };
     row("injection", s.injection);
     row("gas", s.gas);
@@ -75,7 +76,7 @@ class SprayTables final : public spray::Observer {
   int rank_;
   std::uint64_t step_;
   double time_;
-  bool has_exchange_{};
+  bool tab_{}, has_exchange_{};
   std::ostringstream drops_, feeds_, exchange_;
 };
 

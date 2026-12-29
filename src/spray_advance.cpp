@@ -19,6 +19,22 @@ std::uint64_t cell_id(Int3 p, Int3 n) noexcept {
          std::uint64_t(n.x) *
              (std::uint64_t(p.y) + std::uint64_t(n.y) * std::uint64_t(p.z));
 }
+bool storage(const spray::detail::LiquidAsset& asset, const spray::SprayParcelState& p,
+             double y, double rate, TabEnergy& out) noexcept {
+  if (p.droplet_mass_kg == 0.) {
+    out = {};
+    return true;
+  }
+  const auto liquid = spray::detail::LiquidPropertyService(&asset.pack, 1).evaluate(
+      {p.liquid_material_fingerprint, p.temperature_k});
+  if (!liquid.succeeded() || !(p.droplet_diameter_m > 0. && p.multiplicity > 0.))
+    return false;
+  const auto& data = liquid.properties;
+  out = tab_energy(.5*p.droplet_diameter_m, p.multiplicity, data.surface_tension_n_per_m,
+                   data.density_kg_per_m3, y, rate);
+  return out.surface_j > 0. && out.deformation_j >= 0. &&
+         std::isfinite(out.surface_j + out.deformation_j);
+}
 } // namespace
 Status ProductParcelAdvance::agree(Status local) noexcept {
   int failed = local ? INT_MAX : rank_, first = 0;
@@ -200,6 +216,11 @@ Status ProductParcelAdvance::inventory(const spray::SprayParcelState &p,
       spray::detail::evaluate_liquid_enthalpy(asset_, p.temperature_k);
   if (!h.available)
     return invalid();
+  if (work_.active) {
+    TabEnergy fed;
+    if (!storage(asset_, p, 0., 0., fed)) return invalid(10278);
+    work_.injection.add(fed);
+  }
   portable::ExchangeDelta delta;
   delta.mass_kg = p.droplet_mass_kg * p.multiplicity;
   delta.thermochemical_enthalpy_j = delta.mass_kg * h.liquid_enthalpy_j_per_kg;
@@ -327,6 +348,10 @@ Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t 
                      result.status == ParcelEventsStatus::capacity_exceeded
                  ? unavailable()
                  : invalid(10270 + unsigned(result.status));
+    TabEnergy last;
+    if (work_.active && !storage(asset_, job.value.parcel, job.value.tab_deformation,
+                                 job.value.tab_deformation_rate_per_s, last))
+      return invalid(10278);
     for (std::size_t i = 0; i < result.segment_count; ++i) {
       const auto &segment = result.segments[i];
 
@@ -342,6 +367,19 @@ Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t 
           e.parcel_kinetic_energy_delta_j, e.thermal_exchange_to_gas_j};
       if (blocks_) {
         if (tab_enabled_) {
+          // Telescope surface and deformation work only within the
+          // current cell. A face crossing changes the source recipient.
+          if (i+1 == result.segment_count ||
+              result.segments[i+1].global_cell != segment.global_cell) {
+            TabEnergy end;
+            if (!storage(asset_, segment.end, segment.tab_deformation,
+                         segment.tab_rate_per_s, end)) return invalid(10278);
+            const double change = (end.surface_j-last.surface_j) +
+                                  (end.deformation_j-last.deformation_j);
+            row.delta.mechanical_energy_delta_j += change;
+            work_.flight_j += change;
+            last = end;
+          }
           // Preserve the original per-segment thermal audit before the
           // summed row goes through the ordinary owner and cell audits.
           const auto& d=row.delta;
@@ -386,6 +424,7 @@ Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t 
       }
     }
     if (result.physical_outlet) {
+      if (work_.active) work_.outlet.add(last);
       const auto status = ledger(result.outlet_inventory, job.value, revision,
                                  portable::ExchangeChannel::outlet,
                                  prefix | (blocks_ ? 0xfffdU : UINT32_C(0xfffffffd)));
@@ -415,16 +454,16 @@ Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t 
                        std::abs(b.bulk_kinetic_energy_residual_j) +
                        std::abs(b.supplied_deformation_energy_j)))
         return invalid();
-      breakup_energy_.deformation_consumed_j += b.supplied_deformation_energy_j;
-      breakup_energy_.surface_increase_j += b.surface_energy_increase_j;
-      breakup_energy_.bulk_kinetic_increase_j +=
+      work_.conversion.deformation_consumed_j += b.supplied_deformation_energy_j;
+      work_.conversion.surface_increase_j += b.surface_energy_increase_j;
+      work_.conversion.bulk_kinetic_increase_j +=
           b.bulk_kinetic_energy_residual_j;
-      breakup_energy_.residual_j += residual;
-      ++breakup_energy_.event_count;
-      if (!std::isfinite(breakup_energy_.deformation_consumed_j) ||
-          !std::isfinite(breakup_energy_.surface_increase_j) ||
-          !std::isfinite(breakup_energy_.bulk_kinetic_increase_j) ||
-          !std::isfinite(breakup_energy_.residual_j))
+      work_.conversion.residual_j += residual;
+      ++work_.conversion.event_count;
+      if (!std::isfinite(work_.conversion.deformation_consumed_j) ||
+          !std::isfinite(work_.conversion.surface_increase_j) ||
+          !std::isfinite(work_.conversion.bulk_kinetic_increase_j) ||
+          !std::isfinite(work_.conversion.residual_j))
         return invalid();
       if (!result.children.available ||
           result.children.child_count >
@@ -491,14 +530,14 @@ Status ProductParcelAdvance::sgs_step(portable::Revision revision,
       // The REFERENCE binary law conserves bulk mass/momentum/enthalpy. Surface
       // creation is a separate model diagnostic, as in the audited kernel.
       const auto &b = result.breakup_budget;
-      breakup_energy_.surface_increase_j += b.surface_energy_increase_j;
-      breakup_energy_.bulk_kinetic_increase_j += b.bulk_kinetic_energy_residual_j;
-      breakup_energy_.residual_j += b.surface_energy_increase_j +
+      work_.conversion.surface_increase_j += b.surface_energy_increase_j;
+      work_.conversion.bulk_kinetic_increase_j += b.bulk_kinetic_energy_residual_j;
+      work_.conversion.residual_j += b.surface_energy_increase_j +
                                    b.bulk_kinetic_energy_residual_j;
-      ++breakup_energy_.event_count;
-      if (!std::isfinite(breakup_energy_.surface_increase_j) ||
-          !std::isfinite(breakup_energy_.bulk_kinetic_increase_j) ||
-          !std::isfinite(breakup_energy_.residual_j)) return invalid();
+      ++work_.conversion.event_count;
+      if (!std::isfinite(work_.conversion.surface_increase_j) ||
+          !std::isfinite(work_.conversion.bulk_kinetic_increase_j) ||
+          !std::isfinite(work_.conversion.residual_j)) return invalid();
     }
     for (unsigned i = 0; i < result.candidate_count; ++i) {
       if (result.parent_removed) {
@@ -524,7 +563,8 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
   if (comm_ == MPI_COMM_NULL)
     return invalid();
   std::size_t started_injectors = 0;
-  breakup_energy_ = {};
+  work_ = {};
+  work_.active = blocks_ && tab_enabled_;
   auto fail = [&](Status s) noexcept {
     discard();
     if (injectors.data)
@@ -601,6 +641,16 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
       local = invalid();
       break;
     }
+    if (work_.active) {
+      const auto& v = accepted.data[i];
+      TabEnergy initial;
+      if (!storage(asset_, v.parcel, v.tab_deformation,
+                   v.tab_deformation_rate_per_s, initial)) {
+        local = invalid(10278);
+        break;
+      }
+      work_.initial.add(initial);
+    }
     next_.push_back(accepted.data[i]);
     local = audit_id(accepted.data[i].parcel.id, revision);
   }
@@ -665,13 +715,13 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
       return fail(capacity());
     double dt = std::min(ceiling, duration - elapsed);
     const auto nsegments = segments_.size(), nids = ids_.size();
-    const auto old_breakup = breakup_energy_;
+    const auto old_work = work_;
     for (;;) {
       if (elapsed + dt <= elapsed)
         return fail(unavailable());
       segments_.resize(nsegments);
       ids_.resize(nids);
-      breakup_energy_ = old_breakup;
+      work_ = old_work;
       status = wave(revision, elapsed, dt, waves_);
       if (status)
         break;
@@ -694,6 +744,18 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
   if (sgs_enabled_) {
     status = agree(sgs_step(revision, duration));
     if (status) status = move(gas_);
+    if (!status) return fail(status);
+  }
+  if (work_.active) {
+    for (const auto& v : current_) {
+      TabEnergy end;
+      if (!storage(asset_, v.parcel, v.tab_deformation, v.tab_deformation_rate_per_s, end)) {
+        local = invalid(10278);
+        break;
+      }
+      work_.final.add(end);
+    }
+    status = agree(local);
     if (!status) return fail(status);
   }
   auto routed = route_.prepare(revision, ids_.data(), ids_.size());

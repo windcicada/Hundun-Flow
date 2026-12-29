@@ -5,6 +5,7 @@
 #include "spray_exchange_owner_detail.hpp"
 #include "spray_parcel_detail.hpp"
 #include "spray_sgs_step_detail.hpp"
+#include "spray_work_detail.hpp"
 #include <memory>
 
 namespace hundun::detail {
@@ -39,8 +40,9 @@ public:
     return available_ ? exchange_ : portable::ExchangeBatchReport{};
   }
   portable::BreakupEnergyLedger breakup_energy() const noexcept {
-    return available_ ? breakup_energy_ : portable::BreakupEnergyLedger{};
+    return available_ ? work_.conversion : portable::BreakupEnergyLedger{};
   }
+  TabWork tab_work() const noexcept { return available_ ? work_ : TabWork{}; }
   void discard() noexcept {
     available_ = false;
     route_.discard();
@@ -101,6 +103,6 @@ private:
   portable::OwnerExchangeRoutingPlan route_;
   std::unique_ptr<portable::ExchangeWorkspace> batch_;
   portable::ExchangeBatchReport exchange_{};
-  portable::BreakupEnergyLedger breakup_energy_{};
+  TabWork work_{};
 };
 } // namespace hundun::detail

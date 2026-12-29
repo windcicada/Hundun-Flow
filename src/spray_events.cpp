@@ -626,6 +626,8 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
       auxiliary.tab_deformation = tab.candidate.deformation;
       auxiliary.tab_deformation_rate_per_s =
           tab.candidate.deformation_rate_per_s;
+      segment.tab_deformation = auxiliary.tab_deformation;
+      segment.tab_rate_per_s = auxiliary.tab_deformation_rate_per_s;
       result.tab_evolved = true;
     }
     state = refined.parcel;
@@ -677,6 +679,8 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
             auxiliary.tab_deformation = trigger->candidate.deformation;
             auxiliary.tab_deformation_rate_per_s =
                 trigger->candidate.deformation_rate_per_s;
+            segment.tab_deformation = auxiliary.tab_deformation;
+            segment.tab_rate_per_s = auxiliary.tab_deformation_rate_per_s;
           }
         }
         const auto split = in.breakup->split(state, event, auxiliary, trigger,

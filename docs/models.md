@@ -153,7 +153,9 @@ CPU 的 `supersonic.json` 可在 `amr` 内增加 `"pdf":{"fields":4,"model":"iem
 
 [物理来源登记](../src/io_mixture.cpp)在准备原生算例前收集背景入口、窗口及液体蒸发对应的可燃物种。蒸气按[机理物种名和需氧量](../src/io_spray_input.cpp)核对。[压力基](../src/io_pressure_case.cpp)保留入口绑定，另外声明未由气体流股覆盖的可燃蒸气。[气相组分收支](../tools/combustor_balance.py)从实际组分净反应量统计消耗，同名同物种只求和一次。气膜传质与化学增量分列。
 
-[通用喷射器](combustor.md#单组分液体和喷射器)按机理名称、液体参考焓、质量流量和完整液滴包计数建立初态。两类固定网格都由 `ProductParcelAdvance` 提供轨迹和载气插值。新增碰壁响应或液膜传递模型时只修改共用事件和气膜服务。密度基[相间交换](../src/supersonic_drops.cpp)按气相守恒量回填，压力基按源项回填。AMR 由 [FilmCell](../src/spray_cell.cpp) 绑定最细出发格的压力、比焓、速度和机理序质量分数。两者共用 [FilmEnvironmentBridge](../src/spray_film_bridge.cpp)、[FixedAsParcelIntervalProvider](../src/spray_events.cpp) 和 `integrate_parcel_events`。增添传递闭合时，应在气膜及液滴积分层实现，并为两端分别校验热力学约束、载气采样和能量回写。密度基液滴总能差含热化学焓和动能，不能再扣一次汽化潜热。原生网格的检查点和边界离散仍由各方法保存。通用入口只支持单组分、无破碎喷雾。
+[通用喷射器](combustor.md#单组分液体和喷射器)按机理名称、液体参考焓、质量流量和完整液滴包计数建立初态。两类固定网格都由 `ProductParcelAdvance` 提供轨迹和载气插值。新增碰壁响应或液膜传递模型时只修改共用事件和气膜服务。密度基[相间交换](../src/supersonic_drops.cpp)按气相守恒量回填，压力基按源项回填。AMR 由 [FilmCell](../src/spray_cell.cpp) 绑定最细出发格的压力、比焓、速度和机理序质量分数。两者共用 [FilmEnvironmentBridge](../src/spray_film_bridge.cpp)、[FixedAsParcelIntervalProvider](../src/spray_events.cpp) 和 `integrate_parcel_events`。增添传递闭合时，应在气膜及液滴积分层实现，并为两端分别校验热力学约束、载气采样和能量回写。密度基液滴总能差含热化学焓和动能，不能再扣一次汽化潜热。原生网格的检查点和边界离散仍由各方法保存。直角固定网格通用入口的单组分喷雾保留原支持范围。共点分区两端还可显式选用 TAB，均在[同一处](../src/supersonic_drops.cpp)向气体守恒量回填。
+
+共点分区与直角层级使用[同一储能函数](../src/spray_work_detail.hpp)。对于半径 $r$、重数 $N$、表面张力 $σ$、液相密度 $ρ_l$ 和 TAB 形变 $y$，球面能为 $4πNσr^2$，形变能为 $(2π/3)Nρ_l r^5[(dy/dt)^2+8σy^2/(ρ_l r^3)]$。共点分区只将同一单元连续飞行段的两项储能差纳入机械能交换。蒸气焓和传热仍按液滴焓差校核。即时破碎沿用形变、表面及平动动能转换约束。原生恢复按真实液滴状态重建这两项储能。
 
 ## 直角层级上的单组分点喷雾
 
