@@ -132,6 +132,21 @@ python3 -B "$HF/tools/combustor_run.py" setup.json --case hot --hundun "$EXE" --
 - `--ranks N` 用 `mpiexec -n N` 启动。需要进程绑定或使用批处理环境时，以 `--launcher srun -n 2` 等实际启动命令替换 `--ranks N`，并将其置于末尾。省略两者时直接启动单进程。整个 Python 命令只执行一次。
 - 短测在启动参数前加 `--steps 1`。从检查点接续时，使用原生 `"$EXE" resume hot --from hot-out --output continued --steps 1` 并按原进程布局启动。无需重新导入或生成输入。
 
+### 起算前核对准备目录
+
+对一份 SI 文件，用下面的命令单独建例和检查。检查工具只使用 Python 标准库。`--json` 输出结构化记录，省略时直接列出主要物理量。
+
+```bash
+method=pressure
+python3 -B "$HF/tools/combustor_run.py" setup.json --case "$method" --solver "$method" --hundun "$EXE" --prepare-only
+python3 -B "$HF/tools/combustor_check.py" "$method"
+python3 -B "$HF/tools/combustor_check.py" "$method" --json > "$method-setup.json"
+```
+
+[建例检查](../tools/combustor_check.py)读取准备后的 `material.json`，按 `case_inputs.json` 核对实际物理文件。对外部几何，同时读取 `source_mesh.json`，若生成了计算格，还核对 `computational.vti`。使用带开口的网格时，先看体积、各开口与壁温区的面积误差，再核对区域、流股、壁温及液体蒸气物种。多窗口的供气量按实际分区汇总，基本面总量不重复加到窗口。
+
+`metered_in` 为气相指定质量流量，`velocity_reference_in` 为按速度入口参考状态估计的进流量，`initial_outlet` 为初场的出流估计，`liquid_feed` 为液体喷入设定，单位均为 kg/s。液体喷入量与当步蒸发量分开。实际接受步的流量及气液交换使用 `combustor_fields.py` 的 `--ports-run` 和 `--exchange-run` 读取。启动程序还负责检查初态、运行计划和恢复历史。
+
 ## 按物理时间运行
 
 在 `run` 内用 `"end_time_s":7.5e-8` 代替 `"steps":2`，表示推进到绝对时间 75 ns。两项同时给出时先达到者生效。`max_dt` 仍是步长上限，单位 s。用 `resume CASE --from RUN --output NEXT --until 7.5e-8` 可从较早的检查点继续到同一时刻。

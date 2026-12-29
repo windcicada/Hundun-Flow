@@ -6,7 +6,7 @@ Hundun-Flow 是基于 MPI 的有限体积流动与燃烧求解程序。亚音速
 
 对于可压缩流动，在独立的 `supersonic.json` 中选用 `"solver":"all_speed"`。同一套质量、动量、总能和组分守恒量随流场连续演化。时变背压可使喷管内形成超声速区后再返回亚声速，全程无需按马赫数手动切换模型。旧压力基算例沿用各自的输入和重启方式。
 
-有新的燃烧室网格、气相机理和流股时，先看[统一工程输入](docs/combustor.md)。一份 SI 配置描述物性、供气、热区、燃烧与可选的液体喷射。选择 `pressure` 或 `density`，两端分别使用自己的压力修正或守恒通量和时间推进方法。内置网格、坐标表和外部 VTK 体网格可用[同一条命令启动](docs/combustor.md#run-input)。直角体网格可以直接导入，其他受支持的线性体网格可先[预览固定直角网格离散](docs/combustor.md#cartesian-geometry)，再准备和启动算例。
+有新的燃烧室网格、气相机理和流股时，先看[统一工程输入](docs/combustor.md)。一份 SI 配置描述物性、供气、热区、燃烧与可选的液体喷射。选择 `pressure` 或 `density`，两端分别使用自己的压力修正或守恒通量和时间推进方法。内置网格、坐标表、外部 VTK 体网格和封闭的 STL 或 VTP 气域表面可用[同一条命令启动](docs/combustor.md#run-input)。直角体网格可以直接导入，曲面气域先[预览固定直角网格离散](docs/combustor.md#cartesian-geometry)。准备时加 `--solver pressure` 或 `--solver density`，再用 `python3 tools/combustor_check.py CASE` 核对开口面积、供气、温区及化学模型。
 
 ## 从无存档状态开始
 
