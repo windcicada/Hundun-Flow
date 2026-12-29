@@ -315,7 +315,9 @@ void gas_models(Value root,Setup& s) {
     }
     require(ctl.valid(),"invalid chemistry tolerances or step limit");
   }
-  auto* p=yyjson_obj_get(root,"pressure");
+  // Block pressure settings are parsed with the mesh. Only the old
+  // Cartesian deck carries a separate transport model under pressure.
+  auto* p=s.blocks?nullptr:yyjson_obj_get(root,"pressure");
   auto* shared=yyjson_obj_get(root,"transport");
   if(s.blocks) require(shared,"choose inviscid or mixture transport on a block grid");
   if(s.blocks && label(shared,"model")=="inviscid") {

@@ -21,15 +21,16 @@ struct BlockProjection {
   metric::BlockLinear matrix;
   metric::PressureSlopes slopes;
   std::vector<metric::BlockRow> rows;
-  std::vector<double> p,rhs,increment,y;
+  std::vector<double> p,rhs,increment,y,stage;
   std::vector<Real3> grad,load;
   std::vector<metric::Predictor> velocity;
   metric::Workspace work;
   std::vector<metric::Signal> advective;
 
-  explicit BlockProjection(MPI_Comm comm,const BlockRun& s,std::size_t ns,bool observe)
+  explicit BlockProjection(MPI_Comm comm,const BlockRun& s,std::size_t ns,bool observe,bool midpoint)
     :matrix(comm,s.mesh.grid,s.mesh.join,s.wet),rows(s.wet.size()),p(s.face.size()),
-     rhs(rows.size()),increment(rows.size()),y(ns),grad(p.size()),load(rows.size()),
+     rhs(rows.size()),increment(rows.size()),y(ns),stage(midpoint?p.size():0),
+     grad(p.size()),load(rows.size()),
      velocity(p.size()),advective(observe?rows.size():0) {}
 
   bool assemble(GasRun& a,double dt);
@@ -38,7 +39,8 @@ struct BlockProjection {
 
 Status allocate_projection(GasRun& a) {
   return output_collective_stage(a.comm,[&]() -> Status {
-    a.blocks->projection=std::make_shared<BlockProjection>(a.comm,*a.blocks,a.input.names.size()-1,a.trace);
+    a.blocks->projection=std::make_shared<BlockProjection>(
+      a.comm,*a.blocks,a.input.names.size()-1,a.trace,a.input.blocks->midpoint);
     return {};
   });
 }
@@ -61,11 +63,20 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
   auto* tr=a.input.grid.transport;
   if(tr) tr->stage={};
 
-  const metric::ProjectionFaces model{s,zones,p.data(),grad.data(),velocity.data(),slopes,a.input.gas.thermo(),.5*dt};
-  if(!metric::gradients(a.comm,b,join,work,p.data(),grad.data(),
+  // Keep the EOS unknown at the end of the step. Project and exchange
+  // one pressure level for ALL faces, including the non-orthogonal term.
+  const bool centered=a.input.blocks->midpoint;
+  if(centered) for(int j:s.wet) {
+    const double start=s.face[j].pressure_pa;
+    stage[j]=PressureStage{start}.at(p[j]-start,.5);
+  }
+  auto* pressure=centered?stage.data():p.data();
+  const metric::ProjectionFaces model{s,zones,pressure,grad.data(),velocity.data(),
+                                      slopes,a.input.gas.thermo(),.5*dt,centered};
+  if(!metric::gradients(a.comm,b,join,work,pressure,grad.data(),
                         [&](const metric::Panel& f){return model.boundary(f);})) return false;
   s.work.convection.counts={};
-  if(!s.work.convection.width) slopes.exchange(a.comm,b,join,work,p.data());
+  if(!centered && !s.work.convection.width) slopes.exchange(a.comm,b,join,work,pressure);
   metric::halos(a.comm,b,join,3,work,[&](int i,double* v) {
     const auto u=velocity[i].free;
     v[0]=u.x; v[1]=u.y; v[2]=u.z;

@@ -38,6 +38,8 @@ def check_blocks(case, meta):
         raise ValueError("block solver differs from prepared material")
     if deck.get("reconstruction", "constant") != meta.get("reconstruction", "constant"):
         raise ValueError("block face reconstruction mismatch")
+    if deck.get("time_integrator") != meta.get("pressure", {}).get("time_integrator"):
+        raise ValueError("block pressure time integrator mismatch")
     mesh = deck["blocks"]
     root = case / mesh["decomp"]
     if len(mesh["vertices"]) != meta["grid"]["partitions"]:

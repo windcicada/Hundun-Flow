@@ -266,7 +266,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   c.control.all_speed=string_value(root,"solver")=="all_speed";
   if(c.control.all_speed && c.control.scheme!=GasScheme::muscl &&
      c.control.scheme!=GasScheme::hllc) return kCase;
-  if(yyjson_obj_get(root,"time_integrator")) {
+  if(yyjson_obj_get(root,"time_integrator") && !yyjson_obj_get(root,"blocks")) {
     const auto method=string_value(root,"time_integrator");
     if(method=="acoustic" && c.control.all_speed && scheme=="muscl") c.control.acoustic=true;
     else if(method!="ssprk3") return kCase;

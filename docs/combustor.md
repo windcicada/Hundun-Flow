@@ -415,6 +415,20 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 分区压力基采用 `pressure_correction`，适合亚声速气相。面质量流量由无压中点速度和含非正交项的法向压力梯度计算。按同一面质量流量输运上风组分、动量和总焓，压力力沿实际法向。迭代过程中从同一步首回代全部守恒量。压力增量由 BiCGStab 求解。状态方程的相对压力偏差、中点速度和无压速度变化与声速之比均不超过 2×10⁻¹² 才接受。压力方程的线性残差单独检查。当前保留真实声速和扩散限步。
 
+共点块的压力基可在工程输入根对象指定 `"pressure":{"time_integrator":"midpoint"}`，用于检验压力时层。程序在中点求法向压力梯度、牵引力、压力功及开口入射压力。末态绝对压力仍由实际总能和组分反演。启用后需要重新准备算例，`supersonic.json`、`material.json` 和启动行会标明算法，原生重启需保持选择。省略此项时保留原有的末压投影。切换到密度基时仍按原显式 RK 推进。这个中点选项没有改变显式输运供体，也没有放大声学时间步。
+
+[驻波短验](../tests/integration/combustor_pressure_wave.py)使用同一压力场和网格比较两种投影。主模态为每波长 24 格，另有独立的短波扰动。检查主模态的幅值比和相位差、短波残量和封闭域总能。结果限于所用时间步和弱声波。
+
+```sh
+python3 tests/integration/combustor_pressure_wave.py duct /path/to/h2o2.yaml
+for m in original midpoint; do
+  mkdir -p "duct/$m"
+  python3 tools/combustor_run.py "duct/$m.json" --case "duct/$m/plan" \
+    --output "duct/$m/start" --trace-stages --launcher mpiexec -n 2
+done
+PYTHONPATH=tools python3 tests/integration/combustor_pressure_wave.py check duct
+```
+
 使用 `--trace-stages` 时，共点块的 `GAS block_limit` 在每一接受步报告步首全波加扩散率 `full_hz`、全波率 `wave_hz`、对流加扩散率 `transport_hz` 和扩散率 `diffusion_hz`（s⁻¹）。各项在同一单元内组合，再分别取全域最大，不能把不同格的最大值相减来求声速。`cap_s` 包括输入上限和剩余时长，`full_s` 是按全波加扩散率算出的步长。`control` 记录最终控制项。压力投影补充本次接受尝试中各次扫面的最大 CFL、末次 EOS 和速度缺陷及 `continuity_kg_s`。连续性按单元的储量变化率与同一组面通量之差核对。还须单独核对含喷雾和反应的整步库存。
 
 计量入口按静温、组分、方向和规定流量求相容压力。定压口会随校正流量换向。回流时，外态提供温度、组分和切向速度，法向速度由实际质量流量和面密度求得。静止外态仍允许回流。开启诊断后，分区压力基的 `pressure.csv` 记录外迭代和线性迭代次数、接受时的压力和速度误差、逐格质量余差最大值（kg/s）。`residual.csv` 的密度变化率包含真实膨胀。端口标记 `pressure_step` 表示接受的整步面通量。无反应物种记录用 `pressure_transport`，有反应用 `strang_cv`。原生总能配置仍写 `supersonic.json`，可在 `material.json` 和启动输出中查看方法。该入口与直角压力基的焓方程及其存档分开。

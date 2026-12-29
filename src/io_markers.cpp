@@ -151,7 +151,7 @@ void zones(Value obj,Setup& s) {
 }  // namespace
 
 void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
-  check(only_keys(root,{"units","solver","reconstruction","mechanism","chemistry","mesh",
+  check(only_keys(root,{"units","solver","reconstruction","pressure","mechanism","chemistry","mesh",
         "streams","initial","initial_profile","initial_field","boundaries","transport","turbulence","spray","run"}),
         "invalid fixed partitioned gas controls");
   s.density_scheme="hllc";
@@ -165,6 +165,11 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
         (object_has_exact_keys(obj,{"decomp","all_fluid"}) && yyjson_is_true(yyjson_obj_get(obj,"all_fluid"))),
         "block mesh needs decomp and one of stl_z_mm, cell_masks or explicit all_fluid");
   auto& f=s.blocks.emplace().files;
+  if(auto* choice=yyjson_obj_get(root,"pressure")) {
+    check(object_has_exact_keys(choice,{"time_integrator"}) && text(choice,"time_integrator")=="midpoint",
+          "block pressure.time_integrator must be midpoint");
+    s.blocks->midpoint=s.block_pressure();
+  }
   if(yyjson_obj_get(root,"reconstruction")) {
     const auto choice=text(root,"reconstruction");
     check(choice=="constant" || choice=="linear","block reconstruction requires constant or linear");

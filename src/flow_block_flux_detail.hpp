@@ -34,6 +34,10 @@ struct ProjectionFaces {
   const PressureSlopes& slopes;
   const ThermodynamicsPlan& gas;
   double tau;
+  bool centered;
+
+  // Derivative with respect to the end pressure, at fixed predictor.
+  double weight_p() const noexcept { return centered?.5:1.; }
 
   bool incident(const Panel& f,Real3 n,const GasPort& port,AcousticTrace& wave) const noexcept {
     auto cell=s.face[f.p];
@@ -99,17 +103,18 @@ struct ProjectionFaces {
     // conservative update below determines the new inventory.
     // Subtract the original centre pressure. The reconstructed spatial
     // pressure increment belongs to the trace, not to the elapsed time.
-    const double advected=q.density+.5*chi*(p[donor]-s.face[donor].pressure_pa);
+    const double predictor=centered?chi:.5*chi;
+    const double advected=q.density+predictor*(p[donor]-s.face[donor].pressure_pa);
     if(!(advected>0.)) return false;
     out.pressure=trace(f,t);
     const PressureFace pressure{out.pressure};
     out.carry(n,advected*un,q.velocity,pressure.enthalpy(q.energy_density/q.density,advected),
               q.fractions);
     const double advective=chi*un*area;
-    const double projection=tau*advected/rho;
+    const double projection=weight_p()*tau*advected/rho;
     // Frozen predictor and trace: only the selected donor carries the
     // acoustic density derivative. The signed factor 1/2 is in pressure_response.
-    out.response=conv.width ?
+    out.response=(conv.width || centered) ?
       pressure_response(projection*f.face.coefficient,un>=0.?1.:0.,advective,0.):
       slopes.response(b,f,p,projection,advective);
     out.speed=std::abs(un)+std::max(l.sound_speed,r.sound_speed);
@@ -151,13 +156,13 @@ struct ProjectionFaces {
       out.carry(n,state.density*wave.speed,state.velocity,
                 (state.energy_density+out.pressure)/state.density,state.fractions);
       out.speed=std::max(out.speed,state.sound_speed+std::abs(wave.speed));
-      out.response={area*wave.derivative,0.};
+      out.response={weight_p()*area*wave.derivative,0.};
       return true;
     }
     if(port.kind!=GasPortKind::pressure_outlet) return false;
     if(zones[z].isentropic) {
       double derivative{};
-      const double mid=.5*(q.pressure_pa+p[f.p]);
+      const double mid=centered?p[f.p]:.5*(q.pressure_pa+p[f.p]);
       if(!isentropic_outlet(gas,port,n,q,u.mid,mid,out.gas,derivative,&out.normal_velocity)) return false;
       out.pressure=port.pressure_pa;
       out.response={.5*area*derivative,0.};
@@ -177,7 +182,7 @@ struct ProjectionFaces {
     const Real3 flow{v.x+change*n.x,v.y+change*n.y,v.z+change*n.z};
     const double h=(donor.energy_density+donor.pressure_pa)/donor.density-.5*dot(v,v);
     out.carry(n,rho*un,flow,h+.5*dot(flow,flow),donor.fractions);
-    out.response=pressure_end(f.face,tau*rho/q.density,true);
+    out.response=pressure_end(f.face,weight_p()*tau*rho/q.density,true);
     out.speed=std::max(out.speed,std::abs(un)+donor.sound_speed);
     return true;
   }

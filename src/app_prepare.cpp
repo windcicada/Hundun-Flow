@@ -60,7 +60,11 @@ void write_common(const Setup& s,const Path& staging) {
   if(s.gas.reacting()) chemistry_controls(meta,s.gas.integration);
   else meta<<"null";
   if(s.teno()) meta<<R"(,"density":{"scheme":"teno","solver":"supersonic"})";
-  if(s.block_pressure()) meta<<R"(,"pressure":{"scheme":"pressure_correction"})";
+  if(s.block_pressure()) {
+    meta<<R"(,"pressure":{"scheme":"pressure_correction")";
+    if(s.blocks->midpoint) meta<<R"(,"time_integrator":"midpoint")";
+    meta<<'}';
+  }
   meta<<R"(,"species_diffusion":{"model":)";
   meta<<quote(s.gas.diffusion_name());
   if(s.gas.fixed_schmidt())

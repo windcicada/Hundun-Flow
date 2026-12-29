@@ -111,7 +111,7 @@ def report(case, m, run, chamber, opening):
                   physical_files="matched", grid=chamber,
                   gas_inlet_fuels=inlet_fuels(m), inlet_groups=opening)
     for key in ("phase", "species", "closure", "mechanism_sha256", "transport", "species_diffusion",
-                "reconstruction", "turbulence", "chemistry", "chemistry_solver", "startup", "initial_field", "boundaries",
+                "reconstruction", "pressure", "turbulence", "chemistry", "chemistry_solver", "startup", "initial_field", "boundaries",
                 "internal_walls", "spray", "premixes", "reaction_fuels"):
         if key in m:
             result[key] = m[key]

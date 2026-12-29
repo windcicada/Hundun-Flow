@@ -57,7 +57,8 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   if(!run.rank && c.control.acoustic)
     std::fprintf(stdout,"GAS integrator=acoustic flux=pressure_implicit sound=physical\n");
   else if(!run.rank && c.control.scheme==GasScheme::pressure_correction)
-    std::fprintf(stdout,"GAS integrator=pressure_correction solver=bicgstab state=total_energy sound=physical\n");
+    std::fprintf(stdout,"GAS integrator=pressure_correction solver=bicgstab state=total_energy sound=physical%s\n",
+                 c.blocks && c.blocks->midpoint?" pressure_stage=midpoint":"");
   else if(!run.rank && c.control.all_speed)
     std::fprintf(stdout,"GAS flux=all_speed sound=physical pressure_work=contact\n");
   if(!run.rank && c.grid.reaction)

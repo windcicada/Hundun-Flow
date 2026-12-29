@@ -191,7 +191,7 @@ struct MarkerZone {
 };
 
 struct BlockInput {
-  bool linear{};
+  bool linear{},midpoint{};
   std::optional<BlockSeed> seed;
   BlockFiles files;
   BlockWalls walls;
