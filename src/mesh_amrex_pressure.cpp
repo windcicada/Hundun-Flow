@@ -395,6 +395,7 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
     const auto sweeps=step.pressure_updates,iterations=step.pressure_iterations;
     const auto evaluate=[&]()->Status {
       for(double& x:pressure_rates) x=0.;
+      opening_samples.fill(0.);
       fan_weight=0.;
       for(auto& n:fan_counts) n=0;
       // Test the full wave plus diffusion bound on the same decoded
@@ -431,6 +432,12 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
           "projection=%lld blended=%lld hllc=%lld hlle=%lld two_donors=%lld\n",s,pressure_cfl,fan_weight,
           (long long)fan_counts[0],(long long)fan_counts[1],
           (long long)fan_counts[2],(long long)fan_counts[3],(long long)fan_counts[4]);
+    }
+    if(run.trace && input.amr.pdf.fields && input.control.resolve_frequency_hz>0.) {
+      ax::ParallelDescriptor::ReduceRealSum(opening_samples.data(),4);
+      if(!run.rank) std::printf("AMR pdf_opening stage=%u out_kg_s=%.17g supply_kg_s=%.17g "
+          "exterior_kg_s=%.17g sample_tv_kg_s=%.17g\n",s,opening_samples[0],opening_samples[1],
+          opening_samples[2],opening_samples[3]);
     }
     if(s<2) pressure_base(s+1,dt);
     for(int l=0;l<=finestLevel();++l) integrate(l,clock);

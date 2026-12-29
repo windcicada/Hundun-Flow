@@ -3,6 +3,7 @@
 #include <AMReX_ParallelDescriptor.H>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -121,6 +122,13 @@ std::string GasHierarchy::pdf_rows(std::uint64_t step,double time,std::string& p
   if(input.amr.pdf.root) {
     ax::ParallelDescriptor::ReduceRealSum(sums,10);
     ax::ParallelDescriptor::ReduceRealMax(peaks,3);
+    if(run.trace && sums[4]>0.) {
+      double cause[]{r.opposite,r.negative,r.inadmissible,r.fold};
+      ax::ParallelDescriptor::ReduceRealSum(cause,4);
+      if(!run.rank) std::printf("AMR pdf_fallback step=%llu opposite=%.0f negative=%.0f "
+          "inadmissible=%.0f fold=%.0f other=%.0f\n",static_cast<unsigned long long>(step),
+          cause[0],cause[1],cause[2],cause[3],sums[4]-cause[0]-cause[1]-cause[2]-cause[3]);
+    }
   }
   if(run.rank) return {};
   std::ostringstream text;

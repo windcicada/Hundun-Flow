@@ -596,7 +596,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     // The acoustic response acts on wet faces individually. Only a
     // constant mass supply can replace part of a wall or an inlet.
     if(c.amr.thermal_moment || !c.amr.subcells.mixed.empty() ||
-       c.amr.pdf.fields || (c.amr.spray.vapor>=0 &&
+       (c.amr.spray.vapor>=0 &&
        (!c.amr.spray.film || !c.fluid_marker.empty()))) return kCase;
     const auto n=c.mesh.exact_cells;
     for(const auto& patch:c.patches) {

@@ -171,10 +171,13 @@ ideal_gas_reactant_mole_fraction(const ReactantMappingInput &q) noexcept {
       return r;
     mean_rate += q.field_progress_rates[f] / double(q.field_count);
   }
-  if (!std::isfinite(mean_rate) ||
-      (mean_rate != 0 &&
-       std::signbit(mean_rate) != std::signbit(q.psr_progress_rate)))
+  if (!std::isfinite(mean_rate))
     return r;
+  if (mean_rate != 0 &&
+      std::signbit(mean_rate) != std::signbit(q.psr_progress_rate)) {
+    r.opposite_rates = true;
+    return r;
+  }
   r.input = {reactant_moles / moles, mean_rate / q.psr_progress_rate};
   if (!std::isfinite(r.input.eta) || r.input.eta < 0 || r.input.eta > 1 ||
       !std::isfinite(r.input.rate_ratio))

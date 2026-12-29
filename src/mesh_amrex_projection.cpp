@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
+#include "supersonic_face_detail.hpp"
 #include "discrete_composite_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
 #include <AMReX_MultiFabUtil.H>
@@ -217,6 +218,28 @@ bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Ind
   dst(j,3)=flux.momentum.z;
   dst(j,4)=flux.energy;
   for(int k=5;k<width;++k) dst(j,k)=flux.species.data[k-5];
+  if(input.amr.pdf.fields) {
+    // The exterior reservoir has zero deviations. In a split fan the
+    // outgoing material is still present even when net mass is zero.
+    const GasTraces pair{trace[0],trace[1],0,true};
+    const auto mass=sample_mass(pair,d,side,diffuse?GasWave::hlle:GasWave::hllc,op.origin,flux);
+    pdf_flux(data,dst,j,d,mass,0.,{},0);
+    if(run.trace && (l==finestLevel() || leaf.const_array(m)(i))) {
+      const double inside=mass.left+mass.right;
+      opening_samples[0]+=side*inside*area;
+      opening_samples[op.origin==PortMaterial::prescribed?1:2]+=side*(inside-flux.mass)*area;
+      const int n=input.amr.pdf.fields;
+      for(int f=0;f<n;++f) {
+        const int slot=sample_begin()+f*(width-4);
+        double total{},absolute{};
+        for(int k=0;k<width-5;++k) {
+          total+=dst(j,slot+k);
+          absolute+=std::abs(dst(j,slot+k));
+        }
+        opening_samples[3]+=.5*area*(absolute+std::abs(total))/n;
+      }
+    }
+  }
   if(face_pressure) dst(j,columns)=0.;
   run.step.downgraded_faces+=diffuse;
   return true;

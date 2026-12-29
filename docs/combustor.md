@@ -482,6 +482,8 @@ CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"press
 
 用 `--trace-stages` 查看 `GAS reactions`。其中 `active` 是两个半步进入反应温区的场次数，`stationary` 是初始全部源精确为零且无需积分的次数，`reused` 是同一格内直接复用已完成积分的场次数，`rhs` 是实际速率求值次数。各场输入不同时，复用数可以为零。
 
+CPU 层级的反应器批次可在最细层重新分配，流场归属保持不变。若两种归属不同，检查点的 `manifest` 末尾另存 `CV_OWNERS1` 和各块的反应进程。同进程数恢复时还原化学批次归属及其累计顺序。读旧档或改变进程数时，从当前网格归属重新分配，分进程生产量与全局求和末位可能变化。
+
 若需分进程计时，在工程输入的 `amr` 对象中设 `"profile":true` 并指定正的 `run.diagnostics_interval`。查看 `profile_进程号.csv` 中的步长候选、实际接受步长、化学半步、分层样本及速率求值次数。`join1_s` 和 `join2_s` 已包含在化学计时中。通信、面求值与输运计时可能重叠。`output_s` 只覆盖检查点、绘图档和表面写出，完整输出还包括物理量统计与各表的同步写入。
 
 两种 CPU 求解器共用[工程输入的 `pdf`](#block-pdf)。指定 `amr` 后，准备器将其写入原生 `amr.pdf`。反应流需配置输运。TCR 根模型使用 `"model":"reactant_root_v1"`，给定 `initial_branch` 与 `weak_kg_m3_s`，分层路径可取 `"c_phi":"dynamic"`。`amr.adapt.max_fuel_variance_loss` 可限制粗化时损失的燃料质量分数方差。`pdf.csv` 分开记录输运、随机扰动及混合后的质量加权方差积分，`pdf_projection.csv` 记录有界化，`pdf_remap.csv` 对读网格变化前后的统计量。带 `--solver pressure --pdf` 的 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 使用四个随机场和 Vreman，检验重新划分后的分支历史与恢复。
@@ -490,7 +492,9 @@ CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"press
 
 可对 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 同时传 `--solver pressure --pdf --thermal`。独立异温接触使用 [combustor_amr_pressure.py](../tests/integration/combustor_amr_pressure.py) 的 `generate WORK --contact TABLE` 与 `check WORK --contact TABLE`，TABLE 为七组分 NASA7 文件。生成后以 4 进程运行 `hundun run WORK/contact --output WORK/contact-out --steps 24 --max-dt 1.1111111111111112e-5 --diagnostics-interval 1 --restart-interval 24 --output-interval 24`。两个等压界面起点与粗细层界重合，验收包含独立分段热表反演和两股流内能检验。
 
-层级压力基可在工程输入的 `pressure` 里指定 `resolve_frequency_hz`，原生输入则放在根对象中。支持周期、外壁、恒定整面定质量入口及给定回流外态的恒压出口，限亚声速开口。工程输入可将整个恒定入口登记为计量区。单温气体可接定容反应或代数 PaSR，第二次化学半步之后按实际更新的分密度和能量再检查所有层级的声速、输运与开口，超限时整步退回。可用 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 的 `--solver pressure --pasr --band` 检查供量、收支和恢复。绝热无滑移壁和整面质量入口还可带恒定供气窗口。二值气固标记可遮挡局部孔口，步长估计、投影和端口账按邻近流体面计量。可见 [combustor_apertures.py](../tests/integration/combustor_apertures.py) 的 `--modes pressure_amr`。二值气固标记支持单温定容反应和代数 PaSR。频带选项也支持无内部固体的 Abramzon–Sirignano 喷雾。按首次交点判定外壁反射或开口逸出，气液交换回填后和第二次化学半步后分别检查各层的实际波速、输运和开口响应。液滴位移仍按出发叶格单独限步。此时不与 hybrid、独立子格几何、内部喷口、热力学矩或随机场同用。这个选项与曲面块 GKC 共用[频率上限](#block-gkc)。步首先限制目标周期的 1/20、对流扩散和对角级的真实声速。每个试算再检查物理面法速、扩散和声学级步长。打开 `--trace-stages` 可核查 `pressure_limit` 及 `pressure_transport`，实际接受的整步波速 CFL 可能大于一。未给频率时仍保留完整声速限制。频带描述需要解析的物理现象，不能用来省略突变边界。
+层级压力基可在工程输入的 `pressure` 里指定 `resolve_frequency_hz`，原生输入则放在根对象中。支持周期、外壁、恒定整面定质量入口及给定回流外态的恒压出口，限亚声速开口。工程输入可将整个恒定入口登记为计量区。单温气体可接定容反应或代数 PaSR，第二次化学半步之后按实际更新的分密度和能量再检查所有层级的声速、输运与开口，超限时整步退回。可用 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 的 `--solver pressure --pasr --band` 检查供量、收支和恢复。绝热无滑移壁和整面质量入口还可带恒定供气窗口。二值气固标记可遮挡局部孔口，步长估计、投影和端口账按邻近流体面计量。可见 [combustor_apertures.py](../tests/integration/combustor_apertures.py) 的 `--modes pressure_amr`。二值气固标记支持单温定容反应和代数 PaSR。频带选项也支持无内部固体的 Abramzon–Sirignano 喷雾。按首次交点判定外壁反射或开口逸出，气液交换回填后和第二次化学半步后分别检查各层的实际波速、输运和开口响应。液滴位移仍按出发叶格单独限步。单温随机场可用同一频带选项。此时不与 hybrid、独立子格几何、内部喷口或热力学矩同用。这个选项与曲面块 GKC 共用[频率上限](#block-gkc)。步首先限制目标周期的 1/20、对流扩散和对角级的真实声速。每个试算再检查物理面法速、扩散和声学级步长。打开 `--trace-stages` 可核查 `pressure_limit` 及 `pressure_transport`，实际接受的整步波速 CFL 可能大于一。未给频率时仍保留完整声速限制。频带描述需要解析的物理现象，不能用来省略突变边界。
+
+用 `combustor_adapt.py --solver pressure --pdf --band` 检查同一出口同时排气与回流。规定气源和回流外态采用零随机场偏差，内部物质携带本侧偏差和根历史。对双供体通量，按最终 HLLC 或降阶后的 HLLE 内外贡献分别搬运。`--trace-stages` 中 `AMR pdf_opening` 记录每级最后一次物理求值的叶面流率，分别列出内部流出、外部规定供量和回流外态的质量流率。`sample_tv_kg_s` 对四场逐场汇总物种偏差通量绝对值的一半再取平均，含闭合种。拒步的级不应计入时间积分。诊断步的 `AMR pdf_fallback` 细分速率异号、负判别式、无区间内根、折点和其他原因。弱分母仍单独统计，无解时保持 IEM 回退和历史清除。
 
 指定频率的开口复用固定直角声学求解器的物理面求解。各隐式级以当前守恒候选速度和迭代压力求面牵引、物种流量及含压功总能通量。压力出口反向时保留给定外态与内态之间的波解。出口正阻抗只进入体积行的线性近似，入口质量不随压力修正。该选项改变了边界压力耦合，研究时间误差时请保持频率和边界相同，仅改变步长上限。
 

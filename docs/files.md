@@ -544,8 +544,8 @@
 | [`src/pdf_mix_iem_detail.hpp`](../src/pdf_mix_iem_detail.hpp) | 约定 IEM 输运、幂函数计算及其数值实现选择。 | [`PdfIem`](../src/pdf_mix_iem_detail.hpp#L22)、[`PdfMath`](../src/pdf_mix_iem_detail.hpp#L12) |
 | [`src/pdf_mix_registry.cpp`](../src/pdf_mix_registry.cpp) | 登记 IEM 名称、反应模式及 TCR 开关组合。 | [`kIem`](../src/pdf_mix_registry.cpp#L9) |
 | [`src/pdf_mix_registry_detail.hpp`](../src/pdf_mix_registry_detail.hpp) | 按模型名或存档标记查找 TCR 变体及对应历史类型。 | [`tcr_by_tag`](../src/pdf_mix_registry_detail.hpp#L54)、[`tcr_by_name`](../src/pdf_mix_registry_detail.hpp#L58) |
-| [`src/pdf_mix_tcr.cpp`](../src/pdf_mix_tcr.cpp) | 集中实现 TCR 各变体的统计量、动态系数、历史更新及恢复。 | [`DynamicTcrPlan::stage_rates`](../src/pdf_mix_tcr.cpp#L1341)、[`DynamicTcrPlan::finish`](../src/pdf_mix_tcr.cpp#L1440) |
-| [`src/pdf_mix_tcr_detail.hpp`](../src/pdf_mix_tcr_detail.hpp) | 约定 TCR 局部统计、统计映射和动态频率更新接口。 | [`dyn711_advance_rate`](../src/pdf_mix_tcr_detail.hpp#L217)、[`statistics`](../src/pdf_mix_tcr_detail.hpp#L56) |
+| [`src/pdf_mix_tcr.cpp`](../src/pdf_mix_tcr.cpp) | 集中实现 TCR 各变体的统计量、动态系数、历史更新及恢复。 | [`DynamicTcrPlan::stage_rates`](../src/pdf_mix_tcr.cpp#L1344)、[`DynamicTcrPlan::finish`](../src/pdf_mix_tcr.cpp#L1443) |
+| [`src/pdf_mix_tcr_detail.hpp`](../src/pdf_mix_tcr_detail.hpp) | 约定 TCR 局部统计、统计映射和动态频率更新接口。 | [`dyn711_advance_rate`](../src/pdf_mix_tcr_detail.hpp#L218)、[`statistics`](../src/pdf_mix_tcr_detail.hpp#L56) |
 | [`src/pdf_moment.cpp`](../src/pdf_moment.cpp) | 约束气相反应前的均值，按输运和投影通量差修正组分和焓，在收敛后提交。 | `align_moment`、`transport_moment`、`commit_moment` |
 | [`src/pdf_moment_detail.hpp`](../src/pdf_moment_detail.hpp) | 将四个等权物理场约束到指定组分和焓均值，保持组分非负。 | `match_moment` |
 | [`src/pdf_noise.cpp`](../src/pdf_noise.cpp) | 设置并读取随机数状态，按场和方向采样 PDF 增量。 | [`seed_pdf`](../src/pdf_noise.cpp#L29)、[`sample_pdf`](../src/pdf_noise.cpp#L56) |
@@ -760,7 +760,7 @@
 | [`src/mesh_amrex_adapt.cpp`](../src/mesh_amrex_adapt.cpp) | 全层接受后按物理量标记，检查粗化压差并迁移细格。 | `GasHierarchy::adapt` |
 | [`src/mesh_amrex_stencil.cpp`](../src/mesh_amrex_stencil.cpp) | TENO5 同级模板、横向面平均及实际降阶面统计。 | `GasHierarchy::high_flux`、`stencil_rows` |
 | [`src/mesh_amrex_transport.cpp`](../src/mesh_amrex_transport.cpp) | 重建缺少同级邻格的斜率，按局部间距计算扩散上限、涡黏度与实壁积分。 | `GasHierarchy::prolong`、`transport_rate`、`transport_rows` |
-| [`src/mesh_amrex_projection.cpp`](../src/mesh_amrex_projection.cpp) | 同步叶格的粗细子面压力响应、体积行与真残差。 | [`pressure_faces`](../src/mesh_amrex_projection.cpp#L213)、[`pressure_solve`](../src/mesh_amrex_projection.cpp#L335) |
+| [`src/mesh_amrex_projection.cpp`](../src/mesh_amrex_projection.cpp) | 同步叶格的粗细子面压力响应、体积行与真残差。 | [`pressure_faces`](../src/mesh_amrex_projection.cpp#L214)、[`pressure_solve`](../src/mesh_amrex_projection.cpp#L358) |
 | [`src/mesh_amrex_pressure.cpp`](../src/mesh_amrex_pressure.cpp) | 守恒压力级的状态、固定基态试算与通量接受。 | [`pressure_trial`](../src/mesh_amrex_pressure.cpp#L198)、[`pressure_transport`](../src/mesh_amrex_pressure.cpp#L380) |
 | [`src/mesh_amrex_transfer.cpp`](../src/mesh_amrex_transfer.cpp) | 同阶段虚格、复合域掩码、反应及分股逐阶段面通量共用、普通通量寄存器与覆盖区守恒平均。 | `GasHierarchy::synchronize` |
 | [`src/io_amrex_restart.cpp`](../src/io_amrex_restart.cpp) | 多层已接受状态、映射及收支分片读写。 | `GasHierarchy::restore` |
@@ -772,8 +772,8 @@
 | [`src/pdf_blocks.cpp`](../src/pdf_blocks.cpp) | 按湿格初始化样本，集合反应与接受检查。 | [`react`](../src/pdf_blocks.cpp#L60)、[`check`](../src/pdf_blocks.cpp#L134) |
 | [`src/pdf_block_transport.cpp`](../src/pdf_block_transport.cpp) | 共点面随机场输运、随机增量和混合。 | [`transport`](../src/pdf_block_transport.cpp#L60)、[`mix`](../src/pdf_block_transport.cpp#L137) |
 | [`src/io_block_pdf.cpp`](../src/io_block_pdf.cpp) | 样本平均释热、燃料方差和混合收支。 | [`fields`](../src/io_block_pdf.cpp#L11)、[`write_block_pdf`](../src/io_block_pdf.cpp#L33) |
-| [`src/pdf_work_detail.hpp`](../src/pdf_work_detail.hpp) | 单步随机序列、试算工作区和根统计。 | [`PdfWork`](../src/pdf_work_detail.hpp#L14)、[`draw`](../src/pdf_work_detail.hpp#L44) |
-| [`src/pdf_material_detail.hpp`](../src/pdf_material_detail.hpp) | 按相同守恒组分槽处理随机场初值、投影、根选择和混合。 | [`SamplePhysics`](../src/pdf_material_detail.hpp#L45)、[`select`](../src/pdf_material_detail.hpp#L206)、[`relax`](../src/pdf_material_detail.hpp#L310) |
+| [`src/pdf_work_detail.hpp`](../src/pdf_work_detail.hpp) | 单步随机序列、试算工作区和根统计。 | [`PdfWork`](../src/pdf_work_detail.hpp#L14)、[`draw`](../src/pdf_work_detail.hpp#L45) |
+| [`src/pdf_material_detail.hpp`](../src/pdf_material_detail.hpp) | 按相同守恒组分槽处理随机场初值、投影、根选择和混合。 | [`SamplePhysics`](../src/pdf_material_detail.hpp#L45)、[`select`](../src/pdf_material_detail.hpp#L206)、[`relax`](../src/pdf_material_detail.hpp#L318) |
 | [`src/mesh_amrex_root.cpp`](../src/mesh_amrex_root.cpp) | 用各随机样本和均值态的同一进度源续接反应物根。 | `GasHierarchy::pdf_root` |
 | [`src/mesh_amrex_filter.cpp`](../src/mesh_amrex_filter.cpp) | 按重叠体积分配供体矩，组合两遍动态滤波。 | `GasHierarchy::pdf_filter` |
 | [`src/spray_energy_detail.hpp`](../src/spray_energy_detail.hpp) | 单组分液体、圆孔喷入、粒子历史和相间交换。 | `GasSpray` |

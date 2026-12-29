@@ -308,6 +308,8 @@ class GasHierarchy final : public ax::AmrCore {
   void match_fluxes();
   double pressure_linear{};
   // True wave and residual transport remain separate at every stage.
+  // Trace-only leaf rates from the last physical evaluation of each stage.
+  std::array<double,4> opening_samples{};
   double pressure_cfl{},pressure_rates[4]{},opening_wave{},opening_gap{};
   double fan_weight{};
   ax::Long fan_counts[5]{};

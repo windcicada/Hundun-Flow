@@ -19,6 +19,7 @@ struct PdfWork {
   std::uint64_t index{};
   struct Roots {
     double single{},seeded{},continued{},weak{},unresolved{},conflict{};
+    double opposite{},negative{},inadmissible{},fold{};
     double kappa{},cd{},residual{},cross{},mass{},minimum{1.e300},maximum{};
   } roots;
   double mixed{},before{},forced{},limited{},loss{},max_change{},residual{},noisy{};

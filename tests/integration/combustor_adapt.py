@@ -16,14 +16,50 @@ def table(path):
         return list(csv.DictReader(data))
 
 
-def check_pdf(live, resumed):
+def check_pdf(live, resumed, mixed_exit=False):
     samples = table(live / "pdf.csv")
     assert len(samples) == 8 and samples[4:] == table(resumed / "pdf.csv")
     for key in ("pdf_projection.csv", "pdf_remap.csv"):
-        assert [x for x in table(live / key) if int(x["step"]) > 4] == table(resumed / key)
+        expected = [x for x in table(live / key) if int(x["step"]) > 4]
+        if key == "pdf_remap.csv" and not expected and not (resumed / key).exists():
+            # This file is created only by an actual topology change.
+            revision = next(x["revision"] for x in table(live / "regrid.csv") if x["step"] == "4")
+            assert all(x["revision"] == revision for x in table(resumed / "regrid.csv"))
+        else:
+            assert expected == table(resumed / key)
     assert any(int(x["cross_level"]) > 0 and int(x["continued"]) > 0 for x in samples)
     assert any(float(x["mixed_kg"]) < float(x["forced_kg"]) for x in samples)
-    assert all(int(x["unresolved"]) == 0 and float(x["root_error"]) < 1e-11 for x in samples)
+    assert all(float(x["root_error"]) < 1e-11 for x in samples)
+    if not mixed_exit:
+        assert all(int(x["unresolved"]) == 0 for x in samples)
+
+
+def check_opening(live, trace):
+    # Each group is one accepted GKC step in this zero-retry test.
+    stages = [dict(item.split("=") for item in line.split()[2:])
+              for line in trace.splitlines() if line.startswith("AMR pdf_opening ")]
+    # The reacting two-temperature outlet intentionally includes a
+    # non-real TCR branch. These cells must be counted as IEM fallback.
+    fallback = [dict(item.split("=") for item in line.split()[2:])
+                for line in trace.splitlines() if line.startswith("AMR pdf_fallback ")]
+    assert [(int(f["step"]), int(f["negative"])) for f in fallback] == [(7, 8), (8, 8)]
+    assert all(int(f[key]) == 0 for f in fallback
+               for key in ("opposite", "inadmissible", "fold", "other"))
+    assert [int(r["unresolved"]) for r in table(live / "pdf.csv")] == [0]*6 + [8, 8]
+    at_exit = [r for r in table(live / "ports.csv") if r["face"] == "x+"]
+    assert len(at_exit) == 8 and len(stages) == 3 * len(at_exit)
+    w = 1. / (2. * 2.**.5)
+    for j, row in enumerate(at_exit):
+        group = stages[3*j:3*j+3]
+        assert [int(g["stage"]) for g in group] == [0, 1, 2]
+        for rate, key in (("out_kg_s", "out_kg_s"), ("exterior_kg_s", "in_kg_s")):
+            total = sum(b * float(g[rate]) for b, g in zip((w, w, 1.-2.*w), group))
+            assert total > 0. and abs(total / float(row[key]) - 1.) < 1.e-11
+    # The departing cold premix carries the initial +/- hydrogen spread.
+    # The external air and the mass inlet carry zero deviations.
+    hydrogen = 4.032 / (4.032 + 31.998 + 3.76*28.014)
+    spread = float(stages[0]["sample_tv_kg_s"]) / float(stages[0]["out_kg_s"])
+    assert abs(spread / (.01 * hydrogen) - 1.) < 1.e-9
 
 
 def mist(deck, tab=False):
@@ -111,6 +147,12 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
         deck["pressure"]["resolve_frequency_hz"] = 250000.
         deck["run"]["max_dt"] = 2.e-7
         adapt["interval"] = 2
+        if pdf:
+            # The same outlet pressure induces backflow on the hot half
+            # and outflow on the colder, higher-impedance half.
+            deck["boundaries"]["x+"]["backflow"]["pressure_pa"] = 103525.
+            deck["initial_regions"].append(dict(lo_m=[.030, 0, 0], hi_m=[.032, .002, .004],
+                                                stream="premix", temperature_k=750.))
     strips = [(2, 4), (3, 6), (30, 32)]
     deck["amr"] = dict(block_cells=4, adapt=adapt,
                        fine=[dict(lo_m=[lo/1000, 0, 0], hi_m=[hi/1000, .004, .004], keep=True)
@@ -126,7 +168,8 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
             subprocess.run([launcher, "-n", "2", str(exe), *args], cwd=work,
                            check=True, stdout=log, stderr=subprocess.STDOUT)
 
-    launch("direct", "start", "setup.json", "--case", solver)
+    launch("direct", "start", "setup.json", "--case", solver,
+           *(["--trace-stages"] if band and pdf else []))
     prepared = json.loads((work / solver / "supersonic.json").read_text())
     if solver == "pressure":
         assert prepared["solver"] == "pressure" and prepared["time_integrator"] == "gkc"
@@ -153,7 +196,7 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
     if spray:
         check_drops(live, resumed, tab)
     if pdf:
-        check_pdf(live, resumed)
+        check_pdf(live, resumed, band)
     if pasr:
         chemical = table(live / "chemistry.csv")
         assert len(chemical) == 8 and chemical[4:] == table(resumed / "chemistry.csv")
@@ -173,6 +216,8 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
             assert len(metered) == len(full)
             assert all(int(r["patch"]) == 1 and abs(float(r["in_kg_s"])/feed - 1.) < 1.e-12
                        for r in metered)
+            if pdf:
+                check_opening(live, (work / "direct.log").read_text())
         if thermal and pdf:
             # At regrid the unused material trace alternated between feasible
             # and infeasible, changing the upwind energy flux every sweep.
@@ -229,8 +274,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.tab:
         args.spray = True
-    if args.band and (args.solver != "pressure" or not args.pasr or args.hybrid or args.spray):
-        parser.error("--band in this test requires --solver pressure --pasr without wave blending or spray")
+    if args.band and (args.solver != "pressure" or not (args.pasr or args.pdf) or
+                      args.hybrid or args.spray or args.thermal):
+        parser.error("--band in this test uses single-temperature pressure with --pasr or --pdf")
     if args.hybrid and args.solver != "pressure":
         parser.error("--hybrid requires --solver pressure")
     if args.pasr and (args.thermal or args.pdf):

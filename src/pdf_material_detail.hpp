@@ -263,7 +263,10 @@ struct SamplePhysics {
     // Their ordinary IEM relaxation is reported separately from real roots.
     kappa=1.;
     if(mapped.status==model::Status::weak_denominator) ++stats.weak;
-    else if(mapped.status!=model::Status::success) ++stats.unresolved;
+    else if(mapped.status!=model::Status::success) {
+      ++stats.unresolved;
+      if(mapped.opposite_rates) ++stats.opposite;
+    }
     else {
       auto root=model::algebra(mapped.input);
       if(root.status==model::Status::branch_required) {
@@ -274,7 +277,12 @@ struct SamplePhysics {
         ++stats.single;
         if(known && root.selected_sign!=sign) ++stats.conflict;
       }
-      if(root.status!=model::Status::success) ++stats.unresolved;
+      if(root.status!=model::Status::success) {
+        ++stats.unresolved;
+        if(root.status==model::Status::negative_discriminant) ++stats.negative;
+        if(root.status==model::Status::no_admissible_root) ++stats.inadmissible;
+        if(root.status==model::Status::fold_unresolved) ++stats.fold;
+      }
       else {
         kappa=root.control;
         const auto& x=mapped.input;
