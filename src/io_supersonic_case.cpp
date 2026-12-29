@@ -321,7 +321,6 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   }
   if(auto* sample=yyjson_obj_get(root,"sampling")) {
     if(c.control.scheme==GasScheme::sharp || yyjson_obj_get(root,"channel_m") ||
-       yyjson_obj_get(root,"amr") ||
        !gas_keys(sample,{"points_m","first_step","output_interval"})) return kCase;
     const auto positive=[&](const char* key,std::uint64_t& dst) {
       auto* value=yyjson_obj_get(sample,key);
@@ -330,6 +329,12 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       dst=yyjson_get_uint(value);
       return true;
     };
+#ifdef HUNDUN_AMREX_RUNNER
+    return kCase;
+#else
+    if(auto* amr=yyjson_obj_get(root,"amr"))
+      if(yyjson_obj_get(amr,"kapila") || yyjson_obj_get(amr,"orifice")) return kCase;
+#endif
     auto& plan=c.sampling;
     auto* points=yyjson_obj_get(sample,"points_m");
     if(!positive("first_step",plan.first) || !positive("output_interval",plan.interval) ||

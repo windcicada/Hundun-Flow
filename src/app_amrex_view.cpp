@@ -345,7 +345,7 @@ struct View {
         const auto dx=p.cellSize(l);
         for(int d=0;d<3;++d) {
           const auto x=points[j][d];
-          if(!(x>=origin[d] && x<p.probHi()[d])) return false;
+          if(!(x>=origin[d] && x<=p.probHi()[d])) return false;
           index[j][d]=std::min(p.probDomain(l).bigEnd(d),int((x-origin[d])/dx[d]));
         }
         if(p.boxArray(l).contains(index[j])) {level[j]=l;break;}

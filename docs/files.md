@@ -827,7 +827,7 @@
 | [`src/io_supersonic_case.cpp`](../src/io_supersonic_case.cpp) | 读取 SI 制气体工况和组分表，建立网格分区内的守恒初场。 | [`read_gas_case`](../src/io_supersonic_case.cpp) |
 | [`src/io_supersonic_layout.cpp`](../src/io_supersonic_layout.cpp) | 按重启前后的全局单元交集搬移守恒量，逐格检查覆盖。 | [`GasRemap::exchange`](../src/io_supersonic_layout.cpp) |
 | [`src/io_supersonic_mesh.cpp`](../src/io_supersonic_mesh.cpp) | 读取笛卡尔范围、单元数与变截面信息，向分区邻层传递单元宽度。 | [`gas_widths`](../src/io_supersonic_mesh.cpp) |
-| [`src/io_gas_samples.cpp`](../src/io_gas_samples.cpp) | 对接受步的实际气体单元采样，累计时间及密度加权矩并同步恢复。 | [`bind_probes`](../src/io_gas_samples.cpp#L237)、[`sample_gas`](../src/io_gas_samples.cpp#L280)、[`save_probes`](../src/io_gas_samples.cpp#L297) |
+| [`src/io_gas_samples.cpp`](../src/io_gas_samples.cpp) | 对接受步的实际气体单元采样，累计时间及密度加权矩并同步恢复。 | [`bind_probes`](../src/io_gas_samples.cpp#L293)、[`sample_gas`](../src/io_gas_samples.cpp#L339)、[`save_probes`](../src/io_gas_samples.cpp#L362) |
 | [`src/io_supersonic_output.cpp`](../src/io_supersonic_output.cpp) | 从已接受状态恢复可视化量，提供独立的分段接触诊断。 | [`write_gas_fields`](../src/io_supersonic_output.cpp) |
 | [`src/io_supersonic_port.cpp`](../src/io_supersonic_port.cpp) | 解析初始区域、外边界和分段入口，在各分区按面元绑定状态。 | [`bind_gas_ports`](../src/io_supersonic_port.cpp) |
 | [`src/io_supersonic_profile.cpp`](../src/io_supersonic_profile.cpp) | 按全局网格次序导出壁面压力、黏性力与热流，按流体体积累计连续性残差。 | [`write_gas_profiles`](../src/io_supersonic_profile.cpp) |

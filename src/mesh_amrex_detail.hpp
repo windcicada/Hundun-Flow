@@ -196,6 +196,8 @@ class GasHierarchy final : public ax::AmrCore {
   void prepare_faces(int l,unsigned s,int ghosts);
 #else
   bool prepare_thermal();
+  Status probe_layout(GasProbes&) const;
+  Status read_probes(GasProbes&) const;
   bool solid(int lev,ax::IntVect i) const noexcept;
   bool protect_wall(const ax::IntVect&) const noexcept;
   const GasPort& external_port(int lev,unsigned side,ax::IntVect cell) const;
@@ -328,7 +330,8 @@ class GasHierarchy final : public ax::AmrCore {
   };
   DropState spray,flight;
   std::vector<double> pure_vapor;
-  Location locate(const GasDrop&) const;
+  Location locate(const std::array<double,3>& point,bool include_upper) const;
+  Location locate(const GasDrop& p) const {return locate(p.state.position_m,false);}
   bool relocate(DropState&);
   bool spray_start();
   bool spray_trial(double dt,std::uint64_t step);

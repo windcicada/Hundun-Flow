@@ -82,6 +82,7 @@ Status GasHierarchy::checkpoint(const fs::path& root,ApplicationRunReport& repor
     if(!run.rank) {
       fs::create_directories(parent);
       if(fs::exists(path) || !fs::create_directory(tmp)) return file_error;
+      if(run.probes) return save_probes(run,tmp,report);
     }
     return {};
   },failure);

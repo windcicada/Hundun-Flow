@@ -3,6 +3,9 @@
 #ifndef HUNDUN_AMREX_RUNNER
 #include "supersonic_blocks_detail.hpp"
 #include "mesh_locate_detail.hpp"
+#ifdef HUNDUN_AMREX
+#include "mesh_amrex_detail.hpp"
+#endif
 #endif
 #include "data_sample_detail.hpp"
 #include "data_case_hash_detail.hpp"
@@ -33,9 +36,14 @@ struct GasProbes {
     Real3 centre{};
     std::size_t cell{};
     std::uint64_t key{UINT64_MAX};
+    int level{},box{};
   };
-  struct Moment { double mean{},m2{},favre{},mass_m2{}; };
+  // Keep a common origin across ranks, grid changes and restarts. This
+  // preserves small fluctuations even when the stored energy is large.
+  struct Moment { double mean{},m2{},favre{},mass_m2{},origin{}; };
   std::vector<Location> slots;
+  std::uint64_t revision{};
+  std::vector<double> species;
   std::vector<double> local,global;
   std::vector<Moment> moments;
   std::vector<double> mass_time;
@@ -99,10 +107,10 @@ Status find_cartesian(const GasRun& a,GasProbes& s,std::vector<int>& interior) {
 std::string encode(const GasRun& a,const ApplicationRunReport& report) {
   const auto& s=*a.probes;
   std::ostringstream out;
-  out<<std::setprecision(17)<<"gas_probes 1 "<<a.input.identity<<' '<<report.accepted_steps
+  out<<std::setprecision(17)<<"gas_probes 2 "<<a.input.identity<<' '<<report.accepted_steps
      <<' '<<report.final_time<<' '<<s.mass_time.size()<<' '<<s.width<<' '<<s.count<<' '<<s.elapsed<<'\n';
   for(double x:s.mass_time) out<<x<<'\n';
-  for(const auto& m:s.moments) out<<m.mean<<' '<<m.m2<<' '<<m.favre<<' '<<m.mass_m2<<'\n';
+  for(const auto& m:s.moments) out<<m.mean<<' '<<m.m2<<' '<<m.favre<<' '<<m.mass_m2<<' '<<m.origin<<'\n';
   return out.str();
 }
 PlanFingerprint digest(const std::string& data) {
@@ -113,7 +121,7 @@ PlanFingerprint digest(const std::string& data) {
 Status restore(GasRun& a,const fs::path& dir,const ApplicationRunReport& report) {
   auto& s=*a.probes;
   const auto path=dir/"probes.dat";
-  if(fs::file_size(path)>512+32*s.mass_time.size()+128*s.moments.size()) return bad_file;
+  if(fs::file_size(path)>512+32*s.mass_time.size()+160*s.moments.size()) return bad_file;
   std::ifstream src(path,std::ios::binary);
   PlanFingerprint checksum{},identity{};
   if(!(src>>checksum) || src.get()!='\n') return bad_file;
@@ -125,7 +133,7 @@ Status restore(GasRun& a,const fs::path& dir,const ApplicationRunReport& report)
   double time{};
   const auto first=a.input.sampling.first;
   if(!(in>>tag>>version>>identity>>step>>time>>points>>width>>s.count>>s.elapsed) ||
-     tag!="gas_probes" || version!=1 || identity!=a.input.identity || step!=report.accepted_steps ||
+     tag!="gas_probes" || (version!=1 && version!=2) || identity!=a.input.identity || step!=report.accepted_steps ||
      time!=report.final_time || points!=s.mass_time.size() || width!=s.width ||
      s.count!=(step>=first?step-first+1:0) || !std::isfinite(s.elapsed) ||
      (s.count?!(s.elapsed>0.):s.elapsed!=0.)) return bad_file;
@@ -135,6 +143,14 @@ Status restore(GasRun& a,const fs::path& dir,const ApplicationRunReport& report)
     if(!(in>>m.mean>>m.m2>>m.favre>>m.mass_m2) ||
        !std::isfinite(m.mean) || !std::isfinite(m.m2) ||
        !std::isfinite(m.favre) || !std::isfinite(m.mass_m2)) return bad_file;
+    if(version==2) {
+      if(!(in>>m.origin) || !std::isfinite(m.origin)) return bad_file;
+    } else {
+      // First format persisted absolute means. Its M2 is already central.
+      m.origin=m.mean;
+      m.mean=0.;
+      m.favre-=m.origin;
+    }
   }
   in>>std::ws;
   return in.eof()?Status{}:bad_file;
@@ -184,8 +200,10 @@ Status record(GasRun& a,const fs::path& root,ApplicationRunReport& report,bool f
     auto* m=s.moments.data()+i*s.width;
     for(std::size_t j=0;j<s.width;++j) {
       auto& r=m[j];
-      SampleRow::update(fields[j],dt,s.elapsed,r.mean,r.m2);
-      SampleRow::update(fields[j],weight,mass,r.favre,r.mass_m2);
+      if(s.count==1) r.origin=fields[j];
+      const auto dx=fields[j]-r.origin;
+      SampleRow::update(dx,dt,s.elapsed,r.mean,r.m2);
+      SampleRow::update(dx,weight,mass,r.favre,r.mass_m2);
       if(!std::isfinite(r.m2) || !std::isfinite(r.mass_m2)) return missing;
     }
     if(!emit) continue;
@@ -196,9 +214,9 @@ Status record(GasRun& a,const fs::path& root,ApplicationRunReport& report,bool f
     for(std::size_t j=0;j<s.width;++j) raw<<','<<fields[j];
     raw<<'\n';
     stats<<step<<','<<report.final_time<<','<<i<<','<<s.count<<','<<s.elapsed<<','<<mass;
-    for(std::size_t j=0;j<s.width;++j) stats<<','<<m[j].mean;
+    for(std::size_t j=0;j<s.width;++j) stats<<','<<(m[j].origin+m[j].mean);
     for(std::size_t j=0;j<s.width;++j) stats<<','<<m[j].m2/s.elapsed;
-    for(std::size_t j=0;j<s.width;++j) stats<<','<<m[j].favre;
+    for(std::size_t j=0;j<s.width;++j) stats<<','<<(m[j].origin+m[j].favre);
     for(std::size_t j=0;j<s.width;++j) stats<<','<<m[j].mass_m2/mass;
     stats<<'\n';
   }
@@ -234,6 +252,44 @@ void read_cell(const GasCase& c,double* row,int rank,int level,Int3 ijk,Real3 ce
 }
 }  // namespace
 
+#if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
+Status GasHierarchy::probe_layout(GasProbes& s) const {
+  s.species.resize(input.names.size()-1);
+  for(std::size_t i=0;i<s.slots.size();++i) {
+    const auto x=input.sampling.points[i];
+    const auto pos=locate({x.x,x.y,x.z},true);
+    if(pos.owner<0 || solid(pos.level,pos.cell)) {
+      if(!run.rank) std::fprintf(stderr,"probe %zu has no active gas cell\n",i);
+      return invalid;
+    }
+    const auto box=boxArray(pos.level)[pos.box];
+    const auto ijk=tuple(pos.cell);
+    const auto centre=block_view(box,box,Geom(pos.level)).centre(ijk);
+    s.slots[i]={ijk,centre,0,std::uint64_t(pos.owner),pos.level,pos.box};
+  }
+  s.revision=revision;
+  return {};
+}
+
+Status GasHierarchy::read_probes(GasProbes& s) const {
+  if(s.revision!=revision) {
+    const auto rebound=output_collective_stage(run.comm,[&](){return probe_layout(s);});
+    if(!rebound) return rebound;
+  }
+  for(std::size_t i=0;i<s.slots.size();++i) {
+    const auto& pos=s.slots[i];
+    if(pos.key!=std::uint64_t(run.rank)) continue;
+    const auto idx=pos.ijk;
+    const ax::IntVect iv(idx.x,idx.y,idx.z);
+    if(pos.level<finestLevel() && !leaf.const_array(pos.box)(iv)) continue;
+    const auto a=levels[pos.level].state.const_array(pos.box);
+    const auto state=cell(a,iv,{s.species.data(),s.species.size()},input.amr.thermal_moment);
+    read_cell(input,s.local.data()+i*s.stride(),run.rank,pos.level,idx,pos.centre,state,a(iv,4));
+  }
+  return {};
+}
+#endif
+
 Status bind_probes(GasRun& a,const ApplicationRunOptions& options,ApplicationRunReport& report) {
   const auto n=a.input.sampling.points.size();
   std::vector<int> interior;
@@ -255,6 +311,9 @@ Status bind_probes(GasRun& a,const ApplicationRunOptions& options,ApplicationRun
     }
 #ifndef HUNDUN_AMREX_RUNNER
     s.slots.resize(n);
+#ifdef HUNDUN_AMREX
+    if(a.hierarchy) return a.hierarchy->probe_layout(s);
+#endif
     interior.resize(n);
     owners.resize(n);
     return a.blocks?find_blocks(a,s,interior):find_cartesian(a,s,interior);
@@ -262,7 +321,7 @@ Status bind_probes(GasRun& a,const ApplicationRunOptions& options,ApplicationRun
     return invalid;
 #endif
   },&report.io_failure);
-  if(!status) return status;
+  if(!status || a.hierarchy) return status;
   auto& slots=a.probes->slots;
   for(std::size_t i=0;i<n;++i) owners[i]=slots[i].key;
   if(MPI_Allreduce(MPI_IN_PLACE,owners.data(),int(n),MPI_UINT64_T,MPI_MIN,a.comm)!=MPI_SUCCESS ||
@@ -281,6 +340,12 @@ Status sample_gas(GasRun& a,const ApplicationRunOptions& options,ApplicationRunR
   if(report.accepted_steps<a.input.sampling.first) return {};
   auto& s=*a.probes;
   std::fill(s.local.begin(),s.local.end(),0.);
+#if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
+  if(a.hierarchy) {
+    const auto status=a.hierarchy->read_probes(s);
+    if(!status) return status;
+  } else
+#endif
   for(std::size_t i=0;i<s.slots.size();++i) {
     const auto& pos=s.slots[i];
     if(pos.key==UINT64_MAX) continue;

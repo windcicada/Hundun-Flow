@@ -18,13 +18,14 @@ bool agreed(int failed) {
 }
 }
 
-GasHierarchy::Location GasHierarchy::locate(const GasDrop& parcel) const {
-  const auto& x=parcel.state.position_m;
+// Finest valid box wins. A fixed observer may sit on the high boundary;
+// a particle reaching the same coordinate has left the fluid domain.
+GasHierarchy::Location GasHierarchy::locate(const std::array<double,3>& x,bool include_upper) const {
   for(int l=finestLevel();l>=0;--l) {
     const auto& g=Geom(l);
     ax::IntVect i;
     for(int d=0;d<3;++d) {
-      if(!(x[d]>=g.ProbLo(d) && x[d]<g.ProbHi(d))) return {};
+      if(!(x[d]>=g.ProbLo(d) && (include_upper?x[d]<=g.ProbHi(d):x[d]<g.ProbHi(d)))) return {};
       i[d]=std::min(g.Domain().bigEnd(d),int((x[d]-g.ProbLo(d))/g.CellSize(d)));
     }
     const auto all=boxArray(l).intersections(ax::Box(i,i),true,0);
