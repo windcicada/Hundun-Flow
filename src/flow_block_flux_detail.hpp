@@ -3,6 +3,7 @@
 
 #include "bc_block_wave_detail.hpp"
 #include "flow_block_face_detail.hpp"
+#include "discrete_projection_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
 #include "supersonic_blocks_detail.hpp"
 
@@ -35,6 +36,7 @@ struct ProjectionFaces {
   const ThermodynamicsPlan& gas;
   double tau;
   bool centered;
+  bool coupled;  // current-stage physical velocity, no free-velocity projection
 
   // Derivative with respect to the end pressure, at fixed predictor.
   double weight_p() const noexcept { return centered?.5:1.; }
@@ -80,12 +82,48 @@ struct ProjectionFaces {
            t*dot(difference(gradient[v.q],g),skew);
   }
 
+  // The spatial pressure filter is independent of the RK diagonal.
+  // Its correction to the physical velocity is present at stage zero too.
+  // Use the same centre line integral in each direction on a skew mesh.
+  bool physical(const Panel& f,Real3 n,double area,double t,ProjectionFlux& out) const noexcept {
+    const auto& b=s.mesh.grid;
+    const auto& l=s.face[f.p];
+    const auto& r=s.face[f.q];
+    const auto d=difference(b.centre[f.q],b.centre[f.p]);
+    const auto m=projection::metric({f.face.area,d,t},{l.density,gradient[f.p]},
+                                    {r.density,gradient[f.q]},p[f.q]-p[f.p],0.);
+    const double sound=(1.-t)*l.sound_speed+t*r.sound_speed;
+    const double forecast=(1.-t)*dot(velocity[f.p].mid,n)+t*dot(velocity[f.q].mid,n);
+    const double un=forecast-.5*m.jump/(m.density*sound);
+    out.normal_velocity=un;
+    auto& conv=s.work.convection;
+    GasTraces pair{};
+    if(conv.width) {
+      pair=conv.pair(gas,b,f,s.face.data());
+      conv.record(b.site[f.q]==Site::partition,pair);
+    }
+    const auto& q=conv.width?(un>=0.?pair.left:pair.right):(un>=0.?l:r);
+    out.pressure=trace(f,t);
+    out.carry(n,q.density*un,q.velocity,
+              PressureFace{out.pressure}.enthalpy(q.energy_density/q.density,q.density),q.fractions);
+    // Local compact approximation to a wide acoustic Schur complement.
+    // Long waves act through velocity, short waves through the filter.
+    // It never contributes a second correction to the physical flow.
+    const double mobility=std::max(tau*m.geometric,.5*area/sound)/m.density;
+    out.response=projection::mass_response({area*un,0.,0.,mobility},q.density,q.sound_speed);
+    double fastest=std::max(l.sound_speed,r.sound_speed);
+    if(conv.width) fastest=std::max({fastest,pair.left.sound_speed,pair.right.sound_speed});
+    out.speed=std::abs(un)+fastest;
+    return out.pressure>0.;
+  }
+
   bool interior(const Panel& f,Real3 n,double area,ProjectionFlux& out) const noexcept {
     const auto& b=s.mesh.grid;
     const double t=weight(b,f);
     const auto& l=s.face[f.p];
     const auto& r=s.face[f.q];
     if(!(t>=0. && t<=1.)) return false;
+    if(coupled) return physical(f,n,area,t,out);
     const double rho=(1.-t)*l.density+t*r.density;
     const double forecast=(1.-t)*dot(velocity[f.p].free,n)+t*dot(velocity[f.q].free,n);
     const double un=forecast-tau*normal(f)/(area*rho);
@@ -162,17 +200,21 @@ struct ProjectionFaces {
     if(port.kind!=GasPortKind::pressure_outlet) return false;
     if(zones[z].isentropic) {
       double derivative{};
-      const double mid=centered?p[f.p]:.5*(q.pressure_pa+p[f.p]);
+      const double mid=(centered || coupled)?p[f.p]:.5*(q.pressure_pa+p[f.p]);
       if(!isentropic_outlet(gas,port,n,q,u.mid,mid,out.gas,derivative,&out.normal_velocity)) return false;
       out.pressure=port.pressure_pa;
-      out.response={.5*area*derivative,0.};
+      out.response={(coupled?1.:.5)*area*derivative,0.};
       out.speed=std::max({out.speed,-out.gas.left_speed,out.gas.right_speed});
       return true;
     }
     // Static pressure controls the face. The pressure projection sets
     // normal speed even if the exterior reference gas is at rest.
     out.pressure=port.pressure_pa;
-    const double un=dot(u.free,n)-tau*normal(f)/(area*q.density);
+    // A prescribed static pressure has a one-sided incident acoustic
+    // characteristic at every DIRK stage, including the explicit first trace.
+    const double un=coupled ?
+      dot(u.mid,n)+(p[f.p]-out.pressure)/(q.density*q.sound_speed) :
+      dot(u.free,n)-tau*normal(f)/(area*q.density);
     out.normal_velocity=un;
     const auto& donor=un>=0.?q:port.reference;
     const double rho=donor.density*out.pressure/donor.pressure_pa;
@@ -182,7 +224,8 @@ struct ProjectionFaces {
     const Real3 flow{v.x+change*n.x,v.y+change*n.y,v.z+change*n.z};
     const double h=(donor.energy_density+donor.pressure_pa)/donor.density-.5*dot(v,v);
     out.carry(n,rho*un,flow,h+.5*dot(flow,flow),donor.fractions);
-    out.response=pressure_end(f.face,weight_p()*tau*rho/q.density,true);
+    out.response=coupled ? PressureResponse{area*rho/(q.density*q.sound_speed),0.} :
+                             pressure_end(f.face,weight_p()*tau*rho/q.density,true);
     out.speed=std::max(out.speed,std::abs(un)+donor.sound_speed);
     return true;
   }

@@ -64,7 +64,8 @@ void write_common(const Setup& s,const Path& staging) {
   if(s.teno()) meta<<R"(,"density":{"scheme":"teno","solver":"supersonic"})";
   if(s.block_pressure()) {
     meta<<R"(,"pressure":{"scheme":"pressure_correction")";
-    if(s.blocks->midpoint) meta<<R"(,"time_integrator":"midpoint")";
+    if(s.blocks->time!=PressureTime::projected)
+      meta<<R"(,"time_integrator":")"<<pressure_time(s.blocks->time)<<'"';
     meta<<'}';
   }
   meta<<R"(,"species_diffusion":{"model":)";

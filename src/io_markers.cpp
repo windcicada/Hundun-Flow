@@ -166,9 +166,11 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
         "block mesh needs decomp and one of stl_z_mm, cell_masks or explicit all_fluid");
   auto& f=s.blocks.emplace().files;
   if(auto* choice=yyjson_obj_get(root,"pressure")) {
-    check(object_has_exact_keys(choice,{"time_integrator"}) && text(choice,"time_integrator")=="midpoint",
-          "block pressure.time_integrator must be midpoint");
-    s.blocks->midpoint=s.block_pressure();
+    PressureTime time{};
+    check(object_has_exact_keys(choice,{"time_integrator"}) &&
+          pressure_time(text(choice,"time_integrator"),time),
+          "block pressure.time_integrator must be midpoint or gkc");
+    if(s.block_pressure()) s.blocks->time=time;
   }
   if(yyjson_obj_get(root,"reconstruction")) {
     const auto choice=text(root,"reconstruction");

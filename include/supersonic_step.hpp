@@ -174,7 +174,8 @@ struct GasStepReport {
   double dt{}, peak_cfl{};
   unsigned pressure_iterations{}, pressure_updates{};
   double pressure_error{};   // maximum EOS defect relative to initial pressure
-  double predictor_error{};  // change in midpoint velocity / local sound speed
+  double predictor_error{};  // change in predicted velocity / local sound speed
+  double conserved_error{};  // scaled change of the physical stage state
   double continuity_kg_s{};  // maximum local integrated mass defect in block projection
   std::size_t limiting_cell{};
   unsigned halvings{};

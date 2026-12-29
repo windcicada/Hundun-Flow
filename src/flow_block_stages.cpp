@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "flow_block_pressure_detail.hpp"
+#include "discrete_acoustic_detail.hpp"
+#include "io_output_detail.hpp"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace hundun::detail {
+namespace {
+constexpr Status reject{StatusCode::rejected_step,886U};
+
+// GKC implicit tableau applied to the whole spatial operator. The last
+// row is b, so the last conservative trial *is* the weighted state here.
+// This identity does not hold if a slow explicit flux is split off.
+void base_state(unsigned level,double dt,const GasConserved& u,const double* first,
+                const double* second,GasConserved& out) noexcept {
+  const auto base=[&](double x,std::size_t k) {
+    return ark::known(level,x,dt,first[k],0.,second[k],0.);
+  };
+  out.density=base(u.density,0);
+  const auto m=u.momentum_density;
+  out.momentum_density={base(m.x,1),base(m.y,2),base(m.z,3)};
+  out.energy_density=base(u.energy_density,4);
+  for(std::size_t k=0;k<u.species_density.size;++k)
+    out.species_density.data[k]=base(u.species_density.data[k],5+k);
+}
+
+void accumulate(GasDiffusionReport& total,const GasDiffusionReport& part) noexcept {
+  if(part.wave_rate+part.diffusion_rate>total.wave_rate+total.diffusion_rate) {
+    total.wave_rate=part.wave_rate;
+    total.diffusion_rate=part.diffusion_rate;
+    total.stage=part.stage;
+    total.cell=part.cell;
+  }
+}
+}  // namespace
+
+Status BlockProjection::stages(GasRun& a,const GasConserved* from,double dt) {
+  auto& s=*a.blocks;
+  auto& step=a.step;
+  const std::size_t w=step.boundary_change.size();
+  GasDiffusionReport total{};
+  decltype(s.work.convection.counts) counts{};
+  double eos{},change{},conserved{},continuity{};
+  accepted.clear();
+  std::fill(ports.begin(),ports.end(),PortFlow{});
+  bool fresh=true;
+  for(unsigned level=0;level<3;++level) {
+    const double h=dt*ark::diagonal(level);
+    const double weight=ark::weight(level);
+    if(level) {
+      if(level==1) std::copy(s.rates.begin(),s.rates.end(),first.begin());
+      for(std::size_t i=0;i<s.wet.size();++i)
+        base_state(level,dt,from[i],first.data()+i*w,s.rates.data()+i*w,known.cells[i]);
+    }
+    // Stage zero and the initial guess of stage one use the same gas.
+    // All later sweeps reconstruct the latest *physical* candidate.
+    const auto updates=step.pressure_updates,iterations=step.pressure_iterations;
+    bool init=true;
+    auto evaluate=[&]() -> Status {
+      if(!fresh) {
+        const auto restored=restore_blocks(a,s.stage.cells.data());
+        if(!restored) return restored;
+        if(!reconstruct_blocks(a)) return reject;
+      }
+      if(init) {
+        for(int j:s.wet) {
+          p[j]=s.face[j].pressure_pa;
+          velocity[j]={s.face[j].velocity,s.face[j].velocity};
+        }
+        init=false;
+      }
+      if(!assemble(a,h)) return reject;
+      fresh=level==0;
+      return trial(a,known.cells.data(),h,dt,level);
+    };
+    const auto result=level?pressure_sweeps(step,reject,evaluate,[&]{return correct(a);}):evaluate();
+    if(a.trace && !a.rank)
+      std::fprintf(stdout,"GAS pressure_stage gkc=%u accepted=%d at_s=%.17g h_s=%.17g "
+                   "updates=%u iterations=%u eos=%.17g velocity=%.17g state=%.17g continuity_kg_s=%.17g\n",
+                   level,int(bool(result)),a.input.control.time_s+dt*ark::abscissa(level),h,
+                   step.pressure_updates-updates,step.pressure_iterations-iterations,
+                   step.pressure_error,step.predictor_error,step.conserved_error,step.continuity_kg_s);
+    if(!result) return result;
+    // Keep gross in/out and material transfer separate on a sign change.
+    accepted.integrate(step.port_exchange,weight);
+    for(std::size_t i=0;i<ports.size();++i) ports[i].integrate(step.ports[i],weight);
+    if(auto* tr=a.input.grid.transport) tr->integrate(dt*weight,total);
+    accumulate(total,step.diffusion);
+    for(std::size_t k=0;k<counts.size();++k) counts[k]+=s.work.convection.counts[k];
+    eos=std::max(eos,step.pressure_error);
+    change=std::max(change,step.predictor_error);
+    conserved=std::max(conserved,step.conserved_error);
+    continuity=std::max(continuity,step.continuity_kg_s);
+  }
+  step.ports.swap(ports);
+  std::swap(step.port_exchange,accepted);
+  step.diffusion=total;
+  s.work.convection.counts=counts;
+  step.pressure_error=eos;
+  step.predictor_error=change;
+  step.conserved_error=conserved;
+  step.continuity_kg_s=continuity;
+  return {};
+}
+
+}  // namespace hundun::detail

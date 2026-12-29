@@ -17,7 +17,16 @@ double length(Real3 u) { return std::sqrt(metric::dot(u,u)); }
 Status allocate_projection(GasRun& a) {
   return output_collective_stage(a.comm,[&]() -> Status {
     a.blocks->projection=std::make_shared<BlockProjection>(
-      a.comm,*a.blocks,a.input.names.size()-1,a.trace,a.input.blocks->midpoint);
+      a.comm,*a.blocks,a.input.names.size()-1,a.trace,a.input.blocks->time==PressureTime::midpoint);
+    if(a.input.blocks->time==PressureTime::gkc) {
+      auto& s=*a.blocks;
+      auto& q=*s.projection;
+      const auto ns=a.input.names.size()-1;
+      q.known.allocate(s.wet.size(),ns);
+      q.first.resize(s.wet.size()*(ns+5));
+      q.accepted.resize(a.input.grid.port_count,ns);
+      q.ports.resize(a.input.grid.port_count);
+    }
     return {};
   });
 }
@@ -42,22 +51,26 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
 
   // Keep the EOS unknown at the end of the step. Project and exchange
   // one pressure level for ALL faces, including the non-orthogonal term.
-  const bool centered=a.input.blocks->midpoint;
+  const bool centered=a.input.blocks->time==PressureTime::midpoint;
+  const bool coupled=a.input.blocks->time==PressureTime::gkc;
   if(centered) for(int j:s.wet) {
     const double start=s.face[j].pressure_pa;
     stage[j]=PressureStage{start}.at(p[j]-start,.5);
   }
   auto* pressure=centered?stage.data():p.data();
   const metric::ProjectionFaces model{s,zones,pressure,grad.data(),velocity.data(),
-                                      slopes,a.input.gas.thermo(),.5*dt,centered};
+                                      slopes,a.input.gas.thermo(),coupled?dt:.5*dt,centered,coupled};
   if(!metric::gradients(a.comm,b,join,work,pressure,grad.data(),
                         [&](const metric::Panel& f){return model.boundary(f);})) return false;
   s.work.convection.counts={};
-  if(!centered && !s.work.convection.width) slopes.exchange(a.comm,b,join,work,pressure);
+  if(!centered && !coupled && !s.work.convection.width) slopes.exchange(a.comm,b,join,work,pressure);
   metric::halos(a.comm,b,join,3,work,[&](int i,double* v) {
     const auto u=velocity[i].free;
     v[0]=u.x; v[1]=u.y; v[2]=u.z;
-  },[&](int i,const double* v){velocity[i].free={v[0],v[1],v[2]};});
+  },[&](int i,const double* v){
+    velocity[i].free={v[0],v[1],v[2]};
+    if(coupled) velocity[i].mid=velocity[i].free;
+  });
 
   std::uint64_t shared{};
   auto flux=[&](const metric::Panel& f,double* r) {
@@ -121,13 +134,14 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
 // mass flux, the face traction and total energy, never the cell state by
 // an extra post-solve overwrite. The Jacobian is only a preconditioner
 // for the nonlinear EOS and velocity fixed point.
-Status BlockProjection::trial(GasRun& a,const GasConserved* base,double dt) {
+Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index) {
+  const bool coupled=a.input.blocks->time==PressureTime::gkc;
   auto& s=*a.blocks;
   auto& step=a.step;
   auto& d=step.diffusion;
   const auto w=step.boundary_change.size();
   const auto& b=s.mesh.grid;
-  double peak[7]{};
+  double peak[8]{};
   step.diffusion={};
   for(std::size_t i=0;i<rows.size();++i) {
     const int j=s.wet[i];
@@ -140,7 +154,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double dt) {
       d.diffusion_rate=diffusion;
       const int x=j%b.stride[1]-1,y0=(j/b.stride[1])%(b.n[1]+2)-1,z=j/b.stride[2]-1;
       d.cell=x+b.n[0]*(y0+b.n[1]*z);
-      d.stage=1;
+      d.stage=index+1;
     }
     peak[2]=std::max(peak[2],dt*(wave+diffusion));
     if(a.trace) {
@@ -150,8 +164,9 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double dt) {
     }
     auto* rate=s.rates.data()+i*w;
     for(std::size_t k=0;k<w;++k) rate[k]*=inv;
+    if(h==0.) continue;  // first physical trace, no storage equation
     auto& trial=s.stage.cells[i];
-    update_gas(base[i],base[i],rate,{0.,dt,1.,1.},trial);
+    update_gas(base[i],base[i],rate,{0.,h,1.,1.},trial);
     GasRecovery q;
     q.primitive.fractions={y.data(),y.size()};
     if(!a.input.gas.recover(trial,q,start.temperature_k)) {
@@ -159,13 +174,35 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double dt) {
       peak[0]=std::numeric_limits<double>::infinity();
       break;
     }
-    const double defect_kg_s=a.volumes[i]*((trial.density-base[i].density)/dt-rate[0]);
+    const double defect_kg_s=a.volumes[i]*((trial.density-base[i].density)/h-rate[0]);
     peak[3]=std::max(peak[3],std::abs(defect_kg_s));
     const double delta=q.primitive.pressure_pa-p[j];
-    const double storage=a.volumes[i]/(dt*start.sound_speed*start.sound_speed);
+    const double storage=coupled ?
+      projection::storage(a.volumes[i],start.density,start.sound_speed,h).mass :
+      a.volumes[i]/(dt*start.sound_speed*start.sound_speed);
     rows[i].diagonal+=storage;
     rhs[i]=delta*storage;
     peak[0]=std::max(peak[0],PressureStage{start.pressure_pa}.relative(delta));
+
+    // A DIRK stage transports the actual trial, including the pressure
+    // impulse. Also require convergence of all material flux donors.
+    if(coupled) {
+      const auto m=trial.momentum_density;
+      const Real3 u{m.x/trial.density,m.y/trial.density,m.z/trial.density};
+      peak[1]=std::max(peak[1],length(metric::difference(start.velocity,u))/start.sound_speed);
+      const double rho=start.density;
+      const auto v0=start.velocity;
+      const Real3 dm{m.x-rho*v0.x,m.y-rho*v0.y,m.z-rho*v0.z};
+      peak[7]=std::max({peak[7],length(dm)/(rho*start.sound_speed),
+        std::abs(trial.density-start.density)/start.density,
+        std::abs(trial.energy_density-start.energy_density)/
+          std::max(start.pressure_pa,std::abs(start.energy_density))});
+      for(std::size_t k=0;k<y.size();++k)
+        peak[7]=std::max(peak[7],std::abs(trial.species_density.data[k]/start.density-
+                                         start.fractions.data[k]));
+      velocity[j]={u,u};
+      continue;
+    }
 
     // Remove precisely this sweep's pressure force from midpoint
     // momentum. Only the face projection applies it to the volume flux.
@@ -185,7 +222,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double dt) {
     peak[1]=std::max(peak[1],change/start.sound_speed);
     v={free,mid};
   }
-  if(MPI_Allreduce(MPI_IN_PLACE,peak,a.trace?7:4,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
+  if(MPI_Allreduce(MPI_IN_PLACE,peak,coupled?8:(a.trace?7:4),MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
     return communication;
   if(a.trace) {
     s.projected.full=std::max(s.projected.full,peak[2]/dt);
@@ -195,6 +232,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double dt) {
   }
   step.pressure_error=peak[0];
   step.predictor_error=peak[1];
+  step.conserved_error=peak[7];
   step.continuity_kg_s=peak[3];
   step.peak_cfl=std::max(step.peak_cfl,peak[2]);
   return step.peak_cfl<=1.?Status{}:reject;
@@ -223,13 +261,14 @@ Status project_blocks(GasRun& a,const GasConserved* from,double dt) {
   auto& s=*a.blocks;
   auto& q=*s.projection;
   auto& step=a.step;
+  if(a.input.blocks->time==PressureTime::gkc) return q.stages(a,from,dt);
   for(int j:s.wet) {
     q.p[j]=s.face[j].pressure_pa;
     q.velocity[j]={s.face[j].velocity,s.face[j].velocity};
   }
   const auto solved=pressure_sweeps(step,reject,[&]() {
     if(!q.assemble(a,dt)) return reject;
-    return q.trial(a,from,dt);
+    return q.trial(a,from,dt,dt,0);
   },[&]() -> Status {
     return q.correct(a);
   });

@@ -46,10 +46,11 @@ Status pressure_sweeps(GasStepReport& report,Status reject,Evaluate evaluate,Cor
     ++report.pressure_updates;
     const auto result=evaluate();
     if(!result) return result;
-    if(!std::isfinite(report.pressure_error) || !std::isfinite(report.predictor_error))
+    if(!std::isfinite(report.pressure_error) || !std::isfinite(report.predictor_error) ||
+       !std::isfinite(report.conserved_error))
       return reject;
     if(report.pressure_error<=tolerance) {
-      if(report.predictor_error<=tolerance) return {};
+      if(report.predictor_error<=tolerance && report.conserved_error<=tolerance) return {};
       continue;
     }
     const auto status=correct();

@@ -5,11 +5,30 @@
 #include <iosfwd>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct yyjson_val;
 
 namespace hundun::detail {
+
+enum class PressureTime { projected, midpoint, gkc };
+
+inline bool pressure_time(std::string_view name,PressureTime& out) noexcept {
+  if(name=="midpoint") out=PressureTime::midpoint;
+  else if(name=="gkc") out=PressureTime::gkc;
+  else return false;
+  return true;
+}
+
+inline const char* pressure_time(PressureTime value) noexcept {
+  switch(value) {
+  case PressureTime::midpoint: return "midpoint";
+  case PressureTime::gkc: return "gkc";
+  case PressureTime::projected: return "";
+  }
+  return "";
+}
 
 // Boundary of all dry neighbours after the active apertures are bound.
 // Zero wall temperature denotes an insulating boundary, never 0 Kelvin.

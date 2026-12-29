@@ -55,7 +55,7 @@ Status allocate(GasRun& a,ProfileTotals* initial,bool from_file) {
         state.slot[q]=int(state.slots++);
     }
     if(c.blocks->linear)
-      state.work.convection.allocate(state.slot.data(),state.slots,ns);
+      state.work.convection.allocate(state.slot.data(),state.slots,ns,c.blocks->time==PressureTime::gkc);
   }
   state.stage.allocate(count,ns);
   state.stage.commit(a);

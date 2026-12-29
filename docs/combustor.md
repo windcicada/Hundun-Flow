@@ -408,7 +408,7 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 - 给定质量流量时，程序按所选面元在全部分区上的实际面积分摊一次。`normal` 逐面取向内单位法向。指定全局三分量方向时，每张面都须有向内分量。
 - 两种方法都支持给定外部气体状态。入口 `state` 用 `stream`、`temperature_k`、`pressure_pa`、`velocity_m_s`。初始静止的室内气体与来流状态通过特征边界耦合。启动日志中 `reference_kg_s` 由外态折算，实际供量查 `ports.csv`。压力基沿内外各自的等熵线匹配面压力和法向速度，再按流向选用供体的切向速度与组分。仅适用于亚声速特征开口。给定外态不同于指定流量。打开诊断后，`port_exchange.csv` 记录向内质量、全局动量、总能和组分通量的面积积分，包含壁面载荷。密度基按 RK 阶段加权，压力基取本步接受值。核算全域动量时只计一次。
 - 当亚声速静压口需要分辨短时压力波时，在相应的 `pressure_outlet` 区中增加 `"response":"isentropic"`，与 `backflow` 同级。出射特征给出法向速度，`backflow.pressure_pa` 指定静压。出流沿内侧的变比热等熵线确定面温度，回流由外态提供静温、组分和切向速度。压力基在中时刻求响应，密度基在每个 RK 级求响应。面压力只计入一次动量通量，能量随总焓输运。要求入射和供体状态均满足局部亚声速条件。该边界可能反射压力波，不能用作无反射远场、阻塞面或超声速出口。
-- 省略 `response` 时保留原有离散。压力基用中心至面的压力梯度和半步压力冲量投影法速，密度基按特征外推或回流外态求解。突变背压后两者的首个面流量可以相差较大，尤其在时间步远小于单元声程时间时。开口模型随物理输入绑定，恢复时沿用原选项。
+- 省略 `response` 时，默认压力基用中心至面的压力梯度和半步压力冲量投影法速，密度基按特征外推或回流外态求解。突变背压后两者的首个面流量可以相差较大，尤其在时间步远小于单元声程时间时。开口模型随物理输入绑定，恢复时沿用原选项。
 - 可在根对象设置下文的 `initial_profile`。与直角网格共用流股、几何和配气公式，按各区流体格心求温度和组分。初始化日志 `GAS profile` 给出全域覆盖格数、峰值权重、初始质量与总能。热区未覆盖任何湿格会停止。可用[热区跨分区的例子](../tests/integration/combustor_block_diffusion.py)生成算例，参数 `hot` 和 `hot-joined` 对应双区与单区，另给输出目录、带输运数据的甲烷机理和相名。
 - 分子输运与直角网格共用 `transport`。例如 `{"model":"mixture","species_diffusion":"mixture_averaged","turbulent_schmidt":0.7}` 用实际机理输运数据、摩尔分数与压力梯度。统一 Sc 时改用 `"species_diffusion":"constant_schmidt"` 并给正数 `molecular_schmidt`。未选 LES 时 `turbulent_schmidt` 不产生涡扩散。两种选择都计入组分扩散携带的焓。
 - `boundaries.remainder` 可取 `"slip"`，也可在分子输运开启时设为 `{"type":"no_slip"}`（静止绝热）或 `{"type":"no_slip","temperature_k":950}`（静止定温，单位 K）。它适用于有效开口和下述具名壁区以外的外壁和内部流固面。定温应在机理温区内。壁面不催化，无组分和质量交换。静止壁功为零。壁面导热进入气体时为正，查 `transport.csv` 的 `heat_W`。它已包含在 `port_exchange.csv` 的各壁面记录和总能账内。
@@ -429,11 +429,22 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 共点块的压力基可在工程输入根对象指定 `"pressure":{"time_integrator":"midpoint"}`，用于检验压力时层。程序在中点求法向压力梯度、牵引力、压力功及开口入射压力。末态绝对压力仍由实际总能和组分反演。启用后需要重新准备算例，`supersonic.json`、`material.json` 和启动行会标明算法，原生重启需保持选择。省略此项时保留原有的末压投影。切换到密度基时仍按原显式 RK 推进。这个中点选项没有改变显式输运供体，也没有放大声学时间步。
 
-[驻波短验](../tests/integration/combustor_pressure_wave.py)使用同一压力场和网格比较两种投影。主模态为每波长 24 格，另有独立的短波扰动。检查主模态的幅值比和相位差、短波残量和封闭域总能。结果限于所用时间步和弱声波。
+<a id="block-gkc"></a>
+
+### 曲面块的分级压力求解
+
+固定共点块可以显式选择 `"pressure":{"time_integrator":"gkc"}`。该试验选项使用 [GKC 表式 (3.10)](https://web.cels.anl.gov/~emconsta/Repository/Papers/Giraldo_et_al_SISC_2013_Final.pdf) 的隐式部分。步首先求实通量，随后解两个带相同对角系数的隐式级。每一轮都从本级固定基态重算质量、动量、总能及独立组分。无黏通量和启用的黏性通量同级更新。这里没有把步首对流从各级通量中扣除。化学仍在输运前后各推进半步，喷雾沿用一次试算和全局接受。级内不累计反应、喷雾和边界历史。
+
+- [压力与面迹](../src/flow_block_flux_detail.hpp)按本级物理速度插值，沿中心连线扣去重构压力梯度解释的压差，再由剩余跳跃和局部声阻抗修正法速。第一处面迹也保留此项。动量的压力力和能量中的压力功采用同一个面压。非正交余项保留在实际面通量里。标量重构对密度、压力和速度按各目标面的邻域界限分别约束增量，质量分数保持共同的正性限制。缺秩仍整面退阶。
+- 对规定质量入口、等熵出口及特征开口重新求本级响应。普通静压出口在此选项下用当前法速及内外压差除以内侧声阻抗得到面速，回流选择外态物种、静焓和切向速度。不能把该线性响应当作强激波或阻塞模型。
+- [压力级](../src/flow_block_stages.cpp)只对最终收敛通量按时间权重积分，进流和出流分别累计。BiCGStab 解的是近似压力修正。外迭代要同时通过状态方程、速度和守恒量更新检查，阈值均为 2×10⁻¹²。`pressure.csv` 的 `conserved_relative` 只在该方法输出。密度和分密度用本格密度归一化，动量用密度乘声速，总能用压力与总能密度绝对值中较大者。连续性余差按每级质量变化率与实际离散通量核算，单位 kg/s。`--trace-stages` 中的 `accepted` 指本级通过，只有整步接受才计入收支。
+- 省略时间格式时保留原投影和旧档身份。当前试验保持真实声速、步首 CFL 和全步试算限步。下列短窗只核实所列波形、守恒和恢复指标，不证明一般流场的时空阶数。
+
+[驻波短验](../tests/integration/combustor_pressure_wave.py)使用同一压力场和网格比较三种压力推进方式。主模态为每波长 24 格，另有独立的短波扰动。检查主模态的幅值比和相位差、短波残量和封闭域总能。结果限于所用时间步和弱声波。
 
 ```sh
 python3 tests/integration/combustor_pressure_wave.py duct /path/to/h2o2.yaml
-for m in original midpoint; do
+for m in original midpoint gkc; do
   mkdir -p "duct/$m"
   python3 tools/combustor_run.py "duct/$m.json" --case "duct/$m/plan" \
     --output "duct/$m/start" --trace-stages --launcher mpiexec -n 2

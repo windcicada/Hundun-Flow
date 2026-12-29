@@ -198,8 +198,7 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   auto plan=std::make_shared<BlockPlan>();
   if(yyjson_obj_get(root,"time_integrator")) {
     if(c.control.scheme!=GasScheme::pressure_correction ||
-       string_value(root,"time_integrator")!="midpoint") return false;
-    plan->midpoint=true;
+       !pressure_time(string_value(root,"time_integrator").value_or(""),plan->time)) return false;
   }
   if(yyjson_obj_get(root,"reconstruction")) {
     const auto choice=string_value(root,"reconstruction");

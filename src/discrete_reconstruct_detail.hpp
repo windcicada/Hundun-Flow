@@ -5,7 +5,18 @@
 #include "supersonic_face_detail.hpp"
 #include "supersonic_recover_detail.hpp"
 
+#include <algorithm>
+
 namespace hundun::detail::metric {
+
+// Bounds on physical increments. A full-stage implicit iteration needs
+// continuity as a transverse jump changes sign: a nearly flat direction
+// must not switch off the entire normal slope in another direction.
+struct TraceRange {
+  double lower{},upper{};
+  double apply(double x) const noexcept { return std::clamp(x,lower,upper); }
+};
+using FaceRange=std::array<TraceRange,5>;
 
 // Convection uses fluid neighbours only. A wall temperature, port value
 // or ghost centre on the dry side is not a second observation of the gas.
@@ -41,7 +52,7 @@ struct WetFit {
   // Use a single slope per cell for all wet targets. Limit at the
   // physical bilinear midpoints, including the remote interface.
   template<class Value>
-  double limit(double base,Value value,Real3& g,double tolerance=0.) const noexcept {
+  double limit(double base,Value value,Real3& g,double tolerance=0.,TraceRange* range=nullptr) const noexcept {
     double low{},high{};
     g={};
     for (int j=0;j<count;++j) {
@@ -51,6 +62,10 @@ struct WetFit {
       g.x+=jump*row[j].x;
       g.y+=jump*row[j].y;
       g.z+=jump*row[j].z;
+    }
+    if (range) {
+      *range={low,high};
+      return 1.;  // bound the increment at the actual face, below
     }
     double scale=1.;
     for (int j=0;j<count;++j) {
@@ -67,14 +82,14 @@ struct WetFit {
 // then exchange gradients in global xyz and the per-cell validity bit.
 // Supply an empty gradient span for any rank-deficient donor.
 [[nodiscard]] inline bool gas_slopes(const Block& b,int p,const GasFace* v,
-                                     Span<Real3> g) noexcept {
+                                     Span<Real3> g,FaceRange* range=nullptr) noexcept {
   const auto ns=v[p].fractions.size;
   WetFit fit;
   if (!b.wet[p] || g.size!=5+ns || !g.data || !fit.build(b,p)) return false;
   auto scale=[](Real3& a,double t) { a={t*a.x,t*a.y,t*a.z}; };
   auto scalar=[&](int k,auto value) {
     auto& a=g.data[k];
-    const double t=fit.limit(value(p),value,a);
+    const double t=fit.limit(value(p),value,a,0.,range?&(*range)[k]:nullptr);
     scale(a,t);
   };
   scalar(0,[&](int q){return v[q].density;});
@@ -112,12 +127,16 @@ struct WetFit {
 // Contract all increments of one trace together. Formation energy may
 // be negative. Require a state on the original mixture caloric curve.
 inline unsigned gas_trace(const ThermodynamicsPlan& plan,const GasFace& q,Real3 dx,
-                          Span<const Real3> g,Span<double> y,GasFace& out) noexcept {
+                          Span<const Real3> g,Span<double> y,GasFace& out,
+                          const FaceRange* range=nullptr) noexcept {
   if (!g.data || g.size!=5+y.size || y.size!=q.fractions.size ||
       (y.size && !y.data)) return 8;
   double scale=1.;
   for (unsigned cut=0;cut<8;++cut,scale*=.5) {
-    auto increment=[&](std::size_t k){return scale*dot(dx,g.data[k]);};
+    auto increment=[&](std::size_t k) {
+      const double value=dot(dx,g.data[k]);
+      return scale*(range && k<range->size()?(*range)[k].apply(value):value);
+    };
     const double rho=q.density+increment(0),p=q.pressure_pa+increment(1);
     if (!(rho>0. && p>0.)) continue;
     const Real3 u{q.velocity.x+increment(2),q.velocity.y+increment(3),q.velocity.z+increment(4)};
@@ -146,12 +165,14 @@ inline unsigned gas_trace(const ThermodynamicsPlan& plan,const GasFace& q,Real3 
 [[nodiscard]] inline GasTraces face_pair(const ThermodynamicsPlan& plan,const Block& b,
                                          const Panel& f,const GasFace* v,
                                          Span<const Real3> left,Span<const Real3> right,
-                                         Span<double> yl,Span<double> yr) noexcept {
+                                         Span<double> yl,Span<double> yr,
+                                         const FaceRange* a_range=nullptr,
+                                         const FaceRange* c_range=nullptr) noexcept {
   const auto& a=v[f.p];
   const auto& c=v[f.q];
   GasTraces out{a,c};
-  const auto l=gas_trace(plan,a,difference(f.face.centre,b.centre[f.p]),left,yl,out.left);
-  const auto r=gas_trace(plan,c,difference(f.face.centre,b.centre[f.q]),right,yr,out.right);
+  const auto l=gas_trace(plan,a,difference(f.face.centre,b.centre[f.p]),left,yl,out.left,a_range);
+  const auto r=gas_trace(plan,c,difference(f.face.centre,b.centre[f.q]),right,yr,out.right,c_range);
   if (l==8 || r==8) return {a,c,l+r,true,l};
   out.cuts=l+r;
   out.left_cuts=l;

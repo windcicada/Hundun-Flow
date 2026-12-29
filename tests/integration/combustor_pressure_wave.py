@@ -61,12 +61,14 @@ def generate(where, mechanism):
     (where/"original.json").write_text(json.dumps(setup, indent=2))
     setup["pressure"] = dict(time_integrator="midpoint")
     (where/"midpoint.json").write_text(json.dumps(setup, indent=2))
+    setup["pressure"] = dict(time_integrator="gkc")
+    (where/"gkc.json").write_text(json.dumps(setup, indent=2))
 
 
 def inspect(where):
     import numpy as np
     from combustor_fields import inventory
-    for name in ("original", "midpoint"):
+    for name in ("original", "midpoint", "gkc"):
         q = where/name
         run = q/"start"
         coords, pressure, u = [], [], []
@@ -95,8 +97,19 @@ def inspect(where):
         assert abs(phase-.3*math.pi) < 1.e-12
         assert abs(shift) < .03 and abs(amplitude-1.) < .05
         assert abs(short) < .25
-        if name == "midpoint":
+        if name in ("midpoint", "gkc"):
             assert abs(amplitude-1.) < .005 and abs(shift) < .015
+        if name == "gkc":
+            deck = json.loads((q/"plan"/"material.json").read_bytes())
+            assert deck["pressure"]["time_integrator"] == name
+            with (run/"pressure.csv").open() as f:
+                rows = list(csv.DictReader(f))
+            assert len(rows) == 12
+            for row in rows:
+                assert int(row["updates"]) >= 2
+                for key in ("conserved_relative", "velocity_over_sound", "eos_relative"):
+                    assert 0. <= float(row[key]) <= 2.e-12
+                assert abs(float(row["max_cell_continuity_kg_s"])) < 1.e-14
 
 
 if __name__ == "__main__":

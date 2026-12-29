@@ -24,9 +24,16 @@ struct BlockProjection {
      grad(p.size()),load(rows.size()),
      velocity(p.size()),advective(observe?rows.size():0) {}
 
+  // Extra storage is allocated only for the multistage pressure method.
+  GasBuffer known;
+  std::vector<double> first;
+  PortExchange accepted;
+  std::vector<PortFlow> ports;
+
+  Status stages(GasRun& a,const GasConserved* from,double dt);
   Status correct(GasRun& a);
   bool assemble(GasRun& a,double dt);
-  Status trial(GasRun& a,const GasConserved* base,double dt);
+  Status trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index);
 };
 
 }  // namespace hundun::detail

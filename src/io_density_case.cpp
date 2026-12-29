@@ -15,7 +15,8 @@ void state(std::ostream& out,const Setup& s,const State& q) {
 void blocks(std::ostream& out,const Setup& s) {
   const auto& files=s.blocks->files;
   if(s.blocks->linear) out<<R"(,"reconstruction":"linear")";
-  if(s.blocks->midpoint) out<<R"(,"time_integrator":"midpoint")";
+  if(s.blocks->time!=PressureTime::projected)
+    out<<R"(,"time_integrator":")"<<pressure_time(s.blocks->time)<<'"';
   out<<R"(,"blocks":{"decomp":)"<<quote(files.decomp.generic_string())
      <<R"(,"config":)"<<quote(files.config)<<R"(,"vertices":[)";
   for(std::size_t i=0;i<files.vertices.size();++i)
