@@ -46,6 +46,22 @@ def axes(case, grid):
     return faces
 
 
+def fluid_marker(case, meta):
+    shape = tuple(meta["grid"]["cells"])
+    active_count = int(np.prod(shape))
+    expected = None
+    if "fluid" in meta:
+        fluid = meta["fluid"]
+        marker = (case / fluid["file"]).read_bytes()
+        if hashlib.sha256(marker).hexdigest() != fluid["sha256"]:
+            raise ValueError("fluid mask does not match material.json")
+        expected = np.frombuffer(marker, dtype=np.uint8).reshape(shape, order="F")
+        active_count = fluid["cells"]
+        if not active_count or np.any(expected > 1) or np.count_nonzero(expected) != active_count:
+            raise ValueError("invalid fluid mask")
+    return expected, active_count
+
+
 def frame(run, step=None):
     """Select only a complete, indexed frame. Never merge directories or file globs."""
     visit = run / "Visit"
@@ -71,8 +87,8 @@ def frame(run, step=None):
     return found
 
 
-def read_piece(path, manifest):
-    """Return arrays for owned fluid cells. Reconstruct only the declared dependent species."""
+def owned_points(path, manifest):
+    """Return local gas points only, without MPI copies or solid cells."""
     if not path.is_file():
         raise FileNotFoundError(path)
     vtk = vtkStructuredGridReader()
@@ -95,6 +111,12 @@ def read_piece(path, manifest):
         if not np.all((mask == 0) | (mask == 1)):
             raise ValueError(f"non-binary fluid mask in {path}")
         keep &= mask == 1
+    return grid, field, keep
+
+
+def read_piece(path, manifest):
+    """Return arrays for owned fluid cells. Reconstruct only the declared dependent species."""
+    grid, field, keep = owned_points(path, manifest)
     fields = {key: field(name)[keep] for key, name in manifest["visit"].items()
               if key != "mass_fractions"}
     fields["xyz_m"] = vtk_to_numpy(grid.GetPoints().GetData())[keep]
@@ -421,18 +443,8 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
     if hashlib.sha256((case / "mechanism.yaml").read_bytes()).hexdigest() != meta["mechanism_sha256"]:
         raise ValueError("mechanism does not match material.json")
     nodes = axes(case, meta["grid"])
+    expected, active_count = fluid_marker(case, meta)
     seen = np.zeros(meta["grid"]["cells"], dtype=bool)
-    active_count = seen.size
-    expected = None
-    if "fluid" in meta:
-        fluid = meta["fluid"]
-        marker = (case / fluid["file"]).read_bytes()
-        if hashlib.sha256(marker).hexdigest() != fluid["sha256"]:
-            raise ValueError("fluid mask does not match material.json")
-        expected = np.frombuffer(marker, dtype=np.uint8).reshape(seen.shape, order="F")
-        active_count = fluid["cells"]
-        if not active_count or np.any(expected > 1) or np.count_nonzero(expected) != active_count:
-            raise ValueError("invalid fluid mask")
     n, time, paths = frame(run, step)
     summary = dict(solver=meta["solver"], phase=meta["phase"], step=n, time_s=time,
                    input_check=binding,

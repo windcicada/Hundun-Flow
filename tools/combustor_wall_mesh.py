@@ -19,16 +19,7 @@ else:
     from combustor_vtk import digest
 
 
-def export(case, output):
-    meta = json.loads((case / "material.json").read_bytes())
-    zones = meta.get("internal_walls")
-    if not zones or check_inputs(case, meta, ()) != "matched":
-        raise ValueError("prepare a case with tagged internal walls and case_inputs.json")
-    nodes = axes(case, meta["grid"])
-    shape = tuple(meta["grid"]["cells"])
-    if digest(case / "fluid.d") != meta["fluid"]["sha256"]:
-        raise ValueError("fluid marker differs from the prepared geometry")
-    fluid = np.fromfile(case / "fluid.d", dtype="u1")
+def wall_labels(case, zones, shape, fluid):
     with (case / "walls.d").open(encoding="ascii") as f:
         key, groups, count = f.readline().split()
         if key != "HUNDUN_WALLS_1" or int(groups) != len(zones):
@@ -48,6 +39,17 @@ def export(case, output):
     far = cells + (2*high[:, None]-1)*normal
     if not np.all(fluid[owner]) or np.any(fluid[np.ravel_multi_index(far.T, shape, order="F")]):
         raise ValueError("a thermal face no longer separates gas from solid")
+    if np.any(slot < 0) or np.any(slot >= len(zones)):
+        raise ValueError("invalid wall index")
+    return owner, direction, slot
+
+
+def gas_faces(nodes, owner, direction):
+    """Cell numbers are x-fastest. Directions point out of the gas."""
+    shape = tuple(len(x)-1 for x in nodes)
+    axis, high = divmod(direction, 2)
+    cells = np.stack(np.unravel_index(owner, shape, order="F"), axis=1)
+    normal = np.eye(3, dtype=np.int8)[axis]
     # Outward winding from the gas. Deduplicate using exact integer corners.
     u = np.roll(normal, 1, axis=1)
     v = np.roll(normal, 2, axis=1)
@@ -63,14 +65,29 @@ def export(case, output):
     polys.SetData(numpy_to_vtkIdTypeArray(np.arange(len(owner)+1, dtype="i8")*4, deep=True),
                   numpy_to_vtkIdTypeArray(faces.ravel().astype("i8", copy=False), deep=True))
     widths = np.stack([np.diff(x)[i] for x, i in zip(nodes, cells.T)], axis=1)
-    area = widths.prod(axis=1)/widths[np.arange(len(slot)), axis]
+    area = widths.prod(axis=1)/widths[np.arange(len(owner)), axis]
+    out = vtkPolyData()
+    out.SetPoints(pts)
+    out.SetPolys(polys)
+    return out, cells, normal * (2*high[:, None]-1), area
+
+
+def export(case, output):
+    meta = json.loads((case / "material.json").read_bytes())
+    zones = meta.get("internal_walls")
+    if not zones or check_inputs(case, meta, ()) != "matched":
+        raise ValueError("prepare a case with tagged internal walls and case_inputs.json")
+    nodes = axes(case, meta["grid"])
+    shape = tuple(meta["grid"]["cells"])
+    if digest(case / "fluid.d") != meta["fluid"]["sha256"]:
+        raise ValueError("fluid marker differs from the prepared geometry")
+    fluid = np.fromfile(case / "fluid.d", dtype="u1")
+    owner, direction, slot = wall_labels(case, zones, shape, fluid)
+    out, _, _, area = gas_faces(nodes, owner, direction)
     if (not np.array_equal(np.bincount(slot), [z["faces"] for z in zones]) or
             not np.allclose(np.bincount(slot, weights=area), [z["area_m2"] for z in zones],
                             rtol=1.e-9, atol=0.)):
         raise ValueError("face counts or areas do not match the prepared gas-side surface")
-    out = vtkPolyData()
-    out.SetPoints(pts)
-    out.SetPolys(polys)
     arrays = dict(owner=owner, direction=direction.astype("i4"), area_m2=area,
                   wall_zone=np.array([z["zone"] for z in zones], dtype="i4")[slot],
                   temperature_k=np.array([z["temperature_k"] for z in zones], dtype=float)[slot])
