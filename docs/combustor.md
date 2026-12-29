@@ -287,8 +287,8 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 hundun prepare chamber.json --output case-blocks
 python tools/combustor_check.py case-blocks
 mpiexec -n "$ranks" hundun start case-blocks --output run-blocks --steps 2 --max-dt 1e-7 \
-  --diagnostics-interval 1 --restart-interval 1 --output-interval 2
-mpiexec -n "$ranks" hundun run case-blocks --restart run-blocks/Restart/s1 \
+  --diagnostics-interval 1 --restart-interval 1 --output-interval 1
+mpiexec -n "$ranks" hundun resume case-blocks --from run-blocks --from-step 1 \
   --output next-blocks --steps 1 --max-dt 1e-7 --diagnostics-interval 1 --output-interval 2
 ```
 
@@ -301,13 +301,15 @@ mpiexec -n "$ranks" hundun run case-blocks --restart run-blocks/Restart/s1 \
 ```sh
 python3 -B tools/combustor_fields.py case-blocks run-blocks --step 2 \
   --ports-run run-blocks --exchange-run run-blocks --balance-from 0
+python3 -B tools/combustor_fields.py case-blocks next-blocks --step 2 \
+  --ports-run next-blocks --exchange-run next-blocks --balance-from 1 --balance-run run-blocks
 ```
 
 共点分区按原区名和从 1 开始的区序号连接端口与交换量，面积取 MPI 汇总的有效面积。`walls,0` 含所有未分配的湿壁，静止无滑移壁可加 `--wall-heat` 读取入气热量。壁面能流已经计入总量。压力修正步用 `pressure_step`，显式 RK 步用 `rk_mean`。0 步库存取第 1 步 `balance.csv` 的初始积分，来源标为 `first_step_balance`，包含热区和原档转入的初值。正步号取保存的完整体场。逐格回调同时使用 `data["partition"]` 和区内 `i,j,k`。可以直接打开原分区 `Visit/solution.visit`，无需转换回直角格点。
 
 ### 从共点分区的气相检查点开始新计算
 
-若原工况已经形成火焰，需改变供量、热边界、气相输运或反应设置后重新计时，可在新工程输入根对象中设置下面的 `initial_field`。保留 `initial` 作为热力学和未显式给定的边界参照，不再指定 `initial_profile`。两个路径相对于这个工程输入文件。
+若原工况已经形成火焰，需切换压力基与密度基算法，或改变供量、热边界、气相输运或反应设置后重新计时，可在新工程输入根对象中设置下面的 `initial_field`。保留 `initial` 作为热力学和未显式给定的边界参照，不再指定 `initial_profile`。两个路径相对于这个工程输入文件。
 
 ```json
 "initial_field": {
@@ -316,7 +318,7 @@ python3 -B tools/combustor_fields.py case-blocks run-blocks --step 2 \
 }
 ```
 
-用新目录执行 `prepare` 和 `start`。保留源准备目录、源运行根目录的 `case_inputs.json`、原始网格和指定检查点，直到新算例第一次启动成功。源与目标均限固定共点分区的单气相密度基计算，分区顺序、几何、气固标记、机理内容、相、热表、物种顺序和闭合种必须相同。进程数与分区数相同。程序用源配置读取原生档，检查每个分区及累计补偿文件，再把湿格的密度、动量密度、总能密度及各独立组分分密度直接交给新算例。启动时 `GAS initial_field` 记录源步、源时刻及新库存。
+用新目录执行 `prepare` 和 `start`。保留源准备目录、源运行根目录的 `case_inputs.json`、原始网格和指定检查点，直到新算例第一次启动成功。源与目标均限固定共点分区的单气相总能计算。两者可分别选择 `pressure` 或 `density`。分区顺序、几何、气固标记、机理内容、相、热表、物种顺序和闭合种必须相同。进程数与分区数相同。程序用源配置读取原生档，检查每个分区及累计补偿文件，再把湿格的密度、动量密度、总能密度及各独立组分分密度直接交给新算例。启动时 `GAS initial_field` 记录源步、源时刻及新库存。
 
 新算例从第 0 步、0 s 开始。初始库存按真实体积重新积分，边界交换、反应累计与时间步计数从零累计。新算例有了自己的检查点后，可独立用 `--restart` 或 `resume` 恢复。需要接续原时间历史时直接恢复原算例。跨机理、插值换网格、旧 COAST 多场和喷雾原档均不使用这个入口。
 
@@ -999,9 +1001,9 @@ mpiexec -n 2 hundun resume pressure --from pressure-out --output pressure-next -
 mpiexec -n 2 hundun resume density --from density-out --output density-next --steps 1
 ```
 
-压力基使用 `Restart/current` 记录的有效代次。固定网格密度基和 AMR 使用编号最大的已提交 `Restart/sN`，原生读档器继续检查清单、算例身份和分区数据。存档间隔大于 1 时，最后可续算步可能早于运行终点。程序在日志中打印检查点路径，找不到存档或原生读档失败会返回错误。恢复时保留步长上限、输出和存档间隔，忽略旧初态和旧计算终止条件。
+直角网格压力基使用 `Restart/current` 记录的有效代次。共点曲线分区两种算法、固定网格密度基和 AMR 默认选择编号最大的 `Restart/sN` 并核对提交清单。对这类编号存档，可在 `resume` 增加 `--from-step N` 直接选择原运行目录的 `Restart/sN`，`--steps` 仍表示新增步数。原生读档器继续检查清单、算例身份和分区数据。存档间隔大于 1 时，最后可续算步可能早于运行终点。程序在日志中打印检查点路径，找不到存档或原生读档失败会返回错误。恢复时保留步长上限、输出和存档间隔，忽略旧初态和旧计算终止条件。
 
-需要自行选择原生检查点、终止时间或其他参数时，仍可在准备目录中另写 `resume.json`。例如从压力基已有的最近存档再走一步，使用独立输出目录。
+需要直接指定原生路径或传入底层参数时，仍可在准备目录中另写 `resume.json`。底层 `run` 允许覆盖求解参数，不签发准备目录的输入记录。跨运行目录验账时请用 `start` 和 `resume`。例如从压力基已有的最近存档再走一步，使用独立输出目录。
 
 ```json
 {"mode":"restart","restart":"../pressure-out/Restart","output":"../pressure-next",

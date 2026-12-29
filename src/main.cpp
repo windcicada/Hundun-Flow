@@ -110,7 +110,7 @@ void usage(int rank) {
               << "  hundun prepare <setup.json> --output <new-case-dir> [--solver pressure|density]\n"
               << "  hundun start <setup.json> --case <new-case-dir> [--solver pressure|density] [--steps N]\n"
               << "  hundun start <prepared-dir> [--steps N]\n"
-              << "  hundun resume <prepared-dir> --from <run-dir> --output <new-run-dir> (--steps N | --until seconds)\n"
+              << "  hundun resume <prepared-dir> --from <run-dir> [--from-step N] --output <new-run-dir> (--steps N | --until seconds)\n"
               << "    start/resume: [--output <fresh-dir>] [--max-dt <seconds>] [--trace-stages]\n"
                  "    [--output-interval N] [--restart-interval N] [--monitor-interval N]\n"
                  "    [--diagnostics-interval N] [--visit-format legacy|xml]\n"
