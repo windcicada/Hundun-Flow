@@ -17,7 +17,7 @@
 
 namespace hundun::spray::detail {
 
-inline constexpr std::size_t kParcelMigrationWireLanes = 18U + kSgsHistoryLanes;
+inline constexpr std::size_t kParcelMigrationWireLanes = 19U + kSgsHistoryLanes;
 
 struct ParcelMigrationValue {
   SprayParcelState parcel{};
@@ -25,6 +25,7 @@ struct ParcelMigrationValue {
   double tab_deformation_rate_per_s{};
   std::uint64_t breakup_ordinal{};
   PersistentSgsBreakupState sgs{};
+  double remaining_s{}; // transient in transit, never persisted
 };
 
 enum class MigrationDetail : std::uint32_t {

@@ -535,6 +535,10 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
             if (state.owner_global_cell == events[0].next_global_cell)
               return reject(ParcelEventsStatus::event_failure, in.revision);
             state.owner_global_cell = events[0].next_global_cell;
+        if (events[0].handoff) {
+          result.handoff_remaining_s = target_time - time;
+          break;
+        }
           }
           // Topology and wall impulses have no duration and no interphase
           // exchange. Retry from the updated state; the event cap bounds an
@@ -661,8 +665,13 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
         result.breakup_requested = true;
         result.parent_removed = true;
         break;
-      } else
+      } else {
         state.owner_global_cell = event.next_global_cell;
+        if (event.handoff) {
+          result.handoff_remaining_s = target_time - time;
+          break;
+        }
+      }
     }
     // Retain the accepted local scale instead of restarting every interval at
     // the full wave size.  A stiff parcel would otherwise repeat the same

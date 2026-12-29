@@ -43,6 +43,18 @@ void test(MPI_Comm comm,int rank) {
   ParcelMigrationPlan plan;
   REQUIRE(plan.configure(comm,grid,4,8));
   ParcelMigrationReport moved;
+  // A crossing carries only the unfinished interval. Such a state cannot
+  // appear in an accepted checkpoint, even when the receiving rank owns it.
+  send.remaining_s = 1.e-7*target;
+  REQUIRE(plan.prepare({&send,number},moved));
+  if (number) {
+    const auto transit=plan.candidates();
+    REQUIRE(transit.size==1 && transit.data[0].remaining_s==1.e-7*incoming);
+    ProductSprayHistory pending;
+    REQUIRE(pending.configure(5,grid,4,42,{},{},1u<<20));
+    REQUIRE(!pending.stage_next(transit,0,{}));
+  }
+  send.remaining_s = 0.;
   REQUIRE(plan.prepare({&send,number},moved));
   const auto got = plan.candidates();
   REQUIRE(got.size == number);
@@ -86,7 +98,7 @@ void test(MPI_Comm comm,int rank) {
     REQUIRE(saved.data[0].parcel.owner_global_cell == incoming);
     REQUIRE(saved.data[0].parcel.age_s == send.parcel.age_s);
   }
-  if (!rank) std::puts("PASS wet cells 3/0/2, bidirectional migration, vapor, discard and restore");
+  if (!rank) std::puts("PASS remaining time, checkpoint barrier, wet cells 3/0/2, bidirectional migration, vapor, discard and restore");
 }
 }  // namespace
 

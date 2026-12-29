@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "data_case_ids.hpp"
 #include "spray_advance_detail.hpp"
+#include "spray_block_detail.hpp"
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -34,21 +35,29 @@ Status ProductParcelAdvance::configure(MPI_Comm comm,
                                        const CartesianGeometryPlan &geometry,
                                        MeshPatch patch, const SpraySpec &spec,
                                        std::uint64_t maximum_bytes) noexcept {
+  return setup(comm,&geometry,nullptr,patch,spec,maximum_bytes);
+}
+Status ProductParcelAdvance::setup(MPI_Comm comm,const CartesianGeometryPlan* geometry,
+                                   metric::BlockCloud* blocks,MeshPatch patch,
+                                   const SpraySpec& spec,std::uint64_t maximum_bytes) noexcept {
   if (comm == MPI_COMM_NULL)
     return invalid();
   comm_ = comm;
   if (MPI_Comm_rank(comm, &rank_) != MPI_SUCCESS)
     return {StatusCode::mpi_failure, 10263};
   Status local;
-  if (geometry_ || spec.evaporation != film_.evaporation() || !film_.compatible() ||
+  const bool mapped = blocks && blocks->sites.cells().mapped();
+  if (geometry_ || blocks_ || (!mapped && (!geometry || !geometry->fingerprint())) ||
+      (mapped && (geometry || spec.breakup == SprayBreakupModel::stochastic_sgs)) ||
+      spec.evaporation != film_.evaporation() || !film_.compatible() ||
       spec.liquid_fingerprint != asset_.content_fingerprint ||
-      !geometry.fingerprint() || !spec.maximum_local_parcels ||
+      !spec.maximum_local_parcels ||
       !spec.maximum_local_segments || !std::isfinite(spec.maximum_substep_s) ||
       !std::isfinite(spec.minimum_substep_s) || spec.minimum_substep_s <= 0 ||
       spec.maximum_substep_s < spec.minimum_substep_s ||
       !std::isfinite(spec.relative_tolerance) || spec.relative_tolerance <= 0 ||
-      spec.relative_tolerance >= 1 || patch.cells.x <= 0 ||
-      patch.cells.y <= 0 || patch.cells.z <= 0)
+      spec.relative_tolerance >= 1 || (!mapped && (patch.cells.x <= 0 ||
+      patch.cells.y <= 0 || patch.cells.z <= 0)))
     local = invalid();
   auto status = agree(local);
   if (!status)
@@ -67,8 +76,9 @@ Status ProductParcelAdvance::configure(MPI_Comm comm,
     return {StatusCode::mpi_failure, 10263};
   if (!std::equal(minima, minima + 6, maxima) || controls[3] > 2)
     return invalid();
-  const std::uint64_t nc =
-      std::uint64_t(patch.cells.x) * patch.cells.y * patch.cells.z;
+  const auto layout = mapped ? blocks->sites.cells()
+                             : spray::detail::ParcelCells(geometry->global_cells(),patch);
+  const std::uint64_t nc = layout.local_size();
   const std::uint64_t np = spec.maximum_local_parcels,
                       ns = spec.maximum_local_segments;
   const std::uint64_t species = asset_.gas_identity.species_names.size();
@@ -97,11 +107,11 @@ Status ProductParcelAdvance::configure(MPI_Comm comm,
   if (!status)
     return status;
   const std::uint64_t own = fixed + nc * per_cell;
-  status = route_.configure(comm, geometry.global_cells(), patch, ns, ns,
+  status = route_.configure(comm, layout, ns, ns,
                             species, maximum_bytes - own);
   if (!status)
     return status;
-  status = migration_.configure(comm, geometry.global_cells(), patch, np, ns);
+  status = migration_.configure(comm, layout, np, ns);
   if (!status)
     return status;
   try {
@@ -118,7 +128,8 @@ Status ProductParcelAdvance::configure(MPI_Comm comm,
   status = agree(local);
   if (!status)
     return status;
-  geometry_ = &geometry;
+  geometry_ = geometry;
+  blocks_ = blocks;
   patch_ = patch;
   parcel_capacity_ = np;
   segment_capacity_ = ns;
@@ -129,13 +140,18 @@ Status ProductParcelAdvance::configure(MPI_Comm comm,
   sgs_enabled_ = spec.breakup == SprayBreakupModel::stochastic_sgs;
   seed_ = spec.seed;
   evaporation_ = spec.evaporation;
-  minimum_width_ = std::numeric_limits<double>::max();
-  for (unsigned d = 0; d < 3; ++d) {
-    const auto widths = geometry.axis(static_cast<CartesianAxis>(d)).widths();
-    for (std::size_t i = 0; i < widths.size; ++i)
-      minimum_width_ = std::min(minimum_width_, widths.data[i]);
+  if (mapped) {
+    minimum_width_ = blocks_->sites.length();
+    local_anchor_ = layout.first();
+  } else {
+    minimum_width_ = std::numeric_limits<double>::max();
+    for (unsigned d = 0; d < 3; ++d) {
+      const auto widths = geometry->axis(static_cast<CartesianAxis>(d)).widths();
+      for (std::size_t i = 0; i < widths.size; ++i)
+        minimum_width_ = std::min(minimum_width_, widths.data[i]);
+    }
+    local_anchor_ = cell_id(patch.begin, geometry->global_cells());
   }
-  local_anchor_ = cell_id(patch.begin, geometry.global_cells());
   owned_bytes_ = own + route_.owned_bytes();
   return {};
 }
@@ -218,15 +234,69 @@ Status ProductParcelAdvance::move(const spray::detail::ParcelLocationProvider &l
     current_.assign(candidates.data, candidates.data + candidates.size);
   return {};
 }
+Status ProductParcelAdvance::distribute() noexcept {
+  spray::detail::ParcelMigrationReport report;
+  auto status=migration_.prepare({next_.data(),next_.size()},report);
+  if (!status) return status;
+  const auto received=migration_.candidates();
+  next_.clear();
+  for (std::size_t i=0;i<received.size;++i) {
+    const auto& value=received.data[i];
+    const auto& p=value.parcel;
+    if (!blocks_->sites.contains(p.owner_global_cell,p.position_m)) {
+      status=invalid(10409);
+      break;
+    }
+    next_.push_back(value);
+  }
+  return agree(status);
+}
+
 Status ProductParcelAdvance::wave(portable::Revision revision, double start,
-                                  double duration,
-                                  std::uint32_t index) noexcept {
-  using namespace spray::detail;
+                                  double duration, std::uint32_t index) noexcept {
   jobs_.clear();
   next_.clear();
-  for (const auto &p : current_)
-    jobs_.push_back({p, start, duration});
-  std::size_t processed = 0;
+  for (const auto &p : current_) jobs_.push_back({p,start,duration});
+  const std::uint64_t wave_id = std::uint64_t(index) << 32;
+  std::size_t processed=0;
+  if (!blocks_) return agree(process(revision,wave_id,processed));
+
+  // Retain current_ until *all* ranks have advanced to the end of this wave.
+  // On rejection the caller rolls back its segment, id and breakup ledgers.
+  for (std::uint32_t pass=0;pass<=spray::detail::kParcelEventCapacity;++pass) {
+    const auto prefix=wave_id | (std::uint64_t(pass)<<16);
+    auto status=agree(process(revision,prefix,processed));
+    if (!status) return status;
+    int transit=0;
+    for (const auto& p:next_) {
+      if (blocks_->sites.cells().owner(p.parcel.owner_global_cell)!=rank_) {
+        transit=1;
+        break;
+      }
+    }
+    if (MPI_Allreduce(MPI_IN_PLACE,&transit,1,MPI_INT,MPI_MAX,comm_)!=MPI_SUCCESS)
+      return {StatusCode::mpi_failure,10263};
+    if (!transit) return {};
+    status=distribute();
+    if (!status) return status;
+    std::size_t finished=0;
+    for (auto& value:next_) {
+      const double remaining=value.remaining_s;
+      if (remaining==0.) {
+        next_[finished++]=value;
+      } else {
+        value.remaining_s=0.;
+        jobs_.push_back({value,std::max(start,start+duration-remaining),remaining});
+      }
+    }
+    next_.resize(finished);
+  }
+  return unavailable();
+}
+
+Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t prefix,
+                                     std::size_t& processed) noexcept {
+  using namespace spray::detail;
   while (!jobs_.empty()) {
     const auto job = jobs_.back();
     jobs_.pop_back();
@@ -241,12 +311,12 @@ Status ProductParcelAdvance::wave(portable::Revision revision, double start,
     in.interval = evaporation_ == spray::EvaporationModel::thick_exchange
         ? static_cast<const spray::detail::ParcelIntervalProvider *>(&thick_interval_)
         : &interval_;
-    in.geometry = &events_;
+    in.geometry = blocks_ ? static_cast<const ParcelEventGeometryProvider*>(blocks_) : &events_;
     in.tab_evolution = tab_enabled_ ? &tab_ : nullptr;
     in.breakup = tab_enabled_ ? &breakup_ : nullptr;
     in.elapsed_offset_s = job.start;
     in.duration_s = job.duration;
-    in.initial_substep_s = std::min(maximum_step_, duration);
+    in.initial_substep_s = maximum_step_; // the event loop caps it at the remaining duration
     in.minimum_substep_s = minimum_step_;
     in.relative_tolerance = relative_tolerance_;
     const auto result = integrate_parcel_events(in);
@@ -255,17 +325,9 @@ Status ProductParcelAdvance::wave(portable::Revision revision, double start,
                      result.status == ParcelEventsStatus::capacity_exceeded
                  ? unavailable()
                  : invalid(10270 + unsigned(result.status));
-    const std::uint64_t prefix = std::uint64_t(index) << 32;
     for (std::size_t i = 0; i < result.segment_count; ++i) {
       const auto &segment = result.segments[i];
-      spray::Vector3 midpoint{};
-      for (unsigned d = 0; d < 3; ++d)
-        midpoint[d] =
-            segment.begin.position_m[d] +
-            .5 * (segment.end.position_m[d] - segment.begin.position_m[d]);
-      const auto stencil = gas_.stencil(midpoint);
-      if (!stencil.succeeded())
-        return invalid();
+
       portable::ExchangeSegment row;
       row.revision = revision;
       row.parcel_id = job.value.parcel.id;
@@ -276,6 +338,20 @@ Status ProductParcelAdvance::wave(portable::Revision revision, double start,
           e.parcel_liquid_mass_delta_kg, e.parcel_momentum_delta_kg_m_per_s,
           e.parcel_thermochemical_enthalpy_delta_j,
           e.parcel_kinetic_energy_delta_j, e.thermal_exchange_to_gas_j};
+      if (blocks_) {
+        row.global_cell = segment.global_cell;
+        row.deposition_weight = 1.;
+        const auto status = append(row);
+        if (!status) return status;
+        continue;
+      }
+      spray::Vector3 midpoint{};
+      for (unsigned d = 0; d < 3; ++d)
+        midpoint[d] =
+            segment.begin.position_m[d] +
+            .5 * (segment.end.position_m[d] - segment.begin.position_m[d]);
+      const auto stencil = gas_.stencil(midpoint);
+      if (!stencil.succeeded()) return invalid();
       for (std::size_t j = 0; j < stencil.entry_count; ++j) {
         if (!stencil.entries[j].weight)
           continue;
@@ -289,7 +365,7 @@ Status ProductParcelAdvance::wave(portable::Revision revision, double start,
     if (result.physical_outlet) {
       const auto status = ledger(result.outlet_inventory, job.value, revision,
                                  portable::ExchangeChannel::outlet,
-                                 prefix | UINT32_C(0xfffffffd));
+                                 prefix | (blocks_ ? 0xfffdU : UINT32_C(0xfffffffd)));
       if (!status)
         return status;
     }
@@ -299,7 +375,7 @@ Status ProductParcelAdvance::wave(portable::Revision revision, double start,
         result.wall_exchange.kinetic_energy_j != 0) {
       const auto status = ledger(result.wall_exchange, job.value, revision,
                                  portable::ExchangeChannel::wall,
-                                 prefix | UINT32_C(0xfffffffe));
+                                 prefix | (blocks_ ? 0xfffeU : UINT32_C(0xfffffffe)));
       if (!status)
         return status;
     }
@@ -348,7 +424,8 @@ Status ProductParcelAdvance::wave(portable::Revision revision, double start,
         return capacity();
       next_.push_back({result.parcel, result.auxiliary.tab_deformation,
                        result.auxiliary.tab_deformation_rate_per_s,
-                       result.auxiliary.breakup_ordinal, result.auxiliary.sgs});
+                       result.auxiliary.breakup_ordinal, result.auxiliary.sgs,
+                       result.handoff_remaining_s});
     }
   }
   return {};
@@ -434,13 +511,14 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
     return s;
   };
   Status local;
-  if (!geometry_ || accepted.size > parcel_capacity_ ||
+  if ((!geometry_ && !blocks_) || accepted.size > parcel_capacity_ ||
       (accepted.size && !accepted.data) ||
       (injectors.size && !injectors.data) || !std::isfinite(duration) ||
       duration <= 0 || revision.algorithm_version != 1 ||
-      !revision.input_revision || !gas_.bound_to(revision, duration) ||
-      !valid_cell_view(rho, patch_.cells, 0, 1, 0) ||
-      !valid_cell_view(velocity, patch_.cells, 0, 3, 0))
+      !revision.input_revision ||
+      (!blocks_ && (!gas_.bound_to(revision,duration) ||
+                    !valid_cell_view(rho,patch_.cells,0,1,0) ||
+                    !valid_cell_view(velocity,patch_.cells,0,3,0))))
     local = invalid();
   auto status = agree(local);
   if (!status)
@@ -456,39 +534,44 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
   if (!std::equal(low, low + 3, high))
     return fail(invalid());
   revision_ = revision;
-  local = events_.bind_revision(revision);
+  if (blocks_) blocks_->begin(revision);
+  else local = events_.bind_revision(revision);
   if (film_.bind_revision(revision) != portable::Status::success)
     local = invalid();
-  const auto n = geometry_->global_cells();
-  double speed = 0;
-  std::size_t cell = 0;
-  for (int z = 0; z < patch_.cells.z; ++z)
-    for (int y = 0; y < patch_.cells.y; ++y)
-      for (int x = 0; x < patch_.cells.x; ++x, ++cell) {
-        const Int3 p{x, y, z},
-            g{x + patch_.begin.x, y + patch_.begin.y, z + patch_.begin.z};
-        auto &c = cells_[cell];
-        c.global_cell = cell_id(g, n);
-        c.volume_m3 = geometry_->x().widths().data[g.x] *
-                      geometry_->y().widths().data[g.y] *
-                      geometry_->z().widths().data[g.z];
-        c.active = gas_.marker().active(p);
-        if (!c.active) {
-          c.gas_mass_kg = 0;
-          c.gas_momentum_kg_m_per_s = {};
-          continue;
-        }
-        c.gas_mass_kg = rho.unchecked(p, 0) * c.volume_m3;
-        if (!std::isfinite(c.gas_mass_kg) || c.gas_mass_kg <= 0)
-          local = invalid();
-        for (unsigned d = 0; d < 3; ++d) {
-          const double u = velocity.unchecked(p, d);
-          c.gas_momentum_kg_m_per_s[d] = c.gas_mass_kg * u;
-          if (!std::isfinite(u))
+  double speed=0.;
+  if (blocks_) {
+    if (local) local = blocks_->inventory({cells_.data(),cells_.size()},speed);
+  } else {
+    const auto n = geometry_->global_cells();
+    std::size_t cell = 0;
+    for (int z = 0; z < patch_.cells.z; ++z)
+      for (int y = 0; y < patch_.cells.y; ++y)
+        for (int x = 0; x < patch_.cells.x; ++x, ++cell) {
+          const Int3 p{x, y, z},
+              g{x + patch_.begin.x, y + patch_.begin.y, z + patch_.begin.z};
+          auto &c = cells_[cell];
+          c.global_cell = cell_id(g, n);
+          c.volume_m3 = geometry_->x().widths().data[g.x] *
+                        geometry_->y().widths().data[g.y] *
+                        geometry_->z().widths().data[g.z];
+          c.active = gas_.marker().active(p);
+          if (!c.active) {
+            c.gas_mass_kg = 0;
+            c.gas_momentum_kg_m_per_s = {};
+            continue;
+          }
+          c.gas_mass_kg = rho.unchecked(p, 0) * c.volume_m3;
+          if (!std::isfinite(c.gas_mass_kg) || c.gas_mass_kg <= 0)
             local = invalid();
-          speed = std::max(speed, std::abs(u));
+          for (unsigned d = 0; d < 3; ++d) {
+            const double u = velocity.unchecked(p, d);
+            c.gas_momentum_kg_m_per_s[d] = c.gas_mass_kg * u;
+            if (!std::isfinite(u))
+              local = invalid();
+            speed = std::max(speed, std::abs(u));
+          }
         }
-      }
+  }
   for (std::size_t i = 0; i < accepted.size && local; ++i) {
     if (accepted.data[i].parcel.liquid_material_fingerprint !=
         asset_.pack.material_fingerprint) {
@@ -533,7 +616,12 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
     return fail(status);
   // An injector may own points beyond its gas halo. Use the sealed
   // destinations in both the first lookup and its checked migration.
-  status = move(injection_);
+  if (blocks_) {
+    status = distribute();
+    if (status) current_.swap(next_);
+  } else {
+    status = move(injection_);
+  }
   if (!status)
     return fail(status);
   for (const auto &p : current_)
@@ -560,16 +648,19 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
       segments_.resize(nsegments);
       ids_.resize(nids);
       breakup_energy_ = old_breakup;
-      status = agree(wave(revision, elapsed, dt, waves_));
+      status = wave(revision, elapsed, dt, waves_);
       if (status)
         break;
       if (status.detail != 10262 || dt / 2 < minimum_step_)
         return fail(status);
       dt /= 2;
     }
-    status = move(gas_);
-    if (!status)
-      return fail(status);
+    if (blocks_) {
+      current_.swap(next_);
+    } else {
+      status = move(gas_);
+      if (!status) return fail(status);
+    }
     elapsed += dt;
     ++waves_;
   }

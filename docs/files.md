@@ -144,6 +144,7 @@
 | [`src/mesh_decomposition.cpp`](../src/mesh_decomposition.cpp) | 构建进程网格块并进一步划分 CPU 计算小块。 | [`build_cpu_tiles`](../src/mesh_decomposition.cpp#L204)、[`make_mesh_patch`](../src/mesh_decomposition.cpp#L174) |
 | [`src/mesh_focus.cpp`](../src/mesh_focus.cpp) | 生成加密区域的面坐标，计算各轴离散度量。 | [`generate_cartesian_faces`](../src/mesh_focus.cpp#L489)、[`finish_axis_metrics`](../src/mesh_focus.cpp#L585) |
 | [`src/mesh_focus_detail.hpp`](../src/mesh_focus_detail.hpp) | 声明坐标生成、度量补全和分区构造步骤。 | [`generate_cartesian_faces`](../src/mesh_focus_detail.hpp#L26)、[`make_mesh_patch`](../src/mesh_focus_detail.hpp#L33) |
+| [`src/mesh_crossing_detail.hpp`](../src/mesh_crossing_detail.hpp) | 跟踪直线段和双线性面的首次向外穿越，保留并列面及局部法向。 | [`first_exit`](../src/mesh_crossing_detail.hpp#L72) |
 | [`src/mesh_locate_detail.hpp`](../src/mesh_locate_detail.hpp) | 反求八顶点三线性格内坐标，区分内部、共面、外部和未确定位置。 | [`locate_point`](../src/mesh_locate_detail.hpp#L84) |
 | [`src/mesh_hex_detail.hpp`](../src/mesh_hex_detail.hpp) | 按单元上角点编号构造六个外向面，计算三线性几何的体积和闭合误差。 | [`Block::cell`](../src/mesh_hex_detail.hpp#L79)、[`Block::face`](../src/mesh_hex_detail.hpp#L72) |
 | [`src/mesh_ibm_import.cpp`](../src/mesh_ibm_import.cpp) | 将外部浸入边界数据编成求解器使用的几何计划。 | [`ImportedIbmCompiler::compile`](../src/mesh_ibm_import.cpp#L557) |
@@ -555,8 +556,8 @@
 
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
-| [`src/spray_advance.cpp`](../src/spray_advance.cpp) | 准备粒子推进任务，按批次执行轨迹与交换计算。 | [`ProductParcelAdvance::prepare`](../src/spray_advance.cpp#L413)、[`ProductParcelAdvance::wave`](../src/spray_advance.cpp#L221) |
-| [`src/spray_advance_detail.hpp`](../src/spray_advance_detail.hpp) | 定义粒子任务、批次执行资源与推进接口。 | [`ProductParcelAdvance`](../src/spray_advance_detail.hpp#L14)、[`ProductParcelAdvance::Job`](../src/spray_advance_detail.hpp#L48) |
+| [`src/spray_advance.cpp`](../src/spray_advance.cpp) | 准备粒子推进任务，按批次执行轨迹与交换计算。 | [`ProductParcelAdvance::prepare`](../src/spray_advance.cpp#L490)、[`ProductParcelAdvance::wave`](../src/spray_advance.cpp#L255) |
+| [`src/spray_advance_detail.hpp`](../src/spray_advance_detail.hpp) | 定义粒子任务、批次执行资源与推进接口。 | [`ProductParcelAdvance`](../src/spray_advance_detail.hpp#L15)、[`ProductParcelAdvance::Job`](../src/spray_advance_detail.hpp#L53) |
 | [`src/spray_coast.cpp`](../src/spray_coast.cpp) | 读取喷嘴并将粒子位置和原档源项映射到气相单元与燃料蒸气槽。 | [`read_coast_spray_plan`](../src/spray_coast.cpp#L118)、[`map_coast_spray`](../src/spray_coast.cpp#L163) |
 | [`src/spray_coast_detail.hpp`](../src/spray_coast_detail.hpp) | 定义喷雾输入、喷注位置与气相网格上的临时索引。 | [`CoastSprayPlan`](../src/spray_coast_detail.hpp#L18)、[`CoastSprayMap`](../src/spray_coast_detail.hpp#L44) |
 | [`src/spray_coast_injection.cpp`](../src/spray_coast_injection.cpp) | 恢复环形喷口采样、重复点粒径、喷入量及余量。 | [`select_injection`](../src/spray_coast_injection.cpp#L50)、[`inject`](../src/spray_coast_injection.cpp#L65) |
@@ -565,8 +566,8 @@
 | [`src/spray_coast_step.cpp`](../src/spray_coast_step.cpp) | 处理重启动液滴、连续喷注和跨分区迁移，按液滴所在流体单元汇总当步交换源。 | [`advance_spray`](../src/spray_coast_step.cpp#L475) |
 | [`src/spray_coast_step_detail.hpp`](../src/spray_coast_step_detail.hpp) | 定义液滴事件、相间交换和质量收支的全局统计。 | [`CoastSprayReport`](../src/spray_coast_step_detail.hpp#L32)、[`advance_spray`](../src/spray_coast_step_detail.hpp#L49) |
 | [`src/spray_detail.hpp`](../src/spray_detail.hpp) | 保存喷雾模块的试算状态、邻层统计及撤销操作。 | [`ProductSpray`](../src/spray_detail.hpp#L27)、[`ProductSpray::discard`](../src/spray_detail.hpp#L71) |
-| [`src/spray_events.cpp`](../src/spray_events.cpp) | 在事件区间调用蒸发传热和 TAB 破碎模型。 | [`FixedThickParcelIntervalProvider::advance`](../src/spray_events.cpp#L820)、[`FixedTabEventBreakupProvider::split`](../src/spray_events.cpp#L963) |
-| [`src/spray_events_detail.hpp`](../src/spray_events_detail.hpp) | 约定粒子事件积分的输入、时间区间和输出报告。 | [`integrate_parcel_events`](../src/spray_events_detail.hpp#L173)、[`ParcelEventsInput`](../src/spray_events_detail.hpp#L119) |
+| [`src/spray_events.cpp`](../src/spray_events.cpp) | 在事件区间调用蒸发传热和 TAB 破碎模型。 | [`FixedThickParcelIntervalProvider::advance`](../src/spray_events.cpp#L829)、[`FixedTabEventBreakupProvider::split`](../src/spray_events.cpp#L972) |
+| [`src/spray_events_detail.hpp`](../src/spray_events_detail.hpp) | 约定粒子事件积分的输入、时间区间和输出报告。 | [`integrate_parcel_events`](../src/spray_events_detail.hpp#L175)、[`ParcelEventsInput`](../src/spray_events_detail.hpp#L120) |
 | [`src/spray_exchange_batch.cpp`](../src/spray_exchange_batch.cpp) | 按路由后的交换片段批量求取粒子与载气的交换量。 | [`ExchangeWorkspace::evaluate_routed`](../src/spray_exchange_batch.cpp#L63)、[`ExchangeWorkspace::evaluate_impl`](../src/spray_exchange_batch.cpp#L77) |
 | [`src/spray_exchange_batch_detail.hpp`](../src/spray_exchange_batch_detail.hpp) | 定义交换片段和批量计算所需的临时存储。 | [`ExchangeWorkspace`](../src/spray_exchange_batch_detail.hpp#L69)、[`ExchangeSegment`](../src/spray_exchange_batch_detail.hpp#L14) |
 | [`src/spray_cells_detail.hpp`](../src/spray_cells_detail.hpp) | 统一直角和共点分区的液滴、气相接收单元与历史编号。 | [`ParcelCells`](../src/spray_cells_detail.hpp#L21)、[`bind_wet`](../src/spray_cells_detail.hpp#L40) |
@@ -580,8 +581,8 @@
 | [`src/spray_history_detail.hpp`](../src/spray_history_detail.hpp) | 配置并编码喷雾历史数据，供连续推进和恢复使用。 | [`ProductSprayHistory::encode`](../src/spray_history_detail.hpp#L292)、[`ProductSprayHistory::configure`](../src/spray_history_detail.hpp#L23) |
 | [`src/spray_mechanics.cpp`](../src/spray_mechanics.cpp) | 生成候选轨迹，处理浸入壁面反弹和物理出口。 | [`make_parcel_trajectory_candidate`](../src/spray_mechanics.cpp#L471)、[`resolve_static_ibm_rebounds`](../src/spray_mechanics.cpp#L634) |
 | [`src/spray_mechanics_detail.hpp`](../src/spray_mechanics_detail.hpp) | 声明粒子与网格的耦合模板和边界事件判定。 | [`build_parcel_grid_coupling_stencil`](../src/spray_mechanics_detail.hpp#L49)、[`resolve_physical_domain_outlet`](../src/spray_mechanics_detail.hpp#L208) |
-| [`src/spray_migration.cpp`](../src/spray_migration.cpp) | 为跨分区粒子迁移准备并核对待发送记录。 | [`ParcelMigrationPlan::configure`](../src/spray_migration.cpp#L106)、[`ParcelMigrationPlan::prepare_checked`](../src/spray_migration.cpp#L342) |
-| [`src/spray_migration_detail.hpp`](../src/spray_migration_detail.hpp) | 描述迁移计划、粒子交接状态及迁移计数。 | [`ParcelMigrationPlan`](../src/spray_migration_detail.hpp#L100)、[`ParcelMigrationReport`](../src/spray_migration_detail.hpp#L77) |
+| [`src/spray_migration.cpp`](../src/spray_migration.cpp) | 为跨分区粒子迁移准备并核对待发送记录。 | [`ParcelMigrationPlan::configure`](../src/spray_migration.cpp#L109)、[`ParcelMigrationPlan::prepare_checked`](../src/spray_migration.cpp#L345) |
+| [`src/spray_migration_detail.hpp`](../src/spray_migration_detail.hpp) | 描述迁移计划、粒子交接状态及迁移计数。 | [`ParcelMigrationPlan`](../src/spray_migration_detail.hpp#L101)、[`ParcelMigrationReport`](../src/spray_migration_detail.hpp#L78) |
 | [`src/spray_parcel.cpp`](../src/spray_parcel.cpp) | 管理确定性喷射、试算粒子增删及生命周期导出。 | [`DeterministicInjector::begin_trial`](../src/spray_parcel.cpp#L773)、[`ParcelContainer::stage_add`](../src/spray_parcel.cpp#L418) |
 | [`src/spray_parcel_detail.hpp`](../src/spray_parcel_detail.hpp) | 声明喷射器状态和粒子生命周期恢复操作。 | [`DeterministicInjector`](../src/spray_parcel_detail.hpp#L193)、[`prepare_parcel_lifecycle_restore`](../src/spray_parcel_detail.hpp#L298) |
 | [`src/spray_ring_detail.hpp`](../src/spray_ring_detail.hpp) | 按有向圆环生成喷点或校核已有点位，给出空心锥初速。 | [`ring_samples`](../src/spray_ring_detail.hpp#L82)、[`uniform_ring`](../src/spray_ring_detail.hpp#L111) |
@@ -596,6 +597,8 @@
 | [`src/spray_sgs_step_detail.hpp`](../src/spray_sgs_step_detail.hpp) | 声明亚格子破碎的环境、粒子历史与单步接口。 | [`advance_sgs_parcel_step`](../src/spray_sgs_step_detail.hpp#L45)、[`SgsStepEnvironment`](../src/spray_sgs_step_detail.hpp#L13) |
 | [`src/spray_source.cpp`](../src/spray_source.cpp) | 由粒子交换量构造气相单元的候选源项。 | [`make_gas_cell_exchange_candidate`](../src/spray_source.cpp#L24) |
 | [`src/spray_source_detail.hpp`](../src/spray_source_detail.hpp) | 定义气相交换候选量和粒子收支。 | [`GasCellExchangeCandidate`](../src/spray_source_detail.hpp#L39)、[`ParcelExchangeBudget`](../src/spray_source_detail.hpp#L13) |
+| [`src/spray_block_detail.hpp`](../src/spray_block_detail.hpp) | 分区喷雾从物理单元取样，在真实边界面识别事件。 | [`BlockCloud`](../src/spray_block_detail.hpp#L15) |
+| [`src/spray_block.cpp`](../src/spray_block.cpp) | 各运动段共用气相供体和施加单元，跨区湿湿面移交剩余时长。 | [`sample`](../src/spray_block.cpp#L51)、[`query`](../src/spray_block.cpp#L85) |
 | [`src/spray_sites_detail.hpp`](../src/spray_sites_detail.hpp) | 复用气相湿格与相邻面，供喷点查找及已知粒子归属核对。 | [`BlockSites`](../src/spray_sites_detail.hpp#L11) |
 | [`src/spray_sites.cpp`](../src/spray_sites.cpp) | 从物理坐标集体确定喷点归属，交换分区对侧气相单元号。 | [`bind`](../src/spray_sites.cpp#L43)、[`contains`](../src/spray_sites.cpp#L159) |
 | [`src/spray_state.cpp`](../src/spray_state.cpp) | 分配各进程局部喷雾资源，协调集体初始化与步前准备。 | [`ProductSpray::configure_collective`](../src/spray_state.cpp#L324)、[`ProductSpray::prepare`](../src/spray_state.cpp#L514) |

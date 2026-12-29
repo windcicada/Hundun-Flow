@@ -8,6 +8,7 @@
 #include <memory>
 
 namespace hundun::detail {
+namespace metric { class BlockCloud; }
 // One native gas attempt owns the publication decision. This lane only builds
 // ordinary parcel/source candidates and stages the borrowed injectors. Its gas
 // sampler must already be bound to accepted MeanState with complete Halo.
@@ -23,6 +24,10 @@ public:
         interval_(film), thick_interval_(film), tab_(film), breakup_(film, 2) {}
   Status configure(MPI_Comm, const CartesianGeometryPlan &, MeshPatch,
                    const SpraySpec &, std::uint64_t maximum_bytes) noexcept;
+  Status configure(MPI_Comm comm, metric::BlockCloud& cloud, const SpraySpec& spec,
+                   std::uint64_t budget) noexcept {
+    return setup(comm,nullptr,&cloud,{},spec,budget);
+  }
   Status prepare(Span<const Parcel>, Span<Injector *const>, portable::Revision,
                  double duration_s, ConstFieldView density,
                  ConstFieldView velocity) noexcept;
@@ -49,6 +54,11 @@ private:
     Parcel value;
     double start{}, duration{};
   };
+  Status setup(MPI_Comm, const CartesianGeometryPlan*, metric::BlockCloud*, MeshPatch,
+               const SpraySpec&, std::uint64_t) noexcept;
+  Status process(portable::Revision, std::uint64_t prefix, std::size_t& processed) noexcept;
+  Status distribute() noexcept;
+  metric::BlockCloud* blocks_{};
   Status agree(Status) noexcept;
   Status move(const spray::detail::ParcelLocationProvider &) noexcept;
   Status wave(portable::Revision, double start, double duration,

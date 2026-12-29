@@ -71,6 +71,7 @@ void encode(const ParcelMigrationValue &value, std::uint64_t *wire) noexcept {
   wire[16] = bits(value.tab_deformation_rate_per_s);
   wire[17] = value.breakup_ordinal;
   encode_sgs_state(value.sgs, wire + 18);
+  wire[kLanes - 1] = bits(value.remaining_s);
 }
 ParcelMigrationValue decode(const std::uint64_t *wire) noexcept {
   ParcelMigrationValue value;
@@ -91,10 +92,12 @@ ParcelMigrationValue decode(const std::uint64_t *wire) noexcept {
   value.tab_deformation_rate_per_s = real(wire[16]);
   value.breakup_ordinal = wire[17];
   value.sgs = decode_sgs_state(wire + 18);
+  value.remaining_s = real(wire[kLanes - 1]);
   return value;
 }
 bool valid(const ParcelMigrationValue &value) noexcept {
   return validate_parcel_state(value.parcel) == ParcelStateStatus::success &&
+         std::isfinite(value.remaining_s) && value.remaining_s >= 0. &&
          std::isfinite(value.tab_deformation) &&
          std::isfinite(value.tab_deformation_rate_per_s) && valid_sgs_state(value.sgs);
 }

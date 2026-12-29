@@ -84,6 +84,7 @@ struct ParcelEvent {
   bool applied{};
   Vector3 contact_position_m{};
   bool has_contact_position{};
+  bool handoff{}; // target gas belongs to another process
 };
 struct ParcelEventQueryReport {
   bool available{};
@@ -155,6 +156,7 @@ struct ParcelEventsReport {
   ParcelPass failure_pass{ParcelPass::predictor};
   double advanced_duration_s{};
   double children_remaining_duration_s{};
+  double handoff_remaining_s{}; // unintegrated time until the end of the interval
   SprayParcelState parcel{};
   bool parent_removed{}, complete_evaporation{}, physical_outlet{},
       breakup_requested{};
