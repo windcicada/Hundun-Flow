@@ -35,6 +35,17 @@ def make_grid(folder):
         arr = numpy_to_vtk(data.astype(np.uint8).ravel(order="F"), deep=True)
         arr.SetName(name)
         grid.GetCellData().AddArray(arr)
+    # The masks below describe the same isothermal solid, once from each side.
+    sides = np.zeros((fluid.size, 6), dtype=np.uint8)
+    for axis in range(3):
+        for sign in (0, 1):
+            border = np.roll(~fluid, 1-2*sign, axis=axis) & fluid
+            np.moveaxis(border, axis, 0)[-1 if sign else 0] = False
+            sides[:, 2*axis+sign] = border.ravel(order="F")
+    for name, data in (("WallCell", (~fluid).astype(np.uint8).ravel(order="F")), ("WallFace", sides)):
+        arr = numpy_to_vtk(data, deep=True)
+        arr.SetName(name)
+        grid.GetCellData().AddArray(arr)
     mesh = folder / "liner.vtr"
     w = vtkXMLRectilinearGridWriter()
     w.SetFileName(str(mesh))
@@ -70,7 +81,8 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
             "3": dict(stream="pilot", temperature_k=1190.)})
         setup["turbulence"] = dict(model="wale", turbulent_prandtl=0.81)
         if mass_flow:
-            setup["internal_walls"] = dict(temperature_k=900.)
+            wall_field = dict(cell_field="WallCell") if solver == "pressure" else dict(face_field="WallFace")
+            setup["internal_walls"] = dict(**wall_field, states={"1": dict(temperature_k=900.)})
         setup["run"].update(max_dt=5.e-8, diagnostics_interval=1)
         path = folder / (solver + ".json")
         path.write_text(json.dumps(setup, indent=2) + "\n", encoding="utf-8")

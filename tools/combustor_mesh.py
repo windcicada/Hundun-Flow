@@ -224,8 +224,11 @@ def adapt(source, folder, preview=False):
     elif "file" in case.get("obstacles", {}):
         obj = case["obstacles"]
         obj["file"] = str((source.parent / obj["file"]).resolve(strict=True))
-    if "file" in case.get("internal_walls", {}):
-        walls = case["internal_walls"]
+    walls = case.get("internal_walls", {})
+    if "cell_field" in walls or "face_field" in walls:
+        from combustor_walls import prepare
+        info["wall_labels"] = prepare(mesh, fluid, walls, folder)
+    elif "file" in walls:
         walls["file"] = str((source.parent / walls["file"]).resolve(strict=True))
     if "initial_field" in case:
         field = case["initial_field"]
@@ -278,6 +281,9 @@ def main():
                 if rc:
                     return rc
                 info["material_sha256"] = digest(stage / "material.json")
+                if "wall_labels" in info:
+                    from combustor_walls import check_native
+                    check_native(info, json.loads((stage / "material.json").read_text(encoding="utf-8")))
             if "cartesian" in info:
                 if not args.preview:
                     from combustor_embed import check_native
