@@ -313,8 +313,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     if(!read_block_plan(root,dir,c)) return kCase;
     if(auto* pdf=yyjson_obj_get(root,"pdf")) {
       if(!pdf_plan(pdf,c,c.block_pdf) || !c.grid.transport || c.reaction.pasr() ||
-         c.block_pdf.coast || c.block_pdf.dynamic || c.blocks->seed ||
-         yyjson_obj_get(root,"spray")) return kCase;
+         c.block_pdf.coast || c.block_pdf.dynamic || c.blocks->seed) return kCase;
     }
     if(auto* spray=yyjson_obj_get(root,"spray")) {
       if(!c.mechanism.phase_view() || !parse_spray(spray,c.drops.emplace()) ||

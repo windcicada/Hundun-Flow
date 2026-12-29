@@ -48,6 +48,8 @@ Status BlockSamples::initialize(GasRun& a,bool restart) {
 
 void BlockSamples::reset(const GasRun& a) {
   work.reset();
+  deposits=0.;
+  phase={};
   spread=defect=two_way=through=0.;
   trial=a.samples;
   if(!a.blocks->projection) clear_flux();
@@ -96,6 +98,36 @@ Status BlockSamples::react(GasRun& a,const GasConserved* from,GasBuffer& dst,dou
     }
   }
   return {};
+}
+
+// A parcel sees the carrier once. Giving every equal-density sample the
+// same conservative source leaves all stored density deviations unchanged.
+// Reconstruct the deposited material before the noise and mixing stages.
+// Only the vapor slot changes directly. An omitted vapor follows from rho.
+bool BlockSamples::deposit(GasRun& a,std::size_t i,const GasConserved& old,double old_vapor) {
+  const auto& c=a.input;
+  const auto n=c.block_pdf.fields,ns=width-5;
+  const BlockView u{a.blocks->stage.cells.data(),trial.data(),width,stride};
+  const auto& current=u.cells[i];
+  const int vapor=c.vapor_slot;
+  const auto dv=pdf_component(u,i,5,ns,vapor,current.density);
+  const double v=a.volumes[i];
+  ++deposits;
+  phase[0]+=v*(current.density-old.density);
+  phase[1]+=v*(current.momentum_density.x-old.momentum_density.x);
+  phase[2]+=v*(current.momentum_density.y-old.momentum_density.y);
+  phase[3]+=v*(current.momentum_density.z-old.momentum_density.z);
+  GasRecovery q{};
+  q.primitive.fractions={work.sample.data()+ns,std::size_t(ns)};
+  for(int f=0;f<n;++f) {
+    const auto k=width+f*(ns+1);
+    const auto x=pdf_sample(u,i,k,{work.sample.data(),std::size_t(ns)});
+    if(!c.gas.recover(x,q)) return false;
+    const double offset=pdf_component(u,i,k,ns,vapor,0.);
+    phase[4]+=(v/n)*(x.energy_density-(old.energy_density+u(i,k+ns)));
+    phase[5]+=(v/n)*((dv+offset)-(old_vapor+offset));
+  }
+  return true;
 }
 
 // Never repair a saved ensemble or an accepted post-chemistry state.

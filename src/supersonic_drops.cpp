@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_drops_detail.hpp"
 #include "supersonic_blocks_detail.hpp"
+#include "pdf_blocks_detail.hpp"
 #include "io_output_detail.hpp"
 #include <cmath>
 
@@ -169,6 +170,7 @@ Status GasDrops::prepare(Span<const GasFace> faces, Span<GasConserved> trial,
   const auto vapor = std::size_t(c.vapor_slot);
   GasRecovery q;
   q.primitive.fractions = {fractions_.data(), ns};
+  auto* samples=run_.blocks?run_.blocks->pdf.get():nullptr;
   for (std::size_t i = 0; status && i < trial.size; ++i) {
     const auto &row = exchange.cells[i];
     const auto &g = row.gas;
@@ -178,6 +180,15 @@ Status GasDrops::prepare(Span<const GasFace> faces, Span<GasConserved> trial,
     if (c.grid.solid(i) || !g.succeeded()) { status = kTransfer; break; }
     const double r = 1. / row.volume_m3;
     auto &a = trial.data[i];
+    const GasConserved old=a;
+    double old_vapor{};
+    if(samples) {
+      if(vapor<ns) old_vapor=a.species_density.data[vapor];
+      else {
+        old_vapor=a.density;
+        for(std::size_t k=0;k<ns;++k) old_vapor-=a.species_density.data[k];
+      }
+    }
     a.density += r * g.gas_mass_delta_kg;
     a.momentum_density.x += r * m[0];
     a.momentum_density.y += r * m[1];
@@ -187,6 +198,7 @@ Status GasDrops::prepare(Span<const GasFace> faces, Span<GasConserved> trial,
     if (vapor < ns)
       a.species_density.data[vapor] += r * row.gas_species_mass_delta_kg[parcels.vapor_index()];
     if (!c.gas.recover(a, q)) status = kRetry;
+    if(status && samples && !samples->deposit(run_,i,old,old_vapor)) status=kRetry;
   }
   status = agree(status);
   if (status) status = parcels.stage({});

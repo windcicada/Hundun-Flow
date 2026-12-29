@@ -676,7 +676,7 @@
 | [`src/spray_mask_detail.hpp`](../src/spray_mask_detail.hpp) | 固定整格壁面的可见性、单侧气膜取值与流体格判断。 | [`class ParcelMask`](../src/spray_mask_detail.hpp#L33) |
 | [`src/supersonic_source_detail.hpp`](../src/supersonic_source_detail.hpp) | 固定网格守恒态与源项的准备、提交和拒步回滚。 | [`class GasSource`](../src/supersonic_source_detail.hpp#L9) |
 | [`src/supersonic_drops_detail.hpp`](../src/supersonic_drops_detail.hpp) | 密度基喷雾借用气相与共享液滴服务的适配层。 | [`class GasDrops`](../src/supersonic_drops_detail.hpp#L11) |
-| [`src/supersonic_drops.cpp`](../src/supersonic_drops.cpp) | 从流动子步接收气相，沉积气液交换并累计实际积分量。 | [`GasDrops::prepare`](../src/supersonic_drops.cpp#L131) |
+| [`src/supersonic_drops.cpp`](../src/supersonic_drops.cpp) | 从流动子步接收气相，沉积气液交换并累计实际积分量。 | [`GasDrops::prepare`](../src/supersonic_drops.cpp#L132) |
 | [`src/io_supersonic_drops.cpp`](../src/io_supersonic_drops.cpp) | 固定网格密度基液滴的分区输出和历史恢复。 | [`restore_gas_drops`](../src/io_supersonic_drops.cpp#L26) |
 | [`src/bc_swirl_detail.hpp`](../src/bc_swirl_detail.hpp) | 在两个求解器的入口面中心共用旋流方向，保留法向供量。 | [`inlet_direction`](../src/bc_swirl_detail.hpp#L51) |
 | [`src/bc_markers.cpp`](../src/bc_markers.cpp) | 对外面和内部定向流固面统一选区，按全域通气面积分配单一供量。 | [`Selection::bind`](../src/bc_markers.cpp#L9) |
@@ -766,8 +766,8 @@
 | [`src/mesh_amrex_pdf_step.cpp`](../src/mesh_amrex_pdf_step.cpp) | 冻结输运后样本，按原随机增量和微混合规律更新。 | `GasHierarchy::pdf_finish` |
 | [`src/io_amrex_pdf.cpp`](../src/io_amrex_pdf.cpp) | 合成叶格统计量及重划前后的方差和反应源。 | `GasHierarchy::pdf_totals` |
 | [`src/pdf_blocks_detail.hpp`](../src/pdf_blocks_detail.hpp) | 曲面块随机场状态、质量流分解与试算边界。 | [`BlockSamples`](../src/pdf_blocks_detail.hpp#L28) |
-| [`src/pdf_blocks.cpp`](../src/pdf_blocks.cpp) | 按湿格初始化样本，集合反应与接受检查。 | [`react`](../src/pdf_blocks.cpp#L58)、[`check`](../src/pdf_blocks.cpp#L102) |
-| [`src/pdf_block_transport.cpp`](../src/pdf_block_transport.cpp) | 共点面随机场输运、随机增量和混合。 | [`transport`](../src/pdf_block_transport.cpp#L60)、[`mix`](../src/pdf_block_transport.cpp#L131) |
+| [`src/pdf_blocks.cpp`](../src/pdf_blocks.cpp) | 按湿格初始化样本，集合反应与接受检查。 | [`react`](../src/pdf_blocks.cpp#L60)、[`check`](../src/pdf_blocks.cpp#L134) |
+| [`src/pdf_block_transport.cpp`](../src/pdf_block_transport.cpp) | 共点面随机场输运、随机增量和混合。 | [`transport`](../src/pdf_block_transport.cpp#L60)、[`mix`](../src/pdf_block_transport.cpp#L137) |
 | [`src/io_block_pdf.cpp`](../src/io_block_pdf.cpp) | 样本平均释热、燃料方差和混合收支。 | [`fields`](../src/io_block_pdf.cpp#L11)、[`write_block_pdf`](../src/io_block_pdf.cpp#L33) |
 | [`src/pdf_work_detail.hpp`](../src/pdf_work_detail.hpp) | 单步随机序列、试算工作区和根统计。 | [`PdfWork`](../src/pdf_work_detail.hpp#L14)、[`draw`](../src/pdf_work_detail.hpp#L44) |
 | [`src/pdf_material_detail.hpp`](../src/pdf_material_detail.hpp) | 按相同守恒组分槽处理随机场初值、投影、根选择和混合。 | [`SamplePhysics`](../src/pdf_material_detail.hpp#L45)、[`select`](../src/pdf_material_detail.hpp#L206)、[`relax`](../src/pdf_material_detail.hpp#L310) |
@@ -790,7 +790,7 @@
 | [`src/app_amrex_view.cpp`](../src/app_amrex_view.cpp) | 离线读回多层绘图档，按样本重建反应源，向旧 VisIt 读取器输出基础网格投影或按最细间距保留有效格状态，另按坐标取样。 | `View::frame` |
 | [`src/io_amrex.cpp`](../src/io_amrex.cpp) | 层级守恒库存与输出。 | `GasHierarchy::write` |
 | [`src/mesh_block_detail.hpp`](../src/mesh_block_detail.hpp) | 有效区、存储步幅、规则块几何和守恒场登记。 | `MeshBlock`、`gas_fields` |
-| [`src/supersonic_blocks.cpp`](../src/supersonic_blocks.cpp) | 在共点多块网格上由一个所有者提交守恒面通量，按真实体积作反应和 RK 更新。 | [`derivative`](../src/supersonic_blocks.cpp#L84)、[`advance_blocks`](../src/supersonic_blocks.cpp#L314) |
+| [`src/supersonic_blocks.cpp`](../src/supersonic_blocks.cpp) | 在共点多块网格上由一个所有者提交守恒面通量，按真实体积作反应和 RK 更新。 | [`derivative`](../src/supersonic_blocks.cpp#L84)、[`advance_blocks`](../src/supersonic_blocks.cpp#L321) |
 | [`src/supersonic_blocks_detail.hpp`](../src/supersonic_blocks_detail.hpp) | 湿格守恒状态与带邻层几何的映射，分开已接受解和试算缓存。 | [`BlockRun`](../src/supersonic_blocks_detail.hpp#L85) |
 | [`src/supersonic_stage_detail.hpp`](../src/supersonic_stage_detail.hpp) | 物理时间、RK 权重、局部波速与重试条件。 | `gas_stage`、`gas_rate` |
 | [`include/supersonic_step.hpp`](../include/supersonic_step.hpp) | 提供规则块推进、步长、边界收支和回退报告。 | [`GasStepper`](../src/supersonic_step.cpp) |

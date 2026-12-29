@@ -36,6 +36,8 @@ struct BlockSamples {
   PdfWork work;
   metric::Workspace halo;
   int width{},stride{},material{};
+  double deposits{};
+  std::array<double,6> phase{}; // wet-cell integral of deposited mass, impulse, energy, vapor
   double minimum{},maximum{},spread{},defect{},two_way{},through{};
 
   void allocate(GasRun&);
@@ -46,6 +48,7 @@ struct BlockSamples {
   void integrate(double weight);
   Status react(GasRun&,const GasConserved*,GasBuffer&,double);
   Status transport(GasRun&,double);
+  bool deposit(GasRun&,std::size_t,const GasConserved&,double old_vapor);
   Status mix(GasRun&,double);
   Status check(GasRun&,GasConserved*,double*);
   bool fields(GasRun&,std::size_t,double& variance,double& energy,double& rate);

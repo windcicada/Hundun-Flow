@@ -265,6 +265,13 @@ Status attempt(GasRun& a,double dt,double estimate) {
     auto status=c.grid.source->prepare({s.face.data(),s.face.size()},
                                      {s.stage.cells.data(),s.stage.cells.size()},dt,r);
     if(!status) return status;
+    if(s.pdf) {
+      // The film saw the transported carrier. Mixing and the next reaction
+      // see its updated composition, temperature, pressure and eddy viscosity.
+      status=restore_blocks(a,current);
+      if(!status) return status;
+      if(!s.slopes.mixing(a.comm,s,*c.grid.transport,current)) return kReject;
+    }
   }
   if(s.pdf) {
     const auto status=output_collective_status(a.comm,s.pdf->mix(a,dt));

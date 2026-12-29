@@ -122,9 +122,15 @@ Status BlockSamples::transport(GasRun& a,double dt) {
     outgoing[i]+=r[stride+int(sign<0.)];
   };
   if(!metric::sweep(a.comm,b,s.mesh.join,stride+2,halo,flux,add)) return reject;
+  const BlockView u{s.stage.cells.data(),trial.data(),width,stride};
+  const SamplePhysics model{a.input,a.input.block_pdf,work,width,false,1};
   Status result{};
   for(std::size_t i=0;i<count;++i)
-    if(!(dt*outgoing[i]<=a.volumes[i]*a.states[i].density)) result=reject;
+    if(!(dt*outgoing[i]<=a.volumes[i]*a.states[i].density) ||
+       !model.project(u,i,a.volumes[i],static_cast<const BlockView*>(nullptr),true)) {
+      result=reject;
+      break;
+    }
   return output_collective_status(a.comm,result);
 }
 
@@ -135,13 +141,7 @@ Status BlockSamples::mix(GasRun& a,double dt) {
   const auto ns=width-5,n=opt.fields;
   const BlockView u{s.stage.cells.data(),trial.data(),width,stride};
   const SamplePhysics model{a.input,opt,work,width,false,1};
-  Status valid{};
-  for(std::size_t i=0;i<s.wet.size();++i) {
-    if(!model.project(u,i,a.volumes[i],static_cast<const BlockView*>(nullptr),true)) {
-      valid=reject;
-      break;
-    }
-    if(!tr.les()) continue;
+  if(tr.les()) for(std::size_t i=0;i<s.wet.size();++i) {
     const auto& state=u.cells[i];
     const double kinetic=.5*metric::dot(state.momentum_density,state.momentum_density)/state.density;
     for(int k=0;k<material;++k) {
@@ -150,8 +150,7 @@ Status BlockSamples::mix(GasRun& a,double dt) {
       specific[i*material+k]=(mean+u(i,width+k))/state.density;
     }
   }
-  auto result=output_collective_status(a.comm,valid);
-  if(!result) return result;
+
   if(tr.les()) exchange(a,*this,material);
   // Read the same immutable pre-noise snapshot on both sides of a partition.
   for(std::size_t i=0;i<s.wet.size();++i) {
