@@ -254,11 +254,15 @@ Status GasSweep::run() noexcept {
     // Derivatives were evaluated before the CFL check. The replay
     // starts with identical states but a different face order.
     grid.transport->stage={};
-    auto& heat=grid.transport->stage_heat_w;
-    std::fill(heat.begin(),heat.end(),0.);
   } else if(grid.transport) {
     const auto ready=grid.transport->prepare(grid,cells,stage);
     if(!ready) return ready;
+  }
+  // Each sweep contributes one wall sample, including ordinary transport
+  // with gradients prepared here and any replay after local fallback.
+  if(grid.transport) {
+    auto& heat=grid.transport->stage_heat_w;
+    std::fill(heat.begin(),heat.end(),0.);
   }
   const auto patch=grid.cells;
   const int dims[]{patch.x,patch.y,patch.z};
