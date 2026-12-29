@@ -4,6 +4,7 @@
 #pragma once
 
 #include "data_plan_parts.hpp"
+#include "bc_conduction_detail.hpp"
 #include "data_conservation_detail.hpp"
 #include "pdf_step_detail.hpp"
 #include "pdf_energy_detail.hpp"
@@ -26,6 +27,7 @@ struct CompiledCasePlan::Impl {
   std::optional<EBTopology> topology;
   std::optional<BoundaryStencilPlan> ibm_boundary;
   std::optional<IbmEquationInterfacePlan> ibm_equations;
+  std::optional<detail::SolidHeat> solid_heat;
   std::optional<IbmPhysicalBoundaryFluxAuthority>
       ibm_physical_boundary_flux;
   std::optional<SurfaceQuadraturePlan> quadrature;

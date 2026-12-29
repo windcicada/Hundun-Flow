@@ -1008,6 +1008,10 @@ static Status run_application(MPI_Comm communicator,
               return detail::PortKey{unsigned(p.face), std::size_t(p.label)};
             }, report.io_failure);
     }
+    if (status && !step.conservation.internal_walls.empty() && (output || diagnostics))
+      status = detail::write_wall_heat(communicator, rank, options.run_directory,
+          snapshot.step, snapshot.time, step.proposal.dt, "cn_be",
+          step.conservation.internal_walls, report.io_failure);
     if (status && report_species && (output || diagnostics)) {
       const auto& balance = step.conservation;
       status = detail::write_species_step(communicator, rank, options.run_directory,
@@ -1271,6 +1275,8 @@ static Status run_application(MPI_Comm communicator,
             return Status{StatusCode::invalid_plan, kApplicationDiagnostics};
           payload << ",\"" << value.first << "\":" << value.second;
         }
+        if (!balance.internal_walls.empty())
+          payload << ",\"internal_conductive_heat_W\":" << balance.solid_heat_input;
         constexpr const char* sides[]{"x-","x+","y-","y+","z-","z+"};
         payload << ",\"conductive_by_face_W\":{";
         for (unsigned side=0;side<6;++side) {

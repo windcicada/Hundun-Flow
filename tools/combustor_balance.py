@@ -136,15 +136,47 @@ def exchange(run, meta, final, initial=None):
     return result
 
 
+def _internal_heat(run, meta, step, time, dt):
+    """Use accepted, signed power. A multi-face cell can contribute to different zones."""
+    zones = {z["zone"]: z for z in meta.get("internal_walls", [])}
+    if not zones:
+        return []
+    source = "cn_be" if meta["solver"] == "pressure" else "rk_mean"
+    used = {}
+    with (run / "walls.csv").open(newline="", encoding="utf-8") as file:
+        for row in csv.DictReader(file):
+            if int(row["step"]) != step:
+                continue
+            key = int(row["zone"])
+            if key not in zones or key in used or row["sample"] != source:
+                raise ValueError(f"unexpected internal wall zone {key} at step {step}")
+            spec = zones[key]
+            area, power = float(row["area_m2"]), float(row["heat_into_gas_W"])
+            if not (_same_time(float(row["time_s"]), time) and _same_time(float(row["dt_s"]), dt)
+                    and int(row["faces"]) == spec["faces"]
+                    and float(row["temperature_K"]) == spec["temperature_k"]
+                    and area > 0 and math.isfinite(power)
+                    and math.isclose(area, spec["area_m2"], rel_tol=1.e-10)):
+                raise ValueError(f"wall geometry or state differs for zone {key} at step {step}")
+            used[key] = dict(spec, heat_into_gas_W=power, mean_into_gas_W_m2=power/area)
+    if set(used) != set(zones):
+        raise ValueError(f"incomplete internal heat record at step {step}")
+    return [used[k] for k in zones]
+
+
 def wall_heat(run, meta, step, time, ports):
-    """Heat entering through stationary exterior no-slip faces of one accepted step."""
+    """Heat entering through stationary no-slip faces of one accepted step."""
     import json
 
     walls = {side for side, rule in meta["boundaries"].items() if rule["type"] == "no_slip"}
-    if not walls:
-        raise ValueError("no exterior no-slip walls in this case")
     dt = ports["dt_s"]
+    regions = _internal_heat(run, meta, step, time, dt)
+    if not walls and not regions:
+        raise ValueError("no no-slip walls in this case")
+    internal = math.fsum(z["heat_into_gas_W"] for z in regions)
+    scale_in = math.fsum(abs(z["heat_into_gas_W"]) for z in regions)
     by_side = {}
+    integrated = {}
 
     def add(side, t, duration, rate):
         if not _same_time(t, time) or not _same_time(duration, dt):
@@ -164,8 +196,10 @@ def wall_heat(run, meta, step, time, ports):
                 heat = payload.get("conductive_by_face_W", {})
                 if set(heat) != set(meta["boundaries"]) or not all(map(math.isfinite, heat.values())):
                     raise ValueError("missing or invalid face conduction in diagnostics.jsonl")
-                total = math.fsum(heat.values())
-                scale = max(1., math.fsum(map(abs, heat.values())))
+                if regions:
+                    integrated["internal"] = payload["internal_conductive_heat_W"]
+                total = math.fsum(heat.values()) + internal
+                scale = max(1., math.fsum(map(abs, heat.values())) + scale_in)
                 if not math.isclose(total, payload["conductive_heat_input_W"], abs_tol=2.e-12*scale, rel_tol=0.):
                     raise ValueError("face conduction disagrees with global boundary budget")
                 for side in walls:
@@ -174,8 +208,23 @@ def wall_heat(run, meta, step, time, ports):
         sample = "rk_mean"
         with (run / "transport.csv").open(newline="", encoding="utf-8") as file:
             for row in csv.DictReader(file):
-                if int(row["step"]) == step and row["side"] in walls:
-                    add(row["side"], float(row["time_s"]), float(row["dt_s"]), float(row["heat_W"]))
+                if int(row["step"]) != step:
+                    continue
+                side = row["side"]
+                if side in walls:
+                    add(side, float(row["time_s"]), float(row["dt_s"]), float(row["heat_W"]))
+                elif regions and side.startswith("solid_"):
+                    if (side in integrated or not _same_time(float(row["time_s"]), time)
+                            or not _same_time(float(row["dt_s"]), dt)):
+                        raise ValueError(f"ambiguous solid heat at step {step}")
+                    integrated[side] = float(row["heat_W"])
+    if regions:
+        expected = {"internal"} if meta["solver"] == "pressure" else {
+            "solid_" + side for side in meta["boundaries"]}
+        if (set(integrated) != expected
+                or not math.isclose(math.fsum(integrated.values()), internal, rel_tol=0.,
+                                    abs_tol=2.e-11*max(1., scale_in))):
+            raise ValueError(f"zone heat differs from the internal energy flux at step {step}")
     if set(by_side) != walls:
         raise ValueError(f"wall diagnostics incomplete at step {step}")
     exposed = {r["face"]: r["area_m2"] for r in ports["faces"] if r["face"] in walls}
@@ -190,5 +239,10 @@ def wall_heat(run, meta, step, time, ports):
         rows.append(dict(face=side, temperature_k=meta["boundaries"][side].get("temperature_k"),
                          area_m2=area, heat_into_gas_W=watts,
                          mean_into_gas_W_m2=watts/area if area else None))
-    total = math.fsum(by_side.values())
-    return dict(sample=sample, heat_into_gas_W=total, heat_into_gas_J=dt*total, faces=rows)
+    exterior = math.fsum(by_side.values())
+    total = exterior + internal
+    result = dict(sample=sample, heat_into_gas_W=total, heat_into_gas_J=dt*total, faces=rows)
+    if regions:
+        result.update(exterior_heat_into_gas_W=exterior, internal_heat_into_gas_W=internal,
+                      internal_zones=regions)
+    return result

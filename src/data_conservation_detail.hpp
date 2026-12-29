@@ -8,6 +8,7 @@
 #include "app.hpp"
 #include "linsys_equation_detail.hpp"
 #include "bc_heat_detail.hpp"
+#include "bc_conduction_detail.hpp"
 #include "flow_mixture_enthalpy_diffusion_detail.hpp"
 #include "flow_mixture_enthalpy_convection_detail.hpp"
 #include "discrete_viscous_detail.hpp"
@@ -228,7 +229,7 @@ inline Status collect_boundary_balance(
   // Temporal rates are reduced independently of the absolute inventories.
   // Subtracting rounded global energies would erase small resolved changes
   // before the stiff inverse timestep amplifies the cancellation error.
-  std::array<long double, 23U> sum{};
+  std::array<long double, 24U> sum{};
   sum[12U] = phase.mass_kg_s;
   sum[13U] = phase.energy_w;
   if (!std::isfinite(sum[12U]) || !std::isfinite(sum[13U]))
@@ -344,6 +345,10 @@ inline Status collect_boundary_balance(
         state.velocity.trial, material.effective_viscosity, inlet_work);
     if (local) sum[10U] += inlet_work;
   }
+  if (local && material.solid_heat) {
+    sum[23] = material.solid_heat->power();
+    sum[9] += sum[23];
+  }
   // Below, only true external faces contribute. Periodic and partition faces cancel
   // in the conservative transport sums; stationary adiabatic IBM walls have
   // zero physical work/heat, irrespective of Cartesian ghost truncation error.
@@ -408,17 +413,18 @@ inline Status collect_boundary_balance(
           }
     }
   }
-  std::array<double, 23U> values{}, global{};
+  std::array<double, 24U> values{}, global{};
   for (std::size_t i = 0U; i < sum.size(); ++i)
     values[i] = static_cast<double>(sum[i]);
   Status status = reductions.checked_sum(
       {values.data(), 8U}, {global.data(), 8U}, local);
+  const auto block = material.solid_heat ? 8U : 7U;
   if (status)
     status = reductions.checked_sum(
-        {values.data() + 8U, 7U}, {global.data() + 8U, 7U}, {});
+        {values.data() + 8U, block}, {global.data() + 8U, block}, {});
   if (status)
     status = reductions.checked_sum(
-        {values.data() + 15U, 8U}, {global.data() + 15U, 8U}, {});
+        {values.data() + 8U + block, 8U}, {global.data() + 8U + block, 8U}, {});
   if (!status) return status;
   double statistical_global[2]{};
   if(statistical) {
@@ -463,6 +469,7 @@ inline Status collect_boundary_balance(
   report.kinetic_energy_outflow = global[8U];
   report.mechanical_pressure_work_outflow = global[14U];
   report.conductive_heat_input = global[9U];
+  report.solid_heat_input = global[23U];
   for (unsigned side=0; side<6; ++side)
     report.conductive_by_face[side] = global[17U + side];
   report.species_enthalpy_diffusion_input = global[11U];

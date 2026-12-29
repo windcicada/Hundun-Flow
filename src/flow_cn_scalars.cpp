@@ -139,6 +139,8 @@ Status ProductDriver::Impl::Trial::solve_cold_scalars(CnSweep& cn, unsigned cold
                     pressure_energy_e_p.unchecked(cell, 0U);
               }
         }
+        if (assembled && product.solid_heat)
+          assembled = assemble_wall_heat(cn,equation_state.independent_species);
         if (assembled && product.topology.has_value()) {
           const Span<const std::uint8_t> active =
               product.topology->region();

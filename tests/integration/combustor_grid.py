@@ -69,6 +69,8 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
             "2": dict(stream="air", temperature_k=1650.),
             "3": dict(stream="pilot", temperature_k=1190.)})
         setup["turbulence"] = dict(model="wale", turbulent_prandtl=0.81)
+        if mass_flow:
+            setup["internal_walls"] = dict(temperature_k=900.)
         setup["run"].update(max_dt=5.e-8, diagnostics_interval=1)
         path = folder / (solver + ".json")
         path.write_text(json.dumps(setup, indent=2) + "\n", encoding="utf-8")
@@ -78,6 +80,15 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
         meta = json.loads((output / "material.json").read_text(encoding="utf-8"))
         assert (output / "fluid.d").read_bytes() == fluid.astype(np.uint8).tobytes(order="F")
         assert meta["grid"]["cells"] == list(fluid.shape)
+        if mass_flow:
+            zone, = meta["internal_walls"]
+            assert zone["zone"] == 1 and zone["temperature_k"] == 900.
+            assert zone["faces"] == sum(np.count_nonzero(np.diff(fluid, axis=a)) for a in range(3))
+            assert zone["area_m2"] > 0
+            if solver == "density":
+                assert (output / "walls.d").read_bytes() == (folder / "pressure/walls.d").read_bytes()
+        else:
+            assert "internal_walls" not in meta and not (output / "walls.d").exists()
         assert meta["turbulence"]["model"] == "wale"
         native = "case.json" if solver == "pressure" else "supersonic.json"
         deck = json.loads((output / native).read_text(encoding="utf-8"))

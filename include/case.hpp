@@ -250,6 +250,12 @@ struct CartesianMeshSpec {
   MeshLimits limits{};
 };
 
+struct WallTableFile {
+  std::filesystem::path path;
+  std::uint64_t bytes{};
+  PlanFingerprint fingerprint{};
+};
+
 struct ImmersedBoundarySpec {
   std::filesystem::path stl_file;
   ImmersedFluidSide fluid_side{ImmersedFluidSide::outside};
@@ -262,6 +268,7 @@ struct ImmersedBoundarySpec {
   // Pressure at a stationary grid-aligned wall uses the reflected owner.
   // Absent on older marker decks and on STL or COAST geometry.
   bool mirror_wall_pressure{};
+  std::optional<WallTableFile> wall_zones;
 };
 
 struct ScalarBoundarySpec {

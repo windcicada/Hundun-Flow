@@ -401,6 +401,8 @@ def check_inputs(case, meta, folders):
         if known["initial.gas"] != meta["initial_field"]["sha256"]:
             raise ValueError("gas field differs from the prepared source")
     other = {"material.json"}
+    if "internal_walls" in meta:
+        other.add("walls.d")
     if meta["solver"] == "pressure":
         other.update(("case.json", "thermophysics.d"))
     else:
@@ -587,7 +589,7 @@ if __name__ == "__main__":
     cli.add_argument("--spray-run", type=Path, help="native directory with accepted droplets and feeds")
     cli.add_argument("--ports-run", type=Path, help="native directory with ports.csv")
     cli.add_argument("--wall-heat", action="store_true",
-                     help="include exterior no-slip wall heat from --ports-run diagnostics")
+                     help="include exterior and zoned interior wall heat from --ports-run diagnostics")
     cli.add_argument("--exchange-run", type=Path, help="native directory with species_step.csv")
     cli.add_argument("--balance-run", type=Path,
                      help="previous output holding the starting frame for a resumed budget")

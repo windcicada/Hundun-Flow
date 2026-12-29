@@ -341,6 +341,26 @@ Status ProductCompiler::compile(MPI_Comm communicator,
             static_cast<std::uint64_t>(cells.x) * cells.y * cells.z,
             model.immersed_boundary->marker_fingerprint, marker);
       });
+      if (status && model.immersed_boundary->wall_zones) {
+        status = product_local_stage(communicator, [&]() -> Status {
+          const auto& file = *model.immersed_boundary->wall_zones;
+          std::vector<std::uint8_t> raw;
+          const auto loaded=detail::read_case_binary(case_root,file.path,file.bytes,
+                                                       file.fingerprint,raw);
+          if (!loaded) return loaded;
+          auto& heat = candidate->solid_heat.emplace();
+          const auto& gas = model.thermophysics;
+          if (!detail::resolved_gas_heat(model) ||
+              !heat.walls.read({reinterpret_cast<const char*>(raw.data()),raw.size()},
+                               {reinterpret_cast<const char*>(marker.data()),marker.size()},
+                               model.mesh,gas.minimum_temperature,gas.maximum_temperature,
+                               candidate->patch.begin,candidate->patch.cells))
+            return {StatusCode::invalid_case,kProductInput};
+          const auto bound = heat.bind(candidate->geometry,candidate->patch,gas.species.size());
+          if (bound) candidate->summary.solid_heat_workspace_bytes = heat.bytes();
+          return bound;
+        });
+      }
       if (status) {
         candidate->topology.emplace();
         candidate->ibm_boundary.emplace();
@@ -988,7 +1008,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
               candidate->summary.esf_energy_workspace_bytes, model_bytes) ||
           !detail::product_checked_add(model_bytes,candidate->summary.iccg_workspace_bytes,model_bytes) ||
           !detail::product_checked_add(model_bytes,candidate->summary.passive_workspace_bytes,model_bytes) ||
-          !detail::product_checked_add(model_bytes,candidate->summary.gas_diffusion_workspace_bytes,model_bytes))
+          !detail::product_checked_add(model_bytes,candidate->summary.gas_diffusion_workspace_bytes,model_bytes) ||
+          !detail::product_checked_add(model_bytes,candidate->summary.solid_heat_workspace_bytes,model_bytes))
         return Status{StatusCode::allocation_failure, kProductAllocation};
       if (model_bytes > limit || candidate->layout.total_doubles() >
               (limit - model_bytes) / sizeof(double))
@@ -1490,6 +1511,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
           !detail::product_checked_add(bytes,candidate->summary.iccg_workspace_bytes,bytes) ||
           !detail::product_checked_add(bytes,candidate->summary.passive_workspace_bytes,bytes) ||
           !detail::product_checked_add(bytes,candidate->summary.gas_diffusion_workspace_bytes,bytes) ||
+          !detail::product_checked_add(bytes,candidate->summary.solid_heat_workspace_bytes,bytes) ||
           bytes>limit || doubles>(limit-bytes)/sizeof(double))
         return Status{StatusCode::allocation_failure,kProductAllocation};
       return Status{};

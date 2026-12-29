@@ -374,6 +374,7 @@ int main(int argc, char* argv[]) {
                 << " iccg_workspace_bytes=" << report.summary.iccg_workspace_bytes
                 << " passive_workspace_bytes=" << report.summary.passive_workspace_bytes
                 << " gas_diffusion_workspace_bytes=" << report.summary.gas_diffusion_workspace_bytes
+                << " solid_heat_workspace_bytes=" << report.summary.solid_heat_workspace_bytes
                 << " passive_scheme=" << (report.summary.passive_workspace_bytes ? "CN" : "BE")
                 << " reference_outer_iterations=" << report.summary.reference_outer_iterations
                 << " coupling="

@@ -290,6 +290,7 @@ set(hundun_solver_sources
   src/io_combustor.cpp
   src/io_mixture.cpp
   src/io_obstacles.cpp
+  src/io_wall_zones.cpp
   src/io_inlet.cpp
   src/io_spray_input.cpp
   src/io_pressure_case.cpp
@@ -309,6 +310,8 @@ set(hundun_solver_sources
   src/bc_apply.cpp
   src/bc_compile.cpp
   src/bc_nscbc.cpp
+  src/bc_solid.cpp
+  src/bc_conduction.cpp
   src/bc_thermo.cpp
   src/bc_time.cpp
   src/data_arena.cpp

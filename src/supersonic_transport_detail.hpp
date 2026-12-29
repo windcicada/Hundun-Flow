@@ -2,6 +2,7 @@
 #pragma once
 
 #include "supersonic_step.hpp"
+#include "bc_solid_detail.hpp"
 
 #include <optional>
 
@@ -56,6 +57,9 @@ struct GasTransport {
   std::array<std::vector<GasWallFace>,6> wall_faces;
   bool wall_model{};
   GasDiffusionReport stage{};
+  WallMap internal;
+  std::vector<double> stage_heat_w;
+  std::vector<bool> on_wall;
 
   bool mixture_diffusion() const noexcept {return mechanism && !molecular_schmidt;}
   Status properties(double p,double t,Span<const double> y,

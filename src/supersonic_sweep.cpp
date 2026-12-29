@@ -260,6 +260,8 @@ Status GasSweep::run() noexcept {
     // Derivatives were evaluated before the CFL check. The replay
     // starts with identical states but a different face order.
     grid.transport->stage={};
+    auto& heat=grid.transport->stage_heat_w;
+    std::fill(heat.begin(),heat.end(),0.);
   } else if(grid.transport) {
     const auto ready=grid.transport->prepare(grid,cells,stage);
     if(!ready) return ready;

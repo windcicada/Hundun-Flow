@@ -52,6 +52,7 @@ void write_density(const Setup& s,const Path& staging) {
   }
   if(!s.axes_digest.empty()) out<<R"(,"axes_file":"axes.dat")";
   if(!s.marker_digest.empty()) out<<R"(,"fluid_marker":"fluid.d")";
+  if(!s.internal_walls.empty()) out<<R"(,"wall_zones":"walls.d")";
   out<<R"(,"initial":)";
   state(out,s,s.initial);
   if(!s.regions.empty()) {

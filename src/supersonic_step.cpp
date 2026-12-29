@@ -350,6 +350,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     }
     report.wall_impulse_x=0.;
     report.diffusion=first;
+    if(grid.transport)
+      for(auto& zone:grid.transport->internal.zones) zone.heat_w=0.;
     report.peak_cfl = initial_rate * dt;
     bool accepted = true;
     auto react=[&](const GasConserved* from,GasConserved* into) {
@@ -448,7 +450,12 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
             for(unsigned k=0;k<6;++k)
               report.profiles[side][j][k]+=clock.quadrature*wall_stage_[side][j][k];
       }
-      if(grid.transport) grid.transport->integrate(clock.integral_s(),report.diffusion);
+      if(grid.transport) {
+        grid.transport->integrate(clock.integral_s(),report.diffusion);
+        auto& zones=grid.transport->internal.zones;
+        for(std::size_t i=0;i<zones.size();++i)
+          zones[i].heat_w+=(clock.integral_s()/dt)*grid.transport->stage_heat_w[i];
+      }
       current = next;
     }
     if (accepted && grid.source) {

@@ -409,6 +409,11 @@ Status ProductDriver::Impl::Trial::finish_cn_rates(CnSweep& cn, int outer_rank, 
     });
   // The persisted rate uses this state, not a borrowed pre-reaction
   // transport iterate (also applies to fresh starts and recovery).
+  if (status && product.solid_heat) {
+    material.solid_heat=&*product.solid_heat;
+    status=product.solid_heat->evaluate(product.transport,equation_state.temperature.trial,
+                                        equation_state.independent_species);
+  }
   if (status && product.gas_diffusion) {
     material.gas_diffusion=product.gas_diffusion.get();
     status=material.gas_diffusion->update(equation_state,material);

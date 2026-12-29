@@ -287,6 +287,11 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
       timer.phase(4);
       result=write_species(run,root,report);
     }
+    if(result && !c.transport.internal.zones.empty() && (due.diagnostics || due.visit)) {
+      timer.phase(4);
+      result=write_wall_heat(comm,run.rank,root,report.accepted_steps,report.final_time,
+          run.step.dt,"rk_mean",c.transport.internal.zones,report.io_failure);
+    }
     if(result && c.grid.port_count &&
        (due.diagnostics || (!c.patches.empty() && due.visit))) {
       timer.phase(4);

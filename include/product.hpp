@@ -52,6 +52,7 @@ struct PlanSummary {
   std::size_t iccg_workspace_bytes{};
   std::size_t passive_workspace_bytes{};
   std::size_t gas_diffusion_workspace_bytes{};
+  std::size_t solid_heat_workspace_bytes{};
   std::uint8_t pressure_correctors{};
   double pressure_absolute_tolerance{};
   double pressure_relative_tolerance{};

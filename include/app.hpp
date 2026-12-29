@@ -583,7 +583,9 @@ struct DriverConservationReport {
   double enthalpy_outflow{};             // W
   double kinetic_energy_outflow{};       // W
   double mechanical_pressure_work_outflow{}; // W, fixed-EOS pressure split
-  double conductive_heat_input{};        // W, physical boundary faces
+  double conductive_heat_input{};        // W, external and internal
+  double solid_heat_input{};             // W, internal part only
+  std::vector<WallHeat> internal_walls;   // accepted local contributions
   std::array<double,6> conductive_by_face{}; // W into gas, x-,x+,y-,y+,z-,z+
   double species_enthalpy_diffusion_input{};  // W, species-carried boundary heat
   double viscous_work_input{};           // W, including prescribed IBM inlets

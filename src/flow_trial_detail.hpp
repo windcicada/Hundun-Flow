@@ -396,6 +396,7 @@ struct ProductDriver::Impl::Trial {
   Status prepare_midpoint(CnSweep& cn, EquationAssemblyContext& context);
   ConstFieldView thermal_h(CnSweep& cn);
   ConstFieldView thermal_T(CnSweep& cn);
+  Status assemble_wall_heat(CnSweep& cn, Span<const PrimitiveHistory> species);
   Status prepare_mixture_faces(CnSweep& cn, ConstFaceFluxView flux);
   double predictor_tolerance(CnSweep& cn);
   double energy_audit_target(CnSweep& cn);

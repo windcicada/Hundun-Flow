@@ -509,7 +509,7 @@ Setup read_setup(const Path& input,const Path& staging) {
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
           only_keys(root,{"units","solver","mechanism","chemistry","mesh","streams",
-                          "initial","initial_regions","initial_field","boundaries","split_inlets","transport","pressure","spray","amr","run","obstacles","turbulence"}) &&
+                          "initial","initial_regions","initial_field","boundaries","split_inlets","transport","pressure","spray","amr","run","obstacles","internal_walls","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   const auto route=label(root,"solver");
@@ -539,9 +539,11 @@ Setup read_setup(const Path& input,const Path& staging) {
   if(auto* regions=yyjson_obj_get(root,"initial_regions"))
     initial_regions(regions,mesh,s);
   boundaries(yyjson_obj_get(root,"boundaries"),s,mesh);
+  auto* walls=yyjson_obj_get(root,"internal_walls");
+  require(!walls || yyjson_obj_get(root,"obstacles"),"internal_walls requires solid cells");
   if(auto* obstacles=yyjson_obj_get(root,"obstacles")) {
     require(!yyjson_obj_get(root,"amr"),"marker walls require a fixed grid");
-    prepare_obstacles(obstacles,input.parent_path(),staging,mesh,s);
+    prepare_obstacles(obstacles,walls,input.parent_path(),staging,mesh,s);
   } else prepare_inlets(mesh,s);
   gas_models(root,s);
   auto* run=yyjson_obj_get(root,"run");

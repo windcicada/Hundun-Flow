@@ -253,6 +253,14 @@ Status serialize_model(const ValidatedModel& model,
         model.immersed_boundary->marker_file.has_value();
     const bool has_stl = model.immersed_boundary && !model.immersed_boundary->stl_file.empty();
     const bool mirror = model.immersed_boundary && model.immersed_boundary->mirror_wall_pressure;
+    const bool heated = model.immersed_boundary && model.immersed_boundary->wall_zones;
+    if (heated) {
+      fs::path path;
+      const auto& w = *model.immersed_boundary->wall_zones;
+      if (!mirror || !detail::resolved_gas_heat(model) || !w.bytes ||
+          w.bytes > detail::kMaxReferencedFileBytes || !w.fingerprint ||
+          !valid_direct_name(w.path.generic_string(), ".d", path)) return invalid_case(detail_wire);
+    }
     if (mirror && (has_stl || !marker_geometry || model.time.scheme != TimeScheme::cn_be))
       return invalid_case(detail_wire);
     if (model.immersed_boundary && !has_stl &&
@@ -295,7 +303,7 @@ Status serialize_model(const ValidatedModel& model,
         model.data_files.size() > detail::kMaxReferencedFiles ||
         model.data_files.size() + (model.spray ? 1U : 0U) +
                 (model.has_mechanism_file() ? 1U : 0U) +
-                (marker_geometry ? 1U : 0U) +
+                (marker_geometry ? 1U : 0U) + (heated ? 1U : 0U) +
                 (model.patch_inlets && !model.patch_inlets->windows() ? 1U : 0U) +
                 (has_stl ? 1U : 0U) +
                 (model.mesh.kind == GeometryKind::runtime_axes_v1 ? 2U
@@ -500,10 +508,16 @@ Status serialize_model(const ValidatedModel& model,
     if (model.spray && !detail::write_spray(writer, *model.spray))
       return invalid_case(detail_wire);
     if (extensions) {
-      writer.byte(marker_geometry ? 1U : 0U);
+      writer.byte(heated ? 2U : marker_geometry ? 1U : 0U);
       if (marker_geometry) {
         writer.text(model.immersed_boundary->marker_file->generic_string());
         writer.u64(model.immersed_boundary->marker_fingerprint);
+        if (heated) {
+          const auto& w = *model.immersed_boundary->wall_zones;
+          if (!writer.text(w.path.generic_string())) return invalid_case(detail_wire);
+          writer.u64(w.bytes);
+          writer.u64(w.fingerprint);
+        }
       }
       if (model.patch_inlets) {
         const auto& inlets = *model.patch_inlets;

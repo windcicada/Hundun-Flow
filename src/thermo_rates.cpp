@@ -9,6 +9,7 @@
 #include "discrete_cartesian_detail.hpp"
 #include "linsys_equation_detail.hpp"
 #include "bc_heat_detail.hpp"
+#include "bc_conduction_detail.hpp"
 #include "flow_mixture_enthalpy_diffusion_detail.hpp"
 #include "discrete_viscous_detail.hpp"
 #include "flow_ibm_scalar_transport_detail.hpp"
@@ -361,6 +362,8 @@ Status evaluate_thermophysical_rates(
     if (!status) return status;
   }
 
+  if (input.material.solid_heat)
+    input.material.solid_heat->add_rate(output.diffusion_scratch);
   status = detail::MixtureEnthalpyDiffusion::add_rate(
         enthalpy_plan, input.state, rate_material, input.immersed_interface,
       box, output.diffusion_scratch);

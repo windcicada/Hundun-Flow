@@ -156,6 +156,16 @@ void write_common(const Setup& s,const Path& staging) {
   if(!s.marker_digest.empty())
     meta<<R"(,"fluid":{"file":"fluid.d","field":"FluidMask","cells":)"<<s.fluid_cells
         <<R"(,"sha256":)"<<quote(s.marker_digest)<<'}';
+  if(!s.internal_walls.empty()) {
+    meta<<R"(,"internal_walls":[)";
+    bool comma=false;
+    for(const auto& w:s.internal_walls) {
+      meta<<(comma?",":"")<<R"({"zone":)"<<w.id<<R"(,"temperature_k":)"<<w.temperature_k
+          <<R"(,"faces":)"<<w.faces<<R"(,"area_m2":)"<<w.area_m2<<'}';
+      comma=true;
+    }
+    meta<<']';
+  }
   meta<<R"(,"boundaries":{)";
   for(unsigned i=0;i<6;++i) {
     const auto& face=s.faces[i];

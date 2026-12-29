@@ -70,6 +70,16 @@ Status label_gas_cells(GasRun& run) {
       const auto dst=marker_index(n,0,y,z);
       for(int x=0;x<n.x;++x) c.labels[dst+x]=c.fluid_marker[src+x]?0:1;
     }
+    if(!c.wall_table.empty()) {
+      const auto& gas=c.gas.thermo();
+      auto& tr=c.transport;
+      if(!tr.internal.read(c.wall_table,c.fluid_marker,c.mesh,gas.minimum_temperature(),
+                           gas.maximum_temperature(),b,n)) return kSolid;
+      tr.stage_heat_w.resize(tr.internal.zones.size());
+      tr.on_wall.assign(c.labels.size(),false);
+      for(const auto& f:tr.internal.faces) tr.on_wall[f.key/6]=true;
+      std::string{}.swap(c.wall_table);
+    }
     std::string{}.swap(c.fluid_marker);
   } else for(std::size_t j=0;j<c.solids.size();++j) {
     const auto lo=c.solids[j].lower,hi=c.solids[j].upper;

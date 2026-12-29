@@ -519,6 +519,8 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
   status = product.reductions.consensus(status);
   if (!status)
     return status;
+  if (material.solid_heat)
+    material.solid_heat->add_rate(pressure_energy_e_p);
   parts[1] = integrate_fluid(as_const(pressure_energy_e_p));
   zero_field(pressure_energy_e_p);
   status = detail::MixtureEnthalpyDiffusion::add_rate(
@@ -583,6 +585,15 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
   if (std::abs(global_parts[1] - run.conservation.conductive_heat_input) >
       1e-9)
     return {StatusCode::numerical_failure, 17835};
+  // The endpoint rate rebuild samples reacted gas. Keep the heat that
+  // actually entered the accepted transport equation before that refresh.
+  if (material.solid_heat) {
+    status=plan_detail::product_local_stage(run.communicator,[&]() -> Status {
+      run.conservation.internal_walls=material.solid_heat->walls.zones;
+      return {};
+    });
+    if (!status) return status;
+  }
   return finish_cn_rates(cn, outer_rank, final_global, reference_source, cold_final_flux, cold_be);
 }
 

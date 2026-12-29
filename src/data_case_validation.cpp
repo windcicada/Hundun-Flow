@@ -558,6 +558,9 @@ bool unique_reference_paths(const ValidatedModel& model) {
     if (model.immersed_boundary && model.immersed_boundary->marker_file &&
         !insert(*model.immersed_boundary->marker_file))
       return false;
+    if (model.immersed_boundary && model.immersed_boundary->wall_zones &&
+        !insert(model.immersed_boundary->wall_zones->path))
+      return false;
     for (const fs::path& path : model.data_files) {
       if (!insert(path)) {
         return false;

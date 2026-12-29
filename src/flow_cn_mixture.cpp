@@ -42,6 +42,17 @@ ConstFieldView ProductDriver::Impl::Trial::thermal_T(CnSweep& cn) {
             ? cn.midpoint.temperature : as_const(trial_temperature);
 }
 
+Status ProductDriver::Impl::Trial::assemble_wall_heat(
+    CnSweep& cn, Span<const PrimitiveHistory> species) {
+  auto& heat=*product.solid_heat;
+  const auto status=heat.evaluate(product.transport,thermal_T(cn),species);
+  if (!status) return status;
+  material.solid_heat=&heat;
+  heat.assemble(pressure_energy_r_e,pressure_energy_e_h,as_const(heat_capacity),
+                product.midpoint_enthalpy ? .5 : 1.);
+  return {};
+}
+
 Status ProductDriver::Impl::Trial::prepare_mixture_faces(CnSweep& cn, ConstFaceFluxView flux) {
   if(dual_esf) {
     const auto prepared=esf_energy_ledger.correction_mixture(

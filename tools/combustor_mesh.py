@@ -224,6 +224,9 @@ def adapt(source, folder, preview=False):
     elif "file" in case.get("obstacles", {}):
         obj = case["obstacles"]
         obj["file"] = str((source.parent / obj["file"]).resolve(strict=True))
+    if "file" in case.get("internal_walls", {}):
+        walls = case["internal_walls"]
+        walls["file"] = str((source.parent / walls["file"]).resolve(strict=True))
     if "initial_field" in case:
         field = case["initial_field"]
         field["file"] = str((source.parent / field["file"]).resolve(strict=True))

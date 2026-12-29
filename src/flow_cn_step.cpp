@@ -727,12 +727,12 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
               // The inner transport solve owns the converged Y halos.
               // Refresh p,T and eddy viscosity after pressure correction
               // without replacing that target by reacted mass fractions.
-              if (assembled && material.gas_diffusion) {
-                auto target=equation_state;
-                if (product.reaction.interval_enabled())
-                  target.independent_species=run.scalar_remap->transport_target();
+              auto target=equation_state;
+              if (assembled && (material.gas_diffusion || product.solid_heat) &&
+                  product.reaction.interval_enabled())
+                target.independent_species=run.scalar_remap->transport_target();
+              if (assembled && material.gas_diffusion)
                 assembled=material.gas_diffusion->update(target,material);
-              }
               if (assembled) assembled = prepare_midpoint(cn, cold_energy_context);
               EquationAssemblyCertificate energy_certificate;
               auto enthalpy_assembly = cold_energy_context;
@@ -779,6 +779,8 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
                           pressure_energy_e_p.unchecked(cell, 0U);
                     }
               }
+              if (assembled && product.solid_heat)
+                assembled = assemble_wall_heat(cn,target.independent_species);
               if (assembled && product.topology.has_value()) {
                 const Span<const std::uint8_t> active =
                     product.topology->region();

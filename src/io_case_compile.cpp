@@ -8,6 +8,7 @@
 #include "app_spray_detail.hpp"
 #include "mesh_stl_scan_detail.hpp"
 #include "mesh_mask_detail.hpp"
+#include "bc_solid_detail.hpp"
 #include "thermo_input_detail.hpp"
 
 #include <algorithm>
@@ -397,7 +398,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
     yyjson_val* immersed_boundary =
         yyjson_obj_get(mesh, "immersed_boundary");
     yyjson_val* stl_file = nullptr;
-    std::optional<std::string_view> marker_file;
+    std::optional<std::string_view> marker_file, wall_file;
     bool mirror_wall_pressure = false;
     ImmersedFluidSide immersed_fluid_side{ImmersedFluidSide::outside};
     IbmReconstructionPolicy immersed_reconstruction_policy{
@@ -408,7 +409,12 @@ Status compile_on_root(const fs::path& case_root, int rank,
       const bool explicit_policy = object_has_exact_keys(
           immersed_boundary,
           {"stl_file", "fluid_side", "reconstruction_policy"});
-      mirror_wall_pressure = object_has_exact_keys(immersed_boundary,
+      if (object_has_exact_keys(immersed_boundary, {"fluid_side", "reconstruction_policy",
+            "geometry_mode", "marker_file", "wall_pressure", "wall_zones"})) {
+        wall_file = string_value(immersed_boundary, "wall_zones");
+        if (!wall_file) return invalid_case(detail_json_value);
+      }
+      mirror_wall_pressure = wall_file || object_has_exact_keys(immersed_boundary,
           {"fluid_side", "reconstruction_policy", "geometry_mode", "marker_file", "wall_pressure"});
       if (mirror_wall_pressure &&
           (string_value(immersed_boundary, "wall_pressure") != "face_neumann" ||
@@ -457,7 +463,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
     }
     const std::size_t data_file_count = yyjson_arr_size(data_files);
     const std::size_t total_reference_count =
-        data_file_count + (marker_file ? 1U : 0U) +
+        data_file_count + (marker_file ? 1U : 0U) + (wall_file ? 1U : 0U) +
         (yyjson_obj_get(yyjson_obj_get(root, "patch_inlets"), "labels_file") ? 1U : 0U) + (model.spray ? 1U : 0U) +
         (model.reaction.representation ==
                  ReactionSpec::Representation::direct_cantera
@@ -818,6 +824,32 @@ Status compile_on_root(const fs::path& case_root, int rank,
       hash.text("imported-cartesian-marker-v1");
       hash.text(model.immersed_boundary->marker_file->generic_string());
       hash.integer(model.immersed_boundary->marker_fingerprint);
+      if (wall_file) {
+        auto& walls = model.immersed_boundary->wall_zones.emplace();
+        UniqueFd fd;
+        struct stat st {};
+        const Status access = open_direct_file(root_descriptor.get(), *wall_file, ".d",
+            rank, walls.path, fd, st);
+        if (!access) return access;
+        if (!referenced_targets.insert({st.st_dev,st.st_ino}).second)
+          return invalid_case(detail_reference_path);
+        std::string table;
+        const Status loaded = read_bounded_text(fd, st, detail::kMaxReferencedFileBytes,
+            detail_reference_missing, detail_reference_too_large, table);
+        if (!loaded) return loaded;
+        detail::WallMap validated;
+        if (!detail::resolved_gas_heat(model) ||
+            !validated.read(table, marker, model.mesh, model.thermophysics.minimum_temperature,
+                            model.thermophysics.maximum_temperature, {}, model.mesh.exact_cells))
+          return invalid_case(detail_json_value);
+        Hash64 contents;
+        contents.bytes(table.data(), table.size());
+        walls.fingerprint = contents.finish();
+        walls.bytes = table.size();
+        hash.text("internal-wall-zones");
+        hash.text(walls.path.generic_string());
+        hash.integer(walls.fingerprint);
+      }
     }
 
     if (model.patch_inlets && model.patch_inlets->windows()) {

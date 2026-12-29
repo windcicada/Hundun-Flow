@@ -124,6 +124,7 @@ struct GasCase {
   }
   std::vector<double> areas;
   std::vector<GasSolid> solids;
+  std::string wall_table;
   std::string fluid_marker; // global input released once local labels are built
   std::vector<std::vector<double>> inlet_fractions;
   std::vector<std::uint16_t> labels;

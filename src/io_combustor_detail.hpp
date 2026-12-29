@@ -172,6 +172,7 @@ struct Setup {
   double max_growth{1.};
   std::array<Face,6> faces{};
   std::vector<InletPatch> patches;
+  std::vector<WallHeat> internal_walls;
   Hierarchy hierarchy;
   std::optional<SprayInput> spray;
   std::string output;
@@ -184,7 +185,9 @@ void prepare_initial_field(yyjson_val*,const Path&,const Path&,Setup&);
 void prepare_mixtures(Setup& s,const portable::GasIdentity& gas);
 void prepare_inlets(const CartesianMeshSpec& mesh,Setup& setup,
                     std::string_view fluid={});
-void prepare_obstacles(yyjson_val* spec,const Path& root,const Path& staging,
+void prepare_walls(yyjson_val* walls,const Path& root,const Path& staging,
+                   const CartesianMeshSpec& mesh,std::string_view mask,Setup& setup);
+void prepare_obstacles(yyjson_val* spec,yyjson_val* walls,const Path& root,const Path& staging,
                        const CartesianMeshSpec& mesh,Setup& setup);
 void prepare_spray(yyjson_val* root, const Path& staging, Setup& setup,
                    portable::GasQueryProvider& gas);
