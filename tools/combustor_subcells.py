@@ -19,7 +19,7 @@ def axes(root):
         raise ValueError("missing local_axes files")
     seen = set()
     for path in names:
-        suffix = path.stem.removeprefix("local_axes_")
+        suffix = path.stem[len("local_axes_"):]
         fields = path.read_text(encoding="ascii").split()
         if not suffix.isdigit() or fields[:3] != ["COAST_RUNTIME_LOCAL_AXES", "1", "rank"]:
             raise ValueError(f"unsupported axes file {path}")
