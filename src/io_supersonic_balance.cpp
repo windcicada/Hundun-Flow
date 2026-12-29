@@ -6,6 +6,7 @@
 #include "io_output_detail.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -89,15 +90,21 @@ Status write_stencil(GasRun& a,const ApplicationRunOptions& options,
 Status write_chemistry(GasRun& a,const ApplicationRunOptions& options,
                         ApplicationRunReport& report) {
   const auto& c=a.step.reaction;
-  std::uint64_t counts[]{c.active,c.low,c.high,c.crossed,c.evaluations};
+  std::uint64_t counts[]{c.active,c.low,c.high,c.crossed,c.evaluations,c.stationary};
   double errors[]{c.mass_error,c.element_error,c.roundoff};
   double heat=c.heat_j;
-  if(MPI_Allreduce(MPI_IN_PLACE,counts,5,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS ||
+  if(MPI_Allreduce(MPI_IN_PLACE,counts,6,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS ||
      MPI_Allreduce(MPI_IN_PLACE,errors,3,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS ||
      MPI_Allreduce(MPI_IN_PLACE,&heat,1,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)
     return {StatusCode::mpi_failure,875U};
   return output_collective_stage(a.comm,[&]() -> Status {
     if(a.rank) return {};
+    if(a.trace)
+      std::fprintf(stdout,"GAS chemistry step=%llu active=%llu stationary=%llu rhs=%llu\n",
+                   static_cast<unsigned long long>(report.accepted_steps),
+                   static_cast<unsigned long long>(counts[0]),
+                   static_cast<unsigned long long>(counts[5]),
+                   static_cast<unsigned long long>(counts[4]));
     const bool single=a.size==1 && a.states.size()==1;
     const auto path=options.run_directory/"chemistry.csv";
     std::ostringstream log;
@@ -111,7 +118,7 @@ Status write_chemistry(GasRun& a,const ApplicationRunOptions& options,
       log<<'\n';
     }
     log<<std::setprecision(17)<<report.accepted_steps<<','<<report.final_time<<','<<a.step.dt;
-    for(auto x:counts) log<<','<<x;
+    for(unsigned i=0;i<5;++i) log<<','<<counts[i];
     for(auto x:errors) log<<','<<x;
     log<<','<<a.step.rejected_first<<','<<a.step.rejected_second<<','<<heat;
     if(single) {

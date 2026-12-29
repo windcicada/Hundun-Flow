@@ -41,6 +41,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   std::unique_ptr<Cantera::Integrator> solver;
   std::uint64_t evaluations{};
   bool ready{};
+  bool first_rate{};
 
   Reactor(const GasMechanism& m,GasTolerances settings)
       : model(m),controls(settings),initial(m.weights().size()),partial(initial.size()-1),
@@ -71,11 +72,19 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     return bool(gas->recover(point,sample));
   }
 
-  void eval(double,double* y,double* dy,double*) override {
+  bool rates(const double* y, double* dy) {
     ++evaluations;
     const auto& q=sample.primitive;
-    if(!recover(y) || !model.production(q.pressure_pa,q.temperature_k,
-                                        {fractions.data(),fractions.size()},dy))
+    return recover(y) && model.production(q.pressure_pa,q.temperature_k,
+                                          {fractions.data(),fractions.size()},dy);
+  }
+
+  void eval(double t,double* y,double* dy,double*) override {
+    // Reuse only the first RHS of this cell, never an internal Jacobian probe.
+    const bool hit=first_rate && t==0. && std::equal(initial.begin(),initial.end(),y);
+    first_rate=false;
+    if(hit) std::copy(source.begin(),source.end(),dy);
+    else if(!rates(y,dy))
       throw std::runtime_error("constant-volume RHS outside the gas domain");
     for(std::size_t k=0;k<neq();++k) dy[k]/=point.density;
   }
@@ -103,6 +112,20 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     }
     initial[ns]=1.-sum;
     evaluations=0;
+    first_rate=false;
+    if(!rates(initial.data(),source.data())) return false;
+    // rho, momentum and total energy are fixed in this autonomous substep.
+    // Check every mass source, including closure, before dividing by rho.
+    // A signed Newton extension is never a certificate of stationarity.
+    if(std::all_of(source.begin(),source.end(),[](double v){return v==0.;}) &&
+       std::all_of(initial.begin(),initial.end(),[](double v){return v>=0.;})) {
+      if(&in!=&out) std::copy_n(in.species_density.data,ns,storage.data);
+      ++stats.active;
+      ++stats.stationary;
+      stats.evaluations+=evaluations;
+      return true;
+    }
+    first_rate=true;
     if(ready) solver->reinitialize(0.,*this);
     else { solver->initialize(0.,*this); ready=true; }
     solver->integrate(dt);

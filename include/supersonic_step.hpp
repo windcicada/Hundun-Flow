@@ -153,6 +153,7 @@ struct GasDiffusionReport {
 struct GasReactionReport {
   std::uint64_t active{}, low{}, high{}, crossed{}, evaluations{};
   double mass_error{}, element_error{}, roundoff{}, heat_j{};
+  std::uint64_t stationary{};  // exact zero-source subset of active chemical intervals
 };
 
 struct GasStencilReport {
