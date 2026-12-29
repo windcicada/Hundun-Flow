@@ -478,6 +478,24 @@ python3 -B tools/combustor_faces.py chamber step.vtp --run chamber-out --step 1 
 - 各区继承背景绝对压力和速度。组分和温度决定当地密度与热力学状态。压力基同时设置焓、时间层、物性、相邻分区的虚单元和初始质量通量，密度基按组分和内能建立守恒态。热区只在新算例启动时施加一次。持续供热或点火能量需要另设物理源项。
 - `material.json` 的 `startup` 保留背景状态。`initial_regions` 给出各区网格索引、坐标、流体体积、初始密度和比焓。`gas_mass_kg` 及 `initial_outlet_kg_s` 已计入局部状态。恢复时用各自检查点，压力基恢复配置同时去掉 `initial_state` 和 `initial_regions`。
 
+### 连续温度与组分初场
+
+固定网格气相算例可以直接指定一个环形或球形热区。压力基和密度基读取同一份物理输入。在根对象加入下面的 `initial_profile`，与 `initial_regions`、`initial_zones`、`initial_field` 互斥。这里假定 `initial.stream` 为 `air`，`streams.pilot` 是以该空气为氧化剂、按当量比配好的流股。几何量统一用 m。
+
+```json
+"initial_profile": {
+  "center_m": [0.004, 0.002, 0.002], "axis": [1, 0, 0],
+  "radius_m": 0.001, "width_m": 0.0006,
+  "temperature_k": 1600, "stream": "pilot", "blend": "equivalence_ratio"
+}
+```
+
+`axis` 给出环面法向，可用任意非零向量。`radius_m` 为圆心到圆环中线的距离，取 0 得球形热区。格心到中线的最短距离为 d，权重为 `w = max(0, 1 − (d / (2 width_m))²)⁴`。温度从背景值按 w 线性过渡到给定值。超过两倍宽度的单元保持背景状态。峰值通常位于格心之间。
+
+- 选择 `equivalence_ratio` 时，当地当量比为 w 乘以峰值流股的当量比。程序按机理元素和两股气体的组成计算化学计量质量比，再换算各组分质量分数。背景须为该配气所用的氧化剂。
+- 选择 `mass_fraction` 时，按 w 对 `initial.stream` 和峰值流股的质量分数线性插值。两处指定同一流股即可只改变温度。
+- 背景绝对压力和速度保持不变。建例按当地温度和组分求密度与总能，固体不计入气体库存。记录见 `material.json` 的 `initial_field` 和 `startup`。两端均用 `initial.gas`，文件大小为 8 × 总网格数 × (物种数 + 6) 字节。输出目录与检查点仍各自独立。只在零时刻赋值，使用 `resume` 时从历史状态继续。参见[双求解器读回验证](../tests/integration/combustor_profile.py)。
+
 ## 指定气体质量流量
 
 已知进气量、静温、方向和组成时，可在 `boundaries` 中指定供气量。例如，以下 `x-` 使用上面的 VTK 分区，基本流股 `premix` 供入 0.074 g/s，17 号区 `pilot` 供入 0.120 g/s。两者合计 0.194 g/s。若不分区，去掉 `zones`，在 `state` 中给整面的总流量。该例需要先定义这两股气体，完整样本可用下方命令生成。

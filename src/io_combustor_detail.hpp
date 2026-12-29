@@ -131,6 +131,15 @@ struct Region {
   std::array<double,6> opening_m2{};
 };
 
+struct GasProfile {
+  Real3 center{},axis{};
+  double radius{},width{},temperature{};
+  std::string stream;
+  bool equivalence{};
+  std::uint64_t active{};
+  double peak{};
+};
+
 struct Startup {
   double volume_m3{},mass_kg{};
   double density{},enthalpy{},cp{};
@@ -187,6 +196,7 @@ struct Setup {
     std::uint64_t step{};
     double time{},energy{};
   } field;
+  std::optional<GasProfile> profile;
   State initial;
   std::vector<Region> regions;
   Startup startup;
@@ -207,6 +217,8 @@ struct Setup {
 };
 
 using Path=std::filesystem::path;
+void prepare_profile(yyjson_val* spec,const Path& stage,const CartesianMeshSpec& mesh,
+                     Setup& setup,GasMechanism& gas);
 void prepare_initial_field(yyjson_val*,const Path&,const Path&,Setup&);
 void prepare_fuels(Setup& s);
 void prepare_mixtures(Setup& s,const portable::GasIdentity& gas);

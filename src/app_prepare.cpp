@@ -114,7 +114,19 @@ void write_common(const Setup& s,const Path& staging) {
     meta<<'}';
   }
   output_map(meta,s);
-  if(!s.field.digest.empty())
+  if(s.profile) {
+    const auto& p=*s.profile;
+    meta<<R"(,"initial_field":{"type":"profile","sha256":)"<<quote(s.field.digest)
+        <<R"(,"total_energy_j":)"<<s.field.energy<<R"(,"uniform_role":"background")"
+        <<R"(,"stream":)"<<quote(p.stream)
+        <<R"(,"blend":)"<<quote(p.equivalence?"equivalence_ratio":"mass_fraction")
+        <<R"(,"temperature_k":)"<<p.temperature<<R"(,"center_m":)";
+    triple(meta,p.center);
+    meta<<R"(,"axis":)";
+    triple(meta,p.axis);
+    meta<<R"(,"radius_m":)"<<p.radius<<R"(,"width_m":)"<<p.width
+        <<R"(,"active_cells":)"<<p.active<<R"(,"peak_weight":)"<<p.peak<<'}';
+  } else if(!s.field.digest.empty())
     meta<<R"(,"initial_field":{"solver":)"<<quote(s.field.source)
         <<R"(,"input_sha256":)"<<quote(s.field.inputs)<<R"(,"sha256":)"<<quote(s.field.digest)
         <<R"(,"source_step":)"<<s.field.step<<R"(,"source_time_s":)"<<s.field.time
