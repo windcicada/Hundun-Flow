@@ -19,11 +19,7 @@ struct ProjectionFlux {
   double pressure{},speed{};  // Pa, m/s (advective + physical sound)
 
   void carry(Real3 n,double mass,Real3 velocity,double h0,Span<const double> y) noexcept {
-    gas.mass=mass;
-    gas.momentum={mass*velocity.x+pressure*n.x,mass*velocity.y+pressure*n.y,
-                  mass*velocity.z+pressure*n.z};
-    gas.energy=mass*h0;
-    for(std::size_t k=0;k<y.size;++k) gas.species.data[k]=mass*y.data[k];
+    metric::carry(gas,n,pressure,mass,velocity,h0,y);
   }
 };
 
@@ -137,6 +133,15 @@ struct ProjectionFaces {
       return true;
     }
     if(port.kind!=GasPortKind::pressure_outlet) return false;
+    if(zones[z].isentropic) {
+      double derivative{};
+      const double mid=.5*(q.pressure_pa+p[f.p]);
+      if(!isentropic_outlet(gas,port,n,q,u.mid,mid,out.gas,derivative)) return false;
+      out.pressure=port.pressure_pa;
+      out.response={.5*area*derivative,0.};
+      out.speed=std::max({out.speed,-out.gas.left_speed,out.gas.right_speed});
+      return true;
+    }
     // Static pressure controls the face. The pressure projection sets
     // normal speed even if the exterior reference gas is at rest.
     out.pressure=port.pressure_pa;

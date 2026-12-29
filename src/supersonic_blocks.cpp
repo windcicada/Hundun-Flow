@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_blocks_detail.hpp"
 #include "bc_oriented_detail.hpp"
+#include "bc_block_wave_detail.hpp"
 #include "io_output_detail.hpp"
 #include "supersonic_reaction_detail.hpp"
 #include "supersonic_stage_detail.hpp"
@@ -97,7 +98,11 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
       if(tr && !s.slopes.wall(s,*tr,f,n,flux,diffusion)) return false;
     } else {
       const auto port=s.ports.condition(zones[z],z,n);
-      if(!oriented_port(c.gas,port,n,cell,flux,c.control,clock.time_s)) return false;
+      if(zones[z].isentropic) {
+        double derivative{};
+        if(!metric::isentropic_outlet(c.gas.thermo(),port,n,cell,cell.velocity,cell.pressure_pa,
+                                      flux,derivative)) return false;
+      } else if(!oriented_port(c.gas,port,n,cell,flux,c.control,clock.time_s)) return false;
     }
     if(tr && tr->track_energy) tr->power(area,cell,cell,n,1,flux);
     block_inward(report,6+(z<0?zones.size():std::size_t(z)),flux,area,clock.quadrature);

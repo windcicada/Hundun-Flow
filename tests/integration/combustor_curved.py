@@ -6,6 +6,7 @@ cell, with side ordered -i, +i, -j, +j, -k, +k. Coordinates are in metres.
 """
 
 from collections import Counter, defaultdict
+import json
 from math import fsum, sqrt
 from pathlib import Path
 import sys
@@ -145,7 +146,27 @@ def descriptor():
                     [dict(block=0, side="j-", window=[0, 4, 4, 7]), dict(block=2, side="j+")]])
 
 
-def inspect(case, run):
+def chamber(mechanism, reverse):
+    """Use the GRI30 N2 caloric curve and O2 as a backflow tracer."""
+    air = dict(basis="mass", composition={"O2": .23, "N2": .77})
+    streams = dict(gas=dict(basis="mass", composition={"N2": 1.}))
+    initial = dict(stream="gas", temperature_k=800., pressure_pa=101325., velocity_m_s=[0., 0., 0.])
+    feed = dict(stream="gas", temperature_k=800., mass_flow_rate_kg_per_s=2.e-6, direction="normal")
+    back = dict(stream="gas", pressure_pa=101175., temperature_k=800.)
+    if reverse:
+        streams["plenum"] = air
+        back = dict(stream="plenum", pressure_pa=101475., temperature_k=500.)
+    zones = [dict(name="inlet", type="inlet", markers=[-5], state=feed),
+             dict(name="outlet", type="pressure_outlet", response="isentropic", markers=[-7], backflow=back)]
+    return dict(units="SI", solver="density", mesh=dict(decomp="Decomp", cell_masks="Decomp"),
+                mechanism=dict(file=str(mechanism.resolve()), phase="gri30", closure="N2"),
+                initial=initial, streams=streams, boundaries=dict(remainder="slip", zones=zones),
+                chemistry=dict(model="none"), transport=dict(model="inviscid"),
+                run=dict(output="../result", steps=2, max_dt=1.e-8, diagnostics_interval=1,
+                         restart_interval=1, output_interval=1))
+
+
+def inspect(case, run, reverse=False):
     import csv
     from combustor_fields import inventory
 
@@ -175,9 +196,27 @@ def inspect(case, run):
         if face == "inlet":
             assert abs(float(port["net_in_kg_s"])-2.e-6) < 1.e-18
         else:
-            assert float(port["net_in_kg_s"]) < 0.
+            assert float(port["net_in_kg_s"]) * (1 if reverse else -1) > 0.
     start = {r["quantity"]: float(r["initial"]) for r in rows("balance")}
     events = rows("port_exchange")
+    trace = [r for r in events if r["face"] == "outlet"]
+    zone = json.loads((case / "material.json").read_bytes())["boundaries"]["zones"][1]
+    if zone.get("response") == "isentropic":
+        # Small static-pressure jump: u=(p_i-p_b)/(rho_i*c_i). Use
+        # the exterior density on admission. The first step spans only
+        # 0.023 cell acoustic times and must not scale u by the local CFL.
+        rho = 101325. * 28.014 / (8314.46261815324 * 800.)
+        r = 8314.46261815324 * (.23/31.998 + .77/28.014)
+        donor = 101475. / (500. * r) if reverse else rho
+        estimate = expected["area_m2"][-7] * 150. / 568.308142 * donor / rho
+        assert abs(abs(float(trace[0]["mass_kg_s"]))/estimate - 1) < .005
+        for row in trace:
+            mass = float(row["mass_kg_s"])
+            assert abs(float(row["Y_O2_kg_s"])/mass - (.23 if reverse else 0.)) < 1.e-12
+            h0 = float(row["energy_W"])/mass
+            assert abs(h0 - (206509. if reverse else 536777.)) < 10.
+        admitted = fsum(float(r["dt_s"])*float(r["Y_O2_kg_s"]) for r in trace)
+        assert abs(admitted-result["species"]["O2"]["mass_kg"]) < 1.e-23
     final = [result["mass_kg"], *result["momentum_kg_m_s"], result["total_energy_j"]]
     keys = ["mass", "momentum_x", "momentum_y", "momentum_z", "energy"]
     errors = []
@@ -190,10 +229,13 @@ def inspect(case, run):
 
 
 if __name__ == "__main__":
-    import json
-    if sys.argv[1] == "check":
-        inspect(Path(sys.argv[2]), Path(sys.argv[3]))
+    if sys.argv[1] in ("check", "check-reverse"):
+        inspect(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[1] == "check-reverse")
     else:
         root = Path(sys.argv[1])
         generate(root)
         (root / "mesh.json").write_text(json.dumps(descriptor(), indent=2), encoding="utf-8")
+        if len(sys.argv) > 2:
+            for name in ("drain", "admit"):
+                setup = chamber(Path(sys.argv[2]), name == "admit")
+                (root / f"{name}.json").write_text(json.dumps(setup, indent=2), encoding="utf-8")

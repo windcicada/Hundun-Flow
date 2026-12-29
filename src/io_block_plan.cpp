@@ -70,7 +70,12 @@ bool port(Value item,const GasCase& c,metric::Zone& z) {
     if(!z.normal && (!parse_real3(yyjson_obj_get(item,"direction"),p.direction) ||
        std::abs(metric::dot(p.direction,p.direction)-1.)>1.e-12)) return false;
   } else {
-    if(!object_has_exact_keys(item,{"name","markers","type","state","layers"})) return false;
+    if(yyjson_obj_get(item,"response")) {
+      if(type!="pressure_outlet" || string_value(item,"response")!="isentropic" ||
+         !object_has_exact_keys(item,{"name","markers","type","state","layers","response"}))
+        return false;
+      z.isentropic=true;
+    } else if(!object_has_exact_keys(item,{"name","markers","type","state","layers"})) return false;
     if(type=="pressure_outlet") {
       p.kind=GasPortKind::pressure_outlet;
       if(!finite_real(yyjson_obj_get(yyjson_obj_get(item,"state"),"pressure_pa"),p.pressure_pa))

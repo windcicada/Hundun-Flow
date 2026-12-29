@@ -269,6 +269,19 @@ mpiexec -n 3 hundun mesh-info Decomp --cell-masks Decomp
 
 在物理算例 JSON 内使用 `"mesh":{"decomp":"Decomp","cell_masks":"Decomp"}`。在 `boundaries.zones` 中将相应整数赋给流股和压力出口，余面按壁面条件处理。每个分区对应一个 MPI 进程。材料及物理边界由工程输入定义，转换工具只写几何、区域和连接。生成目录供本程序共点分区接口使用，不包含旧程序的重启动、速度历史或完整角区交换资料。
 
+可在源码根目录按下面的步骤复现开口与分区通量核对。将 `$gas` 设为包含 `gri30` 相的机理路径，将 `$bin` 设为已编译程序。第二份输入提高背压，并给出温度和组分不同的回流气体。切换到另一种算法时改 `--solver` 并使用新的输出目录。
+
+```sh
+python3 tests/integration/combustor_curved.py demo "$gas"
+python3 tools/combustor_grid.py demo/mesh.json --output demo/Decomp
+"$bin" prepare demo/drain.json --solver pressure --output demo/flow
+mpiexec -n 3 "$bin" start demo/flow --output demo/run
+PYTHONPATH=tools python3 tests/integration/combustor_curved.py check demo/flow demo/run
+"$bin" prepare demo/admit.json --solver density --output demo/back
+mpiexec -n 3 "$bin" start demo/back --output demo/reverse
+PYTHONPATH=tools python3 tests/integration/combustor_curved.py check-reverse demo/back demo/reverse
+```
+
 ## 读入原分区的曲线网格
 
 对已有 `Decomp/config` 和逐块 `grid_vv.000` 等顶点文件，用与分区数相同的 MPI 进程读取。顶点单位为 m。已有与原生纵向扫描约定相符的二进制 STL 时，表面坐标用 mm，内部为流体。没有浸入固体时可显式指定 `--all-fluid`。
@@ -309,6 +322,8 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 - 给定质量流量时，程序按所选面元在全部分区上的实际面积分摊一次。`normal` 逐面取向内单位法向。指定全局三分量方向时，每张面都须有向内分量。
 - 两种方法都支持给定外部气体状态。入口 `state` 用 `stream`、`temperature_k`、`pressure_pa`、`velocity_m_s`。初始静止的室内气体与来流状态通过特征边界耦合。启动日志中 `reference_kg_s` 由外态折算，实际供量查 `ports.csv`。压力基沿内外各自的等熵线匹配面压力和法向速度，再按流向选用供体的切向速度与组分。仅适用于亚声速特征开口。给定外态不同于指定流量。打开诊断后，`port_exchange.csv` 记录向内质量、全局动量、总能和组分通量的面积积分，包含壁面载荷。密度基按 RK 阶段加权，压力基取本步接受值。核算全域动量时只计一次。
+- 当亚声速静压口需要分辨短时压力波时，在相应的 `pressure_outlet` 区中增加 `"response":"isentropic"`，与 `backflow` 同级。出射特征给出法向速度，`backflow.pressure_pa` 指定静压。出流沿内侧的变比热等熵线确定面温度，回流由外态提供静温、组分和切向速度。压力基在中时刻求响应，密度基在每个 RK 级求响应。面压力只计入一次动量通量，能量随总焓输运。要求入射和供体状态均满足局部亚声速条件。该边界可能反射压力波，不能用作无反射远场、阻塞面或超声速出口。
+- 省略 `response` 时保留原有离散。压力基用中心至面的压力梯度和半步压力冲量投影法速，密度基按特征外推或回流外态求解。突变背压后两者的首个面流量可以相差较大，尤其在时间步远小于单元声程时间时。开口模型随物理输入绑定，恢复时沿用原选项。
 - 可在根对象设置下文的 `initial_profile`。与直角网格共用流股、几何和配气公式，按各区流体格心求温度和组分。初始化日志 `GAS profile` 给出全域覆盖格数、峰值权重、初始质量与总能。热区未覆盖任何湿格会停止。可用[热区跨分区的例子](../tests/integration/combustor_block_diffusion.py)生成算例，参数 `hot` 和 `hot-joined` 对应双区与单区，另给输出目录、带输运数据的甲烷机理和相名。
 - 分子输运与直角网格共用 `transport`。例如 `{"model":"mixture","species_diffusion":"mixture_averaged","turbulent_schmidt":0.7}` 用实际机理输运数据、摩尔分数与压力梯度。统一 Sc 时改用 `"species_diffusion":"constant_schmidt"` 并给正数 `molecular_schmidt`。未选 LES 时 `turbulent_schmidt` 不产生涡扩散。两种选择都计入组分扩散携带的焓。
 - `boundaries.remainder` 可取 `"slip"`，也可在分子输运开启时设为 `{"type":"no_slip"}`（静止绝热）或 `{"type":"no_slip","temperature_k":950}`（静止定温，单位 K）。它适用于所有未被有效开口占据的外壁和内部流固面。定温应在机理温区内。壁面不催化，无组分和质量交换。静止壁功为零。壁面导热进入气体时为正，查 `transport.csv` 的 `heat_W`。它已包含在 `port_exchange.csv` 的 `walls` 行和总能账内。

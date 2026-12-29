@@ -185,6 +185,7 @@ struct MarkerZone {
   Port kind{};
   State state;
   bool normal{};
+  bool isentropic{};
 };
 
 struct BlockInput {

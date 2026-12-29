@@ -80,7 +80,12 @@ void zones(Value obj,Setup& s) {
     const bool inlet=type=="inlet";
     const char* key=inlet?"state":"backflow";
     check((inlet || type=="pressure_outlet") &&
-          only_keys(item,{"name","markers","layers","type",key}),"invalid block port "+z.name);
+          only_keys(item,{"name","markers","layers","type",key,"response"}),"invalid block port "+z.name);
+    if(yyjson_obj_get(item,"response")) {
+      check(!inlet && text(item,"response")=="isentropic",
+            "response=isentropic requires a pressure outlet");
+      z.isentropic=true;
+    }
     if(auto* v=yyjson_obj_get(item,"layers")) {
       check(yyjson_is_uint(v) && (yyjson_get_uint(v)==1 || yyjson_get_uint(v)==2),
             "layers must be 1 or 2");
@@ -185,6 +190,7 @@ void marker_metadata(std::ostream& out,const Setup& s) {
        <<R"(,"layers":)"<<z.layers<<R"(,"markers":[)";
     for(std::size_t i=0;i<z.markers.size();++i) out<<(i?",":"")<<z.markers[i];
     out<<']';
+    if(z.isentropic) out<<R"(,"response":"isentropic")";
     if(z.state.supply) out<<R"(,"target_kg_s":)"<<z.state.supply->rate_kg_s;
     out<<'}';
     first=false;

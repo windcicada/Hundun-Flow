@@ -6,6 +6,58 @@
 
 namespace hundun::detail::metric {
 
+// All quantities refer to one outward unit-area trace. The caller
+// integrates with the physical face area and its own temporal weights.
+inline void carry(GasFlux& f,Real3 n,double p,double mass,Real3 v,double h0,
+                  Span<const double> y) noexcept {
+  f.mass=mass;
+  f.momentum={mass*v.x+p*n.x,mass*v.y+p*n.y,mass*v.z+p*n.z};
+  f.energy=mass*h0;
+  for(std::size_t k=0;k<y.size;++k) f.species.data[k]=mass*y.data[k];
+}
+
+// Fixed static pressure, subsonic on both sides. Follow the outgoing
+// invariant from the incident pressure to the face at frozen entropy and Y.
+// For a projection the incident state is centred in time. Its velocity
+// already includes pressure impulse. Do not apply another gradient here.
+inline bool isentropic_outlet(const ThermodynamicsPlan& gas,const GasPort& port,
+                              Real3 n,const GasFace& base,Real3 velocity,double incident_pa,
+                              GasFlux& flux,double& derivative) noexcept {
+  const double pb=port.pressure_pa;
+  const auto& external=port.reference;
+  if(!(pb>0. && incident_pa>0. && external.pressure_pa>0.)) return false;
+  const double ui=dot(n,velocity);
+  double wave{},c=base.sound_speed,rho=base.density;
+  point::Isentrope<ThermodynamicsPlan> path{gas,base};
+  if(incident_pa!=base.pressure_pa) {
+    if(!path.datum(incident_pa)) return false;
+    wave=path.wave;
+    c=path.sound;
+    rho=incident_pa/(path.r*path.temperature);
+  }
+  if(!(std::abs(ui)<c) || !path.datum(pb)) return false;
+  const double un=ui+(wave-path.wave);
+  const bool out=un>=0.;
+  const auto& donor=out?base:external;
+  const double sound=out?path.sound:external.sound_speed;
+  if(!(std::abs(un)<sound)) return false;
+  const auto v=donor.velocity;
+  const double change=un-dot(v,n);
+  const Real3 flow{v.x+change*n.x,v.y+change*n.y,v.z+change*n.z};
+  // The stored exterior has passed through the conserved-state EOS.
+  // Use the prescribed static pressure with its recovered temperature.
+  const double density=out?pb/(path.r*path.temperature):external.density*(pb/external.pressure_pa);
+  const double h=out?path.enthalpy:
+      (external.energy_density+external.pressure_pa)/external.density-.5*dot(v,v);
+  const double h0=h+.5*dot(flow,flow);
+  carry(flux,n,pb,density*un,flow,h0,donor.fractions);
+  flux.left_speed=std::min(ui-c,un-sound);
+  flux.right_speed=std::max(ui+c,un+sound);
+  // Fixed donor and velocity: d(rho_b*u_b)/dp_inc = rho_b/(rho_inc*c_inc).
+  derivative=density/(rho*c);
+  return derivative>0. && std::isfinite(derivative) && std::isfinite(h0);
+}
+
 struct AcousticTrace {
   GasFace state{};
   double speed{};     // signed outward velocity, m/s
