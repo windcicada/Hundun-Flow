@@ -20,6 +20,20 @@ void add(Real3& v, double w, Real3 u) noexcept {
   v.z+=w*u.z;
 }
 
+// Conserved states only borrow their partial-density storage.
+void copy_state(GasConserved& dst,const GasConserved& src) noexcept {
+  const auto y=dst.species_density;
+  dst=src;
+  dst.species_density=y;
+  if(y.size) std::copy_n(src.species_density.data,y.size,y.data);
+}
+
+double complement(const GasFace& face) noexcept {
+  double sum{};
+  for(std::size_t k=0;k<face.fractions.size;++k) sum+=face.fractions.data[k];
+  return face.density*(1.-sum);
+}
+
 // A lagged convective predictor, followed by a single, conservative mass
 // flux shared by momentum and total enthalpy. The EOS residual is formed
 // after both pressure force and pressure work have acted on the trial.
@@ -33,6 +47,8 @@ struct Acoustic {
   std::size_t n;
   Real3* predictor;
   double *dp, *r, *direction, *image, *normal, *send, *receive;
+  std::vector<double>& packet;
+  Span<double> fractions;
   double dt, theta;
   std::size_t iterations;
   Status status{};
@@ -60,7 +76,7 @@ struct Acoustic {
     return i-k*s+pos*s;
   }
   // A halo slot belongs to exactly one axis, so the normal component is
-  // sufficient for the base momentum and the lagged momentum predictor.
+  // sufficient for the momentum or the predicted mixture velocity.
   template<class F>
   bool share(double* field,F prepare) {
     if(!grid.exchange) return true;
@@ -73,15 +89,15 @@ struct Acoustic {
   }
   // The lower cell owns a face oriented along +d. Send its increments to
   // the upper cell. Physical boundaries are handled only by force().
-  template<std::size_t width,class Flux,class Apply>
-  bool pairs(Flux flux,Apply apply) {
+  template<class Flux,class Apply>
+  bool pairs(std::size_t width,Flux flux,Apply apply) {
     for(unsigned d=0;d<3;++d) {
       if(size[d]==1) continue;
       const double inv=1./component(grid.spacing,d);
       for(std::size_t i=0;i<n;++i) {
         const auto j=near(i,d,1);
         if(i==j) continue;
-        const std::array<double,width> values=flux(i,j,d,inv);
+        const auto& values=flux(i,j,d,inv);
         apply(i,d,-1.,values.data());
         if(j<n) apply(j,d,1.,values.data());
         else std::copy_n(values.data(),width,send+width*row(i,d));
@@ -117,8 +133,50 @@ struct Acoustic {
     e=trace(a.energy_density/a.density,b.energy_density/b.density,c.energy_density/c.density);
     volume=trace(1./a.density,1./b.density,1./c.density);
   }
-  bool predict() {
-    for(std::size_t i=0;i<n;++i) predictor[i]=base[i].momentum_density;
+  // Use one material trace for the mass, all species and total energy.
+  // The closure species has the same finite donor inventory as the others.
+  GasFace material(std::size_t i,std::size_t j,unsigned d,double velocity) {
+    const GasFace line[]{cells[near(i,d,-1)],cells[i],cells[j],cells[near(i,d,2)]};
+    const bool left=velocity>=0.;
+    const auto& donor=line[left?1:2];
+    GasFace face{};
+    const auto cuts=detail::muscl_trace(gas,{{line,4},1,d,component(grid.spacing,d)},left,fractions,face);
+    report.slope_cuts+=cuts;
+    bool fallback=cuts==8 || complement(face)>2.*complement(donor);
+    for(std::size_t k=0;k<fractions.size && !fallback;++k)
+      fallback=face.density*face.fractions.data[k]>2.*donor.density*donor.fractions.data[k];
+    if(fallback) {
+      ++report.first_order_faces;
+      return donor;
+    }
+    return face;
+  }
+  bool predict_mixture() {
+    // Predict density and momentum together. A composition jump at a
+    // common velocity must not create an acceleration in this predictor.
+    for(std::size_t i=0;i<n;++i) r[i]=base[i].density;
+    auto flux=[&](auto i,auto j,unsigned d,double inv) {
+      const double v=.5*(component(cells[i].velocity,d)+component(cells[j].velocity,d));
+      const auto face=material(i,j,d,v);
+      const double q=dt*theta*v*inv*face.density;
+      const auto u=face.velocity;
+      return std::array<double,4>{q,q*u.x,q*u.y,q*u.z};
+    };
+    if(!pairs(4,flux,[&](auto i,unsigned,double sign,const double* f) {
+      r[i]+=sign*f[0];
+      add(predictor[i],sign,{f[1],f[2],f[3]});
+    })) return false;
+    double invalid{};
+    for(std::size_t i=0;i<n;++i) {
+      if(!(r[i]>0. && std::isfinite(r[i]))) {invalid=1.;break;}
+      auto& u=predictor[i];
+      u={u.x/r[i],u.y/r[i],u.z/r[i]};
+      if(!std::isfinite(u.x) || !std::isfinite(u.y) || !std::isfinite(u.z)) {invalid=1.;break;}
+    }
+    if(grid.exchange) status=grid.exchange->maximum(invalid);
+    return status && !invalid;
+  }
+  bool predict_single() {
     if(!share(normal,[&](unsigned d) {
       for(std::size_t i=0;i<n;++i) normal[i]=component(base[i].momentum_density,d);
     })) return false;
@@ -131,9 +189,13 @@ struct Acoustic {
       const double q=dt*theta*m*inv;
       return std::array<double,3>{q*u.x,q*u.y,q*u.z};
     };
-    if(!pairs<3>(flux,[&](auto i,unsigned,double sign,const double* f) {
+    return pairs(3,flux,[&](auto i,unsigned,double sign,const double* f) {
       add(predictor[i],sign,{f[0],f[1],f[2]});
-    })) return false;
+    });
+  }
+  bool predict() {
+    for(std::size_t i=0;i<n;++i) predictor[i]=base[i].momentum_density;
+    if(!(fractions.size?predict_mixture():predict_single())) return false;
     return share(normal,[&](unsigned d) {
       for(std::size_t i=0;i<n;++i) normal[i]=component(predictor[i],d);
     });
@@ -157,21 +219,53 @@ struct Acoustic {
     if(!share(dp,[](unsigned){})) return invalid;
     report.surfaces={};
     std::fill(report.boundary_change.begin(),report.boundary_change.end(),0.);
-    std::copy_n(base,n,trial);
-    auto flux=[&](auto i,auto j,unsigned d,double inv){
+    const auto ns=fractions.size;
+    // The residual vector is free until recovery. Use it to transport
+    // the balance species, including an exactly empty incoming stream.
+    for(std::size_t i=0;i<n;++i) {
+      copy_state(trial[i],base[i]);
+      if(ns) r[i]=complement(cells[i]);
+    }
+    auto flux=[&](auto i,auto j,unsigned d,double inv)->const std::vector<double>& {
       const double delta=(cells[j].pressure_pa-cells[i].pressure_pa)+theta*(dp[j]-dp[i]);
       const double p=cells[i].pressure_pa+theta*dp[i]+.5*delta;
       const double right=j<n?component(predictor[j],d):normal[j];
-      const double m=.5*(component(predictor[i],d)+right)-theta*dt*inv*delta;
-      Real3 u;
-      double e,v;
-      convected(i,j,d,m,u,e,v);
-      const double q=dt*inv*m;
+      const double predicted=.5*(component(predictor[i],d)+right);
+      const double correction=theta*dt*inv*delta;
+      if(ns) {
+        // Pressure work uses the same volume flux as every partial
+        // density. The closure occupies slot zero of the MPI packet.
+        const double v=predicted-2.*correction/(cells[i].density+cells[j].density);
+        const auto face=material(i,j,d,v);
+        const double volume=dt*inv*v;
+        const double q=volume*face.density;
+        packet[0]=volume*complement(face);
+        packet[1]=q*face.velocity.x;
+        packet[2]=q*face.velocity.y;
+        packet[3]=q*face.velocity.z;
+        packet[4]=volume*(face.energy_density+p);
+        for(std::size_t k=0;k<ns;++k) packet[6+k]=q*face.fractions.data[k];
+      } else {
+        const double m=predicted-correction;
+        Real3 u;
+        double e,v;
+        convected(i,j,d,m,u,e,v);
+        const double q=dt*inv*m;
+        packet[0]=q;
+        packet[1]=q*u.x;
+        packet[2]=q*u.y;
+        packet[3]=q*u.z;
+        packet[4]=q*(e+p*v);
+      }
+      packet[5]=dt*inv*p;
       if(j>=n) ++report.shared_faces;
-      return std::array<double,6>{q,q*u.x,q*u.y,q*u.z,q*(e+p*v),dt*inv*p};
+      return packet;
     };
-    if(!pairs<6>(flux,[&](auto i,unsigned d,double sign,const double* f) {
-      trial[i].density+=sign*f[0];
+    if(!pairs(6+ns,flux,[&](auto i,unsigned d,double sign,const double* f) {
+      if(ns) {
+        r[i]+=sign*f[0];
+        for(std::size_t k=0;k<ns;++k) trial[i].species_density.data[k]+=sign*f[6+k];
+      } else trial[i].density+=sign*f[0];
       trial[i].energy_density+=sign*f[4];
       add(trial[i].momentum_density,sign,{f[1],f[2],f[3]});
       axis(trial[i].momentum_density,d)+=sign*f[5];
@@ -185,6 +279,14 @@ struct Acoustic {
     double norm{};
     for(std::size_t i=0;i<n;++i) {
       GasRecovery q{};
+      if(ns) {
+        if(!(r[i]>=0.)) {norm=invalid;break;}
+        detail::point::FractionSum total{};
+        for(std::size_t k=0;k<ns;++k) total.add(trial[i].species_density.data[k]);
+        total.add(r[i]);
+        trial[i].density=total.value();
+        q.primitive.fractions=fractions;
+      }
       // A local EOS failure must still join the global rejection decision.
       if(!gas.recover(trial[i],q,cells[i].temperature_k)) {norm=invalid;break;}
       r[i]=(q.primitive.pressure_pa-cells[i].pressure_pa)-dp[i];
@@ -271,6 +373,10 @@ Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,GasCont
                             Span<GasConserved> state,double cap,double wave,GasStepReport& report) {
   const auto n=state.size;
   const auto count=grid.exchange?grid.exchange->storage():n;
+  const auto ns=gas.thermo().independent_species_count();
+  // A single face or inversion uses this slot at a time. Neither the
+  // start-of-step fractions nor the caller's arrays are scratch storage.
+  const Span<double> fractions{ns?species_.data()+(2*n+count)*ns:nullptr,ns};
   double advective{};
   const auto h=grid.spacing;
   for(std::size_t i=0;i<n;++i) {
@@ -297,12 +403,12 @@ Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,GasCont
     auto* work=rates_.data();
     Acoustic job{gas,grid,faces_.data(),state.data,trial_.data(),report,n,
                  predictor_.data(),work,work+count,work+2*count,work+3*count,work+4*count,
-                 outgoing_.data(),incoming_.data(),dt,theta,iterations};
+                 outgoing_.data(),incoming_.data(),boundary_,fractions,dt,theta,iterations};
     if(job.solve()) {
       for(std::size_t i=0;i<n;++i) {
         const double rate=(trial_[i].density-state.data[i].density)/dt;
         report.mass_residual+=rate*rate*h.x*h.y*h.z;
-        state.data[i]=trial_[i];
+        copy_state(state.data[i],trial_[i]);
       }
       // residual() has just accepted these physical wall impulses.
       // It clears its trial surfaces on every update and every retry.
