@@ -81,7 +81,7 @@ def export(case, run, step, output):
             if any(np.any(a <= 0.) for a in (p, temp, rho)) or np.max(q["sum_y_error"]) > 1.e-12:
                 raise ValueError("invalid thermodynamic state")
             e = (rho * (q["enthalpy_j_kg"] + .5*np.sum(u*u, axis=1)) - p
-                 if meta["solver"] == "pressure" else q["total_energy_j_m3"])
+                 if "enthalpy_j_kg" in q else q["total_energy_j_m3"])
             records[loc, 0] = p
             records[loc, 1] = temp
             records[loc, 2:5] = u

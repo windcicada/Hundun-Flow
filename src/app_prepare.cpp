@@ -63,6 +63,8 @@ void write_common(const Setup& s,const Path& staging) {
   if(s.gas.mixing_c_z)
     meta<<R"(,"reactor":"constant_volume","mixing":{"c_z":)"<<*s.gas.mixing_c_z<<'}';
   if(s.teno()) meta<<R"(,"density":{"scheme":"teno","solver":"supersonic"})";
+  if(s.layer_pressure)
+    meta<<R"(,"pressure":{"scheme":"muscl","time_integrator":"gkc"})";
   if(s.block_pressure()) {
     meta<<R"(,"pressure":{"scheme":"pressure_correction")";
     if(s.blocks->time!=PressureTime::projected)

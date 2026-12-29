@@ -180,7 +180,7 @@ fs::path prepared_checkpoint(const fs::path& previous,bool generations,
   return found;
 }
 
-// Storage and method are independent on curvilinear blocks.
+// Storage and method are independent on blocks and AMReX hierarchies.
 const char* prepared_solver(const fs::path& root,bool generations) {
   if(generations) return "pressure";
   Document doc{yyjson_read_file((root/"material.json").string().c_str(),0,nullptr,nullptr)};

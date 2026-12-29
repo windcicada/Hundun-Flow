@@ -16,10 +16,13 @@ def table(path):
         return list(csv.DictReader(data))
 
 
-def run(exe, work, mechanism, launcher):
+def run(exe, work, mechanism, launcher, solver="density"):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
-    deck = inputs("density", "hydrogen.yaml")
+    deck = inputs(solver, "hydrogen.yaml")
+    if solver == "pressure":
+        deck["pressure"] = dict(time_integrator="gkc")
+        deck["run"]["diagnostics_interval"] = 1
     deck["mesh"] = dict(cells=[32, 4, 4], length_m=[.032, .004, .004])
     deck["initial_regions"] = [dict(lo_m=[.016, 0, 0], hi_m=[.020, .004, .004],
                                     stream="air", temperature_k=1000.)]
@@ -38,18 +41,29 @@ def run(exe, work, mechanism, launcher):
             subprocess.run([launcher, "-n", "2", str(exe), *args], cwd=work,
                            check=True, stdout=log, stderr=subprocess.STDOUT)
 
-    launch("direct", "start", "setup.json", "--case", "density")
-    native = json.loads((work / "density/supersonic.json").read_text())["amr"]
+    launch("direct", "start", "setup.json", "--case", solver)
+    prepared = json.loads((work / solver / "supersonic.json").read_text())
+    if solver == "pressure":
+        assert prepared["solver"] == "pressure" and prepared["time_integrator"] == "gkc"
+        assert prepared["chemistry"]["model"] == "constant_volume"
+    native = prepared["amr"]
     assert native["adapt"] == adapt
     assert native["fine"] == [dict(lower=[a, 0, 0], upper=[b, 4, 4], keep=True)
                               for a, b in strips]
     # At start each parent has eight children. Don't pay twice for the overlap.
     assert "fine_cells=768 " in (work / "direct.log").read_text()
-    live = work / "density-out"
+    live = work / (solver + "-out")
     resumed = work / "continued"
-    launch("resume", "run", "density", "--restart", "density-out/Restart/s4",
+    launch("resume", "run", solver, "--restart", f"{solver}-out/Restart/s4",
            "--output", "continued", "--steps", "4", "--max-dt", "8e-8",
-           "--output-interval", "4", "--restart-interval", "4")
+           "--output-interval", "4", "--restart-interval", "4",
+           *(["--diagnostics-interval", "1"] if solver == "pressure" else []))
+    if solver == "pressure":
+        full = table(live / "pressure.csv")
+        assert len(full) == 8 and full[4:] == table(resumed / "pressure.csv")
+        assert all(float(row["eos_relative"]) <= 2.e-12 for row in full)
+        assert all(abs(float(row["error"])) < 1.e-15 for row in table(live / "balance.csv"))
+        assert sum(int(row["active_half_steps"]) for row in table(live / "chemistry.csv")) > 0
     first = table(live / "regrid.csv")
     second = table(resumed / "regrid.csv")
     assert [int(r["step"]) for r in first] == list(range(9))
@@ -86,5 +100,6 @@ if __name__ == "__main__":
     parser.add_argument("work", type=Path)
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
+    parser.add_argument("--solver", choices=("pressure", "density"), default="density")
     args = parser.parse_args()
-    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher)
+    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.solver)

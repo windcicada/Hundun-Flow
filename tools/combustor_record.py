@@ -4,6 +4,12 @@ import hashlib
 import json
 
 
+def enthalpy_state(meta):
+    """Block and AMReX pressure solvers both use conservative total energy."""
+    return (meta["solver"] == "pressure" and meta["grid"].get("type") != "grid_vv"
+            and meta.get("field_output") != "amr_view")
+
+
 def digest(path):
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -123,7 +129,7 @@ def check_inputs(case, meta, folders):
         other.add("walls.d")
     if any(p.get("internal") for p in meta.get("inlet_patches", [])):
         other.add("inlets.d")
-    if meta["solver"] == "pressure" and not blocks:
+    if enthalpy_state(meta):
         other.update(("case.json", "thermophysics.d"))
     else:
         other.add("supersonic.json")
@@ -135,4 +141,10 @@ def check_inputs(case, meta, folders):
         raise ValueError("prepared physical files differ from case_inputs.json")
     if blocks:
         check_blocks(case, meta)
+    elif meta.get("field_output") == "amr_view" and meta["solver"] == "pressure":
+        deck = json.loads((case / "supersonic.json").read_text())
+        if (deck.get("solver") != "pressure" or not deck.get("amr")
+                or deck.get("scheme") != "muscl" or deck.get("time_integrator") != "gkc"
+                or meta.get("pressure") != {"scheme": "muscl", "time_integrator": "gkc"}):
+            raise ValueError("AMR pressure integrator differs from prepared material")
     return "unrecorded" if missing else "matched"

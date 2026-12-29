@@ -322,7 +322,13 @@ void gas_models(Value root,Setup& s) {
   // Block pressure settings are parsed with the mesh. Only the old
   // Cartesian deck carries a separate transport model under pressure.
   auto* p=s.blocks?nullptr:yyjson_obj_get(root,"pressure");
+  if(!s.blocks && yyjson_obj_get(root,"amr") && p && yyjson_obj_get(p,"time_integrator")) {
+    require(object_has_exact_keys(p,{"time_integrator"}) && string_value(p,"time_integrator")=="gkc",
+            "AMR pressure integration requires gkc");
+    p=nullptr; // Shared transport applies to either solver on this mesh.
+  }
   auto* shared=yyjson_obj_get(root,"transport");
+  if(s.layer_pressure) require(shared,"AMR pressure requires the common transport model");
   if(s.blocks) require(shared,"choose inviscid or mixture transport on a block grid");
   if(s.blocks && label(shared,"model")=="inviscid") {
     require(object_has_exact_keys(shared,{"model"}),"inviscid gas has no species diffusion");
@@ -660,6 +666,12 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
     startup(s,gas);
     return s;
   }
+  if(s.pressure_based && yyjson_obj_get(root,"amr")) {
+    auto* control=yyjson_obj_get(root,"pressure");
+    require(control && string_value(control,"time_integrator")=="gkc",
+            "select pressure.time_integrator=gkc for CPU AMReX pressure");
+    s.layer_pressure=true;
+  }
   require(!yyjson_obj_get(root,"pdf"),"top-level pdf requires a block mesh");
   require(!yyjson_obj_get(root,"reconstruction"),"reconstruction requires a partitioned block mesh");
   CartesianMeshSpec mesh;
@@ -708,8 +720,8 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   if(s.spray && !s.spray->fixed) h.block_cells=s.spray->block_cells;
   if(auto* amr=yyjson_obj_get(root,"amr")) {
     require(!s.spray || !s.spray->fixed,"a fixed spray cannot use AMR");
-    require(!s.pressure_based && s.axes_digest.empty() && only_keys(amr,{"block_cells","fine","adapt"}),
-            "AMReX requires the density solver on a uniform grid");
+    require(s.axes_digest.empty() && only_keys(amr,{"block_cells","fine","adapt"}),
+            "AMReX requires a uniform grid and supported refinement options");
     const auto block=count(amr,"block_cells");
     require(block>=4 && block<=INT32_MAX,"invalid AMReX block size");
     if(auto* liquid=yyjson_obj_get(root,"spray"); liquid && yyjson_obj_get(liquid,"block_cells"))

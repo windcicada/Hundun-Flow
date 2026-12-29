@@ -18,10 +18,10 @@ import numpy as np
 
 if __package__:
     from . import combustor_decomp as blocks
-    from .combustor_record import check_inputs, inlet_windows
+    from .combustor_record import check_inputs, enthalpy_state, inlet_windows
 else:
     import combustor_decomp as blocks
-    from combustor_record import check_inputs, inlet_windows
+    from combustor_record import check_inputs, enthalpy_state, inlet_windows
 
 
 def axes(case, grid):
@@ -495,7 +495,8 @@ def port_flows(run, step, time, meta, nodes, fluid=None, case=None):
         sample = "pressure_step" if meta["solver"] == "pressure" else "rk_mean"
     else:
         bounds, expected = _cartesian_ports(case, meta, nodes, fluid)
-        sample = "committed" if meta["solver"] == "pressure" else "rk_mean"
+        sample = "rk_mean" if meta["solver"] == "density" else (
+            "committed" if enthalpy_state(meta) else "pressure_step")
     entries = []
     scale = max((x[0] for x in expected.values() if x[0] is not None), default=0.)
     dt = None
@@ -753,7 +754,7 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
     if spray_run is not None:
         if "spray" not in meta:
             raise ValueError("no liquid in this case")
-        ranks = len(paths) if meta.get("field_output") == "visit" or meta["solver"] == "pressure" else None
+        ranks = len(paths) if meta.get("field_output") == "visit" or enthalpy_state(meta) else None
         numbered = meta["spray"].get("number_distributions", ())
         spray = summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"],
                                                    ranks, numbered)

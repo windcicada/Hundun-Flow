@@ -205,11 +205,11 @@ struct BlockInput {
 
 struct Setup {
   std::optional<BlockInput> blocks;
-  bool pressure_based{};
+  bool pressure_based{},layer_pressure{};
   std::string density_scheme{"muscl"};
   std::string pdf;
   bool teno() const noexcept { return !pressure_based && density_scheme=="teno"; }
-  bool enthalpy_state() const noexcept { return pressure_based && !blocks; }
+  bool enthalpy_state() const noexcept { return pressure_based && !blocks && !layer_pressure; }
   bool block_pressure() const noexcept { return pressure_based && blocks.has_value(); }
   GasModels gas;
   FuelSources fuels;

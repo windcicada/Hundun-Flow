@@ -5,9 +5,9 @@ import math
 
 
 if __package__:
-    from .combustor_record import inlet_fuels
+    from .combustor_record import enthalpy_state, inlet_fuels
 else:
-    from combustor_record import inlet_fuels
+    from combustor_record import enthalpy_state, inlet_fuels
 
 
 COLUMNS = ("net_transport_kg", "phase_kg", "reaction_kg")
@@ -22,7 +22,7 @@ def _amounts(path, meta, start, end, begin_time, end_time):
     names = meta["species"]
     if meta["solver"] == "pressure":
         sample = "cn_be"
-        if meta["grid"].get("type") == "grid_vv":
+        if not enthalpy_state(meta):
             sample = "pressure_transport" if meta.get("chemistry") == "none" else "strang_cv"
     else:
         sample = "rk_transport" if meta.get("chemistry") == "none" else "strang_cv"
@@ -250,7 +250,7 @@ def wall_heat(run, meta, step, time, ports):
             raise ValueError(f"need a stationary wall exchange at {side}")
         add(side, time, dt, wall["exchange"]["energy_W"])
 
-    if meta["solver"] == "pressure":
+    if enthalpy_state(meta):
         sample = "energy_equation"
         with (run / "diagnostics.jsonl").open(encoding="utf-8") as file:
             for line in file:
@@ -271,7 +271,7 @@ def wall_heat(run, meta, step, time, ports):
                     add(side, item["time"], payload["dt"], heat[side])
     elif meta.get("field_output") == "amr_view":
         # AMR transport.csv contains level totals, not one record per side.
-        sample = "rk_mean"
+        sample = ports["sample"]
     else:
         sample = "rk_mean"
         with (run / "transport.csv").open(newline="", encoding="utf-8") as file:
@@ -287,7 +287,7 @@ def wall_heat(run, meta, step, time, ports):
                         raise ValueError(f"ambiguous solid heat at step {step}")
                     integrated[side] = float(row["heat_W"])
     if regions:
-        expected = {"internal"} if meta["solver"] == "pressure" else {
+        expected = {"internal"} if enthalpy_state(meta) else {
             "solid_" + side for side in meta["boundaries"]}
         if (set(integrated) != expected
                 or not math.isclose(math.fsum(integrated.values()), internal, rel_tol=0.,

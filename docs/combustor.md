@@ -1113,7 +1113,9 @@ python3 tools/combustor_export.py density density-out chamber.vtr --output field
 
 ### 工程输入中的局部加密
 
-密度基在均匀直角网格上使用 `HUNDUN_ENABLE_AMREX=ON` 的 CPU 构建。在根对象中给出 `amr`。仅设 `block_cells` 时使用单层多块。仅增设 `fine` 盒时使用固定的 2∶1 加密区。两角以米为单位，须落在基础网格面上。动态加密由 `adapt` 开启，可以单独使用，也可以一起指定初始细区。
+均匀直角层级使用 `HUNDUN_ENABLE_AMREX=ON` 的 CPU 构建。共用工程输入选择压力基时，给出共享的 `transport`、`amr` 和 `"pressure":{"time_integrator":"gkc"}`。另选 `--solver density` 可使用同一物理输入做显式对照。两种算法都生成 `supersonic.json`，反应打开时均使用定容反应器和两个化学半步。层级压力沿用总能和各物种的守恒状态，输出端口的采样标签为 `pressure_step`。它与使用焓方程的固定直角压力算例有独立的存档格式。详见[层级压力](#amr-pressure)。
+
+在根对象中给出 `amr`。仅设 `block_cells` 时使用单层多块。仅增设 `fine` 盒时使用固定的 2∶1 加密区。两角以米为单位，须落在基础网格面上。动态加密由 `adapt` 开启，可以单独使用，也可以一起指定初始细区。
 
 ```json
 {
@@ -1130,7 +1132,7 @@ python3 tools/combustor_export.py density density-out chamber.vtr --output field
 }
 ```
 
-示例取自[双进程反应流道](../tests/integration/combustor_adapt.py)。在初始时和每隔 `interval` 个接受步重新标记。加密与粗化阈值须满足 `refine > coarsen > 0`，`hold` 指保留的标记周期数。加密时块长须为不小于 4 的偶数。可选的 `species_scale` 使用反应机理中的物种名和参考质量分数。具体判据见[原生网格标记](schemes.md)。
+示例取自[双进程反应流道](../tests/integration/combustor_adapt.py)，运行脚本时可选 `--solver pressure`，默认做密度基对照。在初始时和每隔 `interval` 个接受步重新标记。加密与粗化阈值须满足 `refine > coarsen > 0`，`hold` 指保留的标记周期数。加密时块长须为不小于 4 的偶数。可选的 `species_scale` 使用反应机理中的物种名和参考质量分数。具体判据见[原生网格标记](schemes.md)。
 
 可给 `fine` 一个盒或一组盒。各盒边界取基础网格面坐标，单位为 m。初始细区取并集，重叠处只计算一次。上例前两盒相交，第三盒单独覆盖出口，三者之间仍可保留粗网格。原生文件以 `lower` 和 `upper` 表示对应的基网格下标，含下界、不含上界。固定分层省略 `adapt` 和 `keep`。原生薄孔板测量仍限单盒。
 
@@ -1336,7 +1338,7 @@ mpiexec -n 2 hundun resume pressure --from pressure-out --output pressure-next -
 mpiexec -n 2 hundun resume density --from density-out --output density-next --steps 1
 ```
 
-直角网格压力基使用 `Restart/current` 记录的有效代次。共点曲线分区两种算法、固定网格密度基和 AMR 默认选择编号最大的 `Restart/sN` 并核对提交清单。对这类编号存档，可在 `resume` 增加 `--from-step N` 直接选择原运行目录的 `Restart/sN`，`--steps` 仍表示新增步数。原生读档器继续检查清单、算例身份和分区数据。存档间隔大于 1 时，最后可续算步可能早于运行终点。程序在日志中打印检查点路径，找不到存档或原生读档失败会返回错误。恢复时保留步长上限、输出和存档间隔，忽略旧初态和旧计算终止条件。
+固定直角焓方程压力基使用 `Restart/current` 记录的有效代次。共点曲线分区两种算法、固定网格密度基和 AMR 默认选择编号最大的 `Restart/sN` 并核对提交清单。对这类编号存档，可在 `resume` 增加 `--from-step N` 直接选择原运行目录的 `Restart/sN`，`--steps` 仍表示新增步数。原生读档器继续检查清单、算例身份和分区数据。存档间隔大于 1 时，最后可续算步可能早于运行终点。程序在日志中打印检查点路径，找不到存档或原生读档失败会返回错误。恢复时保留步长上限、输出和存档间隔，忽略旧初态和旧计算终止条件。
 
 需要直接指定原生路径或传入底层参数时，仍可在准备目录中另写 `resume.json`。底层 `run` 允许覆盖求解参数，不签发准备目录的输入记录。跨运行目录验账时请用 `start` 和 `resume`。例如从压力基已有的最近存档再走一步，使用独立输出目录。
 
@@ -1585,7 +1587,7 @@ T、ρₗ、P 分别以 K、kg/m³、Pa 计。系数按相应单位填写。材�
 
 每个喷射器具有唯一的 `id`，未满一包的质量和下一包序号随检查点恢复。示例在两个 10⁻⁷ s 的接受步中应累计喷入 1 包和 3 包，待喷余额依次为 3×10⁻¹³ kg 和 1×10⁻¹³ kg。液滴包数不等于物理液滴数。最大本地包数按分区设置。两端的气膜模型都读取 `minimum_substep_s`、`maximum_substep_s` 和 `relative_tolerance`。固定网格另读 `maximum_local_segments`，AMR 另读 `block_cells` 和 `max_cfl`（至多 0.5）。
 
-密度基单层 AMReX 原始场为 `plt步号`。运行以下命令生成独立 VisIt 目录，再用同一个气相读取脚本。投影仅供分析，续算必须用原生 `Restart`。
+压力基和密度基的 AMReX 原始场均为 `plt步号`。运行以下命令生成独立 VisIt 目录，再用同一个气相读取脚本。投影仅供分析，续算必须用原生 `Restart`。
 
 ```bash
 mpiexec -n 2 amr_view density density-view density-out/plt1 density-out/plt2
