@@ -449,6 +449,18 @@ Status compile_graph(const ProductFields &fields, std::uint8_t ghosts,
     declarations.push_back({{field, StateVisibility::workspace}, 0U, false});
   for (FieldId field : fields.coupled_total_species_sources)
     declarations.push_back({{field, StateVisibility::workspace}, 0U, false});
+  const FieldAccessSpec base_lambda{fields.molecular_conductivity.value_or(0U),
+                                    StateVisibility::workspace};
+  if (fields.molecular_conductivity)
+    declarations.push_back({base_lambda, 0U, false});
+  // A refresh replaces both live coefficients. Only the immutable
+  // molecular value from the thermodynamics stage is carried through.
+  const auto update_heat = [&](std::vector<FieldAccessSpec>& reads,
+                               std::vector<FieldAccessSpec>& writes) {
+    if (!fields.molecular_conductivity) return;
+    reads.insert(reads.end(), {base_lambda, work_cp, work_lambda, work_lambda_cp});
+    writes.insert(writes.end(), {work_lambda, work_lambda_cp});
+  };
   ExecutionGraphCompiler compiler;
   Status status = compiler.configure({declarations.data(), declarations.size()});
   if (!status) return status;
@@ -564,11 +576,13 @@ Status compile_graph(const ProductFields &fields, std::uint8_t ghosts,
     thermo_reads.push_back({scalar, StateVisibility::trial});
     thermo_ghosts.push_back({scalar, StateVisibility::trial});
   }
+  std::vector<FieldAccessSpec> thermo_writes{
+      trial_rho, trial_pi, trial_t, trial_mu, trial_mu_eff, work_lambda,
+      work_cp, work_drho_dp, work_drho_dh, work_lambda_cp};
+  if (fields.molecular_conductivity) thermo_writes.push_back(base_lambda);
   if (status)
     status = register_mutating(
-        15U, std::move(thermo_reads),
-        {trial_rho, trial_pi, trial_t, trial_mu, trial_mu_eff, work_lambda,
-         work_cp, work_drho_dp, work_drho_dh, work_lambda_cp},
+        15U, std::move(thermo_reads), std::move(thermo_writes),
         std::move(thermo_ghosts),
         {6U, thermo_halo_bytes, 0U, 0U, 0U, 0U, 0U}, true);
   if (status) {
@@ -578,11 +592,12 @@ Status compile_graph(const ProductFields &fields, std::uint8_t ghosts,
         0U, 0U, 1U, 0U, 0U};
     if (!add_live_thermal_halo_budget(turbulence_resources, 1U))
       return {StatusCode::invalid_plan, kProductAnalysis};
+    std::vector<FieldAccessSpec> reads{trial_rho, trial_u, trial_mu, trial_mu_eff,
+                                       accepted_rho, accepted_u, work_h_by_a};
+    std::vector<FieldAccessSpec> writes{trial_grad, trial_mu_eff, work_h_by_a};
+    update_heat(reads, writes);
     status = register_mutating(
-        20U,
-        {trial_rho, trial_u, trial_mu, trial_mu_eff, accepted_rho,
-         accepted_u, work_h_by_a},
-        {trial_grad, trial_mu_eff, work_h_by_a}, {trial_u, work_h_by_a},
+        20U, std::move(reads), std::move(writes), {trial_u, work_h_by_a},
         turbulence_resources, false);
   }
   if (status) {
@@ -714,6 +729,7 @@ Status compile_graph(const ProductFields &fields, std::uint8_t ghosts,
       for (FieldId species : fields.pressure_energy_candidate_species)
         reads.push_back({species, StateVisibility::workspace});
     }
+    update_heat(reads, writes);
     const std::array ghost_fields{trial_rho, work_r_au, work_h_by_a,
                                   work_pressure_gradient};
     // The pressure reconstruction consumes the Cartesian convection reach,
@@ -738,6 +754,8 @@ Status compile_graph(const ProductFields &fields, std::uint8_t ghosts,
         work_h_by_a, work_pressure_gradient, work_pressure_correction,
         work_drho_dp, work_drho_dh,
         work_pressure_energy_e_p, work_pressure_energy_e_h};
+    if (fields.molecular_conductivity)
+      invalidates.insert(invalidates.end(), {work_lambda, work_lambda_cp});
     if (id == 50U) {
       invalidates.push_back(work_pressure_diagonal);
       invalidates.push_back(work_pressure_rhs);
@@ -817,6 +835,10 @@ Status compile_graph(const ProductFields &fields, std::uint8_t ghosts,
         trial_mu_eff, work_lambda, work_predictor_n};
     std::vector<FieldAccessSpec> writes{
         trial_h_rate, work_predictor_n, work_scalar_diffusivity};
+    if (fields.molecular_conductivity) {
+      reads.insert(reads.end(), {base_lambda, work_cp, work_lambda_cp});
+      writes.insert(writes.end(), {work_lambda, work_lambda_cp});
+    }
     if (!fields.coupled_species_sources.empty()) {
       reads.push_back({fields.coupled_mass_source, StateVisibility::workspace});
       reads.push_back(
@@ -854,6 +876,8 @@ Status compile_graph(const ProductFields &fields, std::uint8_t ghosts,
     force.ghosts = {ghosts_force.data(), ghosts_force.size()};
     force.ghost_widths = {widths.data(), widths.size()};
     std::vector<FieldAccessSpec> force_invalidates{work_predictor_n};
+    if (fields.molecular_conductivity)
+      force_invalidates.insert(force_invalidates.end(), {work_lambda, work_lambda_cp});
     for (FieldId field : fields.esf_fields)
       force_invalidates.push_back({field, StateVisibility::trial});
     force.invalidates = {force_invalidates.data(), force_invalidates.size()};

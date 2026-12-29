@@ -180,7 +180,9 @@ Status compile_on_root(const fs::path& case_root, int rank,
         yyjson_arr_size(transported_scalars) > kTransportedScalarLimit ||
         (turbulence != nullptr &&
          !object_has_exact_keys(turbulence, {"model"}) &&
-         !object_has_exact_keys(turbulence, {"model", "coefficient"}))) {
+         !object_has_exact_keys(turbulence, {"model", "coefficient"}) &&
+         !object_has_exact_keys(turbulence, {"model", "turbulent_prandtl"}) &&
+         !object_has_exact_keys(turbulence, {"model", "coefficient", "turbulent_prandtl"}))) {
       return invalid_case(detail_json_schema);
     }
 
@@ -216,6 +218,10 @@ Status compile_on_root(const fs::path& case_root, int rank,
     if (yyjson_obj_get(flow,"thermodynamic_pressure_pa") &&
         (!finite_real(yyjson_obj_get(flow,"thermodynamic_pressure_pa"),fixed_pressure_pa) ||
          fixed_pressure_pa <= 0 || model.pressure_reference != PressureReferenceKind::boundary_absolute))
+      return invalid_case(detail_json_value);
+    if (turbulence && yyjson_obj_get(turbulence, "turbulent_prandtl") &&
+        !finite_real(yyjson_obj_get(turbulence, "turbulent_prandtl"),
+                     model.turbulent_prandtl.emplace()))
       return invalid_case(detail_json_value);
     if (!turbulence_options(turbulence, model.turbulence,
                             model.smagorinsky_coefficient, true))
@@ -523,6 +529,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
       auto& spec = model.thermophysics;
       const auto material=read_case_material(root_descriptor.get(),canonical_root,rank,thermo_data,model);
       if (!material) return material;
+      if (!detail::valid_gas_prandtl(model)) return invalid_case(detail_json_value);
       if (model.gas_material && total_reference_count>=detail::kMaxReferencedFiles)
         return invalid_case(detail_reference_count);
       spec.data_file = std::move(relative);
@@ -551,6 +558,10 @@ Status compile_on_root(const fs::path& case_root, int rank,
     hash.integer(case_id::encode(model.turbulence));
     if (model.turbulence == TurbulenceKind::smagorinsky)
       hash.real(model.smagorinsky_coefficient);
+    if (model.turbulent_prandtl) {
+      hash.text("gas-turbulent-prandtl");
+      hash.real(*model.turbulent_prandtl);
+    }
     hash.integer(case_id::encode(model.pressure_reference));
     hash_transported_scalars(hash, model.transported_scalars);
     for (const BoundaryFaceSpec& face :

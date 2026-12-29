@@ -53,9 +53,11 @@ inline void turbulence(std::ostream& out,const Setup& setup,bool ratios) {
   out<<R"({"model":)"<<quote(turbulence_name(t.kind));
   if(t.kind==TurbulenceKind::smagorinsky)
     out<<R"(,"coefficient":)"<<t.smagorinsky_coefficient;
-  if(ratios && t.kind!=TurbulenceKind::none)
-    out<<R"(,"turbulent_schmidt":)"<<t.turbulent_schmidt
-       <<R"(,"turbulent_prandtl":)"<<t.turbulent_prandtl;
+  if(t.kind!=TurbulenceKind::none) {
+    // The pressure deck assigns Schmidt numbers to individual scalars.
+    if(ratios) out<<R"(,"turbulent_schmidt":)"<<t.turbulent_schmidt;
+    out<<R"(,"turbulent_prandtl":)"<<t.turbulent_prandtl;
+  }
   out<<'}';
 }
 

@@ -333,7 +333,12 @@ Status serialize_model(const ValidatedModel& model,
         model.solver.pressure.algorithm != LinearAlgorithm::fgmres ||
         model.solver.pressure.mg_correction_scaling !=
             MgCorrectionScaling::residual_minimizing;
+    if (!detail::valid_gas_prandtl(model)) return invalid_case(detail_wire);
     WireWriter writer;
+    if (model.turbulent_prandtl) {
+      writer.byte(kHeatWireVersion);
+      writer.real(*model.turbulent_prandtl);
+    }
     const bool source=model.thermophysics.species.front().source_cp_over_r.has_value();
     for (const auto& item:model.thermophysics.species)
       if (source!=item.source_cp_over_r.has_value()) return invalid_case(detail_wire);

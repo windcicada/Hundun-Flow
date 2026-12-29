@@ -308,10 +308,15 @@ void gas_models(Value root,Setup& s) {
   }
   if(auto* obj=yyjson_obj_get(root,"turbulence")) {
     auto& t=m.turbulence;
-    require(only_keys(obj,{"model","coefficient","turbulent_schmidt"}) &&
+    require(only_keys(obj,{"model","coefficient","turbulent_schmidt","turbulent_prandtl"}) &&
             parse_turbulence(label(obj,"model"),t.kind) &&
             turbulence_options(obj,t.kind,t.smagorinsky_coefficient,false),
             "unsupported resolved LES model or coefficient");
+    if(yyjson_obj_get(obj,"turbulent_prandtl")) {
+      t.turbulent_prandtl=positive(obj,"turbulent_prandtl");
+      require(t.kind!=TurbulenceKind::none && std::isfinite(1./t.turbulent_prandtl),
+              "turbulent Prandtl number requires resolved LES and a finite reciprocal");
+    }
     if(yyjson_obj_get(obj,"turbulent_schmidt")) {
       const double sc=positive(obj,"turbulent_schmidt");
       require(t.kind!=TurbulenceKind::none && std::isfinite(1./sc) &&

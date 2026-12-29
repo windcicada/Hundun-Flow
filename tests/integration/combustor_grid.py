@@ -68,7 +68,7 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
         setup["initial_zones"] = dict(cell_field="Region", states={
             "2": dict(stream="air", temperature_k=1650.),
             "3": dict(stream="pilot", temperature_k=1190.)})
-        setup["turbulence"] = dict(model="wale")
+        setup["turbulence"] = dict(model="wale", turbulent_prandtl=0.81)
         setup["run"].update(max_dt=5.e-8, diagnostics_interval=1)
         path = folder / (solver + ".json")
         path.write_text(json.dumps(setup, indent=2) + "\n", encoding="utf-8")
@@ -79,6 +79,9 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
         assert (output / "fluid.d").read_bytes() == fluid.astype(np.uint8).tobytes(order="F")
         assert meta["grid"]["cells"] == list(fluid.shape)
         assert meta["turbulence"]["model"] == "wale"
+        native = "case.json" if solver == "pressure" else "supersonic.json"
+        deck = json.loads((output / native).read_text(encoding="utf-8"))
+        assert deck["turbulence"]["turbulent_prandtl"] == meta["turbulence"]["turbulent_prandtl"] == 0.81
         covered = np.zeros_like(labels)
         for r in meta["initial_regions"]:
             key = r["zone"]

@@ -712,7 +712,7 @@ python3 -B tools/combustor_fields.py chamber continued --step 2 \
 在物理输入的根对象加上下面的字段。省略 `turbulence` 时，`prepare` 在两端均关闭亚格子涡黏性。已有原生输入保留各自默认值。
 
 ```json
-"turbulence": {"model": "smagorinsky", "coefficient": 0.15}
+"turbulence": {"model": "smagorinsky", "coefficient": 0.15, "turbulent_prandtl": 0.85}
 ```
 
 | `model` | 采用的系数 | 滤波尺度 |
@@ -724,7 +724,11 @@ python3 -B tools/combustor_fields.py chamber continued --step 2 \
 
 上表覆盖 CPU 直角网格、无壁面函数的选项。共用[模型登记和运动黏度计算](../src/turb_model_detail.hpp)。两种数值格式各自计算梯度、处理壁面，按本阶段密度将运动黏度转换为动力黏度，再更新动量、焓或总能与组分输运。原生压力基的 `vreman_wall_function` 只在原支持的路径启用。
 
-物理输入使用 `transport` 或旧 `pressure` 两种写法之一，两者不能同时出现。两个求解器均使用选定段内的 `turbulent_schmidt`。独立密度基输入可以直接在 `turbulence` 中给出同名参数，默认值为 0.7。若两处都给出，要求两值一致。公共输入的湍流 Prandtl 数为 0.9。检查 `material.json` 内的 `turbulence` 和原生运行结果。压力基 VisIt 的 `nu_sgs` 单位为 m²/s，密度基 `kinetic.csv` 提供每步 `max_mu_t_Pa_s` 和 `sgs_loss_J`。两者的量纲和采样时层不同。
+物理输入使用 `transport` 或旧 `pressure` 两种写法之一，两者不能同时出现。两个求解器均使用选定段内的 `turbulent_schmidt`。独立密度基输入可以直接在 `turbulence` 中给出同名参数，默认值为 0.7。若两处都给出，要求两值一致。
+
+对新建的解析壁面 LES 机理算例，`turbulence.turbulent_prandtl` 可设为正数，默认 0.9。与 `turbulent_schmidt` 分别控制显热和组分扩散。模型为 `none` 时不填这两个涡扩散参数，组分输运段仍按其字段要求填写。两套求解器共用 λₜ = cp μₜ / Prₜ，单位 W/(m·K)。压力基在接受状态求分子导热系数，在迭代中按当前比热和涡黏度更新总导热系数。密度基在相应面使用阶段状态，解析壁面不增加涡导热。组分扩散携带的焓另由组分通量求和。
+
+新生成的压力基 `case.json` 显式记录这个值。用旧原生输入继续计算时，缺少该字段的机理气相仍按原传热方程恢复。希望使用新的涡导热项时，需要从原物理输入重新建例，不要在原检查点上补字段。压力基 `gas_heat` 记录输运收支阶段的附加导热系数最大值和闭合误差。该行早于提交，读结果时要核对对应的接受步。检查 `material.json` 内的 `turbulence` 和原生运行结果。压力基 VisIt 的 `nu_sgs` 单位为 m²/s，密度基 `kinetic.csv` 提供每步 `max_mu_t_Pa_s` 和 `sgs_loss_J`。两者的量纲和采样时层不同。
 
 ## 单组分液体和喷射器
 

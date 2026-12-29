@@ -504,6 +504,9 @@ struct ValidatedModel {
   // Zero for methods which do not migrate from that time scheme.
   PlanFingerprint legacy_time_fingerprint{};
   std::optional<GasMaterialSource> gas_material;
+  // Explicit in newly prepared LES mechanisms. Absence preserves the
+  // original native thermal closure and checkpoint identity.
+  std::optional<double> turbulent_prandtl;
   bool has_mechanism_file() const noexcept {
     return gas_material.has_value() ||
            reaction.representation==ReactionSpec::Representation::direct_cantera;

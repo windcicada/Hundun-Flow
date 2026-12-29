@@ -429,6 +429,9 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
     auto fluid_side = ImmersedFluidSide::outside;
     auto reconstruction_policy = IbmReconstructionPolicy::strict_quadratic;
     if (!reader.byte(version)) return invalid_case(detail_wire);
+    if (version == kHeatWireVersion &&
+        (!reader.real(model.turbulent_prandtl.emplace()) || !reader.byte(version)))
+      return invalid_case(detail_wire);
     if (version==kPhaseWireVersion) {
       auto& gas=model.gas_material.emplace();
       std::string file;
@@ -742,6 +745,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         !reader.finished()) {
       return invalid_case(detail_wire);
     }
+    if (!detail::valid_gas_prandtl(model)) return invalid_case(detail_wire);
     model.solver.reference_outer_iterations = reference_outer_iterations;
     if (reference_outer_iterations != 0U && model.time.scheme != TimeScheme::cn_be)
       return invalid_case(detail_wire);

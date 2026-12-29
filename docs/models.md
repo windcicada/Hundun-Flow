@@ -72,6 +72,8 @@
 
 `mixture_averaged` 通过 [GasPhaseView::sample_diffusion](../src/chem_material.cpp) 以 Pa、K 及质量分数查询 `GasQueryProvider::query_transport`。机理原序和求解器独立组分序只在查询边界转换。查询时用调用者提供的工作区，扩散率单位 m²/s。公共[面通量律](../src/thermo_diffusion_detail.hpp)返回修正前的合计通量，并提供按质量平均速度修正的公式。压力基的 [GasDiffusion](../src/flow_diffusion.cpp)在输运子迭代中计算面流率，分区面两侧统一按从低坐标到高坐标排序。质量通量和为零时，携焓为独立组分通量乘其相对闭合组分的比焓差再求和。压力基使用进入低坐标格的功率，密度基使用沿正法线通过的能量通量。两者符号与面积因子不同。
 
+两端的显热涡扩散使用 [eddy_conductivity](../src/thermo_diffusion_detail.hpp)。输入为定压比热 J/(kg·K)、动力涡黏度 Pa·s 与无量纲湍流普朗特数，输出为导热系数 W/(m·K)。[密度基面通量](../src/discrete_viscous.cpp)用阶段面状态。[压力基的机理气相](../src/thermo_trial.cpp)使用接受状态的分子导热系数，每次刷新独立计算涡导热项，同时更新 λ/cp。初态及恢复时重新生成物性，步内分子基值只占一个无幽灵层的工作场。定 Pr 的历史模型和 ESF 总焓输运保留各自闭合。
+
 压力基组分输运终审以反应前的输运目标和修正后的温压重算。接受态历史使用反应后的状态。新模型应同步核对 [输运目标与终审](../src/flow_cn_step.cpp)、[物性历史](../src/thermo_rates.cpp)、[边界收支](../src/flow_cn_balance.cpp)与[密度基限步](../src/discrete_viscous.cpp)。预条件用的正系数矩阵保留原有标量扩散，物理残差和收支只使用给定面通量。启用混合物平均扩散时，公共对流限制器不假设分子扩散存在正的标量下界。
 
 ## 其他五个扩展示例

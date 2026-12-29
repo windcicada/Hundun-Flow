@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "data_driver_detail.hpp"
+#include "thermo_input_detail.hpp"
 #include "chem_gas_detail.hpp"
 #include "pdf_mix_registry_detail.hpp"
 #include "bc_identity_detail.hpp"
@@ -115,6 +116,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
                     supported_cold_boundary));
   Status status = product_collective_status(
       communicator, model.fingerprint == 0U || out.implementation_ != nullptr ||
+                        !detail::valid_gas_prandtl(model) ||
                         model.time.scheme == TimeScheme::variable_bdf2 ||
                         (!use_cn_be && (schedule == CouplingKind::outer_corrected ||
                                         model.solver.pressure.algorithm == LinearAlgorithm::pcg)) ||
@@ -1149,6 +1151,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   }
   TurbulencePlanSpec turbulence_spec;
   turbulence_spec.kind = model.turbulence;
+  if (model.turbulent_prandtl)
+    turbulence_spec.turbulent_prandtl = *model.turbulent_prandtl;
   turbulence_spec.smagorinsky_coefficient = model.smagorinsky_coefficient;
   if (candidate->esf.enabled()) {
     turbulence_spec.turbulent_prandtl = model.reaction.turbulent_schmidt;

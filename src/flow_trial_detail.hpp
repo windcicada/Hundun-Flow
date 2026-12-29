@@ -211,6 +211,7 @@ struct ProductDriver::Impl::Trial {
   FieldView compressibility{};
   FieldView enthalpy_compressibility{};
   FieldView conductivity{};
+  FieldView molecular_conductivity{};
   FieldView heat_capacity{};
   FieldView enthalpy_diffusivity{};
   FieldView eos_density{};

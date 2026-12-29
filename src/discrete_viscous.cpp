@@ -169,7 +169,7 @@ Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasF
     double enthalpy{},cp{},r_mix{};
     status=gas.thermo().mixture_enthalpy(t,{composition.data(),ns},enthalpy,cp,r_mix);
     if(!status) return status;
-    heat_coefficient=cp*mut/turbulence.turbulent_prandtl;
+    heat_coefficient=eddy_conductivity(cp,mut,turbulence.turbulent_prandtl);
   }
 
   // A face-normal difference is taken directly between cell centres.
