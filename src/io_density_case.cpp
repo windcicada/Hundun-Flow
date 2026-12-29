@@ -222,6 +222,7 @@ void write_density(const Setup& s,const Path& staging) {
   if(s.hierarchy.block_cells) {
     out<<R"(,"amr":{"block_cells":)"<<s.hierarchy.block_cells;
     if(!s.pdf.empty()) out<<R"(,"pdf":)"<<s.pdf;
+    if(s.hierarchy.profile) out<<R"(,"profile":true)";
     if(s.hierarchy.thermal_moment) out<<R"(,"thermal_moment":true)";
     if(!s.hierarchy.subcell_digest.empty()) out<<R"(,"subcells":"subcells.d")";
     if(!s.hierarchy.adapt_json.empty()) out<<R"(,"adapt":)"<<s.hierarchy.adapt_json;

@@ -172,7 +172,7 @@ bool GasHierarchy::chemistry(double dt,bool first,double time) {
       const Span<const double> volumes{reaction_volume.data(),pasr?count:0};
       const Span<const double> viscosity{reaction_eddy.data(),eddy?count:0};
       const bool ok=bool(input.reaction.integrate(input.gas,batch,reactors.data(),reactors.data(),
-                                                  count,dt,run.step,volumes,viscosity));
+                                                  count,dt,run.step,volumes,viscosity,std::size_t(fields)));
       const auto elapsed=MPI_Wtime()-start;
       const auto calls=run.step.reaction.evaluations-rhs_before;
       // A sample still needs preparation if no rate evaluation was active.

@@ -25,7 +25,8 @@ class GasReaction {
   double coefficient() const noexcept { return mixing_.value_or(0.); }
   Status integrate(const SupersonicGas& gas,const GasGrid& grid,const GasConserved* source,
                    GasConserved* target,std::size_t count,double dt,GasStepReport& step,
-                   Span<const double> volumes={},Span<const double> eddy={}) noexcept;
+                   Span<const double> volumes={},Span<const double> eddy={},
+                   std::size_t fields_per_cell=1) noexcept;
   // Optional net source per species, including the closure, in kg/(m3 s).
   Status heat_rate(const SupersonicGas& gas,const GasPrimitive& q,double& watts_m3,
                    Span<double> net={},ReactionSite site={},ReactionRate* raw=nullptr) const noexcept;

@@ -737,8 +737,12 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   if(s.spray && !s.spray->fixed) h.block_cells=s.spray->block_cells;
   if(auto* amr=yyjson_obj_get(root,"amr")) {
     require(!s.spray || !s.spray->fixed,"a fixed spray cannot use AMR");
-    require(s.axes_digest.empty() && only_keys(amr,{"block_cells","fine","adapt","thermal_moment"}),
+    require(s.axes_digest.empty() && only_keys(amr,{"block_cells","fine","adapt","thermal_moment","profile"}),
             "AMReX requires a uniform grid and supported refinement options");
+    if(auto* profile=yyjson_obj_get(amr,"profile")) {
+      require(yyjson_is_bool(profile),"amr.profile must be boolean");
+      h.profile=yyjson_get_bool(profile);
+    }
     if(auto* moment=yyjson_obj_get(amr,"thermal_moment")) {
       require(yyjson_is_bool(moment),"thermal_moment must be boolean");
       h.thermal_moment=yyjson_get_bool(moment);

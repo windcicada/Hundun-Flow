@@ -153,6 +153,8 @@ def check_inputs(case, meta, folders):
     elif meta.get("field_output") == "amr_view":
         deck = json.loads((case / "supersonic.json").read_text())
         check_reactor(deck, meta)
+        if deck.get("amr", {}).get("profile", False) != meta.get("amr_profile", False):
+            raise ValueError("AMR profiling configuration mismatch")
         if deck.get("amr", {}).get("thermal_moment", False) != meta.get("thermal_moment", False):
             raise ValueError("AMR thermal moment mismatch")
         if deck.get("amr", {}).get("pdf") != meta.get("pdf"):

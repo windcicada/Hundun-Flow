@@ -159,6 +159,7 @@ struct GasReactionReport {
   double mass_error{}, element_error{}, roundoff{}, heat_j{};
   std::uint64_t stationary{};  // exact zero-source subset of active chemical intervals
   double complete_heat_j{},reacting_mass_kg{},sampled_mass_kg{}; // two PaSR half-steps
+  std::uint64_t reused{}; // active fields sharing an identical local CVODE endpoint
 };
 
 struct GasStencilReport {

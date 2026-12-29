@@ -13,6 +13,7 @@ namespace combustor {
 namespace {
 void output_map(std::ostream& out,const Setup& s) {
   out<<R"(,"field_output":)"<<quote(s.hierarchy.block_cells?"amr_view":"visit");
+  if(s.hierarchy.profile) out<<R"(,"amr_profile":true)";
   if(s.hierarchy.thermal_moment) out<<R"(,"thermal_moment":true)";
   if(s.blocks) {
     out<<R"(,"grid":{"type":"grid_vv","partitions":)"<<s.blocks->files.vertices.size()

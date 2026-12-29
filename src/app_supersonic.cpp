@@ -314,6 +314,15 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
       const auto logged=trace_limit(run,limit,stamp.step,ceiling,remaining);
       if(!logged) return logged;
     }
+    if(trace && c.grid.reaction && (c.block_pdf.fields || c.amr.pdf.fields)) {
+      const auto& r=step.reaction;
+      std::uint64_t local[]{r.active,r.stationary,r.reused,r.evaluations},total[4]{};
+      if(MPI_Reduce(local,total,4,MPI_UINT64_T,MPI_SUM,0,comm)!=MPI_SUCCESS) return kMpi;
+      if(!run.rank)
+        std::fprintf(stdout,"GAS reactions active=%llu stationary=%llu reused=%llu rhs=%llu\n",
+                     static_cast<unsigned long long>(total[0]),static_cast<unsigned long long>(total[1]),
+                     static_cast<unsigned long long>(total[2]),static_cast<unsigned long long>(total[3]));
+    }
     if(trace && !run.rank && c.control.scheme==GasScheme::pressure_correction)
       std::fprintf(stdout,"GAS pressure updates=%u bicgstab=%u eos=%.9g\n",
                    step.pressure_updates,step.pressure_iterations,step.pressure_error);

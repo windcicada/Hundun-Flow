@@ -80,7 +80,7 @@ Status BlockSamples::react(GasRun& a,const GasConserved* from,GasBuffer& dst,dou
     }
     auto* data=batch.cells.data();
     const auto result=c.grid.reaction->integrate(c.gas,grid,data,data,m*n,dt,a.step,
-                                                  {volume.data(),m*n});
+                                                  {volume.data(),m*n},{},n);
     if(!result) return result;
     for(std::size_t t=0;t<m;++t) {
       const auto i=j+t;
