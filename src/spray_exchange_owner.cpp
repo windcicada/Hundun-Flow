@@ -38,7 +38,7 @@ void encode(const ExchangeSegment &s, std::uint64_t *w) noexcept {
   for (int d = 0; d < 3; ++d)
     w[10 + d] = bits(s.delta.momentum_delta_kg_m_per_s[d]);
   w[13] = bits(s.delta.thermochemical_enthalpy_delta_j);
-  w[14] = bits(s.delta.kinetic_energy_delta_j);
+  w[14] = bits(s.delta.mechanical_energy_delta_j);
   w[15] = bits(s.delta.thermal_exchange_to_gas_j);
   w[16] = s.vapor_species_index;
 }
@@ -54,7 +54,7 @@ ExchangeSegment decode(const std::uint64_t *w) noexcept {
   for (int d = 0; d < 3; ++d)
     s.delta.momentum_delta_kg_m_per_s[d] = real(w[10 + d]);
   s.delta.thermochemical_enthalpy_delta_j = real(w[13]);
-  s.delta.kinetic_energy_delta_j = real(w[14]);
+  s.delta.mechanical_energy_delta_j = real(w[14]);
   s.delta.thermal_exchange_to_gas_j = real(w[15]);
   s.vapor_species_index = w[16];
   return s;
@@ -70,7 +70,7 @@ bool same_budget(const ExchangeSegment &a, const ExchangeSegment &b) noexcept {
              b.delta.momentum_delta_kg_m_per_s &&
          a.delta.thermochemical_enthalpy_delta_j ==
              b.delta.thermochemical_enthalpy_delta_j &&
-         a.delta.kinetic_energy_delta_j == b.delta.kinetic_energy_delta_j &&
+         a.delta.mechanical_energy_delta_j == b.delta.mechanical_energy_delta_j &&
          a.delta.thermal_exchange_to_gas_j == b.delta.thermal_exchange_to_gas_j;
 }
 } // namespace

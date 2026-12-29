@@ -357,7 +357,7 @@ Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t 
             v.mass_delta_kg+=d.mass_delta_kg;
             for (int j=0;j<3;++j) v.momentum_delta_kg_m_per_s[j]+=d.momentum_delta_kg_m_per_s[j];
             v.thermochemical_enthalpy_delta_j+=d.thermochemical_enthalpy_delta_j;
-            v.kinetic_energy_delta_j+=d.kinetic_energy_delta_j;
+            v.mechanical_energy_delta_j+=d.mechanical_energy_delta_j;
             v.thermal_exchange_to_gas_j+=d.thermal_exchange_to_gas_j;
             continue;
           }

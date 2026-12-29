@@ -119,7 +119,7 @@ bool owner_exchange(int rank, int ranks) {
     row.delta.momentum_delta_kg_m_per_s = {-0.5, 0.25, 0};
     row.delta.thermochemical_enthalpy_delta_j = -8;
     row.delta.thermal_exchange_to_gas_j = 8;
-    row.delta.kinetic_energy_delta_j = 0.5;
+    row.delta.mechanical_energy_delta_j = 0.5;
     row.vapor_species_index = 1;
   }
   p::ExchangeCell cell{global_id(patch.begin, global), 2, 2, {2, 0, 0}};
@@ -166,12 +166,12 @@ bool owner_exchange(int rank, int ranks) {
   if (rank == 0)
     --rows[0].revision.input_revision;
   if (rank == 0)
-    rows[0].delta.kinetic_energy_delta_j =
+    rows[0].delta.mechanical_energy_delta_j =
         std::numeric_limits<double>::infinity();
   ok &= plan.prepare(revision, rows.data(), rows.size()) ==
         p::Status::invalid_input;
   if (rank == 0)
-    rows[0].delta.kinetic_energy_delta_j = .5;
+    rows[0].delta.mechanical_energy_delta_j = .5;
   if (ranks > 1) {
     auto different = revision;
     if (rank == 0)

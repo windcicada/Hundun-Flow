@@ -578,7 +578,7 @@
 | [`src/spray_detail.hpp`](../src/spray_detail.hpp) | 保存喷雾模块的试算状态、邻层统计及撤销操作。 | [`ProductSpray`](../src/spray_detail.hpp#L29)、[`ProductSpray::discard`](../src/spray_detail.hpp#L74) |
 | [`src/spray_events.cpp`](../src/spray_events.cpp) | 在事件区间调用蒸发传热和 TAB 破碎模型。 | [`FixedThickParcelIntervalProvider::advance`](../src/spray_events.cpp#L856)、[`FixedTabEventBreakupProvider::split`](../src/spray_events.cpp#L999) |
 | [`src/spray_events_detail.hpp`](../src/spray_events_detail.hpp) | 约定粒子事件积分的输入、时间区间和输出报告。 | [`integrate_parcel_events`](../src/spray_events_detail.hpp#L176)、[`ParcelEventsInput`](../src/spray_events_detail.hpp#L120) |
-| [`src/spray_exchange_batch.cpp`](../src/spray_exchange_batch.cpp) | 按路由后的交换片段批量求取粒子与载气的交换量。 | [`ExchangeWorkspace::evaluate_routed`](../src/spray_exchange_batch.cpp#L63)、[`ExchangeWorkspace::evaluate_impl`](../src/spray_exchange_batch.cpp#L77) |
+| [`src/spray_exchange_batch.cpp`](../src/spray_exchange_batch.cpp) | 按路由后的交换片段批量求取粒子与载气的交换量。 | [`ExchangeWorkspace::evaluate_routed`](../src/spray_exchange_batch.cpp#L64)、[`ExchangeWorkspace::evaluate_impl`](../src/spray_exchange_batch.cpp#L78) |
 | [`src/spray_exchange_batch_detail.hpp`](../src/spray_exchange_batch_detail.hpp) | 定义交换片段和批量计算所需的临时存储。 | [`ExchangeWorkspace`](../src/spray_exchange_batch_detail.hpp#L69)、[`ExchangeSegment`](../src/spray_exchange_batch_detail.hpp#L14) |
 | [`src/spray_cells_detail.hpp`](../src/spray_cells_detail.hpp) | 统一直角和共点分区的液滴、气相接收单元与历史编号。 | [`ParcelCells`](../src/spray_cells_detail.hpp#L21)、[`bind_wet`](../src/spray_cells_detail.hpp#L40) |
 | [`src/spray_exchange_owner.cpp`](../src/spray_exchange_owner.cpp) | 为拥有目标气相单元的进程建立并执行交换路由。 | [`OwnerExchangeRoutingPlan::configure`](../src/spray_exchange_owner.cpp#L77)、[`OwnerExchangeRoutingPlan::exchange`](../src/spray_exchange_owner.cpp#L169) |
@@ -608,7 +608,7 @@
 | [`src/spray_sgs_step.cpp`](../src/spray_sgs_step.cpp) | 推进亚格子破碎过程，为子粒子建立谱系。 | [`advance_sgs_parcel_step`](../src/spray_sgs_step.cpp#L31)、[`initialize_sgs_lineage`](../src/spray_sgs_step.cpp#L14) |
 | [`src/spray_sgs_step_detail.hpp`](../src/spray_sgs_step_detail.hpp) | 声明亚格子破碎的环境、粒子历史与单步接口。 | [`advance_sgs_parcel_step`](../src/spray_sgs_step_detail.hpp#L45)、[`SgsStepEnvironment`](../src/spray_sgs_step_detail.hpp#L13) |
 | [`src/spray_source.cpp`](../src/spray_source.cpp) | 由粒子交换量构造气相单元的候选源项。 | [`make_gas_cell_exchange_candidate`](../src/spray_source.cpp#L24) |
-| [`src/spray_source_detail.hpp`](../src/spray_source_detail.hpp) | 定义气相交换候选量和粒子收支。 | [`GasCellExchangeCandidate`](../src/spray_source_detail.hpp#L39)、[`ParcelExchangeBudget`](../src/spray_source_detail.hpp#L13) |
+| [`src/spray_source_detail.hpp`](../src/spray_source_detail.hpp) | 定义气相交换候选量和粒子收支。 | [`GasCellExchangeCandidate`](../src/spray_source_detail.hpp#L41)、[`ParcelExchangeBudget`](../src/spray_source_detail.hpp#L13) |
 | [`src/spray_block_detail.hpp`](../src/spray_block_detail.hpp) | 分区喷雾从物理单元取样，在真实边界面识别事件。 | [`BlockCloud`](../src/spray_block_detail.hpp#L15) |
 | [`src/spray_block.cpp`](../src/spray_block.cpp) | 各运动段共用气相供体和施加单元，跨区湿湿面移交剩余时长。 | [`sample`](../src/spray_block.cpp#L51)、[`query`](../src/spray_block.cpp#L85) |
 | [`src/spray_sites_detail.hpp`](../src/spray_sites_detail.hpp) | 复用气相湿格与相邻面，供喷点查找及已知粒子归属核对。 | [`BlockSites`](../src/spray_sites_detail.hpp#L11) |

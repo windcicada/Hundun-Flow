@@ -105,7 +105,7 @@ ExchangeRoutingReport ExchangeRoutingWorkspace::prepare(
     for (int d = 0; d < 3; ++d)
       w[10 + d] = bits(s.delta.momentum_delta_kg_m_per_s[d]);
     w[13] = bits(s.delta.thermochemical_enthalpy_delta_j);
-    w[14] = bits(s.delta.kinetic_energy_delta_j);
+    w[14] = bits(s.delta.mechanical_energy_delta_j);
     w[15] = bits(s.delta.thermal_exchange_to_gas_j);
     w[16] = s.vapor_species_index;
   }
@@ -135,7 +135,7 @@ ExchangeRoutingReport ExchangeRoutingWorkspace::prepare(
     for (int d = 0; d < 3; ++d)
       s.delta.momentum_delta_kg_m_per_s[d] = value(w[10 + d]);
     s.delta.thermochemical_enthalpy_delta_j = value(w[13]);
-    s.delta.kinetic_energy_delta_j = value(w[14]);
+    s.delta.mechanical_energy_delta_j = value(w[14]);
     s.delta.thermal_exchange_to_gas_j = value(w[15]);
     s.vapor_species_index = w[16];
     candidates_[count++] = s;
