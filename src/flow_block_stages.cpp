@@ -92,7 +92,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     const auto updates=step.pressure_updates,iterations=step.pressure_iterations;
     const bool seed=level && a.input.control.resolve_frequency_hz>0. &&
                     step.peak_cfl>a.input.control.cfl;
-    bool init=true;
+    bool init=true,corrected=false;
     auto evaluate=[&]() -> Status {
       if(!fresh) {
         const auto restored=restore_blocks(a,s.stage.cells.data());
@@ -110,11 +110,15 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
         }
         init=false;
       }
-      if(!assemble(a,h)) return reject;
+      if(!assemble(a,h,corrected)) return reject;
+      corrected=false;
       fresh=level==0;
       return trial(a,known.cells.data(),h,dt,level);
     };
-    const auto result=level?pressure_sweeps(step,reject,evaluate,[&]{return correct(a);}):evaluate();
+    const auto result=level?pressure_sweeps(step,reject,evaluate,[&]{
+      corrected=a.input.control.resolve_frequency_hz>0.;
+      return correct(a);
+    }):evaluate();
     if(a.trace && !a.rank)
       std::fprintf(stdout,"GAS pressure_stage gkc=%u accepted=%d at_s=%.17g h_s=%.17g "
                    "predicted=%d updates=%u iterations=%u eos=%.17g velocity=%.17g state=%.17g continuity_kg_s=%.17g\n",

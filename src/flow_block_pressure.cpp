@@ -37,7 +37,7 @@ Status allocate_projection(GasRun& a) {
   });
 }
 
-bool BlockProjection::assemble(GasRun& a,double dt) {
+bool BlockProjection::assemble(GasRun& a,double dt,bool corrected) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto& join=s.mesh.join;
@@ -47,7 +47,6 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
   step.ports.assign(a.input.grid.port_count,{});
   step.port_exchange.clear();
   std::fill(rows.begin(),rows.end(),metric::BlockRow{});
-  std::fill(load.begin(),load.end(),Real3{});
   std::fill(s.rates.begin(),s.rates.end(),0.);
   std::fill(s.signals.begin(),s.signals.end(),metric::Signal{});
   std::fill(advective.begin(),advective.end(),metric::Signal{});
@@ -70,8 +69,22 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
   const bool hybrid=a.input.blocks->hybrid;
   const metric::ProjectionFaces model{s,zones,pressure,grad.data(),velocity.data(),
                                       slopes,{y.data(),y.size()},a.input.gas.thermo(),coupled?dt:.5*dt,hybrid?reduced.data():nullptr,centered,coupled};
+  // The conservative trial already carries the preceding pressure
+  // impulse. Predict only its change at this DIRK stage. Retain the
+  // previous gradient until the new one is available on the same mesh.
+  const bool lift=corrected && coupled && !hybrid;
+  if(lift) for(std::size_t i=0;i<s.wet.size();++i) load[i]=grad[s.wet[i]];
   if(!metric::gradients(a.comm,b,join,work,pressure,grad.data(),
                         [&](const metric::Panel& f){return model.boundary(f);})) return false;
+  if(lift) for(std::size_t i=0;i<s.wet.size();++i) {
+    const int j=s.wet[i];
+    const auto dg=metric::difference(grad[j],load[i]);
+    const double k=dt/s.face[j].density; // dt here is the implicit diagonal h
+    auto& v=velocity[j];
+    const auto u=v.mid;
+    v.free=v.mid={u.x-k*dg.x,u.y-k*dg.y,u.z-k*dg.z};
+  }
+  std::fill(load.begin(),load.end(),Real3{});
   s.work.convection.counts={};
   if(!centered && !coupled && !s.work.convection.width) slopes.exchange(a.comm,b,join,work,pressure);
   metric::halos(a.comm,b,join,3,work,[&](int i,double* v) {

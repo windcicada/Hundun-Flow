@@ -39,7 +39,7 @@ struct BlockProjection {
   Status stages(GasRun& a,const GasConserved* from,double dt);
   Status predict(GasRun& a,double h);
   Status correct(GasRun& a);
-  bool assemble(GasRun& a,double dt);
+  bool assemble(GasRun& a,double dt,bool corrected=false);
   Status trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index);
 };
 
