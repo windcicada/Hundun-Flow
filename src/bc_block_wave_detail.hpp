@@ -22,7 +22,8 @@ inline void carry(GasFlux& f,Real3 n,double p,double mass,Real3 v,double h0,
 // already includes pressure impulse. Do not apply another gradient here.
 inline bool isentropic_outlet(const ThermodynamicsPlan& gas,const GasPort& port,
                               Real3 n,const GasFace& base,Real3 velocity,double incident_pa,
-                              GasFlux& flux,double& derivative) noexcept {
+                              GasFlux& flux,double& derivative,
+                              double* normal_velocity=nullptr) noexcept {
   const double pb=port.pressure_pa;
   const auto& external=port.reference;
   if(!(pb>0. && incident_pa>0. && external.pressure_pa>0.)) return false;
@@ -37,6 +38,7 @@ inline bool isentropic_outlet(const ThermodynamicsPlan& gas,const GasPort& port,
   }
   if(!(std::abs(ui)<c) || !path.datum(pb)) return false;
   const double un=ui+(wave-path.wave);
+  if(normal_velocity) *normal_velocity=un;
   const bool out=un>=0.;
   const auto& donor=out?base:external;
   const double sound=out?path.sound:external.sound_speed;

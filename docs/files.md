@@ -236,8 +236,9 @@
 | [`src/flow_impedance_detail.hpp`](../src/flow_impedance_detail.hpp) | 保存阻抗边界参考值，装配出口压力响应并提交面速度。 | [`assemble_impedance`](../src/flow_impedance_detail.hpp#L185)、[`commit_impedance`](../src/flow_impedance_detail.hpp#L251) |
 | [`src/flow_inventory.cpp`](../src/flow_inventory.cpp) | 逐步积分物理随机场库存、分方向的开口通量和气相接受的交换量。 | [`report_inventory`](../src/flow_inventory.cpp#L115) |
 | [`src/flow_initialization.cpp`](../src/flow_initialization.cpp) | 编译、准备并核查新算例初速度的运动学投影。 | [`FreshStartKinematicProjectionPlan::compile`](../src/flow_initialization.cpp#L1801)、[`FreshStartKinematicProjectionPlan::prepare`](../src/flow_initialization.cpp#L2031) |
-| [`src/flow_block_flux_detail.hpp`](../src/flow_block_flux_detail.hpp) | 按实际面单位法向求上风载流和压力功，质量入口重算相容压力，定压出口随流向选择供体。 | [`ProjectionFaces`](../src/flow_block_flux_detail.hpp#L26)、[`exterior`](../src/flow_block_flux_detail.hpp#L117) |
-| [`src/flow_block_pressure.cpp`](../src/flow_block_pressure.cpp) | 由投影质量、三向动量、总能和分密度回代热力学状态，检查压力与中点速度收敛。 | [`project_blocks`](../src/flow_block_pressure.cpp#L200)、[`BlockProjection::trial`](../src/flow_block_pressure.cpp#L131) |
+| [`src/flow_block_flux_detail.hpp`](../src/flow_block_flux_detail.hpp) | 按实际面单位法向求上风载流和压力功，质量入口重算相容压力，定压出口随流向选择供体。 | [`ProjectionFaces`](../src/flow_block_flux_detail.hpp#L28)、[`exterior`](../src/flow_block_flux_detail.hpp#L121) |
+| [`src/flow_pressure_stage_detail.hpp`](../src/flow_pressure_stage_detail.hpp) | 统一曲面与直角网格声学压力迭代、EOS 残差、压力力与总能传递。 | [`PressureFace`](../src/flow_pressure_stage_detail.hpp#L12)、[`PressureStage`](../src/flow_pressure_stage_detail.hpp#L27)、[`pressure_sweeps`](../src/flow_pressure_stage_detail.hpp#L43) |
+| [`src/flow_block_pressure.cpp`](../src/flow_block_pressure.cpp) | 由投影质量、三向动量、总能和分密度回代热力学状态，检查压力与中点速度收敛。 | [`project_blocks`](../src/flow_block_pressure.cpp#L215)、[`BlockProjection::trial`](../src/flow_block_pressure.cpp#L131) |
 | [`src/flow_block_face_detail.hpp`](../src/flow_block_face_detail.hpp) | 按共点面传递压力背侧差分，把同一面响应分配给两侧压力行。 | [`PressureSlopes`](../src/flow_block_face_detail.hpp#L13)、[`add_pressure`](../src/flow_block_face_detail.hpp#L72) |
 | [`src/flow_pressure_face_detail.hpp`](../src/flow_pressure_face_detail.hpp) | 压力基网格共用的限制器和有向质量通量对两侧压力的导数。 | [`cold_pressure_limiter_diffusion`](../src/flow_pressure_face_detail.hpp#L13)、[`pressure_response`](../src/flow_pressure_face_detail.hpp#L38) |
 | [`src/flow_mass_source_detail.hpp`](../src/flow_mass_source_detail.hpp) | 检查质量源项的一致性，计算定密度载体质量。 | [`valid_mass_source`](../src/flow_mass_source_detail.hpp#L16)、[`fixed_density_carrier_mass`](../src/flow_mass_source_detail.hpp#L8) |
@@ -673,7 +674,7 @@
 | [`src/bc_swirl_detail.hpp`](../src/bc_swirl_detail.hpp) | 在两个求解器的入口面中心共用旋流方向，保留法向供量。 | [`inlet_direction`](../src/bc_swirl_detail.hpp#L51) |
 | [`src/bc_markers.cpp`](../src/bc_markers.cpp) | 对外面和内部定向流固面统一选区，按全域通气面积分配单一供量。 | [`Selection::bind`](../src/bc_markers.cpp#L9) |
 | [`src/bc_markers_detail.hpp`](../src/bc_markers_detail.hpp) | 物理区、层数条件、面元状态和供量。 | [`Zone`](../src/bc_markers_detail.hpp#L17)、[`Selection`](../src/bc_markers_detail.hpp#L34) |
-| [`src/bc_block_wave_detail.hpp`](../src/bc_block_wave_detail.hpp) | 由出射特征和静压或两侧气体求开口状态、守恒通量和亚声速压力响应。 | [`isentropic_outlet`](../src/bc_block_wave_detail.hpp#L23)、[`acoustic_trace`](../src/bc_block_wave_detail.hpp#L70) |
+| [`src/bc_block_wave_detail.hpp`](../src/bc_block_wave_detail.hpp) | 由出射特征和静压或两侧气体求开口状态、守恒通量和亚声速压力响应。 | [`isentropic_outlet`](../src/bc_block_wave_detail.hpp#L23)、[`acoustic_trace`](../src/bc_block_wave_detail.hpp#L72) |
 | [`src/bc_oriented_detail.hpp`](../src/bc_oriented_detail.hpp) | 将一般外法向开口状态和供给方向变换到局部坐标，返回全局动量通量。 | [`oriented_port`](../src/bc_oriented_detail.hpp#L15) |
 | [`src/bc_viscous_detail.hpp`](../src/bc_viscous_detail.hpp) | 按真实壁距计算静止无滑移壁的黏性牵引、热通量和接收格限步。 | [`add_no_slip`](../src/bc_viscous_detail.hpp#L20) |
 | [`src/bc_solid_detail.hpp`](../src/bc_solid_detail.hpp) | 定义内壁热条件、面键和法向分子导热。 | [`wall_conduction`](../src/bc_solid_detail.hpp#L46) |
@@ -775,8 +776,8 @@
 | [`src/app_amrex_view.cpp`](../src/app_amrex_view.cpp) | 离线读回多层绘图档，按样本重建反应源，向旧 VisIt 读取器输出基础网格投影或按最细间距保留有效格状态，另按坐标取样。 | `View::frame` |
 | [`src/io_amrex.cpp`](../src/io_amrex.cpp) | 层级守恒库存与输出。 | `GasHierarchy::write` |
 | [`src/mesh_block_detail.hpp`](../src/mesh_block_detail.hpp) | 有效区、存储步幅、规则块几何和守恒场登记。 | `MeshBlock`、`gas_fields` |
-| [`src/supersonic_blocks.cpp`](../src/supersonic_blocks.cpp) | 在共点多块网格上由一个所有者提交守恒面通量，按真实体积作反应和 RK 更新。 | [`derivative`](../src/supersonic_blocks.cpp#L75)、[`advance_blocks`](../src/supersonic_blocks.cpp#L264) |
-| [`src/supersonic_blocks_detail.hpp`](../src/supersonic_blocks_detail.hpp) | 湿格守恒状态与带邻层几何的映射，分开已接受解和试算缓存。 | [`BlockRun`](../src/supersonic_blocks_detail.hpp#L73) |
+| [`src/supersonic_blocks.cpp`](../src/supersonic_blocks.cpp) | 在共点多块网格上由一个所有者提交守恒面通量，按真实体积作反应和 RK 更新。 | [`derivative`](../src/supersonic_blocks.cpp#L76)、[`advance_blocks`](../src/supersonic_blocks.cpp#L266) |
+| [`src/supersonic_blocks_detail.hpp`](../src/supersonic_blocks_detail.hpp) | 湿格守恒状态与带邻层几何的映射，分开已接受解和试算缓存。 | [`BlockRun`](../src/supersonic_blocks_detail.hpp#L81) |
 | [`src/supersonic_stage_detail.hpp`](../src/supersonic_stage_detail.hpp) | 物理时间、RK 权重、局部波速与重试条件。 | `gas_stage`、`gas_rate` |
 | [`include/supersonic_step.hpp`](../include/supersonic_step.hpp) | 提供规则块推进、步长、边界收支和回退报告。 | [`GasStepper`](../src/supersonic_step.cpp) |
 | [`src/app_blocks.cpp`](../src/app_blocks.cpp) | 校验分区身份、气相布局和实际开口面积，接回统一时间循环。 | [`initialize_blocks`](../src/app_blocks.cpp#L134) |

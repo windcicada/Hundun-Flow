@@ -3,6 +3,7 @@
 
 #include "bc_block_wave_detail.hpp"
 #include "flow_block_face_detail.hpp"
+#include "flow_pressure_stage_detail.hpp"
 #include "supersonic_blocks_detail.hpp"
 
 namespace hundun::detail::metric {
@@ -16,6 +17,7 @@ struct Predictor {
 struct ProjectionFlux {
   GasFlux gas;
   PressureResponse response;
+  double normal_velocity{};   // outward m/s used by the actual flux
   double pressure{},speed{};  // Pa, m/s (advective + physical sound)
 
   void carry(Real3 n,double mass,Real3 velocity,double h0,Span<const double> y) noexcept {
@@ -83,6 +85,7 @@ struct ProjectionFaces {
     const double rho=(1.-t)*l.density+t*r.density;
     const double forecast=(1.-t)*dot(velocity[f.p].free,n)+t*dot(velocity[f.q].free,n);
     const double un=forecast-tau*normal(f)/(area*rho);
+    out.normal_velocity=un;
     const int donor=un>=0.?f.p:f.q;
     auto& conv=s.work.convection;
     GasTraces pair{};
@@ -99,7 +102,8 @@ struct ProjectionFaces {
     const double advected=q.density+.5*chi*(p[donor]-s.face[donor].pressure_pa);
     if(!(advected>0.)) return false;
     out.pressure=trace(f,t);
-    out.carry(n,advected*un,q.velocity,q.energy_density/q.density+out.pressure/advected,
+    const PressureFace pressure{out.pressure};
+    out.carry(n,advected*un,q.velocity,pressure.enthalpy(q.energy_density/q.density,advected),
               q.fractions);
     const double advective=chi*un*area;
     const double projection=tau*advected/rho;
@@ -131,6 +135,7 @@ struct ProjectionFaces {
       GasFace inlet;
       if(!point::normal_mass_inlet(port,cell,-dot(port.direction,n),dot(u.mid,n),inlet))
         return false;
+      out.normal_velocity=dot(inlet.velocity,n);
       out.pressure=inlet.pressure_pa;
       out.speed=std::max(out.speed,inlet.sound_speed+std::abs(dot(inlet.velocity,n)));
       out.carry(n,-port.mass_flux_kg_m2_s,inlet.velocity,
@@ -141,6 +146,7 @@ struct ProjectionFaces {
       AcousticTrace wave;
       if(!incident(f,n,port,wave)) return false;
       const auto& state=wave.state;
+      out.normal_velocity=wave.speed;
       out.pressure=state.pressure_pa;
       out.carry(n,state.density*wave.speed,state.velocity,
                 (state.energy_density+out.pressure)/state.density,state.fractions);
@@ -152,7 +158,7 @@ struct ProjectionFaces {
     if(zones[z].isentropic) {
       double derivative{};
       const double mid=.5*(q.pressure_pa+p[f.p]);
-      if(!isentropic_outlet(gas,port,n,q,u.mid,mid,out.gas,derivative)) return false;
+      if(!isentropic_outlet(gas,port,n,q,u.mid,mid,out.gas,derivative,&out.normal_velocity)) return false;
       out.pressure=port.pressure_pa;
       out.response={.5*area*derivative,0.};
       out.speed=std::max({out.speed,-out.gas.left_speed,out.gas.right_speed});
@@ -162,6 +168,7 @@ struct ProjectionFaces {
     // normal speed even if the exterior reference gas is at rest.
     out.pressure=port.pressure_pa;
     const double un=dot(u.free,n)-tau*normal(f)/(area*q.density);
+    out.normal_velocity=un;
     const auto& donor=un>=0.?q:port.reference;
     const double rho=donor.density*out.pressure/donor.pressure_pa;
     if(!(rho>0. && std::abs(un)<donor.sound_speed)) return false;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_step.hpp"
+#include "flow_pressure_stage_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "supersonic_stage_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
@@ -352,7 +353,7 @@ struct Acoustic {
     }
     auto flux=[&](auto i,auto j,unsigned d,double inv)->const std::vector<double>& {
       const double delta=(cells[j].pressure_pa-cells[i].pressure_pa)+theta*(dp[j]-dp[i]);
-      const double p=cells[i].pressure_pa+theta*dp[i]+.5*delta;
+      const double p=detail::PressureStage{cells[i].pressure_pa}.at(dp[i],theta)+.5*delta;
       const double right=j<n?component(predictor[j],d):normal[j];
       const double predicted=.5*(component(predictor[i],d)+right);
       const double correction=theta*dt*inv*delta;
@@ -367,7 +368,7 @@ struct Acoustic {
         packet[1]=q*face.velocity.x;
         packet[2]=q*face.velocity.y;
         packet[3]=q*face.velocity.z;
-        packet[4]=volume*(face.energy_density+p);
+        packet[4]=detail::PressureFace{p}.volume_energy(volume,face.energy_density);
         for(std::size_t k=0;k<ns;++k) packet[6+k]=q*face.fractions.data[k];
       } else {
         const double m=predicted-correction;
@@ -379,7 +380,7 @@ struct Acoustic {
         packet[1]=q*u.x;
         packet[2]=q*u.y;
         packet[3]=q*u.z;
-        packet[4]=q*(e+p*v);
+        packet[4]=detail::PressureFace{p}.mass_energy(q,e,v);
       }
       packet[5]=dt*inv*p;
       if(j>=n) ++report.shared_faces;
@@ -412,9 +413,10 @@ struct Acoustic {
       }
       // A local EOS failure must still join the global rejection decision.
       if(!gas.recover(trial[i],q,cells[i].temperature_k)) {norm=invalid;break;}
-      r[i]=(q.primitive.pressure_pa-cells[i].pressure_pa)-dp[i];
+      const detail::PressureStage stage{cells[i].pressure_pa};
+      r[i]=stage.residual(q.primitive.pressure_pa,dp[i]);
       if(!std::isfinite(r[i])) {norm=invalid;break;}
-      norm=std::max(norm,std::abs(r[i])/cells[i].pressure_pa);
+      norm=std::max(norm,stage.relative(r[i]));
     }
     if(grid.exchange) status=grid.exchange->maximum(norm);
     return status?norm:invalid;
@@ -491,18 +493,13 @@ struct Acoustic {
   bool solve() {
     std::fill_n(dp,n,0.);
     if(!predict()) return false;
-    for(unsigned pass=0;pass<16;++pass) {
-      ++report.pressure_updates;
-      const double norm=residual();
-      if(!std::isfinite(norm)) return false;
-      if(norm<=2.e-12) {
-        if(!stable()) return false;
-        report.pressure_error=norm;
-        return true;
-      }
-      if(!correct()) return false;
-    }
-    return false;
+    report.predictor_error=0.;
+    constexpr Status reject{StatusCode::rejected_step,854U};
+    const auto result=detail::pressure_sweeps(report,reject,[&]() {
+      report.pressure_error=residual();
+      return status;
+    },[&]() { return correct()?Status{}:reject; });
+    return result && stable();
   }
 };
 }  // namespace

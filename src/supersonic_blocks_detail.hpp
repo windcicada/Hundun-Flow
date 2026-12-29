@@ -6,6 +6,7 @@
 #include "io_mesh_blocks_detail.hpp"
 #include "supersonic_case_detail.hpp"
 #include "supersonic_metric_detail.hpp"
+#include "supersonic_sweep_detail.hpp"
 #include "supersonic_viscous_detail.hpp"
 
 #include <utility>
@@ -43,13 +44,7 @@ Status project_blocks(GasRun& a,const GasConserved* from,double dt);
 inline void block_inward(GasStepReport& step,std::size_t slot,const GasFlux& f,double area,double weight) {
   const double scale=-area*weight;
   step.ports[slot].add(area*weight,scale*f.mass);
-  auto* rate=step.port_exchange.row(slot);
-  rate[0]+=scale*f.mass;
-  rate[1]+=scale*f.momentum.x;
-  rate[2]+=scale*f.momentum.y;
-  rate[3]+=scale*f.momentum.z;
-  rate[4]+=scale*f.energy;
-  for(std::size_t k=0;k<f.species.size;++k) rate[k+5]+=scale*f.species.data[k];
+  accumulate_flux(step.port_exchange.row(slot),scale,f);
 }
 
 struct BlockSlopes {
@@ -70,7 +65,21 @@ struct BlockSlopes {
             Real3 n,GasFlux& flux,double& rate) const noexcept;
 };
 
+// Independent maxima. Always combine transport and diffusion in the
+// SAME cell before reducing: their fastest cells need not coincide.
+struct BlockRates {
+  double full{},transport{},wave{},diffusion{};
+
+  void observe(double sound_and_flow,double flow,double diff) noexcept {
+    full=std::max(full,sound_and_flow+diff);
+    transport=std::max(transport,flow+diff);
+    wave=std::max(wave,sound_and_flow);
+    diffusion=std::max(diffusion,diff);
+  }
+};
+
 struct BlockRun {
+  BlockRates projected{};
   metric::Mesh mesh;
   metric::Selection ports;
   std::vector<int> wet,slot;

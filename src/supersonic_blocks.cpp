@@ -49,7 +49,7 @@ bool reconstruct(GasRun& a) {
 
 // Only the step start needs this estimate. Every RK stage checks its
 // actual waves and the properties on the shared physical faces.
-Status initial_rate(GasRun& a,double& estimate) {
+Status initial_rate(GasRun& a,BlockRates& estimate) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto* tr=a.input.grid.transport;
@@ -58,16 +58,17 @@ Status initial_rate(GasRun& a,double& estimate) {
   for(std::size_t i=0;i<s.wet.size();++i) {
     const auto p=s.wet[i];
     const auto& face=s.face[p];
-    metric::Signal wave;
+    metric::Signal wave,flow;
     for(int side=0;side<6;++side) {
       metric::Face f;
       if(!b.face(p,side,f)) {ok=kInvalid;break;}
       const auto n=f.area;
-      wave.add(side,std::abs(metric::dot(n,face.velocity))+
-                    face.sound_speed*std::sqrt(metric::dot(n,n)));
+      const double speed=std::abs(metric::dot(n,face.velocity));
+      wave.add(side,speed+face.sound_speed*std::sqrt(metric::dot(n,n)));
+      if(a.trace) flow.add(side,speed);
     }
     if(tr && !s.slopes.estimate(s,*tr,p,wave.diffusion)) {ok=kInvalid;break;}
-    estimate=std::max(estimate,wave.rate(a.volumes[i])+wave.diffusion/a.volumes[i]);
+    estimate.observe(wave.rate(a.volumes[i]),flow.rate(a.volumes[i]),wave.diffusion/a.volumes[i]);
   }
   return output_collective_status(a.comm,ok);
 }
@@ -164,6 +165,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
   const auto& c=a.input;
   const auto w=a.ledger.boundary.size();
   s.work.convection.counts={};
+  s.projected={};
   r.peak_cfl=estimate*dt;
   r.reaction={};
   r.diffusion={};
@@ -263,17 +265,33 @@ Status attempt(GasRun& a,double dt,double estimate) {
 
 Status advance_blocks(GasRun& a,double ceiling) {
   a.step={};
-  double rate{};
+  BlockRates rate;
   auto status=restore(a,a.states.data(),true);
   if(status) status=initial_rate(a,rate);
   if(!status) return status;
-  if(MPI_Allreduce(MPI_IN_PLACE,&rate,1,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS) return kMpi;
-  if(!(rate>0.) || !std::isfinite(rate)) return kInvalid;
+  double peak[]{rate.full,rate.transport,rate.wave,rate.diffusion};
+  if(MPI_Allreduce(MPI_IN_PLACE,peak,a.trace?4:1,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS) return kMpi;
+  rate={peak[0],peak[1],peak[2],peak[3]};
+  if(!(rate.full>0.) || !std::isfinite(rate.full)) return kInvalid;
   const auto& control=a.input.control;
-  double dt=std::min(ceiling,control.cfl/rate);
+  const double limit=control.cfl/rate.full;
+  double dt=std::min(ceiling,limit);
   for(unsigned pass=0;pass<=control.max_halvings && dt>0.;++pass,dt*=.5) {
     a.step.halvings=pass;
-    status=attempt(a,dt,rate);
+    status=attempt(a,dt,rate.full);
+    if(status && a.trace && !a.rank) {
+      const auto& s=*a.blocks;
+      std::fprintf(stdout,"GAS block_limit control=%s cap_s=%.17g full_s=%.17g "
+                   "full_hz=%.17g wave_hz=%.17g transport_hz=%.17g diffusion_hz=%.17g "
+                   "accepted_s=%.17g retries=%u",pass?"retry":ceiling<=limit?"time":"wave_diffusion",
+                   ceiling,limit,rate.full,rate.wave,rate.transport,rate.diffusion,dt,pass);
+      if(s.projection) std::fprintf(stdout,
+        " trial_transport_cfl=%.17g trial_wave_cfl=%.17g trial_diffusion_cfl=%.17g"
+        " eos=%.17g predictor=%.17g continuity_kg_s=%.17g",
+        dt*s.projected.transport,dt*s.projected.wave,dt*s.projected.diffusion,
+        a.step.pressure_error,a.step.predictor_error,a.step.continuity_kg_s);
+      std::fputc('\n',stdout);
+    }
     if(status.code!=StatusCode::rejected_step) return status;
   }
   return kReject;

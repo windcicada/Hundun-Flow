@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "supersonic_step.hpp"
+
+#include <cmath>
+
+namespace hundun::detail {
+
+// Absolute pressure on a physical face. Use the same trace for traction
+// and total energy. Divide by the actual mass donor density only once.
+struct PressureFace {
+  double pa;
+  double enthalpy(double specific_energy,double density) const noexcept {
+    return specific_energy+pa/density;
+  }
+  double volume_energy(double volume,double energy_density) const noexcept {
+    return volume*(energy_density+pa);
+  }
+  double mass_energy(double mass,double specific_energy,double specific_volume) const noexcept {
+    return mass*(specific_energy+pa*specific_volume);
+  }
+};
+
+// Both pressure unknowns have units Pa. Keep the small increment separate
+// when it is available, including when forming the true EOS residual.
+struct PressureStage {
+  double initial;
+  double at(double increment,double weight) const noexcept {
+    return initial+weight*increment;
+  }
+  double residual(double eos,double increment) const noexcept {
+    return (eos-initial)-increment;
+  }
+  double relative(double defect) const noexcept { return std::abs(defect)/initial; }
+};
+
+// Each evaluate() rebuilds the trial from the fixed stage base, reduces
+// the EOS and predictor defects over all ranks, and enforces its CFL and
+// physical admissibility constraints. The linear solve is a correction,
+// never an acceptance criterion. A predictor-only pass needs no solve.
+template<class Evaluate,class Correct>
+Status pressure_sweeps(GasStepReport& report,Status reject,Evaluate evaluate,Correct correct) {
+  constexpr double tolerance=2.e-12;
+  for(unsigned pass=0;pass<16;++pass) {
+    ++report.pressure_updates;
+    const auto result=evaluate();
+    if(!result) return result;
+    if(!std::isfinite(report.pressure_error) || !std::isfinite(report.predictor_error))
+      return reject;
+    if(report.pressure_error<=tolerance) {
+      if(report.predictor_error<=tolerance) return {};
+      continue;
+    }
+    const auto status=correct();
+    if(!status) return status;
+  }
+  return reject;
+}
+
+}  // namespace hundun::detail
