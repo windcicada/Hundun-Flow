@@ -193,7 +193,7 @@ def _internal_heat(run, meta, step, time, dt):
     zones = {z["zone"]: z for z in meta.get("internal_walls", [])}
     if not zones:
         return []
-    source = "cn_be" if meta["solver"] == "pressure" else "rk_mean"
+    source = "cn_be" if enthalpy_state(meta) else "rk_mean"
     used = {}
     with (run / "walls.csv").open(newline="", encoding="utf-8") as file:
         for row in csv.DictReader(file):
@@ -303,8 +303,27 @@ def wall_heat(run, meta, step, time, ports):
                 for side in walls - from_ports:
                     add(side, item["time"], payload["dt"], heat[side])
     elif meta.get("field_output") == "amr_view":
-        # AMR transport.csv contains level totals, not one record per side.
+        # Only exposed directions have surface records. At stationary
+        # internal walls the entire accepted energy flux is conduction.
         sample = ports["sample"]
+        if regions:
+            heat = {}
+            area = 0.
+            with (run / "surface.csv").open(newline="", encoding="utf-8") as file:
+                for row in csv.DictReader(file):
+                    if int(row["step"]) != step or row["location"] != "solid":
+                        continue
+                    side = row["side"]
+                    if (side in heat or side not in meta["boundaries"] or
+                            not _same_time(float(row["time_s"]), time) or
+                            not _same_time(float(row["dt_s"]), dt) or
+                            float(row["mass_in_kg_s"]) != 0.):
+                        raise ValueError(f"invalid AMR solid surface at step {step}")
+                    heat[side] = float(row["energy_in_W"])
+                    area += float(row["wall_area_m2"])
+            if not heat or not area >= math.fsum(z["area_m2"] for z in regions) * (1. - 1.e-10):
+                raise ValueError(f"missing AMR thermal wall area at step {step}")
+            integrated["internal"] = math.fsum(heat.values())
     else:
         sample = "rk_mean"
         with (run / "transport.csv").open(newline="", encoding="utf-8") as file:
@@ -320,7 +339,7 @@ def wall_heat(run, meta, step, time, ports):
                         raise ValueError(f"ambiguous solid heat at step {step}")
                     integrated[side] = float(row["heat_W"])
     if regions:
-        expected = {"internal"} if enthalpy_state(meta) else {
+        expected = {"internal"} if enthalpy_state(meta) or meta.get("field_output") == "amr_view" else {
             "solid_" + side for side in meta["boundaries"]}
         if (set(integrated) != expected
                 or not math.isclose(math.fsum(integrated.values()), internal, rel_tol=0.,

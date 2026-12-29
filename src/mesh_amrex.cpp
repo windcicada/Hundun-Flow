@@ -17,14 +17,14 @@
 namespace hundun::detail {
 namespace {
 // A binary base-grid marker is inherited by every child. Only the
-// resolved, stationary adiabatic wall has a hierarchy flux budget.
+// resolved, stationary wall has a hierarchy flux budget.
 bool supported_surface(const GasCase& c) {
   if(!c.grid.surface_budget) return true;
 #ifdef AMREX_USE_GPU
   return false;
 #else
   const bool marked=!c.fluid_marker.empty();
-  if(marked && (c.solids.size()!=1 || !c.wall_table.empty() || !c.grid.transport ||
+  if(marked && (c.solids.size()!=1 || !c.grid.transport ||
                  c.amr.thermal_moment || c.amr.pdf.fields ||
                  (c.amr.spray.vapor>=0 && (!c.amr.spray.film || !c.amr.subcells.mixed.empty())))) return false;
   if((!marked && (c.patches.empty() || !c.solids.empty())) || c.control.scheme!=GasScheme::muscl ||
@@ -384,6 +384,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     step.wall_tails=0;
     step.wall_impulse_x=0.;
 #ifndef AMREX_USE_GPU
+    for(auto& zone:input.transport.internal.zones) zone.heat_w=0.;
     double crossed{};
     std::fill(torque.begin(),torque.end(),0.);
     plate_change={};
@@ -563,6 +564,7 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
   run.hierarchy.reset(new GasHierarchy(run),
      [runtime](GasHierarchy* grid){delete grid;ax::Finalize(runtime);});
 #ifndef AMREX_USE_GPU
+  if(!run.hierarchy->prepare_wall_zones()) return {StatusCode::invalid_case,880U};
   if(!run.hierarchy->prepare_thermal()) return {StatusCode::invalid_case,895U};
 #endif
   if(!opts.restart_directory.empty()) {

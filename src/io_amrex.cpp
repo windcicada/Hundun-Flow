@@ -194,7 +194,8 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     if(!plotted) return plotted;
   }
 #ifndef AMREX_USE_GPU
-  if(diagnostics && face_pressure && run.step.dt>0.) {
+  if(face_pressure && run.step.dt>0. &&
+     (diagnostics || (visit && !input.transport.internal.zones.empty()))) {
     const auto status=write_gas_surfaces(run,options,report);
     if(!status) return status;
   }

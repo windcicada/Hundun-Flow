@@ -10,7 +10,7 @@ import subprocess
 from combustor import inputs
 
 
-def setup(work, solver, exchange=False, baffle=False):
+def setup(work, solver, exchange=False, baffle=False, heated=False):
     deck = inputs(solver, "hydrogen.yaml")
     deck["mesh"] = dict(cells=[16, 4, 4], length_m=[.016, .004, .004])
     deck["amr"] = dict(block_cells=4, fine=[dict(lo_m=[0., 0., 0.], hi_m=[.004, .004, .004])])
@@ -36,17 +36,27 @@ def setup(work, solver, exchange=False, baffle=False):
         deck["pressure"]["resolve_frequency_hz"] = 250000.
         deck["run"].update(max_dt=2.e-7, steps=2, output_interval=1, restart_interval=1)
         deck["spray"]["max_exchange_step_s"] = 4.e-8
-    if baffle:
+    if baffle or heated:
         # A third drop crosses x=8 mm at 20 ns and y=3 mm at 30 ns.
         # Its free endpoint would already be gas again. A fourth one
         # crosses the same level boundary through the neighbouring gap.
-        (work / "baffle.d").write_bytes(bytes((x, y, z) != (7, 2, 1)
+        blocked = {(7, 2, 1)}
+        if heated:
+            blocked.add((13, 2, 1))
+            (work / "zones.txt").write_text("6 2 1 x+ 11\n8 2 1 x- 12\n13 1 1 y+ 13\n")
+            deck["internal_walls"] = dict(file="zones.txt", states={
+                "11": {"temperature_k": 1900.}, "12": {"temperature_k": 600.},
+                "13": {"temperature_k": 1000.}})
+        (work / "baffle.d").write_bytes(bytes((x, y, z) not in blocked
                                               for z in range(4) for y in range(4)
                                               for x in range(16)))
         deck["obstacles"] = dict(type="no_slip", file="baffle.d")
         deck["amr"].update(fine=dict(lo_m=[0., 0., 0.], hi_m=[.004, .004, .004], keep=True),
                            adapt=dict(interval=1, hold=0, refine=.004, coarsen=.002,
                                       species_scale={"OH": 2.e-5}))
+        if heated:
+            deck["amr"]["fine"]["hi_m"][0] = .010
+            deck["amr"]["adapt"]["protect_walls"] = False
         jets = deck["spray"]["injectors"]
         for i, y in enumerate([.0029982, .00125], 3):
             jets.append(dict(jets[0], id=i, origin_m=[.0080016, y, .00125]))
@@ -60,7 +70,8 @@ def read(folder, name):
         return list(csv.DictReader(f))
 
 
-def check(folder, exchange=False, baffle=False):
+def check(folder, exchange=False, baffle=False, heated=False):
+    baffle = baffle or heated
     spray = read(folder, "spray.csv")
     assert len(spray) == 10
     for step in (1, 2):
@@ -117,7 +128,18 @@ def check(folder, exchange=False, baffle=False):
         if baffle:
             walls = [r for r in read(folder, "surface.csv")
                      if r["location"] == "solid" and int(r["step"]) == step]
-            assert len(walls) == 6 and all(abs(float(r["area_m2"]) - 1.e-6) < 1.e-18 for r in walls)
+            area = 2.e-6 if heated else 1.e-6
+            assert len(walls) == 6 and all(abs(float(r["area_m2"]) - area) < 1.e-18 for r in walls)
+            if heated:
+                heat = {int(z["zone"]): z for z in read(folder, "walls.csv") if int(z["step"]) == step}
+                assert set(heat) == {11, 12, 13}
+                power = {r["side"]: float(r["energy_in_W"]) for r in walls}
+                for z, face in ((11, "x+"), (12, "x-"), (13, "y+")):
+                    row = heat[z]
+                    assert int(row["faces"]) == 1 and abs(float(row["area_m2"]) - 1.e-6) < 1.e-18
+                    q = float(row["heat_into_gas_W"])
+                    assert q * (1 if z == 11 else -1) > 0. and abs(q - power[face]) < 1.e-12
+                assert all(abs(power[f]) < 1.e-14 for f in ("y-", "z-", "z+"))
         assert abs(float(sheet["wall_area_m2"]) - 8.e-6) < 1.e-16
         assert abs(float(sheet["mass_in_kg_s"]) - 24.e-6) < 1.e-16
     assert max(abs(float(r["gas_liquid_error_kg"])) for r in read(folder, "elements.csv")) < 1.e-19
@@ -129,12 +151,12 @@ def run(args):
         path = args.work / solver
         path.mkdir()
         shutil.copyfile(args.mechanism, path / "hydrogen.yaml")
-        setup(path, solver, args.exchange, args.baffle)
+        setup(path, solver, args.exchange, args.baffle, args.heated)
         prefix = [args.launcher, "-n", "2", str(args.exe.resolve())]
         with (path / "case.log").open("w") as log:
             subprocess.run([*prefix, "start", "setup.json", "--case", "case"],
                            cwd=path, stdout=log, stderr=subprocess.STDOUT, check=True)
-        check(path / "run", args.exchange, args.baffle)
+        check(path / "run", args.exchange, args.baffle, args.heated)
         if solver == "pressure":
             with (path / "resume.log").open("w") as log:
                 subprocess.run([*prefix, "resume", "case", "--from", "run", "--from-step", "1",
@@ -154,6 +176,7 @@ if __name__ == "__main__":
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--heated", action="store_true", help="three directed wall temperatures on two levels")
     mode.add_argument("--baffle", action="store_true", help="include an internal one-cell wall and a gap")
     mode.add_argument("--exchange", action="store_true", help="five spray intervals per GKC fluid step")
     run(parser.parse_args())

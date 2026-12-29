@@ -243,6 +243,7 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   auto* tr=input.grid.transport;
   if(!tr) return true;
   grid.transport=tr;
+  if(!wall_map.faces.empty()) bind_wall_zones(lev,region,view);
   tr->gradient.resize(traces.size());
   if(tr->les()) tr->eddy.resize(traces.size());
   Span<const std::size_t> selected{};

@@ -196,6 +196,7 @@ class GasHierarchy final : public ax::AmrCore {
   void prepare_faces(int l,unsigned s,int ghosts);
 #else
   bool prepare_thermal();
+  bool prepare_wall_zones();
   Status probe_layout(GasProbes&) const;
   Status read_probes(GasProbes&) const;
   bool solid(int lev,ax::IntVect i) const noexcept;
@@ -377,6 +378,8 @@ class GasHierarchy final : public ax::AmrCore {
   bool pdf_remap(const std::array<double,10>&,const std::array<double,10>&,
                  std::uint64_t,double);
   std::string pdf_rows(std::uint64_t,double,std::string&) const;
+  WallMap wall_map; // global directed parent faces, independent of regridding
+  void bind_wall_zones(int lev,const ax::Box&,const MeshBlock&);
   std::vector<std::uint16_t> labels;
   std::array<bool,6> perforated{};
   std::array<std::vector<GasPort>,6> section_ports;

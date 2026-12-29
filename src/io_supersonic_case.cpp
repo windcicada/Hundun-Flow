@@ -494,7 +494,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       std::filesystem::path file;
       std::string mask;
       auto& sub=c.amr.subcells;
-      if(!name || !valid_direct_name(*name,".d",file) || c.fluid_marker.empty() ||
+      if(!name || !valid_direct_name(*name,".d",file) || c.fluid_marker.empty() || !c.wall_table.empty() ||
          !text_file(dir/file,kMaxReferencedFileBytes,mask) || !sub.read(mask,n,c.fluid_marker) ||
          c.amr.block%sub.ratio || std::max({n.x,n.y,n.z})>INT_MAX/sub.ratio ||
          string_value(amr,"fine")=="regions") return kCase;

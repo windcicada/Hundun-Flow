@@ -5,6 +5,7 @@
 #include "bc_swirl_detail.hpp"
 
 #include <AMReX_ParallelDescriptor.H>
+#include <algorithm>
 #include <cstdio>
 
 namespace hundun::detail {
@@ -73,6 +74,64 @@ bool GasHierarchy::solid(int lev,ax::IntVect i) const noexcept {
   const auto& geometry=input.amr.subcells;
   const auto j=i-p*geometry.ratio;
   return !lev || !geometry.gas(id,j[0],j[1],j[2]);
+}
+
+// Keep the geometry count in parent faces for the input receipt. The
+// accepted heat is instead summed by the owners of the current leaves.
+bool GasHierarchy::prepare_wall_zones() {
+  if(input.wall_table.empty()) return true;
+  const auto& gas=input.gas.thermo();
+  if(!input.grid.transport || !wall_map.read(input.wall_table,input.fluid_marker,input.mesh,
+      gas.minimum_temperature(),gas.maximum_temperature(),{},input.mesh.exact_cells)) return false;
+  auto& tr=input.transport;
+  tr.internal.zones=std::move(wall_map.zones);
+  tr.stage_heat_w.resize(tr.internal.zones.size());
+  if(run.rank) for(auto& zone:tr.internal.zones) {
+    zone.area_m2=0.;
+    zone.faces=0;
+  }
+  std::string{}.swap(input.wall_table);
+  return true;
+}
+
+// The flux owner need not own the fluid cell. Include local halo slots
+// and attach a zone only to children touching that particular parent face.
+void GasHierarchy::bind_wall_zones(int lev,const ax::Box& region,const MeshBlock& view) {
+  auto& tr=input.transport;
+  auto& links=tr.internal.faces;
+  links.clear();
+  tr.on_wall.assign(traces.size(),false);
+  std::fill(tr.stage_heat_w.begin(),tr.stage_heat_w.end(),0.);
+  const auto local=region&Geom(lev).Domain();
+  const auto parents=lev?ax::coarsen(local,refRatio(0)):local;
+  const auto n=input.mesh.exact_cells;
+  const auto& records=wall_map.faces;
+  const auto ratio=lev?refRatio(0):ax::IntVect(1);
+  for(int k=parents.smallEnd(2);k<=parents.bigEnd(2);++k)
+    for(int j=parents.smallEnd(1);j<=parents.bigEnd(1);++j) {
+      const auto first=marker_index(n,parents.smallEnd(0),j,k);
+      const auto end=first+parents.length(0);
+      auto link=std::lower_bound(records.begin(),records.end(),first*6,
+        [](const WallFace& f,std::size_t key){return f.key<key;});
+      for(;link!=records.end() && link->key/6<end;++link) {
+        const unsigned side=link->key%6,d=side/2;
+        const auto parent=marker_cell(n,link->key/6);
+        ax::IntVect i(parent.x*ratio[0],parent.y*ratio[1],parent.z*ratio[2]);
+        if(side%2) i[d]+=ratio[d]-1;
+        for(int u=0;u<ratio[(d+1)%3];++u) for(int v=0;v<ratio[(d+2)%3];++v) {
+          auto p=i;
+          p[(d+1)%3]+=u;
+          p[(d+2)%3]+=v;
+          if(!local.contains(p)) continue;
+          const auto id=view.offset(tuple(p));
+          tr.on_wall[id]=true;
+          links.push_back({std::uint32_t(6*id+side),link->region});
+        }
+      }
+    }
+  if(lev) std::sort(links.begin(),links.end(),[](const WallFace& a,const WallFace& b){
+    return a.key<b.key;
+  });
 }
 
 // Never infer a jump from a placeholder in a blocked cell. Keep the
@@ -156,6 +215,17 @@ void GasHierarchy::wall_balance(int lev,GasStage clock) {
           const double a=view.area(d)*clock.integral_s();
           surface(6+2*d+(side>0),side,a,f,face,true);
           for(int k=0;k<width;++k) run.step.boundary_change[k]-=side*a*f(face,k);
+          if(!wall_map.faces.empty()) {
+            const auto p=lev?ax::coarsen(i,refRatio(0)):i;
+            const auto id=marker_index(input.mesh.exact_cells,p[0],p[1],p[2]);
+            if(const auto* link=wall_map.find(id,2*d+(side>0))) {
+              // No penetration or work at a stationary wall. Consume
+              // only the final stage flux, never pressure trial sums.
+              const double heat=-side*view.area(d)*f(face,4);
+              input.transport.internal.zones[link->region].heat_w+=clock.quadrature*heat;
+              trial[lev].heat+=heat;
+            }
+          }
           trial[lev].area+=view.area(d);
           trial[lev].sample+=.5*g.CellSize(d)*view.area(d);
         }
