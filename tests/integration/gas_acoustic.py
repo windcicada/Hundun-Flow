@@ -1,0 +1,196 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Reconstruct MPI checkpoints on the global grid for the acoustic integrator."""
+import argparse
+import csv
+import json
+import math
+from pathlib import Path
+import re
+import struct
+import subprocess
+
+P, T, GAMMA = 1.e5, 300., 1.4
+R = 8314.46261815324 / 28.96546
+A, RHO = math.sqrt(GAMMA * R * T), P / (R * T)
+RADIUS, MACH = .12, .005
+
+
+def sample(case, x, y):
+    if case == "vortex":
+        r2 = ((x - .5)**2 + (y - .5)**2) / RADIUS**2
+        w = MACH * A * math.exp(.5 * (1 - r2))
+        f = 1. - .5 * (GAMMA - 1.) * (w / A)**2
+        return P * f**(GAMMA / (GAMMA - 1)), T * f, -w * (y - .5) / RADIUS, w * (x - .5) / RADIUS
+    if case == "wave":
+        dp = math.sin(2 * math.pi * x)
+    else:
+        dp = math.exp(-.5 * ((x - .325) / .05)**2)
+        if case == "retry":
+            return P + 300. * dp, T, 0., 0.
+    return P + dp, T * (1 + (GAMMA - 1) / GAMMA * dp / P), dp / (RHO * A), 0.
+
+
+def setup(folder, case, nx, ny):
+    folder.mkdir()
+    regions, initial = [], []
+    for j in range(ny):
+        for i in range(nx):
+            p, t, u, v = sample(case, (i + .5) / nx, (j + .5) / ny)
+            initial.append((p / (R * t), p, u, v))
+            q = dict(pressure_pa=p, temperature_k=t, velocity_m_s=[u, v, 0.], mass_fractions={"air": 1.})
+            regions.append(dict(lo_m=[i / nx, j / ny, 0.], hi_m=[(i+1) / nx, (j+1) / ny, 1.], state=q))
+    kind = "slip" if case in ("pulse", "retry") else "periodic"
+    edges = {axis + sign: dict(type=kind) for axis in ("xy" if ny > 1 else "x") for sign in "+-"}
+    deck = dict(units="SI", solver="all_speed", time_integrator="acoustic", thermo="../air.d",
+                closure="air", scheme="muscl", cfl=.45, length_m=[1., 1., 1.], cells=[nx, ny, 1],
+                initial=regions[0]["state"], regions=regions[1:], boundaries=edges)
+    (folder / "supersonic.json").write_text(json.dumps(deck))
+    return initial
+
+
+def checkpoint(path, ranks, nx, ny, steps):
+    values = [None] * (nx * ny)
+    clocks, parts, retries = set(), set(), set()
+    for rank in range(ranks):
+        data = (path / ("rank%d.bin" % rank)).read_bytes()
+        h = struct.unpack_from("<19QdQd", data)
+        assert h[4:6] == (rank, ranks) and h[18] == steps and h[20] == 5
+        x, y, z, w, b, d = h[6:12]
+        assert z == 0 and d == 1 and x + w <= nx and y + b <= ny
+        clocks.add((h[19], h[21]))
+        parts.add(h[12:15])
+        retries.add(struct.unpack_from("<Q", data, 23*8)[0])
+        assert len(data) == 8 * (40 + 5 * w * b)
+        for k, q in enumerate(struct.iter_unpack("<5d", data[40*8:])):
+            i = x + k % w + nx * (y + k // w)
+            assert values[i] is None and all(map(math.isfinite, q))
+            values[i] = q
+    assert None not in values and len(clocks) == len(parts) == len(retries) == 1
+    return values, *clocks.pop(), parts.pop(), retries.pop()
+
+
+def launch(opt, name, exe, case, ranks, nx, ny, steps, dt, start=0):
+    output = opt.work / name
+    log = opt.work / (name + ".log")
+    interval = steps // 2 if case == "vortex" and steps > 1 else steps
+    command = [opt.launcher, "-n", str(ranks), str(exe), "run", case, "--output", name,
+               "--steps", str(steps - start), "--trace-stages", "--max-dt", str(dt),
+               "--monitor-interval", str(steps), "--diagnostics-interval", str(steps),
+               "--output-interval", "0", "--restart-interval", str(interval)]
+    if start:
+        command.extend(["--restart", case + str(ranks) + "/Restart/s" + str(start)])
+    with log.open("w") as f:
+        subprocess.run(command, cwd=opt.work, stdout=f, stderr=subprocess.STDOUT, timeout=90, check=True)
+    final = output / "Restart" / ("s%d" % steps)
+    state, time, accepted, parts, retries = checkpoint(final, ranks, nx, ny, steps)
+    with (output / "balance.csv").open() as f:
+        bal = {r["quantity"]: r for r in csv.DictReader(f) if int(r["step"]) == steps}
+    errors = [abs(float(r["error"])) / max(1., abs(float(r["initial"]))) for r in bal.values()]
+    lines = (output / "screen").read_text().splitlines()
+    last = dict(zip(lines[0].split(), lines[-1].split()))
+    pc = re.findall(r"pressure updates=(\d+) cg=(\d+) eos=(\S+)", log.read_text())
+    assert len(pc) == steps - start and len(bal) >= 5
+    summary = dict(run=name, grid=parts, time=time, dt=accepted, cfl=float(last["cfl"]),
+                   retries=retries, budget=max(errors), eos=max(float(v[2]) for v in pc),
+                   cg=sum(int(v[1]) for v in pc), updates=sum(int(v[0]) for v in pc))
+    assert summary["eos"] <= 2.e-12 and summary["budget"] < 1.e-10, summary
+    assert int(last["retries"]) == retries
+    assert parts == ((2, 2, 1) if ranks == 4 else (ranks, 1, 1))
+    if not start:
+        periodic = case in ("wave", "vortex")
+        faces = sum((c if periodic else c-1)*rows for c, rows in zip(parts, (ny, nx)) if c > 1)
+        assert int(last["shared"]) == faces * summary["updates"]
+    if case == "pulse":
+        q = bal["momentum_x"]
+        summary["impulse"] = float(q["inward"]) / (-2 * float(q["initial"]))
+    return state, summary
+
+
+def observables(case, initial, state):
+    rows = [(r, .4 * (e - .5 * (x*x + y*y + z*z)/r), x/r, y/r) for r, x, y, z, e in state]
+    n = len(rows)
+    norm = lambda v: math.sqrt(math.fsum(x*x for x in v))
+    if case == "vortex":
+        energy = lambda a: math.fsum(r*(u*u + v*v) for r, p, u, v in a)
+        mean = lambda a: math.fsum(q[1] for q in a) / n
+        p0, p1 = mean(initial), mean(rows)
+        dp = norm(b[1] - a[1] - (p1 - p0) for a, b in zip(initial, rows))
+        dv = norm(b[i] - a[i] for a, b in zip(initial, rows) for i in (2, 3))
+        return dict(kinetic=energy(rows)/energy(initial), dp=dp/norm(q[1]-p0 for q in initial),
+                    du=dv/norm(q[i] for q in initial for i in (2, 3)))
+    p, u = [q[1] - P for q in rows], [q[2] * RHO * A for q in rows]
+    x = [(i + .5)/n for i in range(n)]
+    right = norm(v+w for v, w in zip(p, u))
+    left = norm(v-w for v, w in zip(p, u))
+    if case == "wave":
+        a, b = [2/n*math.fsum(v*f(2*math.pi*t) for v, t in zip(p, x)) for f in (math.sin, math.cos)]
+        return dict(amplitude=math.hypot(a, b), speed=1-math.atan2(b, a)/(2*math.pi), reverse=left/right)
+    target = [math.exp(-.5*((t-.725)/.05)**2) for t in x]
+    return dict(dp=norm(v-w for v, w in zip(p, target))/norm(target),
+                du=norm(v+w for v, w in zip(u, target))/norm(target), remaining=right/left)
+
+
+def exercise(opt, case, nx, ny, ranks, duration, steps):
+    initial = setup(opt.work / case, case, nx, ny)
+    def check(name, exe, count, start=0):
+        state, info = launch(opt, name, exe, case, count, nx, ny, steps, duration / steps, start)
+        info.update(observables(case, initial, state))
+        print(json.dumps(info), flush=True)
+        assert math.isclose(info["time"], duration, rel_tol=1.e-10) and not info["retries"]
+        if case == "wave":
+            assert max(abs(info[k] - 1) for k in ("amplitude", "speed")) < .01 and info["reverse"] < .01
+        if case == "pulse":
+            assert max(info["dp"], info["du"]) < .05 and info["remaining"] < .01
+            assert abs(info["impulse"] - 1.) < 1.e-6
+        return state
+    serial = check(case + "1", opt.exe, 1)
+    if opt.reference:
+        old = check(case + "_ref", opt.reference, 1)
+        assert old == serial
+    split = check(case + str(ranks), opt.exe, ranks)
+    err = [max(abs(a[k]-b[k]) for a, b in zip(serial, split)) for k in range(5)]
+    print(json.dumps(dict(case=case, max_abs=err)), flush=True)
+    assert max(err[k] / max(1., max(abs(r[k]) for r in serial)) for k in range(5)) < 1.e-9
+    if case == "vortex":
+        assert split == check(case + "_resume", opt.exe, ranks, steps // 2)
+        finals = [opt.work / name / "Restart" / ("s%d" % steps)
+                  for name in (case + str(ranks), case + "_resume")]
+        snapshots = [{p.name: p.read_bytes() for p in path.iterdir()} for path in finals]
+        assert snapshots[0] == snapshots[1]
+
+
+def rollback(opt):
+    # With zero initial velocity, the first trial mass change is exactly
+    # theta * dt^2 times the discrete pressure Laplacian. Only rank 0
+    # has nonpositive density. Both ranks must discard the same trial.
+    n, cap = 97, .004
+    initial = setup(opt.work / "retry", "retry", n, 1)
+    p = [q[1] for q in initial]
+    theta = .5 * (1 + (1 - 1/(cap * A * n))**2)
+    density = [q[0] + theta * (n * cap)**2 * (p[max(0, i-1)] - 2*p[i] + p[min(n-1, i+1)])
+               for i, q in enumerate(initial)]
+    assert min(density[:n//2]) < 0 < min(density[n//2:])
+    state, info = launch(opt, "halved", opt.exe, "retry", 2, n, 1, 1, cap)
+    print(json.dumps(dict(**info, trial_min=min(density), right_min=min(density[n//2:]))), flush=True)
+    assert info["retries"] > 0 and info["dt"] == math.ldexp(cap, -info["retries"])
+    clean, direct = launch(opt, "direct", opt.exe, "retry", 2, n, 1, 1, info["dt"])
+    print(json.dumps(direct), flush=True)
+    assert not direct["retries"] and clean == state
+    left, right = [opt.work / case / "balance.csv" for case in ("halved", "direct")]
+    assert left.read_bytes() == right.read_bytes()
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser()
+    cli.add_argument("exe", type=lambda p: Path(p).resolve())
+    cli.add_argument("work", type=lambda p: Path(p).resolve())
+    cli.add_argument("--reference", type=lambda p: Path(p).resolve())
+    cli.add_argument("--air", type=Path, required=True, help="constant cp air, molecular weight 28.96546")
+    cli.add_argument("--launcher", default="mpiexec")
+    opts = cli.parse_args()
+    opts.work.mkdir(exist_ok=False)
+    (opts.work / "air.d").write_bytes(opts.air.read_bytes())
+    rollback(opts)
+    exercise(opts, "vortex", 24, 24, 4, RADIUS / (MACH * A), 14)
+    exercise(opts, "wave", 96, 1, 2, 1./A, 226)
+    exercise(opts, "pulse", 384, 1, 2, .95/A, 857)

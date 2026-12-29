@@ -24,6 +24,11 @@ Status GasExchange::maximum(double& value) const noexcept {
            ? Status{} : kComm;
 }
 
+Status GasExchange::sum(double& value) const noexcept {
+  return MPI_Allreduce(MPI_IN_PLACE,&value,1,MPI_DOUBLE,MPI_SUM,comm_)==MPI_SUCCESS
+           ? Status{} : kComm;
+}
+
 Status GasExchange::prepare(MPI_Comm comm,const MeshPatch& patch,const GasGrid& grid,
                             GasScheme scheme,std::size_t species) {
   comm_=comm;
