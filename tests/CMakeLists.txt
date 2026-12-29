@@ -21,6 +21,11 @@ foreach(mesh IN ITEMS mesh_metric mesh_hex)
   add_test(NAME ${mesh} COMMAND ${mesh}_test)
 endforeach()
 
+add_executable(bc_wall_normal_test unit/bc_wall_normal_test.cpp)
+target_include_directories(bc_wall_normal_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(bc_wall_normal_test PRIVATE hundun_solver)
+add_test(NAME bc_wall_normal COMMAND bc_wall_normal_test)
+
 # Supplied GTMC input, invoked explicitly without a legacy driver regression.
 if(HUNDUN_ENABLE_REACTING_CANTERA)
   add_executable(gas_fields_test integration/gas_fields.cpp)

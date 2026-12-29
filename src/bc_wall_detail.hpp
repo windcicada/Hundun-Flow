@@ -115,12 +115,12 @@ struct WallWave {
 // The explicit riemann option retains the constant-gamma relation
 // (Hindenlang et al., Eq. 45). Thermal walls use the same limit at rest.
 template<class Plan>
-HUNDUN_POINT Status wall(const Plan* gas,const GasFace& q,unsigned d,int side,
-                 GasFlux& f,std::uint64_t& tails) noexcept {
+HUNDUN_POINT Status wall_pressure(const Plan* gas,const GasFace& q,double outward_speed,
+                                  double& p,double& speed,std::uint64_t& tails) noexcept {
   const double g=q.gamma, a=q.sound_speed;
   if(!(g>1. && a>0. && q.pressure_pa>0.)) return kWall;
-  const double m=side*component(q.velocity,d)/a;
-  double ratio{}, speed{};
+  const double m=outward_speed/a;
+  double ratio{};
   if(m>0.) {
     // Flow into the wall. The incident shock travels into the gas.
     const double x=.25*(g+1.)*m;
@@ -133,23 +133,37 @@ HUNDUN_POINT Status wall(const Plan* gas,const GasFace& q,unsigned d,int side,
     ratio=x<=-1.?0. : ::exp((2.*g/(g-1.))*::log1p(x));
     speed=a*(1.-m);
   }
-  double p=q.pressure_pa*ratio;
+  p=q.pressure_pa*ratio;
   if(gas && ::fabs(m)>1.e-7) {
-    const WallWave<Plan> wave{*gas,q,side*component(q.velocity,d)};
+    const WallWave<Plan> wave{*gas,q,outward_speed};
     bool extended=false;
     if(!(m>0.?wave.compress(p,speed,extended):wave.expand(p,extended))) return kWall;
     tails+=extended;
   }
   if(!(p>=0. && speed>0.) || !finite_value(p) || !finite_value(speed)) return kWall;
-  // All face fluxes point along the positive axis. The volume update
-  // applies the side sign once. Tangential stresses are added separately.
+  return {};
+}
+
+// A stationary inviscid wall transfers momentum, with no work or mass flux.
+HUNDUN_POINT void wall_stress(Real3 momentum,double speed,GasFlux& f) noexcept {
   f.mass=f.energy=0.;
-  f.momentum={};
-  (d==0?f.momentum.x:d==1?f.momentum.y:f.momentum.z)=p;
+  f.momentum=momentum;
   for(std::size_t k=0;k<f.species.size;++k) f.species.data[k]=0.;
   f.left_speed=-speed;
   f.right_speed=speed;
   f.fallback=GasFallback::none;
+}
+
+// Axis sweeps apply the side sign during their volume update.
+template<class Plan>
+HUNDUN_POINT Status wall(const Plan* gas,const GasFace& q,unsigned d,int side,
+                         GasFlux& f,std::uint64_t& tails) noexcept {
+  double p{},speed{};
+  auto status=wall_pressure(gas,q,side*component(q.velocity,d),p,speed,tails);
+  if(!status) return status;
+  Real3 stress{};
+  (d==0?stress.x:d==1?stress.y:stress.z)=p;
+  wall_stress(stress,speed,f);
   return {};
 }
 

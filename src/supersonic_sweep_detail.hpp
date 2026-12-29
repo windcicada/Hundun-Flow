@@ -25,6 +25,11 @@ HUNDUN_POINT GasFace reflect_normal(GasFace face,unsigned d) noexcept {
 Status wall_flux(const ThermodynamicsPlan* gas,const GasFace& trace,unsigned axis,
                  int side,GasFlux& flux,std::uint64_t& tails) noexcept;
 
+// Outward unit normal from gas into a stationary wall. The global momentum
+// flux already points outward. The gas update subtracts area * flux / volume.
+Status wall_flux(const ThermodynamicsPlan* gas,const GasFace& trace,Real3 outward,
+                 GasFlux& flux,std::uint64_t& tails) noexcept;
+
 // Source of convected material on the two boundary traces. A prescribed
 // inlet supplies both. Re-entry uses the reference only on the exterior.
 enum class PortMaterial { interior, prescribed, split };
