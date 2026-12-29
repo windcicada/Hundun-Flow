@@ -64,7 +64,7 @@ ax::Geometry geometry(const GasCase& c) {
 }
 ax::AmrInfo options(const GasCase& c) {
   ax::AmrInfo info;
-  info.max_level=(c.amr.refine || c.amr.interval)?1:0;
+  info.max_level=(!c.amr.fine.empty() || c.amr.interval)?1:0;
   const auto n=c.mesh.exact_cells;
   info.ref_ratio={ax::IntVect(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1)};
   info.max_grid_size={ax::IntVect(c.amr.block)};
@@ -125,9 +125,14 @@ Status GasHierarchy::start() {
   if(input.amr.region_seed) {
     const auto status=initial_regions(fine);
     if(!status) return status;
-  } else if(input.amr.refine) {
-    const auto lo=input.amr.lower,hi=input.amr.upper;
-    fine=ax::BoxArray(ax::Box({lo.x,lo.y,lo.z},{hi.x-1,hi.y-1,hi.z-1}));
+  } else if(!input.amr.fine.empty()) {
+    ax::Vector<ax::Box> boxes;
+    for(const auto& box:input.amr.fine) {
+      const auto lo=box.lower,hi=box.upper;
+      boxes.emplace_back(ax::IntVect(lo.x,lo.y,lo.z),ax::IntVect(hi.x-1,hi.y-1,hi.z-1));
+    }
+    fine=ax::BoxArray(boxes.data(),int(boxes.size()));
+    if(boxes.size()>1) fine.removeOverlap();
     fine.maxSize(ax::IntVect(input.amr.block)/refRatio(0));
     fine.refine(refRatio(0));
   }
@@ -175,7 +180,7 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
   if(input.amr.orifice.last) {
     level.plate.define(input.amr,lev,Geom(lev));
     level.force.define(ba,dm,3,0);
-    if(input.amr.refine) level.partial.define(ba,dm,width,0);
+    if(!input.amr.fine.empty()) level.partial.define(ba,dm,width,0);
   } else if(!input.areas.empty()) {
     level.force.define(ba,dm,1,0);
   }
@@ -490,7 +495,7 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
   const auto& c=run.input;
   if((c.control.scheme!=GasScheme::muscl && c.control.scheme!=GasScheme::teno) || c.control.acoustic ||
      !supported_surface(c) || c.channel.mapped || !c.velocity_file.empty() ||
-     (!c.areas.empty() && (c.amr.refine || c.amr.interval || c.grid.reaction ||
+     (!c.areas.empty() && (!c.amr.fine.empty() || c.amr.interval || c.grid.reaction ||
                            c.grid.transport || c.mesh.exact_cells.x<2)) ||
      !c.mesh.axes_file.empty()) {
     if(!run.rank) std::fprintf(stderr,"Unsupported AMReX geometry, model or continuation\n");
@@ -528,9 +533,9 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
     const char* device="cpu";
 #endif
     const auto& plan=c.amr;
-    if(plan.interval && plan.keep_fine)
+    if(plan.interval) for(const auto& box:plan.fine) if(box.keep)
       std::printf("GAS fine_keep lower=%d,%d,%d upper=%d,%d,%d\n",
-                  plan.lower.x,plan.lower.y,plan.lower.z,plan.upper.x,plan.upper.y,plan.upper.z);
+                  box.lower.x,box.lower.y,box.lower.z,box.upper.x,box.upper.y,box.upper.z);
     std::printf("GAS backend=amrex device=%s levels=%d regrid_interval=%u integrator=ssprk3 "
                 "scheme=%s flux=%s wall=%s closure=%s thermal=%s species=%zu "
                 "chemistry=%s transport=%s pdf=%s fields=%d spray=%s geometry=%s\n",

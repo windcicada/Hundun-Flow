@@ -104,7 +104,7 @@ struct View {
     auto mesh=input.mesh;
     // Keep one lattice throughout a series, even when a regrid temporarily
     // removes all fine boxes. Dimensions of length one stay unrefined.
-    finest=finest && (input.amr.refine || input.amr.interval);
+    finest=finest && (!input.amr.fine.empty() || input.amr.interval);
     if(finest) {
       if(!input.areas.empty() || mesh.kind!=GeometryKind::uniform) return false;
       auto& n=mesh.exact_cells;

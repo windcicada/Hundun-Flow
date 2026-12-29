@@ -116,13 +116,20 @@ void write_density(const Setup& s,const Path& staging) {
     out<<R"(,"amr":{"block_cells":)"<<s.hierarchy.block_cells;
     if(!s.hierarchy.adapt_json.empty()) out<<R"(,"adapt":)"<<s.hierarchy.adapt_json;
     if(s.hierarchy.region_seed) out<<R"(,"fine":"regions")";
-    else if(s.hierarchy.refined) {
-      out<<R"(,"fine":{"lower":)";
-      triple(out,s.hierarchy.lower);
-      out<<R"(,"upper":)";
-      triple(out,s.hierarchy.upper);
-      if(s.hierarchy.keep) out<<R"(,"keep":true)";
-      out<<'}';
+    else if(!s.hierarchy.fine.empty()) {
+      const auto& boxes=s.hierarchy.fine;
+      out<<R"(,"fine":)";
+      if(boxes.size()>1) out<<'[';
+      for(std::size_t i=0;i<boxes.size();++i) {
+        if(i) out<<',';
+        out<<R"({"lower":)";
+        triple(out,boxes[i].lower);
+        out<<R"(,"upper":)";
+        triple(out,boxes[i].upper);
+        if(boxes[i].keep) out<<R"(,"keep":true)";
+        out<<'}';
+      }
+      if(boxes.size()>1) out<<']';
     }
     if(s.spray) write_spray_input(out,s);
     out<<'}';

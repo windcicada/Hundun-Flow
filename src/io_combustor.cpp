@@ -665,22 +665,28 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
       require(!h.adapt_json.empty() && s.gas.reacting() && !s.regions.empty(),
               "fine=regions requires adapt, reacting gas and initial_regions");
       h.region_seed=true;
-    } else if(auto* fine=yyjson_obj_get(amr,"fine")) {
-      require(block%2==0 && only_keys(fine,{"lo_m","hi_m","keep"}),"invalid fine box");
-      if(auto* keep=yyjson_obj_get(fine,"keep")) {
-        require(!h.adapt_json.empty() && yyjson_is_bool(keep),"fine.keep requires adapt and a boolean");
-        h.keep=yyjson_get_bool(keep);
+    } else if(auto* boxes=yyjson_obj_get(amr,"fine")) {
+      const auto count=yyjson_is_arr(boxes)?yyjson_arr_size(boxes):1U;
+      require(count && count<=INT32_MAX,"expected one or more fine boxes");
+      auto it=yyjson_arr_iter_with(boxes);
+      for(std::size_t i=0;i<count;++i) {
+        auto* fine=yyjson_is_arr(boxes)?yyjson_arr_iter_next(&it):boxes;
+        auto& box=h.fine.emplace_back();
+        require(block%2==0 && only_keys(fine,{"lo_m","hi_m","keep"}),"invalid fine box");
+        if(auto* keep=yyjson_obj_get(fine,"keep")) {
+          require(!h.adapt_json.empty() && yyjson_is_bool(keep),"fine.keep requires adapt and a boolean");
+          box.keep=yyjson_get_bool(keep);
+        }
+        auto bound=[&](const char* key,Int3& corner) {
+          Real3 p;
+          require(parse_real3(yyjson_obj_get(fine,key),p) && mesh_plane(mesh,0,p.x,corner.x) &&
+                  mesh_plane(mesh,1,p.y,corner.y) && mesh_plane(mesh,2,p.z,corner.z),
+                  "fine bounds must be on base grid faces");
+        };
+        bound("lo_m",box.lower);
+        bound("hi_m",box.upper);
+        require(box.lower.x<box.upper.x && box.lower.y<box.upper.y && box.lower.z<box.upper.z,"empty fine box");
       }
-      auto bound=[&](const char* key,Int3& corner) {
-        Real3 p;
-        require(parse_real3(yyjson_obj_get(fine,key),p) && mesh_plane(mesh,0,p.x,corner.x) &&
-                mesh_plane(mesh,1,p.y,corner.y) && mesh_plane(mesh,2,p.z,corner.z),
-                "fine bounds must be on base grid faces");
-      };
-      bound("lo_m",h.lower);
-      bound("hi_m",h.upper);
-      require(h.lower.x<h.upper.x && h.lower.y<h.upper.y && h.lower.z<h.upper.z,"empty fine box");
-      h.refined=true;
     }
   }
   if(h.block_cells)

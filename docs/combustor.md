@@ -712,7 +712,11 @@ python3 tools/combustor_export.py density density-out chamber.vtr --output field
 {
   "amr": {
     "block_cells": 4,
-    "fine": {"lo_m": [0.002, 0, 0], "hi_m": [0.004, 0.004, 0.004], "keep": true},
+    "fine": [
+      {"lo_m": [0.002, 0, 0], "hi_m": [0.004, 0.004, 0.004], "keep": true},
+      {"lo_m": [0.003, 0, 0], "hi_m": [0.006, 0.004, 0.004], "keep": true},
+      {"lo_m": [0.030, 0, 0], "hi_m": [0.032, 0.004, 0.004], "keep": true}
+    ],
     "adapt": {"interval": 1, "hold": 0, "refine": 0.004, "coarsen": 0.002,
               "species_scale": {"OH": 0.00002}}
   }
@@ -720,6 +724,8 @@ python3 tools/combustor_export.py density density-out chamber.vtr --output field
 ```
 
 示例取自[双进程反应流道](../tests/integration/combustor_adapt.py)。在初始时和每隔 `interval` 个接受步重新标记。加密与粗化阈值须满足 `refine > coarsen > 0`，`hold` 指保留的标记周期数。加密时块长须为不小于 4 的偶数。可选的 `species_scale` 使用反应机理中的物种名和参考质量分数。具体判据见[原生网格标记](schemes.md)。
+
+可给 `fine` 一个盒或一组盒。各盒边界取基础网格面坐标，单位为 m。初始细区取并集，重叠处只计算一次。上例前两盒相交，第三盒单独覆盖出口，三者之间仍可保留粗网格。原生文件以 `lower` 和 `upper` 表示对应的基网格下标，含下界、不含上界。固定分层省略 `adapt` 和 `keep`。原生薄孔板测量仍限单盒。
 
 使用 `adapt` 时，盒内 `keep: true` 持续保护覆盖该盒的整块，省略则从初次重划起允许粗化。反应算例可改用 `"fine": "regions"` 按 `initial_regions` 初始化细区。查看启动日志中的 `regrid_interval` 和 `regrid.csv` 的 `coverage`、`revision` 确认是否重划。边界区域由基网格物理位置给出。恢复使用原生层级检查点，绘图投影不含完整状态。压力基和非均匀轴表仍走固定网格。
 

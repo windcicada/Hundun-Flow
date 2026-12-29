@@ -2,6 +2,7 @@
 #pragma once
 
 #include "case.hpp"
+#include "mesh_refine_detail.hpp"
 #include "bc_solid_detail.hpp"
 #include "chem_material_detail.hpp"
 #include "physics.hpp"
@@ -93,8 +94,8 @@ struct InletPatch {
 
 struct Hierarchy {
   int block_cells{};
-  bool refined{},keep{},region_seed{};
-  Int3 lower{},upper{};
+  bool region_seed{};
+  std::vector<FineBox> fine;
   std::string adapt_json;
 };
 

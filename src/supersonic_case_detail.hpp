@@ -2,6 +2,7 @@
 #pragma once
 
 #include "app.hpp"
+#include "mesh_refine_detail.hpp"
 #include "spray_energy_detail.hpp"
 #include "thermo_stream_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
@@ -78,12 +79,12 @@ struct GasMeshPlan {
   GasPdf pdf;
   GasSpray spray;
   int block{};  // zero keeps native fixed partitions
-  bool refine{},region_seed{},keep_fine{},profile{};
+  bool region_seed{},profile{};
   unsigned interval{},hold{}; // accepted steps between tags, retained tag intervals
   double refine_jump{},coarsen_jump{};
   std::vector<double> inverse_species_scale; // in gas order, including closure
   double max_fuel_variance_loss{-1.}; // local mass-fraction variance, disabled when absent
-  Int3 lower{},upper{}; // half-open, level-zero index space
+  std::vector<FineBox> fine;
 };
 
 struct GasCase {

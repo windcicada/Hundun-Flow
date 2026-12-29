@@ -418,12 +418,11 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     if(string_value(amr,"fine")=="regions") {
       if(!c.amr.interval || !c.grid.reaction || c.regions.size()<2) return kCase;
       c.amr.region_seed=true;
-    } else if(auto* box=yyjson_obj_get(amr,"fine")) {
-      if(!gas_keys(box,{"lower","upper","keep"}) || c.amr.block%2) return kCase;
-      if(auto* keep=yyjson_obj_get(box,"keep")) {
-        if(!yyjson_is_bool(keep)) return kCase;
-        c.amr.keep_fine=yyjson_get_bool(keep);
-      }
+    } else if(auto* boxes=yyjson_obj_get(amr,"fine")) {
+      const auto count=yyjson_is_arr(boxes)?yyjson_arr_size(boxes):1U;
+      // CutPlate measures a single shared station with a fixed refinement side.
+      if(!count || count>INT_MAX || (count>1 && c.amr.orifice.last) || c.amr.block%2)
+        return kCase;
       const auto n=c.mesh.exact_cells;
       auto corner=[](Value v,Int3& q) {
         if(!yyjson_is_arr(v) || yyjson_arr_size(v)!=3) return false;
@@ -435,12 +434,21 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
         }
         return true;
       };
-      auto& lo=c.amr.lower;
-      auto& hi=c.amr.upper;
-      if(!corner(yyjson_obj_get(box,"lower"),lo) || !corner(yyjson_obj_get(box,"upper"),hi) ||
-         lo.x>=hi.x || lo.y>=hi.y || lo.z>=hi.z || hi.x>n.x || hi.y>n.y || hi.z>n.z ||
-         std::max({n.x,n.y,n.z})>INT_MAX/2) return kCase;
-      c.amr.refine=true;
+      auto it=yyjson_arr_iter_with(boxes);
+      for(std::size_t i=0;i<count;++i) {
+        auto* box=yyjson_is_arr(boxes)?yyjson_arr_iter_next(&it):boxes;
+        if(!gas_keys(box,{"lower","upper","keep"})) return kCase;
+        auto& b=c.amr.fine.emplace_back();
+        if(auto* keep=yyjson_obj_get(box,"keep")) {
+          if(!yyjson_is_bool(keep)) return kCase;
+          b.keep=yyjson_get_bool(keep);
+        }
+        const auto& lo=b.lower;
+        const auto& hi=b.upper;
+        if(!corner(yyjson_obj_get(box,"lower"),b.lower) || !corner(yyjson_obj_get(box,"upper"),b.upper) ||
+           lo.x>=hi.x || lo.y>=hi.y || lo.z>=hi.z || hi.x>n.x || hi.y>n.y || hi.z>n.z ||
+           std::max({n.x,n.y,n.z})>INT_MAX/2) return kCase;
+      }
     }
     if(auto* moment=yyjson_obj_get(amr,"thermal_moment")) {
 #if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)

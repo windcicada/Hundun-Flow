@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -23,10 +24,13 @@ def run(exe, work, mechanism, launcher):
     deck["initial_regions"] = [dict(lo_m=[.016, 0, 0], hi_m=[.020, .004, .004],
                                     stream="air", temperature_k=1000.)]
     deck["run"].update(steps=8, max_dt=8.e-8, restart_interval=4, output_interval=4)
-    # Keep a small upstream strip and allow a distinct moving fine region.
+    # Overlapping boxes form one upstream strip. A separate strip must
+    # survive regrids downstream without refining the whole interval.
     adapt = dict(interval=1, hold=0, refine=.004, coarsen=.002, species_scale={"OH": 2.e-5})
+    strips = [(2, 4), (3, 6), (30, 32)]
     deck["amr"] = dict(block_cells=4, adapt=adapt,
-                       fine=dict(lo_m=[.002, 0, 0], hi_m=[.004, .004, .004], keep=True))
+                       fine=[dict(lo_m=[lo/1000, 0, 0], hi_m=[hi/1000, .004, .004], keep=True)
+                             for lo, hi in strips])
     (work / "setup.json").write_text(json.dumps(deck))
 
     def launch(name, *args):
@@ -37,7 +41,10 @@ def run(exe, work, mechanism, launcher):
     launch("direct", "start", "setup.json", "--case", "density")
     native = json.loads((work / "density/supersonic.json").read_text())["amr"]
     assert native["adapt"] == adapt
-    assert native["fine"] == dict(lower=[2, 0, 0], upper=[4, 4, 4], keep=True)
+    assert native["fine"] == [dict(lower=[a, 0, 0], upper=[b, 4, 4], keep=True)
+                              for a, b in strips]
+    # At start each parent has eight children. Don't pay twice for the overlap.
+    assert "fine_cells=768 " in (work / "direct.log").read_text()
     live = work / "density-out"
     resumed = work / "continued"
     launch("resume", "run", "density", "--restart", "density-out/Restart/s4",
@@ -54,6 +61,18 @@ def run(exe, work, mechanism, launcher):
     for folder in (live, resumed):
         assert (folder / "plt8/Hundun").is_file()
         assert (folder / "Restart/s8/manifest").is_file()
+        boxes = (folder / "Restart/s8/State_1_H").read_text().split("FabOnDisk:")[0]
+        present = set()
+        for a, b in re.findall(r"\(\(([\d,]+)\) \(([\d,]+)\) \(0,0,0\)\)", boxes):
+            lo, hi = (list(map(int, values.split(","))) for values in (a, b))
+            for x in range(lo[0], hi[0] + 1):
+                for y in range(lo[1], hi[1] + 1):
+                    for z in range(lo[2], hi[2] + 1):
+                        assert (x, y, z) not in present
+                        present.add((x, y, z))
+        assert all((x, y, z) in present for a, b in strips for x in range(2*a, 2*b)
+                   for y in range(8) for z in range(8))
+        assert len(present) < 32*4*4*8
     states = sorted((live / "Restart/s8").glob("State_*_D_*"))
     assert states and any(p.name.startswith("State_1_") for p in states)
     for state in states:
