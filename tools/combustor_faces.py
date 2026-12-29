@@ -11,12 +11,12 @@ from vtkmodules.util.numpy_support import vtk_to_numpy
 
 if __package__:
     from .combustor_export import attach, write_mesh
-    from .combustor_fields import axes, cell_indices, fluid_marker, frame, owned_points, port_flows, sum_exchange
+    from .combustor_fields import axes, cell_indices, fluid_marker, frame, internal_links, owned_points, port_flows, sum_exchange
     from .combustor_record import check_inputs, digest
     from .combustor_wall_mesh import gas_faces, wall_labels
 else:
     from combustor_export import attach, write_mesh
-    from combustor_fields import axes, cell_indices, fluid_marker, frame, owned_points, port_flows, sum_exchange
+    from combustor_fields import axes, cell_indices, fluid_marker, frame, internal_links, owned_points, port_flows, sum_exchange
     from combustor_record import check_inputs, digest
     from combustor_wall_mesh import gas_faces, wall_labels
 
@@ -43,7 +43,7 @@ def exterior(meta, wet, side, layer):
     labels = np.zeros(wet.shape, dtype="i4")
     patches = {0: meta["boundaries"][side]}
     for p in meta.get("inlet_patches", ()):
-        if p["side"] != side:
+        if p.get("internal") or p["side"] != side:
             continue
         i, j, m, n = p["window"]
         window = labels[i:m, j:n]
@@ -86,6 +86,14 @@ def face_blocks(case, meta, fluid):
         for n, row in enumerate(thermal):
             yield tagged[index == n], dict(side="internal", kind="no_slip", zone=row["zone"],
                                            temperature_k=row["temperature_k"], patch=0)
+    apertures = internal_links(case, meta, fluid)
+    if apertures:
+        tagged = np.concatenate([tagged, *apertures.values()])
+        for p in meta["inlet_patches"]:
+            if p.get("internal"):
+                yield apertures[p["id"]], dict(side="internal", kind="inlet", orientation=p["side"],
+                                               patch=p["id"], zone=p["zone"], stream=p["stream"],
+                                               temperature_k=p["temperature_k"])
     # Interior gas-solid interfaces. A face belongs only to its gas-side cell.
     for axis in range(3):
         a = np.moveaxis(fluid, axis, 0)
@@ -123,8 +131,8 @@ def emit(nodes, blocks, output, ranks=None, rates=None, **source):
         if index == len(rows):
             rows.append(dict(region=index, **{k: v for k, v in tag if v is not None}))
         info = rows[index]
-        if rates and desc["side"] != "internal":
-            row = flows.pop((desc["side"], desc["patch"]), None)
+        if rates and (desc["side"] != "internal" or desc["kind"] == "inlet"):
+            row = flows.pop((desc.get("orientation", desc["side"]), desc["patch"]), None)
             if row is None:
                 raise ValueError("boundary not accounted for in ports.csv")
             if "exchange" in row:
@@ -212,7 +220,7 @@ def export(case, output, run=None, step=None):
             n, time, paths = frame(run, step)
             ranks = rank_map(paths, meta, nodes, fluid)
             info["partitions"] = len(paths)
-        rates = port_flows(run, n, time, meta, nodes, marker)
+        rates = port_flows(run, n, time, meta, nodes, marker, case)
         info.update(step=n, time_s=time, sample=rates["sample"], dt_s=rates["dt_s"])
     elif step is not None:
         raise ValueError("a step requires --run")

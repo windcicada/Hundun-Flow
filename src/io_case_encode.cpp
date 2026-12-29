@@ -523,8 +523,14 @@ Status serialize_model(const ValidatedModel& model,
         const auto& inlets = *model.patch_inlets;
         const bool profiled = std::any_of(inlets.patches.begin(), inlets.patches.end(),
             [](const PatchInletSpec& p) { return p.swirl.has_value(); });
-        writer.byte(profiled ? kProfiledInlets : 1U);
+        writer.byte((profiled ? kProfiledInlets : 1U) | (inlets.faces ? kInletFaces : 0U));
         write_patch_inlets(writer, inlets, profiled);
+        if (inlets.faces) {
+          const auto& t=*inlets.faces;
+          if (!writer.text(t.path.generic_string())) return invalid_case(detail_wire);
+          writer.u64(t.bytes);
+          writer.u64(t.fingerprint);
+        }
       } else writer.byte(0U);
     }
     writer.u64(model.fingerprint);

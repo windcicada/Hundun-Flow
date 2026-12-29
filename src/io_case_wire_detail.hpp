@@ -37,6 +37,7 @@ inline constexpr std::uint8_t kPatchInletsWireVersion = 19U;
 // In the extension payload, retain 0 for absent and 1 for constant windows.
 // Readers without support for spatial directions reject 2 before the payload.
 inline constexpr std::uint8_t kProfiledInlets = 2U;
+inline constexpr std::uint8_t kInletFaces = 4U; // sparse file follows inline states
 
 inline constexpr std::uint8_t kCflBandWireVersion = 20U;
 

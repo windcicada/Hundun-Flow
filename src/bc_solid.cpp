@@ -24,6 +24,49 @@ double width(const CartesianMeshSpec& m, unsigned axis, int cell) {
 
 }  // namespace
 
+double wet_area(const CartesianMeshSpec& m,std::uint32_t key) {
+  const auto cell=marker_cell(m.exact_cells,key/6);
+  const int index[]{cell.x,cell.y,cell.z};
+  const unsigned d=key%6/2, u=(d+1)%3, v=(d+2)%3;
+  return width(m,u,index[u])*width(m,v,index[v]);
+}
+
+// The file references the same one-based patch ids as the port budget.
+// Validate it before decomposition. At run time a rank can reopen just
+// the sealed sparse table without allocating another global cell mask.
+bool inlet_links(std::string_view input,const CartesianMeshSpec& mesh,
+                 const std::vector<unsigned>& sides,std::vector<WallFace>& out,
+                 std::string_view mask,const WallMap* walls) {
+  const auto n=mesh.exact_cells;
+  if(input.empty() || input.size()>kMaxReferencedFileBytes || !marker_size(n) ||
+     (!mask.empty() && mask.size()!=marker_size(n))) return false;
+  std::istringstream in{std::string(input)};
+  in.imbue(std::locale::classic());
+  std::string tag;
+  std::size_t count{};
+  if(!(in>>tag>>count) || tag!="HUNDUN_INLETS_1" || !count ||
+     count>6*marker_size(n) || count>input.size()/4) return false;
+  std::vector<bool> found(sides.size());
+  std::vector<WallFace> links;
+  links.reserve(count);
+  for(std::size_t j=0;j<count;++j) {
+    std::uint32_t key{},slot{};
+    std::size_t solid{};
+    if(!(in>>key>>slot) || !slot || slot>sides.size() || sides[slot-1]!=key%6 ||
+       (j && key<=links.back().key) || !solid_neighbor(n,key/6,key%6,solid) ||
+       (!mask.empty() && (mask[key/6]!=1 || mask[solid]!=0)) ||
+       (walls && walls->find(key/6,key%6))) return false;
+    found[slot-1]=true;
+    links.push_back({key,slot-1});
+  }
+  in>>std::ws;
+  if(!in.eof()) return false;
+  for(std::size_t j=0;j<sides.size();++j)
+    if(found[j]!=(sides[j]<6)) return false;
+  out=std::move(links);
+  return true;
+}
+
 bool WallMap::read(std::string_view input, std::string_view mask, const CartesianMeshSpec& mesh,
                    double minimum, double maximum, Int3 begin, Int3 cells) {
   const auto n = mesh.exact_cells;
@@ -51,8 +94,6 @@ bool WallMap::read(std::string_view input, std::string_view mask, const Cartesia
   }
   // The geometry and labels are validated globally before local indexing.
   // Omitting a face is the only way to leave it adiabatic.
-  const int dims[]{n.x,n.y,n.z};
-  const std::size_t stride[]{1, std::size_t(n.x), std::size_t(n.x)*n.y};
   std::vector<bool> represented(groups);
   std::uint32_t prev{};
   for (std::size_t i=0; i<count; ++i) {
@@ -61,15 +102,13 @@ bool WallMap::read(std::string_view input, std::string_view mask, const Cartesia
         slot >= groups || mask[key/6] != 1) return false;
     prev=key;
     const std::size_t cell=key/6;
-    const unsigned d=(key%6)/2;
-    const int index[]{int(cell%n.x), int(cell/n.x%n.y), int(cell/stride[2])};
-    if (key%2 ? index[d]+1 >= dims[d] : index[d] == 0) return false;
-    if (mask[key%2 ? cell+stride[d] : cell-stride[d]] != 0) return false;
+    std::size_t solid{};
+    if (!solid_neighbor(n,cell,key%6,solid) || mask[solid]!=0) return false;
     represented[slot]=true;
-    const int x=index[0]-begin.x, y=index[1]-begin.y, z=index[2]-begin.z;
+    const auto pos=marker_cell(n,cell);
+    const int x=pos.x-begin.x, y=pos.y-begin.y, z=pos.z-begin.z;
     if (x<0 || x>=cells.x || y<0 || y>=cells.y || z<0 || z>=cells.z) continue;
-    const auto u=(d+1)%3, v=(d+2)%3;
-    const double area=width(mesh,u,index[u])*width(mesh,v,index[v]);
+    const double area=wet_area(mesh,key);
     if (!std::isfinite(area) || !(area>0.)) return false;
     auto& row=map.zones[slot];
     ++row.faces;

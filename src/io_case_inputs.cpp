@@ -48,7 +48,7 @@ std::string inputs(const fs::path& root, const std::vector<std::string>& args) {
   bool comma = !field.empty();
   for (const auto* file : {"material.json", "mechanism.yaml", "case.json",
                            "supersonic.json", "thermophysics.d", "axes.dat",
-                           "fluid.d", "walls.d", "liquid.asset"}) {
+                           "fluid.d", "walls.d", "inlets.d", "liquid.asset"}) {
     if (!fs::exists(root/file)) continue;
     if (!runtime_sha256_file(root/file, sha))
       throw std::runtime_error(std::string("cannot identify ") + file);

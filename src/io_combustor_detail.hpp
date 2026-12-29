@@ -2,6 +2,7 @@
 #pragma once
 
 #include "case.hpp"
+#include "bc_solid_detail.hpp"
 #include "chem_material_detail.hpp"
 #include "physics.hpp"
 #include "portable.hpp"
@@ -85,7 +86,7 @@ struct InletPatch {
   std::array<double,2> lower{}, upper{};
   std::array<std::int32_t,4> window{};
   State state;
-  bool remainder{};
+  bool remainder{},immersed{};
   double open_area_m2{},reference_kg_s{};
 };
 
@@ -196,6 +197,7 @@ struct Setup {
   std::array<Face,6> faces{};
   std::vector<InletPatch> patches;
   std::vector<WallHeat> internal_walls;
+  std::vector<WallFace> internal_inlets;
   Hierarchy hierarchy;
   std::optional<SprayInput> spray;
   std::string output;
@@ -211,7 +213,13 @@ void prepare_inlets(const CartesianMeshSpec& mesh,Setup& setup,
                     std::string_view fluid={});
 void prepare_walls(yyjson_val* walls,const Path& root,const Path& staging,
                    const CartesianMeshSpec& mesh,std::string_view mask,Setup& setup);
-void prepare_obstacles(yyjson_val* spec,yyjson_val* walls,const Path& root,const Path& staging,
+std::vector<WallFace> read_face_zones(const Path& path,Int3 cells);
+State internal_state(yyjson_val* row,const Setup&,unsigned side);
+void prepare_internal_inlets(yyjson_val*,const Path& root,const Path& stage,
+                             const CartesianMeshSpec&,std::string_view mask,Setup&);
+void check_split_rates(const Setup& s);
+void prepare_obstacles(yyjson_val* spec,yyjson_val* walls,yyjson_val* inlets,
+                       const Path& root,const Path& staging,
                        const CartesianMeshSpec& mesh,Setup& setup);
 void prepare_spray(yyjson_val* root, const Path& staging, Setup& setup,
                    portable::GasQueryProvider& gas);

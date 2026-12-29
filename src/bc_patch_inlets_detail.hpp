@@ -4,6 +4,8 @@
 #pragma once
 
 #include "bc_swirl_detail.hpp"
+#include "bc_solid_detail.hpp"
+#include "mesh_mask_detail.hpp"
 #include "ibm.hpp"
 #include "physics.hpp"
 
@@ -82,6 +84,13 @@ struct CompiledPatchInlets {
   std::vector<std::vector<double>> independent_species;
   std::vector<std::vector<double>> passive_scalars;
   std::vector<IbmInterfaceInletState> immersed_states;
+  // One entry per sparse prescribed face on its fluid rank, in state order.
+  struct Opening {
+    std::size_t patch;
+    Int3 face, owner;
+    double area;
+  };
+  std::vector<Opening> openings;
   // Preallocated collective scratch: no allocation in the boundary hot loop.
   std::vector<double> local_capacity;
   std::vector<double> global_capacity;
@@ -159,7 +168,7 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
   for (std::size_t i = 0U; i < spec.patches.size(); ++i) {
     const auto& p = spec.patches[i];
     if (p.face >= 6U || p.label <= 0 ||
-        (spec.windows() ? (p.immersed || (p.boundary.flow_kind != BoundaryKind::velocity_inlet &&
+        (spec.windows() ? ((p.immersed && !spec.faces) || (p.boundary.flow_kind != BoundaryKind::velocity_inlet &&
                                          p.boundary.flow_kind != BoundaryKind::mass_flow_inlet))
                         : !(p.boundary.mass_flow_rate > 0.0)))
       return {StatusCode::invalid_plan, 15905U};
@@ -213,6 +222,60 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
     if (!(plan.inlet_density[i] > 0.0) || !std::isfinite(plan.inlet_density[i]))
       return {StatusCode::invalid_case, 15906U};
   }
+  // Convert one gas-owned face to the existing signed Cartesian flux.
+  // The same state enters the mass, momentum, species and energy operators.
+  auto attach=[&](const ImmersedLink& link,std::size_t index) {
+    const auto& inlet=spec.patches[index];
+    const auto& y=plan.independent_species[index];
+    const auto& q=plan.passive_scalars[index];
+    const auto& v=inlet.boundary.direction;
+    const double inward=inlet.face<2U?v.x:(inlet.face<4U?v.y:v.z);
+    const double sign=inlet.face%2U==0U?1.0:-1.0;
+    const double speed=inlet.boundary.mass_flow_rate /
+        (plan.inlet_density[index]*plan.global_area[index]*sign*inward);
+    if (!(speed>0.0) || !std::isfinite(speed)) return false;
+    if (spec.faces && !(speed*sign*inward<plan.sound_speed[index])) return false;
+    plan.immersed_states.push_back({link.global_link,
+        sign*inlet.boundary.mass_flow_rate*link.cartesian_control_face_area/plan.global_area[index],
+        {speed*v.x,speed*v.y,speed*v.z},plan.inlet_enthalpy[index],{y.data(),y.size()},{q.data(),q.size()}});
+    if(spec.faces) {
+      auto face=link.fluid_local_index;
+      if(inlet.face%2) ++(inlet.face<2?face.x:inlet.face<4?face.y:face.z);
+      plan.openings.push_back({index,face,link.fluid_local_index,link.cartesian_control_face_area});
+    }
+    return true;
+  };
+  if (spec.faces) {
+    if(!topology || !spec.windows()) return {StatusCode::invalid_plan,15905U};
+    const auto& file=*spec.faces;
+    status=read_case_binary(root,file.path,file.bytes,file.fingerprint,raw);
+    if(!status) return status;
+    std::vector<WallFace> map;
+    std::vector<unsigned> sides;
+    for(const auto& patch:spec.patches) sides.push_back(patch.immersed?patch.face:6U);
+    if(!inlet_links({reinterpret_cast<const char*>(raw.data()),raw.size()},model.mesh,sides,map))
+      return {StatusCode::invalid_case,15908U};
+    std::size_t expected{};
+    for(const auto& item:map) {
+      const auto p=marker_cell(cells,item.key/6);
+      const auto a=area(p,item.key%6);
+      plan.global_area[item.region]+=a;
+      if(owned(p)) {
+        plan.local_capacity[item.region]+=a;
+        ++expected;
+      }
+    }
+    const auto links=topology->links();
+    for(std::size_t i=0;i<links.size;++i) {
+      const auto& l=links.data[i];
+      const auto key=6*patch_flat(cells,l.fluid_global_index)+unsigned(l.direction);
+      const auto it=std::lower_bound(map.begin(),map.end(),key,
+          [](const WallFace& f,std::size_t k){return f.key<k;});
+      if(it!=map.end() && it->key==key && !attach(l,it->region))
+        return {StatusCode::invalid_case,15908U};
+    }
+    if(plan.openings.size()!=expected) return {StatusCode::invalid_case,15908U};
+  }
   if (spec.windows()) {
     // The two tangents use boundary_flat order. Clip each rectangle
     // directly to the owned face instead of scanning a global 3-D field.
@@ -220,6 +283,7 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
     // once after all ranks have finished local plan construction.
     for (std::size_t i=0; i<spec.patches.size(); ++i) {
       const auto& inlet=spec.patches[i];
+      if(inlet.immersed) continue;
       const unsigned f=inlet.face, d=f/2U, u=d==0?1:0, v=d==2?1:2;
       const auto& b=inlet.window;
       if (b[0]<0 || b[1]<0 || b[2]<=b[0] || b[3]<=b[1] ||
@@ -329,18 +393,7 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
       const auto& inlet = spec.patches[index];
       if (static_cast<unsigned>(link.direction) != inlet.face) continue;
       ++bound_sources[index];
-      const auto& y = plan.independent_species[index];
-      const auto& q = plan.passive_scalars[index];
-      const double inward = inlet.face < 2U ? inlet.boundary.direction.x :
-          (inlet.face < 4U ? inlet.boundary.direction.y : inlet.boundary.direction.z);
-      const double sign = inlet.face % 2U == 0U ? 1.0 : -1.0;
-      const double speed = inlet.boundary.mass_flow_rate /
-          (plan.inlet_density[index] * plan.global_area[index] * sign * inward);
-      if (!(speed > 0.0) || !std::isfinite(speed)) return {StatusCode::invalid_case, 15908U};
-      plan.immersed_states.push_back({link.global_link,
-          sign * inlet.boundary.mass_flow_rate * link.cartesian_control_face_area / plan.global_area[index],
-          {speed * inlet.boundary.direction.x, speed * inlet.boundary.direction.y,
-           speed * inlet.boundary.direction.z}, plan.inlet_enthalpy[index], {y.data(), y.size()}, {q.data(), q.size()}});
+      if (!attach(link,index)) return {StatusCode::invalid_case,15908U};
     }
   }
   if (owned_sources != bound_sources) return {StatusCode::invalid_case, 15908U};

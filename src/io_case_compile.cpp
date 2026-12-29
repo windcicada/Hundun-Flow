@@ -464,7 +464,9 @@ Status compile_on_root(const fs::path& case_root, int rank,
     const std::size_t data_file_count = yyjson_arr_size(data_files);
     const std::size_t total_reference_count =
         data_file_count + (marker_file ? 1U : 0U) + (wall_file ? 1U : 0U) +
-        (yyjson_obj_get(yyjson_obj_get(root, "patch_inlets"), "labels_file") ? 1U : 0U) + (model.spray ? 1U : 0U) +
+        (yyjson_obj_get(yyjson_obj_get(root, "patch_inlets"), "labels_file") ? 1U : 0U) +
+        (yyjson_obj_get(yyjson_obj_get(root, "patch_inlets"), "faces_file") ? 1U : 0U) +
+        (model.spray ? 1U : 0U) +
         (model.reaction.representation ==
                  ReactionSpec::Representation::direct_cantera
              ? 1U
@@ -824,31 +826,48 @@ Status compile_on_root(const fs::path& case_root, int rank,
       hash.text("imported-cartesian-marker-v1");
       hash.text(model.immersed_boundary->marker_file->generic_string());
       hash.integer(model.immersed_boundary->marker_fingerprint);
-      if (wall_file) {
-        auto& walls = model.immersed_boundary->wall_zones.emplace();
+      const auto face_table=[&](std::string_view path,WallTableFile& f,
+                                std::string& table) -> Status {
         UniqueFd fd;
         struct stat st {};
-        const Status access = open_direct_file(root_descriptor.get(), *wall_file, ".d",
-            rank, walls.path, fd, st);
+        const auto access=open_direct_file(root_descriptor.get(),path,".d",rank,f.path,fd,st);
         if (!access) return access;
         if (!referenced_targets.insert({st.st_dev,st.st_ino}).second)
           return invalid_case(detail_reference_path);
-        std::string table;
-        const Status loaded = read_bounded_text(fd, st, detail::kMaxReferencedFileBytes,
-            detail_reference_missing, detail_reference_too_large, table);
+        const auto loaded=read_bounded_text(fd,st,detail::kMaxReferencedFileBytes,
+            detail_reference_missing,detail_reference_too_large,table);
         if (!loaded) return loaded;
-        detail::WallMap validated;
-        if (!detail::resolved_gas_heat(model) ||
-            !validated.read(table, marker, model.mesh, model.thermophysics.minimum_temperature,
-                            model.thermophysics.maximum_temperature, {}, model.mesh.exact_cells))
-          return invalid_case(detail_json_value);
         Hash64 contents;
-        contents.bytes(table.data(), table.size());
-        walls.fingerprint = contents.finish();
-        walls.bytes = table.size();
+        contents.bytes(table.data(),table.size());
+        f.fingerprint=contents.finish();
+        f.bytes=table.size();
+        hash.text(f.path.generic_string());
+        hash.integer(f.fingerprint);
+        return {};
+      };
+      detail::WallMap validated;
+      if (wall_file) {
         hash.text("internal-wall-zones");
-        hash.text(walls.path.generic_string());
-        hash.integer(walls.fingerprint);
+        std::string table;
+        const auto loaded=face_table(*wall_file,model.immersed_boundary->wall_zones.emplace(),table);
+        if (!loaded) return loaded;
+        if (!detail::resolved_gas_heat(model) ||
+            !validated.read(table,marker,model.mesh,model.thermophysics.minimum_temperature,
+                            model.thermophysics.maximum_temperature,{},model.mesh.exact_cells))
+          return invalid_case(detail_json_value);
+      }
+      if (model.patch_inlets && model.patch_inlets->faces) {
+        auto& inlets=*model.patch_inlets;
+        hash.text("internal-metered-faces");
+        std::string table;
+        const auto path=inlets.faces->path.generic_string();
+        const auto loaded=face_table(path,*inlets.faces,table);
+        if (!loaded) return loaded;
+        std::vector<unsigned> sides;
+        for (auto& p:inlets.patches) sides.push_back(p.immersed?p.face:6U);
+        std::vector<detail::WallFace> links;
+        if (!detail::inlet_links(table,model.mesh,sides,links,marker,&validated))
+          return invalid_case(detail_json_value);
       }
     }
 
@@ -858,6 +877,7 @@ Status compile_on_root(const fs::path& case_root, int rank,
       for (const auto& inlet : model.patch_inlets->patches) {
         hash.integer(inlet.label);
         hash.integer(inlet.face);
+        if (inlet.immersed) hash.text("internal-gas-supply");
         for (auto edge : inlet.window) hash.integer(edge);
         hash_boundary(hash, inlet.boundary);
         if (inlet.swirl) {

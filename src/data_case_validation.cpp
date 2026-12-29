@@ -482,6 +482,13 @@ bool valid_patch_inlets(const ValidatedModel& model) {
       (inlets.windows() && inlets.labels_fingerprint != 0U) ||
       inlets.patches.empty() || inlets.patches.size() > 256U)
     return false;
+  const bool faces=std::any_of(inlets.patches.begin(),inlets.patches.end(),
+      [](const auto& p){return p.immersed;}) && inlets.windows();
+  if (faces!=inlets.faces.has_value() ||
+      (faces && (model.spray || !model.immersed_boundary || !model.immersed_boundary->marker_file ||
+        !model.immersed_boundary->mirror_wall_pressure || !inlets.faces->fingerprint ||
+        !inlets.faces->bytes || !valid_direct_name(inlets.faces->path.generic_string(),".d",path))))
+    return false;
   std::set<std::int32_t> labels;
   for (const PatchInletSpec& patch : inlets.patches) {
     const BoundaryFaceSpec& inlet = patch.boundary;
@@ -496,9 +503,9 @@ bool valid_patch_inlets(const ValidatedModel& model) {
          (model.spray || !inlets.wall_inlet(model.boundaries[patch.face], patch))) ||
         inlet.scalars.size() != model.transported_scalars.size())
       return false;
-    if (inlets.windows()) {
+    if (inlets.windows() && !patch.immersed) {
       const bool rate = inlet.flow_kind == BoundaryKind::mass_flow_inlet;
-      if (patch.immersed || !(inlet.pressure > 0.0) ||
+      if (!(inlet.pressure > 0.0) ||
           (rate ? !(inlet.mass_flow_rate > 0.0)
                 : inlet.flow_kind != BoundaryKind::velocity_inlet || inlet.mass_flow_rate != 0.0))
         return false;
@@ -510,10 +517,11 @@ bool valid_patch_inlets(const ValidatedModel& model) {
       for (const auto& other : inlets.patches) {
         if (&other == &patch) break;
         const auto& r = other.window;
-        if (other.face == patch.face && b[0] < r[2] && r[0] < b[2] &&
+        if (!other.immersed && other.face == patch.face && b[0] < r[2] && r[0] < b[2] &&
             b[1] < r[3] && r[1] < b[3]) return false;
       }
     } else if (inlet.flow_kind != BoundaryKind::mass_flow_inlet ||
+               (faces && (patch.swirl || !(inlet.pressure>0.))) ||
                !(inlet.mass_flow_rate > 0.0) || patch.window != std::array<std::int32_t,4>{})
       return false;
     const Real3 target = inlet.flow_kind == BoundaryKind::velocity_inlet ? inlet.velocity : inlet.direction;
@@ -554,6 +562,8 @@ bool unique_reference_paths(const ValidatedModel& model) {
         !insert(model.mesh.axes_file)) {
       return false;
     }
+    if (model.patch_inlets && model.patch_inlets->faces && !insert(model.patch_inlets->faces->path))
+      return false;
     if (model.patch_inlets && !model.patch_inlets->windows() && !insert(model.patch_inlets->labels_file))
       return false;
     if (model.immersed_boundary && model.immersed_boundary->marker_file &&

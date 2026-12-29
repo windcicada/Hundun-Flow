@@ -299,7 +299,7 @@ def _read_exchange(path, step, time, names, report):
     if faces:
         raise ValueError("missing port exchange on a wet face")
     report["exchange"] = sum_exchange(report["faces"])
-    by_id = {(r["face"], r["patch"]): r for r in report["faces"]}
+    by_id = {("internal" if r.get("internal") else r["face"], r["patch"]): r for r in report["faces"]}
     for zone in report.get("inlet_zones", ()):
         zone["exchange"] = sum_exchange([by_id[zone["face"], i] for i in zone["patches"]])
 
@@ -314,8 +314,48 @@ def sum_exchange(faces):
     return totals
 
 
-def port_flows(run, step, time, meta, nodes, fluid=None):
-    """Accepted external mass flux, split by direction before reduction."""
+def gas_links(file, count, shape, fluid):
+    """Check each face against its orientation and actual pair of cells."""
+    links = np.loadtxt(file, dtype=np.int64, ndmin=2)
+    if int(count) <= 0 or links.shape != (int(count), 2) or np.any(np.diff(links[:, 0]) <= 0):
+        raise ValueError("incomplete or unsorted internal face table")
+    owner, direction = divmod(links[:, 0], 6)
+    axis, high = divmod(direction, 2)
+    cells = np.stack(np.unravel_index(owner, shape, order="F"), axis=1)
+    normal = np.eye(3, dtype=np.int8)[axis]
+    far = cells + (2*high[:, None]-1)*normal
+    if not np.all(fluid[owner]) or np.any(fluid[np.ravel_multi_index(far.T, shape, order="F")]):
+        raise ValueError("internal face no longer separates gas from solid")
+    return owner, direction, links[:, 1]
+
+
+def internal_links(case, meta, fluid):
+    """Gas-side owner/direction keys for each sparse inlet fragment."""
+    sides = {p["id"]: p["side"] for p in meta.get("inlet_patches", ()) if p.get("internal")}
+    if not sides:
+        return {}
+    if case is None or fluid is None:
+        raise ValueError("internal openings require the prepared gas marker and face table")
+    with (case / "inlets.d").open(encoding="ascii") as f:
+        kind, count = f.readline().split()
+        if kind != "HUNDUN_INLETS_1":
+            raise ValueError("unsupported inlet table")
+        owner, direction, slot = gas_links(f, count, fluid.shape, fluid.ravel(order="F"))
+    if set(np.unique(slot)) != set(sides):
+        raise ValueError("internal inlet patch list differs from material.json")
+    keys = 6 * owner + direction
+    result = {}
+    for i, side in sides.items():
+        rows = keys[slot == i]
+        if not np.all(rows % 6 == ("x-", "x+", "y-", "y+", "z-", "z+").index(side)):
+            raise ValueError(f"incorrect orientation for internal patch {i}")
+        result[i] = rows
+    return result
+
+
+def port_flows(run, step, time, meta, nodes, fluid=None, case=None):
+    """Accepted boundary mass flux, split by direction before reduction."""
+    links = internal_links(case, meta, fluid)
     bounds = meta["boundaries"]
     expected = {}
 
@@ -341,11 +381,20 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
             expected[(face, 0)] = [area, base]
     for patch in meta.get("inlet_patches", []):
         face = patch["side"]
-        area = face_area(face, patch["window"])
+        if patch.get("internal"):
+            axis = "xyz".index(face[0])
+            ijk = np.unravel_index(links[patch["id"]] // 6, fluid.shape, order="F")
+            a, b = [np.diff(nodes[d])[ijk[d]] for d in range(3) if d != axis]
+            area = float(np.sum(a * b))
+        else:
+            area = face_area(face, patch["window"])
+            expected[face, 0][0] -= area
         if "area_m2" in patch and not math.isclose(patch["area_m2"], area, rel_tol=2e-9):
             raise ValueError(f"prepared inlet area disagrees with mesh at {face}, {patch['id']}")
-        expected[face, 0][0] -= area
+
         rule = dict(type="inlet", stream=patch["stream"])
+        if patch.get("internal"):
+            rule["internal"] = True
         if "zone" in patch:
             rule["zone"] = patch["zone"]
         if "split_from" in patch:
@@ -385,7 +434,7 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
     for face, boundary in bounds.items():
         if "target_kg_s" not in boundary:
             continue
-        rows = [r for r in entries if r["face"] == face]
+        rows = [r for r in entries if r["face"] == face and not r.get("internal")]
         target = boundary["target_kg_s"]
         if not math.isclose(math.fsum(r.get("target_kg_s", 0.) for r in rows),
                             target, rel_tol=1.e-12):
@@ -398,7 +447,8 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
         if "target_kg_s" in row:
             row["error_kg_s"] = row["net_in_kg_s"] - row["target_kg_s"]
         if "zone" in row:
-            groups.setdefault((row["face"], row["zone"]), []).append(row)
+            side = "internal" if row.get("internal") else row["face"]
+            groups.setdefault((side, row["zone"]), []).append(row)
     if groups:
         result["inlet_zones"] = []
         for (face, zone), rows in sorted(groups.items()):
@@ -591,7 +641,7 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
             phase = summary["exchange"]["vapor"]["transfer_kg"]
             spray["balance"] = spray_balance(spray_run, balance_from + 1, n, before, spray, phase)
     if ports_run is not None:
-        summary["ports"] = port_flows(ports_run, n, time, meta, nodes, expected)
+        summary["ports"] = port_flows(ports_run, n, time, meta, nodes, expected, case)
         if wall_heat:
             if __package__:
                 from .combustor_balance import wall_heat as read_heat

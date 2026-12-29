@@ -717,14 +717,23 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         }
         if (!detail::marker_spray_supported(model)) return invalid_case(detail_wire);
       }
-      if (!reader.byte(has_inlets) || has_inlets > kProfiledInlets ||
-          (marker_geometry == 0U && has_inlets == 0U))
+      if (!reader.byte(has_inlets)) return invalid_case(detail_wire);
+      const bool faces=(has_inlets & kInletFaces)!=0;
+      const unsigned kind=has_inlets & ~unsigned(kInletFaces);
+      if ((kind!=0U && kind!=1U && kind!=kProfiledInlets) ||
+          (!marker_geometry && (faces || !kind)) || (faces && !kind))
         return invalid_case(detail_wire);
-      if (has_inlets != 0U) {
-        model.patch_inlets.emplace();
-        if (!read_patch_inlets(reader, *model.patch_inlets, has_inlets == kProfiledInlets) ||
-            !valid_patch_inlets(model))
-          return invalid_case(detail_wire);
+      if (kind) {
+        auto& spec=model.patch_inlets.emplace();
+        if (!read_patch_inlets(reader, spec, kind == kProfiledInlets)) return invalid_case(detail_wire);
+        if (faces) {
+          auto& t=spec.faces.emplace();
+          std::string name;
+          if (!reader.text(name) || !valid_direct_name(name,".d",t.path) || !reader.u64(t.bytes) ||
+              !t.bytes || t.bytes>detail::kMaxReferencedFileBytes || !reader.u64(t.fingerprint) ||
+              !t.fingerprint) return invalid_case(detail_wire);
+        }
+        if (!valid_patch_inlets(model)) return invalid_case(detail_wire);
       }
       if (static_cast<std::size_t>(data_count) + marker_geometry + (has_inlets ? 1U : 0U) +
           (geometry_tag == 1U ? 1U : 0U) + (reference_axes_wire(version) ? 2U : 1U) >

@@ -346,6 +346,9 @@ struct PatchInletsSpec {
   std::filesystem::path labels_file;
   PlanFingerprint labels_fingerprint{};
   std::vector<PatchInletSpec> patches;
+  // With inline patches only. The oriented gas-to-solid links are stored
+  // separately so an injector need not occupy an outer boundary rectangle.
+  std::optional<WallTableFile> faces;
   // An inlet keeps its background stream. A stationary adiabatic wall
   // admits mass only through explicitly metered, external windows.
   bool windows() const noexcept { return labels_file.empty(); }

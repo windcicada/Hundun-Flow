@@ -144,7 +144,7 @@ void startup(Setup& s,GasMechanism& gas) {
         return -sample(state).density_kg_per_m3*outward(state.velocity)*area;
       };
       long double windows=0., flow=0.;
-      for(auto& p:s.patches) if(p.face==f) {
+      for(auto& p:s.patches) if(!p.immersed && p.face==f) {
         p.reference_kg_s=inflow(p.state,p.open_area_m2);
         flow+=p.reference_kg_s;
         windows+=p.open_area_m2;
@@ -164,6 +164,10 @@ void startup(Setup& s,GasMechanism& gas) {
       }
     }
     require(std::isfinite(face.reference_kg_s),"invalid port reference flow");
+  }
+  for(const auto& patch:s.patches) if(patch.immersed) {
+    first.open=true;
+    first.metered_kg_s+=patch.reference_kg_s;
   }
   if(s.spray)
     for(const auto& j:s.spray->plan.injectors) first.liquid_kg_s+=j.mass_flow_rate_kg_per_s;
@@ -377,7 +381,7 @@ void initial_regions(Value list,const CartesianMeshSpec& mesh,Setup& s) {
   }
 }
 
-State state(Value obj,const Setup& s,const std::string& id,unsigned inlet_side=6) {
+State state(Value obj,const Setup& s,const std::string& id,unsigned inlet_side=6,bool internal=false) {
   const bool inlet=inlet_side<6;
   State q;
   const bool split=inlet && yyjson_obj_get(obj,"split_from");
@@ -390,7 +394,9 @@ State state(Value obj,const Setup& s,const std::string& id,unsigned inlet_side=6
         object_has_exact_keys(obj,{"temperature_k","stream","direction","mass_flow_rate_kg_per_s"});
     require(keys,"invalid mass flow inlet at "+id);
     auto* dir=yyjson_obj_get(obj,"direction");
-    if(yyjson_is_obj(dir)) {
+    if(internal && string_value(obj,"direction")=="normal") {
+      u=inlet_normal(inlet_side);
+    } else if(yyjson_is_obj(dir)) {
       require(parse_swirl(dir,source.swirl.emplace()),"invalid solid_body direction at "+id);
       u=inlet_normal(inlet_side);
     } else {
@@ -513,6 +519,16 @@ void boundaries(Value obj,Setup& s,const CartesianMeshSpec& mesh) {
 
 }  // namespace
 
+State internal_state(yyjson_val* obj,const Setup& s,unsigned f) {
+  auto q=state(obj,s,"internal inlet",f,true);
+  require(q.supply && !q.supply->swirl,
+          "internal inlet requires a metered rate and fixed or normal direction");
+  const auto& u=q.supply->direction;
+  const double v=f<2?u.x:(f<4?u.y:u.z);
+  require((f%2?-v:v)>0.,"internal inlet direction points out of the gas");
+  return q;
+}
+
 Setup read_setup(const Path& input,const Path& staging,std::string_view solver) {
   std::string text=read_file(input,kMaxJsonBytes);
   std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(
@@ -520,7 +536,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
           only_keys(root,{"units","solver","mechanism","chemistry","mesh","streams",
-                          "initial","initial_regions","initial_field","boundaries","split_inlets","transport","pressure","density","spray","amr","run","obstacles","internal_walls","turbulence"}) &&
+                          "initial","initial_regions","initial_field","boundaries","split_inlets","transport","pressure","density","spray","amr","run","obstacles","internal_walls","internal_inlets","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   // Solver selection belongs to preparation. The resulting native deck
@@ -567,13 +583,18 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   if(auto* regions=yyjson_obj_get(root,"initial_regions"))
     initial_regions(regions,mesh,s);
   boundaries(yyjson_obj_get(root,"boundaries"),s,mesh);
+  auto* ports=yyjson_obj_get(root,"internal_inlets");
+  require(!ports || (yyjson_obj_get(root,"obstacles") && !yyjson_obj_get(root,"amr") &&
+                     !yyjson_obj_get(root,"spray")),
+          "internal_inlets requires fixed gas-only obstacles");
   auto* walls=yyjson_obj_get(root,"internal_walls");
   require(!walls || yyjson_obj_get(root,"obstacles"),"internal_walls requires solid cells");
   if(auto* obstacles=yyjson_obj_get(root,"obstacles")) {
     require(!yyjson_obj_get(root,"amr") || (!walls && !yyjson_obj_get(root,"spray")),
             "AMR marker walls require a gas-only case with adiabatic solids");
-    prepare_obstacles(obstacles,walls,input.parent_path(),staging,mesh,s);
+    prepare_obstacles(obstacles,walls,ports,input.parent_path(),staging,mesh,s);
   } else prepare_inlets(mesh,s);
+  check_split_rates(s);
   gas_models(root,s);
   auto* run=yyjson_obj_get(root,"run");
   require(only_keys(run,{"output","steps","end_time_s","max_dt","restart_interval","output_interval",

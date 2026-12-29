@@ -94,14 +94,16 @@ void write_density(const Setup& s,const Path& staging) {
     out<<'}';
   }
   out<<'}';
+  if(!s.internal_inlets.empty()) out<<R"(,"inlet_faces":"inlets.d")";
   if(!s.patches.empty()) {
     out<<R"(,"patches":[)";
     for(std::size_t i=0;i<s.patches.size();++i) {
       const auto& p=s.patches[i];
-      out<<(i?",":"")<<R"({"side":)"<<quote(sides[p.face])
-         <<R"(,"lo_m":[)"<<p.lower[0]<<','<<p.lower[1]
-         <<R"(],"hi_m":[)"<<p.upper[0]<<','<<p.upper[1]
-         <<R"(],"condition":{"type":)";
+      out<<(i?",":"")<<R"({"side":)"<<quote(sides[p.face]);
+      if(p.immersed) out<<R"(,"immersed":true)";
+      else out<<R"(,"lo_m":[)"<<p.lower[0]<<','<<p.lower[1]
+              <<R"(],"hi_m":[)"<<p.upper[0]<<','<<p.upper[1]<<']';
+      out<<R"(,"condition":{"type":)";
       inlet(out,s,p.state);
       out<<'}';
       inlet_profile(out,p.state);

@@ -11,11 +11,11 @@ from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
 
 if __package__:
     from .combustor_export import attach, write_mesh
-    from .combustor_fields import axes, check_inputs
+    from .combustor_fields import axes, check_inputs, gas_links
     from .combustor_vtk import digest
 else:
     from combustor_export import attach, write_mesh
-    from combustor_fields import axes, check_inputs
+    from combustor_fields import axes, check_inputs, gas_links
     from combustor_vtk import digest
 
 
@@ -28,17 +28,7 @@ def wall_labels(case, zones, shape, fluid):
             z, temp = f.readline().split()
             if (int(z), float(temp)) != (row["zone"], row["temperature_k"]):
                 raise ValueError("wall IDs or temperatures differ from material.json")
-        links = np.loadtxt(f, dtype=np.int64, ndmin=2)
-    if links.shape != (int(count), 2) or np.any(np.diff(links[:, 0]) <= 0):
-        raise ValueError("incomplete or unsorted wall table")
-    slot = links[:, 1]
-    owner, direction = divmod(links[:, 0], 6)
-    axis, high = divmod(direction, 2)
-    cells = np.stack(np.unravel_index(owner, shape, order="F"), axis=1)
-    normal = np.eye(3, dtype=np.int8)[axis]
-    far = cells + (2*high[:, None]-1)*normal
-    if not np.all(fluid[owner]) or np.any(fluid[np.ravel_multi_index(far.T, shape, order="F")]):
-        raise ValueError("a thermal face no longer separates gas from solid")
+        owner, direction, slot = gas_links(f, count, shape, fluid)
     if np.any(slot < 0) or np.any(slot >= len(zones)):
         raise ValueError("invalid wall index")
     return owner, direction, slot

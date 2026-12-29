@@ -525,6 +525,38 @@ mpiexec -n 2 /path/to/hundun start demo/density
 
 <a id="solid-body"></a>
 
+<a id="internal-inlets"></a>
+
+### 从燃烧室内部的孔口供气
+
+当燃料喷孔位于计算域内部的固体表面时，在根对象中指定 `internal_inlets`。与外框入口共用 `streams`、机理和质量流量单位。需要固定网格的 `obstacles` 或通过体网格导入的流体标记。下面的片段假定已定义 `pilot` 和 `air` 两股气体。
+
+```json
+{
+  "internal_inlets": {
+    "file": "holes.d",
+    "states": {
+      "41": {"stream": "pilot", "temperature_k": 820, "direction": "normal", "mass_flow_rate_kg_per_s": 8e-6},
+      "42": {"stream": "air", "temperature_k": 750, "direction": [-1, 0.1, 0], "mass_flow_rate_kg_per_s": 2e-6}
+    }
+  }
+}
+```
+
+`holes.d` 相对于输入文件，纯文本，无表头。前四列分别为全局**流体侧**零基格号 `i j k` 和从流体指向固体的面方向。最后一列为正整数区号。以下取自[完整算例生成脚本](../tests/integration/combustor_internal.py)的三行。
+
+```text
+16 5 3 x- 41
+15 8 3 y- 41
+11 4 2 x+ 42
+```
+
+- `direction: "normal"` 表示逐面向气域喷入。首行从固体沿 +x 供气，次行沿 +y。给三分量时，归一化后的方向在该区每个面都须指向气体。当前只支持法向或固定向量、亚声速法向进气。
+- `mass_flow_rate_kg_per_s` 为整个区的 kg/s。按真实通流面积分配到各方向。同一股燃料或空气可按[分流设置](#燃料和氧化剂分开进气)改用 `split_from` 和 `share`。准备时将外框与内部的供给合计核对。
+- 一个面只属于一个条件，固体棱角相邻的不同面可分别供气。统一内壁温度自动排除孔口，显式温区不得覆盖孔口。余下壁面维持其定温或绝热条件。
+- `material.json` 的 `inlet_patches` 以 `internal: true` 区分内部入口。`inlets.d` 保存有向面和原生分组的对应关系，参加续算核对。`ports.csv` 的 `face` 在此表示孔口的外法向，须与 `patch` 联合使用。`combustor_fields.py` 将同区不同朝向的流量合并到 `inlet_zones` 中 `face="internal"` 的一行。`combustor_faces.py` 可输出实际气侧位置和分区归属。
+- 压力基沿用浸入界面给定通量法，按初始参考压强、指定静温和组成计算固定喷入速度，压力修正不改变给定面流量。密度基按当前内态和规定流量求入口状态。两端动量和能量响应可以不同。当前内部入口用于 CPU 固定网格气相，暂不联用 AMR、喷雾或空间旋流方向。
+
 ### 在质量流量入口指定旋流
 
 已知每股气体的流量和旋转方向时，可以把 `direction` 的三分量常向量换成剖面。下例使用给定静温及质量流量，也可按下一节换成 `split_from`。
@@ -843,7 +875,7 @@ mpiexec -n 2 hundun resume hot --from hot-out --output hot-next --steps 1
 
 ### 按入口和出口核对质量流量
 
-指定入口矩形后，每次输出流场同时写出 `ports.csv`。可选用 `run.diagnostics_interval` 指定另一个诊断周期，例如设为 1 记录每个接受步。没有入口矩形时，需设置此参数才能写出该表。接续时若另写 `run.json`，相同的诊断设置也要保留。表中气相质量流量单位为 kg/s，面积为 m²。`patch=0` 表示该面的剩余区域，正编号对应 `material.json` 的 `inlet_patches`。按面元先区分正反方向再汇总。`in_kg_s` 和 `out_kg_s` 都取正值，`net_in_kg_s` 以流入为正。记录外边界，排除周期面和内部固体表面。
+指定外框窗口或内部孔口后，每次输出流场同时写出 `ports.csv`。可选用 `run.diagnostics_interval` 指定另一个诊断周期，例如设为 1 记录每个接受步。没有此类入口时，需设置此参数才能写出该表。接续时若另写 `run.json`，相同的诊断设置也要保留。表中气相质量流量单位为 kg/s，面积为 m²。`patch=0` 表示该面的剩余区域，正编号对应 `material.json` 的 `inlet_patches`。按面元先区分正反方向再汇总。`in_kg_s` 和 `out_kg_s` 都取正值，`net_in_kg_s` 以流入为正。记录外边界，排除周期面和内部固体表面。
 
 `committed` 是压力基已接受的校正面通量。`rk_mean` 是密度基被接受的 Runge–Kutta 阶段按时间权重组合的平均通量。被拒的尝试和被细网格覆盖的粗面均不计入。汇总一个输出间隔的收支时应逐步采样，按所用时间离散积分，并计入区间内的相间交换等质量源。用入口配比乘质量流量只估算对流携带量。反应物收支还须计入扩散、出口组分、相间交换和化学源项。
 

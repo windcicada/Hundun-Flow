@@ -287,20 +287,28 @@ bool gas_ports(Value root,GasCase& c) {
   for(std::size_t i=0;i<c.patches.size();++i) {
     auto* spec=yyjson_arr_get(patches,i);
     auto* swirl=yyjson_obj_get(spec,"swirl");
-    if(swirl ? !object_has_exact_keys(spec,{"side","lo_m","hi_m","condition","swirl"})
-             : !object_has_exact_keys(spec,{"side","lo_m","hi_m","condition"})) return false;
+    auto* immersed=yyjson_obj_get(spec,"immersed");
     auto& p=c.patches[i];
     const auto side=p.side=index(yyjson_obj_get(spec,"side"));
     const auto d=side/2;
-    if(side>=6 || cells[d]<2 || g.boundary[d]==GasBoundary::periodic ||
-       g.ports[side].wall_law!=GasWallLaw::resolved || !c.areas.empty() ||
+    if(side>=6 || cells[d]<2 || !c.areas.empty() ||
        !port(yyjson_obj_get(spec,"condition"),c,side,p.port,p.fractions) ||
-       p.port.wall_law!=GasWallLaw::resolved ||
+       p.port.wall_law!=GasWallLaw::resolved) return false;
+    p.port.patch_id=i+1;
+    if(immersed) {
+      if(!object_has_exact_keys(spec,{"side","condition","immersed"}) ||
+         !yyjson_is_true(immersed) || c.inlet_table.empty() ||
+         p.port.kind!=GasPortKind::mass_flux_inlet) return false;
+      p.immersed=true;
+      continue;
+    }
+    if(swirl ? !object_has_exact_keys(spec,{"side","lo_m","hi_m","condition","swirl"})
+             : !object_has_exact_keys(spec,{"side","lo_m","hi_m","condition"})) return false;
+    if(g.boundary[d]==GasBoundary::periodic || g.ports[side].wall_law!=GasWallLaw::resolved ||
        (g.wall_profiles[side] && !gas_wall(p.port.kind))) return false;
     if(swirl && (yyjson_obj_get(root,"amr") || p.port.kind!=GasPortKind::mass_flux_inlet ||
                  !axial_inlet(side,p.port.direction) ||
                  !parse_swirl(swirl,p.swirl.emplace()))) return false;
-    p.port.patch_id=i+1;
     p.upper=n;
     if(!limits(yyjson_obj_get(spec,"lo_m"),c,d,p.lower) ||
        !limits(yyjson_obj_get(spec,"hi_m"),c,d,p.upper) ||
@@ -326,7 +334,7 @@ Status bind_gas_ports(GasRun& run) {
     if(side%2?offset[d]+count[d]!=all[d]:offset[d]!=0) continue;
     auto& ports=c.ports[side];
     std::vector<bool> assigned;
-    for(const auto& spec:c.patches) if(spec.side==side) {
+    for(const auto& spec:c.patches) if(!spec.immersed && spec.side==side) {
       // Row order matches GasSweep::Line and the primitive halo planes.
       const unsigned u=d==0?1:0,v=d==2?1:2;
       const int lo[]{spec.lower.x,spec.lower.y,spec.lower.z};

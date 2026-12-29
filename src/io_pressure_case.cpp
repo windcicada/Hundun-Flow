@@ -101,6 +101,7 @@ void write_pressure(const Setup& s,const Path& staging) {
   // A gas window is not a particle wall. The spray tracker currently
   // classifies each exterior plane as a whole.
   for (const auto& patch : s.patches) {
+    if(patch.immersed) continue;
     const auto& parent=s.faces[patch.face];
     if (parent.kind!=Port::no_slip) continue;
     if (s.spray || parent.wall_temperature || parent.state.supply || !patch.state.supply)
@@ -162,12 +163,16 @@ void write_pressure(const Setup& s,const Path& staging) {
   out<<'}';
   if(!s.patches.empty()) {
     out<<",\n";
-    out<<R"("patch_inlets":{"patches":[)";
+    out<<R"("patch_inlets":{)";
+    if(!s.internal_inlets.empty()) out<<R"("faces_file":"inlets.d",)";
+    out<<R"("patches":[)";
     for(std::size_t k=0;k<s.patches.size();++k) {
       const auto& patch=s.patches[k];
       const auto& b=patch.window;
-      out<<(k?",":"")<<R"({"label":)"<<k+1<<R"(,"face":)"<<quote(faces[patch.face])
-         <<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<R"(],"boundary":)";
+      out<<(k?",":"")<<R"({"label":)"<<k+1<<R"(,"face":)"<<quote(faces[patch.face]);
+      if(patch.immersed) out<<R"(,"immersed":true)";
+      else out<<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<']';
+      out<<R"(,"boundary":)";
       port(out,s,patch.face,{Port::inlet,patch.state},true);
       inlet_profile(out,patch.state);
       out<<'}';

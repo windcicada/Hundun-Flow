@@ -9,7 +9,7 @@
 
 namespace hundun::detail {
 
-// The fixed-mesh plan owns the static subset of wet exterior faces.
+// The fixed-mesh plan owns wet exterior faces and internal gas openings.
 // No rank or coordinate search during species transport.
 struct PressurePortIndex {
   struct Face {
@@ -19,6 +19,7 @@ struct PressurePortIndex {
     double scale;
   };
   std::vector<Face> faces;
+  std::vector<Real3> forces;
   bool ready{};
 };
 
@@ -53,6 +54,7 @@ struct PressurePorts {
     }
     if(map.ready) return {};
     map.faces.clear();
+    map.forces.resize(layout.openings.size());
     for(unsigned f=0;f<6;++f) {
       const BoundaryFacePlan* bc{};
       auto status=boundary.face(static_cast<CartesianFace>(f),bc);
@@ -68,6 +70,10 @@ struct PressurePorts {
           if(active.size && !active.data[(std::size_t(c.z)*n.y+c.y)*n.x+c.x]) continue;
           map.faces.push_back({d,p,slot(f,p),(f%2?-1.:1.)/double(fields)});
         }
+    }
+    for(const auto& link:layout.openings) {
+      const unsigned side=layout.patches[link.patch].face;
+      map.faces.push_back({side/2,link.face,6+link.patch,(side%2?-1.:1.)/double(fields)});
     }
     map.ready=true;
     return {};

@@ -8,7 +8,7 @@
 
 namespace hundun {
 
-// Exterior face integrals, positive into the domain. Columns have the
+// Boundary face integrals, positive into the domain. Columns have the
 // conservative ordering mass [kg/s], momentum [N], energy [W], independent
 // species [kg/s]. The last species closes its transport mass. All stages and
 // MPI ranks use the same six background slots followed by the patch list.

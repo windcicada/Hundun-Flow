@@ -14,7 +14,7 @@ else:
 
 def opening_groups(meta, side, face):
     """Aggregate disjoint physical openings, never adding a side total to its windows."""
-    patches = [p for p in meta.get("inlet_patches", []) if p["side"] == side]
+    patches = [p for p in meta.get("inlet_patches", []) if p["side"] == side and not p.get("internal")]
     metered = "target_kg_s" in face
     field = "target_kg_s" if metered else "velocity_reference_in_kg_s"
     groups = defaultdict(list)
@@ -74,6 +74,13 @@ def inspect(case):
                                 boundary["area_m2"], rel_tol=1.e-10):
                 raise ValueError(f"wall and feed area disagree at {side}")
             opening.extend(opening_groups(m, side, dict(boundary, area_m2=boundary["inlet_area_m2"])))
+    internal = defaultdict(list)
+    for p in m.get("inlet_patches", []):
+        if p.get("internal"):
+            internal[p["zone"], p["stream"]].append(p)
+    for (zone, stream), members in internal.items():
+        opening.append(dict(side="internal", zone=zone, stream=stream,
+                            **{k: math.fsum(p[k] for p in members) for k in ("area_m2", "target_kg_s")}))
     result = dict(solver=m["solver"], directory=str(case), output=str((case / run["output"]).resolve()),
                   physical_files="matched", grid=chamber,
                   gas_inlet_fuels=inlet_fuels(m), inlet_groups=opening)

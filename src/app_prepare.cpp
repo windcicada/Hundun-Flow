@@ -212,7 +212,11 @@ void write_common(const Setup& s,const Path& staging) {
             <<R"(,"mass_flux_kg_m2_s":)"<<p.state.supply->flux_kg_m2_s;
       if(p.state.supply && !p.state.supply->split_from.empty())
         meta<<R"(,"split_from":)"<<quote(p.state.supply->split_from);
-      meta<<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<"]}";
+      if(p.immersed) {
+        meta<<R"(,"internal":true,"temperature_k":)"<<p.state.temperature<<R"(,"direction":)";
+        triple(meta,p.state.supply->direction);
+      } else meta<<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<']';
+      meta<<'}';
     }
     meta<<']';
   }

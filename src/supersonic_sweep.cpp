@@ -194,9 +194,9 @@ Status GasSweep::surface(const Line& line,int pos,int side,double area,const Gas
   if(!status) return status;
   collect(line.at(pos),-side,area);
   accumulate_flux(boundary,-side*area,flux);
-  if(!solid && ports.size) {
+  if(ports.size && (!solid || solid->patch_id)) {
     const unsigned dir=2*line.axis+(side>0);
-    const auto patch=grid.port(dir,line.at(pos)).patch_id;
+    const auto patch=solid?solid->patch_id:grid.port(dir,line.at(pos)).patch_id;
     if(ports.size<6 || patch>ports.size-6)
       return {StatusCode::invalid_plan,881U};
     const auto port=patch?5+patch:dir;

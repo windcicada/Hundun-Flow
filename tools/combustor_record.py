@@ -51,6 +51,8 @@ def check_inputs(case, meta, folders):
     other = {"material.json"}
     if "internal_walls" in meta:
         other.add("walls.d")
+    if any(p.get("internal") for p in meta.get("inlet_patches", [])):
+        other.add("inlets.d")
     if meta["solver"] == "pressure":
         other.update(("case.json", "thermophysics.d"))
     else:

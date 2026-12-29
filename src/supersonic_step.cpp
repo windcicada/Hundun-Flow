@@ -184,6 +184,9 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         const auto s=box.inlet_side;
         if(s>6 || (s<6 && (!grid.surface_budget ||
            !detail::imposed_inlet(box.inlet,s/2,s%2?1:-1)))) valid=kGrid;
+        for(unsigned face=0;face<6;++face) if(const auto* p=box.openings[face])
+          if(s<6 || !grid.surface_budget || p->kind!=GasPortKind::mass_flux_inlet ||
+             !p->patch_id || grid.port_count<6 || p->patch_id>grid.port_count-6) valid=kGrid;
         const auto& port=box.wall;
         if(!detail::gas_wall(port.kind) || port.wall_law!=GasWallLaw::resolved ||
            (port.kind==GasPortKind::no_slip && !grid.transport)) valid=kGrid;

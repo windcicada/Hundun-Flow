@@ -247,7 +247,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(!root || has_duplicate_keys(root,0) ||
      !gas_keys(root,{"solver","units","scheme","time_integrator","amr","cfl","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
-                 "turbulence","velocity_file","solids","fluid_marker","wall_zones","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
+                 "turbulence","velocity_file","solids","fluid_marker","wall_zones","inlet_faces","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
      (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed") || string_value(root,"units")!="SI" ||
      !finite_real(yyjson_obj_get(root,"cfl"),c.control.cfl) ||
      !(c.control.cfl>0. && c.control.cfl<=1.)) return kCase;
@@ -298,7 +298,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     identity.text(text);
 #endif
   }
-  if(yyjson_obj_get(root,"wall_zones") && !yyjson_obj_get(root,"fluid_marker")) return kCase;
+  if((yyjson_obj_get(root,"wall_zones") || yyjson_obj_get(root,"inlet_faces")) &&
+     !yyjson_obj_get(root,"fluid_marker")) return kCase;
   if(yyjson_obj_get(root,"fluid_marker")) {
 #ifdef HUNDUN_AMREX_RUNNER
     return kCase;
@@ -320,6 +321,14 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
          !text_file(dir/path,kMaxReferencedFileBytes,c.wall_table) || c.wall_table.empty())
         return kCase;
       identity.text(c.wall_table);
+    }
+    if(yyjson_obj_get(root,"inlet_faces")) {
+      const auto data=string_value(root,"inlet_faces");
+      if(!data || !valid_direct_name(*data,".d",path) || c.control.acoustic ||
+         yyjson_obj_get(root,"amr") || yyjson_obj_get(root,"spray") ||
+         !text_file(dir/path,kMaxReferencedFileBytes,c.inlet_table) || c.inlet_table.empty())
+        return kCase;
+      identity.text(c.inlet_table);
     }
     c.solids.resize(1);
     c.solids.front().wall.kind=GasPortKind::no_slip;

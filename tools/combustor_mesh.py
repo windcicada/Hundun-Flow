@@ -301,6 +301,9 @@ def adapt(source, folder, preview=False):
         raise ValueError("surface_field needs mesh.cartesian")
     elif "file" in walls:
         walls["file"] = str((source.parent / walls["file"]).resolve(strict=True))
+    if "file" in case.get("internal_inlets", {}):
+        field = case["internal_inlets"]
+        field["file"] = str((source.parent / field["file"]).resolve(strict=True))
     if "initial_field" in case:
         field = case["initial_field"]
         field["file"] = str((source.parent / field["file"]).resolve(strict=True))

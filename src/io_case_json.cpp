@@ -846,7 +846,12 @@ bool parse_swirl(yyjson_val* obj, InletSwirl& law) {
 }
 
 bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
-  const bool windows = object_has_exact_keys(value, {"patches"});
+  const bool links = object_has_exact_keys(value, {"faces_file", "patches"});
+  if (links) {
+    const auto name = string_value(value,"faces_file");
+    if (!name || !valid_direct_name(*name, ".d", out.faces.emplace().path)) return false;
+  }
+  const bool windows = links || object_has_exact_keys(value, {"patches"});
   if (!windows && !object_has_exact_keys(value, {"labels_file", "patches"})) return false;
   const auto path = string_value(value, "labels_file");
   yyjson_val* patches = yyjson_obj_get(value, "patches");
@@ -859,7 +864,8 @@ bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
   for (std::size_t index = 0; index < yyjson_arr_size(patches); ++index) {
     yyjson_val* item = yyjson_arr_get(patches, index);
     auto* swirl = yyjson_obj_get(item, "swirl");
-    if (windows ? !(swirl ? object_has_exact_keys(item, {"label", "face", "window", "boundary", "swirl"})
+    const bool inside = links && yyjson_is_true(yyjson_obj_get(item,"immersed"));
+    if ((windows && !inside) ? !(swirl ? object_has_exact_keys(item, {"label", "face", "window", "boundary", "swirl"})
                           : object_has_exact_keys(item, {"label", "face", "window", "boundary"}))
                 : !object_has_exact_keys(item, {"label", "face", "immersed", "boundary"}))
       return false;
@@ -875,7 +881,7 @@ bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
     if (found == names.end()) return false;
     patch.label = static_cast<std::int32_t>(label);
     patch.face = static_cast<std::uint8_t>(found - names.begin());
-    if (windows) {
+    if (windows && !inside) {
       if (swirl && !parse_swirl(swirl, patch.swirl.emplace())) return false;
       auto* region = yyjson_obj_get(item, "window");
       if (!yyjson_is_arr(region) || yyjson_arr_size(region) != patch.window.size()) return false;

@@ -168,6 +168,37 @@ inline Status collect_terminal_equations(
   return {};
 }
 
+// Decompose the already counted immersed terms into port rows. The
+// prescribed trace is also used by the convective source correction.
+// Diffusive species and heat flux vanish on these fixed-state links.
+inline void collect_internal_ports(PressurePorts& ports, ConstFaceFluxView flux,
+    const EquationStateView& state, const StatisticalEnergyBalanceView* statistical) noexcept {
+  const auto& layout = *ports.patches;
+  const ConstFaceFieldView flow[]{flux.x, flux.y, flux.z};
+  for (std::size_t i = 0; i < layout.openings.size(); ++i) {
+    const auto& link = layout.openings[i];
+    const auto& inlet = layout.immersed_states[i];
+    const unsigned side = layout.patches[link.patch].face, axis = side / 2;
+    const double sign = side % 2 ? -1. : 1.;
+    const double mass = sign * flow[axis].unchecked(link.face);
+    const double p = state.pressure_reference + state.pressure_perturbation.trial.unchecked(link.owner, 0);
+    const auto u = inlet.velocity, force = ports.map.forces[i];
+    const double speed2 = u.x*u.x + u.y*u.y + u.z*u.z;
+    auto* rate = ports.values.row(6 + link.patch);
+    rate[0] += mass;
+    rate[1] += mass*u.x + force.x;
+    rate[2] += mass*u.y + force.y;
+    rate[3] += mass*u.z + force.z;
+    rate[1 + axis] += sign * link.area * p;
+    rate[4] += mass*(inlet.enthalpy + 0.5*speed2) + u.x*force.x + u.y*force.y + u.z*force.z;
+    if (state.fixed_thermodynamic_pressure > 0.) {
+      const double normal = axis == 0 ? u.x : axis == 1 ? u.y : u.z;
+      rate[4] += sign * link.area * (p - state.fixed_thermodynamic_pressure) * normal;
+    }
+    if (statistical) rate[4] += sign * statistical->correction[axis].unchecked(link.face);
+  }
+}
+
 inline Status collect_boundary_balance(
     const EnthalpyEquationPlan& enthalpy_plan,
     const CartesianKernelPlan& kernels, const SchemePlan& schemes,
@@ -350,8 +381,11 @@ inline Status collect_boundary_balance(
         if(fluid({x,y,z}))sum[14]+=cell_volume(kernels,{x,y,z})*kinetic.unchecked({x,y,z},0);
     }
     double inlet_work = 0.0;
-    if(local)local = immersed_interface->inlet_viscous_work_input(
-        state.velocity.trial, material.effective_viscosity, inlet_work);
+    Span<Real3> forces{};
+    if (ports) forces = {ports->map.forces.data(), ports->map.forces.size()};
+    if (local) local = immersed_interface->inlet_viscous_work_input(
+        state.velocity.trial, material.effective_viscosity, inlet_work, forces);
+    if (local && forces.size) collect_internal_ports(*ports, flux, state, statistical);
     if (local) sum[10U] += inlet_work;
   }
   if (local && material.solid_heat) {

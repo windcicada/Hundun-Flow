@@ -483,5 +483,5 @@ def check_native(info, meta):
         if not math.isclose(area, port["area_m2"]["grid"], rel_tol=2.e-12):
             raise ValueError(f"native area differs at {side}")
         if "zone_areas_m2" in port:
-            native = [p for p in meta.get("inlet_patches", []) if p["side"] == side]
+            native = [p for p in meta.get("inlet_patches", []) if p["side"] == side and not p.get("internal")]
             check_parts(side, port["zone_areas_m2"], native, "area_m2", area)

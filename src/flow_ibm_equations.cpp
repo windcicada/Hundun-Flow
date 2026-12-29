@@ -925,8 +925,10 @@ Status IbmEquationInterfacePlan::compile_sources(
       pressure_gradient != IbmPressureGradientKind::reference_fluid_delta &&
       pressure_gradient != IbmPressureGradientKind::face_neumann)
     return {StatusCode::invalid_plan, kIbmEquationPlan};
-  if (pressure_gradient == IbmPressureGradientKind::face_neumann &&
-      (inlet_states.size || mass_flux_sources.size))
+  // Metered inlets prescribe the normal flux and velocity, so the pressure
+  // correction uses the same homogeneous Neumann face as a stationary wall.
+  // A bare mass source lacks the velocity needed for the reflected gradient.
+  if (pressure_gradient == IbmPressureGradientKind::face_neumann && mass_flux_sources.size)
     return {StatusCode::invalid_plan, kIbmEquationPlan};
   if (!valid_plan_inputs(kernels, topology, boundary, metric) ||
       (mass_flux_sources.size != 0U && mass_flux_sources.data == nullptr) ||
@@ -2317,6 +2319,16 @@ Status IbmEquationInterfacePlan::correct_velocity_gradient(
                                                   gradient_component);
         entry += difference_correction(*kernels_, *topology_, link, velocity,
                                        pressure_gradient_, component, jump);
+        // In a one-cell gap the two reflected Dirichlet velocities can now
+        // differ. The shared-wall part cancels, leaving (u_plus-u_minus)/dx.
+        if (inlet && !topology_->is_fluid_stencil(offset(
+                         link.fluid_global_index, face.axis, positive_face(link.direction) ? -1 : 1))) {
+          const double wall = component == 0 ? wall_velocity.x :
+                              component == 1 ? wall_velocity.y : wall_velocity.z;
+          const auto n = normal_index(link.fluid_local_index, face.axis);
+          entry += (positive_face(link.direction) ? 1. : -1.) *
+                   (wall_components[component] - wall) / detail::cell_width(*kernels_, face.axis, n);
+        }
         if (!std::isfinite(entry))
           return {StatusCode::numerical_failure, kIbmEquationNumerical};
         continue;
@@ -2453,7 +2465,9 @@ Status IbmEquationInterfacePlan::correct_viscous_heating(
 
 Status IbmEquationInterfacePlan::inlet_viscous_work_input(
     ConstFieldView velocity, ConstFieldView effective_viscosity,
-    double& input) const noexcept {
+    double& input, Span<Real3> forces) const noexcept {
+  if (forces.size && (!forces.data || forces.size != prescribed_interface_fluxes_.size()))
+    return {StatusCode::invalid_plan, kIbmEquationApply};
   Status status = validate_bound(*this, kernels_, topology_, boundary_, metric_);
   if (!status) return status;
   if (!has_inlet_sources()) {
@@ -2477,6 +2491,9 @@ Status IbmEquationInterfacePlan::inlet_viscous_work_input(
     status = viscous_boundary_traction(index, velocity, {}, {}, effective_viscosity,
                                        nullptr, traction);
     if (!status) return status;
+    if (forces.size)
+      forces.data[inlet - prescribed_interface_fluxes_.data()] = {
+          -traction.residual[0], -traction.residual[1], -traction.residual[2]};
     for (std::uint8_t c = 0U; c < 3U; ++c) {
       // constrain_momentum inserts positive outward viscous residual;
       // physical traction/work into the fluid has the opposite sign.

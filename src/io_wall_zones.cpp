@@ -65,26 +65,23 @@ void prepare_walls(yyjson_val* walls, const Path& root, const Path& stage,
     }
     std::uint32_t slot{};
     for (auto& z:zones) z.second.second=slot++;
-    std::ifstream in(root/Path(*name));
-    in.imbue(std::locale::classic());
-    if (!in) throw std::invalid_argument("cannot read the internal wall face file");
-    std::string line;
-    while (std::getline(in,line)) {
-      std::istringstream fields(line);
-      int x{},y{},z{},id{};
-      std::string side, extra;
-      if (!(fields>>x>>y>>z>>side>>id) || (fields>>extra) ||
-          x<0 || y<0 || z<0 || x>=n.x || y>=n.y || z>=n.z || !zones.count(id))
-        throw std::invalid_argument("expected zero-based fluid i j k, side and wall zone");
-      unsigned dir{};
-      while (dir<6 && side!=sides[dir]) ++dir;
-      if (dir==6 || faces.size()>=6*mask.size())
-        throw std::invalid_argument("invalid internal wall face or direction");
-      const auto link=std::uint32_t(6*marker_index(n,x,y,z)+dir);
-      faces.push_back({link,zones.at(id).second});
+    faces=read_face_zones(root/Path(*name),n);
+    for(auto& f:faces) {
+      if(!zones.count(f.region)) throw std::invalid_argument("unknown internal wall zone");
+      f.region=zones.at(f.region).second;
     }
-    if (!in.eof()) throw std::runtime_error("incomplete internal wall face file");
-    std::sort(faces.begin(),faces.end(),[](const auto& a,const auto& b){return a.key<b.key;});
+  }
+  if(!setup.internal_inlets.empty()) {
+    const auto& supply=setup.internal_inlets;
+    const auto open=[&](const WallFace& f) {
+      const auto it=std::lower_bound(supply.begin(),supply.end(),f.key,
+          [](const WallFace& a,std::uint32_t key){return a.key<key;});
+      if(it==supply.end() || it->key!=f.key) return false;
+      if(!yyjson_obj_get(walls,"temperature_k"))
+        throw std::invalid_argument("a metered opening cannot also be a wall zone");
+      return true;
+    };
+    faces.erase(std::remove_if(faces.begin(),faces.end(),open),faces.end());
   }
   std::ostringstream out;
   out.imbue(std::locale::classic());

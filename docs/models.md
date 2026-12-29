@@ -78,6 +78,8 @@
 
 ## 内壁分区导热
 
+[内部供气](combustor.md#internal-inlets)沿用定质量流量与静温入口。一个区的 kg/s 按气体侧总面积分配。[压力基](../src/bc_patch_inlets_detail.hpp)使用已给定速度的浸入界面状态与零法向压力修正，[密度基](../src/io_supersonic_solid.cpp)由气固面实际朝向选择端口。固定网格气相首版保留两套边界状态算法，供气孔口不计入导热壁面积。
+
 [面温表](../src/io_wall_zones.cpp)以全局流体格和方向为键。[共用壁面接口](../src/bc_solid_detail.hpp)在每个流体面上使用气侧组成和指定壁温取得的分子热导率，热流密度为 `λ(Tw − T)/d`，单位 W/m²，`d` 为实际半格距。两条路径均由流体格所在分区累计热功率，未登记的面绝热。压力基在[消去穿壁扩散后](../src/bc_conduction.cpp)加入能量残差、隐式斜率和相应历史项。密度基在[黏性通量](../src/discrete_viscous.cpp)和接受阶段累计中使用同一面条件。详见[内壁设置](combustor.md#给燃烧室内壁分区定温)。
 
 ## 其他五个扩展示例

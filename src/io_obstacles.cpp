@@ -131,13 +131,15 @@ std::size_t connected(const Setup& s,Marker& mask) {
 }
 }  // namespace
 
-void prepare_obstacles(yyjson_val* spec,yyjson_val* walls,const Path& root,const Path& stage,
+void prepare_obstacles(yyjson_val* spec,yyjson_val* walls,yyjson_val* inlets,
+                       const Path& root,const Path& stage,
                        const CartesianMeshSpec& mesh,Setup& s) {
   check(string_value(spec,"type")=="no_slip","internal walls must be no_slip");
   auto marker=cells(root,spec,mesh);
   openings(s,marker);
   prepare_inlets(mesh,s,{marker.data(),marker.size()});
   s.fluid_cells=connected(s,marker);
+  if(inlets) prepare_internal_inlets(inlets,root,stage,mesh,marker,s);
   if(walls) prepare_walls(walls,root,stage,mesh,marker,s);
   RuntimeSha256Digest digest{};
   if(!runtime_sha256_bytes({reinterpret_cast<const std::uint8_t*>(marker.data()),marker.size()},digest))

@@ -31,6 +31,13 @@ struct WallMap {
   }
 };
 
+// Sparse gas inlets use the same fluid-side indexing and areas as wall heat.
+// A side of 6 denotes an external patch excluded from this map.
+double wet_area(const CartesianMeshSpec& mesh,std::uint32_t key);
+bool inlet_links(std::string_view input,const CartesianMeshSpec& mesh,
+                 const std::vector<unsigned>& sides,std::vector<WallFace>& out,
+                 std::string_view mask={},const WallMap* walls=nullptr);
+
 // Resolved stationary wall, sampled with the gas-side composition at Tw.
 // Positive flux heats the gas. Conductance is per area, in W/(m^2 K).
 struct WallConduction {

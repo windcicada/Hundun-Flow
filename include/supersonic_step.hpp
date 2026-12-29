@@ -45,6 +45,7 @@ struct GasSolid {
   GasPort wall{};
   unsigned inlet_side{6}; // outward normal of gas, 6 for a closed solid
   GasPort inlet{};
+  std::array<const GasPort*,6> openings{}; // gas normal to a metered marker face
 };
 
 // Heights at both x faces, and dy/dx of both bounding walls.
@@ -74,6 +75,7 @@ struct GasGrid {
     const auto tag=labels.data?labels.data[i]:0;
     if(!tag) return nullptr;
     const auto& box=solids.data[tag-1];
+    if(side<6 && box.openings[side]) return box.openings[side];
     return side<6 && side==box.inlet_side?&box.inlet:&box.wall;
   }
   Span<const Real3> widths{};  // optional, owned cells and face halos
@@ -81,7 +83,7 @@ struct GasGrid {
   std::array<Span<const GasPort>,6> patches{};
   std::array<bool,6> wall_profiles{};
   bool surface_budget{};
-  std::size_t port_count{}; // when enabled, six outer faces followed by patches
+  std::size_t port_count{}; // when enabled, six outer faces followed by external and internal patches
   Span<const GasColumn> columns{}; // one per owned x interval
   Span<const double> eta{};         // y vertices from the first owned plane
   double slope(std::size_t cell,unsigned offset) const noexcept {
@@ -180,7 +182,7 @@ struct GasStepReport {
   // Inward integral in SI: mass, momentum x/y/z, total energy, independent species.
   std::vector<double> boundary_change;
   GasSurfaceBudget surfaces{};
-  std::vector<PortFlow> ports; // accepted mean or pressure step, no internal solids
+  std::vector<PortFlow> ports; // accepted ports, excluding solid walls
   PortExchange port_exchange;
   GasWallProfiles profiles{}; // accepted pressure, traction and heat/work per area
   double mass_residual{},fluid_volume{}; // volume integral of squared d(rho)/dt and volume

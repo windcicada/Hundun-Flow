@@ -206,7 +206,7 @@ def wall_heat(run, meta, step, time, ports):
     # wall energy is heat because both normal mass and wall work vanish.
     outer = {r["face"]: r for r in ports["faces"]
              if r["face"] in walls and r["patch"] == 0}
-    mixed = {p["side"] for p in meta.get("inlet_patches", [])} & walls
+    mixed = {p["side"] for p in meta.get("inlet_patches", []) if not p.get("internal")} & walls
     from_ports = walls if meta.get("field_output") == "amr_view" else mixed
     for side in from_ports:
         wall = outer.get(side)

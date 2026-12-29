@@ -292,6 +292,7 @@ set(hundun_solver_sources
   src/io_mixture.cpp
   src/io_obstacles.cpp
   src/io_wall_zones.cpp
+  src/io_internal_inlets.cpp
   src/io_inlet.cpp
   src/io_spray_input.cpp
   src/io_pressure_case.cpp

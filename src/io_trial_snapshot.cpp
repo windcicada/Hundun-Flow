@@ -61,6 +61,11 @@ Status ProductDriver::committed_port_flows(std::vector<PortFlow>& out) const {
         out[ports.port(f,n,face)].add(area, f % 2 ? -mass : mass);
       }
   }
+  for (const auto& link:ports.openings) {
+    const auto side=ports.patches[link.patch].face;
+    const auto mass=planes[side/2].unchecked(link.face);
+    out[6+link.patch].add(link.area,side%2?-mass:mass);
+  }
   return {};
 }
 
