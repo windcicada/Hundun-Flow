@@ -178,6 +178,9 @@ using GasWallProfiles=std::array<std::vector<std::array<double,6>>,6>;
 struct GasStepReport {
   double dt{}, peak_cfl{};
   unsigned pressure_iterations{}, pressure_updates{};
+  // Cartesian acoustics. Whole-step maximum of the outgoing donor
+  // fraction and advective CFL, separated by outcome.
+  double transport_cfl{}, rejected_transport_cfl{};
   double pressure_error{};   // maximum EOS defect relative to initial pressure
   double predictor_error{};  // change in predicted velocity / local sound speed
   double conserved_error{};  // scaled change of the physical stage state

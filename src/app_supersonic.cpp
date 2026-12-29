@@ -326,9 +326,12 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     if(trace && !run.rank && c.control.scheme==GasScheme::pressure_correction)
       std::fprintf(stdout,"GAS pressure updates=%u bicgstab=%u eos=%.9g\n",
                    step.pressure_updates,step.pressure_iterations,step.pressure_error);
-    if(trace && !run.rank && c.control.acoustic)
+    if(trace && !run.rank && c.control.acoustic) {
       std::fprintf(stdout,"GAS pressure updates=%u cg=%u eos=%.9g\n",
                    step.pressure_updates,step.pressure_iterations,step.pressure_error);
+      std::fprintf(stdout,"GAS acoustic transport_cfl=%.17g rejected_transport_cfl=%.17g\n",
+                   step.transport_cfl,step.rejected_transport_cfl);
+    }
     if(trace && !run.rank)
       std::fprintf(stdout,"GAS step=%llu t=%.17g dt=%.17g cfl=%.9g retries=%u\n",
                    static_cast<unsigned long long>(stamp.step),stamp.time,step.dt,

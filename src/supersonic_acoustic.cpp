@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_step.hpp"
+#include "discrete_hybrid_detail.hpp"
 #include "thermo_remap_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
 #include "supersonic_face_detail.hpp"
@@ -41,7 +42,7 @@ double complement(const GasFace& face) noexcept {
 // Whole-plane boundary kinds are common to all ranks. Only the ranks at
 // the physical end visit faces, but every rank joins the status decision.
 template<class Visit>
-Status openings(const GasGrid& grid,Visit visit,bool* active=nullptr) noexcept {
+Status openings(const GasGrid& grid,Visit visit) noexcept {
   const auto n=grid.cells;
   const int size[]{n.x,n.y,n.z};
   const std::size_t stride[]{1,std::size_t(n.x),std::size_t(n.x)*n.y};
@@ -59,7 +60,6 @@ Status openings(const GasGrid& grid,Visit visit,bool* active=nullptr) noexcept {
     for(std::size_t base=start;base<count && local;base+=slab)
       for(auto i=base;i<base+step && local;++i) local=visit(i,s,axis,s%2?1:-1);
   }
-  if(active) *active=open;
   return open && grid.exchange?grid.exchange->agree(local):local;
 }
 
@@ -87,7 +87,7 @@ struct Acoustic {
   const double* prior{};
   double *next{}, *heat{};
   Status status{};
-  bool open{};
+  double donor_cfl{};
   const int size[3]{grid.cells.x,grid.cells.y,grid.cells.z};
   const std::size_t stride[3]{1,std::size_t(size[0]),std::size_t(size[0])*size[1]};
   bool peer(unsigned side) const noexcept {
@@ -201,7 +201,7 @@ struct Acoustic {
       if(fractions.size) r[i]+=dm;
       add(predictor[i],dm,face.donor);
       return Status{};
-    },&open);
+    });
     return bool(status);
   }
   bool predict_mixture() {
@@ -289,6 +289,8 @@ struct Acoustic {
         velocity={velocity.x/rho,velocity.y/rho,velocity.z/rho};
       }
       detail::GasOpening face;
+      GasFace traces[2];
+      face.traces=traces;
       auto& f=face.flux;
       f.species=fractions;
       const auto h=grid.spacing;
@@ -322,6 +324,15 @@ struct Acoustic {
       add(q.momentum_density,scale,f.momentum);
       q.energy_density+=scale*f.energy;
       normal[i]+=theta*dt*inv*face.response;
+      // A split HLLE return can drain interior gas even at zero net flow.
+      double out=sign*f.mass;
+      if(face.origin==detail::PortMaterial::split && f.fallback!=GasFallback::none) {
+        const auto parts=detail::hybrid::decompose(traces[0],traces[1],
+            component(traces[0].velocity,d),component(traces[1].velocity,d),f,true);
+        out=sign>0?parts.left:-parts.right;
+      }
+      image[i]+=dt*inv*std::max(0.,out);
+      donor_cfl=std::max(donor_cfl,dt*detail::gas_rate(grid.cells,h,face.donor,0.));
       const double area_dt=area*dt;
       detail::accumulate_flux(report.boundary_change.data(),-sign*area_dt,f);
       auto* v=report.surfaces.data()+8*s;
@@ -350,10 +361,14 @@ struct Acoustic {
     std::fill_n(normal,n,0.);
     std::fill(report.boundary_change.begin(),report.boundary_change.end(),0.);
     const auto ns=fractions.size;
+    // The CG image is free during residual assembly. Count only outgoing
+    // mass per cell volume, before the incoming material can cancel it.
+    donor_cfl=0.;
     // The residual vector is free until recovery. Use it to transport
     // the balance species, including an exactly empty incoming stream.
     for(std::size_t i=0;i<n;++i) {
       copy_state(trial[i],base[i]);
+      image[i]=0.;
       if(heat) detail::remap::start(base[i],cells[i].pressure_pa,prior[i]).pack(heat+i*Image::width);
       if(ns) r[i]=complement(cells[i]);
     }
@@ -411,6 +426,7 @@ struct Acoustic {
       return packet;
     };
     if(!pairs(6+ns+(heat?Image::width:0),flux,[&](auto i,unsigned d,double sign,const double* f) {
+      double moved=f[0];
       if(ns) {
         r[i]+=sign*f[0];
         if(heat) {
@@ -419,8 +435,12 @@ struct Acoustic {
           material.apply(sign,Image::unpack(f+6+ns));
           material.pack(slot);
         }
-        for(std::size_t k=0;k<ns;++k) trial[i].species_density.data[k]+=sign*f[6+k];
+        for(std::size_t k=0;k<ns;++k) {
+          trial[i].species_density.data[k]+=sign*f[6+k];
+          moved+=f[6+k];
+        }
       } else trial[i].density+=sign*f[0];
+      image[i]+=std::max(0.,-sign*moved);
       trial[i].energy_density+=sign*f[4];
       add(trial[i].momentum_density,sign,{f[1],f[2],f[3]});
       axis(trial[i].momentum_density,d)+=sign*f[5];
@@ -517,16 +537,23 @@ struct Acoustic {
   // A pressure impulse can accelerate a cell after the initial advective
   // bound was chosen. Only test a converged trial, on every rank.
   bool stable() {
-    if(!open) return true;
-    double rate{};
+    // Pressure is implicit. The MUSCL material on every face still
+    // comes from the fixed base, also on closed and periodic meshes.
+    double cfl=donor_cfl;
     for(std::size_t i=0;i<n;++i) {
       const auto m=trial[i].momentum_density;
       const double rho=trial[i].density;
       const Real3 v{m.x/rho,m.y/rho,m.z/rho};
-      rate=std::max(rate,detail::gas_rate(grid.cells,grid.spacing,v,0.));
+      cfl=std::max({cfl,image[i]/base[i].density,
+                    dt*detail::gas_rate(grid.cells,grid.spacing,v,0.)});
     }
-    if(grid.exchange) status=grid.exchange->maximum(rate);
-    return status && detail::PressureWindow::stable(dt,rate);
+    if(grid.exchange) status=grid.exchange->maximum(cfl);
+    report.transport_cfl=cfl;
+    if(!detail::PressureWindow::transport_ok(cfl)) {
+      report.rejected_transport_cfl=std::max(report.rejected_transport_cfl,cfl);
+      return false;
+    }
+    return bool(status);
   }
   bool solve() {
     std::fill_n(dp,n,0.);

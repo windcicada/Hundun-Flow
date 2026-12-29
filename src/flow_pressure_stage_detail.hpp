@@ -38,8 +38,11 @@ struct PressureWindow {
   bool wave_ok(double full_cfl) const noexcept {
     return frequency_hz>0.?ark::gamma_ark*full_cfl<=.5:full_cfl<=1.;
   }
+  static bool transport_ok(double cfl) noexcept {
+    return cfl>=0. && cfl<=1.;
+  }
   static bool stable(double dt,double rate) noexcept {
-    return std::isfinite(rate) && dt*rate<=1.;
+    return transport_ok(dt*rate);
   }
 };
 

@@ -21,6 +21,8 @@ def sample(case, x, y):
         w = MACH * A * math.exp(.5 * (1 - r2))
         f = 1. - .5 * (GAMMA - 1.) * (w / A)**2
         return P * f**(GAMMA / (GAMMA - 1)), T * f, -w * (y - .5) / RADIUS, w * (x - .5) / RADIUS
+    if case == "release":
+        return P * (1. + .13 * math.sin(2 * math.pi * x)), T, 0., 0.
     if case == "wave":
         dp = math.sin(2 * math.pi * x)
     else:
@@ -44,6 +46,8 @@ def setup(folder, case, nx, ny):
     deck = dict(units="SI", solver="all_speed", time_integrator="acoustic", thermo="../air.d",
                 closure="air", scheme="muscl", cfl=.45, length_m=[1., 1., 1.], cells=[nx, ny, 1],
                 initial=regions[0]["state"], regions=regions[1:], boundaries=edges)
+    if case == "release":
+        deck["resolve_frequency_hz"] = A  # one wavelength in a metre
     (folder / "supersonic.json").write_text(json.dumps(deck))
     return initial
 
@@ -97,7 +101,7 @@ def launch(opt, name, exe, case, ranks, nx, ny, steps, dt, start=0):
     assert int(last["retries"]) == retries
     assert parts == ((2, 2, 1) if ranks == 4 else (ranks, 1, 1))
     if not start:
-        periodic = case in ("wave", "vortex")
+        periodic = case in ("wave", "vortex", "release")
         faces = sum((c if periodic else c-1)*rows for c, rows in zip(parts, (ny, nx)) if c > 1)
         assert int(last["shared"]) == faces * summary["updates"]
     if case == "pulse":
@@ -159,6 +163,24 @@ def exercise(opt, case, nx, ny, ranks, duration, steps):
         assert snapshots[0] == snapshots[1]
 
 
+def acceleration(opt):
+    # Smooth, periodic pressure release from rest. The old pressure solve
+    # converged at C=50 yet moved 129% of a donor cell in a single step.
+    n = 1024
+    cap = 50. / (A * n)
+    setup(opt.work / "release", "release", n, 1)
+    state, info = launch(opt, "guard", opt.exe, "release", 2, n, 1, 1, cap)
+    assert info["retries"] == 1 and info["dt"] == .5 * cap and info["cfl"] > 20.
+    cfl = max(abs(x / rho) for rho, x, *_ in state) * n * info["dt"]
+    trace = (opt.work / "guard.log").read_text()
+    accepted, rejected = map(float, re.search(
+        r"transport_cfl=(\S+) rejected_transport_cfl=(\S+)", trace).groups())
+    assert 0. < cfl <= accepted + 1.e-12 and accepted <= 1. < rejected
+    clean, direct = launch(opt, "small", opt.exe, "release", 2, n, 1, 1, .5 * cap)
+    assert not direct["retries"] and state == clean
+    print(json.dumps(dict(**info, advective=cfl, trial_peak=rejected)), flush=True)
+
+
 def rollback(opt):
     # With zero initial velocity, the first trial mass change is exactly
     # theta * dt^2 times the discrete pressure Laplacian. Only rank 0
@@ -203,6 +225,7 @@ if __name__ == "__main__":
     opts = cli.parse_args()
     opts.work.mkdir(exist_ok=False)
     (opts.work / "air.d").write_bytes(opts.air.read_bytes())
+    acceleration(opts)
     rollback(opts)
     exercise(opts, "vortex", 24, 24, 4, RADIUS / (MACH * A), 14)
     exercise(opts, "wave", 96, 1, 2, 1./A, 226)
