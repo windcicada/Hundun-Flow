@@ -129,7 +129,9 @@ def export(case, run, source, output, step=None, species=(), *, mixture=None):
     attach(data, "mesh_sha256", info["sha256"])
     if "cartesian" in info:
         attach(data, "geometry_method", info["cartesian"]["method"])
-        attach(data, "source_volume_sha256", info["cartesian"]["source_sha256"])
+        shell = info["cartesian"].get("locator") == "closed_surface_rays"
+        attach(data, "source_surface_sha256" if shell else "source_volume_sha256",
+               info["cartesian"]["source_sha256"])
     attach(data, "mechanism_sha256", meta["mechanism_sha256"])
     if mixture is not None:
         attach(data, "bilger_reference", mixture)

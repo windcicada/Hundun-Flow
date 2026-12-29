@@ -191,7 +191,7 @@ def adapt(source, folder, preview=False):
         image = folder / "computational.vti"
         report = embed(path, spec, case, image, surfaces)
         if digest(path) != source_hash:
-            raise ValueError("source volume changed while reading")
+            raise ValueError("source geometry changed while reading")
         report["source_sha256"] = source_hash
         print("Cartesian geometry", json.dumps(report, allow_nan=False), flush=True)
         if report["errors"] and not preview:

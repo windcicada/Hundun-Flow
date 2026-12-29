@@ -318,6 +318,27 @@ python3 -B tools/combustor_export.py chamber chamber-out chamber/computational.v
 - 离散偏差越限时预览仍保存可生成的网格与错误记录，退出码为 2。正式准备拒绝不合格的输入，对通过的算例还将核对原生程序读入的体积和各开口面积。每次均选择新目录。正式导出请提供准备目录内的 `computational.vti`，坐标单位为 m。
 - 对纯四面体输入可用 `python3 -B tests/integration/combustor_geometry.py setup.json review chamber gas.vti` [复核体积和格心归属](../tests/integration/combustor_geometry.py)。该检查需要原始输入、预览与正式结果来自同一配置。
 
+### 只有燃烧室表面时
+
+[表面导入器](../tools/combustor_shell.py)支持闭合的 VTP 和 STL。导出**气体所占空间的边界**，在所有进出口上加几何端盖。端盖用来标明通流截面，入口和背压仍由 `boundaries` 指定。各面的绕向须一致，内部挡板或实心件的外法向须从气体指向实体。顶点坐标完全相同才视为同一点。不要留缝、交叠面、自交或零厚度隔板。VTP 可用每片的 CellData 指定入口区号。STL 不保存这些数组，适合用整面供气或另给匹配的入口面文件。
+
+```json
+"mesh": {
+  "file": "chamber.vtp",
+  "length_unit": "mm",
+  "cartesian": {
+    "cells": [40, 32, 32],
+    "bounds_m": [[-0.003, 0.017], [-0.008, 0.008], [-0.008, 0.008]],
+    "max_volume_error": 0.05,
+    "max_open_area_error": 0.05
+  }
+}
+```
+
+- `bounds_m` 是可选的计算箱，按三个轴依次给下、上限，单位始终为 m。省略时使用表面包围盒。显式范围应包住整个气域，开放端盖仍应在对应的计算箱面上。封闭侧可保留实体格余量，以便表示圆形壳体。开口所在平面与气体相接的部分须全部为相应开口，不能混入同面实体端壁。
+- 沿用体网格的预览和准备命令。程序核对有向边，独立积分原气域体积，再沿三轴逐一统计射线穿越。同一格心的内外分类须一致。`source_mesh.json` 内的 `cartesian.rays` 列出各轴的穿越数、内表面格面数、气体或实体比格间距更窄的段数。格心压在表面、跨过固体却仍把相邻气体连通、开口失配等情况需要调整网格。整格近似仍可能改变湿周、细缝和局部流阻。
+- 流体标记由壳体确定，勿另设 `fluid_field`。没有体内的单元号时，局部热区使用 `initial_regions`。输出按 `computational.vti` 的格心读回，不生成虚构的体单元归属。可用[同源几何核对工具](../tests/integration/combustor_shell_check.py)比较 VTP 与同一气域的四面体输入。
+
 ### 直接从网格区号指定初温及组分
 
 如果网格中已有初态区域，可在输入顶层使用 `initial_zones`。例如单元标量 `InitialId` 为 6 的流体单元填入 1650 K 的空气。其余区号为 0 的流体单元保持 `initial`。局部初态继承全域静压与速度。这个编号与入口区号独立。

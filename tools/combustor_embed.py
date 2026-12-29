@@ -40,7 +40,9 @@ def attach(grid, key, data):
 
 def controls(spec):
     opts = spec["cartesian"]
-    if (not isinstance(opts, dict) or set(opts) != {"cells", "max_volume_error", "max_open_area_error"}
+    required = {"cells", "max_volume_error", "max_open_area_error"}
+    optional = {"bounds_m"} if spec["file"].lower().endswith((".stl", ".vtp")) else set()
+    if (not isinstance(opts, dict) or set(opts) - optional != required
             or "missing_cells" in spec):
         raise ValueError("cartesian needs cells and limits for volume and open area; "
                          "missing_cells is only for direct import")
@@ -260,6 +262,7 @@ class Geometry:
     ids: object = None
     source_cells: object = None
     source_volumes: object = None
+    links: object = None
 
 
 def volume_geometry(path, spec, cells, scale):
@@ -287,7 +290,13 @@ def embed(path, spec, case, target, surfaces=None):
     for rule in case["boundaries"].values():
         if "patches" in rule:
             raise ValueError("use inlet zones on the source mesh to verify each metered opening")
-    geometry = volume_geometry(path, spec, cells, scale)
+    if path.suffix.lower() in (".stl", ".vtp"):
+        from combustor_shell import shell_geometry
+        if "initial_zones" in case:
+            raise ValueError("a surface has no interior cell labels; use initial_regions in metres")
+        geometry = shell_geometry(path, spec, cells, scale)
+    else:
+        geometry = volume_geometry(path, spec, cells, scale)
     bounds, grid = geometry.bounds, geometry.grid
     faces, area, owner = geometry.faces, geometry.area, geometry.owner
     mask, ids = geometry.mask, geometry.ids
@@ -311,6 +320,13 @@ def embed(path, spec, case, target, surfaces=None):
                   volume_m3=wet, limits=spec["cartesian"], openings=ports)
     report["wall_facets"] = walls = inspect_walls(faces, area, mask, bounds, dx)
     failures = []
+    for axis, data in report.get("rays", {}).items():
+        if data["leaking_links"]:
+            failures.append(f"{axis}: {data['leaking_links']} gas links cross solid; resolve the barrier")
+        if data["on_centre"]:
+            failures.append(f"{axis}: surface through {data['on_centre']} cell centres; change grid counts")
+        if data["different_from_x"]:
+            failures.append(f"{axis} disagrees with x on {data['different_from_x']} gas/solid assignments")
     for key in ("gas", "solid"):
         count = walls["no_" + key]
         if count:
