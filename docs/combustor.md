@@ -325,6 +325,8 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 `mesh-info` 的 `INTERNAL` 统计标记面数及其面积，是 `FACES` 中流固面的子集。实际有效面积还取决于区域与层数设置。未声明 `internal_faces` 时所有内部流固面仍按壁面处理。可参考[内部双气源示例](../tests/integration/combustor_internal_ports.py)。
 
+液滴逆向穿过已启用的供气孔时，程序在流体侧按液相流出计量，终止该包的推进。即使相邻固体格属于另一进程，液滴也不会转交给它。其余静壁按弹性反射处理，反弹后继续推进本步剩余时间。这里按质点中心判断穿面，未模拟有限半径、挂膜或上游回收。见[同一实壁上的孔口与反弹示例](../tests/integration/combustor_block_events.py)。
+
 ### 将分区标记用于气相推进
 
 分区网格可选 `solver="density"` 或 `solver="pressure"`。两者共用机理、湿格、计量口、全局速度坐标和总能状态。无黏流显式指定 `transport={"model":"inviscid"}`。初始场和流股语法沿用本章前文。以下片段中 `feed` 与 `ambient` 应在 `streams` 中定义。用自己的区号替换示例整数。
