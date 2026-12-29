@@ -234,7 +234,8 @@ bool GasHierarchy::thermal_difference(double rho,Span<double> y,double p,double 
 bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const double>& state,
                                const ax::Array4<double>& dst,const ax::IntVect& i,
                                int d,int side,bool wall,FaceWeights w,
-                               PortMaterial origin,const GasTraces& pair,const HeatRange* range,GasFlux& flux) {
+                               PortMaterial origin,const GasTraces& pair,const HeatRange* range,
+                               GasFlux& flux,const GasFace* adjacent) {
   const int remap=remap_begin();
   const auto& left=pair.left;
   const auto& right=pair.right;
@@ -285,8 +286,10 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
       if(side>0 || origin==PortMaterial::interior) cl=value;
       if(side<0 || origin==PortMaterial::interior) cr=value;
     }
-    const auto& a=side<0?left:traces[view.offset(tuple(j))];
-    const auto& b=side>0?right:traces[view.offset(tuple(i))];
+    // A coupled opening has its own stage trace before the interior
+    // sweep fills the reconstruction cache. Compare with the actual cell.
+    const auto& a=side<0?left:adjacent?*adjacent:traces[view.offset(tuple(j))];
+    const auto& b=side>0?right:adjacent?*adjacent:traces[view.offset(tuple(i))];
     ThermalJump jump;
     jump.add(a.pressure_pa,a.temperature_k,b.pressure_pa,b.temperature_k);
     // Use the accepted fan for both contributions. At a physical port

@@ -288,7 +288,8 @@ class GasHierarchy final : public ax::AmrCore {
   bool material_trace(const MeshBlock&,const ax::IntVect&,int,int,GasFace&,Span<double>,HeatRange&);
   bool thermal_flux(const MeshBlock&,const ax::Array4<const double>&,
                     const ax::Array4<double>&,const ax::IntVect&,int,int,bool,
-                    FaceWeights,PortMaterial,const GasTraces&,const HeatRange*,GasFlux&);
+                    FaceWeights,PortMaterial,const GasTraces&,const HeatRange*,GasFlux&,
+                    const GasFace* adjacent=nullptr);
   bool thermal_difference(double,Span<double>,double,double,double&,Span<const double> shift={}) const;
   bool restrict_thermal(unsigned,bool final_samples);
   std::vector<StreamState> streams;
@@ -310,6 +311,7 @@ class GasHierarchy final : public ax::AmrCore {
   // True wave and residual transport remain separate at every stage.
   // Trace-only leaf rates from the last physical evaluation of each stage.
   std::array<double,4> opening_samples{};
+  std::array<double,2> opening_energy{};
   double pressure_cfl{},pressure_rates[4]{},opening_wave{},opening_gap{};
   double fan_weight{};
   ax::Long fan_counts[5]{};

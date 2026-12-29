@@ -162,7 +162,7 @@ bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Ind
   const auto a=level.projection.field.const_array(m);
   GasRecovery q{};
   if(ns) q.primitive.fractions={scratch.data()+ns,ns};
-  const auto state=cell(data,i,{scratch.data(),ns});
+  const auto state=cell(data,i,{scratch.data(),ns},input.amr.thermal_moment);
   if(!input.gas.recover(state,q)) return false;
   const auto inner=gas_face(state,q);
   GasFace trace[2];
@@ -212,6 +212,21 @@ bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Ind
   // Volume row (m^3/Pa). The nonnegative acoustic response is zero
   // for specified mass. A split port includes the exterior impedance.
   r(i,P::storage)+=h*area*op.response/(inner.density*c*c);
+  const GasTraces pair{trace[0],trace[1],0,true};
+  const auto mass=sample_mass(pair,d,side,diffuse?GasWave::hlle:GasWave::hllc,op.origin,flux);
+  if(input.amr.thermal_moment) {
+    // The pressure work is already in the accepted fan. Add only the
+    // material correction and form its remapping image from the same fan.
+    const double before=flux.energy;
+    const auto view=block_view(m.validbox(),m.fabbox(),g);
+    if(!thermal_flux(view,data,dst,j,d,side,false,weights,op.origin,pair,nullptr,op.flux,&inner))
+      return false;
+    if(run.trace && (l==finestLevel() || leaf.const_array(m)(i))) {
+      const double carried=(mass.left+mass.right)*data(i,width)/data(i,0);
+      opening_energy[0]+=area*std::abs(carried);
+      opening_energy[1]+=area*std::abs((flux.energy-before)-carried);
+    }
+  }
   dst(j,0)=flux.mass;
   dst(j,1)=flux.momentum.x;
   dst(j,2)=flux.momentum.y;
@@ -221,8 +236,6 @@ bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Ind
   if(input.amr.pdf.fields) {
     // The exterior reservoir has zero deviations. In a split fan the
     // outgoing material is still present even when net mass is zero.
-    const GasTraces pair{trace[0],trace[1],0,true};
-    const auto mass=sample_mass(pair,d,side,diffuse?GasWave::hlle:GasWave::hllc,op.origin,flux);
     pdf_flux(data,dst,j,d,mass,0.,{},0);
     if(run.trace && (l==finestLevel() || leaf.const_array(m)(i))) {
       const double inside=mass.left+mass.right;

@@ -34,7 +34,7 @@ def check_pdf(live, resumed, mixed_exit=False):
         assert all(int(x["unresolved"]) == 0 for x in samples)
 
 
-def check_opening(live, trace):
+def check_opening(live, trace, thermal=False):
     # Each group is one accepted GKC step in this zero-retry test.
     stages = [dict(item.split("=") for item in line.split()[2:])
               for line in trace.splitlines() if line.startswith("AMR pdf_opening ")]
@@ -42,12 +42,22 @@ def check_opening(live, trace):
     # non-real TCR branch. These cells must be counted as IEM fallback.
     fallback = [dict(item.split("=") for item in line.split()[2:])
                 for line in trace.splitlines() if line.startswith("AMR pdf_fallback ")]
-    assert [(int(f["step"]), int(f["negative"])) for f in fallback] == [(7, 8), (8, 8)]
+    expected = [(8, 16)] if thermal else [(7, 8), (8, 8)]
+    assert [(int(f["step"]), int(f["negative"])) for f in fallback] == expected
     assert all(int(f[key]) == 0 for f in fallback
                for key in ("opposite", "inadmissible", "fold", "other"))
-    assert [int(r["unresolved"]) for r in table(live / "pdf.csv")] == [0]*6 + [8, 8]
+    assert [int(r["unresolved"]) for r in table(live / "pdf.csv")] == [
+        dict(expected).get(step, 0) for step in range(1, 9)]
     at_exit = [r for r in table(live / "ports.csv") if r["face"] == "x+"]
     assert len(at_exit) == 8 and len(stages) == 3 * len(at_exit)
+    if thermal:
+        carried = [dict(item.split("=") for item in line.split()[2:])
+                   for line in trace.splitlines() if line.startswith("AMR thermal_opening ")]
+        assert [int(g["stage"]) for g in carried] == [0, 1, 2] * len(at_exit)
+        # Absolute contributions on leaf ports. Inflow and return flow
+        # have no reserve. Count only the interior donor once in rho E.
+        assert max(float(g["carried_abs_W"]) for g in carried) > 1.e-5
+        assert all(0. <= float(g["error_abs_W"]) < 1.e-12 for g in carried)
     w = 1. / (2. * 2.**.5)
     for j, row in enumerate(at_exit):
         group = stages[3*j:3*j+3]
@@ -217,7 +227,7 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
             assert all(int(r["patch"]) == 1 and abs(float(r["in_kg_s"])/feed - 1.) < 1.e-12
                        for r in metered)
             if pdf:
-                check_opening(live, (work / "direct.log").read_text())
+                check_opening(live, (work / "direct.log").read_text(), thermal)
         if thermal and pdf:
             # At regrid the unused material trace alternated between feasible
             # and infeasible, changing the upwind energy flux every sweep.
@@ -275,8 +285,8 @@ if __name__ == "__main__":
     if args.tab:
         args.spray = True
     if args.band and (args.solver != "pressure" or not (args.pasr or args.pdf) or
-                      args.hybrid or args.spray or args.thermal):
-        parser.error("--band in this test uses single-temperature pressure with --pasr or --pdf")
+                      args.hybrid or args.spray):
+        parser.error("--band in this test uses pressure with --pasr or --pdf")
     if args.hybrid and args.solver != "pressure":
         parser.error("--hybrid requires --solver pressure")
     if args.pasr and (args.thermal or args.pdf):
