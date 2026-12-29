@@ -40,7 +40,7 @@ def point(x, y):
     return (P*te**(G/(G-1.))*pulse, T*te*pulse**((G-1.)/G), u, uy)
 
 
-def generate(where, mechanism):
+def generate(where, mechanism, *, initial=point):
     where.mkdir()
     blocks = []
     nx = N//2
@@ -55,7 +55,7 @@ def generate(where, mechanism):
                     for i in range(nx+1):
                         x = (rank*nx+i)/N
                         print(x*N*H, area(x)*1.5*(j-2)*H, 8*k*H, file=f)
-            cells = [point((rank*nx+i+.5)/N, 1.5*(j-1.5)) for j in range(4) for i in range(nx)]*2
+            cells = [initial((rank*nx+i+.5)/N, 1.5*(j-1.5)) for j in range(4) for i in range(nx)]*2
             assert max(math.hypot(u, v)/(SOUND*math.sqrt(t/T)) for _,t,u,v in cells) < 1.
             print("CELL_DATA",len(cells), file=f)
 
@@ -74,7 +74,7 @@ def generate(where, mechanism):
     (where/"mesh.json").write_text(json.dumps(mesh, indent=2))
     cols = dict(pressure_pa="P", temperature_k="T", velocity_m_s="U",
                 mass_fractions={k: "Y_"+k for k in Y})
-    p, t, u, _ = point(0.,0.)
+    p, t, u, _ = initial(0.,0.)
     gas = dict(stream="gas", pressure_pa=p, temperature_k=t, velocity_m_s=[u,0.,0.])
     end = dict(stream="gas", pressure_pa=p, temperature_k=t)
     setup = dict(units="SI", solver="pressure", mesh=dict(blocks_file="mesh.json"),

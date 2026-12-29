@@ -2,6 +2,7 @@
 #include "supersonic_blocks_detail.hpp"
 #include "bc_oriented_detail.hpp"
 #include "bc_block_wave_detail.hpp"
+#include "bc_outlet_detail.hpp"
 #include "io_output_detail.hpp"
 #include "supersonic_reaction_detail.hpp"
 #include "supersonic_stage_detail.hpp"
@@ -106,7 +107,11 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
       if(tr && !s.slopes.wall(s,*tr,f,n,flux,diffusion)) return false;
     } else {
       const auto port=s.ports.condition(zones,f.p,f.side);
-      if(zones[z].isentropic) {
+      if(zones[z].response==OutletResponse::transonic) {
+        metric::OutletTrace result;
+        if(!metric::outlet_trace(c.gas.thermo(),port,n,cell,flux,result)) return false;
+        result.record(s.exits);
+      } else if(zones[z].response==OutletResponse::isentropic) {
         double derivative{};
         if(!metric::isentropic_outlet(c.gas.thermo(),port,n,cell,cell.velocity,cell.pressure_pa,
                                       flux,derivative)) return false;
@@ -178,6 +183,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
   const auto& c=a.input;
   const auto w=a.ledger.boundary.size();
   s.work.convection.counts={};
+  s.exits={};
   s.projected={};
   r.peak_cfl=estimate*dt;
   r.reaction={};
@@ -287,6 +293,16 @@ Status attempt(GasRun& a,double dt,double estimate) {
       "GAS reconstruction wet_faces=%llu first_order=%llu contracted=%llu "
       "shared=%llu shared_first=%llu star_fallback=%llu\n",
       counts[0],counts[1],counts[2],counts[3],counts[4],counts[5]);
+  }
+  if(a.trace && std::any_of(c.blocks->zones.begin(),c.blocks->zones.end(),[](const auto& z) {
+       return z.response==OutletResponse::transonic;
+     })) {
+    decltype(s.exits) hits{};
+    if(MPI_Reduce(s.exits.data(),hits.data(),int(hits.size()),
+                  MPI_UNSIGNED_LONG_LONG,MPI_SUM,0,a.comm)!=MPI_SUCCESS) return kMpi;
+    if(!a.rank) std::fprintf(stdout,
+      "GAS outlet_faces imposed=%llu choked=%llu outgoing=%llu exterior=%llu\n",
+      hits[0],hits[1],hits[2],hits[3]);
   }
   final->commit(a);
   source.commit();

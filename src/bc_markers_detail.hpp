@@ -20,7 +20,7 @@ struct Zone {
   int layers{1};
   double kg_s{};           // total, specified once for this physical zone
   bool normal{};           // inward direction follows each actual panel
-  bool isentropic{};       // explicit static pressure with outgoing wave compatibility
+  OutletResponse response{};
   std::optional<AxisSwirl> rotation;
   GasPort port;
   std::vector<double> fractions;

@@ -124,7 +124,9 @@ Status describe(const GasRun& a,ProfileTotals* initial) {
                  static_cast<unsigned long long>(t.candidates),
                  static_cast<unsigned long long>(t.active),t.area,t.reference_in_kg_s);
     const auto& zone=a.input.blocks->zones[i];
-    if(zone.isentropic)
+    if(zone.response==OutletResponse::transonic)
+      std::fprintf(stdout,"GAS static-pressure zone=%s response=transonic\n",zone.name.c_str());
+    if(zone.response==OutletResponse::isentropic)
       std::fprintf(stdout,"GAS subsonic static-pressure zone=%s response=isentropic\n",zone.name.c_str());
   }
   return {};

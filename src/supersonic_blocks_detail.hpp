@@ -91,6 +91,7 @@ struct BlockRun {
   std::vector<double> fractions,rates;
   std::vector<metric::Signal> signals;
   metric::GasWork work;
+  std::array<unsigned long long,4> exits{};
   BlockSlopes slopes;
   std::shared_ptr<BlockProjection> projection;
   GasBuffer stage,split;

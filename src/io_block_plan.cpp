@@ -102,10 +102,9 @@ bool port(Value item,const GasCase& c,metric::Zone& z) {
               std::abs(metric::dot(p.direction,p.direction)-1.)>1.e-12)) return false;
   } else {
     if(yyjson_obj_get(item,"response")) {
-      if(type!="pressure_outlet" || string_value(item,"response")!="isentropic" ||
+      if(type!="pressure_outlet" || !outlet_response(string_value(item,"response").value_or(""),z.response) ||
          !object_has_exact_keys(item,{"name","markers","type","state","layers","response"}))
         return false;
-      z.isentropic=true;
     } else if(!object_has_exact_keys(item,{"name","markers","type","state","layers"})) return false;
     if(type=="pressure_outlet") {
       p.kind=GasPortKind::pressure_outlet;
@@ -231,6 +230,8 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
     if(z.name.empty() || z.name=="walls" || !names.insert(z.name).second || !yyjson_is_arr(ids) ||
        !yyjson_arr_size(ids) || !yyjson_is_uint(layers) || yyjson_get_uint(layers)<1 ||
        yyjson_get_uint(layers)>2 || !port(item,c,z)) return false;
+    if(z.response==OutletResponse::transonic &&
+       c.control.scheme==GasScheme::pressure_correction && !plan->hybrid) return false;
     z.layers=int(yyjson_get_uint(layers));
     std::size_t j{},m{};
     Value id{};

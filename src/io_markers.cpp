@@ -131,9 +131,10 @@ void zones(Value obj,Setup& s) {
     check((inlet || type=="pressure_outlet") &&
           only_keys(item,{"name","markers","layers","type",key,"response"}),"invalid block port "+z.name);
     if(yyjson_obj_get(item,"response")) {
-      check(!inlet && text(item,"response")=="isentropic",
-            "response=isentropic requires a pressure outlet");
-      z.isentropic=true;
+      check(!inlet && outlet_response(text(item,"response"),z.response),
+            "pressure outlet response must be isentropic or transonic");
+      check(z.response!=OutletResponse::transonic || !s.block_pressure() || s.blocks->hybrid,
+            "transonic outlet requires hybrid pressure flux or explicit density");
     }
     if(auto* v=yyjson_obj_get(item,"layers")) {
       check(yyjson_is_uint(v) && (yyjson_get_uint(v)==1 || yyjson_get_uint(v)==2),
@@ -307,7 +308,7 @@ void marker_metadata(std::ostream& out,const Setup& s) {
        <<R"(,"layers":)"<<z.layers<<R"(,"markers":[)";
     for(std::size_t i=0;i<z.markers.size();++i) out<<(i?",":"")<<z.markers[i];
     out<<']';
-    if(z.isentropic) out<<R"(,"response":"isentropic")";
+    if(z.response!=OutletResponse::native) out<<R"(,"response":)"<<quote(outlet_response(z.response));
     if(z.state.supply) {
       const auto& feed=*z.state.supply;
       out<<R"(,"target_kg_s":)"<<feed.rate_kg_s;

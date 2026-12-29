@@ -63,10 +63,11 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
     stage[j]=PressureStage{start}.at(p[j]-start,.5);
   }
   auto* pressure=centered?stage.data():p.data();
+  exits={};
   wave_faces=blended_faces=low_faces=shared_waves=tails=0;
   const bool hybrid=a.input.blocks->hybrid;
   const metric::ProjectionFaces model{s,zones,pressure,grad.data(),velocity.data(),
-                                      slopes,a.input.gas.thermo(),coupled?dt:.5*dt,hybrid?reduced.data():nullptr,centered,coupled};
+                                      slopes,{y.data(),y.size()},a.input.gas.thermo(),coupled?dt:.5*dt,hybrid?reduced.data():nullptr,centered,coupled};
   if(!metric::gradients(a.comm,b,join,work,pressure,grad.data(),
                         [&](const metric::Panel& f){return model.boundary(f);})) return false;
   s.work.convection.counts={};
@@ -112,6 +113,7 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
       } else if(!model.exterior(f,n,size,out)) return false;
       if(tr && z<0 && !s.slopes.wall(s,*tr,f,n,v,diffusion)) return false;
       if(tr && tr->track_energy) tr->power(size,left,left,n,1,v);
+      out.outlet.record(exits);
       block_inward(step,6+s.ports.ledger(f.p,f.side),v,size,1.);
     }
     r[0]=size*v.mass;

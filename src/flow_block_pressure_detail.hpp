@@ -30,6 +30,7 @@ struct BlockProjection {
   std::vector<unsigned char> reduced;
   std::uint64_t wave_faces{},blended_faces{},low_faces{},shared_waves{},tails{};
   bool failed{};
+  std::array<unsigned long long,4> exits{};
 
   Status integrate(GasRun& a,const GasConserved* from,double dt);
   PortExchange accepted;

@@ -44,6 +44,12 @@ def check_blocks(case, meta):
         raise ValueError("block pressure flux mismatch")
     if deck.get("resolve_frequency_hz") != meta.get("pressure", {}).get("resolve_frequency_hz"):
         raise ValueError("block pressure frequency band mismatch")
+    def outlets(record):
+        return [(z["name"], z["response"]) for z in record["boundaries"]["zones"]
+                if "response" in z]
+
+    if outlets(deck) != outlets(meta):
+        raise ValueError("block outlet response mismatch")
     chemical = deck["chemistry"]
     if chemical.get("model") == "pasr_algebraic_v1" or meta.get("chemistry") == "pasr_algebraic_v1":
         if (chemical["model"] != meta["chemistry"] or meta.get("reactor") != "constant_volume" or

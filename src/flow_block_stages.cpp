@@ -72,6 +72,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
   double eos{},change{},conserved{},continuity{};
   std::uint64_t faces[4]{};
   std::uint64_t wall_tails{};
+  s.exits={};
   accepted.clear();
   std::fill(ports.begin(),ports.end(),PortFlow{});
   bool fresh=true;
@@ -124,6 +125,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     faces[2]+=low_faces;
     faces[3]+=shared_waves;
     wall_tails+=tails;
+    for(std::size_t i=0;i<exits.size();++i) s.exits[i]+=exits[i];
     accepted.integrate(step.port_exchange,weight);
     for(std::size_t i=0;i<ports.size();++i) ports[i].integrate(step.ports[i],weight);
     if(auto* tr=a.input.grid.transport) tr->integrate(dt*weight,total);

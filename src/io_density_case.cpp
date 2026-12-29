@@ -86,7 +86,7 @@ void blocks(std::ostream& out,const Setup& s) {
       else if(z.normal) out<<R"("normal")";
       else triple(out,z.state.supply->direction);
     } else out<<quote(z.kind==Port::inlet?"characteristic":"pressure_outlet");
-    if(z.isentropic) out<<R"(,"response":"isentropic")";
+    if(z.response!=OutletResponse::native) out<<R"(,"response":)"<<quote(outlet_response(z.response));
     out<<R"(,"state":)";
     state(out,s,z.state);
     out<<'}';

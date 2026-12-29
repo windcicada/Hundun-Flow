@@ -12,6 +12,24 @@ struct yyjson_val;
 
 namespace hundun::detail {
 
+enum class OutletResponse { native, isentropic, transonic };
+
+inline bool outlet_response(std::string_view name,OutletResponse& out) noexcept {
+  if(name=="isentropic") out=OutletResponse::isentropic;
+  else if(name=="transonic") out=OutletResponse::transonic;
+  else return false;
+  return true;
+}
+
+inline const char* outlet_response(OutletResponse value) noexcept {
+  switch(value) {
+  case OutletResponse::isentropic: return "isentropic";
+  case OutletResponse::transonic: return "transonic";
+  case OutletResponse::native: return "";
+  }
+  return "";
+}
+
 enum class PressureTime { projected, midpoint, gkc };
 
 inline bool pressure_time(std::string_view name,PressureTime& out) noexcept {

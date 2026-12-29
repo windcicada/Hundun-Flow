@@ -448,7 +448,7 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 若星态无效，用原两侧单元值和 HLLE 重算整面。若单元候选热力学反演失败，共享相邻面的退阶标志，从本次输运步首再算全部级一次。仍不满足则拒步。使用 `--trace-stages` 可查看 `pressure_hybrid` 的逐级最终面数合计。纯波面计数包含 HLLE，跨区面按所有者计一次。发生后续加源拒步时，统计仍须以实际接受的尝试为准。
 
-[平移激波管](../tests/integration/combustor_shock.py)核对同一终点的两种算法、解析压力和激波位置。[脉冲喷管](../tests/integration/combustor_transonic.py)在单一轨迹中检查分区喉部前一排固定单元的马赫数升降、正性和收支。两者都用 ohmech 中的氩气，进出口邻格保持亚声速。未验证外边界自身跨声速及多物质激波。
+[平移激波管](../tests/integration/combustor_shock.py)核对同一终点的两种算法、解析压力和激波位置。[脉冲喷管](../tests/integration/combustor_transonic.py)在单一轨迹中检查分区喉部前一排固定单元的马赫数升降、正性和收支。两者都用 ohmech 中的氩气，进出口邻格保持亚声速。外边界自身跨声速见后面的独立试验，多物质激波仍未验证。
 
 ```sh
 python3 tests/integration/combustor_shock.py tube /path/to/h2o2.yaml
@@ -462,6 +462,27 @@ python3 tests/integration/combustor_transonic.py pulse /path/to/h2o2.yaml
 python3 tools/combustor_run.py pulse/pulse.json --case pulse/plan --output pulse/start \
   --trace-stages --launcher mpiexec -n 2
 PYTHONPATH=tools python3 tests/integration/combustor_transonic.py check pulse/plan pulse/start
+```
+
+### 出口达到音速及回流
+
+固定共点块的 `pressure_outlet` 可显式设置 `"response":"transonic"`。压力基选 GKC 和 hybrid，密度基沿用显式推进。出口外态仍用 `backflow` 给定流股、压力、温度和可选速度。已有 `"response":"isentropic"` 保留两侧亚声速的原约束。
+
+[共用出口通量](../src/bc_outlet_detail.hpp)逐面按外法向判断。亚声速排气沿冻结组分等熵线求静压迹。若继续降压会使法向排气超过当地声速，改求法向速度等于声速的温度根，保持切向速度。内侧声学特征全部向外时直接传出内部通量。当前或按背压预测的法速向内时，外态只作为外侧 Riemann 状态，由 HLLC 或 HLLE 决定各组分和总能通量。此时给定的外部静压未必等于解出的面压。迭代实际面压同时用于梯度和通量。压力修正中的导数仅作预条件。默认静压、特征入口和规定流量入口的选择不变。
+
+下列[短验](../tests/integration/combustor_discharge.py)在同一出口经历静压控制、阻塞、单向排气并回落，另用两步核对含氧回流。`GAS outlet_faces` 对每个接受步的三组级面计数。一个物理面可在不同级属于不同状态，`exterior` 只表示外态参与求解，反向流量仍须查 `port_exchange.csv`。
+
+```sh
+python3 tests/integration/combustor_discharge.py channel /path/to/h2o2.yaml
+for m in pressure density; do
+  for problem in transonic return; do
+    d="channel/$m.$problem"
+    mkdir -p "$d"
+    python3 tools/combustor_run.py "channel/$problem.json" --solver "$m" --case "$d/plan" \
+      --output "$d/start" --trace-stages --launcher mpiexec -n 2 > "$d/gas.log" 2>&1
+    PYTHONPATH=tools python3 tests/integration/combustor_discharge.py check "$d"
+  done
+done
 ```
 
 ### 声波时间分辨率

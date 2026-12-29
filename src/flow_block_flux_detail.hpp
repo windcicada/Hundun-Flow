@@ -2,6 +2,7 @@
 #pragma once
 
 #include "bc_block_wave_detail.hpp"
+#include "bc_outlet_detail.hpp"
 #include "flow_block_face_detail.hpp"
 #include "discrete_projection_detail.hpp"
 #include "discrete_hybrid_detail.hpp"
@@ -20,6 +21,7 @@ struct ProjectionFlux {
   GasFlux gas;
   PressureResponse response;
   hybrid::Parts donors{};
+  OutletTrace outlet{};
   double normal_velocity{};   // m/s, transport bound for a two-donor flux
   double pressure{},speed{};  // Pa, m/s (advective + physical sound)
 
@@ -35,6 +37,7 @@ struct ProjectionFaces {
   const Real3* gradient;
   const Predictor* velocity;
   const PressureSlopes& slopes;
+  Span<double> scratch;
   const ThermodynamicsPlan& gas;
   double tau;
   const unsigned char* reduced;  // null outside the hybrid method
@@ -52,8 +55,30 @@ struct ProjectionFaces {
     return acoustic_trace(gas,n,cell,port.reference,wave);
   }
 
+  bool discharge(const Panel& f,Real3 n,GasFlux& flux,OutletTrace& face) const noexcept {
+    auto cell=s.face[f.p];
+    const auto u=velocity[f.p].mid;
+    const double energy=cell.energy_density/cell.density+
+                        .5*(dot(u,u)-dot(cell.velocity,cell.velocity));
+    cell.velocity=u;
+    cell.density*=p[f.p]/cell.pressure_pa;
+    cell.energy_density=cell.density*energy;
+    cell.pressure_pa=p[f.p];
+    return outlet_trace(gas,s.ports.condition(zones,f.p,f.side),n,cell,flux,face);
+  }
+
   Sample boundary(const Panel& v) const noexcept {
     const int z=s.ports.zone(v.p,v.side);
+    if(z>=0 && zones[z].response==OutletResponse::transonic) {
+      const auto a=v.face.area;
+      const double area=std::sqrt(dot(a,a));
+      GasFlux flux{};
+      flux.species=scratch;
+      OutletTrace face;
+      if(!discharge(v,{a.x/area,a.y/area,a.z/area},flux,face))
+        return {false,std::numeric_limits<double>::quiet_NaN()};
+      return face.kind==OutletFlow::outgoing?Sample{true,0.}:Sample{false,face.pressure};
+    }
     if(z>=0 && zones[z].port.kind==GasPortKind::pressure_outlet)
       return {false,zones[z].port.pressure_pa};
     if(z>=0 && zones[z].port.kind==GasPortKind::characteristic) {
@@ -242,7 +267,15 @@ struct ProjectionFaces {
       return true;
     }
     if(port.kind!=GasPortKind::pressure_outlet) return false;
-    if(zones[z].isentropic) {
+    if(zones[z].response==OutletResponse::transonic) {
+      if(!discharge(f,n,out.gas,out.outlet)) return false;
+      out.pressure=out.outlet.pressure;
+      out.response={area*out.outlet.derivative,0.};
+      out.normal_velocity=out.outlet.speed;
+      out.speed=std::max({out.speed,-out.gas.left_speed,out.gas.right_speed});
+      return true;
+    }
+    if(zones[z].response==OutletResponse::isentropic) {
       double derivative{};
       const double mid=(centered || coupled)?p[f.p]:.5*(q.pressure_pa+p[f.p]);
       if(!isentropic_outlet(gas,port,n,q,u.mid,mid,out.gas,derivative,&out.normal_velocity)) return false;
