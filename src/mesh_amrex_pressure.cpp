@@ -21,6 +21,37 @@ double rate_at(const ax::Geometry& g,const ax::Array4<const double>* f,Index i,i
     value+=(f[d](i,k)-f[d](i+Index::TheDimensionVector(d),k))/g.CellSize(d);
   return value;
 }
+// The two jump sensors are nonnegative surface integrals. All other
+// entries are advective fluxes with one oriented sign on a shared face.
+double image_rate(const ax::Geometry& g,const ax::Array4<const double>* f,Index i,int r,int k) {
+  if(k!=material_jump && k!=pressure_jump) return rate_at(g,f,i,r+k);
+  double value{};
+  for(int d=0;d<3;++d) if(g.Domain().length(d)>1)
+    value+=(f[d](i,r+k)+f[d](i+Index::TheDimensionVector(d),r+k))/g.CellSize(d);
+  return value;
+}
+
+// The implicit material predictor is resolved in carrier units. An
+// increment invisible in the complementary density can otherwise hop
+// one cell per Picard sweep and drive the next outgoing trace negative.
+// Lag only that correction at the immutable stage base. The actual
+// residual and accepted state below always use the full signed flux.
+void material_guess(GasLevel& level,int width,const ax::iMultiFab* mask) {
+  auto& state=level.stage(1);
+  for(ax::MFIter m(state);m.isValid();++m) {
+    const auto b=level.projection.base.const_array(m);
+    const auto a=state.array(m);
+    const auto leaf=mask?mask->const_array(m):ax::Array4<const int>{};
+    for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+      const auto i=it();
+      if(mask && !leaf(i)) continue;
+      for(int k=5;k<width;++k) {
+        const double prior=b(i,k);
+        if(prior>=0. && a(i,0)-a(i,k)==a(i,0)-prior) a(i,k)=prior;
+      }
+    }
+  }
+}
 } // namespace
 
 // The pressure unknown is independent of the temporary EOS value until
@@ -39,7 +70,7 @@ bool GasHierarchy::pressure_state(bool initial) {
         const auto i=it();
         GasRecovery q{};
         if(ns) q.primitive.fractions={scratch.data()+ns,ns};
-        if(!input.gas.recover(cell(data,i,{scratch.data(),ns}),q)) {failed=1;break;}
+        if(!input.gas.recover(cell(data,i,{scratch.data(),ns},input.amr.thermal_moment),q)) {failed=1;break;}
         if(initial || (l<finestLevel() && !active(i))) a(i,P::pressure)=q.primitive.pressure_pa;
         a(i,P::rho)=data(i,0);
         a(i,P::sound)=q.sound_speed;
@@ -114,17 +145,38 @@ void GasHierarchy::pressure_base(unsigned next,double dt) {
     for(ax::MFIter m(p.base);m.isValid();++m) {
       const auto first=p.first.array(m),base=p.base.array(m);
       const auto start=level.stage(0).const_array(m);
+      const auto raw=input.amr.thermal_moment?level.thermal.array(m):ax::Array4<double>{};
       ax::Array4<const double> f[3];
       for(int d=0;d<3;++d) f[d]=level.flux[d].const_array(m);
       const auto active=l<finestLevel()?leaf.const_array(m):ax::Array4<const int>{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         const auto i=it();
         if(l<finestLevel() && !active(i)) continue;
-        for(int k=0;k<columns;++k) {
-          const auto rate=rate_at(Geom(l),f,i,k);
+        const auto known=[&](int k,double value,double rate) {
           if(next==1) first(i,k)=rate;
-          base(i,k)=ark::known(next,start(i,k),dt,first(i,k),0.,rate,0.);
+          base(i,k)=ark::known(next,value,dt,first(i,k),0.,rate,0.);
+        };
+        const auto& g=Geom(l);
+        for(int k=0;k<columns;++k)
+          if(!input.amr.thermal_moment || k!=width) known(k,start(i,k),rate_at(g,f,i,k));
+        if(!input.amr.thermal_moment) continue;
+
+        // stage(1) also holds the initial Riemann states. Keep the accepted
+        // step-start EOS values across the two subsequent nonlinear solves.
+        if(next==1) {
+          raw(i,start_pressure)=raw(i,current_pressure);
+          raw(i,start_last)=raw(i,current_last);
         }
+        const int r=remap_begin();
+        auto image=[&](int k,double value) {known(r+k,value,image_rate(g,f,i,r,k));};
+        image(carried_internal,internal_density(start,i));
+        image(carried_pressure,raw(i,start_pressure));
+        image(carried_last,raw(i,start_last));
+        image(carried_extra,start(i,width));
+        image(material_jump,0.);
+        image(pressure_jump,0.);
+        if(input.grid.transport)
+          for(int k=5;k<width;++k) image(thermal_flux_slots+k-5,start(i,k));
       }
     }
   }
@@ -153,6 +205,7 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
         const double rho=a(i,P::rho),c=a(i,P::sound),pressure=a(i,P::pressure);
         double momentum{},velocity{};
         for(int k=0;k<columns;++k) {
+          if(input.amr.thermal_moment && k==width) continue;
           const double rate=rate_at(g,f,i,k);
           const double next=base(i,k)+h*rate;
           const double du=next-u(i,k);
@@ -162,16 +215,51 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
           else {
             // Each realization stores independent partial densities
             // followed by an energy density. Root votes follow all fields.
-            const bool energy=k==4 || (k>=width && k<begin) ||
+            const bool energy=k==4 ||
               (k>=begin && k<end && (k-begin)%(width-4)==width-5);
             const double scale=energy?std::max(pressure,std::abs(u(i,k))):rho;
             peak[2]=std::max(peak[2],std::abs(du)/scale);
           }
           u(i,k)=next;
         }
+        if(input.amr.thermal_moment) {
+          // Remap the advective image only. The conservative trial has
+          // already received pressure work, diffusive species and heat.
+          const int at=remap_begin();
+          auto image=[&](int k) {return base(i,at+k)+h*image_rate(g,f,i,at,k);};
+          const double last=image(carried_last);
+          double mixed{};
+          Span<double> shift{};
+          if(input.grid.transport && ns) shift={scratch.data()+2*ns,ns};
+          for(int k=5;k<width;++k) {
+            scratch[k-5]=u(i,k)/u(i,0);
+            if(shift.size) shift.data[k-5]=image(thermal_flux_slots+k-5)-u(i,k);
+          }
+          if((!shift.size && !(last>=0.)) ||
+             !thermal_difference(u(i,0),{scratch.data(),ns},image(carried_pressure),
+                                 image(carried_internal),mixed,{shift.data,shift.size})) {
+            if(run.trace && std::isfinite(peak[0])) {
+              const int k=ns?int(std::min_element(scratch.begin(),scratch.begin()+ns)-scratch.begin()):0;
+              std::fprintf(stderr,"AMR pressure_image_reject stage=%u lev=%d i=%d,%d,%d rho=%.17g "
+                "pi=%.17g last=%.17g min_k=%d Y=%.17g base=%.17g delta=%.17g\n",s,l,i[0],i[1],i[2],
+                u(i,0),image(carried_pressure),last,k,ns?scratch[k]:0.,ns?base(i,k+5):0.,
+                ns?h*rate_at(g,f,i,k+5):0.);
+            }
+            ++step.failed_cells;
+            peak[0]=std::numeric_limits<double>::infinity();
+            continue;
+          }
+          const ThermalJump jump{image(material_jump),image(pressure_jump)};
+          const double moment=ThermalJump::blend(jump.share(),image(carried_extra),mixed);
+          peak[2]=std::max(peak[2],std::abs(moment-u(i,width))/std::max(pressure,std::abs(u(i,width))));
+          u(i,width)=moment;
+        }
         GasRecovery q{};
         if(ns) q.primitive.fractions={scratch.data()+ns,ns};
-        if(!input.gas.recover(cell(u,i,{scratch.data(),ns}),q)) {
+        if(!input.gas.recover(cell(u,i,{scratch.data(),ns},input.amr.thermal_moment),q)) {
+          if(run.trace && std::isfinite(peak[0]))
+            std::fprintf(stderr,"AMR pressure_eos_reject stage=%u lev=%d i=%d,%d,%d rho=%.17g E=%.17g\n",
+                         s,l,i[0],i[1],i[2],u(i,0),u(i,4));
           ++step.failed_cells;
           peak[0]=std::numeric_limits<double>::infinity();
           continue;
@@ -228,6 +316,8 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
       for(double& x:pressure_rates) x=0.;
       // Test the full wave plus diffusion bound on the same decoded
       // traces as the flux. No stage is accepted before the global check.
+      if(!initial && input.amr.thermal_moment && !input.grid.transport)
+        for(int l=0;l<=finestLevel();++l) material_guess(levels[l],width,l<finestLevel()?&leaf:nullptr);
       for(int l=0;l<=finestLevel();++l) fill(l,1,clock.time_s);
       if(!pressure_state(initial)) return rejected;
       initial=false;

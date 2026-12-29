@@ -462,11 +462,15 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 ### 同步层级上的守恒压力推进
 
-CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"pressure","scheme":"muscl","time_integrator":"gkc"` 和 `amr`。这是可选试验路径。网格为等距直角网格，支持完整平面对齐的粗细子面，两层共用一个时间步。暂不支持切割几何、热力学矩或与激波通量自动混合。密度基显式继续使用原入口。
+CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"pressure","scheme":"muscl","time_integrator":"gkc"` 和 `amr`。这是可选试验路径。网格为等距直角网格，支持完整平面对齐的粗细子面，两层共用一个时间步。暂不支持切割几何或与激波通量自动混合。密度基显式继续使用原入口。
 
 三个级使用[同一隐式表](#block-gkc)。压力未知量只覆盖叶格。紧致面压力响应消去粗细面上的线性切向压差，线性系统用体积行和预条件共轭梯度。最终验收还要检查真实气体状态方程、速度和守恒量。每次试算从本级固定基态出发，按面积限制细面真实通量，压力功由各子面单独计算。接受后不再重复做同一界面的步末回补。完整声速仍进入限步。`pressure.csv` 记录非线性迭代次数、CG 真残差、末次离散连续性缺陷和声学 CFL。重启使用本模式的原生档。
 
 两种 CPU 求解器共用[工程输入的 `pdf`](#block-pdf)。指定 `amr` 后，准备器将其写入原生 `amr.pdf`。反应流需配置输运。TCR 根模型使用 `"model":"reactant_root_v1"`，给定 `initial_branch` 与 `weak_kg_m3_s`，分层路径可取 `"c_phi":"dynamic"`。`amr.adapt.max_fuel_variance_loss` 可限制粗化时损失的燃料质量分数方差。`pdf.csv` 分开记录输运、随机扰动及混合后的质量加权方差积分，`pdf_projection.csv` 记录有界化，`pdf_remap.csv` 对读网格变化前后的统计量。带 `--solver pressure --pdf` 的 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 使用四个随机场和 Vreman，检验重新划分后的分支历史与恢复。
+
+两端可选 `amr.thermal_moment=true`，与随机场联用时限等质量四场，目前不支持同时打开液滴。工程和原生输入使用同一键。总能密度始终包含有符号未解析能量 `C`。载体热力学视图扣除 `C`，单个样本只扣四场仍未表示的共同部分 `B`。流流面采用本级投影体积流率，开口保留物质来源。每个隐式级按同一时权构造纯物质搬运量。扩散与对流同时存在时，以实际组分查热表，按各物种相对闭合种的气体常数差和焓差处理有符号的输运增量。无黏迭代仅在 `ρ−ρY` 与本级基值对应的浮点数完全相同时沿用基值预测，最终分密度仍由全量面通量给出。本选项仍使用完整波速限制。
+
+可对 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 同时传 `--solver pressure --pdf --thermal`。独立异温接触使用 [combustor_amr_pressure.py](../tests/integration/combustor_amr_pressure.py) 的 `generate WORK --contact TABLE` 与 `check WORK --contact TABLE`，TABLE 为七组分 NASA7 文件。生成后以 4 进程运行 `hundun run WORK/contact --output WORK/contact-out --steps 24 --max-dt 1.1111111111111112e-5 --diagnostics-interval 1 --restart-interval 24 --output-interval 24`。两个等压界面起点与粗细层界重合，验收包含独立分段热表反演和两股流内能检验。
 
 封闭气相可另在工程输入的 `pressure` 里指定 `resolve_frequency_hz`，原生输入则放在根对象中。仅限周期边界和壁面，不带喷雾、随机场和反应。这个选项与曲面块 GKC 共用[频率上限](#block-gkc)。步首先限制目标周期的 1/20、对流扩散和对角级的真实声速。每个试算再检查物理面法速、扩散和声学级步长。打开 `--trace-stages` 可核查 `pressure_limit` 及 `pressure_transport`，实际接受的整步波速 CFL 可能大于一。未给频率时仍保留完整声速限制。频带描述需要解析的物理现象，不能用来省略突变边界。
 

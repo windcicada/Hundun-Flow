@@ -279,8 +279,8 @@ class GasHierarchy final : public ax::AmrCore {
   bool material_trace(const MeshBlock&,const ax::IntVect&,int,int,GasFace&,Span<double>,HeatRange&);
   bool thermal_flux(const MeshBlock&,const ax::Array4<const double>&,
                     const ax::Array4<double>&,const ax::IntVect&,int,int,bool,
-                    GasWave,PortMaterial,const GasTraces&,const HeatRange*,GasFlux&);
-  bool thermal_difference(double,Span<double>,double,double,double&) const;
+                    FaceWeights,PortMaterial,const GasTraces&,const HeatRange*,GasFlux&);
+  bool thermal_difference(double,Span<double>,double,double,double&,Span<const double> shift={}) const;
   bool restrict_thermal(unsigned,bool final_samples);
   std::vector<StreamState> streams;
   bool pressure_transport(double,int,double&);

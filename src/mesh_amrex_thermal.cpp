@@ -187,7 +187,7 @@ bool GasHierarchy::material_trace(const MeshBlock& view,const ax::IntVect& cell,
 // is in J/m^3 and contains no species formation-energy contribution.
 // P is a remap coordinate. The final pressure still follows from E-K-C.
 bool GasHierarchy::thermal_difference(double rho,Span<double> y,double p,double internal_j_m3,
-                                       double& difference) const {
+                                      double& difference,Span<const double> shift) const {
   if(!(rho>0. && p>0.)) return false;
   const auto& plan=input.gas.thermo();
   const Span<const double> composition{y.data,y.size};
@@ -195,9 +195,27 @@ bool GasHierarchy::thermal_difference(double rho,Span<double> y,double p,double 
   auto sample=[&](double t) {return plan.mixture_enthalpy(t,composition,h,cp,r);};
   if(!sample(plan.minimum_temperature()) &&
      (!point::close_remainder(y) || !sample(plan.minimum_temperature()))) return false;
-  const double t=p/(rho*r);
+  // With implicit diffusion, an initially absent species can arrive
+  // diffusively and leave by advection within the same stage. Evaluate
+  // only the physical mixture. The signed advective-minus-total offsets
+  // are extensive differences, never input mass fractions. At fixed T both
+  // rho*R and rho*h are linear in partial densities, including closure.
+  double capacity=rho*r;
+  for(std::size_t k=0;k<shift.size;++k) if(shift.data[k]!=0.) {
+    double dr{};
+    if(!plan.independent_species_gas_constant_difference(k,dr)) return false;
+    capacity+=shift.data[k]*dr;
+  }
+  if(!(capacity>0.)) return false;
+  const double t=p/capacity;
   if(!sample(t)) return false;
   difference=internal_j_m3-rho*(h-r*t);
+  for(std::size_t k=0;k<shift.size;++k) if(shift.data[k]!=0.) {
+    double dh{},dr{};
+    if(!plan.independent_species_enthalpy_difference(k,t,dh) ||
+       !plan.independent_species_gas_constant_difference(k,dr)) return false;
+    difference-=shift.data[k]*(dh-t*dr);
+  }
   return std::isfinite(difference);
 }
 
@@ -206,7 +224,7 @@ bool GasHierarchy::thermal_difference(double rho,Span<double> y,double p,double 
 // the caller after the inviscid species fluxes have been captured.
 bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const double>& state,
                                const ax::Array4<double>& dst,const ax::IntVect& i,
-                               int d,int side,bool wall,GasWave wave,
+                               int d,int side,bool wall,FaceWeights w,
                                PortMaterial origin,const GasTraces& pair,const HeatRange* range,GasFlux& flux) {
   const int remap=remap_begin();
   const auto& left=pair.left;
@@ -215,7 +233,6 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
     for(int k=0;k<thermal_flux_slots;++k) dst(i,remap+k)=0.;
   } else {
     const auto j=i-ax::IntVect::TheDimensionVector(d);
-    const auto w=face_weights(left,right,d,wave,flux);
     const double l=w.mass_left,r=w.mass_right;
     // A prescribed exterior state is homogeneous. Interior gas carries
     // its specific unresolved energy through an outgoing characteristic.

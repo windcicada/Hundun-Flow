@@ -99,7 +99,7 @@ struct InletPatch {
 
 struct Hierarchy {
   int block_cells{};
-  bool region_seed{};
+  bool region_seed{},thermal_moment{};
   std::vector<FineBox> fine;
   std::string adapt_json,subcell_digest;
   Subcells subcells;

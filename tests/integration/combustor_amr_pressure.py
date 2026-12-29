@@ -48,19 +48,19 @@ def generate(root, method, band=False):
     (root/"supersonic.json").write_text(json.dumps(spec))
 
 
-def cells(path):
+def cells(path, width=14, name='Cell'):
     """Read the conserved Cell data independently of the pressure solver."""
-    header = (path/"Cell_H").read_text()
+    header = (path/(name+"_H")).read_text()
     data = {}
     for file, offset in re.findall(r"FabOnDisk:\s*(\S+)\s+(\d+)", header):
         with (path/file).open("rb") as stream:
             stream.seek(int(offset))
             line = stream.readline().decode()
             box = re.search(r"\(\(([-0-9,]+)\)\s*\(([-0-9,]+)\)\s*\(([0-9,]+)\)\)\s+(\d+)", line)
-            assert box and int(box[4]) == 14, line
+            assert box and int(box[4]) == width, line
             lo, hi = [list(map(int, box[j].split(","))) for j in (1, 2)]
             size = math.prod(1+b-a for a, b in zip(lo, hi))
-            blob = struct.unpack(f"<{size*14}d", stream.read(size*14*8))
+            blob = struct.unpack(f"<{size*width}d", stream.read(size*width*8))
             indexes = product(*(range(a, b+1) for a, b in zip(lo[::-1], hi[::-1])))
             for n, kji in enumerate(indexes):
                 assert kji[::-1] not in data
@@ -148,13 +148,66 @@ def verify(root):
         assert expected and expected == files("tail")
 
 
+def generate_contact(root, table):
+    from gas_mixture import deck
+    deck("different", table, root)
+    path = root/"supersonic.json"
+    sim = json.loads(path.read_text())
+    sim.update(solver="pressure", cfl=.42, time_integrator="gkc",
+               amr=dict(block_cells=16, thermal_moment=True, profile=True,
+                        fine=[dict(lower=[0, 50, 0], upper=[1, 150, 1])]))
+    path.write_text(json.dumps(sim))
+
+
+def check_contact(root, table):
+    """Two jumps at the ends of a refined strip. No pressure clipping."""
+    from gas_mixture import departure, stream_energy
+    source = table.read_text()
+    names = re.findall(r"^species (\w+)", source, re.M)
+    weights = list(map(float, re.findall(r"^molecular_weight (\S+)", source, re.M)))
+    assert names[-1] == "N2" and len(names) == len(weights) == 7
+    path = root/"Restart/s24"
+    coarse, fine = (cells(path, 12, f"State_{l}") for l in range(2))
+    states = [u for (i, j, k), u in coarse.items() if (i, 2*j, k) not in fine]
+    states.extend(fine.values())
+    assert len(states) == 300
+    points = []
+    peak = 0.
+    for u in states:
+        y = {k: val/u[0] for k, val in zip(names, u[5:-1])}
+        y[names[-1]] = 1.-math.fsum(y.values())
+        assert min(y.values()) >= 0.
+        assert abs(u[2]/u[0]-180.) < 1.e-5
+        points.append((u, y))
+        # Invert the actual stored energy at the closure temperature.
+        gas = math.fsum(8314.46261815324*y[k]/m for k, m in zip(names, weights))
+        target = (u[4] - u[-1] - .5*sum(d*d for d in u[1:4])/u[0])/u[0]
+        temp = 1.e5/(gas*u[0])
+        for _ in range(2):
+            error = stream_energy(table, y, temp)-target
+            cv = (stream_energy(table, y, temp+.01)-stream_energy(table, y, temp-.01))/.02
+            temp -= error/cv
+        peak = max(peak, abs(u[0]*gas*temp-1.e5))
+    assert peak < 100. and departure(table, points) < 1.e-3
+    assert not any(int(s["halvings"]) for s in rows(root/"pressure.csv"))
+    for s in rows(root/"balance.csv"):
+        assert abs(float(s["error"])) < 1.e-12*max(1., abs(float(s["initial"])))
+    print("contact: max pressure error (Pa)", peak, "max energy error (J/m^3)", departure(table, points))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["generate", "check"])
     parser.add_argument("root", type=Path)
-    parser.add_argument("--band", action="store_true", help="closed gas, frequency-limited branch only")
+    tests = parser.add_mutually_exclusive_group()
+    tests.add_argument("--band", action="store_true", help="closed gas, frequency-limited branch only")
+    tests.add_argument("--contact", type=Path, help="NASA7 seven-species table for the GKC contact")
     args = parser.parse_args()
-    if args.band and args.action == "generate":
+    if args.contact and args.action == "generate":
+        generate_contact(args.root/"contact", args.contact)
+    elif args.contact:
+        check_contact(args.root/"contact-out", args.contact)
+    elif args.band and args.action == "generate":
         generate(args.root/"wave", "pressure", True)
     elif args.band:
         check(args.root/"wave-out", 8, True)

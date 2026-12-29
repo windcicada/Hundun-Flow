@@ -235,8 +235,15 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         const auto accepted=fallback?GasWave::hlle:wave;
         if(fallback) pair={base_l,base_r,0,true};
         if(input.amr.thermal_moment) {
+          FaceWeights weights{};
+          if(!wall && projected) {
+            // One signed volume rate, no Riemann fan in a pressure projection.
+            const double u=level.projection.face[d].const_array(m)(i,LevelProjection::speed);
+            if(u>=0.) weights.mass_left=weights.volume_left=u;
+            else weights.mass_right=weights.volume_right=u;
+          } else if(!wall) weights=face_weights(pair.left,pair.right,d,accepted,flux);
           if(!thermal_flux(view,state.const_array(m),dst,i,d,side,wall,
-                           accepted,origin,pair,energy_range,flux)) {failure=1;break;}
+                           weights,origin,pair,energy_range,flux)) {failure=1;break;}
         }
         if(face_pressure) dst(i,columns)=wall?component(flux.momentum,d):0.;
         if(auto* tr=grid.transport) {

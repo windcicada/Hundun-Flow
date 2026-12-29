@@ -176,7 +176,7 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
   if(input.grid.reaction) level.reacted.define(ba,dm,columns,halo);
 #ifndef AMREX_USE_GPU
   if(input.amr.pressure) {
-    level.projection.define(ba,dm,columns);
+    level.projection.define(ba,dm,columns+extra);
     if(lev) level.projection.parents.define(ax::coarsen(ba,refRatio(0)),dm,LevelProjection::acceleration,1);
   }
   if(input.amr.orifice.last) {
@@ -565,12 +565,12 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
     if(plan.interval) for(const auto& box:plan.fine) if(box.keep)
       std::printf("GAS fine_keep lower=%d,%d,%d upper=%d,%d,%d\n",
                   box.lower.x,box.lower.y,box.lower.z,box.upper.x,box.upper.y,box.upper.z);
-    std::printf("GAS backend=amrex device=%s levels=%d regrid_interval=%u integrator=ssprk3 "
+    std::printf("GAS backend=amrex device=%s levels=%d regrid_interval=%u integrator=%s "
                 "scheme=%s flux=%s wall=%s closure=%s thermal=%s species=%zu "
                 "chemistry=%s transport=%s pdf=%s fields=%d spray=%s geometry=%s\n",
-                device,run.hierarchy->finestLevel()+1,plan.interval,
+                device,run.hierarchy->finestLevel()+1,plan.interval,plan.pressure?"gkc":"ssprk3",
                 c.control.scheme==GasScheme::teno?"teno":"muscl",
-                c.control.all_speed?"all_speed":"hllc",
+                plan.pressure?"projection":c.control.all_speed?"all_speed":"hllc",
                 c.control.wall_flux==GasWallFlux::thermal?"thermal":
                 c.control.wall_flux==GasWallFlux::riemann?"riemann":"mirror",
                 c.names.back().c_str(),plan.kapila?"kapila":plan.thermal_moment?"thermal_moment":"single",

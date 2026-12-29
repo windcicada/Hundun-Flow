@@ -26,7 +26,7 @@ def check_pdf(live, resumed):
     assert all(int(x["unresolved"]) == 0 and float(x["root_error"]) < 1e-11 for x in samples)
 
 
-def run(exe, work, mechanism, launcher, solver="density", pdf=False):
+def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     deck = inputs(solver, "hydrogen.yaml")
@@ -50,6 +50,8 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False):
     deck["amr"] = dict(block_cells=4, adapt=adapt,
                        fine=[dict(lo_m=[lo/1000, 0, 0], hi_m=[hi/1000, .004, .004], keep=True)
                              for lo, hi in strips])
+    if thermal:
+        deck["amr"]["thermal_moment"] = True
     (work / "setup.json").write_text(json.dumps(deck))
 
     def launch(name, *args):
@@ -65,6 +67,7 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False):
     native = prepared["amr"]
     assert native["adapt"] == adapt
     assert native.get("pdf") == deck.get("pdf")
+    assert native.get("thermal_moment", False) == thermal
     assert native["fine"] == [dict(lower=[a, 0, 0], upper=[b, 4, 4], keep=True)
                               for a, b in strips]
     # At start each parent has eight children. Don't pay twice for the overlap.
@@ -121,5 +124,6 @@ if __name__ == "__main__":
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--solver", choices=("pressure", "density"), default="density")
     parser.add_argument("--pdf", action="store_true", help="include LES and four dynamic TCR samples")
+    parser.add_argument("--thermal", action="store_true", help="transport signed thermal energy")
     args = parser.parse_args()
-    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.solver, args.pdf)
+    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.solver, args.pdf, args.thermal)
