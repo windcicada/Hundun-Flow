@@ -58,7 +58,7 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
   auto* tr=a.input.grid.transport;
   if(tr) tr->stage={};
 
-  const metric::ProjectionFaces model{s,zones,p.data(),grad.data(),velocity.data(),slopes,.5*dt};
+  const metric::ProjectionFaces model{s,zones,p.data(),grad.data(),velocity.data(),slopes,a.input.gas.thermo(),.5*dt};
   if(!metric::gradients(a.comm,b,join,work,p.data(),grad.data(),
                         [&](const metric::Panel& f){return model.boundary(f);})) return false;
   slopes.exchange(a.comm,b,join,work,p.data());

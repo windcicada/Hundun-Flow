@@ -156,8 +156,6 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
     if(z.name.empty() || z.name=="walls" || !names.insert(z.name).second || !yyjson_is_arr(ids) ||
        !yyjson_arr_size(ids) || !yyjson_is_uint(layers) || yyjson_get_uint(layers)<1 ||
        yyjson_get_uint(layers)>2 || !port(item,c,z)) return false;
-    if(c.control.scheme==GasScheme::pressure_correction &&
-       z.port.kind==GasPortKind::characteristic) return false;
     z.layers=int(yyjson_get_uint(layers));
     std::size_t j{},m{};
     Value id{};

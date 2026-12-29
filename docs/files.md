@@ -232,7 +232,7 @@
 | [`src/flow_impedance_detail.hpp`](../src/flow_impedance_detail.hpp) | 保存阻抗边界参考值，装配出口压力响应并提交面速度。 | [`assemble_impedance`](../src/flow_impedance_detail.hpp#L185)、[`commit_impedance`](../src/flow_impedance_detail.hpp#L251) |
 | [`src/flow_inventory.cpp`](../src/flow_inventory.cpp) | 逐步积分物理随机场库存、分方向的开口通量和气相接受的交换量。 | [`report_inventory`](../src/flow_inventory.cpp#L115) |
 | [`src/flow_initialization.cpp`](../src/flow_initialization.cpp) | 编译、准备并核查新算例初速度的运动学投影。 | [`FreshStartKinematicProjectionPlan::compile`](../src/flow_initialization.cpp#L1801)、[`FreshStartKinematicProjectionPlan::prepare`](../src/flow_initialization.cpp#L2031) |
-| [`src/flow_block_flux_detail.hpp`](../src/flow_block_flux_detail.hpp) | 按实际面单位法向求上风载流和压力功，质量入口重算相容压力，定压出口随流向选择供体。 | [`ProjectionFaces`](../src/flow_block_flux_detail.hpp#L30)、[`exterior`](../src/flow_block_flux_detail.hpp#L87) |
+| [`src/flow_block_flux_detail.hpp`](../src/flow_block_flux_detail.hpp) | 按实际面单位法向求上风载流和压力功，质量入口重算相容压力，定压出口随流向选择供体。 | [`ProjectionFaces`](../src/flow_block_flux_detail.hpp#L30)、[`exterior`](../src/flow_block_flux_detail.hpp#L105) |
 | [`src/flow_block_pressure.cpp`](../src/flow_block_pressure.cpp) | 由投影质量、三向动量、总能和分密度回代热力学状态，检查压力与中点速度收敛。 | [`project_blocks`](../src/flow_block_pressure.cpp#L199)、[`BlockProjection::trial`](../src/flow_block_pressure.cpp#L130) |
 | [`src/flow_block_face_detail.hpp`](../src/flow_block_face_detail.hpp) | 按共点面传递压力背侧差分，把同一面响应分配给两侧压力行。 | [`PressureSlopes`](../src/flow_block_face_detail.hpp#L13)、[`add_pressure`](../src/flow_block_face_detail.hpp#L72) |
 | [`src/flow_pressure_face_detail.hpp`](../src/flow_pressure_face_detail.hpp) | 压力基网格共用的限制器和有向质量通量对两侧压力的导数。 | [`cold_pressure_limiter_diffusion`](../src/flow_pressure_face_detail.hpp#L13)、[`pressure_response`](../src/flow_pressure_face_detail.hpp#L38) |
@@ -644,7 +644,7 @@
 | [`src/io_case_inputs.cpp`](../src/io_case_inputs.cpp) | 生成与核对两种求解器的物理输入记录，并在输出前写入运行目录。 | [`check_case_inputs`](../src/io_case_inputs.cpp#L78) |
 | [`src/io_block_files_detail.hpp`](../src/io_block_files_detail.hpp) | 记录外部网格、顶点与表面文件身份和剩余壁面条件。 | [`BlockFiles`](../src/io_block_files_detail.hpp#L31) |
 | [`src/io_block_seed.cpp`](../src/io_block_seed.cpp) | 按源档验证共点分区气相，向新算例交付守恒量并重建零时刻库存。 | [`compatible`](../src/io_block_seed.cpp#L27)、[`seed_blocks`](../src/io_block_seed.cpp#L40) |
-| [`src/io_block_plan.cpp`](../src/io_block_plan.cpp) | 从密度基输入绑定开口类型与物理状态，逐区核验网格文件。 | [`read_block_plan`](../src/io_block_plan.cpp#L131)、[`BlockPlan::matches`](../src/io_block_plan.cpp#L175) |
+| [`src/io_block_plan.cpp`](../src/io_block_plan.cpp) | 从密度基输入绑定开口类型与物理状态，逐区核验网格文件。 | [`read_block_plan`](../src/io_block_plan.cpp#L131)、[`BlockPlan::matches`](../src/io_block_plan.cpp#L173) |
 | [`src/io_block_plan_detail.hpp`](../src/io_block_plan_detail.hpp) | 把几何来源与物理区配置交给运行时。 | [`BlockPlan`](../src/io_block_plan_detail.hpp#L18) |
 | [`src/io_mesh_blocks.cpp`](../src/io_mesh_blocks.cpp) | 将原生分区顶点、流固标记和显式传递区间映射到共用物理网格。 | [`read_blocks`](../src/io_mesh_blocks.cpp#L97) |
 | [`src/io_mesh_blocks_detail.hpp`](../src/io_mesh_blocks_detail.hpp) | 将中心雅可比诊断与双精度积分体积分开保存。 | [`Mesh`](../src/io_mesh_blocks_detail.hpp#L10) |
@@ -662,6 +662,7 @@
 | [`src/bc_swirl_detail.hpp`](../src/bc_swirl_detail.hpp) | 在两个求解器的入口面中心共用旋流方向，保留法向供量。 | [`inlet_direction`](../src/bc_swirl_detail.hpp#L31) |
 | [`src/bc_markers.cpp`](../src/bc_markers.cpp) | 选择原标记的有效面元，按全域通气面积分配单一供量。 | [`Selection::bind`](../src/bc_markers.cpp#L9) |
 | [`src/bc_markers_detail.hpp`](../src/bc_markers_detail.hpp) | 物理区、层数条件、面元状态和供量。 | [`Zone`](../src/bc_markers_detail.hpp#L14)、[`Selection`](../src/bc_markers_detail.hpp#L29) |
+| [`src/bc_block_wave_detail.hpp`](../src/bc_block_wave_detail.hpp) | 在外态和内场之间用两侧变比热等熵特征求亚声速开口状态及面质量导数。 | [`acoustic_trace`](../src/bc_block_wave_detail.hpp#L18) |
 | [`src/bc_oriented_detail.hpp`](../src/bc_oriented_detail.hpp) | 将一般外法向开口状态和供给方向变换到局部坐标，返回全局动量通量。 | [`oriented_port`](../src/bc_oriented_detail.hpp#L15) |
 | [`src/bc_viscous_detail.hpp`](../src/bc_viscous_detail.hpp) | 按真实壁距计算静止无滑移壁的黏性牵引、热通量和接收格限步。 | [`add_no_slip`](../src/bc_viscous_detail.hpp#L20) |
 | [`src/bc_solid_detail.hpp`](../src/bc_solid_detail.hpp) | 定义内壁热条件、面键和法向分子导热。 | [`wall_conduction`](../src/bc_solid_detail.hpp#L46) |

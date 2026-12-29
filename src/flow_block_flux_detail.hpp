@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include "bc_characteristic_detail.hpp"
+#include "bc_block_wave_detail.hpp"
 #include "flow_block_face_detail.hpp"
 #include "supersonic_blocks_detail.hpp"
 
@@ -34,12 +34,30 @@ struct ProjectionFaces {
   const Real3* gradient;
   const Predictor* velocity;
   const PressureSlopes& slopes;
+  const ThermodynamicsPlan& gas;
   double tau;
+
+  bool incident(const Panel& f,Real3 n,const GasPort& port,AcousticTrace& wave) const noexcept {
+    auto cell=s.face[f.p];
+    cell.velocity=velocity[f.p].mid;
+    cell.density*=p[f.p]/cell.pressure_pa;
+    cell.pressure_pa=p[f.p];
+    return acoustic_trace(gas,n,cell,port.reference,wave);
+  }
 
   Sample boundary(const Panel& v) const noexcept {
     const int z=s.ports.slot[v.q];
     if(z>=0 && zones[z].port.kind==GasPortKind::pressure_outlet)
       return {false,zones[z].port.pressure_pa};
+    if(z>=0 && zones[z].port.kind==GasPortKind::characteristic) {
+      const auto a=v.face.area;
+      const double size=std::sqrt(dot(a,a));
+      const Real3 n{a.x/size,a.y/size,a.z/size};
+      AcousticTrace wave;
+      if(!incident(v,n,s.ports.condition(zones[z],z,n),wave))
+        return {false,std::numeric_limits<double>::quiet_NaN()};
+      return {false,wave.state.pressure_pa};
+    }
     return {true,0.};
   }
 
@@ -105,6 +123,17 @@ struct ProjectionFaces {
       out.speed=std::max(out.speed,inlet.sound_speed+std::abs(dot(inlet.velocity,n)));
       out.carry(n,-port.mass_flux_kg_m2_s,inlet.velocity,
                 (inlet.energy_density+inlet.pressure_pa)/inlet.density,inlet.fractions);
+      return true;
+    }
+    if(port.kind==GasPortKind::characteristic) {
+      AcousticTrace wave;
+      if(!incident(f,n,port,wave)) return false;
+      const auto& state=wave.state;
+      out.pressure=state.pressure_pa;
+      out.carry(n,state.density*wave.speed,state.velocity,
+                (state.energy_density+out.pressure)/state.density,state.fractions);
+      out.speed=std::max(out.speed,state.sound_speed+std::abs(wave.speed));
+      out.response={area*wave.derivative,0.};
       return true;
     }
     if(port.kind!=GasPortKind::pressure_outlet) return false;

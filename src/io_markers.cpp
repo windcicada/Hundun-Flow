@@ -108,10 +108,6 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   auto& f=s.blocks.emplace().files;
   if(auto* v=yyjson_obj_get(root,"initial_profile")) s.profile=profile_settings(v,s);
   zones(yyjson_obj_get(root,"boundaries"),s);
-  if(s.block_pressure())
-    for(const auto& z:s.blocks->zones)
-      check(z.kind!=Port::inlet || z.state.supply.has_value(),
-            "pressure correction on decomp grids requires metered gas inlets");
   auto link=[&](const Path& path) {
     // Keep logical symlink paths. Moving the complete parent directory
     // with its sources preserves the relative references.
