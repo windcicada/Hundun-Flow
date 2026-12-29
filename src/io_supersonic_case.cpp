@@ -592,10 +592,17 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(c.amr.pressure && c.control.resolve_frequency_hz>0.) {
     // Resolved GKC uses the acoustic port response on constant whole
     // planes only. The external state is mandatory if flow reverses.
-    if(c.amr.thermal_moment || !c.patches.empty() || !c.fluid_marker.empty() ||
-       c.amr.pdf.fields || c.amr.spray.vapor>=0 || c.grid.reaction)
+    if(c.amr.thermal_moment || !c.fluid_marker.empty() ||
+       c.amr.pdf.fields || c.amr.spray.vapor>=0)
       return kCase;
     const auto n=c.mesh.exact_cells;
+    // The engineering writer also names the whole plane for metering.
+    for(const auto& patch:c.patches)
+      if(patch.immersed || !patch.rows.empty() || patch.port.drive.size ||
+         patch.port.kind!=GasPortKind::mass_flux_inlet ||
+         c.grid.ports[patch.side].kind!=GasPortKind::mass_flux_inlet ||
+         patch.lower.x || patch.lower.y || patch.lower.z ||
+         patch.upper.x!=n.x || patch.upper.y!=n.y || patch.upper.z!=n.z) return kCase;
     const int count[]{n.x,n.y,n.z};
     for(int d=0;d<3;++d) if(count[d]>1 && c.grid.boundary[d]!=GasBoundary::periodic)
       for(int k=0;k<2;++k) {

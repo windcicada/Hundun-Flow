@@ -357,6 +357,25 @@ void GasHierarchy::pressure_guess(double h) {
   }
 }
 
+// Chemistry changes the speed of sound at fixed volume and total energy.
+// Stage 3 is the post-reaction trial, including restricted coarse values.
+// Inspect it before swapping state or advancing the regrid/observer clock.
+bool GasHierarchy::pressure_endpoint(double dt,double time) {
+  const PressureWindow window{input.control.resolve_frequency_hz};
+  double wave=ceiling(3,time);
+  double transport=limits[0].advection_diffusion;
+  if(finestLevel()) transport=std::max(transport,limits[1].advection_diffusion);
+  if(!opening_bound(wave,transport,PressurePass::endpoint)) return false;
+  auto& step=run.step;
+  step.peak_cfl=std::max(step.peak_cfl,dt*wave);
+  pressure_cfl=std::max(pressure_cfl,dt*transport);
+  const bool ok=window.wave_ok(step.peak_cfl) && window.stable(dt,transport);
+  if(run.trace && !run.rank)
+    std::printf("AMR pressure_endpoint dt=%.17g full_cfl=%.9g transport_cfl=%.9g accepted=%d\n",
+                dt,dt*wave,dt*transport,int(ok));
+  return ok;
+}
+
 bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
   auto& step=run.step;
   const auto start=input.control.time_s;

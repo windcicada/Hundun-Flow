@@ -344,7 +344,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     const PressureWindow window{control.resolve_frequency_hz};
     double transport=limits[0].advection_diffusion;
     if(finestLevel()) transport=std::max(transport,limits[1].advection_diffusion);
-    if(!opening_bound(first,transport)) return {StatusCode::rejected_step,896U};
+    if(!opening_bound(first,transport,PressurePass::estimate)) return {StatusCode::rejected_step,896U};
     const double wave=window.wave_step(control.cfl,first);
     const double candidate=window.step(wave,transport,control.cfl);
     dt=std::min(cap,candidate);
@@ -459,6 +459,8 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     }
     if(ok && reacting) {
       ok=chemistry(.5*dt,false,control.time_s+dt);
+      if(ok && input.amr.pressure && control.resolve_frequency_hz>0.)
+        ok=pressure_endpoint(dt,control.time_s+dt);
       if(!ok) ++step.rejected_second;
     }
     for(int lev=0;lev<=finestLevel();++lev) levels[lev].after_reaction=false;

@@ -107,13 +107,13 @@ void GasHierarchy::pressure_halo(int start,int n) {
 
 // Include a fast exterior gas or narrow inflow in the initial bound. The
 // stage guard repeats this measurement on the actual accepted traces.
-bool GasHierarchy::opening_bound(double& wave,double& transport) {
+bool GasHierarchy::opening_bound(double& wave,double& transport,PressurePass pass) {
   opening_wave=0.;
   for(double& x:pressure_rates) x=0.;
   double diffusion{};
   for(int l=0;l<=finestLevel();++l) {
     const auto& g=Geom(l);
-    const auto& u=levels[l].stage(0);
+    const auto& u=levels[l].stage(pass==PressurePass::endpoint?3:0);
     for(int d=0;d<3;++d) {
       if(g.isPeriodic(d) || g.Domain().length(d)==1) continue;
       for(int side:{-1,1}) {
@@ -125,7 +125,7 @@ bool GasHierarchy::opening_bound(double& wave,double& transport) {
           plane.setSmall(d,index);
           plane.setBig(d,index);
           for(ax::BoxIterator it(plane);it.ok();++it)
-            if(!pressure_opening(l,m,d,side,it(),0.,PressurePass::estimate))
+            if(!pressure_opening(l,m,d,side,it(),0.,pass))
               opening_wave=std::numeric_limits<double>::infinity();
         }
       }
@@ -145,13 +145,13 @@ bool GasHierarchy::opening_bound(double& wave,double& transport) {
 // face flux available until the coupled velocity has been determined.
 bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Index j,double h,
                                     PressurePass pass) {
-  const bool estimate=pass==PressurePass::estimate;
+  const bool estimate=pass==PressurePass::estimate || pass==PressurePass::endpoint;
   auto& level=levels[l];
   const Index i=side<0?j:j-Index::TheDimensionVector(d);
-  const auto& port=input.grid.ports[2*d+(side>0)];
+  const auto& port=external_port(l,2*d+(side>0),i);
   if(gas_wall(port.kind)) return true;
   const auto ns=std::size_t(width-5);
-  const auto data=level.stage(estimate?0:1).const_array(m);
+  const auto data=level.stage(pass==PressurePass::endpoint?3:estimate?0:1).const_array(m);
   const auto a=level.projection.field.const_array(m);
   GasRecovery q{};
   if(ns) q.primitive.fractions={scratch.data()+ns,ns};

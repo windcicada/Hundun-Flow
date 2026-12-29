@@ -486,7 +486,7 @@ CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"press
 
 可对 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 同时传 `--solver pressure --pdf --thermal`。独立异温接触使用 [combustor_amr_pressure.py](../tests/integration/combustor_amr_pressure.py) 的 `generate WORK --contact TABLE` 与 `check WORK --contact TABLE`，TABLE 为七组分 NASA7 文件。生成后以 4 进程运行 `hundun run WORK/contact --output WORK/contact-out --steps 24 --max-dt 1.1111111111111112e-5 --diagnostics-interval 1 --restart-interval 24 --output-interval 24`。两个等压界面起点与粗细层界重合，验收包含独立分段热表反演和两股流内能检验。
 
-层级压力基单相气体可在工程输入的 `pressure` 里指定 `resolve_frequency_hz`，原生输入则放在根对象中。支持周期、外壁、恒定整面定质量入口及给定回流外态的恒压出口，限亚声速开口。不得同时选用 hybrid、分区窗口、固体标记、热力学矩、喷雾、随机场或化学反应。这个选项与曲面块 GKC 共用[频率上限](#block-gkc)。步首先限制目标周期的 1/20、对流扩散和对角级的真实声速。每个试算再检查物理面法速、扩散和声学级步长。打开 `--trace-stages` 可核查 `pressure_limit` 及 `pressure_transport`，实际接受的整步波速 CFL 可能大于一。未给频率时仍保留完整声速限制。频带描述需要解析的物理现象，不能用来省略突变边界。
+层级压力基单相气体可在工程输入的 `pressure` 里指定 `resolve_frequency_hz`，原生输入则放在根对象中。支持周期、外壁、恒定整面定质量入口及给定回流外态的恒压出口，限亚声速开口。工程输入可将整个恒定入口登记为计量区。单温气体可接定容反应或代数 PaSR，第二次化学半步之后按实际更新的分密度和能量再检查所有层级的声速、输运与开口，超限时整步退回。可用 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 的 `--solver pressure --pasr --band` 检查供量、收支和恢复。不得同时选用 hybrid、局部窗口、固体标记、热力学矩、喷雾或随机场。这个选项与曲面块 GKC 共用[频率上限](#block-gkc)。步首先限制目标周期的 1/20、对流扩散和对角级的真实声速。每个试算再检查物理面法速、扩散和声学级步长。打开 `--trace-stages` 可核查 `pressure_limit` 及 `pressure_transport`，实际接受的整步波速 CFL 可能大于一。未给频率时仍保留完整声速限制。频带描述需要解析的物理现象，不能用来省略突变边界。
 
 指定频率的开口复用固定直角声学求解器的物理面求解。各隐式级以当前守恒候选速度和迭代压力求面牵引、物种流量及含压功总能通量。压力出口反向时保留给定外态与内态之间的波解。出口正阻抗只进入体积行的线性近似，入口质量不随压力修正。该选项改变了边界压力耦合，研究时间误差时请保持频率和边界相同，仅改变步长上限。
 

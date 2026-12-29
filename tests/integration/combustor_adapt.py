@@ -75,7 +75,7 @@ def check_drops(live, resumed, tab=False):
 
 
 def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=False,
-        spray=False, tab=False, pasr=False, hybrid=False):
+        spray=False, tab=False, pasr=False, hybrid=False, band=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     deck = inputs(solver, "hydrogen.yaml")
@@ -100,6 +100,17 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
     # Overlapping boxes form one upstream strip. A separate strip must
     # survive regrids downstream without refining the whole interval.
     adapt = dict(interval=1, hold=0, refine=.004, coarsen=.002, species_scale={"OH": 2.e-5})
+    if band:
+        # Whole-plane metering is emitted as a named inlet patch. Match
+        # the initial mixture mass flux, including the two transverse widths.
+        mw = (2*2.016 + 31.998 + 3.76*28.014)/6.76
+        feed = 101325.*mw*12.*.004**2/(8314.46261815324*1450.)
+        deck["boundaries"]["x-"]["state"] = dict(
+            stream="premix", temperature_k=1450., direction=[1., 0., 0.],
+            mass_flow_rate_kg_per_s=feed)
+        deck["pressure"]["resolve_frequency_hz"] = 250000.
+        deck["run"]["max_dt"] = 2.e-7
+        adapt["interval"] = 2
     strips = [(2, 4), (3, 6), (30, 32)]
     deck["amr"] = dict(block_cells=4, adapt=adapt,
                        fine=[dict(lo_m=[lo/1000, 0, 0], hi_m=[hi/1000, .004, .004], keep=True)
@@ -136,7 +147,7 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
     live = work / (solver + "-out")
     resumed = work / "continued"
     launch("resume", "run", solver, "--restart", f"{solver}-out/Restart/s4",
-           "--output", "continued", "--steps", "4", "--max-dt", "8e-8",
+           "--output", "continued", "--steps", "4", "--max-dt", str(deck["run"]["max_dt"]),
            "--output-interval", "4", "--restart-interval", "4",
            *(["--diagnostics-interval", "1"] if solver == "pressure" else []))
     if spray:
@@ -155,6 +166,13 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
         full = table(live / "pressure.csv")
         assert len(full) == 8 and full[4:] == table(resumed / "pressure.csv")
         assert all(float(row["eos_relative"]) <= 2.e-12 for row in full)
+        if band:
+            assert max(float(row["peak_cfl"]) for row in full) > 1.
+            assert all(int(row["halvings"]) == 0 for row in full)
+            metered = [r for r in table(live / "ports.csv") if r["face"] == "x-"]
+            assert len(metered) == len(full)
+            assert all(int(r["patch"]) == 1 and abs(float(r["in_kg_s"])/feed - 1.) < 1.e-12
+                       for r in metered)
         if thermal and pdf:
             # At regrid the unused material trace alternated between feasible
             # and infeasible, changing the upwind energy flux every sweep.
@@ -163,10 +181,13 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
         assert sum(int(row["active_half_steps"]) for row in table(live / "chemistry.csv")) > 0
     first = table(live / "regrid.csv")
     second = table(resumed / "regrid.csv")
-    assert [int(r["step"]) for r in first] == list(range(9))
-    assert [int(r["step"]) for r in second] == list(range(5, 9))
-    assert len({r["coverage"] for r in second + [first[4]]}) > 1
-    for a, b in zip(first[5:], second):
+    interval = adapt["interval"]
+    assert [int(r["step"]) for r in first] == list(range(0, 9, interval))
+    assert [int(r["step"]) for r in second] == list(range(4 + interval, 9, interval))
+    # The resolved inlet changes coverage at step 2. Other cases must
+    # still change it after restart.
+    assert len({r["coverage"] for r in (first if band else first[4:])}) > 1
+    for a, b in zip(first[4//interval + 1:], second):
         for key in ("time_s", "coverage", "blocks", "revision"):
             assert a[key] == b[key], (key, a[key], b[key])
     for folder in (live, resumed):
@@ -198,6 +219,7 @@ if __name__ == "__main__":
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--solver", choices=("pressure", "density"), default="density")
+    parser.add_argument("--band", action="store_true", help="use a metered inlet and a pressure frequency target")
     parser.add_argument("--hybrid", action="store_true", help="blend physical interior wave fluxes")
     parser.add_argument("--pasr", action="store_true", help="include LES and the PaSR reactor")
     parser.add_argument("--pdf", action="store_true", help="include LES and four dynamic TCR samples")
@@ -207,6 +229,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.tab:
         args.spray = True
+    if args.band and (args.solver != "pressure" or not args.pasr or args.hybrid or args.spray):
+        parser.error("--band in this test requires --solver pressure --pasr without wave blending or spray")
     if args.hybrid and args.solver != "pressure":
         parser.error("--hybrid requires --solver pressure")
     if args.pasr and (args.thermal or args.pdf):
@@ -214,4 +238,4 @@ if __name__ == "__main__":
     if args.spray and (args.thermal or not (args.pdf or args.pasr)):
         parser.error("--spray in this test requires --pdf or --pasr and a single temperature")
     run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher,
-        args.solver, args.pdf, args.thermal, args.spray, args.tab, args.pasr, args.hybrid)
+        args.solver, args.pdf, args.thermal, args.spray, args.tab, args.pasr, args.hybrid, args.band)

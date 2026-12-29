@@ -293,8 +293,9 @@ class GasHierarchy final : public ax::AmrCore {
   std::vector<StreamState> streams;
   bool pressure_transport(double,int,double&);
   bool pressure_state(bool,double,double);
-  bool opening_bound(double&,double&);
-  enum class PressurePass { estimate, first, repeat, product };
+  enum class PressurePass { estimate, endpoint, first, repeat, product };
+  bool opening_bound(double&,double&,PressurePass);
+  bool pressure_endpoint(double,double);
   bool pressure_opening(int,const ax::MFIter&,int,int,ax::IntVect,double,PressurePass);
   bool pressure_faces(double,PressurePass);
   bool pressure_solve(double);
