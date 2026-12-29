@@ -26,8 +26,14 @@ target_include_directories(bc_wall_normal_test PRIVATE "${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(bc_wall_normal_test PRIVATE hundun_solver)
 add_test(NAME bc_wall_normal COMMAND bc_wall_normal_test)
 
+# Supplied partitioned mesh, STL and prepared thermodynamic input.
+add_executable(mesh_operators EXCLUDE_FROM_ALL integration/mesh_operators.cpp)
+target_include_directories(mesh_operators PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(mesh_operators PRIVATE hundun_solver)
+
 # Supplied GTMC input, invoked explicitly without a legacy driver regression.
 if(HUNDUN_ENABLE_REACTING_CANTERA)
+  target_compile_definitions(mesh_operators PRIVATE HUNDUN_REACTING_CANTERA=1)
   add_executable(gas_fields_test integration/gas_fields.cpp)
   target_compile_definitions(gas_fields_test PRIVATE HUNDUN_REACTING_CANTERA=1)
   target_include_directories(gas_fields_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
