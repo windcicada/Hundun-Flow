@@ -237,7 +237,7 @@ class GasStepper {
 
  private:
   Status acoustic(const SupersonicGas&,const GasGrid&,Span<const GasConserved>,
-                  double dt,double wave,GasStepReport&);
+                  double dt,double wave,bool resolved,GasStepReport&);
   std::vector<Real3> predictor_;
   std::vector<double> remap_; // C with halos, candidate C and trial material images
   std::vector<double> outlet_;  // latest normal iterate on the pressure plane

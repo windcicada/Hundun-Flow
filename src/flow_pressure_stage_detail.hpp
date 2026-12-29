@@ -96,9 +96,10 @@ inline bool check_pressure(PressureAudit& audit,double error2,double start2) noe
 // physical admissibility constraints. The linear solve is a correction,
 // never an acceptance criterion. A predictor-only pass needs no solve.
 template<class Evaluate,class Correct>
-Status pressure_sweeps(GasStepReport& report,Status reject,Evaluate evaluate,Correct correct) {
+Status pressure_sweeps(GasStepReport& report,Status reject,Evaluate evaluate,Correct correct,
+                       unsigned used=0) {
   constexpr double tolerance=2.e-12;
-  for(unsigned pass=0;pass<16;++pass) {
+  for(unsigned pass=used;pass<16;++pass) {
     ++report.pressure_updates;
     const auto result=evaluate();
     if(!result) return result;

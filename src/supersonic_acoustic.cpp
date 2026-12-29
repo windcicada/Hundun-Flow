@@ -487,15 +487,17 @@ struct Acoustic {
   }
   // A symmetric stencil needs only the search direction in the halo.
   // The two owners evaluate matching rows, not additional physical fluxes.
-  bool multiply() {
-    if(!share(direction,[](unsigned){})) return false;
-    for(std::size_t i=0;i<n;++i) image[i]=(1.+normal[i])*direction[i];
+  // For the initial pressure predictor use only the compact wave part L.
+  // The old pressure and its halo are already present in cells.
+  bool multiply(bool seed=false) {
+    if(!seed && !share(direction,[](unsigned){})) return false;
+    for(std::size_t i=0;i<n;++i) image[i]=seed?0.:(1.+normal[i])*direction[i];
     for(unsigned d=0;d<3;++d) {
       if(size[d]==1) continue;
       const double inv=1./component(grid.spacing,d);
       auto diff=[&](std::size_t i,std::size_t j) {
         const double a=.5*(cells[i].sound_speed+cells[j].sound_speed)*dt*theta*inv;
-        return a*a*(direction[i]-direction[j]);
+        return a*a*(seed?cells[i].pressure_pa-cells[j].pressure_pa:direction[i]-direction[j]);
       };
       const bool lower=peer(2*d);
       for(std::size_t i=0;i<n;++i) {
@@ -573,15 +575,29 @@ struct Acoustic {
     }
     return bool(status);
   }
-  bool solve() {
+  bool solve(bool resolved) {
     std::fill_n(dp,n,0.);
     if(!predict()) return false;
     report.predictor_error=0.;
     constexpr Status reject{StatusCode::rejected_step,854U};
-    const auto result=detail::pressure_sweeps(report,reject,[&]() {
-      report.pressure_error=residual();
-      return status;
-    },[&]() { return correct()?Status{}:reject; });
+    auto sweep=[&](unsigned used) {
+      return detail::pressure_sweeps(report,reject,[&]() {
+        report.pressure_error=residual();
+        return status;
+      },[&]() { return correct()?Status{}:reject; },used);
+    };
+    const auto first=report.pressure_updates;
+    auto result=sweep(0);
+    if(!result && status && resolved && report.peak_cfl>1. &&
+       report.pressure_updates==first+1 && !std::isfinite(report.pressure_error)) {
+      // The old pressure can empty a cell before the first EOS call.
+      // Seed only dp with (I + port + L)^{-1} (-L p_old / theta).
+      // The failed assembly counts against the same nonlinear limit.
+      if(!multiply(true)) return false;
+      for(std::size_t i=0;i<n;++i) r[i]=-image[i]/theta;
+      if(!correct()) return false;
+      result=sweep(1);
+    }
     return result && stable();
   }
 };
@@ -601,7 +617,7 @@ Status detail::acoustic_rate(const SupersonicGas& gas,const GasGrid& grid,const 
 // One trial at the caller's dt. The enclosing split step owns retries and
 // commits only after any second chemical half-step has also succeeded.
 Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,
-                            Span<const GasConserved> state,double dt,double wave,GasStepReport& report) {
+                            Span<const GasConserved> state,double dt,double wave,bool resolved,GasStepReport& report) {
   const auto n=state.size;
   // A zero-dimensional reactor has no faces. Its transport map is the
   // identity, including density, without reconstructing a balance species.
@@ -636,7 +652,7 @@ Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,
     job.next=remap_.data()+count;
     job.heat=job.next+n;
   }
-  if(job.solve()) return {};
+  if(job.solve(resolved)) return {};
   if(!job.status) return job.status;
   return {StatusCode::rejected_step,854U};
 }

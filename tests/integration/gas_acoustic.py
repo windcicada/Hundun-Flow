@@ -16,6 +16,9 @@ RADIUS, MACH = .12, .005
 
 
 def sample(case, x, y):
+    if case == "alternating":
+        p = P + (900. if int(160*x) % 2 == 0 else -900.)
+        return p, T * (p / P), 0., 0.
     if case == "vortex":
         r2 = ((x - .5)**2 + (y - .5)**2) / RADIUS**2
         w = MACH * A * math.exp(.5 * (1 - r2))
@@ -48,6 +51,8 @@ def setup(folder, case, nx, ny):
                 initial=regions[0]["state"], regions=regions[1:], boundaries=edges)
     if case == "release":
         deck["resolve_frequency_hz"] = A  # one wavelength in a metre
+    if case == "alternating":
+        deck["resolve_frequency_hz"] = A
     (folder / "supersonic.json").write_text(json.dumps(deck))
     return initial
 
@@ -101,7 +106,7 @@ def launch(opt, name, exe, case, ranks, nx, ny, steps, dt, start=0):
     assert int(last["retries"]) == retries
     assert parts == ((2, 2, 1) if ranks == 4 else (ranks, 1, 1))
     if not start:
-        periodic = case in ("wave", "vortex", "release")
+        periodic = case in ("wave", "vortex", "release", "alternating")
         faces = sum((c if periodic else c-1)*rows for c, rows in zip(parts, (ny, nx)) if c > 1)
         assert int(last["shared"]) == faces * summary["updates"]
     if case == "pulse":
@@ -183,6 +188,30 @@ def acceleration(opt):
     print(json.dumps(dict(**info, advective=cfl, trial_peak=rejected)), flush=True)
 
 
+def alternating(opt):
+    # The grid-scale mode is a nonlinear algebra check, not a resolved
+    # sound wave. A spatially constant face pressure leaves u = 0.
+    n, a, c = 160, 900., 6.982
+    dt = c / (n * A)
+    setup(opt.work / "alternating", "alternating", n, 1)
+    state, info = launch(opt, "compact", opt.exe, "alternating", 2, n, 1, 1, dt)
+    theta = .5 * (1. + (1. - 1. / (c * math.sqrt(1. + a/P)))**2)
+    old_min = RHO * (1. - 4. * theta * c*c*a / (GAMMA * P))
+    assert old_min < 0. and not info["retries"] and info["dt"] == dt, info
+    # Donor energy at P+a, pressure work at P, pressure acceleration at
+    # a + theta*(b-a). The accepted amplitude b can have either sign.
+    k = 4. * theta * c*c * (1. + a / (GAMMA * P))
+    b = a - k*a / (1. + theta*k)
+    error = 0.
+    for j, (rho, mx, my, mz, energy) in enumerate(state):
+        sign = 1 - 2*(j % 2)
+        assert max(abs(mx), abs(my), abs(mz)) < 1.e-10
+        assert abs(rho/RHO - (1. + sign*(b-a)/(GAMMA*P+a))) < 2.e-12
+        error = max(error, abs(energy*(GAMMA-1.) - P - sign*b))
+    assert error < 2.e-7, error
+    print(json.dumps(dict(**info, old_min=old_min, amplitude=b, max_error_Pa=error)), flush=True)
+
+
 def rollback(opt):
     # With zero initial velocity, the first trial mass change is exactly
     # theta * dt^2 times the discrete pressure Laplacian. Only rank 0
@@ -227,6 +256,7 @@ if __name__ == "__main__":
     opts = cli.parse_args()
     opts.work.mkdir(exist_ok=False)
     (opts.work / "air.d").write_bytes(opts.air.read_bytes())
+    alternating(opts)
     acceleration(opts)
     rollback(opts)
     exercise(opts, "vortex", 24, 24, 4, RADIUS / (MACH * A), 14)

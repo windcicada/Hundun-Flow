@@ -458,7 +458,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         const auto status=halo();
         if(!status) return status;
       }
-      const auto status=acoustic(gas,grid,{base,n},dt,wave,report);
+      const auto status=acoustic(gas,grid,{base,n},dt,wave,control.resolve_frequency_hz>0.,report);
       if(status.code==StatusCode::rejected_step) accepted=false;
       else if(!status) return status;
       current=trial_.data();
