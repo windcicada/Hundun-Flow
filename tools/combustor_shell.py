@@ -117,15 +117,16 @@ def intersections(faces, shape, axis):
         cuts.append(s)
         hits.append(ids[t[keep]])
     if not hits:
-        raise ValueError(f"no gas on {'xyz'[axis]} sampling lines; check the grid spacing")
+        empty = np.empty(0, np.int64)
+        return empty, np.empty(0), empty, np.empty(0, bool)
     col, pos, hit = (np.concatenate(t) for t in (columns, cuts, hits))
     order = np.lexsort((pos, col))
     col, pos, hit = col[order], pos[order], hit[order]
     return col, pos, hit, normal[hit] > 0.
 
 
-def scan(faces, shape, axis):
-    """Build one mask and the sparse set of crossed links in solver index space."""
+def crossings(faces, shape, axis):
+    """Remove isolated geometric tangencies before auditing any flux link."""
     col, pos, hit, leaving = intersections(faces, shape, axis)
     eps = 256*np.finfo(float).eps*max(shape)
     # Drop coincident opposite hits at tangencies. A grazing line has zero
@@ -137,6 +138,36 @@ def scan(faces, shape, axis):
     if grazing.any():
         use = ~(np.r_[False, grazing] | np.r_[grazing, False])
         col, pos, hit, leaving = (a[use] for a in (col, pos, hit, leaving))
+    return col, pos, hit, leaving, int(grazing.sum())
+
+
+def blocked_links(geometry, cap, axis, upper, wet):
+    """Count open faces separated from their adjacent gas centre by a solid."""
+    shape = np.asarray(geometry.mask.shape)
+    origin = geometry.bounds[:, 0]
+    dx = (geometry.bounds[:, 1]-origin) / shape
+    # Project only non-cap triangles that reach into the half-cell slab.
+    wall = geometry.faces[:, :, axis]
+    limit = geometry.bounds[axis, upper] + (.5-upper)*dx[axis]
+    near = wall.max(axis=1) >= limit if upper else wall.min(axis=1) <= limit
+    if not np.any(near & ~cap):
+        return 0
+    face = (geometry.faces[near & ~cap]-origin)/dx
+    col, pos, _, _, _ = crossings(face, shape, axis)
+    depth = shape[axis]-pos if upper else pos
+    eps = 256*np.finfo(float).eps*max(shape)
+    columns = np.unique(col[(depth > eps) & (depth <= .5+eps)])
+    # Column order is cyclic (y,z), (z,x), (x,y), while numpy drops the axis.
+    opening = wet.T if axis == 1 else wet
+    return int(np.count_nonzero(opening.ravel(order="F")[columns]))
+
+
+def scan(faces, shape, axis):
+    """Build one mask and the sparse set of crossed links in solver index space."""
+    col, pos, hit, leaving, tangencies = crossings(faces, shape, axis)
+    if not len(col):
+        raise ValueError(f"no gas on {'xyz'[axis]} sampling lines; check the grid spacing")
+    eps = 256*np.finfo(float).eps*max(shape)
     if (len(col) % 2 or np.any(col[::2] != col[1::2])
             or np.any(leaving[::2]) or not np.all(leaving[1::2])):
         raise ValueError(f"inconsistent {'xyz'[axis]} crossings; check for self-intersections "
@@ -147,7 +178,7 @@ def scan(faces, shape, axis):
     # Same cut -> no centre in between. Record under-resolved gas and solid
     # separately. A coincident centre is not a reliable gas/solid assignment.
     gap = (col[1:] == col[:-1]) & (cut[1:] == cut[:-1])
-    details = dict(crossings=len(hit), tangencies=int(grazing.sum()),
+    details = dict(crossings=len(hit), tangencies=tangencies,
                    on_centre=int(np.count_nonzero(abs(pos-np.floor(pos)-.5) <= eps)),
                    subcell_gas=int(np.count_nonzero(gap & ~leaving[:-1])),
                    subcell_solid=int(np.count_nonzero(gap & leaving[:-1])))
@@ -189,6 +220,7 @@ def shell_geometry(path, spec, cells, scale):
         raise ValueError("the closed surface bounds the gas; fluid_field needs a volume mesh")
     grid = read_shell(path)
     faces, area, bounds, vol, reversed_all = oriented(grid, scale)
+    planes = bounds
     box = spec["cartesian"].get("bounds_m")
     if box is not None:
         raw = np.asarray(box)
@@ -197,8 +229,16 @@ def shell_geometry(path, spec, cells, scale):
         box = raw.astype(float)/scale
         width = box[:, 1]-box[:, 0]
         tol = np.maximum(np.abs(box).max(axis=1), width)*64*np.finfo(float).eps
-        if (np.any(width <= 0.) or np.any(box[:, 0] > bounds[:, 0]+tol)
-                or np.any(box[:, 1] < bounds[:, 1]-tol)):
+        # Common STL readers store the vertices as float32. Compare each
+        # declared plane at the source precision, without welding vertices or
+        # changing the physical coordinates of the solver grid.
+        dtype = vtk_to_numpy(grid.GetPoints().GetData()).dtype
+        encoded = box.astype(dtype)
+        if not np.isfinite(encoded).all() or np.any(encoded[:, 0] >= encoded[:, 1]):
+            raise ValueError("bounds_m cannot be resolved at the source coordinate precision")
+        planes = np.where(encoded == bounds, bounds, box)
+        if (np.any(width <= 0.) or np.any(planes[:, 0] > bounds[:, 0]+tol)
+                or np.any(planes[:, 1] < bounds[:, 1]-tol)):
             raise ValueError("bounds_m must enclose the complete gas surface")
         bounds = box
     dx = (bounds[:, 1]-bounds[:, 0])/cells
@@ -214,4 +254,4 @@ def shell_geometry(path, spec, cells, scale):
         links.extend(found)
     return Geometry(grid, bounds, faces, area, np.arange(len(faces)), masks, vol,
                     dict(locator="closed_surface_rays", reversed_all=reversed_all, rays=audit),
-                    links=links)
+                    links=links, planes=planes)

@@ -77,12 +77,8 @@ def bind(geometry, groups, case, interior, surface):
     # Require every triangle of a labelled port to lie on its physical
     # plane. A mixed wall/open plane is not a full pressure or inlet face.
     plane = np.full(len(ids), -1, dtype=np.int8)
-    bounds = geometry.bounds
     for d, _ in enumerate(SIDES):
-        a = d//2
-        x = bounds[a, d%2]
-        tol = 64*np.finfo(float).eps * max(abs(x), bounds[a, 1]-bounds[a, 0])
-        plane[np.all(abs(geometry.faces[:, :, a]-x) <= tol, axis=1)] = d
+        plane[geometry.plane(d//2, d%2)] = d
     if not np.array_equal(interior, plane < 0):
         raise ValueError("ambiguous boundary group at the outer box")
     target = np.zeros(len(codes), dtype=np.int32)

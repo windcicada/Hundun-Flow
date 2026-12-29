@@ -226,15 +226,15 @@ def groups(tags, target, source, weights, size):
     return result
 
 
-def inspect_walls(faces, area, mask, bounds, dx):
+def inspect_walls(geometry, dx):
     """Look for vanishing walls or passages at the original surface facets."""
     # The bounding planes need no solid cell outside the grid. Openings there
     # are checked separately against the original cap, including all its holes.
-    origin = bounds[:, 0]
-    tol = 64*np.finfo(float).eps * np.maximum(np.abs(bounds).max(axis=1), dx)
+    faces, area, mask = geometry.faces, geometry.area, geometry.mask
+    origin = geometry.bounds[:, 0]
     cap = np.zeros(len(area), dtype=bool)
-    for side in (0, 1):
-        cap |= np.any(np.all(np.abs(faces - bounds[:, side]) <= tol, axis=1), axis=1)
+    for dim, upper in np.ndindex(3, 2):
+        cap |= geometry.plane(dim, upper)
     wall = faces[~cap]
     weights = area[~cap]
     lower = np.floor((wall.mean(axis=1)-origin)/dx - .5).astype(np.int64)
@@ -266,6 +266,14 @@ class Geometry:
     source_cells: object = None
     source_volumes: object = None
     links: object = None
+    planes: object = None
+
+    def plane(self, axis, upper):
+        """Selection mask on the original surface, shared by ports and walls."""
+        value = (self.bounds if self.planes is None else self.planes)[axis, upper]
+        width = self.bounds[axis, 1]-self.bounds[axis, 0]
+        tol = 64*np.finfo(float).eps * max(abs(value), width)
+        return np.all(abs(self.faces[:, :, axis]-value) <= tol, axis=1)
 
 
 def volume_geometry(path, spec, cells, scale):
@@ -321,7 +329,7 @@ def embed(path, spec, case, target, surfaces=None, wall_surface=None, boundary=N
                   source_cells=grid.GetNumberOfCells(), **geometry.details,
                   cells=cells.tolist(), fluid_cells=int(mask.sum()), spacing_m=(dx*scale).tolist(),
                   volume_m3=wet, limits=spec["cartesian"], openings=ports)
-    interior, walls = inspect_walls(faces, area, mask, bounds, dx)
+    interior, walls = inspect_walls(geometry, dx)
     report["wall_facets"] = walls
     failures = []
     for axis, data in report.get("rays", {}).items():
@@ -384,9 +392,8 @@ def embed(path, spec, case, target, surfaces=None, wall_surface=None, boundary=N
                 continue
             # Compare to the original exterior triangles in this plane,
             # including holes. Never assign an interior slice to an inlet.
-            plane = bounds[dim, upper]
-            tol = 64*np.finfo(float).eps * max(abs(plane), hi[dim]-lo[dim])
-            cap = np.all(abs(faces[:, :, dim]-plane) <= tol, axis=1)
+            from combustor_shell import blocked_links
+            cap = geometry.plane(dim, upper)
             if not cap.any():
                 raise ValueError(f"{side} has no planar gas opening on the source bounding box")
             tangent = [d for d in range(3) if d != dim]
@@ -410,7 +417,10 @@ def embed(path, spec, case, target, surfaces=None, wall_surface=None, boundary=N
                 failures.append(f"{side} has {changed} cells inconsistent between exterior and first centre")
             ds = size / (dx[dim] * scale)
             total = quantity(mask[edge].sum()*ds, area[cap].sum())
-            row = ports[side] = dict(area_m2=total, mismatched_cells=changed)
+            blocked = blocked_links(geometry, cap, dim, upper, mask[edge] & (port_ids >= 0))
+            if blocked:
+                failures.append(f"{side}: {blocked} open links cross solid before the first centre; refine the grid")
+            row = ports[side] = dict(area_m2=total, mismatched_cells=changed, blocked_links=blocked)
             limit = spec["cartesian"]["max_open_area_error"]
             check(f"{side} area", total, limit)
             if mapped is not None:
