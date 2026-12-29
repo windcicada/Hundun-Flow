@@ -168,7 +168,7 @@ struct GasLevel {
 // stage, and report level-local resolved kinetic fluctuations on leaf cells.
 struct LevelTransport {
   double volume{},mass{},momentum[3]{},energy{},sample{},area{},heat{},work{};
-  double eddy{},defect{},enthalpy{},diffusivity{},acoustic{};
+  double eddy{},defect{},enthalpy{},diffusivity{},acoustic{},advection_diffusion{};
   void add(const LevelTransport&,double);
 };
 
@@ -221,6 +221,7 @@ class GasHierarchy final : public ax::AmrCore {
     std::array<LevelCost,2> level{};
     int count{};
     double cap{},candidate{},elapsed{},transport{},mixing{},retry{};
+    const char* pressure_bound{"cfl"};
     double chemistry[2]{},waiting[2]{};
     double assign{},scatter{},gather{};
     std::uint64_t remote{};
@@ -292,6 +293,8 @@ class GasHierarchy final : public ax::AmrCore {
   void pressure_base(unsigned,double);
   void match_fluxes();
   double pressure_linear{};
+  // True wave and residual transport remain separate at every stage.
+  double pressure_cfl{},pressure_rates[4]{};
   bool coupled_stage(unsigned,GasStage);
   void stream_totals(const ax::Array4<double>&,const ax::IntVect&) const;
   bool stream_state(const ax::Array4<const double>&,const ax::IntVect&,

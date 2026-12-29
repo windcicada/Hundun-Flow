@@ -2,6 +2,9 @@
 #include "bc_inlet_rows_detail.hpp"
 #include "mesh_amrex_detail.hpp"
 #include "io_output_detail.hpp"
+#ifndef AMREX_USE_GPU
+#include "flow_pressure_stage_detail.hpp"
+#endif
 
 #include <AMReX.H>
 #include <AMReX_ParallelDescriptor.H>
@@ -260,6 +263,7 @@ double GasHierarchy::rate(int lev,unsigned s) {
   const auto h=spacing(Geom(lev));
   const GasDuct duct{input.areas.empty()?nullptr:input.areas.data(),h.x};
   const auto dims=tuple(Geom(lev).Domain().size());
+  limits[lev].advection_diffusion=0.;
   const std::size_t ns=width-5;
   double maximum{};
   for(ax::MFIter m(a);m.isValid();++m) {
@@ -287,6 +291,9 @@ double GasHierarchy::rate(int lev,unsigned s) {
       if(!input.gas.recover(state,q)) maximum=std::numeric_limits<double>::infinity();
       else {
         const double wave=gas_rate(dims,size,q.primitive.velocity,q.sound_speed);
+        if(input.control.resolve_frequency_hz>0.)
+          limits[lev].advection_diffusion=std::max(limits[lev].advection_diffusion,
+                                                gas_rate(dims,size,q.primitive.velocity,0.));
         maximum=std::max(maximum,duct.area?duct.rate(it()[0],wave):wave);
       }
     }
@@ -329,6 +336,23 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
   }
   double dt=std::min(cap,control.cfl/first);
 #ifndef AMREX_USE_GPU
+  if(input.amr.pressure && control.resolve_frequency_hz>0.) {
+    const PressureWindow window{control.resolve_frequency_hz};
+    double transport=limits[0].advection_diffusion;
+    if(finestLevel()) transport=std::max(transport,limits[1].advection_diffusion);
+    ax::ParallelDescriptor::ReduceRealMax(transport);
+    const double wave=window.wave_step(control.cfl,first);
+    const double candidate=window.step(wave,transport,control.cfl);
+    dt=std::min(cap,candidate);
+    profile.pressure_bound=dt==cap?"cap":dt==window.interval()?"frequency":
+                   dt==wave?"stage_wave":"transport";
+    if(input.amr.profile) profile.candidate=candidate;
+    if(run.trace && !run.rank)
+      std::printf("AMR pressure_limit step=%llu full_s_inv=%.17g transport_s_inv=%.17g "
+                  "stage_wave_s=%.17g period_limit_s=%.17g initial_s=%.17g by=%s\n",
+                  static_cast<unsigned long long>(index),first,transport,wave,window.interval(),
+                  dt,profile.pressure_bound);
+  }
   if(input.amr.pdf.fields && !pdf_draw(index)) return {StatusCode::invalid_case,893U};
   int section=-1;
   if(run.trace && input.areas.empty() && !input.amr.orifice.last && input.amr.spray.vapor<0) {

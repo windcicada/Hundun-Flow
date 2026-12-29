@@ -134,7 +134,7 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
   auto& step=run.step;
   const auto ns=std::size_t(width-5);
   const double h=dt*ark::diagonal(s);
-  double peak[5]{};
+  double peak[6]{};
   for(int l=0;l<=finestLevel();++l) {
     auto& level=levels[l];
     auto& p=level.projection;
@@ -181,20 +181,26 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
         peak[0]=std::max(peak[0],PressureStage{pressure}.relative(defect));
         peak[1]=std::max(peak[1],std::sqrt(velocity)/c);
         peak[2]=std::max(peak[2],std::sqrt(momentum)/(rho*c));
+        if(input.control.resolve_frequency_hz>0.)
+          peak[5]=std::max(peak[5],dt*gas_rate(tuple(g.Domain().size()),spacing(g),
+                                                 q.primitive.velocity,0.));
         peak[4]=std::max(peak[4],dt*gas_rate(tuple(g.Domain().size()),spacing(g),
                                                  q.primitive.velocity,q.sound_speed));
       }
     }
   }
   const auto t=MPI_Wtime();
-  ax::ParallelDescriptor::ReduceRealMax(peak,5);
+  ax::ParallelDescriptor::ReduceRealMax(peak,input.control.resolve_frequency_hz>0.?6:5);
   reduction(t);
   step.pressure_error=peak[0];
   step.predictor_error=peak[1];
   step.conserved_error=peak[2];
   step.continuity_kg_s=peak[3];
   step.peak_cfl=std::max(step.peak_cfl,peak[4]);
-  return std::isfinite(peak[0]) && step.peak_cfl<=1. && (!finestLevel() || average(1));
+  const PressureWindow window{input.control.resolve_frequency_hz};
+  pressure_cfl=std::max(pressure_cfl,peak[5]+dt*pressure_rates[3]);
+  return std::isfinite(peak[0]) && window.wave_ok(step.peak_cfl) && pressure_cfl<=1. &&
+         (!finestLevel() || average(1));
 }
 
 bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
@@ -205,7 +211,7 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
     ax::MultiFab::Copy(level.stage(1),level.stage(0),0,0,columns,0);
     level.bad.setVal(0);
   }
-  pressure_linear=0.;
+  pressure_linear=pressure_cfl=0.;
   step.pressure_error=step.predictor_error=step.conserved_error=step.continuity_kg_s=0.;
   double eos{},velocity{},state{},continuity{};
   for(unsigned s=0;s<3;++s) {
@@ -214,6 +220,7 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
     bool initial=true;
     const auto sweeps=step.pressure_updates,iterations=step.pressure_iterations;
     const auto evaluate=[&]()->Status {
+      for(double& x:pressure_rates) x=0.;
       // Test the full wave plus diffusion bound on the same decoded
       // traces as the flux. No stage is accepted before the global check.
       for(int l=0;l<=finestLevel();++l) fill(l,1,clock.time_s);
@@ -246,6 +253,9 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
   step.predictor_error=velocity;
   step.conserved_error=state;
   step.continuity_kg_s=continuity;
+  if(run.trace && !run.rank && input.control.resolve_frequency_hz>0.)
+    std::printf("AMR pressure_transport full_cfl=%.17g stage_cfl=%.17g transport_cfl=%.17g "
+                "halvings=%u\n",step.peak_cfl,ark::gamma_ark*step.peak_cfl,pressure_cfl,step.halvings);
   return true;
 }
 

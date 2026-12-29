@@ -206,6 +206,7 @@ struct BlockInput {
 struct Setup {
   std::optional<BlockInput> blocks;
   bool pressure_based{},layer_pressure{};
+  double layer_frequency_hz{};
   std::string density_scheme{"muscl"};
   std::string pdf;
   bool teno() const noexcept { return !pressure_based && density_scheme=="teno"; }

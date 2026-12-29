@@ -323,8 +323,12 @@ void gas_models(Value root,Setup& s) {
   // Cartesian deck carries a separate transport model under pressure.
   auto* p=s.blocks?nullptr:yyjson_obj_get(root,"pressure");
   if(!s.blocks && yyjson_obj_get(root,"amr") && p && yyjson_obj_get(p,"time_integrator")) {
-    require(object_has_exact_keys(p,{"time_integrator"}) && string_value(p,"time_integrator")=="gkc",
-            "AMR pressure integration requires gkc");
+    require(only_keys(p,{"time_integrator","resolve_frequency_hz"}) &&
+            string_value(p,"time_integrator")=="gkc","AMR pressure integration requires gkc");
+    if(yyjson_obj_get(p,"resolve_frequency_hz")) {
+      const auto frequency=positive(p,"resolve_frequency_hz");
+      if(s.layer_pressure) s.layer_frequency_hz=frequency;
+    }
     p=nullptr; // Shared transport applies to either solver on this mesh.
   }
   auto* shared=yyjson_obj_get(root,"transport");

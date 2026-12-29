@@ -310,7 +310,8 @@ Status attempt(GasRun& a,double dt,double estimate) {
     s.projected.diffusion=std::max(s.projected.diffusion,peaks[3]);
     s.projected.full=std::max(s.projected.full,peaks[0]);
     r.peak_cfl=std::max(r.peak_cfl,dt*peaks[0]);
-    if(ark::gamma_ark*r.peak_cfl>.5 || !PressureWindow::stable(dt,peaks[1])) return kReject;
+    if(!PressureWindow{c.control.resolve_frequency_hz}.wave_ok(r.peak_cfl) ||
+       !PressureWindow::stable(dt,peaks[1])) return kReject;
   }
   for(std::size_t i=6;i<r.ports.size();++i) {
     const auto* flux=r.port_exchange.row(i);
@@ -374,10 +375,9 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   if(MPI_Allreduce(MPI_IN_PLACE,peak,(a.trace || resolved)?4:1,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS) return kMpi;
   rate={peak[0],peak[1],peak[2],peak[3]};
   if(!(rate.full>0.) || !std::isfinite(rate.full)) return kInvalid;
-  const double limit=control.cfl/rate.full;
   // An unresolved input always retains the original sound CFL. Even
   // resolved runs are bounded by the TRUE wave speed at an implicit stage.
-  const double stage_limit=resolved?std::min(.42,control.cfl)/(ark::gamma_ark*rate.full):limit;
+  const double stage_limit=window.wave_step(control.cfl,rate.full);
   double dt=window.step(std::min(ceiling,stage_limit),resolved?rate.transport:0.,control.cfl);
   const char* cause=dt==ceiling?"time":dt==window.interval()?"frequency":
                     dt==stage_limit?(resolved?"stage_wave":"wave_diffusion"):"transport";
@@ -389,7 +389,7 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
       std::fprintf(stdout,"GAS block_limit control=%s cap_s=%.17g full_s=%.17g "
                    "full_hz=%.17g wave_hz=%.17g transport_hz=%.17g diffusion_hz=%.17g "
                    "accepted_s=%.17g retries=%u",pass?"retry":cause,
-                   ceiling,limit,rate.full,rate.wave,rate.transport,rate.diffusion,dt,pass);
+                   ceiling,control.cfl/rate.full,rate.full,rate.wave,rate.transport,rate.diffusion,dt,pass);
       if(resolved) std::fprintf(stdout,
         " frequency_s=%.17g stage_limit_s=%.17g stage_cfl=%.17g",
         window.interval(),stage_limit,ark::gamma_ark*a.step.peak_cfl);

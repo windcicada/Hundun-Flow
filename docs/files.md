@@ -65,7 +65,7 @@
 | [`src/app_evidence_detail.cpp`](../src/app_evidence_detail.cpp) | 按实际速度或已提交面通量计算运行报告中的 CFL。 | [`runtime_committed_cfl`](../src/app_evidence_detail.cpp#L81)、[`runtime_advective_cfl`](../src/app_evidence_detail.cpp#L123) |
 | [`src/app_evidence_detail.hpp`](../src/app_evidence_detail.hpp) | 声明运行 CFL 的几种口径和证据行编码接口。 | [`runtime_committed_cfl`](../src/app_evidence_detail.hpp#L15)、[`runtime_encode_evidence_line`](../src/app_evidence_detail.hpp#L28) |
 | [`src/app_failure_report.cpp`](../src/app_failure_report.cpp) | 将数值故障与步末提交错误分别写入故障报告。 | [`write_numerical_failure`](../src/app_failure_report.cpp#L36)、[`write_step_completion_failure`](../src/app_failure_report.cpp#L11) |
-| [`src/app_prepare.cpp`](../src/app_prepare.cpp) | 准备独立算例目录，写出物理配置和运行控制，并调用原生读入校验。 | [`prepare_case`](../src/app_prepare.cpp#L352) |
+| [`src/app_prepare.cpp`](../src/app_prepare.cpp) | 准备独立算例目录，写出物理配置和运行控制，并调用原生读入校验。 | [`prepare_case`](../src/app_prepare.cpp#L355) |
 | [`src/app_init_gas_detail.hpp`](../src/app_init_gas_detail.hpp) | 冷启动时按区域求气相状态，并按网格所有权和周期性填充各时层。 | [`InitialBoxes`](../src/app_init_gas_detail.hpp#L78) |
 | [`src/app_gas.cpp`](../src/app_gas.cpp) | 准备气相库并广播机理标识，分别供恒压绝热反应器和定温定密度批次使用。 | [`run_gas`](../src/app_gas.cpp#L316)、[`load_rates`](../src/app_gas.cpp#L247) |
 | [`src/app_identity.cpp`](../src/app_identity.cpp) | 收集构建来源并计算运行程序及输入资料的身份摘要。 | [`runtime_candidate_identity`](../src/app_identity.cpp#L401)、[`runtime_sha256_fingerprint`](../src/app_identity.cpp#L369) |
@@ -242,11 +242,11 @@
 | [`src/flow_inventory.cpp`](../src/flow_inventory.cpp) | 逐步积分物理随机场库存、分方向的开口通量和气相接受的交换量。 | [`report_inventory`](../src/flow_inventory.cpp#L115) |
 | [`src/flow_initialization.cpp`](../src/flow_initialization.cpp) | 编译、准备并核查新算例初速度的运动学投影。 | [`FreshStartKinematicProjectionPlan::compile`](../src/flow_initialization.cpp#L1801)、[`FreshStartKinematicProjectionPlan::prepare`](../src/flow_initialization.cpp#L2031) |
 | [`src/flow_block_flux_detail.hpp`](../src/flow_block_flux_detail.hpp) | 按实际面单位法向求上风载流和压力功，质量入口重算相容压力，定压出口随流向选择供体。 | [`ProjectionFaces`](../src/flow_block_flux_detail.hpp#L33)、[`exterior`](../src/flow_block_flux_detail.hpp#L233) |
-| [`src/flow_pressure_stage_detail.hpp`](../src/flow_pressure_stage_detail.hpp) | 统一曲面与直角网格声学压力迭代、EOS 残差、压力力与总能传递。 | [`PressureFace`](../src/flow_pressure_stage_detail.hpp#L33)、[`PressureStage`](../src/flow_pressure_stage_detail.hpp#L48)、[`pressure_sweeps`](../src/flow_pressure_stage_detail.hpp#L64) |
+| [`src/flow_pressure_stage_detail.hpp`](../src/flow_pressure_stage_detail.hpp) | 统一曲面与直角网格声学压力迭代、EOS 残差、压力力与总能传递。 | [`PressureFace`](../src/flow_pressure_stage_detail.hpp#L40)、[`PressureStage`](../src/flow_pressure_stage_detail.hpp#L55)、[`pressure_sweeps`](../src/flow_pressure_stage_detail.hpp#L71) |
 | [`src/flow_block_pressure_detail.hpp`](../src/flow_block_pressure_detail.hpp) | 曲面块压力级共用的线性系统、试算工作区和守恒回代。 | [`BlockProjection`](../src/flow_block_pressure_detail.hpp#L11)、[`correct`](../src/flow_block_pressure_detail.hpp#L41) |
 | [`src/flow_block_stages.cpp`](../src/flow_block_stages.cpp) | 全通量隐式 GKC 级基态、压力试算、开口和扩散的加权结算。 | [`base_state`](../src/flow_block_stages.cpp#L17)、[`stages`](../src/flow_block_stages.cpp#L40) |
 | [`src/flow_block_predict.cpp`](../src/flow_block_predict.cpp) | 用统一热表和守恒增量线性化预测本级压力和速度，保持原库存。 | [`tangent`](../src/flow_block_predict.cpp#L16)、[`predict`](../src/flow_block_predict.cpp#L44) |
-| [`src/flow_block_pressure.cpp`](../src/flow_block_pressure.cpp) | 由投影质量、三向动量、总能和分密度回代热力学状态，检查压力与中点速度收敛。 | [`project_blocks`](../src/flow_block_pressure.cpp#L299)、[`BlockProjection::trial`](../src/flow_block_pressure.cpp#L159) |
+| [`src/flow_block_pressure.cpp`](../src/flow_block_pressure.cpp) | 由投影质量、三向动量、总能和分密度回代热力学状态，检查压力与中点速度收敛。 | [`project_blocks`](../src/flow_block_pressure.cpp#L300)、[`BlockProjection::trial`](../src/flow_block_pressure.cpp#L159) |
 | [`src/flow_block_face_detail.hpp`](../src/flow_block_face_detail.hpp) | 按共点面传递压力背侧差分，把同一面响应分配给两侧压力行。 | [`PressureSlopes`](../src/flow_block_face_detail.hpp#L13)、[`add_pressure`](../src/flow_block_face_detail.hpp#L72) |
 | [`src/flow_pressure_face_detail.hpp`](../src/flow_pressure_face_detail.hpp) | 压力基网格共用的限制器和有向质量通量对两侧压力的导数。 | [`cold_pressure_limiter_diffusion`](../src/flow_pressure_face_detail.hpp#L13)、[`pressure_response`](../src/flow_pressure_face_detail.hpp#L38) |
 | [`src/flow_mass_source_detail.hpp`](../src/flow_mass_source_detail.hpp) | 检查质量源项的一致性，计算定密度载体质量。 | [`valid_mass_source`](../src/flow_mass_source_detail.hpp#L16)、[`fixed_density_carrier_mass`](../src/flow_mass_source_detail.hpp#L8) |
@@ -639,7 +639,7 @@
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
 | [`src/io_case_material.cpp`](../src/io_case_material.cpp) | 直接从已指定的机理导入物性或读取常规热物性表。 | [`read_case_material`](../src/io_case_material.cpp#L14) |
-| [`src/io_combustor.cpp`](../src/io_combustor.cpp) | 按机理和单位绑定流股、初态、面角色和网格尺寸。 | [`read_setup`](../src/io_combustor.cpp#L612) |
+| [`src/io_combustor.cpp`](../src/io_combustor.cpp) | 按机理和单位绑定流股、初态、面角色和网格尺寸。 | [`read_setup`](../src/io_combustor.cpp#L616) |
 | [`src/io_combustor_detail.hpp`](../src/io_combustor_detail.hpp) | 统一新建燃烧算例的物理输入。 | [`struct Setup`](../src/io_combustor_detail.hpp#L206) |
 | [`src/io_deck_detail.hpp`](../src/io_deck_detail.hpp) | 用可往返精度写出坐标和质量分数。 | [`fractions`](../src/io_deck_detail.hpp#L82) |
 | [`src/io_density_case.cpp`](../src/io_density_case.cpp) | 将通用输入转换为守恒变量所需的初态与特征边界。 | [`write_density`](../src/io_density_case.cpp#L109) |
@@ -761,7 +761,7 @@
 | [`src/mesh_amrex_stencil.cpp`](../src/mesh_amrex_stencil.cpp) | TENO5 同级模板、横向面平均及实际降阶面统计。 | `GasHierarchy::high_flux`、`stencil_rows` |
 | [`src/mesh_amrex_transport.cpp`](../src/mesh_amrex_transport.cpp) | 重建缺少同级邻格的斜率，按局部间距计算扩散上限、涡黏度与实壁积分。 | `GasHierarchy::prolong`、`transport_rate`、`transport_rows` |
 | [`src/mesh_amrex_projection.cpp`](../src/mesh_amrex_projection.cpp) | 同步叶格的粗细子面压力响应、体积行与真残差。 | [`pressure_faces`](../src/mesh_amrex_projection.cpp#L103)、[`pressure_solve`](../src/mesh_amrex_projection.cpp#L202) |
-| [`src/mesh_amrex_pressure.cpp`](../src/mesh_amrex_pressure.cpp) | 守恒压力级的状态、固定基态试算与通量接受。 | [`pressure_trial`](../src/mesh_amrex_pressure.cpp#L133)、[`pressure_transport`](../src/mesh_amrex_pressure.cpp#L200) |
+| [`src/mesh_amrex_pressure.cpp`](../src/mesh_amrex_pressure.cpp) | 守恒压力级的状态、固定基态试算与通量接受。 | [`pressure_trial`](../src/mesh_amrex_pressure.cpp#L133)、[`pressure_transport`](../src/mesh_amrex_pressure.cpp#L206) |
 | [`src/mesh_amrex_transfer.cpp`](../src/mesh_amrex_transfer.cpp) | 同阶段虚格、复合域掩码、反应及分股逐阶段面通量共用、普通通量寄存器与覆盖区守恒平均。 | `GasHierarchy::synchronize` |
 | [`src/io_amrex_restart.cpp`](../src/io_amrex_restart.cpp) | 多层已接受状态、映射及收支分片读写。 | `GasHierarchy::restore` |
 | [`src/mesh_amrex_pdf.cpp`](../src/mesh_amrex_pdf.cpp) | 每步配对随机数、样本可实现性与面通量。 | `GasHierarchy::pdf_draw` |
@@ -794,7 +794,7 @@
 | [`src/app_amrex_view.cpp`](../src/app_amrex_view.cpp) | 离线读回多层绘图档，按样本重建反应源，向旧 VisIt 读取器输出基础网格投影或按最细间距保留有效格状态，另按坐标取样。 | `View::frame` |
 | [`src/io_amrex.cpp`](../src/io_amrex.cpp) | 层级守恒库存与输出。 | `GasHierarchy::write` |
 | [`src/mesh_block_detail.hpp`](../src/mesh_block_detail.hpp) | 有效区、存储步幅、规则块几何和守恒场登记。 | `MeshBlock`、`gas_fields` |
-| [`src/supersonic_blocks.cpp`](../src/supersonic_blocks.cpp) | 在共点多块网格上由一个所有者提交守恒面通量，按真实体积作反应和 RK 更新。 | [`derivative`](../src/supersonic_blocks.cpp#L84)、[`advance_blocks`](../src/supersonic_blocks.cpp#L321) |
+| [`src/supersonic_blocks.cpp`](../src/supersonic_blocks.cpp) | 在共点多块网格上由一个所有者提交守恒面通量，按真实体积作反应和 RK 更新。 | [`derivative`](../src/supersonic_blocks.cpp#L84)、[`advance_blocks`](../src/supersonic_blocks.cpp#L322) |
 | [`src/supersonic_blocks_detail.hpp`](../src/supersonic_blocks_detail.hpp) | 湿格守恒状态与带邻层几何的映射，分开已接受解和试算缓存。 | [`BlockRun`](../src/supersonic_blocks_detail.hpp#L85) |
 | [`src/supersonic_stage_detail.hpp`](../src/supersonic_stage_detail.hpp) | 物理时间、RK 权重、局部波速与重试条件。 | `gas_stage`、`gas_rate` |
 | [`include/supersonic_step.hpp`](../include/supersonic_step.hpp) | 提供规则块推进、步长、边界收支和回退报告。 | [`GasStepper`](../src/supersonic_step.cpp) |

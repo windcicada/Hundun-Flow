@@ -271,7 +271,8 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   step.continuity_kg_s=peak[3];
   step.peak_cfl=std::max(step.peak_cfl,peak[2]);
   if(resolved) {
-    if(ark::gamma_ark*step.peak_cfl>.5 || !PressureWindow::stable(dt,peak[4])) return reject;
+    if(!PressureWindow{a.input.control.resolve_frequency_hz}.wave_ok(step.peak_cfl) ||
+       !PressureWindow::stable(dt,peak[4])) return reject;
     return {};
   }
   return step.peak_cfl<=1.?Status{}:reject;

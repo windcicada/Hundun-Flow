@@ -296,7 +296,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     c.thermal_moment=yyjson_get_bool(moment);
   }
   if(auto* frequency=yyjson_obj_get(root,"resolve_frequency_hz")) {
-    if(!c.control.acoustic && !(c.control.scheme==GasScheme::pressure_correction &&
+    if(!c.control.acoustic && !c.amr.pressure && !(c.control.scheme==GasScheme::pressure_correction &&
        string_value(root,"time_integrator")=="gkc")) return kCase;
     if(!finite_real(frequency,c.control.resolve_frequency_hz) ||
        !(c.control.resolve_frequency_hz>0.)) return kCase;
@@ -552,6 +552,19 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       !c.areas.empty() || !c.solids.empty() || !c.fluid_marker.empty() ||
       yyjson_obj_get(root,"wall_flux") || yyjson_obj_get(root,"spray") ||
       !c.widths.empty() || c.channel.mapped)) return kCase;
+  if(c.amr.pressure && c.control.resolve_frequency_hz>0.) {
+    // Open faces still use a wave flux. The closed-gas stage guard has
+    // no stability or resolution evidence for them, or for split sources.
+    if(!c.patches.empty() || c.amr.pdf.fields || c.amr.spray.vapor>=0 || c.grid.reaction)
+      return kCase;
+    const auto n=c.mesh.exact_cells;
+    const int count[]{n.x,n.y,n.z};
+    for(int d=0;d<3;++d) if(count[d]>1 && c.grid.boundary[d]!=GasBoundary::periodic)
+      for(int k=0;k<2;++k) {
+        const auto port=c.grid.ports[2*d+k].kind;
+        if(port!=GasPortKind::slip && port!=GasPortKind::no_slip) return kCase;
+      }
+  }
   if(c.thermal_moment) {
     if(c.regions.size()!=2 || !c.gas.thermo().independent_species_count() ||
        c.grid.reaction || c.grid.transport || !c.velocity_file.empty() ||

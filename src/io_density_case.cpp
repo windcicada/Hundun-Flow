@@ -110,9 +110,10 @@ void write_density(const Setup& s,const Path& staging) {
   auto out=file(staging/"supersonic.json");
   // TENO splits characteristic fluxes using the physical acoustic speed.
   // Preserve the exact native MUSCL deck, including its restart identity.
-  if(s.layer_pressure)
+  if(s.layer_pressure) {
     out<<R"({"solver":"pressure","units":"SI","scheme":"muscl","time_integrator":"gkc","cfl":0.42)";
-  else if(s.block_pressure())
+    if(s.layer_frequency_hz>0.) out<<R"(,"resolve_frequency_hz":)"<<s.layer_frequency_hz;
+  } else if(s.block_pressure())
     out<<R"({"solver":"pressure","units":"SI","scheme":"pressure_correction","cfl":0.42)";
   else
     out<<R"({"solver":)"<<quote(s.teno()?"supersonic":"all_speed")

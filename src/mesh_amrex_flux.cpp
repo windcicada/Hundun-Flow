@@ -92,6 +92,8 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   int failure{};
   trial[lev]={};
   double peak{};
+  const PressureWindow window{c.resolve_frequency_hz};
+  const bool resolved=input.amr.pressure && window.frequency_hz>0.;
   if(input.amr.pressure) limits[lev]={};
   pass_counts[lev]={};
   const bool high=c.scheme==GasScheme::teno;
@@ -102,7 +104,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
     if(!decode(lev,s,m,view,grid,input.amr.pressure && !input.amr.thermal_moment)) {failure=1;break;}
     if(input.amr.pressure) {
       peak=std::max(peak,block_rate(lev,m,view,grid));
-      if(!(clock.dt*peak<=1.)) {failure=1;break;}
+      if(!window.wave_ok(clock.dt*peak)) {failure=1;break;}
     }
     if(input.grid.transport) record_transport(lev,m,view,grid);
     const bool plate=input.amr.orifice.last!=0;
@@ -203,7 +205,13 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         }
         Status status{};
         const bool projected=input.amr.pressure && (!side || wall);
-        if(projected) projected_flux(level.projection.face[d].const_array(m),i,d,left,right,flux);
+        if(projected) {
+          const auto face=level.projection.face[d].const_array(m);
+          if(resolved)
+            pressure_rates[d]=std::max(pressure_rates[d],
+                                        std::abs(face(i,LevelProjection::speed))/g.CellSize(d));
+          projected_flux(face,i,d,left,right,flux);
+        }
         else if(wall && c.wall_flux!=GasWallFlux::mirror)
           status=wall_flux(c.wall_flux==GasWallFlux::thermal?&gas.thermo():nullptr,
                            side<0?right:left,d,side,flux,run.step.wall_tails);
@@ -289,10 +297,20 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   flux_seconds+=MPI_Wtime()-start;
   const auto t=MPI_Wtime();
   if(input.amr.pressure) {
-    double check[]{peak,double(failure)};
-    ax::ParallelDescriptor::ReduceRealMax(check,2);
+    double check[]{peak,double(failure),limits[lev].advection_diffusion,
+                   pressure_rates[0],pressure_rates[1],pressure_rates[2],
+                   std::max(pressure_rates[3],limits[lev].diffusivity)};
+    ax::ParallelDescriptor::ReduceRealMax(check,resolved?7:2);
     run.step.peak_cfl=std::max(run.step.peak_cfl,clock.dt*check[0]);
-    failure=check[1]!=0. || !(run.step.peak_cfl<=1.);
+    failure=check[1]!=0. || !window.wave_ok(run.step.peak_cfl);
+    if(resolved) {
+      // Directional maxima across both levels bound mixed coarse/fine
+      // stencils, including normal velocity from the pressure correction.
+      double actual{};
+      for(int k=0;k<4;++k) actual+=(pressure_rates[k]=check[3+k]);
+      pressure_cfl=std::max(pressure_cfl,clock.dt*std::max(actual,check[2]));
+      if(!(pressure_cfl<=1.)) failure=1;
+    }
   } else ax::ParallelDescriptor::ReduceIntMax(failure);
   reduction(t);
   if(!failure) for(int d=0;d<3;++d) if(domain.length(d)>1)

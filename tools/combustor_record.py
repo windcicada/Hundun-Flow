@@ -145,6 +145,8 @@ def check_inputs(case, meta, folders):
         deck = json.loads((case / "supersonic.json").read_text())
         if (deck.get("solver") != "pressure" or not deck.get("amr")
                 or deck.get("scheme") != "muscl" or deck.get("time_integrator") != "gkc"
-                or meta.get("pressure") != {"scheme": "muscl", "time_integrator": "gkc"}):
+                or meta.get("pressure", {}).get("scheme") != "muscl"
+                or meta["pressure"].get("time_integrator") != "gkc"
+                or meta["pressure"].get("resolve_frequency_hz") != deck.get("resolve_frequency_hz")):
             raise ValueError("AMR pressure integrator differs from prepared material")
     return "unrecorded" if missing else "matched"

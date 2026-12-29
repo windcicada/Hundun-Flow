@@ -26,7 +26,7 @@ def state(x):
                 velocity_m_s=[0, 0, 0], mass_fractions={"N2": 1.})
 
 
-def generate(root, method):
+def generate(root, method, band=False):
     spec = dict(solver=method, units="SI", scheme="muscl", closure="N2", cfl=.42,
                 mechanism=dict(file="../h2o2.yaml", phase="ohmech"),
                 cells=[N, 3, 3], length_m=[H*N, 24*H, 24*H], initial=state(.5),
@@ -35,6 +35,8 @@ def generate(root, method):
                          fine=dict(lower=[9, 0, 0], upper=[27, 3, 3])))
     if method == "pressure":
         spec["time_integrator"] = "gkc"
+    if band:
+        spec["resolve_frequency_hz"] = .05/(3*DT)  # eighth harmonic, 20 time steps per period
     regions = spec["regions"] = []
     for i in range(N):
         count = 2 if 9 <= i < 27 else 1
@@ -84,7 +86,7 @@ def rows(path):
         return list(csv.DictReader(stream))
 
 
-def check(path, count=24):
+def check(path, count=24, band=False):
     coarse, fine = (cells(path/f"plt{count}/Level_{i}") for i in (0, 1))
     assert len(coarse) == 36*9 and len(fine) == 36*36
     error = 0.
@@ -112,15 +114,18 @@ def check(path, count=24):
         if row["quantity"] in ("mass", "energy"):
             assert abs(float(row["error"])) <= 1.e-12*abs(float(row["initial"]))
     time_s = float(balance[-1]["time_s"])
-    assert abs(time_s-count*DT) < 1.e-18
+    assert abs(time_s-24*DT) < 1.e-18
     amplitude = math.hypot(p, v)/10
     phase = math.atan2(v, p)-3*math.pi*time_s*C/(N*H)
     print(path, "amplitude", amplitude, "phase error", phase, "short pressure", short)
     assert abs(amplitude-1.) < .05 and abs(phase) < .03 and abs(short) < .25
-    if path.name == "out-wave":
+    if path.name == "out-wave" or band:
         assert abs(amplitude-1.) < .005 and abs(phase) < .015
         pressure = rows(path/"pressure.csv")
         assert len(pressure) == count
+        if band:
+            assert all(row["limit"] == "frequency" for row in rows(path/"profile_0.csv"))
+            assert all(1. < float(row["peak_cfl"]) < .5/(1.-math.sqrt(.5)) for row in pressure)
         for row in pressure:
             assert int(row["halvings"]) == 0 and int(row["cg_iterations"]) > 0
             assert abs(float(row["max_cell_continuity_kg_s"])) < 1.e-14
@@ -147,8 +152,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["generate", "check"])
     parser.add_argument("root", type=Path)
+    parser.add_argument("--band", action="store_true", help="closed gas, frequency-limited branch only")
     args = parser.parse_args()
-    if args.action == "generate":
+    if args.band and args.action == "generate":
+        generate(args.root/"wave", "pressure", True)
+    elif args.band:
+        check(args.root/"wave-out", 8, True)
+    elif args.action == "generate":
         generate(args.root/"wave", "pressure")
         generate(args.root/"ref", "all_speed")
         print(format(DT, ".17g"))

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "supersonic_step.hpp"
+#include "discrete_acoustic_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,12 @@ struct PressureWindow {
   double step(double cap,double transport,double cfl) const noexcept {
     const auto bound=std::min(cap,interval());
     return transport>0.?std::min(bound,cfl/transport):bound;
+  }
+  double wave_step(double cfl,double full) const noexcept {
+    return frequency_hz>0.?std::min(.42,cfl)/(ark::gamma_ark*full):cfl/full;
+  }
+  bool wave_ok(double full_cfl) const noexcept {
+    return frequency_hz>0.?ark::gamma_ark*full_cfl<=.5:full_cfl<=1.;
   }
   static bool stable(double dt,double rate) noexcept {
     return std::isfinite(rate) && dt*rate<=1.;

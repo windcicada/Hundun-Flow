@@ -150,7 +150,8 @@ std::string GasHierarchy::cost_row(std::uint64_t step,double time,double output,
   }
   out<<std::setprecision(17)<<step<<','<<time<<','<<run.rank<<','<<p.count<<','
      <<p.cap<<','<<p.candidate<<','<<run.step.dt<<','
-     <<(run.step.halvings?"retry":p.cap<=p.candidate?"cap":"cfl")<<','<<run.step.halvings
+     <<(run.step.halvings?"retry":input.amr.pressure && input.control.resolve_frequency_hz>0.?
+        p.pressure_bound:p.cap<=p.candidate?"cap":"cfl")<<','<<run.step.halvings
      <<','<<p.elapsed<<','<<p.retry<<','<<p.transport<<','<<p.mixing
      <<','<<p.chemistry[0]<<','<<p.chemistry[1]<<','<<p.waiting[0]<<','<<p.waiting[1]
      <<','<<p.exchange<<','<<p.flux<<','<<p.sync<<','<<p.reduce<<','<<p.regrid<<','<<output;
@@ -263,6 +264,7 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     }
 #endif
     if(run.rank) return {};
+#ifndef AMREX_USE_GPU
     if(input.amr.pressure && diagnostics && run.step.dt>0.) {
       const auto file=path/"pressure.csv";
       const auto& s=run.step;
@@ -277,6 +279,7 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
       if(!output_write_file(file,line.str(),true,&report.io_failure))
         return {StatusCode::io_failure,887U};
     }
+#endif
     if(!phase.empty()) {
       if(!std::filesystem::exists(path/"spray.csv"))
         liquid="step,time_s,quantity,initial,injected,escaped,wall_impulse,to_gas,liquid,"

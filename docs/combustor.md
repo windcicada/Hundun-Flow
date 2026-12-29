@@ -466,6 +466,8 @@ CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"press
 
 三个级使用[同一隐式表](#block-gkc)。压力未知量只覆盖叶格。紧致面压力响应消去粗细面上的线性切向压差，线性系统用体积行和预条件共轭梯度。最终验收还要检查真实气体状态方程、速度和守恒量。每次试算从本级固定基态出发，按面积限制细面真实通量，压力功由各子面单独计算。接受后不再重复做同一界面的步末回补。完整声速仍进入限步。`pressure.csv` 记录非线性迭代次数、CG 真残差、末次离散连续性缺陷和声学 CFL。重启使用本模式的原生档。
 
+封闭气相可另在工程输入的 `pressure` 里指定 `resolve_frequency_hz`，原生输入则放在根对象中。仅限周期边界和壁面，不带喷雾、随机场和反应。这个选项与曲面块 GKC 共用[频率上限](#block-gkc)。步首先限制目标周期的 1/20、对流扩散和对角级的真实声速。每个试算再检查物理面法速、扩散和声学级步长。打开 `--trace-stages` 可核查 `pressure_limit` 及 `pressure_transport`，实际接受的整步波速 CFL 可能大于一。未给频率时仍保留完整声速限制。频带描述需要解析的物理现象，不能用来省略突变边界。
+
 以下短测使用 Cantera 自带的 `h2o2.yaml`。在空工作目录中放入该文件，设置 `test` 为 [combustor_amr_pressure.py](../tests/integration/combustor_amr_pressure.py) 的绝对路径，并设置 `exe` 为已构建的 `hundun`。脚本独立从末帧守恒量反演温度和压力，核对两层波形、全域收支和第 12 步续算。
 
 ```bash
@@ -478,6 +480,13 @@ mpiexec -n 4 "$exe" run wave --restart out-wave/Restart/s12 --output tail \
   --steps 12 --max-dt "$dt" --restart-interval 12 --output-interval 24 \
   --diagnostics-interval 1 --monitor-interval 1 --trace-stages
 python3 "$test" check .
+# Use a fresh sibling with its own copy of h2o2.yaml.
+mkdir resolved
+cp h2o2.yaml resolved/
+python3 "$test" generate resolved --band
+mpiexec -n 4 "$exe" run resolved/wave --output resolved/wave-out --steps 8 --max-dt 1.5e-6 \
+  --restart-interval 4 --output-interval 8 --diagnostics-interval 1 --monitor-interval 1 --trace-stages
+python3 "$test" check resolved --band
 ```
 
 <a id="block-gkc"></a>
