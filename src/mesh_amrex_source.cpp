@@ -4,6 +4,7 @@
 #include <AMReX_ParallelDescriptor.H>
 
 #include <cmath>
+#include <cstdio>
 #include <algorithm>
 #include <climits>
 #include <functional>
@@ -103,6 +104,7 @@ void GasHierarchy::copy_reactors(ax::MultiFab& to,const ax::MultiFab& from,bool 
 bool GasHierarchy::chemistry(double dt,bool first,double time) {
   int failure{};
   const int half=first?0:1;
+  std::uint64_t shared{};
   const auto begun=input.amr.profile?MPI_Wtime():0.;
   const std::size_t ns=width-5;
   const int fields=std::max(1,input.amr.pdf.fields);
@@ -173,6 +175,7 @@ bool GasHierarchy::chemistry(double dt,bool first,double time) {
       const Span<const double> viscosity{reaction_eddy.data(),eddy?count:0};
       const bool ok=bool(input.reaction.integrate(input.gas,batch,reactors.data(),reactors.data(),
                                                   count,dt,run.step,volumes,viscosity,std::size_t(fields)));
+      if(ok) shared+=input.reaction.reused_intervals();
       const auto elapsed=MPI_Wtime()-start;
       const auto calls=run.step.reaction.evaluations-rhs_before;
       // A sample still needs preparation if no rate evaluation was active.
@@ -220,6 +223,9 @@ bool GasHierarchy::chemistry(double dt,bool first,double time) {
     copy_reactors(first?top.reacted:top.stage(3),*distributed,true,half);
   if(input.amr.profile) profile.chemistry[half]+=MPI_Wtime()-begun;
   if(failure) return false;
+  if(input.amr.profile && run.trace)
+    std::printf("AMR reactors rank=%d half=%d dt_s=%.17g shared_intervals=%llu\n",
+                run.rank,half+1,dt,static_cast<unsigned long long>(shared));
   if(finestLevel() && !average(first?0:3,!first)) return false;
   if((finestLevel() || fields>1) && !std::isfinite(rate(0,first?0:3))) return false;
   if(fields>1 && finestLevel() && !std::isfinite(rate(1,first?0:3))) return false;

@@ -51,6 +51,45 @@ bool identical(const GasConserved& a,const GasConserved& b,std::size_t n) noexce
          a.species_density.data && b.species_density.data &&
          std::memcmp(a.species_density.data,b.species_density.data,n*sizeof(double))==0;
 }
+
+// One call has one gas, integration interval, solver and tolerance set.
+// Keep owned copies: packed input can alias output. The raw CVODE endpoint
+// precedes bounding, closure and any PaSR blend; replay each of those
+// operations separately at the actual site, with its own volume and mu_t.
+struct EndpointTable {
+  static constexpr std::size_t capacity=64;
+  std::array<GasConserved,capacity> start{};
+  std::vector<double> data;
+  std::size_t used{},next{};
+
+  void begin(std::size_t independent) {
+    used=next=0;
+    data.resize(capacity*(2*independent+1));
+  }
+
+  bool fetch(const GasConserved& in,std::vector<double>& endpoint) const noexcept {
+    const auto n=endpoint.size()-1;
+    for(std::size_t j=0;j<used;++j) {
+      const auto& state=start[j];
+      if(!identical(in,state,n)) continue;
+      std::copy_n(state.species_density.data+n,n+1,endpoint.data());
+      return true;
+    }
+    return false;
+  }
+
+  void insert(const GasConserved& in,const std::vector<double>& endpoint) noexcept {
+    const auto n=endpoint.size()-1;
+    auto* values=data.data()+next*(2*n+1);
+    auto& state=start[next];
+    state=in;
+    state.species_density={values,n};
+    std::copy_n(in.species_density.data,n,values);
+    std::copy_n(endpoint.data(),n+1,values+n);
+    if(used<capacity) ++used;
+    next=(next+1)%capacity;
+  }
+};
 }  // namespace
 
 // CVODE evolves the full Y vector. Temperature and pressure are algebraic
@@ -66,6 +105,8 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   std::uint64_t evaluations{};
   bool ready{};
   bool first_rate{};
+  EndpointTable endpoints;
+  std::uint64_t hits{};
 
   Reactor(const GasMechanism& m,GasTolerances settings)
       : model(m),controls(settings),initial(m.weights().size()),partial(initial.size()-1),
@@ -158,17 +199,21 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     double fraction=1.;
     if(mixing>0. && !reacting_fraction(site,sample.primitive,source.data(),mixing,fraction))
       return false;
-    first_rate=true;
-    if(ready) solver->reinitialize(0.,*this);
-    else { solver->initialize(0.,*this); ready=true; }
-    solver->integrate(dt);
+    if(endpoints.fetch(in,source)) {
+      ++hits;
+    } else {
+      first_rate=true;
+      if(ready) solver->reinitialize(0.,*this);
+      else { solver->initialize(0.,*this); ready=true; }
+      solver->integrate(dt);
+      for(std::size_t k=0;k<neq();++k) source[k]=solver->solution(k);
+      endpoints.insert(in,source);
+    }
     stats.evaluations+=evaluations;
     double total{},negative{};
-    for(std::size_t k=0;k<neq();++k) {
-      const double value=solver->solution(k);
+    for(const double value:source) {
       total+=value;
       negative=std::max(negative,-value);
-      source[k]=value;
     }
     const double eps=std::numeric_limits<double>::epsilon();
     const double tol=std::max(128.*neq()*eps,std::min(1.e-10,10.*controls.absolute));
@@ -257,6 +302,8 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
   reactor_->gas=&gas;
   std::array<FieldReaction,esf::maximum_fields> group;
   try {
+    reactor_->hits=0;
+    reactor_->endpoints.begin(reactor_->partial.size());
     for(std::size_t begin=0;begin<count;begin+=fields) {
       // The packed input can alias the output. Choose donors before solving.
       for(std::size_t f=0;f<fields;++f) {
@@ -311,6 +358,7 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
         }
       }
     }
+    reused_intervals_=reactor_->hits;
     return {};
   } catch(...) {
     reactor_->ready=false;

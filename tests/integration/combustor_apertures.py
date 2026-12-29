@@ -131,10 +131,13 @@ def run(exe, work, mechanism, launcher, modes, mixing_step=None):
               "amr" in mode, mode == "pressure_amr_pasr", mixing_step, swirl)
         with (root / "direct.log").open("w") as log:
             command = [launcher, "-n", "2", str(exe), "start", "setup.json", "--case", "case"]
-            if swirl:
+            if swirl or mode == "pressure_amr_pasr":
                 command.append("--trace-stages")
             subprocess.run(command, cwd=root, check=True, stdout=log, stderr=subprocess.STDOUT)
         check(root)
+        if mode == "pressure_amr_pasr":
+            counts = re.findall(r"shared_intervals=(\d+)", (root / "direct.log").read_text())
+            assert sum(map(int, counts)) > 0
         if swirl:
             moments(root, root / "direct.log")
 

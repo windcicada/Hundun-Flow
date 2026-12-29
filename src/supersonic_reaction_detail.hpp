@@ -21,6 +21,8 @@ class GasReaction {
   static constexpr double minimum_k=600., maximum_k=3200.;
   Status prepare(const GasMechanism& model,GasTolerances controls,
                  std::optional<double> mixing=std::nullopt,double max_mixing_step_s=0.);
+  // Complete constant-volume integrations shared in the last successful batch.
+  std::uint64_t reused_intervals() const noexcept { return reused_intervals_; }
   bool pasr() const noexcept { return mixing_.has_value(); }
   double coefficient() const noexcept { return mixing_.value_or(0.); }
   Status integrate(const SupersonicGas& gas,const GasGrid& grid,const GasConserved* source,
@@ -34,6 +36,7 @@ class GasReaction {
  private:
   std::optional<double> mixing_;
   double max_mixing_step_s_{};
+  std::uint64_t reused_intervals_{};
   struct Reactor;
   std::shared_ptr<Reactor> reactor_;
 };
