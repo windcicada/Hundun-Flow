@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "mesh_amrex_detail.hpp"
+#include "mesh_amrex_pdf_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 #include "spray_events_detail.hpp"
 #include <AMReX_ParallelDescriptor.H>
@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <utility>
 #include <type_traits>
+#include <tuple>
 
 namespace hundun::detail {
 namespace {
@@ -253,7 +254,7 @@ bool GasHierarchy::spray_interval(double dt,std::uint64_t step,const DropState& 
     const auto a=levels[where.level].stage(3).const_array(where.box);
     GasRecovery gas{};
     gas.primitive.fractions={scratch.data()+ns,ns};
-    const auto u=cell(a,where.cell,{scratch.data(),ns});
+    const auto u=cell(a,where.cell,{scratch.data(),ns},input.amr.thermal_moment);
     if(!input.gas.recover(u,gas)) return false;
     result.active.clear();
     // Disk jets use a midpoint release. A mass-quantized injector supplies
@@ -306,16 +307,50 @@ bool GasHierarchy::spray_interval(double dt,std::uint64_t step,const DropState& 
   if(!agreed(failed)) return false;
   // The whole cohort sees the same departure gas. Only after all ranks
   // succeed can the next cohort sample these deposits.
-  for(const auto& transfer:pending) {
-    const auto& loc=transfer.where;
+  // A common source changes the carrier and the sampled pressures, even
+  // when all density and internal-energy deviations are unchanged. Keep
+  // B per unit volume, not C. Reconstruct C once per affected leaf.
+  const bool coupled=input.amr.thermal_moment;
+  auto key=[](const Source& s) {
+    const auto& w=s.where;
+    return std::make_tuple(w.level,w.box,w.cell[0],w.cell[1],w.cell[2]);
+  };
+  if(coupled) std::stable_sort(pending.begin(),pending.end(),
+        [&](const Source& a,const Source& b){return key(a)<key(b);});
+  double change{},defect{};
+  std::size_t touched{};
+  for(std::size_t j=0;j<pending.size();) {
+    const auto& first=pending[j];
+    const auto& loc=first.where;
     const auto& g=Geom(loc.level);
     const auto a=levels[loc.level].stage(3).array(loc.box);
     const double volume=g.CellSize(0)*g.CellSize(1)*g.CellSize(2);
-    for(int k=0;k<5;++k) a(loc.cell,k)+=transfer.value[k]/volume;
-    if(std::size_t(cfg.vapor)<ns) a(loc.cell,5+cfg.vapor)+=transfer.value[0]/volume;
-    run.step.vapor_mass_kg+=transfer.value[0];
-    add(flight[Pool::gas],transfer.value);
+    auto reserve_at=[&](double& value) {
+      return sample_reserve(input,a,loc.cell,{scratch.data(),ns},{scratch.data()+ns,ns},value);
+    };
+    double reserve{};
+    if(coupled && !reserve_at(reserve)) {failed=1;break;}
+    do {
+      const auto& value=pending[j++].value;
+      for(int k=0;k<5;++k) a(loc.cell,k)+=value[k]/volume;
+      if(std::size_t(cfg.vapor)<ns) a(loc.cell,5+cfg.vapor)+=value[0]/volume;
+      run.step.vapor_mass_kg+=value[0];
+      add(flight[Pool::gas],value);
+    } while(coupled && j<pending.size() && key(pending[j])==key(first));
+    if(!coupled) continue;
+    const double before=a(loc.cell,width);
+    if(!pdf_moment(a,loc.cell,reserve)) {failed=1;break;}
+    if(run.trace) {
+      double back{};
+      if(!reserve_at(back)) back=HUGE_VAL;
+      change=std::max(change,std::abs(a(loc.cell,width)-before));
+      defect=std::max(defect,std::abs(back-reserve));
+      ++touched;
+    }
   }
+  if(coupled && !agreed(failed)) return false;
+  if(touched) std::printf("AMR spray_moment rank=%d cells=%zu deliveries=%zu "
+      "max_change_J_m3=%.9g reserve_error_J_m3=%.9g\n",run.rank,touched,pending.size(),change,defect);
   return true;
 }
 } // namespace hundun::detail

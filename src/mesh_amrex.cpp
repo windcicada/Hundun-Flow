@@ -455,10 +455,15 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       const auto old=inventory();
       for(int k=0;k<width;++k) after_sync[k]-=old[k]+step.boundary_change[k];
     }
+    // Recover the unresolved reserve only on realizable samples. A
+    // deterministic deposit updates all four fields by the same amount.
+    const bool coupled=input.amr.spray.vapor>=0 && input.amr.thermal_moment;
+    if(ok && coupled) ok=pdf_realize();
     if(ok && input.amr.spray.vapor>=0) ok=spray_trial(dt,index);
     if(ok && input.amr.pdf.fields) {
       const auto before=input.amr.profile?MPI_Wtime():0.;
-      ok=pdf_finish(dt);
+      if(!coupled) ok=pdf_realize();
+      if(ok) ok=pdf_finish(dt);
       if(input.amr.profile) profile.mixing+=MPI_Wtime()-before;
     }
     if(ok && reacting) {

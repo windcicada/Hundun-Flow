@@ -356,6 +356,7 @@ class GasHierarchy final : public ax::AmrCore {
   bool pdf_seed(const ax::Array4<double>&,const ax::IntVect&,double);
   bool pdf_reserves();
   bool pdf_valid() const;
+  bool pdf_realize();
   bool pdf_finish(double dt);
   void pdf_state(const ax::Array4<double>&,const ax::IntVect&);
   bool pdf_trace(const ax::Array4<const double>&,const ax::IntVect&,const GasFace&,double*,const double*&);

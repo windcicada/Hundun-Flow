@@ -235,7 +235,7 @@ if __name__ == "__main__":
         parser.error("--hybrid requires --solver pressure")
     if args.pasr and (args.thermal or args.pdf):
         parser.error("--pasr requires a single temperature without --pdf")
-    if args.spray and (args.thermal or not (args.pdf or args.pasr)):
-        parser.error("--spray in this test requires --pdf or --pasr and a single temperature")
+    if args.spray and not (args.pdf or args.pasr):
+        parser.error("--spray in this test requires --pdf or --pasr")
     run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher,
         args.solver, args.pdf, args.thermal, args.spray, args.tab, args.pasr, args.hybrid, args.band)

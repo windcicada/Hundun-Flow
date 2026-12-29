@@ -571,7 +571,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       if(!yyjson_is_bool(moment)) return kCase;
       c.amr.thermal_moment=yyjson_get_bool(moment);
       if(c.amr.thermal_moment && ((c.amr.pdf.fields && c.amr.pdf.fields!=4) ||
-         c.amr.spray.vapor>=0 ||
+         (c.amr.spray.vapor>=0 && (c.amr.pdf.fields!=4 || !c.amr.spray.film)) ||
          c.amr.orifice.last || yyjson_obj_get(amr,"kapila") || !c.areas.empty() ||
          c.control.scheme!=GasScheme::muscl)) return kCase;
 #else

@@ -486,7 +486,7 @@ CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"press
 
 两种 CPU 求解器共用[工程输入的 `pdf`](#block-pdf)。指定 `amr` 后，准备器将其写入原生 `amr.pdf`。反应流需配置输运。TCR 根模型使用 `"model":"reactant_root_v1"`，给定 `initial_branch` 与 `weak_kg_m3_s`，分层路径可取 `"c_phi":"dynamic"`。`amr.adapt.max_fuel_variance_loss` 可限制粗化时损失的燃料质量分数方差。`pdf.csv` 分开记录输运、随机扰动及混合后的质量加权方差积分，`pdf_projection.csv` 记录有界化，`pdf_remap.csv` 对读网格变化前后的统计量。带 `--solver pressure --pdf` 的 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 使用四个随机场和 Vreman，检验重新划分后的分支历史与恢复。
 
-两端可选 `amr.thermal_moment=true`，与随机场联用时限等质量四场，目前不支持同时打开液滴。工程和原生输入使用同一键。总能密度始终包含有符号未解析能量 `C`。载体热力学视图扣除 `C`，单个样本只扣四场仍未表示的共同部分 `B`。压力投影在每次校正时按有符号的面体积流率重选材料供体。纯投影时仅对实际供体做材料重构限制。混合波通量需检查两侧。若一侧接触斜率不可行且两侧声学迹密度仍为正，该侧改为零接触增量，保留压力和速度，并按本格组分重新计算热力学状态。其余无效状态仍按整面降阶或拒步处理。压力梯度、扩散和接触判别仍读两侧，密度基波扇仍检查两股物质通量。开口保留物质来源。每个隐式级按同一时权构造纯物质搬运量。扩散与对流同时存在时，以实际组分查热表，按各物种相对闭合种的气体常数差和焓差处理有符号的输运增量。无黏迭代仅在 `ρ−ρY` 与本级基值对应的浮点数完全相同时沿用基值预测，最终分密度仍由全量面通量给出。本选项仍使用完整波速限制。
+两端可选 `amr.thermal_moment=true`，与随机场联用时限等质量四场。该组合可接层级 A–S 质量喷嘴。工程和原生输入使用同一键。总能密度始终包含有符号未解析能量 `C`。载体热力学视图扣除 `C`，单个样本只扣四场仍未表示的共同部分 `B`。压力投影在每次校正时按有符号的面体积流率重选材料供体。纯投影时仅对实际供体做材料重构限制。混合波通量需检查两侧。若一侧接触斜率不可行且两侧声学迹密度仍为正，该侧改为零接触增量，保留压力和速度，并按本格组分重新计算热力学状态。其余无效状态仍按整面降阶或拒步处理。压力梯度、扩散和接触判别仍读两侧，密度基波扇仍检查两股物质通量。开口保留物质来源。每个隐式级按同一时权构造纯物质搬运量。扩散与对流同时存在时，以实际组分查热表，按各物种相对闭合种的气体常数差和焓差处理有符号的输运增量。无黏迭代仅在 `ρ−ρY` 与本级基值对应的浮点数完全相同时沿用基值预测，最终分密度仍由全量面通量给出。本选项仍使用完整波速限制。
 
 可对 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 同时传 `--solver pressure --pdf --thermal`。独立异温接触使用 [combustor_amr_pressure.py](../tests/integration/combustor_amr_pressure.py) 的 `generate WORK --contact TABLE` 与 `check WORK --contact TABLE`，TABLE 为七组分 NASA7 文件。生成后以 4 进程运行 `hundun run WORK/contact --output WORK/contact-out --steps 24 --max-dt 1.1111111111111112e-5 --diagnostics-interval 1 --restart-interval 24 --output-interval 24`。两个等压界面起点与粗细层界重合，验收包含独立分段热表反演和两股流内能检验。
 
@@ -1657,7 +1657,9 @@ T、ρₗ、P 分别以 K、kg/m³、Pa 计。系数按相应单位填写。材�
 
 每个喷射器具有唯一的 `id`，未满一包的质量和下一包序号随检查点恢复。示例在两个 10⁻⁷ s 的接受步中应累计喷入 1 包和 3 包，待喷余额依次为 3×10⁻¹³ kg 和 1×10⁻¹³ kg。液滴包数不等于物理液滴数。最大本地包数按分区设置。两端的气膜模型都读取 `minimum_substep_s`、`maximum_substep_s` 和 `relative_tolerance`。固定网格另读 `maximum_local_segments`，AMR 另读 `block_cells` 和 `max_cfl`（至多 0.5）。
 
-采用分层点喷嘴时，每次尝试仅对输运后的气相送入一次液滴库存差。各随机场共享此增量，保留相对均值的广延偏差。接受后再按新层级迁移。用于验证此路径的 `tests/integration/combustor_adapt.py --solver pressure --pdf --spray` 使用水滴与氢气反应流，覆盖自动重划和原生恢复。当前组合不支持热力学矩、环形多喷点、按粒数分布和温变液体物性。
+采用分层点喷嘴时，每一交换段对输运后的气相送入一次液滴库存差。各随机场共享此增量，保留相对均值的广延偏差。接受后再按新层级迁移。用于验证此路径的 `tests/integration/combustor_adapt.py --solver pressure --pdf --spray` 使用水滴与氢气反应流，覆盖自动重划和原生恢复。环形多喷点、按粒数分布和温变液体物性尚未接入此组合。
+
+四场可加 `--thermal --tab` 检查热力学矩和破碎。启用热力学矩时，确定性输运之后先对样本作一次有界投影。液滴从扣除 `C` 的载气热状态取样。同一叶格内所有液滴共享交换段的初态。四场接受相同的质量、动量、能量和蒸气增量，由新守恒量计算速度和动能。按单位体积保留四场仍未表示的 `B`，以各场新压力的平均值重建 `C`，不向总能另加热源。`--trace-stages` 的 `spray_moment` 逐分区报告受影响格数、交换次数、`C` 最大变化和 `B` 回读差。其量纲为 J/m³。该处理没有模拟每个随机场各自不同的液滴受热历程。
 
 对分层原生输出，`combustor_fields.py` 同时给出 `--spray-run`、`--exchange-run` 和 `--balance-from` 即可按两个存档时刻核对喷嘴、蒸发、壁面和逸出。分层 `spray.csv` 通道是累计值，按两个时刻之差计入。壁冲量按液相向外传递为正。
 

@@ -87,7 +87,7 @@ void GasHierarchy::pdf_stencil() {
   }
 }
 
-bool GasHierarchy::pdf_finish(double dt) {
+bool GasHierarchy::pdf_realize() {
   pdf.reset();
   int failed{};
   // Projection at the end of deterministic transport precedes a common
@@ -104,7 +104,11 @@ bool GasHierarchy::pdf_finish(double dt) {
     }
   }
   ax::ParallelDescriptor::ReduceIntMax(failed);
-  if(failed) return false;
+  return !failed;
+}
+
+bool GasHierarchy::pdf_finish(double dt) {
+  int failed{};
   if(finestLevel() && !average(3)) return false;
   for(int l=0;l<=finestLevel();++l) {
     fill(l,3,input.control.time_s+dt);
