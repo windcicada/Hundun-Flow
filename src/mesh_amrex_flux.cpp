@@ -91,13 +91,19 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   const std::size_t ns=width-5;
   int failure{};
   trial[lev]={};
+  double peak{};
+  if(input.amr.pressure) limits[lev]={};
   pass_counts[lev]={};
   const bool high=c.scheme==GasScheme::teno;
   for(ax::MFIter m(state);m.isValid();++m) {
     if(failure) break;
     MeshBlock view{};
     GasGrid grid{};
-    if(!decode(lev,s,m,view,grid)) {failure=1;break;}
+    if(!decode(lev,s,m,view,grid,input.amr.pressure && !input.amr.thermal_moment)) {failure=1;break;}
+    if(input.amr.pressure) {
+      peak=std::max(peak,block_rate(lev,m,view,grid));
+      if(!(clock.dt*peak<=1.)) {failure=1;break;}
+    }
     if(input.grid.transport) record_transport(lev,m,view,grid);
     const bool plate=input.amr.orifice.last!=0;
     if(plate && !wall_load(lev,m,view)) {failure=1;break;}
@@ -282,7 +288,12 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   }
   flux_seconds+=MPI_Wtime()-start;
   const auto t=MPI_Wtime();
-  ax::ParallelDescriptor::ReduceIntMax(failure);
+  if(input.amr.pressure) {
+    double check[]{peak,double(failure)};
+    ax::ParallelDescriptor::ReduceRealMax(check,2);
+    run.step.peak_cfl=std::max(run.step.peak_cfl,clock.dt*check[0]);
+    failure=check[1]!=0. || !(run.step.peak_cfl<=1.);
+  } else ax::ParallelDescriptor::ReduceIntMax(failure);
   reduction(t);
   if(!failure) for(int d=0;d<3;++d) if(domain.length(d)>1)
     level.flux[d].OverrideSync(*level.owner[d],g.periodicity());

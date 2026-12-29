@@ -43,13 +43,23 @@ bool GasHierarchy::pressure_state(bool initial) {
         if(initial || (l<finestLevel() && !active(i))) a(i,P::pressure)=q.primitive.pressure_pa;
         a(i,P::rho)=data(i,0);
         a(i,P::sound)=q.sound_speed;
+        a(i,P::eos)=q.primitive.pressure_pa;
+        a(i,P::gamma)=q.gamma;
+        a(i,P::temperature)=q.primitive.temperature_k;
+        // A recovered composition can differ after thermal closure.
+        // Decode these rare states again, including their composition.
+        for(std::size_t k=0;k<ns;++k)
+          if(q.primitive.fractions.data[k]!=data(i,5+int(k))/data(i,0)) {
+            a(i,P::temperature)=0.;
+            break;
+          }
         for(int d=0;d<3;++d) a(i,P::velocity+d)=data(i,1+d)/data(i,0);
       }
     }
   }
   ax::ParallelDescriptor::ReduceIntMax(failed);
   if(failed) return false;
-  pressure_halo(P::pressure,6);
+  pressure_halo(P::pressure,P::acceleration);
   if(!pressure_faces(0.,true)) return false;
   // For this collocated mesh subtract the interpolated cell acceleration
   // from the compact acceleration. Linear normal pressure is not diffused.
@@ -204,10 +214,9 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
     bool initial=true;
     const auto sweeps=step.pressure_updates,iterations=step.pressure_iterations;
     const auto evaluate=[&]()->Status {
-      step.peak_cfl=std::max(step.peak_cfl,dt*ceiling(1,clock.time_s));
-      if(!(step.peak_cfl<=1.)) return rejected;
-      if(!input.grid.transport)
-        for(int l=0;l<=finestLevel();++l) fill(l,1,clock.time_s);
+      // Test the full wave plus diffusion bound on the same decoded
+      // traces as the flux. No stage is accepted before the global check.
+      for(int l=0;l<=finestLevel();++l) fill(l,1,clock.time_s);
       if(!pressure_state(initial)) return rejected;
       initial=false;
       for(int l=0;l<=finestLevel();++l) if(!faces(l,1,false,clock)) return rejected;

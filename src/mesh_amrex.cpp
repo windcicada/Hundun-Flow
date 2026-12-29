@@ -174,7 +174,7 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
 #ifndef AMREX_USE_GPU
   if(input.amr.pressure) {
     level.projection.define(ba,dm,columns);
-    if(lev) level.projection.parents.define(ax::coarsen(ba,refRatio(0)),dm,6,1);
+    if(lev) level.projection.parents.define(ax::coarsen(ba,refRatio(0)),dm,LevelProjection::acceleration,1);
   }
   if(input.amr.orifice.last) {
     level.plate.define(input.amr,lev,Geom(lev));

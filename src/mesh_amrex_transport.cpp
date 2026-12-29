@@ -140,7 +140,8 @@ void GasHierarchy::prolong(unsigned s) {
 
 // Keep a compact halo around this block. A physical wall may cut the halo,
 // but decomposition seams and periodic images are ordinary neighbors.
-bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view,GasGrid& grid) {
+bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view,
+                          GasGrid& grid,bool cached) {
   const auto& g=Geom(lev);
   auto region=m.fabbox();
   for(int d=0;d<3;++d) if(!g.isPeriodic(d)) {
@@ -163,6 +164,10 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   if(input.amr.kapila) streams.resize(traces.size());
   if(multi_material || !bounds.empty()) material.resize(traces.size());
   if(input.amr.thermal_moment) balance_mass.resize(traces.size());
+  using P=LevelProjection;
+  const auto cache=cached?levels[lev].projection.field.const_array(m):ax::Array4<const double>{};
+  const auto same=cached && lev?levels[lev].support.const_array(m):ax::Array4<const int>{};
+  const auto near=ax::grow(m.validbox(),1);
   const bool virtual_cells=input.amr.thermal_moment && lev && levels[lev].support.isDefined();
   const auto support=virtual_cells?levels[lev].support.const_array(m):ax::Array4<const int>{};
   const auto coarse=virtual_cells?levels[lev].parents.const_array(m):ax::Array4<const double>{};
@@ -176,6 +181,18 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
         const auto beta=levels[lev].expansion.array(m);
         for(int j=0;j<2;++j) beta(it(),j)=streams[i].weight[j];
       }
+      continue;
+    }
+    // The pressure trace uses constant parent images. Interpolated fine
+    // ghosts instead need their own gas EOS, as does the far stencil.
+    if(cached && near.contains(it()) && (!lev || same(it())) && cache(it(),P::temperature)>0.) {
+      const auto j=it();
+      const double rho=data(j,0);
+      auto* y=ns?fractions.data()+ns*i:nullptr;
+      for(std::size_t k=0;k<ns;++k) y[k]=data(j,5+int(k))/rho;
+      traces[i]={rho,cache(j,P::eos),cache(j,P::temperature),
+                 {data(j,1)/rho,data(j,2)/rho,data(j,3)/rho},
+                 data(j,4),cache(j,P::sound),cache(j,P::gamma),{y,ns}};
       continue;
     }
     GasRecovery q{};
@@ -218,28 +235,35 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
          (!tr->wall_model || tr->sample_walls(input.gas,grid,traces.data()));
 }
 
-// Combine wave and diffusion rates in each cell before taking the maximum.
-double GasHierarchy::transport_rate(int lev,unsigned s) {
+double GasHierarchy::block_rate(int lev,const ax::MFIter& m,const MeshBlock& view,const GasGrid& grid) {
   auto& stats=limits[lev];
-  stats={};
   double max_rate{};
   const double invalid=std::numeric_limits<double>::infinity();
   const auto n=tuple(Geom(lev).Domain().size());
+  for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+    const auto k=view.offset(tuple(it()));
+    if(grid.solid(k)) continue;
+    const auto& q=traces[k];
+    const double wave=gas_rate(n,view.spacing,q.velocity,q.sound_speed);
+    double diffusion{};
+    if(grid.transport && !grid.transport->rate(grid,q,diffusion,k)) {max_rate=invalid;break;}
+    stats.acoustic=std::max(stats.acoustic,wave);
+    stats.diffusivity=std::max(stats.diffusivity,diffusion);
+    max_rate=std::max(max_rate,wave+diffusion);
+  }
+  return max_rate;
+}
+
+// Combine wave and diffusion rates in each cell before taking the maximum.
+double GasHierarchy::transport_rate(int lev,unsigned s) {
+  limits[lev]={};
+  double max_rate{};
+  const double invalid=std::numeric_limits<double>::infinity();
   for(ax::MFIter m(levels[lev].stage(s));m.isValid();++m) {
     GasGrid grid{};
     MeshBlock view{};
     if(!decode(lev,s,m,view,grid)) {max_rate=invalid;break;}
-    for(ax::BoxIterator it(m.validbox());it.ok();++it) {
-      const auto k=view.offset(tuple(it()));
-      if(grid.solid(k)) continue;
-      const auto& q=traces[k];
-      const double wave=gas_rate(n,view.spacing,q.velocity,q.sound_speed);
-      double diffusion{};
-      if(!grid.transport->rate(grid,q,diffusion,k)) {max_rate=invalid;break;}
-      stats.acoustic=std::max(stats.acoustic,wave);
-      stats.diffusivity=std::max(stats.diffusivity,diffusion);
-      max_rate=std::max(max_rate,wave+diffusion);
-    }
+    max_rate=std::max(max_rate,block_rate(lev,m,view,grid));
   }
   const double start=MPI_Wtime();
   ax::ParallelDescriptor::ReduceRealMax(max_rate);

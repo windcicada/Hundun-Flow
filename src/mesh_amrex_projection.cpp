@@ -120,7 +120,9 @@ bool GasHierarchy::pressure_faces(double h,bool physical) {
         const auto dx=g.CellSize(d);
         for(ax::BoxIterator it(ax::surroundingNodes(m.validbox(),d));it.ok();++it) {
           const auto& j=it();
-          if(!own(j)) continue;
+          // Matrix products take both copies of the same ordered pair
+        // directly from the halo. Real fluxes still have a single owner.
+        if(physical && !own(j)) continue;
           const auto i=j-e;
           if(!g.isPeriodic(d) && (j[d]==0 || j[d]==length)) {
             out(j,P::traction)=physical?a(j[d]?i:j,col):0.;
@@ -150,9 +152,9 @@ bool GasHierarchy::pressure_faces(double h,bool physical) {
     if(failed) return false;
   }
   for(int d=0;d<3;++d) if(Geom(0).Domain().length(d)>1) {
-    for(int l=0;l<=finestLevel();++l) {
+    if(physical) for(int l=0;l<=finestLevel();++l) {
       auto& lev=levels[l];
-      ax::MultiFab part(lev.projection.face[d],ax::make_alias,0,physical?P::slots:1);
+      ax::MultiFab part(lev.projection.face[d],ax::make_alias,0,P::slots);
       part.OverrideSync(*lev.owner[d],Geom(l).periodicity());
     }
     if(finestLevel()) {

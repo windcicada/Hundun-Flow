@@ -136,8 +136,8 @@ struct CutPlate {
 // Leaf-only pressure storage. The face bundle is independent of the
 // physical flux buffer, which must survive the last pressure correction.
 struct LevelProjection {
-  enum Cell { pressure, rho, sound, velocity, acceleration=velocity+3,
-              direction=acceleration+3, count };
+  enum Cell { pressure, rho, sound, velocity, eos=velocity+3, temperature, gamma,
+              acceleration, direction=acceleration+3, count };
   enum Row { storage, rhs, increment, residual, image, entries };
   enum Face { traction, speed, tau, slots };
   ax::MultiFab field,rows,parents,first,base,face[3];
@@ -357,8 +357,9 @@ class GasHierarchy final : public ax::AmrCore {
   void wall_balance(int lev,GasStage);
   void surface(unsigned group,int side,double area_time,const ax::Array4<const double>&,
                const ax::IntVect&,bool wall);
-  bool decode(int lev,unsigned stage,const ax::MFIter&,MeshBlock&,GasGrid&);
+  bool decode(int lev,unsigned stage,const ax::MFIter&,MeshBlock&,GasGrid&,bool cached=false);
   void prolong(unsigned stage);
+  double block_rate(int,const ax::MFIter&,const MeshBlock&,const GasGrid&);
   double transport_rate(int lev,unsigned stage);
   void record_transport(int lev,const ax::MFIter&,const MeshBlock&,const GasGrid&);
   std::string transport_rows(std::uint64_t step,double time) const;
