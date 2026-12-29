@@ -45,10 +45,21 @@ inline bool valid_spray_spec(const SpraySpec &s) {
         v.cone_half_angle_rad >= 1.5707963267948966 ||
         !std::isfinite(v.speed_m_per_s) || v.speed_m_per_s < 0 ||
         !std::isfinite(v.mass_flow_rate_kg_per_s) ||
-        v.mass_flow_rate_kg_per_s < 0 ||
-        !positive(v.represented_mass_per_parcel_kg) ||
-        !positive(v.droplet_diameter_m) || !positive(v.temperature_k))
-      return false;
+        v.mass_flow_rate_kg_per_s < 0 || !positive(v.temperature_k)) return false;
+    if (v.number_distribution) {
+      const auto &d=*v.number_distribution;
+      if (v.represented_mass_per_parcel_kg != 0. || v.droplet_diameter_m != 0. ||
+          !positive(d.multiplicity) || (!v.ring && (d.nearest || d.last_at_site)) ||
+          d.knots.size()<2 || d.knots.size()>remaining ||
+          d.knots.front().cdf!=0. || d.knots.back().cdf!=1. ||
+          !(d.knots.front().diameter_m>=0.)) return false;
+      remaining -= d.knots.size();
+      for (std::size_t k=1; k<d.knots.size(); ++k)
+        if (!(d.knots[k-1].cdf<d.knots[k].cdf &&
+              d.knots[k-1].diameter_m<d.knots[k].diameter_m &&
+              std::isfinite(d.knots[k].diameter_m))) return false;
+    } else if (!positive(v.represented_mass_per_parcel_kg) ||
+               !positive(v.droplet_diameter_m)) return false;
     if (v.ring) {
       const auto &r = *v.ring;
       if (!positive(r.radius_m)) return false;
@@ -85,9 +96,13 @@ template <class Writer> bool write_spray(Writer &w, const SpraySpec &s) {
   w.choice(s.breakup);
   // Zero was never a valid injector count. Prefix only the extended
   // payload, leaving point and filled-cone models byte compatible.
-  bool extended = false;
-  for (const auto &v : s.injectors) extended |= v.ring.has_value();
+  bool extended = false, numbered = false;
+  for (const auto &v : s.injectors) {
+    numbered |= v.number_distribution.has_value();
+    extended |= v.ring.has_value() || numbered;
+  }
   if (extended) w.u32(0);
+  if (numbered) w.u32(0); // a second sentinel adds number tables before site data
   w.u32(static_cast<std::uint32_t>(s.injectors.size()));
   for (const auto &v : s.injectors) {
     w.u64(v.id);
@@ -100,6 +115,15 @@ template <class Writer> bool write_spray(Writer &w, const SpraySpec &s) {
     w.real(v.droplet_diameter_m);
     w.real(v.temperature_k);
     if (!extended) continue;
+    if (numbered) {
+      if (v.number_distribution) {
+        const auto &d=*v.number_distribution;
+        w.u32(static_cast<std::uint32_t>(d.knots.size()));
+        w.real(d.multiplicity);
+        w.u32((d.nearest?1U:0U) | (d.last_at_site?2U:0U));
+        for (const auto &p:d.knots) { w.real(p.diameter_m); w.real(p.cdf); }
+      } else w.u32(0);
+    }
     if (!v.ring) { w.u32(0); continue; }
     const auto &r = *v.ring;
     w.u32(r.sites.empty() ? 1 : 2);
@@ -128,12 +152,15 @@ template <class Reader> bool read_spray(Reader &r, SpraySpec &s) {
       !r.real(s.relative_tolerance) || !r.choice(s.breakup) ||
       !r.u32(count)) return false;
   const bool extended = !count;
-  if ((extended && !r.u32(count)) || !count || count > 64)
+  if (extended && !r.u32(count)) return false;
+  const bool numbered = !count;
+  if ((numbered && !r.u32(count)) || !count || count > 64)
     return false;
   s.liquid_file = std::move(file);
   s.injectors.resize(count);
   for (auto &v : s.injectors) {
     v.ring.reset();
+    v.number_distribution.reset();
     if (!r.u64(v.id) || !r.real3(v.origin_m) || !r.real3(v.axis) ||
         !r.real(v.cone_half_angle_rad) || !r.real(v.speed_m_per_s) ||
         !r.real(v.mass_flow_rate_kg_per_s) ||
@@ -142,6 +169,18 @@ template <class Reader> bool read_spray(Reader &r, SpraySpec &s) {
       return false;
     if (!extended) continue;
     std::uint32_t kind{}, n{};
+    if (numbered) {
+      if (!r.u32(n) || n > kMaxWireBytes/16) return false;
+      if (n) {
+        auto &d=v.number_distribution.emplace();
+        std::uint32_t flags{};
+        if (!r.real(d.multiplicity) || !r.u32(flags) || flags>3U) return false;
+        d.nearest = (flags & 1U) != 0;
+        d.last_at_site = (flags & 2U) != 0;
+        d.knots.resize(n);
+        for (auto &p:d.knots) if (!r.real(p.diameter_m) || !r.real(p.cdf)) return false;
+      }
+    }
     if (!r.u32(kind) || kind > 2) return false;
     if (!kind) continue;
     auto &ring = v.ring.emplace();
@@ -184,6 +223,14 @@ template <class Hash> void hash_spray(Hash &h, const SpraySpec &s) {
           v.mass_flow_rate_kg_per_s, v.represented_mass_per_parcel_kg,
           v.droplet_diameter_m, v.temperature_k})
       h.real(x);
+    if (v.number_distribution) {
+      const auto &d=*v.number_distribution;
+      h.text("number_cdf_injector_v1");
+      h.real(d.multiplicity);
+      h.integer(d.nearest?1U:0U); h.integer(d.last_at_site?1U:0U);
+      h.integer(d.knots.size());
+      for (const auto &p:d.knots) { h.real(p.diameter_m); h.real(p.cdf); }
+    }
     if (v.ring) {
       const auto &r = *v.ring;
       h.text("spray-ring");

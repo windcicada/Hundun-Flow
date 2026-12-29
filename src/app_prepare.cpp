@@ -273,6 +273,17 @@ void write_common(const Setup& s,const Path& staging) {
     if(s.blocks)
       meta<<R"(,"breakup":)"<<quote(liquid.plan.breakup==SprayBreakupModel::tab?"tab":"none")
           <<R"(,"sampling":"cell","ownership":"wet_i_fast")";
+    bool first_number=true;
+    for(const auto& j:liquid.plan.injectors) if(j.number_distribution) {
+      const auto& d=*j.number_distribution;
+      meta<<(first_number?R"(,"number_distributions":[)":",")<<R"({"injector":)"<<j.id
+          <<R"(,"multiplicity":)"<<d.multiplicity<<R"(,"nodes":)"<<d.knots.size()
+          <<R"(,"site_law":)"<<quote(d.nearest?"nearest":"uniform")
+          <<R"(,"repeats":)"<<quote(d.last_at_site?"last_at_site":"independent")
+          <<R"(,"mass_flow_rate_kg_per_s":)"<<j.mass_flow_rate_kg_per_s<<'}';
+      first_number=false;
+    }
+    if(!first_number) meta<<']';
     bool first_ring=true;
     for(const auto& j:liquid.plan.injectors) if(j.ring) {
       const auto& r=*j.ring;

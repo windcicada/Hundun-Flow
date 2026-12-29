@@ -156,6 +156,10 @@ Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec
     return {StatusCode::allocation_failure, 10342};
   spray::detail::LiquidPropertyService liquid(&asset_.pack, 1);
   for (const auto &input : spec_.injectors) {
+    if (input.number_distribution) {
+      local_bytes_ += input.number_distribution->knots.capacity()*sizeof(SprayNumberSpec::Knot);
+      if (local_bytes_ > maximum_bytes_) return {StatusCode::allocation_failure,10342};
+    }
     spray::detail::ParcelLocation location{};
     if (!input.ring) {
       const spray::Vector3 position{input.origin_m.x, input.origin_m.y,
@@ -211,6 +215,26 @@ Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec
       status = injector->reserve(spec_.maximum_local_parcels);
     if (!status)
       return status;
+    if (input.number_distribution) {
+      namespace meter = spray::detail::meter;
+      const auto &d=*input.number_distribution;
+      const std::size_t sites=input.ring ?
+          (input.ring->sites.empty()?input.ring->count:input.ring->sites.size()) : 1;
+      const auto bytes=d.knots.size()*sizeof(meter::Knot) +
+          spec_.maximum_local_parcels*sizeof(meter::Sample) +
+          (d.last_at_site ? sites*sizeof(meter::Workspace::Bin) : 0);
+      if (bytes > maximum_bytes_ - local_bytes_) return {StatusCode::allocation_failure,10342};
+      std::vector<meter::Knot> table;
+      table.reserve(d.knots.size());
+      for (const auto &p:d.knots) table.push_back({p.diameter_m,p.cdf});
+      meter::Spec law{sites,d.multiplicity,properties.properties.density_kg_per_m3};
+      if (d.nearest) law.sites=meter::SiteLaw::nearest;
+      if (d.last_at_site) law.repeats=meter::RepeatLaw::last_at_site;
+      status=injector->configure_number(law,std::move(table));
+      if (!status) return status;
+      local_bytes_ += injector->sampling_bytes();
+      if (local_bytes_ > maximum_bytes_) return {StatusCode::allocation_failure,10342};
+    }
     injector_views_.push_back(injector.get());
     injectors_.push_back(std::move(injector));
   }

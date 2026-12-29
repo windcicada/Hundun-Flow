@@ -10,7 +10,7 @@ import combustor_block_diffusion as duct
 from combustor_spray import wall_case, collect
 
 
-def generate(work, mechanism, solver, single=False):
+def generate(work, mechanism, solver, single=False, number=False):
     duct.generate(work, mechanism, "gri30", single, hot=True)
     path = work / "input.json"
     case = json.loads(path.read_bytes())
@@ -32,6 +32,11 @@ def generate(work, mechanism, solver, single=False):
         origin_m=start, axis=normal, cone_half_angle_rad=.13,
         mass_flow_rate_kg_per_s=8.e-5, represented_mass_per_parcel_kg=3.1e-13,
         ring=dict(reference=[.6, .8, 0.], radius_m=2.2e-4, count=37))
+    if number:
+        j = spray["injectors"][0]
+        del j["droplet_diameter_m"], j["represented_mass_per_parcel_kg"]
+        j["number_distribution"] = dict(multiplicity=1.5,
+                                        cdf_m=[[0., 0.], [6.e-6, .05], [8.e-6, .5], [1.e-5, 1.]])
     path.write_text(json.dumps(case, indent=2)+"\n", encoding="utf-8")
 
 
@@ -59,6 +64,13 @@ def check(case, run):
 
     first, last = load(1), load(2)
     assert first.keys() < last.keys()
+    assert abs(b["injection_defect_kg"]) < 1.e-24
+    feed = s["injectors"]["7"]
+    if feed["parcel_kg"] is None:
+        assert feed["released"] == len(last) and s["residual_kg"] <= 0.
+        assert all(float(p["multiplicity"]) == 1.5 for p in last.values())
+        assert len({p["diameter_m"] for p in first.values()}) > 1
+        assert abs(feed["injected_kg"] - b["totals"]["injection"]["kg"]) < 1.e-24
     assert all(d["rank"] == "0" and last[key]["rank"] == "1" for key, d in first.items())
     assert all(last[key]["rank"] == "0" for key in last.keys() - first.keys())
     for key, drop in last.items():
@@ -76,11 +88,12 @@ if __name__ == "__main__":
     init.add_argument("mechanism", type=Path)
     init.add_argument("solver", choices=["density", "pressure"])
     init.add_argument("--single", action="store_true")
+    init.add_argument("--number", action="store_true", help="fixed multiplicity and a number CDF")
     verify = sub.add_parser("check")
     verify.add_argument("case", type=Path)
     verify.add_argument("run", type=Path)
     args = cli.parse_args()
     if args.command == "generate":
-        generate(args.work, args.mechanism, args.solver, args.single)
+        generate(args.work, args.mechanism, args.solver, args.single, args.number)
     else:
         check(args.case, args.run)

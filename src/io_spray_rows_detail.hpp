@@ -40,8 +40,10 @@ class SprayTables final : public spray::Observer {
 
   void injector(const spray::InjectorSample& s) override {
     feeds_ << step_ << ',' << time_ << ',' << s.id << ',' << s.next_ordinal
-           << ',' << s.mass_per_parcel_kg << ',' << s.mass_flow_kg_per_s
-           << ',' << double(s.next_ordinal)*s.mass_per_parcel_kg
+           << ',';
+    if (!s.by_number) feeds_ << s.mass_per_parcel_kg;
+    feeds_ << ',' << s.mass_flow_kg_per_s
+           << ',' << (s.by_number ? s.delivered_kg : double(s.next_ordinal)*s.mass_per_parcel_kg)
            << ',' << s.residual_mass_kg << '\n';
   }
 

@@ -47,6 +47,7 @@ inline spray::detail::InjectorSpec make_injector(
                               input.droplet_diameter_m *
                               input.droplet_diameter_m;
   injection.temperature_k = input.temperature_k;
+  injection.by_number = input.number_distribution.has_value();
   injection.liquid_material_fingerprint = material;
   injection.owner_global_cell = cell;
   return injection;

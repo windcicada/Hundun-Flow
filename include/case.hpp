@@ -207,6 +207,14 @@ struct SprayRingSpec {
   std::vector<SprayInjectionSite> sites;
 };
 
+struct SprayNumberSpec {
+  struct Knot { double diameter_m{}, cdf{}; };
+  double multiplicity{};
+  std::vector<Knot> knots;
+  bool nearest{};     // choose the nearest integer site instead of equal bins
+  bool last_at_site{};
+};
+
 struct SprayInjectionSpec {
   std::uint64_t id{};
   Real3 origin_m{};
@@ -218,6 +226,7 @@ struct SprayInjectionSpec {
   double droplet_diameter_m{};
   double temperature_k{};
   std::optional<SprayRingSpec> ring;
+  std::optional<SprayNumberSpec> number_distribution;
 };
 
 enum class SprayBreakupModel : std::uint8_t { none, tab, stochastic_sgs };

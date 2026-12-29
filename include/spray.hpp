@@ -89,6 +89,8 @@ struct InjectorSample {
   double mass_per_parcel_kg{};
   double mass_flow_kg_per_s{};
   double residual_mass_kg{};
+  bool by_number{};
+  double delivered_kg{};
 };
 
 // Integrated over the last accepted step on this partition. Positive

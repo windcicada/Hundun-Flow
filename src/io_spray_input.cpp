@@ -156,6 +156,8 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
   check(input.fixed || s.axes_digest.empty(),"AMReX requires a uniform base mesh");
   material(yyjson_obj_get(root,"liquid"),s,input,staging,gas);
   check(valid_spray_spec(plan),"invalid injector parameters or integration controls");
+  for(const auto& j:plan.injectors) if(j.number_distribution)
+    check(input.fixed,"number_distribution requires spray.grid=fixed");
   for(const auto& j:plan.injectors) if(j.ring) {
     check(input.fixed,"ring injection requires spray.grid=fixed");
     const auto points=spray_sites(j);
@@ -194,10 +196,21 @@ void write_spray_input(std::ostream& out,const Setup& s) {
     triple(out,j.axis);
     out<<R"(,"cone_half_angle_rad":)"<<j.cone_half_angle_rad
        <<R"(,"speed_m_per_s":)"<<j.speed_m_per_s
-       <<R"(,"mass_flow_rate_kg_per_s":)"<<j.mass_flow_rate_kg_per_s
-       <<R"(,"represented_mass_per_parcel_kg":)"<<j.represented_mass_per_parcel_kg
-       <<R"(,"droplet_diameter_m":)"<<j.droplet_diameter_m
-       <<R"(,"temperature_k":)"<<j.temperature_k;
+       <<R"(,"mass_flow_rate_kg_per_s":)"<<j.mass_flow_rate_kg_per_s;
+    if (j.number_distribution) {
+      const auto& d=*j.number_distribution;
+      out<<R"(,"number_distribution":{"multiplicity":)"<<d.multiplicity
+         <<R"(,"site_law":)"<<quote(d.nearest?"nearest":"uniform")
+         <<R"(,"repeats":)"<<quote(d.last_at_site?"last_at_site":"independent")
+         <<R"(,"cdf_m":[)";
+      for(std::size_t k=0;k<d.knots.size();++k)
+        out<<(k?",[":"[")<<d.knots[k].diameter_m<<','<<d.knots[k].cdf<<']';
+      out<<"]}";
+    } else {
+      out<<R"(,"represented_mass_per_parcel_kg":)"<<j.represented_mass_per_parcel_kg
+         <<R"(,"droplet_diameter_m":)"<<j.droplet_diameter_m;
+    }
+    out<<R"(,"temperature_k":)"<<j.temperature_k;
     if(j.ring) {
       const auto& r=*j.ring;
       out<<R"(,"ring":{"radius_m":)"<<r.radius_m;

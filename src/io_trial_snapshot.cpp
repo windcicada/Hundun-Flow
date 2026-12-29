@@ -86,7 +86,8 @@ Status detail::ProductSpray::observe(spray::Observer& sink) const {
     const auto& spec = injector->configured_spec();
     const auto state = injector->committed_state();
     sink.injector({spec.injector_id, state.next_ordinal, spec.represented_mass_per_parcel_kg,
-                   spec.mass_flow_rate_kg_per_s, state.residual_mass_kg});
+                   spec.mass_flow_rate_kg_per_s, state.residual_mass_kg,
+                   spec.by_number, state.delivered_kg});
   }
   return {};
 }

@@ -207,9 +207,10 @@ def spray_balance(run, first, last, before, after, phase):
                 vapor_defect_kg=sums["gas"]["kg"] - phase)
 
 
-def spray_inventory(run, step, time, expected_injectors, ranks=None):
+def spray_inventory(run, step, time, expected_injectors, ranks=None, number_distributions=()):
     """Read native accepted-state tables, even if the plotted grid was repartitioned."""
     feeds = {}
+    sampled = {str(d["injector"]): d for d in number_distributions}
     liquid = heat = kinetic = 0.
     momentum = [0., 0., 0.]
     count = 0
@@ -226,12 +227,24 @@ def spray_inventory(run, step, time, expected_injectors, ranks=None):
                         not math.isclose(float(row["time_s"]), time, rel_tol=5e-14)):
                     raise ValueError("duplicate injector or different output time")
                 feeds[tag] = {"released": int(row["next_ordinal"])}
-                for key in ("parcel_kg", "mass_flow_kg_s", "injected_kg", "residual_kg"):
-                    feeds[tag][key] = float(row[key])
                 feed = feeds[tag]
-                if (not 0. <= feed["residual_kg"] < feed["parcel_kg"] or
-                        not math.isclose(feed["injected_kg"], feed["parcel_kg"] * feed["released"])):
-                    raise ValueError("inconsistent parcel counter")
+                for key in ("mass_flow_kg_s", "injected_kg", "residual_kg"):
+                    feed[key] = float(row[key])
+                if tag in sampled:
+                    feed.update(parcel_kg=None, multiplicity=sampled[tag]["multiplicity"])
+                    q = sampled[tag]["mass_flow_rate_kg_per_s"]
+                    # Negative demand minus delivery means prepaid mass.
+                    m, debt = feed["injected_kg"], feed["residual_kg"]
+                    if (row["parcel_kg"] or feed["mass_flow_kg_s"] != q or
+                            not math.isfinite(m) or not 0 <= -debt <= m or
+                            feed["released"] < 0 or (feed["released"] == 0) != (m == 0) or
+                            abs(math.fsum((m, debt, -time*q))) > 1.e-10*max(m, time*q)):
+                        raise ValueError("inconsistent number-distribution delivery")
+                else:
+                    feed["parcel_kg"] = float(row["parcel_kg"])
+                    if (not 0. <= feed["residual_kg"] < feed["parcel_kg"] or
+                            not math.isclose(feed["injected_kg"], feed["parcel_kg"] * feed["released"])):
+                        raise ValueError("inconsistent parcel counter")
         with (run / f"drops{step}_{rank}.csv").open(encoding="ascii") as f:
             for row in csv.DictReader(f):
                 mass = float(row["mass_kg"]) * float(row["multiplicity"])
@@ -244,7 +257,7 @@ def spray_inventory(run, step, time, expected_injectors, ranks=None):
                     u = float(row[component + "_m_s"])
                     momentum[i] += mass * u
                     kinetic += .5 * mass * u * u
-    if len(feeds) != expected_injectors:
+    if len(feeds) != expected_injectors or not sampled.keys() <= feeds.keys():
         raise ValueError("incomplete injector set")
     summary = dict(injectors=feeds, partitions=len(pieces), parcels=count,
                    injected_kg=math.fsum(v["injected_kg"] for v in feeds.values()),
@@ -674,7 +687,9 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
         if "spray" not in meta:
             raise ValueError("no liquid in this case")
         ranks = len(paths) if meta.get("field_output") == "visit" or meta["solver"] == "pressure" else None
-        spray = summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"], ranks)
+        numbered = meta["spray"].get("number_distributions", ())
+        spray = summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"],
+                                                   ranks, numbered)
         if balance_from is not None and "last_step_exchange" in spray:
             source = spray_run if balance_run is None else balance_run
             if balance_from == 0 and "initial_inventory" in summary:
@@ -685,7 +700,7 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
                               kinetic_j=0., injected_kg=0.)
             else:
                 before = spray_inventory(source, balance_from, earlier["time_s"],
-                                         meta["spray"]["injectors"], ranks)
+                                         meta["spray"]["injectors"], ranks, numbered)
             phase = summary["exchange"]["vapor"]["transfer_kg"]
             spray["balance"] = spray_balance(spray_run, balance_from + 1, n, before, spray, phase)
     if ports_run is not None:
