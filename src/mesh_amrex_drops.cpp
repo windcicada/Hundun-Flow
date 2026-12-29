@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
+#include "spray_events_detail.hpp"
 #include <AMReX_ParallelDescriptor.H>
 #include <algorithm>
 #include <climits>
@@ -16,6 +17,54 @@ bool agreed(int failed) {
   ax::ParallelDescriptor::ReduceIntMax(failed);
   return !failed;
 }
+
+// Select the same coarse window as the gas boundary, at the first
+// contact point. A tangential trajectory can leave a window within dt.
+class Exterior final : public spray::detail::ParcelEventGeometryProvider {
+ public:
+  explicit Exterior(const GasHierarchy& grid): hierarchy(grid) {}
+  spray::detail::ParcelEventQueryReport query(
+      const spray::SprayParcelState& a,const spray::SprayParcelState& b,
+      double t0,double t1,spray::detail::ParcelPass,portable::Revision rev) const noexcept override {
+    using namespace spray::detail;
+    ParcelEventQueryReport out;
+    out.revision=rev;
+    const auto& g=hierarchy.Geom(0);
+    for(int d=0;d<3;++d) {
+      if(g.isPeriodic(d)) continue;
+      const double start=a.position_m[d],end=b.position_m[d];
+      const bool high=end>start;
+      const double stop=high?g.ProbHi(d):g.ProbLo(d);
+      if(start==end || (high?end<stop:end>stop)) continue;
+      const double f=std::clamp((stop-start)/(end-start),0.,1.);
+      const unsigned side=2*d+unsigned(high);
+      auto& e=out.events[out.count++];
+      e.elapsed_time_s=f==1.?t1:t0+f*(t1-t0);
+      e.identity=side;
+      e.has_contact_position=true;
+      ax::IntVect owner;
+      for(int j=0;j<3;++j) {
+        const double p=j==d?stop:a.position_m[j]+f*(b.position_m[j]-a.position_m[j]);
+        e.contact_position_m[j]=p;
+        double u=p-g.ProbLo(j);
+        if(g.isPeriodic(j)) {
+          const double length=g.ProbHi(j)-g.ProbLo(j);
+          u-=length*std::floor(u/length);
+        }
+        const double cell=u/g.CellSize(j);
+        if(!std::isfinite(cell)) return {};
+        owner[j]=int(std::clamp(cell,0.,double(g.Domain().bigEnd(j))));
+      }
+      const auto& port=hierarchy.external_port(0,side,owner);
+      e.kind=gas_wall(port.kind)?ParcelEventKind::wall_collision:ParcelEventKind::physical_outlet;
+      e.wall_normal[d]=high?-1.:1.;
+    }
+    out.available=true;
+    return out;
+  }
+ private:
+  const GasHierarchy& hierarchy;
+};
 }
 
 // Finest valid box wins. A fixed observer may sit on the high boundary;
@@ -101,7 +150,7 @@ bool GasHierarchy::spray_start() {
   return agreed(failed) && relocate(spray);
 }
 
-bool GasHierarchy::land(GasDrop parcel) {
+bool GasHierarchy::land(GasDrop parcel,bool tracked) {
   auto& p=parcel.state;
   const auto& g=Geom(0);
   for(int d=0;d<3;++d) {
@@ -110,6 +159,10 @@ bool GasHierarchy::land(GasDrop parcel) {
     if(x>=lo && x<hi) continue;
     if(g.isPeriodic(d)) {
       x+=x<lo?hi-lo:lo-hi;
+    } else if(tracked) {
+      // The event driver already integrated the remaining interval.
+      // An exactly timed contact on the high wall needs an interior owner.
+      if(x!=hi || p.velocity_m_per_s[d]>0.) return false;
     } else if(gas_wall(input.grid.ports[2*d+(x>=hi)].kind)) {
       x=2.*(x<lo?lo:hi)-x;
       p.velocity_m_per_s[d]*=-1.;
@@ -146,6 +199,9 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
   std::vector<Source> pending;
   pending.reserve(spray.parcels.size()+cfg.jet.count);
   DropResult result{};
+  const Exterior boundary(*this);
+  for(const auto& p:input.patches)
+    if(input.grid.ports[p.side].kind==GasPortKind::no_slip) result.geometry=&boundary;
   result.active.reserve(2);
   const auto sample=[&](const GasDrop& p,bool injected) {
     const auto where=locate(p);
@@ -164,7 +220,12 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
     if(!advance_drop(input,p,u,gas,elapsed,step,pure_vapor,result)) return false;
     for(int d=0;d<3;++d)
       if(std::abs(result.reach[d])>cfg.cfl*g.CellSize(d)) return false;
-    for(const auto& child:result.active) if(!land(child)) return false;
+    for(const auto& child:result.active) if(!land(child,result.geometry!=nullptr)) return false;
+    if(result.geometry) {
+      add(flight[Pool::escaped],result.escaped);
+      add(flight[Pool::wall],result.wall);
+      flight.departed+=result.departed;
+    }
     ++flight.processed;
     if(!cfg.film) {
       flight.split+=result.active.size()==2;

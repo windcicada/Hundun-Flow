@@ -12,7 +12,7 @@ namespace {
 using namespace spray::detail;
 
 // One immutable carrier per flight. The mesh supplies the finest gas at
-// departure, then handles wall, periodic and outlet crossings in land().
+// departure, and can supply its physical boundary to the event driver.
 // This sampler does not gather neighbours or apply any gas source.
 struct CellSample final : ParcelGasStateProvider, ParcelEventGeometryProvider {
   ParcelGasSample gas;
@@ -52,7 +52,7 @@ class FilmCell {
   spray::detail::FixedAsParcelIntervalProvider interval;
   spray::detail::FixedTabEvolutionProvider tab;
   spray::detail::FixedTabEventBreakupProvider breakup;
-  struct Flight { GasDrop value; double start, duration; };
+  struct Flight { GasDrop value; double start, duration; std::array<double,3> path{}; };
   std::vector<Flight> jobs;
   std::size_t segments;
   double maximum, minimum, tolerance;
@@ -86,7 +86,7 @@ bool advance_cell_film(FilmCell& lane, const GasCase& c, const GasDrop& drop,
   spray::detail::ParcelEventsInput input;
   input.revision = rev;
   input.interval = &lane.interval;
-  input.geometry = &sample;
+  input.geometry = out.geometry ? out.geometry : &sample;
   input.minimum_substep_s = lane.minimum;
   input.relative_tolerance = lane.tolerance;
   if (plan.tab) {
@@ -104,19 +104,36 @@ bool advance_cell_film(FilmCell& lane, const GasCase& c, const GasDrop& drop,
     input.duration_s = job.duration;
     input.initial_substep_s = std::min(lane.maximum, job.duration);
     const auto result = spray::detail::integrate_parcel_events(input);
-    if (!result.available || result.physical_outlet ||
-        result.parent_removed != (result.complete_evaporation || result.breakup_requested))
+    if (!result.available ||
+        result.parent_removed != (result.complete_evaporation || result.breakup_requested ||
+                                  result.physical_outlet))
       return false;
     if (plan.tab) {
       if (result.segment_count > lane.segments - out.segments) return false;
       out.segments += result.segment_count;
     }
+    // A reflection can bring the endpoint arbitrarily close to its start.
+    // Retain the travel to the wall in the flight CFL, including ancestors.
+    auto path=job.path;
     for (int d=0; d<3; ++d) {
-      const double dx = result.parcel.position_m[d] - drop.state.position_m[d];
-      if (!std::isfinite(dx)) return false;
-      out.reach[d] = std::max(out.reach[d], std::abs(dx));
+      double x=out.geometry ? job.value.state.position_m[d] : drop.state.position_m[d];
+      for(std::size_t j=0;out.geometry && j<result.event_count;++j) {
+        const auto& e=result.events[j];
+        if(!e.applied || e.kind!=spray::detail::ParcelEventKind::wall_collision) continue;
+        path[d]+=std::abs(e.contact_position_m[d]-x);
+        x=e.contact_position_m[d];
+      }
+      path[d]+=std::abs(result.parcel.position_m[d]-x);
+      if (!std::isfinite(path[d])) return false;
+      out.reach[d]=std::max(out.reach[d],path[d]);
+      out.wall[d+1]-=result.wall_exchange.momentum_kg_m_per_s[d];
     }
-    if (result.breakup_requested) {
+    if (result.physical_outlet) {
+      const auto exit=plan.totals({result.parcel,result.auxiliary.tab_deformation,
+                                   result.auxiliary.tab_deformation_rate_per_s,job.value.generation});
+      for(int j=0;j<5;++j) out.escaped[j]+=exit[j];
+      ++out.departed;
+    } else if (result.breakup_requested) {
       const auto& family = result.children;
       if (!plan.tab || !family.available || family.child_count != 2 ||
           pending.size() + out.active.size() + family.child_count > plan.capacity ||
@@ -127,7 +144,7 @@ bool advance_cell_film(FilmCell& lane, const GasCase& c, const GasDrop& drop,
         const GasDrop child{family.children[j], 0., 0., job.value.generation+1};
         if (result.children_remaining_duration_s > 0.)
           pending.push_back({child, job.start + result.advanced_duration_s,
-                             result.children_remaining_duration_s});
+                             result.children_remaining_duration_s, out.geometry ? path : job.path});
         else
           out.active.push_back(child);
       }

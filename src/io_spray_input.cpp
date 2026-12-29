@@ -175,7 +175,8 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
       [](const auto& f){return f.perforated;});
   // The hierarchy owns particle location, source deposition and restart
   // for both integrators. Native fixed pressure cases keep their old grid.
-  input.fixed=s.blocks || (s.pressure_based && !s.layer_pressure) || perforated ||
+  const bool aperture_layer=perforated && (s.layer_pressure || grid=="amr");
+  input.fixed=s.blocks || (s.pressure_based && !s.layer_pressure) || (perforated && !aperture_layer) ||
               !s.marker_digest.empty() || grid=="fixed";
   check(!input.fixed || grid!="amr","selected mesh requires fixed spray");
   if(input.fixed && (s.blocks || !s.pressure_based || grid))
@@ -187,6 +188,8 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
          (!input.fixed && *model=="single_component")),"unsupported evaporation model");
     input.evaporation=*model;
   }
+  check(!aperture_layer || input.evaporation=="abramzon_sirignano",
+        "AMR wall apertures require abramzon_sirignano for parcel contact times");
   auto& plan=input.plan;
   if(yyjson_obj_get(root,"breakup")) {
     const auto mode=string_value(root,"breakup");

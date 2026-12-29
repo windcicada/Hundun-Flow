@@ -981,7 +981,9 @@ mpiexec -n 2 /path/to/hundun start demo/density
 }
 ```
 
-用 `combustor_mesh.py` 或 `combustor_run.py` 读取带区号的网格。直接给矩形窗口时，用 `patches` 代替 `zones`，每个窗口提供 `lo_m`、`hi_m`、`state`，同一组孔用相同的正整数 `zone`。只将同组流量在露出的孔口之间分配一次。流体标记为 0 的固体遮挡既不接受供气，也不算外侧湿壁。当前组合支持压力基固定网格、密度基固定网格和均匀底网格的同步 AMR 气相求解。带喷雾时，穿孔端板采用固定网格。气相供给和液滴跟踪共享孔口在全局网格中的位置。颗粒逆流穿过供气孔时计入液体离域量，撞到孔间实壁时镜面反射并计入壁面冲量。表中 `outlet` 汇总所有开放边界的液滴逸出，包括逆流离开供气孔。液滴去向不改变规定的气体流率。示例见[穿孔端板与跨区喷雾](../tests/integration/combustor_panel.py)。分层喷雾、内部供气面与外壁穿孔的联合使用未覆盖。
+用 `combustor_mesh.py` 或 `combustor_run.py` 读取带区号的网格。直接给矩形窗口时，用 `patches` 代替 `zones`，每个窗口提供 `lo_m`、`hi_m`、`state`，同一组孔用相同的正整数 `zone`。只将同组流量在露出的孔口之间分配一次。流体标记为 0 的固体遮挡既不接受供气，也不算外侧湿壁。当前组合支持压力基固定网格、密度基固定网格和均匀底网格的同步 AMR 气相求解。固定网格和 CPU 分层都可以在带孔端板上跟踪液滴。气相供给和液滴跟踪共享孔口在全局网格中的位置。颗粒逆流穿过供气孔时计入液体离域量，撞到孔间实壁时镜面反射并计入壁面冲量。表中 `outlet` 汇总所有开放边界的液滴逸出，包括逆流离开供气孔。液滴去向不改变规定的气体流率。示例见[穿孔端板与跨区喷雾](../tests/integration/combustor_panel.py)。
+
+在没有内部实体的 CPU 层级上，指定 `spray.grid="amr"`、`evaporation="abramzon_sirignano"` 和外壁定质量孔口。孔口范围按接触位置所在的父面判断。液滴逆流穿孔时停止气液交换。撞到绝热静壁时继续积分剩余时间，使用出发叶格的气态。`spray.csv` 中 `escaped` 为实际离域库存，`wall_impulse` 为壁面对液滴的冲量，二者都不属于 `to_gas`。见[斜穿孔缘与反弹的双端短测及压力基恢复例](../tests/integration/combustor_impact.py)。内置简化蒸发律不提供事件积分。
 
 在 `material.json` 中检查该侧的 `area_m2 = inlet_area_m2 + wall_area_m2`。在 `ports.csv` 和 `port_exchange.csv` 中，窗口 0 是孔间壁，其余行是各孔。读取 `--wall-heat` 时，静止壁的热流取窗口 0 的能量通量。整侧导热还包含孔口的贡献。AMR 读回用原生输出目录的通量表，投影结果只提供场值。
 

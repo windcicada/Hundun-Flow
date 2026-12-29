@@ -339,7 +339,7 @@ class GasHierarchy final : public ax::AmrCore {
   bool relocate(DropState&);
   bool spray_start();
   bool spray_trial(double dt,std::uint64_t step);
-  bool land(GasDrop);
+  bool land(GasDrop,bool tracked);
   bool spray_read(const std::filesystem::path&,int,std::uint64_t,double);
   void observe_spray(spray::Observer&) const;
   std::string spray_archive(std::uint64_t step,double time) const;

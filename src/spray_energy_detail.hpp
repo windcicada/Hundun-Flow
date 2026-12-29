@@ -13,7 +13,7 @@
 
 struct yyjson_val;
 namespace hundun { struct SpraySpec; }
-namespace hundun::spray::detail { struct LiquidAsset; }
+namespace hundun::spray::detail { struct LiquidAsset; class ParcelEventGeometryProvider; }
 
 namespace hundun::detail {
 struct GasCase;
@@ -58,7 +58,9 @@ struct GasSpray {
 struct DropResult {
   // Capacity is retained across all origins of a trial.
   std::vector<GasDrop> active;
-  DropBalance gas{};
+  const spray::detail::ParcelEventGeometryProvider* geometry{};
+  DropBalance gas{},escaped{},wall{}; // wall impulse is into the liquid
+  std::size_t departed{};
   double reach[3]{};
   // These accumulate over one trial, and are discarded on retry.
   std::size_t segments{}, evaporated{};

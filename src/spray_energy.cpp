@@ -142,8 +142,14 @@ bool advance_drop(GasCase& c,const GasDrop& parcel,const GasConserved& carrier,
                   std::vector<double>& pure,DropResult& out) {
   const auto& plan=c.amr.spray;
   if(plan.film) {
+    out.escaped={};
+    out.wall={};
+    out.departed=0;
     if(!advance_cell_film(*plan.film,c,parcel,state,dt,step,out)) return false;
-    DropBalance after{};
+    // The escaping inventory and the impulse given to the wall did not
+    // enter the gas. Count each at its time of contact, before deposition.
+    DropBalance after=out.escaped;
+    for(int d=1;d<=3;++d) after[d]-=out.wall[d];
     for(const auto& item:out.active) {
       const auto terms=plan.totals(item);
       for(int b=0;b<5;++b) after[b]+=terms[b];

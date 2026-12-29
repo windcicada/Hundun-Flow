@@ -33,7 +33,8 @@ bool supported_surface(const GasCase& c) {
     const auto& host=c.grid.ports[p.side];
     if(host.kind==GasPortKind::no_slip) {
       if(p.port.kind!=GasPortKind::mass_flux_inlet || host.wall_temperature ||
-         c.amr.thermal_moment || c.amr.pdf.fields || c.amr.spray.vapor>=0) return false;
+         c.amr.thermal_moment || c.amr.pdf.fields ||
+         (c.amr.spray.vapor>=0 && !c.amr.spray.film)) return false;
     } else if((p.port.kind!=GasPortKind::characteristic && p.port.kind!=GasPortKind::mass_flux_inlet) ||
               host.kind!=p.port.kind) return false;
     for(const auto& q:c.patches) {
