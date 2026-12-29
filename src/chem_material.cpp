@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #endif
 
@@ -63,6 +65,33 @@ struct GasMechanism::Model {
   std::unique_ptr<chemistry::CanteraBackend> backend;
   std::vector<std::size_t> map;
   std::vector<double> mass,diffusion,rates;
+
+  // Per mechanism and workspace. Only the constant-Schmidt query has
+  // no ordered diffusion vector to restore. Bound storage for large gases.
+  struct Transport {
+    double pressure{},temperature{},density{};
+    MolecularTransportState values{};
+  };
+  std::vector<Transport> states;
+  std::vector<double> fractions;
+
+  void reserve_transport(std::size_t independent) {
+    std::size_t slots=512;
+    while(slots && independent>32768/slots) slots/=2;
+    states.resize(slots);
+    fractions.resize(independent*slots);
+  }
+
+  std::size_t slot(double p,double t) const noexcept {
+    std::uint64_t a{},b{};
+    static_assert(sizeof(a)==sizeof(p));
+    std::memcpy(&a,&p,sizeof(a));
+    std::memcpy(&b,&t,sizeof(b));
+    // Preserve the low bits of nearly equal pressures as well as their
+    // exponents. Collisions only displace a slot, never identify states.
+    const auto bits=a*0x9e3779b97f4a7c15ULL+b*0xbf58476d1ce4e5b9ULL;
+    return (bits>>55)&(states.size()-1);
+  }
 
   void expand(Span<const double> y,double* target) const noexcept {
     double sum{};
@@ -170,6 +199,7 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
       if(i!=cfg.dependent) m->map.push_back(i);
     }
     m->map.push_back(cfg.dependent);
+    m->reserve_transport(n-1);
     weights_.resize(n);
     diffusivities_.resize(n);
     names_.resize(n);
@@ -219,6 +249,17 @@ Status GasMechanism::evaluate(double p,double t,Span<const double> y,
   auto& m=*model_;
   const auto n=weights_.size();
   portable::GasSample sample;
+  const bool reuse=!with_diffusion && !m.states.empty();
+  const auto index=reuse?m.slot(p,t):0;
+  if(reuse) {
+    const auto& entry=m.states[index];
+    if(entry.density>0. && entry.pressure==p && entry.temperature==t &&
+       std::memcmp(m.fractions.data()+index*y.size,y.data,y.size*sizeof(double))==0) {
+      out=entry.values;
+      density=entry.density;
+      return {};
+    }
+  }
   if (with_diffusion) {
     const auto status=phase_view().sample_diffusion(p,t,y,{m.mass.data(),n},
         {m.diffusion.data(),n},{diffusivities_.data(),n},sample);
@@ -230,6 +271,10 @@ Status GasMechanism::evaluate(double p,double t,Span<const double> y,
   }
   out={sample.viscosity_pa_s,sample.conductivity_w_per_m_k};
   density=sample.density_kg_per_m3;
+  if(reuse) {
+    std::copy_n(y.data,y.size,m.fractions.data()+index*y.size);
+    m.states[index]={p,t,density,out};
+  }
   return {};
 }
 Status GasMechanism::production(double p,double t,Span<const double> y,double* rate) const noexcept {
