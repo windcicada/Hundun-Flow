@@ -118,7 +118,7 @@ bool prepare_storage(CoastBlock& a,FlowWork& work) {
   return refresh_storage(a,work,false);
 }
 
-bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
+bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit,bool trace) {
   const int n=a.n;
   const auto* flag=a.i("imbflag");
   const auto *old=a.f("pold");
@@ -162,7 +162,10 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
       return factor;
     };
     PdfEnthalpy<7,4>::Transfer transfer{};
-    auto* budget=a.conservative_pdf && (pending || commit) ? &transfer : nullptr;
+    // A pressure predictor can exhaust one realization before the last
+    // outer sweep. Use the same fixed-sum constrained EOS and tangent on
+    // every trial. Only the final refresh writes the realization state.
+    auto* budget=a.conservative_pdf ? &transfer : nullptr;
     const bool valid=pending && a.conservative_pdf
         ? acoustic_state(a.acoustic_gas,y,a.back_pressure,old[j],pressure[j],0.,state,1.,project,budget)
         : acoustic_state(a.acoustic_gas,y,a.back_pressure,old[j],pressure[j],adv[j],state,
@@ -181,6 +184,14 @@ bool refresh_storage(CoastBlock& a,FlowWork& work,bool commit) {
       if(!bad++)std::fprintf(stderr,"ACOUSTIC invalid rank=%d p=%d old=%g trial=%g adv=%g h=%g\n",
           a.rank,j,double(old[j]),pressure[j],adv[j],y[0][7]);
       return;
+    }
+    if(trace && !commit && transfer.receivers){
+      std::printf("WORK_TRIAL stage=%s rank=%d cell=%d receivers=%u gained_J_kg=%.12g "
+                  "defect_J_kg=%.12g Tmin_K=%.12g drhodp=%.12g\n",
+                  pending?"material":"predictor",a.rank,j,transfer.receivers,
+                  transfer.gained,transfer.defect,*std::min_element(state.t.begin(),state.t.end()),
+                  state.drhodp);
+      trace=false; // one sampled cell per affected rank and pressure trial
     }
     if(!work.mixture.empty())work.mixture[j]=state.old_density;
     rho[j]=float(state.density);
@@ -407,7 +418,7 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
         if(!transport_velocity(a,work,g,flux,false,false,audit))return false;
       } else if(!gas_work(a,work,g,flux,bc,audit))return false;
     }
-    return refresh_storage(a,work,false);
+    return refresh_storage(a,work,false,trace);
   };
   IjHierarchy* shared=nullptr;
 #ifdef HUNDUN_COAST_IJ

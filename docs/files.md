@@ -259,7 +259,7 @@
 | [`src/flow_species_guess_detail.hpp`](../src/flow_species_guess_detail.hpp) | 为组分迭代选取搜索因子、近似对角和源项。 | [`species_search_factor`](../src/flow_species_guess_detail.hpp#L83)、[`species_coupling_search_diagonal`](../src/flow_species_guess_detail.hpp#L135) |
 | [`src/flow_statistical_detail.hpp`](../src/flow_statistical_detail.hpp) | 在统计面状态上闭合组分向量。 | [`close_statistical_composition`](../src/flow_statistical_detail.hpp#L15)、[`StatisticalFaceBasis`](../src/flow_statistical_detail.hpp#L64) |
 | [`src/flow_step_detail.hpp`](../src/flow_step_detail.hpp) | 按外迭代推进三分量动量、混合分数与压力投影，更新末轮压力功。 | [`advance_flow`](../src/flow_step_detail.hpp#L408)、[`flow_project`](../src/flow_step_detail.hpp#L245) |
-| [`src/flow_storage.cpp`](../src/flow_storage.cpp) | 准备库存量，迭代压力修正并更新气体状态与通量。 | [`prepare_storage`](../src/flow_storage.cpp#L100)、[`refresh_storage`](../src/flow_storage.cpp#L121)、[`project_storage`](../src/flow_storage.cpp#L363) |
+| [`src/flow_storage.cpp`](../src/flow_storage.cpp) | 准备库存量，迭代压力修正并更新气体状态与通量。 | [`prepare_storage`](../src/flow_storage.cpp#L100)、[`refresh_storage`](../src/flow_storage.cpp#L121)、[`project_storage`](../src/flow_storage.cpp#L374) |
 | [`src/flow_storage_detail.hpp`](../src/flow_storage_detail.hpp) | 声明有限压缩性库存、标量输运校正和投影接口。 | [`project_storage`](../src/flow_storage_detail.hpp#L11)、[`transport_moment`](../src/flow_storage_detail.hpp#L19) |
 | [`src/flow_trial_candidate.cpp`](../src/flow_trial_candidate.cpp) | 在给定压力校正方向及缩放量下评价候选场与耦合残差。 | [`ProductDriver::Impl::Trial::evaluate_pressure_energy_candidate`](../src/flow_trial_candidate.cpp#L53) |
 | [`src/flow_trial_correct.cpp`](../src/flow_trial_correct.cpp) | 在试算中施加压力修正并更新从属变量。 | [`ProductDriver::Impl::Trial::correct_pressure`](../src/flow_trial_correct.cpp#L34) |
