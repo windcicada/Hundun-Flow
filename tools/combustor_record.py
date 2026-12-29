@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Physical input records shared by preparation checks and field readers."""
+import hashlib
+import json
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def inlet_fuels(meta):
+    used = {face["stream"] for face in meta["boundaries"].values()
+            if face["type"] == "inlet" and face.get("background_active", True)}
+    used.update(p["stream"] for p in meta.get("inlet_patches", []))
+    return sorted({k for stream in used for k in meta["combustibles"].get(stream, [])})
+
+
+def check_inputs(case, meta, folders):
+    """Check physical provenance, not the schedule or native restart history."""
+    receipt = "case_inputs.json"
+    prepared = case / receipt
+    raw = prepared.read_bytes() if prepared.is_file() else None
+    missing = False
+    for folder in set(f for f in folders if f is not None):
+        path = folder / receipt
+        if not path.exists():
+            missing = True
+        elif path.read_bytes() != raw:
+            raise ValueError(f"{folder}: physical inputs do not match the prepared case")
+    if raw is None:
+        return "unrecorded"
+    record = json.loads(raw)
+    files = record.get("files", {})
+    if record.get("schema") != 1 or not isinstance(files, dict):
+        raise ValueError("unsupported case input record")
+    # Inventory also checks the material's grid, mask and mechanism against
+    # their files. Avoid hashing these potentially large inputs twice.
+    known = {"mechanism.yaml": meta["mechanism_sha256"]}
+    if "axes_sha256" in meta["grid"]:
+        known["axes.dat"] = meta["grid"]["axes_sha256"]
+    if "fluid" in meta:
+        known["fluid.d"] = meta["fluid"]["sha256"]
+    if "initial_field" in meta:
+        known["initial.gas"] = digest(case / "initial.gas")
+        if known["initial.gas"] != meta["initial_field"]["sha256"]:
+            raise ValueError("gas field differs from the prepared source")
+    other = {"material.json"}
+    if "internal_walls" in meta:
+        other.add("walls.d")
+    if meta["solver"] == "pressure":
+        other.update(("case.json", "thermophysics.d"))
+    else:
+        other.add("supersonic.json")
+    if "spray" in meta:
+        other.add("liquid.asset")
+    for name in other:
+        known[name] = digest(case / name)
+    if files != known:
+        raise ValueError("prepared physical files differ from case_inputs.json")
+    return "unrecorded" if missing else "matched"

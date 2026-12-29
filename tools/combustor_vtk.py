@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 """Load a VTK volume mesh and recover Cartesian ownership without interpolation."""
-import hashlib
 import math
 from dataclasses import dataclass
 
@@ -13,12 +12,10 @@ from vtkmodules.vtkIOXML import (vtkXMLImageDataReader, vtkXMLRectilinearGridRea
                                  vtkXMLPolyDataReader)
 
 
-def digest(path):
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+if __package__:
+    from .combustor_record import digest
+else:
+    from combustor_record import digest
 
 
 def read_mesh(path, *, surface=False):

@@ -18,6 +18,12 @@ from vtkmodules.util.numpy_support import vtk_to_numpy
 from vtkmodules.vtkIOLegacy import vtkStructuredGridReader
 
 
+if __package__:
+    from .combustor_record import check_inputs
+else:
+    from combustor_record import check_inputs
+
+
 def axes(case, grid):
     shape = grid["cells"]
     if "axes_sha256" not in grid:
@@ -365,56 +371,6 @@ def bilger_reference(meta, key):
     if not ox < 0. < fuel:
         raise ValueError("invalid fuel or oxidizer oxygen demand")
     return terms, fuel, ox
-
-
-def check_inputs(case, meta, folders):
-    """Check physical provenance, not the schedule or native restart history."""
-    receipt = "case_inputs.json"
-    prepared = case / receipt
-    raw = prepared.read_bytes() if prepared.is_file() else None
-    missing = False
-    for folder in set(f for f in folders if f is not None):
-        path = folder / receipt
-        if not path.exists():
-            missing = True
-        elif path.read_bytes() != raw:
-            raise ValueError(f"{folder}: physical inputs do not match the prepared case")
-    if raw is None:
-        return "unrecorded"
-    record = json.loads(raw)
-    files = record.get("files", {})
-    if record.get("schema") != 1 or not isinstance(files, dict):
-        raise ValueError("unsupported case input record")
-    # Inventory also checks the material's grid, mask and mechanism against
-    # their files. Avoid hashing these potentially large inputs twice.
-    known = {"mechanism.yaml": meta["mechanism_sha256"]}
-    if "axes_sha256" in meta["grid"]:
-        known["axes.dat"] = meta["grid"]["axes_sha256"]
-    if "fluid" in meta:
-        known["fluid.d"] = meta["fluid"]["sha256"]
-    if "initial_field" in meta:
-        with (case / "initial.gas").open("rb") as data:
-            digest = hashlib.sha256()
-            for buf in iter(lambda: data.read(1024*1024), b""):
-                digest.update(buf)
-        known["initial.gas"] = digest.hexdigest()
-        if known["initial.gas"] != meta["initial_field"]["sha256"]:
-            raise ValueError("gas field differs from the prepared source")
-    other = {"material.json"}
-    if "internal_walls" in meta:
-        other.add("walls.d")
-    if meta["solver"] == "pressure":
-        other.update(("case.json", "thermophysics.d"))
-    else:
-        other.add("supersonic.json")
-    if "spray" in meta:
-        other.add("liquid.asset")
-    for name in other:
-        known[name] = hashlib.sha256((case / name).read_bytes()).hexdigest()
-    if files != known:
-        raise ValueError("prepared physical files differ from case_inputs.json")
-    return "unrecorded" if missing else "matched"
-
 
 
 def initial_inventory(case, meta, nodes):

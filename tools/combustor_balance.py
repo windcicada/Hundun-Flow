@@ -4,6 +4,12 @@ import csv
 import math
 
 
+if __package__:
+    from .combustor_record import inlet_fuels
+else:
+    from combustor_record import inlet_fuels
+
+
 COLUMNS = ("net_transport_kg", "phase_kg", "reaction_kg")
 
 
@@ -122,10 +128,7 @@ def exchange(run, meta, final, initial=None):
                   species=species, elements=elements, mass=mass,
                   reference_temperature_k=meta["reference_temperature_k"],
                   reaction_heat_at_reference_j=heat)
-    used = {face["stream"] for face in meta["boundaries"].values()
-            if face["type"] == "inlet" and face.get("background_active", True)}
-    used.update(p["stream"] for p in meta.get("inlet_patches", []))
-    fuels = sorted({k for stream in used for k in meta["combustibles"].get(stream, [])})
+    fuels = inlet_fuels(meta)
     if fuels:
         kg = -math.fsum(reaction[k] for k in fuels)
         result["inlet_combustibles"] = dict(species=fuels, net_consumption_kg=kg,
