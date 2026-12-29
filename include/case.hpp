@@ -326,6 +326,10 @@ struct InletSwirl {
   double tangential_to_normal{};
 };
 
+// Sparse external plane in ascending tangential axes. Each row stores
+// [second index, first-axis begin, first-axis end), in global cell indices.
+using InletRows = std::vector<std::array<std::int32_t,3>>;
+
 struct PatchInletSpec {
   std::int32_t label{};
   // x_min, x_max, y_min, y_max, z_min, z_max; for an immersed patch
@@ -337,6 +341,7 @@ struct PatchInletSpec {
   // Tangents follow ascending coordinate axes after omitting the normal.
   std::array<std::int32_t,4> window{};
   std::optional<InletSwirl> swirl;
+  InletRows rows;
 };
 
 struct PatchInletsSpec {

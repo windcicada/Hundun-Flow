@@ -151,9 +151,12 @@ void write_patch_inlets(WireWriter& writer, const PatchInletsSpec& value, bool p
   for (const PatchInletSpec& patch : value.patches) {
     writer.i32(patch.label);
     writer.byte(patch.face);
-    writer.byte(patch.immersed ? 1U : 0U);
+    writer.byte(patch.immersed ? 1U : patch.rows.empty() ? 0U : 2U);
     write_boundary(writer, patch.boundary);
-    if (value.windows()) for (auto n : patch.window) writer.i32(n);
+    if (!patch.rows.empty()) {
+      writer.u32(static_cast<std::uint32_t>(patch.rows.size()));
+      for (const auto& row : patch.rows) for(auto edge : row) writer.i32(edge);
+    } else if (value.windows()) for (auto n : patch.window) writer.i32(n);
     if (profiled) {
       writer.byte(patch.swirl ? 1U : 0U);
       if (patch.swirl) {

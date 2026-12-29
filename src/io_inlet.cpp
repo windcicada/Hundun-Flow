@@ -47,17 +47,22 @@ struct Plane {
 
   struct Opening { double area; std::uint64_t faces; };
 
+  bool wet(int i,int j) const {
+    if(fluid.empty()) return true;
+    const int layer=side%2?n[d]-1:0;
+    const Int3 cell=d==0?Int3{layer,i,j}:d==1?Int3{i,layer,j}:Int3{i,j,layer};
+    return fluid[marker_index(mesh.exact_cells,cell.x,cell.y,cell.z)]!=0;
+  }
+
   Opening opening(const Window& w) const {
     if(fluid.empty()) return {(point(u,w[2])-point(u,w[0]))*(point(v,w[3])-point(v,w[1])),
                               std::uint64_t(w[2]-w[0])*std::uint64_t(w[3]-w[1])};
-    const int layer=side%2?n[d]-1:0;
     long double sum=0.;
     std::uint64_t faces=0;
     for(int j=w[1];j<w[3];++j) {
       const double dv=point(v,j+1)-point(v,j);
       for(int i=w[0];i<w[2];++i) {
-        const Int3 cell=d==0?Int3{layer,i,j}:d==1?Int3{i,layer,j}:Int3{i,j,layer};
-        if(fluid[marker_index(mesh.exact_cells,cell.x,cell.y,cell.z)]) {
+        if(wet(i,j)) {
           sum+=(point(u,i+1)-point(u,i))*dv;
           ++faces;
         }
@@ -68,9 +73,62 @@ struct Plane {
 
   double area(const Window& w) const { return opening(w).area; }
 
+  Opening patch_opening(const InletPatch& p) const {
+    if(p.rows.empty()) return opening(p.window);
+    long double sum=0.;
+    std::uint64_t faces=0;
+    for(const auto& [j,lo,hi]:p.rows) {
+      const auto part=opening({lo,j,hi,j+1});
+      if(part.faces!=std::uint64_t(hi-lo))
+        throw std::invalid_argument("inlet rows must name exposed faces only");
+      sum+=part.area;
+      faces+=part.faces;
+    }
+    return {double(sum),faces};
+  }
+
+  void row_remainder(Setup& s) const {
+    InletRows spans;
+    for(const auto& p:s.patches) if(p.face==side)
+      spans.insert(spans.end(),p.rows.begin(),p.rows.end());
+    std::sort(spans.begin(),spans.end());
+    InletPatch background;
+    long double wall_area=0.;
+    const bool wall=s.faces[side].perforated;
+    auto it=spans.begin();
+    for(int j=0;j<n[v];++j) {
+      int i=0;
+      auto gap=[&](int end) {
+        if(i>=end) return;
+        if(wall) {wall_area+=area({i,j,end,j+1});return;}
+        while(i<end) {
+          while(i<end && !wet(i,j)) ++i;
+          const int begin=i;
+          while(i<end && wet(i,j)) ++i;
+          if(begin<i) background.rows.push_back({j,begin,i});
+        }
+      };
+      while(it!=spans.end() && (*it)[0]==j) {
+        gap((*it)[1]);
+        i=(*it)[2];
+        ++it;
+      }
+      gap(n[u]);
+    }
+    if(wall) {s.faces[side].wall_area_m2=double(wall_area);return;}
+    if(background.rows.empty()) throw std::invalid_argument("no open area for parent mass flow");
+    if(s.patches.size()>=256) throw std::invalid_argument("too many inlet regions");
+    background.face=side;
+    background.remainder=true;
+    background.state=s.faces[side].state;
+    s.patches.push_back(std::move(background));
+  }
+
   // Integrate uncovered wet strips directly. A metered stream needs
   // disjoint windows there; a stationary wall needs only the area.
   void remainder(Setup& s) const {
+    for(const auto& p:s.patches)
+      if(p.face==side && !p.rows.empty()) return row_remainder(s);
     std::vector<Window> used;
     std::vector<int> cuts{0,n[v]};
     for(const auto& p:s.patches) if(p.face==side) {
@@ -156,7 +214,7 @@ void prepare_inlets(const CartesianMeshSpec& mesh,Setup& s,std::string_view flui
       // nonuniform grid leaves a very small area on the background.
       std::uint64_t covered=0;
       for(auto& p:s.patches) if(p.face==f) {
-        const auto patch=plane.opening(p.window);
+        const auto patch=plane.patch_opening(p);
         p.open_area_m2=patch.area;
         covered+=patch.faces;
       }
@@ -181,7 +239,7 @@ void prepare_inlets(const CartesianMeshSpec& mesh,Setup& s,std::string_view flui
         throw std::invalid_argument("inconsistent metering in one inlet zone");
       group.rate=rate;
       group.split=p.state.supply->split_from;
-      p.open_area_m2=plane.area(p.window);
+      p.open_area_m2=plane.patch_opening(p).area;
       if(!(p.open_area_m2>0.)) throw std::invalid_argument("empty mass flow inlet");
       group.area+=p.open_area_m2;
     }

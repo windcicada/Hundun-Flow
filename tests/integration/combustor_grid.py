@@ -58,7 +58,7 @@ def make_grid(folder):
 def verify_masked_windows(adapter):
     sys.path.insert(0, str(adapter.resolve().parent))
     try:
-        from combustor_mesh import masked_windows, rectangles
+        from combustor_mesh import inlet_rows, masked_windows, rectangles
     finally:
         sys.path.pop(0)
 
@@ -76,6 +76,18 @@ def verify_masked_windows(adapter):
         assert not output[i:m, j:n].any() and wet[i:m, j:n].any()
         output[i:m, j:n] = zone
     np.testing.assert_array_equal(output[wet], labels[wet])
+
+    # The other half of this checkerboard can also be exposed wall. Two
+    # supplies still suffice when more than 256 apertures are disconnected.
+    assert masked_windows(labels, np.ones_like(wet)) is None
+    parts = inlet_rows(labels, {"17": {}, "29": {}})
+    assert [p["zone"] for p in parts] == [17, 29]
+    output.fill(0)
+    for p in parts:
+        for j, first, end in p["rows"]:
+            assert not output[first:end, j].any()
+            output[first:end, j] = p["zone"]
+    np.testing.assert_array_equal(output, labels)
 
 
 def main(exe, folder, mechanism, adapter, mass_flow=False):
@@ -100,6 +112,8 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
             state = dict(stream="pilot", temperature_k=1190., direction=[1., .12, -.08],
                          mass_flow_rate_kg_per_s=1.2e-4)
         port["zones"] = dict(cell_field="PortId", states={"17": state})
+        if mass_flow:
+            port["zones"]["layout"] = "rows"
         setup["initial_zones"] = dict(cell_field="Region", states={
             "2": dict(stream="air", temperature_k=1650.),
             "3": dict(stream="pilot", temperature_k=1190.)})
@@ -154,12 +168,17 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
             assert patch["stream"] == ("pilot" if zone == 17 else "premix")
             if mass_flow:
                 rates[zone] += patch["target_kg_s"]
-            i, j, m, n = patch["window"]
             cells = reconstructed if zone == 17 else base
-            cells[i:m, j:n] += 1
+            if mass_flow:
+                for j, first, end in patch["rows"]:
+                    cells[first:end, j] += 1
+            else:
+                i, j, m, n = patch["window"]
+                cells[i:m, j:n] += 1
         assert np.array_equal(pilot, reconstructed)
         if mass_flow:
-            assert np.array_equal(fluid[0], (reconstructed + base) * fluid[0])
+            assert len(meta["inlet_patches"]) == 2
+            assert np.array_equal(fluid[0], reconstructed + base)
             np.testing.assert_allclose([rates[0], rates[17]], [7.4e-5, 1.2e-4], rtol=1.e-13, atol=0.)
         words = iter((output / "axes.dat").read_text().split()[6:])
         for key, axis in zip("xyz", nodes):

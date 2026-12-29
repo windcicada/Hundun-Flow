@@ -19,9 +19,9 @@ from vtkmodules.vtkIOLegacy import vtkStructuredGridReader
 
 
 if __package__:
-    from .combustor_record import check_inputs
+    from .combustor_record import check_inputs, inlet_windows
 else:
-    from combustor_record import check_inputs
+    from combustor_record import check_inputs, inlet_windows
 
 
 def axes(case, grid):
@@ -387,7 +387,7 @@ def port_flows(run, step, time, meta, nodes, fluid=None, case=None):
             a, b = [np.diff(nodes[d])[ijk[d]] for d in range(3) if d != axis]
             area = float(np.sum(a * b))
         else:
-            area = face_area(face, patch["window"])
+            area = math.fsum(face_area(face, box) for box in inlet_windows(patch))
             expected[face, 0][0] -= area
         if "area_m2" in patch and not math.isclose(patch["area_m2"], area, rel_tol=2e-9):
             raise ValueError(f"prepared inlet area disagrees with mesh at {face}, {patch['id']}")

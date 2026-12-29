@@ -175,6 +175,7 @@ class WireReader {
     return true;
   }
 
+  std::size_t remaining() const noexcept { return bytes_.size() - position_; }
   bool finished() const noexcept { return position_ == bytes_.size(); }
 
  private:
@@ -272,12 +273,18 @@ bool read_patch_inlets(WireReader& reader, PatchInletsSpec& value, bool profiled
     return false;
   for (std::uint16_t index = 0U; index < count; ++index) {
     PatchInletSpec patch;
-    std::uint8_t immersed = 0U;
+    std::uint8_t kind = 0U;
     if (!reader.i32(patch.label) || !reader.byte(patch.face) ||
-        !reader.byte(immersed) || immersed > 1U ||
+        !reader.byte(kind) || kind > 2U ||
         !read_boundary(reader, patch.boundary))
       return false;
-    if (value.windows())
+    if (kind == 2U) {
+      std::uint32_t size{};
+      if (!value.windows() || !reader.u32(size) || !size || size > reader.remaining()/12U)
+        return false;
+      patch.rows.resize(size);
+      for (auto& row : patch.rows) for (auto& edge : row) if (!reader.i32(edge)) return false;
+    } else if (value.windows())
       for (auto& n : patch.window) if (!reader.i32(n)) return false;
     if (profiled) {
       std::uint8_t present{};
@@ -289,7 +296,7 @@ bool read_patch_inlets(WireReader& reader, PatchInletsSpec& value, bool profiled
         found = true;
       }
     }
-    patch.immersed = immersed != 0U;
+    patch.immersed = kind == 1U;
     value.patches.push_back(std::move(patch));
   }
   return found == profiled;

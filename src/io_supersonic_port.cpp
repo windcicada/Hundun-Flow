@@ -2,6 +2,7 @@
 #include "supersonic_case_detail.hpp"
 #include "mesh_plane_detail.hpp"
 #include "bc_swirl_detail.hpp"
+#include "bc_inlet_rows_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 #include "io_case_json_detail.hpp"
 #include "supersonic_face_detail.hpp"
@@ -302,7 +303,11 @@ bool gas_ports(Value root,GasCase& c) {
       p.immersed=true;
       continue;
     }
-    if(swirl ? !object_has_exact_keys(spec,{"side","lo_m","hi_m","condition","swirl"})
+    auto* rows=yyjson_obj_get(spec,"rows");
+    if(rows) {
+      if(swirl ? !object_has_exact_keys(spec,{"side","rows","condition","swirl"})
+               : !object_has_exact_keys(spec,{"side","rows","condition"})) return false;
+    } else if(swirl ? !object_has_exact_keys(spec,{"side","lo_m","hi_m","condition","swirl"})
              : !object_has_exact_keys(spec,{"side","lo_m","hi_m","condition"})) return false;
     if(g.boundary[d]==GasBoundary::periodic || g.ports[side].wall_law!=GasWallLaw::resolved ||
        (g.wall_profiles[side] && !gas_wall(p.port.kind))) return false;
@@ -310,9 +315,16 @@ bool gas_ports(Value root,GasCase& c) {
                  !axial_inlet(side,p.port.direction) ||
                  !parse_swirl(swirl,p.swirl.emplace()))) return false;
     p.upper=n;
-    if(!limits(yyjson_obj_get(spec,"lo_m"),c,d,p.lower) ||
-       !limits(yyjson_obj_get(spec,"hi_m"),c,d,p.upper) ||
-       p.lower.x>=p.upper.x || p.lower.y>=p.upper.y || p.lower.z>=p.upper.z) return false;
+    if(rows) {
+      if(!case_input::parse_inlet_rows(rows,p.rows) || !valid_inlet_rows(p.rows,n,side)) return false;
+    } else if(!limits(yyjson_obj_get(spec,"lo_m"),c,d,p.lower) ||
+              !limits(yyjson_obj_get(spec,"hi_m"),c,d,p.upper) ||
+              p.lower.x>=p.upper.x || p.lower.y>=p.upper.y || p.lower.z>=p.upper.z) return false;
+    for(std::size_t k=0;k<i;++k) {
+      const auto& q=c.patches[k];
+      if(!q.immersed && q.side==side && (rows || !q.rows.empty()) &&
+         !disjoint_inlet_rows(q.rows,p.rows)) return false;
+    }
     c.has_wall[side]=c.has_wall[side] || gas_wall(p.port.kind);
   }
   // A fixed-grid opening is a physical face, never a TENO stencil.
@@ -343,16 +355,17 @@ Status bind_gas_ports(GasRun& run) {
         ports.assign(std::size_t(count[u])*count[v],c.grid.ports[side]);
         assigned.resize(ports.size());
       }
-      for(int y=std::max(0,lo[v]-offset[v]);y<std::min(count[v],hi[v]-offset[v]);++y)
-        for(int x=std::max(0,lo[u]-offset[u]);x<std::min(count[u],hi[u]-offset[u]);++x) {
+      if(!fill_inlet({lo[u],lo[v],hi[u],hi[v]},spec.rows,offset[u],offset[v],
+                     count[u],count[v],[&](int x,int y) {
           const auto j=std::size_t(y)*count[u]+x;
-          if(assigned[j]) return {StatusCode::invalid_case,881U};
+          if(assigned[j]) return false;
           assigned[j]=true;
           ports[j]=spec.port;
           if(spec.swirl && !inlet_direction(*spec.swirl,run.geometry,side,
                   x+offset[u],y+offset[v],ports[j].direction))
-            return {StatusCode::invalid_case,881U};
-        }
+            return false;
+          return true;
+      })) return {StatusCode::invalid_case,881U};
     }
     if(!ports.empty()) c.grid.patches[side]={ports.data(),ports.size()};
   }

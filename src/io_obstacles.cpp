@@ -83,7 +83,7 @@ void openings(const Setup& s,const Marker& mask) {
       return false;
     };
     check(any_fluid({0,0,count[u],count[v]}),"an inlet or outlet has no exposed faces");
-    for(const auto& p:s.patches) if(p.face==side)
+    for(const auto& p:s.patches) if(p.face==side && p.rows.empty())
       check(any_fluid(p.window),"an inlet patch is entirely covered by solid cells");
   }
 }

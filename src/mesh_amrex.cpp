@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "bc_inlet_rows_detail.hpp"
 #include "mesh_amrex_detail.hpp"
 #include "io_output_detail.hpp"
 
@@ -34,6 +35,10 @@ bool supported_surface(const GasCase& c) {
               host.kind!=p.port.kind) return false;
     for(const auto& q:c.patches) {
       if(&q==&p) break;
+      if(q.side==p.side && (!q.rows.empty() || !p.rows.empty())) {
+        if(!disjoint_inlet_rows(q.rows,p.rows)) return false;
+        continue;
+      }
       if(q.side==p.side && q.lower.x<p.upper.x && q.upper.x>p.lower.x &&
          q.lower.y<p.upper.y && q.upper.y>p.lower.y &&
          q.lower.z<p.upper.z && q.upper.z>p.lower.z) return false;

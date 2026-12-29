@@ -82,6 +82,7 @@ bool parse_optional_cells(yyjson_val* value, bool& present,
 
 bool parse_swirl(yyjson_val* value, InletSwirl& out);
 
+bool parse_inlet_rows(yyjson_val* value, InletRows& rows);
 bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out);
 
 }  // namespace hundun::case_input

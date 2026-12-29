@@ -189,10 +189,27 @@ def initial_regions(mesh, fluid, zones):
             for lo, hi, code in best]
 
 
-def inlet_windows(mesh, fluid, side, zones, surface=None, compact=False):
+def inlet_rows(labels, states):
+    """Keep one supply per zone, even on a plate with disconnected holes."""
+    parts = {int(key): [] for key in states}
+    for j, row in enumerate(labels.T):
+        if not row.any():
+            continue
+        cuts = np.flatnonzero(np.r_[True, row[1:] != row[:-1], True])
+        for lo, hi in zip(cuts, cuts[1:]):
+            code = int(row[lo])
+            if code:
+                parts[code].append([j, int(lo), int(hi)])
+    return [dict(rows=parts[code], state=states[str(code)], zone=code)
+            for code in sorted(parts)]
+
+
+def inlet_windows(mesh, fluid, side, zones, surface=None, compact=False, rows=False):
     nodes = mesh.nodes
     d = "xyz".index(side[0])
     labels, states = zone_labels(mesh, fluid, zones, side, surface)
+    if rows:
+        return inlet_rows(labels, states)
     # Choose the shorter of the two run decompositions without changing support.
     candidates = []
     normal, rotated = rectangles(labels), rectangles(labels.T)
@@ -207,7 +224,7 @@ def inlet_windows(mesh, fluid, side, zones, surface=None, compact=False):
             if packed:
                 candidates.append(packed)
     if not candidates:
-        raise ValueError(f"{side}: cannot partition the open inlet into at most 256 windows")
+        return inlet_rows(labels, states)
     a, b = (ax for k, ax in enumerate(nodes) if k != d)
     patches = []
     for i, j, m, n, q in min(candidates, key=len):
@@ -227,8 +244,13 @@ def adapt(source, folder, preview=False):
     path = source.parent / spec["file"]
     source_hash = digest(path)
     surfaces = {}
+    row_sides = set()
     for side, rule in case["boundaries"].items():
         zones = rule.get("zones", {})
+        if isinstance(zones, dict) and "layout" in zones:
+            if zones.pop("layout") != "rows":
+                raise ValueError(f"{side}: expected zones.layout = rows or omit it")
+            row_sides.add(side)
         if isinstance(zones, dict) and "surface_file" in zones:
             from combustor_surface import read_surface
             if (side not in ("x-", "x+", "y-", "y+", "z-", "z+")
@@ -329,22 +351,31 @@ def adapt(source, folder, preview=False):
             # With Cartesian embedding the verified tags are already on the image.
             direct = None if report else surfaces.get(side)
             inputs[side] = (rule.pop("zones"), direct)
-            rule["patches"] = inlet_windows(mesh, fluid, side, *inputs[side])
+            rule["patches"] = inlet_windows(mesh, fluid, side, *inputs[side], rows=side in row_sides)
         total += len(rule.get("patches", []))
     # Keep established window IDs when the original sweeps already fit.
     if total > 256 and fluid is not None:
         for side, args in inputs.items():
             rule = case["boundaries"][side]
+            if "rows" in rule["patches"][0]:
+                continue
             packed = inlet_windows(mesh, fluid, side, *args, compact=True)
             total += len(packed) - len(rule["patches"])
             rule["patches"] = packed
     if total > 256:
-        raise ValueError(f"setup requires {total} windows, both solvers support up to 256")
+        for side, args in inputs.items():
+            rule = case["boundaries"][side]
+            if "rows" not in rule["patches"][0]:
+                grouped = inlet_windows(mesh, fluid, side, *args, rows=True)
+                total += len(grouped) - len(rule["patches"])
+                rule["patches"] = grouped
+    if total > 256:
+        raise ValueError(f"setup requires {total} inlet regions, both solvers support up to 256")
     mech = case["mechanism"]
     mech["file"] = str((source.parent / mech["file"]).resolve(strict=True))
     setup = folder / "setup.json"
     setup.write_text(json.dumps(case, allow_nan=False), encoding="utf-8")
-    print("VTK cells", *shape, "inlet windows", total, flush=True)
+    print("VTK cells", *shape, "inlet regions", total, flush=True)
     return setup, info
 
 

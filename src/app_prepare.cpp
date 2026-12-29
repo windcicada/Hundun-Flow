@@ -218,7 +218,8 @@ void write_common(const Setup& s,const Path& staging) {
       if(p.immersed) {
         meta<<R"(,"internal":true,"temperature_k":)"<<p.state.temperature<<R"(,"direction":)";
         triple(meta,p.state.supply->direction);
-      } else meta<<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<']';
+      } else if(!p.rows.empty()) inlet_rows(meta,p.rows);
+      else meta<<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<']';
       meta<<'}';
     }
     meta<<']';

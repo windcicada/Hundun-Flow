@@ -29,7 +29,16 @@ void triple(std::ostream& out,const XYZ& v) {
   out<<'['<<v.x<<','<<v.y<<','<<v.z<<']';
 }
 
-// The physical inlet profile travels with each disjoint metered window.
+inline void inlet_rows(std::ostream& out,const InletRows& rows) {
+  out<<R"(,"rows":[)";
+  for(std::size_t k=0;k<rows.size();++k) {
+    const auto& r=rows[k];
+    out<<(k?",":"")<<'['<<r[0]<<','<<r[1]<<','<<r[2]<<']';
+  }
+  out<<']';
+}
+
+// The physical inlet profile travels with each disjoint metered region.
 inline void inlet_profile(std::ostream& out,const State& state) {
   if(!state.supply || !state.supply->swirl) return;
   const auto& s=*state.supply->swirl;

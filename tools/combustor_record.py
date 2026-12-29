@@ -12,6 +12,15 @@ def digest(path):
     return h.hexdigest()
 
 
+def inlet_windows(patch):
+    """Disjoint half-open spans, in ascending tangential coordinates."""
+    if "rows" not in patch:
+        yield patch["window"]
+        return
+    for j, lo, hi in patch["rows"]:
+        yield lo, j, hi, j+1
+
+
 def inlet_fuels(meta):
     used = {face["stream"] for face in meta["boundaries"].values()
             if face["type"] == "inlet" and face.get("background_active", True)}

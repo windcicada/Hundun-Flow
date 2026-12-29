@@ -4,6 +4,7 @@
 #pragma once
 
 #include "bc_swirl_detail.hpp"
+#include "bc_inlet_rows_detail.hpp"
 #include "bc_solid_detail.hpp"
 #include "mesh_mask_detail.hpp"
 #include "ibm.hpp"
@@ -277,7 +278,7 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
     if(plan.openings.size()!=expected) return {StatusCode::invalid_case,15908U};
   }
   if (spec.windows()) {
-    // The two tangents use boundary_flat order. Clip each rectangle
+    // The two tangents use boundary_flat order. Clip each region
     // directly to the owned face instead of scanning a global 3-D field.
     // Sum owned fluid faces only. The global normalization is formed
     // once after all ranks have finished local plan construction.
@@ -286,31 +287,31 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
       if(inlet.immersed) continue;
       const unsigned f=inlet.face, d=f/2U, u=d==0?1:0, v=d==2?1:2;
       const auto& b=inlet.window;
-      if (b[0]<0 || b[1]<0 || b[2]<=b[0] || b[3]<=b[1] ||
-          b[2]>component(cells,u) || b[3]>component(cells,v))
+      if (inlet.rows.empty() && (b[0]<0 || b[1]<0 || b[2]<=b[0] || b[3]<=b[1] ||
+          b[2]>component(cells,u) || b[3]>component(cells,v)))
         return {StatusCode::invalid_case,15908U};
       const int plane=f%2U ? component(cells,d)-1 : 0;
       if (plane<component(local.begin,d) ||
           plane>=component(local.begin,d)+component(local.cells,d)) continue;
       const int u0=component(local.begin,u), v0=component(local.begin,v);
       const int nu=component(local.cells,u), nv=component(local.cells,v);
-      for (int y=std::max(0,b[1]-v0); y<std::min(nv,b[3]-v0); ++y)
-        for (int x=std::max(0,b[0]-u0); x<std::min(nu,b[2]-u0); ++x) {
+      if (!fill_inlet(b,inlet.rows,u0,v0,nu,nv,[&](int x,int y) {
           const Int3 p=d==0 ? Int3{plane,u0+x,v0+y} :
                        d==1 ? Int3{u0+x,plane,v0+y} : Int3{u0+x,v0+y,plane};
           auto& entry=plan.face_patch[f][std::size_t(y)*nu+x];
-          if (topology && !topology->is_fluid_global(p)) continue;
-          if (entry!=-1) return {StatusCode::invalid_case,15908U};
+          if (topology && !topology->is_fluid_global(p)) return inlet.rows.empty();
+          if (entry!=-1) return false;
           entry=static_cast<std::int32_t>(i);
           if(inlet.swirl) {
             auto& directions=plan.face_direction[f];
             if(directions.empty()) directions.resize(plan.face_patch[f].size());
             if(!inlet_direction(*inlet.swirl,geometry,f,u0+x,v0+y,directions[std::size_t(y)*nu+x]))
-              return {StatusCode::invalid_case,15908U};
+              return false;
           }
           if(inlet.boundary.flow_kind==BoundaryKind::mass_flow_inlet)
             plan.local_capacity[i]+=area(p,f);
-        }
+          return true;
+      })) return {StatusCode::invalid_case,15908U};
     }
     if(plan.prescribed_flux) for(unsigned f=0;f<6;++f) {
       if(plan.face_patch[f].empty() || model.boundaries[f].flow_kind!=BoundaryKind::mass_flow_inlet)

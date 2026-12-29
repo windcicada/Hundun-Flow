@@ -878,7 +878,11 @@ Status compile_on_root(const fs::path& case_root, int rank,
         hash.integer(inlet.label);
         hash.integer(inlet.face);
         if (inlet.immersed) hash.text("internal-gas-supply");
-        for (auto edge : inlet.window) hash.integer(edge);
+        if (!inlet.rows.empty()) {
+          hash.text("inlet-rows");
+          hash.integer(static_cast<std::uint32_t>(inlet.rows.size()));
+          for (const auto& row : inlet.rows) for (auto edge : row) hash.integer(edge);
+        } else for (auto edge : inlet.window) hash.integer(edge);
         hash_boundary(hash, inlet.boundary);
         if (inlet.swirl) {
           hash.text("solid-body-direction");

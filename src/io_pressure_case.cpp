@@ -171,6 +171,7 @@ void write_pressure(const Setup& s,const Path& staging) {
       const auto& b=patch.window;
       out<<(k?",":"")<<R"({"label":)"<<k+1<<R"(,"face":)"<<quote(faces[patch.face]);
       if(patch.immersed) out<<R"(,"immersed":true)";
+      else if(!patch.rows.empty()) inlet_rows(out,patch.rows);
       else out<<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<']';
       out<<R"(,"boundary":)";
       port(out,s,patch.face,{Port::inlet,patch.state},true);

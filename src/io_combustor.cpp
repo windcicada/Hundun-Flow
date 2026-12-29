@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "io_combustor_detail.hpp"
 #include "bc_swirl_detail.hpp"
+#include "bc_inlet_rows_detail.hpp"
 #include "mesh_plane_detail.hpp"
 #include "app_case_detail.hpp"
 #include "app_identity_detail.hpp"
@@ -453,11 +454,22 @@ void read_patches(Value list,Setup& s,const CartesianMeshSpec& mesh,unsigned sid
           yyjson_arr_size(list)<=256-s.patches.size(),"invalid inlet patch list");
   for(std::size_t m=0;m<yyjson_arr_size(list);++m) {
     auto* item=yyjson_arr_get(list,m);
-    require(only_keys(item,{"lo_m","hi_m","state","zone"}),"invalid inlet patch");
+    auto* rows=yyjson_obj_get(item,"rows");
+    require(rows ? object_has_exact_keys(item,{"rows","zone","state"}) :
+                   only_keys(item,{"lo_m","hi_m","state","zone"}),"invalid inlet patch");
     InletPatch p;
     p.zone=zone_id(item);
     p.face=side;
     p.state=port_state(yyjson_obj_get(item,"state"),s,side);
+    if(rows) {
+      require(p.zone && parse_inlet_rows(rows,p.rows) &&
+              valid_inlet_rows(p.rows,mesh.exact_cells,side),"invalid inlet rows");
+      for(const auto& prev:s.patches) if(prev.face==side)
+        require(p.zone!=prev.zone && disjoint_inlet_rows(p.rows,prev.rows),
+                "expected distinct zones with disjoint rows on one face");
+      s.patches.push_back(std::move(p));
+      continue;
+    }
     auto edges=[&](const char* key,std::array<double,2>& values,int offset) {
       auto* row=yyjson_obj_get(item,key);
       require(yyjson_is_arr(row) && yyjson_arr_size(row)==2,"expected two in-plane coordinates");
@@ -474,6 +486,7 @@ void read_patches(Value list,Setup& s,const CartesianMeshSpec& mesh,unsigned sid
     const auto& b=p.window;
     require(b[0]<b[2] && b[1]<b[3],"empty inlet patch");
     for(const auto& prev:s.patches) if(prev.face==side) {
+      require(prev.rows.empty(),"use one patch layout per inlet face");
       require(!p.zone || p.zone!=prev.zone || p.state.stream==prev.state.stream,
               "inlet zone has conflicting streams");
       const auto& a=prev.window;

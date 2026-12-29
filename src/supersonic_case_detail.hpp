@@ -34,6 +34,7 @@ struct GasPatch {
   std::vector<double> fractions;
   std::optional<InletSwirl> swirl;
   bool immersed{};
+  InletRows rows;
 };
 
 struct GasChannel final : SnapshotCoordinates {

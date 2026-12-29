@@ -101,6 +101,7 @@ void write_density(const Setup& s,const Path& staging) {
       const auto& p=s.patches[i];
       out<<(i?",":"")<<R"({"side":)"<<quote(sides[p.face]);
       if(p.immersed) out<<R"(,"immersed":true)";
+      else if(!p.rows.empty()) inlet_rows(out,p.rows);
       else out<<R"(,"lo_m":[)"<<p.lower[0]<<','<<p.lower[1]
               <<R"(],"hi_m":[)"<<p.upper[0]<<','<<p.upper[1]<<']';
       out<<R"(,"condition":{"type":)";

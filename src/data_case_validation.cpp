@@ -4,6 +4,7 @@
 #include "data_case_ids.hpp"
 #include "data_case_name_detail.hpp"
 #include "bc_swirl_detail.hpp"
+#include "bc_inlet_rows_detail.hpp"
 #include "io_case_detail.hpp"
 #include "data_feed_detail.hpp"
 
@@ -511,16 +512,21 @@ bool valid_patch_inlets(const ValidatedModel& model) {
         return false;
       const auto n = model.mesh.exact_cells;
       const auto& b = patch.window;
-      if (b[0] < 0 || b[1] < 0 || b[2] <= b[0] || b[3] <= b[1] ||
+      if (!patch.rows.empty()) {
+        if (b != std::array<std::int32_t,4>{} ||
+            !detail::valid_inlet_rows(patch.rows,n,patch.face)) return false;
+      } else if (b[0] < 0 || b[1] < 0 || b[2] <= b[0] || b[3] <= b[1] ||
           b[2] > (patch.face < 2 ? n.y : n.x) || b[3] > (patch.face < 4 ? n.z : n.y))
         return false;
       for (const auto& other : inlets.patches) {
         if (&other == &patch) break;
         const auto& r = other.window;
-        if (!other.immersed && other.face == patch.face && b[0] < r[2] && r[0] < b[2] &&
-            b[1] < r[3] && r[1] < b[3]) return false;
+        if (other.immersed || other.face != patch.face) continue;
+        if (!patch.rows.empty() || !other.rows.empty()) {
+          if (!detail::disjoint_inlet_rows(patch.rows,other.rows)) return false;
+        } else if (b[0] < r[2] && r[0] < b[2] && b[1] < r[3] && r[1] < b[3]) return false;
       }
-    } else if (inlet.flow_kind != BoundaryKind::mass_flow_inlet ||
+    } else if (!patch.rows.empty() || inlet.flow_kind != BoundaryKind::mass_flow_inlet ||
                (faces && (patch.swirl || !(inlet.pressure>0.))) ||
                !(inlet.mass_flow_rate > 0.0) || patch.window != std::array<std::int32_t,4>{})
       return false;

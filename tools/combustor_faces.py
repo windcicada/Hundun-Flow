@@ -12,12 +12,12 @@ from vtkmodules.util.numpy_support import vtk_to_numpy
 if __package__:
     from .combustor_export import attach, write_mesh
     from .combustor_fields import axes, cell_indices, fluid_marker, frame, internal_links, owned_points, port_flows, sum_exchange
-    from .combustor_record import check_inputs, digest
+    from .combustor_record import check_inputs, digest, inlet_windows
     from .combustor_wall_mesh import gas_faces, wall_labels
 else:
     from combustor_export import attach, write_mesh
     from combustor_fields import axes, cell_indices, fluid_marker, frame, internal_links, owned_points, port_flows, sum_exchange
-    from combustor_record import check_inputs, digest
+    from combustor_record import check_inputs, digest, inlet_windows
     from combustor_wall_mesh import gas_faces, wall_labels
 
 
@@ -45,11 +45,15 @@ def exterior(meta, wet, side, layer):
     for p in meta.get("inlet_patches", ()):
         if p.get("internal") or p["side"] != side:
             continue
-        i, j, m, n = p["window"]
-        window = labels[i:m, j:n]
-        if p["id"] in patches or window.any() or not wet[i:m, j:n].any():
-            raise ValueError(f"overlapping or dry patch on {side}")
-        window[:] = p["id"]
+        if p["id"] in patches:
+            raise ValueError(f"duplicate patch on {side}")
+        for i, j, m, n in inlet_windows(p):
+            if not (0 <= i < m <= wet.shape[0] and 0 <= j < n <= wet.shape[1]):
+                raise ValueError(f"out-of-range patch on {side}")
+            window, mask = labels[i:m, j:n], wet[i:m, j:n]
+            if window.any() or not mask.any() or ("rows" in p and not mask.all()):
+                raise ValueError(f"overlapping or dry patch on {side}")
+            window[:] = p["id"]
         patches[p["id"]] = p
     wet_id = labels[wet]
     for key in np.unique(wet_id):

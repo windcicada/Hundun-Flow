@@ -845,6 +845,23 @@ bool parse_swirl(yyjson_val* obj, InletSwirl& law) {
          detail::valid_swirl(law);
 }
 
+bool parse_inlet_rows(yyjson_val* value, InletRows& rows) {
+  if(!yyjson_is_arr(value) || !yyjson_arr_size(value) || yyjson_arr_size(value)>UINT32_MAX)
+    return false;
+  std::size_t index,count;
+  yyjson_val* span;
+  yyjson_arr_foreach(value,index,count,span) {
+    if(!yyjson_is_arr(span) || yyjson_arr_size(span)!=3U) return false;
+    auto& row=rows.emplace_back();
+    for(unsigned i=0;i<3;++i) {
+      auto* v=yyjson_arr_get(span,i);
+      if(!yyjson_is_uint(v) || yyjson_get_uint(v)>INT32_MAX) return false;
+      row[i]=static_cast<std::int32_t>(yyjson_get_uint(v));
+    }
+  }
+  return true;
+}
+
 bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
   const bool links = object_has_exact_keys(value, {"faces_file", "patches"});
   if (links) {
@@ -865,8 +882,10 @@ bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
     yyjson_val* item = yyjson_arr_get(patches, index);
     auto* swirl = yyjson_obj_get(item, "swirl");
     const bool inside = links && yyjson_is_true(yyjson_obj_get(item,"immersed"));
-    if ((windows && !inside) ? !(swirl ? object_has_exact_keys(item, {"label", "face", "window", "boundary", "swirl"})
-                          : object_has_exact_keys(item, {"label", "face", "window", "boundary"}))
+    auto* rows = yyjson_obj_get(item,"rows");
+    const char* key = rows ? "rows" : "window";
+    if ((windows && !inside) ? !(swirl ? object_has_exact_keys(item, {"label", "face", key, "boundary", "swirl"})
+                          : object_has_exact_keys(item, {"label", "face", key, "boundary"}))
                 : !object_has_exact_keys(item, {"label", "face", "immersed", "boundary"}))
       return false;
     const auto face = string_value(item, "face");
@@ -883,12 +902,16 @@ bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
     patch.face = static_cast<std::uint8_t>(found - names.begin());
     if (windows && !inside) {
       if (swirl && !parse_swirl(swirl, patch.swirl.emplace())) return false;
-      auto* region = yyjson_obj_get(item, "window");
-      if (!yyjson_is_arr(region) || yyjson_arr_size(region) != patch.window.size()) return false;
-      for (unsigned j = 0; j < patch.window.size(); ++j) {
-        auto* v = yyjson_arr_get(region, j);
-        if (!yyjson_is_uint(v) || yyjson_get_uint(v) > INT32_MAX) return false;
-        patch.window[j] = static_cast<std::int32_t>(yyjson_get_uint(v));
+      if (rows) {
+        if (!parse_inlet_rows(rows,patch.rows)) return false;
+      } else {
+        auto* region = yyjson_obj_get(item, "window");
+        if (!yyjson_is_arr(region) || yyjson_arr_size(region) != patch.window.size()) return false;
+        for (unsigned j = 0; j < patch.window.size(); ++j) {
+          auto* v = yyjson_arr_get(region, j);
+          if (!yyjson_is_uint(v) || yyjson_get_uint(v) > INT32_MAX) return false;
+          patch.window[j] = static_cast<std::int32_t>(yyjson_get_uint(v));
+        }
       }
     } else patch.immersed = yyjson_get_bool(immersed);
     out.patches.push_back(std::move(patch));

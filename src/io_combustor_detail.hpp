@@ -88,6 +88,7 @@ struct InletPatch {
   State state;
   bool remainder{},immersed{};
   double open_area_m2{},reference_kg_s{};
+  InletRows rows;
 };
 
 struct Hierarchy {

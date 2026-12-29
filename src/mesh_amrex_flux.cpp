@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "bc_inlet_rows_detail.hpp"
 #include "mesh_amrex_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
@@ -13,11 +14,13 @@ namespace hundun::detail {
 // Use the same physical owner for both the exterior state and its flux.
 const GasPort& GasHierarchy::external_port(int lev,unsigned side,ax::IntVect cell) const {
   if(!input.patches.empty()) {
+    const int u=side<2?1:0,v=side<4?2:1;
     if(lev) cell.coarsen(refRatio(0));
     for(const auto& p:input.patches)
       if(p.side==side && cell[0]>=p.lower.x && cell[0]<p.upper.x &&
          cell[1]>=p.lower.y && cell[1]<p.upper.y &&
-         cell[2]>=p.lower.z && cell[2]<p.upper.z) return p.port;
+         cell[2]>=p.lower.z && cell[2]<p.upper.z &&
+         (p.rows.empty() || inlet_contains(p.rows,cell[u],cell[v]))) return p.port;
   }
   return input.grid.ports[side];
 }
