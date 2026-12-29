@@ -45,20 +45,28 @@ struct Plane {
     return double(sum);
   }
 
-  double area(const Window& w) const {
-    if(fluid.empty()) return (point(u,w[2])-point(u,w[0]))*(point(v,w[3])-point(v,w[1]));
+  struct Opening { double area; std::uint64_t faces; };
+
+  Opening opening(const Window& w) const {
+    if(fluid.empty()) return {(point(u,w[2])-point(u,w[0]))*(point(v,w[3])-point(v,w[1])),
+                              std::uint64_t(w[2]-w[0])*std::uint64_t(w[3]-w[1])};
     const int layer=side%2?n[d]-1:0;
     long double sum=0.;
+    std::uint64_t faces=0;
     for(int j=w[1];j<w[3];++j) {
       const double dv=point(v,j+1)-point(v,j);
       for(int i=w[0];i<w[2];++i) {
         const Int3 cell=d==0?Int3{layer,i,j}:d==1?Int3{i,layer,j}:Int3{i,j,layer};
-        if(fluid[marker_index(mesh.exact_cells,cell.x,cell.y,cell.z)])
+        if(fluid[marker_index(mesh.exact_cells,cell.x,cell.y,cell.z)]) {
           sum+=(point(u,i+1)-point(u,i))*dv;
+          ++faces;
+        }
       }
     }
-    return static_cast<double>(sum);
+    return {static_cast<double>(sum),faces};
   }
+
+  double area(const Window& w) const { return opening(w).area; }
 
   // Complete the default stream with disjoint windows. The pressure
   // constraint then covers every open face exactly once, including the
@@ -129,14 +137,24 @@ void prepare_inlets(const CartesianMeshSpec& mesh,Setup& s,std::string_view flui
         throw std::invalid_argument("use one inlet condition type per side");
     if(s.faces[f].kind!=Port::pressure_outlet && s.faces[f].kind!=Port::inlet) continue;
     const Plane plane(mesh,fluid,f);
-    s.faces[f].open_area_m2=plane.area({0,0,plane.n[plane.u],plane.n[plane.v]});
+    const auto total_open=plane.opening({0,0,plane.n[plane.u],plane.n[plane.v]});
+    s.faces[f].open_area_m2=total_open.area;
     for(auto& r:s.regions) {
       const int lo[]{r.lower.x,r.lower.y,r.lower.z},hi[]{r.upper.x,r.upper.y,r.upper.z};
       if(f%2?hi[plane.d]==plane.n[plane.d]:lo[plane.d]==0)
         r.opening_m2[f]=plane.area({lo[plane.u],lo[plane.v],hi[plane.u],hi[plane.v]});
     }
     if(!parent) {
-      for(auto& p:s.patches) if(p.face==f) p.open_area_m2=plane.area(p.window);
+      // Windows are disjoint. Count exposed faces exactly, even if a
+      // nonuniform grid leaves a very small area on the background.
+      std::uint64_t covered=0;
+      for(auto& p:s.patches) if(p.face==f) {
+        const auto patch=plane.opening(p.window);
+        p.open_area_m2=patch.area;
+        covered+=patch.faces;
+      }
+      if(s.faces[f].kind==Port::inlet)
+        s.faces[f].background_active=covered<total_open.faces;
       continue;
     }
     plane.remainder(s);

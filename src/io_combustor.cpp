@@ -154,7 +154,7 @@ void startup(Setup& s,GasMechanism& gas) {
         face.reference_kg_s=face.state.supply->rate_kg_s;
       } else {
         const auto open=std::max(0.,face.open_area_m2-double(windows));
-        face.reference_kg_s=double(flow)+inflow(face.state,open);
+        face.reference_kg_s=double(flow)+(face.background_active?inflow(face.state,open):0.);
         first.velocity_kg_s+=face.reference_kg_s;
       }
     }

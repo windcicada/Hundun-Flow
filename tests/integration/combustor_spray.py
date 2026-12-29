@@ -107,6 +107,12 @@ def check_sources(case, reports):
         assert all(ex[k] == transfer[k] for k in ("first_step", "last_step"))
         fuels = ex["reaction_fuels"]
         gas = set(ex.get("inlet_combustibles", {}).get("species", []))
+        if "ports" in report:
+            # The flux ledger, including the solid mask and patch priority,
+            # independently identifies the streams that occupy open faces.
+            actual = {f["stream"] for f in report["ports"]["faces"]
+                      if f["type"] == "inlet" and f["area_m2"] > 0}
+            assert gas == {k for name in actual for k in meta["combustibles"].get(name, [])}
         extra = ({vapor} if meta["spray"]["combustible"] else set()) - gas
         assert fuels["species"] == meta["reaction_fuels"] == sorted(gas | extra)
         if meta["solver"] == "pressure":

@@ -242,7 +242,7 @@ mpiexec -n 2 /path/to/hundun start chamber
 
 默认读取该侧最外一层流体单元的整数编号。0 沿用基本状态，正编号与 `states` 的键逐一对应。实体覆盖的面不计入入口。各侧可用不同的数组名。一个侧面只允许 `zones` 或手工 `patches` 中的一种。工具将不规则区分成无重叠的矩形窗口，所有侧面合计至多 256 个。只手工指定窗口时也可以在每个窗口上填写 `zone`，同一侧同一编号应使用同一流股。
 
-`material.json` 的 `inlet_patches` 保留原区号和各窗口编号。使用 `--ports-run` 读回时，`ports.inlet_zones` 按侧面和区号合计面积、进流与出流。这部分是 `ports.faces` 的子集，计算净流量时只计一次。速度入口的编号 0 列在该侧基本面记录中。流量入口的编号 0 由所有未标记的通流窗口合并得到。内置的[接入检查](../tests/integration/combustor_grid.py)可根据本机 Cantera 的 `h2o2.yaml` 生成带流体标记、两股气流及 WALE 模型的非均匀网格，供替换网格与流股时参考。
+`material.json` 的 `inlet_patches` 保留原区号和各窗口编号。使用 `--ports-run` 读回时，`ports.inlet_zones` 按侧面和区号合计面积、进流与出流。这部分是 `ports.faces` 的子集，计算净流量时只计一次。速度入口的编号 0 列在该侧基本面记录中。正编号窗口覆盖全部通流格面时，`boundaries` 中该侧标记 `background_active=false`，保留基本状态作为边界定义，不将其计作供燃。速度入口的有效覆盖由流体格面逐个计数，避免面积相减的舍入误差。旧准备目录沿用生成时的燃料登记，如需更新请从原输入重新准备。流量入口的编号 0 由所有未标记的通流窗口合并得到。内置的[接入检查](../tests/integration/combustor_grid.py)可根据本机 Cantera 的 `h2o2.yaml` 生成带流体标记、两股气流及 WALE 模型的非均匀网格，供替换网格与流股时参考。
 
 ```bash
 python3 -B tests/integration/combustor_grid.py /path/to/hundun fresh-work /path/to/h2o2.yaml tools/combustor_mesh.py

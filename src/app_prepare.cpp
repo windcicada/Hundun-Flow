@@ -179,8 +179,10 @@ void write_common(const Setup& s,const Path& staging) {
       meta<<R"(,"target_kg_s":)"<<face.state.supply->rate_kg_s;
     if(face.kind==Port::inlet || face.kind==Port::pressure_outlet)
       meta<<R"(,"area_m2":)"<<face.open_area_m2;
-    if(face.kind==Port::inlet && !face.state.supply)
+    if(face.kind==Port::inlet && !face.state.supply) {
+      if(!face.background_active) meta<<R"(,"background_active":false)";
       meta<<R"(,"velocity_reference_in_kg_s":)"<<face.reference_kg_s;
+    }
     if(face.kind==Port::pressure_outlet)
       meta<<R"(,"backflow_stream":)"<<quote(face.state.stream)
           <<R"(,"initial_outlet_kg_s":)"<<face.reference_kg_s;

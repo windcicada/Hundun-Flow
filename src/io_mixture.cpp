@@ -62,7 +62,7 @@ void prepare_fuels(Setup& s) {
     sources.species.insert(sources.species.end(), active.begin(), active.end());
   };
   for (unsigned i=0; i<s.faces.size(); ++i)
-    if (s.faces[i].kind==Port::inlet) add(s.faces[i].state,i,0);
+    if (s.faces[i].kind==Port::inlet && s.faces[i].background_active) add(s.faces[i].state,i,0);
   for (std::size_t i=0; i<s.patches.size(); ++i)
     add(s.patches[i].state,s.patches[i].face,i+1);
   auto& species = sources.species;
