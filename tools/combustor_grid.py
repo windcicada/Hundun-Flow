@@ -147,7 +147,7 @@ def write_volume(path, rank, xyz, tags):
         out.write("0 0 0 " * (count % 512) + "\n")
 
 
-def convert_block(source, spec, rank, scale, entry, endpoints, dest):
+def convert_block(source, spec, rank, scale, entry, endpoints, dest, field=None):
     if (not isinstance(entry, dict) or set(entry) - {"file", "faces"}
             or not isinstance(entry.get("file"), str) or not isinstance(entry.get("faces", {}), dict)):
         raise ValueError(f"block {rank}: expected file and optional faces")
@@ -182,6 +182,8 @@ def convert_block(source, spec, rank, scale, entry, endpoints, dest):
     internal = {}
     if "internal_faces" in spec:
         internal = write_internal(dest / f"internal.{rank:03d}", grid, wet, tags, spec["internal_faces"])
+    if field is not None:
+        internal.update(field.store(dest, rank, grid, xyz, wet))
     vertices = dest / f"grid_vv.{rank:03d}"
     mask = dest / f"fluid.{rank:03d}"
     write_volume(vertices, rank, native, tags)
@@ -197,7 +199,7 @@ def convert_block(source, spec, rank, scale, entry, endpoints, dest):
                 min_center_jacobian_m3=original, stored_min_center_jacobian_m3=stored, **internal)
 
 
-def convert(source, dest):
+def convert(source, dest, field=None):
     spec = json.loads(source.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
     keys = {"length_unit", "blocks", "interfaces", "faces", "fluid_field", "all_fluid",
             "internal_faces", "max_error_m"}
@@ -235,7 +237,9 @@ def convert(source, dest):
         if join[0]["block"] == join[1]["block"]:
             raise ValueError("self joins are not supported")
         pairs.append(pair)
-    blocks = [convert_block(source, spec, rank, scale, b, jobs[rank], dest)
+    if field is not None and field.files and len(field.files) != len(jobs):
+        raise ValueError("expected one initial file per block")
+    blocks = [convert_block(source, spec, rank, scale, b, jobs[rank], dest, field)
               for rank, b in enumerate(spec["blocks"])]
     error = max(b["max_component_error_m"] for b in blocks)
     if limit is not None and error > limit:
@@ -248,6 +252,8 @@ def convert(source, dest):
                   paired_faces=sum(b["markers"].get(-100, 0) for b in blocks)//2)
     if "internal_faces" in spec:
         result["internal_faces"] = sum(b["internal_faces"] for b in blocks)
+    if field is not None:
+        result["initial_field"] = field.plan()
     with (dest / "source_blocks.json").open("x", encoding="utf-8") as out:
         json.dump(result, out, indent=2, allow_nan=False)
         out.write("\n")
@@ -261,14 +267,25 @@ def adapt(source, stage):
     if not isinstance(mesh, dict) or set(mesh) != {"blocks_file"}:
         raise ValueError("use a single mesh.blocks_file for structured volumes")
     manifest = source.parent / mesh["blocks_file"]
-    info = convert(manifest.resolve(strict=True), stage)
+    field = None
+    initial = setup.get("initial_field")
+    if isinstance(initial, dict) and "cell_data" in initial:
+        if __package__:
+            from .combustor_cells import CellData
+        else:
+            from combustor_cells import CellData
+        field = CellData(initial, source.parent)
+        setup["initial_field"] = field.plan()
+    elif initial is not None and (not isinstance(initial, dict) or set(initial) != {"case", "checkpoint"}):
+        raise ValueError("initial_field needs cell_data or a native case and checkpoint")
+    info = convert(manifest.resolve(strict=True), stage, field)
     setup["mesh"] = dict(decomp="grid", cell_masks="grid", copy_grid=True)
     if "internal_faces" in info:
         setup["mesh"]["internal_faces"] = "grid"
     # Only these paths are resolved against the SI input location.
     # Preserve run.output relative to the final prepared case.
     for group, keys in [("mechanism", ("file",)), ("initial_field", ("case", "checkpoint"))]:
-        if group in setup:
+        if group in setup and not (group == "initial_field" and field is not None):
             for key in keys:
                 setup[group][key] = str((source.parent / setup[group][key]).resolve(strict=True))
     path = stage.parent / "input.json"

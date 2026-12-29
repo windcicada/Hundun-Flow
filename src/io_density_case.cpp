@@ -47,6 +47,15 @@ void blocks(std::ostream& out,const Setup& s) {
        <<R"(,"stoich_ratio":)"<<p.stoich_ratio<<R"(,"mass_fractions":)";
     fractions(out,s,s.streams.at(p.feed));
     out<<"}}";
+  } else if(!files.initial.species.empty()) {
+    const auto& values=files.initial;
+    out<<R"({"background":)";
+    state(out,s,s.initial);
+    out<<R"(,"cell_data":{"species":[)";
+    for(std::size_t i=0;i<values.species.size();++i) out<<(i?",":"")<<quote(values.species[i]);
+    out<<R"(],"check_conserved":)"<<(values.check_conserved?"true":"false")<<R"(,"sha256":[)";
+    for(std::size_t i=0;i<values.sha256.size();++i) out<<(i?",":"")<<quote(values.sha256[i]);
+    out<<"]}}";
   } else if(s.blocks->seed) {
     const auto& source=*s.blocks->seed;
     out<<R"({"background":)";

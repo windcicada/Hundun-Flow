@@ -9,6 +9,26 @@
 #include <set>
 
 namespace hundun::detail {
+
+bool BlockPrimitives::bind(yyjson_val* field,const std::vector<std::string>& names) {
+  auto* list=yyjson_obj_get(field,"species");
+  auto* verify=yyjson_obj_get(field,"check_conserved");
+  if(!yyjson_is_arr(list) || !yyjson_arr_size(list) || yyjson_arr_size(list)>names.size() ||
+     !yyjson_is_bool(verify)) return false;
+  check_conserved=yyjson_is_true(verify);
+  std::size_t i{},n{};
+  yyjson_val* item{};
+  std::set<std::string> seen;
+  yyjson_arr_foreach(list,i,n,item) {
+    if(!yyjson_is_str(item)) return false;
+    std::string name(yyjson_get_str(item),yyjson_get_len(item));
+    if(std::find(names.begin(),names.end(),name)==names.end() || !seen.insert(name).second)
+      return false;
+    species.push_back(std::move(name));
+  }
+  return true;
+}
+
 namespace {
 using namespace case_input;
 using Value=yyjson_val*;
@@ -101,8 +121,24 @@ bool initial(Value obj,const std::filesystem::path& dir,GasCase& c,BlockPlan& pl
   c.regions.resize(1);
   auto* v=yyjson_obj_get(obj,"profile");
   auto* field=yyjson_obj_get(obj,"field");
-  auto* base=(v || field)?yyjson_obj_get(obj,"background"):obj;
+  auto* data=yyjson_obj_get(obj,"cell_data");
+  auto* base=(v || field || data)?yyjson_obj_get(obj,"background"):obj;
   if(!read_gas_state(base,c,c.regions.front(),nullptr,nullptr)) return false;
+  if(data) {
+    auto& fields=plan.files.initial;
+    auto* sha256=yyjson_obj_get(data,"sha256");
+    if(!object_has_exact_keys(obj,{"background","cell_data"}) ||
+       !object_has_exact_keys(data,{"species","check_conserved","sha256"}) ||
+       plan.files.masks.empty() || !fields.bind(data,c.names) || !yyjson_is_arr(sha256) ||
+       yyjson_arr_size(sha256)!=plan.files.vertices.size()) return false;
+    std::size_t i{},n{};
+    Value d{};
+    yyjson_arr_foreach(sha256,i,n,d) {
+      if(!yyjson_is_str(d) || yyjson_get_len(d)!=64 || !sha(yyjson_get_str(d))) return false;
+      fields.sha256.emplace_back(yyjson_get_str(d));
+    }
+    return true;
+  }
   if(field) {
     if(!object_has_exact_keys(obj,{"background","field"}) ||
        !object_has_exact_keys(field,{"case","checkpoint","inputs","manifest","roundoff"}))

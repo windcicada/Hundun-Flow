@@ -34,12 +34,25 @@ inline std::filesystem::path block_faces(const std::filesystem::path& dir,int ra
   return dir/("internal."+std::to_string(rank+1000).substr(1));
 }
 
+// One row per owned wet cell in VTK order: p, T, global velocity,
+// optionally rho and rhoE, then the listed mass fractions. All SI.
+struct BlockPrimitives {
+  std::vector<std::string> species,sha256;
+  bool check_conserved{};
+  bool bind(yyjson_val* field,const std::vector<std::string>& names);
+};
+
+inline std::filesystem::path block_gas(const std::filesystem::path& dir,int rank) {
+  return dir/("gas."+std::to_string(rank+1000).substr(1));
+}
+
 // All externally stored grid files and any mask source are bound to
 // their digests. The prepared deck preserves the partition ordering.
 struct BlockFiles {
   std::filesystem::path decomp,surface,masks,internal;
   std::string config,stl;
   std::vector<std::string> vertices,fluid,markers;
+  BlockPrimitives initial;
 
   std::filesystem::path grid(int rank) const {
     return decomp/("grid_vv."+std::to_string(rank+1000).substr(1));

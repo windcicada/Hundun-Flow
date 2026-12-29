@@ -54,6 +54,14 @@ def check_blocks(case, meta):
                 raise ValueError("one internal face list per partition is required")
             internal = case / mesh["internal_faces"]
             files.extend((internal / f"internal.{i:03d}", sha) for i, sha in enumerate(mesh["markers"]))
+    data = deck["initial"].get("cell_data")
+    if data is not None:
+        initial = meta.get("initial_field", {})
+        if (initial.get("type") != "cell_data" or initial.get("species") != data["species"]
+                or initial.get("check_conserved") != data["check_conserved"]
+                or len(data["sha256"]) != len(mesh["vertices"])):
+            raise ValueError("initial cell data differ from the prepared field layout")
+        files.extend((root / f"gas.{i:03d}", sha) for i, sha in enumerate(data["sha256"]))
     for path, expected in files:
         if digest(path) != expected:
             raise ValueError(f"partitioned grid input changed: {path}")

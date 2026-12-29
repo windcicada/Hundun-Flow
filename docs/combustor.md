@@ -282,7 +282,7 @@ python3 tools/combustor_run.py vane/input.json --hundun "$bin" --case vane/flow 
 PYTHONPATH=tools python3 tests/integration/combustor_inner.py check-run vane/flow vane/result
 ```
 
-准备后的 `flow/Decomp` 保存实际网格、气固标志、内孔清单和转换记录。原生重启动不再读取 VTK 输入。需要反复改工况时，直接将 `decomp`、`cell_masks` 和用到的 `internal_faces` 指向这一目录即可复用几何。手工给出这三个路径时默认沿用这些文件，也可以设置 `mesh.copy_grid=true` 将分区网格和标志复制到新的准备目录。这个选项要求逐格掩码。已有 `initial_field` 的输入仍需保留原始供体算例及检查点。启动前请留出转换件与准备副本的空间。
+准备后的 `flow/Decomp` 保存实际网格、气固标志、内孔清单和转换记录。原生重启动不再读取 VTK 输入。需要反复改工况时，直接将 `decomp`、`cell_masks` 和用到的 `internal_faces` 指向这一目录即可复用几何。手工给出这三个路径时默认沿用这些文件，也可以设置 `mesh.copy_grid=true` 将分区网格和标志复制到新的准备目录。这个选项要求逐格掩码。使用 `initial_field.case` 和 `checkpoint` 时仍需保留原供体算例及检查点。启动前请留出转换件与准备副本的空间。
 
 可在源码根目录按下面的步骤复现开口与分区通量核对。将 `$gas` 设为包含 `gri30` 相的机理路径，将 `$bin` 设为已编译程序。第二份输入提高背压，并给出温度和组分不同的回流气体。切换到另一种算法时改 `--solver` 并使用新的输出目录。
 
@@ -296,6 +296,29 @@ PYTHONPATH=tools python3 tests/integration/combustor_curved.py check demo/flow d
 mpiexec -n 3 "$bin" start demo/back --output demo/reverse
 PYTHONPATH=tools python3 tests/integration/combustor_curved.py check-reverse demo/back demo/reverse
 ```
+
+### 将外部同格气相场设为零时刻
+
+在 `mesh.blocks_file` 的每个结构体块内按原始单元顺序给出 `CELL_DATA`。在工程 JSON 中用字段名映射物理量。保留 `initial` 作为建例参考，实际湿格全部从输入场取得。与 `initial_profile`、原生供体检查点互斥。
+
+```json
+{
+  "initial_field": {
+    "cell_data": {
+      "pressure_pa": "Pressure",
+      "temperature_k": "Temperature",
+      "velocity_m_s": "Velocity",
+      "mass_fractions": {"O2": "Y_O2", "H2": "Y_H2", "N2": "Y_N2"}
+    }
+  }
+}
+```
+
+- 压力取绝对静压 Pa，温度取静温 K，速度是沿全局 xyz 的三分量向量，单位 m/s。物种键为目标机理中的名称，顺序不限。未列物种取零，列出的质量分数非负且每个湿格的和须在 1 的 ±1e−12 内。闭合物种若有非零含量也须给出。没有质量分数归一化、表压换算或机理之间的组分推断。
+- 供体单独存放时，在 `initial_field` 下与 `cell_data` 并列增加 `"files":["frame0.vtk","frame1.vtk"],"length_unit":"m","fluid_field":"FluidMask"`。文件相对工程 JSON，顺序与网格块一致。各块须为相同维度、相同顶点次序和相同流体标记的 VTK 结构格。物理坐标须精确对应原顶点或实际存储的单精度顶点。不做插值或点到单元平均。
+- 如果供体有同一能量基准，在 `cell_data` 中同时增加 `"density_kg_m3":"Density","total_energy_j_m3":"TotalEnergyDensity"`。目标机理计算的密度和含动能、生成焓的体积总能须与这两列相符。容差与直角网格相同，分别为 1e−9 乘供体密度及 1e−9 乘绝对静压和总能绝对值中的较大者。省略两列时只用目标物性重建状态，不能据此声称跨机理能量守恒。
+- 准备目录保存 `Decomp/gas.NNN` 和各区摘要。文件按 i 最快的流体格顺序保存小端双精度的静压、静温、三向速度、可选的密度与体积总能以及列出的全部质量分数。每个进程仅在新算例启动时装入本区物理状态，日志 `INITIAL_GAS` 给出实际库存。保存准备目录和本次运行目录即可用 `resume` 继续。该入口不导入时间、液滴或统计历史。
+- [两区热场示例](../tests/integration/combustor_block_field.py)使用一份旋流气相瞬时帧同时准备外置字段和内嵌字段。旧分区格心的 `POINT_DATA` 不能直接用作这里的有限体积单元状态。
 
 ## 读入原分区的曲线网格
 

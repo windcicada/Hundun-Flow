@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Use one accepted tilted-duct snapshot as a new physical gas field."""
+import csv
+import json
+import math
+from pathlib import Path
+import sys
+
+import combustor_block_swirl as duct
+
+
+def generate(work, gas, source):
+    duct.generate(work, gas)
+    case = json.loads((work / "input.json").read_bytes())
+    del case["initial_profile"]
+    # Deliberately different from mechanism and transport order.
+    columns = dict(pressure_pa="Pressure", temperature_k="Temperature", velocity_m_s="Velocity",
+                   mass_fractions={k: "Y_"+k for k in "AR N2 H2O H O H2 O2 HO2 H2O2 OH".split()})
+    files = [str((source / f"Visit/s1r{rank}.vtk").resolve()) for rank in range(2)]
+    cols = dict(columns, density_kg_m3="Density", total_energy_j_m3="TotalEnergyDensity")
+    case["initial_field"] = dict(cell_data=cols, files=files, length_unit="m", fluid_field="FluidMask")
+    (work / "checked.json").write_text(json.dumps(case, indent=2), encoding="utf-8")
+
+    # One file per volume with embedded primitive fields, no donor energy required.
+    # Retain the physical apertures and stream assignments from the original grid.
+    from combustor_vtk import read_mesh
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+    for rank, filename in enumerate(files):
+        data = read_mesh(Path(filename))
+        with (work / f"block{rank}.vtk").open("a", encoding="ascii") as out:
+            for name in ("Pressure", "Temperature", "Velocity", *columns["mass_fractions"].values()):
+                if name == "Velocity":
+                    print("VECTORS Velocity double", file=out)
+                else:
+                    print("SCALARS", name, "double 1\nLOOKUP_TABLE default", file=out)
+                print(*vtk_to_numpy(data.GetCellData().GetArray(name)).ravel(), file=out)
+    case["initial_field"] = dict(cell_data=columns)
+    (work / "primitives.json").write_text(json.dumps(case, indent=2), encoding="utf-8")
+
+
+def check(source, trial):
+    import numpy as np
+    from combustor_fields import inventory
+
+    def data(root, step):
+        cells = {}
+
+        def save(_, values):
+            y = values.pop("mass_fractions")
+            cells[values["partition"]] = dict(values, **{"Y_" + k: v for k, v in y.items()})
+
+        summary = inventory(root / "plan", root / "start", step=step, on_piece=save)
+        assert summary["cells"] == 132 and summary["input_check"] == "matched"
+        return cells
+
+    before = data(source, 1)
+    plan, run = trial / "plan", trial / "start"
+    meta = json.loads((plan / "material.json").read_bytes())
+    initial = meta["initial_field"]
+    assert initial["type"] == "cell_data" and initial["time_s"] == 0.
+    for rank, frame in before.items():
+        columns = ["pressure_pa", "temperature_k", "velocity_m_s"]
+        if initial["check_conserved"]:
+            columns += ["density_kg_m3", "total_energy_j_m3"]
+        columns += ["Y_" + name for name in initial["species"]]
+        expected = np.column_stack([frame[k] for k in columns])
+        raw = np.fromfile(plan / f"Decomp/gas.{rank:03d}", "<f8")
+        np.testing.assert_array_equal(raw.reshape(expected.shape), expected)
+
+    def balance(path, key):
+        with (path / "balance.csv").open() as stream:
+            return {r["quantity"]: float(r[key]) for r in csv.DictReader(stream) if r["step"] == "1"}
+
+    old = balance(source / "start", "current")
+    new = balance(run, "initial")
+    assert old.keys() == new.keys()
+    for key, value in old.items():
+        assert math.isclose(new[key], value, rel_tol=1.e-9, abs_tol=1.e-26), key
+
+    first = data(trial, 1)
+    if meta["solver"] == "pressure":
+        target = data(source, 2)
+        # Original pressure run s1 to s2 against import of s1 and one step.
+        for key in ("temperature_k", "pressure_pa", "velocity_m_s", "density_kg_m3",
+                    "total_energy_j_m3", *("Y_" + name for name in meta["species"])):
+            diff = max(float(np.max(np.abs(first[r][key] - target[r][key]))) for r in target)
+            peak = max(float(np.max(np.abs(target[r][key]))) for r in target)
+            print(key, "max difference", diff)
+            assert diff < 1.e-8 * max(1., peak), key
+    end = inventory(plan, run, step=2, ports_run=run, exchange_run=run, balance_from=0, wall_heat=True)
+    err = max(abs(v["defect_kg"]) for v in end["exchange"]["elements"].values())
+    assert end["time_s"] == 2.e-8 and err < 1.e-21
+    print(meta["solver"], "max element defect kg", err, "initial deltas",
+          {k: new[k]-v for k, v in old.items() if v != new[k]})
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    if sys.argv[1] == "check":
+        check(Path(sys.argv[2]), Path(sys.argv[3]))
+    else:
+        generate(*(Path(p) for p in sys.argv[1:]))

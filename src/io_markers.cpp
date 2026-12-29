@@ -125,7 +125,13 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
     const auto rel=p.lexically_relative(std::filesystem::absolute(stage).lexically_normal());
     return rel.empty()?p:rel;
   };
-  if(auto* field=yyjson_obj_get(root,"initial_field")) {
+  auto* field=yyjson_obj_get(root,"initial_field");
+  if(auto* values=yyjson_obj_get(field,"block_values")) {
+    check(!s.profile && masks && object_has_exact_keys(field,{"block_values"}) &&
+          object_has_exact_keys(values,{"species","check_conserved"}) &&
+          f.initial.bind(values,s.names),
+          "block_values needs cell masks and distinct species in the target mechanism");
+  } else if(field) {
     check(!s.profile && object_has_exact_keys(field,{"case","checkpoint"}),
           "use one initial gas source; partitioned initial_field needs case and checkpoint");
     auto& seed=s.blocks->seed.emplace();
@@ -179,6 +185,10 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
             "fluid mask must have one byte per owned cell");
       f.fluid.push_back(keep(path));
     }
+    if(!f.initial.species.empty()) {
+      for(std::size_t i=0;i<layout.owned.size();++i)
+        f.initial.sha256.push_back(keep(block_gas(source,int(i)),true));
+    }
     f.masks=link(bundle ? stored : f.masks);
     if(yyjson_obj_get(obj,"internal_faces")) {
       f.internal=dir/text(obj,"internal_faces");
@@ -190,6 +200,14 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
 }
 
 void marker_metadata(std::ostream& out,const Setup& s) {
+  const auto& values=s.blocks->files.initial;
+  if(!values.species.empty()) {
+    out<<R"(,"initial_field":{"type":"cell_data","evaluation":"parallel","time_s":0)"
+       <<R"(,"uniform_role":"reference","check_conserved":)"<<(values.check_conserved?"true":"false")
+       <<R"(,"species":[)";
+    for(std::size_t i=0;i<values.species.size();++i) out<<(i?",":"")<<quote(values.species[i]);
+    out<<"]}";
+  }
   if(s.blocks->seed) {
     const auto& seed=*s.blocks->seed;
     out<<R"(,"initial_field":{"type":"checkpoint","evaluation":"parallel","time_s":0)"

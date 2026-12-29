@@ -2,6 +2,7 @@
 #include "supersonic_blocks_detail.hpp"
 #include "data_case_hash_detail.hpp"
 #include "io_output_detail.hpp"
+#include "io_gas_field_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -159,7 +160,8 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
     // Reserve the usual six Cartesian codes; all physical markers and
     // the remaining walls get distinct names after these entries.
     a.input.grid.port_count=7+plan.zones.size();
-    const auto initialized=allocate(a,initial,plan.seed || !options.restart_directory.empty());
+    const auto initialized=allocate(a,initial,plan.seed || !plan.files.initial.species.empty() ||
+                                                !options.restart_directory.empty());
     if(!initialized) return initialized;
     const auto* tr=a.input.grid.transport;
     if(tr && !a.blocks->slopes.allocate(*a.blocks,*tr,a.input.names.size()-1)) return kBlocks;
@@ -179,6 +181,11 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
   if(!options.restart_directory.empty()) {
     report.failure_phase=ApplicationFailurePhase::restart_load;
     status=read_gas_restart(a,options.restart_directory,report);
+    if(!status) return status;
+  } else if(!plan.files.initial.species.empty()) {
+    status=output_collective_stage(a.comm,[&]{return load_block_values(a);});
+    if(!status) return status;
+    status=gas_field_totals(a.comm,a.ledger.initial.data());
     if(!status) return status;
   } else if(plan.seed) {
     status=seed_blocks(a,report.io_failure);
