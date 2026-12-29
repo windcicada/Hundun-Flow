@@ -171,7 +171,10 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
   check(!yyjson_obj_get(root,"grid") || grid=="fixed" || grid=="amr","grid expects fixed or amr");
   const bool perforated=std::any_of(s.faces.begin(),s.faces.end(),
       [](const auto& f){return f.perforated;});
-  input.fixed=s.blocks || s.pressure_based || perforated || !s.marker_digest.empty() || grid=="fixed";
+  // The hierarchy owns particle location, source deposition and restart
+  // for both integrators. Native fixed pressure cases keep their old grid.
+  input.fixed=s.blocks || (s.pressure_based && !s.layer_pressure) || perforated ||
+              !s.marker_digest.empty() || grid=="fixed";
   check(!input.fixed || grid!="amr","selected mesh requires fixed spray");
   if(input.fixed && (s.blocks || !s.pressure_based || grid))
     check(!yyjson_obj_get(root,"block_cells") && !yyjson_obj_get(root,"max_cfl"),

@@ -26,7 +26,38 @@ def check_pdf(live, resumed):
     assert all(int(x["unresolved"]) == 0 and float(x["root_error"]) < 1e-11 for x in samples)
 
 
-def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=False):
+def mist(deck):
+    # The first regrid refines 24--26 mm across the injection point.
+    deck["spray"] = dict(
+        grid="amr", evaporation="abramzon_sirignano", seed=42,
+        liquid=dict(vapor="H2O", density_kg_m3=990., heat_capacity_j_kg_k=4180.,
+                    tension_n_m=.07, viscosity_pa_s=.00055, reference_k=320.,
+                    latent_j_kg=2.4e6, saturation_pa=10500., temperature_range_k=[300.,450.]),
+        maximum_local_parcels=128, max_cfl=.45,
+        injectors=[dict(id=7, origin_m=[.025987, .00125, .00125], axis=[1., 0., 0.],
+                        cone_half_angle_rad=0., speed_m_per_s=30., mass_flow_rate_kg_per_s=8.e-6,
+                        represented_mass_per_parcel_kg=5.e-13, droplet_diameter_m=8.e-6,
+                        temperature_k=320.)])
+
+
+def check_drops(live, resumed):
+    history = table(live / "spray.csv")
+    assert history[20:] == table(resumed / "spray.csv")
+    mass = [r for r in history if r["quantity"] == "density"]
+    assert len(mass) == 8 and int(mass[3]["fine"]) == 0
+    assert int(mass[4]["fine"]) == int(mass[4]["parcels"]) > 0
+    assert 0 < int(mass[-1]["fine"]) < int(mass[-1]["parcels"])
+    assert int(mass[-1]["migrations"]) and float(mass[-1]["to_gas"]) > 0
+    for r in history:
+        tol = 1.e-15 if r["quantity"] == "energy" else 1.e-20
+        assert abs(float(r["total_error"])) < tol
+    for name in ("drops", "feeds"):
+        for rank in range(2):
+            path = f"{name}8_{rank}.csv"
+            assert table(live / path) == table(resumed / path)
+
+
+def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=False, spray=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     deck = inputs(solver, "hydrogen.yaml")
@@ -50,6 +81,8 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
     deck["amr"] = dict(block_cells=4, adapt=adapt,
                        fine=[dict(lo_m=[lo/1000, 0, 0], hi_m=[hi/1000, .004, .004], keep=True)
                              for lo, hi in strips])
+    if spray:
+        mist(deck)
     if thermal:
         deck["amr"]["thermal_moment"] = True
     (work / "setup.json").write_text(json.dumps(deck))
@@ -78,6 +111,8 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
            "--output", "continued", "--steps", "4", "--max-dt", "8e-8",
            "--output-interval", "4", "--restart-interval", "4",
            *(["--diagnostics-interval", "1"] if solver == "pressure" else []))
+    if spray:
+        check_drops(live, resumed)
     if pdf:
         check_pdf(live, resumed)
     if solver == "pressure":
@@ -129,5 +164,8 @@ if __name__ == "__main__":
     parser.add_argument("--solver", choices=("pressure", "density"), default="density")
     parser.add_argument("--pdf", action="store_true", help="include LES and four dynamic TCR samples")
     parser.add_argument("--thermal", action="store_true", help="transport signed thermal energy")
+    parser.add_argument("--spray", action="store_true", help="test point spray through a regrid")
     args = parser.parse_args()
-    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.solver, args.pdf, args.thermal)
+    if args.spray and (args.thermal or not args.pdf):
+        parser.error("--spray requires --pdf and a single-temperature carrier")
+    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.solver, args.pdf, args.thermal, args.spray)

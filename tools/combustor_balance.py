@@ -13,6 +13,39 @@ else:
 COLUMNS = ("net_transport_kg", "phase_kg", "reaction_kg")
 
 
+def hierarchy_channels(run, step, time, inventory):
+    """AMReX stores global signed integrals since initialization, including after restart."""
+    names = ("density", "momentum_x", "momentum_y", "momentum_z", "energy")
+    units = ("kg", "px_kg_m_s", "py_kg_m_s", "pz_kg_m_s", "energy_j")
+    rows = {}
+    with (run / "spray.csv").open(encoding="ascii") as source:
+        for row in csv.DictReader(source):
+            if int(row["step"]) != step:
+                continue
+            key = row["quantity"]
+            if (key in rows or key not in names or not _same_time(float(row["time_s"]), time)
+                    or int(row["parcels"]) != inventory["parcels"]):
+                raise ValueError("inconsistent AMR spray step")
+            rows[key] = row
+    if set(rows) != set(names):
+        raise ValueError("incomplete AMR spray step")
+    mass = rows["density"]
+    for field, item in (("liquid", "liquid_kg"), ("injected", "injected_kg")):
+        if not math.isclose(float(mass[field]), inventory[item], rel_tol=1.e-10):
+            raise ValueError("partition totals disagree with native spray budget")
+    # Native wall_impulse is imparted to the liquid. Expose outward transfer
+    # like the fixed-grid channels. The solver records H+K as a single term.
+    result = {}
+    for key, column in (("injection", "injected"), ("gas", "to_gas"),
+                        ("wall", "wall_impulse"), ("outlet", "escaped")):
+        sign = -1 if key == "wall" else 1
+        result[key] = {unit: sign * float(rows[name][column])
+                       for name, unit in zip(names, units)}
+    if not all(math.isfinite(v) for channel in result.values() for v in channel.values()):
+        raise ValueError("invalid AMR spray budget")
+    return result
+
+
 def _same_time(a, b):
     return math.isclose(a, b, rel_tol=3e-14, abs_tol=1.e-17)
 

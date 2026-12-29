@@ -242,16 +242,25 @@ def spray_channels(run, step, ranks, time=None):
 def spray_balance(run, first, last, before, after, phase):
     """Change of liquid inventory plus gas uptake, wall and outlet minus injection."""
     ranks = after["partitions"]
-    terms = [spray_channels(run, step, ranks) for step in range(first, last)]
-    terms.append(after["last_step_exchange"])
-    samples = terms[-1]
-    sums = {k: {c: math.fsum(t[k][c] for t in terms) for c in samples[k]}
-            for k in ("injection", "gas", "wall", "outlet")}
+    cumulative = after.get("cumulative_exchange")
+    if cumulative is not None:
+        old = before["cumulative_exchange"] if first > 1 else None
+        sums = {key: {c: v - (old[key][c] if old is not None else 0.)
+                      for c, v in channel.items()} for key, channel in cumulative.items()}
+    else:
+        terms = [spray_channels(run, step, ranks) for step in range(first, last)]
+        terms.append(after["last_step_exchange"])
+        samples = terms[-1]
+        sums = {k: {c: math.fsum(t[k][c] for t in terms) for c in samples[k]}
+                for k in ("injection", "gas", "wall", "outlet")}
+
     def content(a, c):
         if c == "kg":
             return a["liquid_kg"]
         if c.startswith("p"):
             return a["momentum_kg_m_s"]["xyz".index(c[1])]
+        if c == "energy_j":
+            return a["enthalpy_j"] + a["kinetic_j"]
         return a[c]
     def defect(c):
         return math.fsum([content(after, c), -content(before, c), sums["gas"][c],
@@ -259,11 +268,12 @@ def spray_balance(run, first, last, before, after, phase):
     result = dict(first_step=first, last_step=last, totals=sums,
                   mass_defect_kg=defect("kg"),
                   momentum_defect_kg_m_s=[defect(f"p{i}_kg_m_s") for i in "xyz"],
-                  energy_defect_j=math.fsum([defect("enthalpy_j"), defect("kinetic_j")]),
+                  energy_defect_j=(defect("energy_j") if cumulative is not None else
+                                   math.fsum([defect("enthalpy_j"), defect("kinetic_j")])),
                   injection_defect_kg=math.fsum([after["injected_kg"], -before["injected_kg"],
                                                  -sums["injection"]["kg"]]),
                   vapor_defect_kg=sums["gas"]["kg"] - phase)
-    if any("tab" in t for t in terms):
+    if cumulative is None and any("tab" in t for t in terms):
         if not all("tab" in t for t in terms):
             raise ValueError("incompatible spray energy definitions across steps")
         previous = before.get("last_step_exchange", {}).get("tab")
@@ -334,14 +344,13 @@ def spray_inventory(run, step, time, expected_injectors, ranks=None, number_dist
         summary["last_step_exchange"] = spray_channels(run, step, ranks, time)
     if ranks is None:
         # The AMReX native mass ledger is independent of the visualization ranks.
-        with (run / "spray.csv").open(encoding="ascii") as f:
-            mass = next((r for r in csv.DictReader(f) if int(r["step"]) == step
-                         and r["quantity"] == "density"), None)
-        if (not mass or int(mass["parcels"]) != count or
-                not math.isclose(float(mass["liquid"]), liquid, rel_tol=1e-10) or
-                not math.isclose(float(mass["injected"]), summary["injected_kg"], rel_tol=1e-10)):
-            raise ValueError("partition totals disagree with native spray budget")
-        summary.update(to_gas_kg=float(mass["to_gas"]), escaped_kg=float(mass["escaped"]))
+        if __package__:
+            from .combustor_balance import hierarchy_channels
+        else:
+            from combustor_balance import hierarchy_channels
+        channels = hierarchy_channels(run, step, time, summary)
+        summary.update(to_gas_kg=channels["gas"]["kg"], escaped_kg=channels["outlet"]["kg"],
+                       cumulative_exchange=channels)
     return summary
 
 
@@ -758,7 +767,7 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
         numbered = meta["spray"].get("number_distributions", ())
         spray = summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"],
                                                    ranks, numbered)
-        if balance_from is not None and "last_step_exchange" in spray:
+        if balance_from is not None and ("last_step_exchange" in spray or "cumulative_exchange" in spray):
             source = spray_run if balance_run is None else balance_run
             if balance_from == 0 and "initial_inventory" in summary:
                 # Prepared spray inputs contain injectors only. The first
