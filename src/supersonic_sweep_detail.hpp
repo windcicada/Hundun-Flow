@@ -44,6 +44,7 @@ struct GasOpening {
   Real3 donor{};
   double response{};  // rho*a^2 du_n / dp_i [m/s]
   double velocity{};  // interior normal component along the positive axis
+  GasFace* traces{};  // optional ordered pair for collocated pressure and stage bounds
 };
 // Stage density and outward momentum density before this port acts.
 struct PortBalance {

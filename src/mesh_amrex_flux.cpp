@@ -162,6 +162,10 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         auto port=embedded?*embedded:outer?external_port(lev,boundary,side>0?i-e:i):
                   input.grid.ports[boundary];
         const bool wall=side && gas_wall(port.kind);
+        // These physical fluxes were evaluated before the pressure gradient.
+        // No diffusion is prescribed at an open plane. Use the very same
+        // stage flux for the conservative update, restriction and diagnostics.
+        if(resolved && outer && !wall) continue;
         auto origin=PortMaterial::interior;
         if(side) {
           const auto inside=side<0?right:left;
@@ -363,6 +367,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   flux_seconds+=MPI_Wtime()-start;
   const auto t=MPI_Wtime();
   if(input.amr.pressure) {
+    if(resolved && opening_wave>0.) peak=std::max(peak,opening_wave+limits[lev].diffusivity);
     double check[]{peak,double(failure),limits[lev].advection_diffusion,
                    pressure_rates[0],pressure_rates[1],pressure_rates[2],
                    std::max(pressure_rates[3],limits[lev].diffusivity),fan_weight};

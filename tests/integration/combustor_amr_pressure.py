@@ -148,6 +148,61 @@ def verify(root):
         assert expected and expected == files("tail")
 
 
+def generate_open(root, table):
+    """One fixed refinement touching an outlet that immediately ingests hot exhaust."""
+    supply = dict(temperature_k=800., pressure_pa=101325., velocity_m_s=[0, 0, 0],
+                  mass_fractions=dict(O2=.23, N2=.77))
+    return_gas = dict(supply, pressure_pa=102225., velocity_m_s=[-4, 0, 0],
+                      mass_fractions=dict(O2=.09, CO2=.08, H2O=.13, N2=.70))
+    ports = {"x-": dict(type="mass_flux_inlet", direction=[1., 0., 0.],
+                        state=supply, mass_flux_kg_m2_s=.8786499922373212),
+             "x+": dict(type="pressure_outlet", pressure_pa=102225., state=return_gas)}
+    spec = dict(solver="pressure", scheme="muscl", time_integrator="gkc", units="SI",
+                cells=[32, 1, 1], length_m=[.032, .004, .020], cfl=.4,
+                resolve_frequency_hz=50000., thermo="gas.d", closure="N2",
+                initial=dict(supply, velocity_m_s=[2., 0., 0.]), boundaries=ports,
+                amr=dict(block_cells=8, profile=True, fine=dict(lower=[16, 0, 0], upper=[32, 1, 1])))
+    root.mkdir()
+    (root/"gas.d").write_bytes(table.read_bytes())
+    (root/"supersonic.json").write_text(json.dumps(spec))
+
+
+def check_open(root, table):
+    names = re.findall(r"^species (\w+)", table.read_text(), re.M)
+    names.remove("N2")
+    width = 5+len(names)
+    coarse, fine = (cells(root/f"plt8/Level_{k}", width) for k in (0, 1))
+    assert len(coarse) == len(fine) == 32
+    for i in range(16, 32):
+        for a, b, c in zip(coarse[i, 0, 0], fine[2*i, 0, 0], fine[2*i+1, 0, 0]):
+            assert abs(a-.5*(b+c)) < 1.e-14*max(abs(a), 1.)
+    steps = rows(root/"pressure.csv")
+    assert len(steps) == 8 and abs(float(steps[-1]["time_s"])-8.e-6) < 1.e-18
+    assert 1. < max(float(r["peak_cfl"]) for r in steps) < 1.4
+    assert all(int(r["halvings"]) == 0 and float(r["eos_relative"]) <= 2.e-12 and
+               float(r["cg_true_relative"]) <= 1.e-9 for r in steps)
+    gases = [(q, 8.e-8) for (i, j, k), q in coarse.items() if i < 16]
+    gases += [(q, 4.e-8) for q in fine.values()]
+    assert all(q[0] > 0 and min(q[5:]) >= 0 and sum(q[5:]) <= q[0] for q, _ in gases)
+    ports = rows(root/"port_exchange.csv")
+    assert len(ports) == 16 and {r["face"] for r in ports} == {"x-", "x+"}
+    for r in ports:
+        m = float(r["mass_kg_s"])
+        if r["face"] == "x-":
+            assert abs(m-.8786499922373212*8.e-5) < 1.e-17
+        else:
+            assert m > 0 and abs(float(r["Y_CO2_kg_s"])/m-.08) < 1.e-12
+    initial = {r["quantity"]: float(r["initial"]) for r in rows(root/"balance.csv")}
+    keys = ["mass", "momentum_x", "momentum_y", "momentum_z", "energy"] + names
+    columns = ["mass_kg_s", "x_N", "y_N", "z_N", "energy_W"] + [f"Y_{k}_kg_s" for k in names]
+    for n, (k, col) in enumerate(zip(keys, columns)):
+        inventory = math.fsum(q[n]*v for q, v in gases)
+        added = math.fsum(float(r[col])*float(r["dt_s"]) for r in ports)
+        scale = max(abs(initial[k]), abs(added), 1.e-12)
+        assert abs(inventory-initial[k]-added) <= 2.e-12*scale, k
+    print("two levels, resolved inlet and reverse flow, inventory and reaction-free species verified")
+
+
 def generate_contact(root, table):
     from gas_mixture import deck
     deck("different", table, root)
@@ -202,8 +257,13 @@ if __name__ == "__main__":
     tests = parser.add_mutually_exclusive_group()
     tests.add_argument("--band", action="store_true", help="closed gas, frequency-limited branch only")
     tests.add_argument("--contact", type=Path, help="NASA7 seven-species table for the GKC contact")
+    tests.add_argument("--open", type=Path, help="NASA7 seven-species table for a resolved open plane")
     args = parser.parse_args()
-    if args.contact and args.action == "generate":
+    if args.open and args.action == "generate":
+        generate_open(args.root/"duct", args.open)
+    elif args.open:
+        check_open(args.root/"duct-out", args.open)
+    elif args.contact and args.action == "generate":
         generate_contact(args.root/"contact", args.contact)
     elif args.contact:
         check_contact(args.root/"contact-out", args.contact)

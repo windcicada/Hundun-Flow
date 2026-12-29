@@ -590,8 +590,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       yyjson_obj_get(root,"wall_flux") || yyjson_obj_get(root,"spray") ||
       !c.widths.empty() || c.channel.mapped)) return kCase;
   if(c.amr.pressure && c.control.resolve_frequency_hz>0.) {
-    // Open faces still use a wave flux. The closed-gas stage guard has
-    // no stability or resolution evidence for them, or for split sources.
+    // Resolved GKC uses the acoustic port response on constant whole
+    // planes only. The external state is mandatory if flow reverses.
     if(c.amr.thermal_moment || !c.patches.empty() || !c.fluid_marker.empty() ||
        c.amr.pdf.fields || c.amr.spray.vapor>=0 || c.grid.reaction)
       return kCase;
@@ -599,8 +599,10 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     const int count[]{n.x,n.y,n.z};
     for(int d=0;d<3;++d) if(count[d]>1 && c.grid.boundary[d]!=GasBoundary::periodic)
       for(int k=0;k<2;++k) {
-        const auto port=c.grid.ports[2*d+k].kind;
-        if(port!=GasPortKind::slip && port!=GasPortKind::no_slip) return kCase;
+        const auto& port=c.grid.ports[2*d+k];
+        if(port.kind==GasPortKind::slip || port.kind==GasPortKind::no_slip) continue;
+        if(port.drive.size || (port.kind!=GasPortKind::mass_flux_inlet &&
+           (port.kind!=GasPortKind::pressure_outlet || !(port.reference.pressure_pa>0.)))) return kCase;
       }
   }
   if(c.thermal_moment) {

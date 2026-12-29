@@ -56,13 +56,16 @@ void material_guess(GasLevel& level,int width,const ax::iMultiFab* mask) {
 
 // The pressure unknown is independent of the temporary EOS value until
 // convergence. Hold both at the same stage as velocity and material.
-bool GasHierarchy::pressure_state(bool initial) {
+bool GasHierarchy::pressure_state(bool initial,double h) {
   int failed{};
   const auto ns=std::size_t(width-5);
   for(int l=0;l<=finestLevel();++l) {
     auto& p=levels[l].projection;
     const auto& u=levels[l].stage(1);
+    const auto dx=Geom(l).CellSize();
+    const double volume=dx[0]*dx[1]*dx[2];
     for(ax::MFIter m(u);m.isValid();++m) {
+      const auto row=p.rows.array(m);
       const auto data=u.const_array(m);
       const auto a=p.field.array(m);
       const auto active=l<finestLevel()?leaf.const_array(m):ax::Array4<const int>{};
@@ -80,6 +83,7 @@ bool GasHierarchy::pressure_state(bool initial) {
         if(initial || (l<finestLevel() && !active(i))) a(i,P::pressure)=q.primitive.pressure_pa;
         a(i,P::rho)=data(i,0);
         a(i,P::sound)=q.sound_speed;
+        row(i,P::storage)=volume/(data(i,0)*q.sound_speed*q.sound_speed);
         a(i,P::eos)=q.primitive.pressure_pa;
         a(i,P::gamma)=q.gamma;
         a(i,P::temperature)=q.primitive.temperature_k;
@@ -97,7 +101,8 @@ bool GasHierarchy::pressure_state(bool initial) {
   ax::ParallelDescriptor::ReduceIntMax(failed);
   if(failed) return false;
   pressure_halo(P::pressure,P::acceleration);
-  if(!pressure_faces(0.,true)) return false;
+  opening_wave=0.;
+  if(!pressure_faces(h,true)) return false;
   // For this collocated mesh subtract the interpolated cell acceleration
   // from the compact acceleration. Linear normal pressure is not diffused.
   for(int l=0;l<=finestLevel();++l) {
@@ -129,7 +134,7 @@ bool GasHierarchy::pressure_state(bool initial) {
         const auto own=levels[l].owner[d]->const_array(m);
         for(ax::BoxIterator it(ax::surroundingNodes(m.validbox(),d));it.ok();++it) {
           const auto j=it(),i=j-e;
-          // Wall and domain faces have no pressure-driven normal flux.
+          // Physical faces have their own momentum balance and no compact correction.
           if(!own(j) || !f(j,P::tau)) continue;
           const double dl=l && !mask(i)?refRatio(0)[d]:1.;
           const double dr=l && !mask(j)?refRatio(0)[d]:1.;
@@ -279,8 +284,8 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
           velocity+=dv*dv;
         }
         const double defect=q.primitive.pressure_pa-pressure;
-        r(i,P::storage)=volume/(rho*c*c);
-        r(i,P::rhs)=r(i,P::storage)*defect;
+        // An open boundary can add impedance to the operator, not to the EOS defect.
+        r(i,P::rhs)=volume/(rho*c*c)*defect;
         peak[0]=std::max(peak[0],PressureStage{pressure}.relative(defect));
         peak[1]=std::max(peak[1],std::sqrt(velocity)/c);
         peak[2]=std::max(peak[2],std::sqrt(momentum)/(rho*c));
@@ -362,7 +367,7 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
       if(!initial && input.amr.thermal_moment && !input.grid.transport)
         for(int l=0;l<=finestLevel();++l) material_guess(levels[l],width,l<finestLevel()?&leaf:nullptr);
       for(int l=0;l<=finestLevel();++l) fill(l,1,clock.time_s);
-      if(!pressure_state(initial)) return rejected;
+      if(!pressure_state(initial,h)) return rejected;
       initial=false;
       for(int l=0;l<=finestLevel();++l) if(!faces(l,1,false,clock)) return rejected;
       if(finestLevel()) match_fluxes();

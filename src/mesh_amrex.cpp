@@ -332,7 +332,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     profile.reduce=collective_seconds;
     profile.regrid=regrid_seconds;
   }
-  const double first=ceiling(0,control.time_s);
+  double first=ceiling(0,control.time_s);
   if(input.amr.profile) {
     profile.count=finestLevel()+1;
     profile.cap=cap;
@@ -344,7 +344,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     const PressureWindow window{control.resolve_frequency_hz};
     double transport=limits[0].advection_diffusion;
     if(finestLevel()) transport=std::max(transport,limits[1].advection_diffusion);
-    ax::ParallelDescriptor::ReduceRealMax(transport);
+    if(!opening_bound(first,transport)) return {StatusCode::rejected_step,896U};
     const double wave=window.wave_step(control.cfl,first);
     const double candidate=window.step(wave,transport,control.cfl);
     dt=std::min(cap,candidate);

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_detail.hpp"
+#include "supersonic_sweep_detail.hpp"
 #include "discrete_composite_detail.hpp"
 #include <AMReX_MultiFabUtil.H>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace hundun::detail {
 namespace {
@@ -102,6 +104,103 @@ void GasHierarchy::pressure_halo(int start,int n) {
   communication+=MPI_Wtime()-tick;
 }
 
+// Include a fast exterior gas or narrow inflow in the initial bound. The
+// stage guard repeats this measurement on the actual accepted traces.
+bool GasHierarchy::opening_bound(double& wave,double& transport) {
+  opening_wave=0.;
+  for(double& x:pressure_rates) x=0.;
+  double diffusion{};
+  for(int l=0;l<=finestLevel();++l) {
+    const auto& g=Geom(l);
+    const auto& u=levels[l].stage(0);
+    for(int d=0;d<3;++d) {
+      if(g.isPeriodic(d) || g.Domain().length(d)==1) continue;
+      for(int side:{-1,1}) {
+        if(gas_wall(input.grid.ports[2*d+(side>0)].kind)) continue;
+        const int index=side<0?0:g.Domain().length(d);
+        for(ax::MFIter m(u);m.isValid();++m) {
+          auto plane=ax::surroundingNodes(m.validbox(),d);
+          if(index<plane.smallEnd(d) || index>plane.bigEnd(d)) continue;
+          plane.setSmall(d,index);
+          plane.setBig(d,index);
+          for(ax::BoxIterator it(plane);it.ok();++it)
+            if(!pressure_opening(l,m,d,side,it(),0.,true))
+              opening_wave=std::numeric_limits<double>::infinity();
+        }
+      }
+    }
+    if(input.grid.transport) diffusion=std::max(diffusion,limits[l].diffusivity);
+  }
+  double bound[]{transport,opening_wave,pressure_rates[0],pressure_rates[1],pressure_rates[2],diffusion};
+  ax::ParallelDescriptor::ReduceRealMax(bound,6);
+  if(!std::isfinite(bound[1])) return false;
+  if(bound[1]) wave=std::max(wave,bound[1]+bound[5]);
+  transport=std::max(bound[0],bound[2]+bound[3]+bound[4]+bound[5]);
+  return true;
+}
+
+// Couple a constant plane to the pressure stage before constructing the
+// cell acceleration. The stage velocity already includes the candidate
+// pressure force. A second local momentum solve would apply that force twice.
+bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Index j,double h,
+                                    bool estimate) {
+  auto& level=levels[l];
+  const Index i=side<0?j:j-Index::TheDimensionVector(d);
+  const auto& port=input.grid.ports[2*d+(side>0)];
+  if(gas_wall(port.kind)) return true;
+  const auto ns=std::size_t(width-5);
+  const auto data=level.stage(estimate?0:1).const_array(m);
+  const auto a=level.projection.field.const_array(m);
+  GasRecovery q{};
+  if(ns) q.primitive.fractions={scratch.data()+ns,ns};
+  const auto state=cell(data,i,{scratch.data(),ns});
+  if(!input.gas.recover(state,q)) return false;
+  const auto inner=gas_face(state,q);
+  GasFace trace[2];
+  GasOpening op;
+  op.traces=trace;
+  if(ns) op.flux.species={scratch.data()+2*ns,ns};
+  if(!gas_opening(input.gas,port,d,side,inner,inner.velocity,
+                  estimate?0.:a(i,P::pressure)-inner.pressure_pa,op)) return false;
+  const auto& flux=op.flux;
+  const bool diffuse=flux.fallback!=GasFallback::none;
+  const auto weights=face_weights(trace[0],trace[1],d,diffuse?GasWave::hlle:GasWave::hllc,flux);
+  // HLLC momentum sees the contact speed. In a two-sided HLLE flux
+  // remove both incoming advective momenta, even at zero net mass.
+  const double speed=weights.volume_left+weights.volume_right;
+  const auto& g=Geom(l);
+  const double dx=g.CellSize(d),c=inner.sound_speed;
+  for(const auto& t:trace)
+    opening_wave=std::max(opening_wave,gas_rate(tuple(g.Domain().size()),spacing(g),
+                                                t.velocity,t.sound_speed));
+  const double fan=std::max(-flux.left_speed,flux.right_speed)/dx;
+  opening_wave=std::max(opening_wave,fan);
+  pressure_rates[d]=std::max(pressure_rates[d],diffuse?fan:std::abs(speed)/dx);
+  if(estimate) return true;
+  const auto f=level.projection.face[d].array(m);
+  const auto r=level.projection.rows.array(m);
+  const double advective=diffuse?
+    weights.mass_left*trace[0].density*component(trace[0].velocity,d)+
+    weights.mass_right*trace[1].density*component(trace[1].velocity,d):flux.mass*speed;
+  f(j,P::traction)=component(flux.momentum,d)-advective;
+  f(j,P::speed)=speed;
+  if(!(f(j,P::traction)>0.) || !(op.response>=0.)) return false;
+  const double area=g.CellSize((d+1)%3)*g.CellSize((d+2)%3);
+  // Volume row (m^3/Pa). The nonnegative acoustic response is zero
+  // for specified mass. A split port includes the exterior impedance.
+  r(i,P::storage)+=h*area*op.response/(inner.density*c*c);
+  const auto dst=level.flux[d].array(m);
+  dst(j,0)=flux.mass;
+  dst(j,1)=flux.momentum.x;
+  dst(j,2)=flux.momentum.y;
+  dst(j,3)=flux.momentum.z;
+  dst(j,4)=flux.energy;
+  for(int k=5;k<width;++k) dst(j,k)=flux.species.data[k-5];
+  if(face_pressure) dst(j,columns)=0.;
+  run.step.downgraded_faces+=diffuse;
+  return true;
+}
+
 // Return the physical pressure and compact face correction, or apply the
 // positive face part of the frozen volume Schur approximation to direction.
 bool GasHierarchy::pressure_faces(double h,bool physical) {
@@ -131,6 +230,8 @@ bool GasHierarchy::pressure_faces(double h,bool physical) {
           if(!g.isPeriodic(d) && (j[d]==0 || j[d]==length)) {
             out(j,P::traction)=physical?a(j[d]?i:j,col):0.;
             out(j,P::speed)=out(j,P::tau)=0.;
+            if(physical && input.control.resolve_frequency_hz>0. &&
+               !pressure_opening(l,m,d,j[d]?1:-1,j,h)) failed=1;
           } else if(!a(i,P::rho) || !a(j,P::rho)) {
           // A resolved stationary wall has one gas traction and zero
           // volume rate. The frozen pressure row sees no connection.

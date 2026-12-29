@@ -81,6 +81,10 @@ Status opening_flux(const SupersonicGas& gas,const GasPort& port,unsigned d,int 
   point::set_axis(normal,d,1.);
   status=gas_flux(gas,GasWave::hllc,normal,left,right,face.flux);
   if(!status) return status;
+  if(face.traces) {
+    face.traces[0]=left;
+    face.traces[1]=right;
+  }
   face.donor=face.flux.mass>=0.?left.velocity:right.velocity;
   face.response=0.;
   if(port.kind==GasPortKind::pressure_outlet) {
