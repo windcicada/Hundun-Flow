@@ -148,6 +148,7 @@
 | [`src/mesh_ibm_reconstruction.cpp`](../src/mesh_ibm_reconstruction.cpp) | 编译二次重构模板，计算常规或保正有界的重构值。 | [`QuadraticStencilCompiler::compile`](../src/mesh_ibm_reconstruction.cpp#L988)、[`evaluate_positive_bounded_quadratic_row`](../src/mesh_ibm_reconstruction.cpp#L1135) |
 | [`src/mesh_ibm_surface.cpp`](../src/mesh_ibm_surface.cpp) | 建立浸入表面查询结构，计算最近点和首个线段交点。 | [`ImmersedSurfaceCompiler::compile`](../src/mesh_ibm_surface.cpp#L503)、[`ImmersedSurfacePlan::closest_point`](../src/mesh_ibm_surface.cpp#L965) |
 | [`src/mesh_ibm_topology.cpp`](../src/mesh_ibm_topology.cpp) | 编译嵌入边界拓扑，判定全局与模板单元的流体属性。 | [`EBTopologyCompiler::compile`](../src/mesh_ibm_topology.cpp#L589)、[`EBTopology::is_fluid_global`](../src/mesh_ibm_topology.cpp#L553) |
+| [`src/mesh_metric_detail.hpp`](../src/mesh_metric_detail.hpp) | 按双线性面计算有向面积和面中心，分离两点梯度与非正交余量。 | [`build_face`](../src/mesh_metric_detail.hpp#L40)、[`gradient_flux`](../src/mesh_metric_detail.hpp#L69) |
 | [`src/mesh_partition_detail.hpp`](../src/mesh_partition_detail.hpp) | 根据全局索引分配块宽和拥有该单元的进程。 | [`split`](../src/mesh_partition_detail.hpp#L91)、[`owner`](../src/mesh_partition_detail.hpp#L106) |
 | [`src/mesh_scan.cpp`](../src/mesh_scan.cpp) | 按二进制 STL 纵向交点识别流体，保留共面交点方向和分区边界。 | [`scan_coast_z`](../src/mesh_scan.cpp#L39) |
 | [`src/mesh_stl_scan.cpp`](../src/mesh_stl_scan.cpp) | 扫描 STL 三角面片并划分网格内外区域。 | [`StlScanCompiler::compile`](../src/mesh_stl_scan.cpp#L1317)、[`StlScanPlan::classify`](../src/mesh_stl_scan.cpp#L1229) |
