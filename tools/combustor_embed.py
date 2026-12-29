@@ -226,7 +226,7 @@ def groups(tags, target, source, weights, size):
     return result
 
 
-def inspect_walls(geometry, dx):
+def inspect_walls(geometry, dx, exclude=None):
     """Look for vanishing walls or passages at the original surface facets."""
     # The bounding planes need no solid cell outside the grid. Openings there
     # are checked separately against the original cap, including all its holes.
@@ -235,6 +235,8 @@ def inspect_walls(geometry, dx):
     cap = np.zeros(len(area), dtype=bool)
     for dim, upper in np.ndindex(3, 2):
         cap |= geometry.plane(dim, upper)
+    if exclude is not None:
+        cap |= exclude
     wall = faces[~cap]
     weights = area[~cap]
     lower = np.floor((wall.mean(axis=1)-origin)/dx - .5).astype(np.int64)
@@ -292,7 +294,7 @@ def volume_geometry(path, spec, cells, scale):
                     ids, scalar(fluid, CELL_ID), volume)
 
 
-def embed(path, spec, case, target, surfaces=None, wall_surface=None, boundary=None):
+def embed(path, spec, case, target, surfaces=None, internal=None, boundary=None):
     """Write the actual solver grid in metres, with no interpolated flow fields."""
     cells = controls(spec)
     scale = unit_scale(spec["length_unit"])
@@ -353,12 +355,7 @@ def embed(path, spec, case, target, surfaces=None, wall_surface=None, boundary=N
     counts = [int(np.count_nonzero(np.diff(mask, axis=d))) for d in range(3)]
     walls["faces_by_axis"] = counts
     grid_area = sum(size*n/(h*scale) for n, h in zip(counts, dx))
-    if walls["area_m2"]:
-        walls["wet_area_m2"] = quantity(grid_area, walls["area_m2"])
-        if wall_limit is not None:
-            check("internal wall area", walls["wet_area_m2"], wall_limit)
-    elif grid_area:
-        failures.append("new internal wall faces without any source wall")
+    open_limit = spec["cartesian"]["max_open_area_error"]
     mapped = None
     if "boundary_groups" in spec:
         from combustor_groups import bind
@@ -366,11 +363,41 @@ def embed(path, spec, case, target, surfaces=None, wall_surface=None, boundary=N
         mapped = bind(geometry, spec["boundary_groups"], case, interior, boundary)
         report["boundary_groups"] = mapped.report
         if interior.any():
-            mapped.walls(resolve_links(geometry), interior, dx*scale, area, wall_limit, check)
+            mapped.walls(resolve_links(geometry), interior, dx*scale, area, wall_limit, open_limit, check)
+    feeds, supply = case.get("internal_inlets", {}), None
+    if "internal_inlets" in case:
+        from combustor_walls import bind_surface
+        if "surface_field" not in feeds:
+            raise ValueError("use internal_inlets.surface_field or inlet_zone on the source surface")
+        tagged, tags = bind_surface(geometry, interior, dx*scale, feeds,
+                                    (internal or {}).get("internal_inlets"), target.parent, mapped,
+                                    inlet=True)
+        report["inlet_labels"] = tagged
+        supply = tags != 0
+        # Preserve the whole geometric interface but apply the wall tolerance
+        # only to impermeable area. Each feed has its own opening tolerance.
+        report["interface_facets"] = walls
+        counts = counts.copy()
+        for key, row in tagged["zones"].items():
+            check(f"internal inlet {key} area", row["open_area_m2"], open_limit)
+            for side, n in row["by_side"].items():
+                counts["xyz".index(side[0])] -= n
+        _, walls = inspect_walls(geometry, dx, supply)
+        report["wall_facets"] = walls
+        walls["faces_by_axis"] = counts
+        grid_area = sum(size*n/(h*scale) for n, h in zip(counts, dx))
+    if walls["area_m2"]:
+        walls["wet_area_m2"] = quantity(grid_area, walls["area_m2"])
+        if wall_limit is not None:
+            check("internal wall area", walls["wet_area_m2"], wall_limit)
+    elif grid_area:
+        failures.append("new internal wall faces without any source wall")
     if "surface_field" in case.get("internal_walls", {}):
         from combustor_walls import bind_surface
-        tagged = bind_surface(geometry, interior, dx*scale, case["internal_walls"],
-                              wall_surface, target.parent, mapped)
+        tagged, tags = bind_surface(geometry, interior, dx*scale, case["internal_walls"],
+                                    (internal or {}).get("internal_walls"), target.parent, mapped)
+        if supply is not None and np.any(supply & (tags != 0)):
+            raise ValueError("same triangle assigned to a gas port and a thermal wall")
         report["wall_labels"] = tagged
         if wall_limit is not None:
             for key, row in tagged["zones"].items():

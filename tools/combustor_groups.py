@@ -19,6 +19,9 @@ class Regions:
     # One target per source triangle. The same integer can refer to an
     # inlet stream, an entirely different wall, or a different inlet.
     zones: np.ndarray
+    # Only internal inlet triangles carry positive entries here. Their
+    # IDs can coincide with wall or exterior zone numbers.
+    inlet_zones: np.ndarray
     report: dict
 
     def measure(self, selected, actual, area, limit, check):
@@ -44,11 +47,14 @@ class Regions:
         actual[np.flatnonzero(cap)[order]] = counts*ds
         self.measure(cap, actual, area, limit, check)
 
-    def walls(self, links, interior, widths, area, limit, check):
+    def walls(self, links, interior, widths, area, limit, open_limit, check):
         actual = np.zeros(len(interior))
         for d, _, hit in links:
             np.add.at(actual, hit, widths[(d//2+1) % 3]*widths[(d//2+2) % 3])
-        self.measure(interior, actual, area, limit, check)
+        inlet = self.inlet_zones != 0
+        self.measure(interior & ~inlet, actual, area, limit, check)
+        if inlet.any():
+            self.measure(inlet, actual, area, open_limit, check)
 
 
 def bind(geometry, groups, case, interior, surface):
@@ -85,16 +91,22 @@ def bind(geometry, groups, case, interior, surface):
     target = np.zeros(len(codes), dtype=np.int32)
     directions = np.full(len(codes), -1, dtype=np.int8)
     inlets = {}
-    wet = set()
+    wet, jets = set(), set()
+    supply = np.zeros_like(target)
     for slot, code in enumerate(codes):
         key = str(int(code))
         row = mapping[key]
         if not isinstance(row, dict):
-            raise ValueError(f"provide side or wall_zone for boundary group {key}")
+            raise ValueError(f"provide side, inlet_zone or wall_zone for boundary group {key}")
         if set(row) == {"wall_zone"}:
             target[slot] = check_zone(row["wall_zone"])
             if target[slot]:
                 wet.add(str(int(target[slot])))
+        elif set(row) == {"inlet_zone"}:
+            supply[slot] = check_zone(row["inlet_zone"])
+            if not supply[slot]:
+                raise ValueError("internal supply groups require a positive inlet_zone")
+            jets.add(str(int(supply[slot])))
         elif row.get("side") in SIDES:
             side = row["side"]
             directions[slot] = SIDES.index(side)
@@ -106,7 +118,7 @@ def bind(geometry, groups, case, interior, surface):
             if target[slot]:
                 inlets.setdefault(side, set()).add(str(int(target[slot])))
         else:
-            raise ValueError(f"boundary group {key} needs side or wall_zone")
+            raise ValueError(f"boundary group {key} needs side, inlet_zone or wall_zone")
         reference["regions"][key] = dict(row, triangles=int(counts[slot]))
     bad = plane != directions[ix]
     if bad.any():
@@ -125,4 +137,10 @@ def bind(geometry, groups, case, interior, surface):
         raise ValueError("supply internal_walls.states for the nonzero wall zones")
     if wet:
         wall["surface_field"] = name
-    return Regions(ids, tags, reference)
+    feeds = case.get("internal_inlets", {})
+    if (not isinstance(feeds, dict) or set(feeds)-{"states"} or
+            set(feeds.get("states", {})) != jets):
+        raise ValueError("supply internal_inlets.states for all internal inlet zones")
+    if jets:
+        feeds["surface_field"] = name
+    return Regions(ids, tags, supply[ix], reference)

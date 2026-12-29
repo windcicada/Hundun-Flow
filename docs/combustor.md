@@ -557,6 +557,29 @@ mpiexec -n 2 /path/to/hundun start demo/density
 - `material.json` 的 `inlet_patches` 以 `internal: true` 区分内部入口。`inlets.d` 保存有向面和原生分组的对应关系，参加续算核对。`ports.csv` 的 `face` 在此表示孔口的外法向，须与 `patch` 联合使用。`combustor_fields.py` 将同区不同朝向的流量合并到 `inlet_zones` 中 `face="internal"` 的一行。`combustor_faces.py` 可输出实际气侧位置和分区归属。
 - 压力基沿用浸入界面给定通量法，按初始参考压强、指定静温和组成计算固定喷入速度，压力修正不改变给定面流量。密度基按当前内态和规定流量求入口状态。两端动量和能量响应可以不同。当前内部入口用于 CPU 固定网格气相，暂不联用 AMR、喷雾或空间旋流方向。
 
+### 从网格的面标签取得孔口
+
+用 [VTK 导入器](../tools/combustor_mesh.py)时可以免去人工逐格填写 `holes.d`。保留上例 `internal_inlets.states`，按网格来源选择下表对应项。
+
+| 原始网格 | 替换 `internal_inlets.file` 的设置 | 标号方式 |
+|---|---|---|
+| 直接读入的直角体网格 | `"face_field":"Ports"` | 每格六个整数，顺序为 `x- x+ y- y+ z- z+`。只在流体格指向域内固体邻格的相应分量标正区号，其余置零。 |
+| 由封闭表面生成直角网格 | `"surface_field":"Supply"` | 在内部供气三角面标正区号，其余面为零。可另给 `surface_file` 匹配原内部三角剖分。由非直角体网格生成时需提供该文件。 |
+| 统一物理组 | 只保留 `states` | 在 `mesh.boundary_groups.regions` 中将内部供气面映射到 `inlet_zone`。外框仍用 `side`，其余内表面用 `wall_zone`。 |
+
+例如，原面组 70、72 为同一供气区的两组孔口，71 对应另一股气体，90 为定温面。在[统一面组](#一个面区字段覆盖整个燃烧室)中加入以下四项，并给出外框的全部映射。编号 41 的总流量只指定一次。
+
+```json
+{
+  "70": {"inlet_zone": 41},
+  "72": {"inlet_zone": 41},
+  "71": {"inlet_zone": 42},
+  "90": {"wall_zone": 1}
+}
+```
+
+表面导入时，每条从气侧格心到实心邻格的连线取第一次相交的三角片。`source_mesh.json` 的 `inlet_labels.zones` 给出各区面数、各方向面积及与原表面的偏差。每个供气区和相应的原始物理组分别按 `max_open_area_error` 核对。`cartesian.interface_facets` 包含全部气固交界，`cartesian.wall_facets` 仅统计扣除孔口后的壁面，后者使用 `max_wall_area_error`。若小孔消失或离散面积偏差过大，应先调整网格分辨率。流量按离散面积分配，孔口面积偏差仍会影响喷射速度和动量。
+
 ### 在质量流量入口指定旋流
 
 已知每股气体的流量和旋转方向时，可以把 `direction` 的三分量常向量换成剖面。下例使用给定静温及质量流量，也可按下一节换成 `split_from`。

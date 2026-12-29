@@ -63,6 +63,8 @@ def inspect(case):
                 if key in info:
                     chamber[key] = info[key]
             chamber["internal_area_m2"] = info["wall_facets"].get("wet_area_m2")
+        if "inlet_labels" in source:
+            chamber["internal_inlets"] = source["inlet_labels"]["zones"]
         if "wall_labels" in source:
             chamber["wall_zones"] = source["wall_labels"]["zones"]
     opening = []
@@ -107,7 +109,12 @@ def display(info):
             print(f"  {side} opening area change {data['area_m2']['relative_error']:+.3%}",
                   "blocked links", data.get("blocked_links", "not recorded"))
         for k, row in g.get("boundary_groups", {}).get("regions", {}).items():
-            code = f"wall {row['wall_zone']}" if "wall_zone" in row else row["side"]
+            if "inlet_zone" in row:
+                code = f"internal inlet {row['inlet_zone']}"
+            elif "wall_zone" in row:
+                code = f"wall {row['wall_zone']}"
+            else:
+                code = row["side"]
             if "zone" in row:
                 code += f" zone {row['zone']}"
             print(f"  group {k} -> {code} area change {row['area_m2']['relative_error']:+.3%}")

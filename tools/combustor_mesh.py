@@ -241,22 +241,23 @@ def adapt(source, folder, preview=False):
     if "cartesian" in spec:
         from combustor_embed import FLUID, embed
         image = folder / "computational.vti"
-        wall_surface = None
-        walls = case.get("internal_walls", {})
-        if "surface_file" in walls:
-            from combustor_surface import read_surface
-            wall_surface = read_surface(source.parent / walls.pop("surface_file"), walls["surface_field"])
-        if "cell_field" in walls or "face_field" in walls:
-            raise ValueError("use surface_field on the original wall triangles for Cartesian embedding")
+        internal = {}
+        for name in ("internal_walls", "internal_inlets"):
+            rule = case.get(name, {})
+            if "cell_field" in rule or "face_field" in rule:
+                raise ValueError(f"{name}: use surface_field on original triangles for Cartesian embedding")
+            if "surface_file" in rule:
+                from combustor_surface import read_surface
+                internal[name] = read_surface(source.parent / rule.pop("surface_file"), rule["surface_field"])
         boundary = None
         if "boundary_groups" in spec:
             groups = spec["boundary_groups"]
-            if not isinstance(groups, dict) or surfaces or wall_surface is not None:
+            if not isinstance(groups, dict) or surfaces or internal:
                 raise ValueError("use one boundary_groups object instead of separate surface files")
             if "surface_file" in groups:
                 from combustor_surface import read_surface
                 boundary = read_surface(source.parent / groups.pop("surface_file"), groups["field"])
-        report = embed(path, spec, case, image, surfaces, wall_surface, boundary)
+        report = embed(path, spec, case, image, surfaces, internal, boundary)
         if digest(path) != source_hash:
             raise ValueError("source geometry changed while reading")
         report["source_sha256"] = source_hash
@@ -276,8 +277,9 @@ def adapt(source, folder, preview=False):
     if surfaces:
         info["inlet_surfaces"] = {s: v.source for s, v in surfaces.items()}
     if report:
-        if "wall_labels" in report:
-            info["wall_labels"] = report.pop("wall_labels")
+        for name in ("wall_labels", "inlet_labels"):
+            if name in report:
+                info[name] = report.pop(name)
         info["cartesian"] = report
     if preview:
         return None, info
@@ -301,9 +303,13 @@ def adapt(source, folder, preview=False):
         raise ValueError("surface_field needs mesh.cartesian")
     elif "file" in walls:
         walls["file"] = str((source.parent / walls["file"]).resolve(strict=True))
-    if "file" in case.get("internal_inlets", {}):
-        field = case["internal_inlets"]
-        field["file"] = str((source.parent / field["file"]).resolve(strict=True))
+    if "internal_inlets" in case:
+        feeds = case["internal_inlets"]
+        if "file" in feeds:
+            feeds["file"] = str((source.parent / feeds["file"]).resolve(strict=True))
+        else:
+            from combustor_walls import prepare
+            info["inlet_labels"] = prepare(mesh, fluid, feeds, folder, inlet=True)
     if "initial_field" in case:
         field = case["initial_field"]
         field["file"] = str((source.parent / field["file"]).resolve(strict=True))
@@ -312,7 +318,9 @@ def adapt(source, folder, preview=False):
             raise ValueError("initial_zones needs mesh-defined regions and solids")
         case["initial_regions"] = initial_regions(mesh, fluid, case.pop("initial_zones"))
         print("VTK initial boxes", len(case["initial_regions"]), flush=True)
-    total, inputs = 0, {}
+    # Use one native patch per nonempty orientation in an internal zone.
+    total = sum(len(row["by_side"]) for row in info.get("inlet_labels", {}).get("zones", {}).values())
+    inputs = {}
     for side, rule in case["boundaries"].items():
         if "zones" in rule:
             if (side not in ("x-", "x+", "y-", "y+", "z-", "z+") or
@@ -367,6 +375,9 @@ def main():
                 if rc:
                     return rc
                 info["material_sha256"] = digest(stage / "material.json")
+                if "inlet_labels" in info:
+                    from combustor_walls import check_inlets
+                    check_inlets(info, json.loads((stage / "material.json").read_bytes()), Path(path), stage)
                 if "wall_labels" in info:
                     from combustor_walls import check_native
                     check_native(info, json.loads((stage / "material.json").read_text(encoding="utf-8")))
