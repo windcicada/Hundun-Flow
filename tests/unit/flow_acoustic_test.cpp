@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Year.M: 2026.12
 #include "flow_acoustic_detail.hpp"
+#include "pdf_moment_detail.hpp"
 #include "flow_impedance_detail.hpp"
 #include <algorithm>
 #include <array>
@@ -191,6 +192,21 @@ double wave(double c) {
 }
 }
 int main() {
+  // Four equal-mass realizations. Subtraction from the largest leaves
+  // only a few double ulps. A floating active count used to cycle 3,2,3.
+  {
+    constexpr float top=0x1.8p-8f, ulp=0x1p-60f;
+    MomentCell::Moles mw{};
+    mw.fill(1.);
+    MomentCell::Ensemble q{};
+    MomentCell::Scalar mean{};
+    mean[0]=top/4;
+    q[0][0]=4*ulp; q[1][0]=top; q[3][0]=3*ulp;
+    check(match_moment(mean,q,mw,6,false));
+    check(q[1][0]==top && q[2][0]==0.f);
+    check(std::abs(q[0][0]/ulp-5./3.)<1.e-6 && std::abs(q[3][0]/ulp-2./3.)<1.e-6);
+    for(const auto& x:q) check(x[0]>=0.f && x[6]>=0.f && x[0]+x[6]==1.f);
+  }
   mean_outlet();
   radiation_profile();
   outlet_tangent();
