@@ -240,7 +240,10 @@ bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Ind
     if(run.trace && (l==finestLevel() || leaf.const_array(m)(i))) {
       const double inside=mass.left+mass.right;
       opening_samples[0]+=side*inside*area;
-      opening_samples[op.origin==PortMaterial::prescribed?1:2]+=side*(inside-flux.mass)*area;
+      // Both prescribed supply and isentropic backflow use fresh gas.
+      // Classify the opening independently of the deviation donor.
+      const bool inlet=port.kind==GasPortKind::mass_flux_inlet;
+      opening_samples[inlet?1:2]+=side*(inside-flux.mass)*area;
       const int n=input.amr.pdf.fields;
       for(int f=0;f<n;++f) {
         const int slot=sample_begin()+f*(width-4);

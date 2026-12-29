@@ -50,6 +50,12 @@ def check_opening(live, trace, thermal=False):
         dict(expected).get(step, 0) for step in range(1, 9)]
     at_exit = [r for r in table(live / "ports.csv") if r["face"] == "x+"]
     assert len(at_exit) == 8 and len(stages) == 3 * len(at_exit)
+    at_inlet = [r for r in table(live / "ports.csv") if r["face"] == "x-"]
+    assert len(at_inlet) == len(at_exit)
+    for j, row in enumerate(at_inlet):
+        assert row["step"] == at_exit[j]["step"]
+        for stage in stages[3*j:3*j+3]:
+            assert abs(float(stage["supply_kg_s"]) / float(row["in_kg_s"]) - 1.) < 1.e-11
     if thermal:
         carried = [dict(item.split("=") for item in line.split()[2:])
                    for line in trace.splitlines() if line.startswith("AMR thermal_opening ")]
@@ -121,7 +127,7 @@ def check_drops(live, resumed, tab=False):
 
 
 def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=False,
-        spray=False, tab=False, pasr=False, hybrid=False, band=False):
+        spray=False, tab=False, pasr=False, hybrid=False, band=False, isentropic=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     deck = inputs(solver, "hydrogen.yaml")
@@ -161,6 +167,8 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
             # The same outlet pressure induces backflow on the hot half
             # and outflow on the colder, higher-impedance half.
             deck["boundaries"]["x+"]["backflow"]["pressure_pa"] = 103525.
+            if isentropic:
+                deck["boundaries"]["x+"]["response"] = "isentropic"
             deck["initial_regions"].append(dict(lo_m=[.030, 0, 0], hi_m=[.032, .002, .004],
                                                 stream="premix", temperature_k=750.))
     strips = [(2, 4), (3, 6), (30, 32)]
@@ -275,6 +283,7 @@ if __name__ == "__main__":
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--solver", choices=("pressure", "density"), default="density")
     parser.add_argument("--band", action="store_true", help="use a metered inlet and a pressure frequency target")
+    parser.add_argument("--isentropic", action="store_true", help="use the fixed static outlet in the PDF opening check")
     parser.add_argument("--hybrid", action="store_true", help="blend physical interior wave fluxes")
     parser.add_argument("--pasr", action="store_true", help="include LES and the PaSR reactor")
     parser.add_argument("--pdf", action="store_true", help="include LES and four dynamic TCR samples")
@@ -287,6 +296,8 @@ if __name__ == "__main__":
     if args.band and (args.solver != "pressure" or not (args.pasr or args.pdf) or
                       args.hybrid or args.spray):
         parser.error("--band in this test uses pressure with --pasr or --pdf")
+    if args.isentropic and not (args.band and args.pdf and args.thermal):
+        parser.error("--isentropic in this test requires --band --pdf --thermal")
     if args.hybrid and args.solver != "pressure":
         parser.error("--hybrid requires --solver pressure")
     if args.pasr and (args.thermal or args.pdf):
@@ -294,4 +305,5 @@ if __name__ == "__main__":
     if args.spray and not (args.pdf or args.pasr):
         parser.error("--spray in this test requires --pdf or --pasr")
     run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher,
-        args.solver, args.pdf, args.thermal, args.spray, args.tab, args.pasr, args.hybrid, args.band)
+        args.solver, args.pdf, args.thermal, args.spray, args.tab, args.pasr, args.hybrid, args.band,
+        args.isentropic)
