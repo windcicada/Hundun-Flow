@@ -8,6 +8,7 @@
 #include <array>
 #include <cstring>
 #include "chem_pasr_detail.hpp"
+#include "supersonic_recover_detail.hpp"
 #include "discrete_inline_detail.hpp"
 #include "cantera/numerics/FuncEval.h"
 #include "cantera/numerics/Integrator.h"
@@ -58,7 +59,14 @@ bool identical(const GasConserved& a,const GasConserved& b,std::size_t n) noexce
 // operations separately at the actual site, with its own volume and mu_t.
 struct EndpointTable {
   static constexpr std::size_t capacity=64;
-  std::array<GasConserved,capacity> start{};
+  // The reactor keeps rho, rho E and velocity fixed. Only kinetic
+  // energy (including the inversion range check) depends on velocity.
+  // Direction still belongs to the individual transport state.
+  struct Entry {
+    double density,energy,kinetic;
+    double* values;
+  };
+  std::array<Entry,capacity> start{};
   std::vector<double> data;
   std::size_t used{},next{};
 
@@ -67,23 +75,23 @@ struct EndpointTable {
     data.resize(capacity*(2*independent+1));
   }
 
-  bool fetch(const GasConserved& in,std::vector<double>& endpoint) const noexcept {
+  bool fetch(const GasConserved& in,double kinetic,std::vector<double>& endpoint) const noexcept {
     const auto n=endpoint.size()-1;
     for(std::size_t j=0;j<used;++j) {
       const auto& state=start[j];
-      if(!identical(in,state,n)) continue;
-      std::copy_n(state.species_density.data+n,n+1,endpoint.data());
+      if(state.energy!=in.energy_density || state.density!=in.density ||
+         state.kinetic!=kinetic ||
+         std::memcmp(state.values,in.species_density.data,n*sizeof(double))!=0) continue;
+      std::copy_n(state.values+n,n+1,endpoint.data());
       return true;
     }
     return false;
   }
 
-  void insert(const GasConserved& in,const std::vector<double>& endpoint) noexcept {
+  void insert(const GasConserved& in,double kinetic,const std::vector<double>& endpoint) noexcept {
     const auto n=endpoint.size()-1;
     auto* values=data.data()+next*(2*n+1);
-    auto& state=start[next];
-    state=in;
-    state.species_density={values,n};
+    start[next]={in.density,in.energy_density,kinetic,values};
     std::copy_n(in.species_density.data,n,values);
     std::copy_n(endpoint.data(),n+1,values+n);
     if(used<capacity) ++used;
@@ -199,7 +207,8 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     double fraction=1.;
     if(mixing>0. && !reacting_fraction(site,sample.primitive,source.data(),mixing,fraction))
       return false;
-    if(endpoints.fetch(in,source)) {
+    const double kinetic=point::kinetic_energy(sample.primitive.velocity);
+    if(endpoints.fetch(in,kinetic,source)) {
       ++hits;
     } else {
       first_rate=true;
@@ -207,7 +216,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
       else { solver->initialize(0.,*this); ready=true; }
       solver->integrate(dt);
       for(std::size_t k=0;k<neq();++k) source[k]=solver->solution(k);
-      endpoints.insert(in,source);
+      endpoints.insert(in,kinetic,source);
     }
     stats.evaluations+=evaluations;
     double total{},negative{};
