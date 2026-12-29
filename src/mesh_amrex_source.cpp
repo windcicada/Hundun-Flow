@@ -13,6 +13,16 @@
 
 namespace hundun::detail {
 
+// Only the transient chemistry scratch changes owner. The per-rank
+// production ledger follows this mapping, not the transport mapping.
+void GasHierarchy::map_reactors(const ax::Vector<int>& owners) {
+  const auto& top=levels[finestLevel()];
+  distributed.reset();
+  if(owners!=top.state.DistributionMap().ProcessorMap())
+    distributed=std::make_unique<ax::MultiFab>(top.state.boxArray(),ax::DistributionMapping(owners),
+                                               columns+int(top.mixing.isDefined()),0);
+}
+
 // A block is indivisible. Keep the masked coarse work on its mesh rank
 // and distribute the finest valid cells only. The two half steps must
 // both belong to the last accepted attempt. No timings enter the plan.
@@ -52,12 +62,7 @@ void GasHierarchy::assign_reactors(bool changed) {
       queue.emplace(load+batch_work[i],r);
       predicted=std::max(predicted,load+batch_work[i]);
     }
-    if(peak-predicted>.5*average) {
-      distributed.reset();
-      if(owners!=layout.DistributionMap().ProcessorMap())
-        distributed=std::make_unique<ax::MultiFab>(boxes,ax::DistributionMapping(owners),
-                                                   columns+int(levels[finestLevel()].mixing.isDefined()),0);
-    }
+    if(peak-predicted>.5*average) map_reactors(owners);
   }
   if(input.amr.profile) profile.assign+=MPI_Wtime()-start;
 }

@@ -244,6 +244,7 @@ class GasHierarchy final : public ax::AmrCore {
   // and checkpoint always keep their original owners.
   ax::Vector<double> batch_work;
   std::unique_ptr<ax::MultiFab> distributed;
+  void map_reactors(const ax::Vector<int>&);
   void assign_reactors(bool changed);
   void copy_reactors(ax::MultiFab&,const ax::MultiFab&,bool gather,int half);
   std::vector<double> reaction_volume,reaction_eddy;

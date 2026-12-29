@@ -113,6 +113,15 @@ Status GasHierarchy::checkpoint(const fs::path& root,ApplicationRunReport& repor
     hdr<<'\n';
     ax::VisMF::Write(valid,(tmp/("State_"+std::to_string(lev))).generic_string());
   }
+#ifndef AMREX_USE_GPU
+  // Optional trailing metadata. Only a non-mesh mapping needs storage.
+  // It preserves the reduction order of the next chemistry production.
+  if(distributed) {
+    hdr<<"CV_OWNERS1";
+    for(int p:distributed->DistributionMap().ProcessorMap()) hdr<<' '<<p;
+    hdr<<'\n';
+  }
+#endif
   status=output_collective_stage(run.comm,[&]()->Status{
 #ifndef AMREX_USE_GPU
     if(input.amr.spray.vapor>=0 &&
@@ -137,6 +146,7 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
   int ranks{},top{},fields{};
   std::array<ax::BoxArray,2> layout;
   std::array<ax::Vector<int>,2> owners;
+  ax::Vector<int> chemistry_owners;
   std::uint64_t expected[2]{};
   auto& log=run.ledger;
   auto status=output_collective_stage(run.comm,[&]()->Status {
@@ -166,6 +176,15 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
       owners[lev].resize(ba.size());
       for(auto& p:owners[lev]) if(!(in>>p) || p<0 || p>=ranks) return bad_archive;
       if(!fs::is_regular_file(path/("State_"+std::to_string(lev)+"_H"))) return bad_archive;
+    }
+    in>>std::ws;
+    if(!in.eof()) {
+      if(!input.grid.reaction || !(in>>line) || line!="CV_OWNERS1") return bad_archive;
+      chemistry_owners.resize(layout[top].size());
+      for(int& p:chemistry_owners)
+        if(!(in>>p) || p<0 || p>=ranks) return bad_archive;
+      in>>std::ws;
+      if(!in.eof()) return bad_archive;
     }
     if(!input.amr.subcells.mixed.empty()) {
       ax::BoxArray required;
@@ -217,6 +236,7 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
   }
   if(top) interfaces();
 #ifndef AMREX_USE_GPU
+  if(ranks==run.size && !chemistry_owners.empty()) map_reactors(chemistry_owners);
   if(input.amr.pdf.fields && !pdf_valid()) return bad_archive;
   if(input.amr.spray.vapor>=0 && !spray_read(path,ranks,report.accepted_steps,report.final_time))
     return bad_archive;
