@@ -59,7 +59,8 @@ struct PartitionTrial {
     if (c.spray) {
       auto& s=*c.spray;
       const double start=cpu ? CoastCpu::now() : 0.;
-      if (!advance_spray(a,s.grid,s.layout,s.injection,s.state,*s.gas,s.pressure,s.exchange,*s.stream))
+      if (!advance_spray(a,s.grid,s.layout,s.injection,s.state,*s.gas,s.pressure,s.exchange,*s.stream,
+                         trace && a.acoustic && !s.injection.prefix))
         return fail(10519U);
       if (a.radiation_outlet) a.vapor_rate=s.exchange.delivered[0];
       if (cpu) cpu->spray.record(start);

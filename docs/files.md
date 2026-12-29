@@ -6,7 +6,7 @@
 
 1. 命令入口经过参数整理和运行计划分派。[`main`](../src/main.cpp#L272) → [`expand_run_arguments`](../src/app_run.cpp#L257)。选择执行计划后由 [`detail::run_plan`](../src/app_driver.cpp#L1670) → [`run_application`](../src/app_driver.cpp#L497) → [`run_coast`](../src/app_coast.cpp#L19) 进入 COAST 路径。
 2. 研究原档入口通过 [`open_coast_archive`](../src/io_coast_start.cpp#L172) → [`read_coast_input`](../src/io_coast_case.cpp#L1035) 读取控制项。网格、物性、边界和重启由各自的读入函数处理。已分区的 `coast.in` 算例走 [`read_coast_case`](../src/io_coast_input.cpp#L57)。
-3. 整步入口 [`advance_step`](../src/app_step.cpp#L119) 依次调用 [`prepare_flow`](../src/flow_predict_detail.hpp#L232) → [`sample_pdf`](../src/pdf_noise.cpp#L56) → [`stochastic_source`](../src/pdf_noise_detail.hpp#L43) → [`advance_reacting`](../src/pdf_reaction_detail.hpp#L173) → [`advance_flow`](../src/flow_step_detail.hpp#L408)。
+3. 整步入口 [`advance_step`](../src/app_step.cpp#L120) 依次调用 [`prepare_flow`](../src/flow_predict_detail.hpp#L232) → [`sample_pdf`](../src/pdf_noise.cpp#L56) → [`stochastic_source`](../src/pdf_noise_detail.hpp#L43) → [`advance_reacting`](../src/pdf_reaction_detail.hpp#L173) → [`advance_flow`](../src/flow_step_detail.hpp#L408)。
 4. 研究算例的保存和日志调度见 [`save_coast_archive`](../src/io_coast_save.cpp#L57)，原生检查点写出见 [`checkpoint`](../src/io_coast_input.cpp#L127)。
 5. 通用算例编译与试算路径可从 [`CaseCompiler::load_and_compile`](../src/app_case.cpp#L248) → [`ProductCompiler::compile`](../src/data_plan_build.cpp#L59) → [`ProductDriver::advance`](../src/app_trial.cpp#L177) 开始阅读。不同算例只使用所选配置对应的分支。运行与验收范围按实际算例记录确认。
 
@@ -80,7 +80,7 @@
 | [`src/app_mode_detail.hpp`](../src/app_mode_detail.hpp) | 定义显式求解模式的内部枚举。 | [`SolverMode`](../src/app_mode_detail.hpp) |
 | [`src/app_run.cpp`](../src/app_run.cpp) | 把不同启动形式规范为应用驱动的运行参数。 | [`expand_run_arguments`](../src/app_run.cpp#L257) |
 | [`src/app_spray_detail.hpp`](../src/app_spray_detail.hpp) | 校验喷雾选项，序列化喷雾配置并生成身份摘要。 | [`valid_spray_spec`](../src/app_spray_detail.hpp#L16)、[`write_spray`](../src/app_spray_detail.hpp#L57) |
-| [`src/app_step.cpp`](../src/app_step.cpp) | 依次完成流动准备、随机增量、PDF 反应、压力速度校正和步末有效性检查。 | [`advance_step`](../src/app_step.cpp#L119) |
+| [`src/app_step.cpp`](../src/app_step.cpp) | 依次完成流动准备、随机增量、PDF 反应、压力速度校正和步末有效性检查。 | [`advance_step`](../src/app_step.cpp#L120) |
 | [`src/app_step_detail.hpp`](../src/app_step_detail.hpp) | 声明单步时钟、随机种子、采样及求解器诊断记录。 | [`CoastStepLog`](../src/app_step_detail.hpp#L29)、[`sample_pdf`](../src/app_step_detail.hpp#L40) |
 | [`src/app_timing_detail.hpp`](../src/app_timing_detail.hpp) | 对应用阶段和局部任务分开累计经过时间。 | [`LocalPhaseTimer`](../src/app_timing_detail.hpp#L41)、[`measure_elapsed`](../src/app_timing_detail.hpp#L31) |
 | [`src/app_trial.cpp`](../src/app_trial.cpp) | 控制产品驱动的候选步、CFL 约束及失败后的再次尝试。 | [`ProductDriver::advance`](../src/app_trial.cpp#L177)、[`ProductDriver::Impl::try_step`](../src/app_trial.cpp#L37) |
@@ -205,7 +205,7 @@
 | [`src/flow_energy_binding.cpp`](../src/flow_energy_binding.cpp) | 跟踪焓场绑定修订号和压力通量活动性，生成集体核对摘要。 | [`enthalpy_binding_revision`](../src/flow_energy_binding.cpp#L355)、[`valid_pressure_flux_activity`](../src/flow_energy_binding.cpp#L136) |
 | [`src/flow_energy_binding_detail.hpp`](../src/flow_energy_binding_detail.hpp) | 提供能量算子的标量视图校验、单元遍历与重叠检测。 | [`valid_scalar_view`](../src/flow_energy_binding_detail.hpp#L103)、[`overlaps`](../src/flow_energy_binding_detail.hpp#L120) |
 | [`src/flow_energy_blocks.cpp`](../src/flow_energy_blocks.cpp) | 选择笛卡尔精确块、空间拟牛顿块或浸入边界双对角近似。 | [`PressureEnergySchurBlockAuthority::exact_cartesian`](../src/flow_energy_blocks.cpp#L95)、[`PressureEnergySchurBlockAuthority::ibm_double_diagonal`](../src/flow_energy_blocks.cpp#L248) |
-| [`src/flow_energy_detail.hpp`](../src/flow_energy_detail.hpp) | 计算应力功和动能通量，处理气相总能与喷雾速度恢复。 | [`mechanical_faces`](../src/flow_energy_detail.hpp#L14)、[`gas_work`](../src/flow_energy_detail.hpp#L110)、[`transport_velocity`](../src/flow_energy_detail.hpp#L159) |
+| [`src/flow_energy_detail.hpp`](../src/flow_energy_detail.hpp) | 计算应力功和动能通量，处理气相总能与喷雾速度恢复。 | [`mechanical_faces`](../src/flow_energy_detail.hpp#L14)、[`gas_work`](../src/flow_energy_detail.hpp#L144)、[`transport_velocity`](../src/flow_energy_detail.hpp#L197) |
 | [`src/flow_energy_enthalpy.cpp`](../src/flow_energy_enthalpy.cpp) | 绑定压力能量系统的焓算子，检查对角近似和证据有效性。 | [`PressureEnergyEnthalpyOperator::bind`](../src/flow_energy_enthalpy.cpp#L233)、[`PressureEnergyEnthalpyOperator::bind_diagonal`](../src/flow_energy_enthalpy.cpp#L129) |
 | [`src/flow_energy_flux.cpp`](../src/flow_energy_flux.cpp) | 绑定压力通量算子，在邻区交换后计算通量响应。 | [`PressureEnergyPressureFluxOperator::bind`](../src/flow_energy_flux.cpp#L182)、[`PressureEnergyPressureFluxOperator::apply_after_exchange`](../src/flow_energy_flux.cpp#L573) |
 | [`src/flow_energy_response.cpp`](../src/flow_energy_response.cpp) | 对焓扰动应用离散算子，核查编译时快照和邻层准备状态。 | [`PressureEnergyEnthalpyOperator::apply_impl`](../src/flow_energy_response.cpp#L218)、[`PressureEnergyEnthalpyOperator::validate_compiled_snapshot`](../src/flow_energy_response.cpp#L42) |
@@ -543,8 +543,8 @@
 | [`src/spray_coast_injection.cpp`](../src/spray_coast_injection.cpp) | 恢复环形喷口采样、重复点粒径、喷入量及余量。 | [`select_injection`](../src/spray_coast_injection.cpp#L50)、[`inject`](../src/spray_coast_injection.cpp#L65) |
 | [`src/spray_coast_motion.cpp`](../src/spray_coast_motion.cpp) | 插值气相状态，计算液滴的运动、蒸发、破碎和源项。 | [`move`](../src/spray_coast_motion.cpp#L220)、[`mass`](../src/spray_coast_motion.cpp#L212) |
 | [`src/spray_coast_random_detail.hpp`](../src/spray_coast_random_detail.hpp) | 恢复分区喷雾随机序列及泊松寿命和正态抽样。 | [`ParcelStream`](../src/spray_coast_random_detail.hpp#L18) |
-| [`src/spray_coast_step.cpp`](../src/spray_coast_step.cpp) | 处理重启动液滴、连续喷注和跨分区迁移，按液滴所在流体单元汇总当步交换源。 | [`advance_spray`](../src/spray_coast_step.cpp#L472) |
-| [`src/spray_coast_step_detail.hpp`](../src/spray_coast_step_detail.hpp) | 定义液滴事件、相间交换和质量收支的全局统计。 | [`CoastSprayReport`](../src/spray_coast_step_detail.hpp#L15)、[`advance_spray`](../src/spray_coast_step_detail.hpp#L31) |
+| [`src/spray_coast_step.cpp`](../src/spray_coast_step.cpp) | 处理重启动液滴、连续喷注和跨分区迁移，按液滴所在流体单元汇总当步交换源。 | [`advance_spray`](../src/spray_coast_step.cpp#L475) |
+| [`src/spray_coast_step_detail.hpp`](../src/spray_coast_step_detail.hpp) | 定义液滴事件、相间交换和质量收支的全局统计。 | [`CoastSprayReport`](../src/spray_coast_step_detail.hpp#L32)、[`advance_spray`](../src/spray_coast_step_detail.hpp#L49) |
 | [`src/spray_detail.hpp`](../src/spray_detail.hpp) | 保存喷雾模块的试算状态、邻层统计及撤销操作。 | [`ProductSpray`](../src/spray_detail.hpp#L25)、[`ProductSpray::discard`](../src/spray_detail.hpp#L69) |
 | [`src/spray_events.cpp`](../src/spray_events.cpp) | 在事件区间调用蒸发传热和 TAB 破碎模型。 | [`FixedThickParcelIntervalProvider::advance`](../src/spray_events.cpp#L820)、[`FixedTabEventBreakupProvider::split`](../src/spray_events.cpp#L963) |
 | [`src/spray_events_detail.hpp`](../src/spray_events_detail.hpp) | 约定粒子事件积分的输入、时间区间和输出报告。 | [`integrate_parcel_events`](../src/spray_events_detail.hpp#L173)、[`ParcelEventsInput`](../src/spray_events_detail.hpp#L119) |
@@ -679,7 +679,7 @@
 | [`src/io_screen.cpp`](../src/io_screen.cpp) | 向通用运行摘要文件追加一步的结果。 | [`ScreenWriter::append`](../src/io_screen.cpp#L19) |
 | [`src/io_service_plan.cpp`](../src/io_service_plan.cpp) | 根据输出计划和可用字段编译 I/O 服务。 | [`IoServicePlan::compile`](../src/io_service_plan.cpp#L25) |
 | [`src/io_spray_history.cpp`](../src/io_spray_history.cpp) | 恢复和保存气液时钟、液滴随机状态和交换历史。 | [`SprayRun::history`](../src/io_spray_history.cpp#L126)、[`SprayRun::save`](../src/io_spray_history.cpp#L171) |
-| [`src/io_spray_save.cpp`](../src/io_spray_save.cpp) | 分别核算载体与辅助场收支，核对当步相间交换并成组写档。 | [`SprayRun::finish`](../src/io_spray_save.cpp#L11)、[`SprayRun::publish`](../src/io_spray_save.cpp#L110) |
+| [`src/io_spray_save.cpp`](../src/io_spray_save.cpp) | 分别核算载体与辅助场收支，核对当步相间交换并成组写档。 | [`SprayRun::finish`](../src/io_spray_save.cpp#L25)、[`SprayRun::publish`](../src/io_spray_save.cpp#L125) |
 | [`src/io_spray_start.cpp`](../src/io_spray_start.cpp) | 读取两相时间层、入口和物性并按气相步号产生配对随机增量。 | [`open_spray_archive`](../src/io_spray_start.cpp#L122)、[`SprayRun::noise`](../src/io_spray_start.cpp#L217) |
 | [`src/io_tcr.cpp`](../src/io_tcr.cpp) | 核对原始有符号根、进度变量和分区身份，恢复或写出历史。 | [`init_tcr`](../src/io_tcr.cpp#L144)、[`write_tcr_history`](../src/io_tcr.cpp#L174) |
 | [`src/io_trial_snapshot.cpp`](../src/io_trial_snapshot.cpp) | 从已提交状态生成重启动、可视化和亚格子输出快照。 | [`ProductDriver::committed_restart_snapshot`](../src/io_trial_snapshot.cpp#L336)、[`ProductDriver::committed_output_snapshot`](../src/io_trial_snapshot.cpp#L91) |

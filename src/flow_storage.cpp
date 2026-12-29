@@ -384,7 +384,10 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
   if(a.radiation_outlet && !prepare_radiation(a,work.radiation,bc,g,flux,trace))return false;
   if(work.total_energy)mechanical_faces(a,work,g);
   const bool projected_gas=a.conservative_pdf && work.total_energy;
+  MechanicalBudget last;
+  auto* audit=trace && work.total_energy ? &last : nullptr;
   auto refresh_trial=[&](int it) {
+    if(audit) audit->j.fill(0.);
     if(work.total_energy){
       // The spray path uses a predictor and a corrector. For the gas
       // recompute the scalar transfer at each trial flux, always from
@@ -401,8 +404,8 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
         if(a.liquid && !refresh_storage(a,work,false))return false;
       }
       if(a.liquid) {
-        if(!transport_velocity(a,work,g,flux,false,false))return false;
-      } else if(!gas_work(a,work,g,flux,bc))return false;
+        if(!transport_velocity(a,work,g,flux,false,false,audit))return false;
+      } else if(!gas_work(a,work,g,flux,bc,audit))return false;
     }
     return refresh_storage(a,work,false);
   };
@@ -509,6 +512,7 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
   for(int c=0;c<3;++c)
     if(!bc.apply(c,f+c*n,{f,f+n,f+2*n},[&](float* v){a.exchange(v,2,true);},true))return false;
   if(!commit_impedance(a,bc,g,flux,trace))return false;
+  if(audit && !audit->report(a))return false;
   if(trace && a.radiation_outlet){
     double totals[5]{},normal_mach=0.;
     const auto* sound=a.f("sound");

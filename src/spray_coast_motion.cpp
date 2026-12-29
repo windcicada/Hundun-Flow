@@ -231,7 +231,9 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     next.position_m.push_back(d.position);
     next.part.push_back(d.data);
     ++next.offsets[d.cell];
-    local.final_kg+=mass(d);
+    const double kg=mass(d);
+    local.final_kg+=kg;
+    local.liquid.observe(CoastLiquidBudget::final,kg,d.data.data());
   };
   int previous=-1;
   Cell owner;
@@ -325,6 +327,8 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
     exchange.gas[1]-=dh/dt;
     exchange.loss[0]+=(m0-m1)/dt;
     exchange.loss[1]+=(m0*h0-m1*h_liquid)/dt;
+    if (local.liquid.active() && m1>0.)
+      local.liquid.values[CoastLiquidBudget::rebase]+=m1*(local.liquid.reference(p[5])-h_liquid);
     local.vapor_w-=dm*hv/dt;
     local.latent_w-=dm*latent/dt;
     local.sensible_w+=m1*(h_liquid-h0)/dt;
@@ -338,13 +342,51 @@ void move(CoastBlock& a, const CoastGrid& grid, const CoastSprayPlan& plan,
       exchange.gas[2+j]+=carried-impulse;
       exchange.loss[2+j]+=(m0*u-m1*p[j])/dt;
       exchange.kinetic+=.5*(m0*u*u-m1*double(p[j])*p[j])/dt;
+      // Same velocity midpoint as the kinetic-energy difference,
+      // including all vapor that leaves at the updated velocity.
+      if(local.liquid.active()) {
+        const double mid=.5*(u+p[j]);
+        auto& terms=local.liquid.values;
+        terms[CoastLiquidBudget::carried]+=.5*carried*p[j];
+        terms[CoastLiquidBudget::drag]-=drag[j]*mid;
+        terms[CoastLiquidBudget::fluctuation]+=(drag[j]-impulse)*mid;
+      }
     }
     if (retain) keep(d);
   }
   local.active=int(next.part.size())-local.parked;
   local.daughters=int(next.daughters.size());
-  for (const auto& r:next.daughters)
-    local.final_kg+=volume(r[6]*1.e-6)*liquid_density(r[8])*r[7];
+  for (const auto& r:next.daughters) {
+    const double kg=volume(r[6]*1.e-6)*liquid_density(r[8])*r[7];
+    local.final_kg+=kg;
+    local.liquid.observe(CoastLiquidBudget::final,kg,r.data()+3);
+  }
+}
+
+// Keep evaluation with the film so the species order and reference
+// cannot drift between the budget and the actual interphase update.
+double liquid_reference(const PdfSpecies& vapor,double molar_mass,double pressure,double t) {
+  const auto phase=spray::detail::evaluate_kerosene_phase(t,pressure,t);
+  if(!phase.available) throw std::runtime_error("unavailable liquid reference");
+  return enthalpy(vapor,t)/molar_mass-phase.latent_heat_j_per_kg;
 }
 }  // namespace hundun::detail::coast_drops
+
+namespace hundun::detail {
+double CoastLiquidBudget::reference(double temperature) const {
+  return coast_drops::liquid_reference(vapor,molar_mass,pressure_pa,temperature);
+}
+
+void CoastLiquidBudget::observe(Sample which,double kg,const float* p) {
+  if(!active() || kg==0.) return;
+  auto* row=values.data()+width*which;
+  row[0]+=kg;
+  row[1]+=kg*reference(p[5]);
+  row[3]+=kg*pressure_pa/coast_drops::liquid_density(p[5]);
+  for(int i=0;i<3;++i) {
+    row[2]+=.5*kg*p[i]*p[i];
+    row[4+i]+=kg*p[i];
+  }
+}
+}  // namespace hundun::detail
 #endif

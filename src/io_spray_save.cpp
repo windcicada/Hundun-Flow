@@ -8,6 +8,20 @@
 
 namespace hundun::detail {
 
+void CoastLiquidBudget::print() const {
+  if(!active()) return;
+  constexpr const char* label[]{"start","injected","escaped","relocated","end"};
+  for(int i=0;i<samples;++i) {
+    const auto* row=values.data()+width*i;
+    std::printf("PARCEL_STATE phase=%s kg=%.17g h_J=%.17g kinetic_J=%.17g pV_J=%.17g "
+                "px=%.17g py=%.17g pz=%.17g\n",
+                label[i],row[0],row[1],row[2],row[3],row[4],row[5],row[6]);
+  }
+  std::printf("PARCEL_ENERGY film_reference_Pa=%.17g rebase_J=%.17g "
+              "carried_W=%.17g drag_W=%.17g fluctuation_W=%.17g\n",
+              pressure_pa,values[rebase],values[carried],values[drag],values[fluctuation]);
+}
+
 bool SprayRun::finish(CoastBlock& a) {
   // Keep the imbalance of the actual projected equation separate from
   // the independent double-precision inventory and auxiliary EOS rate.
@@ -46,6 +60,7 @@ bool SprayRun::finish(CoastBlock& a) {
   if (!update_kerosene_mixing(a,*gas)) return false;
   const auto& r=exchange;
   if (!a.rank) {
+    r.liquid.print();
     std::printf("FRAGMENTS policy=%s restored=%d deferred=%d parked=%d deferred_kg=%.12g\n",
                 injection.prefix ? "prefix" : "all",r.restored,r.deferred,r.parked,r.deferred_kg);
     std::printf("SPRAY step=%d liquid_step=%d added=%d crossed=%d reflected=%d escaped=%d "
