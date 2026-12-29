@@ -178,8 +178,8 @@ def run(exe, work, mechanism, launcher, subcells=False, solver="density"):
             for name, flags in (("window", ["--finest", "--bounds-m", ".02025", ".00125",
                                             ".00275", ".028", ".006", ".005"]),
                                 ("samples", ["--samples-only"])):
-                subprocess.run([launcher, "-n", "2", str(view), "density", name, *flags,
-                                "--rates", "H2", "--points", "points.txt", "density-out/plt2"],
+                subprocess.run([launcher, "-n", "2", str(view), solver, name, *flags,
+                                "--rates", "H2", "--points", "points.txt", f"{solver}-out/plt2"],
                                cwd=work, check=True)
                 assert ((work / name / "sources.csv").read_bytes() ==
                         (work / "projection/sources.csv").read_bytes())
@@ -199,6 +199,4 @@ if __name__ == "__main__":
     parser.add_argument("--subcells", action="store_true")
     parser.add_argument("--solver", choices=("density", "pressure"), default="density")
     args = parser.parse_args()
-    if args.subcells and args.solver == "pressure":
-        parser.error("pressure uses parent-aligned marker walls")
     run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.subcells, args.solver)

@@ -704,7 +704,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
     require(!yyjson_obj_get(root,"amr") || (!walls && !yyjson_obj_get(root,"spray")),
             "AMR marker walls require a gas-only case with adiabatic solids");
     if(yyjson_obj_get(obstacles,"subcells")) {
-      require(yyjson_obj_get(root,"amr") && !s.pressure_based && s.axes_digest.empty(),
+      require(yyjson_obj_get(root,"amr") && s.axes_digest.empty(),
               "subcells require the CPU AMReX gas solver and uniform spacing");
       const auto name=string_value(obstacles,"subcells");
       require(name && !name->empty() && name->find('\0')==std::string_view::npos,

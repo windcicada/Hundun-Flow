@@ -30,9 +30,13 @@ bool subfaces(int d,Index node,bool fine_left,const ax::Geometry& g,
   const auto dy=Index::TheDimensionVector(y),dz=Index::TheDimensionVector(z);
   const auto area=g.CellSize(y)*g.CellSize(z);
   const int n=ratio[y]*ratio[z];
-  if(n>4) return false;
-  composite::Piece piece[4]{};
-  double jump[4]{};
+  // Mixed parents and their immediate neighbors always stay on the
+  // fine mesh. A coarse-fine interface therefore has one complete
+  // tangential stencil, up to four children along each direction.
+  constexpr int capacity=4*4;
+  if(n>capacity) return false;
+  composite::Piece piece[capacity];
+  double jump[capacity];
   const int col=physical?P::pressure:P::direction;
   double c=a(coarse,P::sound);
   for(int j=0;j<n;++j) {
