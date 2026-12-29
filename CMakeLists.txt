@@ -301,6 +301,9 @@ set(hundun_solver_sources
   ${hundun_reactor}
   ${hundun_coast}
   ${hundun_deck_io}
+  src/app_mesh.cpp
+  src/io_mesh_blocks.cpp
+  src/mpi_face.cpp
   src/app_run.cpp
   src/io_case_inputs.cpp
   src/io_initial_field.cpp

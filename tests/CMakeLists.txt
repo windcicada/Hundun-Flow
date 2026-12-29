@@ -13,11 +13,13 @@ foreach(model IN ITEMS tcr tcr_dynamic tcr_dyn711)
   add_test(NAME ${model} COMMAND ${model}_test)
 endforeach()
 
-add_executable(mesh_metric_test unit/mesh_metric_test.cpp)
-target_compile_features(mesh_metric_test PRIVATE cxx_std_17)
-target_include_directories(mesh_metric_test PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}/../include" "${CMAKE_CURRENT_SOURCE_DIR}/../src")
-add_test(NAME mesh_metric COMMAND mesh_metric_test)
+foreach(mesh IN ITEMS mesh_metric mesh_hex)
+  add_executable(${mesh}_test unit/${mesh}_test.cpp)
+  target_compile_features(${mesh}_test PRIVATE cxx_std_17)
+  target_include_directories(${mesh}_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../include" "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+  add_test(NAME ${mesh} COMMAND ${mesh}_test)
+endforeach()
 
 # Supplied GTMC input, invoked explicitly without a legacy driver regression.
 if(HUNDUN_ENABLE_REACTING_CANTERA)

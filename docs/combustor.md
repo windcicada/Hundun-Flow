@@ -235,6 +235,21 @@ python3 tests/integration/combustor_jet.py /path/to/hundun jet-work /path/to/h2o
 
 `material.json` 的 `premixes` 记录每组端点、当量比、化学计量质量比和实际燃料流质量份额。`streams` 中保留两端与配好后的各物种质量分数。[对读工具](../tests/integration/combustor_mixture.py)可以将准备后的配气与手工给出的完整组成比较。
 
+## 读入原分区的曲线网格
+
+对已有 `Decomp/config` 和逐块 `grid_vv.000` 等顶点文件，用与分区数相同的 MPI 进程读取。顶点单位为 m。已有与原生纵向扫描约定相符的二进制 STL 时，表面坐标用 mm，内部为流体。没有浸入固体时可显式指定 `--all-fluid`。
+
+```sh
+mpiexec -n "$ranks" hundun mesh-info Decomp --stl-z-mm Geometry/chamber.stl
+mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
+```
+
+这一命令不写文件。它保留原生分区和有向面，要求相邻块逐面共点、反向绕序、单元互相对应。它不支持周期平移、非重合插值界面和同一分区自身连接。每个流体单元用六个双线性面的有向矩积分体积，`VOLUME` 同时列出原中心雅可比之和、逐格绝对差之和和最大的相对差。面中心为四角均值，面积取积分法向矢量的模。扭曲面上该值与曲面面积可能不同。
+
+`PARTITION` 将流流面、流固面和固固面分开。每个连接只计一次。`FACES` 计入块内面。`CLOSURE` 给出面积矢量和相对误差及三个单位梯度在两点项与非正交项合成后的最大相对面积误差。`MARKER` 分别列出原始标签、湿侧及沿逻辑法向连续两层为流体的候选面。实际通量还依赖边界类型和供给数据。
+
+当前 `mesh-info` 用于原分区工程接入核查。它保留已有路径的推进、体积及重启动约定。通用 `prepare` 对直角网格的要求仍然适用。
+
 ## 直接使用网格坐标表
 
 非均匀直角网格可将整个 `mesh` 换为 `{"axes_file":"chamber.dat"}`。文件相对输入文件定位。坐标单位为 m，按 x、y、z 给出单元面位置，起点可以非零。例如下表给出 6 × 4 × 4 个单元。

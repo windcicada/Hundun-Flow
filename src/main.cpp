@@ -114,6 +114,7 @@ void usage(int rank) {
               << "    start/resume: [--output <fresh-dir>] [--max-dt <seconds>] [--trace-stages]\n"
                  "    [--output-interval N] [--restart-interval N] [--monitor-interval N]\n"
                  "    [--diagnostics-interval N] [--visit-format legacy|xml]\n"
+              << "  hundun mesh-info <Decomp> (--stl-z-mm <surface.stl> | --all-fluid)\n"
               << "  hundun --version\n"
               << "  hundun status <run-dir>\n"
               << "  hundun restart-info <restart-dir> [--metadata-only]\n"
@@ -312,6 +313,10 @@ int main(int argc, char* argv[]) {
       }
     }
     result=finish(broadcast_root_status(status,rank),rank);
+  } else if ((argc==4 || argc==5) && std::string_view{argv[1]}=="mesh-info" &&
+             ((argc==4 && std::string_view{argv[3]}=="--all-fluid") ||
+              (argc==5 && std::string_view{argv[3]}=="--stl-z-mm" && *argv[4]))) {
+    result=hundun::detail::mesh_info(MPI_COMM_WORLD,argv[2],argc==5 ? argv[4] : "");
   } else if (argc == 2 && std::string_view{argv[1]} == "--version") {
     if (rank == 0) std::cout << "HUNDUN-FLOW " << hundun::detail::product_version << "\n";
     result = 0;

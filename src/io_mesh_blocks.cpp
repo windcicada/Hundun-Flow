@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "io_mesh_blocks_detail.hpp"
+#include "io_coast_detail.hpp"
+#include "io_coast_grid_detail.hpp"
+
+#include <algorithm>
+#include <exception>
+#include <string>
+
+namespace hundun::detail::metric {
+namespace {
+
+template<class F> void together(MPI_Comm comm,F action) {
+  std::exception_ptr error;
+  try { action(); } catch (...) { error=std::current_exception(); }
+  int ok=!error;
+  MPI_Allreduce(MPI_IN_PLACE,&ok,1,MPI_INT,MPI_MIN,comm);
+  if (error) std::rethrow_exception(error);
+  if (!ok) throw std::runtime_error("block setup failed on another rank");
+}
+
+// The receiver's ijk ordering is already decoded by read_coast_decomp.
+// Translate native cells 2..n+1 into the single-overlap block numbering.
+Shape position(const std::array<int,6>& range,int ordinal) {
+  Shape a{};
+  for (int d=0;d<3;++d) {
+    const int length=range[2*d+1]-range[2*d];
+    const int count=1+std::abs(length);
+    a[d]=range[2*d]-1+(length<0 ? -1 : 1)*(ordinal%count);
+    ordinal/=count;
+  }
+  if (ordinal) throw std::runtime_error("inconsistent partition transfer extent");
+  return a;
+}
+
+void append(Interface& join,const Block& b,const CoastTransfer& row,Shape other) {
+  const auto& t=row.receive;
+  const int count=(1+std::abs(t[0]-t[1]))*(1+std::abs(t[2]-t[3]))*(1+std::abs(t[4]-t[5]));
+  for (int j=0;j<count;++j) {
+    const Shape x=position(row.send,j),y=position(t,j);
+    int side=-1;
+    for (int d=0;d<3;++d) {
+      if (x[d]<1 || x[d]>other[d] || y[d]<0 || y[d]>b.n[d]+1)
+        throw std::runtime_error("unsupported nonlocal face source");
+      if (!y[d] || y[d]==b.n[d]+1) {
+        if (side!=-1) throw std::runtime_error("corner in partition face map");
+        side=2*d+int(y[d]>0);
+      }
+    }
+    if (side<0) throw std::runtime_error("partition face inside block");
+    const int q=b.index(y[0],y[1],y[2]);
+    const int p=x[0]+(other[0]+2)*(x[1]+(other[1]+2)*x[2]);
+    join.links.push_back({q-b.step(side),side,row.source,p});
+  }
+}
+
+void panels(const CoastGrid& source,Block& b) {
+  for (int side=0;side<6;++side) {
+    const auto& face=source.faces[side^1];
+    const int d=side/2,r=(d+1)%3,s=(d+2)%3;
+    const int base=(side%2 ? b.n[d]+1 : 0)*b.stride[d];
+    for (int k=1;k<=b.n[s];++k)
+      for (int j=1;j<=b.n[r];++j) {
+        const int q=base+j*b.stride[r]+k*b.stride[s];
+        b.tag[q]=face.marker[j+k*face.columns];
+        b.site[q]=Site::exterior;
+      }
+  }
+}
+
+void convert(Mesh& m,const CoastGrid& source,const int* flags) {
+  auto& b=m.grid;
+  for (int k=0;k<=b.n[2];++k)
+    for (int j=0;j<=b.n[1];++j)
+      for (int i=0;i<=b.n[0];++i) {
+        const int v=source.offset(i+1,j+1,k+1);
+        b.node[b.index(i,j,k)]={source.vertex[0][v],source.vertex[1][v],source.vertex[2][v]};
+      }
+  b.each([&](int p,int i,int j,int k) {
+    const int old=source.offset(i+1,j+1,k+1);
+    b.wet[p]=!flags || flags[old]!=0;
+    if (!b.wet[p]) return;
+    Cell c;
+    if (!b.cell(p,c) || c.closure>256*std::numeric_limits<double>::epsilon())
+      throw std::runtime_error("invalid hexahedron at grid_vv cell "+std::to_string(i+1)+","+
+                               std::to_string(j+1)+","+std::to_string(k+1));
+    b.centre[p]=c.centre;
+    b.volume[p]=c.volume;
+    m.jacobian[p]=source.jacobian[old];
+    m.max_closure=std::max(m.max_closure,c.closure);
+  });
+  panels(source,b);
+}
+
+}  // namespace
+
+Mesh read_blocks(MPI_Comm comm,const std::filesystem::path& decomp,
+                 const std::filesystem::path& surface) {
+  CoastBlock native(comm);
+  int ranks{};
+  MPI_Comm_size(comm,&ranks);
+  CoastDecomp layout;
+  CoastGrid source;
+  together(comm,[&] {
+    layout=read_coast_decomp(decomp);
+    if (int(layout.owned.size())!=ranks)
+      throw std::runtime_error("mesh needs one MPI rank per domain");
+    source=read_coast_grid(decomp,layout,native.rank);
+    if (!surface.empty() && !std::filesystem::is_regular_file(surface))
+      throw std::runtime_error("binary STL not found");
+  });
+  Mesh mesh(source.owned);
+  together(comm,[&] {
+    if (!surface.empty()) classify_coast_grid(native,layout,source,surface);
+    convert(mesh,source,surface.empty() ? nullptr : native.i("imbflag"));
+    for (const auto& r:layout.transfers)
+      if (r.depth==1 && r.kind==1 && r.target==native.rank)
+        append(mesh.join,mesh.grid,r,layout.owned.at(r.source));
+  });
+  mesh.join.connect(comm,mesh.grid);
+  together(comm,[&] {
+    for (std::size_t q=0;q<mesh.grid.site.size();++q)
+      if ((mesh.grid.site[q]==Site::partition)!=(mesh.grid.tag[q]==-100))
+        throw std::runtime_error("partition map and grid face marker disagree");
+  });
+  return mesh;
+}
+
+}  // namespace hundun::detail::metric

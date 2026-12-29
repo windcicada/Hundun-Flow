@@ -8,6 +8,8 @@
 #include "app_timing_detail.hpp"
 
 namespace hundun::detail {
+int mesh_info(MPI_Comm comm,const char* path,const char* surface);
+
 struct RunPlan {
   SolverMode mode{SolverMode::strict};
   bool trace_stages{};
