@@ -97,7 +97,7 @@ void zones(Value obj,Setup& s) {
 
 void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   check(only_keys(root,{"units","solver","mechanism","chemistry","mesh",
-        "streams","initial","initial_profile","initial_field","boundaries","transport","turbulence","run"}),
+        "streams","initial","initial_profile","initial_field","boundaries","transport","turbulence","spray","run"}),
         "invalid fixed partitioned gas controls");
   s.density_scheme="hllc";
   auto* obj=yyjson_obj_get(root,"mesh");
@@ -160,8 +160,9 @@ void marker_metadata(std::ostream& out,const Setup& s) {
      <<R"(,"pressure_pa":)"<<s.initial.pressure
      <<R"(,"velocity_m_s":)";
   triple(out,s.initial.velocity);
-  out<<R"(,"density_kg_m3":)"<<s.startup.density
-     <<R"(,"inventory":"parallel"},"boundaries":{"remainder":)";
+  out<<R"(,"density_kg_m3":)"<<s.startup.density;
+  if(s.spray) out<<R"(,"liquid_feed_kg_s":)"<<s.startup.liquid_kg_s;
+  out<<R"(,"inventory":"parallel"},"boundaries":{"remainder":)";
   s.blocks->wall.write(out);
   out<<R"(,"zones":[)";
   bool first=true;

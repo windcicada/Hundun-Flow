@@ -128,6 +128,10 @@ def display(info):
             prescribed = (f"{p['target_kg_s']:.8g} kg/s" if "target_kg_s" in p else "state")
             print("  zone", p["zone"], p["stream"], "markers", p["markers"], prescribed)
         print("  gas inlet fuels", *info["gas_inlet_fuels"])
+        if "spray" in info:
+            s = info["spray"]
+            print("  spray", s["injectors"], "injectors", s["vapor"], s["evaporation"],
+                  s["breakup"], start["liquid_feed_kg_s"], "kg/s")
         return
     print("  grid", *g["cells"], "fluid cells", g["fluid_cells"],
           f"V={start['fluid_volume_m3']:.7g} m3")

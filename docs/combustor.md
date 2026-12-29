@@ -277,7 +277,7 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 - `boundaries.remainder` 可取 `"slip"`，也可在分子输运开启时设为 `{"type":"no_slip"}`（静止绝热）或 `{"type":"no_slip","temperature_k":950}`（静止定温，单位 K）。它适用于所有未被有效开口占据的外壁和内部流固面。定温应在机理温区内。壁面不催化，无组分和质量交换。静止壁功为零。壁面导热进入气体时为正，查 `transport.csv` 的 `heat_W`。它已包含在 `port_exchange.csv` 的 `walls` 行和总能账内。
 - 在 `mixture` 输运的基础上，可按前文的 `turbulence` 输入选用解析壁 LES。例如 `{"model":"vreman","turbulent_prandtl":0.85}` 使用本格三个方向的对面中心差，WALE 和 Smagorinsky 使用原积分体积的立方根。梯度和涡黏度同时跨区交换。壁面采用分子输运，开口无额外涡扩散。开启诊断后可查 `kinetic.csv`，其中动能的离散余项与 `balance.csv` 中的总能余差有不同含义。
 - 非正交面采用物理坐标下的三维梯度校正。流流面由一个所有者计算一次总通量。滑移壁保留法向应力，热流和所有组分通量为零。开口沿用气动通量，不另加外部扩散。每一级分别核对波速与扩散速率之和。`transport.csv` 记录限制格的分区号和分区内从零开始的坐标，`max_hJ_W_m2` 是组分焓通量绝对值的峰值。
-- `chemistry.model` 支持 `none` 和 `finite_rate`。后者在输运前后分别作一次定容反应半步。单元体积用于质量、能量、释热与组分统计。密度基气相内面采用一阶全速域 HLLC 和原有后备通量，时间推进用 SSP-RK3。此入口限 CPU、固定共点分区和单气相，原有直角网格的 AMR、喷雾与高阶选项分别按各自入口使用。
+- `chemistry.model` 支持 `none` 和 `finite_rate`。后者在输运前后分别作一次定容反应半步。单元体积用于质量、能量、释热与组分统计。密度基气相内面采用一阶全速域 HLLC 和原有后备通量，时间推进用 SSP-RK3。此入口限 CPU 与固定共点分区，可加入下述离散相。直角网格的 AMR 与高阶选项分别按各自入口使用。
 
 分区压力基采用 `pressure_correction`，适合亚声速气相。面质量流量由无压中点速度和含非正交项的法向压力梯度计算。按同一面质量流量输运上风组分、动量和总焓，压力力沿实际法向。迭代过程中从同一步首回代全部守恒量。压力增量由 BiCGStab 求解。状态方程的相对压力偏差、中点速度和无压速度变化与声速之比均不超过 2×10⁻¹² 才接受。压力方程的线性残差单独检查。当前保留真实声速和扩散限步。
 
@@ -306,6 +306,25 @@ python3 -B tools/combustor_fields.py case-blocks next-blocks --step 2 \
 ```
 
 共点分区按原区名和从 1 开始的区序号连接端口与交换量，面积取 MPI 汇总的有效面积。`walls,0` 含所有未分配的湿壁，静止无滑移壁可加 `--wall-heat` 读取入气热量。壁面能流已经计入总量。压力修正步用 `pressure_step`，显式 RK 步用 `rk_mean`。0 步库存取第 1 步 `balance.csv` 的初始积分，来源标为 `first_step_balance`，包含热区和原档转入的初值。正步号取保存的完整体场。逐格回调同时使用 `data["partition"]` 和区内 `i,j,k`。可以直接打开原分区 `Visit/solution.visit`，无需转换回直角格点。
+
+### 在原分区上加入喷雾
+
+两种算法都可以在上述输入中增加 `spray`。同一机理要包含指定的蒸气物种。液体热表的参考焓由气相蒸气焓和参考潜热确定。单点与环形喷嘴使用全局物理坐标，长度为 m，角度为 rad，质量流量为 kg/s。网格固定时使用 `grid="fixed"`、`evaporation="abramzon_sirignano"` 和 `breakup="none"` 或 `"tab"`。一个喷嘴无论包含多少喷点都只计量一次。环中心允许落在固体内，实际喷点必须位于有效流体单元内或其边界。
+
+液滴按轨迹穿过的单元分段积分。每一段都用本格气体状态，在同一格施加质量、动量、总能与蒸气交换。跨进程时传递剩余时间。外边界只在有效通流面允许逸出，其余固体按静壁弹性反射。两个求解器均在输运后、定容反应第二个半步之前交换，拒步撤回本步的计量、粒子和源项。指定 `initial_field` 从纯气相档建立新喷雾时液滴初始库存为零。已有液滴与计量余量随原生档在相同分区恢复。
+
+下面的[斜通道输入生成器](../tests/integration/combustor_block_spray.py)用于核对穿面与收支。示例用 37 个环形位置、固定包质量和甲醇演示参数。将 `pressure` 换为 `density` 可在另一目录测试相同输入。结果中的 `phase_kg` 为蒸气质量交换，`reaction_kg` 为化学反应增量。即使进口和喷雾含同一燃料，两项也要分别核对。
+
+```sh
+python3 -B tests/integration/combustor_block_spray.py generate duct /path/to/gri30.yaml pressure
+hundun prepare duct/input.json --output duct/plan
+mpiexec -n 2 hundun start duct/plan --output duct/result
+python3 -B tests/integration/combustor_block_spray.py check duct/plan duct/result
+python3 -B tools/combustor_fields.py duct/plan duct/result --step 2 \
+  --ports-run duct/result --spray-run duct/result --exchange-run duct/result --balance-from 0
+```
+
+用 `drops{步}_{进程}.csv` 的双字段 ID 跟踪颗粒。`cell` 由各分区有效单元数的前缀和与本区流体单元序号组成，从零开始。计量见 `feeds`，每步交换量见 `exchange`。当前覆盖实验性的固定共点分区，未验证液膜、相邻非匹配面、随机场喷雾和旧多场气液档直接转入。
 
 ### 从共点分区的气相检查点开始新计算
 

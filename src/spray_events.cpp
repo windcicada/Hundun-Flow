@@ -535,10 +535,10 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
             if (state.owner_global_cell == events[0].next_global_cell)
               return reject(ParcelEventsStatus::event_failure, in.revision);
             state.owner_global_cell = events[0].next_global_cell;
-        if (events[0].handoff) {
-          result.handoff_remaining_s = target_time - time;
-          break;
-        }
+            if (events[0].handoff) {
+              result.handoff_remaining_s = target_time - time;
+              break;
+            }
           }
           // Topology and wall impulses have no duration and no interphase
           // exchange. Retry from the updated state; the event cap bounds an

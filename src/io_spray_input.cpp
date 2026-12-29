@@ -55,8 +55,8 @@ void material(Value v,const Setup& s,SprayInput& input,
     const auto& p=j.origin_m;
     const auto o=s.origin;
     const auto l=s.length;
-    check(p.x>=o.x && p.x<o.x+l.x && p.y>=o.y && p.y<o.y+l.y &&
-          p.z>=o.z && p.z<o.z+l.z && j.temperature_k>=lo && j.temperature_k<=hi,
+    check((s.blocks || (p.x>=o.x && p.x<o.x+l.x && p.y>=o.y && p.y<o.y+l.y &&
+                        p.z>=o.z && p.z<o.z+l.z)) && j.temperature_k>=lo && j.temperature_k<=hi,
           "injector position or temperature out of range");
   }
 
@@ -111,15 +111,15 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
                    portable::GasQueryProvider& gas) {
   check(only_keys(root,{"liquid","seed","injectors","evaporation","maximum_local_parcels",
                         "maximum_local_segments","maximum_substep_s","minimum_substep_s",
-                        "relative_tolerance","max_cfl","block_cells","grid"}),"unknown option");
+                        "relative_tolerance","max_cfl","block_cells","grid","breakup"}),"unknown option");
   auto& input=s.spray.emplace();
   const auto grid=string_value(root,"grid");
   check(!yyjson_obj_get(root,"grid") || grid=="fixed" || grid=="amr","grid expects fixed or amr");
   const bool perforated=std::any_of(s.faces.begin(),s.faces.end(),
       [](const auto& f){return f.perforated;});
-  input.fixed=s.pressure_based || perforated || !s.marker_digest.empty() || grid=="fixed";
+  input.fixed=s.blocks || s.pressure_based || perforated || !s.marker_digest.empty() || grid=="fixed";
   check(!input.fixed || grid!="amr","selected mesh requires fixed spray");
-  if(input.fixed && (!s.pressure_based || grid))
+  if(input.fixed && (s.blocks || !s.pressure_based || grid))
     check(!yyjson_obj_get(root,"block_cells") && !yyjson_obj_get(root,"max_cfl"),
           "block_cells and max_cfl are AMR controls");
   if(yyjson_obj_get(root,"evaporation")) {
@@ -129,6 +129,11 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
     input.evaporation=*model;
   }
   auto& plan=input.plan;
+  if(yyjson_obj_get(root,"breakup")) {
+    const auto mode=string_value(root,"breakup");
+    check(mode=="none" || (s.blocks && mode=="tab"),"unsupported spray breakup for this mesh");
+    if(mode=="tab") plan.breakup=SprayBreakupModel::tab;
+  }
   auto* seed=yyjson_obj_get(root,"seed");
   check(yyjson_is_uint(seed) &&
         parse_injectors(yyjson_obj_get(root,"injectors"),plan.injectors),
@@ -155,6 +160,7 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
     check(input.fixed,"ring injection requires spray.grid=fixed");
     const auto points=spray_sites(j);
     check(!points.empty(),"invalid injector ring geometry or site identifiers");
+    if(s.blocks) continue; // actual wet hexahedra are read collectively at startup
     const auto o=s.origin,l=s.length;
     for(const auto& site:points) {
       const auto& p=site.position_m;
@@ -177,7 +183,7 @@ void write_spray_input(std::ostream& out,const Setup& s) {
        <<R"(,"evaporation":"abramzon_sirignano")";
   if(input.fixed)
     out<<R"(,"maximum_local_segments":)"<<plan.maximum_local_segments
-       <<R"(,"breakup":"none")";
+       <<R"(,"breakup":)"<<quote(plan.breakup==SprayBreakupModel::tab ? "tab" : "none");
   else out<<R"(,"max_cfl":)"<<input.max_cfl;
   out<<R"(,"injectors":[)";
   for(std::size_t i=0;i<plan.injectors.size();++i) {

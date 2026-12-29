@@ -115,6 +115,10 @@ void startup(Setup& s,GasMechanism& gas) {
   first.enthalpy=q.enthalpy_j_per_kg;
   if(s.blocks) {
     for(const auto& z:s.blocks->zones) sample(z.state);
+    if(s.spray) {
+      for(const auto& j:s.spray->plan.injectors) first.liquid_kg_s+=j.mass_flow_rate_kg_per_s;
+      require(std::isfinite(first.liquid_kg_s),"invalid liquid mass flow");
+    }
     return; // Parallel ownership determines the actual volumes and areas.
   }
   long double mass=0., covered=0.;
@@ -632,6 +636,10 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   s.initial=state(yyjson_obj_get(root,"initial"),s,"initial");
   if(yyjson_obj_get(yyjson_obj_get(root,"mesh"),"decomp")) {
     prepare_blocks(root,input.parent_path(),staging,s);
+    if(auto* spray=yyjson_obj_get(root,"spray")) {
+      require(gas.provider()!=nullptr,"spray requires an active gas phase");
+      prepare_spray(spray,staging,s,*gas.provider());
+    }
     gas_models(root,s);
     read_run(root,s);
     prepare_fuels(s);

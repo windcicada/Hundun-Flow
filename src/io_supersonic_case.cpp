@@ -283,6 +283,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   }
   Hash64 identity;
   identity.text(input);
+  c.mesh.limits={UINT64_C(1)<<32,UINT64_C(16)<<30};
   const auto status=material(root,dir,c,identity);
   if(!status) return status;
   if(yyjson_obj_get(root,"blocks")) {
@@ -290,6 +291,11 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     return kCase;
 #else
     if(!read_block_plan(root,dir,c)) return kCase;
+    if(auto* spray=yyjson_obj_get(root,"spray")) {
+      if(!c.mechanism.phase_view() || !parse_spray(spray,c.drops.emplace()) ||
+         (c.drops->breakup!=SprayBreakupModel::none && c.drops->breakup!=SprayBreakupModel::tab) ||
+         c.drops->evaporation!=spray::EvaporationModel::abramzon_sirignano) return kCase;
+    }
     c.identity=identity.finish();
     return {};
 #endif

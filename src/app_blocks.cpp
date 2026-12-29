@@ -164,6 +164,10 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
     status=allocate_projection(a);
     if(!status) return status;
   }
+  if(a.input.drops) {
+    status=initialize_gas_drops(a,options.case_root);
+    if(!status) return status;
+  }
   status=describe(a,initial);
   if(!status) return status;
   if(!options.restart_directory.empty()) {

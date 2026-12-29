@@ -110,6 +110,7 @@ void write_density(const Setup& s,const Path& staging) {
       out<<R"(,"turbulence":)";
       turbulence(out,s,true);
     }
+    if(s.spray) write_spray_input(out,s);
     blocks(out,s);
     out.close();
     return;

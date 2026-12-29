@@ -11,6 +11,8 @@ namespace hundun::detail {
 // phase remain alive through the last trial. A zero fixed pressure selects
 // the local absolute gas pressure for film queries.
 struct SprayDomain {
+  metric::BlockCloud* blocks{};
+  int ranks{}; // communicator size for the original block layout
   PlanFingerprint identity{};
   std::uint64_t maximum_bytes{};
   double fixed_pressure_pa{};
@@ -53,6 +55,7 @@ public:
                  const TurbulencePlan *turbulence = nullptr,
                  ConstFieldView molecular_viscosity = {},
                  ConstFieldView velocity_gradient = {}) noexcept;
+  Status prepare_blocks(portable::Revision, double duration) noexcept;
   Status stage(RestartCellRecordsView tcr) noexcept;
   Status stage_restore(const RestartImage &) noexcept;
   Status stage_records(std::uint64_t step, RestartCellRecordsView) noexcept;
@@ -111,6 +114,7 @@ private:
   PlanFingerprint identity_{};
   std::uint64_t owned_bytes_{}, maximum_bytes_{}, local_bytes_{};
   const CartesianGeometryPlan *geometry_{};
+  metric::BlockCloud* blocks_{};
   MeshPatch patch_{};
   const ImmersedSurfacePlan *surface_{};
   std::vector<double> fluid_mask_storage_;

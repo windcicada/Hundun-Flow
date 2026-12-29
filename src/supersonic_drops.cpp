@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_drops_detail.hpp"
+#include "supersonic_blocks_detail.hpp"
 #include "io_output_detail.hpp"
 #include <cmath>
 
@@ -36,6 +37,17 @@ Status GasDrops::configure(const std::filesystem::path &root) {
   SprayDomain domain;
   domain.identity = c.identity;
   domain.maximum_bytes = c.mesh.limits.max_memory_bytes_per_rank;
+  const auto ns = phase.independent.size;
+  fractions_.resize(ns);
+  run_.ledger.phase.resize(ns + 5);
+  if (run_.blocks) {
+    domain.blocks = &blocks;
+    domain.ranks = run_.size;
+    status = blocks.attach(run_.blocks->ports, run_.blocks->face, phase);
+    if (!status) return status;
+    return parcels.configure_domain(domain, spec, phase, run_.geometry, run_.patch,
+                                    run_.rank, {});
+  }
   for (unsigned d = 0; d < 3; ++d)
     domain.periodic[d] = c.grid.boundary[d] == GasBoundary::periodic;
   for (unsigned side = 0; side < 6; ++side) {
@@ -61,8 +73,6 @@ Status GasDrops::configure(const std::filesystem::path &root) {
 
   // A single gauge reference shared by all ranks. The pressure entering
   // the film is local and absolute, including in a backflow cell.
-  const auto ns = phase.independent.size;
-  fractions_.resize(ns);
   GasRecovery q;
   q.primitive.fractions = {fractions_.data(), ns};
   status = c.gas.recover(c.regions.front().state, q);
@@ -94,7 +104,6 @@ Status GasDrops::configure(const std::filesystem::path &root) {
     if (i != ns + 3) halo_.push_back({f.field, f.components});
     offset += width * f.components;
   }
-  run_.ledger.phase.resize(ns + 5);
   return parcels.configure_domain(domain, spec, phase, run_.geometry, run_.patch,
                                   run_.rank, {});
 }
@@ -106,6 +115,12 @@ Status GasDrops::bind() {
 Status initialize_gas_drops(GasRun &run, const std::filesystem::path &root) {
   auto status = output_collective_stage(run.comm, [&]() {
     run.drops = std::make_shared<GasDrops>(run);
+    return Status{};
+  });
+  if (status && run.blocks)
+    status = run.drops->blocks.sites.bind(run.comm,run.blocks->mesh,run.blocks->wet,
+                                         *run.input.drops);
+  if (status) status = output_collective_stage(run.comm,[&]() {
     return run.drops->configure(root);
   });
   if (status) status = run.drops->bind();
@@ -116,30 +131,38 @@ Status initialize_gas_drops(GasRun &run, const std::filesystem::path &root) {
 Status GasDrops::prepare(Span<const GasFace> faces, Span<GasConserved> trial,
                          double dt, GasStepReport &report) noexcept {
   auto &c = run_.input;
-  const auto agree = [&](Status s) { return c.grid.exchange ? c.grid.exchange->agree(s) : s; };
+  const auto agree = [&](Status s) {
+    if (run_.blocks) return output_collective_status(run_.comm,s);
+    return c.grid.exchange ? c.grid.exchange->agree(s) : s;
+  };
   const auto ns = fractions_.size();
-  const auto n = run_.patch.cells;
-  auto &p = fields_[0], &h = fields_[1], &u = fields_[2], &rho = fields_.back();
-  auto *y = fields_.data() + 3;
   ++sequence_;
-  for (auto &f : fields_) f.revision = sequence_;
-  for (std::size_t i = 0; i < faces.size; ++i) {
-    if (c.grid.solid(i)) continue;
-    const Int3 pos{int(i % n.x), int(i / n.x % n.y), int(i / n.x / n.y)};
-    const auto &face = faces.data[i];
-    const auto v = face.velocity;
-    const double kinetic = .5 * (v.x*v.x + v.y*v.y + v.z*v.z);
-    rho.unchecked(pos, 0) = face.density;
-    p.unchecked(pos, 0) = face.pressure_pa - reference_;
-    h.unchecked(pos, 0) = (face.energy_density + face.pressure_pa) / face.density - kinetic;
-    u.unchecked(pos, 0) = v.x;
-    u.unchecked(pos, 1) = v.y;
-    u.unchecked(pos, 2) = v.z;
-    for (std::size_t s = 0; s < ns; ++s)
-      y[s].unchecked(pos, 0) = face.fractions.data[s];
+  Status status;
+  if (run_.blocks) {
+    status = parcels.prepare_blocks({step,sequence_,1},dt);
+  } else {
+    const auto n = run_.patch.cells;
+    auto &p = fields_[0], &h = fields_[1], &u = fields_[2], &rho = fields_.back();
+    auto *y = fields_.data() + 3;
+    for (auto &f : fields_) f.revision = sequence_;
+    for (std::size_t i = 0; i < faces.size; ++i) {
+      if (c.grid.solid(i)) continue;
+      const Int3 pos{int(i % n.x), int(i / n.x % n.y), int(i / n.x / n.y)};
+      const auto &face = faces.data[i];
+      const auto v = face.velocity;
+      const double kinetic = .5 * (v.x*v.x + v.y*v.y + v.z*v.z);
+      rho.unchecked(pos, 0) = face.density;
+      p.unchecked(pos, 0) = face.pressure_pa - reference_;
+      h.unchecked(pos, 0) = (face.energy_density + face.pressure_pa) / face.density - kinetic;
+      u.unchecked(pos, 0) = v.x;
+      u.unchecked(pos, 1) = v.y;
+      u.unchecked(pos, 2) = v.z;
+      for (std::size_t s = 0; s < ns; ++s)
+        y[s].unchecked(pos, 0) = face.fractions.data[s];
+    }
+    status = parcels.prepare({step, sequence_, 1}, dt, reference_,
+                                  as_const(rho), p, h, u, {y, ns});
   }
-  auto status = parcels.prepare({step, sequence_, 1}, dt, reference_,
-                                as_const(rho), p, h, u, {y, ns});
   if (!status) return status;
   const auto exchange = parcels.exchange();
   if (!exchange.available || exchange.cell_count != trial.size) status = kTransfer;

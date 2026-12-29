@@ -255,6 +255,7 @@ void write_common(const Setup& s,const Path& staging) {
     }
     meta<<']';
   }
+  }
   if(s.spray) {
     const auto& liquid=*s.spray;
     if(s.gas.reacting()) {
@@ -269,6 +270,9 @@ void write_common(const Setup& s,const Path& staging) {
         <<R"(,"reference_k":)"<<liquid.reference_k
         <<R"(,"liquid_enthalpy_j_kg":)"<<liquid.liquid_enthalpy
         <<R"(,"injectors":)"<<liquid.plan.injectors.size();
+    if(s.blocks)
+      meta<<R"(,"breakup":)"<<quote(liquid.plan.breakup==SprayBreakupModel::tab?"tab":"none")
+          <<R"(,"sampling":"cell","ownership":"wet_i_fast")";
     bool first_ring=true;
     for(const auto& j:liquid.plan.injectors) if(j.ring) {
       const auto& r=*j.ring;
@@ -282,7 +286,6 @@ void write_common(const Setup& s,const Path& staging) {
     if(s.gas.reacting())
       meta<<R"(,"combustible":)"<<(liquid.combustible?"true":"false");
     meta<<'}';
-  }
   }
   meta<<"}\n";
   meta.close();
@@ -375,7 +378,9 @@ Status prepare_case(const std::filesystem::path& input,
     if(gas.fixed_schmidt()) std::printf(" Sc=%.12g",gas.molecular_schmidt);
     std::printf("\n");
     const auto& a=s.startup;
-    if(a.open || s.spray)
+    if(s.blocks && s.spray)
+      std::printf("INPUT_ESTIMATE inventory=on_start liquid_feed_kg_s=%.12g\n",a.liquid_kg_s);
+    else if(a.open || s.spray)
       std::printf("INPUT_ESTIMATE volume_m3=%.12g gas_mass_kg=%.12g metered_in_kg_s=%.12g "
                   "velocity_reference_in_kg_s=%.12g initial_outlet_kg_s=%.12g liquid_feed_kg_s=%.12g\n",
                   a.volume_m3,a.mass_kg,a.metered_kg_s,a.velocity_kg_s,a.outward_kg_s,a.liquid_kg_s);

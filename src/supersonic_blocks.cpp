@@ -4,6 +4,7 @@
 #include "io_output_detail.hpp"
 #include "supersonic_reaction_detail.hpp"
 #include "supersonic_stage_detail.hpp"
+#include "supersonic_source_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -196,6 +197,15 @@ Status attempt(GasRun& a,double dt,double estimate) {
     status=restore(a,current);
     if(!status) return status;
   }
+  // Both projection and RK finish in stage with the same restored cell gas.
+  // The second reaction is still allowed to reject the entire transaction.
+  GasSourceTrial source(c.grid.source);
+  r.vapor_mass_kg=0.;
+  if(c.grid.source) {
+    auto status=c.grid.source->prepare({s.face.data(),s.face.size()},
+                                     {s.stage.cells.data(),s.stage.cells.size()},dt,r);
+    if(!status) return status;
+  }
   auto* final=&s.stage;
   if(c.grid.reaction) {
     auto status=react(a,current,s.split,.5*dt);
@@ -228,6 +238,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
   r.diffusion.kinetic.initial=double(start);
   r.diffusion.kinetic.final=double(end);
   final->commit(a);
+  source.commit();
   r.dt=dt;
   return {};
 }
