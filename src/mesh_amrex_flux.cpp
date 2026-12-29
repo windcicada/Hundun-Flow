@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "bc_inlet_rows_detail.hpp"
 #include "mesh_amrex_detail.hpp"
+#include "flow_pressure_stage_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 
@@ -10,6 +11,24 @@
 #include <cstdio>
 
 namespace hundun::detail {
+
+namespace {
+// The pressure trace and projected volume rate have one orientation.
+// The caloric energy of the upwind material already includes formation
+// and kinetic energy. No additional pressure flux belongs in the update.
+void projected_flux(const ax::Array4<const double>& f,ax::IntVect i,int d,
+                    const GasFace& left,const GasFace& right,GasFlux& out) {
+  const double u=f(i,LevelProjection::speed);
+  const double p=f(i,LevelProjection::traction);
+  const auto& q=u>=0.?left:right;
+  const double m=q.density*u;
+  out.mass=m;
+  out.momentum={m*q.velocity.x+(d==0?p:0.),m*q.velocity.y+(d==1?p:0.),
+                m*q.velocity.z+(d==2?p:0.)};
+  out.energy=PressureFace{p}.volume_energy(u,q.energy_density);
+  for(std::size_t k=0;k<out.species.size;++k) out.species.data[k]=m*q.fractions.data[k];
+}
+} // namespace
 
 // Use the same physical owner for both the exterior state and its flux.
 const GasPort& GasHierarchy::external_port(int lev,unsigned side,ax::IntVect cell) const {
@@ -177,7 +196,9 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           slopes=!pair.first_order;
         }
         Status status{};
-        if(wall && c.wall_flux!=GasWallFlux::mirror)
+        const bool projected=input.amr.pressure && (!side || wall);
+        if(projected) projected_flux(level.projection.face[d].const_array(m),i,d,left,right,flux);
+        else if(wall && c.wall_flux!=GasWallFlux::mirror)
           status=wall_flux(c.wall_flux==GasWallFlux::thermal?&gas.thermo():nullptr,
                            side<0?right:left,d,side,flux,run.step.wall_tails);
         else if(!complete) status=gas_interface(gas,wave,normal,left,right,reconstruct,base_l,base_r,flux);
@@ -189,7 +210,8 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           if(!pdf_trace(state.const_array(m),forward?i-e:i,forward?left:right,adjusted)) {
             // A segregated ensemble can lack common capacity. Recompute
             // one conservative first-order face for both updates.
-            status=gas_interface(gas,wave,normal,base_l,base_r,false,base_l,base_r,flux);
+            if(projected) projected_flux(level.projection.face[d].const_array(m),i,d,base_l,base_r,flux);
+            else status=gas_interface(gas,wave,normal,base_l,base_r,false,base_l,base_r,flux);
             if(!status) {failure=1;break;}
             pair={base_l,base_r,0,true};
             slopes=false;

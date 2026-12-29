@@ -57,6 +57,8 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   if(!run.rank && c.control.acoustic)
     std::fprintf(stdout,"GAS integrator=acoustic flux=pressure_implicit sound=physical%s\n",
                  c.thermal_moment?" thermal_moment=two_stream":"");
+  else if(!run.rank && c.amr.pressure)
+    std::fprintf(stdout,"GAS integrator=gkc solver=pressure mesh=amrex linear=pcg sound=physical\n");
   else if(!run.rank && c.control.scheme==GasScheme::pressure_correction)
     std::fprintf(stdout,"GAS integrator=pressure_correction solver=bicgstab state=total_energy sound=physical%s%s\n",
                  c.blocks && c.blocks->time!=PressureTime::projected?" pressure_stage=":"",
@@ -181,7 +183,7 @@ Status write_species(GasRun& run,const std::filesystem::path& root,ApplicationRu
   if(MPI_Reduce(run.rank?values.data():MPI_IN_PLACE,run.rank?nullptr:values.data(),
                 int(values.size()),MPI_DOUBLE,MPI_SUM,0,run.comm)!=MPI_SUCCESS) return kMpi;
   return write_species_step(run.comm,run.rank,root,report.accepted_steps,report.final_time,
-      step.dt,c.grid.reaction?"strang_cv":c.control.scheme==GasScheme::pressure_correction?
+      step.dt,c.grid.reaction?"strang_cv":(c.control.scheme==GasScheme::pressure_correction || c.amr.pressure)?
       "pressure_transport":"rk_transport",c.digest,c.phase,[&](auto& rows) {
         // Closure is the last species in gas order. Its vapor, when present,
         // is independent of the zero-sum gas-phase reaction constraint.
@@ -268,7 +270,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
   auto status=prepare(run,options,report,ceiling);
   if(!status) return status;
   auto& c=run.input;
-  report.block_pressure=c.control.scheme==GasScheme::pressure_correction;
+  report.block_pressure=c.control.scheme==GasScheme::pressure_correction || c.amr.pressure;
   const auto& root=options.run_directory;
 #if !defined(HUNDUN_AMREX_RUNNER)
   if(!c.blocks && (!c.patches.empty() || options.diagnostics_interval))
@@ -375,7 +377,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
        (due.diagnostics || ((!c.patches.empty() || c.blocks) && due.visit))) {
       timer.phase(4);
       result=write_port_flows(comm,run.rank,root,report.accepted_steps,report.final_time,
-          run.step.dt,(c.control.acoustic || c.control.scheme==GasScheme::pressure_correction)?
+          run.step.dt,(c.control.acoustic || c.control.scheme==GasScheme::pressure_correction || c.amr.pressure)?
           "pressure_step":"rk_mean",run.step.ports,[&](std::size_t i) {
             if(c.blocks) {
               const auto count=c.blocks->zones.size();

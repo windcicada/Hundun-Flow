@@ -172,6 +172,10 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
   level.define(ba,dm,Geom(lev),columns,halo,extra);
   if(input.grid.reaction) level.reacted.define(ba,dm,columns,halo);
 #ifndef AMREX_USE_GPU
+  if(input.amr.pressure) {
+    level.projection.define(ba,dm,columns);
+    if(lev) level.projection.parents.define(ax::coarsen(ba,refRatio(0)),dm,6,1);
+  }
   if(input.amr.orifice.last) {
     level.plate.define(input.amr,lev,Geom(lev));
     level.force.define(ba,dm,3,0);
@@ -186,7 +190,7 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
     level.products.define(ba,dm,2,1);
     level.coefficient.define(ba,dm,1,0);
   }
-  if(lev && (input.grid.transport || input.control.scheme==GasScheme::teno)) {
+  if(lev && (input.amr.pressure || input.grid.transport || input.control.scheme==GasScheme::teno)) {
     const auto& geom=Geom(lev);
     level.support.define(ba,dm,1,halo);
     // Valid cell or same-level image = 1, missing fine neighbor = 0,
@@ -360,7 +364,10 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     }
 #endif
     const auto transport_start=input.amr.profile?MPI_Wtime():0.;
-    for(unsigned s=0;s<3 && ok;++s) {
+#ifndef AMREX_USE_GPU
+    if(ok && input.amr.pressure) ok=pressure_transport(dt,section,crossed);
+#endif
+    for(unsigned s=0;s<3 && ok && !input.amr.pressure;++s) {
       const auto clock=gas_stage(s,control.time_s,dt);
       // A later stage (including the derivative filter) may have reused
       // fine.parents. Refill from the accepted base on a transport retry.

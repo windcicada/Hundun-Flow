@@ -132,11 +132,25 @@ struct CutPlate {
 };
 #endif
 
+#ifndef AMREX_USE_GPU
+// Leaf-only pressure storage. The face bundle is independent of the
+// physical flux buffer, which must survive the last pressure correction.
+struct LevelProjection {
+  enum Cell { pressure, rho, sound, velocity, acceleration=velocity+3,
+              direction=acceleration+3, count };
+  enum Row { storage, rhs, increment, residual, image, entries };
+  enum Face { traction, speed, tau, slots };
+  ax::MultiFab field,rows,parents,first,base,face[3];
+  void define(const ax::BoxArray&,const ax::DistributionMapping&,int);
+};
+#endif
+
 struct GasLevel {
   ax::MultiFab state,work[2],flux[3],reacted;
   bool after_reaction{};
   ax::iMultiFab bad;
 #ifndef AMREX_USE_GPU
+  LevelProjection projection;
   CutPlate plate;
   ax::MultiFab force,partial,expansion,thermal;
   ax::iMultiFab support;
@@ -241,7 +255,7 @@ class GasHierarchy final : public ax::AmrCore {
   // When samples are present they have their own contiguous face slots.
   int remap_begin() const {return input.amr.pdf.fields?columns:width;}
   bool stage_fluxes() const noexcept {
-    return input.amr.kapila || input.amr.thermal_moment || input.grid.reaction ||
+    return input.amr.pressure || input.amr.kapila || input.amr.thermal_moment || input.grid.reaction ||
            face_pressure;
   }
   Status geometry_layout(ax::BoxArray& fine,bool initial=true) const;
@@ -268,6 +282,16 @@ class GasHierarchy final : public ax::AmrCore {
   bool thermal_difference(double,Span<double>,double,double,double&) const;
   bool restrict_thermal(unsigned,bool final_samples);
   std::vector<StreamState> streams;
+  bool pressure_transport(double,int,double&);
+  bool pressure_state(bool);
+  bool pressure_faces(double,bool);
+  bool pressure_solve(double);
+  bool pressure_trial(unsigned,double);
+  void pressure_halo(int,int);
+  void pressure_action(double);
+  void pressure_base(unsigned,double);
+  void match_fluxes();
+  double pressure_linear{};
   bool coupled_stage(unsigned,GasStage);
   void stream_totals(const ax::Array4<double>&,const ax::IntVect&) const;
   bool stream_state(const ax::Array4<const double>&,const ax::IntVect&,

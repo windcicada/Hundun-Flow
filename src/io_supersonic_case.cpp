@@ -264,8 +264,19 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
      !yyjson_obj_get(root,"blocks")) return kCase;
   const auto scheme=string_value(root,"scheme");
   if(string_value(root,"solver")=="pressure") {
-    if(scheme!="pressure_correction" || !yyjson_obj_get(root,"blocks")) return kCase;
-    c.control.scheme=GasScheme::pressure_correction;
+    if(yyjson_obj_get(root,"blocks")) {
+      if(scheme!="pressure_correction") return kCase;
+      c.control.scheme=GasScheme::pressure_correction;
+    } else {
+#if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
+      if(!yyjson_obj_get(root,"amr") || scheme!="muscl" ||
+         string_value(root,"time_integrator")!="gkc") return kCase;
+      c.amr.pressure=true;
+      c.control.scheme=GasScheme::muscl;
+#else
+      return kCase;
+#endif
+    }
   } else if(scheme=="hlle") c.control.scheme=GasScheme::hlle;
   else if(scheme=="hllc") c.control.scheme=GasScheme::hllc;
   else if(scheme=="muscl") c.control.scheme=GasScheme::muscl;
@@ -278,7 +289,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(yyjson_obj_get(root,"time_integrator") && !yyjson_obj_get(root,"blocks")) {
     const auto method=string_value(root,"time_integrator");
     if(method=="acoustic" && c.control.all_speed && scheme=="muscl") c.control.acoustic=true;
-    else if(method!="ssprk3") return kCase;
+    else if(!c.amr.pressure && method!="ssprk3") return kCase;
   }
   if(auto* moment=yyjson_obj_get(root,"thermal_moment")) {
     if(!yyjson_is_bool(moment) || !c.control.acoustic) return kCase;
@@ -537,6 +548,10 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
 #endif
     }
   }
+  if(c.amr.pressure && (c.amr.thermal_moment || c.amr.kapila || c.amr.orifice.last ||
+      !c.areas.empty() || !c.solids.empty() || !c.fluid_marker.empty() ||
+      yyjson_obj_get(root,"wall_flux") || yyjson_obj_get(root,"spray") ||
+      !c.widths.empty() || c.channel.mapped)) return kCase;
   if(c.thermal_moment) {
     if(c.regions.size()!=2 || !c.gas.thermo().independent_species_count() ||
        c.grid.reaction || c.grid.transport || !c.velocity_file.empty() ||

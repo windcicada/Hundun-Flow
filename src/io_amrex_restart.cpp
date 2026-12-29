@@ -22,6 +22,7 @@ std::string signature(const GasCase& c) {
   s<<"HUNDUN_AMR_TOTAL_ENERGY 1 SI "<<c.identity<<' '<<c.gas.thermo().fingerprint()
    <<' '<<int(c.control.wall_flux)<<' '<<c.names.size();
   for(const auto& name:c.names) s<<' '<<std::quoted(name);
+  if(c.amr.pressure) s<<" GKC_PRESSURE1";
   if(c.amr.pdf.fields) s<<" PDF1 "<<c.amr.pdf.fields;
   if(c.amr.spray.vapor>=0) s<<" SPRAY1";
   if(c.amr.orifice.last) s<<" ORIFICE1";

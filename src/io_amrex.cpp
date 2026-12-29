@@ -263,6 +263,20 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     }
 #endif
     if(run.rank) return {};
+    if(input.amr.pressure && diagnostics && run.step.dt>0.) {
+      const auto file=path/"pressure.csv";
+      const auto& s=run.step;
+      std::ostringstream line;
+      if(!std::filesystem::exists(file))
+        line<<"step,time_s,dt_s,updates,cg_iterations,eos_relative,velocity_over_sound,"
+              "max_cell_continuity_kg_s,conserved_relative,cg_true_relative,peak_cfl,halvings\n";
+      line<<step<<','<<std::setprecision(17)<<report.final_time<<','<<s.dt<<','
+          <<s.pressure_updates<<','<<s.pressure_iterations<<','<<s.pressure_error<<','
+          <<s.predictor_error<<','<<s.continuity_kg_s<<','<<s.conserved_error<<','
+          <<pressure_linear<<','<<s.peak_cfl<<','<<s.halvings<<'\n';
+      if(!output_write_file(file,line.str(),true,&report.io_failure))
+        return {StatusCode::io_failure,887U};
+    }
     if(!phase.empty()) {
       if(!std::filesystem::exists(path/"spray.csv"))
         liquid="step,time_s,quantity,initial,injected,escaped,wall_impulse,to_gas,liquid,"

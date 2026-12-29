@@ -1,5 +1,7 @@
 # 模型选择、登记与验证
 
+CPU [同步复合压力](combustor.md#amr-pressure)沿用现有热力学和总能定义，在 [层级压力推进](../src/mesh_amrex_pressure.cpp) 中更新守恒量。[紧致压力行](../src/mesh_amrex_projection.cpp) 用于计算校正量。各级实际通量的方向、压力功与边界账由[共用面循环](../src/mesh_amrex_flux.cpp)负责。该选项不改变机理和物性模型编号。
+
 确定某个模型是否实际运行，先核对输入经解析后的选择，再看建立计算计划时绑定的后端，最后检查求解时的调用和有判别力的数值响应。本页按这条顺序给出当前实现与适用范围。字段单位、时层和收支见[变量表](variables.md)，时间推进和线性求解见[离散与求解流程](schemes.md)。英文[扩展示例](development/extension-guide.md)提供更多单元问题与响应量，当前构建目标以[测试清单](../tests/CMakeLists.txt)为准。
 
 ## 模型身份怎样传到求解器
