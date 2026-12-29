@@ -438,13 +438,21 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 - [压力与面迹](../src/flow_block_flux_detail.hpp)按本级物理速度插值，沿中心连线扣去重构压力梯度解释的压差，再由剩余跳跃和局部声阻抗修正法速。第一处面迹也保留此项。动量的压力力和能量中的压力功采用同一个面压。非正交余项保留在实际面通量里。标量重构对密度、压力和速度按各目标面的邻域界限分别约束增量，质量分数保持共同的正性限制。缺秩仍整面退阶。
 - 对规定质量入口、等熵出口及特征开口重新求本级响应。普通静压出口在此选项下用当前法速及内外压差除以内侧声阻抗得到面速，回流选择外态物种、静焓和切向速度。不能把该线性响应当作强激波或阻塞模型。
 - [压力级](../src/flow_block_stages.cpp)只对最终收敛通量按时间权重积分，进流和出流分别累计。BiCGStab 解的是近似压力修正。外迭代要同时通过状态方程、速度和守恒量更新检查，阈值均为 2×10⁻¹²。`pressure.csv` 的 `conserved_relative` 只在该方法输出。密度和分密度用本格密度归一化，动量用密度乘声速，总能用压力与总能密度绝对值中较大者。连续性余差按每级质量变化率与实际离散通量核算，单位 kg/s。`--trace-stages` 中的 `accepted` 指本级通过，只有整步接受才计入收支。
-- 省略时间格式时保留原投影和旧档身份。当前试验保持真实声速、步首 CFL 和全步试算限步。下列短窗只核实所列波形、守恒和恢复指标，不证明一般流场的时空阶数。
+- 省略时间格式时保留原投影和旧档身份。未给定频率时，所有曲面块方案保持真实声速、步首 CFL 和全步试算限步。下列短窗只核实所列波形、守恒和恢复指标，不证明一般流场的时空阶数。
 
-[驻波短验](../tests/integration/combustor_pressure_wave.py)使用同一压力场和网格比较三种压力推进方式。主模态为每波长 24 格，另有独立的短波扰动。检查主模态的幅值比和相位差、短波残量和封闭域总能。结果限于所用时间步和弱声波。
+### 声波时间分辨率
+
+在固定共点块上，`"pressure":{"time_integrator":"gkc","resolve_frequency_hz":32000.0}` 指定最高关注频率（Hz）。每个周期至少 20 个时间步。请根据需要分辨的压力波和入口变化选取频率，突变开口还要独立核对波形与累计回流。该采样约束不保证所有频带都准确。
+
+程序取输入上限、频率上限、对流加扩散 CFL 和对角级真实波速加扩散 CFL 允许步长中的最小值。对角级间隔为 `(1−1/√2) Δt`，起步上限不超过 0.42，试算上限为 0.5。全步对流加扩散 CFL 不能超过 1。超过原显式波速候选时，用[混合物的热力学微分](../src/flow_block_predict.cpp)先估计本级压力和速度。预测不更新库存。各级仍用实际压力功、分质量输运和总能回代检查 EOS、正性和收支。实际面通量及加源后的状态都要通过限步检查，拒步后从原库存重做。
+
+原生直角网格的 `time_integrator=acoustic` 可在同层给 `resolve_frequency_hz`，只共用频率上限和输运检查。它保留原有时间权重和压力算法。显式密度基不能启用此选项。
+
+[驻波短验](../tests/integration/combustor_pressure_wave.py)使用同一压力场和网格比较三种压力推进方式，另以同一物理时间复核 GKC 的频率限步。主模态为每波长 24 格，另有独立的短波扰动。检查主模态的幅值比和相位差、短波残量和封闭域总能。结果限于所用时间步和弱声波。
 
 ```sh
 python3 tests/integration/combustor_pressure_wave.py duct /path/to/h2o2.yaml
-for m in original midpoint gkc; do
+for m in original midpoint gkc band; do
   mkdir -p "duct/$m"
   python3 tools/combustor_run.py "duct/$m.json" --case "duct/$m/plan" \
     --output "duct/$m/start" --trace-stages --launcher mpiexec -n 2

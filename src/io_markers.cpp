@@ -167,10 +167,17 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   auto& f=s.blocks.emplace().files;
   if(auto* choice=yyjson_obj_get(root,"pressure")) {
     PressureTime time{};
-    check(object_has_exact_keys(choice,{"time_integrator"}) &&
+    check(only_keys(choice,{"time_integrator","resolve_frequency_hz"}) &&
           pressure_time(text(choice,"time_integrator"),time),
           "block pressure.time_integrator must be midpoint or gkc");
-    if(s.block_pressure()) s.blocks->time=time;
+    double frequency{};
+    if(auto* value=yyjson_obj_get(choice,"resolve_frequency_hz"))
+      check(time==PressureTime::gkc && finite_real(value,frequency) && frequency>0.,
+            "resolve_frequency_hz requires gkc and a positive frequency");
+    if(s.block_pressure()) {
+      s.blocks->time=time;
+      s.blocks->frequency_hz=frequency;
+    }
   }
   if(yyjson_obj_get(root,"reconstruction")) {
     const auto choice=text(root,"reconstruction");

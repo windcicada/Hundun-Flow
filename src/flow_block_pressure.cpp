@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_pressure_detail.hpp"
 #include "io_output_detail.hpp"
+#include "discrete_acoustic_detail.hpp"
 #include "supersonic_stage_detail.hpp"
 
 #include <algorithm>
@@ -17,11 +18,13 @@ double length(Real3 u) { return std::sqrt(metric::dot(u,u)); }
 Status allocate_projection(GasRun& a) {
   return output_collective_stage(a.comm,[&]() -> Status {
     a.blocks->projection=std::make_shared<BlockProjection>(
-      a.comm,*a.blocks,a.input.names.size()-1,a.trace,a.input.blocks->time==PressureTime::midpoint);
+      a.comm,*a.blocks,a.input.names.size()-1,a.trace || a.input.control.resolve_frequency_hz>0.,
+      a.input.blocks->time==PressureTime::midpoint);
     if(a.input.blocks->time==PressureTime::gkc) {
       auto& s=*a.blocks;
       auto& q=*s.projection;
       const auto ns=a.input.names.size()-1;
+      if(a.input.control.resolve_frequency_hz>0.) q.stage.resize(q.p.size());
       q.known.allocate(s.wet.size(),ns);
       q.first.resize(s.wet.size()*(ns+5));
       q.accepted.resize(a.input.grid.port_count,ns);
@@ -45,7 +48,8 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
   std::fill(s.rates.begin(),s.rates.end(),0.);
   std::fill(s.signals.begin(),s.signals.end(),metric::Signal{});
   std::fill(advective.begin(),advective.end(),metric::Signal{});
-  const auto width=w+(a.trace?8:7);
+  const bool observe=a.trace || a.input.control.resolve_frequency_hz>0.;
+  const auto width=w+(observe?8:7);
   auto* tr=a.input.grid.transport;
   if(tr) tr->stage={};
 
@@ -109,7 +113,7 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
     r[w+4]=out.pressure*area.z;
     r[w+5]=size*out.speed;
     r[w+6]=diffusion;
-    if(a.trace) r[w+7]=size*std::abs(out.normal_velocity);
+    if(observe) r[w+7]=size*std::abs(out.normal_velocity);
     for(std::size_t k=0;k<width;++k) if(!std::isfinite(r[k])) return false;
     return r[w+5]>0. && diffusion>=0.;
   };
@@ -123,7 +127,7 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
     load[i].z+=sign*r[w+4];
     s.signals[i].add(side,r[w+5]);
     s.signals[i].diffusion+=r[w+6];
-    if(a.trace) advective[i].add(side,r[w+7]);
+    if(observe) advective[i].add(side,r[w+7]);
   };
   if(!metric::sweep(a.comm,b,join,int(width),work,flux,add)) return false;
   step.shared_faces=shared;
@@ -141,6 +145,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   auto& d=step.diffusion;
   const auto w=step.boundary_change.size();
   const auto& b=s.mesh.grid;
+  const bool resolved=a.input.control.resolve_frequency_hz>0.;
   double peak[8]{};
   step.diffusion={};
   for(std::size_t i=0;i<rows.size();++i) {
@@ -157,7 +162,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
       d.stage=index+1;
     }
     peak[2]=std::max(peak[2],dt*(wave+diffusion));
-    if(a.trace) {
+    if(a.trace || resolved) {
       peak[4]=std::max(peak[4],advective[i].rate(a.volumes[i])+diffusion);
       peak[5]=std::max(peak[5],wave);
       peak[6]=std::max(peak[6],diffusion);
@@ -189,7 +194,9 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
     if(coupled) {
       const auto m=trial.momentum_density;
       const Real3 u{m.x/trial.density,m.y/trial.density,m.z/trial.density};
-      peak[1]=std::max(peak[1],length(metric::difference(start.velocity,u))/start.sound_speed);
+      const auto dv=std::max(length(metric::difference(start.velocity,u)),
+                             length(metric::difference(velocity[j].mid,u)));
+      peak[1]=std::max(peak[1],dv/start.sound_speed);
       const double rho=start.density;
       const auto v0=start.velocity;
       const Real3 dm{m.x-rho*v0.x,m.y-rho*v0.y,m.z-rho*v0.z};
@@ -224,7 +231,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   }
   if(MPI_Allreduce(MPI_IN_PLACE,peak,coupled?8:(a.trace?7:4),MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
     return communication;
-  if(a.trace) {
+  if(a.trace || resolved) {
     s.projected.full=std::max(s.projected.full,peak[2]/dt);
     s.projected.transport=std::max(s.projected.transport,peak[4]);
     s.projected.wave=std::max(s.projected.wave,peak[5]);
@@ -235,6 +242,10 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   step.conserved_error=peak[7];
   step.continuity_kg_s=peak[3];
   step.peak_cfl=std::max(step.peak_cfl,peak[2]);
+  if(resolved) {
+    if(ark::gamma_ark*step.peak_cfl>.5 || !PressureWindow::stable(dt,peak[4])) return reject;
+    return {};
+  }
   return step.peak_cfl<=1.?Status{}:reject;
 }
 

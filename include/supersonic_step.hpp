@@ -118,6 +118,7 @@ struct GasControl {
   double time_s{};  // accepted time at the start of this step
   bool acoustic{};   // experimental pressure-implicit step on a uniform Cartesian grid
   bool all_speed{};  // scale only the interior HLLC pressure dissipation
+  double resolve_frequency_hz{}; // optional highest frequency of interest for pressure stepping
 };
 
 struct GasIncident {

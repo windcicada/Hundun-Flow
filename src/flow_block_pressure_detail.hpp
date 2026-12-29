@@ -31,6 +31,7 @@ struct BlockProjection {
   std::vector<PortFlow> ports;
 
   Status stages(GasRun& a,const GasConserved* from,double dt);
+  Status predict(GasRun& a,double h);
   Status correct(GasRun& a);
   bool assemble(GasRun& a,double dt);
   Status trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index);

@@ -17,6 +17,8 @@ void blocks(std::ostream& out,const Setup& s) {
   if(s.blocks->linear) out<<R"(,"reconstruction":"linear")";
   if(s.blocks->time!=PressureTime::projected)
     out<<R"(,"time_integrator":")"<<pressure_time(s.blocks->time)<<'"';
+  if(s.blocks->frequency_hz>0.)
+    out<<R"(,"resolve_frequency_hz":)"<<s.blocks->frequency_hz;
   out<<R"(,"blocks":{"decomp":)"<<quote(files.decomp.generic_string())
      <<R"(,"config":)"<<quote(files.config)<<R"(,"vertices":[)";
   for(std::size_t i=0;i<files.vertices.size();++i)

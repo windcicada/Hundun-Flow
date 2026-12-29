@@ -62,6 +62,9 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
                  c.blocks?pressure_time(c.blocks->time):"");
   else if(!run.rank && c.control.all_speed)
     std::fprintf(stdout,"GAS flux=all_speed sound=physical pressure_work=contact\n");
+  if(!run.rank && c.control.resolve_frequency_hz>0.)
+    std::fprintf(stdout,"GAS acoustic_resolution frequency_hz=%.17g samples_per_period=20\n",
+                 c.control.resolve_frequency_hz);
   if(!run.rank && c.grid.reaction)
     std::fprintf(stdout,"GAS chemistry=constant_volume integrator=cvode_bdf requested=%s rates=direct "
                  "reason=continuous_nasa7_variable_temperature start_K=%.0f..%.0f\n",

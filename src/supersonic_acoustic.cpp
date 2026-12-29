@@ -488,7 +488,7 @@ struct Acoustic {
       rate=std::max(rate,detail::gas_rate(grid.cells,grid.spacing,v,0.));
     }
     if(grid.exchange) status=grid.exchange->maximum(rate);
-    return status && dt*rate<=1.;
+    return status && detail::PressureWindow::stable(dt,rate);
   }
   bool solve() {
     std::fill_n(dp,n,0.);

@@ -195,6 +195,7 @@ struct MarkerZone {
 struct BlockInput {
   bool linear{};
   PressureTime time{};
+  double frequency_hz{};
   std::optional<BlockSeed> seed;
   BlockFiles files;
   BlockWalls walls;

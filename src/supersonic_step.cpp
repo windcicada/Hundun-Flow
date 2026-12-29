@@ -3,6 +3,7 @@
 #include "supersonic_step.hpp"
 #include "mesh_block_detail.hpp"
 #include "supersonic_stage_detail.hpp"
+#include "flow_pressure_stage_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 #include "supersonic_face_detail.hpp"
@@ -113,7 +114,9 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   const auto count=exchange?exchange->storage():n;
   const auto area=grid.area_m2;
   Status valid;
-  if ((grid.source && control.acoustic) || !(control.time_s>=0. && std::isfinite(control.time_s)) ||
+  if (!(control.resolve_frequency_hz>=0. && std::isfinite(control.resolve_frequency_hz)) ||
+      (control.resolve_frequency_hz>0. && !control.acoustic) ||
+      (grid.source && control.acoustic) || !(control.time_s>=0. && std::isfinite(control.time_s)) ||
       !gas.thermo().fingerprint() || !state.data || !n || (n<2 && !reaction) ||
       dims.x < 1 || dims.y < 1 || dims.z < 1 ||
       n % dims.x || n / dims.x % dims.y || n / dims.x / dims.y != std::size_t(dims.z) ||
@@ -372,7 +375,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       if(!status) return status;
     }
   }
-  double dt = rate_bound>0.?std::min(max_dt, control.cfl / rate_bound):max_dt;
+  const detail::PressureWindow window{control.resolve_frequency_hz};
+  double dt=window.step(max_dt,rate_bound,control.cfl);
   for (;;) {
     if (!(dt > 0.) || !std::isfinite(dt)) return kRetry;
     detail::GasSourceTrial source(grid.source);

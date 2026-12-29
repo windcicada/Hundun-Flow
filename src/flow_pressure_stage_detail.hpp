@@ -3,9 +3,30 @@
 
 #include "supersonic_step.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace hundun::detail {
+
+// A frequency bounds temporal resolution, independently of stability.
+// Cartesian acoustics and the block DIRK method share this restriction
+// and the full-step bound on the remaining transport. The latter also
+// keeps the pressure stage inside the compact corrector's trust region.
+struct PressureWindow {
+  double frequency_hz{};
+
+  double interval() const noexcept {
+    return frequency_hz>0.?.05/frequency_hz:std::numeric_limits<double>::infinity();
+  }
+  double step(double cap,double transport,double cfl) const noexcept {
+    const auto bound=std::min(cap,interval());
+    return transport>0.?std::min(bound,cfl/transport):bound;
+  }
+  static bool stable(double dt,double rate) noexcept {
+    return std::isfinite(rate) && dt*rate<=1.;
+  }
+};
 
 // Absolute pressure on a physical face. Use the same trace for traction
 // and total energy. Divide by the actual mass donor density only once.

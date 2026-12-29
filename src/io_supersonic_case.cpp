@@ -251,7 +251,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       yyjson_read(input.data(),input.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   if(!root || has_duplicate_keys(root,0) ||
-     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
+     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","resolve_frequency_hz","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
                  "turbulence","velocity_file","solids","fluid_marker","wall_zones","inlet_faces","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
      (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed" &&
@@ -276,6 +276,12 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     const auto method=string_value(root,"time_integrator");
     if(method=="acoustic" && c.control.all_speed && scheme=="muscl") c.control.acoustic=true;
     else if(method!="ssprk3") return kCase;
+  }
+  if(auto* frequency=yyjson_obj_get(root,"resolve_frequency_hz")) {
+    if(!c.control.acoustic && !(c.control.scheme==GasScheme::pressure_correction &&
+       string_value(root,"time_integrator")=="gkc")) return kCase;
+    if(!finite_real(frequency,c.control.resolve_frequency_hz) ||
+       !(c.control.resolve_frequency_hz>0.)) return kCase;
   }
   if(yyjson_obj_get(root,"wall_flux")) {
     const auto flux=string_value(root,"wall_flux");

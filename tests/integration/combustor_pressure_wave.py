@@ -63,12 +63,19 @@ def generate(where, mechanism):
     (where/"midpoint.json").write_text(json.dumps(setup, indent=2))
     setup["pressure"] = dict(time_integrator="gkc")
     (where/"gkc.json").write_text(json.dumps(setup, indent=2))
+    setup["pressure"]["resolve_frequency_hz"] = .05/(3*setup["run"]["max_dt"])
+    setup["run"].update(steps=4, max_dt=2.e-6, output_interval=4, restart_interval=2)
+    (where/"band.json").write_text(json.dumps(setup, indent=2)+"\n")
 
 
 def inspect(where):
     import numpy as np
     from combustor_fields import inventory
-    for name in ("original", "midpoint", "gkc"):
+    names = ["original", "midpoint", "gkc"]
+    if (where/"band.json").exists():
+        names.append("band")
+    for name in names:
+        steps = 4 if name == "band" else 12
         q = where/name
         run = q/"start"
         coords, pressure, u = [], [], []
@@ -78,7 +85,7 @@ def inspect(where):
             pressure.extend(values["pressure_pa"]-P)
             u.extend(values["velocity_m_s"][:, 0]*RHO*C)
 
-        end = inventory(q/"plan", run, step=12, on_piece=save)
+        end = inventory(q/"plan", run, step=steps, on_piece=save)
         assert end["cells"] == 9*N and end["input_check"] == "matched"
         with (run/"balance.csv").open() as f:
             for row in csv.DictReader(f):
@@ -97,14 +104,22 @@ def inspect(where):
         assert abs(phase-.3*math.pi) < 1.e-12
         assert abs(shift) < .03 and abs(amplitude-1.) < .05
         assert abs(short) < .25
-        if name in ("midpoint", "gkc"):
+        if name != "original":
             assert abs(amplitude-1.) < .005 and abs(shift) < .015
-        if name == "gkc":
+        if name in ("gkc", "band"):
             deck = json.loads((q/"plan"/"material.json").read_bytes())
-            assert deck["pressure"]["time_integrator"] == name
+            assert deck["pressure"]["time_integrator"] == "gkc"
+            if name == "band":
+                frequency = deck["pressure"]["resolve_frequency_hz"]
+                assert abs(frequency*end["time_s"]-.2) < 1.e-12
             with (run/"pressure.csv").open() as f:
                 rows = list(csv.DictReader(f))
-            assert len(rows) == 12
+            assert len(rows) == steps
+            if name == "band":
+                for row in rows:
+                    dt = float(row["dt_s"])
+                    assert math.isclose(dt, .05/frequency, rel_tol=1.e-12)
+                    assert 1. < 1.25*C*dt/H < .5/(1.-math.sqrt(.5))
             for row in rows:
                 assert int(row["updates"]) >= 2
                 for key in ("conserved_relative", "velocity_over_sound", "eos_relative"):

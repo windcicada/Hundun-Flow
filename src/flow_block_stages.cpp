@@ -57,6 +57,8 @@ Status BlockProjection::stages(GasRun& a,const GasConserved* from,double dt) {
     // Stage zero and the initial guess of stage one use the same gas.
     // All later sweeps reconstruct the latest *physical* candidate.
     const auto updates=step.pressure_updates,iterations=step.pressure_iterations;
+    const bool seed=level && a.input.control.resolve_frequency_hz>0. &&
+                    step.peak_cfl>a.input.control.cfl;
     bool init=true;
     auto evaluate=[&]() -> Status {
       if(!fresh) {
@@ -69,6 +71,10 @@ Status BlockProjection::stages(GasRun& a,const GasConserved* from,double dt) {
           p[j]=s.face[j].pressure_pa;
           velocity[j]={s.face[j].velocity,s.face[j].velocity};
         }
+        if(seed) {
+          const auto status=predict(a,h);
+          if(!status) return status;
+        }
         init=false;
       }
       if(!assemble(a,h)) return reject;
@@ -78,9 +84,9 @@ Status BlockProjection::stages(GasRun& a,const GasConserved* from,double dt) {
     const auto result=level?pressure_sweeps(step,reject,evaluate,[&]{return correct(a);}):evaluate();
     if(a.trace && !a.rank)
       std::fprintf(stdout,"GAS pressure_stage gkc=%u accepted=%d at_s=%.17g h_s=%.17g "
-                   "updates=%u iterations=%u eos=%.17g velocity=%.17g state=%.17g continuity_kg_s=%.17g\n",
+                   "predicted=%d updates=%u iterations=%u eos=%.17g velocity=%.17g state=%.17g continuity_kg_s=%.17g\n",
                    level,int(bool(result)),a.input.control.time_s+dt*ark::abscissa(level),h,
-                   step.pressure_updates-updates,step.pressure_iterations-iterations,
+                   int(seed),step.pressure_updates-updates,step.pressure_iterations-iterations,
                    step.pressure_error,step.predictor_error,step.conserved_error,step.continuity_kg_s);
     if(!result) return result;
     // Keep gross in/out and material transfer separate on a sign change.
