@@ -14,9 +14,6 @@ namespace hundun::portable {
 namespace {
 constexpr int lanes = 17;
 using NativeStatus = hundun::Status;
-bool same(Int3 a, Int3 b) noexcept {
-  return a.x == b.x && a.y == b.y && a.z == b.z;
-}
 std::uint64_t bits(double d) noexcept {
   std::uint64_t v;
   std::memcpy(&v, &d, 8);
@@ -78,7 +75,7 @@ bool same_budget(const ExchangeSegment &a, const ExchangeSegment &b) noexcept {
 }
 } // namespace
 NativeStatus OwnerExchangeRoutingPlan::configure(
-    MPI_Comm comm, Int3 global, MeshPatch patch, std::size_t local_capacity,
+    MPI_Comm comm, const spray::detail::ParcelCells& cells, std::size_t local_capacity,
     std::size_t audit_capacity, std::size_t species,
     std::uint64_t maximum_bytes) noexcept {
   if (comm == MPI_COMM_NULL)
@@ -91,20 +88,16 @@ NativeStatus OwnerExchangeRoutingPlan::configure(
   fresh.comm_ = comm;
   fresh.rank_ = rank;
   fresh.ranks_ = ranks;
-  MeshPatch actual;
   Status local = Status::success;
-  if (!hundun::detail::make_mesh_patch(rank, ranks, global, actual) ||
-      !same(actual.begin, patch.begin) || !same(actual.cells, patch.cells) ||
-      !same(actual.process_grid, patch.process_grid) ||
-      !same(actual.process_coord, patch.process_coord) ||
+  if (!cells.matches(comm, rank, ranks) ||
       local_capacity > std::size_t(INT_MAX / lanes) ||
       audit_capacity > std::size_t(INT_MAX / lanes) || !species ||
       species > 255)
     local = Status::invalid_input;
   if (fresh.agree(local) != Status::success)
     return {StatusCode::invalid_plan, 26200};
-  std::uint64_t signature[]{std::uint64_t(global.x), std::uint64_t(global.y),
-                            std::uint64_t(global.z), species},
+  const auto shape = cells.signature();
+  std::uint64_t signature[]{shape[0], shape[1], shape[2], species},
       low[4]{}, high[4]{};
   if (MPI_Allreduce(signature, low, 4, MPI_UINT64_T, MPI_MIN, comm) !=
           MPI_SUCCESS ||
@@ -140,8 +133,7 @@ NativeStatus OwnerExchangeRoutingPlan::configure(
   }
   if (fresh.agree(local) != Status::success)
     return {StatusCode::allocation_failure, 26203};
-  fresh.global_ = global;
-  fresh.grid_ = patch.process_grid;
+  fresh.cells_ = cells;
   fresh.local_capacity_ = local_capacity;
   fresh.audit_capacity_ = audit_capacity;
   fresh.species_ = species;
@@ -165,15 +157,7 @@ Status OwnerExchangeRoutingPlan::agree(Status local) const noexcept {
   return static_cast<Status>(code);
 }
 int OwnerExchangeRoutingPlan::owner(std::uint64_t id) const noexcept {
-  const int x = int(id % std::uint64_t(global_.x));
-  id /= std::uint64_t(global_.x);
-  const int y = int(id % std::uint64_t(global_.y));
-  id /= std::uint64_t(global_.y);
-  if (id >= std::uint64_t(global_.z))
-    return -1;
-  return partition::owner(0, x, global_.x, grid_.x) +
-         grid_.x * (partition::owner(1, y, global_.y, grid_.y) +
-                    grid_.y * partition::owner(2, int(id), global_.z, grid_.z));
+  return cells_.owner(id);
 }
 int OwnerExchangeRoutingPlan::auditor(const ExchangeSegment &s) const noexcept {
   // Only bucket selection is hashed; the complete integer tuple is compared.

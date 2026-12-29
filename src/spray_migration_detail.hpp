@@ -7,6 +7,7 @@
 #include "mesh.hpp"
 #include "portable.hpp"
 #include "spray.hpp"
+#include "spray_cells_detail.hpp"
 #include "spray_sgs_detail.hpp"
 
 #include <cstddef>
@@ -106,6 +107,12 @@ public:
 
   Status configure(MPI_Comm communicator, Int3 global_cells, MeshPatch patch,
                    std::size_t maximum_local_parcels,
+                   std::size_t maximum_ids_per_auditor) noexcept {
+    return configure(communicator, ParcelCells(global_cells, patch),
+                     maximum_local_parcels, maximum_ids_per_auditor);
+  }
+  Status configure(MPI_Comm communicator, const ParcelCells& cells,
+                   std::size_t maximum_local_parcels,
                    std::size_t maximum_ids_per_auditor) noexcept;
   Status prepare(Span<const ParcelMigrationValue> trial,
                  ParcelMigrationReport &report) noexcept;
@@ -134,8 +141,7 @@ private:
                 std::size_t &receive_count, int &failing_rank) noexcept;
 
   MPI_Comm communicator_{MPI_COMM_NULL};
-  Int3 global_cells_{};
-  Int3 process_grid_{};
+  ParcelCells cells_{};
   int rank_{};
   int ranks_{};
   std::size_t local_capacity_{};

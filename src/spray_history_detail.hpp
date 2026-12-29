@@ -24,30 +24,22 @@ public:
                    std::size_t capacity, std::uint64_t material,
                    Span<Injector *const> injectors, RestartCellRecordsView tcr,
                    std::uint64_t maximum_bytes, bool sgs_records = false) {
-    if (identity_ || !identity || !material || !capacity || global.x <= 0 ||
-        global.y <= 0 || global.z <= 0 || patch.cells.x <= 0 ||
-        patch.cells.y <= 0 || patch.cells.z <= 0 || injectors.size > 64 ||
+    return configure(identity, spray::detail::ParcelCells(global, patch), capacity,
+                     material, injectors, tcr, maximum_bytes, sgs_records);
+  }
+  Status configure(PlanFingerprint identity, const spray::detail::ParcelCells& cells,
+                   std::size_t capacity, std::uint64_t material,
+                   Span<Injector *const> injectors, RestartCellRecordsView tcr,
+                   std::uint64_t maximum_bytes, bool sgs_records = false) {
+    if (identity_ || !identity || !material || !capacity || !cells.size() ||
+        injectors.size > 64 ||
         (injectors.size && !injectors.data) ||
         (tcr.identity ? (tcr.record_bytes < 24 || tcr.record_bytes % 8 != 0 ||
                          tcr.record_bytes > UINT32_MAX - header_bytes)
                       : tcr.record_bytes != 0))
       return invalid();
-    global_count_ = 1;
-    count_ = 1;
-    const int extents[]{global.x, global.y, global.z};
-    const int local[]{patch.cells.x, patch.cells.y, patch.cells.z};
-    const int begin[]{patch.begin.x, patch.begin.y, patch.begin.z};
-    for (unsigned d = 0; d < 3; ++d) {
-      if (begin[d] < 0 || local[d] > extents[d] ||
-          begin[d] > extents[d] - local[d] ||
-          global_count_ > UINT64_MAX / std::uint64_t(extents[d]) ||
-          count_ > SIZE_MAX / std::size_t(local[d]))
-        return invalid();
-      global_count_ *= extents[d];
-      count_ *= local[d];
-    }
-    global_ = global;
-    patch_ = patch;
+    cells_ = cells;
+    count_ = cells.local_size();
     capacity_ = capacity;
     material_ = material;
     tcr_identity_ = tcr.identity;
@@ -173,7 +165,7 @@ public:
   Status stage_records(std::uint64_t step, RestartCellRecordsView records) noexcept {
     discard();
     if (!enabled() || records.identity != identity_ || records.record_bytes != 0 ||
-        records.variable_cell_bytes.size != count_ || !records.variable_cell_bytes.data ||
+        records.variable_cell_bytes.size != count_ || (count_ && !records.variable_cell_bytes.data) ||
         records.values.size > maximum_payload_ || (records.values.size && !records.values.data))
       return invalid();
     trial_.clear();
@@ -243,7 +235,7 @@ public:
     trial_bytes_.clear();
     if (records.values.size)
       trial_bytes_.assign(records.values.data, records.values.data + records.values.size);
-    std::copy_n(records.variable_cell_bytes.data, count_, trial_lengths_.begin());
+    if (count_) std::copy_n(records.variable_cell_bytes.data, count_, trial_lengths_.begin());
     pending_step_ = step;
     pending_ = true;
     return {};
@@ -276,18 +268,7 @@ public:
 private:
   static Status invalid() noexcept { return {StatusCode::invalid_plan, 10241}; }
   bool local_cell(std::uint64_t id, std::size_t &out) const noexcept {
-    const std::uint64_t nx = global_.x, ny = global_.y;
-    if (id >= global_count_)
-      return false;
-    const auto x = std::int64_t(id % nx) - patch_.begin.x;
-    const auto y = std::int64_t((id / nx) % ny) - patch_.begin.y;
-    const auto z = std::int64_t(id / (nx * ny)) - patch_.begin.z;
-    if (x < 0 || y < 0 || z < 0 || x >= patch_.cells.x || y >= patch_.cells.y ||
-        z >= patch_.cells.z)
-      return false;
-    out = std::size_t(x) +
-          patch_.cells.x * (std::size_t(y) + patch_.cells.y * std::size_t(z));
-    return true;
+    return cells_.local(id, out);
   }
   bool valid_parcels() noexcept {
     for (const auto &v : trial_) {
@@ -497,10 +478,9 @@ private:
     return v;
   }
   PlanFingerprint identity_{}, tcr_identity_{};
-  MeshPatch patch_{};
-  Int3 global_{};
+  spray::detail::ParcelCells cells_{};
   std::size_t count_{}, capacity_{}, maximum_payload_{};
-  std::uint64_t material_{}, step_{}, pending_step_{}, global_count_{},
+  std::uint64_t material_{}, step_{}, pending_step_{},
       owned_bytes_{};
   std::uint32_t tcr_width_{};
   bool sgs_records_{};

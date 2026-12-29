@@ -45,8 +45,8 @@ add_executable(supersonic_viscous_test unit/supersonic_viscous_test.cpp)
 target_include_directories(supersonic_viscous_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(supersonic_viscous_test PRIVATE hundun_solver)
 add_test(NAME supersonic_viscous COMMAND supersonic_viscous_test)
-# The partitioned pressure tests share the production MPI and Krylov path.
-foreach(probe IN ITEMS linear_block block_pressure)
+# Integration probes share production partitioning and MPI services.
+foreach(probe IN ITEMS linear_block block_pressure parcel_cells)
   add_executable(${probe} EXCLUDE_FROM_ALL integration/${probe}.cpp)
   target_include_directories(${probe} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
   target_link_libraries(${probe} PRIVATE hundun_solver)
