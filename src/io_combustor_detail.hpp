@@ -3,6 +3,7 @@
 
 #include "case.hpp"
 #include "mesh_refine_detail.hpp"
+#include "mesh_subcells_detail.hpp"
 #include "bc_solid_detail.hpp"
 #include "chem_material_detail.hpp"
 #include "physics.hpp"
@@ -96,7 +97,8 @@ struct Hierarchy {
   int block_cells{};
   bool region_seed{};
   std::vector<FineBox> fine;
-  std::string adapt_json;
+  std::string adapt_json,subcell_digest;
+  Subcells subcells;
 };
 
 // Physical fuel sources are resolved once, before either native deck is written.

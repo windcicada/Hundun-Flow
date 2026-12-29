@@ -104,13 +104,14 @@ struct View {
     auto mesh=input.mesh;
     // Keep one lattice throughout a series, even when a regrid temporarily
     // removes all fine boxes. Dimensions of length one stay unrefined.
-    finest=finest && (!input.amr.fine.empty() || input.amr.interval);
+    finest=finest && input.amr.refined();
     if(finest) {
       if(!input.areas.empty() || mesh.kind!=GeometryKind::uniform) return false;
       auto& n=mesh.exact_cells;
       for(auto* size:{&n.x,&n.y,&n.z}) {
-        if(*size>INT_MAX/2) return false;
-        if(*size>1) *size*=2;
+        const int r=input.amr.ratio(*size);
+        if(*size>INT_MAX/r) return false;
+        *size*=r;
       }
       mesh.minimum_spacing={(mesh.upper.x-mesh.lower.x)/n.x,(mesh.upper.y-mesh.lower.y)/n.y,
                             (mesh.upper.z-mesh.lower.z)/n.z};
@@ -142,7 +143,7 @@ struct View {
        p.probLo()!=Point{lo.x,lo.y,lo.z} || p.probHi()!=Point{hi.x,hi.y,hi.z} ||
        p.nComp()!=width+a.pdf.extra(width)+(a.kapila?7:0)+int(fraction_column())+int(a.thermal_moment)) return false;
     if(top && (p.levelStep(1)!=p.levelStep(0) ||
-       p.probDomain(1)!=ax::refine(p.probDomain(0),ax::IntVect(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1))))
+       p.probDomain(1)!=ax::refine(p.probDomain(0),ax::IntVect(a.ratio(n.x),a.ratio(n.y),a.ratio(n.z)))))
       return false;
     for(int k=0;k<width;++k)
       if(p.varNames()[k]!=(k<5?gas_fields[k].name:"rho_"+input.names[k-5])) return false;
@@ -274,7 +275,7 @@ struct View {
     IoServicePlan plan;
     if(!agreed(bool(IoServicePlan::compile({specs.data(),specs.size()},{cap,5},cells,plan)))) return false;
     const auto shape=input.mesh.exact_cells;
-    const ax::IntVect ratio(shape.x>1?2:1,shape.y>1?2:1,shape.z>1?2:1);
+    const ax::IntVect ratio(input.amr.ratio(shape.x),input.amr.ratio(shape.y),input.amr.ratio(shape.z));
     const int extra=(component>=0?2:input.amr.kapila?4:0)
                     +int(fraction_column())+int(input.amr.thermal_moment);
     ax::MultiFab fixed(boxes,owners,width+extra,0);
@@ -378,7 +379,7 @@ struct View {
 
   bool rates(const ax::PlotFileData& p,ax::MultiFab& base,ax::MultiFab& fine,std::string& report) {
     const auto n=input.mesh.exact_cells;
-    const ax::IntVect ratio(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1);
+    const ax::IntVect ratio(input.amr.ratio(n.x),input.amr.ratio(n.y),input.amr.ratio(n.z));
     ax::iMultiFab mask;
     if(p.finestLevel())
       mask=ax::makeFineMask(base.boxArray(),base.DistributionMap(),fine.boxArray(),ratio,1,0);

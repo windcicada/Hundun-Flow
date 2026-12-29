@@ -174,6 +174,12 @@ void write_common(const Setup& s,const Path& staging) {
     meta<<R"(,"fluid":{"file":"fluid.d","field":)"<<quote(s.hierarchy.block_cells?"FluidFraction":"FluidMask")
         <<R"(,"cells":)"<<s.fluid_cells
         <<R"(,"sha256":)"<<quote(s.marker_digest)<<'}';
+  if(!s.hierarchy.subcell_digest.empty()) {
+    const auto& g=s.hierarchy.subcells;
+    meta<<R"(,"subcells":{"file":"subcells.d","ratio":)"<<g.ratio
+        <<R"(,"mixed_parents":)"<<g.mixed.size()
+        <<R"(,"sha256":)"<<quote(s.hierarchy.subcell_digest)<<'}';
+  }
   if(!s.internal_walls.empty()) {
     meta<<R"(,"internal_walls":[)";
     bool comma=false;

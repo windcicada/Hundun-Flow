@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_detail.hpp"
+#include <AMReX_MultiFabUtil.H>
 #include "io_output_detail.hpp"
 #ifndef AMREX_USE_GPU
 #include "io_spray_rows_detail.hpp"
@@ -99,6 +100,18 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
         }
       }
       data[l]=&exposed[l];
+    }
+    if(!input.amr.subcells.mixed.empty()) {
+      // Solid children have zero output. Restrict extensive amounts first,
+      // then expose each mixed parent's densities per unit gas volume.
+      ax::average_down(exposed[1],exposed[0],0,width+1,refRatio(0));
+      for(ax::MFIter m(exposed[0]);m.isValid();++m) {
+        const auto a=exposed[0].array(m);
+        for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+          const double alpha=a(it(),width);
+          if(alpha>0. && alpha<1.) for(int k=0;k<width;++k) a(it(),k)/=alpha;
+        }
+      }
     }
   }
 #endif

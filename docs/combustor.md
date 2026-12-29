@@ -731,11 +731,34 @@ python3 tools/combustor_export.py density density-out chamber.vtr --output field
 
 ### 让加密网格沿用燃烧室壁面
 
-均匀直角网格的气相算例可在同一份输入中组合 `obstacles` 与 `amr`。物理壁面以基础网格的 0、1 标记为准。每次加密将父格标记传给全部子格，粗化和换分区不改变通流面积、壁面或气相体积。要分辨更小的孔，需要在基础网格先分辨这些孔。当前范围是 CPU、MUSCL、单层或同步两层、无滑移绝热实体和已启用的输运，支持定容化学。带温度分区的内壁、喷雾、热力学矩和随机场与标记联合使用仍有限制。
+均匀直角网格的气相算例可组合 `obstacles` 与 `amr`。默认按基础格的 0、1 标记将同一材料传给全部子格。孔道、隔板或叶片比基础格薄时，可以单独提供下述子格几何。适用范围为 CPU、MUSCL、均匀直角基础格、无滑移绝热实体、已启用的输运和单场气体，可启用定容化学。子格几何使用同步两层，不与内壁温区、喷雾、热力学矩、随机场或 `fine: "regions"` 联用。
 
-动态重划会保护流体侧的壁邻格和供气窗口。`surface.csv` 按从气体指向壁面的法向记录面积、压力和进入气体的力。粗网格已被细网格覆盖的部分不重复计算。`transport.csv` 的 `leaf_volume_m3` 按层相加得到实际通流体积。`screen` 中的网格工作量包含已分配的固体格。原生 `plt` 保留 `fluid_volume_fraction`，用 `amr_view` 投影后在 VisIt 按 `FluidFraction=1` 取气体。`--rates` 的体积和源项积分同样只包括气体。投影供读图与积分，恢复须使用相同几何的原生档。
+动态重划默认保护流体侧的壁邻格和供气窗口。将 `amr.adapt.protect_walls` 设为 `false` 后，普通壁面和供气窗口由加密盒及流场判据选择。下述混合父格和必要邻层始终保留。`surface.csv` 按从气体指向壁面的法向记录面积、压力和进入气体的力。粗网格被细网格覆盖的部分不重复计算。将 `transport.csv` 各层 `leaf_volume_m3` 相加即为气体体积。`screen` 的网格工作量包含已分配的固体格。
 
-[带孔口和薄壁的三维流道](../tests/integration/combustor_mask_amr.py)用一个输入核对供气、内壁受力、重划、续算和投影。将 `amr_view` 与 `hundun` 放在同一目录即可同时检查投影。
+### 用子格标记保留内部孔道
+
+[几何转换工具](../tools/combustor_subcells.py)以工程输入的 `mesh.cells`、`length_m` 和 `origin_m` 为准。可从 COAST 分区局部轴表和二值实体标记导入，也可使用最细格的单字节二进制文件。两种输入择一。输出目录须为新目录。
+
+```sh
+python tools/combustor_subcells.py setup.json grid --runtime Restart/runtime_mesh --ratio 4
+python tools/combustor_subcells.py setup.json grid2 --marker fine.d --ratio 2
+```
+
+`--runtime` 读取每个分区的 `local_axes_*.dat` 和 `block_*.dat`，剥去一层虚格。不同块可有不同间距。各分区须铺满整个域，彼此不重叠，每个原面必须落在目标细格面上。这一步只换算几何，不读取旧流场和分区调度。`--marker` 使用最细格尺寸，三个方向均将基础格数乘以倍率，x 最快，1 为气体，0 为实体。检查 `geometry.json` 中的体积和混合格数，再把生成的文件路径相对工程输入填写，例如
+
+```json
+{
+  "obstacles": {"type": "no_slip", "file": "grid/fluid.d", "subcells": "grid/subcells.d"},
+  "amr": {"block_cells": 16, "adapt": {"interval": 2, "hold": 1,
+           "refine": 0.004, "coarsen": 0.002, "protect_walls": false}}
+}
+```
+
+`fluid.d` 在任一子格有气体时取 1。同时含气体和实体的父格须提供 `subcells.d`，只读基础格标记会高估体积。首行格式为 `HUNDUN_SUBCELLS 1 nx ny nz ratio count`，后续每行 `i j k bits`，索引从零开始，按 x 最快的父格编号严格递增。`bits` 是无前缀十六进制整数，从最低位按 `ii + ratio*(jj + ratio*kk)` 编号，1 表示气体。只列内部既有气体又有实体的格。外侧首层格须能直接分辨边界。倍率 2 或 4 须整除块边长。没有混合格时省略子格文件，仍使用原有两倍加密。
+
+混合父格及一圈邻格按整块覆盖，细层保存真实壁面。使用 `amr_view --finest` 可看清最小通道，投影到基础网格时用 `FluidFraction` 加权。原生 `plt` 的 `fluid_volume_fraction` 给出气体体积占比，部分覆盖格的守恒密度按气体体积归一。`--rates` 从有效叶格计算体积和源项。恢复使用同一几何的原生层级检查点。
+
+[带孔口与隔板的流道](../tests/integration/combustor_mask_amr.py)可用 `--subcells` 检查四倍加密、薄壁开孔、重划、续算和投影。将 `amr_view` 与 `hundun` 放在同一目录即可同时检查投影。
 
 ## 给燃烧室外壁指定温度
 

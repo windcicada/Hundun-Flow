@@ -165,6 +165,11 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
       for(auto& p:owners[lev]) if(!(in>>p) || p<0 || p>=ranks) return bad_archive;
       if(!fs::is_regular_file(path/("State_"+std::to_string(lev)+"_H"))) return bad_archive;
     }
+    if(!input.amr.subcells.mixed.empty()) {
+      ax::BoxArray required;
+      if(!top || !geometry_layout(required,false) || !layout[1].contains(required,true))
+        return bad_archive;
+    }
     log.initial.resize(width);
     log.boundary.resize(width);
     if(input.grid.reaction) log.production.resize(width-5);

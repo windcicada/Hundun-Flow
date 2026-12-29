@@ -187,9 +187,16 @@ struct Plane {
 
 void prepare_inlets(const CartesianMeshSpec& mesh,Setup& s,std::string_view fluid) {
   const Plane base(mesh,fluid,0);
-  s.startup.volume_m3=base.volume({},mesh.exact_cells);
+  auto gas_volume=[&](Int3 lo,Int3 hi) {
+    const double v=base.volume(lo,hi);
+    const auto& children=s.hierarchy.subcells;
+    if(children.mixed.empty()) return v;
+    const auto a=base.corner({}),b=base.corner({1,1,1});
+    return v-children.missing(lo,hi)*(b.x-a.x)*(b.y-a.y)*(b.z-a.z);
+  };
+  s.startup.volume_m3=gas_volume({},mesh.exact_cells);
   for(auto& r:s.regions) {
-    r.volume_m3=base.volume(r.lower,r.upper);
+    r.volume_m3=gas_volume(r.lower,r.upper);
     if(!(r.volume_m3>0.)) throw std::invalid_argument("no fluid in initial region");
     r.lo_m=base.corner(r.lower);
     r.hi_m=base.corner(r.upper);

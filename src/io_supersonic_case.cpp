@@ -363,7 +363,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
 #endif
   }
   if(auto* amr=yyjson_obj_get(root,"amr")) {
-    if(!gas_keys(amr,{"block_cells","fine","adapt","pdf","spray","orifice","kapila","thermal_moment","profile"}) ||
+    if(!gas_keys(amr,{"block_cells","fine","adapt","subcells","pdf","spray","orifice","kapila","thermal_moment","profile"}) ||
        !pdf_plan(yyjson_obj_get(amr,"pdf"),c)) return kCase;
     // A passive, inviscid four-sample limit exercises the same remap
     // without adding a viscosity or a chemistry source to a contact.
@@ -393,10 +393,33 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     auto* size=yyjson_obj_get(amr,"block_cells");
     if(!yyjson_is_uint(size) || yyjson_get_uint(size)<4 || yyjson_get_uint(size)>INT_MAX) return kCase;
     c.amr.block=int(yyjson_get_uint(size));
+    if(yyjson_obj_get(amr,"subcells")) {
+#if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
+      const auto name=string_value(amr,"subcells");
+      const auto n=c.mesh.exact_cells;
+      std::filesystem::path file;
+      std::string mask;
+      auto& sub=c.amr.subcells;
+      if(!name || !valid_direct_name(*name,".d",file) || c.fluid_marker.empty() ||
+         !text_file(dir/file,kMaxReferencedFileBytes,mask) || !sub.read(mask,n,c.fluid_marker) ||
+         c.amr.block%sub.ratio || std::max({n.x,n.y,n.z})>INT_MAX/sub.ratio ||
+         string_value(amr,"fine")=="regions") return kCase;
+      identity.text(mask);
+      // The disk marker stays binary. Only the in-memory hierarchy
+      // distinguishes a covered mixed parent from a pure coarse cell.
+      for(const auto& cell:sub.mixed) c.fluid_marker[cell.index]=2;
+#else
+      return kCase;
+#endif
+    }
     if(auto* adapt=yyjson_obj_get(amr,"adapt")) {
       if(!gas_keys(adapt,{"interval","hold","refine","coarsen","max_fuel_variance_loss",
-                          "species_scale"}) ||
+                          "species_scale","protect_walls"}) ||
          !species_scales(yyjson_obj_get(adapt,"species_scale"),c)) return kCase;
+      if(auto* protect=yyjson_obj_get(adapt,"protect_walls")) {
+        if(!yyjson_is_bool(protect) || c.fluid_marker.empty()) return kCase;
+        c.amr.protect_walls=yyjson_get_bool(protect);
+      }
       if(auto* limit=yyjson_obj_get(adapt,"max_fuel_variance_loss")) {
         if(!c.amr.pdf.fields || !finite_real(limit,c.amr.max_fuel_variance_loss) ||
            c.amr.max_fuel_variance_loss<0.) return kCase;

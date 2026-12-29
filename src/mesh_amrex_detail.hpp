@@ -243,6 +243,7 @@ class GasHierarchy final : public ax::AmrCore {
     return input.amr.kapila || input.amr.thermal_moment || input.grid.reaction ||
            face_pressure;
   }
+  Status geometry_layout(ax::BoxArray& fine,bool initial=true) const;
   void interfaces();
   bool synchronize();
   void accumulate(int lev,GasStage clock);

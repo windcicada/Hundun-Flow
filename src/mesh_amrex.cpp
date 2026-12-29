@@ -64,9 +64,9 @@ ax::Geometry geometry(const GasCase& c) {
 }
 ax::AmrInfo options(const GasCase& c) {
   ax::AmrInfo info;
-  info.max_level=(!c.amr.fine.empty() || c.amr.interval)?1:0;
+  info.max_level=c.amr.refined()?1:0;
   const auto n=c.mesh.exact_cells;
-  info.ref_ratio={ax::IntVect(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1)};
+  info.ref_ratio={ax::IntVect(c.amr.ratio(n.x),c.amr.ratio(n.y),c.amr.ratio(n.z))};
   info.max_grid_size={ax::IntVect(c.amr.block)};
   info.blocking_factor={ax::IntVect(1)};
   info.refine_grid_layout=false;
@@ -124,6 +124,9 @@ Status GasHierarchy::start() {
   ax::BoxArray fine;
   if(input.amr.region_seed) {
     const auto status=initial_regions(fine);
+    if(!status) return status;
+  } else if(!input.amr.subcells.mixed.empty()) {
+    const auto status=geometry_layout(fine);
     if(!status) return status;
   } else if(!input.amr.fine.empty()) {
     ax::Vector<ax::Box> boxes;
@@ -495,7 +498,7 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
   const auto& c=run.input;
   if((c.control.scheme!=GasScheme::muscl && c.control.scheme!=GasScheme::teno) || c.control.acoustic ||
      !supported_surface(c) || c.channel.mapped || !c.velocity_file.empty() ||
-     (!c.areas.empty() && (!c.amr.fine.empty() || c.amr.interval || c.grid.reaction ||
+     (!c.areas.empty() && (c.amr.refined() || c.grid.reaction ||
                            c.grid.transport || c.mesh.exact_cells.x<2)) ||
      !c.mesh.axes_file.empty()) {
     if(!run.rank) std::fprintf(stderr,"Unsupported AMReX geometry, model or continuation\n");
@@ -533,6 +536,9 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
     const char* device="cpu";
 #endif
     const auto& plan=c.amr;
+    if(!plan.subcells.mixed.empty())
+      std::printf("GAS mixed_parents=%zu ratio=%d protect_walls=%d\n",
+                  plan.subcells.mixed.size(),plan.subcells.ratio,int(plan.protect_walls));
     if(plan.interval) for(const auto& box:plan.fine) if(box.keep)
       std::printf("GAS fine_keep lower=%d,%d,%d upper=%d,%d,%d\n",
                   box.lower.x,box.lower.y,box.lower.z,box.upper.x,box.upper.y,box.upper.z);

@@ -51,6 +51,20 @@ struct Tiles {
   }
 };
 
+// Every mixed parent must be covered with a complete ring of neighbors.
+// This keeps both staircase states of a physical face on the fine grid.
+void pin(const Tiles& tiles,const ax::Geometry& g,const GasMeshPlan& plan,
+         ax::Vector<int>& mark,bool initial) {
+  for(const auto& e:plan.subcells.mixed)
+    tiles.tag({e.parent.x,e.parent.y,e.parent.z},1,g,mark);
+  for(const auto& box:plan.fine) if(initial || box.keep) {
+    const auto lo=box.lower,hi=box.upper;
+    const ax::Box region(ax::IntVect(lo.x,lo.y,lo.z)/tiles.size,
+                         ax::IntVect(hi.x-1,hi.y-1,hi.z-1)/tiles.size);
+    for(ax::BoxIterator it(region);it.ok();++it) mark[tiles.index(it())]=2;
+  }
+}
+
 double species_jump(const GasMeshPlan& plan,int k,double gap) {
   const auto& scale=plan.inverse_species_scale;
   return scale.empty()?gap:gap*scale[std::size_t(k)];
@@ -120,6 +134,22 @@ std::array<double,3> sibling_jumps(const PdfArray& state,const ax::Array4<double
 }
 #endif
 }  // namespace
+
+// Build from the geometry before taking the first inventory. A restart
+// rechecks mandatory coverage without imposing temporary seed regions.
+Status GasHierarchy::geometry_layout(ax::BoxArray& fine,bool initial) const {
+  const auto r=refRatio(0);
+  const Tiles tiles(Geom(0),ax::IntVect(input.amr.block)/r);
+  const auto n=std::int64_t(tiles.n[0])*tiles.n[1]*tiles.n[2];
+  if(n>INT_MAX) return invalid;
+  ax::Vector<int> marked(n,0);
+  pin(tiles,Geom(0),input.amr,marked,initial);
+  ax::Vector<ax::Box> boxes;
+  for(int id=0;id<n;++id) if(marked[id]) boxes.push_back(ax::refine(tiles.box(id),r));
+  if(boxes.empty()) return invalid;
+  fine=ax::BoxArray(boxes.data(),int(boxes.size()));
+  return {};
+}
 
 // A coarse center can miss a whole ignition layer. On a fresh start,
 // seed tiles cut by region boundaries before taking the initial inventory.
@@ -321,7 +351,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
   retention.resize(nt);
   // The explicit step uses the fastest characteristic of every active level.
   // Allow for a whole tag interval of travel plus the reconstruction stencil.
-  const int radius=halo+int(std::ceil(plan.interval*input.control.cfl/(finestLevel()?2.:1.)));
+  const int radius=halo+int(std::ceil(plan.interval*input.control.cfl/(finestLevel()?double(plan.subcells.ratio):1.)));
   ax::Vector<int> mark(nt);
   ax::Vector<double> active(nt);
   double counts[5]{},peaks[2]{};
@@ -370,7 +400,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
 #ifndef AMREX_USE_GPU
         if(face_pressure) {
           if(solid(0,i)) continue;
-          if(protect_wall(i)) tiles.tag(i,1,g,mark);
+          if(plan.protect_walls && protect_wall(i)) tiles.tag(i,1,g,mark);
         }
 #endif
         const auto id=tiles.index(i/tiles.size);
@@ -422,14 +452,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
   ax::ParallelDescriptor::ReduceRealSum(counts,guard?5:4);
   reduction(collective);
 
-  // Protect the union of permanent boxes even before the first wave
-  // arrives. Mark full tiles without a second wave buffer.
-  for(const auto& box:plan.fine) if(box.keep) {
-    const auto lo=box.lower,hi=box.upper;
-    const ax::Box region(ax::IntVect(lo.x,lo.y,lo.z)/tiles.size,
-                         ax::IntVect(hi.x-1,hi.y-1,hi.z-1)/tiles.size);
-    for(ax::BoxIterator it(region);it.ok();++it) mark[tiles.index(it())]=2;
-  }
+  pin(tiles,g,plan,mark,false);
   auto held=retention;
   ax::Vector<ax::Box> boxes;
   ax::Vector<double> weights;

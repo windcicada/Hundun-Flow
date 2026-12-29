@@ -3,6 +3,7 @@
 
 #include "app.hpp"
 #include "mesh_refine_detail.hpp"
+#include "mesh_subcells_detail.hpp"
 #include "spray_energy_detail.hpp"
 #include "thermo_stream_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
@@ -85,6 +86,10 @@ struct GasMeshPlan {
   std::vector<double> inverse_species_scale; // in gas order, including closure
   double max_fuel_variance_loss{-1.}; // local mass-fraction variance, disabled when absent
   std::vector<FineBox> fine;
+  Subcells subcells;
+  bool protect_walls{true};
+  bool refined() const {return !fine.empty() || !subcells.mixed.empty() || interval;}
+  int ratio(int n) const {return n>1?subcells.ratio:1;}
 };
 
 struct GasCase {

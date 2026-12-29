@@ -4,19 +4,24 @@
 
 namespace hundun::detail {
 
-// Refinement subdivides an existing stair-step geometry. Neither the
-// fluid volume nor a feed aperture may change when a box moves ranks.
+// Covered mixed parents never provide interpolation through the wall.
+// Resolve the children in the periodic image of the original fine cell.
 bool GasHierarchy::solid(int lev,ax::IntVect i) const noexcept {
   if(input.fluid_marker.empty()) return false;
-  if(lev) i=ax::coarsen(i,refRatio(0));
-  const auto& g=Geom(0);
+  const auto& g=Geom(lev);
   for(int d=0;d<3;++d) {
     const int n=g.Domain().length(d);
     if(i[d]>=0 && i[d]<n) continue;
     if(!g.isPeriodic(d)) return false;
     i[d]=(i[d]%n+n)%n;
   }
-  return !input.fluid_marker[marker_index(input.mesh.exact_cells,i[0],i[1],i[2])];
+  const auto p=lev?ax::coarsen(i,refRatio(0)):i;
+  const auto id=marker_index(input.mesh.exact_cells,p[0],p[1],p[2]);
+  const auto value=input.fluid_marker[id];
+  if(value!=2) return !value;
+  const auto& geometry=input.amr.subcells;
+  const auto j=i-p*geometry.ratio;
+  return !lev || !geometry.gas(id,j[0],j[1],j[2]);
 }
 
 // Never infer a jump from a placeholder in a blocked cell. Keep the

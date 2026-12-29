@@ -611,6 +611,15 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   if(auto* obstacles=yyjson_obj_get(root,"obstacles")) {
     require(!yyjson_obj_get(root,"amr") || (!walls && !yyjson_obj_get(root,"spray")),
             "AMR marker walls require a gas-only case with adiabatic solids");
+    if(yyjson_obj_get(obstacles,"subcells")) {
+      require(yyjson_obj_get(root,"amr") && !s.pressure_based && s.axes_digest.empty(),
+              "subcells require the CPU AMReX gas solver and uniform spacing");
+      const auto name=string_value(obstacles,"subcells");
+      require(name && !name->empty() && name->find('\0')==std::string_view::npos,
+              "missing subcell marker file");
+      s.hierarchy.subcell_digest=copy_input(input.parent_path()/Path(*name),
+                                            staging/"subcells.d",kMaxReferencedFileBytes);
+    }
     prepare_obstacles(obstacles,walls,ports,input.parent_path(),staging,mesh,s);
   } else prepare_inlets(mesh,s);
   check_split_rates(s);
@@ -651,11 +660,13 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
     require(block>=4 && block<=INT32_MAX,"invalid AMReX block size");
     if(auto* liquid=yyjson_obj_get(root,"spray"); liquid && yyjson_obj_get(liquid,"block_cells"))
       require(block==std::uint64_t(h.block_cells),"conflicting block_cells");
+    require(block%h.subcells.ratio==0 || h.subcells.mixed.empty(),
+            "refinement ratio must divide block_cells");
     h.block_cells=int(block);
     // The native reader validates thresholds, step counts and species against
     // the active mechanism before prepare_case commits the staged directory.
     if(auto* adapt=yyjson_obj_get(amr,"adapt")) {
-      require(block%2==0 && only_keys(adapt,{"interval","hold","refine","coarsen","species_scale"}),
+      require(block%2==0 && only_keys(adapt,{"interval","hold","refine","coarsen","species_scale","protect_walls"}),
               "invalid amr.adapt settings or odd block size");
       std::unique_ptr<char,decltype(&std::free)> encoded(yyjson_val_write(adapt,0,nullptr),std::free);
       require(bool(encoded),"cannot serialize amr.adapt");

@@ -114,6 +114,7 @@ void write_density(const Setup& s,const Path& staging) {
   }
   if(s.hierarchy.block_cells) {
     out<<R"(,"amr":{"block_cells":)"<<s.hierarchy.block_cells;
+    if(!s.hierarchy.subcell_digest.empty()) out<<R"(,"subcells":"subcells.d")";
     if(!s.hierarchy.adapt_json.empty()) out<<R"(,"adapt":)"<<s.hierarchy.adapt_json;
     if(s.hierarchy.region_seed) out<<R"(,"fine":"regions")";
     else if(!s.hierarchy.fine.empty()) {

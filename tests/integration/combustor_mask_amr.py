@@ -51,13 +51,14 @@ def channel(work):
     return area, (len(cells) - len(blocked)) * 1.e-9
 
 
-def verify(work, area, volume):
+def verify(work, area, volume, checkpoint=4):
+    end_step = 2 * checkpoint
     live, resumed = work / "density-out", work / "continued"
     material = json.loads((work / "density/material.json").read_text())
     assert material["fluid"]["field"] == "FluidFraction"
     startup = material["startup"]
     assert math.isclose(startup["fluid_volume_m3"], volume, rel_tol=1.e-12)
-    assert len({r["coverage"] for r in table(live / "regrid.csv")[4:]}) > 1
+    assert len({r["coverage"] for r in table(live / "regrid.csv")[checkpoint:]}) > 1
 
     def select(rows, step):
         return [r for r in rows if int(r["step"]) == step]
@@ -67,7 +68,7 @@ def verify(work, area, volume):
     transport = table(live / "transport.csv")
     previous = {}
     initial = startup["gas_mass_kg"]
-    for step in range(1, 9):
+    for step in range(1, end_step + 1):
         exposed = select(faces, step)
         assert len(exposed) == len(area)
         for r in exposed:
@@ -87,7 +88,7 @@ def verify(work, area, volume):
             actual = ledger[key] - previous.get(key, 0.)
             assert math.isclose(actual, delta, rel_tol=1.e-10, abs_tol=1.e-19), (step, key)
         previous = ledger
-    end = {r["quantity"]: r for r in select(history, 8)}
+    end = {r["quantity"]: r for r in select(history, end_step)}
     assert math.isclose(float(end["mass"]["initial"]), initial, rel_tol=1.e-11)
     assert float(end["H2"]["chemistry"]) < 0.
     for key, tol in (("mass", 1.e-17), ("momentum_x", 1.e-16), ("momentum_y", 1.e-16),
@@ -98,7 +99,7 @@ def verify(work, area, volume):
         assert math.isclose(float(row["volume_m3"]), volume, rel_tol=1.e-11)
         assert math.isclose(float(row["mass_kg"]), float(end["mass"]["current"]), rel_tol=1.e-11)
         assert math.isclose(float(row["species_mass_kg"]), float(end["H2"]["current"]), rel_tol=1.e-11)
-    for subdir in ("Restart/s8", "plt8"):
+    for subdir in (f"Restart/s{end_step}", f"plt{end_step}"):
         def entries(base):
             return {p.relative_to(base) for p in (base / subdir).rglob("*") if p.is_file()}
 
@@ -110,7 +111,7 @@ def verify(work, area, volume):
             if not path.name.startswith("account_"):
                 assert (live / path).read_bytes() == (resumed / path).read_bytes(), path
     for name in ("balance.csv", "transport.csv", "surface.csv", "port_exchange.csv"):
-        left = [r for r in table(live / name) if int(r["step"]) > 4]
+        left = [r for r in table(live / name) if int(r["step"]) > checkpoint]
         right = table(resumed / name)
         assert left and len(left) == len(right)
         for a, b in zip(left, right):
@@ -123,10 +124,28 @@ def verify(work, area, volume):
     print("matched exposed area, accepted flux and restart after regrid", dict(area))
 
 
-def run(exe, work, mechanism, launcher):
+def run(exe, work, mechanism, launcher, subcells=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     area, volume = channel(work)
+    # Restart just before the first actual motion of the fine patch.
+    checkpoint = 1 if subcells else 4
+    if subcells:
+        # A quarter-cell baffle spans two coarse parents. One square hole
+        # removes two faces and exposes its four edges to the gas.
+        path = work / "setup.json"
+        deck = json.loads(path.read_text())
+        deck["obstacles"]["subcells"] = "baffle.d"
+        deck["amr"]["block_cells"] = 8
+        deck["run"].update(steps=2*checkpoint, restart_interval=checkpoint, output_interval=checkpoint)
+        plate = (2**64 - 1) ^ (0xffff << 32)
+        (work / "baffle.d").write_text(
+            f"HUNDUN_SUBCELLS 1 48 8 8 4 2\n23 3 3 {plate | 1 << 43:016x}\n24 3 3 {plate:016x}\n")
+        path.write_text(json.dumps(deck))
+        for d, count in zip("xyz", (5, 9, 31)):
+            for sign in ("-", "+"):
+                area["solid", d + sign] += count / 16
+        volume -= 31 / 64 * 1.e-9
 
     def launch(name, *args):
         with (work / (name + ".log")).open("w") as log:
@@ -134,16 +153,17 @@ def run(exe, work, mechanism, launcher):
                            check=True, stdout=log, stderr=subprocess.STDOUT)
 
     launch("direct", "start", "setup.json", "--case", "density")
-    launch("resume", "run", "density", "--restart", "density-out/Restart/s4",
-           "--output", "continued", "--steps", "4", "--max-dt", "8e-8",
-           "--diagnostics-interval", "1", "--output-interval", "4", "--restart-interval", "4")
+    launch("resume", "run", "density", "--restart", f"density-out/Restart/s{checkpoint}",
+           "--output", "continued", "--steps", str(checkpoint), "--max-dt", "8e-8",
+           "--diagnostics-interval", "1", "--output-interval", str(checkpoint),
+           "--restart-interval", str(checkpoint))
     view = exe.with_name("amr_view")
     if view.is_file():
         with (work / "view.log").open("w") as log:
             subprocess.run([launcher, "-n", "2", str(view), "density", "projection", "--finest",
-                            "--rates", "H2", "density-out/plt8"], cwd=work, check=True,
+                            "--rates", "H2", f"density-out/plt{2*checkpoint}"], cwd=work, check=True,
                            stdout=log, stderr=subprocess.STDOUT)
-    verify(work, area, volume)
+    verify(work, area, volume, checkpoint)
 
 
 if __name__ == "__main__":
@@ -152,5 +172,6 @@ if __name__ == "__main__":
     parser.add_argument("work", type=Path)
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
+    parser.add_argument("--subcells", action="store_true")
     args = parser.parse_args()
-    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher)
+    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.subcells)

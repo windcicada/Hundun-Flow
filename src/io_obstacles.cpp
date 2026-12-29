@@ -32,7 +32,8 @@ Marker cells(const Path& root,Value domain,const CartesianMeshSpec& mesh) {
   const auto size=marker_size(n);
   check(size>0,"fluid marker exceeds the cell budget");
   Marker mask(size,1);
-  if(object_has_exact_keys(domain,{"type","file"})) {
+  if(object_has_exact_keys(domain,{"type","file"}) ||
+     object_has_exact_keys(domain,{"type","file","subcells"})) {
     const auto name=string_value(domain,"file");
     check(name && !name->empty() && name->find('\0')==std::string_view::npos,
           "missing fluid marker file");
@@ -124,7 +125,7 @@ std::size_t connected(const Setup& s,Marker& mask) {
     if(i+plane<mask.size()) visit(i+plane);
     else if(pz) visit(i+plane-std::uint32_t(mask.size()));
   }
-  check(count<mask.size(),"no solid cells in the marker");
+  check(count<mask.size() || !s.hierarchy.subcells.mixed.empty(),"no solid cells in the marker");
   check(std::find(mask.begin(),mask.end(),1)==mask.end(),"disconnected fluid cavity in marker");
   std::replace(mask.begin(),mask.end(),char(2),char(1));
   return count;
@@ -136,6 +137,12 @@ void prepare_obstacles(yyjson_val* spec,yyjson_val* walls,yyjson_val* inlets,
                        const CartesianMeshSpec& mesh,Setup& s) {
   check(string_value(spec,"type")=="no_slip","internal walls must be no_slip");
   auto marker=cells(root,spec,mesh);
+  if(!s.hierarchy.subcell_digest.empty()) {
+    std::ifstream in(stage/"subcells.d",std::ios::binary);
+    const std::string text{std::istreambuf_iterator<char>(in),{}};
+    check(!in.bad() && s.hierarchy.subcells.read(text,s.cells,marker),
+          "invalid subcells or mixed parent outside the interior fluid support");
+  }
   openings(s,marker);
   prepare_inlets(mesh,s,{marker.data(),marker.size()});
   s.fluid_cells=connected(s,marker);
