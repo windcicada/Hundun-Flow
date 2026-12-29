@@ -50,6 +50,11 @@ target_include_directories(spray_heat_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(spray_heat_test PRIVATE hundun_solver)
 add_test(NAME spray_heat COMMAND spray_heat_test)
 
+add_executable(discrete_hybrid_test unit/discrete_hybrid_test.cpp)
+target_include_directories(discrete_hybrid_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(discrete_hybrid_test PRIVATE hundun_solver)
+add_test(NAME discrete_hybrid COMMAND discrete_hybrid_test)
+
 add_executable(discrete_acoustic_test unit/discrete_acoustic_test.cpp)
 target_include_directories(discrete_acoustic_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(discrete_acoustic_test PRIVATE hundun_solver)
