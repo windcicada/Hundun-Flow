@@ -176,8 +176,9 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
   // The hierarchy owns particle location, source deposition and restart
   // for both integrators. Native fixed pressure cases keep their old grid.
   const bool aperture_layer=perforated && (s.layer_pressure || grid=="amr");
+  const bool marked_layer=!s.marker_digest.empty() && (s.layer_pressure || grid=="amr");
   input.fixed=s.blocks || (s.pressure_based && !s.layer_pressure) || (perforated && !aperture_layer) ||
-              !s.marker_digest.empty() || grid=="fixed";
+              (!s.marker_digest.empty() && !marked_layer) || grid=="fixed";
   check(!input.fixed || grid!="amr","selected mesh requires fixed spray");
   if(input.fixed && (s.blocks || !s.pressure_based || grid))
     check(!yyjson_obj_get(root,"block_cells") && !yyjson_obj_get(root,"max_cfl"),
@@ -188,8 +189,8 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
          (!input.fixed && *model=="single_component")),"unsupported evaporation model");
     input.evaporation=*model;
   }
-  check(!aperture_layer || input.evaporation=="abramzon_sirignano",
-        "AMR wall apertures require abramzon_sirignano for parcel contact times");
+  check((!aperture_layer && !marked_layer) || input.evaporation=="abramzon_sirignano",
+        "AMR wall apertures and markers require abramzon_sirignano for parcel contact times");
   auto& plan=input.plan;
   if(yyjson_obj_get(root,"breakup")) {
     const auto mode=string_value(root,"breakup");

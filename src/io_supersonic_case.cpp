@@ -471,7 +471,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     }
     if(auto* spray=yyjson_obj_get(amr,"spray")) {
 #if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
-      if(!read_spray(spray,c,dir)) return kCase;
+      if(!read_spray(spray,c,dir) || yyjson_obj_get(amr,"subcells") ||
+         (!c.fluid_marker.empty() && !c.amr.spray.film)) return kCase;
 #else
       return kCase;
 #endif
@@ -596,8 +597,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     // The acoustic response acts on wet faces individually. Only a
     // constant mass supply can replace part of a wall or an inlet.
     if(!c.amr.subcells.mixed.empty() ||
-       (c.amr.spray.vapor>=0 &&
-       (!c.amr.spray.film || !c.fluid_marker.empty()))) return kCase;
+       (c.amr.spray.vapor>=0 && !c.amr.spray.film)) return kCase;
     const auto n=c.mesh.exact_cells;
     for(const auto& patch:c.patches) {
       const auto host=c.grid.ports[patch.side].kind;

@@ -10,7 +10,7 @@ import subprocess
 from combustor import inputs
 
 
-def setup(work, solver, exchange=False):
+def setup(work, solver, exchange=False, baffle=False):
     deck = inputs(solver, "hydrogen.yaml")
     deck["mesh"] = dict(cells=[16, 4, 4], length_m=[.016, .004, .004])
     deck["amr"] = dict(block_cells=4, fine=[dict(lo_m=[0., 0., 0.], hi_m=[.004, .004, .004])])
@@ -36,6 +36,22 @@ def setup(work, solver, exchange=False):
         deck["pressure"]["resolve_frequency_hz"] = 250000.
         deck["run"].update(max_dt=2.e-7, steps=2, output_interval=1, restart_interval=1)
         deck["spray"]["max_exchange_step_s"] = 4.e-8
+    if baffle:
+        # A third drop crosses x=8 mm at 20 ns and y=3 mm at 30 ns.
+        # Its free endpoint would already be gas again. A fourth one
+        # crosses the same level boundary through the neighbouring gap.
+        (work / "baffle.d").write_bytes(bytes((x, y, z) != (7, 2, 1)
+                                              for z in range(4) for y in range(4)
+                                              for x in range(16)))
+        deck["obstacles"] = dict(type="no_slip", file="baffle.d")
+        deck["amr"].update(fine=dict(lo_m=[0., 0., 0.], hi_m=[.004, .004, .004], keep=True),
+                           adapt=dict(interval=1, hold=0, refine=.004, coarsen=.002,
+                                      species_scale={"OH": 2.e-5}))
+        jets = deck["spray"]["injectors"]
+        for i, y in enumerate([.0029982, .00125], 3):
+            jets.append(dict(jets[0], id=i, origin_m=[.0080016, y, .00125]))
+        if solver == "pressure":
+            deck["pressure"]["resolve_frequency_hz"] = 250000.
     (work / "setup.json").write_text(json.dumps(deck, indent=2) + "\n")
 
 
@@ -44,17 +60,30 @@ def read(folder, name):
         return list(csv.DictReader(f))
 
 
-def check(folder, exchange=False):
+def check(folder, exchange=False, baffle=False):
     spray = read(folder, "spray.csv")
     assert len(spray) == 10
     for step in (1, 2):
         ledger = {r["quantity"]: r for r in spray if int(r["step"]) == step}
         mass = ledger["density"]
         count = (5 if step == 1 else 11) if exchange else step
-        assert int(mass["feed_count"]) == 2 * count
-        assert int(mass["departed"]) == int(mass["parcels"]) == count
-        assert int(mass["fine"]) == count
+        assert int(mass["feed_count"]) == (4 if baffle else 2) * count
+        assert int(mass["departed"]) == count
+        assert int(mass["parcels"]) == (3 if baffle else 1) * count
+        if not baffle:
+            assert int(mass["fine"]) == count
         parcels = [r for rank in (0, 1) for r in read(folder, f"drops{step}_{rank}.csv")]
+        if baffle:
+            free = [r for r in parcels if float(r["u_m_s"]) < -79.0 and float(r["x_m"]) < .008]
+            hit = [r for r in parcels if float(r["u_m_s"]) > 79.0 and float(r["x_m"]) > .008]
+            assert len(free) == len(hit) == count and len(parcels) == 3 * count
+            for sign, group in ((1., hit), (-1., free)):
+                assert sorted(round(float(r["age_s"]) * 1.e9) for r in group) == [40, 80][:step]
+                for r in group:
+                    age = float(r["age_s"])
+                    assert abs(float(r["x_m"]) - .008 - sign * (80. * age - 1.6e-6)) < 1.e-8
+                    assert float(r["y_m"]) > (.003 if sign > 0. else .00125)
+            parcels = [r for r in parcels if float(r["x_m"]) < .001]
         assert len(parcels) == count
         # The first injector crosses x=0 at y=1.9994 mm near 20 ns.
         # Completing the free flight would put it outside the 2 mm cut.
@@ -71,19 +100,24 @@ def check(folder, exchange=False):
                 assert abs(charge - 11.e-6 * 2.e-7 * step) < 1.e-26
         else:
             assert ages == [40, 80][:step]
-        if step == 1 and not exchange:
+        if step == 1 and not exchange and not baffle:
             assert 1.59e-6 < float(parcels[0]["x_m"]) < 1.61e-6
             start = .5 * float(mass["injected"])
             # The escaped droplet evaporates for about half the time.
             ratio = (start - float(mass["escaped"])) / (start - float(mass["liquid"]))
             assert .47 < ratio < .55
         x = ledger["momentum_x"]
-        assert 6.35e-11 * count < float(x["wall_impulse"]) < 6.4e-11 * count
+        impacts = count * (2 if baffle else 1)
+        assert 6.35e-11 * impacts < float(x["wall_impulse"]) < 6.4e-11 * impacts
         assert abs(float(x["to_gas"])) < (1.e-13 if not exchange else .01 * float(x["wall_impulse"]))
         for name, values in ledger.items():
             assert abs(float(values["total_error"])) < (1.e-16 if name == "energy" else 1.e-19)
         sheet, = (r for r in read(folder, "surface.csv")
-                  if r["side"] == "x-" and int(r["step"]) == step)
+                  if r["location"] == "outer" and r["side"] == "x-" and int(r["step"]) == step)
+        if baffle:
+            walls = [r for r in read(folder, "surface.csv")
+                     if r["location"] == "solid" and int(r["step"]) == step]
+            assert len(walls) == 6 and all(abs(float(r["area_m2"]) - 1.e-6) < 1.e-18 for r in walls)
         assert abs(float(sheet["wall_area_m2"]) - 8.e-6) < 1.e-16
         assert abs(float(sheet["mass_in_kg_s"]) - 24.e-6) < 1.e-16
     assert max(abs(float(r["gas_liquid_error_kg"])) for r in read(folder, "elements.csv")) < 1.e-19
@@ -95,12 +129,12 @@ def run(args):
         path = args.work / solver
         path.mkdir()
         shutil.copyfile(args.mechanism, path / "hydrogen.yaml")
-        setup(path, solver, args.exchange)
+        setup(path, solver, args.exchange, args.baffle)
         prefix = [args.launcher, "-n", "2", str(args.exe.resolve())]
         with (path / "case.log").open("w") as log:
             subprocess.run([*prefix, "start", "setup.json", "--case", "case"],
                            cwd=path, stdout=log, stderr=subprocess.STDOUT, check=True)
-        check(path / "run", args.exchange)
+        check(path / "run", args.exchange, args.baffle)
         if solver == "pressure":
             with (path / "resume.log").open("w") as log:
                 subprocess.run([*prefix, "resume", "case", "--from", "run", "--from-step", "1",
@@ -119,5 +153,7 @@ if __name__ == "__main__":
     parser.add_argument("work", type=Path)
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
-    parser.add_argument("--exchange", action="store_true", help="five spray intervals per GKC fluid step")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--baffle", action="store_true", help="include an internal one-cell wall and a gap")
+    mode.add_argument("--exchange", action="store_true", help="five spray intervals per GKC fluid step")
     run(parser.parse_args())

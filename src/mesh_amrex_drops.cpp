@@ -7,6 +7,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <utility>
 #include <type_traits>
 #include <tuple>
@@ -21,11 +22,65 @@ bool agreed(int failed) {
   return !failed;
 }
 
+// An accepted liquid interval travels at most half a leaf spacing
+// along each axis, so there is at most one parent plane per axis.
+// Test them in ray order: two wet endpoints can straddle a dry corner.
+bool internal_contact(const GasHierarchy& grid,const spray::Vector3& a,const spray::Vector3& b,
+                      double t0,double t1,spray::detail::ParcelEventQueryReport& out) {
+  const auto& g=grid.Geom(0);
+  ax::IntVect cell;
+  std::array<double,3> times{2.,2.,2.},planes{};
+  for(int d=0;d<3;++d) {
+    const double dx=g.CellSize(d),delta=b[d]-a[d];
+    if(!(std::abs(delta)<dx)) return false; // unaccepted long predictor
+    const double mid=(a[d]+.5*delta-g.ProbLo(d))/dx;
+    if(!std::isfinite(mid) || mid< -1. || mid>g.Domain().length(d)+1.) return false;
+    const int k=int(std::round(mid));
+    const double edge=k==g.Domain().length(d)?g.ProbHi(d):g.ProbLo(d)+k*dx;
+    cell[d]=k-int(a[d]<edge || (a[d]==edge && delta>0.));
+    if(delta==0. || edge<std::min(a[d],b[d]) || edge>std::max(a[d],b[d])) continue;
+    planes[d]=edge;
+    times[d]=(edge-a[d])/delta;
+  }
+  for(;;) {
+    const double f=*std::min_element(times.begin(),times.end());
+    if(f>1.) return true;
+    const bool wet=!grid.solid(0,cell);
+    int hit=-1;
+    auto next=cell;
+    for(int d=0;d<3;++d) {
+      if(times[d]!=f) continue;
+      times[d]=2.;
+      auto adjacent=cell;
+      adjacent[d]+=b[d]>a[d]?1:-1;
+      if(!g.isPeriodic(d) && (adjacent[d]<0 || adjacent[d]>g.Domain().bigEnd(d)))
+        return true; // exterior event already registered
+      next[d]=adjacent[d];
+      if(!wet || !grid.solid(0,adjacent)) continue;
+      if(hit>=0) return false; // unresolved simultaneous wall normals
+      hit=d;
+    }
+    if(hit<0) {
+      if(grid.solid(0,next)) return false; // no unique face at a corner
+      cell=next;
+      continue;
+    }
+    auto& e=out.events[out.count++];
+    e.kind=spray::detail::ParcelEventKind::wall_collision;
+    e.elapsed_time_s=f==1.?t1:t0+f*(t1-t0);
+    e.identity=6+2*hit+unsigned(b[hit]>a[hit]);
+    e.wall_normal[hit]=b[hit]>a[hit]?-1.:1.;
+    e.has_contact_position=true;
+    for(int j=0;j<3;++j) e.contact_position_m[j]=j==hit?planes[j]:a[j]+f*(b[j]-a[j]);
+    return true;
+  }
+}
+
 // Select the same coarse window as the gas boundary, at the first
 // contact point. A tangential trajectory can leave a window within dt.
-class Exterior final : public spray::detail::ParcelEventGeometryProvider {
+class FlightGeometry final : public spray::detail::ParcelEventGeometryProvider {
  public:
-  explicit Exterior(const GasHierarchy& grid): hierarchy(grid) {}
+  FlightGeometry(const GasHierarchy& grid,bool markers): hierarchy(grid),marked(markers) {}
   spray::detail::ParcelEventQueryReport query(
       const spray::SprayParcelState& a,const spray::SprayParcelState& b,
       double t0,double t1,spray::detail::ParcelPass,portable::Revision rev) const noexcept override {
@@ -62,11 +117,13 @@ class Exterior final : public spray::detail::ParcelEventGeometryProvider {
       e.kind=gas_wall(port.kind)?ParcelEventKind::wall_collision:ParcelEventKind::physical_outlet;
       e.wall_normal[d]=high?-1.:1.;
     }
+    if(marked && !internal_contact(hierarchy,a.position_m,b.position_m,t0,t1,out)) return {};
     out.available=true;
     return out;
   }
  private:
   const GasHierarchy& hierarchy;
+  bool marked;
 };
 }
 
@@ -82,6 +139,7 @@ GasHierarchy::Location GasHierarchy::locate(const std::array<double,3>& x,bool i
     }
     const auto all=boxArray(l).intersections(ax::Box(i,i),true,0);
     if(all.empty()) continue;
+    if(!include_upper && solid(l,i)) return {};
     const int b=all.front().first;
     return {l,b,DistributionMap(l)[b],i};
   }
@@ -178,6 +236,26 @@ bool GasHierarchy::land(GasDrop parcel,bool tracked) {
     if(x==hi) x=std::nextafter(hi,lo);
     if(!(x>=lo && x<hi)) return false;
   }
+  // At an exact end-time rebound the half-open box convention can
+  // select the blocked neighbour. Use only the outgoing, wet side.
+  if(tracked && !input.fluid_marker.empty()) {
+    for(int d=0;d<3;++d) {
+      auto& x=p.position_m[d];
+      const double lo=g.ProbLo(d),hi=g.ProbHi(d),dx=g.CellSize(d);
+      const int k=int(std::round((x-lo)/dx));
+      if(x!=lo+k*dx || p.velocity_m_per_s[d]==0.) continue;
+      ax::IntVect right;
+      for(int j=0;j<3;++j) right[j]=int((p.position_m[j]-g.ProbLo(j))/g.CellSize(j));
+      right[d]=k;
+      auto left=right;
+      --left[d];
+      if(solid(0,left)==solid(0,right)) continue;
+      const bool lower=p.velocity_m_per_s[d]<0.;
+      if(solid(0,lower?left:right)) return false;
+      const double eps=4.*std::numeric_limits<double>::epsilon()*(hi-lo);
+      x=lower?((k==0 && g.isPeriodic(d)?hi:x)-eps):x+eps;
+    }
+  }
   flight.parcels.push_back(parcel);
   return true;
 }
@@ -197,9 +275,10 @@ bool GasHierarchy::spray_trial(double dt,std::uint64_t step) {
   }
   const double interval=dt/parts;
   DropResult result{};
-  const Exterior boundary(*this);
+  const bool marked=!input.fluid_marker.empty();
+  const FlightGeometry boundary(*this,marked);
   const bool resolved=input.amr.pressure && input.control.resolve_frequency_hz>0.;
-  if(resolved) result.geometry=&boundary;
+  if(resolved || marked) result.geometry=&boundary;
   for(const auto& p:input.patches)
     if(input.grid.ports[p.side].kind==GasPortKind::no_slip) result.geometry=&boundary;
   result.active.reserve(2);

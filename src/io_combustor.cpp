@@ -716,11 +716,11 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   auto* walls=yyjson_obj_get(root,"internal_walls");
   require(!walls || yyjson_obj_get(root,"obstacles"),"internal_walls requires solid cells");
   if(auto* obstacles=yyjson_obj_get(root,"obstacles")) {
-    require(!yyjson_obj_get(root,"amr") || (!walls && !yyjson_obj_get(root,"spray")),
-            "AMR marker walls require a gas-only case with adiabatic solids");
+    require(!yyjson_obj_get(root,"amr") || !walls,
+            "AMR marker walls require adiabatic solids");
     if(yyjson_obj_get(obstacles,"subcells")) {
-      require(yyjson_obj_get(root,"amr") && s.axes_digest.empty(),
-              "subcells require the CPU AMReX gas solver and uniform spacing");
+      require(yyjson_obj_get(root,"amr") && s.axes_digest.empty() && !yyjson_obj_get(root,"spray"),
+              "subcells require a gas-only CPU AMReX solver and uniform spacing");
       const auto name=string_value(obstacles,"subcells");
       require(name && !name->empty() && name->find('\0')==std::string_view::npos,
               "missing subcell marker file");

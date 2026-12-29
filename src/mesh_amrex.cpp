@@ -25,7 +25,8 @@ bool supported_surface(const GasCase& c) {
 #else
   const bool marked=!c.fluid_marker.empty();
   if(marked && (c.solids.size()!=1 || !c.wall_table.empty() || !c.grid.transport ||
-                 c.amr.thermal_moment || c.amr.pdf.fields || c.amr.spray.vapor>=0)) return false;
+                 c.amr.thermal_moment || c.amr.pdf.fields ||
+                 (c.amr.spray.vapor>=0 && (!c.amr.spray.film || !c.amr.subcells.mixed.empty())))) return false;
   if((!marked && (c.patches.empty() || !c.solids.empty())) || c.control.scheme!=GasScheme::muscl ||
      c.amr.orifice.last || c.amr.kapila || !c.areas.empty()) return false;
   for(bool profile:c.grid.wall_profiles) if(profile) return false;
