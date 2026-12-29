@@ -73,6 +73,40 @@ void geometry(Block& b,int rank,bool curved,double h=1.) {
   });
 }
 
+// A transverse trace changes from clipped to unclipped. It must not
+// switch a well-resolved streamwise slope of another species.
+void target_bounds(const SupersonicGas& gas) {
+  Block b({n,n,n});
+  geometry(b,0,false);
+  const int p=b.index(2,2,2);
+  Y base{},a{.3,.2},lo{.2,.2},hi{.4,.2},south{.3,.16},north{.3,.21};
+  std::vector<GasFace> v(b.wet.size(),state(gas,b.centre[p],base));
+  for (auto& cell:v) cell.fractions={a.data(),2};
+  v[p-1].fractions={lo.data(),2};
+  v[p+1].fractions={hi.data(),2};
+  v[p+b.step(2)].fractions={south.data(),2};
+  v[p+b.step(3)].fractions={north.data(),2};
+  Slope g{};
+  std::array<TraceRange,8> bounds{};
+  Y out{};
+  for (double upper:{.21,.22}) {
+    north[1]=upper;
+    check(gas_slopes(b,p,v.data(),{g.data(),7},bounds.data()),"species bounds");
+    trace_fractions(v[p],{.5,0.,0.},{g.data(),7},{out.data(),2},bounds.data(),1.);
+    check(std::abs(out[0]-.35)<eps && out[1]==.2,"independent transverse trace");
+    trace_fractions(v[p],{0.,.5,0.},{g.data(),7},{out.data(),2},bounds.data(),1.);
+    const double dy=std::min(upper-.2,(upper-.16)*.25);
+    check(std::abs(out[0]-.3)<eps && std::abs(1.-out[0]-out[1]-(.5-dy))<eps,
+          "bounded dependent species");
+  }
+  const int corner=b.index(1,1,1);
+  Y empty{0.,.2};
+  v[corner].fractions={empty.data(),2};
+  check(gas_slopes(b,corner,v.data(),{g.data(),7},bounds.data()),"corner bounds");
+  trace_fractions(v[corner],{.5,0.,0.},{g.data(),7},{out.data(),2},bounds.data(),1.);
+  check(out[0]==0.,"empty species donor");
+}
+
 void limits(const SupersonicGas& gas) {
   Block b({n,n,n});
   geometry(b,0,false);
@@ -257,6 +291,7 @@ int main(int argc,char** argv) {
   SupersonicGas gas;
   check(bool(SupersonicGas::compile(spec,{order,2},gas)),"thermo");
   limits(gas);
+  target_bounds(gas);
   const double a=smooth(gas,1.),b=smooth(gas,.5),c=smooth(gas,.25);
   check(std::abs(a/b-4.)<1.e-9 && std::abs(b/c-4.)<1.e-9,"quadratic trace");
   if (!rank) std::printf("smooth=%.9g,%.9g,%.9g ratios=%.9g,%.9g\n",a,b,c,a/b,b/c);
