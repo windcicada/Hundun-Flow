@@ -571,7 +571,7 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
                 "chemistry=%s transport=%s pdf=%s fields=%d spray=%s geometry=%s\n",
                 device,run.hierarchy->finestLevel()+1,plan.interval,plan.pressure?"gkc":"ssprk3",
                 c.control.scheme==GasScheme::teno?"teno":"muscl",
-                plan.pressure?"projection":c.control.all_speed?"all_speed":"hllc",
+                plan.hybrid?"hybrid":plan.pressure?"projection":c.control.all_speed?"all_speed":"hllc",
                 c.control.wall_flux==GasWallFlux::thermal?"thermal":
                 c.control.wall_flux==GasWallFlux::riemann?"riemann":"mirror",
                 c.names.back().c_str(),plan.kapila?"kapila":plan.thermal_moment?"thermal_moment":"single",

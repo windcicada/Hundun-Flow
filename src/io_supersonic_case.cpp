@@ -261,8 +261,9 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       string_value(root,"solver")!="pressure") || string_value(root,"units")!="SI" ||
      !finite_real(yyjson_obj_get(root,"cfl"),c.control.cfl) ||
      !(c.control.cfl>0. && c.control.cfl<=1.)) return kCase;
-  if((yyjson_obj_get(root,"reconstruction") || yyjson_obj_get(root,"pressure_flux")) &&
-     !yyjson_obj_get(root,"blocks")) return kCase;
+  if(!yyjson_obj_get(root,"blocks") &&
+     (yyjson_obj_get(root,"reconstruction") || (yyjson_obj_get(root,"pressure_flux") &&
+       (string_value(root,"solver")!="pressure" || !yyjson_obj_get(root,"amr"))))) return kCase;
   const auto scheme=string_value(root,"scheme");
   if(string_value(root,"solver")=="pressure") {
     if(yyjson_obj_get(root,"blocks")) {
@@ -273,6 +274,11 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       if(!yyjson_obj_get(root,"amr") || scheme!="muscl" ||
          string_value(root,"time_integrator")!="gkc") return kCase;
       c.amr.pressure=true;
+      if(yyjson_obj_get(root,"pressure_flux")) {
+        if(string_value(root,"pressure_flux")!="hybrid" || yyjson_obj_get(root,"resolve_frequency_hz"))
+          return kCase;
+        c.amr.hybrid=true;
+      }
       c.control.scheme=GasScheme::muscl;
 #else
       return kCase;
@@ -555,6 +561,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       !c.areas.empty() || (!c.solids.empty() && c.fluid_marker.empty()) ||
       yyjson_obj_get(root,"wall_flux") || yyjson_obj_get(root,"spray") ||
       !c.widths.empty() || c.channel.mapped)) return kCase;
+  if(c.amr.hybrid && (c.amr.pdf.fields || c.amr.thermal_moment)) return kCase;
   if(c.amr.pressure && c.control.resolve_frequency_hz>0.) {
     // Open faces still use a wave flux. The closed-gas stage guard has
     // no stability or resolution evidence for them, or for split sources.

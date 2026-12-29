@@ -204,6 +204,7 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
     for(ax::MFIter m(p.base);m.isValid();++m) {
       const auto base=p.base.const_array(m),a=p.field.const_array(m);
       const auto r=p.rows.array(m),u=level.stage(1).array(m);
+      const auto old=input.amr.hybrid?level.stage(2).array(m):ax::Array4<double>{};
       const auto active=l<finestLevel()?leaf.const_array(m):ax::Array4<const int>{};
       ax::Array4<const double> f[3];
       for(int d=0;d<3;++d) f[d]=level.flux[d].const_array(m);
@@ -213,6 +214,7 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
         const double rho=a(i,P::rho),c=a(i,P::sound),pressure=a(i,P::pressure);
         double momentum{},velocity{};
         for(int k=0;k<columns;++k) {
+          if(input.amr.hybrid) old(i,k)=u(i,k);
           if(input.amr.thermal_moment && k==width) continue;
           const double rate=rate_at(g,f,i,k);
           const double next=base(i,k)+h*rate;
@@ -301,7 +303,33 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt) {
   const PressureWindow window{input.control.resolve_frequency_hz};
   pressure_cfl=std::max(pressure_cfl,peak[5]+dt*pressure_rates[3]);
   return std::isfinite(peak[0]) && window.wave_ok(step.peak_cfl) && pressure_cfl<=1. &&
-         (!finestLevel() || average(1));
+         (input.amr.hybrid || !finestLevel() || average(1));
+}
+
+// A scalar upwind row has diagonal 1+h |a|/dx, absent in the frozen
+// acoustic preconditioner. Use the fan bound for the *next guess* only.
+// The spare RK state holds the previous iterate. A converged trial always
+// commits the unrelaxed conservative update, never this intermediate state.
+void GasHierarchy::pressure_guess(double h) {
+  const double courant=h*(pressure_rates[0]+pressure_rates[1]+pressure_rates[2]);
+  const double keep=courant/(1.+courant);
+  for(int l=0;l<=finestLevel();++l) {
+    auto& level=levels[l];
+    auto& p=level.projection;
+    for(ax::MFIter m(p.field);m.isValid();++m) {
+      const auto wet=l<finestLevel()?leaf.const_array(m):ax::Array4<const int>{};
+      const auto r=p.rows.const_array(m);
+      const auto a=p.field.array(m);
+      const auto old=level.stage(2).const_array(m);
+      const auto u=level.stage(1).array(m);
+      for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+        const auto i=it();
+        if((l<finestLevel() && !wet(i)) || !a(i,P::rho)) continue;
+        a(i,P::pressure)-=keep*r(i,P::increment);
+        for(int k=0;k<columns;++k) u(i,k)+=keep*(old(i,k)-u(i,k));
+      }
+    }
+  }
 }
 
 bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
@@ -322,8 +350,11 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
     const auto sweeps=step.pressure_updates,iterations=step.pressure_iterations;
     const auto evaluate=[&]()->Status {
       for(double& x:pressure_rates) x=0.;
+      for(auto& n:fan_counts) n=0;
       // Test the full wave plus diffusion bound on the same decoded
       // traces as the flux. No stage is accepted before the global check.
+      // Restrict the actual next iterate after the wave diagonal update.
+      if(!initial && input.amr.hybrid && finestLevel() && !average(1)) return rejected;
       if(!initial && input.amr.thermal_moment && !input.grid.transport)
         for(int l=0;l<=finestLevel();++l) material_guess(levels[l],width,l<finestLevel()?&leaf:nullptr);
       for(int l=0;l<=finestLevel();++l) fill(l,1,clock.time_s);
@@ -335,7 +366,9 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
       return {};
     };
     const auto result=s?pressure_sweeps(step,rejected,evaluate,[&]()->Status {
-      return pressure_solve(h)?Status{}:rejected;
+      if(!pressure_solve(h)) return rejected;
+      if(input.amr.hybrid) pressure_guess(h);
+      return {};
     }):evaluate();
     if(run.trace && !run.rank)
       std::printf("AMR pressure stage=%u levels=%d accepted=%d updates=%u cg=%u "
@@ -344,6 +377,14 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
                   step.pressure_iterations-iterations,pressure_linear,step.pressure_error,
                   step.predictor_error,step.conserved_error,step.continuity_kg_s);
     if(!result) return false;
+    if(s && input.amr.hybrid && finestLevel() && !average(1)) return false;
+    if(run.trace && input.amr.hybrid) {
+      ax::ParallelDescriptor::ReduceLongSum(fan_counts,4);
+      if(!run.rank) std::printf("AMR hybrid stage=%u direction_cfl=%.9g "
+          "projection=%lld blended=%lld hllc=%lld hlle=%lld\n",s,pressure_cfl,
+          (long long)fan_counts[0],(long long)fan_counts[1],
+          (long long)fan_counts[2],(long long)fan_counts[3]);
+    }
     if(s<2) pressure_base(s+1,dt);
     for(int l=0;l<=finestLevel();++l) integrate(l,clock);
     if(section>=0) crossed+=clock.integral_s()*periodic_rate(section);

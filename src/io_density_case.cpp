@@ -112,6 +112,7 @@ void write_density(const Setup& s,const Path& staging) {
   // Preserve the exact native MUSCL deck, including its restart identity.
   if(s.layer_pressure) {
     out<<R"({"solver":"pressure","units":"SI","scheme":"muscl","time_integrator":"gkc","cfl":0.42)";
+    if(s.layer_hybrid) out<<R"(,"pressure_flux":"hybrid")";
     if(s.layer_frequency_hz>0.) out<<R"(,"resolve_frequency_hz":)"<<s.layer_frequency_hz;
   } else if(s.block_pressure())
     out<<R"({"solver":"pressure","units":"SI","scheme":"pressure_correction","cfl":0.42)";

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "bc_inlet_rows_detail.hpp"
 #include "mesh_amrex_detail.hpp"
+#include "discrete_hybrid_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
@@ -94,6 +95,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   double peak{};
   const PressureWindow window{c.resolve_frequency_hz};
   const bool resolved=input.amr.pressure && window.frequency_hz>0.;
+  const bool check_faces=resolved || input.amr.hybrid;
   if(input.amr.pressure) limits[lev]={};
   pass_counts[lev]={};
   const bool high=c.scheme==GasScheme::teno;
@@ -213,7 +215,23 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         }
         Status status{};
         const bool projected=input.amr.pressure && (!side || wall);
-        if(projected) {
+        const bool blend=input.amr.hybrid && !side;
+        hybrid::Parts parts{};
+        if(blend) {
+          const auto face=level.projection.face[d].const_array(m);
+          const double speed=face(i,LevelProjection::speed);
+          const double p=face(i,LevelProjection::traction);
+          const hybrid::Trace trace{speed,p,speed>=0.?left.density:right.density};
+          // HLLC and projection are two complete fluxes with one weight.
+          // Neither traction nor pressure work is added again below.
+          if(marked || !(p>0.) || !hybrid::flux(gas.thermo(),left,right,normal,trace,false,flux,parts) ||
+             parts.diffusive) {
+            pair={base_l,base_r,0,true};
+            slopes=false;
+            limited=true;
+            status=hybrid::flux(gas.thermo(),base_l,base_r,normal,trace,true,flux,parts);
+          }
+        } else if(projected) {
           const auto face=level.projection.face[d].const_array(m);
           if(resolved)
             pressure_rates[d]=std::max(pressure_rates[d],
@@ -238,6 +256,19 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
             pair={base_l,base_r,0,true};
             slopes=false;
           }
+        }
+        if(input.amr.hybrid && !wall) {
+          double speed=std::max(-flux.left_speed,flux.right_speed);
+          if(blend) {
+            if(parts.wave<1.) {
+              const auto f=level.projection.face[d].const_array(m);
+              speed=std::max(speed,std::abs(f(i,LevelProjection::speed))+
+                                   std::max(left.sound_speed,right.sound_speed));
+            }
+            if(run.trace)
+              ++fan_counts[parts.diffusive?3:parts.wave==1.?2:parts.wave>0.?1:0];
+          }
+          pressure_rates[d]=std::max(pressure_rates[d],speed/g.CellSize(d));
         }
         const bool fallback=flux.fallback!=GasFallback::none;
         const auto accepted=fallback?GasWave::hlle:wave;
@@ -313,10 +344,10 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
     double check[]{peak,double(failure),limits[lev].advection_diffusion,
                    pressure_rates[0],pressure_rates[1],pressure_rates[2],
                    std::max(pressure_rates[3],limits[lev].diffusivity)};
-    ax::ParallelDescriptor::ReduceRealMax(check,resolved?7:2);
+    ax::ParallelDescriptor::ReduceRealMax(check,check_faces?7:2);
     run.step.peak_cfl=std::max(run.step.peak_cfl,clock.dt*check[0]);
     failure=check[1]!=0. || !window.wave_ok(run.step.peak_cfl);
-    if(resolved) {
+    if(check_faces) {
       // Directional maxima across both levels bound mixed coarse/fine
       // stencils, including normal velocity from the pressure correction.
       double actual{};

@@ -325,8 +325,13 @@ void gas_models(Value root,Setup& s) {
   // Cartesian deck carries a separate transport model under pressure.
   auto* p=s.blocks?nullptr:yyjson_obj_get(root,"pressure");
   if(!s.blocks && yyjson_obj_get(root,"amr") && p && yyjson_obj_get(p,"time_integrator")) {
-    require(only_keys(p,{"time_integrator","resolve_frequency_hz"}) &&
+    require(only_keys(p,{"time_integrator","resolve_frequency_hz","flux"}) &&
             string_value(p,"time_integrator")=="gkc","AMR pressure integration requires gkc");
+    if(yyjson_obj_get(p,"flux")) {
+      require(string_value(p,"flux")=="hybrid" && !yyjson_obj_get(p,"resolve_frequency_hz"),
+              "hybrid AMR pressure needs the full wave step limit");
+      s.layer_hybrid=s.layer_pressure;
+    }
     if(yyjson_obj_get(p,"resolve_frequency_hz")) {
       const auto frequency=positive(p,"resolve_frequency_hz");
       if(s.layer_pressure) s.layer_frequency_hz=frequency;

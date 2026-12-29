@@ -291,6 +291,7 @@ class GasHierarchy final : public ax::AmrCore {
   bool pressure_state(bool);
   bool pressure_faces(double,bool);
   bool pressure_solve(double);
+  void pressure_guess(double);
   bool pressure_trial(unsigned,double);
   void pressure_halo(int,int);
   void pressure_action(double);
@@ -299,6 +300,7 @@ class GasHierarchy final : public ax::AmrCore {
   double pressure_linear{};
   // True wave and residual transport remain separate at every stage.
   double pressure_cfl{},pressure_rates[4]{};
+  ax::Long fan_counts[4]{};
   bool coupled_stage(unsigned,GasStage);
   void stream_totals(const ax::Array4<double>&,const ax::IntVect&) const;
   bool stream_state(const ax::Array4<const double>&,const ax::IntVect&,

@@ -466,7 +466,11 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 ### 同步层级上的守恒压力推进
 
-CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"pressure","scheme":"muscl","time_integrator":"gkc"` 和 `amr`。这是可选试验路径。网格为等距直角网格，支持完整平面对齐的粗细子面，两层共用一个时间步。暂不支持切割几何或与激波通量自动混合。密度基显式继续使用原入口。
+CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"pressure","scheme":"muscl","time_integrator":"gkc"` 和 `amr`。这是可选试验路径。网格为等距直角网格，支持完整平面对齐的粗细子面，两层共用一个时间步。暂不支持切割几何。密度基显式继续使用原入口。
+
+层级压力的默认内面采用投影。对跨声速流动可在工程输入中选择 `"pressure":{"time_integrator":"gkc","flux":"hybrid"}`，原生输入对应 `"pressure_flux":"hybrid"`。这项试验选项按面法向马赫数、压缩速度和压差在投影与 HLLC 整份通量间过渡。星区失败时用两侧格心重算 HLLE。物理开口、静壁和扩散沿用原处理。实际波速参与步长及试算检查，不与 `resolve_frequency_hz` 同用。波速对角项只修正下一轮预测，不改变收敛门槛。各层输出的 `--trace-stages` 中 `AMR hybrid` 汇总每级最后一次内面求值次数，含粗层随后被细面覆盖的工作量。避免将这个计数当作复合域独立面数。当前不支持与热力学矩、随机场联用。实算范围为无反应单组分气相。
+
+[移动激波算例](../tests/integration/combustor_amr_shock.py)使用氩气和 2:1 局部加密。运行 `python3 tests/integration/combustor_amr_shock.py shock /path/to/h2o2.yaml` 得到三个输入目录和时间步上限。用相同的上限分别运行 64 步，每 32 步写出一次，并用同一脚本的 `check` 子命令读取各输出目录。核对时使用非重叠叶格体积和相同物理终点。
 
 三个级使用[同一隐式表](#block-gkc)。压力未知量只覆盖气相叶格。紧致面压力响应消去粗细面上的线性切向压差，线性系统用体积行和预条件共轭梯度。最终验收还要检查真实气体状态方程、速度和守恒量。每次试算从本级固定基态出发，按面积限制细面真实通量，压力功由各子面单独计算。接受后不再重复做同一界面的步末回补。完整声速仍进入限步。`pressure.csv` 记录非线性迭代次数、CG 真残差、末次离散连续性缺陷和声学 CFL。重启使用本模式的原生档。
 
