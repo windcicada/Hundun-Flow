@@ -468,7 +468,7 @@ CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"press
 
 两种 CPU 求解器共用[工程输入的 `pdf`](#block-pdf)。指定 `amr` 后，准备器将其写入原生 `amr.pdf`。反应流需配置输运。TCR 根模型使用 `"model":"reactant_root_v1"`，给定 `initial_branch` 与 `weak_kg_m3_s`，分层路径可取 `"c_phi":"dynamic"`。`amr.adapt.max_fuel_variance_loss` 可限制粗化时损失的燃料质量分数方差。`pdf.csv` 分开记录输运、随机扰动及混合后的质量加权方差积分，`pdf_projection.csv` 记录有界化，`pdf_remap.csv` 对读网格变化前后的统计量。带 `--solver pressure --pdf` 的 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 使用四个随机场和 Vreman，检验重新划分后的分支历史与恢复。
 
-两端可选 `amr.thermal_moment=true`，与随机场联用时限等质量四场，目前不支持同时打开液滴。工程和原生输入使用同一键。总能密度始终包含有符号未解析能量 `C`。载体热力学视图扣除 `C`，单个样本只扣四场仍未表示的共同部分 `B`。流流面采用本级投影体积流率，开口保留物质来源。每个隐式级按同一时权构造纯物质搬运量。扩散与对流同时存在时，以实际组分查热表，按各物种相对闭合种的气体常数差和焓差处理有符号的输运增量。无黏迭代仅在 `ρ−ρY` 与本级基值对应的浮点数完全相同时沿用基值预测，最终分密度仍由全量面通量给出。本选项仍使用完整波速限制。
+两端可选 `amr.thermal_moment=true`，与随机场联用时限等质量四场，目前不支持同时打开液滴。工程和原生输入使用同一键。总能密度始终包含有符号未解析能量 `C`。载体热力学视图扣除 `C`，单个样本只扣四场仍未表示的共同部分 `B`。压力投影在每次校正时按有符号的面体积流率重选材料供体。仅当实际供体的材料重构失败时，才由这项限制触发降阶。压力梯度、扩散和接触判别仍读两侧，密度基波扇仍检查两股物质通量。开口保留物质来源。每个隐式级按同一时权构造纯物质搬运量。扩散与对流同时存在时，以实际组分查热表，按各物种相对闭合种的气体常数差和焓差处理有符号的输运增量。无黏迭代仅在 `ρ−ρY` 与本级基值对应的浮点数完全相同时沿用基值预测，最终分密度仍由全量面通量给出。本选项仍使用完整波速限制。
 
 可对 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 同时传 `--solver pressure --pdf --thermal`。独立异温接触使用 [combustor_amr_pressure.py](../tests/integration/combustor_amr_pressure.py) 的 `generate WORK --contact TABLE` 与 `check WORK --contact TABLE`，TABLE 为七组分 NASA7 文件。生成后以 4 进程运行 `hundun run WORK/contact --output WORK/contact-out --steps 24 --max-dt 1.1111111111111112e-5 --diagnostics-interval 1 --restart-interval 24 --output-interval 24`。两个等压界面起点与粗细层界重合，验收包含独立分段热表反演和两股流内能检验。
 

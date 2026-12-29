@@ -84,6 +84,10 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
         full = table(live / "pressure.csv")
         assert len(full) == 8 and full[4:] == table(resumed / "pressure.csv")
         assert all(float(row["eos_relative"]) <= 2.e-12 for row in full)
+        if thermal and pdf:
+            # At regrid the unused material trace alternated between feasible
+            # and infeasible, changing the upwind energy flux every sweep.
+            assert all(int(row["halvings"]) == 0 for row in full[4:])
         assert all(abs(float(row["error"])) < 1.e-15 for row in table(live / "balance.csv"))
         assert sum(int(row["active_half_steps"]) for row in table(live / "chemistry.csv")) > 0
     first = table(live / "regrid.csv")

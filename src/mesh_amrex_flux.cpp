@@ -193,11 +193,19 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           const GasFace line[]{before,base_l,base_r,after};
           const GasStencil stencil{{line,4},1,unsigned(d),g.CellSize(d),nullptr,c.limiter_length};
           pair=gas_traces(gas,stencil,{scratch.data(),ns},{ns?scratch.data()+ns:nullptr,ns});
-          if(!side && (multi_material || !bounds.empty()) && !pair.first_order &&
-             (!material_trace(view,i-e,d,1,pair.left,{scratch.data(),ns},energy_range[0]) ||
-              !material_trace(view,i,d,-1,pair.right,{scratch.data()+ns,ns},energy_range[1]))) {
-            pair={base_l,base_r,0,true};
-            limited=true;
+          if(!side && (multi_material || !bounds.empty()) && !pair.first_order) {
+            // A projected volume flux already selects one donor. Do not let
+            // the unused trace switch its order between pressure iterates.
+            // A Riemann fan can carry both materials even at zero net mass.
+            const bool projection=input.amr.pressure;
+            const double speed=projection?level.projection.face[d].const_array(m)(i,LevelProjection::speed):0.;
+            if(((!projection || speed>0.) &&
+                !material_trace(view,i-e,d,1,pair.left,{scratch.data(),ns},energy_range[0])) ||
+               ((!projection || speed<0.) &&
+                !material_trace(view,i,d,-1,pair.right,{scratch.data()+ns,ns},energy_range[1]))) {
+              pair={base_l,base_r,0,true};
+              limited=true;
+            }
           }
           left=pair.left;
           right=pair.right;
