@@ -374,7 +374,11 @@ class GasHierarchy final : public ax::AmrCore {
   std::vector<std::uint16_t> labels;
   std::array<bool,6> perforated{};
   std::array<std::vector<GasPort>,6> section_ports;
-  void local_ports(int lev,const ax::Box& region,GasGrid&);
+  bool local_ports(int lev,const ax::Box& region,GasGrid&);
+  bool orient_port(int lev,unsigned side,ax::IntVect i,GasPort& port) const;
+  std::vector<double> torque;
+  void angular_rate(int lev,unsigned side,ax::IntVect i,std::size_t patch,Real3 inward);
+  void report_swirl(std::uint64_t index);
   void wall_balance(int lev,GasStage);
   void surface(unsigned group,int side,double area_time,const ax::Array4<const double>&,
                const ax::IntVect&,bool wall);

@@ -104,6 +104,8 @@ GasHierarchy::GasHierarchy(GasRun& r)
     perforated[p.side]=true;
     face_pressure=true;
   }
+  if(run.trace) for(const auto& p:input.patches)
+    if(p.swirl) {torque.resize(input.patches.size());break;}
   if(input.amr.pdf.fields) {
     pdf.allocate(input.amr.pdf,width);
     if(input.amr.hybrid) opposite.resize(pdf.increment.size());
@@ -381,6 +383,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     step.wall_impulse_x=0.;
 #ifndef AMREX_USE_GPU
     double crossed{};
+    std::fill(torque.begin(),torque.end(),0.);
     plate_change={};
     transport[0]=transport[1]={};
     counts[0]=counts[1]={};
@@ -491,6 +494,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
         return status;
       }
 #ifndef AMREX_USE_GPU
+      if(!torque.empty()) report_swirl(index);
       if(reacting) assign_reactors(previous_layout!=revision);
       if(input.amr.spray.vapor>=0) std::swap(spray,flight);
       if(input.amr.pdf.coast) input.amr.pdf.stream=pdf.next;

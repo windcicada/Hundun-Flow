@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "bc_inlet_rows_detail.hpp"
 #include "mesh_amrex_detail.hpp"
 #include "discrete_hybrid_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
@@ -30,20 +29,6 @@ void projected_flux(const ax::Array4<const double>& f,ax::IntVect i,int d,
   for(std::size_t k=0;k<out.species.size;++k) out.species.data[k]=m*q.fractions.data[k];
 }
 } // namespace
-
-// Use the same physical owner for both the exterior state and its flux.
-const GasPort& GasHierarchy::external_port(int lev,unsigned side,ax::IntVect cell) const {
-  if(!input.patches.empty()) {
-    const int u=side<2?1:0,v=side<4?2:1;
-    if(lev) cell.coarsen(refRatio(0));
-    for(const auto& p:input.patches)
-      if(p.side==side && cell[0]>=p.lower.x && cell[0]<p.upper.x &&
-         cell[1]>=p.lower.y && cell[1]<p.upper.y &&
-         cell[2]>=p.lower.z && cell[2]<p.upper.z &&
-         (p.rows.empty() || inlet_contains(p.rows,cell[u],cell[v]))) return p.port;
-  }
-  return input.grid.ports[side];
-}
 
 FaceWeights face_weights(const GasFace& a,const GasFace& b,int d,GasWave wave,const GasFlux& f) {
   // Use exactly the final fan, including HLLE after a failed star.
@@ -166,6 +151,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         // No diffusion is prescribed at an open plane. Use the very same
         // stage flux for the conservative update, restriction and diagnostics.
         if(resolved && outer && !wall) continue;
+        if(outer && !orient_port(lev,boundary,side>0?i-e:i,port)) {failure=1;break;}
         auto origin=PortMaterial::interior;
         if(side) {
           const auto inside=side<0?right:left;
@@ -584,6 +570,9 @@ void GasHierarchy::integrate(int lev,GasStage clock) {
             const unsigned dir=2*d+(side>0);
             const auto patch=external_port(lev,dir,i).patch_id;
             const double weight=clock.quadrature*area;
+            if(patch && !torque.empty())
+              angular_rate(lev,dir,i,patch,{-side*weight*a(it(),1),-side*weight*a(it(),2),
+                                             -side*weight*a(it(),3)});
             const auto port=patch?5+patch:dir;
             run.step.ports[port].add(weight,-side*weight*a(it(),0));
             auto* row=run.step.port_exchange.row(port);

@@ -152,8 +152,10 @@ bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Ind
   // A projected trace is defined only on the wet part of the opening.
   // Keep dry faces out of both the impedance and the step restriction.
   if(solid(l,i)) return true;
-  const auto& port=external_port(l,2*d+(side>0),i);
+  const unsigned boundary=2*d+(side>0);
+  auto port=external_port(l,boundary,i);
   if(gas_wall(port.kind)) return true;
+  if(!orient_port(l,boundary,i,port)) return false;
   const auto ns=std::size_t(width-5);
   const auto data=level.stage(pass==PressurePass::endpoint?3:estimate?0:1).const_array(m);
   const auto a=level.projection.field.const_array(m);

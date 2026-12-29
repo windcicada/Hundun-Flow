@@ -45,6 +45,19 @@ inline bool swirl_direction(Real3 n, Real3 axis, Real3 r, double k, Real3& out) 
   return true;
 }
 
+// Radius lives in the physical face. The two coordinates are (y,z),
+// (x,z) or (x,y) according to the normal axis.
+inline Real3 inlet_radius(const InletSwirl& law, unsigned face, double u, double v) noexcept {
+  const double first = u - law.center_m[0], second = v - law.center_m[1];
+  return {face < 2 ? 0. : first, face < 2 ? first : face < 4 ? 0. : second,
+          face < 4 ? second : 0.};
+}
+
+inline bool inlet_direction(const InletSwirl& law, unsigned face, Real3 radius, Real3& out) noexcept {
+  const auto n = inlet_normal(face);
+  return swirl_direction(n,n,radius,law.tangential_to_normal/law.radius_m,out);
+}
+
 // Only direction depends on position. The local pressure closure supplies
 // rho and U_n = G/rho. Tangential speed at r=R is ratio * U_n.
 // Evaluate once per owned open face with global, nonuniform coordinates.
@@ -54,13 +67,6 @@ inline bool inlet_direction(const InletSwirl& law, const CartesianGeometryPlan& 
   const auto b = (face < 4 ? grid.z() : grid.y()).centres();
   if (face >= 6 || u < 0 || v < 0 || std::size_t(u) >= a.size || std::size_t(v) >= b.size)
     return false;
-  const double first = a.data[u] - law.center_m[0];
-  const double second = b.data[v] - law.center_m[1];
-  const double k = law.tangential_to_normal / law.radius_m;
-  const auto n = inlet_normal(face);
-  // n cross r. For a y-normal face the two tangents are x and z.
-  const Real3 r{face < 2 ? 0. : first, face < 2 ? first : face < 4 ? 0. : second,
-                face < 4 ? second : 0.};
-  return swirl_direction(n,n,r,k,out);
+  return inlet_direction(law,face,inlet_radius(law,face,a.data[u],b.data[v]),out);
 }
 }  // namespace hundun::detail

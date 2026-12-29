@@ -1,8 +1,59 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_detail.hpp"
 #include "mesh_mask_detail.hpp"
+#include "bc_inlet_rows_detail.hpp"
+#include "bc_swirl_detail.hpp"
+
+#include <AMReX_ParallelDescriptor.H>
+#include <cstdio>
 
 namespace hundun::detail {
+
+// Use the same physical owner for both the exterior state and its flux.
+const GasPort& GasHierarchy::external_port(int lev,unsigned side,ax::IntVect cell) const {
+  if(!input.patches.empty()) {
+    const int u=side<2?1:0,v=side<4?2:1;
+    if(lev) cell.coarsen(refRatio(0));
+    for(const auto& p:input.patches)
+      if(p.side==side && cell[0]>=p.lower.x && cell[0]<p.upper.x &&
+         cell[1]>=p.lower.y && cell[1]<p.upper.y &&
+         cell[2]>=p.lower.z && cell[2]<p.upper.z &&
+         (p.rows.empty() || inlet_contains(p.rows,cell[u],cell[v]))) return p.port;
+  }
+  return input.grid.ports[side];
+}
+
+// Select material and rate on the parent marker, but sample the direction
+// at the centre of the current face. Children of a patch have distinct radii.
+namespace {
+Real3 radius(const ax::Geometry& g,const InletSwirl& law,unsigned side,ax::IntVect i) {
+  const auto position=[&](int d) {return g.ProbLo(d)+(i[d]+.5)*g.CellSize(d);};
+  return inlet_radius(law,side,position(side<2?1:0),position(side<4?2:1));
+}
+}
+
+bool GasHierarchy::orient_port(int lev,unsigned side,ax::IntVect i,GasPort& port) const {
+  if(!port.patch_id) return true;
+  const auto& law=input.patches[port.patch_id-1].swirl;
+  return !law || inlet_direction(*law,side,radius(Geom(lev),*law,side,i),port.direction);
+}
+
+// The accepted inward momentum already contains the RK quadrature and
+// the physical area. Its normal pressure force has zero axial moment.
+void GasHierarchy::angular_rate(int lev,unsigned side,ax::IntVect i,std::size_t patch,Real3 f) {
+  const auto& law=input.patches[patch-1].swirl;
+  if(!law) return;
+  const auto r=radius(Geom(lev),*law,side,i);
+  const auto n=inlet_normal(side);
+  torque[patch-1]+=n.x*(r.y*f.z-r.z*f.y)+n.y*(r.z*f.x-r.x*f.z)+n.z*(r.x*f.y-r.y*f.x);
+}
+
+void GasHierarchy::report_swirl(std::uint64_t index) {
+  ax::ParallelDescriptor::ReduceRealSum(torque.data(),int(torque.size()));
+  if(!run.rank) for(std::size_t j=0;j<torque.size();++j) if(input.patches[j].swirl)
+    std::printf("AMR swirl step=%llu patch=%zu axial_moment_N_m=%.17g\n",
+                static_cast<unsigned long long>(index),j+1,torque[j]);
+}
 
 // Covered mixed parents never provide interpolation through the wall.
 // Resolve the children in the periodic image of the original fine cell.
@@ -41,7 +92,7 @@ bool GasHierarchy::protect_wall(const ax::IntVect& i) const noexcept {
 
 // Include the transverse halo. A boundary gradient in a neighboring
 // block must see the same aperture as its owned Riemann problem.
-void GasHierarchy::local_ports(int lev,const ax::Box& region,GasGrid& grid) {
+bool GasHierarchy::local_ports(int lev,const ax::Box& region,GasGrid& grid) {
   const auto& g=Geom(lev);
   for(unsigned side=0;side<6;++side) {
     if(!perforated[side]) continue;
@@ -60,10 +111,13 @@ void GasHierarchy::local_ports(int lev,const ax::Box& region,GasGrid& grid) {
         const auto n=g.Domain().length(k);
         i[k]=(i[k]%n+n)%n;
       }
-      ports[row++]=external_port(lev,side,i);
+      auto& port=ports[row++];
+      port=external_port(lev,side,i);
+      if(!orient_port(lev,side,i,port)) return false;
     }
     grid.patches[side]={ports.data(),ports.size()};
   }
+  return true;
 }
 
 // The positive normal points out of the gas. Pressure precedes the

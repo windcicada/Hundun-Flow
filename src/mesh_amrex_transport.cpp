@@ -224,7 +224,7 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   }
   grid.cells=view.extent;
   grid.spacing=view.spacing;
-  if(face_pressure) local_ports(lev,region,grid);
+  if(face_pressure && !local_ports(lev,region,grid)) return false;
   auto* tr=input.grid.transport;
   if(!tr) return true;
   grid.transport=tr;

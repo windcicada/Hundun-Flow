@@ -324,7 +324,7 @@ bool gas_ports(Value root,GasCase& c) {
              : !object_has_exact_keys(spec,{"side","lo_m","hi_m","condition"})) return false;
     if(g.boundary[d]==GasBoundary::periodic || g.ports[side].wall_law!=GasWallLaw::resolved ||
        (g.wall_profiles[side] && !gas_wall(p.port.kind))) return false;
-    if(swirl && (yyjson_obj_get(root,"amr") || p.port.kind!=GasPortKind::mass_flux_inlet ||
+    if(swirl && (p.port.kind!=GasPortKind::mass_flux_inlet ||
                  !axial_inlet(side,p.port.direction) ||
                  !parse_swirl(swirl,p.swirl.emplace()))) return false;
     p.upper=n;
