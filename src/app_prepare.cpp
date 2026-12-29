@@ -63,8 +63,11 @@ void write_common(const Setup& s,const Path& staging) {
   else meta<<"null";
   if(!s.sampling.empty()) meta<<R"(,"sampling":)"<<s.sampling;
   if(!s.pdf.empty()) meta<<R"(,"pdf":)"<<s.pdf;
-  if(s.gas.mixing_c_z)
-    meta<<R"(,"reactor":"constant_volume","mixing":{"c_z":)"<<*s.gas.mixing_c_z<<'}';
+  if(s.gas.mixing_c_z) {
+    meta<<R"(,"reactor":"constant_volume","mixing":{"c_z":)"<<*s.gas.mixing_c_z;
+    if(s.gas.max_mixing_step_s) meta<<R"(,"max_mixing_step_s":)"<<s.gas.max_mixing_step_s;
+    meta<<'}';
+  }
   if(s.teno()) meta<<R"(,"density":{"scheme":"teno","solver":"supersonic"})";
   if(s.layer_pressure) {
     meta<<R"(,"pressure":{"scheme":"muscl","time_integrator":"gkc")";

@@ -298,7 +298,7 @@ void gas_models(Value root,Setup& s) {
   m.reactor=s.enthalpy_state() ? GasModels::Reactor::finite_rate_mean :
                               GasModels::Reactor::constant_volume;
   if(auto* c=yyjson_obj_get(root,"chemistry")) {
-    require(only_keys(c,{"model","c_z","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
+    require(only_keys(c,{"model","c_z","max_mixing_step_s","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
             yyjson_obj_size(c)>0,"invalid chemistry controls");
     if(yyjson_obj_get(c,"model")) {
       const auto model=label(c,"model");
@@ -311,6 +311,10 @@ void gas_models(Value root,Setup& s) {
       if(model=="none") m.reactor=GasModels::Reactor::none;
     }
     require(m.mixing_c_z || !yyjson_obj_get(c,"c_z"),"c_z requires pasr_algebraic_v1");
+    if(yyjson_obj_get(c,"max_mixing_step_s")) {
+      require(m.mixing_c_z.has_value(),"max_mixing_step_s requires pasr_algebraic_v1");
+      m.max_mixing_step_s=positive(c,"max_mixing_step_s");
+    }
     auto& ctl=m.integration;
     if(yyjson_obj_get(c,"relative_tolerance")) ctl.relative=positive(c,"relative_tolerance");
     if(yyjson_obj_get(c,"absolute_tolerance")) ctl.absolute=positive(c,"absolute_tolerance");

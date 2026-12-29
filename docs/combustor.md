@@ -231,7 +231,9 @@ python3 tests/integration/combustor_jet.py /path/to/hundun jet-work /path/to/h2o
 
 这里的 `c_z` 是正的无量纲输入参数。它和常数施密特数或混合平均分子扩散配合使用。每个反应半步按当前状态求混合时间 $C_z V^{2/3}/[2(D+\nu_t/Sc_t)]$，混合平均时 $D=\sum_k Y_k D_k$。有 LES 时用该半步的速度梯度求涡黏度。化学时间为净消耗组分的分密度之和与对应消耗率之和的比值。比例 $\kappa=\tau_{chem}/(\tau_{chem}+\tau_{mix})$ 调节完整定容积分得到的组分增量。质量、动量和总能保持不变，两个端态分别检验元素、组分及热力学状态。初始净源全零的单元直接保留原状态。
 
-`chemistry.csv` 中 `complete_heat_estimate_J` 和 `heat_estimate_J` 分别按完整增量与实际增量、半步初始物种焓计算，负号表示净吸热。两者都不另加到总能。`sampled_mass_kg` 和 `reacting_mass_kg` 对非零源的两次半步分别累加质量和比例加权质量，不能当作一次库存。VisIt 的 `FiniteRateHeatReleaseRate`、`PaSRFraction` 和 `HeatReleaseRate` 给出输出时刻的完整速率热率、比例和乘积。温区外或全部源恰为零时三者记零。用[同格热场示例](../tests/integration/combustor_block_field.py)生成的 `pasr.json` 可对读两种求解器。
+当流动大步跨过反应比例的快速变化时，可在 `chemistry` 中同时给出 `"model":"pasr_algebraic_v1"`、`"c_z":1.0` 和 `"max_mixing_step_s":3.3333333333333334e-8`。最后一项是可选的正数，单位 s。省略时沿用每个化学半步一次更新。指定后，按上限将每个化学半步均分，每段重算分子扩散、化学时间和反应比例，并检验定容端点和回混端点。段间保持体积、密度、动量、总能与本半步的涡黏度，流动方程与网格时钟不随之推进。CVODE 内部步长仍按积分容差控制。此选项随原生输入绑定，继续原档时保持不变。可用 [三孔口示例](../tests/integration/combustor_apertures.py) 的 `--modes pressure_amr_pasr --mixing-step 3.3333333333333334e-8` 核查。
+
+`chemistry.csv` 中 `complete_heat_estimate_J` 和 `heat_estimate_J` 分别按完整增量与实际增量、半步初始物种焓计算，负号表示净吸热。两者都不另加到总能。若指定上限，则按各段起始焓和实际分段增量累加热量估计。`sampled_mass_kg` 和 `reacting_mass_kg` 对非零源的两次半步分别累加质量和比例加权质量，每个半步内分段时按持续时间加权。`active_half_steps` 仍按物理半步计数。VisIt 的 `FiniteRateHeatReleaseRate`、`PaSRFraction` 和 `HeatReleaseRate` 给出输出时刻的完整速率热率、比例和乘积。温区外或全部源恰为零时三者记零。用[同格热场示例](../tests/integration/combustor_block_field.py)生成的 `pasr.json` 可对读两种求解器。
 
 分层算例按本层实际叶格体积求混合时间。第一个化学半步复用步首的黏度，第二个半步按输运和喷雾交换后的速度梯度重算。重划后重新计算各叶格的涡黏度，写入绘图文件的 `eddy_viscosity_Pa_s`。网格中的状态、分区和历史仍按原生档恢复。此组合适用于单温直角气体。Vreman 可与 TAB 喷雾或二值气固标记分别联用。后者只在流体叶格计算化学源，读回时 `eddy_viscosity_Pa_s` 与 `fluid_volume_fraction` 分列。可用 [三孔口示例](../tests/integration/combustor_apertures.py) 的 `--modes pressure_amr_pasr` 检查两次采样质量。独立子格几何、内置孔板、随机场与热力学矩暂不接 PaSR。
 

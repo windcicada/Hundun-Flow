@@ -20,7 +20,7 @@ class GasReaction {
  public:
   static constexpr double minimum_k=600., maximum_k=3200.;
   Status prepare(const GasMechanism& model,GasTolerances controls,
-                 std::optional<double> mixing=std::nullopt);
+                 std::optional<double> mixing=std::nullopt,double max_mixing_step_s=0.);
   bool pasr() const noexcept { return mixing_.has_value(); }
   double coefficient() const noexcept { return mixing_.value_or(0.); }
   Status integrate(const SupersonicGas& gas,const GasGrid& grid,const GasConserved* source,
@@ -33,6 +33,7 @@ class GasReaction {
 
  private:
   std::optional<double> mixing_;
+  double max_mixing_step_s_{};
   struct Reactor;
   std::shared_ptr<Reactor> reactor_;
 };

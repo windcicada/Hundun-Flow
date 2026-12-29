@@ -41,7 +41,8 @@ def check_reactor(deck, meta):
     chemical = deck.get("chemistry", {})
     if chemical.get("model") == model or meta.get("chemistry") == model:
         if (chemical.get("model") != meta.get("chemistry") or meta.get("reactor") != "constant_volume" or
-                not chemical.get("c_z", 0) > 0 or chemical["c_z"] != meta.get("mixing", {}).get("c_z")):
+                not chemical.get("c_z", 0) > 0 or chemical["c_z"] != meta.get("mixing", {}).get("c_z") or
+                chemical.get("max_mixing_step_s") != meta.get("mixing", {}).get("max_mixing_step_s")):
             raise ValueError("PaSR closure mismatch")
 
 

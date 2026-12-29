@@ -101,7 +101,7 @@ Status chemistry(Value obj,GasCase& c,bool mixing_supported) {
     return {};
   }
   if(c.phase.empty() || c.control.scheme==GasScheme::sharp ||
-     !gas_keys(obj,{"model","rtol","atol","max_steps","rates","c_z"})) return kCase;
+     !gas_keys(obj,{"model","rtol","atol","max_steps","rates","c_z","max_mixing_step_s"})) return kCase;
   std::optional<double> mixing;
   if(string_value(obj,"model")=="pasr_algebraic_v1") {
     double coefficient{};
@@ -112,6 +112,9 @@ Status chemistry(Value obj,GasCase& c,bool mixing_supported) {
   if(yyjson_obj_get(obj,"rates") && string_value(obj,"rates")!="auto" &&
       string_value(obj,"rates")!="direct") return kCase;
   c.rates=string_value(obj,"rates").value_or("auto");
+  double interval{};
+  if(auto* value=yyjson_obj_get(obj,"max_mixing_step_s"))
+    if(!mixing || !finite_real(value,interval) || !(interval>0.)) return kCase;
   GasTolerances ctl;
   auto* r=yyjson_obj_get(obj,"rtol");
   auto* a=yyjson_obj_get(obj,"atol");
@@ -120,7 +123,7 @@ Status chemistry(Value obj,GasCase& c,bool mixing_supported) {
      (m && (!yyjson_is_uint(m) || yyjson_get_uint(m)>INT_MAX))) return kCase;
   if(m) ctl.steps=int(yyjson_get_uint(m));
   c.grid.reaction=&c.reaction;
-  return c.reaction.prepare(c.mechanism,ctl,mixing);
+  return c.reaction.prepare(c.mechanism,ctl,mixing,interval);
 }
 
 bool species_scales(Value obj,GasCase& c) {

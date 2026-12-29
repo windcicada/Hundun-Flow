@@ -159,6 +159,7 @@ struct GasModels {
 
   Reactor reactor{Reactor::none};
   std::optional<double> mixing_c_z;
+  double max_mixing_step_s{};
   GasTolerances integration;
   std::string transport{"mixture"};
   Diffusion diffusion{Diffusion::mixture_averaged};

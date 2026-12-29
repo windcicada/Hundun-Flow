@@ -11,7 +11,7 @@ from combustor_adapt import table
 from combustor_mask_amr import channel
 
 
-def setup(work, solver="density", refine=False, reacting=False):
+def setup(work, solver="density", refine=False, reacting=False, mixing_step=None):
     channel(work)
     deck = json.loads((work / "setup.json").read_text())
     deck["solver"] = solver
@@ -24,6 +24,8 @@ def setup(work, solver="density", refine=False, reacting=False):
     if reacting:
         deck["turbulence"] = dict(model="vreman")
         deck["chemistry"] = dict(model="pasr_algebraic_v1", c_z=1.)
+        if mixing_step is not None:
+            deck["chemistry"]["max_mixing_step_s"] = mixing_step
         deck["streams"]["premix"]["composition"]["H"] = .0004
     deck["run"].update(output="../run", steps=2, restart_interval=1 if reacting else 2, output_interval=1 if reacting else 2,
                        max_dt=2.e-7 if staged else 4.e-8)
@@ -49,6 +51,10 @@ def check(work):
     setup_data = json.loads((work / "setup.json").read_text())
     staged = meta["solver"] == "pressure" and "amr" in setup_data
     if setup_data.get("chemistry", {}).get("model") == "pasr_algebraic_v1":
+        interval = setup_data["chemistry"].get("max_mixing_step_s")
+        assert meta["mixing"].get("max_mixing_step_s") == interval
+        native = json.loads((work / "case/supersonic.json").read_text())
+        assert native["chemistry"].get("max_mixing_step_s") == interval
         mass = [r for r in table(work / "run/balance.csv") if r["quantity"] == "mass"]
         chem = table(work / "run/chemistry.csv")
         assert len(chem) == len(mass) == 2
@@ -86,14 +92,14 @@ def check(work):
     print(meta["solver"], "verified three feed windows and a stationary adiabatic background")
 
 
-def run(exe, work, mechanism, launcher, modes):
+def run(exe, work, mechanism, launcher, modes, mixing_step=None):
     work.mkdir()
     for mode in modes:
         root = work / mode
         root.mkdir()
         shutil.copyfile(mechanism, root / "hydrogen.yaml")
         setup(root, "pressure" if mode.startswith("pressure") else "density",
-              "amr" in mode, mode == "pressure_amr_pasr")
+              "amr" in mode, mode == "pressure_amr_pasr", mixing_step)
         with (root / "direct.log").open("w") as log:
             subprocess.run([launcher, "-n", "2", str(exe), "start", "setup.json", "--case", "case"],
                            cwd=root, check=True, stdout=log, stderr=subprocess.STDOUT)
@@ -108,5 +114,8 @@ if __name__ == "__main__":
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--modes", nargs="+", choices=("pressure", "density", "amr", "pressure_amr", "pressure_amr_pasr"),
                         default=("pressure", "density"))
+    parser.add_argument("--mixing-step", type=float, help="maximum PaSR update interval in seconds")
     args = parser.parse_args()
-    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.modes)
+    if args.mixing_step is not None and "pressure_amr_pasr" not in args.modes:
+        parser.error("--mixing-step needs --modes pressure_amr_pasr")
+    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.modes, args.mixing_step)
