@@ -294,8 +294,9 @@ class GasHierarchy final : public ax::AmrCore {
   bool pressure_transport(double,int,double&);
   bool pressure_state(bool,double,double);
   bool opening_bound(double&,double&);
-  bool pressure_opening(int,const ax::MFIter&,int,int,ax::IntVect,double,bool estimate=false);
-  bool pressure_faces(double,bool);
+  enum class PressurePass { estimate, first, repeat, product };
+  bool pressure_opening(int,const ax::MFIter&,int,int,ax::IntVect,double,PressurePass);
+  bool pressure_faces(double,PressurePass);
   bool pressure_solve(double);
   void pressure_guess(double);
   bool pressure_trial(unsigned,double,double);
@@ -305,7 +306,7 @@ class GasHierarchy final : public ax::AmrCore {
   void match_fluxes();
   double pressure_linear{};
   // True wave and residual transport remain separate at every stage.
-  double pressure_cfl{},pressure_rates[4]{},opening_wave{};
+  double pressure_cfl{},pressure_rates[4]{},opening_wave{},opening_gap{};
   double fan_weight{};
   ax::Long fan_counts[5]{};
   bool coupled_stage(unsigned,GasStage);

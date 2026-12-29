@@ -125,7 +125,7 @@ bool GasHierarchy::opening_bound(double& wave,double& transport) {
           plane.setSmall(d,index);
           plane.setBig(d,index);
           for(ax::BoxIterator it(plane);it.ok();++it)
-            if(!pressure_opening(l,m,d,side,it(),0.,true))
+            if(!pressure_opening(l,m,d,side,it(),0.,PressurePass::estimate))
               opening_wave=std::numeric_limits<double>::infinity();
         }
       }
@@ -141,10 +141,11 @@ bool GasHierarchy::opening_bound(double& wave,double& transport) {
 }
 
 // Couple a constant plane to the pressure stage before constructing the
-// cell acceleration. The stage velocity already includes the candidate
-// pressure force. A second local momentum solve would apply that force twice.
+// cell acceleration. Keep both physical states and the old applied
+// face flux available until the coupled velocity has been determined.
 bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Index j,double h,
-                                    bool estimate) {
+                                    PressurePass pass) {
+  const bool estimate=pass==PressurePass::estimate;
   auto& level=levels[l];
   const Index i=side<0?j:j-Index::TheDimensionVector(d);
   const auto& port=input.grid.ports[2*d+(side>0)];
@@ -161,15 +162,29 @@ bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Ind
   GasOpening op;
   op.traces=trace;
   if(ns) op.flux.species={scratch.data()+2*ns,ns};
+  const auto& g=Geom(l);
+  const auto dst=level.flux[d].array(m);
+  const bool supply=pass==PressurePass::repeat && port.kind==GasPortKind::mass_flux_inlet &&
+                    (l==finestLevel() || leaf.const_array(m)(i));
+  PortBalance balance{};
+  if(supply) {
+    // Remove exactly this plane's last impulse (including pressure)
+    // from the last conservative update. D and M still contain all
+    // other faces. The first evaluation of a stage has no such history.
+    const double k=h/g.CellSize(d);
+    balance={inner.density+k*side*dst(j,0),side*data(i,1+d)+k*dst(j,1+d),k};
+  }
   if(!gas_opening(input.gas,port,d,side,inner,inner.velocity,
-                  estimate?0.:a(i,P::pressure)-inner.pressure_pa,op)) return false;
+                  estimate?0.:a(i,P::pressure)-inner.pressure_pa,op,supply?&balance:nullptr))
+    return false;
+  if(supply)
+    opening_gap=std::max(opening_gap,std::abs(op.velocity-component(inner.velocity,d))/inner.sound_speed);
   const auto& flux=op.flux;
   const bool diffuse=flux.fallback!=GasFallback::none;
   const auto weights=face_weights(trace[0],trace[1],d,diffuse?GasWave::hlle:GasWave::hllc,flux);
   // HLLC momentum sees the contact speed. In a two-sided HLLE flux
   // remove both incoming advective momenta, even at zero net mass.
   const double speed=weights.volume_left+weights.volume_right;
-  const auto& g=Geom(l);
   const double dx=g.CellSize(d),c=inner.sound_speed;
   for(const auto& t:trace)
     opening_wave=std::max(opening_wave,gas_rate(tuple(g.Domain().size()),spacing(g),
@@ -190,7 +205,6 @@ bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Ind
   // Volume row (m^3/Pa). The nonnegative acoustic response is zero
   // for specified mass. A split port includes the exterior impedance.
   r(i,P::storage)+=h*area*op.response/(inner.density*c*c);
-  const auto dst=level.flux[d].array(m);
   dst(j,0)=flux.mass;
   dst(j,1)=flux.momentum.x;
   dst(j,2)=flux.momentum.y;
@@ -204,7 +218,8 @@ bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Ind
 
 // Return the physical pressure and compact face correction, or apply the
 // positive face part of the frozen volume Schur approximation to direction.
-bool GasHierarchy::pressure_faces(double h,bool physical) {
+bool GasHierarchy::pressure_faces(double h,PressurePass pass) {
+  const bool physical=pass!=PressurePass::product;
   const auto tick=MPI_Wtime();
   const int col=physical?P::pressure:P::direction;
   const bool coupled=input.control.resolve_frequency_hz>0.;
@@ -233,7 +248,7 @@ bool GasHierarchy::pressure_faces(double h,bool physical) {
             out(j,P::traction)=physical?a(j[d]?i:j,col):0.;
             out(j,P::speed)=out(j,P::tau)=0.;
             if(physical && input.control.resolve_frequency_hz>0. &&
-               !pressure_opening(l,m,d,j[d]?1:-1,j,h)) failed=1;
+               !pressure_opening(l,m,d,j[d]?1:-1,j,h,pass)) failed=1;
           } else if(!a(i,P::rho) || !a(j,P::rho)) {
           // A resolved stationary wall has one gas traction and zero
           // volume rate. The frozen pressure row sees no connection.
@@ -286,7 +301,7 @@ bool GasHierarchy::pressure_faces(double h,bool physical) {
 // reconstructed nonlinear trial, including the pressure work.
 void GasHierarchy::pressure_action(double h) {
   pressure_halo(P::direction,1);
-  pressure_faces(h,false);
+  pressure_faces(h,PressurePass::product);
   for(int l=0;l<=finestLevel();++l) {
     auto& p=levels[l].projection;
     const auto& g=Geom(l);

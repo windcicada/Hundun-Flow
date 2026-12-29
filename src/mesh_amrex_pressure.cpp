@@ -109,8 +109,8 @@ bool GasHierarchy::pressure_state(bool initial,double h,double impulse_dt) {
   ax::ParallelDescriptor::ReduceIntMax(failed);
   if(failed) return false;
   pressure_halo(P::pressure,P::acceleration);
-  opening_wave=0.;
-  if(!pressure_faces(h,true)) return false;
+  opening_wave=opening_gap=0.;
+  if(!pressure_faces(h,initial?PressurePass::first:PressurePass::repeat)) return false;
   // For this collocated mesh subtract the interpolated cell acceleration
   // from the compact acceleration. Linear normal pressure is not diffused.
   for(int l=0;l<=finestLevel();++l) {
@@ -211,6 +211,7 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt,double impulse_dt) {
   const int begin=sample_begin(),end=begin+input.amr.pdf.fields*(width-4);
   const double h=dt*ark::diagonal(s);
   double peak[6]{};
+  peak[1]=opening_gap;
   for(int l=0;l<=finestLevel();++l) {
     auto& level=levels[l];
     auto& p=level.projection;
