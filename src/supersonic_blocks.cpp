@@ -82,7 +82,7 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
     const int z=s.ports.slot[f.q];
     if(z<0) {
       if(!wall_flux(&c.gas.thermo(),cell,n,flux,tails)) return false;
-      if(tr && !s.slopes.slip(s,*tr,f,n,flux,diffusion)) return false;
+      if(tr && !s.slopes.wall(s,*tr,f,n,flux,diffusion)) return false;
     } else {
       const auto port=s.ports.condition(zones[z],z,n);
       if(!oriented_port(c.gas,port,n,cell,flux,c.control,clock.time_s)) return false;

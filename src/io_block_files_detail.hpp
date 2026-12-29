@@ -2,10 +2,22 @@
 #pragma once
 
 #include <filesystem>
+#include <iosfwd>
 #include <string>
 #include <vector>
 
+struct yyjson_val;
+
 namespace hundun::detail {
+
+// Boundary of all dry neighbours after the active apertures are bound.
+// Zero wall temperature denotes an insulating boundary, never 0 Kelvin.
+struct BlockWall {
+  bool no_slip{};
+  double temperature_k{};
+  bool read(yyjson_val* boundaries,double low,double high);
+  void write(std::ostream& out) const;
+};
 
 // The vertex files remain external. Their digests, the exact transfer
 // table and the masking surface travel in the prepared deck.

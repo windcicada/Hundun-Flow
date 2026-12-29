@@ -8,6 +8,7 @@ namespace hundun::detail {
 
 struct BlockPlan {
   BlockFiles files;
+  BlockWall wall;
   std::vector<metric::Zone> zones;
   // Called collectively before any partition-specific state is restored.
   bool matches(MPI_Comm comm) const;

@@ -24,7 +24,9 @@ void blocks(std::ostream& out,const Setup& s) {
   else out<<R"(,"all_fluid":true)";
   out<<R"(},"initial":)";
   state(out,s,s.initial);
-  out<<R"(,"boundaries":{"remainder":"slip","zones":[)";
+  out<<R"(,"boundaries":{"remainder":)";
+  s.blocks->wall.write(out);
+  out<<R"(,"zones":[)";
   bool first=true;
   for(const auto& z:s.blocks->zones) {
     out<<(first?"":",")<<R"({"name":)"<<quote(z.name)<<R"(,"markers":[)";

@@ -8,6 +8,28 @@
 #include <set>
 #include <stdexcept>
 
+namespace hundun::detail {
+
+bool BlockWall::read(yyjson_val* boundaries,double low,double high) {
+  using namespace case_input;
+  if(!object_has_exact_keys(boundaries,{"remainder","zones"})) return false;
+  *this={};
+  if(string_value(boundaries,"remainder")=="slip") return true;
+  auto* v=yyjson_obj_get(boundaries,"remainder");
+  if(!only_keys(v,{"type","temperature_k"}) || string_value(v,"type")!="no_slip") return false;
+  no_slip=true;
+  auto* t=yyjson_obj_get(v,"temperature_k");
+  return !t || (finite_real(t,temperature_k) && temperature_k>=low && temperature_k<=high);
+}
+
+void BlockWall::write(std::ostream& out) const {
+  if(!no_slip) { out<<R"("slip")"; return; }
+  out<<R"({"type":"no_slip")";
+  if(temperature_k>0.) out<<R"(,"temperature_k":)"<<temperature_k;
+  out<<'}';
+}
+}  // namespace hundun::detail
+
 namespace hundun::detail::combustor {
 namespace {
 using namespace case_input;
@@ -32,9 +54,9 @@ std::string digest(const Path& file) {
 
 void zones(Value obj,Setup& s) {
   auto* list=yyjson_obj_get(obj,"zones");
-  check(object_has_exact_keys(obj,{"remainder","zones"}) &&
-        string_value(obj,"remainder")=="slip" && yyjson_is_arr(list),
-        "block boundaries require zones and explicit slip remainder");
+  check(yyjson_is_arr(list) && s.blocks->wall.read(obj,s.thermo.minimum_temperature,
+                                                  s.thermo.maximum_temperature),
+        "block boundaries require zones and slip or a stationary no_slip wall in the gas range");
   std::set<int> used;
   std::set<std::string> names;
   std::size_t i{},n{};
@@ -76,7 +98,7 @@ void zones(Value obj,Setup& s) {
 void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   check(!s.pressure_based && only_keys(root,{"units","solver","mechanism","chemistry","mesh",
         "streams","initial","boundaries","transport","run"}),
-        "fixed partitioned grids require the inviscid density gas controls");
+        "fixed partitioned grids require density gas controls");
   s.density_scheme="hllc";
   auto* obj=yyjson_obj_get(root,"mesh");
   const bool surface=yyjson_obj_get(obj,"stl_z_mm");
@@ -111,7 +133,9 @@ void marker_metadata(std::ostream& out,const Setup& s) {
      <<R"(,"velocity_m_s":)";
   triple(out,s.initial.velocity);
   out<<R"(,"density_kg_m3":)"<<s.startup.density
-     <<R"(,"inventory":"parallel"},"boundaries":{"remainder":"slip","zones":[)";
+     <<R"(,"inventory":"parallel"},"boundaries":{"remainder":)";
+  s.blocks->wall.write(out);
+  out<<R"(,"zones":[)";
   bool first=true;
   for(const auto& z:s.blocks->zones) {
     out<<(first?"":",")<<R"({"name":)"<<quote(z.name)<<R"(,"stream":)"<<quote(z.state.stream)

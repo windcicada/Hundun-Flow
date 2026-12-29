@@ -46,13 +46,14 @@ struct BlockSlopes {
   bool estimate(const BlockRun& s,const GasTransport& tr,int p,double& rate) const noexcept;
   bool interior(const BlockRun& s,const SupersonicGas& gas,GasTransport& tr,
                 const metric::Panel& f,GasFlux& flux,double& rate) const noexcept;
-  bool slip(const BlockRun& s,GasTransport& tr,const metric::Panel& f,
+  bool wall(const BlockRun& s,GasTransport& tr,const metric::Panel& f,
             Real3 n,GasFlux& flux,double& rate) const noexcept;
 };
 
 struct BlockRun {
   metric::Mesh mesh;
   metric::Selection ports;
+  BlockWall wall;
   std::vector<int> wet,slot;
   std::vector<GasFace> face;
   std::vector<double> fractions,rates;

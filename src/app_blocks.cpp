@@ -96,6 +96,7 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
   status=output_collective_stage(a.comm,[&]() -> Status {
     try {
       auto& b=*a.blocks;
+      b.wall=plan.wall;
       b.ports.bind(a.comm,b.mesh.grid,plan.zones);
     } catch(const std::exception& e) {
       if(!a.rank) std::fprintf(stderr,"GAS zones: %s\n",e.what());

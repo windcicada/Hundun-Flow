@@ -90,8 +90,10 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   if(!read_gas_state(yyjson_obj_get(root,"initial"),c,c.regions.front(),nullptr,nullptr)) return false;
   const auto obj=yyjson_obj_get(root,"boundaries");
   auto* list=yyjson_obj_get(obj,"zones");
-  if(!object_has_exact_keys(obj,{"remainder","zones"}) || string_value(obj,"remainder")!="slip" ||
-     !yyjson_is_arr(list)) return false;
+  const auto& thermo=c.gas.thermo();
+  if(!yyjson_is_arr(list) || !plan->wall.read(obj,thermo.minimum_temperature(),
+                                              thermo.maximum_temperature()) ||
+     (plan->wall.no_slip && !c.grid.transport)) return false;
   std::set<int> seen;
   std::set<std::string> names;
   plan->zones.resize(yyjson_arr_size(list));

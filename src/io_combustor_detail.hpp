@@ -191,6 +191,7 @@ struct MarkerZone {
 
 struct BlockInput {
   BlockFiles files;
+  BlockWall wall;
   std::vector<MarkerZone> zones;
 };
 

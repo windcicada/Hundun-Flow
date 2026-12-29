@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_blocks_detail.hpp"
+#include "bc_viscous_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -50,12 +51,27 @@ bool BlockSlopes::estimate(const BlockRun& s,const GasTransport& tr,int p,
   d.sample(tr,m,a,a);
   const auto& b=s.mesh.grid;
   const double l=bound[s.slot[p]];
+  double fixed=-1.;
   for(int side=0;side<6;++side) {
     const int q=p+b.step(side);
     if(!b.wet[q] && s.ports.slot[q]>=0) continue;
     metric::Face f;
     if(!b.face(p,side,f)) return false;
-    rate+=d.rate(f,l,!b.wet[q]);
+    if(b.wet[q] || !s.wall.no_slip) {
+      rate+=d.rate(f,l,!b.wet[q]);
+      continue;
+    }
+    // The centre diffusivities have already been consumed. A new query
+    // at Tw can overwrite the per-lane diffusion array.
+    if(fixed<0.) {
+      auto material=m.molecular;
+      const auto t=s.wall.temperature_k;
+      double unused{};
+      if(t>0. && !tr.properties(a.pressure_pa,t,a.fractions,material,unused)) return false;
+      fixed=std::max((4./3.)*material.viscosity/a.density,
+          t>0.?material.conductivity*(a.gamma-1.)*a.temperature_k/a.pressure_pa:0.);
+    }
+    rate+=fixed*f.coefficient;
   }
   return std::isfinite(rate) && rate>=0.;
 }
@@ -78,23 +94,32 @@ bool BlockSlopes::interior(const BlockRun& s,const SupersonicGas& gas,GasTranspo
   return bool(done);
 }
 
-// Project only the normal viscous traction at a stationary slip wall.
-// Tangential traction, wall work, heat and species transfer all vanish.
-bool BlockSlopes::slip(const BlockRun& s,GasTransport& tr,const metric::Panel& f,
+// The physical flux carries the load and heat once. The diagnostic
+// integral below only records their viscous and conductive parts.
+bool BlockSlopes::wall(const BlockRun& s,GasTransport& tr,const metric::Panel& f,
                        Real3 n,GasFlux& flux,double& rate) const noexcept {
   const auto a=view(s,f.p);
+  const double area=std::sqrt(metric::dot(f.face.area,f.face.area));
+  auto* load=tr.stage.walls.data()+5*f.side;
+  if(s.wall.no_slip) {
+    metric::WallDiffusion out;
+    if(!metric::add_no_slip(f.face,a,s.wall.temperature_k,tr,flux,out)) return false;
+    for(unsigned j=0;j<3;++j) load[j]+=area*component(out.traction_pa,j);
+    load[3]+=area*out.heat_in_w_m2;
+    rate=area*out.rate_m_s;
+    return true;
+  }
+  // At a slip wall retain only the normal viscous stress.
   auto w=a.state;
   const double un=metric::dot(w.velocity,n);
   w.velocity=metric::difference(w.velocity,{un*n.x,un*n.y,un*n.z});
   metric::FaceMaterial m;
   if(!metric::sample_face(tr,w.pressure_pa,w.temperature_k,w.fractions,m)) return false;
   const metric::ViscousCell wall{w,a.velocity};
-  const double area=std::sqrt(metric::dot(f.face.area,f.face.area));
   const metric::NormalGradient d{f.face,a,wall,0.,1./area,area/f.face.coefficient};
   const double stress=metric::dot(metric::traction(d,m.molecular.viscosity),n);
   const Real3 tau{stress*n.x,stress*n.y,stress*n.z};
   flux.momentum=metric::difference(flux.momentum,tau);
-  auto* load=tr.stage.walls.data()+5*f.side;
   for(unsigned j=0;j<3;++j) load[j]+=area*component(tau,j);
   Diffusivity local;
   local.mu=m.molecular.viscosity/w.density;
