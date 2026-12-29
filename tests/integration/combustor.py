@@ -44,21 +44,27 @@ def prepare(exe, work, deck):
 def check(exe, work, mechanism, *, mixture_averaged=False, cold_wall=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
-    for solver in ("pressure", "density"):
-        source = inputs(solver, "hydrogen.yaml")
-        source["initial_regions"] = [dict(lo_m=[.003, .001, .001], hi_m=[.005, .003, .003],
-                                          stream="air", temperature_k=1650.)]
-        source["chemistry"] = dict(relative_tolerance=1.e-10, absolute_tolerance=1.e-16,
-                                   maximum_internal_steps=8000)
-        if mixture_averaged:
-            source["transport"] = dict(model="mixture", species_diffusion="mixture_averaged",
-                                       turbulent_schmidt=.9)
-        if cold_wall:
-            # The 1450 K feed gives a negative reflected T at this cold wall.
-            source["boundaries"]["y-"] = dict(type="no_slip", temperature_k=550.)
-            source["boundaries"]["y+"] = dict(type="no_slip")
-            source["run"]["diagnostics_interval"] = 1
-        target = prepare(exe, work, source)
+    source = inputs("pressure", "hydrogen.yaml")
+    source.pop("solver")
+    source["run"]["output"] = {"pressure": "../pressure-out", "density": "../density-out"}
+    source["initial_regions"] = [dict(lo_m=[.003, .001, .001], hi_m=[.005, .003, .003],
+                                      stream="air", temperature_k=1650.)]
+    source["chemistry"] = dict(relative_tolerance=1.e-10, absolute_tolerance=1.e-16,
+                               maximum_internal_steps=8000)
+    if mixture_averaged:
+        source["transport"] = dict(model="mixture", species_diffusion="mixture_averaged",
+                                   turbulent_schmidt=.9)
+    if cold_wall:
+        # The 1450 K feed gives a negative reflected T at this cold wall.
+        source["boundaries"]["y-"] = dict(type="no_slip", temperature_k=550.)
+        source["boundaries"]["y+"] = dict(type="no_slip")
+        source["run"]["diagnostics_interval"] = 1
+    setup = work / "setup.json"
+    setup.write_text(json.dumps(source))
+    for solver, output in source["run"]["output"].items():
+        target = work / solver
+        subprocess.run([exe, "prepare", setup, "--output", target, "--solver", solver], check=True)
+        assert json.loads((target / "run.json").read_text())["output"] == output
         manifest = json.loads((target / "material.json").read_text())
         names = manifest["species"]
         assert manifest["chemistry_solver"] == source["chemistry"]

@@ -502,7 +502,7 @@ void boundaries(Value obj,Setup& s,const CartesianMeshSpec& mesh) {
 
 }  // namespace
 
-Setup read_setup(const Path& input,const Path& staging) {
+Setup read_setup(const Path& input,const Path& staging,std::string_view solver) {
   std::string text=read_file(input,kMaxJsonBytes);
   std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(
       yyjson_read(text.data(),text.size(),0),yyjson_doc_free);
@@ -512,9 +512,14 @@ Setup read_setup(const Path& input,const Path& staging) {
                           "initial","initial_regions","initial_field","boundaries","split_inlets","transport","pressure","spray","amr","run","obstacles","internal_walls","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
-  const auto route=label(root,"solver");
-  require(route=="pressure" || route=="density","solver must be pressure or density");
-  s.pressure_based=route=="pressure";
+  // Solver selection belongs to preparation. The resulting native deck
+  // and its restart identity retain just the selected numerical method.
+  const auto supported=[](std::string_view key) {return key=="pressure" || key=="density";};
+  const auto preset=yyjson_obj_get(root,"solver")?label(root,"solver"):std::string{};
+  require(preset.empty() || supported(preset),"solver must be pressure or density");
+  if(solver.empty()) solver=preset;
+  require(supported(solver),"specify solver or --solver pressure|density");
+  s.pressure_based=solver=="pressure";
   GasMechanism gas;
   material(yyjson_obj_get(root,"mechanism"),input.parent_path(),staging,s,gas);
   mixtures(yyjson_obj_get(root,"streams"),s);
@@ -560,7 +565,13 @@ Setup read_setup(const Path& input,const Path& staging) {
   s.restart_interval=count(run,"restart_interval");
   s.output_interval=count(run,"output_interval");
   if(yyjson_obj_get(run,"diagnostics_interval")) s.diagnostics_interval=count(run,"diagnostics_interval");
-  s.output=label(run,"output");
+  const auto output=yyjson_obj_get(run,"output");
+  if(yyjson_is_obj(output)) {
+    require(object_has_exact_keys(output,{"pressure","density"}),
+            "run.output requires a directory or paths for pressure and density");
+    const auto pressure=label(output,"pressure"),density=label(output,"density");
+    s.output=s.pressure_based?pressure:density;
+  } else s.output=label(run,"output");
   if(auto* spray=yyjson_obj_get(root,"spray")) {
     require(gas.provider()!=nullptr,"spray requires an active gas phase");
     prepare_spray(spray,staging,s,*gas.provider());

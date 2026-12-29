@@ -19,7 +19,8 @@ struct yyjson_val;
 namespace hundun::detail {
 
 Status prepare_case(const std::filesystem::path& input,
-                    const std::filesystem::path& output) noexcept;
+                    const std::filesystem::path& output,
+                    std::string_view solver={}) noexcept;
 
 // Shared by preparation, the managed start/resume commands and both drivers.
 void write_case_inputs(const std::filesystem::path&, const std::vector<std::string>&);
@@ -209,7 +210,7 @@ void prepare_obstacles(yyjson_val* spec,yyjson_val* walls,const Path& root,const
 void prepare_spray(yyjson_val* root, const Path& staging, Setup& setup,
                    portable::GasQueryProvider& gas);
 void write_spray_input(std::ostream& out,const Setup& setup);
-Setup read_setup(const Path& input,const Path& staging);
+Setup read_setup(const Path& input,const Path& staging,std::string_view solver);
 void write_pressure(const Setup& setup,const Path& staging);
 void write_density(const Setup& setup,const Path& staging);
 void write_common(const Setup& setup,const Path& staging);

@@ -85,7 +85,7 @@
     "turbulent_schmidt": 0.9
   },
   "run": {
-    "output": "../pressure-out",
+    "output": {"pressure": "../pressure-out", "density": "../density-out"},
     "steps": 2,
     "max_dt": 1e-07,
     "restart_interval": 1,
@@ -98,11 +98,13 @@
 mpiexec -n 2 hundun start setup.json --case pressure
 ```
 
-准备目录必须是新目录。输出目录按 `run.json` 所在目录解析。比较密度基时，把 `solver` 改为 `density`，把 `run.output` 改为 `../density-out`，再运行以下命令。
+准备目录必须是新目录。输出路径按生成的 `run.json` 所在目录解析。上面的 `solver` 指定默认求解器。用同一份输入建密度基算例时，加 `--solver density` 并使用独立目录。
 
 ```bash
-mpiexec -n 2 hundun start setup.json --case density
+mpiexec -n 2 hundun start setup.json --solver density --case density
 ```
+
+建例时 `--solver pressure` 或 `--solver density` 优先于输入文件中的 `solver`。每次都在命令中显式选择时，可以省略文件中的 `solver`。`run.output` 可继续使用单一路径字符串，或同时给出两个算法各自的路径。已准备目录、运行目录和检查点绑定原数值方法，不能通过该选项切换。两条路径共用输入、机理、几何和模型参数，保留各自的压力处理与反应器约束。联用时建议使用公共 `transport` 设置，并核对该算法对网格和模型的支持范围。
 
 若想先检查入口流量和初态库存，可分开准备和启动。下面两条命令与第一种启动方法任选其一。
 
@@ -123,7 +125,7 @@ mpiexec -n 2 hundun start pressure
 python3 -B "$HF/tools/combustor_run.py" setup.json --case hot --hundun "$EXE" --ranks 2
 ```
 
-`HF` 为源码根目录，`EXE` 为可执行文件的绝对路径。程序读取 JSON 中的 `solver`。内置网格和坐标表直接进入 C++，无需 Python VTK。外部 `mesh.file` 由单个 Python 进程调用[体网格适配](#从-vtk-直角网格新建算例)，需要 NumPy 和 VTK。在启动 MPI 前完成几何检查和建例。曲面近似仍建议先[预览几何](#cartesian-geometry)。旧的准备和运行命令继续可用。
+`HF` 为源码根目录，`EXE` 为可执行文件的绝对路径。可在 `--ranks` 或 `--launcher` 之前加 `--solver pressure` 或 `--solver density`。省略时程序读取 JSON 中的 `solver`。内置网格和坐标表直接进入 C++，无需 Python VTK。外部 `mesh.file` 由单个 Python 进程调用[体网格适配](#从-vtk-直角网格新建算例)，需要 NumPy 和 VTK。在启动 MPI 前完成几何检查和建例。曲面近似仍建议先[预览几何](#cartesian-geometry)。旧的准备和运行命令继续可用。
 
 - 新建算例使用尚不存在的准备和输出目录。输出路径相对于准备目录，输入网格和机理相对于输入文件。
 - 只准备时把 `--ranks 2` 换成 `--prepare-only`，确认状态后用 `mpiexec -n 2 "$EXE" start hot`。

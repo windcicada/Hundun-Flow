@@ -178,7 +178,8 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens,
     for(int i=3;i<argc;i+=2) {
       const std::string_view key=argv[i];
       if(i+1>=argc || !*argv[i+1] || (key!="--steps" &&
-         (resume?(key!="--from" && key!="--output" && key!="--until"):key!="--case")) ||
+         (resume?(key!="--from" && key!="--output" && key!="--until"):
+                  (key!="--case" && key!="--solver"))) ||
          !args.emplace(key,argv[i+1]).second)
         return invalid("unknown, repeated or incomplete option "+std::string(key));
     }
@@ -195,8 +196,10 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens,
         return invalid("steps must be a positive integer");
     }
     const auto root=fs::absolute(args.count("--case")?fs::path(args.at("--case")):fs::path(argv[2]));
+    if(args.count("--solver") && !args.count("--case"))
+      return invalid("--solver only applies to a new case");
     if(args.count("--case")) {
-      const auto result=detail::prepare_case(argv[2],root);
+      const auto result=detail::prepare_case(argv[2],root,args["--solver"]);
       if(!result) return result;
     }
     const bool pressure=fs::is_regular_file(root/"case.json");

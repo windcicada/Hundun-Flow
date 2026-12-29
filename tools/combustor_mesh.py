@@ -283,6 +283,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--solver", choices=("pressure", "density"), help="select the method at preparation")
     parser.add_argument("--hundun", default="hundun")
     parser.add_argument("--preview", action="store_true",
                         help="report explicit Cartesian discretization without creating a runnable case")
@@ -298,7 +299,10 @@ def main():
                 stage.mkdir()
                 info["preview"] = True
             else:
-                rc = subprocess.run([args.hundun, "prepare", str(doc), "--output", str(stage)]).returncode
+                prepare = [args.hundun, "prepare", str(doc), "--output", str(stage)]
+                if args.solver:
+                    prepare.extend(["--solver", args.solver])
+                rc = subprocess.run(prepare).returncode
                 if rc:
                     return rc
                 info["material_sha256"] = digest(stage / "material.json")

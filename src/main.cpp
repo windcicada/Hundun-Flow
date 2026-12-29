@@ -107,8 +107,8 @@ void usage(int rank) {
               << "  hundun run <supersonic-dir> --output <run-dir> --steps <N>"
                  " [--solver-mode supersonic] [same output and restart controls]\n"
               << "  hundun gas <case.json> [--cache <dir>] [--prepare] [--read-only] [--restart <result.json>]\n"
-              << "  hundun prepare <setup.json> --output <new-case-dir>\n"
-              << "  hundun start <setup.json> --case <new-case-dir> [--steps N]\n"
+              << "  hundun prepare <setup.json> --output <new-case-dir> [--solver pressure|density]\n"
+              << "  hundun start <setup.json> --case <new-case-dir> [--solver pressure|density] [--steps N]\n"
               << "  hundun start <prepared-dir> [--steps N]\n"
               << "  hundun resume <prepared-dir> --from <run-dir> --output <new-run-dir> (--steps N | --until seconds)\n"
               << "  hundun --version\n"
@@ -289,10 +289,25 @@ int main(int argc, char* argv[]) {
   int result = 2;
   if (argc>=3 && std::string_view{argv[1]}=="gas") {
     result=hundun::detail::run_gas(MPI_COMM_WORLD,argc,argv);
-  } else if (argc==5 && std::string_view{argv[1]}=="prepare" &&
-             std::string_view{argv[3]}=="--output") {
+  } else if ((argc==5 || argc==7) && std::string_view{argv[1]}=="prepare") {
+    const char* output=nullptr;
+    const char* solver=nullptr;
+    bool valid=true;
+    for(int i=3;i<argc;i+=2) {
+      const std::string_view key=argv[i];
+      if(!*argv[i+1]) valid=false;
+      else if(key=="--output" && !output) output=argv[i+1];
+      else if(key=="--solver" && !solver) solver=argv[i+1];
+      else valid=false;
+    }
     Status status{};
-    if(!rank) status=hundun::detail::prepare_case(argv[2],argv[4]);
+    if(!rank) {
+      if(valid && output) status=hundun::detail::prepare_case(argv[2],output,solver?solver:"");
+      else {
+        usage(rank);
+        status={hundun::StatusCode::invalid_case,10510U};
+      }
+    }
     result=finish(broadcast_root_status(status,rank),rank);
   } else if (argc == 2 && std::string_view{argv[1]} == "--version") {
     if (rank == 0) std::cout << "HUNDUN-FLOW " << hundun::detail::product_version << "\n";

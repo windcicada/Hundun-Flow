@@ -266,12 +266,14 @@ void write_common(const Setup& s,const Path& staging) {
 }  // namespace combustor
 
 Status prepare_case(const std::filesystem::path& input,
-                    const std::filesystem::path& output) noexcept {
+                    const std::filesystem::path& output,
+                    std::string_view solver) noexcept {
   namespace fs=std::filesystem;
   constexpr Status invalid{StatusCode::invalid_case,10510U};
 #ifndef HUNDUN_REACTING_CANTERA
   (void)input;
   (void)output;
+  (void)solver;
   std::fprintf(stderr,"prepare requires HUNDUN_ENABLE_REACTING_CANTERA\n");
   return invalid;
 #else
@@ -284,7 +286,7 @@ Status prepare_case(const std::filesystem::path& input,
     stage+=".preparing";
     own=fs::create_directory(stage);
     if(!own) throw std::runtime_error("case preparation directory already exists");
-    const auto s=combustor::read_setup(input,stage);
+    const auto s=combustor::read_setup(input,stage,solver);
     combustor::write_common(s,stage);
     Status status;
     if(s.pressure_based) {
