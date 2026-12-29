@@ -386,6 +386,19 @@ python3 -B tools/combustor_export.py chamber chamber-out chamber/computational.v
 
 当标签在独立文件时，在 `boundary_groups` 中再设 `"surface_file":"boundary.vtp"`。该文件要与气体边界的完整三角剖分一致，包括端盖、绝热壁及定温面。入口流量分配、旋流方向、液相喷射、壁温和能量离散沿用各自的物理设置，无需为两个求解器重复标网格。
 
+### 核对实际边界面与分区
+
+在固定网格上先检查准备目录，再按需配对同一次实算的原生 VisIt 与 `ports.csv`。两端用同一条命令，传入各自的目录。需要 NumPy 和 VTK。
+
+```sh
+python3 -B tools/combustor_faces.py chamber layout.vtp > layout.json
+python3 -B tools/combustor_faces.py chamber step.vtp --run chamber-out --step 1 > step.json
+```
+
+每个四边形对应一个气体格的实际边界面，顶点按气体外法向排列。`HF_owner` 是从 0 开始、x 最快的全局流体侧格号，`HF_direction` 按 `x- x+ y- y+ z- z+` 编号 0～5。两者联合识别一个面。`HF_cell_ijk`、`HF_center_m`、`HF_normal` 和 `HF_area_m2` 分别是格索引、面心、外法向和面积。固体覆盖的外面和周期面均不列入。内部气固面只列流体一侧。
+
+按 `HF_region` 在 JSON 的 `regions` 中查物理类型、流股、壁温、面数和面积。`HF_zone` 保留原区号，未编号为 −1。`HF_patch` 对应原生窗口，用于核对原始日志。同一区号的离散片合并计量，未编号的手工窗口单列。没有实算时 `HF_rank` 为 −1。指定 `--run` 时用有效的已拥有流体格确定分区，检查重叠、遗漏、输入指纹和面积。外侧各区还会给出已接受步的进出流量，正号表示净流入。压力基采用校正后的提交量，密度基采用 RK 时间加权量。区汇总不能代替局部通量。该工具不从投影后的多层场推断真实分区。
+
 ### 直接从网格区号指定初温及组分
 
 如果网格中已有初态区域，可在输入顶层使用 `initial_zones`。例如单元标量 `InitialId` 为 6 的流体单元填入 1650 K 的空气。其余区号为 0 的流体单元保持 `initial`。局部初态继承全域静压与速度。这个编号与入口区号独立。
