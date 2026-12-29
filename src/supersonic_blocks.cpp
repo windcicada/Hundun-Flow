@@ -97,7 +97,7 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
       if(!wall_flux(&c.gas.thermo(),cell,n,flux,tails)) return false;
       if(tr && !s.slopes.wall(s,*tr,f,n,flux,diffusion)) return false;
     } else {
-      const auto port=s.ports.condition(zones[z],z,n);
+      const auto port=s.ports.condition(zones,f.p,f.side);
       if(zones[z].isentropic) {
         double derivative{};
         if(!metric::isentropic_outlet(c.gas.thermo(),port,n,cell,cell.velocity,cell.pressure_pa,

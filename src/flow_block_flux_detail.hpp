@@ -50,7 +50,7 @@ struct ProjectionFaces {
       const double size=std::sqrt(dot(a,a));
       const Real3 n{a.x/size,a.y/size,a.z/size};
       AcousticTrace wave;
-      if(!incident(v,n,s.ports.condition(zones[z],z,n),wave))
+      if(!incident(v,n,s.ports.condition(zones,v.p,v.side),wave))
         return {false,std::numeric_limits<double>::quiet_NaN()};
       return {false,wave.state.pressure_pa};
     }
@@ -107,7 +107,7 @@ struct ProjectionFaces {
       out.carry(n,0.,{},0.,q.fractions);
       return out.pressure>0.;
     }
-    const auto port=s.ports.condition(zones[z],z,n);
+    const auto port=s.ports.condition(zones,f.p,f.side);
     const auto& u=velocity[f.p];
     if(port.kind==GasPortKind::mass_flux_inlet) {
       auto cell=q;

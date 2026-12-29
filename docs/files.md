@@ -628,10 +628,10 @@
 | 文件 | 职责 | 代表入口或类型 |
 | --- | --- | --- |
 | [`src/io_case_material.cpp`](../src/io_case_material.cpp) | 直接从已指定的机理导入物性或读取常规热物性表。 | [`read_case_material`](../src/io_case_material.cpp#L14) |
-| [`src/io_combustor.cpp`](../src/io_combustor.cpp) | 按机理和单位绑定流股、初态、面角色和网格尺寸。 | [`read_setup`](../src/io_combustor.cpp#L597) |
-| [`src/io_combustor_detail.hpp`](../src/io_combustor_detail.hpp) | 统一新建燃烧算例的物理输入。 | [`struct Setup`](../src/io_combustor_detail.hpp#L198) |
-| [`src/io_deck_detail.hpp`](../src/io_deck_detail.hpp) | 用可往返精度写出坐标和质量分数。 | [`fractions`](../src/io_deck_detail.hpp#L73) |
-| [`src/io_density_case.cpp`](../src/io_density_case.cpp) | 将通用输入转换为守恒变量所需的初态与特征边界。 | [`write_density`](../src/io_density_case.cpp#L93) |
+| [`src/io_combustor.cpp`](../src/io_combustor.cpp) | 按机理和单位绑定流股、初态、面角色和网格尺寸。 | [`read_setup`](../src/io_combustor.cpp#L599) |
+| [`src/io_combustor_detail.hpp`](../src/io_combustor_detail.hpp) | 统一新建燃烧算例的物理输入。 | [`struct Setup`](../src/io_combustor_detail.hpp#L200) |
+| [`src/io_deck_detail.hpp`](../src/io_deck_detail.hpp) | 用可往返精度写出坐标和质量分数。 | [`fractions`](../src/io_deck_detail.hpp#L82) |
+| [`src/io_density_case.cpp`](../src/io_density_case.cpp) | 将通用输入转换为守恒变量所需的初态与特征边界。 | [`write_density`](../src/io_density_case.cpp#L94) |
 | [`src/io_pressure_case.cpp`](../src/io_pressure_case.cpp) | 按相同流股和网格准备压力基开域算例及反应源。 | [`write_pressure`](../src/io_pressure_case.cpp#L97) |
 | [`src/io_visit_detail.hpp`](../src/io_visit_detail.hpp) | 统一 VisIt 字段名及组分清单映射，原生写出和建例时共用。 | [`visit_field_name`](../src/io_visit_detail.hpp#L16) |
 | [`src/evap_heat_detail.hpp`](../src/evap_heat_detail.hpp) | 计算蒸气与液体的比焓差及其温度导数。 | [`PhaseHeat`](../src/evap_heat_detail.hpp#L39) |
@@ -653,7 +653,7 @@
 | [`src/io_case_inputs.cpp`](../src/io_case_inputs.cpp) | 生成与核对两种求解器的物理输入记录，并在输出前写入运行目录。 | [`check_case_inputs`](../src/io_case_inputs.cpp#L78) |
 | [`src/io_block_files_detail.hpp`](../src/io_block_files_detail.hpp) | 记录外部网格、顶点、表面、逐格气固标记和内部定向面文件身份与剩余壁面条件。 | [`BlockFiles`](../src/io_block_files_detail.hpp#L39) |
 | [`src/io_block_seed.cpp`](../src/io_block_seed.cpp) | 按源档验证共点分区气相，向新算例交付守恒量并重建零时刻库存。 | [`compatible`](../src/io_block_seed.cpp#L27)、[`seed_blocks`](../src/io_block_seed.cpp#L40) |
-| [`src/io_block_plan.cpp`](../src/io_block_plan.cpp) | 绑定两种分区算法的开口类型与物理状态，逐区核验顶点和气固标记。 | [`read_block_plan`](../src/io_block_plan.cpp#L153)、[`BlockPlan::matches`](../src/io_block_plan.cpp#L195) |
+| [`src/io_block_plan.cpp`](../src/io_block_plan.cpp) | 绑定两种分区算法的开口类型与物理状态，逐区核验顶点和气固标记。 | [`read_block_plan`](../src/io_block_plan.cpp#L156)、[`BlockPlan::matches`](../src/io_block_plan.cpp#L198) |
 | [`src/io_block_plan_detail.hpp`](../src/io_block_plan_detail.hpp) | 把几何来源与物理区配置交给运行时。 | [`BlockPlan`](../src/io_block_plan_detail.hpp#L18) |
 | [`src/io_mesh_blocks.cpp`](../src/io_mesh_blocks.cpp) | 将原生分区顶点、流固标记和显式传递区间映射到共用物理网格。 | [`read_blocks`](../src/io_mesh_blocks.cpp#L141) |
 | [`src/io_mesh_blocks_detail.hpp`](../src/io_mesh_blocks_detail.hpp) | 将中心雅可比诊断与双精度积分体积分开保存。 | [`Mesh`](../src/io_mesh_blocks_detail.hpp#L10) |
@@ -668,9 +668,9 @@
 | [`src/supersonic_drops_detail.hpp`](../src/supersonic_drops_detail.hpp) | 密度基喷雾借用气相与共享液滴服务的适配层。 | [`class GasDrops`](../src/supersonic_drops_detail.hpp#L11) |
 | [`src/supersonic_drops.cpp`](../src/supersonic_drops.cpp) | 从流动子步接收气相，沉积气液交换并累计实际积分量。 | [`GasDrops::prepare`](../src/supersonic_drops.cpp#L131) |
 | [`src/io_supersonic_drops.cpp`](../src/io_supersonic_drops.cpp) | 固定网格密度基液滴的分区输出和历史恢复。 | [`restore_gas_drops`](../src/io_supersonic_drops.cpp#L26) |
-| [`src/bc_swirl_detail.hpp`](../src/bc_swirl_detail.hpp) | 在两个求解器的入口面中心共用旋流方向，保留法向供量。 | [`inlet_direction`](../src/bc_swirl_detail.hpp#L31) |
+| [`src/bc_swirl_detail.hpp`](../src/bc_swirl_detail.hpp) | 在两个求解器的入口面中心共用旋流方向，保留法向供量。 | [`inlet_direction`](../src/bc_swirl_detail.hpp#L51) |
 | [`src/bc_markers.cpp`](../src/bc_markers.cpp) | 对外面和内部定向流固面统一选区，按全域通气面积分配单一供量。 | [`Selection::bind`](../src/bc_markers.cpp#L9) |
-| [`src/bc_markers_detail.hpp`](../src/bc_markers_detail.hpp) | 物理区、层数条件、面元状态和供量。 | [`Zone`](../src/bc_markers_detail.hpp#L14)、[`Selection`](../src/bc_markers_detail.hpp#L30) |
+| [`src/bc_markers_detail.hpp`](../src/bc_markers_detail.hpp) | 物理区、层数条件、面元状态和供量。 | [`Zone`](../src/bc_markers_detail.hpp#L16)、[`Selection`](../src/bc_markers_detail.hpp#L33) |
 | [`src/bc_block_wave_detail.hpp`](../src/bc_block_wave_detail.hpp) | 由出射特征和静压或两侧气体求开口状态、守恒通量和亚声速压力响应。 | [`isentropic_outlet`](../src/bc_block_wave_detail.hpp#L23)、[`acoustic_trace`](../src/bc_block_wave_detail.hpp#L70) |
 | [`src/bc_oriented_detail.hpp`](../src/bc_oriented_detail.hpp) | 将一般外法向开口状态和供给方向变换到局部坐标，返回全局动量通量。 | [`oriented_port`](../src/bc_oriented_detail.hpp#L15) |
 | [`src/bc_viscous_detail.hpp`](../src/bc_viscous_detail.hpp) | 按真实壁距计算静止无滑移壁的黏性牵引、热通量和接收格限步。 | [`add_no_slip`](../src/bc_viscous_detail.hpp#L20) |
@@ -687,7 +687,7 @@
 | [`src/io_case_files.cpp`](../src/io_case_files.cpp) | 读取受长度约束的输入文件、计算文件摘要并解析网格参考轴。 | [`read_runtime_axes`](../src/io_case_files.cpp#L128)、[`parse_reference_runtime_axes`](../src/io_case_files.cpp#L191)、[`read_bounded_text`](../src/io_case_files.cpp#L47) |
 | [`src/io_case_files_detail.hpp`](../src/io_case_files_detail.hpp) | 声明目录内普通文件的打开及有界读取方式。 | [`open_regular_at`](../src/io_case_files_detail.hpp#L44)、[`read_bounded_text`](../src/io_case_files_detail.hpp#L49) |
 | [`src/io_case_json.cpp`](../src/io_case_json.cpp) | 解析 JSON 中的喷雾、随机场和各面边界配置。 | [`parse_spray`](../src/io_case_json.cpp#L562)、[`parse_esf`](../src/io_case_json.cpp#L481) |
-| [`src/io_case_json_detail.hpp`](../src/io_case_json_detail.hpp) | 声明 JSON 对象键检查及浸入边界重构策略解析。 | [`object_has_exact_keys`](../src/io_case_json_detail.hpp#L16)、[`parse_ibm_reconstruction_policy`](../src/io_case_json_detail.hpp#L36) |
+| [`src/io_case_json_detail.hpp`](../src/io_case_json_detail.hpp) | 声明 JSON 对象键检查及浸入边界重构策略解析。 | [`object_has_exact_keys`](../src/io_case_json_detail.hpp#L18)、[`parse_ibm_reconstruction_policy`](../src/io_case_json_detail.hpp#L38) |
 | [`src/io_case_wire_detail.hpp`](../src/io_case_wire_detail.hpp) | 集中管理算例广播格式的协议标识和模型开关位。 | [`kWireVersion`](../src/io_case_wire_detail.hpp#L14)、[`kReactionWireFlag`](../src/io_case_wire_detail.hpp#L30) |
 | [`src/io_coast_case.cpp`](../src/io_coast_case.cpp) | 将研究输入和等价 JSON 映射到同一配置，换算续算目标和方程迭代上限。 | [`read_coast_input`](../src/io_coast_case.cpp#L1035)、[`CoastCase::cycles`](../src/io_coast_case.cpp#L995) |
 | [`src/io_coast_case_detail.hpp`](../src/io_coast_case_detail.hpp) | 描述原算例路径、时间和模型控制，区分不同 JSON 入口。 | [`CoastCase`](../src/io_coast_case_detail.hpp#L41)、[`is_coast_json`](../src/io_coast_case_detail.hpp#L121) |

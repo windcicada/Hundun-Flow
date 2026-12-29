@@ -29,6 +29,15 @@ void triple(std::ostream& out,const XYZ& v) {
   out<<'['<<v.x<<','<<v.y<<','<<v.z<<']';
 }
 
+inline void axis_swirl(std::ostream& out,const AxisSwirl& law) {
+  out<<R"({"type":"solid_body","center_m":)";
+  triple(out,law.center_m);
+  out<<R"(,"axis":)";
+  triple(out,law.axis);
+  out<<R"(,"radius_m":)"<<law.radius_m
+     <<R"(,"tangential_to_normal":)"<<law.tangential_to_normal<<'}';
+}
+
 inline void inlet_rows(std::ostream& out,const InletRows& rows) {
   out<<R"(,"rows":[)";
   for(std::size_t k=0;k<rows.size();++k) {

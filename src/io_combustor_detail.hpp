@@ -7,6 +7,7 @@
 #include "io_block_files_detail.hpp"
 #include "data_profile_detail.hpp"
 #include "bc_solid_detail.hpp"
+#include "bc_swirl_detail.hpp"
 #include "chem_material_detail.hpp"
 #include "physics.hpp"
 #include "portable.hpp"
@@ -59,6 +60,7 @@ struct MassInlet {
   double rate_kg_s{}, flux_kg_m2_s{};
   std::string split_from;
   std::optional<InletSwirl> swirl;
+  std::optional<AxisSwirl> rotation;
 };
 
 struct State {

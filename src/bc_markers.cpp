@@ -14,7 +14,7 @@ void Selection::bind(MPI_Comm comm,const Block& b,const std::vector<Zone>& zones
     if (z.markers.empty() || z.name.empty() || !names.insert(z.name).second ||
         (z.layers!=1 && z.layers!=2) || !std::isfinite(z.kg_s) || z.kg_s<0. ||
         (z.port.kind==GasPortKind::mass_flux_inlet)!=(z.kg_s>0.) ||
-        (z.normal && !(z.kg_s>0.)))
+        ((z.normal || z.rotation) && !(z.kg_s>0.)) || (z.normal && z.rotation))
       throw std::invalid_argument("invalid marker zone "+z.name);
     for (int code:z.markers)
       if (code==-100 || !lookup.emplace(code,id).second)
@@ -23,6 +23,7 @@ void Selection::bind(MPI_Comm comm,const Block& b,const std::vector<Zone>& zones
   }
   rows.assign(b.node.size(),-1);
   faces.clear();
+  active.clear();
   totals.assign(zones.size(),{});
   std::vector<double> count(5*zones.size());
   auto select=[&](int p,int side,int marker) {
@@ -37,8 +38,19 @@ void Selection::bind(MPI_Comm comm,const Block& b,const std::vector<Zone>& zones
     if (!b.face(p,side,f)) { ++r[4]; return; }
     const auto area=std::sqrt(dot(f.area,f.area));
     const auto& port=z.port;
+    auto direction=port.direction;
     if (z.kg_s>0.) {
-      if (!z.normal && !(dot(port.direction,f.area)<0.)) ++r[4];
+      if (z.normal || z.rotation) {
+        const auto a=f.area;
+        const Real3 inward{-a.x/area,-a.y/area,-a.z/area};
+        direction=inward;
+        if (z.rotation && z.rotation->tangential_to_normal!=0.) {
+          const auto& s=*z.rotation;
+          if (!swirl_direction(inward,s.axis,difference(f.centre,s.center_m),
+                               s.tangential_to_normal/s.radius_m,direction)) ++r[4];
+        }
+      }
+      if (!(dot(direction,f.area)<0.)) ++r[4];
     } else {
       const auto v=port.reference.velocity;
       const double inward=-dot(v,f.area);
@@ -52,7 +64,8 @@ void Selection::bind(MPI_Comm comm,const Block& b,const std::vector<Zone>& zones
       rows[p]=int(faces.size());
       faces.emplace_back().fill(-1);
     }
-    faces[rows[p]][side]=index;
+    faces[rows[p]][side]=int(active.size());
+    active.push_back({index,direction});
   };
   b.each([&](int p,int,int,int) {
     if (!b.wet[p]) return;

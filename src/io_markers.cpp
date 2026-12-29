@@ -216,7 +216,14 @@ void marker_metadata(std::ostream& out,const Setup& s) {
     for(std::size_t i=0;i<z.markers.size();++i) out<<(i?",":"")<<z.markers[i];
     out<<']';
     if(z.isentropic) out<<R"(,"response":"isentropic")";
-    if(z.state.supply) out<<R"(,"target_kg_s":)"<<z.state.supply->rate_kg_s;
+    if(z.state.supply) {
+      const auto& feed=*z.state.supply;
+      out<<R"(,"target_kg_s":)"<<feed.rate_kg_s;
+      if(feed.rotation) {
+        out<<R"(,"direction":)";
+        axis_swirl(out,*feed.rotation);
+      }
+    }
     out<<'}';
     first=false;
   }

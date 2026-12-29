@@ -75,8 +75,11 @@ bool port(Value item,const GasCase& c,metric::Zone& z) {
        !(z.kg_s>0.) || metric::dot(p.reference.velocity,p.reference.velocity)!=0.) return false;
     p.kind=GasPortKind::mass_flux_inlet;
     z.normal=string_value(item,"direction")=="normal";
-    if(!z.normal && (!parse_real3(yyjson_obj_get(item,"direction"),p.direction) ||
-       std::abs(metric::dot(p.direction,p.direction)-1.)>1.e-12)) return false;
+    auto* direction=yyjson_obj_get(item,"direction");
+    if(yyjson_is_obj(direction)) {
+      if(!parse_swirl(direction,z.rotation.emplace())) return false;
+    } else if(!z.normal && (!parse_real3(direction,p.direction) ||
+              std::abs(metric::dot(p.direction,p.direction)-1.)>1.e-12)) return false;
   } else {
     if(yyjson_obj_get(item,"response")) {
       if(type!="pressure_outlet" || string_value(item,"response")!="isentropic" ||

@@ -25,6 +25,26 @@ inline bool axial_inlet(unsigned face, Real3 dir) noexcept {
   return face < 6 && n.x == dir.x && n.y == dir.y && n.z == dir.z;
 }
 
+// An oriented axis in global physical coordinates. The radius is the
+// reference length for the signed tangential/normal speed ratio.
+struct AxisSwirl {
+  Real3 center_m{}, axis{};
+  double radius_m{}, tangential_to_normal{};
+};
+
+// Rotate about the declared axis, then project onto the actual tangent
+// plane. Preserve the inward component before normalizing the full jet.
+inline bool swirl_direction(Real3 n, Real3 axis, Real3 r, double k, Real3& out) noexcept {
+  const Real3 t{axis.y*r.z-axis.z*r.y, axis.z*r.x-axis.x*r.z, axis.x*r.y-axis.y*r.x};
+  const double normal = n.x*t.x+n.y*t.y+n.z*t.z;
+  const Real3 d{n.x + k*(t.x-normal*n.x), n.y + k*(t.y-normal*n.y),
+                n.z + k*(t.z-normal*n.z)};
+  const double length = std::hypot(d.x, d.y, d.z);
+  if (!(length > 0.) || !std::isfinite(length)) return false;
+  out = {d.x / length, d.y / length, d.z / length};
+  return true;
+}
+
 // Only direction depends on position. The local pressure closure supplies
 // rho and U_n = G/rho. Tangential speed at r=R is ratio * U_n.
 // Evaluate once per owned open face with global, nonuniform coordinates.
@@ -41,11 +61,6 @@ inline bool inlet_direction(const InletSwirl& law, const CartesianGeometryPlan& 
   // n cross r. For a y-normal face the two tangents are x and z.
   const Real3 r{face < 2 ? 0. : first, face < 2 ? first : face < 4 ? 0. : second,
                 face < 4 ? second : 0.};
-  const Real3 d{n.x + k*(n.y*r.z - n.z*r.y), n.y + k*(n.z*r.x - n.x*r.z),
-                n.z + k*(n.x*r.y - n.y*r.x)};
-  const double length = std::hypot(d.x, d.y, d.z);
-  if (!(length > 0.) || !std::isfinite(length)) return false;
-  out = {d.x / length, d.y / length, d.z / length};
-  return true;
+  return swirl_direction(n,n,r,k,out);
 }
 }  // namespace hundun::detail

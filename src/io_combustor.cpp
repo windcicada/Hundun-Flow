@@ -440,8 +440,10 @@ State state(Value obj,const Setup& s,const std::string& id,unsigned side=6,bool 
       u={}; // Evaluated separately at each selected face.
     } else if(internal && string_value(obj,"direction")=="normal") {
       u=inlet_normal(side);
+    } else if(marker && yyjson_is_obj(dir)) {
+      require(parse_swirl(dir,source.rotation.emplace()),"expected a spatial solid_body direction at "+id);
     } else if(yyjson_is_obj(dir)) {
-      require(!marker && parse_swirl(dir,source.swirl.emplace()),"invalid solid_body direction at "+id);
+      require(parse_swirl(dir,source.swirl.emplace()),"invalid solid_body direction at "+id);
       u=inlet_normal(side);
     } else {
       require(parse_real3(dir,u),"invalid mass flow inlet at "+id);

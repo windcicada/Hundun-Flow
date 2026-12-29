@@ -904,6 +904,21 @@ bool parse_swirl(yyjson_val* obj, InletSwirl& law) {
          detail::valid_swirl(law);
 }
 
+bool parse_swirl(yyjson_val* obj, detail::AxisSwirl& law) {
+  if (!object_has_exact_keys(obj, {"type", "axis", "center_m", "radius_m", "tangential_to_normal"}) ||
+      string_value(obj, "type") != "solid_body" ||
+      !parse_real3(yyjson_obj_get(obj, "center_m"), law.center_m) ||
+      !parse_real3(yyjson_obj_get(obj, "axis"), law.axis) ||
+      !finite_real(yyjson_obj_get(obj, "radius_m"), law.radius_m) || !(law.radius_m > 0.) ||
+      !finite_real(yyjson_obj_get(obj, "tangential_to_normal"), law.tangential_to_normal) ||
+      !std::isfinite(law.tangential_to_normal / law.radius_m)) return false;
+  const auto a = law.axis;
+  const double length = std::hypot(a.x, a.y, a.z);
+  if (!(length > 0.) || !std::isfinite(length)) return false;
+  law.axis = {a.x / length, a.y / length, a.z / length};
+  return true;
+}
+
 bool parse_inlet_rows(yyjson_val* value, InletRows& rows) {
   if(!yyjson_is_arr(value) || !yyjson_arr_size(value) || yyjson_arr_size(value)>UINT32_MAX)
     return false;

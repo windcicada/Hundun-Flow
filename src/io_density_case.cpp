@@ -67,7 +67,8 @@ void blocks(std::ostream& out,const Setup& s) {
     if(z.state.supply) {
       out<<R"("mass_flux_inlet","mass_flow_rate_kg_per_s":)"<<z.state.supply->rate_kg_s
          <<R"(,"direction":)";
-      if(z.normal) out<<R"("normal")";
+      if(z.state.supply->rotation) axis_swirl(out,*z.state.supply->rotation);
+      else if(z.normal) out<<R"("normal")";
       else triple(out,z.state.supply->direction);
     } else out<<quote(z.kind==Port::inlet?"characteristic":"pressure_outlet");
     if(z.isentropic) out<<R"(,"response":"isentropic")";
