@@ -2,6 +2,7 @@
 // Offline fixed-grid visualization and point samples. No time advancement.
 #include "mesh_amrex_pdf_detail.hpp"
 #include "io_output_detail.hpp"
+#include "mesh_plane_detail.hpp"
 #include "io_combustor_detail.hpp"
 
 #include <AMReX.H>
@@ -44,7 +45,28 @@ struct View {
   int rank=ax::ParallelDescriptor::MyProc();
   int ranks=ax::ParallelDescriptor::NProcs();
   int width{},count{};
-  bool legacy{},finest{};
+  bool legacy{},finest{},samples_only{},bounded{};
+  Point low{},high{};
+  Int3 offset{};
+  // Clip only the display lattice. Plot and sample indices stay in the
+  // original physical domain, even when this window cuts a coarse cell.
+  bool window(CartesianMeshSpec& mesh) {
+    if(mesh.kind!=GeometryKind::uniform || !input.areas.empty()) return false;
+    int lo[3],hi[3];
+    for(int d=0;d<3;++d) {
+      if(!mesh_plane(mesh,d,low[d],lo[d]) || !mesh_plane(mesh,d,high[d],hi[d]) ||
+         lo[d]>=hi[d]) return false;
+    }
+    const auto n=mesh.exact_cells;
+    const auto l=mesh.lower,h=mesh.upper;
+    const Real3 dx{(h.x-l.x)/n.x,(h.y-l.y)/n.y,(h.z-l.z)/n.z};
+    offset={lo[0],lo[1],lo[2]};
+    mesh.exact_cells={hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2]};
+    mesh.lower={l.x+lo[0]*dx.x,l.y+lo[1]*dx.y,l.z+lo[2]*dx.z};
+    mesh.upper={l.x+hi[0]*dx.x,l.y+hi[1]*dx.y,l.z+hi[2]*dx.z};
+    mesh.minimum_spacing=dx;
+    return true;
+  }
   double last_time=-1.;
   int last_step=-1;
 
@@ -99,6 +121,7 @@ struct View {
       names.push_back("ProductionRate_"+species);
     }
     count=int(names.size())+2;
+    if(samples_only) return !finest && !bounded && (!points.empty() || component>=0);
     // A regular, x-fast patch for each output rank, independent of the AMR owners.
     const GeometryBudget budget{1024*1024,2048+256*std::size_t(ns)};
     auto mesh=input.mesh;
@@ -116,9 +139,11 @@ struct View {
       mesh.minimum_spacing={(mesh.upper.x-mesh.lower.x)/n.x,(mesh.upper.y-mesh.lower.y)/n.y,
                             (mesh.upper.z-mesh.lower.z)/n.z};
     }
+    if(bounded && !window(mesh)) return false;
     if(!CartesianGeometryCompiler::compile(comm,mesh,budget,geometry,patch)) return false;
     const auto b=patch.begin,n=patch.cells;
-    const int bounds[]={b.x,b.y,b.z,b.x+n.x-1,b.y+n.y-1,b.z+n.z-1};
+    const int i=b.x+offset.x,j=b.y+offset.y,k=b.z+offset.z;
+    const int bounds[]={i,j,k,i+n.x-1,j+n.y-1,k+n.z-1};
     std::vector<int> all(6*ranks);
     if(MPI_Allgather(bounds,6,MPI_INT,all.data(),6,MPI_INT,comm)!=MPI_SUCCESS) return false;
     ax::BoxList list;
@@ -237,18 +262,18 @@ struct View {
       fixed.ParallelCopy(base,0,0,cols);
       return;
     }
-    auto layout=base.boxArray();
-    layout.refine(ratio);
-    ax::MultiFab expanded(layout,base.DistributionMap(),cols,0);
-    for(ax::MFIter m(expanded);m.isValid();++m) {
-      const auto src=base.const_array(m);
-      const auto dst=expanded.array(m);
+    // Only gather parents touched by this output rank. A parent split by
+    // the display partition can supply children to more than one reader.
+    ax::MultiFab parents(ax::coarsen(boxes,ratio),owners,cols,0);
+    parents.ParallelCopy(base,0,0,cols);
+    for(ax::MFIter m(fixed);m.isValid();++m) {
+      const auto src=parents.const_array(m);
+      const auto dst=fixed.array(m);
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         const auto parent=ax::coarsen(it(),ratio);
         for(int k=0;k<cols;++k) dst(it(),k)=src(parent,k);
       }
     }
-    fixed.ParallelCopy(expanded);
     if(fine.isDefined()) fixed.ParallelCopy(fine,0,0,cols);
   }
 
@@ -445,7 +470,7 @@ struct View {
     if(p.finestLevel() && (finest || !points.empty() || component>=0)) fine=p.get(1);
     std::string sources;
     if(component>=0 && !rates(p,base,fine,sources)) return false;
-    if(!write(p,base,fine) || !probes(p,base,fine)) return false;
+    if((!samples_only && !write(p,base,fine)) || !probes(p,base,fine)) return false;
     if(component>=0 && !agreed(rank || output_write_file(dest/"sources.csv",sources,last_step>=0)))
       return false;
     last_time=p.time();
@@ -463,7 +488,18 @@ bool convert(int argc,char** argv) {
   while(next<argc) {
     const std::string arg=argv[next];
     if(arg=="--finest") {job.finest=true;++next;}
-    else if(arg=="--allow-unstamped") {job.legacy=true;++next;}
+    else if(arg=="--samples-only") {job.samples_only=true;++next;}
+    else if(arg=="--bounds-m" && !job.bounded && next+6<argc) {
+      job.bounded=true;
+      for(int i=0;i<6;++i) {
+        const std::string text=argv[++next];
+        std::istringstream field(text);
+        double x;
+        if(!(field>>x) || !std::isfinite(x) || !field.eof()) return false;
+        (i<3?job.low:job.high)[i%3]=x;
+      }
+      ++next;
+    } else if(arg=="--allow-unstamped") {job.legacy=true;++next;}
     else if(arg=="--rates" && next+1<argc) {
       if(!job.species.empty() || !argv[next+1][0]) return false;
       job.species=argv[next+1];
@@ -484,9 +520,17 @@ bool convert(int argc,char** argv) {
       ready=false;
     }
     std::error_code error;
+    std::ostringstream selection;
+    if(job.bounded) {
+      selection<<std::setprecision(17)<<"Display bounds [m], lower xyz followed by upper xyz:";
+      for(double x:job.low) selection<<' '<<x;
+      for(double x:job.high) selection<<' '<<x;
+      selection<<". Probes and integrated sources retain the original domain.\n";
+    }
     ready=ready && fs::create_directories(job.dest,error) && !error &&
-          output_write_file(job.dest/"PROJECTION.txt",
-            std::string(job.finest?
+          output_write_file(job.dest/"PROJECTION.txt",job.samples_only?
+            "Leaf samples and requested domain integrals only. No raster or restart. SI.\n":
+            selection.str()+std::string(job.finest?
               "Finest configured lattice in SI. No restart data. AMRLevel=1 is fine, "
               "AMRLevel=0 repeats the coarse leaf without interpolation.\n":
               "Base grid visualization in SI. No restart data. AMRLevel marks finer coverage.\n")+
@@ -512,7 +556,7 @@ int main(int argc,char** argv) {
   auto* runtime=amrex::Initialize(argc,argv,false);
   bool ok=convert(argc,argv);
   if(!ok && amrex::ParallelDescriptor::IOProcessor())
-    std::cerr<<"Usage: amr_view CASE NEW_DIR [--finest] [--points XYZ_FILE] [--rates SPECIES] [--allow-unstamped] PLOT ...\n"
+    std::cerr<<"Usage: amr_view CASE NEW_DIR [--samples-only | [--finest] [--bounds-m X0 Y0 Z0 X1 Y1 Z1]] [--points XYZ_FILE] [--rates SPECIES] [--allow-unstamped] PLOT ...\n"
              <<"Check case identity, input order, sample coordinates and new directory.\n";
   amrex::Finalize(runtime);
   return ok?0:1;

@@ -163,6 +163,21 @@ def run(exe, work, mechanism, launcher, subcells=False):
             subprocess.run([launcher, "-n", "2", str(view), "density", "projection", "--finest",
                             "--rates", "H2", f"density-out/plt{2*checkpoint}"], cwd=work, check=True,
                            stdout=log, stderr=subprocess.STDOUT)
+        if subcells:
+            (work / "points.txt").write_text(
+                ".023875 .003625 .003625\n.023625 .003625 .003625\n.0443125 .0055 .0055\n")
+            for name, flags in (("window", ["--finest", "--bounds-m", ".02025", ".00125",
+                                            ".00275", ".028", ".006", ".005"]),
+                                ("samples", ["--samples-only"])):
+                subprocess.run([launcher, "-n", "2", str(view), "density", name, *flags,
+                                "--rates", "H2", "--points", "points.txt", "density-out/plt2"],
+                               cwd=work, check=True)
+                assert ((work / name / "sources.csv").read_bytes() ==
+                        (work / "projection/sources.csv").read_bytes())
+            assert not (work / "samples/Visit").exists()
+            assert ((work / "samples/probes.csv").read_bytes() ==
+                    (work / "window/probes.csv").read_bytes())
+            assert [float(r["FluidFraction"]) for r in table(work / "window/probes.csv")] == [1, 0, 1]
     verify(work, area, volume, checkpoint)
 
 
