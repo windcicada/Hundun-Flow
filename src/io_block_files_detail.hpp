@@ -19,6 +19,13 @@ struct BlockWall {
   void write(std::ostream& out) const;
 };
 
+// A new initial field on exactly the same wet cells. The input receipt
+// identifies its source deck. The manifest binds every native shard.
+struct BlockSeed {
+  std::filesystem::path root,checkpoint;
+  std::string inputs,manifest,roundoff;
+};
+
 // The vertex files remain external. Their digests, the exact transfer
 // table and the masking surface travel in the prepared deck.
 struct BlockFiles {

@@ -17,6 +17,7 @@ struct BlockProfile : InitialProfile {
 
 struct BlockPlan {
   std::optional<BlockProfile> profile;
+  std::optional<BlockSeed> seed;
   BlockFiles files;
   BlockWall wall;
   std::vector<metric::Zone> zones;

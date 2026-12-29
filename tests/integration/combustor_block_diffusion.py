@@ -66,8 +66,29 @@ def inspect(work):
     print("PASS mixture diffusion", flux[-1])
 
 
+def compare_seed(source, new):
+    """Starting from the hot case's s1, repeat its second physical step."""
+    def balance(path, step):
+        with (path / "balance.csv").open() as f:
+            return {r["quantity"]: r for r in csv.DictReader(f) if int(r["step"]) == step}
+    start, end, first = balance(source, 1), balance(source, 2), balance(new, 1)
+    assert len(start) > 5 and start.keys() == end.keys() == first.keys()
+    for key, row in first.items():
+        assert row["time_s"] == start[key]["time_s"]
+        assert row["initial"] == start[key]["current"]
+        assert row["current"] == end[key]["current"]
+    for name in ("chemistry", "kinetic", "transport"):
+        def last(folder):
+            with (folder / (name + ".csv")).open() as f:
+                return list(csv.reader(f))[-1][2:]
+        assert last(source) == last(new)
+    print("PASS new initial inventory and step diagnostics", len(first))
+
+
 if __name__ == "__main__":
-    if sys.argv[1] in ("generate", "joined", "hot", "hot-joined"):
+    if sys.argv[1] == "compare-seed":
+        compare_seed(Path(sys.argv[2]), Path(sys.argv[3]))
+    elif sys.argv[1] in ("generate", "joined", "hot", "hot-joined"):
         generate(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[1].endswith("joined"),
                  sys.argv[1].startswith("hot"))
     else:

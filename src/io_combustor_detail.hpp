@@ -188,6 +188,7 @@ struct MarkerZone {
 };
 
 struct BlockInput {
+  std::optional<BlockSeed> seed;
   BlockFiles files;
   BlockWall wall;
   std::vector<MarkerZone> zones;

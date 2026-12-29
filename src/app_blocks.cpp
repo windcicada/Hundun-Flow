@@ -8,6 +8,16 @@
 #include <cstdio>
 
 namespace hundun::detail {
+
+void allocate_block_ledger(GasRun& a) {
+  auto& ledger=a.ledger;
+  const auto ns=a.input.gas.thermo().independent_species_count();
+  ledger.initial.resize(5+ns);
+  ledger.boundary.resize(5+ns);
+  if(a.input.grid.reaction) ledger.production.resize(ns);
+  ledger.roundoff.resize(ledger.boundary.size()+1+ledger.production.size());
+}
+
 namespace {
 constexpr Status kBlocks{StatusCode::invalid_case,880U};
 
@@ -16,7 +26,7 @@ struct ProfileTotals {
   double peak{};
 };
 
-Status allocate(GasRun& a,ProfileTotals* initial) {
+Status allocate(GasRun& a,ProfileTotals* initial,bool from_file) {
   auto& state=*a.blocks;
   const auto& grid=state.mesh.grid;
   const auto& c=a.input;
@@ -42,6 +52,8 @@ Status allocate(GasRun& a,ProfileTotals* initial) {
   state.fractions.resize(ns*count);
   state.signals.resize(count);
   state.rates.resize((5+ns)*count);
+  allocate_block_ledger(a);
+  if(from_file) return {};
   const auto& source=c.regions.front().state;
   const auto* profile=initial?&*c.blocks->profile:nullptr;
   std::vector<double> y(profile?ns:0);
@@ -64,11 +76,7 @@ Status allocate(GasRun& a,ProfileTotals* initial) {
     cell.species_density=partial;
     if(ns) std::copy_n(source.species_density.data,ns,partial.data);
   }
-  auto& ledger=a.ledger;
-  ledger.boundary.resize(5+ns);
-  if(c.grid.reaction) ledger.production.resize(ns);
-  ledger.roundoff.resize(ledger.boundary.size()+1+ledger.production.size());
-  integrate_gas(a,ledger.initial);
+  integrate_gas(a,a.ledger.initial);
   return {};
 }
 
@@ -144,7 +152,7 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
     // Reserve the usual six Cartesian codes; all physical markers and
     // the remaining walls get distinct names after these entries.
     a.input.grid.port_count=7+plan.zones.size();
-    const auto initialized=allocate(a,initial);
+    const auto initialized=allocate(a,initial,plan.seed || !options.restart_directory.empty());
     if(!initialized) return initialized;
     const auto* tr=a.input.grid.transport;
     if(tr && !a.blocks->slopes.allocate(*a.blocks,*tr,a.input.names.size()-1)) return kBlocks;
@@ -157,6 +165,12 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
     report.failure_phase=ApplicationFailurePhase::restart_load;
     status=read_gas_restart(a,options.restart_directory,report);
     if(!status) return status;
+  } else if(plan.seed) {
+    status=seed_blocks(a,report.io_failure);
+    if(!status) {
+      if(!a.rank) std::fprintf(stderr,"GAS incompatible initial field, donor record or block grid\n");
+      return status;
+    }
   }
   return output_create_directory(a.comm,a.rank,options.run_directory,&report.io_failure);
 }

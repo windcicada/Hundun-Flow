@@ -292,6 +292,21 @@ mpiexec -n "$ranks" hundun run case-blocks --restart run-blocks/Restart/s1 \
 
 `Visit/solution.visit` 的二进制结构网格用原顶点坐标，`CELL_DATA` 为格均量。积分先选 `FluidMask=1`，乘 `CellVolume`（m³）。固体上写零占位。此处 `transport.csv` 的 `rank` 与零基 `i,j,k` 共同标识限步位置，`screen` 的 `shared` 按已访问的共享流流面累计。可用[两分区斜通道](../tests/integration/combustor_blocks.py)复现等压贯通流，核对不等面积开口和物理坐标系中的压力载荷。
 
+### 从共点分区的气相检查点开始新计算
+
+若原工况已经形成火焰，需改变供量、热边界、气相输运或反应设置后重新计时，可在新工程输入根对象中设置下面的 `initial_field`。保留 `initial` 作为热力学和未显式给定的边界参照，不再指定 `initial_profile`。两个路径相对于这个工程输入文件。
+
+```json
+"initial_field": {
+  "case": "../base/case-blocks",
+  "checkpoint": "../base/run-blocks/Restart/s1"
+}
+```
+
+用新目录执行 `prepare` 和 `start`。保留源准备目录、源运行根目录的 `case_inputs.json`、原始网格和指定检查点，直到新算例第一次启动成功。源与目标均限固定共点分区的单气相密度基计算，分区顺序、几何、气固标记、机理内容、相、热表、物种顺序和闭合种必须相同。进程数与分区数相同。程序用源配置读取原生档，检查每个分区及累计补偿文件，再把湿格的密度、动量密度、总能密度及各独立组分分密度直接交给新算例。启动时 `GAS initial_field` 记录源步、源时刻及新库存。
+
+新算例从第 0 步、0 s 开始。初始库存按真实体积重新积分，边界交换、反应累计与时间步计数从零累计。新算例有了自己的检查点后，可独立用 `--restart` 或 `resume` 恢复。需要接续原时间历史时直接恢复原算例。跨机理、插值换网格、旧 COAST 多场和喷雾原档均不使用这个入口。
+
 ## 直接使用网格坐标表
 
 非均匀直角网格可将整个 `mesh` 换为 `{"axes_file":"chamber.dat"}`。文件相对输入文件定位。坐标单位为 m，按 x、y、z 给出单元面位置，起点可以非零。例如下表给出 6 × 4 × 4 个单元。

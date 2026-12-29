@@ -36,6 +36,14 @@ void blocks(std::ostream& out,const Setup& s) {
        <<R"(,"stoich_ratio":)"<<p.stoich_ratio<<R"(,"mass_fractions":)";
     fractions(out,s,s.streams.at(p.feed));
     out<<"}}";
+  } else if(s.blocks->seed) {
+    const auto& source=*s.blocks->seed;
+    out<<R"({"background":)";
+    state(out,s,s.initial);
+    out<<R"(,"field":{"case":)"<<quote(source.root.generic_string())
+       <<R"(,"checkpoint":)"<<quote(source.checkpoint.generic_string())
+       <<R"(,"inputs":)"<<quote(source.inputs)<<R"(,"manifest":)"<<quote(source.manifest)
+       <<R"(,"roundoff":)"<<quote(source.roundoff)<<"}}";
   } else state(out,s,s.initial);
   out<<R"(,"boundaries":{"remainder":)";
   s.blocks->wall.write(out);

@@ -12,6 +12,9 @@
 
 namespace hundun::detail {
 
+void allocate_block_ledger(GasRun& run);
+Status seed_blocks(GasRun& run,IoFailureContext& failure);
+
 // Keep local states dense, with the same species order and units as the
 // Cartesian solver. Only reconstructed face data occupy the halo slots.
 struct GasBuffer {

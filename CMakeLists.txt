@@ -433,6 +433,7 @@ set(hundun_solver_sources
   src/io_supersonic_layout.cpp
   src/io_supersonic_output.cpp
   src/io_block_fields.cpp
+  src/io_block_seed.cpp
   src/app_blocks.cpp
   src/supersonic_blocks.cpp
   src/supersonic_gradients.cpp

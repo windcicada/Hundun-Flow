@@ -97,7 +97,7 @@ void zones(Value obj,Setup& s) {
 
 void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   check(!s.pressure_based && only_keys(root,{"units","solver","mechanism","chemistry","mesh",
-        "streams","initial","initial_profile","boundaries","transport","turbulence","run"}),
+        "streams","initial","initial_profile","initial_field","boundaries","transport","turbulence","run"}),
         "fixed partitioned grids require density gas controls");
   s.density_scheme="hllc";
   auto* obj=yyjson_obj_get(root,"mesh");
@@ -115,6 +115,25 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
     const auto rel=p.lexically_relative(std::filesystem::absolute(stage).lexically_normal());
     return rel.empty()?p:rel;
   };
+  if(auto* field=yyjson_obj_get(root,"initial_field")) {
+    check(!s.profile && object_has_exact_keys(field,{"case","checkpoint"}),
+          "use one initial gas source; partitioned initial_field needs case and checkpoint");
+    auto& seed=s.blocks->seed.emplace();
+    const auto path=dir/text(field,"case");
+    auto checkpoint=(dir/text(field,"checkpoint")).lexically_normal();
+    if(checkpoint.filename().empty()) checkpoint=checkpoint.parent_path();
+    const auto run=checkpoint.parent_path().parent_path();
+    check(checkpoint.parent_path().filename()=="Restart" &&
+          std::filesystem::is_regular_file(path/"supersonic.json") &&
+          std::filesystem::is_regular_file(run/"case_inputs.json") &&
+          !check_case_inputs(path,{},run).empty(),
+          "initial_field requires prepared gas inputs and their recorded Restart/sN");
+    seed.root=link(path);
+    seed.checkpoint=link(checkpoint);
+    seed.inputs=digest(path/"case_inputs.json");
+    seed.manifest=digest(checkpoint/"manifest");
+    seed.roundoff=digest(checkpoint/"roundoff");
+  }
   f.decomp=dir/text(obj,"decomp");
   const auto layout=read_coast_decomp(f.decomp);
   f.config=digest(f.decomp/"config");
@@ -128,6 +147,14 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
 }
 
 void marker_metadata(std::ostream& out,const Setup& s) {
+  if(s.blocks->seed) {
+    const auto& seed=*s.blocks->seed;
+    out<<R"(,"initial_field":{"type":"checkpoint","evaluation":"parallel","time_s":0)"
+       <<R"(,"source_inputs_sha256":)"<<quote(seed.inputs)
+       <<R"(,"manifest_sha256":)"<<quote(seed.manifest)
+       <<R"(,"roundoff_sha256":)"<<quote(seed.roundoff)
+       <<R"(,"uniform_role":"reference"})";
+  }
   out<<R"(,"startup":{"stream":)"<<quote(s.initial.stream)
      <<R"(,"temperature_k":)"<<s.initial.temperature
      <<R"(,"pressure_pa":)"<<s.initial.pressure

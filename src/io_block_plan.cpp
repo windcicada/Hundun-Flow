@@ -72,11 +72,29 @@ bool port(Value item,const GasCase& c,metric::Zone& z) {
   return true;
 }
 
-bool initial(Value obj,GasCase& c,BlockPlan& plan) {
+bool initial(Value obj,const std::filesystem::path& dir,GasCase& c,BlockPlan& plan) {
   c.regions.resize(1);
   auto* v=yyjson_obj_get(obj,"profile");
-  auto* base=v?yyjson_obj_get(obj,"background"):obj;
+  auto* field=yyjson_obj_get(obj,"field");
+  auto* base=(v || field)?yyjson_obj_get(obj,"background"):obj;
   if(!read_gas_state(base,c,c.regions.front(),nullptr,nullptr)) return false;
+  if(field) {
+    if(!object_has_exact_keys(obj,{"background","field"}) ||
+       !object_has_exact_keys(field,{"case","checkpoint","inputs","manifest","roundoff"}))
+      return false;
+    const auto path=string_value(field,"case"),checkpoint=string_value(field,"checkpoint");
+    if(!path || path->empty() || path->find('\0')!=std::string_view::npos ||
+       !checkpoint || checkpoint->empty() || checkpoint->find('\0')!=std::string_view::npos)
+      return false;
+    auto& s=plan.seed.emplace();
+    s.root=dir/std::filesystem::path(*path);
+    s.checkpoint=dir/std::filesystem::path(*checkpoint);
+    s.inputs=string_value(field,"inputs").value_or("");
+    s.manifest=string_value(field,"manifest").value_or("");
+    s.roundoff=string_value(field,"roundoff").value_or("");
+    return sha(s.inputs) && sha(s.manifest) && sha(s.roundoff) &&
+           s.checkpoint.parent_path().filename()=="Restart";
+  }
   if(!v) return true;
   if(!object_has_exact_keys(obj,{"background","profile"}) ||
      !object_has_exact_keys(v,{"center_m","axis","radius_m","width_m","temperature_k",
@@ -117,7 +135,7 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
      !c.control.all_speed || c.control.scheme!=GasScheme::hllc) return false;
   auto plan=std::make_shared<BlockPlan>();
   if(!files(yyjson_obj_get(root,"blocks"),dir,plan->files)) return false;
-  if(!initial(yyjson_obj_get(root,"initial"),c,*plan)) return false;
+  if(!initial(yyjson_obj_get(root,"initial"),dir,c,*plan)) return false;
   const auto obj=yyjson_obj_get(root,"boundaries");
   auto* list=yyjson_obj_get(obj,"zones");
   const auto& thermo=c.gas.thermo();
