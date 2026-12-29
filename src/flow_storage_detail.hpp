@@ -17,7 +17,7 @@ bool report_moment(CoastBlock&,const float* incoming,const double* shift);
 void outlet_moments(CoastBlock&,const PredictorBoundary&);
 bool start_storage(CoastBlock&,bool resume,bool resident);
 bool prepare_storage(CoastBlock&,FlowWork&);
-bool transport_moment(CoastBlock&,const float* const*,double* shift);
+bool transport_moment(CoastBlock&,const float* const*,double* shift,bool refine);
 bool commit_moment(CoastBlock&,const double* shift);
 bool refresh_storage(CoastBlock&,FlowWork&,bool commit,bool trace=false);
 } // namespace hundun::detail

@@ -192,6 +192,31 @@ double wave(double c) {
 }
 }
 int main() {
+  // At the last pressure correction an adjacent rounding boundary can
+  // switch all four species samples. Never discard a resolved change,
+  // the activation of a trace, or an actual zero.
+  for(float low : {1.e-27f, 0.01f, 0.5f}){
+    const auto high=std::nextafter(low,1.f);
+    const double h=double(high)-low;
+    check(moment_target(low+.75*h,low)==low);
+    check(moment_target(low+.25*h,high)==high);
+    check(moment_target(high,low)==high && moment_target(low,high)==low);
+    check(moment_target(high+h,low)==high+h);
+    check(moment_target(0.,low)==0.f && moment_target(low,0.f)==low);
+  }
+  // Isobaric mixing with constant cp and gas constant. A mass correction
+  // carries the donor's specific volume. Re-evaluate the storage residual
+  // independently, including the changing mass in the mixture denominator.
+  for(double donor : {360.,900.,1800.}){
+    const double resident=900., inlet=.16;
+    auto temp=[&](double dm){return (resident+dm*donor)/(1.+dm);};
+    const double trial=temp(inlet);
+    auto residual=[&](double dm){return 1.+dm-(1.+inlet)*trial/temp(dm);};
+    const double h=1.e-5;
+    const double slope=(residual(inlet+h)-residual(inlet-h))/(2.*h);
+    check(std::abs(slope-material_gain(donor,trial))<2.e-9);
+    check(material_gain(resident,resident)==1.);
+  }
   // Four equal-mass realizations. Subtraction from the largest leaves
   // only a few double ulps. A floating active count used to cycle 3,2,3.
   {

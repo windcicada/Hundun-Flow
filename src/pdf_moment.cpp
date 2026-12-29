@@ -89,7 +89,7 @@ bool align_moment(CoastBlock& a,const ReactingFields& fields,
 // difference to the last sweep's flux, after the individual reactors
 // have finished. In specific variables the outflow cancels against the
 // inventory change. Across an internal face both owners use one donor.
-bool transport_moment(CoastBlock& a,const float* const* incoming,double* shift) {
+bool transport_moment(CoastBlock& a,const float* const* incoming,double* shift,bool refine) {
   const auto g=flow_grid(a);
   const int n=a.n;
   const float* current[]={a.f("gi"),a.f("gj"),a.f("gk")};
@@ -103,7 +103,7 @@ bool transport_moment(CoastBlock& a,const float* const* incoming,double* shift) 
   MomentCell::Moles weight;
   std::copy_n(a.d("wm"),7,weight.begin());
   bool valid=true;
-  double peak=0.,change=0.;
+  double peak=0.,change=0.,rounded=0.,rate=0.,maximum=0.;
   flow_each(a,[&](int p,const CorrectionGrid::Marks& mark,const auto&){
     if(g.flag[p]!=1)return;
     const double m=storage[p]*g.volume[p];
@@ -136,6 +136,17 @@ bool transport_moment(CoastBlock& a,const float* const* incoming,double* shift) 
     for(int j=0;j<8;++j){
       const double t=mean[p*8+j]+delta[j];
       target[j]=float(j==7?t:std::max(0.,t));
+      if(refine && j<7 && j!=inert && t>0.){
+        const float previous=staged[p+j*n];
+        const float next=moment_target(t,previous);
+        if(next!=target[j]){
+          const double dy=std::abs(t-next)*weight[j];
+          maximum=std::max(maximum,dy);
+          rate+=dy*m/a.dt;
+          ++rounded;
+          target[j]=next;
+        }
+      }
       for(int i=0;i<4;++i)fields[i][j]=first[p+(8*(i+1)+j)*n];
     }
     if(!match_moment(target,fields,weight,inert,false)){valid=false;return;}
@@ -148,6 +159,13 @@ bool transport_moment(CoastBlock& a,const float* const* incoming,double* shift) 
   if(!a.minimum(valid?1.f:0.f)){
     if(!a.rank)std::fprintf(stderr,"Invalid scalar flux correction, peak CFL %.9g\n",cfl);
     return false;
+  }
+  if(refine){
+    const auto count=a.sum(float(rounded));
+    const auto l1=a.sum(float(rate));
+    const auto high=a.maximum(float(maximum));
+    if(!a.rank)std::printf("MOMENT_ROUND targets=%.0f sum_kg_s=%.12g max_fraction=%.12g\n",
+                           double(count),double(l1),double(high));
   }
   change=a.sum(float(change));
   if(!a.rank)std::printf("MOMENT correction=donor cfl=%.9g h_L1_J=%.12g\n",cfl,change);

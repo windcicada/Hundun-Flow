@@ -6,12 +6,24 @@
 #include "pdf_state_detail.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <tuple>
 
 namespace hundun::detail {
 
 using MomentCell=PdfState<7,4>;
+
+// Round a sub-ULP correction toward the staged moment. Both values must
+// bracket the exact target. The interval is specific to this species,
+// so a major component cannot hide a resolved change of a trace.
+inline float moment_target(double target,float previous) noexcept {
+  const float nearest=float(target);
+  if(previous>0.f && nearest>0.f &&
+     ((previous<target && target<nearest) || (nearest<target && target<previous)) &&
+     std::nextafter(previous,nearest)==nearest)return previous;
+  return nearest;
+}
 
 struct CoastBlock;
 struct ReactingFields;

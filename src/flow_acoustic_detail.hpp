@@ -15,6 +15,14 @@
 
 namespace hundun::detail {
 
+// Tangent of M - V rho at fixed pressure for a donor mass increment.
+// For constant cp and R, T' = (T_d - T)/M and rho' = -rho T'/T.
+// Use p/rho [J/kg] at a common pressure as a positive secant for a PDF.
+// This scales the pressure Jacobian only, never the physical mass flux.
+inline double material_gain(double donor_rt,double mixed_rt) noexcept {
+  return donor_rt/mixed_rt;
+}
+
 // Physical realizations only. Temperatures in K, densities in kg/m^3,
 // formation-inclusive specific enthalpy and work in J/kg, cp in J/(kg K).
 template<std::size_t Fields>
