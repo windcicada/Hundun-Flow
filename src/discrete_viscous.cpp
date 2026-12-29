@@ -58,6 +58,10 @@ Status GasTransport::rate(const GasGrid& grid,const GasFace& q,double& result,st
   // and for the common mass correction in the diffusion matrix.
   double max_nu=std::max((4./3.)*m.viscosity/q.density,
                          m.conductivity*(q.gamma-1.)*q.temperature_k/q.pressure_pa);
+  // D belongs to this cell. A wall-temperature query below reuses the
+  // same mechanism buffer, but the impermeable wall has no species flux.
+  if(mixture_diffusion())
+    for(const auto value:mechanism->diffusivities()) max_nu=std::max(max_nu,value);
   if(!on_wall.empty() && on_wall[i]) {
     // Use gas-side rho and cv for the stability bound. A prescribed hot
     // wall can have a larger conductivity than the centre state.
@@ -77,8 +81,6 @@ Status GasTransport::rate(const GasGrid& grid,const GasFace& q,double& result,st
   for(const auto factor:inverse_sc) max_nu=std::max(max_nu,m.viscosity*factor/q.density);
   if(molecular_schmidt)
     max_nu=std::max(max_nu,m.viscosity / *molecular_schmidt / q.density);
-  if(mixture_diffusion())
-    for(const auto value:mechanism->diffusivities()) max_nu=std::max(max_nu,value);
   if(les()) {
     const double nu=eddy_limit(grid,i)/q.density;
     const double mass=q.fractions.size?1./turbulence.turbulent_schmidt:0.;
