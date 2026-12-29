@@ -482,20 +482,34 @@ def port_flows(run, step, time, meta, nodes, fluid=None, case=None):
     return result
 
 
+def mixture_options(parser):
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--mixture", help="prepared premix name for the Bilger endpoints")
+    choice.add_argument("--mixture-streams", nargs=2, dest="mixture", metavar=("FUEL", "OXIDIZER"),
+                        help="use two prepared gas streams directly for the Bilger endpoints")
+
+
 def bilger_reference(meta, key):
-    """Use exactly the same two streams and mechanism ordering as the prepared inlet."""
-    if key not in meta.get("premixes", {}):
-        raise ValueError(f"expected a prepared stream pair for mixture fraction: {key}")
-    mix = meta["premixes"][key]
+    """Use the mechanism weights in transported order, including the closure species."""
+    if isinstance(key, str):
+        if key not in meta.get("premixes", {}):
+            raise ValueError(f"unknown premix {key}, or use --mixture-streams FUEL OXIDIZER")
+        mix = meta["premixes"][key]
+        endpoints = (mix["fuel_stream"], mix["oxidizer_stream"])
+    else:
+        endpoints = tuple(key)
+    if len(endpoints) != 2 or any(s not in meta["streams"] for s in endpoints):
+        raise ValueError("select two existing fuel and oxidizer streams for the Bilger endpoints")
+    if "oxygen_demand_kmol_atoms_kg" not in meta:
+        raise ValueError("no C/H/O oxygen demand in the prepared material (older case or unsupported elements)")
     weights = meta["oxygen_demand_kmol_atoms_kg"]
     if len(weights) != len(meta["species"]):
         raise ValueError("oxygen demand and species layout differ")
     terms = [(k, w) for k, w in zip(meta["species"], weights) if w]
-    endpoints = [mix[s] for s in ("fuel_stream", "oxidizer_stream")]
     fuel, ox = (math.fsum(w * meta["streams"][s][k] for k, w in terms) for s in endpoints)
     if not ox < 0. < fuel:
         raise ValueError("invalid fuel or oxidizer oxygen demand")
-    return terms, fuel, ox
+    return terms, fuel, ox, endpoints
 
 
 def initial_inventory(case, meta, nodes):
@@ -554,7 +568,7 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
                    partitions=len(paths), cells=0, volume_m3=0., mass_kg=0.,
                    sum_y_max_error=0., ranges={}, species={})
     if mixture is not None:
-        terms, beta_f, beta_o = bilger_reference(meta, mixture)
+        terms, beta_f, beta_o, endpoints = bilger_reference(meta, mixture)
         z_mass = 0.
     for path in paths:
         data = read_piece(path, meta)
@@ -597,8 +611,10 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
     if np.count_nonzero(seen) != active_count or summary["cells"] != active_count:
         raise ValueError("incomplete or duplicate fluid cell coverage")
     if mixture is not None:
-        summary["mixture_fraction"] = dict(reference=mixture,
-                                           mass_weighted_mean=z_mass/summary["mass_kg"])
+        summary["mixture_fraction"] = dict(
+            reference=mixture if isinstance(mixture, str) else None,
+            fuel_stream=endpoints[0], oxidizer_stream=endpoints[1],
+            mass_weighted_mean=z_mass/summary["mass_kg"])
     if "element_mass_fractions" in meta or exchange_run is not None:
         if __package__:
             from .combustor_balance import element_mass, exchange, recipe_inventory
@@ -656,7 +672,7 @@ if __name__ == "__main__":
     cli.add_argument("case", type=Path)
     cli.add_argument("run", type=Path)
     cli.add_argument("--step", type=int)
-    cli.add_argument("--mixture", help="stream pair for Bilger mixture fraction")
+    mixture_options(cli)
     cli.add_argument("--spray-run", type=Path, help="native directory with accepted droplets and feeds")
     cli.add_argument("--ports-run", type=Path, help="native directory with ports.csv")
     cli.add_argument("--wall-heat", action="store_true",

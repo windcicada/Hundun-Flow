@@ -562,7 +562,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   GasMechanism gas;
   material(yyjson_obj_get(root,"mechanism"),input.parent_path(),staging,s,gas);
   mixtures(yyjson_obj_get(root,"streams"),s);
-  if(!s.premixes.empty()) prepare_mixtures(s,gas.provider()->gas_identity());
+  prepare_mixtures(s,gas.provider()->gas_identity());
   if(auto* split=yyjson_obj_get(root,"split_inlets")) {
     require(yyjson_is_obj(split) && yyjson_obj_size(split),"expected named split inlets");
     std::size_t i{},n{};

@@ -14,10 +14,10 @@ from vtkmodules.vtkIOXML import (vtkXMLImageDataWriter, vtkXMLRectilinearGridWri
                                  vtkXMLStructuredGridWriter, vtkXMLUnstructuredGridWriter)
 
 if __package__:
-    from .combustor_fields import axes, inventory
+    from .combustor_fields import axes, inventory, mixture_options
     from .combustor_vtk import digest, load_mesh
 else:
-    from combustor_fields import axes, inventory
+    from combustor_fields import axes, inventory, mixture_options
     from combustor_vtk import digest, load_mesh
 
 
@@ -135,9 +135,11 @@ def export(case, run, source, output, step=None, species=(), *, mixture=None):
                info["cartesian"]["source_sha256"])
     attach(data, "mechanism_sha256", meta["mechanism_sha256"])
     if mixture is not None:
-        attach(data, "bilger_reference", mixture)
+        pair = stats["mixture_fraction"]
+        if pair["reference"] is not None:
+            attach(data, "bilger_reference", pair["reference"])
         for key in ("fuel_stream", "oxidizer_stream"):
-            attach(data, key, meta["premixes"][mixture][key])
+            attach(data, key, pair[key])
     write_mesh(mesh.grid, output)
     return stats
 
@@ -149,7 +151,7 @@ def main():
     parser.add_argument("source", type=Path, help="direct input mesh or the prepared computational.vti")
     parser.add_argument("--output", type=Path, required=True, help="new VTK XML file")
     parser.add_argument("--step", type=int, help="defaults to the last indexed frame")
-    parser.add_argument("--mixture", help="stream pair for Bilger mixture fraction")
+    mixture_options(parser)
     select = parser.add_mutually_exclusive_group()
     select.add_argument("--species", nargs="+", default=[], help="gas species, in mechanism spelling")
     select.add_argument("--all-species", action="store_true")

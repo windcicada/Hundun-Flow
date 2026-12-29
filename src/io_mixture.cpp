@@ -14,8 +14,11 @@ namespace {
 std::vector<double> oxygen_weights(const Setup& s,const portable::GasIdentity& gas) {
   for(const auto& e:gas.element_names)
     if(e!="C" && e!="H" && e!="O" && e!="N" && e!="Ar" && e!="AR" &&
-       e!="He" && e!="HE" && e!="Ne" && e!="NE" && e!="Kr" && e!="KR" && e!="Xe" && e!="XE")
+       e!="He" && e!="HE" && e!="Ne" && e!="NE" && e!="Kr" && e!="KR" && e!="Xe" && e!="XE") {
+      // Direct composition remains usable outside the C/H/O convention.
+      if(s.premixes.empty()) return {};
       throw std::invalid_argument("unsupported element "+e+" for equivalence ratio; specify composition directly");
+    }
   std::vector<double> weights;
   weights.reserve(s.names.size());
   const auto& names=gas.species_names;
@@ -76,7 +79,6 @@ void prepare_fuels(Setup& s) {
 }
 
 void prepare_mixtures(Setup& s,const portable::GasIdentity& gas) {
-  if(s.premixes.empty()) return;
   s.oxygen_demand=oxygen_weights(s,gas);
   for(auto& [key,mix]:s.premixes) {
     const auto f=demand(s,mix.fuel,true);

@@ -87,6 +87,10 @@ def check(exe, work, mechanism, *, mixture_averaged=False, cold_wall=False):
         assert species["N2"] == (None if solver == "pressure" else "Y_N2")
         assert species["H2"] == ("H2" if solver == "pressure" else "Y_H2")
         weights = dict(zip(names, manifest["molecular_weights_kg_kmol"]))
+        demand = dict(zip(names, manifest["oxygen_demand_kmol_atoms_kg"]))
+        assert demand["N2"] == 0.
+        assert math.isclose(demand["H2"] * weights["H2"], 1., rel_tol=1e-14)
+        assert math.isclose(demand["O2"] * weights["O2"], -2., rel_tol=1e-14)
         fuel = 2 * weights["H2"]
         expected = fuel / (fuel + weights["O2"] + 3.76 * weights["N2"])
         assert math.isclose(manifest["streams"]["premix"]["H2"], expected, rel_tol=1e-14)

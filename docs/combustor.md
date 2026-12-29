@@ -631,7 +631,16 @@ python3 tools/combustor_export.py pressure pressure-out volume.vtu --output fiel
 
 `ports.split_inlets` 从已接受的面通量还原供气当量比。任一股净流量非正或相应入口有反向流出时，保留正反流量并把反算的当量比记为 `null`。显示的当量比只针对同一组进气。
 
-`--mixture` 指向一对已定义的端点，也适用于预混进气。混合分数 `Z = (β − β_o)/(β_f − β_o)` 用全部气相物种计算，保留真实范围。`ranges.bilger_z` 和 `mixture_fraction.mass_weighted_mean` 分别给出范围和质量加权平均。原网格结果用 `HF_bilger_z` 表示，端点名写入 FieldData。其他燃料、引燃气、喷雾或差异扩散都可能使两股气体的简单混合关系失效。不能把 Z 直接理解为未反应燃料质量分数。
+对于分别供气的流股，可以直接指定燃料端和氧化剂端。两者按照 `streams` 中的名字选取。例如，甲烷和空气分别名为 `methane` 和 `air` 时，以下命令读取两端的真实配比，稀释剂计入参考流股的质量。
+
+```bash
+python3 tools/combustor_fields.py density density-out --mixture-streams methane air
+python3 tools/combustor_export.py density density-out chamber.vtr --output field.vtr --mixture-streams methane air --species CH4 O2
+```
+
+`--mixture` 选已定义的预混流股，`--mixture-streams` 直接选两端。两项择一。输出记录 `fuel_stream` 和 `oxidizer_stream`。若旧版 `material.json` 没有 `oxygen_demand_kmol_atoms_kg`，原目录仍按已有方式读回。需要直接选择两端时请用新版在新目录准备算例进行计算。勿替换既有存档中的材料清单。C/H/O 需氧量约定适用于包含这些元素以及氮和指定惰性气体的机理，正值端为燃料，负值端为氧化剂。其他元素可继续按直接配比输运。
+
+混合分数 `Z = (β − β_o)/(β_f − β_o)` 用全部气相物种计算，保留真实范围。`ranges.bilger_z` 和 `mixture_fraction.mass_weighted_mean` 分别给出范围和质量加权平均。原网格结果用 `HF_bilger_z` 表示，端点名写入 FieldData。其他燃料、引燃气、喷雾或差异扩散都可能使两股气体的简单混合关系失效。不能把 Z 直接理解为未反应燃料质量分数。
 
 ## 在同一入口指定多股气流
 
