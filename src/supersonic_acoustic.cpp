@@ -304,6 +304,17 @@ Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,GasCont
         report.mass_residual+=rate*rate*h.x*h.y*h.z;
         state.data[i]=trial_[i];
       }
+      // residual() has just accepted these physical wall impulses.
+      // It clears its trial surfaces on every update and every retry.
+      // Unwrap only after convergence so discarded forces cannot leak.
+      std::fill(report.ports.begin(),report.ports.end(),PortFlow{});
+      report.port_exchange.clear();
+      if(!report.ports.empty()) for(unsigned side=0;side<6;++side) {
+        const auto* surface=report.surfaces.data()+8*side;
+        report.ports[side].area_m2=surface[0]/dt;
+        for(unsigned d=0;d<3;++d)
+          report.port_exchange.row(side)[1+d]=surface[3+d]/dt;
+      }
       report.fluid_volume=n*h.x*h.y*h.z;
       report.dt=dt;
       return {};

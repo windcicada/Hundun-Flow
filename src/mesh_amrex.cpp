@@ -282,9 +282,12 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
   const auto& control=input.control;
   auto& step=run.step;
   auto ports=std::move(step.ports);
+  auto port_rates=std::move(step.port_exchange);
   step={};
   step.ports=std::move(ports);
   step.ports.resize(input.grid.port_count);
+  step.port_exchange=std::move(port_rates);
+  step.port_exchange.resize(input.grid.port_count,width-5);
   step.boundary_change.resize(width);
   const bool reacting=input.grid.reaction;
   if(reacting) step.production.resize(width-5);
@@ -319,6 +322,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     ++attempts;
     std::fill(step.boundary_change.begin(),step.boundary_change.end(),0.);
     std::fill(step.ports.begin(),step.ports.end(),PortFlow{});
+    step.port_exchange.clear();
     step.peak_cfl=dt*first;
     if(correction) correction->setVal(0.);
     bool ok=true;

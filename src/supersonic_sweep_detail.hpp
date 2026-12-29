@@ -105,6 +105,7 @@ struct GasSweep {
   GasSurfaceBudget surfaces{};
   GasWallProfiles* profiles{};
   Span<PortFlow> ports{};
+  PortExchange* port_exchange{};
   double face_pressure{};
   std::uint64_t wall_tails{};
 

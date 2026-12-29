@@ -352,9 +352,9 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
        (due.diagnostics || (!c.patches.empty() && due.visit))) {
       timer.phase(4);
       result=write_port_flows(comm,run.rank,root,report.accepted_steps,report.final_time,
-          run.step.dt,"rk_mean",run.step.ports,[&](std::size_t i) {
+          run.step.dt,c.control.acoustic?"pressure_step":"rk_mean",run.step.ports,[&](std::size_t i) {
             return PortKey{c.patches[i].side,i+1};
-          },report.io_failure);
+          },report.io_failure,&run.step.port_exchange,c.names);
     }
     timer.phase(3);
     if(result && (requests[0] || requests[1]))

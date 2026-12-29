@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "data_ports.hpp"
 #include "product.hpp"
 
 #include <mpi.h>
@@ -586,6 +587,8 @@ struct DriverConservationReport {
   double conductive_heat_input{};        // W, external and internal
   double solid_heat_input{};             // W, internal part only
   std::vector<WallHeat> internal_walls;   // accepted local contributions
+  PortExchange local_port_exchange;
+  std::vector<std::string> local_port_species; // independent order, closure last
   std::array<double,6> conductive_by_face{}; // W into gas, x-,x+,y-,y+,z-,z+
   double species_enthalpy_diffusion_input{};  // W, species-carried boundary heat
   double viscous_work_input{};           // W, including prescribed IBM inlets

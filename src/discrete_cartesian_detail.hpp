@@ -83,6 +83,13 @@ double interpolate_face(const CartesianKernelPlan& plan, CartesianAxis axis,
                         std::int32_t local_face, double left,
                         double right) noexcept;
 
+// Signed advective rate, including the common mixture limiter. Reuse
+// this expression when observing an accepted exterior enthalpy face.
+inline double mixture_advection(const CartesianKernelPlan& plan,CartesianAxis axis,
+                                int normal,double mass,double gamma,double lo,double hi) noexcept {
+  return mass * interpolate_face(plan,axis,normal,lo,hi) - gamma*(hi-lo);
+}
+
 ConstFaceFieldView select(ConstFaceFluxView flux,
                           CartesianAxis axis) noexcept;
 FaceFieldView select(FaceFluxView flux, CartesianAxis axis) noexcept;

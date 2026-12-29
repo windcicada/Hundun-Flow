@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include "data_ports.hpp"
 #include "supersonic_flux.hpp"
 
 #include <array>
@@ -180,6 +181,7 @@ struct GasStepReport {
   std::vector<double> boundary_change;
   GasSurfaceBudget surfaces{};
   std::vector<PortFlow> ports; // local accepted RK mean, no internal solids
+  PortExchange port_exchange;
   GasWallProfiles profiles{}; // accepted pressure, traction and heat/work per area
   double mass_residual{},fluid_volume{}; // volume integral of squared d(rho)/dt and volume
   std::uint64_t wall_tails{};  // accepted RK faces beyond the temperature table
@@ -223,6 +225,7 @@ class GasStepper {
   std::vector<double> quadrature_, line_;
   GasWallProfiles wall_stage_;
   std::vector<PortFlow> port_stage_;
+  PortExchange exchange_stage_;
   std::vector<unsigned char> troubled_;
 };
 

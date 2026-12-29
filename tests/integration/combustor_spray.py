@@ -113,6 +113,15 @@ def check_sources(case, reports):
             actual = {f["stream"] for f in report["ports"]["faces"]
                       if f["type"] == "inlet" and f["area_m2"] > 0}
             assert gas == {k for name in actual for k in meta["combustibles"].get(name, [])}
+            rates = report["ports"]["exchange"]
+            names = rates["species_kg_s"]
+            assert names.keys() == ex["species"].keys()
+            assert all(math.isfinite(rates[k]) for k in ("x_N", "y_N", "z_N", "energy_W"))
+            if ex["first_step"] == ex["last_step"]:
+                for name, rate in names.items():
+                    assert math.isclose(rate * report["ports"]["dt_s"],
+                                        ex["species"][name]["net_transport_kg"],
+                                        abs_tol=1.e-18, rel_tol=1.e-10)
         extra = ({vapor} if meta["spray"]["combustible"] else set()) - gas
         assert fuels["species"] == meta["reaction_fuels"] == sorted(gas | extra)
         if meta["solver"] == "pressure":

@@ -39,6 +39,7 @@ Status ProductDriver::Impl::Trial::correct_esf_for_flux(CnSweep& cn, ConstFaceFl
   const bool collect_composition = !intermediate && esf_composition_ledger.active();
   if(collect_composition) {
     esf_composition_ledger.start_pressure();
+    port_rates.start_pressure();
     const auto active=product.ibm_equations ? product.ibm_equations->cell_activity() : Span<const std::uint8_t>{};
     esf_composition_ledger.add_total(detail::CompositionBalanceLedger::pressure,
         detail::CompositionBalanceLedger::flux_sum(product.equations.kernels(),target_flux,active)-
@@ -85,6 +86,7 @@ Status ProductDriver::Impl::Trial::correct_esf_for_flux(CnSweep& cn, ConstFaceFl
       const auto active=product.ibm_equations ? product.ibm_equations->cell_activity() : Span<const std::uint8_t>{};
       for(std::size_t c=0;c<mapping.size;++c) {
         auto q=as_const(iterate);q.base+=mapping.data[c]*q.component_stride;q.components=1;
+        port_rates.pressure(c,product.boundary,q,as_const(trial_velocity),accepted_flux,target_flux);
         esf_composition_ledger.add_pressure(c,detail::CompositionBalanceLedger::pressure_sum(
             product.equations.kernels(),product.boundary,q,as_const(trial_velocity),
             accepted_flux,target_flux,active));

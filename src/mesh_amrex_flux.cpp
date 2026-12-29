@@ -429,7 +429,10 @@ void GasHierarchy::integrate(int lev,GasStage clock) {
             const unsigned dir=2*d+(side>0);
             const auto patch=external_port(lev,dir,i).patch_id;
             const double weight=clock.quadrature*area;
-            run.step.ports[patch?5+patch:dir].add(weight,-side*weight*a(it(),0));
+            const auto port=patch?5+patch:dir;
+            run.step.ports[port].add(weight,-side*weight*a(it(),0));
+            auto* row=run.step.port_exchange.row(port);
+            for(int k=0;k<width;++k) row[k]-=side*weight*a(it(),k);
           }
           for(int k=0;k<width;++k) run.step.boundary_change[k]+=scale*a(it(),k);
         }

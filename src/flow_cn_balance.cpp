@@ -278,7 +278,14 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
   if (status)
     status = runtime_write_view(product.fields.pressure_energy_e_p,
                                 pressure_energy_e_p);
-  status = product.reductions.consensus(status);
+  const bool species_transport=!dual_esf && (product.material ||
+      product.reaction.interval_enabled() ||
+      (product.reaction.mixing_enabled() && !product.spray.enabled()));
+  if(status && species_transport) {
+    status=port_rates.start(product.patch_inlets,product.boundary,cells,
+                             pressure_energy_activity.cells,product.gas_phase(),1);
+  }
+  status=product.reductions.consensus(status);
   const auto statistical_balance=esf_energy_ledger.balance(enthalpy_sources[statistical_heat_slot].explicit_source_density);
   if (status)
     status = detail::collect_boundary_balance(
@@ -289,13 +296,13 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
         pressure_energy_e_p, run.time.accepted_step(), run.balance_history,
         product.reductions, run.conservation, run.pending_balance,
         product.ibm_equations ? &*product.ibm_equations : nullptr,
-        &cn.mixture_faces,false,dual_esf ? &statistical_balance : nullptr, phase_sources, product.midpoint_enthalpy ? &cn.midpoint : nullptr);
+        &cn.mixture_faces,false,dual_esf ? &statistical_balance : nullptr, phase_sources,
+        product.midpoint_enthalpy ? &cn.midpoint : nullptr,port_rates.patches?&port_rates:nullptr);
   status = product.reductions.consensus(status);
   if (!status)
     return status;
   double balance_s = MPI_Wtime() - balance_begin, max_balance_s{};
-  if(!dual_esf && (product.material || product.reaction.interval_enabled() ||
-      (product.reaction.mixing_enabled() && !product.spray.enabled()))) {
+  if(species_transport) {
     using Ledger=detail::CompositionBalanceLedger;
     Ledger mean_ledger;
     if (material.gas_diffusion) {
@@ -370,6 +377,7 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
       if(status) {
         const ConstFaceFluxView flux{as_const(x_coefficient),as_const(y_coefficient),
             as_const(z_coefficient),cold_final_flux.revision};
+        port_rates.species(j,flux);
         mean_ledger.hold_transport(j,Ledger::flux_sum(
             product.equations.kernels(),flux,pressure_energy_activity.cells));
         // Pressure transport is already included in the final flux.
@@ -594,6 +602,7 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
     });
     if (!status) return status;
   }
+  if(port_rates.patches) port_rates.publish(run.conservation);
   return finish_cn_rates(cn, outer_rank, final_global, reference_source, cold_final_flux, cold_be);
 }
 

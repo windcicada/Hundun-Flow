@@ -1006,7 +1006,9 @@ static Status run_application(MPI_Comm communicator,
             [&](std::size_t i) {
               const auto& p = model.patch_inlets->patches[i];
               return detail::PortKey{unsigned(p.face), std::size_t(p.label)};
-            }, report.io_failure);
+            }, report.io_failure,step.conservation.local_port_exchange.rates.empty()
+                ? nullptr : &step.conservation.local_port_exchange,
+            step.conservation.local_port_species);
     }
     if (status && !step.conservation.internal_walls.empty() && (output || diagnostics))
       status = detail::write_wall_heat(communicator, rank, options.run_directory,

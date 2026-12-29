@@ -209,7 +209,11 @@ Status GasSweep::surface(const Line& line,int pos,int side,double area,const Gas
     const auto patch=grid.port(dir,line.at(pos)).patch_id;
     if(ports.size<6 || patch>ports.size-6)
       return {StatusCode::invalid_plan,881U};
-    ports.data[patch?5+patch:dir].add(area,-side*area*flux.mass);
+    const auto port=patch?5+patch:dir;
+    ports.data[port].add(area,-side*area*flux.mass);
+    // The same post-limiter, world-frame, viscous flux as collect().
+    // Redo this table on every lower-order retry of the current stage.
+    if(port_exchange) accumulate(port_exchange->row(port),-side*area,flux);
   }
   if(grid.surface_budget) {
     const unsigned dir=2*line.axis+(side>0);
@@ -277,6 +281,7 @@ Status GasSweep::run() noexcept {
   wall_tails=0;
   if(grid.surface_budget) surfaces.fill(0.);
   if(ports.size) std::fill_n(ports.data,ports.size,PortFlow{});
+  if(port_exchange) port_exchange->clear();
   for(unsigned d=0;d<3;++d) {
     const auto count=dims[d];
     if(count==1) continue;

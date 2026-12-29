@@ -2854,7 +2854,7 @@ Status mixture_transport_face_rate(const CartesianKernelPlan& plan,
                         : mass*hi + (mass*weight+total)*(lo-hi);
     if (supplied.base) value+=supplied.unchecked(face);
   } else {
-    value = mass * detail::interpolate_face(plan,axis,normal,lo,hi) - gamma*(hi-lo);
+    value = detail::mixture_advection(plan,axis,normal,mass,gamma,lo,hi);
   }
   return std::isfinite(value) && std::isfinite(gamma) && gamma >= 0.0
       ? Status{} : Status{StatusCode::numerical_failure,kTransportNumerical};

@@ -47,7 +47,6 @@ Status ProductDriver::committed_port_flows(std::vector<PortFlow>& out) const {
     if (!boundary->local_owner || boundary->periodic) continue;
     const unsigned d = f / 2, u = d == 0 ? 1 : 0, v = d == 2 ? 1 : 2;
     const int plane = f % 2 ? cells[d] : 0;
-    const auto& labels = ports.face_patch[f];
     for (int j = 0; j < cells[v]; ++j)
       for (int i = 0; i < cells[u]; ++i) {
         const Int3 face = d == 0 ? Int3{plane, i, j} :
@@ -57,10 +56,9 @@ Status ProductDriver::committed_port_flows(std::vector<PortFlow>& out) const {
           if (f % 2) --(d == 0 ? owner.x : d == 1 ? owner.y : owner.z);
           if (!product.topology->is_fluid_global(owner)) continue;
         }
-        const int id = labels.empty() ? -1 : labels[std::size_t(j) * cells[u] + i];
         const double area = width[u].data[i + begin[u]] * width[v].data[j + begin[v]];
         const double mass = planes[d].unchecked(face); // already kg/s
-        out[id < 0 ? f : 6 + std::size_t(id)].add(area, f % 2 ? -mass : mass);
+        out[ports.port(f,n,face)].add(area, f % 2 ? -mass : mass);
       }
   }
   return {};

@@ -178,6 +178,19 @@ def rollback(opt):
     assert not direct["retries"] and clean == state
     left, right = [opt.work / case / "balance.csv" for case in ("halved", "direct")]
     assert left.read_bytes() == right.read_bytes()
+    # The rejected wall pressure is discarded along with the fluid trial.
+    for name in ("ports.csv", "port_exchange.csv"):
+        assert (left.parent / name).read_bytes() == (right.parent / name).read_bytes()
+    with (left.parent / "port_exchange.csv").open(newline="") as file:
+        walls = list(csv.DictReader(file))
+    assert {r["face"] for r in walls} == {"x-", "x+"} and len(walls) == 2
+    assert all(r["sample"] == "pressure_step" and float(r["mass_kg_s"]) == 0
+               and float(r["energy_W"]) == 0 for r in walls)
+    assert all(float(r["x_N"]) * (1 if r["face"] == "x-" else -1) > 0 for r in walls)
+    with left.open(newline="") as file:
+        force = next(r for r in csv.DictReader(file) if r["quantity"] == "momentum_x")
+    assert math.isclose(math.fsum(float(r["x_N"]) * float(r["dt_s"]) for r in walls),
+                        float(force["inward"]), rel_tol=2.e-12, abs_tol=1.e-12)
 
 
 if __name__ == "__main__":

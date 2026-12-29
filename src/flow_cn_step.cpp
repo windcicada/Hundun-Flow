@@ -231,7 +231,10 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
   // Flow pressure corrections never re-solve the random fields.
   if(dual_esf) {
     status=esf_energy_ledger.start_correction();
-    if(esf_composition_ledger.active())esf_composition_ledger.start_pressure();
+    if(esf_composition_ledger.active()){
+      esf_composition_ledger.start_pressure();
+      port_rates.start_pressure();
+    }
     const auto density=product.spray.enabled() ? as_const(post_rho) : rho_history.accepted;
     std::array<FieldView,UINT8_MAX> mean_scalars{};
     std::size_t si{},pi{};

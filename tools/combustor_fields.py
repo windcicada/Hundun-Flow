@@ -262,6 +262,53 @@ def spray_inventory(run, step, time, expected_injectors, ranks=None):
     return summary
 
 
+def _read_exchange(path, step, time, names, report):
+    """Attach signed rates to the same wet patches as the accepted mass record."""
+    if not path.exists():
+        return  # Mass-only archives predate this optional table.
+    faces = {(f["face"], f["patch"]): f for f in report["faces"]}
+    components = ["x_N", "y_N", "z_N", "energy_W"]
+    fields = ["mass_kg_s", *components, *("Y_"+s+"_kg_s" for s in names)]
+    with path.open(newline="", encoding="utf-8") as fp:
+        reader = csv.DictReader(fp)
+        if reader.fieldnames != ["step", "time_s", "dt_s", "sample", "face", "patch", *fields]:
+            raise ValueError("port exchange columns disagree with the prepared species order")
+        for row in reader:
+            if int(row["step"]) != step:
+                continue
+            key = row["face"], int(row["patch"])
+            if (key not in faces or row["sample"] != report["sample"] or
+                    not math.isclose(float(row["time_s"]), time, rel_tol=1.e-9, abs_tol=1.e-16)
+                    or float(row["dt_s"]) != report["dt_s"]):
+                raise ValueError(f"unmatched port exchange at {key}")
+            face = faces.pop(key)
+            values = {k: float(row[k]) for k in fields}
+            if not all(map(math.isfinite, values.values())):
+                raise ValueError(f"nonfinite port exchange at {key}")
+            flow = values.pop("mass_kg_s")
+            species = {s: values.pop("Y_"+s+"_kg_s") for s in names}
+            scale = max(face["in_kg_s"]+face["out_kg_s"], math.fsum(map(abs, species.values())))
+            tol = max(1.e-18, 2.e-11 * scale)
+            if (abs(flow-face["net_in_kg_s"]) > tol or
+                    abs(flow-math.fsum(species.values())) > tol):
+                raise ValueError(f"port transport and mass disagree at {key}")
+            face["exchange"] = dict(**values, species_kg_s=species)
+    if faces:
+        raise ValueError("missing port exchange on a wet face")
+    report["exchange"] = sum_exchange(report["faces"])
+    by_id = {(r["face"], r["patch"]): r for r in report["faces"]}
+    for zone in report.get("inlet_zones", ()):
+        zone["exchange"] = sum_exchange([by_id[zone["face"], i] for i in zone["patches"]])
+
+
+def sum_exchange(faces):
+    rows = [f["exchange"] for f in faces]
+    totals = {k: math.fsum(row[k] for row in rows) for k in ("x_N", "y_N", "z_N", "energy_W")}
+    totals["species_kg_s"] = {s: math.fsum(row["species_kg_s"][s] for row in rows)
+                               for s in rows[0]["species_kg_s"]}
+    return totals
+
+
 def port_flows(run, step, time, meta, nodes, fluid=None):
     """Accepted external mass flux, split by direction before reduction."""
     bounds = meta["boundaries"]
@@ -376,6 +423,7 @@ def port_flows(run, step, time, meta, nodes, fluid=None):
             target_kg_s=target, net_in_kg_s=fuel+oxidizer, error_kg_s=fuel+oxidizer-target,
             fuel_net_in_kg_s=fuel, oxidizer_net_in_kg_s=oxidizer, reverse_kg_s=reverse,
             target_equivalence_ratio=mix["equivalence_ratio"], equivalence_ratio=phi)
+    _read_exchange(run / "port_exchange.csv", step, time, meta.get("species", ()), result)
     return result
 
 

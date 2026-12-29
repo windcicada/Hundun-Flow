@@ -10,12 +10,12 @@ from vtkmodules.util.numpy_support import vtk_to_numpy
 
 if __package__:
     from .combustor_export import attach, write_mesh
-    from .combustor_fields import axes, cell_indices, fluid_marker, frame, owned_points, port_flows
+    from .combustor_fields import axes, cell_indices, fluid_marker, frame, owned_points, port_flows, sum_exchange
     from .combustor_record import check_inputs, digest
     from .combustor_wall_mesh import gas_faces, wall_labels
 else:
     from combustor_export import attach, write_mesh
-    from combustor_fields import axes, cell_indices, fluid_marker, frame, owned_points, port_flows
+    from combustor_fields import axes, cell_indices, fluid_marker, frame, owned_points, port_flows, sum_exchange
     from combustor_record import check_inputs, digest
     from combustor_wall_mesh import gas_faces, wall_labels
 
@@ -112,7 +112,7 @@ def physical_region(row):
 def emit(nodes, blocks, output, ranks=None, rates=None, **source):
     """Use (global owner number, direction) as the mesh key, independent of MPI or patch encoding."""
     keys, region, patch = [], [], []
-    lookup, rows = {}, []
+    lookup, rows, transport = {}, [], {}
     flows = {(q["face"], q["patch"]): q for q in rates["faces"]} if rates else {}
     for key, desc in blocks:
         if not len(key):
@@ -126,6 +126,8 @@ def emit(nodes, blocks, output, ranks=None, rates=None, **source):
             row = flows.pop((desc["side"], desc["patch"]), None)
             if row is None:
                 raise ValueError("boundary not accounted for in ports.csv")
+            if "exchange" in row:
+                transport.setdefault(index, []).append(row)
             for name in ("in_kg_s", "out_kg_s", "net_in_kg_s", "area_m2"):
                 info[name] = info.get(name, 0.) + row[name]
             if "target_kg_s" in row:
@@ -152,6 +154,8 @@ def emit(nodes, blocks, output, ranks=None, rates=None, **source):
         if "area_m2" in row and not math.isclose(totals[n], row["area_m2"], rel_tol=2.e-9):
             raise ValueError(f"area mismatch on {row}")
         row.update(area_m2=float(totals[n]), faces=int(counts[n]))
+        if n in transport:
+            row["exchange"] = sum_exchange(transport[n])
     arrays = dict(owner=owner, direction=direction.astype("i4"), area_m2=area,
                   cell_ijk=ijk, center_m=centers, normal=normal.astype("i4"),
                   rank=rank, patch=np.concatenate(patch), region=region,

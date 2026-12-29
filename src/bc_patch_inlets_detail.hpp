@@ -85,6 +85,17 @@ struct CompiledPatchInlets {
   // Preallocated collective scratch: no allocation in the boundary hot loop.
   std::vector<double> local_capacity;
   std::vector<double> global_capacity;
+
+  // Patch ids are local lookups of the same global table on every rank.
+  // Coordinates are those of the owned face, not its exterior ghost.
+  std::size_t port(unsigned f,Int3 cells,Int3 p) const noexcept {
+    const auto& ids=face_patch[f];
+    if(ids.empty()) return f;
+    const unsigned d=f/2;
+    const auto i=d==0?p.y:p.x, j=d==2?p.y:p.z;
+    const auto id=ids[std::size_t(j)*(d==0?cells.y:cells.x)+i];
+    return id<0?f:6+std::size_t(id);
+  }
 };
 
 inline std::size_t patch_flat(Int3 cells, Int3 p) noexcept {

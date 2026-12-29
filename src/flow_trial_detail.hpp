@@ -196,6 +196,7 @@ struct ProductDriver::Impl::Trial {
 
   // advance_fields
   detail::CompositionBalanceLedger esf_composition_ledger{};
+  detail::PressurePorts port_rates{product.port_index};
   ConstFieldView esf_ledger_initial_density{};
   std::array<ConstFieldView,UINT8_MAX> esf_ledger_initial_fields{};
 

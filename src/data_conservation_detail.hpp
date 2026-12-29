@@ -12,6 +12,7 @@
 #include "flow_mixture_enthalpy_diffusion_detail.hpp"
 #include "flow_mixture_enthalpy_convection_detail.hpp"
 #include "discrete_viscous_detail.hpp"
+#include "flow_ports_detail.hpp"
 
 namespace hundun::detail {
 
@@ -182,7 +183,8 @@ inline Status collect_boundary_balance(
     bool provisional_flux = false,
     const StatisticalEnergyBalanceView* statistical = nullptr,
     ProductPhaseSources phase = {},
-    const EnthalpyMidpointView* thermal_midpoint = nullptr) noexcept {
+    const EnthalpyMidpointView* thermal_midpoint = nullptr,
+    PressurePorts* ports = nullptr) noexcept {
   out = {};
   pending = {};
   auto spatial = state;
@@ -207,6 +209,13 @@ inline Status collect_boundary_balance(
   if (!valid_cell_view(as_const(kinetic), cells, 0U, 1U, kernels.reach()) ||
       !valid_cell_view(state.velocity.trial, cells, 0U, 3U, kernels.reach()))
     local = {StatusCode::invalid_plan, 10212U};
+  if(statistical) {
+    if(!statistical->generation || !valid_cell_view(statistical->source,cells,0,1,0))
+      local={StatusCode::invalid_plan,10212U};
+    for(unsigned a=0;a<3;++a)
+      if(!valid_equation_face_view(statistical->correction[a],static_cast<CartesianAxis>(a),cells))
+        local={StatusCode::invalid_plan,10212U};
+  }
   const auto fluid = [&](Int3 cell) {
     const std::size_t index = (static_cast<std::size_t>(cell.z) * cells.y +
                                cell.y) * cells.x + cell.x;
@@ -403,12 +412,41 @@ inline Status collect_boundary_balance(
               local = MixtureEnthalpyDiffusion::face_flux(
                   enthalpy_plan, spatial, material, axis, face, species_heat);
             sum[11U] += sign * species_heat;
+            double* rate=nullptr;
+            double mass{};
+            if(ports && local) {
+              if(!mixture) {local={StatusCode::invalid_plan,10212U};break;}
+              rate=ports->values.row(ports->slot(side,face));
+              const ConstFaceFieldView flow[]{flux.x,flux.y,flux.z};
+              const ConstFaceFieldView limiter[]{mixture->x,mixture->y,mixture->z};
+              mass=flow[axis_index].unchecked(face);
+              const auto h=spatial.enthalpy.trial;
+              const double adv=mixture_advection(kernels,axis,normal,mass,
+                  limiter[axis_index].unchecked(face),h.unchecked(left,0),h.unchecked(face,0));
+              const double adv_k=mass*kinetic_convection_face(kernels,schemes.momentum(),
+                                                              state.velocity.trial,axis,face,mass);
+              const double work=mechanical_pressure_face_work(kernels,state,axis,face,mass);
+              const double correction=statistical?statistical->correction[axis_index].unchecked(face):0.;
+              rate[0]-=sign*mass;
+              // Absolute normal pressure gives a physical surface force.
+              // Nonuniform point-gradient stencils can differ from this integral.
+              const double p=state.pressure_reference+interpolate(state.pressure_perturbation.trial,0);
+              rate[axis_index+1]-=sign*face_area(kernels,axis,face)*p;
+              rate[4]+=heat+sign*(species_heat-adv-adv_k-work-correction);
+            }
             for (std::uint8_t c = 0U; c < 3U; ++c) {
               const double traction_area = viscous_face_traction_area(
                   kernels, state.velocity.trial, gradient,
                   material.effective_viscosity, axis, face, c);
-              sum[10U] += sign * interpolate(state.velocity.trial, c) *
-                          traction_area;
+              const double work=sign * interpolate(state.velocity.trial,c) * traction_area;
+              sum[10U]+=work;
+              if(rate && local) {
+                double u{};
+                local=reconstruct_cartesian_convection_face(kernels,schemes.momentum(),
+                    state.velocity.trial,c,axis,face,mass,u);
+                rate[1+c]+=sign*(traction_area-mass*u);
+                rate[4]+=work;
+              }
             }
           }
     }
@@ -428,11 +466,6 @@ inline Status collect_boundary_balance(
   if (!status) return status;
   double statistical_global[2]{};
   if(statistical) {
-    if(!statistical->generation || !valid_cell_view(statistical->source,cells,0,1,0))
-      local={StatusCode::invalid_plan,10212U};
-    for(unsigned a=0;a<3;++a)
-      if(!valid_equation_face_view(statistical->correction[a],static_cast<CartesianAxis>(a),cells))
-        local={StatusCode::invalid_plan,10212U};
     long double terms[2]{};
     if(local)for(int z=0;z<cells.z;++z)for(int y=0;y<cells.y;++y)for(int x=0;x<cells.x;++x) {
       const Int3 c{x,y,z};if(!fluid(c))continue;

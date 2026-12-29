@@ -36,6 +36,7 @@ struct CompiledCasePlan::Impl {
   BoundaryPlan boundary;
   std::array<BoundaryFaceSpec, 6U> boundary_specs{};
   detail::CompiledPatchInlets patch_inlets;
+  detail::PressurePortIndex port_index;
   SchemePlan schemes;
   TimeSchemePlan time;
   ThermodynamicsPlan thermodynamics;

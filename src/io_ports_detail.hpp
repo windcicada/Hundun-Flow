@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include "data_ports.hpp"
 #include "io_output_detail.hpp"
 
 #include <cmath>
@@ -20,17 +21,23 @@ template<class PatchKey>
 Status write_port_flows(MPI_Comm comm,int rank,const std::filesystem::path& root,
                         std::uint64_t step,double time,double dt,const char* sample,
                         const std::vector<PortFlow>& local,PatchKey patch,
-                        IoFailureContext& failure) {
+                        IoFailureContext& failure,const PortExchange* source=nullptr,
+                        const std::vector<std::string>& names={}) {
   std::vector<double> values;
+  const auto width=source?source->width:0;
+  const auto count=width+3;
   auto status=output_collective_stage(comm,[&]() -> Status {
-    if(local.size()<6 || local.size()>std::size_t(std::numeric_limits<int>::max())/3)
+    if(local.size()<6 || count<3 || local.size()>std::size_t(std::numeric_limits<int>::max())/count ||
+       (source && (width!=PortExchange::first_species+(names.empty()?0:names.size()-1)
+                   || source->rates.size()!=width*local.size())))
       return {StatusCode::invalid_plan,kOutputInput};
-    values.reserve(3*local.size());
+    values.reserve(count*local.size());
     for(const auto& row:local) {
       values.push_back(row.area_m2);
       values.push_back(row.inward_kg_s);
       values.push_back(row.outward_kg_s);
     }
+    if(source) values.insert(values.end(),source->rates.begin(),source->rates.end());
     return {};
   });
   if(!status) return status;
@@ -44,6 +51,23 @@ Status write_port_flows(MPI_Comm comm,int rank,const std::filesystem::path& root
     if(!std::filesystem::exists(path))
       csv<<"step,time_s,dt_s,sample,face,patch,area_m2,in_kg_s,out_kg_s,net_in_kg_s\n";
     csv<<std::setprecision(17);
+    // Share the wet area, slot ordering and reduction. A closed wall
+    // can have zero mass and nonzero force or heat input.
+    const auto rates_path=root/"port_exchange.csv";
+    std::ostringstream rates;
+        if(source && !std::filesystem::exists(rates_path)) {
+      rates<<"step,time_s,dt_s,sample,face,patch,mass_kg_s,x_N,y_N,z_N,energy_W";
+      for(const auto& name:names) {
+        rates<<",\"Y_";
+        for(char ch:name) {
+          if(ch=='"') rates<<'"';
+          rates<<ch;
+        }
+        rates<<"_kg_s\"";
+      }
+      rates<<'\n';
+    }
+    rates<<std::setprecision(17);
     for(std::size_t i=0;i<local.size();++i) {
       const double area=values[3*i],in=values[3*i+1],out=values[3*i+2];
       if(!std::isfinite(area+in+out) || area<0. || in<0. || out<0.)
@@ -54,8 +78,22 @@ Status write_port_flows(MPI_Comm comm,int rank,const std::filesystem::path& root
       csv<<step<<','<<time<<','<<dt<<','<<sample<<','
          <<"xyz"[key.side/2]<<"-+"[key.side%2]<<','<<key.label<<','
          <<area<<','<<in<<','<<out<<','<<in-out<<'\n';
+      if(source) {
+        const auto* row=values.data()+3*local.size()+i*width;
+        rates<<step<<','<<time<<','<<dt<<','<<sample<<','
+             <<"xyz"[key.side/2]<<"-+"[key.side%2]<<','<<key.label;
+        double remainder=row[0];
+        for(std::size_t j=0;j<width;++j) {
+          if(!std::isfinite(row[j])) return {StatusCode::numerical_failure,kOutputInput};
+          rates<<','<<row[j];
+          if(j>=PortExchange::first_species) remainder-=row[j];
+        }
+        if(!names.empty()) rates<<','<<remainder;
+        rates<<'\n';
+      }
     }
-    if(!output_write_file(path,csv.str(),true,&failure))
+    if(!output_write_file(path,csv.str(),true,&failure) ||
+       (source && !output_write_file(rates_path,rates.str(),true,&failure)))
       return {StatusCode::io_failure,kOutputFile};
     return {};
   },&failure);
