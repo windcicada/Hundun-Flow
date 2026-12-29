@@ -381,8 +381,9 @@ void initial_regions(Value list,const CartesianMeshSpec& mesh,Setup& s) {
   }
 }
 
-State state(Value obj,const Setup& s,const std::string& id,unsigned inlet_side=6,bool internal=false) {
-  const bool inlet=inlet_side<6;
+State state(Value obj,const Setup& s,const std::string& id,unsigned side=6,bool internal=false) {
+  const bool outlet=!internal && side<6 && s.faces[side].kind==Port::pressure_outlet;
+  const bool inlet=side<6 && !outlet;
   State q;
   const bool split=inlet && yyjson_obj_get(obj,"split_from");
   if(split || (inlet && yyjson_obj_get(obj,"mass_flow_rate_kg_per_s"))) {
@@ -395,10 +396,10 @@ State state(Value obj,const Setup& s,const std::string& id,unsigned inlet_side=6
     require(keys,"invalid mass flow inlet at "+id);
     auto* dir=yyjson_obj_get(obj,"direction");
     if(internal && string_value(obj,"direction")=="normal") {
-      u=inlet_normal(inlet_side);
+      u=inlet_normal(side);
     } else if(yyjson_is_obj(dir)) {
       require(parse_swirl(dir,source.swirl.emplace()),"invalid solid_body direction at "+id);
-      u=inlet_normal(inlet_side);
+      u=inlet_normal(side);
     } else {
       require(parse_real3(dir,u),"invalid mass flow inlet at "+id);
       const double norm=std::hypot(u.x,u.y,u.z);
@@ -422,8 +423,12 @@ State state(Value obj,const Setup& s,const std::string& id,unsigned inlet_side=6
     // face pressure is supplied by the flow, never by the mass inlet.
     q.pressure=s.initial.pressure;
   } else {
-    require(object_has_exact_keys(obj,{"pressure_pa","temperature_k","velocity_m_s","stream"}) &&
-            parse_real3(yyjson_obj_get(obj,"velocity_m_s"),q.velocity),"invalid state at "+id);
+    // An ambient reservoir need not carry an incoming normal momentum.
+    // Keep the explicit velocity mandatory for initial and inlet states.
+    const bool ambient=outlet && object_has_exact_keys(obj,{"pressure_pa","temperature_k","stream"});
+    if(!ambient)
+      require(object_has_exact_keys(obj,{"pressure_pa","temperature_k","velocity_m_s","stream"}) &&
+              parse_real3(yyjson_obj_get(obj,"velocity_m_s"),q.velocity),"invalid state at "+id);
     q.pressure=positive(obj,"pressure_pa");
   }
   q.temperature=positive(obj,"temperature_k");
@@ -434,9 +439,10 @@ State state(Value obj,const Setup& s,const std::string& id,unsigned inlet_side=6
   return q;
 }
 
-State inward(Value obj,const Setup& s,unsigned i) {
-  auto q=state(obj,s,sides[i],s.faces[i].kind==Port::pressure_outlet?6:i);
+State port_state(Value obj,const Setup& s,unsigned i) {
+  auto q=state(obj,s,sides[i],i);
   const auto& u=q.supply?q.supply->direction:q.velocity;
+  if(s.faces[i].kind==Port::pressure_outlet && u.x==0. && u.y==0. && u.z==0.) return q;
   const double normal=i<2?u.x:(i<4?u.y:u.z);
   require((i%2 ? normal : -normal)<0.,std::string("expected inward velocity at ")+sides[i]);
   return q;
@@ -451,7 +457,7 @@ void read_patches(Value list,Setup& s,const CartesianMeshSpec& mesh,unsigned sid
     InletPatch p;
     p.zone=zone_id(item);
     p.face=side;
-    p.state=inward(yyjson_obj_get(item,"state"),s,side);
+    p.state=port_state(yyjson_obj_get(item,"state"),s,side);
     auto edges=[&](const char* key,std::array<double,2>& values,int offset) {
       auto* row=yyjson_obj_get(item,key);
       require(yyjson_is_arr(row) && yyjson_arr_size(row)==2,"expected two in-plane coordinates");
@@ -490,7 +496,7 @@ void boundaries(Value obj,Setup& s,const CartesianMeshSpec& mesh) {
       require(list ? inlet && object_has_exact_keys(row,{"type",key,"patches"})
                    : object_has_exact_keys(row,{"type",key}),"expected "+type+" with "+key);
       face.kind=inlet ? Port::inlet : Port::pressure_outlet;
-      face.state=inward(yyjson_obj_get(row,key),s,i);
+      face.state=port_state(yyjson_obj_get(row,key),s,i);
       if(list) read_patches(list,s,mesh,i);
     } else if(type=="no_slip" && yyjson_obj_get(row,"patches")) {
       require(object_has_exact_keys(row,{"type","patches"}),"expected adiabatic wall with metered patches");

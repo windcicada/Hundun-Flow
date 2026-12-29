@@ -56,6 +56,8 @@ def check(exe, work, mechanism, *, mixture_averaged=False, cold_wall=False):
                                    turbulent_schmidt=.9)
     if cold_wall:
         # The 1450 K feed gives a negative reflected T at this cold wall.
+        # The reservoir is at rest. Only supplied inlet velocities must point in.
+        source["boundaries"]["x+"]["backflow"].pop("velocity_m_s")
         source["boundaries"]["y-"] = dict(type="no_slip", temperature_k=550.)
         source["boundaries"]["y+"] = dict(type="no_slip")
         source["run"]["diagnostics_interval"] = 1
@@ -118,6 +120,9 @@ def check(exe, work, mechanism, *, mixture_averaged=False, cold_wall=False):
             hot = record["state"]["mass_fractions"]
             inlet = case["boundaries"]["x-"]["state"]["mass_fractions"]
             air = case["boundaries"]["x+"]["state"]["mass_fractions"]
+        v = (case["boundaries"]["x_max"]["backflow_velocity"] if solver == "pressure"
+             else case["boundaries"]["x+"]["state"]["velocity_m_s"])
+        assert v == ([0., 0., 0.] if cold_wall else [-2., 0., 0.])
         if cold_wall:
             for side in ("y-", "y+"):
                 assert manifest["boundaries"][side] == source["boundaries"][side]
