@@ -305,9 +305,11 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
 #else
     std::filesystem::path path;
     const auto file=string_value(root,"fluid_marker");
+    // Fixed-grid TENO uses the same solid labels and three-layer halo as boxes.
+    const bool fixed_teno=c.control.scheme==GasScheme::teno && !yyjson_obj_get(root,"amr");
     if(!file || !valid_direct_name(*file,".d",path) || yyjson_obj_get(root,"solids") ||
-       yyjson_obj_get(root,"channel_m") ||
-       !c.areas.empty() || c.control.scheme!=GasScheme::muscl || !c.grid.transport ||
+       yyjson_obj_get(root,"channel_m") || !c.areas.empty() || !c.grid.transport ||
+       (c.control.scheme!=GasScheme::muscl && !fixed_teno) ||
        !text_file(dir/path,marker_size(c.mesh.exact_cells),c.fluid_marker) ||
        !valid_marker(c.mesh.exact_cells,c.fluid_marker))
       return {StatusCode::invalid_case,880U};
@@ -333,6 +335,9 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(!gas_ports(root,c) ||
      (!c.areas.empty() && c.grid.boundary[0]==GasBoundary::periodic && c.areas.front()!=c.areas.back()))
     return {StatusCode::invalid_case,862U};
+  if(!c.fluid_marker.empty() && c.control.scheme==GasScheme::teno)
+    for(const auto& port:c.grid.ports)
+      if(port.wall_law!=GasWallLaw::resolved) return {StatusCode::invalid_case,880U};
   if(!gas_channel(yyjson_obj_get(root,"channel_m"),c)) return {StatusCode::invalid_case,882U};
   c.implicit_wall=!yyjson_obj_get(root,"wall_flux") &&
       (!c.solids.empty() || std::any_of(c.has_wall.begin(),c.has_wall.end(),[](bool x){return x;}));
