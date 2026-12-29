@@ -25,9 +25,11 @@ Status write_port_flows(MPI_Comm comm,int rank,const std::filesystem::path& root
                         const std::vector<std::string>& names={}) {
   std::vector<double> values;
   const auto width=source?source->width:0;
-  const auto count=width+3;
+  const bool split=source && !source->species_mass.empty();
+  const auto count=width+3+std::size_t(split);
   auto status=output_collective_stage(comm,[&]() -> Status {
-    if(local.size()<6 || count<3 || local.size()>std::size_t(std::numeric_limits<int>::max())/count ||
+    if((split && (names.empty() || source->species_mass.size()!=local.size())) ||
+       local.size()<6 || count<3 || local.size()>std::size_t(std::numeric_limits<int>::max())/count ||
        (source && (width!=PortExchange::first_species+(names.empty()?0:names.size()-1)
                    || source->rates.size()!=width*local.size())))
       return {StatusCode::invalid_plan,kOutputInput};
@@ -38,6 +40,7 @@ Status write_port_flows(MPI_Comm comm,int rank,const std::filesystem::path& root
       values.push_back(row.outward_kg_s);
     }
     if(source) values.insert(values.end(),source->rates.begin(),source->rates.end());
+    if(split) values.insert(values.end(),source->species_mass.begin(),source->species_mass.end());
     return {};
   });
   if(!status) return status;
@@ -65,6 +68,7 @@ Status write_port_flows(MPI_Comm comm,int rank,const std::filesystem::path& root
         }
         rates<<"_kg_s\"";
       }
+      if(split) rates<<",species_mass_kg_s";
       rates<<'\n';
     }
     rates<<std::setprecision(17);
@@ -82,13 +86,16 @@ Status write_port_flows(MPI_Comm comm,int rank,const std::filesystem::path& root
         const auto* row=values.data()+3*local.size()+i*width;
         rates<<step<<','<<time<<','<<dt<<','<<sample<<','
              <<"xyz"[key.side/2]<<"-+"[key.side%2]<<','<<key.label;
-        double remainder=row[0];
+        const double carrier=split?values[(width+3)*local.size()+i]:row[0];
+        if(!std::isfinite(carrier)) return {StatusCode::numerical_failure,kOutputInput};
+        double remainder=carrier;
         for(std::size_t j=0;j<width;++j) {
           if(!std::isfinite(row[j])) return {StatusCode::numerical_failure,kOutputInput};
           rates<<','<<row[j];
           if(j>=PortExchange::first_species) remainder-=row[j];
         }
         if(!names.empty()) rates<<','<<remainder;
+        if(split) rates<<','<<carrier;
         rates<<'\n';
       }
     }

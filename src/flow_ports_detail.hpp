@@ -47,7 +47,10 @@ struct PressurePorts {
     names.push_back(phase.identity->species_names.at(phase.closure));
     values.resize(6+layout.patches.size(),phase.independent.size);
     values.clear();
-    if(statistical) correction.resize(values.rates.size());
+    if(statistical) {
+      correction.resize(values.rates.size());
+      values.species_mass.resize(6+layout.patches.size());
+    }
     if(map.ready) return {};
     map.faces.clear();
     for(unsigned f=0;f<6;++f) {
@@ -79,8 +82,16 @@ struct PressurePorts {
 
   // PDF pressure passes replace their own estimates, not the preceding
   // physical-field mean transport. Use the actual pressure donor trace.
-  void start_pressure() noexcept {
+  void start_pressure(ConstFaceFluxView target) noexcept {
+    if(!patches) return;
     std::fill(correction.begin(),correction.end(),0.);
+    // The statistical transport can use the step-start flux or follow a
+    // pressure remap. Count its carrier once, independent of field count.
+    const ConstFaceFieldView q[]{target.x,target.y,target.z};
+    auto& mass=values.species_mass;
+    std::fill(mass.begin(),mass.end(),0.);
+    for(const auto& f:map.faces)
+      mass[f.port]+=(f.scale>0.?1.:-1.)*q[f.axis].unchecked(f.index);
   }
   void pressure(std::size_t k,const BoundaryPlan& boundary,ConstFieldView q,
                 ConstFieldView velocity,ConstFaceFluxView old,ConstFaceFluxView current) noexcept {

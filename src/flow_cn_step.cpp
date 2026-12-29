@@ -233,7 +233,7 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
     status=esf_energy_ledger.start_correction();
     if(esf_composition_ledger.active()){
       esf_composition_ledger.start_pressure();
-      port_rates.start_pressure();
+      port_rates.start_pressure(accepted_flux);
     }
     const auto density=product.spray.enabled() ? as_const(post_rho) : rho_history.accepted;
     std::array<FieldView,UINT8_MAX> mean_scalars{};

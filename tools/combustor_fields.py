@@ -271,6 +271,8 @@ def _read_exchange(path, step, time, names, report):
     fields = ["mass_kg_s", *components, *("Y_"+s+"_kg_s" for s in names)]
     with path.open(newline="", encoding="utf-8") as fp:
         reader = csv.DictReader(fp)
+        if reader.fieldnames and reader.fieldnames[-1] == "species_mass_kg_s":
+            fields.append("species_mass_kg_s")
         if reader.fieldnames != ["step", "time_s", "dt_s", "sample", "face", "patch", *fields]:
             raise ValueError("port exchange columns disagree with the prepared species order")
         for row in reader:
@@ -289,8 +291,9 @@ def _read_exchange(path, step, time, names, report):
             species = {s: values.pop("Y_"+s+"_kg_s") for s in names}
             scale = max(face["in_kg_s"]+face["out_kg_s"], math.fsum(map(abs, species.values())))
             tol = max(1.e-18, 2.e-11 * scale)
+            carrier = values.get("species_mass_kg_s", flow)
             if (abs(flow-face["net_in_kg_s"]) > tol or
-                    abs(flow-math.fsum(species.values())) > tol):
+                    abs(carrier-math.fsum(species.values())) > tol):
                 raise ValueError(f"port transport and mass disagree at {key}")
             face["exchange"] = dict(**values, species_kg_s=species)
     if faces:
@@ -304,6 +307,8 @@ def _read_exchange(path, step, time, names, report):
 def sum_exchange(faces):
     rows = [f["exchange"] for f in faces]
     totals = {k: math.fsum(row[k] for row in rows) for k in ("x_N", "y_N", "z_N", "energy_W")}
+    if "species_mass_kg_s" in rows[0]:
+        totals["species_mass_kg_s"] = math.fsum(row["species_mass_kg_s"] for row in rows)
     totals["species_kg_s"] = {s: math.fsum(row["species_kg_s"][s] for row in rows)
                                for s in rows[0]["species_kg_s"]}
     return totals
