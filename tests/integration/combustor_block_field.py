@@ -108,6 +108,10 @@ def check(source, trial):
             assert float(row["min_Y"]) >= -2.e-13 and float(row["max_center_error"]) < 1.e-13
             assert 0. < float(row["mixed_kg"]) < float(row["forced_kg"])
             assert float(row["max_variance_error"]) < 1.e-18
+            # Trace radicals in this particular hot start must not erase
+            # the independently sampled fuel and energy deviations.
+            assert int(row["balanced"]) > 0 and int(row["contracted"]) == 0
+            assert float(row["variance_loss_kg"]) < 1.e-26
             assert int(row["noisy"]) > 0 and int(row["two_way_faces"]) > 0
             if row["model"] == "reactant_root_v1":
                 assert int(row["seeded" if i == 1 else "continued"]) > 0

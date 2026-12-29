@@ -769,8 +769,8 @@
 | [`src/pdf_blocks.cpp`](../src/pdf_blocks.cpp) | 按湿格初始化样本，集合反应与接受检查。 | [`react`](../src/pdf_blocks.cpp#L58)、[`check`](../src/pdf_blocks.cpp#L102) |
 | [`src/pdf_block_transport.cpp`](../src/pdf_block_transport.cpp) | 共点面随机场输运、随机增量和混合。 | [`transport`](../src/pdf_block_transport.cpp#L60)、[`mix`](../src/pdf_block_transport.cpp#L131) |
 | [`src/io_block_pdf.cpp`](../src/io_block_pdf.cpp) | 样本平均释热、燃料方差和混合收支。 | [`fields`](../src/io_block_pdf.cpp#L11)、[`write_block_pdf`](../src/io_block_pdf.cpp#L33) |
-| [`src/pdf_work_detail.hpp`](../src/pdf_work_detail.hpp) | 单步随机序列、试算工作区和根统计。 | [`PdfWork`](../src/pdf_work_detail.hpp#L14)、[`draw`](../src/pdf_work_detail.hpp#L42) |
-| [`src/pdf_material_detail.hpp`](../src/pdf_material_detail.hpp) | 按相同守恒组分槽处理随机场初值、投影、根选择和混合。 | [`SamplePhysics`](../src/pdf_material_detail.hpp#L45)、[`select`](../src/pdf_material_detail.hpp#L145)、[`relax`](../src/pdf_material_detail.hpp#L249) |
+| [`src/pdf_work_detail.hpp`](../src/pdf_work_detail.hpp) | 单步随机序列、试算工作区和根统计。 | [`PdfWork`](../src/pdf_work_detail.hpp#L14)、[`draw`](../src/pdf_work_detail.hpp#L44) |
+| [`src/pdf_material_detail.hpp`](../src/pdf_material_detail.hpp) | 按相同守恒组分槽处理随机场初值、投影、根选择和混合。 | [`SamplePhysics`](../src/pdf_material_detail.hpp#L45)、[`select`](../src/pdf_material_detail.hpp#L206)、[`relax`](../src/pdf_material_detail.hpp#L310) |
 | [`src/mesh_amrex_root.cpp`](../src/mesh_amrex_root.cpp) | 用各随机样本和均值态的同一进度源续接反应物根。 | `GasHierarchy::pdf_root` |
 | [`src/mesh_amrex_filter.cpp`](../src/mesh_amrex_filter.cpp) | 按重叠体积分配供体矩，组合两遍动态滤波。 | `GasHierarchy::pdf_filter` |
 | [`src/spray_energy_detail.hpp`](../src/spray_energy_detail.hpp) | 单组分液体、圆孔喷入、粒子历史和相间交换。 | `GasSpray` |

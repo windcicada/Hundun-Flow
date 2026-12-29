@@ -22,6 +22,7 @@ struct PdfWork {
     double kappa{},cd{},residual{},cross{},mass{},minimum{1.e300},maximum{};
   } roots;
   double mixed{},before{},forced{},limited{},loss{},max_change{},residual{},noisy{};
+  double balanced{},contracted{},max_transfer{};
   double noise_limited{},noise_loss{},noise_gain{};
   std::string remap;
   void allocate(const GasPdf& plan,int width) {
@@ -36,6 +37,7 @@ struct PdfWork {
   }
   void reset() {
     roots={};
+    balanced=contracted=max_transfer=0.;
     noise_limited=noise_loss=noise_gain=0.;
     before=mixed=forced=limited=noisy=loss=residual=0.;
   }

@@ -137,7 +137,7 @@ Status BlockSamples::mix(GasRun& a,double dt) {
   const SamplePhysics model{a.input,opt,work,width,false,1};
   Status valid{};
   for(std::size_t i=0;i<s.wet.size();++i) {
-    if(!model.project(u,i,a.volumes[i],static_cast<const BlockView*>(nullptr))) {
+    if(!model.project(u,i,a.volumes[i],static_cast<const BlockView*>(nullptr),true)) {
       valid=reject;
       break;
     }
@@ -169,7 +169,7 @@ Status BlockSamples::mix(GasRun& a,double dt) {
       std::copy_n(trial.data()+i*stride,material,work.offset.data());
       const BlockView before{u.cells,work.offset.data(),width,0};
       model.center(u,i);
-      if(!model.project(u,i,v,&before)) return reject;
+      if(!model.project(u,i,v,&before,true)) return reject;
     }
     MolecularTransportState mat{};
     double density{},alpha{};

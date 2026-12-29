@@ -36,8 +36,8 @@ Status write_block_pdf(const GasRun& a,const ApplicationRunOptions& options,Appl
   const auto& r=w.roots;
   double sum[]{w.before,w.forced,w.mixed,p.spread,w.limited,w.loss,w.noisy,w.noise_limited,
                w.noise_loss,w.noise_gain,r.single,r.seeded,r.continued,r.weak,r.unresolved,
-               r.conflict,r.mass,r.kappa,p.two_way,p.through};
-  double peak[]{-p.minimum,p.maximum,p.defect,w.residual,r.residual};
+               r.conflict,r.mass,r.kappa,p.two_way,p.through,w.balanced,w.contracted};
+  double peak[]{-p.minimum,p.maximum,p.defect,w.residual,r.residual,w.max_transfer};
   if(MPI_Allreduce(MPI_IN_PLACE,sum,int(std::size(sum)),MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS ||
      MPI_Allreduce(MPI_IN_PLACE,peak,int(std::size(peak)),MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
     return {StatusCode::mpi_failure,894U};
@@ -50,8 +50,8 @@ Status write_block_pdf(const GasRun& a,const ApplicationRunOptions& options,Appl
       log<<"step,time_s,dt_s,fields,model,draw,before_kg,forced_kg,mixed_kg,reacted_kg,"
              "limited,variance_loss_kg,noisy,noise_limited,noise_loss_kg,noise_gain_kg,"
              "single,seeded,continued,weak,unresolved,conflict,root_mass_kg,kappa_mass_kg,"
-             "two_way_faces,absolute_flow_kg_s,min_Y,max_variance,max_center_error,"
-             "max_variance_error,max_root_error\n";
+             "two_way_faces,absolute_flow_kg_s,balanced,contracted,min_Y,max_variance,max_center_error,"
+             "max_variance_error,max_root_error,max_transfer_Y\n";
     log<<std::setprecision(17)<<report.accepted_steps<<','<<report.final_time<<','<<a.step.dt
        <<','<<a.input.block_pdf.fields<<','<<(a.input.block_pdf.root?"reactant_root_v1":"iem")
        <<','<<w.index;

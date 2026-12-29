@@ -72,11 +72,66 @@ struct SamplePhysics {
     return field_variance(a,i,opt,width,begin);
   }
 
+  // The same contraction per species on every sample preserves its ensemble
+  // mean. Absorb each row correction in a single unconstrained species with
+  // enough room on ALL samples. A free closure needs no stored adjustment.
+  // Use work space first so a failed allocation leaves the old trial intact.
+  template<class Array,class Index,class Previous>
+  bool redistribute(const Array& a,const Index& i,const Previous* prev) const {
+    const int n=opt.fields,ns=width-5;
+    const double rho=a(i,0);
+    std::array<double,esf::maximum_fields> charge{};
+    double largest{};
+    for(int f=0;f<n;++f) {
+      const int j=f*(ns+1),slot=begin+j;
+      for(int k=0;k<=ns;++k) {
+        const double factor=pdf.mean[k];
+        const double v=pdf_component(a,i,slot,ns,k,0.);
+        if(factor==1.) {
+          pdf.increment[j+k]=v;
+          continue;
+        }
+        const double start=prev?pdf_component(*prev,i,slot,ns,k,0.):0.;
+        const double projected=start+factor*(v-start);
+        const double change=projected-v;
+        if(!(pdf_component(a,i,5,ns,k,rho)+projected>=0.)) return false;
+        pdf.increment[j+k]=projected;
+        charge[f]+=change;
+        largest=std::max(largest,std::abs(change));
+      }
+    }
+    int buffer=-1;
+    double best{};
+    for(int k=0;k<=ns;++k) {
+      if(pdf.mean[k]!=1.) continue;
+      const double y=pdf_component(a,i,5,ns,k,rho);
+      double margin=rho;
+      for(int f=0;f<n;++f)
+        margin=std::min(margin,y+pdf.increment[f*(ns+1)+k]-charge[f]);
+      if(margin>best) {
+        buffer=k;
+        best=margin;
+      }
+    }
+    if(buffer<0) return false;
+    for(int f=0;f<n;++f) {
+      const int j=f*(ns+1);
+      pdf.increment[j+buffer]-=charge[f];
+      largest=std::max(largest,std::abs(charge[f]));
+      for(int k=0;k<ns;++k) a(i,begin+j+k)=pdf.increment[j+k];
+    }
+    ++pdf.balanced;
+    pdf.max_transfer=std::max(pdf.max_transfer,largest/rho);
+    return true;
+  }
+
   // The deterministic trial is limited towards the carrier. For a stochastic
   // trial the last realizable state is the transported ensemble, so limit just
-  // the centered increment. All samples, species and energies share one factor.
+  // the centered increment. Keep the joint factor for thermodynamic
+  // feasibility and for a composition with no common free species.
   template<class Array,class Index,class Previous>
-  bool project(const Array& a,const Index& i,double volume,const Previous* transported) const {
+  bool project(const Array& a,const Index& i,double volume,const Previous* transported,
+               bool components=false) const {
     const int n=opt.fields,ns=width-5;
     const double rho=a(i,0);
     for(int k=0;k<=ns;++k) {
@@ -87,6 +142,7 @@ struct SamplePhysics {
     }
     const double before=variance(a,i);
     double theta=1.;
+    if(components) std::fill(pdf.mean.begin(),pdf.mean.end(),1.);
     for(int k=0;k<=ns;++k) {
       const double y=pdf_component(a,i,5,ns,k,rho);
       for(int f=0;f<n;++f) {
@@ -95,7 +151,9 @@ struct SamplePhysics {
         if(y+v<0.) {
           const double start=transported?pdf_component(*transported,i,slot,ns,k,0.):0.;
           const double bound=start>v?std::max(y+start,0.)/(start-v):0.;
-          theta=std::min(theta,bound*(1.-1.e-13));
+          const auto limit=bound*(1.-1.e-13);
+          theta=std::min(theta,limit);
+          if(components) pdf.mean[k]=std::min(pdf.mean[k],limit);
         }
       }
     }
@@ -105,6 +163,8 @@ struct SamplePhysics {
         a(i,k)=start+fraction*(a(i,k)-start);
       }
     };
+    const bool repaired=components && theta<1. && redistribute(a,i,transported);
+    if(repaired) theta=1.;
     if(theta<1.) contract(theta);
     // For deterministic transport the new B is not known yet. Require
     // the pressure constraint on the complete projected snapshot below.
@@ -125,7 +185,8 @@ struct SamplePhysics {
       contract(.5);
       theta*=.5;
     }
-    if(theta<1.) {
+    if(repaired || theta<1.) {
+      if(theta<1.) ++pdf.contracted;
       const double change=rho*volume*(variance(a,i)-before);
       pdf.loss+=std::max(0.,-change);
       pdf.limited+=1.;

@@ -217,6 +217,8 @@ python3 tests/integration/combustor_jet.py /path/to/hundun jet-work /path/to/h2o
 
 `HeatReleaseRate` 是样本末态反应率对应的集合平均净释热率，`MeanStateHeatReleaseRate` 是用载体均值单独计算的参照，两者单位均为 W/m³。瞬态值的时间积分与实际步内反应增量应分开。燃料质量分数和比总能的方差分别为 `PdfFuelVariance` 和 `PdfEnergyVariance`。诊断 `samples.csv` 按气体质量加权累加燃料方差，依次记录扰动前、扰动后、混合后和第二个反应半步后。`variance_loss_kg` 累计各次实现性修正带来的正损失，已含 `noise_loss_kg`。随机项受约束时也可能提高方差，另见 `noise_gain_kg`。单看整步方差变化不能判断混合模型的作用。
 
+当痕量物种越界时，曲面块优先在该物种的各样本中按同一比例限制扰动，并选所有场都有余量的组分逐场配平。这样保留各物种的集合均值和每个样本的总质量，不会仅因痕量物种越界就同时削减能量扰动。没有可配平组分时仍采用共同收缩，热力学反演不通过时进一步收缩或拒步。诊断中的 `balanced`、`contracted` 分别计配平和共同收缩次数，两者可能重叠。 `max_transfer_Y` 是配平阶段各样本单组分最大质量分数改变量。
+
 <a id="volume-pasr"></a>
 
 固定共点曲面块的两种求解器也可用同一套定容 PaSR 闭合。将顶层化学配置改为
