@@ -16,6 +16,27 @@ bool gas_keys(yyjson_val* obj,std::initializer_list<std::string_view> allowed) {
   return case_input::only_keys(obj,allowed);
 }
 
+bool read_gas_fractions(yyjson_val* mass,const GasCase& c,std::vector<double>& y) {
+  using namespace case_input;
+  if(!yyjson_is_obj(mass)) return false;
+  y.assign(c.names.size()-1,0.);
+  std::size_t i{},size{};
+  yyjson_val *key{},*value{};
+  bool closed=false;
+  double sum{};
+  yyjson_obj_foreach(mass,i,size,key,value) {
+    const std::string_view name(yyjson_get_str(key),yyjson_get_len(key));
+    auto it=std::find(c.names.begin(),c.names.end(),name);
+    double fraction{};
+    if(it==c.names.end() || !finite_real(value,fraction) || !(fraction>=0. && fraction<=1.)) return false;
+    if(it==c.names.end()-1) closed=true;
+    else y[it-c.names.begin()]=fraction;
+    sum+=fraction;
+  }
+  if(closed && std::abs(sum-1.)>1.e-12) return false;
+  return true;
+}
+
 namespace {
 using namespace case_input;
 using Value=yyjson_val*;
@@ -31,22 +52,9 @@ bool state(Value obj,const GasCase& c,GasRegion& region,GasFace* trace=nullptr,
   if(!object_has_exact_keys(obj,{"pressure_pa","temperature_k",speed,"mass_fractions"}) ||
      !finite_real(yyjson_obj_get(obj,"pressure_pa"),q.pressure_pa) ||
      !finite_real(yyjson_obj_get(obj,"temperature_k"),q.temperature_k) ||
-     !parse_real3(yyjson_obj_get(obj,speed),q.velocity) || !yyjson_is_obj(mass)) return false;
-  std::vector<double> y(n);
-  std::size_t i{},size{};
-  Value key{},value{};
-  bool closed=false;
-  double sum{};
-  yyjson_obj_foreach(mass,i,size,key,value) {
-    const std::string_view name(yyjson_get_str(key),yyjson_get_len(key));
-    auto it=std::find(c.names.begin(),c.names.end(),name);
-    double fraction{};
-    if(it==c.names.end() || !finite_real(value,fraction) || !(fraction>=0. && fraction<=1.)) return false;
-    if(it==c.names.end()-1) closed=true;
-    else y[it-c.names.begin()]=fraction;
-    sum+=fraction;
-  }
-  if(closed && std::abs(sum-1.)>1.e-12) return false;
+     !parse_real3(yyjson_obj_get(obj,speed),q.velocity)) return false;
+  std::vector<double> y;
+  if(!read_gas_fractions(mass,c,y)) return false;
   q.fractions={y.data(),n};
   if(mach) {
     double h{},cp{},r{};

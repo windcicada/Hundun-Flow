@@ -22,10 +22,28 @@ def inlet_windows(patch):
 
 
 def inlet_fuels(meta):
-    used = {face["stream"] for face in meta["boundaries"].values()
+    boundary = meta["boundaries"]
+    faces = boundary["zones"] if meta["grid"].get("type") == "grid_vv" else boundary.values()
+    used = {face["stream"] for face in faces
             if face["type"] == "inlet" and face.get("background_active", True)}
     used.update(p["stream"] for p in meta.get("inlet_patches", []))
     return sorted({k for stream in used for k in meta["combustibles"].get(stream, [])})
+
+
+def check_blocks(case, meta):
+    """Bind external geometry to the recorded native inputs, in rank order."""
+    deck = "supersonic.json" if meta["solver"] == "density" else "case.json"
+    mesh = json.loads((case / deck).read_bytes())["blocks"]
+    root = case / mesh["decomp"]
+    if len(mesh["vertices"]) != meta["grid"]["partitions"]:
+        raise ValueError("block count differs from prepared grid")
+    files = [(root / "config", mesh["config"])]
+    files.extend((root / f"grid_vv.{i:03d}", sha) for i, sha in enumerate(mesh["vertices"]))
+    if "stl_z_mm" in mesh:
+        files.append((case / mesh["stl_z_mm"], mesh["stl"]))
+    for path, expected in files:
+        if digest(path) != expected:
+            raise ValueError(f"partitioned grid input changed: {path}")
 
 
 def check_inputs(case, meta, folders):
@@ -53,7 +71,8 @@ def check_inputs(case, meta, folders):
         known["axes.dat"] = meta["grid"]["axes_sha256"]
     if "fluid" in meta:
         known["fluid.d"] = meta["fluid"]["sha256"]
-    if "initial_field" in meta:
+    blocks = meta["grid"].get("type") == "grid_vv"
+    if "initial_field" in meta and not blocks:
         known["initial.gas"] = digest(case / "initial.gas")
         if known["initial.gas"] != meta["initial_field"]["sha256"]:
             raise ValueError("gas field differs from the prepared source")
@@ -72,4 +91,6 @@ def check_inputs(case, meta, folders):
         known[name] = digest(case / name)
     if files != known:
         raise ValueError("prepared physical files differ from case_inputs.json")
+    if blocks:
+        check_blocks(case, meta)
     return "unrecorded" if missing else "matched"

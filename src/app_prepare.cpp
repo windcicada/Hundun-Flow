@@ -119,25 +119,28 @@ void write_common(const Setup& s,const Path& staging) {
     meta<<'}';
   }
   output_map(meta,s);
-  if(s.blocks) marker_metadata(meta,s);
-  else {
+  // Block inventories require the actual distributed fluid mask.
   if(s.profile) {
     const auto& p=*s.profile;
-    meta<<R"(,"initial_field":{"type":"profile","sha256":)"<<quote(s.field.digest)
-        <<R"(,"total_energy_j":)"<<s.field.energy<<R"(,"uniform_role":"background")"
-        <<R"(,"stream":)"<<quote(p.stream)
-        <<R"(,"blend":)"<<quote(p.equivalence?"equivalence_ratio":"mass_fraction")
+    meta<<R"(,"initial_field":{"type":"profile")";
+    if(s.blocks) meta<<R"(,"evaluation":"parallel")";
+    else meta<<R"(,"sha256":)"<<quote(s.field.digest)<<R"(,"total_energy_j":)"<<s.field.energy;
+    meta<<R"(,"uniform_role":"background","stream":)"<<quote(p.stream)
+        <<R"(,"blend":)"<<quote(p.phi>0.?"equivalence_ratio":"mass_fraction")
         <<R"(,"temperature_k":)"<<p.temperature<<R"(,"center_m":)";
     triple(meta,p.center);
     meta<<R"(,"axis":)";
     triple(meta,p.axis);
-    meta<<R"(,"radius_m":)"<<p.radius<<R"(,"width_m":)"<<p.width
-        <<R"(,"active_cells":)"<<p.active<<R"(,"peak_weight":)"<<p.peak<<'}';
+    meta<<R"(,"radius_m":)"<<p.radius<<R"(,"width_m":)"<<p.width;
+    if(!s.blocks) meta<<R"(,"active_cells":)"<<p.active<<R"(,"peak_weight":)"<<p.peak;
+    meta<<'}';
   } else if(!s.field.digest.empty())
     meta<<R"(,"initial_field":{"solver":)"<<quote(s.field.source)
         <<R"(,"input_sha256":)"<<quote(s.field.inputs)<<R"(,"sha256":)"<<quote(s.field.digest)
         <<R"(,"source_step":)"<<s.field.step<<R"(,"source_time_s":)"<<s.field.time
         <<R"(,"total_energy_j":)"<<s.field.energy<<R"(,"uniform_role":"background"})";
+  if(s.blocks) marker_metadata(meta,s);
+  else {
   const auto& initial=s.startup;
   meta<<R"(,"startup":{"stream":)"<<quote(s.initial.stream)
       <<R"(,"temperature_k":)"<<s.initial.temperature
@@ -173,10 +176,12 @@ void write_common(const Setup& s,const Path& staging) {
     }
     meta<<']';
   }
+  }
   if(s.gas.turbulence.kind!=TurbulenceKind::none) {
     meta<<R"(,"turbulence":)";
     turbulence(meta,s,true);
   }
+  if(!s.blocks) {
   if(!s.marker_digest.empty())
     meta<<R"(,"fluid":{"file":"fluid.d","field":)"<<quote(s.hierarchy.block_cells?"FluidFraction":"FluidMask")
         <<R"(,"cells":)"<<s.fluid_cells

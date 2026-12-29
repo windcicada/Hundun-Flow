@@ -97,7 +97,7 @@ void zones(Value obj,Setup& s) {
 
 void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   check(!s.pressure_based && only_keys(root,{"units","solver","mechanism","chemistry","mesh",
-        "streams","initial","boundaries","transport","turbulence","run"}),
+        "streams","initial","initial_profile","boundaries","transport","turbulence","run"}),
         "fixed partitioned grids require density gas controls");
   s.density_scheme="hllc";
   auto* obj=yyjson_obj_get(root,"mesh");
@@ -106,6 +106,7 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
         (object_has_exact_keys(obj,{"decomp","all_fluid"}) && yyjson_is_true(yyjson_obj_get(obj,"all_fluid"))),
         "block mesh requires decomp and stl_z_mm or explicit all_fluid");
   auto& f=s.blocks.emplace().files;
+  if(auto* v=yyjson_obj_get(root,"initial_profile")) s.profile=profile_settings(v,s);
   zones(yyjson_obj_get(root,"boundaries"),s);
   auto link=[&](const Path& path) {
     // Keep logical symlink paths. Moving the complete parent directory

@@ -8,7 +8,7 @@ from pathlib import Path
 import combustor_blocks as channel
 
 
-def generate(work, mechanism, phase, joined=False):
+def generate(work, mechanism, phase, joined=False, hot=False):
     channel.generate(work, mechanism, phase, joined)
     path = work / "input.json"
     spec = json.loads(path.read_text())
@@ -24,6 +24,17 @@ def generate(work, mechanism, phase, joined=False):
     spec["transport"] = dict(model="mixture", species_diffusion="mixture_averaged",
                              turbulent_schmidt=.7)
     spec["run"]["restart_interval"] = 1
+    if hot:
+        spec["initial"].update(stream="lean", temperature_k=750.)
+        spec["streams"]["rich"]["combustibles"] = ["CH4"]
+        spec["streams"]["pilot"] = dict(fuel_stream="rich", oxidizer_stream="lean",
+                                         equivalence_ratio=.88)
+        # Axis follows the tilted duct. The ring straddles the MPI join.
+        spec["initial_profile"] = dict(center_m=[-13/4096, 28.5/4096, 7.5/4096],
+                                       axis=[3., 4., 0.], radius_m=.0014, width_m=.00185,
+                                       temperature_k=1900., stream="pilot", blend="equivalence_ratio")
+        spec["chemistry"] = dict(model="finite_rate")
+        spec["turbulence"] = dict(model="vreman", turbulent_prandtl=.85)
     path.write_text(json.dumps(spec, indent=2))
 
 
@@ -45,11 +56,19 @@ def inspect(work):
     for data in rows("balance"):
         scale = abs(float(data["initial"])) + abs(float(data["inward"]))
         assert abs(float(data["error"])) <= 1.e-19 + scale*1.e-11
+    if (work / "chemistry.csv").is_file():
+        assert any(float(r["heat_estimate_J"]) > 0. for r in rows("chemistry"))
+        assert any(float(r["max_mu_t_Pa_s"]) > 0. for r in rows("kinetic"))
+        original = {r["quantity"]: float(r["initial"]) for r in rows("balance")}
+        assert original["CH4"] > 0. and original["O2"] > 0.
+        assert abs(original["momentum_x"] / original["mass"] - 12.) < 1.e-12
+        assert abs(original["momentum_y"] / original["mass"] - 16.) < 1.e-12
     print("PASS mixture diffusion", flux[-1])
 
 
 if __name__ == "__main__":
-    if sys.argv[1] in ("generate", "joined"):
-        generate(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[1]=="joined")
+    if sys.argv[1] in ("generate", "joined", "hot", "hot-joined"):
+        generate(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[1].endswith("joined"),
+                 sys.argv[1].startswith("hot"))
     else:
         inspect(Path(sys.argv[2]))

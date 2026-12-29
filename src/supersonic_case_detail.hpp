@@ -224,6 +224,7 @@ bool read_orifice(yyjson_val*,GasCase&);
 bool gas_keys(yyjson_val* obj,std::initializer_list<std::string_view> allowed);
 bool gas_regions(yyjson_val* root,GasCase& input);
 bool gas_ports(yyjson_val* root,GasCase& input);
+bool read_gas_fractions(yyjson_val*,const GasCase&,std::vector<double>&);
 bool read_gas_state(yyjson_val*,const GasCase&,GasRegion&,GasFace*,std::vector<double>*);
 bool read_block_plan(yyjson_val*,const std::filesystem::path&,GasCase&);
 Status bind_gas_ports(GasRun& run);

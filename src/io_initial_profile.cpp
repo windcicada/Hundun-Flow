@@ -10,10 +10,8 @@
 #include <stdexcept>
 
 namespace hundun::detail::combustor {
-namespace {
-using namespace case_input;
-
-GasProfile settings(yyjson_val* v,const Setup& s) {
+GasProfile profile_settings(yyjson_val* v,const Setup& s) {
+  using namespace case_input;
   GasProfile p;
   const auto stream=string_value(v,"stream"),blend=string_value(v,"blend");
   if(!object_has_exact_keys(v,{"stream","blend","temperature_k","center_m","axis",
@@ -32,23 +30,19 @@ GasProfile settings(yyjson_val* v,const Setup& s) {
     throw std::invalid_argument("initial_profile requires a nonzero axis");
   p.axis={p.axis.x/norm,p.axis.y/norm,p.axis.z/norm};
   p.stream=std::string(*stream);
-  p.equivalence=*blend=="equivalence_ratio";
-  if(p.equivalence && (!s.premixes.count(p.stream) ||
-                       s.premixes.at(p.stream).oxidizer!=s.initial.stream))
-    throw std::invalid_argument("initial_profile needs a premix with the initial oxidizer");
+  p.feed=p.stream;
+  if(*blend=="equivalence_ratio") {
+    const auto it=s.premixes.find(p.stream);
+    if(it==s.premixes.end() || it->second.oxidizer!=s.initial.stream)
+      throw std::invalid_argument("initial_profile needs a premix with the initial oxidizer");
+    p.feed=it->second.fuel;
+    p.phi=it->second.phi;
+    p.stoich_ratio=it->second.stoich_ratio;
+  }
   return p;
 }
 
-// Distance to the central circle. Radius zero gives a spherical kernel.
-double weight(const GasProfile& p,Real3 point) {
-  const Real3 r{point.x-p.center.x,point.y-p.center.y,point.z-p.center.z};
-  const auto& a=p.axis;
-  const double h=r.x*a.x+r.y*a.y+r.z*a.z;
-  const double radial=std::hypot(r.x-h*a.x,r.y-h*a.y,r.z-h*a.z);
-  const double x=h/p.width, y=(radial-p.radius)/p.width;
-  const double t=std::max(0.,1.-.25*(x*x+y*y));
-  return t*t*t*t;
-}
+namespace {
 
 struct Axis {
   std::vector<double> center,width;
@@ -87,11 +81,10 @@ void prepare_profile(yyjson_val* spec,const Path& stage,const CartesianMeshSpec&
                      Setup& s,GasMechanism& gas) {
   if(s.spray || s.hierarchy.block_cells || !s.regions.empty() || !s.field.digest.empty())
     throw std::invalid_argument("use initial_profile alone with fixed-grid gas");
-  auto& profile=s.profile.emplace(settings(spec,s));
-  const auto* mix=profile.equivalence?&s.premixes.at(profile.stream):nullptr;
+  auto& profile=s.profile.emplace(profile_settings(spec,s));
   const auto& initial=s.initial;
   const auto& y0=s.streams.at(initial.stream).mass;
-  const auto& y1=s.streams.at(mix?mix->fuel:profile.stream).mass;
+  const auto& y1=s.streams.at(profile.feed).mass;
   const auto ns=s.names.size()-1;
   const auto n=mesh.exact_cells;
   const Axis x(mesh,0),y(mesh,1),z(mesh,2);
@@ -118,17 +111,16 @@ void prepare_profile(yyjson_val* spec,const Path& stage,const CartesianMeshSpec&
     for(int i=0;i<n.x;++i) {
       if(!wet[i]) continue;
       auto* a=row.data()+std::size_t(i)*width;
-      const double w=weight(profile,{x.center[i],y.center[j],z.center[k]});
+      const double w=profile.weight({x.center[i],y.center[j],z.center[k]});
       a[0]=initial.pressure;
-      a[1]=initial.temperature+w*(profile.temperature-initial.temperature);
+      a[1]=initial.temperature;
       a[2]=u.x; a[3]=u.y; a[4]=u.z;
       double h=s.startup.enthalpy;
       a[5]=s.startup.density;
       if(w>0.) {
         ++profile.active;
         profile.peak=std::max(profile.peak,w);
-        const double fraction=mix?w*mix->phi/(mix->stoich_ratio+w*mix->phi):w;
-        for(std::size_t l=0;l<ns;++l) a[l+7]=(1.-fraction)*y0[l]+fraction*y1[l];
+        a[1]=profile.sample(w,initial.temperature,y0.data(),y1.data(),ns,a+7);
         portable::GasSample q;
         if(!gas.sample(a[0],a[1],{a+7,ns},q))
           throw std::invalid_argument("initial_profile outside the gas model");

@@ -272,6 +272,7 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 - 给定质量流量时，程序按所选面元在全部分区上的实际面积分摊一次。`normal` 逐面取向内单位法向。指定全局三分量方向时，每张面都须有向内分量。
 - 给定外部气体状态时，入口 `state` 用 `stream`、`temperature_k`、`pressure_pa`、`velocity_m_s`。初始静止的室内气体与来流状态通过特征边界耦合。启动日志中 `reference_kg_s` 由外态折算，实际供量查 `ports.csv`。打开诊断后，`port_exchange.csv` 记录面积积分及 RK 加权的向内质量、全局动量、总能和组分通量，包含壁面载荷。核算全域动量时只计一次。
+- 可在根对象设置下文的 `initial_profile`。与直角网格共用流股、几何和配气公式，按各区流体格心求温度和组分。在本例的 `grid_vv` 网格上，只有密度基入口可用。初始化日志 `GAS profile` 给出全域覆盖格数、峰值权重、初始质量与总能。热区未覆盖任何湿格会停止。可用[热区跨分区的例子](../tests/integration/combustor_block_diffusion.py)生成算例，参数 `hot` 和 `hot-joined` 对应双区与单区，另给输出目录、带输运数据的甲烷机理和相名。
 - 分子输运与直角网格共用 `transport`。例如 `{"model":"mixture","species_diffusion":"mixture_averaged","turbulent_schmidt":0.7}` 用实际机理输运数据、摩尔分数与压力梯度。统一 Sc 时改用 `"species_diffusion":"constant_schmidt"` 并给正数 `molecular_schmidt`。未选 LES 时 `turbulent_schmidt` 不产生涡扩散。两种选择都计入组分扩散携带的焓。
 - `boundaries.remainder` 可取 `"slip"`，也可在分子输运开启时设为 `{"type":"no_slip"}`（静止绝热）或 `{"type":"no_slip","temperature_k":950}`（静止定温，单位 K）。它适用于所有未被有效开口占据的外壁和内部流固面。定温应在机理温区内。壁面不催化，无组分和质量交换。静止壁功为零。壁面导热进入气体时为正，查 `transport.csv` 的 `heat_W`。它已包含在 `port_exchange.csv` 的 `walls` 行和总能账内。
 - 在 `mixture` 输运的基础上，可按前文的 `turbulence` 输入选用解析壁 LES。例如 `{"model":"vreman","turbulent_prandtl":0.85}` 使用本格三个方向的对面中心差，WALE 和 Smagorinsky 使用原积分体积的立方根。梯度和涡黏度同时跨区交换。壁面采用分子输运，开口无额外涡扩散。开启诊断后可查 `kinetic.csv`，其中动能的离散余项与 `balance.csv` 中的总能余差有不同含义。
@@ -280,13 +281,14 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 ```sh
 hundun prepare chamber.json --output case-blocks
+python tools/combustor_check.py case-blocks
 mpiexec -n "$ranks" hundun start case-blocks --output run-blocks --steps 2 --max-dt 1e-7 \
   --diagnostics-interval 1 --restart-interval 1 --output-interval 2
 mpiexec -n "$ranks" hundun run case-blocks --restart run-blocks/Restart/s1 \
   --output next-blocks --steps 1 --max-dt 1e-7 --diagnostics-interval 1 --output-interval 2
 ```
 
-复算同一步时使用相同 `--max-dt`。保留工程输入所引用的 `Decomp` 和 STL 相对位置。准备目录只记录外部几何的路径与内容摘要，启动会校验。每个分区对应一个进程。`HUNDUN_BLOCK_TOTAL_ENERGY` 以原分区顺序存流体单元，恢复要求网格、气固顺序、配置和分区数不变。既有 COAST 重启动仍由其原入口读取。
+建例后，检查工具核对机理、外部网格与 STL 的内容摘要，列出入口区号、流股与规定供量。实际湿格、通流面积和初始库存由 MPI 启动时计算。复算同一步时使用相同 `--max-dt`。保留工程输入所引用的 `Decomp` 和 STL 相对位置。准备目录只记录外部几何的路径与内容摘要，启动会校验。每个分区对应一个进程。`HUNDUN_BLOCK_TOTAL_ENERGY` 以原分区顺序存流体单元，恢复要求网格、气固顺序、配置和分区数不变。既有 COAST 重启动仍由其原入口读取。
 
 `Visit/solution.visit` 的二进制结构网格用原顶点坐标，`CELL_DATA` 为格均量。积分先选 `FluidMask=1`，乘 `CellVolume`（m³）。固体上写零占位。此处 `transport.csv` 的 `rank` 与零基 `i,j,k` 共同标识限步位置，`screen` 的 `shared` 按已访问的共享流流面累计。可用[两分区斜通道](../tests/integration/combustor_blocks.py)复现等压贯通流，核对不等面积开口和物理坐标系中的压力载荷。
 
@@ -549,7 +551,7 @@ python3 -B tools/combustor_faces.py chamber step.vtp --run chamber-out --step 1 
 
 - 选择 `equivalence_ratio` 时，当地当量比为 w 乘以峰值流股的当量比。程序按机理元素和两股气体的组成计算化学计量质量比，再换算各组分质量分数。背景须为该配气所用的氧化剂。
 - 选择 `mass_fraction` 时，按 w 对 `initial.stream` 和峰值流股的质量分数线性插值。两处指定同一流股即可只改变温度。
-- 背景绝对压力和速度保持不变。建例按当地温度和组分求密度与总能，固体不计入气体库存。记录见 `material.json` 的 `initial_field` 和 `startup`。两端均用 `initial.gas`，文件大小为 8 × 总网格数 × (物种数 + 6) 字节。输出目录与检查点仍各自独立。只在零时刻赋值，使用 `resume` 时从历史状态继续。参见[双求解器读回验证](../tests/integration/combustor_profile.py)。
+- 背景绝对压力和速度保持不变。建例按当地温度和组分求密度与总能，固体不计入气体库存。记录见 `material.json` 的 `initial_field` 和 `startup`。直角网格的两端均用 `initial.gas`，文件大小为 8 × 总网格数 × (物种数 + 6) 字节。共点分区网格在启动时按物理格心并行赋值，`evaluation` 为 `parallel`，不生成直角网格初场文件。输出目录与检查点各自独立。只在零时刻赋值，使用 `resume` 时从历史状态继续。参见[双求解器读回验证](../tests/integration/combustor_profile.py)。
 
 ## 指定气体质量流量
 

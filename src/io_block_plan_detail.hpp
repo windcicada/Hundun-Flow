@@ -2,11 +2,21 @@
 #pragma once
 
 #include "bc_markers_detail.hpp"
+#include "data_profile_detail.hpp"
 #include "io_block_files_detail.hpp"
+
+#include <optional>
 
 namespace hundun::detail {
 
+struct BlockProfile : InitialProfile {
+  double pressure_pa{},background_k{};
+  Real3 velocity{};
+  std::vector<double> base,feed;
+};
+
 struct BlockPlan {
+  std::optional<BlockProfile> profile;
   BlockFiles files;
   BlockWall wall;
   std::vector<metric::Zone> zones;

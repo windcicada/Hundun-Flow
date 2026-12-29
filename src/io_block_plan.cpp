@@ -72,6 +72,37 @@ bool port(Value item,const GasCase& c,metric::Zone& z) {
   return true;
 }
 
+bool initial(Value obj,GasCase& c,BlockPlan& plan) {
+  c.regions.resize(1);
+  auto* v=yyjson_obj_get(obj,"profile");
+  auto* base=v?yyjson_obj_get(obj,"background"):obj;
+  if(!read_gas_state(base,c,c.regions.front(),nullptr,nullptr)) return false;
+  if(!v) return true;
+  if(!object_has_exact_keys(obj,{"background","profile"}) ||
+     !object_has_exact_keys(v,{"center_m","axis","radius_m","width_m","temperature_k",
+                              "phi","stoich_ratio","mass_fractions"})) return false;
+  auto& p=plan.profile.emplace();
+  const auto& thermo=c.gas.thermo();
+  if(!parse_real3(yyjson_obj_get(v,"center_m"),p.center) ||
+     !parse_real3(yyjson_obj_get(v,"axis"),p.axis) ||
+     std::abs(metric::dot(p.axis,p.axis)-1.)>1.e-12 ||
+     !finite_real(yyjson_obj_get(v,"radius_m"),p.radius) || p.radius<0. ||
+     !finite_real(yyjson_obj_get(v,"width_m"),p.width) || p.width<=0. ||
+     !finite_real(yyjson_obj_get(v,"temperature_k"),p.temperature) ||
+     p.temperature<thermo.minimum_temperature() || p.temperature>thermo.maximum_temperature() ||
+     !finite_real(yyjson_obj_get(v,"phi"),p.phi) || p.phi<0. ||
+     !finite_real(yyjson_obj_get(v,"stoich_ratio"),p.stoich_ratio) || p.stoich_ratio<0. ||
+     (p.phi==0.)!=(p.stoich_ratio==0.) || !std::isfinite(p.phi+p.stoich_ratio) ||
+     !finite_real(yyjson_obj_get(base,"pressure_pa"),p.pressure_pa) ||
+     !finite_real(yyjson_obj_get(base,"temperature_k"),p.background_k) ||
+     !parse_real3(yyjson_obj_get(base,"velocity_m_s"),p.velocity) ||
+     !read_gas_fractions(yyjson_obj_get(base,"mass_fractions"),c,p.base) ||
+     !read_gas_fractions(yyjson_obj_get(v,"mass_fractions"),c,p.feed)) return false;
+  double total{};
+  for(double y:p.feed) total+=y;
+  return total<=1.+1.e-12;
+}
+
 bool same(const std::filesystem::path& file,const std::string& sha) {
   RuntimeSha256Digest digest{};
   return runtime_sha256_file(file,digest) && sha==digest.data();
@@ -86,8 +117,7 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
      !c.control.all_speed || c.control.scheme!=GasScheme::hllc) return false;
   auto plan=std::make_shared<BlockPlan>();
   if(!files(yyjson_obj_get(root,"blocks"),dir,plan->files)) return false;
-  c.regions.resize(1);
-  if(!read_gas_state(yyjson_obj_get(root,"initial"),c,c.regions.front(),nullptr,nullptr)) return false;
+  if(!initial(yyjson_obj_get(root,"initial"),c,*plan)) return false;
   const auto obj=yyjson_obj_get(root,"boundaries");
   auto* list=yyjson_obj_get(obj,"zones");
   const auto& thermo=c.gas.thermo();

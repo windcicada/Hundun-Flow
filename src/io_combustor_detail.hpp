@@ -5,6 +5,7 @@
 #include "mesh_refine_detail.hpp"
 #include "mesh_subcells_detail.hpp"
 #include "io_block_files_detail.hpp"
+#include "data_profile_detail.hpp"
 #include "bc_solid_detail.hpp"
 #include "chem_material_detail.hpp"
 #include "physics.hpp"
@@ -135,11 +136,8 @@ struct Region {
   std::array<double,6> opening_m2{};
 };
 
-struct GasProfile {
-  Real3 center{},axis{};
-  double radius{},width{},temperature{};
-  std::string stream;
-  bool equivalence{};
+struct GasProfile : InitialProfile {
+  std::string stream,feed;
   std::uint64_t active{};
   double peak{};
 };
@@ -238,6 +236,7 @@ struct Setup {
 };
 
 using Path=std::filesystem::path;
+GasProfile profile_settings(yyjson_val*,const Setup&);
 void prepare_profile(yyjson_val* spec,const Path& stage,const CartesianMeshSpec& mesh,
                      Setup& setup,GasMechanism& gas);
 void prepare_initial_field(yyjson_val*,const Path&,const Path&,Setup&);

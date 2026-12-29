@@ -46,11 +46,26 @@ def inspect(case):
         if key in files and digest(case / key) != files[key]:
             raise ValueError(f"physical input changed: {key}")
     run = read("run.json")
+    if m["grid"].get("type") == "grid_vv":
+        chamber = m["grid"]
+        # Early multiblock material records omitted LES. The verified
+        # native deck is the input actually read by the solver.
+        deck = read("supersonic.json" if m["solver"] == "density" else "case.json")
+        if "turbulence" in deck:
+            m.setdefault("turbulence", deck["turbulence"])
+        opening = [dict(zone=z["name"], **z) for z in m["boundaries"]["zones"]
+                   if z["type"] == "inlet"]
+    else:
+        chamber, opening = cartesian(case, m, files)
+    return report(case, m, run, chamber, opening)
+
+
+def cartesian(case, m, files):
     grid = m["grid"]
     nx, ny, nz = grid["cells"]
     chamber = dict(cells=grid["cells"], fluid_cells=m.get("fluid", {}).get("cells", nx*ny*nz))
     if (case / "source_mesh.json").is_file():
-        source = read("source_mesh.json")
+        source = json.loads((case / "source_mesh.json").read_bytes())
         if source.get("material_sha256") != files["material.json"]:
             raise ValueError("source mesh report belongs to another preparation")
         if "cartesian" in source:
@@ -83,6 +98,10 @@ def inspect(case):
     for (zone, stream), members in internal.items():
         opening.append(dict(side="internal", zone=zone, stream=stream,
                             **{k: math.fsum(p[k] for p in members) for k in ("area_m2", "target_kg_s")}))
+    return chamber, opening
+
+
+def report(case, m, run, chamber, opening):
     result = dict(solver=m["solver"], directory=str(case), output=str((case / run["output"]).resolve()),
                   physical_files="matched", grid=chamber,
                   gas_inlet_fuels=inlet_fuels(m), inlet_groups=opening)
@@ -101,6 +120,13 @@ def display(info):
           "chemistry", info["chemistry"], "transport", info["transport"],
           "diffusion", info.get("species_diffusion", {}).get("model", "unspecified"),
           "turbulence", info.get("turbulence", {}).get("model", "none"))
+    if g.get("type") == "grid_vv":
+        print("  grid_vv partitions", g["partitions"], "active areas and gas inventory at startup")
+        for p in info["inlet_groups"]:
+            prescribed = (f"{p['target_kg_s']:.8g} kg/s" if "target_kg_s" in p else "state")
+            print("  zone", p["zone"], p["stream"], "markers", p["markers"], prescribed)
+        print("  gas inlet fuels", *info["gas_inlet_fuels"])
+        return
     print("  grid", *g["cells"], "fluid cells", g["fluid_cells"],
           f"V={start['fluid_volume_m3']:.7g} m3")
     if "volume_m3" in g:

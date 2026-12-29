@@ -23,7 +23,20 @@ void blocks(std::ostream& out,const Setup& s) {
     out<<R"(,"stl_z_mm":)"<<quote(files.surface.generic_string())<<R"(,"stl":)"<<quote(files.stl);
   else out<<R"(,"all_fluid":true)";
   out<<R"(},"initial":)";
-  state(out,s,s.initial);
+  if(s.profile) {
+    const auto& p=*s.profile;
+    out<<R"({"background":)";
+    state(out,s,s.initial);
+    out<<R"(,"profile":{"center_m":)";
+    triple(out,p.center);
+    out<<R"(,"axis":)";
+    triple(out,p.axis);
+    out<<R"(,"radius_m":)"<<p.radius<<R"(,"width_m":)"<<p.width
+       <<R"(,"temperature_k":)"<<p.temperature<<R"(,"phi":)"<<p.phi
+       <<R"(,"stoich_ratio":)"<<p.stoich_ratio<<R"(,"mass_fractions":)";
+    fractions(out,s,s.streams.at(p.feed));
+    out<<"}}";
+  } else state(out,s,s.initial);
   out<<R"(,"boundaries":{"remainder":)";
   s.blocks->wall.write(out);
   out<<R"(,"zones":[)";

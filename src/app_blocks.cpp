@@ -4,13 +4,19 @@
 #include "io_output_detail.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 namespace hundun::detail {
 namespace {
 constexpr Status kBlocks{StatusCode::invalid_case,880U};
 
-void allocate(GasRun& a) {
+struct ProfileTotals {
+  std::uint64_t active{};
+  double peak{};
+};
+
+Status allocate(GasRun& a,ProfileTotals* initial) {
   auto& state=*a.blocks;
   const auto& grid=state.mesh.grid;
   const auto& c=a.input;
@@ -37,7 +43,22 @@ void allocate(GasRun& a) {
   state.signals.resize(count);
   state.rates.resize((5+ns)*count);
   const auto& source=c.regions.front().state;
-  for(auto& cell:a.states) {
+  const auto* profile=initial?&*c.blocks->profile:nullptr;
+  std::vector<double> y(profile?ns:0);
+  for(std::size_t i=0;i<count;++i) {
+    auto& cell=a.states[i];
+    if(profile) {
+      const auto& p=*profile;
+      const double w=p.weight(grid.centre[state.wet[i]]);
+      if(w>0.) {
+        const double t=p.sample(w,p.background_k,p.base.data(),p.feed.data(),ns,y.data());
+        const GasPrimitive q{p.pressure_pa,t,p.velocity,{y.data(),ns}};
+        if(!c.gas.conserve(q,cell)) return kBlocks;
+        ++initial->active;
+        initial->peak=std::max(initial->peak,w);
+        continue;
+      }
+    }
     const auto partial=cell.species_density;
     cell=source;
     cell.species_density=partial;
@@ -48,14 +69,30 @@ void allocate(GasRun& a) {
   if(c.grid.reaction) ledger.production.resize(ns);
   ledger.roundoff.resize(ledger.boundary.size()+1+ledger.production.size());
   integrate_gas(a,ledger.initial);
+  return {};
 }
 
-Status describe(const GasRun& a) {
+Status describe(const GasRun& a,ProfileTotals* initial) {
   const auto& s=*a.blocks;
   std::uint64_t wet=s.wet.size();
   if(MPI_Allreduce(MPI_IN_PLACE,&wet,1,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS)
     return {StatusCode::mpi_failure,880U};
   if(!wet) return kBlocks;
+  if(initial) {
+    auto& q=*initial;
+    double total[]{a.ledger.initial[0],a.ledger.initial[4]};
+    if(MPI_Allreduce(MPI_IN_PLACE,&q.active,1,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS ||
+       MPI_Allreduce(MPI_IN_PLACE,&q.peak,1,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS ||
+       MPI_Allreduce(MPI_IN_PLACE,total,2,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)
+      return {StatusCode::mpi_failure,880U};
+    if(!q.active || !(total[0]>0.) || !std::isfinite(total[0]) || !std::isfinite(total[1])) {
+      if(!a.rank) std::fprintf(stderr,"GAS no resolved initial_profile or invalid inventory\n");
+      return kBlocks;
+    }
+    if(!a.rank)
+      std::fprintf(stdout,"GAS profile active=%llu peak=%.17g mass_kg=%.17g energy_j=%.17g\n",
+                   static_cast<unsigned long long>(q.active),q.peak,total[0],total[1]);
+  }
   if(a.rank) return {};
   std::fprintf(stdout,"GAS mesh=decomp ranks=%d wet=%llu order=1 wall_flux=thermal\n",
                a.size,static_cast<unsigned long long>(wet));
@@ -77,6 +114,8 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
     return kBlocks;
   }
   const auto& plan=*a.input.blocks;
+  ProfileTotals totals;
+  auto* initial=plan.profile && options.restart_directory.empty()?&totals:nullptr;
   if(!plan.matches(a.comm)) {
     if(!a.rank) std::fprintf(stderr,"GAS check partition count, grid files and surface against prepared inputs\n");
     return kBlocks;
@@ -105,13 +144,14 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
     // Reserve the usual six Cartesian codes; all physical markers and
     // the remaining walls get distinct names after these entries.
     a.input.grid.port_count=7+plan.zones.size();
-    allocate(a);
+    const auto initialized=allocate(a,initial);
+    if(!initialized) return initialized;
     const auto* tr=a.input.grid.transport;
     if(tr && !a.blocks->slopes.allocate(*a.blocks,*tr,a.input.names.size()-1)) return kBlocks;
     return {};
   });
   if(!status) return status;
-  status=describe(a);
+  status=describe(a,initial);
   if(!status) return status;
   if(!options.restart_directory.empty()) {
     report.failure_phase=ApplicationFailurePhase::restart_load;
