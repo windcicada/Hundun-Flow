@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat:
 // windcicada | Year.M: 2026.09
-#include "pdf_transport_detail.hpp"
+#include "flow_scalar_detail.hpp"
 #include "pdf_mix_registry_detail.hpp"
 #include <cstdio>
 #include <vector>
@@ -24,6 +24,43 @@ struct LocalPdf {
   }
 };
 } // namespace
+
+// A tangential gradient contributes through one skew face. Its two owners
+// must see opposite fluxes. No cross flux may remain if the face closes.
+bool skew_face_test() {
+  using namespace hundun::detail;
+  constexpr int n=3, cells=(n+4)*(n+4)*(n+4);
+  const PdfLayout box{n,n,n};
+  float one[cells], zero[cells]{}, half[cells], y[cells], fluid[cells], mu[cells];
+  float gamma[cells]{}, cross[cells]{};
+  box.each(2,[&](const int* pos,int p,int) {
+    one[p]=fluid[p]=1.f; half[p]=.5f; mu[p]=.7f; y[p]=float(pos[1]);
+  });
+  PdfGrid g{{n,n,n},{},one,one,mu,zero,fluid,nullptr,nullptr,nullptr,{},{}};
+  for(int d=0;d<3;++d) {
+    g.axis[d]={half,zero,y,{zero,zero,zero}};
+    g.axis[d].metric[d]=one;
+  }
+  g.axis[0].metric[1]=cross;
+  const int left=box.cell(1,1,1),right=left+1;
+  auto sample=[&](int mark,float lo,float hi) {
+    auto boundary=[mark](int face,int,int,int){return PdfBoundary{face==1?mark:-5,0.f,true};};
+    float a=0.f,b=0.f;
+    auto emit=[&](int p,int,const PdfRow&,const PdfRow& row,const PdfRow&) {
+      if(p==left)a=row.rhs;
+      if(p==right)b=row.rhs;
+    };
+    return assemble_scalar(SolverMode::coast,g,1.f,gamma,y,y,false,1.e-30f,1.e-7f,
+                           boundary,[](float*){},emit) && a==lo && b==hi;
+  };
+  cross[left]=2.f;
+  if(!sample(-5,2.f,-2.f))return false;
+  fluid[right]=0.f;
+  if(!sample(-5,0.f,0.f))return false;
+  fluid[right]=1.f; cross[left]=0.f; cross[right]=2.f;
+  return sample(-5,0.f,0.f) && sample(-3,0.f,0.f) &&
+         sample(-2,0.f,0.f) && sample(-1,0.f,1.f);
+}
 
 bool pdf_group_test() {
   using namespace hundun::detail;
@@ -151,6 +188,10 @@ int main() {
   for (const auto& e : hundun::comb::kTcr)
     if (hundun::comb::tcr_by_name(e.name)!=&e || hundun::comb::tcr_by_tag(e.tag)!=&e ||
         hundun::comb::tcr_entry(e.model)!=&e) return 2;
+  if (!skew_face_test()) {
+    std::fprintf(stderr,"scalar cross flux at a skew interface failed\n");
+    return 42;
+  }
   if (!pdf_group_test()) return 43;
   for (int species : {3,7,10,53})
     for (bool reorder : {false,true})

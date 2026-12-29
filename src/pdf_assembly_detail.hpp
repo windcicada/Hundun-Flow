@@ -99,6 +99,19 @@ PdfBoundary pdf_patch(Boundary& patch, int face, const int* pos, int slot) {
   return patch(face,pos[(d+1)%3],pos[(d+2)%3],slot);
 }
 
+template<class Boundary>
+std::array<PdfBoundary,6> scalar_boundaries(const PdfGrid& grid,Boundary& patch,
+                                            const int* pos,int p,int slot) {
+  std::array<PdfBoundary,6> bc{};
+  for (int d=0; d<3; ++d) {
+    if (pos[d]==0) bc[2*d]=pdf_patch(patch,2*d,pos,slot);
+    if (pos[d]==grid.size[d]-1) bc[2*d+1]=pdf_patch(patch,2*d+1,pos,slot);
+    bc[2*d].fluid=grid.open(p-grid.stride(d));
+    bc[2*d+1].fluid=grid.open(p+grid.stride(d));
+  }
+  return bc;
+}
+
 template<std::size_t N>
 inline std::array<float,N> pdf_cross(const PdfGrid& grid, const float* gamma,
                                      const std::array<const float*,N>& values, int d, int p) {
@@ -125,7 +138,8 @@ template<std::size_t N>
 inline PdfRow pdf_spatial(const PdfGrid& grid, const float* gamma,
                           const std::array<const float*,3>& faces,
                           const std::array<const float*,N>& values, int p,
-                          std::array<float,N>& rhs) {
+                          std::array<float,N>& rhs,
+                          const PdfBoundary* scalar=nullptr) {
   PdfRow a{};
   float* link[] = {&a.xm,&a.xp,&a.ym,&a.yp,&a.zm,&a.zp};
   for (int d=0; d<3; ++d) {
@@ -134,8 +148,12 @@ inline PdfRow pdf_spatial(const PdfGrid& grid, const float* gamma,
     const auto diffusion = [&](int i) { return dir.metric[d][i]*faces[d][i]; };
     *link[2*d] = (diffusion(p-s)+dir.weight[p-s]*dir.flux[p])/grid.volume[p];
     *link[2*d+1] = (diffusion(p)-(1.f-dir.weight[p])*dir.flux[p+s])/grid.volume[p];
-    const auto hi = pdf_cross(grid,gamma,values,d,p);
-    const auto lo = pdf_cross(grid,gamma,values,d,p-s);
+    // The cross term is explicit. Deleting a link in pdf_boundary
+    // cannot remove a flux already added to the right-hand side.
+    const auto hi = scalar && scalar[2*d+1].no_diffusion()
+        ? std::array<float,N>{} : pdf_cross(grid,gamma,values,d,p);
+    const auto lo = scalar && scalar[2*d].no_diffusion()
+        ? std::array<float,N>{} : pdf_cross(grid,gamma,values,d,p-s);
     for (std::size_t j=0; j<N; ++j) rhs[j] += (hi[j]-lo[j])/grid.volume[p];
   }
   a.center = a.xp+a.xm+a.yp+a.ym+a.zp+a.zm;
@@ -145,9 +163,9 @@ inline PdfRow pdf_spatial(const PdfGrid& grid, const float* gamma,
 
 inline PdfRow pdf_spatial(const PdfGrid& grid, const float* gamma,
                           const std::array<const float*,3>& faces,
-                          const float* x, int p) {
+                          const float* x, int p, const PdfBoundary* scalar=nullptr) {
   std::array<float,1> rhs{};
-  return pdf_spatial(grid,gamma,faces,std::array<const float*,1>{x},p,rhs);
+  return pdf_spatial(grid,gamma,faces,std::array<const float*,1>{x},p,rhs,scalar);
 }
 
 inline void pdf_time(PdfRow& row, const PdfGrid& grid, const PdfTime& time,

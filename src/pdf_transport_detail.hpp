@@ -292,8 +292,9 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
     int index=0;
     box.each(0,[&](const int* pos,int p,int q) {
       std::array<float,width> rhs{};
+      const auto bc=scalar_boundaries(grid,patch,pos,p,slot);
       const PdfRow spatial = pdf_spatial(grid,gamma.data(),
-          {face[0].data(),face[1].data(),face[2].data()},values,p,rhs);
+          {face[0].data(),face[1].data(),face[2].data()},values,p,rhs,bc.data());
       // As on external feed patches, do not add a stochastic source
       // on the injection face. The old prescribed row also excluded it.
       const bool injector=grid.inlet && grid.inlet[p];
@@ -313,13 +314,6 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
           rhs[h]-=liquid->heat[q]/volume;
       }
       a.rhs=rhs[0];
-      std::array<PdfBoundary,6> bc{};
-      for (int d=0; d<3; ++d) {
-        if (pos[d] == 0) bc[2*d] = pdf_patch(patch,2*d,pos,slot);
-        if (pos[d] == n[d]-1) bc[2*d+1] = pdf_patch(patch,2*d+1,pos,slot);
-        bc[2*d].fluid = grid.open(p-grid.stride(d));
-        bc[2*d+1].fluid = grid.open(p+grid.stride(d));
-      }
       const auto inlet = [&](int face,float link) {
         for (int j=1; j<width; ++j) {
           const float value=pdf_patch(patch,face,pos,slot+j).value;

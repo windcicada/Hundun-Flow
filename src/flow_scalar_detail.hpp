@@ -94,14 +94,8 @@ bool assemble_scalar(SolverMode mode, const PdfGrid& grid, float dt,
                tvd,small,epsilon,patch);
   bool valid = true;
   box.each(0,[&](const int* pos,int p,int q) {
-    const auto spatial = pdf_spatial(grid,gamma,faces,value,p);
-    std::array<PdfBoundary,6> bc{};
-    for (int d=0; d<3; ++d) {
-      if (pos[d]==0) bc[2*d] = pdf_patch(patch,2*d,pos,0);
-      if (pos[d]==grid.size[d]-1) bc[2*d+1] = pdf_patch(patch,2*d+1,pos,0);
-      bc[2*d].fluid = grid.open(p-grid.stride(d));
-      bc[2*d+1].fluid = grid.open(p+grid.stride(d));
-    }
+    const auto bc=scalar_boundaries(grid,patch,pos,p,0);
+    const auto spatial = pdf_spatial(grid,gamma,faces,value,p,bc.data());
     auto boundary = spatial;
     if (!pdf_boundary(boundary,grid.open(p),bc)) {
       valid = false;
