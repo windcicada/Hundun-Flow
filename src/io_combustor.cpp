@@ -520,7 +520,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
           only_keys(root,{"units","solver","mechanism","chemistry","mesh","streams",
-                          "initial","initial_regions","initial_field","boundaries","split_inlets","transport","pressure","spray","amr","run","obstacles","internal_walls","turbulence"}) &&
+                          "initial","initial_regions","initial_field","boundaries","split_inlets","transport","pressure","density","spray","amr","run","obstacles","internal_walls","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   // Solver selection belongs to preparation. The resulting native deck
@@ -531,6 +531,12 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   if(solver.empty()) solver=preset;
   require(supported(solver),"specify solver or --solver pressure|density");
   s.pressure_based=solver=="pressure";
+  if(auto* density=yyjson_obj_get(root,"density")) {
+    require(object_has_exact_keys(density,{"scheme"}),"density requires a scheme");
+    s.density_scheme=label(density,"scheme");
+    require(s.density_scheme=="muscl" || s.density_scheme=="teno",
+            "density.scheme must be muscl or teno");
+  }
   GasMechanism gas;
   material(yyjson_obj_get(root,"mechanism"),input.parent_path(),staging,s,gas);
   mixtures(yyjson_obj_get(root,"streams"),s);
@@ -549,6 +555,12 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   s.initial=state(yyjson_obj_get(root,"initial"),s,"initial");
   CartesianMeshSpec mesh;
   grid(yyjson_obj_get(root,"mesh"),input.parent_path(),staging,s,mesh);
+  if(s.teno()) {
+    require(s.axes_digest.empty() && !yyjson_obj_get(root,"amr") && !yyjson_obj_get(root,"spray"),
+            "density.scheme teno needs a uniform fixed gas grid");
+    for(int n:{s.cells.x,s.cells.y,s.cells.z})
+      require(n>=6,"teno needs at least six cells per direction in a 3D combustor");
+  }
   mesh.lower=s.origin;
   mesh.upper={s.origin.x+s.length.x,s.origin.y+s.length.y,s.origin.z+s.length.z};
   mesh.exact_cells=s.cells;

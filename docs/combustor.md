@@ -153,6 +153,21 @@ python3 -B "$HF/tools/combustor_check.py" "$method" --json > "$method-setup.json
 
 上限为 50 ns 且稳定性允许时，两端都先走 50 ns，再走 25 ns。输出与反应积分使用实际接受的步长。压力基自适应推进会在末尾尽量避免产生小于最小步长的余量。若剩余时间已小于允许值，需另选可达的终止时间或调整时间步配置。原有固定步长输入仍按完整时间步推进。
 
+## 密度基入口与高阶格式
+
+通常从默认的 `all_speed` 和 MUSCL 起算。在均匀直角网格上研究高速气流与横向燃料射流时，可在工程输入顶层增加 `"density":{"scheme":"teno"}`。压力基算例仍按自己的离散推进。密度基准备目录的 `supersonic.json` 将使用 `solver=supersonic` 和 `scheme=teno`，启动行及 `material.json` 记录这一选择。切换格式请新建目录。省略此项或显式选 `muscl` 保持原有密度基配置和恢复标识。
+
+- TENO 使用真实声速的特征通量分裂。MUSCL 的全速域 HLLC 低马赫数修正不参与此分裂。比较两者时同时改变了重构和通量。
+- 这里的 TENO 仅用于固定网格 CPU 气相，三个方向各至少六格。可用整格障碍物、分辨壁面、壁温、Vreman 和化学反应。坐标表、喷雾和工程输入的 AMR 不能与该选项并用。固定网格的体标记按与盒状障碍相同的固体标签处理。
+- 质量入口可以占整面，也可以开在绝热壁面上。物理开口直接使用边界通量，规定质量流量的面须满足[法向亚声速条件](schemes.md#amrex)。上游超声速主流可使用完整的速度、静温、压力和组分。法向模板不能穿壁，横向积分还要求足够的邻域。
+- 固定网格输出 `teno.csv`。将 `smooth`、`selected`、`edge`、`compression`、`material`、`outflow`、`invalid`、`replay` 相加得到当前接受步各级面求值总数。用 `(smooth + selected) / 总数` 统计法向使用率，`integrated / 总数` 统计同时应用横向积分的比例。`shared` 为跨分区子集。`invalid` 指局部候选未通过检查，是否重做还要查看 `replay` 和时间步记录。
+
+[横向喷注示例](../tests/integration/combustor_jet.py)在两道定温肋前供氢，入口流量 160 mg/s。用 CPU 气相构建和 Cantera 的 `h2o2.yaml` 在新目录中运行下列短测。脚本保留可编辑的 `setup.json`、几何标记、准备目录和运行输出。六步只检查起算、孔口流量、收支与离散选择。
+
+```bash
+python3 tests/integration/combustor_jet.py /path/to/hundun jet-work /path/to/h2o2.yaml
+```
+
 ## 控制气相化学积分
 
 两端默认按 `"chemistry":{"model":"finite_rate"}` 处理化学反应。只计算流动、混合与蒸发时，改为
@@ -882,7 +897,7 @@ python3 -B tools/combustor_fields.py chamber continued --step 2 \
 | 项目 | `pressure` | `density` |
 | --- | --- | --- |
 | 原生输入 | `case.json` 和 `thermophysics.d` | `supersonic.json` |
-| 更新方法 | CN/BE，压力修正与焓方程 | 全速域 MUSCL、SSP-RK3，守恒总能 |
+| 更新方法 | CN/BE，压力修正与焓方程 | 默认全速域 MUSCL，固定网格气相可选 TENO。SSP-RK3，守恒总能 |
 | 入口 | 速度或质量流量、静温与组成，压力系统求静压 | 特征外状态，或质量流量、静温与组成加内侧出射特征 |
 | 化学 | 平均组分有限速率，按区间积分 | 定容积分与输运分裂 |
 | 组分扩散 | 定施密特数或混合物平均扩散 | 定施密特数或混合物平均扩散 |

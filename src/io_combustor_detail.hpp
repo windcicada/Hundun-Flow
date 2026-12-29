@@ -166,6 +166,8 @@ struct GasModels {
 
 struct Setup {
   bool pressure_based{};
+  std::string density_scheme{"muscl"};
+  bool teno() const noexcept { return !pressure_based && density_scheme=="teno"; }
   GasModels gas;
   FuelSources fuels;
   std::string phase, digest, closure;

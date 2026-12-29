@@ -25,7 +25,10 @@ void inlet(std::ostream& out,const Setup& s,const State& q) {
 
 void write_density(const Setup& s,const Path& staging) {
   auto out=file(staging/"supersonic.json");
-  out<<R"({"solver":"all_speed","units":"SI","scheme":"muscl","cfl":0.42,
+  // TENO splits characteristic fluxes using the physical acoustic speed.
+  // Preserve the exact native MUSCL deck, including its restart identity.
+  out<<R"({"solver":)"<<quote(s.teno()?"supersonic":"all_speed")
+     <<R"(,"units":"SI","scheme":)"<<quote(s.density_scheme)<<R"(,"cfl":0.42,
 "transport":{"model":)"<<quote(s.gas.transport);
   if(s.gas.fixed_schmidt()) out<<R"(,"schmidt":)"<<s.gas.molecular_schmidt;
   out<<'}';

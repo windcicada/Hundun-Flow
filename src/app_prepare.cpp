@@ -54,6 +54,7 @@ void write_common(const Setup& s,const Path& staging) {
       <<R"(,"chemistry_solver":)";
   if(s.gas.reacting()) chemistry_controls(meta,s.gas.integration);
   else meta<<"null";
+  if(s.teno()) meta<<R"(,"density":{"scheme":"teno","solver":"supersonic"})";
   meta<<R"(,"species_diffusion":{"model":)";
   meta<<quote(s.gas.diffusion_name());
   if(s.gas.fixed_schmidt())
@@ -312,6 +313,7 @@ Status prepare_case(const std::filesystem::path& input,
     std::printf("PREPARED solver=%s phase=%s species=%zu closure=%s transport=%s\n",
                 s.pressure_based?"pressure":"density",s.phase.c_str(),s.names.size(),
                 s.closure.c_str(),s.gas.transport.c_str());
+    if(s.teno()) std::printf("DENSITY scheme=teno solver=supersonic flux=acoustic_split\n");
     const auto& gas=s.gas;
     std::printf("CHEMISTRY model=%s",gas.reactor_name());
     if(gas.reacting())

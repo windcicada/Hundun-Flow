@@ -146,7 +146,8 @@ bool port(Value obj,GasCase& c,unsigned side,GasPort& p,std::vector<double>& y) 
 #else
       p.kind=GasPortKind::mass_flux_inlet;
       if(!object_has_exact_keys(obj,{"type","state","direction","mass_flux_kg_m2_s"}) ||
-         c.control.scheme!=GasScheme::muscl || !c.areas.empty() || c.channel.mapped ||
+         (c.control.scheme!=GasScheme::muscl && c.control.scheme!=GasScheme::teno) ||
+         !c.areas.empty() || c.channel.mapped ||
          !finite_real(yyjson_obj_get(obj,"mass_flux_kg_m2_s"),p.mass_flux_kg_m2_s) ||
          !(p.mass_flux_kg_m2_s>0.)) return false;
 #endif
@@ -305,6 +306,12 @@ bool gas_ports(Value root,GasCase& c) {
        !limits(yyjson_obj_get(spec,"hi_m"),c,d,p.upper) ||
        p.lower.x>=p.upper.x || p.lower.y>=p.upper.y || p.lower.z>=p.upper.z) return false;
     c.has_wall[side]=c.has_wall[side] || gas_wall(p.port.kind);
+  }
+  // A fixed-grid opening is a physical face, never a TENO stencil.
+  // The separate coarse/fine port implementation is still MUSCL-only.
+  if(c.control.scheme==GasScheme::teno && yyjson_obj_get(root,"amr")) {
+    for(const auto& p:g.ports) if(p.kind==GasPortKind::mass_flux_inlet) return false;
+    for(const auto& p:c.patches) if(p.port.kind==GasPortKind::mass_flux_inlet) return false;
   }
   g.surface_budget=!c.solids.empty() || !c.patches.empty() || yyjson_arr_size(profiles);
   return true;
