@@ -29,7 +29,13 @@ bool files(Value obj,const std::filesystem::path& dir,BlockFiles& f) {
       return false;
     f.surface=dir/std::filesystem::path(*surface);
   } else if(yyjson_obj_get(obj,"cell_masks")) {
-    if(!object_has_exact_keys(obj,{"decomp","config","vertices","cell_masks","fluid"})) return false;
+    if(yyjson_obj_get(obj,"internal_faces")) {
+      if(!object_has_exact_keys(obj,{"decomp","config","vertices","cell_masks","fluid","internal_faces","markers"}))
+        return false;
+      const auto path=string_value(obj,"internal_faces");
+      if(!path || path->empty() || path->find('\0')!=std::string_view::npos) return false;
+      f.internal=dir/std::filesystem::path(*path);
+    } else if(!object_has_exact_keys(obj,{"decomp","config","vertices","cell_masks","fluid"})) return false;
     const auto masks=string_value(obj,"cell_masks");
     if(!masks || masks->empty() || masks->find('\0')!=std::string_view::npos) return false;
     f.masks=dir/std::filesystem::path(*masks);
@@ -51,7 +57,9 @@ bool files(Value obj,const std::filesystem::path& dir,BlockFiles& f) {
   };
   return digests(yyjson_obj_get(obj,"vertices"),f.vertices) &&
          (f.masks.empty() || (digests(yyjson_obj_get(obj,"fluid"),f.fluid) &&
-                              f.fluid.size()==f.vertices.size()));
+                              f.fluid.size()==f.vertices.size())) &&
+         (f.internal.empty() || (digests(yyjson_obj_get(obj,"markers"),f.markers) &&
+                                 f.markers.size()==f.vertices.size()));
 }
 
 bool port(Value item,const GasCase& c,metric::Zone& z) {
@@ -190,7 +198,8 @@ bool BlockPlan::matches(MPI_Comm comm) const {
   MPI_Comm_rank(comm,&rank);
   if(int(files.vertices.size())!=ranks) return false;
   int ok=same(files.grid(rank),files.vertices[rank]) &&
-         (files.masks.empty() || same(block_mask(files.masks,rank),files.fluid[rank])) && (rank ||
+         (files.masks.empty() || same(block_mask(files.masks,rank),files.fluid[rank])) &&
+         (files.internal.empty() || same(block_faces(files.internal,rank),files.markers[rank])) && (rank ||
          (same(files.decomp/"config",files.config) &&
           (files.surface.empty() || same(files.surface,files.stl))));
   MPI_Allreduce(MPI_IN_PLACE,&ok,1,MPI_INT,MPI_MIN,comm);

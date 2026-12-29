@@ -30,12 +30,16 @@ inline std::filesystem::path block_mask(const std::filesystem::path& dir,int ran
   return dir/("fluid."+std::to_string(rank+1000).substr(1));
 }
 
+inline std::filesystem::path block_faces(const std::filesystem::path& dir,int rank) {
+  return dir/("internal."+std::to_string(rank+1000).substr(1));
+}
+
 // All externally stored grid files and any mask source are bound to
 // their digests. The prepared deck preserves the partition ordering.
 struct BlockFiles {
-  std::filesystem::path decomp,surface,masks;
+  std::filesystem::path decomp,surface,masks,internal;
   std::string config,stl;
-  std::vector<std::string> vertices,fluid;
+  std::vector<std::string> vertices,fluid,markers;
 
   std::filesystem::path grid(int rank) const {
     return decomp/("grid_vv."+std::to_string(rank+1000).substr(1));

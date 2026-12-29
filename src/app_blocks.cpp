@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <string_view>
 
 namespace hundun::detail {
 
@@ -129,16 +130,18 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
   ProfileTotals totals;
   auto* initial=plan.profile && options.restart_directory.empty()?&totals:nullptr;
   if(!plan.matches(a.comm)) {
-    if(!a.rank) std::fprintf(stderr,"GAS check partition count, grid files and mask against prepared inputs\n");
+    if(!a.rank) std::fprintf(stderr,"GAS check partition count, grid files, mask and face lists against prepared inputs\n");
     return kBlocks;
   }
   report.failure_phase=ApplicationFailurePhase::initialize;
   auto status=output_collective_stage(a.comm,[&]() -> Status {
     try {
-      auto grid=metric::read_blocks(a.comm,plan.files.decomp,plan.files.surface,plan.files.masks);
+      auto grid=metric::read_blocks(a.comm,plan.files.decomp,plan.files.surface,plan.files.masks,
+                                    plan.files.internal);
       a.blocks=std::make_shared<BlockRun>(std::move(grid));
     } catch(const std::runtime_error& e) {
-      if(!a.rank) std::fprintf(stderr,"GAS mesh: %s\n",e.what());
+      if(!a.rank || std::string_view(e.what()).find("another rank")==std::string_view::npos)
+        std::fprintf(stderr,"GAS mesh rank %d: %s\n",a.rank,e.what());
       return kBlocks;
     }
     return {};

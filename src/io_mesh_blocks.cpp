@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <exception>
 #include <fstream>
+#include <sstream>
 #include <string>
 
 namespace hundun::detail::metric {
@@ -80,6 +81,37 @@ std::vector<unsigned char> read_mask(const std::filesystem::path& path,Shape n) 
   return data;
 }
 
+// Read on the wet side only, after remote wet flags are known. An
+// internal boundary must not disconnect a pair of communicating cells.
+void read_internal(Block& b,const std::filesystem::path& path) {
+  std::ifstream in(path);
+  if (!in) throw std::runtime_error("missing internal face list "+path.string());
+  std::string line;
+  int number=0;
+  while (std::getline(in,line)) {
+    ++number;
+    std::istringstream data(line);
+    int i,j,k,side,marker;
+    std::string extra;
+    if (!(data>>i>>j>>k>>side>>marker) || (data>>extra) ||
+        i<0 || i>=b.n[0] || j<0 || j>=b.n[1] || k<0 || k>=b.n[2] ||
+        side<0 || side>5 || marker==0 || marker==-100)
+      throw std::runtime_error("invalid internal face "+path.string()+":"+std::to_string(number));
+    const int p=b.index(i+1,j+1,k+1),q=p+b.step(side);
+    if (!b.wet[p] || b.wet[q] || b.site[q]==Site::exterior)
+      throw std::runtime_error("expected wet to dry internal face "+path.string()+":"+std::to_string(number));
+    b.internal.push_back({p,side,marker});
+  }
+  if (in.bad()) throw std::runtime_error("cannot read "+path.string());
+  auto& v=b.internal;
+  std::sort(v.begin(),v.end(),[](FaceMarker a,FaceMarker c) {
+    return a.cell==c.cell ? a.side<c.side : a.cell<c.cell;
+  });
+  for (std::size_t n=1;n<v.size();++n)
+    if (v[n-1].cell==v[n].cell && v[n-1].side==v[n].side)
+      throw std::runtime_error("repeated internal face in "+path.string());
+}
+
 void convert(Mesh& m,const CoastGrid& source,const int* flags,const std::vector<unsigned char>& mask) {
   auto& b=m.grid;
   for (int k=0;k<=b.n[2];++k)
@@ -107,7 +139,8 @@ void convert(Mesh& m,const CoastGrid& source,const int* flags,const std::vector<
 }  // namespace
 
 Mesh read_blocks(MPI_Comm comm,const std::filesystem::path& decomp,
-                 const std::filesystem::path& surface,const std::filesystem::path& masks) {
+                 const std::filesystem::path& surface,const std::filesystem::path& masks,
+                 const std::filesystem::path& internal) {
   CoastBlock native(comm);
   int ranks{};
   MPI_Comm_size(comm,&ranks);
@@ -137,6 +170,7 @@ Mesh read_blocks(MPI_Comm comm,const std::filesystem::path& decomp,
     for (std::size_t q=0;q<mesh.grid.site.size();++q)
       if ((mesh.grid.site[q]==Site::partition)!=(mesh.grid.tag[q]==-100))
         throw std::runtime_error("partition map and grid face marker disagree");
+    if (!internal.empty()) read_internal(mesh.grid,block_faces(internal,native.rank));
   });
   return mesh;
 }

@@ -19,6 +19,7 @@ struct Mesh {
 // One native grid_vv file per rank. A mesh uses a surface, explicit
 // owned-cell masks or neither (all fluid). Never resample vertices.
 Mesh read_blocks(MPI_Comm comm,const std::filesystem::path& decomp,
-                 const std::filesystem::path& surface,const std::filesystem::path& masks={});
+                 const std::filesystem::path& surface,const std::filesystem::path& masks={},
+                 const std::filesystem::path& internal={});
 
 }  // namespace hundun::detail::metric

@@ -21,39 +21,47 @@ void Selection::bind(MPI_Comm comm,const Block& b,const std::vector<Zone>& zones
         throw std::invalid_argument("repeated or nonphysical marker in "+z.name);
     ++id;
   }
-  slot.assign(b.node.size(),-1);
+  rows.assign(b.node.size(),-1);
+  faces.clear();
   totals.assign(zones.size(),{});
   std::vector<double> count(5*zones.size());
+  auto select=[&](int p,int side,int marker) {
+    const auto it=lookup.find(marker);
+    if (it==lookup.end()) return;
+    const int index=it->second;
+    const auto& z=zones[index];
+    auto* r=count.data()+5*index;
+    ++r[0];
+    if (z.layers==2 && !b.wet[p-b.step(side)]) return;
+    Face f;
+    if (!b.face(p,side,f)) { ++r[4]; return; }
+    const auto area=std::sqrt(dot(f.area,f.area));
+    const auto& port=z.port;
+    if (z.kg_s>0.) {
+      if (!z.normal && !(dot(port.direction,f.area)<0.)) ++r[4];
+    } else {
+      const auto v=port.reference.velocity;
+      const double inward=-dot(v,f.area);
+      const bool rest=v.x==0. && v.y==0. && v.z==0.;
+      if (!(inward>0.) && !(rest && port.kind==GasPortKind::pressure_outlet)) ++r[4];
+      r[3]+=inward*port.reference.density;
+    }
+    ++r[1];
+    r[2]+=area;
+    if (rows[p]<0) {
+      rows[p]=int(faces.size());
+      faces.emplace_back().fill(-1);
+    }
+    faces[rows[p]][side]=index;
+  };
   b.each([&](int p,int,int,int) {
     if (!b.wet[p]) return;
     for (int side=0;side<6;++side) {
       const int q=p+b.step(side);
-      if (b.site[q]!=Site::exterior) continue;
-      const auto it=lookup.find(b.tag[q]);
-      if (it==lookup.end()) continue;
-      const int index=it->second;
-      const auto& z=zones[index];
-      auto* r=count.data()+5*index;
-      ++r[0];
-      if (z.layers==2 && !b.wet[p-b.step(side)]) continue;
-      Face f;
-      if (!b.face(p,side,f)) { ++r[4]; continue; }
-      const auto area=std::sqrt(dot(f.area,f.area));
-      const auto& port=z.port;
-      if (z.kg_s>0.) {
-        if (!z.normal && !(dot(port.direction,f.area)<0.)) ++r[4];
-      } else {
-        const auto v=port.reference.velocity;
-        const double inward=-dot(v,f.area);
-        const bool rest=v.x==0. && v.y==0. && v.z==0.;
-        if (!(inward>0.) && !(rest && port.kind==GasPortKind::pressure_outlet)) ++r[4];
-        r[3]+=inward*port.reference.density;
-      }
-      ++r[1];
-      r[2]+=area;
-      slot[q]=index;
+      if (b.site[q]==Site::exterior) select(p,side,b.tag[q]);
     }
   });
+  for (const auto& f:b.internal) select(f.cell,f.side,f.marker);
   if (!count.empty()) MPI_Allreduce(MPI_IN_PLACE,count.data(),int(count.size()),MPI_DOUBLE,MPI_SUM,comm);
   for (std::size_t i=0;i<zones.size();++i) {
     const auto* r=count.data()+5*i;

@@ -92,7 +92,7 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
       if(tr->track_energy) tr->power(area,cell,s.face[f.q],n,0,flux);
       return s.slopes.interior(s,c.gas,*tr,f,flux,diffusion);
     }
-    const int z=s.ports.slot[f.q];
+    const int z=s.ports.zone(f.p,f.side);
     if(z<0) {
       if(!wall_flux(&c.gas.thermo(),cell,n,flux,tails)) return false;
       if(tr && !s.slopes.wall(s,*tr,f,n,flux,diffusion)) return false;

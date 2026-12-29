@@ -65,7 +65,7 @@ bool BlockSlopes::estimate(const BlockRun& s,const GasTransport& tr,int p,
   double fixed=-1.;
   for(int side=0;side<6;++side) {
     const int q=p+b.step(side);
-    if(!b.wet[q] && s.ports.slot[q]>=0) continue;
+    if(!b.wet[q] && s.ports.zone(p,side)>=0) continue;
     metric::Face f;
     if(!b.face(p,side,f)) return false;
     if(b.wet[q] || !s.wall.no_slip) {

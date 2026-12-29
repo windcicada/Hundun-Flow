@@ -30,6 +30,12 @@ struct Cell {
 // tags live on the adjacent ghost cell, independently of wet/dry status.
 enum class Site : std::uint8_t { local, partition, exterior };
 
+// An internal label belongs to an oriented wet face. A dry cell can
+// face distinct streams or a solid wall on its other sides.
+struct FaceMarker {
+  int cell, side, marker;
+};
+
 struct Block {
   Shape n{}, stride{};
   std::vector<Real3> node, centre;
@@ -37,6 +43,7 @@ struct Block {
   std::vector<std::uint8_t> wet;
   std::vector<int> tag;
   std::vector<Site> site;
+  std::vector<FaceMarker> internal;
 
   explicit Block(Shape size) : n(size) {
     int count=1;

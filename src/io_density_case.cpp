@@ -26,6 +26,12 @@ void blocks(std::ostream& out,const Setup& s) {
     for(std::size_t i=0;i<files.fluid.size();++i)
       out<<(i?",":"")<<quote(files.fluid[i]);
     out<<']';
+    if(!files.internal.empty()) {
+      out<<R"(,"internal_faces":)"<<quote(files.internal.generic_string())<<R"(,"markers":[)";
+      for(std::size_t i=0;i<files.markers.size();++i)
+        out<<(i?",":"")<<quote(files.markers[i]);
+      out<<']';
+    }
   } else out<<R"(,"all_fluid":true)";
   out<<R"(},"initial":)";
   if(s.profile) {

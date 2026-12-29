@@ -289,12 +289,26 @@ PYTHONPATH=tools python3 tests/integration/combustor_curved.py check-reverse dem
 ```sh
 mpiexec -n "$ranks" hundun mesh-info Decomp --stl-z-mm Geometry/chamber.stl
 mpiexec -n "$ranks" hundun mesh-info Decomp --cell-masks Cells
+mpiexec -n "$ranks" hundun mesh-info Decomp --cell-masks Cells --internal-faces Ports
 mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 ```
 
 这一命令不写文件。它保留原生分区和有向面，要求相邻块逐面共点、反向绕序、单元互相对应。它不支持周期平移、非重合插值界面和同一分区自身连接。每个流体单元用六个双线性面的有向矩积分体积，`VOLUME` 同时列出原中心雅可比之和、逐格绝对差之和和最大的相对差。面中心为四角均值，面积取积分法向矢量的模。扭曲面上该值与曲面面积可能不同。
 
 `PARTITION` 将流流面、流固面和固固面分开。每个连接只计一次。`FACES` 计入块内面。`CLOSURE` 给出面积矢量和相对误差及三个单位梯度在两点项与非正交项合成后的最大相对面积误差。`MARKER` 分别列出原始标签、湿侧及沿逻辑法向连续两层为流体的候选面。实际通量还依赖边界类型和供给数据。
+
+### 在内部流固面上指定进出口
+
+已有逐格气固标记时，给分区网格增加 `"mesh":{"decomp":"Decomp","cell_masks":"Cells","internal_faces":"Ports"}`。在 `Ports` 下按分区提供 `internal.000`、`internal.001` 等纯文本文件。无标记的分区也要提供空文件。每行按顺序填写本区流体格的 `i j k side marker` 五个整数，不含虚格，前三个下标从 0 开始。朝向 `side` 从流体指向固体，0 至 5 依次对应 −i、+i、−j、+j、−k、+k。区域号 `marker` 不能是 0 或 −100。例如以下两行给同一排固体的两个侧面指定不同流股。
+
+```text
+2 2 1 3 8
+2 3 0 5 9
+```
+
+在 `boundaries.zones` 中把 8 和 9 分配给物理入口。各朝向独立，未指定条件的面按 `remainder` 处理。通流面可位于两分区的接缝，只有流体侧写入。程序交换两侧格子状态后核对干湿，拒绝流流面、外表面和重复标记。开口表示与外部气源或环境交换，跨过固体两侧的流体并不直接连通。已有空气孔和内部空气孔使用同一组标记时，总流量只分配一次。
+
+`mesh-info` 的 `INTERNAL` 统计标记面数及其面积，是 `FACES` 中流固面的子集。实际有效面积还取决于区域与层数设置。未声明 `internal_faces` 时所有内部流固面仍按壁面处理。可参考[内部双气源示例](../tests/integration/combustor_internal_ports.py)。
 
 ### 将分区标记用于气相推进
 

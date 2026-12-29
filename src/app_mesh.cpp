@@ -12,7 +12,7 @@ using namespace metric;
 
 enum Sum { cells, wet, volume, original, absolute, negative, inner, walls, outside,
            joined, connected, mixed, inlet, wet_inlet, two_inlet, outlet, wet_outlet,
-           inlet_area, outlet_area, wall_area, sx,sy,sz, sums };
+           inlet_area, outlet_area, wall_area, labels, label_area, sx,sy,sz, sums };
 enum Max { closure, deviation, skew, correction, error, bad_geometry, maxima };
 
 void inventory(const Mesh& m,double* sum,double* peak) {
@@ -29,6 +29,12 @@ void inventory(const Mesh& m,double* sum,double* peak) {
   for (std::size_t q=0;q<b.site.size();++q) if (b.site[q]==Site::exterior) {
     sum[inlet]+=b.tag[q]==-1;
     sum[outlet]+=b.tag[q]==-2;
+  }
+  for (const auto& item:b.internal) {
+    Face f;
+    if (!b.face(item.cell,item.side,f)) { peak[bad_geometry]=1; continue; }
+    ++sum[labels];
+    sum[label_area]+=std::sqrt(dot(f.area,f.area));
   }
   b.each([&](int p,int,int,int) {
     ++sum[cells];
@@ -71,12 +77,13 @@ void inventory(const Mesh& m,double* sum,double* peak) {
 }
 }  // namespace
 
-int mesh_info(MPI_Comm comm,const char* path,const char* surface,const char* masks) {
+int mesh_info(MPI_Comm comm,const char* path,const char* surface,const char* masks,
+              const char* internal) {
   int rank{},size{};
   MPI_Comm_rank(comm,&rank);
   MPI_Comm_size(comm,&size);
   try {
-    const auto mesh=metric::read_blocks(comm,path,surface,masks);
+    const auto mesh=metric::read_blocks(comm,path,surface,masks,internal);
     double s[sums]{},p[maxima]{};
     inventory(mesh,s,p);
     MPI_Allreduce(MPI_IN_PLACE,s,sums,MPI_DOUBLE,MPI_SUM,comm);
@@ -102,6 +109,8 @@ int mesh_info(MPI_Comm comm,const char* path,const char* surface,const char* mas
       <<" two_layers="<<s[two_inlet]<<" two_layers_m2="<<s[inlet_area]
       <<" raw_minus2="<<s[outlet]<<" wet_minus2="<<s[wet_outlet]
       <<" wet_minus2_m2="<<s[outlet_area]<<'\n';
+    if (!rank && *internal)
+      std::cout<<"INTERNAL marked="<<s[labels]<<" area_m2="<<s[label_area]<<'\n';
     return 0;
   } catch (const std::exception& e) {
     if (!rank || std::string_view(e.what()).find("another rank")==std::string_view::npos)

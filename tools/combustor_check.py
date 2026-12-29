@@ -54,6 +54,8 @@ def inspect(case):
         chamber["scheme"] = deck["scheme"]
         chamber["mask"] = next(name for name in ("cell_masks", "stl_z_mm", "all_fluid")
                                if name in deck["blocks"])
+        if "internal_faces" in deck["blocks"]:
+            chamber["internal_face_lists"] = len(deck["blocks"]["markers"])
         if "turbulence" in deck:
             m.setdefault("turbulence", deck["turbulence"])
         opening = [dict(zone=z["name"], **z) for z in m["boundaries"]["zones"]

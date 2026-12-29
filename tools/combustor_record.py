@@ -49,6 +49,11 @@ def check_blocks(case, meta):
             raise ValueError("one fluid mask per partition is required")
         masks = case / mesh["cell_masks"]
         files.extend((masks / f"fluid.{i:03d}", sha) for i, sha in enumerate(mesh["fluid"]))
+        if "internal_faces" in mesh:
+            if len(mesh["markers"]) != len(mesh["vertices"]):
+                raise ValueError("one internal face list per partition is required")
+            internal = case / mesh["internal_faces"]
+            files.extend((internal / f"internal.{i:03d}", sha) for i, sha in enumerate(mesh["markers"]))
     for path, expected in files:
         if digest(path) != expected:
             raise ValueError(f"partitioned grid input changed: {path}")

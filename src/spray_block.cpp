@@ -11,8 +11,8 @@ Real3 real3(const spray::Vector3& x) noexcept { return {x[0],x[1],x[2]}; }
 
 Status BlockCloud::attach(const Selection& ports,const std::vector<GasFace>& face,
                           GasPhaseView phase) noexcept {
-  if(!phase || !sites.cells().mapped() || ports.slot.size()!=sites.grid().node.size() ||
-     face.size()!=ports.slot.size() || !phase.identity->composition_fingerprint ||
+  if(!phase || !sites.cells().mapped() || ports.size()!=sites.grid().node.size() ||
+     face.size()!=ports.size() || !phase.identity->composition_fingerprint ||
      phase.independent.size>=255) return bad;
   bool seen[255]{};
   seen[phase.closure]=true;
@@ -101,7 +101,7 @@ spray::detail::ParcelEventQueryReport BlockCloud::query(
     face.has_contact_position=true;
     face.contact_position_m={x.point.x,x.point.y,x.point.z};
     const int q=p+g.step(x.side);
-    if(g.site[q]==Site::exterior && ports_->slot[q]>=0) {
+    if(ports_->zone(p,x.side)>=0) {
       face.kind=ParcelEventKind::physical_outlet;
     } else if(g.site[q]!=Site::exterior && g.wet[q]) {
       face.kind=ParcelEventKind::internal_cell_crossing;

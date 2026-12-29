@@ -42,7 +42,7 @@ struct ProjectionFaces {
   }
 
   Sample boundary(const Panel& v) const noexcept {
-    const int z=s.ports.slot[v.q];
+    const int z=s.ports.zone(v.p,v.side);
     if(z>=0 && zones[z].port.kind==GasPortKind::pressure_outlet)
       return {false,zones[z].port.pressure_pa};
     if(z>=0 && zones[z].port.kind==GasPortKind::characteristic) {
@@ -100,7 +100,7 @@ struct ProjectionFaces {
 
   bool exterior(const Panel& f,Real3 n,double area,ProjectionFlux& out) const noexcept {
     const auto& q=s.face[f.p];
-    const int z=s.ports.slot[f.q];
+    const int z=s.ports.zone(f.p,f.side);
     out.speed=q.sound_speed+std::abs(dot(q.velocity,n));
     if(z<0) {
       out.pressure=trace(f,0.);

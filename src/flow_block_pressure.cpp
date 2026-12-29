@@ -85,7 +85,7 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
         if(!s.slopes.interior(s,a.input.gas,*tr,f,v,diffusion)) return false;
       }
     } else {
-      const int z=s.ports.slot[f.q];
+      const int z=s.ports.zone(f.p,f.side);
       if(!model.exterior(f,n,size,out)) return false;
       if(tr && z<0 && !s.slopes.wall(s,*tr,f,n,v,diffusion)) return false;
       if(tr && tr->track_energy) tr->power(size,left,left,n,1,v);

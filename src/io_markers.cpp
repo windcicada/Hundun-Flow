@@ -110,7 +110,7 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   const bool surface=yyjson_obj_get(obj,"stl_z_mm");
   const bool masks=yyjson_obj_get(obj,"cell_masks");
   check(surface ? object_has_exact_keys(obj,{"decomp","stl_z_mm"}) :
-        masks ? object_has_exact_keys(obj,{"decomp","cell_masks"}) :
+        masks ? (yyjson_obj_get(obj,"decomp") && only_keys(obj,{"decomp","cell_masks","internal_faces"})) :
         (object_has_exact_keys(obj,{"decomp","all_fluid"}) && yyjson_is_true(yyjson_obj_get(obj,"all_fluid"))),
         "block mesh needs decomp and one of stl_z_mm, cell_masks or explicit all_fluid");
   auto& f=s.blocks.emplace().files;
@@ -161,6 +161,12 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
       f.fluid.push_back(digest(path));
     }
     f.masks=link(f.masks);
+    if(yyjson_obj_get(obj,"internal_faces")) {
+      f.internal=dir/text(obj,"internal_faces");
+      for(std::size_t i=0;i<layout.owned.size();++i)
+        f.markers.push_back(digest(block_faces(f.internal,int(i))));
+      f.internal=link(f.internal);
+    }
   }
 }
 

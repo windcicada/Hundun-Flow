@@ -28,8 +28,15 @@ struct Opening {
 };
 
 struct Selection {
-  std::vector<int> slot;    // indexed by exterior ghost, -1 means wall
   std::vector<Opening> totals;
+
+  // Both exterior and embedded panels use the same wet-side address.
+  // Six entries are needed only on cells with an active opening.
+  int zone(int cell,int side) const noexcept {
+    const int row=rows[cell];
+    return row<0 ? -1 : faces[row][side];
+  }
+  std::size_t size() const noexcept { return rows.size(); }
 
   // Bind after the MPI face masks are current. Rates are distributed by
   // the area of the selected wet faces across the entire communicator.
@@ -43,6 +50,9 @@ struct Selection {
     if (zone.kg_s>0.) result.mass_flux_kg_m2_s=zone.kg_s/totals[index].area;
     return result;
   }
+ private:
+  std::vector<int> rows;
+  std::vector<std::array<int,6>> faces;
 };
 
 }  // namespace hundun::detail::metric
