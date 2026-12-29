@@ -516,6 +516,7 @@ if(HUNDUN_ENABLE_AMREX)
   endif()
   target_sources(hundun_solver PRIVATE ${hundun_hierarchy}
     src/mesh_amrex_flux.cpp src/mesh_amrex_source.cpp src/mesh_amrex_transport.cpp
+    src/mesh_amrex_surface.cpp
     src/mesh_amrex_stencil.cpp src/mesh_amrex_pdf.cpp src/mesh_amrex_pdf_step.cpp
     src/io_amrex_pdf.cpp src/mesh_amrex_filter.cpp src/mesh_amrex_root.cpp
     src/io_amrex_spray.cpp src/spray_energy.cpp src/spray_cell.cpp src/mesh_amrex_drops.cpp

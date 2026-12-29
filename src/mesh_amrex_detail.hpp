@@ -179,6 +179,8 @@ class GasHierarchy final : public ax::AmrCore {
   void prepare_faces(int l,unsigned s,int ghosts);
 #else
   bool prepare_thermal();
+  bool solid(int lev,ax::IntVect i) const noexcept;
+  bool protect_wall(const ax::IntVect&) const noexcept;
   const GasPort& external_port(int lev,unsigned side,ax::IntVect cell) const;
 #endif
 
@@ -236,7 +238,10 @@ class GasHierarchy final : public ax::AmrCore {
   // The remap fluxes occupy the moment slot on a single-closure run.
   // When samples are present they have their own contiguous face slots.
   int remap_begin() const {return input.amr.pdf.fields?columns:width;}
-  bool stage_fluxes() const noexcept { return input.amr.kapila || input.amr.thermal_moment || input.grid.reaction; }
+  bool stage_fluxes() const noexcept {
+    return input.amr.kapila || input.amr.thermal_moment || input.grid.reaction ||
+           !input.fluid_marker.empty();
+  }
   void interfaces();
   bool synchronize();
   void accumulate(int lev,GasStage clock);
@@ -331,6 +336,10 @@ class GasHierarchy final : public ax::AmrCore {
   bool pdf_remap(const std::array<double,10>&,const std::array<double,10>&,
                  std::uint64_t,double);
   std::string pdf_rows(std::uint64_t,double,std::string&) const;
+  std::vector<std::uint16_t> labels;
+  void wall_balance(int lev,GasStage);
+  void surface(unsigned group,int side,double area_time,const ax::Array4<const double>&,
+               const ax::IntVect&,bool wall);
   bool decode(int lev,unsigned stage,const ax::MFIter&,MeshBlock&,GasGrid&);
   void prolong(unsigned stage);
   double transport_rate(int lev,unsigned stage);

@@ -26,7 +26,7 @@ void output_map(std::ostream& out,const Setup& s) {
      <<R"("mass_fractions":{)";
   std::set<std::string> used{"Density","Velocity","Pressure","Temperature","vtkGhostType"};
   if(s.pressure_based) used.insert({"Enthalpy","PressureGauge"});
-  if(!s.marker_digest.empty()) used.insert("FluidMask");
+  if(!s.marker_digest.empty()) used.insert(s.hierarchy.block_cells?"FluidFraction":"FluidMask");
   for(std::size_t j=0;j<s.names.size();++j) {
     const auto& name=s.names[j];
     out<<(j?",":"")<<quote(name)<<':';
@@ -154,7 +154,8 @@ void write_common(const Setup& s,const Path& staging) {
     turbulence(meta,s,true);
   }
   if(!s.marker_digest.empty())
-    meta<<R"(,"fluid":{"file":"fluid.d","field":"FluidMask","cells":)"<<s.fluid_cells
+    meta<<R"(,"fluid":{"file":"fluid.d","field":)"<<quote(s.hierarchy.block_cells?"FluidFraction":"FluidMask")
+        <<R"(,"cells":)"<<s.fluid_cells
         <<R"(,"sha256":)"<<quote(s.marker_digest)<<'}';
   if(!s.internal_walls.empty()) {
     meta<<R"(,"internal_walls":[)";

@@ -65,6 +65,7 @@ std::array<double,3> indicators_at(const ax::Array4<const double>& q,ax::IntVect
       auto j=i;
       j[d]+=side;
       if(!geom.isPeriodic(d) && !geom.Domain().contains(j)) continue;
+      if(q(j,rho)==0.) continue; // obstacle in the coarse feature array only
       for(int v:{rho,pressure,temperature}) peaks[0]=std::max(peaks[0],
         std::abs(q(i,v)-q(j,v))/std::min(q(i,v),q(j,v)));
       for(int v=velocity;v<fraction;++v) peaks[1]=std::max(peaks[1],
@@ -263,7 +264,7 @@ bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
           }
           continue;
         }
-        b(i,rho)=a(i,0);
+        b(i,rho)=!input.fluid_marker.empty() && solid(0,i)?0.:a(i,0);
         b(i,pressure)=v.pressure_pa;
         b(i,temperature)=v.temperature_k;
         b(i,sound)=value.sound_speed;
@@ -366,6 +367,12 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
       const auto mask=had_fine?selected.const_array(m):ax::Array4<const int>{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         const auto& i=it();
+#ifndef AMREX_USE_GPU
+        if(!input.fluid_marker.empty()) {
+          if(solid(0,i)) continue;
+          if(protect_wall(i)) tiles.tag(i,1,g,mark);
+        }
+#endif
         const auto id=tiles.index(i/tiles.size);
         const bool covered=had_fine && !mask(i);
         const double t=state(i,temperature);
@@ -396,6 +403,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
       const auto data=fine.const_array(m);
       const auto parents=ax::coarsen(m.validbox(),ratio);
       for(ax::BoxIterator it(parents);it.ok();++it) {
+        if(!input.fluid_marker.empty() && solid(0,it())) continue;
         const auto siblings=ax::refine(ax::Box(it(),it()),ratio);
         const auto moment=fuel_moment(data,siblings,width,plan);
         const double gap=moment.loss_density/moment.density_sum;

@@ -548,7 +548,8 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   auto* walls=yyjson_obj_get(root,"internal_walls");
   require(!walls || yyjson_obj_get(root,"obstacles"),"internal_walls requires solid cells");
   if(auto* obstacles=yyjson_obj_get(root,"obstacles")) {
-    require(!yyjson_obj_get(root,"amr"),"marker walls require a fixed grid");
+    require(!yyjson_obj_get(root,"amr") || (!walls && !yyjson_obj_get(root,"spray")),
+            "AMR marker walls require a gas-only case with adiabatic solids");
     prepare_obstacles(obstacles,walls,input.parent_path(),staging,mesh,s);
   } else prepare_inlets(mesh,s);
   gas_models(root,s);

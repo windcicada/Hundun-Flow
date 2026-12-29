@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "mesh_amrex_detail.hpp"
+#include "mesh_mask_detail.hpp"
+
+namespace hundun::detail {
+
+// Refinement subdivides an existing stair-step geometry. Neither the
+// fluid volume nor a feed aperture may change when a box moves ranks.
+bool GasHierarchy::solid(int lev,ax::IntVect i) const noexcept {
+  if(input.fluid_marker.empty()) return false;
+  if(lev) i=ax::coarsen(i,refRatio(0));
+  const auto& g=Geom(0);
+  for(int d=0;d<3;++d) {
+    const int n=g.Domain().length(d);
+    if(i[d]>=0 && i[d]<n) continue;
+    if(!g.isPeriodic(d)) return false;
+    i[d]=(i[d]%n+n)%n;
+  }
+  return !input.fluid_marker[marker_index(input.mesh.exact_cells,i[0],i[1],i[2])];
+}
+
+// Never infer a jump from a placeholder in a blocked cell. Keep the
+// resolved wall stencil and the rims of partially open ports refined.
+bool GasHierarchy::protect_wall(const ax::IntVect& i) const noexcept {
+  const auto& g=Geom(0);
+  for(int d=0;d<3;++d) {
+    if(g.Domain().length(d)==1) continue;
+    const auto e=ax::IntVect::TheDimensionVector(d);
+    if(solid(0,i-e) || solid(0,i+e)) return true;
+    if(g.isPeriodic(d)) continue;
+    if(i[d]==0 && external_port(0,2*d,i).patch_id) return true;
+    if(i[d]==g.Domain().bigEnd(d) && external_port(0,2*d+1,i).patch_id) return true;
+  }
+  return false;
+}
+
+// The positive normal points out of the gas. Pressure precedes the
+// viscous correction, while the force uses the full momentum flux.
+void GasHierarchy::surface(unsigned group,int side,double area_time,
+                           const ax::Array4<const double>& f,const ax::IntVect& face,bool wall) {
+  auto* v=run.step.surfaces.data()+8*group;
+  v[0]+=area_time;
+  if(wall) {
+    v[1]+=area_time*f(face,columns);
+    v[7]+=area_time;
+  }
+  for(int k=0;k<5;++k) v[2+k]-=side*area_time*f(face,k);
+}
+
+// Read the synchronized flux from the gas owner. A face owner can lie
+// in the solid (also across a rank cut), so counting at the Riemann
+// solve would mix physical and covered parent faces.
+void GasHierarchy::wall_balance(int lev,GasStage clock) {
+  const auto& g=Geom(lev);
+  const auto& level=levels[lev];
+  const bool masked=lev<finestLevel();
+  for(ax::MFIter m(level.state);m.isValid();++m) {
+    const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
+    const auto view=block_view(m.validbox(),m.fabbox(),g);
+    for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+      const auto& i=it();
+      if((masked && !active(i)) || solid(lev,i)) continue;
+      for(int d=0;d<3;++d) {
+        if(g.Domain().length(d)==1) continue;
+        const auto e=ax::IntVect::TheDimensionVector(d);
+        for(int side:{-1,1}) {
+          if(!solid(lev,side>0?i+e:i-e)) continue;
+          const auto face=side>0?i+e:i;
+          const auto f=level.flux[d].const_array(m);
+          const double a=view.area(d)*clock.integral_s();
+          surface(6+2*d+(side>0),side,a,f,face,true);
+          for(int k=0;k<width;++k) run.step.boundary_change[k]-=side*a*f(face,k);
+          trial[lev].area+=view.area(d);
+          trial[lev].sample+=.5*g.CellSize(d)*view.area(d);
+        }
+      }
+    }
+  }
+}
+
+}  // namespace hundun::detail

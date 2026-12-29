@@ -65,11 +65,19 @@ void GasHierarchy::prolong(unsigned s) {
           fraction[d]=shift*scale;
         }
       }
+      bool blocked[3]{};
+      if(!input.fluid_marker.empty()) {
+        const bool center=solid(0,p);
+        for(int d=0;d<3;++d) {
+          const auto e=ax::IntVect::TheDimensionVector(d);
+          blocked[d]=center || solid(0,p-e) || solid(0,p+e);
+        }
+      }
       auto slope=[&](auto read) {
         const double center=read(p);
         double value=center;
         for(int d=0;d<3;++d) {
-          if(r[d]==1) continue;
+          if(r[d]==1 || blocked[d]) continue;
           const auto e=ax::IntVect::TheDimensionVector(d);
           const double shift=(i[d]-r[d]*p[d]+.5)/r[d]-.5;
           if(input.amr.thermal_moment) {
@@ -146,6 +154,11 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   const auto data=levels[lev].stage(s).const_array(m);
   const auto ns=std::size_t(width-5);
   traces.resize(region.numPts());
+  if(!input.fluid_marker.empty()) {
+    labels.resize(traces.size());
+    grid.labels={labels.data(),labels.size()};
+    grid.solids={input.solids.data(),input.solids.size()};
+  }
   fractions.resize(ns*traces.size());
   if(input.amr.kapila) streams.resize(traces.size());
   if(multi_material || !bounds.empty()) material.resize(traces.size());
@@ -155,6 +168,7 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   const auto coarse=virtual_cells?levels[lev].parents.const_array(m):ax::Array4<const double>{};
   for(ax::BoxIterator it(region);it.ok();++it) {
     const auto i=view.offset(tuple(it()));
+    if(grid.labels.data) labels[i]=solid(lev,it())?1:0;
     if(input.amr.kapila) {
       if(!stream_state(data,it(),{ns?fractions.data()+ns*i:nullptr,ns},traces[i],streams[i]))
         return false;
@@ -216,6 +230,7 @@ double GasHierarchy::transport_rate(int lev,unsigned s) {
     if(!decode(lev,s,m,view,grid)) {max_rate=invalid;break;}
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
       const auto k=view.offset(tuple(it()));
+      if(grid.solid(k)) continue;
       const auto& q=traces[k];
       const double wave=gas_rate(n,view.spacing,q.velocity,q.sound_speed);
       double diffusion{};
@@ -244,6 +259,7 @@ void GasHierarchy::record_transport(int lev,const ax::MFIter& m,const MeshBlock&
     const auto i=it();
     if(masked && !active(i)) continue;
     const auto k=view.offset(tuple(i));
+    if(grid.solid(k)) continue;
     const auto& q=traces[k];
     if(tr.les()) a.eddy=std::max(a.eddy,tr.eddy[k]);
     const auto v=q.velocity;

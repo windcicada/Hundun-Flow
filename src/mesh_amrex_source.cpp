@@ -109,6 +109,10 @@ bool GasHierarchy::chemistry(double dt,bool first) {
       std::size_t count{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         if(masked && !active(it())) continue;
+        if(!input.fluid_marker.empty() && solid(l,it())) {
+          if(first && !remapped) for(int k=0;k<columns;++k) b(it(),k)=a(it(),k);
+          continue;
+        }
         double reserve{};
         if(coupled) {
           if(!sample_reserve(input,a,it(),{pdf.sample.data(),ns},{pdf.sample.data()+ns,ns},reserve)) {
@@ -147,7 +151,7 @@ bool GasHierarchy::chemistry(double dt,bool first) {
       peak_batch_seconds=std::max(peak_batch_seconds,elapsed);
       count=0;
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
-        if(masked && !active(it())) continue;
+        if((masked && !active(it())) || (!input.fluid_marker.empty() && solid(l,it()))) continue;
         if(first && !remapped) {
           for(int k=0;k<5;++k) b(it(),k)=a(it(),k);
           for(int k=width;k<columns;++k) b(it(),k)=a(it(),k);

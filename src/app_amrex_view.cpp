@@ -48,6 +48,12 @@ struct View {
   double last_time=-1.;
   int last_step=-1;
 
+  bool fraction_column() const {
+    return input.amr.orifice.last || !input.fluid_marker.empty();
+  }
+  int rate_begin() const {
+    return input.amr.sample_begin(width)+int(fraction_column());
+  }
   bool load_points(const fs::path& path) {
     int size{};
     if(!rank) {
@@ -134,7 +140,7 @@ struct View {
     if(p.spaceDim()!=3 || top>1 || p.levelStep(0)<=last_step || !(p.time()>last_time) ||
        p.probDomain(0)!=ax::Box({0,0,0},{n.x-1,n.y-1,n.z-1}) ||
        p.probLo()!=Point{lo.x,lo.y,lo.z} || p.probHi()!=Point{hi.x,hi.y,hi.z} ||
-       p.nComp()!=width+a.pdf.extra(width)+(a.kapila?7:0)+(a.orifice.last?1:0)+int(a.thermal_moment)) return false;
+       p.nComp()!=width+a.pdf.extra(width)+(a.kapila?7:0)+int(fraction_column())+int(a.thermal_moment)) return false;
     if(top && (p.levelStep(1)!=p.levelStep(0) ||
        p.probDomain(1)!=ax::refine(p.probDomain(0),ax::IntVect(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1))))
       return false;
@@ -149,7 +155,7 @@ struct View {
     }
     if(a.thermal_moment && p.varNames()[width]!="unresolved_internal_energy_J_m3") return false;
     if(a.kapila && p.varNames()[width+4]!="pressure_Pa") return false;
-    if(a.orifice.last && p.varNames().back()!="fluid_volume_fraction") return false;
+    if(fraction_column() && p.varNames().back()!="fluid_volume_fraction") return false;
     if(!fs::exists(plot/"Hundun")) {
       if(!rank && legacy) std::cerr<<"Unstamped plot; case identity unverified: "<<plot<<"\n";
       return legacy;
@@ -172,7 +178,7 @@ struct View {
     std::fill_n(v,count,0.);
     v[8]=projection;
     v[9]=level;
-    v[10]=input.amr.orifice.last?a(i,width):1.;
+    v[10]=fraction_column()?a(i,width):1.;
     if(v[10]==0.) return true;
     const auto q=cell(a,i,{partial.data(),partial.size()},input.amr.thermal_moment);
     v[0]=q.density;
@@ -214,7 +220,7 @@ struct View {
     v[11+y.size()]=1.-sum;
     if(input.amr.thermal_moment) v[12+y.size()]=a(i,width);
     if(component>=0) {
-      const int offset=input.amr.sample_begin(width);
+      const int offset=rate_begin();
       v[count-2]=a(i,offset);
       v[count-1]=a(i,offset+1);
     }
@@ -269,8 +275,8 @@ struct View {
     if(!agreed(bool(IoServicePlan::compile({specs.data(),specs.size()},{cap,5},cells,plan)))) return false;
     const auto shape=input.mesh.exact_cells;
     const ax::IntVect ratio(shape.x>1?2:1,shape.y>1?2:1,shape.z>1?2:1);
-    const int extra=(component>=0?2:input.amr.kapila?4:input.amr.orifice.last?1:0)
-                    +int(input.amr.thermal_moment);
+    const int extra=(component>=0?2:input.amr.kapila?4:0)
+                    +int(fraction_column())+int(input.amr.thermal_moment);
     ax::MultiFab fixed(boxes,owners,width+extra,0);
     raster(base,fine,ratio,fixed);
     ax::iMultiFab mask;
@@ -376,7 +382,7 @@ struct View {
     ax::iMultiFab mask;
     if(p.finestLevel())
       mask=ax::makeFineMask(base.boxArray(),base.DistributionMap(),fine.boxArray(),ratio,1,0);
-    const int offset=input.amr.sample_begin(width);
+    const int offset=rate_begin();
     std::array<long double,6> sum{};
     for(int l=0;l<=p.finestLevel();++l) {
       auto& state=l?fine:base;
@@ -393,13 +399,19 @@ struct View {
         for(ax::BoxIterator it(m.validbox());it.ok();++it) {
           const auto i=it();
           if(covered && !valid(i)) continue;
+          const double fraction=fraction_column()?a(i,width):1.;
+          if(!fraction) {
+            b(i,offset)=b(i,offset+1)=0.;
+            continue;
+          }
+          const double gas_volume=volume*fraction;
           if(!local_rates(a,i,b(i,offset),b(i,offset+1))) {ok=false;break;}
           sum[0]+=1.;
-          sum[1]+=volume;
-          sum[2]+=volume*a(i,0);
-          sum[3]+=volume*pdf_component(a,i,5,width-5,component,a(i,0));
-          sum[4]+=volume*b(i,offset);
-          sum[5]+=volume*b(i,offset+1);
+          sum[1]+=gas_volume;
+          sum[2]+=gas_volume*a(i,0);
+          sum[3]+=gas_volume*pdf_component(a,i,5,width-5,component,a(i,0));
+          sum[4]+=gas_volume*b(i,offset);
+          sum[5]+=gas_volume*b(i,offset+1);
         }
       }
       if(!agreed(ok)) return false;

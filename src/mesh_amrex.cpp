@@ -12,14 +12,17 @@
 
 namespace hundun::detail {
 namespace {
-// The hierarchy has no cut-solid or wall-profile budget. Characteristic
-// patches share the same open-face viscous condition as the host plane.
+// A binary base-grid marker is inherited by every child. Only the
+// resolved, stationary adiabatic wall has a hierarchy flux budget.
 bool supported_surface(const GasCase& c) {
   if(!c.grid.surface_budget) return true;
 #ifdef AMREX_USE_GPU
   return false;
 #else
-  if(c.patches.empty() || !c.solids.empty() || c.control.scheme!=GasScheme::muscl ||
+  const bool marked=!c.fluid_marker.empty();
+  if(marked && (c.solids.size()!=1 || !c.wall_table.empty() || !c.grid.transport ||
+                 c.amr.thermal_moment || c.amr.pdf.fields || c.amr.spray.vapor>=0)) return false;
+  if((!marked && (c.patches.empty() || !c.solids.empty())) || c.control.scheme!=GasScheme::muscl ||
      c.amr.orifice.last || c.amr.kapila || !c.areas.empty()) return false;
   for(bool profile:c.grid.wall_profiles) if(profile) return false;
   for(const auto& p:c.patches) {
@@ -151,7 +154,8 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
                             const ax::DistributionMapping& dm) {
   // A lone moment column can also hold the first auxiliary face flux.
   const int extra=input.amr.thermal_moment?
-    thermal_flux_slots+remap_begin()-columns+(input.grid.transport?width-5:0):0;
+    thermal_flux_slots+remap_begin()-columns+(input.grid.transport?width-5:0):
+      int(!input.fluid_marker.empty()); // inviscid wall pressure on the same accepted face
   level.define(ba,dm,Geom(lev),columns,halo,extra);
   if(input.grid.reaction) level.reacted.define(ba,dm,columns,halo);
 #ifndef AMREX_USE_GPU
@@ -244,6 +248,7 @@ double GasHierarchy::rate(int lev,unsigned s) {
   for(ax::MFIter m(a);m.isValid();++m) {
     const auto data=a.const_array(m);
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+      if(!input.fluid_marker.empty() && solid(lev,it())) continue;
       if(input.amr.kapila) {
         StreamState phase{};
         GasFace q{};
@@ -323,6 +328,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     std::fill(step.boundary_change.begin(),step.boundary_change.end(),0.);
     std::fill(step.ports.begin(),step.ports.end(),PortFlow{});
     step.port_exchange.clear();
+    step.surfaces.fill(0.);
     step.peak_cfl=dt*first;
     if(correction) correction->setVal(0.);
     bool ok=true;
@@ -525,7 +531,7 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
                 c.grid.reaction?"constant_volume":"off",c.grid.transport?"on":"off",
                 !plan.pdf.fields?"off":plan.pdf.root?"reactant_root_v1":"iem",plan.pdf.fields,
                 plan.spray.vapor>=0?"on":"off",plan.orifice.last?"orifice":
-                c.areas.empty()?"cartesian":"duct");
+                !c.fluid_marker.empty()?"marker":c.areas.empty()?"cartesian":"duct");
   }
   return status;
 }

@@ -306,7 +306,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     std::filesystem::path path;
     const auto file=string_value(root,"fluid_marker");
     if(!file || !valid_direct_name(*file,".d",path) || yyjson_obj_get(root,"solids") ||
-       yyjson_obj_get(root,"amr") || yyjson_obj_get(root,"channel_m") ||
+       yyjson_obj_get(root,"channel_m") ||
        !c.areas.empty() || c.control.scheme!=GasScheme::muscl || !c.grid.transport ||
        !text_file(dir/path,marker_size(c.mesh.exact_cells),c.fluid_marker) ||
        !valid_marker(c.mesh.exact_cells,c.fluid_marker))

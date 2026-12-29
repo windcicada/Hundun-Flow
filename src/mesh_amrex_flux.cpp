@@ -112,12 +112,21 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           for(int k=0;k<columns;++k) dst(i,k)=0.;
           continue;
         }
-        const int side=g.isPeriodic(d)?0:i[d]==0?-1:i[d]==domain.length(d)?1:0;
+        const int outer=g.isPeriodic(d)?0:i[d]==0?-1:i[d]==domain.length(d)?1:0;
+        const auto* ls=grid.labels.data && outer>=0?grid.solid(view.offset(tuple(i-e))):nullptr;
+        const auto* rs=grid.labels.data && outer<=0?grid.solid(view.offset(tuple(i))):nullptr;
+        if((ls && rs) || (outer && (ls || rs))) {
+          for(int k=0;k<=columns;++k) dst(i,k)=0.;
+          continue;
+        }
+        const auto* embedded=ls?ls:rs;
+        const int side=outer?outer:ls?-1:rs?1:0;
         const bool marked=replay && ((side>=0 && bad(i-e)) || (side<=0 && bad(i)));
         const auto wave=gas_wave(c,side!=0,marked);
         auto left=read(i-e),right=read(i);
         const unsigned boundary=2*d+(side>0);
-        auto port=side?external_port(lev,boundary,side>0?i-e:i):input.grid.ports[boundary];
+        auto port=embedded?*embedded:outer?external_port(lev,boundary,side>0?i-e:i):
+                  input.grid.ports[boundary];
         const bool wall=side && gas_wall(port.kind);
         auto origin=PortMaterial::interior;
         if(side) {
@@ -139,7 +148,17 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
         HeatRange energy_range[2];
         bool limited=false;
         if(reconstruct) {
-          const GasFace line[]{read(i-e-e),base_l,base_r,read(i+e)};
+          // Both the first and second stencil points must stay on the
+          // fluid side. A one-cell baffle may hide a different gas stream.
+          const auto neighbour=[&](ax::IntVect center,ax::IntVect other) {
+            if(grid.labels.data && (g.isPeriodic(d) || domain.contains(other)) &&
+               grid.solid(view.offset(tuple(other)))) return reflect_normal(read(center),d);
+            return read(other);
+          };
+          auto before=side<0 && grid.labels.data?reflect_normal(neighbour(i,i+e),d):
+                      neighbour(i-e,i-e-e);
+          auto after=side>0 && grid.labels.data?reflect_normal(before,d):neighbour(i,i+e);
+          const GasFace line[]{before,base_l,base_r,after};
           const GasStencil stencil{{line,4},1,unsigned(d),g.CellSize(d),nullptr,c.limiter_length};
           pair=gas_traces(gas,stencil,{scratch.data(),ns},{ns?scratch.data()+ns:nullptr,ns});
           if(!side && (multi_material || !bounds.empty()) && !pair.first_order &&
@@ -178,14 +197,15 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           if(!thermal_flux(view,state.const_array(m),dst,i,d,side,wall,
                            accepted,origin,pair,energy_range,flux)) {failure=1;break;}
         }
+        if(grid.labels.data) dst(i,columns)=wall?component(flux.momentum,d):0.;
         if(auto* tr=grid.transport) {
           const auto l=side<0?i:i-e;
           const auto r=side>0?i-e:i;
           const auto li=view.offset(tuple(l)),ri=view.offset(tuple(r));
           // Only exposed faces enter the physical wall budget.
           // Fine faces supply the covered part of the boundary.
-          const auto add=[&](){return tr->add(gas,grid,traces.data(),li,ri,d,side,flux,nullptr);};
-          if(side && masked && !active(l)) {
+          const auto add=[&](){return tr->add(gas,grid,traces.data(),li,ri,d,side,flux,embedded);};
+          if(outer && masked && !active(l)) {
             const auto saved=tr->stage;
             status=add();
             tr->stage=saved;
@@ -267,7 +287,8 @@ bool GasHierarchy::update(int lev,unsigned s,GasStage clock,bool& blocked) {
       const auto& i=it();
       // These parents receive the fine stage average before any reuse.
       if(covered && !leaf_cell(i)) continue;
-      const double fraction=plate?level.plate.section(i).fraction():1.;
+      const double fraction=plate?level.plate.section(i).fraction():
+          !input.fluid_marker.empty() && solid(lev,i)?0.:1.;
       if(!fraction) {
         for(int k=0;k<columns;++k) dst(i,k)=state(i,k);
         continue;
@@ -400,6 +421,7 @@ double GasHierarchy::periodic_rate(int axis) const {
 
 void GasHierarchy::integrate(int lev,GasStage clock) {
   if(input.amr.orifice.last) plate_integral(lev,clock);
+  if(!input.fluid_marker.empty()) wall_balance(lev,clock);
   if(!input.areas.empty())
     run.step.wall_impulse_x+=clock.integral_s()*levels[lev].force.sum(0,true);
   if(input.grid.transport) transport[lev].add(trial[lev],clock.integral_s());
@@ -425,6 +447,11 @@ void GasHierarchy::integrate(int lev,GasStage clock) {
           auto i=it();
           if(side>0) --i[d];
           if(lev<finestLevel() && !active(i)) continue;
+          if(!input.fluid_marker.empty()) {
+            if(solid(lev,i)) continue;
+            const unsigned dir=2*d+(side>0);
+            surface(dir,side,clock.integral_s()*area,a,it(),gas_wall(external_port(lev,dir,i).kind));
+          }
           if(!run.step.ports.empty()) {
             const unsigned dir=2*d+(side>0);
             const auto patch=external_port(lev,dir,i).patch_id;

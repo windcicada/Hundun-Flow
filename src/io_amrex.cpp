@@ -31,7 +31,7 @@ std::vector<double> GasHierarchy::inventory(unsigned stage) {
       const bool masked=l<finestLevel();
       const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
-        if(masked && !active(it())) continue;
+        if((masked && !active(it())) || (!input.fluid_marker.empty() && solid(l,it()))) continue;
         const double volume=duct.area?duct.volume(it()[0]):
           input.amr.orifice.last?v*levels[l].plate.section(it()).fraction():v;
         for(int k=0;k<width;++k) sums[k]+=volume*src(it(),k);
@@ -84,7 +84,7 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
     ax::ParallelDescriptor::ReduceIntMax(failed);
     if(failed) return {StatusCode::numerical_failure,895U};
   }
-  if(input.amr.orifice.last) {
+  if(input.amr.orifice.last || !input.fluid_marker.empty()) {
     names.emplace_back("fluid_volume_fraction");
     for(int l=0;l<=finestLevel();++l) {
       exposed[l].define(boxArray(l),DistributionMap(l),width+1,0);
@@ -92,7 +92,8 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
         const auto src=levels[l].state.const_array(m);
         const auto out=exposed[l].array(m);
         for(ax::BoxIterator it(m.validbox());it.ok();++it) {
-          const double fraction=levels[l].plate.section(it()).fraction();
+          const double fraction=input.amr.orifice.last?levels[l].plate.section(it()).fraction():
+                                solid(l,it())?0.:1.;
           for(int k=0;k<width;++k) out(it(),k)=fraction?src(it(),k):0.;
           out(it(),width)=fraction;
         }
@@ -164,6 +165,12 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     const auto plotted=plot(path/("plt"+std::to_string(step)),report);
     if(!plotted) return plotted;
   }
+#ifndef AMREX_USE_GPU
+  if(diagnostics && !input.fluid_marker.empty() && run.step.dt>0.) {
+    const auto status=write_gas_surfaces(run,options,report);
+    if(!status) return status;
+  }
+#endif
   const double written=MPI_Wtime()-t;
   io_seconds+=written;
   if(!monitor && !diagnostics && !restart && !visit) return {};
