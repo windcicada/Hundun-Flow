@@ -35,6 +35,39 @@ struct Fit {
   }
 };
 
+// Rows of the local least-squares operator in physical coordinates.
+// Geometry is static. All transported components share these six weights.
+// A boundary datum is a jump over the projected centre-to-face distance
+// (a prescribed normal derivative times this distance), never a dry value.
+struct Stencil {
+  std::array<Real3,6> row{};
+
+  bool build(const Block& b,int p) noexcept {
+    Fit fit;
+    for (int side=0;side<6;++side) {
+      const int q=p+b.step(side);
+      auto& d=row[side];
+      if (b.wet[q]) d=difference(b.centre[q],b.centre[p]);
+      else {
+        Face f;
+        if (!b.face(p,side,f)) return false;
+        const double h=1./f.coefficient;
+        d={h*f.area.x,h*f.area.y,h*f.area.z};
+      }
+      fit.add(d,0.);
+    }
+    const auto x=cross(fit.y,fit.z),y=cross(fit.z,fit.x),z=cross(fit.x,fit.y);
+    const double det=dot(fit.x,x);
+    if (!(det>256*std::numeric_limits<double>::epsilon())) return false;
+    for (auto& d:row) {
+      const double r=1./(dot(d,d)*det);
+      d={r*dot(x,d),r*dot(y,d),r*dot(z,d)};
+      if (!finite(d)) return false;
+    }
+    return true;
+  }
+};
+
 // Scalar values in the one-layer face halo must already be current.
 // Fit in physical space. The centre of a solid never acts as a sample.
 template<class Boundary>

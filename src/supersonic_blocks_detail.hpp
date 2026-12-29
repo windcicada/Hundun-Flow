@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include "discrete_gradient_detail.hpp"
 #include "io_block_plan_detail.hpp"
 #include "io_mesh_blocks_detail.hpp"
 #include "supersonic_case_detail.hpp"
 #include "supersonic_metric_detail.hpp"
+#include "supersonic_viscous_detail.hpp"
 
 #include <utility>
 
@@ -28,6 +30,26 @@ struct GasBuffer {
   }
 };
 
+struct BlockRun;
+
+struct BlockSlopes {
+  // Local wet cells followed only by the wet neighbours of shared faces.
+  std::vector<metric::Stencil> stencil;
+  std::vector<Real3> gradients;
+  std::vector<double> bound,molar_mass;
+  metric::Workspace halo;
+  std::size_t width{}; // velocity, T, p, independent X or Y, optional LES Y
+  bool mixture{};
+  bool allocate(BlockRun& s,const GasTransport& tr,std::size_t ns);
+  bool prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr);
+  metric::ViscousCell view(const BlockRun& s,int p) const noexcept;
+  bool estimate(const BlockRun& s,const GasTransport& tr,int p,double& rate) const noexcept;
+  bool interior(const BlockRun& s,const SupersonicGas& gas,GasTransport& tr,
+                const metric::Panel& f,GasFlux& flux,double& rate) const noexcept;
+  bool slip(const BlockRun& s,GasTransport& tr,const metric::Panel& f,
+            Real3 n,GasFlux& flux,double& rate) const noexcept;
+};
+
 struct BlockRun {
   metric::Mesh mesh;
   metric::Selection ports;
@@ -36,6 +58,7 @@ struct BlockRun {
   std::vector<double> fractions,rates;
   std::vector<metric::Signal> signals;
   metric::GasWork work;
+  BlockSlopes slopes;
   GasBuffer stage,split;
   explicit BlockRun(metric::Mesh grid) : mesh(std::move(grid)) {}
 };

@@ -61,7 +61,7 @@ void write_density(const Setup& s,const Path& staging) {
   // Preserve the exact native MUSCL deck, including its restart identity.
   out<<R"({"solver":)"<<quote(s.teno()?"supersonic":"all_speed")
      <<R"(,"units":"SI","scheme":)"<<quote(s.density_scheme)<<R"(,"cfl":0.42)";
-  if(!s.blocks) {
+  if(!s.blocks || s.gas.transport!="inviscid") {
     out<<R"(,
 "transport":{"model":)"<<quote(s.gas.transport);
     if(s.gas.fixed_schmidt()) out<<R"(,"schmidt":)"<<s.gas.molecular_schmidt;

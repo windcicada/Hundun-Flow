@@ -313,9 +313,9 @@ void gas_models(Value root,Setup& s) {
   }
   auto* p=yyjson_obj_get(root,"pressure");
   auto* shared=yyjson_obj_get(root,"transport");
-  if(s.blocks) {
-    require(shared && object_has_exact_keys(shared,{"model"}) && label(shared,"model")=="inviscid",
-            "block grids currently require explicit inviscid transport");
+  if(s.blocks) require(shared,"choose inviscid or mixture transport on a block grid");
+  if(s.blocks && label(shared,"model")=="inviscid") {
+    require(object_has_exact_keys(shared,{"model"}),"inviscid gas has no species diffusion");
     m.transport="inviscid";
   } else if(shared) {
     require(!p,"use either transport or the legacy pressure block");

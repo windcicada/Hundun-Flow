@@ -188,7 +188,7 @@
 | [`src/discrete_diffusion.cpp`](../src/discrete_diffusion.cpp) | 计算对流、扩散与混合物面输运，记录限制分支供线性化使用。 | [`cartesian_diffusion`](../src/discrete_diffusion.cpp#L3148)、[`cartesian_mixture_transport`](../src/discrete_diffusion.cpp#L2943) |
 | [`src/discrete_diffusion_faces_detail.hpp`](../src/discrete_diffusion_faces_detail.hpp) | 准备标量面扩散系数，复用已计算的混合物输运数据。 | [`ScalarDiffusionFaces`](../src/discrete_diffusion_faces_detail.hpp#L10)、[`cached_mixture_transport`](../src/discrete_diffusion_faces_detail.hpp#L82) |
 | [`src/discrete_faces_detail.hpp`](../src/discrete_faces_detail.hpp) | 让一侧计算公共面积分通量，按相反符号提交给两侧单元，流固界面由流体侧计算。 | [`sweep`](../src/discrete_faces_detail.hpp#L48)、[`halos`](../src/discrete_faces_detail.hpp#L19) |
-| [`src/discrete_gradient_detail.hpp`](../src/discrete_gradient_detail.hpp) | 按物理位移和壁面条件拟合单元梯度，组合两点压差与非正交修正。 | [`reconstruct`](../src/discrete_gradient_detail.hpp#L41)、[`split`](../src/discrete_gradient_detail.hpp#L75) |
+| [`src/discrete_gradient_detail.hpp`](../src/discrete_gradient_detail.hpp) | 按物理位移和壁面条件拟合单元梯度，组合两点压差与非正交修正。 | [`reconstruct`](../src/discrete_gradient_detail.hpp#L74)、[`split`](../src/discrete_gradient_detail.hpp#L108) |
 | [`src/discrete_shared_faces_detail.hpp`](../src/discrete_shared_faces_detail.hpp) | 枚举单元共享的面，统一相邻方程访问的面索引。 | [`shared_cell_faces`](../src/discrete_shared_faces_detail.hpp#L11) |
 | [`src/discrete_tvd_detail.hpp`](../src/discrete_tvd_detail.hpp) | 定义 TVD 格式及 PDF 面值所需的距离和重构关系。 | [`TvdScheme`](../src/discrete_tvd_detail.hpp#L63)、[`pdf_face`](../src/discrete_tvd_detail.hpp#L29) |
 | [`src/discrete_viscous_detail.hpp`](../src/discrete_viscous_detail.hpp) | 计算黏性面力、交叉应力贡献及黏性耗散发热。 | [`viscous_face_traction_area`](../src/discrete_viscous_detail.hpp#L44)、[`cartesian_viscous_heating`](../src/discrete_viscous_detail.hpp#L65) |
@@ -407,7 +407,7 @@
 | [`src/mpi_halo.cpp`](../src/mpi_halo.cpp) | 为邻层交换预留缓冲，发起并跟踪消息传输。 | [`HaloEngine::reserve`](../src/mpi_halo.cpp#L993)、[`HaloEngine::begin`](../src/mpi_halo.cpp#L1245) |
 | [`src/mpi_halo_detail.hpp`](../src/mpi_halo_detail.hpp) | 提供邻层传输的分块大小和故障路径测试入口。 | [`set_halo_failure_for_test`](../src/mpi_halo_detail.hpp#L40)、[`set_halo_maximum_chunk_doubles_for_test`](../src/mpi_halo_detail.hpp#L43) |
 | [`src/mpi_ibm_donor.cpp`](../src/mpi_ibm_donor.cpp) | 分析跨进程浸入边界供体并绑定其数据交换计划。 | [`RemoteDonorExchangePlan::analyze_cells`](../src/mpi_ibm_donor.cpp#L304)、[`RemoteDonorExchangePlan::bind`](../src/mpi_ibm_donor.cpp#L618) |
-| [`src/mpi_face.cpp`](../src/mpi_face.cpp) | 逐面核对两侧格号、四角共点与反向绕序，按对端进程交换双精度数据。 | [`Interface::connect`](../src/mpi_face.cpp#L49)、[`Interface::exchange`](../src/mpi_face.cpp#L33) |
+| [`src/mpi_face.cpp`](../src/mpi_face.cpp) | 逐面核对两侧格号、四角共点与反向绕序，按对端进程交换双精度数据。 | [`Interface::connect`](../src/mpi_face.cpp#L52)、[`Interface::exchange`](../src/mpi_face.cpp#L33) |
 | [`src/mpi_face_detail.hpp`](../src/mpi_face_detail.hpp) | 定义跨分区面的两侧格号和按进程配对的消息顺序。 | [`Link`](../src/mpi_face_detail.hpp#L11)、[`Interface`](../src/mpi_face_detail.hpp#L15) |
 | [`src/mpi_ranges.cpp`](../src/mpi_ranges.cpp) | 按分区、深度和存储方式预排消息，合并同一邻区的分段收发，按配置顺序回写边角。 | [`BlockExchange::bind`](../src/mpi_ranges.cpp#L102)、[`BlockExchange::transfer_ranges`](../src/mpi_ranges.cpp#L116) |
 | [`src/mpi_reduce.cpp`](../src/mpi_reduce.cpp) | 执行带位置的最大值归约和跨进程一致性检查。 | [`ReductionEngine::checked_max_locations`](../src/mpi_reduce.cpp#L683)、[`ReductionEngine::consensus_contract`](../src/mpi_reduce.cpp#L842) |
@@ -636,7 +636,7 @@
 | [`src/thermo_diffusion_detail.hpp`](../src/thermo_diffusion_detail.hpp) | 按施密特数或机理给出组分扩散，统一质量分数插值、摩尔梯度、压扩散和质量修正。 | [`schmidt_coefficient`](../src/thermo_diffusion_detail.hpp#L18) |
 | [`src/io_case_inputs.cpp`](../src/io_case_inputs.cpp) | 生成与核对两种求解器的物理输入记录，并在输出前写入运行目录。 | [`check_case_inputs`](../src/io_case_inputs.cpp#L78) |
 | [`src/io_block_files_detail.hpp`](../src/io_block_files_detail.hpp) | 记录外部网格、顶点与表面文件身份。 | [`BlockFiles`](../src/io_block_files_detail.hpp#L12) |
-| [`src/io_block_plan.cpp`](../src/io_block_plan.cpp) | 从密度基输入绑定开口类型与物理状态，逐区核验网格文件。 | [`read_block_plan`](../src/io_block_plan.cpp#L82)、[`BlockPlan::matches`](../src/io_block_plan.cpp#L121) |
+| [`src/io_block_plan.cpp`](../src/io_block_plan.cpp) | 从密度基输入绑定开口类型与物理状态，逐区核验网格文件。 | [`read_block_plan`](../src/io_block_plan.cpp#L82)、[`BlockPlan::matches`](../src/io_block_plan.cpp#L122) |
 | [`src/io_block_plan_detail.hpp`](../src/io_block_plan_detail.hpp) | 把几何来源与物理区配置交给运行时。 | [`BlockPlan`](../src/io_block_plan_detail.hpp#L9) |
 | [`src/io_mesh_blocks.cpp`](../src/io_mesh_blocks.cpp) | 将原生分区顶点、流固标记和显式传递区间映射到共用物理网格。 | [`read_blocks`](../src/io_mesh_blocks.cpp#L97) |
 | [`src/io_mesh_blocks_detail.hpp`](../src/io_mesh_blocks_detail.hpp) | 将中心雅可比诊断与双精度积分体积分开保存。 | [`Mesh`](../src/io_mesh_blocks_detail.hpp#L10) |
@@ -754,8 +754,8 @@
 | [`src/app_amrex_view.cpp`](../src/app_amrex_view.cpp) | 离线读回多层绘图档，按样本重建反应源，向旧 VisIt 读取器输出基础网格投影或按最细间距保留有效格状态，另按坐标取样。 | `View::frame` |
 | [`src/io_amrex.cpp`](../src/io_amrex.cpp) | 层级守恒库存与输出。 | `GasHierarchy::write` |
 | [`src/mesh_block_detail.hpp`](../src/mesh_block_detail.hpp) | 有效区、存储步幅、规则块几何和守恒场登记。 | `MeshBlock`、`gas_fields` |
-| [`src/supersonic_blocks.cpp`](../src/supersonic_blocks.cpp) | 在共点多块网格上由一个所有者提交守恒面通量，按真实体积作反应和 RK 更新。 | [`derivative`](../src/supersonic_blocks.cpp#L62)、[`advance_blocks`](../src/supersonic_blocks.cpp#L193) |
-| [`src/supersonic_blocks_detail.hpp`](../src/supersonic_blocks_detail.hpp) | 湿格守恒状态与带邻层几何的映射，分开已接受解和试算缓存。 | [`BlockRun`](../src/supersonic_blocks_detail.hpp#L31) |
+| [`src/supersonic_blocks.cpp`](../src/supersonic_blocks.cpp) | 在共点多块网格上由一个所有者提交守恒面通量，按真实体积作反应和 RK 更新。 | [`derivative`](../src/supersonic_blocks.cpp#L64)、[`advance_blocks`](../src/supersonic_blocks.cpp#L207) |
+| [`src/supersonic_blocks_detail.hpp`](../src/supersonic_blocks_detail.hpp) | 湿格守恒状态与带邻层几何的映射，分开已接受解和试算缓存。 | [`BlockRun`](../src/supersonic_blocks_detail.hpp#L53) |
 | [`src/supersonic_stage_detail.hpp`](../src/supersonic_stage_detail.hpp) | 物理时间、RK 权重、局部波速与重试条件。 | `gas_stage`、`gas_rate` |
 | [`include/supersonic_step.hpp`](../include/supersonic_step.hpp) | 提供规则块推进、步长、边界收支和回退报告。 | [`GasStepper`](../src/supersonic_step.cpp) |
 | [`src/app_blocks.cpp`](../src/app_blocks.cpp) | 校验分区身份、气相布局和实际开口面积，接回统一时间循环。 | [`initialize_blocks`](../src/app_blocks.cpp#L73) |
@@ -771,7 +771,9 @@
 | [`src/discrete_inline_detail.hpp`](../src/discrete_inline_detail.hpp) | 单点内核的编译限定与标量比较。 | `HUNDUN_POINT` |
 | [`src/discrete_flux_detail.hpp`](../src/discrete_flux_detail.hpp) | 已绑定热力学表的 HLLC、HLLE 和低速压力修正。 | `point::flux` |
 | [`src/discrete_trace_detail.hpp`](../src/discrete_trace_detail.hpp) | 按给定物性重构界面状态，限制全部物种。 | `point::trace` |
-| [`src/supersonic_metric_detail.hpp`](../src/supersonic_metric_detail.hpp) | 沿三维有向面的外法向计算无黏气体通量，回传守恒率和声学谱半径。 | [`inviscid`](../src/supersonic_metric_detail.hpp#L34)、[`Signal`](../src/supersonic_metric_detail.hpp#L69) |
+| [`src/supersonic_diffusion.cpp`](../src/supersonic_diffusion.cpp) | 根据气相实际面物性计算分区内面、滑移壁黏性通量与同格扩散限步。 | [`Diffusivity`](../src/supersonic_diffusion.cpp#L12)、[`interior`](../src/supersonic_diffusion.cpp#L63)、[`slip`](../src/supersonic_diffusion.cpp#L83) |
+| [`src/supersonic_gradients.cpp`](../src/supersonic_gradients.cpp) | 按湿格预存几何权重，共用三维物理梯度、八顶点组分约束和邻区交换。 | [`allocate`](../src/supersonic_gradients.cpp#L44)、[`prepare`](../src/supersonic_gradients.cpp#L75) |
+| [`src/supersonic_metric_detail.hpp`](../src/supersonic_metric_detail.hpp) | 沿三维有向面的外法向计算无黏气体通量，回传守恒率和声学谱半径。 | [`inviscid`](../src/supersonic_metric_detail.hpp#L34)、[`Signal`](../src/supersonic_metric_detail.hpp#L86) |
 | [`src/supersonic_recover_detail.hpp`](../src/supersonic_recover_detail.hpp) | 用同一总能括区间和温度容差恢复状态。 | `point::recover` |
 | [`src/discrete_hllc.cpp`](../src/discrete_hllc.cpp) | 沿单位法向计算 HLLC 与 HLLE，检查星区热力学状态。 | [`gas_flux`](../include/supersonic_flux.hpp) |
 | [`src/discrete_muscl.cpp`](../src/discrete_muscl.cpp) | 限制声学、接触、切向与组分斜率，缩减无效重构。 | [`muscl_trace`](../src/supersonic_face_detail.hpp) |
@@ -803,7 +805,7 @@
 | [`src/supersonic_sweep.cpp`](../src/supersonic_sweep.cpp) | 遍历正向面并以等值异号散布共享面贡献。 | [`GasSweep::run`](../src/supersonic_sweep.cpp) |
 | [`src/supersonic_sweep_detail.hpp`](../src/supersonic_sweep_detail.hpp) | 约定面通量、变截面体积及边界接口。 | [`GasSweep`](../src/supersonic_sweep_detail.hpp) |
 | [`src/supersonic_transport_detail.hpp`](../src/supersonic_transport_detail.hpp) | 管理可压缩分子和亚格子输运的梯度、系数和工作区。 | [`GasTransport`](../src/supersonic_transport_detail.hpp) |
-| [`src/supersonic_viscous_detail.hpp`](../src/supersonic_viscous_detail.hpp) | 在三维斜面上按真实法向计算流流面应力、热传导、物种扩散及携带的焓。 | [`ViscousCell`](../src/supersonic_viscous_detail.hpp#L14)、[`add_viscous`](../src/supersonic_viscous_detail.hpp#L83) |
+| [`src/supersonic_viscous_detail.hpp`](../src/supersonic_viscous_detail.hpp) | 在三维斜面上按真实法向计算流流面应力、热传导、物种扩散及携带的焓。 | [`ViscousCell`](../src/supersonic_viscous_detail.hpp#L14)、[`add_viscous`](../src/supersonic_viscous_detail.hpp#L95) |
 | [`src/supersonic_wall.cpp`](../src/supersonic_wall.cpp) | 跨分区采样切向速度、温度及组分，计算壁面通量及显式步长限制。 | [`GasTransport::sample_walls`](../src/supersonic_wall.cpp) |
 | [`src/turb_equilibrium_detail.hpp`](../src/turb_equilibrium_detail.hpp) | 按给定物性函数求解平衡层内的速度、温度及壁面通量。 | [`equilibrium_wall`](../src/turb_equilibrium_detail.hpp) |
 

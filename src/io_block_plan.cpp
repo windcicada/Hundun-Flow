@@ -80,8 +80,9 @@ bool same(const std::filesystem::path& file,const std::string& sha) {
 }  // namespace
 
 bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
-  if(!object_has_exact_keys(root,{"solver","units","scheme","cfl","mechanism","closure",
+  if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","transport",
                                   "chemistry","blocks","initial","boundaries"}) ||
+     !yyjson_obj_get(root,"chemistry") || c.phase.empty() ||
      !c.control.all_speed || c.control.scheme!=GasScheme::hllc) return false;
   auto plan=std::make_shared<BlockPlan>();
   if(!files(yyjson_obj_get(root,"blocks"),dir,plan->files)) return false;

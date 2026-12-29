@@ -105,6 +105,8 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
     // the remaining walls get distinct names after these entries.
     a.input.grid.port_count=7+plan.zones.size();
     allocate(a);
+    const auto* tr=a.input.grid.transport;
+    if(tr && !a.blocks->slopes.allocate(*a.blocks,*tr,a.input.names.size()-1)) return kBlocks;
     return {};
   });
   if(!status) return status;

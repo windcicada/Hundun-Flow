@@ -250,7 +250,7 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 ### 将分区标记用于气相推进
 
-在工程输入中选 `solver="density"`、`transport={"model":"inviscid"}`。初始场和流股语法沿用本章前文。以下片段中 `feed` 与 `ambient` 应在 `streams` 中定义。用自己的区号替换示例整数。
+在工程输入中选 `solver="density"`。无黏流显式指定 `transport={"model":"inviscid"}`。初始场和流股语法沿用本章前文。以下片段中 `feed` 与 `ambient` 应在 `streams` 中定义。用自己的区号替换示例整数。
 
 ```json
 {
@@ -272,6 +272,8 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 - 给定质量流量时，程序按所选面元在全部分区上的实际面积分摊一次。`normal` 逐面取向内单位法向。指定全局三分量方向时，每张面都须有向内分量。
 - 给定外部气体状态时，入口 `state` 用 `stream`、`temperature_k`、`pressure_pa`、`velocity_m_s`。初始静止的室内气体与来流状态通过特征边界耦合。启动日志中 `reference_kg_s` 由外态折算，实际供量查 `ports.csv`。打开诊断后，`port_exchange.csv` 记录面积积分及 RK 加权的向内质量、全局动量、总能和组分通量，包含壁面载荷。核算全域动量时只计一次。
+- 分子输运与直角网格共用 `transport`。例如 `{"model":"mixture","species_diffusion":"mixture_averaged","turbulent_schmidt":0.7}` 用实际机理输运数据、摩尔分数与压力梯度。统一 Sc 时改用 `"species_diffusion":"constant_schmidt"` 并给正数 `molecular_schmidt`。未选 LES 时 `turbulent_schmidt` 不产生涡扩散。两种选择都计入组分扩散携带的焓。
+- 非正交面采用物理坐标下的三维梯度校正。流流面由一个所有者计算一次总通量。滑移壁保留法向应力，热流和所有组分通量为零。开口沿用气动通量，不另加外部扩散。每一级分别核对波速与扩散速率之和。`transport.csv` 记录限制格的分区号和分区内从零开始的坐标，`max_hJ_W_m2` 是组分焓通量绝对值的峰值。
 - `chemistry.model` 支持 `none` 和 `finite_rate`。后者在输运前后分别作一次定容反应半步。单元体积用于质量、能量、释热与组分统计。气相内面采用一阶全速域 HLLC 和原有后备通量，时间推进用 SSP-RK3。此入口限 CPU、固定共点分区和单气相，原有直角网格的 AMR、喷雾与高阶选项分别按各自入口使用。
 
 ```sh

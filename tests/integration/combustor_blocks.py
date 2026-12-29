@@ -17,26 +17,28 @@ RHO = P * 28.014 / (8314.46261815324 * T)
 RATE = RHO * U * AREA
 
 
-def generate(work, gas_file, phase):
+def generate(work, gas_file, phase, joined=False):
     src = work / "grid"
     src.mkdir(parents=True)
+    ranks = 1 if joined else 2
+    ny = 2*NY if joined else NY
     with (src / "config").open("w") as f:
         for depth in (1, 2):
-            print(f"Globals: 2 : {NX} {2 * NY} {NZ} 0 {depth} 1", file=f)
-            for r in (0, 1):
-                print(f"Domains: {r} : 2 {NX+1} 2 {NY+1} 2 {NZ+1}", file=f)
-            for r in (0, 1):
+            print(f"Globals: {ranks} : {NX} {2 * NY} {NZ} 0 {depth} 1", file=f)
+            for r in range(ranks):
+                print(f"Domains: {r} : 2 {NX+1} 2 {ny+1} 2 {NZ+1}", file=f)
+            for r in range(0 if joined else 2):
                 send = (2, 1+depth) if r else (NY+2-depth, NY+1)
                 recv = (NY+2, NY+1+depth) if r else (2-depth, 1)
                 print("Updates: 1", r, "->", 1-r, ": 2", NX+1, *send, 2, NZ+1,
                       "-> 2", NX+1, *recv, 2, NZ+1, "ijk", file=f)
             print("Done:", file=f)
-    n = (NX+2, NY+2, NZ+2)
-    for r in (0, 1):
+    n = (NX+2, ny+2, NZ+2)
+    for r in range(ranks):
         xyz = []
         for k in range(-1, n[2]):
             for j in range(-1, n[1]):
-                b = NY*r + j*(1+r)
+                b = j+max(j-NY, 0) if joined else NY*r + j*(1+r)
                 for i in range(-1, n[0]):
                     xyz.append((H*(3*i-4*(b+k)), H*(4*i+3*(b+k)), 5*H*k))
         with (src / f"grid_vv.{r:03d}").open("w") as f:
@@ -47,9 +49,12 @@ def generate(work, gas_file, phase):
             for i, name in enumerate(("NORTH","SOUTH","EAST","WEST","RIGHT","LEFT")):
                 d = i//2
                 sizes.append(n[(d+1)%3]*n[(d+2)%3])
-                marker = -100 if i == 2+r else (-7, -5-r)[i] if i < 2 else 0
+                marker = -100 if not joined and i == 2+r else (-7, -5-r)[i] if i < 2 else 0
                 print(name, file=f)
-                print(*([marker]*sizes[-1]), file=f)
+                if joined and i == 1:
+                    print(*[-5-int(j>NY) for k in range(n[2]) for j in range(n[1])], file=f)
+                else:
+                    print(*([marker]*sizes[-1]), file=f)
             print(*([0.]*(3*(1+sum(sizes)))), file=f)
     streams = {"gas": dict(basis="mass", composition=dict(N2=1.))}
     state = dict(pressure_pa=P, temperature_k=T, stream="gas")

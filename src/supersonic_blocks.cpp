@@ -42,7 +42,9 @@ Status restore(GasRun& a,const GasConserved* src,double* estimate=nullptr) {
       wave.add(side,std::abs(metric::dot(n,face.velocity))+
                     face.sound_speed*std::sqrt(metric::dot(n,n)));
     }
-    *estimate=std::max(*estimate,wave.rate(a.volumes[i]));
+    const auto* tr=a.input.grid.transport;
+    if(tr && !s.slopes.estimate(s,*tr,p,wave.diffusion)) {ok=kInvalid;break;}
+    *estimate=std::max(*estimate,wave.rate(a.volumes[i])+wave.diffusion/a.volumes[i]);
   }
   return output_collective_status(a.comm,ok);
 }
@@ -68,11 +70,19 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
   const auto& zones=c.blocks->zones;
   std::fill(s.rates.begin(),s.rates.end(),0.);
   std::fill(s.signals.begin(),s.signals.end(),metric::Signal{});
-  auto boundary=[&](const metric::Panel& f,Real3 n,const GasFace& cell,
-                    GasFlux& flux,std::uint64_t& tails) {
+  auto* tr=c.grid.transport;
+  metric::traces(a.comm,b,s.mesh.join,width-5,s.face.data(),s.work.trace);
+  if(tr) {
+    tr->stage={};
+    if(!s.slopes.prepare(a.comm,s,*tr)) return kReject;
+  }
+  auto complete=[&](const metric::Panel& f,Real3 n,const GasFace& cell,
+                    GasFlux& flux,std::uint64_t& tails,double& diffusion) {
+    if(b.wet[f.q]) return tr && s.slopes.interior(s,c.gas,*tr,f,flux,diffusion);
     const int z=s.ports.slot[f.q];
     if(z<0) {
       if(!wall_flux(&c.gas.thermo(),cell,n,flux,tails)) return false;
+      if(tr && !s.slopes.slip(s,*tr,f,n,flux,diffusion)) return false;
     } else {
       const auto port=s.ports.condition(zones[z],z,n);
       if(!oriented_port(c.gas,port,n,cell,flux,c.control,clock.time_s)) return false;
@@ -86,9 +96,11 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
     auto* rate=s.rates.data()+width*i;
     for(std::size_t k=0;k<width;++k) rate[k]-=sign*flux[k];
     s.signals[i].add(side,flux[width]);
+    if(tr) s.signals[i].diffusion+=flux[width+1];
   };
-  if(!metric::inviscid(a.comm,b,s.mesh.join,c.gas,gas_wave(c.control,false,false),
-                        s.face.data(),s.work,boundary,add)) return kReject;
+  if(!metric::gas_faces(a.comm,b,s.mesh.join,c.gas,gas_wave(c.control,false,false),
+                        s.face.data(),s.work,tr!=nullptr,complete,add)) return kReject;
+  if(tr) tr->integrate(clock.dt*clock.quadrature,report.diffusion);
   report.wall_tails+=s.work.extensions;
   report.downgraded_faces+=s.work.reduced;
   report.shared_faces+=s.work.shared;
@@ -97,9 +109,11 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
   auto& d=report.diffusion;
   for(std::size_t i=0;i<s.wet.size();++i) {
     const double wave=s.signals[i].rate(a.volumes[i]);
-    peak=std::max(peak,wave);
-    if(wave>d.wave_rate) {
+    const double diffusion=s.signals[i].diffusion/a.volumes[i];
+    peak=std::max(peak,wave+diffusion);
+    if(wave+diffusion>d.wave_rate+d.diffusion_rate) {
       d.wave_rate=wave;
+      d.diffusion_rate=diffusion;
       const int p=s.wet[i];
       const int x=p%b.stride[1]-1,y=(p/b.stride[1])%(b.n[1]+2)-1,z=p/b.stride[2]-1;
       d.cell=x+b.n[0]*(y+b.n[1]*z);

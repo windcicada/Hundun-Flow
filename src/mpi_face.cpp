@@ -42,8 +42,11 @@ void Interface::exchange(MPI_Comm comm,int width,const std::vector<double>& send
     base[r]=width*offsets[r];
   }
   receive.resize(send.size());
-  MPI_Alltoallv(send.data(),size.data(),base.data(),MPI_DOUBLE,
-                receive.data(),size.data(),base.data(),MPI_DOUBLE,comm);
+  // Ranks without neighbours must still take part. Two empty vectors
+  // can both return nullptr, which MPICH diagnoses as aliased buffers.
+  double empty_send{},empty_receive{};
+  MPI_Alltoallv(send.empty()?&empty_send:send.data(),size.data(),base.data(),MPI_DOUBLE,
+                receive.empty()?&empty_receive:receive.data(),size.data(),base.data(),MPI_DOUBLE,comm);
 }
 
 void Interface::connect(MPI_Comm comm,Block& grid) {

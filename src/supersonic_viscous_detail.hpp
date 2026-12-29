@@ -27,6 +27,18 @@ struct FaceMaterial {
   Span<const double> weights{},diffusivity{};
 };
 
+inline Status sample_face(const GasTransport& tr,double p,double t,Span<const double> y,
+                          FaceMaterial& m) noexcept {
+  const auto status=tr.properties(p,t,y,m.molecular,m.density);
+  if (status && tr.mixture_diffusion()) {
+    const auto& w=tr.mechanism->weights();
+    const auto& d=tr.mechanism->diffusivities();
+    m.weights={w.data(),w.size()};
+    m.diffusivity={d.data(),d.size()};
+  }
+  return status;
+}
+
 struct NormalGradient {
   const Face& face;
   const ViscousCell& a;
@@ -155,15 +167,22 @@ template<class Sample>
     }
   }
   j[ns]=barycentric_flux(j[ns],y[ns],drift);
+  double residual=j[ns],enthalpy{};
   for (std::size_t k=0;k<ns;++k) {
     j[k]=barycentric_flux(j[k],y[k],drift);
     double dh{};
     status=gas.thermo().independent_species_enthalpy_difference(k,t,dh);
     if (!status) return status;
-    energy+=dh*j[k];
+    residual+=j[k];
+    enthalpy+=dh*j[k];
   }
-  if (!finite(tau) || !std::isfinite(flux.energy+energy) || !std::isfinite(j[ns]))
+  energy+=enthalpy;
+  if (!finite(tau) || !std::isfinite(flux.energy+energy) || !std::isfinite(residual))
     return failure;
+  auto& stage=tr.stage;
+  stage.mass_defect=std::max(stage.mass_defect,std::abs(residual));
+  stage.enthalpy_flux=std::max(stage.enthalpy_flux,std::abs(enthalpy));
+  stage.correction=std::max(stage.correction,std::abs(drift));
   flux.momentum=difference(flux.momentum,tau);
   flux.energy+=energy;
   for (std::size_t k=0;k<ns;++k) flux.species.data[k]+=j[k];
@@ -175,14 +194,7 @@ template<class Sample>
                                         GasTransport& tr,GasFlux& flux) noexcept {
   return add_viscous(gas,face,right,a,b,tr,flux,
       [&](double p,double t,Span<const double> y,FaceMaterial& m) {
-        const auto status=tr.properties(p,t,y,m.molecular,m.density);
-        if (status && tr.mixture_diffusion()) {
-          const auto& w=tr.mechanism->weights();
-          const auto& d=tr.mechanism->diffusivities();
-          m.weights={w.data(),w.size()};
-          m.diffusivity={d.data(),d.size()};
-        }
-        return status;
+        return sample_face(tr,p,t,y,m);
       });
 }
 

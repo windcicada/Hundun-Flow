@@ -27,15 +27,14 @@ inline void traces(MPI_Comm comm,const Block& b,const Interface& join,
   });
 }
 
-// First-order inviscid face operator. Boundary receives an OUTWARD unit
-// normal and returns mass, global momentum, total energy and species per
-// square metre. The last (unsigned) slot is the wave rate times area.
-template<class Boundary,class Add>
-[[nodiscard]] bool inviscid(MPI_Comm comm,const Block& b,const Interface& join,
+// One owner computes the final flux per unit area. After the signed
+// entries, both cells receive the same nonnegative wave and optional
+// diffusion contributions. The latter already includes the area.
+template<class Complete,class Add>
+[[nodiscard]] bool gas_faces(MPI_Comm comm,const Block& b,const Interface& join,
                             const SupersonicGas& gas,GasWave wave,GasFace* cells,
-                            GasWork& memory,Boundary boundary,Add add) {
+                            GasWork& memory,bool diffusive,Complete complete,Add add) {
   const auto ns=gas.thermo().independent_species_count();
-  traces(comm,b,join,ns,cells,memory.trace);
   memory.reduced=memory.extensions=memory.shared=memory.shared_reduced=0;
   auto evaluate=[&](const Panel& f,double* r) {
     const auto s=f.face.area;
@@ -51,7 +50,14 @@ template<class Boundary,class Add>
         ++memory.shared;
         memory.shared_reduced+=flux.fallback!=GasFallback::none;
       }
-    } else if (!boundary(f,n,l,flux,memory.extensions)) return false;
+    }
+    double diffusion{};
+    if ((diffusive || !b.wet[f.q]) && !complete(f,n,l,flux,memory.extensions,diffusion))
+      return false;
+    if (diffusive) {
+      if (!(diffusion>=0.) || !std::isfinite(diffusion)) return false;
+      r[6+ns]=diffusion;
+    }
     memory.reduced+=flux.fallback!=GasFallback::none;
     r[0]=a*flux.mass;
     r[1]=a*flux.momentum.x;
@@ -63,11 +69,22 @@ template<class Boundary,class Add>
     for (std::size_t k=0;k<6+ns;++k) if (!std::isfinite(r[k])) return false;
     return r[5+ns]>0.;
   };
-  return sweep(comm,b,join,6+int(ns),memory.flux,evaluate,add);
+  return sweep(comm,b,join,6+int(ns)+int(diffusive),memory.flux,evaluate,add);
+}
+
+template<class Boundary,class Add>
+[[nodiscard]] bool inviscid(MPI_Comm comm,const Block& b,const Interface& join,
+                            const SupersonicGas& gas,GasWave wave,GasFace* cells,
+                            GasWork& memory,Boundary boundary,Add add) {
+  traces(comm,b,join,gas.thermo().independent_species_count(),cells,memory.trace);
+  return gas_faces(comm,b,join,gas,wave,cells,memory,false,
+      [&](const Panel& f,Real3 n,const GasFace& l,GasFlux& flux,std::uint64_t& tails,double&) {
+        return boundary(f,n,l,flux,tails);
+      },add);
 }
 
 struct Signal {
-  double pair[3]{};
+  double pair[3]{},diffusion{};
   void add(int side,double magnitude) noexcept {
     pair[side/2]=std::max(pair[side/2],magnitude);
   }

@@ -435,6 +435,8 @@ set(hundun_solver_sources
   src/io_block_fields.cpp
   src/app_blocks.cpp
   src/supersonic_blocks.cpp
+  src/supersonic_gradients.cpp
+  src/supersonic_diffusion.cpp
   src/io_supersonic_balance.cpp
   src/io_supersonic_profile.cpp
   src/turb_vreman.cpp
