@@ -31,6 +31,11 @@ target_include_directories(bc_oriented_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(bc_oriented_test PRIVATE hundun_solver)
 add_test(NAME bc_oriented COMMAND bc_oriented_test)
 
+add_executable(mesh_locate_test unit/mesh_locate_test.cpp)
+target_include_directories(mesh_locate_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(mesh_locate_test PRIVATE hundun_solver)
+add_test(NAME mesh_locate COMMAND mesh_locate_test)
+
 add_executable(turb_metric_test unit/turb_metric_test.cpp)
 target_include_directories(turb_metric_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(turb_metric_test PRIVATE hundun_solver)
@@ -46,7 +51,7 @@ target_include_directories(supersonic_viscous_test PRIVATE "${CMAKE_CURRENT_SOUR
 target_link_libraries(supersonic_viscous_test PRIVATE hundun_solver)
 add_test(NAME supersonic_viscous COMMAND supersonic_viscous_test)
 # Integration probes share production partitioning and MPI services.
-foreach(probe IN ITEMS linear_block block_pressure parcel_cells)
+foreach(probe IN ITEMS linear_block block_pressure parcel_cells parcel_sites)
   add_executable(${probe} EXCLUDE_FROM_ALL integration/${probe}.cpp)
   target_include_directories(${probe} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
   target_link_libraries(${probe} PRIVATE hundun_solver)

@@ -144,6 +144,7 @@
 | [`src/mesh_decomposition.cpp`](../src/mesh_decomposition.cpp) | 构建进程网格块并进一步划分 CPU 计算小块。 | [`build_cpu_tiles`](../src/mesh_decomposition.cpp#L204)、[`make_mesh_patch`](../src/mesh_decomposition.cpp#L174) |
 | [`src/mesh_focus.cpp`](../src/mesh_focus.cpp) | 生成加密区域的面坐标，计算各轴离散度量。 | [`generate_cartesian_faces`](../src/mesh_focus.cpp#L489)、[`finish_axis_metrics`](../src/mesh_focus.cpp#L585) |
 | [`src/mesh_focus_detail.hpp`](../src/mesh_focus_detail.hpp) | 声明坐标生成、度量补全和分区构造步骤。 | [`generate_cartesian_faces`](../src/mesh_focus_detail.hpp#L26)、[`make_mesh_patch`](../src/mesh_focus_detail.hpp#L33) |
+| [`src/mesh_locate_detail.hpp`](../src/mesh_locate_detail.hpp) | 反求八顶点三线性格内坐标，区分内部、共面、外部和未确定位置。 | [`locate_point`](../src/mesh_locate_detail.hpp#L84) |
 | [`src/mesh_hex_detail.hpp`](../src/mesh_hex_detail.hpp) | 按单元上角点编号构造六个外向面，计算三线性几何的体积和闭合误差。 | [`Block::cell`](../src/mesh_hex_detail.hpp#L79)、[`Block::face`](../src/mesh_hex_detail.hpp#L72) |
 | [`src/mesh_ibm_import.cpp`](../src/mesh_ibm_import.cpp) | 将外部浸入边界数据编成求解器使用的几何计划。 | [`ImportedIbmCompiler::compile`](../src/mesh_ibm_import.cpp#L557) |
 | [`src/mesh_ibm_plan.cpp`](../src/mesh_ibm_plan.cpp) | 生成浸入边界界面度量、离散模板及表面积分点。 | [`IbmInterfaceMetricCompiler::compile_with_resident_storage`](../src/mesh_ibm_plan.cpp#L1525)、[`SurfaceQuadratureCompiler::compile`](../src/mesh_ibm_plan.cpp#L2140) |
@@ -595,6 +596,8 @@
 | [`src/spray_sgs_step_detail.hpp`](../src/spray_sgs_step_detail.hpp) | 声明亚格子破碎的环境、粒子历史与单步接口。 | [`advance_sgs_parcel_step`](../src/spray_sgs_step_detail.hpp#L45)、[`SgsStepEnvironment`](../src/spray_sgs_step_detail.hpp#L13) |
 | [`src/spray_source.cpp`](../src/spray_source.cpp) | 由粒子交换量构造气相单元的候选源项。 | [`make_gas_cell_exchange_candidate`](../src/spray_source.cpp#L24) |
 | [`src/spray_source_detail.hpp`](../src/spray_source_detail.hpp) | 定义气相交换候选量和粒子收支。 | [`GasCellExchangeCandidate`](../src/spray_source_detail.hpp#L39)、[`ParcelExchangeBudget`](../src/spray_source_detail.hpp#L13) |
+| [`src/spray_sites_detail.hpp`](../src/spray_sites_detail.hpp) | 复用气相湿格与相邻面，供喷点查找及已知粒子归属核对。 | [`BlockSites`](../src/spray_sites_detail.hpp#L11) |
+| [`src/spray_sites.cpp`](../src/spray_sites.cpp) | 从物理坐标集体确定喷点归属，交换分区对侧气相单元号。 | [`bind`](../src/spray_sites.cpp#L43)、[`contains`](../src/spray_sites.cpp#L159) |
 | [`src/spray_state.cpp`](../src/spray_state.cpp) | 分配各进程局部喷雾资源，协调集体初始化与步前准备。 | [`ProductSpray::configure_collective`](../src/spray_state.cpp#L324)、[`ProductSpray::prepare`](../src/spray_state.cpp#L514) |
 | [`src/spray_step.cpp`](../src/spray_step.cpp) | 计算 Schiller–Naumann 阻力、单组分蒸发与 TAB 破碎。 | [`evaluate_schiller_naumann_drag`](../src/spray_step.cpp#L280)、[`evaluate_tab_breakup`](../src/spray_step.cpp#L657) |
 | [`src/spray_step_events_detail.hpp`](../src/spray_step_events_detail.hpp) | 由产品驱动提供粒子事件的局部几何查询。 | [`ProductParcelGeometry::query`](../src/spray_step_events_detail.hpp#L95) |

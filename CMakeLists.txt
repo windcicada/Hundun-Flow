@@ -402,6 +402,7 @@ set(hundun_solver_sources
   src/spray_mechanics.cpp
   src/spray_migration.cpp
   src/spray_parcel.cpp
+  src/spray_sites.cpp
   src/spray_source.cpp
   src/spray_transaction.cpp
   src/evap_transfer.cpp
