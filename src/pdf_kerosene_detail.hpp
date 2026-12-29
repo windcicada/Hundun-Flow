@@ -30,6 +30,6 @@ bool viscosity_kerosene(CoastBlock&,const CoastKerosene&);
 bool update_kerosene_mixing(CoastBlock&,const CoastKerosene&);
 bool advance_kerosene(CoastBlock&,const CoastKerosene&,const CoastSprayState&,
                       ReactingWork&,std::vector<PdfResult>* results=nullptr,
-                      CoastCpu* cpu=nullptr);
+                      CoastCpu* cpu=nullptr,bool audit=false);
 
 }  // namespace hundun::detail

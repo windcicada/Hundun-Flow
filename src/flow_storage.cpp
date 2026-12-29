@@ -518,6 +518,10 @@ bool project_storage(CoastBlock& a,FlowWork& work,const PredictorBoundary& bc,
     if(!projected_gas && !refresh_trial(it))return false;
   }
   result.iterations=iterations;
+  if(audit && !a.device) {
+    const auto& saved=work.material.empty()?work.incoming:work.material;
+    if(!report_moment(a,saved.data(),work.enthalpy_shift.data()))return false;
+  }
   if(work.total_energy && !commit_moment(a,work.enthalpy_shift.data()))return false;
   if(a.liquid && !transport_velocity(a,work,g,flux,true,trace))return false;
   for(int c=0;c<3;++c)

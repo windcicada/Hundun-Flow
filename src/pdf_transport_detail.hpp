@@ -23,6 +23,13 @@ struct PdfRowTrace {
   void solution(int,float) const {}
 };
 
+struct PdfPower {
+  enum Term { normal, interpolation, inlet, outlet, immersed, spray,
+              start, transported, density, equation, absolute, count };
+  std::array<double,count> value{};
+  const double* inventory{}; // physical carrier density at the step start [kg/m3]
+};
+
 // The structured IEM driver has a common patch type for all components.
 // Only prescribed values depend on the scalar. A general callback cannot
 // make this guarantee and retains independent row assembly and tracing.
@@ -34,9 +41,7 @@ struct PdfPatches {
   const int* order{};
   int components{};
   const std::vector<std::array<int,2>>* outlets{};
-  // Auxiliary enthalpy, final sweep. Normal diffusion and the difference
-  // between the interpolated and prescribed advective inlet powers [W].
-  std::array<double,2>* inlet_heat{};
+  PdfPower* heat{}; // optional final auxiliary sweep audit
 
   PdfBoundary operator()(int d, int u, int v, int slot) const {
     const int i = u+1+(v+1)*width[d/2];
@@ -91,7 +96,7 @@ struct PdfLayout {
 // gaseous supply is a prescribed mass source and has no diffusive link.
 inline void inlet_power(const PdfGrid& grid,const PdfLayout& box,const PdfPatches& patch,
                         const std::array<std::vector<float>,3>& face,int slot,const float* h) {
-  auto& power=*patch.inlet_heat;
+  auto& power=patch.heat->value;
   for(int d=0;d<3;++d)for(int side=0;side<2;++side){
     const int u=(d+1)%3,v=(d+2)%3;
     const auto& a=grid.axis[d];
@@ -100,16 +105,61 @@ inline void inlet_power(const PdfGrid& grid,const PdfLayout& box,const PdfPatche
     for(pos[v]=0;pos[v]<grid.size[v];++pos[v])
       for(pos[u]=0;pos[u]<grid.size[u];++pos[u]){
         const auto bc=pdf_patch(patch,2*d+side,pos,slot);
-        if(bc.marker!=-1)continue;
+        if(bc.marker!=-1 && bc.marker!=-2)continue;
         const int p=box.cell(pos[0],pos[1],pos[2]);
         if(!grid.open(p))continue;
         const int s=grid.stride(d),left=side?p:p-s;
         const double delta=double(bc.value)-h[p];
         const double outward=(2*side-1)*double(a.flux[left+s]);
-        power[0]+=double(a.metric[d][left]*face[d][left])*delta;
-        power[1]+=(side?a.weight[left]:1.-a.weight[left])*outward*delta;
+        if(bc.marker==-2) {
+          power[PdfPower::outlet]-=outward*h[p];
+          continue;
+        }
+        power[PdfPower::inlet]-=outward*bc.value;
+        power[PdfPower::normal]+=double(a.metric[d][left]*face[d][left])*delta;
+        power[PdfPower::interpolation]+=(side?a.weight[left]:1.-a.weight[left])*outward*delta;
       }
   }
+}
+
+// Audit the actual last auxiliary enthalpy solve before closure or reaction.
+// The row operates on specific enthalpy. Transport the inventory with the
+// very same signed mass rates before comparing it with a boundary power.
+inline void transport_power(const PdfGrid& grid,const PdfLayout& box,const PdfPatches& patch,
+                            const PdfTime& time,const PdfScalar& h,int slot,
+                            const PdfRow* rows,const float* x) {
+  using T=PdfPower;
+  auto& power=patch.heat->value;
+  const int sy=box.nx+2,sz=sy*(box.ny+2);
+  box.each(0,[&](const int*,int p,int q) {
+    if(!grid.open(p))return;
+    const auto& r=rows[q];
+    const double v=std::abs(grid.volume[p]),rho=patch.heat->inventory[p];
+    const double current=x[q],past=h.history[p];
+    double gain=0.;
+    for(int d=0;d<3;++d) {
+      const auto* flow=grid.axis[d].flux;
+      gain+=double(flow[p])-flow[p+grid.stride(d)];
+    }
+    if(time.liquid) {
+      gain-=time.liquid->mass[q];
+      power[T::spray]-=time.liquid->heat[q];
+    }
+    if(grid.feed && grid.inlet && grid.inlet[p] && !grid.open(p-grid.stride(1))) {
+      power[T::immersed]+=double(grid.supply[p])*grid.feed[patch.order?patch.order[slot]:slot];
+    }
+    power[T::start]+=rho*v*past;
+    power[T::transported]+=(rho*v+time.dt*gain)*current;
+    power[T::density]+=v*(rho-grid.density[p])*(current-past)/time.dt;
+    // A*x-b, in W. Evaluate the stored FP32 coefficients in double
+    // precision using the final owner value on both sides of MPI faces.
+    const double residual=v*(double(r.center)*current-r.rhs
+        -double(r.xm)*x[q-1]-double(r.xp)*x[q+1]
+        -double(r.ym)*x[q-sy]-double(r.yp)*x[q+sy]
+        -double(r.zm)*x[q-sz]-double(r.zp)*x[q+sz]);
+    power[T::equation]+=residual;
+    power[T::absolute]+=std::abs(residual);
+  });
 }
 
 // COAST compressible IEM stage. The caller owns the step-start history,
@@ -406,8 +456,12 @@ bool advance_pdf(SolverMode mode, const PdfGrid& grid, const PdfTime& time,
       trace.solution(index++,x[q]);
     });
     if constexpr(shared) {
-      if(patch.inlet_heat && e.field==0 && e.sweep==1 && e.heat)
+      if(patch.heat && e.field==0 && e.sweep==1 && e.heat) {
         inlet_power(grid,box,patch,face,slot,scalar.value);
+        // x is the completed scalar's compact scratch, no longer live.
+        comm.exchange(x.data());
+        transport_power(grid,box,patch,time,scalar,slot,rows.data(),x.data());
+      }
     }
     return true;
   });
