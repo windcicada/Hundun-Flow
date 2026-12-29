@@ -10,7 +10,7 @@ import tempfile
 import numpy as np
 from vtkmodules.util.numpy_support import numpy_to_vtk
 from vtkmodules.vtkCommonCore import vtkStringArray
-from vtkmodules.vtkIOXML import (vtkXMLImageDataWriter, vtkXMLRectilinearGridWriter,
+from vtkmodules.vtkIOXML import (vtkXMLImageDataWriter, vtkXMLRectilinearGridWriter, vtkXMLPolyDataWriter,
                                  vtkXMLStructuredGridWriter, vtkXMLUnstructuredGridWriter)
 
 if __package__:
@@ -58,7 +58,8 @@ def attach(attributes, name, value):
 
 
 def write_mesh(grid, output):
-    writers = (("vtkImageData", ".vti", vtkXMLImageDataWriter),
+    writers = (("vtkPolyData", ".vtp", vtkXMLPolyDataWriter),
+               ("vtkImageData", ".vti", vtkXMLImageDataWriter),
                ("vtkStructuredGrid", ".vts", vtkXMLStructuredGridWriter),
                ("vtkRectilinearGrid", ".vtr", vtkXMLRectilinearGridWriter),
                ("vtkUnstructuredGrid", ".vtu", vtkXMLUnstructuredGridWriter))

@@ -42,6 +42,7 @@ def controls(spec):
     opts = spec["cartesian"]
     required = {"cells", "max_volume_error", "max_open_area_error"}
     optional = {"bounds_m"} if spec["file"].lower().endswith((".stl", ".vtp")) else set()
+    optional.add("max_wall_area_error")
     if (not isinstance(opts, dict) or set(opts) - optional != required
             or "missing_cells" in spec):
         raise ValueError("cartesian needs cells and limits for volume and open area; "
@@ -50,7 +51,9 @@ def controls(spec):
     if (not isinstance(n, list) or len(n) != 3 or any(type(x) is not int or x < 2 for x in n)
             or math.prod(n) > 64 * 1024**2):
         raise ValueError("cartesian.cells expects three counts >= 2 and at most 64 Mi cells")
-    for key in ("max_volume_error", "max_open_area_error"):
+    for key in ("max_volume_error", "max_open_area_error", "max_wall_area_error"):
+        if key not in opts:
+            continue
         if type(opts[key]) not in (float, int) or not 0 <= opts[key] < 1:
             raise ValueError(f"cartesian.{key} needs a relative error in [0,1)")
     return np.asarray(n, dtype=np.int64)
@@ -243,7 +246,7 @@ def inspect_walls(faces, area, mask, bounds, dx):
         fluid = mask[tuple(index[valid].T)]
         gas[valid] |= fluid
         solid[valid] |= ~fluid
-    return dict(triangles=len(lower), area_m2=float(weights.sum()),
+    return ~cap, dict(triangles=len(lower), area_m2=float(weights.sum()),
                 no_gas=int(np.count_nonzero(~gas)), no_gas_area_m2=float(weights[~gas].sum()),
                 no_solid=int(np.count_nonzero(~solid)), no_solid_area_m2=float(weights[~solid].sum()))
 
@@ -281,7 +284,7 @@ def volume_geometry(path, spec, cells, scale):
                     ids, scalar(fluid, CELL_ID), volume)
 
 
-def embed(path, spec, case, target, surfaces=None):
+def embed(path, spec, case, target, surfaces=None, wall_surface=None):
     """Write the actual solver grid in metres, with no interpolated flow fields."""
     cells = controls(spec)
     scale = unit_scale(spec["length_unit"])
@@ -318,7 +321,8 @@ def embed(path, spec, case, target, surfaces=None):
                   source_cells=grid.GetNumberOfCells(), **geometry.details,
                   cells=cells.tolist(), fluid_cells=int(mask.sum()), spacing_m=(dx*scale).tolist(),
                   volume_m3=wet, limits=spec["cartesian"], openings=ports)
-    report["wall_facets"] = walls = inspect_walls(faces, area, mask, bounds, dx)
+    interior, walls = inspect_walls(faces, area, mask, bounds, dx)
+    report["wall_facets"] = walls
     failures = []
     for axis, data in report.get("rays", {}).items():
         if data["leaking_links"]:
@@ -337,6 +341,24 @@ def embed(path, spec, case, target, surfaces=None):
         if abs(data["relative_error"]) > limit + 128*np.finfo(float).eps:
             failures.append(f"{key} {data['relative_error']:+.6%} (limit {limit:.6%})")
     check("fluid volume", wet, spec["cartesian"]["max_volume_error"])
+    wall_limit = spec["cartesian"].get("max_wall_area_error")
+    counts = [int(np.count_nonzero(np.diff(mask, axis=d))) for d in range(3)]
+    walls["faces_by_axis"] = counts
+    grid_area = sum(size*n/(h*scale) for n, h in zip(counts, dx))
+    if walls["area_m2"]:
+        walls["wet_area_m2"] = quantity(grid_area, walls["area_m2"])
+        if wall_limit is not None:
+            check("internal wall area", walls["wet_area_m2"], wall_limit)
+    elif grid_area:
+        failures.append("new internal wall faces without any source wall")
+    if "surface_field" in case.get("internal_walls", {}):
+        from combustor_walls import bind_surface
+        tagged = bind_surface(geometry, interior, dx*scale, case["internal_walls"],
+                              wall_surface, target.parent)
+        report["wall_labels"] = tagged
+        if wall_limit is not None:
+            for key, row in tagged["zones"].items():
+                check(f"wall zone {key} area", row["wet_area_m2"], wall_limit)
     if "initial_zones" in case:
         init = case["initial_zones"]
         tags = labels(grid, init["cell_field"])

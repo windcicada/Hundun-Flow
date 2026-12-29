@@ -44,9 +44,8 @@ def tagged_faces(mesh, mask, key, name):
             yield d, loc, tags
 
 
-def table(mesh, records, path, states):
+def table(widths, records, path, states):
     """One area ledger per wall ID. Material preparation independently checks each link."""
-    widths = [np.diff(a) for a in mesh.nodes]
     zones = {}
     with path.open("x", encoding="ascii", newline="\n") as out:
         for d, loc, tags in records:
@@ -75,7 +74,7 @@ def prepare(mesh, fluid, walls, folder):
     name = walls[key]
     records = tagged_faces(mesh, fluid.astype(bool, copy=False), key, name)
     path = folder / "wall_faces.txt"
-    zones = table(mesh, records, path, walls["states"])
+    zones = table([np.diff(a) for a in mesh.nodes], records, path, walls["states"])
     del walls[key]
     walls["file"] = path.name
     return {key: name, "zones": zones}
@@ -91,3 +90,65 @@ def check_native(info, meta):
         if (row["faces"] != entry["faces"] or
                 not math.isclose(row["area_m2"], entry["area_m2"], rel_tol=1.e-9)):
             raise ValueError(f"native wall area or face count differs at zone {code}")
+
+
+def match_surface(geometry, interior, tags, spacing, path, states):
+    """Match a labelled skin to the first physical triangle pierced from each gas centre."""
+    from combustor_shell import scan
+
+    links = geometry.links
+    if links is None:
+        # For a tetrahedral volume the volume locator owns the gas layout.
+        # Its extracted surface must describe exactly the same gas cells.
+        shape = np.asarray(geometry.mask.shape)
+        origin = geometry.bounds[:, 0]
+        centre = (geometry.faces-origin) / ((geometry.bounds[:, 1]-origin)/shape)
+        links = []
+        for d, axis in enumerate("xyz"):
+            mask, found, audit = scan(centre, shape, d)
+            if (audit["on_centre"] or audit["leaking_links"]
+                    or not np.array_equal(mask, geometry.mask)):
+                raise ValueError(f"wall skin on {axis} does not resolve the same gas links as the volume")
+            links.extend(found)
+    records = []
+    for d, loc, hit in links:
+        if not np.all(interior[hit]):
+            raise ValueError("an internal wall link was assigned to an exterior cap")
+        selected = tags[hit] != 0
+        if selected.any():
+            records.append((d, tuple(x[selected] for x in loc), tags[hit[selected]]))
+    widths = [np.full(n, h) for n, h in zip(geometry.mask.shape, spacing)]
+    return table(widths, records, path, states)
+
+
+def bind_surface(geometry, interior, spacing, walls, surface, folder):
+    from combustor_embed import labels, quantity
+
+    if (not isinstance(walls.get("states"), dict) or not walls["states"] or
+            set(walls) != {"surface_field", "states"}):
+        raise ValueError("provide surface_field, states and optionally a matching wall surface_file")
+    name = walls["surface_field"]
+    if surface is not None:
+        tags = np.zeros(len(interior), dtype=np.int32)
+        tags[interior] = surface.match(geometry.faces[interior])
+    else:
+        if geometry.links is None:
+            raise ValueError("a volume mesh needs a separate wall surface_file for surface_field")
+        tags = labels(geometry.grid, name)
+        if np.any(tags[~interior]):
+            raise ValueError("nonzero wall ID on an outer plane; use boundary conditions or pad closed sides")
+    expected = {str(int(code)) for code in np.unique(tags) if code}
+    if not expected or set(walls["states"]) != expected:
+        raise ValueError(f"provide states for surface zones {sorted(expected)}")
+    path = folder / "wall_faces.txt"
+    rows = match_surface(geometry, interior, tags, spacing, path, walls["states"])
+    for code, row in rows.items():
+        selected = tags == int(code)
+        row["triangles"] = int(np.count_nonzero(selected))
+        row["wet_area_m2"] = quantity(row["area_m2"], geometry.area[selected].sum())
+    result = dict(surface_field=name, zones=rows)
+    if surface is not None:
+        result["surface_file"] = surface.source
+    del walls["surface_field"]
+    walls["file"] = str(path.resolve())
+    return result

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Map an independently numbered inlet surface to actual open volume faces."""
+"""Map an independently numbered tagged surface to actual open volume faces."""
 from dataclasses import dataclass
 
 import numpy as np
@@ -20,7 +20,7 @@ class Surface:
         count, size, _ = faces.shape
         n = len(self.tags)
         if not count or n != count * (size-2):
-            raise ValueError("inlet surface must cover every open face exactly once")
+            raise ValueError("tagged surface must cover every selected face exactly once")
 
         # Compare source coordinates, before unit conversion or solver rounding.
         # Allow an explicitly single-precision export only if all vertices remain
@@ -33,7 +33,7 @@ class Surface:
             stored, permutation = np.unique(points.astype(other.dtype), axis=0, return_inverse=True)
             target = permutation.reshape(-1)[target]
         if len(stored) != len(points) or not np.array_equal(stored, other):
-            raise ValueError("inlet vertices differ from the opening; check units, side and precision")
+            raise ValueError("surface vertices differ from the selected boundary; check units, side and precision")
         if size == 4:
             # Both possible diagonals. The two slots of each pair must agree.
             corners = [[0, 1, 2], [0, 2, 3], [0, 1, 3], [1, 2, 3]]
@@ -42,9 +42,9 @@ class Surface:
         unique, index = np.unique(keys, axis=0, return_inverse=True)
         ref, supplied = np.split(index.reshape(-1), [len(target)])
         if len(unique) != len(target) or len(np.unique(ref)) != len(target):
-            raise ValueError("inlet triangulation does not match the external volume faces")
+            raise ValueError("surface triangulation does not match the external volume faces")
         if len(np.unique(supplied)) != n:
-            raise ValueError("overlapping inlet surface triangles")
+            raise ValueError("overlapping tagged surface triangles")
         order = np.empty(len(target), dtype=np.intp)
         order[ref] = np.arange(len(target))
         hit = order[supplied]
@@ -81,10 +81,10 @@ def read_surface(path, name):
     stamp = digest(path)
     mesh = read_mesh(path, surface=True)
     if digest(path) != stamp:
-        raise ValueError("inlet surface changed while reading")
+        raise ValueError("tagged surface changed while reading")
     count = mesh.GetNumberOfCells()
     if not count or not mesh.GetNumberOfPoints():
-        raise ValueError("empty inlet surface")
+        raise ValueError("empty tagged surface")
     poly = mesh.IsA("vtkPolyData")
     cells = mesh.GetPolys() if poly else mesh.GetCells()
     offsets = vtk_to_numpy(cells.GetOffsetsArray())
@@ -93,15 +93,15 @@ def read_surface(path, name):
     if (len(lengths) != count or offsets[0] or offsets[-1] != len(ids)
             or not np.all((lengths == 3) | (lengths == 4))
             or ids.min() < 0 or ids.max() >= mesh.GetNumberOfPoints()):
-        raise ValueError("expected triangles and quadrangles on the inlet surface")
+        raise ValueError("expected triangles and quadrangles on the tagged surface")
     quad = lengths == 4
     if not poly:
         types = vtk_to_numpy(mesh.GetCellTypesArray())
         if not np.array_equal(types, np.where(quad, VTK_QUAD, VTK_TRIANGLE)):
-            raise ValueError("use linear triangles or cyclic VTK_QUAD cells on the inlet surface")
+            raise ValueError("use linear triangles or cyclic VTK_QUAD cells on the tagged surface")
     xyz = vtk_to_numpy(mesh.GetPoints().GetData())
     if xyz.dtype.kind != "f" or not np.isfinite(xyz).all():
-        raise ValueError("expected finite floating-point inlet coordinates")
+        raise ValueError("expected finite floating-point surface coordinates")
     data = mesh.GetCellData().GetArray(name)
     if data is None or data.GetNumberOfComponents() != 1 or data.GetNumberOfTuples() != count:
         raise ValueError(f"expected surface cell array {name!r}")

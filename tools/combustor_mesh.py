@@ -189,7 +189,14 @@ def adapt(source, folder, preview=False):
     if "cartesian" in spec:
         from combustor_embed import FLUID, embed
         image = folder / "computational.vti"
-        report = embed(path, spec, case, image, surfaces)
+        wall_surface = None
+        walls = case.get("internal_walls", {})
+        if "surface_file" in walls:
+            from combustor_surface import read_surface
+            wall_surface = read_surface(source.parent / walls.pop("surface_file"), walls["surface_field"])
+        if "cell_field" in walls or "face_field" in walls:
+            raise ValueError("use surface_field on the original wall triangles for Cartesian embedding")
+        report = embed(path, spec, case, image, surfaces, wall_surface)
         if digest(path) != source_hash:
             raise ValueError("source geometry changed while reading")
         report["source_sha256"] = source_hash
@@ -209,6 +216,8 @@ def adapt(source, folder, preview=False):
     if surfaces:
         info["inlet_surfaces"] = {s: v.source for s, v in surfaces.items()}
     if report:
+        if "wall_labels" in report:
+            info["wall_labels"] = report.pop("wall_labels")
         info["cartesian"] = report
     if preview:
         return None, info
@@ -228,6 +237,8 @@ def adapt(source, folder, preview=False):
     if "cell_field" in walls or "face_field" in walls:
         from combustor_walls import prepare
         info["wall_labels"] = prepare(mesh, fluid, walls, folder)
+    elif "surface_field" in walls:
+        raise ValueError("surface_field needs mesh.cartesian")
     elif "file" in walls:
         walls["file"] = str((source.parent / walls["file"]).resolve(strict=True))
     if "initial_field" in case:

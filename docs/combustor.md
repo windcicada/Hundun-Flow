@@ -545,6 +545,31 @@ done
 
 未施加温度的标记为 0。仅适用于直接读入的直角体网格，不对任意四面体的面编号作六方向解释。[转换工具](../tools/combustor_walls.py)对齐原始单元编号、求解器下标和法向，不依赖点号顺序。`source_mesh.json` 中的 `wall_labels.zones` 记录各方向面数与实际面积，在准备阶段与 `material.json` 逐区核对。
 
+### 给封闭表面和体网格导出的内壁指定温区
+
+使用 `mesh.cartesian` 时，可将 `internal_walls` 设置如下。封闭 VTP 的 `WallId` 是三角片上的整数数组。只给内部湿壁面赋正区号，绝热面、外平面与开口端盖填 0。
+
+```json
+"internal_walls": {
+  "surface_field": "WallId",
+  "states": {
+    "17": {"temperature_k": 890},
+    "31": {"temperature_k": 1660}
+  }
+}
+```
+
+体网格或 STL 没有这些标签时，在 `internal_walls` 中再加 `"surface_file":"liner.vtp"`。单独导出的文件应与源网格单位一致，覆盖所有内部湿壁三角片，含绝热片，不含外平面和端盖。仅编号、顺序和绕向可以不同。每个求解面按从流体格心到固体格心实际穿过的三角片取温区。
+
+- 预览和正式准备都会报告原湿面积与实际离散面积。可在 `mesh.cartesian` 增加 `"max_wall_area_error":0.05`，按全部内部湿壁面积与每个定温区分别检查相对偏差的绝对值。阈值由使用者根据工况指定，省略时仍报告偏差。未施加温度的面保留在湿壁总面积中。导热功率按求解网格上的实际面积计算，不按面积比缩放。
+- `source_mesh.json` 中的 `cartesian.wall_facets.wet_area_m2` 给出湿壁总面积，`wall_labels.zones` 给出每个定温区。预览或初算前请检查区域是否串接、表面面积、狭窄通道和端面通流情况。实际定温面可在完成准备后用下面的命令导出。
+
+```bash
+python3 -B tools/combustor_wall_mesh.py chamber liner.vtp
+```
+
+[面网格导出器](../tools/combustor_wall_mesh.py)输出坐标单位 m。`HF_owner` 为全局流体格号，x 方向下标最快。`HF_direction` 从 0 到 5 依次为 `x− x+ y− y+ z− z+`，法向朝向固体。`HF_wall_zone`、`HF_area_m2`、`HF_temperature_k` 为实际定温区号、面面积和规定壁温。这个文件没有逐面化学或传热结果。
+
 此条件适用于固定直角网格的分子导热和静止无滑移壁。壁温单位为 K，位于相邻流体格与实心格的公共面。两端都用气侧组分、指定壁温和实际半格距求法向分子导热，物种无穿壁通量。固体内部温度、催化反应、辐射与液膜不在此条件内。
 
 启用 `diagnostics_interval` 并使用上一节的 `--wall-heat`。`walls.csv` 逐区列出本步的有效面数、面积（m²）和进入气体的功率（W）。`walls.internal_zones` 给出分区读回，`walls.heat_into_gas_W` 合计内外无滑移壁，`walls.heat_into_gas_J` 只乘本步时长。压力基按组装的能量式取值，用 `internal_conductive_heat_W` 校验内壁分量。密度基按接受的 Runge–Kutta 阶段权重计入热通量，与 `transport.csv` 的六个 `solid_` 方向合计核对。分区表只用于分解已施加的热量，请勿再次加到全域收支。
