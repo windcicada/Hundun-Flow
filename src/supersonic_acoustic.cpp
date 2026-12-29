@@ -369,66 +369,38 @@ struct Acoustic {
 };
 }  // namespace
 
-Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,GasControl control,
-                            Span<GasConserved> state,double cap,double wave,GasStepReport& report) {
+// One trial at the caller's dt. The enclosing split step owns retries and
+// commits only after any second chemical half-step has also succeeded.
+Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,
+                            Span<const GasConserved> state,double dt,double wave,GasStepReport& report) {
   const auto n=state.size;
+  // A zero-dimensional reactor has no faces. Its transport map is the
+  // identity, including density, without reconstructing a balance species.
+  if(n==1 && !grid.exchange) {
+    copy_state(trial_[0],state.data[0]);
+    return {};
+  }
   const auto count=grid.exchange?grid.exchange->storage():n;
   const auto ns=gas.thermo().independent_species_count();
   // A single face or inversion uses this slot at a time. Neither the
   // start-of-step fractions nor the caller's arrays are scratch storage.
   const Span<double> fractions{ns?species_.data()+(2*n+count)*ns:nullptr,ns};
-  double advective{};
-  const auto h=grid.spacing;
-  for(std::size_t i=0;i<n;++i) {
-    const auto v=faces_[i].velocity;
-    const double rate=(grid.cells.x>1?std::abs(v.x)/h.x:0.)+
-                      (grid.cells.y>1?std::abs(v.y)/h.y:0.)+
-                      (grid.cells.z>1?std::abs(v.z)/h.z:0.);
-    advective=std::max(advective,rate);
-  }
   // Match the single-domain limit min(2*N,512) even on uneven partitions.
   double budget=double(std::min<std::size_t>(2*n,512));
   if(grid.exchange) {
-    auto status=grid.exchange->maximum(advective);
-    if(status) status=grid.exchange->sum(budget);
+    const auto status=grid.exchange->sum(budget);
     if(!status) return status;
   }
   const auto iterations=std::size_t(std::min(budget,512.));
-  double dt=advective>0.?std::min(cap,control.cfl/advective):cap;
-  for(;;) {
-    if(!(dt>0.) || !std::isfinite(dt)) return {StatusCode::rejected_step,854U};
-    report.peak_cfl=wave*dt;
-    const double unresolved=1.-1./std::max(1.,report.peak_cfl);
-    const double theta=.5*(1.+unresolved*unresolved);
-    auto* work=rates_.data();
-    Acoustic job{gas,grid,faces_.data(),state.data,trial_.data(),report,n,
-                 predictor_.data(),work,work+count,work+2*count,work+3*count,work+4*count,
-                 outgoing_.data(),incoming_.data(),boundary_,fractions,dt,theta,iterations};
-    if(job.solve()) {
-      for(std::size_t i=0;i<n;++i) {
-        const double rate=(trial_[i].density-state.data[i].density)/dt;
-        report.mass_residual+=rate*rate*h.x*h.y*h.z;
-        copy_state(state.data[i],trial_[i]);
-      }
-      // residual() has just accepted these physical wall impulses.
-      // It clears its trial surfaces on every update and every retry.
-      // Unwrap only after convergence so discarded forces cannot leak.
-      std::fill(report.ports.begin(),report.ports.end(),PortFlow{});
-      report.port_exchange.clear();
-      if(!report.ports.empty()) for(unsigned side=0;side<6;++side) {
-        const auto* surface=report.surfaces.data()+8*side;
-        report.ports[side].area_m2=surface[0]/dt;
-        for(unsigned d=0;d<3;++d)
-          report.port_exchange.row(side)[1+d]=surface[3+d]/dt;
-      }
-      report.fluid_volume=n*h.x*h.y*h.z;
-      report.dt=dt;
-      return {};
-    }
-    if(!job.status) return job.status;
-    if(report.halvings==control.max_halvings) return {StatusCode::rejected_step,854U};
-    ++report.halvings;
-    dt*=.5;
-  }
+  report.peak_cfl=wave*dt;
+  const double unresolved=1.-1./std::max(1.,report.peak_cfl);
+  const double theta=.5*(1.+unresolved*unresolved);
+  auto* work=rates_.data();
+  Acoustic job{gas,grid,faces_.data(),state.data,trial_.data(),report,n,
+               predictor_.data(),work,work+count,work+2*count,work+3*count,work+4*count,
+               outgoing_.data(),incoming_.data(),boundary_,fractions,dt,theta,iterations};
+  if(job.solve()) return {};
+  if(!job.status) return job.status;
+  return {StatusCode::rejected_step,854U};
 }
 }  // namespace hundun

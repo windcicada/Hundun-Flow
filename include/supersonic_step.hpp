@@ -212,8 +212,8 @@ class GasStepper {
                  GasStepLimit* limit=nullptr);
 
  private:
-  Status acoustic(const SupersonicGas&,const GasGrid&,GasControl,
-                  Span<GasConserved>,double,double,GasStepReport&);
+  Status acoustic(const SupersonicGas&,const GasGrid&,Span<const GasConserved>,
+                  double dt,double wave,GasStepReport&);
   std::vector<Real3> predictor_;
   // Rebound each call. No allocation in per-face or per-cell loops.
   std::vector<GasConserved> trial_;
