@@ -4,6 +4,7 @@
 This module transfers occupancy and region IDs only. Gas and droplet states
 are always initialized by the selected native solver on the generated grid.
 """
+from dataclasses import dataclass
 import math
 
 import numpy as np
@@ -245,15 +246,23 @@ def inspect_walls(faces, area, mask, bounds, dx):
                 no_solid=int(np.count_nonzero(~solid)), no_solid_area_m2=float(weights[~solid].sum()))
 
 
-def embed(path, spec, case, target, surfaces=None):
-    """Write the actual solver grid in metres, with no interpolated flow fields."""
-    cells = controls(spec)
-    scale = unit_scale(spec["length_unit"])
-    if any(k in case for k in ("obstacles", "amr")):
-        raise ValueError("use the source fluid cells for fixed Cartesian walls")
-    for rule in case["boundaries"].values():
-        if "patches" in rule:
-            raise ValueError("use inlet zones on the source mesh to verify each metered opening")
+@dataclass
+class Geometry:
+    """Only volume sources have a 3-D owner for every occupied centre."""
+    grid: object
+    bounds: np.ndarray
+    faces: np.ndarray
+    area: np.ndarray
+    owner: np.ndarray
+    mask: np.ndarray
+    volume_m3: float
+    details: dict
+    ids: object = None
+    source_cells: object = None
+    source_volumes: object = None
+
+
+def volume_geometry(path, spec, cells, scale):
     grid = read_mesh(path)
     bounds = np.array(grid.GetBounds()).reshape(3, 2)
     lo, hi = bounds[:, 0], bounds[:, 1]
@@ -264,6 +273,26 @@ def embed(path, spec, case, target, surfaces=None):
     volume, faces, area, owner = measures(fluid, scale)
     ids = locate(*tetrahedra(fluid, volume, scale), cells, lo + dx/2, dx)
     mask = ids >= 0
+    return Geometry(grid, bounds, faces, area, owner, mask, float(volume.sum()),
+                    dict(locator="linear_barycentric", source_fluid_cells=fluid.GetNumberOfCells()),
+                    ids, scalar(fluid, CELL_ID), volume)
+
+
+def embed(path, spec, case, target, surfaces=None):
+    """Write the actual solver grid in metres, with no interpolated flow fields."""
+    cells = controls(spec)
+    scale = unit_scale(spec["length_unit"])
+    if any(k in case for k in ("obstacles", "amr")):
+        raise ValueError("use the source fluid cells for fixed Cartesian walls")
+    for rule in case["boundaries"].values():
+        if "patches" in rule:
+            raise ValueError("use inlet zones on the source mesh to verify each metered opening")
+    geometry = volume_geometry(path, spec, cells, scale)
+    bounds, grid = geometry.bounds, geometry.grid
+    faces, area, owner = geometry.faces, geometry.area, geometry.owner
+    mask, ids = geometry.mask, geometry.ids
+    lo, hi = bounds[:, 0], bounds[:, 1]
+    dx = (hi - lo) / cells
     if not mask.any():
         raise ValueError("no target centre lies inside the fluid volume")
     image = vtkImageData()
@@ -271,13 +300,13 @@ def embed(path, spec, case, target, surfaces=None):
     image.SetOrigin(*map(float, lo * scale))
     image.SetSpacing(*map(float, dx * scale))
     attach(image, FLUID, mask.astype(np.uint8))
-    attach(image, CELL_ID, ids)
+    if ids is not None:
+        attach(image, CELL_ID, ids)
     size = float(np.prod(dx*scale))
-    wet = quantity(mask.sum() * size, volume.sum())
+    wet = quantity(mask.sum() * size, geometry.volume_m3)
     ports = {}
     report = dict(method="cartesian_cell_centres", source_length_unit=spec["length_unit"],
-                  source_cells=grid.GetNumberOfCells(), locator="linear_barycentric",
-                  source_fluid_cells=fluid.GetNumberOfCells(),
+                  source_cells=grid.GetNumberOfCells(), **geometry.details,
                   cells=cells.tolist(), fluid_cells=int(mask.sum()), spacing_m=(dx*scale).tolist(),
                   volume_m3=wet, limits=spec["cartesian"], openings=ports)
     report["wall_facets"] = walls = inspect_walls(faces, area, mask, bounds, dx)
@@ -295,7 +324,7 @@ def embed(path, spec, case, target, surfaces=None):
     if "initial_zones" in case:
         init = case["initial_zones"]
         tags = labels(grid, init["cell_field"])
-        regions = groups(tags, ids, scalar(fluid, CELL_ID), volume, size)
+        regions = groups(tags, ids, geometry.source_cells, geometry.source_volumes, size)
         report["initial_volumes_m3"] = regions
         for code, row in regions.items():
             check(f"initial zone {code} volume", row, spec["cartesian"]["max_volume_error"])
