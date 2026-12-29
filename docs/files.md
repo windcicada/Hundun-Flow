@@ -208,7 +208,7 @@
 | [`src/flow_cn_rates.cpp`](../src/flow_cn_rates.cpp) | 根据步末通量与历史层更新各方程变化率。 | [`ProductDriver::Impl::Trial::finish_cn_rates`](../src/flow_cn_rates.cpp#L14) |
 | [`src/flow_cn_scalars.cpp`](../src/flow_cn_scalars.cpp) | 对冷流的耦合标量执行求解和边界更新。 | [`ProductDriver::Impl::Trial::solve_cold_scalars`](../src/flow_cn_scalars.cpp#L10) |
 | [`src/flow_cn_step.cpp`](../src/flow_cn_step.cpp) | 组织 Crank–Nicolson 外迭代，顺序调用动量、压力、标量及步末核算。 | [`ProductDriver::Impl::Trial::solve_cn`](../src/flow_cn_step.cpp#L17)、[`ProductDriver::Impl::Trial::advance_cn`](../src/flow_cn_step.cpp#L1171) |
-| [`src/flow_cold.hpp`](../src/flow_cold.hpp) | 构造冷流中点网格系统，闭合动量和焓方程的单元行。 | [`assemble_midpoint_cold_grid`](../src/flow_cold.hpp#L1430)、[`close_cold_enthalpy_rows`](../src/flow_cold.hpp#L1288) |
+| [`src/flow_cold.hpp`](../src/flow_cold.hpp) | 构造冷流中点网格系统，闭合动量和焓方程的单元行。 | [`assemble_midpoint_cold_grid`](../src/flow_cold.hpp#L1405)、[`close_cold_enthalpy_rows`](../src/flow_cold.hpp#L1263) |
 | [`src/flow_conservative_energy_detail.hpp`](../src/flow_conservative_energy_detail.hpp) | 离散压力面功、动能及其时间项。 | [`mechanical_pressure_face_work`](../src/flow_conservative_energy_detail.hpp#L10)、[`kinetic_temporal_density`](../src/flow_conservative_energy_detail.hpp#L62) |
 | [`src/flow_correction_detail.hpp`](../src/flow_correction_detail.hpp) | 根据压力增量计算储量与面质量通量的响应。 | [`CorrectionGrid`](../src/flow_correction_detail.hpp#L16)、[`CorrectionGrid::density_flux`](../src/flow_correction_detail.hpp#L267)、[`CorrectionGrid::corrected_flux`](../src/flow_correction_detail.hpp#L275) |
 | [`src/flow_coupling_detail.hpp`](../src/flow_coupling_detail.hpp) | 按传输、投影和校正三个回调推进耦合状态。 | [`CouplingState::advance`](../src/flow_coupling_detail.hpp#L25) |
@@ -232,6 +232,8 @@
 | [`src/flow_impedance_detail.hpp`](../src/flow_impedance_detail.hpp) | 保存阻抗边界参考值，装配出口压力响应并提交面速度。 | [`assemble_impedance`](../src/flow_impedance_detail.hpp#L185)、[`commit_impedance`](../src/flow_impedance_detail.hpp#L251) |
 | [`src/flow_inventory.cpp`](../src/flow_inventory.cpp) | 逐步积分物理随机场库存、分方向的开口通量和气相接受的交换量。 | [`report_inventory`](../src/flow_inventory.cpp#L115) |
 | [`src/flow_initialization.cpp`](../src/flow_initialization.cpp) | 编译、准备并核查新算例初速度的运动学投影。 | [`FreshStartKinematicProjectionPlan::compile`](../src/flow_initialization.cpp#L1801)、[`FreshStartKinematicProjectionPlan::prepare`](../src/flow_initialization.cpp#L2031) |
+| [`src/flow_block_face_detail.hpp`](../src/flow_block_face_detail.hpp) | 按共点面传递压力背侧差分，把同一面响应分配给两侧压力行。 | [`PressureSlopes`](../src/flow_block_face_detail.hpp#L13)、[`add_pressure`](../src/flow_block_face_detail.hpp#L72) |
+| [`src/flow_pressure_face_detail.hpp`](../src/flow_pressure_face_detail.hpp) | 压力基网格共用的限制器和有向质量通量对两侧压力的导数。 | [`cold_pressure_limiter_diffusion`](../src/flow_pressure_face_detail.hpp#L13)、[`pressure_response`](../src/flow_pressure_face_detail.hpp#L38) |
 | [`src/flow_mass_source_detail.hpp`](../src/flow_mass_source_detail.hpp) | 检查质量源项的一致性，计算定密度载体质量。 | [`valid_mass_source`](../src/flow_mass_source_detail.hpp#L16)、[`fixed_density_carrier_mass`](../src/flow_mass_source_detail.hpp#L8) |
 | [`src/flow_mixture_bound_detail.hpp`](../src/flow_mixture_bound_detail.hpp) | 检测混合物标量越界并选择需要上风修正的输运行。 | [`constrain_mixture_bounds`](../src/flow_mixture_bound_detail.hpp#L27)、[`requires_upwind_bound`](../src/flow_mixture_bound_detail.hpp#L12) |
 | [`src/flow_mixture_enthalpy_convection_detail.hpp`](../src/flow_mixture_enthalpy_convection_detail.hpp) | 按混合物组成计算焓对流的面贡献及增量。 | [`MixtureEnthalpyConvection`](../src/flow_mixture_enthalpy_convection_detail.hpp#L20)、[`MixtureEnthalpyConvection::face_delta_impl`](../src/flow_mixture_enthalpy_convection_detail.hpp#L84) |
@@ -396,6 +398,7 @@
 | [`src/linsys_schur_pc_detail.hpp`](../src/linsys_schur_pc_detail.hpp) | 绑定并应用压力能量时间项预条件。 | [`PressureEnergyTemporalPreconditioner::bind`](../src/linsys_schur_pc_detail.hpp#L20)、[`PressureEnergyTemporalPreconditioner::apply`](../src/linsys_schur_pc_detail.hpp#L80) |
 | [`src/linsys_schur_rho_detail.hpp`](../src/linsys_schur_rho_detail.hpp) | 组织密度耦合的 Schur 补计算和压力方程块。 | [`PressureEnergyCoupledSchur::prepare`](../src/linsys_schur_rho_detail.hpp#L147)、[`PressureEnergyCoupledSchur::pressure_blocks`](../src/linsys_schur_rho_detail.hpp#L379) |
 | [`src/linsys_schur_seed_detail.hpp`](../src/linsys_schur_seed_detail.hpp) | 保存校正方向和残差历史，供下一次压力能量求解使用。 | [`PressureEnergyDirectionHistory::remember`](../src/linsys_schur_seed_detail.hpp#L61)、[`PressureEnergyDirectionHistory::observe_coupling_residual`](../src/linsys_schur_seed_detail.hpp#L36) |
+| [`src/linsys_block_detail.hpp`](../src/linsys_block_detail.hpp) | 将湿格面积积分行绑定到已有的 BiCGStab，使用跨区相邻列和逐次更新的对角预条件。 | [`BlockLinear`](../src/linsys_block_detail.hpp#L22)、[`solve`](../src/linsys_block_detail.hpp#L201) |
 | [`src/linsys_state.cpp`](../src/linsys_state.cpp) | 登记线性求解所需空间，维护层次结构及循环基向量的复用状态。 | [`make_linear_workspace_requirements`](../src/linsys_state.cpp#L501)、[`HierarchyState::update`](../src/linsys_state.cpp#L417) |
 | [`src/linsys_state_detail.hpp`](../src/linsys_state_detail.hpp) | 比较工作区需求，并为线性系统配置生成身份摘要。 | [`same_workspace_requirements`](../src/linsys_state_detail.hpp#L32)、[`linear_hash_mix`](../src/linsys_state_detail.hpp#L16) |
 
@@ -834,5 +837,5 @@
 | [`src/flow_enthalpy.cpp`](../src/flow_enthalpy.cpp) | 1,776 | 守恒焓末态求解与目标残差共用离散焓项和面通量。可先提取末态线性算子，保留同一份焓项装配以免残差与求解口径分叉。 |
 | [`src/thermo_state.cpp`](../src/thermo_state.cpp) | 1,740 | 材料数据和热力学求值共用机理、温区及可行域。可分离封闭域质量求根和密度场核对，复用同一状态方程。 |
 | [`src/mpi_halo.cpp`](../src/mpi_halo.cpp) | 1,721 | 邻进程清单、分段缓冲及未完成请求由同一交换对象管理。可先把邻接和容量规划移出发起与完成逻辑，保持请求所有权和消息顺序。 |
-| [`src/flow_cold.hpp`](../src/flow_cold.hpp) | 1,652 | 中点网格和冷流行闭合使用相同下标、边界及时间权重。可将压力 DILU 的构造与应用单独抽出，保留模板需要的可见定义。 |
+| [`src/flow_cold.hpp`](../src/flow_cold.hpp) | 1,637 | 中点网格和冷流行闭合使用相同下标、边界及时间权重。可将压力 DILU 的构造与应用单独抽出，保留模板需要的可见定义。 |
 | [`src/app_driver.cpp`](../src/app_driver.cpp) | 1,565 | 运行循环要在所有进程上保持相同的故障归约、写出与退出顺序。可先分离资源统计、证据采样和命令前置校验，保留唯一的步循环与故障出口。 |
