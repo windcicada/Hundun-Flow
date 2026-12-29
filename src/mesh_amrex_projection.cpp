@@ -117,7 +117,8 @@ bool GasHierarchy::opening_bound(double& wave,double& transport,PressurePass pas
     for(int d=0;d<3;++d) {
       if(g.isPeriodic(d) || g.Domain().length(d)==1) continue;
       for(int side:{-1,1}) {
-        if(gas_wall(input.grid.ports[2*d+(side>0)].kind)) continue;
+        const unsigned boundary=2*d+(side>0);
+        if(!perforated[boundary] && gas_wall(input.grid.ports[boundary].kind)) continue;
         const int index=side<0?0:g.Domain().length(d);
         for(ax::MFIter m(u);m.isValid();++m) {
           auto plane=ax::surroundingNodes(m.validbox(),d);
@@ -140,7 +141,7 @@ bool GasHierarchy::opening_bound(double& wave,double& transport,PressurePass pas
   return true;
 }
 
-// Couple a constant plane to the pressure stage before constructing the
+// Couple a physical opening to the pressure stage before constructing the
 // cell acceleration. Keep both physical states and the old applied
 // face flux available until the coupled velocity has been determined.
 bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Index j,double h,
@@ -148,6 +149,9 @@ bool GasHierarchy::pressure_opening(int l,const ax::MFIter& m,int d,int side,Ind
   const bool estimate=pass==PressurePass::estimate || pass==PressurePass::endpoint;
   auto& level=levels[l];
   const Index i=side<0?j:j-Index::TheDimensionVector(d);
+  // A projected trace is defined only on the wet part of the opening.
+  // Keep dry faces out of both the impedance and the step restriction.
+  if(solid(l,i)) return true;
   const auto& port=external_port(l,2*d+(side>0),i);
   if(gas_wall(port.kind)) return true;
   const auto ns=std::size_t(width-5);

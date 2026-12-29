@@ -17,8 +17,12 @@ def setup(work, solver="density", refine=False):
     deck["solver"] = solver
     if not refine:
         deck.pop("amr")
+    staged = solver == "pressure" and refine
+    if staged:
+        deck["pressure"] = dict(time_integrator="gkc", resolve_frequency_hz=250000.)
+        deck["amr"]["profile"] = True
     deck["run"].update(output="../run", steps=2, restart_interval=2, output_interval=2,
-                       max_dt=4.e-8)
+                       max_dt=2.e-7 if staged else 4.e-8)
     fuel = dict(stream="premix", temperature_k=1450., direction=[1., 0., 0.],
                 mass_flow_rate_kg_per_s=4.2e-5)
     air = dict(stream="air", temperature_k=750., direction=[1., -.1, 0.],
@@ -38,6 +42,12 @@ def check(work):
                              target_kg_s=58.e-6).items():
         assert math.isclose(wall[field], value, rel_tol=1.e-12)
     assert len(meta["inlet_patches"]) == 3
+    staged = meta["solver"] == "pressure" and "amr" in json.loads((work / "setup.json").read_text())
+    if staged:
+        pressure = table(work / "run/pressure.csv")
+        assert len(pressure) == 2
+        assert all(float(row["eos_relative"]) <= 2.e-12 for row in pressure)
+        assert all(abs(float(row["error"])) < 1.e-15 for row in table(work / "run/balance.csv"))
     entries = table(work / "run/port_exchange.csv")
     for step in (1, 2):
         rows = {int(r["patch"]): r for r in entries if r["face"] == "x-" and int(r["step"]) == step}
@@ -47,7 +57,7 @@ def check(work):
         assert abs(float(rows[0]["energy_W"])) < 1.e-10
         assert all(abs(float(x)) < 1.e-16 for k, x in rows[0].items() if k.startswith("Y_"))
         assert float(rows[0]["x_N"]) > 0.
-        if meta["solver"] == "density":
+        if staged or meta["solver"] == "density":
             sheet, = (r for r in table(work / "run/surface.csv")
                       if r["location"] == "outer" and r["side"] == "x-" and int(r["step"]) == step)
             assert math.isclose(float(sheet["wall_area_m2"]), 34.e-6, rel_tol=1.e-11)
@@ -61,7 +71,7 @@ def run(exe, work, mechanism, launcher, modes):
         root = work / mode
         root.mkdir()
         shutil.copyfile(mechanism, root / "hydrogen.yaml")
-        setup(root, "pressure" if mode == "pressure" else "density", mode == "amr")
+        setup(root, "pressure" if mode.startswith("pressure") else "density", mode in ("amr", "pressure_amr"))
         with (root / "direct.log").open("w") as log:
             subprocess.run([launcher, "-n", "2", str(exe), "start", "setup.json", "--case", "case"],
                            cwd=root, check=True, stdout=log, stderr=subprocess.STDOUT)
@@ -74,7 +84,7 @@ if __name__ == "__main__":
     parser.add_argument("work", type=Path)
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
-    parser.add_argument("--modes", nargs="+", choices=("pressure", "density", "amr"),
+    parser.add_argument("--modes", nargs="+", choices=("pressure", "density", "amr", "pressure_amr"),
                         default=("pressure", "density"))
     args = parser.parse_args()
     run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.modes)
