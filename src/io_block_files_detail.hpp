@@ -26,12 +26,16 @@ struct BlockSeed {
   std::string inputs,manifest,roundoff;
 };
 
-// The vertex files remain external. Their digests, the exact transfer
-// table and the masking surface travel in the prepared deck.
+inline std::filesystem::path block_mask(const std::filesystem::path& dir,int rank) {
+  return dir/("fluid."+std::to_string(rank+1000).substr(1));
+}
+
+// All externally stored grid files and any mask source are bound to
+// their digests. The prepared deck preserves the partition ordering.
 struct BlockFiles {
-  std::filesystem::path decomp,surface;
+  std::filesystem::path decomp,surface,masks;
   std::string config,stl;
-  std::vector<std::string> vertices;
+  std::vector<std::string> vertices,fluid;
 
   std::filesystem::path grid(int rank) const {
     return decomp/("grid_vv."+std::to_string(rank+1000).substr(1));

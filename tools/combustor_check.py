@@ -52,6 +52,8 @@ def inspect(case):
         # native deck is the input actually read by the solver.
         deck = read("supersonic.json")
         chamber["scheme"] = deck["scheme"]
+        chamber["mask"] = next(name for name in ("cell_masks", "stl_z_mm", "all_fluid")
+                               if name in deck["blocks"])
         if "turbulence" in deck:
             m.setdefault("turbulence", deck["turbulence"])
         opening = [dict(zone=z["name"], **z) for z in m["boundaries"]["zones"]
@@ -123,7 +125,7 @@ def display(info):
           "turbulence", info.get("turbulence", {}).get("model", "none"))
     if g.get("type") == "grid_vv":
         print("  grid_vv partitions", g["partitions"], "scheme", g["scheme"],
-              "active areas and gas inventory at startup")
+              "mask", g["mask"], "active areas and gas inventory at startup")
         for p in info["inlet_groups"]:
             prescribed = (f"{p['target_kg_s']:.8g} kg/s" if "target_kg_s" in p else "state")
             print("  zone", p["zone"], p["stream"], "markers", p["markers"], prescribed)

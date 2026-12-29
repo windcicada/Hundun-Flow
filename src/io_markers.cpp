@@ -5,6 +5,7 @@
 #include "io_deck_detail.hpp"
 
 #include <climits>
+#include <cstdint>
 #include <set>
 #include <stdexcept>
 
@@ -102,9 +103,11 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   s.density_scheme="hllc";
   auto* obj=yyjson_obj_get(root,"mesh");
   const bool surface=yyjson_obj_get(obj,"stl_z_mm");
+  const bool masks=yyjson_obj_get(obj,"cell_masks");
   check(surface ? object_has_exact_keys(obj,{"decomp","stl_z_mm"}) :
+        masks ? object_has_exact_keys(obj,{"decomp","cell_masks"}) :
         (object_has_exact_keys(obj,{"decomp","all_fluid"}) && yyjson_is_true(yyjson_obj_get(obj,"all_fluid"))),
-        "block mesh requires decomp and stl_z_mm or explicit all_fluid");
+        "block mesh needs decomp and one of stl_z_mm, cell_masks or explicit all_fluid");
   auto& f=s.blocks.emplace().files;
   if(auto* v=yyjson_obj_get(root,"initial_profile")) s.profile=profile_settings(v,s);
   zones(yyjson_obj_get(root,"boundaries"),s);
@@ -143,6 +146,16 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
     f.surface=dir/text(obj,"stl_z_mm");
     f.stl=digest(f.surface);
     f.surface=link(f.surface);
+  } else if(masks) {
+    f.masks=dir/text(obj,"cell_masks");
+    for(std::size_t i=0;i<layout.owned.size();++i) {
+      const auto path=block_mask(f.masks,int(i));
+      const auto& n=layout.owned[i];
+      check(std::filesystem::file_size(path)==std::uintmax_t(n[0])*n[1]*n[2],
+            "fluid mask must have one byte per owned cell");
+      f.fluid.push_back(digest(path));
+    }
+    f.masks=link(f.masks);
   }
 }
 

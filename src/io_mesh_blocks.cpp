@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "io_mesh_blocks_detail.hpp"
+#include "io_block_files_detail.hpp"
 #include "io_coast_detail.hpp"
 #include "io_coast_grid_detail.hpp"
 
 #include <algorithm>
 #include <exception>
+#include <fstream>
 #include <string>
 
 namespace hundun::detail::metric {
@@ -68,7 +70,17 @@ void panels(const CoastGrid& source,Block& b) {
   }
 }
 
-void convert(Mesh& m,const CoastGrid& source,const int* flags) {
+std::vector<unsigned char> read_mask(const std::filesystem::path& path,Shape n) {
+  std::vector<unsigned char> data(std::size_t(n[0])*n[1]*n[2]);
+  std::ifstream in(path,std::ios::binary);
+  if (!in.read(reinterpret_cast<char*>(data.data()),std::streamsize(data.size())) ||
+      in.peek()!=std::char_traits<char>::eof() || in.bad() ||
+      std::any_of(data.begin(),data.end(),[](unsigned char x) { return x>1; }))
+    throw std::runtime_error("expected one 0/1 byte per owned cell in "+path.string());
+  return data;
+}
+
+void convert(Mesh& m,const CoastGrid& source,const int* flags,const std::vector<unsigned char>& mask) {
   auto& b=m.grid;
   for (int k=0;k<=b.n[2];++k)
     for (int j=0;j<=b.n[1];++j)
@@ -78,7 +90,7 @@ void convert(Mesh& m,const CoastGrid& source,const int* flags) {
       }
   b.each([&](int p,int i,int j,int k) {
     const int old=source.offset(i+1,j+1,k+1);
-    b.wet[p]=!flags || flags[old]!=0;
+    b.wet[p]=mask.empty() ? (!flags || flags[old]!=0) : mask[i-1+b.n[0]*(j-1+b.n[1]*(k-1))];
     if (!b.wet[p]) return;
     Cell c;
     if (!b.cell(p,c) || c.closure>256*std::numeric_limits<double>::epsilon())
@@ -95,13 +107,14 @@ void convert(Mesh& m,const CoastGrid& source,const int* flags) {
 }  // namespace
 
 Mesh read_blocks(MPI_Comm comm,const std::filesystem::path& decomp,
-                 const std::filesystem::path& surface) {
+                 const std::filesystem::path& surface,const std::filesystem::path& masks) {
   CoastBlock native(comm);
   int ranks{};
   MPI_Comm_size(comm,&ranks);
   CoastDecomp layout;
   CoastGrid source;
   together(comm,[&] {
+    if (!surface.empty() && !masks.empty()) throw std::runtime_error("conflicting fluid masks");
     layout=read_coast_decomp(decomp);
     if (int(layout.owned.size())!=ranks)
       throw std::runtime_error("mesh needs one MPI rank per domain");
@@ -112,7 +125,9 @@ Mesh read_blocks(MPI_Comm comm,const std::filesystem::path& decomp,
   Mesh mesh(source.owned);
   together(comm,[&] {
     if (!surface.empty()) classify_coast_grid(native,layout,source,surface);
-    convert(mesh,source,surface.empty() ? nullptr : native.i("imbflag"));
+    std::vector<unsigned char> mask;
+    if (!masks.empty()) mask=read_mask(block_mask(masks,native.rank),source.owned);
+    convert(mesh,source,surface.empty() ? nullptr : native.i("imbflag"),mask);
     for (const auto& r:layout.transfers)
       if (r.depth==1 && r.kind==1 && r.target==native.rank)
         append(mesh.join,mesh.grid,r,layout.owned.at(r.source));

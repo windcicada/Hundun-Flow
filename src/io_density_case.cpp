@@ -21,7 +21,12 @@ void blocks(std::ostream& out,const Setup& s) {
   out<<']';
   if(!files.surface.empty())
     out<<R"(,"stl_z_mm":)"<<quote(files.surface.generic_string())<<R"(,"stl":)"<<quote(files.stl);
-  else out<<R"(,"all_fluid":true)";
+  else if(!files.masks.empty()) {
+    out<<R"(,"cell_masks":)"<<quote(files.masks.generic_string())<<R"(,"fluid":[)";
+    for(std::size_t i=0;i<files.fluid.size();++i)
+      out<<(i?",":"")<<quote(files.fluid[i]);
+    out<<']';
+  } else out<<R"(,"all_fluid":true)";
   out<<R"(},"initial":)";
   if(s.profile) {
     const auto& p=*s.profile;

@@ -243,6 +243,7 @@ CPU 定容反应器在每个半步起点用当前热力学状态计算全部组�
 
 ```sh
 mpiexec -n "$ranks" hundun mesh-info Decomp --stl-z-mm Geometry/chamber.stl
+mpiexec -n "$ranks" hundun mesh-info Decomp --cell-masks Cells
 mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 ```
 
@@ -270,7 +271,9 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 }
 ```
 
-没有浸入体时，用 `"all_fluid":true` 替换 `stl_z_mm`。物理区名和整数标签必须唯一。`-100` 是分区连接，`walls` 汇总剩余外壁和内部流固面。默认 `layers=1`，仅要求相邻单元为气体。若设为 2，沿逻辑方向再向内检查一层。不满足条件的面按壁面处理。层数是选择条件，不改变入口与压力出口的物理方程。
+已知逐格材料分区时用 `"mesh":{"decomp":"Decomp","cell_masks":"Cells"}`。每一块读取 `Cells/fluid.000`、`Cells/fluid.001` 等，编号与 `grid_vv` 一致。文件无头，每个自有单元一个无符号字节，1 为气体，0 为固体。去掉全部外圈，按 `i+nx*(j+ny*k)` 排列，三个局部下标从零起。标记只指定气固，边界区号仍由原外面元给出。分区接缝上的气固邻接形成实壁。建例登记每块摘要，换标记后应重新建例。续算和同网格气相初值都要求湿格不变。可参考[含接缝固体的双分区通道](../tests/integration/combustor_block_masks.py)。
+
+全域都参与流动时用 `"all_fluid":true`。三种选法只填一项。物理区名和整数标签必须唯一。`-100` 是分区连接，`walls` 汇总剩余外壁和内部流固面。默认 `layers=1`，仅要求相邻单元为气体。若设为 2，沿逻辑方向再向内检查一层。不满足条件的面按壁面处理。层数是选择条件，不改变入口与压力出口的物理方程。
 
 - 给定质量流量时，程序按所选面元在全部分区上的实际面积分摊一次。`normal` 逐面取向内单位法向。指定全局三分量方向时，每张面都须有向内分量。
 - 两种方法都支持给定外部气体状态。入口 `state` 用 `stream`、`temperature_k`、`pressure_pa`、`velocity_m_s`。初始静止的室内气体与来流状态通过特征边界耦合。启动日志中 `reference_kg_s` 由外态折算，实际供量查 `ports.csv`。压力基沿内外各自的等熵线匹配面压力和法向速度，再按流向选用供体的切向速度与组分。仅适用于亚声速特征开口。给定外态不同于指定流量。打开诊断后，`port_exchange.csv` 记录向内质量、全局动量、总能和组分通量的面积积分，包含壁面载荷。密度基按 RK 阶段加权，压力基取本步接受值。核算全域动量时只计一次。

@@ -30,7 +30,7 @@ bool compatible(const GasCase& source,const GasCase& target) {
      source.gas.thermo().fingerprint()!=target.gas.thermo().fingerprint()) return false;
   const auto& a=source.blocks->files;
   const auto& b=target.blocks->files;
-  return a.config==b.config && a.vertices==b.vertices && a.stl==b.stl;
+  return a.config==b.config && a.vertices==b.vertices && a.stl==b.stl && a.fluid==b.fluid;
 }
 }  // namespace
 

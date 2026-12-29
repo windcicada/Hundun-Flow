@@ -28,21 +28,30 @@ bool files(Value obj,const std::filesystem::path& dir,BlockFiles& f) {
     if(!surface || surface->empty() || surface->find('\0')!=std::string_view::npos || !sha(f.stl))
       return false;
     f.surface=dir/std::filesystem::path(*surface);
+  } else if(yyjson_obj_get(obj,"cell_masks")) {
+    if(!object_has_exact_keys(obj,{"decomp","config","vertices","cell_masks","fluid"})) return false;
+    const auto masks=string_value(obj,"cell_masks");
+    if(!masks || masks->empty() || masks->find('\0')!=std::string_view::npos) return false;
+    f.masks=dir/std::filesystem::path(*masks);
   } else if(!object_has_exact_keys(obj,{"decomp","config","vertices","all_fluid"}) ||
             !yyjson_is_true(yyjson_obj_get(obj,"all_fluid"))) return false;
   const auto path=string_value(obj,"decomp");
   f.config=string_value(obj,"config").value_or("");
   if(!path || path->empty() || path->find('\0')!=std::string_view::npos || !sha(f.config)) return false;
   f.decomp=dir/std::filesystem::path(*path);
-  auto* v=yyjson_obj_get(obj,"vertices");
-  if(!yyjson_is_arr(v) || !yyjson_arr_size(v) || yyjson_arr_size(v)>1000) return false;
-  std::size_t i{},n{};
-  Value d{};
-  yyjson_arr_foreach(v,i,n,d) {
-    if(!yyjson_is_str(d) || yyjson_get_len(d)!=64 || !sha(yyjson_get_str(d))) return false;
-    f.vertices.emplace_back(yyjson_get_str(d));
-  }
-  return true;
+  auto digests=[](Value v,std::vector<std::string>& entries) {
+    if(!yyjson_is_arr(v) || !yyjson_arr_size(v) || yyjson_arr_size(v)>1000) return false;
+    std::size_t i{},n{};
+    Value d{};
+    yyjson_arr_foreach(v,i,n,d) {
+      if(!yyjson_is_str(d) || yyjson_get_len(d)!=64 || !sha(yyjson_get_str(d))) return false;
+      entries.emplace_back(yyjson_get_str(d));
+    }
+    return true;
+  };
+  return digests(yyjson_obj_get(obj,"vertices"),f.vertices) &&
+         (f.masks.empty() || (digests(yyjson_obj_get(obj,"fluid"),f.fluid) &&
+                              f.fluid.size()==f.vertices.size()));
 }
 
 bool port(Value item,const GasCase& c,metric::Zone& z) {
@@ -175,7 +184,8 @@ bool BlockPlan::matches(MPI_Comm comm) const {
   MPI_Comm_size(comm,&ranks);
   MPI_Comm_rank(comm,&rank);
   if(int(files.vertices.size())!=ranks) return false;
-  int ok=same(files.grid(rank),files.vertices[rank]) && (rank ||
+  int ok=same(files.grid(rank),files.vertices[rank]) &&
+         (files.masks.empty() || same(block_mask(files.masks,rank),files.fluid[rank])) && (rank ||
          (same(files.decomp/"config",files.config) &&
           (files.surface.empty() || same(files.surface,files.stl))));
   MPI_Allreduce(MPI_IN_PLACE,&ok,1,MPI_INT,MPI_MIN,comm);

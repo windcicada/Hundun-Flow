@@ -71,12 +71,12 @@ void inventory(const Mesh& m,double* sum,double* peak) {
 }
 }  // namespace
 
-int mesh_info(MPI_Comm comm,const char* path,const char* surface) {
+int mesh_info(MPI_Comm comm,const char* path,const char* surface,const char* masks) {
   int rank{},size{};
   MPI_Comm_rank(comm,&rank);
   MPI_Comm_size(comm,&size);
   try {
-    const auto mesh=metric::read_blocks(comm,path,surface);
+    const auto mesh=metric::read_blocks(comm,path,surface,masks);
     double s[sums]{},p[maxima]{};
     inventory(mesh,s,p);
     MPI_Allreduce(MPI_IN_PLACE,s,sums,MPI_DOUBLE,MPI_SUM,comm);
@@ -86,7 +86,7 @@ int mesh_info(MPI_Comm comm,const char* path,const char* surface) {
       throw std::runtime_error("no active cells or inconsistent wet face geometry");
     if (!rank) std::cout<<std::setprecision(17)
       <<"MESH blocks="<<size<<" cells="<<s[cells]<<" fluid="<<s[wet]
-      <<" mask="<<(*surface ? "stl-z-mm" : "all-fluid")<<'\n'
+      <<" mask="<<(*surface ? "stl-z-mm" : *masks ? "cell-masks" : "all-fluid")<<'\n'
       <<"VOLUME integrated_m3="<<s[volume]<<" native_m3="<<s[original]
       <<" absolute_gap_m3="<<s[absolute]<<" max_relative="<<p[deviation]
       <<" negative_native="<<s[negative]<<'\n'

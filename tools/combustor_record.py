@@ -44,6 +44,11 @@ def check_blocks(case, meta):
     files.extend((root / f"grid_vv.{i:03d}", sha) for i, sha in enumerate(mesh["vertices"]))
     if "stl_z_mm" in mesh:
         files.append((case / mesh["stl_z_mm"], mesh["stl"]))
+    elif "cell_masks" in mesh:
+        if len(mesh["fluid"]) != len(mesh["vertices"]):
+            raise ValueError("one fluid mask per partition is required")
+        masks = case / mesh["cell_masks"]
+        files.extend((masks / f"fluid.{i:03d}", sha) for i, sha in enumerate(mesh["fluid"]))
     for path, expected in files:
         if digest(path) != expected:
             raise ValueError(f"partitioned grid input changed: {path}")

@@ -16,9 +16,9 @@ struct Mesh {
   explicit Mesh(Shape n) : grid(n), jacobian(grid.node.size()) {}
 };
 
-// One native grid_vv file per rank. An empty surface explicitly selects
-// an all-fluid grid. No Cartesian reconstruction from the Globals line.
+// One native grid_vv file per rank. A mesh uses a surface, explicit
+// owned-cell masks or neither (all fluid). Never resample vertices.
 Mesh read_blocks(MPI_Comm comm,const std::filesystem::path& decomp,
-                 const std::filesystem::path& surface);
+                 const std::filesystem::path& surface,const std::filesystem::path& masks={});
 
 }  // namespace hundun::detail::metric

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """One native grid_vv partition at a time, matching src/io_block_fields.cpp."""
 import hashlib
+import json
 import math
 from pathlib import Path
 
@@ -120,6 +121,10 @@ def inspect_blocks(case, meta, run, step, time, paths, *, binding=None, on_piece
     summary = dict(solver=meta["solver"], phase=meta["phase"], step=step, time_s=time,
                    input_check=binding, partitions=len(paths), cells=0, solid_cells=0,
                    sum_y_max_error=0., ranges={}, species={})
+    deck = case / "supersonic.json"
+    masks = json.loads(deck.read_bytes())["blocks"].get("fluid") if deck.is_file() else None
+    if masks is not None and len(masks) != len(paths):
+        raise ValueError("missing partition mask digest")
     geometry = set()
     lower, upper = np.full(3, np.inf), np.full(3, -np.inf)
 
@@ -127,6 +132,8 @@ def inspect_blocks(case, meta, run, step, time, paths, *, binding=None, on_piece
         if path != run / "Visit" / f"s{step}r{rank}.vtk":
             raise ValueError(f"unexpected block path {path}")
         shape, wet, xyz, arrays = _read(path, grid, lookup, geometry)
+        if masks is not None and hashlib.sha256(wet.view(np.uint8)).hexdigest() != masks[rank]:
+            raise ValueError(f"gas cells in {path} differ from the input mask")
         n = len(xyz)
         summary["cells"] += n
         summary["solid_cells"] += wet.size - n

@@ -126,13 +126,13 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
   ProfileTotals totals;
   auto* initial=plan.profile && options.restart_directory.empty()?&totals:nullptr;
   if(!plan.matches(a.comm)) {
-    if(!a.rank) std::fprintf(stderr,"GAS check partition count, grid files and surface against prepared inputs\n");
+    if(!a.rank) std::fprintf(stderr,"GAS check partition count, grid files and mask against prepared inputs\n");
     return kBlocks;
   }
   report.failure_phase=ApplicationFailurePhase::initialize;
   auto status=output_collective_stage(a.comm,[&]() -> Status {
     try {
-      auto grid=metric::read_blocks(a.comm,plan.files.decomp,plan.files.surface);
+      auto grid=metric::read_blocks(a.comm,plan.files.decomp,plan.files.surface,plan.files.masks);
       a.blocks=std::make_shared<BlockRun>(std::move(grid));
     } catch(const std::runtime_error& e) {
       if(!a.rank) std::fprintf(stderr,"GAS mesh: %s\n",e.what());
