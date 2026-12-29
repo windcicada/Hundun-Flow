@@ -60,6 +60,11 @@ target_include_directories(discrete_acoustic_test PRIVATE "${CMAKE_CURRENT_SOURC
 target_link_libraries(discrete_acoustic_test PRIVATE hundun_solver)
 add_test(NAME discrete_acoustic COMMAND discrete_acoustic_test)
 
+add_executable(thermo_remap_test unit/thermo_remap_test.cpp)
+target_include_directories(thermo_remap_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(thermo_remap_test PRIVATE hundun_solver)
+add_test(NAME thermo_remap COMMAND thermo_remap_test)
+
 add_executable(discrete_projection_test unit/discrete_projection_test.cpp)
 target_include_directories(discrete_projection_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(discrete_projection_test PRIVATE hundun_solver)
