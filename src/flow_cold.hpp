@@ -1382,10 +1382,11 @@ inline Status close_cold_enthalpy_rows(
           auto status = boundary.face(static_cast<CartesianFace>(f), rule);
           if (!status || !rule) return {StatusCode::invalid_plan, 17815};
           if (rule->periodic) continue;
-          bool dirichlet = rule->flow_kind == BoundaryKind::velocity_inlet ||
-                           rule->flow_kind == BoundaryKind::mass_flow_inlet ||
+          const auto kind = boundary.flow_at(static_cast<CartesianFace>(f),c);
+          bool dirichlet = kind == BoundaryKind::velocity_inlet ||
+                           kind == BoundaryKind::mass_flow_inlet ||
                            rule->thermal_kind == BoundaryKind::isothermal_wall ||
-                           (rule->flow_kind == BoundaryKind::pressure_outlet &&
+                           (kind == BoundaryKind::pressure_outlet &&
                             boundary.allow_backflow().data[rule->flow_parameter] != 0 &&
                             (f % 2 ? 1.0 : -1.0) *
                                 state.velocity.trial.unchecked(c, a) < 0.0);

@@ -47,7 +47,7 @@ inline Status constrain_mixture_bounds(const CartesianKernelPlan& kernels,
           const auto normal=a==0 ? x : a==1 ? y : z;
           const double phi=mass[a].unchecked(face);double imposed{};
           if(!requires_upwind_bound(phi,low,high,donor_only) ||
-              kernels.physical_inlet_material(a,normal) ||
+              kernels.physical_inlet_material(a,face) ||
               (immersed && immersed->prescribed_face_flux(axis,face,imposed)))continue;
           const double weight=interpolate_face(kernels,axis,normal,1.,0.);
           const double physical=positive_transmissibility(kernels,gamma,axis,face);

@@ -346,8 +346,18 @@ struct PatchInletsSpec {
   std::filesystem::path labels_file;
   PlanFingerprint labels_fingerprint{};
   std::vector<PatchInletSpec> patches;
-  // An inline set replaces the velocity and stream only inside each window.
+  // An inlet keeps its background stream. A stationary adiabatic wall
+  // admits mass only through explicitly metered, external windows.
   bool windows() const noexcept { return labels_file.empty(); }
+  bool wall_inlet(const BoundaryFaceSpec& parent, const PatchInletSpec& p) const noexcept {
+    return windows() && !p.immersed &&
+        parent.flow_kind == BoundaryKind::no_slip_wall &&
+        parent.thermal_kind == BoundaryKind::adiabatic_wall &&
+        parent.velocity.x == 0. && parent.velocity.y == 0. && parent.velocity.z == 0. &&
+        parent.mass_flow_rate == 0. && parent.temperature == 0. &&
+        p.boundary.flow_kind == BoundaryKind::mass_flow_inlet &&
+        p.boundary.thermal_kind == BoundaryKind::none;
+  }
 };
 
 struct SchemeSpec {

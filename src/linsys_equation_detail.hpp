@@ -395,7 +395,7 @@ inline double positive_transmissibility(const CartesianKernelPlan& kernels,
     return std::numeric_limits<double>::quiet_NaN();
   }
   return face_area(kernels, axis, face) /
-         (kernels.face_material(static_cast<std::size_t>(axis),normal)
+         (kernels.face_material(static_cast<std::size_t>(axis),face)
               ? (left_distance+right_distance)/(normal==0 ? left_value : right_value)
               : left_distance / left_value + right_distance / right_value);
 }

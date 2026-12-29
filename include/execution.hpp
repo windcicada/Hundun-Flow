@@ -404,6 +404,20 @@ struct CartesianMetricPacket {
   const CartesianFaceMetric* face_geometry{};
 };
 
+// Empty on ordinary faces. On a perforated wall the wet patch index
+// selects its stream. A negative index denotes the closed background.
+struct WallWindows {
+  std::array<std::vector<std::int16_t>, 6> ids;
+  int index(std::size_t f, Int3 n, Int3 p) const noexcept {
+    const int i = f < 2 ? p.y : p.x, j = f < 4 ? p.z : p.y;
+    const int ni = f < 2 ? n.y : n.x;
+    return ids[f][std::size_t(j)*ni+i];
+  }
+  bool wall(std::size_t f, Int3 n, Int3 p) const noexcept {
+    return !ids[f].empty() && index(f,n,p) < 0;
+  }
+};
+
 }  // namespace detail
 
 class CartesianKernelPlan {
@@ -428,6 +442,8 @@ class CartesianKernelPlan {
   double limiter() const noexcept { return limiter_; }
   // Material ghost slots contain face coefficients here, not exterior-cell
   // samples. Primitive stencil interpolation is unchanged.
+  // Axis + normal index only answers whether the plane can contain
+  // this material. Select individual wet faces with the Int3 overload.
   bool physical_inlet_material(std::size_t axis, std::int32_t face) const noexcept {
     const std::int32_t n = axis==0U ? cells_.x : (axis==1U ? cells_.y : cells_.z);
     if (axis>=3U || (face!=0 && face!=n)) return false;
@@ -439,6 +455,17 @@ class CartesianKernelPlan {
     const auto n = axis==0U ? cells_.x : (axis==1U ? cells_.y : cells_.z);
     if (axis>=3U || (face!=0 && face!=n)) return false;
     return (face_material_mask_ & (1U << (2U*axis+(face==n ? 1U : 0U))))!=0U;
+  }
+  bool wall_background(std::size_t f, Int3 p) const noexcept {
+    return windows_.wall(f,cells_,p);
+  }
+  bool physical_inlet_material(std::size_t axis, Int3 p) const noexcept {
+    const auto i = axis==0 ? p.x : axis==1 ? p.y : p.z;
+    return physical_inlet_material(axis,i) && !wall_background(2*axis+(i!=0),p);
+  }
+  bool face_material(std::size_t axis, Int3 p) const noexcept {
+    const auto i = axis==0 ? p.x : axis==1 ? p.y : p.z;
+    return face_material(axis,i) && !wall_background(2*axis+(i!=0),p);
   }
   bool physical_inlet_material_enabled() const noexcept { return physical_inlet_material_enabled_; }
   PlanFingerprint fingerprint() const noexcept { return fingerprint_; }
@@ -478,6 +505,7 @@ class CartesianKernelPlan {
   std::uint8_t physical_inlet_material_mask_{};
   std::uint8_t face_material_mask_{};
   bool physical_inlet_material_enabled_{};
+  detail::WallWindows windows_;
   std::vector<double> metric_faces_[3];
   std::vector<double> metric_centres_[3];
   std::vector<double> metric_widths_[3];

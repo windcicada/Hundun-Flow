@@ -125,6 +125,7 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
         for (int outer = 0; outer < outer_count; ++outer)
           for (int inner = 0; inner < inner_count; ++inner) {
             const Int3 owner = boundary_owner_cell(face, cells, inner, outer);
+            if (product.boundary.wall_background(face,owner)) continue;
             if (product.topology && !product.topology->is_fluid_global(
                 {owner.x + product.patch.begin.x, owner.y + product.patch.begin.y,
                  owner.z + product.patch.begin.z})) continue;

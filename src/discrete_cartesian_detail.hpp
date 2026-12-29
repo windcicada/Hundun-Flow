@@ -238,8 +238,9 @@ inline Scalar metric_interpolate_face(const CartesianKernelPlan& plan,
 
 template <bool Uniform>
 inline double metric_interpolate_material_face(const CartesianKernelPlan& plan,
-    std::size_t axis, std::int32_t normal, double left, double right) noexcept {
-  if (plan.face_material(axis,normal)) return normal==0 ? left : right;
+    std::size_t axis, Int3 face, double left, double right) noexcept {
+  const auto normal=axis==0 ? face.x : axis==1 ? face.y : face.z;
+  if (plan.face_material(axis,face)) return normal==0 ? left : right;
   return metric_interpolate_face<Uniform>(plan,axis,normal,left,right);
 }
 

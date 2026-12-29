@@ -265,9 +265,9 @@ std::array<double, 3> face_cross_traction(
   const auto normal = axis == 0 ? face.x : axis == 1 ? face.y : face.z;
   const bool uniform = kernels.geometry_kind() == GeometryKind::uniform;
   const double mu_face = uniform
-      ? detail::metric_interpolate_material_face<true>(kernels, axis, normal,
+      ? detail::metric_interpolate_material_face<true>(kernels, axis, face,
             viscosity.unchecked(left, 0U), viscosity.unchecked(face, 0U))
-      : detail::metric_interpolate_material_face<false>(kernels, axis, normal,
+      : detail::metric_interpolate_material_face<false>(kernels, axis, face,
             viscosity.unchecked(left, 0U), viscosity.unchecked(face, 0U));
   const auto interpolate_gradient = [&](std::uint8_t c) noexcept {
     return uniform

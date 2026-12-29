@@ -67,8 +67,8 @@ inline Status read_case_binary(const std::filesystem::path& root,
 
 struct CompiledPatchInlets {
   std::vector<PatchInletSpec> patches;
-  // Inline mass windows cover all open faces. Each distributes its
-  // own rate uniformly per unit area. Legacy label supports retain
+  // Inline mass windows cover every supplied face, excluding the closed
+  // part of a wall. Each distributes its own rate per area. Legacy labels retain
   // their density-weighted normalization.
   bool inline_windows{}, prescribed_flux{};
   std::vector<double> sound_speed;
@@ -165,14 +165,16 @@ inline Status compile_patch_inlets(const ValidatedModel& model,
       return {StatusCode::invalid_plan, 15905U};
     if (!p.immersed) {
       const auto& parent = model.boundaries[p.face];
-      if (parent.flow_kind != p.boundary.flow_kind ||
-          parent.thermal_kind != p.boundary.thermal_kind ||
+      const bool wall = spec.wall_inlet(parent, p);
+      if ((!wall && (parent.flow_kind != p.boundary.flow_kind ||
+                     parent.thermal_kind != p.boundary.thermal_kind)) ||
           parent.scalars.size() != p.boundary.scalars.size())
         return {StatusCode::invalid_case, 15906U};
       for (const auto& scalar : p.boundary.scalars) {
         const auto found = std::find_if(parent.scalars.begin(), parent.scalars.end(),
             [&](const auto& value) { return value.stable_name == scalar.stable_name; });
-        if (found == parent.scalars.end() || found->kind != scalar.kind)
+        if (found == parent.scalars.end() ||
+            found->kind != (wall ? ScalarBoundaryKind::zero_gradient : scalar.kind))
           return {StatusCode::invalid_case, 15906U};
       }
       face_mass[p.face] += p.boundary.mass_flow_rate;

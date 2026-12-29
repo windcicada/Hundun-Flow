@@ -267,6 +267,7 @@ MaterialFaceCell material_face_cell(const BoundaryPlan &boundary,
     // coordinates; do not invent an EOS state by composing inlet mirrors.
     Int3 mirror{std::clamp(cell.x,0,n.x-1),std::clamp(cell.y,0,n.y-1),
                 std::clamp(cell.z,0,n.z-1)};
+    if (boundary.wall_background(face,mirror)) continue;
     Int3 owner=mirror;
     // Allocation padding can exceed the compiled primitive stencil reach.
     // Extend a filled trace, never certify an unfilled padding value as a BC.
@@ -497,7 +498,7 @@ bool BoundaryPlan::has_thermophysical_inlet_face(CartesianFace selected) const n
   const BoundaryFacePlan *plan=nullptr;
   if (!face(selected,plan) || plan==nullptr || !plan->local_owner || plan->periodic) return false;
   const auto kind=plan->flow_kind;
-  if (kind!=BoundaryKind::velocity_inlet && kind!=BoundaryKind::mass_flow_inlet &&
+  if (kind!=BoundaryKind::velocity_inlet && !plan->metered() &&
       kind!=BoundaryKind::static_state_inlet && kind!=BoundaryKind::total_state_inlet) return false;
   bool pressure=false, enthalpy=false;
   for (const auto &span : spans_) {
@@ -515,7 +516,7 @@ bool BoundaryPlan::has_thermophysical_inlet_face(CartesianFace selected) const n
       if (span.face==selected && span.stage==BoundaryStage::scalar && span.field==field.field)
         found=span.relation==BoundaryRelation::dirichlet &&
               (span.value_source==BoundaryValueSource::compiled_scalar ||
-               ((kind==BoundaryKind::mass_flow_inlet || kind==BoundaryKind::velocity_inlet) &&
+               ((plan->metered() || kind==BoundaryKind::velocity_inlet) &&
                 span.value_source==BoundaryValueSource::resolved_scalar));
     if (!found) return false;
   }
@@ -573,7 +574,7 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
         span.value_source == BoundaryValueSource::resolved_scalar) {
       const BoundaryFacePlan* face = nullptr;
       if (boundary.face(span.face, face) && face && face->local_owner &&
-          (face->flow_kind == BoundaryKind::mass_flow_inlet ||
+          (face->metered() ||
            face->flow_kind == BoundaryKind::velocity_inlet))
         resolved_inlet = true;
     }
@@ -736,6 +737,9 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
       std::array<double,kTransportedScalarLimit> y;
       std::size_t species=0U;
       bool resolved_patch = false;
+      const auto* window = boundary.window_state(trace.face,owner);
+      if (window && window->species.size()!=thermodynamics.independent_species_count())
+        return Status{StatusCode::invalid_plan,kClosureInput};
       const auto transported=boundary.transported_fields();
       const auto spans=boundary.spans();
       for (std::size_t f=0U;f<transported.size;++f) {
@@ -755,7 +759,8 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
                          0.5*view.unchecked(owner,0U);
             resolved_patch = true;
           } else {
-            y[species] = boundary.scalar_targets().data[span.parameter];
+            y[species] = window ? window->species[species] :
+                                  boundary.scalar_targets().data[span.parameter];
           }
           ++species;
           found=true;
@@ -776,7 +781,8 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
         std::copy_n(cache.values_.data + cached_index, kOutputCount, material.begin());
         return publish_material(material);
       }
-      double temperature=boundary.temperature_targets().data[face->flow_parameter];
+      double temperature=window ? window->temperature :
+          boundary.temperature_targets().data[face->flow_parameter];
       double h=0.0, cp=0.0, gas=0.0;
       Status evaluated{};
       ThermoState thermo;

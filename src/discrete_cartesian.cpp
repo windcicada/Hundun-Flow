@@ -539,6 +539,7 @@ void CartesianKernelPlan::reset() noexcept {
   reach_ = 0U;
   physical_inlet_material_mask_ = 0U;
   face_material_mask_ = 0U;
+  windows_ = {};
   physical_inlet_material_enabled_ = false;
   for (std::size_t axis = 0U; axis < 3U; ++axis) {
     metric_faces_[axis].clear();
@@ -573,6 +574,7 @@ void CartesianKernelPlan::move_from(CartesianKernelPlan&& other) noexcept {
   reach_ = other.reach_;
   physical_inlet_material_mask_ = other.physical_inlet_material_mask_;
   face_material_mask_ = other.face_material_mask_;
+  windows_ = std::move(other.windows_);
   physical_inlet_material_enabled_ = other.physical_inlet_material_enabled_;
   for (std::size_t axis = 0U; axis < 3U; ++axis) {
     metric_faces_[axis] = std::move(other.metric_faces_[axis]);
@@ -639,6 +641,7 @@ Status CartesianKernelPlan::compile(const SchemePlan& schemes,
     candidate.limiter_ = schemes.limiter();
     candidate.reach_ = reach;
     candidate.physical_inlet_material_enabled_ = physical_inlet_material;
+    candidate.windows_ = boundary.wall_windows();
     if (physical_inlet_material)
       for (std::size_t f=0U;f<6U;++f) {
         const auto face=static_cast<CartesianFace>(f);

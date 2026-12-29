@@ -395,6 +395,7 @@ void commit_homogeneous_scalar_boundary(
       for (std::int32_t inner = 0; inner < inner_count; ++inner) {
         const Int3 owner = interior_index(span.face, variation, 1, inner, outer);
         const std::size_t face_number = face_index(span.face);
+        const bool wall = plan.wall_background(span.face,owner);
         const bool outflow = conditional &&
             (face_number % 2U ? 1.0 : -1.0) *
                 boundary_velocity.unchecked(owner, face_number / 2U) >= 0.0;
@@ -408,7 +409,7 @@ void commit_homogeneous_scalar_boundary(
               outflow ? static_cast<double>(
                             2.0L * variation.unchecked(owner, 0U) -
                             variation.unchecked(source, 0U))
-                      : sign * variation.unchecked(source, 0U);
+                      : (wall ? 1. : sign) * variation.unchecked(source, 0U);
         }
       }
     }
@@ -732,7 +733,8 @@ Status apply_span(const BoundaryPlan& plan, const BoundaryIndexSpan& span,
             const double face_value = span.component_count == 3U
                                           ? vector_component(vector, component)
                                           : scalar;
-            result = 2.0 * face_value - interior;
+            if (span.component_count == 3U || !plan.wall_background(span.face,source))
+              result = 2.0 * face_value - interior;
           } else if constexpr (Relation == BoundaryRelation::normal_gradient) {
             const double distance =
                 normal_distance(plan, span.parameter, layer, parameter_ok);

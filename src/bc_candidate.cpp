@@ -587,7 +587,7 @@ Status prepare_physical_boundary_flux(
                 axis, face_index, control_face_active);
           if (!local) return false;
           if (!control_face_active) {
-            if (face_plan->flow_kind == BoundaryKind::mass_flow_inlet) {
+            if (face_plan->metered()) {
               const double target =
                   mass_targets.data[face_plan->flow_parameter];
               if (!finite_positive(target)) {
@@ -628,8 +628,7 @@ Status prepare_physical_boundary_flux(
             local_inlet_hash = mix(local_inlet_hash, axis_index);
             local_inlet_hash = mix(local_inlet_hash, high ? 1U : 0U);
             local_inlet_hash = mix(local_inlet_hash, double_bits(value));
-          } else if (face_plan->flow_kind ==
-                     BoundaryKind::mass_flow_inlet) {
+          } else if (face_plan->metered()) {
             const auto slot = static_cast<std::size_t>(face);
             const auto& membership = impl.face_patch[slot];
             const auto patch_index = membership.empty() ? -1
@@ -793,7 +792,7 @@ Status prepare_physical_boundary_flux(
             return false;
           }
           if (!face_plan->local_owner || face_plan->periodic ||
-              face_plan->flow_kind != BoundaryKind::mass_flow_inlet)
+              !face_plan->metered())
             return true;
           bool control_face_active = true;
           if (impl.immersed_physical_boundary_flux != nullptr)
@@ -1054,7 +1053,7 @@ Status PressureEnergyCandidateBoundaryFinalizer::bind(
               ? (p.mass_flow_rate != 0. || !finite_positive(p.temperature) ||
                  !std::isfinite(p.velocity.x) || !std::isfinite(p.velocity.y) ||
                  !std::isfinite(p.velocity.z))
-              : (plan->flow_kind != BoundaryKind::mass_flow_inlet ||
+              : (!plan->metered() ||
                  !finite_positive(p.mass_flow_rate))) ||
           outward_sign(slot % 2U != 0U) * component(velocity ? p.velocity : p.direction,
               static_cast<CartesianAxis>(slot / 2U)) >= 0.0) {

@@ -94,7 +94,7 @@ class StatisticalEnergyLedger {
         const auto found=boundary.face(static_cast<CartesianFace>(2*a+(normal==extent)),rule);
         face_donor=found && rule && rule->local_owner && !rule->periodic;
       }
-      if(dm!=0 && !face_donor && !kernels.physical_inlet_material(a,normal)) {
+      if(dm!=0 && !face_donor && !kernels.physical_inlet_material(a,f)) {
         const double w=interpolate_face(kernels,axis,normal,1.,0.);
         added=std::abs(dm)*(dm>0 ? 1.-w : w);
       }

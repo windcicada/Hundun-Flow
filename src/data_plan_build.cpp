@@ -1026,21 +1026,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       return status;
     }
     candidate->phases[3U] = ProductPlanPhase::schema_and_allocation;
-    return status;
-  });
-  if (!status) return status;
-  const PlanFingerprint registry_before = registry.fingerprint();
-  status = BoundaryCompiler::compile(
-      communicator, model, candidate->geometry, candidate->patch, registry,
-      candidate->boundary, candidate->schemes, candidate->time);
-  if (!status) return status;
-  status = product_local_stage(communicator, [&]() -> Status {
-    if (status && registry.fingerprint() != registry_before)
-      status = {StatusCode::invalid_plan, kProductInstantiation};
-    if (status)
-      status = detail::boundary_identity_for_registry(
-          model, candidate->boundary, candidate->legacy_mg_schema_fingerprint,
-          candidate->legacy_mg_boundary_fingerprint);
+    // Resolve wet support before compiling physical and homogeneous traces.
     if (status)
       status = ThermodynamicsPlan::compile(
           model.thermophysics,
@@ -1054,6 +1040,23 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       status = detail::compile_patch_inlets(model, case_root, candidate->geometry,
           candidate->patch, candidate->topology ? &*candidate->topology : nullptr,
           candidate->thermodynamics, candidate->patch_inlets);
+    return status;
+  });
+  if (!status) return status;
+  const PlanFingerprint registry_before = registry.fingerprint();
+  const BoundaryWindowView windows{candidate->patch_inlets.face_patch,
+                                   candidate->patch_inlets.independent_species};
+  status = BoundaryCompiler::compile(
+      communicator, model, candidate->geometry, candidate->patch, registry,
+      candidate->boundary, candidate->schemes, candidate->time, nullptr, &windows);
+  if (!status) return status;
+  status = product_local_stage(communicator, [&]() -> Status {
+    if (status && registry.fingerprint() != registry_before)
+      status = {StatusCode::invalid_plan, kProductInstantiation};
+    if (status)
+      status = detail::boundary_identity_for_registry(
+          model, candidate->boundary, candidate->legacy_mg_schema_fingerprint,
+          candidate->legacy_mg_boundary_fingerprint);
     if (status)
       status =
           ClosedMassPlan::compile(model.pressure_reference, model.thermophysics,

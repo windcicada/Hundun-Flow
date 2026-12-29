@@ -419,6 +419,11 @@ Status resolve_static_boundary_values(
                 static_cast<std::size_t>(membership[face_cell])];
             continue;
           }
+          if (face_plan->has_wall_inlets) {
+            // The scalar ghost kernel uses even reflection here.
+            scalars[begin + face_cell] = 0.;
+            continue;
+          }
           const Int3 owner = boundary_owner_cell(
               span.face, boundary.local_cells(),
               static_cast<std::int32_t>(inner),
@@ -589,7 +594,7 @@ Status resolve_static_boundary_values(
       }
       const bool windowed = runtime_spec.flow_kind == BoundaryKind::velocity_inlet &&
                             !patch_inlets.face_patch[face_index].empty();
-      if (!windowed && runtime_spec.flow_kind != BoundaryKind::mass_flow_inlet &&
+      if (!windowed && !face_plan->metered() &&
           !(runtime_spec.flow_kind == BoundaryKind::pressure_outlet &&
             runtime_spec.allow_backflow))
         continue;
@@ -621,7 +626,7 @@ Status resolve_static_boundary_values(
               const auto index = patch_inlets.face_patch[face_index][face_cell];
               vectors[begin + face_cell] = index < 0 ? runtime_spec.velocity
                   : patch_inlets.patches[static_cast<std::size_t>(index)].boundary.velocity;
-            } else if (runtime_spec.flow_kind == BoundaryKind::mass_flow_inlet) {
+            } else if (face_plan->metered()) {
               const auto& membership = patch_inlets.face_patch[face_index];
               if (membership.empty()) {
                 vectors[begin + face_cell] = {scale * resolved_direction.x,
@@ -695,8 +700,7 @@ Status resolve_static_boundary_values(
       if (span.value_source == BoundaryValueSource::resolved_vector) {
         const BoundaryFacePlan* face_plan = nullptr;
         if (!boundary.face(span.face, face_plan) || face_plan == nullptr ||
-            (boundary_specs[static_cast<std::size_t>(span.face)].flow_kind !=
-                 BoundaryKind::mass_flow_inlet &&
+            (!face_plan->metered() &&
              !(face_plan->flow_kind == BoundaryKind::velocity_inlet &&
                !patch_inlets.face_patch[static_cast<std::size_t>(span.face)].empty()) &&
              boundary_specs[static_cast<std::size_t>(span.face)].flow_kind !=

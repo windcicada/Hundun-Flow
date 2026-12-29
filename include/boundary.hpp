@@ -101,6 +101,22 @@ struct BoundaryFacePlan {
   std::uint32_t thermal_parameter{kInvalidBoundaryParameter};
   std::uint32_t scalar_begin{};
   std::uint32_t scalar_count{};
+  bool has_wall_inlets{};
+  bool metered() const noexcept {
+    return flow_kind == BoundaryKind::mass_flow_inlet || has_wall_inlets;
+  }
+};
+
+// Both the geometry and the species order are resolved once, by the
+// patch compiler. The published boundary plan owns its data.
+struct BoundaryWindowView {
+  const std::array<std::vector<std::int32_t>, 6>& face_patch;
+  const std::vector<std::vector<double>>& species;
+};
+
+struct WindowState {
+  double temperature{};
+  std::vector<double> species;
 };
 
 struct BoundaryTransportedField {
@@ -152,6 +168,21 @@ class BoundaryPlan {
   // Complete fixed-composition inlet with Dirichlet h and extrapolated p.
   // Shared eligibility rule for physical-face closure and material consumers.
   bool has_thermophysical_inlet_face(CartesianFace selected) const noexcept;
+  bool wall_background(CartesianFace f, Int3 p) const noexcept {
+    return windows_.wall(static_cast<std::size_t>(f),local_cells_,p);
+  }
+  BoundaryKind flow_at(CartesianFace f, Int3 owner) const noexcept {
+    const auto& face = faces_[static_cast<std::size_t>(f)];
+    return face.has_wall_inlets && face.local_owner && !wall_background(f,owner)
+        ? BoundaryKind::mass_flow_inlet : face.flow_kind;
+  }
+  const detail::WallWindows& wall_windows() const noexcept { return windows_; }
+  const WindowState* window_state(CartesianFace face, Int3 p) const noexcept {
+    const auto f = static_cast<std::size_t>(face);
+    if (windows_.ids[f].empty()) return nullptr;
+    const int id = windows_.index(f,local_cells_,p);
+    return id < 0 ? nullptr : &window_states_[id];
+  }
   Span<const BoundaryIndexSpan> spans() const noexcept {
     return {spans_.data(), spans_.size()};
   }
@@ -288,6 +319,8 @@ class BoundaryPlan {
       struct BoundaryResolvedValues) noexcept;
 
   std::array<BoundaryFacePlan, 6U> faces_{};
+  detail::WallWindows windows_;
+  std::vector<WindowState> window_states_;
   std::vector<BoundaryIndexSpan> spans_;
   std::vector<BoundaryKernelBatch> batches_;
   std::vector<BoundaryTransportedField> transported_fields_;
@@ -889,8 +922,8 @@ class BoundaryCompiler {
                         const MeshPatch& patch, FieldRegistry& registry,
                         BoundaryPlan& boundary, SchemePlan& schemes,
                         TimeSchemePlan& time,
-                        struct BoundaryCompileDiagnostics* diagnostics =
-                            nullptr) noexcept;
+                        struct BoundaryCompileDiagnostics* diagnostics = nullptr,
+                        const BoundaryWindowView* windows = nullptr) noexcept;
 };
 
 struct BoundaryCompileDiagnostics {
