@@ -320,6 +320,8 @@ Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t 
     in.minimum_substep_s = minimum_step_;
     in.relative_tolerance = relative_tolerance_;
     const auto result = integrate_parcel_events(in);
+    if (!result.available && result.status == ParcelEventsStatus::minimum_step)
+      return {StatusCode::rejected_step,10275};
     if (!result.available)
       return result.status == ParcelEventsStatus::provider_failure ||
                      result.status == ParcelEventsStatus::capacity_exceeded
@@ -339,6 +341,27 @@ Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t 
           e.parcel_thermochemical_enthalpy_delta_j,
           e.parcel_kinetic_energy_delta_j, e.thermal_exchange_to_gas_j};
       if (blocks_) {
+        if (tab_enabled_) {
+          // Preserve the original per-segment thermal audit before the
+          // summed row goes through the ordinary owner and cell audits.
+          const auto& d=row.delta;
+          const long double h=d.thermochemical_enthalpy_delta_j;
+          const long double q=d.thermal_exchange_to_gas_j;
+          if (!(std::abs(h+q)<=in.energy_absolute_tolerance_j+
+                              relative_tolerance_*(std::abs(h)+std::abs(q))))
+            return invalid(10277);
+          // A mapped segment deposits entirely in its owning cell.
+          // Adjacent flight substeps of one job share a single row.
+          if (i && result.segments[i-1].global_cell==segment.global_cell) {
+            auto& v=segments_.back().delta;
+            v.mass_delta_kg+=d.mass_delta_kg;
+            for (int j=0;j<3;++j) v.momentum_delta_kg_m_per_s[j]+=d.momentum_delta_kg_m_per_s[j];
+            v.thermochemical_enthalpy_delta_j+=d.thermochemical_enthalpy_delta_j;
+            v.kinetic_energy_delta_j+=d.kinetic_energy_delta_j;
+            v.thermal_exchange_to_gas_j+=d.thermal_exchange_to_gas_j;
+            continue;
+          }
+        }
         row.global_cell = segment.global_cell;
         row.deposition_weight = 1.;
         const auto status = append(row);
@@ -635,11 +658,12 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
       global_speed > 0
           ? std::min(maximum_step_, .25 * minimum_width_ / global_speed)
           : maximum_step_;
+  double ceiling = initial_wave;
   double elapsed = 0;
   while (elapsed < duration) {
     if (waves_ == 2048)
       return fail(capacity());
-    double dt = std::min(initial_wave, duration - elapsed);
+    double dt = std::min(ceiling, duration - elapsed);
     const auto nsegments = segments_.size(), nids = ids_.size();
     const auto old_breakup = breakup_energy_;
     for (;;) {
@@ -661,6 +685,9 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
       status = move(gas_);
       if (!status) return fail(status);
     }
+    // Avoid trying the entire remaining interval again after a stiff
+    // daughter has forced a collective reduction of the wave duration.
+    if (blocks_ && tab_enabled_) ceiling=std::min(initial_wave,2.*dt);
     elapsed += dt;
     ++waves_;
   }
