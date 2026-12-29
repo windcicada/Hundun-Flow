@@ -26,6 +26,11 @@ target_include_directories(bc_wall_normal_test PRIVATE "${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(bc_wall_normal_test PRIVATE hundun_solver)
 add_test(NAME bc_wall_normal COMMAND bc_wall_normal_test)
 
+add_executable(bc_oriented_test unit/bc_oriented_test.cpp)
+target_include_directories(bc_oriented_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(bc_oriented_test PRIVATE hundun_solver)
+add_test(NAME bc_oriented COMMAND bc_oriented_test)
+
 # Supplied partitioned mesh, STL and prepared thermodynamic input.
 add_executable(mesh_operators EXCLUDE_FROM_ALL integration/mesh_operators.cpp)
 target_include_directories(mesh_operators PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
