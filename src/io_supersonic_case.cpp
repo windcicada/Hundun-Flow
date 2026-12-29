@@ -251,14 +251,15 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       yyjson_read(input.data(),input.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   if(!root || has_duplicate_keys(root,0) ||
-     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","resolve_frequency_hz","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
+     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","pressure_flux","resolve_frequency_hz","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
                  "turbulence","velocity_file","solids","fluid_marker","wall_zones","inlet_faces","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
      (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed" &&
       string_value(root,"solver")!="pressure") || string_value(root,"units")!="SI" ||
      !finite_real(yyjson_obj_get(root,"cfl"),c.control.cfl) ||
      !(c.control.cfl>0. && c.control.cfl<=1.)) return kCase;
-  if(yyjson_obj_get(root,"reconstruction") && !yyjson_obj_get(root,"blocks")) return kCase;
+  if((yyjson_obj_get(root,"reconstruction") || yyjson_obj_get(root,"pressure_flux")) &&
+     !yyjson_obj_get(root,"blocks")) return kCase;
   const auto scheme=string_value(root,"scheme");
   if(string_value(root,"solver")=="pressure") {
     if(scheme!="pressure_correction" || !yyjson_obj_get(root,"blocks")) return kCase;

@@ -25,6 +25,7 @@ Status allocate_projection(GasRun& a) {
       auto& q=*s.projection;
       const auto ns=a.input.names.size()-1;
       if(a.input.control.resolve_frequency_hz>0.) q.stage.resize(q.p.size());
+      if(a.input.blocks->hybrid) q.reduced.resize(q.p.size());
       q.known.allocate(s.wet.size(),ns);
       q.first.resize(s.wet.size()*(ns+5));
       q.accepted.resize(a.input.grid.port_count,ns);
@@ -62,8 +63,10 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
     stage[j]=PressureStage{start}.at(p[j]-start,.5);
   }
   auto* pressure=centered?stage.data():p.data();
+  wave_faces=blended_faces=low_faces=shared_waves=tails=0;
+  const bool hybrid=a.input.blocks->hybrid;
   const metric::ProjectionFaces model{s,zones,pressure,grad.data(),velocity.data(),
-                                      slopes,a.input.gas.thermo(),coupled?dt:.5*dt,centered,coupled};
+                                      slopes,a.input.gas.thermo(),coupled?dt:.5*dt,hybrid?reduced.data():nullptr,centered,coupled};
   if(!metric::gradients(a.comm,b,join,work,pressure,grad.data(),
                         [&](const metric::Panel& f){return model.boundary(f);})) return false;
   s.work.convection.counts={};
@@ -88,14 +91,25 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
     double diffusion{};
     if(b.wet[f.q]) {
       if(!model.interior(f,n,size,out)) return false;
-      if(b.site[f.q]==metric::Site::partition) ++shared;
+      const bool remote=b.site[f.q]==metric::Site::partition;
+      if(remote) ++shared;
+      if(hybrid) {
+        wave_faces+=out.donors.wave==1.;
+        blended_faces+=out.donors.wave>0. && out.donors.wave<1.;
+        low_faces+=out.donors.diffusive;
+        shared_waves+=remote && out.donors.wave==1.;
+      }
       if(tr) {
         if(tr->track_energy) tr->power(size,left,s.face[f.q],n,0,v);
         if(!s.slopes.interior(s,a.input.gas,*tr,f,v,diffusion)) return false;
       }
     } else {
       const int z=s.ports.zone(f.p,f.side);
-      if(!model.exterior(f,n,size,out)) return false;
+      if(hybrid && z<0) {
+        if(!wall_flux(&a.input.gas.thermo(),left,n,v,tails)) return false;
+        out.pressure=metric::dot(v.momentum,n);
+        out.speed=std::max(-v.left_speed,v.right_speed);
+      } else if(!model.exterior(f,n,size,out)) return false;
       if(tr && z<0 && !s.slopes.wall(s,*tr,f,n,v,diffusion)) return false;
       if(tr && tr->track_energy) tr->power(size,left,left,n,1,v);
       block_inward(step,6+s.ports.ledger(f.p,f.side),v,size,1.);
@@ -177,6 +191,11 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
     if(!a.input.gas.recover(trial,q,start.temperature_k)) {
       ++step.failed_cells;
       peak[0]=std::numeric_limits<double>::infinity();
+      if(a.input.blocks->hybrid) {
+        reduced[j]=1;
+        failed=true;
+        continue;
+      }
       break;
     }
     const double defect_kg_s=a.volumes[i]*((trial.density-base[i].density)/h-rate[0]);

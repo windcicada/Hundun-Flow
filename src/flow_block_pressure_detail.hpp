@@ -27,6 +27,11 @@ struct BlockProjection {
   // Extra storage is allocated only for the multistage pressure method.
   GasBuffer known;
   std::vector<double> first;
+  std::vector<unsigned char> reduced;
+  std::uint64_t wave_faces{},blended_faces{},low_faces{},shared_waves{},tails{};
+  bool failed{};
+
+  Status integrate(GasRun& a,const GasConserved* from,double dt);
   PortExchange accepted;
   std::vector<PortFlow> ports;
 

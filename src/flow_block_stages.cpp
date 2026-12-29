@@ -37,12 +37,41 @@ void accumulate(GasDiffusionReport& total,const GasDiffusionReport& part) noexce
 }  // namespace
 
 Status BlockProjection::stages(GasRun& a,const GasConserved* from,double dt) {
+  if(!a.input.blocks->hybrid) return integrate(a,from,dt);
+  std::fill(reduced.begin(),reduced.end(),0);
+  failed=false;
+  const auto cfl=a.step.peak_cfl;
+  auto status=integrate(a,from,dt);
+  if(status || status.code!=StatusCode::rejected_step) return status;
+  int retry=failed;
+  if(MPI_Allreduce(MPI_IN_PLACE,&retry,1,MPI_INT,MPI_MAX,a.comm)!=MPI_SUCCESS)
+    return {StatusCode::mpi_failure,886U};
+  if(!retry) return status;
+  // One synchronized replay, lowering every face incident on a bad
+  // candidate. Rebuild even the first RK rate with the same mask.
+  // Source integration and the step-level retry remain with the caller.
+  auto& s=*a.blocks;
+  metric::halos(a.comm,s.mesh.grid,s.mesh.join,1,work,
+    [&](int i,double* x){x[0]=reduced[i];},
+    [&](int i,const double* x){reduced[i]=x[0]!=0.;});
+  if(a.trace && !a.rank) std::fprintf(stdout,"GAS pressure_replay=hlle\n");
+  status=restore_blocks(a,from);
+  if(!status) return status;
+  if(!reconstruct_blocks(a)) return reject;
+  a.step.peak_cfl=cfl;
+  s.projected={};
+  return integrate(a,from,dt);
+}
+
+Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) {
   auto& s=*a.blocks;
   auto& step=a.step;
   const std::size_t w=step.boundary_change.size();
   GasDiffusionReport total{};
   decltype(s.work.convection.counts) counts{};
   double eos{},change{},conserved{},continuity{};
+  std::uint64_t faces[4]{};
+  std::uint64_t wall_tails{};
   accepted.clear();
   std::fill(ports.begin(),ports.end(),PortFlow{});
   bool fresh=true;
@@ -90,6 +119,11 @@ Status BlockProjection::stages(GasRun& a,const GasConserved* from,double dt) {
                    step.pressure_error,step.predictor_error,step.conserved_error,step.continuity_kg_s);
     if(!result) return result;
     // Keep gross in/out and material transfer separate on a sign change.
+    faces[0]+=wave_faces;
+    faces[1]+=blended_faces;
+    faces[2]+=low_faces;
+    faces[3]+=shared_waves;
+    wall_tails+=tails;
     accepted.integrate(step.port_exchange,weight);
     for(std::size_t i=0;i<ports.size();++i) ports[i].integrate(step.ports[i],weight);
     if(auto* tr=a.input.grid.transport) tr->integrate(dt*weight,total);
@@ -99,6 +133,18 @@ Status BlockProjection::stages(GasRun& a,const GasConserved* from,double dt) {
     change=std::max(change,step.predictor_error);
     conserved=std::max(conserved,step.conserved_error);
     continuity=std::max(continuity,step.continuity_kg_s);
+  }
+  if(a.input.blocks->hybrid) {
+    step.wall_tails=wall_tails;
+    step.downgraded_faces+=faces[2];
+    if(a.trace) {
+      if(MPI_Allreduce(MPI_IN_PLACE,faces,4,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS)
+        return {StatusCode::mpi_failure,886U};
+      if(!a.rank) std::fprintf(stdout,
+        "GAS pressure_hybrid wave=%llu blended=%llu hlle=%llu shared_wave=%llu\n",
+        static_cast<unsigned long long>(faces[0]),static_cast<unsigned long long>(faces[1]),
+        static_cast<unsigned long long>(faces[2]),static_cast<unsigned long long>(faces[3]));
+    }
   }
   step.ports.swap(ports);
   std::swap(step.port_exchange,accepted);

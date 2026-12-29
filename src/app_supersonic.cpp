@@ -62,6 +62,8 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
                  c.blocks?pressure_time(c.blocks->time):"");
   else if(!run.rank && c.control.all_speed)
     std::fprintf(stdout,"GAS flux=all_speed sound=physical pressure_work=contact\n");
+  if(!run.rank && c.blocks && c.blocks->hybrid)
+    std::fprintf(stdout,"GAS pressure_flux=hybrid waves=hllc fallback=hlle cfl=physical\n");
   if(!run.rank && c.control.resolve_frequency_hz>0.)
     std::fprintf(stdout,"GAS acoustic_resolution frequency_hz=%.17g samples_per_period=20\n",
                  c.control.resolve_frequency_hz);

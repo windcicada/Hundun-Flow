@@ -4,6 +4,7 @@
 #include "bc_block_wave_detail.hpp"
 #include "flow_block_face_detail.hpp"
 #include "discrete_projection_detail.hpp"
+#include "discrete_hybrid_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
 #include "supersonic_blocks_detail.hpp"
 
@@ -18,7 +19,8 @@ struct Predictor {
 struct ProjectionFlux {
   GasFlux gas;
   PressureResponse response;
-  double normal_velocity{};   // outward m/s used by the actual flux
+  hybrid::Parts donors{};
+  double normal_velocity{};   // m/s, transport bound for a two-donor flux
   double pressure{},speed{};  // Pa, m/s (advective + physical sound)
 
   void carry(Real3 n,double mass,Real3 velocity,double h0,Span<const double> y) noexcept {
@@ -35,6 +37,7 @@ struct ProjectionFaces {
   const PressureSlopes& slopes;
   const ThermodynamicsPlan& gas;
   double tau;
+  const unsigned char* reduced;  // null outside the hybrid method
   bool centered;
   bool coupled;  // current-stage physical velocity, no free-velocity projection
 
@@ -82,6 +85,45 @@ struct ProjectionFaces {
            t*dot(difference(gradient[v.q],g),skew);
   }
 
+  // One physical wave packet. The Schur row below is an approximation,
+  // not another contribution to mass, momentum or total energy.
+  bool wave(const Panel& f,Real3 n,double area,const GasTraces& states,
+            double un,const GasFace& donor,ProjectionFlux& out) const noexcept {
+    const auto& l=s.face[f.p];
+    const auto& r=s.face[f.q];
+    const bool low=reduced[f.p] || reduced[f.q] || !(out.pressure>0.);
+    const hybrid::Trace tr{un,out.pressure,donor.density};
+    auto& split=out.donors;
+    auto& v=out.gas;
+    if(low || !hybrid::flux(gas,states.left,states.right,n,tr,false,v,split) ||
+       split.diffusive) {
+      // Never keep the reconstructed material or energy after falling back.
+      if(!hybrid::flux(gas,l,r,n,tr,true,v,split)) return false;
+    }
+    out.pressure=split.pressure;
+    const auto& a=split.diffusive?l:states.left;
+    const auto& b=split.diffusive?r:states.right;
+    const double ul=dot(a.velocity,n),ur=dot(b.velocity,n);
+    out.normal_velocity=std::max(std::abs(ul),std::abs(ur));
+    out.speed=std::max(-v.left_speed,v.right_speed);
+    if(split.wave<1.) {
+      out.normal_velocity=std::max(out.normal_velocity,std::abs(un));
+      out.speed=std::max(out.speed,std::abs(un)+std::max(a.sound_speed,b.sound_speed));
+    }
+    // Frozen pressure part: (1-w) times the projected derivative.
+    // On the wave side use upstream transport for a one-way fan, or
+    // the response of a linear two-impedance contact to a pressure jump.
+    const bool right=v.left_speed>=0.,left=v.right_speed<=0.;
+    const double impedance=a.density*a.sound_speed+b.density*b.sound_speed;
+    const double m=right || left?0.:(v.mass>=0.?a.density:b.density)/impedance;
+    const double ca=a.sound_speed,cb=b.sound_speed;
+    const double forward=left?0.:std::max(0.,ul)/(ca*ca);
+    const double backward=right?0.:std::max(0.,-ur)/(cb*cb);
+    out.response={(1.-split.wave)*out.response.owner+split.wave*area*(m+forward),
+                  (1.-split.wave)*out.response.neighbor+split.wave*area*(m+backward)};
+    return std::isfinite(out.pressure) && std::isfinite(split.power);
+  }
+
   // The spatial pressure filter is independent of the RK diagonal.
   // Its correction to the physical velocity is present at stage zero too.
   // Use the same centre line integral in each direction on a skew mesh.
@@ -104,13 +146,15 @@ struct ProjectionFaces {
     }
     const auto& q=conv.width?(un>=0.?pair.left:pair.right):(un>=0.?l:r);
     out.pressure=trace(f,t);
-    out.carry(n,q.density*un,q.velocity,
-              PressureFace{out.pressure}.enthalpy(q.energy_density/q.density,q.density),q.fractions);
+
     // Local compact approximation to a wide acoustic Schur complement.
     // Long waves act through velocity, short waves through the filter.
     // It never contributes a second correction to the physical flow.
     const double mobility=std::max(tau*m.geometric,.5*area/sound)/m.density;
     out.response=projection::mass_response({area*un,0.,0.,mobility},q.density,q.sound_speed);
+    if(reduced) return wave(f,n,area,conv.width?pair:GasTraces{l,r},un,q,out);
+    out.carry(n,q.density*un,q.velocity,
+              PressureFace{out.pressure}.enthalpy(q.energy_density/q.density,q.density),q.fractions);
     double fastest=std::max(l.sound_speed,r.sound_speed);
     if(conv.width) fastest=std::max({fastest,pair.left.sound_speed,pair.right.sound_speed});
     out.speed=std::abs(un)+fastest;

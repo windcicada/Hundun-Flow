@@ -167,15 +167,20 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   auto& f=s.blocks.emplace().files;
   if(auto* choice=yyjson_obj_get(root,"pressure")) {
     PressureTime time{};
-    check(only_keys(choice,{"time_integrator","resolve_frequency_hz"}) &&
+    check(only_keys(choice,{"time_integrator","resolve_frequency_hz","flux"}) &&
           pressure_time(text(choice,"time_integrator"),time),
           "block pressure.time_integrator must be midpoint or gkc");
     double frequency{};
     if(auto* value=yyjson_obj_get(choice,"resolve_frequency_hz"))
       check(time==PressureTime::gkc && finite_real(value,frequency) && frequency>0.,
             "resolve_frequency_hz requires gkc and a positive frequency");
+    const bool hybrid=yyjson_obj_get(choice,"flux")!=nullptr;
+    if(hybrid)
+      check(time==PressureTime::gkc && text(choice,"flux")=="hybrid" && frequency==0.,
+            "hybrid pressure flux requires gkc and the original sound CFL");
     if(s.block_pressure()) {
       s.blocks->time=time;
+      s.blocks->hybrid=hybrid;
       s.blocks->frequency_hz=frequency;
     }
   }

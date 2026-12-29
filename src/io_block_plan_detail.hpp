@@ -18,6 +18,7 @@ struct BlockProfile : InitialProfile {
 struct BlockPlan {
   bool linear{};
   PressureTime time{};
+  bool hybrid{};
   std::optional<BlockProfile> profile;
   std::optional<BlockSeed> seed;
   BlockFiles files;

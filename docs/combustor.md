@@ -440,6 +440,30 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 - [压力级](../src/flow_block_stages.cpp)只对最终收敛通量按时间权重积分，进流和出流分别累计。BiCGStab 解的是近似压力修正。外迭代要同时通过状态方程、速度和守恒量更新检查，阈值均为 2×10⁻¹²。`pressure.csv` 的 `conserved_relative` 只在该方法输出。密度和分密度用本格密度归一化，动量用密度乘声速，总能用压力与总能密度绝对值中较大者。连续性余差按每级质量变化率与实际离散通量核算，单位 kg/s。`--trace-stages` 中的 `accepted` 指本级通过，只有整步接受才计入收支。
 - 省略时间格式时保留原投影和旧档身份。未给定频率时，所有曲面块方案保持真实声速、步首 CFL 和全步试算限步。下列短窗只核实所列波形、守恒和恢复指标，不证明一般流场的时空阶数。
 
+### 压力基与波通量的局部联用
+
+固定共点块的试验输入为 `"pressure":{"time_integrator":"gkc","flux":"hybrid"}`。它保留原全步波速和扩散限步，不能同时设置 `resolve_frequency_hz`。密度基仍可用相同物理输入选 `--solver density` 独立推进。各自原生档绑定实际方法。
+
+内面对压力通量和 HLLC 通量按同一权重组合。每个隐式级均用实际左右迹重算。权重由[法向马赫数、相对压跳和压缩速差](../src/discrete_hybrid_detail.hpp)决定，法向超声速或高低压比达到 2 时使用完整波通量。矩阵保留相应的输运和线性声阻抗近似。动量和总能通量已含压力作用，不再追加压力力或压力功。两股物质通量可同时非零，不能用净质量通量反推组分。静壁沿用热力学壁压，壁面压力功为零。开口仍按各自的物理条件处理。
+
+若星态无效，用原两侧单元值和 HLLE 重算整面。若单元候选热力学反演失败，共享相邻面的退阶标志，从本次输运步首再算全部级一次。仍不满足则拒步。使用 `--trace-stages` 可查看 `pressure_hybrid` 的逐级最终面数合计。纯波面计数包含 HLLE，跨区面按所有者计一次。发生后续加源拒步时，统计仍须以实际接受的尝试为准。
+
+[平移激波管](../tests/integration/combustor_shock.py)核对同一终点的两种算法、解析压力和激波位置。[脉冲喷管](../tests/integration/combustor_transonic.py)在单一轨迹中检查分区喉部前一排固定单元的马赫数升降、正性和收支。两者都用 ohmech 中的氩气，进出口邻格保持亚声速。未验证外边界自身跨声速及多物质激波。
+
+```sh
+python3 tests/integration/combustor_shock.py tube /path/to/h2o2.yaml
+for m in pressure density; do
+  mkdir -p "tube/$m"
+  python3 tools/combustor_run.py tube/tube.json --solver "$m" --case "tube/$m/plan" \
+    --output "tube/$m/start" --trace-stages --launcher mpiexec -n 2
+  PYTHONPATH=tools python3 tests/integration/combustor_shock.py check "tube/$m/plan" "tube/$m/start"
+done
+python3 tests/integration/combustor_transonic.py pulse /path/to/h2o2.yaml
+python3 tools/combustor_run.py pulse/pulse.json --case pulse/plan --output pulse/start \
+  --trace-stages --launcher mpiexec -n 2
+PYTHONPATH=tools python3 tests/integration/combustor_transonic.py check pulse/plan pulse/start
+```
+
 ### 声波时间分辨率
 
 在固定共点块上，`"pressure":{"time_integrator":"gkc","resolve_frequency_hz":32000.0}` 指定最高关注频率（Hz）。每个周期至少 20 个时间步。请根据需要分辨的压力波和入口变化选取频率，突变开口还要独立核对波形与累计回流。该采样约束不保证所有频带都准确。
