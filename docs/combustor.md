@@ -237,6 +237,38 @@ CPU 定容反应器在每个半步起点用当前热力学状态计算全部组�
 
 `material.json` 的 `premixes` 记录每组端点、当量比、化学计量质量比和实际燃料流质量份额。`streams` 中保留两端与配好后的各物种质量分数。[对读工具](../tests/integration/combustor_mixture.py)可以将准备后的配气与手工给出的完整组成比较。
 
+## 导入外部曲面结构块
+
+当三个坐标不能分别写成三个一维坐标表时，可直接使用带顶点的 VTK `STRUCTURED_GRID`。每块一份 `.vtk` 或 `.vts`，只带自有单元。曲面分区适用于两种固定网格算法。将几何转换一次，后续换燃料、机理、喷雾、边界条件或算法可以沿用它。
+
+下面用[三块弯曲通道](../tests/integration/combustor_curved.py)说明接口。分区号是 `blocks` 数组的下标。所有输入路径相对网格说明文件。每个 `faces` 值可为固定整数或格心标量数组名，只读取该侧最外一层的对应值。同一格的不同面可以分属不同区。块内的 `faces` 可以按侧覆盖全局设置。默认标号 0，连接专用编号 −100 由转换器生成。
+
+```json
+{
+  "length_unit": "m",
+  "blocks": [{"file":"block0.vtk"}, {"file":"block1.vtk"}, {"file":"block2.vtk"}],
+  "fluid_field": "FluidMask",
+  "faces": {"i-":"ZoneIM", "i+":"ZoneIP", "j-":"ZoneJM",
+            "j+":"ZoneJP", "k-":"ZoneKM", "k+":"ZoneKP"},
+  "interfaces": [
+    [{"block":0,"side":"j-","window":[0,0,4,3]}, {"block":1,"side":"k+"}],
+    [{"block":0,"side":"j-","window":[0,4,4,7]}, {"block":2,"side":"j+"}]
+  ]
+}
+```
+
+- `length_unit` 可取 `m`、`mm`、`cm` 或 `um`。`fluid_field` 为 1 表示气体、0 表示固体。整块域均为气体时可改用 `"all_fluid":true`。
+- `window=[u0,v0,u1,v1]` 给出零起、右端不含的单元范围。切向按逻辑轴自然顺序取，i 面为 j,k，j 面为 i,k，k 面为 i,j。省略表示整侧。示例把块 0 的 j− 侧分接两块，保留 k=3 的四个入口面。
+- 只对明确声明的接口核对所有原始顶点和外向绕序，自动识别切向换轴和反向。接合面必须标 0，法向至少两层单元。未声明的重合面仍有各自的边界。用户应保证没有重叠体、未声明的连通或空隙。此入口不插值非共点面，不处理周期平移、切割格或任意四面体。
+- [转换工具](../tools/combustor_grid.py)复用 NumPy 和 VTK。目标目录需为新目录。原生 `grid_vv` 顶点以单精度 m 表示。`source_blocks.json` 记录每块的源文件摘要、转换前后中心雅可比下界和最大坐标分量变化。需要限制坐标舍入时在输入中指定 `max_error_m`，取 0 要求逐点精确表示。仍需用 `mesh-info` 检查实际湿格及接缝。
+
+```sh
+python3 tools/combustor_grid.py mesh.json --output Decomp
+mpiexec -n 3 hundun mesh-info Decomp --cell-masks Decomp
+```
+
+在物理算例 JSON 内使用 `"mesh":{"decomp":"Decomp","cell_masks":"Decomp"}`。在 `boundaries.zones` 中将相应整数赋给流股和压力出口，余面按壁面条件处理。每个分区对应一个 MPI 进程。材料及物理边界由工程输入定义，转换工具只写几何、区域和连接。生成目录供本程序共点分区接口使用，不包含旧程序的重启动、速度历史或完整角区交换资料。
+
 ## 读入原分区的曲线网格
 
 对已有 `Decomp/config` 和逐块 `grid_vv.000` 等顶点文件，用与分区数相同的 MPI 进程读取。顶点单位为 m。已有与原生纵向扫描约定相符的二进制 STL 时，表面坐标用 mm，内部为流体。没有浸入固体时可显式指定 `--all-fluid`。
