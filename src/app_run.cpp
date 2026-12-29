@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -174,14 +175,23 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens,
   };
   try {
     if(argc<3 || !*argv[2]) return invalid("expected prepared directory or input");
+    // Only run controls may override the prepared input. In particular, never
+    // pass arbitrary flags through after checking the material and initial state.
+    const std::set<std::string> controls{"--max-dt","--output-interval","--restart-interval",
+      "--monitor-interval","--diagnostics-interval","--visit-format"};
     std::map<std::string,std::string> args;
-    for(int i=3;i<argc;i+=2) {
-      const std::string_view key=argv[i];
-      if(i+1>=argc || !*argv[i+1] || (key!="--steps" &&
-         (resume?(key!="--from" && key!="--output" && key!="--until"):
-                  (key!="--case" && key!="--solver"))) ||
-         !args.emplace(key,argv[i+1]).second)
-        return invalid("unknown, repeated or incomplete option "+std::string(key));
+    bool trace=false;
+    for(int i=3;i<argc;) {
+      const std::string key=argv[i++];
+      if(key=="--trace-stages") {
+        if(trace) return invalid("repeated --trace-stages");
+        trace=true;
+        continue;
+      }
+      const bool valid=key=="--steps" || key=="--output" || controls.count(key) ||
+        (resume?(key=="--from" || key=="--until"):(key=="--case" || key=="--solver"));
+      if(!valid || i>=argc || !*argv[i] || !args.emplace(key,argv[i++]).second)
+        return invalid("unknown, repeated or incomplete option "+key);
     }
     if(resume && (!args.count("--from") || !args.count("--output") ||
                   args.count("--steps")+args.count("--until")!=1))
@@ -218,17 +228,24 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens,
       const auto& key=base[i];
       if(key=="--restart") return invalid("keep the original new-run configuration");
       if((resume || steps!=args.end()) && key=="--steps") continue;
-      if(resume && (key=="--output" || key=="--until" ||
+      if((key=="--output" || controls.count(key)) && args.count(key)) continue;
+      if(resume && (key=="--until" ||
                     key=="--initial-state" || key=="--initial-region")) continue;
       if(key=="--output") output=base[i+1];
       tokens.push_back(key);
       tokens.push_back(base[i+1]);
     }
     if(steps!=args.end()) tokens.insert(tokens.end(),{"--steps",steps->second});
-    if(resume) {
+    for(const auto& key:controls)
+      if(args.count(key)) tokens.insert(tokens.end(),{key,args.at(key)});
+    if(trace) tokens.push_back("--trace-stages");
+    if(args.count("--output")) {
       output=fs::absolute(args.at("--output"));
+      tokens.insert(tokens.end(),{"--output",output.string()});
+    }
+    if(resume) {
       const auto checkpoint=latest_checkpoint(fs::absolute(args.at("--from")),pressure);
-      tokens.insert(tokens.end(),{"--output",output.string(),"--restart",checkpoint.string()});
+      tokens.insert(tokens.end(),{"--restart",checkpoint.string()});
       const bool timed=steps==args.end();
       if(timed) tokens.insert(tokens.end(),{"--steps",std::to_string(INT64_MAX),
                                             "--until",args.at("--until")});

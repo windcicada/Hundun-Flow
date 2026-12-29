@@ -132,6 +132,18 @@ python3 -B "$HF/tools/combustor_run.py" setup.json --case hot --hundun "$EXE" --
 - `--ranks N` 用 `mpiexec -n N` 启动。需要进程绑定或使用批处理环境时，以 `--launcher srun -n 2` 等实际启动命令替换 `--ranks N`，并将其置于末尾。省略两者时直接启动单进程。整个 Python 命令只执行一次。
 - 短测在启动参数前加 `--steps 1`。从检查点接续时，使用原生 `"$EXE" resume hot --from hot-out --output continued --steps 1` 并按原进程布局启动。无需重新导入或生成输入。
 
+### 调整限步和输出而不改物理配置
+
+`start`、`resume` 可直接覆盖 `--max-dt`（s）、`--monitor-interval`、`--diagnostics-interval`、`--output-interval`、`--restart-interval`（步），指定 `--visit-format legacy|xml`，或加 `--trace-stages` 请求当前求解器已有的观测。`combustor_run.py` 启动时接受同样的参数。启动时可另给 `--output`，恢复时必须给出。这个命令行路径以执行命令时的工作目录为基准。省略的选项沿用 `run.json`。控制项只作用于本次运行。下一段若仍需覆盖，请再次指定。
+
+```bash
+mpiexec -n 2 "$EXE" start hot --steps 2 --output first --restart-interval 2
+mpiexec -n 2 "$EXE" resume hot --from first --output next --steps 1 \
+  --max-dt 4e-8 --output-interval 1 --trace-stages
+```
+
+运行和后处理使用同一份准备目录。这两种命令会写入[物理输入记录](#运行结果对应哪套燃料和网格)。需要核对面区、物种或更换运行时长时，优先用上述方式。底层 `run --config` 也可用于独立配置，但不会生成此记录。不能事后将准备目录的记录拷入未登记的结果目录。
+
 ### 起算前核对准备目录
 
 对一份 SI 文件，用下面的命令单独建例和检查。检查工具只使用 Python 标准库。`--json` 输出结构化记录，省略时直接列出主要物理量。
@@ -477,8 +489,8 @@ python3 -B tools/combustor_faces.py chamber step.vtp --run chamber-out --step 1 
 
 ```bash
 python3 -B tests/integration/combustor_grid.py /path/to/hundun demo /path/to/h2o2.yaml tools/combustor_mesh.py --mass-flow
-mpiexec -n 2 /path/to/hundun run demo/pressure --config demo/pressure/run.json
-mpiexec -n 2 /path/to/hundun run demo/density --config demo/density/run.json
+mpiexec -n 2 /path/to/hundun start demo/pressure
+mpiexec -n 2 /path/to/hundun start demo/density
 ```
 
 - 流量单位为 kg/s，取正值。方向按全局坐标填写，需指向域内，程序会归一化。流量入口不再填 `pressure_pa` 或 `velocity_m_s`。同侧各区使用同一类条件。初态、出口回流仍给绝对压力和速度。
@@ -1001,7 +1013,7 @@ python3 -B tools/combustor_fields.py density density-view
 python3 -B tests/integration/combustor_spray.py prepare spray-work build/hundun /path/to/gri30.yaml
 for method in pressure density
 do
-  mpiexec -n 2 build/hundun run spray-work/$method --config spray-work/$method/run.json
+  mpiexec -n 2 build/hundun start spray-work/$method
 done
 python3 -B tests/integration/combustor_spray.py inspect spray-work
 ```

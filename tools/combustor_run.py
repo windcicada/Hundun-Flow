@@ -14,6 +14,17 @@ def positive(value):
     return n
 
 
+def run_controls(args):
+    for key in ("steps", "output", "max_dt", "monitor_interval", "diagnostics_interval",
+                "output_interval", "restart_interval", "visit_format"):
+        value = getattr(args, key)
+        if value is not None:
+            yield "--" + key.replace("_", "-")
+            yield str(value)
+    if args.trace_stages:
+        yield "--trace-stages"
+
+
 def commands(args):
     """Dispatch only on the mesh source. Physical validation stays with prepare."""
     source = args.input.resolve(strict=True)
@@ -46,8 +57,7 @@ def commands(args):
         launch.append(target)
     else:
         launch.extend([source, "--case", target, *selection])
-    if args.steps:
-        launch.extend(["--steps", str(args.steps)])
+    launch.extend(run_controls(args))
     yield launch
 
 
@@ -58,14 +68,20 @@ def main():
     cli.add_argument("--solver", choices=("pressure", "density"), help="select the method at preparation")
     cli.add_argument("--hundun", default="hundun", help="same executable for preparation and launch")
     cli.add_argument("--steps", type=positive, help="native start step limit")
+    cli.add_argument("--output", type=Path, help="fresh result directory, relative to the launch directory")
+    cli.add_argument("--max-dt", help="override the time-step cap in seconds")
+    cli.add_argument("--trace-stages", action="store_true", help="request native stage diagnostics")
+    for kind in ("monitor", "diagnostics", "output", "restart"):
+        cli.add_argument(f"--{kind}-interval", type=int, metavar="N", help=f"override {kind} interval in steps")
+    cli.add_argument("--visit-format", choices=("legacy", "xml"))
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only", action="store_true", help="prepare without advancing")
     mode.add_argument("--ranks", type=positive, help="use mpiexec -n N, default is a direct launch")
     mode.add_argument("--launcher", nargs=argparse.REMAINDER,
                       help="custom MPI command and arguments, last option, e.g. --launcher srun -n 4")
     args = cli.parse_args()
-    if args.prepare_only and args.steps:
-        cli.error("--steps applies only to a run")
+    if args.prepare_only and any(run_controls(args)):
+        cli.error("run controls require a launch")
     if args.launcher == []:
         cli.error("supply the MPI command after --launcher")
     try:
