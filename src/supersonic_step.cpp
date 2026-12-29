@@ -123,6 +123,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     valid=kGrid;
   if(control.wall_flux!=GasWallFlux::mirror && control.wall_flux!=GasWallFlux::riemann &&
      control.wall_flux!=GasWallFlux::thermal) valid=kGrid;
+  if(control.scheme==GasScheme::pressure_correction) valid=kGrid;
   if(reaction && (!ns || control.scheme==GasScheme::sharp)) valid=kGrid;
   if(control.all_speed && control.scheme!=GasScheme::hllc &&
      control.scheme!=GasScheme::muscl) valid=kGrid;

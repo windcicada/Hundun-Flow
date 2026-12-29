@@ -32,8 +32,11 @@ def inlet_fuels(meta):
 
 def check_blocks(case, meta):
     """Bind external geometry to the recorded native inputs, in rank order."""
-    deck = "supersonic.json" if meta["solver"] == "density" else "case.json"
-    mesh = json.loads((case / deck).read_bytes())["blocks"]
+    deck = json.loads((case / "supersonic.json").read_bytes())
+    expected = ("pressure", "pressure_correction") if meta["solver"] == "pressure" else ("all_speed", "hllc")
+    if (deck["solver"], deck["scheme"]) != expected:
+        raise ValueError("block solver differs from prepared material")
+    mesh = deck["blocks"]
     root = case / mesh["decomp"]
     if len(mesh["vertices"]) != meta["grid"]["partitions"]:
         raise ValueError("block count differs from prepared grid")
@@ -81,7 +84,7 @@ def check_inputs(case, meta, folders):
         other.add("walls.d")
     if any(p.get("internal") for p in meta.get("inlet_patches", [])):
         other.add("inlets.d")
-    if meta["solver"] == "pressure":
+    if meta["solver"] == "pressure" and not blocks:
         other.update(("case.json", "thermophysics.d"))
     else:
         other.add("supersonic.json")

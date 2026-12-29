@@ -20,9 +20,12 @@ def _same_time(a, b):
 def _amounts(path, meta, start, end, begin_time, end_time):
     """Require one complete accepted record per step, including the closure."""
     names = meta["species"]
-    sample = {"pressure": "cn_be", "density": "strang_cv"}[meta["solver"]]
-    if meta["solver"] == "density" and meta.get("chemistry") == "none":
-        sample = "rk_transport"
+    if meta["solver"] == "pressure":
+        sample = "cn_be"
+        if meta["grid"].get("type") == "grid_vv":
+            sample = "pressure_transport" if meta.get("chemistry") == "none" else "strang_cv"
+    else:
+        sample = "rk_transport" if meta.get("chemistry") == "none" else "strang_cv"
     totals = {k: [0., 0., 0.] for k in names}
     seen = set()
     last, previous, duration, interval = start, begin_time, 0., None

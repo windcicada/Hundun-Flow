@@ -68,18 +68,6 @@ Status initial_rate(GasRun& a,double& estimate) {
   return output_collective_status(a.comm,ok);
 }
 
-void inward(GasStepReport& step,std::size_t slot,const GasFlux& f,double area,double weight) {
-  const double scale=-area*weight;
-  step.ports[slot].add(area*weight,scale*f.mass);
-  auto* rate=step.port_exchange.row(slot);
-  rate[0]+=scale*f.mass;
-  rate[1]+=scale*f.momentum.x;
-  rate[2]+=scale*f.momentum.y;
-  rate[3]+=scale*f.momentum.z;
-  rate[4]+=scale*f.energy;
-  for(std::size_t k=0;k<f.species.size;++k) rate[k+5]+=scale*f.species.data[k];
-}
-
 Status derivative(GasRun& a,GasStage clock,unsigned stage) {
   const auto& c=a.input;
   auto& s=*a.blocks;
@@ -111,7 +99,7 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
       if(!oriented_port(c.gas,port,n,cell,flux,c.control,clock.time_s)) return false;
     }
     if(tr && tr->track_energy) tr->power(area,cell,cell,n,1,flux);
-    inward(report,6+(z<0?zones.size():std::size_t(z)),flux,area,clock.quadrature);
+    block_inward(report,6+(z<0?zones.size():std::size_t(z)),flux,area,clock.quadrature);
     return true;
   };
   auto add=[&](int p,int side,double sign,const double* flux) {
@@ -160,8 +148,8 @@ Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt) {
 }
 
 // Until the collective last recovery succeeds, states and densities still
-// own the last accepted solution. All three stages read complete face data
-// before updating any cell. A failed stage discards both chemistry halves.
+// own the last accepted solution. All explicit stages or pressure sweeps
+// use a separate trial. A failed stage discards both chemistry halves.
 Status attempt(GasRun& a,double dt,double estimate) {
   auto& s=*a.blocks;
   auto& r=a.step;
@@ -191,7 +179,14 @@ Status attempt(GasRun& a,double dt,double estimate) {
     if(!status) return status;
   }
   const auto* current=base;
-  for(unsigned stage=0;stage<3;++stage) {
+  if(s.projection) {
+    if(!reconstruct(a)) return kReject;
+    auto status=project_blocks(a,base,dt);
+    if(!status) return status;
+    current=s.stage.cells.data();
+    status=restore(a,current);
+    if(!status) return status;
+  } else for(unsigned stage=0;stage<3;++stage) {
     const auto clock=gas_stage(stage,c.control.time_s,dt);
     auto status=derivative(a,clock,stage);
     if(!status) return status;

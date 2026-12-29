@@ -11,7 +11,8 @@ namespace hundun {
 
 namespace detail { class GasExchange; struct GasTransport; class GasReaction; class GasSource; }
 
-enum class GasScheme { hlle, hllc, muscl, sharp, teno };
+// pressure_correction is executed only by the conformal block driver.
+enum class GasScheme { hlle, hllc, muscl, sharp, teno, pressure_correction };
 enum class GasBoundary { extrapolate, periodic };
 enum class GasWallFlux { mirror, riemann, thermal };
 enum class GasWallLaw { resolved, algebraic, equilibrium };
@@ -171,6 +172,8 @@ struct GasStepReport {
   double dt{}, peak_cfl{};
   unsigned pressure_iterations{}, pressure_updates{};
   double pressure_error{};   // maximum EOS defect relative to initial pressure
+  double predictor_error{};  // change in midpoint velocity / local sound speed
+  double continuity_kg_s{};  // maximum local integrated mass defect in block projection
   std::size_t limiting_cell{};
   unsigned halvings{};
   // Counts include rejected trials. Boundary integrals are accepted-step only.

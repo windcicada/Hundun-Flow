@@ -291,7 +291,7 @@ void read_run(Value root,Setup& s) {
 
 void gas_models(Value root,Setup& s) {
   auto& m=s.gas;
-  m.reactor=s.pressure_based ? GasModels::Reactor::finite_rate_mean :
+  m.reactor=s.enthalpy_state() ? GasModels::Reactor::finite_rate_mean :
                               GasModels::Reactor::constant_volume;
   if(auto* c=yyjson_obj_get(root,"chemistry")) {
     require(only_keys(c,{"model","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&

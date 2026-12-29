@@ -21,7 +21,7 @@
 
 ## 给两种求解器接入同一个物理模型
 
-[工程燃烧输入](combustor.md)用 [Setup](../src/io_combustor_detail.hpp) 保存网格、材料、流股、热状态和边界。`start` 和 `prepare` 使用相同的[解析过程](../src/io_combustor.cpp)。[压力基](../src/io_pressure_case.cpp)和[密度基](../src/io_density_case.cpp)的配置写出器各自把物理量变为原生求解所需的字段。更换可用机理和配比只改输入。为求解器增加物理模型时，先确定材料、单位和需要的状态，再决定在哪一阶段采样和应用。
+[工程燃烧输入](combustor.md)用 [Setup](../src/io_combustor_detail.hpp) 保存网格、材料、流股、热状态和边界。`start` 和 `prepare` 使用相同的[解析过程](../src/io_combustor.cpp)。[压力基](../src/io_pressure_case.cpp)和[密度基](../src/io_density_case.cpp)的配置写出器按热力学状态选择所需字段。共点分区的两条路径都用总能配置，共用网格、物理模块、时间提交与输出。压力基在输运子步独立[求解压力修正](../src/flow_block_pressure.cpp)，密度基调用全速域面通量。更换可用机理和配比只改输入。为求解器增加物理模型时，先确定材料、单位和需要的状态，再决定在哪一阶段采样和应用。
 
 气相模型由 [gas_models](../src/io_combustor.cpp) 在读入时选定一次。反应器约束、积分精度、输运物性、组分扩散和湍流参数保存在 [GasModels](../src/io_combustor_detail.hpp) 中。两端的原生配置与[材料清单和启动日志](../src/app_prepare.cpp)读取同一份选择。新增物理选项时在这里处理默认值和旧输入，分别在两端适配离散所需的参数。例如组分采用混合物平均扩散时，压力基隐式矩阵的参考施密特数只用于迭代，不能作为物理扩散参数写回清单。
 

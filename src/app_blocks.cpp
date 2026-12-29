@@ -102,8 +102,9 @@ Status describe(const GasRun& a,ProfileTotals* initial) {
                    static_cast<unsigned long long>(q.active),q.peak,total[0],total[1]);
   }
   if(a.rank) return {};
-  std::fprintf(stdout,"GAS mesh=decomp ranks=%d wet=%llu order=1 wall_flux=thermal\n",
-               a.size,static_cast<unsigned long long>(wet));
+  std::fprintf(stdout,"GAS mesh=decomp ranks=%d wet=%llu order=1 wall_flux=%s\n",
+               a.size,static_cast<unsigned long long>(wet),
+               a.input.control.scheme==GasScheme::pressure_correction?"pressure":"thermal");
   for(std::size_t i=0;i<s.ports.totals.size();++i) {
     const auto& t=s.ports.totals[i];
     std::fprintf(stdout,"GAS zone=%s wet=%llu active=%llu area_m2=%.17g reference_kg_s=%.17g\n",
@@ -159,6 +160,10 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
     return {};
   });
   if(!status) return status;
+  if(a.input.control.scheme==GasScheme::pressure_correction) {
+    status=allocate_projection(a);
+    if(!status) return status;
+  }
   status=describe(a,initial);
   if(!status) return status;
   if(!options.restart_directory.empty()) {

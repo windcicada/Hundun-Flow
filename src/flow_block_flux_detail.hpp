@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "bc_characteristic_detail.hpp"
+#include "flow_block_face_detail.hpp"
+#include "supersonic_blocks_detail.hpp"
+
+namespace hundun::detail::metric {
+
+// Cell pressure is absolute. The two velocity traces differ by the
+// pressure impulse of the previous trial, not by a second pressure force.
+struct Predictor {
+  Real3 free{},mid{};
+};
+
+struct ProjectionFlux {
+  GasFlux gas;
+  PressureResponse response;
+  double pressure{},speed{};  // Pa, m/s (advective + physical sound)
+
+  void carry(Real3 n,double mass,Real3 velocity,double h0,Span<const double> y) noexcept {
+    gas.mass=mass;
+    gas.momentum={mass*velocity.x+pressure*n.x,mass*velocity.y+pressure*n.y,
+                  mass*velocity.z+pressure*n.z};
+    gas.energy=mass*h0;
+    for(std::size_t k=0;k<y.size;++k) gas.species.data[k]=mass*y.data[k];
+  }
+};
+
+struct ProjectionFaces {
+  const BlockRun& s;
+  const std::vector<Zone>& zones;
+  const double* p;
+  const Real3* gradient;
+  const Predictor* velocity;
+  const PressureSlopes& slopes;
+  double tau;
+
+  Sample boundary(const Panel& v) const noexcept {
+    const int z=s.ports.slot[v.q];
+    if(z>=0 && zones[z].port.kind==GasPortKind::pressure_outlet)
+      return {false,zones[z].port.pressure_pa};
+    return {true,0.};
+  }
+
+  double normal(const Panel& v) const noexcept {
+    return split(s.mesh.grid,v,p,gradient,[&](const Panel& f){return boundary(f);}).integral();
+  }
+
+  // Correct the interpolated pressure at a skew face. The normal
+  // derivative above and this pressure traction have different units.
+  double trace(const Panel& v,double t) const noexcept {
+    const auto& b=s.mesh.grid;
+    const auto x=difference(v.face.centre,b.centre[v.p]);
+    const auto& g=gradient[v.p];
+    if(!b.wet[v.q]) return p[v.p]+dot(g,x);
+    const auto d=difference(b.centre[v.q],b.centre[v.p]);
+    const Real3 skew{x.x-t*d.x,x.y-t*d.y,x.z-t*d.z};
+    return p[v.p]+t*(p[v.q]-p[v.p])+dot(g,skew)+
+           t*dot(difference(gradient[v.q],g),skew);
+  }
+
+  bool interior(const Panel& f,Real3 n,double area,ProjectionFlux& out) const noexcept {
+    const auto& b=s.mesh.grid;
+    const double t=weight(b,f);
+    const auto& l=s.face[f.p];
+    const auto& r=s.face[f.q];
+    if(!(t>=0. && t<=1.)) return false;
+    const double rho=(1.-t)*l.density+t*r.density;
+    const double forecast=(1.-t)*dot(velocity[f.p].free,n)+t*dot(velocity[f.q].free,n);
+    const double un=forecast-tau*normal(f)/(area*rho);
+    const int donor=un>=0.?f.p:f.q;
+    const auto& q=s.face[donor];
+    const double chi=1./(q.sound_speed*q.sound_speed);
+    // Midpoint density predictor along the donor isentrope. Only the
+    // conservative update below determines the new inventory.
+    const double advected=q.density+.5*chi*(p[donor]-q.pressure_pa);
+    if(!(advected>0.)) return false;
+    out.pressure=trace(f,t);
+    out.carry(n,advected*un,q.velocity,q.energy_density/q.density+out.pressure/advected,
+              q.fractions);
+    out.response=slopes.response(b,f,p,tau*advected/rho,chi*un*area);
+    out.speed=std::abs(un)+std::max(l.sound_speed,r.sound_speed);
+    return out.pressure>0.;
+  }
+
+  bool exterior(const Panel& f,Real3 n,double area,ProjectionFlux& out) const noexcept {
+    const auto& q=s.face[f.p];
+    const int z=s.ports.slot[f.q];
+    out.speed=q.sound_speed+std::abs(dot(q.velocity,n));
+    if(z<0) {
+      out.pressure=trace(f,0.);
+      out.carry(n,0.,{},0.,q.fractions);
+      return out.pressure>0.;
+    }
+    const auto port=s.ports.condition(zones[z],z,n);
+    const auto& u=velocity[f.p];
+    if(port.kind==GasPortKind::mass_flux_inlet) {
+      auto cell=q;
+      cell.pressure_pa=p[f.p];
+      GasFace inlet;
+      if(!point::normal_mass_inlet(port,cell,-dot(port.direction,n),dot(u.mid,n),inlet))
+        return false;
+      out.pressure=inlet.pressure_pa;
+      out.speed=std::max(out.speed,inlet.sound_speed+std::abs(dot(inlet.velocity,n)));
+      out.carry(n,-port.mass_flux_kg_m2_s,inlet.velocity,
+                (inlet.energy_density+inlet.pressure_pa)/inlet.density,inlet.fractions);
+      return true;
+    }
+    if(port.kind!=GasPortKind::pressure_outlet) return false;
+    // Static pressure controls the face. The pressure projection sets
+    // normal speed even if the exterior reference gas is at rest.
+    out.pressure=port.pressure_pa;
+    const double un=dot(u.free,n)-tau*normal(f)/(area*q.density);
+    const auto& donor=un>=0.?q:port.reference;
+    const double rho=donor.density*out.pressure/donor.pressure_pa;
+    if(!(rho>0. && std::abs(un)<donor.sound_speed)) return false;
+    const auto v=donor.velocity;
+    const double change=un-dot(v,n);
+    const Real3 flow{v.x+change*n.x,v.y+change*n.y,v.z+change*n.z};
+    const double h=(donor.energy_density+donor.pressure_pa)/donor.density-.5*dot(v,v);
+    out.carry(n,rho*un,flow,h+.5*dot(flow,flow),donor.fractions);
+    out.response=pressure_end(f.face,tau*rho/q.density,true);
+    out.speed=std::max(out.speed,std::abs(un)+donor.sound_speed);
+    return true;
+  }
+};
+
+}  // namespace hundun::detail::metric

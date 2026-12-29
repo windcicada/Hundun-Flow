@@ -646,7 +646,8 @@ int main(int argc, char* argv[]) {
       }
       if (status && rank == 0 && plan.mode == SolverMode::supersonic) {
         std::cout << "COMPLETED steps=" << report.accepted_steps
-                  << " solver_mode=supersonic time=" << std::setprecision(17)
+                  << (report.block_pressure?" solver_mode=pressure time=":" solver_mode=supersonic time=")
+                  << std::setprecision(17)
                   << report.final_time << '\n';
       } else if (status && rank == 0 && plan.mode == SolverMode::coast) {
         std::cout << "COMPLETED steps=" << report.accepted_steps

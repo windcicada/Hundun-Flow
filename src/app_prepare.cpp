@@ -27,20 +27,20 @@ void output_map(std::ostream& out,const Setup& s) {
   }
   out<<R"(},"visit":{"pressure_pa":"Pressure","temperature_k":"Temperature",)"
      <<R"("density_kg_m3":"Density","velocity_m_s":"Velocity",)"
-     <<(s.pressure_based?R"("enthalpy_j_kg":"Enthalpy","gauge_pa":"PressureGauge",)":
+     <<(s.enthalpy_state()?R"("enthalpy_j_kg":"Enthalpy","gauge_pa":"PressureGauge",)":
                           R"("total_energy_j_m3":"TotalEnergyDensity",)")
      <<R"("mass_fractions":{)";
   std::set<std::string> used{"Density","Velocity","Pressure","Temperature","vtkGhostType"};
-  if(s.pressure_based) used.insert({"Enthalpy","PressureGauge"});
+  if(s.enthalpy_state()) used.insert({"Enthalpy","PressureGauge"});
   if(s.blocks || !s.marker_digest.empty()) used.insert(s.hierarchy.block_cells?"FluidFraction":"FluidMask");
   for(std::size_t j=0;j<s.names.size();++j) {
     const auto& name=s.names[j];
     out<<(j?",":"")<<quote(name)<<':';
-    if(s.pressure_based && j+1==s.names.size()) {
+    if(s.enthalpy_state() && j+1==s.names.size()) {
       out<<"null";
       continue;
     }
-    const auto key=visit_field_name(s.pressure_based?name:gas_species_field(name));
+    const auto key=visit_field_name(s.enthalpy_state()?name:gas_species_field(name));
     if(!used.insert(key).second)
       throw std::invalid_argument("ambiguous VisIt field "+key+" for species "+name);
     out<<quote(key);
@@ -60,6 +60,7 @@ void write_common(const Setup& s,const Path& staging) {
   if(s.gas.reacting()) chemistry_controls(meta,s.gas.integration);
   else meta<<"null";
   if(s.teno()) meta<<R"(,"density":{"scheme":"teno","solver":"supersonic"})";
+  if(s.block_pressure()) meta<<R"(,"pressure":{"scheme":"pressure_correction"})";
   meta<<R"(,"species_diffusion":{"model":)";
   meta<<quote(s.gas.diffusion_name());
   if(s.gas.fixed_schmidt())
@@ -295,7 +296,7 @@ void write_common(const Setup& s,const Path& staging) {
      <<R"(,"output_interval":)"<<s.output_interval;
   if(!s.field.digest.empty()) run<<R"(,"initial_field":)"<<quote(s.field.digest);
   if(s.diagnostics_interval) run<<R"(,"diagnostics_interval":)"<<s.diagnostics_interval;
-  if(s.pressure_based) {
+  if(s.enthalpy_state()) {
     const auto& q=s.initial;
     run<<R"(,"initial_state":[)"<<q.pressure<<','<<q.temperature<<','<<q.velocity.x
        <<','<<q.velocity.y<<','<<q.velocity.z;
@@ -345,7 +346,7 @@ Status prepare_case(const std::filesystem::path& input,
     const auto s=combustor::read_setup(input,stage,solver);
     combustor::write_common(s,stage);
     Status status;
-    if(s.pressure_based) {
+    if(s.enthalpy_state()) {
       combustor::write_pressure(s,stage);
       ValidatedModel model;
       status=CaseCompiler::load_and_compile(MPI_COMM_SELF,stage,model);
@@ -362,8 +363,8 @@ Status prepare_case(const std::filesystem::path& input,
     std::printf("PREPARED solver=%s phase=%s species=%zu closure=%s transport=%s\n",
                 s.pressure_based?"pressure":"density",s.phase.c_str(),s.names.size(),
                 s.closure.c_str(),s.gas.transport.c_str());
-    if(s.blocks) std::printf("GRID type=grid_vv ranks=%zu geometry=on_start scheme=hllc\n",
-                            s.blocks->files.vertices.size());
+    if(s.blocks) std::printf("GRID type=grid_vv ranks=%zu geometry=on_start scheme=%s\n",
+                            s.blocks->files.vertices.size(),s.block_pressure()?"pressure_correction":"hllc");
     if(s.teno()) std::printf("DENSITY scheme=teno solver=supersonic flux=acoustic_split\n");
     const auto& gas=s.gas;
     std::printf("CHEMISTRY model=%s",gas.reactor_name());

@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "flow_block_flux_detail.hpp"
+#include "io_output_detail.hpp"
+#include "supersonic_stage_detail.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace hundun::detail {
+namespace {
+constexpr Status reject{StatusCode::rejected_step,883U};
+constexpr Status communication{StatusCode::mpi_failure,883U};
+
+double length(Real3 u) { return std::sqrt(metric::dot(u,u)); }
+}  // namespace
+
+// All trial state is member-owned. The solver, halo topology and Krylov
+// vectors live as long as the grid. A rejected time step cannot update
+// the accepted conserved fields, boundary ledger or chemistry sources.
+struct BlockProjection {
+  metric::BlockLinear matrix;
+  metric::PressureSlopes slopes;
+  std::vector<metric::BlockRow> rows;
+  std::vector<double> p,rhs,increment,y;
+  std::vector<Real3> grad,load;
+  std::vector<metric::Predictor> velocity;
+  metric::Workspace work;
+
+  explicit BlockProjection(MPI_Comm comm,const BlockRun& s,std::size_t ns)
+    :matrix(comm,s.mesh.grid,s.mesh.join,s.wet),rows(s.wet.size()),p(s.face.size()),
+     rhs(rows.size()),increment(rows.size()),y(ns),grad(p.size()),load(rows.size()),
+     velocity(p.size()) {}
+
+  bool assemble(GasRun& a,double dt);
+  Status trial(GasRun& a,const GasConserved* base,double dt,double& defect);
+};
+
+Status allocate_projection(GasRun& a) {
+  return output_collective_stage(a.comm,[&]() -> Status {
+    a.blocks->projection=std::make_shared<BlockProjection>(a.comm,*a.blocks,a.input.names.size()-1);
+    return {};
+  });
+}
+
+bool BlockProjection::assemble(GasRun& a,double dt) {
+  auto& s=*a.blocks;
+  const auto& b=s.mesh.grid;
+  const auto& join=s.mesh.join;
+  const auto& zones=a.input.blocks->zones;
+  auto& step=a.step;
+  const auto w=step.boundary_change.size();
+  step.ports.assign(a.input.grid.port_count,{});
+  step.port_exchange.clear();
+  std::fill(rows.begin(),rows.end(),metric::BlockRow{});
+  std::fill(load.begin(),load.end(),Real3{});
+  std::fill(s.rates.begin(),s.rates.end(),0.);
+  std::fill(s.signals.begin(),s.signals.end(),metric::Signal{});
+  auto* tr=a.input.grid.transport;
+  if(tr) tr->stage={};
+
+  const metric::ProjectionFaces model{s,zones,p.data(),grad.data(),velocity.data(),slopes,.5*dt};
+  if(!metric::gradients(a.comm,b,join,work,p.data(),grad.data(),
+                        [&](const metric::Panel& f){return model.boundary(f);})) return false;
+  slopes.exchange(a.comm,b,join,work,p.data());
+  metric::halos(a.comm,b,join,3,work,[&](int i,double* v) {
+    const auto u=velocity[i].free;
+    v[0]=u.x; v[1]=u.y; v[2]=u.z;
+  },[&](int i,const double* v){velocity[i].free={v[0],v[1],v[2]};});
+
+  std::uint64_t shared{};
+  auto flux=[&](const metric::Panel& f,double* r) {
+    const auto area=f.face.area;
+    const double size=length(area);
+    const Real3 n{area.x/size,area.y/size,area.z/size};
+    const auto& left=s.face[f.p];
+    metric::ProjectionFlux out{};
+    auto& v=out.gas;
+    v.species={r+5,w-5};
+    double diffusion{};
+    if(b.wet[f.q]) {
+      if(!model.interior(f,n,size,out)) return false;
+      if(b.site[f.q]==metric::Site::partition) ++shared;
+      if(tr) {
+        if(tr->track_energy) tr->power(size,left,s.face[f.q],n,0,v);
+        if(!s.slopes.interior(s,a.input.gas,*tr,f,v,diffusion)) return false;
+      }
+    } else {
+      const int z=s.ports.slot[f.q];
+      if(!model.exterior(f,n,size,out)) return false;
+      if(tr && z<0 && !s.slopes.wall(s,*tr,f,n,v,diffusion)) return false;
+      if(tr && tr->track_energy) tr->power(size,left,left,n,1,v);
+      block_inward(step,6+(z<0?zones.size():std::size_t(z)),v,size,1.);
+    }
+    r[0]=size*v.mass;
+    r[1]=size*v.momentum.x;
+    r[2]=size*v.momentum.y;
+    r[3]=size*v.momentum.z;
+    r[4]=size*v.energy;
+    for(std::size_t k=5;k<w;++k) r[k]*=size;
+    r[w]=out.response.owner;
+    r[w+1]=out.response.neighbor;
+    r[w+2]=out.pressure*area.x;
+    r[w+3]=out.pressure*area.y;
+    r[w+4]=out.pressure*area.z;
+    r[w+5]=size*out.speed;
+    r[w+6]=diffusion;
+    for(std::size_t k=0;k<w+7;++k) if(!std::isfinite(r[k])) return false;
+    return r[w+5]>0. && diffusion>=0.;
+  };
+  auto add=[&](int cell,int side,double sign,const double* r) {
+    const auto i=s.slot[cell];
+    auto* rates=s.rates.data()+w*i;
+    for(std::size_t k=0;k<w;++k) rates[k]-=sign*r[k];
+    metric::add_pressure(rows[i],side,sign,{r[w],r[w+1]});
+    load[i].x+=sign*r[w+2];
+    load[i].y+=sign*r[w+3];
+    load[i].z+=sign*r[w+4];
+    s.signals[i].add(side,r[w+5]);
+    s.signals[i].diffusion+=r[w+6];
+  };
+  if(!metric::sweep(a.comm,b,join,int(w+7),work,flux,add)) return false;
+  step.shared_faces=shared;
+  return true;
+}
+
+// Reintegrate from the SAME base on every sweep. Pressure changes the
+// mass flux, the face traction and total energy, never the cell state by
+// an extra post-solve overwrite. The Jacobian is only a preconditioner
+// for the nonlinear EOS and velocity fixed point.
+Status BlockProjection::trial(GasRun& a,const GasConserved* base,double dt,double& defect) {
+  auto& s=*a.blocks;
+  auto& step=a.step;
+  auto& d=step.diffusion;
+  const auto w=step.boundary_change.size();
+  const auto& b=s.mesh.grid;
+  double peak[4]{};
+  step.diffusion={};
+  for(std::size_t i=0;i<rows.size();++i) {
+    const int j=s.wet[i];
+    const auto& start=s.face[j];
+    const double inv=1./a.volumes[i];
+    const double wave=s.signals[i].rate(a.volumes[i]);
+    const double diffusion=s.signals[i].diffusion*inv;
+    if(wave+diffusion>d.wave_rate+d.diffusion_rate) {
+      d.wave_rate=wave;
+      d.diffusion_rate=diffusion;
+      const int x=j%b.stride[1]-1,y0=(j/b.stride[1])%(b.n[1]+2)-1,z=j/b.stride[2]-1;
+      d.cell=x+b.n[0]*(y0+b.n[1]*z);
+      d.stage=1;
+    }
+    peak[2]=std::max(peak[2],dt*(wave+diffusion));
+    auto* rate=s.rates.data()+i*w;
+    for(std::size_t k=0;k<w;++k) rate[k]*=inv;
+    auto& trial=s.stage.cells[i];
+    update_gas(base[i],base[i],rate,{0.,dt,1.,1.},trial);
+    GasRecovery q;
+    q.primitive.fractions={y.data(),y.size()};
+    if(!a.input.gas.recover(trial,q,start.temperature_k)) {
+      ++step.failed_cells;
+      peak[0]=std::numeric_limits<double>::infinity();
+      break;
+    }
+    const double defect_kg_s=a.volumes[i]*((trial.density-base[i].density)/dt-rate[0]);
+    peak[3]=std::max(peak[3],std::abs(defect_kg_s));
+    const double delta=q.primitive.pressure_pa-p[j];
+    const double storage=a.volumes[i]/(dt*start.sound_speed*start.sound_speed);
+    rows[i].diagonal+=storage;
+    rhs[i]=delta*storage;
+    peak[0]=std::max(peak[0],std::abs(delta)/start.pressure_pa);
+
+    // Remove precisely this sweep's pressure force from midpoint
+    // momentum. Only the face projection applies it to the volume flux.
+    auto& v=velocity[j];
+    const auto m=trial.momentum_density;
+    const auto n=base[i].momentum_density;
+    const double r=1./(trial.density+base[i].density);
+    const Real3 mid{r*(m.x+n.x),r*(m.y+n.y),r*(m.z+n.z)};
+    const double k=dt*inv*r;
+    const Real3 free{mid.x+k*load[i].x,mid.y+k*load[i].y,mid.z+k*load[i].z};
+    if(!metric::finite(free) || !metric::finite(mid)) {
+      peak[1]=std::numeric_limits<double>::infinity();
+      break;
+    }
+    const double change=std::max(length(metric::difference(v.mid,mid)),
+                                  length(metric::difference(v.free,free)));
+    peak[1]=std::max(peak[1],change/start.sound_speed);
+    v={free,mid};
+  }
+  if(MPI_Allreduce(MPI_IN_PLACE,peak,4,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
+    return communication;
+  step.pressure_error=peak[0];
+  step.predictor_error=peak[1];
+  step.continuity_kg_s=peak[3];
+  step.peak_cfl=std::max(step.peak_cfl,peak[2]);
+  defect=std::max(peak[0],peak[1]);
+  return std::isfinite(defect) && step.peak_cfl<=1.?Status{}:reject;
+}
+
+Status project_blocks(GasRun& a,const GasConserved* from,double dt) {
+  auto& s=*a.blocks;
+  auto& q=*s.projection;
+  auto& step=a.step;
+  for(int j:s.wet) {
+    q.p[j]=s.face[j].pressure_pa;
+    q.velocity[j]={s.face[j].velocity,s.face[j].velocity};
+  }
+  constexpr double tolerance=2.e-12;
+  for(int pass=0;pass<16;++pass) {
+    ++step.pressure_updates;
+    if(!q.assemble(a,dt)) return reject;
+    double defect{};
+    const auto status=q.trial(a,from,dt,defect);
+    if(!status) return status;
+    if(defect<=tolerance) {
+      if(auto* tr=a.input.grid.transport) tr->integrate(dt,step.diffusion);
+      return {};
+    }
+    if(step.pressure_error<=tolerance) continue;
+    std::fill(q.increment.begin(),q.increment.end(),0.);
+    const auto report=q.matrix.solve(q.rows,q.rhs,q.increment,{1.e-30,1.e-9,80,4,0});
+    step.pressure_iterations+=report.iterations;
+    if(!report.status) return report.status.code==StatusCode::mpi_failure?communication:reject;
+    if(!report.true_residual_criterion_valid ||
+       !(report.final_true_residual<=report.true_residual_limit)) return reject;
+    int ok=1;
+    for(std::size_t i=0;i<s.wet.size();++i) {
+      auto& p=q.p[s.wet[i]];
+      p+=q.increment[i];
+      if(!(p>0. && std::isfinite(p))) ok=0;
+    }
+    if(MPI_Allreduce(MPI_IN_PLACE,&ok,1,MPI_INT,MPI_MIN,a.comm)!=MPI_SUCCESS) return communication;
+    if(!ok) return reject;
+  }
+  return reject;
+}
+
+}  // namespace hundun::detail

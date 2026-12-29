@@ -132,7 +132,8 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","transport","turbulence",
                                   "chemistry","blocks","initial","boundaries"}) ||
      !yyjson_obj_get(root,"chemistry") || c.phase.empty() ||
-     !c.control.all_speed || c.control.scheme!=GasScheme::hllc) return false;
+     !(c.control.scheme==GasScheme::pressure_correction ||
+       (c.control.all_speed && c.control.scheme==GasScheme::hllc))) return false;
   auto plan=std::make_shared<BlockPlan>();
   if(!files(yyjson_obj_get(root,"blocks"),dir,plan->files)) return false;
   if(!initial(yyjson_obj_get(root,"initial"),dir,c,*plan)) return false;
@@ -155,6 +156,8 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
     if(z.name.empty() || z.name=="walls" || !names.insert(z.name).second || !yyjson_is_arr(ids) ||
        !yyjson_arr_size(ids) || !yyjson_is_uint(layers) || yyjson_get_uint(layers)<1 ||
        yyjson_get_uint(layers)>2 || !port(item,c,z)) return false;
+    if(c.control.scheme==GasScheme::pressure_correction &&
+       z.port.kind==GasPortKind::characteristic) return false;
     z.layers=int(yyjson_get_uint(layers));
     std::size_t j{},m{};
     Value id{};

@@ -326,6 +326,18 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
       if(!output_write_file(path,log.str(),true,&report.io_failure))
         return {StatusCode::io_failure,868U};
     }
+    if(diagnostics && report.block_pressure && a.step.dt>0.) {
+      const auto path=options.run_directory/"pressure.csv";
+      std::ostringstream out;
+      if(!std::filesystem::exists(path))
+        out<<"step,time_s,dt_s,updates,bicgstab_iterations,eos_relative,velocity_over_sound,"
+             "max_cell_continuity_kg_s\n";
+      out<<report.accepted_steps<<','<<std::setprecision(17)<<report.final_time<<','
+         <<a.step.dt<<','<<a.step.pressure_updates<<','<<a.step.pressure_iterations<<','
+         <<a.step.pressure_error<<','<<a.step.predictor_error<<','<<a.step.continuity_kg_s<<'\n';
+      if(!output_write_file(path,out.str(),true,&report.io_failure))
+        return {StatusCode::io_failure,868U};
+    }
     if(diagnostics && counts[5]) {
       const auto tail=options.run_directory/"wall_tail.csv";
       std::ostringstream out;

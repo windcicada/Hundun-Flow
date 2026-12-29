@@ -96,9 +96,9 @@ void zones(Value obj,Setup& s) {
 }  // namespace
 
 void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
-  check(!s.pressure_based && only_keys(root,{"units","solver","mechanism","chemistry","mesh",
+  check(only_keys(root,{"units","solver","mechanism","chemistry","mesh",
         "streams","initial","initial_profile","initial_field","boundaries","transport","turbulence","run"}),
-        "fixed partitioned grids require density gas controls");
+        "invalid fixed partitioned gas controls");
   s.density_scheme="hllc";
   auto* obj=yyjson_obj_get(root,"mesh");
   const bool surface=yyjson_obj_get(obj,"stl_z_mm");
@@ -108,6 +108,10 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   auto& f=s.blocks.emplace().files;
   if(auto* v=yyjson_obj_get(root,"initial_profile")) s.profile=profile_settings(v,s);
   zones(yyjson_obj_get(root,"boundaries"),s);
+  if(s.block_pressure())
+    for(const auto& z:s.blocks->zones)
+      check(z.kind!=Port::inlet || z.state.supply.has_value(),
+            "pressure correction on decomp grids requires metered gas inlets");
   auto link=[&](const Path& path) {
     // Keep logical symlink paths. Moving the complete parent directory
     // with its sources preserves the relative references.

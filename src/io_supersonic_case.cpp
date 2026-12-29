@@ -248,11 +248,15 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
      !gas_keys(root,{"solver","units","scheme","time_integrator","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
                  "turbulence","velocity_file","solids","fluid_marker","wall_zones","inlet_faces","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
-     (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed") || string_value(root,"units")!="SI" ||
+     (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed" &&
+      string_value(root,"solver")!="pressure") || string_value(root,"units")!="SI" ||
      !finite_real(yyjson_obj_get(root,"cfl"),c.control.cfl) ||
      !(c.control.cfl>0. && c.control.cfl<=1.)) return kCase;
   const auto scheme=string_value(root,"scheme");
-  if(scheme=="hlle") c.control.scheme=GasScheme::hlle;
+  if(string_value(root,"solver")=="pressure") {
+    if(scheme!="pressure_correction" || !yyjson_obj_get(root,"blocks")) return kCase;
+    c.control.scheme=GasScheme::pressure_correction;
+  } else if(scheme=="hlle") c.control.scheme=GasScheme::hlle;
   else if(scheme=="hllc") c.control.scheme=GasScheme::hllc;
   else if(scheme=="muscl") c.control.scheme=GasScheme::muscl;
   else if(scheme=="sharp") c.control.scheme=GasScheme::sharp;

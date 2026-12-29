@@ -204,7 +204,7 @@ python3 tests/integration/combustor_jet.py /path/to/hundun jet-work /path/to/h2o
 
 相对、绝对容限均须大于 0 且小于 1，默认为 `1e-9` 和 `1e-15`。单次化学积分允许的最大内部步数为正整数，默认 5000。`material.json` 的 `chemistry_solver` 记录所用值。保留默认值可沿用原生配置文件和已兼容的重启动设置。
 
-此处控制气相反应器的积分误差。压力基按本身的焓和压力约束推进，密度基在 Strang 分裂的两个定容反应半步使用这些参数。化学内部步长由积分器选择。物理步长仍由 `run.max_dt` 和流动方程的稳定性条件控制。
+此处控制气相反应器的积分误差。直角压力基采用焓和压力约束。密度基及共点分区压力基在 Strang 分裂的两个定容反应半步使用这些参数。化学内部步长由积分器选择。物理步长仍由 `run.max_dt` 和流动方程的稳定性条件控制。
 
 ## 更换网格、燃料与机理
 
@@ -250,7 +250,7 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 
 ### 将分区标记用于气相推进
 
-在工程输入中选 `solver="density"`。无黏流显式指定 `transport={"model":"inviscid"}`。初始场和流股语法沿用本章前文。以下片段中 `feed` 与 `ambient` 应在 `streams` 中定义。用自己的区号替换示例整数。
+分区网格可选 `solver="density"` 或 `solver="pressure"`。两者共用机理、湿格、计量口、全局速度坐标和总能状态。无黏流显式指定 `transport={"model":"inviscid"}`。初始场和流股语法沿用本章前文。以下片段中 `feed` 与 `ambient` 应在 `streams` 中定义。用自己的区号替换示例整数。
 
 ```json
 {
@@ -271,13 +271,17 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 没有浸入体时，用 `"all_fluid":true` 替换 `stl_z_mm`。物理区名和整数标签必须唯一。`-100` 是分区连接，`walls` 汇总剩余外壁和内部流固面。默认 `layers=1`，仅要求相邻单元为气体。若设为 2，沿逻辑方向再向内检查一层。不满足条件的面按壁面处理。层数是选择条件，不改变入口与压力出口的物理方程。
 
 - 给定质量流量时，程序按所选面元在全部分区上的实际面积分摊一次。`normal` 逐面取向内单位法向。指定全局三分量方向时，每张面都须有向内分量。
-- 给定外部气体状态时，入口 `state` 用 `stream`、`temperature_k`、`pressure_pa`、`velocity_m_s`。初始静止的室内气体与来流状态通过特征边界耦合。启动日志中 `reference_kg_s` 由外态折算，实际供量查 `ports.csv`。打开诊断后，`port_exchange.csv` 记录面积积分及 RK 加权的向内质量、全局动量、总能和组分通量，包含壁面载荷。核算全域动量时只计一次。
-- 可在根对象设置下文的 `initial_profile`。与直角网格共用流股、几何和配气公式，按各区流体格心求温度和组分。在本例的 `grid_vv` 网格上，只有密度基入口可用。初始化日志 `GAS profile` 给出全域覆盖格数、峰值权重、初始质量与总能。热区未覆盖任何湿格会停止。可用[热区跨分区的例子](../tests/integration/combustor_block_diffusion.py)生成算例，参数 `hot` 和 `hot-joined` 对应双区与单区，另给输出目录、带输运数据的甲烷机理和相名。
+- 密度基还支持给定外部气体状态。入口 `state` 用 `stream`、`temperature_k`、`pressure_pa`、`velocity_m_s`。初始静止的室内气体与来流状态通过特征边界耦合。启动日志中 `reference_kg_s` 由外态折算，实际供量查 `ports.csv`。打开诊断后，`port_exchange.csv` 记录面积积分及 RK 加权的向内质量、全局动量、总能和组分通量，包含壁面载荷。核算全域动量时只计一次。
+- 可在根对象设置下文的 `initial_profile`。与直角网格共用流股、几何和配气公式，按各区流体格心求温度和组分。初始化日志 `GAS profile` 给出全域覆盖格数、峰值权重、初始质量与总能。热区未覆盖任何湿格会停止。可用[热区跨分区的例子](../tests/integration/combustor_block_diffusion.py)生成算例，参数 `hot` 和 `hot-joined` 对应双区与单区，另给输出目录、带输运数据的甲烷机理和相名。
 - 分子输运与直角网格共用 `transport`。例如 `{"model":"mixture","species_diffusion":"mixture_averaged","turbulent_schmidt":0.7}` 用实际机理输运数据、摩尔分数与压力梯度。统一 Sc 时改用 `"species_diffusion":"constant_schmidt"` 并给正数 `molecular_schmidt`。未选 LES 时 `turbulent_schmidt` 不产生涡扩散。两种选择都计入组分扩散携带的焓。
 - `boundaries.remainder` 可取 `"slip"`，也可在分子输运开启时设为 `{"type":"no_slip"}`（静止绝热）或 `{"type":"no_slip","temperature_k":950}`（静止定温，单位 K）。它适用于所有未被有效开口占据的外壁和内部流固面。定温应在机理温区内。壁面不催化，无组分和质量交换。静止壁功为零。壁面导热进入气体时为正，查 `transport.csv` 的 `heat_W`。它已包含在 `port_exchange.csv` 的 `walls` 行和总能账内。
 - 在 `mixture` 输运的基础上，可按前文的 `turbulence` 输入选用解析壁 LES。例如 `{"model":"vreman","turbulent_prandtl":0.85}` 使用本格三个方向的对面中心差，WALE 和 Smagorinsky 使用原积分体积的立方根。梯度和涡黏度同时跨区交换。壁面采用分子输运，开口无额外涡扩散。开启诊断后可查 `kinetic.csv`，其中动能的离散余项与 `balance.csv` 中的总能余差有不同含义。
 - 非正交面采用物理坐标下的三维梯度校正。流流面由一个所有者计算一次总通量。滑移壁保留法向应力，热流和所有组分通量为零。开口沿用气动通量，不另加外部扩散。每一级分别核对波速与扩散速率之和。`transport.csv` 记录限制格的分区号和分区内从零开始的坐标，`max_hJ_W_m2` 是组分焓通量绝对值的峰值。
-- `chemistry.model` 支持 `none` 和 `finite_rate`。后者在输运前后分别作一次定容反应半步。单元体积用于质量、能量、释热与组分统计。气相内面采用一阶全速域 HLLC 和原有后备通量，时间推进用 SSP-RK3。此入口限 CPU、固定共点分区和单气相，原有直角网格的 AMR、喷雾与高阶选项分别按各自入口使用。
+- `chemistry.model` 支持 `none` 和 `finite_rate`。后者在输运前后分别作一次定容反应半步。单元体积用于质量、能量、释热与组分统计。密度基气相内面采用一阶全速域 HLLC 和原有后备通量，时间推进用 SSP-RK3。此入口限 CPU、固定共点分区和单气相，原有直角网格的 AMR、喷雾与高阶选项分别按各自入口使用。
+
+分区压力基采用 `pressure_correction`，适合亚声速气相。面质量流量由无压中点速度和含非正交项的法向压力梯度计算。按同一面质量流量输运上风组分、动量和总焓，压力力沿实际法向。迭代过程中从同一步首回代全部守恒量。压力增量由 BiCGStab 求解。状态方程的相对压力偏差、中点速度和无压速度变化与声速之比均不超过 2×10⁻¹² 才接受。压力方程的线性残差单独检查。当前保留真实声速和扩散限步。
+
+计量入口按静温、组分、方向和规定流量求相容压力。定压口会随校正流量换向。回流时，外态提供温度、组分和切向速度，法向速度由实际质量流量和面密度求得。静止外态仍允许回流。开启诊断后，分区压力基的 `pressure.csv` 记录外迭代和线性迭代次数、接受时的压力和速度误差、逐格质量余差最大值（kg/s）。`residual.csv` 的密度变化率包含真实膨胀。端口标记 `pressure_step` 表示接受的整步面通量。无反应物种记录用 `pressure_transport`，有反应用 `strang_cv`。原生总能配置仍写 `supersonic.json`，可在 `material.json` 和启动输出中查看方法。该入口与直角压力基的焓方程及其存档分开。
 
 ```sh
 hundun prepare chamber.json --output case-blocks
@@ -290,7 +294,7 @@ mpiexec -n "$ranks" hundun run case-blocks --restart run-blocks/Restart/s1 \
 
 建例后，检查工具核对机理、外部网格与 STL 的内容摘要，列出入口区号、流股与规定供量。实际湿格、通流面积和初始库存由 MPI 启动时计算。复算同一步时使用相同 `--max-dt`。保留工程输入所引用的 `Decomp` 和 STL 相对位置。准备目录只记录外部几何的路径与内容摘要，启动会校验。每个分区对应一个进程。`HUNDUN_BLOCK_TOTAL_ENERGY` 以原分区顺序存流体单元，恢复要求网格、气固顺序、配置和分区数不变。既有 COAST 重启动仍由其原入口读取。
 
-`Visit/solution.visit` 的二进制结构网格用原顶点坐标，`CELL_DATA` 为格均量。积分先选 `FluidMask=1`，乘 `CellVolume`（m³）。固体上写零占位。此处 `transport.csv` 的 `rank` 与零基 `i,j,k` 共同标识限步位置，`screen` 的 `shared` 按已访问的共享流流面累计。可用[两分区斜通道](../tests/integration/combustor_blocks.py)复现等压贯通流，核对不等面积开口和物理坐标系中的压力载荷。
+`Visit/solution.visit` 的二进制结构网格用原顶点坐标，`CELL_DATA` 为格均量。积分先选 `FluidMask=1`，乘 `CellVolume`（m³）。固体上写零占位。此处 `transport.csv` 的 `rank` 与零基 `i,j,k` 共同标识限步位置，`screen` 的 `shared` 按已访问的共享流流面累计。可用[两分区斜通道](../tests/integration/combustor_blocks.py)复现等压贯通流。[斜射与回流对照](../tests/integration/combustor_block_pressure.py)使用相同的网格和机理。对两份输入均选 `--solver pressure`，保留两个时间步的端口诊断，按 `check 贯通输出目录 斜射输出目录` 核对切向动量、动能和回流组分。
 
 ### 从共点分区的气相检查点开始新计算
 

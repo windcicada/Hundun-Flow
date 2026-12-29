@@ -91,6 +91,7 @@
 | 蒸发 `spray.evaporation=thick_exchange` | 省略时为 `abramzon_sirignano`。[喷雾设置](../src/spray_state.cpp)校验传输数据。[气膜物性](../src/spray_film_bridge.cpp)和液体性质供[厚膜交换](../src/evap_transfer.cpp)使用 | 运行摘要查 `evaporation`。单滴质量、温度随试算更新，气相交换只乘一次液滴代表数。核对蒸气组分质量、动量、绝对焓与液相变化 |
 | 湍流 `turbulence.model=vreman` | [共用登记](../src/turb_model_detail.hpp)与[涡黏性实现](../src/turb_vreman.cpp)用于两条 CPU 路线。[统一入口](combustor.md#选择亚格子模型)还支持 WALE 和 Smagorinsky。Vreman 用速度梯度和三个方向滤波宽度求运动黏度，单位 m²/s。[默认系数](../include/physics.hpp)为 0.07。JSON 中的 `turbulence.coefficient` 仅用于 Smagorinsky | 检查秩一剪切的零黏度和各向异性梯度响应。COAST 的[边界初始化](../src/bc_coast.cpp)给出 `2.5 × cs0²`，按[原例实现](../src/turb_vreman_detail.hpp)刷新动力黏度，须核对密度换算和速度时层 |
 | 离散 `schemes.species=tvd2` | [通用面对流](../src/discrete_diffusion.cpp)及[浸入边界修正](../src/flow_ibm_equations.cpp)。COAST 由[独立开关](../src/discrete_tvd_detail.hpp)选择 | 比较有向面通量、供体界限和散度。流向或模板改变后重建供体选择 |
+| 共点分区 `solver=pressure` | [分区压力增量](../src/flow_block_pressure.cpp)调用[共享面响应](../src/flow_block_face_detail.hpp)和[湿格 BiCGStab](../src/linsys_block_detail.hpp)。与分区密度基共用总能、组分、扩散、LES、定容半步、端口和按体积计量的输出。 | [非零压力行](../tests/integration/block_pressure.cpp)、[斜射与回流](../tests/integration/combustor_block_pressure.py)。 |
 | 线性求解 `solver.pressure_linear.algorithm=bicgstab` | [压力调用](../src/flow_piso.cpp)进入[BiCGStab](../src/linsys_bicgstab.cpp)。[CN/BE](../src/flow_cn_pressure.cpp)另有直接调用。COAST 另用[输运解法](../src/linsys_bicgstab_detail.hpp)及[压力解法](../src/flow_projection_detail.hpp) | 查实际 `pressure_algorithm_used` 和终止原因，用原方程独立计算残差。预条件器与算法分开检查。矩阵数值改变时重建分解 |
 
 ## 改动后的检查

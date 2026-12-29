@@ -447,6 +447,7 @@ struct ApplicationRunReport {
   std::array<std::uint64_t, 9U> local_phase_nanoseconds{};
   IoFailureContext io_failure{};
   RestartWriteReport restart_output{};
+  bool block_pressure{};  // total-energy block run with pressure correction
 };
 
 class ApplicationService {

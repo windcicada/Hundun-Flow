@@ -34,6 +34,22 @@ struct GasBuffer {
 };
 
 struct BlockRun;
+struct BlockProjection;
+
+Status allocate_projection(GasRun& a);
+Status project_blocks(GasRun& a,const GasConserved* from,double dt);
+
+inline void block_inward(GasStepReport& step,std::size_t slot,const GasFlux& f,double area,double weight) {
+  const double scale=-area*weight;
+  step.ports[slot].add(area*weight,scale*f.mass);
+  auto* rate=step.port_exchange.row(slot);
+  rate[0]+=scale*f.mass;
+  rate[1]+=scale*f.momentum.x;
+  rate[2]+=scale*f.momentum.y;
+  rate[3]+=scale*f.momentum.z;
+  rate[4]+=scale*f.energy;
+  for(std::size_t k=0;k<f.species.size;++k) rate[k+5]+=scale*f.species.data[k];
+}
 
 struct BlockSlopes {
   // Local wet cells followed only by the wet neighbours of shared faces.
@@ -63,6 +79,7 @@ struct BlockRun {
   std::vector<metric::Signal> signals;
   metric::GasWork work;
   BlockSlopes slopes;
+  std::shared_ptr<BlockProjection> projection;
   GasBuffer stage,split;
   explicit BlockRun(metric::Mesh grid) : mesh(std::move(grid)) {}
 };
