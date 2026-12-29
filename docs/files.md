@@ -64,7 +64,7 @@
 | [`src/app_evidence_detail.cpp`](../src/app_evidence_detail.cpp) | 按实际速度或已提交面通量计算运行报告中的 CFL。 | [`runtime_committed_cfl`](../src/app_evidence_detail.cpp#L81)、[`runtime_advective_cfl`](../src/app_evidence_detail.cpp#L123) |
 | [`src/app_evidence_detail.hpp`](../src/app_evidence_detail.hpp) | 声明运行 CFL 的几种口径和证据行编码接口。 | [`runtime_committed_cfl`](../src/app_evidence_detail.hpp#L15)、[`runtime_encode_evidence_line`](../src/app_evidence_detail.hpp#L28) |
 | [`src/app_failure_report.cpp`](../src/app_failure_report.cpp) | 将数值故障与步末提交错误分别写入故障报告。 | [`write_numerical_failure`](../src/app_failure_report.cpp#L36)、[`write_step_completion_failure`](../src/app_failure_report.cpp#L11) |
-| [`src/app_prepare.cpp`](../src/app_prepare.cpp) | 准备独立算例目录，写出物理配置和运行控制，并调用原生读入校验。 | [`prepare_case`](../src/app_prepare.cpp#L257) |
+| [`src/app_prepare.cpp`](../src/app_prepare.cpp) | 准备独立算例目录，写出物理配置和运行控制，并调用原生读入校验。 | [`prepare_case`](../src/app_prepare.cpp#L266) |
 | [`src/app_init_gas_detail.hpp`](../src/app_init_gas_detail.hpp) | 冷启动时按区域求气相状态，并按网格所有权和周期性填充各时层。 | [`InitialBoxes`](../src/app_init_gas_detail.hpp#L78) |
 | [`src/app_gas.cpp`](../src/app_gas.cpp) | 准备气相库并广播机理标识，分别供恒压绝热反应器和定温定密度批次使用。 | [`run_gas`](../src/app_gas.cpp#L316)、[`load_rates`](../src/app_gas.cpp#L247) |
 | [`src/app_identity.cpp`](../src/app_identity.cpp) | 收集构建来源并计算运行程序及输入资料的身份摘要。 | [`runtime_candidate_identity`](../src/app_identity.cpp#L401)、[`runtime_sha256_fingerprint`](../src/app_identity.cpp#L369) |
@@ -600,13 +600,13 @@
 | --- | --- | --- |
 | [`src/io_case_material.cpp`](../src/io_case_material.cpp) | 直接从已指定的机理导入物性或读取常规热物性表。 | [`read_case_material`](../src/io_case_material.cpp#L14) |
 | [`src/io_combustor.cpp`](../src/io_combustor.cpp) | 按机理和单位绑定流股、初态、面角色和网格尺寸。 | [`read_setup`](../src/io_combustor.cpp#L505) |
-| [`src/io_combustor_detail.hpp`](../src/io_combustor_detail.hpp) | 统一新建燃烧算例的物理输入。 | [`struct Setup`](../src/io_combustor_detail.hpp#L147) |
+| [`src/io_combustor_detail.hpp`](../src/io_combustor_detail.hpp) | 统一新建燃烧算例的物理输入。 | [`struct Setup`](../src/io_combustor_detail.hpp#L161) |
 | [`src/io_deck_detail.hpp`](../src/io_deck_detail.hpp) | 用可往返精度写出坐标和质量分数。 | [`fractions`](../src/io_deck_detail.hpp#L64) |
 | [`src/io_density_case.cpp`](../src/io_density_case.cpp) | 将通用输入转换为守恒变量所需的初态与特征边界。 | [`write_density`](../src/io_density_case.cpp#L26) |
-| [`src/io_pressure_case.cpp`](../src/io_pressure_case.cpp) | 按相同流股和网格准备压力基开域算例及反应源。 | [`write_pressure`](../src/io_pressure_case.cpp#L94) |
+| [`src/io_pressure_case.cpp`](../src/io_pressure_case.cpp) | 按相同流股和网格准备压力基开域算例及反应源。 | [`write_pressure`](../src/io_pressure_case.cpp#L97) |
 | [`src/io_visit_detail.hpp`](../src/io_visit_detail.hpp) | 统一 VisIt 字段名及组分清单映射，原生写出和建例时共用。 | [`visit_field_name`](../src/io_visit_detail.hpp#L16) |
 | [`src/evap_heat_detail.hpp`](../src/evap_heat_detail.hpp) | 计算蒸气与液体的比焓差及其温度导数。 | [`PhaseHeat`](../src/evap_heat_detail.hpp#L10) |
-| [`src/io_spray_input.cpp`](../src/io_spray_input.cpp) | 从机理、液体性质和参考潜热生成两种算法共用的液体文件。 | [`prepare_spray`](../src/io_spray_input.cpp#L105) |
+| [`src/io_spray_input.cpp`](../src/io_spray_input.cpp) | 从机理、液体性质和参考潜热生成两种算法共用的液体文件。 | [`prepare_spray`](../src/io_spray_input.cpp#L109) |
 | [`src/spray_feed_detail.hpp`](../src/spray_feed_detail.hpp) | 把喷射几何和实际质量流量转换为液滴包参数。 | [`make_injector`](../src/spray_feed_detail.hpp#L12) |
 | [`src/io_spray_rows_detail.hpp`](../src/io_spray_rows_detail.hpp) | 将已接受的喷射器计数和液滴状态按相同列写入分区文件。 | [`SprayTables`](../src/io_spray_rows_detail.hpp#L14) |
 | [`src/spray_cell.cpp`](../src/spray_cell.cpp) | 把已恢复的单元载气状态交给共用气膜模型和液滴积分器。 | [`advance_cell_film`](../src/spray_cell.cpp#L58) |
@@ -620,7 +620,7 @@
 | [`src/io_exchange_detail.hpp`](../src/io_exchange_detail.hpp) | 汇总接受步气相物种输运、相间交换和化学增量，统一质量单位和时层。 | [`write_species_step`](../src/io_exchange_detail.hpp#L24) |
 | [`src/thermo_diffusion_detail.hpp`](../src/thermo_diffusion_detail.hpp) | 按施密特数或机理给出组分扩散，统一质量分数插值、摩尔梯度、压扩散和质量修正。 | [`schmidt_coefficient`](../src/thermo_diffusion_detail.hpp#L18) |
 | [`src/io_case_inputs.cpp`](../src/io_case_inputs.cpp) | 生成与核对两种求解器的物理输入记录，并在输出前写入运行目录。 | [`check_case_inputs`](../src/io_case_inputs.cpp#L78) |
-| [`src/io_mixture.cpp`](../src/io_mixture.cpp) | 按机理元素组成、燃料和氧化剂端点及给定当量比配气。 | [`prepare_mixtures`](../src/io_mixture.cpp#L55) |
+| [`src/io_mixture.cpp`](../src/io_mixture.cpp) | 按机理元素组成、燃料和氧化剂端点及给定当量比配气。 | [`prepare_mixtures`](../src/io_mixture.cpp#L78) |
 | [`src/chem_stoich_detail.hpp`](../src/chem_stoich_detail.hpp) | 按同一 C/H/O 约定给出单位质量的氧原子需求量。 | [`oxygen_demand`](../src/chem_stoich_detail.hpp#L11) |
 | [`src/io_initial_field.cpp`](../src/io_initial_field.cpp) | 核对逐单元气相初值的网格、物种、状态文件和来源。 | [`prepare_initial_field`](../src/io_initial_field.cpp#L16) |
 | [`src/io_gas_field_detail.hpp`](../src/io_gas_field_detail.hpp) | 按分区读取新算例的气相状态并核对密度和总能，供两种离散分别组装。 | [`read_gas_field`](../src/io_gas_field_detail.hpp#L51) |

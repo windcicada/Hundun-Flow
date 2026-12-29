@@ -209,12 +209,21 @@ void write_common(const Setup& s,const Path& staging) {
   }
   if(s.spray) {
     const auto& liquid=*s.spray;
+    if(s.gas.reacting()) {
+      meta<<R"(,"reaction_fuels":[)";
+      for(std::size_t k=0;k<s.fuels.species.size();++k)
+        meta<<(k?",":"")<<quote(s.fuels.species[k]);
+      meta<<']';
+    }
     meta<<R"(,"spray":{"vapor":)"<<quote(liquid.vapor)
         <<R"(,"evaporation":)"<<quote(liquid.evaporation)
         <<R"(,"liquid_fingerprint":)"<<liquid.plan.liquid_fingerprint
         <<R"(,"reference_k":)"<<liquid.reference_k
         <<R"(,"liquid_enthalpy_j_kg":)"<<liquid.liquid_enthalpy
-        <<R"(,"injectors":)"<<liquid.plan.injectors.size()<<'}';
+        <<R"(,"injectors":)"<<liquid.plan.injectors.size();
+    if(s.gas.reacting())
+      meta<<R"(,"combustible":)"<<(liquid.combustible?"true":"false");
+    meta<<'}';
   }
   meta<<"}\n";
   meta.close();

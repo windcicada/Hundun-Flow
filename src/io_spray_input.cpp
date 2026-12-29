@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "io_deck_detail.hpp"
 #include "app_spray_detail.hpp"
+#include "chem_stoich_detail.hpp"
 #include "data_case_hash_detail.hpp"
 #include "io_case_json_detail.hpp"
 #include "spray_properties_detail.hpp"
@@ -39,6 +40,9 @@ void material(Value v,const Setup& s,SprayInput& input,
   check(found!=names.end(),"vapor missing from gas phase");
   const auto index=std::size_t(found-names.begin());
   const auto weight=id.molecular_weights_kg_per_kmol.at(index);
+  // Use the mechanism slot and the same CHO convention as the native fuel map.
+  check(id.element_counts.size()==names.size()*id.element_names.size(),"missing gas atom counts");
+  input.combustible=oxygen_demand(id,index)>0.;
   auto* range=yyjson_obj_get(v,"temperature_range_k");
   double lo{},hi{};
   const double ref=input.reference_k=property(v,"reference_k");

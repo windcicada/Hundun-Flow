@@ -90,9 +90,23 @@ struct Hierarchy {
   Int3 lower{},upper{};
 };
 
+// Physical fuel sources are resolved once, before either native deck is written.
+// A vapor component has no inlet index and adds no mass flow at a boundary.
+struct FuelSources {
+  struct Inlet {
+    std::string stream;
+    unsigned face{};
+    std::size_t patch{};  // One based. Zero selects the background face.
+  };
+  std::vector<Inlet> inlets;
+  std::vector<std::string> species;
+  bool separate_vapor{};
+};
+
 struct SprayInput {
   SpraySpec plan;
   std::string vapor;
+  bool combustible{};
   std::string evaporation{"abramzon_sirignano"};
   double liquid_enthalpy{}, reference_k{};
   double max_cfl{0.5};
@@ -147,6 +161,7 @@ struct GasModels {
 struct Setup {
   bool pressure_based{};
   GasModels gas;
+  FuelSources fuels;
   std::string phase, digest, closure;
   ThermophysicalSpec thermo;
   std::vector<std::string> names;
@@ -182,6 +197,7 @@ struct Setup {
 
 using Path=std::filesystem::path;
 void prepare_initial_field(yyjson_val*,const Path&,const Path&,Setup&);
+void prepare_fuels(Setup& s);
 void prepare_mixtures(Setup& s,const portable::GasIdentity& gas);
 void prepare_inlets(const CartesianMeshSpec& mesh,Setup& setup,
                     std::string_view fluid={});

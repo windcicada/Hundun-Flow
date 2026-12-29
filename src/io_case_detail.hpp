@@ -15,7 +15,7 @@ namespace fs = std::filesystem;
 
 inline constexpr std::size_t kMaxJsonDepth = 32U;
 
-inline constexpr std::size_t kMaxFuelStreams = 256U + 6U;
+inline constexpr std::size_t kMaxFuelStreams = 256U + 6U + 1U; // inlet patches, sides, evaporating feed
 
 inline constexpr std::size_t kMaxStableNameBytes = 255U;
 

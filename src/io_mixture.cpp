@@ -52,6 +52,29 @@ double demand(const Setup& s,const std::string& key,bool fuel) {
 
 }  // namespace
 
+void prepare_fuels(Setup& s) {
+  if (!s.gas.reacting()) return;
+  auto& sources = s.fuels;
+  const auto add = [&](const State& state, unsigned face, std::size_t patch) {
+    const auto& active = s.streams.at(state.stream).combustibles;
+    if (active.empty()) return;
+    sources.inlets.push_back({state.stream, face, patch});
+    sources.species.insert(sources.species.end(), active.begin(), active.end());
+  };
+  for (unsigned i=0; i<s.faces.size(); ++i)
+    if (s.faces[i].kind==Port::inlet) add(s.faces[i].state,i,0);
+  for (std::size_t i=0; i<s.patches.size(); ++i)
+    add(s.patches[i].state,s.patches[i].face,i+1);
+  auto& species = sources.species;
+  if (s.spray && s.spray->combustible &&
+      std::find(species.begin(),species.end(),s.spray->vapor)==species.end()) {
+    sources.separate_vapor = true;
+    species.push_back(s.spray->vapor);
+  }
+  std::sort(species.begin(),species.end());
+  species.erase(std::unique(species.begin(),species.end()),species.end());
+}
+
 void prepare_mixtures(Setup& s,const portable::GasIdentity& gas) {
   if(s.premixes.empty()) return;
   s.oxygen_demand=oxygen_weights(s,gas);

@@ -143,6 +143,8 @@ CPU 的 `supersonic.json` 可在 `amr` 内增加 `"pdf":{"fields":4,"model":"iem
 
 ## 同一气膜的两种气相耦合
 
+[物理来源登记](../src/io_mixture.cpp)在准备原生算例前收集背景入口、窗口及液体蒸发对应的可燃物种。蒸气按[机理物种名和需氧量](../src/io_spray_input.cpp)核对。[压力基](../src/io_pressure_case.cpp)保留入口绑定，另外声明未由气体流股覆盖的可燃蒸气。[气相组分收支](../tools/combustor_balance.py)从实际组分净反应量统计消耗，同名同物种只求和一次。气膜传质与化学增量分列。
+
 [通用喷射器](combustor.md#单组分液体和喷射器)按机理名称、液体参考焓、质量流量和完整液滴包计数建立初态。两类固定网格都由 `ProductParcelAdvance` 提供轨迹和载气插值。新增碰壁响应或液膜传递模型时只修改共用事件和气膜服务。密度基[相间交换](../src/supersonic_drops.cpp)按气相守恒量回填，压力基按源项回填。AMR 由 [FilmCell](../src/spray_cell.cpp) 绑定最细出发格的压力、比焓、速度和机理序质量分数。两者共用 [FilmEnvironmentBridge](../src/spray_film_bridge.cpp)、[FixedAsParcelIntervalProvider](../src/spray_events.cpp) 和 `integrate_parcel_events`。增添传递闭合时，应在气膜及液滴积分层实现，并为两端分别校验热力学约束、载气采样和能量回写。密度基液滴总能差含热化学焓和动能，不能再扣一次汽化潜热。原生网格的检查点和边界离散仍由各方法保存。通用入口只支持单组分、无破碎喷雾。
 
 ## 直角层级上的单组分点喷雾

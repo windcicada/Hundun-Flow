@@ -67,12 +67,11 @@ void reaction(std::ostream& out,const Setup& s) {
      <<R"(,"chemistry_solver":)";
   chemistry_controls(out,s.gas.integration);
   bool first=true;
-  const auto source=[&](const State& q,unsigned face,std::size_t patch) {
-    const auto& stream=s.streams.at(q.stream);
-    if(stream.combustibles.empty()) return;
+  for(const auto& inlet:s.fuels.inlets) {
+    const auto& stream=s.streams.at(inlet.stream);
     out<<(first?R"(,"fuels":[)":",")<<R"({"basis":"mass")";
-    if(patch) out<<R"(,"patch":)"<<patch;
-    else out<<R"(,"face":)"<<quote(faces[face]);
+    if(inlet.patch) out<<R"(,"patch":)"<<inlet.patch;
+    else out<<R"(,"face":)"<<quote(faces[inlet.face]);
     out<<R"(,"minimum_kmol_per_kg":0,"combustibles":[)";
     first=false;
     for(std::size_t k=0;k<stream.combustibles.size();++k)
@@ -80,11 +79,15 @@ void reaction(std::ostream& out,const Setup& s) {
     out<<R"(],"composition":)";
     fractions(out,s,stream);
     out<<'}';
-  };
-  for(unsigned i=0;i<s.faces.size();++i)
-    if(s.faces[i].kind==Port::inlet) source(s.faces[i].state,i,0);
-  for(std::size_t i=0;i<s.patches.size();++i)
-    source(s.patches[i].state,s.patches[i].face,i+1);
+  }
+  if(s.fuels.separate_vapor) {
+    // Declaration only. The accepted droplet exchange supplies all vapor.
+    const auto vapor=quote(s.spray->vapor);
+    out<<(first?R"(,"fuels":[)":",")
+       <<R"({"basis":"mass","minimum_kmol_per_kg":0,"combustibles":[)"<<vapor
+       <<R"(],"composition":{)"<<vapor<<":1}}";
+    first=false;
+  }
   if(!first) out<<']';
   out<<'}';
 }

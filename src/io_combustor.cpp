@@ -593,6 +593,7 @@ Setup read_setup(const Path& input,const Path& staging) {
   if(h.block_cells)
     for(const auto& p:s.patches)
       require(!p.state.supply || !p.state.supply->swirl,"solid_body direction requires a fixed grid");
+  prepare_fuels(s);
   startup(s,gas);
   if (auto* v=yyjson_obj_get(root,"initial_field"))
     prepare_initial_field(v,input.parent_path(),staging,s);

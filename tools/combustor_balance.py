@@ -133,6 +133,18 @@ def exchange(run, meta, final, initial=None):
         vapor = meta["spray"]["vapor"]
         result["vapor"] = dict(species=vapor, transfer_kg=species[vapor]["phase_kg"],
                                 net_consumption_kg=-reaction[vapor])
+        if "reaction_fuels" in meta:
+            # A vapor may already be in one or more inlet streams. Phase
+            # transfer changes its inventory but is not chemical production.
+            expected = set(fuels)
+            if meta["spray"]["combustible"]:
+                expected.add(vapor)
+            active = meta["reaction_fuels"]
+            if sorted(expected) != active or not expected.issubset(reaction):
+                raise ValueError("fuel sources do not match the prepared material")
+            kg = -math.fsum(reaction[k] for k in active)
+            result["reaction_fuels"] = dict(species=active, net_consumption_kg=kg,
+                                             mean_net_consumption_kg_s=kg/duration)
     return result
 
 
