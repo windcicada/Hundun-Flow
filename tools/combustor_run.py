@@ -38,8 +38,12 @@ def commands(args):
     if not isinstance(doc, dict) or not isinstance(doc.get("mesh"), dict):
         raise ValueError("expected a combustor setup with a mesh object")
     selection = ["--solver", args.solver] if args.solver else []
-    external = "file" in doc["mesh"]
-    if external:
+    blocks = "blocks_file" in doc["mesh"]
+    external = blocks or "file" in doc["mesh"]
+    if blocks:
+        yield [sys.executable, "-B", Path(__file__).with_name("combustor_grid.py"),
+               source, "--output", target, "--prepare", "--hundun", args.hundun, *selection]
+    elif external:
         # The adapter stages geometry and runs the same executable's
         # prepare command. No solver rank reads the original VTK file.
         yield [sys.executable, "-B", Path(__file__).with_name("combustor_mesh.py"),
@@ -63,7 +67,7 @@ def commands(args):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("input", type=Path, help="SI setup JSON, with native coordinates or mesh.file")
+    cli.add_argument("input", type=Path, help="SI setup JSON, with native coordinates, mesh.file or mesh.blocks_file")
     cli.add_argument("--case", required=True, type=Path, help="new directory for the prepared case")
     cli.add_argument("--solver", choices=("pressure", "density"), help="select the method at preparation")
     cli.add_argument("--hundun", default="hundun", help="same executable for preparation and launch")

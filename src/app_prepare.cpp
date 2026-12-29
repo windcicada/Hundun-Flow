@@ -403,6 +403,8 @@ Status prepare_case(const std::filesystem::path& input,
       for(auto* filename:{"case.json","supersonic.json","run.json","material.json",
                           "thermophysics.d","mechanism.yaml","axes.dat","liquid.asset","fluid.d","initial.gas","case_inputs.json"})
         fs::remove(stage/filename,ignored);
+      // Only a fresh stage created above can contain a bundled grid.
+      fs::remove_all(stage/"Decomp",ignored);
       fs::remove(stage,ignored);
     }
     return invalid;

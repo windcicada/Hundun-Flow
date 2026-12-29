@@ -2,6 +2,8 @@
 """Import conformal VTK structured volumes without Cartesian resampling.
 
 Build a reusable Decomp directory for mesh.decomp and mesh.cell_masks.
+Optional internal_faces maps logical sides to signed CELL_DATA names
+on the fluid cell. Use this directory for mesh.internal_faces as well.
 All connections are explicit. Coordinates must agree before conversion
 to the native single precision and MPI subsequently verifies the faces.
 """
@@ -10,6 +12,7 @@ from collections import Counter
 import json
 import math
 from pathlib import Path
+import subprocess
 import tempfile
 
 import numpy as np
@@ -59,6 +62,40 @@ def markers(grid, shape, faces):
             raise ValueError("-100 is reserved for declared interfaces")
         tags.append(field)
     return tags
+
+
+def write_internal(path, grid, wet, tags, fields):
+    """Emit sparse owned (i, j, k, side, marker) records without halo offsets."""
+    counts = Counter()
+    with path.open("x", encoding="ascii", newline="\n") as out:
+        for side, key in enumerate(SIDES):
+            if key not in fields:
+                continue
+            name = fields[key]
+            values = cell_values(grid, wet.shape, name)
+            if values.dtype.kind != "i":
+                raise ValueError(f"{name}: use a signed integer CELL_DATA array")
+            pos = np.nonzero(values)
+            ids = values[pos]
+            if not ids.size:
+                continue
+            if np.any(ids == -100) or np.any(wet[pos] == 0):
+                raise ValueError(f"{name}: internal markers require a fluid owner and forbid -100")
+            axis, high = divmod(side, 2)
+            edge = pos[axis] == (wet.shape[axis]-1 if high else 0)
+            # take_panel marked only the declared windows. MPI verifies
+            # that the cell across the join is solid after exchanging masks.
+            panel = tuple(p[edge] for d, p in enumerate(pos) if d != axis)
+            if np.any(tags[side][panel] != -100):
+                raise ValueError(f"{name}: internal marker on an exterior {key} face")
+            neighbour = [p[~edge] for p in pos]
+            neighbour[axis] += 1 if high else -1
+            if np.any(wet[tuple(neighbour)]):
+                raise ValueError(f"{name}: internal marker points to a fluid cell on {key}")
+            np.savetxt(out, np.column_stack((*pos, np.full(ids.size, side), ids)), fmt="%d")
+            counts.update(map(int, ids))
+    return dict(internal_sha256=digest(path), internal_faces=sum(counts.values()),
+                internal_markers=dict(counts))
 
 
 def metric(xyz):
@@ -142,6 +179,9 @@ def convert_block(source, spec, rank, scale, entry, endpoints, dest):
     tags = markers(grid, shape, sides)
     for pair, end, endpoint in endpoints:
         pair[end] = take_panel(rank, endpoint, xyz, tags)
+    internal = {}
+    if "internal_faces" in spec:
+        internal = write_internal(dest / f"internal.{rank:03d}", grid, wet, tags, spec["internal_faces"])
     vertices = dest / f"grid_vv.{rank:03d}"
     mask = dest / f"fluid.{rank:03d}"
     write_volume(vertices, rank, native, tags)
@@ -154,12 +194,13 @@ def convert_block(source, spec, rank, scale, entry, endpoints, dest):
     return dict(rank=rank, cells=shape, fluid=int(wet.sum()), markers=dict(by_zone),
                 input_sha256=digest(path), vertices_sha256=digest(vertices), fluid_sha256=digest(mask),
                 source_extent=extent.tolist(), max_component_error_m=error,
-                min_center_jacobian_m3=original, stored_min_center_jacobian_m3=stored)
+                min_center_jacobian_m3=original, stored_min_center_jacobian_m3=stored, **internal)
 
 
 def convert(source, dest):
     spec = json.loads(source.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
-    keys = {"length_unit", "blocks", "interfaces", "faces", "fluid_field", "all_fluid", "max_error_m"}
+    keys = {"length_unit", "blocks", "interfaces", "faces", "fluid_field", "all_fluid",
+            "internal_faces", "max_error_m"}
     if (not isinstance(spec, dict) or set(spec) - keys or not isinstance(spec.get("blocks"), list)
             or not isinstance(spec.get("faces", {}), dict) or not 1 <= len(spec["blocks"]) <= 1000):
         raise ValueError("expected length_unit, 1..1000 blocks, a fluid policy and optional interfaces")
@@ -167,6 +208,11 @@ def convert(source, dest):
             spec.get("all_fluid") is True or
             (isinstance(spec.get("fluid_field"), str) and spec["fluid_field"])):
         raise ValueError("choose a fluid_field name or explicit all_fluid=true")
+    if "internal_faces" in spec:
+        fields = spec["internal_faces"]
+        if ("fluid_field" not in spec or not isinstance(fields, dict) or set(fields) - set(SIDES)
+                or any(not isinstance(v, str) or not v for v in fields.values())):
+            raise ValueError("internal_faces needs fluid_field and logical sides mapped to CELL_DATA names")
     scale = unit_scale(spec["length_unit"])
     limit = spec.get("max_error_m")
     if limit is not None and (type(limit) not in (int, float) or not math.isfinite(limit) or limit < 0):
@@ -200,17 +246,46 @@ def convert(source, dest):
                   file_sha256=digest(source), target="grid_vv", coordinate_type="float32",
                   max_component_error_m=error, updates=records,
                   paired_faces=sum(b["markers"].get(-100, 0) for b in blocks)//2)
+    if "internal_faces" in spec:
+        result["internal_faces"] = sum(b["internal_faces"] for b in blocks)
     with (dest / "source_blocks.json").open("x", encoding="utf-8") as out:
         json.dump(result, out, indent=2, allow_nan=False)
         out.write("\n")
     return result
 
 
+def adapt(source, stage):
+    """Use native preparation for all physical choices, including solver overrides."""
+    setup = json.loads(source.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+    mesh = setup.get("mesh") if isinstance(setup, dict) else None
+    if not isinstance(mesh, dict) or set(mesh) != {"blocks_file"}:
+        raise ValueError("use a single mesh.blocks_file for structured volumes")
+    manifest = source.parent / mesh["blocks_file"]
+    info = convert(manifest.resolve(strict=True), stage)
+    setup["mesh"] = dict(decomp="grid", cell_masks="grid", copy_grid=True)
+    if "internal_faces" in info:
+        setup["mesh"]["internal_faces"] = "grid"
+    # Only these paths are resolved against the SI input location.
+    # Preserve run.output relative to the final prepared case.
+    for group, keys in [("mechanism", ("file",)), ("initial_field", ("case", "checkpoint"))]:
+        if group in setup:
+            for key in keys:
+                setup[group][key] = str((source.parent / setup[group][key]).resolve(strict=True))
+    path = stage.parent / "input.json"
+    path.write_text(json.dumps(setup, allow_nan=False), encoding="utf-8")
+    return path, info
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mesh", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--prepare", action="store_true", help="read an SI setup with mesh.blocks_file")
+    parser.add_argument("--hundun")
+    parser.add_argument("--solver", choices=("pressure", "density"))
     args = parser.parse_args()
+    if not args.prepare and (args.hundun or args.solver):
+        parser.error("use --prepare for executable and solver selection")
     target = args.output.absolute()
     try:
         if target.exists() or target.is_symlink():
@@ -218,13 +293,29 @@ def main():
         with tempfile.TemporaryDirectory(prefix=".blocks-", dir=target.parent) as folder:
             stage = Path(folder) / "grid"
             stage.mkdir()
-            info = convert(args.mesh.resolve(strict=True), stage)
-            if target.exists() or target.is_symlink():
-                raise ValueError("destination created during mesh conversion")
-            stage.rename(target)
+            source = args.mesh.resolve(strict=True)
+            if args.prepare:
+                plan, info = adapt(source, stage)
+                cmd = [args.hundun or "hundun", "prepare", plan, "--output", target]
+                if args.solver:
+                    cmd.extend(["--solver", args.solver])
+                status = subprocess.run(cmd).returncode
+                if status:
+                    raise SystemExit(status if status > 0 else 128-status)
+                (stage / "source_blocks.json").rename(target / "Decomp" / "source_blocks.json")
+            else:
+                info = convert(source, stage)
+                if target.exists() or target.is_symlink():
+                    raise ValueError("destination created during mesh conversion")
+                stage.rename(target)
         print("grid_vv partitions", len(info["blocks"]), "fluid", sum(b["fluid"] for b in info["blocks"]),
               "pairs", info["paired_faces"], "FP32 max coordinate change (m)", info["max_component_error_m"])
+        if args.prepare:
+            print("Prepared grid", target / "Decomp")
+            return
         print("Supply this directory for both mesh.decomp and mesh.cell_masks")
+        if "internal_faces" in info:
+            print("Also supply this directory for mesh.internal_faces, marked faces", info["internal_faces"])
     except (OSError, ValueError, TypeError, KeyError) as exc:
         parser.error(str(exc))
 

@@ -143,9 +143,9 @@ bool initial(Value obj,const std::filesystem::path& dir,GasCase& c,BlockPlan& pl
   return total<=1.+1.e-12;
 }
 
-bool same(const std::filesystem::path& file,const std::string& sha) {
+bool same(const std::filesystem::path& file,const std::string& sha,bool sparse=false) {
   RuntimeSha256Digest digest{};
-  return runtime_sha256_file(file,digest) && sha==digest.data();
+  return runtime_sha256_file(file,digest,sparse) && sha==digest.data();
 }
 
 }  // namespace
@@ -199,7 +199,7 @@ bool BlockPlan::matches(MPI_Comm comm) const {
   if(int(files.vertices.size())!=ranks) return false;
   int ok=same(files.grid(rank),files.vertices[rank]) &&
          (files.masks.empty() || same(block_mask(files.masks,rank),files.fluid[rank])) &&
-         (files.internal.empty() || same(block_faces(files.internal,rank),files.markers[rank])) && (rank ||
+         (files.internal.empty() || same(block_faces(files.internal,rank),files.markers[rank],true)) && (rank ||
          (same(files.decomp/"config",files.config) &&
           (files.surface.empty() || same(files.surface,files.stl))));
   MPI_Allreduce(MPI_IN_PLACE,&ok,1,MPI_INT,MPI_MIN,comm);

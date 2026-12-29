@@ -70,7 +70,7 @@
 | [`src/app_gas.cpp`](../src/app_gas.cpp) | 准备气相库并广播机理标识，分别供恒压绝热反应器和定温定密度批次使用。 | [`run_gas`](../src/app_gas.cpp#L316)、[`load_rates`](../src/app_gas.cpp#L247) |
 | [`src/app_identity.cpp`](../src/app_identity.cpp) | 收集构建来源并计算运行程序及输入资料的身份摘要。 | [`runtime_candidate_identity`](../src/app_identity.cpp#L401)、[`runtime_sha256_fingerprint`](../src/app_identity.cpp#L369) |
 | [`src/app_identity_build.hpp.in`](../src/app_identity_build.hpp.in) | 向配置阶段生成的标识头注入代码提交、源码树和构建清单信息。 | [`identity_source_commit`](../src/app_identity_build.hpp.in#L12)、[`identity_source_tree`](../src/app_identity_build.hpp.in#L14) |
-| [`src/app_identity_detail.hpp`](../src/app_identity_detail.hpp) | 声明运行身份核对和字节摘要工具。 | [`runtime_candidate_identity`](../src/app_identity_detail.hpp#L19)、[`runtime_sha256_bytes`](../src/app_identity_detail.hpp#L30) |
+| [`src/app_identity_detail.hpp`](../src/app_identity_detail.hpp) | 声明运行身份核对和字节摘要工具。 | [`runtime_candidate_identity`](../src/app_identity_detail.hpp#L19)、[`runtime_sha256_bytes`](../src/app_identity_detail.hpp#L32) |
 | [`src/app_import.cpp`](../src/app_import.cpp) | 导入 PDF 传输档，将组分与随机场映射到运行状态。 | [`import_pdf_transfer`](../src/app_import.cpp#L1026) |
 | [`src/app_import_detail.hpp`](../src/app_import_detail.hpp) | 声明 PDF 外部传输档导入时所需的计划和运行选项。 | [`import_pdf_transfer`](../src/app_import_detail.hpp#L8) |
 | [`src/app_init_driver.cpp`](../src/app_init_driver.cpp) | 创建和释放产品驱动，绑定长期工作区与并行资源。 | [`ProductDriver::create`](../src/app_init_driver.cpp#L34)、[`ProductDriver::release`](../src/app_init_driver.cpp#L30) |

@@ -47,9 +47,9 @@ std::string text(Value object,const char* key) {
   return std::string(*v);
 }
 
-std::string digest(const Path& file) {
+std::string digest(const Path& file,bool allow_empty=false) {
   RuntimeSha256Digest sha{};
-  check(runtime_sha256_file(file,sha),"cannot fingerprint "+file.string());
+  check(runtime_sha256_file(file,sha,allow_empty),"cannot fingerprint "+file.string());
   return sha.data();
 }
 
@@ -109,8 +109,10 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   auto* obj=yyjson_obj_get(root,"mesh");
   const bool surface=yyjson_obj_get(obj,"stl_z_mm");
   const bool masks=yyjson_obj_get(obj,"cell_masks");
+  auto* copy=yyjson_obj_get(obj,"copy_grid");
   check(surface ? object_has_exact_keys(obj,{"decomp","stl_z_mm"}) :
-        masks ? (yyjson_obj_get(obj,"decomp") && only_keys(obj,{"decomp","cell_masks","internal_faces"})) :
+        masks ? (only_keys(obj,{"decomp","cell_masks","internal_faces","copy_grid"}) &&
+                 (!copy || yyjson_is_bool(copy))) :
         (object_has_exact_keys(obj,{"decomp","all_fluid"}) && yyjson_is_true(yyjson_obj_get(obj,"all_fluid"))),
         "block mesh needs decomp and one of stl_z_mm, cell_masks or explicit all_fluid");
   auto& f=s.blocks.emplace().files;
@@ -143,10 +145,27 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
     seed.roundoff=digest(checkpoint/"roundoff");
   }
   f.decomp=dir/text(obj,"decomp");
-  const auto layout=read_coast_decomp(f.decomp);
-  f.config=digest(f.decomp/"config");
-  for(std::size_t i=0;i<layout.owned.size();++i) f.vertices.push_back(digest(f.grid(int(i))));
-  f.decomp=link(f.decomp);
+  // A one-shot VTK import owns a temporary grid. Stage only the named
+  // native dependencies, and fingerprint the bytes the solver will read.
+  const bool bundle=copy && yyjson_is_true(copy);
+  const auto stored=stage/"Decomp";
+  const auto source=f.decomp;
+  if(bundle) {
+    check(std::filesystem::create_directory(stored),"cannot stage the block grid");
+    std::filesystem::copy_file(source/"config",stored/"config");
+  }
+  const auto& grid=bundle ? stored : source;
+  const auto layout=read_coast_decomp(grid);
+  f.config=digest(grid/"config");
+  auto keep=[&](const Path& path,bool sparse=false) {
+    if(!bundle) return digest(path,sparse);
+    const auto target=stored/path.filename();
+    std::filesystem::copy_file(path,target);
+    return digest(target,sparse);
+  };
+  for(std::size_t i=0;i<layout.owned.size();++i)
+    f.vertices.push_back(keep(f.grid(int(i))));
+  f.decomp=link(grid);
   if(surface) {
     f.surface=dir/text(obj,"stl_z_mm");
     f.stl=digest(f.surface);
@@ -158,14 +177,14 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
       const auto& n=layout.owned[i];
       check(std::filesystem::file_size(path)==std::uintmax_t(n[0])*n[1]*n[2],
             "fluid mask must have one byte per owned cell");
-      f.fluid.push_back(digest(path));
+      f.fluid.push_back(keep(path));
     }
-    f.masks=link(f.masks);
+    f.masks=link(bundle ? stored : f.masks);
     if(yyjson_obj_get(obj,"internal_faces")) {
       f.internal=dir/text(obj,"internal_faces");
       for(std::size_t i=0;i<layout.owned.size();++i)
-        f.markers.push_back(digest(block_faces(f.internal,int(i))));
-      f.internal=link(f.internal);
+        f.markers.push_back(keep(block_faces(f.internal,int(i)),true));
+      f.internal=link(bundle ? stored : f.internal);
     }
   }
 }

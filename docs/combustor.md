@@ -269,6 +269,21 @@ mpiexec -n 3 hundun mesh-info Decomp --cell-masks Decomp
 
 在物理算例 JSON 内使用 `"mesh":{"decomp":"Decomp","cell_masks":"Decomp"}`。在 `boundaries.zones` 中将相应整数赋给流股和压力出口，余面按壁面条件处理。每个分区对应一个 MPI 进程。材料及物理边界由工程输入定义，转换工具只写几何、区域和连接。生成目录供本程序共点分区接口使用，不包含旧程序的重启动、速度历史或完整角区交换资料。
 
+### 直接从结构块清单启动
+
+在工程 JSON 中写 `"mesh":{"blocks_file":"mesh.json"}`。清单沿用上文格式，路径相对于工程输入，各 VTK 文件路径相对于清单。入口、点火区和机理仍在工程 JSON 中定义。给结构块内的导叶或挡板开孔时，在网格清单顶层同时提供 `fluid_field` 和 `internal_faces`。例如 `"internal_faces":{"k+":"VaneLow","k-":"VaneHigh","j+":"Jet"}` 指定每个体块内相应的有符号整型 `CELL_DATA`。值为 0 表示无标记，其他值按流体格指向固体的朝向选区。见下文的内部孔口。
+
+[一次启动脚本](../tools/combustor_run.py)在 MPI 外执行转换和准备。以下[双分区热态输入](../tests/integration/combustor_inner.py)使用 Cantera 的 `h2o2.yaml` 和 `ohmech` 相。以新的目录启动，切换压力基与密度基只需改 `--solver` 和输出位置。
+
+```sh
+python3 tests/integration/combustor_inner.py vane /path/to/h2o2.yaml
+python3 tools/combustor_run.py vane/input.json --hundun "$bin" --case vane/flow \
+    --solver pressure --ranks 2 --output "$PWD/vane/result" --trace-stages
+PYTHONPATH=tools python3 tests/integration/combustor_inner.py check-run vane/flow vane/result
+```
+
+准备后的 `flow/Decomp` 保存实际网格、气固标志、内孔清单和转换记录。原生重启动不再读取 VTK 输入。需要反复改工况时，直接将 `decomp`、`cell_masks` 和用到的 `internal_faces` 指向这一目录即可复用几何。手工给出这三个路径时默认沿用这些文件，也可以设置 `mesh.copy_grid=true` 将分区网格和标志复制到新的准备目录。这个选项要求逐格掩码。已有 `initial_field` 的输入仍需保留原始供体算例及检查点。启动前请留出转换件与准备副本的空间。
+
 可在源码根目录按下面的步骤复现开口与分区通量核对。将 `$gas` 设为包含 `gri30` 相的机理路径，将 `$bin` 设为已编译程序。第二份输入提高背压，并给出温度和组分不同的回流气体。切换到另一种算法时改 `--solver` 并使用新的输出目录。
 
 ```sh
