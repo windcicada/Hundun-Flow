@@ -168,11 +168,26 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   const auto cache=cached?levels[lev].projection.field.const_array(m):ax::Array4<const double>{};
   const auto same=cached && lev?levels[lev].support.const_array(m):ax::Array4<const int>{};
   const auto near=ax::grow(m.validbox(),1);
+  // The MUSCL face stencil reaches two cells along its own axis.
+  // A viscous flux or eddy limit needs gradients at the adjacent cell,
+  // hence at most one additional axial neighbour of that cell.
+  const auto& valid=m.validbox();
+  bool compact=cached && input.control.scheme==GasScheme::muscl && !input.amr.kapila &&
+               !multi_material && bounds.empty() && !input.amr.orifice.last;
+  for(const auto& port:grid.ports) if(port.wall_law!=GasWallLaw::resolved) compact=false;
+  gradient_cells.clear();
   const bool virtual_cells=input.amr.thermal_moment && lev && levels[lev].support.isDefined();
   const auto support=virtual_cells?levels[lev].support.const_array(m):ax::Array4<const int>{};
   const auto coarse=virtual_cells?levels[lev].parents.const_array(m):ax::Array4<const double>{};
   for(ax::BoxIterator it(region);it.ok();++it) {
     const auto i=view.offset(tuple(it()));
+    if(compact) {
+      int distance=0;
+      for(int d=0;d<3;++d)
+        distance+=std::max(0,std::max(valid.smallEnd(d)-it()[d],it()[d]-valid.bigEnd(d)));
+      if(distance>2) continue;
+      if(distance<=1 && input.grid.transport) gradient_cells.push_back(i);
+    }
     if(grid.labels.data) labels[i]=solid(lev,it())?1:0;
     if(input.amr.kapila) {
       if(!stream_state(data,it(),{ns?fractions.data()+ns*i:nullptr,ns},traces[i],streams[i]))
@@ -230,8 +245,10 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   grid.transport=tr;
   tr->gradient.resize(traces.size());
   if(tr->les()) tr->eddy.resize(traces.size());
+  Span<const std::size_t> selected{};
+  if(compact) selected={gradient_cells.data(),gradient_cells.size()};
   return tr->allocate_walls(grid,traces.size()) &&
-         tr->prepare(grid,traces.data(),s+1) &&
+         tr->prepare(grid,traces.data(),s+1,selected) &&
          (!tr->wall_model || tr->sample_walls(input.gas,grid,traces.data()));
 }
 

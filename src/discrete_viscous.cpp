@@ -100,11 +100,14 @@ Status GasTransport::rate(const GasGrid& grid,const GasFace& q,double& result,st
   return std::isfinite(result) && result>0.?Status{}:kTransport;
 }
 
-Status GasTransport::prepare(const GasGrid& grid,const GasFace* cells,unsigned level) noexcept {
+Status GasTransport::prepare(const GasGrid& grid,const GasFace* cells,unsigned level,
+                             Span<const std::size_t> selected) noexcept {
+  if(selected.data && (grid.exchange || grid.columns.data || wall_model)) return kTransport;
   stage={};
   const auto n=grid.cells;
   const std::size_t dims[]{std::size_t(n.x),std::size_t(n.y),std::size_t(n.z)};
   const auto count=dims[0]*dims[1]*dims[2];
+  const auto work=selected.data?selected.size:count;
   if(n.x==1 || n.y==1 || n.z==1)
     std::fill_n(gradient.begin(),count,std::array<double,9>{});
   for(unsigned pass=0;pass<3;++pass) {
@@ -113,7 +116,9 @@ Status GasTransport::prepare(const GasGrid& grid,const GasFace* cells,unsigned l
     const auto size=dims[d];
     if(size==1) continue;
     const double inv=.5/component(grid.spacing,d);
-    for(std::size_t i=0;i<count;++i) {
+    for(std::size_t j=0;j<work;++j) {
+      const auto i=selected.data?selected.data[j]:j;
+      if(i>=count) return kTransport;
       if(grid.solid(i)) {gradient[i]={};continue;}
       const auto pos=i/stride%size, row=(i/stride/size)*stride+i%stride;
       const auto left=adjacent(grid,cells,i,row,stride,size,pos,d,-1);
@@ -141,7 +146,7 @@ Status GasTransport::prepare(const GasGrid& grid,const GasFace* cells,unsigned l
       }
     }
   }
-  return les()?subgrid(grid,cells):Status{};
+  return les()?subgrid(grid,cells,selected):Status{};
 }
 
 Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasFace* cells,

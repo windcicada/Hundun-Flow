@@ -402,6 +402,7 @@ class GasHierarchy final : public ax::AmrCore {
   std::string stencil_rows(std::uint64_t,double) const;
 #endif
   std::vector<GasFace> traces;
+  std::vector<std::size_t> gradient_cells;
   std::vector<double> fractions,scratch;
   std::uint64_t attempts{}, replays{};
   std::uint64_t revision{};
