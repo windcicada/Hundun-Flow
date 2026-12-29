@@ -34,35 +34,53 @@ void update(const GasConserved& base, const GasConserved& stage,
                                          stage.species_density.data[k], 5+k);
 }
 
+double wave_rate(const GasGrid& grid,std::size_t i,Real3 v,double sound) noexcept {
+  const auto h=grid.size(i);
+  double rate=detail::gas_rate(grid.cells,h,v,sound);
+  if(grid.columns.data) {
+    const auto& col=grid.columns.data[i%grid.cells.x];
+    auto speed=[&](double s) {
+      return std::abs(v.y-s*v.x)+sound*std::sqrt(1.+s*s);
+    };
+    const double scale=2.*std::max(col.left,col.right)/(col.left+col.right);
+    rate=scale*(std::abs(v.x)+sound)/h.x+
+         std::max(speed(grid.slope(i,0)),speed(grid.slope(i,1)))/h.y+
+         (grid.cells.z>1?(std::abs(v.z)+sound)/h.z:0.);
+  }
+  const auto* a=grid.area_m2.data;
+  if(a) rate=rate*std::max(a[i],a[i+1])*h.x/detail::gas_volume(grid,i);
+  return rate;
+}
+
 Status rate_limit(const GasGrid& grid, Span<const GasFace> cells,
                   std::size_t& limiting,double& max_rate,
-                  GasDiffusionReport& peak,unsigned stage) noexcept {
+                  GasDiffusionReport& peak,unsigned stage,GasStepLimit* initial=nullptr) noexcept {
   max_rate=0.;
   Status status;
   for (std::size_t i = 0; i < cells.size; ++i) {
     if(grid.solid(i)) continue;
     const auto& q = cells.data[i];
-    const auto v = q.velocity;
-    const auto h = grid.size(i);
-    double rate=detail::gas_rate(grid.cells,h,v,q.sound_speed);
-    if(grid.columns.data) {
-      const auto& col=grid.columns.data[i%grid.cells.x];
-      auto speed=[&](double s) {
-        return std::abs(v.y-s*v.x)+q.sound_speed*std::sqrt(1.+s*s);
-      };
-      const double scale=2.*std::max(col.left,col.right)/(col.left+col.right);
-      rate=scale*(std::abs(v.x)+q.sound_speed)/h.x+
-           std::max(speed(grid.slope(i,0)),speed(grid.slope(i,1)))/h.y+
-           (grid.cells.z>1?(std::abs(v.z)+q.sound_speed)/h.z:0.);
-    }
-    const auto* a=grid.area_m2.data;
+    const double rate=wave_rate(grid,i,q.velocity,q.sound_speed);
     double diffusion{};
     if(grid.transport) {
       status=grid.transport->rate(grid,q,diffusion,i);
       if(!status) break;
     }
-    if(a) rate=rate*std::max(a[i],a[i+1])*h.x/detail::gas_volume(grid,i);
     const double local=rate+diffusion;
+    if(initial) {
+      // Keep diffusion at this same state. Removing sound can move the maximum.
+      const double advection=wave_rate(grid,i,q.velocity,0.);
+      if(local>initial->wave+initial->diffusion) {
+        initial->cell=i;
+        initial->wave=rate;
+        initial->advection=advection;
+        initial->diffusion=diffusion;
+      }
+      if(advection+diffusion>initial->transport) {
+        initial->transport=advection+diffusion;
+        initial->transport_cell=i;
+      }
+    }
     if(local>peak.wave_rate+peak.diffusion_rate) {
       peak.wave_rate=rate;
       peak.diffusion_rate=diffusion;
@@ -82,7 +100,8 @@ Status rate_limit(const GasGrid& grid, Span<const GasFace> cells,
 }  // namespace
 
 Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasControl control,
-                           Span<GasConserved> state, double max_dt, GasStepReport& report) {
+                           Span<GasConserved> state, double max_dt, GasStepReport& report,
+                           GasStepLimit* limit) {
   const auto n = state.size;
   const auto ns = gas.thermo().independent_species_count();
   const auto width = detail::gas_width(ns);
@@ -328,7 +347,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   if(!ready) return ready;
   double initial_rate{};
   GasDiffusionReport first{};
-  const auto bounds=rate_limit(grid,{faces_.data(),n},report.limiting_cell,initial_rate,first,1);
+  if(limit) *limit={};
+  const auto bounds=rate_limit(grid,{faces_.data(),n},report.limiting_cell,initial_rate,first,1,limit);
   if(!bounds) return bounds;
   if(control.acoustic) {
     report.diffusion=first;

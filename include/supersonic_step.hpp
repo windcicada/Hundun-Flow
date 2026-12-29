@@ -194,12 +194,20 @@ struct GasStepReport {
   double thermo_seconds{}, reconstruction_seconds{}, flux_seconds{}, update_seconds{};
 };
 
+// Optional local measurements before chemistry and retries, in inverse seconds.
+// Negative peaks identify a partition without fluid cells.
+struct GasStepLimit {
+  std::size_t cell{}, transport_cell{};
+  double wave{-1.}, advection{}, diffusion{}, transport{-1.};
+};
+
 class GasStepper {
  public:
   // A successful call commits one step, with actual dt <= max_dt.
   // A failure leaves every caller-owned conserved component unchanged.
   Status advance(const SupersonicGas& gas, const GasGrid& grid, GasControl control,
-                 Span<GasConserved> state, double max_dt, GasStepReport& report);
+                 Span<GasConserved> state, double max_dt, GasStepReport& report,
+                 GasStepLimit* limit=nullptr);
 
  private:
   Status acoustic(const SupersonicGas&,const GasGrid&,GasControl,

@@ -178,6 +178,55 @@ Status write_species(GasRun& run,const std::filesystem::path& root,ApplicationRu
       },report.io_failure);
 }
 
+// Two independent maxima over fluid cells. Break ties by global cell number
+// (x contiguous), so a different MPI decomposition does not select a new tie.
+Status trace_limit(const GasRun& run,const GasStepLimit& local,std::uint64_t step,
+                   double ceiling,double remaining) {
+  const auto n=run.patch.cells, start=run.patch.begin, shape=run.geometry.global_cells();
+  auto index=[&](std::size_t i) -> std::uint64_t {
+    const std::uint64_t x=start.x+i%n.x, y=start.y+i/n.x%n.y, z=start.z+i/n.x/n.y;
+    return x+shape.x*(y+shape.y*z);
+  };
+  const double rate=local.wave+local.diffusion;
+  double peak[]{rate,local.transport};
+  if(MPI_Allreduce(MPI_IN_PLACE,peak,2,MPI_DOUBLE,MPI_MAX,run.comm)!=MPI_SUCCESS) return kMpi;
+  if(peak[0]<0.) return {};
+  const auto cell=index(local.cell);
+  std::uint64_t owner[]{rate==peak[0]?cell:UINT64_MAX,
+                        local.transport==peak[1]?index(local.transport_cell):UINT64_MAX};
+  if(MPI_Allreduce(MPI_IN_PLACE,owner,2,MPI_UINT64_T,MPI_MIN,run.comm)!=MPI_SUCCESS) return kMpi;
+  double parts[3]{}, global[3]{};
+  if(cell==owner[0]) {
+    parts[0]=local.advection;
+    parts[1]=local.wave-local.advection;
+    parts[2]=local.diffusion;
+  }
+  if(MPI_Reduce(parts,global,3,MPI_DOUBLE,MPI_SUM,0,run.comm)!=MPI_SUCCESS) return kMpi;
+  if(run.rank) return {};
+  auto position=[&](std::uint64_t i) {
+    return Int3{int(i%shape.x),int(i/shape.x%shape.y),int(i/shape.x/shape.y)};
+  };
+  const auto a=position(owner[0]), b=position(owner[1]);
+  const double cfl=run.input.control.cfl;
+  auto bound=[&](double value) {
+    return value>0.?cfl/value:std::numeric_limits<double>::infinity();
+  };
+  const double candidate=bound(peak[0]);
+  const char* first=std::min(ceiling,remaining)<=candidate ?
+      (remaining<=ceiling?"end":"input"):"cfl";
+  const double input=ceiling==std::numeric_limits<double>::max() ?
+                     std::numeric_limits<double>::infinity():ceiling;
+  std::fprintf(stdout,
+      "GAS limit step=%llu first=%s accepted=%s input_s=%.17g remaining_s=%.17g "
+      "cfl_target=%.17g cfl_dt_s=%.17g dt_s=%.17g retries=%u "
+      "cell=%d,%d,%d advective_per_s=%.17g acoustic_per_s=%.17g diffusion_per_s=%.17g "
+      "no_sound_cell=%d,%d,%d no_sound_per_s=%.17g no_sound_dt_s=%.17g\n",
+      static_cast<unsigned long long>(step),first,run.step.halvings?"retry":first,
+      input,remaining,cfl,candidate,run.step.dt,run.step.halvings,
+      a.x,a.y,a.z,global[0],global[1],global[2],b.x,b.y,b.z,peak[1],bound(peak[1]));
+  return {};
+}
+
 void account(GasLedger& ledger,const GasStepReport& step) noexcept {
   ledger.add(step.boundary_change,step.wall_impulse_x,step.production);
   ledger.last_dt=step.dt;
@@ -216,6 +265,8 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     report.failure_phase=ApplicationFailurePhase::advance;
     timer.phase(2);
     c.control.time_s=t;
+    GasStepLimit limit;
+    const bool observe=trace && !run.hierarchy && !c.control.acoustic;
     auto result=
 #if defined(HUNDUN_AMREX)
       run.hierarchy?advance_amrex(run,cap,report.accepted_steps+1):
@@ -223,7 +274,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
 #if defined(HUNDUN_AMREX_RUNNER)
       kControl;
 #else
-      run.stepper.advance(c.gas,c.grid,c.control,run.view(),cap,run.step);
+      run.stepper.advance(c.gas,c.grid,c.control,run.view(),cap,run.step,observe?&limit:nullptr);
 #endif
     if(!result) return result;
     const auto& step=run.step;
@@ -232,6 +283,11 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     account(run.ledger,step);
     const bool at_end=options.end_time>0. && step.dt==options.end_time-t;
     stamp={report.accepted_steps+1,at_end?options.end_time:t+step.dt,true};
+    if(observe) {
+      const double remaining=options.end_time>0.?options.end_time-t:std::numeric_limits<double>::infinity();
+      const auto logged=trace_limit(run,limit,stamp.step,ceiling,remaining);
+      if(!logged) return logged;
+    }
     if(trace && !run.rank && c.control.acoustic)
       std::fprintf(stdout,"GAS pressure updates=%u cg=%u eos=%.9g\n",
                    step.pressure_updates,step.pressure_iterations,step.pressure_error);
