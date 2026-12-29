@@ -87,11 +87,32 @@ bool BlockSlopes::allocate(BlockRun& s,const GasTransport& tr,std::size_t ns) {
   return true;
 }
 
-bool BlockSlopes::prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr) {
+// A chemistry half-step only needs current velocity gradients. In
+// particular, droplets may already have changed momentum and density.
+// Never sample gradients left by an RK stage or a rejected attempt.
+bool BlockSlopes::mixing(MPI_Comm comm,BlockRun& s,const GasTransport& tr,
+                         const GasConserved* state) {
+  if(!tr.les()) return true;
+  for(std::size_t i=0;i<s.wet.size();++i) {
+    auto& q=s.face[s.wet[i]];
+    const auto& x=state[i];
+    const auto m=x.momentum_density;
+    q.density=x.density;
+    q.velocity={m.x/x.density,m.y/x.density,m.z/x.density};
+  }
+  metric::halos(comm,s.mesh.grid,s.mesh.join,3,halo,[&](int p,double* v) {
+    const auto u=s.face[p].velocity;
+    v[0]=u.x; v[1]=u.y; v[2]=u.z;
+  },[&](int p,const double* v){s.face[p].velocity={v[0],v[1],v[2]};});
+  return prepare(comm,s,tr,true);
+}
+
+bool BlockSlopes::prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr,
+                          bool velocity_only) {
   const auto& b=s.mesh.grid;
   const auto& join=s.mesh.join;
   const double* weights=mixture?tr.mechanism->weights().data():nullptr;
-  if(mixture) {
+  if(mixture && !velocity_only) {
     const auto& w=tr.mechanism->weights();
     for(std::size_t i=0;i<s.wet.size();++i)
       molar_mass[i]=mean_mass(s.face[s.wet[i]],w);
@@ -108,7 +129,7 @@ bool BlockSlopes::prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr
     const auto& a=s.face[p];
     const auto n=a.fractions.size;
     auto* g=gradients.data()+width*i;
-    std::fill_n(g,width,Real3{});
+    std::fill_n(g,velocity_only?3:width,Real3{});
     for(int side=0;side<6;++side) {
       const int q=p+b.step(side);
       const auto w=stencil[i].row[side];
@@ -119,7 +140,7 @@ bool BlockSlopes::prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr
         const auto& wall=s.ports.wall(p,side);
         if(wall.no_slip) {
           for(unsigned j=0;j<3;++j) accumulate(g[j],w,-component(a.velocity,j));
-          if(wall.temperature_k>0.) accumulate(g[3],w,wall.temperature_k-a.temperature_k);
+          if(!velocity_only && wall.temperature_k>0.) accumulate(g[3],w,wall.temperature_k-a.temperature_k);
           continue;
         }
         metric::Face f;
@@ -131,6 +152,7 @@ bool BlockSlopes::prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr
       const auto& r=s.face[q];
       const auto dv=metric::difference(r.velocity,a.velocity);
       for(unsigned j=0;j<3;++j) accumulate(g[j],w,component(dv,j));
+      if(velocity_only) continue;
       accumulate(g[3],w,r.temperature_k-a.temperature_k);
       accumulate(g[4],w,r.pressure_pa-a.pressure_pa);
       for(std::size_t k=0;k<n;++k) {
@@ -142,12 +164,14 @@ bool BlockSlopes::prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr
     }
     if(tr.les() && (!model || !viscosity(b,p,g,a.density,*model,coefficient,eddy[i])))
       valid=0;
+    if(velocity_only) continue;
     if(n) limit(b,p,a,mixture?molar_mass[i]:1.,weights,g+5);
     if(width>5+n) limit(b,p,a,1.,nullptr,g+5+n);
     for(std::size_t k=0;k<width;++k) if(!metric::finite(g[k])) valid=0;
   }
   if(MPI_Allreduce(MPI_IN_PLACE,&valid,1,MPI_INT,MPI_MIN,comm)!=MPI_SUCCESS || !valid)
     return false;
+  if(velocity_only) return true;
   metric::halos(comm,b,join,int(3*width+1)+int(tr.les()),halo,[&](int p,double* out) {
     const auto i=s.slot[p];
     *out++=bound[i];

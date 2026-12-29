@@ -40,6 +40,11 @@ def check_blocks(case, meta):
         raise ValueError("block face reconstruction mismatch")
     if deck.get("time_integrator") != meta.get("pressure", {}).get("time_integrator"):
         raise ValueError("block pressure time integrator mismatch")
+    chemical = deck["chemistry"]
+    if chemical.get("model") == "pasr_algebraic_v1" or meta.get("chemistry") == "pasr_algebraic_v1":
+        if (chemical["model"] != meta["chemistry"] or meta.get("reactor") != "constant_volume" or
+                chemical.get("c_z") != meta.get("mixing", {}).get("c_z")):
+            raise ValueError("block PaSR closure mismatch")
     mesh = deck["blocks"]
     root = case / mesh["decomp"]
     if len(mesh["vertices"]) != meta["grid"]["partitions"]:

@@ -150,9 +150,17 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
 
 Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt) {
   const auto& c=a.input;
+  Span<const double> eddy{};
+  if(c.reaction.pasr() && c.grid.transport->les()) {
+    auto& s=*a.blocks;
+    // Only the first attempt has fresh accepted velocity gradients from initial_rate.
+    if((from!=a.states.data() || a.step.halvings) &&
+       !s.slopes.mixing(a.comm,s,*c.grid.transport,from)) return kReject;
+    eddy={s.slopes.eddy.data(),s.wet.size()};
+  }
   const auto result=c.grid.reaction->integrate(c.gas,c.grid,from,into.cells.data(),
                                              a.states.size(),dt,a.step,
-                                             {a.volumes.data(),a.volumes.size()});
+                                             {a.volumes.data(),a.volumes.size()},eddy);
   return output_collective_status(a.comm,result);
 }
 

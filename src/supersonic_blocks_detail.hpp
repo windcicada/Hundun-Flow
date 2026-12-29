@@ -56,7 +56,8 @@ struct BlockSlopes {
   std::size_t width{}; // velocity, T, p, independent X or Y, optional LES Y
   bool mixture{};
   bool allocate(BlockRun& s,const GasTransport& tr,std::size_t ns);
-  bool prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr);
+  bool mixing(MPI_Comm comm,BlockRun& s,const GasTransport& tr,const GasConserved* state);
+  bool prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr,bool velocity_only=false);
   metric::ViscousCell view(const BlockRun& s,int p) const noexcept;
   bool estimate(const BlockRun& s,const GasTransport& tr,int p,double& rate) const noexcept;
   bool interior(const BlockRun& s,const SupersonicGas& gas,GasTransport& tr,
@@ -93,4 +94,8 @@ struct BlockRun {
   GasBuffer stage,split;
   explicit BlockRun(metric::Mesh grid) : mesh(std::move(grid)) {}
 };
+inline ReactionSite block_reaction_site(const GasRun& a,std::size_t i) {
+  const auto& mu=a.blocks->slopes.eddy;
+  return {a.input.grid.transport,a.volumes[i],a.states[i].density,mu.empty()?0.:mu[i]};
+}
 }  // namespace hundun::detail

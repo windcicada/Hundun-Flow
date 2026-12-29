@@ -59,6 +59,8 @@ void write_common(const Setup& s,const Path& staging) {
       <<R"(,"chemistry_solver":)";
   if(s.gas.reacting()) chemistry_controls(meta,s.gas.integration);
   else meta<<"null";
+  if(s.gas.mixing_c_z)
+    meta<<R"(,"reactor":"constant_volume","mixing":{"c_z":)"<<*s.gas.mixing_c_z<<'}';
   if(s.teno()) meta<<R"(,"density":{"scheme":"teno","solver":"supersonic"})";
   if(s.block_pressure()) {
     meta<<R"(,"pressure":{"scheme":"pressure_correction")";

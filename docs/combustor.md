@@ -192,6 +192,18 @@ python3 tests/integration/combustor_jet.py /path/to/hundun jet-work /path/to/h2o
 
 `resume` 恢复同一份物理配置。切换反应模型后需单独准备算例。此处的开关只控制统一入口的气相反应，不修改原有随机场反应筛选条件。
 
+<a id="volume-pasr"></a>
+
+固定共点曲面块的两种求解器也可用同一套定容 PaSR 闭合。将顶层化学配置改为
+
+```json
+"chemistry": {"model": "pasr_algebraic_v1", "c_z": 1.0}
+```
+
+这里的 `c_z` 是正的无量纲输入参数。它和常数施密特数或混合平均分子扩散配合使用。每个反应半步按当前状态求混合时间 $C_z V^{2/3}/[2(D+\nu_t/Sc_t)]$，混合平均时 $D=\sum_k Y_k D_k$。有 LES 时用该半步的速度梯度求涡黏度。化学时间为净消耗组分的分密度之和与对应消耗率之和的比值。比例 $\kappa=\tau_{chem}/(\tau_{chem}+\tau_{mix})$ 调节完整定容积分得到的组分增量。质量、动量和总能保持不变，两个端态分别检验元素、组分及热力学状态。初始净源全零的单元直接保留原状态。
+
+`chemistry.csv` 中 `complete_heat_estimate_J` 和 `heat_estimate_J` 分别按完整增量与实际增量、半步初始物种焓计算，负号表示净吸热。两者都不另加到总能。`sampled_mass_kg` 和 `reacting_mass_kg` 对非零源的两次半步分别累加质量和比例加权质量，不能当作一次库存。VisIt 的 `FiniteRateHeatReleaseRate`、`PaSRFraction` 和 `HeatReleaseRate` 给出输出时刻的完整速率热率、比例和乘积。温区外或全部源恰为零时三者记零。用[同格热场示例](../tests/integration/combustor_block_field.py)生成的 `pasr.json` 可对读两种求解器。
+
 启用反应时，顶层 `chemistry` 可指定一项或多项积分控制量。以下示例把两种误差容限都缩小到默认值的十分之一。
 
 ```json
@@ -402,7 +414,7 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 - `boundaries.remainder` 可取 `"slip"`，也可在分子输运开启时设为 `{"type":"no_slip"}`（静止绝热）或 `{"type":"no_slip","temperature_k":950}`（静止定温，单位 K）。它适用于有效开口和下述具名壁区以外的外壁和内部流固面。定温应在机理温区内。壁面不催化，无组分和质量交换。静止壁功为零。壁面导热进入气体时为正，查 `transport.csv` 的 `heat_W`。它已包含在 `port_exchange.csv` 的各壁面记录和总能账内。
 - 在 `mixture` 输运的基础上，可按前文的 `turbulence` 输入选用解析壁 LES。例如 `{"model":"vreman","turbulent_prandtl":0.85}` 使用本格三个方向的对面中心差，WALE 和 Smagorinsky 使用原积分体积的立方根。梯度和涡黏度同时跨区交换。壁面采用分子输运，开口无额外涡扩散。开启诊断后可查 `kinetic.csv`，其中动能的离散余项与 `balance.csv` 中的总能余差有不同含义。
 - 非正交面采用物理坐标下的三维梯度校正。流流面由一个所有者计算一次总通量。滑移壁保留法向应力，热流和所有组分通量为零。开口沿用气动通量，不另加外部扩散。每一级分别核对波速与扩散速率之和。`transport.csv` 记录限制格的分区号和分区内从零开始的坐标，`max_hJ_W_m2` 是组分焓通量绝对值的峰值。
-- `chemistry.model` 支持 `none` 和 `finite_rate`。后者在输运前后分别作一次定容反应半步。单元体积用于质量、能量、释热与组分统计。密度基气相内面采用全速域 HLLC 和原有后备通量，时间推进用 SSP-RK3。此入口限 CPU 与固定共点分区，可加入下述离散相。直角网格的 AMR 与高阶选项分别按各自入口使用。
+- `chemistry.model` 支持 `none`、`finite_rate` 和 [定容 PaSR](#volume-pasr)。启用化学时在输运前后分别作一次定容反应半步。单元体积用于质量、能量、释热与组分统计。密度基气相内面采用全速域 HLLC 和原有后备通量，时间推进用 SSP-RK3。此入口限 CPU 与固定共点分区，可加入下述离散相。直角网格的 AMR 与高阶选项分别按各自入口使用。
 
 ### 在曲面分区上选择气相面重构
 

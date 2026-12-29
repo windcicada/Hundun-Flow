@@ -4,6 +4,7 @@
 
 #ifdef HUNDUN_REACTING_CANTERA
 #include "chem_roundoff_detail.hpp"
+#include "chem_pasr_detail.hpp"
 #include "discrete_inline_detail.hpp"
 #include "cantera/numerics/FuncEval.h"
 #include "cantera/numerics/Integrator.h"
@@ -89,7 +90,9 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     for(std::size_t k=0;k<neq();++k) dy[k]/=point.density;
   }
 
-  bool cell(const GasConserved& in,GasConserved& out,double dt,double volume,GasStepReport& step) {
+  bool cell(const GasConserved& in,GasConserved& out,double dt,ReactionSite site,
+            GasStepReport& step,double mixing) {
+    const double volume=site.volume;
     auto& stats=step.reaction;
     const auto ns=partial.size();
     point=in;
@@ -125,6 +128,10 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
       stats.evaluations+=evaluations;
       return true;
     }
+    // Sample the current half-step before CVODE reuses the source buffer.
+    double fraction=1.;
+    if(mixing>0. && !reacting_fraction(site,sample.primitive,source.data(),mixing,fraction))
+      return false;
     first_rate=true;
     if(ready) solver->reinitialize(0.,*this);
     else { solver->initialize(0.,*this); ready=true; }
@@ -144,13 +151,31 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
        !recover(source.data())) return false;
     stats.mass_error=std::max(stats.mass_error,std::abs(total-1.));
     stats.roundoff=std::max(stats.roundoff,negative);
-    const auto& table=model.elements();
-    for(std::size_t e=0;e<table.size();e+=neq()) {
-      double change{};
-      for(std::size_t k=0;k<ns;++k)
-        change+=(fractions[k]-initial[k])*(table[e+k]-table[e+ns]);
-      stats.element_error=std::max(stats.element_error,std::abs(change));
-      if(std::abs(change)>tol) return false;
+    const auto balanced=[&]() {
+      const auto& table=model.elements();
+      for(std::size_t e=0;e<table.size();e+=neq()) {
+        double change{};
+        for(std::size_t k=0;k<ns;++k)
+          change+=(fractions[k]-initial[k])*(table[e+k]-table[e+ns]);
+        stats.element_error=std::max(stats.element_error,std::abs(change));
+        if(std::abs(change)>tol) return false;
+      }
+      return true;
+    };
+    if(!balanced()) return false;
+    // The complete integration above must pass independently. At fixed
+    // mass, momentum and total energy only the partial densities mix.
+    // Evaluate the convex endpoints directly for depleted species.
+    if(mixing>0.) {
+      stats.sampled_mass_kg+=volume*in.density;
+      stats.reacting_mass_kg+=volume*in.density*fraction;
+      for(std::size_t k=0;k<ns;++k) {
+        double dh{};
+        if(!gas->thermo().independent_species_enthalpy_difference(k,start,dh)) return false;
+        stats.complete_heat_j-=dh*((partial[k]-in.species_density.data[k])*volume);
+        partial[k]=(1.-fraction)*in.species_density.data[k]+fraction*partial[k];
+      }
+      if(!gas->recover(point,sample,start) || !balanced()) return false;
     }
     ++stats.active;
     if(!enabled(sample.primitive.temperature_k)) ++stats.crossed;
@@ -166,7 +191,9 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   }
 };
 
-Status GasReaction::prepare(const GasMechanism& model,GasTolerances ctl) {
+Status GasReaction::prepare(const GasMechanism& model,GasTolerances ctl,std::optional<double> mixing) {
+  if(mixing && !(*mixing>0. && std::isfinite(*mixing))) return kReactor;
+  mixing_=mixing;
   if(model.weights().size()<2 || model.elements().empty() || !ctl.valid()) return kReactor;
   reactor_=std::make_shared<Reactor>(model,ctl);
   return {};
@@ -174,7 +201,10 @@ Status GasReaction::prepare(const GasMechanism& model,GasTolerances ctl) {
 
 Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const GasConserved* src,
                                GasConserved* dst,std::size_t count,double dt,GasStepReport& step,
-                               Span<const double> volumes) noexcept {
+                               Span<const double> volumes,Span<const double> eddy) noexcept {
+  if(pasr() && (!grid.transport || volumes.size!=count ||
+       (grid.transport->les() && eddy.size!=count))) return kReactor;
+  if(eddy.size && (!eddy.data || eddy.size!=count)) return kReactor;
   if(volumes.data && volumes.size!=count) return kReactor;
   if(!reactor_ || reactor_->partial.size()!=gas.thermo().independent_species_count() ||
       step.production.size()!=reactor_->partial.size()) return kReactor;
@@ -190,7 +220,9 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
         }
         continue;
       }
-      if(!reactor_->cell(src[i],dst[i],dt,volumes.data?volumes.data[i]:gas_volume(grid,i),step)) return kReaction;
+      const ReactionSite site{grid.transport,volumes.data?volumes.data[i]:gas_volume(grid,i),
+                              src[i].density,eddy.size?eddy.data[i]:0.};
+      if(!reactor_->cell(src[i],dst[i],dt,site,step,coefficient())) return kReaction;
     }
     return {};
   } catch(...) {
@@ -200,7 +232,8 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
 }
 
 Status GasReaction::heat_rate(const SupersonicGas& gas,const GasPrimitive& q,double& rate,
-                               Span<double> net) const noexcept {
+                               Span<double> net,ReactionSite site,ReactionRate* raw) const noexcept {
+  if(raw) *raw={};
   rate=0.;
   if(net.size && (!net.data || net.size!=q.fractions.size+1)) return kReactor;
   if(!enabled(q.temperature_k)) {
@@ -216,14 +249,21 @@ Status GasReaction::heat_rate(const SupersonicGas& gas,const GasPrimitive& q,dou
     if(!gas.thermo().independent_species_enthalpy_difference(k,q.temperature_k,dh)) return kReactor;
     rate-=dh*source[k];
   }
+  if(pasr()) {
+    double fraction{};
+    if(!reacting_fraction(site,q,source,coefficient(),fraction)) return kReactor;
+    if(raw) *raw={rate,fraction};
+    rate*=fraction;
+    for(std::size_t k=0;k<net.size;++k) net.data[k]*=fraction;
+  }
   return std::isfinite(rate)?Status{}:kReactor;
 }
 #else
-Status GasReaction::prepare(const GasMechanism&,GasTolerances) { return kReactor; }
+Status GasReaction::prepare(const GasMechanism&,GasTolerances,std::optional<double>) { return kReactor; }
 Status GasReaction::integrate(const SupersonicGas&,const GasGrid&,const GasConserved*,GasConserved*,
-                               std::size_t,double,GasStepReport&,Span<const double>) noexcept { return kReactor; }
+                               std::size_t,double,GasStepReport&,Span<const double>,Span<const double>) noexcept { return kReactor; }
 Status GasReaction::heat_rate(const SupersonicGas&,const GasPrimitive&,double&,
-                               Span<double>) const noexcept {
+                               Span<double>,ReactionSite,ReactionRate*) const noexcept {
   return kReactor;
 }
 #endif

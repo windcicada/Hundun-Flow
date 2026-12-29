@@ -65,6 +65,9 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
     std::fprintf(stdout,"GAS chemistry=constant_volume integrator=cvode_bdf requested=%s rates=direct "
                  "reason=continuous_nasa7_variable_temperature start_K=%.0f..%.0f\n",
                  c.rates.c_str(),GasReaction::minimum_k,GasReaction::maximum_k);
+  if(!run.rank && c.reaction.pasr())
+    std::fprintf(stdout,"GAS closure=pasr_algebraic_v1 c_z=%.17g width=cbrt_volume\n",
+                 c.reaction.coefficient());
   if(!run.rank && !c.phase.empty())
     std::fprintf(stdout,"GAS phase=%s sha256=%s species=%zu closure=%s transport=%s\n",
                  c.phase.c_str(),c.digest.c_str(),c.names.size(),c.names.back().c_str(),

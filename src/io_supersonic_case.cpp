@@ -92,7 +92,7 @@ Status turbulence(Value obj,GasCase& c) {
   return {};
 }
 
-Status chemistry(Value obj,GasCase& c) {
+Status chemistry(Value obj,GasCase& c,bool blocks) {
   if(!obj) return {};
   if(object_has_exact_keys(obj,{"model"}) && string_value(obj,"model")=="none") {
     if(c.phase.empty()) return kCase;
@@ -100,8 +100,14 @@ Status chemistry(Value obj,GasCase& c) {
     return {};
   }
   if(c.phase.empty() || c.control.scheme==GasScheme::sharp ||
-     !gas_keys(obj,{"model","rtol","atol","max_steps","rates"}) ||
-     string_value(obj,"model")!="constant_volume") return kCase;
+     !gas_keys(obj,{"model","rtol","atol","max_steps","rates","c_z"})) return kCase;
+  std::optional<double> mixing;
+  if(string_value(obj,"model")=="pasr_algebraic_v1") {
+    double coefficient{};
+    if(!blocks || !c.grid.transport || !finite_real(yyjson_obj_get(obj,"c_z"),coefficient) ||
+       !(coefficient>0.)) return kCase;
+    mixing=coefficient;
+  } else if(string_value(obj,"model")!="constant_volume" || yyjson_obj_get(obj,"c_z")) return kCase;
   if(yyjson_obj_get(obj,"rates") && string_value(obj,"rates")!="auto" &&
       string_value(obj,"rates")!="direct") return kCase;
   c.rates=string_value(obj,"rates").value_or("auto");
@@ -113,7 +119,7 @@ Status chemistry(Value obj,GasCase& c) {
      (m && (!yyjson_is_uint(m) || yyjson_get_uint(m)>INT_MAX))) return kCase;
   if(m) ctl.steps=int(yyjson_get_uint(m));
   c.grid.reaction=&c.reaction;
-  return c.reaction.prepare(c.mechanism,ctl);
+  return c.reaction.prepare(c.mechanism,ctl,mixing);
 }
 
 bool species_scales(Value obj,GasCase& c) {
@@ -233,7 +239,7 @@ Status material(Value root,const std::filesystem::path& dir,GasCase& c,Hash64& i
   identity.integer(c.gas.thermo().fingerprint());
   status=diffusion(yyjson_obj_get(root,"transport"),spec,c);
   if(status) status=turbulence(yyjson_obj_get(root,"turbulence"),c);
-  return status?chemistry(yyjson_obj_get(root,"chemistry"),c):status;
+  return status?chemistry(yyjson_obj_get(root,"chemistry"),c,yyjson_obj_get(root,"blocks")!=nullptr):status;
 }
 
 }  // namespace

@@ -158,6 +158,7 @@ struct GasModels {
   enum class Diffusion { mixture_averaged, constant_schmidt };
 
   Reactor reactor{Reactor::none};
+  std::optional<double> mixing_c_z;
   GasTolerances integration;
   std::string transport{"mixture"};
   Diffusion diffusion{Diffusion::mixture_averaged};
@@ -167,6 +168,7 @@ struct GasModels {
   bool reacting() const noexcept { return reactor!=Reactor::none; }
   bool fixed_schmidt() const noexcept { return diffusion==Diffusion::constant_schmidt; }
   const char* reactor_name() const noexcept {
+    if(mixing_c_z) return "pasr_algebraic_v1";
     switch(reactor) {
       case Reactor::none: return "none";
       case Reactor::finite_rate_mean: return "finite_rate_mean";

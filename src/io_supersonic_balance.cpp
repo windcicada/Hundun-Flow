@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "supersonic_case_detail.hpp"
+#include "supersonic_blocks_detail.hpp"
 #include "mesh_block_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 #include "supersonic_face_detail.hpp"
@@ -92,10 +92,11 @@ Status write_chemistry(GasRun& a,const ApplicationRunOptions& options,
   const auto& c=a.step.reaction;
   std::uint64_t counts[]{c.active,c.low,c.high,c.crossed,c.evaluations,c.stationary};
   double errors[]{c.mass_error,c.element_error,c.roundoff};
-  double heat=c.heat_j;
+  const bool pasr=a.input.reaction.pasr();
+  double heat[]{c.heat_j,c.complete_heat_j,c.reacting_mass_kg,c.sampled_mass_kg};
   if(MPI_Allreduce(MPI_IN_PLACE,counts,6,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS ||
      MPI_Allreduce(MPI_IN_PLACE,errors,3,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS ||
-     MPI_Allreduce(MPI_IN_PLACE,&heat,1,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)
+     MPI_Allreduce(MPI_IN_PLACE,heat,pasr?4:1,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)
     return {StatusCode::mpi_failure,875U};
   return output_collective_stage(a.comm,[&]() -> Status {
     if(a.rank) return {};
@@ -111,6 +112,7 @@ Status write_chemistry(GasRun& a,const ApplicationRunOptions& options,
     if(!std::filesystem::exists(path)) {
       log<<"step,time_s,dt_s,active,below,above,crossed,rhs,max_mass_defect,"
            "max_element_defect,max_negative_Y,first_retries,second_retries,heat_estimate_J";
+      if(pasr) log<<",complete_heat_estimate_J,reacting_mass_kg,sampled_mass_kg";
       if(single) {
         log<<",T_K,p_Pa,rho_kg_m3,rhoE_J_m3,heat_W_m3";
         for(const auto& name:a.input.names) log<<",Y_"<<name;
@@ -120,7 +122,8 @@ Status write_chemistry(GasRun& a,const ApplicationRunOptions& options,
     log<<std::setprecision(17)<<report.accepted_steps<<','<<report.final_time<<','<<a.step.dt;
     for(unsigned i=0;i<5;++i) log<<','<<counts[i];
     for(auto x:errors) log<<','<<x;
-    log<<','<<a.step.rejected_first<<','<<a.step.rejected_second<<','<<heat;
+    log<<','<<a.step.rejected_first<<','<<a.step.rejected_second<<','<<heat[0];
+    if(pasr) log<<','<<heat[1]<<','<<heat[2]<<','<<heat[3];
     if(single) {
       const auto& u=a.states.front();
       std::vector<double> y(u.species_density.size);
@@ -129,7 +132,8 @@ Status write_chemistry(GasRun& a,const ApplicationRunOptions& options,
       auto s=a.input.gas.recover(u,state);
       if(!s) return s;
       double rate{},sum{};
-      s=a.input.reaction.heat_rate(a.input.gas,state.primitive,rate);
+      s=a.input.reaction.heat_rate(a.input.gas,state.primitive,rate,{},
+                                   pasr?block_reaction_site(a,0):ReactionSite{});
       if(!s) return s;
       log<<','<<state.primitive.temperature_k<<','<<state.primitive.pressure_pa<<','
          <<u.density<<','<<u.energy_density<<','<<rate;

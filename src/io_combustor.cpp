@@ -298,13 +298,17 @@ void gas_models(Value root,Setup& s) {
   m.reactor=s.enthalpy_state() ? GasModels::Reactor::finite_rate_mean :
                               GasModels::Reactor::constant_volume;
   if(auto* c=yyjson_obj_get(root,"chemistry")) {
-    require(only_keys(c,{"model","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
+    require(only_keys(c,{"model","c_z","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
             yyjson_obj_size(c)>0,"invalid chemistry controls");
     if(yyjson_obj_get(c,"model")) {
       const auto model=label(c,"model");
-      require(model=="finite_rate" || model=="none","unsupported chemistry model");
+      if(model=="pasr_algebraic_v1") {
+        require(s.blocks.has_value(),"constant-volume PaSR needs partitioned blocks");
+        m.mixing_c_z=positive(c,"c_z");
+      } else require(model=="finite_rate" || model=="none","unsupported chemistry model");
       if(model=="none") m.reactor=GasModels::Reactor::none;
     }
+    require(m.mixing_c_z || !yyjson_obj_get(c,"c_z"),"c_z requires pasr_algebraic_v1");
     auto& ctl=m.integration;
     if(yyjson_obj_get(c,"relative_tolerance")) ctl.relative=positive(c,"relative_tolerance");
     if(yyjson_obj_get(c,"absolute_tolerance")) ctl.absolute=positive(c,"absolute_tolerance");
@@ -323,6 +327,7 @@ void gas_models(Value root,Setup& s) {
   if(s.blocks && label(shared,"model")=="inviscid") {
     require(object_has_exact_keys(shared,{"model"}),"inviscid gas has no species diffusion");
     require(!s.blocks->walls.viscous(),"no_slip wall requires molecular transport");
+    require(!m.mixing_c_z,"PaSR needs molecular diffusion");
     m.transport="inviscid";
   } else if(shared) {
     require(!p,"use either transport or the legacy pressure block");

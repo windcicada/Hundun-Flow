@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "supersonic_case_detail.hpp"
+#include "supersonic_blocks_detail.hpp"
 #include "io_output_detail.hpp"
 #include "io_visit_detail.hpp"
 
@@ -29,6 +29,7 @@ struct Output {
     for(const auto& species:c.names) names.push_back(gas_species_field(species));
     if(!c.areas.empty()) names.push_back("Area");
     if(!c.solids.empty()) names.push_back("FluidMask");
+    if(c.reaction.pasr()) names.insert(names.end(),{"FiniteRateHeatReleaseRate","PaSRFraction"});
     if(c.grid.reaction) names.push_back("HeatReleaseRate");
     split=names.size()+2;
     if(sharp) {
@@ -86,7 +87,13 @@ struct Output {
       if(const auto* area=c.grid.area_m2.data) at(9+ns,i)=0.5*(area[i]+area[i+1]);
       if(!c.solids.empty()) at(9+ns,i)=1.;
       if(c.grid.reaction) {
-        status=c.reaction.heat_rate(c.gas,q.primitive,at(split-1,i));
+        ReactionRate raw;
+        const auto site=c.reaction.pasr()?block_reaction_site(a,i):ReactionSite{};
+        status=c.reaction.heat_rate(c.gas,q.primitive,at(split-1,i),{},site,&raw);
+        if(c.reaction.pasr()) {
+          at(split-3,i)=raw.finite_rate;
+          at(split-2,i)=raw.fraction;
+        }
         if(!status) return status;
       }
       if(sharp) traces[i]=gas_face(state,q);
@@ -122,6 +129,11 @@ struct Output {
 }  // namespace
 
 Status write_gas_fields(GasRun& a,const ApplicationRunOptions& options,ApplicationRunReport& report) {
+  // A snapshot before the first half-step has no accepted viscosity
+  // cache. The final reaction leaves density and velocity unchanged.
+  if(a.input.reaction.pasr() && !a.step.dt &&
+     !a.blocks->slopes.mixing(a.comm,*a.blocks,*a.input.grid.transport,a.states.data()))
+    return {StatusCode::numerical_failure,873U};
   Output output;
   auto status=output_collective_stage(a.comm,[&]() {
     output.dir=options.run_directory/"Visit";

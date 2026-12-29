@@ -14,6 +14,8 @@
 
 ### 通用气相反应
 
+使用 `mesh.blocks_file` 的曲面块压力基和密度基共用[定容 PaSR](combustor.md#volume-pasr)。工程输入在 `chemistry` 下写 `model` 和 `c_z`。[反应比例计算](../src/chem_pasr_detail.hpp)复用 `combustion` 的混合时间和比例定义。下表是另一类 `reaction` 输入的规则。
+
 省略 `reaction` 表示无气相反应。配置反应时，`reaction.model` 支持 `finite_rate_mean`、`pasr_algebraic_v1`、`esf_tpdf`。省略模型名或写 `auto` 时采用与 ESF 相同的场数规则。
 
 | 选择与输入条件 | 实际行为 |

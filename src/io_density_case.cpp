@@ -118,6 +118,7 @@ void write_density(const Setup& s,const Path& staging) {
     out<<'}';
   }
   out<<R"(,"chemistry":{"model":)"<<quote(s.gas.reactor_name());
+  if(s.gas.mixing_c_z) out<<R"(,"c_z":)"<<*s.gas.mixing_c_z;
   if(s.gas.reacting()) {
     // The native restart identity includes the deck bytes. Keep the
     // historical encoding when all three controls equal native defaults.
