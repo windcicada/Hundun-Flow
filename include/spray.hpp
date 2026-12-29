@@ -38,7 +38,8 @@ enum class ParcelRandomPurpose : std::uint64_t {
   injection_direction = 1U,
   breakup_child = 2U,
   breakup_lifetime = 3U,
-  breakup_quantile = 4U
+  breakup_quantile = 4U,
+  injection_diameter = 5U
 };
 
 struct ParcelRandomAddress {

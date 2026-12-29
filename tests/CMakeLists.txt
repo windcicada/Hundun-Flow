@@ -40,6 +40,11 @@ target_include_directories(mesh_crossing_test PRIVATE "${CMAKE_CURRENT_SOURCE_DI
 target_link_libraries(mesh_crossing_test PRIVATE hundun_solver)
 add_test(NAME mesh_crossing COMMAND mesh_crossing_test)
 
+add_executable(spray_meter_test unit/spray_meter_test.cpp)
+target_include_directories(spray_meter_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(spray_meter_test PRIVATE hundun_solver)
+add_test(NAME spray_meter COMMAND spray_meter_test)
+
 add_executable(turb_metric_test unit/turb_metric_test.cpp)
 target_include_directories(turb_metric_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(turb_metric_test PRIVATE hundun_solver)

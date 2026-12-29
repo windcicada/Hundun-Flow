@@ -19,7 +19,7 @@ public:
   using Injector = spray::detail::DeterministicInjector;
   static constexpr std::size_t header_bytes = 24, legacy_parcel_bytes = 144,
                                parcel_bytes = legacy_parcel_bytes + 8 * spray::detail::kSgsHistoryLanes,
-                               injector_bytes = 24;
+                               legacy_injector_bytes = 24, injector_bytes = 32;
   Status configure(PlanFingerprint identity, MeshPatch patch, Int3 global,
                    std::size_t capacity, std::uint64_t material,
                    Span<Injector *const> injectors, RestartCellRecordsView tcr,
@@ -188,10 +188,11 @@ public:
         return invalid();
       const auto np = get(p, 4), ni = get(p, 4), nt = get(p, 4),
                  version = get(p, 4);
-      const auto width = version == 1 ? legacy_parcel_bytes : parcel_bytes;
-      if ((version != 1 && version != 2) || nt != tcr_width_ || np > capacity_ - trial_.size() ||
+      const auto width = version % 2 ? legacy_parcel_bytes : parcel_bytes;
+      const auto record = version > 2 ? injector_bytes : legacy_injector_bytes;
+      if (!version || version > 4 || nt != tcr_width_ || np > capacity_ - trial_.size() ||
           ni > injectors_.size() ||
-          header_bytes + nt + np * width + ni * injector_bytes != length)
+          header_bytes + nt + np * width + ni * record != length)
         return invalid();
       if (nt) {
         std::memcpy(trial_tcr_.data() + cell * tcr_width_, p, nt);
@@ -207,12 +208,14 @@ public:
       for (std::uint64_t i = 0; i < ni; ++i) {
         const auto id = get(p);
         spray::detail::InjectorCommittedState value{real(p), get(p)};
+        if (version > 2) value.delivered_kg = real(p);
         std::size_t index = 0;
         for (; index < injectors_.size(); ++index)
           if (injectors_[index]->configured_spec().injector_id == id)
             break;
         std::size_t local{};
         if (index == injectors_.size() || injector_seen_[index] ||
+            (version <= 2 && injectors_[index]->configured_spec().by_number) ||
             !local_cell(injectors_[index]->configured_spec().owner_global_cell,
                         local) ||
             local != cell)
@@ -307,7 +310,12 @@ private:
       return false;
     const bool has_sgs = sgs_records_ || std::any_of(parcels.begin(), parcels.end(),
         [](const Parcel& p) { return p.sgs.version != 0U; });
-    const unsigned version = has_sgs ? 2U : 1U;
+    // Versions 1/3 store plain parcels and 2/4 also store SGS lineage.
+    // Versions 3/4 append actual cumulative delivery for variable weights.
+    const bool numbered = std::any_of(injectors_.begin(), injectors_.end(),
+        [](const auto* i) { return i->configured_spec().by_number; });
+    const unsigned version = (has_sgs ? 2U : 1U) + (numbered ? 2U : 0U);
+    const auto record = numbered ? injector_bytes : legacy_injector_bytes;
     const auto width = has_sgs ? parcel_bytes : legacy_parcel_bytes;
     std::fill(lengths.begin(), lengths.end(),
               tcr_width_ ? header_bytes + tcr_width_ : 0);
@@ -327,7 +335,7 @@ private:
       if (!add(p.parcel.owner_global_cell, width))
         return false;
     for (auto *i : injectors_)
-      if (!add(i->configured_spec().owner_global_cell, injector_bytes))
+      if (!add(i->configured_spec().owner_global_cell, record))
         return false;
     std::size_t total = 0;
     for (std::size_t cell = 0; cell < count_; ++cell) {
@@ -375,7 +383,8 @@ private:
       put(p, i->configured_spec().injector_id);
       real(p, state.residual_mass_kg);
       put(p, state.next_ordinal);
-      offsets_[cell] += injector_bytes;
+      if (numbered) real(p, state.delivered_kg);
+      offsets_[cell] += record;
     }
     // Counts are derived from the final byte extents, with one linear pass
     // over the cell-sorted parcels and the bounded injector set.
@@ -446,7 +455,7 @@ private:
     real(p, v.tab_deformation);
     real(p, v.tab_deformation_rate_per_s);
     put(p, v.breakup_ordinal);
-    if (version == 2U) {
+    if (version == 2U || version == 4U) {
       std::uint64_t wire[spray::detail::kSgsHistoryLanes]{};
       spray::detail::encode_sgs_state(v.sgs, wire);
       for (auto value : wire) put(p, value);
@@ -470,7 +479,7 @@ private:
     v.tab_deformation = real(p);
     v.tab_deformation_rate_per_s = real(p);
     v.breakup_ordinal = get(p);
-    if (version == 2U) {
+    if (version == 2U || version == 4U) {
       std::uint64_t wire[spray::detail::kSgsHistoryLanes]{};
       for (auto& value : wire) value = get(p);
       v.sgs = spray::detail::decode_sgs_state(wire);

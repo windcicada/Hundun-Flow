@@ -42,7 +42,7 @@
 | [`include/physics.hpp`](../include/physics.hpp) | 提供物性评价、亚格子黏度、源项登记与封闭域质量约束。 | [`ThermodynamicsPlan`](../include/physics.hpp#L110)、[`vreman_kinematic_viscosity`](../include/physics.hpp#L611) |
 | [`include/portable.hpp`](../include/portable.hpp) | 定义跨后端气体身份、查询与推进数据的可移植接口。 | [`GasQueryProvider`](../include/portable.hpp#L114)、[`GasIdentity`](../include/portable.hpp#L40) |
 | [`include/product.hpp`](../include/product.hpp) | 约定算例编译阶段、产物摘要及模型依赖。 | [`ProductCompiler`](../include/product.hpp#L167)、[`CompiledCasePlan`](../include/product.hpp#L92) |
-| [`include/spray.hpp`](../include/spray.hpp) | 描述粒子身份、阻力、蒸发与气液守恒交换量。 | [`make_conservative_exchange`](../include/spray.hpp#L199)、[`evaluate_single_component_evaporation`](../include/spray.hpp#L337) |
+| [`include/spray.hpp`](../include/spray.hpp) | 描述粒子身份、阻力、蒸发与气液守恒交换量。 | [`make_conservative_exchange`](../include/spray.hpp#L200)、[`evaluate_single_component_evaporation`](../include/spray.hpp#L338) |
 | [`include/status.hpp`](../include/status.hpp) | 给出公共状态码、返回对象及可读错误消息。 | [`StatusCode`](../include/status.hpp#L13)、[`status_message`](../include/status.hpp#L32) |
 | [`include/types.hpp`](../include/types.hpp) | 提供非拥有连续视图和三维整数、实数坐标类型。 | [`Span`](../include/types.hpp#L46)、[`Int3`](../include/types.hpp#L11) |
 
@@ -578,13 +578,15 @@
 | [`src/spray_film_bridge.cpp`](../src/spray_film_bridge.cpp) | 从粒子附近的气相状态查询液滴膜层所需环境量。 | [`FilmEnvironmentBridge::query`](../src/spray_film_bridge.cpp#L23)、[`FilmEnvironmentBridge::compatible`](../src/spray_film_bridge.cpp#L14) |
 | [`src/spray_film_bridge_detail.hpp`](../src/spray_film_bridge_detail.hpp) | 连接载气采样接口与膜层物性查询。 | [`FilmEnvironmentBridge`](../src/spray_film_bridge_detail.hpp#L31)、[`ParcelGasStateProvider`](../src/spray_film_bridge_detail.hpp#L16) |
 | [`src/spray_gas_detail.hpp`](../src/spray_gas_detail.hpp) | 在粒子位置采样气相场及喷雾用输运系数。 | [`ProductParcelGas::sample`](../src/spray_gas_detail.hpp#L259)、[`ProductSprayTransport`](../src/spray_gas_detail.hpp#L14) |
-| [`src/spray_history_detail.hpp`](../src/spray_history_detail.hpp) | 配置并编码喷雾历史数据，供连续推进和恢复使用。 | [`ProductSprayHistory::encode`](../src/spray_history_detail.hpp#L292)、[`ProductSprayHistory::configure`](../src/spray_history_detail.hpp#L23) |
+| [`src/spray_history_detail.hpp`](../src/spray_history_detail.hpp) | 配置并编码喷雾历史数据，供连续推进和恢复使用。 | [`ProductSprayHistory::encode`](../src/spray_history_detail.hpp#L295)、[`ProductSprayHistory::configure`](../src/spray_history_detail.hpp#L23) |
 | [`src/spray_mechanics.cpp`](../src/spray_mechanics.cpp) | 生成候选轨迹，处理浸入壁面反弹和物理出口。 | [`make_parcel_trajectory_candidate`](../src/spray_mechanics.cpp#L471)、[`resolve_static_ibm_rebounds`](../src/spray_mechanics.cpp#L634) |
 | [`src/spray_mechanics_detail.hpp`](../src/spray_mechanics_detail.hpp) | 声明粒子与网格的耦合模板和边界事件判定。 | [`build_parcel_grid_coupling_stencil`](../src/spray_mechanics_detail.hpp#L49)、[`resolve_physical_domain_outlet`](../src/spray_mechanics_detail.hpp#L208) |
+| [`src/spray_meter.cpp`](../src/spray_meter.cpp) | 按接受步和喷嘴序号给粒径分配独立随机地址，预分配抽样工作区。 | [`configure_number`](../src/spray_meter.cpp#L9)、[`sample_interval`](../src/spray_meter.cpp#L40) |
+| [`src/spray_meter_detail.hpp`](../src/spray_meter_detail.hpp) | 从数量累积分布反演粒径，处理喷点重复与已超供质量。 | [`meter::NumberTable`](../src/spray_meter_detail.hpp#L21)、[`meter::plan`](../src/spray_meter_detail.hpp#L100) |
 | [`src/spray_migration.cpp`](../src/spray_migration.cpp) | 为跨分区粒子迁移准备并核对待发送记录。 | [`ParcelMigrationPlan::configure`](../src/spray_migration.cpp#L114)、[`ParcelMigrationPlan::prepare_checked`](../src/spray_migration.cpp#L350) |
 | [`src/spray_migration_detail.hpp`](../src/spray_migration_detail.hpp) | 描述迁移计划、粒子交接状态及迁移计数。 | [`ParcelMigrationPlan`](../src/spray_migration_detail.hpp#L101)、[`ParcelMigrationReport`](../src/spray_migration_detail.hpp#L78) |
-| [`src/spray_parcel.cpp`](../src/spray_parcel.cpp) | 管理确定性喷射、试算粒子增删及生命周期导出。 | [`DeterministicInjector::begin_trial`](../src/spray_parcel.cpp#L773)、[`ParcelContainer::stage_add`](../src/spray_parcel.cpp#L418) |
-| [`src/spray_parcel_detail.hpp`](../src/spray_parcel_detail.hpp) | 声明喷射器状态和粒子生命周期恢复操作。 | [`DeterministicInjector`](../src/spray_parcel_detail.hpp#L193)、[`prepare_parcel_lifecycle_restore`](../src/spray_parcel_detail.hpp#L298) |
+| [`src/spray_parcel.cpp`](../src/spray_parcel.cpp) | 管理确定性喷射、试算粒子增删及生命周期导出。 | [`DeterministicInjector::begin_trial`](../src/spray_parcel.cpp#L786)、[`ParcelContainer::stage_add`](../src/spray_parcel.cpp#L423) |
+| [`src/spray_parcel_detail.hpp`](../src/spray_parcel_detail.hpp) | 声明喷射器状态和粒子生命周期恢复操作。 | [`DeterministicInjector`](../src/spray_parcel_detail.hpp#L199)、[`prepare_parcel_lifecycle_restore`](../src/spray_parcel_detail.hpp#L310) |
 | [`src/spray_ring_detail.hpp`](../src/spray_ring_detail.hpp) | 按有向圆环生成喷点或校核已有点位，给出空心锥初速。 | [`ring_samples`](../src/spray_ring_detail.hpp#L82)、[`uniform_ring`](../src/spray_ring_detail.hpp#L111) |
 | [`src/spray_ring_dispatch_detail.hpp`](../src/spray_ring_dispatch_detail.hpp) | 按喷点真实所有权确定唯一计量格和初次迁移目的地。 | [`RingDispatch`](../src/spray_ring_dispatch_detail.hpp#L17) |
 | [`src/spray_properties.cpp`](../src/spray_properties.cpp) | 载入液体物性资料，查询通用和煤油液滴膜层状态。 | [`load_liquid_asset`](../src/spray_properties.cpp#L185)、[`KeroseneFilmWorkspace::query`](../src/spray_properties.cpp#L509) |

@@ -86,6 +86,7 @@
 
 | 类别与输入 | 生效位置 | 需要保持的响应与状态 |
 | --- | --- | --- |
+| 数量粒径分布 `number_cdf_injector_v1` | [数量累计概率和计量](../src/spray_meter_detail.hpp)与[独立粒径地址](../src/spray_meter.cpp)。重数固定，包质量随直径三次方变化。原固定包重的随机地址与历史格式不变。 | [按点回填、拒步、余量、重启](../tests/unit/spray_meter_test.cpp) |
 | 环形喷射 `spray.injectors[].ring` | 两端固定网格共用[点位与初速](../src/spray_ring_detail.hpp)、[所有权](../src/spray_ring_dispatch_detail.hpp)和[单喷嘴计量](../src/spray_parcel.cpp)。省略该项仍从点源或实心锥喷入。 | [几何](../tests/unit/models_spray_ring_test.cpp)、[跨区发射](../tests/mpi/models_spray_ring_feed_test.cpp)、[文件恢复](../tests/integration/combustor_ring.py) |
 | 喷雾破碎 `spray.breakup=tab` | 旧布尔项 `tab_breakup` 是替代写法，不能与命名项并列。[推进](../src/spray_advance.cpp)经[事件处理](../src/spray_events.cpp)、[TAB 判据](../src/spray_step.cpp)调用[子液滴生成](../src/breakup_parcel.cpp) | 运行摘要查 `breakup`。检查子液滴动量、表面能和形变能。[迁移](../src/spray_migration.cpp)与[恢复](../src/spray_history_detail.hpp)保留母液滴身份、形变、形变率和破碎序号 |
 | 蒸发 `spray.evaporation=thick_exchange` | 省略时为 `abramzon_sirignano`。[喷雾设置](../src/spray_state.cpp)校验传输数据。[气膜物性](../src/spray_film_bridge.cpp)和液体性质供[厚膜交换](../src/evap_transfer.cpp)使用 | 运行摘要查 `evaporation`。单滴质量、温度随试算更新，气相交换只乘一次液滴代表数。核对蒸气组分质量、动量、绝对焓与液相变化 |
