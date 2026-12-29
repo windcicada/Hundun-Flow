@@ -12,6 +12,25 @@ struct Sample {
   double value{};
 };
 
+// Wet neighbours can all lie on one side of a boundary cell. Bounding
+// just their face values does not preserve a nonnegative cell average.
+struct VertexLoss {
+  std::array<Real3,8> offsets{};
+
+  VertexLoss(const Block& b,int p) noexcept {
+    for(int side=0;side<2;++side) {
+      const auto v=b.quad(p,side);
+      for(int j=0;j<4;++j) offsets[4*side+j]=difference(b.centre[p],v[j]);
+    }
+  }
+
+  double factor(double value,Real3 slope) const noexcept {
+    double loss{};
+    for(auto d:offsets) loss=std::max(loss,dot(slope,d));
+    return loss>value ? value/loss : 1.;
+  }
+};
+
 struct Fit {
   Real3 x{},y{},z{},rhs{};
 

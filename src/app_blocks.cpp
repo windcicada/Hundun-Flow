@@ -47,6 +47,16 @@ Status allocate(GasRun& a,ProfileTotals* initial,bool from_file) {
   });
   a.wet_identity=hash.finish();
   const auto count=state.wet.size();
+  if(c.grid.transport || c.blocks->linear) {
+    state.slots=count;
+    for(const auto& link:state.mesh.join.links) {
+      const int q=link.cell+grid.step(link.side);
+      if(grid.wet[link.cell] && grid.wet[q] && state.slot[q]<0)
+        state.slot[q]=int(state.slots++);
+    }
+    if(c.blocks->linear)
+      state.work.convection.allocate(state.slot.data(),state.slots,ns);
+  }
   state.stage.allocate(count,ns);
   state.stage.commit(a);
   state.stage.allocate(count,ns);
@@ -104,8 +114,8 @@ Status describe(const GasRun& a,ProfileTotals* initial) {
                    static_cast<unsigned long long>(q.active),q.peak,total[0],total[1]);
   }
   if(a.rank) return {};
-  std::fprintf(stdout,"GAS mesh=decomp ranks=%d wet=%llu order=1 wall_flux=%s\n",
-               a.size,static_cast<unsigned long long>(wet),
+  std::fprintf(stdout,"GAS mesh=decomp ranks=%d wet=%llu order=%d wall_flux=%s\n",
+               a.size,static_cast<unsigned long long>(wet),a.input.blocks->linear?2:1,
                a.input.control.scheme==GasScheme::pressure_correction?"pressure":"thermal");
   for(std::size_t i=0;i<s.ports.totals.size();++i) {
     const auto& t=s.ports.totals[i];

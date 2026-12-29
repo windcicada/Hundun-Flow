@@ -14,6 +14,7 @@ void state(std::ostream& out,const Setup& s,const State& q) {
 
 void blocks(std::ostream& out,const Setup& s) {
   const auto& files=s.blocks->files;
+  if(s.blocks->linear) out<<R"(,"reconstruction":"linear")";
   out<<R"(,"blocks":{"decomp":)"<<quote(files.decomp.generic_string())
      <<R"(,"config":)"<<quote(files.config)<<R"(,"vertices":[)";
   for(std::size_t i=0;i<files.vertices.size();++i)

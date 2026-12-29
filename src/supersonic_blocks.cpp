@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include <cstdio>
 namespace hundun::detail {
 namespace {
 constexpr Status kReject{StatusCode::rejected_step,881U};
@@ -42,6 +43,7 @@ bool reconstruct(GasRun& a) {
   const auto* tr=a.input.grid.transport;
   const auto ns=a.input.gas.thermo().independent_species_count();
   metric::traces(a.comm,s.mesh.grid,s.mesh.join,ns,s.face.data(),s.work.trace);
+  s.work.convection.prepare(a.comm,s.mesh.grid,s.mesh.join,s.wet,s.face.data(),s.work.flux);
   return !tr || s.slopes.prepare(a.comm,s,*tr);
 }
 
@@ -161,6 +163,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
   auto& r=a.step;
   const auto& c=a.input;
   const auto w=a.ledger.boundary.size();
+  s.work.convection.counts={};
   r.peak_cfl=estimate*dt;
   r.reaction={};
   r.diffusion={};
@@ -242,6 +245,15 @@ Status attempt(GasRun& a,double dt,double estimate) {
   }
   r.diffusion.kinetic.initial=double(start);
   r.diffusion.kinetic.final=double(end);
+  if(a.trace && c.blocks->linear) {
+    std::array<unsigned long long,6> counts{};
+    if(MPI_Reduce(s.work.convection.counts.data(),counts.data(),int(counts.size()),
+                  MPI_UNSIGNED_LONG_LONG,MPI_SUM,0,a.comm)!=MPI_SUCCESS) return kMpi;
+    if(!a.rank) std::fprintf(stdout,
+      "GAS reconstruction wet_faces=%llu first_order=%llu contracted=%llu "
+      "shared=%llu shared_first=%llu star_fallback=%llu\n",
+      counts[0],counts[1],counts[2],counts[3],counts[4],counts[5]);
+  }
   final->commit(a);
   source.commit();
   r.dt=dt;

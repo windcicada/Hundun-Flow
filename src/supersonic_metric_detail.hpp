@@ -2,6 +2,7 @@
 #pragma once
 
 #include "discrete_faces_detail.hpp"
+#include "discrete_convection_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 
@@ -11,6 +12,7 @@ struct GasWork {
   // Ghost fractions point into trace.receive, which must stay alive
   // until the flux exchange completes.
   Workspace trace,flux;
+  Convection convection;
   std::uint64_t reduced{},extensions{},shared{},shared_reduced{};
 };
 
@@ -45,7 +47,12 @@ template<class Complete,class Add>
     flux.species={ns?r+5:nullptr,ns};
     if (b.wet[f.q]) {
       const auto& h=cells[f.q];
-      if (!gas_interface(gas,wave,n,l,h,false,l,h,flux)) return false;
+      auto& conv=memory.convection;
+      if(conv.width) {
+        const auto pair=conv.pair(gas.thermo(),b,f,cells);
+        if(!gas_interface(gas,wave,n,pair.left,pair.right,!pair.first_order,l,h,flux)) return false;
+        conv.record(b.site[f.q]==Site::partition,pair,flux.fallback!=GasFallback::none);
+      } else if(!gas_interface(gas,wave,n,l,h,false,l,h,flux)) return false;
       if (b.site[f.q]==Site::partition) {
         ++memory.shared;
         memory.shared_reduced+=flux.fallback!=GasFallback::none;

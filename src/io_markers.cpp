@@ -151,7 +151,7 @@ void zones(Value obj,Setup& s) {
 }  // namespace
 
 void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
-  check(only_keys(root,{"units","solver","mechanism","chemistry","mesh",
+  check(only_keys(root,{"units","solver","reconstruction","mechanism","chemistry","mesh",
         "streams","initial","initial_profile","initial_field","boundaries","transport","turbulence","spray","run"}),
         "invalid fixed partitioned gas controls");
   s.density_scheme="hllc";
@@ -165,6 +165,11 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
         (object_has_exact_keys(obj,{"decomp","all_fluid"}) && yyjson_is_true(yyjson_obj_get(obj,"all_fluid"))),
         "block mesh needs decomp and one of stl_z_mm, cell_masks or explicit all_fluid");
   auto& f=s.blocks.emplace().files;
+  if(yyjson_obj_get(root,"reconstruction")) {
+    const auto choice=text(root,"reconstruction");
+    check(choice=="constant" || choice=="linear","block reconstruction requires constant or linear");
+    s.blocks->linear=choice=="linear";
+  }
   if(auto* v=yyjson_obj_get(root,"initial_profile")) s.profile=profile_settings(v,s);
   zones(yyjson_obj_get(root,"boundaries"),s);
   auto link=[&](const Path& path) {
@@ -249,6 +254,7 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
 }
 
 void marker_metadata(std::ostream& out,const Setup& s) {
+  if(s.blocks->linear) out<<R"(,"reconstruction":"linear")";
   const auto& values=s.blocks->files.initial;
   if(!values.species.empty()) {
     out<<R"(,"initial_field":{"type":"cell_data","evaluation":"parallel","time_s":0)"

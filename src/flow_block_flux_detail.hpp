@@ -24,7 +24,7 @@ struct ProjectionFlux {
 };
 
 struct ProjectionFaces {
-  const BlockRun& s;
+  BlockRun& s;
   const std::vector<Zone>& zones;
   const double* p;
   const Real3* gradient;
@@ -84,17 +84,33 @@ struct ProjectionFaces {
     const double forecast=(1.-t)*dot(velocity[f.p].free,n)+t*dot(velocity[f.q].free,n);
     const double un=forecast-tau*normal(f)/(area*rho);
     const int donor=un>=0.?f.p:f.q;
-    const auto& q=s.face[donor];
+    auto& conv=s.work.convection;
+    GasTraces pair{};
+    if(conv.width) {
+      pair=conv.pair(gas,b,f,s.face.data());
+      conv.record(b.site[f.q]==Site::partition,pair);
+    }
+    const auto& q=conv.width?(un>=0.?pair.left:pair.right):s.face[donor];
     const double chi=1./(q.sound_speed*q.sound_speed);
     // Midpoint density predictor along the donor isentrope. Only the
     // conservative update below determines the new inventory.
-    const double advected=q.density+.5*chi*(p[donor]-q.pressure_pa);
+    // Subtract the original centre pressure. The reconstructed spatial
+    // pressure increment belongs to the trace, not to the elapsed time.
+    const double advected=q.density+.5*chi*(p[donor]-s.face[donor].pressure_pa);
     if(!(advected>0.)) return false;
     out.pressure=trace(f,t);
     out.carry(n,advected*un,q.velocity,q.energy_density/q.density+out.pressure/advected,
               q.fractions);
-    out.response=slopes.response(b,f,p,tau*advected/rho,chi*un*area);
+    const double advective=chi*un*area;
+    const double projection=tau*advected/rho;
+    // Frozen predictor and trace: only the selected donor carries the
+    // acoustic density derivative. The signed factor 1/2 is in pressure_response.
+    out.response=conv.width ?
+      pressure_response(projection*f.face.coefficient,un>=0.?1.:0.,advective,0.):
+      slopes.response(b,f,p,projection,advective);
     out.speed=std::abs(un)+std::max(l.sound_speed,r.sound_speed);
+    if(conv.width) out.speed=std::max(out.speed,
+      std::abs(un)+std::max(pair.left.sound_speed,pair.right.sound_speed));
     return out.pressure>0.;
   }
 

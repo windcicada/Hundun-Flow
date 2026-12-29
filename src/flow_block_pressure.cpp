@@ -61,7 +61,8 @@ bool BlockProjection::assemble(GasRun& a,double dt) {
   const metric::ProjectionFaces model{s,zones,p.data(),grad.data(),velocity.data(),slopes,a.input.gas.thermo(),.5*dt};
   if(!metric::gradients(a.comm,b,join,work,p.data(),grad.data(),
                         [&](const metric::Panel& f){return model.boundary(f);})) return false;
-  slopes.exchange(a.comm,b,join,work,p.data());
+  s.work.convection.counts={};
+  if(!s.work.convection.width) slopes.exchange(a.comm,b,join,work,p.data());
   metric::halos(a.comm,b,join,3,work,[&](int i,double* v) {
     const auto u=velocity[i].free;
     v[0]=u.x; v[1]=u.y; v[2]=u.z;

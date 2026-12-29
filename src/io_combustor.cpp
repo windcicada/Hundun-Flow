@@ -602,7 +602,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
       yyjson_read(text.data(),text.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
-          only_keys(root,{"units","solver","mechanism","chemistry","mesh","streams",
+          only_keys(root,{"units","solver","reconstruction","mechanism","chemistry","mesh","streams",
                           "initial","initial_regions","initial_field","initial_profile","boundaries","split_inlets","transport","pressure","density","spray","amr","run","obstacles","internal_walls","internal_inlets","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
@@ -648,6 +648,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
     startup(s,gas);
     return s;
   }
+  require(!yyjson_obj_get(root,"reconstruction"),"reconstruction requires a partitioned block mesh");
   CartesianMeshSpec mesh;
   grid(yyjson_obj_get(root,"mesh"),input.parent_path(),staging,s,mesh);
   if(s.teno()) {

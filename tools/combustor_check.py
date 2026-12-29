@@ -111,7 +111,7 @@ def report(case, m, run, chamber, opening):
                   physical_files="matched", grid=chamber,
                   gas_inlet_fuels=inlet_fuels(m), inlet_groups=opening)
     for key in ("phase", "species", "closure", "mechanism_sha256", "transport", "species_diffusion",
-                "turbulence", "chemistry", "chemistry_solver", "startup", "initial_field", "boundaries",
+                "reconstruction", "turbulence", "chemistry", "chemistry_solver", "startup", "initial_field", "boundaries",
                 "internal_walls", "spray", "premixes", "reaction_fuels"):
         if key in m:
             result[key] = m[key]
@@ -127,7 +127,7 @@ def display(info):
           "turbulence", info.get("turbulence", {}).get("model", "none"))
     if g.get("type") == "grid_vv":
         print("  grid_vv partitions", g["partitions"], "scheme", g["scheme"],
-              "mask", g["mask"], "active areas and gas inventory at startup")
+              "reconstruction", info.get("reconstruction", "constant"), "mask", g["mask"], "active areas and gas inventory at startup")
         for p in info["inlet_groups"]:
             prescribed = (f"{p['target_kg_s']:.8g} kg/s" if "target_kg_s" in p else "state")
             print("  zone", p["zone"], p["stream"], "markers", p["markers"], prescribed)

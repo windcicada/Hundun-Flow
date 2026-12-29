@@ -74,6 +74,7 @@ struct BlockRun {
   metric::Mesh mesh;
   metric::Selection ports;
   std::vector<int> wet,slot;
+  std::size_t slots{};
   std::vector<GasFace> face;
   std::vector<double> fractions,rates;
   std::vector<metric::Signal> signals;

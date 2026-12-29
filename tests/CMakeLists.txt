@@ -65,6 +65,9 @@ target_include_directories(supersonic_viscous_test PRIVATE "${CMAKE_CURRENT_SOUR
 target_link_libraries(supersonic_viscous_test PRIVATE hundun_solver)
 add_test(NAME supersonic_viscous COMMAND supersonic_viscous_test)
 # Integration probes share production partitioning and MPI services.
+add_executable(discrete_reconstruct_test EXCLUDE_FROM_ALL mpi/discrete_reconstruct_test.cpp)
+target_include_directories(discrete_reconstruct_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(discrete_reconstruct_test PRIVATE hundun_solver)
 foreach(probe IN ITEMS linear_block block_pressure parcel_cells parcel_sites)
   add_executable(${probe} EXCLUDE_FROM_ALL integration/${probe}.cpp)
   target_include_directories(${probe} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")

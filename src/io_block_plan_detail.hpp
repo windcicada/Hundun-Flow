@@ -16,6 +16,7 @@ struct BlockProfile : InitialProfile {
 };
 
 struct BlockPlan {
+  bool linear{};
   std::optional<BlockProfile> profile;
   std::optional<BlockSeed> seed;
   BlockFiles files;

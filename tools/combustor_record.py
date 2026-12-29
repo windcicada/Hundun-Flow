@@ -36,6 +36,8 @@ def check_blocks(case, meta):
     expected = ("pressure", "pressure_correction") if meta["solver"] == "pressure" else ("all_speed", "hllc")
     if (deck["solver"], deck["scheme"]) != expected:
         raise ValueError("block solver differs from prepared material")
+    if deck.get("reconstruction", "constant") != meta.get("reconstruction", "constant"):
+        raise ValueError("block face reconstruction mismatch")
     mesh = deck["blocks"]
     root = case / mesh["decomp"]
     if len(mesh["vertices"]) != meta["grid"]["partitions"]:

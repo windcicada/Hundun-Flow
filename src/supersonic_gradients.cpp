@@ -20,20 +20,14 @@ double length(Real3 x) noexcept { return std::sqrt(metric::dot(x,x)); }
 void limit(const metric::Block& b,int p,const GasFace& v,double w,
            const double* weights,Real3* g) noexcept {
   const auto n=v.fractions.size;
-  const auto lo=b.quad(p,0),hi=b.quad(p,1);
+  const metric::VertexLoss limit(b,p);
   double sum{},theta=1.;
   Real3 closure{};
   for(std::size_t k=0;k<=n;++k) {
     const auto slope=k==n?closure:g[k];
     const double y=k==n?std::max(0.,1.-sum):v.fractions.data[k];
     const double q=weights?y*w/weights[k]:y;
-    const auto c=b.centre[p];
-    double loss{};
-    for(int i=0;i<4;++i) {
-      loss=std::max(loss,metric::dot(slope,metric::difference(c,lo[i])));
-      loss=std::max(loss,metric::dot(slope,metric::difference(c,hi[i])));
-    }
-    if(loss>q) theta=std::min(theta,q/loss);
+    theta=std::min(theta,limit.factor(q,slope));
     sum+=y;
     accumulate(closure,slope,-1.);
   }
@@ -70,11 +64,7 @@ bool BlockSlopes::allocate(BlockRun& s,const GasTransport& tr,std::size_t ns) {
   mixture=tr.mixture_diffusion();
   width=5+ns+(mixture && tr.les()?ns:0);
   const auto count=s.wet.size();
-  auto total=count;
-  for(const auto& link:s.mesh.join.links) {
-    const int q=link.cell+b.step(link.side);
-    if(b.wet[link.cell] && b.wet[q] && s.slot[q]<0) s.slot[q]=int(total++);
-  }
+  const auto total=s.slots;
   gradients.resize(total*width);
   bound.resize(total);
   if(mixture) molar_mass.resize(total);

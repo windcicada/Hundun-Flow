@@ -190,12 +190,17 @@ bool same(const std::filesystem::path& file,const std::string& sha,bool sparse=f
 }  // namespace
 
 bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
-  if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","transport","turbulence",
+  if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","reconstruction","transport","turbulence",
                                   "chemistry","blocks","initial","boundaries","spray"}) ||
      !yyjson_obj_get(root,"chemistry") || c.phase.empty() ||
      !(c.control.scheme==GasScheme::pressure_correction ||
        (c.control.all_speed && c.control.scheme==GasScheme::hllc))) return false;
   auto plan=std::make_shared<BlockPlan>();
+  if(yyjson_obj_get(root,"reconstruction")) {
+    const auto choice=string_value(root,"reconstruction");
+    if(choice!="linear" && choice!="constant") return false;
+    plan->linear=choice=="linear";
+  }
   if(!files(yyjson_obj_get(root,"blocks"),dir,plan->files)) return false;
   if(!initial(yyjson_obj_get(root,"initial"),dir,c,*plan)) return false;
   const auto obj=yyjson_obj_get(root,"boundaries");
