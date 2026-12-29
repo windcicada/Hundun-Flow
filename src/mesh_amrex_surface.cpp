@@ -34,6 +34,33 @@ bool GasHierarchy::protect_wall(const ax::IntVect& i) const noexcept {
   return false;
 }
 
+// Include the transverse halo. A boundary gradient in a neighboring
+// block must see the same aperture as its owned Riemann problem.
+void GasHierarchy::local_ports(int lev,const ax::Box& region,GasGrid& grid) {
+  const auto& g=Geom(lev);
+  for(unsigned side=0;side<6;++side) {
+    if(!perforated[side]) continue;
+    const int d=side/2,u=d==0?1:0,v=d==2?1:2;
+    const int plane=side%2?g.Domain().bigEnd(d):0;
+    if(plane<region.smallEnd(d) || plane>region.bigEnd(d)) continue;
+    auto& ports=section_ports[side];
+    ports.resize(std::size_t(region.length(u))*region.length(v));
+    auto box=region;
+    box.setSmall(d,plane);
+    box.setBig(d,plane);
+    std::size_t row{};
+    for(ax::BoxIterator it(box);it.ok();++it) {
+      auto i=it();
+      for(int k:{u,v}) if(g.isPeriodic(k)) {
+        const auto n=g.Domain().length(k);
+        i[k]=(i[k]%n+n)%n;
+      }
+      ports[row++]=external_port(lev,side,i);
+    }
+    grid.patches[side]={ports.data(),ports.size()};
+  }
+}
+
 // The positive normal points out of the gas. Pressure precedes the
 // viscous correction, while the force uses the full momentum flux.
 void GasHierarchy::surface(unsigned group,int side,double area_time,

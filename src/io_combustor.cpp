@@ -137,7 +137,7 @@ void startup(Setup& s,GasMechanism& gas) {
       face.reference_kg_s=double(flow+first.density*outward(s.initial.velocity)*
                                        std::max(0.L,face.open_area_m2-occupied));
       first.outward_kg_s+=face.reference_kg_s;
-    } else if(face.kind==Port::inlet) {
+    } else if(face.kind==Port::inlet || face.perforated) {
       first.open=true;
       auto inflow=[&](const State& state,double area) {
         if(state.supply) return state.supply->rate_kg_s;
@@ -149,7 +149,11 @@ void startup(Setup& s,GasMechanism& gas) {
         flow+=p.reference_kg_s;
         windows+=p.open_area_m2;
       }
-      if(face.state.supply) {
+      if(face.perforated) {
+        face.reference_kg_s=double(flow);
+        face.inlet_area_m2=double(windows);
+        first.metered_kg_s+=face.reference_kg_s;
+      } else if(face.state.supply) {
         // The mass-inlet windows already include the uncovered base region.
         first.metered_kg_s+=face.state.supply->rate_kg_s;
         face.reference_kg_s=face.state.supply->rate_kg_s;
@@ -425,7 +429,7 @@ State state(Value obj,const Setup& s,const std::string& id,unsigned inlet_side=6
 }
 
 State inward(Value obj,const Setup& s,unsigned i) {
-  auto q=state(obj,s,sides[i],s.faces[i].kind==Port::inlet?i:6);
+  auto q=state(obj,s,sides[i],s.faces[i].kind==Port::pressure_outlet?6:i);
   const auto& u=q.supply?q.supply->direction:q.velocity;
   const double normal=i<2?u.x:(i<4?u.y:u.z);
   require((i%2 ? normal : -normal)<0.,std::string("expected inward velocity at ")+sides[i]);
@@ -482,6 +486,12 @@ void boundaries(Value obj,Setup& s,const CartesianMeshSpec& mesh) {
       face.kind=inlet ? Port::inlet : Port::pressure_outlet;
       face.state=inward(yyjson_obj_get(row,key),s,i);
       if(list) read_patches(list,s,mesh,i);
+    } else if(type=="no_slip" && yyjson_obj_get(row,"patches")) {
+      require(object_has_exact_keys(row,{"type","patches"}),"expected adiabatic wall with metered patches");
+      face.kind=Port::no_slip;
+      face.perforated=true;
+      face.background_active=false;
+      read_patches(yyjson_obj_get(row,"patches"),s,mesh,i);
     } else if(type=="no_slip" && yyjson_obj_get(row,"temperature_k")) {
       require(object_has_exact_keys(row,{"type","temperature_k"}),"unexpected isothermal wall data");
       const double t=positive(row,"temperature_k");
@@ -575,6 +585,8 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
     s.output=s.pressure_based?pressure:density;
   } else s.output=label(run,"output");
   if(auto* spray=yyjson_obj_get(root,"spray")) {
+    for(const auto& face:s.faces)
+      require(!face.perforated,"spray tracking needs one particle boundary per exterior side");
     require(gas.provider()!=nullptr,"spray requires an active gas phase");
     prepare_spray(spray,staging,s,*gas.provider());
   }

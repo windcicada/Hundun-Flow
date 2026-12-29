@@ -232,7 +232,7 @@ def adapt(source, folder, preview=False):
         if isinstance(zones, dict) and "surface_file" in zones:
             from combustor_surface import read_surface
             if (side not in ("x-", "x+", "y-", "y+", "z-", "z+")
-                    or rule.get("type") != "inlet" or "patches" in rule or "obstacles" in case
+                    or rule.get("type") not in ("inlet", "no_slip") or "patches" in rule or "obstacles" in case
                     or not isinstance(zones.get("cell_field"), str) or not zones["cell_field"]
                     or set(zones) != {"cell_field", "states", "surface_file"}):
                 raise ValueError(f"{side}: use surface_file with inlet states and mesh-defined solids")
@@ -313,8 +313,8 @@ def adapt(source, folder, preview=False):
     for side, rule in case["boundaries"].items():
         if "zones" in rule:
             if (side not in ("x-", "x+", "y-", "y+", "z-", "z+") or
-                    rule.get("type") != "inlet" or "patches" in rule):
-                raise ValueError(f"{side}: only inlet faces without manual patches accept zones")
+                    rule.get("type") not in ("inlet", "no_slip") or "patches" in rule):
+                raise ValueError(f"{side}: use zones on an inlet or stationary wall without manual patches")
             # With Cartesian embedding the verified tags are already on the image.
             direct = None if report else surfaces.get(side)
             inputs[side] = (rule.pop("zones"), direct)

@@ -201,6 +201,28 @@ def wall_heat(run, meta, step, time, ports):
             raise ValueError(f"invalid or duplicate heat record for {side} at step {step}")
         by_side[side] = rate
 
+    # A perforated parent is a stationary wall only on patch zero.
+    # The side total also contains gas-window conduction. The accepted
+    # wall energy is heat because both normal mass and wall work vanish.
+    outer = {r["face"]: r for r in ports["faces"]
+             if r["face"] in walls and r["patch"] == 0}
+    mixed = {p["side"] for p in meta.get("inlet_patches", [])} & walls
+    from_ports = walls if meta.get("field_output") == "amr_view" else mixed
+    for side in from_ports:
+        wall = outer.get(side)
+        rule = meta["boundaries"][side]
+        area = rule.get("wall_area_m2", rule.get("area_m2", 0.))
+        if wall is None:
+            if area > 0.:
+                raise ValueError(f"missing wall patch at {side}")
+            add(side, time, dt, 0.)
+            continue
+        if side in mixed and not math.isclose(wall["area_m2"], area, rel_tol=2.e-9):
+            raise ValueError(f"wrong exposed wall area at {side}")
+        if wall["in_kg_s"] != 0. or wall["out_kg_s"] != 0. or "exchange" not in wall:
+            raise ValueError(f"need a stationary wall exchange at {side}")
+        add(side, time, dt, wall["exchange"]["energy_W"])
+
     if meta["solver"] == "pressure":
         sample = "energy_equation"
         with (run / "diagnostics.jsonl").open(encoding="utf-8") as file:
@@ -218,8 +240,11 @@ def wall_heat(run, meta, step, time, ports):
                 scale = max(1., math.fsum(map(abs, heat.values())) + scale_in)
                 if not math.isclose(total, payload["conductive_heat_input_W"], abs_tol=2.e-12*scale, rel_tol=0.):
                     raise ValueError("face conduction disagrees with global boundary budget")
-                for side in walls:
+                for side in walls - from_ports:
                     add(side, item["time"], payload["dt"], heat[side])
+    elif meta.get("field_output") == "amr_view":
+        # AMR transport.csv contains level totals, not one record per side.
+        sample = "rk_mean"
     else:
         sample = "rk_mean"
         with (run / "transport.csv").open(newline="", encoding="utf-8") as file:
@@ -227,7 +252,7 @@ def wall_heat(run, meta, step, time, ports):
                 if int(row["step"]) != step:
                     continue
                 side = row["side"]
-                if side in walls:
+                if side in walls - from_ports:
                     add(side, float(row["time_s"]), float(row["dt_s"]), float(row["heat_W"]))
                 elif regions and side.startswith("solid_"):
                     if (side in integrated or not _same_time(float(row["time_s"]), time)
@@ -243,7 +268,7 @@ def wall_heat(run, meta, step, time, ports):
             raise ValueError(f"zone heat differs from the internal energy flux at step {step}")
     if set(by_side) != walls:
         raise ValueError(f"wall diagnostics incomplete at step {step}")
-    exposed = {r["face"]: r["area_m2"] for r in ports["faces"] if r["face"] in walls}
+    exposed = {side: row["area_m2"] for side, row in outer.items()}
     rows = []
     for side in meta["boundaries"]:
         if side not in by_side:

@@ -72,6 +72,9 @@ struct Face {
   double reference_kg_s{};  // static inlet state or signed initial outlet flux
   std::optional<double> wall_temperature{};  // K, absent for an adiabatic wall
   bool background_active{true};  // false for velocity inlets fully covered by patches
+  bool perforated{};  // no-slip plane with explicit metered openings only
+  double wall_area_m2{};   // exposed wet strips outside the metered windows
+  double inlet_area_m2{};  // subset of the exposed area on a perforated plane
 };
 
 inline constexpr const char* sides[]{"x-","x+","y-","y+","z-","z+"};

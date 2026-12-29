@@ -388,7 +388,8 @@ def embed(path, spec, case, target, surfaces=None, wall_surface=None, boundary=N
         for upper, sign in enumerate("-+"):
             side = axis + sign
             face = case["boundaries"][side]
-            if face["type"] not in ("inlet", "pressure_outlet", "periodic"):
+            wall_ports = face["type"] == "no_slip" and ("zones" in face or "patches" in face)
+            if not wall_ports and face["type"] not in ("inlet", "pressure_outlet", "periodic"):
                 continue
             # Compare to the original exterior triangles in this plane,
             # including holes. Never assign an interior slice to an inlet.

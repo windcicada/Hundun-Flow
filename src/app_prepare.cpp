@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "io_deck_detail.hpp"
 #include "io_visit_detail.hpp"
+#include <algorithm>
 #include <set>
 #include "supersonic_case_detail.hpp"
 
@@ -178,8 +179,12 @@ void write_common(const Setup& s,const Path& staging) {
     if(face.kind==Port::inlet) meta<<R"(,"stream":)"<<quote(face.state.stream);
     if(face.state.supply)
       meta<<R"(,"target_kg_s":)"<<face.state.supply->rate_kg_s;
-    if(face.kind==Port::inlet || face.kind==Port::pressure_outlet)
+    if(face.kind==Port::inlet || face.kind==Port::pressure_outlet || face.perforated)
       meta<<R"(,"area_m2":)"<<face.open_area_m2;
+    if(face.perforated)
+      meta<<R"(,"inlet_area_m2":)"<<face.inlet_area_m2
+          <<R"(,"wall_area_m2":)"<<face.wall_area_m2
+          <<R"(,"target_kg_s":)"<<face.reference_kg_s;
     if(face.kind==Port::inlet && !face.state.supply) {
       if(!face.background_active) meta<<R"(,"background_active":false)";
       meta<<R"(,"velocity_reference_in_kg_s":)"<<face.reference_kg_s;

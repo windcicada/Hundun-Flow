@@ -69,6 +69,11 @@ def inspect(case):
     for side, boundary in m["boundaries"].items():
         if boundary["type"] == "inlet":
             opening.extend(opening_groups(m, side, boundary))
+        elif "inlet_area_m2" in boundary:
+            if not math.isclose(boundary["inlet_area_m2"] + boundary["wall_area_m2"],
+                                boundary["area_m2"], rel_tol=1.e-10):
+                raise ValueError(f"wall and feed area disagree at {side}")
+            opening.extend(opening_groups(m, side, dict(boundary, area_m2=boundary["inlet_area_m2"])))
     result = dict(solver=m["solver"], directory=str(case), output=str((case / run["output"]).resolve()),
                   physical_files="matched", grid=chamber,
                   gas_inlet_fuels=inlet_fuels(m), inlet_groups=opening)

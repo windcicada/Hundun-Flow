@@ -189,6 +189,7 @@ class GasHierarchy final : public ax::AmrCore {
   GasCase& input;
   const int width,halo,columns;
   std::array<GasLevel,2> levels;
+  bool face_pressure{};
   ax::iMultiFab leaf;
   std::unique_ptr<ax::FluxRegister> correction;
   // Local cost of one attempted window ending in an accepted step.
@@ -240,7 +241,7 @@ class GasHierarchy final : public ax::AmrCore {
   int remap_begin() const {return input.amr.pdf.fields?columns:width;}
   bool stage_fluxes() const noexcept {
     return input.amr.kapila || input.amr.thermal_moment || input.grid.reaction ||
-           !input.fluid_marker.empty();
+           face_pressure;
   }
   void interfaces();
   bool synchronize();
@@ -337,6 +338,9 @@ class GasHierarchy final : public ax::AmrCore {
                  std::uint64_t,double);
   std::string pdf_rows(std::uint64_t,double,std::string&) const;
   std::vector<std::uint16_t> labels;
+  std::array<bool,6> perforated{};
+  std::array<std::vector<GasPort>,6> section_ports;
+  void local_ports(int lev,const ax::Box& region,GasGrid&);
   void wall_balance(int lev,GasStage);
   void surface(unsigned group,int side,double area_time,const ax::Array4<const double>&,
                const ax::IntVect&,bool wall);

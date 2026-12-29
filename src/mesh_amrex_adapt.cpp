@@ -368,7 +368,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         const auto& i=it();
 #ifndef AMREX_USE_GPU
-        if(!input.fluid_marker.empty()) {
+        if(face_pressure) {
           if(solid(0,i)) continue;
           if(protect_wall(i)) tiles.tag(i,1,g,mark);
         }

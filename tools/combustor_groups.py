@@ -75,7 +75,8 @@ def bind(geometry, groups, case, interior, surface):
         raise ValueError(f"missing area groups {sorted(expected-set(mapping))}, "
                          f"unused groups {sorted(set(mapping)-expected)}")
     # Require every triangle of a labelled port to lie on its physical
-    # plane. A mixed wall/open plane is not a full pressure or inlet face.
+    # plane. A no-slip cap uses positive zones for metered apertures
+    # and zero for the adiabatic background.
     plane = np.full(len(ids), -1, dtype=np.int8)
     for d, _ in enumerate(SIDES):
         plane[geometry.plane(d//2, d%2)] = d
@@ -98,11 +99,11 @@ def bind(geometry, groups, case, interior, surface):
             side = row["side"]
             directions[slot] = SIDES.index(side)
             rule = case["boundaries"][side]
-            if set(row) == {"side", "zone"} and rule["type"] == "inlet":
+            if set(row) == {"side", "zone"} and rule["type"] in ("inlet", "no_slip"):
                 target[slot] = check_zone(row["zone"])
             elif set(row) != {"side"}:
-                raise ValueError(f"only inlets accept a zone at group {key}")
-            if rule["type"] == "inlet" and target[slot]:
+                raise ValueError(f"expected inlet or perforated wall at group {key}")
+            if target[slot]:
                 inlets.setdefault(side, set()).add(str(int(target[slot])))
         else:
             raise ValueError(f"boundary group {key} needs side or wall_zone")

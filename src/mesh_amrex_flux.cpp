@@ -98,7 +98,9 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
       const auto read=[&](ax::IntVect i) {
         const int side=g.isPeriodic(d)?0:i[d]<0?-1:i[d]>domain.bigEnd(d)?1:0;
         if(!side) return traces[view.offset(tuple(i))];
-        const bool wall=gas_wall(input.grid.ports[2*d+(side>0)].kind);
+        auto center=i;
+        center[d]=side<0?0:domain.bigEnd(d);
+        const bool wall=gas_wall(external_port(lev,2*d+(side>0),center).kind);
         if(!wall) i[d]=side<0?0:domain.bigEnd(d);
         else i[d]=side<0?-1-i[d]:2*domain.length(d)-1-i[d];
         const auto q=traces[view.offset(tuple(i))];
@@ -197,7 +199,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
           if(!thermal_flux(view,state.const_array(m),dst,i,d,side,wall,
                            accepted,origin,pair,energy_range,flux)) {failure=1;break;}
         }
-        if(grid.labels.data) dst(i,columns)=wall?component(flux.momentum,d):0.;
+        if(face_pressure) dst(i,columns)=wall?component(flux.momentum,d):0.;
         if(auto* tr=grid.transport) {
           const auto l=side<0?i:i-e;
           const auto r=side>0?i-e:i;
@@ -447,7 +449,7 @@ void GasHierarchy::integrate(int lev,GasStage clock) {
           auto i=it();
           if(side>0) --i[d];
           if(lev<finestLevel() && !active(i)) continue;
-          if(!input.fluid_marker.empty()) {
+          if(face_pressure) {
             if(solid(lev,i)) continue;
             const unsigned dir=2*d+(side>0);
             surface(dir,side,clock.integral_s()*area,a,it(),gas_wall(external_port(lev,dir,i).kind));

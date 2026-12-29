@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Two streams and an insulated wall share a partially blocked end plane."""
+import argparse
+import json
+import math
+from pathlib import Path
+import shutil
+import subprocess
+
+from combustor_adapt import table
+from combustor_mask_amr import channel
+
+
+def setup(work, solver="density", refine=False):
+    channel(work)
+    deck = json.loads((work / "setup.json").read_text())
+    deck["solver"] = solver
+    if not refine:
+        deck.pop("amr")
+    deck["run"].update(output="../run", steps=2, restart_interval=2, output_interval=2,
+                       max_dt=4.e-8)
+    fuel = dict(stream="premix", temperature_k=1450., direction=[1., 0., 0.],
+                mass_flow_rate_kg_per_s=4.2e-5)
+    air = dict(stream="air", temperature_k=750., direction=[1., -.1, 0.],
+               mass_flow_rate_kg_per_s=1.6e-5)
+    deck["boundaries"]["x-"] = dict(type="no_slip", patches=[
+        dict(zone=11, lo_m=[.001, .001], hi_m=[.005, .005], state=fuel),
+        dict(zone=11, lo_m=[.005, .003], hi_m=[.007, .006], state=fuel),
+        dict(zone=12, lo_m=[.001, .005], hi_m=[.003, .007], state=air)])
+    (work / "setup.json").write_text(json.dumps(deck, indent=2) + "\n")
+
+
+def check(work):
+    meta = json.loads((work / "case/material.json").read_text())
+    wall = meta["boundaries"]["x-"]
+    assert wall["type"] == "no_slip" and "stream" not in wall
+    for field, value in dict(area_m2=52.e-6, inlet_area_m2=18.e-6, wall_area_m2=34.e-6,
+                             target_kg_s=58.e-6).items():
+        assert math.isclose(wall[field], value, rel_tol=1.e-12)
+    assert len(meta["inlet_patches"]) == 3
+    entries = table(work / "run/port_exchange.csv")
+    for step in (1, 2):
+        rows = {int(r["patch"]): r for r in entries if r["face"] == "x-" and int(r["step"]) == step}
+        assert set(rows) == {0, 1, 2, 3}
+        for idx, rate in enumerate((0., 24.e-6, 18.e-6, 16.e-6)):
+            assert math.isclose(float(rows[idx]["mass_kg_s"]), rate, rel_tol=1.e-7, abs_tol=1.e-17)
+        assert abs(float(rows[0]["energy_W"])) < 1.e-10
+        assert all(abs(float(x)) < 1.e-16 for k, x in rows[0].items() if k.startswith("Y_"))
+        assert float(rows[0]["x_N"]) > 0.
+        if meta["solver"] == "density":
+            sheet, = (r for r in table(work / "run/surface.csv")
+                      if r["location"] == "outer" and r["side"] == "x-" and int(r["step"]) == step)
+            assert math.isclose(float(sheet["wall_area_m2"]), 34.e-6, rel_tol=1.e-11)
+            assert math.isclose(float(sheet["mass_in_kg_s"]), 58.e-6, rel_tol=1.e-11)
+    print(meta["solver"], "verified three feed windows and a stationary adiabatic background")
+
+
+def run(exe, work, mechanism, launcher, modes):
+    work.mkdir()
+    for mode in modes:
+        root = work / mode
+        root.mkdir()
+        shutil.copyfile(mechanism, root / "hydrogen.yaml")
+        setup(root, "pressure" if mode == "pressure" else "density", mode == "amr")
+        with (root / "direct.log").open("w") as log:
+            subprocess.run([launcher, "-n", "2", str(exe), "start", "setup.json", "--case", "case"],
+                           cwd=root, check=True, stdout=log, stderr=subprocess.STDOUT)
+        check(root)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("mechanism", type=Path)
+    parser.add_argument("--launcher", default="mpiexec")
+    parser.add_argument("--modes", nargs="+", choices=("pressure", "density", "amr"),
+                        default=("pressure", "density"))
+    args = parser.parse_args()
+    run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher, args.modes)

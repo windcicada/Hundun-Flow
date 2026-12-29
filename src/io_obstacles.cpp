@@ -63,7 +63,7 @@ void openings(const Setup& s,const Marker& mask) {
   const int count[]{n.x,n.y,n.z};
   for(unsigned side=0;side<6;++side) {
     const auto kind=s.faces[side].kind;
-    if(kind==Port::slip || kind==Port::no_slip) continue;
+    if(kind==Port::slip || (kind==Port::no_slip && !s.faces[side].perforated)) continue;
     const auto d=side/2,u=d==0?1U:0U,v=d==2?1U:2U;
     const int plane=side%2?count[d]-1:0;
     auto active=[&](int k,int i,int j) {

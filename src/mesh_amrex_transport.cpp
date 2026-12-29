@@ -207,6 +207,7 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   }
   grid.cells=view.extent;
   grid.spacing=view.spacing;
+  if(face_pressure) local_ports(lev,region,grid);
   auto* tr=input.grid.transport;
   if(!tr) return true;
   grid.transport=tr;
@@ -273,7 +274,7 @@ void GasHierarchy::record_transport(int lev,const ax::MFIter& m,const MeshBlock&
       const bool high=i[d]==g.Domain().bigEnd(d);
       if(!high && i[d]!=0) continue;
       const auto side=2*d+high;
-      const auto& p=grid.ports[side];
+      const auto& p=grid.port(side,k);
       if(p.kind!=GasPortKind::no_slip) continue;
       const auto distance=p.wall_law==GasWallLaw::resolved?
           .5*component(view.spacing,d):tr.wall_at(grid,k,side).height;

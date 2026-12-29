@@ -26,9 +26,12 @@ bool supported_surface(const GasCase& c) {
      c.amr.orifice.last || c.amr.kapila || !c.areas.empty()) return false;
   for(bool profile:c.grid.wall_profiles) if(profile) return false;
   for(const auto& p:c.patches) {
-    if((p.port.kind!=GasPortKind::characteristic && p.port.kind!=GasPortKind::mass_flux_inlet) ||
-       c.grid.ports[p.side].kind!=p.port.kind)
-      return false;
+    const auto& host=c.grid.ports[p.side];
+    if(host.kind==GasPortKind::no_slip) {
+      if(p.port.kind!=GasPortKind::mass_flux_inlet || host.wall_temperature ||
+         c.amr.thermal_moment || c.amr.pdf.fields || c.amr.spray.vapor>=0) return false;
+    } else if((p.port.kind!=GasPortKind::characteristic && p.port.kind!=GasPortKind::mass_flux_inlet) ||
+              host.kind!=p.port.kind) return false;
     for(const auto& q:c.patches) {
       if(&q==&p) break;
       if(q.side==p.side && q.lower.x<p.upper.x && q.upper.x>p.lower.x &&
@@ -88,6 +91,11 @@ GasHierarchy::GasHierarchy(GasRun& r)
 #ifdef AMREX_USE_GPU
   bind_device();
 #else
+  face_pressure=!input.fluid_marker.empty();
+  for(const auto& p:input.patches) if(input.grid.ports[p.side].kind==GasPortKind::no_slip) {
+    perforated[p.side]=true;
+    face_pressure=true;
+  }
   if(input.amr.pdf.fields) {
     pdf.signs.resize(3*input.amr.pdf.fields);
     pdf.increment.resize(columns-width);
@@ -155,7 +163,7 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
   // A lone moment column can also hold the first auxiliary face flux.
   const int extra=input.amr.thermal_moment?
     thermal_flux_slots+remap_begin()-columns+(input.grid.transport?width-5:0):
-      int(!input.fluid_marker.empty()); // inviscid wall pressure on the same accepted face
+      int(face_pressure); // inviscid wall pressure on the same accepted face
   level.define(ba,dm,Geom(lev),columns,halo,extra);
   if(input.grid.reaction) level.reacted.define(ba,dm,columns,halo);
 #ifndef AMREX_USE_GPU

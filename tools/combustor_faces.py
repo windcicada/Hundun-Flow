@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Export owned, outward-oriented physical faces on a fixed Cartesian gas grid."""
+"""Export outward gas faces and accepted region fluxes on a Cartesian base grid."""
 import argparse
+import csv
 import json
 import math
 from pathlib import Path
@@ -53,7 +54,7 @@ def exterior(meta, wet, side, layer):
     wet_id = labels[wet]
     for key in np.unique(wet_id):
         row = patches[int(key)]
-        desc = dict(side=side, kind=patches[0]["type"], patch=int(key))
+        desc = dict(side=side, kind="inlet" if key else patches[0]["type"], patch=int(key))
         for name in ("stream", "backflow_stream", "zone", "temperature_k"):
             if name in row:
                 desc[name] = row[name]
@@ -169,10 +170,29 @@ def emit(nodes, blocks, output, ranks=None, rates=None, **source):
     return summary
 
 
+def native_step(run, step):
+    """Read the accepted time from the AMR ledger, not a projection or plot index."""
+    latest = None
+    with (run / "balance.csv").open(encoding="utf-8", newline="") as fp:
+        for row in csv.DictReader(fp):
+            if row["quantity"] != "mass":
+                continue
+            n, time = int(row["step"]), float(row["time_s"])
+            if n <= 0 or (step is not None and n != step):
+                continue
+            if not math.isfinite(time) or (latest and n <= latest[0]):
+                raise ValueError("ambiguous AMR balance record")
+            latest = n, time
+    if latest is None:
+        raise ValueError("select a diagnostic step with an accepted AMR inventory")
+    return latest
+
+
 def export(case, output, run=None, step=None):
     meta = json.loads((case / "material.json").read_bytes())
-    if meta.get("field_output") != "visit":
-        raise ValueError("use fixed-grid VisIt output, not a projected AMR frame")
+    hierarchy = meta.get("field_output") == "amr_view"
+    if not hierarchy and meta.get("field_output") != "visit":
+        raise ValueError("unsupported physical face layout")
     if check_inputs(case, meta, (run,)) != "matched" or digest(case / "mechanism.yaml") != meta["mechanism_sha256"]:
         raise ValueError("need a prepared case with matching physical inputs")
     nodes = axes(case, meta["grid"])
@@ -180,11 +200,20 @@ def export(case, output, run=None, step=None):
     fluid = marker.astype(bool) if marker is not None else np.ones(meta["grid"]["cells"], dtype=bool)
     info = dict(solver=meta["solver"], cells=count, material_sha256=digest(case / "material.json"))
     ranks = rates = None
+    if hierarchy:
+        # A base face can span several fine owners. Never claim the
+        # VisIt raster rank is an owner of a native numerical flux.
+        info.update(geometry="base_grid", rank_source="unassigned")
     if run:
-        n, time, paths = frame(run, step)
-        ranks = rank_map(paths, meta, nodes, fluid)
+        if hierarchy:
+            n, time = native_step(run, step)
+            info["flux_source"] = "accepted_leaf_faces"
+        else:
+            n, time, paths = frame(run, step)
+            ranks = rank_map(paths, meta, nodes, fluid)
+            info["partitions"] = len(paths)
         rates = port_flows(run, n, time, meta, nodes, marker)
-        info.update(step=n, time_s=time, partitions=len(paths), sample=rates["sample"], dt_s=rates["dt_s"])
+        info.update(step=n, time_s=time, sample=rates["sample"], dt_s=rates["dt_s"])
     elif step is not None:
         raise ValueError("a step requires --run")
     return emit(nodes, face_blocks(case, meta, fluid), output, ranks, rates, **info)
@@ -194,7 +223,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--run", type=Path, help="use a matching run for rank ownership and port flows")
+    parser.add_argument("--run", type=Path, help="native run for accepted port flows and fixed-grid ownership")
     parser.add_argument("--step", type=int)
     args = parser.parse_args()
     try:
