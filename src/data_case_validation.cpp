@@ -501,7 +501,7 @@ bool valid_patch_inlets(const ValidatedModel& model) {
         !(inlet.temperature > 0.0) || inlet.allow_backflow ||
         (patch.immersed && !model.immersed_boundary) ||
         (!patch.immersed && model.boundaries[patch.face].flow_kind != inlet.flow_kind &&
-         (model.spray || !inlets.wall_inlet(model.boundaries[patch.face], patch))) ||
+         !inlets.wall_inlet(model.boundaries[patch.face], patch)) ||
         inlet.scalars.size() != model.transported_scalars.size())
       return false;
     if (inlets.windows() && !patch.immersed) {

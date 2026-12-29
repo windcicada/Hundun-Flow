@@ -748,7 +748,7 @@ Status compile_wall_windows(const ValidatedModel& model, std::size_t f,
   auto& face = plan.faces[f];
   for (const auto& p : patches) {
     if (p.face != f || p.immersed) continue;
-    if (model.spray || !model.patch_inlets->wall_inlet(spec,p) ||
+    if (!model.patch_inlets->wall_inlet(spec,p) ||
         !(p.boundary.mass_flow_rate > 0.))
       return {StatusCode::invalid_plan, kBoundaryClosure};
     plan.window_rates[f] += p.boundary.mass_flow_rate;

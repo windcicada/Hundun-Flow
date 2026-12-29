@@ -15,6 +15,7 @@ struct SprayDomain {
   std::uint64_t maximum_bytes{};
   double fixed_pressure_pa{};
   std::array<bool, 3> periodic{};
+  ParcelApertures apertures;
   std::array<bool, 6> walls{};
   Span<const std::uint8_t> region{};
   const ImmersedSurfacePlan *surface{};

@@ -637,8 +637,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
     s.output=s.pressure_based?pressure:density;
   } else s.output=label(run,"output");
   if(auto* spray=yyjson_obj_get(root,"spray")) {
-    for(const auto& face:s.faces)
-      require(!face.perforated,"spray tracking needs one particle boundary per exterior side");
+    // The fixed particle path follows individual metered windows.
     require(gas.provider()!=nullptr,"spray requires an active gas phase");
     prepare_spray(spray,staging,s,*gas.provider());
   }

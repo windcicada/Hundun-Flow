@@ -115,7 +115,9 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
   auto& input=s.spray.emplace();
   const auto grid=string_value(root,"grid");
   check(!yyjson_obj_get(root,"grid") || grid=="fixed" || grid=="amr","grid expects fixed or amr");
-  input.fixed=s.pressure_based || !s.marker_digest.empty() || grid=="fixed";
+  const bool perforated=std::any_of(s.faces.begin(),s.faces.end(),
+      [](const auto& f){return f.perforated;});
+  input.fixed=s.pressure_based || perforated || !s.marker_digest.empty() || grid=="fixed";
   check(!input.fixed || grid!="amr","selected mesh requires fixed spray");
   if(input.fixed && (!s.pressure_based || grid))
     check(!yyjson_obj_get(root,"block_cells") && !yyjson_obj_get(root,"max_cfl"),

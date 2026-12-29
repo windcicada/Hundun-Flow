@@ -67,6 +67,14 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
       break;
     }
   }
+  if (model.patch_inlets) {
+    for (const auto& p : model.patch_inlets->patches) {
+      if (p.immersed) continue;
+      if (p.face >= 6) return invalid();
+      if (model.patch_inlets->wall_inlet(model.boundaries[p.face], p))
+        domain.apertures.add(p.face,p.window,p.rows);
+    }
+  }
   const bool marker = model.immersed_boundary &&
                       model.immersed_boundary->marker_file &&
                       model.immersed_boundary->stl_file.empty();
@@ -130,6 +138,10 @@ Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec
                                domain.fluid_side);
   if (!status)
     return status;
+  if (!events_.bind_openings(domain.apertures)) return invalid();
+  local_bytes_ += events_.opening_bytes();
+  if (local_bytes_ > maximum_bytes_)
+    return {StatusCode::allocation_failure, 10342};
   spray::detail::LiquidPropertyService liquid(&asset_.pack, 1);
   for (const auto &input : spec_.injectors) {
     spray::detail::ParcelLocation location{};

@@ -98,14 +98,13 @@ void write_pressure(const Setup& s,const Path& staging) {
   if(std::none_of(s.faces.begin(),s.faces.end(),
        [](const Face& f){return f.kind==Port::pressure_outlet;}))
     throw std::invalid_argument("pressure route requires an open pressure reference");
-  // A gas window is not a particle wall. The spray tracker currently
-  // classifies each exterior plane as a whole.
+  // Gas flux and particle contact share the same aperture footprint.
   for (const auto& patch : s.patches) {
     if(patch.immersed) continue;
     const auto& parent=s.faces[patch.face];
     if (parent.kind!=Port::no_slip) continue;
-    if (s.spray || parent.wall_temperature || parent.state.supply || !patch.state.supply)
-      throw std::invalid_argument("pressure wall openings require an adiabatic wall and metered gas only");
+    if (parent.wall_temperature || parent.state.supply || !patch.state.supply)
+      throw std::invalid_argument("pressure wall openings require an adiabatic wall and metered gas");
   }
   thermo_table(s,staging/"thermophysics.d");
   auto out=file(staging/"case.json");

@@ -42,8 +42,16 @@ Status GasDrops::configure(const std::filesystem::path &root) {
     if (!valid_wall(c.grid.ports[side])) return kSetup;
     domain.walls[side] = wall(c.grid.ports[side]);
   }
-  for (const auto &p : c.patches)
-    if (!valid_wall(p.port) || wall(p.port) != domain.walls[p.side]) return kSetup;
+  for (const auto &p : c.patches) {
+    if (!valid_wall(p.port) || p.side >= 6 || p.immersed) return kSetup;
+    if (wall(p.port) == domain.walls[p.side]) continue;
+    const auto& parent = c.grid.ports[p.side];
+    if (parent.kind != GasPortKind::no_slip || parent.wall_temperature != 0. ||
+        p.port.kind != GasPortKind::mass_flux_inlet) return kSetup;
+    const int lo[]{p.lower.x,p.lower.y,p.lower.z}, hi[]{p.upper.x,p.upper.y,p.upper.z};
+    const unsigned u = p.side<2 ? 1 : 0, v = p.side<4 ? 2 : 1;
+    domain.apertures.add(p.side,{lo[u],lo[v],hi[u],hi[v]},p.rows);
+  }
   std::vector<std::uint8_t> region;
   if (!c.solids.empty()) {
     region.resize(run_.states.size());
