@@ -31,6 +31,11 @@ target_include_directories(bc_oriented_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(bc_oriented_test PRIVATE hundun_solver)
 add_test(NAME bc_oriented COMMAND bc_oriented_test)
 
+add_executable(turb_metric_test unit/turb_metric_test.cpp)
+target_include_directories(turb_metric_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(turb_metric_test PRIVATE hundun_solver)
+add_test(NAME turb_metric COMMAND turb_metric_test)
+
 add_executable(bc_viscous_test unit/bc_viscous_test.cpp)
 target_include_directories(bc_viscous_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(bc_viscous_test PRIVATE hundun_solver)

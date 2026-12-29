@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_blocks_detail.hpp"
+#include "turb_model_detail.hpp"
+#include "turb_metric_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -39,6 +41,28 @@ void limit(const metric::Block& b,int p,const GasFace& v,double w,
     g[k]={g[k].x*theta,g[k].y*theta,g[k].z*theta};
 }
 
+// Physical rows du_i/dx_j. Use the local map only in direction-dependent
+// filters, never to replace the integrated cell volume.
+bool viscosity(const metric::Block& b,int p,const Real3* g,double density,
+               const TurbulenceModel& model,double coefficient,double& mut) {
+  VelocityGradient gradient{};
+  for(unsigned j=0;j<3;++j)
+    for(unsigned k=0;k<3;++k) gradient.value[3*j+k]=component(g[j],k);
+  double nu{};
+  if(model.interior==SubgridKind::vreman) {
+    std::array<Real3,3> d;
+    for(unsigned j=0;j<3;++j)
+      d[j]=metric::difference(metric::midpoint(b.quad(p,2*j+1)),
+                              metric::midpoint(b.quad(p,2*j)));
+    if(!metric::vreman(gradient,d,coefficient,nu)) return false;
+  } else {
+    if(!eddy_viscosity(model.interior,gradient,{},std::cbrt(b.volume[p]),coefficient,nu))
+      return false;
+  }
+  mut=density*nu;
+  return std::isfinite(mut) && mut>=0.;
+}
+
 }  // namespace
 
 bool BlockSlopes::allocate(BlockRun& s,const GasTransport& tr,std::size_t ns) {
@@ -54,6 +78,7 @@ bool BlockSlopes::allocate(BlockRun& s,const GasTransport& tr,std::size_t ns) {
   gradients.resize(total*width);
   bound.resize(total);
   if(mixture) molar_mass.resize(total);
+  if(tr.les()) eddy.resize(total);
   stencil.resize(count);
   for(std::size_t i=0;i<count;++i) {
     const int p=s.wet[i];
@@ -85,6 +110,8 @@ bool BlockSlopes::prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr
       if(b.wet[e.cell] && b.wet[q]) molar_mass[s.slot[q]]=mean_mass(s.face[q],w);
     }
   }
+  const auto* model=turbulence_model(tr.turbulence.kind);
+  const double coefficient=model?model->coefficient(tr.turbulence):0.;
   int valid=1;
   for(std::size_t i=0;i<s.wet.size();++i) {
     const int p=s.wet[i];
@@ -122,15 +149,18 @@ bool BlockSlopes::prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr
         if(width>5+n) accumulate(g[5+n+k],w,h-l);
       }
     }
+    if(tr.les() && (!model || !viscosity(b,p,g,a.density,*model,coefficient,eddy[i])))
+      valid=0;
     if(n) limit(b,p,a,mixture?molar_mass[i]:1.,weights,g+5);
     if(width>5+n) limit(b,p,a,1.,nullptr,g+5+n);
     for(std::size_t k=0;k<width;++k) if(!metric::finite(g[k])) valid=0;
   }
   if(MPI_Allreduce(MPI_IN_PLACE,&valid,1,MPI_INT,MPI_MIN,comm)!=MPI_SUCCESS || !valid)
     return false;
-  metric::halos(comm,b,join,int(3*width+1),halo,[&](int p,double* out) {
+  metric::halos(comm,b,join,int(3*width+1)+int(tr.les()),halo,[&](int p,double* out) {
     const auto i=s.slot[p];
     *out++=bound[i];
+    if(tr.les()) *out++=eddy[i];
     const auto* g=gradients.data()+width*i;
     for(std::size_t k=0;k<width;++k) {
       *out++=g[k].x; *out++=g[k].y; *out++=g[k].z;
@@ -138,6 +168,7 @@ bool BlockSlopes::prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr
   },[&](int q,const double* in) {
     const auto i=s.slot[q];
     bound[i]=*in++;
+    if(tr.les()) eddy[i]=*in++;
     auto* g=gradients.data()+width*i;
     for(std::size_t k=0;k<width;++k) {
       g[k]={in[0],in[1],in[2]};
@@ -152,6 +183,7 @@ metric::ViscousCell BlockSlopes::view(const BlockRun& s,int p) const noexcept {
   const auto n=v.fractions.size;
   const auto* g=gradients.data()+width*s.slot[p];
   metric::ViscousCell r{v,{g[0],g[1],g[2]},g[3],g[4]};
+  if(!eddy.empty()) r.eddy=eddy[s.slot[p]];
   if(mixture) r.mole={g+5,n};
   if(!mixture || width>5+n) r.mass={g+width-n,n};
   return r;

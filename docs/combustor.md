@@ -274,6 +274,7 @@ mpiexec -n "$ranks" hundun mesh-info Decomp --all-fluid
 - 给定外部气体状态时，入口 `state` 用 `stream`、`temperature_k`、`pressure_pa`、`velocity_m_s`。初始静止的室内气体与来流状态通过特征边界耦合。启动日志中 `reference_kg_s` 由外态折算，实际供量查 `ports.csv`。打开诊断后，`port_exchange.csv` 记录面积积分及 RK 加权的向内质量、全局动量、总能和组分通量，包含壁面载荷。核算全域动量时只计一次。
 - 分子输运与直角网格共用 `transport`。例如 `{"model":"mixture","species_diffusion":"mixture_averaged","turbulent_schmidt":0.7}` 用实际机理输运数据、摩尔分数与压力梯度。统一 Sc 时改用 `"species_diffusion":"constant_schmidt"` 并给正数 `molecular_schmidt`。未选 LES 时 `turbulent_schmidt` 不产生涡扩散。两种选择都计入组分扩散携带的焓。
 - `boundaries.remainder` 可取 `"slip"`，也可在分子输运开启时设为 `{"type":"no_slip"}`（静止绝热）或 `{"type":"no_slip","temperature_k":950}`（静止定温，单位 K）。它适用于所有未被有效开口占据的外壁和内部流固面。定温应在机理温区内。壁面不催化，无组分和质量交换。静止壁功为零。壁面导热进入气体时为正，查 `transport.csv` 的 `heat_W`。它已包含在 `port_exchange.csv` 的 `walls` 行和总能账内。
+- 在 `mixture` 输运的基础上，可按前文的 `turbulence` 输入选用解析壁 LES。例如 `{"model":"vreman","turbulent_prandtl":0.85}` 使用本格三个方向的对面中心差，WALE 和 Smagorinsky 使用原积分体积的立方根。梯度和涡黏度同时跨区交换。壁面采用分子输运，开口无额外涡扩散。开启诊断后可查 `kinetic.csv`，其中动能的离散余项与 `balance.csv` 中的总能余差有不同含义。
 - 非正交面采用物理坐标下的三维梯度校正。流流面由一个所有者计算一次总通量。滑移壁保留法向应力，热流和所有组分通量为零。开口沿用气动通量，不另加外部扩散。每一级分别核对波速与扩散速率之和。`transport.csv` 记录限制格的分区号和分区内从零开始的坐标，`max_hJ_W_m2` 是组分焓通量绝对值的峰值。
 - `chemistry.model` 支持 `none` 和 `finite_rate`。后者在输运前后分别作一次定容反应半步。单元体积用于质量、能量、释热与组分统计。气相内面采用一阶全速域 HLLC 和原有后备通量，时间推进用 SSP-RK3。此入口限 CPU、固定共点分区和单气相，原有直角网格的 AMR、喷雾与高阶选项分别按各自入口使用。
 

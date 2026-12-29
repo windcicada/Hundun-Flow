@@ -36,7 +36,7 @@ struct BlockSlopes {
   // Local wet cells followed only by the wet neighbours of shared faces.
   std::vector<metric::Stencil> stencil;
   std::vector<Real3> gradients;
-  std::vector<double> bound,molar_mass;
+  std::vector<double> bound,molar_mass,eddy;
   metric::Workspace halo;
   std::size_t width{}; // velocity, T, p, independent X or Y, optional LES Y
   bool mixture{};

@@ -97,7 +97,7 @@ void zones(Value obj,Setup& s) {
 
 void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   check(!s.pressure_based && only_keys(root,{"units","solver","mechanism","chemistry","mesh",
-        "streams","initial","boundaries","transport","run"}),
+        "streams","initial","boundaries","transport","turbulence","run"}),
         "fixed partitioned grids require density gas controls");
   s.density_scheme="hllc";
   auto* obj=yyjson_obj_get(root,"mesh");

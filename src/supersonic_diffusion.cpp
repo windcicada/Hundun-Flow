@@ -26,6 +26,17 @@ struct Diffusivity {
       scalar=std::max(scalar,inv*m.density*m.diffusivity.data[k]);
   }
 
+  void add(const GasTransport& tr,const GasFace& a,const GasFace& b,
+           metric::EddyTransport eddy) noexcept {
+    const auto cv=[](const GasFace& v) {
+      return (v.gamma-1.)*v.temperature_k/v.pressure_pa;
+    };
+    const double nu=eddy.viscosity/std::min(a.density,b.density);
+    mu+=nu;
+    const double mass=a.fractions.size?nu/tr.turbulence.turbulent_schmidt:0.;
+    scalar+=std::max(mass,eddy.conductivity*std::max(cv(a),cv(b)));
+  }
+
   double rate(const metric::Face& f,double l,bool wall) const noexcept {
     const double area=std::sqrt(metric::dot(f.area,f.area));
     // Absolute row sum of the split normal derivative plus a bound
@@ -58,7 +69,17 @@ bool BlockSlopes::estimate(const BlockRun& s,const GasTransport& tr,int p,
     metric::Face f;
     if(!b.face(p,side,f)) return false;
     if(b.wet[q] || !s.wall.no_slip) {
-      rate+=d.rate(f,l,!b.wet[q]);
+      auto local=d;
+      double sensitivity=l;
+      if(b.wet[q] && tr.les()) {
+        const double w=metric::weight(b,{p,q,side,f});
+        const double mut=(1.-w)*eddy[s.slot[p]]+w*eddy[s.slot[q]];
+        if(!(w>=0. && w<=1.) || !std::isfinite(mut)) return false;
+        const double cv= a.pressure_pa/((a.gamma-1.)*a.temperature_k*a.density);
+        local.add(tr,a,a,{mut,eddy_conductivity(cv*a.gamma,mut,tr.turbulence.turbulent_prandtl)});
+        sensitivity=(1.-w)*l+w*bound[s.slot[q]];
+      }
+      rate+=local.rate(f,sensitivity,!b.wet[q]);
       continue;
     }
     // The centre diffusivities have already been consumed. A new query
@@ -81,17 +102,18 @@ bool BlockSlopes::interior(const BlockRun& s,const SupersonicGas& gas,GasTranspo
   const auto a=view(s,f.p),b=view(s,f.q);
   const double w=metric::weight(s.mesh.grid,f);
   const double l=(1.-w)*bound[s.slot[f.p]]+w*bound[s.slot[f.q]];
+  metric::EddyTransport turbulent;
+  Diffusivity d;
   const auto done=metric::add_viscous(gas,f.face,w,a,b,tr,flux,
       [&](double p,double t,Span<const double> y,metric::FaceMaterial& m) {
         const auto status=metric::sample_face(tr,p,t,y,m);
-        if(status) {
-          Diffusivity d;
-          d.sample(tr,m,a.state,b.state);
-          rate=d.rate(f.face,l,false);
-        }
+        if(status) d.sample(tr,m,a.state,b.state);
         return status;
-      });
-  return bool(done);
+      },&turbulent);
+  if(!done) return false;
+  if(tr.les()) d.add(tr,a.state,b.state,turbulent);
+  rate=d.rate(f.face,l,false);
+  return true;
 }
 
 // The physical flux carries the load and heat once. The diagnostic

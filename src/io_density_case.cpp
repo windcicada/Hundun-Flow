@@ -82,6 +82,10 @@ void write_density(const Setup& s,const Path& staging) {
 "mechanism":{"file":"mechanism.yaml","phase":)"<<quote(s.phase)
      <<R"(},"closure":)"<<quote(s.closure);
   if(s.blocks) {
+    if(s.gas.turbulence.kind!=TurbulenceKind::none) {
+      out<<R"(,"turbulence":)";
+      turbulence(out,s,true);
+    }
     blocks(out,s);
     out.close();
     return;

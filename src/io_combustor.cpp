@@ -351,6 +351,7 @@ void gas_models(Value root,Setup& s) {
   }
   if(auto* obj=yyjson_obj_get(root,"turbulence")) {
     auto& t=m.turbulence;
+    require(m.transport!="inviscid","resolved turbulence requires molecular transport");
     require(only_keys(obj,{"model","coefficient","turbulent_schmidt","turbulent_prandtl"}) &&
             parse_turbulence(label(obj,"model"),t.kind) &&
             turbulence_options(obj,t.kind,t.smagorinsky_coefficient,false),

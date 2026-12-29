@@ -89,12 +89,18 @@ inline Real3 traction(const NormalGradient& d,double viscosity) noexcept {
           viscosity*(slope[2]+transpose.z-trace*n.z)};
 }
 
+// Retain the same face coefficients for the stability estimate.
+struct EddyTransport {
+  double viscosity{},conductivity{};
+};
+
 // Per unit physical area from a to b. Only interior fluid faces are valid.
 // Use the existing transport plan's composition and flux buffers per lane.
 template<class Sample>
 [[nodiscard]] Status add_viscous(const SupersonicGas& gas,const Face& face,double right,
                                  const ViscousCell& a,const ViscousCell& b,
-                                 GasTransport& tr,GasFlux& flux,Sample sample) noexcept {
+                                 GasTransport& tr,GasFlux& flux,Sample sample,
+                                 EddyTransport* eddy=nullptr) noexcept {
   constexpr Status failure{StatusCode::numerical_failure,870U};
   const double area=std::sqrt(dot(face.area,face.area));
   const auto& l=a.state;
@@ -114,31 +120,49 @@ template<class Sample>
   auto status=sample(p,t,Span<const double>{y,ns},m);
   if (!status) return status;
   const double mu=m.molecular.viscosity,mut=tr.les()?d.mean(a.eddy,b.eddy):0.;
-  double lambda=m.molecular.conductivity;
+  double turbulent_k{};
   if (mut>0.) {
     double h{},cp{},mix{};
     status=gas.thermo().mixture_enthalpy(t,{y,ns},h,cp,mix);
     if (!status) return status;
-    lambda+=eddy_conductivity(cp,mut,tr.turbulence.turbulent_prandtl);
+    turbulent_k=eddy_conductivity(cp,mut,tr.turbulence.turbulent_prandtl);
   }
-  const Real3 tau=traction(d,mu+mut);
+  if (eddy) *eddy={mut,turbulent_k};
+  const Real3 strain=traction(d,1.);
+  const Real3 tau{(mu+mut)*strain.x,(mu+mut)*strain.y,(mu+mut)*strain.z};
+  const double dt=d(0,r.temperature_k-l.temperature_k);
   double energy=-dot(d.mean(l.velocity,r.velocity),tau)-
-      lambda*d(0,r.temperature_k-l.temperature_k);
+      (m.molecular.conductivity+turbulent_k)*dt;
+  if (tr.track_energy) {
+    auto& k=tr.stage.kinetic;
+    const double loss=area*dot(difference(r.velocity,l.velocity),strain);
+    k.molecular+=mu*loss;
+    k.subgrid+=mut*loss;
+    k.viscosity=std::max(k.viscosity,mut);
+    k.heat=std::max(k.heat,std::abs(turbulent_k*dt));
+  }
 
   double* j=tr.mass_flux.data();
   const bool common=tr.molecular_schmidt.has_value();
   const bool mixture=!common && m.diffusivity.size;
   auto gradients=[&](Span<const Real3> g) { return g.data && g.size==ns; };
   if (ns && (!mixture || mut>0.) && (!gradients(a.mass) || !gradients(b.mass))) return failure;
-  double drift{};
+  auto& peak=tr.stage.kinetic.species;
+  double drift{},turbulent_sum{};
   if (!ns) j[0]=0.;
   else if (common) {
     const double gamma=schmidt_coefficient(mu,mut,*tr.molecular_schmidt,
                                             tr.turbulence.turbulent_schmidt);
     j[ns]=0.;
     for (std::size_t k=0;k<ns;++k) {
-      j[k]=-gamma*d.mass(k);
+      const double dy=d.mass(k);
+      j[k]=-gamma*dy;
       j[ns]-=j[k];
+      if (mut>0.) {
+        const double sgs=-mut*dy/tr.turbulence.turbulent_schmidt;
+        peak=std::max(peak,std::abs(sgs));
+        turbulent_sum+=sgs;
+      }
     }
   } else if (mixture) {
     if (!gradients(a.mole) || !gradients(b.mole) || m.weights.size!=ns+1 ||
@@ -164,8 +188,11 @@ template<class Sample>
       const double sgs=-mut*d.mass(k)/tr.turbulence.turbulent_schmidt;
       j[k]+=sgs;
       j[ns]-=sgs;
+      peak=std::max(peak,std::abs(sgs));
+      turbulent_sum+=sgs;
     }
   }
+  peak=std::max(peak,std::abs(turbulent_sum));
   j[ns]=barycentric_flux(j[ns],y[ns],drift);
   double residual=j[ns],enthalpy{};
   for (std::size_t k=0;k<ns;++k) {

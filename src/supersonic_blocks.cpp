@@ -14,11 +14,9 @@ constexpr Status kReject{StatusCode::rejected_step,881U};
 constexpr Status kInvalid{StatusCode::numerical_failure,881U};
 constexpr Status kMpi{StatusCode::mpi_failure,881U};
 
-// Restore one state per wet cell, in physical coordinates. Only the step
-// start needs the local estimate. Every RK stage checks the actual waves.
-Status restore(GasRun& a,const GasConserved* src,double* estimate=nullptr) {
+// Restore one state per wet cell, in physical coordinates.
+Status restore(GasRun& a,const GasConserved* src,bool initial=false) {
   auto& s=*a.blocks;
-  const auto& b=s.mesh.grid;
   const auto& gas=a.input.gas;
   const auto ns=gas.thermo().independent_species_count();
   Status ok;
@@ -29,11 +27,33 @@ Status restore(GasRun& a,const GasConserved* src,double* estimate=nullptr) {
     auto& face=s.face[p];
     if(!gas.recover(src[i],r)) {
       ++a.step.failed_cells;
-      ok=estimate?kInvalid:kReject;
+      ok=initial?kInvalid:kReject;
       break;
     }
     face=gas_face(src[i],r);
-    if(!estimate) continue;
+  }
+  return output_collective_status(a.comm,ok);
+}
+
+bool reconstruct(GasRun& a) {
+  auto& s=*a.blocks;
+  const auto* tr=a.input.grid.transport;
+  const auto ns=a.input.gas.thermo().independent_species_count();
+  metric::traces(a.comm,s.mesh.grid,s.mesh.join,ns,s.face.data(),s.work.trace);
+  return !tr || s.slopes.prepare(a.comm,s,*tr);
+}
+
+// Only the step start needs this estimate. Every RK stage checks its
+// actual waves and the properties on the shared physical faces.
+Status initial_rate(GasRun& a,double& estimate) {
+  auto& s=*a.blocks;
+  const auto& b=s.mesh.grid;
+  const auto* tr=a.input.grid.transport;
+  if(tr && tr->les() && !reconstruct(a)) return kInvalid;
+  Status ok;
+  for(std::size_t i=0;i<s.wet.size();++i) {
+    const auto p=s.wet[i];
+    const auto& face=s.face[p];
     metric::Signal wave;
     for(int side=0;side<6;++side) {
       metric::Face f;
@@ -42,9 +62,8 @@ Status restore(GasRun& a,const GasConserved* src,double* estimate=nullptr) {
       wave.add(side,std::abs(metric::dot(n,face.velocity))+
                     face.sound_speed*std::sqrt(metric::dot(n,n)));
     }
-    const auto* tr=a.input.grid.transport;
     if(tr && !s.slopes.estimate(s,*tr,p,wave.diffusion)) {ok=kInvalid;break;}
-    *estimate=std::max(*estimate,wave.rate(a.volumes[i])+wave.diffusion/a.volumes[i]);
+    estimate=std::max(estimate,wave.rate(a.volumes[i])+wave.diffusion/a.volumes[i]);
   }
   return output_collective_status(a.comm,ok);
 }
@@ -71,14 +90,18 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
   std::fill(s.rates.begin(),s.rates.end(),0.);
   std::fill(s.signals.begin(),s.signals.end(),metric::Signal{});
   auto* tr=c.grid.transport;
-  metric::traces(a.comm,b,s.mesh.join,width-5,s.face.data(),s.work.trace);
-  if(tr) {
-    tr->stage={};
-    if(!s.slopes.prepare(a.comm,s,*tr)) return kReject;
-  }
+  if(tr) tr->stage={};
+  // The accepted step-start gradients are still valid until the first
+  // reaction or conservative update. Other stages always reconstruct.
+  if((stage || report.halvings || c.grid.reaction || !tr || !tr->les()) && !reconstruct(a)) return kReject;
   auto complete=[&](const metric::Panel& f,Real3 n,const GasFace& cell,
                     GasFlux& flux,std::uint64_t& tails,double& diffusion) {
-    if(b.wet[f.q]) return tr && s.slopes.interior(s,c.gas,*tr,f,flux,diffusion);
+    const double area=std::sqrt(metric::dot(f.face.area,f.face.area));
+    if(b.wet[f.q]) {
+      if(!tr) return false;
+      if(tr->track_energy) tr->power(area,cell,s.face[f.q],n,0,flux);
+      return s.slopes.interior(s,c.gas,*tr,f,flux,diffusion);
+    }
     const int z=s.ports.slot[f.q];
     if(z<0) {
       if(!wall_flux(&c.gas.thermo(),cell,n,flux,tails)) return false;
@@ -87,7 +110,7 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
       const auto port=s.ports.condition(zones[z],z,n);
       if(!oriented_port(c.gas,port,n,cell,flux,c.control,clock.time_s)) return false;
     }
-    const double area=std::sqrt(metric::dot(f.face.area,f.face.area));
+    if(tr && tr->track_energy) tr->power(area,cell,cell,n,1,flux);
     inward(report,6+(z<0?zones.size():std::size_t(z)),flux,area,clock.quadrature);
     return true;
   };
@@ -193,11 +216,22 @@ Status attempt(GasRun& a,double dt,double estimate) {
     const auto* flux=r.port_exchange.row(i);
     for(std::size_t k=0;k<w;++k) r.boundary_change[k]+=dt*flux[k];
   }
+  const bool track=c.grid.transport && c.grid.transport->track_energy;
+  long double start{},end{};
   for(std::size_t i=0;i<a.states.size();++i) {
+    if(track) {
+      const auto kinetic=[](const GasConserved& u) {
+        return .5*metric::dot(u.momentum_density,u.momentum_density)/u.density;
+      };
+      start+=a.volumes[i]*kinetic(a.states[i]);
+      end+=a.volumes[i]*kinetic(final->cells[i]);
+    }
     const double dr=(final->cells[i].density-a.states[i].density)/dt;
     r.mass_residual+=a.volumes[i]*dr*dr;
     r.fluid_volume+=a.volumes[i];
   }
+  r.diffusion.kinetic.initial=double(start);
+  r.diffusion.kinetic.final=double(end);
   final->commit(a);
   r.dt=dt;
   return {};
@@ -207,7 +241,8 @@ Status attempt(GasRun& a,double dt,double estimate) {
 Status advance_blocks(GasRun& a,double ceiling) {
   a.step={};
   double rate{};
-  auto status=restore(a,a.states.data(),&rate);
+  auto status=restore(a,a.states.data(),true);
+  if(status) status=initial_rate(a,rate);
   if(!status) return status;
   if(MPI_Allreduce(MPI_IN_PLACE,&rate,1,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS) return kMpi;
   if(!(rate>0.) || !std::isfinite(rate)) return kInvalid;
