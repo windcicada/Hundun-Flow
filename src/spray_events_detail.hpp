@@ -143,6 +143,7 @@ struct ParcelEventsInput {
   std::size_t maximum_segments{kParcelEventSegmentCapacity};
   std::size_t maximum_events{kParcelEventCapacity};
   std::size_t maximum_attempts{2048};
+  double resume_step_s{}; // one trial only, does not change the growth ceiling
 };
 struct ParcelEventsReport {
   ParcelEventsStatus status{ParcelEventsStatus::invalid_input};
@@ -156,7 +157,7 @@ struct ParcelEventsReport {
   ParcelPass failure_pass{ParcelPass::predictor};
   double advanced_duration_s{};
   double children_remaining_duration_s{};
-  double handoff_remaining_s{}; // unintegrated time until the end of the interval
+  double handoff_remaining_s{}, handoff_step_s{}; // current interval only
   SprayParcelState parcel{};
   bool parent_removed{}, complete_evaporation{}, physical_outlet{},
       breakup_requested{};

@@ -279,7 +279,7 @@ private:
           !std::isfinite(v.tab_deformation) ||
           !std::isfinite(v.tab_deformation_rate_per_s) ||
           !spray::detail::valid_sgs_state(v.sgs) || v.remaining_s != 0. ||
-          !local_cell(v.parcel.owner_global_cell, cell))
+          v.next_step_s != 0. || !local_cell(v.parcel.owner_global_cell, cell))
         return false;
     }
     std::sort(trial_.begin(), trial_.end(),

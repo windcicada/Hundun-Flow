@@ -285,7 +285,6 @@ Status ProductParcelAdvance::wave(portable::Revision revision, double start,
       if (remaining==0.) {
         next_[finished++]=value;
       } else {
-        value.remaining_s=0.;
         jobs_.push_back({value,std::max(start,start+duration-remaining),remaining});
       }
     }
@@ -316,7 +315,8 @@ Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t 
     in.breakup = tab_enabled_ ? &breakup_ : nullptr;
     in.elapsed_offset_s = job.start;
     in.duration_s = job.duration;
-    in.initial_substep_s = maximum_step_; // the event loop caps it at the remaining duration
+    in.initial_substep_s = maximum_step_;
+    in.resume_step_s = job.value.next_step_s;
     in.minimum_substep_s = minimum_step_;
     in.relative_tolerance = relative_tolerance_;
     const auto result = integrate_parcel_events(in);
@@ -425,7 +425,7 @@ Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t 
       next_.push_back({result.parcel, result.auxiliary.tab_deformation,
                        result.auxiliary.tab_deformation_rate_per_s,
                        result.auxiliary.breakup_ordinal, result.auxiliary.sgs,
-                       result.handoff_remaining_s});
+                       result.handoff_remaining_s, result.handoff_step_s});
     }
   }
   return {};

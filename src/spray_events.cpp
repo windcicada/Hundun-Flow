@@ -333,6 +333,7 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
   ParcelAuxiliaryState auxiliary = in.accepted_auxiliary;
   double time = in.elapsed_offset_s,
          step = std::min(in.initial_substep_s, in.duration_s);
+  if (in.resume_step_s > 0.) step = std::min(step, in.resume_step_s);
   const double target_time = in.elapsed_offset_s + in.duration_s;
   auto reject = [&](ParcelEventsStatus status, portable::Revision revision) {
     auto out = fail(status, revision);
@@ -537,6 +538,7 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
             state.owner_global_cell = events[0].next_global_cell;
             if (events[0].handoff) {
               result.handoff_remaining_s = target_time - time;
+              result.handoff_step_s = std::min(in.initial_substep_s, result.handoff_remaining_s);
               break;
             }
           }
@@ -667,10 +669,7 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
         break;
       } else {
         state.owner_global_cell = event.next_global_cell;
-        if (event.handoff) {
-          result.handoff_remaining_s = target_time - time;
-          break;
-        }
+        if (event.handoff) result.handoff_remaining_s = target_time - time;
       }
     }
     // Retain the accepted local scale instead of restarting every interval at
@@ -681,6 +680,11 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
     const double grown =
         step >= .5 * in.initial_substep_s ? in.initial_substep_s : 2 * step;
     step = std::min(grown, remaining);
+    // Keep the same trial step across an MPI face as across a local face.
+    if (result.handoff_remaining_s > 0.) {
+      result.handoff_step_s = step;
+      break;
+    }
   }
   result.status = ParcelEventsStatus::success;
   result.available = true;
@@ -709,6 +713,8 @@ integrate_parcel_events(const ParcelEventsInput &in) noexcept {
       !std::isfinite(in.accepted_auxiliary.tab_deformation) ||
       !std::isfinite(in.accepted_auxiliary.tab_deformation_rate_per_s) ||
       !valid_sgs_state(in.accepted_auxiliary.sgs) ||
+      !std::isfinite(in.resume_step_s) || in.resume_step_s < 0. ||
+      in.resume_step_s > in.duration_s ||
       !std::isfinite(in.elapsed_offset_s) || in.elapsed_offset_s < 0 ||
       !std::isfinite(in.elapsed_offset_s + in.duration_s) ||
       (in.duration_s > 0 &&

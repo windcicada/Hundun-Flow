@@ -43,18 +43,20 @@ void test(MPI_Comm comm,int rank) {
   ParcelMigrationPlan plan;
   REQUIRE(plan.configure(comm,grid,4,8));
   ParcelMigrationReport moved;
-  // A crossing carries only the unfinished interval. Such a state cannot
+  // A crossing carries the unfinished time and next step. Neither may
   // appear in an accepted checkpoint, even when the receiving rank owns it.
   send.remaining_s = 1.e-7*target;
+  send.next_step_s = 1.e-8*target;
   REQUIRE(plan.prepare({&send,number},moved));
   if (number) {
     const auto transit=plan.candidates();
     REQUIRE(transit.size==1 && transit.data[0].remaining_s==1.e-7*incoming);
+    REQUIRE(transit.data[0].next_step_s==1.e-8*incoming);
     ProductSprayHistory pending;
     REQUIRE(pending.configure(5,grid,4,42,{},{},1u<<20));
     REQUIRE(!pending.stage_next(transit,0,{}));
   }
-  send.remaining_s = 0.;
+  send.remaining_s = send.next_step_s = 0.;
   REQUIRE(plan.prepare({&send,number},moved));
   const auto got = plan.candidates();
   REQUIRE(got.size == number);
