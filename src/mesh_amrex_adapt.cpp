@@ -330,7 +330,7 @@ bool GasHierarchy::indicators(ax::MultiFab& q,ax::MultiFab& mean) {
   return true;
 }
 
-Status GasHierarchy::adapt(std::uint64_t step,double time) {
+Status GasHierarchy::adapt(std::uint64_t step,double time,bool check) {
   const auto& plan=input.amr;
   // Parcels can change owners even without a grid change. Only migrate
   // the trial pool. At startup the pool is seeded after the initial remap.
@@ -341,7 +341,7 @@ Status GasHierarchy::adapt(std::uint64_t step,double time) {
 #endif
     return {};
   };
-  if(!plan.interval || step%plan.interval) return migrate();
+  if(!check) return migrate();
   const auto start=MPI_Wtime();
   const auto& g=Geom(0);
   const auto ratio=refRatio(0);

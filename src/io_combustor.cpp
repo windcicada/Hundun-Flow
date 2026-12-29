@@ -758,7 +758,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
     // The native reader validates thresholds, step counts and species against
     // the active mechanism before prepare_case commits the staged directory.
     if(auto* adapt=yyjson_obj_get(amr,"adapt")) {
-      require(block%2==0 && only_keys(adapt,{"interval","hold","refine","coarsen","species_scale","protect_walls","max_fuel_variance_loss"}),
+      require(block%2==0 && only_keys(adapt,{"interval","period_s","hold","refine","coarsen","species_scale","protect_walls","max_fuel_variance_loss"}),
               "invalid amr.adapt settings or odd block size");
       std::unique_ptr<char,decltype(&std::free)> encoded(yyjson_val_write(adapt,0,nullptr),std::free);
       require(bool(encoded),"cannot serialize amr.adapt");

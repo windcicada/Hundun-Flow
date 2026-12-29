@@ -164,7 +164,7 @@ Status GasHierarchy::start() {
     std::printf("GAS mesh=amrex dimensions=3 blocks=%ld ranks=%d fields=%d halo=%d\n",
                 long(ba.size()),run.size,width,halo);
   if(input.amr.interval) {
-    const auto status=adapt(0,0.);
+    const auto status=adapt(0,0.,true);
     if(!status) return status;
   }
 #ifndef AMREX_USE_GPU
@@ -343,6 +343,7 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     profile.candidate=control.cfl/first;
   }
   double dt=std::min(cap,control.cfl/first);
+  const double period=input.amr.period_s;
 #ifndef AMREX_USE_GPU
   if(input.amr.pressure && control.resolve_frequency_hz>0.) {
     const auto window=input.pressure_window();
@@ -367,6 +368,15 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
                   "stage_wave_s=%.17g period_limit_s=%.17g initial_s=%.17g by=%s\n",
                   static_cast<unsigned long long>(index),first,transport,wave,window.interval(),
                   dt,profile.pressure_bound);
+  }
+  if(period>0.) {
+    if(!tags.valid(period,control.time_s)) return {StatusCode::invalid_case,893U};
+    const auto proposed=dt;
+    dt=tags.limit(period,control.time_s,proposed);
+    profile.regrid_limit=dt<proposed;
+    if(run.trace && !run.rank)
+      std::printf("AMR regrid_limit step=%llu target_s=%.17g proposed_s=%.17g trial_s=%.17g elapsed=%u\n",
+                  static_cast<unsigned long long>(index),tags.next(period),proposed,dt,tags.elapsed);
   }
   if(input.amr.pdf.fields && !pdf_draw(index)) return {StatusCode::invalid_case,893U};
   int section=-1;
@@ -501,13 +511,18 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       const double fine=finestLevel()?boxArray(1).numPts():0.;
       const double occupied=finestLevel()?fine*all/Geom(1).Domain().numPts():0.;
       [[maybe_unused]] const auto previous_layout=revision;
-      const auto status=adapt(index,control.time_s+dt);
+      auto schedule=tags;
+      const auto gap=input.amr.interval;
+      const bool check=period>0.?schedule.accept(period,gap,control.time_s+dt):
+                              (gap && index%gap==0);
+      const auto status=adapt(index,control.time_s+dt,check);
       if(!status) {
         // The previous layout is still installed, including its accepted gas.
         for(int lev=0;lev<=finestLevel();++lev)
           std::swap(levels[lev].state,levels[lev].work[0]);
         return status;
       }
+      tags=schedule;
 #ifndef AMREX_USE_GPU
       if(!torque.empty()) report_swirl(index);
       if(reacting) assign_reactors(previous_layout!=revision);

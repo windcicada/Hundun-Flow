@@ -507,7 +507,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
 #endif
     }
     if(auto* adapt=yyjson_obj_get(amr,"adapt")) {
-      if(!gas_keys(adapt,{"interval","hold","refine","coarsen","max_fuel_variance_loss",
+      if(!gas_keys(adapt,{"interval","period_s","hold","refine","coarsen","max_fuel_variance_loss",
                           "species_scale","protect_walls"}) ||
          !species_scales(yyjson_obj_get(adapt,"species_scale"),c)) return kCase;
       if(auto* protect=yyjson_obj_get(adapt,"protect_walls")) {
@@ -529,6 +529,12 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
          !finite_real(yyjson_obj_get(adapt,"refine"),plan.refine_jump) ||
          !finite_real(yyjson_obj_get(adapt,"coarsen"),plan.coarsen_jump) ||
          !(plan.refine_jump>plan.coarsen_jump && plan.coarsen_jump>0.)) return kCase;
+      if(auto* period=yyjson_obj_get(adapt,"period_s")) {
+        if(!finite_real(period,plan.period_s) || !(plan.period_s>0.)) return kCase;
+#ifdef HUNDUN_AMREX_RUNNER
+        return kCase; // CPU hierarchy only
+#endif
+      }
       plan.interval=unsigned(yyjson_get_uint(interval));
       plan.hold=unsigned(yyjson_get_uint(hold));
     }

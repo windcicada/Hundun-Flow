@@ -13,7 +13,7 @@ foreach(model IN ITEMS tcr tcr_dynamic tcr_dyn711)
   add_test(NAME ${model} COMMAND ${model}_test)
 endforeach()
 
-foreach(mesh IN ITEMS mesh_metric mesh_hex)
+foreach(mesh IN ITEMS mesh_metric mesh_hex mesh_refine)
   add_executable(${mesh}_test unit/${mesh}_test.cpp)
   target_compile_features(${mesh}_test PRIVATE cxx_std_17)
   target_include_directories(${mesh}_test PRIVATE

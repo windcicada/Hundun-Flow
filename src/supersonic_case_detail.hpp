@@ -87,7 +87,8 @@ struct GasMeshPlan {
   GasSpray spray;
   int block{};  // zero keeps native fixed partitions
   bool region_seed{},profile{};
-  unsigned interval{},hold{}; // accepted steps between tags, retained tag intervals
+  unsigned interval{},hold{}; // maximum accepted steps between tags, retained tag intervals
+  double period_s{}; // optional physical tagging period, anchored at time zero
   double refine_jump{},coarsen_jump{};
   std::vector<double> inverse_species_scale; // in gas order, including closure
   double max_fuel_variance_loss{-1.}; // local mass-fraction variance, disabled when absent

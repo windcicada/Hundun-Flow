@@ -154,7 +154,7 @@
 | [`src/mesh_ibm_surface.cpp`](../src/mesh_ibm_surface.cpp) | 建立浸入表面查询结构，计算最近点和首个线段交点。 | [`ImmersedSurfaceCompiler::compile`](../src/mesh_ibm_surface.cpp#L503)、[`ImmersedSurfacePlan::closest_point`](../src/mesh_ibm_surface.cpp#L965) |
 | [`src/mesh_ibm_topology.cpp`](../src/mesh_ibm_topology.cpp) | 编译嵌入边界拓扑，判定全局与模板单元的流体属性。 | [`EBTopologyCompiler::compile`](../src/mesh_ibm_topology.cpp#L589)、[`EBTopology::is_fluid_global`](../src/mesh_ibm_topology.cpp#L553) |
 | [`src/mesh_subcells_detail.hpp`](../src/mesh_subcells_detail.hpp) | 校验内部混合父格的稀疏几何，查找细格物质并统计实体占据体积。 | [`Subcells`](../src/mesh_subcells_detail.hpp#L12)、[`gas`](../src/mesh_subcells_detail.hpp#L53) |
-| [`src/mesh_refine_detail.hpp`](../src/mesh_refine_detail.hpp) | 工程与原生网格读入共用的粗网格半开盒及重划保护选项。 | [`FineBox`](../src/mesh_refine_detail.hpp#L9) |
+| [`src/mesh_refine_detail.hpp`](../src/mesh_refine_detail.hpp) | 工程与原生网格读入共用的粗网格半开盒及重划保护选项。 | [`FineBox`](../src/mesh_refine_detail.hpp#L13) |
 | [`src/mesh_metric_detail.hpp`](../src/mesh_metric_detail.hpp) | 按双线性面计算有向面积和面中心，分离两点梯度与非正交余量。 | [`build_face`](../src/mesh_metric_detail.hpp#L40)、[`gradient_flux`](../src/mesh_metric_detail.hpp#L69) |
 | [`src/mesh_partition_detail.hpp`](../src/mesh_partition_detail.hpp) | 根据全局索引分配块宽和拥有该单元的进程。 | [`split`](../src/mesh_partition_detail.hpp#L91)、[`owner`](../src/mesh_partition_detail.hpp#L106) |
 | [`src/mesh_scan.cpp`](../src/mesh_scan.cpp) | 按二进制 STL 纵向交点识别流体，保留共面交点方向和分区边界。 | [`scan_coast_z`](../src/mesh_scan.cpp#L39) |

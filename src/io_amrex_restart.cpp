@@ -22,6 +22,7 @@ std::string signature(const GasCase& c) {
   s<<"HUNDUN_AMR_TOTAL_ENERGY 1 SI "<<c.identity<<' '<<c.gas.thermo().fingerprint()
    <<' '<<int(c.control.wall_flux)<<' '<<c.names.size();
   for(const auto& name:c.names) s<<' '<<std::quoted(name);
+  if(c.amr.period_s>0.) s<<" TAG_PERIOD1";
   if(c.amr.pressure) s<<" GKC_PRESSURE1";
   if(c.amr.pdf.fields) s<<" PDF1 "<<c.amr.pdf.fields;
   if(c.amr.spray.vapor>=0) s<<" SPRAY1";
@@ -91,6 +92,7 @@ Status GasHierarchy::checkpoint(const fs::path& root,ApplicationRunReport& repor
   hdr<<signature(input)<<'\n'<<std::setprecision(17)<<report.accepted_steps<<' '<<report.final_time
      <<' '<<run.size<<' '<<finestLevel()<<' '<<columns<<' '<<attempts<<' '<<replays<<' '
      <<revision<<' '<<retention.size()<<'\n';
+  if(input.amr.period_s>0.) hdr<<tags.periods<<' '<<tags.elapsed<<'\n';
   if(input.amr.pdf.coast) {
     for(int word:input.amr.pdf.stream) hdr<<word<<' ';
     hdr<<'\n';
@@ -160,6 +162,10 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
            >>revision>>count) || !report.accepted_steps || !(report.final_time>0.) ||
        !std::isfinite(report.final_time) || ranks<1 || top<0 || top>maxLevel() ||
        fields!=columns || count>std::size_t(Geom(0).Domain().numPts())) return bad_archive;
+    if(input.amr.period_s>0. &&
+       (!(in>>tags.periods>>tags.elapsed) || tags.periods>report.accepted_steps ||
+        tags.elapsed>=input.amr.interval || tags.elapsed>report.accepted_steps-tags.periods ||
+        !tags.valid(input.amr.period_s,report.final_time))) return bad_archive;
     if(input.amr.pdf.coast)
       for(int& word:input.amr.pdf.stream) if(!(in>>word)) return bad_archive;
     retention.resize(count);

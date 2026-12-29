@@ -165,7 +165,7 @@ std::string GasHierarchy::cost_row(std::uint64_t step,double time,double output,
   }
   out<<std::setprecision(17)<<step<<','<<time<<','<<run.rank<<','<<p.count<<','
      <<p.cap<<','<<p.candidate<<','<<run.step.dt<<','
-     <<(run.step.halvings?"retry":input.amr.pressure && input.control.resolve_frequency_hz>0.?
+     <<(run.step.halvings?"retry":p.regrid_limit?"regrid":input.amr.pressure && input.control.resolve_frequency_hz>0.?
         p.pressure_bound:p.cap<=p.candidate?"cap":"cfl")<<','<<run.step.halvings
      <<','<<p.elapsed<<','<<p.retry<<','<<p.transport<<','<<p.mixing
      <<','<<p.chemistry[0]<<','<<p.chemistry[1]<<','<<p.waiting[0]<<','<<p.waiting[1]

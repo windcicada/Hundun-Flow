@@ -226,6 +226,7 @@ class GasHierarchy final : public ax::AmrCore {
     std::array<LevelCost,2> level{};
     int count{};
     double cap{},candidate{},elapsed{},transport{},mixing{},retry{};
+    bool regrid_limit{};
     const char* pressure_bound{"cfl"};
     double chemistry[2]{},waiting[2]{};
     double assign{},scatter{},gather{};
@@ -415,13 +416,14 @@ class GasHierarchy final : public ax::AmrCore {
   std::vector<double> fractions,scratch;
   std::uint64_t attempts{}, replays{};
   std::uint64_t revision{};
+  RegridClock tags;
   std::vector<unsigned> retention;
   double regrid_seconds{},collective_seconds{},max_reduce_seconds{},peak_batch_seconds{};
   double leaf_steps{},cell_steps{};
   void reduction(double started);
   std::string changes;
   Status initial_regions(ax::BoxArray& fine) const;
-  Status adapt(std::uint64_t step,double time);
+  Status adapt(std::uint64_t step,double time,bool check);
   ax::MultiFab previous;
   void allocate(GasLevel&,int,const ax::BoxArray&,const ax::DistributionMapping&);
   double communication{}, flux_seconds{}, advance_seconds{}, io_seconds{};
