@@ -16,11 +16,21 @@ using P=LevelProjection;
 using Index=ax::IntVect;
 using PressureArray=ax::Array4<const double>;
 
+// The frozen uniform row samples h + (tau-h)*x, x=sin^2(k dx/2).
+// With a compact stencil its symbol error scales with x*(x-alpha).
+// Balance the extrema at alpha/2 and 1, leaving the physical trace intact.
+double mobility(double h,double tau,bool coupled,bool nested) {
+  if(!coupled) return h+tau;
+  if(!nested || h>=tau) return compact_mobility(h,tau);
+  constexpr double alpha=0.8284271247461901;  // 2*(sqrt(2)-1)
+  return h+alpha*(tau-h);
+}
+
 // At a hanging face the entire family lies in one fine box. AMReX
 // constructs every box by refining a disjoint set of parent cells.
 // A physical face has a trace but no exterior pressure unknown.
 bool subfaces(int d,Index node,bool fine_left,const ax::Geometry& g,
-              Index ratio,PressureArray a,ax::Array4<double> out,bool physical,double h,bool coupled) {
+              Index ratio,PressureArray a,ax::Array4<double> out,bool physical,double h,bool coupled,bool nested) {
   const auto e=Index::TheDimensionVector(d);
   const auto root=ax::coarsen(node,ratio)*ratio;
   if(node!=root) return true;
@@ -66,7 +76,7 @@ bool subfaces(int d,Index node,bool fine_left,const ax::Geometry& g,
       out(face,P::traction)=a(fine,P::pressure)+r.neighbor_drop;
       out(face,P::speed)=tau*rate;
       out(face,P::tau)=tau;
-    } else out(face,P::traction)=h*(coupled?compact_mobility(h,tau):h+tau)*rate;
+    } else out(face,P::traction)=h*mobility(h,tau,coupled,nested)*rate;
   }
   return true;
 }
@@ -336,7 +346,7 @@ bool GasHierarchy::pressure_faces(double h,PressurePass pass) {
           out(j,P::traction)=physical?a(a(i,P::rho)?i:j,col):0.;
           out(j,P::speed)=out(j,P::tau)=0.;
         } else if(l && (!support(i) || !support(j))) {
-            if(!subfaces(d,j,!support(j),g,refRatio(0),a,out,physical,h,coupled)) failed=1;
+            if(!subfaces(d,j,!support(j),g,refRatio(0),a,out,physical,h,coupled,input.amr.nested)) failed=1;
           } else {
             const double tau=.5*dx/std::max(a(i,P::sound),a(j,P::sound));
             const double r=.5*dx*a(j,P::rho);
@@ -345,7 +355,7 @@ bool GasHierarchy::pressure_faces(double h,PressurePass pass) {
               out(j,P::traction)=a(j,col)+r*acc;
               out(j,P::speed)=tau*acc;
               out(j,P::tau)=tau;
-            } else out(j,P::traction)=h*(coupled?compact_mobility(h,tau):h+tau)*acc;
+            } else out(j,P::traction)=h*mobility(h,tau,coupled,input.amr.nested)*acc;
           }
         }
       }
