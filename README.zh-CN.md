@@ -45,7 +45,7 @@ HUNDUN-FLOW 用欧拉随机场表示单元内组分和焓的联合分布。在�
 +\sum_{f\in\partial P}\widehat F_{P,f}=V_P S_P .
 ```
 
-$U_P$ 为单位体积的守恒量，$\widehat F_{P,f}$ 已包含面面积和本步的时间积分权重，表示通过面 $f$ 的平均输运率。$S_P$ 为单位体积的平均源项。以质量为例，三项的单位均为 kg/s。相邻单元对同一内面的贡献大小相等、符号相反。因此，全域质量核算只需要边界通量、体源和域内质量变化。逐格余差的绝对值之和还能反映全域求和时相互抵消的误差。
+$U_P$ 为单位体积的守恒量， $\widehat F_{P,f}$ 已包含面面积和本步的时间积分权重，表示通过面 $f$ 的平均输运率。 $S_P$ 为单位体积的平均源项。以质量为例，三项的单位均为 kg/s。相邻单元对同一内面的贡献大小相等、符号相反。因此，全域质量核算只需要边界通量、体源和域内质量变化。逐格余差的绝对值之和还能反映全域求和时相互抵消的误差。
 
 以总能方程组为例，给定面上的一个物理状态，令 $\boldsymbol S_f$ 为向外的面积向量。质量、动量、总能和第 $k$ 个组分的无黏通量依次为
 
@@ -83,7 +83,7 @@ R_P=\frac{V_P}{\Delta t}\left(H_P^{n+1}-H_P^n\right)
 +\sum_{f\in\partial P}\dot m_{P,f}-\dot m_{\mathrm{evap},P} .
 ```
 
-$\dot m_{P,f}$ 为校正后的有向面质量流量，$\dot m_{\mathrm{evap},P}$ 为液滴蒸发进入气相的质量率。纯气相计算中该项为零。浸没面上的供气计入边界收支一次。
+$\dot m_{P,f}$ 为校正后的有向面质量流量， $\dot m_{\mathrm{evap},P}$ 为液滴蒸发进入气相的质量率。纯气相计算中该项为零。浸没面上的供气计入边界收支一次。
 
 1. **预测速度和流量。** 用当前密度、黏度、压力梯度及边界状态求动量方程，得到预测速度和面流量。
 2. **求压力修正。** 将内部面流量对压力差的响应、储量项 $V_P(\partial H/\partial p)/\Delta t$ 和出口流量对压力的响应同时代入连续性方程。
@@ -91,7 +91,7 @@ $\dot m_{P,f}$ 为校正后的有向面质量流量，$\dot m_{\mathrm{evap},P}$
 
 这里的 $H$ 表示密度，单位 kg/m³。下文用小写 $h$ 表示比焓，单位 J/kg。固定热力学压力的低马赫数求解保留独立的机械压力，计算密度和反应速率时使用给定的热力学压力。两类压力的参考值及[续算所需的历史](docs/restart.md#gas-pressure)不同。
 
-**边界的作用。** 仅启用 `--acoustic` 时，阻抗出口的外向质量流量为 $A(\rho_{\mathrm{mid}}u_{\mathrm{ref}}+p_g/c)$。$A$ 为通流面积，$p_g$ 为相对外压的表压，$c$ 为声速。参考法向速度在初始化时确定。面流量允许反向，压力波和回流可同时改变出口通量。另可按物理条件选择[平均出口](docs/coast.md#mean-outlet)、[辐射出口](docs/coast.md#radiation-outlet)或[等熵出口](docs/coast.md#isentropic-outlet)。比较这些条件时应保留出口压力、回流质量和上游压力随时间的变化。
+**边界的作用。** 仅启用 `--acoustic` 时，阻抗出口的外向质量流量为 $A(\rho_{\mathrm{mid}}u_{\mathrm{ref}}+p_g/c)$。 $A$ 为通流面积， $p_g$ 为相对外压的表压， $c$ 为声速。参考法向速度在初始化时确定。面流量允许反向，压力波和回流可同时改变出口通量。另可按物理条件选择[平均出口](docs/coast.md#mean-outlet)、[辐射出口](docs/coast.md#radiation-outlet)或[等熵出口](docs/coast.md#isentropic-outlet)。比较这些条件时应保留出口压力、回流质量和上游压力随时间的变化。
 
 <a id="density"></a>
 
@@ -128,7 +128,7 @@ $\dot m_{P,f}$ 为校正后的有向面质量流量，$\dot m_{\mathrm{evap},P}$
 | 密度基高阶通量 | `supersonic` 下可选 `teno` | TENO5 按光滑性筛选模板。法向重构和横向积分各有邻格要求，近壁与粗细交界需检查实际选阶 |
 | 线性方程组 | BiCGStab、FGMRES、PCG 或外部后端 | 算法受矩阵和求解路径约束。GTMC 用带 BoomerAMG 预条件的 HYPRE IJ GMRES(50) 求压力修正 |
 
-在均匀直角网格上，[MUSCL 默认斜率](src/discrete_trace_detail.hpp)由左右差分和中心差分共同限制。左右斜率异号时取零。同号时，设两侧斜率为 $s_L$ 和 $s_R$，重构斜率的绝对值取 $2|s_L|$、$2|s_R|$ 和 $|s_L+s_R|/2$ 中的最小值，符号与两侧斜率相同。这样构造的左右面态决定了对流对标量峰值和梯度的影响。
+在均匀直角网格上，[MUSCL 默认斜率](src/discrete_trace_detail.hpp)由左右差分和中心差分共同限制。左右斜率异号时取零。同号时，设两侧斜率为 $s_L$ 和 $s_R$，重构斜率的绝对值取 $2|s_L|$、 $2|s_R|$ 和 $|s_L+s_R|/2$ 中的最小值，符号与两侧斜率相同。这样构造的左右面态决定了对流对标量峰值和梯度的影响。
 
 [分区输运](src/pdf_transport_detail.hpp)的 TVD 限制器读取两层邻区，紧凑线性系统使用一层。可复用的矩阵和 DILU 分解按场和输运遍次组织。比较算法效率时应同时记录线性求解次数、累计迭代数、化学积分工作量和推进的物理时间。详见[离散公式与停止判据](docs/schemes.md)。
 
@@ -140,7 +140,7 @@ $\dot m_{P,f}$ 为校正后的有向面质量流量，$\dot m_{\mathrm{evap},P}$
 
 大涡模拟（LES）直接求解滤波尺度以上的流动。标量 $q$ 的密度加权滤波值（Favre 滤波值）为 $\widetilde q=\overline{\rho q}/\bar\rho$。未解析运动对动量和标量输运的作用需要分别封闭。速度场决定涡黏度，而组分扩散和小尺度混合还取决于所选的标量模型。
 
-以[直角网格上的 Vreman 模型](src/turb_vreman.cpp)为例，记 $a_{ij}=\partial u_j/\partial x_i$，$\Delta_i$ 为各坐标方向的滤波宽度，$b_{ij}=\sum_k\Delta_k^2 a_{ki}a_{kj}$。亚网格运动黏度为
+以[直角网格上的 Vreman 模型](src/turb_vreman.cpp)为例，记 $a_{ij}=\partial u_j/\partial x_i$， $\Delta_i$ 为各坐标方向的滤波宽度， $b_{ij}=\sum_k\Delta_k^2 a_{ki}a_{kj}$。亚网格运动黏度为
 
 ```math
 \nu_t=C_v\sqrt{\frac{B}{\sum_{ij}a_{ij}^2}},
@@ -161,7 +161,7 @@ $\dot m_{P,f}$ 为校正后的有向面质量流量，$\dot m_{\mathrm{evap},P}$
 
 表中的名称供通用 `case.json` 使用。选用欧拉随机场法（ESF）时，物理场数可取 2～64 之间的偶数。若在该选项下只设一个场，程序按[模型选择规则](docs/models.md)转入 PaSR。分区 GTMC 的场数和混合模型由 `input.d` 及配套文件指定。
 
-在[代数 PaSR 模型](src/chem_combustion.cpp)中，$\tau_{\mathrm{mix}}=C_z\Delta^2/(2D_{\mathrm{eff}})$。对净消耗的物种，取质量浓度之和与消耗速率之和的比值估计 $\tau_{\mathrm{chem}}$。反应份额为 $\tau_{\mathrm{chem}}/(\tau_{\mathrm{chem}}+\tau_{\mathrm{mix}})$。下文 TCR 的 $\kappa$ 调节随机场混合强度，两个量在反应源项计算中的作用不同。
+在[代数 PaSR 模型](src/chem_combustion.cpp)中， $\tau_{\mathrm{mix}}=C_z\Delta^2/(2D_{\mathrm{eff}})$。对净消耗的物种，取质量浓度之和与消耗速率之和的比值估计 $\tau_{\mathrm{chem}}$。反应份额为 $\tau_{\mathrm{chem}}/(\tau_{\mathrm{chem}}+\tau_{\mathrm{mix}})$。下文 TCR 的 $\kappa$ 调节随机场混合强度，两个量在反应源项计算中的作用不同。
 
 ### 2.3　欧拉随机场与 IEM
 
@@ -181,13 +181,13 @@ S_s=\beta(q_{\rm tar}-q_s),
 \qquad \beta=\frac{C_d(\mu+\mu_t)}{2V^{2/3}} .
 ```
 
-$\mu$ 和 $\mu_t$ 分别为分子和亚网格动力黏度。$\beta$ 的单位为 kg/(m³·s)，除以密度后才具有频率的量纲。通用 ESF 取 $C_d=2/C_z$，松弛目标为传给混合模型的标量均值。原分区 IEM 直接读取 $C_d$，以先完成输运的辅助场为目标，将松弛项计入输运方程。比较模型时要核对目标值和施加时刻。
+$\mu$ 和 $\mu_t$ 分别为分子和亚网格动力黏度。 $\beta$ 的单位为 kg/(m³·s)，除以密度后才具有频率的量纲。通用 ESF 取 $C_d=2/C_z$，松弛目标为传给混合模型的标量均值。原分区 IEM 直接读取 $C_d$，以先完成输运的辅助场为目标，将松弛项计入输运方程。比较模型时要核对目标值和施加时刻。
 
 <a id="mixing"></a>
 
 ### 2.4　TCR 如何改变组分方差
 
-GTMC 的 [TCR Scheme D](src/pdf_mix_tcr.cpp) 在输运结束后，分别根据各场状态和均值状态计算瞬时化学进度率。进度变量计入 CO₂ 和 CO 的碳贡献。以各场进度率的均值除以均值状态的进度率，得到 $r$。$\eta$ 为均值组成中 CH₄ 和 O₂ 的比摩尔数之和占总比摩尔数的比例。混合状态参数 $\kappa$ 和有符号根 $s_\kappa$ 满足
+GTMC 的 [TCR Scheme D](src/pdf_mix_tcr.cpp) 在输运结束后，分别根据各场状态和均值状态计算瞬时化学进度率。进度变量计入 CO₂ 和 CO 的碳贡献。以各场进度率的均值除以均值状态的进度率，得到 $r$。 $\eta$ 为均值组成中 CH₄ 和 O₂ 的比摩尔数之和占总比摩尔数的比例。混合状态参数 $\kappa$ 和有符号根 $s_\kappa$ 满足
 
 ```math
 (1-\eta)\kappa^2-\kappa+\eta r=0,
@@ -475,7 +475,7 @@ cmake -P cmake/tests/current_source_layout_test.cmake
 | 修改的算法 | 可从已有测试中复用的判据 |
 |---|---|
 | 亚网格应力 | [速度梯度不变量](tests/unit/physics_vreman_test.cpp)用于检查零梯度、滤波宽度和涡黏度的关系 |
-| TCR 根选择 | [通用根模型](tests/unit/models_tcr_test.cpp)在 $\eta=1/4$、$r=1$ 时有 $1/3$ 和 1 两个可用根，可单独检查分支选择。GTMC 的时间离散另按第 2.4 节检查 |
+| TCR 根选择 | [通用根模型](tests/unit/models_tcr_test.cpp)在 $\eta=1/4$、 $r=1$ 时有 $1/3$ 和 1 两个可用根，可单独检查分支选择。GTMC 的时间离散另按第 2.4 节检查 |
 | 出口声学条件 | [行波检验](tests/unit/flow_acoustic_test.cpp)用已知传播方向的压力脉冲，区分出口反射和域内数值色散 |
 | 液滴跨区 | [MPI 迁移检验](tests/mpi/models_spray_migration_test.cpp)核对液滴包的归属、位置及试算撤销后的状态 |
 
