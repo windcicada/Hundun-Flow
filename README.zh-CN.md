@@ -470,8 +470,6 @@ cmake -P cmake/tests/current_source_layout_test.cmake
 3. Wang Y D, Wang F, Lei S N, Jin J, Wei D, Feng F, Liao P. [Dual-modification transported probability density function framework for hydrogen combustion simulation: Resolving differential diffusion effects](https://doi.org/10.1063/5.0265866). *Physics of Fluids*, 2025, 37(4), 045165.
 4. Wang Y D, Wang F, Zhou J W, Jin J. [An improved immersed boundary method with local flow pattern reconstruction and its validation](https://doi.org/10.1063/5.0195598). *Physics of Fluids*, 2024, 36(4), 045145.
 
-**会议交流**　王煜栋、王方、金捷在中国化学会第四届全国燃烧化学学术会议（贵阳，2025）介绍了[湍流-化学递归混合模型及其检验](https://img.chemsoc.org.cn/web/2025/04/%E4%BC%9A%E8%AE%AE%E6%89%8B%E5%86%8C%282%29.pdf#page=8)（口头报告 2-O-07）和[一种考虑多标量混合的多层部分搅拌反应器模型](https://img.chemsoc.org.cn/web/2025/04/%E4%BC%9A%E8%AE%AE%E6%89%8B%E5%86%8C%282%29.pdf#page=11)（墙报 P-03）。
-
 ### 数值方法与基础模型
 
 | 方法 | 可对照的工作 |
