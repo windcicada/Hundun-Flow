@@ -4,6 +4,7 @@
 
 #ifdef HUNDUN_REACTING_CANTERA
 #include "chem_roundoff_detail.hpp"
+#include "chem_endpoints_detail.hpp"
 #include "pdf_count_detail.hpp"
 #include <array>
 #include <cstring>
@@ -163,7 +164,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   }
 
   bool cell(const GasConserved& in,GasConserved& out,double dt,ReactionSite site,
-            GasStepReport& step,double mixing,FieldReaction& result,bool first) {
+            GasStepReport& step,double mixing,FieldReaction& result,bool first,ReactionWindow* window) {
     result.start=0.;
     const double volume=site.volume;
     auto& stats=step.reaction;
@@ -211,11 +212,16 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     if(endpoints.fetch(in,kinetic,source)) {
       ++hits;
     } else {
-      first_rate=true;
-      if(ready) solver->reinitialize(0.,*this);
-      else { solver->initialize(0.,*this); ready=true; }
-      solver->integrate(dt);
-      for(std::size_t k=0;k<neq();++k) source[k]=solver->solution(k);
+      if(window && window->fetch(in,kinetic,source)) {
+        ++hits;
+      } else {
+        first_rate=true;
+        if(ready) solver->reinitialize(0.,*this);
+        else { solver->initialize(0.,*this); ready=true; }
+        solver->integrate(dt);
+        for(std::size_t k=0;k<neq();++k) source[k]=solver->solution(k);
+        if(window) window->insert(in,kinetic,source);
+      }
       endpoints.insert(in,kinetic,source);
     }
     stats.evaluations+=evaluations;
@@ -293,7 +299,8 @@ Status GasReaction::prepare(const GasMechanism& model,GasTolerances ctl,std::opt
 
 Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const GasConserved* src,
                                GasConserved* dst,std::size_t count,double dt,GasStepReport& step,
-                               Span<const double> volumes,Span<const double> eddy,std::size_t fields) noexcept {
+                               Span<const double> volumes,Span<const double> eddy,std::size_t fields,
+                               ReactionWindow* window) noexcept {
   if(!fields || fields>esf::maximum_fields || count%fields || (fields>1 && pasr())) return kReactor;
   if(pasr() && (!grid.transport || volumes.size!=count ||
        (grid.transport->les() && eddy.size!=count))) return kReactor;
@@ -312,6 +319,7 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
   std::array<FieldReaction,esf::maximum_fields> group;
   try {
     reactor_->hits=0;
+    if(window) window->bind(gas,reactor_->model,reactor_->controls,interval,reactor_->partial.size());
     reactor_->endpoints.begin(reactor_->partial.size());
     for(std::size_t begin=0;begin<count;begin+=fields) {
       // The packed input can alias the output. Choose donors before solving.
@@ -352,7 +360,7 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
           // then evaluate the new mixture and rates at each endpoint.
           for(unsigned part=0;part<parts;++part) {
             const auto& start=part?dst[i]:src[i];
-            if(!reactor_->cell(start,dst[i],interval,site,step,coefficient(),group[f],part==0))
+            if(!reactor_->cell(start,dst[i],interval,site,step,coefficient(),group[f],part==0,window))
               return kReaction;
             if(!group[f].start || group[f].crossed) break;
           }
@@ -405,7 +413,8 @@ Status GasReaction::heat_rate(const SupersonicGas& gas,const GasPrimitive& q,dou
 #else
 Status GasReaction::prepare(const GasMechanism&,GasTolerances,std::optional<double>,double) { return kReactor; }
 Status GasReaction::integrate(const SupersonicGas&,const GasGrid&,const GasConserved*,GasConserved*,
-                               std::size_t,double,GasStepReport&,Span<const double>,Span<const double>,std::size_t) noexcept { return kReactor; }
+                               std::size_t,double,GasStepReport&,Span<const double>,Span<const double>,std::size_t,
+                               ReactionWindow*) noexcept { return kReactor; }
 Status GasReaction::heat_rate(const SupersonicGas&,const GasPrimitive&,double&,
                                Span<double>,ReactionSite,ReactionRate*) const noexcept {
   return kReactor;

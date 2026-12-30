@@ -807,6 +807,7 @@
 | [`src/bc_wall_pressure.cpp`](../src/bc_wall_pressure.cpp) | 从不可穿透壁面的流体侧迹值求无黏法向动量通量。 | [`wall_flux`](../src/bc_wall_pressure.cpp) |
 | [`src/chem_material.cpp`](../src/chem_material.cpp) | 按相名和闭合物种建立共享气相映射，导入 NASA7 表并查询混合输运。 | [`GasMechanism::open`](../src/chem_material.cpp) |
 | [`src/chem_pasr_detail.hpp`](../src/chem_pasr_detail.hpp) | 以当前消耗率、分子扩散和涡黏度求曲面块与分层网格的定容 PaSR 反应比例。 | [`reacting_fraction`](../src/chem_pasr_detail.hpp#L16) |
+| [`src/chem_endpoints_detail.hpp`](../src/chem_endpoints_detail.hpp) | 在单次化学半步内按进程共享完全一致的定容积分终点，按实际材料状态逐项核对。 | [`ReactionWindow`](../src/chem_endpoints_detail.hpp#L17) |
 | [`src/chem_volume.cpp`](../src/chem_volume.cpp) | 由总能量反演温度，定容积分并核对组分与元素收支。 | [`GasReaction::integrate`](../src/chem_volume.cpp) |
 | [`src/discrete_channel.cpp`](../src/discrete_channel.cpp) | 校正斜壁通道的物理梯度、法向黏性应力与扩散。 | [`GasTransport::channel_flux`](../src/discrete_channel.cpp) |
 | [`src/discrete_contact.cpp`](../src/discrete_contact.cpp) | 从守恒平均量辨识孤立接触间断，按界面通过时间积分两侧通量。 | [`resolve_contact`](../include/supersonic_flux.hpp) |

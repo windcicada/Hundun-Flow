@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_pdf_detail.hpp"
+#include "chem_endpoints_detail.hpp"
 
 #include <AMReX_ParallelDescriptor.H>
 
@@ -110,6 +111,7 @@ bool GasHierarchy::chemistry(double dt,bool first,double time) {
   int failure{};
   const int half=first?0:1;
   std::uint64_t shared{};
+  ReactionWindow window;
   const auto begun=input.amr.profile?MPI_Wtime():0.;
   const std::size_t ns=width-5;
   const int fields=std::max(1,input.amr.pdf.fields);
@@ -179,7 +181,7 @@ bool GasHierarchy::chemistry(double dt,bool first,double time) {
       const Span<const double> volumes{reaction_volume.data(),pasr?count:0};
       const Span<const double> viscosity{reaction_eddy.data(),eddy?count:0};
       const bool ok=bool(input.reaction.integrate(input.gas,batch,reactors.data(),reactors.data(),
-                                                  count,dt,run.step,volumes,viscosity,std::size_t(fields)));
+                                                  count,dt,run.step,volumes,viscosity,std::size_t(fields),&window));
       if(ok) shared+=input.reaction.reused_intervals();
       const auto elapsed=MPI_Wtime()-start;
       const auto calls=run.step.reaction.evaluations-rhs_before;
