@@ -8,11 +8,9 @@ HUNDUN-FLOW 面向湍流燃烧数值模拟研究，采用 C++17 和 MPI 开发�
 
 软件的命名来自《山海经·西山经》，其中以“其状如黄囊，赤如丹火”描述帝江。HUNDUN-FLOW 将其工程化地理解为一个由边界包围的囊状密闭腔体，内部承载湍流流动与燃烧化学反应相互作用的多物理过程，这一意象与燃烧室数值模拟相呼应。另外，“浑敦”同时表示有待分解和建模的复杂整体，数值模拟的任务是从这种复杂性中建立物理认识。
 
-## 小尺度混合怎样影响燃料消耗率？
+## 湍流燃烧中的小尺度混合与化学反应
 
-两个网格单元中甲烷和氧气的平均质量分数相同，滤波燃料消耗率却可能相差很大。一个单元内，燃料和氧化剂分处不同的流体微团，另一个单元内，两者已在高温区混合。只用平均组分和温度计算反应速率，无法反映这种差异。
-
-HUNDUN-FLOW 用欧拉随机场表示单元内组分和焓的联合分布。在同一组混合前状态上，研究者可以先考察小尺度混合使组分方差减小了多少，再分别计算各随机场的化学反应，求出滤波反应率的变化。分开考察这两个过程，有助于辨别小尺度混合、输运离散和化学积分各自的影响。[下文的方差推导](#mixing)可以直接与 GTMC 的程序输出对照。
+化学反应速率随温度和组分浓度呈非线性变化。仅凭网格单元内的平均温度和平均组分，通常无法确定滤波反应率。HUNDUN-FLOW 采用欧拉随机场法求解组分与焓的联合概率密度函数输运方程，可用于研究[小尺度混合](#mixing)对组分脉动和滤波反应率的影响。
 
 | 研究任务 | 建议先读 | 可以核对的量 |
 |---|---|---|
@@ -28,7 +26,7 @@ HUNDUN-FLOW 用欧拉随机场表示单元内组分和焓的联合分布。在�
 
 ![从输入到推进和输出。气相流动、湍流燃烧和喷雾模块共用热物性计算、线性方程组求解及进程间数据交换。](docs/architecture/modules-zh.svg)
 
-图中箭头表示模块的调用关系。以组分扩散为例，热物性模块根据机理和局部状态计算各组分扩散系数，离散模块据此求面通量。组分方程用它更新质量分数，能量方程还要计入各组分扩散所携带的焓。两套求解方法共用[组分扩散关系](src/thermo_diffusion_detail.hpp)，各自负责面插值、方程组装和时间积分。研究者修改扩散模型后，可以沿这两条调用路径检查同一项物理假设对组分和温度的影响。
+图中箭头表示模块的调用关系。热物性模块根据机理和局部状态计算各组分扩散系数，离散模块据此求面通量。组分方程用它更新质量分数，能量方程还要计入各组分扩散所携带的焓。两套求解方法共用[组分扩散关系](src/thermo_diffusion_detail.hpp)，各自负责面插值、方程组装和时间积分。研究者修改扩散模型后，可以沿这两条调用路径检查同一项物理假设对组分和温度的影响。
 
 [模块边界](docs/architecture.md)说明数据由谁生成和更新。[变量表](docs/variables.md)列出物理量、单位、存储位置和时间层。[模型登记表](docs/models.md)给出可选模型及其适用组合。
 
@@ -45,9 +43,9 @@ HUNDUN-FLOW 用欧拉随机场表示单元内组分和焓的联合分布。在�
 +\sum_{f\in\partial P}\widehat F_{P,f}=V_P S_P .
 ```
 
-$U_P$ 为单位体积的守恒量， $\widehat F_{P,f}$ 已包含面面积和本步的时间积分权重，表示通过面 $f$ 的平均输运率。 $S_P$ 为单位体积的平均源项。以质量为例，三项的单位均为 kg/s。相邻单元对同一内面的贡献大小相等、符号相反。因此，全域质量核算只需要边界通量、体源和域内质量变化。逐格余差的绝对值之和还能反映全域求和时相互抵消的误差。
+$U_P$ 为单位体积的守恒量， $\widehat F_{P,f}$ 已包含面面积和本步的时间积分权重，表示通过面 $f$ 的平均输运率。 $S_P$ 为单位体积的平均源项。在质量守恒方程中，三项的单位均为 kg/s。相邻单元对同一内面的贡献大小相等、符号相反。因此，全域质量核算只需要边界通量、体源和域内质量变化。逐格余差的绝对值之和还能反映全域求和时相互抵消的误差。
 
-以总能方程组为例，给定面上的一个物理状态，令 $\boldsymbol S_f$ 为向外的面积向量。质量、动量、总能和第 $k$ 个组分的无黏通量依次为
+在总能方程组中，令 $\boldsymbol S_f$ 为向外的面积向量。质量、动量、总能和第 $k$ 个组分的无黏通量依次为
 
 ```math
 \boldsymbol F_f =
@@ -76,7 +74,7 @@ $U_P$ 为单位体积的守恒量， $\widehat F_{P,f}$ 已包含面面积和本
 
 ### 1.2　压力基方法中的密度与面流量
 
-燃烧引起的温度和混合物分子量变化会改变密度。即使入口质量流量恒定，出口的瞬时流量也可能与入口不同。以 GTMC 采用的 [`--acoustic` 路径](docs/coast.md#acoustic)为例，四个等质量物理随机场按比容取均值，得到载体密度 $H=4/\sum_{s=1}^4(1/\rho_s)$。辅助场参与降噪，计算气体总质量时只计四个物理场。程序逐格核算
+燃烧引起的温度和混合物分子量变化会改变密度。即使入口质量流量恒定，出口的瞬时流量也可能与入口不同。在 GTMC 采用的 [`--acoustic` 路径](docs/coast.md#acoustic)中，四个等质量物理随机场按比容取均值，得到载体密度 $H=4/\sum_{s=1}^4(1/\rho_s)$。辅助场参与降噪，计算气体总质量时只计四个物理场。程序逐格核算
 
 ```math
 R_P=\frac{V_P}{\Delta t}\left(H_P^{n+1}-H_P^n\right)
@@ -140,7 +138,7 @@ $\dot m_{P,f}$ 为校正后的有向面质量流量， $\dot m_{\mathrm{evap},P}
 
 大涡模拟（LES）直接求解滤波尺度以上的流动。标量 $q$ 的密度加权滤波值（Favre 滤波值）为 $\widetilde q=\overline{\rho q}/\bar\rho$。未解析运动对动量和标量输运的作用需要分别封闭。速度场决定涡黏度，而组分扩散和小尺度混合还取决于所选的标量模型。
 
-以[直角网格上的 Vreman 模型](src/turb_vreman.cpp)为例，记 $a_{ij}=\partial u_j/\partial x_i$， $\Delta_i$ 为各坐标方向的滤波宽度， $b_{ij}=\sum_k\Delta_k^2 a_{ki}a_{kj}$。亚网格运动黏度为
+在[直角网格上的 Vreman 模型](src/turb_vreman.cpp)中，记 $a_{ij}=\partial u_j/\partial x_i$， $\Delta_i$ 为各坐标方向的滤波宽度， $b_{ij}=\sum_k\Delta_k^2 a_{ki}a_{kj}$。亚网格运动黏度为
 
 ```math
 \nu_t=C_v\sqrt{\frac{B}{\sum_{ij}a_{ij}^2}},
@@ -149,7 +147,7 @@ $\dot m_{P,f}$ 为校正后的有向面质量流量， $\dot m_{\mathrm{evap},P}
 
 当速度梯度为零时取 $\nu_t=0$。传给以动力黏度为输入的模型时，使用 $\mu_t=\rho\nu_t$。在拉伸网格上，三个方向的宽度分别参与计算。比较不同网格下的小尺度混合时，应同时记录滤波尺度和涡黏度。
 
-**组分扩散。** 采用定施密特数模型时，质量传递系数为 $\rho D_{\mathrm{eff}}=\mu/Sc+\mu_t/Sc_t$。采用混合物平均扩散时，程序按局部温度、压力和组成查询各组分扩散率，以质量平均速度修正通量，使组分扩散质量通量之和为零。各组分焓不同，扩散携带的净焓流仍可非零。更换模型时，应同时核对[组分通量](src/flow_diffusion.cpp)和[扩散携焓](src/flow_mixture_enthalpy_diffusion_detail.hpp)。
+**组分扩散。** 采用定施密特数模型时，质量传递系数为 $\rho D_{\mathrm{eff}}=\mu/Sc+\mu_t/Sc_t$。采用混合物平均扩散时，程序按局部温度、压力和组成查询各组分扩散率，以质量平均速度修正通量，使组分扩散质量通量之和为零。各组分焓不同，扩散携带的净焓流仍可非零。更换模型时，应同时核对[组分通量](src/flow_diffusion.cpp)和[扩散携焓](src/flow_mixture_enthalpy_diffusion_detail.hpp)。[Wang Y D 等（2025）](https://doi.org/10.1063/5.0265866)在氢气燃烧模拟中分别计算各组分的扩散系数，并修正欧拉随机场方程中的随机输运项，以描述差异扩散的影响。
 
 ### 2.2　滤波化学源项
 
@@ -161,7 +159,7 @@ $\dot m_{P,f}$ 为校正后的有向面质量流量， $\dot m_{\mathrm{evap},P}
 
 表中的名称供通用 `case.json` 使用。选用欧拉随机场法（ESF）时，物理场数可取 2～64 之间的偶数。若在该选项下只设一个场，程序按[模型选择规则](docs/models.md)转入 PaSR。分区 GTMC 的场数和混合模型由 `input.d` 及配套文件指定。
 
-在[代数 PaSR 模型](src/chem_combustion.cpp)中， $\tau_{\mathrm{mix}}=C_z\Delta^2/(2D_{\mathrm{eff}})$。对净消耗的物种，取质量浓度之和与消耗速率之和的比值估计 $\tau_{\mathrm{chem}}$。反应份额为 $\tau_{\mathrm{chem}}/(\tau_{\mathrm{chem}}+\tau_{\mathrm{mix}})$。下文 TCR 的 $\kappa$ 调节随机场混合强度，两个量在反应源项计算中的作用不同。
+在[代数 PaSR 模型](src/chem_combustion.cpp)中， $\tau_{\mathrm{mix}}=C_z\Delta^2/(2D_{\mathrm{eff}})$。对净消耗的物种，取质量浓度之和与消耗速率之和的比值估计 $\tau_{\mathrm{chem}}$。反应份额为 $\tau_{\mathrm{chem}}/(\tau_{\mathrm{chem}}+\tau_{\mathrm{mix}})$。
 
 ### 2.3　欧拉随机场与 IEM
 
@@ -172,7 +170,7 @@ ESF 在每个网格单元内储存 $N_f$ 组组分和焓，形成等权样本。
 \qquad \sigma_q^2=\frac{1}{N_f}\sum_{s=1}^{N_f}(q_s-\langle q\rangle_s)^2 .
 ```
 
-以燃料质量分数为例，先在每个场中根据组成和焓恢复温度，再计算化学反应。反应速率对温度和组分呈非线性，先取均值再计算反应通常会得到不同结果。比较时还应区分单位质量源项与单位体积源项。
+程序由各随机场的组分和焓恢复温度，分别计算各场的化学源项，再求集合平均。比较不同模型的反应率时，应统一采用单位质量或单位体积的源项。
 
 [IEM 模型](src/pdf_mix_iem.cpp)使各场标量向给定目标值松弛。当控制因子为 1 时，单位体积混合源项为
 
@@ -185,36 +183,22 @@ $\mu$ 和 $\mu_t$ 分别为分子和亚网格动力黏度。 $\beta$ 的单位�
 
 <a id="mixing"></a>
 
-### 2.4　TCR 如何改变组分方差
+### 2.4　湍流-化学递归（TCR）混合模型
 
-GTMC 的 [TCR Scheme D](src/pdf_mix_tcr.cpp) 在输运结束后，分别根据各场状态和均值状态计算瞬时化学进度率。进度变量计入 CO₂ 和 CO 的碳贡献。以各场进度率的均值除以均值状态的进度率，得到 $r$。 $\eta$ 为均值组成中 CH₄ 和 O₂ 的比摩尔数之和占总比摩尔数的比例。混合状态参数 $\kappa$ 和有符号根 $s_\kappa$ 满足
+在 [Wang Y D 等提出的 TCR 混合模型](https://doi.org/10.1016/j.cja.2026.104123)中，滤波单元内的标量分布由混合区和分离区内的分布按质量加权得到。混合状态参数 $\kappa$ 表示混合区的质量占比。在混合子步中，混合区内的标量向 Favre 均值松弛，分离区内的标量保持原值。
 
-```math
-(1-\eta)\kappa^2-\kappa+\eta r=0,
-\qquad s_\kappa=2(1-\eta)\kappa-1 .
-```
+![由随机场确定反应物占比和反应率比值，结合混合历史确定混合状态参数，再将小尺度混合项代入 ESF 方程更新随机场。](docs/architecture/tcr-zh.svg)
 
-只保留 $[0,1]$ 内满足方程的根。存在两个可用根时，先用上游有效历史判断分支。缺少历史时，用均值状态下的进度率与基准混合频率之比初选分支，再依据相邻单元间的跳变和偏离初选的代价调整分支。弱反应、分母过小或无可用根时，程序分别标记状态，沿用默认值 $\kappa=1$，不把它写成有效根历史。因此，只看 $\kappa$ 云图无法区分求得的根和默认值，应同时查看 `06_TCR_online_root_status`。
-
-对参与该子步的单元，程序以局部混合频率 $g$ 计算偏离均值的保留比例 $\alpha$
+[多层分区方法](https://doi.org/10.1016/j.proci.2026.106128)将混合状态参数与总反应物占比 $\eta$ 和反应率比值 $R$ 联系起来。 $R$ 为滤波反应率与均匀混合反应率之比。混合状态参数方程和第 $s$ 个随机场中标量 $q$ 的小尺度混合项分别为
 
 ```math
-g=\frac{C_d(\mu+\mu_t)}{0.70\,\rho V^{2/3}}\,\kappa^{1/3},
-\qquad \alpha=\frac{1}{1+g\Delta t/2} .
+(1-\eta)\kappa^2-\kappa+\eta R=0,
+\qquad m_s=-\frac{\kappa^{1/3}}{2\tau_{\mathrm{mix}}}(q_s-\widetilde q).
 ```
 
-这里的 0.70 来自该分区实现。设上标 $-$ 和 $+$ 分别表示混合前、后。各物理场的同一标量按相同比例向均值松弛。将更新后的偏差平方并作集合平均，可得
+式中， $\widetilde q$ 为标量的 Favre 均值， $\tau_{\mathrm{mix}}$ 为未分区混合时间尺度。当方程有两个物理解时，[程序](src/pdf_mix_tcr.cpp)根据流体微团的混合历史选择分支。将小尺度混合项代入 ESF 方程，更新各随机场的组分和焓，再由更新后的随机场计算下一时刻的 $\eta$ 和 $R$。
 
-```math
-q_s^+=\langle q\rangle_s+\alpha(q_s^--\langle q\rangle_s),
-\qquad (\sigma_q^2)^+=\alpha^2(\sigma_q^2)^- .
-```
-
-![四个等权甲烷质量分数样本在一次混合子步中的变化。箭头上下两端对应同一个随机场，虚线为共同均值。](docs/architecture/mixing.svg)
-
-**手算核对。** 图中四个甲烷质量分数为 0.01、0.02、0.04、0.05。取 $\alpha=0.8$，均值仍为 0.03，方差由 $2.5\times10^{-4}$ 降至 $1.6\times10^{-4}$，降低了 36%。这是混合子步的解析示意。GTMC 日志的 `TCR VOLUME MEAN` 分别报告混合前的方差、混合后重算的方差和理论预测值的体积平均。各格 $\alpha$ 不同时，须先逐格计算 $\alpha^2\sigma_q^2$ 再平均。
-
-方差减小只说明各场的组成更接近。混合使燃料与氧化剂在高温样本中接触时，燃料消耗率可能增大。若高温样本受到冷气稀释，反应又可能减弱。判断哪一种效应占优，还需对读混合前后的温度、氧气和燃料质量分数及各场反应源项。
+混合区内的混合时间尺度为 $\kappa^{2/3}\tau_{\mathrm{mix}}$。在未分区混合时间尺度和标量偏差相同的条件下， $\kappa$ 越小，混合区内的混合频率越高。但参与混合的质量占比也越小，因此整个单元内的标量方差衰减得更慢。
 
 ### 2.5　热物性、化学积分与物种顺序
 
@@ -239,7 +223,7 @@ GTMC 的 [JL4 表](examples/gtmc/jl4.yaml)含 CH₄、O₂、CO₂、CO、H₂O�
 - **质量流量入口。** 先按有效通流面积分配质量流量。对支持的密度基入口，已知静温、组分和方向，用法向质量通量和内侧声学关系求正压力根。同一边界态决定动量、总焓和组分通量。斜射时动能按完整速度计算。
 - **出口。** 压力和流量由所选边界关系共同决定。可能出现回流时，应给出外侧温度和组成，并分别统计排出量和回流量。两者相减才是净流量。
 - **壁面。** 滑移壁保留压力产生的法向力。黏性无滑移壁还传递切向动量，定温壁另有导热。绝热壁仍可改变气体动量。
-- **浸没边界。** [局部重构](src/mesh_ibm_reconstruction.cpp)使用几何关系和流体侧数据确定近壁状态。已有分区网格沿用原有标记。外部体网格离散为整格气固标记后，要重新核对薄壁两侧的连通性、孔口面积和实际流量。
+- **浸没边界。** [局部重构](src/mesh_ibm_reconstruction.cpp)使用几何关系和流体侧数据确定近壁状态。重构方法及其验证结果见 [Wang Y D 等（2024）](https://doi.org/10.1063/5.0195598)。已有分区网格沿用原有标记。外部体网格离散为整格气固标记后，要重新核对薄壁两侧的连通性、孔口面积和实际流量。
 
 ### 3.3　AMReX 与并行计算
 
@@ -396,7 +380,7 @@ mpiexec -n "$NP" hundun start prepared
 | `02_Static_pressure`、`02_Temperature` | 绝对静压（Pa）、温度（K）。求解器内部的表压另有参考值 |
 | `03_Y_CH4`、`03_Y_O2` 等 | 组分质量分数。内部比摩尔数转换为质量分数后写出 |
 | `04_Heat_release_rate` | 单位体积释热率（W/m³）。对体积积分得到功率 |
-| `06_TCR_kappa`、`06_TCR_online_eta`、`06_TCR_online_root_status` | 混合状态、反应物比例及求根状态，三者应对读 |
+| `06_TCR_kappa`、`06_TCR_online_eta`、`06_TCR_online_root_status` | 混合状态参数、总反应物占比和求根状态。结合状态码区分有效根与默认值 |
 | `07_IBM_cell_type` | 浸没边界单元标记，用于识别流体与边界邻域 |
 
 ### 6.2　区分三种平均
@@ -459,9 +443,7 @@ mpiexec -n "$NP" hundun start prepared
 
 [AI Skill](docs/ai-skill/index.md) 是面向编程智能体的操作指南，可与 [AGENTS.md](AGENTS.md) 一起交给协作者。根据任务选读[安装与构建](docs/ai-skill/installation-and-build.md)、[配置模型](docs/ai-skill/model-setup.md)、[运行与监控](docs/ai-skill/running-and-monitoring.md)和[解释结果](docs/ai-skill/interpreting-results.md)。这些文档不参与求解器运行。
 
-例如，准备改变小尺度混合时间尺度时，可以先给出以下任务。
-
-> 从 `pdf_mix_registry.cpp` 查到混合项在哪一步更新组分和焓。列出体积、密度、分子黏度、涡黏度、目标值和时间步长的单位及取值时刻。保留同一批混合前随机场，分别计算原模型和候选模型的均值、方差及下一化学子步的净燃料消耗量。分开记录未求得有效根和弱反应的单元。先给出最小修改范围及可独立核对的预测值。
+修改混合模型时，可通过 `pdf_mix_registry.cpp` 追踪组分与焓的更新过程。比较不同模型时应使用相同的混合前随机场，分别记录混合前后的均值和方差，以及下一化学子步的净燃料消耗量。
 
 新增模型时，按[扩展指南](docs/development/extension-guide.md)检查输入解析、登记、状态分配、分区通信和实际调用。若模型依赖历史，还需区分试算和提交，核对拒步后的状态及原生恢复后的下一步。新增编译单元在 [CMakeLists.txt](CMakeLists.txt) 登记。以下命令检查目录与模块约束，数值验收则用与改动直接相关的可观测量。
 
@@ -475,16 +457,27 @@ cmake -P cmake/tests/current_source_layout_test.cmake
 | 修改的算法 | 可从已有测试中复用的判据 |
 |---|---|
 | 亚网格应力 | [速度梯度不变量](tests/unit/physics_vreman_test.cpp)用于检查零梯度、滤波宽度和涡黏度的关系 |
-| TCR 根选择 | [通用根模型](tests/unit/models_tcr_test.cpp)在 $\eta=1/4$、 $r=1$ 时有 $1/3$ 和 1 两个可用根，可单独检查分支选择。GTMC 的时间离散另按第 2.4 节检查 |
+| TCR 分支选择 | [混合状态参数方程检验](tests/unit/models_tcr_test.cpp)检查物理解的个数、混合历史对分支选择的影响及分支转换 |
 | 出口声学条件 | [行波检验](tests/unit/flow_acoustic_test.cpp)用已知传播方向的压力脉冲，区分出口反射和域内数值色散 |
 | 液滴跨区 | [MPI 迁移检验](tests/mpi/models_spray_migration_test.cpp)核对液滴包的归属、位置及试算撤销后的状态 |
 
 ## 方法文献与使用说明
 
+### 湍流燃烧与浸没边界
+
+1. Wang Y D, Wang F, Jin J, Wei D. [Recursive micro-mixing modeling incorporating a multi-layer partitioned approach](https://doi.org/10.1016/j.proci.2026.106128). *Proceedings of the Combustion Institute*, 2026, 42, 106128.
+2. Wang Y D, Wang F, Lei S N, Jin J, Wei D, Feng F, Liao P. [A turbulence-chemistry recursive mixing model for TPDF simulations and its appraisal](https://doi.org/10.1016/j.cja.2026.104123). *Chinese Journal of Aeronautics*, 2026, 39(8), 104123.
+3. Wang Y D, Wang F, Lei S N, Jin J, Wei D, Feng F, Liao P. [Dual-modification transported probability density function framework for hydrogen combustion simulation: Resolving differential diffusion effects](https://doi.org/10.1063/5.0265866). *Physics of Fluids*, 2025, 37(4), 045165.
+4. Wang Y D, Wang F, Zhou J W, Jin J. [An improved immersed boundary method with local flow pattern reconstruction and its validation](https://doi.org/10.1063/5.0195598). *Physics of Fluids*, 2024, 36(4), 045145.
+
+**会议交流**　王煜栋、王方、金捷在中国化学会第四届全国燃烧化学学术会议（贵阳，2025）介绍了[湍流-化学递归混合模型及其检验](https://img.chemsoc.org.cn/web/2025/04/%E4%BC%9A%E8%AE%AE%E6%89%8B%E5%86%8C%282%29.pdf#page=8)（口头报告 2-O-07）和[一种考虑多标量混合的多层部分搅拌反应器模型](https://img.chemsoc.org.cn/web/2025/04/%E4%BC%9A%E8%AE%AE%E6%89%8B%E5%86%8C%282%29.pdf#page=11)（墙报 P-03）。
+
+### 数值方法与基础模型
+
 | 方法 | 可对照的工作 |
 |---|---|
 | 亚网格应力 | [Vreman，2004](https://doi.org/10.1063/1.1785131) 的涡黏度模型及其速度梯度不变量 |
-| 欧拉随机场与湍流燃烧 | [随机场在滤波 PDF 中的应用](https://doi.org/10.1016/j.combustflame.2007.04.003)、[TCR 混合模型](https://doi.org/10.1016/j.cja.2026.104123)及[多层分区的递归混合](https://doi.org/10.1016/j.proci.2026.106128) |
+| 欧拉随机场 | [随机场法求解亚网格 PDF 输运方程](https://doi.org/10.1016/j.combustflame.2007.04.003) |
 | 可压缩通量与高阶离散 | [HLLC 接触波](https://doi.org/10.1007/BF01414629)与 [TENO 模板选择](https://doi.org/10.1016/j.jcp.2015.10.037) |
 | 自适应网格 | [Berger 和 Colella，1989](https://www.sciencedirect.com/science/article/pii/0021999189900351) 的局部网格加密与守恒处理 |
 

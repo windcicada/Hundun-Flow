@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 274" width="1200" height="274" role="img" aria-labelledby="title desc">
+  <title id="title">Recursive coupling of the TCR model and Eulerian stochastic fields</title>
+  <desc id="desc">Field composition and enthalpy determine the reactant fraction and the rate ratio. Mixing history distinguishes the two possible branches. The resulting micromixing term enters the stochastic field equations.</desc>
+  <defs>
+    <marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="12" refX="12" refY="6" orient="auto"><path d="M0 0L13 6 0 12Z" fill="#324c60"/></marker>
+    <marker id="loop" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="12" refX="12" refY="6" orient="auto"><path d="M0 0L13 6 0 12Z" fill="#205580"/></marker>
+  </defs>
+  <rect width="1200" height="274" fill="#fff" rx="12"/>
+  <g stroke-width="2.8" fill="none" stroke="#324c60" marker-end="url(#arrow)">
+    <path d="M272 134H299"/><path d="M605 134H656"/><path d="M884 134H933"/>
+    <path d="M772 226V191"/>
+    <path d="M1060 81V50Q1060 34 1044 34H158Q142 34 142 50V77" stroke="#205580" marker-end="url(#loop)"/>
+  </g>
+  <g font-family="Arial, 'Liberation Sans', sans-serif" text-anchor="middle" fill="#182f41">
+    <rect x="304" width="592" y="8" height="52" fill="white"/>
+    <text x="600" y="43" font-size="25" font-weight="700" fill="#205580">Solve the ESF equations to update the fields</text>
+    <g transform="translate(142 81)">
+      <rect x="-130" width="260" height="106" rx="7" stroke="#324c60" stroke-width="2" fill="#edf4fb"/>
+      <text y="38" font-size="24" font-weight="700">Stochastic fields</text>
+      <text y="78" font-size="20">Composition, enthalpy</text>
+    </g>
+    <g transform="translate(454 81)">
+      <rect x="-151" width="302" height="106" rx="7" stroke="#324c60" stroke-width="2" fill="#f7f9fb"/>
+      <text y="38" font-size="21" font-weight="700">Reactant fraction, rate ratio</text>
+      <text y="83" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-size="38">η, R</text>
+    </g>
+    <g transform="translate(772 81)">
+      <rect x="-112" width="224" height="106" rx="7" stroke="#226354" stroke-width="2" fill="#e7f5ef"/>
+      <text y="38" font-size="24" font-weight="700">Mixing state</text>
+      <text y="83" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-size="38">κ</text>
+    </g>
+    <g transform="translate(1060 81)">
+      <rect x="-123" width="246" height="106" rx="7" stroke="#324c60" stroke-width="2" fill="#f7f9fb"/>
+      <text y="38" font-size="24" font-weight="700">Micromixing term</text>
+      <text y="83" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-size="38">m<tspan dy="7" font-size="23">s</tspan></text>
+    </g>
+    <text x="772" y="255" font-size="23">Branch selection from the fluid element’s mixing history</text>
+  </g>
+</svg>

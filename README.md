@@ -8,11 +8,9 @@ HUNDUN-FLOW is developed in C++17 with the Message Passing Interface (MPI) for r
 
 The name comes from the “Western Mountains” chapter of *Shan Hai Jing* (*Classic of Mountains and Seas*), which describes Dijiang as “shaped like a yellow pouch, red as cinnabar fire.” HUNDUN-FLOW gives this image an engineering interpretation: an enclosed, pouch-like chamber bounded by surfaces, containing the coupled physical processes of turbulent flow and chemical reaction. This imagery evokes the combustion chamber being simulated. *Hundun* also denotes a complex whole awaiting decomposition and modeling; numerical simulation seeks to establish physical understanding from that complexity.
 
-## What can a cell average tell us about a flame?
+## Micromixing and chemical reaction in turbulent flames
 
-Consider two cells with the same mean mass fractions of methane and oxygen. In one cell the reactants occupy different fluid parcels. In the other they overlap in the hot gas. The joint distribution of composition and temperature differs, so the two cells can have very different filtered rates of fuel consumption.
-
-HUNDUN-FLOW represents this distribution with Eulerian stochastic fields. Starting with the same set of fields, a researcher can measure how much a mixing step reduces the variance of each species, then evaluate the chemical response of each field and average the rates. Separating these operations helps distinguish the effect of a mixing model from numerical diffusion and chemistry integration. The [variance calculation below](#mixing) gives a prediction that can be checked against the GTMC log.
+Chemical reaction rates depend nonlinearly on temperature and composition. Predicting the filtered rate therefore requires information about their joint distribution within a grid cell. HUNDUN-FLOW uses Eulerian stochastic fields to solve the transport equation for the joint probability density function of composition and enthalpy. Researchers can examine how [micromixing](#mixing) affects species fluctuations and filtered reaction rates.
 
 | Research question | Start here | Quantities to compare |
 |---|---|---|
@@ -28,7 +26,7 @@ HUNDUN-FLOW represents this distribution with Eulerian stochastic fields. Starti
 
 ![Input, time stepping and output. Gas flow, turbulent combustion and spray share thermophysical properties, linear solvers and MPI communication.](docs/architecture/modules.svg)
 
-The arrows indicate calls between modules. Consider species diffusion. The property model evaluates diffusivities from the mechanism and local state. The discretization converts them to face fluxes. The species equations use those fluxes to change composition, and the energy equation accounts for the enthalpy each species carries. Both solvers use the [same diffusion law](src/thermo_diffusion_detail.hpp). Each handles face interpolation, equation assembly and time integration in its own discretization. A change to the diffusion law can therefore be traced through both its composition and temperature effects.
+The arrows indicate calls between modules. The property model evaluates diffusivities from the mechanism and local state. The discretization converts them to face fluxes. The species equations use those fluxes to change composition, and the energy equation accounts for the enthalpy each species carries. Both solvers use the [same diffusion law](src/thermo_diffusion_detail.hpp). Each handles face interpolation, equation assembly and time integration in its own discretization. A change to the diffusion law can therefore be traced through both its composition and temperature effects.
 
 The [architecture guide](docs/architecture.md) identifies which module owns each update. The [variable dictionary](docs/variables.md) gives units, storage and time levels. The [model register](docs/models.md) lists supported combinations.
 
@@ -47,7 +45,7 @@ The solver stores states in control volumes and evaluates the transport of mass,
 
 $U_P$ is the conserved quantity per unit volume. $\widehat F_{P,f}$ is the mean transfer rate across face $f$ over the step, including face area and time integration weights. $S_P$ is the mean volumetric source. For mass, all three terms have units of kg/s. An internal face contributes equally and with opposite signs to its two cells. The domain balance therefore depends on storage, boundary fluxes and volume sources. The sum of absolute cell residuals also reveals errors that cancel in the domain sum.
 
-For example, consider a single physical state at a face with outward area vector $\boldsymbol S_f$. In the total-energy formulation the inviscid fluxes of mass, momentum, total energy and species $k$ are
+Let the outward area vector of a face be $\boldsymbol S_f$. In the total-energy formulation the inviscid fluxes of mass, momentum, total energy and species $k$ are
 
 ```math
 \boldsymbol F_f =
@@ -149,7 +147,7 @@ In the [Cartesian Vreman model](src/turb_vreman.cpp), let $a_{ij}=\partial u_j/\
 
 The implementation returns zero for a vanishing velocity gradient. Models that expect dynamic viscosity use $\mu_t=\rho\nu_t$. Each directional width enters separately on a stretched grid. Record filter width and eddy viscosity together when comparing mixing across grids.
 
-**Species diffusion.** With constant Schmidt numbers, the mass transfer coefficient is $\rho D_{\mathrm{eff}}=\mu/Sc+\mu_t/Sc_t$. Mixture-averaged diffusion uses species diffusivities at the local temperature, pressure and composition. A correction to the mass-average velocity makes the diffusive mass fluxes sum to zero. Their net enthalpy flux can still be nonzero because species enthalpies differ. Inspect both [species transport](src/flow_diffusion.cpp) and [enthalpy diffusion](src/flow_mixture_enthalpy_diffusion_detail.hpp) when changing this model.
+**Species diffusion.** With constant Schmidt numbers, the mass transfer coefficient is $\rho D_{\mathrm{eff}}=\mu/Sc+\mu_t/Sc_t$. Mixture-averaged diffusion uses species diffusivities at the local temperature, pressure and composition. A correction to the mass-average velocity makes the diffusive mass fluxes sum to zero. Their net enthalpy flux can still be nonzero because species enthalpies differ. Inspect both [species transport](src/flow_diffusion.cpp) and [enthalpy diffusion](src/flow_mixture_enthalpy_diffusion_detail.hpp) when changing this model. [Wang Y D et al. (2025)](https://doi.org/10.1063/5.0265866) accounted for differential diffusion in hydrogen flames through species-specific diffusivities and a modified stochastic transport term.
 
 ### 2.2 Filtered chemical sources
 
@@ -161,7 +159,7 @@ The implementation returns zero for a vanishing velocity gradient. Models that e
 
 These names belong to the general `case.json` interface. With `esf_tpdf`, choose an even number of physical fields from 2 to 64. Specifying a single field with that option selects PaSR under the [closure rules](docs/models.md). The partitioned GTMC case defines its field count and mixing model in `input.d` and companion files.
 
-In [algebraic PaSR](src/chem_combustion.cpp), $\tau_{\mathrm{mix}}=C_z\Delta^2/(2D_{\mathrm{eff}})$. For species undergoing net consumption, the sum of mass concentrations divided by the sum of consumption rates estimates $\tau_{\mathrm{chem}}$. The reacting fraction is $\tau_{\mathrm{chem}}/(\tau_{\mathrm{chem}}+\tau_{\mathrm{mix}})$. The TCR parameter $\kappa$ below acts on micromixing between stochastic fields and has a different role in the source calculation.
+In [algebraic PaSR](src/chem_combustion.cpp), $\tau_{\mathrm{mix}}=C_z\Delta^2/(2D_{\mathrm{eff}})$. For species undergoing net consumption, the sum of mass concentrations divided by the sum of consumption rates estimates $\tau_{\mathrm{chem}}$. The reacting fraction is $\tau_{\mathrm{chem}}/(\tau_{\mathrm{chem}}+\tau_{\mathrm{mix}})$.
 
 ### 2.3 Eulerian stochastic fields and IEM
 
@@ -172,7 +170,7 @@ The Eulerian stochastic field (ESF) method stores $N_f$ equally weighted samples
 \qquad \sigma_q^2=\frac{1}{N_f}\sum_{s=1}^{N_f}(q_s-\langle q\rangle_s)^2 .
 ```
 
-For fuel consumption, the solver first recovers the temperature of each field from its enthalpy and composition, then evaluates chemistry. Nonlinear rates generally give a different result if the state is averaged first. Compare sources on the same mass or volume basis.
+The solver recovers temperature from the composition and enthalpy of each field, evaluates the chemical sources field by field and then averages them. Compare rates on the same mass or volume basis.
 
 [Interaction by exchange with the mean (IEM)](src/pdf_mix_iem.cpp) relaxes each scalar towards a target. For a unit control factor, the volumetric mixing source is
 
@@ -185,36 +183,22 @@ The molecular and eddy dynamic viscosities are $\mu$ and $\mu_t$. The units of $
 
 <a id="mixing"></a>
 
-### 2.4 How TCR changes scalar variance
+### 2.4 Turbulence–chemistry recursive (TCR) mixing
 
-The public GTMC input uses [TCR Scheme D](src/pdf_mix_tcr.cpp). After transport, the solver evaluates an instantaneous progress rate in each field and at the mean state. Progress includes the carbon contributions from CO₂ and CO. The ratio $r$ is the mean of the field rates divided by the rate at the mean state. At the mean composition, $\eta$ is the sum of the specific molar amounts of CH₄ and O₂ divided by the total specific molar amount. The mixing state $\kappa$ and its signed root $s_\kappa$ satisfy
+In the [TCR model proposed by Wang Y D et al.](https://doi.org/10.1016/j.cja.2026.104123), the scalar distribution in a filter cell is a mass-weighted combination of the distributions in a mixed zone and a segregated zone. The mixing-state parameter $\kappa$ is the fraction of the cell mass in the mixed zone. Scalars in this zone relax towards the Favre mean. In the segregated zone they retain their values during micromixing.
 
-```math
-(1-\eta)\kappa^2-\kappa+\eta r=0,
-\qquad s_\kappa=2(1-\eta)\kappa-1 .
-```
+![The stochastic fields determine the reactant fraction and the rate ratio. Mixing history guides branch selection. The resulting micromixing term enters the ESF equations.](docs/architecture/tcr.svg)
 
-Only roots in $[0,1]$ satisfying the equation are admissible. When two roots remain, a valid upstream history selects the branch. Without that history, the ratio of the progress rate at the mean state to the base mixing frequency supplies a seed. The algorithm then weighs jumps between neighbors against departures from that seed. Weak reaction, a small denominator and a missing admissible root have distinct status codes. They retain the default $\kappa=1$ without creating a valid root history. Read `06_TCR_online_root_status` alongside $\kappa$ to distinguish these cells from resolved roots.
-
-Each participating cell has a mixing frequency $g$. The fraction of each deviation from the mean retained after mixing is $\alpha$.
+The [multilayer partitioning method](https://doi.org/10.1016/j.proci.2026.106128) relates $\kappa$ to the total reactant fraction $\eta$ and the ratio $R$ of the filtered reaction rate to the rate for a perfectly mixed cell. The mixing-state equation and the micromixing term for scalar $q$ in field $s$ are
 
 ```math
-g=\frac{C_d(\mu+\mu_t)}{0.70\,\rho V^{2/3}}\,\kappa^{1/3},
-\qquad \alpha=\frac{1}{1+g\Delta t/2} .
+(1-\eta)\kappa^2-\kappa+\eta R=0,
+\qquad m_s=-\frac{\kappa^{1/3}}{2\tau_{\mathrm{mix}}}(q_s-\widetilde q).
 ```
 
-The factor 0.70 belongs to this partitioned implementation. Superscripts $-$ and $+$ denote values before and after mixing. Each physical field undergoes the same contraction. Squaring the deviations and averaging gives
+Here $\widetilde q$ is the Favre mean and $\tau_{\mathrm{mix}}$ is the mixing time for the unpartitioned cell. When two roots are physically admissible, the [solver](src/pdf_mix_tcr.cpp) uses the mixing history of the fluid element to select a branch. The micromixing term enters the ESF equations. The solver then recomputes $\eta$ and $R$ from the updated fields for the next mixing step.
 
-```math
-q_s^+=\langle q\rangle_s+\alpha(q_s^--\langle q\rangle_s),
-\qquad (\sigma_q^2)^+=\alpha^2(\sigma_q^2)^- .
-```
-
-![Analytic mixing step for four equally weighted methane mass fractions. Each arrow follows a field towards the common mean.](docs/architecture/mixing.svg)
-
-**A calculation to check by hand.** The four methane mass fractions in the diagram are 0.01, 0.02, 0.04 and 0.05. With $\alpha=0.8$ the mean stays at 0.03 and the variance falls from $2.5\times10^{-4}$ to $1.6\times10^{-4}$, a 36% reduction. This is an illustration of the mixing operator. In a GTMC run, `TCR VOLUME MEAN` reports the volume averages of the initial variance, the recomputed variance and the prediction. When $\alpha$ varies in space, evaluate $\alpha^2\sigma_q^2$ in each cell before averaging.
-
-A smaller variance tells us that the compositions are closer. Bringing fuel and oxidizer together in a hot sample can raise consumption. Diluting a hot sample with cold gas can lower it. To identify which effect dominates, compare temperature, oxygen and fuel mass fractions and the chemical source of each field before and after mixing.
+The mixing time within the mixed zone is $\kappa^{2/3}\tau_{\mathrm{mix}}$. At fixed $\tau_{\mathrm{mix}}$ and scalar deviations, a decrease in $\kappa$ accelerates mixing within this zone. The smaller mass fraction involved makes scalar variance decay more slowly across the cell as a whole.
 
 ### 2.5 Thermodynamics, chemistry integration and species order
 
@@ -239,7 +223,7 @@ To measure evaporation over an interval, subtract the change in liquid inventory
 - **Mass flow inlet.** Distribute flow over the effective open area. For supported density-based inlets, prescribed static temperature, composition and direction combine with the normal mass flux and interior acoustic relation to give a positive pressure root. One boundary state supplies momentum, total enthalpy and species fluxes. Kinetic energy includes the full velocity of an inclined jet.
 - **Outlet.** The chosen boundary relation couples pressure and flow rate. Where reverse flow is possible, specify the exterior temperature and composition. Subtract inward flow from outward flow to obtain net discharge.
 - **Walls.** A slip wall transmits normal pressure force. A viscous no-slip wall also transfers tangential momentum. An isothermal wall conducts heat. An adiabatic wall can still exert a force.
-- **Immersed boundaries.** [Local reconstruction](src/mesh_ibm_reconstruction.cpp) uses geometry and fluid-side data to recover near-wall states. Existing partitioned meshes retain their markers. When converting an external volume mesh into whole-cell masks, recheck connectivity across thin walls, aperture areas and actual flow.
+- **Immersed boundaries.** [Local reconstruction](src/mesh_ibm_reconstruction.cpp) uses geometry and fluid-side data to recover near-wall states. Existing partitioned meshes retain their markers. When converting an external volume mesh into whole-cell masks, recheck connectivity across thin walls, aperture areas and actual flow. [Wang Y D et al. (2024)](https://doi.org/10.1063/5.0195598) describe and evaluate the local flow pattern reconstruction method.
 
 ### 3.3 AMReX and parallel execution
 
@@ -396,7 +380,7 @@ Open `out/Visit/solution.visit` in VisIt and obtain physical time from the log. 
 | `02_Static_pressure`, `02_Temperature` | Absolute static pressure in Pa and temperature in K. Internal gauge pressure has a separate reference |
 | `03_Y_CH4`, `03_Y_O2` and other species | Mass fractions converted from internal specific molar amounts |
 | `04_Heat_release_rate` | Volumetric heat release in W/m³. Its volume integral is a power |
-| `06_TCR_kappa`, `06_TCR_online_eta`, `06_TCR_online_root_status` | Mixing state, reactant fraction and root status. Interpret the three together |
+| `06_TCR_kappa`, `06_TCR_online_eta`, `06_TCR_online_root_status` | Mixing-state parameter, total reactant fraction and root status. The status code distinguishes an admissible root from a default value |
 | `07_IBM_cell_type` | Immersed boundary cell type for identifying fluid and near-wall regions |
 
 ### 6.2 Three different averages
@@ -451,7 +435,7 @@ Report physical start and end times, valid sample counts and weighting when comp
 
 Filenames use lowercase words separated by underscores. Each `pdf_mix_<model>.cpp` implements a mixing model. Private implementation headers end in `_detail.hpp`. Types use `PascalCase`, functions and local variables use `snake_case`, private data members have a trailing underscore and compile-time constants use `kPascalCase`. See [naming conventions](docs/development/naming-and-style.md) and the [source index](docs/files.md).
 
-**Trace a model call.** MPI initialization in [main.cpp](src/main.cpp) leads to [run selection](src/app_driver.cpp). Partitioned runs call [app_step.cpp](src/app_step.cpp) from [app_coast.cpp](src/app_coast.cpp). The general pressure-based solver prepares the case in [app_case.cpp](src/app_case.cpp) and advances a trial in [app_trial.cpp](src/app_trial.cpp). Both use the [equation schedule](src/app_equations_detail.hpp). The density-based driver in [app_supersonic.cpp](src/app_supersonic.cpp) coordinates conservative updates. Trace the modified property or reaction rate to its first use in an equation.
+**Trace a model call.** MPI initialization in [main.cpp](src/main.cpp) leads to [run selection](src/app_driver.cpp). For partitioned runs, [app_coast.cpp](src/app_coast.cpp) calls [app_step.cpp](src/app_step.cpp). The general pressure-based solver prepares the case in [app_case.cpp](src/app_case.cpp) and advances a trial in [app_trial.cpp](src/app_trial.cpp). Both use the [equation schedule](src/app_equations_detail.hpp). The density-based driver in [app_supersonic.cpp](src/app_supersonic.cpp) coordinates conservative updates. Trace the modified property or reaction rate to its first use in an equation.
 
 <a id="skill"></a>
 
@@ -459,9 +443,7 @@ Filenames use lowercase words separated by underscores. Each `pdf_mix_<model>.cp
 
 The [AI skill](docs/ai-skill/index.md) is a set of instructions for a coding assistant. Supply [AGENTS.md](AGENTS.md) and the relevant guide for [installation and build](docs/ai-skill/installation-and-build.md), [model setup](docs/ai-skill/model-setup.md), [running and monitoring](docs/ai-skill/running-and-monitoring.md) or [interpreting results](docs/ai-skill/interpreting-results.md). These files are independent of the solver at runtime.
 
-For example, when proposing a different micromixing time, give the assistant a concrete comparison.
-
-> Trace the source from `pdf_mix_registry.cpp` to the point where the mixing operator acts. Identify the units and time levels of volume, density, molecular and eddy viscosities, target state and step size. Use the same pre-mixing fields to compare the original and proposed means, variances and net fuel consumption in the next chemistry step. Count weak reactions and unresolved roots separately. Identify the smallest set of edits and an independent prediction before changing code.
+For changes to a mixing model, trace composition and enthalpy updates from `pdf_mix_registry.cpp`. Compare the models on identical pre-mixing fields. Record means and variances before and after mixing, then net fuel consumption in the next chemistry step.
 
 For a new model, follow the [extension guide](docs/development/extension-guide.md) through input parsing, registration, state allocation, MPI transfer and the numerical call. If the model carries history, separate trial and committed state. Check a rejected step and the first accepted step after a native restart. Register new translation units in [CMakeLists.txt](CMakeLists.txt). The following commands check layout and module boundaries. Use an observable directly affected by the change for numerical verification.
 
@@ -475,16 +457,27 @@ cmake -P cmake/tests/current_source_layout_test.cmake
 | Change | Independent check |
 |---|---|
 | Subgrid stress | [Velocity-gradient invariants](tests/unit/physics_vreman_test.cpp) relate zero gradient, filter widths and eddy viscosity |
-| TCR root selection | The [general root model](tests/unit/models_tcr_test.cpp) admits both $1/3$ and 1 when $\eta=1/4$ and $r=1$. This isolates branch selection. Check the time discretization for GTMC separately using Section 2.4 |
+| TCR branch selection | [Mixing-state tests](tests/unit/models_tcr_test.cpp) check root admissibility, branch history and branch transitions |
 | Acoustic outlet | The [traveling-wave test](tests/unit/flow_acoustic_test.cpp) uses a pressure pulse with a known direction of travel to distinguish outlet reflection from interior dispersion |
 | Parcel transfer | The [MPI migration test](tests/mpi/models_spray_migration_test.cpp) checks ownership, position and state after discarding a trial |
 
 ## Method references and further reading
 
+### Turbulent combustion and immersed boundaries
+
+1. Wang Y D, Wang F, Jin J, Wei D. [Recursive micro-mixing modeling incorporating a multi-layer partitioned approach](https://doi.org/10.1016/j.proci.2026.106128). *Proceedings of the Combustion Institute*, 2026, 42, 106128.
+2. Wang Y D, Wang F, Lei S N, Jin J, Wei D, Feng F, Liao P. [A turbulence-chemistry recursive mixing model for TPDF simulations and its appraisal](https://doi.org/10.1016/j.cja.2026.104123). *Chinese Journal of Aeronautics*, 2026, 39(8), 104123.
+3. Wang Y D, Wang F, Lei S N, Jin J, Wei D, Feng F, Liao P. [Dual-modification transported probability density function framework for hydrogen combustion simulation: Resolving differential diffusion effects](https://doi.org/10.1063/5.0265866). *Physics of Fluids*, 2025, 37(4), 045165.
+4. Wang Y D, Wang F, Zhou J W, Jin J. [An improved immersed boundary method with local flow pattern reconstruction and its validation](https://doi.org/10.1063/5.0195598). *Physics of Fluids*, 2024, 36(4), 045145.
+
+**Conference contributions**  Wang Y D, Wang F and Jin J presented [the TCR model and its evaluation](https://img.chemsoc.org.cn/web/2025/04/%E4%BC%9A%E8%AE%AE%E6%89%8B%E5%86%8C%282%29.pdf#page=8) (oral presentation 2-O-07) and [a multilayer partially stirred reactor model for multiscalar mixing](https://img.chemsoc.org.cn/web/2025/04/%E4%BC%9A%E8%AE%AE%E6%89%8B%E5%86%8C%282%29.pdf#page=11) (poster P-03) at the Chinese Chemical Society’s Fourth National Conference on Combustion Chemistry, Guiyang, 2025. The programme is in Chinese.
+
+### Numerical methods and foundational models
+
 | Topic | Method background |
 |---|---|
 | Subgrid stress | [Vreman (2004)](https://doi.org/10.1063/1.1785131) on velocity-gradient invariants and eddy viscosity |
-| Stochastic fields and turbulent combustion | [Subgrid PDF and autoignition](https://doi.org/10.1016/j.combustflame.2007.04.003), [TCR mixing](https://doi.org/10.1016/j.cja.2026.104123) and [recursive mixing with a multilayer partition](https://doi.org/10.1016/j.proci.2026.106128) |
+| Eulerian stochastic fields | [Stochastic fields for subgrid PDF transport](https://doi.org/10.1016/j.combustflame.2007.04.003) |
 | Compressible fluxes and reconstruction | [HLLC contact restoration](https://doi.org/10.1007/BF01414629) and [TENO stencil selection](https://doi.org/10.1016/j.jcp.2015.10.037) |
 | Adaptive meshes | [Berger and Colella (1989)](https://www.sciencedirect.com/science/article/pii/0021999189900351) on local refinement and conservation |
 
