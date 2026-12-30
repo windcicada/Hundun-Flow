@@ -68,6 +68,50 @@ def rectangles(labels):
     return windows
 
 
+def masked_windows(labels, fluid):
+    """Partition only exposed faces. Rectangles may span solid cells."""
+    if not labels.any():
+        return []
+    rows, cols = labels.shape
+    pending = [(0, 0, rows, cols)]
+    result = []
+    while pending:
+        i, j, m, n = pending.pop()
+        tile = labels[i:m, j:n]
+        x, y = np.nonzero(tile)
+        # Only split between occupied rows/columns, leaving both pieces nonempty.
+        ids, group = np.unique(tile[x, y], return_inverse=True)
+        m, n = i + int(x.max()) + 1, j + int(y.max()) + 1
+        i, j = i + int(x.min()), j + int(y.min())
+        if len(ids) == 1 and int(np.count_nonzero(fluid[i:m, j:n])) == len(x):
+            result.append([i, j, m, n, int(ids[0])])
+            continue
+        if len(result) + len(pending) + 2 > 256:
+            return None
+
+        # Prefer cutting through the fewest zones, breaking ties by balance.
+        options = []
+        for axis, coord in enumerate((x, y)):
+            if coord.min() == coord.max():
+                continue
+            local = coord - coord.min()
+            size = int(local.max()) + 1
+            lo, hi = np.full(len(ids), size), np.zeros(len(ids), dtype=int)
+            np.minimum.at(lo, group, local)
+            np.maximum.at(hi, group, local)
+            split = np.cumsum(np.bincount(lo, minlength=size) - np.bincount(hi, minlength=size))[:-1]
+            weight = np.cumsum(np.bincount(local))[:-1]
+            balance = np.abs(2 * weight - len(x))
+            pos = np.lexsort((balance, split))[0]
+            options.append((split[pos], balance[pos], -size, axis, int(pos) + 1))
+        _, _, _, axis, cut = min(options)
+        if axis == 0:
+            pending.extend([(i + cut, j, m, n), (i, j, i + cut, n)])
+        else:
+            pending.extend([(i, j + cut, m, n), (i, j, m, j + cut)])
+    return result
+
+
 def zone_labels(mesh, fluid, zones, side=None, surface=None):
     label = side or "initial_zones"
     if (not isinstance(zones, dict) or set(zones) != {"cell_field", "states"} or
@@ -145,10 +189,27 @@ def initial_regions(mesh, fluid, zones):
             for lo, hi, code in best]
 
 
-def inlet_windows(mesh, fluid, side, zones, surface=None):
+def inlet_rows(labels, states):
+    """Keep one supply per zone, even on a plate with disconnected holes."""
+    parts = {int(key): [] for key in states}
+    for j, row in enumerate(labels.T):
+        if not row.any():
+            continue
+        cuts = np.flatnonzero(np.r_[True, row[1:] != row[:-1], True])
+        for lo, hi in zip(cuts, cuts[1:]):
+            code = int(row[lo])
+            if code:
+                parts[code].append([j, int(lo), int(hi)])
+    return [dict(rows=parts[code], state=states[str(code)], zone=code)
+            for code in sorted(parts)]
+
+
+def inlet_windows(mesh, fluid, side, zones, surface=None, compact=False, rows=False):
     nodes = mesh.nodes
     d = "xyz".index(side[0])
     labels, states = zone_labels(mesh, fluid, zones, side, surface)
+    if rows:
+        return inlet_rows(labels, states)
     # Choose the shorter of the two run decompositions without changing support.
     candidates = []
     normal, rotated = rectangles(labels), rectangles(labels.T)
@@ -156,8 +217,14 @@ def inlet_windows(mesh, fluid, side, zones, surface=None):
         candidates.append(normal)
     if rotated:
         candidates.append([(j, i, n, m, q) for i, j, m, n, q in rotated])
+    if fluid is not None and (compact or not candidates):
+        plane = np.moveaxis(fluid, d, 0)[0 if side[1] == "-" else -1]
+        if not plane.all():
+            packed = masked_windows(labels, plane)
+            if packed:
+                candidates.append(packed)
     if not candidates:
-        raise ValueError(f"{side}: more than 256 rectangular patches are needed")
+        return inlet_rows(labels, states)
     a, b = (ax for k, ax in enumerate(nodes) if k != d)
     patches = []
     for i, j, m, n, q in min(candidates, key=len):
@@ -169,18 +236,25 @@ def inlet_windows(mesh, fluid, side, zones, surface=None):
 def adapt(source, folder, preview=False):
     case = json.loads(source.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object)
     spec = case["mesh"]
-    keys = {"file", "length_unit", "fluid_field", "missing_cells", "cartesian"}
+    keys = {"file", "length_unit", "fluid_field", "missing_cells", "cartesian", "boundary_groups"}
     if not isinstance(spec, dict) or set(spec) - keys:
-        raise ValueError("use mesh.file, length_unit, optional fluid_field, missing_cells or cartesian")
+        raise ValueError("use mesh.file, length_unit, optional fluid_field, missing_cells, cartesian or boundary_groups")
+    if "boundary_groups" in spec and "cartesian" not in spec:
+        raise ValueError("boundary_groups needs mesh.cartesian")
     path = source.parent / spec["file"]
     source_hash = digest(path)
     surfaces = {}
+    row_sides = set()
     for side, rule in case["boundaries"].items():
         zones = rule.get("zones", {})
+        if isinstance(zones, dict) and "layout" in zones:
+            if zones.pop("layout") != "rows":
+                raise ValueError(f"{side}: expected zones.layout = rows or omit it")
+            row_sides.add(side)
         if isinstance(zones, dict) and "surface_file" in zones:
             from combustor_surface import read_surface
             if (side not in ("x-", "x+", "y-", "y+", "z-", "z+")
-                    or rule.get("type") != "inlet" or "patches" in rule or "obstacles" in case
+                    or rule.get("type") not in ("inlet", "no_slip") or "patches" in rule or "obstacles" in case
                     or not isinstance(zones.get("cell_field"), str) or not zones["cell_field"]
                     or set(zones) != {"cell_field", "states", "surface_file"}):
                 raise ValueError(f"{side}: use surface_file with inlet states and mesh-defined solids")
@@ -189,9 +263,25 @@ def adapt(source, folder, preview=False):
     if "cartesian" in spec:
         from combustor_embed import FLUID, embed
         image = folder / "computational.vti"
-        report = embed(path, spec, case, image, surfaces)
+        internal = {}
+        for name in ("internal_walls", "internal_inlets"):
+            rule = case.get(name, {})
+            if "cell_field" in rule or "face_field" in rule:
+                raise ValueError(f"{name}: use surface_field on original triangles for Cartesian embedding")
+            if "surface_file" in rule:
+                from combustor_surface import read_surface
+                internal[name] = read_surface(source.parent / rule.pop("surface_file"), rule["surface_field"])
+        boundary = None
+        if "boundary_groups" in spec:
+            groups = spec["boundary_groups"]
+            if not isinstance(groups, dict) or surfaces or internal:
+                raise ValueError("use one boundary_groups object instead of separate surface files")
+            if "surface_file" in groups:
+                from combustor_surface import read_surface
+                boundary = read_surface(source.parent / groups.pop("surface_file"), groups["field"])
+        report = embed(path, spec, case, image, surfaces, internal, boundary)
         if digest(path) != source_hash:
-            raise ValueError("source volume changed while reading")
+            raise ValueError("source geometry changed while reading")
         report["source_sha256"] = source_hash
         print("Cartesian geometry", json.dumps(report, allow_nan=False), flush=True)
         if report["errors"] and not preview:
@@ -209,6 +299,9 @@ def adapt(source, folder, preview=False):
     if surfaces:
         info["inlet_surfaces"] = {s: v.source for s, v in surfaces.items()}
     if report:
+        for name in ("wall_labels", "inlet_labels"):
+            if name in report:
+                info[name] = report.pop(name)
         info["cartesian"] = report
     if preview:
         return None, info
@@ -224,6 +317,21 @@ def adapt(source, folder, preview=False):
     elif "file" in case.get("obstacles", {}):
         obj = case["obstacles"]
         obj["file"] = str((source.parent / obj["file"]).resolve(strict=True))
+    walls = case.get("internal_walls", {})
+    if "cell_field" in walls or "face_field" in walls:
+        from combustor_walls import prepare
+        info["wall_labels"] = prepare(mesh, fluid, walls, folder)
+    elif "surface_field" in walls:
+        raise ValueError("surface_field needs mesh.cartesian")
+    elif "file" in walls:
+        walls["file"] = str((source.parent / walls["file"]).resolve(strict=True))
+    if "internal_inlets" in case:
+        feeds = case["internal_inlets"]
+        if "file" in feeds:
+            feeds["file"] = str((source.parent / feeds["file"]).resolve(strict=True))
+        else:
+            from combustor_walls import prepare
+            info["inlet_labels"] = prepare(mesh, fluid, feeds, folder, inlet=True)
     if "initial_field" in case:
         field = case["initial_field"]
         field["file"] = str((source.parent / field["file"]).resolve(strict=True))
@@ -232,23 +340,42 @@ def adapt(source, folder, preview=False):
             raise ValueError("initial_zones needs mesh-defined regions and solids")
         case["initial_regions"] = initial_regions(mesh, fluid, case.pop("initial_zones"))
         print("VTK initial boxes", len(case["initial_regions"]), flush=True)
-    total = 0
+    # Use one native patch per nonempty orientation in an internal zone.
+    total = sum(len(row["by_side"]) for row in info.get("inlet_labels", {}).get("zones", {}).values())
+    inputs = {}
     for side, rule in case["boundaries"].items():
         if "zones" in rule:
             if (side not in ("x-", "x+", "y-", "y+", "z-", "z+") or
-                    rule.get("type") != "inlet" or "patches" in rule):
-                raise ValueError(f"{side}: only inlet faces without manual patches accept zones")
+                    rule.get("type") not in ("inlet", "no_slip") or "patches" in rule):
+                raise ValueError(f"{side}: use zones on an inlet or stationary wall without manual patches")
             # With Cartesian embedding the verified tags are already on the image.
             direct = None if report else surfaces.get(side)
-            rule["patches"] = inlet_windows(mesh, fluid, side, rule.pop("zones"), direct)
+            inputs[side] = (rule.pop("zones"), direct)
+            rule["patches"] = inlet_windows(mesh, fluid, side, *inputs[side], rows=side in row_sides)
         total += len(rule.get("patches", []))
+    # Keep established window IDs when the original sweeps already fit.
+    if total > 256 and fluid is not None:
+        for side, args in inputs.items():
+            rule = case["boundaries"][side]
+            if "rows" in rule["patches"][0]:
+                continue
+            packed = inlet_windows(mesh, fluid, side, *args, compact=True)
+            total += len(packed) - len(rule["patches"])
+            rule["patches"] = packed
     if total > 256:
-        raise ValueError(f"setup requires {total} windows, both solvers support up to 256")
+        for side, args in inputs.items():
+            rule = case["boundaries"][side]
+            if "rows" not in rule["patches"][0]:
+                grouped = inlet_windows(mesh, fluid, side, *args, rows=True)
+                total += len(grouped) - len(rule["patches"])
+                rule["patches"] = grouped
+    if total > 256:
+        raise ValueError(f"setup requires {total} inlet regions, both solvers support up to 256")
     mech = case["mechanism"]
     mech["file"] = str((source.parent / mech["file"]).resolve(strict=True))
     setup = folder / "setup.json"
     setup.write_text(json.dumps(case, allow_nan=False), encoding="utf-8")
-    print("VTK cells", *shape, "inlet windows", total, flush=True)
+    print("VTK cells", *shape, "inlet regions", total, flush=True)
     return setup, info
 
 
@@ -256,6 +383,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--solver", choices=("pressure", "density"), help="select the method at preparation")
     parser.add_argument("--hundun", default="hundun")
     parser.add_argument("--preview", action="store_true",
                         help="report explicit Cartesian discretization without creating a runnable case")
@@ -271,10 +399,19 @@ def main():
                 stage.mkdir()
                 info["preview"] = True
             else:
-                rc = subprocess.run([args.hundun, "prepare", str(doc), "--output", str(stage)]).returncode
+                prepare = [args.hundun, "prepare", str(doc), "--output", str(stage)]
+                if args.solver:
+                    prepare.extend(["--solver", args.solver])
+                rc = subprocess.run(prepare).returncode
                 if rc:
                     return rc
                 info["material_sha256"] = digest(stage / "material.json")
+                if "inlet_labels" in info:
+                    from combustor_walls import check_inlets
+                    check_inlets(info, json.loads((stage / "material.json").read_bytes()), Path(path), stage)
+                if "wall_labels" in info:
+                    from combustor_walls import check_native
+                    check_native(info, json.loads((stage / "material.json").read_text(encoding="utf-8")))
             if "cartesian" in info:
                 if not args.preview:
                     from combustor_embed import check_native

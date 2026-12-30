@@ -25,4 +25,21 @@ inline bool valid_marker(Int3 n,std::string_view bytes) noexcept {
 inline std::size_t marker_index(Int3 n,int x,int y,int z) noexcept {
   return x+std::size_t(n.x)*(y+std::size_t(n.y)*z);
 }
+
+// A link is addressed by its gas cell and outward Cartesian normal.
+// This is independent of the rank owning the neighbouring solid cell.
+inline bool solid_neighbor(Int3 n,std::size_t owner,unsigned side,std::size_t& solid) noexcept {
+  if(side>=6 || owner>=marker_size(n)) return false;
+  const std::size_t stride[]{1,std::size_t(n.x),std::size_t(n.x)*n.y};
+  const int dim[]{n.x,n.y,n.z};
+  const unsigned d=side/2;
+  const int pos=int((owner/stride[d])%dim[d]);
+  if(side%2 ? pos+1==dim[d] : pos==0) return false;
+  solid=side%2 ? owner+stride[d] : owner-stride[d];
+  return true;
+}
+
+inline Int3 marker_cell(Int3 n,std::size_t i) noexcept {
+  return {int(i%n.x),int((i/n.x)%n.y),int(i/(std::size_t(n.x)*n.y))};
+}
 }  // namespace hundun::detail

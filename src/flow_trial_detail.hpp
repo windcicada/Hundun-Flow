@@ -196,6 +196,7 @@ struct ProductDriver::Impl::Trial {
 
   // advance_fields
   detail::CompositionBalanceLedger esf_composition_ledger{};
+  detail::PressurePorts port_rates{product.port_index};
   ConstFieldView esf_ledger_initial_density{};
   std::array<ConstFieldView,UINT8_MAX> esf_ledger_initial_fields{};
 
@@ -211,6 +212,7 @@ struct ProductDriver::Impl::Trial {
   FieldView compressibility{};
   FieldView enthalpy_compressibility{};
   FieldView conductivity{};
+  FieldView molecular_conductivity{};
   FieldView heat_capacity{};
   FieldView enthalpy_diffusivity{};
   FieldView eos_density{};
@@ -395,6 +397,7 @@ struct ProductDriver::Impl::Trial {
   Status prepare_midpoint(CnSweep& cn, EquationAssemblyContext& context);
   ConstFieldView thermal_h(CnSweep& cn);
   ConstFieldView thermal_T(CnSweep& cn);
+  Status assemble_wall_heat(CnSweep& cn, Span<const PrimitiveHistory> species);
   Status prepare_mixture_faces(CnSweep& cn, ConstFaceFluxView flux);
   double predictor_tolerance(CnSweep& cn);
   double energy_audit_target(CnSweep& cn);

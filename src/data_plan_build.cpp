@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "data_driver_detail.hpp"
+#include "thermo_input_detail.hpp"
 #include "chem_gas_detail.hpp"
 #include "pdf_mix_registry_detail.hpp"
 #include "bc_identity_detail.hpp"
@@ -115,6 +116,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
                     supported_cold_boundary));
   Status status = product_collective_status(
       communicator, model.fingerprint == 0U || out.implementation_ != nullptr ||
+                        !detail::valid_gas_prandtl(model) ||
                         model.time.scheme == TimeScheme::variable_bdf2 ||
                         (!use_cn_be && (schedule == CouplingKind::outer_corrected ||
                                         model.solver.pressure.algorithm == LinearAlgorithm::pcg)) ||
@@ -339,6 +341,26 @@ Status ProductCompiler::compile(MPI_Comm communicator,
             static_cast<std::uint64_t>(cells.x) * cells.y * cells.z,
             model.immersed_boundary->marker_fingerprint, marker);
       });
+      if (status && model.immersed_boundary->wall_zones) {
+        status = product_local_stage(communicator, [&]() -> Status {
+          const auto& file = *model.immersed_boundary->wall_zones;
+          std::vector<std::uint8_t> raw;
+          const auto loaded=detail::read_case_binary(case_root,file.path,file.bytes,
+                                                       file.fingerprint,raw);
+          if (!loaded) return loaded;
+          auto& heat = candidate->solid_heat.emplace();
+          const auto& gas = model.thermophysics;
+          if (!detail::resolved_gas_heat(model) ||
+              !heat.walls.read({reinterpret_cast<const char*>(raw.data()),raw.size()},
+                               {reinterpret_cast<const char*>(marker.data()),marker.size()},
+                               model.mesh,gas.minimum_temperature,gas.maximum_temperature,
+                               candidate->patch.begin,candidate->patch.cells))
+            return {StatusCode::invalid_case,kProductInput};
+          const auto bound = heat.bind(candidate->geometry,candidate->patch,gas.species.size());
+          if (bound) candidate->summary.solid_heat_workspace_bytes = heat.bytes();
+          return bound;
+        });
+      }
       if (status) {
         candidate->topology.emplace();
         candidate->ibm_boundary.emplace();
@@ -986,7 +1008,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
               candidate->summary.esf_energy_workspace_bytes, model_bytes) ||
           !detail::product_checked_add(model_bytes,candidate->summary.iccg_workspace_bytes,model_bytes) ||
           !detail::product_checked_add(model_bytes,candidate->summary.passive_workspace_bytes,model_bytes) ||
-          !detail::product_checked_add(model_bytes,candidate->summary.gas_diffusion_workspace_bytes,model_bytes))
+          !detail::product_checked_add(model_bytes,candidate->summary.gas_diffusion_workspace_bytes,model_bytes) ||
+          !detail::product_checked_add(model_bytes,candidate->summary.solid_heat_workspace_bytes,model_bytes))
         return Status{StatusCode::allocation_failure, kProductAllocation};
       if (model_bytes > limit || candidate->layout.total_doubles() >
               (limit - model_bytes) / sizeof(double))
@@ -1003,21 +1026,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       return status;
     }
     candidate->phases[3U] = ProductPlanPhase::schema_and_allocation;
-    return status;
-  });
-  if (!status) return status;
-  const PlanFingerprint registry_before = registry.fingerprint();
-  status = BoundaryCompiler::compile(
-      communicator, model, candidate->geometry, candidate->patch, registry,
-      candidate->boundary, candidate->schemes, candidate->time);
-  if (!status) return status;
-  status = product_local_stage(communicator, [&]() -> Status {
-    if (status && registry.fingerprint() != registry_before)
-      status = {StatusCode::invalid_plan, kProductInstantiation};
-    if (status)
-      status = detail::boundary_identity_for_registry(
-          model, candidate->boundary, candidate->legacy_mg_schema_fingerprint,
-          candidate->legacy_mg_boundary_fingerprint);
+    // Resolve wet support before compiling physical and homogeneous traces.
     if (status)
       status = ThermodynamicsPlan::compile(
           model.thermophysics,
@@ -1031,6 +1040,23 @@ Status ProductCompiler::compile(MPI_Comm communicator,
       status = detail::compile_patch_inlets(model, case_root, candidate->geometry,
           candidate->patch, candidate->topology ? &*candidate->topology : nullptr,
           candidate->thermodynamics, candidate->patch_inlets);
+    return status;
+  });
+  if (!status) return status;
+  const PlanFingerprint registry_before = registry.fingerprint();
+  const BoundaryWindowView windows{candidate->patch_inlets.face_patch,
+                                   candidate->patch_inlets.independent_species};
+  status = BoundaryCompiler::compile(
+      communicator, model, candidate->geometry, candidate->patch, registry,
+      candidate->boundary, candidate->schemes, candidate->time, nullptr, &windows);
+  if (!status) return status;
+  status = product_local_stage(communicator, [&]() -> Status {
+    if (status && registry.fingerprint() != registry_before)
+      status = {StatusCode::invalid_plan, kProductInstantiation};
+    if (status)
+      status = detail::boundary_identity_for_registry(
+          model, candidate->boundary, candidate->legacy_mg_schema_fingerprint,
+          candidate->legacy_mg_boundary_fingerprint);
     if (status)
       status =
           ClosedMassPlan::compile(model.pressure_reference, model.thermophysics,
@@ -1149,6 +1175,8 @@ Status ProductCompiler::compile(MPI_Comm communicator,
   }
   TurbulencePlanSpec turbulence_spec;
   turbulence_spec.kind = model.turbulence;
+  if (model.turbulent_prandtl)
+    turbulence_spec.turbulent_prandtl = *model.turbulent_prandtl;
   turbulence_spec.smagorinsky_coefficient = model.smagorinsky_coefficient;
   if (candidate->esf.enabled()) {
     turbulence_spec.turbulent_prandtl = model.reaction.turbulent_schmidt;
@@ -1486,6 +1514,7 @@ Status ProductCompiler::compile(MPI_Comm communicator,
           !detail::product_checked_add(bytes,candidate->summary.iccg_workspace_bytes,bytes) ||
           !detail::product_checked_add(bytes,candidate->summary.passive_workspace_bytes,bytes) ||
           !detail::product_checked_add(bytes,candidate->summary.gas_diffusion_workspace_bytes,bytes) ||
+          !detail::product_checked_add(bytes,candidate->summary.solid_heat_workspace_bytes,bytes) ||
           bytes>limit || doubles>(limit-bytes)/sizeof(double))
         return Status{StatusCode::allocation_failure,kProductAllocation};
       return Status{};

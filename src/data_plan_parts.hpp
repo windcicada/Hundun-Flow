@@ -80,7 +80,8 @@ Status convective_cfl_acceptance_status(TimeControlKind control,
 Status refresh_effective_thermal_transport(
     const TransportPlan& transport, ConstFieldView molecular_viscosity,
     ConstFieldView effective_viscosity, ConstFieldView heat_capacity,
-    FieldView conductivity, FieldView enthalpy_diffusivity) noexcept;
+    FieldView conductivity, FieldView enthalpy_diffusivity,
+    ConstFieldView molecular_conductivity = {}, double turbulent_prandtl = 0.) noexcept;
 
 Status exchange_effective_thermal_ghosts(
     HaloEngine& halo, StageId stage, const BoundaryPlan& boundary,
@@ -108,6 +109,7 @@ struct ProductFields {
   FieldId enthalpy_compressibility{};
   FieldId velocity_gradient{}, thermal_conductivity{}, heat_capacity{};
   FieldId enthalpy_diffusivity{};
+  std::optional<FieldId> molecular_conductivity;
   FieldId momentum_diagonal{}, momentum_rhs{}, momentum_residual{};
   FieldId pressure_diagonal{}, pressure_rhs{}, pressure_correction{};
   FieldId r_au{}, h_by_a{}, pressure_gradient{};

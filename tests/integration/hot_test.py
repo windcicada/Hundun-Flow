@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Bounded IEM/JL4 execution and native Restart; physical balances are reported."""
-import json,math,shutil,subprocess,sys
+import csv,json,math,shutil,subprocess,sys
 from pathlib import Path
 binary,fixture,mpi,work,validator,compare=map(Path,sys.argv[1:])
 if work.exists():shutil.rmtree(work)
@@ -24,8 +24,22 @@ def run(name,ranks,restart=None):
     audit=[sys.executable,validator,'runtime',out/'evidence.jsonl']
     if restart:audit+=['--run-start-manifest',restart/'Restart'/(restart/'Restart/current').read_text().strip()/'manifest.bin']
     call(audit,work/(name+'-audit.log'))
-    records=[json.loads(x)['payload'] for x in (out/'diagnostics.jsonl').read_text().splitlines()]
-    for row in records:
+    with (out/'port_exchange.csv').open(newline='') as f:
+        ports=list(csv.DictReader(f))
+    for line in (out/'diagnostics.jsonl').read_text().splitlines():
+        record=json.loads(line)
+        row=record['payload']
+        faces=[p for p in ports if int(p['step'])==record['step']]
+        species=row['composition_balance']['species']
+        assert faces and math.isclose(math.fsum(float(p['mass_kg_s']) for p in faces),
+                                      -row['mass_outflow_kg_s'],abs_tol=1.e-12)
+        for s in species:
+            measured=math.fsum(float(p['Y_'+s['name']+'_kg_s']) for p in faces)
+            expected=-(s['transport_outflow']+s['pressure_outflow'])
+            assert math.isclose(measured,expected,rel_tol=1.e-10,abs_tol=1.e-12),s['name']
+        for p in faces:
+            total=math.fsum(float(p['Y_'+s['name']+'_kg_s']) for s in species)
+            assert math.isclose(total,float(p['species_mass_kg_s']),abs_tol=1.e-12)
         assert all(math.isfinite(row[k]) for k in ['mass_kg','internal_energy_J','mass_balance_defect_kg_s','total_energy_balance_defect_W'])
         assert row['mass_kg']>0
     return out

@@ -2,8 +2,13 @@
 #pragma once
 
 #include "app.hpp"
+#include "flow_pressure_stage_detail.hpp"
+#include "io_block_plan_detail.hpp"
+#include "mesh_refine_detail.hpp"
+#include "mesh_subcells_detail.hpp"
 #include "spray_energy_detail.hpp"
 #include "thermo_stream_detail.hpp"
+#include "thermo_remap_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
 #include "supersonic_transport_detail.hpp"
 #include "chem_material_detail.hpp"
@@ -11,6 +16,7 @@
 
 #include <array>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -33,6 +39,8 @@ struct GasPatch {
   GasPort port;
   std::vector<double> fractions;
   std::optional<InletSwirl> swirl;
+  bool immersed{};
+  InletRows rows;
 };
 
 struct GasChannel final : SnapshotCoordinates {
@@ -69,6 +77,9 @@ struct GasOrifice {
 
 struct GasMeshPlan {
   bool kapila{},thermal_moment{};
+  bool pressure{};  // CPU composite GKC, with MUSCL traces
+  bool nested{};    // inner face corrections require a full stage check
+  bool hybrid{};    // blend whole interior fluxes, including pressure work
   // Layout: conserved gas, optional internal-energy moment, samples, roots.
   int sample_begin(int width) const {return width+int(thermal_moment);}
   std::array<GasFeed,2> feed;
@@ -76,15 +87,28 @@ struct GasMeshPlan {
   GasPdf pdf;
   GasSpray spray;
   int block{};  // zero keeps native fixed partitions
-  bool refine{},region_seed{},keep_fine{},profile{};
-  unsigned interval{},hold{}; // accepted steps between tags, retained tag intervals
+  bool region_seed{},profile{};
+  unsigned interval{},hold{}; // maximum accepted steps between tags, retained tag intervals
+  double period_s{}; // optional physical tagging period, anchored at time zero
   double refine_jump{},coarsen_jump{};
+  double reactor_setup{-1.},reactor_slot{}; // regrid work in samples + RHS calls, absent by default
   std::vector<double> inverse_species_scale; // in gas order, including closure
   double max_fuel_variance_loss{-1.}; // local mass-fraction variance, disabled when absent
-  Int3 lower{},upper{}; // half-open, level-zero index space
+  std::vector<FineBox> fine;
+  Subcells subcells;
+  bool protect_walls{true};
+  bool refined() const {return !fine.empty() || !subcells.mixed.empty() || interval;}
+  int ratio(int n) const {return n>1?subcells.ratio:1;}
 };
 
+struct GasSampling {
+  std::vector<Real3> points;
+  std::uint64_t first{1}, interval{1};
+};
 struct GasCase {
+  GasSampling sampling;
+  std::shared_ptr<BlockPlan> blocks;
+  GasPdf block_pdf;
   GasMeshPlan amr;
   std::optional<SpraySpec> drops;
   int vapor() const noexcept { return drops ? vapor_slot : amr.spray.vapor; }
@@ -96,10 +120,14 @@ struct GasCase {
   GasReaction reaction;
   std::string phase, digest, rates;
   bool transport_budget{};
+  bool thermal_moment{};
   std::filesystem::path velocity_file;
   GasTransport transport;
   GasGrid grid;
   GasControl control;
+  PressureWindow pressure_window() const noexcept {
+    return {control.resolve_frequency_hz,amr.hybrid || (blocks && blocks->hybrid)};
+  }
   PlanFingerprint identity{};
   std::vector<std::string> names;
   std::array<std::vector<double>,6> compositions;
@@ -124,6 +152,7 @@ struct GasCase {
   }
   std::vector<double> areas;
   std::vector<GasSolid> solids;
+  std::string wall_table, inlet_table;
   std::string fluid_marker; // global input released once local labels are built
   std::vector<std::vector<double>> inlet_fractions;
   std::vector<std::uint16_t> labels;
@@ -163,8 +192,15 @@ struct GasLedger {
 
 class GasHierarchy;
 class GasDrops;
+struct BlockRun;
+struct GasProbes;
 struct GasRun {
+  std::shared_ptr<GasProbes> probes;
   std::shared_ptr<GasHierarchy> hierarchy;
+  std::shared_ptr<BlockRun> blocks;
+  // Compact wet-cell ordering on native hexahedral blocks.
+  std::vector<double> volumes;
+  std::uint64_t wet_identity{};
   std::shared_ptr<GasDrops> drops;
   bool trace{};
   MPI_Comm comm{MPI_COMM_NULL};
@@ -178,13 +214,29 @@ struct GasRun {
   GasStepper stepper;
   GasStepReport step;
   std::vector<GasConserved> states;
+  std::vector<double> moments;
+  std::vector<double> samples; // accepted wet-cell deviations and optional root history
+  GasConserved resolved(std::size_t i) const noexcept {
+    return moments.empty()?states[i]:remap::resolved(states[i],moments[i]);
+  }
+  std::size_t stored_width() const noexcept {
+    return ledger.boundary.size()+std::size_t(input.thermal_moment)+
+      std::size_t(input.block_pdf.extra(int(ledger.boundary.size())));
+  }
   std::vector<double> densities;
   GasLedger ledger;
 
   Span<GasConserved> view() noexcept { return {states.data(),states.size()}; }
 };
 
+Status bind_probes(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&);
+Status sample_gas(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&,bool final);
+Status save_probes(const GasRun&,const std::filesystem::path&,ApplicationRunReport&);
 Status read_gas_case(const std::filesystem::path& root, GasCase& input);
+Status initialize_blocks(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&);
+Status advance_blocks(GasRun&,double ceiling,std::uint64_t next_step);
+Status write_block_fields(const GasRun&,const ApplicationRunOptions&,ApplicationRunReport&,
+                          const std::vector<std::string>&,const std::vector<double>&);
 Status initialize_gas(GasRun& run,const std::filesystem::path* field=nullptr);
 Status initialize_gas_drops(GasRun&,const std::filesystem::path&);
 Status write_gas_drops(GasRun&,const std::filesystem::path&,ApplicationRunReport&);
@@ -202,6 +254,9 @@ bool read_orifice(yyjson_val*,GasCase&);
 bool gas_keys(yyjson_val* obj,std::initializer_list<std::string_view> allowed);
 bool gas_regions(yyjson_val* root,GasCase& input);
 bool gas_ports(yyjson_val* root,GasCase& input);
+bool read_gas_fractions(yyjson_val*,const GasCase&,std::vector<double>&);
+bool read_gas_state(yyjson_val*,const GasCase&,GasRegion&,GasFace*,std::vector<double>*);
+bool read_block_plan(yyjson_val*,const std::filesystem::path&,GasCase&);
 Status bind_gas_ports(GasRun& run);
 bool gas_mesh(yyjson_val* root,GasCase& input);
 bool gas_channel(yyjson_val* list,GasCase& input);

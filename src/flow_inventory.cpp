@@ -42,6 +42,74 @@ void print(const char* phase, const char* kind, const Record& row) {
 }
 } // namespace
 
+// Compare the actual incremental transport with the donor flux evaluated
+// at the last pressure iterate. Read only the immutable pre-work fields.
+// The three masses use the incoming flux, the projected flux and the EOS,
+// respectively. This separation also exposes a finite continuity residual.
+bool report_moment(CoastBlock& a,const float* incoming,const double* shift) {
+  const auto g=flow_grid(a);
+  const auto* rho=a.d("acoustic_mass");
+  const auto* trial=a.d("storage_trial");
+  const auto* tail=a.d("acoustic_h");
+  const auto* pressure=a.d("pressure_trial");
+  const auto* previous=a.f("pold");
+  const auto* y=a.f("f")+a.pdf.flow*a.n;
+  const auto* mean=a.f("fsc");
+  const float* current[]{a.f("gi"),a.f("gj"),a.f("gk")};
+  const double dt=a.dt;
+  enum Term { material, pending, donor, lag, lag_l1, external, internal, blocked,
+              continuity, pressure_rate, count };
+  std::array<double,count> sum{};
+  flow_each(a,[&](int p,const CorrectionGrid::Marks& mark,const auto& pos) {
+    if(g.flag[p]!=1)return;
+    const int q=pos[0]+1+(a.nx+2)*(pos[1]+1+(a.ny+2)*(pos[2]+1));
+    double gain=a.liquid?-double(a.liquid->mass_kg_s[q]):0.;
+    double h=0.;
+    for(int i=0;i<a.pdf.fields;++i)
+      h+=y[p+((i+1)*a.pdf.components+species)*a.n]+tail[p*a.pdf.fields+i];
+    h/=a.pdf.fields;
+    double delta=0.,transfer=0.;
+    const double local=mean[p*a.pdf.components+species];
+    for(int d=0;d<3;++d)for(int b=0;b<2;++b) {
+      const int s=g.stride[d],face=p+b*s,other=p+(2*b-1)*s;
+      const double start=incoming[d*a.n+face];
+      gain+=(1-2*b)*start;
+      const double dm=(2*b-1)*(start-current[d][face]);
+      delta+=dm;
+      const int label=mark[2*d+b];
+      const bool inside=label==-100 && g.flag[other]==1;
+      double add=0.;
+      if(dm>0. && (inside || label==-1)) {
+        const double src=inside?mean[other*a.pdf.components+species]:y[other+species*a.n];
+        add=dm*(src-local);
+      }
+      transfer+=add;
+      const auto target=inside?internal:(label==-1 || label==-2)?external:blocked;
+      sum[target]+=dm*h+add;
+    }
+    const double old=g.volume[p]*rho[p]+dt*gain,projected=old+dt*delta;
+    const double end=g.volume[p]*trial[p],next=h+shift[p];
+    const double difference=projected*shift[p]/dt-transfer;
+    sum[material]+=old*h;
+    sum[pending]+=end*next;
+    sum[donor]+=transfer;
+    sum[lag]+=difference;
+    sum[lag_l1]+=std::abs(difference);
+    sum[continuity]+=(end-projected)*next/dt;
+    sum[pressure_rate]+=g.volume[p]*(pressure[p]-previous[p])/dt;
+  });
+  if(MPI_Allreduce(MPI_IN_PLACE,sum.data(),count,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)
+    return false;
+  for(double value:sum) if(!std::isfinite(value))return false;
+  if(!a.rank)
+    std::printf("PROJECTED_H material_J=%.17g pending_J=%.17g donor_W=%.17g lag_W=%.17g "
+                "lag_L1_W=%.17g external_W=%.17g internal_W=%.17g blocked_W=%.17g "
+                "continuity_W=%.17g pressure_W=%.17g\n",
+                sum[material],sum[pending],sum[donor],sum[lag],sum[lag_l1],
+                sum[external],sum[internal],sum[blocked],sum[continuity],sum[pressure_rate]);
+  return true;
+}
+
 // Trace the accepted carrier at each end of a step. Surface rows are
 // advective snapshots, not time-integrated scalar or diffusive fluxes.
 bool report_inventory(CoastBlock& a,bool accepted) {

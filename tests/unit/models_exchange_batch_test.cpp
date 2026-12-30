@@ -13,7 +13,7 @@ int main() {
     segments[i].global_cell = 7;
     segments[i].parcel_id = {1, static_cast<std::uint64_t>(2 - i)};
     segments[i].delta.momentum_delta_kg_m_per_s = {-1, 0, 0};
-    segments[i].delta.kinetic_energy_delta_j = -1.5;
+    segments[i].delta.mechanical_energy_delta_j = -1.5;
   }
   ExchangeWorkspace workspace(1, 2);
   auto result = workspace.evaluate({}, &cell, 1, segments, 2, 0, 0);

@@ -615,15 +615,75 @@ bool parse_spray(yyjson_val *value, SpraySpec &s) {
   return parse_injectors(injectors, s.injectors) && detail::valid_spray_spec(s);
 }
 
+static bool parse_ring(yyjson_val* ring, SprayRingSpec& r) {
+  if (!finite_real(yyjson_obj_get(ring,"radius_m"), r.radius_m)) return false;
+  auto* sites = yyjson_obj_get(ring,"sites");
+  if (!sites) {
+    return object_has_exact_keys(ring, {"radius_m","count","reference"}) &&
+           parse_uint32(yyjson_obj_get(ring,"count"), r.count) &&
+           parse_real3(yyjson_obj_get(ring,"reference"), r.reference);
+  }
+  if (!object_has_exact_keys(ring, {"radius_m","sites","position_tolerance_m"}) ||
+      !finite_real(yyjson_obj_get(ring,"position_tolerance_m"), r.position_tolerance_m) ||
+      !yyjson_is_arr(sites) || !yyjson_arr_size(sites)) return false;
+  r.sites.resize(yyjson_arr_size(sites));
+  for (std::size_t i = 0; i < r.sites.size(); ++i) {
+    auto* v = yyjson_arr_get(sites,i);
+    auto* id = yyjson_obj_get(v,"id");
+    if (!object_has_exact_keys(v, {"id","position_m"}) || !yyjson_is_uint(id) ||
+        !parse_real3(yyjson_obj_get(v,"position_m"), r.sites[i].position_m)) return false;
+    r.sites[i].id = yyjson_get_uint(id);
+  }
+  std::sort(r.sites.begin(), r.sites.end(),
+            [](const auto& a, const auto& b) { return a.id < b.id; });
+  return true;
+}
+
+static bool parse_diameters(yyjson_val* item, SprayInjectionSpec& v) {
+  auto* d=yyjson_obj_get(item,"number_distribution");
+  auto* weight=yyjson_obj_get(item,"represented_mass_per_parcel_kg");
+  auto* diameter=yyjson_obj_get(item,"droplet_diameter_m");
+  if (!d) return finite_real(weight,v.represented_mass_per_parcel_kg) &&
+                 finite_real(diameter,v.droplet_diameter_m);
+  if (weight || diameter || !only_keys(d,{"multiplicity","cdf_m","site_law","repeats"}))
+    return false;
+  auto& number=v.number_distribution.emplace();
+  auto* knots=yyjson_obj_get(d,"cdf_m");
+  if (!finite_real(yyjson_obj_get(d,"multiplicity"),number.multiplicity) ||
+      !yyjson_is_arr(knots) || yyjson_arr_size(knots)<2 ||
+      yyjson_arr_size(knots)>detail::kMaxReferencedFileBytes/sizeof(SprayNumberSpec::Knot))
+    return false;
+  if (yyjson_obj_get(d,"site_law")) {
+    auto rule=string_value(d,"site_law");
+    if (rule!="uniform" && rule!="nearest") return false;
+    number.nearest=rule=="nearest";
+  }
+  if (yyjson_obj_get(d,"repeats")) {
+    auto rule=string_value(d,"repeats");
+    if (rule!="independent" && rule!="last_at_site") return false;
+    number.last_at_site=rule=="last_at_site";
+  }
+  number.knots.reserve(yyjson_arr_size(knots));
+  std::size_t i,n;
+  yyjson_val* row;
+  yyjson_arr_foreach(knots,i,n,row) {
+    auto& p=number.knots.emplace_back();
+    if (!yyjson_is_arr(row) || yyjson_arr_size(row)!=2 ||
+        !finite_real(yyjson_arr_get(row,0),p.diameter_m) ||
+        !finite_real(yyjson_arr_get(row,1),p.cdf)) return false;
+  }
+  return true;
+}
+
 bool parse_injectors(yyjson_val* injectors, std::vector<SprayInjectionSpec>& out) {
   if (!yyjson_is_arr(injectors) || yyjson_arr_size(injectors)>64) return false;
   for (std::size_t i = 0; i < yyjson_arr_size(injectors); ++i) {
     auto *item = yyjson_arr_get(injectors, i);
-    if (!object_has_exact_keys(item,
+    if (!only_keys(item,
                                {"id", "origin_m", "axis", "cone_half_angle_rad",
                                 "speed_m_per_s", "mass_flow_rate_kg_per_s",
                                 "represented_mass_per_parcel_kg",
-                                "droplet_diameter_m", "temperature_k"}))
+                                "droplet_diameter_m", "temperature_k", "ring", "number_distribution"}))
       return false;
     auto *id = yyjson_obj_get(item, "id");
     SprayInjectionSpec v;
@@ -635,14 +695,13 @@ bool parse_injectors(yyjson_val* injectors, std::vector<SprayInjectionSpec>& out
         !finite_real(yyjson_obj_get(item, "speed_m_per_s"), v.speed_m_per_s) ||
         !finite_real(yyjson_obj_get(item, "mass_flow_rate_kg_per_s"),
                      v.mass_flow_rate_kg_per_s) ||
-        !finite_real(yyjson_obj_get(item, "represented_mass_per_parcel_kg"),
-                     v.represented_mass_per_parcel_kg) ||
-        !finite_real(yyjson_obj_get(item, "droplet_diameter_m"),
-                     v.droplet_diameter_m) ||
+        !parse_diameters(item, v) ||
         !finite_real(yyjson_obj_get(item, "temperature_k"), v.temperature_k))
       return false;
     v.id = yyjson_get_uint(id);
-    out.push_back(v);
+    if (auto* ring = yyjson_obj_get(item,"ring"))
+      if (!parse_ring(ring, v.ring.emplace())) return false;
+    out.push_back(std::move(v));
   }
   return true;
 }
@@ -845,8 +904,45 @@ bool parse_swirl(yyjson_val* obj, InletSwirl& law) {
          detail::valid_swirl(law);
 }
 
+bool parse_swirl(yyjson_val* obj, detail::AxisSwirl& law) {
+  if (!object_has_exact_keys(obj, {"type", "axis", "center_m", "radius_m", "tangential_to_normal"}) ||
+      string_value(obj, "type") != "solid_body" ||
+      !parse_real3(yyjson_obj_get(obj, "center_m"), law.center_m) ||
+      !parse_real3(yyjson_obj_get(obj, "axis"), law.axis) ||
+      !finite_real(yyjson_obj_get(obj, "radius_m"), law.radius_m) || !(law.radius_m > 0.) ||
+      !finite_real(yyjson_obj_get(obj, "tangential_to_normal"), law.tangential_to_normal) ||
+      !std::isfinite(law.tangential_to_normal / law.radius_m)) return false;
+  const auto a = law.axis;
+  const double length = std::hypot(a.x, a.y, a.z);
+  if (!(length > 0.) || !std::isfinite(length)) return false;
+  law.axis = {a.x / length, a.y / length, a.z / length};
+  return true;
+}
+
+bool parse_inlet_rows(yyjson_val* value, InletRows& rows) {
+  if(!yyjson_is_arr(value) || !yyjson_arr_size(value) || yyjson_arr_size(value)>UINT32_MAX)
+    return false;
+  std::size_t index,count;
+  yyjson_val* span;
+  yyjson_arr_foreach(value,index,count,span) {
+    if(!yyjson_is_arr(span) || yyjson_arr_size(span)!=3U) return false;
+    auto& row=rows.emplace_back();
+    for(unsigned i=0;i<3;++i) {
+      auto* v=yyjson_arr_get(span,i);
+      if(!yyjson_is_uint(v) || yyjson_get_uint(v)>INT32_MAX) return false;
+      row[i]=static_cast<std::int32_t>(yyjson_get_uint(v));
+    }
+  }
+  return true;
+}
+
 bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
-  const bool windows = object_has_exact_keys(value, {"patches"});
+  const bool links = object_has_exact_keys(value, {"faces_file", "patches"});
+  if (links) {
+    const auto name = string_value(value,"faces_file");
+    if (!name || !valid_direct_name(*name, ".d", out.faces.emplace().path)) return false;
+  }
+  const bool windows = links || object_has_exact_keys(value, {"patches"});
   if (!windows && !object_has_exact_keys(value, {"labels_file", "patches"})) return false;
   const auto path = string_value(value, "labels_file");
   yyjson_val* patches = yyjson_obj_get(value, "patches");
@@ -859,8 +955,11 @@ bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
   for (std::size_t index = 0; index < yyjson_arr_size(patches); ++index) {
     yyjson_val* item = yyjson_arr_get(patches, index);
     auto* swirl = yyjson_obj_get(item, "swirl");
-    if (windows ? !(swirl ? object_has_exact_keys(item, {"label", "face", "window", "boundary", "swirl"})
-                          : object_has_exact_keys(item, {"label", "face", "window", "boundary"}))
+    const bool inside = links && yyjson_is_true(yyjson_obj_get(item,"immersed"));
+    auto* rows = yyjson_obj_get(item,"rows");
+    const char* key = rows ? "rows" : "window";
+    if ((windows && !inside) ? !(swirl ? object_has_exact_keys(item, {"label", "face", key, "boundary", "swirl"})
+                          : object_has_exact_keys(item, {"label", "face", key, "boundary"}))
                 : !object_has_exact_keys(item, {"label", "face", "immersed", "boundary"}))
       return false;
     const auto face = string_value(item, "face");
@@ -875,14 +974,18 @@ bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out) {
     if (found == names.end()) return false;
     patch.label = static_cast<std::int32_t>(label);
     patch.face = static_cast<std::uint8_t>(found - names.begin());
-    if (windows) {
+    if (windows && !inside) {
       if (swirl && !parse_swirl(swirl, patch.swirl.emplace())) return false;
-      auto* region = yyjson_obj_get(item, "window");
-      if (!yyjson_is_arr(region) || yyjson_arr_size(region) != patch.window.size()) return false;
-      for (unsigned j = 0; j < patch.window.size(); ++j) {
-        auto* v = yyjson_arr_get(region, j);
-        if (!yyjson_is_uint(v) || yyjson_get_uint(v) > INT32_MAX) return false;
-        patch.window[j] = static_cast<std::int32_t>(yyjson_get_uint(v));
+      if (rows) {
+        if (!parse_inlet_rows(rows,patch.rows)) return false;
+      } else {
+        auto* region = yyjson_obj_get(item, "window");
+        if (!yyjson_is_arr(region) || yyjson_arr_size(region) != patch.window.size()) return false;
+        for (unsigned j = 0; j < patch.window.size(); ++j) {
+          auto* v = yyjson_arr_get(region, j);
+          if (!yyjson_is_uint(v) || yyjson_get_uint(v) > INT32_MAX) return false;
+          patch.window[j] = static_cast<std::int32_t>(yyjson_get_uint(v));
+        }
       }
     } else patch.immersed = yyjson_get_bool(immersed);
     out.patches.push_back(std::move(patch));

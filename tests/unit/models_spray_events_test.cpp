@@ -82,6 +82,25 @@ struct Physics final : ParcelIntervalProvider {
     return r;
   }
 };
+// A newborn droplet starts with a zero deformation rate. The forcing
+// varies during the very first admissible substep, not just between steps.
+struct Ramp final : ParcelTabEvolutionProvider {
+  ParcelTabIntervalReport
+  advance(const SprayParcelState &, const ParcelAuxiliaryState &aux, double time,
+          double dt, ParcelPass, hundun::portable::Revision revision) const noexcept override {
+    TabBreakupInput x;
+    x.initial_deformation=aux.tab_deformation;
+    x.initial_deformation_rate_per_s=aux.tab_deformation_rate_per_s;
+    x.relative_speed_m_per_s=1.;
+    x.gas_density_kg_per_m3=x.liquid_density_kg_per_m3=1.;
+    x.droplet_radius_m=1.;
+    x.breakup_threshold=1.;
+    x.duration_s=dt;
+    x.coefficients={2.e16*(1.+4.e7*time),1.,0.,0.};
+    return {revision,evaluate_tab_breakup(x)};
+  }
+};
+
 struct EmptyGeometry final : ParcelEventGeometryProvider {
   ParcelEventQueryReport
   query(const SprayParcelState &, const SprayParcelState &, double, double,
@@ -234,6 +253,17 @@ int main() {
       r.available && r.parcel.position_m[0] == 1 && r.predictor_passes == 1 &&
           r.corrector_passes == 1 && r.advanced_duration_s == .5,
       "ballistic endpoint and one predictor/corrector macro contract");
+  {
+    Ramp ramp;
+    auto fresh=in;
+    fresh.tab_evolution=&ramp;
+    fresh.duration_s=1.5e-12;
+    const auto born=integrate_parcel_events(fresh);
+    const double rate=2.e16*fresh.duration_s*(1.+2.e7*fresh.duration_s);
+    ok &= check(born.available && born.rejected_substeps==0 &&
+                std::abs(born.auxiliary.tab_deformation_rate_per_s-rate)<1.e-9,
+                "centred TAB forcing on the first daughter flight");
+  }
   in.accepted_auxiliary.sgs = {1U,{1234.5,.125,678.25,.0625,7U}};
   const auto carried = integrate_parcel_events(in);
   ok &= check(carried.available && carried.auxiliary.sgs.version == 1U &&

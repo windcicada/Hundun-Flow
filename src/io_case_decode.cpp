@@ -175,6 +175,7 @@ class WireReader {
     return true;
   }
 
+  std::size_t remaining() const noexcept { return bytes_.size() - position_; }
   bool finished() const noexcept { return position_ == bytes_.size(); }
 
  private:
@@ -272,12 +273,18 @@ bool read_patch_inlets(WireReader& reader, PatchInletsSpec& value, bool profiled
     return false;
   for (std::uint16_t index = 0U; index < count; ++index) {
     PatchInletSpec patch;
-    std::uint8_t immersed = 0U;
+    std::uint8_t kind = 0U;
     if (!reader.i32(patch.label) || !reader.byte(patch.face) ||
-        !reader.byte(immersed) || immersed > 1U ||
+        !reader.byte(kind) || kind > 2U ||
         !read_boundary(reader, patch.boundary))
       return false;
-    if (value.windows())
+    if (kind == 2U) {
+      std::uint32_t size{};
+      if (!value.windows() || !reader.u32(size) || !size || size > reader.remaining()/12U)
+        return false;
+      patch.rows.resize(size);
+      for (auto& row : patch.rows) for (auto& edge : row) if (!reader.i32(edge)) return false;
+    } else if (value.windows())
       for (auto& n : patch.window) if (!reader.i32(n)) return false;
     if (profiled) {
       std::uint8_t present{};
@@ -289,7 +296,7 @@ bool read_patch_inlets(WireReader& reader, PatchInletsSpec& value, bool profiled
         found = true;
       }
     }
-    patch.immersed = immersed != 0U;
+    patch.immersed = kind == 1U;
     value.patches.push_back(std::move(patch));
   }
   return found == profiled;
@@ -429,6 +436,9 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
     auto fluid_side = ImmersedFluidSide::outside;
     auto reconstruction_policy = IbmReconstructionPolicy::strict_quadratic;
     if (!reader.byte(version)) return invalid_case(detail_wire);
+    if (version == kHeatWireVersion &&
+        (!reader.real(model.turbulent_prandtl.emplace()) || !reader.byte(version)))
+      return invalid_case(detail_wire);
     if (version==kPhaseWireVersion) {
       auto& gas=model.gas_material.emplace();
       std::string file;
@@ -693,7 +703,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
     if (patch_wire) {
       std::uint8_t marker_geometry = 0U;
       std::uint8_t has_inlets = 0U;
-      if (!reader.byte(marker_geometry) || marker_geometry > 1U ||
+      if (!reader.byte(marker_geometry) || marker_geometry > 2U ||
           (geometry_tag >= 2U && !marker_geometry))
         return invalid_case(detail_wire);
       if (marker_geometry != 0U) {
@@ -705,16 +715,32 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
             model.immersed_boundary->marker_fingerprint == 0U)
           return invalid_case(detail_wire);
         model.immersed_boundary->marker_file = std::move(parsed);
+        if (marker_geometry == 2U) {
+          auto& w = model.immersed_boundary->wall_zones.emplace();
+          if (!model.immersed_boundary->mirror_wall_pressure || !detail::resolved_gas_heat(model) ||
+              !reader.text(path) || !valid_direct_name(path, ".d", w.path) ||
+              !reader.u64(w.bytes) || !w.bytes || w.bytes > detail::kMaxReferencedFileBytes ||
+              !reader.u64(w.fingerprint) || !w.fingerprint) return invalid_case(detail_wire);
+        }
         if (!detail::marker_spray_supported(model)) return invalid_case(detail_wire);
       }
-      if (!reader.byte(has_inlets) || has_inlets > kProfiledInlets ||
-          (marker_geometry == 0U && has_inlets == 0U))
+      if (!reader.byte(has_inlets)) return invalid_case(detail_wire);
+      const bool faces=(has_inlets & kInletFaces)!=0;
+      const unsigned kind=has_inlets & ~unsigned(kInletFaces);
+      if ((kind!=0U && kind!=1U && kind!=kProfiledInlets) ||
+          (!marker_geometry && (faces || !kind)) || (faces && !kind))
         return invalid_case(detail_wire);
-      if (has_inlets != 0U) {
-        model.patch_inlets.emplace();
-        if (!read_patch_inlets(reader, *model.patch_inlets, has_inlets == kProfiledInlets) ||
-            !valid_patch_inlets(model))
-          return invalid_case(detail_wire);
+      if (kind) {
+        auto& spec=model.patch_inlets.emplace();
+        if (!read_patch_inlets(reader, spec, kind == kProfiledInlets)) return invalid_case(detail_wire);
+        if (faces) {
+          auto& t=spec.faces.emplace();
+          std::string name;
+          if (!reader.text(name) || !valid_direct_name(name,".d",t.path) || !reader.u64(t.bytes) ||
+              !t.bytes || t.bytes>detail::kMaxReferencedFileBytes || !reader.u64(t.fingerprint) ||
+              !t.fingerprint) return invalid_case(detail_wire);
+        }
+        if (!valid_patch_inlets(model)) return invalid_case(detail_wire);
       }
       if (static_cast<std::size_t>(data_count) + marker_geometry + (has_inlets ? 1U : 0U) +
           (geometry_tag == 1U ? 1U : 0U) + (reference_axes_wire(version) ? 2U : 1U) >
@@ -735,6 +761,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         model.data_files.size() + (model.spray ? 1U : 0U) +
                 (model.patch_inlets && !model.patch_inlets->windows() ? 1U : 0U) +
                 (model.immersed_boundary && model.immersed_boundary->marker_file ? 1U : 0U) +
+                (model.immersed_boundary && model.immersed_boundary->wall_zones ? 1U : 0U) +
                 (model.has_mechanism_file() ? 1U : 0U) +
                 (geometry_tag == 1U ? 1U : 0U) +
                 (reference_axes_wire(version) ? 2U : 1U) >
@@ -742,6 +769,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
         !reader.finished()) {
       return invalid_case(detail_wire);
     }
+    if (!detail::valid_gas_prandtl(model)) return invalid_case(detail_wire);
     model.solver.reference_outer_iterations = reference_outer_iterations;
     if (reference_outer_iterations != 0U && model.time.scheme != TimeScheme::cn_be)
       return invalid_case(detail_wire);

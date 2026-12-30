@@ -25,8 +25,10 @@ bool valid_runtime_candidate_identity(
 PlanFingerprint runtime_sha256_fingerprint(
     const std::array<char, kRuntimeSha256HexCharacters + 1U>& digest) noexcept;
 bool valid_runtime_sha256(const RuntimeSha256Digest& digest) noexcept;
+// A sparse list may legitimately have no entries on a rank. All other
+// artifacts, including executables, still require a nonempty file.
 bool runtime_sha256_file(const std::filesystem::path& file,
-                         RuntimeSha256Digest& out) noexcept;
+                         RuntimeSha256Digest& out, bool allow_empty = false) noexcept;
 bool runtime_sha256_bytes(Span<const std::uint8_t> bytes,
                           RuntimeSha256Digest& out) noexcept;
 

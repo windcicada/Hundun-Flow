@@ -2,6 +2,7 @@
 #pragma once
 
 #include "supersonic_step.hpp"
+#include "bc_solid_detail.hpp"
 
 #include <optional>
 
@@ -56,6 +57,9 @@ struct GasTransport {
   std::array<std::vector<GasWallFace>,6> wall_faces;
   bool wall_model{};
   GasDiffusionReport stage{};
+  WallMap internal;
+  std::vector<double> stage_heat_w;
+  std::vector<bool> on_wall;
 
   bool mixture_diffusion() const noexcept {return mechanism && !molecular_schmidt;}
   Status properties(double p,double t,Span<const double> y,
@@ -68,7 +72,8 @@ struct GasTransport {
   double wall_rate(const GasGrid& grid,std::size_t i) const noexcept;
   const GasWallFace& wall_at(const GasGrid& grid,std::size_t i,unsigned side) const noexcept;
   Status rate(const GasGrid& grid,const GasFace& q,double& result,std::size_t i) noexcept;
-  Status subgrid(const GasGrid& grid,const GasFace* cells) noexcept;
+  Status subgrid(const GasGrid& grid,const GasFace* cells,
+                 Span<const std::size_t> selected={}) noexcept;
   double eddy_limit(const GasGrid& grid,std::size_t i) const noexcept;
   void power(double area,const GasFace& a,const GasFace& b,Real3 normal,
              int side,const GasFlux& flux) noexcept;
@@ -77,7 +82,10 @@ struct GasTransport {
   GasDerivative channel_flux(const GasGrid& grid,const GasFace* cells,std::size_t l,
                              std::size_t r,unsigned d,int side,const GasPort& port,
                              Real3 n,double* velocity,double* strain) const noexcept;
-  Status prepare(const GasGrid& grid,const GasFace* cells,unsigned level) noexcept;
+  // An overlapping Cartesian block can restrict gradients to its cells
+  // plus their face neighbours. The caller supplies all adjacent states.
+  Status prepare(const GasGrid& grid,const GasFace* cells,unsigned level,
+                 Span<const std::size_t> selected={}) noexcept;
   Status add(const SupersonicGas& gas,const GasGrid& grid,const GasFace* cells,
              std::size_t l,std::size_t r,unsigned axis,int side,GasFlux& flux,
              const GasPort* solid) noexcept;

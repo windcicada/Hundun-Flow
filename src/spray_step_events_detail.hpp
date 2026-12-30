@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include "bc_inlet_rows_detail.hpp"
 #include "spray_events_detail.hpp"
 #include "spray_mask_detail.hpp"
 #include <algorithm>
@@ -7,6 +8,38 @@
 #include <limits>
 
 namespace hundun::detail {
+// A particle may cross a partition edge before its next migration. Keep
+// the gas inlet runs in global tangential indices, independent of rank.
+struct ParcelApertures {
+  std::array<InletRows,6> rows;
+  void add(unsigned side, const std::array<std::int32_t,4>& box, const InletRows& spans) {
+    auto& out = rows[side];
+    if (!spans.empty()) out.insert(out.end(), spans.begin(), spans.end());
+    else for (int j=box[1]; j<box[3]; ++j)
+      out.push_back({j,box[0],box[2]});
+  }
+  bool seal(Int3 cells, const std::array<bool,6>& walls) {
+    for (unsigned f=0; f<6; ++f) {
+      auto& spans = rows[f];
+      if (spans.empty()) continue;
+      std::sort(spans.begin(), spans.end());
+      if (!walls[f] || !valid_inlet_rows(spans,cells,f)) return false;
+    }
+    return true;
+  }
+  std::uint64_t bytes() const noexcept {
+    std::uint64_t total = 0;
+    for (const auto& spans : rows)
+      total += spans.capacity()*sizeof(InletRows::value_type);
+    return total;
+  }
+  bool open(unsigned side, const int (&cell)[3]) const noexcept {
+    const auto& spans = rows[side];
+    return !spans.empty() &&
+        inlet_contains(spans,cell[side<2?1:0],cell[side<4?2:1]);
+  }
+};
+
 // Native fixed-geometry query on the adaptive integrator's trajectory segment.
 // Positions stay unwrapped at periodic crossings. The gas sampler and final
 // owner locator use the same period; no discontinuous jump enters exchange.
@@ -39,12 +72,18 @@ public:
     geometry_ = &geometry;
     periodic_ = periodic;
     walls_ = wall_faces;
+    apertures_ = {};
     surface_ = surface;
     marker_ = {};
     side_ = side;
     count_ = count;
     return {};
   }
+  bool bind_openings(const ParcelApertures& layout) {
+    apertures_ = layout;
+    return apertures_.seal(geometry_->global_cells(), walls_);
+  }
+  std::uint64_t opening_bytes() const noexcept { return apertures_.bytes(); }
   void bind_marker(const ParcelMask &mask) noexcept { marker_ = mask; }
   Status bind_revision(portable::Revision revision) noexcept {
     if (revision.algorithm_version != 1 || !revision.input_revision)
@@ -115,7 +154,8 @@ public:
         if (periodic_[d])
           next[d] = upper ? 0 : extent[d] - 1;
         else {
-          event.kind = walls_[2 * d + unsigned(upper)]
+          const unsigned side = 2 * d + unsigned(upper);
+          event.kind = walls_[side] && !apertures_.open(side,cell)
                            ? ParcelEventKind::wall_collision
                            : ParcelEventKind::physical_outlet;
           event.wall_normal[d] = upper ? -1 : 1;
@@ -216,6 +256,7 @@ private:
   const ImmersedSurfacePlan *surface_{};
   std::array<bool, 3> periodic_{};
   std::array<bool, 6> walls_{};
+  ParcelApertures apertures_;
   ParcelMask marker_{};
   ImmersedFluidSide side_{ImmersedFluidSide::outside};
   std::uint64_t count_{};

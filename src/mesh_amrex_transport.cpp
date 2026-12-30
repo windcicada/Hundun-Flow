@@ -65,11 +65,19 @@ void GasHierarchy::prolong(unsigned s) {
           fraction[d]=shift*scale;
         }
       }
+      bool blocked[3]{};
+      if(!input.fluid_marker.empty()) {
+        const bool center=solid(0,p);
+        for(int d=0;d<3;++d) {
+          const auto e=ax::IntVect::TheDimensionVector(d);
+          blocked[d]=center || solid(0,p-e) || solid(0,p+e);
+        }
+      }
       auto slope=[&](auto read) {
         const double center=read(p);
         double value=center;
         for(int d=0;d<3;++d) {
-          if(r[d]==1) continue;
+          if(r[d]==1 || blocked[d]) continue;
           const auto e=ax::IntVect::TheDimensionVector(d);
           const double shift=(i[d]-r[d]*p[d]+.5)/r[d]-.5;
           if(input.amr.thermal_moment) {
@@ -132,7 +140,8 @@ void GasHierarchy::prolong(unsigned s) {
 
 // Keep a compact halo around this block. A physical wall may cut the halo,
 // but decomposition seams and periodic images are ordinary neighbors.
-bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view,GasGrid& grid) {
+bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view,
+                          GasGrid& grid,bool cached) {
   const auto& g=Geom(lev);
   auto region=m.fabbox();
   for(int d=0;d<3;++d) if(!g.isPeriodic(d)) {
@@ -146,15 +155,43 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   const auto data=levels[lev].stage(s).const_array(m);
   const auto ns=std::size_t(width-5);
   traces.resize(region.numPts());
+  if(!input.fluid_marker.empty()) {
+    labels.resize(traces.size());
+    grid.labels={labels.data(),labels.size()};
+    grid.solids={input.solids.data(),input.solids.size()};
+  }
   fractions.resize(ns*traces.size());
   if(input.amr.kapila) streams.resize(traces.size());
   if(multi_material || !bounds.empty()) material.resize(traces.size());
   if(input.amr.thermal_moment) balance_mass.resize(traces.size());
+  using P=LevelProjection;
+  const auto cache=cached?levels[lev].projection.field.const_array(m):ax::Array4<const double>{};
+  const auto same=cached && lev?levels[lev].support.const_array(m):ax::Array4<const int>{};
+  const auto near=ax::grow(m.validbox(),1);
+  // The MUSCL face stencil reaches two cells along its own axis.
+  // A viscous flux or eddy limit needs gradients at the adjacent cell,
+  // hence at most one additional axial neighbour of that cell.
+  const auto& valid=m.validbox();
+  bool compact=cached && input.control.scheme==GasScheme::muscl && !input.amr.kapila &&
+               !multi_material && bounds.empty() && !input.amr.orifice.last;
+  for(const auto& port:grid.ports) if(port.wall_law!=GasWallLaw::resolved) compact=false;
+  // A compact stencil reaches the second layer on axis only.
+  const bool extended=compact && input.amr.nested && halo>=2;
+  const auto outer=extended?levels[lev].work[1].const_array(m):ax::Array4<const double>{};
+  gradient_cells.clear();
   const bool virtual_cells=input.amr.thermal_moment && lev && levels[lev].support.isDefined();
   const auto support=virtual_cells?levels[lev].support.const_array(m):ax::Array4<const int>{};
   const auto coarse=virtual_cells?levels[lev].parents.const_array(m):ax::Array4<const double>{};
   for(ax::BoxIterator it(region);it.ok();++it) {
     const auto i=view.offset(tuple(it()));
+    if(compact) {
+      int distance=0;
+      for(int d=0;d<3;++d)
+        distance+=std::max(0,std::max(valid.smallEnd(d)-it()[d],it()[d]-valid.bigEnd(d)));
+      if(distance>2) continue;
+      if(distance<=1 && input.grid.transport) gradient_cells.push_back(i);
+    }
+    if(grid.labels.data) labels[i]=solid(lev,it())?1:0;
     if(input.amr.kapila) {
       if(!stream_state(data,it(),{ns?fractions.data()+ns*i:nullptr,ns},traces[i],streams[i]))
         return false;
@@ -162,6 +199,21 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
         const auto beta=levels[lev].expansion.array(m);
         for(int j=0;j<2;++j) beta(it(),j)=streams[i].weight[j];
       }
+      continue;
+    }
+    // Only direct copies of an unchanged gas may use the donor EOS.
+    // Interpolation and composition repair require the original inversion.
+    const bool local=cached && near.contains(it());
+    const auto& from=local?cache:outer;
+    const int eos=local?int(P::eos):0;
+    if((local || extended) && (!lev || same(it())) && from(it(),eos+1)>0.) {
+      const auto j=it();
+      const double rho=data(j,0);
+      auto* y=ns?fractions.data()+ns*i:nullptr;
+      for(std::size_t k=0;k<ns;++k) y[k]=data(j,5+int(k))/rho;
+      traces[i]={rho,from(j,eos),from(j,eos+1),
+                 {data(j,1)/rho,data(j,2)/rho,data(j,3)/rho},
+                 data(j,4),from(j,local?int(P::sound):3),from(j,eos+2),{y,ns}};
       continue;
     }
     GasRecovery q{};
@@ -193,37 +245,55 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   }
   grid.cells=view.extent;
   grid.spacing=view.spacing;
+  if(face_pressure && !local_ports(lev,region,grid)) return false;
   auto* tr=input.grid.transport;
   if(!tr) return true;
   grid.transport=tr;
+  if(!wall_map.faces.empty()) bind_wall_zones(lev,region,view);
   tr->gradient.resize(traces.size());
   if(tr->les()) tr->eddy.resize(traces.size());
+  Span<const std::size_t> selected{};
+  if(compact) selected={gradient_cells.data(),gradient_cells.size()};
   return tr->allocate_walls(grid,traces.size()) &&
-         tr->prepare(grid,traces.data(),s+1) &&
+         tr->prepare(grid,traces.data(),s+1,selected) &&
          (!tr->wall_model || tr->sample_walls(input.gas,grid,traces.data()));
+}
+
+double GasHierarchy::block_rate(int lev,const ax::MFIter& m,const MeshBlock& view,const GasGrid& grid) {
+  auto& stats=limits[lev];
+  double max_rate{};
+  const double invalid=std::numeric_limits<double>::infinity();
+  const auto n=tuple(Geom(lev).Domain().size());
+  for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+    const auto k=view.offset(tuple(it()));
+    if(grid.solid(k)) continue;
+    const auto& q=traces[k];
+    const double wave=gas_rate(n,view.spacing,q.velocity,q.sound_speed);
+    double diffusion{};
+    if(grid.transport && !grid.transport->rate(grid,q,diffusion,k)) {max_rate=invalid;break;}
+    stats.acoustic=std::max(stats.acoustic,wave);
+    stats.diffusivity=std::max(stats.diffusivity,diffusion);
+    if(input.pressure_window().staged_waves())
+      stats.advection_diffusion=std::max(stats.advection_diffusion,
+                                        gas_rate(n,view.spacing,q.velocity,0.)+diffusion);
+    max_rate=std::max(max_rate,wave+diffusion);
+  }
+  return max_rate;
 }
 
 // Combine wave and diffusion rates in each cell before taking the maximum.
 double GasHierarchy::transport_rate(int lev,unsigned s) {
-  auto& stats=limits[lev];
-  stats={};
+  limits[lev]={};
   double max_rate{};
   const double invalid=std::numeric_limits<double>::infinity();
-  const auto n=tuple(Geom(lev).Domain().size());
   for(ax::MFIter m(levels[lev].stage(s));m.isValid();++m) {
     GasGrid grid{};
     MeshBlock view{};
     if(!decode(lev,s,m,view,grid)) {max_rate=invalid;break;}
-    for(ax::BoxIterator it(m.validbox());it.ok();++it) {
-      const auto k=view.offset(tuple(it()));
-      const auto& q=traces[k];
-      const double wave=gas_rate(n,view.spacing,q.velocity,q.sound_speed);
-      double diffusion{};
-      if(!grid.transport->rate(grid,q,diffusion,k)) {max_rate=invalid;break;}
-      stats.acoustic=std::max(stats.acoustic,wave);
-      stats.diffusivity=std::max(stats.diffusivity,diffusion);
-      max_rate=std::max(max_rate,wave+diffusion);
-    }
+    // The accepted state stays unchanged across global retries.
+    if(!s && !levels[lev].after_reaction && levels[lev].mixing.isDefined())
+      record_eddy(lev,m,view,0);
+    max_rate=std::max(max_rate,block_rate(lev,m,view,grid));
   }
   const double start=MPI_Wtime();
   ax::ParallelDescriptor::ReduceRealMax(max_rate);
@@ -244,6 +314,7 @@ void GasHierarchy::record_transport(int lev,const ax::MFIter& m,const MeshBlock&
     const auto i=it();
     if(masked && !active(i)) continue;
     const auto k=view.offset(tuple(i));
+    if(grid.solid(k)) continue;
     const auto& q=traces[k];
     if(tr.les()) a.eddy=std::max(a.eddy,tr.eddy[k]);
     const auto v=q.velocity;
@@ -257,7 +328,7 @@ void GasHierarchy::record_transport(int lev,const ax::MFIter& m,const MeshBlock&
       const bool high=i[d]==g.Domain().bigEnd(d);
       if(!high && i[d]!=0) continue;
       const auto side=2*d+high;
-      const auto& p=grid.ports[side];
+      const auto& p=grid.port(side,k);
       if(p.kind!=GasPortKind::no_slip) continue;
       const auto distance=p.wall_law==GasWallLaw::resolved?
           .5*component(view.spacing,d):tr.wall_at(grid,k,side).height;

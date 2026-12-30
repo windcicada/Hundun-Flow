@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "supersonic_case_detail.hpp"
+#include "supersonic_blocks_detail.hpp"
 #include "mesh_block_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "io_output_detail.hpp"
+#include "io_pressure_record_detail.hpp"
+#include "pdf_blocks_detail.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -89,21 +92,29 @@ Status write_stencil(GasRun& a,const ApplicationRunOptions& options,
 Status write_chemistry(GasRun& a,const ApplicationRunOptions& options,
                         ApplicationRunReport& report) {
   const auto& c=a.step.reaction;
-  std::uint64_t counts[]{c.active,c.low,c.high,c.crossed,c.evaluations};
+  std::uint64_t counts[]{c.active,c.low,c.high,c.crossed,c.evaluations,c.stationary};
   double errors[]{c.mass_error,c.element_error,c.roundoff};
-  double heat=c.heat_j;
-  if(MPI_Allreduce(MPI_IN_PLACE,counts,5,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS ||
+  const bool pasr=a.input.reaction.pasr();
+  double heat[]{c.heat_j,c.complete_heat_j,c.reacting_mass_kg,c.sampled_mass_kg};
+  if(MPI_Allreduce(MPI_IN_PLACE,counts,6,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS ||
      MPI_Allreduce(MPI_IN_PLACE,errors,3,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS ||
-     MPI_Allreduce(MPI_IN_PLACE,&heat,1,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)
+     MPI_Allreduce(MPI_IN_PLACE,heat,pasr?4:1,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)
     return {StatusCode::mpi_failure,875U};
   return output_collective_stage(a.comm,[&]() -> Status {
     if(a.rank) return {};
+    if(a.trace)
+      std::fprintf(stdout,"GAS chemistry step=%llu active=%llu stationary=%llu rhs=%llu\n",
+                   static_cast<unsigned long long>(report.accepted_steps),
+                   static_cast<unsigned long long>(counts[0]),
+                   static_cast<unsigned long long>(counts[5]),
+                   static_cast<unsigned long long>(counts[4]));
     const bool single=a.size==1 && a.states.size()==1;
     const auto path=options.run_directory/"chemistry.csv";
     std::ostringstream log;
     if(!std::filesystem::exists(path)) {
       log<<"step,time_s,dt_s,active,below,above,crossed,rhs,max_mass_defect,"
            "max_element_defect,max_negative_Y,first_retries,second_retries,heat_estimate_J";
+      if(pasr) log<<",complete_heat_estimate_J,reacting_mass_kg,sampled_mass_kg";
       if(single) {
         log<<",T_K,p_Pa,rho_kg_m3,rhoE_J_m3,heat_W_m3";
         for(const auto& name:a.input.names) log<<",Y_"<<name;
@@ -111,9 +122,10 @@ Status write_chemistry(GasRun& a,const ApplicationRunOptions& options,
       log<<'\n';
     }
     log<<std::setprecision(17)<<report.accepted_steps<<','<<report.final_time<<','<<a.step.dt;
-    for(auto x:counts) log<<','<<x;
+    for(unsigned i=0;i<5;++i) log<<','<<counts[i];
     for(auto x:errors) log<<','<<x;
-    log<<','<<a.step.rejected_first<<','<<a.step.rejected_second<<','<<heat;
+    log<<','<<a.step.rejected_first<<','<<a.step.rejected_second<<','<<heat[0];
+    if(pasr) log<<','<<heat[1]<<','<<heat[2]<<','<<heat[3];
     if(single) {
       const auto& u=a.states.front();
       std::vector<double> y(u.species_density.size);
@@ -122,7 +134,8 @@ Status write_chemistry(GasRun& a,const ApplicationRunOptions& options,
       auto s=a.input.gas.recover(u,state);
       if(!s) return s;
       double rate{},sum{};
-      s=a.input.reaction.heat_rate(a.input.gas,state.primitive,rate);
+      s=a.input.reaction.heat_rate(a.input.gas,state.primitive,rate,{},
+                                   pasr?block_reaction_site(a,0):ReactionSite{});
       if(!s) return s;
       log<<','<<state.primitive.temperature_k<<','<<state.primitive.pressure_pa<<','
          <<u.density<<','<<u.energy_density<<','<<rate;
@@ -196,7 +209,8 @@ Status write_transport(GasRun& a,const ApplicationRunOptions& options,
     }
     std::ostringstream log;
     if(!std::filesystem::exists(path))
-      log<<"step,time_s,dt_s,i,j,k,stage,wave_per_s,diffusion_per_s,max_sum_J_kg_m2_s,"
+      log<<"step,time_s,dt_s,"<<(a.blocks?"rank,":"")
+         <<"i,j,k,stage,wave_per_s,diffusion_per_s,max_sum_J_kg_m2_s,"
            "max_hJ_W_m2,max_raw_sum_J_kg_m2_s,side,Fx_N,Fy_N,Fz_N,heat_W,work_W\n";
     log<<std::setprecision(17);
     const char* names[]{"x-","x+","y-","y+","z-","z+"};
@@ -204,6 +218,7 @@ Status write_transport(GasRun& a,const ApplicationRunOptions& options,
     for(unsigned side=0;side<=total;++side) {
       if(side<6 && !a.input.has_wall[side]) continue;
       log<<report.accepted_steps<<','<<report.final_time<<','<<a.step.dt;
+      if(a.blocks) log<<','<<peak.rank;
       for(auto x:location) log<<','<<x;
       for(auto x:errors) log<<','<<x;
       log<<',';
@@ -229,7 +244,7 @@ void integrate_gas(const GasRun& a,std::vector<double>& integrals) {
   std::vector<long double> total(5+a.input.gas.thermo().independent_species_count());
   for(std::size_t i=0;i<a.states.size();++i) {
     if(a.input.grid.solid(i)) continue;
-    const long double v=gas_volume(a.input.grid,i);
+    const long double v=a.blocks?a.volumes[i]:gas_volume(a.input.grid,i);
     const auto& q=a.states[i];
     total[0]+=v*q.density;
     total[1]+=v*q.momentum_density.x;
@@ -260,7 +275,7 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
     q.primitive.fractions={y.data(),y.size()};
     for(std::size_t i=0;i<a.states.size();++i) {
       if(a.input.grid.solid(i)) continue;
-      const auto result=a.input.gas.recover(a.states[i],q);
+      const auto result=a.input.gas.recover(a.resolved(i),q);
       if(!result) return result;
       const auto p=q.primitive.pressure_pa,t=q.primitive.temperature_k;
       bounds[0]=std::min(bounds[0],p);
@@ -289,6 +304,10 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
       status=write_kinetic(a,options,report);
       if(!status) return status;
     }
+  }
+  if(diagnostics && a.input.block_pdf.fields && a.step.dt>0.) {
+    status=write_block_pdf(a,options,report);
+    if(!status) return status;
   }
   if(diagnostics && a.input.grid.reaction && a.step.dt>0.) {
     status=write_chemistry(a,options,report);
@@ -322,6 +341,14 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
       for(unsigned k=0;k<5;++k) log<<" "<<counts[k];
       log<<"\n";
       if(!output_write_file(path,log.str(),true,&report.io_failure))
+        return {StatusCode::io_failure,868U};
+    }
+    if(diagnostics && (report.block_pressure || a.input.control.acoustic) && a.step.dt>0.) {
+      const auto mode=report.block_pressure?
+          (a.input.blocks && a.input.blocks->time==PressureTime::gkc?
+               PressureRecord::stages:PressureRecord::projection):PressureRecord::acoustic;
+      if(!write_pressure_record(options.run_directory,report.accepted_steps,report.final_time,
+                                a.step,mode,report.io_failure))
         return {StatusCode::io_failure,868U};
     }
     if(diagnostics && counts[5]) {

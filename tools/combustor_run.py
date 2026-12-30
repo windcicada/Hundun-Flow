@@ -14,6 +14,17 @@ def positive(value):
     return n
 
 
+def run_controls(args):
+    for key in ("steps", "output", "max_dt", "monitor_interval", "diagnostics_interval",
+                "output_interval", "restart_interval", "visit_format"):
+        value = getattr(args, key)
+        if value is not None:
+            yield "--" + key.replace("_", "-")
+            yield str(value)
+    if args.trace_stages:
+        yield "--trace-stages"
+
+
 def commands(args):
     """Dispatch only on the mesh source. Physical validation stays with prepare."""
     source = args.input.resolve(strict=True)
@@ -26,15 +37,20 @@ def commands(args):
         doc = json.load(stream)
     if not isinstance(doc, dict) or not isinstance(doc.get("mesh"), dict):
         raise ValueError("expected a combustor setup with a mesh object")
-    external = "file" in doc["mesh"]
-    if external:
+    selection = ["--solver", args.solver] if args.solver else []
+    blocks = "blocks_file" in doc["mesh"]
+    external = blocks or "file" in doc["mesh"]
+    if blocks:
+        yield [sys.executable, "-B", Path(__file__).with_name("combustor_grid.py"),
+               source, "--output", target, "--prepare", "--hundun", args.hundun, *selection]
+    elif external:
         # The adapter stages geometry and runs the same executable's
         # prepare command. No solver rank reads the original VTK file.
         yield [sys.executable, "-B", Path(__file__).with_name("combustor_mesh.py"),
-               source, "--output", target, "--hundun", args.hundun]
+               source, "--output", target, "--hundun", args.hundun, *selection]
     if args.prepare_only:
         if not external:
-            yield [args.hundun, "prepare", source, "--output", target]
+            yield [args.hundun, "prepare", source, "--output", target, *selection]
         return
 
     prefix = args.launcher or []
@@ -44,26 +60,32 @@ def commands(args):
     if external:
         launch.append(target)
     else:
-        launch.extend([source, "--case", target])
-    if args.steps:
-        launch.extend(["--steps", str(args.steps)])
+        launch.extend([source, "--case", target, *selection])
+    launch.extend(run_controls(args))
     yield launch
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("input", type=Path, help="SI setup JSON, with native coordinates or mesh.file")
+    cli.add_argument("input", type=Path, help="SI setup JSON, with native coordinates, mesh.file or mesh.blocks_file")
     cli.add_argument("--case", required=True, type=Path, help="new directory for the prepared case")
+    cli.add_argument("--solver", choices=("pressure", "density"), help="select the method at preparation")
     cli.add_argument("--hundun", default="hundun", help="same executable for preparation and launch")
     cli.add_argument("--steps", type=positive, help="native start step limit")
+    cli.add_argument("--output", type=Path, help="fresh result directory, relative to the launch directory")
+    cli.add_argument("--max-dt", help="override the time-step cap in seconds")
+    cli.add_argument("--trace-stages", action="store_true", help="request native stage diagnostics")
+    for kind in ("monitor", "diagnostics", "output", "restart"):
+        cli.add_argument(f"--{kind}-interval", type=int, metavar="N", help=f"override {kind} interval in steps")
+    cli.add_argument("--visit-format", choices=("legacy", "xml"))
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only", action="store_true", help="prepare without advancing")
     mode.add_argument("--ranks", type=positive, help="use mpiexec -n N, default is a direct launch")
     mode.add_argument("--launcher", nargs=argparse.REMAINDER,
                       help="custom MPI command and arguments, last option, e.g. --launcher srun -n 4")
     args = cli.parse_args()
-    if args.prepare_only and args.steps:
-        cli.error("--steps applies only to a run")
+    if args.prepare_only and any(run_controls(args)):
+        cli.error("run controls require a launch")
     if args.launcher == []:
         cli.error("supply the MPI command after --launcher")
     try:

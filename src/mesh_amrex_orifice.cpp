@@ -61,7 +61,7 @@ void CutPlate::define(const GasMeshPlan& plan,int level,const ax::Geometry& g) {
   plane=station*(1+level);
   // When the measurement face coincides with a coarse/fine interface,
   // select the leaf on the refined side of the plane.
-  offset=plan.refine && station==plan.upper.x?1:0;
+  offset=!plan.fine.empty() && station==plan.fine.front().upper.x?1:0;
   for(int t=0;t<2;++t) {
     const int n=g.Domain().length(t+1);
     const int ratio=n==1?1:1+level;

@@ -9,6 +9,8 @@
 #include <initializer_list>
 #include <optional>
 
+namespace hundun::detail { struct AxisSwirl; }
+
 namespace hundun::case_input {
 
 bool has_duplicate_keys(yyjson_val* value, std::size_t depth);
@@ -81,7 +83,9 @@ bool parse_optional_cells(yyjson_val* value, bool& present,
                           Int3& out) noexcept;
 
 bool parse_swirl(yyjson_val* value, InletSwirl& out);
+bool parse_swirl(yyjson_val* value, detail::AxisSwirl& out);
 
+bool parse_inlet_rows(yyjson_val* value, InletRows& rows);
 bool parse_patch_inlets(yyjson_val* value, PatchInletsSpec& out);
 
 }  // namespace hundun::case_input

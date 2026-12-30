@@ -6,6 +6,7 @@
 #include "portable.hpp"
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace hundun::spray {
@@ -38,7 +39,8 @@ enum class ParcelRandomPurpose : std::uint64_t {
   injection_direction = 1U,
   breakup_child = 2U,
   breakup_lifetime = 3U,
-  breakup_quantile = 4U
+  breakup_quantile = 4U,
+  injection_diameter = 5U
 };
 
 struct ParcelRandomAddress {
@@ -88,6 +90,8 @@ struct InjectorSample {
   double mass_per_parcel_kg{};
   double mass_flow_kg_per_s{};
   double residual_mass_kg{};
+  bool by_number{};
+  double delivered_kg{};
 };
 
 // Integrated over the last accepted step on this partition. Positive
@@ -155,6 +159,7 @@ struct LiquidPropertyReport {
   std::uint64_t material_fingerprint{};
   double evaluated_temperature_k{};
   LiquidProperties properties{};
+  std::optional<double> absolute_enthalpy_j_per_kg{}; // bound liquid and gas reference
 
   [[nodiscard]] bool succeeded() const noexcept {
     return status == LiquidPropertyStatus::success;

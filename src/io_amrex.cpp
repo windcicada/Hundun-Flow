@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_detail.hpp"
+#include <AMReX_MultiFabUtil.H>
 #include "io_output_detail.hpp"
+#include "io_pressure_record_detail.hpp"
 #ifndef AMREX_USE_GPU
 #include "io_spray_rows_detail.hpp"
 #endif
@@ -31,7 +33,7 @@ std::vector<double> GasHierarchy::inventory(unsigned stage) {
       const bool masked=l<finestLevel();
       const auto active=masked?leaf.const_array(m):ax::Array4<const int>{};
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
-        if(masked && !active(it())) continue;
+        if((masked && !active(it())) || (!input.fluid_marker.empty() && solid(l,it()))) continue;
         const double volume=duct.area?duct.volume(it()[0]):
           input.amr.orifice.last?v*levels[l].plate.section(it()).fraction():v;
         for(int k=0;k<width;++k) sums[k]+=volume*src(it(),k);
@@ -43,7 +45,7 @@ std::vector<double> GasHierarchy::inventory(unsigned stage) {
 
 #endif
 
-Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunReport& report) const {
+Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRunReport& report) {
   ax::Vector<std::string> names;
   for(int k=0;k<width;++k)
     names.push_back(k<5?gas_fields[k].name:"rho_"+input.names[k-5]);
@@ -59,6 +61,23 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
   for(int l=0;l<=finestLevel();++l) data.push_back(&levels[l].state);
 #ifndef AMREX_USE_GPU
   std::array<ax::MultiFab,2> exposed;
+  const bool pasr=input.reaction.pasr();
+  const bool masked=input.amr.orifice.last || !input.fluid_marker.empty();
+  // Plot-only fields follow the conservative data. Expose both in the
+  // same allocation so a marker cannot replace the PaSR viscosity.
+  if(pasr || masked) {
+    const bool les=pasr && levels[0].mixing.isDefined();
+    if(les && !refresh_eddy(0,report.final_time)) return {StatusCode::numerical_failure,895U};
+    if(pasr) names.emplace_back("eddy_viscosity_Pa_s");
+    if(masked) names.emplace_back("fluid_volume_fraction");
+    for(int l=0;l<=finestLevel();++l) {
+      exposed[l].define(boxArray(l),DistributionMap(l),columns+int(pasr)+int(masked),0);
+      ax::MultiFab::Copy(exposed[l],levels[l].state,0,0,columns,0);
+      if(les) ax::MultiFab::Copy(exposed[l],levels[l].mixing,0,columns,1,0);
+      else if(pasr) exposed[l].setVal(0.,columns,1,0);
+      data[l]=&exposed[l];
+    }
+  }
   if(input.amr.kapila) {
     for(const char* label:{"mass_density_0","mass_density_1","alpha_0","alpha_1",
                            "pressure_Pa","temperature_0_K","temperature_1_K"})
@@ -84,20 +103,30 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
     ax::ParallelDescriptor::ReduceIntMax(failed);
     if(failed) return {StatusCode::numerical_failure,895U};
   }
-  if(input.amr.orifice.last) {
-    names.emplace_back("fluid_volume_fraction");
+  if(masked) {
+    const int slot=columns+int(pasr);
     for(int l=0;l<=finestLevel();++l) {
-      exposed[l].define(boxArray(l),DistributionMap(l),width+1,0);
       for(ax::MFIter m(exposed[l]);m.isValid();++m) {
-        const auto src=levels[l].state.const_array(m);
         const auto out=exposed[l].array(m);
         for(ax::BoxIterator it(m.validbox());it.ok();++it) {
-          const double fraction=levels[l].plate.section(it()).fraction();
-          for(int k=0;k<width;++k) out(it(),k)=fraction?src(it(),k):0.;
-          out(it(),width)=fraction;
+          const double fraction=input.amr.orifice.last?levels[l].plate.section(it()).fraction():
+                                solid(l,it())?0.:1.;
+          if(!fraction) for(int k=0;k<slot;++k) out(it(),k)=0.;
+          out(it(),slot)=fraction;
         }
       }
-      data[l]=&exposed[l];
+    }
+    if(!input.amr.subcells.mixed.empty()) {
+      // Solid children have zero output. Restrict extensive amounts first,
+      // then expose each mixed parent's densities per unit gas volume.
+      ax::average_down(exposed[1],exposed[0],0,slot+1,refRatio(0));
+      for(ax::MFIter m(exposed[0]);m.isValid();++m) {
+        const auto a=exposed[0].array(m);
+        for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+          const double alpha=a(it(),slot);
+          if(alpha>0. && alpha<1.) for(int k=0;k<slot;++k) a(it(),k)/=alpha;
+        }
+      }
     }
   }
 #endif
@@ -136,7 +165,8 @@ std::string GasHierarchy::cost_row(std::uint64_t step,double time,double output,
   }
   out<<std::setprecision(17)<<step<<','<<time<<','<<run.rank<<','<<p.count<<','
      <<p.cap<<','<<p.candidate<<','<<run.step.dt<<','
-     <<(run.step.halvings?"retry":p.cap<=p.candidate?"cap":"cfl")<<','<<run.step.halvings
+     <<(run.step.halvings?"retry":p.regrid_limit?"regrid":input.amr.pressure && input.control.resolve_frequency_hz>0.?
+        p.pressure_bound:p.cap<=p.candidate?"cap":"cfl")<<','<<run.step.halvings
      <<','<<p.elapsed<<','<<p.retry<<','<<p.transport<<','<<p.mixing
      <<','<<p.chemistry[0]<<','<<p.chemistry[1]<<','<<p.waiting[0]<<','<<p.waiting[1]
      <<','<<p.exchange<<','<<p.flux<<','<<p.sync<<','<<p.reduce<<','<<p.regrid<<','<<output;
@@ -164,6 +194,13 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     const auto plotted=plot(path/("plt"+std::to_string(step)),report);
     if(!plotted) return plotted;
   }
+#ifndef AMREX_USE_GPU
+  if(face_pressure && run.step.dt>0. &&
+     (diagnostics || (visit && !input.transport.internal.zones.empty()))) {
+    const auto status=write_gas_surfaces(run,options,report);
+    if(!status) return status;
+  }
+#endif
   const double written=MPI_Wtime()-t;
   io_seconds+=written;
   if(!monitor && !diagnostics && !restart && !visit) return {};
@@ -178,9 +215,12 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
   const bool reacting=bool(input.grid.reaction);
   const auto& stats=run.step.reaction;
   double rx[]{double(stats.active),stats.heat_j,stats.mass_error,stats.element_error};
+  const bool pasr=input.reaction.pasr();
+  double mixed[]{stats.complete_heat_j,stats.reacting_mass_kg,stats.sampled_mass_kg};
   if(reacting) {
     ax::ParallelDescriptor::ReduceRealSum(rx,2);
     ax::ParallelDescriptor::ReduceRealMax(rx+2,2);
+    if(pasr) ax::ParallelDescriptor::ReduceRealSum(mixed,3);
   }
   double rss{};
 #if defined(__linux__)
@@ -243,6 +283,13 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     }
 #endif
     if(run.rank) return {};
+#ifndef AMREX_USE_GPU
+    if(input.amr.pressure && diagnostics && run.step.dt>0.) {
+      if(!write_pressure_record(path,step,report.final_time,run.step,
+                                PressureRecord::hierarchy,report.io_failure))
+        return {StatusCode::io_failure,887U};
+    }
+#endif
     if(!phase.empty()) {
       if(!std::filesystem::exists(path/"spray.csv"))
         liquid="step,time_s,quantity,initial,injected,escaped,wall_impulse,to_gas,liquid,"
@@ -344,10 +391,14 @@ Status GasHierarchy::write(const ApplicationRunOptions& options,ApplicationRunRe
     if(!output_write_file(file,b.str(),true,&report.io_failure)) return {StatusCode::io_failure,887U};
     if(reacting) {
       std::ostringstream row;
-      if(!std::filesystem::exists(path/"chemistry.csv"))
-        row<<"step,time_s,active_half_steps,heat_estimate_J,max_mass_error,max_element_error\n";
+    if(!std::filesystem::exists(path/"chemistry.csv")) {
+      row<<"step,time_s,active_half_steps,heat_estimate_J,max_mass_error,max_element_error";
+      if(pasr) row<<",complete_heat_estimate_J,reacting_mass_kg,sampled_mass_kg";
+      row<<'\n';
+    }
       row<<std::setprecision(17)<<step<<','<<report.final_time;
       for(double x:rx) row<<','<<x;
+    if(pasr) for(double x:mixed) row<<','<<x;
       row<<'\n';
       if(!output_write_file(path/"chemistry.csv",row.str(),true,&report.io_failure))
         return {StatusCode::io_failure,887U};

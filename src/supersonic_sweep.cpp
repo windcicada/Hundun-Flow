@@ -12,16 +12,6 @@ namespace {
 using Clock=std::chrono::steady_clock;
 constexpr Real3 normals[]{{1,0,0}, {0,1,0}, {0,0,1}};
 
-void accumulate(double* to, double scale, const GasFlux& f) noexcept {
-  to[0] += scale*f.mass;
-  to[1] += scale*f.momentum.x;
-  to[2] += scale*f.momentum.y;
-  to[3] += scale*f.momentum.z;
-  to[4] += scale*f.energy;
-  for (std::size_t k = 0; k < f.species.size; ++k)
-    to[5+k] += scale*f.species.data[k];
-}
-
 }  // namespace
 
 std::size_t GasSweep::Line::at(int pos) const noexcept {
@@ -70,6 +60,8 @@ Status GasSweep::face(const Line& line,int pos,int side,const GasPort* solid) no
     }
     if(frame.s) boundary_port.reference=frame.trace(boundary_port.reference);
     const auto status=gas_boundary(gas,boundary_port,d,side,left,ql,qr);
+    if(!status && fixed_static(boundary_port) && status.code==StatusCode::numerical_failure)
+      return {StatusCode::rejected_step,status.detail};
     if(!status) return status;
   }
   auto stamp = control.profile ? Clock::now() : Clock::time_point{};
@@ -203,13 +195,17 @@ Status GasSweep::surface(const Line& line,int pos,int side,double area,const Gas
   const auto status=face(line,pos,side,solid);
   if(!status) return status;
   collect(line.at(pos),-side,area);
-  accumulate(boundary,-side*area,flux);
-  if(!solid && ports.size) {
+  accumulate_flux(boundary,-side*area,flux);
+  if(ports.size && (!solid || solid->patch_id)) {
     const unsigned dir=2*line.axis+(side>0);
-    const auto patch=grid.port(dir,line.at(pos)).patch_id;
+    const auto patch=solid?solid->patch_id:grid.port(dir,line.at(pos)).patch_id;
     if(ports.size<6 || patch>ports.size-6)
       return {StatusCode::invalid_plan,881U};
-    ports.data[patch?5+patch:dir].add(area,-side*area*flux.mass);
+    const auto port=patch?5+patch:dir;
+    ports.data[port].add(area,-side*area*flux.mass);
+    // The same post-limiter, world-frame, viscous flux as collect().
+    // Redo this table on every lower-order retry of the current stage.
+    if(port_exchange) accumulate_flux(port_exchange->row(port),-side*area,flux);
   }
   if(grid.surface_budget) {
     const unsigned dir=2*line.axis+(side>0);
@@ -264,6 +260,12 @@ Status GasSweep::run() noexcept {
     const auto ready=grid.transport->prepare(grid,cells,stage);
     if(!ready) return ready;
   }
+  // Each sweep contributes one wall sample, including ordinary transport
+  // with gradients prepared here and any replay after local fallback.
+  if(grid.transport) {
+    auto& heat=grid.transport->stage_heat_w;
+    std::fill(heat.begin(),heat.end(),0.);
+  }
   const auto patch=grid.cells;
   const int dims[]{patch.x,patch.y,patch.z};
   const std::size_t n=std::size_t(patch.x)*patch.y*patch.z;
@@ -275,6 +277,7 @@ Status GasSweep::run() noexcept {
   wall_tails=0;
   if(grid.surface_budget) surfaces.fill(0.);
   if(ports.size) std::fill_n(ports.data,ports.size,PortFlow{});
+  if(port_exchange) port_exchange->clear();
   for(unsigned d=0;d<3;++d) {
     const auto count=dims[d];
     if(count==1) continue;
@@ -302,7 +305,7 @@ Status GasSweep::run() noexcept {
         auto* data=outgoing+packet*j;
         const double area=grid.columns.data?channel_area(grid,line.at(count-1),d,1):
                           a?a[count]:grid.widths.data?gas_area(grid,line.first,d):uniform;
-        accumulate(data,area,flux);
+        accumulate_flux(data,area,flux);
         data[width]=reduced;
         if(hi) ++report.shared_faces;
       }

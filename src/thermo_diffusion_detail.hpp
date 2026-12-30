@@ -7,6 +7,12 @@
 
 namespace hundun::detail {
 
+// Sensible heat only, W/(m K). Species enthalpy belongs to the species
+// diffusion flux. Each scheme supplies cp and eddy viscosity at its stencil.
+inline double eddy_conductivity(double cp, double mu_t, double pr_t) noexcept {
+  return cp * mu_t / pr_t;
+}
+
 // rho D_eff in kg/(m s). The caller supplies *eddy* viscosity, not
 // total viscosity, at the point used by its own spatial discretization.
 inline double schmidt_coefficient(double mu, double mu_t, double sc, double sc_t) noexcept {

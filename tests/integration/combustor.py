@@ -44,21 +44,29 @@ def prepare(exe, work, deck):
 def check(exe, work, mechanism, *, mixture_averaged=False, cold_wall=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
-    for solver in ("pressure", "density"):
-        source = inputs(solver, "hydrogen.yaml")
-        source["initial_regions"] = [dict(lo_m=[.003, .001, .001], hi_m=[.005, .003, .003],
-                                          stream="air", temperature_k=1650.)]
-        source["chemistry"] = dict(relative_tolerance=1.e-10, absolute_tolerance=1.e-16,
-                                   maximum_internal_steps=8000)
-        if mixture_averaged:
-            source["transport"] = dict(model="mixture", species_diffusion="mixture_averaged",
-                                       turbulent_schmidt=.9)
-        if cold_wall:
-            # The 1450 K feed gives a negative reflected T at this cold wall.
-            source["boundaries"]["y-"] = dict(type="no_slip", temperature_k=550.)
-            source["boundaries"]["y+"] = dict(type="no_slip")
-            source["run"]["diagnostics_interval"] = 1
-        target = prepare(exe, work, source)
+    source = inputs("pressure", "hydrogen.yaml")
+    source.pop("solver")
+    source["run"]["output"] = {"pressure": "../pressure-out", "density": "../density-out"}
+    source["initial_regions"] = [dict(lo_m=[.003, .001, .001], hi_m=[.005, .003, .003],
+                                      stream="air", temperature_k=1650.)]
+    source["chemistry"] = dict(relative_tolerance=1.e-10, absolute_tolerance=1.e-16,
+                               maximum_internal_steps=8000)
+    if mixture_averaged:
+        source["transport"] = dict(model="mixture", species_diffusion="mixture_averaged",
+                                   turbulent_schmidt=.9)
+    if cold_wall:
+        # The 1450 K feed gives a negative reflected T at this cold wall.
+        # The reservoir is at rest. Only supplied inlet velocities must point in.
+        source["boundaries"]["x+"]["backflow"].pop("velocity_m_s")
+        source["boundaries"]["y-"] = dict(type="no_slip", temperature_k=550.)
+        source["boundaries"]["y+"] = dict(type="no_slip")
+        source["run"]["diagnostics_interval"] = 1
+    setup = work / "setup.json"
+    setup.write_text(json.dumps(source))
+    for solver, output in source["run"]["output"].items():
+        target = work / solver
+        subprocess.run([exe, "prepare", setup, "--output", target, "--solver", solver], check=True)
+        assert json.loads((target / "run.json").read_text())["output"] == output
         manifest = json.loads((target / "material.json").read_text())
         names = manifest["species"]
         assert manifest["chemistry_solver"] == source["chemistry"]
@@ -79,6 +87,10 @@ def check(exe, work, mechanism, *, mixture_averaged=False, cold_wall=False):
         assert species["N2"] == (None if solver == "pressure" else "Y_N2")
         assert species["H2"] == ("H2" if solver == "pressure" else "Y_H2")
         weights = dict(zip(names, manifest["molecular_weights_kg_kmol"]))
+        demand = dict(zip(names, manifest["oxygen_demand_kmol_atoms_kg"]))
+        assert demand["N2"] == 0.
+        assert math.isclose(demand["H2"] * weights["H2"], 1., rel_tol=1e-14)
+        assert math.isclose(demand["O2"] * weights["O2"], -2., rel_tol=1e-14)
         fuel = 2 * weights["H2"]
         expected = fuel / (fuel + weights["O2"] + 3.76 * weights["N2"])
         assert math.isclose(manifest["streams"]["premix"]["H2"], expected, rel_tol=1e-14)
@@ -112,6 +124,9 @@ def check(exe, work, mechanism, *, mixture_averaged=False, cold_wall=False):
             hot = record["state"]["mass_fractions"]
             inlet = case["boundaries"]["x-"]["state"]["mass_fractions"]
             air = case["boundaries"]["x+"]["state"]["mass_fractions"]
+        v = (case["boundaries"]["x_max"]["backflow_velocity"] if solver == "pressure"
+             else case["boundaries"]["x+"]["state"]["velocity_m_s"])
+        assert v == ([0., 0., 0.] if cold_wall else [-2., 0., 0.])
         if cold_wall:
             for side in ("y-", "y+"):
                 assert manifest["boundaries"][side] == source["boundaries"][side]

@@ -38,7 +38,7 @@ struct ReactingModel {
 // Linear counts are common to the ranks. Chemistry and limits are local.
 struct ReactingWork {
   long long solves, iterations, active, steps, evaluations, jacobians, limited;
-  std::array<double,2> inlet_heat{}; // W, prescribed air faces only
+  PdfPower heat{};
   float defect; // global pre-closure mass defect after transport
   int status;   // local integrator failure, zero on success
   bool report_thermal{};
@@ -172,7 +172,7 @@ struct ReactingStreams {
 template<class View, class Stage=std::nullptr_t>
 bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
                       std::vector<PdfResult>* results=nullptr, CoastCpu* cpu=nullptr,
-                      Stage* stage=nullptr) {
+                      bool audit=false, Stage* stage=nullptr) {
   constexpr bool coupled=!std::is_same_v<Stage,std::nullptr_t>;
   work = {};
   const PdfLayout box{a.nx,a.ny,a.nz};
@@ -225,7 +225,10 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
       grid.feed=a.fuel_patch.data()+plan.flow;
       grid.supply=a.f("start_gj");
     }
-    if(a.conservative_pdf)patch.inlet_heat=&work.inlet_heat;
+    if(audit) {
+      work.heat.inventory=a.d("acoustic_mass");
+      patch.heat=&work.heat;
+    }
     time.current_overlap=a.aligned_gas();
     time.device=a.device;
   }

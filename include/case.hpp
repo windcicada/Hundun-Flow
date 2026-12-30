@@ -192,16 +192,41 @@ struct ReactionSpec {
   bool mass_tolerances{}; // Explicit ESF CN error control in Y, independent of closure.
 };
 
+// A ring has one mass meter. Use a uniform distribution (count and
+// radial reference) or a measured table ordered by site id.
+struct SprayInjectionSite {
+  std::uint64_t id{};
+  Real3 position_m{};
+};
+
+struct SprayRingSpec {
+  double radius_m{};
+  std::uint32_t count{};
+  Real3 reference{};
+  double position_tolerance_m{};
+  std::vector<SprayInjectionSite> sites;
+};
+
+struct SprayNumberSpec {
+  struct Knot { double diameter_m{}, cdf{}; };
+  double multiplicity{};
+  std::vector<Knot> knots;
+  bool nearest{};     // choose the nearest integer site instead of equal bins
+  bool last_at_site{};
+};
+
 struct SprayInjectionSpec {
   std::uint64_t id{};
   Real3 origin_m{};
   Real3 axis{1.0, 0.0, 0.0};
-  double cone_half_angle_rad{}; // zero is a point injector
+  double cone_half_angle_rad{}; // filled cone at a point, fixed polar angle on a ring
   double speed_m_per_s{};
   double mass_flow_rate_kg_per_s{};
   double represented_mass_per_parcel_kg{};
   double droplet_diameter_m{};
   double temperature_k{};
+  std::optional<SprayRingSpec> ring;
+  std::optional<SprayNumberSpec> number_distribution;
 };
 
 enum class SprayBreakupModel : std::uint8_t { none, tab, stochastic_sgs };
@@ -250,6 +275,12 @@ struct CartesianMeshSpec {
   MeshLimits limits{};
 };
 
+struct WallTableFile {
+  std::filesystem::path path;
+  std::uint64_t bytes{};
+  PlanFingerprint fingerprint{};
+};
+
 struct ImmersedBoundarySpec {
   std::filesystem::path stl_file;
   ImmersedFluidSide fluid_side{ImmersedFluidSide::outside};
@@ -262,6 +293,7 @@ struct ImmersedBoundarySpec {
   // Pressure at a stationary grid-aligned wall uses the reflected owner.
   // Absent on older marker decks and on STL or COAST geometry.
   bool mirror_wall_pressure{};
+  std::optional<WallTableFile> wall_zones;
 };
 
 struct ScalarBoundarySpec {
@@ -319,6 +351,10 @@ struct InletSwirl {
   double tangential_to_normal{};
 };
 
+// Sparse external plane in ascending tangential axes. Each row stores
+// [second index, first-axis begin, first-axis end), in global cell indices.
+using InletRows = std::vector<std::array<std::int32_t,3>>;
+
 struct PatchInletSpec {
   std::int32_t label{};
   // x_min, x_max, y_min, y_max, z_min, z_max; for an immersed patch
@@ -330,6 +366,7 @@ struct PatchInletSpec {
   // Tangents follow ascending coordinate axes after omitting the normal.
   std::array<std::int32_t,4> window{};
   std::optional<InletSwirl> swirl;
+  InletRows rows;
 };
 
 struct PatchInletsSpec {
@@ -339,8 +376,21 @@ struct PatchInletsSpec {
   std::filesystem::path labels_file;
   PlanFingerprint labels_fingerprint{};
   std::vector<PatchInletSpec> patches;
-  // An inline set replaces the velocity and stream only inside each window.
+  // With inline patches only. The oriented gas-to-solid links are stored
+  // separately so an injector need not occupy an outer boundary rectangle.
+  std::optional<WallTableFile> faces;
+  // An inlet keeps its background stream. A stationary adiabatic wall
+  // admits mass only through explicitly metered, external windows.
   bool windows() const noexcept { return labels_file.empty(); }
+  bool wall_inlet(const BoundaryFaceSpec& parent, const PatchInletSpec& p) const noexcept {
+    return windows() && !p.immersed &&
+        parent.flow_kind == BoundaryKind::no_slip_wall &&
+        parent.thermal_kind == BoundaryKind::adiabatic_wall &&
+        parent.velocity.x == 0. && parent.velocity.y == 0. && parent.velocity.z == 0. &&
+        parent.mass_flow_rate == 0. && parent.temperature == 0. &&
+        p.boundary.flow_kind == BoundaryKind::mass_flow_inlet &&
+        p.boundary.thermal_kind == BoundaryKind::none;
+  }
 };
 
 struct SchemeSpec {
@@ -504,6 +554,9 @@ struct ValidatedModel {
   // Zero for methods which do not migrate from that time scheme.
   PlanFingerprint legacy_time_fingerprint{};
   std::optional<GasMaterialSource> gas_material;
+  // Explicit in newly prepared LES mechanisms. Absence preserves the
+  // original native thermal closure and checkpoint identity.
+  std::optional<double> turbulent_prandtl;
   bool has_mechanism_file() const noexcept {
     return gas_material.has_value() ||
            reaction.representation==ReactionSpec::Representation::direct_cantera;

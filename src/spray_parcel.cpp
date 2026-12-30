@@ -223,6 +223,20 @@ bool valid_injector_spec(const InjectorSpec& spec,
       spec.axis[2U] * spec.axis[2U];
   const bool valid_shape = spec.shape == InjectorShape::point ||
                            spec.shape == InjectorShape::cone;
+  if (!std::isfinite(initial.residual_mass_kg)) return false;
+  if (spec.by_number) {
+    if (spec.represented_mass_per_parcel_kg != 0. || spec.droplet_mass_kg != 0. ||
+        spec.droplet_diameter_m != 0. || initial.residual_mass_kg > 0. ||
+        !std::isfinite(initial.delivered_kg) || initial.delivered_kg < -initial.residual_mass_kg ||
+        (initial.next_ordinal == 0) != (initial.delivered_kg == 0.))
+      return false;
+  } else if (!std::isfinite(spec.represented_mass_per_parcel_kg) ||
+             !(spec.represented_mass_per_parcel_kg > 0.) ||
+             !std::isfinite(spec.droplet_mass_kg) || !(spec.droplet_mass_kg > 0.) ||
+             !std::isfinite(spec.droplet_diameter_m) || !(spec.droplet_diameter_m > 0.) ||
+             initial.residual_mass_kg < 0. ||
+             initial.residual_mass_kg >= spec.represented_mass_per_parcel_kg ||
+             initial.delivered_kg != 0.) return false;
   return valid_shape && finite_vector(spec.origin_m) &&
          finite_vector(spec.axis) && std::isfinite(axis_norm_squared) &&
          axis_norm_squared > 0.0 &&
@@ -233,17 +247,8 @@ bool valid_injector_spec(const InjectorSpec& spec,
          spec.injection_speed_m_per_s >= 0.0 &&
          std::isfinite(spec.mass_flow_rate_kg_per_s) &&
          spec.mass_flow_rate_kg_per_s >= 0.0 &&
-         std::isfinite(spec.represented_mass_per_parcel_kg) &&
-         spec.represented_mass_per_parcel_kg > 0.0 &&
-         std::isfinite(spec.droplet_mass_kg) &&
-         spec.droplet_mass_kg > 0.0 &&
-         std::isfinite(spec.droplet_diameter_m) &&
-         spec.droplet_diameter_m > 0.0 &&
          std::isfinite(spec.temperature_k) && spec.temperature_k > 0.0 &&
-         spec.liquid_material_fingerprint != 0U &&
-         std::isfinite(initial.residual_mass_kg) &&
-         initial.residual_mass_kg >= 0.0 &&
-         initial.residual_mass_kg < spec.represented_mass_per_parcel_kg;
+         spec.liquid_material_fingerprint != 0U;
 }
 
 Vector3 normalized(Vector3 value) noexcept {
@@ -606,6 +611,8 @@ Status DeterministicInjector::reserve(
                    ParcelOperationDetail::trial_already_active);
   }
   try {
+    if (table_ && candidate_capacity_ != maximum_candidates)
+      return failure(StatusCode::invalid_plan, ParcelOperationDetail::invalid_injector);
     reserve_arrays(candidates_, maximum_candidates);
     candidate_id_scratch_.reserve(maximum_candidates);
   } catch (const std::bad_alloc&) {
@@ -630,6 +637,9 @@ Status DeterministicInjector::configure(
     return failure(StatusCode::invalid_case,
                    ParcelOperationDetail::invalid_injector);
   }
+  sites_.clear();
+  table_.reset();
+  work_ = meter::Workspace(0);
   spec_ = spec;
   committed_ = initial_state;
   trial_state_ = initial_state;
@@ -640,12 +650,28 @@ Status DeterministicInjector::configure(
   return {};
 }
 
+Status DeterministicInjector::configure_ring(const InjectorSpec& spec,
+                                             std::vector<InjectionSite> sites) noexcept {
+  const auto invalid = failure(StatusCode::invalid_case, ParcelOperationDetail::invalid_injector);
+  if (sites.empty()) return invalid;
+  for (std::size_t i = 0; i < sites.size(); ++i) {
+    const auto& p = sites[i].point;
+    if ((i && p.id <= sites[i-1].point.id) || !finite_vector(p.position_m) ||
+        !finite_vector(p.velocity_m_per_s)) return invalid;
+  }
+  auto anchored = spec;
+  anchored.owner_global_cell = sites.front().global_cell;
+  const auto status = configure(anchored);
+  if (status) sites_.swap(sites);
+  return status;
+}
+
 InjectionReport injection_interval(const InjectorSpec& spec,
                                    InjectorCommittedState state,
                                    std::uint64_t accepted_step, double duration_s,
                                    std::size_t capacity) noexcept {
   auto result = base_report(spec, state, accepted_step);
-  if (!valid_injector_spec(spec, state)) {
+  if (spec.by_number || !valid_injector_spec(spec, state)) {
     result.status = InjectionStatus::invalid_input;
     return result;
   }
@@ -716,29 +742,45 @@ InjectionReport injection_interval(const InjectorSpec& spec,
   return result;
 }
 
-SprayParcelState injected_parcel(const InjectorSpec& spec, std::uint64_t accepted_step,
-                                 std::uint64_t ordinal) noexcept {
+namespace {
+SprayParcelState emit_parcel(const InjectorSpec& spec, std::uint64_t accepted_step,
+                             std::uint64_t ordinal, const InjectionSite* site,
+                             const meter::Sample* sample = nullptr,
+                             double multiplicity = 0.) noexcept {
   const ParcelRandomAddress id_address{
       spec.seed, accepted_step, spec.injector_id, ordinal,
       ParcelRandomPurpose::stable_id};
-  const Vector3 direction =
-      injection_direction(spec, accepted_step, ordinal);
   SprayParcelState parcel;
   parcel.id = make_stable_parcel_id(id_address);
-  parcel.position_m = spec.origin_m;
-  parcel.velocity_m_per_s = {
-      direction[0U] * spec.injection_speed_m_per_s,
-      direction[1U] * spec.injection_speed_m_per_s,
-      direction[2U] * spec.injection_speed_m_per_s};
-  parcel.droplet_mass_kg = spec.droplet_mass_kg;
-  parcel.droplet_diameter_m = spec.droplet_diameter_m;
-  parcel.multiplicity = spec.represented_mass_per_parcel_kg / spec.droplet_mass_kg;
+  if (site) {
+    parcel.position_m = site->point.position_m;
+    parcel.velocity_m_per_s = site->point.velocity_m_per_s;
+    parcel.owner_global_cell = site->global_cell;
+  } else {
+    const Vector3 direction = injection_direction(spec, accepted_step, ordinal);
+    parcel.position_m = spec.origin_m;
+    parcel.velocity_m_per_s = {
+        direction[0U] * spec.injection_speed_m_per_s,
+        direction[1U] * spec.injection_speed_m_per_s,
+        direction[2U] * spec.injection_speed_m_per_s};
+    parcel.owner_global_cell = spec.owner_global_cell;
+  }
+  parcel.droplet_mass_kg = sample ? sample->droplet_mass_kg : spec.droplet_mass_kg;
+  parcel.droplet_diameter_m = sample ? sample->diameter_m : spec.droplet_diameter_m;
+  parcel.multiplicity = sample ? multiplicity :
+      spec.represented_mass_per_parcel_kg / spec.droplet_mass_kg;
   parcel.temperature_k = spec.temperature_k;
   parcel.liquid_material_fingerprint =
       spec.liquid_material_fingerprint;
-  parcel.owner_global_cell = spec.owner_global_cell;
   parcel.age_s = 0.0;
   return parcel;
+}
+}  // namespace
+
+SprayParcelState injected_parcel(const InjectorSpec& spec, std::uint64_t accepted_step,
+                                 std::uint64_t ordinal) noexcept {
+  if (spec.by_number) return {};
+  return emit_parcel(spec, accepted_step, ordinal, nullptr);
 }
 
 InjectionReport DeterministicInjector::begin_trial(
@@ -757,7 +799,8 @@ InjectionReport DeterministicInjector::begin_trial(
 
   resize_arrays(candidates_, 0U);
   candidate_id_scratch_.clear();
-  report_ = injection_interval(spec_, committed_, accepted_step, duration_s, candidate_capacity_);
+  report_ = spec_.by_number ? sample_interval(accepted_step, duration_s) :
+      injection_interval(spec_, committed_, accepted_step, duration_s, candidate_capacity_);
   if (!report_.succeeded()) return report_;
   const auto count = report_.parcel_count;
   if (!arrays_have_capacity(candidates_,count)) {
@@ -769,7 +812,17 @@ InjectionReport DeterministicInjector::begin_trial(
   for (std::size_t index = 0U; index < count; ++index) {
     const std::uint64_t ordinal =
         committed_.next_ordinal + static_cast<std::uint64_t>(index);
-    const auto parcel = injected_parcel(spec_, accepted_step, ordinal);
+    const InjectionSite* site = nullptr;
+    const auto* sample = table_ ? &work_.samples[index] : nullptr;
+    if (sample && !sites_.empty()) site = &sites_[sample->site];
+    else if (!sites_.empty()) {
+      // Sample uniformly with replacement. Geometry never enters the ID or clock.
+      const ParcelRandomAddress draw{spec_.seed, accepted_step, spec_.injector_id,
+                                     ordinal, ParcelRandomPurpose::injection_direction};
+      const double u = parcel_uniform_01(draw, 0U);
+      site = &sites_[static_cast<std::size_t>(u * static_cast<double>(sites_.size()))];
+    }
+    const auto parcel = emit_parcel(spec_, accepted_step, ordinal, site, sample, law_.multiplicity);
     if (validate_parcel_state(parcel) != ParcelStateStatus::success) {
       resize_arrays(candidates_, 0U);
       candidate_id_scratch_.clear();
@@ -791,6 +844,7 @@ InjectionReport DeterministicInjector::begin_trial(
   }
 
   trial_state_ = {report_.residual_mass_after_kg, report_.next_ordinal};
+  if (table_) trial_state_.delivered_kg = committed_.delivered_kg + report_.injected_mass_kg;
   trial_active_ = true;
   return report_;
 }

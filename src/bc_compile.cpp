@@ -40,6 +40,9 @@ constexpr std::array<CartesianFace, 6U> kFaces{
 
 struct BoundaryBuildData {
   std::array<BoundaryFacePlan, 6U> faces{};
+  detail::WallWindows windows;
+  std::array<double,6> window_rates{};
+  std::vector<WindowState> window_states;
   std::vector<BoundaryIndexSpan> spans;
   std::vector<BoundaryKernelBatch> batches;
   std::vector<BoundaryTransportedField> transported_fields;
@@ -734,12 +737,54 @@ Status normal_distances(const CartesianGeometryPlan& geometry,
              : Status{StatusCode::invalid_plan, kBoundaryInput};
 }
 
+// Each wall retains its unmarked background. The summed rate is only
+// the collective check on the disjoint window targets.
+Status compile_wall_windows(const ValidatedModel& model, std::size_t f,
+                            const BoundaryWindowView* windows,
+                            BoundaryBuildData& plan) {
+  const auto& spec = model.boundaries[f];
+  if (spec.flow_kind != BoundaryKind::no_slip_wall || !model.patch_inlets) return {};
+  const auto& patches = model.patch_inlets->patches;
+  auto& face = plan.faces[f];
+  for (const auto& p : patches) {
+    if (p.face != f || p.immersed) continue;
+    if (!model.patch_inlets->wall_inlet(spec,p) ||
+        !(p.boundary.mass_flow_rate > 0.))
+      return {StatusCode::invalid_plan, kBoundaryClosure};
+    plan.window_rates[f] += p.boundary.mass_flow_rate;
+  }
+  if (!finite(plan.window_rates[f])) return {StatusCode::invalid_plan, kBoundaryClosure};
+  face.has_wall_inlets = plan.window_rates[f] > 0.;
+  if (!face.has_wall_inlets || !face.local_owner) return {};
+
+  const Int3 n = plan.local_cells;
+  const auto count = static_cast<std::size_t>(f < 2 ? n.y : n.x) * (f < 4 ? n.z : n.y);
+  if (!windows || windows->face_patch[f].size() != count ||
+      patches.size() > 256 || windows->species.size() != patches.size())
+    return {StatusCode::invalid_plan, kBoundaryClosure};
+  plan.window_states.resize(patches.size());
+  auto& map = plan.windows.ids[f];
+  map.reserve(count);
+  for (auto id : windows->face_patch[f]) {
+    if (id < -1 || (id >= 0 && (std::size_t(id) >= patches.size() ||
+        patches[id].face != f || patches[id].immersed)))
+      return {StatusCode::invalid_plan,kBoundaryClosure};
+    map.push_back(static_cast<std::int16_t>(id));
+    // Initial density and viscosity can precede h and species mirrors.
+    // Keep the resolved stream in thermodynamics order, once per window.
+    if (id >= 0 && plan.window_states[id].temperature == 0.)
+      plan.window_states[id] = {patches[id].boundary.temperature,windows->species[id]};
+  }
+  return {};
+}
+
 Status compile_local_plan(const ValidatedModel& model,
                           const CartesianGeometryPlan& geometry,
                           const MeshPatch& patch,
                           FieldId velocity, FieldId pressure, FieldId enthalpy,
                           const std::vector<std::pair<std::string, FieldId>>&
                               scalar_fields,
+                          const BoundaryWindowView* windows,
                           BoundaryBuildData& plan) {
   plan.velocity_field = velocity;
   plan.pressure_field = pressure;
@@ -780,13 +825,14 @@ Status compile_local_plan(const ValidatedModel& model,
     face_plan.flow_kernel = flow_kernel(spec.flow_kind);
     face_plan.periodic = spec.flow_kind == BoundaryKind::periodic;
     face_plan.local_owner = local_owner(patch, face);
+    Status status = compile_wall_windows(model, index, windows, plan);
+    if (!status) return status;
     if (face_plan.periodic || !face_plan.local_owner) {
       continue;
     }
     double distance_1 = 0.0;
     double distance_2 = 0.0;
-    Status status =
-        normal_distances(geometry, face, distance_1, distance_2);
+    status = normal_distances(geometry, face, distance_1, distance_2);
     if (!status) {
       return status;
     }
@@ -800,6 +846,8 @@ Status compile_local_plan(const ValidatedModel& model,
       return status;
     }
     face_plan.flow_parameter = flow_parameter;
+    if (face_plan.has_wall_inlets)
+      plan.mass_flow_targets[flow_parameter] = plan.window_rates[index];
     const bool external_patch_inlet =
         model.patch_inlets &&
         std::any_of(model.patch_inlets->patches.begin(),
@@ -809,7 +857,8 @@ Status compile_local_plan(const ValidatedModel& model,
                     });
     BoundaryRelation momentum_relation = flow_relation(spec.flow_kind);
     BoundaryValueSource momentum_source = BoundaryValueSource::none;
-    if (external_patch_inlet && spec.flow_kind == BoundaryKind::velocity_inlet) {
+    if (face_plan.has_wall_inlets ||
+        (external_patch_inlet && spec.flow_kind == BoundaryKind::velocity_inlet)) {
       momentum_source = BoundaryValueSource::resolved_vector;
     } else if (spec.flow_kind == BoundaryKind::velocity_inlet ||
                spec.flow_kind == BoundaryKind::moving_wall ||
@@ -862,7 +911,7 @@ Status compile_local_plan(const ValidatedModel& model,
     face_plan.thermal_parameter = thermal_parameter;
     const bool flow_resolved_enthalpy =
         spec.flow_kind == BoundaryKind::velocity_inlet ||
-        spec.flow_kind == BoundaryKind::mass_flow_inlet ||
+        face_plan.metered() ||
         spec.flow_kind == BoundaryKind::static_state_inlet ||
         spec.flow_kind == BoundaryKind::total_state_inlet ||
         (spec.flow_kind == BoundaryKind::pressure_outlet &&
@@ -930,7 +979,8 @@ Status compile_local_plan(const ValidatedModel& model,
       plan.scalar_backflow_targets[parameter] = scalar.backflow_value;
       const BoundaryRelation relation =
           conditional_backflow ? BoundaryRelation::convective
-                               : scalar_relation(scalar.kind);
+          : face_plan.has_wall_inlets ? BoundaryRelation::dirichlet
+                                      : scalar_relation(scalar.kind);
       BoundaryValueSource source = BoundaryValueSource::none;
       if (conditional_backflow) {
         source = BoundaryValueSource::resolved_scalar;
@@ -1088,6 +1138,13 @@ std::uint64_t local_hash(const BoundaryBuildData& plan,
   hash = hash_mix(hash, static_cast<std::uint32_t>(patch.cells.x));
   hash = hash_mix(hash, static_cast<std::uint32_t>(patch.cells.y));
   hash = hash_mix(hash, static_cast<std::uint32_t>(patch.cells.z));
+  for (std::size_t f=0; f<plan.windows.ids.size(); ++f) {
+    const auto& mask = plan.windows.ids[f];
+    if (mask.empty()) continue;
+    hash = hash_mix(hash,f);
+    hash = hash_mix(hash,mask.size());
+    for (auto id : mask) hash = hash_mix(hash,id+1);
+  }
   hash = hash_mix(hash, plan.spans.size());
   for (const BoundaryIndexSpan& span : plan.spans) {
     hash = hash_mix(hash, static_cast<std::uint8_t>(span.stage));
@@ -1137,7 +1194,8 @@ Status BoundaryCompiler::compile(MPI_Comm communicator,
                                  FieldRegistry& registry,
                                  BoundaryPlan& boundary, SchemePlan& schemes,
                                  TimeSchemePlan& time,
-                                 BoundaryCompileDiagnostics* diagnostics) noexcept {
+                                 BoundaryCompileDiagnostics* diagnostics,
+                                 const BoundaryWindowView* windows) noexcept {
   if (diagnostics != nullptr) {
     diagnostics->lowest_failing_rank = -1;
   }
@@ -1219,7 +1277,7 @@ Status BoundaryCompiler::compile(MPI_Comm communicator,
     }
     if (local) {
       local = compile_local_plan(model, geometry, patch, velocity, pressure,
-                                 enthalpy, scalar_fields, boundary_build);
+                                 enthalpy, scalar_fields, windows, boundary_build);
     }
     consensus = collective_status(communicator, rank, size, local, lowest);
     if (!consensus) {
@@ -1264,6 +1322,8 @@ Status BoundaryCompiler::compile(MPI_Comm communicator,
         local_hash(boundary_build, patch);
     boundary_build.revision = semantic;
     boundary_candidate.faces_ = std::move(boundary_build.faces);
+    boundary_candidate.windows_ = std::move(boundary_build.windows);
+    boundary_candidate.window_states_ = std::move(boundary_build.window_states);
     boundary_candidate.spans_ = std::move(boundary_build.spans);
     boundary_candidate.batches_ = std::move(boundary_build.batches);
     boundary_candidate.transported_fields_ =

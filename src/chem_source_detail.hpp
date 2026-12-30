@@ -6,6 +6,7 @@
 #include "data_response.hpp"
 #include "data_striped_batch.hpp"
 #include "product.hpp"
+#include "thermo_gas_detail.hpp"
 #include "chem_adapter_detail.hpp"
 #include "discrete_cartesian_detail.hpp"
 #if defined(HUNDUN_REACTING_CANTERA)
@@ -796,7 +797,8 @@ public:
                  in[2]) ||
           !close(out.sample.density_kg_per_m3,
                  in[3]) ||
-          !close(out.sample.cp_j_per_kg_k, native_cp) ||
+          !matches_heat_capacity(thermodynamics, {independent_.data(), independent_.size()},
+                                 in[2], native_cp, out.sample, close) ||
           !close(native_h, q.enthalpy_j_per_kg) ||
           !(out.sample.density_kg_per_m3 > 0) ||
           !(out.sample.cp_j_per_kg_k > 0))

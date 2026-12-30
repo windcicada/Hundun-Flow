@@ -43,6 +43,8 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
   }
   if (!a.minimum(valid ? 1.f : 0.f)) return {StatusCode::invalid_case,10511U};
   const bool original=source.kind==CaseSource::deck, coupled=original && input.spray();
+  archive.ports.enabled=trace && original && options.acoustic && !input.shared &&
+      !options.resident_cuda && !options.use_cuda;
   const float route=original ? (coupled ? 1.f : input.shared ? 5.f : 2.f) : (variable ? 3.f : 4.f);
   if (a.minimum(route)!=a.maximum(route)) return {StatusCode::invalid_case,10511U};
 #ifdef HUNDUN_CUDA_RUNNER
@@ -308,6 +310,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
         !resident.bind_samples(a,input,archive.samples)) return {StatusCode::invalid_plan,10512U};
 #endif
     if (!archive.screen.open(a,archive.log,c.step)) return {StatusCode::invalid_case,10512U};
+    if (!archive.ports.write(a,c,options.run_directory,true)) return {StatusCode::io_failure,10512U};
     log.screen=&archive.screen;
     if (trace_import) trace_import_velocity(a);
     if (trace && !coupled) trace_coast_start(a,input);
@@ -343,6 +346,7 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
     return {};
   };
   const auto publish=[&](const WriteSchedule& writes) -> Status {
+    if (!archive.ports.write(a,c,options.run_directory,false)) return {StatusCode::io_failure,10517U};
     if (variable) {
       // The same inventory as a committed checkpoint, without a second
       // full write. Include both time levels and the post-draw stream.

@@ -286,11 +286,11 @@ int open_running_executable() noexcept {
   return descriptor;
 }
 
-bool sha256_descriptor(int descriptor, DigestText& out) noexcept {
+bool sha256_descriptor(int descriptor, DigestText& out, bool allow_empty = false) noexcept {
   if (descriptor < 0) return false;
   struct stat metadata {};
   bool valid = ::fstat(descriptor, &metadata) == 0 &&
-               S_ISREG(metadata.st_mode) && metadata.st_size > 0;
+               S_ISREG(metadata.st_mode) && (metadata.st_size > 0 || (allow_empty && metadata.st_size == 0));
   Sha256 hash;
   std::array<unsigned char, 1024U * 1024U> block{};
   while (valid) {
@@ -385,8 +385,8 @@ bool valid_runtime_sha256(const RuntimeSha256Digest& digest) noexcept {
 }
 
 bool runtime_sha256_file(const std::filesystem::path& file,
-                         RuntimeSha256Digest& out) noexcept {
-  return sha256_descriptor(::open(file.c_str(), O_RDONLY | O_CLOEXEC), out);
+                         RuntimeSha256Digest& out, bool allow_empty) noexcept {
+  return sha256_descriptor(::open(file.c_str(), O_RDONLY | O_CLOEXEC), out, allow_empty);
 }
 
 bool runtime_sha256_bytes(Span<const std::uint8_t> bytes,

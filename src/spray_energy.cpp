@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_case_detail.hpp"
 #include "breakup_parcel_detail.hpp"
+#include "spray_work_detail.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -107,12 +108,11 @@ DropBalance GasSpray::totals(const GasDrop& parcel) const {
   double energy=m*(liquid_h(p.temperature_k)+.5*norm2(u));
   // Common nonbreaking point parcels carry enthalpy and kinetic energy.
   // The legacy disk/TAB model additionally tracks surface energy.
-  if(!heat || tab) energy+=4.*pi*tension*r*r*p.multiplicity;
   if(tab) {
-    const double stiffness=8.*tension/(density*r*r*r);
-    energy+=p.multiplicity*(10./3.)*pi/5.*density*std::pow(r,5)*
-            (parcel.rate*parcel.rate+stiffness*parcel.deformation*parcel.deformation);
-  }
+    const auto work=tab_energy(r,p.multiplicity,tension,density,parcel.deformation,parcel.rate);
+    energy+=work.surface_j;
+    energy+=work.deformation_j;
+  } else if(!heat) energy+=4.*pi*tension*r*r*p.multiplicity;
   return {m,m*u[0],m*u[1],m*u[2],energy};
 }
 
@@ -142,8 +142,18 @@ bool advance_drop(GasCase& c,const GasDrop& parcel,const GasConserved& carrier,
                   std::vector<double>& pure,DropResult& out) {
   const auto& plan=c.amr.spray;
   if(plan.film) {
+    out.escaped={};
+    out.wall={};
+    out.departed=0;
     if(!advance_cell_film(*plan.film,c,parcel,state,dt,step,out)) return false;
-    const auto after=out.count ? plan.totals(out.active[0]) : DropBalance{};
+    // The escaping inventory and the impulse given to the wall did not
+    // enter the gas. Count each at its time of contact, before deposition.
+    DropBalance after=out.escaped;
+    for(int d=1;d<=3;++d) after[d]-=out.wall[d];
+    for(const auto& item:out.active) {
+      const auto terms=plan.totals(item);
+      for(int b=0;b<5;++b) after[b]+=terms[b];
+    }
     return deposit(plan.totals(parcel),after,out);
   }
   const auto& p=parcel.state;
@@ -190,8 +200,7 @@ bool advance_drop(GasCase& c,const GasDrop& parcel,const GasConserved& carrier,
   }
   const auto before=plan.totals(parcel);
   DropBalance after{};
-  auto& next=out.active[0];
-  next=parcel;
+  auto& next=out.active.emplace_back(parcel);
   auto& s=next.state;
   s.droplet_mass_kg=evap.mass;
   s.droplet_diameter_m=evap.diameter;
@@ -205,7 +214,6 @@ bool advance_drop(GasCase& c,const GasDrop& parcel,const GasConserved& carrier,
   }
   if(!evap.exhausted) {
     if(spray::validate_parcel_state(s)!=spray::ParcelStateStatus::success) return false;
-    out.count=1;
     if(plan.tab) {
       // Split operator: exchange over the flight, then one deformation
       // update with the final diameter. Publish any children at the endpoint.
@@ -222,16 +230,16 @@ bool advance_drop(GasCase& c,const GasDrop& parcel,const GasConserved& carrier,
         const auto split=spray::detail::generate_tab_representative_children(
           {s,tab,step,next.generation,2,plan.density,plan.tension,plan.liquid_h(s.temperature_k),axis});
         if(!split.succeeded()) return false;
-        out.count=2;
+        out.active.resize(2);
         for(int j=0;j<2;++j)
           out.active[j]={split.split.candidate.children[j],0.,0.,parcel.generation+1};
       }
     }
-    for(int j=0;j<out.count;++j) {
-      const auto terms=plan.totals(out.active[j]);
+    for(const auto& item:out.active) {
+      const auto terms=plan.totals(item);
       for(int b=0;b<5;++b) after[b]+=terms[b];
     }
-  }
+  } else out.active.clear();
   return deposit(before,after,out);
 }
 } // namespace hundun::detail

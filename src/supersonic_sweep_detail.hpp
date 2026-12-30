@@ -25,12 +25,55 @@ HUNDUN_POINT GasFace reflect_normal(GasFace face,unsigned d) noexcept {
 Status wall_flux(const ThermodynamicsPlan* gas,const GasFace& trace,unsigned axis,
                  int side,GasFlux& flux,std::uint64_t& tails) noexcept;
 
+// Outward unit normal from gas into a stationary wall. The global momentum
+// flux already points outward. The gas update subtracts area * flux / volume.
+Status wall_flux(const ThermodynamicsPlan* gas,const GasFace& trace,Real3 outward,
+                 GasFlux& flux,std::uint64_t& tails) noexcept;
+
 // Source of convected material on the two boundary traces. A prescribed
 // inlet supplies both. Re-entry uses the reference only on the exterior.
 enum class PortMaterial { interior, prescribed, split };
 Status gas_boundary(const SupersonicGas& gas, const GasPort& port, unsigned axis,
                     int side, const GasFace& cell, GasFace& left, GasFace& right,
                     PortMaterial* origin=nullptr) noexcept;
+
+// Physical flux per unit area along the positive axis. The impedance
+// estimate is used only by the symmetric pressure correction.
+struct GasOpening {
+  GasFlux flux{};
+  Real3 donor{};
+  double response{};  // rho*a^2 du_n / dp_i [m/s]
+  double velocity{};  // interior normal component along the positive axis
+  PortMaterial origin{PortMaterial::interior};
+  GasFace* traces{};  // optional ordered pair for collocated pressure and stage bounds
+};
+// Stage density and outward momentum density before this port acts.
+struct PortBalance {
+  double density, momentum, scale;  // kg/m^3, kg/(m^2 s), theta dt A/V
+};
+Status gas_opening(const SupersonicGas&,const GasPort&,unsigned axis,int side,
+                   const GasFace&,Real3 velocity,double pressure_change,GasOpening&,
+                   const PortBalance* balance=nullptr) noexcept;
+inline bool fixed_static(const GasPort& port) noexcept {
+  return port.kind==GasPortKind::pressure_outlet && port.isentropic;
+}
+
+// Check only the incident state. This is never an extra transport update.
+Status check_static(const SupersonicGas&,const GasPort&,unsigned,int,const GasConserved&,
+                    Span<double>,double slope=0.) noexcept;
+Status static_planes(const SupersonicGas&,const GasGrid&,const GasConserved*,Span<double>) noexcept;
+Status acoustic_rate(const SupersonicGas&,const GasGrid&,const GasFace*,
+                     Span<double> work,double& rate) noexcept;
+
+inline void accumulate_flux(double* to,double scale,const GasFlux& f) noexcept {
+  to[0] += scale*f.mass;
+  to[1] += scale*f.momentum.x;
+  to[2] += scale*f.momentum.y;
+  to[3] += scale*f.momentum.z;
+  to[4] += scale*f.energy;
+  for(std::size_t k=0;k<f.species.size;++k)
+    to[5+k] += scale*f.species.data[k];
+}
 
 inline double gas_volume(const GasGrid& grid, std::size_t i) noexcept {
   const auto h=grid.size(i);
@@ -105,6 +148,7 @@ struct GasSweep {
   GasSurfaceBudget surfaces{};
   GasWallProfiles* profiles{};
   Span<PortFlow> ports{};
+  PortExchange* port_exchange{};
   double face_pressure{};
   std::uint64_t wall_tails{};
 

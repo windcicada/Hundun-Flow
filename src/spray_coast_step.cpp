@@ -210,7 +210,9 @@ int owner(const CoastGrid& grid, const CoastDecomp& layout, const int* fluid,
       }
       if (marker==-1 || marker==-2) {
         ++local.escaped;
-        local.escaped_kg+=mass(d);
+        const double kg=mass(d);
+        local.escaped_kg+=kg;
+        local.liquid.observe(CoastLiquidBudget::escaped,kg,d.data.data());
         return -1;
       }
       require(marker==-5 || marker==-6,"unknown physical spray face");
@@ -454,6 +456,7 @@ bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& st
     return MPI_Allreduce(MPI_IN_PLACE,values.data(),int(values.size()),type,MPI_SUM,a.comm)
         ==MPI_SUCCESS;
   };
+  if (totals.liquid.active() && !sum(totals.liquid.values)) return false;
   std::array<double,3> energy{local.vapor_w,local.latent_w,local.sensible_w};
   if (!sum(totals.imported) || !sum(totals.delivered) || !sum(totals.expected) ||
       !sum(totals.l1) || !sum(energy) || !sum(totals.vapor_n) || !sum(totals.drag_n) ||
@@ -472,7 +475,7 @@ bool couple(CoastBlock& a, const CoastSprayPlan& plan, const CoastSprayState& st
 bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
                    const CoastSprayPlan& plan, CoastSprayState& state,
                    const CoastKerosene& gas, double pressure_pa, CoastSprayReport& report,
-                   coast_drops::ParcelStream& stream) {
+                   coast_drops::ParcelStream& stream, bool trace) {
   CoastSprayState next;
   CoastSprayReport local{},global{};
   std::vector<Drop> pending,owned;
@@ -480,7 +483,15 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
   auto random=stream;
   coast_drops::Injection batch;
   if (!stage(a,"prepare",[&] {
+    if (trace) {
+      auto& e=local.liquid;
+      e.vapor=gas.recovery<4>().table[gas.vapor()];
+      e.molar_mass=gas.weight()[gas.vapor()];
+      e.pressure_pa=pressure_pa;
+    }
     prepare(a,grid,layout,plan,gas,pressure_pa,state,next,pending,local,random);
+    if (trace) for (const auto& d:pending)
+      local.liquid.observe(CoastLiquidBudget::initial,coast_drops::mass(d),d.data.data());
     batch.points.resize(plan.max_added);
     batch.diameter.resize(plan.ring.size());
     if (!a.rank) coast_drops::select_injection(plan,a.dt,state.excess_kg,random,batch);
@@ -519,6 +530,8 @@ bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layo
     };
     std::stable_sort(owned.begin(),owned.end(),
                      [&](const Drop& x,const Drop& y) { return key(x)<key(y); });
+    if (trace) for (const auto& d:owned)
+      local.liquid.observe(CoastLiquidBudget::relocated,coast_drops::mass(d),d.data.data());
     coast_drops::move(a,grid,plan,gas,pressure_pa,owned,random,next,local,transfer);
     std::partial_sum(next.offsets.begin(),next.offsets.end(),next.offsets.begin());
     require(next.offsets.back()==local.active+local.parked+1,"inconsistent parcel index");

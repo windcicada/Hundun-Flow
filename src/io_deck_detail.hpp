@@ -29,7 +29,25 @@ void triple(std::ostream& out,const XYZ& v) {
   out<<'['<<v.x<<','<<v.y<<','<<v.z<<']';
 }
 
-// The physical inlet profile travels with each disjoint metered window.
+inline void axis_swirl(std::ostream& out,const AxisSwirl& law) {
+  out<<R"({"type":"solid_body","center_m":)";
+  triple(out,law.center_m);
+  out<<R"(,"axis":)";
+  triple(out,law.axis);
+  out<<R"(,"radius_m":)"<<law.radius_m
+     <<R"(,"tangential_to_normal":)"<<law.tangential_to_normal<<'}';
+}
+
+inline void inlet_rows(std::ostream& out,const InletRows& rows) {
+  out<<R"(,"rows":[)";
+  for(std::size_t k=0;k<rows.size();++k) {
+    const auto& r=rows[k];
+    out<<(k?",":"")<<'['<<r[0]<<','<<r[1]<<','<<r[2]<<']';
+  }
+  out<<']';
+}
+
+// The physical inlet profile travels with each disjoint metered region.
 inline void inlet_profile(std::ostream& out,const State& state) {
   if(!state.supply || !state.supply->swirl) return;
   const auto& s=*state.supply->swirl;
@@ -53,9 +71,11 @@ inline void turbulence(std::ostream& out,const Setup& setup,bool ratios) {
   out<<R"({"model":)"<<quote(turbulence_name(t.kind));
   if(t.kind==TurbulenceKind::smagorinsky)
     out<<R"(,"coefficient":)"<<t.smagorinsky_coefficient;
-  if(ratios && t.kind!=TurbulenceKind::none)
-    out<<R"(,"turbulent_schmidt":)"<<t.turbulent_schmidt
-       <<R"(,"turbulent_prandtl":)"<<t.turbulent_prandtl;
+  if(t.kind!=TurbulenceKind::none) {
+    // The pressure deck assigns Schmidt numbers to individual scalars.
+    if(ratios) out<<R"(,"turbulent_schmidt":)"<<t.turbulent_schmidt;
+    out<<R"(,"turbulent_prandtl":)"<<t.turbulent_prandtl;
+  }
   out<<'}';
 }
 

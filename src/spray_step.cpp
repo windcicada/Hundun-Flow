@@ -191,7 +191,7 @@ LiquidPropertyStatus validate_liquid_property_report(
                           properties.surface_tension_n_per_m,
                           properties.viscosity_pa_s,
                           report.evaluated_temperature_k};
-    bool canonical = report.material_fingerprint == 0U;
+    bool canonical = report.material_fingerprint == 0U && !report.absolute_enthalpy_j_per_kg;
     for (const double value : values) {
       canonical &= value == 0.0 && !std::signbit(value);
     }
@@ -200,6 +200,7 @@ LiquidPropertyStatus validate_liquid_property_report(
   }
   if (report.material_fingerprint != query.material_fingerprint ||
       report.evaluated_temperature_k != query.temperature_k ||
+      (report.absolute_enthalpy_j_per_kg && !std::isfinite(*report.absolute_enthalpy_j_per_kg)) ||
       !std::isfinite(properties.density_kg_per_m3) ||
       !(properties.density_kg_per_m3 > 0.0) ||
       !std::isfinite(properties.cp_j_per_kg_k) ||

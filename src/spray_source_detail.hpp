@@ -14,7 +14,9 @@ struct ParcelExchangeBudget {
   double mass_delta_kg{};
   Vector3 momentum_delta_kg_m_per_s{};
   double thermochemical_enthalpy_delta_j{};
-  double kinetic_energy_delta_j{};
+  // Translational energy plus any modelled interfacial work. The
+  // gas momentum equation independently determines its kinetic part.
+  double mechanical_energy_delta_j{};
   // Independently integrated vapor absolute enthalpy minus heat to liquid.
   // Its sum with actual liquid ΔH must satisfy the explicit tolerance below.
   double thermal_exchange_to_gas_j{};

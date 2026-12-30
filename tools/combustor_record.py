@@ -1,0 +1,180 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Physical input records shared by preparation checks and field readers."""
+import hashlib
+import json
+
+
+def enthalpy_state(meta):
+    """Block and AMReX pressure solvers both use conservative total energy."""
+    return (meta["solver"] == "pressure" and meta["grid"].get("type") != "grid_vv"
+            and meta.get("field_output") != "amr_view")
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def inlet_windows(patch):
+    """Disjoint half-open spans, in ascending tangential coordinates."""
+    if "rows" not in patch:
+        yield patch["window"]
+        return
+    for j, lo, hi in patch["rows"]:
+        yield lo, j, hi, j+1
+
+
+def inlet_fuels(meta):
+    boundary = meta["boundaries"]
+    faces = boundary["zones"] if meta["grid"].get("type") == "grid_vv" else boundary.values()
+    used = {face["stream"] for face in faces
+            if face["type"] == "inlet" and face.get("background_active", True)}
+    used.update(p["stream"] for p in meta.get("inlet_patches", []))
+    return sorted({k for stream in used for k in meta["combustibles"].get(stream, [])})
+
+
+def check_reactor(deck, meta):
+    model = "pasr_algebraic_v1"
+    chemical = deck.get("chemistry", {})
+    if chemical.get("model") == model or meta.get("chemistry") == model:
+        if (chemical.get("model") != meta.get("chemistry") or meta.get("reactor") != "constant_volume" or
+                not chemical.get("c_z", 0) > 0 or chemical["c_z"] != meta.get("mixing", {}).get("c_z") or
+                chemical.get("max_mixing_step_s") != meta.get("mixing", {}).get("max_mixing_step_s")):
+            raise ValueError("PaSR closure mismatch")
+
+
+def check_blocks(case, meta):
+    """Bind external geometry to the recorded native inputs, in rank order."""
+    deck = json.loads((case / "supersonic.json").read_bytes())
+    expected = ("pressure", "pressure_correction") if meta["solver"] == "pressure" else ("all_speed", "hllc")
+    if (deck["solver"], deck["scheme"]) != expected:
+        raise ValueError("block solver differs from prepared material")
+    if deck.get("reconstruction", "constant") != meta.get("reconstruction", "constant"):
+        raise ValueError("block face reconstruction mismatch")
+    if deck.get("time_integrator") != meta.get("pressure", {}).get("time_integrator"):
+        raise ValueError("block pressure time integrator mismatch")
+    if deck.get("pressure_coupling") != meta.get("pressure", {}).get("coupling"):
+        raise ValueError("block pressure coupling mismatch")
+    if deck.get("pressure_flux") != meta.get("pressure", {}).get("flux"):
+        raise ValueError("block pressure flux mismatch")
+    if deck.get("resolve_frequency_hz") != meta.get("pressure", {}).get("resolve_frequency_hz"):
+        raise ValueError("block pressure frequency band mismatch")
+    def outlets(record):
+        return [(z["name"], z["response"]) for z in record["boundaries"]["zones"]
+                if "response" in z]
+
+    if outlets(deck) != outlets(meta):
+        raise ValueError("block outlet response mismatch")
+    check_reactor(deck, meta)
+    if deck.get("pdf") != meta.get("pdf"):
+        raise ValueError("block stochastic-field configuration mismatch")
+    mesh = deck["blocks"]
+    root = case / mesh["decomp"]
+    if len(mesh["vertices"]) != meta["grid"]["partitions"]:
+        raise ValueError("block count differs from prepared grid")
+    files = [(root / "config", mesh["config"])]
+    files.extend((root / f"grid_vv.{i:03d}", sha) for i, sha in enumerate(mesh["vertices"]))
+    if "stl_z_mm" in mesh:
+        files.append((case / mesh["stl_z_mm"], mesh["stl"]))
+    elif "cell_masks" in mesh:
+        if len(mesh["fluid"]) != len(mesh["vertices"]):
+            raise ValueError("one fluid mask per partition is required")
+        masks = case / mesh["cell_masks"]
+        files.extend((masks / f"fluid.{i:03d}", sha) for i, sha in enumerate(mesh["fluid"]))
+        if "internal_faces" in mesh:
+            if len(mesh["markers"]) != len(mesh["vertices"]):
+                raise ValueError("one internal face list per partition is required")
+            internal = case / mesh["internal_faces"]
+            files.extend((internal / f"internal.{i:03d}", sha) for i, sha in enumerate(mesh["markers"]))
+    data = deck["initial"].get("cell_data")
+    if data is not None:
+        initial = meta.get("initial_field", {})
+        if (initial.get("type") != "cell_data" or initial.get("species") != data["species"]
+                or initial.get("check_conserved") != data["check_conserved"]
+                or len(data["sha256"]) != len(mesh["vertices"])):
+            raise ValueError("initial cell data differ from the prepared field layout")
+        files.extend((root / f"gas.{i:03d}", sha) for i, sha in enumerate(data["sha256"]))
+    for path, expected in files:
+        if digest(path) != expected:
+            raise ValueError(f"partitioned grid input changed: {path}")
+
+
+def check_inputs(case, meta, folders):
+    """Check physical provenance, not the schedule or native restart history."""
+    receipt = "case_inputs.json"
+    prepared = case / receipt
+    raw = prepared.read_bytes() if prepared.is_file() else None
+    missing = False
+    for folder in set(f for f in folders if f is not None):
+        path = folder / receipt
+        if not path.exists():
+            missing = True
+        elif path.read_bytes() != raw:
+            raise ValueError(f"{folder}: physical inputs do not match the prepared case")
+    if raw is None:
+        return "unrecorded"
+    record = json.loads(raw)
+    files = record.get("files", {})
+    if record.get("schema") != 1 or not isinstance(files, dict):
+        raise ValueError("unsupported case input record")
+    # Inventory also checks the material's grid, mask and mechanism against
+    # their files. Avoid hashing these potentially large inputs twice.
+    known = {"mechanism.yaml": meta["mechanism_sha256"]}
+    if "axes_sha256" in meta["grid"]:
+        known["axes.dat"] = meta["grid"]["axes_sha256"]
+    if "fluid" in meta:
+        known["fluid.d"] = meta["fluid"]["sha256"]
+    blocks = meta["grid"].get("type") == "grid_vv"
+    if "initial_field" in meta and not blocks:
+        known["initial.gas"] = digest(case / "initial.gas")
+        if known["initial.gas"] != meta["initial_field"]["sha256"]:
+            raise ValueError("gas field differs from the prepared source")
+    other = {"material.json"}
+    if "internal_walls" in meta:
+        other.add("walls.d")
+    if any(p.get("internal") for p in meta.get("inlet_patches", [])):
+        other.add("inlets.d")
+    if enthalpy_state(meta):
+        other.update(("case.json", "thermophysics.d"))
+    else:
+        other.add("supersonic.json")
+    if "spray" in meta:
+        other.add("liquid.asset")
+    for name in other:
+        known[name] = digest(case / name)
+    if not enthalpy_state(meta):
+        native = json.loads((case / "supersonic.json").read_text())
+        if not blocks:
+            def responses(source):
+                return {side: face["response"] for side, face in source.get("boundaries", {}).items()
+                        if isinstance(face, dict) and "response" in face}
+
+            if responses(native) != responses(meta):
+                raise ValueError("Cartesian outlet response mismatch")
+        if native.get("sampling") != meta.get("sampling"):
+            raise ValueError("gas sampling configuration mismatch")
+    if files != known:
+        raise ValueError("prepared physical files differ from case_inputs.json")
+    if blocks:
+        check_blocks(case, meta)
+    elif meta.get("field_output") == "amr_view":
+        deck = json.loads((case / "supersonic.json").read_text())
+        check_reactor(deck, meta)
+        if deck.get("amr", {}).get("profile", False) != meta.get("amr_profile", False):
+            raise ValueError("AMR profiling configuration mismatch")
+        if deck.get("amr", {}).get("thermal_moment", False) != meta.get("thermal_moment", False):
+            raise ValueError("AMR thermal moment mismatch")
+        if deck.get("amr", {}).get("pdf") != meta.get("pdf"):
+            raise ValueError("AMR stochastic-field configuration mismatch")
+        if meta["solver"] == "pressure" and (deck.get("solver") != "pressure" or not deck.get("amr")
+                or deck.get("scheme") != "muscl" or deck.get("time_integrator") != "gkc"
+                or meta.get("pressure", {}).get("scheme") != "muscl"
+                or meta["pressure"].get("time_integrator") != "gkc"
+                or meta["pressure"].get("coupling") != deck.get("pressure_coupling")
+                or meta["pressure"].get("flux") != deck.get("pressure_flux")
+                or meta["pressure"].get("resolve_frequency_hz") != deck.get("resolve_frequency_hz")):
+            raise ValueError("AMR pressure integrator differs from prepared material")
+    return "unrecorded" if missing else "matched"

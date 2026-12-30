@@ -774,9 +774,11 @@ class IbmEquationInterfacePlan {
   }
   // Physical work into the fluid at fixed-velocity inlet links, using the
   // same resolved traction as constrain_momentum (stationary walls do no work).
+  // Optional forces into the fluid [N] follow increasing global inlet link.
   Status inlet_viscous_work_input(ConstFieldView velocity,
                                  ConstFieldView effective_viscosity,
-                                 double& input) const noexcept;
+                                 double& input,
+                                 Span<Real3> forces = {}) const noexcept;
   Status constrain_pressure_predictor(FieldView h_by_a,
                                       FaceFluxView phi_h_by_a) const noexcept;
   Status constrain_corrected_state(FieldView velocity,

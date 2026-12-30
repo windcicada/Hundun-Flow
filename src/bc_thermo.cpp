@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 namespace hundun {
 namespace {
@@ -266,6 +267,7 @@ MaterialFaceCell material_face_cell(const BoundaryPlan &boundary,
     // coordinates; do not invent an EOS state by composing inlet mirrors.
     Int3 mirror{std::clamp(cell.x,0,n.x-1),std::clamp(cell.y,0,n.y-1),
                 std::clamp(cell.z,0,n.z-1)};
+    if (boundary.wall_background(face,mirror)) continue;
     Int3 owner=mirror;
     // Allocation padding can exceed the compiled primitive stencil reach.
     // Extend a filled trace, never certify an unfilled padding value as a BC.
@@ -353,6 +355,30 @@ std::uint64_t consumer_binding(
   return nonzero(hash);
 }
 
+// For a prescribed physical face h_g = 2 h_f - h_i. Cancellation in
+// (h_g + h_i)/2 can put an exact table endpoint outside the bracket.
+// Accept that endpoint only when it reproduces the stored ghost exactly.
+// The transported state, the EOS interval and its inversion stay unchanged.
+Status inlet_thermo(const ThermodynamicsPlan& plan, double pressure,
+                    ConstFieldView field, const MaterialFaceCell& trace,
+                    Span<const double> species, ThermoState& state) noexcept {
+  const double mirror = field.unchecked(trace.mirror, 0U);
+  const double owner = field.unchecked(trace.owner, 0U);
+  const double h = 0.5 * mirror + 0.5 * owner;
+  ThermoInversionDiagnostic proof;
+  const auto status = plan.evaluate(pressure, h, species, {}, state,
+                                    std::numeric_limits<double>::quiet_NaN(), &proof);
+  if (status || proof.outcome != ThermoInversionOutcome::enthalpy_out_of_range ||
+      !std::isfinite(mirror) || !std::isfinite(owner) ||
+      !(proof.minimum_enthalpy < proof.maximum_enthalpy))
+    return status;
+  const double end = h < proof.minimum_enthalpy ? proof.minimum_enthalpy : proof.maximum_enthalpy;
+  if (!(h < proof.minimum_enthalpy || h > proof.maximum_enthalpy) ||
+      2.0 * end - owner != mirror)
+    return status;
+  return plan.evaluate(pressure, end, species, {}, state);
+}
+
 Status evaluate_cell(
     const BoundaryPlan &boundary, const ThermodynamicsPlan &thermodynamics, const TransportPlan &transport,
     const BoundaryThermophysicalGhostInput &input, Int3 cell,
@@ -364,8 +390,8 @@ Status evaluate_cell(
         input.independent_species.data[species].unchecked(cell, 0U);
   }
   double perturbation = input.pressure_perturbation.unchecked(cell, 0U);
-  double enthalpy = input.enthalpy.unchecked(cell, 0U);
   const auto trace=material_face_cell(boundary,input.closure_kind,cell,input.enthalpy.interior,true);
+  double enthalpy = trace.selected ? 0. : input.enthalpy.unchecked(cell, 0U);
   ThermoState owner_thermo;
   if (trace.selected) {
     const Int3 n=input.enthalpy.interior, owner=trace.owner;
@@ -424,7 +450,7 @@ Status evaluate_cell(
       checked=thermodynamics.mixture_enthalpy(trace.wall_temperature,
           {composition.data(),input.independent_species.size},enthalpy,cp,gas);
       if (!checked) return checked;
-    } else {
+    } else if (trace.pressure_outlet) {
       enthalpy=0.5*input.enthalpy.unchecked(trace.mirror,0U)+
                0.5*input.enthalpy.unchecked(owner,0U);
     }
@@ -439,8 +465,9 @@ Status evaluate_cell(
   const Span<const double> fractions{composition.data(),
                                      input.independent_species.size};
   ThermoState thermo;
-  Status status = thermodynamics.evaluate(pressure_absolute, enthalpy,
-                                          fractions, Real3{}, thermo);
+  Status status = trace.selected && !trace.use_primitive_trace()
+      ? inlet_thermo(thermodynamics, pressure_absolute, input.enthalpy, trace, fractions, thermo)
+      : thermodynamics.evaluate(pressure_absolute, enthalpy, fractions, Real3{}, thermo);
   if (!status) return status;
   MolecularTransportState molecular;
   status = transport.evaluate(thermo.temperature, fractions, molecular);
@@ -471,7 +498,7 @@ bool BoundaryPlan::has_thermophysical_inlet_face(CartesianFace selected) const n
   const BoundaryFacePlan *plan=nullptr;
   if (!face(selected,plan) || plan==nullptr || !plan->local_owner || plan->periodic) return false;
   const auto kind=plan->flow_kind;
-  if (kind!=BoundaryKind::velocity_inlet && kind!=BoundaryKind::mass_flow_inlet &&
+  if (kind!=BoundaryKind::velocity_inlet && !plan->metered() &&
       kind!=BoundaryKind::static_state_inlet && kind!=BoundaryKind::total_state_inlet) return false;
   bool pressure=false, enthalpy=false;
   for (const auto &span : spans_) {
@@ -489,7 +516,7 @@ bool BoundaryPlan::has_thermophysical_inlet_face(CartesianFace selected) const n
       if (span.face==selected && span.stage==BoundaryStage::scalar && span.field==field.field)
         found=span.relation==BoundaryRelation::dirichlet &&
               (span.value_source==BoundaryValueSource::compiled_scalar ||
-               ((kind==BoundaryKind::mass_flow_inlet || kind==BoundaryKind::velocity_inlet) &&
+               ((plan->metered() || kind==BoundaryKind::velocity_inlet) &&
                 span.value_source==BoundaryValueSource::resolved_scalar));
     if (!found) return false;
   }
@@ -547,7 +574,7 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
         span.value_source == BoundaryValueSource::resolved_scalar) {
       const BoundaryFacePlan* face = nullptr;
       if (boundary.face(span.face, face) && face && face->local_owner &&
-          (face->flow_kind == BoundaryKind::mass_flow_inlet ||
+          (face->metered() ||
            face->flow_kind == BoundaryKind::velocity_inlet))
         resolved_inlet = true;
     }
@@ -710,6 +737,9 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
       std::array<double,kTransportedScalarLimit> y;
       std::size_t species=0U;
       bool resolved_patch = false;
+      const auto* window = boundary.window_state(trace.face,owner);
+      if (window && window->species.size()!=thermodynamics.independent_species_count())
+        return Status{StatusCode::invalid_plan,kClosureInput};
       const auto transported=boundary.transported_fields();
       const auto spans=boundary.spans();
       for (std::size_t f=0U;f<transported.size;++f) {
@@ -729,7 +759,8 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
                          0.5*view.unchecked(owner,0U);
             resolved_patch = true;
           } else {
-            y[species] = boundary.scalar_targets().data[span.parameter];
+            y[species] = window ? window->species[species] :
+                                  boundary.scalar_targets().data[span.parameter];
           }
           ++species;
           found=true;
@@ -750,19 +781,20 @@ Status BoundaryThermophysicalFaceClosure::refresh_inlet_material(
         std::copy_n(cache.values_.data + cached_index, kOutputCount, material.begin());
         return publish_material(material);
       }
-      double temperature=boundary.temperature_targets().data[face->flow_parameter];
+      double temperature=window ? window->temperature :
+          boundary.temperature_targets().data[face->flow_parameter];
       double h=0.0, cp=0.0, gas=0.0;
       Status evaluated{};
+      ThermoState thermo;
+      const double p = pressure_reference + pressure.unchecked(owner, 0U);
       if (resolved_patch) {
-        h=0.5*outlet_enthalpy.unchecked(trace.mirror,0U)+
-          0.5*outlet_enthalpy.unchecked(owner,0U);
+        evaluated = inlet_thermo(thermodynamics, p, outlet_enthalpy, trace,
+                                 {y.data(), species}, thermo);
+        if (evaluated) temperature = thermo.temperature;
       } else {
         evaluated=thermodynamics.mixture_enthalpy(temperature,{y.data(),species},h,cp,gas);
+        if (evaluated) evaluated=thermodynamics.evaluate(p,h,{y.data(),species},{},thermo);
       }
-      ThermoState thermo;
-      if (evaluated) evaluated=thermodynamics.evaluate(pressure_reference+pressure.unchecked(owner,0U),
-          h,{y.data(),species},{},thermo);
-      if (evaluated && resolved_patch) temperature=thermo.temperature;
       MolecularTransportState molecular;
       if (evaluated) evaluated=transport.evaluate(temperature,{y.data(),species},molecular);
       if (!evaluated) return evaluated;

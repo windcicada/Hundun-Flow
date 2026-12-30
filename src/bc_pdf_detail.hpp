@@ -13,6 +13,14 @@ struct PdfBoundary {
   int marker = -100; // Interior or partition face.
   float value = 0.f; // Prescribed inlet value for this field and scalar.
   bool fluid = true; // Adjacent cell, including a partition halo.
+
+  // The scalar row and the explicit non-orthogonal source must agree
+  // on which faces are insulating. Momentum supplies its own wall stress.
+  bool immersed_wall() const noexcept { return marker==-100 && !fluid; }
+  bool no_diffusion() const noexcept {
+    // Zero-gradient outlet, slip boundary, or adiabatic wall.
+    return immersed_wall() || marker==-2 || marker==-3 || marker==-5;
+  }
 };
 
 // Close one owned scalar row after spatial sources and before time and IEM.
@@ -37,12 +45,10 @@ template<class Inlet>
         if (!inlet(d,*link[d])) return false;
         a.rhs += *link[d]*face.value;
         break;
-      case -3: // Slip boundary.
-      case -2: // Zero-gradient outlet.
-      case -5: // Adiabatic wall.
+      default:
+        if (!face.no_diffusion()) return false;
         a.center -= *link[d];
         break;
-      default: return false;
     }
     *link[d] = 0.f;
   }
@@ -53,7 +59,7 @@ template<class Inlet>
     return true;
   }
   for (int d=0; d<6; ++d) {
-    if (faces[d].marker == -100 && !faces[d].fluid) {
+    if (faces[d].immersed_wall()) {
       a.center -= *link[d];
       *link[d] = 0.f;
     }

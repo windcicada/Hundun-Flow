@@ -1390,7 +1390,7 @@ inline double diffusion_transmissibility(const CartesianKernelPlan& plan,
     return std::numeric_limits<double>::quiet_NaN();
   }
   return detail::metric_face_area<Uniform>(plan, Axis, face) /
-         (plan.face_material(Axis,normal)
+         (plan.face_material(Axis,face)
               ? (distance_left+distance_right)/(normal==0 ? gamma_left : gamma_right)
               : distance_left / gamma_left + distance_right / gamma_right);
 }
@@ -2785,7 +2785,7 @@ Status prepare_cartesian_mixture_transport(
           const double mass_rate = input[a].unchecked(face);
           double imposed{};
           const int normal=a==0 ? x : a==1 ? y : z;
-          if (mass_rate == 0.0 || plan.physical_inlet_material(a,normal) ||
+          if (mass_rate == 0.0 || plan.physical_inlet_material(a,face) ||
               (immersed && immersed->prescribed_face_flux(axis,face,imposed))) {
             output[a].unchecked(face) = 0.0;
             continue;
@@ -2854,7 +2854,7 @@ Status mixture_transport_face_rate(const CartesianKernelPlan& plan,
                         : mass*hi + (mass*weight+total)*(lo-hi);
     if (supplied.base) value+=supplied.unchecked(face);
   } else {
-    value = mass * detail::interpolate_face(plan,axis,normal,lo,hi) - gamma*(hi-lo);
+    value = detail::mixture_advection(plan,axis,normal,mass,gamma,lo,hi);
   }
   return std::isfinite(value) && std::isfinite(gamma) && gamma >= 0.0
       ? Status{} : Status{StatusCode::numerical_failure,kTransportNumerical};

@@ -16,12 +16,19 @@ bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
   const bool film=yyjson_obj_get(o,"evaporation")!=nullptr;
   const auto phase=c.mechanism.phase_view();
   if(!only_keys(o,{"liquid_file","liquid_fingerprint","maximum_local_parcels",
-        "seed","injectors","max_cfl","evaporation","maximum_substep_s",
-        "minimum_substep_s","relative_tolerance"}) || c.phase.empty() || !c.grid.transport ||
+        "seed","injectors","max_cfl","max_exchange_step_s","evaporation","maximum_substep_s",
+        "minimum_substep_s","relative_tolerance","breakup","maximum_local_segments"}) || c.phase.empty() || !c.grid.transport ||
       !phase) return false;
 
   auto& a=c.amr.spray;
   SpraySpec plan;
+  if(yyjson_obj_get(o,"breakup")) {
+    if(!film || string_value(o,"breakup")!="tab" ||
+       !parse_uint32(yyjson_obj_get(o,"maximum_local_segments"),plan.maximum_local_segments))
+      return false;
+    plan.breakup=SprayBreakupModel::tab;
+    a.tab=true;
+  } else if(yyjson_obj_get(o,"maximum_local_segments")) return false;
   if(film) {
     if(string_value(o,"evaporation")!="abramzon_sirignano" ||
        !finite_real(yyjson_obj_get(o,"maximum_substep_s"),plan.maximum_substep_s) ||
@@ -36,10 +43,14 @@ bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
      !yyjson_is_uint(seed) || !parse_injectors(yyjson_obj_get(o,"injectors"),plan.injectors) ||
      !parse_uint32(yyjson_obj_get(o,"maximum_local_parcels"),plan.maximum_local_parcels) ||
      !finite_real(yyjson_obj_get(o,"max_cfl"),a.cfl) || !(a.cfl>0.) || a.cfl>.5) return false;
+  if(auto* x=yyjson_obj_get(o,"max_exchange_step_s"))
+    if(!film || !finite_real(x,a.max_exchange_step_s) || !(a.max_exchange_step_s>0.)) return false;
   plan.seed=yyjson_get_uint(seed);
   plan.liquid_file=std::filesystem::path(*file);
   plan.liquid_fingerprint=yyjson_get_uint(fingerprint);
   if(!valid_spray_spec(plan)) return false;
+  // The hierarchy uses its own point injection and patch counters.
+  for (const auto& j : plan.injectors) if (j.ring || j.number_distribution) return false;
   const auto path=dir/plan.liquid_file;
   if(!std::filesystem::is_regular_file(std::filesystem::symlink_status(path))) return false;
   const auto result=load_liquid_asset(path,plan.liquid_fingerprint,*phase.identity,
@@ -49,6 +60,7 @@ bool from_asset(yyjson_val* o,GasCase& c,const std::filesystem::path& dir) {
   const auto& pack=liquid.pack;
   const auto& sat=pack.saturation_pressure;
   if(!pack.phase_heat || pack.density_kg_per_m3.kind!=TemperatureCorrelationKind::constant ||
+     pack.cp_j_per_kg_k.kind!=TemperatureCorrelationKind::constant ||
      pack.surface_tension_n_per_m.kind!=TemperatureCorrelationKind::constant ||
      pack.viscosity_pa_s.kind!=TemperatureCorrelationKind::constant ||
      sat.kind!=SaturationPressureCorrelationKind::clausius_clapeyron ||

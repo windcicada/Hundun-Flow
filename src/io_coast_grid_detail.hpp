@@ -82,6 +82,10 @@ void scan_coast_z(const std::filesystem::path&,const CoastGrid&,
                   const std::array<float*,3>& center,int* flag);
 
 struct CoastBlock;
+// Use the native FP32 centre, boundary and overlap order for the fluid
+// mask. This stage neither builds pressure coefficients nor advances gas.
+void classify_coast_grid(CoastBlock&,const CoastDecomp&,const CoastGrid&,
+                         const std::filesystem::path& surface);
 void mesh_coast_grid(CoastBlock&,const CoastDecomp&,const CoastGrid&,
                      const std::filesystem::path& surface);
 

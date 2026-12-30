@@ -59,7 +59,8 @@ struct PartitionTrial {
     if (c.spray) {
       auto& s=*c.spray;
       const double start=cpu ? CoastCpu::now() : 0.;
-      if (!advance_spray(a,s.grid,s.layout,s.injection,s.state,*s.gas,s.pressure,s.exchange,*s.stream))
+      if (!advance_spray(a,s.grid,s.layout,s.injection,s.state,*s.gas,s.pressure,s.exchange,*s.stream,
+                         trace && a.acoustic && !s.injection.prefix))
         return fail(10519U);
       if (a.radiation_outlet) a.vapor_rate=s.exchange.delivered[0];
       if (cpu) cpu->spray.record(start);
@@ -81,21 +82,29 @@ struct PartitionTrial {
   bool solve_material() {
     if (cpu) tick=CoastCpu::now();
     auto* rows=cpu ? &log.rows : nullptr;
+    const bool audit=trace && !a.device && a.acoustic && (a.conservative_pdf || c.spray);
     const bool valid=c.spray
-        ? advance_kerosene(a,*c.spray->gas,c.spray->state,work,rows,cpu)
-        : advance_reacting(a,model,work,rows,cpu);
+        ? advance_kerosene(a,*c.spray->gas,c.spray->state,work,rows,cpu,audit)
+        : advance_reacting(a,model,work,rows,cpu,audit);
     if (!valid) {
       if (!a.rank || work.status)
         std::fprintf(stderr,"COAST rank=%d pdf=%lld/%lld active=%lld vode=%d defect=%.9g\n",
                     a.rank,work.solves,work.iterations,work.active,work.status,work.defect);
       return fail(10515U);
     }
-    if(trace && a.conservative_pdf) {
-      std::array<double,2> heat{};
-      if(MPI_Reduce(work.inlet_heat.data(),heat.data(),2,MPI_DOUBLE,MPI_SUM,0,a.comm)!=MPI_SUCCESS)
+    if(audit) {
+      using T=PdfPower;
+      std::array<double,T::count> heat{};
+      if(MPI_Reduce(work.heat.value.data(),heat.data(),T::count,MPI_DOUBLE,MPI_SUM,0,a.comm)!=MPI_SUCCESS)
         return fail(10515U);
-      if(!a.rank)std::printf("INLET_POWER normal_diffusion_W=%.17g interpolation_W=%.17g\n",
-                             heat[0],heat[1]);
+      if(!a.rank) {
+        std::printf("INLET_POWER normal_diffusion_W=%.17g interpolation_W=%.17g\n",
+                    heat[T::normal],heat[T::interpolation]);
+        std::printf("AUXILIARY_H start_J=%.17g transported_J=%.17g inlet_W=%.17g outlet_W=%.17g "
+                    "immersed_W=%.17g spray_W=%.17g density_W=%.17g equation_W=%.17g absolute_W=%.17g\n",
+                    heat[T::start],heat[T::transported],heat[T::inlet],heat[T::outlet],
+                    heat[T::immersed],heat[T::spray],heat[T::density],heat[T::equation],heat[T::absolute]);
+      }
     }
     motion=MPI_Wtime();
     if (cpu) {

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "bc_inlet_rows_detail.hpp"
 #include "mesh_amrex_detail.hpp"
 #include "io_output_detail.hpp"
+#ifndef AMREX_USE_GPU
+#include "flow_pressure_stage_detail.hpp"
+#endif
 
 #include <AMReX.H>
 #include <AMReX_ParallelDescriptor.H>
@@ -12,22 +16,34 @@
 
 namespace hundun::detail {
 namespace {
-// The hierarchy has no cut-solid or wall-profile budget. Characteristic
-// patches share the same open-face viscous condition as the host plane.
+// A binary base-grid marker is inherited by every child. Only the
+// resolved, stationary wall has a hierarchy flux budget.
 bool supported_surface(const GasCase& c) {
   if(!c.grid.surface_budget) return true;
 #ifdef AMREX_USE_GPU
   return false;
 #else
-  if(c.patches.empty() || !c.solids.empty() || c.control.scheme!=GasScheme::muscl ||
+  const bool marked=!c.fluid_marker.empty();
+  if(marked && (c.solids.size()!=1 || !c.grid.transport ||
+                 c.amr.thermal_moment || c.amr.pdf.fields ||
+                 (c.amr.spray.vapor>=0 && (!c.amr.spray.film || !c.amr.subcells.mixed.empty())))) return false;
+  if((!marked && (c.patches.empty() || !c.solids.empty())) || c.control.scheme!=GasScheme::muscl ||
      c.amr.orifice.last || c.amr.kapila || !c.areas.empty()) return false;
   for(bool profile:c.grid.wall_profiles) if(profile) return false;
   for(const auto& p:c.patches) {
-    if((p.port.kind!=GasPortKind::characteristic && p.port.kind!=GasPortKind::mass_flux_inlet) ||
-       c.grid.ports[p.side].kind!=p.port.kind)
-      return false;
+    const auto& host=c.grid.ports[p.side];
+    if(host.kind==GasPortKind::no_slip) {
+      if(p.port.kind!=GasPortKind::mass_flux_inlet || host.wall_temperature ||
+         c.amr.thermal_moment || c.amr.pdf.fields ||
+         (c.amr.spray.vapor>=0 && !c.amr.spray.film)) return false;
+    } else if((p.port.kind!=GasPortKind::characteristic && p.port.kind!=GasPortKind::mass_flux_inlet) ||
+              host.kind!=p.port.kind) return false;
     for(const auto& q:c.patches) {
       if(&q==&p) break;
+      if(q.side==p.side && (!q.rows.empty() || !p.rows.empty())) {
+        if(!disjoint_inlet_rows(q.rows,p.rows)) return false;
+        continue;
+      }
       if(q.side==p.side && q.lower.x<p.upper.x && q.upper.x>p.lower.x &&
          q.lower.y<p.upper.y && q.upper.y>p.lower.y &&
          q.lower.z<p.upper.z && q.upper.z>p.lower.z) return false;
@@ -53,9 +69,9 @@ ax::Geometry geometry(const GasCase& c) {
 }
 ax::AmrInfo options(const GasCase& c) {
   ax::AmrInfo info;
-  info.max_level=(c.amr.refine || c.amr.interval)?1:0;
+  info.max_level=c.amr.refined()?1:0;
   const auto n=c.mesh.exact_cells;
-  info.ref_ratio={ax::IntVect(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1)};
+  info.ref_ratio={ax::IntVect(c.amr.ratio(n.x),c.amr.ratio(n.y),c.amr.ratio(n.z))};
   info.max_grid_size={ax::IntVect(c.amr.block)};
   info.blocking_factor={ax::IntVect(1)};
   info.refine_grid_layout=false;
@@ -85,14 +101,16 @@ GasHierarchy::GasHierarchy(GasRun& r)
 #ifdef AMREX_USE_GPU
   bind_device();
 #else
+  face_pressure=!input.fluid_marker.empty();
+  for(const auto& p:input.patches) if(input.grid.ports[p.side].kind==GasPortKind::no_slip) {
+    perforated[p.side]=true;
+    face_pressure=true;
+  }
+  if(run.trace) for(const auto& p:input.patches)
+    if(p.swirl) {torque.resize(input.patches.size());break;}
   if(input.amr.pdf.fields) {
-    pdf.signs.resize(3*input.amr.pdf.fields);
-    pdf.increment.resize(columns-width);
-    pdf.offset.resize(input.amr.pdf.fields*(width-4));
-    pdf.sample.resize(2*(width-5));
-    pdf.omega.resize(width-4);
-    pdf.rates.resize(input.amr.pdf.fields);
-    pdf.mean.resize(width-4);
+    pdf.allocate(input.amr.pdf,width);
+    if(input.amr.hybrid) opposite.resize(pdf.increment.size());
   }
 #endif
 }
@@ -109,9 +127,17 @@ Status GasHierarchy::start() {
   if(input.amr.region_seed) {
     const auto status=initial_regions(fine);
     if(!status) return status;
-  } else if(input.amr.refine) {
-    const auto lo=input.amr.lower,hi=input.amr.upper;
-    fine=ax::BoxArray(ax::Box({lo.x,lo.y,lo.z},{hi.x-1,hi.y-1,hi.z-1}));
+  } else if(!input.amr.subcells.mixed.empty()) {
+    const auto status=geometry_layout(fine);
+    if(!status) return status;
+  } else if(!input.amr.fine.empty()) {
+    ax::Vector<ax::Box> boxes;
+    for(const auto& box:input.amr.fine) {
+      const auto lo=box.lower,hi=box.upper;
+      boxes.emplace_back(ax::IntVect(lo.x,lo.y,lo.z),ax::IntVect(hi.x-1,hi.y-1,hi.z-1));
+    }
+    fine=ax::BoxArray(boxes.data(),int(boxes.size()));
+    if(boxes.size()>1) fine.removeOverlap();
     fine.maxSize(ax::IntVect(input.amr.block)/refRatio(0));
     fine.refine(refRatio(0));
   }
@@ -138,7 +164,7 @@ Status GasHierarchy::start() {
     std::printf("GAS mesh=amrex dimensions=3 blocks=%ld ranks=%d fields=%d halo=%d\n",
                 long(ba.size()),run.size,width,halo);
   if(input.amr.interval) {
-    const auto status=adapt(0,0.);
+    const auto status=adapt(0,0.,true);
     if(!status) return status;
   }
 #ifndef AMREX_USE_GPU
@@ -151,14 +177,20 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
                             const ax::DistributionMapping& dm) {
   // A lone moment column can also hold the first auxiliary face flux.
   const int extra=input.amr.thermal_moment?
-    thermal_flux_slots+remap_begin()-columns+(input.grid.transport?width-5:0):0;
+    thermal_flux_slots+remap_begin()-columns+(input.grid.transport?width-5:0):
+      int(face_pressure); // inviscid wall pressure on the same accepted face
   level.define(ba,dm,Geom(lev),columns,halo,extra);
   if(input.grid.reaction) level.reacted.define(ba,dm,columns,halo);
 #ifndef AMREX_USE_GPU
+  if(input.reaction.pasr() && input.transport.les()) level.mixing.define(ba,dm,2,0);
+  if(input.amr.pressure) {
+    level.projection.define(ba,dm,columns+extra);
+    if(lev) level.projection.parents.define(ax::coarsen(ba,refRatio(0)),dm,LevelProjection::acceleration,1);
+  }
   if(input.amr.orifice.last) {
     level.plate.define(input.amr,lev,Geom(lev));
     level.force.define(ba,dm,3,0);
-    if(input.amr.refine) level.partial.define(ba,dm,width,0);
+    if(!input.amr.fine.empty()) level.partial.define(ba,dm,width,0);
   } else if(!input.areas.empty()) {
     level.force.define(ba,dm,1,0);
   }
@@ -169,7 +201,7 @@ void GasHierarchy::allocate(GasLevel& level,int lev,const ax::BoxArray& ba,
     level.products.define(ba,dm,2,1);
     level.coefficient.define(ba,dm,1,0);
   }
-  if(lev && (input.grid.transport || input.control.scheme==GasScheme::teno)) {
+  if(lev && (input.amr.pressure || input.grid.transport || input.control.scheme==GasScheme::teno)) {
     const auto& geom=Geom(lev);
     level.support.define(ba,dm,1,halo);
     // Valid cell or same-level image = 1, missing fine neighbor = 0,
@@ -239,11 +271,13 @@ double GasHierarchy::rate(int lev,unsigned s) {
   const auto h=spacing(Geom(lev));
   const GasDuct duct{input.areas.empty()?nullptr:input.areas.data(),h.x};
   const auto dims=tuple(Geom(lev).Domain().size());
+  limits[lev].advection_diffusion=0.;
   const std::size_t ns=width-5;
   double maximum{};
   for(ax::MFIter m(a);m.isValid();++m) {
     const auto data=a.const_array(m);
     for(ax::BoxIterator it(m.validbox());it.ok();++it) {
+      if(!input.fluid_marker.empty() && solid(lev,it())) continue;
       if(input.amr.kapila) {
         StreamState phase{};
         GasFace q{};
@@ -265,6 +299,9 @@ double GasHierarchy::rate(int lev,unsigned s) {
       if(!input.gas.recover(state,q)) maximum=std::numeric_limits<double>::infinity();
       else {
         const double wave=gas_rate(dims,size,q.primitive.velocity,q.sound_speed);
+        if(input.pressure_window().staged_waves())
+          limits[lev].advection_diffusion=std::max(limits[lev].advection_diffusion,
+                                                gas_rate(dims,size,q.primitive.velocity,0.));
         maximum=std::max(maximum,duct.area?duct.rate(it()[0],wave):wave);
       }
     }
@@ -282,9 +319,12 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
   const auto& control=input.control;
   auto& step=run.step;
   auto ports=std::move(step.ports);
+  auto port_rates=std::move(step.port_exchange);
   step={};
   step.ports=std::move(ports);
   step.ports.resize(input.grid.port_count);
+  step.port_exchange=std::move(port_rates);
+  step.port_exchange.resize(input.grid.port_count,width-5);
   step.boundary_change.resize(width);
   const bool reacting=input.grid.reaction;
   if(reacting) step.production.resize(width-5);
@@ -296,14 +336,50 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     profile.reduce=collective_seconds;
     profile.regrid=regrid_seconds;
   }
-  const double first=ceiling(0,control.time_s);
+  double first=ceiling(0,control.time_s);
   if(input.amr.profile) {
     profile.count=finestLevel()+1;
     profile.cap=cap;
     profile.candidate=control.cfl/first;
   }
   double dt=std::min(cap,control.cfl/first);
+  const double period=input.amr.period_s;
 #ifndef AMREX_USE_GPU
+  const bool coupled_ports=input.amr.pressure && input.pressure_window().staged_waves();
+  if(!coupled_ports && !static_planes(0)) return {StatusCode::numerical_failure,857U};
+  if(input.amr.pressure && control.resolve_frequency_hz>0.) {
+    const auto window=input.pressure_window();
+    double transport{};
+    if(window.staged_waves()) {
+      transport=limits[0].advection_diffusion;
+      if(finestLevel()) transport=std::max(transport,limits[1].advection_diffusion);
+      if(!opening_bound(first,transport,PressurePass::estimate)) return {StatusCode::rejected_step,896U};
+    }
+    const double wave=window.wave_step(control.cfl,first);
+    const double candidate=window.step(wave,transport,control.cfl);
+    dt=std::min(cap,candidate);
+    profile.pressure_bound=dt==cap?"cap":dt==window.interval()?"frequency":
+                   dt==wave?(window.staged_waves()?"stage_wave":"wave_diffusion"):"transport";
+    if(input.amr.profile) profile.candidate=candidate;
+    if(run.trace && !run.rank && window.hybrid)
+      std::printf("AMR pressure_limit step=%llu full_s_inv=%.17g full_wave_s=%.17g "
+                  "period_limit_s=%.17g initial_s=%.17g by=%s\n",
+                  static_cast<unsigned long long>(index),first,wave,window.interval(),dt,profile.pressure_bound);
+    else if(run.trace && !run.rank)
+      std::printf("AMR pressure_limit step=%llu full_s_inv=%.17g transport_s_inv=%.17g "
+                  "stage_wave_s=%.17g period_limit_s=%.17g initial_s=%.17g by=%s\n",
+                  static_cast<unsigned long long>(index),first,transport,wave,window.interval(),
+                  dt,profile.pressure_bound);
+  }
+  if(period>0.) {
+    if(!tags.valid(period,control.time_s)) return {StatusCode::invalid_case,893U};
+    const auto proposed=dt;
+    dt=tags.limit(period,control.time_s,proposed);
+    profile.regrid_limit=dt<proposed;
+    if(run.trace && !run.rank)
+      std::printf("AMR regrid_limit step=%llu target_s=%.17g proposed_s=%.17g trial_s=%.17g elapsed=%u\n",
+                  static_cast<unsigned long long>(index),tags.next(period),proposed,dt,tags.elapsed);
+  }
   if(input.amr.pdf.fields && !pdf_draw(index)) return {StatusCode::invalid_case,893U};
   int section=-1;
   if(run.trace && input.areas.empty() && !input.amr.orifice.last && input.amr.spray.vapor<0) {
@@ -319,25 +395,32 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
     ++attempts;
     std::fill(step.boundary_change.begin(),step.boundary_change.end(),0.);
     std::fill(step.ports.begin(),step.ports.end(),PortFlow{});
+    step.port_exchange.clear();
+    step.surfaces.fill(0.);
     step.peak_cfl=dt*first;
     if(correction) correction->setVal(0.);
     bool ok=true;
     step.wall_tails=0;
     step.wall_impulse_x=0.;
 #ifndef AMREX_USE_GPU
+    for(auto& zone:input.transport.internal.zones) zone.heat_w=0.;
     double crossed{};
+    std::fill(torque.begin(),torque.end(),0.);
     plate_change={};
     transport[0]=transport[1]={};
     counts[0]=counts[1]={};
     if(reacting) {
       step.reaction={};
       std::fill(step.production.begin(),step.production.end(),0.);
-      ok=chemistry(.5*dt,true);
+      ok=chemistry(.5*dt,true,control.time_s);
       if(!ok) ++step.rejected_first;
     }
 #endif
     const auto transport_start=input.amr.profile?MPI_Wtime():0.;
-    for(unsigned s=0;s<3 && ok;++s) {
+#ifndef AMREX_USE_GPU
+    if(ok && input.amr.pressure) ok=pressure_transport(dt,section,crossed);
+#endif
+    for(unsigned s=0;s<3 && ok && !input.amr.pressure;++s) {
       const auto clock=gas_stage(s,control.time_s,dt);
       // A later stage (including the derivative filter) may have reused
       // fine.parents. Refill from the accepted base on a transport retry.
@@ -393,15 +476,26 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       const auto old=inventory();
       for(int k=0;k<width;++k) after_sync[k]-=old[k]+step.boundary_change[k];
     }
+    // Recover the unresolved reserve only on realizable samples. A
+    // deterministic deposit updates all four fields by the same amount.
+    const bool coupled=input.amr.spray.vapor>=0 && input.amr.thermal_moment;
+    if(ok && coupled) ok=pdf_realize();
     if(ok && input.amr.spray.vapor>=0) ok=spray_trial(dt,index);
     if(ok && input.amr.pdf.fields) {
       const auto before=input.amr.profile?MPI_Wtime():0.;
-      ok=pdf_finish(dt);
+      if(!coupled) ok=pdf_realize();
+      if(ok) ok=pdf_finish(dt);
       if(input.amr.profile) profile.mixing+=MPI_Wtime()-before;
     }
     if(ok && reacting) {
-      ok=chemistry(.5*dt,false);
+      ok=chemistry(.5*dt,false,control.time_s+dt);
+      if(ok && input.amr.pressure && input.pressure_window().staged_waves())
+        ok=pressure_endpoint(dt,control.time_s+dt);
       if(!ok) ++step.rejected_second;
+    }
+    if(ok && !(coupled_ports && reacting) && !static_planes(3)) {
+      ++step.rejected_open_end;
+      ok=false;
     }
     for(int lev=0;lev<=finestLevel();++lev) levels[lev].after_reaction=false;
 #endif
@@ -423,14 +517,20 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       const double fine=finestLevel()?boxArray(1).numPts():0.;
       const double occupied=finestLevel()?fine*all/Geom(1).Domain().numPts():0.;
       [[maybe_unused]] const auto previous_layout=revision;
-      const auto status=adapt(index,control.time_s+dt);
+      auto schedule=tags;
+      const auto gap=input.amr.interval;
+      const bool check=period>0.?schedule.accept(period,gap,control.time_s+dt):
+                              (gap && index%gap==0);
+      const auto status=adapt(index,control.time_s+dt,check);
       if(!status) {
         // The previous layout is still installed, including its accepted gas.
         for(int lev=0;lev<=finestLevel();++lev)
           std::swap(levels[lev].state,levels[lev].work[0]);
         return status;
       }
+      tags=schedule;
 #ifndef AMREX_USE_GPU
+      if(!torque.empty()) report_swirl(index);
       if(reacting) assign_reactors(previous_layout!=revision);
       if(input.amr.spray.vapor>=0) std::swap(spray,flight);
       if(input.amr.pdf.coast) input.amr.pdf.stream=pdf.next;
@@ -467,7 +567,7 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
   const auto& c=run.input;
   if((c.control.scheme!=GasScheme::muscl && c.control.scheme!=GasScheme::teno) || c.control.acoustic ||
      !supported_surface(c) || c.channel.mapped || !c.velocity_file.empty() ||
-     (!c.areas.empty() && (c.amr.refine || c.amr.interval || c.grid.reaction ||
+     (!c.areas.empty() && (c.amr.refined() || c.grid.reaction ||
                            c.grid.transport || c.mesh.exact_cells.x<2)) ||
      !c.mesh.axes_file.empty()) {
     if(!run.rank) std::fprintf(stderr,"Unsupported AMReX geometry, model or continuation\n");
@@ -492,6 +592,7 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
   run.hierarchy.reset(new GasHierarchy(run),
      [runtime](GasHierarchy* grid){delete grid;ax::Finalize(runtime);});
 #ifndef AMREX_USE_GPU
+  if(!run.hierarchy->prepare_wall_zones()) return {StatusCode::invalid_case,880U};
   if(!run.hierarchy->prepare_thermal()) return {StatusCode::invalid_case,895U};
 #endif
   if(!opts.restart_directory.empty()) {
@@ -505,23 +606,26 @@ Status initialize_amrex(GasRun& run,const ApplicationRunOptions& opts,Applicatio
     const char* device="cpu";
 #endif
     const auto& plan=c.amr;
-    if(plan.interval && plan.keep_fine)
+    if(!plan.subcells.mixed.empty())
+      std::printf("GAS mixed_parents=%zu ratio=%d protect_walls=%d\n",
+                  plan.subcells.mixed.size(),plan.subcells.ratio,int(plan.protect_walls));
+    if(plan.interval) for(const auto& box:plan.fine) if(box.keep)
       std::printf("GAS fine_keep lower=%d,%d,%d upper=%d,%d,%d\n",
-                  plan.lower.x,plan.lower.y,plan.lower.z,plan.upper.x,plan.upper.y,plan.upper.z);
-    std::printf("GAS backend=amrex device=%s levels=%d regrid_interval=%u integrator=ssprk3 "
+                  box.lower.x,box.lower.y,box.lower.z,box.upper.x,box.upper.y,box.upper.z);
+    std::printf("GAS backend=amrex device=%s levels=%d regrid_interval=%u integrator=%s "
                 "scheme=%s flux=%s wall=%s closure=%s thermal=%s species=%zu "
                 "chemistry=%s transport=%s pdf=%s fields=%d spray=%s geometry=%s\n",
-                device,run.hierarchy->finestLevel()+1,plan.interval,
+                device,run.hierarchy->finestLevel()+1,plan.interval,plan.pressure?"gkc":"ssprk3",
                 c.control.scheme==GasScheme::teno?"teno":"muscl",
-                c.control.all_speed?"all_speed":"hllc",
+                plan.hybrid?"hybrid":plan.pressure?"projection":c.control.all_speed?"all_speed":"hllc",
                 c.control.wall_flux==GasWallFlux::thermal?"thermal":
                 c.control.wall_flux==GasWallFlux::riemann?"riemann":"mirror",
                 c.names.back().c_str(),plan.kapila?"kapila":plan.thermal_moment?"thermal_moment":"single",
                 c.names.size(),
-                c.grid.reaction?"constant_volume":"off",c.grid.transport?"on":"off",
+                c.reaction.pasr()?"pasr_algebraic_v1":c.grid.reaction?"constant_volume":"off",c.grid.transport?"on":"off",
                 !plan.pdf.fields?"off":plan.pdf.root?"reactant_root_v1":"iem",plan.pdf.fields,
                 plan.spray.vapor>=0?"on":"off",plan.orifice.last?"orifice":
-                c.areas.empty()?"cartesian":"duct");
+                !c.fluid_marker.empty()?"marker":c.areas.empty()?"cartesian":"duct");
   }
   return status;
 }

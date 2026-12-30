@@ -98,6 +98,13 @@ void GasHierarchy::accumulate(int lev,GasStage clock) {
 }
 
 #ifndef AMREX_USE_GPU
+void GasHierarchy::match_fluxes() {
+  const auto start=MPI_Wtime();
+  for(int d=0;d<3;++d) if(Geom(0).Domain().length(d)>1)
+    ax::average_down_faces(levels[1].flux[d],levels[0].flux[d],refRatio(0),Geom(0));
+  sync_seconds+=MPI_Wtime()-start;
+}
+
 // A coarse predictor can spend a trace reactant on adjacent faces before
 // an end-of-step register takes it back. Use the same area flux on both
 // levels at every stage. The two-stream model also needs the matching
@@ -111,10 +118,7 @@ bool GasHierarchy::coupled_stage(unsigned s,GasStage clock) {
       levels[lev].bad.setVal(pass?1:0);
       if(!faces(lev,s,pass!=0,clock)) return false;
     }
-    const auto start=MPI_Wtime();
-    for(int d=0;d<3;++d) if(Geom(0).Domain().length(d)>1)
-      ax::average_down_faces(levels[1].flux[d],levels[0].flux[d],refRatio(0),Geom(0));
-    sync_seconds+=MPI_Wtime()-start;
+    match_fluxes();
     bool blocked=false;
     if(update(0,s,clock,blocked) && update(1,s,clock,blocked)) break;
     if(pass) return false;

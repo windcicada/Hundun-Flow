@@ -2,6 +2,7 @@
 #pragma once
 #include "spray.hpp"
 #include "spray_parcel_detail.hpp"
+#include "spray_exchange_batch_detail.hpp"
 #include "evap_heat_detail.hpp"
 #include <filesystem>
 #include <memory>
@@ -12,7 +13,7 @@
 
 struct yyjson_val;
 namespace hundun { struct SpraySpec; }
-namespace hundun::spray::detail { struct LiquidAsset; }
+namespace hundun::spray::detail { struct LiquidAsset; class ParcelEventGeometryProvider; }
 
 namespace hundun::detail {
 struct GasCase;
@@ -29,6 +30,7 @@ struct GasSpray {
   int vapor{-1};
   double density{},heat_capacity{},tension{},viscosity{};
   double temperature{},latent{},saturation{},enthalpy{},cfl{};
+  double max_exchange_step_s{};
   std::uint64_t seed{};
   bool tab{};
   std::vector<GasDrop> initial;
@@ -55,14 +57,19 @@ struct GasSpray {
   GasDrop inject(std::uint64_t step,int ordinal,double dt) const;
 };
 struct DropResult {
-  GasDrop active[2];
-  int count{};
-  DropBalance gas{};
+  // Capacity is retained across all origins of a trial.
+  std::vector<GasDrop> active;
+  const spray::detail::ParcelEventGeometryProvider* geometry{};
+  DropBalance gas{},escaped{},wall{}; // wall impulse is into the liquid
+  std::size_t departed{};
   double reach[3]{};
+  // These accumulate over one trial, and are discarded on retry.
+  std::size_t segments{}, evaporated{};
+  portable::BreakupEnergyLedger conversion{};
 };
 void bind_cell_film(GasCase&, const SpraySpec&, const spray::detail::LiquidAsset&);
 bool advance_cell_film(FilmCell&,const GasCase&,const GasDrop&,const GasRecovery&,
-                       double dt,std::uint64_t step,DropResult&) noexcept;
+                       double dt,std::uint64_t step,DropResult&);
 bool read_spray(yyjson_val*,GasCase&,const std::filesystem::path&);
 bool advance_drop(GasCase&,const GasDrop&,const GasConserved&,const GasRecovery&,
                   double dt,std::uint64_t step,std::vector<double>& pure,DropResult&);

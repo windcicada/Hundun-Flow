@@ -151,9 +151,12 @@ void write_patch_inlets(WireWriter& writer, const PatchInletsSpec& value, bool p
   for (const PatchInletSpec& patch : value.patches) {
     writer.i32(patch.label);
     writer.byte(patch.face);
-    writer.byte(patch.immersed ? 1U : 0U);
+    writer.byte(patch.immersed ? 1U : patch.rows.empty() ? 0U : 2U);
     write_boundary(writer, patch.boundary);
-    if (value.windows()) for (auto n : patch.window) writer.i32(n);
+    if (!patch.rows.empty()) {
+      writer.u32(static_cast<std::uint32_t>(patch.rows.size()));
+      for (const auto& row : patch.rows) for(auto edge : row) writer.i32(edge);
+    } else if (value.windows()) for (auto n : patch.window) writer.i32(n);
     if (profiled) {
       writer.byte(patch.swirl ? 1U : 0U);
       if (patch.swirl) {
@@ -253,6 +256,14 @@ Status serialize_model(const ValidatedModel& model,
         model.immersed_boundary->marker_file.has_value();
     const bool has_stl = model.immersed_boundary && !model.immersed_boundary->stl_file.empty();
     const bool mirror = model.immersed_boundary && model.immersed_boundary->mirror_wall_pressure;
+    const bool heated = model.immersed_boundary && model.immersed_boundary->wall_zones;
+    if (heated) {
+      fs::path path;
+      const auto& w = *model.immersed_boundary->wall_zones;
+      if (!mirror || !detail::resolved_gas_heat(model) || !w.bytes ||
+          w.bytes > detail::kMaxReferencedFileBytes || !w.fingerprint ||
+          !valid_direct_name(w.path.generic_string(), ".d", path)) return invalid_case(detail_wire);
+    }
     if (mirror && (has_stl || !marker_geometry || model.time.scheme != TimeScheme::cn_be))
       return invalid_case(detail_wire);
     if (model.immersed_boundary && !has_stl &&
@@ -295,7 +306,7 @@ Status serialize_model(const ValidatedModel& model,
         model.data_files.size() > detail::kMaxReferencedFiles ||
         model.data_files.size() + (model.spray ? 1U : 0U) +
                 (model.has_mechanism_file() ? 1U : 0U) +
-                (marker_geometry ? 1U : 0U) +
+                (marker_geometry ? 1U : 0U) + (heated ? 1U : 0U) +
                 (model.patch_inlets && !model.patch_inlets->windows() ? 1U : 0U) +
                 (has_stl ? 1U : 0U) +
                 (model.mesh.kind == GeometryKind::runtime_axes_v1 ? 2U
@@ -333,7 +344,12 @@ Status serialize_model(const ValidatedModel& model,
         model.solver.pressure.algorithm != LinearAlgorithm::fgmres ||
         model.solver.pressure.mg_correction_scaling !=
             MgCorrectionScaling::residual_minimizing;
+    if (!detail::valid_gas_prandtl(model)) return invalid_case(detail_wire);
     WireWriter writer;
+    if (model.turbulent_prandtl) {
+      writer.byte(kHeatWireVersion);
+      writer.real(*model.turbulent_prandtl);
+    }
     const bool source=model.thermophysics.species.front().source_cp_over_r.has_value();
     for (const auto& item:model.thermophysics.species)
       if (source!=item.source_cp_over_r.has_value()) return invalid_case(detail_wire);
@@ -495,17 +511,29 @@ Status serialize_model(const ValidatedModel& model,
     if (model.spray && !detail::write_spray(writer, *model.spray))
       return invalid_case(detail_wire);
     if (extensions) {
-      writer.byte(marker_geometry ? 1U : 0U);
+      writer.byte(heated ? 2U : marker_geometry ? 1U : 0U);
       if (marker_geometry) {
         writer.text(model.immersed_boundary->marker_file->generic_string());
         writer.u64(model.immersed_boundary->marker_fingerprint);
+        if (heated) {
+          const auto& w = *model.immersed_boundary->wall_zones;
+          if (!writer.text(w.path.generic_string())) return invalid_case(detail_wire);
+          writer.u64(w.bytes);
+          writer.u64(w.fingerprint);
+        }
       }
       if (model.patch_inlets) {
         const auto& inlets = *model.patch_inlets;
         const bool profiled = std::any_of(inlets.patches.begin(), inlets.patches.end(),
             [](const PatchInletSpec& p) { return p.swirl.has_value(); });
-        writer.byte(profiled ? kProfiledInlets : 1U);
+        writer.byte((profiled ? kProfiledInlets : 1U) | (inlets.faces ? kInletFaces : 0U));
         write_patch_inlets(writer, inlets, profiled);
+        if (inlets.faces) {
+          const auto& t=*inlets.faces;
+          if (!writer.text(t.path.generic_string())) return invalid_case(detail_wire);
+          writer.u64(t.bytes);
+          writer.u64(t.fingerprint);
+        }
       } else writer.byte(0U);
     }
     writer.u64(model.fingerprint);

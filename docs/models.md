@@ -1,5 +1,7 @@
 # 模型选择、登记与验证
 
+CPU [同步复合压力](combustor.md#amr-pressure)沿用现有热力学和总能定义，在 [层级压力推进](../src/mesh_amrex_pressure.cpp) 中更新守恒量。[紧致压力行](../src/mesh_amrex_projection.cpp) 用于计算校正量。各级实际通量的方向、压力功与边界账由[共用面循环](../src/mesh_amrex_flux.cpp)负责。该选项不改变机理和物性模型编号。
+
 确定某个模型是否实际运行，先核对输入经解析后的选择，再看建立计算计划时绑定的后端，最后检查求解时的调用和有判别力的数值响应。本页按这条顺序给出当前实现与适用范围。字段单位、时层和收支见[变量表](variables.md)，时间推进和线性求解见[离散与求解流程](schemes.md)。英文[扩展示例](development/extension-guide.md)提供更多单元问题与响应量，当前构建目标以[测试清单](../tests/CMakeLists.txt)为准。
 
 ## 模型身份怎样传到求解器
@@ -13,6 +15,8 @@
 ## 反应、随机场和混合
 
 ### 通用气相反应
+
+使用 `mesh.blocks_file` 的曲面块压力基和密度基共用[定容 PaSR](combustor.md#volume-pasr)。工程输入在 `chemistry` 下写 `model` 和 `c_z`。[反应比例计算](../src/chem_pasr_detail.hpp)复用 `combustion` 的混合时间和比例定义。下表是另一类 `reaction` 输入的规则。
 
 省略 `reaction` 表示无气相反应。配置反应时，`reaction.model` 支持 `finite_rate_mean`、`pasr_algebraic_v1`、`esf_tpdf`。省略模型名或写 `auto` 时采用与 ESF 相同的场数规则。
 
@@ -72,16 +76,28 @@
 
 `mixture_averaged` 通过 [GasPhaseView::sample_diffusion](../src/chem_material.cpp) 以 Pa、K 及质量分数查询 `GasQueryProvider::query_transport`。机理原序和求解器独立组分序只在查询边界转换。查询时用调用者提供的工作区，扩散率单位 m²/s。公共[面通量律](../src/thermo_diffusion_detail.hpp)返回修正前的合计通量，并提供按质量平均速度修正的公式。压力基的 [GasDiffusion](../src/flow_diffusion.cpp)在输运子迭代中计算面流率，分区面两侧统一按从低坐标到高坐标排序。质量通量和为零时，携焓为独立组分通量乘其相对闭合组分的比焓差再求和。压力基使用进入低坐标格的功率，密度基使用沿正法线通过的能量通量。两者符号与面积因子不同。
 
+两端的显热涡扩散使用 [eddy_conductivity](../src/thermo_diffusion_detail.hpp)。输入为定压比热 J/(kg·K)、动力涡黏度 Pa·s 与无量纲湍流普朗特数，输出为导热系数 W/(m·K)。[密度基面通量](../src/discrete_viscous.cpp)用阶段面状态。[压力基的机理气相](../src/thermo_trial.cpp)使用接受状态的分子导热系数，每次刷新独立计算涡导热项，同时更新 λ/cp。初态及恢复时重新生成物性，步内分子基值只占一个无幽灵层的工作场。定 Pr 的历史模型和 ESF 总焓输运保留各自闭合。
+
 压力基组分输运终审以反应前的输运目标和修正后的温压重算。接受态历史使用反应后的状态。新模型应同步核对 [输运目标与终审](../src/flow_cn_step.cpp)、[物性历史](../src/thermo_rates.cpp)、[边界收支](../src/flow_cn_balance.cpp)与[密度基限步](../src/discrete_viscous.cpp)。预条件用的正系数矩阵保留原有标量扩散，物理残差和收支只使用给定面通量。启用混合物平均扩散时，公共对流限制器不假设分子扩散存在正的标量下界。
 
-## 其他五个扩展示例
+## 内壁分区导热
+
+[内部供气](combustor.md#internal-inlets)沿用定质量流量与静温入口。一个区的 kg/s 按气体侧总面积分配。[压力基](../src/bc_patch_inlets_detail.hpp)使用已给定速度的浸入界面状态与零法向压力修正，[密度基](../src/io_supersonic_solid.cpp)由气固面实际朝向选择端口。固定网格气相首版保留两套边界状态算法，供气孔口不计入导热壁面积。
+
+[面温表](../src/io_wall_zones.cpp)以全局流体格和方向为键。[共用壁面接口](../src/bc_solid_detail.hpp)在每个流体面上使用气侧组成和指定壁温取得的分子热导率，热流密度为 `λ(Tw − T)/d`，单位 W/m²，`d` 为实际半格距。两条路径均由流体格所在分区累计热功率，未登记的面绝热。压力基在[消去穿壁扩散后](../src/bc_conduction.cpp)加入能量残差、隐式斜率和相应历史项。密度基在[黏性通量](../src/discrete_viscous.cpp)和接受阶段累计中使用同一面条件。详见[内壁设置](combustor.md#给燃烧室内壁分区定温)。
+
+## 其他扩展示例
 
 | 类别与输入 | 生效位置 | 需要保持的响应与状态 |
 | --- | --- | --- |
-| 喷雾破碎 `spray.breakup=tab` | 旧布尔项 `tab_breakup` 是替代写法，不能与命名项并列。[推进](../src/spray_advance.cpp)经[事件处理](../src/spray_events.cpp)、[TAB 判据](../src/spray_step.cpp)调用[子液滴生成](../src/breakup_parcel.cpp) | 运行摘要查 `breakup`。检查子液滴动量、表面能和形变能。[迁移](../src/spray_migration.cpp)与[恢复](../src/spray_history_detail.hpp)保留母液滴身份、形变、形变率和破碎序号 |
+| 数量粒径分布 `number_cdf_injector_v1` | [数量累计概率和计量](../src/spray_meter_detail.hpp)与[独立粒径地址](../src/spray_meter.cpp)。重数固定，包质量随直径三次方变化。原固定包重的随机地址与历史格式不变。 | [按点回填、拒步、余量、重启](../tests/unit/spray_meter_test.cpp) |
+| 环形喷射 `spray.injectors[].ring` | 两端固定网格共用[点位与初速](../src/spray_ring_detail.hpp)、[所有权](../src/spray_ring_dispatch_detail.hpp)和[单喷嘴计量](../src/spray_parcel.cpp)。省略该项仍从点源或实心锥喷入。 | [几何](../tests/unit/models_spray_ring_test.cpp)、[跨区发射](../tests/mpi/models_spray_ring_feed_test.cpp)、[文件恢复](../tests/integration/combustor_ring.py) |
+| 喷雾破碎 `spray.breakup=tab` | 旧布尔项 `tab_breakup` 是替代写法，不能与命名项并列。[推进](../src/spray_advance.cpp)经[事件处理](../src/spray_events.cpp)、[TAB 判据](../src/spray_step.cpp)调用[子液滴生成](../src/breakup_parcel.cpp) | 运行摘要查 `breakup`。存活液滴用子步中点物性求解形变振子，原步与两个半步对照变形、形变率及首次破碎时刻。共点块仅合并同一包同一次飞行在同一格的相邻交换记录。积分低于最小可分子步仍超差时要求整步回退。检查子液滴动量、表面能和形变能。[迁移](../src/spray_migration.cpp)与[恢复](../src/spray_history_detail.hpp)保留母液滴身份、形变、形变率和破碎序号 |
 | 蒸发 `spray.evaporation=thick_exchange` | 省略时为 `abramzon_sirignano`。[喷雾设置](../src/spray_state.cpp)校验传输数据。[气膜物性](../src/spray_film_bridge.cpp)和液体性质供[厚膜交换](../src/evap_transfer.cpp)使用 | 运行摘要查 `evaporation`。单滴质量、温度随试算更新，气相交换只乘一次液滴代表数。核对蒸气组分质量、动量、绝对焓与液相变化 |
 | 湍流 `turbulence.model=vreman` | [共用登记](../src/turb_model_detail.hpp)与[涡黏性实现](../src/turb_vreman.cpp)用于两条 CPU 路线。[统一入口](combustor.md#选择亚格子模型)还支持 WALE 和 Smagorinsky。Vreman 用速度梯度和三个方向滤波宽度求运动黏度，单位 m²/s。[默认系数](../include/physics.hpp)为 0.07。JSON 中的 `turbulence.coefficient` 仅用于 Smagorinsky | 检查秩一剪切的零黏度和各向异性梯度响应。COAST 的[边界初始化](../src/bc_coast.cpp)给出 `2.5 × cs0²`，按[原例实现](../src/turb_vreman_detail.hpp)刷新动力黏度，须核对密度换算和速度时层 |
 | 离散 `schemes.species=tvd2` | [通用面对流](../src/discrete_diffusion.cpp)及[浸入边界修正](../src/flow_ibm_equations.cpp)。COAST 由[独立开关](../src/discrete_tvd_detail.hpp)选择 | 比较有向面通量、供体界限和散度。流向或模板改变后重建供体选择 |
+| 共点分区喷雾 | [物理面与单元供体](../src/spray_block.cpp)，[原生喷雾](../src/spray_state.cpp)控制注入、TAB 变形、气膜与交换。联合档保留本地流体单元次序。 | [斜通道环形喷嘴](../tests/integration/combustor_block_spray.py)，[迁移与余时](../tests/integration/parcel_cells.cpp)。 |
+| 共点分区 `solver=pressure` | [分区压力增量](../src/flow_block_pressure.cpp)使用[外态声学匹配](../src/bc_block_wave_detail.hpp)，调用[共享面响应](../src/flow_block_face_detail.hpp)和[湿格 BiCGStab](../src/linsys_block_detail.hpp)。与分区密度基共用总能、组分、扩散、LES、定容半步、端口和按体积计量的输出。 | [非零压力行](../tests/integration/block_pressure.cpp)、[斜射与回流](../tests/integration/combustor_block_pressure.py)。 |
 | 线性求解 `solver.pressure_linear.algorithm=bicgstab` | [压力调用](../src/flow_piso.cpp)进入[BiCGStab](../src/linsys_bicgstab.cpp)。[CN/BE](../src/flow_cn_pressure.cpp)另有直接调用。COAST 另用[输运解法](../src/linsys_bicgstab_detail.hpp)及[压力解法](../src/flow_projection_detail.hpp) | 查实际 `pressure_algorithm_used` 和终止原因，用原方程独立计算残差。预条件器与算法分开检查。矩阵数值改变时重建分解 |
 
 ## 改动后的检查
@@ -137,7 +153,11 @@ CPU 的 `supersonic.json` 可在 `amr` 内增加 `"pdf":{"fields":4,"model":"iem
 
 ## 同一气膜的两种气相耦合
 
-[通用喷射器](combustor.md#单组分液体和喷射器)按机理名称、液体参考焓、质量流量和完整液滴包计数建立初态。两类固定网格都由 `ProductParcelAdvance` 提供轨迹和载气插值。新增碰壁响应或液膜传递模型时只修改共用事件和气膜服务。密度基[相间交换](../src/supersonic_drops.cpp)按气相守恒量回填，压力基按源项回填。AMR 由 [FilmCell](../src/spray_cell.cpp) 绑定最细出发格的压力、比焓、速度和机理序质量分数。两者共用 [FilmEnvironmentBridge](../src/spray_film_bridge.cpp)、[FixedAsParcelIntervalProvider](../src/spray_events.cpp) 和 `integrate_parcel_events`。增添传递闭合时，应在气膜及液滴积分层实现，并为两端分别校验热力学约束、载气采样和能量回写。密度基液滴总能差含热化学焓和动能，不能再扣一次汽化潜热。原生网格的检查点和边界离散仍由各方法保存。通用入口只支持单组分、无破碎喷雾。
+[物理来源登记](../src/io_mixture.cpp)在准备原生算例前收集背景入口、窗口及液体蒸发对应的可燃物种。蒸气按[机理物种名和需氧量](../src/io_spray_input.cpp)核对。[压力基](../src/io_pressure_case.cpp)保留入口绑定，另外声明未由气体流股覆盖的可燃蒸气。[气相组分收支](../tools/combustor_balance.py)从实际组分净反应量统计消耗，同名同物种只求和一次。气膜传质与化学增量分列。
+
+[通用喷射器](combustor.md#单组分液体和喷射器)按机理名称、液体参考焓、质量流量和完整液滴包计数建立初态。两类固定网格都由 `ProductParcelAdvance` 提供轨迹和载气插值。新增碰壁响应或液膜传递模型时只修改共用事件和气膜服务。密度基[相间交换](../src/supersonic_drops.cpp)按气相守恒量回填，压力基按源项回填。AMR 由 [FilmCell](../src/spray_cell.cpp) 绑定最细出发格的压力、比焓、速度和机理序质量分数。两者共用 [FilmEnvironmentBridge](../src/spray_film_bridge.cpp)、[FixedAsParcelIntervalProvider](../src/spray_events.cpp) 和 `integrate_parcel_events`。增添传递闭合时，应在气膜及液滴积分层实现，并为两端分别校验热力学约束、载气采样和能量回写。密度基液滴总能差含热化学焓和动能，不能再扣一次汽化潜热。原生网格的检查点和边界离散仍由各方法保存。直角固定网格通用入口的单组分喷雾保留原支持范围。共点分区两端还可显式选用 TAB，均在[同一处](../src/supersonic_drops.cpp)向气体守恒量回填。
+
+共点分区与直角层级使用[同一储能函数](../src/spray_work_detail.hpp)。对于半径 $r$、重数 $N$、表面张力 $σ$、液相密度 $ρ_l$ 和 TAB 形变 $y$，球面能为 $4πNσr^2$，形变能为 $(2π/3)Nρ_l r^5[(dy/dt)^2+8σy^2/(ρ_l r^3)]$。共点分区只将同一单元连续飞行段的两项储能差纳入机械能交换。蒸气焓和传热仍按液滴焓差校核。即时破碎沿用形变、表面及平动动能转换约束。原生恢复按真实液滴状态重建这两项储能。
 
 ## 直角层级上的单组分点喷雾
 

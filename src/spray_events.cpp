@@ -326,6 +326,21 @@ void outlet_inventory(const SprayParcelState &state, double enthalpy,
       .5 * inventory.mass_kg *
       dot(state.velocity_m_per_s, state.velocity_m_per_s);
 }
+// Used only to sample the coefficients of the deformation ODE. Never
+// deposit this interpolant, or use it to decide a geometric crossing.
+SprayParcelState tab_midpoint(const SprayParcelState& a,const SprayParcelState& b) noexcept {
+  auto m=a;
+  for (unsigned i=0;i<3;++i) {
+    m.position_m[i]=.5*(a.position_m[i]+b.position_m[i]);
+    m.velocity_m_per_s[i]=.5*(a.velocity_m_per_s[i]+b.velocity_m_per_s[i]);
+  }
+  m.droplet_diameter_m=.5*(a.droplet_diameter_m+b.droplet_diameter_m);
+  m.droplet_mass_kg=.5*(a.droplet_mass_kg+b.droplet_mass_kg);
+  m.temperature_k=.5*(a.temperature_k+b.temperature_k);
+  m.age_s=.5*(a.age_s+b.age_s);
+  return m;
+}
+
 ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
   ParcelEventsReport result;
   result.revision = in.revision;
@@ -333,6 +348,7 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
   ParcelAuxiliaryState auxiliary = in.accepted_auxiliary;
   double time = in.elapsed_offset_s,
          step = std::min(in.initial_substep_s, in.duration_s);
+  if (in.resume_step_s > 0.) step = std::min(step, in.resume_step_s);
   const double target_time = in.elapsed_offset_s + in.duration_s;
   auto reject = [&](ParcelEventsStatus status, portable::Revision revision) {
     auto out = fail(status, revision);
@@ -384,52 +400,58 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
     const double endpoint = time + refined.elapsed_duration_s;
     TabBreakupReport tab;
     if (in.tab_evolution) {
-      const auto queried = in.tab_evolution->advance(state, auxiliary, time,
-                                                     refined.elapsed_duration_s,
-                                                     which, in.revision);
-      ++result.provider_queries;
-      if (queried.revision != in.revision)
-        return reject(ParcelEventsStatus::stale_revision, in.revision);
-      tab = queried.tab;
-      if (!tab.succeeded())
-        return reject(ParcelEventsStatus::provider_failure, in.revision);
-      if (tab.breakup_requested &&
-          (!std::isfinite(tab.event_time_s) || tab.event_time_s < 0 ||
-           tab.event_time_s > refined.elapsed_duration_s))
-        return reject(ParcelEventsStatus::event_failure, in.revision);
-      // TAB coefficients are piecewise constant over an accepted substep.
-      // Compare against two half coefficient queries when no threshold event
-      // has interrupted the interval, then refine the same state interval.
-      if (!tab.breakup_requested && !first.complete_evaporation) {
-        auto first_tab = in.tab_evolution->advance(
-            state, auxiliary, time, step / 2, which, in.revision);
+      // A newly split drop starts at rest in the deformation coordinates.
+      // Freezing at the left endpoint makes the relative rate defect
+      // first order in dt. Centre the coefficients in both estimates.
+      // A completely evaporated endpoint cannot supply film properties.
+      const bool centred=!refined.complete_evaporation;
+      const double h=step/2;
+      auto evolve=[&](const SprayParcelState& sample,const ParcelAuxiliaryState& aux,
+                      double t,double dt,TabBreakupReport& x) {
+        const auto report=in.tab_evolution->advance(sample,aux,t,dt,which,in.revision);
         ++result.provider_queries;
-        if (first_tab.revision != in.revision || !first_tab.tab.succeeded())
-          return reject(ParcelEventsStatus::provider_failure, in.revision);
-        auto half_aux = auxiliary;
-        half_aux.tab_deformation = first_tab.tab.candidate.deformation;
-        half_aux.tab_deformation_rate_per_s =
-            first_tab.tab.candidate.deformation_rate_per_s;
-        auto second_tab = in.tab_evolution->advance(
-            first.parcel, half_aux, time + step / 2,
-            refined.elapsed_duration_s - step / 2, which, in.revision);
-        ++result.provider_queries;
-        if (second_tab.revision != in.revision || !second_tab.tab.succeeded())
-          return reject(ParcelEventsStatus::provider_failure, in.revision);
-        if (first_tab.tab.breakup_requested ||
-            second_tab.tab.breakup_requested ||
-            !near(tab.candidate.deformation,
-                  second_tab.tab.candidate.deformation, 1e-6,
-                  in.relative_tolerance) ||
-            !near(tab.candidate.deformation_rate_per_s,
-                  second_tab.tab.candidate.deformation_rate_per_s, 1e-4,
-                  in.relative_tolerance)) {
+        if(report.revision!=in.revision) return ParcelEventsStatus::stale_revision;
+        x=report.tab;
+        if(!x.succeeded()) return ParcelEventsStatus::provider_failure;
+        if(x.breakup_requested && (!std::isfinite(x.event_time_s) ||
+                                    x.event_time_s<0. || x.event_time_s>dt))
+          return ParcelEventsStatus::event_failure;
+        return ParcelEventsStatus::success;
+      };
+      auto status=evolve(centred?first.parcel:state,auxiliary,centred?time+h:time,
+                         refined.elapsed_duration_s,tab);
+      if (status!=ParcelEventsStatus::success) return reject(status,in.revision);
+      if (!first.complete_evaporation && (!tab.breakup_requested || centred)) {
+        TabBreakupReport two;
+        const auto left=centred?tab_midpoint(state,first.parcel):state;
+        status=evolve(left,auxiliary,centred?time+.5*h:time,h,two);
+        if (status!=ParcelEventsStatus::success) return reject(status,in.revision);
+        if (!two.breakup_requested) {
+          auto aux=auxiliary;
+          aux.tab_deformation=two.candidate.deformation;
+          aux.tab_deformation_rate_per_s=two.candidate.deformation_rate_per_s;
+          const auto right=centred?tab_midpoint(first.parcel,refined.parcel):first.parcel;
+          status=evolve(right,aux,centred?time+1.5*h:time+h,refined.elapsed_duration_s-h,two);
+          if (status!=ParcelEventsStatus::success) return reject(status,in.revision);
+          if (two.breakup_requested) two.event_time_s+=h;
+          two.advanced_duration_s+=h;
+        }
+        // On reintegration to a located root the two estimates can
+        // straddle the threshold within the event-time tolerance.
+        // Compare both stop times and retain both state tests.
+        const double end=refined.elapsed_duration_s;
+        const double coarse_time=tab.breakup_requested?tab.event_time_s:end;
+        const double fine_time=two.breakup_requested?two.event_time_s:end;
+        if (!near(coarse_time,fine_time,in.event_time_tolerance_s,in.relative_tolerance) ||
+            !near(tab.candidate.deformation,two.candidate.deformation,1e-6,in.relative_tolerance) ||
+            !near(tab.candidate.deformation_rate_per_s,two.candidate.deformation_rate_per_s,
+                  1e-4,in.relative_tolerance)) {
           ++result.rejected_substeps;
-          if (step / 2 < in.minimum_substep_s)
-            return reject(ParcelEventsStatus::minimum_step, in.revision);
-          step /= 2;
+          if (h<in.minimum_substep_s) return reject(ParcelEventsStatus::minimum_step,in.revision);
+          step=h;
           continue;
         }
+        if (centred) tab=two;
       }
     }
     auto geometry = in.geometry->query(state, refined.parcel, time, endpoint,
@@ -535,6 +557,11 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
             if (state.owner_global_cell == events[0].next_global_cell)
               return reject(ParcelEventsStatus::event_failure, in.revision);
             state.owner_global_cell = events[0].next_global_cell;
+            if (events[0].handoff) {
+              result.handoff_remaining_s = target_time - time;
+              result.handoff_step_s = std::min(in.initial_substep_s, result.handoff_remaining_s);
+              break;
+            }
           }
           // Topology and wall impulses have no duration and no interphase
           // exchange. Retry from the updated state; the event cap bounds an
@@ -599,6 +626,8 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
       auxiliary.tab_deformation = tab.candidate.deformation;
       auxiliary.tab_deformation_rate_per_s =
           tab.candidate.deformation_rate_per_s;
+      segment.tab_deformation = auxiliary.tab_deformation;
+      segment.tab_rate_per_s = auxiliary.tab_deformation_rate_per_s;
       result.tab_evolved = true;
     }
     state = refined.parcel;
@@ -650,6 +679,8 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
             auxiliary.tab_deformation = trigger->candidate.deformation;
             auxiliary.tab_deformation_rate_per_s =
                 trigger->candidate.deformation_rate_per_s;
+            segment.tab_deformation = auxiliary.tab_deformation;
+            segment.tab_rate_per_s = auxiliary.tab_deformation_rate_per_s;
           }
         }
         const auto split = in.breakup->split(state, event, auxiliary, trigger,
@@ -661,8 +692,10 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
         result.breakup_requested = true;
         result.parent_removed = true;
         break;
-      } else
+      } else {
         state.owner_global_cell = event.next_global_cell;
+        if (event.handoff) result.handoff_remaining_s = target_time - time;
+      }
     }
     // Retain the accepted local scale instead of restarting every interval at
     // the full wave size.  A stiff parcel would otherwise repeat the same
@@ -672,6 +705,11 @@ ParcelEventsReport pass(const ParcelEventsInput &in, ParcelPass which) {
     const double grown =
         step >= .5 * in.initial_substep_s ? in.initial_substep_s : 2 * step;
     step = std::min(grown, remaining);
+    // Keep the same trial step across an MPI face as across a local face.
+    if (result.handoff_remaining_s > 0.) {
+      result.handoff_step_s = step;
+      break;
+    }
   }
   result.status = ParcelEventsStatus::success;
   result.available = true;
@@ -700,6 +738,8 @@ integrate_parcel_events(const ParcelEventsInput &in) noexcept {
       !std::isfinite(in.accepted_auxiliary.tab_deformation) ||
       !std::isfinite(in.accepted_auxiliary.tab_deformation_rate_per_s) ||
       !valid_sgs_state(in.accepted_auxiliary.sgs) ||
+      !std::isfinite(in.resume_step_s) || in.resume_step_s < 0. ||
+      in.resume_step_s > in.duration_s ||
       !std::isfinite(in.elapsed_offset_s) || in.elapsed_offset_s < 0 ||
       !std::isfinite(in.elapsed_offset_s + in.duration_s) ||
       (in.duration_s > 0 &&

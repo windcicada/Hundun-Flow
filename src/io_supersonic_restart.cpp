@@ -23,7 +23,8 @@ constexpr Status kMpi{StatusCode::mpi_failure,867U};
 std::uint64_t format(const GasRun& a) noexcept {
   const auto& c=a.input;
   const bool thermal=c.implicit_wall && c.control.wall_flux==GasWallFlux::thermal;
-  return (c.grid.reaction?2U:1U)+(thermal?2U:0U)+(a.drops?4U:0U);
+  return (c.grid.reaction?2U:1U)+(thermal?2U:0U)+(a.drops?4U:0U)+(a.blocks?8U:0U)+(c.thermal_moment?16U:0U)+
+      (c.block_pdf.fields?32U:0U);
 }
 using Bytes=std::vector<std::uint8_t>;
 using Hash=case_input::Hash64;
@@ -68,7 +69,7 @@ struct Stream {
 };
 
 std::size_t bytes_needed(const GasRun& a,std::size_t count) noexcept {
-  const auto width=a.ledger.boundary.size(),fixed=30+2*width+a.ledger.production.size();
+  const auto width=a.stored_width(),fixed=30+2*a.ledger.boundary.size()+a.ledger.production.size();
   if(count>(std::numeric_limits<std::size_t>::max()/8-fixed)/width) return 0;
   return 8*(fixed+count*width);
 }
@@ -93,13 +94,19 @@ bool legal(const MeshPatch& p,Int3 global,int rank,int ranks) noexcept {
 }
 
 void state_data(Stream& s,GasRun& a) {
-  for(auto& cell:a.states) {
+  for(std::size_t i=0;i<a.states.size();++i) {
+    auto& cell=a.states[i];
     s.scalar(cell.density);
     s.scalar(cell.momentum_density.x);
     s.scalar(cell.momentum_density.y);
     s.scalar(cell.momentum_density.z);
     s.scalar(cell.energy_density);
     for(std::size_t k=0;k<cell.species_density.size;++k) s.scalar(cell.species_density.data[k]);
+    if(a.input.thermal_moment) s.scalar(a.moments[i]);
+    if(a.input.block_pdf.fields) {
+      const auto stride=std::size_t(a.input.block_pdf.extra(int(5+cell.species_density.size)));
+      for(std::size_t k=0;k<stride;++k) s.scalar(a.samples[i*stride+k]);
+    }
   }
 }
 
@@ -115,12 +122,21 @@ bool transfer(Stream& s,GasRun& a,MeshPatch& patch,GasLedger& ledger,int rank,in
   s.expect(ranks);
   s.triple(patch.begin);
   s.triple(patch.cells);
-  s.triple(patch.process_grid);
-  s.triple(patch.process_coord);
-  if(!s.valid || !legal(patch,a.geometry.global_cells(),rank,ranks)) return false;
-  const auto count=block_cells(patch.cells);
+  if(a.blocks) {
+    // Native blocks retain the rank file and compact wet traversal.
+    // A rectangular remap would discard both geometry and holes.
+    s.expect(a.wet_identity);
+    for(int i=0;i<5;++i) s.expect(0);
+    if(!s.valid || !same(patch.begin,a.patch.begin) || !same(patch.cells,a.patch.cells))
+      return false;
+  } else {
+    s.triple(patch.process_grid);
+    s.triple(patch.process_coord);
+    if(!s.valid || !legal(patch,a.geometry.global_cells(),rank,ranks)) return false;
+  }
+  const auto count=a.blocks?a.states.size():block_cells(patch.cells);
   const auto length=bytes_needed(a,count);
-  if(!count || !length || (s.reading?s.bytes.size()!=length:count!=a.states.size())) return false;
+  if((!count && !a.blocks) || !length || (s.reading?s.bytes.size()!=length:count!=a.states.size())) return false;
   s.expect(step);
   auto saved=time;
   s.scalar(saved);
@@ -139,7 +155,7 @@ bool transfer(Stream& s,GasRun& a,MeshPatch& patch,GasLedger& ledger,int rank,in
   for(auto& v:ledger.boundary) s.scalar(v);
   if(s.reading) {
     offset=s.position;
-    s.position+=count*8*ledger.boundary.size();
+    s.position+=count*8*a.stored_width();
   } else state_data(s,a);
   for(auto& v:ledger.production) s.scalar(v);
   return s.valid && ledger.last_dt>0. && s.bytes.size()==length &&
@@ -147,15 +163,26 @@ bool transfer(Stream& s,GasRun& a,MeshPatch& patch,GasLedger& ledger,int rank,in
 }
 
 std::string metadata(const GasRun& a,std::uint64_t step,double time,int ranks) {
-  auto n=a.geometry.global_cells();
   std::ostringstream out;
-  out<<"HUNDUN_EULER_TOTAL_ENERGY "<<format(a)<<"\n"
+  out<<(a.blocks?"HUNDUN_BLOCK_TOTAL_ENERGY ":"HUNDUN_EULER_TOTAL_ENERGY ")<<format(a)<<"\n"
      <<step<<" "<<std::setprecision(17)<<time<<" "<<ranks<<"\n"
-     <<"SI "<<a.input.identity<<" "<<a.input.gas.thermo().fingerprint()
-     <<" "<<a.geometry.fingerprint()<<"\n"
-     <<n.x<<" "<<n.y<<" "<<n.z<<" "<<int(a.input.control.scheme)<<" "<<a.input.control.cfl<<"\n"
+     <<"SI "<<a.input.identity<<" "<<a.input.gas.thermo().fingerprint();
+  if(a.blocks) out<<" fixed_decomp\nwet_i_fast ";
+  else {
+    const auto n=a.geometry.global_cells();
+    out<<" "<<a.geometry.fingerprint()<<"\n"<<n.x<<" "<<n.y<<" "<<n.z<<" ";
+  }
+  out<<int(a.input.control.scheme)<<" "<<a.input.control.cfl<<"\n"
      <<"rho rhoU rhoV rhoW rhoE";
   for(std::size_t k=0;k+1<a.input.names.size();++k) out<<" rhoY_"<<a.input.names[k];
+  if(a.input.thermal_moment) out<<" unresolved_internal_energy_J_m3";
+  const auto& pdf=a.input.block_pdf;
+  for(int j=0;j<pdf.fields;++j) {
+    for(std::size_t k=0;k+1<a.input.names.size();++k)
+      out<<" d_rhoY_"<<a.input.names[k]<<"_"<<j;
+    out<<" d_rhoE_"<<j;
+  }
+  if(pdf.root) out<<" rho_valid rho_branch rho_root rho_kappa";
   out<<"\nclosure "<<a.input.names.back()<<"\n";
   if(a.drops) out<<"fixed_spray 1 "<<gas_drops_snapshot(a).identity<<" "<<a.input.vapor_slot<<"\n";
   return out.str();
@@ -253,13 +280,14 @@ Status manifest(GasRun& a,const fs::path& dir,Restart& source) {
   std::uint64_t version{};
   if(!(info>>tag>>version>>source.step>>source.time>>source.ranks) || !source.step ||
      !(source.time>0.) || !std::isfinite(source.time) || source.ranks<1 ||
-     std::size_t(source.ranks)>block_cells(a.geometry.global_cells())) return kRead;
+     (a.blocks?source.ranks!=a.size:
+               std::size_t(source.ranks)>block_cells(a.geometry.global_cells()))) return kRead;
   const auto length=fs::file_size(file);
   if(length>65536U+24ULL*source.ranks || length<std::uint64_t(source.ranks)*2) return kRead;
   info.seekg(0);
   std::string header{std::istreambuf_iterator<char>(info),std::istreambuf_iterator<char>()};
   if(a.drops && a.size!=source.ranks) return kRead;
-  if(a.input.implicit_wall && version==(a.input.grid.reaction?2U:1U))
+  if(!a.blocks && a.input.implicit_wall && version==(a.input.grid.reaction?2U:1U))
     a.input.control.wall_flux=GasWallFlux::mirror;
   const auto expected=metadata(a,source.step,source.time,source.ranks);
   if(header.compare(0,expected.size(),expected)!=0) return kRead;
@@ -270,6 +298,7 @@ Status manifest(GasRun& a,const fs::path& dir,Restart& source) {
   if(input>>tag) return kRead;
   const auto extra=dir/"roundoff";
   source.has_roundoff=fs::exists(extra);
+  if(a.blocks && !source.has_roundoff) return kRead;
   if(source.has_roundoff && (!fs::is_regular_file(extra) ||
      fs::file_size(extra)!=record_size(a)*source.ranks)) return kRead;
   Hash hash;
@@ -303,8 +332,8 @@ struct Shard {
     const auto file=dir/filename(rank);
     if(!fs::is_regular_file(file)) return kRead;
     const auto length=fs::file_size(file);
-    const auto global=block_cells(a.geometry.global_cells());
-    const auto minimum=a.drops?drops_header(a):bytes_needed(a,1);
+    const auto global=a.blocks?a.states.size():block_cells(a.geometry.global_cells());
+    const auto minimum=a.drops?drops_header(a):bytes_needed(a,a.blocks?global:1);
     const auto maximum=a.drops?minimum+gas_drops_capacity(a):bytes_needed(a,global);
     if(length<minimum || length>maximum ||
        length>std::uintmax_t(std::numeric_limits<std::streamsize>::max())) return kRead;
@@ -385,7 +414,7 @@ Status restore_shards(GasRun& a,const fs::path& dir,const Restart& source,
         if(status && a.drops) status=restore_gas_drops(a,source.step,part.droplets.view());
         return status;
       }
-      if(a.drops) return kRead;
+      if(a.drops || a.blocks) return kRead;
     }
     status=remap.exchange(a,part.patch,active?part.bytes.data()+part.offset:nullptr);
     if(!status) return status;
@@ -415,6 +444,7 @@ Status write_gas_restart(GasRun& a,const fs::path& root,ApplicationRunReport& re
       fs::create_directories(base);
       if(fs::exists(dir) || !fs::create_directory(tmp)) return kFile;
       records.resize(stride*a.size);
+      if(a.probes) return save_probes(a,tmp,report);
     }
     return {};
   },failure);

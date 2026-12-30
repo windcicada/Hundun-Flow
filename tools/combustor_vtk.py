@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 """Load a VTK volume mesh and recover Cartesian ownership without interpolation."""
-import hashlib
 import math
 from dataclasses import dataclass
 
@@ -13,12 +12,10 @@ from vtkmodules.vtkIOXML import (vtkXMLImageDataReader, vtkXMLRectilinearGridRea
                                  vtkXMLPolyDataReader)
 
 
-def digest(path):
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+if __package__:
+    from .combustor_record import digest
+else:
+    from combustor_record import digest
 
 
 def read_mesh(path, *, surface=False):
@@ -173,14 +170,16 @@ class Mesh:
     def uniform(self):
         return self.grid.IsA("vtkImageData")
 
-    def cell_array(self, name):
+    def cell_array(self, name, *, components=1, column=0):
         if not isinstance(name, str) or not name:
             raise ValueError("expected a named cell field")
         data = self.grid.GetCellData().GetArray(name)
-        if (data is None or data.GetNumberOfComponents() != 1 or
+        if (data is None or data.GetNumberOfComponents() != components or
                 data.GetNumberOfTuples() != self.grid.GetNumberOfCells()):
-            raise ValueError(f"expected a scalar cell array {name!r}")
+            raise ValueError(f"expected {components} component(s) on each cell for {name!r}")
         raw = vtk_to_numpy(data)
+        if components > 1:
+            raw = raw[:, column]
         if self.target is None:
             return raw.reshape(self.shape, order="F")
         expanded = np.zeros(math.prod(self.shape), dtype=raw.dtype)

@@ -41,7 +41,6 @@ bool gas_mesh(yyjson_val* root,GasCase& c) {
     for(std::size_t i=0;i<c.areas.size();++i)
       if(!finite_real(yyjson_arr_get(areas,i),c.areas[i]) || !(c.areas[i]>0.)) return false;
   }
-  m.limits={UINT64_C(1)<<32,UINT64_C(16)<<30};
   return true;
 }
 

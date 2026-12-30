@@ -10,9 +10,27 @@
 namespace hundun::detail {
 struct CoastBlock;
 
+// Optional independent observation of weighted liquid states. Column h
+// uses the same vapor reference as the film, evaluated at the stored T.
+// Keep pV separate so that h and internal energy are not conflated.
+struct CoastLiquidBudget {
+  enum Sample { initial, injected, escaped, relocated, final, samples };
+  static constexpr int width=7; // m, h, K, pV, px, py, pz
+  enum Term { rebase=samples*width, carried, drag, fluctuation, terms };
+  std::array<double,terms> values{};
+  PdfSpecies vapor{};
+  double pressure_pa{}, molar_mass{};
+
+  bool active() const { return pressure_pa>0.; }
+  double reference(double temperature) const;
+  void observe(Sample which,double kg,const float* parcel);
+  void print() const;
+};
+
 // Global count and exchange ledger. Includes the stored injection carry,
 // pending daughters and signed transfer rates (positive into the gas).
 struct CoastSprayReport {
+  CoastLiquidBudget liquid;
   int restored{}, deferred{}, parked{};
   double deferred_kg{};
   int injected{}, crossed{}, reflected{}, escaped{}, daughters{}, active{}, evaporated{};
@@ -31,7 +49,7 @@ struct CoastSprayReport {
 bool advance_spray(CoastBlock& a, const CoastGrid& grid, const CoastDecomp& layout,
                    const CoastSprayPlan& plan, CoastSprayState& state,
                    const CoastKerosene& gas, double pressure_pa,
-                   CoastSprayReport& report, coast_drops::ParcelStream& stream);
+                   CoastSprayReport& report, coast_drops::ParcelStream& stream, bool trace);
 
 namespace coast_drops {
 inline constexpr float vanish_um=10.f; // archived disappearance threshold

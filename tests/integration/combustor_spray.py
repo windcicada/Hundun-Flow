@@ -95,6 +95,53 @@ def wall_check(path, drops, step, ranks):
     assert float(vapor["reaction_kg"]) < 0.
 
 
+def check_sources(case, reports):
+    """Read a reacting spray prepared from named streams and accepted field reports."""
+    read = lambda p: json.loads(p.read_text(encoding="utf-8"))
+    meta = read(case / "material.json")
+    vapor = meta["spray"]["vapor"]
+    for path in reports:
+        report = read(path)
+        assert report["input_check"] == "matched"
+        ex, transfer = report["exchange"], report["spray"]["balance"]
+        assert all(ex[k] == transfer[k] for k in ("first_step", "last_step"))
+        fuels = ex["reaction_fuels"]
+        gas = set(ex.get("inlet_combustibles", {}).get("species", []))
+        if "ports" in report:
+            # The flux ledger, including the solid mask and patch priority,
+            # independently identifies the streams that occupy open faces.
+            actual = {f["stream"] for f in report["ports"]["faces"]
+                      if f["type"] == "inlet" and f["area_m2"] > 0}
+            assert gas == {k for name in actual for k in meta["combustibles"].get(name, [])}
+            rates = report["ports"]["exchange"]
+            names = rates["species_kg_s"]
+            assert names.keys() == ex["species"].keys()
+            assert all(math.isfinite(rates[k]) for k in ("x_N", "y_N", "z_N", "energy_W"))
+            if ex["first_step"] == ex["last_step"]:
+                for name, rate in names.items():
+                    assert math.isclose(rate * report["ports"]["dt_s"],
+                                        ex["species"][name]["net_transport_kg"],
+                                        abs_tol=1.e-18, rel_tol=1.e-10)
+        extra = ({vapor} if meta["spray"]["combustible"] else set()) - gas
+        assert fuels["species"] == meta["reaction_fuels"] == sorted(gas | extra)
+        if meta["solver"] == "pressure":
+            native = read(case / "case.json")["reaction"].get("fuels", [])
+            bound = [f for f in native if "face" in f or "patch" in f]
+            assert {k for f in bound for k in f["combustibles"]} == gas
+            free = [f for f in native if f not in bound]
+            assert len(free) == len(extra)
+            if extra:
+                assert free[0]["composition"] == {vapor: 1}
+                assert free[0]["combustibles"] == [vapor]
+        consumed = -math.fsum(ex["species"][k]["reaction_kg"] for k in sorted(gas | extra))
+        assert math.isclose(consumed, fuels["net_consumption_kg"], rel_tol=1.e-12)
+        assert math.isclose(consumed / ex["duration_s"], fuels["mean_net_consumption_kg_s"],
+                            rel_tol=1.e-12)
+        actual = transfer["totals"]["gas"]["kg"]
+        assert math.isclose(actual, ex["species"][vapor]["phase_kg"], rel_tol=1.e-12)
+        print(meta["solver"], ex["last_step"], "phase_kg", actual, "fuel_consumed_kg", consumed)
+
+
 def inspect(work, ranks):
     assert (work/"pressure/liquid.asset").read_bytes() == (work/"density/liquid.asset").read_bytes()
     for step, count in ((1, 1), (2, 3)):
@@ -138,10 +185,15 @@ if __name__ == "__main__":
     check = task.add_parser("inspect")
     check.add_argument("work", type=Path)
     check.add_argument("--ranks", type=int, default=2)
+    sources = task.add_parser("sources", help="check phase and chemical increments per interval")
+    sources.add_argument("case", type=Path)
+    sources.add_argument("reports", type=Path, nargs="+", help="combustor_fields JSON with exchange and spray")
     args = cli.parse_args()
     if not args.task:
         cli.error("select prepare or inspect")
     if args.task == "prepare":
         build(args.work, args.exe.resolve(), args.mechanism, args.wall)
+    elif args.task == "sources":
+        check_sources(args.case, args.reports)
     else:
         inspect(args.work, args.ranks)

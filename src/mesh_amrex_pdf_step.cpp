@@ -49,40 +49,16 @@ bool GasHierarchy::pdf_relax(int lev,const ax::MFIter& m,const MeshBlock& view,d
       }
       // Remove the finite-sample mean of this realization, in deviations,
       // before any limiting. No stochastic source enters the carrier.
-      for(int k=0;k<=ns;++k) {
-        double avg{};
-        for(int f=0;f<n;++f) avg+=pdf.increment[f*(ns+1)+k];
-        for(int f=0;f<n;++f) {
-          const int j=f*(ns+1)+k;
-          b(i,sample_begin()+j)+=pdf.increment[j]-avg/n;
-        }
-      }
-      pdf.noisy+=1.;
+      SamplePhysics{input,input.amr.pdf,pdf,width,input.amr.thermal_moment,revision}.center(b,i);
       if(!pdf_project(b,i,v,&a)) return false;
     }
-    const double variance=pdf_variance(b,i);
-    pdf.forced+=mass*variance;
     const double reserve=input.amr.thermal_moment?a(i,width):0.;
     MolecularTransportState mat{};
     double density{};
     if(input.grid.transport && !tr.properties(q.pressure_pa,q.temperature_k,q.fractions,
                                                mat,density)) return false;
-    double kappa=1.;
     const double cd=opt.dynamic?levels[lev].coefficient.const_array(m)(i):opt.cd;
-    if(opt.root && !pdf_root(b,i,mass,cd,kappa,reserve)) return false;
-    esf::detail::IemSource source{};
-    if(esf::detail::iem_source(v,mat.viscosity,mu,cd,kappa,0.,source)!=portable::Status::success)
-      return false;
-    double alpha=1.;
-    if(source.implicit_sink_density>0. &&
-       esf::detail::iem_factor(dt,.5*rho/source.implicit_sink_density,1.,alpha)!=
-       portable::Status::success) return false;
-    for(int k=sample_begin();k<sample_begin()+n*(ns+1);++k) b(i,k)*=alpha;
-    if(input.amr.thermal_moment && (mu>0. || alpha!=1.) &&
-       !pdf_moment(b,i,reserve)) return false;
-    const double after=pdf_variance(b,i);
-    pdf.mixed+=mass*after;
-    pdf.residual=std::max(pdf.residual,std::abs(after-variance*alpha*alpha));
+    if(!pdf_mix(b,i,v,mu,mat.viscosity,cd,dt,reserve)) return false;
   }
   return true;
 }
@@ -111,10 +87,8 @@ void GasHierarchy::pdf_stencil() {
   }
 }
 
-bool GasHierarchy::pdf_finish(double dt) {
-  pdf.roots={};
-  pdf.noise_limited=pdf.noise_loss=pdf.noise_gain=0.;
-  pdf.before=pdf.mixed=pdf.forced=pdf.limited=pdf.noisy=pdf.loss=pdf.residual=0.;
+bool GasHierarchy::pdf_realize() {
+  pdf.reset();
   int failed{};
   // Projection at the end of deterministic transport precedes a common
   // immutable gradient snapshot, including the limited coarse averages.
@@ -130,7 +104,11 @@ bool GasHierarchy::pdf_finish(double dt) {
     }
   }
   ax::ParallelDescriptor::ReduceIntMax(failed);
-  if(failed) return false;
+  return !failed;
+}
+
+bool GasHierarchy::pdf_finish(double dt) {
+  int failed{};
   if(finestLevel() && !average(3)) return false;
   for(int l=0;l<=finestLevel();++l) {
     fill(l,3,input.control.time_s+dt);

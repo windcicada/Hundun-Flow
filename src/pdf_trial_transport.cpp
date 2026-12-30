@@ -50,6 +50,8 @@ Status ProductDriver::Impl::Trial::solve_esf_transport() {
   if(s && esf_composition_ledger.active()) {
     // Keep the actual starting tuples. The FP64 mean material cache adds
     // a rounding step that is absent from field transport/source ledgers.
+    const auto active=product.ibm_equations?product.ibm_equations->cell_activity():Span<const std::uint8_t>{};
+    s=port_rates.start(product.patch_inlets,product.boundary,cells,active,product.gas_phase(),nf,true);
     esf_ledger_initial_density=density;
     for(std::size_t f=0;f<nf;++f)esf_ledger_initial_fields[f]=accepted_fields[f];
   }
@@ -504,6 +506,7 @@ Status ProductDriver::Impl::Trial::solve_esf_transport() {
                     {detail::IbmScalarTransport::Quantity::independent_species,c},accepted_flux,{ax,ay,az});
               if(s) {
                 using Ledger=detail::CompositionBalanceLedger;
+                port_rates.species(c,{as_const(ax),as_const(ay),as_const(az),accepted_flux.revision});
                 long double transport_sum{},advective_sum{},equation_sum{};
                 std::size_t i{};
                 for(int z=0;z<cells.z && s;++z)for(int y=0;y<cells.y && s;++y)for(int x=0;x<cells.x;++x,++i) {

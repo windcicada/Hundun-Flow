@@ -67,12 +67,11 @@ void reaction(std::ostream& out,const Setup& s) {
      <<R"(,"chemistry_solver":)";
   chemistry_controls(out,s.gas.integration);
   bool first=true;
-  const auto source=[&](const State& q,unsigned face,std::size_t patch) {
-    const auto& stream=s.streams.at(q.stream);
-    if(stream.combustibles.empty()) return;
+  for(const auto& inlet:s.fuels.inlets) {
+    const auto& stream=s.streams.at(inlet.stream);
     out<<(first?R"(,"fuels":[)":",")<<R"({"basis":"mass")";
-    if(patch) out<<R"(,"patch":)"<<patch;
-    else out<<R"(,"face":)"<<quote(faces[face]);
+    if(inlet.patch) out<<R"(,"patch":)"<<inlet.patch;
+    else out<<R"(,"face":)"<<quote(faces[inlet.face]);
     out<<R"(,"minimum_kmol_per_kg":0,"combustibles":[)";
     first=false;
     for(std::size_t k=0;k<stream.combustibles.size();++k)
@@ -80,11 +79,15 @@ void reaction(std::ostream& out,const Setup& s) {
     out<<R"(],"composition":)";
     fractions(out,s,stream);
     out<<'}';
-  };
-  for(unsigned i=0;i<s.faces.size();++i)
-    if(s.faces[i].kind==Port::inlet) source(s.faces[i].state,i,0);
-  for(std::size_t i=0;i<s.patches.size();++i)
-    source(s.patches[i].state,s.patches[i].face,i+1);
+  }
+  if(s.fuels.separate_vapor) {
+    // Declaration only. The accepted droplet exchange supplies all vapor.
+    const auto vapor=quote(s.spray->vapor);
+    out<<(first?R"(,"fuels":[)":",")
+       <<R"({"basis":"mass","minimum_kmol_per_kg":0,"combustibles":[)"<<vapor
+       <<R"(],"composition":{)"<<vapor<<":1}}";
+    first=false;
+  }
   if(!first) out<<']';
   out<<'}';
 }
@@ -95,6 +98,14 @@ void write_pressure(const Setup& s,const Path& staging) {
   if(std::none_of(s.faces.begin(),s.faces.end(),
        [](const Face& f){return f.kind==Port::pressure_outlet;}))
     throw std::invalid_argument("pressure route requires an open pressure reference");
+  // Gas flux and particle contact share the same aperture footprint.
+  for (const auto& patch : s.patches) {
+    if(patch.immersed) continue;
+    const auto& parent=s.faces[patch.face];
+    if (parent.kind!=Port::no_slip) continue;
+    if (parent.wall_temperature || parent.state.supply || !patch.state.supply)
+      throw std::invalid_argument("pressure wall openings require an adiabatic wall and metered gas");
+  }
   thermo_table(s,staging/"thermophysics.d");
   auto out=file(staging/"case.json");
   const auto& l=s.length;
@@ -115,8 +126,12 @@ void write_pressure(const Setup& s,const Path& staging) {
   triple(out,s.min_spacing);
   out<<R"(,"max_growth_ratio":)"<<s.max_growth<<R"(,"focus_regions":[],"data_files":[],"immersed_boundary":)";
   if(s.marker_digest.empty()) out<<"null";
-  else out<<R"({"fluid_side":"outside","geometry_mode":"imported_cartesian_marker",)"
-          <<R"("marker_file":"fluid.d","reconstruction_policy":"adaptive_order","wall_pressure":"face_neumann"})";
+  else {
+    out<<R"({"fluid_side":"outside","geometry_mode":"imported_cartesian_marker",)"
+       <<R"("marker_file":"fluid.d","reconstruction_policy":"adaptive_order","wall_pressure":"face_neumann")";
+    if(!s.internal_walls.empty()) out<<R"(,"wall_zones":"walls.d")";
+    out<<'}';
+  }
   out<<R"(,"limits":{"max_global_cells":4294967296,"max_memory_bytes_per_rank":17179869184}},
 "flow":{"model":"single_phase_low_mach_compressible","pressure_reference":"boundary_absolute","reacting":)"<<(s.gas.reacting()?"true":"false")<<R"(},
 "solver":{"coupling":"CN_BE","pressure_correctors":2},
@@ -147,12 +162,17 @@ void write_pressure(const Setup& s,const Path& staging) {
   out<<'}';
   if(!s.patches.empty()) {
     out<<",\n";
-    out<<R"("patch_inlets":{"patches":[)";
+    out<<R"("patch_inlets":{)";
+    if(!s.internal_inlets.empty()) out<<R"("faces_file":"inlets.d",)";
+    out<<R"("patches":[)";
     for(std::size_t k=0;k<s.patches.size();++k) {
       const auto& patch=s.patches[k];
       const auto& b=patch.window;
-      out<<(k?",":"")<<R"({"label":)"<<k+1<<R"(,"face":)"<<quote(faces[patch.face])
-         <<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<R"(],"boundary":)";
+      out<<(k?",":"")<<R"({"label":)"<<k+1<<R"(,"face":)"<<quote(faces[patch.face]);
+      if(patch.immersed) out<<R"(,"immersed":true)";
+      else if(!patch.rows.empty()) inlet_rows(out,patch.rows);
+      else out<<R"(,"window":[)"<<b[0]<<','<<b[1]<<','<<b[2]<<','<<b[3]<<']';
+      out<<R"(,"boundary":)";
       port(out,s,patch.face,{Port::inlet,patch.state},true);
       inlet_profile(out,patch.state);
       out<<'}';

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "mesh.hpp"
+#include "spray_cells_detail.hpp"
 #include "spray_exchange_batch_detail.hpp"
 #include <mpi.h>
 
@@ -15,11 +16,19 @@ public:
   OwnerExchangeRoutingPlan(const OwnerExchangeRoutingPlan &) = delete;
   OwnerExchangeRoutingPlan &
   operator=(const OwnerExchangeRoutingPlan &) = delete;
-  hundun::Status configure(MPI_Comm, Int3 global, MeshPatch,
-                                std::size_t maximum_local_segments,
-                                std::size_t maximum_auditor_segments,
-                                std::size_t species_count,
-                                std::uint64_t maximum_bytes) noexcept;
+  hundun::Status configure(MPI_Comm comm, Int3 global, MeshPatch patch,
+                           std::size_t maximum_local_segments,
+                           std::size_t maximum_auditor_segments,
+                           std::size_t species_count,
+                           std::uint64_t maximum_bytes) noexcept {
+    return configure(comm, spray::detail::ParcelCells(global, patch), maximum_local_segments,
+                     maximum_auditor_segments, species_count, maximum_bytes);
+  }
+  hundun::Status configure(MPI_Comm, const spray::detail::ParcelCells&,
+                           std::size_t maximum_local_segments,
+                           std::size_t maximum_auditor_segments,
+                           std::size_t species_count,
+                           std::uint64_t maximum_bytes) noexcept;
   Status prepare(Revision, const ExchangeSegment *, std::size_t) noexcept;
   RoutedExchangeSegments candidates() const noexcept;
   void discard() noexcept {
@@ -36,7 +45,7 @@ private:
   Status exchange(const ExchangeSegment *, std::size_t, bool,
                   std::size_t &) noexcept;
   MPI_Comm comm_{MPI_COMM_NULL};
-  Int3 global_{}, grid_{};
+  spray::detail::ParcelCells cells_{};
   int rank_{}, ranks_{};
   std::size_t local_capacity_{}, audit_capacity_{}, species_{};
   std::uint64_t owned_bytes_{}, generation_{};

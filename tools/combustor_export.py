@@ -10,18 +10,20 @@ import tempfile
 import numpy as np
 from vtkmodules.util.numpy_support import numpy_to_vtk
 from vtkmodules.vtkCommonCore import vtkStringArray
-from vtkmodules.vtkIOXML import (vtkXMLImageDataWriter, vtkXMLRectilinearGridWriter,
+from vtkmodules.vtkIOXML import (vtkXMLImageDataWriter, vtkXMLRectilinearGridWriter, vtkXMLPolyDataWriter,
                                  vtkXMLStructuredGridWriter, vtkXMLUnstructuredGridWriter)
 
 if __package__:
-    from .combustor_fields import axes, inventory
+    from .combustor_fields import axes, inventory, mixture_options
     from .combustor_vtk import digest, load_mesh
 else:
-    from combustor_fields import axes, inventory
+    from combustor_fields import axes, inventory, mixture_options
     from combustor_vtk import digest, load_mesh
 
 
 def original_mesh(case, source, meta):
+    if meta["grid"].get("type") == "grid_vv":
+        raise ValueError("block results are already native CELL_DATA, open Visit/solution.visit")
     spec = json.loads((case / "source_mesh.json").read_text(encoding="utf-8"))
     if spec.get("schema") != 1 or digest(case / "material.json") != spec["material_sha256"]:
         raise ValueError("case material does not match the mesh import")
@@ -58,7 +60,8 @@ def attach(attributes, name, value):
 
 
 def write_mesh(grid, output):
-    writers = (("vtkImageData", ".vti", vtkXMLImageDataWriter),
+    writers = (("vtkPolyData", ".vtp", vtkXMLPolyDataWriter),
+               ("vtkImageData", ".vti", vtkXMLImageDataWriter),
                ("vtkStructuredGrid", ".vts", vtkXMLStructuredGridWriter),
                ("vtkRectilinearGrid", ".vtr", vtkXMLRectilinearGridWriter),
                ("vtkUnstructuredGrid", ".vtu", vtkXMLUnstructuredGridWriter))
@@ -129,12 +132,16 @@ def export(case, run, source, output, step=None, species=(), *, mixture=None):
     attach(data, "mesh_sha256", info["sha256"])
     if "cartesian" in info:
         attach(data, "geometry_method", info["cartesian"]["method"])
-        attach(data, "source_volume_sha256", info["cartesian"]["source_sha256"])
+        shell = info["cartesian"].get("locator") == "closed_surface_rays"
+        attach(data, "source_surface_sha256" if shell else "source_volume_sha256",
+               info["cartesian"]["source_sha256"])
     attach(data, "mechanism_sha256", meta["mechanism_sha256"])
     if mixture is not None:
-        attach(data, "bilger_reference", mixture)
+        pair = stats["mixture_fraction"]
+        if pair["reference"] is not None:
+            attach(data, "bilger_reference", pair["reference"])
         for key in ("fuel_stream", "oxidizer_stream"):
-            attach(data, key, meta["premixes"][mixture][key])
+            attach(data, key, pair[key])
     write_mesh(mesh.grid, output)
     return stats
 
@@ -146,7 +153,7 @@ def main():
     parser.add_argument("source", type=Path, help="direct input mesh or the prepared computational.vti")
     parser.add_argument("--output", type=Path, required=True, help="new VTK XML file")
     parser.add_argument("--step", type=int, help="defaults to the last indexed frame")
-    parser.add_argument("--mixture", help="stream pair for Bilger mixture fraction")
+    mixture_options(parser)
     select = parser.add_mutually_exclusive_group()
     select.add_argument("--species", nargs="+", default=[], help="gas species, in mechanism spelling")
     select.add_argument("--all-species", action="store_true")

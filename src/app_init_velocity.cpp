@@ -164,32 +164,28 @@ Status ProductDriver::Impl::rebuild_cold_velocity_dependents(
     status = product.turbulence.update(turbulence_input, effective_viscosity,
                                        turbulence_certificate);
   }
-  if (status &&
-      (product.esf.enabled() ||
-       product.transport.has_effective_enthalpy_transport()))
+  const bool gas_les = product.fields.molecular_conductivity.has_value();
+  const bool refresh_heat = gas_les || product.esf.enabled() ||
+                            product.transport.has_effective_enthalpy_transport();
+  if (status && refresh_heat)
     status = product.layers.runtime_view(
         FieldLifetime::persistent_workspace, product.fields.heat_capacity,
         heat_capacity);
-  if (status &&
-      (product.esf.enabled() ||
-       product.transport.has_effective_enthalpy_transport()))
+  if (status && refresh_heat)
     status = runtime_view_for_write(product.fields.thermal_conductivity,
                                     conductivity);
-  if (status &&
-      (product.esf.enabled() ||
-       product.transport.has_effective_enthalpy_transport()))
+  if (status && refresh_heat)
     status = runtime_view_for_write(product.fields.enthalpy_diffusivity,
                                     enthalpy_diffusivity);
-  if (status &&
-      (product.esf.enabled() ||
-       product.transport.has_effective_enthalpy_transport()))
+  // Fresh and restored fields both contain molecular lambda here. This
+  // single initialization can read it in place before replacing each cell.
+  if (status && refresh_heat)
     status = refresh_effective_thermal_transport(
         product.transport, as_const(molecular_viscosity),
         as_const(effective_viscosity), as_const(heat_capacity), conductivity,
-        enthalpy_diffusivity);
-  if (status &&
-      (!product.esf.enabled() &&
-       !product.transport.has_effective_enthalpy_transport()))
+        enthalpy_diffusivity, gas_les ? as_const(conductivity) : ConstFieldView{},
+        product.turbulence.turbulent_prandtl());
+  if (status && !refresh_heat)
     status = product.layers.runtime_view(
         FieldLifetime::persistent_workspace,
         product.fields.thermal_conductivity, conductivity);
@@ -218,12 +214,11 @@ Status ProductDriver::Impl::rebuild_cold_velocity_dependents(
         break;
     }
   }
-  if (product.esf.enabled() ||
-      product.transport.has_effective_enthalpy_transport())
+  if (refresh_heat)
     status = exchange_effective_thermal_ghosts(
         product.coupled_thermal_halo, 60U, product.boundary, conductivity,
         enthalpy_diffusivity, molecular_viscosity, effective_viscosity,
-        velocity_gradient, status, true);
+        velocity_gradient, status, !gas_les);
   status = product.reductions.consensus(status);
   if (!status) return status;
 
@@ -487,6 +482,11 @@ Status ProductDriver::Impl::rebuild_cold_velocity_dependents(
         {product.pressure_mg_cell_activity.data(), product.pressure_mg_cell_activity.size()}, 0U);
   // The persisted rate uses this state, not a borrowed pre-reaction
   // transport iterate (also applies to fresh starts and recovery).
+  if (status && product.solid_heat) {
+    material.solid_heat=&*product.solid_heat;
+    status=product.solid_heat->evaluate(product.transport,equation_state.temperature.trial,
+                                        equation_state.independent_species);
+  }
   if (status && product.gas_diffusion) {
     material.gas_diffusion=product.gas_diffusion.get();
     status=material.gas_diffusion->update(equation_state,material);

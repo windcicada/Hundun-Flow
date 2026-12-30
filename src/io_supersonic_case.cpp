@@ -7,6 +7,7 @@
 #include "io_case_json_detail.hpp"
 #ifndef HUNDUN_AMREX_RUNNER
 #include "io_case_files_detail.hpp"
+#include "io_block_plan_detail.hpp"
 #include "mesh_mask_detail.hpp"
 #include "io_gas_field_detail.hpp"
 #endif
@@ -92,7 +93,7 @@ Status turbulence(Value obj,GasCase& c) {
   return {};
 }
 
-Status chemistry(Value obj,GasCase& c) {
+Status chemistry(Value obj,GasCase& c,bool mixing_supported) {
   if(!obj) return {};
   if(object_has_exact_keys(obj,{"model"}) && string_value(obj,"model")=="none") {
     if(c.phase.empty()) return kCase;
@@ -100,11 +101,20 @@ Status chemistry(Value obj,GasCase& c) {
     return {};
   }
   if(c.phase.empty() || c.control.scheme==GasScheme::sharp ||
-     !gas_keys(obj,{"model","rtol","atol","max_steps","rates"}) ||
-     string_value(obj,"model")!="constant_volume") return kCase;
+     !gas_keys(obj,{"model","rtol","atol","max_steps","rates","c_z","max_mixing_step_s"})) return kCase;
+  std::optional<double> mixing;
+  if(string_value(obj,"model")=="pasr_algebraic_v1") {
+    double coefficient{};
+    if(!mixing_supported || !c.grid.transport || !finite_real(yyjson_obj_get(obj,"c_z"),coefficient) ||
+       !(coefficient>0.)) return kCase;
+    mixing=coefficient;
+  } else if(string_value(obj,"model")!="constant_volume" || yyjson_obj_get(obj,"c_z")) return kCase;
   if(yyjson_obj_get(obj,"rates") && string_value(obj,"rates")!="auto" &&
       string_value(obj,"rates")!="direct") return kCase;
   c.rates=string_value(obj,"rates").value_or("auto");
+  double interval{};
+  if(auto* value=yyjson_obj_get(obj,"max_mixing_step_s"))
+    if(!mixing || !finite_real(value,interval) || !(interval>0.)) return kCase;
   GasTolerances ctl;
   auto* r=yyjson_obj_get(obj,"rtol");
   auto* a=yyjson_obj_get(obj,"atol");
@@ -113,7 +123,7 @@ Status chemistry(Value obj,GasCase& c) {
      (m && (!yyjson_is_uint(m) || yyjson_get_uint(m)>INT_MAX))) return kCase;
   if(m) ctl.steps=int(yyjson_get_uint(m));
   c.grid.reaction=&c.reaction;
-  return c.reaction.prepare(c.mechanism,ctl);
+  return c.reaction.prepare(c.mechanism,ctl,mixing,interval);
 }
 
 bool species_scales(Value obj,GasCase& c) {
@@ -134,12 +144,13 @@ bool species_scales(Value obj,GasCase& c) {
   return true;
 }
 
-bool pdf_plan(Value obj,GasCase& c) {
+bool pdf_plan(Value obj,GasCase& c,GasPdf& q) {
   if(!obj) return true;
-#if !defined(HUNDUN_AMREX) || defined(HUNDUN_AMREX_RUNNER)
+#if defined(HUNDUN_AMREX_RUNNER)
+  (void)c; (void)q;
   return false;
 #else
-  auto& q=c.amr.pdf;
+
   auto* n=yyjson_obj_get(obj,"fields");
   auto* seed=yyjson_obj_get(obj,"seed");
   auto* state=yyjson_obj_get(obj,"random_state");
@@ -233,7 +244,8 @@ Status material(Value root,const std::filesystem::path& dir,GasCase& c,Hash64& i
   identity.integer(c.gas.thermo().fingerprint());
   status=diffusion(yyjson_obj_get(root,"transport"),spec,c);
   if(status) status=turbulence(yyjson_obj_get(root,"turbulence"),c);
-  return status?chemistry(yyjson_obj_get(root,"chemistry"),c):status;
+  const bool mixing=yyjson_obj_get(root,"blocks") || yyjson_obj_get(root,"amr");
+  return status?chemistry(yyjson_obj_get(root,"chemistry"),c,mixing):status;
 }
 
 }  // namespace
@@ -245,14 +257,42 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       yyjson_read(input.data(),input.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   if(!root || has_duplicate_keys(root,0) ||
-     !gas_keys(root,{"solver","units","scheme","time_integrator","amr","cfl","cells","length_m","area_m2","axes_file","origin_m",
+     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","thermal_moment","pressure_flux","pressure_coupling","resolve_frequency_hz","pdf","sampling","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
-                 "turbulence","velocity_file","solids","fluid_marker","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
-     (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed") || string_value(root,"units")!="SI" ||
+                 "turbulence","velocity_file","solids","fluid_marker","wall_zones","inlet_faces","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
+     (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed" &&
+      string_value(root,"solver")!="pressure") || string_value(root,"units")!="SI" ||
      !finite_real(yyjson_obj_get(root,"cfl"),c.control.cfl) ||
      !(c.control.cfl>0. && c.control.cfl<=1.)) return kCase;
+  if(!yyjson_obj_get(root,"blocks") &&
+     (yyjson_obj_get(root,"reconstruction") || (yyjson_obj_get(root,"pressure_flux") &&
+       (string_value(root,"solver")!="pressure" || !yyjson_obj_get(root,"amr"))))) return kCase;
+  if(!yyjson_obj_get(root,"blocks") && yyjson_obj_get(root,"pressure_coupling")) {
+    if(string_value(root,"pressure_coupling")!="nested" || string_value(root,"solver")!="pressure" ||
+       !yyjson_obj_get(root,"amr")) return kCase;
+    c.amr.nested=true;
+  }
   const auto scheme=string_value(root,"scheme");
-  if(scheme=="hlle") c.control.scheme=GasScheme::hlle;
+  if(string_value(root,"solver")=="pressure") {
+    if(yyjson_obj_get(root,"blocks")) {
+      if(scheme!="pressure_correction") return kCase;
+      c.control.scheme=GasScheme::pressure_correction;
+    } else {
+#if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
+      if(!yyjson_obj_get(root,"amr") || scheme!="muscl" ||
+         string_value(root,"time_integrator")!="gkc") return kCase;
+      c.amr.pressure=true;
+      if(yyjson_obj_get(root,"pressure_flux")) {
+        if(string_value(root,"pressure_flux")!="hybrid")
+          return kCase;
+        c.amr.hybrid=true;
+      }
+      c.control.scheme=GasScheme::muscl;
+#else
+      return kCase;
+#endif
+    }
+  } else if(scheme=="hlle") c.control.scheme=GasScheme::hlle;
   else if(scheme=="hllc") c.control.scheme=GasScheme::hllc;
   else if(scheme=="muscl") c.control.scheme=GasScheme::muscl;
   else if(scheme=="sharp") c.control.scheme=GasScheme::sharp;
@@ -261,10 +301,20 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   c.control.all_speed=string_value(root,"solver")=="all_speed";
   if(c.control.all_speed && c.control.scheme!=GasScheme::muscl &&
      c.control.scheme!=GasScheme::hllc) return kCase;
-  if(yyjson_obj_get(root,"time_integrator")) {
+  if(yyjson_obj_get(root,"time_integrator") && !yyjson_obj_get(root,"blocks")) {
     const auto method=string_value(root,"time_integrator");
     if(method=="acoustic" && c.control.all_speed && scheme=="muscl") c.control.acoustic=true;
-    else if(method!="ssprk3") return kCase;
+    else if(!c.amr.pressure && method!="ssprk3") return kCase;
+  }
+  if(auto* moment=yyjson_obj_get(root,"thermal_moment")) {
+    if(!yyjson_is_bool(moment) || !c.control.acoustic) return kCase;
+    c.thermal_moment=yyjson_get_bool(moment);
+  }
+  if(auto* frequency=yyjson_obj_get(root,"resolve_frequency_hz")) {
+    if(!c.control.acoustic && !c.amr.pressure && !(c.control.scheme==GasScheme::pressure_correction &&
+       string_value(root,"time_integrator")=="gkc")) return kCase;
+    if(!finite_real(frequency,c.control.resolve_frequency_hz) ||
+       !(c.control.resolve_frequency_hz>0.)) return kCase;
   }
   if(yyjson_obj_get(root,"wall_flux")) {
     const auto flux=string_value(root,"wall_flux");
@@ -277,10 +327,58 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     if(c.control.scheme!=GasScheme::muscl || !finite_real(length,c.control.limiter_length) ||
        !(c.control.limiter_length>0.)) return kCase;
   }
+  if(auto* sample=yyjson_obj_get(root,"sampling")) {
+    if(c.control.scheme==GasScheme::sharp || yyjson_obj_get(root,"channel_m") ||
+       !gas_keys(sample,{"points_m","first_step","output_interval"})) return kCase;
+    const auto positive=[&](const char* key,std::uint64_t& dst) {
+      auto* value=yyjson_obj_get(sample,key);
+      if(!value) return true;
+      if(!yyjson_is_uint(value) || !yyjson_get_uint(value)) return false;
+      dst=yyjson_get_uint(value);
+      return true;
+    };
+#ifdef HUNDUN_AMREX_RUNNER
+    return kCase;
+#else
+    if(auto* amr=yyjson_obj_get(root,"amr"))
+      if(yyjson_obj_get(amr,"kapila") || yyjson_obj_get(amr,"orifice")) return kCase;
+#endif
+    auto& plan=c.sampling;
+    auto* points=yyjson_obj_get(sample,"points_m");
+    if(!positive("first_step",plan.first) || !positive("output_interval",plan.interval) ||
+       !yyjson_arr_size(points)) return kCase;
+    std::size_t i{},n{};
+    yyjson_val* point{};
+    yyjson_arr_foreach(points,i,n,point) {
+      Real3 x;
+      if(!parse_real3(point,x)) return kCase;
+      plan.points.push_back(x);
+    }
+  }
   Hash64 identity;
   identity.text(input);
+  c.mesh.limits={UINT64_C(1)<<32,UINT64_C(16)<<30};
   const auto status=material(root,dir,c,identity);
   if(!status) return status;
+  if(yyjson_obj_get(root,"blocks")) {
+#ifdef HUNDUN_AMREX_RUNNER
+    return kCase;
+#else
+    if(!read_block_plan(root,dir,c)) return kCase;
+    if(auto* pdf=yyjson_obj_get(root,"pdf")) {
+      if(!pdf_plan(pdf,c,c.block_pdf) || !c.grid.transport || c.reaction.pasr() ||
+         c.block_pdf.coast || c.block_pdf.dynamic || c.blocks->seed) return kCase;
+    }
+    if(auto* spray=yyjson_obj_get(root,"spray")) {
+      if(!c.mechanism.phase_view() || !parse_spray(spray,c.drops.emplace()) ||
+         (c.drops->breakup!=SprayBreakupModel::none && c.drops->breakup!=SprayBreakupModel::tab) ||
+         c.drops->evaporation!=spray::EvaporationModel::abramzon_sirignano) return kCase;
+    }
+    c.identity=identity.finish();
+    return {};
+#endif
+  }
+  if(yyjson_obj_get(root,"pdf")) return kCase;
   if(!gas_mesh(root,c)) return {StatusCode::invalid_case,860U};
   if(yyjson_obj_get(root,"axes_file")) {
 #if defined(HUNDUN_AMREX_RUNNER)
@@ -298,19 +396,38 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     identity.text(text);
 #endif
   }
+  if((yyjson_obj_get(root,"wall_zones") || yyjson_obj_get(root,"inlet_faces")) &&
+     !yyjson_obj_get(root,"fluid_marker")) return kCase;
   if(yyjson_obj_get(root,"fluid_marker")) {
 #ifdef HUNDUN_AMREX_RUNNER
     return kCase;
 #else
     std::filesystem::path path;
     const auto file=string_value(root,"fluid_marker");
+    // Fixed-grid TENO uses the same solid labels and three-layer halo as boxes.
+    const bool fixed_teno=c.control.scheme==GasScheme::teno && !yyjson_obj_get(root,"amr");
     if(!file || !valid_direct_name(*file,".d",path) || yyjson_obj_get(root,"solids") ||
-       yyjson_obj_get(root,"amr") || yyjson_obj_get(root,"channel_m") ||
-       !c.areas.empty() || c.control.scheme!=GasScheme::muscl || !c.grid.transport ||
+       yyjson_obj_get(root,"channel_m") || !c.areas.empty() || !c.grid.transport ||
+       (c.control.scheme!=GasScheme::muscl && !fixed_teno) ||
        !text_file(dir/path,marker_size(c.mesh.exact_cells),c.fluid_marker) ||
        !valid_marker(c.mesh.exact_cells,c.fluid_marker))
       return {StatusCode::invalid_case,880U};
     identity.text(c.fluid_marker);
+    if(yyjson_obj_get(root,"wall_zones")) {
+      const auto data=string_value(root,"wall_zones");
+      if(!data || !valid_direct_name(*data,".d",path) || c.control.acoustic ||
+         !text_file(dir/path,kMaxReferencedFileBytes,c.wall_table) || c.wall_table.empty())
+        return kCase;
+      identity.text(c.wall_table);
+    }
+    if(yyjson_obj_get(root,"inlet_faces")) {
+      const auto data=string_value(root,"inlet_faces");
+      if(!data || !valid_direct_name(*data,".d",path) || c.control.acoustic ||
+         yyjson_obj_get(root,"amr") || yyjson_obj_get(root,"spray") ||
+         !text_file(dir/path,kMaxReferencedFileBytes,c.inlet_table) || c.inlet_table.empty())
+        return kCase;
+      identity.text(c.inlet_table);
+    }
     c.solids.resize(1);
     c.solids.front().wall.kind=GasPortKind::no_slip;
 #endif
@@ -325,6 +442,9 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(!gas_ports(root,c) ||
      (!c.areas.empty() && c.grid.boundary[0]==GasBoundary::periodic && c.areas.front()!=c.areas.back()))
     return {StatusCode::invalid_case,862U};
+  if(!c.fluid_marker.empty() && c.control.scheme==GasScheme::teno)
+    for(const auto& port:c.grid.ports)
+      if(port.wall_law!=GasWallLaw::resolved) return {StatusCode::invalid_case,880U};
   if(!gas_channel(yyjson_obj_get(root,"channel_m"),c)) return {StatusCode::invalid_case,882U};
   c.implicit_wall=!yyjson_obj_get(root,"wall_flux") &&
       (!c.solids.empty() || std::any_of(c.has_wall.begin(),c.has_wall.end(),[](bool x){return x;}));
@@ -341,8 +461,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
 #endif
   }
   if(auto* amr=yyjson_obj_get(root,"amr")) {
-    if(!gas_keys(amr,{"block_cells","fine","adapt","pdf","spray","orifice","kapila","thermal_moment","profile"}) ||
-       !pdf_plan(yyjson_obj_get(amr,"pdf"),c)) return kCase;
+    if(!gas_keys(amr,{"block_cells","fine","adapt","subcells","pdf","spray","orifice","kapila","thermal_moment","profile"}) ||
+       !pdf_plan(yyjson_obj_get(amr,"pdf"),c,c.amr.pdf)) return kCase;
     // A passive, inviscid four-sample limit exercises the same remap
     // without adding a viscosity or a chemistry source to a contact.
     if(c.amr.pdf.fields && !c.grid.transport &&
@@ -356,7 +476,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     }
     if(auto* spray=yyjson_obj_get(amr,"spray")) {
 #if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
-      if(!read_spray(spray,c,dir)) return kCase;
+      if(!read_spray(spray,c,dir) || yyjson_obj_get(amr,"subcells") ||
+         (!c.fluid_marker.empty() && !c.amr.spray.film)) return kCase;
 #else
       return kCase;
 #endif
@@ -371,10 +492,44 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     auto* size=yyjson_obj_get(amr,"block_cells");
     if(!yyjson_is_uint(size) || yyjson_get_uint(size)<4 || yyjson_get_uint(size)>INT_MAX) return kCase;
     c.amr.block=int(yyjson_get_uint(size));
+    if(yyjson_obj_get(amr,"subcells")) {
+#if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
+      const auto name=string_value(amr,"subcells");
+      const auto n=c.mesh.exact_cells;
+      std::filesystem::path file;
+      std::string mask;
+      auto& sub=c.amr.subcells;
+      if(!name || !valid_direct_name(*name,".d",file) || c.fluid_marker.empty() || !c.wall_table.empty() ||
+         !text_file(dir/file,kMaxReferencedFileBytes,mask) || !sub.read(mask,n,c.fluid_marker) ||
+         c.amr.block%sub.ratio || std::max({n.x,n.y,n.z})>INT_MAX/sub.ratio ||
+         string_value(amr,"fine")=="regions") return kCase;
+      identity.text(mask);
+      // The disk marker stays binary. Only the in-memory hierarchy
+      // distinguishes a covered mixed parent from a pure coarse cell.
+      for(const auto& cell:sub.mixed) c.fluid_marker[cell.index]=2;
+#else
+      return kCase;
+#endif
+    }
     if(auto* adapt=yyjson_obj_get(amr,"adapt")) {
-      if(!gas_keys(adapt,{"interval","hold","refine","coarsen","max_fuel_variance_loss",
-                          "species_scale"}) ||
+      if(!gas_keys(adapt,{"interval","period_s","hold","refine","coarsen","max_fuel_variance_loss",
+                          "species_scale","protect_walls","reactor_cost"}) ||
          !species_scales(yyjson_obj_get(adapt,"species_scale"),c)) return kCase;
+      if(auto* price=yyjson_obj_get(adapt,"reactor_cost")) {
+#ifdef HUNDUN_AMREX_RUNNER
+        return kCase;
+#else
+        if(!c.grid.reaction || !gas_keys(price,{"setup","per_cell"}) ||
+           !finite_real(yyjson_obj_get(price,"setup"),c.amr.reactor_setup) ||
+           !finite_real(yyjson_obj_get(price,"per_cell"),c.amr.reactor_slot) ||
+           c.amr.reactor_setup<0. || c.amr.reactor_slot<0. ||
+           !(c.amr.reactor_setup>0. || c.amr.reactor_slot>0.)) return kCase;
+#endif
+      }
+      if(auto* protect=yyjson_obj_get(adapt,"protect_walls")) {
+        if(!yyjson_is_bool(protect) || c.fluid_marker.empty()) return kCase;
+        c.amr.protect_walls=yyjson_get_bool(protect);
+      }
       if(auto* limit=yyjson_obj_get(adapt,"max_fuel_variance_loss")) {
         if(!c.amr.pdf.fields || !finite_real(limit,c.amr.max_fuel_variance_loss) ||
            c.amr.max_fuel_variance_loss<0.) return kCase;
@@ -390,18 +545,23 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
          !finite_real(yyjson_obj_get(adapt,"refine"),plan.refine_jump) ||
          !finite_real(yyjson_obj_get(adapt,"coarsen"),plan.coarsen_jump) ||
          !(plan.refine_jump>plan.coarsen_jump && plan.coarsen_jump>0.)) return kCase;
+      if(auto* period=yyjson_obj_get(adapt,"period_s")) {
+        if(!finite_real(period,plan.period_s) || !(plan.period_s>0.)) return kCase;
+#ifdef HUNDUN_AMREX_RUNNER
+        return kCase; // CPU hierarchy only
+#endif
+      }
       plan.interval=unsigned(yyjson_get_uint(interval));
       plan.hold=unsigned(yyjson_get_uint(hold));
     }
     if(string_value(amr,"fine")=="regions") {
       if(!c.amr.interval || !c.grid.reaction || c.regions.size()<2) return kCase;
       c.amr.region_seed=true;
-    } else if(auto* box=yyjson_obj_get(amr,"fine")) {
-      if(!gas_keys(box,{"lower","upper","keep"}) || c.amr.block%2) return kCase;
-      if(auto* keep=yyjson_obj_get(box,"keep")) {
-        if(!yyjson_is_bool(keep)) return kCase;
-        c.amr.keep_fine=yyjson_get_bool(keep);
-      }
+    } else if(auto* boxes=yyjson_obj_get(amr,"fine")) {
+      const auto count=yyjson_is_arr(boxes)?yyjson_arr_size(boxes):1U;
+      // CutPlate measures a single shared station with a fixed refinement side.
+      if(!count || count>INT_MAX || (count>1 && c.amr.orifice.last) || c.amr.block%2)
+        return kCase;
       const auto n=c.mesh.exact_cells;
       auto corner=[](Value v,Int3& q) {
         if(!yyjson_is_arr(v) || yyjson_arr_size(v)!=3) return false;
@@ -413,19 +573,28 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
         }
         return true;
       };
-      auto& lo=c.amr.lower;
-      auto& hi=c.amr.upper;
-      if(!corner(yyjson_obj_get(box,"lower"),lo) || !corner(yyjson_obj_get(box,"upper"),hi) ||
-         lo.x>=hi.x || lo.y>=hi.y || lo.z>=hi.z || hi.x>n.x || hi.y>n.y || hi.z>n.z ||
-         std::max({n.x,n.y,n.z})>INT_MAX/2) return kCase;
-      c.amr.refine=true;
+      auto it=yyjson_arr_iter_with(boxes);
+      for(std::size_t i=0;i<count;++i) {
+        auto* box=yyjson_is_arr(boxes)?yyjson_arr_iter_next(&it):boxes;
+        if(!gas_keys(box,{"lower","upper","keep"})) return kCase;
+        auto& b=c.amr.fine.emplace_back();
+        if(auto* keep=yyjson_obj_get(box,"keep")) {
+          if(!yyjson_is_bool(keep)) return kCase;
+          b.keep=yyjson_get_bool(keep);
+        }
+        const auto& lo=b.lower;
+        const auto& hi=b.upper;
+        if(!corner(yyjson_obj_get(box,"lower"),b.lower) || !corner(yyjson_obj_get(box,"upper"),b.upper) ||
+           lo.x>=hi.x || lo.y>=hi.y || lo.z>=hi.z || hi.x>n.x || hi.y>n.y || hi.z>n.z ||
+           std::max({n.x,n.y,n.z})>INT_MAX/2) return kCase;
+      }
     }
     if(auto* moment=yyjson_obj_get(amr,"thermal_moment")) {
 #if defined(HUNDUN_AMREX) && !defined(HUNDUN_AMREX_RUNNER)
       if(!yyjson_is_bool(moment)) return kCase;
       c.amr.thermal_moment=yyjson_get_bool(moment);
       if(c.amr.thermal_moment && ((c.amr.pdf.fields && c.amr.pdf.fields!=4) ||
-         c.amr.spray.vapor>=0 ||
+         (c.amr.spray.vapor>=0 && (c.amr.pdf.fields!=4 || !c.amr.spray.film)) ||
          c.amr.orifice.last || yyjson_obj_get(amr,"kapila") || !c.areas.empty() ||
          c.control.scheme!=GasScheme::muscl)) return kCase;
 #else
@@ -439,6 +608,44 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       return kCase;
 #endif
     }
+    if(c.reaction.pasr() && (c.amr.pdf.fields || c.amr.kapila || c.amr.orifice.last ||
+       c.amr.thermal_moment || !c.amr.subcells.mixed.empty() || !c.areas.empty())) return kCase;
+  }
+  if(c.amr.pressure && (c.amr.kapila || c.amr.orifice.last ||
+      !c.areas.empty() || (!c.solids.empty() && c.fluid_marker.empty()) ||
+      yyjson_obj_get(root,"wall_flux") || yyjson_obj_get(root,"spray") ||
+      !c.widths.empty() || c.channel.mapped)) return kCase;
+  if(c.amr.nested && (!c.amr.pressure || !c.pressure_window().staged_waves() ||
+      c.amr.thermal_moment || c.amr.pdf.fields || c.amr.spray.vapor>=0)) return kCase;
+  if(c.amr.pressure && c.pressure_window().staged_waves()) {
+    // The acoustic response acts on wet faces individually. Only a
+    // constant mass supply can replace part of a wall or an inlet.
+    if(!c.amr.subcells.mixed.empty() ||
+       (c.amr.spray.vapor>=0 && !c.amr.spray.film)) return kCase;
+    const auto n=c.mesh.exact_cells;
+    for(const auto& patch:c.patches) {
+      const auto host=c.grid.ports[patch.side].kind;
+      if(patch.immersed || patch.port.drive.size ||
+         patch.port.kind!=GasPortKind::mass_flux_inlet ||
+         (host!=GasPortKind::mass_flux_inlet && host!=GasPortKind::no_slip)) return kCase;
+    }
+    const int count[]{n.x,n.y,n.z};
+    for(int d=0;d<3;++d) if(count[d]>1 && c.grid.boundary[d]!=GasBoundary::periodic)
+      for(int k=0;k<2;++k) {
+        const auto& port=c.grid.ports[2*d+k];
+        if(port.kind==GasPortKind::slip || port.kind==GasPortKind::no_slip) continue;
+        if(port.drive.size || (port.kind!=GasPortKind::mass_flux_inlet &&
+           (port.kind!=GasPortKind::pressure_outlet || !(port.reference.pressure_pa>0.)))) return kCase;
+      }
+  }
+  if(c.thermal_moment) {
+    if(c.regions.size()!=2 || !c.gas.thermo().independent_species_count() ||
+       c.grid.reaction || c.grid.transport || !c.velocity_file.empty() ||
+       !c.widths.empty() || c.channel.mapped || !c.solids.empty() || !c.areas.empty()) return kCase;
+    const auto n=c.mesh.exact_cells;
+    const int count[]{n.x,n.y,n.z};
+    for(unsigned d=0;d<3;++d) if(count[d]>1 && c.grid.boundary[d]!=GasBoundary::periodic)
+      return kCase;
   }
   c.identity=identity.finish();
   return {};
@@ -458,6 +665,10 @@ Status initialize_gas(GasRun& a,const std::filesystem::path* field) {
   if(!widths) return widths;
   if(!c.areas.empty()) c.grid.area_m2={c.areas.data()+b.x,std::size_t(n.x)+1};
   a.states.resize(count);
+  if(c.thermal_moment) {
+    a.moments.assign(count,0.);
+    c.grid.thermal_moment={a.moments.data(),count};
+  }
   a.densities.resize(count*ns);
   const auto x=a.geometry.x().centres(), y=a.geometry.y().centres(), z=a.geometry.z().centres();
   for(std::size_t i=0;i<count;++i) {

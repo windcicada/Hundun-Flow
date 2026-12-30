@@ -62,10 +62,30 @@ inline double projected_mass(const CoastBlock& a,const CorrectionGrid& g,
 }
 
 
+// Work entering the converged pressure/energy row [J per physical step].
+// Reset for each trial. Internal advection and stress sums should cancel
+// across fluid faces, including rank interfaces. Inflow has positive sign.
+struct MechanicalBudget {
+  enum Index { inlet, fuel, discharge, interior, stress, liquid, lost, reset, motion, size };
+  std::array<double,size> j{};
+
+  bool report(CoastBlock& a) {
+    if(MPI_Allreduce(MPI_IN_PLACE,j.data(),size,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)
+      return false;
+    for(double x:j) if(!std::isfinite(x)) return false;
+    if(!a.rank)
+      std::printf("MECHANICAL_J inlet=%.17g immersed=%.17g outlet=%.17g internal=%.17g "
+                  "stress=%.17g spray=%.17g loss=%.17g overwritten=%.17g motion=%.17g\n",
+                  j[inlet],j[fuel],j[discharge],j[interior],j[stress],j[liquid],
+                  j[lost],j[reset],j[motion]);
+    return true;
+  }
+};
+
 // Gas velocity already includes the pressure impulse and imposed inlet values.
 // The outlet carries the final owner's kinetic energy with either sign.
 inline bool gas_work(CoastBlock& a,FlowWork& work,const CorrectionGrid& g,
-                     float* const* flux,const PredictorBoundary& bc) {
+                     float* const* flux,const PredictorBoundary& bc,MechanicalBudget* trace) {
   const auto* start=a.d("acoustic_mass");
   const auto *old=a.f("fold"),*u=a.f("f");
   const int n=a.n;
@@ -89,17 +109,31 @@ inline bool gas_work(CoastBlock& a,FlowWork& work,const CorrectionGrid& g,
     const double V=g.volume[p],m=projected_mass(a,g,flux,start,p,work.compact(p));
     if(!(m>0.)){valid=false;return;}
     double rate=work.stress[p];
-    if(injector[p] && !g.flag[p-a.sy])rate+=supplied*flux[1][p];
+    if(injector[p] && !g.flag[p-a.sy]){
+      rate+=supplied*flux[1][p];
+      if(trace) trace->j[MechanicalBudget::fuel]+=double(a.dt)*supplied*flux[1][p];
+    }
     for(int d=0;d<3;++d)for(int b=0;b<2;++b){
       const int s=g.stride[d],q=p+(2*b-1)*s;
       const int label=marks[2*d+b];
       if(label!=-1 && label!=-2 && (label!=-100 || g.flag[q]!=1))continue;
-      rate+=(1-2*b)*double(flux[d][p+b*s])*work.kinetic[d*n+p+b*s];
+      const double adv=(1-2*b)*double(flux[d][p+b*s])*work.kinetic[d*n+p+b*s];
+      rate+=adv;
+      if(trace) trace->j[label==-1?MechanicalBudget::inlet:
+                         label==-2?MechanicalBudget::discharge:MechanicalBudget::interior]+=a.dt*adv;
     }
     const double dK=V*start[p]*kinetic(old+p,n)-m*kinetic(u+p,n);
     work.gas_work[p]={m,(dK+double(a.dt)*rate)/V,0.};
+    if(trace){
+      trace->j[MechanicalBudget::stress]+=double(a.dt)*work.stress[p];
+      trace->j[MechanicalBudget::lost]+=dK;
+      trace->j[MechanicalBudget::motion]+=V*work.gas_work[p].motion;
+    }
   });
-  for(const auto& [p,change]:a.inlet_kinetic)work.gas_work[p].inlet=change;
+  for(const auto& [p,change]:a.inlet_kinetic){
+    work.gas_work[p].inlet=change;
+    if(trace) trace->j[MechanicalBudget::reset]+=g.volume[p]*start[p]*change;
+  }
   return a.minimum(valid?1.f:0.f)>0.f;
 }
 
@@ -108,7 +142,8 @@ inline bool gas_work(CoastBlock& a,FlowWork& work,const CorrectionGrid& g,
 // carrier mass, velocity and midpoint face convention as momentum.
 // "commit" writes velocity only after the coupled residual has passed.
 inline bool transport_velocity(CoastBlock& a,FlowWork& work,const CorrectionGrid& g,
-                               float* const* flux,bool commit,bool trace){
+                               float* const* flux,bool commit,bool trace,
+                               MechanicalBudget* audit=nullptr){
   const int n=a.n;
   const auto *old=a.f("fold"), *bar=a.f("fbar"), *mid=a.f("rhobar");
   const auto *start=a.d("acoustic_mass"), *end=a.d("storage_trial");
@@ -148,7 +183,10 @@ inline bool transport_velocity(CoastBlock& a,FlowWork& work,const CorrectionGrid
         diagonal+=.5*projected;
         out+=projected;
       }
-      if(!commit && mark==-100)transport+=projected*work.kinetic[face];
+      if(!commit && mark==-100){
+        transport+=projected*work.kinetic[face];
+        if(audit) audit->j[MechanicalBudget::interior]-=projected*work.kinetic[face];
+      }
       const double w=b?1.-g.weight[d][l]:g.weight[d][l];
       for(int k=0;k<3;++k){
         const int j=p+n*k;
@@ -157,7 +195,10 @@ inline bool transport_velocity(CoastBlock& a,FlowWork& work,const CorrectionGrid
         }else{
           const double u=bar[q+n*k];
           impulse[k]+=(incoming*w-projected*(mark==-1?1.:w))*(u-bar[j]);
-          if(!commit && mark==-1)transport+=.5*projected*u*u;
+          if(!commit && mark==-1){
+            transport+=.5*projected*u*u;
+            if(audit) audit->j[MechanicalBudget::inlet]-=.5*projected*u*u;
+          }
         }
       }
     }
@@ -172,6 +213,7 @@ inline bool transport_velocity(CoastBlock& a,FlowWork& work,const CorrectionGrid
         const double u=old[j], next=updated, mean=.5*(u+next);
         kinetic+=.5*(V*start[p]*u*u-mass*next*next);
         transport+=.5*out*mean*mean;
+        if(audit) audit->j[MechanicalBudget::discharge]-=.5*out*mean*mean;
       }else{
         if(trace){
           changes[k]+=(double(updated)-v)*mass/dt;
@@ -182,6 +224,12 @@ inline bool transport_velocity(CoastBlock& a,FlowWork& work,const CorrectionGrid
     }
     if(!commit){
       const double energy=kinetic-transport+dt*(work.stress[p]+power[p]);
+      if(audit){
+        audit->j[MechanicalBudget::lost]+=kinetic;
+        audit->j[MechanicalBudget::liquid]+=dt*power[p];
+        audit->j[MechanicalBudget::stress]+=dt*work.stress[p];
+        audit->j[MechanicalBudget::motion]+=energy;
+      }
       const double dp=pressure[p]-p0[p], factor=work.mixture[p]*V/mass;
       work.response[p]=factor;
       adv[p]=factor*(dp+energy/V)-dp;

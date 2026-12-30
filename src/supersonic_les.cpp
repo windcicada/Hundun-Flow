@@ -31,7 +31,8 @@ void principal_widths(VelocityGradient& g,Real3& h,double s) noexcept {
 }
 }  // namespace
 
-Status GasTransport::subgrid(const GasGrid& grid,const GasFace* cells) noexcept {
+Status GasTransport::subgrid(const GasGrid& grid,const GasFace* cells,
+                             Span<const std::size_t> selected) noexcept {
   // gradient[3*i+j] = d(u_i)/d(x_j) for the stage Favre velocity.
   // Only the owner has the two physical channel slopes of a cell.
   const auto* model=turbulence_model(turbulence.kind);
@@ -42,7 +43,10 @@ Status GasTransport::subgrid(const GasGrid& grid,const GasFace* cells) noexcept 
   const std::size_t dims[]{std::size_t(n.x),std::size_t(n.y),std::size_t(n.z)};
   const auto count=mapped?dims[0]*dims[1]*dims[2]:eddy.size();
   Status result;
-  for(std::size_t i=0;i<count;++i) {
+  const auto work=selected.data?selected.size:count;
+  for(std::size_t j=0;j<work;++j) {
+    const auto i=selected.data?selected.data[j]:j;
+    if(i>=count) return {StatusCode::invalid_plan,876U};
     if(grid.solid(i)) {eddy[i]=0.;continue;}
     double nu{};
     VelocityGradient g{gradient[i]};

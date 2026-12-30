@@ -14,7 +14,7 @@ bool finite(const spray::detail::ParcelExchangeBudget &d) noexcept {
          std::isfinite(d.momentum_delta_kg_m_per_s[1]) &&
          std::isfinite(d.momentum_delta_kg_m_per_s[2]) &&
          std::isfinite(d.thermochemical_enthalpy_delta_j) &&
-         std::isfinite(d.kinetic_energy_delta_j) &&
+         std::isfinite(d.mechanical_energy_delta_j) &&
          std::isfinite(d.thermal_exchange_to_gas_j);
 }
 void add(spray::detail::ParcelExchangeBudget &sum,
@@ -23,7 +23,7 @@ void add(spray::detail::ParcelExchangeBudget &sum,
   for (int k = 0; k < 3; ++k)
     sum.momentum_delta_kg_m_per_s[k] += w * d.momentum_delta_kg_m_per_s[k];
   sum.thermochemical_enthalpy_delta_j += w * d.thermochemical_enthalpy_delta_j;
-  sum.kinetic_energy_delta_j += w * d.kinetic_energy_delta_j;
+  sum.mechanical_energy_delta_j += w * d.mechanical_energy_delta_j;
   sum.thermal_exchange_to_gas_j += w * d.thermal_exchange_to_gas_j;
 }
 void add(ExchangeDelta &sum,
@@ -32,7 +32,8 @@ void add(ExchangeDelta &sum,
   for (int k = 0; k < 3; ++k)
     sum.momentum_kg_m_per_s[k] += d.momentum_delta_kg_m_per_s[k];
   sum.thermochemical_enthalpy_j += d.thermochemical_enthalpy_delta_j;
-  sum.kinetic_energy_j += d.kinetic_energy_delta_j;
+  // Only boundary rows pass here. Their channel records translation.
+  sum.kinetic_energy_j += d.mechanical_energy_delta_j;
 }
 bool finite(const ExchangeDelta &d) noexcept {
   return std::isfinite(d.mass_kg) &&
@@ -153,7 +154,7 @@ ExchangeBatchReport ExchangeWorkspace::evaluate_impl(
               b.delta.momentum_delta_kg_m_per_s ||
           a.delta.thermochemical_enthalpy_delta_j !=
               b.delta.thermochemical_enthalpy_delta_j ||
-          a.delta.kinetic_energy_delta_j != b.delta.kinetic_energy_delta_j ||
+          a.delta.mechanical_energy_delta_j != b.delta.mechanical_energy_delta_j ||
           a.delta.thermal_exchange_to_gas_j !=
               b.delta.thermal_exchange_to_gas_j)
         return fail(Status::invalid_input, j);

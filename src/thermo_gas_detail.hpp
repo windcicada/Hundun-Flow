@@ -8,6 +8,21 @@
 #include <limits>
 
 namespace hundun::detail {
+// A PH inversion can land on either side of a NASA polynomial switch.
+// h is continuous there, but the one-sided derivatives need not agree.
+// Keep the native h/T checks and compare cp at the provider's actual T.
+// The ordinary path never repeats a mixture evaluation.
+template<class Close>
+inline bool matches_heat_capacity(const ThermodynamicsPlan& gas, Span<const double> y,
+    double temperature, double cp, const portable::GasSample& sample, Close close) noexcept {
+  if (close(sample.cp_j_per_kg_k, cp)) return true;
+  if (temperature == sample.temperature_k || !close(temperature, sample.temperature_k))
+    return false;
+  double h{}, at_sample{}, r{};
+  return gas.mixture_enthalpy(sample.temperature_k, y, h, at_sample, r) &&
+         close(sample.enthalpy_j_per_kg, h) && close(sample.cp_j_per_kg_k, at_sample);
+}
+
 // Cold compatibility check of model definitions, never a fit to sampled
 // states. Allow only floating-point serialization roundoff in coefficients;
 // an absolute floor would incorrectly admit altered tiny high-order terms.

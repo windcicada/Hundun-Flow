@@ -108,6 +108,8 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
   std::array<ReductionMaximumLocation, 3U> local_cfl{}, global_cfl{};
   const std::array<std::uint8_t, 6U> active_faces{1, 1, 1, 1, 1, 1};
   double local_continuity = 0.0;
+  double max_eddy_heat{}, max_heat_defect{};
+  const double pr = product.turbulence.turbulent_prandtl();
   for (int z = 0; z < cells.z && status; ++z)
     for (int y = 0; y < cells.y && status; ++y)
       for (int x = 0; x < cells.x; ++x) {
@@ -158,6 +160,16 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
                 volume / step.dt +
             fluxes[1] - fluxes[0] + fluxes[3] - fluxes[2] + fluxes[5] -
             fluxes[4] - volume*detail::mass_source_rate(coupled_mass_source,c);
+        if (molecular_conductivity.base) {
+          const double cp = heat_capacity.unchecked(c, 0);
+          const double excess = conductivity.unchecked(c, 0) -
+                                molecular_conductivity.unchecked(c, 0);
+          const double eddy = effective_viscosity.unchecked(c, 0) -
+                              molecular_viscosity.unchecked(c, 0);
+          max_eddy_heat = std::max(max_eddy_heat, excess);
+          max_heat_defect = std::max(max_heat_defect,
+              std::abs(excess - detail::eddy_conductivity(cp, eddy, pr)));
+        }
         local_continuity =
             std::max(local_continuity,
                      std::abs(continuity) * step.dt / (rho * volume));
@@ -167,11 +179,18 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
     status = product.reductions.checked_max_locations(
         {local_cfl.data(), local_cfl.size()},
         {global_cfl.data(), global_cfl.size()});
+  const double local_max[]{local_continuity, max_eddy_heat, max_heat_defect};
+  double global_max[3]{};
+  const auto nmax = molecular_conductivity.base ? 3U : 1U;
   if (status)
-    status = product.reductions.checked_max(
-        {&local_continuity, 1U}, {&report.continuity_residual, 1U});
+    status = product.reductions.checked_max({local_max, nmax}, {global_max, nmax});
   if (!status)
     return status;
+  report.continuity_residual = global_max[0];
+  if (!outer_rank && molecular_conductivity.base)
+    std::fprintf(stdout, "gas_heat target=transport_balance Pr_t=%.17g "
+                 "max_lambda_t_W_m_K=%.17g max_defect_W_m_K=%.17g step_committed=0\n",
+                 pr, global_max[1], global_max[2]);
   const auto cfl_witness = [&](const ReductionMaximumLocation &winner) {
     ConvectiveCflFailureWitness witness;
     if (!winner.valid)
@@ -259,7 +278,14 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
   if (status)
     status = runtime_write_view(product.fields.pressure_energy_e_p,
                                 pressure_energy_e_p);
-  status = product.reductions.consensus(status);
+  const bool species_transport=!dual_esf && (product.material ||
+      product.reaction.interval_enabled() ||
+      (product.reaction.mixing_enabled() && !product.spray.enabled()));
+  if(status && species_transport) {
+    status=port_rates.start(product.patch_inlets,product.boundary,cells,
+                             pressure_energy_activity.cells,product.gas_phase(),1);
+  }
+  status=product.reductions.consensus(status);
   const auto statistical_balance=esf_energy_ledger.balance(enthalpy_sources[statistical_heat_slot].explicit_source_density);
   if (status)
     status = detail::collect_boundary_balance(
@@ -270,13 +296,13 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
         pressure_energy_e_p, run.time.accepted_step(), run.balance_history,
         product.reductions, run.conservation, run.pending_balance,
         product.ibm_equations ? &*product.ibm_equations : nullptr,
-        &cn.mixture_faces,false,dual_esf ? &statistical_balance : nullptr, phase_sources, product.midpoint_enthalpy ? &cn.midpoint : nullptr);
+        &cn.mixture_faces,false,dual_esf ? &statistical_balance : nullptr, phase_sources,
+        product.midpoint_enthalpy ? &cn.midpoint : nullptr,port_rates.patches?&port_rates:nullptr);
   status = product.reductions.consensus(status);
   if (!status)
     return status;
   double balance_s = MPI_Wtime() - balance_begin, max_balance_s{};
-  if(!dual_esf && (product.material || product.reaction.interval_enabled() ||
-      (product.reaction.mixing_enabled() && !product.spray.enabled()))) {
+  if(species_transport) {
     using Ledger=detail::CompositionBalanceLedger;
     Ledger mean_ledger;
     if (material.gas_diffusion) {
@@ -351,6 +377,7 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
       if(status) {
         const ConstFaceFluxView flux{as_const(x_coefficient),as_const(y_coefficient),
             as_const(z_coefficient),cold_final_flux.revision};
+        port_rates.species(j,flux);
         mean_ledger.hold_transport(j,Ledger::flux_sum(
             product.equations.kernels(),flux,pressure_energy_activity.cells));
         // Pressure transport is already included in the final flux.
@@ -500,6 +527,8 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
   status = product.reductions.consensus(status);
   if (!status)
     return status;
+  if (material.solid_heat)
+    material.solid_heat->add_rate(pressure_energy_e_p);
   parts[1] = integrate_fluid(as_const(pressure_energy_e_p));
   zero_field(pressure_energy_e_p);
   status = detail::MixtureEnthalpyDiffusion::add_rate(
@@ -564,6 +593,16 @@ Status ProductDriver::Impl::Trial::finish_cn_flux(CnSweep& cn, int outer_rank, c
   if (std::abs(global_parts[1] - run.conservation.conductive_heat_input) >
       1e-9)
     return {StatusCode::numerical_failure, 17835};
+  // The endpoint rate rebuild samples reacted gas. Keep the heat that
+  // actually entered the accepted transport equation before that refresh.
+  if (material.solid_heat) {
+    status=plan_detail::product_local_stage(run.communicator,[&]() -> Status {
+      run.conservation.internal_walls=material.solid_heat->walls.zones;
+      return {};
+    });
+    if (!status) return status;
+  }
+  if(port_rates.patches) port_rates.publish(run.conservation);
   return finish_cn_rates(cn, outer_rank, final_global, reference_source, cold_final_flux, cold_be);
 }
 

@@ -52,6 +52,9 @@ Status register_fields(FieldRegistry& registry, ProductFields& fields,
   if (status)
     status = require(registry, "lambda", 1U, ghosts,
                      fields.thermal_conductivity);
+  if (status && model.turbulent_prandtl)
+    status = require(registry, "lambda_molecular", 1U, 0U,
+                     fields.molecular_conductivity.emplace());
   if (status)
     status = require(registry, "cp", 1U, ghosts, fields.heat_capacity);
   if (status)

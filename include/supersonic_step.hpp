@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include "data_ports.hpp"
 #include "supersonic_flux.hpp"
 
 #include <array>
@@ -10,7 +11,8 @@ namespace hundun {
 
 namespace detail { class GasExchange; struct GasTransport; class GasReaction; class GasSource; }
 
-enum class GasScheme { hlle, hllc, muscl, sharp, teno };
+// pressure_correction is executed only by the conformal block driver.
+enum class GasScheme { hlle, hllc, muscl, sharp, teno, pressure_correction };
 enum class GasBoundary { extrapolate, periodic };
 enum class GasWallFlux { mirror, riemann, thermal };
 enum class GasWallLaw { resolved, algebraic, equilibrium };
@@ -33,7 +35,7 @@ struct GasPort {
   GasWallLaw wall_law{GasWallLaw::resolved};
   unsigned sample_cell{1};   // counted inward, starting at the first fluid centre
   Span<const GasDrive> drive{};  // immutable data in physical time
-  bool isentropic{};  // finite wave at an outgoing characteristic port
+  bool isentropic{};  // finite characteristic wave or fixed static pressure trace
   std::size_t patch_id{}; // 0 is the parent, otherwise one-based in input order
   double mass_flux_kg_m2_s{}; // positive into the domain, at prescribed static T and Y
 };
@@ -44,6 +46,7 @@ struct GasSolid {
   GasPort wall{};
   unsigned inlet_side{6}; // outward normal of gas, 6 for a closed solid
   GasPort inlet{};
+  std::array<const GasPort*,6> openings{}; // gas normal to a metered marker face
 };
 
 // Heights at both x faces, and dy/dx of both bounding walls.
@@ -73,6 +76,7 @@ struct GasGrid {
     const auto tag=labels.data?labels.data[i]:0;
     if(!tag) return nullptr;
     const auto& box=solids.data[tag-1];
+    if(side<6 && box.openings[side]) return box.openings[side];
     return side<6 && side==box.inlet_side?&box.inlet:&box.wall;
   }
   Span<const Real3> widths{};  // optional, owned cells and face halos
@@ -80,7 +84,7 @@ struct GasGrid {
   std::array<Span<const GasPort>,6> patches{};
   std::array<bool,6> wall_profiles{};
   bool surface_budget{};
-  std::size_t port_count{}; // when enabled, six outer faces followed by patches
+  std::size_t port_count{}; // when enabled, six outer faces followed by external and internal patches
   Span<const GasColumn> columns{}; // one per owned x interval
   Span<const double> eta{};         // y vertices from the first owned plane
   double slope(std::size_t cell,unsigned offset) const noexcept {
@@ -95,6 +99,9 @@ struct GasGrid {
     return line[0]+t*(line[1]-line[0]);
   }
   detail::GasSource* source{}; // optional transactional exchange on the fixed mesh
+  // Optional signed unresolved internal energy [J/m^3] per owned cell.
+  // Accepted together with U. Equal-spacing, periodic acoustic remap only.
+  Span<double> thermal_moment{};
   const GasPort& port(unsigned side,std::size_t cell) const noexcept {
     const auto* face=patches[side].data;
     if(!face) return ports[side];
@@ -112,8 +119,9 @@ struct GasControl {
   double limiter_length{};  // m, zero keeps the monotone MUSCL slope
   GasWallFlux wall_flux{GasWallFlux::thermal};
   double time_s{};  // accepted time at the start of this step
-  bool acoustic{};   // experimental pressure-implicit step on a closed Cartesian grid
+  bool acoustic{};   // experimental pressure-implicit step on a uniform Cartesian grid
   bool all_speed{};  // scale only the interior HLLC pressure dissipation
+  double resolve_frequency_hz{}; // optional highest frequency of interest for pressure stepping
 };
 
 struct GasIncident {
@@ -149,6 +157,9 @@ struct GasDiffusionReport {
 struct GasReactionReport {
   std::uint64_t active{}, low{}, high{}, crossed{}, evaluations{};
   double mass_error{}, element_error{}, roundoff{}, heat_j{};
+  std::uint64_t stationary{};  // exact zero-source subset of active chemical intervals
+  double complete_heat_j{},reacting_mass_kg{},sampled_mass_kg{}; // two PaSR half-steps
+  std::uint64_t reused{}; // active fields sharing an identical local CVODE endpoint
 };
 
 struct GasStencilReport {
@@ -164,10 +175,24 @@ struct GasStencilReport {
 using GasSurfaceBudget=std::array<double,3*6*8>;
 using GasWallProfiles=std::array<std::vector<std::array<double,6>>,6>;
 
+// True residual of each independent pressure correction, before updating
+// pressure. Each solver keeps its own equation units and norm.
+struct PressureAudit {
+  double relative{};
+  unsigned solves{};
+};
+
 struct GasStepReport {
   double dt{}, peak_cfl{};
   unsigned pressure_iterations{}, pressure_updates{};
+  PressureAudit linear{};   // accepted trial only, including all implicit stages
+  // Cartesian acoustics. Whole-step maximum of the outgoing donor
+  // fraction and advective CFL, separated by outcome.
+  double transport_cfl{}, rejected_transport_cfl{};
   double pressure_error{};   // maximum EOS defect relative to initial pressure
+  double predictor_error{};  // change in predicted velocity / local sound speed
+  double conserved_error{};  // scaled change of the physical stage state
+  double continuity_kg_s{};  // global max cell mass defect of the accepted pressure stage(s)
   std::size_t limiting_cell{};
   unsigned halvings{};
   // Counts include rejected trials. Boundary integrals are accepted-step only.
@@ -179,7 +204,8 @@ struct GasStepReport {
   // Inward integral in SI: mass, momentum x/y/z, total energy, independent species.
   std::vector<double> boundary_change;
   GasSurfaceBudget surfaces{};
-  std::vector<PortFlow> ports; // local accepted RK mean, no internal solids
+  std::vector<PortFlow> ports; // accepted ports, excluding solid walls
+  PortExchange port_exchange;
   GasWallProfiles profiles{}; // accepted pressure, traction and heat/work per area
   double mass_residual{},fluid_volume{}; // volume integral of squared d(rho)/dt and volume
   std::uint64_t wall_tails{};  // accepted RK faces beyond the temperature table
@@ -190,8 +216,17 @@ struct GasStepReport {
   std::vector<double> production; // accepted, integrated independent species in kg
   double vapor_mass_kg{}; // contribution actually deposited this step, local to this rank
   unsigned rejected_first{}, rejected_second{};
+  // Opening trials only. An inadmissible step start is a hard failure.
+  unsigned rejected_open_predict{}, rejected_open_correct{}, rejected_open_end{};
   std::size_t shared_faces{}, shared_downgrades{};
   double thermo_seconds{}, reconstruction_seconds{}, flux_seconds{}, update_seconds{};
+};
+
+// Optional local measurements before chemistry and retries, in inverse seconds.
+// Negative peaks identify a partition without fluid cells.
+struct GasStepLimit {
+  std::size_t cell{}, transport_cell{};
+  double wave{-1.}, advection{}, diffusion{}, transport{-1.};
 };
 
 class GasStepper {
@@ -199,12 +234,17 @@ class GasStepper {
   // A successful call commits one step, with actual dt <= max_dt.
   // A failure leaves every caller-owned conserved component unchanged.
   Status advance(const SupersonicGas& gas, const GasGrid& grid, GasControl control,
-                 Span<GasConserved> state, double max_dt, GasStepReport& report);
+                 Span<GasConserved> state, double max_dt, GasStepReport& report,
+                 GasStepLimit* limit=nullptr);
 
  private:
-  Status acoustic(const SupersonicGas&,const GasGrid&,GasControl,
-                  Span<GasConserved>,double,GasStepReport&);
+  Status acoustic(const SupersonicGas&,const GasGrid&,Span<const GasConserved>,
+                  double dt,double wave,bool resolved,GasStepReport&);
+  Status acoustic_endpoint(const SupersonicGas&,const GasGrid&,const GasConserved*,
+                           Span<double>,Span<double>,double,GasStepReport&);
   std::vector<Real3> predictor_;
+  std::vector<double> remap_; // C with halos, candidate C and trial material images
+  std::vector<double> outlet_;  // latest normal iterate on the pressure plane
   // Rebound each call. No allocation in per-face or per-cell loops.
   std::vector<GasConserved> trial_;
   std::vector<GasFace> faces_;
@@ -215,6 +255,7 @@ class GasStepper {
   std::vector<double> quadrature_, line_;
   GasWallProfiles wall_stage_;
   std::vector<PortFlow> port_stage_;
+  PortExchange exchange_stage_;
   std::vector<unsigned char> troubled_;
 };
 

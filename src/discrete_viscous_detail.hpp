@@ -24,9 +24,9 @@ inline double viscous_cross_traction(const CartesianKernelPlan& kernels,
   const Int3 left = viscous_offset(face, axis, -1);
   const auto normal = axis == 0U ? face.x : (axis == 1U ? face.y : face.z);
   const double mu_face = kernels.geometry_kind() == GeometryKind::uniform
-      ? metric_interpolate_material_face<true>(kernels, axis, normal,
+      ? metric_interpolate_material_face<true>(kernels, axis, face,
             viscosity.unchecked(left, 0U), viscosity.unchecked(face, 0U))
-      : metric_interpolate_material_face<false>(kernels, axis, normal,
+      : metric_interpolate_material_face<false>(kernels, axis, face,
             viscosity.unchecked(left, 0U), viscosity.unchecked(face, 0U));
   const auto interpolate_gradient = [&](std::uint8_t c) noexcept {
     return kernels.geometry_kind() == GeometryKind::uniform
@@ -83,8 +83,8 @@ inline Status cartesian_viscous_heating(const CartesianKernelPlan& kernels,
           ml >= 0.0 && mr >= 0.0 && (ml == 0.0 || mr == 0.0)
               ? 0.0 : positive_transmissibility(kernels, viscosity, axis, face);
       const double mu_face = uniform
-          ? metric_interpolate_material_face<true>(kernels, a, normal, ml, mr)
-          : metric_interpolate_material_face<false>(kernels, a, normal, ml, mr);
+          ? metric_interpolate_material_face<true>(kernels, a, face, ml, mr)
+          : metric_interpolate_material_face<false>(kernels, a, face, ml, mr);
       const auto face_gradient = [&](std::uint8_t c) noexcept {
         return uniform
             ? metric_interpolate_face<true>(kernels, a, normal,

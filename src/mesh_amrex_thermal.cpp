@@ -104,6 +104,7 @@ bool GasHierarchy::material_trace(const MeshBlock& view,const ax::IntVect& cell,
   const double density=face.density-here.rho-wave;
   const double mix=face.pressure_pa/face.temperature_k-face.density*here.point.gas;
   MaterialSlope slope{};
+  bool flat=false;
   const auto& behind=traces[edge?id:sign>0?id-stride:id+stride];
   const auto& next=traces[sign>0?id+stride:id-stride];
   auto jump=[&](double l,double m,double r) {
@@ -141,7 +142,15 @@ bool GasHierarchy::material_trace(const MeshBlock& view,const ax::IntVect& cell,
     weights=bounds.finish_pair(back,here,front,{left,r.back,s.back},{right,r.ahead,s.ahead});
     slope.density=weights.back*left+weights.ahead*right;
     slope.lower=slope.upper=weights.back*s.back+weights.ahead*s.ahead;
-  } else if(!bounds.limit(back,here,front,wave,density,extent,mix,slope)) return false;
+  } else if(!bounds.limit(back,here,front,wave,density,extent,mix,slope)) {
+    // The zero contact increment fits every material slab if both
+    // acoustic trace densities remain positive. Only this side loses
+    // its contact slope. Rebuild its complete EOS state below and let
+    // the fan decide which materials cross the face.
+    if(!input.amr.hybrid || !(std::abs(wave)<here.rho)) return false;
+    slope={};
+    flat=true;
+  }
   const double rho=here.rho+wave+slope.density;
   if(!(rho>0.) || (multi_material && !(rho<2.*here.rho))) return false;
   if(multi_material || rho!=face.density || slope.fraction!=1.) {
@@ -178,7 +187,7 @@ bool GasHierarchy::material_trace(const MeshBlock& view,const ax::IntVect& cell,
   MaterialCell trace{};
   if(!material_state(face,0.,trace)) return false;
   const double shift=here.point.sensible-trace.point.sensible+wave*here.point.thermal/rho;
-  range={shift+slope.lower/rho,shift+slope.upper/rho};
+  range={shift+slope.lower/rho,shift+slope.upper/rho,flat};
   return true;
 }
 
@@ -187,7 +196,7 @@ bool GasHierarchy::material_trace(const MeshBlock& view,const ax::IntVect& cell,
 // is in J/m^3 and contains no species formation-energy contribution.
 // P is a remap coordinate. The final pressure still follows from E-K-C.
 bool GasHierarchy::thermal_difference(double rho,Span<double> y,double p,double internal_j_m3,
-                                       double& difference) const {
+                                      double& difference,Span<const double> shift) const {
   if(!(rho>0. && p>0.)) return false;
   const auto& plan=input.gas.thermo();
   const Span<const double> composition{y.data,y.size};
@@ -195,9 +204,27 @@ bool GasHierarchy::thermal_difference(double rho,Span<double> y,double p,double 
   auto sample=[&](double t) {return plan.mixture_enthalpy(t,composition,h,cp,r);};
   if(!sample(plan.minimum_temperature()) &&
      (!point::close_remainder(y) || !sample(plan.minimum_temperature()))) return false;
-  const double t=p/(rho*r);
+  // With implicit diffusion, an initially absent species can arrive
+  // diffusively and leave by advection within the same stage. Evaluate
+  // only the physical mixture. The signed advective-minus-total offsets
+  // are extensive differences, never input mass fractions. At fixed T both
+  // rho*R and rho*h are linear in partial densities, including closure.
+  double capacity=rho*r;
+  for(std::size_t k=0;k<shift.size;++k) if(shift.data[k]!=0.) {
+    double dr{};
+    if(!plan.independent_species_gas_constant_difference(k,dr)) return false;
+    capacity+=shift.data[k]*dr;
+  }
+  if(!(capacity>0.)) return false;
+  const double t=p/capacity;
   if(!sample(t)) return false;
   difference=internal_j_m3-rho*(h-r*t);
+  for(std::size_t k=0;k<shift.size;++k) if(shift.data[k]!=0.) {
+    double dh{},dr{};
+    if(!plan.independent_species_enthalpy_difference(k,t,dh) ||
+       !plan.independent_species_gas_constant_difference(k,dr)) return false;
+    difference-=shift.data[k]*(dh-t*dr);
+  }
   return std::isfinite(difference);
 }
 
@@ -206,8 +233,9 @@ bool GasHierarchy::thermal_difference(double rho,Span<double> y,double p,double 
 // the caller after the inviscid species fluxes have been captured.
 bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const double>& state,
                                const ax::Array4<double>& dst,const ax::IntVect& i,
-                               int d,int side,bool wall,GasWave wave,
-                               PortMaterial origin,const GasTraces& pair,const HeatRange* range,GasFlux& flux) {
+                               int d,int side,bool wall,FaceWeights w,
+                               PortMaterial origin,const GasTraces& pair,const HeatRange* range,
+                               GasFlux& flux,const GasFace* adjacent) {
   const int remap=remap_begin();
   const auto& left=pair.left;
   const auto& right=pair.right;
@@ -215,7 +243,6 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
     for(int k=0;k<thermal_flux_slots;++k) dst(i,remap+k)=0.;
   } else {
     const auto j=i-ax::IntVect::TheDimensionVector(d);
-    const auto w=face_weights(left,right,d,wave,flux);
     const double l=w.mass_left,r=w.mass_right;
     // A prescribed exterior state is homogeneous. Interior gas carries
     // its specific unresolved energy through an outgoing characteristic.
@@ -259,8 +286,10 @@ bool GasHierarchy::thermal_flux(const MeshBlock& view,const ax::Array4<const dou
       if(side>0 || origin==PortMaterial::interior) cl=value;
       if(side<0 || origin==PortMaterial::interior) cr=value;
     }
-    const auto& a=side<0?left:traces[view.offset(tuple(j))];
-    const auto& b=side>0?right:traces[view.offset(tuple(i))];
+    // A coupled opening has its own stage trace before the interior
+    // sweep fills the reconstruction cache. Compare with the actual cell.
+    const auto& a=side<0?left:adjacent?*adjacent:traces[view.offset(tuple(j))];
+    const auto& b=side>0?right:adjacent?*adjacent:traces[view.offset(tuple(i))];
     ThermalJump jump;
     jump.add(a.pressure_pa,a.temperature_k,b.pressure_pa,b.temperature_k);
     // Use the accepted fan for both contributions. At a physical port

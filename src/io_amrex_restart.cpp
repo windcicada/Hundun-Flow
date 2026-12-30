@@ -22,6 +22,8 @@ std::string signature(const GasCase& c) {
   s<<"HUNDUN_AMR_TOTAL_ENERGY 1 SI "<<c.identity<<' '<<c.gas.thermo().fingerprint()
    <<' '<<int(c.control.wall_flux)<<' '<<c.names.size();
   for(const auto& name:c.names) s<<' '<<std::quoted(name);
+  if(c.amr.period_s>0.) s<<" TAG_PERIOD1";
+  if(c.amr.pressure) s<<" GKC_PRESSURE1";
   if(c.amr.pdf.fields) s<<" PDF1 "<<c.amr.pdf.fields;
   if(c.amr.spray.vapor>=0) s<<" SPRAY1";
   if(c.amr.orifice.last) s<<" ORIFICE1";
@@ -81,6 +83,7 @@ Status GasHierarchy::checkpoint(const fs::path& root,ApplicationRunReport& repor
     if(!run.rank) {
       fs::create_directories(parent);
       if(fs::exists(path) || !fs::create_directory(tmp)) return file_error;
+      if(run.probes) return save_probes(run,tmp,report);
     }
     return {};
   },failure);
@@ -89,6 +92,7 @@ Status GasHierarchy::checkpoint(const fs::path& root,ApplicationRunReport& repor
   hdr<<signature(input)<<'\n'<<std::setprecision(17)<<report.accepted_steps<<' '<<report.final_time
      <<' '<<run.size<<' '<<finestLevel()<<' '<<columns<<' '<<attempts<<' '<<replays<<' '
      <<revision<<' '<<retention.size()<<'\n';
+  if(input.amr.period_s>0.) hdr<<tags.periods<<' '<<tags.elapsed<<'\n';
   if(input.amr.pdf.coast) {
     for(int word:input.amr.pdf.stream) hdr<<word<<' ';
     hdr<<'\n';
@@ -111,6 +115,15 @@ Status GasHierarchy::checkpoint(const fs::path& root,ApplicationRunReport& repor
     hdr<<'\n';
     ax::VisMF::Write(valid,(tmp/("State_"+std::to_string(lev))).generic_string());
   }
+#ifndef AMREX_USE_GPU
+  // Optional trailing metadata. Only a non-mesh mapping needs storage.
+  // It preserves the reduction order of the next chemistry production.
+  if(distributed) {
+    hdr<<"CV_OWNERS1";
+    for(int p:distributed->DistributionMap().ProcessorMap()) hdr<<' '<<p;
+    hdr<<'\n';
+  }
+#endif
   status=output_collective_stage(run.comm,[&]()->Status{
 #ifndef AMREX_USE_GPU
     if(input.amr.spray.vapor>=0 &&
@@ -135,6 +148,7 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
   int ranks{},top{},fields{};
   std::array<ax::BoxArray,2> layout;
   std::array<ax::Vector<int>,2> owners;
+  ax::Vector<int> chemistry_owners;
   std::uint64_t expected[2]{};
   auto& log=run.ledger;
   auto status=output_collective_stage(run.comm,[&]()->Status {
@@ -148,6 +162,10 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
            >>revision>>count) || !report.accepted_steps || !(report.final_time>0.) ||
        !std::isfinite(report.final_time) || ranks<1 || top<0 || top>maxLevel() ||
        fields!=columns || count>std::size_t(Geom(0).Domain().numPts())) return bad_archive;
+    if(input.amr.period_s>0. &&
+       (!(in>>tags.periods>>tags.elapsed) || tags.periods>report.accepted_steps ||
+        tags.elapsed>=input.amr.interval || tags.elapsed>report.accepted_steps-tags.periods ||
+        !tags.valid(input.amr.period_s,report.final_time))) return bad_archive;
     if(input.amr.pdf.coast)
       for(int& word:input.amr.pdf.stream) if(!(in>>word)) return bad_archive;
     retention.resize(count);
@@ -164,6 +182,20 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
       owners[lev].resize(ba.size());
       for(auto& p:owners[lev]) if(!(in>>p) || p<0 || p>=ranks) return bad_archive;
       if(!fs::is_regular_file(path/("State_"+std::to_string(lev)+"_H"))) return bad_archive;
+    }
+    in>>std::ws;
+    if(!in.eof()) {
+      if(!input.grid.reaction || !(in>>line) || line!="CV_OWNERS1") return bad_archive;
+      chemistry_owners.resize(layout[top].size());
+      for(int& p:chemistry_owners)
+        if(!(in>>p) || p<0 || p>=ranks) return bad_archive;
+      in>>std::ws;
+      if(!in.eof()) return bad_archive;
+    }
+    if(!input.amr.subcells.mixed.empty()) {
+      ax::BoxArray required;
+      if(!top || !geometry_layout(required,false) || !layout[1].contains(required,true))
+        return bad_archive;
     }
     log.initial.resize(width);
     log.boundary.resize(width);
@@ -210,6 +242,7 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
   }
   if(top) interfaces();
 #ifndef AMREX_USE_GPU
+  if(ranks==run.size && !chemistry_owners.empty()) map_reactors(chemistry_owners);
   if(input.amr.pdf.fields && !pdf_valid()) return bad_archive;
   if(input.amr.spray.vapor>=0 && !spray_read(path,ranks,report.accepted_steps,report.final_time))
     return bad_archive;

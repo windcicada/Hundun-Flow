@@ -8,6 +8,7 @@
 #include "supersonic_case_detail.hpp"
 #include "data_case_hash_detail.hpp"
 #include "io_gas_field_detail.hpp"
+#include "io_block_plan_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -31,7 +32,7 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
        !std::isfinite(ceiling) || ceiling<0.) return kControl;
     const auto loaded=read_gas_case(options.case_root,c);
     if(loaded && !options.initial_field.empty() &&
-       (c.amr.block || !c.velocity_file.empty() || c.phase.empty() || c.regions.size()!=1))
+       (c.blocks || c.amr.block || c.thermal_moment || !c.velocity_file.empty() || c.phase.empty() || c.regions.size()!=1))
       return kControl;
     return loaded;
   });
@@ -49,18 +50,33 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
      MPI_Allreduce(MPI_IN_PLACE,&ceiling,1,MPI_DOUBLE,MPI_MIN,comm)!=MPI_SUCCESS)) return kMpi;
   if(lo!=hi) return kControl;
   const auto cells=c.mesh.exact_cells;
-  if(cells.x==1 && cells.y==1 && cells.z==1 && (run.size!=1 ||
+  if(!c.blocks && cells.x==1 && cells.y==1 && cells.z==1 && (run.size!=1 ||
      (ceiling==std::numeric_limits<double>::max() && !(options.end_time>0.)))) return kControl;
   if(c.control.acoustic && !options.end_time && ceiling==std::numeric_limits<double>::max())
     return kControl;
   if(!run.rank && c.control.acoustic)
-    std::fprintf(stdout,"GAS integrator=acoustic flux=pressure_implicit sound=physical\n");
+    std::fprintf(stdout,"GAS integrator=acoustic flux=pressure_implicit sound=physical%s\n",
+                 c.thermal_moment?" thermal_moment=two_stream":"");
+  else if(!run.rank && c.amr.pressure)
+    std::fprintf(stdout,"GAS integrator=gkc solver=pressure mesh=amrex linear=pcg sound=physical\n");
+  else if(!run.rank && c.control.scheme==GasScheme::pressure_correction)
+    std::fprintf(stdout,"GAS integrator=pressure_correction solver=bicgstab state=total_energy sound=physical%s%s\n",
+                 c.blocks && c.blocks->time!=PressureTime::projected?" pressure_stage=":"",
+                 c.blocks?pressure_time(c.blocks->time):"");
   else if(!run.rank && c.control.all_speed)
     std::fprintf(stdout,"GAS flux=all_speed sound=physical pressure_work=contact\n");
+  if(!run.rank && c.blocks && c.blocks->hybrid)
+    std::fprintf(stdout,"GAS pressure_flux=hybrid waves=hllc fallback=hlle cfl=physical\n");
+  if(!run.rank && c.control.resolve_frequency_hz>0.)
+    std::fprintf(stdout,"GAS acoustic_resolution frequency_hz=%.17g samples_per_period=20\n",
+                 c.control.resolve_frequency_hz);
   if(!run.rank && c.grid.reaction)
     std::fprintf(stdout,"GAS chemistry=constant_volume integrator=cvode_bdf requested=%s rates=direct "
                  "reason=continuous_nasa7_variable_temperature start_K=%.0f..%.0f\n",
                  c.rates.c_str(),GasReaction::minimum_k,GasReaction::maximum_k);
+  if(!run.rank && c.reaction.pasr())
+    std::fprintf(stdout,"GAS closure=pasr_algebraic_v1 c_z=%.17g width=cbrt_volume\n",
+                 c.reaction.coefficient());
   if(!run.rank && !c.phase.empty())
     std::fprintf(stdout,"GAS phase=%s sha256=%s species=%zu closure=%s transport=%s\n",
                  c.phase.c_str(),c.digest.c_str(),c.names.size(),c.names.back().c_str(),
@@ -77,6 +93,9 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   }
   report.product=c.identity;
   report.failure_phase=ApplicationFailurePhase::product_compile;
+#ifndef HUNDUN_AMREX_RUNNER
+  if(c.blocks) return initialize_blocks(run,options,report);
+#endif
   if(c.amr.block) {
 #if defined(HUNDUN_AMREX)
     return initialize_amrex(run,options,report);
@@ -164,7 +183,8 @@ Status write_species(GasRun& run,const std::filesystem::path& root,ApplicationRu
   if(MPI_Reduce(run.rank?values.data():MPI_IN_PLACE,run.rank?nullptr:values.data(),
                 int(values.size()),MPI_DOUBLE,MPI_SUM,0,run.comm)!=MPI_SUCCESS) return kMpi;
   return write_species_step(run.comm,run.rank,root,report.accepted_steps,report.final_time,
-      step.dt,c.grid.reaction?"strang_cv":"rk_transport",c.digest,c.phase,[&](auto& rows) {
+      step.dt,c.grid.reaction?"strang_cv":(c.control.scheme==GasScheme::pressure_correction || c.amr.pressure)?
+      "pressure_transport":"rk_transport",c.digest,c.phase,[&](auto& rows) {
         // Closure is the last species in gas order. Its vapor, when present,
         // is independent of the zero-sum gas-phase reaction constraint.
         long double inward=values[0], reaction=0.;
@@ -176,6 +196,55 @@ Status write_species(GasRun& run,const std::filesystem::path& root,ApplicationRu
           reaction-=change;
         }
       },report.io_failure);
+}
+
+// Two independent maxima over fluid cells. Break ties by global cell number
+// (x contiguous), so a different MPI decomposition does not select a new tie.
+Status trace_limit(const GasRun& run,const GasStepLimit& local,std::uint64_t step,
+                   double ceiling,double remaining) {
+  const auto n=run.patch.cells, start=run.patch.begin, shape=run.geometry.global_cells();
+  auto index=[&](std::size_t i) -> std::uint64_t {
+    const std::uint64_t x=start.x+i%n.x, y=start.y+i/n.x%n.y, z=start.z+i/n.x/n.y;
+    return x+shape.x*(y+shape.y*z);
+  };
+  const double rate=local.wave+local.diffusion;
+  double peak[]{rate,local.transport};
+  if(MPI_Allreduce(MPI_IN_PLACE,peak,2,MPI_DOUBLE,MPI_MAX,run.comm)!=MPI_SUCCESS) return kMpi;
+  if(peak[0]<0.) return {};
+  const auto cell=index(local.cell);
+  std::uint64_t owner[]{rate==peak[0]?cell:UINT64_MAX,
+                        local.transport==peak[1]?index(local.transport_cell):UINT64_MAX};
+  if(MPI_Allreduce(MPI_IN_PLACE,owner,2,MPI_UINT64_T,MPI_MIN,run.comm)!=MPI_SUCCESS) return kMpi;
+  double parts[3]{}, global[3]{};
+  if(cell==owner[0]) {
+    parts[0]=local.advection;
+    parts[1]=local.wave-local.advection;
+    parts[2]=local.diffusion;
+  }
+  if(MPI_Reduce(parts,global,3,MPI_DOUBLE,MPI_SUM,0,run.comm)!=MPI_SUCCESS) return kMpi;
+  if(run.rank) return {};
+  auto position=[&](std::uint64_t i) {
+    return Int3{int(i%shape.x),int(i/shape.x%shape.y),int(i/shape.x/shape.y)};
+  };
+  const auto a=position(owner[0]), b=position(owner[1]);
+  const double cfl=run.input.control.cfl;
+  auto bound=[&](double value) {
+    return value>0.?cfl/value:std::numeric_limits<double>::infinity();
+  };
+  const double candidate=bound(peak[0]);
+  const char* first=std::min(ceiling,remaining)<=candidate ?
+      (remaining<=ceiling?"end":"input"):"cfl";
+  const double input=ceiling==std::numeric_limits<double>::max() ?
+                     std::numeric_limits<double>::infinity():ceiling;
+  std::fprintf(stdout,
+      "GAS limit step=%llu first=%s accepted=%s input_s=%.17g remaining_s=%.17g "
+      "cfl_target=%.17g cfl_dt_s=%.17g dt_s=%.17g retries=%u "
+      "cell=%d,%d,%d advective_per_s=%.17g acoustic_per_s=%.17g diffusion_per_s=%.17g "
+      "no_sound_cell=%d,%d,%d no_sound_per_s=%.17g no_sound_dt_s=%.17g\n",
+      static_cast<unsigned long long>(step),first,run.step.halvings?"retry":first,
+      input,remaining,cfl,candidate,run.step.dt,run.step.halvings,
+      a.x,a.y,a.z,global[0],global[1],global[2],b.x,b.y,b.z,peak[1],bound(peak[1]));
+  return {};
 }
 
 void account(GasLedger& ledger,const GasStepReport& step) noexcept {
@@ -201,9 +270,14 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
   auto status=prepare(run,options,report,ceiling);
   if(!status) return status;
   auto& c=run.input;
+  if(!c.sampling.points.empty()) {
+    status=bind_probes(run,options,report);
+    if(!status) return status;
+  }
+  report.block_pressure=c.control.scheme==GasScheme::pressure_correction || c.amr.pressure;
   const auto& root=options.run_directory;
 #if !defined(HUNDUN_AMREX_RUNNER)
-  if(!c.patches.empty() || options.diagnostics_interval)
+  if(!c.blocks && (!c.patches.empty() || options.diagnostics_interval))
     c.grid.port_count=6+c.patches.size();
 #endif
   std::array<int,2> requests{};
@@ -216,6 +290,8 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     report.failure_phase=ApplicationFailurePhase::advance;
     timer.phase(2);
     c.control.time_s=t;
+    GasStepLimit limit;
+    const bool observe=trace && !run.hierarchy && !run.blocks && !c.control.acoustic;
     auto result=
 #if defined(HUNDUN_AMREX)
       run.hierarchy?advance_amrex(run,cap,report.accepted_steps+1):
@@ -223,7 +299,8 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
 #if defined(HUNDUN_AMREX_RUNNER)
       kControl;
 #else
-      run.stepper.advance(c.gas,c.grid,c.control,run.view(),cap,run.step);
+      run.blocks?advance_blocks(run,cap,report.accepted_steps+1):
+      run.stepper.advance(c.gas,c.grid,c.control,run.view(),cap,run.step,observe?&limit:nullptr);
 #endif
     if(!result) return result;
     const auto& step=run.step;
@@ -232,9 +309,37 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     account(run.ledger,step);
     const bool at_end=options.end_time>0. && step.dt==options.end_time-t;
     stamp={report.accepted_steps+1,at_end?options.end_time:t+step.dt,true};
-    if(trace && !run.rank && c.control.acoustic)
+    if(observe) {
+      const double remaining=options.end_time>0.?options.end_time-t:std::numeric_limits<double>::infinity();
+      const auto logged=trace_limit(run,limit,stamp.step,ceiling,remaining);
+      if(!logged) return logged;
+    }
+    if(trace && c.grid.reaction && (c.block_pdf.fields || c.amr.pdf.fields)) {
+      const auto& r=step.reaction;
+      std::uint64_t local[]{r.active,r.stationary,r.reused,r.evaluations},total[4]{};
+      if(MPI_Reduce(local,total,4,MPI_UINT64_T,MPI_SUM,0,comm)!=MPI_SUCCESS) return kMpi;
+      if(!run.rank)
+        std::fprintf(stdout,"GAS reactions active=%llu stationary=%llu reused=%llu rhs=%llu\n",
+                     static_cast<unsigned long long>(total[0]),static_cast<unsigned long long>(total[1]),
+                     static_cast<unsigned long long>(total[2]),static_cast<unsigned long long>(total[3]));
+    }
+    if(trace && !run.rank && (c.control.acoustic || c.control.scheme==GasScheme::pressure_correction ||
+                              c.amr.pressure))
+      std::fprintf(stdout,"GAS pressure_linear solves=%u true_relative=%.17g\n",
+                   step.linear.solves,step.linear.relative);
+    if(trace && !run.rank && c.control.scheme==GasScheme::pressure_correction)
+      std::fprintf(stdout,"GAS pressure updates=%u bicgstab=%u eos=%.9g\n",
+                   step.pressure_updates,step.pressure_iterations,step.pressure_error);
+    if(trace && !run.rank && c.control.acoustic) {
       std::fprintf(stdout,"GAS pressure updates=%u cg=%u eos=%.9g\n",
                    step.pressure_updates,step.pressure_iterations,step.pressure_error);
+      std::fprintf(stdout,"GAS acoustic transport_cfl=%.17g rejected_transport_cfl=%.17g\n",
+                   step.transport_cfl,step.rejected_transport_cfl);
+    }
+    if(trace && !run.rank && (step.rejected_open_predict || step.rejected_open_correct ||
+                              step.rejected_open_end))
+      std::fprintf(stdout,"GAS opening_retries predict=%u correct=%u endpoint=%u\n",
+                   step.rejected_open_predict,step.rejected_open_correct,step.rejected_open_end);
     if(trace && !run.rank)
       std::fprintf(stdout,"GAS step=%llu t=%.17g dt=%.17g cfl=%.9g retries=%u\n",
                    static_cast<unsigned long long>(stamp.step),stamp.time,step.dt,
@@ -249,6 +354,12 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
   };
   auto publish=[&](const WriteSchedule& due) -> Status {
     Status result;
+    if(run.probes) {
+      timer.phase(4);
+      report.failure_phase=ApplicationFailurePhase::screen;
+      result=sample_gas(run,options,report,due.done());
+      if(!result) return result;
+    }
 #if defined(HUNDUN_AMREX)
     if(run.hierarchy) {
       timer.phase(4);
@@ -259,7 +370,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
 #if defined(HUNDUN_AMREX_RUNNER)
       return kControl;
 #else
-      if(c.grid.surface_budget && options.diagnostics_interval &&
+      if((run.blocks || c.grid.surface_budget) && options.diagnostics_interval &&
          (due.diagnostics || report.accepted_steps==1) && run.step.dt>0.) {
         report.failure_phase=ApplicationFailurePhase::screen;
         result=write_gas_residual(run,options,report);
@@ -287,13 +398,26 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
       timer.phase(4);
       result=write_species(run,root,report);
     }
+    if(result && !c.transport.internal.zones.empty() && (due.diagnostics || due.visit)) {
+      timer.phase(4);
+      result=write_wall_heat(comm,run.rank,root,report.accepted_steps,report.final_time,
+          run.step.dt,"rk_mean",c.transport.internal.zones,report.io_failure);
+    }
     if(result && c.grid.port_count &&
-       (due.diagnostics || (!c.patches.empty() && due.visit))) {
+       (due.diagnostics || ((!c.patches.empty() || c.blocks) && due.visit))) {
       timer.phase(4);
       result=write_port_flows(comm,run.rank,root,report.accepted_steps,report.final_time,
-          run.step.dt,"rk_mean",run.step.ports,[&](std::size_t i) {
+          run.step.dt,(c.control.acoustic || c.control.scheme==GasScheme::pressure_correction || c.amr.pressure)?
+          "pressure_step":"rk_mean",run.step.ports,[&](std::size_t i) {
+            if(c.blocks) {
+              const auto count=c.blocks->zones.size();
+              if(i<count) return PortKey{0,i+1,c.blocks->zones[i].name};
+              const auto& walls=c.blocks->walls.zones;
+              if(i-count<walls.size()) return PortKey{0,i+1,walls[i-count].name};
+              return PortKey{0,0,"walls"};
+            }
             return PortKey{c.patches[i].side,i+1};
-          },report.io_failure);
+          },report.io_failure,&run.step.port_exchange,c.names);
     }
     timer.phase(3);
     if(result && (requests[0] || requests[1]))

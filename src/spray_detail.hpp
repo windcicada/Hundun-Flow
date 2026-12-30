@@ -3,6 +3,7 @@
 #include "chem_material_detail.hpp"
 #include "spray_advance_detail.hpp"
 #include "spray_history_detail.hpp"
+#include "spray_ring_dispatch_detail.hpp"
 
 namespace hundun::detail {
 // Both finite-volume drivers supply the same parcel domain. The borrowed
@@ -10,10 +11,13 @@ namespace hundun::detail {
 // phase remain alive through the last trial. A zero fixed pressure selects
 // the local absolute gas pressure for film queries.
 struct SprayDomain {
+  metric::BlockCloud* blocks{};
+  int ranks{}; // communicator size for the original block layout
   PlanFingerprint identity{};
   std::uint64_t maximum_bytes{};
   double fixed_pressure_pa{};
   std::array<bool, 3> periodic{};
+  ParcelApertures apertures;
   std::array<bool, 6> walls{};
   Span<const std::uint8_t> region{};
   const ImmersedSurfacePlan *surface{};
@@ -51,6 +55,7 @@ public:
                  const TurbulencePlan *turbulence = nullptr,
                  ConstFieldView molecular_viscosity = {},
                  ConstFieldView velocity_gradient = {}) noexcept;
+  Status prepare_blocks(portable::Revision, double duration) noexcept;
   Status stage(RestartCellRecordsView tcr) noexcept;
   Status stage_restore(const RestartImage &) noexcept;
   Status stage_records(std::uint64_t step, RestartCellRecordsView) noexcept;
@@ -62,6 +67,7 @@ public:
     if (enabled()) {
       const auto result = exchange();
       has_exchange_ = result.available;
+      accepted_work_ = has_exchange_ ? advance_->tab_work() : TabWork{};
       if (has_exchange_)
         accepted_exchange_ = {result.external, result.gas, result.wall, result.outlet};
       history.commit();
@@ -95,12 +101,14 @@ public:
   portable::ExchangeBatchReport exchange() const noexcept {
     return advance_ ? advance_->exchange() : portable::ExchangeBatchReport{};
   }
+  const TabWork& tab_work() const noexcept { return accepted_work_; }
   Status observe(spray::Observer&) const;
   ProductSprayHistory history;
 
 private:
   bool has_exchange_{};
   spray::ExchangeSample accepted_exchange_{};
+  TabWork accepted_work_{};
   Status agree(Status) const noexcept;
   Status bind_restore(Status, std::uint64_t) noexcept;
   static Status invalid() noexcept { return {StatusCode::invalid_plan, 10340}; }
@@ -109,6 +117,7 @@ private:
   PlanFingerprint identity_{};
   std::uint64_t owned_bytes_{}, maximum_bytes_{}, local_bytes_{};
   const CartesianGeometryPlan *geometry_{};
+  metric::BlockCloud* blocks_{};
   MeshPatch patch_{};
   const ImmersedSurfacePlan *surface_{};
   std::vector<double> fluid_mask_storage_;
@@ -117,6 +126,7 @@ private:
   double fixed_pressure_{};
   spray::detail::LiquidAsset asset_;
   ProductParcelGas gas_;
+  std::unique_ptr<spray::detail::RingDispatch> ring_;
   ProductParcelGeometry events_;
   std::unique_ptr<ProductSprayTransport> transport_;
   std::unique_ptr<spray::detail::FilmEnvironmentBridge> film_;

@@ -152,13 +152,17 @@ Status reconstruct_axis(const CartesianKernelPlan& plan,
             detail::metric_face_area<Uniform>(plan, Axis, face);
         const auto normal=axis_index<Axis>(face);
         if (plan.physical_inlet_material(Axis,normal)) {
-          const Int3 left=set_axis<Axis>(face,normal-1);
-          const Int3 ghost=normal==0 ? left : face;
-          rate=density.unchecked(ghost,0U)*
-              detail::metric_interpolate_face<Uniform>(plan,Axis,normal,
-                  velocity.unchecked(left,velocity_component),
-                  velocity.unchecked(face,velocity_component))*
-              detail::metric_face_area<Uniform>(plan,Axis,face);
+          if (plan.wall_background(2*Axis+(normal!=0),face)) {
+            rate=0.;
+          } else {
+            const Int3 left=set_axis<Axis>(face,normal-1);
+            const Int3 ghost=normal==0 ? left : face;
+            rate=density.unchecked(ghost,0U)*
+                detail::metric_interpolate_face<Uniform>(plan,Axis,normal,
+                    velocity.unchecked(left,velocity_component),
+                    velocity.unchecked(face,velocity_component))*
+                detail::metric_face_area<Uniform>(plan,Axis,face);
+          }
         }
         if (!std::isfinite(rate)) {
           return {StatusCode::numerical_failure, kFaceNumerical};

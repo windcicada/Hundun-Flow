@@ -690,8 +690,8 @@ CoastMesh read_coast_mesh(CoastBlock& a, const Path& runtime, const Path& decomp
 }
 
 
-void mesh_coast_grid(CoastBlock& a,const CoastDecomp& layout,const CoastGrid& grid,
-                     const std::filesystem::path& surface) {
+void classify_coast_grid(CoastBlock& a,const CoastDecomp& layout,const CoastGrid& grid,
+                         const std::filesystem::path& surface) {
   allocate(a,grid.owned);
   a.bind(layout);
   const Geometry g{a};
@@ -721,6 +721,12 @@ void mesh_coast_grid(CoastBlock& a,const CoastDecomp& layout,const CoastGrid& gr
   a.exchange(g.volume,1);
   if (a.shared && surface.empty()) std::fill_n(a.i("imbflag"),a.n,1);
   else scan_coast_z(surface,grid,g.x,a.i("imbflag"));
+}
+
+void mesh_coast_grid(CoastBlock& a,const CoastDecomp& layout,const CoastGrid& grid,
+                     const std::filesystem::path& surface) {
+  classify_coast_grid(a,layout,grid,surface);
+  const Geometry g{a};
   std::vector<float> source(a.n);
   g.immersed(source,true);
   g.metrics();

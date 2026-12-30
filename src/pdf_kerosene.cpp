@@ -429,7 +429,7 @@ struct Stage {
 }  // namespace
 
 bool advance_kerosene(CoastBlock& a,const CoastKerosene& gas,const CoastSprayState& spray,
-                      ReactingWork& work,std::vector<PdfResult>* results,CoastCpu* cpu) {
+                      ReactingWork& work,std::vector<PdfResult>* results,CoastCpu* cpu,bool audit) {
   const PdfLayout box{a.nx,a.ny,a.nz};
   const auto cells=std::size_t(box.compact());
   // The imported archive lacks all filter history. Never silently rebuild
@@ -455,7 +455,7 @@ bool advance_kerosene(CoastBlock& a,const CoastKerosene& gas,const CoastSpraySta
   model.mixing={8.f,comb::PdfMath::vector};
   model.epsilon=*a.f("uround");
   Stage stage(a,gas,spray);
-  return advance_reacting(a,model,work,results,cpu,&stage);
+  return advance_reacting(a,model,work,results,cpu,audit,&stage);
 }
 
 bool viscosity_kerosene(CoastBlock& a,const CoastKerosene& gas) {

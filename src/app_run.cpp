@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -139,12 +140,26 @@ namespace fs=std::filesystem;
 
 // Readers validate the checkpoint and all physics/version identities. This
 // resolves only the committed directory, never a screen or visualization step.
-fs::path latest_checkpoint(const fs::path& previous,bool pressure) {
+fs::path prepared_checkpoint(const fs::path& previous,bool generations,
+                             const std::string& selected) {
   const auto base=previous/"Restart";
-  if(pressure) {
+  if(generations) {
+    if(!selected.empty())
+      throw std::invalid_argument("--from-step needs numbered Restart/sN checkpoints");
     if(!fs::is_regular_file(base/"current"))
       throw std::invalid_argument("missing pressure checkpoint pointer "+(base/"current").string());
     return base;
+  }
+  if(!selected.empty()) {
+    std::uint64_t step{};
+    const auto* end=selected.data()+selected.size();
+    const auto parsed=std::from_chars(selected.data(),end,step);
+    if(parsed.ec!=std::errc{} || parsed.ptr!=end || !step)
+      throw std::invalid_argument("--from-step must be a positive checkpoint number");
+    const auto path=base/("s"+std::to_string(step));
+    if(!fs::is_regular_file(path/"manifest"))
+      throw std::invalid_argument("missing selected checkpoint manifest under "+path.string());
+    return path;
   }
   std::uint64_t newest{};
   fs::path found;
@@ -161,8 +176,18 @@ fs::path latest_checkpoint(const fs::path& previous,bool pressure) {
     }
   }
   if(found.empty() || !fs::is_regular_file(found/"manifest"))
-    throw std::invalid_argument("missing density checkpoint or manifest under "+base.string());
+    throw std::invalid_argument("missing numbered checkpoint or manifest under "+base.string());
   return found;
+}
+
+// Storage and method are independent on blocks and AMReX hierarchies.
+const char* prepared_solver(const fs::path& root,bool generations) {
+  if(generations) return "pressure";
+  Document doc{yyjson_read_file((root/"material.json").string().c_str(),0,nullptr,nullptr)};
+  const auto* label=doc.value?
+      yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc.value),"solver")):nullptr;
+  if(label && std::string_view(label)=="pressure") return "pressure";
+  return label && std::string_view(label)=="density" ? "density" : "unknown";
 }
 
 Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens,
@@ -174,13 +199,23 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens,
   };
   try {
     if(argc<3 || !*argv[2]) return invalid("expected prepared directory or input");
+    // Only run controls may override the prepared input. In particular, never
+    // pass arbitrary flags through after checking the material and initial state.
+    const std::set<std::string> controls{"--max-dt","--output-interval","--restart-interval",
+      "--monitor-interval","--diagnostics-interval","--visit-format"};
     std::map<std::string,std::string> args;
-    for(int i=3;i<argc;i+=2) {
-      const std::string_view key=argv[i];
-      if(i+1>=argc || !*argv[i+1] || (key!="--steps" &&
-         (resume?(key!="--from" && key!="--output" && key!="--until"):key!="--case")) ||
-         !args.emplace(key,argv[i+1]).second)
-        return invalid("unknown, repeated or incomplete option "+std::string(key));
+    bool trace=false;
+    for(int i=3;i<argc;) {
+      const std::string key=argv[i++];
+      if(key=="--trace-stages") {
+        if(trace) return invalid("repeated --trace-stages");
+        trace=true;
+        continue;
+      }
+      const bool valid=key=="--steps" || key=="--output" || controls.count(key) ||
+        (resume?(key=="--from" || key=="--from-step" || key=="--until"):(key=="--case" || key=="--solver"));
+      if(!valid || i>=argc || !*argv[i] || !args.emplace(key,argv[i++]).second)
+        return invalid("unknown, repeated or incomplete option "+key);
     }
     if(resume && (!args.count("--from") || !args.count("--output") ||
                   args.count("--steps")+args.count("--until")!=1))
@@ -195,13 +230,15 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens,
         return invalid("steps must be a positive integer");
     }
     const auto root=fs::absolute(args.count("--case")?fs::path(args.at("--case")):fs::path(argv[2]));
+    if(args.count("--solver") && !args.count("--case"))
+      return invalid("--solver only applies to a new case");
     if(args.count("--case")) {
-      const auto result=detail::prepare_case(argv[2],root);
+      const auto result=detail::prepare_case(argv[2],root,args["--solver"]);
       if(!result) return result;
     }
-    const bool pressure=fs::is_regular_file(root/"case.json");
+    const bool generations=fs::is_regular_file(root/"case.json");
     if(!fs::is_regular_file(root/"material.json") ||
-       pressure==fs::is_regular_file(root/"supersonic.json"))
+       generations==fs::is_regular_file(root/"supersonic.json"))
       return invalid("expected a directory made by prepare, or start SETUP --case NEW_DIR");
     std::vector<std::string> base;
     const auto status=run_tokens(root/"run.json",root.string(),base);
@@ -215,22 +252,30 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens,
       const auto& key=base[i];
       if(key=="--restart") return invalid("keep the original new-run configuration");
       if((resume || steps!=args.end()) && key=="--steps") continue;
-      if(resume && (key=="--output" || key=="--until" ||
+      if((key=="--output" || controls.count(key)) && args.count(key)) continue;
+      if(resume && (key=="--until" ||
                     key=="--initial-state" || key=="--initial-region")) continue;
       if(key=="--output") output=base[i+1];
       tokens.push_back(key);
       tokens.push_back(base[i+1]);
     }
     if(steps!=args.end()) tokens.insert(tokens.end(),{"--steps",steps->second});
-    if(resume) {
+    for(const auto& key:controls)
+      if(args.count(key)) tokens.insert(tokens.end(),{key,args.at(key)});
+    if(trace) tokens.push_back("--trace-stages");
+    if(args.count("--output")) {
       output=fs::absolute(args.at("--output"));
-      const auto checkpoint=latest_checkpoint(fs::absolute(args.at("--from")),pressure);
-      tokens.insert(tokens.end(),{"--output",output.string(),"--restart",checkpoint.string()});
+      tokens.insert(tokens.end(),{"--output",output.string()});
+    }
+    if(resume) {
+      const auto checkpoint=prepared_checkpoint(fs::absolute(args.at("--from")),generations,
+                                                args["--from-step"]);
+      tokens.insert(tokens.end(),{"--restart",checkpoint.string()});
       const bool timed=steps==args.end();
       if(timed) tokens.insert(tokens.end(),{"--steps",std::to_string(INT64_MAX),
                                             "--until",args.at("--until")});
       std::printf("RESUME solver=%s checkpoint=%s %s=%s\n",
-                  pressure?"pressure":"density",checkpoint.string().c_str(),
+                  prepared_solver(root,generations),checkpoint.string().c_str(),
                   timed?"end_time_s":"additional_steps",
                   timed?args.at("--until").c_str():steps->second.c_str());
     }

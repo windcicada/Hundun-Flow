@@ -58,11 +58,29 @@ Status GasTransport::rate(const GasGrid& grid,const GasFace& q,double& result,st
   // and for the common mass correction in the diffusion matrix.
   double max_nu=std::max((4./3.)*m.viscosity/q.density,
                          m.conductivity*(q.gamma-1.)*q.temperature_k/q.pressure_pa);
+  // D belongs to this cell. A wall-temperature query below reuses the
+  // same mechanism buffer, but the impermeable wall has no species flux.
+  if(mixture_diffusion())
+    for(const auto value:mechanism->diffusivities()) max_nu=std::max(max_nu,value);
+  if(!on_wall.empty() && on_wall[i]) {
+    // Use gas-side rho and cv for the stability bound. A prescribed hot
+    // wall can have a larger conductivity than the centre state.
+    const auto& faces=internal.faces;
+    auto f=std::lower_bound(faces.begin(),faces.end(),6*i,
+        [](const WallFace& face,std::size_t key){return face.key<key;});
+    for(; f!=faces.end() && f->key/6==i; ++f) {
+      MolecularTransportState wall;
+      double unused{};
+      const auto sampled=properties(q.pressure_pa,internal.zones[f->region].temperature_k,
+                                    q.fractions,wall,unused);
+      if(!sampled) return sampled;
+      max_nu=std::max({max_nu,(4./3.)*wall.viscosity/q.density,
+                       wall.conductivity*(q.gamma-1.)*q.temperature_k/q.pressure_pa});
+    }
+  }
   for(const auto factor:inverse_sc) max_nu=std::max(max_nu,m.viscosity*factor/q.density);
   if(molecular_schmidt)
     max_nu=std::max(max_nu,m.viscosity / *molecular_schmidt / q.density);
-  if(mixture_diffusion())
-    for(const auto value:mechanism->diffusivities()) max_nu=std::max(max_nu,value);
   if(les()) {
     const double nu=eddy_limit(grid,i)/q.density;
     const double mass=q.fractions.size?1./turbulence.turbulent_schmidt:0.;
@@ -82,11 +100,14 @@ Status GasTransport::rate(const GasGrid& grid,const GasFace& q,double& result,st
   return std::isfinite(result) && result>0.?Status{}:kTransport;
 }
 
-Status GasTransport::prepare(const GasGrid& grid,const GasFace* cells,unsigned level) noexcept {
+Status GasTransport::prepare(const GasGrid& grid,const GasFace* cells,unsigned level,
+                             Span<const std::size_t> selected) noexcept {
+  if(selected.data && (grid.exchange || grid.columns.data || wall_model)) return kTransport;
   stage={};
   const auto n=grid.cells;
   const std::size_t dims[]{std::size_t(n.x),std::size_t(n.y),std::size_t(n.z)};
   const auto count=dims[0]*dims[1]*dims[2];
+  const auto work=selected.data?selected.size:count;
   if(n.x==1 || n.y==1 || n.z==1)
     std::fill_n(gradient.begin(),count,std::array<double,9>{});
   for(unsigned pass=0;pass<3;++pass) {
@@ -95,7 +116,9 @@ Status GasTransport::prepare(const GasGrid& grid,const GasFace* cells,unsigned l
     const auto size=dims[d];
     if(size==1) continue;
     const double inv=.5/component(grid.spacing,d);
-    for(std::size_t i=0;i<count;++i) {
+    for(std::size_t j=0;j<work;++j) {
+      const auto i=selected.data?selected.data[j]:j;
+      if(i>=count) return kTransport;
       if(grid.solid(i)) {gradient[i]={};continue;}
       const auto pos=i/stride%size, row=(i/stride/size)*stride+i%stride;
       const auto left=adjacent(grid,cells,i,row,stride,size,pos,d,-1);
@@ -123,7 +146,7 @@ Status GasTransport::prepare(const GasGrid& grid,const GasFace* cells,unsigned l
       }
     }
   }
-  return les()?subgrid(grid,cells):Status{};
+  return les()?subgrid(grid,cells,selected):Status{};
 }
 
 Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasFace* cells,
@@ -152,7 +175,10 @@ Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasF
   auto mean=[&](double lo,double hi) {
     return right==.5?.5*(lo+hi):(1.-right)*lo+right*hi;
   };
-  const double t=wall && port.wall_temperature?port.wall_temperature:
+  const auto* contact=solid && wall && !internal.faces.empty()
+      ? internal.find(l,2*d+(side>0)) : nullptr;
+  const double t=contact?internal.zones[contact->region].temperature_k:
+                 wall && port.wall_temperature?port.wall_temperature:
                  mean(a.temperature_k,b.temperature_k);
   if(!diffusion_composition(ns,a.fractions.data,b.fractions.data,right,composition.data()))
     return kTransport;
@@ -169,7 +195,7 @@ Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasF
     double enthalpy{},cp{},r_mix{};
     status=gas.thermo().mixture_enthalpy(t,{composition.data(),ns},enthalpy,cp,r_mix);
     if(!status) return status;
-    heat_coefficient=cp*mut/turbulence.turbulent_prandtl;
+    heat_coefficient=eddy_conductivity(cp,mut,turbulence.turbulent_prandtl);
   }
 
   // A face-normal difference is taken directly between cell centres.
@@ -216,7 +242,8 @@ Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasF
   flux.momentum.y-=shear[1];
   flux.momentum.z-=shear[2];
   const double delta_t=side?2.*side*(t-a.temperature_k):b.temperature_k-a.temperature_k;
-  const double heat=modeled?side*modeled->heat:
+  const double heat=contact?side*wall_conduction(m.conductivity,.5*dl,a.temperature_k,t).inward_w_m2:
+      modeled?side*modeled->heat:
       mapped?(m.conductivity+heat_coefficient)*diff(0,delta_t):(m.conductivity+heat_coefficient)*delta_t/dx;
   ke.heat=std::max(ke.heat,std::abs(mapped?heat_coefficient*diff(0,delta_t):
                                            heat_coefficient*delta_t/dx));
@@ -226,6 +253,7 @@ Status GasTransport::add(const SupersonicGas& gas,const GasGrid& grid,const GasF
     const double signed_area=side*area;
     auto* out=stage.walls.data()+5*((solid?6:0)+2*d+(side>0));
     for(unsigned k=0;k<3;++k) out[k]+=signed_area*shear[k];
+    if(contact) stage_heat_w[contact->region]+=signed_area*heat;
     out[3]+=signed_area*heat;
     out[4]+=signed_area*work;
     if(modeled) {

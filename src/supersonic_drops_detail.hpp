@@ -3,6 +3,7 @@
 #include "supersonic_case_detail.hpp"
 #include "supersonic_source_detail.hpp"
 #include "spray_detail.hpp"
+#include "spray_block_detail.hpp"
 
 namespace hundun::detail {
 // Fixed-mesh adapter. All injection, motion, event, film, deposition and
@@ -16,6 +17,7 @@ public:
                  double, GasStepReport &) noexcept override;
   void discard() noexcept override { parcels.discard(); }
   void commit() noexcept override;
+  metric::BlockCloud blocks;
   ProductSpray parcels;
   std::uint64_t step{};
 private:

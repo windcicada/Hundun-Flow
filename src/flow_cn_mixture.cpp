@@ -42,6 +42,17 @@ ConstFieldView ProductDriver::Impl::Trial::thermal_T(CnSweep& cn) {
             ? cn.midpoint.temperature : as_const(trial_temperature);
 }
 
+Status ProductDriver::Impl::Trial::assemble_wall_heat(
+    CnSweep& cn, Span<const PrimitiveHistory> species) {
+  auto& heat=*product.solid_heat;
+  const auto status=heat.evaluate(product.transport,thermal_T(cn),species);
+  if (!status) return status;
+  material.solid_heat=&heat;
+  heat.assemble(pressure_energy_r_e,pressure_energy_e_h,as_const(heat_capacity),
+                product.midpoint_enthalpy ? .5 : 1.);
+  return {};
+}
+
 Status ProductDriver::Impl::Trial::prepare_mixture_faces(CnSweep& cn, ConstFaceFluxView flux) {
   if(dual_esf) {
     const auto prepared=esf_energy_ledger.correction_mixture(
@@ -64,12 +75,10 @@ Status ProductDriver::Impl::Trial::prepare_mixture_faces(CnSweep& cn, ConstFaceF
           const Int3 c{x,y,z};
           for (std::size_t i=0; i<run.species_trial.size(); ++i)
             composition[i]=run.species_trial[i].unchecked(c,0);
-          const bool reflected=(x<0 && cn.mixture_reflected_faces[0]) ||
-              (x>=cells.x && cn.mixture_reflected_faces[1]) ||
-              (y<0 && cn.mixture_reflected_faces[2]) ||
-              (y>=cells.y && cn.mixture_reflected_faces[3]) ||
-              (z<0 && cn.mixture_reflected_faces[4]) ||
-              (z>=cells.z && cn.mixture_reflected_faces[5]);
+          const unsigned f=x<0 ? 0 : x>=cells.x ? 1 : y<0 ? 2 : y>=cells.y ? 3 :
+                           z<0 ? 4 : z>=cells.z ? 5 : 6;
+          const bool reflected=f<6 && cn.mixture_reflected_faces[f] &&
+              !product.boundary.wall_background(static_cast<CartesianFace>(f),c);
           // Physical material uses the cached T form to retain accuracy
           // across formation-reference shifts. Reflected boundary h/Y
           // stencils use the affine coordinate and preserve their trace.

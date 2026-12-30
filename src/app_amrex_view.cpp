@@ -2,6 +2,7 @@
 // Offline fixed-grid visualization and point samples. No time advancement.
 #include "mesh_amrex_pdf_detail.hpp"
 #include "io_output_detail.hpp"
+#include "mesh_plane_detail.hpp"
 #include "io_combustor_detail.hpp"
 
 #include <AMReX.H>
@@ -44,10 +45,41 @@ struct View {
   int rank=ax::ParallelDescriptor::MyProc();
   int ranks=ax::ParallelDescriptor::NProcs();
   int width{},count{};
-  bool legacy{},finest{};
+  bool legacy{},finest{},samples_only{},bounded{};
+  Point low{},high{};
+  Int3 offset{};
+  // Clip only the display lattice. Plot and sample indices stay in the
+  // original physical domain, even when this window cuts a coarse cell.
+  bool window(CartesianMeshSpec& mesh) {
+    if(mesh.kind!=GeometryKind::uniform || !input.areas.empty()) return false;
+    int lo[3],hi[3];
+    for(int d=0;d<3;++d) {
+      if(!mesh_plane(mesh,d,low[d],lo[d]) || !mesh_plane(mesh,d,high[d],hi[d]) ||
+         lo[d]>=hi[d]) return false;
+    }
+    const auto n=mesh.exact_cells;
+    const auto l=mesh.lower,h=mesh.upper;
+    const Real3 dx{(h.x-l.x)/n.x,(h.y-l.y)/n.y,(h.z-l.z)/n.z};
+    offset={lo[0],lo[1],lo[2]};
+    mesh.exact_cells={hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2]};
+    mesh.lower={l.x+lo[0]*dx.x,l.y+lo[1]*dx.y,l.z+lo[2]*dx.z};
+    mesh.upper={l.x+hi[0]*dx.x,l.y+hi[1]*dx.y,l.z+hi[2]*dx.z};
+    mesh.minimum_spacing=dx;
+    return true;
+  }
   double last_time=-1.;
   int last_step=-1;
 
+  bool fraction_column() const {
+    return input.amr.orifice.last || !input.fluid_marker.empty();
+  }
+  // Retain the eddy coefficient before a trailing gas fraction, even
+  // without --rates. The fraction is also used to select wet probes.
+  int fraction_slot() const {return width+int(input.reaction.pasr());}
+  int rate_columns() const { return input.reaction.pasr()?4:2; }
+  int rate_begin() const {
+    return fraction_column()?fraction_slot()+1:input.amr.sample_begin(width);
+  }
   bool load_points(const fs::path& path) {
     int size{};
     if(!rank) {
@@ -91,27 +123,35 @@ struct View {
       net.resize(input.names.size());
       names.push_back("HeatReleaseRate");
       names.push_back("ProductionRate_"+species);
+      if(input.reaction.pasr()) {
+        names.push_back("FiniteRateHeatReleaseRate");
+        names.push_back("PaSRFraction");
+      }
     }
     count=int(names.size())+2;
+    if(samples_only) return !finest && !bounded && (!points.empty() || component>=0);
     // A regular, x-fast patch for each output rank, independent of the AMR owners.
     const GeometryBudget budget{1024*1024,2048+256*std::size_t(ns)};
     auto mesh=input.mesh;
     // Keep one lattice throughout a series, even when a regrid temporarily
     // removes all fine boxes. Dimensions of length one stay unrefined.
-    finest=finest && (input.amr.refine || input.amr.interval);
+    finest=finest && input.amr.refined();
     if(finest) {
       if(!input.areas.empty() || mesh.kind!=GeometryKind::uniform) return false;
       auto& n=mesh.exact_cells;
       for(auto* size:{&n.x,&n.y,&n.z}) {
-        if(*size>INT_MAX/2) return false;
-        if(*size>1) *size*=2;
+        const int r=input.amr.ratio(*size);
+        if(*size>INT_MAX/r) return false;
+        *size*=r;
       }
       mesh.minimum_spacing={(mesh.upper.x-mesh.lower.x)/n.x,(mesh.upper.y-mesh.lower.y)/n.y,
                             (mesh.upper.z-mesh.lower.z)/n.z};
     }
+    if(bounded && !window(mesh)) return false;
     if(!CartesianGeometryCompiler::compile(comm,mesh,budget,geometry,patch)) return false;
     const auto b=patch.begin,n=patch.cells;
-    const int bounds[]={b.x,b.y,b.z,b.x+n.x-1,b.y+n.y-1,b.z+n.z-1};
+    const int i=b.x+offset.x,j=b.y+offset.y,k=b.z+offset.z;
+    const int bounds[]={i,j,k,i+n.x-1,j+n.y-1,k+n.z-1};
     std::vector<int> all(6*ranks);
     if(MPI_Allgather(bounds,6,MPI_INT,all.data(),6,MPI_INT,comm)!=MPI_SUCCESS) return false;
     ax::BoxList list;
@@ -134,9 +174,10 @@ struct View {
     if(p.spaceDim()!=3 || top>1 || p.levelStep(0)<=last_step || !(p.time()>last_time) ||
        p.probDomain(0)!=ax::Box({0,0,0},{n.x-1,n.y-1,n.z-1}) ||
        p.probLo()!=Point{lo.x,lo.y,lo.z} || p.probHi()!=Point{hi.x,hi.y,hi.z} ||
-       p.nComp()!=width+a.pdf.extra(width)+(a.kapila?7:0)+(a.orifice.last?1:0)+int(a.thermal_moment)) return false;
+       p.nComp()!=width+a.pdf.extra(width)+(a.kapila?7:0)+int(fraction_column())+int(a.thermal_moment)
+                   +int(input.reaction.pasr())) return false;
     if(top && (p.levelStep(1)!=p.levelStep(0) ||
-       p.probDomain(1)!=ax::refine(p.probDomain(0),ax::IntVect(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1))))
+       p.probDomain(1)!=ax::refine(p.probDomain(0),ax::IntVect(a.ratio(n.x),a.ratio(n.y),a.ratio(n.z)))))
       return false;
     for(int k=0;k<width;++k)
       if(p.varNames()[k]!=(k<5?gas_fields[k].name:"rho_"+input.names[k-5])) return false;
@@ -149,7 +190,8 @@ struct View {
     }
     if(a.thermal_moment && p.varNames()[width]!="unresolved_internal_energy_J_m3") return false;
     if(a.kapila && p.varNames()[width+4]!="pressure_Pa") return false;
-    if(a.orifice.last && p.varNames().back()!="fluid_volume_fraction") return false;
+    if(fraction_column() && p.varNames().back()!="fluid_volume_fraction") return false;
+    if(input.reaction.pasr() && p.varNames()[width]!="eddy_viscosity_Pa_s") return false;
     if(!fs::exists(plot/"Hundun")) {
       if(!rank && legacy) std::cerr<<"Unstamped plot; case identity unverified: "<<plot<<"\n";
       return legacy;
@@ -172,7 +214,7 @@ struct View {
     std::fill_n(v,count,0.);
     v[8]=projection;
     v[9]=level;
-    v[10]=input.amr.orifice.last?a(i,width):1.;
+    v[10]=fraction_column()?a(i,fraction_slot()):1.;
     if(v[10]==0.) return true;
     const auto q=cell(a,i,{partial.data(),partial.size()},input.amr.thermal_moment);
     v[0]=q.density;
@@ -214,9 +256,8 @@ struct View {
     v[11+y.size()]=1.-sum;
     if(input.amr.thermal_moment) v[12+y.size()]=a(i,width);
     if(component>=0) {
-      const int offset=input.amr.sample_begin(width);
-      v[count-2]=a(i,offset);
-      v[count-1]=a(i,offset+1);
+      const int offset=rate_begin();
+      for(int k=0;k<rate_columns();++k) v[count-rate_columns()+k]=a(i,offset+k);
     }
     return true;
   }
@@ -230,18 +271,18 @@ struct View {
       fixed.ParallelCopy(base,0,0,cols);
       return;
     }
-    auto layout=base.boxArray();
-    layout.refine(ratio);
-    ax::MultiFab expanded(layout,base.DistributionMap(),cols,0);
-    for(ax::MFIter m(expanded);m.isValid();++m) {
-      const auto src=base.const_array(m);
-      const auto dst=expanded.array(m);
+    // Only gather parents touched by this output rank. A parent split by
+    // the display partition can supply children to more than one reader.
+    ax::MultiFab parents(ax::coarsen(boxes,ratio),owners,cols,0);
+    parents.ParallelCopy(base,0,0,cols);
+    for(ax::MFIter m(fixed);m.isValid();++m) {
+      const auto src=parents.const_array(m);
+      const auto dst=fixed.array(m);
       for(ax::BoxIterator it(m.validbox());it.ok();++it) {
         const auto parent=ax::coarsen(it(),ratio);
         for(int k=0;k<cols;++k) dst(it(),k)=src(parent,k);
       }
     }
-    fixed.ParallelCopy(expanded);
     if(fine.isDefined()) fixed.ParallelCopy(fine,0,0,cols);
   }
 
@@ -268,10 +309,9 @@ struct View {
     IoServicePlan plan;
     if(!agreed(bool(IoServicePlan::compile({specs.data(),specs.size()},{cap,5},cells,plan)))) return false;
     const auto shape=input.mesh.exact_cells;
-    const ax::IntVect ratio(shape.x>1?2:1,shape.y>1?2:1,shape.z>1?2:1);
-    const int extra=(component>=0?2:input.amr.kapila?4:input.amr.orifice.last?1:0)
-                    +int(input.amr.thermal_moment);
-    ax::MultiFab fixed(boxes,owners,width+extra,0);
+    const ax::IntVect ratio(input.amr.ratio(shape.x),input.amr.ratio(shape.y),input.amr.ratio(shape.z));
+    const int extra=component>=0?rate_columns():input.amr.kapila?4:0;
+    ax::MultiFab fixed(boxes,owners,rate_begin()+extra,0);
     raster(base,fine,ratio,fixed);
     ax::iMultiFab mask;
     if(p.finestLevel())
@@ -307,7 +347,7 @@ struct View {
         const auto dx=p.cellSize(l);
         for(int d=0;d<3;++d) {
           const auto x=points[j][d];
-          if(!(x>=origin[d] && x<p.probHi()[d])) return false;
+          if(!(x>=origin[d] && x<=p.probHi()[d])) return false;
           index[j][d]=std::min(p.probDomain(l).bigEnd(d),int((x-origin[d])/dx[d]));
         }
         if(p.boxArray(l).contains(index[j])) {level[j]=l;break;}
@@ -350,7 +390,10 @@ struct View {
 
   // Reconstruct the actual equal-mass samples, including formation energy.
   // Neither reacting the carrier nor reacting a restricted state is equivalent.
-  bool local_rates(const ax::Array4<const double>& a,ax::IntVect i,double& heat,double& rate) {
+  bool local_rates(const ax::Array4<const double>& a,ax::IntVect i,double volume,
+                   const ax::Array4<double>& out,int begin) {
+    auto& heat=out(i,begin);
+    auto& rate=out(i,begin+1);
     const int fields=std::max(1,input.amr.pdf.fields);
     heat=rate=0.;
     double reserve{};
@@ -362,8 +405,15 @@ struct View {
       GasRecovery q{};
       q.primitive.fractions={y.data(),y.size()};
       double power{};
+      const bool pasr=input.reaction.pasr();
+      const auto site=pasr?ReactionSite{input.grid.transport,volume,u.density,a(i,width)}:ReactionSite{};
+      ReactionRate raw;
       if(!input.gas.recover(u,q) ||
-         !input.reaction.heat_rate(input.gas,q.primitive,power,{net.data(),net.size()})) return false;
+         !input.reaction.heat_rate(input.gas,q.primitive,power,{net.data(),net.size()},site,&raw)) return false;
+      if(pasr) {
+        out(i,begin+2)=raw.finite_rate;
+        out(i,begin+3)=raw.fraction;
+      }
       heat+=power/fields;
       rate+=net[component]/fields;
     }
@@ -372,18 +422,18 @@ struct View {
 
   bool rates(const ax::PlotFileData& p,ax::MultiFab& base,ax::MultiFab& fine,std::string& report) {
     const auto n=input.mesh.exact_cells;
-    const ax::IntVect ratio(n.x>1?2:1,n.y>1?2:1,n.z>1?2:1);
+    const ax::IntVect ratio(input.amr.ratio(n.x),input.amr.ratio(n.y),input.amr.ratio(n.z));
     ax::iMultiFab mask;
     if(p.finestLevel())
       mask=ax::makeFineMask(base.boxArray(),base.DistributionMap(),fine.boxArray(),ratio,1,0);
-    const int offset=input.amr.sample_begin(width);
+    const int offset=rate_begin();
     std::array<long double,6> sum{};
     for(int l=0;l<=p.finestLevel();++l) {
       auto& state=l?fine:base;
       const auto dx=p.cellSize(l);
       const double volume=dx[0]*dx[1]*dx[2];
       const bool covered=l<p.finestLevel();
-      ax::MultiFab data(state.boxArray(),state.DistributionMap(),offset+2,0);
+      ax::MultiFab data(state.boxArray(),state.DistributionMap(),offset+rate_columns(),0);
       ax::MultiFab::Copy(data,state,0,0,offset,0);
       bool ok=true;
       for(ax::MFIter m(state);m.isValid();++m) {
@@ -393,20 +443,26 @@ struct View {
         for(ax::BoxIterator it(m.validbox());it.ok();++it) {
           const auto i=it();
           if(covered && !valid(i)) continue;
-          if(!local_rates(a,i,b(i,offset),b(i,offset+1))) {ok=false;break;}
+          const double fraction=fraction_column()?a(i,fraction_slot()):1.;
+          if(!fraction) {
+            for(int k=0;k<rate_columns();++k) b(i,offset+k)=0.;
+            continue;
+          }
+          const double gas_volume=volume*fraction;
+          if(!local_rates(a,i,gas_volume,b,offset)) {ok=false;break;}
           sum[0]+=1.;
-          sum[1]+=volume;
-          sum[2]+=volume*a(i,0);
-          sum[3]+=volume*pdf_component(a,i,5,width-5,component,a(i,0));
-          sum[4]+=volume*b(i,offset);
-          sum[5]+=volume*b(i,offset+1);
+          sum[1]+=gas_volume;
+          sum[2]+=gas_volume*a(i,0);
+          sum[3]+=gas_volume*pdf_component(a,i,5,width-5,component,a(i,0));
+          sum[4]+=gas_volume*b(i,offset);
+          sum[5]+=gas_volume*b(i,offset+1);
         }
       }
       if(!agreed(ok)) return false;
       state=std::move(data);
     }
     // This is a volume restriction of the *rates*. Probes use unmodified leaf rates.
-    if(p.finestLevel()) ax::average_down(fine,base,offset,2,ratio);
+    if(p.finestLevel()) ax::average_down(fine,base,offset,rate_columns(),ratio);
     double totals[6]{};
     std::copy(sum.begin(),sum.end(),totals);
     ax::ParallelDescriptor::ReduceRealSum(totals,6);
@@ -432,7 +488,7 @@ struct View {
     if(p.finestLevel() && (finest || !points.empty() || component>=0)) fine=p.get(1);
     std::string sources;
     if(component>=0 && !rates(p,base,fine,sources)) return false;
-    if(!write(p,base,fine) || !probes(p,base,fine)) return false;
+    if((!samples_only && !write(p,base,fine)) || !probes(p,base,fine)) return false;
     if(component>=0 && !agreed(rank || output_write_file(dest/"sources.csv",sources,last_step>=0)))
       return false;
     last_time=p.time();
@@ -450,7 +506,18 @@ bool convert(int argc,char** argv) {
   while(next<argc) {
     const std::string arg=argv[next];
     if(arg=="--finest") {job.finest=true;++next;}
-    else if(arg=="--allow-unstamped") {job.legacy=true;++next;}
+    else if(arg=="--samples-only") {job.samples_only=true;++next;}
+    else if(arg=="--bounds-m" && !job.bounded && next+6<argc) {
+      job.bounded=true;
+      for(int i=0;i<6;++i) {
+        const std::string text=argv[++next];
+        std::istringstream field(text);
+        double x;
+        if(!(field>>x) || !std::isfinite(x) || !field.eof()) return false;
+        (i<3?job.low:job.high)[i%3]=x;
+      }
+      ++next;
+    } else if(arg=="--allow-unstamped") {job.legacy=true;++next;}
     else if(arg=="--rates" && next+1<argc) {
       if(!job.species.empty() || !argv[next+1][0]) return false;
       job.species=argv[next+1];
@@ -471,9 +538,17 @@ bool convert(int argc,char** argv) {
       ready=false;
     }
     std::error_code error;
+    std::ostringstream selection;
+    if(job.bounded) {
+      selection<<std::setprecision(17)<<"Display bounds [m], lower xyz followed by upper xyz:";
+      for(double x:job.low) selection<<' '<<x;
+      for(double x:job.high) selection<<' '<<x;
+      selection<<". Probes and integrated sources retain the original domain.\n";
+    }
     ready=ready && fs::create_directories(job.dest,error) && !error &&
-          output_write_file(job.dest/"PROJECTION.txt",
-            std::string(job.finest?
+          output_write_file(job.dest/"PROJECTION.txt",job.samples_only?
+            "Leaf samples and requested domain integrals only. No raster or restart. SI.\n":
+            selection.str()+std::string(job.finest?
               "Finest configured lattice in SI. No restart data. AMRLevel=1 is fine, "
               "AMRLevel=0 repeats the coarse leaf without interpolation.\n":
               "Base grid visualization in SI. No restart data. AMRLevel marks finer coverage.\n")+
@@ -499,7 +574,7 @@ int main(int argc,char** argv) {
   auto* runtime=amrex::Initialize(argc,argv,false);
   bool ok=convert(argc,argv);
   if(!ok && amrex::ParallelDescriptor::IOProcessor())
-    std::cerr<<"Usage: amr_view CASE NEW_DIR [--finest] [--points XYZ_FILE] [--rates SPECIES] [--allow-unstamped] PLOT ...\n"
+    std::cerr<<"Usage: amr_view CASE NEW_DIR [--samples-only | [--finest] [--bounds-m X0 Y0 Z0 X1 Y1 Z1]] [--points XYZ_FILE] [--rates SPECIES] [--allow-unstamped] PLOT ...\n"
              <<"Check case identity, input order, sample coordinates and new directory.\n";
   amrex::Finalize(runtime);
   return ok?0:1;

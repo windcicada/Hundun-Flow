@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "spray_detail.hpp"
+#include "spray_block_detail.hpp"
 #include "spray_feed_detail.hpp"
 #include <climits>
 
@@ -67,6 +68,14 @@ Status ProductSpray::configure_local(const ValidatedModel &model,
       break;
     }
   }
+  if (model.patch_inlets) {
+    for (const auto& p : model.patch_inlets->patches) {
+      if (p.immersed) continue;
+      if (p.face >= 6) return invalid();
+      if (model.patch_inlets->wall_inlet(model.boundaries[p.face], p))
+        domain.apertures.add(p.face,p.window,p.rows);
+    }
+  }
   const bool marker = model.immersed_boundary &&
                       model.immersed_boundary->marker_file &&
                       model.immersed_boundary->stl_file.empty();
@@ -118,40 +127,61 @@ Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec
     return {StatusCode::allocation_failure, 10342};
   if (vapor_index()>=ns || asset_.content_fingerprint!=spec_.liquid_fingerprint)
     return invalid();
-  geometry_ = &geometry;
+  if (domain.blocks && (domain.ranks<=0 || !domain.blocks->sites.cells().mapped() ||
+      domain.region.size || domain.surface || domain.fixed_pressure_pa!=0. ||
+      spec.breakup==SprayBreakupModel::stochastic_sgs)) return invalid();
+  blocks_ = domain.blocks;
+  geometry_ = blocks_ ? nullptr : &geometry;
   patch_ = patch;
   rank_ = rank;
-  auto status = gas_.configure(geometry, patch, periodic_,
-                               phase.identity->composition_fingerprint,
-                               phase.independent,
-                               phase.closure, true);
-  if (status)
-    status = events_.configure(geometry, periodic_, domain.walls, surface_,
-                               domain.fluid_side);
-  if (!status)
-    return status;
-  spray::detail::LiquidPropertyService liquid(&asset_.pack, 1);
-  for (const auto &input : spec_.injectors) {
-    spray::detail::ParcelLocation location;
-    const spray::Vector3 position{input.origin_m.x, input.origin_m.y,
-                                  input.origin_m.z};
-    status = gas_.locate(position, {0, 1, 1}, location);
+  Status status;
+  const spray::detail::ParcelLocationProvider* location_provider = &gas_;
+  if (blocks_) {
+    location_provider = &blocks_->sites;
+    local_bytes_ += blocks_->sites.owned_bytes();
+  } else {
+    status = gas_.configure(geometry, patch, periodic_,
+                                 phase.identity->composition_fingerprint,
+                                 phase.independent,
+                                 phase.closure, true);
+    if (status)
+      status = events_.configure(geometry, periodic_, domain.walls, surface_,
+                                 domain.fluid_side);
     if (!status)
       return status;
-    if (location.owner_rank != rank)
-      continue;
-    if (domain.region.size && !surface_) {
-      const auto size = geometry.global_cells();
-      const auto id = location.global_cell;
-      const auto row = id / size.x;
-      const int x = int(id % size.x) - patch.begin.x;
-      const int y = int(row % size.y) - patch.begin.y;
-      const int z = int(row / size.y) - patch.begin.z;
-      if (x < 0 || y < 0 || z < 0 || x >= patch.cells.x ||
-          y >= patch.cells.y || z >= patch.cells.z ||
-          domain.region.data[x + std::size_t(patch.cells.x) *
-                                   (y + std::size_t(patch.cells.y) * z)] != 1)
-        return invalid();
+    if (!events_.bind_openings(domain.apertures)) return invalid();
+    local_bytes_ += events_.opening_bytes();
+  }
+  if (local_bytes_ > maximum_bytes_)
+    return {StatusCode::allocation_failure, 10342};
+  spray::detail::LiquidPropertyService liquid(&asset_.pack, 1);
+  for (const auto &input : spec_.injectors) {
+    if (input.number_distribution) {
+      local_bytes_ += input.number_distribution->knots.capacity()*sizeof(SprayNumberSpec::Knot);
+      if (local_bytes_ > maximum_bytes_) return {StatusCode::allocation_failure,10342};
+    }
+    spray::detail::ParcelLocation location{};
+    if (!input.ring) {
+      const spray::Vector3 position{input.origin_m.x, input.origin_m.y,
+                                    input.origin_m.z};
+      status = location_provider->locate(position, {0, 1, 1}, location);
+      if (!status)
+        return status;
+      if (location.owner_rank != rank)
+        continue;
+      if (domain.region.size && !surface_) {
+        const auto size = geometry.global_cells();
+        const auto id = location.global_cell;
+        const auto row = id / size.x;
+        const int x = int(id % size.x) - patch.begin.x;
+        const int y = int(row % size.y) - patch.begin.y;
+        const int z = int(row / size.y) - patch.begin.z;
+        if (x < 0 || y < 0 || z < 0 || x >= patch.cells.x ||
+            y >= patch.cells.y || z >= patch.cells.z ||
+            domain.region.data[x + std::size_t(patch.cells.x) *
+                                     (y + std::size_t(patch.cells.y) * z)] != 1)
+          return invalid();
+      }
     }
     const auto properties = liquid.evaluate(
         {asset_.pack.material_fingerprint, input.temperature_k});
@@ -161,20 +191,66 @@ Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec
     const auto injection=make_injector(input, spec_.seed,
         properties.properties.density_kg_per_m3, asset_.pack.material_fingerprint,
         location.global_cell);
-    status = injector->reserve(spec_.maximum_local_parcels);
-    if (status)
+    if (input.ring) {
+      // A ring can surround a solid. Only its actual sites require gas.
+      const auto grid = patch.process_grid;
+      if (!ring_)
+        ring_ = std::make_unique<spray::detail::RingDispatch>(
+            *location_provider, rank, blocks_ ? domain.ranks : grid.x * grid.y * grid.z);
+      const auto &r = *input.ring;
+      const auto count = r.sites.empty() ? r.count : r.sites.size();
+      if (count > (maximum_bytes_ - local_bytes_) / sizeof(spray::detail::RingSample))
+        return {StatusCode::allocation_failure, 10342};
+      local_bytes_ += r.sites.capacity() * sizeof(SprayInjectionSite);
+      status = ring_->bind(*injector, injection, spray_sites(input), {0, 1, 1});
+      if (!status) return status;
+      if (!injector->configured()) continue;
+      local_bytes_ += injector->site_bytes();
+      if (local_bytes_ > maximum_bytes_)
+        return {StatusCode::allocation_failure, 10342};
+    } else {
       status = injector->configure(injection);
+    }
+    if (status)
+      status = injector->reserve(spec_.maximum_local_parcels);
     if (!status)
       return status;
+    if (input.number_distribution) {
+      namespace meter = spray::detail::meter;
+      const auto &d=*input.number_distribution;
+      const std::size_t sites=input.ring ?
+          (input.ring->sites.empty()?input.ring->count:input.ring->sites.size()) : 1;
+      const auto bytes=d.knots.size()*sizeof(meter::Knot) +
+          spec_.maximum_local_parcels*sizeof(meter::Sample) +
+          (d.last_at_site ? sites*sizeof(meter::Workspace::Bin) : 0);
+      if (bytes > maximum_bytes_ - local_bytes_) return {StatusCode::allocation_failure,10342};
+      std::vector<meter::Knot> table;
+      table.reserve(d.knots.size());
+      for (const auto &p:d.knots) table.push_back({p.diameter_m,p.cdf});
+      meter::Spec law{sites,d.multiplicity,properties.properties.density_kg_per_m3};
+      if (d.nearest) law.sites=meter::SiteLaw::nearest;
+      if (d.last_at_site) law.repeats=meter::RepeatLaw::last_at_site;
+      status=injector->configure_number(law,std::move(table));
+      if (!status) return status;
+      local_bytes_ += injector->sampling_bytes();
+      if (local_bytes_ > maximum_bytes_) return {StatusCode::allocation_failure,10342};
+    }
     injector_views_.push_back(injector.get());
     injectors_.push_back(std::move(injector));
+  }
+  if (ring_) {
+    local_bytes_ += sizeof(*ring_) + ring_->owned_bytes();
+    if (local_bytes_ > maximum_bytes_)
+      return {StatusCode::allocation_failure, 10342};
   }
   PlanFingerprint identity =
       (domain.identity ^ UINT64_C(0x5350524159000001)) *
       UINT64_C(1099511628211);
   if (!identity)
     identity = 1;
-  status = history.configure(identity, patch, geometry.global_cells(),
+  const auto layout = blocks_ ? blocks_->sites.cells()
+                              : spray::detail::ParcelCells(geometry.global_cells(),patch);
+  status = history.configure(identity, layout,
                              spec_.maximum_local_parcels,
                              asset_.pack.material_fingerprint,
                              {injector_views_.data(), injector_views_.size()},
@@ -192,11 +268,17 @@ Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec
         phase.independent);
   }
   film_ = std::make_unique<spray::detail::FilmEnvironmentBridge>(
-      asset_, *phase.query, gas_, portable::Revision{0, 1, 1},
+      asset_, *phase.query, blocks_ ?
+          static_cast<const spray::detail::ParcelGasStateProvider&>(*blocks_) : gas_,
+      portable::Revision{0, 1, 1},
       spec_.evaporation, transport_.get());
   if (!film_->compatible()) return invalid();
   advance_ =
-      std::make_unique<ProductParcelAdvance>(gas_, events_, asset_, *film_);
+      std::make_unique<ProductParcelAdvance>(gas_, events_, asset_, *film_, ring_.get());
+  if (blocks_) {
+    identity_ = identity;
+    return {};
+  }
   halo_views_.resize(ns + 2);
   species_views_.resize(ns - 1);
   const auto n = geometry.global_cells();
@@ -292,24 +374,28 @@ ProductSpray::configure_collective(MPI_Comm comm,
       agree(fields.size == halo_views_.size() ? Status{} : invalid());
   if (!status)
     return status;
-  const RemoteDonorTargets targets{
-      geometry_->fingerprint(),
-      2,
-      periodic_,
-      {halo_cells_.data(), halo_cells_.size()},
-      {halo_indices_.data(), halo_indices_.size()}};
-  status = RemoteDonorExchangePlan::analyze_cells(
-      comm, geometry_->global_cells(), patch_, targets, fields, 10, halo_);
-  if (!status)
-    return status;
-  const auto stats = halo_.stats();
-  // Conservative bound for donor metadata, requests and scalar send/receive
-  // buffers, including target aliases retained by the prepared plan.
-  const std::uint64_t fringe =
-      (stats.received_cells + stats.supplied_cells) * 256 +
-      2 * stats.bytes_per_exchange +
-      halo_cells_.capacity() * sizeof(GlobalCellId) +
-      halo_indices_.capacity() * sizeof(Int3);
+  RemoteDonorTargets targets{};
+  std::uint64_t fringe = 0;
+  if (!blocks_) {
+    targets = {
+        geometry_->fingerprint(),
+        2,
+        periodic_,
+        {halo_cells_.data(), halo_cells_.size()},
+        {halo_indices_.data(), halo_indices_.size()}};
+    status = RemoteDonorExchangePlan::analyze_cells(
+        comm, geometry_->global_cells(), patch_, targets, fields, 10, halo_);
+    if (!status)
+      return status;
+    const auto stats = halo_.stats();
+    // Conservative bound for donor metadata, requests and scalar send/receive
+    // buffers, including target aliases retained by the prepared plan.
+    fringe =
+        (stats.received_cells + stats.supplied_cells) * 256 +
+        2 * stats.bytes_per_exchange +
+        halo_cells_.capacity() * sizeof(GlobalCellId) +
+        halo_indices_.capacity() * sizeof(Int3);
+  }
   const auto np = spec_.maximum_local_parcels,
              ns = spec_.maximum_local_segments;
   int ranks = 0;
@@ -330,7 +416,7 @@ ProductSpray::configure_collective(MPI_Comm comm,
   if (!status)
     return status;
   local_bytes_ += fringe + restore;
-  status = halo_.bind(comm);
+  if (!blocks_) status = halo_.bind(comm);
   if (status && sgs_enabled()) {
     const RemoteDonorFieldSpec field{sgs_view_.field, 3};
     status = RemoteDonorExchangePlan::analyze_cells(
@@ -378,7 +464,8 @@ ProductSpray::configure_collective(MPI_Comm comm,
     if (status) {
       Status local;
       for (const auto &input : spec_.injectors) {
-        // Raw ownership was checked on every rank before the mask existed.
+        if (input.ring) continue;
+      // Raw ownership was checked on every rank before the mask existed.
         // Only this rank's injector locations can read its sealed mask fringe.
         const auto raw = spray::detail::build_parcel_grid_coupling_stencil(
             *geometry_, patch_,
@@ -398,12 +485,19 @@ ProductSpray::configure_collective(MPI_Comm comm,
       status = agree(local);
     }
   }
-  if (status)
-    status = restore_migration_.configure(comm, geometry_->global_cells(),
-                                          patch_, np, ns);
-  if (status)
-    status = advance_->configure(comm, *geometry_, patch_, spec_,
-                                 maximum_bytes_ - local_bytes_);
+  // Every owner validates its own sites once, with the physical mask
+  // installed. A failed site invalidates the same plan on all ranks.
+  if (status && ring_) status = agree(ring_->seal({0, 1, 1}));
+  if (status) {
+    const auto layout = blocks_ ? blocks_->sites.cells()
+                                : spray::detail::ParcelCells(geometry_->global_cells(),patch_);
+    status = restore_migration_.configure(comm,layout,np,ns);
+  }
+  if (status) {
+    const auto budget=maximum_bytes_-local_bytes_;
+    status = blocks_ ? advance_->configure(comm,*blocks_,spec_,budget)
+                     : advance_->configure(comm,*geometry_,patch_,spec_,budget);
+  }
   if (status)
     owned_bytes_ = local_bytes_ + advance_->owned_bytes();
   return status;
@@ -469,6 +563,15 @@ Status ProductSpray::exchange_source_transport(
   }
   return {};
 }
+Status ProductSpray::prepare_blocks(portable::Revision revision, double duration) noexcept {
+  if (!blocks_ || !enabled()) return invalid();
+  discard();
+  auto status = advance_->prepare(history.accepted_parcels(),
+                                  {injector_views_.data(),injector_views_.size()},
+                                  revision,duration,{},{});
+  if (status) revision_=revision;
+  return status;
+}
 Status ProductSpray::prepare(portable::Revision revision, double duration,
                              double pressure_reference, ConstFieldView density,
                              FieldView pressure, FieldView enthalpy,
@@ -479,6 +582,7 @@ Status ProductSpray::prepare(portable::Revision revision, double duration,
                              ConstFieldView velocity_gradient) noexcept {
   if (!enabled())
     return {};
+  if (blocks_) return invalid();
   discard();
   auto status =
       agree(independent.size == species_views_.size() && independent.data
@@ -565,7 +669,7 @@ Status ProductSpray::bind_restore(Status local, std::uint64_t step) noexcept {
   auto status = agree(local);
   if (status) {
     revision_ = {step, 1, 1};
-    status = agree(gas_.bind_location_revision(revision_));
+    if (!blocks_) status = agree(gas_.bind_location_revision(revision_));
   }
   return status;
 }
@@ -577,7 +681,8 @@ Status ProductSpray::validate_restored_positions() noexcept {
     const auto &p = values.data[i].parcel;
     const auto properties =
         liquid.evaluate({p.liquid_material_fingerprint, p.temperature_k});
-    if (p.liquid_material_fingerprint != asset_.pack.material_fingerprint ||
+    if ((blocks_ && !blocks_->sites.contains(p.owner_global_cell,p.position_m)) ||
+        p.liquid_material_fingerprint != asset_.pack.material_fingerprint ||
         !properties.succeeded()) {
       local = invalid();
       break;
@@ -596,6 +701,7 @@ Status ProductSpray::validate_restored_positions() noexcept {
   if (!status)
     return status;
   spray::detail::ParcelMigrationReport report;
+  if (blocks_) return restore_migration_.prepare(values,report);
   return restore_migration_.prepare_checked(values, gas_, revision_, report);
 }
 } // namespace hundun::detail

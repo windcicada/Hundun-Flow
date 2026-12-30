@@ -107,10 +107,14 @@ void usage(int rank) {
               << "  hundun run <supersonic-dir> --output <run-dir> --steps <N>"
                  " [--solver-mode supersonic] [same output and restart controls]\n"
               << "  hundun gas <case.json> [--cache <dir>] [--prepare] [--read-only] [--restart <result.json>]\n"
-              << "  hundun prepare <setup.json> --output <new-case-dir>\n"
-              << "  hundun start <setup.json> --case <new-case-dir> [--steps N]\n"
+              << "  hundun prepare <setup.json> --output <new-case-dir> [--solver pressure|density]\n"
+              << "  hundun start <setup.json> --case <new-case-dir> [--solver pressure|density] [--steps N]\n"
               << "  hundun start <prepared-dir> [--steps N]\n"
-              << "  hundun resume <prepared-dir> --from <run-dir> --output <new-run-dir> (--steps N | --until seconds)\n"
+              << "  hundun resume <prepared-dir> --from <run-dir> [--from-step N] --output <new-run-dir> (--steps N | --until seconds)\n"
+              << "    start/resume: [--output <fresh-dir>] [--max-dt <seconds>] [--trace-stages]\n"
+                 "    [--output-interval N] [--restart-interval N] [--monitor-interval N]\n"
+                 "    [--diagnostics-interval N] [--visit-format legacy|xml]\n"
+              << "  hundun mesh-info <Decomp> (--stl-z-mm <surface.stl> | --cell-masks <dir> [--internal-faces <dir>] | --all-fluid)\n"
               << "  hundun --version\n"
               << "  hundun status <run-dir>\n"
               << "  hundun restart-info <restart-dir> [--metadata-only]\n"
@@ -289,11 +293,34 @@ int main(int argc, char* argv[]) {
   int result = 2;
   if (argc>=3 && std::string_view{argv[1]}=="gas") {
     result=hundun::detail::run_gas(MPI_COMM_WORLD,argc,argv);
-  } else if (argc==5 && std::string_view{argv[1]}=="prepare" &&
-             std::string_view{argv[3]}=="--output") {
+  } else if ((argc==5 || argc==7) && std::string_view{argv[1]}=="prepare") {
+    const char* output=nullptr;
+    const char* solver=nullptr;
+    bool valid=true;
+    for(int i=3;i<argc;i+=2) {
+      const std::string_view key=argv[i];
+      if(!*argv[i+1]) valid=false;
+      else if(key=="--output" && !output) output=argv[i+1];
+      else if(key=="--solver" && !solver) solver=argv[i+1];
+      else valid=false;
+    }
     Status status{};
-    if(!rank) status=hundun::detail::prepare_case(argv[2],argv[4]);
+    if(!rank) {
+      if(valid && output) status=hundun::detail::prepare_case(argv[2],output,solver?solver:"");
+      else {
+        usage(rank);
+        status={hundun::StatusCode::invalid_case,10510U};
+      }
+    }
     result=finish(broadcast_root_status(status,rank),rank);
+  } else if ((argc==4 || argc==5 || argc==7) && std::string_view{argv[1]}=="mesh-info" &&
+             ((argc==4 && std::string_view{argv[3]}=="--all-fluid") ||
+              (argc==5 && *argv[4] && std::string_view{argv[3]}=="--stl-z-mm") ||
+              (argc>=5 && *argv[4] && std::string_view{argv[3]}=="--cell-masks" &&
+               (argc==5 || (std::string_view{argv[5]}=="--internal-faces" && *argv[6]))))) {
+    const auto flag=std::string_view{argv[3]};
+    result=hundun::detail::mesh_info(MPI_COMM_WORLD,argv[2],flag=="--stl-z-mm" ? argv[4] : "",
+                                     flag=="--cell-masks" ? argv[4] : "",argc==7 ? argv[6] : "");
   } else if (argc == 2 && std::string_view{argv[1]} == "--version") {
     if (rank == 0) std::cout << "HUNDUN-FLOW " << hundun::detail::product_version << "\n";
     result = 0;
@@ -374,6 +401,7 @@ int main(int argc, char* argv[]) {
                 << " iccg_workspace_bytes=" << report.summary.iccg_workspace_bytes
                 << " passive_workspace_bytes=" << report.summary.passive_workspace_bytes
                 << " gas_diffusion_workspace_bytes=" << report.summary.gas_diffusion_workspace_bytes
+                << " solid_heat_workspace_bytes=" << report.summary.solid_heat_workspace_bytes
                 << " passive_scheme=" << (report.summary.passive_workspace_bytes ? "CN" : "BE")
                 << " reference_outer_iterations=" << report.summary.reference_outer_iterations
                 << " coupling="
@@ -622,7 +650,8 @@ int main(int argc, char* argv[]) {
       }
       if (status && rank == 0 && plan.mode == SolverMode::supersonic) {
         std::cout << "COMPLETED steps=" << report.accepted_steps
-                  << " solver_mode=supersonic time=" << std::setprecision(17)
+                  << (report.block_pressure?" solver_mode=pressure time=":" solver_mode=supersonic time=")
+                  << std::setprecision(17)
                   << report.final_time << '\n';
       } else if (status && rank == 0 && plan.mode == SolverMode::coast) {
         std::cout << "COMPLETED steps=" << report.accepted_steps

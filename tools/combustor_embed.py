@@ -4,6 +4,7 @@
 This module transfers occupancy and region IDs only. Gas and droplet states
 are always initialized by the selected native solver on the generated grid.
 """
+from dataclasses import dataclass
 import math
 
 import numpy as np
@@ -39,7 +40,10 @@ def attach(grid, key, data):
 
 def controls(spec):
     opts = spec["cartesian"]
-    if (not isinstance(opts, dict) or set(opts) != {"cells", "max_volume_error", "max_open_area_error"}
+    required = {"cells", "max_volume_error", "max_open_area_error"}
+    optional = {"bounds_m"} if spec["file"].lower().endswith((".stl", ".vtp")) else set()
+    optional.add("max_wall_area_error")
+    if (not isinstance(opts, dict) or set(opts) - optional != required
             or "missing_cells" in spec):
         raise ValueError("cartesian needs cells and limits for volume and open area; "
                          "missing_cells is only for direct import")
@@ -47,7 +51,9 @@ def controls(spec):
     if (not isinstance(n, list) or len(n) != 3 or any(type(x) is not int or x < 2 for x in n)
             or math.prod(n) > 64 * 1024**2):
         raise ValueError("cartesian.cells expects three counts >= 2 and at most 64 Mi cells")
-    for key in ("max_volume_error", "max_open_area_error"):
+    for key in ("max_volume_error", "max_open_area_error", "max_wall_area_error"):
+        if key not in opts:
+            continue
         if type(opts[key]) not in (float, int) or not 0 <= opts[key] < 1:
             raise ValueError(f"cartesian.{key} needs a relative error in [0,1)")
     return np.asarray(n, dtype=np.int64)
@@ -220,15 +226,17 @@ def groups(tags, target, source, weights, size):
     return result
 
 
-def inspect_walls(faces, area, mask, bounds, dx):
+def inspect_walls(geometry, dx, exclude=None):
     """Look for vanishing walls or passages at the original surface facets."""
     # The bounding planes need no solid cell outside the grid. Openings there
     # are checked separately against the original cap, including all its holes.
-    origin = bounds[:, 0]
-    tol = 64*np.finfo(float).eps * np.maximum(np.abs(bounds).max(axis=1), dx)
+    faces, area, mask = geometry.faces, geometry.area, geometry.mask
+    origin = geometry.bounds[:, 0]
     cap = np.zeros(len(area), dtype=bool)
-    for side in (0, 1):
-        cap |= np.any(np.all(np.abs(faces - bounds[:, side]) <= tol, axis=1), axis=1)
+    for dim, upper in np.ndindex(3, 2):
+        cap |= geometry.plane(dim, upper)
+    if exclude is not None:
+        cap |= exclude
     wall = faces[~cap]
     weights = area[~cap]
     lower = np.floor((wall.mean(axis=1)-origin)/dx - .5).astype(np.int64)
@@ -240,20 +248,37 @@ def inspect_walls(faces, area, mask, bounds, dx):
         fluid = mask[tuple(index[valid].T)]
         gas[valid] |= fluid
         solid[valid] |= ~fluid
-    return dict(triangles=len(lower), area_m2=float(weights.sum()),
+    return ~cap, dict(triangles=len(lower), area_m2=float(weights.sum()),
                 no_gas=int(np.count_nonzero(~gas)), no_gas_area_m2=float(weights[~gas].sum()),
                 no_solid=int(np.count_nonzero(~solid)), no_solid_area_m2=float(weights[~solid].sum()))
 
 
-def embed(path, spec, case, target, surfaces=None):
-    """Write the actual solver grid in metres, with no interpolated flow fields."""
-    cells = controls(spec)
-    scale = unit_scale(spec["length_unit"])
-    if any(k in case for k in ("obstacles", "amr")):
-        raise ValueError("use the source fluid cells for fixed Cartesian walls")
-    for rule in case["boundaries"].values():
-        if "patches" in rule:
-            raise ValueError("use inlet zones on the source mesh to verify each metered opening")
+@dataclass
+class Geometry:
+    """Only volume sources have a 3-D owner for every occupied centre."""
+    grid: object
+    bounds: np.ndarray
+    faces: np.ndarray
+    area: np.ndarray
+    owner: np.ndarray
+    mask: np.ndarray
+    volume_m3: float
+    details: dict
+    ids: object = None
+    source_cells: object = None
+    source_volumes: object = None
+    links: object = None
+    planes: object = None
+
+    def plane(self, axis, upper):
+        """Selection mask on the original surface, shared by ports and walls."""
+        value = (self.bounds if self.planes is None else self.planes)[axis, upper]
+        width = self.bounds[axis, 1]-self.bounds[axis, 0]
+        tol = 64*np.finfo(float).eps * max(abs(value), width)
+        return np.all(abs(self.faces[:, :, axis]-value) <= tol, axis=1)
+
+
+def volume_geometry(path, spec, cells, scale):
     grid = read_mesh(path)
     bounds = np.array(grid.GetBounds()).reshape(3, 2)
     lo, hi = bounds[:, 0], bounds[:, 1]
@@ -264,6 +289,32 @@ def embed(path, spec, case, target, surfaces=None):
     volume, faces, area, owner = measures(fluid, scale)
     ids = locate(*tetrahedra(fluid, volume, scale), cells, lo + dx/2, dx)
     mask = ids >= 0
+    return Geometry(grid, bounds, faces, area, owner, mask, float(volume.sum()),
+                    dict(locator="linear_barycentric", source_fluid_cells=fluid.GetNumberOfCells()),
+                    ids, scalar(fluid, CELL_ID), volume)
+
+
+def embed(path, spec, case, target, surfaces=None, internal=None, boundary=None):
+    """Write the actual solver grid in metres, with no interpolated flow fields."""
+    cells = controls(spec)
+    scale = unit_scale(spec["length_unit"])
+    if any(k in case for k in ("obstacles", "amr")):
+        raise ValueError("use the source fluid cells for fixed Cartesian walls")
+    for rule in case["boundaries"].values():
+        if "patches" in rule:
+            raise ValueError("use inlet zones on the source mesh to verify each metered opening")
+    if path.suffix.lower() in (".stl", ".vtp"):
+        from combustor_shell import shell_geometry
+        if "initial_zones" in case:
+            raise ValueError("a surface has no interior cell labels; use initial_regions in metres")
+        geometry = shell_geometry(path, spec, cells, scale)
+    else:
+        geometry = volume_geometry(path, spec, cells, scale)
+    bounds, grid = geometry.bounds, geometry.grid
+    faces, area, owner = geometry.faces, geometry.area, geometry.owner
+    mask, ids = geometry.mask, geometry.ids
+    lo, hi = bounds[:, 0], bounds[:, 1]
+    dx = (hi - lo) / cells
     if not mask.any():
         raise ValueError("no target centre lies inside the fluid volume")
     image = vtkImageData()
@@ -271,17 +322,25 @@ def embed(path, spec, case, target, surfaces=None):
     image.SetOrigin(*map(float, lo * scale))
     image.SetSpacing(*map(float, dx * scale))
     attach(image, FLUID, mask.astype(np.uint8))
-    attach(image, CELL_ID, ids)
+    if ids is not None:
+        attach(image, CELL_ID, ids)
     size = float(np.prod(dx*scale))
-    wet = quantity(mask.sum() * size, volume.sum())
+    wet = quantity(mask.sum() * size, geometry.volume_m3)
     ports = {}
     report = dict(method="cartesian_cell_centres", source_length_unit=spec["length_unit"],
-                  source_cells=grid.GetNumberOfCells(), locator="linear_barycentric",
-                  source_fluid_cells=fluid.GetNumberOfCells(),
+                  source_cells=grid.GetNumberOfCells(), **geometry.details,
                   cells=cells.tolist(), fluid_cells=int(mask.sum()), spacing_m=(dx*scale).tolist(),
                   volume_m3=wet, limits=spec["cartesian"], openings=ports)
-    report["wall_facets"] = walls = inspect_walls(faces, area, mask, bounds, dx)
+    interior, walls = inspect_walls(geometry, dx)
+    report["wall_facets"] = walls
     failures = []
+    for axis, data in report.get("rays", {}).items():
+        if data["leaking_links"]:
+            failures.append(f"{axis}: {data['leaking_links']} gas links cross solid; resolve the barrier")
+        if data["on_centre"]:
+            failures.append(f"{axis}: surface through {data['on_centre']} cell centres; change grid counts")
+        if data["different_from_x"]:
+            failures.append(f"{axis} disagrees with x on {data['different_from_x']} gas/solid assignments")
     for key in ("gas", "solid"):
         count = walls["no_" + key]
         if count:
@@ -292,10 +351,61 @@ def embed(path, spec, case, target, surfaces=None):
         if abs(data["relative_error"]) > limit + 128*np.finfo(float).eps:
             failures.append(f"{key} {data['relative_error']:+.6%} (limit {limit:.6%})")
     check("fluid volume", wet, spec["cartesian"]["max_volume_error"])
+    wall_limit = spec["cartesian"].get("max_wall_area_error")
+    counts = [int(np.count_nonzero(np.diff(mask, axis=d))) for d in range(3)]
+    walls["faces_by_axis"] = counts
+    grid_area = sum(size*n/(h*scale) for n, h in zip(counts, dx))
+    open_limit = spec["cartesian"]["max_open_area_error"]
+    mapped = None
+    if "boundary_groups" in spec:
+        from combustor_groups import bind
+        from combustor_walls import resolve_links
+        mapped = bind(geometry, spec["boundary_groups"], case, interior, boundary)
+        report["boundary_groups"] = mapped.report
+        if interior.any():
+            mapped.walls(resolve_links(geometry), interior, dx*scale, area, wall_limit, open_limit, check)
+    feeds, supply = case.get("internal_inlets", {}), None
+    if "internal_inlets" in case:
+        from combustor_walls import bind_surface
+        if "surface_field" not in feeds:
+            raise ValueError("use internal_inlets.surface_field or inlet_zone on the source surface")
+        tagged, tags = bind_surface(geometry, interior, dx*scale, feeds,
+                                    (internal or {}).get("internal_inlets"), target.parent, mapped,
+                                    inlet=True)
+        report["inlet_labels"] = tagged
+        supply = tags != 0
+        # Preserve the whole geometric interface but apply the wall tolerance
+        # only to impermeable area. Each feed has its own opening tolerance.
+        report["interface_facets"] = walls
+        counts = counts.copy()
+        for key, row in tagged["zones"].items():
+            check(f"internal inlet {key} area", row["open_area_m2"], open_limit)
+            for side, n in row["by_side"].items():
+                counts["xyz".index(side[0])] -= n
+        _, walls = inspect_walls(geometry, dx, supply)
+        report["wall_facets"] = walls
+        walls["faces_by_axis"] = counts
+        grid_area = sum(size*n/(h*scale) for n, h in zip(counts, dx))
+    if walls["area_m2"]:
+        walls["wet_area_m2"] = quantity(grid_area, walls["area_m2"])
+        if wall_limit is not None:
+            check("internal wall area", walls["wet_area_m2"], wall_limit)
+    elif grid_area:
+        failures.append("new internal wall faces without any source wall")
+    if "surface_field" in case.get("internal_walls", {}):
+        from combustor_walls import bind_surface
+        tagged, tags = bind_surface(geometry, interior, dx*scale, case["internal_walls"],
+                                    (internal or {}).get("internal_walls"), target.parent, mapped)
+        if supply is not None and np.any(supply & (tags != 0)):
+            raise ValueError("same triangle assigned to a gas port and a thermal wall")
+        report["wall_labels"] = tagged
+        if wall_limit is not None:
+            for key, row in tagged["zones"].items():
+                check(f"wall zone {key} area", row["wet_area_m2"], wall_limit)
     if "initial_zones" in case:
         init = case["initial_zones"]
         tags = labels(grid, init["cell_field"])
-        regions = groups(tags, ids, scalar(fluid, CELL_ID), volume, size)
+        regions = groups(tags, ids, geometry.source_cells, geometry.source_volumes, size)
         report["initial_volumes_m3"] = regions
         for code, row in regions.items():
             check(f"initial zone {code} volume", row, spec["cartesian"]["max_volume_error"])
@@ -305,13 +415,13 @@ def embed(path, spec, case, target, surfaces=None):
         for upper, sign in enumerate("-+"):
             side = axis + sign
             face = case["boundaries"][side]
-            if face["type"] not in ("inlet", "pressure_outlet", "periodic"):
+            wall_ports = face["type"] == "no_slip" and ("zones" in face or "patches" in face)
+            if not wall_ports and face["type"] not in ("inlet", "pressure_outlet", "periodic"):
                 continue
             # Compare to the original exterior triangles in this plane,
             # including holes. Never assign an interior slice to an inlet.
-            plane = bounds[dim, upper]
-            tol = 64*np.finfo(float).eps * max(abs(plane), hi[dim]-lo[dim])
-            cap = np.all(abs(faces[:, :, dim]-plane) <= tol, axis=1)
+            from combustor_shell import blocked_links
+            cap = geometry.plane(dim, upper)
             if not cap.any():
                 raise ValueError(f"{side} has no planar gas opening on the source bounding box")
             tangent = [d for d in range(3) if d != dim]
@@ -319,11 +429,12 @@ def embed(path, spec, case, target, surfaces=None):
             tri = np.arange(len(caps)).reshape(-1, 3)
             source = owner[cap]
             tags = None
-            if surfaces and side in surfaces:
+            if mapped is not None or (surfaces and side in surfaces):
                 # Two cap triangles may have different zones but the same volume
                 # owner. Locate by facet, retaining the original cell tie-break.
                 by_cell = np.argsort(source, kind="stable")
-                tags = surfaces[side].match(faces[cap])[by_cell]
+                tags = (mapped.zones[cap] if mapped is not None else surfaces[side].match(faces[cap]))
+                tags = tags[by_cell]
                 source = np.empty_like(by_cell)
                 source[by_cell] = np.arange(len(source))
             port_ids = locate(caps, tri, source, cells[tangent],
@@ -334,9 +445,14 @@ def embed(path, spec, case, target, surfaces=None):
                 failures.append(f"{side} has {changed} cells inconsistent between exterior and first centre")
             ds = size / (dx[dim] * scale)
             total = quantity(mask[edge].sum()*ds, area[cap].sum())
-            row = ports[side] = dict(area_m2=total, mismatched_cells=changed)
+            blocked = blocked_links(geometry, cap, dim, upper, mask[edge] & (port_ids >= 0))
+            if blocked:
+                failures.append(f"{side}: {blocked} open links cross solid before the first centre; refine the grid")
+            row = ports[side] = dict(area_m2=total, mismatched_cells=changed, blocked_links=blocked)
             limit = spec["cartesian"]["max_open_area_error"]
             check(f"{side} area", total, limit)
+            if mapped is not None:
+                mapped.openings(cap, by_cell, port_ids, ds, area, limit, check)
             if "zones" in face:
                 z = face["zones"]
                 if tags is None:
@@ -394,5 +510,5 @@ def check_native(info, meta):
         if not math.isclose(area, port["area_m2"]["grid"], rel_tol=2.e-12):
             raise ValueError(f"native area differs at {side}")
         if "zone_areas_m2" in port:
-            native = [p for p in meta.get("inlet_patches", []) if p["side"] == side]
+            native = [p for p in meta.get("inlet_patches", []) if p["side"] == side and not p.get("internal")]
             check_parts(side, port["zone_areas_m2"], native, "area_m2", area)

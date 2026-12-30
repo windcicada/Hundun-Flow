@@ -125,6 +125,7 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
         for (int outer = 0; outer < outer_count; ++outer)
           for (int inner = 0; inner < inner_count; ++inner) {
             const Int3 owner = boundary_owner_cell(face, cells, inner, outer);
+            if (product.boundary.wall_background(face,owner)) continue;
             if (product.topology && !product.topology->is_fluid_global(
                 {owner.x + product.patch.begin.x, owner.y + product.patch.begin.y,
                  owner.z + product.patch.begin.z})) continue;
@@ -231,7 +232,10 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
   // Flow pressure corrections never re-solve the random fields.
   if(dual_esf) {
     status=esf_energy_ledger.start_correction();
-    if(esf_composition_ledger.active())esf_composition_ledger.start_pressure();
+    if(esf_composition_ledger.active()){
+      esf_composition_ledger.start_pressure();
+      port_rates.start_pressure(accepted_flux);
+    }
     const auto density=product.spray.enabled() ? as_const(post_rho) : rho_history.accepted;
     std::array<FieldView,UINT8_MAX> mean_scalars{};
     std::size_t si{},pi{};
@@ -727,12 +731,12 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
               // The inner transport solve owns the converged Y halos.
               // Refresh p,T and eddy viscosity after pressure correction
               // without replacing that target by reacted mass fractions.
-              if (assembled && material.gas_diffusion) {
-                auto target=equation_state;
-                if (product.reaction.interval_enabled())
-                  target.independent_species=run.scalar_remap->transport_target();
+              auto target=equation_state;
+              if (assembled && (material.gas_diffusion || product.solid_heat) &&
+                  product.reaction.interval_enabled())
+                target.independent_species=run.scalar_remap->transport_target();
+              if (assembled && material.gas_diffusion)
                 assembled=material.gas_diffusion->update(target,material);
-              }
               if (assembled) assembled = prepare_midpoint(cn, cold_energy_context);
               EquationAssemblyCertificate energy_certificate;
               auto enthalpy_assembly = cold_energy_context;
@@ -779,6 +783,8 @@ Status ProductDriver::Impl::Trial::solve_cn(SolverWorkspace& equation_workspace,
                           pressure_energy_e_p.unchecked(cell, 0U);
                     }
               }
+              if (assembled && product.solid_heat)
+                assembled = assemble_wall_heat(cn,target.independent_species);
               if (assembled && product.topology.has_value()) {
                 const Span<const std::uint8_t> active =
                     product.topology->region();

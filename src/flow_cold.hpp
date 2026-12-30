@@ -17,6 +17,7 @@
 #include "mpi_runtime.hpp"
 #include "discrete_cartesian_detail.hpp"
 #include "flow_mass_source_detail.hpp"
+#include "flow_pressure_face_detail.hpp"
 
 namespace hundun::detail {
 inline bool cold_flow_reuse() noexcept {
@@ -50,25 +51,6 @@ inline double cold_coefficient_face_flux(
   return flux;
 }
 
-// Return metric*gamma for compress. Gradients are (p_i-p_{i-1})/distance,
-// (p_{i+1}-p_i)/distance and (p_{i+2}-p_{i+1})/distance. Preserve vls's
-// positive-flow IBM fallback to the upper gradient. Thresholds are explicit:
-// REFERENCE uses small=1e-30 and epsilon of its REAL kind for uround.
-inline double cold_pressure_limiter_diffusion(
-    double lower_gradient, double face_gradient, double upper_gradient,
-    double lower_weight, double density_flux, bool lower_stencil_allowed,
-    double small, double roundoff) noexcept {
-  const bool use_lower = density_flux > 0 && lower_stencil_allowed;
-  const double upstream = use_lower ? lower_gradient : upper_gradient;
-  const double epsilon = std::max(
-      small, roundoff * std::max(std::abs(upstream), std::abs(face_gradient)));
-  double ratio =
-      upstream / (face_gradient + std::copysign(epsilon, face_gradient));
-  if (!std::isfinite(ratio)) ratio = 0;
-  const double limiter = 1 - std::max(std::min(2 * ratio, 1.0), 0.0);
-  return (use_lower ? 1 - lower_weight : lower_weight) *
-         std::abs(density_flux) * limiter;
-}
 
 // Prototype for the REFERENCE cold pressure correction, in positive-neighbour
 // storage: A*x = diagonal*x - sum(neighbour*x_neighbour).
@@ -223,16 +205,9 @@ inline bool assemble_cold_pressure_row(
       return false;
     const bool lower = i % 2 == 0;
     const double sign = lower ? -1 : 1;
-    const double neighbour_advection = lower ? w : -(1 - w);
-    const double diagonal_advection = lower ? -(1 - w) : w;
-    row.neighbour[i] =
-        (f.projection +
-         0.5 * (f.limiter_diffusion + neighbour_advection * f.density_flux)) /
-        volume;
-    row.diagonal +=
-        (f.projection +
-         0.5 * (f.limiter_diffusion + diagonal_advection * f.density_flux)) /
-        volume;
+    const auto a=pressure_response(f.projection,w,f.density_flux,f.limiter_diffusion);
+    row.neighbour[i]=(lower?a.owner:a.neighbor)/volume;
+    row.diagonal+=(lower?a.neighbor:a.owner)/volume;
     row.rhs -= sign * f.mass_flux / volume;
   }
   // REFERENCE applies the pressure IBM coefficient hook after press/compress/step.
@@ -1382,10 +1357,11 @@ inline Status close_cold_enthalpy_rows(
           auto status = boundary.face(static_cast<CartesianFace>(f), rule);
           if (!status || !rule) return {StatusCode::invalid_plan, 17815};
           if (rule->periodic) continue;
-          bool dirichlet = rule->flow_kind == BoundaryKind::velocity_inlet ||
-                           rule->flow_kind == BoundaryKind::mass_flow_inlet ||
+          const auto kind = boundary.flow_at(static_cast<CartesianFace>(f),c);
+          bool dirichlet = kind == BoundaryKind::velocity_inlet ||
+                           kind == BoundaryKind::mass_flow_inlet ||
                            rule->thermal_kind == BoundaryKind::isothermal_wall ||
-                           (rule->flow_kind == BoundaryKind::pressure_outlet &&
+                           (kind == BoundaryKind::pressure_outlet &&
                             boundary.allow_backflow().data[rule->flow_parameter] != 0 &&
                             (f % 2 ? 1.0 : -1.0) *
                                 state.velocity.trial.unchecked(c, a) < 0.0);

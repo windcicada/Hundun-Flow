@@ -61,6 +61,7 @@ struct MappingReport {
   Status status{Status::mapping_unavailable};
   AlgebraInput input{};
   std::uint64_t mapping_identity{};
+  bool opposite_rates{};
 };
 class StatisticsMappingProvider {
 public:

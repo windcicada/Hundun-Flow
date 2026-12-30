@@ -4,11 +4,14 @@
 #pragma once
 
 #include "spray.hpp"
+#include "spray_ring_detail.hpp"
+#include "spray_meter_detail.hpp"
 #include "status.hpp"
 #include "portable.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -131,16 +134,20 @@ struct InjectorSpec {
   double temperature_k{};
   std::uint64_t liquid_material_fingerprint{};
   std::uint64_t owner_global_cell{};
+  bool by_number{};
 };
 
 struct InjectorCommittedState {
+  // Demand less delivery. Positive for fixed-weight debt, negative for excess.
   double residual_mass_kg{};
   std::uint64_t next_ordinal{};
+  double delivered_kg{}; // number distribution only
 
   friend constexpr bool operator==(InjectorCommittedState left,
                                    InjectorCommittedState right) noexcept {
     return left.residual_mass_kg == right.residual_mass_kg &&
-           left.next_ordinal == right.next_ordinal;
+           left.next_ordinal == right.next_ordinal &&
+           left.delivered_kg == right.delivered_kg;
   }
   friend constexpr bool operator!=(InjectorCommittedState left,
                                    InjectorCommittedState right) noexcept {
@@ -184,6 +191,11 @@ InjectionReport injection_interval(const InjectorSpec& spec, InjectorCommittedSt
 SprayParcelState injected_parcel(const InjectorSpec& spec, std::uint64_t accepted_step,
                                  std::uint64_t ordinal) noexcept;
 
+struct InjectionSite {
+  RingSample point;
+  std::uint64_t global_cell{};
+};
+
 class DeterministicInjector {
 public:
   DeterministicInjector() = default;
@@ -196,6 +208,14 @@ public:
   [[nodiscard]] Status configure(
       const InjectorSpec& spec,
       InjectorCommittedState initial_state = {}) noexcept;
+  // The lowest site ID anchors the only counter record for this nozzle.
+  [[nodiscard]] Status configure_ring(const InjectorSpec& spec,
+                                      std::vector<InjectionSite> sites) noexcept;
+  [[nodiscard]] Status configure_number(meter::Spec law, std::vector<meter::Knot> knots) noexcept;
+  [[nodiscard]] std::size_t sampling_bytes() const noexcept;
+  [[nodiscard]] std::size_t site_bytes() const noexcept {
+    return sites_.capacity()*sizeof(InjectionSite);
+  }
 
   [[nodiscard]] InjectionReport begin_trial(std::uint64_t accepted_step,
                                             double duration_s) noexcept;
@@ -236,7 +256,12 @@ public:
   }
 
 private:
+  InjectionReport sample_interval(std::uint64_t step, double duration_s) noexcept;
+  std::optional<meter::NumberTable> table_;
+  meter::Spec law_{};
+  meter::Workspace work_{0};
   InjectorSpec spec_{};
+  std::vector<InjectionSite> sites_;
   InjectorCommittedState committed_{};
   InjectorCommittedState trial_state_{};
   ParcelSoASnapshot candidates_;

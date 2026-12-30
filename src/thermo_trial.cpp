@@ -2,6 +2,7 @@
 // Developed by WANG YUDONG | Email: wangyudong@buaa.edu.cn | Github/Wechat: windcicada | Year.M: 2026.09
 
 #include "flow_trial_detail.hpp"
+#include "thermo_diffusion_detail.hpp"
 
 namespace hundun {
 
@@ -17,8 +18,10 @@ namespace plan_detail {
 Status refresh_effective_thermal_transport(
     const TransportPlan& transport, ConstFieldView molecular_viscosity,
     ConstFieldView effective_viscosity, ConstFieldView heat_capacity,
-    FieldView conductivity, FieldView enthalpy_diffusivity) noexcept {
-  if (!transport.has_effective_enthalpy_transport()) return {};
+    FieldView conductivity, FieldView enthalpy_diffusivity,
+    ConstFieldView molecular_conductivity, double turbulent_prandtl) noexcept {
+  const bool gas_les = molecular_conductivity.base != nullptr;
+  if (!gas_les && !transport.has_effective_enthalpy_transport()) return {};
   const Int3 cells = molecular_viscosity.interior;
   const auto valid_scalar = [&](ConstFieldView view) noexcept {
     return view.base != nullptr && view.components == 1U &&
@@ -27,6 +30,9 @@ Status refresh_effective_thermal_transport(
   };
   if (cells.x <= 0 || cells.y <= 0 || cells.z <= 0 ||
       !valid_scalar(effective_viscosity) || !valid_scalar(heat_capacity) ||
+      (gas_les && (!valid_scalar(molecular_conductivity) ||
+                   transport.has_effective_enthalpy_transport() ||
+                   !(turbulent_prandtl > 0.))) ||
       !valid_scalar(as_const(conductivity)) ||
       !valid_scalar(as_const(enthalpy_diffusivity))) {
     return {StatusCode::invalid_plan, kProductBinding};
@@ -37,11 +43,23 @@ Status refresh_effective_thermal_transport(
         const Int3 cell{x, y, z};
         double lambda = 0.0;
         double gamma_h = 0.0;
-        const Status status = transport.effective_enthalpy_transport(
-            molecular_viscosity.unchecked(cell, 0U),
-            effective_viscosity.unchecked(cell, 0U),
-            heat_capacity.unchecked(cell, 0U), lambda, gamma_h);
-        if (!status) return status;
+        const double mu = molecular_viscosity.unchecked(cell, 0U);
+        const double mu_eff = effective_viscosity.unchecked(cell, 0U);
+        const double cp = heat_capacity.unchecked(cell, 0U);
+        if (gas_les) {
+          // Use the accepted molecular property on every correction. The
+          // live coefficient may already contain the previous eddy term.
+          const double base = molecular_conductivity.unchecked(cell, 0U);
+          lambda = base + detail::eddy_conductivity(cp, mu_eff - mu, turbulent_prandtl);
+          gamma_h = lambda / cp;
+          if (!(base > 0. && mu_eff >= mu && cp > 0. && gamma_h > 0.) ||
+              !std::isfinite(lambda) || !std::isfinite(gamma_h))
+            return {StatusCode::numerical_failure, kProductBinding};
+        } else {
+          const Status status = transport.effective_enthalpy_transport(
+              mu, mu_eff, cp, lambda, gamma_h);
+          if (!status) return status;
+        }
         conductivity.unchecked(cell, 0U) = lambda;
         enthalpy_diffusivity.unchecked(cell, 0U) = gamma_h;
       }
@@ -292,6 +310,9 @@ bool ProductDriver::Impl::Trial::refresh_thermo() {
   if (status)
     status = runtime_write_view(product.fields.thermal_conductivity,
                                 conductivity);
+  if (status && product.fields.molecular_conductivity)
+    status = runtime_write_view(*product.fields.molecular_conductivity,
+                                molecular_conductivity);
   if (status)
     status = runtime_write_view(product.fields.heat_capacity,
                                 heat_capacity);
@@ -356,6 +377,8 @@ bool ProductDriver::Impl::Trial::refresh_thermo() {
       if(!status)break;
       molecular_viscosity.unchecked(c,0U)=old_material.viscosity;
       effective_viscosity.unchecked(c,0U)=old_material.viscosity;
+      if (molecular_conductivity.base)
+        molecular_conductivity.unchecked(c,0U)=old_material.conductivity;
       conductivity.unchecked(c,0U)=old_material.conductivity;
       enthalpy_diffusivity.unchecked(c,0U)=old_material.conductivity/heat_capacity.unchecked(c,0U);
     }

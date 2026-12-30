@@ -18,7 +18,7 @@
 
 namespace hundun {
 
-namespace detail { class MixtureEnthalpyDiffusion; class MixtureEnthalpyConvection; class PressureEnergyCoupledSchur; class StatisticalEnthalpy; class StatisticalFaceBasis; class SpeciesCompositionBatch; class SpeciesFixedValidation; class ScalarDiffusionFaces; class GasDiffusion; }
+namespace detail { class MixtureEnthalpyDiffusion; class MixtureEnthalpyConvection; class PressureEnergyCoupledSchur; class StatisticalEnthalpy; class StatisticalFaceBasis; class SpeciesCompositionBatch; class SpeciesFixedValidation; class ScalarDiffusionFaces; class GasDiffusion; class SolidHeat; }
 
 class IbmEquationInterfacePlan;
 class EBTopology;
@@ -125,6 +125,7 @@ struct EquationMaterialView {
   // For a mechanism-driven mixture, scalar_mass_diffusivity supplies
   // only the positive iteration matrix for the independent species.
   detail::GasDiffusion* gas_diffusion{};
+  const detail::SolidHeat* solid_heat{};
 };
 
 enum class PressureGauge : std::uint8_t {

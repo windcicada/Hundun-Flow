@@ -19,7 +19,7 @@ int main() {
   input.gas_mass_kg = 1.0;
   input.parcel.momentum_delta_kg_m_per_s = {-1.0, 0.0, 0.0};
   // One kg liquid changes velocity 2 -> 1 m/s. Gas starts at rest.
-  input.parcel.kinetic_energy_delta_j = -1.5;
+  input.parcel.mechanical_energy_delta_j = -1.5;
   auto result = make_gas_cell_exchange_candidate(input);
   expect(result.succeeded() && result.model_id == "closed_isobaric_exchange_v1",
          "candidate has deterministic physical identity");
@@ -32,7 +32,7 @@ int main() {
 
   // A common +4 m/s boost must leave the thermal source unchanged.
   input.gas_momentum_kg_m_per_s = {4.0, 0.0, 0.0};
-  input.parcel.kinetic_energy_delta_j = -5.5;
+  input.parcel.mechanical_energy_delta_j = -5.5;
   result = make_gas_cell_exchange_candidate(input);
   expect(result.succeeded() && result.gas_kinetic_energy_delta_j == 4.5 &&
          result.gas_thermochemical_enthalpy_delta_j == 1.0,
@@ -44,7 +44,7 @@ int main() {
   input.parcel.momentum_delta_kg_m_per_s = {-1.0, 0.0, 0.0};
   input.parcel.thermochemical_enthalpy_delta_j = -5.0;
   input.parcel.thermal_exchange_to_gas_j = 5.0;
-  input.parcel.kinetic_energy_delta_j = -1.0;
+  input.parcel.mechanical_energy_delta_j = -1.0;
   result = make_gas_cell_exchange_candidate(input);
   expect(result.succeeded() && result.gas_mass_delta_kg == 0.5 &&
          std::abs(result.gas_thermochemical_enthalpy_delta_j - 17.0 / 3.0) < 1e-14 &&

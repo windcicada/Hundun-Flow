@@ -84,6 +84,7 @@ struct ParcelEvent {
   bool applied{};
   Vector3 contact_position_m{};
   bool has_contact_position{};
+  bool handoff{}; // target gas belongs to another process
 };
 struct ParcelEventQueryReport {
   bool available{};
@@ -115,6 +116,7 @@ struct ParcelEventSegment {
   double begin_time_s{}, end_time_s{};
   SprayParcelState begin{}, end{};
   TransferExchangeCandidate exchange{}; // already extensive, multiplicity once
+  double tab_deformation{}, tab_rate_per_s{}; // accepted segment end, before splitting
 };
 struct ParcelEventsInput {
   SprayParcelState accepted_parcel{};
@@ -142,6 +144,7 @@ struct ParcelEventsInput {
   std::size_t maximum_segments{kParcelEventSegmentCapacity};
   std::size_t maximum_events{kParcelEventCapacity};
   std::size_t maximum_attempts{2048};
+  double resume_step_s{}; // one trial only, does not change the growth ceiling
 };
 struct ParcelEventsReport {
   ParcelEventsStatus status{ParcelEventsStatus::invalid_input};
@@ -155,6 +158,7 @@ struct ParcelEventsReport {
   ParcelPass failure_pass{ParcelPass::predictor};
   double advanced_duration_s{};
   double children_remaining_duration_s{};
+  double handoff_remaining_s{}, handoff_step_s{}; // current interval only
   SprayParcelState parcel{};
   bool parent_removed{}, complete_evaporation{}, physical_outlet{},
       breakup_requested{};

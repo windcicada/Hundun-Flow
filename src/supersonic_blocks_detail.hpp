@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "discrete_gradient_detail.hpp"
+#include "io_block_plan_detail.hpp"
+#include "io_mesh_blocks_detail.hpp"
+#include "supersonic_case_detail.hpp"
+#include "supersonic_metric_detail.hpp"
+#include "supersonic_sweep_detail.hpp"
+#include "supersonic_viscous_detail.hpp"
+
+#include <utility>
+
+namespace hundun::detail {
+
+void allocate_block_ledger(GasRun& run);
+Status load_block_values(GasRun& run);
+Status seed_blocks(GasRun& run,IoFailureContext& failure);
+
+// Keep local states dense, with the same species order and units as the
+// Cartesian solver. Only reconstructed face data occupy the halo slots.
+struct GasBuffer {
+  std::vector<GasConserved> cells;
+  std::vector<double> partial;
+
+  void allocate(std::size_t size,std::size_t ns) {
+    cells.resize(size);
+    partial.resize(size*ns);
+    for(std::size_t i=0;i<size;++i)
+      cells[i].species_density={ns?partial.data()+i*ns:nullptr,ns};
+  }
+  void commit(GasRun& a) noexcept {
+    cells.swap(a.states);
+    partial.swap(a.densities);
+  }
+};
+
+struct BlockRun;
+struct BlockProjection;
+struct BlockSamples;
+
+Status restore_blocks(GasRun& a,const GasConserved* src,bool initial=false);
+bool reconstruct_blocks(GasRun& a,bool transport=true);
+Status allocate_projection(GasRun& a);
+Status project_blocks(GasRun& a,const GasConserved* from,double dt);
+
+inline void block_inward(GasStepReport& step,std::size_t slot,const GasFlux& f,double area,double weight) {
+  const double scale=-area*weight;
+  step.ports[slot].add(area*weight,scale*f.mass);
+  accumulate_flux(step.port_exchange.row(slot),scale,f);
+}
+
+struct BlockSlopes {
+  // Local wet cells followed only by the wet neighbours of shared faces.
+  std::vector<metric::Stencil> stencil;
+  std::vector<Real3> gradients;
+  std::vector<double> bound,molar_mass,eddy;
+  metric::Workspace halo;
+  std::size_t width{}; // velocity, T, p, independent X or Y, optional LES Y
+  bool mixture{};
+  bool allocate(BlockRun& s,const GasTransport& tr,std::size_t ns);
+  bool mixing(MPI_Comm comm,BlockRun& s,const GasTransport& tr,const GasConserved* state);
+  bool prepare(MPI_Comm comm,const BlockRun& s,const GasTransport& tr,bool velocity_only=false);
+  metric::ViscousCell view(const BlockRun& s,int p) const noexcept;
+  bool estimate(const BlockRun& s,const GasTransport& tr,int p,double& rate) const noexcept;
+  bool interior(const BlockRun& s,const SupersonicGas& gas,GasTransport& tr,
+                const metric::Panel& f,GasFlux& flux,double& rate) const noexcept;
+  bool wall(const BlockRun& s,GasTransport& tr,const metric::Panel& f,
+            Real3 n,GasFlux& flux,double& rate) const noexcept;
+};
+
+// Independent maxima. Always combine transport and diffusion in the
+// SAME cell before reducing: their fastest cells need not coincide.
+struct BlockRates {
+  double full{},transport{},wave{},diffusion{};
+
+  void observe(double sound_and_flow,double flow,double diff) noexcept {
+    full=std::max(full,sound_and_flow+diff);
+    transport=std::max(transport,flow+diff);
+    wave=std::max(wave,sound_and_flow);
+    diffusion=std::max(diffusion,diff);
+  }
+};
+
+struct BlockRun {
+  BlockRates projected{};
+  metric::Mesh mesh;
+  metric::Selection ports;
+  std::vector<int> wet,slot;
+  std::size_t slots{};
+  std::vector<GasFace> face;
+  std::vector<double> fractions,rates;
+  std::vector<metric::Signal> signals;
+  metric::GasWork work;
+  std::array<unsigned long long,4> exits{};
+  BlockSlopes slopes;
+  std::shared_ptr<BlockProjection> projection;
+  std::shared_ptr<BlockSamples> pdf;
+  GasBuffer stage,split;
+  explicit BlockRun(metric::Mesh grid) : mesh(std::move(grid)) {}
+};
+inline ReactionSite block_reaction_site(const GasRun& a,std::size_t i) {
+  const auto& mu=a.blocks->slopes.eddy;
+  return {a.input.grid.transport,a.volumes[i],a.states[i].density,mu.empty()?0.:mu[i]};
+}
+}  // namespace hundun::detail

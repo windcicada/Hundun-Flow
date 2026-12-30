@@ -35,6 +35,17 @@ def make_grid(folder):
         arr = numpy_to_vtk(data.astype(np.uint8).ravel(order="F"), deep=True)
         arr.SetName(name)
         grid.GetCellData().AddArray(arr)
+    # The masks below describe the same isothermal solid, once from each side.
+    sides = np.zeros((fluid.size, 6), dtype=np.uint8)
+    for axis in range(3):
+        for sign in (0, 1):
+            border = np.roll(~fluid, 1-2*sign, axis=axis) & fluid
+            np.moveaxis(border, axis, 0)[-1 if sign else 0] = False
+            sides[:, 2*axis+sign] = border.ravel(order="F")
+    for name, data in (("WallCell", (~fluid).astype(np.uint8).ravel(order="F")), ("WallFace", sides)):
+        arr = numpy_to_vtk(data, deep=True)
+        arr.SetName(name)
+        grid.GetCellData().AddArray(arr)
     mesh = folder / "liner.vtr"
     w = vtkXMLRectilinearGridWriter()
     w.SetFileName(str(mesh))
@@ -44,7 +55,43 @@ def make_grid(folder):
     return nodes, fluid, pilot[0], patch*fluid
 
 
+def verify_masked_windows(adapter):
+    sys.path.insert(0, str(adapter.resolve().parent))
+    try:
+        from combustor_mesh import inlet_rows, masked_windows, rectangles
+    finally:
+        sys.path.pop(0)
+
+    # Two perforated feed plates. One isolated open face belongs to the
+    # parent gas, so a bounding box alone would silently change the supply.
+    i, j = np.indices((32, 34))
+    wet = (i + j) % 2 == 0
+    labels = np.where(wet, np.where(i < 16, 17, 29), 0)
+    labels[6, 8] = 0
+    assert rectangles(labels) is None and rectangles(labels.T) is None
+    windows = masked_windows(labels, wet)
+    assert windows and len(windows) <= 256
+    output = np.zeros_like(labels)
+    for i, j, m, n, zone in windows:
+        assert not output[i:m, j:n].any() and wet[i:m, j:n].any()
+        output[i:m, j:n] = zone
+    np.testing.assert_array_equal(output[wet], labels[wet])
+
+    # The other half of this checkerboard can also be exposed wall. Two
+    # supplies still suffice when more than 256 apertures are disconnected.
+    assert masked_windows(labels, np.ones_like(wet)) is None
+    parts = inlet_rows(labels, {"17": {}, "29": {}})
+    assert [p["zone"] for p in parts] == [17, 29]
+    output.fill(0)
+    for p in parts:
+        for j, first, end in p["rows"]:
+            assert not output[first:end, j].any()
+            output[first:end, j] = p["zone"]
+    np.testing.assert_array_equal(output, labels)
+
+
 def main(exe, folder, mechanism, adapter, mass_flow=False):
+    verify_masked_windows(adapter)
     folder.mkdir()
     shutil.copyfile(mechanism, folder / "gas.yaml")
     nodes, fluid, pilot, labels = make_grid(folder)
@@ -65,10 +112,15 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
             state = dict(stream="pilot", temperature_k=1190., direction=[1., .12, -.08],
                          mass_flow_rate_kg_per_s=1.2e-4)
         port["zones"] = dict(cell_field="PortId", states={"17": state})
+        if mass_flow:
+            port["zones"]["layout"] = "rows"
         setup["initial_zones"] = dict(cell_field="Region", states={
             "2": dict(stream="air", temperature_k=1650.),
             "3": dict(stream="pilot", temperature_k=1190.)})
-        setup["turbulence"] = dict(model="wale")
+        setup["turbulence"] = dict(model="wale", turbulent_prandtl=0.81)
+        if mass_flow:
+            wall_field = dict(cell_field="WallCell") if solver == "pressure" else dict(face_field="WallFace")
+            setup["internal_walls"] = dict(**wall_field, states={"1": dict(temperature_k=900.)})
         setup["run"].update(max_dt=5.e-8, diagnostics_interval=1)
         path = folder / (solver + ".json")
         path.write_text(json.dumps(setup, indent=2) + "\n", encoding="utf-8")
@@ -78,7 +130,19 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
         meta = json.loads((output / "material.json").read_text(encoding="utf-8"))
         assert (output / "fluid.d").read_bytes() == fluid.astype(np.uint8).tobytes(order="F")
         assert meta["grid"]["cells"] == list(fluid.shape)
+        if mass_flow:
+            zone, = meta["internal_walls"]
+            assert zone["zone"] == 1 and zone["temperature_k"] == 900.
+            assert zone["faces"] == sum(np.count_nonzero(np.diff(fluid, axis=a)) for a in range(3))
+            assert zone["area_m2"] > 0
+            if solver == "density":
+                assert (output / "walls.d").read_bytes() == (folder / "pressure/walls.d").read_bytes()
+        else:
+            assert "internal_walls" not in meta and not (output / "walls.d").exists()
         assert meta["turbulence"]["model"] == "wale"
+        native = "case.json" if solver == "pressure" else "supersonic.json"
+        deck = json.loads((output / native).read_text(encoding="utf-8"))
+        assert deck["turbulence"]["turbulent_prandtl"] == meta["turbulence"]["turbulent_prandtl"] == 0.81
         covered = np.zeros_like(labels)
         for r in meta["initial_regions"]:
             key = r["zone"]
@@ -104,12 +168,17 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
             assert patch["stream"] == ("pilot" if zone == 17 else "premix")
             if mass_flow:
                 rates[zone] += patch["target_kg_s"]
-            i, j, m, n = patch["window"]
             cells = reconstructed if zone == 17 else base
-            cells[i:m, j:n] += 1
+            if mass_flow:
+                for j, first, end in patch["rows"]:
+                    cells[first:end, j] += 1
+            else:
+                i, j, m, n = patch["window"]
+                cells[i:m, j:n] += 1
         assert np.array_equal(pilot, reconstructed)
         if mass_flow:
-            assert np.array_equal(fluid[0], (reconstructed + base) * fluid[0])
+            assert len(meta["inlet_patches"]) == 2
+            assert np.array_equal(fluid[0], reconstructed + base)
             np.testing.assert_allclose([rates[0], rates[17]], [7.4e-5, 1.2e-4], rtol=1.e-13, atol=0.)
         words = iter((output / "axes.dat").read_text().split()[6:])
         for key, axis in zip("xyz", nodes):

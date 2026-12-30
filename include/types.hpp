@@ -16,6 +16,15 @@ struct Real3 {
   double x{}, y{}, z{};
 };
 
+// Local fluid-side contribution of one internal thermal region.
+// heat_w is positive into the gas for the accepted time interval.
+struct WallHeat {
+  std::uint32_t id{};
+  double temperature_k{};
+  std::size_t faces{};
+  double area_m2{}, heat_w{};
+};
+
 // One physical port. Accumulate incoming/outgoing mass separately, before
 // summation over faces, RK stages or ranks. Mass flow already includes area.
 struct PortFlow {

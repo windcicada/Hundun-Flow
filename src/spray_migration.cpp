@@ -28,9 +28,6 @@ Status mpi_failure() noexcept {
   return {StatusCode::mpi_failure,
           static_cast<std::uint32_t>(MigrationDetail::communication_failure)};
 }
-bool same(Int3 a, Int3 b) noexcept {
-  return a.x == b.x && a.y == b.y && a.z == b.z;
-}
 Status collective(MPI_Comm comm, int rank, Status local,
                   int &failing_rank) noexcept {
   int failing = local ? std::numeric_limits<int>::max() : rank;
@@ -74,6 +71,8 @@ void encode(const ParcelMigrationValue &value, std::uint64_t *wire) noexcept {
   wire[16] = bits(value.tab_deformation_rate_per_s);
   wire[17] = value.breakup_ordinal;
   encode_sgs_state(value.sgs, wire + 18);
+  wire[kLanes - 2] = bits(value.remaining_s);
+  wire[kLanes - 1] = bits(value.next_step_s);
 }
 ParcelMigrationValue decode(const std::uint64_t *wire) noexcept {
   ParcelMigrationValue value;
@@ -94,17 +93,23 @@ ParcelMigrationValue decode(const std::uint64_t *wire) noexcept {
   value.tab_deformation_rate_per_s = real(wire[16]);
   value.breakup_ordinal = wire[17];
   value.sgs = decode_sgs_state(wire + 18);
+  value.remaining_s = real(wire[kLanes - 2]);
+  value.next_step_s = real(wire[kLanes - 1]);
   return value;
 }
 bool valid(const ParcelMigrationValue &value) noexcept {
   return validate_parcel_state(value.parcel) == ParcelStateStatus::success &&
+         std::isfinite(value.remaining_s) && value.remaining_s >= 0. &&
+         std::isfinite(value.next_step_s) && value.next_step_s >= 0. &&
+         value.next_step_s <= value.remaining_s &&
+         (value.remaining_s == 0.) == (value.next_step_s == 0.) &&
          std::isfinite(value.tab_deformation) &&
          std::isfinite(value.tab_deformation_rate_per_s) && valid_sgs_state(value.sgs);
 }
 } // namespace
 
-Status ParcelMigrationPlan::configure(MPI_Comm communicator, Int3 cells,
-                                      MeshPatch patch,
+Status ParcelMigrationPlan::configure(MPI_Comm communicator,
+                                      const ParcelCells& cells,
                                       std::size_t maximum_local,
                                       std::size_t maximum_audit) noexcept {
   if (communicator == MPI_COMM_NULL)
@@ -113,24 +118,18 @@ Status ParcelMigrationPlan::configure(MPI_Comm communicator, Int3 cells,
   if (MPI_Comm_rank(communicator, &rank) != MPI_SUCCESS ||
       MPI_Comm_size(communicator, &ranks) != MPI_SUCCESS)
     return mpi_failure();
-  MeshPatch authoritative;
-  Status local =
-      hundun::detail::make_mesh_patch(rank, ranks, cells, authoritative);
-  if (!local || !same(patch.begin, authoritative.begin) ||
-      !same(patch.cells, authoritative.cells) ||
-      !same(patch.process_grid, authoritative.process_grid) ||
-      !same(patch.process_coord, authoritative.process_coord) ||
+  Status local;
+  if (!cells.matches(communicator, rank, ranks) ||
       maximum_local > static_cast<std::size_t>(INT32_MAX / kLanes) ||
       maximum_audit > static_cast<std::size_t>(INT32_MAX / 2))
     local = invalid(MigrationDetail::invalid_plan);
   Status status = collective(communicator, rank, local, failing_rank);
   if (!status)
     return status;
-  int dimensions[]{cells.x, cells.y, cells.z}, minima[3]{}, maxima[3]{};
-  if (MPI_Allreduce(dimensions, minima, 3, MPI_INT, MPI_MIN, communicator) !=
-          MPI_SUCCESS ||
-      MPI_Allreduce(dimensions, maxima, 3, MPI_INT, MPI_MAX, communicator) !=
-          MPI_SUCCESS)
+  const auto dimensions = cells.signature();
+  std::uint64_t minima[3]{}, maxima[3]{};
+  if (MPI_Allreduce(dimensions.data(), minima, 3, MPI_UINT64_T, MPI_MIN, communicator) != MPI_SUCCESS ||
+      MPI_Allreduce(dimensions.data(), maxima, 3, MPI_UINT64_T, MPI_MAX, communicator) != MPI_SUCCESS)
     return mpi_failure();
   if (!std::equal(minima, minima + 3, maxima))
     return invalid(MigrationDetail::invalid_plan);
@@ -175,8 +174,7 @@ Status ParcelMigrationPlan::configure(MPI_Comm communicator, Int3 cells,
   communicator_ = communicator;
   rank_ = rank;
   ranks_ = ranks;
-  global_cells_ = cells;
-  process_grid_ = patch.process_grid;
+  cells_ = cells;
   local_capacity_ = maximum_local;
   audit_capacity_ = maximum_audit;
   available_ = false;
@@ -184,20 +182,7 @@ Status ParcelMigrationPlan::configure(MPI_Comm communicator, Int3 cells,
 }
 
 int ParcelMigrationPlan::owner(std::uint64_t cell) const noexcept {
-  const std::uint64_t x = cell % static_cast<std::uint64_t>(global_cells_.x);
-  cell /= static_cast<std::uint64_t>(global_cells_.x);
-  const std::uint64_t y = cell % static_cast<std::uint64_t>(global_cells_.y);
-  const std::uint64_t z = cell / static_cast<std::uint64_t>(global_cells_.y);
-  if (z >= static_cast<std::uint64_t>(global_cells_.z))
-    return -1;
-  return partition::owner(0, static_cast<int>(x), global_cells_.x,
-                          process_grid_.x) +
-         process_grid_.x *
-             (partition::owner(1, static_cast<int>(y), global_cells_.y,
-                               process_grid_.y) +
-              process_grid_.y * partition::owner(2, static_cast<int>(z),
-                                                 global_cells_.z,
-                                                 process_grid_.z));
+  return cells_.owner(cell);
 }
 int ParcelMigrationPlan::auditor(ParcelId id) const noexcept {
   // Routing only; the full 128-bit key, never this hash, establishes

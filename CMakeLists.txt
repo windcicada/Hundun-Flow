@@ -17,6 +17,7 @@ set(hundun_iem src/pdf_mix_iem.cpp)
 set(hundun_keys src/io_json_keys.cpp)
 set(hundun_gas_host
   src/app_supersonic.cpp
+  src/io_gas_samples.cpp
   src/io_supersonic_case.cpp
   src/io_supersonic_port.cpp
   src/io_supersonic_mesh.cpp
@@ -70,6 +71,7 @@ set(hundun_device_host
   src/device_material.cpp
   src/device_motion.cpp
   src/flow_start.cpp
+  src/io_coast_ports.cpp
   src/io_coast_grid.cpp
   src/io_coast_init.cpp
   src/io_coast_input.cpp
@@ -290,6 +292,8 @@ set(hundun_solver_sources
   src/io_combustor.cpp
   src/io_mixture.cpp
   src/io_obstacles.cpp
+  src/io_wall_zones.cpp
+  src/io_internal_inlets.cpp
   src/io_inlet.cpp
   src/io_spray_input.cpp
   src/io_pressure_case.cpp
@@ -298,9 +302,16 @@ set(hundun_solver_sources
   ${hundun_reactor}
   ${hundun_coast}
   ${hundun_deck_io}
+  src/app_mesh.cpp
+  src/io_mesh_blocks.cpp
+  src/bc_markers.cpp
+  src/io_markers.cpp
+  src/io_block_plan.cpp
+  src/mpi_face.cpp
   src/app_run.cpp
   src/io_case_inputs.cpp
   src/io_initial_field.cpp
+  src/io_initial_profile.cpp
   src/app_import.cpp
   src/app_failure_report.cpp
   src/app_evidence_detail.cpp
@@ -309,6 +320,8 @@ set(hundun_solver_sources
   src/bc_apply.cpp
   src/bc_compile.cpp
   src/bc_nscbc.cpp
+  src/bc_solid.cpp
+  src/bc_conduction.cpp
   src/bc_thermo.cpp
   src/bc_time.cpp
   src/data_arena.cpp
@@ -389,7 +402,10 @@ set(hundun_solver_sources
   src/spray_remap.cpp
   src/spray_mechanics.cpp
   src/spray_migration.cpp
+  src/spray_meter.cpp
   src/spray_parcel.cpp
+  src/spray_sites.cpp
+  src/spray_block.cpp
   src/spray_source.cpp
   src/spray_transaction.cpp
   src/evap_transfer.cpp
@@ -420,6 +436,18 @@ set(hundun_solver_sources
   src/io_supersonic_restart.cpp
   src/io_supersonic_layout.cpp
   src/io_supersonic_output.cpp
+  src/io_block_fields.cpp
+  src/io_block_seed.cpp
+  src/app_blocks.cpp
+  src/supersonic_blocks.cpp
+  src/pdf_blocks.cpp
+  src/pdf_block_transport.cpp
+  src/io_block_pdf.cpp
+  src/flow_block_predict.cpp
+  src/flow_block_pressure.cpp
+  src/flow_block_stages.cpp
+  src/supersonic_gradients.cpp
+  src/supersonic_diffusion.cpp
   src/io_supersonic_balance.cpp
   src/io_supersonic_profile.cpp
   src/turb_vreman.cpp
@@ -512,6 +540,8 @@ if(HUNDUN_ENABLE_AMREX)
   endif()
   target_sources(hundun_solver PRIVATE ${hundun_hierarchy}
     src/mesh_amrex_flux.cpp src/mesh_amrex_source.cpp src/mesh_amrex_transport.cpp
+    src/mesh_amrex_surface.cpp src/mesh_amrex_projection.cpp src/mesh_amrex_pressure.cpp
+    src/mesh_amrex_correct.cpp
     src/mesh_amrex_stencil.cpp src/mesh_amrex_pdf.cpp src/mesh_amrex_pdf_step.cpp
     src/io_amrex_pdf.cpp src/mesh_amrex_filter.cpp src/mesh_amrex_root.cpp
     src/io_amrex_spray.cpp src/spray_energy.cpp src/spray_cell.cpp src/mesh_amrex_drops.cpp

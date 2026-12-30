@@ -118,7 +118,8 @@ Status ProductDriver::Impl::Trial::refresh_live_effective_thermal_ghosts(StageId
     prerequisite = refresh_effective_thermal_transport(
         product.transport, as_const(molecular_viscosity),
         as_const(effective_viscosity), as_const(heat_capacity),
-        conductivity, enthalpy_diffusivity);
+        conductivity, enthalpy_diffusivity, as_const(molecular_conductivity),
+        product.turbulence.turbulent_prandtl());
   if (prerequisite && product.esf.enabled())
     prerequisite = product.esf.refresh_transport(
         product.transport, as_const(trial_temperature),

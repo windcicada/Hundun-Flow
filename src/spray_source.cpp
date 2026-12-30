@@ -29,7 +29,7 @@ GasCellExchangeCandidate make_gas_cell_exchange_candidate(
       !std::isfinite(parcel.mass_delta_kg) ||
       !finite(parcel.momentum_delta_kg_m_per_s) ||
       !std::isfinite(parcel.thermochemical_enthalpy_delta_j) ||
-      !std::isfinite(parcel.kinetic_energy_delta_j) ||
+      !std::isfinite(parcel.mechanical_energy_delta_j) ||
       !std::isfinite(parcel.thermal_exchange_to_gas_j) ||
       !std::isfinite(input.thermal_absolute_tolerance_j) ||
       input.thermal_absolute_tolerance_j < 0.0 ||
@@ -75,12 +75,12 @@ GasCellExchangeCandidate make_gas_cell_exchange_candidate(
   result.gas_kinetic_energy_delta_j = scalar(delta_k);
   result.gas_thermochemical_enthalpy_delta_j = scalar(
       -static_cast<long double>(parcel.thermochemical_enthalpy_delta_j) -
-      static_cast<long double>(parcel.kinetic_energy_delta_j) - delta_k);
+      static_cast<long double>(parcel.mechanical_energy_delta_j) - delta_k);
   result.total_energy_residual_j = scalar(
       static_cast<long double>(result.gas_thermochemical_enthalpy_delta_j) +
       static_cast<long double>(result.gas_kinetic_energy_delta_j) +
       static_cast<long double>(parcel.thermochemical_enthalpy_delta_j) +
-      static_cast<long double>(parcel.kinetic_energy_delta_j));
+      static_cast<long double>(parcel.mechanical_energy_delta_j));
   if (!std::isfinite(result.gas_mass_candidate_kg) ||
       !finite(result.gas_momentum_candidate_kg_m_per_s) ||
       !std::isfinite(result.gas_kinetic_energy_delta_j) ||

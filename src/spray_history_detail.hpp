@@ -19,35 +19,27 @@ public:
   using Injector = spray::detail::DeterministicInjector;
   static constexpr std::size_t header_bytes = 24, legacy_parcel_bytes = 144,
                                parcel_bytes = legacy_parcel_bytes + 8 * spray::detail::kSgsHistoryLanes,
-                               injector_bytes = 24;
+                               legacy_injector_bytes = 24, injector_bytes = 32;
   Status configure(PlanFingerprint identity, MeshPatch patch, Int3 global,
                    std::size_t capacity, std::uint64_t material,
                    Span<Injector *const> injectors, RestartCellRecordsView tcr,
                    std::uint64_t maximum_bytes, bool sgs_records = false) {
-    if (identity_ || !identity || !material || !capacity || global.x <= 0 ||
-        global.y <= 0 || global.z <= 0 || patch.cells.x <= 0 ||
-        patch.cells.y <= 0 || patch.cells.z <= 0 || injectors.size > 64 ||
+    return configure(identity, spray::detail::ParcelCells(global, patch), capacity,
+                     material, injectors, tcr, maximum_bytes, sgs_records);
+  }
+  Status configure(PlanFingerprint identity, const spray::detail::ParcelCells& cells,
+                   std::size_t capacity, std::uint64_t material,
+                   Span<Injector *const> injectors, RestartCellRecordsView tcr,
+                   std::uint64_t maximum_bytes, bool sgs_records = false) {
+    if (identity_ || !identity || !material || !capacity || !cells.size() ||
+        injectors.size > 64 ||
         (injectors.size && !injectors.data) ||
         (tcr.identity ? (tcr.record_bytes < 24 || tcr.record_bytes % 8 != 0 ||
                          tcr.record_bytes > UINT32_MAX - header_bytes)
                       : tcr.record_bytes != 0))
       return invalid();
-    global_count_ = 1;
-    count_ = 1;
-    const int extents[]{global.x, global.y, global.z};
-    const int local[]{patch.cells.x, patch.cells.y, patch.cells.z};
-    const int begin[]{patch.begin.x, patch.begin.y, patch.begin.z};
-    for (unsigned d = 0; d < 3; ++d) {
-      if (begin[d] < 0 || local[d] > extents[d] ||
-          begin[d] > extents[d] - local[d] ||
-          global_count_ > UINT64_MAX / std::uint64_t(extents[d]) ||
-          count_ > SIZE_MAX / std::size_t(local[d]))
-        return invalid();
-      global_count_ *= extents[d];
-      count_ *= local[d];
-    }
-    global_ = global;
-    patch_ = patch;
+    cells_ = cells;
+    count_ = cells.local_size();
     capacity_ = capacity;
     material_ = material;
     tcr_identity_ = tcr.identity;
@@ -173,7 +165,7 @@ public:
   Status stage_records(std::uint64_t step, RestartCellRecordsView records) noexcept {
     discard();
     if (!enabled() || records.identity != identity_ || records.record_bytes != 0 ||
-        records.variable_cell_bytes.size != count_ || !records.variable_cell_bytes.data ||
+        records.variable_cell_bytes.size != count_ || (count_ && !records.variable_cell_bytes.data) ||
         records.values.size > maximum_payload_ || (records.values.size && !records.values.data))
       return invalid();
     trial_.clear();
@@ -196,10 +188,11 @@ public:
         return invalid();
       const auto np = get(p, 4), ni = get(p, 4), nt = get(p, 4),
                  version = get(p, 4);
-      const auto width = version == 1 ? legacy_parcel_bytes : parcel_bytes;
-      if ((version != 1 && version != 2) || nt != tcr_width_ || np > capacity_ - trial_.size() ||
+      const auto width = version % 2 ? legacy_parcel_bytes : parcel_bytes;
+      const auto record = version > 2 ? injector_bytes : legacy_injector_bytes;
+      if (!version || version > 4 || nt != tcr_width_ || np > capacity_ - trial_.size() ||
           ni > injectors_.size() ||
-          header_bytes + nt + np * width + ni * injector_bytes != length)
+          header_bytes + nt + np * width + ni * record != length)
         return invalid();
       if (nt) {
         std::memcpy(trial_tcr_.data() + cell * tcr_width_, p, nt);
@@ -215,12 +208,14 @@ public:
       for (std::uint64_t i = 0; i < ni; ++i) {
         const auto id = get(p);
         spray::detail::InjectorCommittedState value{real(p), get(p)};
+        if (version > 2) value.delivered_kg = real(p);
         std::size_t index = 0;
         for (; index < injectors_.size(); ++index)
           if (injectors_[index]->configured_spec().injector_id == id)
             break;
         std::size_t local{};
         if (index == injectors_.size() || injector_seen_[index] ||
+            (version <= 2 && injectors_[index]->configured_spec().by_number) ||
             !local_cell(injectors_[index]->configured_spec().owner_global_cell,
                         local) ||
             local != cell)
@@ -243,7 +238,7 @@ public:
     trial_bytes_.clear();
     if (records.values.size)
       trial_bytes_.assign(records.values.data, records.values.data + records.values.size);
-    std::copy_n(records.variable_cell_bytes.data, count_, trial_lengths_.begin());
+    if (count_) std::copy_n(records.variable_cell_bytes.data, count_, trial_lengths_.begin());
     pending_step_ = step;
     pending_ = true;
     return {};
@@ -276,18 +271,7 @@ public:
 private:
   static Status invalid() noexcept { return {StatusCode::invalid_plan, 10241}; }
   bool local_cell(std::uint64_t id, std::size_t &out) const noexcept {
-    const std::uint64_t nx = global_.x, ny = global_.y;
-    if (id >= global_count_)
-      return false;
-    const auto x = std::int64_t(id % nx) - patch_.begin.x;
-    const auto y = std::int64_t((id / nx) % ny) - patch_.begin.y;
-    const auto z = std::int64_t(id / (nx * ny)) - patch_.begin.z;
-    if (x < 0 || y < 0 || z < 0 || x >= patch_.cells.x || y >= patch_.cells.y ||
-        z >= patch_.cells.z)
-      return false;
-    out = std::size_t(x) +
-          patch_.cells.x * (std::size_t(y) + patch_.cells.y * std::size_t(z));
-    return true;
+    return cells_.local(id, out);
   }
   bool valid_parcels() noexcept {
     for (const auto &v : trial_) {
@@ -297,8 +281,8 @@ private:
           v.parcel.liquid_material_fingerprint != material_ ||
           !std::isfinite(v.tab_deformation) ||
           !std::isfinite(v.tab_deformation_rate_per_s) ||
-          !spray::detail::valid_sgs_state(v.sgs) ||
-          !local_cell(v.parcel.owner_global_cell, cell))
+          !spray::detail::valid_sgs_state(v.sgs) || v.remaining_s != 0. ||
+          v.next_step_s != 0. || !local_cell(v.parcel.owner_global_cell, cell))
         return false;
     }
     std::sort(trial_.begin(), trial_.end(),
@@ -326,7 +310,12 @@ private:
       return false;
     const bool has_sgs = sgs_records_ || std::any_of(parcels.begin(), parcels.end(),
         [](const Parcel& p) { return p.sgs.version != 0U; });
-    const unsigned version = has_sgs ? 2U : 1U;
+    // Versions 1/3 store plain parcels and 2/4 also store SGS lineage.
+    // Versions 3/4 append actual cumulative delivery for variable weights.
+    const bool numbered = std::any_of(injectors_.begin(), injectors_.end(),
+        [](const auto* i) { return i->configured_spec().by_number; });
+    const unsigned version = (has_sgs ? 2U : 1U) + (numbered ? 2U : 0U);
+    const auto record = numbered ? injector_bytes : legacy_injector_bytes;
     const auto width = has_sgs ? parcel_bytes : legacy_parcel_bytes;
     std::fill(lengths.begin(), lengths.end(),
               tcr_width_ ? header_bytes + tcr_width_ : 0);
@@ -346,7 +335,7 @@ private:
       if (!add(p.parcel.owner_global_cell, width))
         return false;
     for (auto *i : injectors_)
-      if (!add(i->configured_spec().owner_global_cell, injector_bytes))
+      if (!add(i->configured_spec().owner_global_cell, record))
         return false;
     std::size_t total = 0;
     for (std::size_t cell = 0; cell < count_; ++cell) {
@@ -394,7 +383,8 @@ private:
       put(p, i->configured_spec().injector_id);
       real(p, state.residual_mass_kg);
       put(p, state.next_ordinal);
-      offsets_[cell] += injector_bytes;
+      if (numbered) real(p, state.delivered_kg);
+      offsets_[cell] += record;
     }
     // Counts are derived from the final byte extents, with one linear pass
     // over the cell-sorted parcels and the bounded injector set.
@@ -465,7 +455,7 @@ private:
     real(p, v.tab_deformation);
     real(p, v.tab_deformation_rate_per_s);
     put(p, v.breakup_ordinal);
-    if (version == 2U) {
+    if (version == 2U || version == 4U) {
       std::uint64_t wire[spray::detail::kSgsHistoryLanes]{};
       spray::detail::encode_sgs_state(v.sgs, wire);
       for (auto value : wire) put(p, value);
@@ -489,7 +479,7 @@ private:
     v.tab_deformation = real(p);
     v.tab_deformation_rate_per_s = real(p);
     v.breakup_ordinal = get(p);
-    if (version == 2U) {
+    if (version == 2U || version == 4U) {
       std::uint64_t wire[spray::detail::kSgsHistoryLanes]{};
       for (auto& value : wire) value = get(p);
       v.sgs = spray::detail::decode_sgs_state(wire);
@@ -497,10 +487,9 @@ private:
     return v;
   }
   PlanFingerprint identity_{}, tcr_identity_{};
-  MeshPatch patch_{};
-  Int3 global_{};
+  spray::detail::ParcelCells cells_{};
   std::size_t count_{}, capacity_{}, maximum_payload_{};
-  std::uint64_t material_{}, step_{}, pending_step_{}, global_count_{},
+  std::uint64_t material_{}, step_{}, pending_step_{},
       owned_bytes_{};
   std::uint32_t tcr_width_{};
   bool sgs_records_{};

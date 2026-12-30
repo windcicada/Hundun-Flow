@@ -32,7 +32,8 @@ Marker cells(const Path& root,Value domain,const CartesianMeshSpec& mesh) {
   const auto size=marker_size(n);
   check(size>0,"fluid marker exceeds the cell budget");
   Marker mask(size,1);
-  if(object_has_exact_keys(domain,{"type","file"})) {
+  if(object_has_exact_keys(domain,{"type","file"}) ||
+     object_has_exact_keys(domain,{"type","file","subcells"})) {
     const auto name=string_value(domain,"file");
     check(name && !name->empty() && name->find('\0')==std::string_view::npos,
           "missing fluid marker file");
@@ -63,7 +64,7 @@ void openings(const Setup& s,const Marker& mask) {
   const int count[]{n.x,n.y,n.z};
   for(unsigned side=0;side<6;++side) {
     const auto kind=s.faces[side].kind;
-    if(kind==Port::slip || kind==Port::no_slip) continue;
+    if(kind==Port::slip || (kind==Port::no_slip && !s.faces[side].perforated)) continue;
     const auto d=side/2,u=d==0?1U:0U,v=d==2?1U:2U;
     const int plane=side%2?count[d]-1:0;
     auto active=[&](int k,int i,int j) {
@@ -83,7 +84,7 @@ void openings(const Setup& s,const Marker& mask) {
       return false;
     };
     check(any_fluid({0,0,count[u],count[v]}),"an inlet or outlet has no exposed faces");
-    for(const auto& p:s.patches) if(p.face==side)
+    for(const auto& p:s.patches) if(p.face==side && p.rows.empty())
       check(any_fluid(p.window),"an inlet patch is entirely covered by solid cells");
   }
 }
@@ -124,20 +125,29 @@ std::size_t connected(const Setup& s,Marker& mask) {
     if(i+plane<mask.size()) visit(i+plane);
     else if(pz) visit(i+plane-std::uint32_t(mask.size()));
   }
-  check(count<mask.size(),"no solid cells in the marker");
+  check(count<mask.size() || !s.hierarchy.subcells.mixed.empty(),"no solid cells in the marker");
   check(std::find(mask.begin(),mask.end(),1)==mask.end(),"disconnected fluid cavity in marker");
   std::replace(mask.begin(),mask.end(),char(2),char(1));
   return count;
 }
 }  // namespace
 
-void prepare_obstacles(yyjson_val* spec,const Path& root,const Path& stage,
+void prepare_obstacles(yyjson_val* spec,yyjson_val* walls,yyjson_val* inlets,
+                       const Path& root,const Path& stage,
                        const CartesianMeshSpec& mesh,Setup& s) {
-  check(string_value(spec,"type")=="no_slip","internal walls must be adiabatic no_slip");
+  check(string_value(spec,"type")=="no_slip","internal walls must be no_slip");
   auto marker=cells(root,spec,mesh);
+  if(!s.hierarchy.subcell_digest.empty()) {
+    std::ifstream in(stage/"subcells.d",std::ios::binary);
+    const std::string text{std::istreambuf_iterator<char>(in),{}};
+    check(!in.bad() && s.hierarchy.subcells.read(text,s.cells,marker),
+          "invalid subcells or mixed parent outside the interior fluid support");
+  }
   openings(s,marker);
   prepare_inlets(mesh,s,{marker.data(),marker.size()});
   s.fluid_cells=connected(s,marker);
+  if(inlets) prepare_internal_inlets(inlets,root,stage,mesh,marker,s);
+  if(walls) prepare_walls(walls,root,stage,mesh,marker,s);
   RuntimeSha256Digest digest{};
   if(!runtime_sha256_bytes({reinterpret_cast<const std::uint8_t*>(marker.data()),marker.size()},digest))
     throw std::runtime_error("cannot fingerprint fluid marker");

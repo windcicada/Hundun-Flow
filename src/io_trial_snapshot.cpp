@@ -47,7 +47,6 @@ Status ProductDriver::committed_port_flows(std::vector<PortFlow>& out) const {
     if (!boundary->local_owner || boundary->periodic) continue;
     const unsigned d = f / 2, u = d == 0 ? 1 : 0, v = d == 2 ? 1 : 2;
     const int plane = f % 2 ? cells[d] : 0;
-    const auto& labels = ports.face_patch[f];
     for (int j = 0; j < cells[v]; ++j)
       for (int i = 0; i < cells[u]; ++i) {
         const Int3 face = d == 0 ? Int3{plane, i, j} :
@@ -57,11 +56,15 @@ Status ProductDriver::committed_port_flows(std::vector<PortFlow>& out) const {
           if (f % 2) --(d == 0 ? owner.x : d == 1 ? owner.y : owner.z);
           if (!product.topology->is_fluid_global(owner)) continue;
         }
-        const int id = labels.empty() ? -1 : labels[std::size_t(j) * cells[u] + i];
         const double area = width[u].data[i + begin[u]] * width[v].data[j + begin[v]];
         const double mass = planes[d].unchecked(face); // already kg/s
-        out[id < 0 ? f : 6 + std::size_t(id)].add(area, f % 2 ? -mass : mass);
+        out[ports.port(f,n,face)].add(area, f % 2 ? -mass : mass);
       }
+  }
+  for (const auto& link:ports.openings) {
+    const auto side=ports.patches[link.patch].face;
+    const auto mass=planes[side/2].unchecked(link.face);
+    out[6+link.patch].add(link.area,side%2?-mass:mass);
   }
   return {};
 }
@@ -83,7 +86,8 @@ Status detail::ProductSpray::observe(spray::Observer& sink) const {
     const auto& spec = injector->configured_spec();
     const auto state = injector->committed_state();
     sink.injector({spec.injector_id, state.next_ordinal, spec.represented_mass_per_parcel_kg,
-                   spec.mass_flow_rate_kg_per_s, state.residual_mass_kg});
+                   spec.mass_flow_rate_kg_per_s, state.residual_mass_kg,
+                   spec.by_number, state.delivered_kg});
   }
   return {};
 }

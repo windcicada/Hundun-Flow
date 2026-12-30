@@ -3,12 +3,14 @@
 #include "supersonic_step.hpp"
 #include "mesh_block_detail.hpp"
 #include "supersonic_stage_detail.hpp"
+#include "flow_pressure_stage_detail.hpp"
 #include "mpi_supersonic_detail.hpp"
 #include "supersonic_sweep_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "supersonic_transport_detail.hpp"
 #include "supersonic_reaction_detail.hpp"
 #include "supersonic_source_detail.hpp"
+#include "thermo_remap_detail.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -22,47 +24,53 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr Status kGrid{StatusCode::invalid_plan, 853U};
 constexpr Status kRetry{StatusCode::rejected_step, 854U};
-void update(const GasConserved& base, const GasConserved& stage,
-            const double* rate, detail::GasStage stage_time, GasConserved& out) noexcept {
-  auto value = [&](double x,double y,std::size_t k) {return stage_time.value(x,y,rate[k]);};
-  out.density = value(base.density, stage.density, 0);
-  const auto a = base.momentum_density, b = stage.momentum_density;
-  out.momentum_density = {value(a.x,b.x,1), value(a.y,b.y,2), value(a.z,b.z,3)};
-  out.energy_density = value(base.energy_density, stage.energy_density, 4);
-  for (std::size_t k = 0; k < out.species_density.size; ++k)
-    out.species_density.data[k] = value(base.species_density.data[k],
-                                         stage.species_density.data[k], 5+k);
+double wave_rate(const GasGrid& grid,std::size_t i,Real3 v,double sound) noexcept {
+  const auto h=grid.size(i);
+  double rate=detail::gas_rate(grid.cells,h,v,sound);
+  if(grid.columns.data) {
+    const auto& col=grid.columns.data[i%grid.cells.x];
+    auto speed=[&](double s) {
+      return std::abs(v.y-s*v.x)+sound*std::sqrt(1.+s*s);
+    };
+    const double scale=2.*std::max(col.left,col.right)/(col.left+col.right);
+    rate=scale*(std::abs(v.x)+sound)/h.x+
+         std::max(speed(grid.slope(i,0)),speed(grid.slope(i,1)))/h.y+
+         (grid.cells.z>1?(std::abs(v.z)+sound)/h.z:0.);
+  }
+  const auto* a=grid.area_m2.data;
+  if(a) rate=rate*std::max(a[i],a[i+1])*h.x/detail::gas_volume(grid,i);
+  return rate;
 }
 
 Status rate_limit(const GasGrid& grid, Span<const GasFace> cells,
                   std::size_t& limiting,double& max_rate,
-                  GasDiffusionReport& peak,unsigned stage) noexcept {
+                  GasDiffusionReport& peak,unsigned stage,GasStepLimit* initial=nullptr) noexcept {
   max_rate=0.;
   Status status;
   for (std::size_t i = 0; i < cells.size; ++i) {
     if(grid.solid(i)) continue;
     const auto& q = cells.data[i];
-    const auto v = q.velocity;
-    const auto h = grid.size(i);
-    double rate=detail::gas_rate(grid.cells,h,v,q.sound_speed);
-    if(grid.columns.data) {
-      const auto& col=grid.columns.data[i%grid.cells.x];
-      auto speed=[&](double s) {
-        return std::abs(v.y-s*v.x)+q.sound_speed*std::sqrt(1.+s*s);
-      };
-      const double scale=2.*std::max(col.left,col.right)/(col.left+col.right);
-      rate=scale*(std::abs(v.x)+q.sound_speed)/h.x+
-           std::max(speed(grid.slope(i,0)),speed(grid.slope(i,1)))/h.y+
-           (grid.cells.z>1?(std::abs(v.z)+q.sound_speed)/h.z:0.);
-    }
-    const auto* a=grid.area_m2.data;
+    const double rate=wave_rate(grid,i,q.velocity,q.sound_speed);
     double diffusion{};
     if(grid.transport) {
       status=grid.transport->rate(grid,q,diffusion,i);
       if(!status) break;
     }
-    if(a) rate=rate*std::max(a[i],a[i+1])*h.x/detail::gas_volume(grid,i);
     const double local=rate+diffusion;
+    if(initial) {
+      // Keep diffusion at this same state. Removing sound can move the maximum.
+      const double advection=wave_rate(grid,i,q.velocity,0.);
+      if(local>initial->wave+initial->diffusion) {
+        initial->cell=i;
+        initial->wave=rate;
+        initial->advection=advection;
+        initial->diffusion=diffusion;
+      }
+      if(advection+diffusion>initial->transport) {
+        initial->transport=advection+diffusion;
+        initial->transport_cell=i;
+      }
+    }
     if(local>peak.wave_rate+peak.diffusion_rate) {
       peak.wave_rate=rate;
       peak.diffusion_rate=diffusion;
@@ -82,7 +90,8 @@ Status rate_limit(const GasGrid& grid, Span<const GasFace> cells,
 }  // namespace
 
 Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasControl control,
-                           Span<GasConserved> state, double max_dt, GasStepReport& report) {
+                           Span<GasConserved> state, double max_dt, GasStepReport& report,
+                           GasStepLimit* limit) {
   const auto n = state.size;
   const auto ns = gas.thermo().independent_species_count();
   const auto width = detail::gas_width(ns);
@@ -92,11 +101,13 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   auto production=std::move(report.production);
   auto profiles=std::move(report.profiles);
   auto ports=std::move(report.ports);
+  auto port_rates=std::move(report.port_exchange);
   report = {};
   report.boundary_change = std::move(budget);
   report.production=std::move(production);
   report.profiles=std::move(profiles);
   report.ports=std::move(ports);
+  report.port_exchange=std::move(port_rates);
   auto* reaction=grid.reaction;
   const bool les=grid.transport && grid.transport->les();
   auto* exchange=grid.exchange;
@@ -104,7 +115,9 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   const auto count=exchange?exchange->storage():n;
   const auto area=grid.area_m2;
   Status valid;
-  if ((grid.source && control.acoustic) || !(control.time_s>=0. && std::isfinite(control.time_s)) ||
+  if (!(control.resolve_frequency_hz>=0. && std::isfinite(control.resolve_frequency_hz)) ||
+      (control.resolve_frequency_hz>0. && !control.acoustic) ||
+      (grid.source && control.acoustic) || !(control.time_s>=0. && std::isfinite(control.time_s)) ||
       !gas.thermo().fingerprint() || !state.data || !n || (n<2 && !reaction) ||
       dims.x < 1 || dims.y < 1 || dims.z < 1 ||
       n % dims.x || n / dims.x % dims.y || n / dims.x / dims.y != std::size_t(dims.z) ||
@@ -114,18 +127,38 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     valid=kGrid;
   if(control.wall_flux!=GasWallFlux::mirror && control.wall_flux!=GasWallFlux::riemann &&
      control.wall_flux!=GasWallFlux::thermal) valid=kGrid;
+  if(control.scheme==GasScheme::pressure_correction) valid=kGrid;
   if(reaction && (!ns || control.scheme==GasScheme::sharp)) valid=kGrid;
   if(control.all_speed && control.scheme!=GasScheme::hllc &&
      control.scheme!=GasScheme::muscl) valid=kGrid;
+  const auto moment=grid.thermal_moment;
+  const auto extra=moment.data?detail::remap::Image::width:0;
+  if(moment.data || moment.size) {
+    if(!moment.data || moment.size!=n || !ns || !control.acoustic || reaction ||
+       count>remap_.max_size()/(2+extra)) valid=kGrid;
+    const int sizes[]{dims.x,dims.y,dims.z};
+    for(unsigned d=0;d<3;++d) if(sizes[d]>1 && grid.boundary[d]!=GasBoundary::periodic)
+      valid=kGrid;
+  }
+  bool open_acoustic=false;
   if(control.acoustic) {
     if(!control.all_speed || control.scheme!=GasScheme::muscl || control.limiter_length ||
-       ns || exchange || area.data || grid.widths.data || grid.columns.data || grid.solids.size ||
-       grid.transport || grid.reaction) valid=kGrid;
+       area.data || grid.widths.data || grid.columns.data || grid.solids.size ||
+       grid.transport) valid=kGrid;
     const int sizes[]{dims.x,dims.y,dims.z};
-    for(unsigned s=0;s<6;++s)
-      if(grid.patches[s].data || grid.wall_profiles[s] || (sizes[s/2]>1 &&
-         grid.boundary[s/2]!=GasBoundary::periodic && grid.ports[s].kind!=GasPortKind::slip))
-        valid=kGrid;
+    int inlet=-1, outlet=-1;
+    for(unsigned s=0;s<6;++s) {
+      const auto& port=grid.ports[s];
+      if(grid.patches[s].data || grid.wall_profiles[s] || port.drive.size) valid=kGrid;
+      if(sizes[s/2]==1 || grid.boundary[s/2]==GasBoundary::periodic) continue;
+      if(port.kind==GasPortKind::slip) continue;
+      if(port.kind==GasPortKind::mass_flux_inlet && inlet<0) inlet=int(s);
+      else if(port.kind==GasPortKind::pressure_outlet && outlet<0) outlet=int(s);
+      else valid=kGrid;
+    }
+    // Intersecting planes would require a joint corner solve.
+    if(inlet>=0 && outlet>=0 && inlet/2!=outlet/2) valid=kGrid;
+    open_acoustic=inlet>=0 || outlet>=0;
   }
   if(control.limiter_length!=0. && (control.scheme!=GasScheme::muscl ||
      !(control.limiter_length>0.) || !std::isfinite(control.limiter_length))) valid=kGrid;
@@ -155,6 +188,9 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         const auto s=box.inlet_side;
         if(s>6 || (s<6 && (!grid.surface_budget ||
            !detail::imposed_inlet(box.inlet,s/2,s%2?1:-1)))) valid=kGrid;
+        for(unsigned face=0;face<6;++face) if(const auto* p=box.openings[face])
+          if(s<6 || !grid.surface_budget || p->kind!=GasPortKind::mass_flux_inlet ||
+             !p->patch_id || grid.port_count<6 || p->patch_id>grid.port_count-6) valid=kGrid;
         const auto& port=box.wall;
         if(!detail::gas_wall(port.kind) || port.wall_law!=GasWallLaw::resolved ||
            (port.kind==GasPortKind::no_slip && !grid.transport)) valid=kGrid;
@@ -199,8 +235,11 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     if(grid.port_count && grid.port_count<6) valid=kGrid;
     port_stage_.resize(grid.port_count);
     report.ports.resize(grid.port_count);
+    report.port_exchange.resize(grid.port_count,ns);
+    exchange_stage_.resize(grid.port_count,ns);
     faces_.resize(count);
     if(control.acoustic) predictor_.resize(n);
+    if(extra) remap_.resize(count+(1+extra)*n);
     if(grid.transport) {
       grid.transport->gradient.resize(count);
       if(grid.columns.data) grid.transport->scalar_slopes.resize(count*2*(ns+2));
@@ -212,13 +251,19 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     trial_.resize((reaction?3:2)*n);
     report.production.resize(reaction?ns:0);
     troubled_.resize(count);
-    rates_.resize(n*width);
-    boundary_.resize(width);
+    // Five ghosted arrays, then two local vectors for the independent
+    // correction. Acoustic mode never uses the RK species-rate layout.
+    rates_.resize(control.acoustic?5*count+2*n:n*width);
+    const auto audit=std::size_t(control.acoustic && ns!=0);
+    boundary_.resize(width+std::size_t(control.acoustic)+extra+audit);
     species_.resize(((reaction?3:2)*n+count+3)*ns);
     std::size_t rows=0;
     const int sizes[]{dims.x,dims.y,dims.z};
     for(unsigned side=0;side<6;++side) {
       const auto faces=n/sizes[side/2];
+      if(control.acoustic && sizes[side/2]>1 && grid.boundary[side/2]!=GasBoundary::periodic &&
+         grid.ports[side].kind==GasPortKind::pressure_outlet && !(exchange && exchange->peer(side)))
+        outlet_.resize(faces);
       const auto span=grid.patches[side];
       if((span.size || span.data) && (!span.data || span.size!=faces)) valid=kGrid;
       const bool active=grid.wall_profiles[side] && !(exchange && exchange->peer(side));
@@ -231,8 +276,8 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       if(sizes[d]>1 && (grid.boundary[d]==GasBoundary::periodic ||
           (exchange && (exchange->peer(2*d) || exchange->peer(2*d+1)))))
         rows=std::max(rows,n/sizes[d]);
-    outgoing_.resize(rows*(width+1));
-    incoming_.resize(rows*(width+1));
+    outgoing_.resize(rows*(width+1+extra+audit));
+    incoming_.resize(rows*(width+1+extra+audit));
     if(control.scheme==GasScheme::teno) {
       stencil_.resize(detail::teno_storage(ns));
       if((dims.x>1)+(dims.y>1)+(dims.z>1)>1) {
@@ -262,6 +307,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   sweep.stencil_work={stencil_.data(),stencil_.size()};
   sweep.profiles=&wall_stage_;
   sweep.ports={port_stage_.data(),port_stage_.size()};
+  sweep.port_exchange=&exchange_stage_;
   if(control.scheme==GasScheme::teno && (dims.x>1)+(dims.y>1)+(dims.z>1)>1) {
     sweep.quadrature=quadrature_.data();
     sweep.line_work=line_.data();
@@ -273,8 +319,9 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     for (std::size_t i = 0; i < n; ++i) {
       GasRecovery q;
       q.primitive.fractions = slot(2*n + i);
-      const auto status = gas.recover(u[i], q);
-      if (status) faces_[i] = gas_face(u[i], q);
+      const auto cell=extra?detail::remap::resolved(u[i],moment.data[i]):u[i];
+      const auto status = gas.recover(cell, q);
+      if (status) faces_[i] = gas_face(cell, q);
       else {
         if (result) result = status;
         if (!report.failed_cells) report.first_cell = {stage, i, 3, status.detail};
@@ -291,6 +338,15 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
 
   const auto initial = restore(state.data, 0);
   if (!initial) return initial;
+  // Both MUSCL donor layers are fixed for all pressure trials and retries.
+  if(extra) {
+    std::copy_n(moment.data,n,remap_.data());
+    const int sizes[]{dims.x,dims.y,dims.z};
+    if(exchange) for(unsigned d=0;d<3;++d) if(exchange->peer(2*d) || exchange->peer(2*d+1)) {
+      const auto status=exchange->planes(d,n/sizes[d],1,remap_.data());
+      if(!status) return status;
+    }
+  }
   auto halo=[&]()->Status {
     if(exchange) {
       auto status=exchange->start(sweep.stage,faces_.data(),troubled_.data());
@@ -328,13 +384,29 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   if(!ready) return ready;
   double initial_rate{};
   GasDiffusionReport first{};
-  const auto bounds=rate_limit(grid,{faces_.data(),n},report.limiting_cell,initial_rate,first,1);
+  if(limit) *limit={};
+  const auto bounds=rate_limit(grid,{faces_.data(),n},report.limiting_cell,initial_rate,first,1,limit);
   if(!bounds) return bounds;
-  if(control.acoustic) {
-    report.diffusion=first;
-    return acoustic(gas,grid,control,state,max_dt,report);
+  if(!control.acoustic) {
+    const auto ports=detail::static_planes(gas,grid,state.data,slot(scratch));
+    if(!ports) return ports;
   }
-  double dt = initial_rate>0.?std::min(max_dt, control.cfl / initial_rate):max_dt;
+  double rate_bound=initial_rate;
+  if(control.acoustic) {
+    // A constant-volume reaction keeps the velocity. Its new physical
+    // sound speed is evaluated separately after the first half-step.
+    rate_bound=0.;
+    for(std::size_t i=0;i<n;++i)
+      rate_bound=std::max(rate_bound,detail::gas_rate(dims,h,faces_[i].velocity,0.));
+    const auto port_limit=detail::acoustic_rate(gas,grid,faces_.data(),slot(scratch),rate_bound);
+    if(!port_limit) return port_limit;
+    if(exchange) {
+      const auto status=exchange->maximum(rate_bound);
+      if(!status) return status;
+    }
+  }
+  const detail::PressureWindow window{control.resolve_frequency_hz};
+  double dt=window.step(max_dt,rate_bound,control.cfl);
   for (;;) {
     if (!(dt > 0.) || !std::isfinite(dt)) return kRetry;
     detail::GasSourceTrial source(grid.source);
@@ -343,6 +415,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     sweep.dt=dt;
     report.wall_tails=0;
     std::fill(report.ports.begin(),report.ports.end(),PortFlow{});
+    report.port_exchange.clear();
     std::fill(report.boundary_change.begin(), report.boundary_change.end(), 0.);
     if(grid.surface_budget) {
       report.surfaces.fill(0.);
@@ -350,7 +423,10 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     }
     report.wall_impulse_x=0.;
     report.diffusion=first;
+    if(grid.transport)
+      for(auto& zone:grid.transport->internal.zones) zone.heat_w=0.;
     report.peak_cfl = initial_rate * dt;
+    report.linear={};
     bool accepted = true;
     auto react=[&](const GasConserved* from,GasConserved* into) {
       auto status=agree(reaction->integrate(gas,grid,from,into,n,.5*dt,report));
@@ -375,7 +451,26 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       }
     }
     const GasConserved* current=base;
-    for (unsigned s = 0; s < 3 && accepted; ++s) {
+    if(control.acoustic && accepted) {
+      double wave=initial_rate;
+      if(reaction) {
+        report.diffusion={};
+        const auto bound=rate_limit(grid,{faces_.data(),n},report.limiting_cell,wave,
+                                    report.diffusion,1);
+        if(!bound) return bound;
+      }
+      if(exchange) {
+        sweep.stage=1;
+        std::fill(troubled_.begin(),troubled_.end(),0);
+        const auto status=halo();
+        if(!status) return status;
+      }
+      const auto status=acoustic(gas,grid,{base,n},dt,wave,control.resolve_frequency_hz>0.,report);
+      if(status.code==StatusCode::rejected_step) accepted=false;
+      else if(!status) return status;
+      current=trial_.data();
+    }
+    for (unsigned s = 0; !control.acoustic && s < 3 && accepted; ++s) {
       if(early && (s || reaction || report.halvings)) {
         const auto refreshed=prepare_transport(s+1);
         if(!refreshed) return refreshed;
@@ -403,6 +498,11 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         std::fill(boundary_.begin(), boundary_.end(), 0.);
         auto status=early && !pass?Status{}:halo();
         if(status) status=sweep.run();
+        if(status.code==StatusCode::rejected_step && status.detail==857U) {
+          ++report.rejected_open_correct;
+          accepted=false;
+          break;
+        }
         if (!status) {
           std::fill(report.boundary_change.begin(), report.boundary_change.end(), 0.);
           report.wall_impulse_x=0.;
@@ -410,7 +510,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         }
         const auto stamp = Clock::now();
         for (std::size_t i = 0; i < n; ++i)
-          update(base[i], current[i], &rates_[i*width], clock, next[i]);
+          detail::update_gas(base[i], current[i], &rates_[i*width], clock, next[i]);
         report.update_seconds += std::chrono::duration<double>(Clock::now()-stamp).count();
         bool repeated = false;
         const auto checked=restore(next,s+1,&repeated);
@@ -438,6 +538,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         report.boundary_change[k] += clock.integral_s() * boundary_[k];
       for(std::size_t i=0;i<report.ports.size();++i)
         report.ports[i].integrate(port_stage_[i],clock.quadrature);
+      report.port_exchange.integrate(exchange_stage_,clock.quadrature);
       report.wall_tails+=sweep.wall_tails;
       report.wall_impulse_x+=clock.integral_s()*sweep.wall_force;
       if(grid.surface_budget) {
@@ -448,7 +549,12 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
             for(unsigned k=0;k<6;++k)
               report.profiles[side][j][k]+=clock.quadrature*wall_stage_[side][j][k];
       }
-      if(grid.transport) grid.transport->integrate(clock.integral_s(),report.diffusion);
+      if(grid.transport) {
+        grid.transport->integrate(clock.integral_s(),report.diffusion);
+        auto& zones=grid.transport->internal.zones;
+        for(std::size_t i=0;i<zones.size();++i)
+          zones[i].heat_w+=(clock.integral_s()/dt)*grid.transport->stage_heat_w[i];
+      }
       current = next;
     }
     if (accepted && grid.source) {
@@ -460,12 +566,32 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       else if (!result) return result;
     }
     if(reaction && accepted) {
-      // Stage 3 ended in trial_[0..n). Nothing has touched the caller's
+      // Both transport paths end in trial_[0..n). Nothing touched the caller's
       // state yet, even if the last rank rejects this second half-step.
       const auto status=react(current,trial_.data());
       if(!status) return status;
     }
+    if(accepted && !control.acoustic) {
+      const auto status=detail::static_planes(gas,grid,current,slot(scratch));
+      if(status.code==StatusCode::numerical_failure || status.code==StatusCode::rejected_step) {
+        ++report.rejected_open_end;
+        accepted=false;
+      } else if(!status) return status;
+    }
+    if(accepted && open_acoustic) {
+      const auto status=acoustic_endpoint(gas,grid,current,slot(scratch),slot(scratch+1),dt,report);
+      if(status.code==StatusCode::rejected_step) {
+        ++report.rejected_open_end;
+        accepted=false;
+      } else if(!status) return status;
+    }
     if (accepted) {
+      if(control.acoustic) {
+        // No trial rates reach a port until both half-steps have passed.
+        std::copy(port_stage_.begin(),port_stage_.end(),report.ports.begin());
+        report.port_exchange.integrate(exchange_stage_,1.);
+        report.fluid_volume=n*h.x*h.y*h.z;
+      }
       if(grid.transport && grid.transport->track_energy) {
         auto& k=report.diffusion.kinetic;
         const auto energy=[](const GasConserved& u) {
@@ -484,7 +610,10 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         k.final=double(end)*volume;
       }
       for (std::size_t i = 0; i < n; ++i) {
-        if(grid.surface_budget && !grid.solid(i)) {
+        if(control.acoustic) {
+          const double rate=(current[i].density-state.data[i].density)/dt;
+          report.mass_residual+=rate*rate*h.x*h.y*h.z;
+        } else if(grid.surface_budget && !grid.solid(i)) {
           const double v=detail::gas_volume(grid,i);
           const double rate=(current[i].density-state.data[i].density)/dt;
           report.mass_residual+=v*rate*rate;
@@ -495,12 +624,17 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         state.data[i].species_density = dst;
         if (ns) std::copy_n(current[i].species_density.data, ns, dst.data);
       }
-      source.commit();
+      if(extra) std::copy_n(remap_.data()+count,n,moment.data);
+    source.commit();
       report.dt = dt;
       return {};
     }
     std::fill(report.boundary_change.begin(), report.boundary_change.end(), 0.);
     report.wall_impulse_x=0.;
+    if(control.acoustic) {
+      report.surfaces.fill(0.);
+      report.pressure_error=0.;
+    }
     report.reaction={};
     std::fill(report.production.begin(),report.production.end(),0.);
     if (report.halvings == control.max_halvings) return kRetry;

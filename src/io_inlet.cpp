@@ -45,25 +45,90 @@ struct Plane {
     return double(sum);
   }
 
-  double area(const Window& w) const {
-    if(fluid.empty()) return (point(u,w[2])-point(u,w[0]))*(point(v,w[3])-point(v,w[1]));
+  struct Opening { double area; std::uint64_t faces; };
+
+  bool wet(int i,int j) const {
+    if(fluid.empty()) return true;
     const int layer=side%2?n[d]-1:0;
+    const Int3 cell=d==0?Int3{layer,i,j}:d==1?Int3{i,layer,j}:Int3{i,j,layer};
+    return fluid[marker_index(mesh.exact_cells,cell.x,cell.y,cell.z)]!=0;
+  }
+
+  Opening opening(const Window& w) const {
+    if(fluid.empty()) return {(point(u,w[2])-point(u,w[0]))*(point(v,w[3])-point(v,w[1])),
+                              std::uint64_t(w[2]-w[0])*std::uint64_t(w[3]-w[1])};
     long double sum=0.;
+    std::uint64_t faces=0;
     for(int j=w[1];j<w[3];++j) {
       const double dv=point(v,j+1)-point(v,j);
       for(int i=w[0];i<w[2];++i) {
-        const Int3 cell=d==0?Int3{layer,i,j}:d==1?Int3{i,layer,j}:Int3{i,j,layer};
-        if(fluid[marker_index(mesh.exact_cells,cell.x,cell.y,cell.z)])
+        if(wet(i,j)) {
           sum+=(point(u,i+1)-point(u,i))*dv;
+          ++faces;
+        }
       }
     }
-    return static_cast<double>(sum);
+    return {static_cast<double>(sum),faces};
   }
 
-  // Complete the default stream with disjoint windows. The pressure
-  // constraint then covers every open face exactly once, including the
-  // part outside explicitly labelled inlet zones.
+  double area(const Window& w) const { return opening(w).area; }
+
+  Opening patch_opening(const InletPatch& p) const {
+    if(p.rows.empty()) return opening(p.window);
+    long double sum=0.;
+    std::uint64_t faces=0;
+    for(const auto& [j,lo,hi]:p.rows) {
+      const auto part=opening({lo,j,hi,j+1});
+      if(part.faces!=std::uint64_t(hi-lo))
+        throw std::invalid_argument("inlet rows must name exposed faces only");
+      sum+=part.area;
+      faces+=part.faces;
+    }
+    return {double(sum),faces};
+  }
+
+  void row_remainder(Setup& s) const {
+    InletRows spans;
+    for(const auto& p:s.patches) if(p.face==side)
+      spans.insert(spans.end(),p.rows.begin(),p.rows.end());
+    std::sort(spans.begin(),spans.end());
+    InletPatch background;
+    long double wall_area=0.;
+    const bool wall=s.faces[side].perforated;
+    auto it=spans.begin();
+    for(int j=0;j<n[v];++j) {
+      int i=0;
+      auto gap=[&](int end) {
+        if(i>=end) return;
+        if(wall) {wall_area+=area({i,j,end,j+1});return;}
+        while(i<end) {
+          while(i<end && !wet(i,j)) ++i;
+          const int begin=i;
+          while(i<end && wet(i,j)) ++i;
+          if(begin<i) background.rows.push_back({j,begin,i});
+        }
+      };
+      while(it!=spans.end() && (*it)[0]==j) {
+        gap((*it)[1]);
+        i=(*it)[2];
+        ++it;
+      }
+      gap(n[u]);
+    }
+    if(wall) {s.faces[side].wall_area_m2=double(wall_area);return;}
+    if(background.rows.empty()) throw std::invalid_argument("no open area for parent mass flow");
+    if(s.patches.size()>=256) throw std::invalid_argument("too many inlet regions");
+    background.face=side;
+    background.remainder=true;
+    background.state=s.faces[side].state;
+    s.patches.push_back(std::move(background));
+  }
+
+  // Integrate uncovered wet strips directly. A metered stream needs
+  // disjoint windows there; a stationary wall needs only the area.
   void remainder(Setup& s) const {
+    for(const auto& p:s.patches)
+      if(p.face==side && !p.rows.empty()) return row_remainder(s);
     std::vector<Window> used;
     std::vector<int> cuts{0,n[v]};
     for(const auto& p:s.patches) if(p.face==side) {
@@ -75,13 +140,16 @@ struct Plane {
     std::sort(cuts.begin(),cuts.end());
     cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
     std::vector<Window> extra;
+    long double wall_area=0.;
     for(std::size_t k=1;k<cuts.size();++k) {
       const int j=cuts[k-1], end=cuts[k];
       int i=0;
       auto gap=[&](int finish) {
         if(i>=finish) return;
         Window w{i,j,finish,end};
-        if(area(w)<=0.) return;
+        const double wet=area(w);
+        if(wet<=0.) return;
+        if(s.faces[side].perforated) {wall_area+=wet;return;}
         for(auto& prior:extra)
           if(prior[0]==i && prior[2]==finish && prior[3]==j) {
             prior[3]=end;
@@ -96,6 +164,10 @@ struct Plane {
         i=w[2];
       }
       gap(n[u]);
+    }
+    if(s.faces[side].perforated) {
+      s.faces[side].wall_area_m2=double(wall_area);
+      return;
     }
     if(extra.empty()) throw std::invalid_argument("no open area for parent mass flow");
     for(const auto& w:extra) {
@@ -115,28 +187,46 @@ struct Plane {
 
 void prepare_inlets(const CartesianMeshSpec& mesh,Setup& s,std::string_view fluid) {
   const Plane base(mesh,fluid,0);
-  s.startup.volume_m3=base.volume({},mesh.exact_cells);
+  auto gas_volume=[&](Int3 lo,Int3 hi) {
+    const double v=base.volume(lo,hi);
+    const auto& children=s.hierarchy.subcells;
+    if(children.mixed.empty()) return v;
+    const auto a=base.corner({}),b=base.corner({1,1,1});
+    return v-children.missing(lo,hi)*(b.x-a.x)*(b.y-a.y)*(b.z-a.z);
+  };
+  s.startup.volume_m3=gas_volume({},mesh.exact_cells);
   for(auto& r:s.regions) {
-    r.volume_m3=base.volume(r.lower,r.upper);
+    r.volume_m3=gas_volume(r.lower,r.upper);
     if(!(r.volume_m3>0.)) throw std::invalid_argument("no fluid in initial region");
     r.lo_m=base.corner(r.lower);
     r.hi_m=base.corner(r.upper);
   }
   for(unsigned f=0;f<6;++f) {
+    const bool wall=s.faces[f].perforated;
     auto& parent=s.faces[f].state.supply;
     for(const auto& p:s.patches)
-      if(p.face==f && p.state.supply.has_value()!=parent.has_value())
+      if(p.face==f && p.state.supply.has_value()!=(wall || parent.has_value()))
         throw std::invalid_argument("use one inlet condition type per side");
-    if(s.faces[f].kind!=Port::pressure_outlet && s.faces[f].kind!=Port::inlet) continue;
+    if(!wall && s.faces[f].kind!=Port::pressure_outlet && s.faces[f].kind!=Port::inlet) continue;
     const Plane plane(mesh,fluid,f);
-    s.faces[f].open_area_m2=plane.area({0,0,plane.n[plane.u],plane.n[plane.v]});
+    const auto total_open=plane.opening({0,0,plane.n[plane.u],plane.n[plane.v]});
+    s.faces[f].open_area_m2=total_open.area;
     for(auto& r:s.regions) {
       const int lo[]{r.lower.x,r.lower.y,r.lower.z},hi[]{r.upper.x,r.upper.y,r.upper.z};
       if(f%2?hi[plane.d]==plane.n[plane.d]:lo[plane.d]==0)
         r.opening_m2[f]=plane.area({lo[plane.u],lo[plane.v],hi[plane.u],hi[plane.v]});
     }
-    if(!parent) {
-      for(auto& p:s.patches) if(p.face==f) p.open_area_m2=plane.area(p.window);
+    if(!parent && !wall) {
+      // Windows are disjoint. Count exposed faces exactly, even if a
+      // nonuniform grid leaves a very small area on the background.
+      std::uint64_t covered=0;
+      for(auto& p:s.patches) if(p.face==f) {
+        const auto patch=plane.patch_opening(p);
+        p.open_area_m2=patch.area;
+        covered+=patch.faces;
+      }
+      if(s.faces[f].kind==Port::inlet)
+        s.faces[f].background_active=covered<total_open.faces;
       continue;
     }
     plane.remainder(s);
@@ -156,7 +246,7 @@ void prepare_inlets(const CartesianMeshSpec& mesh,Setup& s,std::string_view flui
         throw std::invalid_argument("inconsistent metering in one inlet zone");
       group.rate=rate;
       group.split=p.state.supply->split_from;
-      p.open_area_m2=plane.area(p.window);
+      p.open_area_m2=plane.patch_opening(p).area;
       if(!(p.open_area_m2>0.)) throw std::invalid_argument("empty mass flow inlet");
       group.area+=p.open_area_m2;
     }
@@ -172,9 +262,14 @@ void prepare_inlets(const CartesianMeshSpec& mesh,Setup& s,std::string_view flui
         throw std::invalid_argument("invalid mass flow target");
       total+=supply.rate_kg_s;
     }
-    parent->flux_kg_m2_s=groups.at(0).rate/groups.at(0).area;
-    parent->rate_kg_s=total;
+    if(parent) {
+      parent->flux_kg_m2_s=groups.at(0).rate/groups.at(0).area;
+      parent->rate_kg_s=total;
+    }
   }
+}
+
+void check_split_rates(const Setup& s) {
   // The parent carries a side total. Count only its disjoint open
   // windows, including any that were generated by Plane::remainder.
   for(const auto& [key,mix]:s.premixes) if(mix.split_kg_s>0.) {

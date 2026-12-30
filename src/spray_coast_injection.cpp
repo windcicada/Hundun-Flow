@@ -85,7 +85,9 @@ float inject(const CoastSprayPlan& plan,const Injection& batch,int rank,ParcelSt
     d.data[5]=d.data[7]=plan.temperature_k;
     d.data[11]=random.lifetime();
     drops.push_back(d);
-    report.injected_kg+=mass(d);
+    const double kg=mass(d);
+    report.injected_kg+=kg;
+    report.liquid.observe(CoastLiquidBudget::injected,kg,d.data.data());
     delivered+=injected_mass(d.data[3],plan);
     ++report.injected;
   }

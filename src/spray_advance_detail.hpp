@@ -5,9 +5,11 @@
 #include "spray_exchange_owner_detail.hpp"
 #include "spray_parcel_detail.hpp"
 #include "spray_sgs_step_detail.hpp"
+#include "spray_work_detail.hpp"
 #include <memory>
 
 namespace hundun::detail {
+namespace metric { class BlockCloud; }
 // One native gas attempt owns the publication decision. This lane only builds
 // ordinary parcel/source candidates and stages the borrowed injectors. Its gas
 // sampler must already be bound to accepted MeanState with complete Halo.
@@ -17,11 +19,16 @@ public:
   using Injector = spray::detail::DeterministicInjector;
   ProductParcelAdvance(ProductParcelGas &gas, ProductParcelGeometry &geometry,
                        const spray::detail::LiquidAsset &asset,
-                       spray::detail::FilmEnvironmentBridge &film)
-      : gas_(gas), events_(geometry), asset_(asset), film_(film),
+                       spray::detail::FilmEnvironmentBridge &film,
+                       const spray::detail::ParcelLocationProvider *injection = nullptr)
+      : gas_(gas), injection_(injection ? *injection : gas), events_(geometry), asset_(asset), film_(film),
         interval_(film), thick_interval_(film), tab_(film), breakup_(film, 2) {}
   Status configure(MPI_Comm, const CartesianGeometryPlan &, MeshPatch,
                    const SpraySpec &, std::uint64_t maximum_bytes) noexcept;
+  Status configure(MPI_Comm comm, metric::BlockCloud& cloud, const SpraySpec& spec,
+                   std::uint64_t budget) noexcept {
+    return setup(comm,nullptr,&cloud,{},spec,budget);
+  }
   Status prepare(Span<const Parcel>, Span<Injector *const>, portable::Revision,
                  double duration_s, ConstFieldView density,
                  ConstFieldView velocity) noexcept;
@@ -33,8 +40,9 @@ public:
     return available_ ? exchange_ : portable::ExchangeBatchReport{};
   }
   portable::BreakupEnergyLedger breakup_energy() const noexcept {
-    return available_ ? breakup_energy_ : portable::BreakupEnergyLedger{};
+    return available_ ? work_.conversion : portable::BreakupEnergyLedger{};
   }
+  TabWork tab_work() const noexcept { return available_ ? work_ : TabWork{}; }
   void discard() noexcept {
     available_ = false;
     route_.discard();
@@ -48,8 +56,13 @@ private:
     Parcel value;
     double start{}, duration{};
   };
+  Status setup(MPI_Comm, const CartesianGeometryPlan*, metric::BlockCloud*, MeshPatch,
+               const SpraySpec&, std::uint64_t) noexcept;
+  Status process(portable::Revision, std::uint64_t prefix, std::size_t& processed) noexcept;
+  Status distribute() noexcept;
+  metric::BlockCloud* blocks_{};
   Status agree(Status) noexcept;
-  Status move() noexcept;
+  Status move(const spray::detail::ParcelLocationProvider &) noexcept;
   Status wave(portable::Revision, double start, double duration,
               std::uint32_t index) noexcept;
   Status sgs_step(portable::Revision, double duration) noexcept;
@@ -61,6 +74,7 @@ private:
                 portable::Revision, portable::ExchangeChannel,
                 std::uint64_t ordinal) noexcept;
   ProductParcelGas &gas_;
+  const spray::detail::ParcelLocationProvider &injection_;
   ProductParcelGeometry &events_;
   const spray::detail::LiquidAsset &asset_;
   spray::detail::FilmEnvironmentBridge &film_;
@@ -89,6 +103,6 @@ private:
   portable::OwnerExchangeRoutingPlan route_;
   std::unique_ptr<portable::ExchangeWorkspace> batch_;
   portable::ExchangeBatchReport exchange_{};
-  portable::BreakupEnergyLedger breakup_energy_{};
+  TabWork work_{};
 };
 } // namespace hundun::detail

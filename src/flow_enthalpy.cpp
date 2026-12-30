@@ -415,7 +415,7 @@ ConstFaceFieldView endpoint_face_flux(ConstFaceFluxView flux,
 }
 
 double endpoint_homogeneous_neighbor(
-    ConstFieldView field, Int3 cells,
+    ConstFieldView field, const CartesianKernelPlan& kernels, Int3 cells,
     const std::array<BoundaryRelation, 6U>& relations,
     const std::array<bool, 6U>& physical, Int3 cell,
     CartesianAxis axis, int direction) noexcept {
@@ -429,6 +429,7 @@ double endpoint_homogeneous_neighbor(
   const std::size_t index = endpoint_face_index(selected);
   if (!physical[index]) return field.unchecked(neighbor, 0U);
   const double centre = field.unchecked(cell, 0U);
+  if (kernels.wall_background(index,cell)) return centre;
   switch (relations[index]) {
     case BoundaryRelation::dirichlet:
     case BoundaryRelation::convective:
@@ -473,7 +474,7 @@ double endpoint_neighbor_sum(
       if (!endpoint_active_face(activity, cells, axis, face)) continue;
       sum += endpoint_incoming_flux(flux, cell, axis, direction) *
              inverse_volume *
-             endpoint_homogeneous_neighbor(field, cells, relations,
+             endpoint_homogeneous_neighbor(field, kernels, cells, relations,
                                             physical, cell, axis, direction);
     }
   }

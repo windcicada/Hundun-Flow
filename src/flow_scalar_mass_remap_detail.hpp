@@ -788,7 +788,7 @@ class ScalarMassRemap {
                   if (!local || !boundary_face) break;
                   if (!boundary_face->local_owner || boundary_face->periodic)
                     continue;
-                  switch (boundary_face->flow_kind) {
+                  switch (boundary_->flow_at(static_cast<CartesianFace>(face_id),c)) {
                     case BoundaryKind::velocity_inlet:
                     case BoundaryKind::mass_flow_inlet:
                       row.diagonal += context.mixture_transport
