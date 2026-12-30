@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="478" viewBox="0 0 1200 478" role="img" aria-labelledby="title desc">
+<title id="title">HUNDUN-FLOW 的主要模块及其调用关系</title>
+<desc id="desc">算例设置进入时间推进，由时间推进调用气相流动、湍流燃烧与喷雾模块，并输出已接受状态。三个模块调用底层公共子程序。</desc>
+<defs><marker id="arrow" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path fill="#324c60" d="M0 0 10 5 0 10Z"/></marker></defs>
+<rect width="1200" height="478" fill="#fff" rx="12"/>
+<g fill="none" stroke="#324c60" stroke-width="2.3" marker-end="url(#arrow)">
+<path d="M370 85H421"/><path d="M778 85H829"/>
+<path d="M600 157V215"/><path d="M600 186H192V215"/><path d="M600 186H1008V215"/>
+<path d="M192 360V402"/><path d="M600 360V402"/><path d="M1008 360V402"/>
+</g>
+<g fill="#182f41" font-family="'Noto Sans CJK SC', 'Microsoft YaHei', 'PingFang SC', sans-serif" text-anchor="middle">
+  <g transform="translate(15 14)">
+    <rect width="354" height="51" fill="#e2effa"/>
+    <path stroke="#324c60" stroke-width="2" fill="none" d="M0 0H354V143H0ZM0 51H354"/>
+    <text x="177" y="35" font-size="29" font-weight="700">算例设置</text>
+    <text x="177" y="88" font-size="25">网格与边界条件</text>
+    <text x="177" y="122" font-size="25">物理模型与数值方法</text>
+  </g>
+  <g transform="translate(423 14)">
+    <rect width="354" height="51" fill="#e2effa"/>
+    <path stroke="#324c60" stroke-width="2" fill="none" d="M0 0H354V143H0ZM0 51H354"/>
+    <text x="177" y="35" font-size="29" font-weight="700">时间推进</text>
+    <text x="177" y="88" font-size="25">调用各求解模块</text>
+    <text x="177" y="122" font-size="25">更新流场和模型状态</text>
+  </g>
+  <g transform="translate(831 14)">
+    <rect width="354" height="51" fill="#e2effa"/>
+    <path stroke="#324c60" stroke-width="2" fill="none" d="M0 0H354V143H0ZM0 51H354"/>
+    <text x="177" y="35" font-size="29" font-weight="700">输出与续算</text>
+    <text x="177" y="88" font-size="25">流场及统计结果</text>
+    <text x="177" y="122" font-size="25">续算所需的历史数据</text>
+  </g>
+  <g transform="translate(15 216)">
+    <rect width="354" height="51" fill="#e0f2ea"/>
+    <path stroke="#324c60" stroke-width="2" fill="none" d="M0 0H354V143H0ZM0 51H354"/>
+    <text x="177" y="35" font-size="29" font-weight="700">气相流动</text>
+    <text x="177" y="88" font-size="25">动量与能量输运</text>
+    <text x="177" y="122" font-size="25">压力与速度耦合</text>
+  </g>
+  <g transform="translate(423 216)">
+    <rect width="354" height="51" fill="#e0f2ea"/>
+    <path stroke="#324c60" stroke-width="2" fill="none" d="M0 0H354V143H0ZM0 51H354"/>
+    <text x="177" y="35" font-size="29" font-weight="700">湍流燃烧</text>
+    <text x="177" y="88" font-size="25">随机场标量输运</text>
+    <text x="177" y="122" font-size="25">小尺度混合与化学反应</text>
+  </g>
+  <g transform="translate(831 216)">
+    <rect width="354" height="51" fill="#e0f2ea"/>
+    <path stroke="#324c60" stroke-width="2" fill="none" d="M0 0H354V143H0ZM0 51H354"/>
+    <text x="177" y="35" font-size="29" font-weight="700">喷雾</text>
+    <text x="177" y="88" font-size="25">液滴运动、破碎与蒸发</text>
+    <text x="177" y="122" font-size="25">气液两相间的相互作用</text>
+  </g>
+<rect x="15" y="403" width="244" height="61" fill="#e2effa"/>
+<path fill="none" stroke="#324c60" stroke-width="2" d="M15 403H1185V464H15ZM259 403V464"/>
+<path stroke="#b1c4cf" stroke-width="2" d="M595 419V449M850 419V449"/>
+<text x="137" y="442" font-size="27" font-weight="700">公共子程序</text>
+<text x="427" y="442" font-size="25">热物性计算</text>
+<text x="722" y="442" font-size="25">线性方程组求解</text>
+<text x="1017" y="442" font-size="25">进程间数据交换</text>
+</g>
+</svg>

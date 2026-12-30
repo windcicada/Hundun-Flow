@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="478" viewBox="0 0 1200 478" role="img" aria-labelledby="title desc">
+<title id="title">HUNDUN-FLOW modules and calls</title>
+<desc id="desc">The time integrator uses the case definition to call the gas, combustion and spray modules. These share property, algebra and MPI services. Accepted states go to output and restart.</desc>
+<defs><marker id="arrow" markerWidth="11" markerHeight="11" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path fill="#324c60" d="M0 0 10 5 0 10Z"/></marker></defs>
+<rect width="1200" height="478" fill="#fff" rx="12"/>
+<g fill="none" stroke="#324c60" stroke-width="2.3" marker-end="url(#arrow)">
+<path d="M370 85H421"/><path d="M778 85H829"/>
+<path d="M600 157V215"/><path d="M600 186H192V215"/><path d="M600 186H1008V215"/>
+<path d="M192 360V402"/><path d="M600 360V402"/><path d="M1008 360V402"/>
+</g>
+<g fill="#182f41" font-family="Arial, 'Liberation Sans', sans-serif" text-anchor="middle">
+  <g transform="translate(15 14)">
+    <rect width="354" height="51" fill="#e2effa"/>
+    <path stroke="#324c60" stroke-width="2" fill="none" d="M0 0H354V143H0ZM0 51H354"/>
+    <text x="177" y="35" font-size="28" font-weight="700">Case setup</text>
+    <text x="177" y="88" font-size="24">Mesh and boundaries</text>
+    <text x="177" y="122" font-size="24">Models and numerics</text>
+  </g>
+  <g transform="translate(423 14)">
+    <rect width="354" height="51" fill="#e2effa"/>
+    <path stroke="#324c60" stroke-width="2" fill="none" d="M0 0H354V143H0ZM0 51H354"/>
+    <text x="177" y="35" font-size="28" font-weight="700">Time integration</text>
+    <text x="177" y="88" font-size="24">Call the active solvers</text>
+    <text x="177" y="122" font-size="24">Update fields and history</text>
+  </g>
+  <g transform="translate(831 14)">
+    <rect width="354" height="51" fill="#e2effa"/>
+    <path stroke="#324c60" stroke-width="2" fill="none" d="M0 0H354V143H0ZM0 51H354"/>
+    <text x="177" y="35" font-size="28" font-weight="700">Output and restart</text>
+    <text x="177" y="88" font-size="24">Fields and statistics</text>
+    <text x="177" y="122" font-size="24">Checkpoint data</text>
+  </g>
+  <g transform="translate(15 216)">
+    <rect width="354" height="51" fill="#e0f2ea"/>
+    <path stroke="#324c60" stroke-width="2" fill="none" d="M0 0H354V143H0ZM0 51H354"/>
+    <text x="177" y="35" font-size="28" font-weight="700">Gas flow</text>
+    <text x="177" y="88" font-size="24">Momentum and energy</text>
+    <text x="177" y="122" font-size="24">Pressure–velocity coupling</text>
+  </g>
+  <g transform="translate(423 216)">
+    <rect width="354" height="51" fill="#e0f2ea"/>
+    <path stroke="#324c60" stroke-width="2" fill="none" d="M0 0H354V143H0ZM0 51H354"/>
+    <text x="177" y="35" font-size="28" font-weight="700">Turbulent combustion</text>
+    <text x="177" y="88" font-size="24">Stochastic field transport</text>
+    <text x="177" y="122" font-size="24">Micromixing and chemistry</text>
+  </g>
+  <g transform="translate(831 216)">
+    <rect width="354" height="51" fill="#e0f2ea"/>
+    <path stroke="#324c60" stroke-width="2" fill="none" d="M0 0H354V143H0ZM0 51H354"/>
+    <text x="177" y="35" font-size="28" font-weight="700">Spray</text>
+    <text x="177" y="88" font-size="24">Motion and breakup</text>
+    <text x="177" y="122" font-size="24">Evaporation and exchange</text>
+  </g>
+<rect x="15" y="403" width="244" height="61" fill="#e2effa"/>
+<path fill="none" stroke="#324c60" stroke-width="2" d="M15 403H1185V464H15ZM259 403V464"/>
+<path stroke="#b1c4cf" stroke-width="2" d="M595 419V449M850 419V449"/>
+<text x="137" y="442" font-size="25" font-weight="700">Shared services</text>
+<text x="427" y="442" font-size="23">Thermophysical properties</text>
+<text x="722" y="442" font-size="23">Linear solvers</text>
+<text x="1017" y="442" font-size="23">MPI communication</text>
+</g>
+</svg>

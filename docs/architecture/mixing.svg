@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1030 286" width="1030" height="286" role="img" aria-labelledby="title desc">
+<title id="title">Contraction of four equal-weight composition samples</title>
+<desc id="desc">An analytic mixing step for methane. The four fields move towards their common mean 0.03. Alpha is 0.8, so the variance falls to 64 percent of its initial value.</desc>
+<defs><marker id="tip" markerWidth="10" markerHeight="10" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 4 0 8Z" fill="#647e90"/></marker></defs>
+<rect width="1030" height="286" rx="12" fill="#fbfcfe"/>
+<g font-family="Georgia, 'Times New Roman', serif" font-size="25" text-anchor="middle" fill="#162f43">
+<path d="M214 71H955 M214 181H955" stroke="#aac0ce" stroke-width="1.5"/>
+<path d="M580 36V215" stroke="#4e5260" stroke-width="2" stroke-dasharray="6,5"/>
+<text x="580" y="27" font-style="italic">⟨Y⟩<tspan font-size="18" dy="5">s</tspan><tspan dy="-5"> = 0.030</tspan></text>
+<text x="84" y="79" font-style="italic">t</text>
+<text x="84" y="189" font-style="italic">t + Δt</text>
+<text x="83" y="251" font-style="italic">Y<tspan font-size="17" dy="6">CH₄</tspan></text>
+<path d="M289 87L331 165" stroke="#647e90" stroke-width="2.5" marker-end="url(#tip)"/>
+<circle cx="280" cy="71" r="9" fill="#1663a3"/><text x="280" y="47">0.010</text>
+<circle cx="340" cy="181" r="9" fill="#09785a"/><text x="340" y="217">0.014</text>
+<path d="M434.5 87L455.5 165" stroke="#647e90" stroke-width="2.5" marker-end="url(#tip)"/>
+<circle cx="430" cy="71" r="9" fill="#1663a3"/><text x="430" y="47">0.020</text>
+<circle cx="460" cy="181" r="9" fill="#09785a"/><text x="460" y="217">0.022</text>
+<path d="M725.5 87L704.5 165" stroke="#647e90" stroke-width="2.5" marker-end="url(#tip)"/>
+<circle cx="730" cy="71" r="9" fill="#1663a3"/><text x="730" y="47">0.040</text>
+<circle cx="700" cy="181" r="9" fill="#09785a"/><text x="700" y="217">0.038</text>
+<path d="M871 87L829 165" stroke="#647e90" stroke-width="2.5" marker-end="url(#tip)"/>
+<circle cx="880" cy="71" r="9" fill="#1663a3"/><text x="880" y="47">0.050</text>
+<circle cx="820" cy="181" r="9" fill="#09785a"/><text x="820" y="217">0.046</text>
+<path d="M214 233H955 M280 233v9 M430 233v9 M580 233v9 M730 233v9 M880 233v9" stroke="#324c60" stroke-width="2"/>
+<text x="280" y="270" font-size="22">0.01</text>
+<text x="430" y="270" font-size="22">0.02</text>
+<text x="580" y="270" font-size="22">0.03</text>
+<text x="730" y="270" font-size="22">0.04</text>
+<text x="880" y="270" font-size="22">0.05</text>
+<rect x="498" y="107" width="164" height="39" rx="8" fill="#e2effa"/><text x="580" y="135">α = 0.8</text>
+</g></svg>
