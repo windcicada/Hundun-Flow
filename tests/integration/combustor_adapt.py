@@ -16,6 +16,23 @@ def table(path):
         return list(csv.DictReader(data))
 
 
+def check_corrections(trace, rows):
+    # Only fully rebuilt fluxes may reach the stage ledger. Count inner
+    # passes separately from the nonlinear evaluations in pressure.csv.
+    pattern = r"AMR pressure_coupling stage=(\d+) full=(\d+) inner=(\d+) accepted=(\d+)"
+    counts = [tuple(map(int, m)) for m in re.findall(pattern, trace)]
+    assert len(counts) == 3 * len(rows)
+    for i, row in enumerate(rows):
+        initial, first, last = counts[3*i:3*i+3]
+        assert initial == (0, 1, 0, 1)
+        for s, (stage, full, inner, accepted) in enumerate((first, last), start=1):
+            assert stage == s and full >= 1 and inner >= 1 and accepted
+        assert int(row["updates"]) == sum(first[1:3] + last[1:3])
+        assert max(float(row[k]) for k in
+                   ("conserved_relative", "velocity_over_sound", "eos_relative")) <= 2.e-12
+        assert float(row["cg_true_relative"]) <= 1.e-9
+
+
 def check_pdf(live, resumed, mixed_exit=False):
     samples = table(live / "pdf.csv")
     assert len(samples) == 8 and samples[4:] == table(resumed / "pdf.csv")
@@ -127,7 +144,7 @@ def check_drops(live, resumed, tab=False):
 
 
 def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=False,
-        spray=False, tab=False, pasr=False, hybrid=False, band=False, isentropic=False):
+        spray=False, tab=False, pasr=False, hybrid=False, band=False, isentropic=False, nested=False):
     work.mkdir(exist_ok=False)
     shutil.copyfile(mechanism, work / "hydrogen.yaml")
     deck = inputs(solver, "hydrogen.yaml")
@@ -161,6 +178,8 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
             stream="premix", temperature_k=1450., direction=[1., 0., 0.],
             mass_flow_rate_kg_per_s=feed)
         deck["pressure"]["resolve_frequency_hz"] = 250000.
+        if nested:
+            deck["pressure"]["coupling"] = "nested"
         deck["run"]["max_dt"] = 2.e-7
         adapt["interval"] = 2
         if pdf:
@@ -187,11 +206,12 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
                            check=True, stdout=log, stderr=subprocess.STDOUT)
 
     launch("direct", "start", "setup.json", "--case", solver,
-           *(["--trace-stages"] if band and pdf else []))
+           *(["--trace-stages"] if band and (pdf or nested) else []))
     prepared = json.loads((work / solver / "supersonic.json").read_text())
     if solver == "pressure":
         assert prepared["solver"] == "pressure" and prepared["time_integrator"] == "gkc"
         assert prepared.get("pressure_flux") == deck["pressure"].get("flux")
+        assert prepared.get("pressure_coupling") == deck["pressure"].get("coupling")
     if pasr:
         assert prepared["chemistry"]["model"] == "pasr_algebraic_v1"
         assert prepared["chemistry"]["c_z"] == 1.
@@ -226,6 +246,8 @@ def run(exe, work, mechanism, launcher, solver="density", pdf=False, thermal=Fal
     if solver == "pressure":
         full = table(live / "pressure.csv")
         assert len(full) == 8 and full[4:] == table(resumed / "pressure.csv")
+        if nested:
+            check_corrections((work / "direct.log").read_text(), full)
         assert all(float(row["eos_relative"]) <= 2.e-12 for row in full)
         if band:
             assert max(float(row["peak_cfl"]) for row in full) > 1.
@@ -282,6 +304,7 @@ if __name__ == "__main__":
     parser.add_argument("mechanism", type=Path)
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--solver", choices=("pressure", "density"), default="density")
+    parser.add_argument("--nested", action="store_true", help="reuse the last complete transport in pressure corrections")
     parser.add_argument("--band", action="store_true", help="use a metered inlet and a pressure frequency target")
     parser.add_argument("--isentropic", action="store_true", help="use the fixed static outlet in the PDF opening check")
     parser.add_argument("--hybrid", action="store_true", help="blend physical interior wave fluxes")
@@ -296,6 +319,8 @@ if __name__ == "__main__":
     if args.band and (args.solver != "pressure" or not (args.pasr or args.pdf) or
                       args.hybrid or args.spray):
         parser.error("--band in this test uses pressure with --pasr or --pdf")
+    if args.nested and not (args.band and args.pasr):
+        parser.error("--nested in this test requires --band --pasr")
     if args.isentropic and not (args.band and args.pdf and args.thermal):
         parser.error("--isentropic in this test requires --band --pdf --thermal")
     if args.hybrid and args.solver != "pressure":
@@ -306,4 +331,4 @@ if __name__ == "__main__":
         parser.error("--spray in this test requires --pdf or --pasr")
     run(args.exe.resolve(), args.work.resolve(), args.mechanism.resolve(), args.launcher,
         args.solver, args.pdf, args.thermal, args.spray, args.tab, args.pasr, args.hybrid, args.band,
-        args.isentropic)
+        args.isentropic, args.nested)

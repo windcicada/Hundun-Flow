@@ -142,6 +142,7 @@ struct LevelProjection {
   enum Row { storage, rhs, increment, residual, image, trial_sound, entries };
   enum Face { traction, speed, tau, slots };
   ax::MultiFab field,rows,parents,first,base,face[3];
+  ax::MultiFab previous[3]; // nested projection only, never part of a checkpoint
   void define(const ax::BoxArray&,const ax::DistributionMapping&,int);
 };
 #endif
@@ -297,6 +298,8 @@ class GasHierarchy final : public ax::AmrCore {
   std::vector<StreamState> streams;
   bool pressure_transport(double,int,double&);
   bool pressure_state(bool,double,double);
+  void store_faces(int);
+  bool correct_faces(double dt,double diffusion);
   enum class PressurePass { estimate, endpoint, first, repeat, product };
   bool static_planes(unsigned);
   bool opening_bound(double&,double&,PressurePass);

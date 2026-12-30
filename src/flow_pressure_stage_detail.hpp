@@ -95,6 +95,17 @@ inline bool check_pressure(PressureAudit& audit,double error2,double start2) noe
   return true;
 }
 
+inline constexpr unsigned pressure_sweep_limit=16;
+inline constexpr double pressure_sweep_tolerance=2.e-12;
+
+// A successful prediction can drive a correction. Only a freshly
+// assembled full residual may certify a stage and its integrated flux.
+struct PressureTrial {
+  Status status;
+  bool complete;
+  constexpr PressureTrial(Status result,bool full=true) : status(result),complete(full) {}
+};
+
 // Each evaluate() rebuilds the trial from the fixed stage base, reduces
 // the EOS and predictor defects over all ranks, and enforces its CFL and
 // physical admissibility constraints. The linear solve is a correction,
@@ -102,16 +113,16 @@ inline bool check_pressure(PressureAudit& audit,double error2,double start2) noe
 template<class Evaluate,class Correct>
 Status pressure_sweeps(GasStepReport& report,Status reject,Evaluate evaluate,Correct correct,
                        unsigned used=0) {
-  constexpr double tolerance=2.e-12;
-  for(unsigned pass=used;pass<16;++pass) {
+  for(unsigned pass=used;pass<pressure_sweep_limit;++pass) {
     ++report.pressure_updates;
-    const auto result=evaluate();
-    if(!result) return result;
+    const PressureTrial trial=evaluate();
+    if(!trial.status) return trial.status;
     if(!std::isfinite(report.pressure_error) || !std::isfinite(report.predictor_error) ||
        !std::isfinite(report.conserved_error))
       return reject;
-    if(report.pressure_error<=tolerance) {
-      if(report.predictor_error<=tolerance && report.conserved_error<=tolerance) return {};
+    if(report.pressure_error<=pressure_sweep_tolerance) {
+      if(trial.complete && report.predictor_error<=pressure_sweep_tolerance &&
+         report.conserved_error<=pressure_sweep_tolerance) return {};
       continue;
     }
     const auto status=correct();

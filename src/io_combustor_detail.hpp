@@ -207,7 +207,7 @@ struct BlockInput {
 
 struct Setup {
   std::optional<BlockInput> blocks;
-  bool pressure_based{},layer_pressure{},layer_hybrid{};
+  bool pressure_based{},layer_pressure{},layer_hybrid{},layer_nested{};
   double layer_frequency_hz{};
   std::string density_scheme{"muscl"};
   std::string pdf, sampling;

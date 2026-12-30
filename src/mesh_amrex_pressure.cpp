@@ -415,12 +415,21 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
   pressure_cfl=0.;
   step.pressure_error=step.predictor_error=step.conserved_error=step.continuity_kg_s=0.;
   double eos{},velocity{},state{},continuity{};
+  double diffusion{};
   for(unsigned s=0;s<3;++s) {
     const double h=dt*ark::diagonal(s);
     const GasStage clock{start+dt*ark::abscissa(s),dt,1.,ark::weight(s)};
     bool initial=true;
     const auto sweeps=step.pressure_updates,iterations=step.pressure_iterations;
-    const auto evaluate=[&]()->Status {
+    // Start the implicit stage from the preceding complete face flux.
+    // Follow each subsequent refresh with one pressure-only correction.
+    // Near convergence (or on the last sweep) always refresh the flux.
+    unsigned inner{},available=2;
+    const auto evaluate=[&]()->PressureTrial {
+      const double error=std::max({step.pressure_error,step.predictor_error,step.conserved_error});
+      const auto pass=step.pressure_updates-sweeps;
+      const bool predict=input.amr.nested && s && available && pass<pressure_sweep_limit &&
+                         (initial || error>100.*pressure_sweep_tolerance);
       for(double& x:pressure_rates) x=0.;
       opening_samples.fill(0.);
       opening_energy.fill(0.);
@@ -432,20 +441,33 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
       if(!initial && input.amr.hybrid && finestLevel() && !average(1)) return rejected;
       if(!initial && input.amr.thermal_moment && !input.grid.transport)
         for(int l=0;l<=finestLevel();++l) material_guess(levels[l],width,l<finestLevel()?&leaf:nullptr);
-      for(int l=0;l<=finestLevel();++l) fill(l,1,clock.time_s);
+      if(!predict) for(int l=0;l<=finestLevel();++l) fill(l,1,clock.time_s);
       const double impulse_dt=!initial && input.pressure_window().staged_waves()?h:0.;
       if(!pressure_state(initial,h,impulse_dt)) return rejected;
       initial=false;
-      for(int l=0;l<=finestLevel();++l) if(!faces(l,1,false,clock)) return rejected;
+      if(predict) {
+        if(!correct_faces(dt,diffusion)) return rejected;
+        --available;
+        ++inner;
+      } else {
+        for(int l=0;l<=finestLevel();++l) if(!faces(l,1,false,clock)) return rejected;
+        if(input.amr.nested) {
+          diffusion=pressure_rates[3];
+          available=1;
+        }
+      }
       if(finestLevel()) match_fluxes();
       if(s && !pressure_trial(s,dt,impulse_dt)) return rejected;
-      return {};
+      return {Status{},!predict};
     };
     const auto result=s?pressure_sweeps(step,rejected,evaluate,[&]()->Status {
       if(!pressure_solve(h)) return rejected;
       if(input.amr.hybrid) pressure_guess(h);
       return {};
-    }):evaluate();
+    }):evaluate().status;
+    if(run.trace && !run.rank && input.amr.nested)
+      std::printf("AMR pressure_coupling stage=%u full=%u inner=%u accepted=%d\n",s,
+                  s?step.pressure_updates-sweeps-inner:1,inner,int(bool(result)));
     if(run.trace && !run.rank)
       std::printf("AMR pressure stage=%u levels=%d accepted=%d updates=%u cg=%u "
                   "linear=%.9g eos=%.9g velocity=%.9g state=%.9g continuity_kg_s=%.9g\n",

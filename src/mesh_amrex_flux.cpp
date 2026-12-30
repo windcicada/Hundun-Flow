@@ -82,6 +82,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
   const bool resolved=input.amr.pressure && window.staged_waves();
   const bool check_faces=resolved || input.amr.hybrid;
   if(input.amr.pressure) limits[lev]={};
+  if(input.amr.nested) store_faces(lev);
   pass_counts[lev]={};
   const bool high=c.scheme==GasScheme::teno;
   for(ax::MFIter m(state);m.isValid();++m) {
@@ -111,6 +112,7 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
       const auto e=ax::IntVect::TheDimensionVector(d);
       const auto dst=level.flux[d].array(m);
       const auto own=level.owner[d]->const_array(m);
+      const auto lag=input.amr.nested?level.projection.previous[d].array(m):ax::Array4<double>{};
       const auto normal=MeshBlock::normal(d);
       const auto read=[&](ax::IntVect i) {
         const int side=g.isPeriodic(d)?0:i[d]<0?-1:i[d]>domain.bigEnd(d)?1:0;
@@ -229,6 +231,18 @@ bool GasHierarchy::faces(int lev,unsigned s,bool replay,GasStage clock) {
             pressure_rates[d]=std::max(pressure_rates[d],
                                         std::abs(face(i,LevelProjection::speed))/g.CellSize(d));
           projected_flux(face,i,d,left,right,flux);
+          if(input.amr.nested && !wall) {
+            const auto store=[&](int offset,const GasFace& donor) {
+              lag(i,offset)=donor.density;
+              lag(i,offset+1)=donor.velocity.x;
+              lag(i,offset+2)=donor.velocity.y;
+              lag(i,offset+3)=donor.velocity.z;
+              lag(i,offset+4)=donor.energy_density;
+              for(int k=5;k<width;++k) lag(i,offset+k)=donor.fractions.data[k-5];
+            };
+            store(2,left);
+            store(2+width,right);
+          }
         }
         else if(wall && c.wall_flux!=GasWallFlux::mirror)
           status=wall_flux(c.wall_flux==GasWallFlux::thermal?&gas.thermo():nullptr,

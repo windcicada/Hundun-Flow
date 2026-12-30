@@ -71,6 +71,7 @@ void write_common(const Setup& s,const Path& staging) {
   if(s.teno()) meta<<R"(,"density":{"scheme":"teno","solver":"supersonic"})";
   if(s.layer_pressure) {
     meta<<R"(,"pressure":{"scheme":"muscl","time_integrator":"gkc")";
+    if(s.layer_nested) meta<<R"(,"coupling":"nested")";
     if(s.layer_hybrid) meta<<R"(,"flux":"hybrid")";
     if(s.layer_frequency_hz>0.) meta<<R"(,"resolve_frequency_hz":)"<<s.layer_frequency_hz;
     meta<<'}';

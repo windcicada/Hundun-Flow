@@ -171,6 +171,7 @@ def check_inputs(case, meta, folders):
                 or deck.get("scheme") != "muscl" or deck.get("time_integrator") != "gkc"
                 or meta.get("pressure", {}).get("scheme") != "muscl"
                 or meta["pressure"].get("time_integrator") != "gkc"
+                or meta["pressure"].get("coupling") != deck.get("pressure_coupling")
                 or meta["pressure"].get("flux") != deck.get("pressure_flux")
                 or meta["pressure"].get("resolve_frequency_hz") != deck.get("resolve_frequency_hz")):
             raise ValueError("AMR pressure integrator differs from prepared material")

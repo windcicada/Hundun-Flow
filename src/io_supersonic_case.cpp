@@ -257,7 +257,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       yyjson_read(input.data(),input.size(),0),yyjson_doc_free);
   auto* root=yyjson_doc_get_root(doc.get());
   if(!root || has_duplicate_keys(root,0) ||
-     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","thermal_moment","pressure_flux","resolve_frequency_hz","pdf","sampling","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
+     !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","thermal_moment","pressure_flux","pressure_coupling","resolve_frequency_hz","pdf","sampling","amr","cfl","blocks","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
                  "turbulence","velocity_file","solids","fluid_marker","wall_zones","inlet_faces","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
      (string_value(root,"solver")!="supersonic" && string_value(root,"solver")!="all_speed" &&
@@ -267,6 +267,11 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(!yyjson_obj_get(root,"blocks") &&
      (yyjson_obj_get(root,"reconstruction") || (yyjson_obj_get(root,"pressure_flux") &&
        (string_value(root,"solver")!="pressure" || !yyjson_obj_get(root,"amr"))))) return kCase;
+  if(yyjson_obj_get(root,"pressure_coupling")) {
+    if(string_value(root,"pressure_coupling")!="nested" || string_value(root,"solver")!="pressure" ||
+       yyjson_obj_get(root,"blocks") || !yyjson_obj_get(root,"amr")) return kCase;
+    c.amr.nested=true;
+  }
   const auto scheme=string_value(root,"scheme");
   if(string_value(root,"solver")=="pressure") {
     if(yyjson_obj_get(root,"blocks")) {
@@ -599,6 +604,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
       !c.areas.empty() || (!c.solids.empty() && c.fluid_marker.empty()) ||
       yyjson_obj_get(root,"wall_flux") || yyjson_obj_get(root,"spray") ||
       !c.widths.empty() || c.channel.mapped)) return kCase;
+  if(c.amr.nested && (!c.amr.pressure || !c.pressure_window().staged_waves() ||
+      c.amr.thermal_moment || c.amr.pdf.fields || c.amr.spray.vapor>=0)) return kCase;
   if(c.amr.pressure && c.pressure_window().staged_waves()) {
     // The acoustic response acts on wet faces individually. Only a
     // constant mass supply can replace part of a wall or an inlet.

@@ -329,7 +329,7 @@ void gas_models(Value root,Setup& s) {
   // Cartesian deck carries a separate transport model under pressure.
   auto* p=s.blocks?nullptr:yyjson_obj_get(root,"pressure");
   if(!s.blocks && yyjson_obj_get(root,"amr") && p && yyjson_obj_get(p,"time_integrator")) {
-    require(only_keys(p,{"time_integrator","resolve_frequency_hz","flux"}) &&
+    require(only_keys(p,{"time_integrator","resolve_frequency_hz","flux","coupling"}) &&
             string_value(p,"time_integrator")=="gkc","AMR pressure integration requires gkc");
     if(yyjson_obj_get(p,"flux")) {
       require(string_value(p,"flux")=="hybrid","unrecognized AMR pressure flux");
@@ -338,6 +338,12 @@ void gas_models(Value root,Setup& s) {
     if(yyjson_obj_get(p,"resolve_frequency_hz")) {
       const auto frequency=positive(p,"resolve_frequency_hz");
       if(s.layer_pressure) s.layer_frequency_hz=frequency;
+    }
+    if(yyjson_obj_get(p,"coupling")) {
+      require(string_value(p,"coupling")=="nested" && s.layer_pressure &&
+              s.layer_frequency_hz>0. && !s.layer_hybrid && s.pdf.empty() && !yyjson_obj_get(root,"spray"),
+              "nested coupling needs pure AMR pressure, resolve_frequency_hz and gas only without PDF");
+      s.layer_nested=true;
     }
     p=nullptr; // Shared transport applies to either solver on this mesh.
   }
@@ -752,6 +758,7 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
       require(yyjson_is_bool(moment),"thermal_moment must be boolean");
       h.thermal_moment=yyjson_get_bool(moment);
     }
+    require(!s.layer_nested || !h.thermal_moment,"nested pressure needs a single temperature");
     const auto block=count(amr,"block_cells");
     require(block>=4 && block<=INT32_MAX,"invalid AMReX block size");
     if(auto* liquid=yyjson_obj_get(root,"spray"); liquid && yyjson_obj_get(liquid,"block_cells"))

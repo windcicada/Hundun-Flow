@@ -78,6 +78,7 @@ struct GasOrifice {
 struct GasMeshPlan {
   bool kapila{},thermal_moment{};
   bool pressure{};  // CPU composite GKC, with MUSCL traces
+  bool nested{};    // inner face corrections require a full stage check
   bool hybrid{};    // blend whole interior fluxes, including pressure work
   // Layout: conserved gas, optional internal-energy moment, samples, roots.
   int sample_begin(int width) const {return width+int(thermal_moment);}
