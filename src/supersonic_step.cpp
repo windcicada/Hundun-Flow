@@ -140,6 +140,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     for(unsigned d=0;d<3;++d) if(sizes[d]>1 && grid.boundary[d]!=GasBoundary::periodic)
       valid=kGrid;
   }
+  bool open_acoustic=false;
   if(control.acoustic) {
     if(!control.all_speed || control.scheme!=GasScheme::muscl || control.limiter_length ||
        area.data || grid.widths.data || grid.columns.data || grid.solids.size ||
@@ -157,6 +158,7 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
     }
     // Intersecting planes would require a joint corner solve.
     if(inlet>=0 && outlet>=0 && inlet/2!=outlet/2) valid=kGrid;
+    open_acoustic=inlet>=0 || outlet>=0;
   }
   if(control.limiter_length!=0. && (control.scheme!=GasScheme::muscl ||
      !(control.limiter_length>0.) || !std::isfinite(control.limiter_length))) valid=kGrid;
@@ -559,6 +561,13 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       // state yet, even if the last rank rejects this second half-step.
       const auto status=react(current,trial_.data());
       if(!status) return status;
+    }
+    if(accepted && open_acoustic) {
+      const auto status=acoustic_endpoint(gas,grid,current,slot(scratch),slot(scratch+1),dt,report);
+      if(status.code==StatusCode::rejected_step) {
+        ++report.rejected_open_end;
+        accepted=false;
+      } else if(!status) return status;
     }
     if (accepted) {
       if(control.acoustic) {

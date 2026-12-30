@@ -253,15 +253,64 @@ def rollback(opt):
                         float(force["inward"]), rel_tol=2.e-12, abs_tol=1.e-12)
 
 
+def ignition_case():
+    # Deliberately long cells isolate the chemistry-induced change in
+    # outlet admissibility at a small acoustic CFL.
+    initial = dict(pressure_pa=101325., temperature_k=1100., velocity_m_s=[0., 0., 0.],
+                   mass_fractions=dict(H2=.028522387527567396, O2=.22635400697100735,
+                                       N2=.7451236055014252))
+    end = dict(type="pressure_outlet", response="isentropic", pressure_pa=63000.,
+               state=dict(initial, pressure_pa=63000.))
+    return dict(solver="all_speed", time_integrator="acoustic", units="SI",
+                mechanism=dict(file="gas.yaml", phase="ohmech"), closure="N2",
+                cells=[8, 1, 1], length_m=[8., .01, .01], scheme="muscl", cfl=.4,
+                initial=initial, regions=[], boundaries={"x-": dict(type="slip"), "x+": end},
+                chemistry=dict(model="constant_volume"))
+
+
+def check_ignition(a, b, trace):
+    assert "opening_retries predict=0 correct=0 endpoint=1" in trace
+    for folder, n in ((a, 1), (b, 0)):
+        with (folder / "pressure.csv").open(newline="") as f:
+            row, = csv.DictReader(f)
+        assert int(row["halvings"]) == n and float(row["dt_s"]) == 55.e-6
+        assert float(row["eos_relative"]) <= 2.e-12
+    # Rank files also contain attempt counts. Compare physical fields
+    # and accepted increments instead of requiring identical counters.
+    for name in ("Visit/s1r0.vtk", "Visit/s1r1.vtk", "ports.csv", "port_exchange.csv",
+                 "chemistry.csv", "balance.csv", "species_step.csv"):
+        assert (a / name).read_bytes() == (b / name).read_bytes(), name
+
+
+def ignition(opt):
+    case = opt.work / "duct"
+    case.mkdir()
+    (case / "supersonic.json").write_text(json.dumps(ignition_case()))
+    (case / "gas.yaml").write_bytes(opt.reacting_port.read_bytes())
+    for name, dt in (("retry", "0.00011"), ("direct", "0.000055")):
+        cmd = [opt.launcher, "-n", "2", str(opt.exe), "run", "duct", "--output", name,
+               "--steps", "1", "--max-dt", dt, "--trace-stages", "--monitor-interval", "1",
+               "--output-interval", "1", "--restart-interval", "1", "--diagnostics-interval", "1"]
+        with (opt.work / (name + ".log")).open("w") as log:
+            subprocess.run(cmd, cwd=opt.work, stdout=log, stderr=subprocess.STDOUT,
+                           timeout=90, check=True)
+    check_ignition(opt.work / "retry", opt.work / "direct", (opt.work / "retry.log").read_text())
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("exe", type=lambda p: Path(p).resolve())
     cli.add_argument("work", type=lambda p: Path(p).resolve())
     cli.add_argument("--reference", type=lambda p: Path(p).resolve())
-    cli.add_argument("--air", type=Path, required=True, help="constant cp air, molecular weight 28.96546")
+    mode = cli.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--reacting-port", type=Path, help="10-species h2o2.yaml with phase ohmech")
+    mode.add_argument("--air", type=Path, help="constant cp air, molecular weight 28.96546")
     cli.add_argument("--launcher", default="mpiexec")
     opts = cli.parse_args()
     opts.work.mkdir(exist_ok=False)
+    if opts.reacting_port:
+        ignition(opts)
+        raise SystemExit(0)
     (opts.work / "air.d").write_bytes(opts.air.read_bytes())
     alternating(opts)
     acceleration(opts)

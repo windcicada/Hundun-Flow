@@ -335,6 +335,9 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
                    step.pressure_updates,step.pressure_iterations,step.pressure_error);
       std::fprintf(stdout,"GAS acoustic transport_cfl=%.17g rejected_transport_cfl=%.17g\n",
                    step.transport_cfl,step.rejected_transport_cfl);
+      if(step.rejected_open_predict || step.rejected_open_correct || step.rejected_open_end)
+        std::fprintf(stdout,"GAS opening_retries predict=%u correct=%u endpoint=%u\n",
+                     step.rejected_open_predict,step.rejected_open_correct,step.rejected_open_end);
     }
     if(trace && !run.rank)
       std::fprintf(stdout,"GAS step=%llu t=%.17g dt=%.17g cfl=%.9g retries=%u\n",

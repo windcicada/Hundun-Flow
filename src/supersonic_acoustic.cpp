@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_step.hpp"
+#include "bc_characteristic_detail.hpp"
 #include "discrete_hybrid_detail.hpp"
 #include "thermo_remap_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
@@ -623,6 +624,49 @@ Status detail::acoustic_rate(const SupersonicGas& gas,const GasGrid& grid,const 
   });
 }
 
+// The caller has already validated all openings at the committed state.
+// A tentative pressure, velocity or chemical increment may still drive a
+// physical port outside its subsonic domain. Never mask plan or MPI errors.
+static Status trial_opening(Status s) noexcept {
+  constexpr auto port=detail::point::kPort;
+  if(s.code==port.code && s.detail==port.detail)
+    return {StatusCode::rejected_step,port.detail};
+  return s;
+}
+
+// Re-evaluate the next admissible boundary trace without depositing flux.
+// The last reaction can change both the incident pressure and sound speed
+// while keeping the cell velocity (and its transport CFL) unchanged.
+Status GasStepper::acoustic_endpoint(const SupersonicGas& gas,const GasGrid& grid,
+    const GasConserved* state,Span<double> y,Span<double> flux,double dt,GasStepReport& report) {
+  double donor{},wave{};
+  auto status=openings(grid,[&](std::size_t i,unsigned s,unsigned d,int sign) {
+    GasRecovery q;
+    q.primitive.fractions=y;
+    auto recovered=gas.recover(state[i],q);
+    if(!recovered) return recovered;
+    const auto cell=gas_face(state[i],q);
+    detail::GasOpening face;
+    face.flux.species=flux;
+    const auto result=detail::gas_opening(gas,grid.ports[s],d,sign,cell,cell.velocity,0.,face);
+    if(result) {
+      donor=std::max(donor,dt*detail::gas_rate(grid.cells,grid.spacing,face.donor,0.));
+      wave=std::max(wave,dt*detail::gas_rate(grid.cells,grid.spacing,cell.velocity,cell.sound_speed));
+    }
+    return result;
+  });
+  if(!status) return trial_opening(status);
+  if(grid.exchange) status=grid.exchange->maximum(donor,wave);
+  if(!status) return status;
+  report.peak_cfl=std::max(report.peak_cfl,wave);
+  report.transport_cfl=std::max(report.transport_cfl,donor);
+  if(!detail::PressureWindow::transport_ok(donor)) {
+    report.rejected_transport_cfl=std::max(report.rejected_transport_cfl,donor);
+    return {StatusCode::rejected_step,854U};
+  }
+  return {};
+}
+
 // One trial at the caller's dt. The enclosing split step owns retries and
 // commits only after any second chemical half-step has also succeeded.
 Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,
@@ -661,8 +705,16 @@ Status GasStepper::acoustic(const SupersonicGas& gas,const GasGrid& grid,
     job.next=remap_.data()+count;
     job.heat=job.next+n;
   }
+  const auto before=report.pressure_updates;
   if(job.solve(resolved)) return {};
-  if(!job.status) return job.status;
+  if(!job.status) {
+    const auto status=trial_opening(job.status);
+    if(status.code==StatusCode::rejected_step && status.detail==detail::point::kPort.detail) {
+      if(report.pressure_updates==before) ++report.rejected_open_predict;
+      else ++report.rejected_open_correct;
+    }
+    return status;
+  }
   return {StatusCode::rejected_step,854U};
 }
 }  // namespace hundun

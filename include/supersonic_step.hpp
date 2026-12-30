@@ -35,7 +35,7 @@ struct GasPort {
   GasWallLaw wall_law{GasWallLaw::resolved};
   unsigned sample_cell{1};   // counted inward, starting at the first fluid centre
   Span<const GasDrive> drive{};  // immutable data in physical time
-  bool isentropic{};  // finite wave at an outgoing characteristic port
+  bool isentropic{};  // finite characteristic wave or fixed static pressure trace
   std::size_t patch_id{}; // 0 is the parent, otherwise one-based in input order
   double mass_flux_kg_m2_s{}; // positive into the domain, at prescribed static T and Y
 };
@@ -216,6 +216,8 @@ struct GasStepReport {
   std::vector<double> production; // accepted, integrated independent species in kg
   double vapor_mass_kg{}; // contribution actually deposited this step, local to this rank
   unsigned rejected_first{}, rejected_second{};
+  // Opening trials only. An inadmissible step start is a hard failure.
+  unsigned rejected_open_predict{}, rejected_open_correct{}, rejected_open_end{};
   std::size_t shared_faces{}, shared_downgrades{};
   double thermo_seconds{}, reconstruction_seconds{}, flux_seconds{}, update_seconds{};
 };
@@ -238,6 +240,8 @@ class GasStepper {
  private:
   Status acoustic(const SupersonicGas&,const GasGrid&,Span<const GasConserved>,
                   double dt,double wave,bool resolved,GasStepReport&);
+  Status acoustic_endpoint(const SupersonicGas&,const GasGrid&,const GasConserved*,
+                           Span<double>,Span<double>,double,GasStepReport&);
   std::vector<Real3> predictor_;
   std::vector<double> remap_; // C with halos, candidate C and trial material images
   std::vector<double> outlet_;  // latest normal iterate on the pressure plane
