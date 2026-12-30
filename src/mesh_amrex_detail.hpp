@@ -139,7 +139,7 @@ struct CutPlate {
 struct LevelProjection {
   enum Cell { pressure, rho, sound, velocity, eos=velocity+3, temperature, gamma,
               acceleration, direction=acceleration+3, count };
-  enum Row { storage, rhs, increment, residual, image, entries };
+  enum Row { storage, rhs, increment, residual, image, trial_sound, entries };
   enum Face { traction, speed, tau, slots };
   ax::MultiFab field,rows,parents,first,base,face[3];
   void define(const ax::BoxArray&,const ax::DistributionMapping&,int);

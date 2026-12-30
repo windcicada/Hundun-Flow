@@ -13,6 +13,26 @@ using P=LevelProjection;
 using Index=ax::IntVect;
 constexpr Status rejected{StatusCode::rejected_step,896U};
 
+// Only leaf trials that survive unchanged until the next pressure sweep
+// can reuse the EOS. Hybrid relaxation and material prediction can edit U.
+bool retain_trial(const GasCase& input) {
+  return !input.amr.hybrid && !input.amr.thermal_moment;
+}
+
+void record_thermo(ax::Array4<double> a,ax::Array4<const double> data,Index i,
+                   const GasRecovery& q,std::size_t ns) {
+  a(i,P::eos)=q.primitive.pressure_pa;
+  a(i,P::gamma)=q.gamma;
+  a(i,P::temperature)=q.primitive.temperature_k;
+  // A recovered composition can differ after thermal closure.
+  // Decode these rare states again, including their composition.
+  for(std::size_t k=0;k<ns;++k)
+    if(q.primitive.fractions.data[k]!=data(i,5+int(k))/data(i,0)) {
+      a(i,P::temperature)=0.;
+      break;
+    }
+}
+
 // Outward divergence with a minus sign. The physical face flux already
 // contains the pressure work. Its integral uses the actual fine area.
 double rate_at(const ax::Geometry& g,const ax::Array4<const double>* f,Index i,int k) {
@@ -77,10 +97,20 @@ bool GasHierarchy::pressure_state(bool initial,double h,double impulse_dt) {
           a(i,P::rho)=0.;
           continue;
         }
-        GasRecovery q{};
-        if(ns) q.primitive.fractions={scratch.data()+ns,ns};
-        if(!input.gas.recover(cell(data,i,{scratch.data(),ns},input.amr.thermal_moment),q)) {failed=1;break;}
-        if(initial || (l<finestLevel() && !active(i))) a(i,P::pressure)=q.primitive.pressure_pa;
+        double sound;
+        if(!initial && retain_trial(input) && (l==finestLevel() || active(i))) {
+          sound=row(i,P::trial_sound);
+        } else {
+          GasRecovery q{};
+          if(ns) q.primitive.fractions={scratch.data()+ns,ns};
+          if(!input.gas.recover(cell(data,i,{scratch.data(),ns},input.amr.thermal_moment),q)) {
+            failed=1;
+            break;
+          }
+          if(initial || (l<finestLevel() && !active(i))) a(i,P::pressure)=q.primitive.pressure_pa;
+          sound=q.sound_speed;
+          record_thermo(a,data,i,q,ns);
+        }
         // The last conservative trial already contains the old pressure
         // impulse. Remove it with the density used for that acceleration,
         // before changing rho or exchanging the provisional velocity.
@@ -91,18 +121,8 @@ bool GasHierarchy::pressure_state(bool initial,double h,double impulse_dt) {
           a(i,P::velocity+d)=momentum/data(i,0);
         }
         a(i,P::rho)=data(i,0);
-        a(i,P::sound)=q.sound_speed;
-        row(i,P::storage)=volume/(data(i,0)*q.sound_speed*q.sound_speed);
-        a(i,P::eos)=q.primitive.pressure_pa;
-        a(i,P::gamma)=q.gamma;
-        a(i,P::temperature)=q.primitive.temperature_k;
-        // A recovered composition can differ after thermal closure.
-        // Decode these rare states again, including their composition.
-        for(std::size_t k=0;k<ns;++k)
-          if(q.primitive.fractions.data[k]!=data(i,5+int(k))/data(i,0)) {
-            a(i,P::temperature)=0.;
-            break;
-          }
+        a(i,P::sound)=sound;
+        row(i,P::storage)=volume/(data(i,0)*sound*sound);
       }
     }
   }
@@ -218,7 +238,8 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt,double impulse_dt) {
     const auto& g=Geom(l);
     const double volume=g.CellSize(0)*g.CellSize(1)*g.CellSize(2);
     for(ax::MFIter m(p.base);m.isValid();++m) {
-      const auto base=p.base.const_array(m),a=p.field.const_array(m);
+      const auto base=p.base.const_array(m);
+      const auto a=p.field.array(m);
       const auto r=p.rows.array(m),u=level.stage(1).array(m);
       const auto old=input.amr.hybrid?level.stage(2).array(m):ax::Array4<double>{};
       const auto active=l<finestLevel()?leaf.const_array(m):ax::Array4<const int>{};
@@ -299,6 +320,11 @@ bool GasHierarchy::pressure_trial(unsigned s,double dt,double impulse_dt) {
             const double gap=v-(a(i,P::velocity+d)+impulse_dt*a(i,P::acceleration+d));
             forecast+=gap*gap;
           }
+        }
+        if(retain_trial(input)) {
+          // Keep the old sound speed and density for this frozen Schur solve.
+          r(i,P::trial_sound)=q.sound_speed;
+          record_thermo(a,u,i,q,ns);
         }
         const double defect=q.primitive.pressure_pa-pressure;
         // An open boundary can add impedance to the operator, not to the EOS defect.
