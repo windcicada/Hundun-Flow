@@ -114,6 +114,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   std::uint64_t evaluations{};
   bool ready{};
   bool first_rate{};
+  double initial_temperature{};
   EndpointTable endpoints;
   std::uint64_t hits{};
 
@@ -133,7 +134,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
 
   // Extend the RHS to signed Newton probes without changing the ODE vector.
   // Accepted endpoints must satisfy separate mass and element checks below.
-  bool recover(const double* y) {
+  bool recover(const double* y,double hint=0.) {
     point::FractionSum norm{};
     for(std::size_t k=0;k<neq();++k) {
       if(!std::isfinite(y[k])) return false;
@@ -143,13 +144,13 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     if(!(sum>0. && std::isfinite(sum))) return false;
     for(std::size_t k=0;k<partial.size();++k)
       partial[k]=point.density*(std::max(y[k],0.)/sum);
-    return bool(gas->recover(point,sample));
+    return bool(gas->recover(point,sample,hint));
   }
 
-  bool rates(const double* y, double* dy) {
+  bool rates(const double* y,double* dy,double hint=0.) {
     ++evaluations;
     const auto& q=sample.primitive;
-    return recover(y) && model.production(q.pressure_pa,q.temperature_k,
+    return recover(y,hint) && model.production(q.pressure_pa,q.temperature_k,
                                           {fractions.data(),fractions.size()},dy);
   }
 
@@ -158,7 +159,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     const bool hit=first_rate && t==0. && std::equal(initial.begin(),initial.end(),y);
     first_rate=false;
     if(hit) std::copy(source.begin(),source.end(),dy);
-    else if(!rates(y,dy))
+    else if(!rates(y,dy,initial_temperature))
       throw std::runtime_error("constant-volume RHS outside the gas domain");
     for(std::size_t k=0;k<neq();++k) dy[k]/=point.density;
   }
@@ -215,6 +216,9 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
       if(window && window->fetch(in,kinetic,source)) {
         ++hits;
       } else {
+        // Every Newton probe uses the same interval seed. Keep the
+        // original thermal bracket and residual test on the new mixture.
+        initial_temperature=sample.primitive.temperature_k;
         first_rate=true;
         if(ready) solver->reinitialize(0.,*this);
         else { solver->initialize(0.,*this); ready=true; }
