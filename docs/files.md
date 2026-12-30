@@ -759,10 +759,10 @@
 | [`src/mesh_amrex_source.cpp`](../src/mesh_amrex_source.cpp) | 只在各层有效叶格执行定容反应半步，按已接受步的求值量分配最细层化学批次。 | `GasHierarchy::chemistry`、`assign_reactors`、`remap_reactors` |
 | [`src/mesh_amrex_adapt.cpp`](../src/mesh_amrex_adapt.cpp) | 全层接受后按物理量标记，检查粗化压差并迁移细格。 | `GasHierarchy::adapt` |
 | [`src/mesh_amrex_stencil.cpp`](../src/mesh_amrex_stencil.cpp) | TENO5 同级模板、横向面平均及实际降阶面统计。 | `GasHierarchy::high_flux`、`stencil_rows` |
-| [`src/mesh_amrex_transport.cpp`](../src/mesh_amrex_transport.cpp) | 重建缺少同级邻格的斜率，按局部间距计算扩散上限、涡黏度与实壁积分。 | `GasHierarchy::prolong`、`transport_rate`、`transport_rows` |
+| [`src/mesh_amrex_transport.cpp`](../src/mesh_amrex_transport.cpp) | 重建缺少同级邻格的斜率，同层邻格按本轮状态解码，按局部间距计算扩散上限、涡黏度与实壁积分。 | `GasHierarchy::prolong`、`transport_rate`、`transport_rows` |
 | [`src/mesh_amrex_projection.cpp`](../src/mesh_amrex_projection.cpp) | 同步叶格的粗细子面压力响应、体积行与真残差。 | [`pressure_faces`](../src/mesh_amrex_projection.cpp#L312)、[`pressure_solve`](../src/mesh_amrex_projection.cpp#L431) |
-| [`src/mesh_amrex_pressure.cpp`](../src/mesh_amrex_pressure.cpp) | 守恒压力级的状态、固定基态试算与通量接受。 | [`pressure_trial`](../src/mesh_amrex_pressure.cpp#L228)、[`pressure_transport`](../src/mesh_amrex_pressure.cpp#L406) |
-| [`src/mesh_amrex_correct.cpp`](../src/mesh_amrex_correct.cpp) | 保存完整面评估的供体和面压、法速。以有向通量差作内校正。 | [`store_faces`](../src/mesh_amrex_correct.cpp#L18)、[`correct_faces`](../src/mesh_amrex_correct.cpp#L33) |
+| [`src/mesh_amrex_pressure.cpp`](../src/mesh_amrex_pressure.cpp) | 守恒压力级的状态、固定基态试算与通量接受。 | [`pressure_trial`](../src/mesh_amrex_pressure.cpp#L230)、[`pressure_transport`](../src/mesh_amrex_pressure.cpp#L408) |
+| [`src/mesh_amrex_correct.cpp`](../src/mesh_amrex_correct.cpp) | 保存完整面评估的供体和面压、法速。以有向通量差作内校正。 | [`store_faces`](../src/mesh_amrex_correct.cpp#L18)、[`correct_faces`](../src/mesh_amrex_correct.cpp#L49) |
 | [`src/mesh_amrex_transfer.cpp`](../src/mesh_amrex_transfer.cpp) | 同阶段虚格、复合域掩码、反应及分股逐阶段面通量共用、普通通量寄存器与覆盖区守恒平均。 | `GasHierarchy::synchronize` |
 | [`src/io_amrex_restart.cpp`](../src/io_amrex_restart.cpp) | 多层已接受状态、映射及收支分片读写。 | `GasHierarchy::restore` |
 | [`src/mesh_amrex_pdf.cpp`](../src/mesh_amrex_pdf.cpp) | 每步配对随机数、样本可实现性与面通量。 | `GasHierarchy::pdf_draw` |

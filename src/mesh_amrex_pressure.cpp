@@ -76,7 +76,7 @@ void material_guess(GasLevel& level,int width,const ax::iMultiFab* mask) {
 
 // The pressure unknown is independent of the temporary EOS value until
 // convergence. Hold both at the same stage as velocity and material.
-bool GasHierarchy::pressure_state(bool initial,double h,double impulse_dt) {
+bool GasHierarchy::pressure_state(bool initial,double h,double impulse_dt,bool predict) {
   int failed{};
   const auto ns=std::size_t(width-5);
   for(int l=0;l<=finestLevel();++l) {
@@ -128,7 +128,9 @@ bool GasHierarchy::pressure_state(bool initial,double h,double impulse_dt) {
   }
   ax::ParallelDescriptor::ReduceIntMax(failed);
   if(failed) return false;
-  pressure_halo(P::pressure,P::acceleration);
+  // Inner passes do not decode any neighbouring gas. The independent
+  // pressure, density, sound speed and provisional velocity are enough.
+  pressure_halo(P::pressure,predict?P::eos:P::acceleration);
   opening_wave=opening_gap=0.;
   if(!pressure_faces(h,initial?PressurePass::first:PressurePass::repeat)) return false;
   // For this collocated mesh subtract the interpolated cell acceleration
@@ -440,7 +442,7 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
         for(int l=0;l<=finestLevel();++l) material_guess(levels[l],width,l<finestLevel()?&leaf:nullptr);
       if(!predict) for(int l=0;l<=finestLevel();++l) fill(l,1,clock.time_s);
       const double impulse_dt=!initial && input.pressure_window().staged_waves()?h:0.;
-      if(!pressure_state(initial,h,impulse_dt)) return rejected;
+      if(!pressure_state(initial,h,impulse_dt,predict)) return rejected;
       initial=false;
       if(predict) {
         if(!correct_faces(dt,diffusion)) return rejected;

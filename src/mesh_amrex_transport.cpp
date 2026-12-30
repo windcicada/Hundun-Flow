@@ -175,6 +175,9 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
   bool compact=cached && input.control.scheme==GasScheme::muscl && !input.amr.kapila &&
                !multi_material && bounds.empty() && !input.amr.orifice.last;
   for(const auto& port:grid.ports) if(port.wall_law!=GasWallLaw::resolved) compact=false;
+  // A compact stencil reaches the second layer on axis only.
+  const bool extended=compact && input.amr.nested && halo>=2;
+  const auto outer=extended?levels[lev].work[1].const_array(m):ax::Array4<const double>{};
   gradient_cells.clear();
   const bool virtual_cells=input.amr.thermal_moment && lev && levels[lev].support.isDefined();
   const auto support=virtual_cells?levels[lev].support.const_array(m):ax::Array4<const int>{};
@@ -198,16 +201,19 @@ bool GasHierarchy::decode(int lev,unsigned s,const ax::MFIter& m,MeshBlock& view
       }
       continue;
     }
-    // The pressure trace uses constant parent images. Interpolated fine
-    // ghosts instead need their own gas EOS, as does the far stencil.
-    if(cached && near.contains(it()) && (!lev || same(it())) && cache(it(),P::temperature)>0.) {
+    // Only direct copies of an unchanged gas may use the donor EOS.
+    // Interpolation and composition repair require the original inversion.
+    const bool local=cached && near.contains(it());
+    const auto& from=local?cache:outer;
+    const int eos=local?int(P::eos):0;
+    if((local || extended) && (!lev || same(it())) && from(it(),eos+1)>0.) {
       const auto j=it();
       const double rho=data(j,0);
       auto* y=ns?fractions.data()+ns*i:nullptr;
       for(std::size_t k=0;k<ns;++k) y[k]=data(j,5+int(k))/rho;
-      traces[i]={rho,cache(j,P::eos),cache(j,P::temperature),
+      traces[i]={rho,from(j,eos),from(j,eos+1),
                  {data(j,1)/rho,data(j,2)/rho,data(j,3)/rho},
-                 data(j,4),cache(j,P::sound),cache(j,P::gamma),{y,ns}};
+                 data(j,4),from(j,local?int(P::sound):3),from(j,eos+2),{y,ns}};
       continue;
     }
     GasRecovery q{};

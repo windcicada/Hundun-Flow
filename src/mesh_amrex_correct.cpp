@@ -17,6 +17,22 @@ using Index=ax::IntVect;
 // density, velocity, total energy density and independent mass fractions.
 void GasHierarchy::store_faces(int l) {
   auto& p=levels[l].projection;
+  // MUSCL needs a second axial neighbour. Only the full pass needs
+  // these four EOS values. Leave the Krylov halos one cell wide.
+  // Work[1] is unused during the nested single-temperature projection.
+  if(input.control.scheme==GasScheme::muscl && halo>=2) {
+    const auto start=MPI_Wtime();
+    auto& outer=levels[l].work[1];
+    static_assert(P::temperature==P::eos+1 && P::gamma==P::eos+2);
+    ax::MultiFab::Copy(outer,p.field,P::eos,0,3,0);
+    ax::MultiFab::Copy(outer,p.field,P::sound,3,1,0);
+    // Reset the temperature flag on all ghosts before filling just
+    // this rank's axial neighbours. Remote copies use the normal EOS.
+    outer.setBndry(0.,1,1);
+    const auto& local=outer.getFB(outer.nGrowVect(),Geom(l).periodicity(),true);
+    outer.FB_local_copy_cpu(local,0,4);
+    communication+=MPI_Wtime()-start;
+  }
   for(int d=0;d<3;++d) if(Geom(l).Domain().length(d)>1) {
     auto& old=p.previous[d];
     const auto& face=p.face[d];

@@ -301,7 +301,7 @@ class GasHierarchy final : public ax::AmrCore {
   bool restrict_thermal(unsigned,bool final_samples);
   std::vector<StreamState> streams;
   bool pressure_transport(double,int,double&);
-  bool pressure_state(bool,double,double);
+  bool pressure_state(bool initial,double h,double impulse_dt,bool predict);
   void store_faces(int);
   bool correct_faces(double dt,double diffusion);
   enum class PressurePass { estimate, endpoint, first, repeat, product };
