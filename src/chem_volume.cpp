@@ -191,29 +191,36 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     initial[ns]=1.-sum;
     evaluations=0;
     first_rate=false;
-    if(!rates(initial.data(),source.data())) return false;
-    // rho, momentum and total energy are fixed in this autonomous substep.
-    // Check every mass source, including closure, before dividing by rho.
-    // A signed Newton extension is never a certificate of stationarity.
-    if(std::all_of(source.begin(),source.end(),[](double v){return v==0.;}) &&
-       std::all_of(initial.begin(),initial.end(),[](double v){return v>=0.;})) {
-      if(&in!=&out) std::copy_n(in.species_density.data,ns,storage.data);
-      if(first) {
-        ++stats.active;
-        ++stats.stationary;
-      }
-      stats.evaluations+=evaluations;
-      return true;
-    }
-    // Sample the current half-step before CVODE reuses the source buffer.
-    double fraction=1.;
-    if(mixing>0. && !reacting_fraction(site,sample.primitive,source.data(),mixing,fraction))
-      return false;
     const double kinetic=point::kinetic_energy(sample.primitive.velocity);
-    if(endpoints.fetch(in,kinetic,source)) {
+    PasrGas material{};
+    double fraction=1.;
+    const bool saved=window && mixing>0. && window->fetch(in,kinetic,source,material);
+    if(saved) {
+      // Rebuild the mixing time even when the gas and the interval match.
+      if(!reacting_fraction(site,material,mixing,fraction)) return false;
+    } else {
+      if(!rates(initial.data(),source.data())) return false;
+      // rho, momentum and total energy are fixed in this autonomous substep.
+      // Check every mass source, including closure, before dividing by rho.
+      // A signed Newton extension is never a certificate of stationarity.
+      if(std::all_of(source.begin(),source.end(),[](double v){return v==0.;}) &&
+         std::all_of(initial.begin(),initial.end(),[](double v){return v>=0.;})) {
+        if(&in!=&out) std::copy_n(in.species_density.data,ns,storage.data);
+        if(first) {
+          ++stats.active;
+          ++stats.stationary;
+        }
+        stats.evaluations+=evaluations;
+        return true;
+      }
+      // Sample the current half-step before CVODE reuses the source buffer.
+      if(mixing>0. && !reacting_fraction(site,sample.primitive,source.data(),mixing,
+                                        fraction,&material)) return false;
+    }
+    if(saved || endpoints.fetch(in,kinetic,source)) {
       ++hits;
     } else {
-      if(window && window->fetch(in,kinetic,source)) {
+      if(window && mixing==0. && window->fetch(in,kinetic,source,material)) {
         ++hits;
       } else {
         // Every Newton probe uses the same interval seed. Keep the
@@ -224,7 +231,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
         else { solver->initialize(0.,*this); ready=true; }
         solver->integrate(dt);
         for(std::size_t k=0;k<neq();++k) source[k]=solver->solution(k);
-        if(window) window->insert(in,kinetic,source);
+        if(window) window->insert(in,kinetic,source,material);
       }
       endpoints.insert(in,kinetic,source);
     }
@@ -323,7 +330,8 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
   std::array<FieldReaction,esf::maximum_fields> group;
   try {
     reactor_->hits=0;
-    if(window) window->bind(gas,reactor_->model,reactor_->controls,interval,reactor_->partial.size());
+    if(window) window->bind(gas,reactor_->model,reactor_->controls,interval,
+                            reactor_->partial.size(),pasr()?grid.transport:nullptr);
     reactor_->endpoints.begin(reactor_->partial.size());
     for(std::size_t begin=0;begin<count;begin+=fields) {
       // The packed input can alias the output. Choose donors before solving.

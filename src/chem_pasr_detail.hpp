@@ -10,11 +10,28 @@
 
 namespace hundun::detail {
 
+// Only these two quantities belong to the starting gas state. The
+// reacting fraction also depends on the receiving cell and its LES field.
+struct PasrGas {
+  double diffusion{},chemical_s{};
+};
+
+inline bool reacting_fraction(const ReactionSite& cell,const PasrGas& gas,
+                              double coefficient,double& fraction) noexcept {
+  if(!cell.transport || !(cell.volume>0.) || !(cell.density>0.)) return false;
+  const auto result=combustion::evaluate_pasr_reacting_fraction(
+    {std::cbrt(cell.volume),gas.diffusion,cell.eddy/cell.density,
+     cell.transport->turbulence.turbulent_schmidt,coefficient},gas.chemical_s);
+  fraction=result.kappa;
+  return result.status==combustion::PasrReactingFractionStatus::success;
+}
+
 // The source, transport and fractions have the same species order, with
 // the closure last. Only the independent fractions are stored in the gas.
 // Consume the diffusion view before any other property query can reuse it.
 inline bool reacting_fraction(const ReactionSite& cell,const GasPrimitive& q,
-                              const double* rates,double coefficient,double& fraction) noexcept {
+                              const double* rates,double coefficient,double& fraction,
+                              PasrGas* saved=nullptr) noexcept {
   fraction=0.;
   if(!cell.transport || !(cell.volume>0.) || !(cell.density>0.)) return false;
   const auto& tr=*cell.transport;
@@ -45,11 +62,9 @@ inline bool reacting_fraction(const ReactionSite& cell,const GasPrimitive& q,
   if(std::abs(sum-1.)>2.e-12 || std::abs(balance)>1.e-12+1.e-10*scale) return false;
   if(!coefficients) diffusion=molecular.viscosity/(cell.density*(*tr.molecular_schmidt));
   if(consumption==0.) return scale==0.;
-  const auto result=combustion::evaluate_pasr_reacting_fraction(
-    {std::cbrt(cell.volume),diffusion,cell.eddy/cell.density,
-     tr.turbulence.turbulent_schmidt,coefficient},consumed/consumption);
-  fraction=result.kappa;
-  return result.status==combustion::PasrReactingFractionStatus::success;
+  const PasrGas gas{diffusion,consumed/consumption};
+  if(saved) *saved=gas;
+  return reacting_fraction(cell,gas,coefficient,fraction);
 }
 
 }  // namespace hundun::detail
