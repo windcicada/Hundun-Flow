@@ -380,7 +380,10 @@ bool GasHierarchy::pressure_faces(double h,PressurePass pass) {
 // A volume row has units of m^3. Only the frozen, symmetric part is
 // inverted here. Upwinding, EOS and all other couplings stay in the
 // reconstructed nonlinear trial, including the pressure work.
-void GasHierarchy::pressure_action(double h) {
+// Form the local dot product in leaf order as each row is completed.
+// Verification still reapplies the full operator to the final increment.
+double GasHierarchy::pressure_action(double h,bool verify) {
+  double sum{};
   pressure_halo(P::direction,1);
   pressure_faces(h,PressurePass::product);
   for(int l=0;l<=finestLevel();++l) {
@@ -401,15 +404,29 @@ void GasHierarchy::pressure_action(double h) {
           const auto e=Index::TheDimensionVector(d);
           value+=v.area(d)*(f[d](i+e,P::traction)-f[d](i,P::traction));
         }
-        r(i,P::image)=value;
+        if(verify) {
+          if(!(a(i,P::pressure)>0.)) sum=std::numeric_limits<double>::infinity();
+          const double x=r(i,P::rhs)-value;
+          sum+=x*x/r(i,P::storage);
+        } else {
+          r(i,P::image)=value;
+          sum+=a(i,P::direction)*value;
+        }
       }
     }
   }
+  return sum;
 }
 
 bool GasHierarchy::pressure_solve(double h) {
   // Storage scaling removes volume and bulk modulus jumps from the CG
   // norm. The only all-rank data are scalar products and convergence.
+  const auto global=[&](double sum) {
+    const auto t=MPI_Wtime();
+    ax::ParallelDescriptor::ReduceRealSum(sum);
+    reduction(t);
+    return sum;
+  };
   const auto reduce=[&](auto&& op) {
     double sum{};
     for(int l=0;l<=finestLevel();++l) {
@@ -421,10 +438,7 @@ bool GasHierarchy::pressure_solve(double h) {
           if((l==finestLevel() || wet(it())) && a(it(),P::rho)) sum+=op(a,r,it());
       }
     }
-    const auto t=MPI_Wtime();
-    ax::ParallelDescriptor::ReduceRealSum(sum);
-    reduction(t);
-    return sum;
+    return global(sum);
   };
   double rr=reduce([](auto a,auto r,Index i) {
     r(i,P::increment)=0.;
@@ -436,10 +450,7 @@ bool GasHierarchy::pressure_solve(double h) {
   const double start=rr;
   for(unsigned iter=0;iter<512;++iter) {
     ++run.step.pressure_iterations;
-    pressure_action(h);
-    const double den=reduce([](auto a,auto r,Index i) {
-      return a(i,P::direction)*r(i,P::image);
-    });
+    const double den=global(pressure_action(h,false));
     if(!(den>0.) || !std::isfinite(den)) return false;
     const double alpha=rr/den;
     const double next=reduce([&](auto a,auto r,Index i) {
@@ -469,12 +480,7 @@ bool GasHierarchy::pressure_solve(double h) {
       }
     }
     if(done) {
-      pressure_action(h);
-      const double actual=reduce([](auto a,auto r,Index i) {
-        if(!(a(i,P::pressure)>0.)) return std::numeric_limits<double>::infinity();
-        const double x=r(i,P::rhs)-r(i,P::image);
-        return x*x/r(i,P::storage);
-      });
+      const double actual=global(pressure_action(h,true));
       return check_pressure(run.step.linear,actual,start);
     }
     rr=next;

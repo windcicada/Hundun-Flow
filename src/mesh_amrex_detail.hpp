@@ -307,7 +307,7 @@ class GasHierarchy final : public ax::AmrCore {
   void pressure_guess(double);
   bool pressure_trial(unsigned,double,double);
   void pressure_halo(int,int);
-  void pressure_action(double);
+  double pressure_action(double,bool verify);
   void pressure_base(unsigned,double);
   void match_fluxes();
   // True wave and residual transport remain separate at every stage.
