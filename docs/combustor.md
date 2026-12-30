@@ -488,6 +488,10 @@ CPU 版启用 AMReX 后可在原生 `supersonic.json` 中选择 `"solver":"press
 
 CPU 层级的反应器批次可在最细层重新分配，流场归属保持不变。若两种归属不同，检查点的 `manifest` 末尾另存 `CV_OWNERS1` 和各块的反应进程。同进程数恢复时还原化学批次归属及其累计顺序。读旧档或改变进程数时，从当前网格归属重新分配，分进程生产量与全局求和末位可能变化。
 
+动态重划后默认从新网格的进程分配开始。在 CPU 反应算例中，可在 `amr.adapt` 内增设 `"reactor_cost":{"setup":1600,"per_cell":0.25}`。这里的数值只演示格式，需用目标机器的计时换算。以一个样本或一次化学右端求值作为一个工作单位。两次化学半步合计的计划、分配和整层本地复制成本填入 `setup`，每个跨进程存储格两次往返的额外成本填入 `per_cell`。两者非负，至少一项为正。没有标定数据时省略整个对象。
+
+程序按旧、新流体叶格的实际交叠估算两半步的负担。粗层在原进程计算。只有预测两个半步最大负担之和的下降超过搬移代价和半个平均细块的余量，且任一半步的退化不超过同一余量，才会调整细块反应器分配。覆盖不匹配时保留新网格分配。用 `--trace-stages` 查看 `AMR chemical_layout`，其中 `same/refined/coarsened` 按最细格体积计。实际进程内的精确复用次数可能变化，需对照 `profile` 判断整步效果。
+
 若需分进程计时，在工程输入的 `amr` 对象中设 `"profile":true` 并指定正的 `run.diagnostics_interval`。查看 `profile_进程号.csv` 中的步长候选、实际接受步长、化学半步、分层样本及速率求值次数。`join1_s` 和 `join2_s` 已包含在化学计时中。通信、面求值与输运计时可能重叠。`output_s` 只覆盖检查点、绘图档和表面写出，完整输出还包括物理量统计与各表的同步写入。
 
 两种 CPU 求解器共用[工程输入的 `pdf`](#block-pdf)。指定 `amr` 后，准备器将其写入原生 `amr.pdf`。反应流需配置输运。TCR 根模型使用 `"model":"reactant_root_v1"`，给定 `initial_branch` 与 `weak_kg_m3_s`，分层路径可取 `"c_phi":"dynamic"`。`amr.adapt.max_fuel_variance_loss` 可限制粗化时损失的燃料质量分数方差。`pdf.csv` 分开记录输运、随机扰动及混合后的质量加权方差积分，`pdf_projection.csv` 记录有界化，`pdf_remap.csv` 对读网格变化前后的统计量。带 `--solver pressure --pdf` 的 [combustor_adapt.py](../tests/integration/combustor_adapt.py) 使用四个随机场和 Vreman，检验重新划分后的分支历史与恢复。

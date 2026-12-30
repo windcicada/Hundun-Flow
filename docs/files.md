@@ -756,7 +756,7 @@
 | [`src/mesh_amrex.cpp`](../src/mesh_amrex.cpp) | 可选层级初始化、时间步与全域拒步。 | `GasHierarchy::advance` |
 | [`src/mesh_amrex_flux.cpp`](../src/mesh_amrex_flux.cpp) | 分块调用共有物理核，按拥有者同步最终面值和边界积分。 | `GasHierarchy::faces` |
 | [`src/mesh_amrex_surface.cpp`](../src/mesh_amrex_surface.cpp) | 同一基础网格的流固标记在每层继承，按实际流体侧面积和接受通量汇总壁面冲量。 | `GasHierarchy::solid`、`protect_wall`、`wall_balance` |
-| [`src/mesh_amrex_source.cpp`](../src/mesh_amrex_source.cpp) | 只在各层有效叶格执行定容反应半步，按已接受步的求值量分配最细层化学批次。 | `GasHierarchy::chemistry`、`assign_reactors` |
+| [`src/mesh_amrex_source.cpp`](../src/mesh_amrex_source.cpp) | 只在各层有效叶格执行定容反应半步，按已接受步的求值量分配最细层化学批次。 | `GasHierarchy::chemistry`、`assign_reactors`、`remap_reactors` |
 | [`src/mesh_amrex_adapt.cpp`](../src/mesh_amrex_adapt.cpp) | 全层接受后按物理量标记，检查粗化压差并迁移细格。 | `GasHierarchy::adapt` |
 | [`src/mesh_amrex_stencil.cpp`](../src/mesh_amrex_stencil.cpp) | TENO5 同级模板、横向面平均及实际降阶面统计。 | `GasHierarchy::high_flux`、`stencil_rows` |
 | [`src/mesh_amrex_transport.cpp`](../src/mesh_amrex_transport.cpp) | 重建缺少同级邻格的斜率，按局部间距计算扩散上限、涡黏度与实壁积分。 | `GasHierarchy::prolong`、`transport_rate`、`transport_rows` |
@@ -807,6 +807,7 @@
 | [`src/bc_wall_pressure.cpp`](../src/bc_wall_pressure.cpp) | 从不可穿透壁面的流体侧迹值求无黏法向动量通量。 | [`wall_flux`](../src/bc_wall_pressure.cpp) |
 | [`src/chem_material.cpp`](../src/chem_material.cpp) | 按相名和闭合物种建立共享气相映射，导入 NASA7 表并查询混合输运。 | [`GasMechanism::open`](../src/chem_material.cpp) |
 | [`src/chem_pasr_detail.hpp`](../src/chem_pasr_detail.hpp) | 以当前消耗率、分子扩散和涡黏度求曲面块与分层网格的定容 PaSR 反应比例。 | [`reacting_fraction`](../src/chem_pasr_detail.hpp#L16) |
+| [`src/chem_schedule_detail.hpp`](../src/chem_schedule_detail.hpp) | 使用两次化学半步的工作量和有效体积交叠推算重划后的反应器分配。 | [`schedule`](../src/chem_schedule_detail.hpp)、[双半步检查](../tests/unit/chem_schedule_test.cpp) |
 | [`src/chem_endpoints_detail.hpp`](../src/chem_endpoints_detail.hpp) | 在单次化学半步内按进程共享完全一致的定容积分终点，按实际材料状态逐项核对。 | [`ReactionWindow`](../src/chem_endpoints_detail.hpp#L17) |
 | [`src/chem_volume.cpp`](../src/chem_volume.cpp) | 由总能量反演温度，定容积分并核对组分与元素收支。 | [`GasReaction::integrate`](../src/chem_volume.cpp) |
 | [`src/discrete_channel.cpp`](../src/discrete_channel.cpp) | 校正斜壁通道的物理梯度、法向黏性应力与扩散。 | [`GasTransport::channel_flux`](../src/discrete_channel.cpp) |

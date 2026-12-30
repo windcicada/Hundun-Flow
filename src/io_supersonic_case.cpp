@@ -513,8 +513,19 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
     }
     if(auto* adapt=yyjson_obj_get(amr,"adapt")) {
       if(!gas_keys(adapt,{"interval","period_s","hold","refine","coarsen","max_fuel_variance_loss",
-                          "species_scale","protect_walls"}) ||
+                          "species_scale","protect_walls","reactor_cost"}) ||
          !species_scales(yyjson_obj_get(adapt,"species_scale"),c)) return kCase;
+      if(auto* price=yyjson_obj_get(adapt,"reactor_cost")) {
+#ifdef HUNDUN_AMREX_RUNNER
+        return kCase;
+#else
+        if(!c.grid.reaction || !gas_keys(price,{"setup","per_cell"}) ||
+           !finite_real(yyjson_obj_get(price,"setup"),c.amr.reactor_setup) ||
+           !finite_real(yyjson_obj_get(price,"per_cell"),c.amr.reactor_slot) ||
+           c.amr.reactor_setup<0. || c.amr.reactor_slot<0. ||
+           !(c.amr.reactor_setup>0. || c.amr.reactor_slot>0.)) return kCase;
+#endif
+      }
       if(auto* protect=yyjson_obj_get(adapt,"protect_walls")) {
         if(!yyjson_is_bool(protect) || c.fluid_marker.empty()) return kCase;
         c.amr.protect_walls=yyjson_get_bool(protect);

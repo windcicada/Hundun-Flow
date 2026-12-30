@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_pdf_detail.hpp"
 #include "chem_endpoints_detail.hpp"
+#include "chem_schedule_detail.hpp"
 
 #include <AMReX_ParallelDescriptor.H>
 
@@ -24,12 +25,127 @@ void GasHierarchy::map_reactors(const ax::Vector<int>& owners) {
                                                columns+int(top.mixing.isDefined()),0);
 }
 
+namespace {
+namespace sched=chem_schedule;
+
+sched::Index index3(ax::IntVect v) { return {v[0],v[1],v[2]}; }
+sched::Box extent(int level,const ax::Box& b,int owner) {
+  return {level,index3(b.smallEnd()),index3(b.bigEnd()+ax::IntVect(1)),0,owner};
+}
+
+// Dynamic regrids change membership in a fixed set of fine tiles. The
+// coarse mesh never moves. Unchanged fine tiles carry exact work counts;
+// only entering and leaving tiles require a wet overlap with the parents.
+sched::Plan inherit(const GasHierarchy& gas,const ax::BoxArray& prior,
+                    const ax::Vector<int>& owners,const ax::Vector<ax::Long>& counts,
+                    int fields,int ranks,sched::Price price) {
+  const auto& coarse=gas.boxArray(0);
+  const auto& fine=gas.boxArray(1);
+  const auto ratio=gas.refRatio(0);
+  const auto& root=gas.DistributionMap(0).ProcessorMap();
+  const auto& next=gas.DistributionMap(1).ProcessorMap();
+  const auto& domain=gas.Geom(1).Domain();
+  sched::Grid grid{index3(domain.smallEnd()),index3(domain.bigEnd()+ax::IntVect(1)),index3(ratio)};
+  const auto scale=sched::volume(grid.ratio);
+  const int n=int(coarse.size()),old=int(prior.size()),now=int(fine.size());
+  if(counts.size()!=4*(n+old) || owners.size()!=old) return {};
+  sched::History past{grid,{},true};
+  std::vector<sched::Box> target;
+  std::vector<sched::Link> links;
+  std::vector<sched::Count> retained(n);
+  for(int i=0;i<n+old;++i) {
+    auto b=i<n?extent(0,ax::refine(coarse[i],ratio),root[i]):extent(1,prior[i-n],owners[i-n]);
+    const auto* p=counts.data()+4*i;
+    if(p[0]!=p[2] || p[0]%fields) return {};
+    b.wet=sched::Count(p[0]/fields);
+    sched::Record rec{b,{}};
+    for(int h=0;h<2;++h) rec.half[h]={sched::Count(p[2*h]),sched::Count(p[2*h+1])};
+    past.records.push_back(rec);
+    if(i<n) {
+      target.push_back(b);
+      retained[i]=b.wet;
+    }
+  }
+  for(int j=0;j<now;++j) target.push_back(extent(1,fine[j],next[j]));
+  // A changed tile can only contain uniform parents. Every mixed parent
+  // and its neighbors stay pinned, with the same fine mask.
+  auto change=[&](const ax::Box& tile,int j,bool entering) {
+    const auto parent=ax::coarsen(tile,ratio);
+    if(ax::refine(parent,ratio)!=tile) return false;
+    for(const auto& pair:coarse.intersections(parent)) {
+      const auto i=std::size_t(pair.first);
+      sched::Count count{};
+      for(ax::BoxIterator it(pair.second);it.ok();++it) count+=!gas.solid(0,it());
+      const auto units=count*scale;
+      if(entering) {
+        if(retained[i]<count) return false;
+        retained[i]-=count;
+        target[i].wet-=count;
+        target[j].wet+=units;
+        links.push_back({i,std::size_t(j),units});
+      } else {
+        target[i].wet+=count;
+        links.push_back({std::size_t(j),i,units});
+      }
+    }
+    return true;
+  };
+  std::vector<bool> matched(now);
+  for(int i=0;i<old;++i) {
+    const auto hit=fine.intersections(prior[i]);
+    if(hit.empty()) {
+      if(!change(prior[i],n+i,false)) return {};
+    } else {
+      const int j=hit.front().first;
+      if(hit.size()!=1 || prior[i]!=fine[j] || matched[j]) return {};
+      matched[j]=true;
+      const auto wet=past.records[n+i].box.wet;
+      target[n+j].wet=wet;
+      links.push_back({std::size_t(n+i),std::size_t(n+j),wet});
+    }
+  }
+  for(int j=0;j<now;++j)
+    if(!matched[j] && !change(fine[j],n+j,true)) return {};
+  for(int i=0;i<n;++i) links.push_back({std::size_t(i),std::size_t(i),retained[i]*scale});
+  return sched::schedule(past,grid,target,std::move(links),ranks,price);
+}
+}  // namespace
+
+void GasHierarchy::remap_reactors() {
+  if(chemistry_cost.empty() || !finestLevel() || boxArray(1).size()>INT_MAX-boxArray(0).size()) {
+    distributed.reset();
+    return;
+  }
+  const auto start=MPI_Wtime();
+  ax::ParallelDescriptor::ReduceLongSum(chemistry_cost.data(),int(chemistry_cost.size()),0);
+  auto owners=DistributionMap(1).ProcessorMap();
+  if(!run.rank) {
+    const sched::Price price{input.amr.reactor_setup,input.amr.reactor_slot,true};
+    const auto plan=inherit(*this,prior_tiles,prior_executors,chemistry_cost,
+                            std::max(1,input.amr.pdf.fields),run.size,price);
+    const auto n=boxArray(0).size();
+    unsigned moved{};
+    if(plan.move) for(int j=0;j<int(owners.size());++j) {
+      moved+=owners[j]!=plan.owner[n+j];
+      owners[j]=plan.owner[n+j];
+    }
+    if(run.trace) std::printf("AMR chemical_layout valid=%d moved=%u same=%llu refined=%llu "
+        "coarsened=%llu peaks=%.3f,%.3f next=%.3f,%.3f transfer=%.3f margin=%.3f\n",
+        int(plan.ready),moved,static_cast<unsigned long long>(plan.same),
+        static_cast<unsigned long long>(plan.refined),static_cast<unsigned long long>(plan.coarsened),plan.before[0],plan.before[1],plan.after[0],
+        plan.after[1],plan.transfer,plan.margin);
+  }
+  MPI_Bcast(owners.data(),int(owners.size()),MPI_INT,0,run.comm);
+  map_reactors(owners);
+  if(input.amr.profile) profile.assign+=MPI_Wtime()-start;
+}
+
 // A block is indivisible. Keep the masked coarse work on its mesh rank
 // and distribute the finest valid cells only. The two half steps must
 // both belong to the last accepted attempt. No timings enter the plan.
 void GasHierarchy::assign_reactors(bool changed) {
   if(changed) {
-    distributed.reset();
+    remap_reactors();
     return;
   }
   if(batch_work.empty()) return;
@@ -121,6 +237,15 @@ bool GasHierarchy::chemistry(double dt,bool first,double time) {
   if(eddy && !first && !refresh_eddy(3,time)) return false;
   const auto boxes=top.state.boxArray().size();
   if(first) {
+    chemistry_cost.clear();
+    // Clear both half-step counts on every attempt. Keep the previous
+    // tiling until the new hierarchy has passed its transfer checks.
+    if(input.amr.reactor_setup>=0. && run.size>1 && finestLevel() && input.amr.interval &&
+       boxes+boxArray(0).size()<=INT_MAX/4) {
+      prior_tiles=top.state.boxArray();
+      prior_executors=(distributed?distributed->DistributionMap():top.state.DistributionMap()).ProcessorMap();
+      chemistry_cost.assign(4*(boxes+boxArray(0).size()),0);
+    }
     if(run.size>1 && boxes>=run.size && boxes<=INT_MAX-run.size)
       batch_work.assign(boxes+run.size,0.);
     else batch_work.clear();
@@ -185,6 +310,12 @@ bool GasHierarchy::chemistry(double dt,bool first,double time) {
       if(ok) shared+=input.reaction.reused_intervals();
       const auto elapsed=MPI_Wtime()-start;
       const auto calls=run.step.reaction.evaluations-rhs_before;
+      if(!chemistry_cost.empty()) {
+        const int i=m.index()+(l?int(boxArray(0).size()):0);
+        auto* item=chemistry_cost.data()+4*i+2*half;
+        item[0]=ax::Long(count);
+        item[1]=ax::Long(calls);
+      }
       // A sample still needs preparation if no rate evaluation was active.
       if(!batch_work.empty()) batch_work[masked?boxes+run.rank:m.index()]+=count+calls;
       if(input.amr.profile) {

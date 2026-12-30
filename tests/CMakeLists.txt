@@ -70,6 +70,11 @@ target_include_directories(discrete_projection_test PRIVATE "${CMAKE_CURRENT_SOU
 target_link_libraries(discrete_projection_test PRIVATE hundun_solver)
 add_test(NAME discrete_projection COMMAND discrete_projection_test)
 
+add_executable(chem_schedule_test unit/chem_schedule_test.cpp)
+target_include_directories(chem_schedule_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_compile_features(chem_schedule_test PRIVATE cxx_std_17)
+add_test(NAME chem_schedule COMMAND chem_schedule_test)
+
 add_executable(turb_metric_test unit/turb_metric_test.cpp)
 target_include_directories(turb_metric_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(turb_metric_test PRIVATE hundun_solver)

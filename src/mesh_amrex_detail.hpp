@@ -245,6 +245,10 @@ class GasHierarchy final : public ax::AmrCore {
 #ifndef AMREX_USE_GPU
   // This layout belongs only to the CV batches. The grid, random fields
   // and checkpoint always keep their original owners.
+  ax::BoxArray prior_tiles;
+  ax::Vector<int> prior_executors;
+  ax::Vector<ax::Long> chemistry_cost;
+  void remap_reactors();
   ax::Vector<double> batch_work;
   std::unique_ptr<ax::MultiFab> distributed;
   void map_reactors(const ax::Vector<int>&);
