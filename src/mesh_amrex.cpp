@@ -345,6 +345,8 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
   double dt=std::min(cap,control.cfl/first);
   const double period=input.amr.period_s;
 #ifndef AMREX_USE_GPU
+  const bool coupled_ports=input.amr.pressure && input.pressure_window().staged_waves();
+  if(!coupled_ports && !static_planes(0)) return {StatusCode::numerical_failure,857U};
   if(input.amr.pressure && control.resolve_frequency_hz>0.) {
     const auto window=input.pressure_window();
     double transport{};
@@ -490,6 +492,10 @@ Status GasHierarchy::advance(double cap,std::uint64_t index) {
       if(ok && input.amr.pressure && input.pressure_window().staged_waves())
         ok=pressure_endpoint(dt,control.time_s+dt);
       if(!ok) ++step.rejected_second;
+    }
+    if(ok && !(coupled_ports && reacting) && !static_planes(3)) {
+      ++step.rejected_open_end;
+      ok=false;
     }
     for(int lev=0;lev<=finestLevel();++lev) levels[lev].after_reaction=false;
 #endif

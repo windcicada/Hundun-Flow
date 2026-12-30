@@ -47,7 +47,7 @@ bool imposed_inlet(const GasPort& port,unsigned d,int side) noexcept {
 
 Status gas_boundary(const SupersonicGas& gas,const GasPort& port,unsigned d,int side,
                     const GasFace& cell,GasFace& left,GasFace& right,PortMaterial* origin) noexcept {
-  if(port.kind==GasPortKind::pressure_outlet && port.isentropic) {
+  if(fixed_static(port)) {
     if(d>2 || (side!=-1 && side!=1)) return point::kPort;
     Real3 n{};
     point::set_axis(n,d,double(side));
@@ -61,6 +61,20 @@ Status gas_boundary(const SupersonicGas& gas,const GasPort& port,unsigned d,int 
     return {};
   }
   return point::boundary(gas.thermo(),port,d,side,cell,left,right,origin);
+}
+
+Status check_static(const SupersonicGas& gas,const GasPort& port,unsigned d,int side,
+                    const GasConserved& state,Span<double> work,double slope) noexcept {
+  GasRecovery q{};
+  q.primitive.fractions=work;
+  auto status=gas.recover(state,q);
+  if(!status) return status;
+  const GasFrame frame(slope);
+  auto datum=port;
+  if(frame.s) datum.reference=frame.trace(datum.reference);
+  const auto cell=frame.trace(gas_face(state,q));
+  auto l=cell,r=cell;
+  return gas_boundary(gas,datum,d,side,cell,l,r);
 }
 
 namespace {

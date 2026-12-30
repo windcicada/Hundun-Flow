@@ -564,6 +564,8 @@ PYTHONPATH=tools python3 tests/integration/combustor_transonic.py check pulse/pl
 
 CPU 总能量路径也可对直角外端面选用与曲面块相同的等熵定背压。工程输入在 `boundaries` 的出口中把 `"response":"isentropic"` 与 `backflow` 并列。原生直角输入在出口保留 `pressure_pa` 与 `state`，并增加同名选项。该选项仅用于固定背压和提供外态的亚声速口，不与出口压力时序联用。旧直角焓投影仍用原输入。
 
+若出口可能因放热达到阻塞，在 CPU 直角 AMR 上用显式密度基或 `pressure` 的 `gkc` 加 `hybrid`，保留默认 `pressure_outlet` 和完整外态。两者都保留全波稳定限制。未指定 `response` 时，向外的气流先到音速便取阻塞面状态，超声速外排沿用内态，回流由内外状态解波。指定 `isentropic` 表示要求局部亚声速并维持给定静压。已接受状态不适用时报告错误，推进中越域则撤销整步。反复退步仍逼近音速时，请核对出口类型和位置。
+
 程序沿内气等熵线求面法速，按其符号选择内气或外气。回流使用外态温度、组分和切向速度，外态法速不直接指定流量。此选择会改变压力波和回流，要求边界静压由外部给定。不选时保留原回流黎曼问题。可用 [三维开口流道](../tests/integration/combustor_apertures.py) 的 `--modes pressure_amr_backflow amr_backflow` 对读相同物理时长下的反向供气。核对动量和总焓时要保留面积与时间权重，平均法速的平方不能代替法速平方的平均。
 
 固定共点块的 `pressure_outlet` 可显式设置 `"response":"transonic"`。压力基选 GKC 和 hybrid，密度基沿用显式推进。出口外态仍用 `backflow` 给定流股、压力、温度和可选速度。已有 `"response":"isentropic"` 保留两侧亚声速的原约束。

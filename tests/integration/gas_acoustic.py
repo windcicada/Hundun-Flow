@@ -282,18 +282,60 @@ def check_ignition(a, b, trace):
         assert (a / name).read_bytes() == (b / name).read_bytes(), name
 
 
+def port_run(opt, folder, name, dt, steps=1):
+    cmd = [opt.launcher, "-n", "2", str(opt.exe), "run", folder, "--output", name,
+           "--steps", str(steps), "--max-dt", dt, "--trace-stages", "--monitor-interval", "1",
+           "--output-interval", "1", "--restart-interval", "1", "--diagnostics-interval", "1"]
+    with (opt.work / (name + ".log")).open("w") as log:
+        subprocess.run(cmd, cwd=opt.work, stdout=log, stderr=subprocess.STDOUT,
+                       timeout=90, check=True)
+
+
+def full_wave_case(mode, fixed):
+    deck = ignition_case()
+    if mode != "uniform":
+        deck["amr"] = dict(block_cells=4)
+    if mode == "pressure":
+        deck.update(solver="pressure", time_integrator="gkc", pressure_flux="hybrid")
+    else:
+        deck.update(solver="supersonic", time_integrator="ssprk3")
+    if not fixed:
+        del deck["boundaries"]["x+"]["response"]
+    return deck
+
+
+def check_wave_port(path, trace, fixed):
+    with (path / "balance.csv").open(newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert all(abs(float(r["error"])) < 1.e-15 for r in rows if r["quantity"] == "mass")
+    assert all(abs(float(r["error"])) < 1.e-10 for r in rows if r["quantity"] == "energy")
+    times = [float(r["time_s"]) for r in rows if r["quantity"] == "mass"]
+    if fixed:
+        assert times == [55.e-6] and "opening_retries predict=0 correct=0 endpoint=1" in trace
+    else:
+        assert times == [110.e-6, 220.e-6]
+        with (path / "port_exchange.csv").open(newline="") as file:
+            outlet = [r for r in csv.DictReader(file) if r["face"] == "x+"]
+        assert 0.008 < -float(outlet[-1]["mass_kg_s"]) < 0.010
+
+
 def ignition(opt):
+    if opt.full_wave:
+        for fixed in ((True,) if opt.full_wave == "uniform" else (True, False)):
+            name = "protect" if fixed else "normal"
+            case = opt.work / (name + "-in")
+            case.mkdir()
+            (case / "supersonic.json").write_text(json.dumps(full_wave_case(opt.full_wave, fixed)))
+            (case / "gas.yaml").write_bytes(opt.reacting_port.read_bytes())
+            port_run(opt, case.name, name, "0.00011", 1 if fixed else 2)
+            check_wave_port(opt.work / name, (opt.work / (name + ".log")).read_text(), fixed)
+        return
     case = opt.work / "duct"
     case.mkdir()
     (case / "supersonic.json").write_text(json.dumps(ignition_case()))
     (case / "gas.yaml").write_bytes(opt.reacting_port.read_bytes())
     for name, dt in (("retry", "0.00011"), ("direct", "0.000055")):
-        cmd = [opt.launcher, "-n", "2", str(opt.exe), "run", "duct", "--output", name,
-               "--steps", "1", "--max-dt", dt, "--trace-stages", "--monitor-interval", "1",
-               "--output-interval", "1", "--restart-interval", "1", "--diagnostics-interval", "1"]
-        with (opt.work / (name + ".log")).open("w") as log:
-            subprocess.run(cmd, cwd=opt.work, stdout=log, stderr=subprocess.STDOUT,
-                           timeout=90, check=True)
+        port_run(opt, "duct", name, dt)
     check_ignition(opt.work / "retry", opt.work / "direct", (opt.work / "retry.log").read_text())
 
 
@@ -306,7 +348,11 @@ if __name__ == "__main__":
     mode.add_argument("--reacting-port", type=Path, help="10-species h2o2.yaml with phase ohmech")
     mode.add_argument("--air", type=Path, help="constant cp air, molecular weight 28.96546")
     cli.add_argument("--launcher", default="mpiexec")
+    cli.add_argument("--full-wave", choices=("pressure", "density", "uniform"),
+                     help="check the reacting outlet under the whole-step acoustic bound")
     opts = cli.parse_args()
+    if opts.full_wave and not opts.reacting_port:
+        cli.error("--full-wave requires --reacting-port")
     opts.work.mkdir(exist_ok=False)
     if opts.reacting_port:
         ignition(opts)

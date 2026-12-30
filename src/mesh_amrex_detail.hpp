@@ -298,6 +298,7 @@ class GasHierarchy final : public ax::AmrCore {
   bool pressure_transport(double,int,double&);
   bool pressure_state(bool,double,double);
   enum class PressurePass { estimate, endpoint, first, repeat, product };
+  bool static_planes(unsigned);
   bool opening_bound(double&,double&,PressurePass);
   bool pressure_endpoint(double,double,const char* source="chemistry");
   bool pressure_opening(int,const ax::MFIter&,int,int,ax::IntVect,double,PressurePass);

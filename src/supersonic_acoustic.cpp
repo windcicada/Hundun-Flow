@@ -43,7 +43,7 @@ double complement(const GasFace& face) noexcept {
 // Whole-plane boundary kinds are common to all ranks. Only the ranks at
 // the physical end visit faces, but every rank joins the status decision.
 template<class Visit>
-Status openings(const GasGrid& grid,Visit visit) noexcept {
+Status openings(const GasGrid& grid,Visit visit,bool fixed_only=false) noexcept {
   const auto n=grid.cells;
   const int size[]{n.x,n.y,n.z};
   const std::size_t stride[]{1,std::size_t(n.x),std::size_t(n.x)*n.y};
@@ -52,6 +52,7 @@ Status openings(const GasGrid& grid,Visit visit) noexcept {
   Status local;
   for(unsigned s=0;s<6;++s) {
     const auto axis=s/2;
+    if(fixed_only && !detail::fixed_static(grid.ports[s])) continue;
     if(size[axis]==1 || grid.boundary[axis]==GasBoundary::periodic ||
        grid.ports[s].kind==GasPortKind::slip) continue;
     open=true;
@@ -612,6 +613,16 @@ struct Acoustic {
   }
 };
 }  // namespace
+
+Status detail::static_planes(const SupersonicGas& gas,const GasGrid& grid,
+                             const GasConserved* state,Span<double> work) noexcept {
+  return openings(grid,[&](std::size_t i,unsigned s,unsigned d,int sign) {
+    const auto& port=grid.port(s,i);
+    if(!fixed_static(port) || grid.solid(i)) return Status{};
+    const double slope=grid.columns.data && d==1?grid.slope(i,sign>0):0.;
+    return check_static(gas,port,d,sign,state[i],work,slope);
+  },true);
+}
 
 Status detail::acoustic_rate(const SupersonicGas& gas,const GasGrid& grid,const GasFace* cells,
                              Span<double> work,double& rate) noexcept {

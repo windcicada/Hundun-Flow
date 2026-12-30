@@ -106,6 +106,42 @@ void GasHierarchy::pressure_halo(int start,int n) {
   communication+=MPI_Wtime()-tick;
 }
 
+// A whole-wave step still has to leave an admissible static outlet after
+// the last chemistry, exchange and sample updates. Test the same wet
+// traces that the next sweep evaluates, including covered parent faces.
+bool GasHierarchy::static_planes(unsigned stage) {
+  int failure{};
+  bool open=false;
+  const auto ns=std::size_t(width-5);
+  for(unsigned side=0;side<6;++side) {
+    if(!fixed_static(input.grid.ports[side])) continue;
+    const int d=side/2,sign=side%2?1:-1;
+    for(int l=0;l<=finestLevel();++l) {
+      const auto& g=Geom(l);
+      if(g.isPeriodic(d) || g.Domain().length(d)==1) continue;
+      open=true;
+      const int k=sign<0?g.Domain().smallEnd(d):g.Domain().bigEnd(d);
+      const auto& u=levels[l].stage(stage);
+      for(ax::MFIter m(u);m.isValid();++m) {
+        auto plane=m.validbox();
+        if(k<plane.smallEnd(d) || k>plane.bigEnd(d)) continue;
+        plane.setSmall(d,k);
+        plane.setBig(d,k);
+        const auto data=u.const_array(m);
+        for(ax::BoxIterator it(plane);it.ok() && !failure;++it) {
+          if(solid(l,it())) continue;
+          const auto port=external_port(l,side,it());
+          if(!fixed_static(port)) continue;
+          const auto q=cell(data,it(),{scratch.data(),ns},input.amr.thermal_moment);
+          if(!check_static(input.gas,port,d,sign,q,{scratch.data()+ns,ns})) failure=1;
+        }
+      }
+    }
+  }
+  if(open) ax::ParallelDescriptor::ReduceIntMax(failure);
+  return !failure;
+}
+
 // Include a fast exterior gas or narrow inflow in the initial bound. The
 // stage guard repeats this measurement on the actual accepted traces.
 bool GasHierarchy::opening_bound(double& wave,double& transport,PressurePass pass) {

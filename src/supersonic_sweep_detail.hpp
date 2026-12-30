@@ -54,6 +54,14 @@ struct PortBalance {
 Status gas_opening(const SupersonicGas&,const GasPort&,unsigned axis,int side,
                    const GasFace&,Real3 velocity,double pressure_change,GasOpening&,
                    const PortBalance* balance=nullptr) noexcept;
+inline bool fixed_static(const GasPort& port) noexcept {
+  return port.kind==GasPortKind::pressure_outlet && port.isentropic;
+}
+
+// Check only the incident state. This is never an extra transport update.
+Status check_static(const SupersonicGas&,const GasPort&,unsigned,int,const GasConserved&,
+                    Span<double>,double slope=0.) noexcept;
+Status static_planes(const SupersonicGas&,const GasGrid&,const GasConserved*,Span<double>) noexcept;
 Status acoustic_rate(const SupersonicGas&,const GasGrid&,const GasFace*,
                      Span<double> work,double& rate) noexcept;
 

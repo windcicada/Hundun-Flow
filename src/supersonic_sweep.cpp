@@ -60,6 +60,8 @@ Status GasSweep::face(const Line& line,int pos,int side,const GasPort* solid) no
     }
     if(frame.s) boundary_port.reference=frame.trace(boundary_port.reference);
     const auto status=gas_boundary(gas,boundary_port,d,side,left,ql,qr);
+    if(!status && fixed_static(boundary_port) && status.code==StatusCode::numerical_failure)
+      return {StatusCode::rejected_step,status.detail};
     if(!status) return status;
   }
   auto stamp = control.profile ? Clock::now() : Clock::time_point{};

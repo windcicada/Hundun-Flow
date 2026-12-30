@@ -387,6 +387,10 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
   if(limit) *limit={};
   const auto bounds=rate_limit(grid,{faces_.data(),n},report.limiting_cell,initial_rate,first,1,limit);
   if(!bounds) return bounds;
+  if(!control.acoustic) {
+    const auto ports=detail::static_planes(gas,grid,state.data,slot(scratch));
+    if(!ports) return ports;
+  }
   double rate_bound=initial_rate;
   if(control.acoustic) {
     // A constant-volume reaction keeps the velocity. Its new physical
@@ -494,6 +498,11 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
         std::fill(boundary_.begin(), boundary_.end(), 0.);
         auto status=early && !pass?Status{}:halo();
         if(status) status=sweep.run();
+        if(status.code==StatusCode::rejected_step && status.detail==857U) {
+          ++report.rejected_open_correct;
+          accepted=false;
+          break;
+        }
         if (!status) {
           std::fill(report.boundary_change.begin(), report.boundary_change.end(), 0.);
           report.wall_impulse_x=0.;
@@ -561,6 +570,13 @@ Status GasStepper::advance(const SupersonicGas& gas, const GasGrid& grid, GasCon
       // state yet, even if the last rank rejects this second half-step.
       const auto status=react(current,trial_.data());
       if(!status) return status;
+    }
+    if(accepted && !control.acoustic) {
+      const auto status=detail::static_planes(gas,grid,current,slot(scratch));
+      if(status.code==StatusCode::numerical_failure || status.code==StatusCode::rejected_step) {
+        ++report.rejected_open_end;
+        accepted=false;
+      } else if(!status) return status;
     }
     if(accepted && open_acoustic) {
       const auto status=acoustic_endpoint(gas,grid,current,slot(scratch),slot(scratch+1),dt,report);
