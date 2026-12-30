@@ -81,6 +81,7 @@ void write_common(const Setup& s,const Path& staging) {
     if(s.blocks->time!=PressureTime::projected)
       meta<<R"(,"time_integrator":")"<<pressure_time(s.blocks->time)<<'"';
     if(s.blocks->hybrid) meta<<R"(,"flux":"hybrid")";
+    if(s.blocks->nested) meta<<R"(,"coupling":"nested")";
     if(s.blocks->frequency_hz>0.)
       meta<<R"(,"resolve_frequency_hz":)"<<s.blocks->frequency_hz;
     meta<<'}';

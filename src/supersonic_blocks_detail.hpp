@@ -40,7 +40,7 @@ struct BlockProjection;
 struct BlockSamples;
 
 Status restore_blocks(GasRun& a,const GasConserved* src,bool initial=false);
-bool reconstruct_blocks(GasRun& a);
+bool reconstruct_blocks(GasRun& a,bool transport=true);
 Status allocate_projection(GasRun& a);
 Status project_blocks(GasRun& a,const GasConserved* from,double dt);
 

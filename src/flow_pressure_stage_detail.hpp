@@ -106,6 +106,24 @@ struct PressureTrial {
   constexpr PressureTrial(Status result,bool full=true) : status(result),complete(full) {}
 };
 
+// Start a DIRK stage with the preceding accepted flux, refresh after at
+// most two inner corrections, then alternate. Leave room for a real
+// residual even when an inner predictor has already reached tolerance.
+struct PressureRefresh {
+  unsigned available{2},inner{};
+  bool predict(const GasStepReport& step,unsigned pass) noexcept {
+    const double error=std::max({step.pressure_error,step.predictor_error,step.conserved_error});
+    if(available && pass<pressure_sweep_limit &&
+       (pass==1 || error>100.*pressure_sweep_tolerance)) {
+      --available;
+      ++inner;
+      return true;
+    }
+    available=1;
+    return false;
+  }
+};
+
 // Each evaluate() rebuilds the trial from the fixed stage base, reduces
 // the EOS and predictor defects over all ranks, and enforces its CFL and
 // physical admissibility constraints. The linear solve is a correction,

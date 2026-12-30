@@ -424,12 +424,9 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
     // Start the implicit stage from the preceding complete face flux.
     // Follow each subsequent refresh with one pressure-only correction.
     // Near convergence (or on the last sweep) always refresh the flux.
-    unsigned inner{},available=2;
+    PressureRefresh refresh;
     const auto evaluate=[&]()->PressureTrial {
-      const double error=std::max({step.pressure_error,step.predictor_error,step.conserved_error});
-      const auto pass=step.pressure_updates-sweeps;
-      const bool predict=input.amr.nested && s && available && pass<pressure_sweep_limit &&
-                         (initial || error>100.*pressure_sweep_tolerance);
+      const bool predict=input.amr.nested && s && refresh.predict(step,step.pressure_updates-sweeps);
       for(double& x:pressure_rates) x=0.;
       opening_samples.fill(0.);
       opening_energy.fill(0.);
@@ -447,14 +444,9 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
       initial=false;
       if(predict) {
         if(!correct_faces(dt,diffusion)) return rejected;
-        --available;
-        ++inner;
       } else {
         for(int l=0;l<=finestLevel();++l) if(!faces(l,1,false,clock)) return rejected;
-        if(input.amr.nested) {
-          diffusion=pressure_rates[3];
-          available=1;
-        }
+        if(input.amr.nested) diffusion=pressure_rates[3];
       }
       if(finestLevel()) match_fluxes();
       if(s && !pressure_trial(s,dt,impulse_dt)) return rejected;
@@ -467,7 +459,7 @@ bool GasHierarchy::pressure_transport(double dt,int section,double& crossed) {
     }):evaluate().status;
     if(run.trace && !run.rank && input.amr.nested)
       std::printf("AMR pressure_coupling stage=%u full=%u inner=%u accepted=%d\n",s,
-                  s?step.pressure_updates-sweeps-inner:1,inner,int(bool(result)));
+                  s?step.pressure_updates-sweeps-refresh.inner:1,refresh.inner,int(bool(result)));
     if(run.trace && !run.rank)
       std::printf("AMR pressure stage=%u levels=%d accepted=%d updates=%u cg=%u "
                   "linear=%.9g eos=%.9g velocity=%.9g state=%.9g continuity_kg_s=%.9g\n",

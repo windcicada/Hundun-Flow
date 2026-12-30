@@ -267,9 +267,9 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   if(!yyjson_obj_get(root,"blocks") &&
      (yyjson_obj_get(root,"reconstruction") || (yyjson_obj_get(root,"pressure_flux") &&
        (string_value(root,"solver")!="pressure" || !yyjson_obj_get(root,"amr"))))) return kCase;
-  if(yyjson_obj_get(root,"pressure_coupling")) {
+  if(!yyjson_obj_get(root,"blocks") && yyjson_obj_get(root,"pressure_coupling")) {
     if(string_value(root,"pressure_coupling")!="nested" || string_value(root,"solver")!="pressure" ||
-       yyjson_obj_get(root,"blocks") || !yyjson_obj_get(root,"amr")) return kCase;
+       !yyjson_obj_get(root,"amr")) return kCase;
     c.amr.nested=true;
   }
   const auto scheme=string_value(root,"scheme");

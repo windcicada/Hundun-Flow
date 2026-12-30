@@ -27,6 +27,9 @@ struct BlockProjection {
   // Extra storage is allocated only for the multistage pressure method.
   GasBuffer known;
   std::vector<double> first;
+  // One signed transport divergence per wet cell, in integrated units.
+  // Component zero holds the unsigned diffusion bound (zero mass flux).
+  std::vector<double> deferred;
   std::vector<unsigned char> reduced;
   std::uint64_t wave_faces{},blended_faces{},low_faces{},shared_waves{},tails{};
   bool failed{};
@@ -39,7 +42,7 @@ struct BlockProjection {
   Status stages(GasRun& a,const GasConserved* from,double dt);
   Status predict(GasRun& a,double h);
   Status correct(GasRun& a);
-  bool assemble(GasRun& a,double dt,bool corrected=false);
+  bool assemble(GasRun& a,double dt,bool corrected=false,bool inner=false);
   Status trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index);
 };
 

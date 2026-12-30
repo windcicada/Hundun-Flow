@@ -43,7 +43,9 @@ bool tangent(const ThermodynamicsPlan& thermo,const GasFace& q,const GasConserve
 // conservative component can come from this linear prediction.
 Status BlockProjection::predict(GasRun& a,double h) {
   auto& s=*a.blocks;
-  if(!assemble(a,h)) return reject;
+  // The preceding converged stage supplies the transport divergence.
+  // Rebuild the pressure row at h, even for the first implicit stage.
+  if(!assemble(a,h,false,a.input.blocks->nested)) return reject;
   const auto width=a.step.boundary_change.size();
   const auto& thermo=a.input.gas.thermo();
   Status ok;

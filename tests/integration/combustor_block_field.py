@@ -27,6 +27,9 @@ def generate(work, gas, source):
                               "turbulent_schmidt": .7},
                    turbulence={"model": "vreman", "turbulent_prandtl": .85})
     (work / "pasr.json").write_text(json.dumps(variant, indent=2), encoding="utf-8")
+    nested = dict(variant, solver="pressure", run=dict(variant["run"], max_dt=3.e-7),
+                  pressure=dict(time_integrator="gkc", resolve_frequency_hz=2.e5, coupling="nested"))
+    (work / "nested.json").write_text(json.dumps(nested, indent=2), encoding="utf-8")
 
     samples = dict(model="reactant_root_v1", fields=4, seed=1677729, weak_kg_m3_s=1.e-12,
                    initial_branch="upper", c_phi=2, pair_spread=.1, fuel="H2", oxidizer="O2")
@@ -161,7 +164,16 @@ def check(source, trial):
             assert diff < 1.e-8 * max(1., peak), key
     end = inventory(plan, run, step=2, ports_run=run, exchange_run=run, balance_from=0, wall_heat=True)
     err = max(abs(v["defect_kg"]) for v in end["exchange"]["elements"].values())
-    assert end["time_s"] == 2.e-8 and err < 1.e-21
+    nested = meta.get("pressure", {}).get("coupling") == "nested"
+    assert end["time_s"] == (5.e-7 if nested else 2.e-8) and err < 1.e-21
+    if nested:
+        with (run / "pressure.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        assert len(rows) == 2
+        for row in rows:
+            assert float(row["bicgstab_true_relative"]) <= 1.e-9 and int(row["halvings"]) == 0
+            assert max(float(row[k]) for k in
+                       ("eos_relative", "velocity_over_sound", "conserved_relative")) <= 2.e-12
     print(meta["solver"], "max element defect kg", err, "initial deltas",
           {k: new[k]-v for k, v in old.items() if v != new[k]})
 

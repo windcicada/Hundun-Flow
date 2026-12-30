@@ -45,13 +45,13 @@ Status restore_blocks(GasRun& a,const GasConserved* src,bool initial) {
   return output_collective_status(a.comm,ok);
 }
 
-bool reconstruct_blocks(GasRun& a) {
+bool reconstruct_blocks(GasRun& a,bool transport) {
   auto& s=*a.blocks;
   const auto* tr=a.input.grid.transport;
   const auto ns=a.input.gas.thermo().independent_species_count();
   metric::traces(a.comm,s.mesh.grid,s.mesh.join,ns,s.face.data(),s.work.trace);
   s.work.convection.prepare(a.comm,s.mesh.grid,s.mesh.join,s.wet,s.face.data(),s.work.flux);
-  return !tr || s.slopes.prepare(a.comm,s,*tr);
+  return !transport || !tr || s.slopes.prepare(a.comm,s,*tr);
 }
 
 namespace {

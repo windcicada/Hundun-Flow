@@ -56,6 +56,8 @@ def check_blocks(case, meta):
         raise ValueError("block face reconstruction mismatch")
     if deck.get("time_integrator") != meta.get("pressure", {}).get("time_integrator"):
         raise ValueError("block pressure time integrator mismatch")
+    if deck.get("pressure_coupling") != meta.get("pressure", {}).get("coupling"):
+        raise ValueError("block pressure coupling mismatch")
     if deck.get("pressure_flux") != meta.get("pressure", {}).get("flux"):
         raise ValueError("block pressure flux mismatch")
     if deck.get("resolve_frequency_hz") != meta.get("pressure", {}).get("resolve_frequency_hz"):

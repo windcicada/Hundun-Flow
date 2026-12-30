@@ -168,7 +168,7 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   auto& f=s.blocks.emplace().files;
   if(auto* choice=yyjson_obj_get(root,"pressure")) {
     PressureTime time{};
-    check(only_keys(choice,{"time_integrator","resolve_frequency_hz","flux"}) &&
+    check(only_keys(choice,{"time_integrator","resolve_frequency_hz","flux","coupling"}) &&
           pressure_time(text(choice,"time_integrator"),time),
           "block pressure.time_integrator must be midpoint or gkc");
     double frequency{};
@@ -179,7 +179,13 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
     if(hybrid)
       check(time==PressureTime::gkc && text(choice,"flux")=="hybrid",
             "hybrid pressure flux requires gkc");
+    const bool nested=yyjson_obj_get(choice,"coupling")!=nullptr;
+    if(nested)
+      check(text(choice,"coupling")=="nested" && frequency>0. && !hybrid &&
+            yyjson_obj_get(root,"transport") && !yyjson_obj_get(root,"pdf") && !yyjson_obj_get(root,"spray"),
+            "nested block coupling requires GKC gas transport, frequency and pure projection without PDF or spray");
     if(s.block_pressure()) {
+      s.blocks->nested=nested;
       s.blocks->time=time;
       s.blocks->hybrid=hybrid;
       s.blocks->frequency_hz=frequency;

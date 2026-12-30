@@ -189,7 +189,7 @@ bool same(const std::filesystem::path& file,const std::string& sha,bool sparse=f
 }  // namespace
 
 bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
-  if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","reconstruction","time_integrator","pressure_flux","resolve_frequency_hz","transport","turbulence",
+  if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","reconstruction","time_integrator","pressure_flux","pressure_coupling","resolve_frequency_hz","transport","turbulence",
                                   "chemistry","blocks","initial","boundaries","spray","pdf","sampling"}) ||
      !yyjson_obj_get(root,"chemistry") || c.phase.empty() ||
      !(c.control.scheme==GasScheme::pressure_correction ||
@@ -202,6 +202,12 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   if(yyjson_obj_get(root,"pressure_flux")) {
     if(plan->time!=PressureTime::gkc || string_value(root,"pressure_flux")!="hybrid") return false;
     plan->hybrid=true;
+  }
+  if(yyjson_obj_get(root,"pressure_coupling")) {
+    if(string_value(root,"pressure_coupling")!="nested" || plan->time!=PressureTime::gkc ||
+       plan->hybrid || !(c.control.resolve_frequency_hz>0.) || !c.grid.transport ||
+       yyjson_obj_get(root,"pdf") || yyjson_obj_get(root,"spray")) return false;
+    plan->nested=true;
   }
   if(yyjson_obj_get(root,"reconstruction")) {
     const auto choice=string_value(root,"reconstruction");

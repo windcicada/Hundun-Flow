@@ -30,6 +30,7 @@ Status allocate_projection(GasRun& a) {
       if(a.input.blocks->hybrid) q.reduced.resize(q.p.size());
       q.known.allocate(s.wet.size(),ns);
       q.first.resize(s.wet.size()*(ns+5));
+      if(a.input.blocks->nested) q.deferred.resize(q.first.size());
       q.accepted.resize(a.input.grid.port_count,ns);
       q.ports.resize(a.input.grid.port_count);
     }
@@ -37,7 +38,7 @@ Status allocate_projection(GasRun& a) {
   });
 }
 
-bool BlockProjection::assemble(GasRun& a,double dt,bool corrected) {
+bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto& join=s.mesh.join;
@@ -51,7 +52,15 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected) {
   std::fill(s.signals.begin(),s.signals.end(),metric::Signal{});
   std::fill(advective.begin(),advective.end(),metric::Signal{});
   const bool observe=a.trace || a.input.pressure_window().staged_waves();
-  const auto width=w+(observe?8:7);
+  const bool refresh=a.input.blocks->nested && !inner;
+  const auto offset=w+(observe?8:7);
+  const auto width=offset+(refresh?w-1:0);
+  if(refresh) std::fill(deferred.begin(),deferred.end(),0.);
+  if(inner) for(std::size_t i=0;i<s.wet.size();++i) {
+    const auto* slow=deferred.data()+w*i;
+    s.signals[i].diffusion=slow[0];
+    std::copy(slow+1,slow+w,s.rates.data()+w*i+1);
+  }
   auto* tr=a.input.grid.transport;
   if(tr) tr->stage={};
 
@@ -104,8 +113,18 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected) {
     metric::ProjectionFlux out{};
     auto& v=out.gas;
     v.species={r+5,w-5};
+    // Form the viscous increment directly, never by subtracting two
+    // nearly equal total fluxes. A shared face has one owner and one
+    // message. Only full passes append its slow part to that message.
+    GasFlux slow{};
+    if(refresh) {
+      std::fill(r+offset,r+width,0.);
+      slow.species={r+offset+4,w-5};
+    }
+    auto& transport=refresh?slow:v;
     double diffusion{};
-    if(b.wet[f.q]) {
+    const bool interior=b.wet[f.q];
+    if(interior) {
       if(!model.interior(f,n,size,out)) return false;
       const bool remote=b.site[f.q]==metric::Site::partition;
       if(remote) ++shared;
@@ -115,9 +134,9 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected) {
         low_faces+=out.donors.diffusive;
         shared_waves+=remote && out.donors.wave==1.;
       }
-      if(tr) {
+      if(tr && !inner) {
         if(tr->track_energy) tr->power(size,left,s.face[f.q],n,0,v);
-        if(!s.slopes.interior(s,a.input.gas,*tr,f,v,diffusion)) return false;
+        if(!s.slopes.interior(s,a.input.gas,*tr,f,transport,diffusion)) return false;
       }
     } else {
       const int z=s.ports.zone(f.p,f.side);
@@ -126,8 +145,22 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected) {
         out.pressure=metric::dot(v.momentum,n);
         out.speed=std::max(-v.left_speed,v.right_speed);
       } else if(!model.exterior(f,n,size,out)) return false;
-      if(tr && z<0 && !s.slopes.wall(s,*tr,f,n,v,diffusion)) return false;
-      if(tr && tr->track_energy) tr->power(size,left,left,n,1,v);
+      if(tr && !inner && z<0 && !s.slopes.wall(s,*tr,f,n,transport,diffusion)) return false;
+    }
+    if(refresh) {
+      r[offset]=slow.momentum.x;
+      r[offset+1]=slow.momentum.y;
+      r[offset+2]=slow.momentum.z;
+      r[offset+3]=slow.energy;
+      v.momentum.x+=slow.momentum.x;
+      v.momentum.y+=slow.momentum.y;
+      v.momentum.z+=slow.momentum.z;
+      v.energy+=slow.energy;
+      for(std::size_t k=0;k<w-5;++k) v.species.data[k]+=slow.species.data[k];
+      for(std::size_t k=offset;k<width;++k) r[k]*=size;
+    }
+    if(!interior) {
+      if(tr && !inner && tr->track_energy) tr->power(size,left,left,n,1,v);
       out.outlet.record(exits);
       block_inward(step,6+s.ports.ledger(f.p,f.side),v,size,1.);
     }
@@ -164,6 +197,11 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected) {
     load[i].z+=sign*r[w+4];
     s.signals[i].add(side,r[w+5]);
     s.signals[i].diffusion+=r[w+6];
+    if(refresh) {
+      auto* slow=deferred.data()+w*i;
+      slow[0]+=r[w+6];
+      for(std::size_t k=1;k<w;++k) slow[k]-=sign*r[offset+k-1];
+    }
     if(observe) advective[i].add(side,r[w+7]);
   };
   if(!metric::sweep(a.comm,b,join,int(width),work,flux,add)) return false;

@@ -198,6 +198,7 @@ struct BlockInput {
   bool linear{};
   PressureTime time{};
   bool hybrid{};
+  bool nested{};
   double frequency_hz{};
   std::optional<BlockSeed> seed;
   BlockFiles files;
