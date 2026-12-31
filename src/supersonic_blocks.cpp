@@ -23,6 +23,7 @@
 namespace hundun::detail {
 namespace {
 constexpr Status kReject{StatusCode::rejected_step,881U};
+constexpr Status kReactionWave{StatusCode::rejected_step,888U};
 constexpr Status kInvalid{StatusCode::numerical_failure,881U};
 constexpr Status kMpi{StatusCode::mpi_failure,881U};
 
@@ -79,7 +80,7 @@ bool thermal_guess(BlockProjection& q,std::size_t i,int p,const GasConserved& u,
 // Restore wet cells in physical coordinates, always indexed on the owner.
 template<bool Iterate,bool Selected=false>
 Status restore(GasRun& a,const GasConserved* src,bool initial,Span<const std::size_t> sites,
-               BlockProjection* prediction=nullptr) {
+               BlockProjection* prediction=nullptr,bool check_jump=false) {
   auto& s=*a.blocks;
   const auto& gas=a.input.gas;
   const auto ns=gas.thermo().independent_species_count();
@@ -118,6 +119,11 @@ Status restore(GasRun& a,const GasConserved* src,bool initial,Span<const std::si
       break;
     }
     face=gas_face(src[i],r);
+    // The step-start CFL is a lower bound on every later peak. A temporal
+    // jump at stage zero survives even a first-order face replay. Carry
+    // this failure in the existing recovery collective, before assembly.
+    if(check_jump && imex::change(s.step_pressure[i],face.pressure_pa)==imex::pressure)
+      ok=kReactionWave;
   }
   return output_collective_status(a.comm,ok);
 }
@@ -125,13 +131,13 @@ Status restore(GasRun& a,const GasConserved* src,bool initial,Span<const std::si
 // Called only after a successful reaction. Both entrances have a complete
 // default recovery, including the restored step start on each retry. With
 // one uncoupled field, screen() copies every omitted state unchanged.
-Status restore_reaction(GasRun& a,const GasConserved* src) {
+Status restore_reaction(GasRun& a,const GasConserved* src,bool check_jump=false) {
   const auto& s=*a.blocks;
   const auto& c=a.input;
   if(a.striped_chemistry() && s.chemistry && !s.pdf && !c.grid.source &&
      !c.reaction.pasr() && !c.thermal_moment && !a.drops)
-    return restore<false,true>(a,src,false,reaction_sites(*s.chemistry));
-  return restore_blocks(a,src);
+    return restore<false,true>(a,src,false,reaction_sites(*s.chemistry),nullptr,check_jump);
+  return restore<false>(a,src,false,{},nullptr,check_jump);
 }
 }  // namespace
 
@@ -490,7 +496,15 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate) {
     base=s.split.cells.data();
   }
   if(c.grid.reaction || r.halvings) {
-    const auto status=c.grid.reaction?restore_reaction(a,base):restore_blocks(a,base);
+    const bool check_jump=window.imex && !window.wave_ok(r.peak_cfl,imex::pressure);
+    const auto status=c.grid.reaction?restore_reaction(a,base,check_jump):restore_blocks(a,base);
+    if(status.code==kReactionWave.code && status.detail==kReactionWave.detail) {
+      s.projected.guard=std::max(s.projected.guard,imex::pressure);
+      if(a.trace && !a.rank)
+        std::fprintf(stdout,"GAS imex_check phase=first_reaction guard=pressure "
+                     "accepted=0 initial_cfl=%.17g\n",r.peak_cfl);
+      return kReject;
+    }
     if(!status) return status;
   }
   const auto* current=base;
