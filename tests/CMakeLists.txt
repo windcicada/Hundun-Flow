@@ -70,6 +70,16 @@ target_include_directories(discrete_projection_test PRIVATE "${CMAKE_CURRENT_SOU
 target_link_libraries(discrete_projection_test PRIVATE hundun_solver)
 add_test(NAME discrete_projection COMMAND discrete_projection_test)
 
+add_executable(flow_block_inlet_test unit/flow_block_inlet_test.cpp)
+target_include_directories(flow_block_inlet_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(flow_block_inlet_test PRIVATE hundun_solver)
+add_test(NAME flow_block_inlet COMMAND flow_block_inlet_test)
+
+add_executable(flow_block_tangent_test unit/flow_block_tangent_test.cpp)
+target_include_directories(flow_block_tangent_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(flow_block_tangent_test PRIVATE hundun_solver)
+add_test(NAME flow_block_tangent COMMAND flow_block_tangent_test)
+
 add_executable(flow_block_flux_test unit/flow_block_flux_test.cpp)
 target_include_directories(flow_block_flux_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(flow_block_flux_test PRIVATE hundun_solver)

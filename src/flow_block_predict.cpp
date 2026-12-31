@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_pressure_detail.hpp"
+#include "flow_block_tangent_detail.hpp"
 #include "discrete_projection_detail.hpp"
 #include "io_output_detail.hpp"
 
@@ -20,20 +21,10 @@ bool tangent(const ThermodynamicsPlan& thermo,const GasFace& q,const GasConserve
   const auto u=q.velocity;
   const auto m=base.momentum_density;
   const Real3 dm{m.x-rho*u.x+tau*rate[1],m.y-rho*u.y+tau*rate[2],m.z-rho*u.z+tau*rate[3]};
-  du={(dm.x-u.x*dr)/rho,(dm.y-u.y*dr)/rho,(dm.z-u.z*dr)/rho};
   const double de=base.energy_density-q.energy_density+tau*rate[4];
-  const double heat=de-metric::dot(u,dm)+(metric::dot(u,u)-q.energy_density/rho)*dr;
-  pressure=(q.gamma-1.)*heat+q.pressure_pa*dr/rho;
-  for(std::size_t k=0;k<q.fractions.size;++k) {
-    const double y=q.fractions.data[k];
-    const double partial=base.species_density.data[k]-rho*y+tau*rate[5+k]-y*dr;
-    if(!partial) continue;
-    double dh{},gas{};
-    if(!thermo.independent_species_enthalpy_difference(k,q.temperature_k,dh) ||
-       !thermo.independent_species_gas_constant_difference(k,gas)) return false;
-    pressure+=partial*(q.gamma*q.temperature_k*gas-(q.gamma-1.)*dh);
-  }
-  return std::isfinite(pressure) && metric::finite(du);
+  return block_tangent::state(thermo,q,dr,dm,de,[&](std::size_t k) {
+    return base.species_density.data[k]-rho*q.fractions.data[k]+tau*rate[5+k];
+  },pressure,du);
 }
 }  // namespace
 
