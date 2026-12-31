@@ -114,6 +114,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     const bool seed=level && a.input.pressure_window().staged_waves() &&
                     step.peak_cfl>a.input.control.cfl;
     bool init=true,corrected=false,rebuild=false;
+    bool convection_pending=false;
     unsigned rebuilds{};
     PressureRefresh refresh;
     const double tolerance=split?1.e-10:pressure_sweep_tolerance;
@@ -125,15 +126,23 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       if(rebuild) {
         // s.stage may be incomplete. The donor traces and corrected
         // velocity still refer to the last valid nonlinear iterate.
-        // Refresh transport only; do not apply the pressure lift twice.
-        if(inner || !s.slopes.prepare(a.comm,s,*a.input.grid.transport)) return reject;
+        // Ghost fractions still live in work.trace. Reconstruct from
+        // those same donors without repeating the pressure lift.
+        if(inner) return reject;
+        if(convection_pending) prepare_block_convection(a);
+        if(!s.slopes.prepare(a.comm,s,*a.input.grid.transport)) return reject;
+        convection_pending=false;
         rebuild=false;
       } else if(!fresh) {
         // Only a globally admissible trial can reach this branch. The
         // previous default recovery is still intact on local wet cells.
         const auto restored=restore_iterate(a);
         if(!restored) return restored;
-        if(!reconstruct_blocks(a,!inner)) return reject;
+        // Only the implicit IMEX iterate uses centre donors exclusively.
+        // A full pass also evaluates the high-order advective correction.
+        convection_pending=split && inner;
+        if(convection_pending) exchange_block_states(a);
+        else if(!reconstruct_blocks(a,!inner)) return reject;
       }
       if(init) {
         for(int j:s.wet) {

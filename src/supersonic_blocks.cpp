@@ -105,12 +105,22 @@ Status restore_iterate(GasRun& a) {
   return restore<true>(a,a.blocks->stage.cells.data(),false,{});
 }
 
+void exchange_block_states(GasRun& a) {
+  auto& s=*a.blocks;
+  const auto ns=a.input.gas.thermo().independent_species_count();
+  metric::traces(a.comm,s.mesh.grid,s.mesh.join,ns,s.face.data(),s.work.trace);
+}
+
+void prepare_block_convection(GasRun& a) {
+  auto& s=*a.blocks;
+  s.work.convection.prepare(a.comm,s.mesh.grid,s.mesh.join,s.wet,s.face.data(),s.work.flux);
+}
+
 bool reconstruct_blocks(GasRun& a,bool transport) {
   auto& s=*a.blocks;
   const auto* tr=a.input.grid.transport;
-  const auto ns=a.input.gas.thermo().independent_species_count();
-  metric::traces(a.comm,s.mesh.grid,s.mesh.join,ns,s.face.data(),s.work.trace);
-  s.work.convection.prepare(a.comm,s.mesh.grid,s.mesh.join,s.wet,s.face.data(),s.work.flux);
+  exchange_block_states(a);
+  prepare_block_convection(a);
   return !transport || !tr || s.slopes.prepare(a.comm,s,*tr);
 }
 
