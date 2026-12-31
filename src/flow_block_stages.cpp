@@ -184,6 +184,9 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
                    int(seed),step.pressure_updates-updates,step.pressure_iterations-iterations,
                    step.pressure_error,step.predictor_error,step.conserved_error,step.continuity_kg_s);
     if(!result) return result;
+    if(a.trace && split && level && columns)
+      std::fprintf(stdout,"GAS inlet_linearization stage=%u rank=%d pairs=%zu\n",
+                   level,a.rank,columns);
     // Keep gross in/out and material transfer separate on a sign change.
     faces[0]+=wave_faces;
     faces[1]+=blended_faces;

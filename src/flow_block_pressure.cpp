@@ -33,6 +33,7 @@ Status allocate_projection(GasRun& a) {
       q.first.resize(s.wet.size()*(ns+5));
       if(a.input.blocks->time==PressureTime::imex) {
         q.reduced.resize(q.p.size());
+        q.inlet.bind(a);
         q.second.resize(q.first.size());
         for(auto& v:q.slow) v.resize(q.first.size());
         q.implicit.resize(ns+5);
@@ -244,6 +245,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
     if(observe) advective[i].add(side,r[w+7]);
   };
   if(!metric::sweep(a.comm,b,join,int(width),work,flux,add)) return false;
+  if(split && dt>0.) inlet.begin(a,model,dt);
   step.shared_faces=shared;
   return true;
 }
@@ -408,6 +410,8 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   step.conserved_error=peak[7];
   step.continuity_kg_s=peak[3];
   step.peak_cfl=std::max(step.peak_cfl,peak[2]);
+  if(split && h>0. && (!rebuild || !*rebuild) && std::isfinite(peak[0]))
+    columns=inlet.prepare(a,h,rows,rhs);
   if(resolved) {
     if(!a.input.pressure_window().wave_ok(step.peak_cfl,s.projected.guard) ||
        !PressureWindow::stable(dt,peak[4])) return reject;
@@ -440,6 +444,8 @@ Status BlockProjection::correct(GasRun& a,bool seed) {
     if(!(absolute>0. && std::isfinite(absolute))) ok=0;
   }
   if(MPI_Allreduce(MPI_IN_PLACE,&ok,1,MPI_INT,MPI_MIN,a.comm)!=MPI_SUCCESS) return communication;
+  if(ok && !seed && a.input.pressure_window().imex)
+    inlet.back_substitute(a,increment,velocity,{y.data(),y.size()});
   return ok?Status{}:reject;
 }
 

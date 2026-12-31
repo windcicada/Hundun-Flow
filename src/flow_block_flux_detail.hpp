@@ -188,17 +188,27 @@ struct ProjectionFaces {
   // The spatial pressure filter is independent of the RK diagonal.
   // Its correction to the physical velocity is present at stage zero too.
   // Use the same centre line integral in each direction on a skew mesh.
+  double projected(const Panel& f,Real3 n,double t,projection::Metric& m,
+                   double& sound) const noexcept {
+    const auto& b=s.mesh.grid;
+    const auto& l=s.face[f.p];
+    const auto& r=s.face[f.q];
+    const auto d=difference(b.centre[f.q],b.centre[f.p]);
+    m=projection::metric({f.face.area,d,t},{l.density,gradient[f.p]},
+                                    {r.density,gradient[f.q]},p[f.q]-p[f.p],0.);
+    sound=(1.-t)*l.sound_speed+t*r.sound_speed;
+    const double forecast=(1.-t)*dot(velocity[f.p].mid,n)+t*dot(velocity[f.q].mid,n);
+    return forecast-.5*m.jump/(m.density*sound);
+  }
+
   bool physical(const Panel& f,Real3 n,double area,double t,ProjectionFlux& out,
                 GasFlux* correction) const noexcept {
     const auto& b=s.mesh.grid;
     const auto& l=s.face[f.p];
     const auto& r=s.face[f.q];
-    const auto d=difference(b.centre[f.q],b.centre[f.p]);
-    const auto m=projection::metric({f.face.area,d,t},{l.density,gradient[f.p]},
-                                    {r.density,gradient[f.q]},p[f.q]-p[f.p],0.);
-    const double sound=(1.-t)*l.sound_speed+t*r.sound_speed;
-    const double forecast=(1.-t)*dot(velocity[f.p].mid,n)+t*dot(velocity[f.q].mid,n);
-    const double un=forecast-.5*m.jump/(m.density*sound);
+    projection::Metric m;
+    double sound{};
+    const double un=projected(f,n,t,m,sound);
     out.normal_velocity=un;
     auto& conv=s.work.convection;
     GasTraces pair{};

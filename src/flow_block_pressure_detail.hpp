@@ -3,6 +3,7 @@
 
 #include "flow_block_flux_detail.hpp"
 #include "flow_block_defect_detail.hpp"
+#include "flow_inlet_schur_detail.hpp"
 
 namespace hundun::detail {
 
@@ -35,6 +36,8 @@ struct BlockProjection {
   std::vector<double> second,slow[2],implicit;
   unsigned level_id{};
   BlockDefect defect;
+  block_tangent::InletSchur inlet;
+  std::size_t columns{};
   double guard{};
   bool replaying{};
   // One signed transport divergence per wet cell, in integrated units.
