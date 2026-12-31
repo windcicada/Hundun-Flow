@@ -6,6 +6,7 @@
 #include "mesh_refine_detail.hpp"
 #include "mesh_subcells_detail.hpp"
 #include "io_block_files_detail.hpp"
+#include "io_physical_detail.hpp"
 #include "data_profile_detail.hpp"
 #include "bc_solid_detail.hpp"
 #include "bc_swirl_detail.hpp"
@@ -203,6 +204,7 @@ struct BlockInput {
   bool nested{};
   double frequency_hz{};
   std::optional<BlockSeed> seed;
+  std::optional<PhysicalInput> physical;
   BlockFiles files;
   BlockWalls walls;
   std::vector<MarkerZone> zones;

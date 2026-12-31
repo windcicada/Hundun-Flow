@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "io_block_plan_detail.hpp"
+#include "app_case_detail.hpp"
 #include "app_identity_detail.hpp"
 #include "io_case_json_detail.hpp"
 #include "supersonic_case_detail.hpp"
 
 #include <algorithm>
 #include <climits>
+#include <fstream>
+#include <memory>
 #include <set>
+#include <utility>
 
 namespace hundun::detail {
 
@@ -121,8 +125,21 @@ bool initial(Value obj,const std::filesystem::path& dir,GasCase& c,BlockPlan& pl
   auto* v=yyjson_obj_get(obj,"profile");
   auto* field=yyjson_obj_get(obj,"field");
   auto* data=yyjson_obj_get(obj,"cell_data");
-  auto* base=(v || field || data)?yyjson_obj_get(obj,"background"):obj;
+  auto* source=yyjson_obj_get(obj,"physical");
+  auto* base=(v || field || data || source)?yyjson_obj_get(obj,"background"):obj;
   if(!read_gas_state(base,c,c.regions.front(),nullptr,nullptr)) return false;
+  if(source) {
+    const auto path=string_value(source,"file"),digest=string_value(source,"sha256");
+    if(!object_has_exact_keys(obj,{"background","physical"}) ||
+       !object_has_exact_keys(source,{"file","sha256"}) || plan.files.masks.empty() ||
+       !path || path->empty() || path->find('\0')!=std::string_view::npos ||
+       path->find_first_of("\\:\r\n\t")!=std::string_view::npos || !digest || !sha(*digest))
+      return false;
+    const std::filesystem::path relative(*path);
+    if(relative.has_root_path() || relative.filename().empty()) return false;
+    plan.physical=PhysicalInput{dir/relative,std::string(*digest)};
+    return true;
+  }
   if(data) {
     auto& fields=plan.files.initial;
     auto* sha256=yyjson_obj_get(data,"sha256");
@@ -186,7 +203,119 @@ bool same(const std::filesystem::path& file,const std::string& sha,bool sparse=f
   return runtime_sha256_file(file,digest,sparse) && sha==digest.data();
 }
 
+bool count(Value object,const char* key,std::uint64_t& n) {
+  auto* value=yyjson_obj_get(object,key);
+  if(!yyjson_is_uint(value)) return false;
+  n=yyjson_get_uint(value);
+  return true;
+}
+
+bool physical_meters(Value list,const GasCase& c,PhysicalManifest& out) {
+  if(!yyjson_is_arr(list) ||
+     yyjson_arr_size(list)!=(c.drops?c.drops->injectors.size():0)) return false;
+  std::size_t i{},n{};
+  Value item{};
+  yyjson_arr_foreach(list,i,n,item) {
+    const auto& nozzle=c.drops->injectors[i];
+    PhysicalMeter m;
+    if(!object_has_exact_keys(item,{"id","ordinal","residual_kg"}) ||
+       !count(item,"id",m.id) || m.id!=nozzle.id || !count(item,"ordinal",m.ordinal) ||
+       !finite_real(yyjson_obj_get(item,"residual_kg"),m.residual_kg)) return false;
+    // Number metering carries overdelivery. Fixed-mass injection starts fresh.
+    if(nozzle.number_distribution) {
+      if(m.residual_kg>0. || (!m.ordinal && m.residual_kg!=0.)) return false;
+    } else if(m.ordinal || m.residual_kg!=0.) return false;
+    out.meters.push_back(m);
+  }
+  return true;
+}
+
+bool physical_parts(Value list,const GasCase& c,PhysicalManifest& out) {
+  const auto& files=c.blocks->files;
+  if(!yyjson_is_arr(list) || yyjson_arr_size(list)!=files.vertices.size() ||
+     files.fluid.size()!=files.vertices.size()) return false;
+  const auto dir=c.blocks->physical->file.parent_path();
+  bool any_wet=false;
+  std::size_t i{},n{};
+  Value item{};
+  yyjson_arr_foreach(list,i,n,item) {
+    PhysicalPart part;
+    std::uint64_t rank{};
+    const auto gas=string_value(item,"gas_sha256"),drops=string_value(item,"drops_sha256");
+    if(!object_has_exact_keys(item,{"rank","wet","vertices","fluid","gas_sha256",
+                                    "parcels","drops_sha256"}) ||
+       !count(item,"rank",rank) || rank!=i ||
+       !count(item,"wet",part.wet) || part.wet>INT_MAX ||
+       string_value(item,"vertices")!=files.vertices[i] ||
+       string_value(item,"fluid")!=files.fluid[i] ||
+       !count(item,"parcels",part.parcels) || (!part.wet && part.parcels) ||
+       !gas || !sha(*gas) || !drops) return false;
+    any_wet=any_wet || part.wet;
+    const auto suffix=std::to_string(1000+i).substr(1);
+    part.gas=dir/("fields."+suffix);
+    part.gas_sha256=*gas;
+    if(c.drops) {
+      if(!sha(*drops) || part.parcels>c.drops->maximum_local_parcels) return false;
+      part.drops=dir/("drops."+suffix);
+      part.drops_sha256=*drops;
+    } else if(part.parcels || !drops->empty()) return false;
+    out.parts.push_back(std::move(part));
+  }
+  return any_wet;
+}
+
+bool physical_layout(Value root,const GasCase& c,PhysicalManifest& out) {
+  std::uint64_t fields{},liquid{};
+  if(!object_has_exact_keys(root,{"format","units","encoding","layout","energy","history",
+          "gas_step","spray_step","time_s","mechanism_sha256","phase","species","closure",
+          "pdf_fields","liquid_fingerprint","config","meters","parts"}) ||
+     string_value(root,"format")!="hundun.physical.1" ||
+     string_value(root,"units")!="SI" || string_value(root,"encoding")!="f64le" ||
+     string_value(root,"layout")!="wet_i_fast" || string_value(root,"energy")!="total_with_formation" ||
+     string_value(root,"history")!="rebuild" ||
+     !count(root,"gas_step",out.gas_step) || !count(root,"spray_step",out.spray_step) ||
+     (!c.drops && out.spray_step) ||
+     !finite_real(yyjson_obj_get(root,"time_s"),out.time_s) || out.time_s<0. ||
+     string_value(root,"mechanism_sha256")!=c.digest || string_value(root,"phase")!=c.phase ||
+     c.names.empty() || string_value(root,"closure")!=c.names.back() ||
+     !count(root,"pdf_fields",fields) || fields!=std::uint64_t(c.block_pdf.fields) ||
+     c.block_pdf.spread!=0. || !count(root,"liquid_fingerprint",liquid) ||
+     liquid!=(c.drops?c.drops->liquid_fingerprint:0) ||
+     string_value(root,"config")!=c.blocks->files.config) return false;
+  auto* species=yyjson_obj_get(root,"species");
+  if(!yyjson_is_arr(species) || yyjson_arr_size(species)!=c.names.size()-1) return false;
+  std::size_t i{},n{};
+  Value name{};
+  yyjson_arr_foreach(species,i,n,name) {
+    if(!yyjson_is_str(name) || std::string_view(yyjson_get_str(name),yyjson_get_len(name))!=c.names[i])
+      return false;
+  }
+  return physical_meters(yyjson_obj_get(root,"meters"),c,out) &&
+         physical_parts(yyjson_obj_get(root,"parts"),c,out);
+}
+
 }  // namespace
+
+bool read_physical(const GasCase& c,PhysicalManifest& out) {
+  if(!c.blocks || !c.blocks->physical) return false;
+  const auto& source=*c.blocks->physical;
+  std::error_code error;
+  const auto n=std::filesystem::file_size(source.file,error);
+  if(error || !n || n>kMaxJsonBytes) return false;
+  std::string text(n,'\0');
+  std::ifstream file(source.file,std::ios::binary);
+  RuntimeSha256Digest digest{};
+  if(!file.read(text.data(),std::streamsize(n)) || file.peek()!=std::char_traits<char>::eof() ||
+     !runtime_sha256_bytes({reinterpret_cast<const std::uint8_t*>(text.data()),text.size()},digest) ||
+     source.sha256!=digest.data()) return false;
+  std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(
+      yyjson_read(text.data(),text.size(),0),yyjson_doc_free);
+  auto* root=yyjson_doc_get_root(doc.get());
+  PhysicalManifest next;
+  if(!root || case_input::has_duplicate_keys(root,0) || !physical_layout(root,c,next)) return false;
+  out=std::move(next);
+  return true;
+}
 
 bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","reconstruction","time_integrator","pressure_flux","pressure_coupling","resolve_frequency_hz","transport","turbulence",
@@ -221,6 +350,7 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   }
   if(!files(yyjson_obj_get(root,"blocks"),dir,plan->files)) return false;
   if(!initial(yyjson_obj_get(root,"initial"),dir,c,*plan)) return false;
+  if(plan->physical && yyjson_obj_get(yyjson_obj_get(root,"pdf"),"pair_spread")) return false;
   const auto obj=yyjson_obj_get(root,"boundaries");
   auto* list=yyjson_obj_get(obj,"zones");
   const auto& thermo=c.gas.thermo();
@@ -256,12 +386,12 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   return true;
 }
 
-bool BlockPlan::matches(MPI_Comm comm) const {
+bool BlockPlan::matches(MPI_Comm comm,bool physical_initial) const {
   int rank{},ranks{};
   MPI_Comm_size(comm,&ranks);
   MPI_Comm_rank(comm,&rank);
   if(int(files.vertices.size())!=ranks) return false;
-  int ok=same(files.grid(rank),files.vertices[rank]) &&
+  int ok=(!physical || physical_initial) && same(files.grid(rank),files.vertices[rank]) &&
          (files.masks.empty() || same(block_mask(files.masks,rank),files.fluid[rank])) &&
          (files.internal.empty() || same(block_faces(files.internal,rank),files.markers[rank],true)) && (rank ||
          (same(files.decomp/"config",files.config) &&

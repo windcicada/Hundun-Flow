@@ -258,7 +258,8 @@ Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec
                              asset_.pack.material_fingerprint,
                              {injector_views_.data(), injector_views_.size()},
                              tcr, maximum_bytes_ - local_bytes_,
-                             spec_.breakup == SprayBreakupModel::stochastic_sgs);
+                             spec_.breakup == SprayBreakupModel::stochastic_sgs,
+                             domain.physical_start);
   if (!status)
     return status;
   local_bytes_ += history.owned_bytes();

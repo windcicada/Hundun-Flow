@@ -142,12 +142,18 @@ struct InjectorCommittedState {
   double residual_mass_kg{};
   std::uint64_t next_ordinal{};
   double delivered_kg{}; // number distribution only
+  // A new physical start inherits the random address and unused prepayment.
+  // Only releases in the new trajectory contribute to delivered_kg.
+  std::uint64_t initial_ordinal{};
+  double initial_residual_kg{};
 
   friend constexpr bool operator==(InjectorCommittedState left,
                                    InjectorCommittedState right) noexcept {
     return left.residual_mass_kg == right.residual_mass_kg &&
            left.next_ordinal == right.next_ordinal &&
-           left.delivered_kg == right.delivered_kg;
+           left.delivered_kg == right.delivered_kg &&
+           left.initial_ordinal == right.initial_ordinal &&
+           left.initial_residual_kg == right.initial_residual_kg;
   }
   friend constexpr bool operator!=(InjectorCommittedState left,
                                    InjectorCommittedState right) noexcept {

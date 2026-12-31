@@ -5,12 +5,15 @@
 #include "io_output_detail.hpp"
 
 #include "io_gas_field_detail.hpp"
+#include "io_physical_detail.hpp"
+#include "pdf_blocks_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <limits>
 #include <cstdio>
+#include <system_error>
 
 namespace hundun::detail {
 namespace {
@@ -110,6 +113,91 @@ Status load_block_values(GasRun& a) {
     }
   }
   integrate_gas(a,a.ledger.initial);
+  return {};
+}
+
+// Physical gas data are in transport order, already per unit volume.
+// Read only owned wet cells. No primitive round trip or closure repair.
+Status load_block_physical(GasRun& a,const PhysicalPart& part) {
+  static_assert(sizeof(double)==8 && std::numeric_limits<double>::is_iec559);
+  const auto count=a.states.size();
+  const auto ns=a.input.gas.thermo().independent_species_count();
+  const auto* pdf=a.blocks->pdf.get();
+  const auto material=std::size_t(a.input.block_pdf.fields)*(ns+1);
+  const auto width=5+ns+material;
+  const auto bytes=width*sizeof(double);
+  const auto invalid=[&](const char* why) {
+    std::fprintf(stderr,"PHYSICAL rank=%d gas %s\n",a.rank,why);
+    return kSeed;
+  };
+  if(part.wet!=count || count!=a.blocks->wet.size() ||
+     bool(pdf)!=bool(a.input.block_pdf.fields) ||
+     (pdf && (std::size_t(pdf->material)!=material ||
+              std::size_t(pdf->stride)!=material+(a.input.block_pdf.root?4U:0U) ||
+              a.samples.size()!=count*std::size_t(pdf->stride))))
+    return invalid("wet count or sample layout mismatch");
+  std::error_code error;
+  if(bytes>std::size_t(std::numeric_limits<std::streamsize>::max()) ||
+     count>std::numeric_limits<std::uintmax_t>::max()/bytes ||
+     std::filesystem::file_size(part.gas,error)!=std::uintmax_t(count)*bytes || error)
+    return invalid("unexpected shard length");
+  RuntimeSha256Digest hash{};
+  if(!runtime_sha256_file(part.gas,hash,true) || part.gas_sha256!=hash.data())
+    return invalid("shard digest mismatch");
+  std::ifstream in(part.gas,std::ios::binary);
+  if(!in) return invalid("cannot open shard");
+  const std::uint16_t endian=1;
+  const bool swap=*reinterpret_cast<const unsigned char*>(&endian)!=1;
+  const auto chunk=std::max<std::size_t>(1,65536/bytes);
+  std::vector<double> data(std::min(count,chunk)*width),y(ns);
+  GasRecovery state;
+  state.primitive.fractions={y.data(),ns};
+  for(std::size_t first=0;first<count;) {
+    const auto n=std::min(chunk,count-first);
+    if(!in.read(reinterpret_cast<char*>(data.data()),std::streamsize(n*bytes)))
+      return invalid("short read");
+    if(swap) for(std::size_t k=0;k<n*width;++k) {
+      auto* p=reinterpret_cast<unsigned char*>(data.data()+k);
+      std::reverse(p,p+sizeof(double));
+    }
+    for(std::size_t j=0;j<n;++j) {
+      const auto i=first+j;
+      const auto* row=data.data()+j*width;
+      auto& cell=a.states[i];
+      cell.density=row[0];
+      cell.momentum_density={row[1],row[2],row[3]};
+      cell.energy_density=row[4];
+      if(ns) std::copy_n(row+5,ns,cell.species_density.data);
+      if(!a.input.gas.recover(cell,state)) {
+        std::fprintf(stderr,"PHYSICAL rank=%d wet_row=%zu invalid mean gas\n",a.rank,i);
+        return kSeed;
+      }
+      if(pdf) {
+        auto* sample=a.samples.data()+i*pdf->stride;
+        std::copy_n(row+5+ns,material,sample);
+        // Near zero total energy the signed field offsets can cancel to
+        // roundoff above the carrier tolerance. Preserve the conserved mean.
+        const int fields=a.input.block_pdf.fields;
+        const double ref=std::max(cell.density,std::abs(cell.energy_density));
+        double sum{},magnitude{};
+        for(std::size_t k=ns;k<material;k+=ns+1) {
+          sum+=sample[k];
+          magnitude+=std::abs(sample[k]);
+        }
+        if(std::isfinite(magnitude) && std::abs(sum)>2.e-12*ref*fields &&
+           std::abs(sum)<=std::numeric_limits<double>::epsilon()*magnitude) {
+          const double shift=sum/fields;
+          for(std::size_t k=ns;k<material;k+=ns+1) sample[k]-=shift;
+        }
+        // The file contains physical deviations only. No TCR branch is known.
+        std::fill(sample+material,sample+pdf->stride,0.);
+      }
+    }
+    first+=n;
+  }
+  if(in.peek()!=std::char_traits<char>::eof() || in.bad()) return invalid("trailing data or read error");
+  integrate_gas(a,a.ledger.initial);
+  for(double v:a.ledger.initial) if(!std::isfinite(v)) return invalid("nonfinite inventory");
   return {};
 }
 

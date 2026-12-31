@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "io_deck_detail.hpp"
+#include "io_physical_detail.hpp"
 #include "io_visit_detail.hpp"
 #include <algorithm>
 #include <set>
@@ -404,6 +405,11 @@ Status prepare_case(const std::filesystem::path& input,
       combustor::write_density(s,stage);
       GasCase model;
       status=read_gas_case(stage,model);
+      if(status && s.blocks && s.blocks->physical) {
+        PhysicalManifest manifest;
+        if(!read_physical(model,manifest))
+          throw std::invalid_argument("physical manifest is unreadable or incompatible with this case");
+      }
     }
     if(!status) throw std::invalid_argument("native input rejected, detail "+
                                             std::to_string(status.detail));

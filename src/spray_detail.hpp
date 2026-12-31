@@ -22,6 +22,7 @@ struct SprayDomain {
   Span<const std::uint8_t> region{};
   const ImmersedSurfacePlan *surface{};
   ImmersedFluidSide fluid_side{ImmersedFluidSide::outside};
+  bool physical_start{};
 };
 
 // Product-owned cold services, ordinary candidate lane and native restart

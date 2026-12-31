@@ -153,7 +153,8 @@ void zones(Value obj,Setup& s) {
 
 void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   check(only_keys(root,{"units","solver","reconstruction","pressure","mechanism","chemistry","mesh",
-        "streams","initial","initial_profile","initial_field","boundaries","transport","turbulence","spray","pdf","sampling","run"}),
+        "streams","initial","initial_profile","initial_field","initial_physical_file",
+        "boundaries","transport","turbulence","spray","pdf","sampling","run"}),
         "invalid fixed partitioned gas controls");
   s.density_scheme="hllc";
   auto* obj=yyjson_obj_get(root,"mesh");
@@ -206,7 +207,18 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
     return rel.empty()?p:rel;
   };
   auto* field=yyjson_obj_get(root,"initial_field");
-  if(auto* values=yyjson_obj_get(field,"block_values")) {
+  if(yyjson_obj_get(root,"initial_physical_file")) {
+    const auto name=text(root,"initial_physical_file");
+    const Path relative(name);
+    check(!field && !s.profile && masks && !relative.has_root_path() &&
+          !relative.filename().empty() && name.find_first_of("\\:")==std::string::npos &&
+          !yyjson_obj_get(yyjson_obj_get(root,"pdf"),"pair_spread"),
+          "initial_physical_file needs cell_masks, a relative path and no other initial fields");
+    auto& initial=s.blocks->physical.emplace();
+    initial.file=link(dir/relative);
+    check(!initial.file.has_root_path(),"physical inputs must share a relative path with the case");
+    initial.sha256=digest(dir/relative);
+  } else if(auto* values=yyjson_obj_get(field,"block_values")) {
     check(!s.profile && masks && object_has_exact_keys(field,{"block_values"}) &&
           object_has_exact_keys(values,{"species","check_conserved"}) &&
           f.initial.bind(values,s.names),
@@ -296,6 +308,11 @@ void marker_metadata(std::ostream& out,const Setup& s) {
        <<R"(,"manifest_sha256":)"<<quote(seed.manifest)
        <<R"(,"roundoff_sha256":)"<<quote(seed.roundoff)
        <<R"(,"uniform_role":"reference"})";
+  }
+  if(s.blocks->physical) {
+    out<<R"(,"initial_field":{"type":"physical","evaluation":"parallel","time_s":0)"
+       <<R"(,"manifest_sha256":)"<<quote(s.blocks->physical->sha256)
+       <<R"(,"history":"rebuild","uniform_role":"reference"})";
   }
   out<<R"(,"startup":{"stream":)"<<quote(s.initial.stream)
      <<R"(,"temperature_k":)"<<s.initial.temperature

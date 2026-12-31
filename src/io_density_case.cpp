@@ -63,6 +63,12 @@ void blocks(std::ostream& out,const Setup& s) {
     out<<R"(],"check_conserved":)"<<(values.check_conserved?"true":"false")<<R"(,"sha256":[)";
     for(std::size_t i=0;i<values.sha256.size();++i) out<<(i?",":"")<<quote(values.sha256[i]);
     out<<"]}}";
+  } else if(s.blocks->physical) {
+    const auto& source=*s.blocks->physical;
+    out<<R"({"background":)";
+    state(out,s,s.initial);
+    out<<R"(,"physical":{"file":)"<<quote(source.file.generic_string())
+       <<R"(,"sha256":)"<<quote(source.sha256)<<"}}";
   } else if(s.blocks->seed) {
     const auto& source=*s.blocks->seed;
     out<<R"({"background":)";

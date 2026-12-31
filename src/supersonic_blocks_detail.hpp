@@ -16,6 +16,10 @@ namespace hundun::detail {
 
 void allocate_block_ledger(GasRun& run);
 Status load_block_values(GasRun& run);
+struct PhysicalPart;
+Status load_block_physical(GasRun& run,const PhysicalPart& part);
+struct PhysicalManifest;
+Status load_block_parcels(GasRun& run,const PhysicalManifest& source);
 Status seed_blocks(GasRun& run,IoFailureContext& failure);
 
 // Keep local states dense, with the same species order and units as the

@@ -223,12 +223,16 @@ bool valid_injector_spec(const InjectorSpec& spec,
       spec.axis[2U] * spec.axis[2U];
   const bool valid_shape = spec.shape == InjectorShape::point ||
                            spec.shape == InjectorShape::cone;
-  if (!std::isfinite(initial.residual_mass_kg)) return false;
+  if (!std::isfinite(initial.residual_mass_kg) ||
+      !std::isfinite(initial.initial_residual_kg) || initial.initial_residual_kg > 0. ||
+      (!initial.initial_ordinal && initial.initial_residual_kg != 0.) ||
+      initial.initial_ordinal > initial.next_ordinal) return false;
   if (spec.by_number) {
     if (spec.represented_mass_per_parcel_kg != 0. || spec.droplet_mass_kg != 0. ||
         spec.droplet_diameter_m != 0. || initial.residual_mass_kg > 0. ||
-        !std::isfinite(initial.delivered_kg) || initial.delivered_kg < -initial.residual_mass_kg ||
-        (initial.next_ordinal == 0) != (initial.delivered_kg == 0.))
+        !std::isfinite(initial.delivered_kg) || initial.delivered_kg < 0. ||
+        initial.delivered_kg < initial.initial_residual_kg - initial.residual_mass_kg ||
+        (initial.next_ordinal == initial.initial_ordinal) != (initial.delivered_kg == 0.))
       return false;
   } else if (!std::isfinite(spec.represented_mass_per_parcel_kg) ||
              !(spec.represented_mass_per_parcel_kg > 0.) ||
@@ -236,7 +240,7 @@ bool valid_injector_spec(const InjectorSpec& spec,
              !std::isfinite(spec.droplet_diameter_m) || !(spec.droplet_diameter_m > 0.) ||
              initial.residual_mass_kg < 0. ||
              initial.residual_mass_kg >= spec.represented_mass_per_parcel_kg ||
-             initial.delivered_kg != 0.) return false;
+             initial.delivered_kg != 0. || initial.initial_ordinal != 0) return false;
   return valid_shape && finite_vector(spec.origin_m) &&
          finite_vector(spec.axis) && std::isfinite(axis_norm_squared) &&
          axis_norm_squared > 0.0 &&
@@ -843,7 +847,8 @@ InjectionReport DeterministicInjector::begin_trial(
     }
   }
 
-  trial_state_ = {report_.residual_mass_after_kg, report_.next_ordinal};
+  trial_state_ = {report_.residual_mass_after_kg, report_.next_ordinal, 0.,
+                  committed_.initial_ordinal, committed_.initial_residual_kg};
   if (table_) trial_state_.delivered_kg = committed_.delivered_kg + report_.injected_mass_kg;
   trial_active_ = true;
   return report_;

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace hundun::detail {
 namespace {
@@ -37,12 +38,13 @@ Status BlockSamples::initialize(GasRun& a,bool restart) {
   const auto& opt=a.input.block_pdf;
   const BlockView u{a.states.data(),a.samples.data(),width,stride};
   const SamplePhysics physics{a.input,opt,work,width,false,1};
-  if(!restart) for(std::size_t i=0;i<a.states.size();++i) physics.seed(u,i);
-  if(!check(a,a.states.data(),a.samples.data())) return invalid;
+  const bool physical=!restart && a.input.blocks && a.input.blocks->physical.has_value();
+  if(!restart && !physical) for(std::size_t i=0;i<a.states.size();++i) physics.seed(u,i);
+  if(!check(a,a.states.data(),a.samples.data(),physical)) return invalid;
   if(!a.rank) std::fprintf(stdout,"GAS block_pdf fields=%d model=%s fuel=%s oxidizer=%s "
     "seed=%llu history=%s\n",opt.fields,opt.root?"reactant_root_v1":"iem",
     a.input.names[opt.fuel].c_str(),a.input.names[opt.oxidizer].c_str(),
-    static_cast<unsigned long long>(opt.seed),restart?"restored":"initial");
+    static_cast<unsigned long long>(opt.seed),restart?"restored":physical?"physical":"initial");
   return {};
 }
 
@@ -144,13 +146,19 @@ bool BlockSamples::deposit(GasRun& a,std::size_t i,const GasConserved& old,doubl
 }
 
 // Never repair a saved ensemble or an accepted post-chemistry state.
-Status BlockSamples::check(GasRun& a,GasConserved* states,double* samples) {
+Status BlockSamples::check(GasRun& a,GasConserved* states,double* samples,bool importing) {
   const auto& plan=a.input.block_pdf;
   const auto n=plan.fields,ns=width-5;
   const BlockView u{states,samples,width,stride};
   minimum=1.; maximum=0.; spread=defect=0.;
   GasRecovery state{};
   state.primitive.fractions={work.sample.data()+ns,std::size_t(ns)};
+  const auto bad=[&](std::size_t row,int field,int component,const char* why) {
+    if(importing)
+      std::fprintf(stderr,"PHYSICAL rank=%d wet_row=%zu field=%d component=%d %s\n",
+                   a.rank,row,field,component,why);
+    return reject;
+  };
   for(std::size_t i=0;i<a.states.size();++i) {
     const auto rho=u(i,0);
     const double var=field_variance(u,i,plan,width,width);
@@ -160,12 +168,13 @@ Status BlockSamples::check(GasRun& a,GasConserved* states,double* samples) {
       double sum{};
       for(int f=0;f<n;++f) sum+=u(i,width+f*(ns+1)+k);
       const double ref=k==ns?std::max(rho,std::abs(u(i,4))):rho;
-      if(!std::isfinite(sum) || std::abs(sum)>2.e-12*ref*n) return reject;
+      if(!std::isfinite(sum) || std::abs(sum)>2.e-12*ref*n)
+        return bad(i,-1,k,"sample mean mismatch");
       defect=std::max(defect,std::abs(sum)/(ref*n));
     }
     for(int f=0;f<n;++f) {
       const auto v=pdf_sample(u,i,width+f*(ns+1),{work.sample.data(),std::size_t(ns)});
-      if(!a.input.gas.recover(v,state)) return reject;
+      if(!a.input.gas.recover(v,state)) return bad(i,f,-1,"invalid sample gas");
       double rest=1.;
       for(int k=0;k<ns;++k) {
         const auto y=state.primitive.fractions.data[k];
@@ -173,13 +182,14 @@ Status BlockSamples::check(GasRun& a,GasConserved* states,double* samples) {
         rest-=y;
       }
       minimum=std::min(minimum,rest);
+      if(importing && minimum < -2.e-13) return bad(i,f,-1,"negative mass fraction");
     }
     if(plan.root) {
       const auto* z=samples+i*stride+material;
-      for(int k=0;k<4;++k) if(!std::isfinite(z[k])) return reject;
+      for(int k=0;k<4;++k) if(!std::isfinite(z[k])) return bad(i,-1,k,"nonfinite root");
       if(z[0]==0.) {
-        if(z[1]!=0. || z[2]!=0. || z[3]!=0.) return reject;
-      } else if(z[0]!=rho || std::abs(z[1])>rho || z[3]<0.) return reject;
+        if(z[1]!=0. || z[2]!=0. || z[3]!=0.) return bad(i,-1,-1,"nonempty initial root");
+      } else if(z[0]!=rho || std::abs(z[1])>rho || z[3]<0.) return bad(i,-1,-1,"invalid root");
     }
   }
   return minimum>=-2.e-13?Status{}:reject;

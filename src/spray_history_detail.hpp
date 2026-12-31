@@ -19,7 +19,8 @@ public:
   using Injector = spray::detail::DeterministicInjector;
   static constexpr std::size_t header_bytes = 24, legacy_parcel_bytes = 144,
                                parcel_bytes = legacy_parcel_bytes + 8 * spray::detail::kSgsHistoryLanes,
-                               legacy_injector_bytes = 24, injector_bytes = 32;
+                               legacy_injector_bytes = 24, injector_bytes = 32,
+                               origin_bytes = injector_bytes + 16;
   Status configure(PlanFingerprint identity, MeshPatch patch, Int3 global,
                    std::size_t capacity, std::uint64_t material,
                    Span<Injector *const> injectors, RestartCellRecordsView tcr,
@@ -30,8 +31,10 @@ public:
   Status configure(PlanFingerprint identity, const spray::detail::ParcelCells& cells,
                    std::size_t capacity, std::uint64_t material,
                    Span<Injector *const> injectors, RestartCellRecordsView tcr,
-                   std::uint64_t maximum_bytes, bool sgs_records = false) {
+                   std::uint64_t maximum_bytes, bool sgs_records = false,
+                   bool physical_start = false) {
     if (identity_ || !identity || !material || !capacity || !cells.size() ||
+        (physical_start && (!cells.mapped() || tcr.identity)) ||
         injectors.size > 64 ||
         (injectors.size && !injectors.data) ||
         (tcr.identity ? (tcr.record_bytes < 24 || tcr.record_bytes % 8 != 0 ||
@@ -45,14 +48,16 @@ public:
     tcr_identity_ = tcr.identity;
     tcr_width_ = tcr.record_bytes;
     sgs_records_ = sgs_records;
+    physical_start_ = physical_start;
+    const auto reserve = physical_start_ ? origin_bytes : injector_bytes;
     if (capacity > (UINT32_MAX - header_bytes - tcr_width_) / parcel_bytes ||
         count_ > (SIZE_MAX - capacity * parcel_bytes -
-                  injectors.size * injector_bytes) /
+                  injectors.size * reserve) /
                      (header_bytes + tcr_width_))
       return invalid();
     maximum_payload_ = count_ * (header_bytes + tcr_width_) +
                        capacity * parcel_bytes +
-                       injectors.size * injector_bytes;
+                       injectors.size * reserve;
     // Conservative resident bound for both typed/encoded state sets and
     // indexing scratch. Borrowed injector storage is accounted by its owner.
     const auto fixed =
@@ -131,6 +136,37 @@ public:
             {accepted_bytes_.data(), accepted_bytes_.size()},
             {accepted_lengths_.data(), accepted_lengths_.size()}};
   }
+  // Populate the preallocated trial buffer. New clocks, lineage and sources
+  // start at zero. Only the meter attached to a local anchor can be staged.
+  template<class ReadParcel, class ReadMeter>
+  Status stage_initial(std::size_t n, ReadParcel read, ReadMeter meter) {
+    if (!enabled() || !physical_start_ || pending_ || step_ || n > capacity_ ||
+        !accepted_.empty() || tcr_width_ || sgs_records_)
+      return invalid();
+    trial_.clear();
+    for (std::size_t i = 0; i < n; ++i) {
+      Parcel value{};
+      if (!read(value.parcel)) return invalid();
+      value.parcel.liquid_material_fingerprint = material_;
+      trial_.push_back(value);
+    }
+    if (!valid_parcels()) return invalid();
+    for (auto *injector : injectors_) {
+      spray::detail::InjectorCommittedState state{};
+      if (!meter(injector->configured_spec(), state) ||
+          !injector->stage_restore(state)) {
+        discard();
+        return invalid();
+      }
+    }
+    if (!encode(trial_, 0, {}, true, trial_lengths_, trial_bytes_)) {
+      discard();
+      return invalid();
+    }
+    pending_step_ = 0;
+    pending_ = true;
+    return {};
+  }
   Status stage_next(Span<const Parcel> parcels, std::uint64_t accepted_step,
                     RestartCellRecordsView tcr) noexcept {
     if (!enabled() || pending_ || accepted_step != step_ ||
@@ -189,8 +225,10 @@ public:
       const auto np = get(p, 4), ni = get(p, 4), nt = get(p, 4),
                  version = get(p, 4);
       const auto width = version % 2 ? legacy_parcel_bytes : parcel_bytes;
-      const auto record = version > 2 ? injector_bytes : legacy_injector_bytes;
-      if (!version || version > 4 || nt != tcr_width_ || np > capacity_ - trial_.size() ||
+      const auto record = version > 4 ? origin_bytes :
+                          version > 2 ? injector_bytes : legacy_injector_bytes;
+      if (!version || version > (physical_start_ ? 6U : 4U) ||
+          nt != tcr_width_ || np > capacity_ - trial_.size() ||
           ni > injectors_.size() ||
           header_bytes + nt + np * width + ni * record != length)
         return invalid();
@@ -209,6 +247,10 @@ public:
         const auto id = get(p);
         spray::detail::InjectorCommittedState value{real(p), get(p)};
         if (version > 2) value.delivered_kg = real(p);
+        if (version > 4) {
+          value.initial_ordinal = get(p);
+          value.initial_residual_kg = real(p);
+        }
         std::size_t index = 0;
         for (; index < injectors_.size(); ++index)
           if (injectors_[index]->configured_spec().injector_id == id)
@@ -312,10 +354,18 @@ private:
         [](const Parcel& p) { return p.sgs.version != 0U; });
     // Versions 1/3 store plain parcels and 2/4 also store SGS lineage.
     // Versions 3/4 append actual cumulative delivery for variable weights.
+    // Versions 5/6 additionally retain the physical start meter baseline.
     const bool numbered = std::any_of(injectors_.begin(), injectors_.end(),
         [](const auto* i) { return i->configured_spec().by_number; });
-    const unsigned version = (has_sgs ? 2U : 1U) + (numbered ? 2U : 0U);
-    const auto record = numbered ? injector_bytes : legacy_injector_bytes;
+    bool origin = false;
+    if (numbered) for (auto *i : injectors_) {
+      auto state = i->committed_state();
+      if (pending_injectors && !i->prepared_state(state)) return false;
+      origin = origin || state.initial_ordinal != 0;
+    }
+    if (origin && !physical_start_) return false;
+    const unsigned version = (has_sgs ? 2U : 1U) + (origin ? 4U : numbered ? 2U : 0U);
+    const auto record = origin ? origin_bytes : numbered ? injector_bytes : legacy_injector_bytes;
     const auto width = has_sgs ? parcel_bytes : legacy_parcel_bytes;
     std::fill(lengths.begin(), lengths.end(),
               tcr_width_ ? header_bytes + tcr_width_ : 0);
@@ -384,6 +434,10 @@ private:
       real(p, state.residual_mass_kg);
       put(p, state.next_ordinal);
       if (numbered) real(p, state.delivered_kg);
+      if (origin) {
+        put(p, state.initial_ordinal);
+        real(p, state.initial_residual_kg);
+      }
       offsets_[cell] += record;
     }
     // Counts are derived from the final byte extents, with one linear pass
@@ -455,7 +509,7 @@ private:
     real(p, v.tab_deformation);
     real(p, v.tab_deformation_rate_per_s);
     put(p, v.breakup_ordinal);
-    if (version == 2U || version == 4U) {
+    if (version % 2U == 0U) {
       std::uint64_t wire[spray::detail::kSgsHistoryLanes]{};
       spray::detail::encode_sgs_state(v.sgs, wire);
       for (auto value : wire) put(p, value);
@@ -479,7 +533,7 @@ private:
     v.tab_deformation = real(p);
     v.tab_deformation_rate_per_s = real(p);
     v.breakup_ordinal = get(p);
-    if (version == 2U || version == 4U) {
+    if (version % 2U == 0U) {
       std::uint64_t wire[spray::detail::kSgsHistoryLanes]{};
       for (auto& value : wire) value = get(p);
       v.sgs = spray::detail::decode_sgs_state(wire);
@@ -492,7 +546,7 @@ private:
   std::uint64_t material_{}, step_{}, pending_step_{},
       owned_bytes_{};
   std::uint32_t tcr_width_{};
-  bool sgs_records_{};
+  bool sgs_records_{}, physical_start_{};
   std::vector<Injector *> injectors_;
   std::vector<spray::detail::InjectorCommittedState> injector_states_;
   std::vector<std::uint8_t> injector_seen_;

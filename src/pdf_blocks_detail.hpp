@@ -52,7 +52,7 @@ struct BlockSamples {
   Status transport(GasRun&,double);
   bool deposit(GasRun&,std::size_t,const GasConserved&,double old_vapor);
   Status mix(GasRun&,double);
-  Status check(GasRun&,GasConserved*,double*);
+  Status check(GasRun&,GasConserved*,double*,bool importing=false);
   bool fields(GasRun&,std::size_t,double& variance,double& energy,double& rate);
 };
 

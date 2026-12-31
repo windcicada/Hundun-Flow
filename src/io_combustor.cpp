@@ -653,7 +653,8 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
   auto* root=yyjson_doc_get_root(doc.get());
   require(root && !has_duplicate_keys(root,0) &&
           only_keys(root,{"units","solver","reconstruction","mechanism","chemistry","mesh","streams",
-                          "initial","initial_regions","initial_field","initial_profile","boundaries","split_inlets","transport","pressure","density","spray","pdf","sampling","amr","run","obstacles","internal_walls","internal_inlets","turbulence"}) &&
+                          "initial","initial_regions","initial_field","initial_profile","initial_physical_file",
+                          "boundaries","split_inlets","transport","pressure","density","spray","pdf","sampling","amr","run","obstacles","internal_walls","internal_inlets","turbulence"}) &&
           label(root,"units")=="SI","invalid setup keys or units");
   Setup s;
   // Solver selection belongs to preparation. The resulting native deck
@@ -708,6 +709,8 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
     startup(s,gas);
     return s;
   }
+  require(!yyjson_obj_get(root,"initial_physical_file"),
+          "initial_physical_file requires fixed partitioned blocks");
   if(s.pressure_based && yyjson_obj_get(root,"amr")) {
     auto* control=yyjson_obj_get(root,"pressure");
     require(control && string_value(control,"time_integrator")=="gkc",

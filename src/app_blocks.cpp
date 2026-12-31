@@ -4,6 +4,7 @@
 #include "data_case_hash_detail.hpp"
 #include "io_output_detail.hpp"
 #include "io_gas_field_detail.hpp"
+#include "io_physical_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -141,9 +142,12 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
     return kBlocks;
   }
   const auto& plan=*a.input.blocks;
+  const bool restart=!options.restart_directory.empty();
+  const bool physical=!restart && plan.physical.has_value();
+  PhysicalManifest source;
   ProfileTotals totals;
-  auto* initial=plan.profile && options.restart_directory.empty()?&totals:nullptr;
-  if(!plan.matches(a.comm)) {
+  auto* initial=plan.profile && !restart && !physical?&totals:nullptr;
+  if(!plan.matches(a.comm,true)) {
     if(!a.rank) std::fprintf(stderr,"GAS check partition count, grid files, mask and face lists against prepared inputs\n");
     return kBlocks;
   }
@@ -172,8 +176,9 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
     // Reserve the usual six Cartesian codes; all physical markers and
     // the remaining walls get distinct names after these entries.
     a.input.grid.port_count=7+plan.zones.size()+plan.walls.zones.size();
-    const auto initialized=allocate(a,initial,plan.seed || !plan.files.initial.species.empty() ||
-                                                !options.restart_directory.empty());
+    if(physical) a.ledger=GasLedger{};
+    const auto initialized=allocate(a,initial,restart || physical || plan.seed ||
+                                                !plan.files.initial.species.empty());
     if(!initialized) return initialized;
     const auto* tr=a.input.grid.transport;
     if(tr && !a.blocks->slopes.allocate(*a.blocks,*tr,a.input.names.size()-1)) return kBlocks;
@@ -197,9 +202,18 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
   }
   status=describe(a,initial);
   if(!status) return status;
-  if(!options.restart_directory.empty()) {
+  if(restart) {
     report.failure_phase=ApplicationFailurePhase::restart_load;
     status=read_gas_restart(a,options.restart_directory,report);
+    if(!status) return status;
+  } else if(physical) {
+    status=output_collective_stage(a.comm,[&]() -> Status {
+      if(!read_physical(a.input,source) || source.parts.size()!=std::size_t(a.size)) {
+        std::fprintf(stderr,"PHYSICAL rank=%d incompatible manifest\n",a.rank);
+        return kBlocks;
+      }
+      return load_block_physical(a,source.parts[a.rank]);
+    });
     if(!status) return status;
   } else if(!plan.files.initial.species.empty()) {
     status=output_collective_stage(a.comm,[&]{return load_block_values(a);});
@@ -215,9 +229,30 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
   }
   if(a.blocks->pdf) {
     status=output_collective_stage(a.comm,[&] {
-      return a.blocks->pdf->initialize(a,!options.restart_directory.empty());
+      return a.blocks->pdf->initialize(a,restart);
     });
     if(!status) return status;
+  }
+  if(physical) {
+    status=gas_field_totals(a.comm,a.ledger.initial.data());
+    if(!status) return status;
+    double spread=a.blocks->pdf?a.blocks->pdf->spread:0.;
+    if(MPI_Allreduce(MPI_IN_PLACE,&spread,1,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)
+      return {StatusCode::mpi_failure,880U};
+    if(!std::isfinite(spread)) return kBlocks;
+    if(a.drops) {
+      status=load_block_parcels(a,source);
+      if(!status) return status;
+    }
+    report.accepted_steps=0;
+    report.final_time=0.;
+    report.restart_source_plan=report.restart_source_schema=0;
+    report.restart_storage_migrated=false;
+    if(!a.rank)
+      std::fprintf(stdout,"GAS physical source_step=%llu source_spray_step=%llu source_time_s=%.17g "
+                   "step=0 time_s=0 variance_mass_kg=%.17g\n",
+                   static_cast<unsigned long long>(source.gas_step),
+                   static_cast<unsigned long long>(source.spray_step),source.time_s,spread);
   }
   return output_create_directory(a.comm,a.rank,options.run_directory,&report.io_failure);
 }

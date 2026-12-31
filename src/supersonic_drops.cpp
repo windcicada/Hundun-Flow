@@ -43,6 +43,7 @@ Status GasDrops::configure(const std::filesystem::path &root) {
   run_.ledger.phase.resize(ns + 5);
   if (run_.blocks) {
     domain.blocks = &blocks;
+    domain.physical_start = c.blocks && c.blocks->physical.has_value();
     domain.ranks = run_.size;
     status = blocks.attach(run_.blocks->ports, run_.blocks->face, phase, spec.reversible);
     if (!status) return status;

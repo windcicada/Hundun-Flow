@@ -4,6 +4,7 @@
 #include "bc_markers_detail.hpp"
 #include "data_profile_detail.hpp"
 #include "io_block_files_detail.hpp"
+#include "io_physical_detail.hpp"
 
 #include <optional>
 
@@ -23,11 +24,13 @@ struct BlockPlan {
   bool striped{};
   std::optional<BlockProfile> profile;
   std::optional<BlockSeed> seed;
+  std::optional<PhysicalInput> physical;
   BlockFiles files;
   BlockWalls walls;
   std::vector<metric::Zone> zones;
   // Called collectively before any partition-specific state is restored.
-  bool matches(MPI_Comm comm) const;
+  // Initial sources require a caller that can load the physical state.
+  bool matches(MPI_Comm comm,bool physical_initial=false) const;
 };
 
 }  // namespace hundun::detail
