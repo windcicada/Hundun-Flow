@@ -34,20 +34,20 @@ struct BlockDefect {
   }
 
   void report(int size,const GasStepReport& step,unsigned level,unsigned pass,
-              bool inner,bool refresh,bool valid,bool again,double reason) const noexcept {
+              bool inner,bool refresh,bool valid,bool again,double reason,double tolerance) const noexcept {
     const auto rank=[&](int v){return v==INT_MAX?-1:v<0?-1-v:v%size;};
     const auto cell=[&](int v){return v==INT_MAX || v<0?-1:v/size;};
-    const bool converged=step.predictor_error<=pressure_sweep_tolerance &&
-                         step.conserved_error<=pressure_sweep_tolerance;
+    const bool converged=step.predictor_error<=tolerance &&
+                         step.conserved_error<=tolerance;
     const char* action=!valid?"reject":again?"rebuild":
-        step.pressure_error>pressure_sweep_tolerance?"solve":
+        step.pressure_error>tolerance?"solve":
         converged && !inner?"accept":"repeat";
     std::fprintf(stdout,"GAS pressure_eval stage=%u pass=%u mode=%s eos=%.17g velocity=%.17g state=%.17g "
-                 "eos_at=%d:%d velocity_at=%d:%d state_at=%d:%d action=%s explicit=%.17g guard=%s\n",
+                 "eos_at=%d:%d velocity_at=%d:%d state_at=%d:%d action=%s explicit=%.17g guard=%s threshold=%.17g\n",
                  level,pass,inner?"inner":refresh?"refresh":"full",
                  step.pressure_error,step.predictor_error,step.conserved_error,
                  rank(at[0]),cell(at[0]),rank(at[1]),cell(at[1]),rank(at[2]),cell(at[2]),
-                 action,explicit_change,imex::reason(reason));
+                 action,explicit_change,imex::reason(reason),tolerance);
   }
 };
 

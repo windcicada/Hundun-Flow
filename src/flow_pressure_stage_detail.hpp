@@ -141,7 +141,7 @@ struct PressureRefresh {
 // never an acceptance criterion. A predictor-only pass needs no solve.
 template<class Evaluate,class Correct>
 Status pressure_sweeps(GasStepReport& report,Status reject,Evaluate evaluate,Correct correct,
-                       unsigned used=0) {
+                       unsigned used=0,double tolerance=pressure_sweep_tolerance) {
   for(unsigned pass=used;pass<pressure_sweep_limit;++pass) {
     ++report.pressure_updates;
     const PressureTrial trial=evaluate();
@@ -152,9 +152,9 @@ Status pressure_sweeps(GasStepReport& report,Status reject,Evaluate evaluate,Cor
     if(!std::isfinite(report.pressure_error) || !std::isfinite(report.predictor_error) ||
        !std::isfinite(report.conserved_error))
       return reject;
-    if(report.pressure_error<=pressure_sweep_tolerance) {
-      if(trial.complete && report.predictor_error<=pressure_sweep_tolerance &&
-         report.conserved_error<=pressure_sweep_tolerance) return {};
+    if(report.pressure_error<=tolerance) {
+      if(trial.complete && report.predictor_error<=tolerance &&
+         report.conserved_error<=tolerance) return {};
       continue;
     }
     const auto status=correct();

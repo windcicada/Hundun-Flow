@@ -116,6 +116,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     bool init=true,corrected=false,rebuild=false;
     unsigned rebuilds{};
     PressureRefresh refresh;
+    const double tolerance=split?1.e-10:pressure_sweep_tolerance;
     const bool nested=a.input.blocks->nested;
     auto evaluate=[&]() -> PressureTrial {
       const bool inner=nested && level && refresh.predict(step,step.pressure_updates-updates);
@@ -158,7 +159,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       const auto status=trial(a,known.cells.data(),h,dt,level,inner?&rebuild:nullptr,excess);
       if(a.trace && !a.rank)
         defect.report(a.size,step,level,step.pressure_updates-updates,inner,rebuilding,
-                      bool(status),rebuild,s.projected.guard);
+                      bool(status),rebuild,s.projected.guard,tolerance);
       if(a.trace) s.cost.trial+=MPI_Wtime()-evaluated;
       if(rebuild) {
         ++rebuilds;
@@ -172,7 +173,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       const auto result=correct(a);
       if(a.trace) s.cost.linear+=MPI_Wtime()-begin;
       return result;
-    }):evaluate().status;
+    },0,tolerance):evaluate().status;
     if(a.trace && !a.rank && nested)
       std::fprintf(stdout,"GAS pressure_coupling stage=%u full=%u inner=%u accepted=%d rebuilds=%u\n",
                    level,level?step.pressure_updates-updates-refresh.inner:1,refresh.inner,int(bool(result)),rebuilds);
