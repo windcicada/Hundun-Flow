@@ -16,7 +16,7 @@ def positive(value):
 
 def run_controls(args):
     for key in ("steps", "output", "max_dt", "monitor_interval", "diagnostics_interval",
-                "output_interval", "restart_interval", "visit_format"):
+                "output_interval", "restart_interval", "visit_format", "chemistry_distribution"):
         value = getattr(args, key)
         if value is not None:
             yield "--" + key.replace("_", "-")
@@ -78,6 +78,8 @@ def main():
     for kind in ("monitor", "diagnostics", "output", "restart"):
         cli.add_argument(f"--{kind}-interval", type=int, metavar="N", help=f"override {kind} interval in steps")
     cli.add_argument("--visit-format", choices=("legacy", "xml"))
+    cli.add_argument("--chemistry-distribution", choices=("native", "striped"),
+                     help="schedule reacting fixed blocks for this launch only")
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only", action="store_true", help="prepare without advancing")
     mode.add_argument("--ranks", type=positive, help="use mpiexec -n N, default is a direct launch")

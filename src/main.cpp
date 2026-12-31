@@ -114,6 +114,7 @@ void usage(int rank) {
               << "    start/resume: [--output <fresh-dir>] [--max-dt <seconds>] [--trace-stages]\n"
                  "    [--output-interval N] [--restart-interval N] [--monitor-interval N]\n"
                  "    [--diagnostics-interval N] [--visit-format legacy|xml]\n"
+                 "    start/resume/run on reacting blocks: [--chemistry-distribution native|striped]\n"
               << "  hundun mesh-info <Decomp> (--stl-z-mm <surface.stl> | --cell-masks <dir> [--internal-faces <dir>] | --all-fluid)\n"
               << "  hundun --version\n"
               << "  hundun status <run-dir>\n"
@@ -561,6 +562,12 @@ int main(int argc, char* argv[]) {
         if (value == "strict") plan.mode = SolverMode::strict;
         else if (value == "coast") plan.mode = SolverMode::coast;
         else if (value == "supersonic") plan.mode = SolverMode::supersonic;
+        else parsed = false;
+      } else if (flag == "--chemistry-distribution" &&
+                 plan.chemistry_distribution == hundun::detail::ChemistryDistribution::configured) {
+        using hundun::detail::ChemistryDistribution;
+        if (value == "native") plan.chemistry_distribution = ChemistryDistribution::native;
+        else if (value == "striped") plan.chemistry_distribution = ChemistryDistribution::striped;
         else parsed = false;
       } else if (flag == "--steps" && !saw_steps) {
         parsed = positive_integer(value, options.steps);

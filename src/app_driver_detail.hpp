@@ -11,10 +11,14 @@ namespace hundun::detail {
 int mesh_info(MPI_Comm comm,const char* path,const char* surface,const char* masks,
               const char* internal);
 
+// This choice affects cell assignment for one invocation, never the case identity.
+enum class ChemistryDistribution { configured, native, striped };
+
 struct RunPlan {
   SolverMode mode{SolverMode::strict};
   bool trace_stages{};
   std::string_view case_inputs{}; // rank zero only, managed start/resume
+  ChemistryDistribution chemistry_distribution{ChemistryDistribution::configured};
 };
 
 // Algorithms rotate their own histories. One accepted stamp crosses the
@@ -95,7 +99,8 @@ SolverMode case_mode(const std::filesystem::path& root) noexcept;
 Status run_coast(MPI_Comm, const ApplicationRunOptions&, ApplicationRunReport&, bool,
                  LocalPhaseTimer<9U>&);
 Status run_supersonic(MPI_Comm, const ApplicationRunOptions&, ApplicationRunReport&, bool,
-                      LocalPhaseTimer<9U>&);
+                      LocalPhaseTimer<9U>&,
+                      ChemistryDistribution = ChemistryDistribution::configured);
 
 Status run_plan(MPI_Comm communicator, const ApplicationRunOptions& options,
                 const RunPlan& plan, ApplicationRunReport& report) noexcept;

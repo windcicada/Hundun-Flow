@@ -128,7 +128,7 @@ Status restore(GasRun& a,const GasConserved* src,bool initial,Span<const std::si
 Status restore_reaction(GasRun& a,const GasConserved* src) {
   const auto& s=*a.blocks;
   const auto& c=a.input;
-  if(c.blocks->striped && s.chemistry && !s.pdf && !c.grid.source &&
+  if(a.striped_chemistry() && s.chemistry && !s.pdf && !c.grid.source &&
      !c.reaction.pasr() && !c.thermal_moment && !a.drops)
     return restore<false,true>(a,src,false,reaction_sites(*s.chemistry));
   return restore_blocks(a,src);
@@ -416,7 +416,7 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
 
 Status local_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt) {
   const auto& c=a.input;
-  if(a.blocks->pdf && !c.blocks->striped) return a.blocks->pdf->react(a,from,into,dt);
+  if(a.blocks->pdf && !a.striped_chemistry()) return a.blocks->pdf->react(a,from,into,dt);
   Span<const double> eddy{};
   if(c.reaction.pasr() && c.grid.transport->les()) {
     auto& s=*a.blocks;
@@ -425,7 +425,7 @@ Status local_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double 
        !s.slopes.mixing(a.comm,s,*c.grid.transport,from)) return kReject;
     eddy={s.slopes.eddy.data(),s.wet.size()};
   }
-  if(c.blocks->striped) return distribute_reaction(a,from,into,dt,eddy);
+  if(a.striped_chemistry()) return distribute_reaction(a,from,into,dt,eddy);
   const auto result=c.grid.reaction->integrate(c.gas,c.grid,from,into.cells.data(),
                                              a.states.size(),dt,a.step,
                                              {a.volumes.data(),a.volumes.size()},eddy);
@@ -436,7 +436,7 @@ Status local_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double 
 Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,unsigned half) {
   // Temperature screening needs precisely this input, including any
   // interphase transfer. A retry still has the previous trial's traces.
-  if(a.input.blocks->striped && (half?a.input.grid.source!=nullptr:a.step.halvings!=0)) {
+  if(a.striped_chemistry() && (half?a.input.grid.source!=nullptr:a.step.halvings!=0)) {
     const auto ready=restore_blocks(a,from);
     if(!ready) return ready;
   }

@@ -21,7 +21,7 @@ constexpr Status kControl{StatusCode::invalid_case,863U};
 constexpr Status kMpi{StatusCode::mpi_failure,864U};
 
 Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunReport& report,
-               double& ceiling) {
+               double& ceiling,ChemistryDistribution distribution) {
   auto& c=run.input;
   const auto comm=run.comm;
   report.failure_phase=ApplicationFailurePhase::case_compile;
@@ -31,6 +31,10 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
        options.restart_storage_compatibility!=RestartStorageCompatibility::strict ||
        !std::isfinite(ceiling) || ceiling<0.) return kControl;
     const auto loaded=read_gas_case(options.case_root,c);
+    if(loaded && distribution!=ChemistryDistribution::configured && (!c.blocks || !c.grid.reaction)) {
+      if(!run.rank) std::fprintf(stderr,"--chemistry-distribution requires reacting fixed blocks\n");
+      return kControl;
+    }
     if(loaded && !options.initial_field.empty() &&
        (c.blocks || c.amr.block || c.thermal_moment || !c.velocity_file.empty() || c.phase.empty() || c.regions.size()!=1))
       return kControl;
@@ -70,8 +74,6 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   if(!run.rank && c.control.resolve_frequency_hz>0.)
     std::fprintf(stdout,"GAS acoustic_resolution frequency_hz=%.17g samples_per_period=20\n",
                  c.control.resolve_frequency_hz);
-  if(!run.rank && c.blocks && c.blocks->striped)
-    std::fprintf(stdout,"GAS chemistry_distribution=striped ownership=original\n");
   if(!run.rank && c.reaction.pasr())
     std::fprintf(stdout,"GAS closure=pasr_algebraic_v1 c_z=%.17g width=cbrt_volume\n",
                  c.reaction.coefficient());
@@ -258,16 +260,26 @@ void account(GasLedger& ledger,const GasStepReport& step) noexcept {
 }  // namespace
 
 Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
-                      ApplicationRunReport& report,bool trace,LocalPhaseTimer<9U>& timer) {
+                      ApplicationRunReport& report,bool trace,LocalPhaseTimer<9U>& timer,
+                      ChemistryDistribution distribution) {
   GasRun run;
   run.comm=comm;
   if(MPI_Comm_rank(comm,&run.rank)!=MPI_SUCCESS ||
      MPI_Comm_size(comm,&run.size)!=MPI_SUCCESS) return kMpi;
   run.trace=trace;
   auto ceiling=options.time_limits.maximum_dt;
-  auto status=prepare(run,options,report,ceiling);
+  auto status=prepare(run,options,report,ceiling,distribution);
   if(!status) return status;
   auto& c=run.input;
+  // Install the execution policy only after all case and restart checks.
+  if(c.blocks && c.grid.reaction) {
+    if(distribution!=ChemistryDistribution::configured)
+      run.striped_override=distribution==ChemistryDistribution::striped;
+    if(!run.rank)
+      std::fprintf(stdout,"GAS chemistry_distribution=%s ownership=original configured=%s source=%s\n",
+                   run.striped_chemistry()?"striped":"native",c.blocks->striped?"striped":"native",
+                   run.striped_override.has_value()?"cli":"case");
+  }
   if(!run.rank && c.grid.reaction) {
     const auto& r=c.reaction;
     const auto& limits=r.range();

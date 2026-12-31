@@ -17,6 +17,7 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -207,6 +208,11 @@ struct GasRun {
   MPI_Comm comm{MPI_COMM_NULL};
   int rank{}, size{};
   GasCase input;
+  // Keep checkpoint-bound input untouched, including the configured schedule.
+  std::optional<bool> striped_override;
+  bool striped_chemistry() const noexcept {
+    return striped_override.value_or(input.blocks && input.blocks->striped);
+  }
   CartesianGeometryPlan geometry;
   MeshPatch patch;
 #ifndef HUNDUN_AMREX_RUNNER

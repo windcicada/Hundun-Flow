@@ -537,7 +537,7 @@ static Status run_application(MPI_Comm communicator,
   // Check once before filesystem/product work; do not add hot halo checks.
   std::uint64_t end_time_bits{};
   std::memcpy(&end_time_bits,&options.end_time,sizeof(end_time_bits));
-  const std::array<std::uint64_t, 26U> control{{
+  const std::array<std::uint64_t, 27U> control{{
       options.steps, options.output_interval, options.restart_interval,
       options.restart_directory.empty() ? 0U : 1U,
       static_cast<std::uint64_t>(options.restart_storage_compatibility),
@@ -549,7 +549,8 @@ static Status run_application(MPI_Comm communicator,
       options.spray_prefix ? 1U : 0U, options.spray_volume_control ? 1U : 0U, options.acoustic ? 1U : 0U,
       options.radiation_outlet ? 1U : 0U, options.mean_outlet ? 1U : 0U, options.reuse_amg ? 1U : 0U, options.use_cuda ? 1U : 0U,
       options.resident_cuda ? 1U : 0U, options.isentropic_outlet ? 1U : 0U,
-      options.conservative_pdf ? 1U : 0U, options.initial_field.empty() ? 0U : 1U}};
+      options.conservative_pdf ? 1U : 0U, options.initial_field.empty() ? 0U : 1U,
+      static_cast<std::uint64_t>(run.chemistry_distribution)}};
   auto minimum = control, maximum = control;
   const int min_status = MPI_Allreduce(MPI_IN_PLACE, minimum.data(),
       static_cast<int>(minimum.size()), MPI_UINT64_T, MPI_MIN, communicator);
@@ -559,6 +560,13 @@ static Status run_application(MPI_Comm communicator,
     return {StatusCode::mpi_failure, kApplicationControlMismatch};
   if (minimum != maximum)
     return {StatusCode::invalid_case, kApplicationControlMismatch};
+  if (run.chemistry_distribution != detail::ChemistryDistribution::configured &&
+      (run.mode != detail::SolverMode::supersonic ||
+       (run.chemistry_distribution != detail::ChemistryDistribution::native &&
+        run.chemistry_distribution != detail::ChemistryDistribution::striped))) {
+    if (!rank) std::fprintf(stderr,"--chemistry-distribution requires reacting fixed blocks\n");
+    return {StatusCode::invalid_case,kApplicationInput};
+  }
   if (options.resident_cuda && (options.use_cuda || !options.acoustic || options.reuse_amg ||
       options.mean_outlet==options.radiation_outlet || run.mode!=detail::SolverMode::coast)) {
     if (!rank) std::fprintf(stderr,"--device cuda-resident requires --solver-mode coast --acoustic, "
@@ -631,7 +639,8 @@ static Status run_application(MPI_Comm communicator,
   if (run.mode == detail::SolverMode::coast)
     return detail::run_coast(communicator, options, report, run.trace_stages, timing);
   if (run.mode == detail::SolverMode::supersonic)
-    return detail::run_supersonic(communicator, options, report, run.trace_stages, timing);
+    return detail::run_supersonic(communicator, options, report, run.trace_stages, timing,
+                                  run.chemistry_distribution);
   report.failure_phase = ApplicationFailurePhase::case_compile;
   ValidatedModel model;
   if (status)

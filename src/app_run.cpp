@@ -202,7 +202,7 @@ Status prepared_tokens(int argc,char** argv,std::vector<std::string>& tokens,
     // Only run controls may override the prepared input. In particular, never
     // pass arbitrary flags through after checking the material and initial state.
     const std::set<std::string> controls{"--max-dt","--output-interval","--restart-interval",
-      "--monitor-interval","--diagnostics-interval","--visit-format"};
+      "--monitor-interval","--diagnostics-interval","--visit-format","--chemistry-distribution"};
     std::map<std::string,std::string> args;
     bool trace=false;
     for(int i=3;i<argc;) {
