@@ -16,7 +16,9 @@ namespace hundun::detail::block_ark {
 // Use the converged I1 = F1 - S1. At fixed I1, each outward high-order
 // excess X contributes -alpha*dt*X/V to B2. Its low-order base L need
 // not be admissible by itself. Only the actual physical trial can fail.
-inline Status bound_excess(BlockProjection& q,GasRun& a,const GasConserved* from,double dt) {
+inline Status bound_excess(BlockProjection& q,GasRun& a,const GasConserved* from,double dt,
+                           bool& overdraft) {
+  overdraft=false;
   auto& s=*a.blocks;
   auto& conv=s.work.convection;
   if(!conv.width || q.y.empty()) return {};
@@ -73,6 +75,7 @@ inline Status bound_excess(BlockProjection& q,GasRun& a,const GasConserved* from
   active[0]=seeds!=0;
   if(MPI_Allreduce(MPI_IN_PLACE,active,2,MPI_INT,MPI_MAX,a.comm)!=MPI_SUCCESS) return communication;
   if(!active[0]) return {};
+  overdraft=true; // collective risk before limiting, not a failed gas recovery
 
   // Rebuild only faces touching a restricted cell. Use the same physical
   // predictor, slope ranges, pressure traces, orientation and owner as

@@ -102,6 +102,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
   if(s.pdf) s.pdf->clear_flux();
   std::fill(ports.begin(),ports.end(),PortFlow{});
   bool fresh=true;
+  bool overdraft=false;
   for(unsigned level=0;level<3;++level) {
     const double h=dt*ark::diagonal(level);
     const double weight=ark::weight(level);
@@ -146,7 +147,15 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       // Preserve the historical sweep sequence for the default settings.
       // A configured EOS tolerance can be above the diffusion refresh gate.
       // Consume the pending full check before choosing either predictor.
-      if(certify) refresh.available=0;
+      // A preceding explicit excess would have overdrawn a partial density.
+      // On a predicted stage refresh diffusion at the first corrected donors
+      // instead of trying their second lagged flux. Keep the thermal and
+      // velocity lifts: no discarded trial has already applied them here.
+      const bool early=configured && centre_refresh && seed && overdraft && corrected &&
+          !have_full && !rebuild && !certify && s.projected.guard==0. &&
+          step.pressure_error>pressure_refresh_threshold;
+      if(early) forcing={};
+      if(certify || early) refresh.available=0;
       const bool inner=nested && level && refresh.predict(step,pass);
       const bool rebuilding=rebuild;
       // Between full checks, refresh diffusion at the lifted cell donors.
@@ -159,7 +168,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       // corrections can justify paying for the full flux here instead.
       // This estimate never certifies a state or skips a residual.
       if(configured && centre_refresh && level && !tried_full) {
-        const bool applied=corrected && !rebuilding && s.projected.guard==0.;
+        const bool applied=corrected && !rebuilding && !early && s.projected.guard==0.;
         const double now[]{step.pressure_error,step.predictor_error,step.conserved_error};
         bool request=implicit_pass;
         for(int k=0;k<3;++k) {
@@ -265,7 +274,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
                    level,a.rank,columns);
     if(split && level==1) {
       const double start=a.trace?MPI_Wtime():0.;
-      const auto status=block_ark::bound_excess(*this,a,from,dt);
+      const auto status=block_ark::bound_excess(*this,a,from,dt,overdraft);
       if(a.trace) s.cost.full+=MPI_Wtime()-start;
       if(!status) return status;
     }
