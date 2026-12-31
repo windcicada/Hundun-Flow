@@ -138,6 +138,8 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     const double tolerance=split?controls.nonlinear:pressure_sweep_tolerance;
     const bool configured=split && !controls.defaults();
     bool certify=false;
+    double previous[3]{};
+    bool tried_full=false;
     const bool nested=a.input.blocks->nested;
     auto evaluate=[&]() -> PressureTrial {
       const auto pass=step.pressure_updates-updates;
@@ -150,9 +152,26 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       // Between full checks, refresh diffusion at the lifted cell donors.
       // No high-order trace is consumed in this implicit prediction. Keep
       // the first full residual, every rebuild and the final two passes.
-      const bool implicit_pass=centre_refresh && level && have_full && !inner && !rebuilding && !certify &&
+      bool implicit_pass=centre_refresh && level && have_full && !inner && !rebuilding && !certify &&
           corrected && s.projected.guard==0. && pass+1<pressure_sweep_limit &&
           step.pressure_error>pressure_refresh_threshold;
+      // Change only a scheduled centre refresh. Two consecutive applied
+      // corrections can justify paying for the full flux here instead.
+      // This estimate never certifies a state or skips a residual.
+      if(configured && centre_refresh && level && !tried_full) {
+        const bool applied=corrected && !rebuilding && s.projected.guard==0.;
+        const double now[]{step.pressure_error,step.predictor_error,step.conserved_error};
+        bool request=implicit_pass;
+        for(int k=0;k<3;++k) {
+          const double x=now[k],y=previous[k];
+          request=request && x>=0. && x<y && x*(x/y)<tolerance;
+          previous[k]=applied?x:0.;
+        }
+        if(request) {
+          implicit_pass=false;
+          tried_full=true;
+        }
+      }
       const bool complete=!inner && !implicit_pass;
       if(implicit_pass) ++implicit_passes;
       bool lift_donors=false;
