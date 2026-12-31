@@ -276,7 +276,10 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
           advance(*accurate,accurate_ready,dt);
           candidate=bounded();
         }
-        if(!candidate && std::isfinite(total) && negative>budget) {
+        // Trace species may stay positive while the mass defect persists.
+        // Retry the same initial state before rejecting the whole step.
+        if(!candidate && std::isfinite(total) &&
+           (negative>budget || std::abs(total-1.)>tol)) {
           if(!depletion) depletion=make_solver(.01,.001);
           if(!rates(initial.data(),source.data())) return "initial_rate";
           advance(*depletion,depletion_ready,dt);
