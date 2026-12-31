@@ -64,6 +64,19 @@ def check_blocks(case, meta):
         raise ValueError("block pressure flux mismatch")
     if deck.get("resolve_frequency_hz") != meta.get("pressure", {}).get("resolve_frequency_hz"):
         raise ValueError("block pressure frequency band mismatch")
+    # Older block inputs omit both records. Compare effective controls,
+    # including defaults when only a subset was set by the case.
+    controls = {"nonlinear_tolerance": 1e-10, "linear_relative_tolerance": 1e-9,
+                "linear_absolute_tolerance": 1e-30, "linear_policy": "fixed"}
+    native, pressure = deck.get("pressure_tolerances", {}), meta.get("pressure", {})
+    if not isinstance(native, dict) or set(native) - controls.keys():
+        raise ValueError("invalid block pressure tolerances")
+    if ("pressure_tolerances" in deck or any(k in pressure for k in controls)) and (
+            deck["solver"] != "pressure" or deck.get("time_integrator") != "imex"):
+        raise ValueError("pressure tolerances require IMEX pressure blocks")
+    if any(native.get(k, v) != pressure.get(k, v) for k, v in controls.items()):
+        raise ValueError("block pressure tolerances mismatch")
+
     def outlets(record):
         return [(z["name"], z["response"]) for z in record["boundaries"]["zones"]
                 if "response" in z]

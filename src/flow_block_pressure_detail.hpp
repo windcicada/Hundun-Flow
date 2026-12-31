@@ -7,6 +7,13 @@
 
 namespace hundun::detail {
 
+// Stack-owned by a single implicit stage. Only valid complete residuals
+// supply the denominator. A predictor never reads or changes this history.
+struct BlockForcing {
+  double previous{},recent{};
+  bool full{};
+};
+
 // All trial state is member-owned. The solver, halo topology and Krylov
 // vectors live as long as the grid. A rejected time step cannot update
 // the accepted conserved fields, boundary ledger or chemistry sources.
@@ -54,7 +61,7 @@ struct BlockProjection {
 
   Status stages(GasRun& a,const GasConserved* from,double dt);
   Status predict(GasRun& a,double h);
-  Status correct(GasRun& a,bool seed=false);
+  Status correct(GasRun& a,bool seed=false,BlockForcing* forcing=nullptr);
   // A non-null lifted_prepare_s defers the donor halo and reconstruction
   // until the cell velocities carry the same impulse as the face predictor.
   bool assemble(GasRun& a,double dt,bool corrected=false,bool inner=false,

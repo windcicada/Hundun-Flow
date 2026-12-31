@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "app_identity_detail.hpp"
 #include "io_case_json_detail.hpp"
+#include "io_pressure_tolerances_detail.hpp"
 #include "io_coast_grid_detail.hpp"
 #include "io_deck_detail.hpp"
 
@@ -169,9 +170,15 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   auto& f=s.blocks.emplace().files;
   if(auto* choice=yyjson_obj_get(root,"pressure")) {
     PressureTime time{};
-    check(only_keys(choice,{"time_integrator","resolve_frequency_hz","flux","coupling"}) &&
+    check(pressure_io::engineering_keys(choice) &&
           pressure_time(text(choice,"time_integrator"),time),
           "block pressure.time_integrator must be midpoint, gkc or imex");
+    if(pressure_io::specified(choice)) {
+      check(s.block_pressure() && time==PressureTime::imex,
+            "pressure tolerances require the pressure solver on fixed blocks with time_integrator=imex");
+      check(pressure_io::read(choice,s.blocks->tolerances),
+            "pressure relative tolerances must be in (0,1), absolute tolerance nonnegative and linear_policy fixed or inexact");
+    }
     double frequency{};
     if(auto* value=yyjson_obj_get(choice,"resolve_frequency_hz"))
       check(staged(time) && finite_real(value,frequency) && frequency>0.,

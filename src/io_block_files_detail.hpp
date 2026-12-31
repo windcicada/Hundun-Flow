@@ -32,6 +32,21 @@ inline const char* outlet_response(OutletResponse value) noexcept {
 
 enum class PressureTime { projected, midpoint, gkc, imex };
 
+// Collocated IMEX blocks only. The absolute residual is a mass rate (kg/s).
+// No iteration history belongs to the case or its checkpoint.
+struct PressureTolerances {
+  double nonlinear{1.e-10};
+  double relative{1.e-9};
+  double absolute{1.e-30};
+  bool inexact{};
+
+  constexpr const char* policy() const noexcept { return inexact?"inexact":"fixed"; }
+  constexpr bool defaults() const noexcept {
+    const PressureTolerances x{};
+    return nonlinear==x.nonlinear && relative==x.relative && absolute==x.absolute && !inexact;
+  }
+};
+
 constexpr bool staged(PressureTime time) noexcept {
   return time==PressureTime::gkc || time==PressureTime::imex;
 }

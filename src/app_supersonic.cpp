@@ -69,6 +69,12 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
                  c.blocks?pressure_time(c.blocks->time):"");
   else if(!run.rank && c.control.all_speed)
     std::fprintf(stdout,"GAS flux=all_speed sound=physical pressure_work=contact\n");
+  if(!run.rank && c.blocks && c.blocks->time==PressureTime::imex) {
+    const auto& t=c.blocks->tolerances;
+    std::fprintf(stdout,"GAS pressure_tolerances nonlinear=%.17g linear_relative=%.17g "
+                        "linear_absolute_kg_s=%.17g linear_policy=%s history=stage_local\n",
+                 t.nonlinear,t.relative,t.absolute,t.policy());
+  }
   if(!run.rank && c.blocks && c.blocks->hybrid)
     std::fprintf(stdout,"GAS pressure_flux=hybrid waves=hllc fallback=hlle cfl=physical\n");
   if(!run.rank && c.control.resolve_frequency_hz>0.)

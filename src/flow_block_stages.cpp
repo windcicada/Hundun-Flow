@@ -133,16 +133,24 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     bool have_full=false;
     unsigned rebuilds{},implicit_passes{};
     PressureRefresh refresh;
-    const double tolerance=split?1.e-10:pressure_sweep_tolerance;
+    BlockForcing forcing;
+    const auto& controls=c.blocks->tolerances;
+    const double tolerance=split?controls.nonlinear:pressure_sweep_tolerance;
+    const bool configured=split && !controls.defaults();
+    bool certify=false;
     const bool nested=a.input.blocks->nested;
     auto evaluate=[&]() -> PressureTrial {
       const auto pass=step.pressure_updates-updates;
+      // Preserve the historical sweep sequence for the default settings.
+      // A configured EOS tolerance can be above the diffusion refresh gate.
+      // Consume the pending full check before choosing either predictor.
+      if(certify) refresh.available=0;
       const bool inner=nested && level && refresh.predict(step,pass);
       const bool rebuilding=rebuild;
       // Between full checks, refresh diffusion at the lifted cell donors.
       // No high-order trace is consumed in this implicit prediction. Keep
       // the first full residual, every rebuild and the final two passes.
-      const bool implicit_pass=centre_refresh && level && have_full && !inner && !rebuilding &&
+      const bool implicit_pass=centre_refresh && level && have_full && !inner && !rebuilding && !certify &&
           corrected && s.projected.guard==0. && pass+1<pressure_sweep_limit &&
           step.pressure_error>pressure_refresh_threshold;
       const bool complete=!inner && !implicit_pass;
@@ -205,6 +213,11 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
         ++rebuilds;
         refresh.available=0;
       }
+      certify=configured && level && status && !rebuild && step.pressure_error<=tolerance;
+      // A discarded trial or a protected flux cannot supply a comparable
+      // smooth residual. All conditions here have already been reduced.
+      if(rebuild || s.projected.guard!=0.) forcing={};
+      forcing.full=complete;
       if(complete) have_full=true;
       if(implicit_pass && (step.pressure_error<=pressure_refresh_threshold || s.projected.guard!=0.))
         refresh.available=0; // the next pass must certify with fresh traces
@@ -213,7 +226,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     const auto result=level?pressure_sweeps(step,reject,evaluate,[&]{
       corrected=a.input.pressure_window().staged_waves();
       const auto begin=a.trace?MPI_Wtime():0.;
-      const auto result=correct(a);
+      const auto result=correct(a,false,split?&forcing:nullptr);
       if(a.trace) s.cost.linear+=MPI_Wtime()-begin;
       return result;
     },0,tolerance):evaluate().status;

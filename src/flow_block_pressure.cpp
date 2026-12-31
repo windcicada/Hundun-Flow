@@ -529,7 +529,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   return step.peak_cfl<=1.?Status{}:reject;
 }
 
-Status BlockProjection::correct(GasRun& a,bool seed) {
+Status BlockProjection::correct(GasRun& a,bool seed,BlockForcing* forcing) {
   auto& step=a.step;
   auto& s=*a.blocks;
   // Do not use an incomplete trial, a stage predictor or a guarded step.
@@ -541,17 +541,53 @@ Status BlockProjection::correct(GasRun& a,bool seed) {
       increment[i]=0.;
     }
   } else std::fill(increment.begin(),increment.end(),0.);
-  const auto report=matrix.solve(rows,rhs,increment,{1.e-30,pressure_relative,80,4,0});
+  const bool split=a.input.pressure_window().imex;
+  const auto& control=a.input.blocks->tolerances;
+  const double cap=split?control.relative:pressure_relative;
+  const double absolute_limit=split?control.absolute:1.e-30;
+  const bool adaptive=split && control.inexact;
+  const bool full=forcing && forcing->full;
+  const double previous=forcing?forcing->previous:0.;
+  // The globally reduced physical defects are a proxy for the nonlinear
+  // residual, independent of the linear mass-rate norm and the predictor.
+  const double d=forcing?std::max({step.pressure_error,step.predictor_error,step.conserved_error}):0.;
+  double eta=cap;
+  const char* source=seed?"seed":"fixed";
+  bool tail=false;
+  if(adaptive && !seed) {
+    if(!forcing) return reject;
+    if(full && previous>0. && d<previous) {
+      const double ratio=d/previous;
+      eta=std::clamp(.9*ratio*ratio,std::min(pressure_relative,cap),cap);
+      source="ratio";
+    } else if(forcing->recent>0.) {
+      eta=forcing->recent;
+      source=full && previous>0.?"restart":"reuse";
+    } else source="cap";
+    tail=d<=10.*control.nonlinear && control.nonlinear<eta;
+    if(tail) eta=control.nonlinear;
+  }
+  const auto report=matrix.solve(rows,rhs,increment,{absolute_limit,eta,80,4,0});
   step.pressure_iterations+=report.iterations;
-  if(a.trace && !a.rank && staged(a.input.blocks->time))
+  const bool solved=report.status && report.true_residual_criterion_valid &&
+                    report.final_true_residual<=report.true_residual_limit;
+  const auto trace=[&](bool applied) {
+    if(!a.trace || a.rank || !staged(a.input.blocks->time)) return;
+    char detail[320]{};
+    if(split) std::snprintf(detail,sizeof detail,
+        " policy=%s eta=%.17g forcing=%s defect=%.17g previous=%.17g full=%d "
+        "tail=%d tightened=%d rhs=%.17g applied=%d",
+        control.policy(),eta,source,d,previous,int(full),int(tail),int(eta<cap),
+        report.rhs_norm,int(applied));
     std::fprintf(stdout,"GAS pressure_solve stage=%u kind=%s iterations=%u initial=%.17g "
-                 "residual=%.17g limit=%.17g ok=%d\n",level_id,seed?"seed":"correct",
+                 "residual=%.17g limit=%.17g ok=%d%s\n",level_id,seed?"seed":"correct",
                  unsigned(report.iterations),report.initial_true_residual,report.final_true_residual,
-                 report.true_residual_limit,int(bool(report.status) && report.true_residual_criterion_valid &&
-                 report.final_true_residual<=report.true_residual_limit));
-  if(!report.status) return report.status.code==StatusCode::mpi_failure?communication:reject;
-  if(!report.true_residual_criterion_valid ||
-     !(report.final_true_residual<=report.true_residual_limit)) return reject;
+                 report.true_residual_limit,int(solved),detail);
+  };
+  if(!solved) {
+    trace(false);
+    return report.status.code==StatusCode::mpi_failure?communication:reject;
+  }
   record_pressure(step.linear,report.initial_true_residual>0.?
       report.final_true_residual/report.initial_true_residual:0.);
   int ok=1;
@@ -560,9 +596,17 @@ Status BlockProjection::correct(GasRun& a,bool seed) {
     absolute+=increment[i];
     if(!(absolute>0. && std::isfinite(absolute))) ok=0;
   }
-  if(MPI_Allreduce(MPI_IN_PLACE,&ok,1,MPI_INT,MPI_MIN,a.comm)!=MPI_SUCCESS) return communication;
+  if(MPI_Allreduce(MPI_IN_PLACE,&ok,1,MPI_INT,MPI_MIN,a.comm)!=MPI_SUCCESS) {
+    trace(false);
+    return communication;
+  }
   if(ok && !seed && a.input.pressure_window().imex)
     inlet.back_substitute(a,increment,velocity,{y.data(),y.size()},stage.data());
+  if(ok && adaptive && forcing) {
+    forcing->recent=eta;
+    if(full) forcing->previous=d;
+  }
+  trace(ok!=0);
   return ok?Status{}:reject;
 }
 

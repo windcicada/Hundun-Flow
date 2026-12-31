@@ -90,6 +90,13 @@ void write_common(const Setup& s,const Path& staging) {
       meta<<R"(,"time_integrator":")"<<pressure_time(s.blocks->time)<<'"';
     if(s.blocks->hybrid) meta<<R"(,"flux":"hybrid")";
     if(s.blocks->nested) meta<<R"(,"coupling":"nested")";
+    if(s.blocks->time==PressureTime::imex) {
+      const auto& t=s.blocks->tolerances;
+      meta<<R"(,"nonlinear_tolerance":)"<<t.nonlinear
+          <<R"(,"linear_relative_tolerance":)"<<t.relative
+          <<R"(,"linear_absolute_tolerance":)"<<t.absolute
+          <<R"(,"linear_policy":)"<<quote(t.policy());
+    }
     if(s.blocks->frequency_hz>0.)
       meta<<R"(,"resolve_frequency_hz":)"<<s.blocks->frequency_hz;
     meta<<'}';

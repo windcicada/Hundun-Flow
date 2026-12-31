@@ -3,6 +3,7 @@
 #include "app_case_detail.hpp"
 #include "app_identity_detail.hpp"
 #include "io_case_json_detail.hpp"
+#include "io_pressure_tolerances_detail.hpp"
 #include "supersonic_case_detail.hpp"
 
 #include <algorithm>
@@ -318,8 +319,9 @@ bool read_physical(const GasCase& c,PhysicalManifest& out) {
 }
 
 bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
-  if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","reconstruction","time_integrator","pressure_flux","pressure_coupling","resolve_frequency_hz","transport","turbulence",
-                                  "chemistry","blocks","initial","boundaries","spray","pdf","sampling"}) ||
+  if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","reconstruction","time_integrator","pressure_flux",
+                       "pressure_coupling","pressure_tolerances","resolve_frequency_hz","transport","turbulence",
+                       "chemistry","blocks","initial","boundaries","spray","pdf","sampling"}) ||
      !yyjson_obj_get(root,"chemistry") || c.phase.empty() ||
      !(c.control.scheme==GasScheme::pressure_correction ||
        (c.control.all_speed && c.control.scheme==GasScheme::hllc))) return false;
@@ -331,6 +333,10 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   if(yyjson_obj_get(root,"time_integrator")) {
     if(c.control.scheme!=GasScheme::pressure_correction ||
        !pressure_time(string_value(root,"time_integrator").value_or(""),plan->time)) return false;
+  }
+  if(auto* options=yyjson_obj_get(root,"pressure_tolerances")) {
+    if(plan->time!=PressureTime::imex || c.control.scheme!=GasScheme::pressure_correction ||
+       !pressure_io::native_keys(options) || !pressure_io::read(options,plan->tolerances)) return false;
   }
   if(yyjson_obj_get(root,"pressure_flux")) {
     if(plan->time!=PressureTime::gkc || string_value(root,"pressure_flux")!="hybrid") return false;

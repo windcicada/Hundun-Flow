@@ -8,6 +8,7 @@
 #include "chem_material_detail.hpp"
 #include "data_feed_detail.hpp"
 #include "io_case_json_detail.hpp"
+#include "io_pressure_tolerances_detail.hpp"
 #include "io_case_files_detail.hpp"
 
 #include <algorithm>
@@ -341,6 +342,8 @@ void gas_models(Value root,Setup& s) {
   // Block pressure settings are parsed with the mesh. Only the old
   // Cartesian deck carries a separate transport model under pressure.
   auto* p=s.blocks?nullptr:yyjson_obj_get(root,"pressure");
+  require(!p || !pressure_io::specified(p),
+          "pressure tolerances require the pressure solver on fixed blocks with time_integrator=imex");
   if(!s.blocks && yyjson_obj_get(root,"amr") && p && yyjson_obj_get(p,"time_integrator")) {
     require(only_keys(p,{"time_integrator","resolve_frequency_hz","flux","coupling"}) &&
             string_value(p,"time_integrator")=="gkc","AMR pressure integration requires gkc");
