@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "bc_oriented_detail.hpp"
+#include "bc_outlet_detail.hpp"
+#include "pdf_blocks_detail.hpp"
 #include "../support/piso_fixture.hpp"
 
 #include <algorithm>
@@ -28,6 +30,62 @@ GasFace state(const SupersonicGas& gas,double p,double t,Real3 v,const double& y
 
 bool near(double x,double y) {
   return std::abs(x-y)<=5.e-12*std::max({1.,std::abs(x),std::abs(y)});
+}
+
+// Equal thermodynamics isolate material transport. A stationary reservoir
+// and u_i=-2c give s_L=-3c, s_R=c and p*=(1-gamma)p without forcing HLLE.
+bool counterflow() {
+  auto spec=test::test_thermophysical_spec();
+  auto second=test::test_air();
+  second.stable_name="B";
+  spec.species.push_back(second);
+  const TransportedScalarSpec first{"air",TransportedScalarRole::species};
+  SupersonicGas gas;
+  if(!SupersonicGas::compile(spec,{&first,1},gas)) return false;
+  constexpr Real3 n{1.,0.,0.};
+  constexpr double yl=.75,yr=.15,area=.002,weight=.25;
+  GasPort port;
+  port.kind=GasPortKind::pressure_outlet;
+  port.pressure_pa=1.e5;
+  port.reference=state(gas,port.pressure_pa,800.,{},yr);
+  const double c=port.reference.sound_speed;
+  const auto cell=state(gas,port.pressure_pa,800.,{-2.*c,0.,0.},yl);
+  const double j=.25*cell.density*c;
+  detail::metric::OutletTrace trace;
+  GasFlux f;
+  double y{};
+  f.species={&y,1};
+  if(!detail::metric::outlet_trace(gas.thermo(),port,n,cell,f,trace) ||
+     trace.kind!=detail::metric::OutletFlow::exterior || f.fallback!=GasFallback::pressure ||
+     !near(f.left_speed,-3.*c) || !near(f.right_speed,c) ||
+     !near(trace.left,j) || !near(trace.right,-3.*j) || !near(f.mass,-2.*j) ||
+     !(y>0.) || !near(y,j*(yl-3.*yr)) || !near(f.mass-y,j*((1.-yl)-3.*(1.-yr)))) return false;
+
+  detail::BlockSamples pdf;
+  pdf.stage.resize(6);
+  pdf.weighted.resize(6);
+  if(!pdf.record(0,1,area,f.mass,trace.left,trace.right)) return false;
+  pdf.integrate(weight);
+  const auto rates=pdf.weighted[1];
+  if(!near(rates.left,weight*area*j) || !near(rates.right,-3.*weight*area*j)) return false;
+  // Exterior fluctuations are zero. Independently evaluate the two sample
+  // fluxes: their deviations cancel, but each loses material to the outlet.
+  double sum{};
+  for(double dy:{-.01,.01}) {
+    const double sample=yl+dy;
+    auto l=cell;
+    l.fractions={&sample,1};
+    GasFlux g;
+    double species{};
+    g.species={&species,1};
+    if(!gas_flux(gas,GasWave::hllc,n,l,port.reference,g) ||
+       !near(g.mass,f.mass) || !near(g.momentum.x,f.momentum.x) || !near(g.energy,f.energy) ||
+       !near(weight*area*(species-y),rates.left*dy)) return false;
+    sum+=species-y;
+  }
+  std::printf("transonic fallback=pressure left=%.12g right=%.12g mass=%.12g species=%.12g\n",
+              trace.left,trace.right,f.mass,y);
+  return near(sum,0.);
 }
 
 bool compare(const SupersonicGas& gas,GasPort port,GasFace cell,
@@ -117,5 +175,6 @@ int main() {
   double y{};
   f.species={&y,1};
   if (detail::oriented_port(gas,outlet,normal,q,f,GasControl{},.5)) return 7;
+  if (!counterflow()) return 8;
   std::puts("single inclined opening: mass, sonic total state, outflow and re-entry passed");
 }

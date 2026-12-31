@@ -116,22 +116,25 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
     }
     const int z=s.ports.zone(f.p,f.side);
     auto origin=PortMaterial::interior;
+    const bool transonic=z>=0 && zones[z].response==OutletResponse::transonic;
     if(z<0) {
       if(!wall_flux(&c.gas.thermo(),cell,n,flux,tails)) return false;
       if(tr && !s.slopes.wall(s,*tr,f,n,flux,diffusion)) return false;
     } else {
       const auto port=s.ports.condition(zones,f.p,f.side);
-      if(zones[z].response==OutletResponse::transonic) {
+      if(transonic) {
         metric::OutletTrace result;
         if(!metric::outlet_trace(c.gas.thermo(),port,n,cell,flux,result)) return false;
         result.record(s.exits);
+        if(s.pdf && !s.pdf->record(s.slot[f.p],f.side,area,flux.mass,result.left,result.right))
+          return false;
       } else if(zones[z].response==OutletResponse::isentropic) {
         double derivative{};
         if(!metric::isentropic_outlet(c.gas.thermo(),port,n,cell,cell.velocity,cell.pressure_pa,
                                       flux,derivative)) return false;
       } else if(!oriented_port(c.gas,port,n,cell,flux,c.control,clock.time_s,false,&origin)) return false;
     }
-    if(s.pdf) {
+    if(s.pdf && !transonic) {
       double left=std::max(0.,flux.mass);
       if(origin==PortMaterial::split && flux.fallback!=GasFallback::none &&
          flux.left_speed<0. && flux.right_speed>0.) {

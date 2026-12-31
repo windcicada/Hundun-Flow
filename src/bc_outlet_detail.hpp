@@ -18,6 +18,7 @@ struct OutletTrace {
   double pressure{};    // physical face pressure used in the momentum flux
   double derivative{};  // d(m/A)/dp for the pressure preconditioner, s/m
   double speed{};       // transport bound, m/s
+  double left{},right{}; // interior (+) and exterior (-) material, kg/(m^2 s)
 
   void record(std::array<unsigned long long,4>& hits) const noexcept {
     switch(kind) {
@@ -42,7 +43,7 @@ inline bool outlet_trace(const ThermodynamicsPlan& gas,const GasPort& port,Real3
   if(ui>=c) {
     // No incoming characteristic. Do not even evaluate the imposed datum.
     point::advect(cell,n,ui,f);
-    trace={OutletFlow::outgoing,cell.pressure_pa,f.mass/cell.pressure_pa,ui};
+    trace={OutletFlow::outgoing,cell.pressure_pa,f.mass/cell.pressure_pa,ui,f.mass,0.};
     return true;
   }
   if(ui>=0.) {
@@ -67,7 +68,7 @@ inline bool outlet_trace(const ThermodynamicsPlan& gas,const GasPort& port,Real3
       const double beta=1.-1./face.gamma;
       const double slope=sonic?f.mass/cell.pressure_pa:
         (face.pressure_pa/face.sound_speed+f.mass*beta)/cell.pressure_pa;
-      trace={sonic?OutletFlow::choked:OutletFlow::imposed,face.pressure_pa,slope,u};
+      trace={sonic?OutletFlow::choked:OutletFlow::imposed,face.pressure_pa,slope,u,f.mass,0.};
       return slope>=0. && std::isfinite(slope);
     }
   }
@@ -83,7 +84,8 @@ inline bool outlet_trace(const ThermodynamicsPlan& gas,const GasPort& port,Real3
   // retains the actual HLLC/HLLE flux with both material contributions.
   const double slope=f.right_speed<=0.?0.:
     (f.mass>=0.?cell.density:ext.density)/(cell.density*c+ext.density*ext.sound_speed);
-  trace={OutletFlow::exterior,wave.pressure,slope,std::max(std::abs(ui),std::abs(ue))};
+  trace={OutletFlow::exterior,wave.pressure,slope,std::max(std::abs(ui),std::abs(ue)),
+         wave.left,wave.right};
   return trace.pressure>0. && std::isfinite(trace.pressure);
 }
 
