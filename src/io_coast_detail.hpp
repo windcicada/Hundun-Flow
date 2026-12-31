@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mpi_block_detail.hpp"
+#include "chem_coast_range_detail.hpp"
 #include "pdf_recovery_detail.hpp"
 #include "data_species_detail.hpp"
 #include <cstdint>
@@ -45,6 +46,8 @@ struct CoastBlock : BlockExchange {
   std::map<std::string,BlockArray> arrays;
   std::vector<std::string> saved;
   PdfPlan pdf;
+  CoastActivation activation;
+  bool cpu_reaction{};
   bool variable_gas{},use_ij{},smagorinsky{};
   SharedMix* shared{};
   const CoastSprayState* liquid{}; // prior accepted gas sources during this step

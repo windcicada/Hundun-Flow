@@ -4,6 +4,7 @@
 #pragma once
 
 #include "status.hpp"
+#include "chem_activation.hpp"
 #include "spray.hpp"
 
 #include <mpi.h>
@@ -169,6 +170,20 @@ struct FuelStream {
   bool bilger_reference{};
 };
 
+// A pressure-enthalpy restart must also distinguish historical reactors
+// that accepted all temperatures from those with a PDF-only filter.
+struct ReactionSelection {
+  ReactionRange range{};
+  bool min_explicit{}, max_explicit{};
+  bool legacy{}, unbounded{};
+
+  bool valid() const noexcept {
+    return range.valid() && !range.upper_inclusive &&
+        (legacy ? !min_explicit && !max_explicit && range.minimum_k==600. &&
+                  range.maximum_k==3200. : !unbounded);
+  }
+};
+
 struct ReactionSpec {
   ReactionMode mode{ReactionMode::none};
   std::string mechanism_sha256;
@@ -190,6 +205,8 @@ struct ReactionSpec {
   bool generated_rates{};
   bool unscreened{};
   bool mass_tolerances{}; // Explicit ESF CN error control in Y, independent of closure.
+  ReactionRange reaction_range{};
+  bool min_explicit{}, max_explicit{};
 };
 
 // A ring has one mass meter. Use a uniform distribution (count and

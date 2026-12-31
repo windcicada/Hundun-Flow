@@ -791,11 +791,18 @@ bool parse_reaction(yyjson_val* value, ReactionSpec& out) {
     const auto file = string_value(value, "mechanism_file");
     auto* solver = yyjson_obj_get(value, "chemistry_solver");
     auto* streams = yyjson_obj_get(value, "fuels");
+    auto* low=yyjson_obj_get(value,"temperature_min_k");
+    auto* high=yyjson_obj_get(value,"temperature_max_k");
+    out.min_explicit=low!=nullptr;
+    out.max_explicit=high!=nullptr;
+    if ((low && !finite_real(low,out.reaction_range.minimum_k)) ||
+        (high && !finite_real(high,out.reaction_range.maximum_k)) ||
+        !out.reaction_range.valid()) return false;
     out.generated_rates = yyjson_obj_get(value, "rates") != nullptr;
     out.unscreened = yyjson_obj_get(value, "screen") != nullptr;
     out.mass_tolerances = yyjson_obj_get(solver, "tolerance_basis") != nullptr;
     if (yyjson_obj_size(value) != keys + (streams != nullptr) + out.generated_rates +
-                                    out.unscreened || !file ||
+                                    out.unscreened + out.min_explicit + out.max_explicit || !file ||
         (out.generated_rates && !equals(string_value(value, "rates"), "generated")) ||
         (out.unscreened && !equals(string_value(value, "screen"), "none")) ||
         (streams && !parse_fuels(streams, out.fuels)) ||

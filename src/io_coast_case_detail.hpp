@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "chem_coast_range_detail.hpp"
 #include <array>
 #include <filesystem>
 #include <map>
@@ -40,6 +41,7 @@ struct CoastInitial {
 
 struct CoastCase {
   SharedInput shared;
+  CoastActivation activation;
   CoastInitial initial;
   // An archive supplies time levels. Fresh starts use the deck clock.
   std::filesystem::path input, root, runtime, decomp, restart, fuel, boundary, ibm, vtk, geometry;

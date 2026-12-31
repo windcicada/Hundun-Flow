@@ -960,6 +960,13 @@ CanteraBackend::evaluate(const ThermochemicalPoint &point) const {
 portable::Status
 CanteraBackend::advance_gas(const portable::GasAdvanceQuery &r,
                             portable::GasAdvanceOutput &out) noexcept {
+  return advance_conditioned(r,out,nullptr);
+}
+
+portable::Status
+CanteraBackend::advance_conditioned(const portable::GasAdvanceQuery &r,
+                                    portable::GasAdvanceOutput &out,
+                                    const ReactionRange* range) noexcept {
   out.final_sample = {};
   out.completed_duration_s = 0;
   out.internal_step_count = 0;
@@ -992,6 +999,15 @@ CanteraBackend::advance_gas(const portable::GasAdvanceQuery &r,
     auto status = query_impl(r.state, sample, mode);
     if (status != portable::Status::success)
       return status;
+    // The compact gas deck has no mixed PH sample before this solve.
+    // Reuse this exact entrance state without a second inversion.
+    if (range && !range->enabled(sample.sample.temperature_k)) {
+      std::copy_n(r.state.mass_fractions,n,out.final_mass_fractions);
+      std::fill_n(out.integrated_species_density_delta_kg_per_m3,n,0.);
+      out.final_sample=sample.sample;
+      out.completed_duration_s=r.duration_s;
+      return portable::Status::success;
+    }
     const double initial_rho = sample.sample.density_kg_per_m3;
     std::uint32_t steps = 0;
     try {

@@ -922,6 +922,10 @@ int run(const char *case_root, const char *transfer, const char *output,
     s = local_stage(comm,
                     [&] { return fill(h, expected, geometry, b,
                                      model.reaction.esf.has_value() || hundun::detail::split_pasr(model), image); });
+  // The incoming physical state is a new native seed, not a continuation
+  // of a historical ProductDriver chemistry interval.
+  if(s && model.reaction.representation==ReactionSpec::Representation::direct_cantera)
+    image.reaction_selection=hundun::detail::reaction_selection(model.reaction);
   if(s && initialize_model_history) s=local_stage(comm,[&]() -> Status {
     std::size_t cells=0;
     if(!checked_product(image.patch.cells,cells) || !expected.cell_record_identity) return invalid(24114);

@@ -109,7 +109,8 @@ bool PdfGas::viscosity(CoastBlock& a) {
   return true;
 }
 
-bool PdfGas::react(int p,bool allowed,ReactingFields& fields,float dt,ReactingWork& work) {
+bool PdfGas::react(int p,bool allowed,ReactingFields& fields,float dt,ReactingWork& work,
+                   const CoastActivation& activation) {
   std::fill(delta_.begin(),delta_.end(),0.);
   const int offset=(fields_+1)*p;
   std::fill_n(fields.heat+offset,fields_+1,0.f);
@@ -127,24 +128,36 @@ bool PdfGas::react(int p,bool allowed,ReactingFields& fields,float dt,ReactingWo
     }
     work.defect=std::max(work.defect,float(std::abs(1.-defect)));
     ++closures_;
+    GasPoint mixed;
     if (link_) {
-      GasPoint mixed;
       if (!link_->ph(pressure,h,y_.data(),mixed)) return error("mixed PH",p,i,pressure,h);
       fields.temperature[offset+i]=float(mixed.t);
       fields.density[offset+i]=float(mixed.rho);
     }
-    if (!allowed || !pdf_reaction_temperature(fields.temperature[offset+i]) ||
-        !fuel_.active(y_.data())) continue;
+    if (!allowed || !fuel_.active(y_.data())) continue;
+    // Native history used the stored float temperature. A new gas.in run
+    // screens the PH state inside the reactor, after mixing and closure.
+    const bool at_entry=!link_ && !activation.legacy;
+    const double temperature=activation.legacy ? fields.temperature[offset+i] : mixed.t;
+    if (!at_entry && !activation.range.enabled(temperature)) {
+      ++work.temperature_skips;
+      continue;
+    }
     GasPoint end;
     unsigned steps=0;
     double heat=0.;
-    ++work.active;
-    const bool ok=link_ ? link_->react(pressure,h,y_.data(),dt,after_.data(),heat,steps) :
-                          phase.react(pressure,h,y_.data(),dt,after_.data(),end,heat,steps);
+    const bool ok=link_ ? link_->react(pressure,mixed,y_.data(),dt,after_.data(),heat,steps) :
+                          phase.react(pressure,h,y_.data(),dt,after_.data(),end,heat,steps,
+                                      at_entry ? &activation.range : nullptr);
     if (!ok) {
       work.status=-1;
       return error("reactor",p,i,pressure,h);
     }
+    if (at_entry && !steps) {
+      ++work.temperature_skips;
+      continue;
+    }
+    ++work.active;
     work.steps+=steps;
     fields.heat[offset+i]=float(heat/dt);
     max_heat_=std::max(max_heat_,std::abs(heat/dt));

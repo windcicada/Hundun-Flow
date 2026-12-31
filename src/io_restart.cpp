@@ -242,6 +242,7 @@ struct RankRecord {
 
 struct Manifest {
   std::uint32_t format_version{kLegacyFormatVersion};
+  std::optional<ReactionSelection> reaction_selection;
   std::uint32_t rank_count{};
   Int3 global_cells{};
   PlanFingerprint plan{};
@@ -682,6 +683,7 @@ std::uint32_t snapshot_format(const RestartSnapshot& snapshot) noexcept {
 }
 
 bool valid_snapshot(const RestartSnapshot& snapshot) noexcept {
+  if (snapshot.reaction_selection && !snapshot.reaction_selection->valid()) return false;
   if (!valid_global_patch(snapshot.global_cells, snapshot.patch) ||
       snapshot.plan == 0U || snapshot.schema == 0U ||
       snapshot.geometry == 0U || !std::isfinite(snapshot.time) ||
@@ -740,6 +742,19 @@ bool valid_snapshot(const RestartSnapshot& snapshot) noexcept {
          snapshot.closed_mass_target > 0.0;
 }
 
+// Integrity-protected manifest suffix. Field, controller, model and rank
+// layouts stay unchanged. Missing suffixes identify prior chemistry rules.
+constexpr std::size_t kSelectionBytes=4+1+2*sizeof(double);
+void encode_selection(Encoder& encoder,const RestartSnapshot& snapshot) {
+  if (!snapshot.reaction_selection) return;
+  const auto& s=*snapshot.reaction_selection;
+  encoder.bytes("TEMP",4U);
+  encoder.u8(s.min_explicit | s.max_explicit<<1 | s.range.upper_inclusive<<2 |
+             s.legacy<<3 | s.unbounded<<4);
+  encoder.real(s.range.minimum_k);
+  encoder.real(s.range.maximum_k);
+}
+
 std::uint64_t snapshot_signature(const RestartSnapshot& snapshot) {
   Encoder encoder;
   const std::uint32_t version = snapshot_format(snapshot);
@@ -782,6 +797,7 @@ std::uint64_t snapshot_signature(const RestartSnapshot& snapshot) {
     encoder.u64(snapshot.cell_records.identity);
     encoder.u32(snapshot.cell_records.record_bytes);
   }
+  encode_selection(encoder,snapshot);
   return hash_bytes(encoder.data().data(), encoder.data().size());
 }
 
@@ -1081,7 +1097,8 @@ Status encode_manifest(const RestartSnapshot& snapshot, int size,
   encode_common(common, snapshot, version);
   if (records.size() > (SIZE_MAX - common.data().size() - 24U) / 40U)
     return {StatusCode::invalid_plan, kRestartManifest};
-  Encoder encoder(common.data().size() + 24U + records.size() * 40U);
+  Encoder encoder(common.data().size() + 24U + records.size() * 40U +
+                  (snapshot.reaction_selection ? kSelectionBytes : 0U));
   encoder.bytes(kManifestMagic.data(), kManifestMagic.size());
   encoder.u32(version);
   encoder.u32(static_cast<std::uint32_t>(size));
@@ -1092,6 +1109,7 @@ Status encode_manifest(const RestartSnapshot& snapshot, int size,
     encoder.u64(record.bytes);
     encoder.u64(record.hash);
   }
+  encode_selection(encoder,snapshot);
   encoder.append_integrity();
   out = encoder.take();
   return {};
@@ -1122,11 +1140,11 @@ Status parse_manifest(const std::vector<std::uint8_t>& bytes,
             MeshPatch{{0, 0, 0}, candidate.global_cells, {}, {}})) {
       return {StatusCode::io_failure, kRestartManifest};
     }
-    // Each record is exactly 40 encoded bytes, followed by one integrity word.
-    // Reject malicious counts before allocating the rank directory.
+    // The optional extension is shorter than one 40-byte rank entry.
     if (decoder.remaining() < 8U ||
         candidate.rank_count != (decoder.remaining() - 8U) / 40U ||
-        (decoder.remaining() - 8U) % 40U != 0U)
+        ((decoder.remaining() - 8U) % 40U != 0U &&
+         (decoder.remaining() - 8U) % 40U != kSelectionBytes))
       return {StatusCode::io_failure, kRestartManifest};
     candidate.ranks.resize(candidate.rank_count);
     for (RankRecord& record : candidate.ranks) {
@@ -1137,6 +1155,20 @@ Status parse_manifest(const std::vector<std::uint8_t>& bytes,
                               MeshPatch{record.begin, record.cells, {}, {}})) {
         return {StatusCode::io_failure, kRestartManifest};
       }
+    }
+    if (decoder.remaining()!=8U) {
+      char tag[4];
+      std::uint8_t flags{};
+      auto& s=candidate.reaction_selection.emplace();
+      if (!decoder.bytes(tag,4U) || std::memcmp(tag,"TEMP",4U) ||
+          !decoder.u8(flags) || flags>31 || !decoder.real(s.range.minimum_k) ||
+          !decoder.real(s.range.maximum_k)) return {StatusCode::io_failure,kRestartManifest};
+      s.min_explicit=flags&1;
+      s.max_explicit=flags&2;
+      s.range.upper_inclusive=flags&4;
+      s.legacy=flags&8;
+      s.unbounded=flags&16;
+      if (!s.valid()) return {StatusCode::io_failure,kRestartManifest};
     }
     std::uint64_t integrity = 0U;
     if (!decoder.u64(integrity) || decoder.remaining() != 0U) {
@@ -1681,6 +1713,7 @@ void RestartImage::clear() noexcept {
   previous_mass_flux_revision = 0U;
   storage_layout_migrated = false;
   source_format_version = kLegacyFormatVersion;
+  reaction_selection.reset();
   method_history_signature = 0U;
   cell_record_identity = 0U;
   cell_record_bytes = 0U;
@@ -2120,6 +2153,7 @@ Status RestartReader::load(MPI_Comm communicator,
     candidate.step = manifest.step;
     candidate.controller_state = manifest.controller_state;
     candidate.source_format_version = manifest.format_version;
+    candidate.reaction_selection = manifest.reaction_selection;
     candidate.method_history_signature = manifest.method_history_signature;
     candidate.cell_record_identity = manifest.cell_record_identity;
     candidate.cell_record_bytes = manifest.cell_record_bytes;
@@ -2429,7 +2463,18 @@ Status RestartReader::inspect(MPI_Comm communicator,
        <<",\"schema\":"<<manifest.schema<<",\"method_history_signature\":"<<manifest.method_history_signature
        <<",\"model_record_identity\":"<<manifest.cell_record_identity
        <<",\"pressure_reference_pa\":"<<manifest.pressure_reference<<",\"rank_file_bytes\":"<<total
-       <<",\"field_count\":"<<manifest.fields.size()
+       <<",\"field_count\":"<<manifest.fields.size();
+    if (manifest.reaction_selection) {
+      const auto& s=*manifest.reaction_selection;
+      if (s.unbounded) out<<R"(,"temperature_screen":"legacy_unbounded")";
+      else out<<R"(,"temperature_min_k":)"<<s.range.minimum_k
+              <<R"(,"temperature_max_k":)"<<s.range.maximum_k
+              <<R"(,"temperature_max_inclusive":false,"temperature_min_source":")"
+              <<(s.legacy?"legacy":s.min_explicit?"input":"default")
+              <<R"(","temperature_max_source":")"
+              <<(s.legacy?"legacy":s.max_explicit?"input":"default")<<'"';
+    }
+    out
        <<",\"integrity\":\""<<(verify ? "manifest_and_rank_checksums" : "manifest_checksum")
        <<"\",\"restore_compatibility\":\"checked_against_case_on_load\"}";
     candidate=out.str();return {};

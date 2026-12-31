@@ -527,6 +527,7 @@ Status ProductDriver::committed_restart_snapshot(RestartSnapshot& out) noexcept 
       product.time.spec().convective_cfl_definition, product.reference_outer_iterations,
       product.midpoint_enthalpy, product.summary.passive_workspace_bytes != 0U,
       product.esf_history_mode)};
+  out.reaction_selection=product.reaction.selection();
   out.cell_records = product.spray.enabled()
                          ? product.spray.history.snapshot()
                          : product.esf.tcr_history.snapshot();

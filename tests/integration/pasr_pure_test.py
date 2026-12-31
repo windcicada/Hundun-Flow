@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory(prefix='hundun-pasr-pure-') as directory:
     shutil.copytree(str(fixture), str(root))
     model = json.loads((root/'case.json').read_text())
     model['reaction']['model'] = 'auto'
+    model['reaction']['temperature_min_k'] = 250.  # Exercise PaSR at the 300 K test state.
     model['reaction']['ensemble'] = {'fields': 1}
     model['reaction']['mixing'] = {'c_z': 1., 'turbulent_schmidt': .7}
     (root/'case.json').write_text(json.dumps(model))

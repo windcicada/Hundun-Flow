@@ -14,6 +14,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <sstream>
 using namespace hundun;
 bool near(double actual, double expected, double absolute = 1e-14,
           double relative = 1e-13) {
@@ -235,10 +236,12 @@ bool pdf_state_test() {
   auto input=[&](float t,bool use) {
     return State::input(before[0],t,1.5f,1024.f,use,0);
   };
-  const auto r=input(600.f,eligible);
+  const auto r=input(800.f,eligible);
   if (!r.active || r.moles!=State::Moles{.5,.5} || r.density!=1.5 ||
-      r.temperature!=600. || r.pressure!=1024. || wall_eligible ||
-      input(600.f,wall_eligible).active || input(std::nextafter(600.f,0.f),true).active ||
+      r.temperature!=800. || r.pressure!=1024. || wall_eligible ||
+      input(800.f,wall_eligible).active || input(std::nextafter(800.f,0.f),true).active ||
+      !State::input(before[0],600.f,1.5f,1024.f,true,0,{600.,900.}).active ||
+      State::input(before[0],900.f,1.5f,1024.f,true,0,{600.,900.}).active ||
       !input(2800.f,true).active || !input(std::nextafter(3200.f,0.f),true).active ||
       input(3200.f,true).active) return false;
 
@@ -487,7 +490,7 @@ bool jl_reactor_test() {
   State::Ensemble fields{initial,initial};
   auto aux = initial;
   std::array<double,8> source{};
-  std::array<float,3> heat{9,8,7}, temp{900,600,3000}, rho{1,1000,1000};
+  std::array<float,3> heat{9,8,7}, temp{900,800,3000}, rho{1,1000,1000};
   unsigned calls = 0;
   auto integrate = [&](std::size_t slot, const State::Reactor&, const JlRates& rates,
                        State::Moles& y, double dt) {
@@ -504,7 +507,13 @@ bool jl_reactor_test() {
   if (advance() || calls!=2 || fields!=State::Ensemble{initial,initial} ||
       aux!=initial || heat!=std::array<float,3>{9,8,7} || source!=std::array<double,8>{})
     return false;
-  temp[2] = 500;
+  temp={300,600,3200};
+  calls=0;
+  source.fill(3.);
+  if (!advance() || calls!=0 || fields!=State::Ensemble{initial,initial} ||
+      heat[1]!=0 || heat[2]!=0 || source!=std::array<double,8>{}) return false;
+  // The cold auxiliary field must not veto the first hot realization.
+  temp={300,800,500};
   calls = 0;
   // Only field one reacts. The auxiliary mean precedes nitrogen closure.
   return advance() && calls==1 && fields[1]==initial &&
@@ -514,7 +523,30 @@ bool jl_reactor_test() {
          heat==std::array<float,3>{9,float(500.+16000.*0x1p-28),0};
 }
 
+bool activation_history_test() {
+  using Rule=hundun::detail::CoastActivation;
+  Rule custom;
+  custom.range.minimum_k=525.25;
+  custom.min_explicit=true;
+  std::stringstream record;
+  custom.write(record);
+  Rule restored;
+  restored.restore(record,Rule::Origin::native);
+  if (!restored.min_explicit || restored.max_explicit || restored.legacy ||
+      restored.range.minimum_k!=525.25 || restored.range.maximum_k!=3200.) return false;
+  std::istringstream old;
+  old>>std::ws;
+  Rule legacy;
+  legacy.restore(old,Rule::Origin::native);
+  if (!legacy.legacy || !legacy.range.enabled(600.) || legacy.range.enabled(3200.)) return false;
+  try {
+    custom.restore(old,Rule::Origin::native);
+  } catch (const std::runtime_error&) {return true;}
+  return false;
+}
+
 int main() {
+  if (!activation_history_test()) return 39;
   if (!jl_reactor_test()) return 38;
   if (!momentum_scalar_test()) return 39;
   if (!pressure_projection_test()) return 40;

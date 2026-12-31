@@ -81,7 +81,8 @@ Status ProductDriver::initialize_restart(
       image.schema == (product.transport_source_plan != 0U
           ? product.transport_source_schema : product.schema_fingerprint);
   Status status =
-      !runtime.initialized && product.development_mask == development_options() &&
+      !runtime.initialized && product.reaction.compatible(image.reaction_selection) &&
+              product.development_mask == development_options() &&
               product.pdf_start_step == detail::pdf_start_step() &&
               (!product.pdf_start_step ||
                (current_identity && (exact_history ? image.step > product.pdf_start_step
@@ -250,6 +251,10 @@ Status ProductDriver::initialize_restart(
       static_cast<std::uint64_t>(compatibility));
   restore_contract = detail::product_mix(restore_contract, image.source_format_version);
   restore_contract = detail::product_mix(restore_contract, image.method_history_signature);
+  // Endpoints and provenance are bound to the configured model. This
+  // remaining bit separates legacy continuation from a fresh default.
+  restore_contract = detail::product_mix(restore_contract,
+      image.reaction_selection && !image.reaction_selection->legacy);
   status = product.reductions.consensus_contract(restore_contract);
   if (!status) return status;
   TimeControllerState controller;
@@ -946,6 +951,7 @@ Status ProductDriver::initialize_restart(
   product.esf.commit();
   if (product.spray.enabled())
     product.spray.commit();
+  product.reaction.restore_selection(image.reaction_selection);
   runtime.time = std::move(controller);
   runtime.pressure_reference = image.pressure_reference;
   runtime.previous_pressure_reference =

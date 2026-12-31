@@ -38,6 +38,7 @@ struct ReactingModel {
 // Linear counts are common to the ranks. Chemistry and limits are local.
 struct ReactingWork {
   long long solves, iterations, active, steps, evaluations, jacobians, limited;
+  long long temperature_skips{};
   PdfPower heat{};
   float defect; // global pre-closure mass defect after transport
   int status;   // local integrator failure, zero on success
@@ -107,7 +108,8 @@ struct ReactingFields {
     };
     const float pressure_pa=(model.compressible || model.acoustic) ? pressure[p] : float(model.reference_pressure);
     if (!model.reactor.advance<JlSpecies::fields>(SolverMode::coast,auxiliary,fields,t,rho,
-                                  release,pressure_pa,eligible,integrate,source)) return false;
+                                  release,pressure_pa,eligible,integrate,source,
+                                  &work.temperature_skips)) return false;
     std::copy(release.begin(),release.end(),heat+5*p);
     for (int j=0; j<7; ++j) {
       scalar[j][p] = auxiliary[j];
@@ -273,7 +275,7 @@ bool advance_reacting(View& a, const ReactingModel& model, ReactingWork& work,
     std::array<double,JlSpecies::components> linked{};
     bool ok;
     if constexpr (coupled) ok=stage->react(p,eligible,fields,model,work,linked);
-    else ok=model.gas ? model.gas->react(p,eligible,fields,a.dt,work) :
+    else ok=model.gas ? model.gas->react(p,eligible,fields,a.dt,work,model.reactor.activation) :
                         fields.react(p,eligible,model,work,linked);
     if (!ok) {
       failed = true;

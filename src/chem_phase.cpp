@@ -256,13 +256,13 @@ bool GasPhase::viscosity(double p,double t,const double* y,double& mu) noexcept 
 }
 
 bool GasPhase::react(double p,double h,const double* y,double dt,double* result,
-                     GasPoint& out,double& heat,unsigned& steps) noexcept {
+                     GasPoint& out,double& heat,unsigned& steps,const ReactionRange* range) noexcept {
   if (!impl_ || !(dt>0.) || !result) return false;
   const auto n=impl_->formation.size();
   portable::GasAdvanceQuery query{{{0,1,1},impl_->composition,
       portable::GasStateCoordinates::pressure_enthalpy,p,h,0.,y,n},0.,dt,false};
   portable::GasAdvanceOutput output{{},result,impl_->delta.data(),n};
-  if (impl_->source.gas_advance()->advance_gas(query,output)!=portable::Status::success ||
+  if (impl_->backend->advance_conditioned(query,output,range)!=portable::Status::success ||
       output.completed_duration_s!=dt) return false;
   out=point(output.final_sample);
   heat=output.integrated_heat_release_j_per_m3;
@@ -288,7 +288,7 @@ std::uint64_t GasPhase::fingerprint() const { return 0; }
 bool GasPhase::pt(double,double,const double*,GasPoint&,bool) noexcept { return false; }
 bool GasPhase::ph(double,double,const double*,GasPoint&,bool) noexcept { return false; }
 bool GasPhase::viscosity(double,double,const double*,double&) noexcept { return false; }
-bool GasPhase::react(double,double,const double*,double,double*,GasPoint&,double&,unsigned&) noexcept {
+bool GasPhase::react(double,double,const double*,double,double*,GasPoint&,double&,unsigned&,const ReactionRange*) noexcept {
   return false;
 }
 

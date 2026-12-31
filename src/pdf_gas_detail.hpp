@@ -6,6 +6,7 @@
 namespace hundun::detail {
 struct CoastBlock;
 struct ReactingFields;
+struct CoastActivation;
 struct ReactingWork;
 
 // One rank-local material workspace. The block owns all flow and PDF
@@ -17,7 +18,8 @@ class PdfGas {
   bool molar_limiter{};
   void bind(CoastBlock& a,bool from_profile=false);
   bool viscosity(CoastBlock& a);
-  bool react(int p,bool allowed,ReactingFields& fields,float dt,ReactingWork& work);
+  bool react(int p,bool allowed,ReactingFields& fields,float dt,ReactingWork& work,
+             const CoastActivation& activation);
   bool refresh(int p,ReactingFields& fields,float* mean,float* variance,
                float& t,float& rho,float& derivative);
   float fraction(const float* q) const;

@@ -63,8 +63,10 @@ void reaction(std::ostream& out,const Setup& s) {
   out<<R"("reaction":{"model":)"<<quote(s.gas.reactor_name())
      <<R"(,"representation":"direct_cantera",
 "mechanism_file":"mechanism.yaml","mechanism_sha256":)"<<quote(s.digest)
-     <<R"(,"phase":)"<<quote(s.phase)
-     <<R"(,"chemistry_solver":)";
+     <<R"(,"phase":)"<<quote(s.phase);
+  if(s.min_explicit) out<<R"(,"temperature_min_k":)"<<s.reaction_range.minimum_k;
+  if(s.max_explicit) out<<R"(,"temperature_max_k":)"<<s.reaction_range.maximum_k;
+  out<<R"(,"chemistry_solver":)";
   chemistry_controls(out,s.gas.integration);
   bool first=true;
   for(const auto& inlet:s.fuels.inlets) {

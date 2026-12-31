@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "chem_activation.hpp"
 #include "pdf_recovery_detail.hpp"
 #include "pdf_schedule_detail.hpp"
 
@@ -50,11 +51,12 @@ struct PdfState {
   // Use stored field properties with the newly transported and closed moles.
   // The activation floor is promoted from the single-precision input value.
   static Reactor input(const Scalar& field, float temperature, float density,
-                       float pressure, bool eligible, std::size_t fuel) noexcept {
+                       float pressure, bool eligible, std::size_t fuel,
+                       ReactionRange range={}) noexcept {
     Reactor r{{}, temperature, density, pressure, false};
     for (std::size_t j=0; j<Species; ++j)
       r.moles[j] = std::max(double(field[j]),0.);
-    r.active = eligible && pdf_reaction_temperature(temperature) &&
+    r.active = eligible && range.enabled(temperature) &&
                fuel<Species && r.moles[fuel]>double(1.e-16f);
     return r;
   }

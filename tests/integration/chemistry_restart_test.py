@@ -23,6 +23,7 @@ with tempfile.TemporaryDirectory(prefix='chem-') as directory:
   source=root/(name+'0');target=root/(name+'1')
   shutil.copytree(fixture,source)
   model=json.loads((source/'case.json').read_text());model['reaction']['model']=mode
+  model['reaction']['temperature_min_k']=250.  # Preserve the low-temperature isomer interval.
   if mode=='finite_rate_mean':
    model['reaction'].pop('ensemble');model['reaction'].pop('mixing')
   # Use the production reference-scaled equation audit in both cases.
@@ -32,7 +33,8 @@ with tempfile.TemporaryDirectory(prefix='chem-') as directory:
   shutil.copytree(source,target);fine=copy.deepcopy(model)
   fine['reaction']['chemistry_solver'].update(relative_tolerance=1e-12,absolute_tolerance=1e-18)
   (target/'case.json').write_text(json.dumps(fine))
-  seed=root/(name+'s');run(1,source,seed,'--initial-state','101325,300,0,0,0,0.25')
+  seed=root/(name+'s');log=run(1,source,seed,'--initial-state','101325,300,0,0,0,0.25')
+  assert 'temperature_min_k=250 temperature_max_k=3200 upper_inclusive=0 min_source=input max_source=default' in log
   before=hashes(seed/'Restart');manifest=next((seed/'Restart').glob('generation-*/manifest.bin'))
   # Ordinary strict Restart continues to bind the complete source identity.
   run(1,target,root/(name+'strict'),'--restart',seed/'Restart',success=False)
@@ -62,13 +64,14 @@ with tempfile.TemporaryDirectory(prefix='chem-') as directory:
    refined_manifest=next((output/'Restart').glob('generation-*/manifest.bin'))
    call([sys.executable,validator,'runtime',resumed/'evidence.jsonl','--run-start-manifest',refined_manifest])
   assert before==hashes(seed/'Restart')
-  for index,change in enumerate(['looser','same','budget','time','transport','asset']):
+  for index,change in enumerate(['looser','same','budget','time','transport','asset','temperature']):
    bad=root/(name+'b'+str(index));shutil.copytree(target,bad);candidate=copy.deepcopy(fine)
    controls=candidate['reaction']['chemistry_solver']
    if change=='looser':controls['relative_tolerance']=1e-8
    elif change=='same':controls.update(model['reaction']['chemistry_solver'])
    elif change=='budget':controls['maximum_internal_steps']=1000
    elif change=='time':candidate['time']['maximum_dt']=.002
+   elif change=='temperature':candidate['reaction']['temperature_min_k']=400.
    elif change=='transport':candidate['transported_scalars'][0]['molecular_schmidt']=1.1
    else:
     asset=bad/'mechanism.yaml';asset.write_text(asset.read_text()+'\n# changed asset identity\n')
@@ -76,4 +79,4 @@ with tempfile.TemporaryDirectory(prefix='chem-') as directory:
    (bad/'case.json').write_text(json.dumps(candidate))
    run(4,bad,root/(name+'reject'+str(index)),'--restart',seed/'Restart',
        '--restart-refine-chemistry',source,success=False)
- print('mean and ESF:1/4-rank exact histories, native continuation,12 incompatible refinements rejected')
+ print('mean and ESF:1/4-rank exact histories, native continuation,14 incompatible refinements rejected')

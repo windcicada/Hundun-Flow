@@ -35,6 +35,14 @@ separated record in this order.
 coast-jl4-iem blocks_x blocks_z step time_s sweeps fuel_kg_s fuel_K reference_Pa
 ```
 
+For CPU calculations the default reaction interval is 800 K ≤ T < 3200 K.
+Optionally append one or both records to `coast.in`. Each endpoint is in kelvin.
+
+```text
+chemistry.temperature_min_k 500
+chemistry.temperature_max_k 3000
+```
+
 The input adapter supplies the following files.
 
 * `grid.RRR.bin` holds the metric and vertex arrays, masks, boundary

@@ -164,6 +164,10 @@ public:
         mode_ == ReactionMode::pasr_algebraic_v1;
     if (pasr_interval_enabled_ && advance_provider_ == nullptr) return invalid();
     cantera_representation_ = model.reaction.representation == ReactionSpec::Representation::direct_cantera;
+    if (cantera_representation_) {
+      configured_=selection_=reaction_selection(model.reaction);
+      legacy_=reaction_selection(model.reaction,true);
+    }
     response_enabled_ = interval_enabled_ && owned_provider_ && cantera_representation_;
     // Reserve one tenth of the primitive composition coupling tolerance for
     // lagging an interval response. The gas integrator keeps its own controls.
@@ -324,6 +328,24 @@ public:
     return {};
   }
   bool enabled() const noexcept { return provider_ != nullptr; }
+  const auto& selection() const noexcept { return selection_; }
+  bool compatible(const std::optional<ReactionSelection>& saved) const noexcept {
+    if (!configured_) return !saved;
+    if (!saved || saved->legacy)
+      return !configured_->min_explicit && !configured_->max_explicit &&
+             (!saved || (saved->valid() && saved->unbounded==legacy_.unbounded));
+    return saved->valid() && saved->min_explicit==configured_->min_explicit &&
+           saved->max_explicit==configured_->max_explicit &&
+           saved->range.minimum_k==configured_->range.minimum_k &&
+           saved->range.maximum_k==configured_->range.maximum_k;
+  }
+  void restore_selection(const std::optional<ReactionSelection>& saved) noexcept {
+    if (configured_) selection_=saved.value_or(legacy_);
+  }
+  bool allows_temperature(double temperature,bool screened_pdf=false) const noexcept {
+    return !selection_ || (selection_->legacy && !screened_pdf) ||
+           selection_->unbounded || selection_->range.enabled(temperature);
+  }
   bool interval_enabled() const noexcept { return interval_enabled_; }
   std::string_view reaction_model() const noexcept {
     if (!enabled()) return "none";
@@ -537,6 +559,7 @@ public:
           if(activity.size && activity.data[flat]==0)continue;
           portable::GasQuery q;ThermoState t;double rho{};
           ready=prepare_cell({x,y,z},q,t,rho);if(!ready)break;
+          if (!allows_temperature(q.temperature_k)) continue;
           batch_input_.insert(batch_input_.end(),{q.pressure_pa,q.enthalpy_j_per_kg,q.temperature_k});
           batch_input_.insert(batch_input_.end(),y_.begin(),y_.end());
         }
@@ -567,6 +590,11 @@ public:
       portable::GasQuery query;ThermoState transported;double storage_density{};
       auto status=prepare_cell(cell,query,transported,storage_density);if(!status)return status;
       interval_density_[flat]=storage_density;interval_h_[flat]=query.enthalpy_j_per_kg;interval_p_[flat]=query.pressure_pa;
+      if (!allows_temperature(query.temperature_k)) {
+        for (auto output:outputs_) output.unchecked(cell,0)=0.;
+        if (response_enabled_) response_.invalidate(flat);
+        continue;
+      }
       portable::GasAdvanceOutput output{{},final_y_.data(),integrated_delta_.data(),y_.size()};
       if(balanced) {
         const double* in=batch_output_.data()+response_index++*(10+2*y_.size());
@@ -772,7 +800,8 @@ public:
                                    enthalpies_.data(),
                                    rates_.data(),
                                    rates_.size()};
-      if (provider_->query_gas(q, out) != portable::Status::success ||
+      const bool active=allows_temperature(q.temperature_k);
+      if ((active ? provider_->query_gas(q,out) : provider_->query_thermo(q,out)) != portable::Status::success ||
           out.diffusivities_m2_per_s != diffusion_.data() ||
           out.species_enthalpies_j_per_kg != enthalpies_.data() ||
           out.net_mass_rates_kg_per_m3_s != rates_.data() ||
@@ -803,6 +832,10 @@ public:
           !(out.sample.density_kg_per_m3 > 0) ||
           !(out.sample.cp_j_per_kg_k > 0))
         return numerical();
+      if (!active) {
+        std::fill_n(result,species_.size(),0.);
+        return {};
+      }
       double mass = 0, scale = 0;
       for (double v : rates_) {
         if (!std::isfinite(v))
@@ -979,6 +1012,8 @@ private:
   bool esf_sources_ready_{};
   bool response_enabled_{};
   bool cantera_representation_{};
+  std::optional<ReactionSelection> configured_,selection_;
+  ReactionSelection legacy_{};
   MPI_Comm source_comm_{MPI_COMM_NULL};
   double response_reference_time_{};
   double response_relative_{}, response_absolute_{}, response_error_{};

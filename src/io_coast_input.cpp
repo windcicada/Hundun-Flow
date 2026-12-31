@@ -33,7 +33,7 @@ void read_coast_manifest(CoastBlock& a,Path source,CaseConfig& c) {
       std::printf("%s source=%s destination=%s step=%d\n",
                   a.conservative_pdf ? "PDF_TRANSFER" : "OUTLET_TRANSFER",
                   id.c_str(),a.manifest_kind(),c.step);
-    if (restart>>std::ws && !restart.eof()) {
+    if (restart>>std::ws && !restart.eof() && restart.peek()!='T') {
       // The spray deck uses directed Decomp ranges, not Cartesian slabs.
       int partitions=x*z;
       if (a.liquid) MPI_Comm_size(a.comm,&partitions);
@@ -45,8 +45,10 @@ void read_coast_manifest(CoastBlock& a,Path source,CaseConfig& c) {
         if (r==a.rank) { c.expected_case=grid; c.expected_state=state; }
       }
     }
+    restart>>std::ws;
+    if (a.cpu_reaction) a.activation.restore(restart,CoastActivation::Origin::native);
+    else if (!restart.eof()) throw std::runtime_error("CPU temperature checkpoint on an unsupported device");
     if (a.variable_gas || a.liquid) {
-      restart>>std::ws;
       if (!c.expected_case || !c.expected_state || !restart.eof() || c.step<0 ||
           !std::isfinite(c.time) || c.time<0.f)
         throw std::runtime_error("invalid material checkpoint clock or partition inventory");
@@ -71,6 +73,24 @@ void read_coast_case(CoastBlock& a, const ApplicationRunOptions& options,
       options.restart_history_policy!=RestartHistoryPolicy::require_compatible ||
       options.restart_storage_compatibility!=RestartStorageCompatibility::strict)
     throw std::runtime_error("unsupported COAST case or run controls");
+  // Optional records follow the nine historical coast.in values.
+  for (std::string key; config>>key;) {
+    if (key.front()=='#' || key.front()=='!') {
+      std::getline(config,key);
+      continue;
+    }
+    auto& rule=a.activation;
+    if (key=="chemistry.temperature_min_k" && !rule.min_explicit) {
+      rule.min_explicit=true;
+      config>>rule.range.minimum_k;
+    } else if (key=="chemistry.temperature_max_k" && !rule.max_explicit) {
+      rule.max_explicit=true;
+      config>>rule.range.maximum_k;
+    } else throw std::runtime_error("invalid or repeated coast.in key "+key);
+    if (!config) throw std::runtime_error("invalid value for "+key);
+  }
+  if (config.bad() || !a.activation.valid())
+    throw std::runtime_error("invalid coast.in reaction temperature interval");
   const bool resume=!options.restart_directory.empty();
   auto source=resume ? options.restart_directory : root;
   if (resume) {
@@ -164,6 +184,7 @@ bool checkpoint(CoastBlock& a,const Path& dir,const CaseConfig& c) {
           <<std::setprecision(9)<<c.time<<' '<<c.sweeps<<'\n';
     if (c.identity) for (int r=0;r<size;++r)
       commit<<r<<' '<<meta[2*r]<<' '<<meta[2*r+1]<<'\n';
+    if (a.cpu_reaction) a.activation.write(commit);
     commit.close();
     if (!commit) throw std::runtime_error("checkpoint manifest");
     fs::create_hard_link(staging/"record",record);

@@ -61,6 +61,12 @@ void write_common(const Setup& s,const Path& staging) {
       <<R"(,"chemistry_solver":)";
   if(s.gas.reacting()) chemistry_controls(meta,s.gas.integration);
   else meta<<"null";
+  if(s.enthalpy_state() && s.gas.reacting() && (s.min_explicit || s.max_explicit))
+    meta<<R"(,"reaction_temperature_k":{"minimum_k":)"<<s.reaction_range.minimum_k
+        <<R"(,"maximum_k":)"<<s.reaction_range.maximum_k
+        <<R"(,"upper_inclusive":false,"min_source":)"
+        <<quote(s.min_explicit?"input":"default")<<R"(,"max_source":)"
+        <<quote(s.max_explicit?"input":"default")<<'}';
   if(s.gas.striped) meta<<R"(,"chemistry_distribution":"striped")";
   if(!s.sampling.empty()) meta<<R"(,"sampling":)"<<s.sampling;
   if(!s.pdf.empty()) meta<<R"(,"pdf":)"<<s.pdf;

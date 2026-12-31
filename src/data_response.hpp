@@ -45,6 +45,7 @@ public:
   }
 
   void reset() noexcept { std::fill(valid_.begin(), valid_.end(), 0); }
+  void invalidate(std::size_t cell) noexcept { valid_[cell]=0; }
   std::size_t bytes() const noexcept {
     return sizeof(double) * delta_.capacity() + valid_.capacity();
   }

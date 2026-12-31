@@ -346,6 +346,13 @@ Status serialize_model(const ValidatedModel& model,
             MgCorrectionScaling::residual_minimizing;
     if (!detail::valid_gas_prandtl(model)) return invalid_case(detail_wire);
     WireWriter writer;
+    const auto& activation=model.reaction;
+    if (activation.min_explicit || activation.max_explicit) {
+      writer.byte(kActivationWireVersion);
+      writer.byte(activation.min_explicit | (activation.max_explicit << 1));
+      writer.real(activation.reaction_range.minimum_k);
+      writer.real(activation.reaction_range.maximum_k);
+    }
     if (model.turbulent_prandtl) {
       writer.byte(kHeatWireVersion);
       writer.real(*model.turbulent_prandtl);

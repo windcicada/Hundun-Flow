@@ -59,6 +59,13 @@ inline bool feed_mass(const FuelStream& stream,
 // No bytes are added to legacy inputs without an explicit selection.
 template<class Text,class Integer,class Real>
 inline bool feed_identity(const ReactionSpec& r,Text text,Integer integer,Real real) {
+  if (r.min_explicit || r.max_explicit) {
+    text("gas-reaction-temperature");
+    integer(static_cast<std::uint8_t>(r.min_explicit));
+    integer(static_cast<std::uint8_t>(r.max_explicit));
+    real(r.reaction_range.minimum_k);
+    real(r.reaction_range.maximum_k);
+  }
   if (!r.fuels.empty() || r.generated_rates || r.unscreened) {
     text("gas-streams");
     integer(static_cast<std::uint8_t>(r.generated_rates));

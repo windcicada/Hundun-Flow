@@ -73,6 +73,12 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
     if(!a.rank)std::fprintf(stderr,"CUDA requires original JL4 gas and resident mode for multiple ranks\n");
     return {StatusCode::invalid_case,10511U};
   }
+  a.cpu_reaction=!options.use_cuda && !options.resident_cuda;
+  a.activation=input.activation;
+  if (!a.cpu_reaction && (a.activation.min_explicit || a.activation.max_explicit)) {
+    if (!a.rank) std::fprintf(stderr,"reaction temperature controls require CPU execution\n");
+    return {StatusCode::invalid_case,10511U};
+  }
   a.acoustic=options.acoustic;
   a.mean_outlet=options.mean_outlet;
   a.isentropic_outlet=options.isentropic_outlet;
@@ -176,6 +182,37 @@ Status run_coast(MPI_Comm comm,const ApplicationRunOptions& requested,
         phase.c_str(),sha.c_str(),closure.c_str(),backend.c_str(),thermal.c_str(),MPI_Wtime()-start);
   }
 #endif
+  if (a.cpu_reaction) {
+    auto& rule=a.activation;
+    try {
+      if (original && input.read_restart && options.restart_directory.empty())
+        rule.physical(input.restart,c.step,c.time);
+      valid=rule.valid();
+    } catch (const std::exception& e) {
+      std::fprintf(stderr,"COAST rank=%d temperature=%s\n",a.rank,e.what());
+      valid=false;
+    }
+    if (!a.minimum(valid ? 1.f : 0.f)) return {StatusCode::invalid_case,10511U};
+    const double settings[]={rule.range.minimum_k,rule.range.maximum_k,
+        double(rule.min_explicit),double(rule.max_explicit),double(rule.legacy),double(rule.origin)};
+    constexpr int width=sizeof(settings)/sizeof(settings[0]);
+    double root[width];
+    std::copy_n(settings,width,root);
+    if (MPI_Bcast(root,width,MPI_DOUBLE,0,comm)!=MPI_SUCCESS ||
+        !a.minimum(std::equal(root,root+width,settings) ? 1.f : 0.f))
+      return {StatusCode::invalid_case,10511U};
+    model.reactor.activation=rule;
+    if (!a.rank)
+      std::printf("REACTION temperature_min_k=%.17g temperature_max_k=%.17g "
+                  "upper_inclusive=%d min_source=%s max_source=%s history=%s\n",
+                  rule.range.minimum_k,rule.range.maximum_k,int(rule.range.upper_inclusive),
+                  rule.legacy?"legacy":rule.min_explicit?"input":"default",
+                  rule.legacy?"legacy":rule.max_explicit?"input":"default",rule.source());
+  } else {
+    // The device implementation retains its original interval.
+    model.reactor.activation.range.minimum_k=600.;
+    model.reactor.activation.legacy=true;
+  }
   // The spray deck and compact partition input do not specify growth
   // controls. Preserve their actual step policy, not a display default.
   if (original) {

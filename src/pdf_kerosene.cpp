@@ -214,7 +214,11 @@ struct Stage {
   bool interval(const Cell::Scalar& before,float t,float rho,const ReactingModel& model,
                 Cell::Scalar& y,float& heat,ReactingWork& work) const {
     heat=0.f;
-    if (!pdf_reaction_temperature(t) || !(before[id.fuel]>1.e-16)) return true;
+    if (!model.reactor.activation.range.enabled(t)) {
+      ++work.temperature_skips;
+      return true;
+    }
+    if (!(before[id.fuel]>1.e-16)) return true;
     Rates rates{};
     Cell::Moles initial;
     for (int j=0;j<7;++j) initial[j]=std::max(0.,double(before[j]));
@@ -265,7 +269,7 @@ struct Stage {
         if (!interval(i ? physical[i-1] : aux,t[i],rho[i],model,
                       i ? next[i-1] : reference,release[i],work)) return false;
         if (work.active!=previous_active)
-          activation[p]|=t[i]<800.f ? 1 : 2;
+          activation[p]|=t[i]<ReactionRange{}.minimum_k ? 1 : 2;
         if (i) heat+=double(release[i]);
       }
       // Field zero supplies the PSR comparison only. Its committed change
@@ -446,6 +450,7 @@ bool advance_kerosene(CoastBlock& a,const CoastKerosene& gas,const CoastSpraySta
   model.reference_pressure=*a.d("pressr");
   model.compressible=false;
   model.acoustic=a.acoustic;
+  model.reactor.activation=a.activation;
   model.reactor.dt=a.dt;
   model.solver={dvode_,0.,{},0};
   model.solver.absolute.fill(1.e-10);

@@ -1014,6 +1014,12 @@ def load_restart_manifest(path: Path) -> Dict[str, Any]:
                 cell_record_bytes != 0 if version in (4, 6) else cell_record_bytes == 0)
         cursor += 12
     expected_size = cursor + 40 * rank_count + 8
+    if len(data) == expected_size + 21:
+        tag, flags, low, high = struct.unpack_from("<4sBdd", data, expected_size - 8)
+        valid_exact = (valid_exact and tag == b"TEMP" and
+                       flags in (0, 1, 2, 3, 8, 24) and 0 < low < high and
+                       math.isfinite(high) and (not flags & 8 or (low, high) == (600., 3200.)))
+        expected_size += 21
     if (magic != b"H4MANI01" or version not in (1, 2, 3, 4, 5, 6) or
             rank_count == 0 or
             min(cells_x, cells_y, cells_z) <= 0 or

@@ -374,15 +374,25 @@ Values read_json(const Path& path, CoastCase& c) {
     }
     if (name=="chemistry") {
       auto* order=yyjson_obj_get(object,"species");
-      require(yyjson_is_obj(object) && yyjson_obj_size(object)==(order ? 2U : 1U),
-              "linked chemistry requires backend and optional species order");
+      auto* backend=yyjson_obj_get(object,"backend");
+      std::size_t keys=std::size_t(order!=nullptr)+std::size_t(backend!=nullptr);
+      for (const char* field:{"temperature_min_k","temperature_max_k"}) {
+        if (auto* item=yyjson_obj_get(object,field)) {
+          const auto id=name+"."+field;
+          require(yyjson_is_raw(item),id+" needs a number");
+          values.add(id,{id,std::string(yyjson_get_raw(item),yyjson_get_len(item)),Kind::number});
+          ++keys;
+        }
+      }
+      require(yyjson_is_obj(object) && keys && (!order || backend) && yyjson_obj_size(object)==keys,
+              "expected a linked chemistry backend, species order or reaction temperatures");
       if (order) {
         require(yyjson_is_arr(order) && yyjson_arr_size(order)>0,"expected chemistry.species list");
         std::size_t k,count;
         yyjson_val* entry;
         yyjson_arr_foreach(order,k,count,entry) c.species.push_back(json_string(entry));
       }
-      c.backend=json_string(yyjson_obj_get(object,"backend"));
+      if (backend) c.backend=json_string(backend);
       require(c.backend!="kinetix",
               "JL4 KinetiX unavailable: specified orders and low-concentration extension unverified");
       require(c.backend=="auto" || c.backend=="native","expected chemistry.backend auto or native");
@@ -1055,6 +1065,16 @@ CoastCase read_coast_input(const Path& input) {
       detect("bluff_shared.d",SharedInput::bluff);
     }
     auto values=c.json ? read_json(c.input,c) : read_deck(c.input,c.shared);
+    auto& control=c.activation;
+    if (values.items.count("chemistry.temperature_min_k")) {
+      control.min_explicit=true;
+      control.range.minimum_k=values.get<double>("chemistry.temperature_min_k");
+    }
+    if (values.items.count("chemistry.temperature_max_k")) {
+      control.max_explicit=true;
+      control.range.maximum_k=values.get<double>("chemistry.temperature_max_k");
+    }
+    require(control.valid(),"expected finite 0 < chemistry.temperature_min_k < chemistry.temperature_max_k");
     read_primary(values,c);
     if (c.shared) {
       read_shared(values,c);

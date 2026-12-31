@@ -136,6 +136,7 @@ bool SprayRun::publish(CoastBlock& a,const CoastRestartLayout& restart,const Cas
     write_coast_restart(coast_restart_files(staging,a.rank),restart,clock,a.f("f"),
                         a.n*a.pdf.state_width(),a.f("p"),a.n,{true,true});
     write_coast_spray(staging,a.rank,restart,clock,state);
+    if (!a.rank && a.cpu_reaction) a.activation.save(staging,c.step,c.time);
   } catch (const std::exception& e) {
     std::fprintf(stderr,"COAST rank=%d spray output=%s\n",a.rank,e.what());
     ok=false;

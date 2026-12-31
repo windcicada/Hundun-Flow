@@ -171,8 +171,9 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
   timer.phase(3U);
   double seconds[]={pdf-begin,motion-pdf,end-motion,end-begin};
   MPI_Allreduce(MPI_IN_PLACE,seconds,4,MPI_DOUBLE,MPI_MAX,comm);
-  long long counts[]={work.active,work.steps,work.evaluations,work.jacobians,work.limited};
-  MPI_Allreduce(MPI_IN_PLACE,counts,5,MPI_LONG_LONG_INT,MPI_SUM,comm);
+  long long counts[]={work.active,work.steps,work.evaluations,work.jacobians,work.limited,
+                      work.temperature_skips};
+  MPI_Allreduce(MPI_IN_PLACE,counts,6,MPI_LONG_LONG_INT,MPI_SUM,comm);
   if (trace) {
     for (std::size_t i=0;i<flow.size();++i) {
       const float peak=a.maximum(flow[i].peak_mach);
@@ -229,6 +230,8 @@ Status advance_step(CoastBlock& a,CaseConfig& c,ReactingModel& model,
       std::printf("EXTREMA step=%d T_K=%.9g mechanical_p_Pa=%.9g speed_m_s=%.9g\n",
                   c.step,extrema[1],extrema[2],std::sqrt(extrema[3]));
     }
+    if (a.cpu_reaction)
+      std::printf("REACTION step=%d temperature_skipped=%lld integrated=%lld\n",c.step,counts[5],counts[0]);
     std::printf("COAST step=%d t=%.10g dt=%.10g pdf=%lld/%lld defect=%.9g "
                 "active=%lld %s=%lld rhs=%lld jac=%lld limited=%lld flow=%zu/%u "
                 "prepare_s=%.6f reacting_s=%.6f flow_s=%.6f total_s=%.6f\n",

@@ -58,5 +58,6 @@ inline constexpr std::uint8_t kMixtureWireVersion = 27U;
 inline constexpr std::uint8_t kPhaseWireVersion = 28U;
 inline constexpr std::uint8_t kDiffusionWireVersion = 29U;
 inline constexpr std::uint8_t kHeatWireVersion = 30U;
+inline constexpr std::uint8_t kActivationWireVersion = 31U;
 
 }  // namespace hundun::case_input

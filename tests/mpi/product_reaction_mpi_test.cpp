@@ -994,6 +994,11 @@ int main(int argc, char **argv) {
     const std::filesystem::path case_root = argc > 1 ? argv[1] : "";
     if (!case_root.empty())
       status = CaseCompiler::load_and_compile(MPI_COMM_WORLD, case_root, model);
+    if (status && model.reaction.representation==ReactionSpec::Representation::direct_cantera) {
+      // The isomer exercises Y(t) at 300 K, including PaSR and restart.
+      model.reaction.min_explicit=true;
+      model.reaction.reaction_range.minimum_k=250.;
+    }
     if (status && !case_root.empty() && model.reaction.mode == ReactionMode::pasr_algebraic_v1 &&
         (!cn_pasr_sgs_retry(model, case_root, rank) ||
          !cn_pasr_sgs_retry(model, case_root, rank, true))) {

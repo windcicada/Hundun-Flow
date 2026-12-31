@@ -31,7 +31,7 @@ class LinkGas {
   bool ph(double p,double h,const double* y,GasPoint& state) const;
   bool viscosity(double t,const double* y,double& out);
   bool observe(const GasPoint& state,double p,const double* q,double* dq);
-  bool react(double p,double h,const double* y,double dt,double* final,
+  bool react(double p,const GasPoint& initial,const double* y,double dt,double* final,
              double& heat,unsigned& steps);
   double peak_negative() const {return negative_;}
   double peak_mass() const {return mass_;}

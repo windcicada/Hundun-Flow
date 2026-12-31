@@ -1437,10 +1437,10 @@ public:
           if(!status){batch_bad=1;return;}
           // A zero PaSR fraction gives the unreacted state exactly. Its
           // post-transport PH sample is already available for the ledger.
-          const bool hot = deterministic_ ? pasr_fraction_[index] > 0.0
-              : !chemistry_screen_ || (pdf_reaction_temperature(sample.temperature_k) &&
-                  fuels_.active(row));
-          batch.add(pressure,row[ns_],row,hot,&sample);
+          const bool in_range=gas.allows_temperature(sample.temperature_k,chemistry_screen_);
+          const bool hot = in_range && (deterministic_ ? pasr_fraction_[index]>0.0 :
+                                        !chemistry_screen_ || fuels_.active(row));
+          batch.add(pressure,row[ns_],row,hot,&sample,!in_range);
         };
         std::array<double,UINT8_MAX> row{},raw{};
         for(std::size_t f=0;f<spec_.fields;++f) {
@@ -2131,13 +2131,18 @@ private:
                                ns_};
     portable::GasQueryOutput output{
         {}, diffusion_.data(), enthalpies_.data(), query_rates_.data(), ns_};
+    // TCR probes measure the intrinsic response before mixing. Only the
+    // split PaSR query here supplies rates to the physical gas interval.
+    const bool interval_rates=rates && deterministic_;
+    const bool skip_rates=interval_rates && !hint_native && !gas.allows_temperature(native.temperature);
     const bool native_only=native_eos_compatible_ && !rates;
     if(native_only)
       output.sample={revision,gas.gas_identity().composition_fingerprint,pressure,
           native.temperature,native.rho,row[ns_],native.cp,0.,0.};
     if (!portable::same_gas_identity(gas.gas_identity(),
                                      gas.gas_query()->gas_identity()) ||
-        (!native_only && (rates ? gas.gas_query()->query_gas(request, output) :
+        (!native_only && (skip_rates ? gas.gas_query()->query_thermo(request,output) :
+         rates ? gas.gas_query()->query_gas(request, output) :
          key ? gas.gas_query()->query_thermo(request, output) :
          gas.gas_query()->query_sample(request, output)) !=
             portable::Status::success) ||
@@ -2175,6 +2180,17 @@ private:
         !close(v.enthalpy_j_per_kg, row[ns_]) ||
         !agrees() || !(v.cp_j_per_kg_k > 0))
       return numerical();
+    if (interval_rates) {
+      if (!gas.allows_temperature(v.temperature_k)) {
+        std::fill(query_rates_.begin(),query_rates_.end(),0.);
+        std::fill(diffusion_.begin(),diffusion_.end(),0.);
+      } else if (skip_rates) {
+        // A provider PH root can sit on the other side of an endpoint by
+        // roundoff. Its own reactor entrance decides the rate selection.
+        if (gas.gas_query()->query_gas(request,output)!=portable::Status::success ||
+            !agrees() || !gas.allows_temperature(v.temperature_k)) return numerical();
+      }
+    }
     sample = v;
     if(native_state)*native_state=native;
     if(key) {

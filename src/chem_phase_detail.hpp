@@ -2,6 +2,7 @@
 #pragma once
 
 #include "portable.hpp"
+#include "chem_activation.hpp"
 #include <mpi.h>
 #include <cstddef>
 #include <cstdint>
@@ -46,9 +47,10 @@ class GasPhase {
   bool ph(double p,double h,const double* y,GasPoint& out,bool transport=false) noexcept;
   bool viscosity(double p,double t,const double* y,double& mu) noexcept;
   // Positive heat denotes energy released per unit volume during dt [J/m³].
-  // The caller owns chemical admission and the averaging of physical fields.
+  // A supplied range applies to the actual PH entrance. Zero steps on
+  // success means the inactive state and zero increments were returned.
   bool react(double p,double h,const double* y,double dt,double* result,
-             GasPoint& out,double& heat,unsigned& steps) noexcept;
+             GasPoint& out,double& heat,unsigned& steps,const ReactionRange* range=nullptr) noexcept;
 
  private:
   struct Impl;

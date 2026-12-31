@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "case.hpp"
 #include "execution.hpp"
 #include "flow.hpp"
 #include "linear.hpp"
@@ -12,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -162,6 +164,7 @@ struct RestartSnapshot {
   // V5 for variable_cell_bytes, including a collection of empty cell records.
   PlanFingerprint method_history_signature{};
   RestartCellRecordsView cell_records{};
+  std::optional<ReactionSelection> reaction_selection;
 };
 
 enum class IoFailureOperation : std::uint8_t {
@@ -320,6 +323,7 @@ struct RestartImage {
   std::uint32_t cell_record_bytes{};
   std::vector<std::uint8_t> cell_records;
   std::vector<std::uint32_t> cell_record_lengths;
+  std::optional<ReactionSelection> reaction_selection;
 
   RestartHistoryCompatibility history_compatibility(
       PlanFingerprint expected_signature) const noexcept {

@@ -155,7 +155,7 @@ bool species_roots(CoastBlock& a,const CoastKerosene& gas,const CorrectionGrid& 
   if (!a.rank) for (int j=0;j<7;++j) {
     const auto& b=by_species[j];
     std::printf("TCR DA SPECIES %s small,large,fallback none=%d,%d,%d "
-                "only_600_800=%d,%d,%d only_800_3200=%d,%d,%d both=%d,%d,%d\n",
+                "only_below_800=%d,%d,%d only_at_or_above_800=%d,%d,%d both=%d,%d,%d\n",
                 gas.plan().names[j].c_str(),
                 b[0][0],b[0][1],b[0][2],b[1][0],b[1][1],b[1][2],
                 b[2][0],b[2][1],b[2][2],b[3][0],b[3][1],b[3][2]);

@@ -19,6 +19,7 @@ public:
              std::size_t expected=0) {
     ns_=species;revision_=revision;time_=time;dt_=dt;cursor_=0;
     ready_ = false;
+    temperature_skips_=0;
     input_.clear();hot_.clear();output_.clear();samples_.clear();
     if (expected && expected<=budget_/((3*ns_+12)*sizeof(double)+sizeof(portable::GasSample)+1)) {
       input_.reserve(expected*(ns_+2));
@@ -26,7 +27,9 @@ public:
       samples_.reserve(expected);
     }
   }
-  void add(double p,double h,const double* y,bool hot,const portable::GasSample* sample=nullptr) {
+  void add(double p,double h,const double* y,bool hot,const portable::GasSample* sample=nullptr,
+           bool temperature_skip=false) {
+    temperature_skips_+=temperature_skip;
     ready_ = false;
     if((hot_.size()+1)*(ns_+2)*sizeof(double)>budget_/4)throw std::bad_alloc();
     input_.push_back(p);input_.push_back(h);
@@ -106,8 +109,9 @@ public:
     double local_times[2]{integration,MPI_Wtime()-begin},maximum[2]{},sum[2]{};
     MPI_Reduce(local_times,maximum,2,MPI_DOUBLE,MPI_MAX,0,comm);
     MPI_Reduce(local_times,sum,2,MPI_DOUBLE,MPI_SUM,0,comm);
-    unsigned long long global_steps=0;MPI_Reduce(&steps,&global_steps,1,MPI_UNSIGNED_LONG_LONG,MPI_SUM,0,comm);
-    if(rank==0)std::fprintf(stdout,"chemistry_batch tasks=%llu internal_steps=%llu integration_max=%.9g integration_mean=%.9g total_max=%.9g ranks=%d\n",total,global_steps,maximum[0],sum[0]/size,maximum[1],size);
+    unsigned long long totals_local[]{steps,temperature_skips_},global[2]{};
+    MPI_Reduce(totals_local,global,2,MPI_UNSIGNED_LONG_LONG,MPI_SUM,0,comm);
+    if(rank==0)std::fprintf(stdout,"chemistry_batch tasks=%llu internal_steps=%llu integration_max=%.9g integration_mean=%.9g total_max=%.9g ranks=%d temperature_skipped=%llu\n",total,global[0],maximum[0],sum[0]/size,maximum[1],size,global[1]);
     ready_ = true;
     return {};
   }
@@ -130,6 +134,7 @@ public:
       +indices.capacity()*sizeof(std::size_t)+totals.capacity()*sizeof(unsigned long long);
   }
 private:
+    unsigned long long temperature_skips_{};
     std::vector<int> counts,displacements,received,offsets,position;
     std::vector<double> send,recv,result,returned;
     std::vector<std::size_t> indices;

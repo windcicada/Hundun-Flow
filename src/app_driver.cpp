@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "app_driver_detail.hpp"
+#include "chem_control_detail.hpp"
 #include "io_combustor_detail.hpp"
 #include "io_coast_case_detail.hpp"
 #include "app_control_detail.hpp"
@@ -672,6 +673,7 @@ static Status run_application(MPI_Comm communicator,
   std::uint64_t starting_step = 0U;
   RuntimeRunStartAnchor run_start;
   bool restart_backward_euler_recovery = false;
+  auto selection=detail::reaction_selection(model.reaction);
   if (status && !options.restart_directory.empty()) {
     report.failure_phase = ApplicationFailurePhase::restart_load;
     RestartExpected expected;
@@ -685,6 +687,7 @@ static Status run_application(MPI_Comm communicator,
                                    expected, image);
     if (status) {
       if (run.trace_stages && rank == 0) trace_restart(image);
+      selection=image.reaction_selection.value_or(detail::reaction_selection(model.reaction,true));
       starting_step = image.step;
       run_start.kind = RuntimeRunStartKind::restart;
       run_start.previous_step = image.step;
@@ -789,6 +792,14 @@ static Status run_application(MPI_Comm communicator,
         options.restart_directory.empty() ? "new" : "restart",(unsigned long long)options.steps,
         options.end_time,(unsigned long long)options.monitor_interval,
         (unsigned long long)options.output_interval,(unsigned long long)options.restart_interval);
+    if (model.reaction.representation==ReactionSpec::Representation::direct_cantera) {
+      if (selection.unbounded) std::fprintf(stdout,"REACTION temperature=unbounded source=legacy\n");
+      else std::fprintf(stdout,"REACTION temperature_min_k=%.17g temperature_max_k=%.17g "
+          "upper_inclusive=%d min_source=%s max_source=%s\n",
+          selection.range.minimum_k,selection.range.maximum_k,int(selection.range.upper_inclusive),
+          selection.legacy?"legacy":selection.min_explicit?"input":"default",
+          selection.legacy?"legacy":selection.max_explicit?"input":"default");
+    }
     std::fprintf(stdout,"RUN_PATH case=%s output=%s restart=%s\n",options.case_root.c_str(),
         options.run_directory.c_str(),options.restart_directory.c_str());
   }

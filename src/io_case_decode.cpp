@@ -436,6 +436,17 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
     auto fluid_side = ImmersedFluidSide::outside;
     auto reconstruction_policy = IbmReconstructionPolicy::strict_quadratic;
     if (!reader.byte(version)) return invalid_case(detail_wire);
+    const bool has_activation=version==kActivationWireVersion;
+    if (has_activation) {
+      auto& r=model.reaction;
+      std::uint8_t mask{};
+      if (!reader.byte(mask) || !mask || mask>3 ||
+          !reader.real(r.reaction_range.minimum_k) ||
+          !reader.real(r.reaction_range.maximum_k) || !reader.byte(version))
+        return invalid_case(detail_wire);
+      r.min_explicit=mask&1;
+      r.max_explicit=mask&2;
+    }
     if (version == kHeatWireVersion &&
         (!reader.real(model.turbulent_prandtl.emplace()) || !reader.byte(version)))
       return invalid_case(detail_wire);
@@ -483,6 +494,7 @@ Status deserialize_model(const std::vector<std::uint8_t>& bytes,
     const bool patch_wire = version == kPatchInletsWireVersion;
     if (patch_wire && !reader.byte(version)) return invalid_case(detail_wire);
     const bool has_reaction = (version & kReactionWireFlag) != 0U;
+    if (has_activation && !has_reaction) return invalid_case(detail_wire);
     const bool has_spray = (version & kSprayWireFlag) != 0U;
     if (evaporation_wire && !has_spray) return invalid_case(detail_wire);
     version &= ~(kReactionWireFlag | kSprayWireFlag);

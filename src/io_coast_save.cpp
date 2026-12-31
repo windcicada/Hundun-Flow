@@ -34,6 +34,7 @@ bool save_restart(CoastBlock& a,const CaseConfig& c,const CoastArchive& files) {
     auto identity="mesh_identity."+std::to_string(a.rank+1000).substr(1);
     fs::copy_file(input.restart/identity,staging/identity);
     if (a.scheme_d) write_tcr_history(a,staging,c.step);
+    if (!a.rank && a.cpu_reaction) a.activation.save(staging,c.step,c.time);
     // Fortran reads absolute pressure on the compressible JL4 deck.
     // Its physical export has no slots for the native acoustic histories.
     const char* key=a.acoustic ? "absolute_p" : "p";

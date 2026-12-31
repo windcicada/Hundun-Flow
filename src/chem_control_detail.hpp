@@ -58,7 +58,18 @@ inline bool valid_gas_material(const GasMaterialSource& gas) {
       !gas.closure.empty() && gas.closure.size()<=255 && gas.closure.find('\0')==std::string::npos;
 }
 
+inline ReactionSelection reaction_selection(const ReactionSpec& r,bool legacy=false) noexcept {
+  if (legacy)
+    return {{600.,3200.},false,false,true,r.mode!=ReactionMode::esf_tpdf || r.unscreened};
+  return {r.reaction_range,r.min_explicit,r.max_explicit};
+}
+
 inline bool valid_reaction_spec(const ReactionSpec &r) {
+  if (!r.reaction_range.valid() || r.reaction_range.upper_inclusive ||
+      (!r.min_explicit && r.reaction_range.minimum_k!=ReactionRange{}.minimum_k) ||
+      (!r.max_explicit && r.reaction_range.maximum_k!=ReactionRange{}.maximum_k) ||
+      ((r.min_explicit || r.max_explicit) &&
+       r.representation!=ReactionSpec::Representation::direct_cantera)) return false;
   if ((r.mode == ReactionMode::esf_tpdf) != r.esf.has_value() ||
       (r.esf && !valid_esf_spec(*r.esf))) return false;
   if (r.mode == ReactionMode::none)

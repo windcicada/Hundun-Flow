@@ -2,6 +2,7 @@
 #pragma once
 
 #include "chemistry.hpp"
+#include "chem_activation.hpp"
 #include "combustion.hpp"
 #include "portable.hpp"
 
@@ -10,6 +11,8 @@
 #include <cstddef>
 #include <memory>
 #include <string_view>
+
+namespace hundun::detail { class GasPhase; }
 
 namespace hundun::chemistry {
 
@@ -148,6 +151,9 @@ public:
 private:
   struct Impl;
   explicit CanteraBackend(std::unique_ptr<Impl>) noexcept;
+  friend class hundun::detail::GasPhase;
+  portable::Status advance_conditioned(const portable::GasAdvanceQuery&,
+                                       portable::GasAdvanceOutput&,const ReactionRange*) noexcept;
   enum class Query { full, transport, sample, thermo, rates };
   portable::Status query_impl(const portable::GasQuery &,portable::GasQueryOutput &,Query) noexcept;
   std::unique_ptr<Impl> impl_;

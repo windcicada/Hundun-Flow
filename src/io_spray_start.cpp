@@ -208,7 +208,7 @@ void open_spray_archive(CoastBlock& a,const ApplicationRunOptions& options,
                 int(save),int(!a.acoustic),resume ? "native" : "fortran");
   if (!a.rank) std::printf("SPRAY input=%s step=%d liquid_step=%d pressure_Pa=%.9g Cs=%.8g "
                            "tcr=dynamic_cdphyso cold_root=%d seed=%d parcels=%s mach_drag=off "
-                           "reactor=kerosene_4_step dvode_mf=22 temperature_K=[600,3200)\n",
+                           "reactor=kerosene_4_step dvode_mf=22\n",
                            in.input.string().c_str(),c.step,run.state.history.spray_step,
                            run.pressure,in.cs0,int(!resume),run.seed,resume ? "restored" : "rank_seeded");
 #endif

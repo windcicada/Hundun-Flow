@@ -24,10 +24,9 @@ void LinkGas::rhs(int* n,double*,double* q,double* dq,double*,int*) noexcept {
   std::fill_n(dq,*n,0.);
 }
 
-bool LinkGas::react(double p,double h,const double* y,double dt,double* final,
+bool LinkGas::react(double p,const GasPoint& initial,const double* y,double dt,double* final,
                     double& heat,unsigned& steps) {
-  GasPoint initial;
-  if (active_ || !(dt>0.) || !ph(p,h,y,initial)) return false;
+  if (active_ || !(dt>0.)) return false;
   const auto& wm=id_.molecular_weights_kg_per_kmol;
   int n=int(wm.size());
   for (int i=0;i<n;++i) start_[i]=y[i]/wm[i];
