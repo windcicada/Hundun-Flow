@@ -76,7 +76,7 @@ Status BlockProjection::predict(GasRun& a,double h) {
       const int z=s.ports.zone(f.p,f.side);
       const bool fixed=z>=0 && a.input.blocks->zones[z].port.kind==GasPortKind::pressure_outlet;
       return metric::Sample{!fixed,0.};
-    })) return reject;
+    },&axes)) return reject;
   for(int j:s.wet) {
     const double tau=h/s.face[j].density;
     auto& v=velocity[j];

@@ -3,6 +3,11 @@
 
 #include "discrete_faces_detail.hpp"
 
+#include <array>
+#include <cmath>
+#include <limits>
+#include <vector>
+
 namespace hundun::detail::metric {
 
 // A normal sample specifies d(phi)/dn, positive out of the fluid.
@@ -51,6 +56,82 @@ struct Fit {
     if (!(det>256*std::numeric_limits<double>::epsilon())) return false;
     g={dot(a,rhs)/det,dot(b,rhs)/det,dot(c,rhs)/det};
     return finite(g);
+  }
+};
+
+// In a tensor-product part of a fixed block each logical line reuses
+// the same two centre displacements at a given index. Keep the operands
+// of Fit::add separate: pre-multiplying a pressure weight changes rounding.
+class GradientAxes {
+  struct Line {
+    double low{},high{},low_inverse{},high_inverse{},diagonal{};
+
+    bool match(Real3 minus,Real3 plus,int axis) noexcept {
+      const double a[]{minus.x,minus.y,minus.z},b[]{plus.x,plus.y,plus.z};
+      for(int d=0;d<3;++d)
+        if(d!=axis && (a[d]!=0. || b[d]!=0.)) return false;
+      if(diagonal>0.) return a[axis]==low && b[axis]==high;
+      const double l=dot(minus,minus),h=dot(plus,plus);
+      if(!(l>0. && h>0.) || !std::isfinite(l) || !std::isfinite(h)) return false;
+      Fit fit;
+      fit.add(minus,0.);
+      fit.add(plus,0.);
+      const double value=axis==0?fit.x.x:axis==1?fit.y.y:fit.z.z;
+      if(!(value>0.) || !std::isfinite(value)) return false;
+      *this={a[axis],b[axis],1./l,1./h,value};
+      return true;
+    }
+
+    double rhs(const double* p,int stride) const noexcept {
+      double r{};
+      r+=((p[-stride]-p[0])*low_inverse)*low;
+      r+=((p[stride]-p[0])*high_inverse)*high;
+      return r;
+    }
+  };
+
+  std::array<std::vector<Line>,3> line_;
+  std::vector<bool> interior_;
+  const Block* mesh_{};
+
+ public:
+  // Build only after the partition handshake has filled the wet mask
+  // and remote centres. The plan lives with this block's pressure solver.
+  explicit GradientAxes(const Block& b) {
+    for(int d=0;d<3;++d) line_[d].resize(b.n[d]);
+    b.each([&](int p,int i,int j,int k) {
+      if(!b.wet[p]) return;
+      for(int stride:b.stride)
+        if(!b.wet[p-stride] || !b.wet[p+stride]) return;
+      const int position[]{i-1,j-1,k-1};
+      for(int d=0;d<3;++d) {
+        const int l=p-b.stride[d],r=p+b.stride[d];
+        auto& row=line_[d][position[d]];
+        if(!row.match(difference(b.centre[l],b.centre[p]),
+                      difference(b.centre[r],b.centre[p]),d)) return;
+      }
+      if(interior_.empty()) interior_.resize(b.wet.size());
+      interior_[p]=true;
+    });
+    if(interior_.empty()) line_={};
+    else mesh_=&b;
+  }
+
+  bool contains(const Block& b,int p) const noexcept {
+    return mesh_==&b && interior_[p];
+  }
+
+  [[nodiscard]] bool solve(int p,int i,int j,int k,const double* phi,Real3& g) const noexcept {
+    const auto& x=line_[0][i-1];
+    const auto& y=line_[1][j-1];
+    const auto& z=line_[2][k-1];
+    Fit fit;
+    fit.x.x=x.diagonal;
+    fit.y.y=y.diagonal;
+    fit.z.z=z.diagonal;
+    fit.rhs={x.rhs(phi+p,mesh_->stride[0]),y.rhs(phi+p,mesh_->stride[1]),
+             z.rhs(phi+p,mesh_->stride[2])};
+    return fit.solve(g);
   }
 };
 
@@ -143,12 +224,16 @@ Gradient split(const Block& b,const Panel& v,const double* phi,const Real3* grad
 
 template<class Boundary>
 [[nodiscard]] bool gradients(MPI_Comm comm,const Block& b,const Interface& join,
-                             Workspace& memory,double* phi,Real3* g,Boundary boundary) {
+                             Workspace& memory,double* phi,Real3* g,Boundary boundary,
+                             const GradientAxes* axes=nullptr) {
   halos(comm,b,join,1,memory,[&](int p,double* a){ a[0]=phi[p]; },
         [&](int p,const double* a){ phi[p]=a[0]; });
   int valid=1;
-  b.each([&](int p,int,int,int) {
-    if (b.wet[p] && !reconstruct(b,p,phi,boundary,g[p])) valid=0;
+  b.each([&](int p,int i,int j,int k) {
+    if(!b.wet[p]) return;
+    const bool ok=axes && axes->contains(b,p) ? axes->solve(p,i,j,k,phi,g[p])
+                                            : reconstruct(b,p,phi,boundary,g[p]);
+    if(!ok) valid=0;
   });
   MPI_Allreduce(MPI_IN_PLACE,&valid,1,MPI_INT,MPI_MIN,comm);
   if (!valid) return false;

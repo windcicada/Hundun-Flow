@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "discrete_projection_detail.hpp"
+#include "discrete_gradient_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 namespace {
 using namespace hundun;
@@ -14,6 +16,46 @@ void check(bool ok,const char* where) {
 }
 bool close(double x,double y,double eps=3.e-14) {
   return std::abs(x-y)<=eps*std::max({1.,std::abs(x),std::abs(y)});
+}
+void pressure_fit() {
+  namespace m=hundun::detail::metric;
+  m::Block b({4,4,3});
+  auto centre=[](int i,int j,int k) { return Real3{.13*i*i,.27*j,.09*k*k}; };
+  b.each([&](int p,int i,int j,int k) {
+    b.wet[p]=1;
+    b.centre[p]=centre(i,j,k);
+  });
+  const int halo=b.index(5,2,2);
+  b.wet[halo]=1;
+  b.site[halo]=m::Site::partition;
+  b.centre[halo]=centre(5,2,2);
+  // A different spacing at the same logical index must use the full fit.
+  b.centre[b.index(1,3,2)].x+=.005;
+  const m::GradientAxes axes(b);
+  check(!axes.contains(b,b.index(2,3,2)) && !axes.contains(b,b.index(1,2,2)),
+        "variable spacing and dry boundary");
+  std::vector<double> phi(b.wet.size());
+  auto boundary=[](const m::Panel&) {check(false,"unexpected boundary"); return m::Sample{};};
+  for(double offset:{0.,100000.}) {
+    for(std::size_t p=0;p<phi.size();++p) phi[p]=offset+.013*p*p-.17*p;
+    for(int i=2;i<=4;++i) {
+      const int p=b.index(i,2,2);
+      Real3 a{},c{};
+      check(axes.contains(b,p) && axes.solve(p,i,2,2,phi.data(),a) &&
+            m::reconstruct(b,p,phi.data(),boundary,c) &&
+            a.x==c.x && a.y==c.y && a.z==c.z,"pressure fit including remote neighbour");
+    }
+  }
+  const int p=b.index(2,2,2);
+  auto other=b;
+  auto& y=other.centre[p+1].y;
+  y=std::nextafter(y,1.);
+  check(!axes.contains(other,p) && !m::GradientAxes(other).contains(other,p),"skew fallback");
+  other.centre[p-1]=other.centre[p-other.stride[1]];
+  other.centre[p+1]=other.centre[p+other.stride[1]];
+  Real3 g{};
+  check(!m::GradientAxes(other).contains(other,p) &&
+        !m::reconstruct(other,p,phi.data(),boundary,g),"singular pressure fit");
 }
 void geometry() {
   // Skew centres, density ratio four, affine pressure, force integral
@@ -113,4 +155,4 @@ void checker() {
               p,reference,solves,residual,balance);
 }
 }  // namespace
-int main() {geometry();transient();checker();}
+int main() {pressure_fit();geometry();transient();checker();}

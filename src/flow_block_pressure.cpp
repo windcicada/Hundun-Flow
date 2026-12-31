@@ -84,7 +84,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
   const bool lift=corrected && coupled && !hybrid;
   if(lift) for(std::size_t i=0;i<s.wet.size();++i) load[i]=grad[s.wet[i]];
   if(!metric::gradients(a.comm,b,join,work,pressure,grad.data(),
-                        [&](const metric::Panel& f){return model.boundary(f);})) return false;
+                        [&](const metric::Panel& f){return model.boundary(f);},&axes)) return false;
   if(lift) for(std::size_t i=0;i<s.wet.size();++i) {
     const int j=s.wet[i];
     const auto dg=metric::difference(grad[j],load[i]);

@@ -11,6 +11,7 @@ namespace hundun::detail {
 struct BlockProjection {
   metric::BlockLinear matrix;
   metric::PressureSlopes slopes;
+  metric::GradientAxes axes;
   std::vector<metric::BlockRow> rows;
   std::vector<double> p,rhs,increment,y,stage;
   std::vector<Real3> grad,load;
@@ -19,7 +20,8 @@ struct BlockProjection {
   std::vector<metric::Signal> advective;
 
   explicit BlockProjection(MPI_Comm comm,const BlockRun& s,std::size_t ns,bool observe,bool midpoint)
-    :matrix(comm,s.mesh.grid,s.mesh.join,s.wet),rows(s.wet.size()),p(s.face.size()),
+    :matrix(comm,s.mesh.grid,s.mesh.join,s.wet),axes(s.mesh.grid),
+     rows(s.wet.size()),p(s.face.size()),
      rhs(rows.size()),increment(rows.size()),y(ns),stage(midpoint?p.size():0),
      grad(p.size()),load(rows.size()),
      velocity(p.size()),advective(observe?rows.size():0) {}
