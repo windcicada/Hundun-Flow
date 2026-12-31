@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "mesh_amrex_detail.hpp"
 #include "io_output_detail.hpp"
+#include "io_reaction_range_detail.hpp"
 #include "data_case_hash_detail.hpp"
 
 #include <AMReX_VisMF.H>
@@ -17,9 +18,9 @@ namespace fs=std::filesystem;
 constexpr Status file_error{StatusCode::io_failure,888U};
 constexpr Status bad_archive{StatusCode::invalid_case,889U};
 
-std::string signature(const GasCase& c) {
+std::string signature(const GasCase& c,bool untagged=false) {
   std::ostringstream s;
-  s<<"HUNDUN_AMR_TOTAL_ENERGY 1 SI "<<c.identity<<' '<<c.gas.thermo().fingerprint()
+  s<<"HUNDUN_AMR_TOTAL_ENERGY "<<(c.grid.reaction && !untagged?2:1)<<" SI "<<c.identity<<' '<<c.gas.thermo().fingerprint()
    <<' '<<int(c.control.wall_flux)<<' '<<c.names.size();
   for(const auto& name:c.names) s<<' '<<std::quoted(name);
   if(c.amr.period_s>0.) s<<" TAG_PERIOD1";
@@ -89,7 +90,9 @@ Status GasHierarchy::checkpoint(const fs::path& root,ApplicationRunReport& repor
   },failure);
   if(!status) return status;
   std::ostringstream hdr;
-  hdr<<signature(input)<<'\n'<<std::setprecision(17)<<report.accepted_steps<<' '<<report.final_time
+  hdr<<signature(input)<<'\n';
+  if(input.grid.reaction) hdr<<reaction_io::record(input.reaction)<<'\n';
+  hdr<<std::setprecision(17)<<report.accepted_steps<<' '<<report.final_time
      <<' '<<run.size<<' '<<finestLevel()<<' '<<columns<<' '<<attempts<<' '<<replays<<' '
      <<revision<<' '<<retention.size()<<'\n';
   if(input.amr.period_s>0.) hdr<<tags.periods<<' '<<tags.elapsed<<'\n';
@@ -157,8 +160,15 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
     std::ifstream in(path/"manifest",std::ios::binary);
     std::string line;
     std::size_t count{};
-    if(!std::getline(in,line) || line!=signature(input) ||
-       !(in>>report.accepted_steps>>report.final_time>>ranks>>top>>fields>>attempts>>replays
+    if(!std::getline(in,line)) return bad_archive;
+    const bool untagged=input.grid.reaction && line==signature(input,true);
+    if(!untagged && line!=signature(input)) return bad_archive;
+    if(input.grid.reaction) {
+      std::string saved;
+      if(!untagged && !std::getline(in,saved)) return bad_archive;
+      if(!reaction_io::restore(input.reaction,saved,untagged)) return bad_archive;
+    }
+    if(!(in>>report.accepted_steps>>report.final_time>>ranks>>top>>fields>>attempts>>replays
            >>revision>>count) || !report.accepted_steps || !(report.final_time>0.) ||
        !std::isfinite(report.final_time) || ranks<1 || top<0 || top>maxLevel() ||
        fields!=columns || count>std::size_t(Geom(0).Domain().numPts())) return bad_archive;
@@ -224,6 +234,13 @@ Status GasHierarchy::restore(const fs::path& path,ApplicationRunReport& report) 
     return {};
   },&report.io_failure);
   if(!status) return status;
+  if(input.grid.reaction && run.size>1) {
+    // The input fingerprints already agree. An omitted range can still
+    // resolve to either the archived closed interval or the current one.
+    int legacy=input.reaction.range().upper_inclusive;
+    if(MPI_Allreduce(MPI_IN_PLACE,&legacy,1,MPI_INT,MPI_SUM,run.comm)!=MPI_SUCCESS ||
+       (legacy && legacy!=run.size)) return bad_archive;
+  }
   SetFinestLevel(top);
   for(int lev=0;lev<=top;++lev) {
     const auto& ba=layout[lev];

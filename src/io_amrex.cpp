@@ -2,6 +2,7 @@
 #include "mesh_amrex_detail.hpp"
 #include <AMReX_MultiFabUtil.H>
 #include "io_output_detail.hpp"
+#include "io_reaction_range_detail.hpp"
 #include "io_pressure_record_detail.hpp"
 #ifndef AMREX_USE_GPU
 #include "io_spray_rows_detail.hpp"
@@ -137,9 +138,10 @@ Status GasHierarchy::plot(const std::filesystem::path& path,const ApplicationRun
   int failed{};
   if(!run.rank) {
     std::ostringstream header;
-    header<<"HUNDUN_PLOT 1 SI "<<input.identity<<' '<<input.gas.thermo().fingerprint()
+    header<<"HUNDUN_PLOT "<<(input.grid.reaction?2:1)<<" SI "<<input.identity<<' '<<input.gas.thermo().fingerprint()
           <<' '<<report.accepted_steps<<' '<<std::setprecision(17)<<report.final_time
           <<' '<<finestLevel()+1<<' '<<names.size()<<'\n';
+    if(input.grid.reaction) header<<reaction_io::record(input.reaction)<<'\n';
     if(!output_write_file(path/"Hundun",header.str())) failed=1;
   }
   ax::ParallelDescriptor::ReduceIntMax(failed);

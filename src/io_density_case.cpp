@@ -133,6 +133,10 @@ void write_density(const Setup& s,const Path& staging) {
   if(s.gas.mixing_c_z) out<<R"(,"c_z":)"<<*s.gas.mixing_c_z;
   if(s.gas.max_mixing_step_s) out<<R"(,"max_mixing_step_s":)"<<s.gas.max_mixing_step_s;
   if(s.gas.reacting()) {
+    // Omitted endpoints remain omitted so a pre-range deck can still
+    // resume with the original physical convention stored in its archive.
+    if(s.min_explicit) out<<R"(,"temperature_min_k":)"<<s.reaction_range.minimum_k;
+    if(s.max_explicit) out<<R"(,"temperature_max_k":)"<<s.reaction_range.maximum_k;
     // The native restart identity includes the deck bytes. Keep the
     // historical encoding when all three controls equal native defaults.
     if(!s.gas.integration.defaults())

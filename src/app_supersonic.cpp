@@ -70,10 +70,6 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   if(!run.rank && c.control.resolve_frequency_hz>0.)
     std::fprintf(stdout,"GAS acoustic_resolution frequency_hz=%.17g samples_per_period=20\n",
                  c.control.resolve_frequency_hz);
-  if(!run.rank && c.grid.reaction)
-    std::fprintf(stdout,"GAS chemistry=constant_volume integrator=cvode_bdf requested=%s rates=direct "
-                 "reason=continuous_nasa7_variable_temperature start_K=%.0f..%.0f\n",
-                 c.rates.c_str(),GasReaction::minimum_k,GasReaction::maximum_k);
   if(!run.rank && c.blocks && c.blocks->striped)
     std::fprintf(stdout,"GAS chemistry_distribution=striped ownership=original\n");
   if(!run.rank && c.reaction.pasr())
@@ -272,6 +268,16 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
   auto status=prepare(run,options,report,ceiling);
   if(!status) return status;
   auto& c=run.input;
+  if(!run.rank && c.grid.reaction) {
+    const auto& r=c.reaction;
+    const auto& limits=r.range();
+    const char* source=r.from_restart()?"restart":(r.min_explicit() || r.max_explicit()?"input":"default");
+    std::fprintf(stdout,"GAS chemistry=constant_volume integrator=cvode_bdf requested=%s rates=direct "
+                 "reason=continuous_nasa7_variable_temperature start_K=%.17g..%.17g "
+                 "lower_inclusive=1 upper_inclusive=%d range_source=%s min_explicit=%d max_explicit=%d\n",
+                 c.rates.c_str(),limits.minimum_k,limits.maximum_k,int(limits.upper_inclusive),
+                 source,int(r.min_explicit()),int(r.max_explicit()));
+  }
   if(!c.sampling.points.empty()) {
     status=bind_probes(run,options,report);
     if(!status) return status;

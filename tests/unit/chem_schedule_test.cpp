@@ -1,11 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "chem_schedule_detail.hpp"
+#include "../../include/chem_activation.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 
 namespace {
 using namespace hundun::detail::chem_schedule;
+
+bool activation() {
+  using hundun::ReactionRange;
+  constexpr ReactionRange range{};
+  constexpr ReactionRange custom{650.5,1200.75};
+  constexpr ReactionRange restored{600.,3200.,true};
+  if(!range.valid() || range.enabled(std::nextafter(800.,0.)) || !range.enabled(800.) ||
+     !range.enabled(std::nextafter(3200.,0.)) || range.enabled(3200.) ||
+     !custom.valid() || !custom.enabled(650.5) || custom.enabled(1200.75) ||
+     !restored.valid() || !restored.enabled(3200.) ||
+     restored.enabled(std::nextafter(3200.,3300.))) return false;
+  if(ReactionRange{0.,800.}.valid() || ReactionRange{800.,800.}.valid() ||
+     ReactionRange{1200.,800.}.valid() ||
+     ReactionRange{800.,std::numeric_limits<double>::infinity()}.valid() ||
+     ReactionRange{std::numeric_limits<double>::quiet_NaN(),3200.}.valid()) return false;
+  return true;
+}
 
 bool coverage() {
   // Only the left two parent cells are active in the source. The second
@@ -84,6 +103,10 @@ bool assignment() {
 } // namespace
 
 int main() {
+  if(!activation()) {
+    std::cerr<<"Reaction temperature range check failed\n";
+    return 1;
+  }
   if(!coverage() || !assignment()) {
     std::cerr<<"Chemical scheduling check failed\n";
     return 1;

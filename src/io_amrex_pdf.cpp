@@ -74,8 +74,7 @@ std::array<double,10> GasHierarchy::pdf_totals() const {
       const auto u=pdf_sample(a,i,slot,{storage.data(),ns},reserve);
       if(!input.gas.recover(u,q)) {local[9]=NAN;continue;}
       const auto& p=q.primitive;
-      if(p.temperature_k<GasReaction::minimum_k || p.temperature_k>GasReaction::maximum_k)
-        continue;
+      if(!input.reaction.enabled(p.temperature_k)) continue;
       auto* rates=storage.data()+2*ns;
       if(!input.mechanism.production(p.pressure_pa,p.temperature_k,
                                      {p.fractions.data,ns},rates)) {local[9]=NAN;continue;}

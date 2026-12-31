@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include "chem_activation.hpp"
 #include "chem_material_detail.hpp"
 #include "supersonic_step.hpp"
 
@@ -18,14 +19,31 @@ struct ReactionRate {
   double finite_rate{},fraction{};   // W/m3 before closure, dimensionless
 };
 
+struct ReactionInput {
+  ReactionRange range{};
+  bool min_explicit{},max_explicit{};
+};
+
 class GasReaction {
  public:
-  static constexpr double minimum_k=600., maximum_k=3200.;
-  static constexpr bool enabled(double t) noexcept {
-    return t>=minimum_k && t<=maximum_k;
+  const ReactionRange& range() const noexcept { return input_.range; }
+  bool enabled(double t) const noexcept { return range().enabled(t); }
+  bool min_explicit() const noexcept { return input_.min_explicit; }
+  bool max_explicit() const noexcept { return input_.max_explicit; }
+  bool from_restart() const noexcept { return from_restart_; }
+
+  // Restore the recorded endpoint convention before evaluating any sources.
+  // An explicit temperature in the case must agree with the stored value.
+  bool bind_restart_range(ReactionRange stored) noexcept {
+    if(!stored.valid() || (min_explicit() && stored.minimum_k!=range().minimum_k) ||
+       (max_explicit() && stored.maximum_k!=range().maximum_k)) return false;
+    input_.range=stored;
+    from_restart_=true;
+    return true;
   }
   Status prepare(const GasMechanism& model,GasTolerances controls,
-                 std::optional<double> mixing=std::nullopt,double max_mixing_step_s=0.);
+                 std::optional<double> mixing=std::nullopt,double max_mixing_step_s=0.,
+                 ReactionInput input={});
   // Complete constant-volume integrations shared in the last successful batch.
   std::uint64_t reused_intervals() const noexcept { return reused_intervals_; }
   bool pasr() const noexcept { return mixing_.has_value(); }
@@ -39,6 +57,8 @@ class GasReaction {
                    Span<double> net={},ReactionSite site={},ReactionRate* raw=nullptr) const noexcept;
 
  private:
+  ReactionInput input_{};
+  bool from_restart_{};
   std::optional<double> mixing_;
   double max_mixing_step_s_{};
   std::uint64_t reused_intervals_{};

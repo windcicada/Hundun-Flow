@@ -190,7 +190,15 @@ python3 tests/integration/combustor_jet.py /path/to/hundun jet-work /path/to/h2o
 
 保留同一份气相机理、分子量、焓基准、比热、组分输运和扩散配置。喷雾仍会向气相传递质量、动量和能量。关闭反应后 `material.json` 中 `chemistry_solver` 为 `null`，积分控制量不参与推进。`species_step.csv` 继续记录各物种的输运和蒸发量，`reaction_kg` 为零。短窗中如无初始液滴、液相流出或沉积，可用[输运核对](../tests/integration/combustor_transport.py)比较累计喷入量、在域液滴包总质量和气相蒸气源。两种固定网格喷雾当前最多 252 个气相组分，须为同一组交换的压力、焓和速度留出位置。
 
-`resume` 恢复同一份物理配置。切换反应模型后需单独准备算例。此处的开关只控制统一入口的气相反应，不修改原有随机场反应筛选条件。
+CPU 总能方程的气相反应默认在 **800 K ≤ T < 3200 K** 时开启。共点块、直角网格和 AMReX 的单场与随机场使用相同的[判定](../include/chem_activation.hpp)。每次进入反应器时逐场判断，平均温度低于下限的单元仍可能有反应中的随机场。温区外本次化学增量为零，温度和焓仍由原热物性模型求得。输运、混合和相变各自保留原适用条件。
+
+低温着火或其他机理可分别给出正的下限和上限，下限须小于上限，单位是 K。例如仅覆盖下限时，上限仍为 3200 K。
+
+```json
+"chemistry": {"model":"finite_rate", "temperature_min_k":740}
+```
+
+两个参数名分别为 `temperature_min_k`、`temperature_max_k`。原生总能输入沿用原来的 `constant_volume` 或 `pasr_algebraic_v1` 模型名。可从启动日志 `GAS chemistry` 读取实际端点、是否含上限、输入覆盖项和恢复来源。[续算](restart.md#gas-activation)沿用存档时的物理配置。切换反应模型或更改筛选区间时应新建算例，跨工况使用气相场取初值的限制仍然适用。
 
 定容化学首次积分的端点若为有限值，且组分总和误差超过原质量门槛，求解器从该格该场的原状态再积分同一段时间。局部重算只做一次，相对和绝对容差各缩小到原值的十分之一，最大内部步数保持不变。再次核对原质量、非负性、元素、温度与状态方程要求，若仍失败则沿用原拒步流程。每个接受步开启 `--trace-stages` 时，发生重算会输出 `GAS chemistry_refine`，其中 `intervals` 为实际重新积分的次数。反应速率调用量包含两次积分的工作。
 

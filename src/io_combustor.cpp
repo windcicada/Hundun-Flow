@@ -298,7 +298,8 @@ void gas_models(Value root,Setup& s) {
   m.reactor=s.enthalpy_state() ? GasModels::Reactor::finite_rate_mean :
                               GasModels::Reactor::constant_volume;
   if(auto* c=yyjson_obj_get(root,"chemistry")) {
-    require(only_keys(c,{"model","distribution","c_z","max_mixing_step_s","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
+    require(only_keys(c,{"model","distribution","c_z","max_mixing_step_s","temperature_min_k",
+                         "temperature_max_k","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
             yyjson_obj_size(c)>0,"invalid chemistry controls");
     if(yyjson_obj_get(c,"model")) {
       const auto model=label(c,"model");
@@ -310,6 +311,13 @@ void gas_models(Value root,Setup& s) {
       } else require(model=="finite_rate" || model=="none","unsupported chemistry model");
       if(model=="none") m.reactor=GasModels::Reactor::none;
     }
+    s.min_explicit=yyjson_obj_get(c,"temperature_min_k")!=nullptr;
+    s.max_explicit=yyjson_obj_get(c,"temperature_max_k")!=nullptr;
+    if(s.min_explicit) s.reaction_range.minimum_k=positive(c,"temperature_min_k");
+    if(s.max_explicit) s.reaction_range.maximum_k=positive(c,"temperature_max_k");
+    require(s.reaction_range.valid(),"expected 0 < temperature_min_k < temperature_max_k");
+    require(m.reacting() || !(s.min_explicit || s.max_explicit),
+            "reaction temperatures require active gas chemistry");
     if(yyjson_obj_get(c,"distribution")) {
       require(s.blocks && m.reacting() && label(c,"distribution")=="striped",
               "striped chemistry requires a reacting block case");

@@ -2,6 +2,7 @@
 #include "supersonic_case_detail.hpp"
 #include "data_case_hash_detail.hpp"
 #include "io_output_detail.hpp"
+#include "io_reaction_range_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -18,13 +19,14 @@ namespace fs=std::filesystem;
 constexpr Status kRead{StatusCode::invalid_case,865U};
 constexpr Status kFile{StatusCode::io_failure,866U};
 constexpr Status kMpi{StatusCode::mpi_failure,867U};
-// Only an omitted wall law is ambiguous for identical input bytes.
-// The same version tag is checked in the manifest and every rank file.
-std::uint64_t format(const GasRun& a) noexcept {
+// Both omitted wall laws and omitted chemistry bounds have historical
+// semantics. Check the format word in the manifest and every shard.
+constexpr std::uint64_t range_flag=64U;
+std::uint64_t format(const GasRun& a,bool untagged=false) noexcept {
   const auto& c=a.input;
   const bool thermal=c.implicit_wall && c.control.wall_flux==GasWallFlux::thermal;
   return (c.grid.reaction?2U:1U)+(thermal?2U:0U)+(a.drops?4U:0U)+(a.blocks?8U:0U)+(c.thermal_moment?16U:0U)+
-      (c.block_pdf.fields?32U:0U);
+      (c.block_pdf.fields?32U:0U)+(c.grid.reaction && !untagged?range_flag:0U);
 }
 using Bytes=std::vector<std::uint8_t>;
 using Hash=case_input::Hash64;
@@ -113,9 +115,9 @@ void state_data(Stream& s,GasRun& a) {
 // The on-disk order is unchanged. Delay decoding cells until each record
 // is on the current owner. Headers and cumulative integrals stay local.
 bool transfer(Stream& s,GasRun& a,MeshPatch& patch,GasLedger& ledger,int rank,int ranks,
-              std::uint64_t step,double time,std::size_t& offset) {
+              std::uint64_t step,double time,std::size_t& offset,bool untagged=false) {
   s.expect(0x53414746484e4448ULL);
-  s.expect(format(a));
+  s.expect(format(a,untagged));
   s.expect(a.input.identity);
   s.expect(a.input.gas.thermo().fingerprint());
   s.expect(rank);
@@ -162,9 +164,9 @@ bool transfer(Stream& s,GasRun& a,MeshPatch& patch,GasLedger& ledger,int rank,in
          (!s.reading || s.position==length);
 }
 
-std::string metadata(const GasRun& a,std::uint64_t step,double time,int ranks) {
+std::string metadata(const GasRun& a,std::uint64_t step,double time,int ranks,bool untagged=false) {
   std::ostringstream out;
-  out<<(a.blocks?"HUNDUN_BLOCK_TOTAL_ENERGY ":"HUNDUN_EULER_TOTAL_ENERGY ")<<format(a)<<"\n"
+  out<<(a.blocks?"HUNDUN_BLOCK_TOTAL_ENERGY ":"HUNDUN_EULER_TOTAL_ENERGY ")<<format(a,untagged)<<"\n"
      <<step<<" "<<std::setprecision(17)<<time<<" "<<ranks<<"\n"
      <<"SI "<<a.input.identity<<" "<<a.input.gas.thermo().fingerprint();
   if(a.blocks) out<<" fixed_decomp\nwet_i_fast ";
@@ -268,7 +270,7 @@ struct Restart {
   std::uint64_t step{},identity{};
   double time{};
   int ranks{};
-  bool has_roundoff{};
+  bool has_roundoff{},untagged{};
   std::vector<std::uint64_t> sums;
 };
 
@@ -287,12 +289,18 @@ Status manifest(GasRun& a,const fs::path& dir,Restart& source) {
   info.seekg(0);
   std::string header{std::istreambuf_iterator<char>(info),std::istreambuf_iterator<char>()};
   if(a.drops && a.size!=source.ranks) return kRead;
-  if(!a.blocks && a.input.implicit_wall && version==(a.input.grid.reaction?2U:1U))
+  source.untagged=a.input.grid.reaction && !(version&range_flag);
+  if(!a.blocks && a.input.implicit_wall && (version&~range_flag)==(a.input.grid.reaction?2U:1U))
     a.input.control.wall_flux=GasWallFlux::mirror;
-  const auto expected=metadata(a,source.step,source.time,source.ranks);
+  const auto expected=metadata(a,source.step,source.time,source.ranks,source.untagged);
   if(header.compare(0,expected.size(),expected)!=0) return kRead;
   std::istringstream input(header);
   input.seekg(std::streamoff(expected.size()));
+  if(a.input.grid.reaction) {
+    std::string saved;
+    if(!source.untagged && !std::getline(input,saved)) return kRead;
+    if(!reaction_io::restore(a.input.reaction,saved,source.untagged)) return kRead;
+  }
   source.sums.resize(source.ranks);
   for(auto& sum:source.sums) if(!(input>>sum)) return kRead;
   if(input>>tag) return kRead;
@@ -347,7 +355,7 @@ struct Shard {
     ledger.production.resize(a.ledger.production.size());
     ledger.roundoff.resize(a.ledger.roundoff.size());
     Stream in{bytes,true};
-    if(!transfer(in,a,patch,ledger,rank,source.ranks,source.step,source.time,offset)) return kRead;
+    if(!transfer(in,a,patch,ledger,rank,source.ranks,source.step,source.time,offset,source.untagged)) return kRead;
     if(source.has_roundoff) {
       Bytes record(record_size(a));
       std::ifstream file_in(dir/"roundoff",std::ios::binary);
@@ -470,6 +478,7 @@ Status write_gas_restart(GasRun& a,const fs::path& root,ApplicationRunReport& re
   return output_collective_stage(a.comm,[&]() -> Status {
     if(a.rank) return {};
     auto header=metadata(a,step,report.final_time,a.size);
+    if(a.input.grid.reaction) header+=reaction_io::record(a.input.reaction)+"\n";
     for(int rank=0;rank<a.size;++rank) {
       Stream record{records,true,stride*rank};
       std::uint64_t sum{};
@@ -498,7 +507,7 @@ Status read_gas_restart(GasRun& a,const fs::path& dir,ApplicationRunReport& repo
   report.accepted_steps=source.step;
   report.final_time=source.time;
   report.restart_source_plan=a.input.identity;
-  report.restart_source_schema=format(a);
+  report.restart_source_schema=format(a,source.untagged);
   return {};
 }
 }  // namespace hundun::detail

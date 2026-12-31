@@ -2,6 +2,7 @@
 #pragma once
 
 #include "case.hpp"
+#include "chem_activation.hpp"
 #include "mesh_refine_detail.hpp"
 #include "mesh_subcells_detail.hpp"
 #include "io_block_files_detail.hpp"
@@ -217,6 +218,8 @@ struct Setup {
   bool enthalpy_state() const noexcept { return pressure_based && !blocks && !layer_pressure; }
   bool block_pressure() const noexcept { return pressure_based && blocks.has_value(); }
   GasModels gas;
+  ReactionRange reaction_range;
+  bool min_explicit{},max_explicit{};
   FuelSources fuels;
   std::string phase, digest, closure;
   ThermophysicalSpec thermo;

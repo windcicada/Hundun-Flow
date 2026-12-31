@@ -235,8 +235,7 @@ struct SamplePhysics {
         pdf.mean[ns]=1.-total;
       }
       value=0.;
-      if(q.temperature_k<GasReaction::minimum_k || q.temperature_k>GasReaction::maximum_k)
-        return true;
+      if(!input.reaction.enabled(q.temperature_k)) return true;
       if(!input.mechanism.production(q.pressure_pa,q.temperature_k,
                                       {q.fractions.data,ns},pdf.omega.data())) return false;
       value=pdf.omega[p.fuel];

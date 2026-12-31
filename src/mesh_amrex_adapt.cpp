@@ -406,8 +406,8 @@ Status GasHierarchy::adapt(std::uint64_t step,double time,bool check) {
         const auto id=tiles.index(i/tiles.size);
         const bool covered=had_fine && !mask(i);
         const double t=state(i,temperature);
-        if(input.grid.reaction && t>=GasReaction::minimum_k && t<=GasReaction::maximum_k)
-          ++active[id];
+        // A coarse load estimate only. Individual PDF fields enter the reactor independently.
+        if(input.grid.reaction && input.reaction.enabled(t)) ++active[id];
         auto jumps=indicators_at(state,i,g,q.nComp(),plan);
         if(covered && samples>1)
           for(int k=0;k<3;++k) jumps[k]=std::max(jumps[k],p(i,1+k));

@@ -2,6 +2,7 @@
 // Offline fixed-grid visualization and point samples. No time advancement.
 #include "mesh_amrex_pdf_detail.hpp"
 #include "io_output_detail.hpp"
+#include "io_reaction_range_detail.hpp"
 #include "mesh_plane_detail.hpp"
 #include "io_combustor_detail.hpp"
 
@@ -30,6 +31,7 @@ bool agreed(bool ok) {
 
 struct View {
   GasCase input;
+  GasReaction configured;
   CartesianGeometryPlan geometry;
   MeshPatch patch;
   fs::path dest;
@@ -103,6 +105,7 @@ struct View {
 
   bool setup(const fs::path& root,const fs::path& folder) {
     if(!agreed(bool(read_gas_case(root,input)) && input.amr.block)) return false;
+    configured=input.reaction;
     dest=folder;
     const int ns=int(input.names.size())-1;
     y.resize(ns);
@@ -166,7 +169,8 @@ struct View {
     return true;
   }
 
-  bool matches(const fs::path& plot,const ax::PlotFileData& p) const {
+  bool matches(const fs::path& plot,const ax::PlotFileData& p) {
+    input.reaction=configured;
     const auto n=input.mesh.exact_cells;
     const auto lo=input.mesh.lower,hi=input.mesh.upper;
     const int top=p.finestLevel();
@@ -194,17 +198,22 @@ struct View {
     if(input.reaction.pasr() && p.varNames()[width]!="eddy_viscosity_Pa_s") return false;
     if(!fs::exists(plot/"Hundun")) {
       if(!rank && legacy) std::cerr<<"Unstamped plot; case identity unverified: "<<plot<<"\n";
-      return legacy;
+      return legacy && (!input.grid.reaction || reaction_io::restore(input.reaction,{},true));
     }
     std::ifstream header(plot/"Hundun");
     std::string tag,unit;
     int version{},step{},levels{},cols{};
     std::uint64_t digest{},thermo{};
     double time{};
-    return header>>tag>>version>>unit>>digest>>thermo>>step>>time>>levels>>cols &&
-           tag=="HUNDUN_PLOT" && version==1 && unit=="SI" && digest==input.identity &&
-           thermo==input.gas.thermo().fingerprint() && step==p.levelStep(0) &&
-           time==p.time() && levels==top+1 && cols==p.nComp();
+    if(!(header>>tag>>version>>unit>>digest>>thermo>>step>>time>>levels>>cols) ||
+       tag!="HUNDUN_PLOT" || unit!="SI" || digest!=input.identity ||
+       thermo!=input.gas.thermo().fingerprint() || step!=p.levelStep(0) ||
+       time!=p.time() || levels!=top+1 || cols!=p.nComp()) return false;
+    if(!input.grid.reaction) return version==1;
+    if(version!=1 && version!=2) return false;
+    std::string saved;
+    if(version==2 && !std::getline(header>>std::ws,saved)) return false;
+    return reaction_io::restore(input.reaction,saved,version==1);
   }
 
   // Decode the accepted cell mean. In particular do not average primitive

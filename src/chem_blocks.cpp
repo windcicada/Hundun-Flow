@@ -45,6 +45,7 @@ struct BlockChemistry {
   Status screen(GasRun& a,const GasConserved* from,GasBuffer& dst) {
     auto& s=*a.blocks;
     auto* pdf=s.pdf.get();
+    const auto& range=a.input.reaction.range();
     const auto ns=a.step.production.size();
     const auto n=pdf?std::size_t(a.input.block_pdf.fields):1;
     active.clear();
@@ -57,7 +58,7 @@ struct BlockChemistry {
     for(std::size_t i=0;i<s.wet.size();++i) {
       const auto& src=from[i];
       const double mean=s.face[s.wet[i]].temperature_k;
-      if(!pdf && GasReaction::enabled(mean)) {
+      if(!pdf && range.enabled(mean)) {
         active.push_back(i);
         continue;
       }
@@ -71,8 +72,8 @@ struct BlockChemistry {
           if(!a.input.gas.recover(v,recovered)) return {StatusCode::rejected_step,874U};
           t=recovered.primitive.temperature_k;
         }
-        if(GasReaction::enabled(t)) break;
-        if(t<GasReaction::minimum_k) ++below; else ++above;
+        if(range.enabled(t)) break;
+        if(t<range.minimum_k) ++below; else ++above;
       }
       if(below+above!=n) active.push_back(i);
       else {

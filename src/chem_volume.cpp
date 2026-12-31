@@ -175,7 +175,8 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   }
 
   bool cell(const GasConserved& in,GasConserved& out,double dt,ReactionSite site,
-            GasStepReport& step,double mixing,FieldReaction& result,bool first,ReactionWindow* window) {
+            GasStepReport& step,double mixing,FieldReaction& result,bool first,ReactionWindow* window,
+            const ReactionRange& range) {
     result.start=0.;
     const double volume=site.volume;
     auto& stats=step.reaction;
@@ -187,9 +188,9 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     const auto storage=out.species_density;
     out=in;
     out.species_density=storage;
-    // Check the start of each chemical half-step. Never clamp temperature.
-    if(!enabled(start)) {
-      if(start<minimum_k) ++stats.low; else ++stats.high;
+    // Select at each interval entrance, never inside a CVODE trial.
+    if(!range.enabled(start)) {
+      if(start<range.minimum_k) ++stats.low; else ++stats.high;
       if(&in!=&out) std::copy_n(in.species_density.data,ns,storage.data);
       return true;
     }
@@ -296,7 +297,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     // Cache the unmixed endpoint only after all local checks pass.
     if(fresh && window) window->insert(in,kinetic,source,material);
     if(fresh || shared) endpoints.insert(in,kinetic,source);
-    const bool crossed=!enabled(sample.primitive.temperature_k);
+    const bool crossed=!range.enabled(sample.primitive.temperature_k);
     result.start=start;
     result.crossed=crossed;
     return commit(in,storage,partial.data(),volume,start,crossed,step,first);
@@ -320,13 +321,16 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
 };
 
 Status GasReaction::prepare(const GasMechanism& model,GasTolerances ctl,std::optional<double> mixing,
-                            double interval) {
+                            double interval,ReactionInput input) {
+  if(!input.range.valid() || input.range.upper_inclusive) return kReactor;
   if(interval!=0. && (!mixing || !(interval>0.) || !std::isfinite(interval))) return kReactor;
   max_mixing_step_s_=interval;
   if(mixing && !(*mixing>0. && std::isfinite(*mixing))) return kReactor;
   mixing_=mixing;
   if(model.weights().size()<2 || model.elements().empty() || !ctl.valid()) return kReactor;
   reactor_=std::make_shared<Reactor>(model,ctl);
+  input_=input;
+  from_restart_=false;
   return {};
 }
 
@@ -394,7 +398,8 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
           // then evaluate the new mixture and rates at each endpoint.
           for(unsigned part=0;part<parts;++part) {
             const auto& start=part?dst[i]:src[i];
-            if(!reactor_->cell(start,dst[i],interval,site,step,coefficient(),group[f],part==0,window))
+            if(!reactor_->cell(start,dst[i],interval,site,step,coefficient(),group[f],part==0,
+                               window,range()))
               return kReaction;
             if(!group[f].start || group[f].crossed) break;
           }
@@ -445,7 +450,8 @@ Status GasReaction::heat_rate(const SupersonicGas& gas,const GasPrimitive& q,dou
   return std::isfinite(rate)?Status{}:kReactor;
 }
 #else
-Status GasReaction::prepare(const GasMechanism&,GasTolerances,std::optional<double>,double) { return kReactor; }
+Status GasReaction::prepare(const GasMechanism&,GasTolerances,std::optional<double>,double,
+                            ReactionInput) { return kReactor; }
 Status GasReaction::integrate(const SupersonicGas&,const GasGrid&,const GasConserved*,GasConserved*,
                                std::size_t,double,GasStepReport&,Span<const double>,Span<const double>,std::size_t,
                                ReactionWindow*) noexcept { return kReactor; }
