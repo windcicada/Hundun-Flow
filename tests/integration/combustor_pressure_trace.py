@@ -33,6 +33,37 @@ def opening_limit(deck, observation, start, end):
     return int(allowed)
 
 
+def forcing(row, trial, previous, recent, policy, cap, nonlinear):
+    """Reconstruct the tolerance from evaluations and previously applied corrections."""
+    seed = row["kind"] == "seed"
+    assert seed or (row["kind"] == "correct" and trial and trial["action"] == "solve")
+    full = not seed and trial["mode"] in ("full", "refresh")
+    defect = 0. if seed else max(float(trial[k]) for k in ("eos", "velocity", "state"))
+    assert float(row["defect"]) == defect and float(row["previous"]) == previous
+    assert row["full"] == str(int(full)) and row["policy"] == policy
+    eta, source, tail = cap, "seed" if seed else "fixed", False
+    if policy == "inexact" and not seed:
+        source = "cap"
+        if full and 0. < defect < previous:
+            ratio = defect / previous
+            eta = min(cap, max(min(1.e-9, cap), .9 * ratio * ratio))
+            source = "ratio"
+        elif recent:
+            eta = recent
+            source = "restart" if full and previous else "reuse"
+        tail = defect <= 10. * nonlinear and nonlinear < eta
+        if tail:
+            eta = nonlinear
+        if row["applied"] == "1":
+            recent = eta
+            if full:
+                previous = defect
+    assert row["forcing"] == source and row["tail"] == str(int(tail))
+    assert row["tightened"] == str(int(eta < cap))
+    assert 0. < float(row["eta"]) <= cap and math.isclose(float(row["eta"]), eta, rel_tol=2.e-12)
+    return previous, recent, eta
+
+
 def verify(plan, trace):
     deck = json.loads((plan / "supersonic.json").read_bytes())
     assert deck["solver"] == "pressure" and deck["time_integrator"] == "imex" and "blocks" in deck
@@ -45,7 +76,10 @@ def verify(plan, trace):
     observation = start = None
     steps = eligible = 0
     configured = completed = False
-    final = {}
+    trial = stage = None
+    pending = seeded = False
+    previous = recent = 0.
+    ratios = tails = rebuilds = 0
     calls = iterations = tightened = accepted = 0
     keys = ("eos", "velocity", "state")
     for line in trace:
@@ -71,36 +105,64 @@ def verify(plan, trace):
         _, event, *items = line.split()
         row = dict(item.split("=", 1) for item in items if "=" in item)
         if event == "pressure_tolerances":
-            assert row["linear_policy"] == policy
+            assert row["linear_policy"] == policy and row["history"] == "stage_local"
             assert float(row["nonlinear"]) == nonlinear and float(row["linear_relative"]) == cap
             assert float(row["linear_absolute_kg_s"]) == absolute
             configured = True
         elif event == "pressure_begin":
-            final.clear()
+            assert not pending
+            stage, trial, seeded = 0, None, False
+            previous = recent = 0.
         elif event == "pressure_solve":
             calls += 1
             iterations += int(row["iterations"])
-            eta = float(row["eta"])
-            assert row["policy"] == policy and 0. < eta <= cap
-            if policy == "fixed" or row["kind"] == "seed":
-                assert eta == cap
+            assert stage == int(row["stage"]) and stage in (1, 2)
+            if row["kind"] == "seed":
+                assert trial is None and not seeded
+                seeded = True
+            else:
+                assert pending
+                pending = False
+            previous, recent, eta = forcing(row, trial, previous, recent, policy, cap, nonlinear)
+            ratios += row["forcing"] == "ratio"
+            tails += row["tail"] == "1"
             tightened += int(eta < cap)
-            # Count discarded solves too. Only applied corrections must pass.
-            if row["applied"] == "1":
-                bound = max(absolute, eta * float(row["rhs"]))
-                assert math.isclose(float(row["limit"]), bound, rel_tol=2.e-12)
-                assert row["ok"] == "1" and 0. <= float(row["residual"]) <= float(row["limit"])
+            # Discarded corrections do not contribute to the forcing history.
+            assert row["applied"] in ("0", "1") and row["ok"] in ("0", "1")
+            assert row["applied"] != "1" or row["ok"] == "1"
+            rhs, limit = float(row["rhs"]), float(row["limit"])
+            assert math.isfinite(rhs) and rhs >= 0. and float(row["initial"]) == rhs
+            assert math.isclose(limit, max(absolute, eta * rhs), rel_tol=2.e-12)
+            if row["ok"] == "1":
+                assert 0. <= float(row["residual"]) <= limit
         elif event == "pressure_eval":
-            assert float(row["threshold"]) == nonlinear
-            final[row["stage"]] = row
-        elif event == "pressure_stage" and row["gkc"] != "0" and row["accepted"] == "1":
-            last = final.pop(row["gkc"])
-            assert last["mode"] in ("full", "refresh") and last["action"] == "accept"
-            assert all(0. <= float(row[k]) == float(last[k]) <= nonlinear for k in keys)
-            accepted += 1
+            assert not pending and stage == int(row["stage"]) and float(row["threshold"]) == nonlinear
+            refresh = trial is not None and trial["action"] == "rebuild"
+            assert refresh == (row["mode"] == "refresh")
+            # Early donor refresh forces pass two to be full instead of the
+            # second inner prediction after a smooth corrected first pass.
+            early = (stage == 2 and seeded and row["pass"] == "2" and row["mode"] == "full"
+                     and trial and trial["mode"] == "inner" and trial["action"] == "solve"
+                     and trial["guard"] == "smooth" and float(trial["eos"]) > 2.e-10)
+            rebuilds += row["action"] == "rebuild"
+            if early or row["action"] == "rebuild" or row["guard"] != "smooth":
+                previous = recent = 0.
+            trial = row
+            pending = stage != 0 and row["action"] == "solve"
+            if pending:
+                assert float(row["eos"]) > nonlinear
+        elif event == "pressure_stage":
+            assert not pending and stage == int(row["gkc"])
+            if stage and row["accepted"] == "1":
+                assert trial["mode"] in ("full", "refresh") and trial["action"] == "accept"
+                assert all(0. <= float(row[k]) == float(trial[k]) <= nonlinear for k in keys)
+                accepted += 1
+            stage, trial, seeded = stage + 1, None, False
+            previous = recent = 0.
+    assert not pending
     assert configured and completed and accepted >= 2
     report = dict(policy=policy, solves=calls, iterations=iterations, tightened=tightened,
-                  accepted_stages=accepted)
+                  accepted_stages=accepted, ratios=ratios, tails=tails, rebuilds=rebuilds)
     if opening:
         assert steps > 0 and not observation and not start
         report.update(opening_steps=steps, eligible_steps=eligible)
