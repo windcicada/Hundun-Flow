@@ -184,7 +184,7 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
 
 Status local_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt) {
   const auto& c=a.input;
-  if(a.blocks->pdf) return a.blocks->pdf->react(a,from,into,dt);
+  if(a.blocks->pdf && !c.blocks->striped) return a.blocks->pdf->react(a,from,into,dt);
   Span<const double> eddy{};
   if(c.reaction.pasr() && c.grid.transport->les()) {
     auto& s=*a.blocks;

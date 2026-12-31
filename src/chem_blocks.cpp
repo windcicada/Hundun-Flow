@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_blocks_detail.hpp"
+#include "pdf_blocks_detail.hpp"
 #include "chem_endpoints_detail.hpp"
 #include "data_striped_batch.hpp"
 #include "io_output_detail.hpp"
@@ -9,12 +10,80 @@
 namespace hundun::detail {
 
 // Scratch only. Mesh ownership, face histories and restart order stay local.
-// No reactor endpoint cache survives a half-step or a rejected attempt.
+// One site holds every field in that cell in its original order.
 struct BlockChemistry {
   StripedBatch batch;
   std::vector<std::size_t> active;
-  std::vector<double> input,output,partial;
+  std::vector<double> input,output,volume,fractions;
+  GasBuffer site;
   GasStepReport work;
+
+  void expand(BlockSamples* pdf,std::size_t i,const GasConserved& from) {
+    if(pdf) pdf->expand(i,from,site.cells.data());
+    else {
+      const auto y=site.cells[0].species_density;
+      site.cells[0]=from;
+      site.cells[0].species_density=y;
+      std::copy_n(from.species_density.data,y.size,y.data);
+    }
+  }
+
+  void collect(BlockSamples* pdf,std::size_t i,const GasConserved& from,GasConserved& dst,
+               const double* partial) {
+    if(pdf) pdf->collect(i,from,dst,partial);
+    else {
+      const auto y=dst.species_density;
+      dst=from;
+      dst.species_density=y;
+      std::copy_n(partial,y.size,y.data);
+    }
+  }
+
+  // The carrier's temperature is valid only for an identical field. In
+  // particular, a cold mean may hide a hot sample. Send the complete group
+  // if ANY field is active; the reactor then accounts for each member.
+  Status screen(GasRun& a,const GasConserved* from,GasBuffer& dst) {
+    auto& s=*a.blocks;
+    auto* pdf=s.pdf.get();
+    const auto ns=a.step.production.size();
+    const auto n=pdf?std::size_t(a.input.block_pdf.fields):1;
+    active.clear();
+    site.allocate(n,ns);
+    fractions.resize(ns);
+    volume.resize(n);
+    work.production.resize(ns);
+    GasRecovery recovered;
+    recovered.primitive.fractions={fractions.data(),ns};
+    for(std::size_t i=0;i<s.wet.size();++i) {
+      const auto& src=from[i];
+      const double mean=s.face[s.wet[i]].temperature_k;
+      if(!pdf && GasReaction::enabled(mean)) {
+        active.push_back(i);
+        continue;
+      }
+      expand(pdf,i,src);
+      std::size_t below{},above{};
+      for(const auto& v:site.cells) {
+        double t=mean;
+        const auto y=v.species_density;
+        if(pdf && (v.energy_density!=src.energy_density ||
+                   !std::equal(y.data,y.data+ns,src.species_density.data))) {
+          if(!a.input.gas.recover(v,recovered)) return {StatusCode::rejected_step,874U};
+          t=recovered.primitive.temperature_k;
+        }
+        if(GasReaction::enabled(t)) break;
+        if(t<GasReaction::minimum_k) ++below; else ++above;
+      }
+      if(below+above!=n) active.push_back(i);
+      else {
+        a.step.reaction.low+=below;
+        a.step.reaction.high+=above;
+        collect(pdf,i,src,dst.cells[i],site.partial.data());
+      }
+    }
+    work.reaction=a.step.reaction;
+    return {};
+  }
 };
 
 Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,
@@ -22,69 +91,88 @@ Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,do
   auto& s=*a.blocks;
   const auto& c=a.input;
   const auto ns=a.step.production.size();
-  const auto ni=7+ns,no=2*ns;
+  auto* pdf=s.pdf.get();
+  const auto n=pdf?std::size_t(c.block_pdf.fields):1;
+  const auto ni=6+n*(ns+1),no=n*ns+(pdf?0:ns);
+  // Bound buffers by the actual record width. Ranks without work join
+  // every exchange, including the last partial batch of another rank.
+  const auto capacity=std::max<std::size_t>(1,(1U<<20)/std::max(ni,no));
   const auto ready=output_collective_stage(a.comm,[&]() -> Status {
     if(!s.chemistry) s.chemistry=std::make_shared<BlockChemistry>();
     auto& w=*s.chemistry;
-    w.active.clear();
-    w.partial.resize(ns);
-    w.work.production.resize(ns);
-    for(std::size_t i=0;i<s.wet.size();++i) {
-      const auto& src=from[i];
-      auto& dst=into.cells[i];
-      const auto storage=dst.species_density;
-      dst=src;
-      dst.species_density=storage;
-      const double t=s.face[s.wet[i]].temperature_k;
-      if(GasReaction::enabled(t)) w.active.push_back(i);
-      else {
-        if(t<GasReaction::minimum_k) ++a.step.reaction.low;
-        else ++a.step.reaction.high;
-        std::copy_n(src.species_density.data,ns,storage.data);
-      }
-    }
-    w.work.reaction=a.step.reaction;
-    w.input.resize(w.active.size()*ni);
-    for(std::size_t j=0;j<w.active.size();++j) {
-      const auto i=w.active[j];
-      const auto& cell=from[i];
-      const auto v=cell.momentum_density;
-      double* p=w.input.data()+j*ni;
-      p[0]=cell.density; p[1]=v.x; p[2]=v.y; p[3]=v.z; p[4]=cell.energy_density;
-      p[5]=a.volumes[i]; p[6]=eddy.size?eddy.data[i]:0.;
-      std::copy_n(cell.species_density.data,ns,p+7);
-    }
-    return {};
+    const auto ok=w.screen(a,from,into);
+    if(ok) w.input.reserve(ni*std::min(capacity,w.active.size()));
+    return ok;
   });
   if(!ready) return ready;
   auto& w=*s.chemistry;
+  std::uint64_t count=w.active.size();
+  if(MPI_Allreduce(MPI_IN_PLACE,&count,1,MPI_UINT64_T,MPI_MAX,a.comm)!=MPI_SUCCESS)
+    return {StatusCode::mpi_failure,10360U};
   GasGrid grid{};
   grid.transport=c.grid.transport;
   ReactionWindow cache;
-  const auto status=w.batch.run(a.comm,w.input,ni,no,w.output,[&](const double* p,double* result) {
-    std::copy_n(p+7,ns,w.partial.data());
-    const GasConserved src{p[0],{p[1],p[2],p[3]},p[4],{w.partial.data(),ns}};
-    GasConserved dst;
-    dst.species_density={result,ns};
+  auto solve=[&](const double* p,double* result) {
+    for(std::size_t f=0;f<n;++f) {
+      const auto* x=p+6+f*(ns+1);
+      auto& state=w.site.cells[f];
+      state.density=p[0];
+      state.momentum_density={p[1],p[2],p[3]};
+      state.energy_density=x[0];
+      std::copy_n(x+1,ns,state.species_density.data);
+      w.volume[f]=p[4];
+    }
     auto& net=w.work.production;
     std::fill(net.begin(),net.end(),0.);
-    const auto ok=c.grid.reaction->integrate(c.gas,grid,&src,&dst,1,dt,w.work,
-                                              {p+5,1},{p+6,1},1,&cache);
+    auto* fields=w.site.cells.data();
+    const Span<const double> mu=pdf?Span<const double>{}:Span<const double>{p+5,1};
+    const auto ok=c.grid.reaction->integrate(c.gas,grid,fields,fields,n,dt,w.work,
+                                              {w.volume.data(),n},mu,n,&cache);
     if(ok) {
-      std::copy_n(net.data(),ns,result+ns);
+      std::copy_n(w.site.partial.data(),n*ns,result);
+      if(!pdf) std::copy_n(net.data(),ns,result+ns);
       if(a.trace) s.cost.hits+=c.grid.reaction->reused_intervals();
     }
     return ok;
-  });
-  if(!status) return status;
-  // Execution counters and heat diagnostics reduce globally. Return every
-  // extensive species increment to its original owner in wet-cell order.
-  a.step.reaction=w.work.reaction;
-  for(std::size_t j=0;j<w.active.size();++j) {
-    const auto* p=w.output.data()+j*no;
-    std::copy_n(p,ns,into.cells[w.active[j]].species_density.data);
-    for(std::size_t k=0;k<ns;++k) a.step.production[k]+=p[ns+k];
+  };
+  for(std::size_t start=0;start<count;start+=capacity) {
+    const auto end=std::min(start+capacity,w.active.size());
+    w.input.resize(end>start?ni*(end-start):0);
+    for(std::size_t j=start;j<end;++j) {
+      const auto i=w.active[j];
+      const auto& cell=from[i];
+      const auto v=cell.momentum_density;
+      double* p=w.input.data()+(j-start)*ni;
+      p[0]=cell.density; p[1]=v.x; p[2]=v.y; p[3]=v.z;
+      p[4]=a.volumes[i]/n; p[5]=eddy.size?eddy.data[i]:0.;
+      w.expand(pdf,i,cell);
+      for(const auto& field:w.site.cells) {
+        p[6]=field.energy_density;
+        std::copy_n(field.species_density.data,ns,p+7);
+        p+=ns+1;
+      }
+    }
+    const auto ok=w.batch.run(a.comm,w.input,ni,no,w.output,solve);
+    if(!ok) return ok;
+    for(std::size_t j=start;j<end;++j) {
+      const auto i=w.active[j];
+      const auto* p=w.output.data()+(j-start)*no;
+      if(pdf) {
+        // One CV interval per field, with no PaSR. Reproduce the local
+        // per-field summation order before replacing the offsets.
+        w.expand(pdf,i,from[i]);
+        const auto volume=a.volumes[i]/n;
+        for(std::size_t f=0;f<n;++f)
+          for(std::size_t k=0;k<ns;++k)
+            a.step.production[k]+=(p[f*ns+k]-w.site.partial[f*ns+k])*volume;
+      } else {
+        // PaSR may have several subintervals. Use the integrator's sum.
+        for(std::size_t k=0;k<ns;++k) a.step.production[k]+=p[ns+k];
+      }
+      w.collect(pdf,i,from[i],into.cells[i],p);
+    }
   }
+  a.step.reaction=w.work.reaction;
   return {};
 }
 

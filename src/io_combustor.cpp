@@ -311,9 +311,8 @@ void gas_models(Value root,Setup& s) {
       if(model=="none") m.reactor=GasModels::Reactor::none;
     }
     if(yyjson_obj_get(c,"distribution")) {
-      require(s.blocks && m.reacting() && !yyjson_obj_get(root,"pdf") &&
-              label(c,"distribution")=="striped",
-              "striped chemistry requires a reacting single-field block case");
+      require(s.blocks && m.reacting() && label(c,"distribution")=="striped",
+              "striped chemistry requires a reacting block case");
       m.striped=true;
     }
     require(m.mixing_c_z || !yyjson_obj_get(c,"c_z"),"c_z requires pasr_algebraic_v1");

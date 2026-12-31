@@ -196,8 +196,7 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
        (c.control.all_speed && c.control.scheme==GasScheme::hllc))) return false;
   auto plan=std::make_shared<BlockPlan>();
   if(auto* chemistry=yyjson_obj_get(root,"chemistry"); yyjson_obj_get(chemistry,"distribution")) {
-    if(string_value(chemistry,"distribution")!="striped" || !c.grid.reaction ||
-       yyjson_obj_get(root,"pdf")) return false;
+    if(string_value(chemistry,"distribution")!="striped" || !c.grid.reaction) return false;
     plan->striped=true;
   }
   if(yyjson_obj_get(root,"time_integrator")) {

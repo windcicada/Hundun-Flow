@@ -46,6 +46,8 @@ struct BlockSamples {
   void clear_flux();
   bool record(int cell,int side,double area,double mass,double left,double right);
   void integrate(double weight);
+  void expand(std::size_t i,const GasConserved& from,GasConserved* fields) const;
+  void collect(std::size_t i,const GasConserved& from,GasConserved& dst,const double* species);
   Status react(GasRun&,const GasConserved*,GasBuffer&,double);
   Status transport(GasRun&,double);
   bool deposit(GasRun&,std::size_t,const GasConserved&,double old_vapor);

@@ -55,6 +55,36 @@ void BlockSamples::reset(const GasRun& a) {
   if(!a.blocks->projection) clear_flux();
 }
 
+// Field densities share one cell density and one momentum. Keep the
+// signed internal-energy deviation and the root record on the mesh owner.
+void BlockSamples::expand(std::size_t i,const GasConserved& from,GasConserved* fields) const {
+  const int ns=width-5,n=material/(ns+1);
+  for(int f=0;f<n;++f) {
+    const auto* offset=trial.data()+i*stride+f*(ns+1);
+    auto& v=fields[f];
+    const auto y=v.species_density;
+    v=from;
+    v.species_density=y;
+    v.energy_density+=offset[ns];
+    for(int k=0;k<ns;++k) y.data[k]=from.species_density.data[k]+offset[k];
+  }
+}
+
+void BlockSamples::collect(std::size_t i,const GasConserved& from,GasConserved& cell,
+                           const double* species) {
+  const int ns=width-5,n=material/(ns+1);
+  const auto y=cell.species_density;
+  cell=from;
+  cell.species_density=y;
+  for(int k=0;k<ns;++k) {
+    double sum{};
+    for(int f=0;f<n;++f) sum+=species[f*ns+k];
+    y.data[k]=sum/n;
+    for(int f=0;f<n;++f)
+      trial[i*stride+f*(ns+1)+k]=species[f*ns+k]-y.data[k];
+  }
+}
+
 // Never update the gas until all samples at this location have reacted.
 // Each equal-mass field contributes V/N to the exact same production ledger.
 Status BlockSamples::react(GasRun& a,const GasConserved* from,GasBuffer& dst,double dt) {
@@ -67,16 +97,8 @@ Status BlockSamples::react(GasRun& a,const GasConserved* from,GasBuffer& dst,dou
     const auto m=std::min(chunk,a.states.size()-j);
     for(std::size_t t=0;t<m;++t) {
       const auto i=j+t;
-      for(std::size_t f=0;f<n;++f) {
-        const auto offset=trial.data()+i*stride+f*(ns+1);
-        auto& v=batch.cells[t*n+f];
-        const auto y=v.species_density;
-        v=from[i];
-        v.species_density=y;
-        v.energy_density+=offset[ns];
-        for(std::size_t k=0;k<ns;++k) y.data[k]=from[i].species_density.data[k]+offset[k];
-        volume[t*n+f]=a.volumes[i]/n;
-      }
+      expand(i,from[i],batch.cells.data()+t*n);
+      std::fill_n(volume.data()+t*n,n,a.volumes[i]/n);
     }
     auto* data=batch.cells.data();
     const auto result=c.grid.reaction->integrate(c.gas,grid,data,data,m*n,dt,a.step,
@@ -85,17 +107,7 @@ Status BlockSamples::react(GasRun& a,const GasConserved* from,GasBuffer& dst,dou
     if(a.trace) a.blocks->cost.hits+=c.grid.reaction->reused_intervals();
     for(std::size_t t=0;t<m;++t) {
       const auto i=j+t;
-      auto& cell=dst.cells[i];
-      const auto y=cell.species_density;
-      cell=from[i];
-      cell.species_density=y;
-      for(std::size_t k=0;k<ns;++k) {
-        double sum{};
-        for(std::size_t f=0;f<n;++f) sum+=data[t*n+f].species_density.data[k];
-        y.data[k]=sum/n;
-        for(std::size_t f=0;f<n;++f)
-          trial[i*stride+f*(ns+1)+k]=data[t*n+f].species_density.data[k]-y.data[k];
-      }
+      collect(i,from[i],dst.cells[i],batch.partial.data()+t*n*ns);
     }
   }
   return {};
