@@ -2,28 +2,6 @@
 #include "supersonic_recover_detail.hpp"
 
 namespace hundun {
-namespace detail {
-template<>
-struct CaloricCurve<ThermodynamicsPlan> {
-  const ThermodynamicsPlan& plan;
-  Span<const double> fractions;
-  double dependent{},gas_constant{};
-  std::size_t reference{};
-
-  Status sample(double t,double& h,double& cp,double& r) noexcept {
-    if(gas_constant>0.) {
-      r=gas_constant;
-      return plan.mixture_properties<true>(t,reference,fractions,dependent,h,cp,r);
-    }
-    auto status=plan.composition(fractions,dependent);
-    if(!status) return status;
-    reference=plan.mixture_reference(fractions,dependent);
-    status=plan.mixture_properties<false>(t,reference,fractions,dependent,h,cp,r);
-    if(status) gas_constant=r;
-    return status;
-  }
-};
-}  // namespace detail
 namespace {
 using detail::point::kLayout;
 using detail::point::kState;

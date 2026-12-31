@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace {
 using namespace hundun;
@@ -155,6 +156,34 @@ void limits(const SupersonicGas& gas) {
   check(test.energy_density<0.,"negative formation reference");
 }
 
+// Reference each accepted side with two independent, uncached table calls.
+void caloric_trace(const SupersonicGas& gas) {
+  const auto& plan=gas.thermo();
+  const Y base{.25,.25};
+  double h{},cp{},r{};
+  check(bool(plan.mixture_enthalpy(512.,{base.data(),2},h,cp,r)),"trace reference");
+  GasFace q{1.,512.*r,512.,{},h-512.*r,std::sqrt(cp/(cp-r)*512.*r),cp/(cp-r),
+            {base.data(),2}};
+  auto probe=[&](double pressure_jump,double jump,unsigned cuts,Y expected) {
+    Slope g{};
+    g[1].x=pressure_jump;
+    g[5].x=jump;
+    Y y{};
+    GasFace out{};
+    check(gas_trace(plan,q,{1.,0.,0.},{g.data(),7},{y.data(),2},out)==cuts &&
+          y==expected,"trace attempt");
+    const Span<const double> composition{y.data(),2};
+    check(bool(plan.mixture_enthalpy(q.temperature_k,composition,h,cp,r)),"trace gas constant");
+    const double t=out.pressure_pa/(out.density*r);
+    check(bool(plan.mixture_enthalpy(t,composition,h,cp,r)),"trace hot table");
+    check(out.temperature_k==t && out.gamma==cp/(cp-r) &&
+          out.energy_density==out.density*(h-r*t),"trace caloric equivalence");
+  };
+  probe(0.,0.,0,base);                                    // identical temperature
+  probe(5.*q.pressure_pa,.25,1,{.375,.25});              // hot cut changes Y and R
+  probe(0.,.5+std::numeric_limits<double>::epsilon(),0,{.75,.25}); // closure repair
+}
+
 // Refine the same stretched patch about the origin. The face location
 // differs from the midpoint of its two centres even on the finest grid.
 double smooth(const SupersonicGas& gas,double h) {
@@ -292,6 +321,7 @@ int main(int argc,char** argv) {
   check(bool(SupersonicGas::compile(spec,{order,2},gas)),"thermo");
   limits(gas);
   target_bounds(gas);
+  caloric_trace(gas);
   const double a=smooth(gas,1.),b=smooth(gas,.5),c=smooth(gas,.25);
   check(std::abs(a/b-4.)<1.e-9 && std::abs(b/c-4.)<1.e-9,"quadratic trace");
   if (!rank) std::printf("smooth=%.9g,%.9g,%.9g ratios=%.9g,%.9g\n",a,b,c,a/b,b/c);

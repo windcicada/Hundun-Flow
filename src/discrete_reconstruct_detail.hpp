@@ -184,11 +184,14 @@ inline unsigned gas_trace(const ThermodynamicsPlan& plan,const GasFace& q,Real3 
     else for (std::size_t k=0;k<y.size;++k) y.data[k]=q.fractions.data[k]+increment(5+k);
     const Span<const double> composition{y.data,y.size};
     double h{},cp{},r{};
-    if (!plan.mixture_enthalpy(q.temperature_k,composition,h,cp,r) &&
-        (!point::close_remainder(y) ||
-         !plan.mixture_enthalpy(q.temperature_k,composition,h,cp,r))) continue;
+    // The face composition fixes R for both temperatures. A failed sample
+    // retains no R, so a repaired composition is validated from scratch.
+    CaloricCurve<ThermodynamicsPlan> curve{plan,composition};
+    if (!curve.sample(q.temperature_k,h,cp,r) &&
+        (!point::close_remainder(y) || !curve.sample(q.temperature_k,h,cp,r))) continue;
     const double t=p/(rho*r);
-    if (!plan.mixture_enthalpy(t,composition,h,cp,r) || !(cp>r && r>0.)) continue;
+    if (t!=q.temperature_k && !curve.sample(t,h,cp,r)) continue;
+    if (!(cp>r && r>0.)) continue;
     const double gamma=cp/(cp-r);
     const double c=std::sqrt(gamma*p/rho);
     const double e=rho*((h-r*t)+.5*dot(u,u));

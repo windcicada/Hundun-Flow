@@ -10,14 +10,35 @@
 
 namespace hundun::detail {
 
-// The table and the composition are fixed only for one energy inversion.
-// A repaired dependent fraction starts a new curve on the second attempt.
+// Keep a curve local to one inversion or one side of one trace attempt.
+// Its composition must stay fixed after the first successful sample.
 template<class Plan>
 struct CaloricCurve {
   const Plan& plan;
   Span<const double> fractions;
   HUNDUN_POINT Status sample(double t,double& h,double& cp,double& r) noexcept {
     return plan.mixture_enthalpy(t,fractions,h,cp,r);
+  }
+};
+
+template<>
+struct CaloricCurve<ThermodynamicsPlan> {
+  const ThermodynamicsPlan& plan;
+  Span<const double> fractions;
+  double dependent{},gas_constant{};
+  std::size_t reference{};
+
+  Status sample(double t,double& h,double& cp,double& r) noexcept {
+    if(gas_constant>0.) {
+      r=gas_constant;
+      return plan.mixture_properties<true>(t,reference,fractions,dependent,h,cp,r);
+    }
+    auto status=plan.composition(fractions,dependent);
+    if(!status) return status;
+    reference=plan.mixture_reference(fractions,dependent);
+    status=plan.mixture_properties<false>(t,reference,fractions,dependent,h,cp,r);
+    if(status) gas_constant=r;
+    return status;
   }
 };
 }  // namespace hundun::detail
