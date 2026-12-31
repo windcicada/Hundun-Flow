@@ -782,6 +782,8 @@ python3 -B tools/combustor_fields.py duct/plan duct/result --step 2 \
 
 工程文件根对象可用 `"initial_physical_file": "seed/manifest.json"` 指定一次性初场。保留背景 `initial` 和原网格的 `mesh.decomp`、`mesh.cell_masks`。不要同时给 `initial_field`、`initial_profile` 或 `pdf.pair_spread`。准备时核对清单与目标配置，首次启动时逐区核实分片、可恢复的热力学状态、样本均值、液滴位置和 ID。请先按目标机理的生成能基准转换源文件，程序不会自动从一个机理推断另一个机理的组分。
 
+用工程建例工具将 `mesh.file` 分区，或从 `mesh.blocks_file` 转换结构块时，物理清单路径相对于原工程 JSON 所在目录，使用正斜线。工具会把路径换算到准备目录，分片保留在原位置。Windows 下请把清单和目标目录放在同一卷。分片仍须按转换后的分区编号、湿格次序和几何摘要生成，改变分区后需要重新映射。
+
 清单仅包含下表列出的字段。分片与清单位于同一目录。各项 SHA-256 摘要按文件原字节计算。
 
 |字段|取值和含义|

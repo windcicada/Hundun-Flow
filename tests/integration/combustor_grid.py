@@ -55,11 +55,34 @@ def make_grid(folder):
     return nodes, fluid, pilot[0], patch*fluid
 
 
+def verify_physical(folder, setup, adapt):
+    """The temporary input must still refer to the user's manifest and its siblings."""
+    source = folder / "physical.json"
+    manifest = folder / "seed data" / "manifest.json"
+    manifest.parent.mkdir()
+    manifest.write_text("{}", encoding="utf-8")
+    grid = folder / "output" / ".blocks-test" / "grid"
+    grid.mkdir(parents=True)
+    for invalid in (manifest.as_posix(), "C:seed.json", "seed\\file", "seed data/manifest.json/"):
+        source.write_text(json.dumps(dict(setup, initial_physical_file=invalid)), encoding="utf-8")
+        try:
+            adapt(source, grid)
+        except ValueError as error:
+            assert "initial_physical_file" in str(error)
+        else:
+            raise AssertionError("invalid physical input path accepted")
+    source.write_text(json.dumps(dict(setup, initial_physical_file="seed data/manifest.json")), encoding="utf-8")
+    plan, _ = adapt(source, grid)
+    path = json.loads(plan.read_text(encoding="utf-8"))["initial_physical_file"]
+    assert not Path(path).anchor and "\\" not in path and (plan.parent / path).samefile(manifest)
+
+
 def verify_partition(folder, adapter, fluid, pilot):
     """A split masks neither wet-dry faces nor an inlet straddling a cut."""
     sys.path.insert(0, str(adapter.resolve().parent))
     try:
         from combustor_partition import Partition
+        from combustor_grid import adapt
     finally:
         sys.path.pop(0)
     root = folder / "split"
@@ -70,6 +93,7 @@ def verify_partition(folder, adapter, fluid, pilot):
     setup = dict(mesh=dict(file="liner.vtr", length_unit="mm", fluid_field="Fluid",
                            partitions=[3, 2, 2]), boundaries=faces,
                  internal_inlets=dict(face_field="WallFace", states={"1": feed}))
+    verify_physical(folder.resolve(), setup, adapt)
     part = Partition(folder / "plan.json", setup)
     visited = np.zeros(fluid.shape, dtype=int)
     holes = set()

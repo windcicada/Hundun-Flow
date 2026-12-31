@@ -11,6 +11,7 @@ import argparse
 from collections import Counter
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -278,6 +279,20 @@ def adapt(source, stage):
     mesh = setup.get("mesh") if isinstance(setup, dict) else None
     if not isinstance(mesh, dict) or ("partitions" not in mesh and set(mesh) != {"blocks_file"}):
         raise ValueError("use mesh.blocks_file or mesh.file with partitions for structured volumes")
+    if "initial_physical_file" in setup:
+        name = setup["initial_physical_file"]
+        if (not isinstance(name, str) or name.startswith("/") or name.rsplit("/", 1)[-1] in ("", ".", "..")
+                or any(c in name for c in "\\:\r\n\t\0")):
+            raise ValueError("initial_physical_file requires a relative file path")
+        # Keep the logical manifest directory: fields.NNN and drops.NNN live beside it.
+        manifest = source.parent / name
+        try:
+            path = Path(os.path.relpath(manifest, stage.parent))
+        except ValueError as exc:
+            raise ValueError("physical inputs and the prepared case must share a drive") from exc
+        if not manifest.is_file() or not manifest.parent.samefile((stage.parent / path).parent):
+            raise ValueError("cannot preserve the physical manifest directory")
+        setup["initial_physical_file"] = path.as_posix()
     field = None
     initial = setup.get("initial_field")
     if isinstance(initial, dict) and "cell_data" in initial:
