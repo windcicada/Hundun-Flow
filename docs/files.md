@@ -810,6 +810,7 @@
 | [`src/chem_pasr_detail.hpp`](../src/chem_pasr_detail.hpp) | 由气体消耗时标、分子扩散率与本格体积、涡黏度逐格求定容 PaSR 反应比例。 | [`reacting_fraction`](../src/chem_pasr_detail.hpp#L19) |
 | [`src/chem_schedule_detail.hpp`](../src/chem_schedule_detail.hpp) | 使用两次化学半步的工作量和有效体积交叠推算重划后的反应器分配。 | [`schedule`](../src/chem_schedule_detail.hpp)、[双半步检查](../tests/unit/chem_schedule_test.cpp) |
 | [`src/chem_endpoints_detail.hpp`](../src/chem_endpoints_detail.hpp) | 在单次化学半步内按进程复用精确匹配的定容终点和 PaSR 气态参数，保留本格混合时间。 | [`ReactionWindow`](../src/chem_endpoints_detail.hpp#L18) |
+| [`src/chem_bracket_detail.hpp`](../src/chem_bracket_detail.hpp) | 用当次组成和物种内能界核实定容反应器的猜温能否直接进入原迭代。未能确定严格内点时，按原热表两端校验。 | [`ReactionBracket`](../src/chem_bracket_detail.hpp) |
 | [`src/chem_volume.cpp`](../src/chem_volume.cpp) | 由总能量反演温度，定容积分并核对组分与元素收支。 | [`GasReaction::integrate`](../src/chem_volume.cpp) |
 | [`src/discrete_channel.cpp`](../src/discrete_channel.cpp) | 校正斜壁通道的物理梯度、法向黏性应力与扩散。 | [`GasTransport::channel_flux`](../src/discrete_channel.cpp) |
 | [`src/discrete_contact.cpp`](../src/discrete_contact.cpp) | 从守恒平均量辨识孤立接触间断，按界面通过时间积分两侧通量。 | [`resolve_contact`](../include/supersonic_flux.hpp) |

@@ -90,6 +90,11 @@ target_include_directories(flow_block_inlet_test PRIVATE "${CMAKE_CURRENT_SOURCE
 target_link_libraries(flow_block_inlet_test PRIVATE hundun_solver)
 add_test(NAME flow_block_inlet COMMAND flow_block_inlet_test)
 
+add_executable(chem_bracket_test unit/chem_bracket_test.cpp)
+target_include_directories(chem_bracket_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(chem_bracket_test PRIVATE hundun_solver)
+add_test(NAME chem_bracket COMMAND chem_bracket_test)
+
 add_executable(flow_block_tangent_test unit/flow_block_tangent_test.cpp)
 target_include_directories(flow_block_tangent_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(flow_block_tangent_test PRIVATE hundun_solver)

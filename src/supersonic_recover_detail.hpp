@@ -88,9 +88,12 @@ HUNDUN_POINT bool close_remainder(Span<double> y) noexcept {
   return true;
 }
 
-template<class Plan>
-HUNDUN_POINT Status invert(const Plan& thermo_,double tolerance_,std::uint32_t iterations_,
-              double energy, double kinetic,
+// The default path evaluates both bounds. Only a proven strict interior
+// with an in-range hint can omit those samples. Composition admission,
+// the actual temperature bracket and every Newton update stay common.
+template<bool interior, class Plan>
+HUNDUN_POINT Status invert_energy(const Plan& thermo_,double tolerance_,std::uint32_t iterations_,
+                            double energy, double kinetic,
                             Span<const double> fractions, double hint,
                             GasRecovery& out, double& r) noexcept {
   double lo = thermo_.minimum_temperature();
@@ -103,25 +106,31 @@ HUNDUN_POINT Status invert(const Plan& thermo_,double tolerance_,std::uint32_t i
     e = h - r * t;
     return positive(cp - r) && finite_value(e) ? Status{} : kState;
   };
-  double lower{}, upper{};
-  auto status = sample(lo, lower);
-  if (!status) return status;
-  status = sample(hi, upper);
-  if (!status) return status;
-  if (!(upper > lower)) return kInversion;
+  double t = hint;
+  bool at_bound = false;
+  if constexpr (!interior) {
+    double lower{}, upper{};
+    auto status = sample(lo, lower);
+    if (!status) return status;
+    status = sample(hi, upper);
+    if (!status) return status;
+    if (!(upper > lower)) return kInversion;
 
-  // The conserved energy and momenta have already been rounded. Allow only
-  // representational error at an endpoint, never a physical energy floor.
-  const double noise = 16.0 * std::numeric_limits<double>::epsilon() *
-      larger(kinetic, ::fabs(energy), r * lo, 1.0);
-  if (energy < lower - noise || energy > upper + noise) return kEnergyRange;
-  if (noise >= upper - lower) return kInversion;
-  double t = hint > lo && hint < hi ? hint :
-      lo + (hi - lo) * ((energy - lower) / (upper - lower));
-  t = energy <= lower ? lo : energy >= upper ? hi : smaller(larger(t, lo), hi);
+    // The conserved energy and momenta have already been rounded. Allow only
+    // representational error at an endpoint, never a physical energy floor.
+    const double noise = 16.0 * std::numeric_limits<double>::epsilon() *
+        larger(kinetic, ::fabs(energy), r * lo, 1.0);
+    if (energy < lower - noise || energy > upper + noise) return kEnergyRange;
+    if (noise >= upper - lower) return kInversion;
+    t = hint > lo && hint < hi ? hint :
+        lo + (hi - lo) * ((energy - lower) / (upper - lower));
+    t = energy <= lower ? lo : energy >= upper ? hi : smaller(larger(t, lo), hi);
+    // An endpoint seed is accepted on the very first successful sample.
+    at_bound = energy <= lower || energy >= upper;
+  }
   for (std::uint32_t i = 0; i < iterations_; ++i) {
     double e{};
-    status = sample(t, e);
+    const auto status = sample(t, e);
     if (!status) return status;
     const double residual = e - energy;
     const double cv = cp - r;
@@ -129,8 +138,6 @@ HUNDUN_POINT Status invert(const Plan& thermo_,double tolerance_,std::uint32_t i
     // energy or NASA formation offset.
     const double thermal_roundoff = 16.0 * std::numeric_limits<double>::epsilon() *
         larger(::fabs(energy), ::fabs(h), r * t);
-    const bool at_bound = (energy <= lower && t == thermo_.minimum_temperature()) ||
-                          (energy >= upper && t == thermo_.maximum_temperature());
     if (at_bound || ::fabs(residual) <= tolerance_ * cv * t + thermal_roundoff) {
       out.primitive.temperature_k = t;
       out.internal_energy = e;
@@ -146,6 +153,15 @@ HUNDUN_POINT Status invert(const Plan& thermo_,double tolerance_,std::uint32_t i
     t = next > lo && next < hi ? next : lo + 0.5 * (hi - lo);
   }
   return kInversion;
+}
+
+template<class Plan>
+HUNDUN_POINT Status invert(const Plan& thermo_,double tolerance_,std::uint32_t iterations_,
+              double energy, double kinetic,
+                            Span<const double> fractions, double hint,
+                            GasRecovery& out, double& r) noexcept {
+  return invert_energy<false>(thermo_,tolerance_,iterations_,energy,kinetic,
+                              fractions,hint,out,r);
 }
 
 template<class Plan>

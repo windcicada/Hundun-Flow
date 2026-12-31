@@ -191,6 +191,10 @@ def check_names(file, text, error, source=None):
             continue
         if not re.search(r"(?i)freez|frozen|fast|old|new|final|v\d|p\d|20\d{6}|temp|batch|phase|stage|cpu|milestone", code):
             continue
+        # Compiler feature probes describe floating-point semantics. Keep
+        # project-defined macros and identifiers on the same line in scope.
+        if ft in IMPL | HEADERS and re.match(r"\s*#\s*(?:if|elif)\b", code):
+            code = re.sub(r"\bdefined\s*\(\s*(?:__FAST_MATH__|_M_FP_FAST)\s*\)", "", code)
         for word in IDENT.findall(code):
             if word in seen:
                 continue
@@ -487,6 +491,7 @@ def self_test():
     tree.update({"Makefile": "", "src/Makefile": "all:\n\t+$(MAKE) -C .. $@",
                  "include/flow.hpp": "namespace hundun {}"})
     tree["src/main.cpp"] = ('#include "flow.hpp"\n'
+                            '#if defined(__FAST_MATH__) || defined(_M_FP_FAST)\n#endif\n'
                             'double p1, m3, rho_old, final_flux, energy_j_per_m3;\n'
                             'auto id = "HUNDUN_V' + '04_EVIDENCE_V9"; // protocol\n')
     tree["include/fields.hpp"] = "namespace hundun { struct Flux {}; }"
@@ -501,6 +506,7 @@ def self_test():
         ("include/flow.hpp", '#include "../src/private.hpp"', "include"),
         ("src/main.cpp", '#include "missing.hpp"', "include"),
         ("tests/probe.cpp", "void solve_frozen_case();", "history"),
+        ("tests/probe.cpp", "#if defined(__FAST_MATH__) && defined(FAST_SOLVER)\n#endif", "history"),
         ("src/flow_trial.cpp", "", "unlisted"),
         ("src/flow.hpp", "", "owner"),
         ("include/units.hpp", "namespace hundun { struct Flux {}; }", "duplicate"),

@@ -3,6 +3,7 @@
 #include "supersonic_sweep_detail.hpp"
 
 #ifdef HUNDUN_REACTING_CANTERA
+#include "chem_bracket_detail.hpp"
 #include "chem_roundoff_detail.hpp"
 #include "chem_endpoints_detail.hpp"
 #include "pdf_count_detail.hpp"
@@ -112,6 +113,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   bool first_rate{};
   double initial_temperature{};
   EndpointTable endpoints;
+  ReactionBracket bracket;
   std::uint64_t hits{};
 
   Reactor(const GasMechanism& m,GasTolerances settings)
@@ -154,6 +156,10 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     if(!(sum>0. && std::isfinite(sum))) return false;
     for(std::size_t k=0;k<partial.size();++k)
       partial[k]=point.density*(std::max(y[k],0.)/sum);
+    // Only an internal CVODE probe carries its own interval's temperature.
+    if(bracket.enabled && hint>0.)
+      return bool(detail::point::recover(bracket,bracket.tolerance,bracket.iterations,
+                                         point,sample,hint));
     return bool(gas->recover(point,sample,hint));
   }
 
@@ -411,6 +417,7 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
   };
   try {
     reactor_->hits=0;
+    reactor_->bracket.bind(gas);
     if(window) window->bind(gas,reactor_->model,reactor_->controls,interval,
                             reactor_->partial.size(),pasr()?grid.transport:nullptr);
     reactor_->endpoints.begin(reactor_->partial.size());
