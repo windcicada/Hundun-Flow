@@ -227,6 +227,10 @@ python3 tests/integration/combustor_jet.py /path/to/hundun jet-work /path/to/h2o
 
 `HeatReleaseRate` 是样本末态反应率对应的集合平均净释热率，`MeanStateHeatReleaseRate` 是用载体均值单独计算的参照，两者单位均为 W/m³。瞬态值的时间积分与实际步内反应增量应分开。燃料质量分数和比总能的方差分别为 `PdfFuelVariance` 和 `PdfEnergyVariance`。诊断 `samples.csv` 按气体质量加权累加燃料方差，依次记录扰动前、扰动后、混合后和第二个反应半步后。`variance_loss_kg` 累计各次实现性修正带来的正损失，已含 `noise_loss_kg`。随机项受约束时也可能提高方差，另见 `noise_gain_kg`。单看整步方差变化不能判断混合模型的作用。
 
+对共点块运行 `combustor_fields.py` 时，`endpoint` 给出当前帧在所有湿格上的积分。各项 `*_w` 用体积积分，`heat_release_w` 取实际模型，`mean_state_heat_release_w` 取随机场载体均态，PaSR 的 `finite_rate_w` 取施加反应比例前的值。三者都不替代步内化学账。燃料方差质量积分 `fuel_variance_kg` 对应同一接受步的 `samples.csv` 中的 `reacted_kg`。比总能方差质量积分 `energy_variance_j2_kg` 的单位为 J²/kg。两者分别除以 `mass_kg` 得到质量平均方差。
+
+TCR 有效根数量和质量单列。仅在 `valid_root_mass_kg` 大于零时，以 `valid_kappa_mass_kg` 除以它计算有根区质量平均 κ。无有效根时输出的 κ 零值是存档占位，弱反应与未决根的数量由 `samples.csv` 区分。分区回调可按 `root_valid` 选取实际样本，再使用 `root_branch`、`signed_root` 和 `kappa`。
+
 当痕量物种越界时，曲面块优先在该物种的各样本中按同一比例限制扰动，并选所有场都有余量的组分逐场配平。这样保留各物种的集合均值和每个样本的总质量，不会仅因痕量物种越界就同时削减能量扰动。没有可配平组分时仍采用共同收缩，热力学反演不通过时进一步收缩或拒步。诊断中的 `balanced`、`contracted` 分别计配平和共同收缩次数，两者可能重叠。 `max_transfer_Y` 是配平阶段各样本单组分最大质量分数改变量。
 
 固定曲面块可同时配置 `spray` 和 `pdf`。液滴由输运完成后的载体物性驱动，每个液滴包仅演化一次。各场加相同的质量、动量、总能和蒸气分密度增量，故各场相对载体的守恒密度偏差不变。实现性检查、交换后气相恢复、涡黏度刷新、随机项和混合、第二个反应半步按顺序执行，拒步时回滚。单一蒸气按机理名称映射，能量含热化学焓和动能，闭合种蒸气由质量补足。`samples.csv` 的 `source_cells` 计实际落源湿格，`gas_kg` 至 `vapor_kg` 从气相及样本更新重构当步交换量，可与 `exchange*.csv` 的 `gas` 行对照。该闭合没有为每个样本重复求解液滴气膜。

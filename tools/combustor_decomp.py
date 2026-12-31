@@ -86,6 +86,58 @@ def _read(path, grid, fields, geometry):
     return shape, wet, centres, arrays
 
 
+def _model_fields(meta):
+    fields = {}
+    reacting = meta.get("chemistry") in ("constant_volume", "pasr_algebraic_v1")
+    if reacting:
+        fields["heat_release_w_m3"] = "HeatReleaseRate"
+    if meta.get("chemistry") == "pasr_algebraic_v1":
+        fields.update(finite_rate_w_m3="FiniteRateHeatReleaseRate", pasr_fraction="PaSRFraction")
+    pdf = meta.get("pdf")
+    if pdf:
+        fields.update(fuel_variance="PdfFuelVariance", energy_variance_j2_kg2="PdfEnergyVariance")
+        if reacting:
+            fields["mean_state_heat_release_w_m3"] = "MeanStateHeatReleaseRate"
+        if pdf["model"] == "reactant_root_v1":
+            fields.update(root_valid="PdfRootValid", root_branch="PdfBranch",
+                          signed_root="PdfSignedRoot", kappa="PdfKappa")
+    return fields
+
+
+def _model_integrals(data, volume, mass):
+    """Endpoint powers use cell volume. Sample statistics use carrier mass."""
+    result = {}
+    for name in ("heat_release", "mean_state_heat_release", "finite_rate"):
+        rate = data.get(name + "_w_m3")
+        if rate is not None:
+            result[name + "_w"] = float(np.sum(volume * rate))
+    if "pasr_fraction" in data:
+        fraction = data["pasr_fraction"]
+        if (fraction < 0.).any() or (fraction > 1.).any():
+            raise ValueError("invalid reacting fraction")
+        result["reacting_mass_kg"] = float(np.sum(mass * fraction))
+    if "fuel_variance" in data:
+        fuel, energy = data["fuel_variance"], data["energy_variance_j2_kg2"]
+        if (fuel < 0.).any() or (energy < 0.).any():
+            raise ValueError("negative sample variance")
+        result["fuel_variance_kg"] = float(np.sum(mass * fuel))
+        result["energy_variance_j2_kg"] = float(np.sum(mass * energy))
+    if "root_valid" in data:
+        # Only accepted block records carry a binary marker. A weak or
+        # unresolved state has no root, even when it mixed by ordinary IEM.
+        mark, branch, kappa = data["root_valid"], data["root_branch"], data["kappa"]
+        valid = mark == 1.
+        if ((mark[~valid] != 0.).any() or (np.abs(branch) > mark).any() or (kappa < 0.).any()
+                or (kappa[~valid] != 0.).any() or (data["signed_root"][~valid] != 0.).any()):
+            raise ValueError("inconsistent accepted root state")
+        result["valid_root_cells"] = int(np.count_nonzero(valid))
+        result["positive_branch_cells"] = int(np.count_nonzero(branch > 0.))
+        result["negative_branch_cells"] = int(np.count_nonzero(branch < 0.))
+        result["valid_root_mass_kg"] = float(np.sum(mass[valid]))
+        result["valid_kappa_mass_kg"] = float(np.sum(mass * kappa))
+    return result
+
+
 def inspect_blocks(case, meta, run, step, time, paths, *, binding=None, on_piece=None,
                    bilger=None, mixture=None):
     """Read one indexed frame selected by combustor_fields.frame.
@@ -114,6 +166,8 @@ def inspect_blocks(case, meta, run, step, time, paths, *, binding=None, on_piece
     fields["volume_m3"] = grid["volume_m3"]
     if not names or len(set(names)) != len(names) or set(names) != set(species):
         raise ValueError("native species field list differs from the mechanism")
+    extra = _model_fields(meta)
+    fields.update(extra)
     labels = [*fields.values(), *species.values(), grid["fluid"]]
     if len(set(labels)) != len(labels) or not all(labels):
         raise ValueError("native gas fields must include every distinct species")
@@ -126,6 +180,7 @@ def inspect_blocks(case, meta, run, step, time, paths, *, binding=None, on_piece
     if masks is not None and len(masks) != len(paths):
         raise ValueError("missing partition mask digest")
     geometry = set()
+    measures = []
     lower, upper = np.full(3, np.inf), np.full(3, -np.inf)
 
     def partition(rank, path):
@@ -165,6 +220,9 @@ def inspect_blocks(case, meta, run, step, time, paths, *, binding=None, on_piece
                 z += weight * fractions[name]
             data["bilger_z"] = (z - ox) / (fuel - ox)
             z_mass = float(np.sum(data["bilger_z"] * mass))
+        if extra:
+            data.update({key: arrays[name] for key, name in extra.items()})
+            measures.append(_model_integrals(data, volume, mass))
         for key, values in data.items():
             row = summary["ranges"].setdefault(key, [math.inf, -math.inf])
             row[0] = min(row[0], float(values.min()))
@@ -186,6 +244,14 @@ def inspect_blocks(case, meta, run, step, time, paths, *, binding=None, on_piece
         raise ValueError("non-finite block inventory")
     summary.update(volume_m3=sums[0], mass_kg=sums[1], total_energy_j=sums[2],
                    momentum_kg_m_s=sums[4:7], centre_bounds_m=[lower.tolist(), upper.tolist()])
+    if measures:
+        endpoint = {}
+        for key, value in measures[0].items():
+            combine = sum if isinstance(value, int) else math.fsum
+            endpoint[key] = combine(item[key] for item in measures)
+            if not math.isfinite(endpoint[key]):
+                raise ValueError("non-finite endpoint inventory")
+        summary["endpoint"] = endpoint
     for name, amount in zip(names, sums[7:]):
         summary["species"][name]["mass_kg"] = amount
     if bilger is not None:

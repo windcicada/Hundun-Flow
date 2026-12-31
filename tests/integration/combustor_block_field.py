@@ -70,6 +70,13 @@ def check(source, trial):
 
         summary = inventory(root / "plan", root / "start", step=step, on_piece=save)
         assert summary["cells"] == 132 and summary["input_check"] == "matched"
+        endpoint = summary.get("endpoint", {})
+        if "fuel_variance_kg" in endpoint:
+            with (root / "start" / "samples.csv").open() as src:
+                row = next(r for r in csv.DictReader(src) if int(r["step"]) == step)
+            assert math.isclose(endpoint["fuel_variance_kg"], float(row["reacted_kg"]), rel_tol=1.e-13)
+            if row["model"] == "reactant_root_v1":
+                assert endpoint["valid_root_cells"] == sum(int(row[k]) for k in ("single", "seeded", "continued"))
         return cells
 
     before = data(source, 1)
@@ -98,6 +105,7 @@ def check(source, trial):
 
     first = data(trial, 1)
     if "pdf" in meta:
+        assert all("fuel_variance" in v and "mean_state_heat_release_w_m3" in v for v in first.values())
         from combustor_vtk import read_mesh
         from vtkmodules.util.numpy_support import vtk_to_numpy
         with (run / "samples.csv").open() as stream:
@@ -131,6 +139,7 @@ def check(source, trial):
             assert peak > 1.e-3
     elif meta["chemistry"] == "pasr_algebraic_v1":
         assert meta["reactor"] == "constant_volume" and meta["mixing"]["c_z"] == 1.
+        assert all("finite_rate_w_m3" in v and "pasr_fraction" in v for v in first.values())
         with (run / "chemistry.csv").open() as stream:
             reports = list(csv.DictReader(stream))
         assert len(reports) == 2
