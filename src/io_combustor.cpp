@@ -298,7 +298,7 @@ void gas_models(Value root,Setup& s) {
   m.reactor=s.enthalpy_state() ? GasModels::Reactor::finite_rate_mean :
                               GasModels::Reactor::constant_volume;
   if(auto* c=yyjson_obj_get(root,"chemistry")) {
-    require(only_keys(c,{"model","c_z","max_mixing_step_s","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
+    require(only_keys(c,{"model","distribution","c_z","max_mixing_step_s","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
             yyjson_obj_size(c)>0,"invalid chemistry controls");
     if(yyjson_obj_get(c,"model")) {
       const auto model=label(c,"model");
@@ -309,6 +309,12 @@ void gas_models(Value root,Setup& s) {
         m.mixing_c_z=positive(c,"c_z");
       } else require(model=="finite_rate" || model=="none","unsupported chemistry model");
       if(model=="none") m.reactor=GasModels::Reactor::none;
+    }
+    if(yyjson_obj_get(c,"distribution")) {
+      require(s.blocks && m.reacting() && !yyjson_obj_get(root,"pdf") &&
+              label(c,"distribution")=="striped",
+              "striped chemistry requires a reacting single-field block case");
+      m.striped=true;
     }
     require(m.mixing_c_z || !yyjson_obj_get(c,"c_z"),"c_z requires pasr_algebraic_v1");
     if(yyjson_obj_get(c,"max_mixing_step_s")) {

@@ -440,6 +440,7 @@ set(hundun_solver_sources
   src/io_block_seed.cpp
   src/app_blocks.cpp
   src/supersonic_blocks.cpp
+  src/chem_blocks.cpp
   src/pdf_blocks.cpp
   src/pdf_block_transport.cpp
   src/io_block_pdf.cpp

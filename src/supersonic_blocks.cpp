@@ -193,6 +193,7 @@ Status local_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double 
        !s.slopes.mixing(a.comm,s,*c.grid.transport,from)) return kReject;
     eddy={s.slopes.eddy.data(),s.wet.size()};
   }
+  if(c.blocks->striped) return distribute_reaction(a,from,into,dt,eddy);
   const auto result=c.grid.reaction->integrate(c.gas,c.grid,from,into.cells.data(),
                                              a.states.size(),dt,a.step,
                                              {a.volumes.data(),a.volumes.size()},eddy);
@@ -201,6 +202,12 @@ Status local_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double 
 }
 
 Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,unsigned half) {
+  // Temperature screening needs precisely this input, including any
+  // interphase transfer. A retry still has the previous trial's traces.
+  if(a.input.blocks->striped && (half?a.input.grid.source!=nullptr:a.step.halvings!=0)) {
+    const auto ready=restore_blocks(a,from);
+    if(!ready) return ready;
+  }
   if(!a.trace) return output_collective_status(a.comm,local_reaction(a,from,into,dt));
   const auto begin=MPI_Wtime();
   auto& cost=a.blocks->cost;

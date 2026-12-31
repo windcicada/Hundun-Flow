@@ -20,6 +20,7 @@ struct BlockPlan {
   PressureTime time{};
   bool hybrid{};
   bool nested{};
+  bool striped{};
   std::optional<BlockProfile> profile;
   std::optional<BlockSeed> seed;
   BlockFiles files;

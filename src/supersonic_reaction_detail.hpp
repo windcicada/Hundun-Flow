@@ -21,6 +21,9 @@ struct ReactionRate {
 class GasReaction {
  public:
   static constexpr double minimum_k=600., maximum_k=3200.;
+  static constexpr bool enabled(double t) noexcept {
+    return t>=minimum_k && t<=maximum_k;
+  }
   Status prepare(const GasMechanism& model,GasTolerances controls,
                  std::optional<double> mixing=std::nullopt,double max_mixing_step_s=0.);
   // Complete constant-volume integrations shared in the last successful batch.

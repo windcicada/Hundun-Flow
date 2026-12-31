@@ -94,8 +94,12 @@ struct BlockCost {
   std::uint64_t hits{};
 };
 
+struct BlockChemistry;
+Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,
+                           Span<const double> eddy);
 struct BlockRun {
   BlockCost cost{};
+  std::shared_ptr<BlockChemistry> chemistry;
   BlockRates projected{};
   metric::Mesh mesh;
   metric::Selection ports;

@@ -101,7 +101,7 @@ Status chemistry(Value obj,GasCase& c,bool mixing_supported) {
     return {};
   }
   if(c.phase.empty() || c.control.scheme==GasScheme::sharp ||
-     !gas_keys(obj,{"model","rtol","atol","max_steps","rates","c_z","max_mixing_step_s"})) return kCase;
+     !gas_keys(obj,{"model","rtol","atol","max_steps","rates","c_z","max_mixing_step_s","distribution"})) return kCase;
   std::optional<double> mixing;
   if(string_value(obj,"model")=="pasr_algebraic_v1") {
     double coefficient{};
@@ -358,6 +358,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   Hash64 identity;
   identity.text(input);
   c.mesh.limits={UINT64_C(1)<<32,UINT64_C(16)<<30};
+  if(!yyjson_obj_get(root,"blocks") && yyjson_obj_get(yyjson_obj_get(root,"chemistry"),"distribution"))
+    return kCase;
   const auto status=material(root,dir,c,identity);
   if(!status) return status;
   if(yyjson_obj_get(root,"blocks")) {

@@ -39,6 +39,8 @@ def inlet_fuels(meta):
 def check_reactor(deck, meta):
     model = "pasr_algebraic_v1"
     chemical = deck.get("chemistry", {})
+    if chemical.get("distribution") != meta.get("chemistry_distribution"):
+        raise ValueError("chemistry distribution mismatch")
     if chemical.get("model") == model or meta.get("chemistry") == model:
         if (chemical.get("model") != meta.get("chemistry") or meta.get("reactor") != "constant_volume" or
                 not chemical.get("c_z", 0) > 0 or chemical["c_z"] != meta.get("mixing", {}).get("c_z") or

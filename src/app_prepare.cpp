@@ -61,6 +61,7 @@ void write_common(const Setup& s,const Path& staging) {
       <<R"(,"chemistry_solver":)";
   if(s.gas.reacting()) chemistry_controls(meta,s.gas.integration);
   else meta<<"null";
+  if(s.gas.striped) meta<<R"(,"chemistry_distribution":"striped")";
   if(!s.sampling.empty()) meta<<R"(,"sampling":)"<<s.sampling;
   if(!s.pdf.empty()) meta<<R"(,"pdf":)"<<s.pdf;
   if(s.gas.mixing_c_z) {

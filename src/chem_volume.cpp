@@ -30,10 +30,6 @@ constexpr Status kReaction{StatusCode::rejected_step,874U};
 
 #ifdef HUNDUN_REACTING_CANTERA
 namespace {
-bool enabled(double t) noexcept {
-  return t>=GasReaction::minimum_k && t<=GasReaction::maximum_k;
-}
-
 // Compare every input of the autonomous constant-volume reactor. The gas,
 // duration and tolerances are invariant within this call. No lookup survives
 // the group, and no endpoint may become the key of the next field.
