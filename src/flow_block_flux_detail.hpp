@@ -185,6 +185,27 @@ struct ProjectionFaces {
     return std::isfinite(out.pressure) && std::isfinite(split.power);
   }
 
+  // Seven-point approximation to the three-dimensional acoustic Schur
+  // symbol. Keep the storage term and balance the largest relative errors
+  // at the checkerboard and an interior wave number. Only the pressure
+  // preconditioner sees this blend. |remainder|/area = |tan(skew angle)|.
+  double acoustic_mobility(const Face& face,double area,double inertia,
+                           double filter) const noexcept {
+    if(!imex || !(inertia>filter && filter>0.) ||
+       dot(face.remainder,face.remainder)>1.e-12*area*area)
+      return compact_mobility(inertia,filter);
+    const double c=.5*inertia/filter; // stage sound Courant number
+    const double d=c*(c-.5);
+    double w=.5;
+    for(int i=0;i<2;++i) {
+      const double z=std::sqrt(2.+24.*(.5*c+w*d));
+      const double q=1./(1.+z);
+      const double r=z*q;
+      w-=(w-.5*r*r)/(1.-12.*d*q*q*q);
+    }
+    return w>0. && w<.5 ? filter+w*(inertia-filter) : inertia;
+  }
+
   // The spatial pressure filter is independent of the RK diagonal.
   // Its correction to the physical velocity is present at stage zero too.
   // Use the same centre line integral in each direction on a skew mesh.
@@ -225,7 +246,7 @@ struct ProjectionFaces {
     // Local compact approximation to a wide acoustic Schur complement.
     // Long waves act through velocity, short waves through the filter.
     // It never contributes a second correction to the physical flow.
-    const double mobility=compact_mobility(tau*m.geometric,.5*area/sound)/m.density;
+    const double mobility=acoustic_mobility(f.face,area,tau*m.geometric,.5*area/sound)/m.density;
     const auto& implicit=imex?cell:q;
     out.response=projection::mass_response({area*un,0.,0.,mobility},
                                            implicit.density,implicit.sound_speed);

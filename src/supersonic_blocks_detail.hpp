@@ -41,7 +41,7 @@ struct BlockProjection;
 struct BlockSamples;
 
 Status restore_blocks(GasRun& a,const GasConserved* src,bool initial=false);
-Status restore_iterate(GasRun& a);
+Status restore_iterate(GasRun& a,bool thermal);
 void exchange_block_states(GasRun& a);
 void prepare_block_convection(GasRun& a);
 bool reconstruct_blocks(GasRun& a,bool transport=true);
@@ -97,6 +97,7 @@ struct BlockCost {
   double prepare{},full{},inner{},trial{},linear{};
   std::uint64_t hits{};
   std::uint64_t eos_checked{},eos_reused{};
+  std::uint64_t thermal_guesses{},thermal_fallbacks{};
 };
 
 struct BlockChemistry;

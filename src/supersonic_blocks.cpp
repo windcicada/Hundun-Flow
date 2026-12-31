@@ -53,9 +53,33 @@ bool reuse_thermal(const GasConserved& u,Span<double> local,GasFace& face) noexc
   return true;
 }
 
+// After a pressure correction the conservative trial U* still belongs
+// to the preceding pressure. Predict only its frozen-composition acoustic
+// response. At fixed u and Y, d(rho E) = (rho E + p*) d(rho)/rho.
+// Do not apply a second impulse here; assemble() lifts the face velocity.
+bool thermal_guess(BlockProjection& q,std::size_t i,int p,const GasConserved& u,
+                   GasConserved& out) noexcept {
+  const double pressure=q.stage[i]; // zero excludes an inlet pair
+  const double target=q.p[p];
+  if(!pressure || target==pressure || imex::change(pressure,target)!=0. ||
+     !point::valid_span(u.species_density,q.y.size())) return false;
+  const double c=q.stage[q.rows.size()+i];
+  const double fraction=(target-pressure)/(c*c*u.density);
+  const double scale=1.+fraction;
+  if(!(scale>0.) || scale==1. || !std::isfinite(scale)) return false;
+  const auto m=u.momentum_density;
+  out.density=u.density*scale;
+  out.momentum_density={m.x*scale,m.y*scale,m.z*scale};
+  out.energy_density=u.energy_density+(u.energy_density+pressure)*fraction;
+  out.species_density={q.y.data(),q.y.size()};
+  for(std::size_t k=0;k<q.y.size();++k) q.y[k]=u.species_density.data[k]*scale;
+  return true;
+}
+
 // Restore wet cells in physical coordinates, always indexed on the owner.
 template<bool Iterate,bool Selected=false>
-Status restore(GasRun& a,const GasConserved* src,bool initial,Span<const std::size_t> sites) {
+Status restore(GasRun& a,const GasConserved* src,bool initial,Span<const std::size_t> sites,
+               BlockProjection* prediction=nullptr) {
   auto& s=*a.blocks;
   const auto& gas=a.input.gas;
   const auto ns=gas.thermo().independent_species_count();
@@ -68,10 +92,24 @@ Status restore(GasRun& a,const GasConserved* src,bool initial,Span<const std::si
     r.primitive.fractions={ns?s.fractions.data()+i*ns:nullptr,ns};
     auto& face=s.face[p];
     if constexpr(Iterate) {
-      if(a.trace) ++s.cost.eos_checked;
-      if(reuse_thermal(src[i],r.primitive.fractions,face)) {
+      GasConserved guess;
+      const bool shifted=prediction && thermal_guess(*prediction,i,p,src[i],guess);
+      if(a.trace) {
+        ++s.cost.eos_checked;
+        s.cost.thermal_guesses+=shifted;
+      }
+      if(reuse_thermal(shifted?guess:src[i],r.primitive.fractions,face)) {
         if(a.trace) ++s.cost.eos_reused;
         continue;
+      }
+      if(shifted) {
+        if(gas.recover(guess,r)) {
+          face=gas_face(guess,r);
+          continue;
+        }
+        // The attempted recovery touched only local fraction scratch.
+        // Recover the unmodified physical trial directly on failure.
+        if(a.trace) ++s.cost.thermal_fallbacks;
       }
     }
     if(!gas.recover(src[i],r)) {
@@ -101,8 +139,9 @@ Status restore_blocks(GasRun& a,const GasConserved* src,bool initial) {
   return restore<false>(a,src,initial,{});
 }
 
-Status restore_iterate(GasRun& a) {
-  return restore<true>(a,a.blocks->stage.cells.data(),false,{});
+Status restore_iterate(GasRun& a,bool thermal) {
+  return restore<true>(a,a.blocks->stage.cells.data(),false,{},
+                       thermal?a.blocks->projection.get():nullptr);
 }
 
 void exchange_block_states(GasRun& a) {
@@ -579,7 +618,7 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate) {
 
 Status trace_blocks(const GasRun& a,std::uint64_t step,std::uint64_t elapsed_ns) {
   const auto& cost=a.blocks->cost;
-  std::array<double,23> row{double(elapsed_ns),double(a.states.size()),cost.prepare,
+  std::array<double,25> row{double(elapsed_ns),double(a.states.size()),cost.prepare,
                              cost.full,cost.inner,cost.trial,cost.linear};
   for(unsigned i=0;i<2;++i) {
     const auto& v=cost.chemistry[i];
@@ -589,13 +628,16 @@ Status trace_blocks(const GasRun& a,std::uint64_t step,std::uint64_t elapsed_ns)
   }
   row[21]=double(cost.eos_checked);
   row[22]=double(cost.eos_reused);
+  row[23]=double(cost.thermal_guesses);
+  row[24]=double(cost.thermal_fallbacks);
+  const bool report_thermal=a.input.pressure_window().imex;
+  const int width=report_thermal?int(row.size()):23;
   std::vector<double> all;
   const auto status=output_collective_stage(a.comm,[&]() -> Status {
-    if(!a.rank) all.resize(row.size()*a.size);
+    if(!a.rank) all.resize(std::size_t(width)*a.size);
     return {};
   });
   if(!status) return status;
-  const int width=int(row.size());
   if(MPI_Gather(row.data(),width,MPI_DOUBLE,all.data(),width,MPI_DOUBLE,0,a.comm)!=MPI_SUCCESS)
     return kMpi;
   if(!a.rank) for(int r=0;r<a.size;++r) {
@@ -611,6 +653,8 @@ Status trace_blocks(const GasRun& a,std::uint64_t step,std::uint64_t elapsed_ns)
     }
     if(staged(a.input.blocks->time))
       std::fprintf(stdout," eos_checked=%.0f eos_reused=%.0f",p[21],p[22]);
+    if(report_thermal)
+      std::fprintf(stdout," thermal_guesses=%.0f thermal_fallbacks=%.0f",p[23],p[24]);
     std::fputc('\n',stdout);
   }
   return {};

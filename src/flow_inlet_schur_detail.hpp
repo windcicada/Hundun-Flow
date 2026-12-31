@@ -175,9 +175,13 @@ class InletSchur {
   // This changes only the next nonlinear guess. A converged pass never
   // calls back_substitute. No endpoint, source or port ledger is edited.
   void back_substitute(GasRun& a,const std::vector<double>& increment,
-                       std::vector<metric::Predictor>& velocity,Span<double> y) const {
+                       std::vector<metric::Predictor>& velocity,Span<double> y,
+                       double* trial_pressure) const {
     auto& s=*a.blocks;
     for(const auto& v:pairs) if(v.valid) {
+      // Exclude both rows from the bulk thermal prediction, including
+      // when the local inlet proposal falls back to the original trial.
+      trial_pressure[v.i]=trial_pressure[v.l]=0.;
       auto& q=s.stage.cells[v.i];
       const double dp=increment[v.i];
       const double db=v.origin+v.cell*dp+v.next*increment[v.l];

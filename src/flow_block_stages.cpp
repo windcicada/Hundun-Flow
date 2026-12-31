@@ -75,6 +75,14 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
   auto& step=a.step;
   const std::size_t w=step.boundary_change.size();
   const bool split=a.input.pressure_window().imex;
+  // All ranks use the same zone list, even those with no open faces.
+  // Only fixed pressure and zero normal derivative samples can precede
+  // the exchange of the new gas traces.
+  const auto& zones=a.input.blocks->zones;
+  const bool fixed_samples=split && std::all_of(zones.begin(),zones.end(),[](const auto& z) {
+    return z.port.kind==GasPortKind::mass_flux_inlet ||
+           (z.port.kind==GasPortKind::pressure_outlet && z.response==OutletResponse::native);
+  });
   if(a.trace && !a.rank)
     std::fprintf(stdout,"GAS pressure_begin t_s=%.17g dt_s=%.17g attempt=%u replay=%d\n",
                  a.input.control.time_s,dt,unsigned(step.halvings),int(replaying));
@@ -109,7 +117,8 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
         base_state(level,dt,from[i],first.data()+i*w,s.rates.data()+i*w,known.cells[i]);
     }
     // Stage zero and the initial guess of stage one use the same gas.
-    // All later sweeps reconstruct the latest *physical* candidate.
+    // Only an actual correction may predict the next iterate. Stage
+    // transitions always reconstruct the previous physical candidate.
     const auto updates=step.pressure_updates,iterations=step.pressure_iterations;
     const bool seed=level && a.input.pressure_window().staged_waves() &&
                     step.peak_cfl>a.input.control.cfl;
@@ -122,6 +131,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     auto evaluate=[&]() -> PressureTrial {
       const bool inner=nested && level && refresh.predict(step,step.pressure_updates-updates);
       const bool rebuilding=rebuild;
+      bool lift_donors=false;
       const double started=a.trace?MPI_Wtime():0.;
       if(rebuild) {
         // s.stage may be incomplete. The donor traces and corrected
@@ -136,13 +146,17 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       } else if(!fresh) {
         // Only a globally admissible trial can reach this branch. The
         // previous default recovery is still intact on local wet cells.
-        const auto restored=restore_iterate(a);
+        const bool thermal=split && corrected && s.projected.guard==0.;
+        const auto restored=restore_iterate(a,thermal);
         if(!restored) return restored;
         // Only the implicit IMEX iterate uses centre donors exclusively.
         // A full pass also evaluates the high-order advective correction.
         convection_pending=split && inner;
-        if(convection_pending) exchange_block_states(a);
-        else if(!reconstruct_blocks(a,!inner)) return reject;
+        lift_donors=thermal && fixed_samples;
+        if(!lift_donors) {
+          if(convection_pending) exchange_block_states(a);
+          else if(!reconstruct_blocks(a,!inner)) return reject;
+        }
       }
       if(init) {
         for(int j:s.wet) {
@@ -157,11 +171,12 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       }
       const double assembled=a.trace?MPI_Wtime():0.;
       auto* excess=split && !inner?slow[level%2].data():nullptr;
-      if(!assemble(a,h,corrected,inner,excess)) return reject;
+      double delayed{};
+      if(!assemble(a,h,corrected,inner,excess,lift_donors?&delayed:nullptr)) return reject;
       const double evaluated=a.trace?MPI_Wtime():0.;
       if(a.trace) {
-        s.cost.prepare+=assembled-started;
-        (inner?s.cost.inner:s.cost.full)+=evaluated-assembled;
+        s.cost.prepare+=assembled-started+delayed;
+        (inner?s.cost.inner:s.cost.full)+=evaluated-assembled-delayed;
       }
       corrected=false;
       fresh=level==0;

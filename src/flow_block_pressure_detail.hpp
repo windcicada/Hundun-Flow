@@ -55,8 +55,10 @@ struct BlockProjection {
   Status stages(GasRun& a,const GasConserved* from,double dt);
   Status predict(GasRun& a,double h);
   Status correct(GasRun& a,bool seed=false);
+  // A non-null lifted_prepare_s defers the donor halo and reconstruction
+  // until the cell velocities carry the same impulse as the face predictor.
   bool assemble(GasRun& a,double dt,bool corrected=false,bool inner=false,
-                double* excess=nullptr);
+                double* excess=nullptr,double* lifted_prepare_s=nullptr);
   Status combine(GasRun& a,const GasConserved* from,double dt);
   Status trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index,
                bool* rebuild=nullptr,double* excess=nullptr);

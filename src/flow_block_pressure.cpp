@@ -16,6 +16,8 @@ constexpr Status reject{StatusCode::rejected_step,883U};
 constexpr Status communication{StatusCode::mpi_failure,883U};
 
 double length(Real3 u) { return std::sqrt(metric::dot(u,u)); }
+
+constexpr double Real3::* direction_member[]{&Real3::x,&Real3::y,&Real3::z};
 }  // namespace
 
 Status allocate_projection(GasRun& a) {
@@ -27,7 +29,11 @@ Status allocate_projection(GasRun& a) {
       auto& s=*a.blocks;
       auto& q=*s.projection;
       const auto ns=a.input.names.size()-1;
-      if(a.input.pressure_window().staged_waves()) q.stage.resize(q.p.size());
+      // Seed pressure uses grid slots only until predict() returns. Later
+      // IMEX trials reuse this scratch for two dense wet-cell columns.
+      if(a.input.blocks->time==PressureTime::imex)
+        q.stage.resize(std::max(q.p.size(),2*s.wet.size()));
+      else if(a.input.pressure_window().staged_waves()) q.stage.resize(q.p.size());
       if(a.input.blocks->hybrid) q.reduced.resize(q.p.size());
       q.known.allocate(s.wet.size(),ns);
       q.first.resize(s.wet.size()*(ns+5));
@@ -46,7 +52,8 @@ Status allocate_projection(GasRun& a) {
   });
 }
 
-bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,double* excess) {
+bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,double* excess,
+                               double* lifted_prepare_s) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto& join=s.mesh.join;
@@ -65,6 +72,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
   const auto extra=offset+(refresh?w-1:0);
   const auto width=extra+(excess?w:0);
   const bool split=a.input.pressure_window().imex;
+  const bool pair_rhs=split && dt>0. && !replaying && s.projected.guard==0.;
   if(excess) std::fill_n(excess,s.rates.size(),0.);
   guard=0.;
   if(refresh) std::fill(deferred.begin(),deferred.end(),0.);
@@ -106,6 +114,19 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
     auto& v=velocity[j];
     const auto u=v.mid;
     v.free=v.mid={u.x-k*dg.x,u.y-k*dg.y,u.z-k*dg.z};
+    if(lifted_prepare_s) {
+      // Use the same lifted velocity, not a second pressure impulse.
+      // Keep the recovered internal energy, composition and temperature.
+      auto& q=s.face[j];
+      q.energy_density+=.5*q.density*(metric::dot(v.mid,v.mid)-metric::dot(q.velocity,q.velocity));
+      q.velocity=v.mid;
+    }
+  }
+  if(lifted_prepare_s) {
+    const double start=a.trace?MPI_Wtime():0.;
+    if(inner) exchange_block_states(a);
+    else if(!reconstruct_blocks(a)) return false;
+    if(a.trace) *lifted_prepare_s=MPI_Wtime()-start;
   }
   std::fill(load.begin(),load.end(),Real3{});
   s.work.convection.counts={};
@@ -155,6 +176,19 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
       }
       const bool remote=b.site[f.q]==metric::Site::partition;
       if(remote) ++shared;
+      // IMEX uses the conservative traction already in momentum. Its load
+      // scratch is free here until trial(). Store one coefficient at the
+      // later cell Q, only for an axial pair with two complete wet stencils.
+      if(pair_rhs && !remote && axes.contains(b,f.p) && axes.contains(b,f.q)) {
+        const auto axis=direction_member[f.side/2];
+        const int i=s.slot[f.p],j=s.slot[f.q];
+        const double sum=a.volumes[i]+a.volumes[j];
+        if(std::abs(area.*axis)==size &&
+           std::abs(metric::weight(b,f)-a.volumes[i]/sum)<=1.e-12) {
+          const double rho=out.normal_velocity>=0.?left.density:s.face[f.q].density;
+          load[j].*axis=rho*(area.*axis)/sum;
+        }
+      }
       if(hybrid) {
         wave_faces+=out.donors.wave==1.;
         blended_faces+=out.donors.wave>0. && out.donors.wave<1.;
@@ -232,9 +266,11 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
     for(std::size_t k=0;k<w;++k) rates[k]-=sign*r[k];
     if(excess) for(std::size_t k=0;k<w;++k) excess[i*w+k]-=sign*r[extra+k];
     metric::add_pressure(rows[i],side,sign,{r[w],r[w+1]});
-    load[i].x+=sign*r[w+2];
-    load[i].y+=sign*r[w+3];
-    load[i].z+=sign*r[w+4];
+    if(!pair_rhs) {
+      load[i].x+=sign*r[w+2];
+      load[i].y+=sign*r[w+3];
+      load[i].z+=sign*r[w+4];
+    }
     s.signals[i].add(side,r[w+5]);
     s.signals[i].diffusion+=r[w+6];
     if(refresh) {
@@ -264,6 +300,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   const auto& b=s.mesh.grid;
   const bool resolved=a.input.pressure_window().staged_waves();
   const bool split=a.input.pressure_window().imex;
+  const bool pair_rhs=split && h>0. && !replaying && s.projected.guard==0.;
   double peak[11]{};
   peak[9]=guard;
   int at[3]{-1,-1,-1};
@@ -333,8 +370,13 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
       }
       break;
     }
-    if(split)
+    if(split) {
       peak[9]=std::max(peak[9],imex::change(s.step_pressure[i],q.primitive.pressure_pa));
+      // Keep the actual recovered trial, before the inlet Schur row or
+      // the linear solve. Neither the pressure unknown nor its halo is scratch.
+      stage[i]=q.primitive.pressure_pa;
+      stage[rows.size()+i]=q.sound_speed;
+    }
     const double defect_kg_s=a.volumes[i]*((trial.density-base[i].density)/h-rate[0]);
     peak[3]=std::max(peak[3],std::abs(defect_kg_s));
     const double delta=q.primitive.pressure_pa-p[j];
@@ -367,6 +409,26 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
       // admissibility check. DIRK has no further use for the load here.
       if(locate) for(int k=0;k<3;++k)
         if(peak[BlockDefect::component[k]]>old_peak[k]) at[k]=cell();
+      if(pair_rhs) {
+        // This is the defect of the velocity actually used on faces.
+        // The pressure lift is already in mid and must not be added again.
+        const auto du=metric::difference(u,velocity[j].mid);
+        increment[i]=0.;
+        for(int dim=0;dim<3;++dim) {
+          const auto axis=direction_member[dim];
+          const double coefficient=load[i].*axis;
+          if(coefficient==0.) continue;
+          const int site=j-b.stride[dim];
+          const int k=s.slot[site]; // local P precedes Q in wet order
+          // Inner passes keep mid intact until the collective rebuild
+          // decision. Full passes have already saved the difference.
+          const double prev=rebuild?load[k].*axis-velocity[site].mid.*axis:load[k].*axis;
+          const double transfer=coefficient*(a.volumes[i]*prev+a.volumes[k]*(du.*axis));
+          increment[k]-=transfer;
+          increment[i]+=transfer;
+        }
+        if(!rebuild) load[i]=du;
+      }
       if(rebuild) load[i]=u;
       else velocity[j]={u,u};
       continue;
@@ -423,7 +485,15 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
 Status BlockProjection::correct(GasRun& a,bool seed) {
   auto& step=a.step;
   auto& s=*a.blocks;
-  std::fill(increment.begin(),increment.end(),0.);
+  // Do not use an incomplete trial, a stage predictor or a guarded step.
+  // Inlet pairs have their own elimination. The zero initial guess and
+  // mass-rate matrix are unchanged.
+  if(!seed && !replaying && a.input.pressure_window().imex && s.projected.guard==0.) {
+    for(std::size_t i=0;i<increment.size();++i) {
+      rhs[i]+=increment[i];
+      increment[i]=0.;
+    }
+  } else std::fill(increment.begin(),increment.end(),0.);
   const auto report=matrix.solve(rows,rhs,increment,{1.e-30,pressure_relative,80,4,0});
   step.pressure_iterations+=report.iterations;
   if(a.trace && !a.rank && staged(a.input.blocks->time))
@@ -445,7 +515,7 @@ Status BlockProjection::correct(GasRun& a,bool seed) {
   }
   if(MPI_Allreduce(MPI_IN_PLACE,&ok,1,MPI_INT,MPI_MIN,a.comm)!=MPI_SUCCESS) return communication;
   if(ok && !seed && a.input.pressure_window().imex)
-    inlet.back_substitute(a,increment,velocity,{y.data(),y.size()});
+    inlet.back_substitute(a,increment,velocity,{y.data(),y.size()},stage.data());
   return ok?Status{}:reject;
 }
 
