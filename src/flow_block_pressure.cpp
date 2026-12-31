@@ -126,8 +126,10 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
   }
   if(lifted_prepare_s) {
     const double start=a.trace?MPI_Wtime():0.;
-    if(inner) exchange_block_states(a);
-    else if(!reconstruct_blocks(a)) return false;
+    if(inner || (split && !excess)) {
+      exchange_block_states(a);
+      if(!inner && !s.slopes.prepare(a.comm,s,*tr)) return false;
+    } else if(!reconstruct_blocks(a)) return false;
     if(a.trace) *lifted_prepare_s=MPI_Wtime()-start;
   }
   std::fill(load.begin(),load.end(),Real3{});
@@ -175,7 +177,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
     v.species={r+5,w-5};
     // Form the viscous increment directly, never by subtracting two
     // nearly equal total fluxes. A shared face has one owner and one
-    // message. Only full passes append its slow part to that message.
+    // message. Every diffusion refresh appends its viscous increment.
     GasFlux slow{},delta{};
     if(excess) {
       std::fill(r+extra,r+width,0.);
@@ -429,7 +431,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
     if(coupled) {
       // Preserve the physical predictor until the stage-one face budget.
       // Entries 4 and above hold outgoing excesses, not a second rate yet.
-      if(split && index==1 && !rebuild) {
+      if(excess && index==1) {
         const auto mid=velocity[j].mid;
         second[w*i+1]=mid.x;
         second[w*i+2]=mid.y;

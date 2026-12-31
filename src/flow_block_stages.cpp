@@ -84,6 +84,11 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     return z.port.kind==GasPortKind::mass_flux_inlet ||
            (z.port.kind==GasPortKind::pressure_outlet && z.response==OutletResponse::native);
   });
+  // Choose collectively from the case, never from local face or cell counts.
+  const auto& c=a.input;
+  const bool centre_refresh=fixed_samples && c.blocks->nested && c.blocks->linear &&
+      !c.blocks->hybrid && !replaying && !c.block_pdf.fields && !c.drops && !c.grid.source &&
+      !c.thermal_moment && !c.reaction.pasr() && c.grid.transport && !c.grid.transport->les();
   if(a.trace && !a.rank)
     std::fprintf(stdout,"GAS pressure_begin t_s=%.17g dt_s=%.17g attempt=%u replay=%d\n",
                  a.input.control.time_s,dt,unsigned(step.halvings),int(replaying));
@@ -125,13 +130,23 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
                     step.peak_cfl>a.input.control.cfl;
     bool init=true,corrected=false,rebuild=false;
     bool convection_pending=false;
-    unsigned rebuilds{};
+    bool have_full=false;
+    unsigned rebuilds{},implicit_passes{};
     PressureRefresh refresh;
     const double tolerance=split?1.e-10:pressure_sweep_tolerance;
     const bool nested=a.input.blocks->nested;
     auto evaluate=[&]() -> PressureTrial {
-      const bool inner=nested && level && refresh.predict(step,step.pressure_updates-updates);
+      const auto pass=step.pressure_updates-updates;
+      const bool inner=nested && level && refresh.predict(step,pass);
       const bool rebuilding=rebuild;
+      // Between full checks, refresh diffusion at the lifted cell donors.
+      // No high-order trace is consumed in this implicit prediction. Keep
+      // the first full residual, every rebuild and the final two passes.
+      const bool implicit_pass=centre_refresh && level && have_full && !inner && !rebuilding &&
+          corrected && s.projected.guard==0. && pass+1<pressure_sweep_limit &&
+          step.pressure_error>pressure_refresh_threshold;
+      const bool complete=!inner && !implicit_pass;
+      if(implicit_pass) ++implicit_passes;
       bool lift_donors=false;
       const double started=a.trace?MPI_Wtime():0.;
       if(rebuild) {
@@ -171,7 +186,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
         init=false;
       }
       const double assembled=a.trace?MPI_Wtime():0.;
-      auto* excess=split && !inner?slow[level%2].data():nullptr;
+      auto* excess=split && complete?slow[level%2].data():nullptr;
       double delayed{};
       if(!assemble(a,h,corrected,inner,excess,lift_donors?&delayed:nullptr)) return reject;
       const double evaluated=a.trace?MPI_Wtime():0.;
@@ -183,14 +198,17 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       fresh=level==0;
       const auto status=trial(a,known.cells.data(),h,dt,level,inner?&rebuild:nullptr,excess);
       if(a.trace && !a.rank)
-        defect.report(a.size,step,level,step.pressure_updates-updates,inner,rebuilding,
+        defect.report(a.size,step,level,pass,inner,implicit_pass,rebuilding,
                       bool(status),rebuild,s.projected.guard,tolerance);
       if(a.trace) s.cost.trial+=MPI_Wtime()-evaluated;
       if(rebuild) {
         ++rebuilds;
         refresh.available=0;
       }
-      return {status,!inner,rebuild};
+      if(complete) have_full=true;
+      if(implicit_pass && (step.pressure_error<=pressure_refresh_threshold || s.projected.guard!=0.))
+        refresh.available=0; // the next pass must certify with fresh traces
+      return {status,complete,rebuild};
     };
     const auto result=level?pressure_sweeps(step,reject,evaluate,[&]{
       corrected=a.input.pressure_window().staged_waves();
@@ -200,8 +218,9 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       return result;
     },0,tolerance):evaluate().status;
     if(a.trace && !a.rank && nested)
-      std::fprintf(stdout,"GAS pressure_coupling stage=%u full=%u inner=%u accepted=%d rebuilds=%u\n",
-                   level,level?step.pressure_updates-updates-refresh.inner:1,refresh.inner,int(bool(result)),rebuilds);
+      std::fprintf(stdout,"GAS pressure_coupling stage=%u full=%u inner=%u accepted=%d rebuilds=%u implicit=%u\n",
+                   level,level?step.pressure_updates-updates-refresh.inner-implicit_passes:1,
+                   refresh.inner,int(bool(result)),rebuilds,implicit_passes);
     if(a.trace && !a.rank)
       std::fprintf(stdout,"GAS pressure_stage gkc=%u accepted=%d at_s=%.17g h_s=%.17g "
                    "predicted=%d updates=%u iterations=%u eos=%.17g velocity=%.17g state=%.17g continuity_kg_s=%.17g\n",
