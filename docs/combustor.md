@@ -553,7 +553,7 @@ python3 "$test" check resolved --band
 
 固定共点块可以显式选择 `"pressure":{"time_integrator":"gkc"}`。该试验选项使用 [GKC 表式 (3.10)](https://web.cels.anl.gov/~emconsta/Repository/Papers/Giraldo_et_al_SISC_2013_Final.pdf) 的隐式部分。步首先求实通量，随后解两个带相同对角系数的隐式级。每一轮都从本级固定基态重算质量、动量、总能及独立组分。最终接受的无黏通量和启用的黏性通量同级更新。这里没有把步首对流从各级通量中扣除。化学仍在输运前后各推进半步，喷雾沿用一次试算和全局接受。级内不累计反应、喷雾和边界历史。
 
-可选的曲面块内校正使用 `"pressure":{"time_integrator":"gkc","resolve_frequency_hz":200000,"coupling":"nested"}`。原生输入在根对象中写 `"pressure_coupling":"nested"`。仅支持有分子输运的纯投影气相，需正的关注频率，可联用 Vreman 和 PaSR，暂不接 hybrid、喷雾或随机场。可用[双区热场](../tests/integration/combustor_block_field.py)生成的 `nested.json` 复现。省略 `coupling` 沿用逐轮完整更新。
+可选的曲面块内校正使用 `"pressure":{"time_integrator":"gkc","resolve_frequency_hz":200000,"coupling":"nested"}`。原生输入在根对象中写 `"pressure_coupling":"nested"`。仅支持有分子输运的纯投影气相，需正的关注频率，可联用 Vreman，反应可选有限速率、PaSR 或随机场。暂不接 hybrid 或喷雾。随机场只使用各级完整校正通过后确定的有向质量通量，内校正和重建不会额外推进样本或根历史。可用[双区热场](../tests/integration/combustor_block_field.py)生成的 `nested.json` 复现。省略 `coupling` 沿用逐轮完整更新。
 
 曲面块内轮重构当前左右供体、开口、非正交压力修正和压力功，复用最近完整评估的黏性、热和物种扩散净流入及扩散限步率。共享面由同一进程计算，两个单元反号使用。每个湿格增加一份守恒列宽的工作区。级末必须重新计算全部输运并满足原判据。使用 `--trace-stages` 时，`pressure_coupling` 中的 `full` 和 `inner` 是非线性评估次数，第零级另列。若 `pressure_stage` 中 `predicted=1`，还应计入一次线性预测装配。内校正模式的这次装配复用扩散，默认路径重新计算。
 

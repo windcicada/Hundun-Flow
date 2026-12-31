@@ -210,7 +210,7 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   if(yyjson_obj_get(root,"pressure_coupling")) {
     if(string_value(root,"pressure_coupling")!="nested" || plan->time!=PressureTime::gkc ||
        plan->hybrid || !(c.control.resolve_frequency_hz>0.) || !c.grid.transport ||
-       yyjson_obj_get(root,"pdf") || yyjson_obj_get(root,"spray")) return false;
+       yyjson_obj_get(root,"spray")) return false;
     plan->nested=true;
   }
   if(yyjson_obj_get(root,"reconstruction")) {

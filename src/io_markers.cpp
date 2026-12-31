@@ -182,8 +182,8 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
     const bool nested=yyjson_obj_get(choice,"coupling")!=nullptr;
     if(nested)
       check(text(choice,"coupling")=="nested" && frequency>0. && !hybrid &&
-            yyjson_obj_get(root,"transport") && !yyjson_obj_get(root,"pdf") && !yyjson_obj_get(root,"spray"),
-            "nested block coupling requires GKC gas transport, frequency and pure projection without PDF or spray");
+            yyjson_obj_get(root,"transport") && !yyjson_obj_get(root,"spray"),
+            "nested block coupling requires GKC gas transport, frequency and pure projection without spray");
     if(s.block_pressure()) {
       s.blocks->nested=nested;
       s.blocks->time=time;

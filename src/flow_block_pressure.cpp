@@ -164,7 +164,9 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
       out.outlet.record(exits);
       block_inward(step,6+s.ports.ledger(f.p,f.side),v,size,1.);
     }
-    if(s.pdf) {
+    // A deferred pressure prediction cannot publish a material flux.
+    // Only complete assemblies can become the accepted stage.
+    if(s.pdf && !inner) {
       const bool split=hybrid && b.wet[f.q];
       const double l=split?out.donors.left:std::max(v.mass,0.);
       const double h=split?out.donors.right:std::min(v.mass,0.);
