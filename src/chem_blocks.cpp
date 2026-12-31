@@ -87,6 +87,10 @@ struct BlockChemistry {
   }
 };
 
+Span<const std::size_t> reaction_sites(const BlockChemistry& batch) noexcept {
+  return {batch.active.data(),batch.active.size()};
+}
+
 Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,
                            Span<const double> eddy) {
   auto& s=*a.blocks;

@@ -98,6 +98,8 @@ struct BlockCost {
 };
 
 struct BlockChemistry;
+// Owner wet slots selected by screen(), valid until the next chemical half.
+Span<const std::size_t> reaction_sites(const BlockChemistry& batch) noexcept;
 Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,
                            Span<const double> eddy);
 struct BlockRun {

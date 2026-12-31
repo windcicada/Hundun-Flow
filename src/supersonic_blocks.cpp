@@ -53,14 +53,16 @@ bool reuse_thermal(const GasConserved& u,Span<double> local,GasFace& face) noexc
   return true;
 }
 
-// Restore one state per wet cell, in physical coordinates.
-template<bool Iterate>
-Status restore(GasRun& a,const GasConserved* src,bool initial) {
+// Restore wet cells in physical coordinates, always indexed on the owner.
+template<bool Iterate,bool Selected=false>
+Status restore(GasRun& a,const GasConserved* src,bool initial,Span<const std::size_t> sites) {
   auto& s=*a.blocks;
   const auto& gas=a.input.gas;
   const auto ns=gas.thermo().independent_species_count();
   Status ok;
-  for(std::size_t i=0;i<s.wet.size();++i) {
+  const auto count=Selected?sites.size:s.wet.size();
+  for(std::size_t j=0;j<count;++j) {
+    const auto i=Selected?sites.data[j]:j;
     const auto p=s.wet[i];
     GasRecovery r;
     r.primitive.fractions={ns?s.fractions.data()+i*ns:nullptr,ns};
@@ -81,14 +83,26 @@ Status restore(GasRun& a,const GasConserved* src,bool initial) {
   }
   return output_collective_status(a.comm,ok);
 }
+
+// Called only after a successful reaction. Both entrances have a complete
+// default recovery, including the restored step start on each retry. With
+// one uncoupled field, screen() copies every omitted state unchanged.
+Status restore_reaction(GasRun& a,const GasConserved* src) {
+  const auto& s=*a.blocks;
+  const auto& c=a.input;
+  if(c.blocks->striped && s.chemistry && !s.pdf && !c.grid.source &&
+     !c.reaction.pasr() && !c.thermal_moment && !a.drops)
+    return restore<false,true>(a,src,false,reaction_sites(*s.chemistry));
+  return restore_blocks(a,src);
+}
 }  // namespace
 
 Status restore_blocks(GasRun& a,const GasConserved* src,bool initial) {
-  return restore<false>(a,src,initial);
+  return restore<false>(a,src,initial,{});
 }
 
 Status restore_iterate(GasRun& a) {
-  return restore<true>(a,a.blocks->stage.cells.data(),false);
+  return restore<true>(a,a.blocks->stage.cells.data(),false,{});
 }
 
 bool reconstruct_blocks(GasRun& a,bool transport) {
@@ -431,7 +445,7 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate) {
     base=s.split.cells.data();
   }
   if(c.grid.reaction || r.halvings) {
-    const auto status=restore_blocks(a,base);
+    const auto status=c.grid.reaction?restore_reaction(a,base):restore_blocks(a,base);
     if(!status) return status;
   }
   const auto* current=base;
@@ -488,7 +502,7 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate) {
       return status;
     }
     final=&s.split;
-    status=restore_blocks(a,final->cells.data());
+    status=restore_reaction(a,final->cells.data());
     if(!status) return status;
   }
   if(s.pdf) {
