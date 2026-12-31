@@ -106,7 +106,9 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
         if(inner || !s.slopes.prepare(a.comm,s,*a.input.grid.transport)) return reject;
         rebuild=false;
       } else if(!fresh) {
-        const auto restored=restore_blocks(a,s.stage.cells.data());
+        // Only a globally admissible trial can reach this branch. The
+        // previous default recovery is still intact on local wet cells.
+        const auto restored=restore_iterate(a);
         if(!restored) return restored;
         if(!reconstruct_blocks(a,!inner)) return reject;
       }

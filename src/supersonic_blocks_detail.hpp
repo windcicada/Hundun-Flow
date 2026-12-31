@@ -40,6 +40,7 @@ struct BlockProjection;
 struct BlockSamples;
 
 Status restore_blocks(GasRun& a,const GasConserved* src,bool initial=false);
+Status restore_iterate(GasRun& a);
 bool reconstruct_blocks(GasRun& a,bool transport=true);
 Status allocate_projection(GasRun& a);
 Status project_blocks(GasRun& a,const GasConserved* from,double dt);
@@ -92,6 +93,7 @@ struct BlockCost {
   Half chemistry[2]{};
   double prepare{},full{},inner{},trial{},linear{};
   std::uint64_t hits{};
+  std::uint64_t eos_checked{},eos_reused{};
 };
 
 struct BlockChemistry;

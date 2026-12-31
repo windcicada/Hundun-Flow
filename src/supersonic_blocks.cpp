@@ -7,6 +7,7 @@
 #include "bc_outlet_detail.hpp"
 #include "io_output_detail.hpp"
 #include "supersonic_reaction_detail.hpp"
+#include "supersonic_recover_detail.hpp"
 #include "supersonic_stage_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
 #include "discrete_acoustic_detail.hpp"
@@ -14,18 +15,45 @@
 
 #include <algorithm>
 #include <cmath>
-
 #include <cstdio>
+#include <cstring>
+
 namespace hundun::detail {
 namespace {
 constexpr Status kReject{StatusCode::rejected_step,881U};
 constexpr Status kInvalid{StatusCode::numerical_failure,881U};
 constexpr Status kMpi{StatusCode::mpi_failure,881U};
 
-}  // namespace
+// The trial's temperature hint and the default inversion can stop at
+// different Newton iterates. Reuse only a previous default recovery with
+// identical EOS inputs. Never retain the trial's single-cell Y scratch.
+bool reuse_thermal(const GasConserved& u,Span<double> local,GasFace& face) noexcept {
+  const double rho=u.density;
+  if(rho!=face.density || std::memcmp(&u.energy_density,&face.energy_density,sizeof(double)) ||
+     face.fractions.data!=local.data || face.fractions.size!=local.size ||
+     !point::valid_span(u.species_density,local.size)) return false;
+  const auto m=u.momentum_density;
+  const Real3 v{m.x/rho,m.y/rho,m.z/rho};
+  const auto prior=face.velocity;
+  if(v.x!=prior.x || v.y!=prior.y || v.z!=prior.z) {
+    // Near rest both kinetic terms may round out of the specific
+    // energy. Neither can then dominate the inversion's endpoint noise.
+    const double total=u.energy_density/rho;
+    const double kinetic=point::kinetic_energy(v);
+    if(total-kinetic!=total || total-point::kinetic_energy(prior)!=total ||
+       !std::isfinite(std::sqrt(2.*kinetic)/face.sound_speed)) return false;
+  }
+  for(std::size_t k=0;k<face.fractions.size;++k) {
+    const double y=u.species_density.data[k]/rho;
+    if(std::memcmp(&y,face.fractions.data+k,sizeof(y))!=0) return false;
+  }
+  face.velocity=v;
+  return true;
+}
 
 // Restore one state per wet cell, in physical coordinates.
-Status restore_blocks(GasRun& a,const GasConserved* src,bool initial) {
+template<bool Iterate>
+Status restore(GasRun& a,const GasConserved* src,bool initial) {
   auto& s=*a.blocks;
   const auto& gas=a.input.gas;
   const auto ns=gas.thermo().independent_species_count();
@@ -35,6 +63,13 @@ Status restore_blocks(GasRun& a,const GasConserved* src,bool initial) {
     GasRecovery r;
     r.primitive.fractions={ns?s.fractions.data()+i*ns:nullptr,ns};
     auto& face=s.face[p];
+    if constexpr(Iterate) {
+      if(a.trace) ++s.cost.eos_checked;
+      if(reuse_thermal(src[i],r.primitive.fractions,face)) {
+        if(a.trace) ++s.cost.eos_reused;
+        continue;
+      }
+    }
     if(!gas.recover(src[i],r)) {
       ++a.step.failed_cells;
       ok=initial?kInvalid:kReject;
@@ -43,6 +78,15 @@ Status restore_blocks(GasRun& a,const GasConserved* src,bool initial) {
     face=gas_face(src[i],r);
   }
   return output_collective_status(a.comm,ok);
+}
+}  // namespace
+
+Status restore_blocks(GasRun& a,const GasConserved* src,bool initial) {
+  return restore<false>(a,src,initial);
+}
+
+Status restore_iterate(GasRun& a) {
+  return restore<true>(a,a.blocks->stage.cells.data(),false);
 }
 
 bool reconstruct_blocks(GasRun& a,bool transport) {
@@ -394,7 +438,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
 
 Status trace_blocks(const GasRun& a,std::uint64_t step,std::uint64_t elapsed_ns) {
   const auto& cost=a.blocks->cost;
-  std::array<double,21> row{double(elapsed_ns),double(a.states.size()),cost.prepare,
+  std::array<double,23> row{double(elapsed_ns),double(a.states.size()),cost.prepare,
                              cost.full,cost.inner,cost.trial,cost.linear};
   for(unsigned i=0;i<2;++i) {
     const auto& v=cost.chemistry[i];
@@ -402,6 +446,8 @@ Status trace_blocks(const GasRun& a,std::uint64_t step,std::uint64_t elapsed_ns)
                              double(v.calls),double(v.equal),double(v.hits)};
     std::copy_n(metrics,7,row.data()+7+7*i);
   }
+  row[21]=double(cost.eos_checked);
+  row[22]=double(cost.eos_reused);
   std::vector<double> all;
   const auto status=output_collective_stage(a.comm,[&]() -> Status {
     if(!a.rank) all.resize(row.size()*a.size);
@@ -422,6 +468,8 @@ Status trace_blocks(const GasRun& a,std::uint64_t step,std::uint64_t elapsed_ns)
                    "rhs%u=%.0f equal%u=%.0f hits%u=%.0f",
                    i,v[0],i,v[1],i,v[2],i,v[3],i,v[4],i,v[5],i,v[6]);
     }
+    if(a.input.blocks->time==PressureTime::gkc)
+      std::fprintf(stdout," eos_checked=%.0f eos_reused=%.0f",p[21],p[22]);
     std::fputc('\n',stdout);
   }
   return {};
