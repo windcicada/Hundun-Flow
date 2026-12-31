@@ -414,7 +414,7 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
   return report.peak_cfl<=1.?Status{}:kReject;
 }
 
-Status local_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt) {
+Status local_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,unsigned half) {
   const auto& c=a.input;
   if(a.blocks->pdf && !a.striped_chemistry()) return a.blocks->pdf->react(a,from,into,dt);
   Span<const double> eddy{};
@@ -425,7 +425,7 @@ Status local_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double 
        !s.slopes.mixing(a.comm,s,*c.grid.transport,from)) return kReject;
     eddy={s.slopes.eddy.data(),s.wet.size()};
   }
-  if(a.striped_chemistry()) return distribute_reaction(a,from,into,dt,eddy);
+  if(a.striped_chemistry()) return distribute_reaction(a,from,into,dt,eddy,half);
   const auto result=c.grid.reaction->integrate(c.gas,c.grid,from,into.cells.data(),
                                              a.states.size(),dt,a.step,
                                              {a.volumes.data(),a.volumes.size()},eddy);
@@ -440,22 +440,18 @@ Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,unsign
     const auto ready=restore_blocks(a,from);
     if(!ready) return ready;
   }
-  if(!a.trace) return output_collective_status(a.comm,local_reaction(a,from,into,dt));
+  if(!a.trace) return output_collective_status(a.comm,local_reaction(a,from,into,dt,half));
   const auto begin=MPI_Wtime();
   auto& cost=a.blocks->cost;
   const auto before=a.step.reaction;
   const auto hits=cost.hits;
-  const auto local=local_reaction(a,from,into,dt);
+  const auto local=local_reaction(a,from,into,dt,half);
   const auto ready=MPI_Wtime();
   const auto status=output_collective_status(a.comm,local);
   auto& sample=cost.chemistry[half];
   sample.local+=ready-begin;
   sample.sync+=MPI_Wtime()-ready;
-  const auto& after=a.step.reaction;
-  sample.active+=after.active-before.active;
-  sample.below+=after.low-before.low;
-  sample.calls+=after.evaluations-before.evaluations;
-  sample.equal+=after.reused-before.reused;
+  sample.add(before,a.step.reaction);
   sample.hits+=cost.hits-hits;
   return status;
 }

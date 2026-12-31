@@ -24,6 +24,14 @@ struct ReactionInput {
   bool min_explicit{},max_explicit{};
 };
 
+// Optional local diagnostics. A negative field denotes setup before a
+// field was selected. Populated only on a rejected integration.
+struct ReactionRejection {
+  const char* cause{};
+  int field{-1};
+  std::uint64_t hits{};
+};
+
 class GasReaction {
  public:
   const ReactionRange& range() const noexcept { return input_.range; }
@@ -51,7 +59,8 @@ class GasReaction {
   Status integrate(const SupersonicGas& gas,const GasGrid& grid,const GasConserved* source,
                    GasConserved* target,std::size_t count,double dt,GasStepReport& step,
                    Span<const double> volumes={},Span<const double> eddy={},
-                   std::size_t fields_per_cell=1,ReactionWindow* window=nullptr) noexcept;
+                   std::size_t fields_per_cell=1,ReactionWindow* window=nullptr,
+                   ReactionRejection* rejection=nullptr) noexcept;
   // Optional net source per species, including the closure, in kg/(m3 s).
   Status heat_rate(const SupersonicGas& gas,const GasPrimitive& q,double& watts_m3,
                    Span<double> net={},ReactionSite site={},ReactionRate* raw=nullptr) const noexcept;

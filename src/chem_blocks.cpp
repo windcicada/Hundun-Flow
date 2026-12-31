@@ -1,13 +1,57 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "supersonic_blocks_detail.hpp"
 #include "pdf_blocks_detail.hpp"
+#include "supersonic_reaction_detail.hpp"
 #include "chem_endpoints_detail.hpp"
 #include "data_striped_batch.hpp"
 #include "io_output_detail.hpp"
 
 #include <algorithm>
+#include <cstdio>
 
 namespace hundun::detail {
+
+namespace {
+// Trace one representative of the first globally rejected chemical half.
+// Each worker stops at its first failed site. Choose the lowest owner/slot
+// among them, then ask that owner to map its active slot to a wet row.
+struct Incident {
+  std::uint64_t key{UINT64_MAX};
+  ReactionRejection rejection;
+  std::uint64_t rhs{},batch_rhs{};
+
+  void locate(int owner,std::size_t slot) noexcept {
+    key=(std::uint64_t(owner)<<32)|std::uint64_t(slot);
+  }
+
+  Status report(const GasRun& a,Status status,unsigned half,double dt,std::size_t start=0,
+                const std::vector<std::size_t>* active=nullptr) const noexcept {
+    if(!a.trace || status.code!=StatusCode::rejected_step ||
+       a.step.rejected_first || a.step.rejected_second) return status;
+    auto chosen=key;
+    if(MPI_Allreduce(MPI_IN_PLACE,&chosen,1,MPI_UINT64_T,MPI_MIN,a.comm)!=MPI_SUCCESS)
+      return {StatusCode::mpi_failure,10360U};
+    if(chosen==UINT64_MAX) return status;
+    const int owner=int(chosen>>32);
+    const auto slot=std::uint32_t(chosen);
+    // Only the owner contributes the wet row. All evaluators contribute
+    // calls, even when the attempt never reaches an accepted-step trace.
+    std::uint64_t totals[]{0,rhs,batch_rhs};
+    if(a.rank==owner) totals[0]=active?(*active)[start+slot]:slot;
+    if(MPI_Allreduce(MPI_IN_PLACE,totals,3,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS)
+      return {StatusCode::mpi_failure,10360U};
+    if(key==chosen)
+      std::fprintf(stdout,"GAS chemistry_reject time_s=%.17g half=%u pass=%u half_dt_s=%.17g "
+                   "worker=%d owner=%d row=%llu field=%d cause=%s detail=%u "
+                   "half_rhs=%llu batch_rhs=%llu\n",
+                   a.input.control.time_s,half,a.step.halvings,dt,a.rank,owner,
+                   static_cast<unsigned long long>(totals[0]),rejection.field,
+                   rejection.cause,unsigned(status.detail),static_cast<unsigned long long>(totals[1]),
+                   static_cast<unsigned long long>(totals[2]));
+    return status;
+  }
+};
+}  // namespace
 
 // Scratch only. Mesh ownership, face histories and restart order stay local.
 // One site holds every field in that cell in its original order.
@@ -42,7 +86,7 @@ struct BlockChemistry {
   // The carrier's temperature is valid only for an identical field. In
   // particular, a cold mean may hide a hot sample. Send the complete group
   // if ANY field is active; the reactor then accounts for each member.
-  Status screen(GasRun& a,const GasConserved* from,GasBuffer& dst) {
+  Status screen(GasRun& a,const GasConserved* from,GasBuffer& dst,Incident& issue) {
     auto& s=*a.blocks;
     auto* pdf=s.pdf.get();
     const auto& range=a.input.reaction.range();
@@ -69,7 +113,11 @@ struct BlockChemistry {
         const auto y=v.species_density;
         if(pdf && (v.energy_density!=src.energy_density ||
                    !std::equal(y.data,y.data+ns,src.species_density.data))) {
-          if(!a.input.gas.recover(v,recovered)) return {StatusCode::rejected_step,874U};
+          if(!a.input.gas.recover(v,recovered)) {
+            issue.locate(a.rank,i);
+            issue.rejection={"screen_eos",int(&v-site.cells.data()),0};
+            return {StatusCode::rejected_step,874U};
+          }
           t=recovered.primitive.temperature_k;
         }
         if(range.enabled(t)) break;
@@ -92,7 +140,7 @@ Span<const std::size_t> reaction_sites(const BlockChemistry& batch) noexcept {
 }
 
 Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,
-                           Span<const double> eddy) {
+                           Span<const double> eddy,unsigned half) {
   auto& s=*a.blocks;
   const auto& c=a.input;
   const auto ns=a.step.production.size();
@@ -102,14 +150,15 @@ Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,do
   // Bound buffers by the actual record width. Ranks without work join
   // every exchange, including the last partial batch of another rank.
   const auto capacity=std::max<std::size_t>(1,(1U<<20)/std::max(ni,no));
+  Incident issue;
   const auto ready=output_collective_stage(a.comm,[&]() -> Status {
     if(!s.chemistry) s.chemistry=std::make_shared<BlockChemistry>();
     auto& w=*s.chemistry;
-    const auto ok=w.screen(a,from,into);
+    const auto ok=w.screen(a,from,into,issue);
     if(ok) w.input.reserve(ni*std::min(capacity,w.active.size()));
     return ok;
   });
-  if(!ready) return ready;
+  if(!ready) return issue.report(a,ready,half,dt);
   auto& w=*s.chemistry;
   std::uint64_t count=w.active.size();
   if(MPI_Allreduce(MPI_IN_PLACE,&count,1,MPI_UINT64_T,MPI_MAX,a.comm)!=MPI_SUCCESS)
@@ -117,6 +166,7 @@ Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,do
   GasGrid grid{};
   grid.transport=c.grid.transport;
   ReactionWindow cache;
+  auto* rejection=a.trace?&issue.rejection:nullptr;
   auto solve=[&](const double* p,double* result) {
     for(std::size_t f=0;f<n;++f) {
       const auto* x=p+6+f*(ns+1);
@@ -132,11 +182,15 @@ Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,do
     auto* fields=w.site.cells.data();
     const Span<const double> mu=pdf?Span<const double>{}:Span<const double>{p+5,1};
     const auto ok=c.grid.reaction->integrate(c.gas,grid,fields,fields,n,dt,w.work,
-                                              {w.volume.data(),n},mu,n,&cache);
+                                              {w.volume.data(),n},mu,n,&cache,rejection);
     if(ok) {
       std::copy_n(w.site.partial.data(),n*ns,result);
       if(!pdf) std::copy_n(net.data(),ns,result+ns);
       if(a.trace) s.cost.hits+=c.grid.reaction->reused_intervals();
+    } else if(a.trace && ok.code==StatusCode::rejected_step) {
+      const auto origin=w.batch.origin(p,ni,a.rank);
+      issue.locate(origin.rank,origin.slot);
+      s.cost.hits+=issue.rejection.hits;
     }
     return ok;
   };
@@ -157,8 +211,19 @@ Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,do
         p+=ns+1;
       }
     }
+    const auto before=w.work.reaction.evaluations;
     const auto ok=w.batch.run(a.comm,w.input,ni,no,w.output,solve);
-    if(!ok) return ok;
+    if(!ok) {
+      // screen() copied the half-step baseline into work. No batch has
+      // published it yet. Charge completed batches and all local work in
+      // this failing batch, even on peers whose own jobs succeeded.
+      if(a.trace) {
+        s.cost.chemistry[half].add(a.step.reaction,w.work.reaction);
+        issue.rhs=w.work.reaction.evaluations-a.step.reaction.evaluations;
+        issue.batch_rhs=w.work.reaction.evaluations-before;
+      }
+      return issue.report(a,ok,half,dt,start,&w.active);
+    }
     for(std::size_t j=start;j<end;++j) {
       const auto i=w.active[j];
       const auto* p=w.output.data()+(j-start)*no;

@@ -96,6 +96,13 @@ struct BlockCost {
   struct Half {
     double local{},sync{};
     std::uint64_t active{},below{},calls{},equal{},hits{};
+
+    void add(const GasReactionReport& before,const GasReactionReport& after) noexcept {
+      active+=after.active-before.active;
+      below+=after.low-before.low;
+      calls+=after.evaluations-before.evaluations;
+      equal+=after.reused-before.reused;
+    }
   };
   Half chemistry[2]{};
   double prepare{},full{},inner{},trial{},linear{};
@@ -108,7 +115,7 @@ struct BlockChemistry;
 // Owner wet slots selected by screen(), valid until the next chemical half.
 Span<const std::size_t> reaction_sites(const BlockChemistry& batch) noexcept;
 Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,
-                           Span<const double> eddy);
+                           Span<const double> eddy,unsigned half);
 struct BlockRun {
   BlockCost cost{};
   std::shared_ptr<BlockChemistry> chemistry;

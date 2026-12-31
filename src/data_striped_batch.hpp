@@ -162,6 +162,19 @@ public:
     }
     return {};
   }
+  // Failure diagnostics only. The evaluator's input pointer belongs to
+  // the current receive buffer. Use the displacements before the return
+  // exchange changes units. Empty owners can have equal displacements.
+  struct Origin {
+    int rank;
+    std::size_t slot;
+  };
+  Origin origin(const double* record, std::size_t width, int worker) const noexcept {
+    const int offset = int(record - recv.data());
+    const auto owner = std::size_t(std::upper_bound(rd.begin(), rd.end(), offset) - rd.begin() - 1);
+    const auto first = (std::size_t(worker) + rd.size() - owner) % rd.size();
+    return {int(owner), first + std::size_t(offset - rd[owner]) / width * rd.size()};
+  }
   std::size_t bytes() const noexcept {
     return sizeof(double) * (send.capacity() + recv.capacity() +
                              result.capacity() + returned.capacity()) +
