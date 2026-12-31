@@ -43,7 +43,8 @@ struct BlockProjection {
   Status predict(GasRun& a,double h);
   Status correct(GasRun& a);
   bool assemble(GasRun& a,double dt,bool corrected=false,bool inner=false);
-  Status trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index);
+  Status trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index,
+               bool* rebuild=nullptr);
 };
 
 }  // namespace hundun::detail

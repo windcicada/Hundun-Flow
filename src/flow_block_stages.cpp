@@ -92,12 +92,19 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     const auto updates=step.pressure_updates,iterations=step.pressure_iterations;
     const bool seed=level && a.input.pressure_window().staged_waves() &&
                     step.peak_cfl>a.input.control.cfl;
-    bool init=true,corrected=false;
+    bool init=true,corrected=false,rebuild=false;
+    unsigned rebuilds{};
     PressureRefresh refresh;
     const bool nested=a.input.blocks->nested;
     auto evaluate=[&]() -> PressureTrial {
       const bool inner=nested && level && refresh.predict(step,step.pressure_updates-updates);
-      if(!fresh) {
+      if(rebuild) {
+        // s.stage may be incomplete. The donor traces and corrected
+        // velocity still refer to the last valid nonlinear iterate.
+        // Refresh transport only; do not apply the pressure lift twice.
+        if(inner || !s.slopes.prepare(a.comm,s,*a.input.grid.transport)) return reject;
+        rebuild=false;
+      } else if(!fresh) {
         const auto restored=restore_blocks(a,s.stage.cells.data());
         if(!restored) return restored;
         if(!reconstruct_blocks(a,!inner)) return reject;
@@ -116,15 +123,20 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       if(!assemble(a,h,corrected,inner)) return reject;
       corrected=false;
       fresh=level==0;
-      return {trial(a,known.cells.data(),h,dt,level),!inner};
+      const auto status=trial(a,known.cells.data(),h,dt,level,inner?&rebuild:nullptr);
+      if(rebuild) {
+        ++rebuilds;
+        refresh.available=0;
+      }
+      return {status,!inner,rebuild};
     };
     const auto result=level?pressure_sweeps(step,reject,evaluate,[&]{
       corrected=a.input.pressure_window().staged_waves();
       return correct(a);
     }):evaluate().status;
     if(a.trace && !a.rank && nested)
-      std::fprintf(stdout,"GAS pressure_coupling stage=%u full=%u inner=%u accepted=%d\n",
-                   level,level?step.pressure_updates-updates-refresh.inner:1,refresh.inner,int(bool(result)));
+      std::fprintf(stdout,"GAS pressure_coupling stage=%u full=%u inner=%u accepted=%d rebuilds=%u\n",
+                   level,level?step.pressure_updates-updates-refresh.inner:1,refresh.inner,int(bool(result)),rebuilds);
     if(a.trace && !a.rank)
       std::fprintf(stdout,"GAS pressure_stage gkc=%u accepted=%d at_s=%.17g h_s=%.17g "
                    "predicted=%d updates=%u iterations=%u eos=%.17g velocity=%.17g state=%.17g continuity_kg_s=%.17g\n",

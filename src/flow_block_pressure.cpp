@@ -213,7 +213,8 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
 // mass flux, the face traction and total energy, never the cell state by
 // an extra post-solve overwrite. The Jacobian is only a preconditioner
 // for the nonlinear EOS and velocity fixed point.
-Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index) {
+Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index,
+                              bool* rebuild) {
   const bool coupled=a.input.blocks->time==PressureTime::gkc;
   auto& s=*a.blocks;
   auto& step=a.step;
@@ -221,7 +222,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   const auto w=step.boundary_change.size();
   const auto& b=s.mesh.grid;
   const bool resolved=a.input.pressure_window().staged_waves();
-  double peak[8]{};
+  double peak[9]{};
   step.diffusion={};
   for(std::size_t i=0;i<rows.size();++i) {
     const int j=s.wet[i];
@@ -250,6 +251,12 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
     GasRecovery q;
     q.primitive.fractions={y.data(),y.size()};
     if(!a.input.gas.recover(trial,q,start.temperature_k)) {
+      if(rebuild) {
+        // A new donor may drain a species absent in the lagged
+        // diffusion stencil. Rebuild at this iterate on every rank.
+        peak[8]=1.;
+        break;
+      }
       ++step.failed_cells;
       peak[0]=std::numeric_limits<double>::infinity();
       if(a.input.blocks->hybrid) {
@@ -287,7 +294,10 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
       for(std::size_t k=0;k<y.size();++k)
         peak[7]=std::max(peak[7],std::abs(trial.species_density.data[k]/start.density-
                                          start.fractions.data[k]));
-      velocity[j]={u,u};
+      // Keep the projected face predictor intact until the global
+      // admissibility check. DIRK has no further use for the load here.
+      if(rebuild) load[i]=u;
+      else velocity[j]={u,u};
       continue;
     }
 
@@ -309,8 +319,14 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
     peak[1]=std::max(peak[1],change/start.sound_speed);
     v={free,mid};
   }
-  if(MPI_Allreduce(MPI_IN_PLACE,peak,coupled?8:(a.trace?7:4),MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
+  const int metrics=rebuild?9:(coupled?8:(a.trace?7:4));
+  if(MPI_Allreduce(MPI_IN_PLACE,peak,metrics,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
     return communication;
+  if(rebuild) {
+    *rebuild=peak[8]!=0.;
+    if(!*rebuild) for(std::size_t i=0;i<s.wet.size();++i)
+      velocity[s.wet[i]]={load[i],load[i]};
+  }
   if(a.trace || resolved) {
     s.projected.full=std::max(s.projected.full,peak[2]/dt);
     s.projected.transport=std::max(s.projected.transport,peak[4]);

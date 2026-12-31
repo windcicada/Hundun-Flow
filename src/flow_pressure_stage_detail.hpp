@@ -103,7 +103,9 @@ inline constexpr double pressure_sweep_tolerance=2.e-12;
 struct PressureTrial {
   Status status;
   bool complete;
-  constexpr PressureTrial(Status result,bool full=true) : status(result),complete(full) {}
+  bool rebuild;
+  constexpr PressureTrial(Status result,bool full=true,bool again=false)
+    :status(result),complete(full),rebuild(again) {}
 };
 
 // Start a DIRK stage with the preceding accepted flux, refresh after at
@@ -135,6 +137,9 @@ Status pressure_sweeps(GasStepReport& report,Status reject,Evaluate evaluate,Cor
     ++report.pressure_updates;
     const PressureTrial trial=evaluate();
     if(!trial.status) return trial.status;
+    // An inadmissible deferred predictor consumes a pass but must never
+    // supply a correction. The next pass reassembles the physical flux.
+    if(trial.rebuild && !trial.complete) continue;
     if(!std::isfinite(report.pressure_error) || !std::isfinite(report.predictor_error) ||
        !std::isfinite(report.conserved_error))
       return reject;
