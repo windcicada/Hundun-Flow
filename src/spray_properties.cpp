@@ -750,10 +750,10 @@ FilmQueryWorkspace::query(const LiquidAsset &asset,
   const double surface_v = mole_v * asset.vapor_molecular_weight_kg_per_kmol /
                            (mole_v * asset.vapor_molecular_weight_kg_per_kmol +
                             (1 - mole_v) * carrier_mw);
-  if (surface_v < far_v) {
+  if (!input.reversible && surface_v < far_v) {
     out.status = portable::Status::unavailable;
     return out;
-  } // condensation not this model
+  }
   std::fill(pure_y_.begin(), pure_y_.end(), 0);
   pure_y_[v] = 1;
   auto query = input.far_gas;

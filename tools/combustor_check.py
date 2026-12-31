@@ -139,6 +139,8 @@ def display(info):
             s = info["spray"]
             print("  spray", s["injectors"], "injectors", s["vapor"], s["evaporation"],
                   s["breakup"], start["liquid_feed_kg_s"], "kg/s")
+            if s.get("reversible"):
+                print("  reversible transfer, positive into the gas")
         return
     print("  grid", *g["cells"], "fluid cells", g["fluid_cells"],
           f"V={start['fluid_volume_m3']:.7g} m3")

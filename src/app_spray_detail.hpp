@@ -14,7 +14,9 @@ inline bool marker_spray_supported(const ValidatedModel &m) {
           m.spray->breakup == SprayBreakupModel::none &&
           m.spray->evaporation == spray::EvaporationModel::abramzon_sirignano);
 }
-inline bool valid_spray_spec(const SpraySpec &s) {
+inline bool valid_spray_spec(const SpraySpec &s, bool blocks = false) {
+  if (s.reversible && (!blocks || s.evaporation != spray::EvaporationModel::abramzon_sirignano))
+    return false;
   const auto finite = [](Real3 p) {
     return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
   };

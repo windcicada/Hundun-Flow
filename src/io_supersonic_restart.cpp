@@ -186,7 +186,11 @@ std::string metadata(const GasRun& a,std::uint64_t step,double time,int ranks,bo
   }
   if(pdf.root) out<<" rho_valid rho_branch rho_root rho_kappa";
   out<<"\nclosure "<<a.input.names.back()<<"\n";
-  if(a.drops) out<<"fixed_spray 1 "<<gas_drops_snapshot(a).identity<<" "<<a.input.vapor_slot<<"\n";
+  if(a.drops) {
+    out<<"fixed_spray 1 "<<gas_drops_snapshot(a).identity<<" "<<a.input.vapor_slot;
+    if(a.input.drops->reversible) out<<" reversible";
+    out<<'\n';
+  }
   return out.str();
 }
 

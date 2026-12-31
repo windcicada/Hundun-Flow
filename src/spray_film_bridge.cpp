@@ -47,6 +47,7 @@ FilmEnvironmentBridge::query(const SprayParcelState &parcel, double elapsed,
     return out;
   }
   FilmQueryInput request;
+  request.reversible = far.reversible;
   request.expected_revision = revision;
   request.surface_temperature_k = parcel.temperature_k;
   request.velocity_m_per_s = far.velocity_m_per_s;
@@ -118,7 +119,7 @@ FilmEnvironmentBridge::query(const SprayParcelState &parcel, double elapsed,
                      f.cp_j_per_kg_k,
                      asset_.vapor_molecular_weight_kg_per_kmol,
                      (1 - y_[v]) / inverse_carrier_mw,
-                     sampled.vapor_enthalpy_j_per_kg};
+                     sampled.vapor_enthalpy_j_per_kg, far.reversible};
   environment.liquid = &liquid_;
   environment.liquid_absolute_enthalpy_j_per_kg =
       sampled.liquid_enthalpy_j_per_kg;

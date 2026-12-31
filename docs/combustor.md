@@ -691,6 +691,10 @@ python3 -B tools/combustor_fields.py case-blocks next-blocks --step 2 \
 
 两种算法都可以在上述输入中增加 `spray`。同一机理要包含指定的蒸气物种。液体热表的参考焓由气相蒸气焓和参考潜热确定。单点与环形喷嘴使用全局物理坐标，长度为 m，角度为 rad，质量流量为 kg/s。网格固定时使用 `grid="fixed"`、`evaporation="abramzon_sirignano"` 和 `breakup="none"` 或 `"tab"`。一个喷嘴无论包含多少喷点都只计量一次。环中心允许落在固体内，实际喷点必须位于有效流体单元内或其边界。
 
+固定共点分区的压力基和显式密度基可在 `spray` 中设置 `"evaporation":"abramzon_sirignano"` 和 `"reversible":true`，试用蒸发与凝结。省略 `reversible` 时保留单向蒸发。直角网格、AMR 和其他蒸发模型请省略该字段。启用后，准备目录中的 `supersonic.json` 和 `material.json` 都记录该开关，启动行含 `reversible=true`，原生检查点的 `fixed_spray` 行带 `reversible`。双向和单向检查点不能互换，续算须沿用原准备目录的配置。
+
+`species_step.csv` 中蒸气的 `phase_kg` 和分区 `exchange` 表的 `gas` 行均按进入气相为正，负值表示净凝结。跨包、跨格或跨步的正负交换可以抵消。这些净值不能用来反推凝结总量，也不能代替各场供体库存检查。
+
 液滴按轨迹穿过的单元分段积分。每一段都用本格气体状态，在同一格施加质量、动量、总能与蒸气交换。跨进程时传递剩余时间和下一试探步长，后续按原误差容差和相同上限自适应。外边界只在有效通流面允许逸出，其余固体按静壁弹性反射。两个求解器均在输运后、定容反应第二个半步之前交换，拒步撤回本步的计量、粒子和源项。指定 `initial_field` 从纯气相档建立新喷雾时液滴初始库存为零。已有液滴与计量余量随原生档在相同分区恢复。
 
 启用 `breakup="tab"` 时，两种共点分区算法均保留液滴表面能和形变能。飞行中，气相收到的总能等于本格液滴焓、平动动能、表面能和形变能变化量之和的相反数。喷入或流出时，液滴携带这四项能量。瞬时破碎只在液滴内部将形变能分给新增表面和子滴平动，不再给气相添加第二份源。分段计算和子滴生成使用同一温度下的密度、表面张力和液滴重数。液滴质量归零时，两项储能也归零。极小子滴仍受气膜、物性和自适应积分下限约束，达到下限可能导致退步。
@@ -707,6 +711,8 @@ python3 -B tests/integration/combustor_block_spray.py check duct/plan duct/resul
 python3 -B tools/combustor_fields.py duct/plan duct/result --step 2 \
   --ports-run duct/result --spray-run duct/result --exchange-run duct/result --balance-from 0
 ```
+
+在上述 `generate` 和 `check` 命令末尾都加 `--condense`，可将同一合成算例改为净凝结检查。入口与液体物性保持不变，背景与热环的初始甲醇摩尔分数均取 0.65。初始蒸气分压约 65.86 kPa，高于 320 K 注入温度下的饱和压 40 kPa。
 
 用 `drops{步}_{进程}.csv` 的双字段 ID 跟踪颗粒。`cell` 由各分区有效单元数的前缀和与本区流体单元序号组成，从零开始。计量见 `feeds`，每步交换量见 `exchange`。当前覆盖实验性的固定共点分区，未验证液膜、相邻非匹配面、随机场喷雾和旧多场气液档直接转入。
 

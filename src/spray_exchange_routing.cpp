@@ -6,7 +6,7 @@
 #include <stdexcept>
 namespace hundun::portable {
 namespace {
-constexpr std::size_t lanes = 17;
+constexpr std::size_t lanes = 18;
 std::uint64_t bits(double x) noexcept {
   std::uint64_t u;
   std::memcpy(&u, &x, 8);
@@ -108,6 +108,7 @@ ExchangeRoutingReport ExchangeRoutingWorkspace::prepare(
     w[14] = bits(s.delta.mechanical_energy_delta_j);
     w[15] = bits(s.delta.thermal_exchange_to_gas_j);
     w[16] = s.vapor_species_index;
+    w[17] = bits(s.vapor_withdrawal_kg);
   }
   if (MPI_Allgatherv(send_.data(), static_cast<int>(ns * lanes), MPI_UINT64_T,
                      receive_.data(), counts_.data(), offsets_.data(),
@@ -138,6 +139,7 @@ ExchangeRoutingReport ExchangeRoutingWorkspace::prepare(
     s.delta.mechanical_energy_delta_j = value(w[14]);
     s.delta.thermal_exchange_to_gas_j = value(w[15]);
     s.vapor_species_index = w[16];
+    s.vapor_withdrawal_kg = value(w[17]);
     candidates_[count++] = s;
   }
   out.status = Status::success;

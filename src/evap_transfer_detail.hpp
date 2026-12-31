@@ -158,6 +158,9 @@ struct TransferExchangeCandidate {
   // resolved vapor/drag quadrature.  It is observable and never silently
   // deposited.
   Vector3 momentum_quadrature_residual_kg_m_per_s{};
+  // Positive gross withdrawal from the carrier, including multiplicity.
+  // Simultaneous emissions cannot supply this accepted path.
+  double vapor_withdrawal_kg{};
 };
 
 enum class AbramzonSirignanoStatus : std::uint8_t {
@@ -279,6 +282,7 @@ struct GasTransferEnvironment {
   double vapor_molecular_weight_kg_per_kmol{};
   double carrier_molecular_weight_kg_per_kmol{};
   double vapor_absolute_thermochemical_enthalpy_j_per_kg{};
+  bool reversible{};
 };
 
 enum class FixedExchangeStatus : std::uint8_t {

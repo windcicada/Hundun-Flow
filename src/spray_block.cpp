@@ -10,7 +10,7 @@ Real3 real3(const spray::Vector3& x) noexcept { return {x[0],x[1],x[2]}; }
 }
 
 Status BlockCloud::attach(const Selection& ports,const std::vector<GasFace>& face,
-                          GasPhaseView phase) noexcept {
+                          GasPhaseView phase,bool reversible) noexcept {
   if(!phase || !sites.cells().mapped() || ports.size()!=sites.grid().node.size() ||
      face.size()!=ports.size() || !phase.identity->composition_fingerprint ||
      phase.independent.size>=255) return bad;
@@ -24,11 +24,18 @@ Status BlockCloud::attach(const Selection& ports,const std::vector<GasFace>& fac
   ports_=&ports;
   face_=&face;
   phase_=phase;
+  reversible_=reversible;
   return {};
 }
 
-Status BlockCloud::inventory(Span<portable::ExchangeCell> cells,double& speed) const noexcept {
+Status BlockCloud::inventory(Span<portable::ExchangeCell> cells,double& speed,
+                             std::size_t vapor,const VaporInventory* source) const noexcept {
   if(!face_ || cells.size!=sites.cells().local_size()) return bad;
+  if(reversible_!=bool(source) ||
+     (source && !source->valid(cells.size,phase_.independent.size))) return bad;
+  std::size_t slot=0;
+  while(slot<phase_.independent.size && phase_.independent.data[slot]!=vapor) ++slot;
+  if(slot==phase_.independent.size && phase_.closure!=vapor) return bad;
   for(std::size_t i=0;i<cells.size;++i) {
     auto& c=cells.data[i];
     c.global_cell=sites.cells().first()+i;
@@ -38,6 +45,13 @@ Status BlockCloud::inventory(Span<portable::ExchangeCell> cells,double& speed) c
     c.active=true;
     c.gas_mass_kg=state.density*c.volume_m3;
     if(!(c.gas_mass_kg>0.) || !std::isfinite(c.gas_mass_kg)) return bad;
+    if(source) {
+      double limit{};
+      if(!source->available(i,phase_.independent.size,slot,limit))
+        return {StatusCode::rejected_step,10262};
+      c.vapor_species=vapor;
+      c.vapor_mass_kg=limit*c.volume_m3;
+    }
     const double u[]{state.velocity.x,state.velocity.y,state.velocity.z};
     for(int d=0;d<3;++d) {
       c.gas_momentum_kg_m_per_s[d]=c.gas_mass_kg*u[d];
@@ -79,6 +93,7 @@ spray::detail::ParcelGasSample BlockCloud::sample(
   result.velocity_m_per_s={u.x,u.y,u.z};
   result.composition_fingerprint=phase_.identity->composition_fingerprint;
   result.species_count=f.fractions.size+1;
+  result.reversible=reversible_;
   return result;
 }
 

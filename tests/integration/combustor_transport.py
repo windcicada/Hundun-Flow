@@ -30,7 +30,11 @@ def check(case, run, report):
     if "spray" in report:
         spray = report["spray"]
         loss = spray["injected_kg"] - spray["liquid_kg"]
-        assert loss > 0 and abs(phase - loss) < 1.e-12 * spray["injected_kg"]
+        if manifest["spray"].get("reversible"):
+            assert spray["reversible"] and any(float(r["phase_kg"]) != 0 for r in rows)
+        else:
+            assert loss > 0
+        assert abs(phase - loss) < 1.e-12 * spray["injected_kg"]
         print("injected - remaining - vapor (kg)", loss - phase)
     else:
         assert phase == 0

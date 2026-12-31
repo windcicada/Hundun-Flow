@@ -104,10 +104,12 @@ ExchangeBatchReport ExchangeWorkspace::evaluate_impl(
     if (s.revision != revision)
       return fail(Status::stale_revision, i);
     if ((s.parcel_id.high == 0 && s.parcel_id.low == 0) || !finite(s.delta) ||
+        !std::isfinite(s.vapor_withdrawal_kg) || s.vapor_withdrawal_kg < 0. ||
         !std::isfinite(s.deposition_weight) || s.deposition_weight <= 0 ||
         s.deposition_weight > 1 || s.channel > ExchangeChannel::external)
       return fail(Status::invalid_input, i);
-    if (s.channel != ExchangeChannel::interphase && s.deposition_weight != 1)
+    if (s.channel != ExchangeChannel::interphase &&
+        (s.deposition_weight != 1 || s.vapor_withdrawal_kg != 0.))
       return fail(Status::invalid_input, i);
     if (s.channel == ExchangeChannel::interphase) {
       if (s.vapor_species_index >= species_)
@@ -143,6 +145,7 @@ ExchangeBatchReport ExchangeWorkspace::evaluate_impl(
       if (a.parcel_id != b.parcel_id || a.segment_ordinal != b.segment_ordinal)
         continue;
       if (a.channel != b.channel ||
+          a.vapor_withdrawal_kg != b.vapor_withdrawal_kg ||
           a.vapor_species_index != b.vapor_species_index)
         return fail(Status::invalid_input, j);
       if (j != i && (a.global_cell == b.global_cell ||
@@ -192,10 +195,24 @@ ExchangeBatchReport ExchangeWorkspace::evaluate_impl(
            segments[order_[first_segment]].global_cell < cells[i].global_cell)
       ++first_segment;
     const auto first = first_segment;
+    long double withdrawn = 0.;
     while (first_segment < ns && segments[order_[first_segment]].global_cell ==
                                      cells[i].global_cell) {
       const auto &s = segments[order_[first_segment++]];
       if (s.channel == ExchangeChannel::interphase) {
+        // A signed net source cannot establish the donor requirement.
+        // Keep the net as a lower bound for single-direction source rows.
+        const double demand = std::max(s.vapor_withdrawal_kg, s.delta.mass_delta_kg);
+        if (s.vapor_withdrawal_kg > 0. && cells[i].vapor_species == SIZE_MAX)
+          return fail(Status::identity_mismatch, i);
+        if (demand > 0. && cells[i].vapor_species != SIZE_MAX) {
+          if (s.vapor_species_index != cells[i].vapor_species)
+            return fail(Status::identity_mismatch, i);
+          withdrawn += static_cast<long double>(s.deposition_weight) * demand;
+          if (!(withdrawn <= cells[i].vapor_mass_kg &&
+                cells[i].vapor_mass_kg <= cells[i].gas_mass_kg))
+            return fail(Status::unavailable, i);
+        }
         add(in.parcel, s.delta, s.deposition_weight);
         species_mass_[i * species_ + s.vapor_species_index] -=
             s.deposition_weight * s.delta.mass_delta_kg;

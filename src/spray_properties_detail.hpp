@@ -91,6 +91,7 @@ struct FilmQueryInput {
   portable::Revision expected_revision;
   Vector3 velocity_m_per_s{};
   double surface_temperature_k{};
+  bool reversible{};
 };
 struct FilmQueryReport {
   portable::Status status{portable::Status::invalid_input};

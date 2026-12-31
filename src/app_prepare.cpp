@@ -303,6 +303,7 @@ void write_common(const Setup& s,const Path& staging) {
         <<R"(,"reference_k":)"<<liquid.reference_k
         <<R"(,"liquid_enthalpy_j_kg":)"<<liquid.liquid_enthalpy
         <<R"(,"injectors":)"<<liquid.plan.injectors.size();
+    if(liquid.plan.reversible) meta<<R"(,"reversible":true)";
     if(s.blocks)
       meta<<R"(,"breakup":)"<<quote(liquid.plan.breakup==SprayBreakupModel::tab?"tab":"none")
           <<R"(,"sampling":"cell","ownership":"wet_i_fast")";

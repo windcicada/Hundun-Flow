@@ -783,6 +783,8 @@ def inventory(case, run, step=None, spray_run=None, ports_run=None, exchange_run
                    meta["spray"].get("breakup") == "tab" else None)
         spray = summary["spray"] = spray_inventory(spray_run, n, time, meta["spray"]["injectors"],
                                                    ranks, numbered, tension)
+        if meta["spray"].get("reversible"):
+            spray["reversible"] = True
         if balance_from is not None and ("last_step_exchange" in spray or "cumulative_exchange" in spray):
             source = spray_run if balance_run is None else balance_run
             if balance_from == 0 and "initial_inventory" in summary:

@@ -21,6 +21,9 @@ struct ExchangeSegment {
   spray::detail::ParcelExchangeBudget
       delta{}; // multiplicity included, weight not yet applied
   std::size_t vapor_species_index{};
+  // Before stencil weighting. Carry this across the owner exchange even
+  // when the two directions cancel in the net liquid mass change.
+  double vapor_withdrawal_kg{};
 };
 struct ExchangeCell {
   std::uint64_t global_cell{};
@@ -28,6 +31,9 @@ struct ExchangeCell {
   double gas_mass_kg{};
   spray::Vector3 gas_momentum_kg_m_per_s{};
   bool active{true}; // false only on whole-cell solids without a gas state
+  // Pre-exchange gas inventory. No credit for concurrent evaporation.
+  std::size_t vapor_species{SIZE_MAX};
+  double vapor_mass_kg{};
 };
 struct CellExchange {
   std::uint64_t global_cell{};

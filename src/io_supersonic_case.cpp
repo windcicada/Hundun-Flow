@@ -381,7 +381,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
          c.block_pdf.coast || c.block_pdf.dynamic || c.blocks->seed) return kCase;
     }
     if(auto* spray=yyjson_obj_get(root,"spray")) {
-      if(!c.mechanism.phase_view() || !parse_spray(spray,c.drops.emplace()) ||
+      if(!c.mechanism.phase_view() || !parse_spray(spray,c.drops.emplace(),true) ||
          (c.drops->breakup!=SprayBreakupModel::none && c.drops->breakup!=SprayBreakupModel::tab) ||
          c.drops->evaporation!=spray::EvaporationModel::abramzon_sirignano) return kCase;
     }

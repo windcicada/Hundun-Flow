@@ -79,6 +79,7 @@ void add(TransferExchangeCandidate &a, const TransferExchangeCandidate &b) {
   ADD(parcel_thermochemical_enthalpy_delta_j);
   ADD(parcel_kinetic_energy_delta_j);
   ADD(vapor_mass_to_gas_kg);
+  ADD(vapor_withdrawal_kg);
   ADD(vapor_absolute_thermochemical_enthalpy_to_gas_j);
   ADD(convective_heat_to_parcel_j);
   ADD(drag_work_to_parcel_j);
@@ -105,6 +106,8 @@ void add(TransferExchangeCandidate &a, const TransferExchangeCandidate &b) {
 bool valid_interval(const ParcelIntervalReport &r, double dt,
                     portable::Revision revision) {
   if (!r.available || !r.exchange.available || r.revision != revision ||
+      !(r.exchange.vapor_withdrawal_kg >= 0.) ||
+      !std::isfinite(r.exchange.vapor_withdrawal_kg) ||
       !std::isfinite(r.elapsed_duration_s) || r.elapsed_duration_s < 0 ||
       r.elapsed_duration_s > dt ||
       !std::isfinite(r.liquid_absolute_enthalpy_j_per_kg) ||

@@ -44,7 +44,7 @@ Status GasDrops::configure(const std::filesystem::path &root) {
   if (run_.blocks) {
     domain.blocks = &blocks;
     domain.ranks = run_.size;
-    status = blocks.attach(run_.blocks->ports, run_.blocks->face, phase);
+    status = blocks.attach(run_.blocks->ports, run_.blocks->face, phase, spec.reversible);
     if (!status) return status;
     return parcels.configure_domain(domain, spec, phase, run_.geometry, run_.patch,
                                     run_.rank, {});
@@ -140,7 +140,16 @@ Status GasDrops::prepare(Span<const GasFace> faces, Span<GasConserved> trial,
   ++sequence_;
   Status status;
   if (run_.blocks) {
-    status = parcels.prepare_blocks({step,sequence_,1},dt);
+    metric::VaporInventory inventory;
+    if (blocks.reversible()) {
+      inventory.cells = {trial.data, trial.size};
+      if (const auto* pdf = run_.blocks->pdf.get()) {
+        inventory.deviations = {pdf->trial.data(), pdf->trial.size()};
+        inventory.fields = std::size_t(c.block_pdf.fields);
+        inventory.stride = std::size_t(pdf->stride);
+      }
+    }
+    status = parcels.prepare_blocks({step,sequence_,1},dt,blocks.reversible() ? &inventory : nullptr);
   } else {
     const auto n = run_.patch.cells;
     auto &p = fields_[0], &h = fields_[1], &u = fields_[2], &rho = fields_.back();

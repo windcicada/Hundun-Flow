@@ -259,6 +259,7 @@ struct SpraySpec {
   SprayBreakupModel breakup{SprayBreakupModel::none};
   std::vector<SprayInjectionSpec> injectors;
   spray::EvaporationModel evaporation{spray::EvaporationModel::abramzon_sirignano};
+  bool reversible{}; // Fixed conforming blocks only. Positive transfer is into the gas.
 };
 
 struct CaseSpec {

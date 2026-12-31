@@ -361,6 +361,7 @@ Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t 
       row.segment_ordinal = prefix | segment.ordinal;
       row.vapor_species_index = asset_.vapor_species_index;
       const auto &e = segment.exchange;
+      row.vapor_withdrawal_kg = e.vapor_withdrawal_kg;
       row.delta = {
           e.parcel_liquid_mass_delta_kg, e.parcel_momentum_delta_kg_m_per_s,
           e.parcel_thermochemical_enthalpy_delta_j,
@@ -389,8 +390,10 @@ Status ProductParcelAdvance::process(portable::Revision revision, std::uint64_t 
                               relative_tolerance_*(std::abs(h)+std::abs(q))))
             return invalid(10277);
           // A mapped segment deposits entirely in its owning cell.
-          // Adjacent flight substeps of one job share a single row.
-          if (i && result.segments[i-1].global_cell==segment.global_cell) {
+          // The gross withdrawal survives both interval and TAB coalescing.
+          if (i && result.segments[i-1].global_cell==segment.global_cell &&
+              (segments_.back().delta.mass_delta_kg>0.)==(d.mass_delta_kg>0.)) {
+            segments_.back().vapor_withdrawal_kg+=row.vapor_withdrawal_kg;
             auto& v=segments_.back().delta;
             v.mass_delta_kg+=d.mass_delta_kg;
             for (int j=0;j<3;++j) v.momentum_delta_kg_m_per_s[j]+=d.momentum_delta_kg_m_per_s[j];
@@ -533,7 +536,8 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
                                      Span<Injector *const> injectors,
                                      portable::Revision revision,
                                      double duration, ConstFieldView rho,
-                                     ConstFieldView velocity) noexcept {
+                                     ConstFieldView velocity,
+                                     const metric::VaporInventory* vapor) noexcept {
   discard();
   segments_.clear();
   ids_.clear();
@@ -583,7 +587,8 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
     local = invalid();
   double speed=0.;
   if (blocks_) {
-    if (local) local = blocks_->inventory({cells_.data(),cells_.size()},speed);
+    if (local) local = blocks_->inventory({cells_.data(),cells_.size()},speed,
+                                          asset_.vapor_species_index,vapor);
   } else {
     const auto n = geometry_->global_cells();
     std::size_t cell = 0;
@@ -749,6 +754,7 @@ Status ProductParcelAdvance::prepare(Span<const Parcel> accepted,
                               route_.candidates(), 1e-16, relative_tolerance_);
   status =
       agree(exchange_.available ? Status{}
+                                : exchange_.status==portable::Status::unavailable ? unavailable()
                                 : invalid(10320 + unsigned(exchange_.status)));
   if (!status)
     return fail(status);

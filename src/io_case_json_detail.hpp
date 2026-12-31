@@ -65,7 +65,8 @@ bool parse_schemes_object(yyjson_val* value, SchemeSpec& out) noexcept;
 bool parse_time_object(yyjson_val* value, TimeControlSpec& out) noexcept;
 
 bool parse_uint32(yyjson_val* value,std::uint32_t& out) noexcept;
-bool parse_spray(yyjson_val *value, SpraySpec &s);
+bool parse_reversible(yyjson_val *value, bool blocks, SpraySpec &s) noexcept;
+bool parse_spray(yyjson_val *value, SpraySpec &s, bool blocks = false);
 bool parse_injectors(yyjson_val* injectors, std::vector<SprayInjectionSpec>& out);
 
 bool parse_reaction(yyjson_val* value, ReactionSpec& out);

@@ -191,6 +191,9 @@ Status initialize_blocks(GasRun& a,const ApplicationRunOptions& options,
   if(a.input.drops) {
     status=initialize_gas_drops(a,options.case_root);
     if(!status) return status;
+    if(!a.rank && a.input.drops->reversible)
+      std::fprintf(stdout,"GAS spray=blocks vapor=%s evaporation=abramzon_sirignano reversible=true\n",
+                   a.input.names[a.input.vapor_slot].c_str());
   }
   status=describe(a,initial);
   if(!status) return status;

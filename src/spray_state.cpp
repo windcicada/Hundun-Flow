@@ -100,6 +100,9 @@ Status ProductSpray::configure_domain(const SprayDomain &domain, const SpraySpec
                                       const TransportPlan *transport) {
   const auto cells = std::size_t(patch.cells.x) * patch.cells.y * patch.cells.z;
   if (enabled() || !phase || !domain.identity || !domain.maximum_bytes ||
+      (spec.reversible && (!domain.blocks ||
+          spec.evaporation != spray::EvaporationModel::abramzon_sirignano)) ||
+      (domain.blocks && domain.blocks->reversible() != spec.reversible) ||
       (domain.region.size && (!domain.region.data || domain.region.size != cells)) ||
       (domain.surface && !domain.region.size))
     return invalid();
@@ -563,12 +566,13 @@ Status ProductSpray::exchange_source_transport(
   }
   return {};
 }
-Status ProductSpray::prepare_blocks(portable::Revision revision, double duration) noexcept {
+Status ProductSpray::prepare_blocks(portable::Revision revision, double duration,
+                                    const metric::VaporInventory* inventory) noexcept {
   if (!blocks_ || !enabled()) return invalid();
   discard();
   auto status = advance_->prepare(history.accepted_parcels(),
                                   {injector_views_.data(),injector_views_.size()},
-                                  revision,duration,{},{});
+                                  revision,duration,{},{},inventory);
   if (status) revision_=revision;
   return status;
 }

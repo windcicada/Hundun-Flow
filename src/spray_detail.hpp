@@ -55,7 +55,8 @@ public:
                  const TurbulencePlan *turbulence = nullptr,
                  ConstFieldView molecular_viscosity = {},
                  ConstFieldView velocity_gradient = {}) noexcept;
-  Status prepare_blocks(portable::Revision, double duration) noexcept;
+  Status prepare_blocks(portable::Revision, double duration,
+                        const metric::VaporInventory* inventory = nullptr) noexcept;
   Status stage(RestartCellRecordsView tcr) noexcept;
   Status stage_restore(const RestartImage &) noexcept;
   Status stage_records(std::uint64_t step, RestartCellRecordsView) noexcept;

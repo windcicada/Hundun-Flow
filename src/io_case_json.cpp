@@ -559,18 +559,21 @@ bool parse_esf(yyjson_val* value, EsfSpec& out) {
   return detail::valid_esf_spec(out);
 }
 
-bool parse_spray(yyjson_val *value, SpraySpec &s) {
+bool parse_reversible(yyjson_val *value, bool blocks, SpraySpec &s) noexcept {
+  auto *flag = yyjson_obj_get(value, "reversible");
+  if (flag && (!blocks || !yyjson_is_bool(flag))) return false;
+  s.reversible = flag && yyjson_get_bool(flag);
+  return true;
+}
+
+bool parse_spray(yyjson_val *value, SpraySpec &s, bool blocks) {
   const bool named_breakup = yyjson_obj_get(value, "breakup") != nullptr;
   const char *breakup_key = named_breakup ? "breakup" : "tab_breakup";
-  if (!object_has_exact_keys(
-          value,
+  if (!only_keys(value,
           {"liquid_file", "liquid_fingerprint", "seed", "maximum_local_parcels",
            "maximum_local_segments", "maximum_substep_s", "minimum_substep_s",
-           "relative_tolerance", breakup_key, "injectors"}) &&
-      !object_has_exact_keys(value,
-          {"liquid_file", "liquid_fingerprint", "seed", "maximum_local_parcels",
-           "maximum_local_segments", "maximum_substep_s", "minimum_substep_s",
-           "relative_tolerance", breakup_key, "injectors", "evaporation"}))
+           "relative_tolerance", breakup_key, "injectors", "evaporation", "reversible"}) ||
+      !parse_reversible(value, blocks, s))
     return false;
   if (yyjson_obj_get(value, "evaporation")) {
     const auto name = string_value(value, "evaporation");
@@ -612,7 +615,7 @@ bool parse_spray(yyjson_val *value, SpraySpec &s) {
   } else {
     s.breakup = yyjson_get_bool(tab) ? SprayBreakupModel::tab : SprayBreakupModel::none;
   }
-  return parse_injectors(injectors, s.injectors) && detail::valid_spray_spec(s);
+  return parse_injectors(injectors, s.injectors) && detail::valid_spray_spec(s, blocks);
 }
 
 static bool parse_ring(yyjson_val* ring, SprayRingSpec& r) {

@@ -10,6 +10,7 @@ struct ParcelGasSample {
   double pressure_pa{}, enthalpy_j_per_kg{};
   Vector3 velocity_m_per_s{};
   std::size_t species_count{};
+  bool reversible{};
 };
 // Geometry/field ownership stays external. The sampler supplies full Y in the
 // caller-owned buffer at this position and accepted-step-relative time.

@@ -9,7 +9,7 @@
 #include <memory>
 
 namespace hundun::detail {
-namespace metric { class BlockCloud; }
+namespace metric { class BlockCloud; struct VaporInventory; }
 // One native gas attempt owns the publication decision. This lane only builds
 // ordinary parcel/source candidates and stages the borrowed injectors. Its gas
 // sampler must already be bound to accepted MeanState with complete Halo.
@@ -31,7 +31,8 @@ public:
   }
   Status prepare(Span<const Parcel>, Span<Injector *const>, portable::Revision,
                  double duration_s, ConstFieldView density,
-                 ConstFieldView velocity) noexcept;
+                 ConstFieldView velocity,
+                 const metric::VaporInventory* vapor = nullptr) noexcept;
   Span<const Parcel> parcels() const noexcept {
     return available_ ? Span<const Parcel>{current_.data(), current_.size()}
                       : Span<const Parcel>{};

@@ -73,6 +73,12 @@ def check_blocks(case, meta):
     check_reactor(deck, meta)
     if deck.get("pdf") != meta.get("pdf"):
         raise ValueError("block stochastic-field configuration mismatch")
+    spray, prepared = deck.get("spray", {}), meta.get("spray", {})
+    reversible = spray.get("reversible", False)
+    if (not isinstance(reversible, bool) or prepared.get("reversible", False) is not reversible or
+            (reversible and any(s.get("evaporation", "abramzon_sirignano") != "abramzon_sirignano"
+                                for s in (spray, prepared)))):
+        raise ValueError("block spray phase transfer mismatch")
     mesh = deck["blocks"]
     root = case / mesh["decomp"]
     if len(mesh["vertices"]) != meta["grid"]["partitions"]:

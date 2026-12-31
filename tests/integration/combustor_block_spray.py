@@ -10,7 +10,7 @@ import combustor_block_diffusion as duct
 from combustor_spray import wall_case, collect
 
 
-def generate(work, mechanism, solver, single=False, number=False):
+def generate(work, mechanism, solver, single=False, number=False, condense=False):
     duct.generate(work, mechanism, "gri30", single, hot=True)
     path = work / "input.json"
     case = json.loads(path.read_bytes())
@@ -32,6 +32,16 @@ def generate(work, mechanism, solver, single=False, number=False):
         origin_m=start, axis=normal, cone_half_angle_rad=.13,
         mass_flow_rate_kg_per_s=8.e-5, represented_mass_per_parcel_kg=3.1e-13,
         ring=dict(reference=[.6, .8, 0.], radius_m=2.2e-4, count=37))
+    if condense:
+        # Same liquid and inlet streams. The initial vapor partial pressure
+        # is 65.86 kPa versus 40 kPa saturation at injection (320 K).
+        spray["reversible"] = True
+        vapor = .65
+        assert spray["injectors"][0]["temperature_k"] == spray["liquid"]["reference_k"]
+        assert vapor * case["initial"]["pressure_pa"] > spray["liquid"]["saturation_pa"]
+        case["streams"]["wet"] = dict(basis="mole", composition=dict(CH3OH=vapor, O2=.0735, N2=.2765))
+        case["initial"]["stream"] = "wet"
+        case["initial_profile"].update(stream="wet", blend="mass_fraction")
     if number:
         j = spray["injectors"][0]
         del j["droplet_diameter_m"], j["represented_mass_per_parcel_kg"]
@@ -55,7 +65,7 @@ def check_tab(balance, parcels, liquid):
     assert abs(balance["energy_defect_j"]) < 1.e-16
 
 
-def check(case, run):
+def check(case, run, condense=False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from tools.combustor_fields import inventory
     v = inventory(case, run, step=2, ports_run=run, spray_run=run,
@@ -64,7 +74,15 @@ def check(case, run):
     assert v["exchange"]["vapor"]["species"] == "CH3OH"
     s = v["spray"]
     b = s["balance"]
-    assert s["partitions"] == 2 and b["totals"]["gas"]["kg"] > 0.
+    assert s["partitions"] == 2 and s.get("reversible", False) is condense
+    transfer = b["totals"]["gas"]["kg"]
+    if condense:
+        assert transfer < 0. and s["liquid_kg"] > s["injected_kg"]
+        for step in (1, 2):
+            rows = (run / "Restart" / f"s{step}" / "manifest").read_text().splitlines()
+            assert [r.split()[4:] for r in rows if r.startswith("fixed_spray ")] == [["reversible"]]
+    else:
+        assert transfer > 0.
     assert abs(b["vapor_defect_kg"]) < 1.e-24
     assert abs(b["mass_defect_kg"]) < 1.e-23 and abs(b["energy_defect_j"]) < 1.e-16
     assert max(map(abs, b["momentum_defect_kg_m_s"])) < 1.e-21
@@ -108,8 +126,10 @@ if __name__ == "__main__":
     verify = sub.add_parser("check")
     verify.add_argument("case", type=Path)
     verify.add_argument("run", type=Path)
+    for parser in (init, verify):
+        parser.add_argument("--condense", action="store_true", help="vapor-rich initial gas, expect net condensation")
     args = cli.parse_args()
     if args.command == "generate":
-        generate(args.work, args.mechanism, args.solver, args.single, args.number)
+        generate(args.work, args.mechanism, args.solver, args.single, args.number, args.condense)
     else:
-        check(args.case, args.run)
+        check(args.case, args.run, args.condense)

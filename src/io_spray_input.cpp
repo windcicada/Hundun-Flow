@@ -165,7 +165,7 @@ void material(Value v,const Setup& s,SprayInput& input,
 
 void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
                    portable::GasQueryProvider& gas) {
-  check(only_keys(root,{"liquid","seed","injectors","evaporation","maximum_local_parcels",
+  check(only_keys(root,{"liquid","seed","injectors","evaporation","reversible","maximum_local_parcels",
                         "maximum_local_segments","maximum_substep_s","minimum_substep_s",
                         "relative_tolerance","max_cfl","max_exchange_step_s","block_cells","grid","breakup"}),"unknown option");
   auto& input=s.spray.emplace();
@@ -192,6 +192,8 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
   check((!aperture_layer && !marked_layer) || input.evaporation=="abramzon_sirignano",
         "AMR wall apertures and markers require abramzon_sirignano for parcel contact times");
   auto& plan=input.plan;
+  check(parse_reversible(root,s.blocks.has_value(),plan),
+        "reversible expects a boolean on fixed blocks with abramzon_sirignano");
   if(yyjson_obj_get(root,"breakup")) {
     const auto mode=string_value(root,"breakup");
     const bool hierarchy_film=!input.fixed && input.evaporation=="abramzon_sirignano";
@@ -225,7 +227,7 @@ void prepare_spray(yyjson_val* root,const Path& staging,Setup& s,
   }
   check(input.fixed || s.axes_digest.empty(),"AMReX requires a uniform base mesh");
   material(yyjson_obj_get(root,"liquid"),s,input,staging,gas);
-  check(valid_spray_spec(plan),"invalid injector parameters or integration controls");
+  check(valid_spray_spec(plan,s.blocks.has_value()),"invalid injector parameters or integration controls");
   for(const auto& j:plan.injectors) if(j.number_distribution)
     check(input.fixed,"number_distribution requires spray.grid=fixed");
   for(const auto& j:plan.injectors) if(j.ring) {
@@ -253,6 +255,7 @@ void write_spray_input(std::ostream& out,const Setup& s) {
        <<R"(,"minimum_substep_s":)"<<plan.minimum_substep_s
        <<R"(,"relative_tolerance":)"<<plan.relative_tolerance
        <<R"(,"evaporation":"abramzon_sirignano")";
+  if(plan.reversible) out<<R"(,"reversible":true)";
   if(input.fixed || plan.breakup==SprayBreakupModel::tab)
     out<<R"(,"maximum_local_segments":)"<<plan.maximum_local_segments
        <<R"(,"breakup":)"<<quote(plan.breakup==SprayBreakupModel::tab ? "tab" : "none");

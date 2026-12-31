@@ -9,6 +9,8 @@
 #include <limits>
 
 namespace hundun::spray::detail {
+static AbramzonSirignanoReport film_transfer(
+    const AbramzonSirignanoInput& input, bool reversible) noexcept;
 namespace {
 
 constexpr double kPi = 3.141592653589793238462643383279502884;
@@ -72,6 +74,8 @@ double stefan_factor(double spalding_number) noexcept {
 
 bool finite_exchange(const TransferExchangeCandidate& exchange) noexcept {
   return std::isfinite(exchange.parcel_liquid_mass_delta_kg) &&
+         std::isfinite(exchange.vapor_withdrawal_kg) &&
+         exchange.vapor_withdrawal_kg >= 0. &&
          finite_vector(exchange.parcel_momentum_delta_kg_m_per_s) &&
          std::isfinite(exchange.parcel_thermochemical_enthalpy_delta_j) &&
          std::isfinite(exchange.parcel_kinetic_energy_delta_j) &&
@@ -206,6 +210,7 @@ bool surface_vapor_fraction(double saturation_pressure_pa,
 }
 
 struct LocalRates {
+  Vector3 gas_velocity{};
   AbramzonSirignanoReport evaporation{};
   SchillerNaumannDragReport drag{};
   LiquidProperties liquid{};
@@ -258,7 +263,9 @@ FixedExchangeStatus evaluate_local_rates(
   evaporation_input.duration_s = 0.0;
   evaporation_input.maximum_bt_iterations = maximum_bt_iterations;
   evaporation_input.bt_relative_tolerance = bt_relative_tolerance;
-  rates.evaporation = evaluate_abramzon_sirignano(evaporation_input);
+  // Rates only. The paired update below owns both momentum and energy.
+  rates.gas_velocity = gas.gas_velocity_m_per_s;
+  rates.evaporation = film_transfer(evaporation_input, gas.reversible);
   if (!rates.evaporation.succeeded()) {
     return FixedExchangeStatus::transfer_failure;
   }
@@ -300,6 +307,11 @@ bool make_euler_state(const SprayParcelState& initial,
   for (std::size_t component = 0U; component < 3U; ++component) {
     candidate.velocity_m_per_s[component] +=
         rates.drag.acceleration_m_per_s2[component] * duration_s;
+    if (candidate.droplet_mass_kg > initial.droplet_mass_kg) {
+      const double gained = candidate.droplet_mass_kg - initial.droplet_mass_kg;
+      candidate.velocity_m_per_s[component] += gained / candidate.droplet_mass_kg *
+          (rates.gas_velocity[component] - candidate.velocity_m_per_s[component]);
+    }
   }
   candidate.age_s += duration_s;
   return std::isfinite(candidate.droplet_mass_kg) &&
@@ -381,6 +393,12 @@ ThickExchangeReport evaluate_thick_exchange(
 
 AbramzonSirignanoReport evaluate_abramzon_sirignano(
     const AbramzonSirignanoInput& input) noexcept {
+  // Legacy one-way d^2 predictor has no gas inventory or incoming impulse.
+  return film_transfer(input, false);
+}
+
+static AbramzonSirignanoReport film_transfer(
+    const AbramzonSirignanoInput& input, bool reversible) noexcept {
   if (validate_parcel_state(input.parcel) != ParcelStateStatus::success ||
       !input.film.succeeded() ||
       input.film.surface_temperature_k != input.parcel.temperature_k ||
@@ -405,7 +423,7 @@ AbramzonSirignanoReport evaluate_abramzon_sirignano(
     return as_failure(
         AbramzonSirignanoStatus::phase_equilibrium_unavailable);
   }
-  if (input.film.surface_vapor_mass_fraction <
+  if (!reversible && input.film.surface_vapor_mass_fraction <
       input.film.far_gas_vapor_mass_fraction) {
     return as_failure(AbramzonSirignanoStatus::condensation_unsupported);
   }
@@ -455,7 +473,7 @@ AbramzonSirignanoReport evaluate_abramzon_sirignano(
   if (!std::isfinite(report.base_nusselt_number) ||
       !std::isfinite(report.base_sherwood_number) ||
       !std::isfinite(report.spalding_mass_number) ||
-      report.spalding_mass_number < 0.0) {
+      report.spalding_mass_number <= -1.0) {
     return as_failure(AbramzonSirignanoStatus::non_finite_output);
   }
 
@@ -489,7 +507,7 @@ AbramzonSirignanoReport evaluate_abramzon_sirignano(
           !std::isfinite(modified_nusselt) ||
           !(modified_nusselt > 0.0) || !std::isfinite(phi) ||
           phi < 0.0 || !std::isfinite(next_heat_number) ||
-          next_heat_number < 0.0) {
+          next_heat_number <= -1.0) {
         return as_failure(AbramzonSirignanoStatus::non_finite_output);
       }
       report.bt_iterations = iteration;
@@ -544,10 +562,8 @@ AbramzonSirignanoReport evaluate_abramzon_sirignano(
       !std::isfinite(report.modified_sherwood_number) ||
       !(report.modified_sherwood_number > 0.0) ||
       !std::isfinite(report.evaporation_mass_rate_one_droplet_kg_per_s) ||
-      report.evaporation_mass_rate_one_droplet_kg_per_s < 0.0 ||
       !std::isfinite(report.convective_heat_rate_one_droplet_w) ||
       !std::isfinite(report.diameter_squared_rate_m2_per_s) ||
-      report.diameter_squared_rate_m2_per_s > 0.0 ||
       !std::isfinite(report.temperature_rate_k_per_s)) {
     return as_failure(AbramzonSirignanoStatus::non_finite_output);
   }
@@ -642,6 +658,7 @@ FixedExchangeReport integrate_fixed_exchange(
       input.liquid_properties == nullptr ||
       !valid_environment(input.predictor_environment) ||
       !valid_environment(input.corrector_environment) ||
+      input.predictor_environment.reversible != input.corrector_environment.reversible ||
       !std::isfinite(input.duration_s) || input.duration_s < 0.0 ||
       input.internal_substeps == 0U ||
       input.maximum_internal_substeps == 0U ||
@@ -677,6 +694,8 @@ FixedExchangeReport integrate_fixed_exchange(
   const double substep_duration =
       input.duration_s / static_cast<double>(input.internal_substeps);
   double vapor_absolute_h_integral = 0.0;
+  double withdrawal = 0.;
+  const bool reversible = input.predictor_environment.reversible;
   Vector3 vapor_momentum_integral{};
   Vector3 drag_impulse_integral{};
   double heat_integral = 0.0;
@@ -794,19 +813,59 @@ FixedExchangeReport integrate_fixed_exchange(
     const double evaporated_mass_from_state =
         current.droplet_mass_kg - next.droplet_mass_kg;
     const double resolved_mass = evaporated_mass_from_state;
-    const double average_vapor_h =
-        0.5 * (predictor.vapor_absolute_h_j_per_kg +
-               corrector.vapor_absolute_h_j_per_kg);
-    vapor_absolute_h_integral += resolved_mass * average_vapor_h;
+    const double rate0 = predictor.evaporation.evaporation_mass_rate_one_droplet_kg_per_s;
+    const double rate1 = corrector.evaporation.evaporation_mass_rate_one_droplet_kg_per_s;
+    double dm0 = 0., dm1 = 0.;
+    if (reversible) {
+      if (terminal && (rate0 < 0. || rate1 < 0.))
+        return fixed_failure(FixedExchangeStatus::transfer_failure);
+      // Use the actual mass change. On reversal keep the smaller quadrature
+      // term intact, even when the net change is below a mass ULP.
+      if ((rate0 < 0. && rate1 > 0.) || (rate1 < 0. && rate0 > 0.)) {
+        if (std::abs(rate0) <= std::abs(rate1)) {
+          dm0 = .5 * actual_advance * rate0;
+          dm1 = resolved_mass - dm0;
+        } else {
+          dm1 = .5 * actual_advance * rate1;
+          dm0 = resolved_mass - dm1;
+        }
+      } else if (rate0 || rate1) {
+        dm0 = resolved_mass * (rate0 / (rate0 + rate1));
+        dm1 = resolved_mass - dm0;
+      }
+      withdrawal += std::max(0., -dm0) + std::max(0., -dm1);
+      vapor_absolute_h_integral += dm0 * predictor.vapor_absolute_h_j_per_kg +
+                                   dm1 * corrector.vapor_absolute_h_j_per_kg;
+    } else {
+      const double average_vapor_h =
+          0.5 * (predictor.vapor_absolute_h_j_per_kg +
+                 corrector.vapor_absolute_h_j_per_kg);
+      vapor_absolute_h_integral += resolved_mass * average_vapor_h;
+    }
     for (std::size_t component = 0U; component < 3U; ++component) {
       const double emission_velocity =
           0.5 * (current.velocity_m_per_s[component] +
                  predicted.velocity_m_per_s[component]);
-      vapor_momentum_integral[component] +=
-          resolved_mass * emission_velocity;
       const double average_force =
           0.5 * (predictor.drag.force_on_one_droplet_n[component] +
                  corrector.drag.force_on_one_droplet_n[component]);
+      double impulse = resolved_mass * emission_velocity;
+      if (reversible) {
+        const double u0 = rate0 < 0. ? predictor.gas_velocity[component]
+                                     : current.velocity_m_per_s[component];
+        const double u1 = rate1 < 0. ? corrector.gas_velocity[component]
+                                     : predicted.velocity_m_per_s[component];
+        impulse = dm0 * u0 + dm1 * u1;
+      }
+      if (reversible && !terminal) {
+        const double u = current.velocity_m_per_s[component];
+        next.velocity_m_per_s[component] = u +
+            (average_force * actual_advance - impulse + resolved_mass * u) /
+                next.droplet_mass_kg;
+        if (!std::isfinite(next.velocity_m_per_s[component]))
+          return fixed_failure(FixedExchangeStatus::non_finite_output);
+      }
+      vapor_momentum_integral[component] += impulse;
       drag_impulse_integral[component] += average_force * actual_advance;
     }
     heat_integral +=
@@ -836,6 +895,7 @@ FixedExchangeReport integrate_fixed_exchange(
   report.candidate_parcel = current;
   TransferExchangeCandidate exchange;
   const double multiplicity = input.committed_parcel.multiplicity;
+  exchange.vapor_withdrawal_kg = withdrawal * multiplicity;
   exchange.parcel_liquid_mass_delta_kg =
       (current.droplet_mass_kg -
        input.committed_parcel.droplet_mass_kg) *

@@ -12,7 +12,7 @@
 
 namespace hundun::portable {
 namespace {
-constexpr int lanes = 17;
+constexpr int lanes = 18;
 using NativeStatus = hundun::Status;
 std::uint64_t bits(double d) noexcept {
   std::uint64_t v;
@@ -41,6 +41,7 @@ void encode(const ExchangeSegment &s, std::uint64_t *w) noexcept {
   w[14] = bits(s.delta.mechanical_energy_delta_j);
   w[15] = bits(s.delta.thermal_exchange_to_gas_j);
   w[16] = s.vapor_species_index;
+  w[17] = bits(s.vapor_withdrawal_kg);
 }
 ExchangeSegment decode(const std::uint64_t *w) noexcept {
   ExchangeSegment s;
@@ -57,6 +58,7 @@ ExchangeSegment decode(const std::uint64_t *w) noexcept {
   s.delta.mechanical_energy_delta_j = real(w[14]);
   s.delta.thermal_exchange_to_gas_j = real(w[15]);
   s.vapor_species_index = w[16];
+  s.vapor_withdrawal_kg = real(w[17]);
   return s;
 }
 auto key(const ExchangeSegment &s) noexcept {
@@ -65,6 +67,7 @@ auto key(const ExchangeSegment &s) noexcept {
 bool same_budget(const ExchangeSegment &a, const ExchangeSegment &b) noexcept {
   return a.channel == b.channel &&
          a.vapor_species_index == b.vapor_species_index &&
+         a.vapor_withdrawal_kg == b.vapor_withdrawal_kg &&
          a.delta.mass_delta_kg == b.delta.mass_delta_kg &&
          a.delta.momentum_delta_kg_m_per_s ==
              b.delta.momentum_delta_kg_m_per_s &&
@@ -236,11 +239,12 @@ Status OwnerExchangeRoutingPlan::prepare(Revision revision,
         finite &= std::isfinite(real(wire[j]));
       if (owner(s.global_cell) < 0 || (!s.parcel_id.high && !s.parcel_id.low) ||
           !finite || !std::isfinite(s.deposition_weight) ||
+          !std::isfinite(s.vapor_withdrawal_kg) || s.vapor_withdrawal_kg < 0. ||
           s.deposition_weight <= 0 || s.deposition_weight > 1 ||
           s.channel > ExchangeChannel::external ||
           s.vapor_species_index >= species_ ||
           (s.channel != ExchangeChannel::interphase &&
-           s.deposition_weight != 1)) {
+           (s.deposition_weight != 1 || s.vapor_withdrawal_kg != 0.))) {
         local = Status::invalid_input;
         break;
       }
