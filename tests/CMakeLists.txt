@@ -75,6 +75,11 @@ target_include_directories(discrete_projection_test PRIVATE "${CMAKE_CURRENT_SOU
 target_link_libraries(discrete_projection_test PRIVATE hundun_solver)
 add_test(NAME discrete_projection COMMAND discrete_projection_test)
 
+add_executable(flow_block_response_test unit/flow_block_response_test.cpp)
+target_include_directories(flow_block_response_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(flow_block_response_test PRIVATE hundun_solver)
+add_test(NAME flow_block_response COMMAND flow_block_response_test)
+
 add_executable(flow_block_impedance_test unit/flow_block_impedance_test.cpp)
 target_include_directories(flow_block_impedance_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(flow_block_impedance_test PRIVATE hundun_solver)
