@@ -24,6 +24,7 @@ struct ProjectionFlux {
   OutletTrace outlet{};
   double normal_velocity{};   // m/s, transport bound for a two-donor flux
   double pressure{},speed{};  // Pa, m/s (advective + physical sound)
+  double implicit_mass{};     // IMEX kg/(m^2 s), before the advective correction
 
   void carry(Real3 n,double mass,Real3 velocity,double h0,Span<const double> y) noexcept {
     metric::carry(gas,n,pressure,mass,velocity,h0,y);
@@ -43,6 +44,39 @@ struct ProjectionFaces {
   const unsigned char* reduced;  // null outside the hybrid method
   bool centered;
   bool coupled;  // current-stage physical velocity, no free-velocity projection
+  bool imex{};
+
+  // A null correction requests the implicit iterate. For a complete stage,
+  // return the physical flux in out.gas and the signed advective excess in a
+  // separate, caller-owned buffer. Never interpret that excess as a donor.
+  bool prepare(const ProjectionFlux& out,GasFlux* correction) const noexcept {
+    if(!imex) return !correction;
+    if(!coupled || centered || reduced) return false;
+    if(!correction) return true;
+    const auto y=correction->species;
+    if(correction==&out.gas || y.size!=out.gas.species.size ||
+       (y.size && (!y.data || !out.gas.species.data || y.data==out.gas.species.data))) return false;
+    *correction={};
+    correction->species=y;
+    return true;
+  }
+
+  // Common volume velocity and pressure for both donors. Only the transported
+  // conserved state changes. Neither p*n nor p*un enters this difference.
+  static void correct(GasFlux& change,const ProjectionFlux& out,
+                      const GasFace& cell,const GasFace& face) noexcept {
+    const double m=out.gas.mass;
+    const double dm=out.normal_velocity*(face.density-cell.density);
+    change.mass=dm;
+    const auto du=difference(face.velocity,cell.velocity);
+    const auto v=cell.velocity;
+    change.momentum={dm*v.x+m*du.x,dm*v.y+m*du.y,dm*v.z+m*du.z};
+    change.energy=out.normal_velocity*(face.energy_density-cell.energy_density);
+    for(std::size_t k=0;k<change.species.size;++k) {
+      const double y=cell.fractions.data[k];
+      change.species.data[k]=dm*y+m*(face.fractions.data[k]-y);
+    }
+  }
 
   // Derivative with respect to the end pressure, at fixed predictor.
   double weight_p() const noexcept { return centered?.5:1.; }
@@ -152,7 +186,8 @@ struct ProjectionFaces {
   // The spatial pressure filter is independent of the RK diagonal.
   // Its correction to the physical velocity is present at stage zero too.
   // Use the same centre line integral in each direction on a skew mesh.
-  bool physical(const Panel& f,Real3 n,double area,double t,ProjectionFlux& out) const noexcept {
+  bool physical(const Panel& f,Real3 n,double area,double t,ProjectionFlux& out,
+                GasFlux* correction) const noexcept {
     const auto& b=s.mesh.grid;
     const auto& l=s.face[f.p];
     const auto& r=s.face[f.q];
@@ -165,34 +200,42 @@ struct ProjectionFaces {
     out.normal_velocity=un;
     auto& conv=s.work.convection;
     GasTraces pair{};
-    if(conv.width) {
+    const bool reconstruct=conv.width && (!imex || correction);
+    if(reconstruct) {
       pair=conv.pair(gas,b,f,s.face.data());
       conv.record(b.site[f.q]==Site::partition,pair);
     }
-    const auto& q=conv.width?(un>=0.?pair.left:pair.right):(un>=0.?l:r);
+    const auto& cell=un>=0.?l:r;
+    const auto& q=reconstruct?(un>=0.?pair.left:pair.right):cell;
     out.pressure=trace(f,t);
 
     // Local compact approximation to a wide acoustic Schur complement.
     // Long waves act through velocity, short waves through the filter.
     // It never contributes a second correction to the physical flow.
     const double mobility=compact_mobility(tau*m.geometric,.5*area/sound)/m.density;
-    out.response=projection::mass_response({area*un,0.,0.,mobility},q.density,q.sound_speed);
+    const auto& implicit=imex?cell:q;
+    out.response=projection::mass_response({area*un,0.,0.,mobility},
+                                           implicit.density,implicit.sound_speed);
     if(reduced) return wave(f,n,area,conv.width?pair:GasTraces{l,r},un,q,out);
     out.carry(n,q.density*un,q.velocity,
               PressureFace{out.pressure}.enthalpy(q.energy_density/q.density,q.density),q.fractions);
+    if(imex) out.implicit_mass=cell.density*un;
+    if(correction) correct(*correction,out,cell,q);
     double fastest=std::max(l.sound_speed,r.sound_speed);
-    if(conv.width) fastest=std::max({fastest,pair.left.sound_speed,pair.right.sound_speed});
+    if(reconstruct) fastest=std::max({fastest,pair.left.sound_speed,pair.right.sound_speed});
     out.speed=std::abs(un)+fastest;
     return out.pressure>0.;
   }
 
-  bool interior(const Panel& f,Real3 n,double area,ProjectionFlux& out) const noexcept {
+  bool interior(const Panel& f,Real3 n,double area,ProjectionFlux& out,
+                GasFlux* correction=nullptr) const noexcept {
+    if(!prepare(out,correction)) return false;
     const auto& b=s.mesh.grid;
     const double t=weight(b,f);
     const auto& l=s.face[f.p];
     const auto& r=s.face[f.q];
     if(!(t>=0. && t<=1.)) return false;
-    if(coupled) return physical(f,n,area,t,out);
+    if(coupled) return physical(f,n,area,t,out,correction);
     const double rho=(1.-t)*l.density+t*r.density;
     const double forecast=(1.-t)*dot(velocity[f.p].free,n)+t*dot(velocity[f.q].free,n);
     const double un=forecast-tau*normal(f)/(area*rho);
@@ -230,7 +273,17 @@ struct ProjectionFaces {
     return out.pressure>0.;
   }
 
-  bool exterior(const Panel& f,Real3 n,double area,ProjectionFlux& out) const noexcept {
+  bool exterior(const Panel& f,Real3 n,double area,ProjectionFlux& out,
+                GasFlux* correction=nullptr) const noexcept {
+    if(!prepare(out,correction) || !boundary_flux(f,n,area,out)) return false;
+    // Keep the entire physical opening (including backflow) or wall implicit.
+    if(imex) out.implicit_mass=out.gas.mass;
+    if(correction)
+      for(std::size_t k=0;k<correction->species.size;++k) correction->species.data[k]=0.;
+    return true;
+  }
+
+  bool boundary_flux(const Panel& f,Real3 n,double area,ProjectionFlux& out) const noexcept {
     const auto& q=s.face[f.p];
     const int z=s.ports.zone(f.p,f.side);
     out.speed=q.sound_speed+std::abs(dot(q.velocity,n));

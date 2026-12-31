@@ -70,6 +70,16 @@ target_include_directories(discrete_projection_test PRIVATE "${CMAKE_CURRENT_SOU
 target_link_libraries(discrete_projection_test PRIVATE hundun_solver)
 add_test(NAME discrete_projection COMMAND discrete_projection_test)
 
+add_executable(flow_block_flux_test unit/flow_block_flux_test.cpp)
+target_include_directories(flow_block_flux_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(flow_block_flux_test PRIVATE hundun_solver)
+add_test(NAME flow_block_flux COMMAND flow_block_flux_test)
+
+add_executable(flow_block_ark_test unit/flow_block_ark_test.cpp)
+target_include_directories(flow_block_ark_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(flow_block_ark_test PRIVATE hundun_solver)
+add_test(NAME flow_block_ark COMMAND flow_block_ark_test)
+
 add_executable(chem_schedule_test unit/chem_schedule_test.cpp)
 target_include_directories(chem_schedule_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_compile_features(chem_schedule_test PRIVATE cxx_std_17)
