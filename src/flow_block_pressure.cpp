@@ -74,6 +74,8 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
   const bool split=a.input.pressure_window().imex;
   const bool pair_rhs=split && dt>0. && !replaying && s.projected.guard==0.;
   if(excess) std::fill_n(excess,s.rates.size(),0.);
+  const bool budget=excess && level_id==1 && s.work.convection.width && !y.empty();
+  if(budget) std::fill(second.begin(),second.end(),0.);
   guard=0.;
   if(refresh) std::fill(deferred.begin(),deferred.end(),0.);
   if(inner) for(std::size_t i=0;i<s.wet.size();++i) {
@@ -265,6 +267,18 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
     auto* rates=s.rates.data()+w*i;
     for(std::size_t k=0;k<w;++k) rates[k]-=sign*r[k];
     if(excess) for(std::size_t k=0;k<w;++k) excess[i*w+k]-=sign*r[extra+k];
+    if(budget) {
+      // Outgoing antidiffusive rates in kg/s. Reuse the exact integrated
+      // packet on both sides, including the remote side of a partition.
+      auto* debit=second.data()+i*w;
+      double balance=r[extra];
+      for(std::size_t k=5;k<w;++k) {
+        const double x=r[extra+k];
+        debit[k]+=std::max(0.,sign*x);
+        balance-=x;
+      }
+      debit[4]+=std::max(0.,sign*balance);
+    }
     metric::add_pressure(rows[i],side,sign,{r[w],r[w+1]});
     if(!pair_rhs) {
       load[i].x+=sign*r[w+2];
@@ -390,6 +404,14 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
     // A DIRK stage transports the actual trial, including the pressure
     // impulse. Also require convergence of all material flux donors.
     if(coupled) {
+      // Preserve the physical predictor until the stage-one face budget.
+      // Entries 4 and above hold outgoing excesses, not a second rate yet.
+      if(split && index==1 && !rebuild) {
+        const auto mid=velocity[j].mid;
+        second[w*i+1]=mid.x;
+        second[w*i+2]=mid.y;
+        second[w*i+3]=mid.z;
+      }
       const auto m=trial.momentum_density;
       const Real3 u{m.x/trial.density,m.y/trial.density,m.z/trial.density};
       const auto dv=std::max(length(metric::difference(start.velocity,u)),

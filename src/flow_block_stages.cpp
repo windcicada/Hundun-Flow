@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_pressure_detail.hpp"
 #include "flow_block_ark_detail.hpp"
+#include "flow_block_budget_detail.hpp"
 #include "pdf_blocks_detail.hpp"
 #include "discrete_acoustic_detail.hpp"
 #include "io_output_detail.hpp"
@@ -211,6 +212,12 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     if(a.trace && split && level && columns)
       std::fprintf(stdout,"GAS inlet_linearization stage=%u rank=%d pairs=%zu\n",
                    level,a.rank,columns);
+    if(split && level==1) {
+      const double start=a.trace?MPI_Wtime():0.;
+      const auto status=block_ark::bound_excess(*this,a,from,dt);
+      if(a.trace) s.cost.full+=MPI_Wtime()-start;
+      if(!status) return status;
+    }
     // Keep gross in/out and material transfer separate on a sign change.
     faces[0]+=wave_faces;
     faces[1]+=blended_faces;
