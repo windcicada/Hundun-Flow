@@ -201,6 +201,12 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     }
     initial[ns]=1.-sum;
     evaluations=0;
+    // Charge the interval once, including failed RHS calls and solver exceptions.
+    struct RateCount {
+      std::uint64_t& total;
+      const std::uint64_t& calls;
+      ~RateCount() { total+=calls; }
+    } charge{stats.evaluations,evaluations};
     first_rate=false;
     const double kinetic=point::kinetic_energy(sample.primitive.velocity);
     PasrGas material{};
@@ -221,7 +227,6 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
           ++stats.active;
           ++stats.stationary;
         }
-        stats.evaluations+=evaluations;
         return true;
       }
       // Sample the current half-step before CVODE reuses the source buffer.
@@ -258,20 +263,25 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     };
     const double* candidate=bounded();
     if(!candidate && fresh && std::isfinite(total)) {
-      // A depleted component can overshoot even if the mass sum closes.
-      // Tighten the local solve only. Keep the original endpoint checks.
-      const bool depleted=negative>chemistry::detail::roundoff_budget(controls.absolute);
-      if(depleted || std::abs(total-1.)>tol) {
+      // A tighter mass solve can expose a depleted component. Check its
+      // new endpoint before deciding whether to restart from the same Y.
+      const double budget=chemistry::detail::roundoff_budget(controls.absolute);
+      if(negative>budget || std::abs(total-1.)>tol) {
         ++stats.refined;
-        auto& retry=depleted ? depletion : accurate;
-        if(!retry) retry=make_solver(depleted ? .01 : .1,depleted ? .001 : .1);
-        // Rebuild the initial RHS and temperature from the untouched Y.
-        if(!rates(initial.data(),source.data())) return false;
-        advance(*retry,depleted ? depletion_ready : accurate_ready,dt);
-        candidate=bounded();
+        if(negative<=budget) {
+          if(!accurate) accurate=make_solver(.1,.1);
+          if(!rates(initial.data(),source.data())) return false;
+          advance(*accurate,accurate_ready,dt);
+          candidate=bounded();
+        }
+        if(!candidate && std::isfinite(total) && negative>budget) {
+          if(!depletion) depletion=make_solver(.01,.001);
+          if(!rates(initial.data(),source.data())) return false;
+          advance(*depletion,depletion_ready,dt);
+          candidate=bounded();
+        }
       }
     }
-    stats.evaluations+=evaluations;
     if(!candidate || !recover(candidate)) return false;
     stats.mass_error=std::max(stats.mass_error,std::abs(total-1.));
     stats.roundoff=std::max(stats.roundoff,negative);
