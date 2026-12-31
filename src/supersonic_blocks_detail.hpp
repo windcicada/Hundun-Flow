@@ -82,7 +82,20 @@ struct BlockRates {
   }
 };
 
+// Local work for all attempts at one step. Report after the advance
+// clock stops. A collective wait is included in the elapsed half-step.
+struct BlockCost {
+  struct Half {
+    double local{},sync{};
+    std::uint64_t active{},below{},calls{},equal{},hits{};
+  };
+  Half chemistry[2]{};
+  double prepare{},full{},inner{},trial{},linear{};
+  std::uint64_t hits{};
+};
+
 struct BlockRun {
+  BlockCost cost{};
   BlockRates projected{};
   metric::Mesh mesh;
   metric::Selection ports;

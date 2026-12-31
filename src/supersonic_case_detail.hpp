@@ -235,6 +235,7 @@ Status save_probes(const GasRun&,const std::filesystem::path&,ApplicationRunRepo
 Status read_gas_case(const std::filesystem::path& root, GasCase& input);
 Status initialize_blocks(GasRun&,const ApplicationRunOptions&,ApplicationRunReport&);
 Status advance_blocks(GasRun&,double ceiling,std::uint64_t next_step);
+Status trace_blocks(const GasRun&,std::uint64_t step,std::uint64_t elapsed_ns);
 Status write_block_fields(const GasRun&,const ApplicationRunOptions&,ApplicationRunReport&,
                           const std::vector<std::string>&,const std::vector<double>&);
 Status initialize_gas(GasRun& run,const std::filesystem::path* field=nullptr);

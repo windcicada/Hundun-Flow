@@ -289,6 +289,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     if(!(cap>0. && t+cap>t) || report.accepted_steps==UINT64_MAX) return kControl;
     report.failure_phase=ApplicationFailurePhase::advance;
     timer.phase(2);
+    const auto previous_advance=report.local_phase_nanoseconds[2];
     c.control.time_s=t;
     GasStepLimit limit;
     const bool observe=trace && !run.hierarchy && !run.blocks && !c.control.acoustic;
@@ -306,6 +307,15 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     const auto& step=run.step;
     if(!(t+step.dt>t)) return {StatusCode::numerical_failure,863U};
     timer.phase(3);
+#if !defined(HUNDUN_AMREX_RUNNER)
+    if(trace && run.blocks) {
+      const auto elapsed=report.local_phase_nanoseconds[2]-previous_advance;
+      const auto logged=trace_blocks(run,report.accepted_steps+1,elapsed);
+      if(!logged) return logged;
+    }
+#else
+    (void)previous_advance;
+#endif
     account(run.ledger,step);
     const bool at_end=options.end_time>0. && step.dt==options.end_time-t;
     stamp={report.accepted_steps+1,at_end?options.end_time:t+step.dt,true};

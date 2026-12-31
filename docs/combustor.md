@@ -934,6 +934,8 @@ python3 -B tools/combustor_faces.py chamber step.vtp --run chamber-out --step 1 
 
 提供六个外侧面的 `boundaries`。分区入口可在 `inlet` 或 `no_slip` 背景上使用 `zones.cell_field`、`zones.states` 和 `layout="rows"`。标签 0 沿用背景条件。内部孔口使用 `internal_inlets.face_field`，在湿格指向固格的六个分量上按 −x、+x、−y、+y、−z、+z 标记，`states` 按区给出质量流率。同一区的供给量在所有分区的有效面上分配一次。源面标签、有效面积和块切分见 `source_blocks.json` 的 `partition`。可配合 `initial_profile` 新建热区，按同一布局使用原生检查点恢复。逐块 `initial_field.cell_data` 仍由 `mesh.blocks_file` 提供。
 
+在共点块上使用 `--trace-stages` 时，`GAS block_work` 按步和进程输出。对每个接受步取各进程 `advance_ns` 的最大值，再按步求和。包括失败尝试的耗时。汇总本身、写场和存档不在推进时间内。`chem0_s`、`chem1_s` 为前、后半步在本进程内的反应处理，`sync0_s`、`sync1_s` 为其后的状态同步。每段另列活跃、低温、右端函数调用、同一单元等态场复用、区间缓存命中。GKC 的 `prepare_s`、`full_s`、`inner_s`、`trial_s`、`linear_s` 分别统计级内准备、全量装配、预测装配、守恒试算、压力校正。各项用于定位，不能将不同进程的峰值相加。分层预测若未通过物性反演，会在全体进程回到同一有效状态并重装完整通量。此操作计入原上限，次数见 `rebuilds`。
+
 ## 建例时检查库存和开口
 
 含开口或喷雾的输入准备完成后打印 `INPUT_ESTIMATE`。两端用同一气相机理和网格。查看 `material.json` 的 `startup`、`boundaries` 与 `inlet_patches`，可在开始时间循环前核对下列量。

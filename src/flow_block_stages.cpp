@@ -98,6 +98,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     const bool nested=a.input.blocks->nested;
     auto evaluate=[&]() -> PressureTrial {
       const bool inner=nested && level && refresh.predict(step,step.pressure_updates-updates);
+      const double started=a.trace?MPI_Wtime():0.;
       if(rebuild) {
         // s.stage may be incomplete. The donor traces and corrected
         // velocity still refer to the last valid nonlinear iterate.
@@ -120,10 +121,17 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
         }
         init=false;
       }
+      const double assembled=a.trace?MPI_Wtime():0.;
       if(!assemble(a,h,corrected,inner)) return reject;
+      const double evaluated=a.trace?MPI_Wtime():0.;
+      if(a.trace) {
+        s.cost.prepare+=assembled-started;
+        (inner?s.cost.inner:s.cost.full)+=evaluated-assembled;
+      }
       corrected=false;
       fresh=level==0;
       const auto status=trial(a,known.cells.data(),h,dt,level,inner?&rebuild:nullptr);
+      if(a.trace) s.cost.trial+=MPI_Wtime()-evaluated;
       if(rebuild) {
         ++rebuilds;
         refresh.available=0;
@@ -132,7 +140,10 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     };
     const auto result=level?pressure_sweeps(step,reject,evaluate,[&]{
       corrected=a.input.pressure_window().staged_waves();
-      return correct(a);
+      const auto begin=a.trace?MPI_Wtime():0.;
+      const auto result=correct(a);
+      if(a.trace) s.cost.linear+=MPI_Wtime()-begin;
+      return result;
     }):evaluate().status;
     if(a.trace && !a.rank && nested)
       std::fprintf(stdout,"GAS pressure_coupling stage=%u full=%u inner=%u accepted=%d rebuilds=%u\n",

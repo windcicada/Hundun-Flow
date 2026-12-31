@@ -182,10 +182,9 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
   return report.peak_cfl<=1.?Status{}:kReject;
 }
 
-Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt) {
+Status local_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt) {
   const auto& c=a.input;
-  if(a.blocks->pdf)
-    return output_collective_status(a.comm,a.blocks->pdf->react(a,from,into,dt));
+  if(a.blocks->pdf) return a.blocks->pdf->react(a,from,into,dt);
   Span<const double> eddy{};
   if(c.reaction.pasr() && c.grid.transport->les()) {
     auto& s=*a.blocks;
@@ -197,7 +196,29 @@ Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt) {
   const auto result=c.grid.reaction->integrate(c.gas,c.grid,from,into.cells.data(),
                                              a.states.size(),dt,a.step,
                                              {a.volumes.data(),a.volumes.size()},eddy);
-  return output_collective_status(a.comm,result);
+  if(a.trace && result) a.blocks->cost.hits+=c.grid.reaction->reused_intervals();
+  return result;
+}
+
+Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,unsigned half) {
+  if(!a.trace) return output_collective_status(a.comm,local_reaction(a,from,into,dt));
+  const auto begin=MPI_Wtime();
+  auto& cost=a.blocks->cost;
+  const auto before=a.step.reaction;
+  const auto hits=cost.hits;
+  const auto local=local_reaction(a,from,into,dt);
+  const auto ready=MPI_Wtime();
+  const auto status=output_collective_status(a.comm,local);
+  auto& sample=cost.chemistry[half];
+  sample.local+=ready-begin;
+  sample.sync+=MPI_Wtime()-ready;
+  const auto& after=a.step.reaction;
+  sample.active+=after.active-before.active;
+  sample.below+=after.low-before.low;
+  sample.calls+=after.evaluations-before.evaluations;
+  sample.equal+=after.reused-before.reused;
+  sample.hits+=cost.hits-hits;
+  return status;
 }
 
 // Until the collective last recovery succeeds, states and densities still
@@ -225,7 +246,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
   if(s.pdf) s.pdf->reset(a);
   const auto* base=a.states.data();
   if(c.grid.reaction) {
-    auto status=react(a,base,s.split,.5*dt);
+    auto status=react(a,base,s.split,.5*dt,0);
     if(!status) {
       if(status.code==StatusCode::rejected_step) ++r.rejected_first;
       return status;
@@ -280,7 +301,7 @@ Status attempt(GasRun& a,double dt,double estimate) {
   }
   auto* final=&s.stage;
   if(c.grid.reaction) {
-    auto status=react(a,current,s.split,.5*dt);
+    auto status=react(a,current,s.split,.5*dt,1);
     if(!status) {
       if(status.code==StatusCode::rejected_step) ++r.rejected_second;
       return status;
@@ -361,8 +382,44 @@ Status attempt(GasRun& a,double dt,double estimate) {
 }
 }  // namespace
 
+Status trace_blocks(const GasRun& a,std::uint64_t step,std::uint64_t elapsed_ns) {
+  const auto& cost=a.blocks->cost;
+  std::array<double,21> row{double(elapsed_ns),double(a.states.size()),cost.prepare,
+                             cost.full,cost.inner,cost.trial,cost.linear};
+  for(unsigned i=0;i<2;++i) {
+    const auto& v=cost.chemistry[i];
+    const double metrics[]{v.local,v.sync,double(v.active),double(v.below),
+                             double(v.calls),double(v.equal),double(v.hits)};
+    std::copy_n(metrics,7,row.data()+7+7*i);
+  }
+  std::vector<double> all;
+  const auto status=output_collective_stage(a.comm,[&]() -> Status {
+    if(!a.rank) all.resize(row.size()*a.size);
+    return {};
+  });
+  if(!status) return status;
+  const int width=int(row.size());
+  if(MPI_Gather(row.data(),width,MPI_DOUBLE,all.data(),width,MPI_DOUBLE,0,a.comm)!=MPI_SUCCESS)
+    return kMpi;
+  if(!a.rank) for(int r=0;r<a.size;++r) {
+    const auto* p=all.data()+r*width;
+    std::fprintf(stdout,"GAS block_work step=%llu rank=%d advance_ns=%.0f wet=%.0f "
+                 "prepare_s=%.9g full_s=%.9g inner_s=%.9g trial_s=%.9g linear_s=%.9g",
+                 static_cast<unsigned long long>(step),r,p[0],p[1],p[2],p[3],p[4],p[5],p[6]);
+    for(unsigned i=0;i<2;++i) {
+      const auto* v=p+7+7*i;
+      std::fprintf(stdout," chem%u_s=%.9g sync%u_s=%.9g active%u=%.0f below%u=%.0f "
+                   "rhs%u=%.0f equal%u=%.0f hits%u=%.0f",
+                   i,v[0],i,v[1],i,v[2],i,v[3],i,v[4],i,v[5],i,v[6]);
+    }
+    std::fputc('\n',stdout);
+  }
+  return {};
+}
+
 Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   a.step={};
+  if(a.trace) a.blocks->cost={};
   auto* pdf=a.blocks->pdf.get();
   if(pdf && !pdf->work.draw(a.input.block_pdf,a.comm,a.rank,next_step)) return kMpi;
   BlockRates rate;

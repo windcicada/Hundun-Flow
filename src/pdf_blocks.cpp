@@ -82,6 +82,7 @@ Status BlockSamples::react(GasRun& a,const GasConserved* from,GasBuffer& dst,dou
     const auto result=c.grid.reaction->integrate(c.gas,grid,data,data,m*n,dt,a.step,
                                                   {volume.data(),m*n},{},n);
     if(!result) return result;
+    if(a.trace) a.blocks->cost.hits+=c.grid.reaction->reused_intervals();
     for(std::size_t t=0;t<m;++t) {
       const auto i=j+t;
       auto& cell=dst.cells[i];
