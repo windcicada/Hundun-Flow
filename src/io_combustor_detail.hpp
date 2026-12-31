@@ -202,6 +202,7 @@ struct BlockInput {
   PressureTime time{};
   bool hybrid{};
   bool nested{};
+  bool local_opening_step{};
   PressureTolerances tolerances{};
   double frequency_hz{};
   std::optional<BlockSeed> seed;

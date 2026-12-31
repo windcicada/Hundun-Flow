@@ -320,7 +320,8 @@ bool read_physical(const GasCase& c,PhysicalManifest& out) {
 
 bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","reconstruction","time_integrator","pressure_flux",
-                       "pressure_coupling","pressure_tolerances","resolve_frequency_hz","transport","turbulence",
+                       "pressure_coupling","pressure_tolerances","local_opening_step","resolve_frequency_hz",
+                       "transport","turbulence",
                        "chemistry","blocks","initial","boundaries","spray","pdf","sampling"}) ||
      !yyjson_obj_get(root,"chemistry") || c.phase.empty() ||
      !(c.control.scheme==GasScheme::pressure_correction ||
@@ -341,6 +342,11 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   if(yyjson_obj_get(root,"pressure_flux")) {
     if(plan->time!=PressureTime::gkc || string_value(root,"pressure_flux")!="hybrid") return false;
     plan->hybrid=true;
+  }
+  if(auto* value=yyjson_obj_get(root,"local_opening_step")) {
+    if(c.control.scheme!=GasScheme::pressure_correction || plan->time!=PressureTime::imex ||
+       plan->hybrid || !yyjson_is_bool(value)) return false;
+    plan->local_opening_step=yyjson_get_bool(value);
   }
   if(yyjson_obj_get(root,"pressure_coupling")) {
     if(string_value(root,"pressure_coupling")!="nested" || !staged(plan->time) ||

@@ -97,6 +97,7 @@ void write_common(const Setup& s,const Path& staging) {
           <<R"(,"linear_absolute_tolerance":)"<<t.absolute
           <<R"(,"linear_policy":)"<<quote(t.policy());
     }
+    if(s.blocks->local_opening_step) meta<<R"(,"local_opening_step":true)";
     if(s.blocks->frequency_hz>0.)
       meta<<R"(,"resolve_frequency_hz":)"<<s.blocks->frequency_hz;
     meta<<'}';

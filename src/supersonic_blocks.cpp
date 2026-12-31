@@ -11,6 +11,7 @@
 #include "supersonic_stage_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
 #include "flow_block_pressure_detail.hpp"
+#include "flow_block_guard_detail.hpp"
 #include "discrete_acoustic_detail.hpp"
 #include "supersonic_source_detail.hpp"
 
@@ -173,7 +174,7 @@ namespace {
 // Probe actual compact normal speeds without accumulating flux, material
 // history or a pressure impulse. The end states do not in general equal a
 // DIRK level. Evaluate one trace per shared face even on a skew interface.
-Status imex_faces(GasRun& a,BlockRates& rate) {
+Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto& join=s.mesh.join;
@@ -211,14 +212,18 @@ Status imex_faces(GasRun& a,BlockRates& rate) {
       const double forecast=(1.-t)*metric::dot(l.velocity,n)+t*metric::dot(r.velocity,n);
       un=forecast-.5*m.jump/(m.density*sound);
       const double pf=model.trace(f,t);
-      rate.guard=std::max(rate.guard,imex::interior(l,r,n,v.p[f.p],v.p[f.q],pf,un));
+      const auto bulk=imex::interior(l,r,n,v.p[f.p],v.p[f.q],pf,un);
+      rate.guard=std::max(rate.guard,bulk);
+      if(local && bulk!=0.) local->peak[OpeningStep::bulk]=1.;
       double c=std::max(l.sound_speed,r.sound_speed);
       auto& conv=s.work.convection;
       if(conv.width) {
         const auto pair=conv.pair(gas,b,f,s.face.data());
         const auto& hi=pair.left;
         const auto& hj=pair.right;
-        rate.guard=std::max(rate.guard,imex::interior(hi,hj,n,hi.pressure_pa,hj.pressure_pa,pf,un));
+        const auto trace=imex::interior(hi,hj,n,hi.pressure_pa,hj.pressure_pa,pf,un);
+        rate.guard=std::max(rate.guard,trace);
+        if(local && trace!=0.) local->peak[OpeningStep::trace]=1.;
         c=std::max({c,hi.sound_speed,hj.sound_speed});
       }
       wave=std::abs(un)+c;
@@ -230,7 +235,10 @@ Status imex_faces(GasRun& a,BlockRates& rate) {
       wave=out.speed;
       const auto z=s.ports.zone(f.p,f.side);
       const auto port=z>=0?s.ports.condition(zones,f.p,f.side):GasPort{};
-      rate.guard=std::max(rate.guard,imex::boundary(l,n,z>=0?&port:nullptr,v.p[f.p],out.pressure,un));
+      const auto edge=imex::boundary(l,n,z>=0?&port:nullptr,v.p[f.p],out.pressure,un);
+      rate.guard=std::max(rate.guard,edge);
+      if(local) local->face(f.p,n,l,z>=0?&port:nullptr,
+                            z>=0?zones[z].response:OutletResponse::native,out,edge,gas);
     }
     result[0]=size*wave;
     result[1]=size*std::abs(un);
@@ -247,14 +255,15 @@ Status imex_faces(GasRun& a,BlockRates& rate) {
 
 // Preserve the cell estimate in every method. IMEX additionally checks
 // compact speeds at the initial, transported and post-source endpoints.
-Status initial_rate(GasRun& a,BlockRates& estimate) {
+Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local=nullptr) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto* tr=a.input.grid.transport;
   const bool probe=a.input.pressure_window().imex;
   if(probe) {
-    const auto status=imex_faces(a,estimate);
+    const auto status=imex_faces(a,estimate,local);
     if(!status) return status;
+    if(local) local->exchange(a.comm,b,s.mesh.join,s.projection->work);
   } else if(tr && tr->les() && !reconstruct_blocks(a)) return kInvalid;
   Status ok;
   for(std::size_t i=0;i<s.wet.size();++i) {
@@ -264,7 +273,9 @@ Status initial_rate(GasRun& a,BlockRates& estimate) {
     if(probe) {
       wave=s.signals[i];
       flow=s.projection->advective[i];
-      estimate.guard=std::max(estimate.guard,imex::change(s.step_pressure[i],face.pressure_pa));
+      const auto jump=imex::change(s.step_pressure[i],face.pressure_pa);
+      estimate.guard=std::max(estimate.guard,jump);
+      if(local && jump!=0.) local->peak[OpeningStep::jump]=1.;
     }
     for(int side=0;side<6;++side) {
       metric::Face f;
@@ -282,6 +293,7 @@ Status initial_rate(GasRun& a,BlockRates& estimate) {
       break;
     }
     estimate.observe(full,transport,diffusion);
+    if(local) local->observe(b,p,full+diffusion);
   }
   return output_collective_status(a.comm,ok);
 }
@@ -680,30 +692,36 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   if(!status) return status;
   const auto& control=a.input.control;
   const auto window=a.input.pressure_window();
+  OpeningStep opening;
+  auto* local=a.input.blocks->local_opening_step?&opening:nullptr;
+  if(local && !window.imex) return kInvalid;
   if(window.imex) {
     if(window.hybrid || !a.blocks->projection) return kInvalid;
     status=output_collective_stage(a.comm,[&]() -> Status {
       auto& s=*a.blocks;
       s.step_pressure.resize(s.wet.size());
+      if(local) local->opening.resize(s.face.size());
       for(std::size_t i=0;i<s.wet.size();++i) s.step_pressure[i]=s.face[s.wet[i]].pressure_pa;
       return {};
     });
     if(!status) return status;
   }
-  status=initial_rate(a,rate);
+  status=initial_rate(a,rate,local);
   if(!status) return status;
   const bool resolved=window.staged_waves();
-  double peak[]{rate.full,rate.transport,rate.wave,rate.diffusion,rate.guard};
-  const int width=window.imex?5:(a.trace || resolved)?4:1;
+  double peak[5+OpeningStep::count]{rate.full,rate.transport,rate.wave,rate.diffusion,rate.guard};
+  if(local) std::copy_n(local->peak,OpeningStep::count,peak+5);
+  const int width=local?5+OpeningStep::count:window.imex?5:(a.trace || resolved)?4:1;
   if(MPI_Allreduce(MPI_IN_PLACE,peak,width,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS) return kMpi;
   rate={peak[0],peak[1],peak[2],peak[3],peak[4]};
   if(!(rate.full>0.) || !std::isfinite(rate.full) || !std::isfinite(rate.guard)) return kInvalid;
   // A resting inviscid gas may have no finite transport time scale.
   // Never infer an unlimited step from roundoff in the face velocity.
-  if(window.imex && ceiling==std::numeric_limits<double>::max() && !window.frequency_hz &&
-     rate.transport<=std::sqrt(std::numeric_limits<double>::epsilon())*rate.full)
-    rate.guard=std::max(rate.guard,imex::unclassified);
-  const double stage_limit=window.wave_step(control.cfl,rate.full,rate.guard);
+  const bool resting=window.imex && ceiling==std::numeric_limits<double>::max() &&
+      !window.frequency_hz && rate.transport<=std::sqrt(std::numeric_limits<double>::epsilon())*rate.full;
+  if(resting) rate.guard=std::max(rate.guard,imex::unclassified);
+  double stage_limit=window.wave_step(control.cfl,rate.full,rate.guard);
+  if(local) stage_limit=OpeningStep::bound(peak+5,rate,control.cfl,stage_limit,resting,a.trace && !a.rank);
   double dt=window.step(std::min(ceiling,stage_limit),resolved?rate.transport:0.,control.cfl);
   const char* cause=dt==ceiling?"time":dt==window.interval()?"frequency":
                     dt==stage_limit?(window.imex?"strong_wave":resolved?"stage_wave":"wave_diffusion"):"transport";

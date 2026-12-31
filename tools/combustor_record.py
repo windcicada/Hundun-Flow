@@ -69,6 +69,13 @@ def check_blocks(case, meta):
     controls = {"nonlinear_tolerance": 1e-10, "linear_relative_tolerance": 1e-9,
                 "linear_absolute_tolerance": 1e-30, "linear_policy": "fixed"}
     native, pressure = deck.get("pressure_tolerances", {}), meta.get("pressure", {})
+    if "local_opening_step" in deck or "local_opening_step" in pressure:
+        if (deck["solver"] != "pressure" or deck.get("time_integrator") != "imex"
+                or "pressure_flux" in deck or "flux" in pressure):
+            raise ValueError("local_opening_step requires non-hybrid IMEX pressure blocks")
+        local = deck.get("local_opening_step", False)
+        if not isinstance(local, bool) or pressure.get("local_opening_step", False) is not local:
+            raise ValueError("block local_opening_step mismatch")
     if not isinstance(native, dict) or set(native) - controls.keys():
         raise ValueError("invalid block pressure tolerances")
     if ("pressure_tolerances" in deck or any(k in pressure for k in controls)) and (

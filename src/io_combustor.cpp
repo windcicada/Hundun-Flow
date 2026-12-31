@@ -342,6 +342,8 @@ void gas_models(Value root,Setup& s) {
   // Block pressure settings are parsed with the mesh. Only the old
   // Cartesian deck carries a separate transport model under pressure.
   auto* p=s.blocks?nullptr:yyjson_obj_get(root,"pressure");
+  require(!p || !yyjson_obj_get(p,"local_opening_step"),
+          "pressure.local_opening_step requires fixed IMEX pressure blocks");
   require(!p || !pressure_io::specified(p),
           "pressure tolerances require the pressure solver on fixed blocks with time_integrator=imex");
   if(!s.blocks && yyjson_obj_get(root,"amr") && p && yyjson_obj_get(p,"time_integrator")) {

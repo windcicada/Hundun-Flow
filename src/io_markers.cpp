@@ -187,6 +187,11 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
     if(hybrid)
       check(time==PressureTime::gkc && text(choice,"flux")=="hybrid",
             "hybrid pressure flux requires gkc");
+    if(auto* value=yyjson_obj_get(choice,"local_opening_step")) {
+      check(s.block_pressure() && time==PressureTime::imex && !hybrid && yyjson_is_bool(value),
+            "pressure.local_opening_step requires a boolean on fixed IMEX pressure blocks without hybrid flux");
+      s.blocks->local_opening_step=yyjson_get_bool(value);
+    }
     const bool nested=yyjson_obj_get(choice,"coupling")!=nullptr;
     if(nested)
       check(text(choice,"coupling")=="nested" && (frequency>0. || time==PressureTime::imex) && !hybrid &&
