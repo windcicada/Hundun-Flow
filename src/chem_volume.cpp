@@ -106,9 +106,9 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   GasConserved point{};
   GasRecovery sample{};
   std::vector<double> initial,partial,fractions,source,checked;
-  std::unique_ptr<Cantera::Integrator> solver,accurate;
+  std::unique_ptr<Cantera::Integrator> solver,accurate,depletion;
   std::uint64_t evaluations{};
-  bool ready{},accurate_ready{};
+  bool ready{},accurate_ready{},depletion_ready{};
   bool first_rate{};
   double initial_temperature{};
   EndpointTable endpoints;
@@ -116,16 +116,16 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
 
   Reactor(const GasMechanism& m,GasTolerances settings)
       : model(m),controls(settings),initial(m.weights().size()),partial(initial.size()-1),
-        fractions(partial.size()),source(initial.size()),solver(make_solver(1.)) {
+        fractions(partial.size()),source(initial.size()),solver(make_solver(1.,1.)) {
     suppressErrors(true);
     sample.primitive.fractions={fractions.data(),fractions.size()};
   }
 
-  std::unique_ptr<Cantera::Integrator> make_solver(double scale) const {
+  std::unique_ptr<Cantera::Integrator> make_solver(double relative,double absolute) const {
     std::unique_ptr<Cantera::Integrator> cv(Cantera::newIntegrator("CVODE"));
     cv->setMethod(Cantera::BDF_Method);
     cv->setLinearSolverType("DENSE");
-    cv->setTolerances(controls.relative*scale,controls.absolute*scale);
+    cv->setTolerances(controls.relative*relative,controls.absolute*absolute);
     cv->setMaxSteps(controls.steps);
     return cv;
   }
@@ -237,35 +237,42 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     if(fresh) advance(*solver,ready,dt);
     else ++hits;
 
-    auto mass=[&]() {
-      double sum{};
-      for(const double value:source) sum+=value;
-      return sum;
+    double total{},negative{};
+    // Keep the unmodified solver endpoint for exact reuse. Check the same
+    // mass and component budgets after either integration.
+    auto bounded=[&]() -> const double* {
+      total=0.;
+      for(const double value:source) total+=value;
+      if(!std::isfinite(total)) return nullptr;
+      negative=0.;
+      for(const double value:source) negative=std::max(negative,-value);
+      if(std::abs(total-1.)>tol) return nullptr;
+      auto* candidate=&source;
+      if(negative>0. || total>1.) {
+        checked=source;
+        candidate=&checked;
+      }
+      if(!chemistry::detail::bound_chemistry_roundoff(*candidate,controls.absolute))
+        return nullptr;
+      return candidate->data();
     };
-    double total=mass();
-    if(fresh && std::isfinite(total) && std::abs(total-1.)>tol) {
-      // A stiff interval may lose a linear invariant in the implicit
-      // solve. Repeat that site once from the untouched initial state.
-      // Rebuild the initial RHS: source now holds the rejected endpoint.
-      ++stats.refined;
-      if(!accurate) accurate=make_solver(.1);
-      if(!rates(initial.data(),source.data())) return false;
-      advance(*accurate,accurate_ready,dt);
-      total=mass();
+    const double* candidate=bounded();
+    if(!candidate && fresh && std::isfinite(total)) {
+      // A depleted component can overshoot even if the mass sum closes.
+      // Tighten the local solve only. Keep the original endpoint checks.
+      const bool depleted=negative>chemistry::detail::roundoff_budget(controls.absolute);
+      if(depleted || std::abs(total-1.)>tol) {
+        ++stats.refined;
+        auto& retry=depleted ? depletion : accurate;
+        if(!retry) retry=make_solver(depleted ? .01 : .1,depleted ? .001 : .1);
+        // Rebuild the initial RHS and temperature from the untouched Y.
+        if(!rates(initial.data(),source.data())) return false;
+        advance(*retry,depleted ? depletion_ready : accurate_ready,dt);
+        candidate=bounded();
+      }
     }
     stats.evaluations+=evaluations;
-    if(!std::isfinite(total) || std::abs(total-1.)>tol) return false;
-    double negative{};
-    for(const double value:source) negative=std::max(negative,-value);
-    // Check a separate copy only if the roundoff limiter would modify
-    // the endpoint. Reuse the raw answer with the same audits at each site.
-    auto* candidate=&source;
-    if(negative>0. || total>1.) {
-      checked=source;
-      candidate=&checked;
-    }
-    if(!chemistry::detail::bound_chemistry_roundoff(*candidate,controls.absolute) ||
-       !recover(candidate->data())) return false;
+    if(!candidate || !recover(candidate)) return false;
     stats.mass_error=std::max(stats.mass_error,std::abs(total-1.));
     stats.roundoff=std::max(stats.roundoff,negative);
     const auto balanced=[&]() {
@@ -417,7 +424,7 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
     reused_intervals_=reactor_->hits;
     return {};
   } catch(...) {
-    reactor_->ready=reactor_->accurate_ready=false;
+    reactor_->ready=reactor_->accurate_ready=reactor_->depletion_ready=false;
     return kReaction;
   }
 }
