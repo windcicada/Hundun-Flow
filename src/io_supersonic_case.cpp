@@ -320,7 +320,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   }
   if(auto* frequency=yyjson_obj_get(root,"resolve_frequency_hz")) {
     if(!c.control.acoustic && !c.amr.pressure && !(c.control.scheme==GasScheme::pressure_correction &&
-       string_value(root,"time_integrator")=="gkc")) return kCase;
+       (string_value(root,"time_integrator")=="gkc" ||
+        (yyjson_obj_get(root,"blocks") && string_value(root,"time_integrator")=="imex")))) return kCase;
     if(!finite_real(frequency,c.control.resolve_frequency_hz) ||
        !(c.control.resolve_frequency_hz>0.)) return kCase;
   }

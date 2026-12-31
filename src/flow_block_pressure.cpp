@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace hundun::detail {
 namespace {
@@ -22,7 +23,7 @@ Status allocate_projection(GasRun& a) {
     a.blocks->projection=std::make_shared<BlockProjection>(
       a.comm,*a.blocks,a.input.names.size()-1,a.trace || a.input.pressure_window().staged_waves(),
       a.input.blocks->time==PressureTime::midpoint);
-    if(a.input.blocks->time==PressureTime::gkc) {
+    if(staged(a.input.blocks->time)) {
       auto& s=*a.blocks;
       auto& q=*s.projection;
       const auto ns=a.input.names.size()-1;
@@ -30,6 +31,12 @@ Status allocate_projection(GasRun& a) {
       if(a.input.blocks->hybrid) q.reduced.resize(q.p.size());
       q.known.allocate(s.wet.size(),ns);
       q.first.resize(s.wet.size()*(ns+5));
+      if(a.input.blocks->time==PressureTime::imex) {
+        q.reduced.resize(q.p.size());
+        q.second.resize(q.first.size());
+        for(auto& v:q.slow) v.resize(q.first.size());
+        q.implicit.resize(ns+5);
+      }
       if(a.input.blocks->nested) q.deferred.resize(q.first.size());
       q.accepted.resize(a.input.grid.port_count,ns);
       q.ports.resize(a.input.grid.port_count);
@@ -38,7 +45,7 @@ Status allocate_projection(GasRun& a) {
   });
 }
 
-bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
+bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,double* excess) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto& join=s.mesh.join;
@@ -54,7 +61,11 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
   const bool observe=a.trace || a.input.pressure_window().staged_waves();
   const bool refresh=a.input.blocks->nested && !inner;
   const auto offset=w+(observe?8:7);
-  const auto width=offset+(refresh?w-1:0);
+  const auto extra=offset+(refresh?w-1:0);
+  const auto width=extra+(excess?w:0);
+  const bool split=a.input.pressure_window().imex;
+  if(excess) std::fill_n(excess,s.rates.size(),0.);
+  guard=0.;
   if(refresh) std::fill(deferred.begin(),deferred.end(),0.);
   if(inner) for(std::size_t i=0;i<s.wet.size();++i) {
     const auto* slow=deferred.data()+w*i;
@@ -67,7 +78,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
   // Keep the EOS unknown at the end of the step. Project and exchange
   // one pressure level for ALL faces, including the non-orthogonal term.
   const bool centered=a.input.blocks->time==PressureTime::midpoint;
-  const bool coupled=a.input.blocks->time==PressureTime::gkc;
+  const bool coupled=staged(a.input.blocks->time);
   if(centered) for(int j:s.wet) {
     const double start=s.face[j].pressure_pa;
     stage[j]=PressureStage{start}.at(p[j]-start,.5);
@@ -77,7 +88,9 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
   wave_faces=blended_faces=low_faces=shared_waves=tails=0;
   const bool hybrid=a.input.blocks->hybrid;
   const metric::ProjectionFaces model{s,zones,pressure,grad.data(),velocity.data(),
-                                      slopes,{y.data(),y.size()},a.input.gas.thermo(),coupled?dt:.5*dt,hybrid?reduced.data():nullptr,centered,coupled};
+                                      slopes,{y.data(),y.size()},a.input.gas.thermo(),coupled?dt:.5*dt,
+                                      hybrid?reduced.data():nullptr,centered,coupled,
+                                      split,replaying && split?reduced.data():nullptr};
   // The conservative trial already carries the preceding pressure
   // impulse. Predict only its change at this DIRK stage. Retain the
   // previous gradient until the new one is available on the same mesh.
@@ -116,16 +129,29 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
     // Form the viscous increment directly, never by subtracting two
     // nearly equal total fluxes. A shared face has one owner and one
     // message. Only full passes append its slow part to that message.
-    GasFlux slow{};
+    GasFlux slow{},delta{};
+    if(excess) {
+      std::fill(r+extra,r+width,0.);
+      delta.species={r+extra+5,w-5};
+    }
     if(refresh) {
-      std::fill(r+offset,r+width,0.);
+      std::fill(r+offset,r+extra,0.);
       slow.species={r+offset+4,w-5};
     }
     auto& transport=refresh?slow:v;
     double diffusion{};
     const bool interior=b.wet[f.q];
     if(interior) {
-      if(!model.interior(f,n,size,out)) return false;
+      if(!model.interior(f,n,size,out,excess?&delta:nullptr)) return false;
+      if(split) guard=std::max(guard,out.guard);
+      if(excess) {
+        r[extra]=delta.mass;
+        r[extra+1]=delta.momentum.x;
+        r[extra+2]=delta.momentum.y;
+        r[extra+3]=delta.momentum.z;
+        r[extra+4]=delta.energy;
+        for(std::size_t k=extra;k<width;++k) r[k]*=size;
+      }
       const bool remote=b.site[f.q]==metric::Site::partition;
       if(remote) ++shared;
       if(hybrid) {
@@ -145,6 +171,11 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
         out.pressure=metric::dot(v.momentum,n);
         out.speed=std::max(-v.left_speed,v.right_speed);
       } else if(!model.exterior(f,n,size,out)) return false;
+      if(split) {
+        const auto port=z>=0?s.ports.condition(zones,f.p,f.side):GasPort{};
+        guard=std::max(guard,imex::boundary(left,n,z>=0?&port:nullptr,p[f.p],
+                                             out.pressure,out.normal_velocity));
+      }
       if(tr && !inner && z<0 && !s.slopes.wall(s,*tr,f,n,transport,diffusion)) return false;
     }
     if(refresh) {
@@ -157,7 +188,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
       v.momentum.z+=slow.momentum.z;
       v.energy+=slow.energy;
       for(std::size_t k=0;k<w-5;++k) v.species.data[k]+=slow.species.data[k];
-      for(std::size_t k=offset;k<width;++k) r[k]*=size;
+      for(std::size_t k=offset;k<extra;++k) r[k]*=size;
     }
     if(!interior) {
       if(tr && !inner && tr->track_energy) tr->power(size,left,left,n,1,v);
@@ -198,6 +229,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
     const auto i=s.slot[cell];
     auto* rates=s.rates.data()+w*i;
     for(std::size_t k=0;k<w;++k) rates[k]-=sign*r[k];
+    if(excess) for(std::size_t k=0;k<w;++k) excess[i*w+k]-=sign*r[extra+k];
     metric::add_pressure(rows[i],side,sign,{r[w],r[w+1]});
     load[i].x+=sign*r[w+2];
     load[i].y+=sign*r[w+3];
@@ -221,20 +253,25 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner) {
 // an extra post-solve overwrite. The Jacobian is only a preconditioner
 // for the nonlinear EOS and velocity fixed point.
 Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index,
-                              bool* rebuild) {
-  const bool coupled=a.input.blocks->time==PressureTime::gkc;
+                              bool* rebuild,double* excess) {
+  const bool coupled=staged(a.input.blocks->time);
   auto& s=*a.blocks;
   auto& step=a.step;
   auto& d=step.diffusion;
   const auto w=step.boundary_change.size();
   const auto& b=s.mesh.grid;
   const bool resolved=a.input.pressure_window().staged_waves();
-  double peak[9]{};
+  const bool split=a.input.pressure_window().imex;
+  double peak[11]{};
+  peak[9]=guard;
+  int at[3]{-1,-1,-1};
+  const bool locate=coupled && a.trace;
   step.diffusion={};
   for(std::size_t i=0;i<rows.size();++i) {
     const int j=s.wet[i];
     const auto& start=s.face[j];
     const double inv=1./a.volumes[i];
+    if(split) peak[9]=std::max(peak[9],imex::change(s.step_pressure[i],start.pressure_pa));
     const double wave=s.signals[i].rate(a.volumes[i]);
     const double diffusion=s.signals[i].diffusion*inv;
     if(wave+diffusion>d.wave_rate+d.diffusion_rate) {
@@ -252,7 +289,26 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
     }
     auto* rate=s.rates.data()+i*w;
     for(std::size_t k=0;k<w;++k) rate[k]*=inv;
+    if(excess) {
+      auto* slow_rate=excess+i*w;
+      double change{};
+      for(std::size_t k=0;k<w;++k) {
+        slow_rate[k]*=inv;
+        implicit[k]=rate[k]-slow_rate[k];
+        if(a.trace) {
+          const double scale=k==4?std::max(start.pressure_pa,std::abs(start.energy_density)):
+                             k>0 && k<4?start.density*start.sound_speed:start.density;
+          change=std::max(change,std::abs(slow_rate[k])/scale);
+        }
+      }
+      peak[10]=std::max(peak[10],dt*change);
+      rate=implicit.data();
+    }
     if(h==0.) continue;  // first physical trace, no storage equation
+    const auto cell=[&]() {
+      return j%b.stride[1]-1+b.n[0]*((j/b.stride[1])%(b.n[1]+2)-1+b.n[1]*(j/b.stride[2]-1));
+    };
+    const double old_peak[]{peak[0],peak[1],peak[7]};
     auto& trial=s.stage.cells[i];
     update_gas(base[i],base[i],rate,{0.,h,1.,1.},trial);
     GasRecovery q;
@@ -262,17 +318,21 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
         // A new donor may drain a species absent in the lagged
         // diffusion stencil. Rebuild at this iterate on every rank.
         peak[8]=1.;
+        if(locate) at[0]=cell();
         break;
       }
       ++step.failed_cells;
       peak[0]=std::numeric_limits<double>::infinity();
-      if(a.input.blocks->hybrid) {
+      if(locate) at[0]=cell();
+      if(a.input.blocks->hybrid || split) {
         reduced[j]=1;
         failed=true;
         continue;
       }
       break;
     }
+    if(split)
+      peak[9]=std::max(peak[9],imex::change(s.step_pressure[i],q.primitive.pressure_pa));
     const double defect_kg_s=a.volumes[i]*((trial.density-base[i].density)/h-rate[0]);
     peak[3]=std::max(peak[3],std::abs(defect_kg_s));
     const double delta=q.primitive.pressure_pa-p[j];
@@ -303,6 +363,8 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
                                          start.fractions.data[k]));
       // Keep the projected face predictor intact until the global
       // admissibility check. DIRK has no further use for the load here.
+      if(locate) for(int k=0;k<3;++k)
+        if(peak[BlockDefect::component[k]]>old_peak[k]) at[k]=cell();
       if(rebuild) load[i]=u;
       else velocity[j]={u,u};
       continue;
@@ -326,8 +388,8 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
     peak[1]=std::max(peak[1],change/start.sound_speed);
     v={free,mid};
   }
-  const int metrics=rebuild?9:(coupled?8:(a.trace?7:4));
-  if(MPI_Allreduce(MPI_IN_PLACE,peak,metrics,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
+  const int metrics=split?(a.trace?11:10):rebuild?9:(coupled?8:(a.trace?7:4));
+  if(!defect.collect(a.comm,a.size,a.rank,peak,metrics,at,locate))
     return communication;
   if(rebuild) {
     *rebuild=peak[8]!=0.;
@@ -335,6 +397,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
       velocity[s.wet[i]]={load[i],load[i]};
   }
   if(a.trace || resolved) {
+    if(split) s.projected.guard=std::max(s.projected.guard,peak[9]);
     s.projected.full=std::max(s.projected.full,peak[2]/dt);
     s.projected.transport=std::max(s.projected.transport,peak[4]);
     s.projected.wave=std::max(s.projected.wave,peak[5]);
@@ -346,19 +409,25 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   step.continuity_kg_s=peak[3];
   step.peak_cfl=std::max(step.peak_cfl,peak[2]);
   if(resolved) {
-    if(!a.input.pressure_window().wave_ok(step.peak_cfl) ||
+    if(!a.input.pressure_window().wave_ok(step.peak_cfl,s.projected.guard) ||
        !PressureWindow::stable(dt,peak[4])) return reject;
     return {};
   }
   return step.peak_cfl<=1.?Status{}:reject;
 }
 
-Status BlockProjection::correct(GasRun& a) {
+Status BlockProjection::correct(GasRun& a,bool seed) {
   auto& step=a.step;
   auto& s=*a.blocks;
   std::fill(increment.begin(),increment.end(),0.);
   const auto report=matrix.solve(rows,rhs,increment,{1.e-30,pressure_relative,80,4,0});
   step.pressure_iterations+=report.iterations;
+  if(a.trace && !a.rank && staged(a.input.blocks->time))
+    std::fprintf(stdout,"GAS pressure_solve stage=%u kind=%s iterations=%u initial=%.17g "
+                 "residual=%.17g limit=%.17g ok=%d\n",level_id,seed?"seed":"correct",
+                 unsigned(report.iterations),report.initial_true_residual,report.final_true_residual,
+                 report.true_residual_limit,int(bool(report.status) && report.true_residual_criterion_valid &&
+                 report.final_true_residual<=report.true_residual_limit));
   if(!report.status) return report.status.code==StatusCode::mpi_failure?communication:reject;
   if(!report.true_residual_criterion_valid ||
      !(report.final_true_residual<=report.true_residual_limit)) return reject;
@@ -378,7 +447,7 @@ Status project_blocks(GasRun& a,const GasConserved* from,double dt) {
   auto& s=*a.blocks;
   auto& q=*s.projection;
   auto& step=a.step;
-  if(a.input.blocks->time==PressureTime::gkc) return q.stages(a,from,dt);
+  if(staged(a.input.blocks->time)) return q.stages(a,from,dt);
   if(s.pdf) s.pdf->clear_flux();
   for(int j:s.wet) {
     q.p[j]=s.face[j].pressure_pa;

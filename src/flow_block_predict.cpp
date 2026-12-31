@@ -67,7 +67,7 @@ Status BlockProjection::predict(GasRun& a,double h) {
   }
   ok=output_collective_status(a.comm,ok);
   if(!ok) return ok;
-  const auto result=correct(a);
+  const auto result=correct(a,true);
   if(!result) return result;
   const auto& b=s.mesh.grid;
   for(std::size_t i=0;i<s.wet.size();++i) stage[s.wet[i]]=increment[i];

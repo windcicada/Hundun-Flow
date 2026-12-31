@@ -30,11 +30,16 @@ inline const char* outlet_response(OutletResponse value) noexcept {
   return "";
 }
 
-enum class PressureTime { projected, midpoint, gkc };
+enum class PressureTime { projected, midpoint, gkc, imex };
+
+constexpr bool staged(PressureTime time) noexcept {
+  return time==PressureTime::gkc || time==PressureTime::imex;
+}
 
 inline bool pressure_time(std::string_view name,PressureTime& out) noexcept {
   if(name=="midpoint") out=PressureTime::midpoint;
   else if(name=="gkc") out=PressureTime::gkc;
+  else if(name=="imex") out=PressureTime::imex;
   else return false;
   return true;
 }
@@ -43,6 +48,7 @@ inline const char* pressure_time(PressureTime value) noexcept {
   switch(value) {
   case PressureTime::midpoint: return "midpoint";
   case PressureTime::gkc: return "gkc";
+  case PressureTime::imex: return "imex";
   case PressureTime::projected: return "";
   }
   return "";

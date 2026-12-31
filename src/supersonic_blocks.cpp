@@ -10,6 +10,7 @@
 #include "supersonic_recover_detail.hpp"
 #include "supersonic_stage_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
+#include "flow_block_pressure_detail.hpp"
 #include "discrete_acoustic_detail.hpp"
 #include "supersonic_source_detail.hpp"
 
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 namespace hundun::detail {
 namespace {
@@ -99,18 +101,102 @@ bool reconstruct_blocks(GasRun& a,bool transport) {
 }
 
 namespace {
-// Only the step start needs this estimate. Every RK stage checks its
-// actual waves and the properties on the shared physical faces.
+// Probe actual compact normal speeds without accumulating flux, material
+// history or a pressure impulse. The end states do not in general equal a
+// DIRK level. Evaluate one trace per shared face even on a skew interface.
+Status imex_faces(GasRun& a,BlockRates& rate) {
+  auto& s=*a.blocks;
+  const auto& b=s.mesh.grid;
+  const auto& join=s.mesh.join;
+  auto& v=*s.projection;
+  const auto& gas=a.input.gas.thermo();
+  const auto& zones=a.input.blocks->zones;
+  const auto* tr=a.input.grid.transport;
+  if(!reconstruct_blocks(a,tr && tr->les())) return kInvalid;
+  for(int p:s.wet) {
+    v.p[p]=s.face[p].pressure_pa;
+    v.velocity[p]={s.face[p].velocity,s.face[p].velocity};
+  }
+  const metric::ProjectionFaces model{s,zones,v.p.data(),v.grad.data(),v.velocity.data(),
+      v.slopes,{v.y.data(),v.y.size()},gas,0.,nullptr,false,true};
+  if(!metric::gradients(a.comm,b,join,v.work,v.p.data(),v.grad.data(),
+                         [&](const metric::Panel& f){return model.boundary(f);},&v.axes))
+    return kInvalid;
+  std::fill(v.advective.begin(),v.advective.end(),metric::Signal{});
+  std::fill(s.signals.begin(),s.signals.end(),metric::Signal{});
+  auto face=[&](const metric::Panel& f,double* result) {
+    const auto area=f.face.area;
+    const double size=std::sqrt(metric::dot(area,area));
+    const Real3 n{area.x/size,area.y/size,area.z/size};
+    const auto& l=s.face[f.p];
+    double un{},wave{};
+    if(b.wet[f.q]) {
+      const auto& r=s.face[f.q];
+      const double t=metric::weight(b,f);
+      if(!(t>=0. && t<=1.)) return false;
+      // Same velocity as ProjectionFaces::physical, independent of h.
+      const auto d=metric::difference(b.centre[f.q],b.centre[f.p]);
+      const auto m=projection::metric({area,d,t},{l.density,v.grad[f.p]},
+                                      {r.density,v.grad[f.q]},v.p[f.q]-v.p[f.p],0.);
+      const double sound=(1.-t)*l.sound_speed+t*r.sound_speed;
+      const double forecast=(1.-t)*metric::dot(l.velocity,n)+t*metric::dot(r.velocity,n);
+      un=forecast-.5*m.jump/(m.density*sound);
+      const double pf=model.trace(f,t);
+      rate.guard=std::max(rate.guard,imex::interior(l,r,n,v.p[f.p],v.p[f.q],pf,un));
+      double c=std::max(l.sound_speed,r.sound_speed);
+      auto& conv=s.work.convection;
+      if(conv.width) {
+        const auto pair=conv.pair(gas,b,f,s.face.data());
+        const auto& hi=pair.left;
+        const auto& hj=pair.right;
+        rate.guard=std::max(rate.guard,imex::interior(hi,hj,n,hi.pressure_pa,hj.pressure_pa,pf,un));
+        c=std::max({c,hi.sound_speed,hj.sound_speed});
+      }
+      wave=std::abs(un)+c;
+    } else {
+      metric::ProjectionFlux out{};
+      out.gas.species={v.y.data(),v.y.size()};
+      if(!model.exterior(f,n,size,out)) return false;
+      un=out.normal_velocity;
+      wave=out.speed;
+      const auto z=s.ports.zone(f.p,f.side);
+      const auto port=z>=0?s.ports.condition(zones,f.p,f.side):GasPort{};
+      rate.guard=std::max(rate.guard,imex::boundary(l,n,z>=0?&port:nullptr,v.p[f.p],out.pressure,un));
+    }
+    result[0]=size*wave;
+    result[1]=size*std::abs(un);
+    return result[0]>0. && std::isfinite(result[0]) && std::isfinite(result[1]);
+  };
+  auto add=[&](int cell,int side,double,const double* result) {
+    const auto i=s.slot[cell];
+    s.signals[i].add(side,result[0]);
+    v.advective[i].add(side,result[1]);
+  };
+  if(!metric::sweep(a.comm,b,join,2,v.work,face,add)) return kInvalid;
+  return {};
+}
+
+// Preserve the cell estimate in every method. IMEX additionally checks
+// compact speeds at the initial, transported and post-source endpoints.
 Status initial_rate(GasRun& a,BlockRates& estimate) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto* tr=a.input.grid.transport;
-  if(tr && tr->les() && !reconstruct_blocks(a)) return kInvalid;
+  const bool probe=a.input.pressure_window().imex;
+  if(probe) {
+    const auto status=imex_faces(a,estimate);
+    if(!status) return status;
+  } else if(tr && tr->les() && !reconstruct_blocks(a)) return kInvalid;
   Status ok;
   for(std::size_t i=0;i<s.wet.size();++i) {
     const auto p=s.wet[i];
     const auto& face=s.face[p];
     metric::Signal wave,flow;
+    if(probe) {
+      wave=s.signals[i];
+      flow=s.projection->advective[i];
+      estimate.guard=std::max(estimate.guard,imex::change(s.step_pressure[i],face.pressure_pa));
+    }
     for(int side=0;side<6;++side) {
       metric::Face f;
       if(!b.face(p,side,f)) {ok=kInvalid;break;}
@@ -120,9 +206,45 @@ Status initial_rate(GasRun& a,BlockRates& estimate) {
       if(a.trace || a.input.pressure_window().staged_waves()) flow.add(side,speed);
     }
     if(tr && !s.slopes.estimate(s,*tr,p,wave.diffusion)) {ok=kInvalid;break;}
-    estimate.observe(wave.rate(a.volumes[i]),flow.rate(a.volumes[i]),wave.diffusion/a.volumes[i]);
+    const double full=wave.rate(a.volumes[i]),transport=flow.rate(a.volumes[i]);
+    const double diffusion=wave.diffusion/a.volumes[i];
+    if(probe && !(diffusion>=0. && std::isfinite(full+diffusion) && std::isfinite(transport+diffusion))) {
+      ok=kInvalid;
+      break;
+    }
+    estimate.observe(full,transport,diffusion);
   }
   return output_collective_status(a.comm,ok);
+}
+
+Status check_rate(GasRun& a,double dt,const char* phase) {
+  auto& s=*a.blocks;
+  auto& r=a.step;
+  const auto window=a.input.pressure_window();
+  BlockRates end;
+  const auto status=initial_rate(a,end);
+  if(!status) {
+    if(window.imex && a.trace && !a.rank)
+      std::fprintf(stdout,"GAS imex_check phase=%s guard=invalid accepted=0\n",phase);
+    return status.code==StatusCode::mpi_failure?status:kReject;
+  }
+  double peaks[]{end.full,end.transport,end.wave,end.diffusion,end.guard};
+  if(MPI_Allreduce(MPI_IN_PLACE,peaks,window.imex?5:4,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
+    return kMpi;
+  s.projected.wave=std::max(s.projected.wave,peaks[2]);
+  s.projected.transport=std::max(s.projected.transport,peaks[1]);
+  s.projected.diffusion=std::max(s.projected.diffusion,peaks[3]);
+  s.projected.full=std::max(s.projected.full,peaks[0]);
+  s.projected.guard=std::max(s.projected.guard,peaks[4]);
+  r.peak_cfl=std::max(r.peak_cfl,dt*peaks[0]);
+  const bool wave=window.wave_ok(r.peak_cfl,s.projected.guard);
+  const bool transport=PressureWindow::stable(dt,peaks[1]);
+  if(window.imex && a.trace && !a.rank)
+    std::fprintf(stdout,"GAS imex_check phase=%s guard=%s cumulative=%s "
+                 "wave_ok=%d transport_ok=%d full_cfl=%.17g transport_cfl=%.17g peak_cfl=%.17g\n",
+                 phase,imex::reason(peaks[4]),imex::reason(s.projected.guard),
+                 int(wave),int(transport),dt*peaks[0],dt*peaks[1],r.peak_cfl);
+  return wave && transport?Status{}:kReject;
 }
 
 Status derivative(GasRun& a,GasStage clock,unsigned stage) {
@@ -278,15 +400,16 @@ Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,unsign
 // Until the collective last recovery succeeds, states and densities still
 // own the last accepted solution. All explicit stages or pressure sweeps
 // use a separate trial. A failed stage discards both chemistry halves.
-Status attempt(GasRun& a,double dt,double estimate) {
+Status attempt(GasRun& a,double dt,const BlockRates& estimate) {
   auto& s=*a.blocks;
   auto& r=a.step;
   const auto& c=a.input;
   const auto w=a.ledger.boundary.size();
   s.work.convection.counts={};
   s.exits={};
-  s.projected={};
-  r.peak_cfl=estimate*dt;
+  const auto window=c.pressure_window();
+  s.projected=window.imex?estimate:BlockRates{};
+  r.peak_cfl=estimate.full*dt;
   r.linear={};
   r.reaction={};
   r.diffusion={};
@@ -319,6 +442,10 @@ Status attempt(GasRun& a,double dt,double estimate) {
     current=s.stage.cells.data();
     status=restore_blocks(a,current);
     if(!status) return status;
+    if(window.imex) {
+      status=check_rate(a,dt,"transport");
+      if(!status) return status;
+    }
   } else for(unsigned stage=0;stage<3;++stage) {
     const auto clock=gas_stage(stage,c.control.time_s,dt);
     auto status=derivative(a,clock,stage);
@@ -371,23 +498,13 @@ Status attempt(GasRun& a,double dt,double estimate) {
   }
   // Port pressure and the committed trial sources can change the
   // fastest cell. Check the end state before committing either phase.
-  if(c.pressure_window().staged_waves()) {
+  if(window.staged_waves() && (!window.imex || c.grid.source || c.grid.reaction)) {
     if(c.grid.source && !c.grid.reaction) {
       const auto status=restore_blocks(a,final->cells.data());
       if(!status) return status;
     }
-    BlockRates end;
-    const auto status=initial_rate(a,end);
-    if(!status) return status.code==StatusCode::mpi_failure?status:kReject;
-    double peaks[]{end.full,end.transport,end.wave,end.diffusion};
-    if(MPI_Allreduce(MPI_IN_PLACE,peaks,4,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS) return kMpi;
-    s.projected.wave=std::max(s.projected.wave,peaks[2]);
-    s.projected.transport=std::max(s.projected.transport,peaks[1]);
-    s.projected.diffusion=std::max(s.projected.diffusion,peaks[3]);
-    s.projected.full=std::max(s.projected.full,peaks[0]);
-    r.peak_cfl=std::max(r.peak_cfl,dt*peaks[0]);
-    if(!c.pressure_window().wave_ok(r.peak_cfl) ||
-       !PressureWindow::stable(dt,peaks[1])) return kReject;
+    const auto status=check_rate(a,dt,"source");
+    if(!status) return status;
   }
   for(std::size_t i=6;i<r.ports.size();++i) {
     const auto* flux=r.port_exchange.row(i);
@@ -468,7 +585,7 @@ Status trace_blocks(const GasRun& a,std::uint64_t step,std::uint64_t elapsed_ns)
                    "rhs%u=%.0f equal%u=%.0f hits%u=%.0f",
                    i,v[0],i,v[1],i,v[2],i,v[3],i,v[4],i,v[5],i,v[6]);
     }
-    if(a.input.blocks->time==PressureTime::gkc)
+    if(staged(a.input.blocks->time))
       std::fprintf(stdout," eos_checked=%.0f eos_reused=%.0f",p[21],p[22]);
     std::fputc('\n',stdout);
   }
@@ -482,24 +599,48 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   if(pdf && !pdf->work.draw(a.input.block_pdf,a.comm,a.rank,next_step)) return kMpi;
   BlockRates rate;
   auto status=restore_blocks(a,a.states.data(),true);
-  if(status) status=initial_rate(a,rate);
   if(!status) return status;
   const auto& control=a.input.control;
   const auto window=a.input.pressure_window();
+  if(window.imex) {
+    if(window.hybrid || !a.blocks->projection) return kInvalid;
+    status=output_collective_stage(a.comm,[&]() -> Status {
+      auto& s=*a.blocks;
+      s.step_pressure.resize(s.wet.size());
+      for(std::size_t i=0;i<s.wet.size();++i) s.step_pressure[i]=s.face[s.wet[i]].pressure_pa;
+      return {};
+    });
+    if(!status) return status;
+  }
+  status=initial_rate(a,rate);
+  if(!status) return status;
   const bool resolved=window.staged_waves();
-  double peak[]{rate.full,rate.transport,rate.wave,rate.diffusion};
-  if(MPI_Allreduce(MPI_IN_PLACE,peak,(a.trace || resolved)?4:1,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS) return kMpi;
-  rate={peak[0],peak[1],peak[2],peak[3]};
-  if(!(rate.full>0.) || !std::isfinite(rate.full)) return kInvalid;
-  // Hybrid fluxes and inputs without a band retain the full wave CFL.
-  // The staged projection bounds the physical wave speed at each implicit stage.
-  const double stage_limit=window.wave_step(control.cfl,rate.full);
+  double peak[]{rate.full,rate.transport,rate.wave,rate.diffusion,rate.guard};
+  const int width=window.imex?5:(a.trace || resolved)?4:1;
+  if(MPI_Allreduce(MPI_IN_PLACE,peak,width,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS) return kMpi;
+  rate={peak[0],peak[1],peak[2],peak[3],peak[4]};
+  if(!(rate.full>0.) || !std::isfinite(rate.full) || !std::isfinite(rate.guard)) return kInvalid;
+  // A resting inviscid gas may have no finite transport time scale.
+  // Never infer an unlimited step from roundoff in the face velocity.
+  if(window.imex && ceiling==std::numeric_limits<double>::max() && !window.frequency_hz &&
+     rate.transport<=std::sqrt(std::numeric_limits<double>::epsilon())*rate.full)
+    rate.guard=std::max(rate.guard,imex::unclassified);
+  const double stage_limit=window.wave_step(control.cfl,rate.full,rate.guard);
   double dt=window.step(std::min(ceiling,stage_limit),resolved?rate.transport:0.,control.cfl);
   const char* cause=dt==ceiling?"time":dt==window.interval()?"frequency":
-                    dt==stage_limit?(resolved?"stage_wave":"wave_diffusion"):"transport";
+                    dt==stage_limit?(window.imex?"strong_wave":resolved?"stage_wave":"wave_diffusion"):"transport";
+  if(window.imex && a.trace && !a.rank)
+    std::fprintf(stdout,"GAS imex_check phase=initial guard=%s control=%s dt_s=%.17g "
+                 "full_cfl=%.17g transport_cfl=%.17g\n",
+                 imex::reason(rate.guard),cause,dt,dt*rate.full,dt*rate.transport);
   for(unsigned pass=0;pass<=control.max_halvings && dt>0.;++pass,dt*=.5) {
     a.step.halvings=pass;
-    status=attempt(a,dt,rate.full);
+    status=attempt(a,dt,rate);
+    if(window.imex && a.trace && !a.rank && status.code==StatusCode::rejected_step)
+      std::fprintf(stdout,"GAS imex_retry pass=%u dt_s=%.17g guard=%s "
+                   "peak_cfl=%.17g transport_cfl=%.17g\n",
+                   pass,dt,imex::reason(a.blocks->projected.guard),
+                   a.step.peak_cfl,dt*a.blocks->projected.transport);
     if(status && a.trace && !a.rank) {
       const auto& s=*a.blocks;
       std::fprintf(stdout,"GAS block_limit control=%s cap_s=%.17g full_s=%.17g "
@@ -508,7 +649,14 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
                    ceiling,control.cfl/rate.full,rate.full,rate.wave,rate.transport,rate.diffusion,dt,pass);
       if(window.hybrid && window.frequency_hz>0.)
         std::fprintf(stdout," frequency_s=%.17g",window.interval());
-      if(resolved) std::fprintf(stdout,
+      if(window.imex) {
+        std::fprintf(stdout," imex=1 initial_guard=%s guard=%s stage_cfl=%.17g",
+                     imex::reason(rate.guard),imex::reason(s.projected.guard),
+                     ark::gamma_ark*a.step.peak_cfl);
+        if(window.frequency_hz>0.) std::fprintf(stdout," frequency_s=%.17g",window.interval());
+        if(rate.guard) std::fprintf(stdout," wave_limit_s=%.17g",stage_limit);
+        if(rate.transport>0.) std::fprintf(stdout," transport_s=%.17g",control.cfl/rate.transport);
+      } else if(resolved) std::fprintf(stdout,
         " frequency_s=%.17g stage_limit_s=%.17g stage_cfl=%.17g",
         window.interval(),stage_limit,ark::gamma_ark*a.step.peak_cfl);
       if(s.projection) std::fprintf(stdout,

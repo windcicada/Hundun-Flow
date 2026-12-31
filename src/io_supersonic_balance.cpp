@@ -349,7 +349,7 @@ Status write_gas_balance(GasRun& a,const ApplicationRunOptions& options,Applicat
     }
     if(diagnostics && (report.block_pressure || a.input.control.acoustic) && a.step.dt>0.) {
       const auto mode=report.block_pressure?
-          (a.input.blocks && a.input.blocks->time==PressureTime::gkc?
+          (a.input.blocks && staged(a.input.blocks->time)?
                PressureRecord::stages:PressureRecord::projection):PressureRecord::acoustic;
       if(!write_pressure_record(options.run_directory,report.accepted_steps,report.final_time,
                                 a.step,mode,report.io_failure))

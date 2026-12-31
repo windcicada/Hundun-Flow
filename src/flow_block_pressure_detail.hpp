@@ -2,6 +2,7 @@
 #pragma once
 
 #include "flow_block_flux_detail.hpp"
+#include "flow_block_defect_detail.hpp"
 
 namespace hundun::detail {
 
@@ -29,6 +30,13 @@ struct BlockProjection {
   // Extra storage is allocated only for the multistage pressure method.
   GasBuffer known;
   std::vector<double> first;
+  // The slow arrays hold signed high-order advective excesses. Reuse
+  // slot zero at level two only after building the fixed right hand side.
+  std::vector<double> second,slow[2],implicit;
+  unsigned level_id{};
+  BlockDefect defect;
+  double guard{};
+  bool replaying{};
   // One signed transport divergence per wet cell, in integrated units.
   // Component zero holds the unsigned diffusion bound (zero mass flux).
   std::vector<double> deferred;
@@ -43,10 +51,12 @@ struct BlockProjection {
 
   Status stages(GasRun& a,const GasConserved* from,double dt);
   Status predict(GasRun& a,double h);
-  Status correct(GasRun& a);
-  bool assemble(GasRun& a,double dt,bool corrected=false,bool inner=false);
+  Status correct(GasRun& a,bool seed=false);
+  bool assemble(GasRun& a,double dt,bool corrected=false,bool inner=false,
+                double* excess=nullptr);
+  Status combine(GasRun& a,const GasConserved* from,double dt);
   Status trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index,
-               bool* rebuild=nullptr);
+               bool* rebuild=nullptr,double* excess=nullptr);
 };
 
 }  // namespace hundun::detail

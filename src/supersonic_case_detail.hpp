@@ -126,7 +126,8 @@ struct GasCase {
   GasGrid grid;
   GasControl control;
   PressureWindow pressure_window() const noexcept {
-    return {control.resolve_frequency_hz,amr.hybrid || (blocks && blocks->hybrid)};
+    return {control.resolve_frequency_hz,amr.hybrid || (blocks && blocks->hybrid),
+            blocks && blocks->time==PressureTime::imex};
   }
   PlanFingerprint identity{};
   std::vector<std::string> names;

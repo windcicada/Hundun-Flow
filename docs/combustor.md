@@ -559,6 +559,18 @@ mpiexec -n 4 "$exe" run resolved/wave --output resolved/wave-out --steps 8 --max
 python3 "$test" check resolved --band
 ```
 
+<a id="block-imex"></a>
+
+### 共点块的隐显分裂试验
+
+在固定共点块的压力基输入中选择 `"pressure":{"time_integrator":"imex","coupling":"nested"}`，原生输入用 `"time_integrator":"imex","pressure_coupling":"nested"`。内校正 `nested` 只用于启用分子输运的气相，省略时每轮重算物理通量。需要保留某个声学频带时可加 `resolve_frequency_hz`，时间上限为该频率对应周期的 1/20。工程上还应当按所关心的非定常现象指定 `run.max_dt`，用更小时间步检查相位和振幅。
+
+该选项使用下节 GKC 的显式和隐式两张表。内面共用当级面速与压力，格心供体的质量、动量、总能和分质量对流、压力载荷、压力功、开口和扩散进入隐式项。高阶输运与格心输运之差进入显式项，故常值重构时该差为零。每级接受的实际完整面通量按两张表的公共末权重记一次，保存的是加权重组的守恒态。若组分或物性不合格，可在相邻面共同降阶后从同一步首重做各级，仍不合格则同步退步。
+
+低速区按输运和扩散、给定时间上限及指定声学频带共同选步。波速仍取真实声速。检测到较强压缩、压差、较高法向马赫数、开口反向流动或不能分类的开口时，恢复全波保护。级内、重组后和有源更新后再核限步。该试验仅针对低速固定块。混合波通量和 CPU 分层压力路径保留原有 `gkc` 选项。
+
+用 `--trace-stages` 检查 `imex_check`、`pressure_eval`、`pressure_solve` 和 `imex_weighted`。求解次数含预测和失败的尝试。评估行的空间位置为分区号和该区去掉外圈后从零起、i 最快的单元编号。显式差和末级相对加权态的差值用于辨识分裂，均不是时间离散误差估计。
+
 <a id="block-gkc"></a>
 
 ### 曲面块的分级压力求解

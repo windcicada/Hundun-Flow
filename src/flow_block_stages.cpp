@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_pressure_detail.hpp"
+#include "flow_block_ark_detail.hpp"
 #include "pdf_blocks_detail.hpp"
 #include "discrete_acoustic_detail.hpp"
 #include "io_output_detail.hpp"
@@ -38,7 +39,10 @@ void accumulate(GasDiffusionReport& total,const GasDiffusionReport& part) noexce
 }  // namespace
 
 Status BlockProjection::stages(GasRun& a,const GasConserved* from,double dt) {
-  if(!a.input.blocks->hybrid) return integrate(a,from,dt);
+  const bool split=a.input.pressure_window().imex;
+  if(!a.input.blocks->hybrid && !split) return integrate(a,from,dt);
+  replaying=false;
+  const auto initial=a.blocks->projected;
   std::fill(reduced.begin(),reduced.end(),0);
   failed=false;
   const auto cfl=a.step.peak_cfl;
@@ -55,13 +59,14 @@ Status BlockProjection::stages(GasRun& a,const GasConserved* from,double dt) {
   metric::halos(a.comm,s.mesh.grid,s.mesh.join,1,work,
     [&](int i,double* x){x[0]=reduced[i];},
     [&](int i,const double* x){reduced[i]=x[0]!=0.;});
-  if(a.trace && !a.rank) std::fprintf(stdout,"GAS pressure_replay=hlle\n");
+  replaying=true;
+  if(a.trace && !a.rank) std::fprintf(stdout,"GAS pressure_replay=%s\n",split?"cell":"hlle");
   status=restore_blocks(a,from);
   if(!status) return status;
   if(!reconstruct_blocks(a)) return reject;
   a.step.peak_cfl=cfl;
   a.step.linear={};
-  s.projected={};
+  s.projected=split?initial:BlockRates{};
   return integrate(a,from,dt);
 }
 
@@ -69,6 +74,10 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
   auto& s=*a.blocks;
   auto& step=a.step;
   const std::size_t w=step.boundary_change.size();
+  const bool split=a.input.pressure_window().imex;
+  if(a.trace && !a.rank)
+    std::fprintf(stdout,"GAS pressure_begin t_s=%.17g dt_s=%.17g attempt=%u replay=%d\n",
+                 a.input.control.time_s,dt,unsigned(step.halvings),int(replaying));
   GasDiffusionReport total{};
   decltype(s.work.convection.counts) counts{};
   double eos{},change{},conserved{},continuity{};
@@ -82,7 +91,19 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
   for(unsigned level=0;level<3;++level) {
     const double h=dt*ark::diagonal(level);
     const double weight=ark::weight(level);
-    if(level) {
+    level_id=level;
+    if(split && level) {
+      auto& stored=level==1?first:second;
+      std::copy(s.rates.begin(),s.rates.end(),stored.begin());
+      Status finite;
+      for(std::size_t i=0;i<s.wet.size();++i) {
+        const auto j=w*i;
+        if(!block_ark::known(level,dt,from[i],first.data()+j,slow[0].data()+j,
+                             second.data()+j,slow[1].data()+j,known.cells[i])) finite=reject;
+      }
+      finite=output_collective_status(a.comm,finite);
+      if(!finite) return finite;
+    } else if(level) {
       if(level==1) std::copy(s.rates.begin(),s.rates.end(),first.begin());
       for(std::size_t i=0;i<s.wet.size();++i)
         base_state(level,dt,from[i],first.data()+i*w,s.rates.data()+i*w,known.cells[i]);
@@ -98,6 +119,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     const bool nested=a.input.blocks->nested;
     auto evaluate=[&]() -> PressureTrial {
       const bool inner=nested && level && refresh.predict(step,step.pressure_updates-updates);
+      const bool rebuilding=rebuild;
       const double started=a.trace?MPI_Wtime():0.;
       if(rebuild) {
         // s.stage may be incomplete. The donor traces and corrected
@@ -124,7 +146,8 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
         init=false;
       }
       const double assembled=a.trace?MPI_Wtime():0.;
-      if(!assemble(a,h,corrected,inner)) return reject;
+      auto* excess=split && !inner?slow[level%2].data():nullptr;
+      if(!assemble(a,h,corrected,inner,excess)) return reject;
       const double evaluated=a.trace?MPI_Wtime():0.;
       if(a.trace) {
         s.cost.prepare+=assembled-started;
@@ -132,7 +155,10 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       }
       corrected=false;
       fresh=level==0;
-      const auto status=trial(a,known.cells.data(),h,dt,level,inner?&rebuild:nullptr);
+      const auto status=trial(a,known.cells.data(),h,dt,level,inner?&rebuild:nullptr,excess);
+      if(a.trace && !a.rank)
+        defect.report(a.size,step,level,step.pressure_updates-updates,inner,rebuilding,
+                      bool(status),rebuild,s.projected.guard);
       if(a.trace) s.cost.trial+=MPI_Wtime()-evaluated;
       if(rebuild) {
         ++rebuilds;
@@ -187,6 +213,10 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
         static_cast<unsigned long long>(faces[2]),static_cast<unsigned long long>(faces[3]));
     }
   }
+  if(split) {
+    const auto status=combine(a,from,dt);
+    if(!status) return status;
+  }
   step.ports.swap(ports);
   std::swap(step.port_exchange,accepted);
   step.diffusion=total;
@@ -195,6 +225,39 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
   step.predictor_error=change;
   step.conserved_error=conserved;
   step.continuity_kg_s=continuity;
+  return {};
+}
+
+// Unlike the complete DIRK method, an additive step is not stiffly
+// accurate. Reassemble from the unchanged post-chemistry base, and
+// screen the very same weighted state that the physical ledgers imply.
+Status BlockProjection::combine(GasRun& a,const GasConserved* from,double dt) {
+  auto& s=*a.blocks;
+  const auto w=a.step.boundary_change.size();
+  double peak[2]{};
+  GasRecovery recovered;
+  recovered.primitive.fractions={y.data(),y.size()};
+  for(std::size_t i=0;i<s.wet.size();++i) {
+    const int j=s.wet[i];
+    const auto& q=s.face[j];
+    auto& out=known.cells[i];
+    if(!block_ark::accept(dt,from[i],first.data()+w*i,second.data()+w*i,
+                          s.rates.data()+w*i,out) || !a.input.gas.recover(out,recovered,q.temperature_k)) {
+      ++a.step.failed_cells;
+      reduced[j]=1;
+      failed=true;
+      peak[0]=1.;
+      continue;
+    }
+    if(a.trace)
+      peak[1]=std::max(peak[1],block_ark::difference(s.stage.cells[i],out,q.sound_speed,q.pressure_pa));
+  }
+  if(MPI_Allreduce(MPI_IN_PLACE,peak,2,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
+    return {StatusCode::mpi_failure,886U};
+  if(a.trace && !a.rank)
+    std::fprintf(stdout,"GAS imex_weighted admissible=%d stage_difference=%.17g\n",!peak[0],peak[1]);
+  if(peak[0] || !std::isfinite(peak[1])) return reject;
+  std::swap(known,s.stage);
   return {};
 }
 

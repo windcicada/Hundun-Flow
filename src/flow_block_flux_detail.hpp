@@ -25,6 +25,7 @@ struct ProjectionFlux {
   double normal_velocity{};   // m/s, transport bound for a two-donor flux
   double pressure{},speed{};  // Pa, m/s (advective + physical sound)
   double implicit_mass{};     // IMEX kg/(m^2 s), before the advective correction
+  double guard{};
 
   void carry(Real3 n,double mass,Real3 velocity,double h0,Span<const double> y) noexcept {
     metric::carry(gas,n,pressure,mass,velocity,h0,y);
@@ -45,6 +46,7 @@ struct ProjectionFaces {
   bool centered;
   bool coupled;  // current-stage physical velocity, no free-velocity projection
   bool imex{};
+  const unsigned char* lowered{}; // paired IMEX replay, unrelated to the hybrid wave flux
 
   // A null correction requests the implicit iterate. For a complete stage,
   // return the physical flux in out.gas and the signed advective excess in a
@@ -200,7 +202,8 @@ struct ProjectionFaces {
     out.normal_velocity=un;
     auto& conv=s.work.convection;
     GasTraces pair{};
-    const bool reconstruct=conv.width && (!imex || correction);
+    const bool reconstruct=conv.width && (!imex || correction) &&
+                           !(lowered && (lowered[f.p] || lowered[f.q]));
     if(reconstruct) {
       pair=conv.pair(gas,b,f,s.face.data());
       conv.record(b.site[f.q]==Site::partition,pair);
@@ -219,7 +222,13 @@ struct ProjectionFaces {
     if(reduced) return wave(f,n,area,conv.width?pair:GasTraces{l,r},un,q,out);
     out.carry(n,q.density*un,q.velocity,
               PressureFace{out.pressure}.enthalpy(q.energy_density/q.density,q.density),q.fractions);
-    if(imex) out.implicit_mass=cell.density*un;
+    if(imex) {
+      out.implicit_mass=cell.density*un;
+      out.guard=detail::imex::interior(l,r,n,p[f.p],p[f.q],out.pressure,un);
+      if(reconstruct)
+        out.guard=std::max(out.guard,detail::imex::interior(pair.left,pair.right,n,
+                           pair.left.pressure_pa,pair.right.pressure_pa,out.pressure,un));
+    }
     if(correction) correct(*correction,out,cell,q);
     double fastest=std::max(l.sound_speed,r.sound_speed);
     if(reconstruct) fastest=std::max({fastest,pair.left.sound_speed,pair.right.sound_speed});

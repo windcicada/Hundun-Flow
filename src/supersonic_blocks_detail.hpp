@@ -2,6 +2,7 @@
 #pragma once
 
 #include "discrete_gradient_detail.hpp"
+#include "flow_block_limit_detail.hpp"
 #include "io_block_plan_detail.hpp"
 #include "io_mesh_blocks_detail.hpp"
 #include "supersonic_case_detail.hpp"
@@ -73,7 +74,7 @@ struct BlockSlopes {
 // Independent maxima. Always combine transport and diffusion in the
 // SAME cell before reducing: their fastest cells need not coincide.
 struct BlockRates {
-  double full{},transport{},wave{},diffusion{};
+  double full{},transport{},wave{},diffusion{},guard{};
 
   void observe(double sound_and_flow,double flow,double diff) noexcept {
     full=std::max(full,sound_and_flow+diff);
@@ -103,6 +104,7 @@ struct BlockRun {
   BlockCost cost{};
   std::shared_ptr<BlockChemistry> chemistry;
   BlockRates projected{};
+  std::vector<double> step_pressure;  // last accepted absolute Pa, wet slots, unchanged on retry
   metric::Mesh mesh;
   metric::Selection ports;
   std::vector<int> wet,slot;

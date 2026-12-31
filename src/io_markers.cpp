@@ -170,20 +170,20 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
     PressureTime time{};
     check(only_keys(choice,{"time_integrator","resolve_frequency_hz","flux","coupling"}) &&
           pressure_time(text(choice,"time_integrator"),time),
-          "block pressure.time_integrator must be midpoint or gkc");
+          "block pressure.time_integrator must be midpoint, gkc or imex");
     double frequency{};
     if(auto* value=yyjson_obj_get(choice,"resolve_frequency_hz"))
-      check(time==PressureTime::gkc && finite_real(value,frequency) && frequency>0.,
-            "resolve_frequency_hz requires gkc and a positive frequency");
+      check(staged(time) && finite_real(value,frequency) && frequency>0.,
+            "resolve_frequency_hz requires gkc or imex and a positive frequency");
     const bool hybrid=yyjson_obj_get(choice,"flux")!=nullptr;
     if(hybrid)
       check(time==PressureTime::gkc && text(choice,"flux")=="hybrid",
             "hybrid pressure flux requires gkc");
     const bool nested=yyjson_obj_get(choice,"coupling")!=nullptr;
     if(nested)
-      check(text(choice,"coupling")=="nested" && frequency>0. && !hybrid &&
+      check(text(choice,"coupling")=="nested" && (frequency>0. || time==PressureTime::imex) && !hybrid &&
             yyjson_obj_get(root,"transport") && !yyjson_obj_get(root,"spray"),
-            "nested block coupling requires GKC gas transport, frequency and pure projection without spray");
+            "nested block coupling requires gas transport, frequency-resolved gkc or imex and pure projection without spray");
     if(s.block_pressure()) {
       s.blocks->nested=nested;
       s.blocks->time=time;

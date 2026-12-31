@@ -27,7 +27,10 @@ struct PressureWindow {
   // A hybrid flux always retains the whole-step wave guard. A requested
   // observation band can tighten its cap, never switch the pressure path.
   bool hybrid{};
-  bool staged_waves() const noexcept { return frequency_hz>0. && !hybrid; }
+  // An IMEX step also uses pressure prediction and post-source checks
+  // without an observation band. Unknown face status keeps the full bound.
+  bool imex{};
+  bool staged_waves() const noexcept { return (frequency_hz>0. || imex) && !hybrid; }
 
   double interval() const noexcept {
     return frequency_hz>0.?.05/frequency_hz:std::numeric_limits<double>::infinity();
@@ -36,10 +39,15 @@ struct PressureWindow {
     const auto bound=std::min(cap,interval());
     return transport>0.?std::min(bound,cfl/transport):bound;
   }
-  double wave_step(double cfl,double full) const noexcept {
+  double wave_step(double cfl,double full,double guard=1.) const noexcept {
+    if(imex && !hybrid)
+      return guard==0.?std::numeric_limits<double>::infinity():cfl/full;
     return staged_waves()?std::min(.42,cfl)/(ark::gamma_ark*full):cfl/full;
   }
-  bool wave_ok(double full_cfl) const noexcept {
+  bool wave_ok(double full_cfl,double guard=1.) const noexcept {
+    if(imex && !hybrid)
+      return full_cfl>=0. && std::isfinite(full_cfl) && std::isfinite(guard) &&
+             (guard==0. || full_cfl<=1.);
     return staged_waves()?ark::gamma_ark*full_cfl<=.5:full_cfl<=1.;
   }
   static bool transport_ok(double cfl) noexcept {
@@ -97,6 +105,7 @@ inline bool check_pressure(PressureAudit& audit,double error2,double start2) noe
 
 inline constexpr unsigned pressure_sweep_limit=16;
 inline constexpr double pressure_sweep_tolerance=2.e-12;
+inline constexpr double pressure_refresh_threshold=2.e-10;
 
 // A successful prediction can drive a correction. Only a freshly
 // assembled full residual may certify a stage and its integrated flux.
@@ -116,7 +125,7 @@ struct PressureRefresh {
   bool predict(const GasStepReport& step,unsigned pass) noexcept {
     const double error=std::max({step.pressure_error,step.predictor_error,step.conserved_error});
     if(available && pass<pressure_sweep_limit &&
-       (pass==1 || error>100.*pressure_sweep_tolerance)) {
+       (pass==1 || error>pressure_refresh_threshold)) {
       --available;
       ++inner;
       return true;

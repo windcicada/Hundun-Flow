@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "discrete_projection_detail.hpp"
 #include "discrete_gradient_detail.hpp"
+#include "flow_block_limit_detail.hpp"
+#include "flow_pressure_stage_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -17,6 +19,45 @@ void check(bool ok,const char* where) {
 bool close(double x,double y,double eps=3.e-14) {
   return std::abs(x-y)<=eps*std::max({1.,std::abs(x),std::abs(y)});
 }
+void wave_window() {
+  using hundun::detail::PressureWindow;
+  namespace imex=hundun::detail::imex;
+  const PressureWindow plain{},gkc{2.e5,false},mixed{2.e5,true},
+                       les{0.,false,true},resolved{2.e5,false,true};
+  check(!plain.staged_waves() && !mixed.staged_waves() &&
+        !plain.wave_ok(1.1) && !mixed.wave_ok(1.1),"old full wave limits");
+  check(gkc.staged_waves() && gkc.wave_ok(1.5) && !gkc.wave_ok(2.),"old DIRK limit");
+  check(les.staged_waves() && std::isinf(les.wave_step(.42,5.e6,0.)) &&
+        close(les.wave_step(.42,5.e6),84.e-9) && !les.wave_ok(2.) && les.wave_ok(2.,0.) &&
+        !les.wave_ok(1.,imex::invalid) && !les.wave_ok(imex::invalid,0.),"classified waves only");
+  check(close(les.step(2.e-6,4.2e5,.42),1.e-6) &&
+        close(resolved.step(2.e-6,4.2e5,.42),250.e-9) &&
+        !les.stable(2.e-6,6.e5),"transport and frequency remain independent");
+  GasFace l{},r{};
+  l.pressure_pa=r.pressure_pa=1.e5;
+  l.sound_speed=r.sound_speed=400.;
+  const Real3 n{1.,0.,0.};
+  l.velocity={0.,500.,0.};
+  check(!imex::interior(l,r,n,1.e5,1.e5,1.e5,0.),"tangential shear");
+  l.velocity.x=110.;
+  r.velocity.x=-110.;
+  check(imex::interior(l,r,n,1.e5,1.e5,1.e5,0.)==imex::compression &&
+        imex::interior(r,l,{-1.,0.,0.},1.e5,1.e5,1.e5,0.)==imex::compression,
+        "normal compression on both sides");
+  check(imex::change(1.e5,7.5e4)==imex::pressure &&
+        !std::isfinite(imex::change(0.,1.e5)),"pressure jump and invalid absolute pressure");
+  l.velocity={};
+  GasPort port{};
+  port.kind=GasPortKind::pressure_outlet;
+  port.reference=l;
+  check(!imex::boundary(l,n,&port,1.e5,1.e5,-1.e-9) &&
+        imex::boundary(l,n,&port,1.e5,1.e5,-1.e-3)==imex::reversal &&
+        imex::boundary(l,n,&port,1.e5,1.e5,400.)==imex::sonic,"outlet protection");
+  port.kind=GasPortKind::mass_flux_inlet;
+  check(!imex::boundary(l,n,&port,1.e5,1.e5,-10.) &&
+        imex::boundary(l,n,&port,1.e5,1.e5,10.)==imex::reversal,"prescribed inflow");
+}
+
 void pressure_fit() {
   namespace m=hundun::detail::metric;
   m::Block b({4,4,3});
@@ -155,4 +196,4 @@ void checker() {
               p,reference,solves,residual,balance);
 }
 }  // namespace
-int main() {pressure_fit();geometry();transient();checker();}
+int main() {wave_window();pressure_fit();geometry();transient();checker();}
