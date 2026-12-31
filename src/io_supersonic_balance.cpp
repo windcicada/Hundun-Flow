@@ -92,16 +92,20 @@ Status write_stencil(GasRun& a,const ApplicationRunOptions& options,
 Status write_chemistry(GasRun& a,const ApplicationRunOptions& options,
                         ApplicationRunReport& report) {
   const auto& c=a.step.reaction;
-  std::uint64_t counts[]{c.active,c.low,c.high,c.crossed,c.evaluations,c.stationary};
+  std::uint64_t counts[]{c.active,c.low,c.high,c.crossed,c.evaluations,c.stationary,c.refined};
   double errors[]{c.mass_error,c.element_error,c.roundoff};
   const bool pasr=a.input.reaction.pasr();
   double heat[]{c.heat_j,c.complete_heat_j,c.reacting_mass_kg,c.sampled_mass_kg};
-  if(MPI_Allreduce(MPI_IN_PLACE,counts,6,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS ||
+  if(MPI_Allreduce(MPI_IN_PLACE,counts,7,MPI_UINT64_T,MPI_SUM,a.comm)!=MPI_SUCCESS ||
      MPI_Allreduce(MPI_IN_PLACE,errors,3,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS ||
      MPI_Allreduce(MPI_IN_PLACE,heat,pasr?4:1,MPI_DOUBLE,MPI_SUM,a.comm)!=MPI_SUCCESS)
     return {StatusCode::mpi_failure,875U};
   return output_collective_stage(a.comm,[&]() -> Status {
     if(a.rank) return {};
+    if(a.trace && counts[6])
+      std::fprintf(stdout,"GAS chemistry_refine step=%llu intervals=%llu\n",
+                   static_cast<unsigned long long>(report.accepted_steps),
+                   static_cast<unsigned long long>(counts[6]));
     if(a.trace)
       std::fprintf(stdout,"GAS chemistry step=%llu active=%llu stationary=%llu rhs=%llu\n",
                    static_cast<unsigned long long>(report.accepted_steps),

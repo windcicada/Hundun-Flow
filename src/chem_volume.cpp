@@ -105,10 +105,10 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   const SupersonicGas* gas{};
   GasConserved point{};
   GasRecovery sample{};
-  std::vector<double> initial,partial,fractions,source;
-  std::unique_ptr<Cantera::Integrator> solver;
+  std::vector<double> initial,partial,fractions,source,checked;
+  std::unique_ptr<Cantera::Integrator> solver,accurate;
   std::uint64_t evaluations{};
-  bool ready{};
+  bool ready{},accurate_ready{};
   bool first_rate{};
   double initial_temperature{};
   EndpointTable endpoints;
@@ -116,13 +116,27 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
 
   Reactor(const GasMechanism& m,GasTolerances settings)
       : model(m),controls(settings),initial(m.weights().size()),partial(initial.size()-1),
-        fractions(partial.size()),source(initial.size()),solver(Cantera::newIntegrator("CVODE")) {
-    solver->setMethod(Cantera::BDF_Method);
-    solver->setLinearSolverType("DENSE");
-    solver->setTolerances(controls.relative,controls.absolute);
-    solver->setMaxSteps(controls.steps);
+        fractions(partial.size()),source(initial.size()),solver(make_solver(1.)) {
     suppressErrors(true);
     sample.primitive.fractions={fractions.data(),fractions.size()};
+  }
+
+  std::unique_ptr<Cantera::Integrator> make_solver(double scale) const {
+    std::unique_ptr<Cantera::Integrator> cv(Cantera::newIntegrator("CVODE"));
+    cv->setMethod(Cantera::BDF_Method);
+    cv->setLinearSolverType("DENSE");
+    cv->setTolerances(controls.relative*scale,controls.absolute*scale);
+    cv->setMaxSteps(controls.steps);
+    return cv;
+  }
+
+  void advance(Cantera::Integrator& cv,bool& initialized,double dt) {
+    initial_temperature=sample.primitive.temperature_k;
+    first_rate=true;
+    if(initialized) cv.reinitialize(0.,*this);
+    else { cv.initialize(0.,*this); initialized=true; }
+    cv.integrate(dt);
+    for(std::size_t k=0;k<neq();++k) source[k]=cv.solution(k);
   }
 
   std::size_t neq() const override { return initial.size(); }
@@ -213,35 +227,44 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
       if(mixing>0. && !reacting_fraction(site,sample.primitive,source.data(),mixing,
                                         fraction,&material)) return false;
     }
-    if(saved || endpoints.fetch(in,kinetic,source)) {
-      ++hits;
-    } else {
-      if(window && mixing==0. && window->fetch(in,kinetic,source,material)) {
-        ++hits;
-      } else {
-        // Every Newton probe uses the same interval seed. Keep the
-        // original thermal bracket and residual test on the new mixture.
-        initial_temperature=sample.primitive.temperature_k;
-        first_rate=true;
-        if(ready) solver->reinitialize(0.,*this);
-        else { solver->initialize(0.,*this); ready=true; }
-        solver->integrate(dt);
-        for(std::size_t k=0;k<neq();++k) source[k]=solver->solution(k);
-        if(window) window->insert(in,kinetic,source,material);
-      }
-      endpoints.insert(in,kinetic,source);
-    }
-    stats.evaluations+=evaluations;
-    double total{},negative{};
-    for(const double value:source) {
-      total+=value;
-      negative=std::max(negative,-value);
-    }
     const double eps=std::numeric_limits<double>::epsilon();
     const double tol=std::max(128.*neq()*eps,std::min(1.e-10,10.*controls.absolute));
-    if(std::abs(total-1.)>tol ||
-       !chemistry::detail::bound_chemistry_roundoff(source,controls.absolute) ||
-       !recover(source.data())) return false;
+    const bool local=!saved && endpoints.fetch(in,kinetic,source);
+    const bool shared=!saved && !local && window && mixing==0. &&
+                      window->fetch(in,kinetic,source,material);
+    const bool fresh=!saved && !local && !shared;
+    if(fresh) advance(*solver,ready,dt);
+    else ++hits;
+
+    auto mass=[&]() {
+      double sum{};
+      for(const double value:source) sum+=value;
+      return sum;
+    };
+    double total=mass();
+    if(fresh && std::isfinite(total) && std::abs(total-1.)>tol) {
+      // A stiff interval may lose a linear invariant in the implicit
+      // solve. Repeat that site once from the untouched initial state.
+      // Rebuild the initial RHS: source now holds the rejected endpoint.
+      ++stats.refined;
+      if(!accurate) accurate=make_solver(.1);
+      if(!rates(initial.data(),source.data())) return false;
+      advance(*accurate,accurate_ready,dt);
+      total=mass();
+    }
+    stats.evaluations+=evaluations;
+    if(!std::isfinite(total) || std::abs(total-1.)>tol) return false;
+    double negative{};
+    for(const double value:source) negative=std::max(negative,-value);
+    // Check a separate copy only if the roundoff limiter would modify
+    // the endpoint. Reuse the raw answer with the same audits at each site.
+    auto* candidate=&source;
+    if(negative>0. || total>1.) {
+      checked=source;
+      candidate=&checked;
+    }
+    if(!chemistry::detail::bound_chemistry_roundoff(*candidate,controls.absolute) ||
+       !recover(candidate->data())) return false;
     stats.mass_error=std::max(stats.mass_error,std::abs(total-1.));
     stats.roundoff=std::max(stats.roundoff,negative);
     const auto balanced=[&]() {
@@ -270,6 +293,9 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
       }
       if(!gas->recover(point,sample,start) || !balanced()) return false;
     }
+    // Cache the unmixed endpoint only after all local checks pass.
+    if(fresh && window) window->insert(in,kinetic,source,material);
+    if(fresh || shared) endpoints.insert(in,kinetic,source);
     const bool crossed=!enabled(sample.primitive.temperature_k);
     result.start=start;
     result.crossed=crossed;
@@ -386,7 +412,7 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
     reused_intervals_=reactor_->hits;
     return {};
   } catch(...) {
-    reactor_->ready=false;
+    reactor_->ready=reactor_->accurate_ready=false;
     return kReaction;
   }
 }
