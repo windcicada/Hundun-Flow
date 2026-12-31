@@ -175,20 +175,8 @@ Status load_block_physical(GasRun& a,const PhysicalPart& part) {
       if(pdf) {
         auto* sample=a.samples.data()+i*pdf->stride;
         std::copy_n(row+5+ns,material,sample);
-        // Near zero total energy the signed field offsets can cancel to
-        // roundoff above the carrier tolerance. Preserve the conserved mean.
-        const int fields=a.input.block_pdf.fields;
         const double ref=std::max(cell.density,std::abs(cell.energy_density));
-        double sum{},magnitude{};
-        for(std::size_t k=ns;k<material;k+=ns+1) {
-          sum+=sample[k];
-          magnitude+=std::abs(sample[k]);
-        }
-        if(std::isfinite(magnitude) && std::abs(sum)>2.e-12*ref*fields &&
-           std::abs(sum)<=std::numeric_limits<double>::epsilon()*magnitude) {
-          const double shift=sum/fields;
-          for(std::size_t k=ns;k<material;k+=ns+1) sample[k]-=shift;
-        }
+        center_energy_offsets(sample,ns,a.input.block_pdf.fields,ref,EnergyCenter::mean);
         // The file contains physical deviations only. No TCR branch is known.
         std::fill(sample+material,sample+pdf->stride,0.);
       }

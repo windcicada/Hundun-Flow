@@ -3,7 +3,42 @@
 #include "supersonic_blocks_detail.hpp"
 #include "pdf_work_detail.hpp"
 
+#include <cmath>
+#include <cstddef>
+#include <limits>
+
 namespace hundun::detail {
+
+enum class EnergyCenter { mean, last };
+
+// The carrier is fixed. Only cancellation at the scale of the stored
+// energy offsets may exceed the usual mean check near zero total energy.
+inline void center_energy_offsets(double* sample,std::size_t ns,int fields,double ref,
+                                  EnergyCenter method) noexcept {
+  if(fields<2 || !(ref>0. && std::isfinite(ref))) return;
+  const auto stride=ns+1;
+  double prefix{},magnitude{};
+  for(int f=0;f<fields-1;++f) {
+    const double value=sample[f*stride+ns];
+    prefix+=value;
+    magnitude+=std::abs(value);
+  }
+  auto& last=sample[(fields-1)*stride+ns];
+  magnitude+=std::abs(last);
+  const double sum=prefix+last;
+  const double budget=std::numeric_limits<double>::epsilon()*magnitude;
+  if(!(std::isfinite(magnitude) && std::abs(sum)>2.e-12*ref*fields &&
+       std::abs(sum)<=budget)) return;
+  if(method==EnergyCenter::mean) {
+    // Preserve the equal shift of newly imported physical fields.
+    const double shift=sum/fields;
+    for(int f=0;f<fields;++f) sample[f*stride+ns]-=shift;
+  } else {
+    // Close in exactly the summation order used by BlockSamples::check.
+    const double target=-prefix;
+    if(std::abs(target-last)<=budget) last=target;
+  }
+}
 
 // Deviations remain separate from the one authoritative conserved gas.
 // In a previous-state view only the deviation columns are queried.

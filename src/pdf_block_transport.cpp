@@ -174,6 +174,8 @@ Status BlockSamples::mix(GasRun& a,double dt) {
     double density{},alpha{};
     if(!tr.properties(q.pressure_pa,q.temperature_k,q.fractions,mat,density) ||
        !model.relax(u,i,v,mu,mat.viscosity,opt.cd,dt,0.,alpha)) return reject;
+    const double ref=std::max(rho,std::abs(u(i,4)));
+    center_energy_offsets(trial.data()+i*stride,ns,n,ref,EnergyCenter::last);
   }
   return {};
 }
