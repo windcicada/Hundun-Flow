@@ -142,6 +142,29 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
   });
 
   std::uint64_t shared{};
+  // The known velocity defect enters the face interpolation directly.
+  // A wet cell next to a wall can still supply it without a six-point
+  // pressure fit. Keep the existing bulk path, and admit only aligned
+  // Cartesian wall neighbours with the same two-point volume weights.
+  const auto rhs_pair=[&](const metric::Panel& f) {
+    if(axes.contains(b,f.p) && axes.contains(b,f.q)) return true;
+    const int dim=f.side/2;
+    for(int k=0;k<3;++k) if(k!=dim) {
+      const auto axis=direction_member[k];
+      if(f.face.area.*axis!=0. || b.centre[f.p].*axis!=b.centre[f.q].*axis ||
+         b.centre[f.p].*axis!=f.face.centre.*axis) return false;
+    }
+    // InletSchur already eliminates the velocity defect on the face
+    // opposite a mass inlet. Reserve both through directions for ports.
+    const auto through=[&](int j,int side) {
+      return !b.wet[j+b.step(side)] && s.ports.zone(j,side)>=0;
+    };
+    if(through(f.p,f.side^1) || through(f.q,f.side)) return false;
+    for(int d:b.stride)
+      if(!b.wet[f.p-d] || !b.wet[f.p+d] || !b.wet[f.q-d] || !b.wet[f.q+d])
+        return true;
+    return false;
+  };
   auto flux=[&](const metric::Panel& f,double* r) {
     const auto area=f.face.area;
     const double size=length(area);
@@ -180,8 +203,8 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
       if(remote) ++shared;
       // IMEX uses the conservative traction already in momentum. Its load
       // scratch is free here until trial(). Store one coefficient at the
-      // later cell Q, only for an axial pair with two complete wet stencils.
-      if(pair_rhs && !remote && axes.contains(b,f.p) && axes.contains(b,f.q)) {
+      // later cell Q, only for an eligible local axial pair.
+      if(pair_rhs && !remote && rhs_pair(f)) {
         const auto axis=direction_member[f.side/2];
         const int i=s.slot[f.p],j=s.slot[f.q];
         const double sum=a.volumes[i]+a.volumes[j];
