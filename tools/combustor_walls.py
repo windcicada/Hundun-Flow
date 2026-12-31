@@ -4,7 +4,10 @@ import math
 
 import numpy as np
 
-from combustor_vtk import zone_ids
+if __package__:
+    from .combustor_vtk import zone_ids
+else:
+    from combustor_vtk import zone_ids
 
 SIDES = ("x-", "x+", "y-", "y+", "z-", "z+")
 

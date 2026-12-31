@@ -55,6 +55,44 @@ def make_grid(folder):
     return nodes, fluid, pilot[0], patch*fluid
 
 
+def verify_partition(folder, adapter, fluid, pilot):
+    """A split masks neither wet-dry faces nor an inlet straddling a cut."""
+    sys.path.insert(0, str(adapter.resolve().parent))
+    try:
+        from combustor_partition import Partition
+    finally:
+        sys.path.pop(0)
+    root = folder / "split"
+    root.mkdir()
+    faces = {s: dict(type="no_slip") for s in ("x-", "x+", "y-", "y+", "z-", "z+")}
+    feed = dict(stream="pilot", temperature_k=400., direction="normal", mass_flow_rate_kg_per_s=.001)
+    faces["x-"]["zones"] = dict(cell_field="PortId", states={"17": feed})
+    setup = dict(mesh=dict(file="liner.vtr", length_unit="mm", fluid_field="Fluid",
+                           partitions=[3, 2, 2]), boundaries=faces,
+                 internal_inlets=dict(face_field="WallFace", states={"1": feed}))
+    part = Partition(folder / "plan.json", setup)
+    visited = np.zeros(fluid.shape, dtype=int)
+    holes = set()
+    for rank, _, _, wet, _, _, box, _, _, _ in part.blocks(root):
+        loc = tuple(slice(lo, end) for lo, end in box)
+        visited[loc] += 1
+        np.testing.assert_array_equal(wet, fluid[loc])
+        for i, j, k, side, code in part.inner[rank]:
+            owner = tuple(int(x + pair[0]) for x, pair in zip((i, j, k), box))
+            assert (owner, side) not in holes and code == 1
+            holes.add((owner, side))
+    assert np.all(visited == 1) and len(part.pairs) == 20
+    expected = set()
+    for cell in zip(*np.nonzero(fluid)):
+        for side in range(6):
+            target = list(cell)
+            target[side//2] += 1 if side % 2 else -1
+            if 0 <= target[side//2] < fluid.shape[side//2] and not fluid[tuple(target)]:
+                expected.add((cell, side))
+    assert holes == expected and holes
+    assert part.metadata["zones"]["x-_17"]["faces"] == pilot.sum()
+
+
 def verify_masked_windows(adapter):
     sys.path.insert(0, str(adapter.resolve().parent))
     try:
@@ -95,6 +133,7 @@ def main(exe, folder, mechanism, adapter, mass_flow=False):
     folder.mkdir()
     shutil.copyfile(mechanism, folder / "gas.yaml")
     nodes, fluid, pilot, labels = make_grid(folder)
+    verify_partition(folder, adapter, fluid, pilot)
     for solver in ("pressure", "density"):
         setup = inputs(solver, "gas.yaml")
         setup["mesh"] = dict(file="liner.vtr", length_unit="mm", fluid_field="Fluid")

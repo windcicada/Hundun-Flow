@@ -919,6 +919,21 @@ python3 -B tools/combustor_faces.py chamber step.vtp --run chamber-out --step 1 
 
 已有[手动初态分区](#设置局部热区或不同组分的初态)时，两种写法只选一种。手填的长方体也可以加正整数 `zone`，同一编号使用相同流股和温度。接续从原生检查点恢复，初态标签只用于新建。
 
+### 将原直角网格切成共点块
+
+用 `tools/combustor_run.py` 建例时，可在 `mesh.file` 同级指定 `partitions`。这样可以在同一网格和边界上选择守恒总能压力基或显式密度基。省略该字段时，原直角路径和档案语义保持不变。
+
+```json
+"mesh": {
+  "file": "liner.vtr", "length_unit": "m", "fluid_field": "Fluid",
+  "partitions": [4, 2, 2], "max_error_m": 0.0
+}
+```
+
+分区数依次为 x、y、z，每个块每方向至少两格。进程数等于三者之积，最多 1000。转换保持原单元、气固掩码及方向，按网格索引等分，余数分散到相邻块。块按 x 最快编号。共面块写为双向连接，固体仍由掩码确定。坐标以米写为 FP32。示例中 `max_error_m=0` 要求精确可表示。若原轴精度不同，先核对允许的坐标误差和 `Decomp/source_blocks.json` 的实际偏移。舍入后不再严格递增的轴一律拒收。
+
+提供六个外侧面的 `boundaries`。分区入口可在 `inlet` 或 `no_slip` 背景上使用 `zones.cell_field`、`zones.states` 和 `layout="rows"`。标签 0 沿用背景条件。内部孔口使用 `internal_inlets.face_field`，在湿格指向固格的六个分量上按 −x、+x、−y、+y、−z、+z 标记，`states` 按区给出质量流率。同一区的供给量在所有分区的有效面上分配一次。源面标签、有效面积和块切分见 `source_blocks.json` 的 `partition`。可配合 `initial_profile` 新建热区，按同一布局使用原生检查点恢复。逐块 `initial_field.cell_data` 仍由 `mesh.blocks_file` 提供。
+
 ## 建例时检查库存和开口
 
 含开口或喷雾的输入准备完成后打印 `INPUT_ESTIMATE`。两端用同一气相机理和网格。查看 `material.json` 的 `startup`、`boundaries` 与 `inlet_patches`，可在开始时间循环前核对下列量。

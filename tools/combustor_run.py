@@ -38,7 +38,7 @@ def commands(args):
     if not isinstance(doc, dict) or not isinstance(doc.get("mesh"), dict):
         raise ValueError("expected a combustor setup with a mesh object")
     selection = ["--solver", args.solver] if args.solver else []
-    blocks = "blocks_file" in doc["mesh"]
+    blocks = "blocks_file" in doc["mesh"] or "partitions" in doc["mesh"]
     external = blocks or "file" in doc["mesh"]
     if blocks:
         yield [sys.executable, "-B", Path(__file__).with_name("combustor_grid.py"),
@@ -67,7 +67,7 @@ def commands(args):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("input", type=Path, help="SI setup JSON, with native coordinates, mesh.file or mesh.blocks_file")
+    cli.add_argument("input", type=Path, help="SI setup JSON, with native coordinates, mesh.file (optional partitions) or mesh.blocks_file")
     cli.add_argument("--case", required=True, type=Path, help="new directory for the prepared case")
     cli.add_argument("--solver", choices=("pressure", "density"), help="select the method at preparation")
     cli.add_argument("--hundun", default="hundun", help="same executable for preparation and launch")

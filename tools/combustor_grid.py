@@ -184,6 +184,12 @@ def convert_block(source, spec, rank, scale, entry, endpoints, dest, field=None)
         internal = write_internal(dest / f"internal.{rank:03d}", grid, wet, tags, spec["internal_faces"])
     if field is not None:
         internal.update(field.store(dest, rank, grid, xyz, wet))
+    return store_block(dest, rank, xyz, native, wet, tags, digest(path), extent.tolist(),
+                       original, stored, internal)
+
+
+def store_block(dest, rank, xyz, native, wet, tags, source_id, extent, original, stored, internal):
+    shape = wet.shape
     vertices = dest / f"grid_vv.{rank:03d}"
     mask = dest / f"fluid.{rank:03d}"
     write_volume(vertices, rank, native, tags)
@@ -194,8 +200,8 @@ def convert_block(source, spec, rank, scale, entry, endpoints, dest, field=None)
         by_zone.update({int(key): int(n) for key, n in zip(ids, counts)})
     error = max(float(np.max(np.abs(native[..., d]-xyz[..., d]))) for d in range(3))
     return dict(rank=rank, cells=shape, fluid=int(wet.sum()), markers=dict(by_zone),
-                input_sha256=digest(path), vertices_sha256=digest(vertices), fluid_sha256=digest(mask),
-                source_extent=extent.tolist(), max_component_error_m=error,
+                input_sha256=source_id, vertices_sha256=digest(vertices), fluid_sha256=digest(mask),
+                source_extent=extent, max_component_error_m=error,
                 min_center_jacobian_m3=original, stored_min_center_jacobian_m3=stored, **internal)
 
 
@@ -241,16 +247,22 @@ def convert(source, dest, field=None):
         raise ValueError("expected one initial file per block")
     blocks = [convert_block(source, spec, rank, scale, b, jobs[rank], dest, field)
               for rank, b in enumerate(spec["blocks"])]
+    return store_grid(dest, blocks, pairs, interfaces, digest(source), limit,
+                      "internal_faces" in spec, field)
+
+
+def store_grid(dest, blocks, pairs, interfaces, source_id, limit, internal, field, **metadata):
     error = max(b["max_component_error_m"] for b in blocks)
     if limit is not None and error > limit:
         raise ValueError(f"native grid_vv rounds coordinates by up to {error} m")
     config = dest / "config"
     records = write_config(config, [b["cells"] for b in blocks], pairs)
     result = dict(blocks=blocks, config_sha256=digest(config), interfaces=interfaces,
-                  file_sha256=digest(source), target="grid_vv", coordinate_type="float32",
+                  file_sha256=source_id, target="grid_vv", coordinate_type="float32",
                   max_component_error_m=error, updates=records,
                   paired_faces=sum(b["markers"].get(-100, 0) for b in blocks)//2)
-    if "internal_faces" in spec:
+    result.update(metadata)
+    if internal:
         result["internal_faces"] = sum(b["internal_faces"] for b in blocks)
     if field is not None:
         result["initial_field"] = field.plan()
@@ -264,9 +276,8 @@ def adapt(source, stage):
     """Use native preparation for all physical choices, including solver overrides."""
     setup = json.loads(source.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
     mesh = setup.get("mesh") if isinstance(setup, dict) else None
-    if not isinstance(mesh, dict) or set(mesh) != {"blocks_file"}:
-        raise ValueError("use a single mesh.blocks_file for structured volumes")
-    manifest = source.parent / mesh["blocks_file"]
+    if not isinstance(mesh, dict) or ("partitions" not in mesh and set(mesh) != {"blocks_file"}):
+        raise ValueError("use mesh.blocks_file or mesh.file with partitions for structured volumes")
     field = None
     initial = setup.get("initial_field")
     if isinstance(initial, dict) and "cell_data" in initial:
@@ -278,7 +289,20 @@ def adapt(source, stage):
         setup["initial_field"] = field.plan()
     elif initial is not None and (not isinstance(initial, dict) or set(initial) != {"case", "checkpoint"}):
         raise ValueError("initial_field needs cell_data or a native case and checkpoint")
-    info = convert(manifest.resolve(strict=True), stage, field)
+    if "partitions" in mesh:
+        if field is not None:
+            raise ValueError("cell_data requires one initial field per explicit block")
+        if __package__:
+            from .combustor_partition import Partition
+        else:
+            from combustor_partition import Partition
+        layout = Partition(source, setup)
+        blocks = [store_block(stage, *b) for b in layout.blocks(stage)]
+        info = store_grid(stage, blocks, layout.pairs, layout.interfaces, layout.source_id,
+                          layout.limit, layout.has_inner, None, partition=layout.metadata)
+    else:
+        manifest = source.parent / mesh["blocks_file"]
+        info = convert(manifest.resolve(strict=True), stage, field)
     setup["mesh"] = dict(decomp="grid", cell_masks="grid", copy_grid=True)
     if "internal_faces" in info:
         setup["mesh"]["internal_faces"] = "grid"
@@ -297,7 +321,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mesh", type=Path)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--prepare", action="store_true", help="read an SI setup with mesh.blocks_file")
+    parser.add_argument("--prepare", action="store_true", help="read an SI setup with mesh.blocks_file or mesh.partitions")
     parser.add_argument("--hundun")
     parser.add_argument("--solver", choices=("pressure", "density"))
     args = parser.parse_args()
