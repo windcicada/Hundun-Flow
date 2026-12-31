@@ -264,12 +264,23 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
       return candidate->data();
     };
     const double* candidate=bounded();
+    // The integrator is persistent, but this history belongs to this interval.
+    bool refined=false,used_depletion=false;
+    const auto retry_depletion=[&]() {
+      used_depletion=true;
+      if(!depletion) depletion=make_solver(.01,.001);
+      if(!rates(initial.data(),source.data())) return false;
+      advance(*depletion,depletion_ready,dt);
+      candidate=bounded();
+      return true;
+    };
     if(!candidate && fresh && std::isfinite(total)) {
       // A tighter mass solve can expose a depleted component. Check its
       // new endpoint before deciding whether to restart from the same Y.
       const double budget=chemistry::detail::roundoff_budget(controls.absolute);
       if(negative>budget || std::abs(total-1.)>tol) {
         ++stats.refined;
+        refined=true;
         if(negative<=budget) {
           if(!accurate) accurate=make_solver(.1,.1);
           if(!rates(initial.data(),source.data())) return "initial_rate";
@@ -280,32 +291,40 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
         // Retry the same initial state before rejecting the whole step.
         if(!candidate && std::isfinite(total) &&
            (negative>budget || std::abs(total-1.)>tol)) {
-          if(!depletion) depletion=make_solver(.01,.001);
-          if(!rates(initial.data(),source.data())) return "initial_rate";
-          advance(*depletion,depletion_ready,dt);
-          candidate=bounded();
+          if(!retry_depletion()) return "initial_rate";
         }
       }
     }
-    if(!candidate) {
-      if(!std::isfinite(total)) return "endpoint_nonfinite";
-      return std::abs(total-1.)>tol?"endpoint_mass":"endpoint_range";
-    }
-    if(!recover(candidate)) return "endpoint_eos";
-    stats.mass_error=std::max(stats.mass_error,std::abs(total-1.));
-    stats.roundoff=std::max(stats.roundoff,negative);
+    const auto check_endpoint=[&]() -> const char* {
+      if(!candidate) {
+        if(!std::isfinite(total)) return "endpoint_nonfinite";
+        return std::abs(total-1.)>tol?"endpoint_mass":"endpoint_range";
+      }
+      return recover(candidate)?nullptr:"endpoint_eos";
+    };
+    if(const char* error=check_endpoint()) return error;
+    double element_error{};
     const auto balanced=[&]() {
       const auto& table=model.elements();
       for(std::size_t e=0;e<table.size();e+=neq()) {
         double change{};
         for(std::size_t k=0;k<ns;++k)
           change+=(fractions[k]-initial[k])*(table[e+k]-table[e+ns]);
-        stats.element_error=std::max(stats.element_error,std::abs(change));
+        element_error=std::max(element_error,std::abs(change));
         if(std::abs(change)>tol) return false;
       }
       return true;
     };
-    if(!balanced()) return "elements";
+    if(!balanced()) {
+      // Mass closure alone does not certify the elemental composition.
+      // Reintegrate from the original state, never from a failed endpoint.
+      if(!fresh || used_depletion) return "elements";
+      if(!refined) ++stats.refined;
+      if(!retry_depletion()) return "initial_rate";
+      if(const char* error=check_endpoint()) return error;
+      element_error=0.;
+      if(!balanced()) return "elements";
+    }
     // The complete integration above must pass independently. At fixed
     // mass, momentum and total energy only the partial densities mix.
     // Evaluate the convex endpoints directly for depleted species.
@@ -327,7 +346,11 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     const bool crossed=!range.enabled(sample.primitive.temperature_k);
     result.start=start;
     result.crossed=crossed;
-    return commit(in,storage,partial.data(),volume,start,crossed,step,first)?nullptr:"enthalpy";
+    if(!commit(in,storage,partial.data(),volume,start,crossed,step,first)) return "enthalpy";
+    stats.mass_error=std::max(stats.mass_error,std::abs(total-1.));
+    stats.roundoff=std::max(stats.roundoff,negative);
+    stats.element_error=std::max(stats.element_error,element_error);
+    return nullptr;
   }
 
   bool commit(const GasConserved& in,Span<double> storage,const double* endpoint,
