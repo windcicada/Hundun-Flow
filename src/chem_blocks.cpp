@@ -26,8 +26,7 @@ struct Incident {
 
   Status report(const GasRun& a,Status status,unsigned half,double dt,std::size_t start=0,
                 const std::vector<std::size_t>* active=nullptr) const noexcept {
-    if(!a.trace || status.code!=StatusCode::rejected_step ||
-       a.step.rejected_first || a.step.rejected_second) return status;
+    if(!a.trace || status.code!=StatusCode::rejected_step) return status;
     auto chosen=key;
     if(MPI_Allreduce(MPI_IN_PLACE,&chosen,1,MPI_UINT64_T,MPI_MIN,a.comm)!=MPI_SUCCESS)
       return {StatusCode::mpi_failure,10360U};
