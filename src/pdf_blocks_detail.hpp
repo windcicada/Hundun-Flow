@@ -83,7 +83,7 @@ struct BlockSamples {
   void integrate(double weight);
   void expand(std::size_t i,const GasConserved& from,GasConserved* fields) const;
   void collect(std::size_t i,const GasConserved& from,GasConserved& dst,const double* species);
-  Status react(GasRun&,const GasConserved*,GasBuffer&,double);
+  Status react(GasRun&,const GasConserved*,GasBuffer&,double,unsigned);
   Status transport(GasRun&,double);
   bool deposit(GasRun&,std::size_t,const GasConserved&,double old_vapor);
   Status mix(GasRun&,double);

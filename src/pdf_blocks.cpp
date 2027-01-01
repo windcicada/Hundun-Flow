@@ -89,7 +89,7 @@ void BlockSamples::collect(std::size_t i,const GasConserved& from,GasConserved& 
 
 // Never update the gas until all samples at this location have reacted.
 // Each equal-mass field contributes V/N to the exact same production ledger.
-Status BlockSamples::react(GasRun& a,const GasConserved* from,GasBuffer& dst,double dt) {
+Status BlockSamples::react(GasRun& a,const GasConserved* from,GasBuffer& dst,double dt,unsigned half) {
   const auto& c=a.input;
   const auto n=std::size_t(c.block_pdf.fields);
   const auto ns=std::size_t(width-5);
@@ -105,6 +105,7 @@ Status BlockSamples::react(GasRun& a,const GasConserved* from,GasBuffer& dst,dou
     auto* data=batch.cells.data();
     const auto result=c.grid.reaction->integrate(c.gas,grid,data,data,m*n,dt,a.step,
                                                   {volume.data(),m*n},{},n);
+    if(a.trace) a.blocks->cost.chemistry[half].observe(*c.grid.reaction);
     if(!result) return result;
     if(a.trace) a.blocks->cost.hits+=c.grid.reaction->reused_intervals();
     for(std::size_t t=0;t<m;++t) {

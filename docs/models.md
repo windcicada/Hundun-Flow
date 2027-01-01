@@ -66,6 +66,10 @@ CPU [同步复合压力](combustor.md#amr-pressure)沿用现有热力学和总�
 - [速率核](../src/chem_rates_detail.hpp)保留各反应指定级数和可逆水煤气变换。甲烷半次幂、氢气四分之一次幂在低于 10⁻¹⁴ mol/cm³ 时作带符号延拓。氢气负 0.75 次幂单独使用 10⁻¹² mol/cm³ 下限。
 - [DVODE](../src/chem_dvode_detail.hpp)在一次反应区间内保持入口温度和密度，以双精度积分七个方程，`MF=22`，相对容差 10⁻⁸，逐分量绝对容差 10⁻¹⁴，内部步数上限 5000。同一进程串行调用。只有返回状态 2 且达到请求时长才写回积分结果。核对 `active`、`vode`、`rhs`、`jac` 及[场平均源和放热率](variables.md)。
 
+### 共点块定容积分
+
+`chemistry.integrator=jl4_progress` 是定容积分器的可选算法。模型和速率标识沿用原值。由[机理读入](../src/chem_material.cpp)按通道和物种绑定[三个独立进度](../src/chem_progress_detail.hpp)，[定容求解](../src/chem_volume.cpp)逐场选择并复用同一端点检验和原 BDF 回退。进度以 kmol/kg 计，甲烷对数衰减无量纲，质量源为 kg/(m³·s)。压力基与显式密度基共用这段代码。详见[输入、适用范围与痕量组分的限制](combustor.md)。
+
 ## 气体入口的空间分布
 
 质量流量入口的常方向与 [solid_body](combustor.md#solid-body) 共享供量、流股和静态温度。空间方向由 [InletSwirl](../include/case.hpp) 描述，[共用实现](../src/bc_swirl_detail.hpp)按内法向和全局面心求单位向量。只对固定网格外部质量窗口开放。压力基在[窗口绑定](../src/bc_patch_inlets_detail.hpp)时缓存，密度基在[端口绑定](../src/io_supersonic_port.cpp)时填入局部面。两端在各自面压下求法向速度和能量。本项是已有边界的方向分布，不新增求解器或边界类型编号。

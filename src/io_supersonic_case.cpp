@@ -102,8 +102,12 @@ Status chemistry(Value obj,GasCase& c,bool mixing_supported) {
   }
   if(c.phase.empty() || c.control.scheme==GasScheme::sharp ||
      !gas_keys(obj,{"model","rtol","atol","max_steps","rates","c_z","max_mixing_step_s",
-                    "distribution","temperature_min_k","temperature_max_k"})) return kCase;
+                    "distribution","integrator","temperature_min_k","temperature_max_k"})) return kCase;
   ReactionInput input;
+  if(yyjson_obj_get(obj,"integrator")) {
+    if(string_value(obj,"integrator")!="jl4_progress") return kCase;
+    input.progress=true;
+  }
   auto* lower=yyjson_obj_get(obj,"temperature_min_k");
   auto* upper=yyjson_obj_get(obj,"temperature_max_k");
   if((lower && !finite_real(lower,input.range.minimum_k)) ||
@@ -371,8 +375,10 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   Hash64 identity;
   identity.text(input);
   c.mesh.limits={UINT64_C(1)<<32,UINT64_C(16)<<30};
-  if(!yyjson_obj_get(root,"blocks") && yyjson_obj_get(yyjson_obj_get(root,"chemistry"),"distribution"))
-    return kCase;
+  if(!yyjson_obj_get(root,"blocks")) {
+    auto* obj=yyjson_obj_get(root,"chemistry");
+    if(yyjson_obj_get(obj,"distribution") || yyjson_obj_get(obj,"integrator")) return kCase;
+  }
   const auto status=material(root,dir,c,identity);
   if(!status) return status;
   if(yyjson_obj_get(root,"blocks")) {

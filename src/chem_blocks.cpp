@@ -182,6 +182,7 @@ Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,do
     const Span<const double> mu=pdf?Span<const double>{}:Span<const double>{p+5,1};
     const auto ok=c.grid.reaction->integrate(c.gas,grid,fields,fields,n,dt,w.work,
                                               {w.volume.data(),n},mu,n,&cache,rejection);
+    if(a.trace) s.cost.chemistry[half].observe(*c.grid.reaction);
     if(ok) {
       std::copy_n(w.site.partial.data(),n*ns,result);
       if(!pdf) std::copy_n(net.data(),ns,result+ns);

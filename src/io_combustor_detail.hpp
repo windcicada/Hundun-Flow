@@ -164,7 +164,7 @@ struct GasModels {
   std::optional<double> mixing_c_z;
   double max_mixing_step_s{};
   GasTolerances integration;
-  bool striped{};
+  bool striped{},progress{};
   std::string transport{"mixture"};
   Diffusion diffusion{Diffusion::mixture_averaged};
   double molecular_schmidt{}; // Used only for constant_schmidt.

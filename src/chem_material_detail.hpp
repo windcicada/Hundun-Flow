@@ -64,6 +64,8 @@ std::shared_ptr<Cantera::Solution> open_phase(chemistry::CanteraBackendConfig& c
                                               const std::string& closure);
 #endif
 
+struct ProgressPlan;
+
 // Per-rank, single-lane provider. Public buffers use transported species
 // followed by the dependent species. Provider arrays stay in mechanism order.
 class GasMechanism {
@@ -82,6 +84,7 @@ class GasMechanism {
   // Copy transported fractions into caller-owned, full mechanism order.
   Status composition(Span<const double> fractions, Span<double> full) const noexcept;
   bool planned_rates() const noexcept;
+  const ProgressPlan* progress_plan() const noexcept;
   portable::GasQueryProvider* provider() const noexcept;
   GasPhaseView phase_view() const noexcept;
   const std::vector<std::string>& names() const noexcept { return names_; }

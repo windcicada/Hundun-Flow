@@ -5,6 +5,7 @@
 #include "chem_material_detail.hpp"
 #include "supersonic_step.hpp"
 
+#include <cstdint>
 #include <optional>
 
 namespace hundun::detail {
@@ -22,6 +23,16 @@ struct ReactionRate {
 struct ReactionInput {
   ReactionRange range{};
   bool min_explicit{},max_explicit{};
+  bool progress{};
+};
+
+// Last integrate call, not cumulative. Excludes inactive, stationary,
+// donor and cached states. Rejected probe RHS already count in evaluations.
+struct ProgressWork {
+  std::uint64_t checked{};   // Fresh, active nonzero intervals screened.
+  std::uint64_t accepted{};  // Committed progress endpoints.
+  std::uint64_t retried{};   // Failed probes that evaluated internal stages.
+  std::uint64_t extra_rhs{}; // Failed stage calls including the seed restore.
 };
 
 // Optional local diagnostics. A negative field denotes setup before a
@@ -54,6 +65,8 @@ class GasReaction {
                  ReactionInput input={});
   // Complete constant-volume integrations shared in the last successful batch.
   std::uint64_t reused_intervals() const noexcept { return reused_intervals_; }
+  bool progress() const noexcept { return input_.progress; }
+  ProgressWork progress_work() const noexcept { return progress_work_; }
   bool pasr() const noexcept { return mixing_.has_value(); }
   double coefficient() const noexcept { return mixing_.value_or(0.); }
   Status integrate(const SupersonicGas& gas,const GasGrid& grid,const GasConserved* source,
@@ -67,6 +80,7 @@ class GasReaction {
 
  private:
   ReactionInput input_{};
+  ProgressWork progress_work_{};
   bool from_restart_{};
   std::optional<double> mixing_;
   double max_mixing_step_s_{};

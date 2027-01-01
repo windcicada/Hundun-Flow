@@ -299,7 +299,7 @@ void gas_models(Value root,Setup& s) {
   m.reactor=s.enthalpy_state() ? GasModels::Reactor::finite_rate_mean :
                               GasModels::Reactor::constant_volume;
   if(auto* c=yyjson_obj_get(root,"chemistry")) {
-    require(only_keys(c,{"model","distribution","c_z","max_mixing_step_s","temperature_min_k",
+    require(only_keys(c,{"model","distribution","integrator","c_z","max_mixing_step_s","temperature_min_k",
                          "temperature_max_k","relative_tolerance","absolute_tolerance","maximum_internal_steps"}) &&
             yyjson_obj_size(c)>0,"invalid chemistry controls");
     if(yyjson_obj_get(c,"model")) {
@@ -338,6 +338,12 @@ void gas_models(Value root,Setup& s) {
       ctl.steps=int(maximum);
     }
     require(ctl.valid(),"invalid chemistry tolerances or step limit");
+    if(yyjson_obj_get(c,"integrator")) {
+      require(s.blocks && m.reactor==GasModels::Reactor::constant_volume &&
+              !m.mixing_c_z && ctl.defaults() && label(c,"integrator")=="jl4_progress",
+              "jl4_progress requires fixed blocks, finite rate chemistry and default integration controls");
+      m.progress=true;
+    }
   }
   // Block pressure settings are parsed with the mesh. Only the old
   // Cartesian deck carries a separate transport model under pressure.

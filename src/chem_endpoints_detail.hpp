@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include "chem_activation.hpp"
 #include "chem_material_detail.hpp"
 #include "chem_pasr_detail.hpp"
 #include "supersonic_step.hpp"
@@ -18,18 +19,23 @@ namespace hundun::detail {
 class ReactionWindow {
  public:
   void bind(const SupersonicGas& gas,const GasMechanism& model,GasTolerances controls,
-            double interval,std::size_t n,const GasTransport* transport) {
+            double interval,std::size_t n,const GasTransport* transport,
+            bool progress=false,ReactionRange range={}) {
     if(gas_==&gas && model_==&model && transport_==transport && dt_==interval && n_==n &&
+       progress_==progress && (!progress || (range_.minimum_k==range.minimum_k &&
+       range_.maximum_k==range.maximum_k && range_.upper_inclusive==range.upper_inclusive)) &&
        controls_.relative==controls.relative && controls_.absolute==controls.absolute &&
        controls_.steps==controls.steps) return;
     gas_=&gas;
     model_=&model;
     transport_=transport;
+    progress_=progress;
+    range_=range;
     controls_=controls;
     dt_=interval;
     n_=n;
     // Each slot owns rho, rho*E, kinetic energy per mass, n independent
-    // densities, and all n+1 *unblended* CVODE fractions.
+    // densities, and all n+1 *unblended* endpoint fractions.
     // PaSR also stores the molecular diffusivity and chemical time.
     stride_=4+2*n+(transport?2:0);
     constexpr std::size_t kDoubles=(8*1024*1024)/sizeof(double);
@@ -90,6 +96,8 @@ class ReactionWindow {
   const GasTransport* transport_{};
   GasTolerances controls_{};
   double dt_{};
+  bool progress_{};
+  ReactionRange range_{};
   std::size_t n_{},stride_{},group_{};
   std::vector<unsigned char> next_;
   std::vector<double> data_;

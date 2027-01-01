@@ -468,7 +468,7 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
 
 Status local_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,unsigned half) {
   const auto& c=a.input;
-  if(a.blocks->pdf && !a.striped_chemistry()) return a.blocks->pdf->react(a,from,into,dt);
+  if(a.blocks->pdf && !a.striped_chemistry()) return a.blocks->pdf->react(a,from,into,dt,half);
   Span<const double> eddy{};
   if(c.reaction.pasr() && c.grid.transport->les()) {
     auto& s=*a.blocks;
@@ -481,6 +481,7 @@ Status local_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double 
   const auto result=c.grid.reaction->integrate(c.gas,c.grid,from,into.cells.data(),
                                              a.states.size(),dt,a.step,
                                              {a.volumes.data(),a.volumes.size()},eddy);
+  if(a.trace) a.blocks->cost.chemistry[half].observe(*c.grid.reaction);
   if(a.trace && result) a.blocks->cost.hits+=c.grid.reaction->reused_intervals();
   return result;
 }
@@ -675,20 +676,24 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate) {
 
 Status trace_blocks(const GasRun& a,std::uint64_t step,std::uint64_t elapsed_ns) {
   const auto& cost=a.blocks->cost;
-  std::array<double,25> row{double(elapsed_ns),double(a.states.size()),cost.prepare,
+  std::array<double,33> row{double(elapsed_ns),double(a.states.size()),cost.prepare,
                              cost.full,cost.inner,cost.trial,cost.linear};
   for(unsigned i=0;i<2;++i) {
     const auto& v=cost.chemistry[i];
     const double metrics[]{v.local,v.sync,double(v.active),double(v.below),
                              double(v.calls),double(v.equal),double(v.hits)};
     std::copy_n(metrics,7,row.data()+7+7*i);
+    const auto w=v.progress;
+    const double counts[]{double(w.checked),double(w.accepted),double(w.retried),double(w.extra_rhs)};
+    std::copy_n(counts,4,row.data()+25+4*i);
   }
   row[21]=double(cost.eos_checked);
   row[22]=double(cost.eos_reused);
   row[23]=double(cost.thermal_guesses);
   row[24]=double(cost.thermal_fallbacks);
   const bool report_thermal=a.input.pressure_window().imex;
-  const int width=report_thermal?int(row.size()):23;
+  const bool report_progress=a.input.reaction.progress();
+  const int width=report_progress?int(row.size()):(report_thermal?25:23);
   std::vector<double> all;
   const auto status=output_collective_stage(a.comm,[&]() -> Status {
     if(!a.rank) all.resize(std::size_t(width)*a.size);
@@ -712,6 +717,12 @@ Status trace_blocks(const GasRun& a,std::uint64_t step,std::uint64_t elapsed_ns)
       std::fprintf(stdout," eos_checked=%.0f eos_reused=%.0f",p[21],p[22]);
     if(report_thermal)
       std::fprintf(stdout," thermal_guesses=%.0f thermal_fallbacks=%.0f",p[23],p[24]);
+    if(report_progress) for(unsigned i=0;i<2;++i) {
+      const auto* v=p+25+4*i;
+      std::fprintf(stdout," progress_checked%u=%.0f progress_accepted%u=%.0f "
+                   "progress_retry%u=%.0f progress_extra_rhs%u=%.0f",
+                   i,v[0],i,v[1],i,v[2],i,v[3]);
+    }
     std::fputc('\n',stdout);
   }
   return {};

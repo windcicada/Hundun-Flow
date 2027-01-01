@@ -3,6 +3,8 @@
 
 #ifdef HUNDUN_REACTING_CANTERA
 #include "cantera.hpp"
+#include "chem_orders_detail.hpp"
+#include "chem_progress_detail.hpp"
 #include "cantera/base/Solution.h"
 #include "cantera/thermo/ThermoPhase.h"
 #include "cantera/thermo/Species.h"
@@ -60,10 +62,63 @@ std::shared_ptr<Cantera::Solution> open_phase(chemistry::CanteraBackendConfig& c
   return source;
 }
 
+namespace {
+// Inspect the same original phase used to prepare the linked-order backend.
+// Only the derivative veto uses the two stored hydrogen coefficients.
+bool bind_progress(ProgressPlan& dest,const std::vector<std::string>& names,
+                   Cantera::Solution& source,const ThermophysicalSpec& spec) {
+  if(names.size()!=7 || names.back()!="N2" || spec.species.size()!=7 ||
+     chemistry::detail::jl4_trials(source).empty()) return false;
+  auto slot=[&](const char* name) {
+    return std::size_t(std::find(names.begin(),names.end(),name)-names.begin());
+  };
+  dest.ch4=slot("CH4");
+  dest.o2=slot("O2");
+  dest.co2=slot("CO2");
+  dest.co=slot("CO");
+  dest.h2o=slot("H2O");
+  dest.h2=slot("H2");
+  dest.n2=slot("N2");
+  if(std::max({dest.ch4,dest.o2,dest.co2,dest.co,
+               dest.h2o,dest.h2,dest.n2})>=names.size()) return false;
+  dest.split_k=spec.species.front().temperature_switch;
+  for(const auto& s:spec.species)
+    if(!(s.temperature_switch>0.) || s.temperature_switch!=dest.split_k) return false;
+  const auto kinetics=source.kinetics();
+  // jl4_trials has already identified exact stoichiometry, orders, reverse
+  // directions and regularization flags without assuming channel order.
+  for(std::size_t i=0;i<kinetics->nReactions();++i) {
+    const auto r=kinetics->reaction(i);
+    const auto k=std::dynamic_pointer_cast<Cantera::ArrheniusRate>(r->rate());
+    if(!k) return false;
+    const ProgressPlan::Arrhenius p{k->preExponentialFactor(),k->temperatureExponent(),
+                                 k->activationEnergy()/Cantera::GasConstant};
+    if(!(p.a>0. && std::isfinite(p.a) && std::isfinite(p.b) &&
+         p.theta_k>=0. && std::isfinite(p.theta_k))) return false;
+    constexpr const char* key="hundun-order-regularization";
+    if(!r->input.hasKey(key)) continue;
+    const auto& settings=r->input.at(key).as<Cantera::AnyMap>();
+    if(settings.at("model").asString()!="concentration_c1_v1") return false;
+    const double n=settings.convert("negative-floor","kmol/m^3");
+    const double f=settings.convert("fractional-floor","kmol/m^3");
+    if(!(f>0. && std::isfinite(f) && n>=f && std::isfinite(n))) return false;
+    if(dest.fractional_floor>0. && (dest.fractional_floor!=f || dest.negative_floor!=n))
+      return false;
+    dest.negative_floor=n;
+    dest.fractional_floor=f;
+    const auto h=r->orders.find("H2");
+    if(h!=r->orders.end() && h->second==.25) dest.oxidation=p;
+    if(h!=r->orders.end() && h->second==-.75) dest.dissociation=p;
+  }
+  return dest.oxidation.a>0. && dest.dissociation.a>0. && dest.fractional_floor>0.;
+}
+}  // namespace
+
 struct GasMechanism::Model {
   std::unique_ptr<chemistry::CanteraWorkspacePool> pool;
   std::unique_ptr<chemistry::CanteraBackend> backend;
-  bool planned{};
+  bool planned{},has_progress{};
+  ProgressPlan progress{};
   std::vector<std::size_t> map;
   std::vector<double> mass,diffusion,rates;
 
@@ -111,6 +166,10 @@ struct GasMechanism::Model {
 };
 
 bool GasMechanism::planned_rates() const noexcept { return model_ && model_->planned; }
+
+const ProgressPlan* GasMechanism::progress_plan() const noexcept {
+  return model_ && model_->has_progress ? &model_->progress : nullptr;
+}
 
 portable::GasQueryProvider* GasMechanism::provider() const noexcept {
   return model_ ? model_->backend.get() : nullptr;
@@ -220,6 +279,7 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
     for(std::size_t e=0;e<thermo.nElements();++e)
       for(std::size_t k=0;k<n;++k)
         elements_[e*n+k]=thermo.nAtoms(m->map[k],e)*thermo.atomicWeight(e)/weights_[k];
+    if(m->planned) m->has_progress=bind_progress(m->progress,names_,*source,spec);
     model_=std::move(m);
     return canonicalize_thermophysical_spec(spec);
   } catch(const std::exception& e) {
@@ -300,6 +360,7 @@ Status GasMechanism::production(double p,double t,Span<const double> y,double* r
 #else
 Status GasMechanism::composition(Span<const double>,Span<double>) const noexcept {return kSample;}
 bool GasMechanism::planned_rates() const noexcept { return false; }
+const ProgressPlan* GasMechanism::progress_plan() const noexcept { return nullptr; }
 portable::GasQueryProvider* GasMechanism::provider() const noexcept {return nullptr;}
 GasPhaseView GasMechanism::phase_view() const noexcept {return {};}
 Status GasMechanism::open(const std::filesystem::path&,const std::string&,const std::string&,

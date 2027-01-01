@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "chem_material_detail.hpp"
 #include "cantera.hpp"
+#include "supersonic_reaction_detail.hpp"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -20,6 +21,49 @@ struct State {
 void check(bool ok,const char* why) { if(!ok) throw std::runtime_error(why); }
 bool equal(double a,double b) { return std::isfinite(a) && !std::memcmp(&a,&b,sizeof a); }
 
+// One decaying trace and one ordinary interval. The fast route may
+// change only the composition, and the ordinary route must still use BDF.
+void progress(Gas& model,const ThermophysicalSpec& spec) {
+  TransportedScalarSpec order[6]{};
+  for(int i=0;i<6;++i)
+    order[i]={model.names()[i],TransportedScalarRole::species};
+  SupersonicGas gas;
+  check(bool(SupersonicGas::compile(spec,{order,6},gas)),"compile gas");
+  detail::GasReaction bdf,adaptive;
+  detail::ReactionInput opt;
+  opt.progress=true;
+  check(bool(bdf.prepare(model,{})) && !bdf.progress(),"default BDF");
+  check(bool(adaptive.prepare(model,{},std::nullopt,0.,opt)) && adaptive.progress(),"progress");
+  const double volume=1.e-9;
+  for(double fuel:{1.e-17,.01}) {
+    std::array<double,6> y{fuel,.087,.095,.025,.094,.012},src{},dst{},ref{};
+    GasConserved state{},trial{},control{};
+    state.species_density={src.data(),6};
+    trial.species_density={dst.data(),6};
+    control.species_density={ref.data(),6};
+    check(bool(gas.conserve({1.e5,1600.,{14.,-6.,2.},{y.data(),6}},state)),"reactor input");
+    auto run=[&](detail::GasReaction& method,GasConserved& result) {
+      GasStepReport step{};
+      step.production.resize(6);
+      check(bool(method.integrate(gas,{},&state,&result,1,1.e-11,step,{&volume,1})),
+            "constant volume advance");
+      check(equal(state.density,result.density) && equal(state.energy_density,result.energy_density) &&
+            equal(state.momentum_density.x,result.momentum_density.x) &&
+            equal(state.momentum_density.y,result.momentum_density.y) &&
+            equal(state.momentum_density.z,result.momentum_density.z),"changed carrier");
+    };
+    run(adaptive,trial);
+    const auto w=adaptive.progress_work();
+    check(w.checked==1 && !w.retried && !w.extra_rhs,"progress accounting");
+    if(fuel<1.e-15) {
+      check(w.accepted==1 && dst[0]>0. && dst[0]<src[0],"trace decay");
+    } else {
+      run(bdf,control);
+      check(!w.accepted && dst==ref,"BDF fallback");
+    }
+  }
+}
+
 void verify(const char* path,const char* sha) {
   Gas gas;
   ThermophysicalSpec spec;
@@ -27,6 +71,8 @@ void verify(const char* path,const char* sha) {
   const auto view=gas.phase_view();
   check(view && gas.names()==std::vector<std::string>{"CH4","O2","CO2","CO","H2O","H2","N2"},
         "wrong GTMC species or closure");
+  spec.data_file=path;
+  progress(gas,spec);
   chemistry::CanteraBackendConfig cfg;
   cfg.mechanism={path,sha,"jl4"};
   cfg.chemistry={1.e-10,1.e-14,5000};

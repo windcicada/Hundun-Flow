@@ -96,6 +96,18 @@ struct BlockCost {
   struct Half {
     double local{},sync{};
     std::uint64_t active{},below{},calls{},equal{},hits{};
+    ProgressWork progress{};
+
+    // Count actual fresh evaluations on the rank doing the integration,
+    // including failed batches. extra_rhs is a subset of calls.
+    void observe(const GasReaction& r) noexcept {
+      if(!r.progress()) return;
+      const auto work=r.progress_work();
+      progress.checked+=work.checked;
+      progress.accepted+=work.accepted;
+      progress.retried+=work.retried;
+      progress.extra_rhs+=work.extra_rhs;
+    }
 
     void add(const GasReactionReport& before,const GasReactionReport& after) noexcept {
       active+=after.active-before.active;
