@@ -9,6 +9,49 @@
 
 namespace hundun::detail {
 
+// Private to one certified inversion. The polynomial table is in scalar
+// order with the balance species last, independent of mechanism order.
+struct ProbeMixture {
+  static constexpr std::size_t count=7;
+  const GasCaloric::Polynomial* data;
+  double lo,hi,dependent{};
+  std::size_t reference{};
+  double minimum_temperature() const noexcept { return lo; }
+  double maximum_temperature() const noexcept { return hi; }
+};
+
+template<>
+struct CaloricCurve<ProbeMixture> {
+  const ProbeMixture& mix;
+  Span<const double> y;
+  double gas{};
+
+  Status sample(double t,double& h,double& cp,double& r) noexcept {
+    // The host has separate endpoint tables. Defer a rounded endpoint,
+    // failed sample or other exceptional state to its ordinary inversion.
+    if(!(t>mix.lo && t<mix.hi)) return point::kInversion;
+    GasCaloric::sample(mix.data[mix.reference],t,h,cp,r);
+    // GasCaloric supplies ONLY the scalar polynomials. Match the host
+    // affine accumulation, including extended precision and scalar order.
+    long double dh{},dc{},dr{};
+    for(std::size_t k=0;k<ProbeMixture::count;++k) {
+      const double w=k+1==ProbeMixture::count ? mix.dependent : y.data[k];
+      if(k==mix.reference || w==0.) continue;
+      double a,b,c;
+      GasCaloric::sample(mix.data[k],t,a,b,c);
+      dh+=w*(static_cast<long double>(a)-h);
+      dc+=w*(static_cast<long double>(b)-cp);
+      if(gas==0.) dr+=w*(static_cast<long double>(c)-r);
+    }
+    h=static_cast<double>(h+dh);
+    cp=static_cast<double>(cp+dc);
+    if(gas==0.) gas=static_cast<double>(r+dr);
+    r=gas;
+    return std::isfinite(h) && std::isfinite(cp) && std::isfinite(r) &&
+           cp>r && r>0. ? Status{} : point::kState;
+  }
+};
+
 // A sufficient interior test for a *hinted* constant-volume RHS only.
 // All entries are derived from the actual scalar-ordered plan, including
 // its dependent species, formation reference and admitted temperatures.
@@ -16,6 +59,7 @@ struct ReactionBracket {
   const ThermodynamicsPlan* plan{};
   PlanFingerprint identity{};
   std::vector<double> slope;
+  std::vector<GasCaloric::Polynomial> probes;
   double tolerance{},base{},width{},scale{},factor{};
   std::uint32_t iterations{};
   bool enabled{};
@@ -34,6 +78,7 @@ struct ReactionBracket {
     if(std::fegetround()!=FE_TONEAREST) { enabled=false; identity=0; return; }
     if(identity==plan->fingerprint() && slope.size()==plan->independent_species_count()) return;
     enabled=false;
+    probes.clear();
     identity=plan->fingerprint();
     const auto n=plan->species_count();
     if(!identity || n<2 || plan->kernel()!=ThermodynamicsKernel::nasa7 ||
@@ -70,6 +115,7 @@ struct ReactionBracket {
       }
       if(!(least>factor*heat && width>2.*factor*scale)) return;
       for(double& v:slope) v-=base;
+      if(n==ProbeMixture::count) probes.swap(storage);
       enabled=true;
     } catch(...) {
       // Failure to build an optional certificate cannot reject a cell.
@@ -80,20 +126,32 @@ struct ReactionBracket {
   // For nonnegative Y, the span of the mixture interval is at least
   // min_i(e_hi[i]-e_lo[i]). Reserve 256 (n+2) eps of the largest scale
   // for the closure, change of anchor, both endpoint sums and energy noise.
-  bool inside(Span<const double> y,double e,double kinetic) const noexcept {
+  bool inside(Span<const double> y,double e,double kinetic,
+              ProbeMixture* mix=nullptr) const noexcept {
     if(!enabled || !y.data || y.size!=slope.size() ||
        !(kinetic>=0. && kinetic<ceiling && std::abs(e)<ceiling)) return false;
-    double lower=base,sum=0.;
+    double lower=base,sum=0.,largest=0.;
     for(std::size_t k=0;k<y.size;++k) {
       const double value=y.data[k];
       if(!(value>=0.)) return false;
       sum+=value;
       if(!(sum<=1.)) return false;
       lower+=value*slope[k];
+      if(mix && value>largest) {
+        largest=value;
+        mix->reference=k;
+      }
     }
     const double size=std::max({scale,std::abs(e),kinetic});
     const double pad=factor*size;
-    return e>lower+pad && e<(lower+width)-pad;
+    if(!(e>lower+pad && e<(lower+width)-pad)) return false;
+    if(mix) {
+      // Nonnegative prefix sums <= 1 already certify the host composition.
+      // A tied balance species wins; otherwise take the first maximum.
+      mix->dependent=1.-sum;
+      if(largest<=mix->dependent) mix->reference=y.size;
+    }
+    return true;
   }
 };
 } // namespace hundun::detail
@@ -107,10 +165,14 @@ inline Status invert<ReactionBracket>(const ReactionBracket& b,double tolerance_
                   Span<const double> fractions,double hint,
                   GasRecovery& out,double& r) noexcept {
   const auto& plan=*b.plan;
-  if(hint>plan.minimum_temperature() && hint<plan.maximum_temperature() &&
-     b.inside(fractions,energy,kinetic)) {
-    // Validate composition again with the ordinary host curve. Its first
-    // sample computes R in exactly the same order, independent of T.
+  ProbeMixture mix{b.probes.data(),plan.minimum_temperature(),plan.maximum_temperature()};
+  const bool compact=b.probes.size()==ProbeMixture::count && fractions.size==ProbeMixture::count-1;
+  if(hint>mix.lo && hint<mix.hi && b.inside(fractions,energy,kinetic,compact?&mix:nullptr)) {
+    if(compact) {
+      const auto trial=invert_energy<true>(mix,tolerance_,iterations_,energy,kinetic,
+                                           fractions,hint,out,r);
+      if(trial) return trial;
+    }
     const auto status=invert_energy<true>(plan,tolerance_,iterations_,energy,kinetic,
                                           fractions,hint,out,r);
     if(status) return status;

@@ -2,6 +2,7 @@
 #include "chem_bracket_detail.hpp"
 #include "../support/piso_fixture.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -17,16 +18,17 @@ void check(bool ok,const char* name) {
   }
 }
 
+template<std::size_t N>
 void compare(const SupersonicGas& gas,const detail::ReactionBracket& bracket,
-             double* y,double speed,double energy,bool interior,bool admissible) {
+             double (&y)[N],double speed,double energy,bool interior,bool admissible,
+             double hint=1375.) {
   const double kinetic=.5*speed*speed;
-  GasConserved cell{1.,{speed,0.,0.},energy+kinetic,{y,2}};
-  check(bracket.inside({y,2},cell.energy_density-kinetic,kinetic)==interior,"energy bracket");
+  GasConserved cell{1.,{speed,0.,0.},energy+kinetic,{y,N}};
+  check(bracket.inside({y,N},cell.energy_density-kinetic,kinetic)==interior,"energy bracket");
   GasRecovery a{},b{};
-  double ya[2]{},yb[2]{};
-  a.primitive.fractions={ya,2};
-  b.primitive.fractions={yb,2};
-  constexpr double hint=1375.;
+  double ya[N]{},yb[N]{};
+  a.primitive.fractions={ya,N};
+  b.primitive.fractions={yb,N};
   const auto direct=gas.recover(cell,a,hint);
   const auto trial=detail::point::recover(bracket,bracket.tolerance,bracket.iterations,cell,b,hint);
   check(bool(direct)==admissible && trial.code==direct.code && trial.detail==direct.detail,"status");
@@ -34,8 +36,54 @@ void compare(const SupersonicGas& gas,const detail::ReactionBracket& bracket,
   check(a.primitive.temperature_k==b.primitive.temperature_k &&
         a.primitive.pressure_pa==b.primitive.pressure_pa && a.internal_energy==b.internal_energy &&
         a.enthalpy==b.enthalpy && a.cp==b.cp && a.gamma==b.gamma &&
-        a.sound_speed==b.sound_speed && a.mach==b.mach && ya[0]==yb[0] && ya[1]==yb[1],
+        a.sound_speed==b.sound_speed && a.mach==b.mach &&
+        std::equal(ya,ya+N,yb) && std::equal(ya,ya+N,y),
         "hinted recovery");
+}
+
+void seven_species() {
+  auto spec=test::test_thermophysical_spec();
+  spec.species.assign(7,test::test_air());
+  const double split=spec.species.front().temperature_switch;
+  for(int i=0;i<7;++i) {
+    auto& s=spec.species[i];
+    s.stable_name=std::string(1,char('a'+i));
+    s.molecular_weight=20.+i;
+    // Different slopes, continuous cp and h at the switch.
+    s.nasa7_low[1]=.25/split;
+    s.nasa7_high[0]+=.25;
+    s.nasa7_high[5]=-.125*split;
+  }
+  // Catalog index 2 is the balance species, last in transported order.
+  const int permutation[]{5,1,6,0,4,3};
+  TransportedScalarSpec order[6]{};
+  for(int i=0;i<6;++i)
+    order[i]={spec.species[permutation[i]].stable_name,TransportedScalarRole::species};
+  SupersonicGas gas;
+  check(bool(SupersonicGas::compile(spec,{order,6},gas)),"permuted gas");
+  detail::ReactionBracket bracket;
+  bracket.bind(gas);
+  check(bracket.enabled && bracket.probes.size()==7,"seven species probe");
+
+  auto probe=[&](double (&y)[6],std::size_t ref,double t,double hint) {
+    double h{},cp{},r{};
+    check(bool(gas.thermo().mixture_enthalpy(t,{y,6},h,cp,r)),"reference energy");
+    const double e=h-r*t;
+    detail::ProbeMixture mix{bracket.probes.data(),spec.minimum_temperature,spec.maximum_temperature};
+    check(bracket.inside({y,6},e,0.,&mix) && mix.reference==ref,"tied reference");
+    detail::CaloricCurve<detail::ProbeMixture> curve{mix,{y,6}};
+    double a{},b{},c{};
+    check(curve.sample(t,a,b,c) && a==h && b==cp && c==r,"probe before fallback");
+    compare(gas,bracket,y,0.,e,true,true,hint);
+  };
+  constexpr double trace=0x1p-46;
+  double balance[]{.25,.25,.125,.125-trace,trace,0.};
+  double independent[]{.125,.25,.125,.25,.125-trace,trace};
+  for(double t:{std::nextafter(split,0.),split,std::nextafter(split,spec.maximum_temperature)}) {
+    probe(balance,6,t,t);
+    probe(independent,1,t,t);
+  }
+  probe(independent,1,1200.,800.);
 }
 } // namespace
 
@@ -75,5 +123,6 @@ int main() {
   // Switch the reference from dependent b to transported c and add kinetic energy.
   y[0]=.75;
   compare(gas,bracket,y,256.,energy(900.),true,true);
+  seven_species();
   return 0;
 }
