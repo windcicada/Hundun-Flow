@@ -6,6 +6,12 @@
 #include <cmath>
 
 namespace hundun::chemistry::detail {
+// One evaluation in physical reaction order, kmol/(kg s). A net
+// species source alone does not identify near-cancelling reactions.
+struct KeroseneRates {
+  double r1{},rb1{},r2{},rb2{},r3{},r4{};
+};
+
 // Fixed semantic order: H2, H2O, CO, CO2, O2, N2, C12H23. The asset adapter
 // maps its species before calling this kernel. Mole amounts and their rates
 // have units kmol/kg and kmol/(kg s); Gibbs inputs are dimensionless g/(RT).
@@ -54,7 +60,7 @@ public:
   }
 
   bool evaluate(double density_kg_per_m3, const Tuple &trial_moles,
-                Tuple &rates_kmol_per_kg_s) const noexcept {
+                Tuple &rates_kmol_per_kg_s,KeroseneRates* columns=nullptr) const noexcept {
     if (!prepared_ || !(density_kg_per_m3 > 0) ||
         !std::isfinite(density_kg_per_m3)) return false;
     for (double value : trial_moles) if (!std::isfinite(value)) return false;
@@ -91,6 +97,7 @@ public:
                      12 * (r3 + r4) + rb2 - r2, r2 - rb2,
                      .5 * (rb1 - r1) - 6 * r4, 0., -(r3 + r4)};
     for (double value : next) if (!std::isfinite(value)) return false;
+    if(columns) *columns={r1,rb1,r2,rb2,r3,r4};
     rates_kmol_per_kg_s = next;
     return true;
   }

@@ -23,7 +23,7 @@ struct ReactionRate {
 struct ReactionInput {
   ReactionRange range{};
   bool min_explicit{},max_explicit{};
-  unsigned progress{}; // Zero for BDF, otherwise the maximum number of equal substeps.
+  unsigned progress{}; // Integrator policy. Only JL4 uses it as a substep limit.
 };
 
 // Last integrate call, not cumulative. Excludes inactive, stationary,

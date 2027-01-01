@@ -167,6 +167,10 @@ struct GasMechanism::Model {
 
 bool GasMechanism::planned_rates() const noexcept { return model_ && model_->planned; }
 
+bool GasMechanism::kerosene_four_step() const noexcept {
+  return model_ && model_->backend->kerosene_four_step();
+}
+
 const ProgressPlan* GasMechanism::progress_plan() const noexcept {
   return model_ && model_->has_progress ? &model_->progress : nullptr;
 }
@@ -341,13 +345,15 @@ Status GasMechanism::evaluate(double p,double t,Span<const double> y,
   }
   return {};
 }
-Status GasMechanism::production(double p,double t,Span<const double> y,double* rate) const noexcept {
+Status GasMechanism::production(double p,double t,Span<const double> y,double* rate,
+                                chemistry::detail::KeroseneRates* columns) const noexcept {
   if(!model_ || y.size+1!=weights_.size() || !y.data || !rate) return kSample;
   auto& m=*model_;
   const auto n=weights_.size();
   // The backend publishes only after checking the entire rate vector.
   portable::GasQueryOutput v{{},nullptr,nullptr,rate,n};
-  if(m.backend->query_rates(m.query(p,t,y),v)!=portable::Status::success) return kSample;
+  if(m.backend->query_impl(m.query(p,t,y),v,chemistry::CanteraBackend::Query::rates,columns)
+     !=portable::Status::success) return kSample;
   // open() keeps mechanism order except for moving the closure species last.
   const auto closure=m.map.back();
   if(closure+1<n) {
@@ -360,6 +366,7 @@ Status GasMechanism::production(double p,double t,Span<const double> y,double* r
 #else
 Status GasMechanism::composition(Span<const double>,Span<double>) const noexcept {return kSample;}
 bool GasMechanism::planned_rates() const noexcept { return false; }
+bool GasMechanism::kerosene_four_step() const noexcept { return false; }
 const ProgressPlan* GasMechanism::progress_plan() const noexcept { return nullptr; }
 portable::GasQueryProvider* GasMechanism::provider() const noexcept {return nullptr;}
 GasPhaseView GasMechanism::phase_view() const noexcept {return {};}
@@ -370,7 +377,8 @@ Status GasMechanism::sample(double,double,Span<const double>,portable::GasSample
 }
 Status GasMechanism::evaluate(double,double,Span<const double>,MolecularTransportState&,
                               double&,bool) noexcept { return kSample; }
-Status GasMechanism::production(double,double,Span<const double>,double*) const noexcept {
+Status GasMechanism::production(double,double,Span<const double>,double*,
+                                chemistry::detail::KeroseneRates*) const noexcept {
   return kSample;
 }
 #endif

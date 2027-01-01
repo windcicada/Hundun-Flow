@@ -5,6 +5,7 @@
 #ifdef HUNDUN_REACTING_CANTERA
 #include "chem_bracket_detail.hpp"
 #include "chem_progress_detail.hpp"
+#include "chem_short_detail.hpp"
 #include "chem_roundoff_detail.hpp"
 #include "chem_endpoints_detail.hpp"
 #include "pdf_count_detail.hpp"
@@ -19,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #endif
 
@@ -115,6 +117,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   double initial_temperature{};
   EndpointTable endpoints;
   ReactionBracket bracket;
+  KeroseneTrial kerosene;
   std::uint64_t hits{};
 
   Reactor(const GasMechanism& m,GasTolerances settings)
@@ -164,11 +167,11 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     return bool(gas->recover(point,sample,hint));
   }
 
-  bool rates(const double* y,double* dy,double hint=0.) {
+  bool rates(const double* y,double* dy,double hint=0.,KeroseneTrial::Rates* directed=nullptr) {
     ++evaluations;
     const auto& q=sample.primitive;
     return recover(y,hint) && model.production(q.pressure_pa,q.temperature_k,
-                                          {fractions.data(),fractions.size()},dy);
+                                            {fractions.data(),fractions.size()},dy,directed);
   }
 
   void eval(double t,double* y,double* dy,double*) override {
@@ -186,7 +189,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   const char* cell(const GasConserved& in,GasConserved& out,double dt,ReactionSite site,
                    GasStepReport& step,double mixing,FieldReaction& result,bool first,
                    ReactionWindow* window,const ReactionRange& range,
-                   const ProgressPlan* plan,unsigned max_parts,ProgressWork& work) {
+                   const ProgressPlan* plan,unsigned policy,ProgressWork& work) {
     result.start=0.;
     const double volume=site.volume;
     auto& stats=step.reaction;
@@ -221,12 +224,16 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     const double kinetic=point::kinetic_energy(sample.primitive.velocity);
     PasrGas material{};
     double fraction=1.;
+    // This site's initial RHS alone owns these rates. Never store them
+    // in the endpoint table or reuse them for Newton probes.
+    std::optional<KeroseneTrial::Rates> inlet;
     const bool saved=window && mixing>0. && window->fetch(in,kinetic,source,material);
     if(saved) {
       // Rebuild the mixing time even when the gas and the interval match.
       if(!reacting_fraction(site,material,mixing,fraction)) return "mixing";
     } else {
-      if(!rates(initial.data(),source.data())) return "initial_rate";
+      auto* directed=policy==kerosene_short?&inlet.emplace():nullptr;
+      if(!rates(initial.data(),source.data(),0.,directed)) return "initial_rate";
       // rho, momentum and total energy are fixed in this autonomous substep.
       // Check every mass source, including closure, before dividing by rho.
       // A signed Newton extension is never a certificate of stationarity.
@@ -251,10 +258,11 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     const bool fresh=!saved && !local && !shared;
     bool trial=false;
     if(fresh) {
-      if(plan) {
+      if(plan || inlet) {
         ++work.checked;
         const auto before=evaluations;
-        trial=plan->trial(*this,dt,range,max_parts);
+        // Only JL4 uses its policy as the number of permitted substeps.
+        trial=plan?plan->trial(*this,dt,range,policy):kerosene.trial(*this,dt,start,range,*inlet);
         // A failed stage may have changed the temperature hint and provider.
         // Restore both from the original Y before reinitializing BDF. Keep
         // the initial source unchanged and bill every probe plus restoration.
@@ -376,7 +384,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
     result.start=start;
     result.crossed=crossed;
     if(!commit(in,storage,partial.data(),volume,start,crossed,step,first)) return "enthalpy";
-    if(trial && !refined) ++work.accepted;
+    if(trial && !refined && !used_depletion) ++work.accepted;
     stats.mass_error=std::max(stats.mass_error,std::abs(total-1.));
     stats.roundoff=std::max(stats.roundoff,negative);
     stats.element_error=std::max(stats.element_error,element_error);
@@ -404,13 +412,18 @@ Status GasReaction::prepare(const GasMechanism& model,GasTolerances ctl,std::opt
                             double interval,ReactionInput input) {
   if(!input.range.valid() || input.range.upper_inclusive) return kReactor;
   if(interval!=0. && (!mixing || !(interval>0.) || !std::isfinite(interval))) return kReactor;
-  if(input.progress && ((input.progress!=1 && input.progress!=4) ||
-      mixing || !ctl.defaults() || !model.progress_plan())) return kReactor;
+  if(input.progress && (mixing || !ctl.defaults())) return kReactor;
+  KeroseneTrial kerosene;
+  if(input.progress==kerosene_short) {
+    if(!KeroseneTrial::supports(input.range) || !kerosene.bind(model)) return kReactor;
+  } else if(input.progress && ((input.progress!=1 && input.progress!=4) ||
+                               !model.progress_plan())) return kReactor;
   max_mixing_step_s_=interval;
   if(mixing && !(*mixing>0. && std::isfinite(*mixing))) return kReactor;
   mixing_=mixing;
   if(model.weights().size()<2 || model.elements().empty() || !ctl.valid()) return kReactor;
   reactor_=std::make_shared<Reactor>(model,ctl);
+  if(input.progress==kerosene_short) reactor_->kerosene=kerosene;
   input_=input;
   progress_work_={};
   from_restart_=false;
@@ -429,8 +442,12 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
   if(volumes.data && volumes.size!=count) return kReactor;
   if(!reactor_ || reactor_->partial.size()!=gas.thermo().independent_species_count() ||
       step.production.size()!=reactor_->partial.size()) return kReactor;
-  const auto* plan=progress()?reactor_->model.progress_plan():nullptr;
-  if(progress() && !plan) return kReactor;
+  // A restored range must also satisfy the selected integration policy.
+  const bool kerosene=input_.progress==kerosene_short;
+  if(kerosene && !KeroseneTrial::supports(range())) return kReactor;
+  const bool jl4=progress() && !kerosene;
+  const auto* plan=jl4?reactor_->model.progress_plan():nullptr;
+  if(jl4 && !plan) return kReactor;
   unsigned parts=1;
   if(max_mixing_step_s_>0. && dt>max_mixing_step_s_) {
     const auto n=std::ceil(dt/max_mixing_step_s_);

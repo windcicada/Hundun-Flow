@@ -51,12 +51,13 @@ public:
 
   // Query preparation uses a local kernel, leaving an interval's frozen
   // coefficients intact. Outputs are kmol/(m3 s), in the asset's order.
-  void molar_rates(const Cantera::ThermoPhase& phase, double* output) const {
+  void molar_rates(const Cantera::ThermoPhase& phase, double* output,
+                   KeroseneRates* columns=nullptr) const {
     KeroseneFourStep kernel;
     const auto initial = prepare_kernel(phase, kernel);
     KeroseneFourStep::Tuple rates;
     const double density = phase.density();
-    if (!kernel.evaluate(density, initial, rates))
+    if (!kernel.evaluate(density, initial, rates, columns))
       throw std::runtime_error("kerosene instantaneous source admission");
     for (unsigned i = 0; i < 7; ++i) output[indices_[i]] = density * rates[i];
   }

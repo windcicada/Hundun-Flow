@@ -15,6 +15,8 @@ namespace Cantera { class Solution; }
 namespace hundun::chemistry { struct CanteraBackendConfig; }
 #endif
 
+namespace hundun::chemistry::detail { struct KeroseneRates; }
+
 namespace hundun::detail {
 
 // Non-owning view of one plan-owned gas phase. Transport, droplet
@@ -67,13 +69,16 @@ std::shared_ptr<Cantera::Solution> open_phase(chemistry::CanteraBackendConfig& c
 
 struct ProgressPlan;
 
-// A positive limit is part of the integration policy and the endpoint
-// cache key. An unrecognised explicit choice must be rejected by the reader.
+// The policy is part of the endpoint cache key. Keep the two JL4
+// values (also their substep counts) and the BDF default unchanged.
+inline constexpr unsigned kerosene_short=2u;
 inline unsigned progress_limit(std::string_view name) noexcept {
-  return name=="jl4_progress"?1u:name=="jl4_substeps"?4u:0u;
+  return name=="jl4_progress"?1u:name=="jl4_substeps"?4u:
+         name=="kerosene_short"?kerosene_short:0u;
 }
-inline const char* integrator_name(unsigned parts) noexcept {
-  return parts==1?"jl4_progress":parts==4?"jl4_substeps":"cvode_bdf";
+inline const char* integrator_name(unsigned policy) noexcept {
+  return policy==1?"jl4_progress":policy==4?"jl4_substeps":
+         policy==kerosene_short?"kerosene_short":"cvode_bdf";
 }
 
 // Per-rank, single-lane provider. Public buffers use transported species
@@ -90,10 +95,11 @@ class GasMechanism {
   Status evaluate(double pressure,double temperature,Span<const double> fractions,
                   MolecularTransportState& out,double& density,bool with_diffusion=true) noexcept;
   Status production(double pressure,double temperature,Span<const double> fractions,
-                    double* source) const noexcept;
+                    double* source,chemistry::detail::KeroseneRates* columns=nullptr) const noexcept;
   // Copy transported fractions into caller-owned, full mechanism order.
   Status composition(Span<const double> fractions, Span<double> full) const noexcept;
   bool planned_rates() const noexcept;
+  bool kerosene_four_step() const noexcept;
   const ProgressPlan* progress_plan() const noexcept;
   portable::GasQueryProvider* provider() const noexcept;
   GasPhaseView phase_view() const noexcept;

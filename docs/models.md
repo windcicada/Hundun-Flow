@@ -70,6 +70,8 @@ CPU [同步复合压力](combustor.md#amr-pressure)沿用现有热力学和总�
 
 定容积分器可选 `chemistry.integrator=jl4_progress`（单步）或 `jl4_substeps`（同区间内至多四个等长子步）。模型和速率标识沿用原值。由[机理读入](../src/chem_material.cpp)按通道和物种绑定[三个独立进度](../src/chem_progress_detail.hpp)，[定容求解](../src/chem_volume.cpp)逐场选择并复用同一端点检验和原 BDF 回退。进度以 kmol/kg 计，甲烷对数衰减无量纲，质量源为 kg/(m³·s)。压力基与显式密度基共用这段代码。详见[输入、适用范围与痕量组分的限制](combustor.md)。
 
+固定共点块的专用七组分四步煤油模型另可选 `chemistry.integrator=kerosene_short`。在[定容积分](../src/chem_volume.cpp)中复用[原有单向反应率](../src/chem_kerosene_detail.hpp)，单位为 kmol/(kg·s)。[试探与回退条件](../src/chem_short_detail.hpp)只影响积分策略。热表、机理、守恒态与激活条件沿用实际输入。默认使用 CVODE BDF。
+
 ## 气体入口的空间分布
 
 质量流量入口的常方向与 [solid_body](combustor.md#solid-body) 共享供量、流股和静态温度。空间方向由 [InletSwirl](../include/case.hpp) 描述，[共用实现](../src/bc_swirl_detail.hpp)按内法向和全局面心求单位向量。只对固定网格外部质量窗口开放。压力基在[窗口绑定](../src/bc_patch_inlets_detail.hpp)时缓存，密度基在[端口绑定](../src/io_supersonic_port.cpp)时填入局部面。两端在各自面压下求法向速度和能量。本项是已有边界的方向分布，不新增求解器或边界类型编号。

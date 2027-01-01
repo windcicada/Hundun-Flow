@@ -748,6 +748,10 @@ bool CanteraBackend::bind_volume_rates() {
   return bool(w.plan);
 }
 
+bool CanteraBackend::kerosene_four_step() const noexcept {
+  return !impl_->pool_lifetime.expired() && bool(impl_->pool->workspaces[impl_->lane].kerosene);
+}
+
 std::size_t CanteraBackend::lane_index() const noexcept { return impl_->lane; }
 
 const CompositionIdentity &CanteraBackend::composition() const noexcept {
@@ -829,7 +833,7 @@ bool CanteraBackend::try_thermo_pressure(const portable::GasQuery& q,
   return true;
 }
 portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
-    portable::GasQueryOutput &out,Query query) noexcept {
+    portable::GasQueryOutput &out,Query query,detail::KeroseneRates* columns) noexcept {
   const bool transport=query!=Query::thermo && query!=Query::rates;
   out.sample = {};
   if (impl_->pool_lifetime.expired())
@@ -859,6 +863,7 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
   if (std::abs(sum - 1) > 1e-12 * n)
     return portable::Status::invalid_input;
   auto &w = impl_->pool->workspaces[impl_->lane];
+  if(columns && (query!=Query::rates || !w.kerosene)) return portable::Status::invalid_input;
   auto &thermo = *w.thermo;
   const auto& config=*impl_->runtime->impl_;
   const double minimum=config.minimum_temperature>0?config.minimum_temperature:thermo.minTemp();
@@ -958,7 +963,8 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
       return portable::Status::success;
     }
     if(query==Query::full) thermo.getPartialMolarEnthalpies(w.query_enthalpies.data());
-    if (w.kerosene) w.kerosene->molar_rates(thermo, w.query_rates.data());
+    detail::KeroseneRates trial;
+    if (w.kerosene) w.kerosene->molar_rates(thermo, w.query_rates.data(),columns?&trial:nullptr);
     // Both full and rates update the same inverse-equilibrium history.
     else if(w.plan) w.plan->production(w.query_rates.data(),current_gibbs,table,
                                       sample.density_kg_per_m3,sample.pressure_pa);
@@ -983,6 +989,7 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
     }
     std::copy(w.query_rates.begin(), w.query_rates.end(),
               out.net_mass_rates_kg_per_m3_s);
+    if(columns) *columns=trial;
     out.sample = sample;
     return portable::Status::success;
   } catch (const std::bad_alloc &) {

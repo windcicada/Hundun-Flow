@@ -15,6 +15,7 @@
 namespace hundun::detail { class GasPhase; class GasMechanism; }
 
 namespace hundun::chemistry {
+namespace detail { struct KeroseneRates; }
 
 // Backend-local values, not a product case schema. No flow/field/checkpoint
 // state.
@@ -154,10 +155,12 @@ private:
   friend class hundun::detail::GasPhase;
   friend class hundun::detail::GasMechanism;
   bool bind_volume_rates();
+  bool kerosene_four_step() const noexcept;
   portable::Status advance_conditioned(const portable::GasAdvanceQuery&,
                                        portable::GasAdvanceOutput&,const ReactionRange*) noexcept;
   enum class Query { full, transport, sample, thermo, rates };
-  portable::Status query_impl(const portable::GasQuery &,portable::GasQueryOutput &,Query) noexcept;
+  portable::Status query_impl(const portable::GasQuery &,portable::GasQueryOutput &,Query,
+                              detail::KeroseneRates* = nullptr) noexcept;
   std::unique_ptr<Impl> impl_;
   friend std::unique_ptr<CanteraBackend>
   make_cantera_backend(const CanteraBackendConfig &, CanteraWorkspacePool &);

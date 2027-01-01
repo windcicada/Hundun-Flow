@@ -340,10 +340,10 @@ void gas_models(Value root,Setup& s) {
     require(ctl.valid(),"invalid chemistry tolerances or step limit");
     if(yyjson_obj_get(c,"integrator")) {
       m.progress=progress_limit(label(c,"integrator"));
-      require(m.progress!=0,"expected jl4_progress or jl4_substeps");
+      require(m.progress!=0,"expected jl4_progress, jl4_substeps or kerosene_short");
       require(s.blocks && m.reactor==GasModels::Reactor::constant_volume &&
               !m.mixing_c_z && ctl.defaults(),
-              "JL4 progress integration requires fixed blocks, finite rate chemistry and default integration controls");
+              "trial integrators require fixed blocks, finite rate chemistry and default integration controls");
     }
   }
   // Block pressure settings are parsed with the mesh. Only the old
@@ -718,6 +718,8 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
       prepare_spray(spray,staging,s,*gas.provider());
     }
     gas_models(root,s);
+    if(s.gas.progress==kerosene_short)
+      require(gas.kerosene_four_step(),"kerosene_short requires the four-step kerosene rate model");
     read_run(root,s);
     prepare_fuels(s);
     startup(s,gas);
