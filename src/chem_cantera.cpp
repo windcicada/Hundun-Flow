@@ -743,7 +743,7 @@ bool CanteraBackend::bind_volume_rates() {
     w.plan=std::make_unique<detail::RatePlan>(*w.thermo,*w.kinetics);
   if(w.plan && std::string_view{CANTERA_VERSION}=="3.2.0") {
     auto table=std::make_unique<detail::RateThermo>();
-    if(table->bind(*w.thermo)) w.table=std::move(table);
+    if(table->bind(*w.thermo,ideal_gas_nasa7())) w.table=std::move(table);
   }
   return bool(w.plan);
 }
