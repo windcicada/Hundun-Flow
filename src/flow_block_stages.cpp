@@ -144,6 +144,16 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     double previous[3]{};
     bool tried_full=false;
     const bool nested=a.input.blocks->nested;
+    // The bounded characteristic predictor cannot use the pressure lift.
+    // Refresh species-dependent diffusion once on its corrected donors.
+    // The common-Schmidt path retains its usual lagged inner iteration.
+    const bool refresh_transport=seed && configured && !controls.inexact &&
+        c.blocks->receiver && c.blocks->linear && !c.blocks->hybrid && nested &&
+        !replaying && !step.halvings && c.grid.transport && c.grid.transport->mixture_diffusion() &&
+        std::any_of(zones.begin(),zones.end(),[](const auto& z) {
+          return z.port.kind==GasPortKind::characteristic;
+        });
+    bool receiver_corrected=false;
     auto evaluate=[&]() -> PressureTrial {
       const auto pass=step.pressure_updates-updates;
       // Preserve the historical sweep sequence for the default settings.
@@ -190,6 +200,16 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       }
       const bool complete=!inner && !implicit_pass;
       if(implicit_pass) ++implicit_passes;
+      // The previous receiver pass was complete and needed a correction.
+      // Still an inner pass: no excess, never certify, keep the rebuild path.
+      const bool update_diffusion=pass==3 && receiver_corrected && inner && have_full && corrected &&
+          !certify && !rebuilding && !rebuilds &&
+          s.projected.guard==imex::unclassified;
+      if(update_diffusion) {
+        refresh.available=0;
+        if(a.trace && !a.rank)
+          std::fprintf(stdout,"GAS predictor_diffusion stage=%u pass=3\n",level);
+      }
       bool lift_donors=false;
       const double started=a.trace?MPI_Wtime():0.;
       if(rebuild) {
@@ -213,8 +233,10 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
         convection_pending=split && inner;
         lift_donors=thermal && fixed_samples;
         if(!lift_donors) {
-          if(convection_pending) exchange_block_states(a);
-          else if(!reconstruct_blocks(a,!inner)) return reject;
+          if(convection_pending) {
+            exchange_block_states(a);
+            if(update_diffusion && !s.slopes.prepare(a.comm,s,*c.grid.transport)) return reject;
+          } else if(!reconstruct_blocks(a,!inner)) return reject;
         }
       }
       if(init) {
@@ -231,7 +253,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       const double assembled=a.trace?MPI_Wtime():0.;
       auto* excess=split && complete?slow[level%2].data():nullptr;
       double delayed{};
-      if(!assemble(a,h,corrected,inner,excess,lift_donors?&delayed:nullptr)) return reject;
+      if(!assemble(a,h,corrected,inner && !update_diffusion,excess,lift_donors?&delayed:nullptr)) return reject;
       const double evaluated=a.trace?MPI_Wtime():0.;
       if(a.trace) {
         s.cost.prepare+=assembled-started+delayed;
@@ -244,6 +266,9 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
         defect.report(a.size,step,level,pass,inner,implicit_pass,rebuilding,
                       bool(status),rebuild,s.projected.guard,tolerance);
       if(a.trace) s.cost.trial+=MPI_Wtime()-evaluated;
+      if(pass==2)
+        receiver_corrected=refresh_transport && receiver && complete && status && !rebuild && !rebuilding &&
+              !rebuilds && step.pressure_error>tolerance;
       if(rebuild) {
         ++rebuilds;
         refresh.available=0;
