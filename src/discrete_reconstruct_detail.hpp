@@ -4,6 +4,7 @@
 #include "discrete_gradient_detail.hpp"
 #include "supersonic_face_detail.hpp"
 #include "supersonic_recover_detail.hpp"
+#include "thermo_trace_detail.hpp"
 
 #include <algorithm>
 
@@ -168,9 +169,10 @@ inline void trace_fractions(const GasFace& q,Real3 dx,Span<const Real3> g,Span<d
 // be negative. Require a state on the original mixture caloric curve.
 inline unsigned gas_trace(const ThermodynamicsPlan& plan,const GasFace& q,Real3 dx,
                           Span<const Real3> g,Span<double> y,GasFace& out,
-                          const TraceRange* range=nullptr) noexcept {
+                          const TraceRange* range=nullptr,TraceHeat* heat=nullptr) noexcept {
   if (!g.data || g.size!=5+y.size || y.size!=q.fractions.size ||
       (y.size && !y.data)) return 8;
+  const bool certified=heat && heat->permits(plan);
   double scale=1.;
   for (unsigned cut=0;cut<8;++cut,scale*=.5) {
     auto increment=[&](std::size_t k) {
@@ -183,14 +185,16 @@ inline unsigned gas_trace(const ThermodynamicsPlan& plan,const GasFace& q,Real3 
     if (range && y.size) trace_fractions(q,dx,g,y,range,scale);
     else for (std::size_t k=0;k<y.size;++k) y.data[k]=q.fractions.data[k]+increment(5+k);
     const Span<const double> composition{y.data,y.size};
-    double h{},cp{},r{};
+    double h{},cp{},r{},t{};
     // The face composition fixes R for both temperatures. A failed sample
     // retains no R, so a repaired composition is validated from scratch.
     CaloricCurve<ThermodynamicsPlan> curve{plan,composition};
-    if (!curve.sample(q.temperature_k,h,cp,r) &&
-        (!point::close_remainder(y) || !curve.sample(q.temperature_k,h,cp,r))) continue;
-    const double t=p/(rho*r);
-    if (t!=q.temperature_k && !curve.sample(t,h,cp,r)) continue;
+    if (!certified || !curve.trace_sample(q.temperature_k,p,rho,t,h,cp,r)) {
+      if (!curve.sample(q.temperature_k,h,cp,r) &&
+          (!point::close_remainder(y) || !curve.sample(q.temperature_k,h,cp,r))) continue;
+      t=p/(rho*r);
+      if (t!=q.temperature_k && !curve.sample(t,h,cp,r)) continue;
+    }
     if (!(cp>r && r>0.)) continue;
     const double gamma=cp/(cp-r);
     const double c=std::sqrt(gamma*p/rho);
@@ -211,12 +215,13 @@ inline unsigned gas_trace(const ThermodynamicsPlan& plan,const GasFace& q,Real3 
                                          Span<const Real3> left,Span<const Real3> right,
                                          Span<double> yl,Span<double> yr,
                                          const TraceRange* a_range=nullptr,
-                                         const TraceRange* c_range=nullptr) noexcept {
+                                         const TraceRange* c_range=nullptr,
+                                         TraceHeat* heat=nullptr) noexcept {
   const auto& a=v[f.p];
   const auto& c=v[f.q];
   GasTraces out{a,c};
-  const auto l=gas_trace(plan,a,difference(f.face.centre,b.centre[f.p]),left,yl,out.left,a_range);
-  const auto r=gas_trace(plan,c,difference(f.face.centre,b.centre[f.q]),right,yr,out.right,c_range);
+  const auto l=gas_trace(plan,a,difference(f.face.centre,b.centre[f.p]),left,yl,out.left,a_range,heat);
+  const auto r=gas_trace(plan,c,difference(f.face.centre,b.centre[f.q]),right,yr,out.right,c_range,heat);
   if (l==8 || r==8) return {a,c,l+r,true,l};
   out.cuts=l+r;
   out.left_cuts=l;

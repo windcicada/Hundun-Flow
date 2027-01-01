@@ -16,6 +16,7 @@ struct Convection {
   std::vector<double> left,right;
   const int* slot{};
   std::array<unsigned long long,6> counts{};
+  TraceHeat heat;
 
   void allocate(const int* index,std::size_t total,std::size_t ns,bool bound_faces=false) {
     slot=index;
@@ -35,6 +36,7 @@ struct Convection {
   void prepare(MPI_Comm comm,const Block& b,const Interface& join,
                const std::vector<int>& wet,const GasFace* cells,Workspace& work) {
     if(!width) return;
+    heat.prepare();
     for(std::size_t i=0;i<wet.size();++i)
       usable[i]=gas_slopes(b,wet[i],cells,{slopes.data()+i*width,width},
                            range(i));
@@ -76,7 +78,7 @@ struct Convection {
     const auto l=gradient(f.p),r=gradient(f.q);
     if(!l.data || !r.data) return {cells[f.p],cells[f.q],0,true};
     return face_pair(plan,b,f,cells,l,r,{left.data(),left.size()},{right.data(),right.size()},
-                     range(slot[f.p]),range(slot[f.q]));
+                     range(slot[f.p]),range(slot[f.q]),&heat);
   }
 
   // Count owner faces once per accepted RK stage or final pressure sweep.

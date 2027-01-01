@@ -159,6 +159,8 @@ void limits(const SupersonicGas& gas) {
 // Reference each accepted side with two independent, uncached table calls.
 void caloric_trace(const SupersonicGas& gas) {
   const auto& plan=gas.thermo();
+  hundun::detail::TraceHeat heat;
+  heat.prepare();
   const Y base{.25,.25};
   double h{},cp{},r{};
   check(bool(plan.mixture_enthalpy(512.,{base.data(),2},h,cp,r)),"trace reference");
@@ -172,6 +174,11 @@ void caloric_trace(const SupersonicGas& gas) {
     GasFace out{};
     check(gas_trace(plan,q,{1.,0.,0.},{g.data(),7},{y.data(),2},out)==cuts &&
           y==expected,"trace attempt");
+    Y cached_y{};
+    GasFace cached{};
+    check(gas_trace(plan,q,{1.,0.,0.},{g.data(),7},{cached_y.data(),2},cached,
+                    nullptr,&heat)==cuts && !error(out,cached) && cached_y==y,
+          "single temperature trace parity");
     const Span<const double> composition{y.data(),2};
     check(bool(plan.mixture_enthalpy(q.temperature_k,composition,h,cp,r)),"trace gas constant");
     const double t=out.pressure_pa/(out.density*r);

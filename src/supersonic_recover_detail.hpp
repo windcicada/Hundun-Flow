@@ -28,6 +28,10 @@ struct CaloricCurve<ThermodynamicsPlan> {
   double dependent{},gas_constant{};
   std::size_t reference{};
 
+  // Optional fixed-block face reconstruction only (thermo_trace_detail.hpp).
+  static inline bool trace_bounds(const ThermodynamicsPlan&) noexcept;
+  inline bool trace_sample(double,double,double,double&,double&,double&,double&) noexcept;
+
   Status sample(double t,double& h,double& cp,double& r) noexcept {
     if(gas_constant>0.) {
       r=gas_constant;
