@@ -12,11 +12,12 @@ struct yyjson_val;
 
 namespace hundun::detail {
 
-enum class OutletResponse { native, isentropic, transonic };
+enum class OutletResponse { native, isentropic, transonic, characteristic };
 
 inline bool outlet_response(std::string_view name,OutletResponse& out) noexcept {
   if(name=="isentropic") out=OutletResponse::isentropic;
   else if(name=="transonic") out=OutletResponse::transonic;
+  else if(name=="characteristic") out=OutletResponse::characteristic;
   else return false;
   return true;
 }
@@ -25,6 +26,7 @@ inline const char* outlet_response(OutletResponse value) noexcept {
   switch(value) {
   case OutletResponse::isentropic: return "isentropic";
   case OutletResponse::transonic: return "transonic";
+  case OutletResponse::characteristic: return "characteristic";
   case OutletResponse::native: return "";
   }
   return "";

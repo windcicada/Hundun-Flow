@@ -375,6 +375,15 @@ Status derivative(GasRun& a,GasStage clock,unsigned stage) {
         result.record(s.exits);
         if(s.pdf && !s.pdf->record(s.slot[f.p],f.side,area,flux.mass,result.left,result.right))
           return false;
+      } else if(zones[z].response==OutletResponse::characteristic) {
+        // Match both gases at this stage. The trace is the physical flux
+        // state, not a ghost state for a second boundary Riemann solve.
+        metric::AcousticTrace wave;
+        if(!metric::acoustic_trace(c.gas.thermo(),n,cell,port.reference,wave)) return false;
+        wave.transport(n,flux);
+        const double ui=metric::dot(cell.velocity,n);
+        flux.left_speed=std::min(ui-cell.sound_speed,wave.speed-wave.state.sound_speed);
+        flux.right_speed=std::max(ui+cell.sound_speed,wave.speed+wave.state.sound_speed);
       } else if(zones[z].response==OutletResponse::isentropic) {
         double derivative{};
         if(!metric::isentropic_outlet(c.gas.thermo(),port,n,cell,cell.velocity,cell.pressure_pa,

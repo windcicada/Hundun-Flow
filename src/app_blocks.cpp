@@ -130,6 +130,9 @@ Status describe(const GasRun& a,ProfileTotals* initial) {
       std::fprintf(stdout,"GAS static-pressure zone=%s response=transonic\n",zone.name.c_str());
     if(zone.response==OutletResponse::isentropic)
       std::fprintf(stdout,"GAS subsonic static-pressure zone=%s response=isentropic\n",zone.name.c_str());
+    if(zone.response==OutletResponse::characteristic)
+      std::fprintf(stdout,"GAS subsonic far-field zone=%s response=characteristic reference_pa=%.17g\n",
+                   zone.name.c_str(),zone.port.reference.pressure_pa);
   }
   return {};
 }

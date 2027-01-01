@@ -82,7 +82,9 @@ void Selection::bind(MPI_Comm comm,const Block& b,const std::vector<Zone>& zones
       const auto v=port.reference.velocity;
       const double inward=-dot(v,f.area);
       const bool rest=v.x==0. && v.y==0. && v.z==0.;
-      if (!(inward>0.) && !(rest && port.kind==GasPortKind::pressure_outlet)) ++r[4];
+      const bool ambient=port.kind==GasPortKind::pressure_outlet ||
+          (port.kind==GasPortKind::characteristic && z.response==OutletResponse::characteristic);
+      if (!(inward>0.) && !(rest && ambient)) ++r[4];
       r[3]+=inward*port.reference.density;
     }
     ++r[1];

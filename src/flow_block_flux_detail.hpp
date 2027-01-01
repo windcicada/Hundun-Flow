@@ -353,8 +353,7 @@ struct ProjectionFaces {
       const auto& state=wave.state;
       out.normal_velocity=wave.speed;
       out.pressure=state.pressure_pa;
-      out.carry(n,state.density*wave.speed,state.velocity,
-                (state.energy_density+out.pressure)/state.density,state.fractions);
+      wave.transport(n,out.gas);
       out.speed=std::max(out.speed,state.sound_speed+std::abs(wave.speed));
       out.response={weight_p()*area*wave.derivative,0.};
       return true;

@@ -133,7 +133,7 @@ void zones(Value obj,Setup& s) {
           only_keys(item,{"name","markers","layers","type",key,"response"}),"invalid block port "+z.name);
     if(yyjson_obj_get(item,"response")) {
       check(!inlet && outlet_response(text(item,"response"),z.response),
-            "pressure outlet response must be isentropic or transonic");
+            "pressure outlet response must be isentropic, transonic or characteristic");
       check(z.response!=OutletResponse::transonic || !s.block_pressure() || s.blocks->hybrid,
             "transonic outlet requires hybrid pressure flux or explicit density");
     }

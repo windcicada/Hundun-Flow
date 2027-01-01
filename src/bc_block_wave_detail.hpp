@@ -86,6 +86,11 @@ struct AcousticTrace {
   GasFace state{};
   double speed{};     // signed outward velocity, m/s
   double derivative{}; // d(rho*u_n)/dp_inside at fixed incident velocity, s/m
+
+  void transport(Real3 n,GasFlux& flux) const noexcept {
+    carry(flux,n,state.pressure_pa,state.density*speed,state.velocity,
+          (state.energy_density+state.pressure_pa)/state.density,state.fractions);
+  }
 };
 
 // Match the outgoing and incoming isentropic waves at a common static

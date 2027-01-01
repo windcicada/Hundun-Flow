@@ -201,7 +201,8 @@ def inspect(case, run, reverse=False):
     events = rows("port_exchange")
     trace = [r for r in events if r["face"] == "outlet"]
     zone = json.loads((case / "material.json").read_bytes())["boundaries"]["zones"][1]
-    if zone.get("response") == "isentropic":
+    far = zone.get("response") == "characteristic"
+    if far or zone.get("response") == "isentropic":
         # Small static-pressure jump: u=(p_i-p_b)/(rho_i*c_i). Use
         # the exterior density on admission. The first step spans only
         # 0.023 cell acoustic times and must not scale u by the local CFL.
@@ -209,12 +210,27 @@ def inspect(case, run, reverse=False):
         r = 8314.46261815324 * (.23/31.998 + .77/28.014)
         donor = 101475. / (500. * r) if reverse else rho
         estimate = expected["area_m2"][-7] * 150. / 568.308142 * donor / rho
+        enthalpy = 206509. if reverse else 536777.
+        if far:
+            # Weak two-sided reference at rest. Check both impedances,
+            # the pressure load and dh = dp/rho on the selected isentrope.
+            native = json.loads((case / "supersonic.json").read_bytes())["boundaries"]["zones"][1]
+            assert native["type"] == zone["type"] == "pressure_outlet" and native["response"] == "characteristic"
+            assert native["state"]["velocity_m_s"] == [0., 0., 0.]
+            ci = 568.308142
+            ce = 446.744306 if reverse else ci
+            remote = donor if reverse else rho * 101175. / 101325.
+            speed = (-150. if reverse else 150.) / (rho * ci + remote * ce)
+            estimate = expected["area_m2"][-7] * donor * abs(speed)
+            enthalpy = 206509.362 + ce * speed if reverse else 537128.984 - ci * speed
+            traction = -float(trace[0]["y_N"]) / expected["area_vector_m2"][-7][1]
+            assert abs(traction - (101325. - rho * ci * speed)) < 3.
         assert abs(abs(float(trace[0]["mass_kg_s"]))/estimate - 1) < .005
         for row in trace:
             mass = float(row["mass_kg_s"])
             assert abs(float(row["Y_O2_kg_s"])/mass - (.23 if reverse else 0.)) < 1.e-12
             h0 = float(row["energy_W"])/mass
-            assert abs(h0 - (206509. if reverse else 536777.)) < 10.
+            assert abs(h0 - enthalpy) < 10.
         admitted = fsum(float(r["dt_s"])*float(r["Y_O2_kg_s"]) for r in trace)
         assert abs(admitted-result["species"]["O2"]["mass_kg"]) < 1.e-23
     final = [result["mass_kg"], *result["momentum_kg_m_s"], result["total_energy_j"]]
@@ -238,4 +254,7 @@ if __name__ == "__main__":
         if len(sys.argv) > 2:
             for name in ("drain", "admit"):
                 setup = chamber(Path(sys.argv[2]), name == "admit")
+                if sys.argv[3:] == ["--characteristic"]:
+                    setup["boundaries"]["zones"][1]["response"] = "characteristic"
+                    setup["pressure"] = dict(time_integrator="imex")
                 (root / f"{name}.json").write_text(json.dumps(setup, indent=2), encoding="utf-8")

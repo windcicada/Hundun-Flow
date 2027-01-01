@@ -111,12 +111,14 @@ bool port(Value item,const GasCase& c,metric::Zone& z) {
          !object_has_exact_keys(item,{"name","markers","type","state","layers","response"}))
         return false;
     } else if(!object_has_exact_keys(item,{"name","markers","type","state","layers"})) return false;
-    if(type=="pressure_outlet") {
+    if(type=="characteristic" || z.response==OutletResponse::characteristic) {
+      // The pressure in the exterior state anchors a wave, not a fixed face.
+      p.kind=GasPortKind::characteristic;
+    } else if(type=="pressure_outlet") {
       p.kind=GasPortKind::pressure_outlet;
       if(!finite_real(yyjson_obj_get(yyjson_obj_get(item,"state"),"pressure_pa"),p.pressure_pa))
         return false;
-    } else if(type=="characteristic") p.kind=GasPortKind::characteristic;
-    else return false;
+    } else return false;
   }
   return true;
 }
