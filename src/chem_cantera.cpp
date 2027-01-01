@@ -32,6 +32,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -292,6 +293,7 @@ struct Workspace final {
   std::vector<double> binary_diffusion;
   std::vector<double> advance_fractions, advance_delta;
   bool reference_tolerances_initialized{};
+  bool native_ideal{};
   std::vector<double> reference_tolerances;
   std::size_t dependent{Cantera::npos};
 };
@@ -414,6 +416,8 @@ Workspace make_workspace(const std::filesystem::path &mechanism,
     result.solution=Cantera::newSolution(mechanism.string(), phase, "mixture-averaged");
   }
   result.thermo = result.solution->thermo();
+  const auto& gas = *result.thermo;
+  result.native_ideal = typeid(gas) == typeid(Cantera::IdealGasPhase);
   if (continuous_enthalpy) continue_enthalpy(*result.thermo);
   const auto trials=detail::jl4_trials(*result.solution);
   detail::install_order_rates(result.solution);
@@ -828,7 +832,22 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
           q.temperature_k < minimum ||
           q.temperature_k > maximum)
         return portable::Status::invalid_input;
-      thermo.setState_TP(q.temperature_k, q.pressure_pa);
+      if (query == Query::rates && w.native_ideal) {
+        // Cantera 3.2 saves T and density after the composition change.
+        // Keep its setters and rollback order without allocating a state map.
+        const double saved_t = thermo.temperature();
+        const double saved_rho = thermo.density();
+        try {
+          thermo.setTemperature(q.temperature_k);
+          thermo.setPressure(q.pressure_pa);
+        } catch (std::exception&) {
+          thermo.setTemperature(saved_t);
+          thermo.setDensity(saved_rho);
+          throw;
+        }
+      } else {
+        thermo.setState_TP(q.temperature_k, q.pressure_pa);
+      }
       resolved_enthalpy = thermo.enthalpy_mass();
     } else if (q.coordinates ==
                portable::GasStateCoordinates::pressure_enthalpy) {
