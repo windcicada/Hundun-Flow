@@ -959,7 +959,8 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
     if(query==Query::full) thermo.getPartialMolarEnthalpies(w.query_enthalpies.data());
     if (w.kerosene) w.kerosene->molar_rates(thermo, w.query_rates.data());
     // Both full and rates update the same inverse-equilibrium history.
-    else if(w.plan) w.plan->production(w.query_rates.data(),current_gibbs,table);
+    else if(w.plan) w.plan->production(w.query_rates.data(),current_gibbs,table,
+                                      sample.density_kg_per_m3,sample.pressure_pa);
     else w.molar->production(w.query_rates.data());
     for (std::size_t i = 0; i < n; ++i) {
       const auto mw = composition().species[i].molecular_weight_kg_per_kmol;

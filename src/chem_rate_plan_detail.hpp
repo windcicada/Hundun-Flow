@@ -140,7 +140,8 @@ public:
     }
   }
 
-  void production(double* out,const std::vector<double>* current_gibbs,const RateThermo* table) {
+  void production(double* out,const std::vector<double>* current_gibbs,const RateThermo* table,
+                  double sampled_density,double sampled_pressure) {
     if(table) {
       table->temperature(data);
       phase.getConcentrations(data.concentrations.data());
@@ -149,7 +150,10 @@ public:
     const double* c=data.concentrations.data();
     // BulkKinetics::updateROP keys the inverse Kc only on T and density.
     // The bound reversible channels have exactly zero mole change.
-    const double t=phase.temperature(),rho=phase.density();
+    // Only the bound TP lane has a table. Its concentration read leaves
+    // the just-validated phase unchanged. Reuse its actual rounded state.
+    const double t=table?data.temperature:phase.temperature();
+    const double rho=table?sampled_density:phase.density();
     if(t!=previous_t || rho!=previous_rho) {
       if(current_gibbs) {
         // Preserve IdealGasPhase::getGibbs_ref followed by the pressure
@@ -157,7 +161,8 @@ public:
         const double scale=phase.RT();
         for(std::size_t k=0;k<potential.size();++k)
           potential[k]=(*current_gibbs)[k]*scale;
-        const double shift=std::log(phase.pressure()/phase.refPressure())*scale;
+        const double p=table?sampled_pressure:phase.pressure();
+        const double shift=std::log(p/phase.refPressure())*scale;
         for(auto& value:potential) value+=shift;
       } else phase.getStandardChemPotentials(potential.data());
       // Only reversible entries are read. Use the original product-first
