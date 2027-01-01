@@ -24,7 +24,14 @@ class RatePlan {
   OrderData data;
   std::vector<Channel> channels;
   std::vector<std::size_t> reverse;
-  Cantera::StoichManagerN left,right,back;
+  struct Factor {
+    std::size_t reaction,species;
+    double order;
+  };
+  std::vector<Factor> factors;
+  // Preserve the original species accumulators. Concentration products and
+  // reversible potentials need only their own subsets of the same entries.
+  Cantera::StoichManagerN left,right,back,ordinary,reversible_left;
   std::vector<double> potential,delta,inverse,qf,qr,net;
   double previous_t{},previous_rho{};
 
@@ -63,6 +70,16 @@ public:
           throw std::invalid_argument("unsupported mass-action order");
       add(left,i,r->reactants,r->orders);
       add(right,i,r->products,{});
+      if(a.ordered) {
+        // OrderRate has moved a nonzero reactant's order into its signed
+        // evaluator. Its rewritten zero guarantees Cantera's C_AnyN rule:
+        // skip zero powers, multiply all other terms in reactant order.
+        for(const auto& [name,count]:r->reactants) {
+          const auto it=r->orders.find(name);
+          const double order=it==r->orders.end()?count:it->second;
+          if(order!=0.) factors.push_back({i,phase.speciesIndex(name),order});
+        }
+      } else add(ordinary,i,r->reactants,r->orders);
       if(r->reversible) {
         double change{};
         for(const auto& p:r->products) change+=p.second;
@@ -70,6 +87,7 @@ public:
         if(change!=0.) throw std::invalid_argument("nonzero change in mole count");
         reverse.push_back(i);
         add(back,i,r->products,{});
+        add(reversible_left,i,r->reactants,r->orders);
       }
     }
   }
@@ -83,7 +101,11 @@ public:
     const double t=phase.temperature(),rho=phase.density();
     if(t!=previous_t || rho!=previous_rho) {
       phase.getStandardChemPotentials(potential.data());
-      kinetics.getRevReactionDelta(potential.data(),delta.data());
+      // Only reversible entries are read. Use the original product-first
+      // sum (including grouped pair operations), never a net stoichiometry.
+      for(const auto i:reverse) delta[i]=0.;
+      back.incrementReactions(potential.data(),delta.data());
+      reversible_left.decrementReactions(potential.data(),delta.data());
       const double rt=1./phase.RT();
       for(const auto i:reverse)
         inverse[i]=std::min(std::exp(delta[i]*rt),Cantera::BigNumber);
@@ -96,7 +118,13 @@ public:
                         a.plain->evalRate(data.logT,data.recipT);
       qr[i]=qf[i]*inverse[i];
     }
-    left.multiply(c,qf.data());
+    ordinary.multiply(c,qf.data());
+    for(const auto& term:factors) {
+      const double x=c[term.species];
+      auto& q=qf[term.reaction];
+      if(x>0.) q*=term.order==1. ? x : std::pow(x,term.order);
+      else q=0.;
+    }
     back.multiply(c,qr.data());
     for(std::size_t i=0;i<channels.size();++i) {
       if(!std::isfinite(qf[i]) || !std::isfinite(qr[i]))
