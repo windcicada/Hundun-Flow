@@ -295,7 +295,7 @@ Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local=nullptr) {
     }
     estimate.observe(full,transport,diffusion);
     if(local) {
-      if(!local->opening.empty()) local->observe(b,p,full+diffusion);
+      if(!local->opening.empty()) local->observe(b,p,full,diffusion);
       else if(s.projection->opening_band[p])
         local->peak[OpeningStep::ring]=std::max(local->peak[OpeningStep::ring],full+diffusion);
     }

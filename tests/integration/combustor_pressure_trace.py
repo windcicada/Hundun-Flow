@@ -21,8 +21,16 @@ def opening_limit(deck, observation, start, end):
         observation[k] == "0" for k in veto)
     assert allowed == (observation["eligible"] == "1")
     wave = cfl / full if guarded else math.inf
+    estimate = ring
+    peaks = ("supply", "ring_wave_hz", "ring_diffusion_hz")
+    if any(k in observation for k in peaks):
+        assert observation["supply"] in ("0", "1")
+        w, d = (float(observation[k]) for k in peaks[1:])
+        assert 0. <= w <= ring and 0. <= d <= ring and w + d >= ring
+        if observation["supply"] == "1":
+            estimate = w + d
     if allowed:
-        wave = min(cfl / ring, 1. / full)
+        wave = max(wave, min(cfl / estimate, 1. / full))
     assert math.isclose(wave, float(end.get("wave_limit_s", math.inf)), rel_tol=2.e-12)
     hz = deck.get("resolve_frequency_hz", 0.)
     proposal = min(float(end["cap_s"]), wave, cfl / flow if flow else math.inf,

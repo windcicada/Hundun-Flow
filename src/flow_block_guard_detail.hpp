@@ -14,7 +14,7 @@ namespace hundun::detail {
 // The original guard is always retained. Its collective maximum alone
 // can hide an independent veto at an opening or an interior face.
 struct OpeningStep {
-  enum Index { ring, trigger, bulk, trace, wall, unsupported, strong, jump, supply, count };
+  enum Index { ring, trigger, bulk, trace, wall, unsupported, strong, jump, supply, ring_wave, ring_diffusion, count };
   enum Mark : unsigned char { port_cell=1, supply_cell, neighbour };
   double peak[count]{};
   std::vector<unsigned char> opening;
@@ -124,7 +124,7 @@ struct OpeningStep {
       [&](int q,const double* a){opening[q]=*a!=0.;});
   }
 
-  void observe(const metric::Block& b,int p,double full) noexcept {
+  void observe(const metric::Block& b,int p,double wave,double diffusion) noexcept {
     if(!opening[p]) {
       int side=0;
       for(;side<6;++side) {
@@ -134,7 +134,9 @@ struct OpeningStep {
       if(side==6) return;
       opening[p]=neighbour; // never propagate a second ring during this sweep
     }
-    peak[ring]=std::max(peak[ring],full);
+    peak[ring]=std::max(peak[ring],wave+diffusion);
+    peak[ring_wave]=std::max(peak[ring_wave],wave);
+    peak[ring_diffusion]=std::max(peak[ring_diffusion],diffusion);
   }
 
   // One maximum per veto, reduced alongside the ordinary rate estimates.
@@ -144,7 +146,11 @@ struct OpeningStep {
                         x[ring]<=rate.full && !veto(x);
     double limit=original;
     if(eligible) {
-      limit=std::min(cfl/x[ring],1./rate.full);
+      // Supply cases recheck the band using face transport after the first
+      // source half. Bound the initial estimate by separate component
+      // peaks. Later changes are still checked on the actual states.
+      const double band=x[supply]?std::max(x[ring],x[ring_wave]+x[ring_diffusion]):x[ring];
+      limit=std::max(original,std::min(cfl/band,1./rate.full));
       if(limit*rate.full>1.) limit=std::nextafter(limit,0.);
       // Round the enlarged proposal inward at the ring threshold. The
       // actual full residuals still have to meet the unchanged limit.
@@ -153,8 +159,10 @@ struct OpeningStep {
     if(report)
       std::fprintf(stdout,"GAS opening_step eligible=%d full_hz=%.17g ring_hz=%.17g transport_hz=%.17g "
                    "trigger=%.0f bulk=%.0f trace=%.0f wall=%.0f unsupported=%.0f strong=%.0f "
-                   "jump=%.0f resting=%d\n",int(eligible),rate.full,x[ring],rate.transport,
-                   x[trigger],x[bulk],x[trace],x[wall],x[unsupported],x[strong],x[jump],int(resting));
+                   "jump=%.0f resting=%d supply=%.0f ring_wave_hz=%.17g ring_diffusion_hz=%.17g\n",
+                   int(eligible),rate.full,x[ring],rate.transport,
+                   x[trigger],x[bulk],x[trace],x[wall],x[unsupported],x[strong],x[jump],int(resting),
+                   x[supply],x[ring_wave],x[ring_diffusion]);
     return limit;
   }
 };
