@@ -281,9 +281,16 @@ Status GasMechanism::production(double p,double t,Span<const double> y,double* r
   if(!model_ || y.size+1!=weights_.size() || !y.data || !rate) return kSample;
   auto& m=*model_;
   const auto n=weights_.size();
-  portable::GasQueryOutput v{{},nullptr,nullptr,m.rates.data(),n};
+  // The backend publishes only after checking the entire rate vector.
+  portable::GasQueryOutput v{{},nullptr,nullptr,rate,n};
   if(m.backend->query_rates(m.query(p,t,y),v)!=portable::Status::success) return kSample;
-  for(std::size_t k=0;k<n;++k) rate[k]=m.rates[m.map[k]];
+  // open() keeps mechanism order except for moving the closure species last.
+  const auto closure=m.map.back();
+  if(closure+1<n) {
+    const double saved=rate[closure];
+    for(std::size_t k=closure;k+1<n;++k) rate[k]=rate[k+1];
+    rate[n-1]=saved;
+  }
   return {};
 }
 #else
