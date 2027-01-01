@@ -239,7 +239,7 @@ Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local) {
       rate.guard=std::max(rate.guard,edge);
       if(local) local->face(f.p,n,l,z>=0?&port:nullptr,
                             z>=0?zones[z].response:OutletResponse::native,out,edge,gas,
-                            l.pressure_pa,l.velocity);
+                            l.pressure_pa,l.velocity,f.side);
     }
     result[0]=size*wave;
     result[1]=size*std::abs(un);
@@ -295,8 +295,13 @@ Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local=nullptr) {
     }
     estimate.observe(full,transport,diffusion);
     if(local) {
-      if(!local->opening.empty()) local->observe(b,p,full,diffusion);
-      else if(s.projection->opening_band[p])
+      if(!local->opening.empty()) {
+        local->observe(b,p,full,diffusion);
+        if(local->audit) {
+          auto& extra=local->peak[OpeningStep::wave_excess];
+          extra=std::max(extra,full-transport);
+        }
+      } else if(s.projection->opening_band[p])
         local->peak[OpeningStep::ring]=std::max(local->peak[OpeningStep::ring],full+diffusion);
     }
   }
@@ -310,6 +315,7 @@ Status check_rate(GasRun& a,double dt,const char* phase) {
   BlockRates end;
   const bool enlarged=s.projection && !s.projection->opening_band.empty();
   OpeningStep review;
+  if(enlarged) review.audit=s.projection->passive;
   const auto status=initial_rate(a,end,enlarged?&review:nullptr);
   if(!status) {
     if(window.imex && a.trace && !a.rank)
@@ -317,7 +323,7 @@ Status check_rate(GasRun& a,double dt,const char* phase) {
     return status.code==StatusCode::mpi_failure?status:kReject;
   }
   double peaks[]{end.full,end.transport,end.wave,end.diffusion,end.guard,
-                 review.peak[OpeningStep::ring],OpeningStep::veto(review.peak)?1.:0.};
+                 review.peak[OpeningStep::ring],review.rejected()?1.:0.};
   if(MPI_Allreduce(MPI_IN_PLACE,peaks,enlarged?7:window.imex?5:4,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
     return kMpi;
   s.projected.wave=std::max(s.projected.wave,peaks[2]);
@@ -328,7 +334,11 @@ Status check_rate(GasRun& a,double dt,const char* phase) {
   r.peak_cfl=std::max(r.peak_cfl,dt*peaks[0]);
   const bool wave=window.wave_ok(r.peak_cfl,s.projected.guard);
   const bool transport=PressureWindow::stable(dt,peaks[1]);
-  if(enlarged && (peaks[6] || !(dt*peaks[5]<=a.input.control.cfl))) {
+  const double cfl=a.input.control.cfl;
+  if(review.audit && a.trace && !a.rank)
+    std::fprintf(stdout,"GAS opening_audit phase=%s veto=%.0f ring_cfl=%.17g flow_cfl=%.17g full_cfl=%.17g\n",
+                 phase,peaks[6],dt*peaks[5],dt*peaks[1],dt*peaks[0]);
+  if(enlarged && (peaks[6] || !OpeningStep::accepts(review.audit!=nullptr,dt*peaks[5],dt*peaks[1],cfl))) {
     if(a.trace && !a.rank)
       std::fprintf(stdout,"GAS opening_retry phase=%s veto=%.0f ring_cfl=%.17g\n",
                    phase,peaks[6],dt*peaks[5]);
@@ -717,6 +727,7 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   const auto& control=a.input.control;
   const auto window=a.input.pressure_window();
   OpeningStep opening;
+  OpeningAudit audit;
   auto* local=a.input.blocks->local_opening_step?&opening:nullptr;
   if(local && !window.imex) return kInvalid;
   if(window.imex) {
@@ -724,7 +735,13 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
     status=output_collective_stage(a.comm,[&]() -> Status {
       auto& s=*a.blocks;
       s.step_pressure.resize(s.wet.size());
-      if(local) local->opening.resize(s.face.size());
+      if(local) {
+        local->opening.resize(s.face.size());
+        if(a.input.blocks->passive_opening_step && !a.input.grid.source && !a.input.drops) {
+          audit.init(s.face.size(),a.input.gas);
+          local->audit=&audit;
+        }
+      }
       for(std::size_t i=0;i<s.wet.size();++i) s.step_pressure[i]=s.face[s.wet[i]].pressure_pa;
       return {};
     });
@@ -735,7 +752,8 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   const bool resolved=window.staged_waves();
   double peak[5+OpeningStep::count]{rate.full,rate.transport,rate.wave,rate.diffusion,rate.guard};
   if(local) std::copy_n(local->peak,OpeningStep::count,peak+5);
-  const int width=local?5+OpeningStep::count:window.imex?5:(a.trace || resolved)?4:1;
+  const int width=local?5+(local->audit?OpeningStep::count:OpeningStep::passive_veto):
+                  window.imex?5:(a.trace || resolved)?4:1;
   if(MPI_Allreduce(MPI_IN_PLACE,peak,width,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS) return kMpi;
   rate={peak[0],peak[1],peak[2],peak[3],peak[4]};
   if(!(rate.full>0.) || !std::isfinite(rate.full) || !std::isfinite(rate.guard)) return kInvalid;
@@ -751,6 +769,23 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   if(local && peak[5+OpeningStep::supply] && a.input.grid.source && a.input.grid.reaction)
     peak[5+OpeningStep::unsupported]=1.;
   if(local) stage_limit=OpeningStep::bound(peak+5,rate,control.cfl,stage_limit,resting,a.trace && !a.rank);
+  const double ordinary=stage_limit;
+  // Bound the same initial W+D by separating either D or T+D from
+  // the rest. W-T is a difference of signal estimates, not a new sound
+  // speed. Every later residual still checks the actual combined rate.
+  const double excess=peak[5+OpeningStep::wave_excess];
+  const double full_bound=std::max(rate.wave+rate.diffusion,excess+rate.transport);
+  if(local && local->audit && stage_limit>original && peak[5+OpeningStep::supply] &&
+     !peak[5+OpeningStep::passive_veto]) {
+    const auto band=peak[5+OpeningStep::ring_wave]+peak[5+OpeningStep::ring_diffusion];
+    const double bound=std::min(1./full_bound,
+                                 std::min(.42,control.cfl)/(ark::gamma_ark*band));
+    stage_limit=std::max(ordinary,std::nextafter(bound,0.));
+  }
+  if(local && local->audit && a.trace && !a.rank)
+    std::fprintf(stdout,"GAS opening_audit phase=initial veto=%.0f ordinary_s=%.17g stage_s=%.17g "
+                 "wave_excess_hz=%.17g full_bound_hz=%.17g\n",
+                 peak[5+OpeningStep::passive_veto],ordinary,stage_limit,excess,full_bound);
   double dt=window.step(std::min(ceiling,stage_limit),resolved?rate.transport:0.,control.cfl);
   const char* cause=dt==ceiling?"time":dt==window.interval()?"frequency":
                     dt==stage_limit?(window.imex?"strong_wave":resolved?"stage_wave":"wave_diffusion"):"transport";
@@ -767,8 +802,13 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
       struct ReturnBand {
         std::vector<unsigned char>& cells;
         std::vector<unsigned char>& saved;
-        ~ReturnBand() { cells.swap(saved); }
-      } restore{band,opening.opening};
+        OpeningAudit*& audit;
+        ~ReturnBand() { cells.swap(saved); audit=nullptr; }
+      } restore{band,opening.opening,a.blocks->projection->passive};
+      if(dt>ordinary) {
+        audit.reset();
+        a.blocks->projection->passive=&audit;
+      }
       band.swap(opening.opening);
       status=attempt(a,dt,rate);
     } else status=attempt(a,dt,rate);

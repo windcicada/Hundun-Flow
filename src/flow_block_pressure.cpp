@@ -81,6 +81,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
   // Only a complete IMEX residual has the actual reconstructed fluxes.
   const bool enlarged=excess && !opening_band.empty();
   OpeningStep check;
+  if(enlarged) check.audit=passive;
   if(budget) std::fill(second.begin(),second.end(),0.);
   guard=0.;
   if(refresh) std::fill(deferred.begin(),deferred.end(),0.);
@@ -255,7 +256,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
           if(z<0 && imex::speed(metric::dot(mid,n),left.sound_speed)!=0.)
             check.peak[OpeningStep::wall]=1.;
           check.face(f.p,n,left,z>=0?&port:nullptr,z>=0?zones[z].response:OutletResponse::native,
-                     out,edge,a.input.gas.thermo(),p[f.p],mid);
+                     out,edge,a.input.gas.thermo(),p[f.p],mid,f.side);
         }
       }
       if(tr && !inner && z<0 && !s.slopes.wall(s,*tr,f,n,transport,diffusion)) return false;
@@ -340,7 +341,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
     if(observe) advective[i].add(side,r[w+7]);
   };
   if(!metric::sweep(a.comm,b,join,int(width),work,flux,add)) return false;
-  opening_veto=enlarged && OpeningStep::veto(check.peak);
+  opening_veto=enlarged && check.rejected();
   if(split && dt>0.) inlet.begin(a,model,dt);
   step.shared_faces=shared;
   return true;
@@ -563,7 +564,11 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   step.conserved_error=peak[7];
   step.continuity_kg_s=peak[3];
   step.peak_cfl=std::max(step.peak_cfl,peak[2]);
-  if(enlarged && !(peak[8]<=a.input.control.cfl)) {
+  const double cfl=a.input.control.cfl;
+  if(enlarged && passive && a.trace && !a.rank)
+    std::fprintf(stdout,"GAS opening_audit phase=stage level=%u ring_cfl=%.17g flow_cfl=%.17g full_cfl=%.17g\n",
+                 index,peak[8],dt*peak[4],peak[2]);
+  if(enlarged && !OpeningStep::accepts(passive!=nullptr,peak[8],dt*peak[4],cfl)) {
     // A lower-order replay cannot waive a band or a strong-wave veto.
     failed=false;
     if(a.trace && !a.rank) {

@@ -74,7 +74,8 @@ def check_blocks(case, meta):
                 or "pressure_flux" in deck or "flux" in pressure):
             raise ValueError("local_opening_step requires non-hybrid IMEX pressure blocks")
         local = deck.get("local_opening_step", False)
-        if not isinstance(local, bool) or pressure.get("local_opening_step", False) is not local:
+        saved = pressure.get("local_opening_step", False)
+        if not (isinstance(local, bool) and saved is local or local == saved == "passive"):
             raise ValueError("block local_opening_step mismatch")
     if not isinstance(native, dict) or set(native) - controls.keys():
         raise ValueError("invalid block pressure tolerances")

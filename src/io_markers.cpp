@@ -188,9 +188,12 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
       check(time==PressureTime::gkc && text(choice,"flux")=="hybrid",
             "hybrid pressure flux requires gkc");
     if(auto* value=yyjson_obj_get(choice,"local_opening_step")) {
-      check(s.block_pressure() && time==PressureTime::imex && !hybrid && yyjson_is_bool(value),
-            "pressure.local_opening_step requires a boolean on fixed IMEX pressure blocks without hybrid flux");
-      s.blocks->local_opening_step=yyjson_get_bool(value);
+      const bool passive=string_value(choice,"local_opening_step")=="passive";
+      check(s.block_pressure() && time==PressureTime::imex && !hybrid && (yyjson_is_bool(value) || passive),
+            "pressure.local_opening_step requires a boolean or passive on fixed IMEX pressure blocks without hybrid flux");
+      check(!passive || !yyjson_obj_get(root,"spray"),"passive opening steps do not support spray");
+      s.blocks->local_opening_step=passive || yyjson_get_bool(value);
+      s.blocks->passive_opening_step=passive;
     }
     const bool nested=yyjson_obj_get(choice,"coupling")!=nullptr;
     if(nested)
@@ -211,6 +214,15 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
   }
   if(auto* v=yyjson_obj_get(root,"initial_profile")) s.profile=profile_settings(v,s);
   zones(yyjson_obj_get(root,"boundaries"),s);
+  if(s.blocks->passive_opening_step) {
+    bool supply=false,far=false;
+    for(const auto& z:s.blocks->zones) {
+      if(z.kind==Port::inlet && z.state.supply) supply=true;
+      else if(z.kind==Port::pressure_outlet && z.response==OutletResponse::characteristic) far=true;
+      else check(false,"passive opening steps require mass inlets and characteristic outlets only");
+    }
+    check(supply && far,"passive opening steps need both a mass inlet and a characteristic outlet");
+  }
   auto link=[&](const Path& path) {
     // Keep logical symlink paths. Moving the complete parent directory
     // with its sources preserves the relative references.

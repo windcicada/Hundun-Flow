@@ -85,6 +85,11 @@ target_include_directories(flow_block_impedance_test PRIVATE "${CMAKE_CURRENT_SO
 target_link_libraries(flow_block_impedance_test PRIVATE hundun_solver)
 add_test(NAME flow_block_impedance COMMAND flow_block_impedance_test)
 
+add_executable(flow_block_guard_test unit/flow_block_guard_test.cpp)
+target_include_directories(flow_block_guard_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(flow_block_guard_test PRIVATE hundun_solver)
+add_test(NAME flow_block_guard COMMAND flow_block_guard_test)
+
 add_executable(flow_block_inlet_test unit/flow_block_inlet_test.cpp)
 target_include_directories(flow_block_inlet_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(flow_block_inlet_test PRIVATE hundun_solver)

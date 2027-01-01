@@ -2,22 +2,134 @@
 #pragma once
 
 #include "flow_block_flux_detail.hpp"
+#include "flow_block_tangent_detail.hpp"
+#include "flow_pressure_stage_detail.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <limits>
 #include <vector>
 
 namespace hundun::detail {
 
+// Opt-in acoustic check, owned by a single step. It never classifies the
+// physical flux, change a donor, or grant a step on its own.
+struct OpeningAudit {
+  OpeningAudit()=default;
+  OpeningAudit(const OpeningAudit&)=delete;
+  OpeningAudit& operator=(const OpeningAudit&)=delete;
+
+  // Called inside the collective allocation block before the first sweep.
+  void init(std::size_t sites,const SupersonicGas& gas) {
+    sides.assign(sites,0);
+    changed=false;
+    table=GasCaloric::export_table(gas,polynomials);
+  }
+
+  // A base-six digit per oriented face fits in 16 bits per cell. Zero
+  // means unseen, 1 quiet, 2/3 initial out/in, 4/5 out/in after quiet.
+  // A quiet stage cannot hide a reversal between two resolved stages.
+  bool direction(int p,int side,bool initial,double un,double noise) noexcept {
+    if(p<0 || std::size_t(p)>=sides.size() || side<0 || side>=6 ||
+       !(noise>=0. && std::isfinite(noise) && std::isfinite(un))) return false;
+    constexpr unsigned unit[]{1,6,36,216,1296,7776};
+    const unsigned scale=unit[side];
+    auto& mark=sides[p];
+    const unsigned before=(mark/scale)%6;
+    const unsigned now=std::abs(un)<=noise?1:un>0.?2:3;
+    if(initial) {
+      if(before) return false;
+      mark=std::uint16_t(mark+now*scale);
+      return true;
+    }
+    if(!before) return false;
+    if(now==1) return true;
+    if(before!=1) return before==now || before==now+2;
+    mark=std::uint16_t(mark+(now+1)*scale);
+    changed=true;
+    return true;
+  }
+
+  // Before an attempt or a synchronized lower-order replay, keep only
+  // directions already resolved at the accepted step start.
+  void reset() noexcept {
+    if(!changed) return;
+    for(auto& mark:sides) if(mark)
+      for(unsigned scale=1;scale<46656;scale*=6) {
+        const unsigned code=(mark/scale)%6;
+        if(code>=4) mark=std::uint16_t(mark-(code-1)*scale);
+      }
+    changed=false;
+  }
+
+  // Frozen acoustic work for incident perturbations x=dp, y=du_n:
+  // x*du_b+y*dp_b-x*y >= 0. At fixed exterior, dp_b=(r*x+Z*y)/(1+k*Z)
+  // and du_b=k*dp_b. Only the acoustic tangent is tested, not the mass
+  // derivative of the pressure row or the stability of the full operator.
+  static bool passive(double r,double kz) noexcept {
+    const double bound=4.*r*kz;
+    return r>0. && kz>0. && std::isfinite(bound) && (r-1.)*(r-1.)<=bound;
+  }
+
+  using Path=point::Isentrope<ThermodynamicsPlan>;
+  static bool wave(const GasFace& q,double pb,const Path& left,const Path& right) noexcept {
+    const double zl=pb*left.sound/(left.r*left.temperature);
+    const double zr=pb*right.sound/(right.r*right.temperature);
+    // The iterated pressure anchor freezes T,Y. A physical acoustic
+    // perturbation instead freezes entropy,Y along the incident path.
+    return passive(pb/q.pressure_pa,zl/zr) && passive(zl/(q.density*q.sound_speed),zl/zr);
+  }
+
+  bool supply(const ThermodynamicsPlan& gas,const GasFace& q,double ui,
+              const GasPort& port,double pb) const noexcept {
+    const auto& ref=port.reference;
+    const double ub=-port.mass_flux_kg_m2_s*(ref.pressure_pa/ref.density)/pb;
+    const double c=q.sound_speed,rho=q.density,kz=(-ub/pb)*rho*c;
+    if(!passive(1.,kz)) return false; // frozen incident impedance
+    // Along ds=dY=du=0 use d(rho)=dp/c^2 and d(E/V)=H*d(rho).
+    // Use the actual heat-capacity slope in dZ=c*d(rho)+rho*dc.
+    const double dr=1./(c*c);
+    const auto u=q.velocity;
+    const Real3 dm{dr*u.x,dr*u.y,dr*u.z};
+    const double de=dr*((q.energy_density+q.pressure_pa)/rho);
+    double dp{},dc{};
+    Real3 du;
+    if(!block_tangent::state(gas,q,dr,dm,de,[&](std::size_t k) {
+         return q.fractions.data[k]*dr;
+       },dp,du,&table,&dc) || !(dp>0.)) return false;
+    const double dz=(dr*c+rho*dc)/dp;
+    return passive(1.+(ui-ub)*dz,kz);
+  }
+
+private:
+  std::vector<std::uint16_t> sides;
+  std::vector<GasCaloric::Polynomial> polynomials;
+  GasCaloric table{};
+  bool changed{};
+};
+
 // The original guard is always retained. Its collective maximum alone
 // can hide an independent veto at an opening or an interior face.
 struct OpeningStep {
-  enum Index { ring, trigger, bulk, trace, wall, unsupported, strong, jump, supply, ring_wave, ring_diffusion, count };
+  enum Index { ring, trigger, bulk, trace, wall, unsupported, strong, jump, supply, ring_wave, ring_diffusion,
+               passive_veto, wave_excess, count };
   enum Mark : unsigned char { port_cell=1, supply_cell, neighbour };
   double peak[count]{};
   std::vector<unsigned char> opening;
+  OpeningAudit* audit{};
+
+  // A passive boundary may use the implicit stage time only on the
+  // acoustic part. The full-step wave and explicit bounds still apply.
+  static bool accepts(bool passive,double ring_cfl,double flow_cfl,double cfl) noexcept {
+    if(!passive) return ring_cfl<=cfl;
+    return ark::gamma_ark*ring_cfl<=std::min(.42,cfl) && ring_cfl<=1. && flow_cfl<=cfl;
+  }
+
+  bool rejected() const noexcept {
+    return veto(peak) || (audit && peak[passive_veto]!=0.);
+  }
 
   static bool veto(const double* x) noexcept {
     return x[bulk] || x[trace] || x[wall] || x[unsupported] || x[strong] || x[jump];
@@ -43,7 +155,8 @@ struct OpeningStep {
   }
 
   static bool subsonic(const ThermodynamicsPlan& gas,Real3 n,const GasFace& cell,
-                       const GasPort& port,const metric::ProjectionFlux& out) noexcept {
+                       const GasPort& port,const metric::ProjectionFlux& out,
+                       bool* passive=nullptr) noexcept {
     const auto& ext=port.reference;
     const double p=out.pressure,un=out.normal_velocity;
     const auto mach_guard=[](const GasFace& q) {
@@ -63,6 +176,7 @@ struct OpeningStep {
       // Both isentropes must remain safe at the actual interface pressure.
       point::Isentrope<ThermodynamicsPlan> inner{gas,cell},outer{gas,ext};
       if(!inner.datum(p) || !outer.datum(p)) return false;
+      if(passive) *passive=OpeningAudit::wave(cell,p,inner,outer);
       ci=inner.sound;
       ce=outer.sound;
     }
@@ -77,41 +191,62 @@ struct OpeningStep {
 
   void face(int p,Real3 n,const GasFace& cell,const GasPort* port,OutletResponse response,
             const metric::ProjectionFlux& out,double guard,const ThermodynamicsPlan& gas,
-            double pi,Real3 mid) {
+            double pi,Real3 mid,int side=-1) {
     if(!port) {
-      if(guard!=0.) peak[wall]=1.;
+      if(guard!=0.) {
+        peak[wall]=1.;
+        if(audit) peak[passive_veto]=1.;
+      }
       return;
     }
     const bool fixed=port->kind==GasPortKind::mass_flux_inlet;
-    if(!opening.empty()) {
-      if(opening[p]==supply_cell || (fixed && opening[p])) peak[unsupported]=1.;
+    const bool initial=!opening.empty();
+    if(initial) {
+      if(opening[p]==supply_cell || (fixed && opening[p])) {
+        peak[unsupported]=1.;
+        if(audit) peak[passive_veto]=1.;
+      }
       opening[p]=fixed?supply_cell:port_cell;
     }
     if(fixed) {
       // A supply may accompany a qualified opening but never trigger
       // expansion on its own. A reversed incident cell remains a veto.
       peak[supply]=1.;
-      if(response!=OutletResponse::native || guard!=0. || !normal_supply(n,cell,*port,out,mid))
+      if(response!=OutletResponse::native || guard!=0. || !normal_supply(n,cell,*port,out,mid)) {
         peak[unsupported]=1.;
+        if(audit) peak[passive_veto]=1.;
+      } else if(audit && (!audit->direction(p,side,initial,out.normal_velocity,0.) ||
+                         !audit->supply(gas,cell,imex::normal(mid,n),*port,out.pressure)))
+        peak[passive_veto]=1.;
       return;
     }
     const bool wave=port->kind==GasPortKind::characteristic;
     const bool native=port->kind==GasPortKind::pressure_outlet && response==OutletResponse::native;
+    const bool lifted=!initial && (pi!=cell.pressure_pa || mid.x!=cell.velocity.x ||
+                                  mid.y!=cell.velocity.y || mid.z!=cell.velocity.z);
+    // Test the wave tangent at the same incident state used by the flux.
+    // Keep the original subsonic checks at both the donor and the iterate.
+    bool passive=false;
     if(!wave && !native) peak[unsupported]=1.;
     else if((wave?guard!=imex::unclassified:(guard!=0. && guard!=imex::reversal)) ||
-            !subsonic(gas,n,cell,*port,out)) peak[strong]=1.;
+            !subsonic(gas,n,cell,*port,out,audit && !lifted?&passive:nullptr)) peak[strong]=1.;
     else if(guard!=0.) peak[trigger]=1.;
     // A coupled stage can carry a lifted velocity and a pressure iterate
     // distinct from the current EOS donor. Check both before accepting it.
-    if(opening.empty() && (wave || native) &&
-       (pi!=cell.pressure_pa || mid.x!=cell.velocity.x || mid.y!=cell.velocity.y ||
-        mid.z!=cell.velocity.z)) {
+    if(lifted && (wave || native)) {
       auto incident=cell;
       incident.velocity=mid;
       incident.density*=pi/cell.pressure_pa;
       incident.pressure_pa=pi;
-      if(imex::change(cell.pressure_pa,pi)!=0. || !subsonic(gas,n,incident,*port,out))
+      if(imex::change(cell.pressure_pa,pi)!=0. ||
+         !subsonic(gas,n,incident,*port,out,audit?&passive:nullptr))
         peak[strong]=1.;
+    }
+    if(audit) {
+      const double noise=std::sqrt(std::numeric_limits<double>::epsilon())*
+                         std::min(cell.sound_speed,port->reference.sound_speed);
+      if(!wave || response!=OutletResponse::characteristic || peak[strong] || !passive ||
+         !audit->direction(p,side,initial,out.normal_velocity,noise)) peak[passive_veto]=1.;
     }
   }
 

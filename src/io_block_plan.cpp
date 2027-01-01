@@ -346,9 +346,12 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
     plan->hybrid=true;
   }
   if(auto* value=yyjson_obj_get(root,"local_opening_step")) {
+    const bool passive=string_value(root,"local_opening_step")=="passive";
     if(c.control.scheme!=GasScheme::pressure_correction || plan->time!=PressureTime::imex ||
-       plan->hybrid || !yyjson_is_bool(value)) return false;
-    plan->local_opening_step=yyjson_get_bool(value);
+       plan->hybrid || !(yyjson_is_bool(value) || passive) ||
+       (passive && yyjson_obj_get(root,"spray"))) return false;
+    plan->local_opening_step=passive || yyjson_get_bool(value);
+    plan->passive_opening_step=passive;
   }
   if(yyjson_obj_get(root,"pressure_coupling")) {
     if(string_value(root,"pressure_coupling")!="nested" || !staged(plan->time) ||
@@ -395,6 +398,16 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
          !seen.insert(int(yyjson_get_sint(id))).second) return false;
       z.markers.push_back(int(yyjson_get_sint(id)));
     }
+  }
+  if(plan->passive_opening_step) {
+    bool supply=false,far=false;
+    for(const auto& z:plan->zones) {
+      if(z.port.kind==GasPortKind::mass_flux_inlet && z.response==OutletResponse::native) supply=true;
+      else if(z.port.kind==GasPortKind::characteristic && z.response==OutletResponse::characteristic)
+        far=true;
+      else return false;
+    }
+    if(!supply || !far) return false;
   }
   c.blocks=std::move(plan);
   return true;

@@ -31,6 +31,18 @@ def opening_limit(deck, observation, start, end):
             estimate = w + d
     if allowed:
         wave = max(wave, min(cfl / estimate, 1. / full))
+    if deck.get("local_opening_step") == "passive":
+        audit = observation["audit"]
+        assert audit["veto"] in ("0", "1") and observation["supply"] == "1"
+        assert math.isclose(float(audit["ordinary_s"]), wave, rel_tol=2.e-12)
+        excess = float(audit["wave_excess_hz"])
+        bound = max(float(end["wave_hz"]) + float(end["diffusion_hz"]), excess + flow)
+        assert 0. <= excess <= float(end["wave_hz"]) and bound >= full
+        assert math.isclose(float(audit["full_bound_hz"]), bound, rel_tol=2.e-12)
+        if allowed and float(audit["ordinary_s"]) > cfl / full and audit["veto"] == "0":
+            gamma = 1. - math.sqrt(.5)
+            wave = max(wave, min(1. / bound, min(.42, cfl) / (gamma * estimate)))
+        assert math.isclose(float(audit["stage_s"]), wave, rel_tol=2.e-12)
     assert math.isclose(wave, float(end.get("wave_limit_s", math.inf)), rel_tol=2.e-12)
     hz = deck.get("resolve_frequency_hz", 0.)
     proposal = min(float(end["cap_s"]), wave, cfl / flow if flow else math.inf,
@@ -107,12 +119,15 @@ def verify(plan, trace):
             assert line.startswith("GAS pressure_begin ")
         if line.startswith("COMPLETED "):
             completed = True
-        if opening and line.startswith(("GAS opening_step ", "GAS imex_check ", "GAS block_limit ")):
+        if opening and line.startswith(("GAS opening_step ", "GAS opening_audit ", "GAS imex_check ", "GAS block_limit ")):
             _, event, *items = line.split()
             row = dict(item.split("=", 1) for item in items if "=" in item)
             if event == "opening_step":
                 assert observation is None
                 observation = row
+            elif event == "opening_audit" and row["phase"] == "initial":
+                assert observation and "audit" not in observation
+                observation["audit"] = row
             elif event == "imex_check" and row["phase"] == "initial":
                 assert start is None
                 start = row

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_pressure_detail.hpp"
+#include "flow_block_guard_detail.hpp"
 #include "flow_block_ark_detail.hpp"
 #include "flow_block_budget_detail.hpp"
 #include "pdf_blocks_detail.hpp"
@@ -61,6 +62,7 @@ Status BlockProjection::stages(GasRun& a,const GasConserved* from,double dt) {
     [&](int i,double* x){x[0]=reduced[i];},
     [&](int i,const double* x){reduced[i]=x[0]!=0.;});
   replaying=true;
+  if(passive) passive->reset();
   if(a.trace && !a.rank) std::fprintf(stdout,"GAS pressure_replay=%s\n",split?"cell":"hlle");
   status=restore_blocks(a,from);
   if(!status) return status;
