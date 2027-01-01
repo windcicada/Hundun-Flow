@@ -78,11 +78,25 @@ def verify(plan, trace):
     configured = completed = False
     trial = stage = None
     pending = seeded = False
+    begin = replay = None
+    stage_iterations = 0
     previous = recent = 0.
     ratios = tails = rebuilds = 0
     calls = iterations = tightened = accepted = 0
     keys = ("eos", "velocity", "state")
     for line in trace:
+        if replay and line.startswith(("GAS pressure_", "GAS imex_retry ")):
+            if replay == "cell":
+                assert line.strip() == "GAS pressure_replay=cell"
+                replay = "begin"
+                continue
+            if replay == "retry":
+                assert line.startswith("GAS imex_retry ")
+                retry = dict(x.split("=", 1) for x in line.split()[2:] if "=" in x)
+                assert retry["pass"] == begin["attempt"] and retry["dt_s"] == begin["dt_s"]
+                replay = None
+                continue
+            assert line.startswith("GAS pressure_begin ")
         if line.startswith("COMPLETED "):
             completed = True
         if opening and line.startswith(("GAS opening_step ", "GAS imex_check ", "GAS block_limit ")):
@@ -111,17 +125,23 @@ def verify(plan, trace):
             configured = True
         elif event == "pressure_begin":
             assert not pending
+            if replay:
+                assert row["replay"] == "1"
+                assert all(row[k] == begin[k] for k in ("t_s", "dt_s", "attempt"))
+            begin, replay = row, None
+            stage_iterations = 0
             stage, trial, seeded = 0, None, False
             previous = recent = 0.
         elif event == "pressure_solve":
             calls += 1
             iterations += int(row["iterations"])
+            stage_iterations += int(row["iterations"])
             assert stage == int(row["stage"]) and stage in (1, 2)
             if row["kind"] == "seed":
                 assert trial is None and not seeded
                 seeded = True
             else:
-                assert pending
+                assert pending and all(math.isfinite(float(trial[k])) for k in keys)
                 pending = False
             previous, recent, eta = forcing(row, trial, previous, recent, policy, cap, nonlinear)
             ratios += row["forcing"] == "ratio"
@@ -152,14 +172,27 @@ def verify(plan, trace):
             if pending:
                 assert float(row["eos"]) > nonlinear
         elif event == "pressure_stage":
-            assert not pending and stage == int(row["gkc"])
+            assert stage == int(row["gkc"]) and stage_iterations == int(row["iterations"])
+            stage_iterations = 0
+            if trial is not None:
+                assert row["predicted"] == str(int(seeded))
+            if pending:
+                # report() announces "solve" before pressure_sweeps rejects
+                # an inadmissible cell. No linear system ran for this pass.
+                assert stage in (1, 2) and row["accepted"] == "0"
+                assert trial["mode"] in ("full", "refresh", "implicit")
+                assert float(trial["eos"]) == math.inf and trial["pass"] == row["updates"]
+                assert all(float(trial[k]) == float(row[k]) for k in keys)
+                assert begin["replay"] in ("0", "1")
+                replay = "cell" if begin["replay"] == "0" else "retry"
+                pending = False
             if stage and row["accepted"] == "1":
                 assert trial["mode"] in ("full", "refresh") and trial["action"] == "accept"
                 assert all(0. <= float(row[k]) == float(trial[k]) <= nonlinear for k in keys)
                 accepted += 1
             stage, trial, seeded = stage + 1, None, False
             previous = recent = 0.
-    assert not pending
+    assert not pending and not replay
     assert configured and completed and accepted >= 2
     report = dict(policy=policy, solves=calls, iterations=iterations, tightened=tightened,
                   accepted_stages=accepted, ratios=ratios, tails=tails, rebuilds=rebuilds)
