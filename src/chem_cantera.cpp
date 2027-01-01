@@ -872,7 +872,8 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
           q.temperature_k < minimum ||
           q.temperature_k > maximum)
         return portable::Status::invalid_input;
-      if (query == Query::rates && w.native_ideal) {
+      if (w.native_ideal && (query == Query::rates ||
+          (query == Query::sample && std::string_view{CANTERA_VERSION} == "3.2.0"))) {
         // Cantera 3.2 saves T and density after the composition change.
         // Keep its setters and rollback order without allocating a state map.
         const double saved_t = thermo.temperature();
