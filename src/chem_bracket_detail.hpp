@@ -9,13 +9,57 @@
 
 namespace hundun::detail {
 
+// Independent per-species operations can be evaluated together when all
+// polynomials have the same split. Keep the scalar table for every other case.
+struct ProbeTable {
+  static constexpr std::size_t count=7;
+  static constexpr std::size_t width=count+1;
+  struct Coefficients { double a[6][width]{}; };
+  Coefficients low,high;
+  double gas[width]{},split{};
+
+  bool bind(const GasCaloric::Polynomial* p,double upper) noexcept {
+    split=p[0].split;
+    if(!(std::isfinite(split) && upper>0. && std::isfinite(upper))) return false;
+    // Even a zero-weight species is evaluated. Avoid new overflowing
+    // intermediates if a gas has exceptional polynomial coefficients.
+    double limit=std::numeric_limits<double>::max()/64.;
+    for(unsigned i=0;i<5;++i) limit/=std::max(1.,upper);
+    if(!(limit>=1.)) return false;
+    for(std::size_t k=0;k<count;++k) {
+      if(p[k].split!=split || !(p[k].gas>0. && std::isfinite(p[k].gas))) return false;
+      gas[k]=p[k].gas;
+      const double bound=limit/std::max(1.,gas[k]);
+      for(unsigned i=0;i<6;++i) {
+        if(!(std::abs(p[k].low[i])<=bound && std::abs(p[k].high[i])<=bound)) return false;
+        low.a[i][k]=p[k].low[i];
+        high.a[i][k]=p[k].high[i];
+      }
+    }
+    return true;
+  }
+
+  struct Values { double h[width],cp[width]; };
+  void evaluate(double t,Values& v) const noexcept {
+    const auto& a=t<=split ? low.a : high.a;
+    const double t2=t*t,t3=t2*t,t4=t3*t;
+    // Preserve GasCaloric::sample operation order. The final column is
+    // unused padding, never a member of the mixture or its reduction.
+    for(std::size_t k=0;k<width;++k) {
+      v.cp[k]=gas[k]*((((a[4][k]*t+a[3][k])*t+a[2][k])*t+a[1][k])*t+a[0][k]);
+      v.h[k]=gas[k]*(a[0][k]*t+a[1][k]*t2*.5+a[2][k]*t3/3.+a[3][k]*t4*.25+a[4][k]*t4*t*.2+a[5][k]);
+    }
+  }
+};
+
 // Private to one certified inversion. The polynomial table is in scalar
 // order with the balance species last, independent of mechanism order.
 struct ProbeMixture {
-  static constexpr std::size_t count=7;
+  static constexpr std::size_t count=ProbeTable::count;
   const GasCaloric::Polynomial* data;
   double lo,hi,dependent{};
   std::size_t reference{};
+  const ProbeTable* table{};
   double minimum_temperature() const noexcept { return lo; }
   double maximum_temperature() const noexcept { return hi; }
 };
@@ -30,7 +74,18 @@ struct CaloricCurve<ProbeMixture> {
     // The host has separate endpoint tables. Defer a rounded endpoint,
     // failed sample or other exceptional state to its ordinary inversion.
     if(!(t>mix.lo && t<mix.hi)) return point::kInversion;
-    GasCaloric::sample(mix.data[mix.reference],t,h,cp,r);
+    return mix.table ? mixture<true>(t,h,cp,r) : mixture<false>(t,h,cp,r);
+  }
+
+  template<bool packed>
+  Status mixture(double t,double& h,double& cp,double& r) noexcept {
+    ProbeTable::Values v;
+    if constexpr(packed) {
+      mix.table->evaluate(t,v);
+      h=v.h[mix.reference];
+      cp=v.cp[mix.reference];
+      r=mix.table->gas[mix.reference];
+    } else GasCaloric::sample(mix.data[mix.reference],t,h,cp,r);
     // GasCaloric supplies ONLY the scalar polynomials. Match the host
     // affine accumulation, including extended precision and scalar order.
     long double dh{},dc{},dr{};
@@ -38,7 +93,11 @@ struct CaloricCurve<ProbeMixture> {
       const double w=k+1==ProbeMixture::count ? mix.dependent : y.data[k];
       if(k==mix.reference || w==0.) continue;
       double a,b,c;
-      GasCaloric::sample(mix.data[k],t,a,b,c);
+      if constexpr(packed) {
+        a=v.h[k];
+        b=v.cp[k];
+        c=mix.table->gas[k];
+      } else GasCaloric::sample(mix.data[k],t,a,b,c);
       dh+=w*(static_cast<long double>(a)-h);
       dc+=w*(static_cast<long double>(b)-cp);
       if(gas==0.) dr+=w*(static_cast<long double>(c)-r);
@@ -63,6 +122,8 @@ struct ReactionBracket {
   double tolerance{},base{},width{},scale{},factor{};
   std::uint32_t iterations{};
   bool enabled{};
+  ProbeTable columns;
+  bool packed{};
 
   std::size_t independent_species_count() const noexcept { return slope.size(); }
   PlanFingerprint fingerprint() const noexcept { return enabled ? identity : 0; }
@@ -79,6 +140,7 @@ struct ReactionBracket {
     if(identity==plan->fingerprint() && slope.size()==plan->independent_species_count()) return;
     enabled=false;
     probes.clear();
+    packed=false;
     identity=plan->fingerprint();
     const auto n=plan->species_count();
     if(!identity || n<2 || plan->kernel()!=ThermodynamicsKernel::nasa7 ||
@@ -115,7 +177,10 @@ struct ReactionBracket {
       }
       if(!(least>factor*heat && width>2.*factor*scale)) return;
       for(double& v:slope) v-=base;
-      if(n==ProbeMixture::count) probes.swap(storage);
+      if(n==ProbeMixture::count) {
+        probes.swap(storage);
+        packed=table.lower>0. && columns.bind(probes.data(),table.upper);
+      }
       enabled=true;
     } catch(...) {
       // Failure to build an optional certificate cannot reject a cell.
@@ -148,6 +213,7 @@ struct ReactionBracket {
     if(mix) {
       // Nonnegative prefix sums <= 1 already certify the host composition.
       // A tied balance species wins; otherwise take the first maximum.
+      mix->table=packed && mix->data==probes.data() ? &columns : nullptr;
       mix->dependent=1.-sum;
       if(largest<=mix->dependent) mix->reference=y.size;
     }

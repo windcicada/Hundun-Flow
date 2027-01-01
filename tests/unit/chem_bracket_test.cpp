@@ -63,7 +63,7 @@ void seven_species() {
   check(bool(SupersonicGas::compile(spec,{order,6},gas)),"permuted gas");
   detail::ReactionBracket bracket;
   bracket.bind(gas);
-  check(bracket.enabled && bracket.probes.size()==7,"seven species probe");
+  check(bracket.enabled && bracket.packed && bracket.probes.size()==7,"seven species probe");
 
   auto probe=[&](double (&y)[6],std::size_t ref,double t,double hint) {
     double h{},cp{},r{};
@@ -71,6 +71,7 @@ void seven_species() {
     const double e=h-r*t;
     detail::ProbeMixture mix{bracket.probes.data(),spec.minimum_temperature,spec.maximum_temperature};
     check(bracket.inside({y,6},e,0.,&mix) && mix.reference==ref,"tied reference");
+    check(bool(mix.table)==bracket.packed,"selected polynomial layout");
     detail::CaloricCurve<detail::ProbeMixture> curve{mix,{y,6}};
     double a{},b{},c{};
     check(curve.sample(t,a,b,c) && a==h && b==cp && c==r,"probe before fallback");
@@ -84,6 +85,16 @@ void seven_species() {
     probe(independent,1,t,t);
   }
   probe(independent,1,1200.,800.);
+
+  // One different switch must restore the per-species branch on rebind.
+  auto& s=spec.species[1];
+  s.temperature_switch=1100.;
+  s.nasa7_low[1]=.25/s.temperature_switch;
+  s.nasa7_high[5]=-.125*s.temperature_switch;
+  check(bool(SupersonicGas::compile(spec,{order,6},gas)),"mixed switches");
+  bracket.bind(gas);
+  check(bracket.enabled && !bracket.packed && bracket.probes.size()==7,"per-species switches");
+  probe(independent,1,1050.,980.);
 }
 } // namespace
 
