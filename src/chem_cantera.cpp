@@ -6,6 +6,7 @@
 #include "chem_roundoff_detail.hpp"
 #include "chem_kerosene_cantera_detail.hpp"
 #include "chem_molar_detail.hpp"
+#include "chem_rate_plan_detail.hpp"
 
 #include "cantera/base/Solution.h"
 #include "cantera/kinetics/Kinetics.h"
@@ -289,11 +290,13 @@ struct Workspace final {
   std::unique_ptr<Cantera::ReactorNet> network;
   std::unique_ptr<detail::KeroseneMaterial> kerosene;
   std::unique_ptr<detail::MolarReactor> molar;
+  std::unique_ptr<detail::RatePlan> plan;
   std::vector<double> query_diffusion, query_enthalpies, query_rates;
   std::vector<double> binary_diffusion;
   std::vector<double> advance_fractions, advance_delta;
   bool reference_tolerances_initialized{};
   bool native_ideal{};
+  bool linked_orders{};
   std::vector<double> reference_tolerances;
   std::size_t dependent{Cantera::npos};
 };
@@ -427,6 +430,7 @@ Workspace make_workspace(const std::filesystem::path &mechanism,
   const bool native_rates=rates && (rates->evaluate || rates->kinetics);
   result.molar=std::make_unique<detail::MolarReactor>(
       *result.thermo,*result.kinetics,native_rates ? rates : nullptr,trials);
+  result.linked_orders=!trials.empty();
   result.dependent=dependent;
   result.reactor = std::make_shared<Cantera::IdealGasConstPressureReactor>(
       result.solution, false);
@@ -676,6 +680,7 @@ bool CanteraWorkspacePool::workspaces_are_distinct() const noexcept {
           a.transport.get() == b.transport.get() ||
           a.reactor.get() == b.reactor.get() ||
           a.network.get() == b.network.get() ||
+          (a.plan && a.plan.get() == b.plan.get()) ||
           (a.kerosene && a.kerosene.get() == b.kerosene.get())) {
         return false;
       }
@@ -708,6 +713,18 @@ CanteraBackend::CanteraBackend(std::unique_ptr<Impl> impl) noexcept
     : impl_(std::move(impl)) {}
 
 CanteraBackend::~CanteraBackend() = default;
+
+// Only GasMechanism owns this query-only lane. Interval reactors and
+// standalone backends keep their original kinetics and state history.
+bool CanteraBackend::bind_volume_rates() {
+  auto& w=impl_->pool->workspaces[impl_->lane];
+  const auto& gas=*impl_->runtime->impl_;
+  if(w.native_ideal && gas.continuous_enthalpy && !gas.rates && !w.kerosene &&
+     w.linked_orders && !impl_->controls.fixed_material_interval &&
+     !impl_->controls.molar_reference_controls)
+    w.plan=std::make_unique<detail::RatePlan>(*w.thermo,*w.kinetics);
+  return bool(w.plan);
+}
 
 std::size_t CanteraBackend::lane_index() const noexcept { return impl_->lane; }
 
@@ -907,6 +924,8 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
     }
     if(query==Query::full) thermo.getPartialMolarEnthalpies(w.query_enthalpies.data());
     if (w.kerosene) w.kerosene->molar_rates(thermo, w.query_rates.data());
+    // Both full and rates update the same inverse-equilibrium history.
+    else if(w.plan) w.plan->production(w.query_rates.data());
     else w.molar->production(w.query_rates.data());
     for (std::size_t i = 0; i < n; ++i) {
       const auto mw = composition().species[i].molecular_weight_kg_per_kmol;

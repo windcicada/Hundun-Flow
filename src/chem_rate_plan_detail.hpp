@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "chem_orders_detail.hpp"
+#include "cantera/kinetics/StoichManager.h"
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+namespace hundun::chemistry::detail {
+
+// Built only for the exact linked reaction topology identified by jl4_trials.
+// Own the named gas lane's working arrays; never retain a reactor endpoint.
+class RatePlan {
+  struct Channel {
+    std::shared_ptr<const Cantera::ArrheniusRate> plain;
+    std::shared_ptr<const OrderRate> ordered;
+  };
+  Cantera::ThermoPhase& phase;
+  Cantera::Kinetics& kinetics;
+  OrderData data;
+  std::vector<Channel> channels;
+  std::vector<std::size_t> reverse;
+  Cantera::StoichManagerN left,right,back;
+  std::vector<double> potential,delta,inverse,qf,qr,net;
+  double previous_t{},previous_rho{};
+
+  void add(Cantera::StoichManagerN& terms,std::size_t i,const Cantera::Composition& side,
+           const Cantera::Composition& powers) {
+    std::vector<std::size_t> species;
+    std::vector<double> orders,stoich;
+    for(const auto& [name,count]:side) {
+      const auto k=phase.speciesIndex(name);
+      if(k==Cantera::npos) throw std::invalid_argument("missing reaction species");
+      species.push_back(k);
+      auto it=powers.find(name);
+      orders.push_back(it==powers.end()?count:it->second);
+      stoich.push_back(count);
+    }
+    terms.add(i,species,orders,stoich);
+  }
+
+public:
+  RatePlan(Cantera::ThermoPhase& gas,Cantera::Kinetics& kin)
+      : phase(gas),kinetics(kin),channels(kin.nReactions()),potential(gas.nSpecies()),
+        delta(channels.size()),inverse(channels.size()),qf(channels.size()),qr(channels.size()),net(channels.size()) {
+    if(kinetics.nPhases()!=1 || kinetics.kineticsType()!="bulk" || phase.type()!="ideal-gas" ||
+       &kinetics.thermo()!=&phase)
+      throw std::invalid_argument("unsupported bulk kinetics");
+    data.resize(phase.nSpecies(),channels.size(),1);
+    for(std::size_t i=0;i<channels.size();++i) {
+      const auto r=kinetics.reaction(i);
+      auto& a=channels[i];
+      a.plain=std::dynamic_pointer_cast<Cantera::ArrheniusRate>(r->rate());
+      a.ordered=std::dynamic_pointer_cast<OrderRate>(r->rate());
+      if(kinetics.multiplier(i)!=1. || r->thirdBody() || (!a.plain && !a.ordered) || (a.ordered && r->reversible))
+        throw std::invalid_argument("unsupported rate in reaction plan");
+      for(const auto& [name,power]:r->orders)
+        if(!r->reactants.count(name) || !(power>=0. && std::isfinite(power)))
+          throw std::invalid_argument("unsupported mass-action order");
+      add(left,i,r->reactants,r->orders);
+      add(right,i,r->products,{});
+      if(r->reversible) {
+        double change{};
+        for(const auto& p:r->products) change+=p.second;
+        for(const auto& p:r->reactants) change-=p.second;
+        if(change!=0.) throw std::invalid_argument("nonzero change in mole count");
+        reverse.push_back(i);
+        add(back,i,r->products,{});
+      }
+    }
+  }
+
+  void production(double* out) {
+    data.update(phase,kinetics);
+    // In a native IdealGasPhase the physical and activity concentrations coincide.
+    const double* c=data.concentrations.data();
+    // BulkKinetics::updateROP keys the inverse Kc only on T and density.
+    // The bound reversible channels have exactly zero mole change.
+    const double t=phase.temperature(),rho=phase.density();
+    if(t!=previous_t || rho!=previous_rho) {
+      phase.getStandardChemPotentials(potential.data());
+      kinetics.getRevReactionDelta(potential.data(),delta.data());
+      const double rt=1./phase.RT();
+      for(const auto i:reverse)
+        inverse[i]=std::min(std::exp(delta[i]*rt),Cantera::BigNumber);
+      previous_t=t;
+      previous_rho=rho;
+    }
+    for(std::size_t i=0;i<channels.size();++i) {
+      const auto& a=channels[i];
+      qf[i]=a.ordered ? a.ordered->evalFromStruct(data) :
+                        a.plain->evalRate(data.logT,data.recipT);
+      qr[i]=qf[i]*inverse[i];
+    }
+    left.multiply(c,qf.data());
+    back.multiply(c,qr.data());
+    for(std::size_t i=0;i<channels.size();++i) {
+      if(!std::isfinite(qf[i]) || !std::isfinite(qr[i]))
+        throw std::runtime_error("nonfinite reaction progress");
+      net[i]=qf[i]-qr[i];
+    }
+    std::fill_n(out,potential.size(),0.);
+    right.incrementSpecies(net.data(),out);
+    left.decrementSpecies(net.data(),out);
+  }
+};
+
+} // namespace hundun::chemistry::detail

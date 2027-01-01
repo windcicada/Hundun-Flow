@@ -81,6 +81,7 @@ class GasMechanism {
                     double* source) const noexcept;
   // Copy transported fractions into caller-owned, full mechanism order.
   Status composition(Span<const double> fractions, Span<double> full) const noexcept;
+  bool planned_rates() const noexcept;
   portable::GasQueryProvider* provider() const noexcept;
   GasPhaseView phase_view() const noexcept;
   const std::vector<std::string>& names() const noexcept { return names_; }

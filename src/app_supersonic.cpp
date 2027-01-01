@@ -297,6 +297,8 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
                  "lower_inclusive=1 upper_inclusive=%d range_source=%s min_explicit=%d max_explicit=%d\n",
                  c.rates.c_str(),limits.minimum_k,limits.maximum_k,int(limits.upper_inclusive),
                  source,int(r.min_explicit()),int(r.max_explicit()));
+    if(c.mechanism.planned_rates())
+      std::fprintf(stdout,"GAS rate_kernel=linked_orders phase=ideal_gas backend=cantera\n");
   }
   if(!c.sampling.points.empty()) {
     status=bind_probes(run,options,report);

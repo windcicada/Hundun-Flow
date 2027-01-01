@@ -63,6 +63,7 @@ std::shared_ptr<Cantera::Solution> open_phase(chemistry::CanteraBackendConfig& c
 struct GasMechanism::Model {
   std::unique_ptr<chemistry::CanteraWorkspacePool> pool;
   std::unique_ptr<chemistry::CanteraBackend> backend;
+  bool planned{};
   std::vector<std::size_t> map;
   std::vector<double> mass,diffusion,rates;
 
@@ -109,6 +110,8 @@ struct GasMechanism::Model {
   }
 };
 
+bool GasMechanism::planned_rates() const noexcept { return model_ && model_->planned; }
+
 portable::GasQueryProvider* GasMechanism::provider() const noexcept {
   return model_ ? model_->backend.get() : nullptr;
 }
@@ -141,6 +144,7 @@ Status GasMechanism::open(const std::filesystem::path& path,const std::string& p
     m->backend=chemistry::make_cantera_backend(cfg,*m->pool);
     auto table=m->backend->ideal_gas_nasa7();
     if(!table.species || table.species_count!=n) return kGas;
+    m->planned=m->backend->bind_volume_rates();
     spec.minimum_temperature=table.minimum_temperature_k;
     spec.maximum_temperature=table.maximum_temperature_k;
     spec.temperature_relative_tolerance=1.e-12;
@@ -295,6 +299,7 @@ Status GasMechanism::production(double p,double t,Span<const double> y,double* r
 }
 #else
 Status GasMechanism::composition(Span<const double>,Span<double>) const noexcept {return kSample;}
+bool GasMechanism::planned_rates() const noexcept { return false; }
 portable::GasQueryProvider* GasMechanism::provider() const noexcept {return nullptr;}
 GasPhaseView GasMechanism::phase_view() const noexcept {return {};}
 Status GasMechanism::open(const std::filesystem::path&,const std::string&,const std::string&,

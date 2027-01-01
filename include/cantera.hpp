@@ -12,7 +12,7 @@
 #include <memory>
 #include <string_view>
 
-namespace hundun::detail { class GasPhase; }
+namespace hundun::detail { class GasPhase; class GasMechanism; }
 
 namespace hundun::chemistry {
 
@@ -152,6 +152,8 @@ private:
   struct Impl;
   explicit CanteraBackend(std::unique_ptr<Impl>) noexcept;
   friend class hundun::detail::GasPhase;
+  friend class hundun::detail::GasMechanism;
+  bool bind_volume_rates();
   portable::Status advance_conditioned(const portable::GasAdvanceQuery&,
                                        portable::GasAdvanceOutput&,const ReactionRange*) noexcept;
   enum class Query { full, transport, sample, thermo, rates };

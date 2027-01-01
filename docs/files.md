@@ -478,7 +478,7 @@
 | [`src/chem_adapter.cpp`](../src/chem_adapter.cpp) | 将统一积分请求转发给气相后端，并提供解析异构化计算。 | [`BackendAdapter::integrate`](../src/chem_adapter.cpp#L272)、[`AnalyticIsomerBackend::advance_gas`](../src/chem_adapter.cpp#L161) |
 | [`src/chem_adapter_detail.hpp`](../src/chem_adapter_detail.hpp) | 定义后端适配器、解析算例和批量气体工作区。 | [`BackendAdapter`](../src/chem_adapter_detail.hpp#L11)、[`GasBatchWorkspace`](../src/chem_adapter_detail.hpp#L41) |
 | [`src/chem_batch_detail.hpp`](../src/chem_batch_detail.hpp) | 组织一批气体状态的化学推进与失败状态回传。 | [`ChemistryBatch`](../src/chem_batch_detail.hpp#L14)、[`ChemistryBatch::execute`](../src/chem_batch_detail.hpp#L35) |
-| [`src/chem_cantera.cpp`](../src/chem_cantera.cpp) | 使用 Cantera 求取热化学状态和积分，按配置接入 KinetiX 物种焓与定压比热。 | [`KinetixPhase`](../src/chem_cantera.cpp#L214)、[`CanteraBackend::advance_gas`](../src/chem_cantera.cpp#L931)、[`CanteraBackend::query_impl`](../src/chem_cantera.cpp#L763) |
+| [`src/chem_cantera.cpp`](../src/chem_cantera.cpp) | 使用 Cantera 求取热化学状态和积分，按配置接入 KinetiX 物种焓与定压比热。 | [`KinetixPhase`](../src/chem_cantera.cpp#L216)、[`CanteraBackend::advance_gas`](../src/chem_cantera.cpp#L999)、[`CanteraBackend::query_impl`](../src/chem_cantera.cpp#L809) |
 | [`src/chem_coast.cpp`](../src/chem_coast.cpp) | 从化学、热力学与 CHEMKIN 链接文件核对 JL4 物种、反应级数与物性系数。 | [`read_coast_chemistry`](../src/chem_coast.cpp#L303) |
 | [`src/chem_coast_detail.hpp`](../src/chem_coast_detail.hpp) | 声明原机理读入及从重启 PDF 状态恢复热物性的入口。 | [`read_coast_chemistry`](../src/chem_coast_detail.hpp#L35)、[`recover_coast_chemistry`](../src/chem_coast_detail.hpp#L40) |
 | [`src/chem_coast_kerosene.cpp`](../src/chem_coast_kerosene.cpp) | 读取原煤油物性表，按物种名绑定四步机理和反应区间。 | [`CoastKerosene::prepare`](../src/chem_coast_kerosene.cpp#L119)、[`CoastKeroseneRates::evaluate`](../src/chem_coast_kerosene.cpp#L141) |
@@ -494,6 +494,7 @@
 | [`src/chem_kerosene_detail.hpp`](../src/chem_kerosene_detail.hpp) | 准备煤油四步机理，评价物种和反应源项。 | [`KeroseneFourStep::evaluate`](../src/chem_kerosene_detail.hpp#L56)、[`KeroseneFourStep::prepare`](../src/chem_kerosene_detail.hpp#L17) |
 | [`src/chem_molar_detail.hpp`](../src/chem_molar_detail.hpp) | 以比摩尔数为状态推进定温定密度反应器，按配置调用原生或生成的速率函数。 | [`MolarReactor::integrate`](../src/chem_molar_detail.hpp#L48) |
 | [`src/chem_orders_detail.hpp`](../src/chem_orders_detail.hpp) | 将指定反应级数及浓度修正接入 Cantera 速率计算。 | [`install_order_rates`](../src/chem_orders_detail.hpp#L128)、[`OrderRate`](../src/chem_orders_detail.hpp#L38) |
+| [`src/chem_rate_plan_detail.hpp`](../src/chem_rate_plan_detail.hpp) | 在连续焓理想气相工作区按已核实的 JL4 拓扑预组反应进度与物种生成率计算。 | [`RatePlan`](../src/chem_rate_plan_detail.hpp)、[`bind_volume_rates`](../src/chem_cantera.cpp)、[交替查询](../tests/unit/chem_rate_plan_test.cpp) |
 | [`src/chem_link_detail.hpp`](../src/chem_link_detail.hpp) | 保存热力学与动力学各自的组分数据及分区工作区。 | [`class LinkGas`](../src/chem_link_detail.hpp#L15) |
 | [`src/chem_link.cpp`](../src/chem_link.cpp) | 从原机理表导入顺序记录，验证元素、反应级数和反向参数。 | [`LinkGas::read_link`](../src/chem_link.cpp#L125) |
 | [`src/chem_link_rates.cpp`](../src/chem_link_rates.cpp) | 求比摩尔数源项，按试算浓度修正第三体及压力相关反应。 | [`LinkGas::rates`](../src/chem_link_rates.cpp#L52) |

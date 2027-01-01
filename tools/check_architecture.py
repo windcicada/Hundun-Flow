@@ -266,6 +266,8 @@ def include_checks(file, text, files, error, code):
                 "cantera/base/Solution.h", "cantera/thermo/ThermoPhase.h",
                 "cantera/thermo/Species.h", "cantera/thermo/SpeciesThermoInterpType.h"}:
             continue  # Phase discovery and source cp at ideal-gas polynomial joins.
+        if file == "src/chem_rate_plan_detail.hpp" and header == "cantera/kinetics/StoichManager.h":
+            continue  # Use the installed kinetic library's own stoichiometric accumulators.
         if file == "src/chem_volume.cpp" and header in {
                 "cantera/numerics/FuncEval.h", "cantera/numerics/Integrator.h"}:
             continue  # Stiff integrator supplied with Cantera.
