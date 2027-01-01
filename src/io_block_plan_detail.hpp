@@ -23,6 +23,7 @@ struct BlockPlan {
   bool nested{};
   bool local_opening_step{};
   bool passive_opening_step{};
+  bool acoustic_wall{};
   PressureTolerances tolerances{};
   bool striped{};
   std::optional<BlockProfile> profile;

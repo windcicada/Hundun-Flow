@@ -27,6 +27,7 @@ void blocks(std::ostream& out,const Setup& s) {
   if(s.blocks->nested) out<<R"(,"pressure_coupling":"nested")";
   if(s.blocks->passive_opening_step) out<<R"(,"local_opening_step":"passive")";
   else if(s.blocks->local_opening_step) out<<R"(,"local_opening_step":true)";
+  if(s.blocks->acoustic_wall) out<<R"(,"wall_trace":"acoustic")";
   if(s.blocks->frequency_hz>0.)
     out<<R"(,"resolve_frequency_hz":)"<<s.blocks->frequency_hz;
   out<<R"(,"blocks":{"decomp":)"<<quote(files.decomp.generic_string())

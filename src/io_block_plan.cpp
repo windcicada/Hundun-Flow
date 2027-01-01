@@ -322,7 +322,7 @@ bool read_physical(const GasCase& c,PhysicalManifest& out) {
 
 bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","reconstruction","time_integrator","pressure_flux",
-                       "pressure_coupling","pressure_tolerances","local_opening_step","resolve_frequency_hz",
+                       "pressure_coupling","pressure_tolerances","local_opening_step","wall_trace","resolve_frequency_hz",
                        "transport","turbulence",
                        "chemistry","blocks","initial","boundaries","spray","pdf","sampling"}) ||
      !yyjson_obj_get(root,"chemistry") || c.phase.empty() ||
@@ -352,6 +352,11 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
        (passive && yyjson_obj_get(root,"spray"))) return false;
     plan->local_opening_step=passive || yyjson_get_bool(value);
     plan->passive_opening_step=passive;
+  }
+  if(yyjson_obj_get(root,"wall_trace")) {
+    if(c.control.scheme!=GasScheme::pressure_correction || plan->time!=PressureTime::imex ||
+       plan->hybrid || string_value(root,"wall_trace")!="acoustic") return false;
+    plan->acoustic_wall=true;
   }
   if(yyjson_obj_get(root,"pressure_coupling")) {
     if(string_value(root,"pressure_coupling")!="nested" || !staged(plan->time) ||

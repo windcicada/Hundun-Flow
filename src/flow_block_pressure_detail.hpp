@@ -2,6 +2,7 @@
 #pragma once
 
 #include "flow_block_flux_detail.hpp"
+#include "flow_block_wall_detail.hpp"
 #include "flow_block_defect_detail.hpp"
 #include "flow_inlet_schur_detail.hpp"
 
@@ -22,6 +23,7 @@ struct OpeningAudit;
 struct BlockProjection {
   metric::BlockLinear matrix;
   metric::PressureSlopes slopes;
+  metric::WallTraces walls;
   metric::GradientAxes axes;
   std::vector<metric::BlockRow> rows;
   std::vector<double> p,rhs,increment,y,stage;

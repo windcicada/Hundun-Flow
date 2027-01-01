@@ -195,6 +195,12 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
       s.blocks->local_opening_step=passive || yyjson_get_bool(value);
       s.blocks->passive_opening_step=passive;
     }
+    if(yyjson_obj_get(choice,"wall_trace")) {
+      check(s.block_pressure() && time==PressureTime::imex && !hybrid &&
+            string_value(choice,"wall_trace")=="acoustic",
+            "pressure.wall_trace requires acoustic on fixed IMEX pressure blocks without hybrid flux");
+      s.blocks->acoustic_wall=true;
+    }
     const bool nested=yyjson_obj_get(choice,"coupling")!=nullptr;
     if(nested)
       check(text(choice,"coupling")=="nested" && (frequency>0. || time==PressureTime::imex) && !hybrid &&

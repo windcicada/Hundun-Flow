@@ -72,6 +72,7 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
   if(!run.rank && c.blocks && c.blocks->time==PressureTime::imex) {
     if(c.blocks->passive_opening_step) std::fprintf(stdout,"GAS local_opening_step=passive\n");
     else if(c.blocks->local_opening_step) std::fprintf(stdout,"GAS local_opening_step=true\n");
+    if(c.blocks->acoustic_wall) std::fprintf(stdout,"GAS wall_trace=acoustic\n");
     const auto& t=c.blocks->tolerances;
     std::fprintf(stdout,"GAS pressure_tolerances nonlinear=%.17g linear_relative=%.17g "
                         "linear_absolute_kg_s=%.17g linear_policy=%s history=stage_local\n",

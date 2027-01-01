@@ -344,6 +344,8 @@ void gas_models(Value root,Setup& s) {
   auto* p=s.blocks?nullptr:yyjson_obj_get(root,"pressure");
   require(!p || !yyjson_obj_get(p,"local_opening_step"),
           "pressure.local_opening_step requires fixed IMEX pressure blocks");
+  require(!p || !yyjson_obj_get(p,"wall_trace"),
+          "pressure.wall_trace requires fixed IMEX pressure blocks");
   require(!p || !pressure_io::specified(p),
           "pressure tolerances require the pressure solver on fixed blocks with time_integrator=imex");
   if(!s.blocks && yyjson_obj_get(root,"amr") && p && yyjson_obj_get(p,"time_integrator")) {

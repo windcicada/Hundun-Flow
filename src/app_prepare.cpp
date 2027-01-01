@@ -99,6 +99,7 @@ void write_common(const Setup& s,const Path& staging) {
     }
     if(s.blocks->passive_opening_step) meta<<R"(,"local_opening_step":"passive")";
     else if(s.blocks->local_opening_step) meta<<R"(,"local_opening_step":true)";
+    if(s.blocks->acoustic_wall) meta<<R"(,"wall_trace":"acoustic")";
     if(s.blocks->frequency_hz>0.)
       meta<<R"(,"resolve_frequency_hz":)"<<s.blocks->frequency_hz;
     meta<<'}';

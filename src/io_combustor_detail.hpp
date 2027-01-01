@@ -204,6 +204,7 @@ struct BlockInput {
   bool nested{};
   bool local_opening_step{};
   bool passive_opening_step{};
+  bool acoustic_wall{};
   PressureTolerances tolerances{};
   double frequency_hz{};
   std::optional<BlockSeed> seed;

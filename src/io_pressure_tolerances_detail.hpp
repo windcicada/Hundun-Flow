@@ -19,7 +19,7 @@ inline bool specified(yyjson_val* obj) noexcept {
 
 inline bool engineering_keys(yyjson_val* obj) {
   return case_input::only_keys(obj,{"time_integrator","resolve_frequency_hz","flux","coupling",
-                                    "local_opening_step",nonlinear,relative,absolute,policy});
+                                    "local_opening_step","wall_trace",nonlinear,relative,absolute,policy});
 }
 
 inline bool native_keys(yyjson_val* obj) {

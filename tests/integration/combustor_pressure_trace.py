@@ -96,6 +96,7 @@ def verify(plan, trace):
     observation = start = None
     steps = eligible = 0
     configured = completed = False
+    wall_trace = None
     trial = stage = None
     pending = seeded = False
     begin = replay = None
@@ -105,6 +106,10 @@ def verify(plan, trace):
     calls = iterations = tightened = accepted = 0
     keys = ("eos", "velocity", "state")
     for line in trace:
+        if line.startswith("GAS wall_trace="):
+            assert wall_trace is None and line.strip() == "GAS wall_trace=acoustic"
+            wall_trace = "acoustic"
+            continue
         if replay and line.startswith(("GAS pressure_", "GAS imex_retry ")):
             if replay == "cell":
                 assert line.strip() == "GAS pressure_replay=cell"
@@ -217,6 +222,7 @@ def verify(plan, trace):
             previous = recent = 0.
     assert not pending and not replay
     assert configured and completed and accepted >= 2
+    assert wall_trace == deck.get("wall_trace")
     report = dict(policy=policy, solves=calls, iterations=iterations, tightened=tightened,
                   accepted_stages=accepted, ratios=ratios, tails=tails, rebuilds=rebuilds)
     if opening:

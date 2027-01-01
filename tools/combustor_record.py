@@ -77,6 +77,12 @@ def check_blocks(case, meta):
         saved = pressure.get("local_opening_step", False)
         if not (isinstance(local, bool) and saved is local or local == saved == "passive"):
             raise ValueError("block local_opening_step mismatch")
+    if "wall_trace" in deck or "wall_trace" in pressure:
+        if (deck["solver"] != "pressure" or deck.get("time_integrator") != "imex"
+                or "pressure_flux" in deck or "flux" in pressure):
+            raise ValueError("wall_trace requires non-hybrid IMEX pressure blocks")
+        if deck.get("wall_trace") != "acoustic" or pressure.get("wall_trace") != "acoustic":
+            raise ValueError("block wall_trace mismatch")
     if not isinstance(native, dict) or set(native) - controls.keys():
         raise ValueError("invalid block pressure tolerances")
     if ("pressure_tolerances" in deck or any(k in pressure for k in controls)) and (
@@ -157,6 +163,8 @@ def check_inputs(case, meta, folders):
     if "fluid" in meta:
         known["fluid.d"] = meta["fluid"]["sha256"]
     blocks = meta["grid"].get("type") == "grid_vv"
+    if not blocks and "wall_trace" in (meta.get("pressure") or {}):
+        raise ValueError("wall_trace requires fixed blocks")
     if "initial_field" in meta and not blocks:
         known["initial.gas"] = digest(case / "initial.gas")
         if known["initial.gas"] != meta["initial_field"]["sha256"]:
@@ -177,6 +185,9 @@ def check_inputs(case, meta, folders):
     if not enthalpy_state(meta):
         native = json.loads((case / "supersonic.json").read_text())
         if not blocks:
+            if "wall_trace" in native:
+                raise ValueError("wall_trace requires fixed blocks")
+
             def responses(source):
                 return {side: face["response"] for side, face in source.get("boundaries", {}).items()
                         if isinstance(face, dict) and "response" in face}
