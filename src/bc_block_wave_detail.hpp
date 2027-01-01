@@ -4,6 +4,8 @@
 #include "bc_characteristic_detail.hpp"
 #include "mesh_metric_detail.hpp"
 
+#include <limits>
+
 namespace hundun::detail::metric {
 
 // All quantities refer to one outward unit-area trace. The caller
@@ -103,15 +105,22 @@ inline bool acoustic_trace(const ThermodynamicsPlan& gas,Real3 n,const GasFace& 
   const double zi=inner.density*inner.sound_speed, ze=outer.density*outer.sound_speed;
   const double guess=(ui-ue+inner.pressure_pa/zi+outer.pressure_pa/ze)/(1./zi+1./ze);
   point::Isentrope<ThermodynamicsPlan> inside{gas,inner},outside{gas,outer};
-  double p=guess;
+  double p=guess, log_tolerance=2.e-12;
   for(int pass=0;pass<12;++pass) {
-    if(!inside.datum(p) || !outside.datum(p)) return false;
+    if(!inside.datum(p,log_tolerance) || !outside.datum(p,log_tolerance)) return false;
     const double left=ui-inside.wave,right=ue+outside.wave;
     const double residual=left-right;
     // dW/dp = 1/(rho*c) in either gas, also for temperature-dependent cp.
     const double il=inside.r*inside.temperature/(inside.sound*p);
     const double ir=outside.r*outside.temperature/(outside.sound*p);
-    if(std::abs(residual)>2.e-12*std::min(inside.sound,outside.sound)) {
+    const double tolerance=2.e-12*std::min(inside.sound,outside.sound);
+    if(std::abs(residual)>tolerance) {
+      // Near the root, two individually admissible isentropes can make
+      // the velocity mismatch alternate in sign. dW/d(log p) = p/(rho*c).
+      // Budget a quarter of the velocity tolerance for both inner solves.
+      const double scale=p*(il+ir);
+      if(std::abs(residual)<=2.*scale*log_tolerance)
+        log_tolerance=std::max(16.*std::numeric_limits<double>::epsilon(),.25*tolerance/scale);
       p+=residual/(il+ir);
       continue;
     }

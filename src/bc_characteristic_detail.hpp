@@ -43,14 +43,14 @@ struct Isentrope {
   }
   // Integrate to a pressure datum on the interior isentrope. No sonic
   // constraint on this auxiliary state. d log(p)/d log(T) = cp/R.
-  HUNDUN_POINT bool datum(double p) noexcept {
+  HUNDUN_POINT bool datum(double p,double log_tolerance=2.e-12) noexcept {
     if(!(p>0.)) return false;
     double lo=plan.minimum_temperature(),hi=plan.maximum_temperature();
     double t=origin.temperature_k;
     for(int iter=0;iter<50;++iter) {
       if(!at(t)) return false;
       const double f=::log(pressure/p);
-      if(::fabs(f)<2.e-12) return finite_value(wave);
+      if(::fabs(f)<log_tolerance) return finite_value(wave);
       if(f>0.) hi=t;
       else lo=t;
       t*=::exp(-f*(gamma-1.)/gamma);
