@@ -57,13 +57,15 @@ void BlockSamples::integrate(double weight) {
 
 // Advect the deviations once with the integrated, accepted carrier flows.
 // The sample donor is first order, even with second-order carrier traces.
-Status BlockSamples::transport(GasRun& a,double dt) {
+Status BlockSamples::transport(GasRun& a,double dt,bool transport_eddy) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   auto& tr=*a.input.grid.transport;
   const auto count=s.wet.size();
   const bool les=tr.les();
-  if(!s.slopes.mixing(a.comm,s,tr,s.stage.cells.data())) return reject;
+  // The IMEX endpoint and mixing() use the same m/rho and Vreman stencil.
+  // The PDF still exchanges its own gradients and eddy values below.
+  if(!transport_eddy && !s.slopes.mixing(a.comm,s,tr,s.stage.cells.data())) return reject;
   for(std::size_t i=0;i<count;++i) {
     const double rho=a.states[i].density;
     for(int k=0;k<stride;++k) specific[i*stride+k]=trial[i*stride+k]/rho;

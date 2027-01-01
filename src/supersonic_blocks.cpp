@@ -215,7 +215,8 @@ namespace {
 // Probe actual compact normal speeds without accumulating flux, material
 // history or a pressure impulse. The end states do not in general equal a
 // DIRK level. Evaluate one trace per shared face even on a skew interface.
-Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local,OpeningStep* next) {
+Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local,OpeningStep* next,
+                  bool* transport_eddy) {
   std::uint64_t tails{};
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
@@ -224,7 +225,10 @@ Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local,OpeningStep* nex
   const auto& gas=a.input.gas.thermo();
   const auto& zones=a.input.blocks->zones;
   const auto* tr=a.input.grid.transport;
-  if(!reconstruct_blocks(a,tr && tr->les())) return kInvalid;
+  const bool les=tr && tr->les();
+  if(!reconstruct_blocks(a,les)) return kInvalid;
+  // Only this endpoint has just prepared the recovered carrier's gradients.
+  if(transport_eddy) *transport_eddy=les && tr->turbulence.kind==TurbulenceKind::vreman;
   for(int p:s.wet) {
     v.p[p]=s.face[p].pressure_pa;
     v.velocity[p]={s.face[p].velocity,s.face[p].velocity};
@@ -302,7 +306,8 @@ Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local,OpeningStep* nex
 
 // Preserve the cell estimate in every method. IMEX additionally checks
 // compact speeds at the initial, transported and post-source endpoints.
-Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local,BlockEndpoint* next=nullptr) {
+Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local,
+                    BlockEndpoint* next=nullptr,bool* transport_eddy=nullptr) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto* tr=a.input.grid.transport;
@@ -310,7 +315,7 @@ Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local,BlockEndpo
   if(probe) {
     if(next && (!local || !local->audit || s.projection->opening_band.empty() ||
                 s.projection->opening_band.size()!=next->opening.opening.size())) next=nullptr;
-    const auto status=imex_faces(a,estimate,local,next?&next->opening:nullptr);
+    const auto status=imex_faces(a,estimate,local,next?&next->opening:nullptr,transport_eddy);
     if(!status) return status;
     if(local && !local->opening.empty()) local->exchange(a.comm,b,s.mesh.join,s.projection->work);
   } else if(tr && tr->les() && !reconstruct_blocks(a)) return kInvalid;
@@ -376,7 +381,8 @@ Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local,BlockEndpo
   return output_collective_status(a.comm,ok);
 }
 
-Status check_rate(GasRun& a,double dt,const char* phase,BlockEndpoint* next=nullptr) {
+Status check_rate(GasRun& a,double dt,const char* phase,BlockEndpoint* next=nullptr,
+                  bool* transport_eddy=nullptr) {
   auto& s=*a.blocks;
   auto& r=a.step;
   const auto window=a.input.pressure_window();
@@ -384,7 +390,7 @@ Status check_rate(GasRun& a,double dt,const char* phase,BlockEndpoint* next=null
   const bool enlarged=s.projection && !s.projection->opening_band.empty();
   OpeningStep review;
   if(enlarged) review.audit=s.projection->passive;
-  const auto status=initial_rate(a,end,enlarged?&review:nullptr,next);
+  const auto status=initial_rate(a,end,enlarged?&review:nullptr,next,transport_eddy);
   if(!status) {
     if(window.imex && a.trace && !a.rank)
       std::fprintf(stdout,"GAS imex_check phase=%s guard=invalid accepted=0\n",phase);
@@ -623,6 +629,7 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate,BlockEndpoint* nex
     if(!status) return status;
   }
   const auto* current=base;
+  bool transport_eddy=false;
   if(s.projection) {
     if(!reconstruct_blocks(a)) return kReject;
     auto status=project_blocks(a,base,dt);
@@ -631,7 +638,10 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate,BlockEndpoint* nex
     status=restore_blocks(a,current);
     if(!status) return status;
     if(window.imex) {
-      status=check_rate(a,dt,"transport");
+      // A failed endpoint returns before transport. Never carry this
+      // evidence to another attempt, replay or source-modified state.
+      const bool reuse=s.pdf && !r.halvings && !s.projection->replaying;
+      status=check_rate(a,dt,"transport",nullptr,reuse?&transport_eddy:nullptr);
       if(!status) return status;
     }
   } else for(unsigned stage=0;stage<3;++stage) {
@@ -647,7 +657,7 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate,BlockEndpoint* nex
   // Both projection and RK finish in stage with the same restored cell gas.
   // The second reaction is still allowed to reject the entire transaction.
   if(s.pdf) {
-    const auto status=s.pdf->transport(a,dt);
+    const auto status=s.pdf->transport(a,dt,transport_eddy);
     if(!status) return status;
   }
   GasSourceTrial source(c.grid.source);
