@@ -92,7 +92,7 @@ public:
     }
   }
 
-  void production(double* out) {
+  void production(double* out,const std::vector<double>* current_gibbs) {
     data.update(phase,kinetics);
     // In a native IdealGasPhase the physical and activity concentrations coincide.
     const double* c=data.concentrations.data();
@@ -100,7 +100,15 @@ public:
     // The bound reversible channels have exactly zero mole change.
     const double t=phase.temperature(),rho=phase.density();
     if(t!=previous_t || rho!=previous_rho) {
-      phase.getStandardChemPotentials(potential.data());
+      if(current_gibbs) {
+        // Preserve IdealGasPhase::getGibbs_ref followed by the pressure
+        // shift for every species, even for a zero net change in moles.
+        const double scale=phase.RT();
+        for(std::size_t k=0;k<potential.size();++k)
+          potential[k]=(*current_gibbs)[k]*scale;
+        const double shift=std::log(phase.pressure()/phase.refPressure())*scale;
+        for(auto& value:potential) value+=shift;
+      } else phase.getStandardChemPotentials(potential.data());
       // Only reversible entries are read. Use the original product-first
       // sum (including grouped pair operations), never a net stoichiometry.
       for(const auto i:reverse) delta[i]=0.;
