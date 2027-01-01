@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_pressure_detail.hpp"
+#include "flow_block_guard_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
 #include "pdf_blocks_detail.hpp"
 #include "io_output_detail.hpp"
@@ -41,7 +42,9 @@ Status allocate_projection(GasRun& a) {
         q.reduced.resize(q.p.size());
         q.inlet.bind(a);
         q.second.resize(q.first.size());
-        for(auto& v:q.slow) v.resize(q.first.size());
+        // A non-null excess marks a complete residual, including on dry
+        // ranks. All ranks must use the same face width and veto decisions.
+        for(auto& v:q.slow) v.resize(std::max<std::size_t>(1,q.first.size()));
         q.implicit.resize(ns+5);
       }
       if(a.input.blocks->nested) q.deferred.resize(q.first.size());
@@ -75,6 +78,9 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
   const bool pair_rhs=split && dt>0. && !replaying && s.projected.guard==0.;
   if(excess) std::fill_n(excess,s.rates.size(),0.);
   const bool budget=excess && level_id==1 && s.work.convection.width && !y.empty();
+  // Only a complete IMEX residual has the actual reconstructed fluxes.
+  const bool enlarged=excess && !opening_band.empty();
+  OpeningStep check;
   if(budget) std::fill(second.begin(),second.end(),0.);
   guard=0.;
   if(refresh) std::fill(deferred.begin(),deferred.end(),0.);
@@ -193,6 +199,12 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
     if(interior) {
       if(!model.interior(f,n,size,out,excess?&delta:nullptr)) return false;
       if(split) guard=std::max(guard,out.guard);
+      if(enlarged) {
+        const double ul=metric::dot(velocity[f.p].mid,n),ur=metric::dot(velocity[f.q].mid,n);
+        const double cl=left.sound_speed,cr=s.face[f.q].sound_speed;
+        if(out.guard!=0. || imex::speed(ul,cl)!=0. || imex::speed(ur,cr)!=0. ||
+           ul-ur>=.5*std::min(cl,cr)) check.peak[OpeningStep::bulk]=1.;
+      }
       if(excess) {
         r[extra]=delta.mass;
         r[extra+1]=delta.momentum.x;
@@ -235,8 +247,16 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
       } else if(!model.exterior(f,n,size,out)) return false;
       if(split) {
         const auto port=z>=0?s.ports.condition(zones,f.p,f.side):GasPort{};
-        guard=std::max(guard,imex::boundary(left,n,z>=0?&port:nullptr,p[f.p],
-                                             out.pressure,out.normal_velocity));
+        const auto edge=imex::boundary(left,n,z>=0?&port:nullptr,p[f.p],
+                                       out.pressure,out.normal_velocity);
+        guard=std::max(guard,edge);
+        if(enlarged) {
+          const auto mid=velocity[f.p].mid;
+          if(z<0 && imex::speed(metric::dot(mid,n),left.sound_speed)!=0.)
+            check.peak[OpeningStep::wall]=1.;
+          check.face(f.p,n,left,z>=0?&port:nullptr,z>=0?zones[z].response:OutletResponse::native,
+                     out,edge,a.input.gas.thermo(),p[f.p],mid);
+        }
       }
       if(tr && !inner && z<0 && !s.slopes.wall(s,*tr,f,n,transport,diffusion)) return false;
     }
@@ -320,6 +340,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
     if(observe) advective[i].add(side,r[w+7]);
   };
   if(!metric::sweep(a.comm,b,join,int(width),work,flux,add)) return false;
+  opening_veto=enlarged && OpeningStep::veto(check.peak);
   if(split && dt>0.) inlet.begin(a,model,dt);
   step.shared_faces=shared;
   return true;
@@ -342,6 +363,11 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   const bool pair_rhs=split && h>0. && !replaying && s.projected.guard==0.;
   double peak[11]{};
   peak[9]=guard;
+  // Slot 8 is a rebuild flag only on a deferred inner trial. On a
+  // complete enlarged trial it carries the ring CFL or an independent
+  // veto, reduced on all ranks by the same existing maximum.
+  const bool enlarged=excess && !rebuild && !opening_band.empty();
+  if(enlarged && opening_veto) peak[8]=imex::invalid;
   int at[3]{-1,-1,-1};
   const bool locate=coupled && a.trace;
   step.diffusion={};
@@ -352,6 +378,22 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
     if(split) peak[9]=std::max(peak[9],imex::change(s.step_pressure[i],start.pressure_pa));
     const double wave=s.signals[i].rate(a.volumes[i]);
     const double diffusion=s.signals[i].diffusion*inv;
+    if(enlarged) {
+      if(imex::change(s.step_pressure[i],start.pressure_pa)!=0. ||
+         imex::change(s.step_pressure[i],p[j])!=0.) peak[8]=imex::invalid;
+      if(opening_band[j]) {
+        // As in initial_rate, retain the cell estimate as well as the
+        // actual face rate, taking opposite-side maxima before summing.
+        auto signal=s.signals[i];
+        for(int side=0;side<6;++side) {
+          metric::Face f;
+          if(!b.face(j,side,f)) {peak[8]=imex::invalid; break;}
+          signal.add(side,std::abs(metric::dot(f.area,start.velocity))+start.sound_speed*length(f.area));
+        }
+        const double local=dt*(signal.rate(a.volumes[i])+diffusion);
+        peak[8]=std::isfinite(local)?std::max(peak[8],local):imex::invalid;
+      }
+    }
     if(wave+diffusion>d.wave_rate+d.diffusion_rate) {
       d.wave_rate=wave;
       d.diffusion_rate=diffusion;
@@ -410,7 +452,9 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
       break;
     }
     if(split) {
-      peak[9]=std::max(peak[9],imex::change(s.step_pressure[i],q.primitive.pressure_pa));
+      const auto jump=imex::change(s.step_pressure[i],q.primitive.pressure_pa);
+      peak[9]=std::max(peak[9],jump);
+      if(enlarged && jump!=0.) peak[8]=imex::invalid;
       // Keep the actual recovered trial, before the inlet Schur row or
       // the linear solve. Neither the pressure unknown nor its halo is scratch.
       stage[i]=q.primitive.pressure_pa;
@@ -519,6 +563,17 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   step.conserved_error=peak[7];
   step.continuity_kg_s=peak[3];
   step.peak_cfl=std::max(step.peak_cfl,peak[2]);
+  if(enlarged && !(peak[8]<=a.input.control.cfl)) {
+    // A lower-order replay cannot waive a band or a strong-wave veto.
+    failed=false;
+    if(a.trace && !a.rank) {
+      if(std::isfinite(peak[8]))
+        std::fprintf(stdout,"GAS opening_retry phase=stage level=%u cause=ring ring_cfl=%.17g\n",
+                     index,peak[8]);
+      else std::fprintf(stdout,"GAS opening_retry phase=stage level=%u cause=guard\n",index);
+    }
+    return reject;
+  }
   if(split && h>0. && (!rebuild || !*rebuild) && std::isfinite(peak[0]))
     columns=inlet.prepare(a,h,rows,rhs);
   if(resolved) {

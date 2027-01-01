@@ -11,12 +11,36 @@
 
 namespace hundun::detail {
 
-// Step-start proposal only. Preserve the original guard for all later
-// evaluations. Its collective maximum alone can hide a second veto.
+// The original guard is always retained. Its collective maximum alone
+// can hide an independent veto at an opening or an interior face.
 struct OpeningStep {
-  enum Index { ring, trigger, bulk, trace, wall, unsupported, strong, jump, count };
+  enum Index { ring, trigger, bulk, trace, wall, unsupported, strong, jump, supply, count };
+  enum Mark : unsigned char { port_cell=1, supply_cell, neighbour };
   double peak[count]{};
   std::vector<unsigned char> opening;
+
+  static bool veto(const double* x) noexcept {
+    return x[bulk] || x[trace] || x[wall] || x[unsupported] || x[strong] || x[jump];
+  }
+
+  // The positive-root solver has already checked normal choking. This
+  // boundary has zero mass derivative; p_ref/rho_ref fixes R*T, not a
+  // pressure target. Check the actual face and both incident velocities.
+  static bool normal_supply(Real3 n,const GasFace& q,const GasPort& port,
+                            const metric::ProjectionFlux& out,Real3 mid) noexcept {
+    const auto tilt=metric::cross(port.direction,n);
+    const double mu=-imex::normal(port.direction,n),un=out.normal_velocity;
+    const double ci=q.sound_speed,cb=port.reference.sound_speed,c=std::min(ci,cb);
+    if(!(mu>0. && metric::dot(tilt,tilt)<=1.e-20 && un<0. && c>0. &&
+         out.gas.mass<0. && out.gas.mass==-port.mass_flux_kg_m2_s)) return false;
+    const double ui=std::max(imex::normal(q.velocity,n),imex::normal(mid,n));
+    const double speed=(-un/mu)*std::sqrt(metric::dot(port.direction,port.direction));
+    return ui<=std::sqrt(std::numeric_limits<double>::epsilon())*c && ui-un<.5*c &&
+           imex::speed(std::sqrt(metric::dot(q.velocity,q.velocity)),ci)==0. &&
+           imex::speed(std::sqrt(metric::dot(mid,mid)),ci)==0. &&
+           imex::speed(un,c)==0. && imex::speed(speed,cb)==0. &&
+           imex::change(q.pressure_pa,out.pressure)==0.;
+  }
 
   static bool subsonic(const ThermodynamicsPlan& gas,Real3 n,const GasFace& cell,
                        const GasPort& port,const metric::ProjectionFlux& out) noexcept {
@@ -52,18 +76,43 @@ struct OpeningStep {
   }
 
   void face(int p,Real3 n,const GasFace& cell,const GasPort* port,OutletResponse response,
-            const metric::ProjectionFlux& out,double guard,const ThermodynamicsPlan& gas) {
+            const metric::ProjectionFlux& out,double guard,const ThermodynamicsPlan& gas,
+            double pi,Real3 mid) {
     if(!port) {
       if(guard!=0.) peak[wall]=1.;
       return;
     }
-    opening[p]=1;
+    const bool fixed=port->kind==GasPortKind::mass_flux_inlet;
+    if(!opening.empty()) {
+      if(opening[p]==supply_cell || (fixed && opening[p])) peak[unsupported]=1.;
+      opening[p]=fixed?supply_cell:port_cell;
+    }
+    if(fixed) {
+      // A supply may accompany a qualified opening but never trigger
+      // expansion on its own. A reversed incident cell remains a veto.
+      peak[supply]=1.;
+      if(response!=OutletResponse::native || guard!=0. || !normal_supply(n,cell,*port,out,mid))
+        peak[unsupported]=1.;
+      return;
+    }
     const bool wave=port->kind==GasPortKind::characteristic;
     const bool native=port->kind==GasPortKind::pressure_outlet && response==OutletResponse::native;
     if(!wave && !native) peak[unsupported]=1.;
     else if((wave?guard!=imex::unclassified:(guard!=0. && guard!=imex::reversal)) ||
             !subsonic(gas,n,cell,*port,out)) peak[strong]=1.;
     else if(guard!=0.) peak[trigger]=1.;
+    // A coupled stage can carry a lifted velocity and a pressure iterate
+    // distinct from the current EOS donor. Check both before accepting it.
+    if(opening.empty() && (wave || native) &&
+       (pi!=cell.pressure_pa || mid.x!=cell.velocity.x || mid.y!=cell.velocity.y ||
+        mid.z!=cell.velocity.z)) {
+      auto incident=cell;
+      incident.velocity=mid;
+      incident.density*=pi/cell.pressure_pa;
+      incident.pressure_pa=pi;
+      if(imex::change(cell.pressure_pa,pi)!=0. || !subsonic(gas,n,incident,*port,out))
+        peak[strong]=1.;
+    }
   }
 
   // Exchange only wet owners' opening marks. Never propagate a neighbour
@@ -80,9 +129,10 @@ struct OpeningStep {
       int side=0;
       for(;side<6;++side) {
         const int q=p+b.step(side);
-        if(b.wet[q] && opening[q]) break;
+        if(b.wet[q] && opening[q] && opening[q]!=neighbour) break;
       }
       if(side==6) return;
+      opening[p]=neighbour; // never propagate a second ring during this sweep
     }
     peak[ring]=std::max(peak[ring],full);
   }
@@ -91,12 +141,14 @@ struct OpeningStep {
   static double bound(const double* x,const BlockRates& rate,double cfl,double original,
                       bool resting,bool report) {
     const bool eligible=rate.guard!=0. && !resting && x[trigger] && x[ring]>0. &&
-                        x[ring]<=rate.full && !x[bulk] && !x[trace] && !x[wall] &&
-                        !x[unsupported] && !x[strong] && !x[jump];
+                        x[ring]<=rate.full && !veto(x);
     double limit=original;
     if(eligible) {
       limit=std::min(cfl/x[ring],1./rate.full);
       if(limit*rate.full>1.) limit=std::nextafter(limit,0.);
+      // Round the enlarged proposal inward at the ring threshold. The
+      // actual full residuals still have to meet the unchanged limit.
+      if(x[supply] && limit>original) limit=std::max(original,std::nextafter(limit,0.));
     }
     if(report)
       std::fprintf(stdout,"GAS opening_step eligible=%d full_hz=%.17g ring_hz=%.17g transport_hz=%.17g "

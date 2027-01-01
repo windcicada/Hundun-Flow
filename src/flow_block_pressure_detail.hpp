@@ -27,6 +27,10 @@ struct BlockProjection {
   std::vector<metric::Predictor> velocity;
   metric::Workspace work;
   std::vector<metric::Signal> advective;
+  // Owned by the projection only during an enlarged step with fixed
+  // supply. Empty on every ordinary attempt, including smaller retries.
+  std::vector<unsigned char> opening_band;
+  bool opening_veto{};
 
   explicit BlockProjection(MPI_Comm comm,const BlockRun& s,std::size_t ns,bool observe,bool midpoint)
     :matrix(comm,s.mesh.grid,s.mesh.join,s.wet),axes(s.mesh.grid),

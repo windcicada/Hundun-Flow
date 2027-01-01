@@ -238,7 +238,8 @@ Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local) {
       const auto edge=imex::boundary(l,n,z>=0?&port:nullptr,v.p[f.p],out.pressure,un);
       rate.guard=std::max(rate.guard,edge);
       if(local) local->face(f.p,n,l,z>=0?&port:nullptr,
-                            z>=0?zones[z].response:OutletResponse::native,out,edge,gas);
+                            z>=0?zones[z].response:OutletResponse::native,out,edge,gas,
+                            l.pressure_pa,l.velocity);
     }
     result[0]=size*wave;
     result[1]=size*std::abs(un);
@@ -263,7 +264,7 @@ Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local=nullptr) {
   if(probe) {
     const auto status=imex_faces(a,estimate,local);
     if(!status) return status;
-    if(local) local->exchange(a.comm,b,s.mesh.join,s.projection->work);
+    if(local && !local->opening.empty()) local->exchange(a.comm,b,s.mesh.join,s.projection->work);
   } else if(tr && tr->les() && !reconstruct_blocks(a)) return kInvalid;
   Status ok;
   for(std::size_t i=0;i<s.wet.size();++i) {
@@ -293,7 +294,11 @@ Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local=nullptr) {
       break;
     }
     estimate.observe(full,transport,diffusion);
-    if(local) local->observe(b,p,full+diffusion);
+    if(local) {
+      if(!local->opening.empty()) local->observe(b,p,full+diffusion);
+      else if(s.projection->opening_band[p])
+        local->peak[OpeningStep::ring]=std::max(local->peak[OpeningStep::ring],full+diffusion);
+    }
   }
   return output_collective_status(a.comm,ok);
 }
@@ -303,14 +308,17 @@ Status check_rate(GasRun& a,double dt,const char* phase) {
   auto& r=a.step;
   const auto window=a.input.pressure_window();
   BlockRates end;
-  const auto status=initial_rate(a,end);
+  const bool enlarged=s.projection && !s.projection->opening_band.empty();
+  OpeningStep review;
+  const auto status=initial_rate(a,end,enlarged?&review:nullptr);
   if(!status) {
     if(window.imex && a.trace && !a.rank)
       std::fprintf(stdout,"GAS imex_check phase=%s guard=invalid accepted=0\n",phase);
     return status.code==StatusCode::mpi_failure?status:kReject;
   }
-  double peaks[]{end.full,end.transport,end.wave,end.diffusion,end.guard};
-  if(MPI_Allreduce(MPI_IN_PLACE,peaks,window.imex?5:4,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
+  double peaks[]{end.full,end.transport,end.wave,end.diffusion,end.guard,
+                 review.peak[OpeningStep::ring],OpeningStep::veto(review.peak)?1.:0.};
+  if(MPI_Allreduce(MPI_IN_PLACE,peaks,enlarged?7:window.imex?5:4,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
     return kMpi;
   s.projected.wave=std::max(s.projected.wave,peaks[2]);
   s.projected.transport=std::max(s.projected.transport,peaks[1]);
@@ -320,6 +328,12 @@ Status check_rate(GasRun& a,double dt,const char* phase) {
   r.peak_cfl=std::max(r.peak_cfl,dt*peaks[0]);
   const bool wave=window.wave_ok(r.peak_cfl,s.projected.guard);
   const bool transport=PressureWindow::stable(dt,peaks[1]);
+  if(enlarged && (peaks[6] || !(dt*peaks[5]<=a.input.control.cfl))) {
+    if(a.trace && !a.rank)
+      std::fprintf(stdout,"GAS opening_retry phase=%s veto=%.0f ring_cfl=%.17g\n",
+                   phase,peaks[6],dt*peaks[5]);
+    return kReject;
+  }
   if(window.imex && a.trace && !a.rank)
     std::fprintf(stdout,"GAS imex_check phase=%s guard=%s cumulative=%s "
                  "wave_ok=%d transport_ok=%d full_cfl=%.17g transport_cfl=%.17g peak_cfl=%.17g\n",
@@ -517,7 +531,8 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate) {
     base=s.split.cells.data();
   }
   if(c.grid.reaction || r.halvings) {
-    const bool check_jump=window.imex && !window.wave_ok(r.peak_cfl,imex::pressure);
+    const bool check_jump=window.imex && (!s.projection->opening_band.empty() ||
+                                         !window.wave_ok(r.peak_cfl,imex::pressure));
     const auto status=c.grid.reaction?restore_reaction(a,base,check_jump):restore_blocks(a,base);
     if(status.code==kReactionWave.code && status.detail==kReactionWave.detail) {
       s.projected.guard=std::max(s.projected.guard,imex::pressure);
@@ -729,7 +744,12 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   const bool resting=window.imex && ceiling==std::numeric_limits<double>::max() &&
       !window.frequency_hz && rate.transport<=std::sqrt(std::numeric_limits<double>::epsilon())*rate.full;
   if(resting) rate.guard=std::max(rate.guard,imex::unclassified);
-  double stage_limit=window.wave_step(control.cfl,rate.full,rate.guard);
+  const double original=window.wave_step(control.cfl,rate.full,rate.guard);
+  double stage_limit=original;
+  // There is no complete intervening check between spray transfer and
+  // the second reaction half. Do not extend the supply path to it.
+  if(local && peak[5+OpeningStep::supply] && a.input.grid.source && a.input.grid.reaction)
+    peak[5+OpeningStep::unsupported]=1.;
   if(local) stage_limit=OpeningStep::bound(peak+5,rate,control.cfl,stage_limit,resting,a.trace && !a.rank);
   double dt=window.step(std::min(ceiling,stage_limit),resolved?rate.transport:0.,control.cfl);
   const char* cause=dt==ceiling?"time":dt==window.interval()?"frequency":
@@ -740,7 +760,18 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
                  imex::reason(rate.guard),cause,dt,dt*rate.full,dt*rate.transport);
   for(unsigned pass=0;pass<=control.max_halvings && dt>0.;++pass,dt*=.5) {
     a.step.halvings=pass;
-    status=attempt(a,dt,rate);
+    if(local && peak[5+OpeningStep::supply] && dt>original) {
+      // This condition is global. Keep the exchanged mask through all
+      // replays and both chemistry halves, then return it before retry.
+      auto& band=a.blocks->projection->opening_band;
+      struct ReturnBand {
+        std::vector<unsigned char>& cells;
+        std::vector<unsigned char>& saved;
+        ~ReturnBand() { cells.swap(saved); }
+      } restore{band,opening.opening};
+      band.swap(opening.opening);
+      status=attempt(a,dt,rate);
+    } else status=attempt(a,dt,rate);
     if(window.imex && a.trace && !a.rank && status.code==StatusCode::rejected_step)
       std::fprintf(stdout,"GAS imex_retry pass=%u dt_s=%.17g guard=%s "
                    "peak_cfl=%.17g transport_cfl=%.17g\n",
