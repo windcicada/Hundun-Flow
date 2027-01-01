@@ -20,9 +20,50 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <new>
 
 namespace hundun::detail {
+// The last source check already evaluates the exact gas committed by
+// GasBuffer::commit. Keep only its spatial probe, not a stage, CFL,
+// cumulative veto, trial state or pointer into a temporary workspace.
+struct BlockEndpoint {
+  BlockRates rate;
+  OpeningStep opening;
+  OpeningAudit audit;
+  std::uint64_t step{};
+  double time{};
+  bool sampled{};
+};
+
 namespace {
+bool static_probe(const GasCase& c) noexcept {
+  const auto& b=*c.blocks;
+  if(!b.receiver || b.time!=PressureTime::imex || b.hybrid || !b.local_opening_step ||
+     !b.passive_opening_step || !c.grid.reaction || !c.block_pdf.fields || c.reaction.pasr() ||
+     c.grid.source || c.drops || c.thermal_moment) return false;
+  // Selection::condition is constant in time for these fixed panels.
+  return std::all_of(b.zones.begin(),b.zones.end(),[](const auto& z) {
+    return (z.port.kind==GasPortKind::mass_flux_inlet && z.response==OutletResponse::native) ||
+           (z.port.kind==GasPortKind::characteristic && z.response==OutletResponse::characteristic);
+  });
+}
+
+std::shared_ptr<BlockEndpoint> next_probe(const GasRun& a) noexcept {
+  // This allocation is optional and local. Even a single missing
+  // descriptor will force all ranks to repeat the ordinary start probe.
+  try {
+    auto next=std::make_shared<BlockEndpoint>();
+    const auto sites=a.blocks->face.size();
+    next->opening.opening.resize(sites);
+    next->audit.init(sites,a.input.gas);
+    next->opening.audit=&next->audit;
+    return next;
+  } catch(const std::bad_alloc&) {
+    return {};
+  }
+}
+
 constexpr Status kReject{StatusCode::rejected_step,881U};
 constexpr Status kReactionWave{StatusCode::rejected_step,888U};
 constexpr Status kInvalid{StatusCode::numerical_failure,881U};
@@ -174,7 +215,7 @@ namespace {
 // Probe actual compact normal speeds without accumulating flux, material
 // history or a pressure impulse. The end states do not in general equal a
 // DIRK level. Evaluate one trace per shared face even on a skew interface.
-Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local) {
+Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local,OpeningStep* next) {
   std::uint64_t tails{};
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
@@ -241,6 +282,10 @@ Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local) {
       if(local) local->face(f.p,n,l,z>=0?&port:nullptr,
                             z>=0?zones[z].response:OutletResponse::native,out,edge,gas,
                             l.pressure_pa,l.velocity,f.side);
+      // A quiet endpoint must start quiet, even if an earlier stage
+      // already established a direction. No writes to the active audit.
+      if(next && z>=0) next->face(f.p,n,l,&port,zones[z].response,out,edge,gas,
+                                  l.pressure_pa,l.velocity,f.side);
     }
     result[0]=size*wave;
     result[1]=size*std::abs(un);
@@ -257,16 +302,19 @@ Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local) {
 
 // Preserve the cell estimate in every method. IMEX additionally checks
 // compact speeds at the initial, transported and post-source endpoints.
-Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local) {
+Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local,BlockEndpoint* next=nullptr) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto* tr=a.input.grid.transport;
   const bool probe=a.input.pressure_window().imex;
   if(probe) {
-    const auto status=imex_faces(a,estimate,local);
+    if(next && (!local || !local->audit || s.projection->opening_band.empty() ||
+                s.projection->opening_band.size()!=next->opening.opening.size())) next=nullptr;
+    const auto status=imex_faces(a,estimate,local,next?&next->opening:nullptr);
     if(!status) return status;
     if(local && !local->opening.empty()) local->exchange(a.comm,b,s.mesh.join,s.projection->work);
   } else if(tr && tr->les() && !reconstruct_blocks(a)) return kInvalid;
+  const double spatial=estimate.guard; // before the old-to-new pressure test
   Status ok;
   for(std::size_t i=0;i<s.wet.size();++i) {
     const auto p=s.wet[i];
@@ -295,6 +343,14 @@ Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local) {
       break;
     }
     estimate.observe(full,transport,diffusion);
+    if(next) {
+      auto& x=next->opening.peak;
+      x[OpeningStep::wave_excess]=std::max(x[OpeningStep::wave_excess],full-transport);
+      if(s.projection->opening_band[p]) {
+        x[OpeningStep::ring_wave]=std::max(x[OpeningStep::ring_wave],full);
+        x[OpeningStep::ring_diffusion]=std::max(x[OpeningStep::ring_diffusion],diffusion);
+      }
+    }
     if(local) {
       if(!local->opening.empty()) {
         local->observe(b,p,full,diffusion);
@@ -306,10 +362,21 @@ Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local) {
         local->peak[OpeningStep::ring]=std::max(local->peak[OpeningStep::ring],full+diffusion);
     }
   }
+  if(next) {
+    next->rate=estimate;
+    next->sampled=true;
+    next->rate.guard=spatial;
+    // The band is static and already exchanged. These four maxima are
+    // purely spatial. Jump is zero against the next step's own pressure.
+    for(auto k:{OpeningStep::ring,OpeningStep::bulk,OpeningStep::trace,OpeningStep::wall})
+      next->opening.peak[k]=local->peak[k];
+    const auto& band=s.projection->opening_band;
+    std::copy(band.begin(),band.end(),next->opening.opening.begin());
+  }
   return output_collective_status(a.comm,ok);
 }
 
-Status check_rate(GasRun& a,double dt,const char* phase) {
+Status check_rate(GasRun& a,double dt,const char* phase,BlockEndpoint* next=nullptr) {
   auto& s=*a.blocks;
   auto& r=a.step;
   const auto window=a.input.pressure_window();
@@ -317,7 +384,7 @@ Status check_rate(GasRun& a,double dt,const char* phase) {
   const bool enlarged=s.projection && !s.projection->opening_band.empty();
   OpeningStep review;
   if(enlarged) review.audit=s.projection->passive;
-  const auto status=initial_rate(a,end,enlarged?&review:nullptr);
+  const auto status=initial_rate(a,end,enlarged?&review:nullptr,next);
   if(!status) {
     if(window.imex && a.trace && !a.rank)
       std::fprintf(stdout,"GAS imex_check phase=%s guard=invalid accepted=0\n",phase);
@@ -512,7 +579,7 @@ Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,unsign
 // Until the collective last recovery succeeds, states and densities still
 // own the last accepted solution. All explicit stages or pressure sweeps
 // use a separate trial. A failed stage discards both chemistry halves.
-Status attempt(GasRun& a,double dt,const BlockRates& estimate) {
+Status attempt(GasRun& a,double dt,const BlockRates& estimate,BlockEndpoint* next=nullptr) {
   auto& s=*a.blocks;
   auto& r=a.step;
   const auto& c=a.input;
@@ -624,7 +691,7 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate) {
       const auto status=restore_blocks(a,final->cells.data());
       if(!status) return status;
     }
-    const auto status=check_rate(a,dt,"source");
+    const auto status=check_rate(a,dt,"source",next);
     if(!status) return status;
   }
   for(std::size_t i=6;i<r.ports.size();++i) {
@@ -730,6 +797,7 @@ Status trace_blocks(const GasRun& a,std::uint64_t step,std::uint64_t elapsed_ns)
 
 Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   a.step={};
+  auto saved=std::move(a.blocks->endpoint);
   if(a.trace) a.blocks->cost={};
   auto* pdf=a.blocks->pdf.get();
   if(pdf && !pdf->work.draw(a.input.block_pdf,a.comm,a.rank,next_step)) return kMpi;
@@ -738,8 +806,18 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   if(!status) return status;
   const auto& control=a.input.control;
   const auto window=a.input.pressure_window();
-  OpeningStep opening;
-  OpeningAudit audit;
+  const bool reusable=static_probe(a.input);
+  int hit=reusable && next_step>1 && saved && saved->step==next_step-1 &&
+          saved->time==control.time_s;
+  // The ordinary probe exchanges halo data. Never skip it on a subset
+  // of the ranks, even if one descriptor could not be allocated.
+  if(reusable && next_step>1 &&
+     MPI_Allreduce(MPI_IN_PLACE,&hit,1,MPI_INT,MPI_MIN,a.comm)!=MPI_SUCCESS) return kMpi;
+  if(!hit) saved.reset();
+  OpeningStep fresh;
+  OpeningAudit directions;
+  auto& opening=saved?saved->opening:fresh;
+  auto& audit=saved?saved->audit:directions;
   auto* local=a.input.blocks->local_opening_step?&opening:nullptr;
   if(local && !window.imex) return kInvalid;
   if(window.imex) {
@@ -747,7 +825,7 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
     status=output_collective_stage(a.comm,[&]() -> Status {
       auto& s=*a.blocks;
       s.step_pressure.resize(s.wet.size());
-      if(local) {
+      if(local && !saved) {
         local->opening.resize(s.face.size());
         if(a.input.blocks->passive_opening_step && !a.input.grid.source && !a.input.drops) {
           audit.init(s.face.size(),a.input.gas);
@@ -759,8 +837,14 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
     });
     if(!status) return status;
   }
-  status=initial_rate(a,rate,local);
-  if(!status) return status;
+  if(saved) rate=saved->rate;
+  else {
+    status=initial_rate(a,rate,local);
+    if(!status) return status;
+  }
+  if(reusable && a.trace && !a.rank)
+    std::fprintf(stdout,"GAS endpoint_probe step=%llu hit=%d\n",
+                 static_cast<unsigned long long>(next_step),hit);
   const bool resolved=window.staged_waves();
   double peak[5+OpeningStep::count]{rate.full,rate.transport,rate.wave,rate.diffusion,rate.guard};
   if(local) std::copy_n(local->peak,OpeningStep::count,peak+5);
@@ -822,7 +906,13 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
         a.blocks->projection->passive=&audit;
       }
       band.swap(opening.opening);
-      status=attempt(a,dt,rate);
+      auto next=(reusable && !pass && restore.audit)?next_probe(a):nullptr;
+      status=attempt(a,dt,rate,next.get());
+      if(status && next && next->sampled && !a.blocks->projection->replaying) {
+        next->step=next_step;
+        next->time=control.time_s+dt;
+        a.blocks->endpoint=std::move(next);
+      }
     } else status=attempt(a,dt,rate);
     if(window.imex && a.trace && !a.rank && status.code==StatusCode::rejected_step)
       std::fprintf(stdout,"GAS imex_retry pass=%u dt_s=%.17g guard=%s "

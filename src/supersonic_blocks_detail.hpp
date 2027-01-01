@@ -124,6 +124,7 @@ struct BlockCost {
 };
 
 struct BlockChemistry;
+struct BlockEndpoint;
 // Owner wet slots selected by screen(), valid until the next chemical half.
 Span<const std::size_t> reaction_sites(const BlockChemistry& batch) noexcept;
 Status distribute_reaction(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,
@@ -146,6 +147,7 @@ struct BlockRun {
   std::shared_ptr<BlockProjection> projection;
   std::shared_ptr<BlockSamples> pdf;
   GasBuffer stage,split;
+  std::shared_ptr<BlockEndpoint> endpoint; // single-use spatial rates, never checkpointed
   explicit BlockRun(metric::Mesh grid) : mesh(std::move(grid)) {}
 };
 inline ReactionSite block_reaction_site(const GasRun& a,std::size_t i) {
