@@ -495,7 +495,7 @@
 | [`src/chem_kerosene_detail.hpp`](../src/chem_kerosene_detail.hpp) | 准备煤油四步机理，评价物种和反应源项。 | [`KeroseneFourStep::evaluate`](../src/chem_kerosene_detail.hpp#L56)、[`KeroseneFourStep::prepare`](../src/chem_kerosene_detail.hpp#L17) |
 | [`src/chem_molar_detail.hpp`](../src/chem_molar_detail.hpp) | 以比摩尔数为状态推进定温定密度反应器，按配置调用原生或生成的速率函数。 | [`MolarReactor::integrate`](../src/chem_molar_detail.hpp#L48) |
 | [`src/chem_orders_detail.hpp`](../src/chem_orders_detail.hpp) | 将指定反应级数及浓度修正接入 Cantera 速率计算。 | [`install_order_rates`](../src/chem_orders_detail.hpp#L128)、[`OrderRate`](../src/chem_orders_detail.hpp#L38) |
-| [`src/chem_rate_plan_detail.hpp`](../src/chem_rate_plan_detail.hpp) | 在连续焓理想气相工作区按已核实的 JL4 拓扑预组反应进度与物种生成率计算。 | [`RatePlan`](../src/chem_rate_plan_detail.hpp)、[`bind_volume_rates`](../src/chem_cantera.cpp)、[交替查询](../tests/unit/chem_rate_plan_test.cpp) |
+| [`src/chem_rate_plan_detail.hpp`](../src/chem_rate_plan_detail.hpp) | 按已核实的 JL4 拓扑预组反应进度与物种生成率。Cantera 3.2.0 原生理想气体全用 NASA7 时，定容温压求源复用同次温度多项式，浓度每次更新。 | [`RatePlan`](../src/chem_rate_plan_detail.hpp)、[`bind_volume_rates`](../src/chem_cantera.cpp)、[交替查询](../tests/unit/chem_rate_plan_test.cpp) |
 | [`src/chem_link_detail.hpp`](../src/chem_link_detail.hpp) | 保存热力学与动力学各自的组分数据及分区工作区。 | [`class LinkGas`](../src/chem_link_detail.hpp#L15) |
 | [`src/chem_link.cpp`](../src/chem_link.cpp) | 从原机理表导入顺序记录，验证元素、反应级数和反向参数。 | [`LinkGas::read_link`](../src/chem_link.cpp#L125) |
 | [`src/chem_link_rates.cpp`](../src/chem_link_rates.cpp) | 求比摩尔数源项，按试算浓度修正第三体及压力相关反应。 | [`LinkGas::rates`](../src/chem_link_rates.cpp#L52) |

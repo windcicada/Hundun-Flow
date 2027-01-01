@@ -283,6 +283,7 @@ private:
 };
 
 struct Workspace final {
+  std::unique_ptr<detail::RateThermo> table;
   std::shared_ptr<Cantera::Solution> solution;
   std::shared_ptr<Cantera::ThermoPhase> thermo;
   std::shared_ptr<Cantera::Kinetics> kinetics;
@@ -740,6 +741,10 @@ bool CanteraBackend::bind_volume_rates() {
      w.linked_orders && !impl_->controls.fixed_material_interval &&
      !impl_->controls.molar_reference_controls)
     w.plan=std::make_unique<detail::RatePlan>(*w.thermo,*w.kinetics);
+  if(w.plan && std::string_view{CANTERA_VERSION}=="3.2.0") {
+    auto table=std::make_unique<detail::RateThermo>();
+    if(table->bind(*w.thermo)) w.table=std::move(table);
+  }
   return bool(w.plan);
 }
 
@@ -861,6 +866,7 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
   try {
     thermo.setMassFractions_NoNorm(q.mass_fractions);
     double resolved_enthalpy{};
+    const detail::RateThermo* table=nullptr;
     if (q.coordinates == portable::GasStateCoordinates::pressure_temperature) {
       if (!std::isfinite(q.temperature_k) ||
           q.temperature_k < minimum ||
@@ -882,7 +888,11 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
       } else {
         thermo.setState_TP(q.temperature_k, q.pressure_pa);
       }
-      resolved_enthalpy = thermo.enthalpy_mass();
+      if(query==Query::rates && w.table) {
+        w.table->update(thermo.temperature());
+        table=w.table.get();
+        resolved_enthalpy=thermo.RT()*thermo.mean_X(table->h)/thermo.meanMolecularWeight();
+      } else resolved_enthalpy = thermo.enthalpy_mass();
     } else if (q.coordinates ==
                portable::GasStateCoordinates::pressure_enthalpy) {
       if (!std::isfinite(q.enthalpy_j_per_kg))
@@ -898,7 +908,7 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
           solve_pressure_enthalpy(thermo, q.enthalpy_j_per_kg, q.pressure_pa);
     } else
       return portable::Status::invalid_input;
-    const std::vector<double>* current_gibbs=nullptr;
+    const std::vector<double>* current_gibbs=table?&table->g:nullptr;
     // This refresh order and the returned vector lifetimes are specific
     // to the audited IdealGasPhase. Otherwise use the public scalar queries.
     const bool native_tp=std::string_view{CANTERA_VERSION}=="3.2.0" &&
@@ -910,7 +920,8 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
                                thermo.temperature(),
                                thermo.density(),
                                resolved_enthalpy,
-                               native_tp?w.cp_after_enthalpy(current_gibbs):thermo.cp_mass(),
+                               table?Cantera::GasConstant*thermo.mean_X(table->cp)/thermo.meanMolecularWeight():
+                                   (native_tp?w.cp_after_enthalpy(current_gibbs):thermo.cp_mass()),
                                transport ? w.transport->viscosity() : 0.,
                                transport ? w.transport->thermalConductivity() : 0.};
     if (!std::isfinite(sample.temperature_k) ||
@@ -948,7 +959,7 @@ portable::Status CanteraBackend::query_impl(const portable::GasQuery &q,
     if(query==Query::full) thermo.getPartialMolarEnthalpies(w.query_enthalpies.data());
     if (w.kerosene) w.kerosene->molar_rates(thermo, w.query_rates.data());
     // Both full and rates update the same inverse-equilibrium history.
-    else if(w.plan) w.plan->production(w.query_rates.data(),current_gibbs);
+    else if(w.plan) w.plan->production(w.query_rates.data(),current_gibbs,table);
     else w.molar->production(w.query_rates.data());
     for (std::size_t i = 0; i < n; ++i) {
       const auto mw = composition().species[i].molecular_weight_kg_per_kmol;

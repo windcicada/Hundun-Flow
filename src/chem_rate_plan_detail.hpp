@@ -3,14 +3,62 @@
 
 #include "chem_orders_detail.hpp"
 #include "cantera/kinetics/StoichManager.h"
+#include "cantera/thermo/NasaPoly2.h"
+#include "cantera/thermo/Species.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <stdexcept>
+#include <typeinfo>
 #include <vector>
 
 namespace hundun::chemistry::detail {
+
+// Private to one fixed, continuous-enthalpy ideal-gas lane. Use the
+// installed polynomial objects in phase order, including individual splits.
+struct RateThermo {
+  std::vector<std::shared_ptr<const Cantera::NasaPoly2>> species;
+  std::vector<double> h,cp,g;
+  std::array<double,6> terms{};
+
+  bool bind(const Cantera::ThermoPhase& phase) {
+    const auto n=phase.nSpecies();
+    for(std::size_t k=0;k<n;++k) {
+      const auto entry=phase.species(k)->thermo;
+      if(!entry) return false;
+      const auto& poly=*entry;
+      if(typeid(poly)!=typeid(Cantera::NasaPoly2) || poly.temperaturePolySize()!=terms.size())
+        return false;
+      species.push_back(std::static_pointer_cast<const Cantera::NasaPoly2>(entry));
+    }
+    h.resize(n);
+    cp.resize(n);
+    g.resize(n);
+    return n!=0;
+  }
+
+  void update(double t) {
+    if(t==terms[0]) return;
+    // MultiSpeciesThermo shares one tuple per type. This lane has one
+    // type, and OrderData needs precisely the same 1/T and log(T).
+    species.front()->NasaPoly2::updateTemperaturePoly(t,terms.data());
+    for(std::size_t k=0;k<species.size();++k) {
+      double entropy;
+      species[k]->NasaPoly2::updateProperties(terms.data(),&cp[k],&h[k],&entropy);
+      g[k]=h[k]-entropy;
+    }
+  }
+
+  // Cantera 3.2.0 NASA7 polynomial order: T, T^2, T^3, T^4, 1/T, log(T).
+  // Temperature is shared, concentrations always belong to the current gas.
+  void temperature(OrderData& data) const noexcept {
+    data.temperature=terms[0];
+    data.logT=terms[5];
+    data.recipT=terms[4];
+  }
+};
 
 // Built only for the exact linked reaction topology identified by jl4_trials.
 // Own the named gas lane's working arrays; never retain a reactor endpoint.
@@ -92,8 +140,11 @@ public:
     }
   }
 
-  void production(double* out,const std::vector<double>* current_gibbs) {
-    data.update(phase,kinetics);
+  void production(double* out,const std::vector<double>* current_gibbs,const RateThermo* table) {
+    if(table) {
+      table->temperature(data);
+      phase.getConcentrations(data.concentrations.data());
+    } else data.update(phase,kinetics);
     // In a native IdealGasPhase the physical and activity concentrations coincide.
     const double* c=data.concentrations.data();
     // BulkKinetics::updateROP keys the inverse Kc only on T and density.
