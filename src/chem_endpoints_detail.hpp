@@ -20,7 +20,7 @@ class ReactionWindow {
  public:
   void bind(const SupersonicGas& gas,const GasMechanism& model,GasTolerances controls,
             double interval,std::size_t n,const GasTransport* transport,
-            bool progress=false,ReactionRange range={}) {
+            unsigned progress=0,ReactionRange range={}) {
     if(gas_==&gas && model_==&model && transport_==transport && dt_==interval && n_==n &&
        progress_==progress && (!progress || (range_.minimum_k==range.minimum_k &&
        range_.maximum_k==range.maximum_k && range_.upper_inclusive==range.upper_inclusive)) &&
@@ -96,7 +96,7 @@ class ReactionWindow {
   const GasTransport* transport_{};
   GasTolerances controls_{};
   double dt_{};
-  bool progress_{};
+  unsigned progress_{};
   ReactionRange range_{};
   std::size_t n_{},stride_{},group_{};
   std::vector<unsigned char> next_;

@@ -29,11 +29,13 @@ void progress(Gas& model,const ThermophysicalSpec& spec) {
     order[i]={model.names()[i],TransportedScalarRole::species};
   SupersonicGas gas;
   check(bool(SupersonicGas::compile(spec,{order,6},gas)),"compile gas");
-  detail::GasReaction bdf,adaptive;
+  detail::GasReaction bdf,adaptive,substeps;
   detail::ReactionInput opt;
-  opt.progress=true;
+  opt.progress=1;
   check(bool(bdf.prepare(model,{})) && !bdf.progress(),"default BDF");
   check(bool(adaptive.prepare(model,{},std::nullopt,0.,opt)) && adaptive.progress(),"progress");
+  opt.progress=4;
+  check(bool(substeps.prepare(model,{},std::nullopt,0.,opt)) && substeps.progress(),"substeps");
   const double volume=1.e-9;
   for(double fuel:{1.e-17,.01}) {
     std::array<double,6> y{fuel,.087,.095,.025,.094,.012},src{},dst{},ref{};
@@ -42,21 +44,47 @@ void progress(Gas& model,const ThermophysicalSpec& spec) {
     trial.species_density={dst.data(),6};
     control.species_density={ref.data(),6};
     check(bool(gas.conserve({1.e5,1600.,{14.,-6.,2.},{y.data(),6}},state)),"reactor input");
-    auto run=[&](detail::GasReaction& method,GasConserved& result) {
+    auto run=[&](detail::GasReaction& method,GasConserved& result,double dt=1.e-11) {
       GasStepReport step{};
       step.production.resize(6);
-      check(bool(method.integrate(gas,{},&state,&result,1,1.e-11,step,{&volume,1})),
+      check(bool(method.integrate(gas,{},&state,&result,1,dt,step,{&volume,1})),
             "constant volume advance");
       check(equal(state.density,result.density) && equal(state.energy_density,result.energy_density) &&
             equal(state.momentum_density.x,result.momentum_density.x) &&
             equal(state.momentum_density.y,result.momentum_density.y) &&
             equal(state.momentum_density.z,result.momentum_density.z),"changed carrier");
+      return step.reaction;
     };
-    run(adaptive,trial);
+    const auto short_step=run(adaptive,trial);
     const auto w=adaptive.progress_work();
     check(w.checked==1 && !w.retried && !w.extra_rhs,"progress accounting");
+    const auto single=run(substeps,control);
+    check(dst==ref && short_step.evaluations==single.evaluations &&
+          substeps.progress_work().accepted==w.accepted,"unchanged single step");
     if(fuel<1.e-15) {
       check(w.accepted==1 && dst[0]>0. && dst[0]<src[0],"trace decay");
+      // The entrance methane log loss is about 183.5 over 150 ns. The
+      // single-step cap is 150, so this requires two steps sharing one RHS.
+      constexpr double dt=1.5e-7;
+      const auto unsplit=run(adaptive,control,dt);
+      check(!adaptive.progress_work().accepted && !adaptive.progress_work().retried,
+            "one-step depletion veto");
+      const auto split=run(substeps,trial,dt);
+      const auto used=substeps.progress_work();
+      check(used.checked==1 && used.accepted==1 && !used.retried && !used.extra_rhs &&
+            split.evaluations==13 && dst[0]>0. && dst[0]<src[0],"two-step trace decay");
+
+      // Only this fixture has a narrow activation window. The first hot
+      // stage must retry the full interval from the unmodified BDF seed.
+      detail::ReactionInput narrow=opt;
+      narrow.range.maximum_k=1600.01;
+      detail::GasReaction guarded;
+      check(bool(guarded.prepare(model,{},std::nullopt,0.,narrow)),"guarded substeps");
+      const auto fallback=run(guarded,trial,dt);
+      const auto failed=guarded.progress_work();
+      check(failed.checked==1 && !failed.accepted && failed.retried==1 && failed.extra_rhs>=2 &&
+            fallback.evaluations==unsplit.evaluations+failed.extra_rhs && fallback.crossed==1 &&
+            dst==ref && equal(unsplit.heat_j,fallback.heat_j),"substep BDF restore");
     } else {
       run(bdf,control);
       check(!w.accepted && dst==ref,"BDF fallback");

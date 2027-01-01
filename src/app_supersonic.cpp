@@ -296,7 +296,7 @@ Status run_supersonic(MPI_Comm comm,const ApplicationRunOptions& options,
     std::fprintf(stdout,"GAS chemistry=constant_volume integrator=%s requested=%s rates=direct "
                  "reason=continuous_nasa7_variable_temperature start_K=%.17g..%.17g "
                  "lower_inclusive=1 upper_inclusive=%d range_source=%s min_explicit=%d max_explicit=%d\n",
-                 r.progress()?"jl4_progress":"cvode_bdf",c.rates.c_str(),
+                 r.integrator(),c.rates.c_str(),
                  limits.minimum_k,limits.maximum_k,int(limits.upper_inclusive),
                  source,int(r.min_explicit()),int(r.max_explicit()));
     if(c.mechanism.planned_rates())

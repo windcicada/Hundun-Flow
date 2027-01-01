@@ -339,10 +339,11 @@ void gas_models(Value root,Setup& s) {
     }
     require(ctl.valid(),"invalid chemistry tolerances or step limit");
     if(yyjson_obj_get(c,"integrator")) {
+      m.progress=progress_limit(label(c,"integrator"));
+      require(m.progress!=0,"expected jl4_progress or jl4_substeps");
       require(s.blocks && m.reactor==GasModels::Reactor::constant_volume &&
-              !m.mixing_c_z && ctl.defaults() && label(c,"integrator")=="jl4_progress",
-              "jl4_progress requires fixed blocks, finite rate chemistry and default integration controls");
-      m.progress=true;
+              !m.mixing_c_z && ctl.defaults(),
+              "JL4 progress integration requires fixed blocks, finite rate chemistry and default integration controls");
     }
   }
   // Block pressure settings are parsed with the mesh. Only the old

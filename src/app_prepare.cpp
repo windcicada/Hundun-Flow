@@ -69,7 +69,7 @@ void write_common(const Setup& s,const Path& staging) {
         <<quote(s.min_explicit?"input":"default")<<R"(,"max_source":)"
         <<quote(s.max_explicit?"input":"default")<<'}';
   if(s.gas.striped) meta<<R"(,"chemistry_distribution":"striped")";
-  if(s.gas.progress) meta<<R"(,"chemistry_integrator":"jl4_progress")";
+  if(s.gas.progress) meta<<R"(,"chemistry_integrator":")"<<integrator_name(s.gas.progress)<<'"';
   if(!s.sampling.empty()) meta<<R"(,"sampling":)"<<s.sampling;
   if(!s.pdf.empty()) meta<<R"(,"pdf":)"<<s.pdf;
   if(s.gas.mixing_c_z) {

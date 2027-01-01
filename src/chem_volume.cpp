@@ -186,7 +186,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
   const char* cell(const GasConserved& in,GasConserved& out,double dt,ReactionSite site,
                    GasStepReport& step,double mixing,FieldReaction& result,bool first,
                    ReactionWindow* window,const ReactionRange& range,
-                   const ProgressPlan* plan,ProgressWork& work) {
+                   const ProgressPlan* plan,unsigned max_parts,ProgressWork& work) {
     result.start=0.;
     const double volume=site.volume;
     auto& stats=step.reaction;
@@ -254,7 +254,7 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
       if(plan) {
         ++work.checked;
         const auto before=evaluations;
-        trial=plan->trial(*this,dt,range);
+        trial=plan->trial(*this,dt,range,max_parts);
         // A failed stage may have changed the temperature hint and provider.
         // Restore both from the original Y before reinitializing BDF. Keep
         // the initial source unchanged and bill every probe plus restoration.
@@ -404,7 +404,8 @@ Status GasReaction::prepare(const GasMechanism& model,GasTolerances ctl,std::opt
                             double interval,ReactionInput input) {
   if(!input.range.valid() || input.range.upper_inclusive) return kReactor;
   if(interval!=0. && (!mixing || !(interval>0.) || !std::isfinite(interval))) return kReactor;
-  if(input.progress && (mixing || !ctl.defaults() || !model.progress_plan())) return kReactor;
+  if(input.progress && ((input.progress!=1 && input.progress!=4) ||
+      mixing || !ctl.defaults() || !model.progress_plan())) return kReactor;
   max_mixing_step_s_=interval;
   if(mixing && !(*mixing>0. && std::isfinite(*mixing))) return kReactor;
   mixing_=mixing;
@@ -448,7 +449,7 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
     reactor_->hits=0;
     reactor_->bracket.bind(gas);
     if(window) window->bind(gas,reactor_->model,reactor_->controls,interval,
-                            reactor_->partial.size(),pasr()?grid.transport:nullptr,progress(),range());
+                            reactor_->partial.size(),pasr()?grid.transport:nullptr,input_.progress,range());
     reactor_->endpoints.begin(reactor_->partial.size());
     for(std::size_t begin=0;begin<count;begin+=fields) {
       // The packed input can alias the output. Choose donors before solving.
@@ -490,7 +491,7 @@ Status GasReaction::integrate(const SupersonicGas& gas,const GasGrid& grid,const
           for(unsigned part=0;part<parts;++part) {
             const auto& start=part?dst[i]:src[i];
             if(const char* cause=reactor_->cell(start,dst[i],interval,site,step,coefficient(),
-                                               group[f],part==0,window,range(),plan,progress_work_))
+                                               group[f],part==0,window,range(),plan,input_.progress,progress_work_))
               return reject(cause);
             if(!group[f].start || group[f].crossed) break;
           }

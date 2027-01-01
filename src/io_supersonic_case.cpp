@@ -105,8 +105,8 @@ Status chemistry(Value obj,GasCase& c,bool mixing_supported) {
                     "distribution","integrator","temperature_min_k","temperature_max_k"})) return kCase;
   ReactionInput input;
   if(yyjson_obj_get(obj,"integrator")) {
-    if(string_value(obj,"integrator")!="jl4_progress") return kCase;
-    input.progress=true;
+    input.progress=progress_limit(string_value(obj,"integrator").value_or(""));
+    if(!input.progress) return kCase;
   }
   auto* lower=yyjson_obj_get(obj,"temperature_min_k");
   auto* upper=yyjson_obj_get(obj,"temperature_max_k");

@@ -68,7 +68,7 @@ CPU [同步复合压力](combustor.md#amr-pressure)沿用现有热力学和总�
 
 ### 共点块定容积分
 
-`chemistry.integrator=jl4_progress` 是定容积分器的可选算法。模型和速率标识沿用原值。由[机理读入](../src/chem_material.cpp)按通道和物种绑定[三个独立进度](../src/chem_progress_detail.hpp)，[定容求解](../src/chem_volume.cpp)逐场选择并复用同一端点检验和原 BDF 回退。进度以 kmol/kg 计，甲烷对数衰减无量纲，质量源为 kg/(m³·s)。压力基与显式密度基共用这段代码。详见[输入、适用范围与痕量组分的限制](combustor.md)。
+定容积分器可选 `chemistry.integrator=jl4_progress`（单步）或 `jl4_substeps`（同区间内至多四个等长子步）。模型和速率标识沿用原值。由[机理读入](../src/chem_material.cpp)按通道和物种绑定[三个独立进度](../src/chem_progress_detail.hpp)，[定容求解](../src/chem_volume.cpp)逐场选择并复用同一端点检验和原 BDF 回退。进度以 kmol/kg 计，甲烷对数衰减无量纲，质量源为 kg/(m³·s)。压力基与显式密度基共用这段代码。详见[输入、适用范围与痕量组分的限制](combustor.md)。
 
 ## 气体入口的空间分布
 

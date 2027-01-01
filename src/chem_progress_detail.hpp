@@ -24,42 +24,53 @@ struct ProgressPlan {
 
   // At fixed T, the two one-way hydrogen terms can have a small net rate
   // but a large derivative. This is a veto, never a replacement source.
-  bool slow(double t,double oxygen,double hydrogen,double water,
-            double dt,double limit) const {
+  double sensitivity(double t,double oxygen,double hydrogen,double water) const {
     if(!(oxygen>=2.*fractional_floor && hydrogen>=2.*negative_floor && water>=0.))
-      return false;
-    const double slope=dt*(.25*oxidation.rate(t)*std::pow(oxygen,1.5)*std::pow(hydrogen,-.75)
-                           +.75*dissociation.rate(t)*oxygen*water*std::pow(hydrogen,-1.75));
-    return slope>=0. && slope<=limit;
+      return std::numeric_limits<double>::infinity();
+    return .25*oxidation.rate(t)*std::pow(oxygen,1.5)*std::pow(hydrogen,-.75)
+          +.75*dissociation.rate(t)*oxygen*water*std::pow(hydrogen,-1.75);
   }
 
-  // One embedded step at constant density, momentum and total energy. Every
-  // stage uses the original caloric inversion and all five reactions. No
-  // persistent state is updated here except probe scratch and RHS counts.
+  // One constant-volume interval. Use the fewest equal steps admitted by
+  // the entrance rates. Reject the entire interval on any subsequent failure.
   template<class Reactor>
-  bool trial(Reactor& cv,double dt,const ReactionRange& range) const {
+  bool trial(Reactor& cv,double interval,const ReactionRange& range,unsigned max_parts=1) const {
+    if(max_parts!=1 && max_parts!=4) return false;
     using State=std::array<double,7>;
     using Progress=std::array<double,3>;
     const auto& initial=cv.initial;
     const auto& w=cv.model.weights();
     const auto& source=cv.source;
     const double rho=cv.point.density,t0=cv.sample.primitive.temperature_k;
-    if(!(dt>0. && std::isfinite(dt)) || !range.enabled(t0) ||
+    if(!(interval>0. && std::isfinite(interval)) || !range.enabled(t0) ||
        !std::all_of(initial.begin(),initial.end(),[](double u){return u>=0. && u<=1.;}))
       return false;
 
     // Stay well inside the C1 continuation. For strictly absent fuel require
     // exactly zero fuel production at every stage. No log or division by zero.
     const double fuel=initial[ch4];
-    if(!(rho*fuel/w[ch4]<=1.e-4*fractional_floor && (fuel==0. || fuel>=1.e-60) &&
-         source[ch4]<=0. && (fuel==0. ? source[ch4]==0. : -dt*source[ch4]<=150.*rho*fuel)))
+    if(!(rho*fuel/w[ch4]<=1.e-4*fractional_floor && (fuel==0. || fuel>=1.e-60)))
       return false;
-    const auto mild=[&](const double* y,double t,double limit) {
-      return slow(t,rho*y[o2]/w[o2],rho*y[h2]/w[h2],rho*y[h2o]/w[h2o],dt,limit);
+    const auto depletion=[&](double dt,double y,double om) {
+      return om<=0. && (fuel==0. ? om==0. : -dt*om<=150.*rho*y);
     };
-    if(!mild(initial.data(),t0,.05)) return false;
-    for(std::size_t j=0;j<7;++j)
-      if(j!=ch4 && !(dt*std::abs(source[j])<=.05*rho*(initial[j]+1.e-6))) return false;
+    if(max_parts==1 && !depletion(interval,fuel,source[ch4])) return false;
+    const auto slope=[&](const double* y,double t) {
+      return sensitivity(t,rho*y[o2]/w[o2],rho*y[h2]/w[h2],rho*y[h2o]/w[h2o]);
+    };
+    double dt=interval;
+    const auto admitted=[&](const double* y,const double* om,double rate) {
+      if(!(dt>0. && rate>=0. && dt*rate<=.05 && depletion(dt,y[ch4],om[ch4]))) return false;
+      for(std::size_t j=0;j<7;++j)
+        if(j!=ch4 && !(dt*std::abs(om[j])<=.05*rho*(y[j]+1.e-6))) return false;
+      return true;
+    };
+    const double rate=slope(initial.data(),t0);
+    unsigned parts=1;
+    while(!admitted(initial.data(),source.data(),rate)) {
+      if(parts==max_parts) return false;
+      dt=interval/++parts;
+    }
 
     // The independent columns are methane partial oxidation, hydrogen
     // oxidation and water-gas shift. Steam reforming equals the first minus
@@ -84,8 +95,12 @@ struct ProgressPlan {
       k={fuel==0. ? 0. : -dt*om[ch4]/(rho*y[ch4]),dt*b/rho,dt*c/rho};
       return k[0]>=0. && k[0]<=160. && std::isfinite(k[1]) && std::isfinite(k[2]);
     };
-    const auto expand=[&](const Progress& z,State& u) {
-      if(!(z[0]>=0. && z[0]<=160. && (fuel>0. || z[0]==0.))) return false;
+    // Keep all extents relative to the original interval entrance. A log
+    // loss <=480 keeps even the smallest admitted nonzero fuel normal.
+    const auto expand=[&](const Progress& z,const Progress& base,
+                          const double* start,State& u) {
+      if(!(z[0]>=base[0] && z[0]-base[0]<=160. && z[0]<=480. &&
+           (fuel>0. || z[0]==0.))) return false;
       const double a=-fuel*std::expm1(-z[0])/w[ch4],b=z[1],c=z[2];
       u[ch4]=fuel*std::exp(-z[0]);
       u[o2]=initial[o2]-.5*w[o2]*(a+b);
@@ -97,7 +112,7 @@ struct ProgressPlan {
       double sum{};
       for(std::size_t j=0;j<7;++j) {
         if(!(u[j]>=0. && u[j]<=1.)) return false;
-        if(j!=ch4 && !(std::abs(u[j]-initial[j])<=.05*(initial[j]+1.e-6))) return false;
+        if(j!=ch4 && !(std::abs(u[j]-start[j])<=.05*(start[j]+1.e-6))) return false;
         sum+=u[j];
       }
       return std::abs(sum-1.)<=32.*std::numeric_limits<double>::epsilon() &&
@@ -117,33 +132,55 @@ struct ProgressPlan {
     };
     std::array<Progress,7> k{};
     if(!convert(initial.data(),source.data(),k[0])) return false;
-    State high{};
-    double high_x{};
-    for(std::size_t i=0;i<7;++i) {
-      Progress z{};
-      for(std::size_t j=0;j<=i;++j)
-        for(std::size_t l=0;l<3;++l) z[l]+=table[i][j]*k[j][l];
-      State y{};
-      if(!expand(z,y)) return false;
-      if(i==6) {
-        // Enforce 5% of the local tolerance per physical mass fraction,
-        // including closure, plus an independent log-depletion check.
-        if(!(std::abs(high_x-z[0])<=1.e-4)) return false;
-        for(std::size_t l=0;l<7;++l) {
-          const double limit=cv.controls.absolute+cv.controls.relative*std::min(initial[l],high[l]);
-          if(!(std::abs(y[l]-high[l])/limit<=.05)) return false;
+    State high{},entry{},minimum{},gaps{};
+    std::copy_n(initial.data(),7,entry.data());
+    minimum=entry;
+    Progress base{},next{};
+    double log_gap{},scaled{};
+    for(unsigned part=0;part<parts;++part) {
+      for(std::size_t i=0;i<7;++i) {
+        Progress z=base;
+        for(std::size_t j=0;j<=i;++j)
+          for(std::size_t l=0;l<3;++l) z[l]+=table[i][j]*k[j][l];
+        State y{};
+        if(!expand(z,base,entry.data(),y)) return false;
+        if(i==6) {
+          // Charge absolute embedded differences over the whole interval.
+          // No cancellation across steps or reset of the tolerance budget.
+          log_gap+=std::abs(next[0]-z[0]);
+          if(!(log_gap<=1.e-4)) return false;
+          double local{};
+          for(std::size_t l=0;l<7;++l) {
+            minimum[l]=std::min(minimum[l],high[l]);
+            const double limit=cv.controls.absolute+cv.controls.relative*minimum[l];
+            const double error=std::abs(y[l]-high[l]);
+            gaps[l]+=error;
+            if(!(gaps[l]/limit<=.05)) return false;
+            local=std::max(local,error/limit);
+          }
+          scaled+=local;
+          if(!(scaled<=.05)) return false;
+          break;
         }
-        break;
+        State omega{};
+        if(!cv.rates(y.data(),omega.data(),t0)) return false;
+        const double t=cv.sample.primitive.temperature_k;
+        if(!range.enabled(t) || std::abs(t-t0)>.01*t0 || (t<=split_k)!=(t0<=split_k)) return false;
+        if(!convert(y.data(),omega.data(),k[i+1])) return false;
+        if(i==5) {
+          const double end=slope(y.data(),t);
+          if(!(end>=0. && dt*end<=.06) ||
+             (part+1<parts && !admitted(y.data(),omega.data(),end))) return false;
+          high=y;
+          next=z;
+        }
       }
-      State omega{};
-      if(!cv.rates(y.data(),omega.data(),t0)) return false;
-      const double t=cv.sample.primitive.temperature_k;
-      if(!range.enabled(t) || std::abs(t-t0)>.01*t0 || (t<=split_k)!=(t0<=split_k)) return false;
-      if(!convert(y.data(),omega.data(),k[i+1])) return false;
-      if(i==5) {
-        if(!mild(y.data(),t,.06)) return false;
-        high=y;
-        high_x=z[0];
+      // The final slope is evaluated at this exact high-order point. No
+      // clipping, rebasing or second EOS projection separates equal steps.
+      if(part+1<parts) {
+        entry=high;
+        base=next;
+        k[0]=k[6];
       }
     }
 

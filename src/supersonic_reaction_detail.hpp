@@ -23,7 +23,7 @@ struct ReactionRate {
 struct ReactionInput {
   ReactionRange range{};
   bool min_explicit{},max_explicit{};
-  bool progress{};
+  unsigned progress{}; // Zero for BDF, otherwise the maximum number of equal substeps.
 };
 
 // Last integrate call, not cumulative. Excludes inactive, stationary,
@@ -65,7 +65,8 @@ class GasReaction {
                  ReactionInput input={});
   // Complete constant-volume integrations shared in the last successful batch.
   std::uint64_t reused_intervals() const noexcept { return reused_intervals_; }
-  bool progress() const noexcept { return input_.progress; }
+  bool progress() const noexcept { return input_.progress!=0; }
+  const char* integrator() const noexcept { return integrator_name(input_.progress); }
   ProgressWork progress_work() const noexcept { return progress_work_; }
   bool pasr() const noexcept { return mixing_.has_value(); }
   double coefficient() const noexcept { return mixing_.value_or(0.); }

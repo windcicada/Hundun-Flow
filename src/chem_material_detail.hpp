@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifdef HUNDUN_REACTING_CANTERA
@@ -65,6 +66,15 @@ std::shared_ptr<Cantera::Solution> open_phase(chemistry::CanteraBackendConfig& c
 #endif
 
 struct ProgressPlan;
+
+// A positive limit is part of the integration policy and the endpoint
+// cache key. An unrecognised explicit choice must be rejected by the reader.
+inline unsigned progress_limit(std::string_view name) noexcept {
+  return name=="jl4_progress"?1u:name=="jl4_substeps"?4u:0u;
+}
+inline const char* integrator_name(unsigned parts) noexcept {
+  return parts==1?"jl4_progress":parts==4?"jl4_substeps":"cvode_bdf";
+}
 
 // Per-rank, single-lane provider. Public buffers use transported species
 // followed by the dependent species. Provider arrays stay in mechanism order.
