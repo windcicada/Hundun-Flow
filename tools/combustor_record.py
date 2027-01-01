@@ -92,6 +92,15 @@ def check_blocks(case, meta):
         raise ValueError("pressure tolerances require IMEX pressure blocks")
     if any(native.get(k, v) != pressure.get(k, v) for k, v in controls.items()):
         raise ValueError("block pressure tolerances mismatch")
+    if deck.get("pressure_coupling") == "receiver":
+        transport = deck.get("transport")
+        if (deck["solver"] != "pressure" or deck.get("time_integrator") != "imex"
+                or "pressure_flux" in deck or "flux" in pressure or "spray" in deck or "spray" in meta
+                or not isinstance(transport, dict) or transport.get("model") != "mixture"
+                or meta.get("transport") != "mixture"
+                or all(native.get(k, v) == v for k, v in controls.items())):
+            raise ValueError("receiver requires gas-only IMEX pressure blocks with transport, "
+                             "non-default pressure controls and no hybrid flux")
 
     def outlets(record):
         return [(z["name"], z["response"]) for z in record["boundaries"]["zones"]
@@ -165,6 +174,8 @@ def check_inputs(case, meta, folders):
     if "fluid" in meta:
         known["fluid.d"] = meta["fluid"]["sha256"]
     blocks = meta["grid"].get("type") == "grid_vv"
+    if not blocks and (meta.get("pressure") or {}).get("coupling") == "receiver":
+        raise ValueError("receiver requires fixed blocks")
     if not blocks and "wall_trace" in (meta.get("pressure") or {}):
         raise ValueError("wall_trace requires fixed blocks")
     if "initial_field" in meta and not blocks:
@@ -187,6 +198,8 @@ def check_inputs(case, meta, folders):
     if not enthalpy_state(meta):
         native = json.loads((case / "supersonic.json").read_text())
         if not blocks:
+            if native.get("pressure_coupling") == "receiver":
+                raise ValueError("receiver requires fixed blocks")
             if "wall_trace" in native:
                 raise ValueError("wall_trace requires fixed blocks")
 

@@ -21,6 +21,7 @@ struct BlockPlan {
   PressureTime time{};
   bool hybrid{};
   bool nested{};
+  bool receiver{};  // IMEX variant, also requires the nested work buffers
   bool local_opening_step{};
   bool passive_opening_step{};
   bool acoustic_wall{};

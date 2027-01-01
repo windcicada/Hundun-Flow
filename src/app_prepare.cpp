@@ -90,7 +90,7 @@ void write_common(const Setup& s,const Path& staging) {
     if(s.blocks->time!=PressureTime::projected)
       meta<<R"(,"time_integrator":")"<<pressure_time(s.blocks->time)<<'"';
     if(s.blocks->hybrid) meta<<R"(,"flux":"hybrid")";
-    if(s.blocks->nested) meta<<R"(,"coupling":"nested")";
+    if(s.blocks->nested) meta<<R"(,"coupling":)"<<quote(s.blocks->receiver?"receiver":"nested");
     if(s.blocks->time==PressureTime::imex) {
       const auto& t=s.blocks->tolerances;
       meta<<R"(,"nonlinear_tolerance":)"<<t.nonlinear

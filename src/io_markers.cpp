@@ -202,10 +202,20 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
       s.blocks->acoustic_wall=true;
     }
     const bool nested=yyjson_obj_get(choice,"coupling")!=nullptr;
-    if(nested)
-      check(text(choice,"coupling")=="nested" && (frequency>0. || time==PressureTime::imex) && !hybrid &&
-            yyjson_obj_get(root,"transport") && !yyjson_obj_get(root,"spray"),
+    if(nested) {
+      const auto coupling=text(choice,"coupling");
+      const bool receiver=coupling=="receiver";
+      check(coupling=="nested" || receiver,"block pressure.coupling must be nested or receiver");
+      auto* transport=yyjson_obj_get(root,"transport");
+      check((frequency>0. || time==PressureTime::imex) && !hybrid &&
+            transport && !yyjson_obj_get(root,"spray"),
             "nested block coupling requires gas transport, frequency-resolved gkc or imex and pure projection without spray");
+      if(receiver)
+        check(s.block_pressure() && time==PressureTime::imex && !s.blocks->tolerances.defaults() &&
+              string_value(transport,"model")=="mixture",
+              "receiver requires fixed IMEX pressure blocks, gas transport and non-default pressure controls");
+      s.blocks->receiver=receiver;
+    }
     if(s.block_pressure()) {
       s.blocks->nested=nested;
       s.blocks->time=time;

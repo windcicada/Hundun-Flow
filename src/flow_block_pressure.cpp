@@ -19,6 +19,19 @@ constexpr Status communication{StatusCode::mpi_failure,883U};
 double length(Real3 u) { return std::sqrt(metric::dot(u,u)); }
 
 constexpr double Real3::* direction_member[]{&Real3::x,&Real3::y,&Real3::z};
+
+// Receiver EOS row only, in kg/(s Pa). The packet is oriented by the
+// sweep owner. Its smaller coefficient is rho_d M and the signed gap
+// preserves |Q|/c_d^2, even when the full flux carries a reconstructed state.
+PressureResponse receiver_response(PressureResponse a,double sign,double ri,double rd) noexcept {
+  const double drift=sign*(a.neighbor-a.owner);
+  const double base=std::min(a.owner,a.neighbor);
+  if(!(drift>0. && base>0. && ri>0. && rd>0.) || ri==rd) return a;
+  // Near pressure equilibrium K_i/c_i^2 is approximated by rho_i.
+  const double diag=base*(ri/rd),off=diag+drift;
+  if(!(diag>0. && off>diag && std::isfinite(off))) return a;
+  return sign>0.?PressureResponse{diag,off}:PressureResponse{off,diag};
+}
 }  // namespace
 
 Status allocate_projection(GasRun& a) {
@@ -106,6 +119,8 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
   exits={};
   wave_faces=blended_faces=low_faces=shared_waves=tails=0;
   const bool hybrid=a.input.blocks->hybrid;
+  // Positive implicit diagonal, including the stage pressure predictor.
+  const bool receiver=split && a.input.blocks->receiver && dt>0. && !hybrid && !replaying;
   const metric::ProjectionFaces model{s,zones,pressure,grad.data(),velocity.data(),
                                       slopes,{y.data(),y.size()},a.input.gas.thermo(),coupled?dt:.5*dt,
                                       hybrid?reduced.data():nullptr,centered,coupled,
@@ -326,7 +341,14 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
       }
       debit[4]+=std::max(0.,sign*balance);
     }
-    metric::add_pressure(rows[i],side,sign,{r[w],r[w+1]});
+    PressureResponse response{r[w],r[w+1]};
+    if(receiver && sign*r[0]<0.) {
+      const int donor=cell+b.step(side);
+      // A wet halo contains the same centre density used by the face owner.
+      if(b.wet[donor])
+        response=receiver_response(response,sign,s.face[cell].density,s.face[donor].density);
+    }
+    metric::add_pressure(rows[i],side,sign,response);
     if(!pair_rhs) {
       load[i].x+=sign*r[w+2];
       load[i].y+=sign*r[w+3];

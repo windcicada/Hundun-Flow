@@ -156,8 +156,13 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       const bool early=configured && centre_refresh && seed && overdraft && corrected &&
           !have_full && !rebuild && !certify && s.projected.guard==0. &&
           step.pressure_error>pressure_refresh_threshold;
-      if(early) forcing={};
-      if(certify || early) refresh.available=0;
+      // With the receiver row, refresh the true diffusion and advection
+      // on the first corrected donors of each predicted stage. Replaying
+      // a reduced stencil still uses its original correction sequence.
+      const bool receiver=c.blocks->receiver && seed && pass==2 && corrected &&
+          !replaying && !have_full && !rebuild && !certify;
+      if(early || receiver) forcing={};
+      if(certify || early || receiver) refresh.available=0;
       const bool inner=nested && level && refresh.predict(step,pass);
       const bool rebuilding=rebuild;
       // Between full checks, refresh diffusion at the lifted cell donors.

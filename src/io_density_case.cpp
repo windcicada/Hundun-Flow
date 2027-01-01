@@ -24,7 +24,7 @@ void blocks(std::ostream& out,const Setup& s) {
        <<R"(,"linear_absolute_tolerance":)"<<t.absolute
        <<R"(,"linear_policy":")"<<(t.inexact?"inexact":"fixed")<<R"("})";
   if(s.blocks->hybrid) out<<R"(,"pressure_flux":"hybrid")";
-  if(s.blocks->nested) out<<R"(,"pressure_coupling":"nested")";
+  if(s.blocks->nested) out<<R"(,"pressure_coupling":)"<<quote(s.blocks->receiver?"receiver":"nested");
   if(s.blocks->passive_opening_step) out<<R"(,"local_opening_step":"passive")";
   else if(s.blocks->local_opening_step) out<<R"(,"local_opening_step":true)";
   if(s.blocks->acoustic_wall) out<<R"(,"wall_trace":"acoustic")";

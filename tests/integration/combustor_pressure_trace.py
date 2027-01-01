@@ -96,6 +96,7 @@ def verify(plan, trace):
     observation = start = None
     steps = eligible = 0
     configured = completed = False
+    receiver = False
     wall_trace = None
     trial = stage = None
     pending = seeded = False
@@ -106,6 +107,10 @@ def verify(plan, trace):
     calls = iterations = tightened = accepted = 0
     keys = ("eos", "velocity", "state")
     for line in trace:
+        if line.startswith("GAS pressure_response="):
+            assert not receiver and line.strip() == "GAS pressure_response=receiver diffusion_refresh=first_corrected_seed"
+            receiver = True
+            continue
         if line.startswith("GAS wall_trace="):
             assert wall_trace is None and line.strip() == "GAS wall_trace=acoustic"
             wall_trace = "acoustic"
@@ -223,6 +228,7 @@ def verify(plan, trace):
     assert not pending and not replay
     assert configured and completed and accepted >= 2
     assert wall_trace == deck.get("wall_trace")
+    assert receiver == (deck.get("pressure_coupling") == "receiver")
     report = dict(policy=policy, solves=calls, iterations=iterations, tightened=tightened,
                   accepted_stages=accepted, ratios=ratios, tails=tails, rebuilds=rebuilds)
     if opening:
