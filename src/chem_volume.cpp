@@ -278,28 +278,31 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
       if(!rates(initial.data(),source.data())) return false;
       advance(*depletion,depletion_ready,dt);
       candidate=bounded();
+      // A depleted species may still be outside the component budget
+      // although total mass is admissible. Resolve this one interval from
+      // its initial composition, keeping the original acceptance tests.
+      if(!candidate && std::isfinite(total) && std::abs(total-1.)<=tol) {
+        auto precise=make_solver(.001,.0001);
+        bool initialized=false;
+        if(!rates(initial.data(),source.data())) return false;
+        advance(*precise,initialized,dt);
+        candidate=bounded();
+      }
       return true;
     };
     if(!candidate && fresh && std::isfinite(total)) {
-      // A tighter mass solve can expose a depleted component. Check its
-      // new endpoint before deciding whether to restart from the same Y.
+      ++stats.refined;
+      refined=true;
       const double budget=chemistry::detail::roundoff_budget(controls.absolute);
-      if(negative>budget || std::abs(total-1.)>tol) {
-        ++stats.refined;
-        refined=true;
-        if(negative<=budget) {
-          if(!accurate) accurate=make_solver(.1,.1);
-          if(!rates(initial.data(),source.data())) return "initial_rate";
-          advance(*accurate,accurate_ready,dt);
-          candidate=bounded();
-        }
-        // Trace species may stay positive while the mass defect persists.
-        // Retry the same initial state before rejecting the whole step.
-        if(!candidate && std::isfinite(total) &&
-           (negative>budget || std::abs(total-1.)>tol)) {
-          if(!retry_depletion()) return "initial_rate";
-        }
+      if(std::abs(total-1.)>tol && negative<=budget) {
+        if(!accurate) accurate=make_solver(.1,.1);
+        if(!rates(initial.data(),source.data())) return "initial_rate";
+        advance(*accurate,accurate_ready,dt);
+        candidate=bounded();
       }
+      // Use the complete bound check, including the sum of corrections
+      // and the upper limit, not only the single most negative component.
+      if(!candidate && std::isfinite(total) && !retry_depletion()) return "initial_rate";
     }
     const auto check_endpoint=[&]() -> const char* {
       if(!candidate) {
