@@ -363,7 +363,7 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
     const bool receiver=coupling=="receiver";
     if((coupling!="nested" && !receiver) || !staged(plan->time) ||
        plan->hybrid || (plan->time!=PressureTime::imex && !(c.control.resolve_frequency_hz>0.)) ||
-       !c.grid.transport || yyjson_obj_get(root,"spray")) return false;
+       !c.grid.transport || (!receiver && yyjson_obj_get(root,"spray"))) return false;
     if(receiver && (plan->time!=PressureTime::imex || plan->tolerances.defaults())) return false;
     plan->nested=true;
     plan->receiver=receiver;

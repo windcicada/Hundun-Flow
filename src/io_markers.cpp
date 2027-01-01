@@ -208,8 +208,8 @@ void prepare_blocks(Value root,const Path& dir,const Path& stage,Setup& s) {
       check(coupling=="nested" || receiver,"block pressure.coupling must be nested or receiver");
       auto* transport=yyjson_obj_get(root,"transport");
       check((frequency>0. || time==PressureTime::imex) && !hybrid &&
-            transport && !yyjson_obj_get(root,"spray"),
-            "nested block coupling requires gas transport, frequency-resolved gkc or imex and pure projection without spray");
+            transport && (receiver || !yyjson_obj_get(root,"spray")),
+            "block corrections require gas transport and pure projection using frequency-resolved gkc or imex; spray requires receiver");
       if(receiver)
         check(s.block_pressure() && time==PressureTime::imex && !s.blocks->tolerances.defaults() &&
               string_value(transport,"model")=="mixture",
