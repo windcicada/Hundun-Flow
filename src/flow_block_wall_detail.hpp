@@ -5,37 +5,29 @@
 #include "flow_block_flux_detail.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <vector>
+#include <cstdint>
 
 namespace hundun::detail::metric {
 
-// A stationary wall exchanges pressure impulse, not mass or pressure work.
-// Store only the resolved part of the incident normal velocity (m/s).
-// It is rebuilt at stage zero of each attempt, after both halo and source
-// updates. Neither a nonlinear iteration nor an endpoint check may change it.
-struct WallTraces {
-  std::vector<int> row;
-  std::vector<std::array<double,6>> slope;
+// Only the stage exchange carries the current projected velocities.
+// Initial and endpoint probes exchange the recovered gas traces instead.
+enum class WallSample { stage, endpoint };
 
-  void bind(const BlockRun& s) {
-    const auto& b=s.mesh.grid;
-    row.assign(s.face.size(),-1);
-    for(int p:s.wet) for(int side=0;side<6;++side) {
-      if(b.wet[p+b.step(side)] || s.ports.zone(p,side)>=0) continue;
-      row[p]=static_cast<int>(slope.size());
-      slope.emplace_back();
-      break;
-    }
+struct WallTraces {
+  bool enabled{};
+
+  static Real3 velocity(const ProjectionFaces& model,int p,WallSample sample) noexcept {
+    return sample==WallSample::stage ? model.velocity[p].mid : model.s.face[p].velocity;
   }
 
   static Real3 tangent(Real3 x,Real3 n,double h) noexcept {
     return {x.x-h*n.x,x.y-h*n.y,x.z-h*n.z};
   }
 
-  static double resolved(const BlockRun& s,const Panel& f,Real3 n,Real3 skew,double h) noexcept {
-    const auto& b=s.mesh.grid;
+  static double resolved(const ProjectionFaces& model,const Panel& f,Real3 n,Real3 skew,
+                         double h,WallSample sample) noexcept {
+    const auto& b=model.s.mesh.grid;
     const int back=f.p-b.step(f.side);
     if(!b.wet[back] || !(h>0.)) return 0.;
     const auto d=difference(b.centre[f.p],b.centre[back]);
@@ -45,24 +37,22 @@ struct WallTraces {
     // Only use a collinear, wall-normal pair. Otherwise take the full wave.
     if(!(distance>h) || dot(t,t)>1.e-12*distance*distance ||
        dot(skew,skew)>1.e-12*h*h) return 0.;
-    return (h/distance)*dot(difference(s.face[back].velocity,s.face[f.p].velocity),n);
+    const auto dv=difference(velocity(model,back,sample),velocity(model,f.p,sample));
+    return (h/distance)*dot(dv,n);
   }
 
   bool exterior(const ProjectionFaces& model,const Panel& f,Real3 n,double area,
-                ProjectionFlux& out,std::uint64_t& tails,bool capture) noexcept {
+                ProjectionFlux& out,std::uint64_t& tails,WallSample sample) const noexcept {
     const auto& s=model.s;
-    if(row.empty() || s.ports.zone(f.p,f.side)>=0) return model.exterior(f,n,area,out);
-    const int i=row[f.p];
-    if(i<0) return false;
+    if(!enabled || s.ports.zone(f.p,f.side)>=0) return model.exterior(f,n,area,out);
     const auto x=difference(f.face.centre,s.mesh.grid.centre[f.p]);
     const double h=dot(x,n);
     const auto skew=tangent(x,n,h);
-    auto& offset=slope[i][f.side];
-    if(capture) offset=resolved(s,f,n,skew,h);
-    const double u=dot(model.velocity[f.p].mid,n);
+    const double offset=resolved(model,f,n,skew,h,sample);
+    const double u=dot(velocity(model,f.p,sample),n);
     if(!std::isfinite(offset) || !std::isfinite(u)) return false;
-    // minmod(u,u-offset) is monotone in u for a fixed spatial offset.
-    // It drives only the wall wave. Never replace the velocity in U or CFL.
+    // Use the same normal profile on both cells for this evaluation.
+    // Only the wall wave sees the limited speed. Keep the physical CFL.
     const double incident=u-std::clamp(u,std::min(0.,offset),std::max(0.,offset));
     auto cell=s.face[f.p];
     const double p=model.p[f.p]+dot(model.gradient[f.p],skew);

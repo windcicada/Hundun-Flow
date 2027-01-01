@@ -41,7 +41,7 @@ Status allocate_projection(GasRun& a) {
       if(a.input.blocks->time==PressureTime::imex) {
         q.reduced.resize(q.p.size());
         q.inlet.bind(a);
-        if(a.input.blocks->acoustic_wall) q.walls.bind(s);
+        q.walls.enabled=a.input.blocks->acoustic_wall;
         q.second.resize(q.first.size());
         // A non-null excess marks a complete residual, including on dry
         // ranks. All ranks must use the same face width and veto decisions.
@@ -246,7 +246,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
         if(!wall_flux(&a.input.gas.thermo(),left,n,v,tails)) return false;
         out.pressure=metric::dot(v.momentum,n);
         out.speed=std::max(-v.left_speed,v.right_speed);
-      } else if(!walls.exterior(model,f,n,size,out,tails,level_id==0)) return false;
+      } else if(!walls.exterior(model,f,n,size,out,tails,metric::WallSample::stage)) return false;
       if(split) {
         const auto port=z>=0?s.ports.condition(zones,f.p,f.side):GasPort{};
         const auto edge=imex::boundary(left,n,z>=0?&port:nullptr,p[f.p],

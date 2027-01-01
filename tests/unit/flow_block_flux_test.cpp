@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_flux_detail.hpp"
+#include "flow_block_wall_detail.hpp"
 #include "../support/piso_fixture.hpp"
 
 #include <algorithm>
@@ -118,6 +119,34 @@ void panel() {
   check(model.exterior(f,n,area,wall,&delta) && !wall.implicit_mass &&
         near(wall.gas.momentum.y,n.y*pa) && !wall.gas.energy &&
         packet(delta)==std::array<double,6>{},"implicit wall");
+
+  // Left wall, opposite wet cell j supplied by a neighbour. Keep the gas
+  // traces distinct from the projected velocities throughout the test.
+  const Panel left{i,i-1,0,{{-1.,0.,0.},{-.5,0.,0.}}};
+  const WallTraces acoustic{true};
+  std::uint64_t tails{};
+  auto pressure=[&](WallSample sample) {
+    ProjectionFlux out{};
+    double species{};
+    out.gas.species={&species,1};
+    check(acoustic.exterior(model,left,{-1.,0.,0.},1.,out,tails,sample),"acoustic wall");
+    check(out.gas.momentum.x==-out.pressure && !out.gas.mass && !out.gas.energy &&
+          !species && out.speed>=s.face[i].sound_speed+4.,"wall force and signal");
+    return out.pressure;
+  };
+  b.wet[j]=1;
+  s.face[j].velocity.x=12.;
+  velocity[i].mid.x=-4.;
+  velocity[j].mid.x=-12.;
+  check(pressure(WallSample::stage)==pa,"resolved normal slope");
+  velocity[j].mid.x=4.;
+  const double shock=pressure(WallSample::stage);
+  check(shock>pa,"changed stage sees reflected wave");
+  check(pressure(WallSample::endpoint)==pa,"probe uses exchanged gas");
+  velocity[j].mid.x=-12.;
+  check(pressure(WallSample::stage)==pa,"restored iterate");
+  b.wet[j]=0;
+  check(pressure(WallSample::stage)==shock && !tails,"no back cell uses full wave");
 }
 }  // namespace
 

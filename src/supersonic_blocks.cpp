@@ -174,7 +174,7 @@ namespace {
 // Probe actual compact normal speeds without accumulating flux, material
 // history or a pressure impulse. The end states do not in general equal a
 // DIRK level. Evaluate one trace per shared face even on a skew interface.
-Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local,bool initial) {
+Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local) {
   std::uint64_t tails{};
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
@@ -231,7 +231,7 @@ Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local,bool initial) {
     } else {
       metric::ProjectionFlux out{};
       out.gas.species={v.y.data(),v.y.size()};
-      if(!v.walls.exterior(model,f,n,size,out,tails,initial)) return false;
+      if(!v.walls.exterior(model,f,n,size,out,tails,metric::WallSample::endpoint)) return false;
       un=out.normal_velocity;
       wave=out.speed;
       const auto z=s.ports.zone(f.p,f.side);
@@ -257,13 +257,13 @@ Status imex_faces(GasRun& a,BlockRates& rate,OpeningStep* local,bool initial) {
 
 // Preserve the cell estimate in every method. IMEX additionally checks
 // compact speeds at the initial, transported and post-source endpoints.
-Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local,bool initial) {
+Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto* tr=a.input.grid.transport;
   const bool probe=a.input.pressure_window().imex;
   if(probe) {
-    const auto status=imex_faces(a,estimate,local,initial);
+    const auto status=imex_faces(a,estimate,local);
     if(!status) return status;
     if(local && !local->opening.empty()) local->exchange(a.comm,b,s.mesh.join,s.projection->work);
   } else if(tr && tr->les() && !reconstruct_blocks(a)) return kInvalid;
@@ -317,7 +317,7 @@ Status check_rate(GasRun& a,double dt,const char* phase) {
   const bool enlarged=s.projection && !s.projection->opening_band.empty();
   OpeningStep review;
   if(enlarged) review.audit=s.projection->passive;
-  const auto status=initial_rate(a,end,enlarged?&review:nullptr,false);
+  const auto status=initial_rate(a,end,enlarged?&review:nullptr);
   if(!status) {
     if(window.imex && a.trace && !a.rank)
       std::fprintf(stdout,"GAS imex_check phase=%s guard=invalid accepted=0\n",phase);
@@ -748,7 +748,7 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
     });
     if(!status) return status;
   }
-  status=initial_rate(a,rate,local,true);
+  status=initial_rate(a,rate,local);
   if(!status) return status;
   const bool resolved=window.staged_waves();
   double peak[5+OpeningStep::count]{rate.full,rate.transport,rate.wave,rate.diffusion,rate.guard};
