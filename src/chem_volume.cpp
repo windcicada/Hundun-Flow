@@ -278,10 +278,10 @@ struct GasReaction::Reactor final : Cantera::FuncEval {
       if(!rates(initial.data(),source.data())) return false;
       advance(*depletion,depletion_ready,dt);
       candidate=bounded();
-      // A depleted species may still be outside the component budget
-      // although total mass is admissible. Resolve this one interval from
-      // its initial composition, keeping the original acceptance tests.
-      if(!candidate && std::isfinite(total) && std::abs(total-1.)<=tol) {
+      // The tighter solve can fix a depleted component but miss the
+      // mass budget. Retry either finite defect from the original state
+      // with the same acceptance tests before rejecting the entire step.
+      if(!candidate && std::isfinite(total)) {
         auto precise=make_solver(.001,.0001);
         bool initialized=false;
         if(!rates(initial.data(),source.data())) return false;
