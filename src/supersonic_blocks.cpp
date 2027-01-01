@@ -12,6 +12,7 @@
 #include "flow_pressure_stage_detail.hpp"
 #include "flow_block_pressure_detail.hpp"
 #include "flow_block_guard_detail.hpp"
+#include "flow_block_interval_detail.hpp"
 #include "discrete_acoustic_detail.hpp"
 #include "supersonic_source_detail.hpp"
 
@@ -382,7 +383,7 @@ Status initial_rate(GasRun& a,BlockRates& estimate,OpeningStep* local,
 }
 
 Status check_rate(GasRun& a,double dt,const char* phase,BlockEndpoint* next=nullptr,
-                  bool* transport_eddy=nullptr) {
+                  bool* transport_eddy=nullptr,unsigned segment=0) {
   auto& s=*a.blocks;
   auto& r=a.step;
   const auto window=a.input.pressure_window();
@@ -406,13 +407,30 @@ Status check_rate(GasRun& a,double dt,const char* phase,BlockEndpoint* next=null
   s.projected.full=std::max(s.projected.full,peaks[0]);
   s.projected.guard=std::max(s.projected.guard,peaks[4]);
   r.peak_cfl=std::max(r.peak_cfl,dt*peaks[0]);
-  const bool wave=window.wave_ok(r.peak_cfl,s.projected.guard);
   const bool transport=PressureWindow::stable(dt,peaks[1]);
   const double cfl=a.input.control.cfl;
+  auto* interval=s.projection?s.projection->interval:nullptr;
   if(review.audit && a.trace && !a.rank)
     std::fprintf(stdout,"GAS opening_audit phase=%s veto=%.0f ring_cfl=%.17g flow_cfl=%.17g full_cfl=%.17g\n",
                  phase,peaks[6],dt*peaks[5],dt*peaks[1],dt*peaks[0]);
-  if(enlarged && (peaks[6] || !OpeningStep::accepts(review.audit!=nullptr,dt*peaks[5],dt*peaks[1],cfl))) {
+  const bool denied=enlarged &&
+      (peaks[6] || !OpeningStep::accepts(review.audit!=nullptr,dt*peaks[5],dt*peaks[1],cfl));
+  bool wave;
+  if(interval) {
+    // This is the freshly restored conservative endpoint, NOT the last
+    // pressure iterate. The opening, transport and jump tests use H.
+    using G=IntervalGuard;
+    const auto point=segment==1?G::v1:segment==2?G::v2:segment==3?G::v3:G::source;
+    wave=!denied && transport && enlarged && review.audit && !r.halvings &&
+         !s.projection->replaying && s.projected.guard==imex::unclassified &&
+         r.peak_cfl<=G::envelope && dt*s.projected.transport<=cfl &&
+         interval->audit(point,dt*peaks[0],dt*peaks[1],dt*peaks[5],peaks[4],peaks[6]!=0.) &&
+         interval->close(point);
+    if(segment && a.trace && !a.rank)
+      std::fprintf(stdout,"GAS imex_segment level=%u accepted=%d dt_s=%.17g h_s=%.17g full_cfl=%.17g\n",
+                   segment,int(wave),dt/3.,dt/6.,dt*peaks[0]/3.);
+  } else wave=window.wave_ok(r.peak_cfl,s.projected.guard);
+  if(denied) {
     if(a.trace && !a.rank)
       std::fprintf(stdout,"GAS opening_retry phase=%s veto=%.0f ring_cfl=%.17g\n",
                    phase,peaks[6],dt*peaks[5]);
@@ -642,7 +660,8 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate,BlockEndpoint* nex
       // A failed endpoint returns before transport. Never carry this
       // evidence to another attempt, replay or source-modified state.
       const bool reuse=s.pdf && !r.halvings && !s.projection->replaying;
-      status=check_rate(a,dt,"transport",nullptr,reuse?&transport_eddy:nullptr);
+      status=check_rate(a,dt,"transport",nullptr,reuse?&transport_eddy:nullptr,
+                        s.projection->interval?3U:0U);
       if(!status) return status;
     }
   } else for(unsigned stage=0;stage<3;++stage) {
@@ -715,6 +734,7 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate,BlockEndpoint* nex
     const auto status=check_rate(a,dt,"source",next);
     if(!status) return status;
   }
+  if(s.projection && s.projection->interval && !s.projection->interval->complete()) return kReject;
   for(std::size_t i=6;i<r.ports.size();++i) {
     const auto* flux=r.port_exchange.row(i);
     for(std::size_t k=0;k<w;++k) r.boundary_change[k]+=dt*flux[k];
@@ -761,6 +781,14 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate,BlockEndpoint* nex
   return {};
 }
 }  // namespace
+
+// The caller has restored V_i and sealed the corresponding flow ledger.
+// Only V3 at the usual transport endpoint may supply the PDF eddy state.
+Status check_segment(GasRun& a,double dt,unsigned level) {
+  if((level!=1 && level!=2) || !a.blocks->projection || !a.blocks->projection->interval)
+    return kReject;
+  return check_rate(a,dt,level==1?"segment1":"segment2",nullptr,nullptr,level);
+}
 
 Status trace_blocks(const GasRun& a,std::uint64_t step,std::uint64_t elapsed_ns) {
   const auto& cost=a.blocks->cost;
@@ -898,20 +926,34 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
                                  std::min(.42,control.cfl)/(ark::gamma_ark*band));
     stage_limit=std::max(ordinary,std::nextafter(bound,0.));
   }
+  IntervalGuard interval;
+  bool segmented=false;
+  const auto& plan=*a.input.blocks;
+  if(plan.segmented && reusable && plan.nested && plan.linear && plan.acoustic_wall && local && local->audit &&
+     !resting && ordinary>original && a.input.grid.transport &&
+     !a.input.grid.transport->mixture_diffusion() && full_bound>0.) {
+    const auto* x=peak+5;
+    const double proposal=IntervalGuard::proposal(window,rate,x,control.cfl,ceiling);
+    if(proposal>0. && interval.begin(window,rate,x,control.cfl,ceiling,proposal)) {
+      stage_limit=proposal;
+      segmented=true;
+    }
+  }
   if(local && local->audit && a.trace && !a.rank)
     std::fprintf(stdout,"GAS opening_audit phase=initial veto=%.0f ordinary_s=%.17g stage_s=%.17g "
                  "wave_excess_hz=%.17g full_bound_hz=%.17g\n",
                  peak[5+OpeningStep::passive_veto],ordinary,stage_limit,excess,full_bound);
   double dt=window.step(std::min(ceiling,stage_limit),resolved?rate.transport:0.,control.cfl);
   const char* cause=dt==ceiling?"time":dt==window.interval()?"frequency":
-                    dt==stage_limit?(window.imex?"strong_wave":resolved?"stage_wave":"wave_diffusion"):"transport";
+                    dt==stage_limit?(segmented?"segment":window.imex?"strong_wave":resolved?"stage_wave":"wave_diffusion"):"transport";
   if(window.imex && a.trace && !a.rank)
     std::fprintf(stdout,"GAS imex_check phase=initial guard=%s control=%s dt_s=%.17g "
                  "full_cfl=%.17g transport_cfl=%.17g\n",
                  imex::reason(rate.guard),cause,dt,dt*rate.full,dt*rate.transport);
   for(unsigned pass=0;pass<=control.max_halvings && dt>0.;++pass,dt*=.5) {
     a.step.halvings=pass;
-    if(local && peak[5+OpeningStep::supply] && dt>original) {
+    const bool first_interval=segmented && !pass;
+    if(first_interval || (local && peak[5+OpeningStep::supply] && dt>original)) {
       // This condition is global. Keep the exchanged mask through all
       // replays and both chemistry halves, then return it before retry.
       auto& band=a.blocks->projection->opening_band;
@@ -919,9 +961,13 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
         std::vector<unsigned char>& cells;
         std::vector<unsigned char>& saved;
         OpeningAudit*& audit;
-        ~ReturnBand() { cells.swap(saved); audit=nullptr; }
-      } restore{band,opening.opening,a.blocks->projection->passive};
-      if(dt>ordinary) {
+        IntervalGuard*& trial;
+        ~ReturnBand() { cells.swap(saved); audit=nullptr; trial=nullptr; }
+      } restore{band,opening.opening,a.blocks->projection->passive,a.blocks->projection->interval};
+      // All later attempts restart at the accepted gas using the GKC
+      // table and its original gates, with this macro time halved.
+      if(first_interval) restore.trial=&interval;
+      if(first_interval || dt>ordinary) {
         audit.reset();
         a.blocks->projection->passive=&audit;
       }
@@ -958,7 +1004,9 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
       if(window.imex) {
         std::fprintf(stdout," imex=1 initial_guard=%s guard=%s stage_cfl=%.17g",
                      imex::reason(rate.guard),imex::reason(s.projected.guard),
-                     ark::gamma_ark*a.step.peak_cfl);
+                     first_interval?a.step.peak_cfl/6.:ark::gamma_ark*a.step.peak_cfl);
+        if(plan.segmented) std::fprintf(stdout," table=%s legacy_diag_cfl=%.17g",
+                     first_interval?"segmented":"gkc",ark::gamma_ark*a.step.peak_cfl);
         if(window.frequency_hz>0.) std::fprintf(stdout," frequency_s=%.17g",window.interval());
         if(rate.guard) std::fprintf(stdout," wave_limit_s=%.17g",stage_limit);
         if(rate.transport>0.) std::fprintf(stdout," transport_s=%.17g",control.cfl/rate.transport);

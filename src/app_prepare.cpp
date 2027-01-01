@@ -89,6 +89,7 @@ void write_common(const Setup& s,const Path& staging) {
     meta<<R"(,"pressure":{"scheme":"pressure_correction")";
     if(s.blocks->time!=PressureTime::projected)
       meta<<R"(,"time_integrator":")"<<pressure_time(s.blocks->time)<<'"';
+    if(s.blocks->segmented) meta<<R"(,"imex_table":"segmented")";
     if(s.blocks->hybrid) meta<<R"(,"flux":"hybrid")";
     if(s.blocks->nested) meta<<R"(,"coupling":)"<<quote(s.blocks->receiver?"receiver":"nested");
     if(s.blocks->time==PressureTime::imex) {
@@ -432,6 +433,8 @@ Status prepare_case(const std::filesystem::path& input,
                 s.closure.c_str(),s.gas.transport.c_str());
     if(s.blocks) std::printf("GRID type=grid_vv ranks=%zu geometry=on_start scheme=%s\n",
                             s.blocks->files.vertices.size(),s.block_pressure()?"pressure_correction":"hllc");
+    if(s.blocks && s.blocks->segmented)
+      std::printf("PRESSURE imex_table=segmented selection=conditional\n");
     if(s.teno()) std::printf("DENSITY scheme=teno solver=supersonic flux=acoustic_split\n");
     const auto& gas=s.gas;
     std::printf("CHEMISTRY model=%s",gas.reactor_name());

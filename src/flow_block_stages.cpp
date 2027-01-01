@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_pressure_detail.hpp"
 #include "flow_block_guard_detail.hpp"
+#include "flow_block_interval_detail.hpp"
 #include "flow_block_ark_detail.hpp"
 #include "flow_block_budget_detail.hpp"
 #include "pdf_blocks_detail.hpp"
@@ -49,7 +50,8 @@ Status BlockProjection::stages(GasRun& a,const GasConserved* from,double dt) {
   failed=false;
   const auto cfl=a.step.peak_cfl;
   auto status=integrate(a,from,dt);
-  if(status || status.code!=StatusCode::rejected_step) return status;
+  // A failed segment must return to the original global step base.
+  if(interval || status || status.code!=StatusCode::rejected_step) return status;
   int retry=failed;
   if(MPI_Allreduce(MPI_IN_PLACE,&retry,1,MPI_INT,MPI_MAX,a.comm)!=MPI_SUCCESS)
     return {StatusCode::mpi_failure,886U};
@@ -92,8 +94,9 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
       !c.blocks->hybrid && !replaying && !c.block_pdf.fields && !c.drops && !c.grid.source &&
       !c.thermal_moment && !c.reaction.pasr() && c.grid.transport && !c.grid.transport->les();
   if(a.trace && !a.rank)
-    std::fprintf(stdout,"GAS pressure_begin t_s=%.17g dt_s=%.17g attempt=%u replay=%d\n",
-                 a.input.control.time_s,dt,unsigned(step.halvings),int(replaying));
+    std::fprintf(stdout,"GAS pressure_begin t_s=%.17g dt_s=%.17g attempt=%u replay=%d%s\n",
+                 a.input.control.time_s,dt,unsigned(step.halvings),int(replaying),
+                 interval?" table=segmented":"");
   GasDiffusionReport total{};
   decltype(s.work.convection.counts) counts{};
   double eos{},change{},conserved{},continuity{};
@@ -105,11 +108,23 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
   std::fill(ports.begin(),ports.end(),PortFlow{});
   bool fresh=true;
   bool overdraft=false;
-  for(unsigned level=0;level<3;++level) {
-    const double h=dt*ark::diagonal(level);
-    const double weight=ark::weight(level);
+  for(unsigned level=0;level<(interval?4u:3u);++level) {
+    const double h=interval?(level?dt/6.:0.):dt*ark::diagonal(level);
+    const double weight=interval?(level?1./3.:0.):ark::weight(level);
+    const double node=interval?(level?(2.*level-1.)/6.:0.):ark::abscissa(level);
+    const auto* old_base=interval && level>1?endpoint.cells.data():from;
     level_id=level;
-    if(split && level) {
+    if(interval && level) {
+      // Rebuild B from the real preceding endpoint. At the last stage
+      // both retained slow rates are still needed before reusing slot 1.
+      Status finite;
+      for(std::size_t i=0;i<s.wet.size();++i) {
+        if(!block_ark::segment::known(level,h,old_base[i],slow[(level-1)%2].data()+w*i,
+             level==3?slow[1].data()+w*i:nullptr,known.cells[i])) finite=reject;
+      }
+      finite=output_collective_status(a.comm,finite);
+      if(!finite) return finite;
+    } else if(split && level) {
       auto& stored=level==1?first:second;
       std::copy(s.rates.begin(),s.rates.end(),stored.begin());
       Status finite;
@@ -297,18 +312,21 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     if(a.trace && !a.rank)
       std::fprintf(stdout,"GAS pressure_stage gkc=%u accepted=%d at_s=%.17g h_s=%.17g "
                    "predicted=%d updates=%u iterations=%u eos=%.17g velocity=%.17g state=%.17g continuity_kg_s=%.17g\n",
-                   level,int(bool(result)),a.input.control.time_s+dt*ark::abscissa(level),h,
+                   level,int(bool(result)),a.input.control.time_s+dt*node,h,
                    int(seed),step.pressure_updates-updates,step.pressure_iterations-iterations,
                    step.pressure_error,step.predictor_error,step.conserved_error,step.continuity_kg_s);
     if(!result) return result;
     if(a.trace && split && level && columns)
       std::fprintf(stdout,"GAS inlet_linearization stage=%u rank=%d pairs=%zu\n",
                    level,a.rank,columns);
-    if(split && level==1) {
+    if(interval || (split && level==1)) {
       const double start=a.trace?MPI_Wtime():0.;
-      const auto status=block_ark::bound_excess(*this,a,from,dt,overdraft);
+      const auto status=interval?block_ark::bound_excess(*this,a,old_base,dt,overdraft,level):
+                                 block_ark::bound_excess(*this,a,from,dt,overdraft);
       if(a.trace) s.cost.full+=MPI_Wtime()-start;
       if(!status) return status;
+      if(interval && !interval->close(level?static_cast<IntervalGuard::Point>(2*level):
+                                           IntervalGuard::u0)) return reject;
     }
     // Keep gross in/out and material transfer separate on a sign change.
     faces[0]+=wave_faces;
@@ -317,16 +335,32 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
     faces[3]+=shared_waves;
     wall_tails+=tails;
     for(std::size_t i=0;i<exits.size();++i) s.exits[i]+=exits[i];
-    if(s.pdf) s.pdf->integrate(weight);
-    accepted.integrate(step.port_exchange,weight);
-    for(std::size_t i=0;i<ports.size();++i) ports[i].integrate(step.ports[i],weight);
-    if(auto* tr=a.input.grid.transport) tr->integrate(dt*weight,total);
+    if(weight>0.) {
+      if(s.pdf) s.pdf->integrate(weight);
+      accepted.integrate(step.port_exchange,weight);
+      for(std::size_t i=0;i<ports.size();++i) ports[i].integrate(step.ports[i],weight);
+      if(auto* tr=a.input.grid.transport) tr->integrate(dt*weight,total);
+    }
     accumulate(total,step.diffusion);
     for(std::size_t k=0;k<counts.size();++k) counts[k]+=s.work.convection.counts[k];
     eos=std::max(eos,step.pressure_error);
     change=std::max(change,step.predictor_error);
     conserved=std::max(conserved,step.conserved_error);
     continuity=std::max(continuity,step.continuity_kg_s);
+    if(interval && level) {
+      const auto status=combine(a,old_base,dt);
+      if(!status) return status;
+      if(level<3) {
+        const auto recovered=restore_blocks(a,endpoint.cells.data());
+        if(!recovered) return recovered;
+        const auto checked=check_segment(a,dt,level);
+        if(!checked) return checked;
+        // imex_faces rebuilds the complete convective and LES traces.
+        auto* tr=c.grid.transport;
+        if(tr && !tr->les() && !s.slopes.prepare(a.comm,s,*tr)) return reject;
+        fresh=true;
+      }
+    }
   }
   if(a.input.blocks->hybrid) {
     step.wall_tails=wall_tails;
@@ -340,7 +374,7 @@ Status BlockProjection::integrate(GasRun& a,const GasConserved* from,double dt) 
         static_cast<unsigned long long>(faces[2]),static_cast<unsigned long long>(faces[3]));
     }
   }
-  if(split) {
+  if(split && !interval) {
     const auto status=combine(a,from,dt);
     if(!status) return status;
   }
@@ -368,8 +402,10 @@ Status BlockProjection::combine(GasRun& a,const GasConserved* from,double dt) {
     const int j=s.wet[i];
     const auto& q=s.face[j];
     auto& out=known.cells[i];
-    if(!block_ark::accept(dt,from[i],first.data()+w*i,second.data()+w*i,
-                          s.rates.data()+w*i,out) || !a.input.gas.recover(out,recovered,q.temperature_k)) {
+    const bool formed=interval?
+        block_ark::segment::end(dt/6.,from[i],s.rates.data()+w*i,out):
+        block_ark::accept(dt,from[i],first.data()+w*i,second.data()+w*i,s.rates.data()+w*i,out);
+    if(!formed || !a.input.gas.recover(out,recovered,q.temperature_k)) {
       ++a.step.failed_cells;
       reduced[j]=1;
       failed=true;
@@ -381,10 +417,16 @@ Status BlockProjection::combine(GasRun& a,const GasConserved* from,double dt) {
   }
   if(MPI_Allreduce(MPI_IN_PLACE,peak,2,MPI_DOUBLE,MPI_MAX,a.comm)!=MPI_SUCCESS)
     return {StatusCode::mpi_failure,886U};
-  if(a.trace && !a.rank)
-    std::fprintf(stdout,"GAS imex_weighted admissible=%d stage_difference=%.17g\n",!peak[0],peak[1]);
+  const bool advance=interval && level_id<3;
+  if(a.trace && !a.rank) {
+    if(advance)
+      std::fprintf(stdout,"GAS imex_endpoint level=%u admissible=%d stage_difference=%.17g\n",
+                   level_id,!peak[0],peak[1]);
+    else std::fprintf(stdout,"GAS imex_weighted admissible=%d stage_difference=%.17g\n",
+                      !peak[0],peak[1]);
+  }
   if(peak[0] || !std::isfinite(peak[1])) return reject;
-  std::swap(known,s.stage);
+  std::swap(known,advance?endpoint:s.stage);
   return {};
 }
 

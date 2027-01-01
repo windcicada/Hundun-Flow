@@ -353,6 +353,8 @@ void gas_models(Value root,Setup& s) {
           "pressure.local_opening_step requires fixed IMEX pressure blocks");
   require(!p || !yyjson_obj_get(p,"wall_trace"),
           "pressure.wall_trace requires fixed IMEX pressure blocks");
+  require(!p || !yyjson_obj_get(p,"imex_table"),
+          "pressure.imex_table requires fixed IMEX pressure blocks");
   require(!p || !pressure_io::specified(p),
           "pressure tolerances require the pressure solver on fixed blocks with time_integrator=imex");
   if(!s.blocks && yyjson_obj_get(root,"amr") && p && yyjson_obj_get(p,"time_integrator")) {
@@ -718,6 +720,17 @@ Setup read_setup(const Path& input,const Path& staging,std::string_view solver) 
       prepare_spray(spray,staging,s,*gas.provider());
     }
     gas_models(root,s);
+    if(auto* p=yyjson_obj_get(root,"pressure"); yyjson_obj_get(p,"imex_table")) {
+      const auto& b=*s.blocks;
+      require(string_value(p,"imex_table")=="segmented" && s.block_pressure() &&
+              b.time==PressureTime::imex && b.linear && b.receiver && b.nested && !b.hybrid &&
+              b.passive_opening_step && b.acoustic_wall,
+              "pressure.imex_table requires segmented on linear IMEX receiver blocks "
+              "with passive openings and acoustic walls");
+      require(!s.pdf.empty() && s.gas.reacting() && !s.gas.mixing_c_z && s.gas.fixed_schmidt(),
+              "segmented requires reacting gas with PDF and constant Schmidt diffusion");
+      s.blocks->segmented=true;
+    }
     if(s.gas.progress==kerosene_short)
       require(gas.kerosene_four_step(),"kerosene_short requires the four-step kerosene rate model");
     read_run(root,s);

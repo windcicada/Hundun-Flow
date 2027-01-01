@@ -2,6 +2,7 @@
 #pragma once
 
 #include "flow_block_pressure_detail.hpp"
+#include "flow_block_segment_detail.hpp"
 #include "discrete_acoustic_detail.hpp"
 #include "io_output_detail.hpp"
 #include "pdf_blocks_detail.hpp"
@@ -13,11 +14,14 @@
 
 namespace hundun::detail::block_ark {
 
+// With a segment index, dt is the whole H, from is V_(i-1) (V0 at
+// i=0) and only the current S_i may change. The previous endpoints,
+// earlier S1 and q.first are not scratch. Without an index, retain GKC.
 // Use the converged I1 = F1 - S1. At fixed I1, each outward high-order
 // excess X contributes -alpha*dt*X/V to B2. Its low-order base L need
 // not be admissible by itself. Only the actual physical trial can fail.
 inline Status bound_excess(BlockProjection& q,GasRun& a,const GasConserved* from,double dt,
-                           bool& overdraft) {
+                           bool& overdraft,unsigned level=std::numeric_limits<unsigned>::max()) {
   overdraft=false;
   auto& s=*a.blocks;
   auto& conv=s.work.convection;
@@ -27,41 +31,75 @@ inline Status bound_excess(BlockProjection& q,GasRun& a,const GasConserved* from
   const auto& b=s.mesh.grid;
   const auto& join=s.mesh.join;
   const auto w=a.step.boundary_change.size();
-  const double h=ark::gamma_ark*dt,span=ark::alpha*dt;
+  const bool segments=level!=std::numeric_limits<unsigned>::max();
+  if(segments && level>3) return reject;
+  const auto slot=segments?level%2:1u;
+  const double half=segments?dt/6.:0.;
+  // The stage-zero pressure trace has zero diagonal, but S0 has span H/6.
+  const double h=segments?(level?half:0.):ark::gamma_ark*dt;
+  const double span=segments?0.:ark::alpha*dt;
   auto limit=[&](int i){return q.second.data()+w*i;};
   int active[2]{};
   std::size_t seeds{},restricted{},negative{};
   for(std::size_t i=0;i<s.wet.size();++i) {
     const auto j=w*i;
     const auto* full=s.rates.data()+j;
-    const auto* slow=q.slow[1].data()+j;
+    const auto* slow=q.slow[slot].data()+j;
     auto* r=limit(int(i));
-    const double scale=span/a.volumes[i];
     bool seed=false,cut=false;
 
-    // Store the retained fraction for each outgoing partial density.
-    // No credit for a positive increment on another face: that neighbour
-    // may have to restrict it. This also protects cells with B2 >= 0.
-    auto allowance=[&](std::size_t k,double low,double rate) {
-      if(low+span*rate<0. && rate<0.) seed=true;
-      if(a.trace && low<0.) ++negative;
-      const double loss=scale*r[k];
-      // Leave only a rounding margin in the fraction, never edit a state.
-      constexpr double roundoff=32.*std::numeric_limits<double>::epsilon();
-      r[k]=loss>0. && low<loss?std::max(0.,low/loss-roundoff):1.;
-      cut|=r[k]<1.;
-    };
-    auto base=[&](double z,std::size_t k) {
-      return ark::known(2,z,dt,q.first[j+k],q.slow[0][j+k],full[k]-slow[k],0.);
-    };
-    double rem=base(from[i].density,0),balance=slow[0];
-    for(std::size_t k=5;k<w;++k) {
-      const double low=base(from[i].species_density.data[k-5],k);
-      allowance(k,low,slow[k]);
-      rem-=low;
-      balance-=slow[k];
+    if(segments) {
+      auto base=[&](double x,std::size_t k) {
+        const double implicit=level?full[k]-slow[k]:0.;
+        return segment::bases(level,half,x,implicit,level==2?q.slow[1][j+k]:0.);
+      };
+      auto reserve=[&](std::size_t k,segment::Bases low,double rate) {
+        segment::Allowance allowed;
+        if(!segment::allowance(level,half,low,rate,r[k],a.volumes[i],allowed)) {
+          active[0]=2; // collective reject before either exchange
+          return;
+        }
+        r[k]=allowed.keep;
+        seed|=allowed.seed;
+        cut|=allowed.keep<1.;
+        if(a.trace && allowed.negative_base) ++negative;
+      };
+      auto rem=base(from[i].density,0);
+      double balance=slow[0];
+      for(std::size_t k=5;k<w;++k) {
+        const auto low=base(from[i].species_density.data[k-5],k);
+        reserve(k,low,slow[k]);
+        rem.endpoint-=low.endpoint;
+        rem.next-=low.next;
+        balance-=slow[k];
+      }
+      reserve(4,rem,balance);
+    } else {
+      const double scale=span/a.volumes[i];
+      // Store the retained fraction for each outgoing partial density.
+      // No credit for a positive increment on another face: that neighbour
+      // may have to restrict it. This also protects cells with B2 >= 0.
+      auto allowance=[&](std::size_t k,double low,double rate) {
+        if(low+span*rate<0. && rate<0.) seed=true;
+        if(a.trace && low<0.) ++negative;
+        const double loss=scale*r[k];
+        // Leave only a rounding margin in the fraction, never edit a state.
+        constexpr double roundoff=32.*std::numeric_limits<double>::epsilon();
+        r[k]=loss>0. && low<loss?std::max(0.,low/loss-roundoff):1.;
+        cut|=r[k]<1.;
+      };
+      auto base=[&](double z,std::size_t k) {
+        return ark::known(2,z,dt,q.first[j+k],q.slow[0][j+k],full[k]-slow[k],0.);
+      };
+      double rem=base(from[i].density,0),balance=slow[0];
+      for(std::size_t k=5;k<w;++k) {
+        const double low=base(from[i].species_density.data[k-5],k);
+        allowance(k,low,slow[k]);
+        rem-=low;
+        balance-=slow[k];
+      }
+      allowance(4,rem,balance);
     }
-    allowance(4,rem,balance);
     r[0]=cut;
     if(seed) ++seeds;
     if(!cut) continue;
@@ -72,8 +110,9 @@ inline Status bound_excess(BlockProjection& q,GasRun& a,const GasConserved* from
       if(b.wet[n] && b.site[n]==metric::Site::partition) active[1]=1;
     }
   }
-  active[0]=seeds!=0;
+  if(!active[0]) active[0]=seeds!=0;
   if(MPI_Allreduce(MPI_IN_PLACE,active,2,MPI_INT,MPI_MAX,a.comm)!=MPI_SUCCESS) return communication;
+  if(active[0]==2) return reject;
   if(!active[0]) return {};
   overdraft=true; // collective risk before limiting, not a failed gas recovery
 
@@ -109,10 +148,10 @@ inline Status bound_excess(BlockProjection& q,GasRun& a,const GasConserved* from
     std::fill(work.send.begin(),work.send.end(),0.);
   }
 
-  // B1 is dead. Accumulate integrated rates there, updating each cell
+  // The stage RHS is dead. Accumulate integrated rates there, updating each cell
   // just once. A restricted cell visits ALL its wet pairs and sums the
   // retained flux directly. Its unrestricted neighbour only needs the
-  // signed difference. This avoids subtracting a nearly cancelled S1.
+  // signed difference. This avoids subtracting a nearly cancelled correction.
   auto add=[&](int i,const double* x,double factor,bool changed) {
     auto* r=limit(i);
     if(changed) r[2]=1.;
@@ -180,7 +219,7 @@ inline Status bound_excess(BlockProjection& q,GasRun& a,const GasConserved* from
     restrict_rate(4,closure);
     const double remove=1.-keep;
     // The right-cell rate always has the opposite orientation. Where
-    // the original S1 is retained in storage, send only its change.
+    // the original correction is retained in storage, send only its change.
     add(i,x,left[0]?-keep:remove,keep<1.);
     const double factor=right[0]?keep:-remove;
     if(j>=0) add(j,x,factor,keep<1.);
@@ -193,6 +232,9 @@ inline Status bound_excess(BlockProjection& q,GasRun& a,const GasConserved* from
     ++limited;
     if(j<0) ++remote;
     smallest=std::min(smallest,keep);
+    // S0 participates only in the next algebraic RHS. No accepted
+    // material or kinetic-energy integral is drawn from that trace.
+    if(level==0) return true;
     if(auto* tr=a.input.grid.transport;tr && tr->track_energy) {
       const auto u=s.face[p].velocity,v=s.face[n].velocity;
       const Real3 dm{x[1]-.5*(u.x+v.x)*x[0],x[2]-.5*(u.y+v.y)*x[0],
@@ -244,7 +286,7 @@ inline Status bound_excess(BlockProjection& q,GasRun& a,const GasConserved* from
     const double inv=1./a.volumes[i];
     auto update=[&](std::size_t k,double sum) {
       auto& full=s.rates[j+k];
-      auto& slow=q.slow[1][j+k];
+      auto& slow=q.slow[slot][j+k];
       const double before=slow;
       const double next=r[0]?inv*sum:before+inv*sum;
       if(next==before) return;
@@ -260,7 +302,27 @@ inline Status bound_excess(BlockProjection& q,GasRun& a,const GasConserved* from
     update(3,z.momentum_density.z);
     update(4,z.energy_density);
     for(std::size_t k=5;k<w;++k) update(k,z.species_density.data[k-5]);
-    if(a.trace) {
+    if(a.trace && segments) {
+      // Inspect the actual recomposed states, including closure. This
+      // diagnostic cannot replace a collective physical endpoint check.
+      auto inspect=[&](double v0,std::size_t k) {
+        const double endpoint=level?v0+2.*half*s.rates[j+k]:v0;
+        const double sx=q.slow[slot][j+k];
+        const double term=level==2?3.*sx-2.*q.slow[1][j+k]:sx;
+        return segment::Bases{endpoint,level==3?0.:endpoint+half*term};
+      };
+      const auto negative_part=[&](segment::Bases x) {
+        return (level && x.endpoint<0.) || (level<3 && x.next<0.);
+      };
+      auto rem=inspect(from[i].density,0);
+      for(std::size_t k=5;k<w;++k) {
+        const auto part=inspect(from[i].species_density.data[k-5],k);
+        rem.endpoint-=part.endpoint;
+        rem.next-=part.next;
+        remaining+=negative_part(part);
+      }
+      remaining+=negative_part(rem);
+    } else if(a.trace) {
       auto known=[&](double u,std::size_t k) {
         return ark::known(2,u,dt,q.first[j+k],q.slow[0][j+k],s.rates[j+k],q.slow[1][j+k]);
       };
@@ -273,10 +335,16 @@ inline Status bound_excess(BlockProjection& q,GasRun& a,const GasConserved* from
       remaining+=rem<0.;
     }
   }
-  if(a.trace && (seeds || restricted || candidates))
-    std::fprintf(stdout,"GAS imex_budget rank=%d replay=%d seeds=%zu restricted=%zu candidates=%zu "
+  if(a.trace && (seeds || restricted || candidates)) {
+    if(segments)
+      std::fprintf(stdout,"GAS imex_budget rank=%d replay=%d seeds=%zu restricted=%zu candidates=%zu "
+                   "limited=%zu shared=%zu min_keep=%.9g negative_low=%zu negative_changed=%zu level=%u\n",
+                   a.rank,int(q.replaying),seeds,restricted,candidates,limited,remote,smallest,negative,remaining,level);
+    else
+      std::fprintf(stdout,"GAS imex_budget rank=%d replay=%d seeds=%zu restricted=%zu candidates=%zu "
                  "limited=%zu shared=%zu min_keep=%.9g negative_low=%zu negative_changed=%zu\n",
                  a.rank,int(q.replaying),seeds,restricted,candidates,limited,remote,smallest,negative,remaining);
+  }
   return output_collective_status(a.comm,status);
 }
 

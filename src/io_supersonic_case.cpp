@@ -270,7 +270,7 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
   auto* root=yyjson_doc_get_root(doc.get());
   if(!root || has_duplicate_keys(root,0) ||
      !gas_keys(root,{"solver","units","scheme","reconstruction","time_integrator","thermal_moment","pressure_flux","pressure_coupling",
-                 "pressure_tolerances","local_opening_step","wall_trace","resolve_frequency_hz","pdf","sampling","amr","cfl",
+                 "imex_table","pressure_tolerances","local_opening_step","wall_trace","resolve_frequency_hz","pdf","sampling","amr","cfl",
                  "blocks","cells","length_m","area_m2","axes_file","origin_m",
                  "thermo","mechanism","closure","initial","regions","boundaries","transport","chemistry",
                  "turbulence","velocity_file","solids","fluid_marker","wall_zones","inlet_faces","spray","patches","wall_profiles","wall_flux","limiter_length_m","channel_m"}) ||
@@ -279,7 +279,8 @@ Status read_gas_case(const std::filesystem::path& dir,GasCase& c) {
      !finite_real(yyjson_obj_get(root,"cfl"),c.control.cfl) ||
      !(c.control.cfl>0. && c.control.cfl<=1.)) return kCase;
   if(!yyjson_obj_get(root,"blocks") &&
-     (yyjson_obj_get(root,"pressure_tolerances") || yyjson_obj_get(root,"local_opening_step") ||
+     (yyjson_obj_get(root,"imex_table") || yyjson_obj_get(root,"pressure_tolerances") ||
+      yyjson_obj_get(root,"local_opening_step") ||
       yyjson_obj_get(root,"wall_trace") || yyjson_obj_get(root,"reconstruction") ||
       (yyjson_obj_get(root,"pressure_flux") &&
        (string_value(root,"solver")!="pressure" || !yyjson_obj_get(root,"amr"))))) return kCase;

@@ -36,7 +36,15 @@ Status BlockProjection::predict(GasRun& a,double h) {
   auto& s=*a.blocks;
   // The preceding converged stage supplies the transport divergence.
   // Rebuild the pressure row at h, even for the first implicit stage.
-  if(!assemble(a,h,false,a.input.blocks->nested)) return reject;
+  // Only the first interval starts on the preceding physical stage.
+  // Later intervals have fresh endpoint gradients, not a W_i residual.
+  const bool reuse=a.input.blocks->nested && !(interval && level_id>1);
+  // Only the first guess of a segment starts on a freshly checked base:
+  // stage zero assembled U0, or check_segment probed V1/V2. Neither
+  // known() nor the face budget changes that base pressure or gradient.
+  // This is unrelated to reuse of the lagged diffusive rate above.
+  const bool prepared=interval && level_id>=1 && level_id<=3 && !replaying && !a.step.halvings;
+  if(!assemble(a,h,false,reuse,nullptr,nullptr,prepared)) return reject;
   const auto width=a.step.boundary_change.size();
   const auto& thermo=a.input.gas.thermo();
   Status ok;

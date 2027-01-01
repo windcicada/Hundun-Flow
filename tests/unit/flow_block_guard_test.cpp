@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_guard_detail.hpp"
+#include "flow_block_interval_detail.hpp"
 #include "../support/piso_fixture.hpp"
 
 #include <cstdio>
@@ -14,6 +15,31 @@ void check(bool ok,const char* where) {
     std::fprintf(stderr,"failed: %s\n",where);
     std::exit(1);
   }
+}
+
+void segments() {
+  using G=IntervalGuard;
+  using O=OpeningStep;
+  const PressureWindow window{0.,false,true};
+  const BlockRates rate{4.,1.,4.,0.,imex::unclassified};
+  O step;
+  step.peak[O::trigger]=step.peak[O::supply]=1.;
+  step.peak[O::ring]=step.peak[O::ring_wave]=2.;
+  step.peak[O::wave_excess]=3.;
+  const double H=G::proposal(window,rate,step.peak,.4,1.);
+  G trial;
+  check(H*rate.full>1. && H*rate.full<=G::envelope &&
+        trial.begin(window,rate,step.peak,.4,1.,H),"bounded interval");
+  auto review=[&](G& guard,G::Point p,bool veto) {
+    return guard.audit(p,H*rate.full,H*rate.transport,H*step.peak[O::ring],rate.guard,veto);
+  };
+  for(auto p:{G::u0,G::w1,G::v1,G::w2,G::v2,G::w3,G::v3})
+    check(review(trial,p,false) && trial.close(p),"ordered physical checks");
+  check(!trial.complete(),"source check still required");
+  auto failed=trial;
+  check(!review(failed,G::source,true) && !failed.close(G::source) && !failed.complete(),
+        "late opening veto discards all segments");
+  check(review(trial,G::source,false) && trial.close(G::source) && trial.complete(),"source accepted");
 }
 
 void faces() {
@@ -107,4 +133,5 @@ void faces() {
 
 int main() {
   faces();
+  segments();
 }

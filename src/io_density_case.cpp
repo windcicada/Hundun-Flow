@@ -17,6 +17,7 @@ void blocks(std::ostream& out,const Setup& s) {
   if(s.blocks->linear) out<<R"(,"reconstruction":"linear")";
   if(s.blocks->time!=PressureTime::projected)
     out<<R"(,"time_integrator":")"<<pressure_time(s.blocks->time)<<'"';
+  if(s.blocks->segmented) out<<R"(,"imex_table":"segmented")";
   const auto& t=s.blocks->tolerances;
   if(!t.defaults())
     out<<R"(,"pressure_tolerances":{"nonlinear_tolerance":)"<<t.nonlinear

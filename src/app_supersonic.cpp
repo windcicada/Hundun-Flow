@@ -73,6 +73,7 @@ Status prepare(GasRun& run,const ApplicationRunOptions& options,ApplicationRunRe
     if(c.blocks->passive_opening_step) std::fprintf(stdout,"GAS local_opening_step=passive\n");
     else if(c.blocks->local_opening_step) std::fprintf(stdout,"GAS local_opening_step=true\n");
     if(c.blocks->acoustic_wall) std::fprintf(stdout,"GAS wall_trace=acoustic\n");
+    if(c.blocks->segmented) std::fprintf(stdout,"GAS imex_table=segmented selection=conditional\n");
     if(c.blocks->receiver)
       std::fprintf(stdout,"GAS pressure_response=receiver diffusion_refresh=first_corrected_seed\n");
     const auto& t=c.blocks->tolerances;

@@ -206,6 +206,7 @@ struct BlockInput {
   bool receiver{};  // IMEX variant, also requires the nested work buffers
   bool local_opening_step{};
   bool passive_opening_step{};
+  bool segmented{};
   bool acoustic_wall{};
   PressureTolerances tolerances{};
   double frequency_hz{};

@@ -322,7 +322,7 @@ bool read_physical(const GasCase& c,PhysicalManifest& out) {
 
 bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
   if(!only_keys(root,{"solver","units","scheme","cfl","mechanism","closure","reconstruction","time_integrator","pressure_flux",
-                       "pressure_coupling","pressure_tolerances","local_opening_step","wall_trace","resolve_frequency_hz",
+                       "pressure_coupling","imex_table","pressure_tolerances","local_opening_step","wall_trace","resolve_frequency_hz",
                        "transport","turbulence",
                        "chemistry","blocks","initial","boundaries","spray","pdf","sampling"}) ||
      !yyjson_obj_get(root,"chemistry") || c.phase.empty() ||
@@ -416,6 +416,14 @@ bool read_block_plan(Value root,const std::filesystem::path& dir,GasCase& c) {
       else return false;
     }
     if(!supply || !far) return false;
+  }
+  if(yyjson_obj_get(root,"imex_table")) {
+    if(string_value(root,"imex_table")!="segmented" || plan->time!=PressureTime::imex ||
+       !plan->linear || !plan->receiver || !plan->nested || plan->hybrid ||
+       !plan->passive_opening_step || !plan->acoustic_wall || !yyjson_obj_get(root,"pdf") ||
+       !c.grid.reaction || !c.grid.transport || c.grid.transport->mixture_diffusion() ||
+       c.grid.source || c.thermal_moment || c.reaction.pasr()) return false;
+    plan->segmented=true;
   }
   c.blocks=std::move(plan);
   return true;

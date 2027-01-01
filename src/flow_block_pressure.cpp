@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "flow_block_pressure_detail.hpp"
 #include "flow_block_guard_detail.hpp"
+#include "flow_block_interval_detail.hpp"
 #include "flow_pressure_stage_detail.hpp"
 #include "pdf_blocks_detail.hpp"
 #include "io_output_detail.hpp"
@@ -50,6 +51,7 @@ Status allocate_projection(GasRun& a) {
       else if(a.input.pressure_window().staged_waves()) q.stage.resize(q.p.size());
       if(a.input.blocks->hybrid) q.reduced.resize(q.p.size());
       q.known.allocate(s.wet.size(),ns);
+      if(a.input.blocks->segmented) q.endpoint.allocate(s.wet.size(),ns);
       q.first.resize(s.wet.size()*(ns+5));
       if(a.input.blocks->time==PressureTime::imex) {
         q.reduced.resize(q.p.size());
@@ -70,7 +72,7 @@ Status allocate_projection(GasRun& a) {
 }
 
 bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,double* excess,
-                               double* lifted_prepare_s) {
+                               double* lifted_prepare_s,bool prepared_seed) {
   auto& s=*a.blocks;
   const auto& b=s.mesh.grid;
   const auto& join=s.mesh.join;
@@ -91,7 +93,7 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
   const bool split=a.input.pressure_window().imex;
   const bool pair_rhs=split && dt>0. && !replaying && s.projected.guard==0.;
   if(excess) std::fill_n(excess,s.rates.size(),0.);
-  const bool budget=excess && level_id==1 && s.work.convection.width && !y.empty();
+  const bool budget=excess && (level_id==1 || interval) && s.work.convection.width && !y.empty();
   // Only a complete IMEX residual has the actual reconstructed fluxes.
   const bool enlarged=excess && !opening_band.empty();
   OpeningStep check;
@@ -130,8 +132,13 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
   // previous gradient until the new one is available on the same mesh.
   const bool lift=corrected && coupled && !hybrid;
   if(lift) for(std::size_t i=0;i<s.wet.size();++i) load[i]=grad[s.wet[i]];
-  if(!metric::gradients(a.comm,b,join,work,pressure,grad.data(),
-                        [&](const metric::Panel& f){return model.boundary(f);},&axes)) return false;
+  // The uncorrected seed sees the same p and gas on static panels.
+  // boundary() does not use the RK diagonal. Rebuild all fluxes and
+  // their pressure response below; only these base traces are identical.
+  const bool base=prepared_seed && interval && split && coupled && !hybrid &&
+                  !corrected && !excess && !lifted_prepare_s;
+  if(!base && !metric::gradients(a.comm,b,join,work,pressure,grad.data(),
+                                 [&](const metric::Panel& f){return model.boundary(f);},&axes)) return false;
   if(lift) for(std::size_t i=0;i<s.wet.size();++i) {
     const int j=s.wet[i];
     const auto dg=metric::difference(grad[j],load[i]);
@@ -158,7 +165,14 @@ bool BlockProjection::assemble(GasRun& a,double dt,bool corrected,bool inner,dou
   std::fill(load.begin(),load.end(),Real3{});
   s.work.convection.counts={};
   if(!centered && !coupled && !s.work.convection.width) slopes.exchange(a.comm,b,join,work,pressure);
-  metric::halos(a.comm,b,join,3,work,[&](int i,double* v) {
+  if(base) {
+    // imex_faces initializes only local predictors. Copy both velocities
+    // from the same wet halos already populated by metric::traces.
+    for(const auto& e:join.links) {
+      const int q=e.cell+b.step(e.side);
+      if(b.wet[e.cell] && b.wet[q]) velocity[q]={s.face[q].velocity,s.face[q].velocity};
+    }
+  } else metric::halos(a.comm,b,join,3,work,[&](int i,double* v) {
     const auto u=velocity[i].free;
     v[0]=u.x; v[1]=u.y; v[2]=u.z;
   },[&](int i,const double* v){
@@ -448,6 +462,14 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
       peak[10]=std::max(peak[10],dt*change);
       rate=implicit.data();
     }
+    // A segmented trial also budgets the step-start excess. Capture
+    // the actual velocity before replacing it with the updated donor.
+    if(interval && excess) {
+      const auto mid=velocity[j].mid;
+      second[w*i+1]=mid.x;
+      second[w*i+2]=mid.y;
+      second[w*i+3]=mid.z;
+    }
     if(h==0.) continue;  // first physical trace, no storage equation
     const auto cell=[&]() {
       return j%b.stride[1]-1+b.n[0]*((j/b.stride[1])%(b.n[1]+2)-1+b.n[1]*(j/b.stride[2]-1));
@@ -499,7 +521,7 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
     if(coupled) {
       // Preserve the physical predictor until the stage-one face budget.
       // Entries 4 and above hold outgoing excesses, not a second rate yet.
-      if(excess && index==1) {
+      if(excess && index==1 && !interval) {
         const auto mid=velocity[j].mid;
         second[w*i+1]=mid.x;
         second[w*i+2]=mid.y;
@@ -605,8 +627,17 @@ Status BlockProjection::trial(GasRun& a,const GasConserved* base,double h,double
   if(split && h>0. && (!rebuild || !*rebuild) && std::isfinite(peak[0]))
     columns=inlet.prepare(a,h,rows,rhs);
   if(resolved) {
-    if(!a.input.pressure_window().wave_ok(step.peak_cfl,s.projected.guard) ||
-       !PressureWindow::stable(dt,peak[4])) return reject;
+    const bool wave=interval?
+        (enlarged?interval->audit(index?static_cast<IntervalGuard::Point>(2*index):IntervalGuard::u0,
+                                 peak[2],dt*peak[4],peak[8],peak[9],!std::isfinite(peak[8])):
+                  interval->raw(peak[2],dt*peak[4],peak[9])):
+        a.input.pressure_window().wave_ok(step.peak_cfl,s.projected.guard);
+    if(!wave || !PressureWindow::stable(dt,peak[4])) {
+      if(interval && a.trace && !a.rank)
+        std::fprintf(stdout,"GAS interval_reject phase=stage level=%u full=%d full_cfl=%.17g flow_cfl=%.17g guard=%.0f\n",
+                     index,int(enlarged),peak[2],dt*peak[4],peak[9]);
+      return reject;
+    }
     return {};
   }
   return step.peak_cfl<=1.?Status{}:reject;

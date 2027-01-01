@@ -16,6 +16,8 @@ struct BlockForcing {
 };
 
 struct OpeningAudit;
+class IntervalGuard;
+Status check_segment(GasRun&,double,unsigned);
 
 // All trial state is member-owned. The solver, halo topology and Krylov
 // vectors live as long as the grid. A rejected time step cannot update
@@ -45,7 +47,8 @@ struct BlockProjection {
      velocity(p.size()),advective(observe?rows.size():0) {}
 
   // Extra storage is allocated only for the multistage pressure method.
-  GasBuffer known;
+  GasBuffer known,endpoint;
+  IntervalGuard* interval{};
   std::vector<double> first;
   // The slow arrays hold signed high-order advective excesses. Reuse
   // slot zero at level two only after building the fixed right hand side.
@@ -74,7 +77,8 @@ struct BlockProjection {
   // A non-null lifted_prepare_s defers the donor halo and reconstruction
   // until the cell velocities carry the same impulse as the face predictor.
   bool assemble(GasRun& a,double dt,bool corrected=false,bool inner=false,
-                double* excess=nullptr,double* lifted_prepare_s=nullptr);
+                double* excess=nullptr,double* lifted_prepare_s=nullptr,
+                bool prepared_seed=false);
   Status combine(GasRun& a,const GasConserved* from,double dt);
   Status trial(GasRun& a,const GasConserved* base,double h,double dt,unsigned index,
                bool* rebuild=nullptr,double* excess=nullptr);

@@ -101,6 +101,18 @@ def check_blocks(case, meta):
                 or all(native.get(k, v) == v for k, v in controls.items())):
             raise ValueError("receiver requires gas-only IMEX pressure blocks with transport, "
                              "non-default pressure controls and no hybrid flux")
+    if "imex_table" in deck or "imex_table" in pressure:
+        if deck.get("imex_table") != "segmented" or pressure.get("imex_table") != "segmented":
+            raise ValueError("block imex_table mismatch")
+        if (deck.get("pressure_coupling") != "receiver" or deck.get("reconstruction") != "linear"
+                or deck.get("local_opening_step") != "passive" or deck.get("wall_trace") != "acoustic"):
+            raise ValueError("segmented requires linear IMEX receiver blocks with passive openings and acoustic walls")
+        diffusion = meta.get("species_diffusion", {})
+        sc = deck["transport"].get("schmidt")
+        if (not deck.get("pdf") or deck.get("chemistry", {}).get("model") != "constant_volume"
+                or meta.get("chemistry") != "constant_volume" or diffusion.get("model") != "constant_schmidt"
+                or not (type(sc) in (int, float) and sc > 0 and sc == diffusion.get("molecular_schmidt"))):
+            raise ValueError("segmented requires reacting gas with PDF and matching constant Schmidt diffusion")
 
     def outlets(record):
         return [(z["name"], z["response"]) for z in record["boundaries"]["zones"]
@@ -178,6 +190,8 @@ def check_inputs(case, meta, folders):
         raise ValueError("receiver requires fixed blocks")
     if not blocks and "wall_trace" in (meta.get("pressure") or {}):
         raise ValueError("wall_trace requires fixed blocks")
+    if not blocks and "imex_table" in (meta.get("pressure") or {}):
+        raise ValueError("imex_table requires fixed blocks")
     if "initial_field" in meta and not blocks:
         known["initial.gas"] = digest(case / "initial.gas")
         if known["initial.gas"] != meta["initial_field"]["sha256"]:
@@ -202,6 +216,8 @@ def check_inputs(case, meta, folders):
                 raise ValueError("receiver requires fixed blocks")
             if "wall_trace" in native:
                 raise ValueError("wall_trace requires fixed blocks")
+            if "imex_table" in native:
+                raise ValueError("imex_table requires fixed blocks")
 
             def responses(source):
                 return {side: face["response"] for side, face in source.get("boundaries", {}).items()

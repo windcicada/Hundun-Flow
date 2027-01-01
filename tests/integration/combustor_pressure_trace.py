@@ -31,6 +31,9 @@ def opening_limit(deck, observation, start, end):
             estimate = w + d
     if allowed:
         wave = max(wave, min(cfl / estimate, 1. / full))
+    hz = deck.get("resolve_frequency_hz", 0.)
+    ceiling = min(float(end["cap_s"]), cfl / flow if flow else math.inf,
+                  .05 / hz if hz else math.inf)
     if deck.get("local_opening_step") == "passive":
         audit = observation["audit"]
         assert audit["veto"] in ("0", "1") and observation["supply"] == "1"
@@ -39,18 +42,74 @@ def opening_limit(deck, observation, start, end):
         bound = max(float(end["wave_hz"]) + float(end["diffusion_hz"]), excess + flow)
         assert 0. <= excess <= float(end["wave_hz"]) and bound >= full
         assert math.isclose(float(audit["full_bound_hz"]), bound, rel_tol=2.e-12)
-        if allowed and float(audit["ordinary_s"]) > cfl / full and audit["veto"] == "0":
+        extended = allowed and float(audit["ordinary_s"]) > cfl / full and audit["veto"] == "0"
+        if observation.get("first_table") == "segmented":
+            assert extended and start["guard"] == "unclassified"
+        if extended:
             gamma = 1. - math.sqrt(.5)
-            wave = max(wave, min(1. / bound, min(.42, cfl) / (gamma * estimate)))
+            c = min(.42, cfl)
+            wave = max(wave, min(1. / bound, c / (gamma * estimate)))
+            if deck.get("imex_table") == "segmented" and start["guard"] == "unclassified":
+                limit = min(1.35 / bound, 1.35 / full, 1. / estimate, c / (gamma * estimate),
+                            c / (gamma * full), 3. / full, 6. * c / full)
+                proposal = min(ceiling, math.nextafter(limit, 0.))
+                # A first chemical half-step can fail before pressure_begin.
+                first = observation.get("first_table")
+                if first == "segmented" or (first is None and float(audit["stage_s"]) == proposal):
+                    wave = proposal
         assert math.isclose(float(audit["stage_s"]), wave, rel_tol=2.e-12)
     assert math.isclose(wave, float(end.get("wave_limit_s", math.inf)), rel_tol=2.e-12)
-    hz = deck.get("resolve_frequency_hz", 0.)
-    proposal = min(float(end["cap_s"]), wave, cfl / flow if flow else math.inf,
-                   .05 / hz if hz else math.inf)
+    proposal = min(ceiling, wave)
     assert math.isclose(float(start["dt_s"]), proposal, rel_tol=2.e-12)
     assert math.isclose(float(end["accepted_s"]), math.ldexp(proposal, -int(end["retries"])),
                         rel_tol=2.e-12)
     return int(allowed)
+
+
+def segments(begin, end, entries, cfl):
+    """Only the accepted attempt has to complete all three endpoints."""
+    assert begin["replay"] == begin["attempt"] == end["retries"] == "0"
+    t, dt = float(begin["t_s"]), float(begin["dt_s"])
+    assert dt == float(end["accepted_s"]) > 0.
+    gamma = 1. - math.sqrt(.5)
+    rows = iter(entries)
+
+    def take(name):
+        kind, row = next(rows, (None, None))
+        assert kind == name, (kind, name)
+        return row
+
+    def close(value, target):
+        assert math.isclose(float(value), target, rel_tol=2.e-12), (value, target)
+
+    for i in range(4):
+        stage = take("pressure_stage")
+        assert int(stage["gkc"]) == i and stage["accepted"] == "1"
+        close(stage["h_s"], dt / 6. if i else 0.)
+        close(stage["at_s"], t + dt * ((2 * i - 1) / 6. if i else 0.))
+        if not i:
+            continue
+        point = take("imex_weighted" if i == 3 else "imex_endpoint")
+        assert point["admissible"] == "1" and (i == 3 or int(point["level"]) == i)
+        part = take("imex_segment")
+        assert int(part["level"]) == i and part["accepted"] == "1"
+        close(part["dt_s"], dt / 3.)
+        close(part["h_s"], dt / 6.)
+        state = take("imex_check")
+        assert state["phase"] == ("transport" if i == 3 else f"segment{i}")
+        close(part["full_cfl"], float(state["full_cfl"]) / 3.)
+    source = take("imex_check")
+    assert source["phase"] == "source" and next(rows, None) is None
+    for kind, row in entries:
+        if kind == "imex_check":
+            assert row["guard"] == row["cumulative"] == "unclassified"
+            assert row["wave_ok"] == row["transport_ok"] == "1"
+            assert 0. < float(row["full_cfl"]) <= float(row["peak_cfl"]) <= 1.35
+            assert 0. <= float(row["transport_cfl"]) <= cfl
+    peak = float(source["peak_cfl"])
+    close(end["stage_cfl"], peak / 6.)
+    close(end["legacy_diag_cfl"], gamma * peak)
+    assert gamma * peak <= min(.42, cfl)
 
 
 def forcing(row, trial, previous, recent, policy, cap, nonlinear):
@@ -93,6 +152,12 @@ def verify(plan, trace):
     absolute = options.get("linear_absolute_tolerance", 1.e-30)
     policy = options.get("linear_policy", "fixed")
     opening = deck.get("local_opening_step", False)
+    requested = deck.get("imex_table") == "segmented"
+    if "imex_table" in deck:
+        assert requested and opening == "passive" and deck.get("pressure_coupling") == "receiver"
+    declared = segmented = False
+    history = []
+    segmented_steps = retries = 0
     observation = start = None
     steps = eligible = 0
     configured = completed = False
@@ -107,6 +172,20 @@ def verify(plan, trace):
     calls = iterations = tightened = accepted = 0
     keys = ("eos", "velocity", "state")
     for line in trace:
+        if line.startswith("GAS imex_table="):
+            assert requested and not declared and line.strip() == "GAS imex_table=segmented selection=conditional"
+            declared = True
+            continue
+        if requested and line.startswith("GAS imex_retry "):
+            retry = dict(x.split("=", 1) for x in line.split()[2:] if "=" in x)
+            assert int(retry["pass"]) == retries
+            assert float(retry["dt_s"]) == math.ldexp(float(start["dt_s"]), -retries)
+            retries += 1
+            segmented = False
+        if segmented and line.startswith(("GAS pressure_stage ", "GAS imex_endpoint ", "GAS imex_segment ",
+                                         "GAS imex_check ", "GAS imex_weighted ")):
+            _, event, *items = line.split()
+            history.append((event, dict(x.split("=", 1) for x in items if "=" in x)))
         if line.startswith("GAS pressure_response="):
             assert not receiver and line.strip() == "GAS pressure_response=receiver diffusion_refresh=first_corrected_seed"
             receiver = True
@@ -143,6 +222,16 @@ def verify(plan, trace):
                 start = row
             elif event == "block_limit":
                 assert observation and start
+                if requested:
+                    assert declared and begin and int(begin["attempt"]) == int(row["retries"]) == retries
+                    assert row["table"] == ("segmented" if segmented else "gkc")
+                    if segmented:
+                        segments(begin, row, history, deck["cfl"])
+                        segmented_steps += 1
+                    else:
+                        assert stage == 3 and row["stage_cfl"] == row["legacy_diag_cfl"]
+                    segmented, retries, begin = False, 0, None
+                    history.clear()
                 eligible += opening_limit(deck, observation, start, row)
                 steps += 1
                 observation = start = None
@@ -161,6 +250,16 @@ def verify(plan, trace):
             if replay:
                 assert row["replay"] == "1"
                 assert all(row[k] == begin[k] for k in ("t_s", "dt_s", "attempt"))
+            assert not segmented
+            if "table" in row:
+                assert declared and row["table"] == "segmented" and row["attempt"] == row["replay"] == "0"
+                segmented = True
+            if requested:
+                assert int(row["attempt"]) == retries
+                assert float(row["dt_s"]) == math.ldexp(float(start["dt_s"]), -retries)
+                if not retries and row["replay"] == "0":
+                    assert "first_table" not in observation
+                    observation["first_table"] = row.get("table", "gkc")
             begin, replay = row, None
             stage_iterations = 0
             stage, trial, seeded = 0, None, False
@@ -169,7 +268,7 @@ def verify(plan, trace):
             calls += 1
             iterations += int(row["iterations"])
             stage_iterations += int(row["iterations"])
-            assert stage == int(row["stage"]) and stage in (1, 2)
+            assert stage == int(row["stage"]) and 1 <= stage <= (3 if segmented else 2)
             if row["kind"] == "seed":
                 assert trial is None and not seeded
                 seeded = True
@@ -212,12 +311,12 @@ def verify(plan, trace):
             if pending:
                 # report() announces "solve" before pressure_sweeps rejects
                 # an inadmissible cell. No linear system ran for this pass.
-                assert stage in (1, 2) and row["accepted"] == "0"
+                assert 1 <= stage <= (3 if segmented else 2) and row["accepted"] == "0"
                 assert trial["mode"] in ("full", "refresh", "implicit")
                 assert float(trial["eos"]) == math.inf and trial["pass"] == row["updates"]
                 assert all(float(trial[k]) == float(row[k]) for k in keys)
                 assert begin["replay"] in ("0", "1")
-                replay = "cell" if begin["replay"] == "0" else "retry"
+                replay = "retry" if segmented or begin["replay"] == "1" else "cell"
                 pending = False
             if stage and row["accepted"] == "1":
                 assert trial["mode"] in ("full", "refresh") and trial["action"] == "accept"
@@ -234,6 +333,9 @@ def verify(plan, trace):
     if opening:
         assert steps > 0 and not observation and not start
         report.update(opening_steps=steps, eligible_steps=eligible)
+    if requested:
+        assert declared and not segmented and not retries
+        report.update(segmented_steps=segmented_steps, gkc_steps=steps-segmented_steps)
     return report
 
 
