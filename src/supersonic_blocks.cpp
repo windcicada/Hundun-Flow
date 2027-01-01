@@ -585,7 +585,8 @@ Status react(GasRun& a,const GasConserved* from,GasBuffer& into,double dt,unsign
 // Until the collective last recovery succeeds, states and densities still
 // own the last accepted solution. All explicit stages or pressure sweeps
 // use a separate trial. A failed stage discards both chemistry halves.
-Status attempt(GasRun& a,double dt,const BlockRates& estimate,BlockEndpoint* next=nullptr) {
+Status attempt(GasRun& a,double dt,const BlockRates& estimate,BlockEndpoint* next=nullptr,
+               bool check_spray=false) {
   auto& s=*a.blocks;
   auto& r=a.step;
   const auto& c=a.input;
@@ -666,12 +667,22 @@ Status attempt(GasRun& a,double dt,const BlockRates& estimate,BlockEndpoint* nex
     auto status=c.grid.source->prepare({s.face.data(),s.face.size()},
                                      {s.stage.cells.data(),s.stage.cells.size()},dt,r);
     if(!status) return status;
-    if(s.pdf) {
+    if(s.pdf || check_spray) {
       // The film saw the transported carrier. Mixing and the next reaction
       // see its updated composition, temperature, pressure and eddy viscosity.
       status=restore_blocks(a,current);
       if(!status) return status;
-      if(!s.slopes.mixing(a.comm,s,*c.grid.transport,current)) return kReject;
+      if(check_spray) {
+        // Probe the actual gas trial, before mixing can hide a transfer peak.
+        // Keep the post-reaction check and never cache this intermediate state.
+        const double tick=a.trace?MPI_Wtime():0.;
+        status=check_rate(a,dt,"spray");
+        if(a.trace && !a.rank)
+          std::fprintf(stdout,"GAS spray_probe accepted=%d rank0_s=%.9g\n",
+                       int(bool(status)),MPI_Wtime()-tick);
+        if(!status) return status;
+      }
+      if(s.pdf && !s.slopes.mixing(a.comm,s,*c.grid.transport,current)) return kReject;
     }
   }
   if(s.pdf) {
@@ -870,8 +881,7 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
   if(resting) rate.guard=std::max(rate.guard,imex::unclassified);
   const double original=window.wave_step(control.cfl,rate.full,rate.guard);
   double stage_limit=original;
-  // There is no complete intervening check between spray transfer and
-  // the second reaction half. Do not extend the supply path to it.
+  // A carrier-only check does not qualify the mass-inlet supply path.
   if(local && peak[5+OpeningStep::supply] && a.input.grid.source && a.input.grid.reaction)
     peak[5+OpeningStep::unsupported]=1.;
   if(local) stage_limit=OpeningStep::bound(peak+5,rate,control.cfl,stage_limit,resting,a.trace && !a.rank);
@@ -923,7 +933,15 @@ Status advance_blocks(GasRun& a,double ceiling,std::uint64_t next_step) {
         next->time=control.time_s+dt;
         a.blocks->endpoint=std::move(next);
       }
-    } else status=attempt(a,dt,rate);
+    } else {
+      // Use only global selectors, even on ranks without parcels. A retry
+      // below the original wave limit follows the ordinary source path.
+      const auto& c=a.input;
+      const bool check_spray=local && !peak[5+OpeningStep::supply] && dt>original &&
+          window.imex && !window.hybrid && !c.blocks->passive_opening_step &&
+          c.drops && c.grid.source && c.grid.reaction;
+      status=attempt(a,dt,rate,nullptr,check_spray);
+    }
     if(window.imex && a.trace && !a.rank && status.code==StatusCode::rejected_step)
       std::fprintf(stdout,"GAS imex_retry pass=%u dt_s=%.17g guard=%s "
                    "peak_cfl=%.17g transport_cfl=%.17g\n",
